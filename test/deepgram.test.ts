@@ -1,15 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { editRecordEndpoint, newSttRecord, type SttRecord } from '../src/config'
 import type { Speaker } from '../src/db'
+import { STATUS_TEXT } from '../src/status'
+import { sttStatusLine } from '../src/stt/check'
 import {
   AudioTimeline,
   baseLanguage,
   connectArgs,
   createDeepgramStt,
   dominantLanguage,
+  isServiceFailure,
   KEEPALIVE_MS,
   MAX_BUFFERED_BYTES,
   normalizeText,
+  STT_TEST_MESSAGE,
   sdkTarget,
   testSttConnection,
 } from '../src/stt/deepgram'
@@ -127,11 +131,47 @@ describe('recovery budget wiring (SPEC §9)', () => {
     expect(engine.droppedFrames).toBe(0)
   })
 
+  it('sttService (SPEC §5.8): a server-error close is its own cause; same budget as network', async () => {
+    const { sdk, engine, statuses } = setup()
+    await engine.start()
+    const s = sdk.last
+    s.open()
+    expect(s.serverClose(1011, 'Deepgram did not provide a response message within the timeout window.')).toBe(true)
+    expect(statuses().at(-1)).toEqual({ kind: 'reconnecting', failedCycles: 1, cause: 'service' })
+    expect(sttStatusLine(statuses().at(-1) as SttStatus)).toEqual({ severity: 'warn', text: STATUS_TEXT.sttService })
+    // Client-side 1011 (no audio from us) and a plain network drop stay network.
+    s.open()
+    s.serverClose(1011, 'NET-0001')
+    expect(statuses().at(-1)).toMatchObject({ cause: 'network' })
+    s.open()
+    s.serverClose(1006)
+    expect(statuses().at(-1)).toMatchObject({ cause: 'network' })
+    expect(sttStatusLine(statuses().at(-1) as SttStatus)?.text).toBe(STATUS_TEXT.reconnecting)
+    // Handshake 5xx (synthetic close, then error with status): counted once, relabelled service.
+    s.errorFail(502)
+    expect(statuses().at(-1)).toEqual({ kind: 'reconnecting', failedCycles: 4, cause: 'service' })
+    // Budget unchanged: the 5th failed cycle gives up as for network failures.
+    s.open()
+    expect(s.serverClose(1013)).toBe(false)
+    expect(statuses().at(-1)?.kind).toBe('gaveUp')
+  })
+
+  it('isServiceFailure: 5xx status and 1011–1014 closes; client-side Deepgram reasons excluded', () => {
+    expect(isServiceFailure({ statusCode: 503 })).toBe(true)
+    expect(isServiceFailure({ statusCode: 401 })).toBe(false)
+    for (const code of [1011, 1012, 1013, 1014]) expect(isServiceFailure({ code })).toBe(true)
+    expect(isServiceFailure({ code: 1006 })).toBe(false)
+    expect(isServiceFailure({ code: 1000 })).toBe(false)
+    expect(isServiceFailure({ code: 1011, reason: 'NET-0002' })).toBe(false)
+    expect(isServiceFailure({ code: 1011, reason: 'no_audio_timeout' })).toBe(false)
+    expect(isServiceFailure(undefined)).toBe(false)
+  })
+
   it('error-path failures (close + error in one run) count once each', async () => {
     const { sdk, engine, statuses } = setup()
     await engine.start()
     for (let i = 1; i <= 4; i++) expect(sdk.last.errorFail()).toBe(true)
-    expect(statuses().at(-1)).toEqual({ kind: 'reconnecting', failedCycles: 4 })
+    expect(statuses().at(-1)).toEqual({ kind: 'reconnecting', failedCycles: 4, cause: 'network' })
     expect(sdk.last.errorFail()).toBe(false)
     expect(statuses().at(-1)?.kind).toBe('gaveUp')
   })
@@ -186,7 +226,7 @@ describe('recovery budget wiring (SPEC §9)', () => {
     s.open()
     s.results('', { final: false })
     expect(s.serverClose(1006)).toBe(true)
-    expect(statuses().at(-1)).toEqual({ kind: 'reconnecting', failedCycles: 0 })
+    expect(statuses().at(-1)).toEqual({ kind: 'reconnecting', failedCycles: 0, cause: 'network' })
   })
 
   it('restart() after gaveUp opens a fresh connection with a full budget', async () => {
@@ -198,7 +238,7 @@ describe('recovery budget wiring (SPEC §9)', () => {
     expect(sdk.last.aborted).toBe(false)
     expect(statuses().at(-1)).toEqual({ kind: 'connecting' })
     sdk.last.errorFail()
-    expect(statuses().at(-1)).toEqual({ kind: 'reconnecting', failedCycles: 1 })
+    expect(statuses().at(-1)).toEqual({ kind: 'reconnecting', failedCycles: 1, cause: 'network' })
   })
 
   it('stop() closes, aborts, clears timers and ignores late SDK events', async () => {
@@ -259,7 +299,7 @@ describe('audio path', () => {
     expect(s.sent.length).toBe(sentBefore)
     expect(engine.droppedFrames).toBe(1)
     expect(s.reconnects).toBe(1)
-    expect(statuses().at(-1)).toEqual({ kind: 'reconnecting', failedCycles: 0 })
+    expect(statuses().at(-1)).toEqual({ kind: 'reconnecting', failedCycles: 0, cause: 'network' })
     expect(events.filter((e) => e.type === 'status' && e.status.kind === 'reconnecting')).toHaveLength(1)
     // While reconnecting, frames wait in the bounded queue; the reopened socket gets them.
     s.stalled = false
@@ -453,12 +493,14 @@ describe('connection test (SPEC §8)', () => {
     expect((await p).result).toBe('timeout')
     expect(vi.getTimerCount()).toBe(0)
   })
-  it('handshake 503 (close then error with status) → network, not auth', async () => {
+  it('handshake 503 (close then error with status) → service (SPEC §8), not auth or network', async () => {
     const sdk = fakeSdk()
     const p = testSttConnection(rec(), { online: () => true }, sdk.factory)
     await vi.waitFor(() => expect(sdk.sockets).toHaveLength(1))
     sdk.last.errorFail(503)
-    expect((await p).result).toBe('network')
+    const r = await p
+    expect(r.result).toBe('service')
+    expect(r.message).toBe(STT_TEST_MESSAGE.service)
   })
   it('close before open with no error event → auth after one tick', async () => {
     const sdk = fakeSdk()

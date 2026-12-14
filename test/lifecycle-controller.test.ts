@@ -5,6 +5,7 @@ import { activeStt, deleteRecord, putRecord, type Settings } from '../src/config
 import { AppDB } from '../src/db'
 import {
   CHECKPOINT_MS,
+  HEARTBEAT_MS,
   LifecycleController,
   type LifecycleDeps,
   PAGE_WAIT_MS,
@@ -517,11 +518,12 @@ describe('checkpoints and restore', () => {
     expect((await b.db.sessions.get(b.live()?.id ?? ''))?.state.prepNote).toBe('定例会議 予算')
   })
 
-  it('a paused session comes back paused; one older than 15 min is finalized without an offer', async () => {
+  it('a paused session comes back paused at any age (owner 2026-12-14); resume continues it without a gap', async () => {
     const db = new AppDB(`lc-${dbN++}`)
     dbs.push(db)
     const a = setup({ db })
     await startPhone(a)
+    const id = a.live()?.id ?? ''
     await say(a, 'メモ')
     await done(a.c.pause())
     await done(a.c.dispose())
@@ -530,11 +532,90 @@ describe('checkpoints and restore', () => {
     expect(b.live()?.phase).toBe('paused')
     await done(b.c.dispose())
 
+    vi.setSystemTime(Date.now() + 3 * 24 * 60 * 60_000)
+    const c = setup({ db })
+    await done(c.c.init())
+    expect(c.live()).toMatchObject({ id, phase: 'paused' })
+    expect(c.live()?.transcript.map((l) => l.text)).toEqual(['メモ'])
+    expect((await db.sessions.get(id))?.endedAt).toBeNull()
+    await done(c.c.resume())
+    expect(c.live()).toMatchObject({ id, phase: 'live' })
+    expect((await db.sessions.get(id))?.gaps).toEqual([])
+  })
+
+  it('a session lost while recording is finalized without an offer once its last alive time is > 15 min old', async () => {
+    const db = new AppDB(`lc-${dbN++}`)
+    dbs.push(db)
+    const a = setup({ db })
+    await startPhone(a)
+    const id = a.live()?.id ?? ''
+    await say(a, 'メモ')
+    await advance(CHECKPOINT_MS)
+    await done(a.c.dispose())
     vi.setSystemTime(Date.now() + 16 * 60_000)
     const c = setup({ db })
     await done(c.c.init())
     expect(c.live()).toBeNull()
-    expect((await db.sessions.toArray())[0]?.endedAt).not.toBeNull()
+    expect((await db.sessions.get(id))?.endedAt).not.toBeNull()
+  })
+
+  it('heartbeat (SPEC §10): aliveAt every HEARTBEAT_MS while recording, skipped after a recent checkpoint, none while paused', async () => {
+    const env = setup()
+    await startPhone(env)
+    const id = env.live()?.id ?? ''
+    const row = () => env.db.sessions.get(id)
+    const startedActive = (await row())?.lastActiveAt
+    await advance(HEARTBEAT_MS - 1000)
+    expect((await row())?.aliveAt).toBeUndefined()
+    await advance(1000)
+    expect((await row())?.aliveAt).toBe(T0 + HEARTBEAT_MS)
+    expect((await row())?.lastActiveAt).toBe(startedActive) // cheap: only aliveAt changes
+    // A checkpoint 30 s into the next interval moves the next beat to 60 s after it.
+    await advance(30_000 - CHECKPOINT_MS)
+    env.stt().final('こんにちは')
+    await advance(CHECKPOINT_MS)
+    const checkpointAt = (await row())?.lastActiveAt ?? 0
+    expect(checkpointAt).toBeGreaterThan(T0 + HEARTBEAT_MS)
+    await advance(HEARTBEAT_MS - 30_000)
+    expect((await row())?.aliveAt).toBe(T0 + HEARTBEAT_MS) // no extra write at the old beat time
+    await advance(checkpointAt + HEARTBEAT_MS - Date.now())
+    expect((await row())?.aliveAt).toBe(checkpointAt + HEARTBEAT_MS)
+    await done(env.c.pause())
+    const pausedAlive = (await row())?.aliveAt
+    await advance(3 * HEARTBEAT_MS)
+    expect((await row())?.aliveAt).toBe(pausedAlive)
+  })
+
+  it('a failed heartbeat write shows saveFailed until the next successful write', async () => {
+    const env = setup()
+    await startPhone(env)
+    const update = vi.spyOn(env.db.sessions, 'update').mockRejectedValueOnce(new Error('QuotaExceededError'))
+    await advance(HEARTBEAT_MS)
+    expect(update).toHaveBeenCalled()
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.saveFailed)
+    await advance(HEARTBEAT_MS)
+    expect(env.live()?.statusLine).not.toContain(STATUS_TEXT.saveFailed)
+  })
+
+  it('restore uses max(last checkpoint, heartbeat): offered within 15 min of the heartbeat, gap from it', async () => {
+    const db = new AppDB(`lc-${dbN++}`)
+    dbs.push(db)
+    const a = setup({ db })
+    await startPhone(a)
+    const id = a.live()?.id ?? ''
+    await say(a, 'メモ')
+    await advance(CHECKPOINT_MS)
+    await done(a.c.dispose())
+    // As if the process died after a long silence: old checkpoint, recent heartbeat.
+    const alive = Date.now() + 20 * 60_000
+    await db.sessions.update(id, { lastActiveAt: T0 + CHECKPOINT_MS, aliveAt: alive })
+    vi.setSystemTime(alive + 10 * 60_000)
+    const b = setup({ db })
+    await done(b.c.init())
+    expect(b.live()).toMatchObject({ id, phase: 'interrupted' })
+    await done(b.c.resume())
+    await done(b.c.end())
+    expect((await db.sessions.get(id))?.gaps[0]?.from).toBe(alive)
   })
 
   it('glasses CLICK on the restore offer resumes with the glasses mic', async () => {

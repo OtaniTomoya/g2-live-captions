@@ -19,7 +19,12 @@ export type SttStatus =
   | { readonly kind: 'connecting' }
   | { readonly kind: 'listening' }
   /** `failedCycles` = consecutive connections that ended without Results (§9). */
-  | { readonly kind: 'reconnecting'; readonly failedCycles: number }
+  | {
+      readonly kind: 'reconnecting'
+      readonly failedCycles: number
+      /** `service` = the last cycle ended by a server error (SPEC §5.8 `sttService`); absent = network. */
+      readonly cause?: 'network' | 'service'
+    }
   /** Recovery budget exhausted; stays here until restart() (LONG_PRESS, lens 再接続, settings save, resume). */
   | { readonly kind: 'gaveUp'; readonly reason: SttReason }
   /** Cannot start at all (missing key, invalid endpoint, SDK refused). No reconnects. */

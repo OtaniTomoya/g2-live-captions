@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { type LlmRecord, newLlmRecord, parseSettings, type Settings } from '../src/config'
 import { cueWireSchema } from '../src/cues/prompts'
-import { createLlmTransport, type LlmCall, LlmError } from '../src/llm/client'
+import { createLlmTransport, type LlmCall, LlmError, reasoningParams } from '../src/llm/client'
 
 const KEY = 'sk-test-xxxxxxxxxxxxxxxx'
 
@@ -311,5 +311,79 @@ describe('LLM deadline (A8)', () => {
     await vi.advanceTimersByTimeAsync(31_000)
     expect(((await p) as LlmError).reason).toBe('timeout')
     expect(seen).toEqual(['途中'])
+  })
+})
+
+describe('考える量 / reasoning effort (SPEC §8)', () => {
+  it('maps the effort per provider origin and API style; auto and Anthropic send nothing', () => {
+    expect(reasoningParams('https://api.openai.com', 'chat', 'minimal')).toEqual({ reasoning_effort: 'minimal' })
+    expect(reasoningParams('https://api.openai.com', 'responses', 'high')).toEqual({ reasoning: { effort: 'high' } })
+    expect(reasoningParams('https://generativelanguage.googleapis.com', 'chat', 'minimal')).toEqual({
+      reasoning_effort: 'minimal',
+    })
+    expect(reasoningParams('https://openrouter.ai', 'chat', 'medium')).toEqual({ reasoning: { effort: 'medium' } })
+    expect(reasoningParams('https://api.deepseek.com', 'chat', 'minimal')).toEqual({ reasoning_effort: 'minimal' })
+    for (const o of [
+      'https://api.x.ai',
+      'https://api.groq.com',
+      'https://api.together.xyz',
+      'https://api.fireworks.ai',
+    ]) {
+      expect(reasoningParams(o, 'chat', 'minimal')).toEqual({ reasoning_effort: 'low' })
+      expect(reasoningParams(o, 'chat', 'high')).toEqual({ reasoning_effort: 'high' })
+    }
+    expect(reasoningParams('https://api.anthropic.com', 'chat', 'high')).toEqual({})
+    expect(reasoningParams('https://api.openai.com', 'chat', 'auto')).toEqual({})
+  })
+
+  it('new records default to 最小: the request carries it; auto sends no effort field', async () => {
+    const f = fakeFetch(() => chatOk('ok'))
+    await createLlmTransport(() => settingsWith({ presetId: 'openai' }), { fetch: f.fn }).complete(textCall, never())
+    expect(f.seen[0]?.body.reasoning_effort).toBe('minimal')
+    await createLlmTransport(() => settingsWith({ presetId: 'openrouter', reasoningEffort: 'low' }), {
+      fetch: f.fn,
+    }).complete(textCall, never())
+    expect(f.seen[1]?.body.reasoning).toEqual({ effort: 'low' })
+    expect(f.seen[1]?.body.reasoning_effort).toBeUndefined()
+    await createLlmTransport(() => settingsWith({ presetId: 'openai', reasoningEffort: 'auto' }), {
+      fetch: f.fn,
+    }).complete(textCall, never())
+    expect(f.seen[2]?.body).not.toHaveProperty('reasoning_effort')
+    expect(f.seen[2]?.body).not.toHaveProperty('reasoning')
+  })
+
+  it('a 400 naming the effort param → one retry without it, remembered for the record; other 400s are not retried', async () => {
+    const reject = () =>
+      json({ error: { message: "Unsupported parameter: 'reasoning_effort' is not supported with this model." } }, 400)
+    const f = fakeFetch((req) => ('reasoning_effort' in req.body ? reject() : chatOk('ok')))
+    const dropped = vi.fn()
+    const t = createLlmTransport(() => settingsWith({ presetId: 'openai' }), {
+      fetch: f.fn,
+      onEffortUnsupported: dropped,
+    })
+    expect(await t.complete(textCall, never())).toBe('ok')
+    expect(f.calls()).toBe(2)
+    expect(f.seen[1]?.body).not.toHaveProperty('reasoning_effort')
+    expect(dropped).toHaveBeenCalledTimes(1)
+    // Streams too, and no longer sent at all for this record.
+    let got = ''
+    const g = fakeFetch((req) => ('reasoning_effort' in req.body ? reject() : sse([chunk('a'), chunk('b')])))
+    const u = createLlmTransport(() => settingsWith({ presetId: 'openai' }), { fetch: g.fn })
+    expect(await u.stream(textCall, never(), (x) => (got = x))).toBe('ab')
+    expect(g.calls()).toBe(2)
+    await u.complete(textCall, never()).catch(() => {})
+    expect(g.calls()).toBe(3)
+    expect(g.seen[2]?.body).not.toHaveProperty('reasoning_effort')
+    expect(got).toBe('ab')
+    // A 400 about something else is not retried.
+    const h = fakeFetch(() => json({ error: { message: 'max_tokens is too large' } }, 400))
+    const w = createLlmTransport(() => settingsWith({ presetId: 'openai' }), { fetch: h.fn })
+    await expect(w.complete(textCall, never())).rejects.toMatchObject({ reason: 'badRequest' })
+    expect(h.calls()).toBe(1)
+    // A rejection that persists without the param fails after exactly one retry (no loop).
+    const k = fakeFetch(() => reject())
+    const x = createLlmTransport(() => settingsWith({ presetId: 'openai' }), { fetch: k.fn })
+    await expect(x.complete(textCall, never())).rejects.toMatchObject({ reason: 'badRequest' })
+    expect(k.calls()).toBe(2)
   })
 })

@@ -27,8 +27,10 @@ export interface SessionRow {
   readonly startedAt: number
   /** null = unfinished (live, paused or interrupted). */
   readonly endedAt: number | null
-  /** Last checkpoint time; restore offer only within RESTORE_WINDOW_MS of it. */
+  /** Last checkpoint time (any write of segments, cues or state). */
   readonly lastActiveAt: number
+  /** Last heartbeat while recording (SPEC §10); absent on rows that never got one. Not indexed. */
+  readonly aliveAt?: number
   readonly state: SessionState
   /** Recording gaps (platform suspend), marked in the transcript. */
   readonly gaps: readonly { readonly from: number; readonly to: number }[]
@@ -65,6 +67,11 @@ export interface UsageRow {
 }
 
 export const RESTORE_WINDOW_MS = 15 * 60 * 1000
+
+/** Last time the session is known to have been alive: max(last checkpoint, heartbeat) (SPEC §10). */
+export function lastAlive(s: Pick<SessionRow, 'lastActiveAt' | 'aliveAt'>): number {
+  return Math.max(s.lastActiveAt, s.aliveAt ?? Number.NEGATIVE_INFINITY)
+}
 
 export class AppDB extends Dexie {
   modes!: EntityTable<Mode, 'id'>
@@ -145,6 +152,11 @@ export async function checkpoint(
   await db.sessions.update(id, { ...patch, lastActiveAt: at })
 }
 
+/** Heartbeat (SPEC §10): liveness only, no other field touched. */
+export async function heartbeat(db: AppDB, id: string, at: number): Promise<void> {
+  await db.sessions.update(id, { aliveAt: at })
+}
+
 export type FinalizeResult = 'saved' | 'deleted' | 'already' | 'missing'
 
 /**
@@ -168,17 +180,24 @@ export async function finalizeSession(db: AppDB, id: string, at: number): Promis
 }
 
 /**
- * App start: finalizes unfinished sessions older than the restore window (as of their last
- * checkpoint) and returns the newest unfinished one still inside it, if any.
+ * App start (SPEC §10, owner decision 2026-12-14): a session the user paused (recordingDesired
+ * false) is eligible at any age; one lost while recording only within RESTORE_WINDOW_MS of its
+ * last alive time. Returns the newest eligible unfinished session; every other unfinished one is
+ * finalized at its last alive time.
  */
 export async function recoverSessions(db: AppDB, now: number): Promise<SessionRow | null> {
   const open = (await db.sessions.toArray())
     .filter((s) => s.endedAt === null)
-    .sort((a, b) => b.lastActiveAt - a.lastActiveAt)
+    .sort((a, b) => lastAlive(b) - lastAlive(a))
+  const eligible = (s: SessionRow) => {
+    if (!s.state.recordingDesired) return true
+    const at = lastAlive(s)
+    return now >= at && now - at <= RESTORE_WINDOW_MS
+  }
   let offer: SessionRow | null = null
   for (const s of open) {
-    if (offer === null && now - s.lastActiveAt <= RESTORE_WINDOW_MS && now >= s.lastActiveAt) offer = s
-    else await finalizeSession(db, s.id, s.lastActiveAt)
+    if (offer === null && eligible(s)) offer = s
+    else await finalizeSession(db, s.id, lastAlive(s))
   }
   return offer
 }

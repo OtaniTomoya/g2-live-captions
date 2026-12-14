@@ -103,6 +103,11 @@ const endpointSchema = z.object({
   keyOrigin: z.string().max(2048),
 })
 
+/** 考える量 per LLM record (SPEC §8, owner decision 2026-12-14). `auto` = send no parameter. */
+export const REASONING_EFFORTS = ['auto', 'minimal', 'low', 'medium', 'high'] as const
+export type ReasoningEffort = (typeof REASONING_EFFORTS)[number]
+export const DEFAULT_REASONING_EFFORT: ReasoningEffort = 'minimal'
+
 export const LlmRecordSchema = z.object({
   id,
   presetId: z.string().min(1).max(32),
@@ -112,6 +117,8 @@ export const LlmRecordSchema = z.object({
   /** Free-form model name. The whole point of the app. */
   model: z.string().max(200),
   structuredOutput: z.enum(['json_schema', 'json_object', 'prompt']),
+  /** 考える量 (SPEC §8): missing or unknown (records saved before v3.1) = minimal, no migration. */
+  reasoningEffort: z.enum(REASONING_EFFORTS).catch(DEFAULT_REASONING_EFFORT),
 })
 export type LlmRecord = z.infer<typeof LlmRecordSchema>
 
@@ -158,6 +165,7 @@ export function newLlmRecord(presetId: string, recordId: string): LlmRecord {
     apiStyle: p ? p.apiStyle : 'chat',
     model: '',
     structuredOutput: p ? p.structuredOutput : 'json_object',
+    reasoningEffort: DEFAULT_REASONING_EFFORT,
   }
 }
 

@@ -3,6 +3,7 @@ import 'fake-indexeddb/auto'
 import { describe, expect, it } from 'vitest'
 import { activeLlm, SETTINGS_STORAGE_KEY } from '../src/config'
 import { appendCue, appendSegments, createSession, finalizeSession, listSessions } from '../src/db'
+import { LLM_EFFORT_UNSUPPORTED } from '../src/llm/check'
 import { NOT_WHITELISTED_MESSAGE } from '../src/providers'
 import { capError } from '../src/ui/settings'
 import {
@@ -114,6 +115,32 @@ describe('設定 > AI provider records', () => {
     await click($('[data-testid="test-provider"]'))
     expect(h.controller.calls.some((c) => c.name === 'testLlm')).toBe(true)
     expect(h.overlays.toasts.at(-1)).toEqual({ message: '接続できました', tone: 'success' })
+  })
+
+  it('考える量 select (SPEC §8): five choices, default 最小, saved with the record; test note in the toast', async () => {
+    const h = await harness()
+    await openLlmList(h)
+    await click($('[data-record]'))
+    const sel = $('[data-field="reasoningEffort"]')
+    expect(sel.getAttribute('label')).toBe('考える量')
+    expect([...sel.querySelectorAll('ion-select-option')].map((o) => o.textContent)).toEqual([
+      '自動（送らない）',
+      '最小',
+      '低',
+      '中',
+      '高',
+    ])
+    expect(activeLlm(h.store.get().settings)?.reasoningEffort).toBe('minimal')
+    await ion(sel, 'ionChange', { value: 'high' })
+    await click($('[data-testid="save-provider"]'))
+    expect(activeLlm(h.store.get().settings)?.reasoningEffort).toBe('high')
+    expect(JSON.parse(h.kv.data[SETTINGS_STORAGE_KEY] ?? '{}').llmProviders[0].reasoningEffort).toBe('high')
+    h.controller.testLlm = async () => ({ ok: true, message: '接続できました', note: LLM_EFFORT_UNSUPPORTED })
+    await click($('[data-testid="test-provider"]'))
+    expect(h.overlays.toasts.at(-1)).toEqual({
+      message: `接続できました（${LLM_EFFORT_UNSUPPORTED}）`,
+      tone: 'success',
+    })
   })
 
   it('STT page: language pinned needs a code; mic toggle writes settings', async () => {

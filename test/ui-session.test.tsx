@@ -1,10 +1,18 @@
 // @vitest-environment happy-dom
 import 'fake-indexeddb/auto'
 import { describe, expect, it } from 'vitest'
-import { listSessions, type SegmentRow, type SessionRow } from '../src/db'
+import {
+  appendSegments,
+  createSession,
+  finalizeSession,
+  listSessions,
+  type SegmentRow,
+  type SessionRow,
+} from '../src/db'
 import { CAPTIONS_ONLY_ID } from '../src/modes'
 import { STATUS_TEXT } from '../src/status'
 import { fmtClock, fmtCost, PARAGRAPH_CHARS, sessionText, toTurns } from '../src/ui/format'
+import { EXPORT_ERROR } from '../src/ui/sessions'
 import { $, byText, click, configured, disabled, harness, input, ion, settle, top } from './helpers/ui'
 
 describe('format', () => {
@@ -264,5 +272,71 @@ describe('live session view', () => {
     await click($('[data-testid="delete-session"]'))
     expect(await listSessions(h.db)).toHaveLength(0)
     expect($('[data-testid="sessions-empty"]')).toBeTruthy()
+  })
+})
+
+describe('session export (SPEC §11, Q14)', () => {
+  async function openDetail() {
+    const h = await harness()
+    await createSession(h.db, {
+      id: 's1',
+      modeId: 'conversation',
+      modeName: '会話',
+      startedAt: 1000,
+      endedAt: null,
+      lastActiveAt: 1000,
+      state: {
+        cueState: 'on',
+        cuePausedUntil: null,
+        summary: '',
+        summarizedThrough: 0,
+        recordingDesired: false,
+        lastRecapAt: null,
+        prepNote: '',
+      },
+      gaps: [],
+      llmCalls: 0,
+      costUsd: 0,
+    })
+    await appendSegments(h.db, [{ sessionId: 's1', at: 1100, text: 'こんにちは', speaker: 'other' }], 1100)
+    await finalizeSession(h.db, 's1', 2000)
+    await h.store.refreshSessions()
+    h.env.nav.selectTab('sessions')
+    await settle()
+    await click($('[data-session]'))
+    await settle()
+    return h
+  }
+  const setNav = (key: 'clipboard' | 'share', value: unknown) =>
+    Object.defineProperty(navigator, key, { value, configurable: true, writable: true })
+
+  it('no Clipboard API → clear toast, not a raw error; a rejected copy or share → its own toast; share cancel is silent', async () => {
+    const h = await openDetail()
+    setNav('share', undefined)
+    setNav('clipboard', undefined)
+    await click($('[data-testid="export"]'))
+    expect(h.overlays.toasts.at(-1)).toEqual({ message: EXPORT_ERROR.noClipboard, tone: 'danger' })
+    setNav('clipboard', { writeText: () => Promise.reject(new DOMException('denied', 'NotAllowedError')) })
+    await click($('[data-testid="export"]'))
+    expect(h.overlays.toasts.at(-1)).toEqual({ message: EXPORT_ERROR.copy, tone: 'danger' })
+    let copied = ''
+    setNav('clipboard', {
+      writeText: async (t: string) => {
+        copied = t
+      },
+    })
+    await click($('[data-testid="export"]'))
+    expect(h.overlays.toasts.at(-1)).toEqual({ message: 'コピーしました', tone: 'success' })
+    expect(copied).toContain('こんにちは')
+    setNav('share', () => Promise.reject(new TypeError('share failed')))
+    h.overlays.chooseAnswers.push('share')
+    await click($('[data-testid="export"]'))
+    expect(h.overlays.toasts.at(-1)).toEqual({ message: EXPORT_ERROR.share, tone: 'danger' })
+    const n = h.overlays.toasts.length
+    setNav('share', () => Promise.reject(new DOMException('cancel', 'AbortError')))
+    h.overlays.chooseAnswers.push('share')
+    await click($('[data-testid="export"]'))
+    expect(h.overlays.toasts).toHaveLength(n)
+    setNav('share', undefined)
   })
 })

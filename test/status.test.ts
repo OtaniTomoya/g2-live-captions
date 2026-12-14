@@ -38,3 +38,14 @@ describe('status texts fit one status line at the narrowest width', () => {
     })
   }
 })
+
+describe('micOff wording matches the resume gesture (SPEC §5.4, §5.8)', () => {
+  it('the paused screen resumes by CLICK (タップ), so micOff says タップ, never 長押し', () => {
+    expect(STATUS_TEXT.micOff).toBe('■ マイク停止中 タップで再開')
+    expect(STATUS_TEXT.micOff).not.toContain('長押し')
+  })
+  it('sttService is distinct from the network reconnecting text', () => {
+    expect(STATUS_TEXT.sttService).toBe('▲ 音声認識サービス障害')
+    expect(STATUS_TEXT.sttService).not.toBe(STATUS_TEXT.reconnecting)
+  })
+})

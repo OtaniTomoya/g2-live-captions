@@ -38,7 +38,7 @@ export class FakeSocket {
 
   constructor(
     readonly args: Record<string, unknown> & {
-      shouldReconnect?: (e: { code: number }) => boolean
+      shouldReconnect?: (e: { code: number; reason?: string }) => boolean
       abortSignal?: AbortSignal
     },
   ) {}
@@ -82,10 +82,10 @@ export class FakeSocket {
     this.handlers.open?.()
   }
   /** Server/network close. Returns whether the SDK would reconnect. */
-  serverClose(code = 1006): boolean {
+  serverClose(code = 1006, reason = ''): boolean {
     this.readyState = 3
-    const again = this.args.shouldReconnect ? this.args.shouldReconnect({ code }) : code !== 1000
-    this.handlers.close?.({ code })
+    const again = this.args.shouldReconnect ? this.args.shouldReconnect({ code, reason }) : code !== 1000
+    this.handlers.close?.({ code, reason })
     return again && !this.aborted
   }
   /** Handshake failure / timeout. Returns whether the SDK would retry (only abort stops it). */

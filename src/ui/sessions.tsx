@@ -62,6 +62,13 @@ export function SessionsPage() {
 
 type Detail = { session: SessionRow; segments: SegmentRow[]; cues: CueRow[] }
 
+/** Export failure toasts (SPEC §11). */
+export const EXPORT_ERROR = {
+  noClipboard: 'この端末ではコピーできません',
+  copy: 'コピーできませんでした',
+  share: '共有できませんでした',
+} as const
+
 export function SessionDetailPage({ id }: { id: string }) {
   const env = useEnv()
   const [d, setD] = useState<Detail | null | undefined>(undefined)
@@ -91,14 +98,26 @@ export function SessionDetailPage({ id }: { id: string }) {
           ],
         })
       : 'copy'
-    try {
-      if (choice === 'copy') {
+    if (choice === 'copy') {
+      // The Even app WebView may lack the Clipboard API (SPEC §11, Q14): say so instead of a raw error.
+      if (typeof navigator.clipboard?.writeText !== 'function') {
+        env.overlays.toast(EXPORT_ERROR.noClipboard, 'danger')
+        return
+      }
+      try {
         await navigator.clipboard.writeText(text())
         env.overlays.toast('コピーしました', 'success')
-      } else if (choice === 'share') await navigator.share({ title: s.modeName, text: text() })
-    } catch (e) {
-      if (e instanceof Error && e.name === 'AbortError') return
-      env.overlays.toast(errorText(e, env), 'danger')
+      } catch {
+        env.overlays.toast(EXPORT_ERROR.copy, 'danger')
+      }
+    } else if (choice === 'share') {
+      try {
+        await navigator.share({ title: s.modeName, text: text() })
+      } catch (e) {
+        // The user closed the share sheet: not a failure.
+        if (e instanceof Error && e.name === 'AbortError') return
+        env.overlays.toast(EXPORT_ERROR.share, 'danger')
+      }
     }
   }
 

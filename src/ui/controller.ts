@@ -100,7 +100,8 @@ export interface ControllerState {
 }
 
 export type TestResult =
-  { readonly ok: true; readonly message: string } | { readonly ok: false; readonly message: string }
+  | { readonly ok: true; readonly message: string; readonly note?: string }
+  | { readonly ok: false; readonly message: string }
 
 export interface StartOptions {
   readonly modeId: string

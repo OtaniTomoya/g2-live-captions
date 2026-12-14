@@ -169,6 +169,24 @@ export class AudioTimeline {
 
 type EngineState = 'idle' | 'connecting' | 'open' | 'reconnecting' | 'gaveUp' | 'error' | 'stopped'
 
+/** WS close codes that mean the server failed (RFC 6455 / IANA: internal error, restart, try later, bad gateway). */
+const SERVICE_CLOSE_CODES: ReadonlySet<number> = new Set([1011, 1012, 1013, 1014])
+/** Deepgram 1011 reasons caused by the client side (no audio / no frames), not by the service. */
+const CLIENT_SIDE_REASON = /NET-0001|NET-0002|no_audio_timeout/i
+
+/**
+ * SPEC §5.8 `sttService`: an SDK close or error event that shows a server-side failure — handshake
+ * HTTP 5xx (`statusCode`, exposed in Node only) or a WS close 1011–1014 that Deepgram did not
+ * attribute to missing client audio.
+ */
+export function isServiceFailure(e: unknown): boolean {
+  if (!e || typeof e !== 'object') return false
+  const ev = e as { statusCode?: unknown; code?: unknown; reason?: unknown }
+  if (typeof ev.statusCode === 'number' && ev.statusCode >= 500 && ev.statusCode < 600) return true
+  if (typeof ev.code !== 'number' || !SERVICE_CLOSE_CODES.has(ev.code)) return false
+  return !(typeof ev.reason === 'string' && CLIENT_SIDE_REASON.test(ev.reason))
+}
+
 /**
  * Creates the engine. `createClientFn` exists so the connection test and tests can share code;
  * production uses the SDK client.
@@ -203,6 +221,8 @@ class DeepgramStt implements SttEngine {
   private closedThrough = -1
   private partialShown = false
   private stallDropped = 0
+  /** Why the current recovery started (SPEC §5.8 `sttService` vs network). */
+  private cause: 'network' | 'service' = 'network'
 
   constructor(
     private readonly record: SttSettings,
@@ -267,7 +287,7 @@ class DeepgramStt implements SttEngine {
         reconnectAttempts: SDK_RECONNECT_ATTEMPTS,
         connectionTimeoutInSeconds: CONNECT_TIMEOUT_S,
         abortSignal: abort.signal,
-        shouldReconnect: () => this.onShouldReconnect(g),
+        shouldReconnect: (e: unknown) => this.onShouldReconnect(g, e),
       })
     } catch {
       if (g !== this.gen) return
@@ -283,8 +303,8 @@ class DeepgramStt implements SttEngine {
     this.socket = socket
     socket.on('open', () => g === this.gen && this.onOpen())
     socket.on('message', (m) => g === this.gen && this.onMessage(m))
-    socket.on('close', () => this.onSdkClose(g))
-    socket.on('error', () => this.onSdkError(g))
+    socket.on('close', (e: unknown) => this.onSdkClose(g, e))
+    socket.on('error', (e: unknown) => this.onSdkError(g, e))
     try {
       socket.connect()
     } catch {
@@ -321,9 +341,9 @@ class DeepgramStt implements SttEngine {
    *  - failed URL/socket creation: `error` only.
    * Each failure is counted once; the echo is skipped (flags also expire after the current run).
    */
-  private onShouldReconnect(g: number): boolean {
+  private onShouldReconnect(g: number, e?: unknown): boolean {
     if (g !== this.gen) return false
-    const gaveUp = this.endCycle(g)
+    const gaveUp = this.endCycle(g, isServiceFailure(e))
     this.skipClose = true
     queueMicrotask(() => {
       this.skipClose = false
@@ -331,30 +351,35 @@ class DeepgramStt implements SttEngine {
     return !gaveUp
   }
 
-  private onSdkClose(g: number): void {
+  private onSdkClose(g: number, e?: unknown): void {
     if (g !== this.gen) return
     if (this.skipClose) {
       this.skipClose = false
       return
     }
-    this.endCycle(g)
+    this.endCycle(g, isServiceFailure(e))
     this.skipError = true
     queueMicrotask(() => {
       this.skipError = false
     })
   }
 
-  private onSdkError(g: number): void {
+  private onSdkError(g: number, e?: unknown): void {
     if (g !== this.gen) return
     if (this.skipError) {
       this.skipError = false
+      // Handshake 5xx: the synthetic close already counted this cycle; only its cause is relabelled.
+      if (this.state === 'reconnecting' && isServiceFailure(e) && this.cause !== 'service') {
+        this.cause = 'service'
+        this.status({ kind: 'reconnecting', failedCycles: this.budget.failedCycles, cause: 'service' })
+      }
       return
     }
-    this.endCycle(g)
+    this.endCycle(g, isServiceFailure(e))
   }
 
   /** Records the end of the current cycle. Returns true when the engine gave up (or is not running). */
-  private endCycle(g: number): boolean {
+  private endCycle(g: number, service = false): boolean {
     if (g !== this.gen) return true
     if (this.state === 'gaveUp' || this.state === 'stopped' || this.state === 'error') return true
     this.stopKeepalive()
@@ -366,7 +391,8 @@ class DeepgramStt implements SttEngine {
       return true
     }
     this.state = 'reconnecting'
-    this.status({ kind: 'reconnecting', failedCycles: this.budget.failedCycles })
+    this.cause = service ? 'service' : 'network'
+    this.status({ kind: 'reconnecting', failedCycles: this.budget.failedCycles, cause: this.cause })
     this.armDeadline(g)
     return false
   }
@@ -593,13 +619,14 @@ function safeClose(socket: LiveSocket): void {
 /** §8 test connection: open + close one stream. Never reports a key, URL or raw error. */
 export type SttTestResult =
   | { readonly result: 'ok'; readonly message: string }
-  | { readonly result: 'auth' | 'network' | 'timeout' | 'config'; readonly message: string }
+  | { readonly result: 'auth' | 'network' | 'service' | 'timeout' | 'config'; readonly message: string }
 
 export const STT_TEST_MESSAGE = {
   ok: '接続できました',
   config: 'キーまたは接続先が未設定です',
   auth: '接続を拒否されました。APIキーと接続先を確認してください',
   network: 'ネットワークに接続できません。通信状態を確認してください',
+  service: '音声認識サービスで障害が起きています。時間をおいて再試行してください',
   timeout: '応答がありません。時間をおいて再試行してください',
 } as const
 
@@ -617,7 +644,7 @@ export async function testSttConnection(
   let timer: ReturnType<typeof setTimeout> | null = null
   let closeTimer: ReturnType<typeof setTimeout> | null = null
   let settled = false
-  const fail = (kind: 'auth' | 'network' | 'timeout'): SttTestResult => ({
+  const fail = (kind: 'auth' | 'network' | 'service' | 'timeout'): SttTestResult => ({
     result: kind,
     message: STT_TEST_MESSAGE[kind],
   })
@@ -675,7 +702,7 @@ export async function testSttConnection(
     if (e?.message === 'TIMEOUT') return fail('timeout')
     const sc = e?.statusCode
     if (sc === 401 || sc === 403) return fail('auth')
-    if (typeof sc === 'number' && sc >= 500) return fail('network')
+    if (typeof sc === 'number' && sc >= 500) return fail('service')
     // Browsers hide the handshake status: an online, opaque rejection is almost always key/host.
     return fail('auth')
   }

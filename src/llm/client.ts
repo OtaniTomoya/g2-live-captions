@@ -1,7 +1,16 @@
 import OpenAI, { APIConnectionTimeoutError, APIError } from 'openai'
 import { zodResponseFormat, zodTextFormat } from 'openai/helpers/zod'
 import type { ZodType } from 'zod'
-import { activeLlm, credentialFor, originOf, redact, type Settings, validateLlmRecord } from '../config'
+import {
+  activeLlm,
+  credentialFor,
+  type LlmApiStyle,
+  originOf,
+  type ReasoningEffort,
+  redact,
+  type Settings,
+  validateLlmRecord,
+} from '../config'
 import { CUSTOM_PRESET_ID, isAllowedOrigin } from '../providers'
 
 /**
@@ -73,6 +82,44 @@ export interface TransportOptions {
   readonly fetch?: typeof globalThis.fetch | undefined
   readonly timers?: Timers | undefined
   readonly deadlineMs?: number | undefined
+  /** A request was retried without the 考える量 parameter (model rejected it; SPEC §8). */
+  readonly onEffortUnsupported?: (() => void) | undefined
+}
+
+/** Effort-param style per origin (SPEC §8 考える量 table). Absent origin = OpenAI style. */
+type EffortStyle = 'reasoning_effort' | 'reasoning_object' | 'none'
+const EFFORT_STYLE: Readonly<Record<string, EffortStyle>> = {
+  'https://openrouter.ai': 'reasoning_object',
+  'https://api.anthropic.com': 'none',
+}
+/** Origins whose reasoning_effort takes only low/medium/high: minimal is sent as low. */
+const NO_MINIMAL_ORIGINS: ReadonlySet<string> = new Set([
+  'https://api.x.ai',
+  'https://api.groq.com',
+  'https://api.together.xyz',
+  'https://api.fireworks.ai',
+])
+
+/**
+ * Request-body fields for 考える量 (SPEC §8): `{}` for auto or a provider without the parameter.
+ * Chat: `reasoning_effort`, or `reasoning:{effort}` on OpenRouter; Responses: `reasoning:{effort}`.
+ */
+export function reasoningParams(
+  origin: string,
+  apiStyle: LlmApiStyle,
+  effort: ReasoningEffort,
+): Record<string, unknown> {
+  if (effort === 'auto') return {}
+  const style = EFFORT_STYLE[origin] ?? 'reasoning_effort'
+  if (style === 'none') return {}
+  const value = effort === 'minimal' && NO_MINIMAL_ORIGINS.has(origin) ? 'low' : effort
+  if (apiStyle === 'responses' || style === 'reasoning_object') return { reasoning: { effort: value } }
+  return { reasoning_effort: value }
+}
+
+/** A 400 that names the reasoning/effort parameter (non-reasoning model or unsupported value). */
+function rejectsEffort(e: unknown): boolean {
+  return e instanceof APIError && e.status === 400 && /reasoning|effort/i.test(e.message)
 }
 
 /** Origins whose chat API wants `max_completion_tokens` (rejects `max_tokens` on reasoning models). */
@@ -180,6 +227,8 @@ async function consume<T>(
 export function createLlmTransport(getSettings: () => Settings, opts: TransportOptions = {}): LlmTransport {
   const timers = opts.timers ?? realTimers
   const deadlineMs = opts.deadlineMs ?? LLM_DEADLINE_MS
+  /** Records (id + origin + model + effort) whose model rejected the effort param: not sent again this run. */
+  const noEffort = new Set<string>()
 
   async function run(call: LlmCall, user: AbortSignal, onText: ((t: string) => void) | null): Promise<string> {
     const res = resolveRecord(getSettings())
@@ -204,6 +253,19 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
         defaultHeaders: key === null ? { Authorization: null } : undefined,
       })
       const reqOpts = { signal }
+      const effortKey = JSON.stringify([r.id, origin, r.model, r.reasoningEffort])
+      const effort = noEffort.has(effortKey) ? {} : reasoningParams(origin, r.apiStyle, r.reasoningEffort)
+      /** Sends with the effort fields; a 400 naming them → once more without, remembered (SPEC §8). */
+      const send = async <T>(make: (extra: Record<string, unknown>) => Promise<T>): Promise<T> => {
+        try {
+          return await abortable(make(effort), signal)
+        } catch (e) {
+          if (Object.keys(effort).length === 0 || !rejectsEffort(e) || signal.aborted) throw e
+          noEffort.add(effortKey)
+          opts.onEffortUnsupported?.()
+          return await abortable(make({}), signal)
+        }
+      }
       if (r.apiStyle === 'responses') {
         const text =
           call.schema === undefined
@@ -222,10 +284,10 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
           ...(text ? { text } : {}),
         }
         if (onText === null) {
-          const out = await abortable(client.responses.create({ ...body, stream: false }, reqOpts), signal)
+          const out = await send((x) => client.responses.create({ ...body, ...x, stream: false }, reqOpts))
           return out.output_text ?? ''
         }
-        const stream = await abortable(client.responses.create({ ...body, stream: true }, reqOpts), signal)
+        const stream = await send((x) => client.responses.create({ ...body, ...x, stream: true }, reqOpts))
         return await consume(
           stream,
           signal,
@@ -258,10 +320,10 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
         ...(response_format ? { response_format } : {}),
       }
       if (onText === null) {
-        const out = await abortable(client.chat.completions.create({ ...body, stream: false }, reqOpts), signal)
+        const out = await send((x) => client.chat.completions.create({ ...body, ...x, stream: false }, reqOpts))
         return out.choices[0]?.message?.content ?? ''
       }
-      const stream = await abortable(client.chat.completions.create({ ...body, stream: true }, reqOpts), signal)
+      const stream = await send((x) => client.chat.completions.create({ ...body, ...x, stream: true }, reqOpts))
       return await consume(stream, signal, (c) => c.choices[0]?.delta?.content ?? '', onText)
     } catch (e) {
       throw classify(e, user, dl.signal, scrub)

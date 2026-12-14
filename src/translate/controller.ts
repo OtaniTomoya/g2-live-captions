@@ -567,7 +567,8 @@ export class TranslateController implements AppController {
 
   async testLlm(record: LlmRecord): Promise<TestResult> {
     const r = await (this.d.testLlm ?? testLlmConnection)(record, this.d.getSettings())
-    return r.ok ? { ok: true, message: r.message } : { ok: false, message: r.message }
+    if (!r.ok) return { ok: false, message: r.message }
+    return r.note ? { ok: true, message: r.message, note: r.note } : { ok: true, message: r.message }
   }
 
   async testStt(record: SttRecord): Promise<TestResult> {

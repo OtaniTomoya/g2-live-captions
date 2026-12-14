@@ -26,6 +26,8 @@ export const LLM_FAILURE_MESSAGE: Readonly<Record<LlmFailure, string>> = {
 }
 
 export const LLM_TEST_OK = '接続できました'
+/** Test OK, but the model rejected the 考える量 parameter (SPEC §8): shown as a note. */
+export const LLM_EFFORT_UNSUPPORTED = 'このモデルは考える量の指定に対応していません'
 export const LLM_TEST_MAX_TOKENS = 16
 
 /** Settings in which `record` is the active LLM record (unsaved form drafts included). */
@@ -41,9 +43,21 @@ export async function testLlmConnection(
   record: LlmRecord,
   settings: Settings,
   opts: TransportOptions & { signal?: AbortSignal; transport?: LlmTransport } = {},
-): Promise<{ readonly ok: boolean; readonly message: string }> {
+): Promise<{ readonly ok: boolean; readonly message: string; readonly note?: string }> {
   const s = withActiveLlm(settings, record)
-  const transport = opts.transport ?? createLlmTransport(() => s, opts)
+  let effortUnsupported = false
+  const transport =
+    opts.transport ??
+    createLlmTransport(() => s, {
+      ...opts,
+      onEffortUnsupported: () => {
+        effortUnsupported = true
+      },
+    })
+  const okResult = () =>
+    effortUnsupported
+      ? { ok: true, message: LLM_TEST_OK, note: LLM_EFFORT_UNSUPPORTED }
+      : { ok: true, message: LLM_TEST_OK }
   const pre = transport.preflight()
   if (pre !== null) return { ok: false, message: LLM_FAILURE_MESSAGE[pre] }
   try {
@@ -51,10 +65,10 @@ export async function testLlmConnection(
       { kind: 'action', system: 'Reply with OK.', user: 'OK', maxTokens: LLM_TEST_MAX_TOKENS },
       opts.signal ?? new AbortController().signal,
     )
-    return { ok: true, message: LLM_TEST_OK }
+    return okResult()
   } catch (e) {
     const reason: LlmFailure = e instanceof LlmError ? e.reason : 'network'
-    if (reason === 'empty') return { ok: true, message: LLM_TEST_OK }
+    if (reason === 'empty') return okResult()
     return { ok: false, message: LLM_FAILURE_MESSAGE[reason] }
   }
 }

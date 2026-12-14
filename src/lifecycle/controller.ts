@@ -21,6 +21,8 @@ import {
   checkpoint,
   createSession,
   finalizeSession,
+  heartbeat,
+  lastAlive,
   persists,
   recoverSessions,
   type SegmentRow,
@@ -130,6 +132,8 @@ export const PAGE_WAIT_MS = 5000
 export const RESUME_CHECK_MS = 1500
 /** Checkpoint debounce: segments/state reach Dexie at most this long after they change (SPEC §10). */
 export const CHECKPOINT_MS = 2000
+/** Liveness write while recording (SPEC §10): at most this long without a write to the row. */
+export const HEARTBEAT_MS = 60_000
 /** No frames for this long before a foreground reopen = a recording gap (same as §5.7 no-input). */
 export const GAP_MIN_MS = 3000
 export const CUE_PAUSE_MS = 10 * 60_000
@@ -206,6 +210,9 @@ interface Run {
   engineStarted?: boolean
   dirty: boolean
   flushTimer: ReturnType<typeof setTimeout> | null
+  /** Time of the last write attempt to the session row (flush or heartbeat). */
+  lastWriteAt: number
+  heartbeatTimer: ReturnType<typeof setTimeout> | null
 }
 
 export class LifecycleController implements AppController {
@@ -336,7 +343,10 @@ export class LifecycleController implements AppController {
     }, REFUSAL_STATUS_MS)
   }
 
-  /** App start (SPEC §10): finalize stale unfinished sessions; offer the newest one < 15 min old. */
+  /**
+   * App start (SPEC §10): offer the newest eligible unfinished session (paused: any age; lost while
+   * recording: last alive < 15 min); every other unfinished one is finalized by recoverSessions.
+   */
   async init(): Promise<void> {
     let row: Awaited<ReturnType<typeof recoverSessions>>
     try {
@@ -352,7 +362,7 @@ export class LifecycleController implements AppController {
     if (this.disposed || this.d.translation?.active()) return
     if (!mode || !detail || this.run) {
       // Its mode was deleted (or the row vanished): nothing to resume it with; keep what was saved.
-      await finalizeSession(this.d.db, row.id, row.lastActiveAt).catch(() => {})
+      await finalizeSession(this.d.db, row.id, lastAlive(row)).catch(() => {})
       return
     }
     const st = row.state
@@ -369,7 +379,7 @@ export class LifecycleController implements AppController {
     })
     run.restored = true
     run.recordingDesired = st.recordingDesired
-    run.interruptedAt = st.recordingDesired ? row.lastActiveAt : null
+    run.interruptedAt = st.recordingDesired ? lastAlive(row) : null
     run.llmCalls = row.llmCalls
     run.summary = st.summary
     run.lastRecapAt = st.lastRecapAt
@@ -538,6 +548,8 @@ export class LifecycleController implements AppController {
       pendingRows: [],
       dirty: false,
       flushTimer: null,
+      lastWriteAt: this.now(),
+      heartbeatTimer: null,
     }
     return run
   }
@@ -657,12 +669,14 @@ export class LifecycleController implements AppController {
     if (this.sttBlocked) {
       if (this.stt === stt) await this.stopStt()
       run.phase = 'live'
+      this.armHeartbeat(run)
       return
     }
     const opened = run.mic
     await this.audio.start(opened)
     if (gen !== this.runGen || this.run !== run) return
     run.phase = 'live'
+    this.armHeartbeat(run)
     if (this.sttBlocked) {
       await this.audio.stop()
       return
@@ -765,6 +779,8 @@ export class LifecycleController implements AppController {
 
   private async finalizeRun(run: Run, reason: string): Promise<boolean> {
     this.run = null
+    if (run.heartbeatTimer !== null) clearTimeout(run.heartbeatTimer)
+    run.heartbeatTimer = null
     ++this.runGen
     this.awaitingPage = false
     this.engine.stop()
@@ -1129,6 +1145,7 @@ export class LifecycleController implements AppController {
     run.dirty = false
     if (rows.length === 0 && !dirty) return this.writes
     const at = this.now()
+    run.lastWriteAt = at
     const state = stateOf(run)
     const gaps = [...run.gaps]
     const llmCalls = run.llmCalls
@@ -1150,6 +1167,37 @@ export class LifecycleController implements AppController {
       }
       if (this.board.db) this.setStatus('db', null)
     })
+  }
+
+  /**
+   * Heartbeat (SPEC §10): while the run records, the row is written at least every HEARTBEAT_MS.
+   * A checkpoint inside the interval moves the next beat; pending work makes the beat a flush.
+   */
+  private armHeartbeat(run: Run): void {
+    if (!run.persisted || run.heartbeatTimer !== null) return
+    const delay = Math.max(0, run.lastWriteAt + HEARTBEAT_MS - this.now())
+    run.heartbeatTimer = setTimeout(() => {
+      run.heartbeatTimer = null
+      if (this.run !== run || this.disposed || run.phase !== 'live' || !run.recordingDesired) return
+      const at = this.now()
+      if (at - run.lastWriteAt >= HEARTBEAT_MS) {
+        if (run.dirty || run.pendingRows.length > 0) void this.flush(run)
+        else {
+          run.lastWriteAt = at
+          void this.write(async () => {
+            try {
+              await heartbeat(this.d.db, run.id, at)
+            } catch {
+              this.log('db', 'heartbeat failed')
+              this.setStatus('db', { severity: 'error', text: STATUS_TEXT.saveFailed })
+              return
+            }
+            if (this.board.db && !run.dirty && run.pendingRows.length === 0) this.setStatus('db', null)
+          })
+        }
+      }
+      this.armHeartbeat(run)
+    }, delay)
   }
 
   // ---- settings / store ---------------------------------------------------------------
@@ -1298,7 +1346,8 @@ export class LifecycleController implements AppController {
 
   async testLlm(record: LlmRecord): Promise<TestResult> {
     const r = await (this.d.testLlm ?? testLlmConnection)(record, this.d.getSettings())
-    return r.ok ? { ok: true, message: r.message } : { ok: false, message: r.message }
+    if (!r.ok) return { ok: false, message: r.message }
+    return r.note ? { ok: true, message: r.message, note: r.note } : { ok: true, message: r.message }
   }
 
   async testStt(record: SttRecord): Promise<TestResult> {
@@ -1497,6 +1546,10 @@ export class LifecycleController implements AppController {
     }
     const run = this.run
     ++this.runGen
+    if (run?.heartbeatTimer) {
+      clearTimeout(run.heartbeatTimer)
+      run.heartbeatTimer = null
+    }
     this.engine.stop()
     await Promise.all([this.stopResources(), run ? this.flush(run, true) : undefined])
     if (this.audio.current.kind === 'closeError') await this.audio.stop()

@@ -9,6 +9,8 @@ import {
   deleteAllData,
   deleteSession,
   finalizeSession,
+  heartbeat,
+  lastAlive,
   listSessions,
   loadModes,
   localDay,
@@ -114,6 +116,39 @@ describe('sessions', () => {
     expect((await db.sessions.get('old'))?.endedAt).not.toBeNull()
     expect((await db.sessions.get('fresh2'))?.endedAt).not.toBeNull()
     expect((await db.sessions.get('fresh'))?.endedAt).toBeNull()
+  })
+  it('recovery (owner 2026-12-14): a paused row is offered at any age; interrupted rows only within 15 min', async () => {
+    const now = 1000 * RESTORE_WINDOW_MS
+    const paused = (id: string, at: number): SessionRow => {
+      const r = session(id, at)
+      return { ...r, state: { ...r.state, recordingDesired: false } }
+    }
+    const withSeg = async (row: SessionRow) => {
+      await createSession(db, row)
+      await appendSegments(
+        db,
+        [{ sessionId: row.id, at: row.lastActiveAt, text: 'x', speaker: 'self' }],
+        row.lastActiveAt,
+      )
+    }
+    await withSeg(paused('pausedOld', now - 50 * RESTORE_WINDOW_MS))
+    await withSeg(session('lostOld', now - RESTORE_WINDOW_MS - 1))
+    expect((await recoverSessions(db, now))?.id).toBe('pausedOld')
+    expect((await db.sessions.get('lostOld'))?.endedAt).toBe(now - RESTORE_WINDOW_MS - 1)
+    // Several eligible rows: only the newest (by last alive time) is offered, the rest finalized.
+    await withSeg(session('lostFresh', now - 60_000))
+    expect((await recoverSessions(db, now))?.id).toBe('lostFresh')
+    expect((await db.sessions.get('pausedOld'))?.endedAt).not.toBeNull()
+  })
+  it('heartbeat counts as alive: last alive = max(lastActiveAt, aliveAt) for the window and the finalize time', async () => {
+    const now = 1000 * RESTORE_WINDOW_MS
+    await createSession(db, session('hb', now - 3 * RESTORE_WINDOW_MS))
+    await appendSegments(db, [{ sessionId: 'hb', at: 1, text: 'x', speaker: 'self' }], now - 3 * RESTORE_WINDOW_MS)
+    await heartbeat(db, 'hb', now - 60_000)
+    expect(lastAlive((await db.sessions.get('hb')) as SessionRow)).toBe(now - 60_000)
+    expect((await recoverSessions(db, now))?.id).toBe('hb')
+    expect(await recoverSessions(db, now + RESTORE_WINDOW_MS)).toBeNull()
+    expect((await db.sessions.get('hb'))?.endedAt).toBe(now - 60_000)
   })
   it('checkpointing via appends extends the restore window', async () => {
     await createSession(db, session('s', 0))

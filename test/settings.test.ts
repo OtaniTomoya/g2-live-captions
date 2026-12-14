@@ -213,3 +213,17 @@ describe('redaction', () => {
     expect(JSON.stringify(withoutKeys(withOpenAi()))).not.toMatch(/test-key/)
   })
 })
+
+describe('考える量 (SPEC §8): migration-free default', () => {
+  it('a stored LLM record without reasoningEffort (or with an unknown value) loads as minimal; new records too', () => {
+    const fresh = newLlmRecord('openai', 'r1')
+    expect(fresh.reasoningEffort).toBe('minimal')
+    const { reasoningEffort: _drop, ...old } = fresh
+    const s = parseSettings(
+      JSON.stringify({ version: 2, llmProviders: [old, { ...old, id: 'r2', reasoningEffort: 'xxl' }] }),
+    )
+    expect(s.llmProviders.map((r) => r.reasoningEffort)).toEqual(['minimal', 'minimal'])
+    const t = parseSettings(JSON.stringify({ version: 2, llmProviders: [{ ...fresh, reasoningEffort: 'auto' }] }))
+    expect(t.llmProviders[0]?.reasoningEffort).toBe('auto')
+  })
+})

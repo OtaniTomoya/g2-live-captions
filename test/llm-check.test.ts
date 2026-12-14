@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
 import { editRecordEndpoint, type LlmRecord, newLlmRecord, parseSettings, type Settings } from '../src/config'
-import { LLM_FAILURE_MESSAGE, LLM_TEST_MAX_TOKENS, LLM_TEST_OK, testLlmConnection } from '../src/llm/check'
+import {
+  LLM_EFFORT_UNSUPPORTED,
+  LLM_FAILURE_MESSAGE,
+  LLM_TEST_MAX_TOKENS,
+  LLM_TEST_OK,
+  testLlmConnection,
+} from '../src/llm/check'
 import { FAKE_LLM_KEY } from './helpers/ui'
 
 const settingsWith = (key: string): { s: Settings; r: LlmRecord } => {
@@ -57,5 +63,23 @@ describe('testLlmConnection (SPEC §8)', () => {
     const res = await testLlmConnection(none.r, none.s, { fetch: f as unknown as typeof fetch })
     expect(res).toEqual({ ok: false, message: LLM_FAILURE_MESSAGE.noKey })
     expect(f).not.toHaveBeenCalled()
+  })
+
+  it('model rejecting 考える量 → still OK, with the note (SPEC §8)', async () => {
+    const { s, r } = settingsWith(FAKE_LLM_KEY)
+    const fetchFn = vi.fn(async (_i: RequestInfo | URL, init?: RequestInit) =>
+      String(init?.body).includes('reasoning_effort')
+        ? new Response('{"error":{"message":"reasoning_effort is not supported"}}', {
+            status: 400,
+            headers: { 'content-type': 'application/json' },
+          })
+        : chatOk('OK'),
+    )
+    expect(await testLlmConnection(r, s, { fetch: fetchFn as unknown as typeof fetch })).toEqual({
+      ok: true,
+      message: LLM_TEST_OK,
+      note: LLM_EFFORT_UNSUPPORTED,
+    })
+    expect(fetchFn).toHaveBeenCalledTimes(2)
   })
 })

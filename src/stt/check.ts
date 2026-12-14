@@ -11,7 +11,7 @@ export function sttStatusLine(s: SttStatus): Status | null {
     case 'listening':
       return { severity: 'info', text: STATUS_TEXT.listening }
     case 'reconnecting':
-      return { severity: 'warn', text: STATUS_TEXT.reconnecting }
+      return { severity: 'warn', text: s.cause === 'service' ? STATUS_TEXT.sttService : STATUS_TEXT.reconnecting }
     case 'gaveUp':
       return { severity: 'error', text: STATUS_TEXT.sttGaveUp }
     case 'error':
