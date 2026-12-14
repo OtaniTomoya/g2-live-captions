@@ -13,6 +13,7 @@ import { parseFold, parseMinutes, summaryUserPrompt } from '../src/cues/prompts'
 import {
   AppDB,
   addUsage,
+  appendMinutes,
   appendMinutesIfSaved,
   createSession,
   deleteAllData,
@@ -343,6 +344,27 @@ const row = (sessionId: string, at: number, kind: MinuteRow['kind'], text: strin
 })
 
 describe('storage and export (SPEC §18.3, M7)', () => {
+  it('M4: a middle insert failure rolls back the whole batch before an ordered retry', async () => {
+    const existing = row('other', 1, 'topic', '既存')
+    const id = await db.minutes.add({ ...existing })
+    const batch = [row('a', 10, 'topic', '話題'), row('a', 10, 'qa', '質問'), row('a', 10, 'todo', '次の作業')]
+    // Force a real IndexedDB key conflict on just the middle row, without changing the queued data.
+    const collide = (_key: unknown, item: MinuteRow) => (item.kind === 'qa' ? id : undefined)
+    db.minutes.hook('creating', collide)
+    try {
+      await expect(appendMinutes(db, batch)).rejects.toMatchObject({ name: 'BulkError' })
+    } finally {
+      db.minutes.hook.creating.unsubscribe(collide)
+    }
+    expect(await db.minutes.toArray()).toEqual([{ ...existing, id }])
+    expect(batch.every((item) => item.id === undefined)).toBe(true)
+
+    await appendMinutes(db, batch)
+    const saved = await db.minutes.toArray()
+    expect(saved).toMatchObject([{ ...existing, id }, ...batch])
+    expect(batch.every((item) => item.id === undefined)).toBe(true)
+  })
+
   it('detail lists rows in time order; append only while the row exists; delete / データ削除 remove them', async () => {
     await createSession(db, session('a'))
     expect(await appendMinutesIfSaved(db, [row('a', 20, 'qa', 'Q2'), row('a', 10, 'topic', 'T1')])).toBe(true)
