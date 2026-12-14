@@ -1,8 +1,8 @@
-# 翻訳ビルド（v0.2.0）実機での入れ方と確認手順
+# 翻訳ビルド（v0.2.1）実機での入れ方と確認手順
 
 この版は「翻訳」だけを先に使えるようにしたビルドです（SPEC §16）。外国語の発話は日本語に、日本語の発話は英語に翻訳してグラスに出します。
 
-- パッケージ: `g2-live-captions-translate-0.2.0.ehpk`（プロジェクトファイルの `g2-live-captions/` フォルダ）
+- パッケージ: `g2-live-captions-translate-0.2.1.ehpk`（プロジェクトファイルの `g2-live-captions/` フォルダ）
 - 作り直す場合: `npm ci && npm run pack`（`g2-live-captions.ehpk` ができます。`evenhub pack app.json dist -o … --sdk-ver 0.0.16`）
 - 必要な Even アプリ: 2.2.10 以上（パッケージの `min_app_version`。SDK 0.0.16 から CLI が決めた値）
 
@@ -35,11 +35,11 @@ CLI で登録する場合（自分のアカウントでログインが必要）:
 
 ```bash
 npx evenhub login
-npx evenhub create g2-live-captions-translate-0.2.0.ehpk --name "G2 Live Captions" --tagline "学会向けリアルタイム翻訳"
+npx evenhub create g2-live-captions-translate-0.2.1.ehpk --name "G2 Live Captions" --tagline "学会向けリアルタイム翻訳"
 # 2回目以降のビルド: npx evenhub upload <file.ehpk>
 ```
 
-`create` はアプリと最初の Draft ビルドを作ります。ベータとして入れる場合は `npx evenhub promote 0.2.0 --to beta` と `npx evenhub testers add <自分のメール>` が必要です（README: ベータのインストールには Active な招待とベータ チャンネル上のビルドが必要）。
+`create` はアプリと最初の Draft ビルドを作ります。ベータとして入れる場合は `npx evenhub promote 0.2.1 --to beta` と `npx evenhub testers add <自分のメール>` が必要です（README: ベータのインストールには Active な招待とベータ チャンネル上のビルドが必要）。
 
 ## 2. キーの入力（初回だけ）
 
@@ -61,7 +61,7 @@ npx evenhub create g2-live-captions-translate-0.2.0.ehpk --name "G2 Live Caption
 | D3 | 英語の音声（動画などでよい）を流す | 下段に英語の途中経過（暗め）、文の終わりごとに中段に日本語訳（明るく大きく）、上段に原文（暗め） |
 | D4 | 日本語で話す | 原文に日本語、訳に英語が出る。スマホの一覧に「日→英」で残る |
 | D5 | ダブルタップ | 翻訳が止まり開始画面に戻る。もう一度ダブルタップでアプリ終了の確認 |
-| D6 | スマホで「翻訳を開始」→ マイクを「スマホ」に切り替え → 画面ロック1分 → 解除 | 止まらずに続く。止まったらスマホで開き直すと自動でマイクを開き直す |
+| D6 | スマホで「翻訳を開始」→ マイクを「スマホ」に切り替え → 画面ロック1分 → 解除 | 止まらずに続く。止まったらスマホで開き直すと自動でマイクを開き直す（音声が1.5秒届かないときも開き直す） |
 
 おかしいときの見どころ:
 
@@ -69,5 +69,7 @@ npx evenhub create g2-live-captions-translate-0.2.0.ehpk --name "G2 Live Caption
 - 「翻訳できませんでした」が続く → 設定 → AI の接続テスト。モデル名が正しいか。
 - 認識が止まった → グラスを長押し（音声認識に再接続）、またはスマホの「音声認識に再接続」。
 - 訳が遅い → 速いモデル（小さいモデル）に変える。訳は2件まで同時に頼み、溜まったら同じ方向の文をまとめて訳します。
+- 状態行に「▲ 翻訳が追いつかず一部省略」→ AIの応答が話す速さに追いついていません。待ちが6件を超えると古いものから訳さずに飛ばします（スマホの一覧に「追いつかないため省略」）。速いモデルに変えてください。
+- 「▲ 設定が未完了（スマホで設定）」で翻訳が止まった → 翻訳中に音声認識の接続先を削除した、またはキーを消したときに出ます。設定し直してから開始してください。
 
 翻訳の内容はどこにも保存されません（アプリを閉じる・次に開始すると消えます）。
