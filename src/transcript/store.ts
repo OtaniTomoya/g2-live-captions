@@ -229,7 +229,8 @@ export class TranscriptStore {
     const segs = this.finalsSince(fromExclusive).segments.filter((s) => s.id <= toId)
     if (segs.length === 0) return null
     const last = segs[segs.length - 1] as Segment
-    return { text: segs.map((s) => s.text).join(''), speaker: last.speaker, fromId: (segs[0] as Segment).id, toId }
+    const text = segs.reduce((t, s) => (t === '' ? s.text : t + joiner(t, s.text) + s.text), '')
+    return { text, speaker: last.speaker, fromId: (segs[0] as Segment).id, toId }
   }
 
   /**
@@ -268,7 +269,12 @@ export class TranscriptStore {
     for (let i = start; i < this.segments.length; i++) {
       const seg = this.segments[i] as Segment
       takeGaps(seg.id)
-      if (hideSelf && seg.speaker === 'self') continue
+      if (hideSelf && seg.speaker === 'self') {
+        // Hidden self speech still separates the surrounding other-speaker turns.
+        const last = lines[lines.length - 1]
+        if (last) last.closed = true
+        continue
+      }
       const sp = displaySpeaker(seg.speaker)
       for (const sentence of splitSentences(seg.text)) {
         const last = lines[lines.length - 1]

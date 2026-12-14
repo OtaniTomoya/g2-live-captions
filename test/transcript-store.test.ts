@@ -125,6 +125,22 @@ describe('caption lines (SPEC §5.5)', () => {
     expect(splitSentences('はい。そうですか？ ok!')).toEqual(['はい。', 'そうですか？', 'ok!'])
   })
 
+  it('hidden self speech keeps the boundary between the other-speaker turns around it', () => {
+    const s = new TranscriptStore()
+    add(s, 'それは', 'other')
+    add(s, 'はい', 'self')
+    add(s, '違います', 'other')
+    expect(s.captionLines({ hideSelf: true }).map((l) => l.text)).toEqual(['それは', '違います'])
+    expect(s.captionLines().map((l) => l.text)).toEqual(['それは', 'はい', '違います'])
+    s.addFinal('ええ', 'self', 0, 0)
+    s.setPartial('でも', 'other', 0)
+    expect(s.captionLines({ hideSelf: true }).map((l) => [l.text, l.partial])).toEqual([
+      ['それは', ''],
+      ['違います', ''],
+      ['', 'でも'],
+    ])
+  })
+
   it('hidden self finals do not push the visible other line out of the window', () => {
     const s = new TranscriptStore()
     add(s, '相手の発言です。', 'other')
@@ -183,6 +199,14 @@ describe('cue engine accessors (SPEC §6)', () => {
     s.markUtteranceEnd()
     s.markUtteranceEnd()
     expect(s.lastUtterance()).toEqual({ text: '今何時ですか？', speaker: 'other', fromId: 2, toId: 3 })
+  })
+
+  it('lastUtterance joins Latin finals with a space', () => {
+    const s = new TranscriptStore()
+    add(s, 'What')
+    add(s, 'time is it?')
+    s.markUtteranceEnd()
+    expect(s.lastUtterance()?.text).toBe('What time is it?')
   })
 
   it('bounded memory: drops oldest finals and reports incomplete ranges', () => {
