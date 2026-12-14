@@ -92,6 +92,11 @@ export interface CueSessionStart {
   readonly lastRecapAt?: number | null
   /** Recording at start (default true). */
   readonly recording?: boolean
+  /**
+   * Restore (SPEC §10): newest finals put back into the unsummarized buffer as context only; they
+   * never count as unchecked text or trigger a check. The caller keeps them ≤ FOLD_AT chars.
+   */
+  readonly context?: readonly { readonly text: string; readonly speaker: Speaker; readonly at: number }[]
 }
 
 interface Question {
@@ -172,6 +177,7 @@ export class CueEngine {
     this.ctx = new ContextWindow()
     this.lastRecapAt = s.lastRecapAt ?? null
     this.ctx.restore(s.summary ?? '', this.lastRecapAt !== null)
+    for (const f of s.context ?? []) this.ctx.add(f.text, f.speaker, f.at)
     this.setCueState(s.cueState, s.cuePausedUntil ?? null)
     this.armSilence()
     this.armRecap()

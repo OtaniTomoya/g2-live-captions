@@ -794,3 +794,15 @@ describe('lifecycle', () => {
     expect(t.calls).toHaveLength(1)
   })
 })
+
+describe('restore context (SPEC §10)', () => {
+  it('restored finals are context only: no check by themselves, present in the next prompt', async () => {
+    startEngine({ summary: 'earlier summary', context: [{ text: '前回の数字は12%です。', speaker: 'other', at: T0 }] })
+    await advance(10_000)
+    expect(t.cue('cue')).toHaveLength(0)
+    await utter('それは何でしたっけ？')
+    const user = t.cue('cue')[0]?.call.user ?? ''
+    expect(user).toContain('前回の数字は12%です。')
+    expect(user).toContain('earlier summary')
+  })
+})
