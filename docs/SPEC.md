@@ -272,7 +272,7 @@ D1 English talk → ja on lens ≤ ~3 s after sentence end. D2 owner speaks ja �
 ## 17. Full build (owner request 2026-12-14: "今から全機能を作成して")
 One app = P0 (§§4–11, branch `lifecycle`) + translation mode (§16, branch `translate`). Branch `full` (base `lifecycle`, `translate` merged). §16 behaviour, lens and phone screen are unchanged except as below. Version 0.3.0.
 ### 17.1 Package
-- `package_id` `com.otanitomoya.g2livecaptions.full`, name `G2 Live Captions Full`, so it installs beside the 0.2.4 translation build (owner keeps 0.2.4 for the 12/14–17 conference). Own settings storage: keys entered again in this app. Id is merged back to the main one only on owner decision (§15). Permissions text covers captions, AI cues and translation.
+- `package_id` `com.otanitomoya.g2livecaptions.full`, name `G2 LiveCaptions Full` (evenhub pack caps names at 20 chars), so it installs beside the 0.2.4 translation build (owner keeps 0.2.4 for the 12/14–17 conference). Own settings storage: keys entered again in this app. Id is merged back to the main one only on owner decision (§15). Permissions text covers captions, AI cues and translation.
 ### 17.2 Glasses
 - Start (§5.1): SCROLL cycle = modes (startOrder, incl. 字幕のみ) then `翻訳` last. Label `翻訳` / sub-line `外国語→日本語　日本語→英語`. Never written to `activeModeId`; selection follows activeModeId as before (翻訳 only by SCROLL).
 - CLICK on `翻訳` → translation run at once (glasses mic, I-135), §16.2 running lens. Running: DOUBLE_CLICK stop → main Start with `翻訳` still selected; LONG_PRESS STT restart; CLICK nothing. §16.2's own Start screen and its DOUBLE_CLICK exit are not used in this build.

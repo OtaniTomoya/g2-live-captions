@@ -3,7 +3,7 @@
 字幕・AIキュー・会話の保存と、翻訳がひとつのアプリに入った版です（SPEC §17）。
 
 - パッケージ: `g2-live-captions-full-0.3.0.ehpk`（プロジェクトファイルの `g2-live-captions/` フォルダ）
-- アプリ名: **G2 Live Captions Full**（`com.otanitomoya.g2livecaptions.full`）
+- アプリ名: **G2 LiveCaptions Full**（`com.otanitomoya.g2livecaptions.full`）
 - 作り直す場合: `npm ci && npm run pack`（`g2-live-captions.ehpk` ができます）
 - 必要な Even アプリ: 2.2.10 以上
 
@@ -20,7 +20,7 @@ CLI で登録する場合（自分のアカウントでログインが必要）:
 
 ```bash
 npx evenhub login
-npx evenhub create g2-live-captions-full-0.3.0.ehpk --name "G2 Live Captions Full" --tagline "字幕・AIキュー・翻訳"
+npx evenhub create g2-live-captions-full-0.3.0.ehpk --name "G2 LiveCaptions Full" --tagline "字幕・AIキュー・翻訳"
 # 2回目以降のビルド: npx evenhub upload <file.ehpk>
 ```
 
