@@ -243,6 +243,7 @@ describe('engine (SPEC §18.2)', () => {
     expect(t.of('summary')[0]?.user).toContain('【頭】')
     expect(rows.flat().map((r) => [r.text, r.at])).toEqual([['冒頭', T0 - 2]])
     expect(engine.snapshot().minutesThroughAt).toBe(T0 - 2)
+    expect(of('context').at(-1)?.minutesThroughAt).toBe(T0 - 2)
     expect(engine.endMinutesJob()?.lines.map((l) => l.text[0])).toEqual(['い', 'は'])
   })
 

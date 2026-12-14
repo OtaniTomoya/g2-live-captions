@@ -855,6 +855,8 @@ export class CueEngine {
       this.backlog = this.backlog.slice(take)
       this.addMinutes(found, last.at)
       this.unblock('summary', rev)
+      this.pushStatus()
+      this.emitContext() // the controller checkpoints the moved cursor from this event
     }
     this.settle(ac, g, () => rev, work)
   }
