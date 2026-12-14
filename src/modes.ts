@@ -175,16 +175,22 @@ export function allModes(modes: readonly Mode[]): Mode[] {
   return [...modes, CAPTIONS_ONLY]
 }
 
-/** Groups by category in list order (I-092); empty category → その他; 字幕のみ last. */
-export function groupModes(modes: readonly Mode[]): { category: string; modes: Mode[] }[] {
-  const out: { category: string; modes: Mode[] }[] = []
-  for (const m of modes) {
-    const cat = isCaptionsOnly(m) ? '字幕' : m.category || 'その他'
-    const g = out.find((x) => x.category === cat)
-    if (g) g.modes.push(m)
-    else out.push({ category: cat, modes: [m] })
+/** Only the fixed 字幕のみ row has no category header (SPEC §11). */
+type ModeGroup = { category: string | null; modes: Mode[] }
+
+/** Preserve first-seen category order and the order within each category (I-092). */
+export function groupModes(modes: readonly Mode[]): ModeGroup[] {
+  const categories = new Map<string, Mode[]>()
+  for (const mode of modes) {
+    if (isCaptionsOnly(mode)) continue
+    const category = mode.category || 'その他'
+    const items = categories.get(category)
+    if (items) items.push(mode)
+    else categories.set(category, [mode])
   }
-  return out
+  const groups: ModeGroup[] = Array.from(categories, ([category, items]) => ({ category, modes: items }))
+  if (modes.some(isCaptionsOnly)) groups.push({ category: null, modes: [CAPTIONS_ONLY] })
+  return groups
 }
 
 /** Glasses Start order (SPEC §5.1, §11): grouped like the Start sheet, 字幕のみ last. */

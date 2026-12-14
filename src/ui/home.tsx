@@ -74,10 +74,12 @@ export function StartSheet({ close, initialModeId }: { close: () => void; initia
       <ion-content color="light">
         <ion-radio-group value={modeId} onionChange={(e: Event) => setModeId(evValue(e))} data-testid="start-modes">
           {groupModes(list).map((g) => (
-            <ion-list inset={true} key={g.category}>
-              <ion-list-header>
-                <ion-label>{g.category}</ion-label>
-              </ion-list-header>
+            <ion-list inset={true} key={g.category === null ? CAPTIONS_ONLY_ID : `category:${g.category}`}>
+              {g.category === null ? null : (
+                <ion-list-header>
+                  <ion-label>{g.category}</ion-label>
+                </ion-list-header>
+              )}
               {g.modes.map((m) => (
                 <ion-item key={m.id}>
                   <ion-radio value={m.id} justify="space-between" data-mode={m.id}>

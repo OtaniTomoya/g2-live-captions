@@ -14,7 +14,7 @@ import { createPayload, roleInnerWidth, startLayout } from '../src/glasses/layou
 import { LENS_TEXT } from '../src/glasses/strings'
 import { fits } from '../src/glasses/text'
 import { BridgeHost, type Owner, wireFull } from '../src/host'
-import { BUILTIN_MODES, CAPTIONS_ONLY, type Mode, startOrder } from '../src/modes'
+import { BUILTIN_MODES, CAPTIONS_ONLY, type Mode, newCustomMode, startOrder } from '../src/modes'
 import { glassesRefusal, REFUSAL, STATUS_TEXT } from '../src/status'
 import { FakeStt, fakeBridge, StubTransport } from './helpers/lifecycle'
 import { FakeStt as FakeTrStt, StubTransport as TrTransport } from './helpers/translate'
@@ -37,9 +37,9 @@ afterEach(async () => {
   }
 })
 
-function setup(o: { settings?: Settings; db?: AppDB } = {}) {
+function setup(o: { settings?: Settings; db?: AppDB; modes?: Mode[] } = {}) {
   let settings = o.settings ?? configured({ mic: 'phone', lensHintSeen: true })
-  const modes: Mode[] = [...BUILTIN_MODES]
+  const modes = o.modes ?? [...BUILTIN_MODES]
   const listeners = new Set<() => void>()
   const subscribe = (fn: () => void) => {
     listeners.add(fn)
@@ -139,6 +139,26 @@ async function startFromGlasses(env: Env) {
 }
 
 describe('full build: glasses Start and translation (T1)', () => {
+  it('puts 字幕のみ directly before translation even with a custom 字幕 group, in both directions', async () => {
+    const env = setup({
+      modes: [
+        ...BUILTIN_MODES,
+        { ...newCustomMode('study', 4), name: '予習', category: '字幕' },
+        { ...newCustomMode('work', 5), name: '報告', category: '仕事' },
+      ],
+    })
+    await settle()
+    const seen = await scrollToTranslate(env)
+    expect(seen.slice(-4).map((s) => s.split('\n')[0])).toEqual(['字幕／予習', '仕事／報告', '字幕のみ', '翻訳'])
+    env.fb.gesture(OsEventTypeList.SCROLL_TOP_EVENT)
+    await settle()
+    expect(env.lastMain()).toContain('字幕のみ')
+    env.fb.gesture(OsEventTypeList.CLICK_EVENT)
+    await settle()
+    expect(env.main.getState().live?.mode.id).toBe(CAPTIONS_ONLY.id)
+    expect(env.running()).toBe(false)
+  })
+
   it('does not queue a translation start on a tap before the new Start label arrives', async () => {
     const env = setup()
     await settle()
