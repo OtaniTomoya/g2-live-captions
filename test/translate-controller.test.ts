@@ -328,6 +328,44 @@ describe('TranslateController', () => {
     }
   })
 
+  it('foreground: an STT that gave up in background gets a fresh connection', async () => {
+    const { c, stt } = setup({ resumeCheckMs: 0 })
+    await c.start('phone')
+    stt().emit({ type: 'status', status: { kind: 'gaveUp', reason: 'network' } } as never)
+    expect(c.getTranslateState().statusLine).toBe(STATUS_TEXT.sttGaveUp)
+    await c.recover()
+    expect(stt().restarted).toBe(1)
+    // Healthy STT: resume does not reconnect.
+    stt().emit({ type: 'status', status: { kind: 'listening' } } as never)
+    await c.recover()
+    expect(stt().restarted).toBe(1)
+    await c.stop()
+  })
+
+  it('a stop whose mic close failed is retried by a later stop after the run ended', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      const { c, fb } = setup()
+      const startP = c.start('phone')
+      await vi.advanceTimersByTimeAsync(10)
+      await startP
+      fb.setFailClose(true)
+      const p = c.stop()
+      await vi.advanceTimersByTimeAsync(3000)
+      await p
+      expect(c.getTranslateState()).toMatchObject({ running: false, statusLine: STATUS_TEXT.micCloseError })
+      fb.setFailClose(false)
+      const closesBefore = fb.audio.filter((a) => !a.open).length
+      const p2 = c.dispose()
+      await vi.advanceTimersByTimeAsync(3000)
+      await p2
+      expect(fb.audio.filter((a) => !a.open).length).toBeGreaterThan(closesBefore)
+      expect(c.getTranslateState().statusLine).not.toBe(STATUS_TEXT.micCloseError)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('deleting the active STT record mid-run stops STT and mic and shows the settings status', async () => {
     const { c, fb, stt, setSettings } = setup()
     await c.start('phone')

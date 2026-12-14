@@ -17,7 +17,7 @@ import { createLlmTransport, type LlmTransport } from '../llm/client'
 import { pickStatus, report, type Severity, STATUS_TEXT, type StatusBoard } from '../status'
 import { sttStatusLine } from '../stt/check'
 import { createDeepgramStt, type SttTuning, testSttConnection } from '../stt/deepgram'
-import type { SttEngine, SttEvent } from '../stt/types'
+import type { SttEngine, SttEvent, SttStatus } from '../stt/types'
 import type { AppController, ControllerState, StartOptions, TestResult, UiCueState } from '../ui/controller'
 import { type Pair, TranslationEngine } from './engine'
 import { composeTranslateFrame } from './lens'
@@ -109,6 +109,8 @@ export class TranslateController implements AppController {
   private stt: SttEngine | null = null
   private sttRecordKey = ''
   private sttGen = 0
+  /** Last STT status kind of the current engine (resume restarts gaveUp/error). */
+  private sttKind: SttStatus['kind'] = 'idle'
   private idleTimer: ReturnType<typeof setTimeout> | null = null
   private reserveChain: Promise<unknown> = Promise.resolve()
   private readonly units = new UnitBuilder()
@@ -275,7 +277,14 @@ export class TranslateController implements AppController {
   }
 
   async stop(): Promise<void> {
-    if (!this.running) return
+    // Not running: only retry a mic close that never confirmed (closeError keeps capture possibly open).
+    if (!this.running) {
+      if (this.audio?.current.kind === 'closeError' && !this.busy) {
+        await this.audio.stop()
+        this.changed()
+      }
+      return
+    }
     const gen = ++this.runGen
     this.running = false
     this.busy = true
@@ -289,6 +298,7 @@ export class TranslateController implements AppController {
     const stt = this.stt
     this.stt = null
     this.sttGen++
+    this.sttKind = 'idle'
     this.changed()
     try {
       await this.audio?.stop()
@@ -343,6 +353,12 @@ export class TranslateController implements AppController {
     const audio = this.audio
     if (!this.running || !audio || this.busy) return
     const gen = this.runGen
+    // STT that gave up (or failed) in background gets a fresh connection on resume (SPEC §9).
+    if (this.sttKind === 'gaveUp' || this.sttKind === 'error') {
+      this.sttKind = 'connecting'
+      await this.retryStt()
+      if (gen !== this.runGen || !this.running) return
+    }
     if (audio.current.kind === 'on') {
       const since = this.now()
       await new Promise((r) => setTimeout(r, this.d.resumeCheckMs ?? RESUME_CHECK_MS))
@@ -398,6 +414,7 @@ export class TranslateController implements AppController {
         this.changed()
         return
       case 'status':
+        this.sttKind = e.status.kind
         this.setStatus('stt', sttStatusLine(e.status))
         return
       case 'results':
