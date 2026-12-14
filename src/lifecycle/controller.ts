@@ -167,6 +167,7 @@ export const SELF_CHECK_TEXT = {
   glassesFix: 'Evenアプリでグラスが接続されているか確認してください',
   sttOk: (text: string) => `「${text}」を認識しました`,
   llmOk: 'AIから正しい形式の応答がありました',
+  cueFormat: 'AIの返事がヒントの形式に合いません。ライブのヒントに使うAIの「構造化出力」を確認してください',
 } as const
 
 export const MIC_FAILURE = {
@@ -1732,7 +1733,8 @@ export class LifecycleController implements AppController {
         },
         signal,
       )
-      return parseCue(raw, types) === undefined ? LLM_FAILURE_MESSAGE.invalid : null
+      if (raw.trim() === '') return LLM_FAILURE_MESSAGE.empty
+      return parseCue(raw, types) === undefined ? SELF_CHECK_TEXT.cueFormat : null
     } catch (e) {
       return LLM_FAILURE_MESSAGE[e instanceof LlmError ? e.reason : 'network']
     }

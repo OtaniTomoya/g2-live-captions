@@ -1175,6 +1175,29 @@ describe('provider tests and self-check', () => {
     expect(lastAudio(env)).toMatchObject({ open: false })
   })
 
+  it.each([
+    ['private unstructured text', '「構造化出力」'],
+    ['  ', '応答が空でした'],
+    [new LlmError('invalid'), '通信状態と接続先'],
+  ] as const)(
+    'self-check distinguishes an invalid cue, no text and an unreadable reply (%s)',
+    async (reply, advice) => {
+      const env = setup()
+      await settle()
+      env.transport.replies.push(reply)
+      const running = env.c.runSelfCheck()
+      await settle()
+      env.fb.loudFrame()
+      await advance(200)
+      env.stt().final(SELF_CHECK_TEXT.phrase, 'self')
+      await finish(running, 100)
+      expect(env.transport.calls).toHaveLength(1)
+      const stage = env.c.getState().selfCheck?.stages.at(-1)
+      expect(stage).toMatchObject({ id: 'llm', state: 'fail', message: expect.stringContaining(advice) })
+      expect(stage?.message).not.toContain('private')
+    },
+  )
+
   it('self-check cancelled during the reservation rolls it back and does not send the phrase', async () => {
     const env = setup()
     await settle()
