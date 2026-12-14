@@ -189,6 +189,8 @@ export const DEFAULT_SETTINGS = {
     captionWidth: 'wide' as Width,
     clearAfterQuietSec: 0 as 0 | 5 | 10 | 30,
     hideOwnWords: false,
+    /** Default cue presentation state 控えめ (SPEC §5.4: generate + save, not shown on lens). */
+    quietCues: false,
   },
   caps: { sessionCalls: 300, dailyCalls: 1500, cueMaxTokens: 120, actionMaxTokens: 400 },
   appearance: 'auto' as 'light' | 'dark' | 'auto',
@@ -218,6 +220,7 @@ export const SettingsSchema = z.object({
       captionWidth: W.catch(D.display.captionWidth),
       clearAfterQuietSec: z.union([z.literal(0), z.literal(5), z.literal(10), z.literal(30)]).catch(0),
       hideOwnWords: z.boolean().catch(D.display.hideOwnWords),
+      quietCues: z.boolean().catch(D.display.quietCues),
     })
     .catch(D.display),
   caps: z

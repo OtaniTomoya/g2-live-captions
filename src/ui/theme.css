@@ -1,0 +1,312 @@
+/* Phone UI theme on top of Ionic iOS mode. One signature element: the black "lens" panel that
+   mirrors what the glasses show (green on black). Everything else stays Ionic-native. */
+:root {
+  --ion-font-family:
+    -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Yu Gothic UI",
+    system-ui, sans-serif;
+  --ion-color-primary: #17785e;
+  --ion-color-primary-rgb: 23, 120, 94;
+  --ion-color-primary-contrast: #ffffff;
+  --ion-color-primary-contrast-rgb: 255, 255, 255;
+  --ion-color-primary-shade: #146a53;
+  --ion-color-primary-tint: #2e866e;
+  --lens-bg: #000;
+  --lens-fg: #8dffb4;
+  --lens-dim: #4f9e6c;
+  --lens-warn: #ffd36b;
+}
+:root.ion-palette-dark {
+  --ion-color-primary: #5fd3a7;
+  --ion-color-primary-rgb: 95, 211, 167;
+  --ion-color-primary-contrast: #002117;
+  --ion-color-primary-contrast-rgb: 0, 33, 23;
+  --ion-color-primary-shade: #54ba93;
+  --ion-color-primary-tint: #6fd7b0;
+}
+
+/* Lens panel */
+.lens {
+  background: var(--lens-bg);
+  color: var(--lens-fg);
+  border-radius: 22px;
+  padding: 18px 20px;
+  margin: 8px 16px 4px;
+  box-shadow: inset 0 0 0 1px rgba(141, 255, 180, 0.14);
+  font-feature-settings: "palt";
+}
+.ion-palette-dark .lens {
+  box-shadow: inset 0 0 0 1px rgba(141, 255, 180, 0.22);
+}
+.lens-mode {
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1.2;
+}
+.lens-sub {
+  color: var(--lens-dim);
+  font-size: 13px;
+  margin-top: 6px;
+}
+.lens-status {
+  font-family: ui-monospace, "SF Mono", "Hiragino Sans", monospace;
+  font-size: 15px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lens-status.warn,
+.lens-status.error {
+  color: var(--lens-warn);
+}
+.lens-cue {
+  margin-top: 10px;
+  font-size: 17px;
+  line-height: 1.5;
+}
+.lens-cue .tag {
+  color: var(--lens-dim);
+}
+.lens-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.grow {
+  flex: 1;
+  min-width: 0;
+}
+.lens-clock {
+  color: var(--lens-dim);
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+}
+
+/* Lists, rows */
+.hint {
+  padding: 4px 20px 12px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ion-color-step-600, var(--ion-text-color-step-400, #8a8a8e));
+}
+ion-chip.status-chip {
+  margin: 0;
+  height: 24px;
+  font-size: 12px;
+  pointer-events: none;
+}
+
+/* Home */
+.start-wrap {
+  padding: 8px 16px 0;
+}
+.start-wrap ion-button {
+  --border-radius: 14px;
+  height: 52px;
+  font-size: 17px;
+  font-weight: 600;
+}
+.update-note {
+  margin: 8px 16px 0;
+  padding: 10px 12px 10px 16px;
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  background: rgba(var(--ion-color-primary-rgb), 0.1);
+}
+.update-note span {
+  flex: 1;
+}
+.live-banner {
+  margin: 8px 16px 0;
+  padding: 12px 16px;
+  border-radius: 14px;
+  background: var(--lens-bg);
+  color: var(--lens-fg);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+.live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--lens-fg);
+  flex: none;
+}
+.live-dot.paused {
+  background: var(--lens-warn);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .live-dot:not(.paused) {
+    animation: live-pulse 1.8s ease-in-out infinite;
+  }
+}
+@keyframes live-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+/* Live session */
+.chips {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 10px 16px 4px;
+  scrollbar-width: none;
+}
+.chips ion-chip {
+  flex: none;
+  margin: 0;
+}
+.warn-card {
+  margin: 8px 16px 0;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(var(--ion-color-warning-rgb), 0.16);
+  font-size: 14px;
+  line-height: 1.5;
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+}
+.warn-card ion-icon {
+  color: var(--ion-color-warning-shade);
+  font-size: 20px;
+  flex: none;
+}
+.cue-item {
+  padding: 12px 0;
+}
+.cue-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ion-color-primary);
+  margin-right: 6px;
+}
+.cue-quiet {
+  font-size: 12px;
+  color: var(--ion-color-medium);
+}
+.cue-text {
+  font-size: 16px;
+  line-height: 1.55;
+  margin-top: 2px;
+  white-space: pre-wrap;
+}
+.cue-trigger {
+  font-size: 13px;
+  line-height: 1.45;
+  margin-top: 4px;
+  color: var(--ion-color-medium);
+}
+.turn {
+  padding: 10px 20px;
+}
+.turn-head {
+  font-size: 12px;
+  color: var(--ion-color-medium);
+  margin-bottom: 2px;
+}
+.turn.self .turn-head {
+  color: var(--ion-color-primary);
+}
+.turn p {
+  margin: 0 0 6px;
+  font-size: 16px;
+  line-height: 1.6;
+}
+.turn p.partial {
+  color: var(--ion-color-medium);
+}
+.empty {
+  text-align: center;
+  padding: 48px 32px;
+  color: var(--ion-color-medium);
+  font-size: 15px;
+  line-height: 1.6;
+}
+.control-bar {
+  display: flex;
+  gap: 10px;
+  padding: 8px 16px calc(8px + var(--ion-safe-area-bottom, 0px));
+}
+.control-bar ion-button {
+  flex: 1;
+  --border-radius: 12px;
+  height: 46px;
+}
+
+/* Self check */
+.check-icon {
+  font-size: 22px;
+}
+.phrase {
+  margin: 4px 16px 12px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--lens-bg);
+  color: var(--lens-fg);
+  font-size: 18px;
+  text-align: center;
+}
+
+/* Onboarding */
+.ob {
+  padding: 32px 24px 24px;
+}
+.ob h1 {
+  font-size: 28px;
+  font-weight: 700;
+  margin: 12px 0 8px;
+  line-height: 1.3;
+}
+.ob p {
+  font-size: 16px;
+  line-height: 1.65;
+  margin: 0 0 12px;
+}
+.ob-steps {
+  color: var(--ion-color-medium);
+  font-size: 13px;
+}
+.ways {
+  margin: 8px 0 16px;
+  padding: 0;
+  list-style: none;
+}
+.ways li {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--ion-border-color, rgba(128, 128, 128, 0.2));
+  font-size: 15px;
+  line-height: 1.55;
+}
+.ways b {
+  display: block;
+  font-size: 16px;
+  margin-bottom: 2px;
+}
+.mono-key {
+  font-family: ui-monospace, "SF Mono", monospace;
+}
+
+button.lens-button,
+button.live-banner {
+  font: inherit;
+  text-align: left;
+  border: 0;
+  width: calc(100% - 32px);
+  display: block;
+}
+button.live-banner {
+  display: flex;
+}
+button.lens-button:focus-visible,
+button.live-banner:focus-visible {
+  outline: 3px solid var(--ion-color-primary);
+  outline-offset: 2px;
+}
