@@ -47,7 +47,7 @@ export interface CaptionLine {
 export interface StoreLimits {
   readonly maxSegments: number
   readonly maxChars: number
-  /** Longest text kept per final/partial (very long utterances are cut at the end). */
+  /** Longest text per segment: a longer final is split into consecutive segments (never cut); the display-only partial is cut. */
   readonly maxSegmentChars: number
 }
 
@@ -129,18 +129,27 @@ export class TranscriptStore {
     if (t !== '') this.lastActivity = at
   }
 
-  /** Adds a final, clears the partial, emits it to `onFinal`. Empty text is ignored (partial still cleared). */
+  /**
+   * Adds a final, clears the partial, emits it to `onFinal`. Empty text is ignored (partial still
+   * cleared). A final longer than maxSegmentChars becomes consecutive segments (times split
+   * proportionally), each emitted; returns the last one.
+   */
   addFinal(text: string, speaker: Speaker, startMs: number, endMs: number, at: number = Date.now()): Segment | null {
     this.partialText = null
-    const t = text.trim().slice(0, this.limits.maxSegmentChars)
+    const t = text.trim()
     if (t === '') return null
-    const seg: Segment = { id: this.nextId++, text: t, speaker, startMs, endMs, at }
-    this.segments.push(seg)
-    this.chars += t.length
+    const msAt = (i: number) => (i >= t.length ? endMs : startMs + Math.round(((endMs - startMs) * i) / t.length))
+    const added = splitLong(t, this.limits.maxSegmentChars).map(
+      (c): Segment => ({ id: this.nextId++, text: c.text, speaker, startMs: msAt(c.from), endMs: msAt(c.to), at }),
+    )
+    for (const seg of added) {
+      this.segments.push(seg)
+      this.chars += seg.text.length
+    }
     this.lastActivity = at
     this.trim()
-    this.onFinal?.(seg)
-    return seg
+    for (const seg of added) this.onFinal?.(seg)
+    return added[added.length - 1] ?? null
   }
 
   /** Marks the end of an utterance at the newest final (§6 trigger input). */
@@ -344,6 +353,39 @@ export class TranscriptStore {
       this.dropped++
     }
   }
+}
+
+/** Break after these when splitting a long final ('.' excluded: `3.5`; '. ' breaks at the space). */
+const BREAK_AFTER = TERMINATORS.replace('.', '') + CLOSERS
+
+/**
+ * Splits trimmed `t` into chunks of <= max UTF-16 units (no surrogate pair cut), breaking after the
+ * last whitespace / sentence end / closer in the chunk's second half, else hard. `from`/`to` are
+ * offsets in `t` (for proportional times).
+ */
+function splitLong(t: string, max: number): { text: string; from: number; to: number }[] {
+  const out: { text: string; from: number; to: number }[] = []
+  let pos = 0
+  while (pos < t.length) {
+    let end = Math.min(t.length, pos + Math.max(1, max))
+    if (end < t.length) {
+      const hi = t.charCodeAt(end - 1)
+      if (end - pos > 1 && hi >= 0xd800 && hi <= 0xdbff) end--
+      for (let i = end; i > pos + (max >> 1); i--) {
+        const ch = t[i - 1] as string
+        const next = t[i] as string
+        if (/\s/.test(ch) || (BREAK_AFTER.includes(ch) && !BREAK_AFTER.includes(next))) {
+          end = i
+          break
+        }
+      }
+    }
+    const text = t.slice(pos, end).trim()
+    if (text !== '') out.push({ text, from: pos, to: end })
+    pos = end
+    while (pos < t.length && /\s/.test(t[pos] as string)) pos++
+  }
+  return out
 }
 
 function joiner(prev: string, next: string): string {
