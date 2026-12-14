@@ -13,7 +13,7 @@ import {
   SELF_CHECK_TEXT,
   START_ERROR,
 } from '../src/lifecycle/controller'
-import { createLlmTransport, type LlmCall } from '../src/llm/client'
+import { createLlmTransport, type LlmCall, LlmError } from '../src/llm/client'
 import { BUILTIN_MODES, CAPTIONS_ONLY_ID, type Mode } from '../src/modes'
 import { STATUS_TEXT } from '../src/status'
 import { FakeStt, fakeBridge, StubTransport } from './helpers/lifecycle'
@@ -1446,6 +1446,36 @@ describe('live minutes (SPEC §18)', () => {
     expect((await b.db.sessions.get(id))?.state.minutesThroughAt).toBe(T0 + 1)
     await finish(b.c.end())
     expect(calls).toHaveLength(1)
+  })
+
+  it('M3/M5: retrying a failed End cannot lift an authentication block from replay', async () => {
+    const { b } = await restoreSpeech(['会話'.repeat(850)])
+    const auth = vi.spyOn(b.transport, 'complete').mockRejectedValue(new LlmError('auth', 401))
+    await done(b.c.resume())
+    b.stt().final('続き')
+    await settle()
+    expect(auth).toHaveBeenCalledTimes(1)
+    const write = vi.spyOn(b.db.sessions, 'update').mockRejectedValueOnce(new Error('full'))
+    await expect(finish(b.c.end())).rejects.toThrow(SAVE_ERROR)
+    write.mockRestore()
+    await finish(b.c.end())
+    await settle()
+    expect(auth).toHaveBeenCalledTimes(1)
+  })
+
+  it('M3/M5: End honors a raised session limit after an earlier refusal', async () => {
+    const { b, calls } = await restoreSpeech(['初'.repeat(1000), '次'.repeat(1000), '後'.repeat(1200)])
+    b.setSettings({ ...b.settings(), caps: { ...b.settings().caps, sessionCalls: 1 } })
+    await done(b.c.resume())
+    b.stt().final('続き')
+    await settle()
+    expect(calls).toHaveLength(1)
+    b.setSettings({ ...b.settings(), caps: { ...b.settings().caps, sessionCalls: 5 } })
+    await finish(b.c.end())
+    await settle()
+    expect(calls).toHaveLength(2)
+    expect(calls[1]?.user).toContain('次'.repeat(1000))
+    expect(calls[1]?.user).not.toContain('初')
   })
 
   it('M4: a failed minutes write is kept; End rejects until it is saved', async () => {

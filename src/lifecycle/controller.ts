@@ -473,14 +473,14 @@ export class LifecycleController implements AppController {
       answer: m.answer,
     }))
     this.run = run
-    this.showStopped(run, restored)
+    this.startEngine(run, false, restored)
+    this.showStopped(run)
     this.log('session', `restore offer (${run.phase})`)
     this.changed()
   }
 
   /** A persisted run that is not recording (restore offer, End that could not save): engine + paused screen. */
-  private showStopped(run: Run, speech: readonly Speech[]): void {
-    this.startEngine(run, false, speech)
+  private showStopped(run: Run): void {
     for (const s of run.transcript.all().slice(-20)) this.lens.final(s.text, s.speaker, s.startMs, s.endMs)
     this.lens.setHistory(historyOf(run))
     this.lens.setMinutes(run.minutes)
@@ -893,10 +893,9 @@ export class LifecycleController implements AppController {
     run.heartbeatTimer = null
     ++this.runGen
     this.awaitingPage = false
-    // Taken before stop(): the engine forgets the buffer; sent only after End saved (SPEC §18.2).
-    const speech = run.persisted ? this.engine.speechAtEnd() : []
-    const minutesJob = run.persisted ? this.engine.endMinutesJob(speech) : null
-    this.engine.stop()
+    // Freeze the engine for the save. Failed End keeps the same context, backlog and blocks.
+    const minutesJob = run.persisted ? this.engine.endMinutesJob() : null
+    this.engine.beginEnd()
     this.lens.idle()
     this.log('session', `end (${reason})`)
     this.changed()
@@ -919,10 +918,9 @@ export class LifecycleController implements AppController {
           run.phase = 'paused'
           run.interruptedAt = null
           this.run = run
-          // The display may have evicted even the restored context (many short finals).
-          // Restore exactly the outstanding speech, including unsaved finals.
-          const old = run.transcript.all().filter((s) => s.at <= run.minutesThroughAt)
-          this.showStopped(run, [...old, ...speech])
+          if (run.engineStarted) this.engine.endFailed(run.cuePausedUntil)
+          else this.startEngine(run, false)
+          this.showStopped(run)
         }
         this.changed()
         return false
@@ -932,6 +930,7 @@ export class LifecycleController implements AppController {
       this.d.onFinalized?.()
       if (saved && minutesJob) void this.endMinutes(minutesJob)
     }
+    this.engine.stop()
     this.board = report(report(this.board, 'stt', null), 'llm', null)
     this.changed()
     return saved
@@ -1410,6 +1409,7 @@ export class LifecycleController implements AppController {
     this.settingsMic = s.mic
     const run = this.run
     if (!run) {
+      if (this.finalizing) this.engine.settingsChanged()
       if (this.board.settings?.text === STATUS_TEXT.settingsMissing && validateSettings(s, null).length === 0)
         this.setStatus('settings', null)
       else this.changed()
