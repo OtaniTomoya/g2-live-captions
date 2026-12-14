@@ -337,9 +337,11 @@ export function ProviderForm<T extends LlmRecord | SttRecord>({
         </ion-item>
       </ion-list>
       <Hint>
-        {d.draftKeyCleared
-          ? '接続先を変更したため、入力中のキーを消去しました。'
-          : keyWillDrop && '接続先を変更したため、保存済みのキーは使えません。'}
+        {d.draftKeyCleared && '接続先を変更したため、入力中のキーを消去しました。'}
+        {keyWillDrop &&
+          (d.draftKeyCleared
+            ? '保存すると以前のキーも削除されます。'
+            : '接続先を変更したため、保存すると以前のキーは削除されます。')}
         {sameSavedOrigin
           ? 'キーは保存済みです。変えるときだけ入力してください。'
           : custom

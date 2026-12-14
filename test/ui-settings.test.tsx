@@ -88,6 +88,22 @@ describe('設定 > AI provider records', () => {
     })
   })
 
+  it('warns before saving over a stored custom key as well as clearing the draft', async () => {
+    const s = configured()
+    const r = activeLlm(s) as LlmRecord
+    const h = await harness(putRecord(s, 'llm', { ...r, presetId: 'custom' }))
+    await openLlmList(h)
+    await click($('[data-record]'))
+    await input($('[data-field="apiKey"]'), 'replacement')
+    await input($('[data-field="baseUrl"]'), 'https://openrouter.ai/api/v1')
+    expect(top().textContent).toContain('入力中のキーを消去しました')
+    expect(top().textContent).toContain('保存すると以前のキーも削除されます')
+    expect(activeLlm(h.store.get().settings)?.endpoint.apiKey).toBe(FAKE_LLM_KEY)
+    await input($('[data-field="baseUrl"]'), r.endpoint.baseUrl)
+    expect(top().textContent).not.toContain('保存すると以前のキーも削除されます')
+    expect($('[data-field="apiKey"]').getAttribute('placeholder')).toBe('保存済み')
+  })
+
   it('keeps a custom draft key only across valid same-origin edits, including for keyless tests', async () => {
     const h = await harness()
     await openLlmList(h)
