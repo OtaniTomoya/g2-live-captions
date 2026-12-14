@@ -1487,9 +1487,17 @@ describe('live minutes (SPEC §18)', () => {
     await expect(finish(b.c.end())).rejects.toThrow(SAVE_ERROR)
     write.mockRestore()
     expect(b.live()?.minutesBlocked).toBe(true)
+    b.fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
+    await settle()
+    expect(b.fb.texts.filter((t) => t.content.includes('終了しますか')).at(-1)?.content).toContain(
+      '残りの議事録は作成されません',
+    )
     b.setSettings({ ...b.settings() })
     await settle()
     expect(b.live()?.minutesBlocked).toBe(false)
+    expect(b.fb.texts.filter((t) => t.content.includes('終了しますか')).at(-1)?.content).not.toContain(
+      '残りの議事録は作成されません',
+    )
     expect(calls.filter((c) => c.kind === 'summary')).toHaveLength(2)
     await done(b.c.resume())
     await advance(31_000)

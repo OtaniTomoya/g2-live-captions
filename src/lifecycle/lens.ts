@@ -72,6 +72,7 @@ export class LensDriver {
   private modes: readonly Mode[] = []
   private session: LensSession | null = null
   private status: string | null = null
+  private minutesBlocked = false
   private cue: CueViewState
   private captions = new TranscriptStore(null, DISPLAY_LIMITS)
   private history: readonly HistoryItem[] = []
@@ -115,8 +116,9 @@ export class LensDriver {
     this.render()
   }
 
-  setStatus(text: string | null): void {
+  setStatus(text: string | null, minutesBlocked = false): void {
     this.status = text
+    this.minutesBlocked = minutesBlocked
     this.render()
   }
 
@@ -180,6 +182,7 @@ export class LensDriver {
     this.captions = new TranscriptStore(null, DISPLAY_LIMITS)
     this.history = []
     this.minutes = []
+    this.minutesBlocked = false
     this.actionIds = new Set()
     this.sttGaveUp = false
     this.noInput = false
@@ -308,6 +311,7 @@ export class LensDriver {
       modes: this.modes,
       activeModeName: this.session?.modeName ?? '',
       status: this.status,
+      minutesBlocked: this.minutesBlocked,
       display,
       cue: this.cue,
       transcript: {

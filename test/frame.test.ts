@@ -209,6 +209,19 @@ describe('composeFrame', () => {
     expect(l.layout.boxes.find((b) => b.kind === 'list')).toBeDefined()
   })
 
+  it('A37: suspended minutes warn in the End confirmation even behind a higher status', () => {
+    const f = composeFrame(
+      view(
+        { kind: 'endConfirm', back: { kind: 'session' }, until: 0 },
+        { minutesBlocked: true, status: STATUS_TEXT.usageFailed },
+      ),
+    )
+    expect(f.text.main).toContain('残りの議事録は作成されません')
+    expect(f.text.main).toContain(LENS_TEXT.endConfirm)
+    expect(f.text.status).toContain(STATUS_TEXT.usageFailed)
+    expectFrameFits(f)
+  })
+
   it('A37: end confirm shows the confirm text; paused shows the closed aperture', () => {
     const e = composeFrame(view({ kind: 'endConfirm', back: { kind: 'session' }, until: 0 }))
     expect(e.text.main).toBe(LENS_TEXT.endConfirm)

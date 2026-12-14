@@ -210,8 +210,12 @@ function resolveRecord(s: Settings, use: LlmUse | undefined): Resolved | LlmFail
 
 // The SDK joins Responses text before returning it, coercing arrays to strings. Inspect the
 // wire types first so malformed replies cannot advance minutes or look like network failures.
-const ChatReply = z.object({ choices: z.array(z.object({ message: z.object({ content: z.string().nullable() }) })) })
+const ChatReply = z.object({
+  error: z.null().optional(),
+  choices: z.array(z.object({ message: z.object({ content: z.string().nullish() }) })),
+})
 const ResponseReply = z.object({
+  error: z.null().optional(),
   output: z.array(z.object({ type: z.string(), content: z.unknown().optional() })).optional(),
   output_text: z.string().optional(),
 })

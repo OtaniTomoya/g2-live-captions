@@ -530,7 +530,7 @@ export class LifecycleController implements AppController {
       idleClose && mic ? { severity: mic.severity, text: STATUS_TEXT.micCloseRetry } : mic,
     )
     const picked = pickStatus(this.board)
-    this.lens.setStatus(picked?.status.text ?? null)
+    this.lens.setStatus(picked?.status.text ?? null, this.run !== null && this.engine.minutesBlocked)
     this.state = {
       ...this.state,
       live: this.liveState(picked?.status.severity ?? null),

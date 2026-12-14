@@ -459,6 +459,9 @@ describe('engine (SPEC §18.2)', () => {
 
   it.each([
     ['chat', '{}'],
+    ['chat', '{"error":{"message":"private speech"}}'],
+    ['chat', '{"error":{"message":"private speech"},"choices":[]}'],
+    ['responses', '{"error":{"message":"private speech"},"output_text":"{\\"minutes\\":[]}"}'],
     ['chat', '{"choices":[{"message":{"content":[{"text":"private speech"}]}}]}'],
     ['chat', '{"choices":['],
     ['responses', '{"object":"response","output":[{"type":"message"}]}'],
@@ -489,6 +492,19 @@ describe('engine (SPEC §18.2)', () => {
     expect(engine.snapshot().minutesThroughAt).toBe(0)
     expect(engine.endMinutesJob()).toBeNull()
     expect(JSON.stringify(events)).not.toContain('private speech')
+  })
+
+  it('M3: omitted Chat content is empty and keeps replay suspended after two replies', async () => {
+    const settings = configured()
+    const body = JSON.stringify({ choices: [{ message: { role: 'assistant' }, finish_reason: 'length' }] })
+    const send = vi.fn(async () => new Response(body, { headers: { 'content-type': 'application/json' } }))
+    t.complete = createLlmTransport(() => settings, { fetch: send }).complete
+    start({ minutesBacklog: [replayFirst] })
+    for (let i = 0; i < 3; i++) await nextSpeech()
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(of('llmError').map((e) => e.reason)).toEqual(['empty', 'empty'])
+    expect(engine.snapshot().minutesThroughAt).toBe(0)
+    expect(engine.endMinutesJob()).toBeNull()
   })
 
   const replayFirst = { text: '復元した発言'.repeat(100), speaker: 'other' as const, at: T0 - 1 }

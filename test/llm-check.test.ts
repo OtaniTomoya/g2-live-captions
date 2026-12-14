@@ -104,6 +104,17 @@ describe('testLlmConnection (SPEC §8)', () => {
     expect(seen[0]?.body.max_completion_tokens).toBe(LLM_TEST_MAX_TOKENS)
   })
 
+  it('a reasoning-only assistant message with omitted content still proves reachability', async () => {
+    const { s, r } = settingsWith(FAKE_LLM_KEY)
+    const data = { choices: [{ message: { role: 'assistant' }, finish_reason: 'length' }] }
+    const fetch = vi.fn(
+      async () => new Response(JSON.stringify(data), { headers: { 'content-type': 'application/json' } }),
+    )
+    expect(await testLlmConnection(r, s, { db, fetch })).toEqual({ ok: true, message: LLM_TEST_OK })
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect((await usageOn(db, Date.now())).llmCalls).toBe(1)
+  })
+
   it('an unreadable HTTP success does not recommend a schema change or expose the body', async () => {
     const { s, r } = settingsWith(FAKE_LLM_KEY)
     const fetch = vi.fn(async () => new Response('<html>private detail</html>', { status: 200 }))
