@@ -469,6 +469,27 @@ describe('checkpoints and restore', () => {
     expect((await env.db.sessions.get(id))?.endedAt).not.toBeNull()
   })
 
+  it('End whose final state checkpoint fails is not finalized: the session stays paused and the next End saves it', async () => {
+    const env = setup()
+    await startPhone(env)
+    const id = env.live()?.id ?? ''
+    env.stt().final('こんにちは')
+    await advance(CHECKPOINT_MS) // segments saved
+    const orig = env.db.sessions.update.bind(env.db.sessions)
+    const update = vi
+      .spyOn(env.db.sessions, 'update')
+      .mockImplementation(((key: string, changes: Record<string, unknown>) =>
+        'gaps' in changes ? Promise.reject(new Error('QuotaExceededError')) : orig(key, changes)) as never)
+    const end1 = env.c.end()
+    end1.catch(() => {})
+    await expect(finish(end1)).rejects.toThrow(SAVE_ERROR)
+    expect(env.live()).toMatchObject({ id, phase: 'paused' })
+    expect((await env.db.sessions.get(id))?.endedAt).toBeNull()
+    update.mockRestore()
+    await finish(env.c.end())
+    expect((await env.db.sessions.get(id))?.endedAt).not.toBeNull()
+  })
+
   it('process loss keeps the row; the next start offers it (<15 min) and resume continues the same session', async () => {
     const db = new AppDB(`lc-${dbN++}`)
     dbs.push(db)

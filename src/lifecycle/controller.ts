@@ -860,9 +860,13 @@ export class LifecycleController implements AppController {
       run.recordingDesired = false
       run.dirty = true
       await this.flush(run, true)
-      // undefined = finals unsaved or the finalize transaction failed: no endedAt, the row stays
-      // unfinished (restore offer after process loss) and the run waits paused for the next End.
-      const r = hasPending(run) ? undefined : await this.write(() => finalizeSession(this.d.db, run.id, this.now()))
+      // undefined = finals or the state checkpoint (gaps, summary, usage) unsaved, or the finalize
+      // transaction failed: no endedAt, the row stays unfinished (restore offer after process loss)
+      // and the run waits paused for the next End.
+      const r =
+        hasPending(run) || run.dirty
+          ? undefined
+          : await this.write(() => finalizeSession(this.d.db, run.id, this.now()))
       if (r === undefined) {
         this.board = report(this.board, 'db', { severity: 'error', text: STATUS_TEXT.saveFailed })
         if (!this.run) {
