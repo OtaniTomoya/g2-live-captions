@@ -110,6 +110,11 @@ export interface LifecycleDeps {
   readonly timeZone?: string
   /** After a finalization reached Dexie (session list refresh for glasses / system exits). */
   readonly onFinalized?: () => void
+  /**
+   * Session context for a new non-captions session (SPEC §6.1): read once at start, saved with the
+   * session. Stage 2 = calendar event (P1, not built); absent = empty (this build).
+   */
+  readonly sessionContext?: (mode: Mode) => string
   /** Full build (SPEC §17): 翻訳 is the last glasses Start entry; exclusive use with translation. */
   readonly translation?: {
     /** Glasses Start CLICK on 翻訳; rejects with a user-facing text when refused. */
@@ -175,7 +180,8 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 interface Run {
   readonly id: string
   readonly mode: Mode
-  readonly prepNote: string
+  /** SPEC §6.1; persisted in SessionState.prepNote (field name kept for stored rows). */
+  readonly sessionContext: string
   readonly startedAt: number
   readonly persisted: boolean
   readonly transcript: TranscriptStore
@@ -353,7 +359,7 @@ export class LifecycleController implements AppController {
     const run = this.newRun({
       id: row.id,
       mode,
-      prepNote: st.prepNote,
+      sessionContext: st.prepNote,
       startedAt: row.startedAt,
       persisted: true,
       mic: this.d.getSettings().mic,
@@ -402,7 +408,7 @@ export class LifecycleController implements AppController {
     this.engine.start({
       sessionId: run.persisted ? run.id : null,
       mode: run.mode,
-      prepNote: run.prepNote,
+      sessionContext: run.sessionContext,
       cueState: run.cueState,
       cuePausedUntil: run.cuePausedUntil,
       sessionCalls: run.llmCalls,
@@ -449,7 +455,7 @@ export class LifecycleController implements AppController {
     const mic = this.audio.current
     return {
       id: run.id,
-      mode: { ...run.mode, prepNote: run.prepNote },
+      mode: run.mode,
       startedAt: run.startedAt,
       phase: run.phase,
       mic: run.mic,
@@ -509,7 +515,7 @@ export class LifecycleController implements AppController {
   private newRun(o: {
     id: string
     mode: Mode
-    prepNote: string
+    sessionContext: string
     startedAt: number
     persisted: boolean
     mic: MicSource
@@ -540,8 +546,8 @@ export class LifecycleController implements AppController {
     return {
       kind: isCaptionsOnly(run.mode) ? 'captions' : 'session',
       modeName: run.mode.name,
-      prepNote: run.prepNote,
-      actions: actionsMenu(run.mode, run.prepNote),
+      sessionContext: run.sessionContext,
+      actions: actionsMenu(run.mode, run.sessionContext),
     }
   }
 
@@ -566,7 +572,7 @@ export class LifecycleController implements AppController {
     const run = this.newRun({
       id: crypto.randomUUID(),
       mode,
-      prepNote: isCaptionsOnly(mode) ? '' : opts.prepNote,
+      sessionContext: isCaptionsOnly(mode) ? '' : (this.d.sessionContext?.(mode) ?? ''),
       startedAt: now,
       persisted: persists(mode),
       mic: from === 'glasses' ? 'glasses' : opts.mic,
@@ -1232,11 +1238,8 @@ export class LifecycleController implements AppController {
     try {
       switch (e.kind) {
         case 'startSession': {
-          const mode = isCaptionsOnly({ id: e.modeId })
-            ? CAPTIONS_ONLY
-            : this.d.getModes().find((m) => m.id === e.modeId)
           try {
-            await this.startSession({ modeId: e.modeId, prepNote: mode?.prepNote ?? '', mic: 'glasses' }, 'glasses')
+            await this.startSession({ modeId: e.modeId, mic: 'glasses' }, 'glasses')
           } catch (err) {
             if (!this.run) this.lens.idle()
             this.glassesRefused(err)
@@ -1450,7 +1453,7 @@ export class LifecycleController implements AppController {
           user: cueUserPrompt(
             {
               clock: clockContext(now, this.d.timeZone),
-              prepNote: '',
+              sessionContext: '',
               summary: '',
               entries: [{ text: heard, speaker: 'self', afterRecap: false }],
               partial: '',
@@ -1513,7 +1516,7 @@ function stateOf(run: Run): SessionState {
     summarizedThrough: 0,
     recordingDesired: run.recordingDesired,
     lastRecapAt: run.lastRecapAt,
-    prepNote: run.prepNote,
+    prepNote: run.sessionContext,
   }
 }
 

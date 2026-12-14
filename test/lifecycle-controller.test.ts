@@ -121,7 +121,7 @@ function setup(
 type Env = ReturnType<typeof setup>
 
 async function startPhone(env: Env, modeId = 'conversation') {
-  await done(env.c.startSession({ modeId, prepNote: '', mic: env.settings().mic }))
+  await done(env.c.startSession({ modeId, mic: env.settings().mic }))
 }
 async function say(env: Env, text: string) {
   env.stt().final(text)
@@ -160,7 +160,7 @@ describe('start', () => {
     await settle()
     const other = BUILTIN_MODES.find((m) => m.id !== env.settings().activeModeId && m.id !== CAPTIONS_ONLY_ID) as Mode
     env.setSettings({ ...env.settings(), activeModeId: other.id })
-    await done(env.c.startSession({ modeId: other.id, prepNote: '', mic: 'phone' }))
+    await done(env.c.startSession({ modeId: other.id, mic: 'phone' }))
     await finish(env.c.end())
     env.fb.gesture(OsEventTypeList.CLICK_EVENT)
     await settle()
@@ -169,7 +169,7 @@ describe('start', () => {
 
   it('refuses without usable settings: settingsMissing, nothing opened, no row', async () => {
     const env = setup({ settings: configured({ llmProviders: [] }) })
-    const err = await done(env.c.startSession({ modeId: 'conversation', prepNote: '', mic: 'phone' }).catch((e) => e))
+    const err = await done(env.c.startSession({ modeId: 'conversation', mic: 'phone' }).catch((e) => e))
     expect(err).toBeInstanceOf(Error)
     expect((err as Error).message).toBe(START_ERROR.settings)
     expect(env.c.getState().live).toBeNull()
@@ -184,7 +184,7 @@ describe('start', () => {
 
   it('waits for the start-up page before opening the mic; after PAGE_WAIT_MS it opens anyway', async () => {
     const env = setup({ holdPage: true })
-    const p = env.c.startSession({ modeId: 'conversation', prepNote: '', mic: 'glasses' })
+    const p = env.c.startSession({ modeId: 'conversation', mic: 'glasses' })
     await settle()
     expect(env.fb.audio).toHaveLength(0)
     expect(env.live()?.phase).toBe('starting')
@@ -193,7 +193,7 @@ describe('start', () => {
     expect(lastAudio(env)).toEqual({ open: true, source: 'glasses' })
 
     const env2 = setup({ holdPage: true })
-    const p2 = env2.c.startSession({ modeId: 'conversation', prepNote: '', mic: 'glasses' })
+    const p2 = env2.c.startSession({ modeId: 'conversation', mic: 'glasses' })
     await settle()
     expect(env2.fb.audio).toHaveLength(0)
     await advance(PAGE_WAIT_MS)
@@ -203,7 +203,7 @@ describe('start', () => {
 
   it('a run ended during the page wait never opens STT or the mic (stale generation)', async () => {
     const env = setup({ holdPage: true })
-    const p = env.c.startSession({ modeId: 'conversation', prepNote: '', mic: 'phone' })
+    const p = env.c.startSession({ modeId: 'conversation', mic: 'phone' })
     await settle()
     await done(env.c.end())
     env.fb.releasePage()
@@ -367,7 +367,7 @@ describe('checkpoints and restore', () => {
   it('a failed session row create fails the start: nothing opened, saveFailed shown, no unsaved recording', async () => {
     const env = setup()
     vi.spyOn(env.db.sessions, 'add').mockRejectedValueOnce(new Error('QuotaExceededError'))
-    const err = await done(env.c.startSession({ modeId: 'conversation', prepNote: '', mic: 'phone' }).catch((e) => e))
+    const err = await done(env.c.startSession({ modeId: 'conversation', mic: 'phone' }).catch((e) => e))
     expect((err as Error).message).toBe(START_ERROR.save)
     expect(env.live()).toBeNull()
     expect(env.stts).toHaveLength(0)
@@ -434,7 +434,7 @@ describe('checkpoints and restore', () => {
     await settle()
     const end2 = env.c.end()
     end2.catch(() => {})
-    const start = env.c.startSession({ modeId: 'conversation', prepNote: '', mic: 'phone' })
+    const start = env.c.startSession({ modeId: 'conversation', mic: 'phone' })
     start.catch(() => {})
     await settle()
     fail(new Error('QuotaExceededError'))
@@ -494,6 +494,27 @@ describe('checkpoints and restore', () => {
     const sent = JSON.stringify(b.transport.calls)
     expect(sent).toContain('あ【尾】')
     expect(sent).not.toContain('【頭】')
+  })
+
+  it("session context (SPEC §6.1): a mode's stored prepNote never reaches the LLM; the context seam does and is saved", async () => {
+    const conv = { ...(BUILTIN_MODES[0] as Mode), prepNote: '古い準備メモ' }
+    const a = setup({ modes: [conv] })
+    await startPhone(a, conv.id)
+    a.transport.replies.push(cueJson('はい'))
+    await say(a, '何時ですか？')
+    expect(a.transport.calls.length).toBeGreaterThan(0)
+    expect(JSON.stringify(a.transport.calls)).not.toContain('古い準備メモ')
+    await advance(CHECKPOINT_MS)
+    expect((await a.db.sessions.get(a.live()?.id ?? ''))?.state.prepNote).toBe('')
+    const b = setup({ modes: [conv], deps: { sessionContext: () => '定例会議 予算' } })
+    await startPhone(b, conv.id)
+    b.transport.replies.push(cueJson('はい'))
+    await say(b, '何時ですか？')
+    const sent = JSON.stringify(b.transport.calls)
+    expect(sent).toContain('定例会議 予算')
+    expect(sent).not.toContain('古い準備メモ')
+    await advance(CHECKPOINT_MS)
+    expect((await b.db.sessions.get(b.live()?.id ?? ''))?.state.prepNote).toBe('定例会議 予算')
   })
 
   it('a paused session comes back paused; one older than 15 min is finalized without an offer', async () => {
@@ -599,7 +620,7 @@ describe('finalization', () => {
     vi.spyOn(env.db.sessions, 'add').mockImplementation(
       ((row: never) => new Promise((r) => (created = () => r(add(row))))) as never,
     )
-    const start = env.c.startSession({ modeId: 'conversation', prepNote: '', mic: 'phone' })
+    const start = env.c.startSession({ modeId: 'conversation', mic: 'phone' })
     await settle()
     env.fb.sys(OsEventTypeList.ABNORMAL_EXIT_EVENT)
     await settle()
@@ -701,7 +722,7 @@ describe('mic', () => {
   it('a mic change while the initial open is in flight is applied once the open completes', async () => {
     const env = setup()
     env.fb.holdMicOpen()
-    const p = env.c.startSession({ modeId: 'conversation', prepNote: '', mic: 'phone' })
+    const p = env.c.startSession({ modeId: 'conversation', mic: 'phone' })
     await settle()
     expect(lastAudio(env)).toEqual({ open: true, source: 'phone' })
     expect(env.live()?.phase).toBe('starting')
@@ -716,7 +737,7 @@ describe('mic', () => {
   it('an unchanged mic failure keeps its object identity across unrelated updates (alert once)', async () => {
     const env = setup()
     env.fb.setFailOpen(true)
-    await finish(env.c.startSession({ modeId: 'conversation', prepNote: '', mic: 'phone' }))
+    await finish(env.c.startSession({ modeId: 'conversation', mic: 'phone' }))
     const failure = env.live()?.micError
     expect(failure?.message).toBe('マイクを開けません')
     env.stt().partial('こんにちは')
@@ -731,7 +752,7 @@ describe('mic', () => {
   it('open failure after retries shows micError with a fix', async () => {
     const env = setup()
     env.fb.setFailOpen(true)
-    await finish(env.c.startSession({ modeId: 'conversation', prepNote: '', mic: 'phone' }))
+    await finish(env.c.startSession({ modeId: 'conversation', mic: 'phone' }))
     expect(env.fb.audio.filter((a) => a.open)).toHaveLength(3)
     expect(env.live()?.micError?.message).toBe('マイクを開けません')
     expect(env.live()?.statusLine).toContain(STATUS_TEXT.micError)
@@ -791,7 +812,7 @@ describe('settings changes mid-session', () => {
       },
     })
     holder.env = env
-    const p = env.c.startSession({ modeId: 'conversation', prepNote: '', mic: env.settings().mic })
+    const p = env.c.startSession({ modeId: 'conversation', mic: env.settings().mic })
     await settle()
     const before = env.settings()
     env.setSettings(deleteRecord(before, 'stt', before.activeSttId ?? ''))

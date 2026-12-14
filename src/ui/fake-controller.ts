@@ -99,7 +99,7 @@ export class FakeController implements AppController {
     if (issues.length > 0) throw new Error('設定が未完了です。設定タブで接続先とキーを確認してください')
     const live: LiveSession = {
       id: `s-${Date.now().toString(36)}`,
-      mode: { ...mode, prepNote: opts.prepNote },
+      mode,
       startedAt: Date.now(),
       phase: 'live',
       mic: opts.mic,
@@ -195,7 +195,7 @@ export class FakeController implements AppController {
         summarizedThrough: 0,
         recordingDesired: false,
         lastRecapAt: null,
-        prepNote: live.mode.prepNote,
+        prepNote: '',
       },
       gaps: [],
       llmCalls: live.llmCalls,

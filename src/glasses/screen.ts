@@ -41,18 +41,18 @@ export const END_CONFIRM_MS = 5000
 
 export type ActionItem =
   | { readonly kind: 'quickAction'; readonly id: string; readonly label: string }
-  | { readonly kind: 'prepNote'; readonly enabled: boolean }
+  | { readonly kind: 'prepNote' }
   | { readonly kind: 'summary' }
   | { readonly kind: 'pause' }
   | { readonly kind: 'end' }
 
 export type LensMenuItem = { readonly kind: 'cueState'; readonly state: CueState } | { readonly kind: 'retryStt' }
 
-/** Actions menu (SPEC §5.4): quick actions, 準備メモ, 要約, 一時停止, セッション終了. */
-export function actionsMenu(mode: Pick<Mode, 'quickActions'>, prepNote: string): ActionItem[] {
+/** Actions menu (SPEC §5.4): quick actions, 準備メモ (only with a session context, §6.1), 要約, 一時停止, セッション終了. */
+export function actionsMenu(mode: Pick<Mode, 'quickActions'>, sessionContext: string): ActionItem[] {
   return [
     ...mode.quickActions.map((q): ActionItem => ({ kind: 'quickAction', id: q.id, label: q.label })),
-    { kind: 'prepNote', enabled: prepNote.trim() !== '' },
+    ...(sessionContext.trim() !== '' ? [{ kind: 'prepNote' } as const] : []),
     { kind: 'summary' },
     { kind: 'pause' },
     { kind: 'end' },
@@ -73,7 +73,7 @@ export function actionItemText(item: ActionItem): string {
     case 'quickAction':
       return MENU_TEXT_BY_ACTION_ID[item.id] ?? item.label
     case 'prepNote':
-      return item.enabled ? LENS_TEXT.menuPrepNote : LENS_TEXT.menuPrepNoteEmpty
+      return LENS_TEXT.menuPrepNote
     case 'summary':
       return LENS_TEXT.menuSummary
     case 'pause':
@@ -238,7 +238,7 @@ export function reduce(state: LensState, ev: LensEvent, ctx: LensContext): Step 
             case 'quickAction':
               return go(state, SESSION, { kind: 'runQuickAction', id: item.id })
             case 'prepNote':
-              return item.enabled && ctx.prepPages > 0 ? go(state, { kind: 'prepNote', page: 0 }) : stay(state)
+              return ctx.prepPages > 0 ? go(state, { kind: 'prepNote', page: 0 }) : stay(state)
             case 'summary':
               return go(state, SESSION, { kind: 'runSummary' })
             case 'pause':

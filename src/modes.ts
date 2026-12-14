@@ -43,6 +43,7 @@ export const ModeSchema = z.object({
   silencePrompt: z.boolean(),
   /** 0 = off. */
   recapIntervalMin: z.number().int().min(0).max(120),
+  /** Legacy manual prep note (SPEC §7): kept so stored modes stay valid; never shown or sent. */
   prepNote: z.string().max(4000),
   quickActions: z.array(QuickActionSchema).max(QUICK_ACTION_MAX),
   outputLanguage: z.string().regex(/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/),

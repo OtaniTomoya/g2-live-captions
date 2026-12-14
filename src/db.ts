@@ -16,6 +16,7 @@ export interface SessionState {
   readonly summarizedThrough: number
   readonly recordingDesired: boolean
   readonly lastRecapAt: number | null
+  /** The session context (SPEC §6.1), fixed at start; field name kept for stored rows. */
   readonly prepNote: string
 }
 

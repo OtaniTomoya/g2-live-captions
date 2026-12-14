@@ -8,7 +8,12 @@ import { BUILTIN_MODES, type Mode } from '../src/modes'
 
 const T0 = Date.UTC(2026, 11, 14, 3, 0, 0)
 const mode = BUILTIN_MODES[0] as Mode
-const session: LensSession = { kind: 'session', modeName: mode.name, prepNote: '', actions: actionsMenu(mode, '') }
+const session: LensSession = {
+  kind: 'session',
+  modeName: mode.name,
+  sessionContext: '',
+  actions: actionsMenu(mode, ''),
+}
 
 let frames: Frame[]
 let display: Settings['display']

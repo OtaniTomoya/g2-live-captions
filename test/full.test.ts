@@ -177,7 +177,7 @@ describe('full build: exclusive use (T2)', () => {
   it('session live → translation start refused with the §17.3 text', async () => {
     const env = setup()
     await settle()
-    await env.main.startSession({ modeId: 'conversation', prepNote: '', mic: 'phone' })
+    await env.main.startSession({ modeId: 'conversation', mic: 'phone' })
     await settle()
     await expect(env.translate.start('phone')).rejects.toThrow(REFUSAL.session)
     expect(env.running()).toBe(false)
@@ -187,9 +187,7 @@ describe('full build: exclusive use (T2)', () => {
     const env = setup()
     await startFromGlasses(env)
     expect(env.running()).toBe(true)
-    await expect(env.main.startSession({ modeId: 'conversation', prepNote: '', mic: 'phone' })).rejects.toThrow(
-      REFUSAL.translating,
-    )
+    await expect(env.main.startSession({ modeId: 'conversation', mic: 'phone' })).rejects.toThrow(REFUSAL.translating)
     await expect(env.main.runSelfCheck()).rejects.toThrow(REFUSAL.translating)
     env.fb.gesture(OsEventTypeList.CLICK_EVENT)
     await settle()
@@ -246,9 +244,7 @@ describe('full build: exclusive use (T2)', () => {
     expect(env.host.sync()).toBe('translate')
     expect(env.fb.lensText()).toContain(LENS_TEXT.translateCloseError)
     expect(env.fb.lensText()).toContain(STATUS_TEXT.micCloseError)
-    await expect(env.main.startSession({ modeId: 'conversation', prepNote: '', mic: 'phone' })).rejects.toThrow(
-      REFUSAL.translating,
-    )
+    await expect(env.main.startSession({ modeId: 'conversation', mic: 'phone' })).rejects.toThrow(REFUSAL.translating)
     const opens = env.fb.audio.filter((a) => a.open).length
     env.fb.setFailClose(false)
     const pagesBefore = env.fb.pages.length
@@ -275,7 +271,7 @@ describe('full build: exclusive use (T2)', () => {
   it('a restore offer found while translating is not shown (no session beside translation)', async () => {
     const a = setup()
     await settle()
-    await a.main.startSession({ modeId: 'conversation', prepNote: '', mic: 'phone' })
+    await a.main.startSession({ modeId: 'conversation', mic: 'phone' })
     await settle()
     a.mainStts.at(-1)?.final('こんにちは')
     await new Promise((r) => setTimeout(r, 2100))
@@ -292,7 +288,7 @@ describe('full build: exclusive use (T2)', () => {
   it('translation started while init reads the restore detail: no offer installed, the row stays unfinished', async () => {
     const a = setup()
     await settle()
-    await a.main.startSession({ modeId: 'conversation', prepNote: '', mic: 'phone' })
+    await a.main.startSession({ modeId: 'conversation', mic: 'phone' })
     await settle()
     a.mainStts.at(-1)?.final('こんにちは')
     await new Promise((r) => setTimeout(r, 2100))

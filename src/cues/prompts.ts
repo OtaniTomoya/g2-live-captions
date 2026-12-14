@@ -150,7 +150,8 @@ export interface ContextEntry {
 
 export interface PromptContext {
   readonly clock: string
-  readonly prepNote: string
+  /** Session context (SPEC §6.1: calendar event, stage 2); empty in this build. */
+  readonly sessionContext: string
   readonly summary: string
   /** Folded speech after the last recap (shown right after the marker). */
   readonly sinceSummary?: string
@@ -180,7 +181,7 @@ export function contextBlock(c: PromptContext): string {
   if (c.partial) lines.push(`(unfinished) ${c.partial}`)
   return [
     c.clock,
-    c.prepNote.trim() ? `Prep note from the wearer:\n${c.prepNote.trim()}` : '',
+    c.sessionContext.trim() ? `Session context (wearer's calendar event):\n${c.sessionContext.trim()}` : '',
     c.summary ? `Summary of earlier conversation:\n${c.summary}` : '',
     `Transcript (oldest first; Me = wearer):\n${lines.length ? lines.join('\n') : '(nothing yet)'}`,
     c.recent.length ? `Recent cues:\n${c.recent.map((r) => `- ${r}`).join('\n')}` : '',

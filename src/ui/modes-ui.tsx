@@ -13,7 +13,7 @@ import {
 import { evChecked, evValue, Hint, invalid, Page } from './common'
 import { errorText, useData, useEnv } from './env'
 
-/** 設定 > モード (SPEC §7, I-092). Built-ins: only 準備メモ and 保存しない are editable; 複製 for more. */
+/** 設定 > モード (SPEC §7, I-092). Built-ins: only 保存しない is editable; 複製 for more. */
 
 const CUE_HELP: Readonly<Record<CueType, string>> = {
   answer: '聞かれたことに答える',
@@ -55,15 +55,13 @@ export function modeIssues(m: Mode): Map<string, string> {
           ? `分類は${MODE_NAME_MAX}文字以内にしてください`
           : f === 'purpose'
             ? '目的は300文字以内にしてください'
-            : f === 'prepNote'
-              ? '準備メモは4000文字以内にしてください'
-              : f === 'label'
-                ? 'ラベルを1〜8文字で入力してください'
-                : f === 'prompt'
-                  ? '指示を1〜500文字で入力してください'
-                  : f === 'quickActions'
-                    ? `クイック操作は${QUICK_ACTION_MAX}個までです`
-                    : '値を確認してください'
+            : f === 'label'
+              ? 'ラベルを1〜8文字で入力してください'
+              : f === 'prompt'
+                ? '指示を1〜500文字で入力してください'
+                : f === 'quickActions'
+                  ? `クイック操作は${QUICK_ACTION_MAX}個までです`
+                  : '値を確認してください'
     if (!out.has(path)) out.set(path, msg)
   }
   return out
@@ -216,9 +214,7 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
         </ion-button>
       }
     >
-      {ro ? (
-        <Hint>標準のモードは、準備メモと「保存しない」だけ変更できます。ほかを変えるときは複製してください。</Hint>
-      ) : null}
+      {ro ? <Hint>標準のモードは「保存しない」だけ変更できます。ほかを変えるときは複製してください。</Hint> : null}
       <ion-list inset={true}>
         <ion-item>
           <ion-input
@@ -340,22 +336,6 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
               <p>ヒントは出しますが、会話は記録しません</p>
             </ion-label>
           </ion-toggle>
-        </ion-item>
-      </ion-list>
-      <ion-list inset={true}>
-        <ion-item>
-          <ion-textarea
-            label="準備メモ"
-            labelPlacement="stacked"
-            placeholder="議題、相手の名前、確認したいことなど"
-            autoGrow={true}
-            value={m.prepNote}
-            maxlength={4000}
-            ref={invalid(err('prepNote'))}
-            errorText={err('prepNote')}
-            data-field="prepNote"
-            onionInput={(e: Event) => set('prepNote', evValue(e))}
-          />
         </ion-item>
       </ion-list>
       <ion-list inset={true} data-testid="quick-action-list">

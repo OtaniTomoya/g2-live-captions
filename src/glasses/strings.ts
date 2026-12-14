@@ -39,7 +39,6 @@ export const LENS_TEXT = {
   prepLast: `${G.tap} 戻る`,
   menuAnswerLast: '直前の質問に答える',
   menuPrepNote: '準備メモ',
-  menuPrepNoteEmpty: '準備メモなし',
   menuSummary: '要約',
   menuPause: '一時停止',
   menuEnd: 'セッション終了',

@@ -77,7 +77,7 @@ let engine: CueEngine
 const T0 = Date.UTC(2026, 11, 14, 3, 0, 0)
 
 function startEngine(p: Partial<CueSessionStart> = {}) {
-  engine.start({ sessionId: 's1', mode: mode('conversation'), prepNote: '', cueState: 'on', ...p })
+  engine.start({ sessionId: 's1', mode: mode('conversation'), sessionContext: '', cueState: 'on', ...p })
 }
 const of = <K extends CueEvent['type']>(k: K) => events.filter((e): e is Extract<CueEvent, { type: K }> => e.type === k)
 const lastStatus = () => of('status').at(-1)?.status ?? null

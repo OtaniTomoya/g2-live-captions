@@ -45,18 +45,18 @@ describe('format', () => {
 })
 
 describe('ホーム and Start sheet', () => {
-  it('Start sheet → saves prep note + mic, calls controller.startSession, opens the live view', async () => {
+  it('Start sheet → saves mode + mic, calls controller.startSession, opens the live view; no prep note field', async () => {
     const h = await harness()
     await click($('[data-testid="home-start"]'))
     expect(top().dataset.modal).toBe('1')
     await ion($('[data-testid="start-modes"]'), 'ionChange', { value: 'lecture' })
-    await input($('[data-testid="start-prep"]'), '第3回 線形代数')
+    expect(top().querySelector('[data-testid="start-prep"]')).toBeNull()
+    expect(top().textContent).not.toContain('準備メモ')
     await ion($('[data-testid="mic-segment"]'), 'ionChange', { value: 'phone' })
     await click($('[data-testid="start-go"]'))
     await settle()
     const call = h.controller.calls.find((c) => c.name === 'startSession')
-    expect(call?.args[0]).toEqual({ modeId: 'lecture', prepNote: '第3回 線形代数', mic: 'phone' })
-    expect(h.store.get().modes.find((m) => m.id === 'lecture')?.prepNote).toBe('第3回 線形代数')
+    expect(call?.args[0]).toEqual({ modeId: 'lecture', mic: 'phone' })
     expect(h.store.get().settings).toMatchObject({ mic: 'phone', activeModeId: 'lecture' })
     expect(document.querySelector('[data-modal]')).toBeNull()
     expect($('[data-testid="lens-status"]').textContent).toContain(STATUS_TEXT.listening)
@@ -76,7 +76,8 @@ describe('ホーム and Start sheet', () => {
   it('字幕のみ shortcut starts captions-only immediately (I-098c)', async () => {
     const h = await harness()
     await click($('[data-testid="captions-shortcut"]'))
-    expect(h.controller.calls[0]?.args[0]).toMatchObject({ modeId: CAPTIONS_ONLY_ID, prepNote: '' })
+    expect(h.controller.calls[0]?.args[0]).toMatchObject({ modeId: CAPTIONS_ONLY_ID })
+    expect(h.controller.calls[0]?.args[0]).not.toHaveProperty('prepNote')
     expect(top().querySelector('[data-testid="cue-state"]')).toBeNull()
     expect(top().querySelector('[data-testid="quick-actions"]')).toBeNull()
   })

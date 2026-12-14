@@ -83,7 +83,8 @@ export interface CueSessionStart {
   /** null = not persisted (保存しない). */
   readonly sessionId: string | null
   readonly mode: Mode
-  readonly prepNote: string
+  /** Session context (SPEC §6.1); empty in this build. */
+  readonly sessionContext: string
   readonly cueState: CueState
   readonly cuePausedUntil?: number | null
   /** Calls already made in this session (resume). */
@@ -113,7 +114,7 @@ export class CueEngine {
   private started = false
   private sessionId: string | null = null
   private mode: Mode | null = null
-  private prepNote = ''
+  private sessionContext = ''
   private cueState: CueState = 'off'
   private recording = false
   private paused = false
@@ -170,7 +171,7 @@ export class CueEngine {
     this.started = true
     this.sessionId = s.sessionId
     this.mode = s.mode
-    this.prepNote = s.prepNote
+    this.sessionContext = s.sessionContext
     this.recording = s.recording ?? true
     this.paused = false
     this.sessionCalls = s.sessionCalls ?? 0
@@ -251,10 +252,6 @@ export class CueEngine {
       this.folding?.abort()
       this.folding = null
     }
-  }
-
-  setPrepNote(note: string): void {
-    this.prepNote = note
   }
 
   /** Call after settings are saved: lifts a key/config block so the next trigger tries again. */
@@ -454,7 +451,7 @@ export class CueEngine {
   private promptContext(): PromptContext {
     return {
       clock: clockContext(this.now(), this.deps.timeZone),
-      prepNote: this.prepNote,
+      sessionContext: this.sessionContext,
       summary: this.ctx.earlierSummary,
       sinceSummary: this.ctx.sinceSummary,
       entries: this.ctx.view(),

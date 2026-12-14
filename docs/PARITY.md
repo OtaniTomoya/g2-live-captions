@@ -51,7 +51,7 @@ Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IR
 | I-039 | Idle | Scroll = cycle hub tools (or modes on start screen); swipe on idle lens switches mode; tap = open/select; double-tap = exit app (OS exit confirm). | F/P | P0 | §5.1 Start = idle; DOUBLE_CLICK shutDownPageContainer(1) |
 | I-040 | Start listening | One tap on glasses starts listening (from Record/start). | F/P | P0 | §5.4 Start CLICK |
 | I-041 | In-session tap | Single tap dismisses visible cue / selects. | F/P | P0 | §5.4 Session CLICK |
-| I-042 | In-session scroll up | Opens actions menu: quick actions (incl. "Answer that"), "Prep notes", "Pause session", follow-up draft etc.; one swipe = one item. | F/P | P0 | §5.4 actions menu incl. 準備メモ (§5.1 prep note view), A34 |
+| I-042 | In-session scroll up | Opens actions menu: quick actions (incl. "Answer that"), "Prep notes", "Pause session", follow-up draft etc.; one swipe = one item. | F/P | P0 | §5.4 actions menu; 準備メモ item only when a session context exists (owner override 2026-12-14: no manual note; context from the calendar, §6.1, P1), A34 |
 | I-043 | In-session scroll down | Cue history. | F/P | P0 | §5.4 SCROLL down |
 | I-044 | Double-tap | Exit / close current page. | F/P | P0 | §5.4 DOUBLE_CLICK back/close; in Session/Captions/Paused → end confirm, A37 |
 | I-045 | End session from glasses | "Triple double-tap" (3-step safety flow); Settings toggle. v1 allowed phone-only ending. | F/P | P0 | §5.4 end confirm: double-tap twice (own flow), A37 |
@@ -101,7 +101,7 @@ Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IR
 | I-078 | Cue toggles | Per-mode cue-type selection; modes with all types off make no AI calls. | F/P | P0 | §6 skip when all types off; §7 cue types |
 | I-079 | Pause / off / quiet cues | Pause cues (button or voice, timed), Cues off, "Quiet cues" (not shown on lens but saved with session; Settings > The lens & Home). | F/P; quiet=P | P0 | §5.4 cue states, A16 |
 | I-080 | Reference docs in cues | Mode files searched by the current question for each cue/Answer that (right passage, not first page). | F/P | P1 |  |
-| I-081 | Prep notes in cues | Prep notes/files injected as context. | F/P | P0 | §6 input prep note (text; files P1 I-080) |
+| I-081 | Prep notes in cues | Prep notes/files injected as context. | F/P | P1 | owner override 2026-12-14: no manual prep note; session context derived from the calendar event (§6.1, P1 with §13a; empty in P0); files P1 I-080 |
 | I-082 | Answer that | Default quick action: answer from what was just heard; web search only if needed. | F/P | P0 | §6 Answer that; search when I-072 |
 | I-083 | Mid-session Ask | Full assistant: conversation, memory, documents, web; can act (pause cues, fewer, pause session); can ask about anything earlier even with cues off. | F/P | P1 |  |
 | I-084 | Photo / screenshot mid-session | Photo from Ask during session → answer on glasses; extension "Screenshot/Send this screen" → answer on lens. | P | P2 |  |
@@ -111,7 +111,7 @@ Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IR
 | I-088 | Code answers | Code shown as copyable block on phone; lens gets condensed version. | F/P | P1 |  |
 | I-089 | Built-in modes | Conversation (meetings/calls: answers, tactful corrections, follow-ups); Listening (one person opening up: gentle follow-ups, quiet otherwise); Study (lectures: define terms, identify names, answer speaker's questions… | F/P | P0 | §7 built-in modes |
 | I-090 | Mode fields | Name, description line ("what it is for"), category, cue types, silence prompts, recaps, reference documents (≤5), prep note/files, quick actions, summary template, agent/model for cues, privacy switches, Chesly inbox… | F/P | split ↓ |  |
-| I-090a | ↳ | Mode fields: name, purpose, category, cue types, silence prompts, recaps, prep note, quick actions, output language, no-save | | P0 | SPEC §7 |
+| I-090a | ↳ | Mode fields: name, purpose, category, cue types, silence prompts, recaps, quick actions, output language, no-save (prep note dropped: owner override 2026-12-14, §6.1) | | P0 | SPEC §7 |
 | I-090b | ↳ | Mode field: reference documents | | P1 | with I-080 |
 | I-090c | ↳ | Mode field: summary template | | P1 | with I-153 |
 | I-090d | ↳ | Mode field: agent/model for cues | | P2 | with I-130 |
@@ -131,7 +131,7 @@ Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IR
 | I-097b | ↳ | Tabs Today / Ask / Memory | | P1 |  |
 | I-097c | ↳ | Terminal / Present screens | | P2 |  |
 | I-098 | Home | IRIS card (one message) + one Start button; slim "Focus" mode line; Add notes or files; quiet row Terminal / Captions / Present; Paused/Interrupted card (Resume, End & process); weekly-review banner; daily briefing; f… | F/P | split ↓ |  |
-| I-098a | ↳ | Home: start button, mode line, prep note, paused/interrupted card, update note | | P0 | §11 ホーム + 更新のお知らせ |
+| I-098a | ↳ | Home: start button, mode line, prep note, paused/interrupted card, update note | | P0 | §11 ホーム + 更新のお知らせ (no prep note: owner override 2026-12-14, §6.1) |
 | I-098b | ↳ | Home: weekly review banner, daily briefing | | P2 | with I-160/163 |
 | I-098c | ↳ | Home: captions shortcut | | P0 | §11 字幕のみ shortcut |
 | I-098d | ↳ | Home: terminal/present shortcuts | | P2 | with I-107/108 |

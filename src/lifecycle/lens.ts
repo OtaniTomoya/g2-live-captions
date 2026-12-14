@@ -54,7 +54,8 @@ const ACTION_IDS_MAX = 200
 export interface LensSession {
   readonly kind: LiveKind
   readonly modeName: string
-  readonly prepNote: string
+  /** Shown by the 準備メモ view (SPEC §5.1, §6.1); empty in this build. */
+  readonly sessionContext: string
   readonly actions: readonly ActionItem[]
 }
 
@@ -256,7 +257,7 @@ export class LensDriver {
       cueVisible: this.cue.current !== null,
       cueLastPage: r.lastPage,
       historyCount: this.history.length,
-      prepPages: prepNotePages(this.session?.prepNote ?? '').length,
+      prepPages: prepNotePages(this.session?.sessionContext ?? '').length,
       actions: this.session?.actions ?? [],
       lensMenu: LENS_MENU,
       hintPending: this.hintPending,
@@ -304,7 +305,7 @@ export class LensDriver {
       aperture: this.aperture(now),
       apertureFrame: this.frameNo,
       history: this.history,
-      prepNote: this.session?.prepNote ?? '',
+      prepNote: this.session?.sessionContext ?? '',
       actions: this.session?.actions ?? [],
       lensMenu: LENS_MENU,
     })

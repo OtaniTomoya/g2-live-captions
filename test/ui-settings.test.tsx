@@ -166,15 +166,18 @@ describe('設定 > モード', () => {
     expect(saved?.builtin).toBe(false)
   })
 
-  it('built-in mode: only 準備メモ and 保存しない editable; cannot be deleted', async () => {
+  it('built-in mode: only 保存しない editable (no prep note field); cannot be deleted', async () => {
     const h = await openModes()
     await click($('[data-mode="conversation"]'))
     expect(disabled($('[data-field="name"]'))).toBe(true)
     expect(disabled($('[data-cue="answer"]'))).toBe(true)
     expect(top().querySelector('[data-testid="delete-mode"]')).toBeNull()
-    await input($('[data-field="prepNote"]'), '議題: 予算')
+    expect(top().querySelector('[data-field="prepNote"]')).toBeNull()
+    expect(top().textContent).not.toContain('準備メモ')
+    expect(disabled($('[data-field="noSave"]'))).toBe(false)
+    await ion($('[data-field="noSave"]'), 'ionChange', { checked: true })
     await click($('[data-testid="save-mode"]'))
-    expect(h.store.get().modes.find((m) => m.id === 'conversation')?.prepNote).toBe('議題: 予算')
+    expect(h.store.get().modes.find((m) => m.id === 'conversation')?.noSave).toBe(true)
   })
 
   it('reorder persists the new order', async () => {

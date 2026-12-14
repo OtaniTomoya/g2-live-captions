@@ -80,10 +80,10 @@ describe('prompts', () => {
     expect(cueSystemPrompt(debate)).toContain('fallacy:')
     expect(cueSystemPrompt({ ...conversation, outputLanguage: 'en' })).toContain('in English')
   })
-  it('context block: prep note, summary, speakers, partial, recap marker', () => {
+  it('context block: session context, summary, speakers, partial, recap marker', () => {
     const b = contextBlock({
       clock: 'Now: X',
-      prepNote: '議題: 予算',
+      sessionContext: '定例会議 予算',
       summary: 'earlier',
       entries: [
         { text: 'こんにちは', speaker: 'self', afterRecap: false },
@@ -93,7 +93,18 @@ describe('prompts', () => {
       recent: ['前のキュー'],
       hadRecap: true,
     })
-    expect(b).toContain('Prep note from the wearer:\n議題: 予算')
+    expect(b).toContain("Session context (wearer's calendar event):\n定例会議 予算")
+    expect(
+      contextBlock({
+        clock: 'Now: X',
+        sessionContext: ' ',
+        summary: '',
+        entries: [],
+        partial: '',
+        recent: [],
+        hadRecap: false,
+      }),
+    ).not.toContain('Session context')
     expect(b).toContain('Summary of earlier conversation:\nearlier')
     expect(b).toContain(`Me: こんにちは\n${RECAP_MARK}\nOther: 予算は100万円\n(unfinished) 次は`)
     expect(b).toContain('- 前のキュー')

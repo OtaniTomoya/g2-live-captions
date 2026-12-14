@@ -104,7 +104,6 @@ export type TestResult =
 
 export interface StartOptions {
   readonly modeId: string
-  readonly prepNote: string
   readonly mic: MicSource
 }
 

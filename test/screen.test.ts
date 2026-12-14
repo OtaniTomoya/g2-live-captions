@@ -125,9 +125,14 @@ describe('Captions (row Captions)', () => {
 describe('Actions menu (row Actions menu)', () => {
   const M = at({ kind: 'menu' })
   const names = ctx().actions.map(actionItemText)
-  it('items: quick actions, 準備メモ, 要約, 一時停止, セッション終了', () => {
+  it('items: quick actions, 準備メモ (only with a session context), 要約, 一時停止, セッション終了', () => {
     expect(names).toEqual(['直前の質問に答える', '準備メモ', '要約', '一時停止', 'セッション終了'])
-    expect(actionsMenu(conv, '  ').map(actionItemText)[1]).toBe('準備メモなし')
+    expect(actionsMenu(conv, '  ').map(actionItemText)).toEqual([
+      '直前の質問に答える',
+      '要約',
+      '一時停止',
+      'セッション終了',
+    ])
   })
   it('CLICK runs the selected item', () => {
     expect(step(M, { kind: 'click', listIndex: 0 })).toMatchObject({
@@ -148,9 +153,12 @@ describe('Actions menu (row Actions menu)', () => {
       back: { kind: 'session' },
     })
   })
-  it('empty prep note item is not selectable', () => {
+  it('empty session context (this build): no 準備メモ item, index 1 is 要約', () => {
     const c = ctx({ actions: actionsMenu(conv, ''), prepPages: 0 })
-    expect(step(M, { kind: 'click', listIndex: 1 }, c)).toMatchObject({ screen: { kind: 'menu' }, effects: [] })
+    expect(step(M, { kind: 'click', listIndex: 1 }, c)).toMatchObject({
+      screen: { kind: 'session' },
+      effects: [{ kind: 'runSummary' }],
+    })
   })
   it('missing index → by name, else first item (host omits zero values); out of range → nothing', () => {
     expect(resolveListIndex({ kind: 'click', listName: '要約' }, names)).toBe(2)

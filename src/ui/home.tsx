@@ -31,16 +31,14 @@ export function MicSegment({ value, onChange }: { value: MicSource; onChange: (v
   )
 }
 
-/** Starts a session, saving the chosen mode / prep note / mic first; opens the live view. */
-export async function startFromPhone(env: Env, modeId: string, prepNote: string, mic: MicSource): Promise<boolean> {
+/** Starts a session, saving the chosen mode / mic first; opens the live view. */
+export async function startFromPhone(env: Env, modeId: string, mic: MicSource): Promise<boolean> {
   const { store, controller, nav, overlays } = env
   try {
-    const mode = store.get().modes.find((m) => m.id === modeId)
-    if (mode && mode.prepNote !== prepNote) await store.saveMode({ ...mode, prepNote })
     const s = store.get().settings
     if (s.mic !== mic || (s.activeModeId !== modeId && !isCaptionsOnly({ id: modeId })))
       await store.update((x) => ({ ...x, mic, activeModeId: isCaptionsOnly({ id: modeId }) ? x.activeModeId : modeId }))
-    await controller.startSession({ modeId, prepNote: isCaptionsOnly({ id: modeId }) ? '' : prepNote, mic })
+    await controller.startSession({ modeId, mic })
   } catch (e) {
     overlays.toast(errorText(e, env), 'danger')
     return false
@@ -58,17 +56,10 @@ export function StartSheet({ close, initialModeId }: { close: () => void; initia
   const [modeId, setModeId] = useState(
     initialModeId ?? (list.some((m) => m.id === settings.activeModeId) ? settings.activeModeId : (list[0]?.id ?? '')),
   )
-  const mode = list.find((m) => m.id === modeId)
-  const [prep, setPrep] = useState(mode?.prepNote ?? '')
   const [mic, setMic] = useState<MicSource>(settings.mic)
   const [busy, setBusy] = useState(false)
   const captions = isCaptionsOnly({ id: modeId })
   const issues = validateSettings(settings, !captions)
-
-  const pick = (id: string) => {
-    setModeId(id)
-    setPrep(list.find((m) => m.id === id)?.prepNote ?? '')
-  }
 
   return (
     <>
@@ -81,7 +72,7 @@ export function StartSheet({ close, initialModeId }: { close: () => void; initia
         </ion-toolbar>
       </ion-header>
       <ion-content color="light">
-        <ion-radio-group value={modeId} onionChange={(e: Event) => pick(evValue(e))} data-testid="start-modes">
+        <ion-radio-group value={modeId} onionChange={(e: Event) => setModeId(evValue(e))} data-testid="start-modes">
           {groupModes(list).map((g) => (
             <ion-list inset={true} key={g.category}>
               <ion-list-header>
@@ -97,22 +88,6 @@ export function StartSheet({ close, initialModeId }: { close: () => void; initia
             </ion-list>
           ))}
         </ion-radio-group>
-        {captions ? null : (
-          <ion-list inset={true}>
-            <ion-item>
-              <ion-textarea
-                label="準備メモ"
-                labelPlacement="stacked"
-                placeholder="議題、相手の名前、確認したいことなど"
-                autoGrow={true}
-                maxlength={4000}
-                value={prep}
-                data-testid="start-prep"
-                onionInput={(e: Event) => setPrep(evValue(e))}
-              />
-            </ion-item>
-          </ion-list>
-        )}
         <ion-list inset={true}>
           <ion-list-header>
             <ion-label>マイク</ion-label>
@@ -146,7 +121,7 @@ export function StartSheet({ close, initialModeId }: { close: () => void; initia
             disabled={busy || issues.length > 0 || !modeId}
             onClick={async () => {
               setBusy(true)
-              const ok = await startFromPhone(env, modeId, prep, mic)
+              const ok = await startFromPhone(env, modeId, mic)
               setBusy(false)
               if (ok) close()
             }}
@@ -267,7 +242,6 @@ export function HomePage() {
   const showUpdate = settings.onboarded && settings.lastSeenVersion !== env.version
   const issues = validateSettings(settings)
   const busy = live !== null
-  const prepPreview = mode.prepNote.trim().split('\n')[0] ?? ''
 
   return (
     <Page title="ホーム" large={true}>
@@ -308,12 +282,6 @@ export function HomePage() {
         </>
       )}
       <ion-list inset={true}>
-        <ion-item button={!busy} detail={!busy} disabled={busy} onClick={() => openStartSheet(env, mode.id)}>
-          <ion-label>準備メモ</ion-label>
-          <ion-note slot="end" class="ion-text-wrap" style={{ maxWidth: '60%' }}>
-            {prepPreview || 'なし'}
-          </ion-note>
-        </ion-item>
         <ion-item>
           <ion-label>マイク</ion-label>
           <div slot="end" style={{ width: '150px' }}>
@@ -325,7 +293,7 @@ export function HomePage() {
           detail={false}
           disabled={busy}
           data-testid="captions-shortcut"
-          onClick={() => void startFromPhone(env, CAPTIONS_ONLY_ID, '', settings.mic)}
+          onClick={() => void startFromPhone(env, CAPTIONS_ONLY_ID, settings.mic)}
         >
           <ion-icon slot="start" name="text-outline" color="primary" />
           <ion-label>
