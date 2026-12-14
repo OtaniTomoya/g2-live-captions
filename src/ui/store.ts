@@ -23,7 +23,8 @@ import type { Mode } from '../modes'
 export interface AppData {
   readonly settings: Settings
   readonly modes: readonly Mode[]
-  readonly sessions: readonly SessionRow[]
+  /** null on read failure, undefined while retrying. */
+  readonly sessions: readonly SessionRow[] | null | undefined
 }
 
 export class AppStore {
@@ -102,12 +103,19 @@ export class AppStore {
     this.set({ modes: await loadModes(this.db) })
   }
 
+  private sessionsRead = 0
+
+  /** Only the latest refresh may publish a list, including after End or deletion. */
   async refreshSessions(): Promise<void> {
-    this.set({ sessions: await listSessions(this.db) })
+    const read = ++this.sessionsRead
+    if (this.data.sessions === null) this.set({ sessions: undefined })
+    const sessions = await listSessions(this.db).catch(() => null)
+    if (read === this.sessionsRead) this.set({ sessions })
   }
 
   async deleteSession(id: string): Promise<void> {
     await deleteSession(this.db, id)
+    if (this.data.sessions) this.set({ sessions: this.data.sessions.filter((s) => s.id !== id) })
     await this.refreshSessions()
   }
 
@@ -116,10 +124,12 @@ export class AppStore {
     // Queued with settings writes so a pending auto-save cannot re-write keys after the clear.
     return this.queueSettings(async () => {
       await deleteAllData(this.db)
+      ++this.sessionsRead
+      this.set({ sessions: [] })
       const ok = await this.kv.set(SETTINGS_STORAGE_KEY, '')
       if (!ok) throw new Error('設定を消去できませんでした。アプリを開き直してください。')
-      const [modes, sessions] = await Promise.all([loadModes(this.db), listSessions(this.db)])
-      this.set({ settings: parseSettings(''), modes, sessions })
+      const modes = await loadModes(this.db)
+      this.set({ settings: parseSettings(''), modes })
     })
   }
 }

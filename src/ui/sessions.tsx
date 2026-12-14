@@ -2,7 +2,7 @@ import { liveQuery } from 'dexie'
 import { useEffect, useLayoutEffect, useMemo, useState } from 'preact/hooks'
 import { type CueRow, type MinuteRow, type SegmentRow, type SessionRow, sessionDetail } from '../db'
 import { evValue, Page, WarnCard } from './common'
-import { errorText, useData, useEnv } from './env'
+import { useData, useEnv } from './env'
 import {
   cueTag,
   fmtCost,
@@ -37,7 +37,26 @@ export function SessionsPage() {
   }, [])
   return (
     <Page title="会話" large={true}>
-      {sessions.length === 0 ? (
+      {sessions === null ? (
+        <WarnCard
+          action={
+            <ion-button
+              size="small"
+              fill="clear"
+              data-testid="sessions-retry"
+              onClick={() => void env.store.refreshSessions()}
+            >
+              再試行
+            </ion-button>
+          }
+        >
+          会話の一覧を読み込めませんでした。
+        </WarnCard>
+      ) : sessions === undefined ? (
+        <div class="empty" role="status">
+          会話の一覧を読み込んでいます…
+        </div>
+      ) : sessions.length === 0 ? (
         <div class="empty" data-testid="sessions-empty">
           保存された会話はまだありません。
           <br />
@@ -202,8 +221,8 @@ export function SessionDetailPage({ id }: { id: string }) {
       await env.store.deleteSession(page.id)
       if (page.mounted) env.nav.popToRoot('sessions')
       env.overlays.toast('削除しました')
-    } catch (e) {
-      env.overlays.toast(errorText(e, env), 'danger')
+    } catch {
+      env.overlays.toast('会話を削除できませんでした。', 'danger')
     }
   }
 

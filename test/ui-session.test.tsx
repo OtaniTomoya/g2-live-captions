@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import 'fake-indexeddb/auto'
 import { describe, expect, it, vi } from 'vitest'
+import * as storage from '../src/db'
 import {
   appendMinutesIfSaved,
   appendSegments,
@@ -397,6 +398,23 @@ describe('live session view', () => {
     expect(h.controller.getState().live).toBeNull()
   })
 
+  it('a successful End still reports a saved session when the following list read fails', async () => {
+    const h = await live()
+    h.controller.tick()
+    await settle()
+    vi.spyOn(h.db.sessions, 'orderBy').mockImplementationOnce(() => {
+      throw new Error('private list details')
+    })
+    await click($('[data-testid=end]'))
+    await vi.waitFor(() => expect(h.overlays.toasts.at(-1)?.message).toBe('保存しました'))
+    expect(await listSessions(h.db)).toHaveLength(1)
+    h.env.nav.selectTab('sessions')
+    await settle()
+    expect($('[role=alert]').textContent).toContain('会話の一覧を読み込めませんでした。')
+    await click($('[data-testid=sessions-retry]'))
+    await vi.waitFor(() => expect($('[data-session]')).toBeTruthy())
+  })
+
   it('end needs confirm, saves the session and it appears in 会話 with detail + delete', async () => {
     const h = await live()
     h.controller.tick()
@@ -637,6 +655,87 @@ describe('session export (SPEC §11, Q14)', () => {
     h.env.nav.selectTab('sessions')
     await settle()
     expect($('[data-testid=sessions-empty]')).toBeTruthy()
+  })
+
+  it('list refresh failure offers retry without stale sessions or raw errors', async () => {
+    const h = await savedConversation()
+    vi.spyOn(h.db.sessions, 'orderBy').mockImplementationOnce(() => {
+      throw new Error('private list failure')
+    })
+    await h.store.refreshSessions()
+    await settle()
+    expect($('[role=alert]').textContent).toContain('会話の一覧を読み込めませんでした。')
+    expect(top().textContent).not.toContain('private')
+    expect(top().querySelector('[data-session], [data-testid=sessions-empty]')).toBeNull()
+    await click($('[data-testid=sessions-retry]'))
+    await vi.waitFor(() => expect($('[data-session=s1]')).toBeTruthy())
+    expect(top().querySelector('[role=alert]')).toBeNull()
+  })
+
+  it('a failed deletion keeps the conversation and reports a fixed message', async () => {
+    const h = await openDetail()
+    vi.spyOn(h.db.sessions, 'delete').mockRejectedValueOnce(new Error('private delete failure'))
+    await click($('[data-testid=delete-session]'))
+    expect(h.overlays.toasts.at(-1)).toEqual({ message: '会話を削除できませんでした。', tone: 'danger' })
+    expect(await h.db.sessions.count()).toBe(1)
+    expect(await h.db.segments.count()).toBe(1)
+    expect($('[data-testid=detail-transcript]').textContent).toContain('こんにちは')
+    await click($('[data-testid=delete-session]'))
+    await vi.waitFor(() => expect($('[data-testid=sessions-empty]')).toBeTruthy())
+  })
+  it('a list read failure after deletion cannot undo the deletion or expose an error', async () => {
+    const h = await openDetail()
+    vi.spyOn(h.db.sessions, 'orderBy').mockImplementationOnce(() => {
+      throw new Error('private read failure')
+    })
+    await click($('[data-testid=delete-session]'))
+    await vi.waitFor(() => expect(h.overlays.toasts.at(-1)?.message).toBe('削除しました'))
+    expect(await h.db.sessions.count()).toBe(0)
+    expect($('[role=alert]').textContent).toContain('会話の一覧を読み込めませんでした。')
+    expect(top().querySelector('[data-session], [data-testid=sessions-empty]')).toBeNull()
+    expect(h.store.get().sessions).toBeNull()
+    await click($('[data-testid=sessions-retry]'))
+    await vi.waitFor(() => expect($('[data-testid=sessions-empty]')).toBeTruthy())
+  })
+
+  it.each(['one', 'all'])('an old session list cannot put a deleted row back (%s)', async (scope) => {
+    const h = await savedConversation()
+    const old = await listSessions(h.db)
+    expect(old).toHaveLength(1)
+    const { wait, release } = pause()
+    const read = vi.spyOn(storage, 'listSessions').mockReturnValueOnce(wait.then(() => old))
+    try {
+      const pending = h.store.refreshSessions()
+      expect(read).toHaveBeenCalledOnce()
+      if (scope === 'all') await h.store.deleteAll()
+      else await h.store.deleteSession('s1')
+      expect(h.store.get().sessions).toEqual([])
+      release()
+      await pending
+      expect(h.store.get().sessions).toEqual([])
+    } finally {
+      read.mockRestore()
+    }
+  })
+
+  it('a delayed failure cannot hide a newer successful refresh', async () => {
+    const h = await savedConversation()
+    const { wait, release } = pause()
+    const read = vi.spyOn(storage, 'listSessions').mockReturnValueOnce(
+      wait.then(() => {
+        throw new Error('private delayed failure')
+      }),
+    )
+    try {
+      const pending = h.store.refreshSessions()
+      expect(read).toHaveBeenCalledOnce()
+      await h.store.refreshSessions()
+      release()
+      await pending
+      expect(h.store.get().sessions).toHaveLength(1)
+    } finally {
+      read.mockRestore()
+    }
   })
 
   it('detail view marks a recording gap between turns instead of joining the speech around it', async () => {
