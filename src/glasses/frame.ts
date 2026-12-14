@@ -1,0 +1,229 @@
+import type { Settings } from '../config'
+import type { Mode } from '../modes'
+import { type ApertureState, apertureBitmap, type Bitmap, emptyBitmap, iconBitmap } from './aperture'
+import { type CueViewState, renderCue } from './cue-view'
+import {
+  APERTURE_SIZE,
+  CAPTION_LINES,
+  captionsLayout,
+  endConfirmLayout,
+  hintLayout,
+  ICON_SIZE,
+  type ImageRole,
+  menuLayout,
+  PAGE_LINES,
+  type PageLayout,
+  pagedLayout,
+  pausedLayout,
+  roleInnerWidth,
+  SCREEN,
+  STRIP_LINES,
+  sessionLayout,
+  startLayout,
+  TEXT_PAD,
+  type TextContents,
+} from './layout'
+import { type ActionItem, actionItemText, type LensMenuItem, type LensState, lensMenuText } from './screen'
+import { bracketLabel, LENS_TEXT } from './strings'
+import {
+  composeStatus,
+  fitLine,
+  headLines,
+  pageMarker,
+  paginate,
+  prepareCueText,
+  sanitizeGlyphs,
+  wrapLines,
+} from './text'
+import { type CaptionSource, captionLines, type QuietState } from './transcript-view'
+
+/** Composes what the lens should show for the current state (pure). The renderer diffs it. */
+
+export interface Frame {
+  readonly layout: PageLayout
+  readonly text: TextContents
+  readonly images: Readonly<Partial<Record<ImageRole, Bitmap>>>
+}
+
+export interface HistoryItem {
+  readonly label: string
+  readonly text: string
+  readonly trigger: string
+}
+
+export interface LensView {
+  readonly lens: LensState
+  /** Same order as LensContext.modes. */
+  readonly modes: readonly Pick<Mode, 'id' | 'name' | 'category'>[]
+  /** Mode of the running session (status line). */
+  readonly activeModeName: string
+  /** pickStatus() text, or null. */
+  readonly status: string | null
+  readonly display: Settings['display']
+  readonly cue: CueViewState
+  readonly transcript: CaptionSource
+  readonly quiet: QuietState
+  readonly now: number
+  readonly aperture: ApertureState
+  readonly apertureFrame: number
+  /** Newest first. */
+  readonly history: readonly HistoryItem[]
+  readonly prepNote: string
+  readonly actions: readonly ActionItem[]
+  readonly lensMenu: readonly LensMenuItem[]
+}
+
+const PAGED_INNER = SCREEN.width - 2 * TEXT_PAD
+
+/** Prep note view pages (SPEC §5.1, I-042): same text pipeline as a long cue. */
+export function prepNotePages(note: string): string[][] {
+  const lines = wrapLines(prepareCueText(note), PAGED_INNER)
+  return lines.length === 0 ? [] : paginate(lines, PAGE_LINES)
+}
+
+/** One history entry: `［ラベル］text`, head-first, trigger words on the last line. */
+export function historyText(item: HistoryItem, width: number = PAGED_INNER): string {
+  const body = wrapLines(bracketLabel(sanitizeGlyphs(item.label)) + prepareCueText(item.text), width)
+  const trig = sanitizeGlyphs(item.trigger).replace(/\s+/g, ' ').trim()
+  if (trig === '') return headLines(body, PAGE_LINES, width).join('\n')
+  return [...headLines(body, PAGE_LINES - 1, width), fitLine(`「${trig}」`, width)].join('\n')
+}
+
+function statusFor(layout: PageLayout, v: LensView, withMode: boolean): string {
+  return composeStatus(v.status, withMode ? v.activeModeName : '', roleInnerWidth(layout, 'status'))
+}
+
+function modeLine(v: LensView, width: number): string {
+  const n = v.modes.length
+  const m = n > 0 ? v.modes[((v.lens.modeIndex % n) + n) % n] : undefined
+  if (!m) return ''
+  const name = sanitizeGlyphs(m.name)
+  const cat = sanitizeGlyphs(m.category).trim()
+  return fitLine(cat === '' ? name : `${cat}${LENS_TEXT.categorySeparator}${name}`, width)
+}
+
+export function composeFrame(v: LensView): Frame {
+  const s = v.lens.screen
+  const d = v.display
+  switch (s.kind) {
+    case 'start': {
+      const layout = startLayout()
+      const w = roleInnerWidth(layout, 'main')
+      return {
+        layout,
+        text: { main: `${modeLine(v, w)}\n\n${LENS_TEXT.startHint}`, status: statusFor(layout, v, false) },
+        images: {},
+      }
+    }
+    case 'hint': {
+      const layout = hintLayout()
+      return { layout, text: { main: LENS_TEXT.hintCard, status: statusFor(layout, v, true) }, images: {} }
+    }
+    case 'session': {
+      const r = renderCue(v.cue)
+      const layout = sessionLayout({
+        cueWidth: r.width,
+        bodyLines: r.bodyLines,
+        statusWidth: d.cueWidth,
+        strip: d.transcriptStrip,
+        captionWidth: d.captionWidth,
+      })
+      const text: Record<string, string> = {
+        cue: r.body,
+        trigger: r.trigger,
+        status: statusFor(layout, v, true),
+      }
+      if (d.transcriptStrip) {
+        text.strip = captionLines(v.transcript, v.quiet, {
+          width: roleInnerWidth(layout, 'strip'),
+          maxLines: STRIP_LINES,
+          hideOwnWords: d.hideOwnWords,
+          clearAfterQuietSec: d.clearAfterQuietSec,
+          now: v.now,
+        }).join('\n')
+      }
+      // The cue icon replaces the aperture while a cue is on the lens (I-004).
+      return {
+        layout,
+        text,
+        images: {
+          icon: r.icon === null ? emptyBitmap(ICON_SIZE, ICON_SIZE) : iconBitmap(r.icon),
+          aperture:
+            r.icon === null ? apertureBitmap(v.aperture, v.apertureFrame) : emptyBitmap(APERTURE_SIZE, APERTURE_SIZE),
+        },
+      }
+    }
+    case 'captions': {
+      const layout = captionsLayout(d.captionWidth)
+      const lines = captionLines(v.transcript, v.quiet, {
+        width: roleInnerWidth(layout, 'captions'),
+        maxLines: CAPTION_LINES,
+        hideOwnWords: d.hideOwnWords,
+        clearAfterQuietSec: d.clearAfterQuietSec,
+        now: v.now,
+      })
+      return {
+        layout,
+        text: { captions: lines.join('\n'), status: statusFor(layout, v, true) },
+        images: { aperture: apertureBitmap(v.aperture, v.apertureFrame) },
+      }
+    }
+    case 'menu': {
+      const layout = menuLayout(v.actions.map(actionItemText).map(sanitizeGlyphs))
+      return { layout, text: { status: statusFor(layout, v, true) }, images: {} }
+    }
+    case 'lensMenu': {
+      const layout = menuLayout(v.lensMenu.map(lensMenuText))
+      return { layout, text: { status: statusFor(layout, v, true) }, images: {} }
+    }
+    case 'history': {
+      const layout = pagedLayout('history')
+      const n = v.history.length
+      const i = Math.max(0, Math.min(n - 1, s.index))
+      const item = v.history[i]
+      return {
+        layout,
+        text: {
+          main: item ? historyText(item) : LENS_TEXT.historyEmpty,
+          footer: n === 0 ? `${LENS_TEXT.prepLast}` : `${pageMarker(i, n)}　${LENS_TEXT.historyHint}`,
+          status: statusFor(layout, v, true),
+        },
+        images: {},
+      }
+    }
+    case 'prepNote': {
+      const layout = pagedLayout('prepNote')
+      const pages = prepNotePages(v.prepNote)
+      const p = Math.max(0, Math.min(pages.length - 1, s.page))
+      const last = p >= pages.length - 1
+      return {
+        layout,
+        text: {
+          main: (pages[p] ?? []).join('\n'),
+          footer: `${pageMarker(p, Math.max(1, pages.length))}　${last ? LENS_TEXT.prepLast : LENS_TEXT.prepNext}`,
+          status: statusFor(layout, v, true),
+        },
+        images: {},
+      }
+    }
+    case 'paused': {
+      const layout = pausedLayout()
+      return {
+        layout,
+        text: { main: LENS_TEXT.paused, status: statusFor(layout, v, true) },
+        images: { aperture: apertureBitmap('paused') },
+      }
+    }
+    case 'endConfirm': {
+      const layout = endConfirmLayout()
+      return {
+        layout,
+        text: {
+          main: wrapLines(LENS_TEXT.endConfirm, roleInnerWidth(layout, 'main')).join('\n'),
+          status: statusFor(layout, v, true),
+        },
+        images: {},
+      }
+    }
+  }
+}

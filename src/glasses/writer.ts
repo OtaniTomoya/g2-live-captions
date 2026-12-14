@@ -1,0 +1,181 @@
+/**
+ * Lens write pacing (SPEC §5.6, I-038). One lane per text container, one shared lane for all
+ * image containers:
+ * - latest value wins (older pending values for a key are coalesced away);
+ * - at most one send in flight per lane, and sends start ≥ `minIntervalMs` apart;
+ * - unchanged content (equal to what the device already has) is never sent;
+ * - a failed send is retried once (unless a newer value superseded it), then `onError(key)`;
+ *   the next success for that key calls `onRecover(key)`;
+ * - `pause()` + `settled()` let the renderer rebuild the page with no write in flight;
+ * - `dispose()` cancels timers and drops pending values.
+ */
+
+export interface Clock {
+  now(): number
+  setTimeout(fn: () => void, ms: number): unknown
+  clearTimeout(handle: unknown): void
+}
+
+export const systemClock: Clock = {
+  now: () => Date.now(),
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+}
+
+export interface LaneOptions<V> {
+  readonly minIntervalMs: number
+  send(key: string, value: V): Promise<boolean>
+  equals(a: V, b: V): boolean
+  onError?(key: string): void
+  onRecover?(key: string): void
+  readonly clock?: Clock
+}
+
+interface Pending<V> {
+  readonly value: V
+  readonly retry: boolean
+}
+
+export class WriteLane<V> {
+  private readonly pending = new Map<string, Pending<V>>()
+  private readonly known = new Map<string, V>()
+  private readonly failed = new Set<string>()
+  private inFlight: { key: string; value: V } | null = null
+  private lastSendAt = Number.NEGATIVE_INFINITY
+  private timer: unknown = null
+  private paused = false
+  private disposed = false
+  private waiters: (() => void)[] = []
+  private readonly clock: Clock
+
+  constructor(private readonly o: LaneOptions<V>) {
+    this.clock = o.clock ?? systemClock
+  }
+
+  /** Desired content for `key`; sent when the lane is free and the interval has passed. */
+  set(key: string, value: V): void {
+    if (this.disposed) return
+    const ref = this.inFlight?.key === key ? this.inFlight.value : this.known.get(key)
+    if (ref !== undefined && this.o.equals(ref, value)) {
+      this.pending.delete(key)
+      return
+    }
+    // Re-insert so keys of a shared lane are served in arrival order.
+    this.pending.delete(key)
+    this.pending.set(key, { value, retry: false })
+    this.schedule()
+  }
+
+  /** The device now shows `value` for `key` (e.g. sent inside a rebuild payload). */
+  markKnown(key: string, value: V): void {
+    this.known.set(key, value)
+    const p = this.pending.get(key)
+    if (p && this.o.equals(p.value, value)) this.pending.delete(key)
+  }
+
+  /** Forget what the device shows (e.g. images after a rebuild); the next set() always sends. */
+  forget(key?: string): void {
+    if (key === undefined) this.known.clear()
+    else this.known.delete(key)
+  }
+
+  /** Drop pending values (keys no longer on the page). */
+  dropPending(keep?: (key: string) => boolean): void {
+    for (const k of [...this.pending.keys()]) if (!keep?.(k)) this.pending.delete(k)
+  }
+
+  pause(): void {
+    this.paused = true
+    this.clearTimer()
+  }
+
+  resume(): void {
+    this.paused = false
+    this.schedule()
+  }
+
+  /** Resolves once no send is in flight (pending values may remain while paused). */
+  settled(): Promise<void> {
+    if (this.inFlight === null) return Promise.resolve()
+    return new Promise((r) => this.waiters.push(r))
+  }
+
+  get busy(): boolean {
+    return this.inFlight !== null || this.pending.size > 0
+  }
+
+  dispose(): void {
+    this.disposed = true
+    this.clearTimer()
+    this.pending.clear()
+    this.wake()
+  }
+
+  private clearTimer(): void {
+    if (this.timer !== null) this.clock.clearTimeout(this.timer)
+    this.timer = null
+  }
+
+  private wake(): void {
+    const w = this.waiters
+    this.waiters = []
+    for (const r of w) r()
+  }
+
+  private schedule(): void {
+    if (this.disposed || this.paused || this.inFlight !== null || this.timer !== null) return
+    if (this.pending.size === 0) return
+    const wait = Math.max(0, this.lastSendAt + this.o.minIntervalMs - this.clock.now())
+    this.timer = this.clock.setTimeout(() => {
+      this.timer = null
+      void this.flush()
+    }, wait)
+  }
+
+  private async flush(): Promise<void> {
+    if (this.disposed || this.paused || this.inFlight !== null) return
+    const first = this.pending.entries().next()
+    if (first.done) return
+    const [key, entry] = first.value
+    const wait = this.lastSendAt + this.o.minIntervalMs - this.clock.now()
+    if (wait > 0) {
+      this.schedule()
+      return
+    }
+    this.pending.delete(key)
+    const known = this.known.get(key)
+    if (known !== undefined && this.o.equals(known, entry.value)) {
+      this.schedule()
+      return
+    }
+    this.inFlight = { key, value: entry.value }
+    this.lastSendAt = this.clock.now()
+    let ok = false
+    try {
+      ok = await this.o.send(key, entry.value)
+    } catch {
+      ok = false
+    }
+    this.inFlight = null
+    if (this.disposed) {
+      this.wake()
+      return
+    }
+    if (ok) {
+      this.known.set(key, entry.value)
+      if (this.failed.delete(key)) this.o.onRecover?.(key)
+    } else {
+      this.known.delete(key)
+      if (this.pending.has(key)) {
+        // A newer value supersedes the failed one and gets its own retry.
+      } else if (!entry.retry) {
+        this.pending.set(key, { value: entry.value, retry: true })
+      } else if (!this.failed.has(key)) {
+        this.failed.add(key)
+        this.o.onError?.(key)
+      }
+    }
+    this.wake()
+    this.schedule()
+  }
+}
