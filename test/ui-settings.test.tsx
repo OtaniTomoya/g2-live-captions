@@ -105,14 +105,17 @@ describe('設定 > AI provider records', () => {
     await input(url, 'https://API.OPENAI.COM:443/other')
     await click($('[data-testid="test-provider"]'))
     await input(url, 'https://openrouter.ai/api/v1')
+    expect(top().textContent).toContain('入力中のキーを消去しました')
     await click($('[data-testid="test-provider"]'))
     await input($('[data-field="apiKey"]'), 'another-draft')
+    expect(top().textContent).not.toContain('入力中のキーを消去しました')
     await input(url, '')
     await input(url, 'https://openrouter.ai/api/v1')
     await click($('[data-testid="test-provider"]'))
     expect(tested).toEqual(['draft', '', ''])
     await click($('[data-testid="save-provider"]'))
     expect(h.store.get().settings.llmProviders.at(-1)?.endpoint).toMatchObject({ apiKey: '', keyOrigin: '' })
+    expect(top().textContent).not.toContain('入力中のキーを消去しました')
   })
 
   it('model empty → inline error, save disabled; fixing it enables save and persists via saveSettings', async () => {
