@@ -90,6 +90,8 @@ export interface LifecycleDeps {
   readonly resumeCheckMs?: number
   readonly pageWaitMs?: number
   readonly timeZone?: string
+  /** After a finalization reached Dexie (session list refresh for glasses / system exits). */
+  readonly onFinalized?: () => void
 }
 
 /** Longest wait for the start-up page before opening the mic anyway (mic error shows then). */
@@ -625,6 +627,7 @@ export class LifecycleController implements AppController {
       run.dirty = true
       await this.flush(run, true)
       await this.write(() => finalizeSession(this.d.db, run.id, this.now()))
+      this.d.onFinalized?.()
     }
     this.board = report(report(this.board, 'stt', null), 'llm', null)
     this.changed()

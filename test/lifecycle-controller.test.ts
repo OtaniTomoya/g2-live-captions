@@ -397,7 +397,8 @@ describe('finalization', () => {
   })
 
   it('SYSTEM_EXIT finalizes; ABNORMAL_EXIT only interrupts (row stays open, recording wanted)', async () => {
-    const env = setup()
+    const onFinalized = vi.fn()
+    const env = setup({ deps: { onFinalized } })
     await startPhone(env)
     await say(env, 'こんにちは')
     const id = env.live()?.id ?? ''
@@ -409,11 +410,13 @@ describe('finalization', () => {
     let row = await env.db.sessions.get(id)
     expect(row).toMatchObject({ endedAt: null, state: { recordingDesired: true } })
     expect(await env.db.segments.count()).toBe(1)
+    expect(onFinalized).not.toHaveBeenCalled()
     env.fb.sys(OsEventTypeList.SYSTEM_EXIT_EVENT)
     await settle()
     expect(env.live()).toBeNull()
     row = await env.db.sessions.get(id)
     expect(row?.endedAt).not.toBeNull()
+    expect(onFinalized).toHaveBeenCalledTimes(1)
   })
 
   it('an empty session is deleted on end', async () => {
