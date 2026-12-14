@@ -496,6 +496,7 @@ export class CueEngine {
         maxTokens: this.deps.caps().cueMaxTokens,
         schema: { name: 'cue', zod: cueWireSchema(types) },
       }
+      if (reason.kind === 'recap') this.ctx.beginRecap(recapThrough)
       let raw: string
       try {
         rev = this.settingsRev
@@ -529,6 +530,7 @@ export class CueEngine {
     void work().finally(() => {
       if (this.inFlight === ac) this.inFlight = null
       if (g !== this.gen) return
+      if (reason.kind === 'recap') this.ctx.endRecap()
       // Follow-up only for new triggers; a failure never retries by itself (SPEC §6: no auto retry).
       if (!failed || this.triggeredInFlight) {
         const more =
