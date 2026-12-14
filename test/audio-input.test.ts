@@ -325,6 +325,20 @@ describe('MicCheck (動作チェック stage 3)', () => {
     for (let t = 0; t < 5000; t += 100) c.feed(tone(20), t)
     expect(c.finish()).toMatchObject({ ok: false, cause: 'silent' })
   })
+  it('speaking from the first frame (no quiet start) → ok, not silent', () => {
+    const c = new MicCheck(0)
+    for (let t = 0; t < 5000; t += 100) c.feed(tone(3000), t)
+    expect(c.finish()).toEqual({ ok: true })
+    const d = new MicCheck(0)
+    for (let t = 0; t < 400; t += 100) d.feed(tone(3000), t)
+    for (let t = 400; t < 5000; t += 100) d.feed(tone(20), t)
+    expect(d.finish()).toEqual({ ok: true })
+  })
+  it('muted mic (digital silence) → silent', () => {
+    const c = new MicCheck(0)
+    for (let t = 0; t < 5000; t += 100) c.feed(tone(0), t)
+    expect(c.finish()).toMatchObject({ ok: false, cause: 'silent' })
+  })
   it('level rises while speaking → ok', () => {
     const c = new MicCheck(0)
     for (let t = 0; t < 1000; t += 100) c.feed(tone(20), t)

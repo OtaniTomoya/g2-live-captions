@@ -36,10 +36,37 @@ describe('TranscriptStore basics', () => {
     expect(s.lastId).toBe(0)
   })
 
-  it('very long utterances are cut to maxSegmentChars', () => {
-    const s = new TranscriptStore(null, { maxSegments: 10, maxChars: 100_000, maxSegmentChars: 50 })
-    add(s, 'あ'.repeat(500))
-    expect(s.all()[0]?.text.length).toBe(50)
+  it('a final longer than maxSegmentChars is split, never cut (persisted and in context whole)', () => {
+    const got: Segment[] = []
+    const s = new TranscriptStore((x) => got.push(x))
+    const text = `${'あ'.repeat(1500)}。${'い'.repeat(608)}`
+    expect(text.length).toBe(2109)
+    const last = s.addFinal(text, 'other', 1000, 3109, 5000)
+    expect(got.map((g) => g.text).join('')).toBe(text)
+    expect(got.every((g) => g.text.length <= 2000)).toBe(true)
+    expect(got.map((g) => g.text.length)).toEqual([1501, 608])
+    expect(last).toBe(got[1])
+    const f = s.finalsSince(0)
+    expect(f.complete).toBe(true)
+    expect(f.segments.map((g) => g.text).join('')).toBe(text)
+    expect(s.droppedCount).toBe(0)
+    expect(got.map((g) => [g.startMs, g.endMs])).toEqual([
+      [1000, 2501],
+      [2501, 3109],
+    ])
+    s.markUtteranceEnd()
+    expect(s.lastUtterance()?.text).toBe(text)
+  })
+
+  it('long Latin finals split at whitespace and rejoin with a space', () => {
+    const s = new TranscriptStore(null, { maxSegments: 10, maxChars: 100_000, maxSegmentChars: 20 })
+    add(s, 'alpha beta gamma delta epsilon zeta')
+    expect(s.all().map((g) => g.text)).toEqual(['alpha beta gamma', 'delta epsilon zeta'])
+    s.markUtteranceEnd()
+    expect(s.lastUtterance()?.text).toBe('alpha beta gamma delta epsilon zeta')
+    const t = new TranscriptStore(null, { maxSegments: 10, maxChars: 100_000, maxSegmentChars: 50 })
+    add(t, 'あ'.repeat(120))
+    expect(t.all().map((g) => g.text.length)).toEqual([50, 50, 20])
   })
 
   it('records lastActivityAt from partials and finals', () => {
