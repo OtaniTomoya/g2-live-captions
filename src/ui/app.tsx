@@ -1,19 +1,31 @@
 import { render } from 'preact'
 import { useEffect, useReducer } from 'preact/hooks'
 import type { AppController } from './controller'
-import { type Env, EnvProvider, type Overlays, type Tab, useController, useData, useEnv } from './env'
+import {
+  type Env,
+  EnvProvider,
+  type Overlays,
+  type Tab,
+  type TranslateApi,
+  useController,
+  useData,
+  useEnv,
+} from './env'
 import { HomePage } from './home'
 import { createTabNav, type TabNav } from './nav'
 import { openOnboarding } from './onboarding'
 import { SessionsPage } from './sessions'
 import { SettingsPage } from './settings'
 import type { AppStore } from './store'
+import { TranslatePage } from './translate'
 
-/** Phone UI shell: tabs ホーム / 会話 / 設定, each with its own navigation stack (SPEC §11). */
+/** Phone UI shell: tabs ホーム / 翻訳 / 会話 / 設定, each with its own navigation stack (SPEC §11, §17.5). */
 
 export interface AppDeps {
   store: AppStore
   controller: AppController
+  /** 翻訳 tab (SPEC §17.5); without it the tab is left out. */
+  translate?: TranslateApi | undefined
   overlays: (getEnv: () => Env) => Overlays
   version: string
   /** 外観 hook (Ionic dark palette); no-op in tests. */
@@ -22,11 +34,17 @@ export interface AppDeps {
 
 const TABS: readonly { tab: Tab; label: string; icon: string }[] = [
   { tab: 'home', label: 'ホーム', icon: 'home-outline' },
+  { tab: 'translate', label: '翻訳', icon: 'language-outline' },
   { tab: 'sessions', label: '会話', icon: 'chatbubbles-outline' },
   { tab: 'settings', label: '設定', icon: 'settings-outline' },
 ]
 
-const ROOTS = { home: <HomePage />, sessions: <SessionsPage />, settings: <SettingsPage /> } as const
+const ROOTS = {
+  home: <HomePage />,
+  translate: <TranslatePage />,
+  sessions: <SessionsPage />,
+  settings: <SettingsPage />,
+} as const
 
 function Shell({ nav, applyAppearance }: { nav: TabNav; applyAppearance?: AppDeps['applyAppearance'] }) {
   const env = useEnv()
@@ -47,16 +65,17 @@ function Shell({ nav, applyAppearance }: { nav: TabNav; applyAppearance?: AppDep
   }, [])
   const ionic = typeof customElements !== 'undefined' && customElements.get('ion-tabs') !== undefined
   const current = nav.current()
+  const tabs = TABS.filter((t) => t.tab !== 'translate' || env.translate)
   return (
     <ion-app>
       <ion-tabs
         ref={(el: HTMLElement | null) => el && nav.attachTabs(el)}
         onionTabsDidChange={(e: Event) => {
           const t = (e as CustomEvent<{ tab?: string }>).detail?.tab
-          if ((t === 'home' || t === 'sessions' || t === 'settings') && t !== nav.current()) nav.onTabChange(t)
+          if (t && tabs.some((x) => x.tab === t) && t !== nav.current()) nav.onTabChange(t as Tab)
         }}
       >
-        {TABS.map(({ tab }) => (
+        {tabs.map(({ tab }) => (
           <ion-tab tab={tab} key={tab} hidden={ionic ? undefined : current !== tab} data-tab={tab}>
             <ion-nav
               ref={(el: HTMLElement | null) => {
@@ -69,7 +88,7 @@ function Shell({ nav, applyAppearance }: { nav: TabNav; applyAppearance?: AppDep
           </ion-tab>
         ))}
         <ion-tab-bar slot="bottom" selectedTab={current}>
-          {TABS.map(({ tab, label, icon }) => (
+          {tabs.map(({ tab, label, icon }) => (
             <ion-tab-button
               tab={tab}
               key={tab}
@@ -94,7 +113,14 @@ export function mountApp(root: HTMLElement, deps: AppDeps): Env {
     return env
   }
   const nav = createTabNav(getEnv)
-  env = { store: deps.store, controller: deps.controller, overlays: deps.overlays(getEnv), nav, version: deps.version }
+  env = {
+    store: deps.store,
+    controller: deps.controller,
+    overlays: deps.overlays(getEnv),
+    nav,
+    version: deps.version,
+    ...(deps.translate ? { translate: deps.translate } : {}),
+  }
   render(
     <EnvProvider env={env}>
       <Shell nav={nav} applyAppearance={deps.applyAppearance} />

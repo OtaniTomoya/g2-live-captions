@@ -21,7 +21,7 @@ export interface Overlays {
   present(content: VNode, o?: { sheet?: number; onDismiss?: () => void }): { dismiss(): void }
 }
 
-export type Tab = 'home' | 'sessions' | 'settings'
+export type Tab = 'home' | 'translate' | 'sessions' | 'settings'
 
 export interface Nav {
   push(page: VNode): void
@@ -31,7 +31,7 @@ export interface Nav {
   selectTab(tab: Tab): void
 }
 
-/** Translation build (SPEC §16.3): what the 翻訳 tab reads and calls. */
+/** Translation (SPEC §16.3, §17.5): what the 翻訳 tab reads and calls. */
 export interface TranslateApi {
   getTranslateState(): TranslateState
   subscribe(fn: () => void): () => void
@@ -47,7 +47,7 @@ export interface Env {
   readonly overlays: Overlays
   readonly nav: Nav
   readonly version: string
-  /** Set only in the translation build. */
+  /** The 翻訳 tab's controller (full app; absent in UI tests that do not need it). */
   readonly translate?: TranslateApi
 }
 
@@ -76,7 +76,7 @@ export function useData(): AppData {
 
 export function useTranslate(): { api: TranslateApi; state: TranslateState } {
   const { translate } = useEnv()
-  if (!translate) throw new Error('not the translation build')
+  if (!translate) throw new Error('no translation controller')
   useSubscription(translate)
   return { api: translate, state: translate.getTranslateState() }
 }

@@ -3,7 +3,9 @@ import { render } from 'preact'
 import appJson from '../app.json'
 import type { KeyValueStore } from './config'
 import { AppDB } from './db'
-import { LifecycleController, type SessionBridge } from './lifecycle/controller'
+import { wireFull } from './host'
+import type { SessionBridge } from './lifecycle/controller'
+import { TranslateController } from './translate/controller'
 import { mountApp } from './ui/app'
 import type { AppController } from './ui/controller'
 import { FakeController } from './ui/fake-controller'
@@ -11,15 +13,18 @@ import { applyAppearance, ionicOverlays, setupIonic } from './ui/ionic'
 import { AppStore, browserKeyValueStore } from './ui/store'
 
 /**
- * Startup and wiring (SPEC §4, §10, §11).
+ * Startup and wiring (SPEC §4, §10, §11, §17).
  *
  * 1. Wait for the Even app bridge (BRIDGE_WAIT_MS). Inside the Even app: settings live in the
  *    bridge's local storage and the real LifecycleController owns lens, mic, STT, cue engine and
  *    checkpoints. Outside it (`npm run dev` in a browser): localStorage + the in-memory
  *    FakeController, so the phone UI stays clickable without keys or glasses. A bridge that
  *    answers late unmounts the demo wiring and wires the real controller in place.
+ *    Full build (§17): a BridgeHost gives the LifecycleController and the TranslateController one
+ *    view each of the bridge; translation owns the lens/input/audio while its run is active. Outside
+ *    the Even app translation has no bridge (start refused, warning card).
  * 2. controller.init() finalizes stale unfinished sessions and offers the newest one < 15 min.
- * 3. Page visible again → controller.recover() (STT that gave up, mic that died in background).
+ * 3. Page visible again → recover() on both (STT that gave up, mic that died in background).
  * 4. A session finalized anywhere (phone, glasses, SYSTEM_EXIT) refreshes the session list.
  */
 const BRIDGE_WAIT_MS = 6000
@@ -41,18 +46,32 @@ async function wire(root: HTMLElement, bridge: EvenAppBridge | null): Promise<()
   const store = await AppStore.open(bridge ? bridgeKeyValueStore(bridge) : browserKeyValueStore, db)
   let controller: AppController
   let teardown: () => void
+  let translate: TranslateController
+  const translateDeps = {
+    getSettings: () => store.get().settings,
+    subscribeSettings: (fn: () => void) => store.subscribe(fn),
+    db,
+  }
   if (bridge) {
-    const real = new LifecycleController({
-      bridge: bridge as unknown as SessionBridge,
-      db,
-      getSettings: () => store.get().settings,
-      updateSettings: (fn) => store.update(fn),
-      getModes: () => store.get().modes,
-      subscribe: (fn) => store.subscribe(fn),
-      onFinalized: () => void store.refreshSessions(),
-    })
+    const full = wireFull(
+      bridge as unknown as SessionBridge,
+      {
+        db,
+        getSettings: () => store.get().settings,
+        updateSettings: (fn) => store.update(fn),
+        getModes: () => store.get().modes,
+        subscribe: (fn) => store.subscribe(fn),
+        onFinalized: () => void store.refreshSessions(),
+      },
+      translateDeps,
+    )
+    const real = full.main
+    const tr = full.translate
+    translate = tr
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') void real.recover()
+      if (document.visibilityState !== 'visible') return
+      void real.recover()
+      void tr.recover()
     })
     await real.init()
     controller = real
@@ -64,13 +83,15 @@ async function wire(root: HTMLElement, bridge: EvenAppBridge | null): Promise<()
       db,
       autoplay: true,
     })
+    const tr = new TranslateController({ ...translateDeps, bridge: null })
+    translate = tr
     controller = fake
     teardown = () => {
       fake.dispose()
-      db.close()
+      void tr.dispose().finally(() => db.close())
     }
   }
-  mountApp(root, { store, controller, overlays: ionicOverlays, version: appJson.version, applyAppearance })
+  mountApp(root, { store, controller, translate, overlays: ionicOverlays, version: appJson.version, applyAppearance })
   return () => {
     render(null, root)
     teardown()

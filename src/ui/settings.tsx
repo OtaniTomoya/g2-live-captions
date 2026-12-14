@@ -52,6 +52,7 @@ export function SettingsPage() {
           {stt ? <RecordChip record={stt} kind="stt" /> : null}
         </ion-item>
       </ion-list>
+      <Hint>翻訳では、音声認識の言語設定にかかわらず常に「自動（多言語）」で認識します。</Hint>
       <ion-list inset={true}>
         <ion-item button={true} detail={true} onClick={go(<ModesPage />)} data-testid="nav-modes">
           <ion-label>モード</ion-label>

@@ -1,28 +1,13 @@
-import { render } from 'preact'
-import { useEffect, useReducer } from 'preact/hooks'
-import { activeLlm, activeStt, recordChip, validateSettings } from '../config'
+import { activeLlm, activeStt, validateSettings } from '../config'
 import type { Pair } from '../translate/engine'
 import { PAIR_NOTE } from '../translate/engine'
 import { shownIndex } from '../translate/lens'
-import { Hint, Page, RecordChip, WarnCard } from './common'
-import type { AppController } from './controller'
-import {
-  type Env,
-  EnvProvider,
-  errorText,
-  type Overlays,
-  type TranslateApi,
-  useData,
-  useEnv,
-  useTranslate,
-} from './env'
+import { Hint, Page, WarnCard } from './common'
+import { errorText, useData, useEnv, useTranslate } from './env'
 import { MicSegment } from './home'
-import { createTabNav, type TabNav } from './nav'
 import { ProviderListPage } from './providers-ui'
-import { AboutPage, AppearancePage, CapsPage } from './settings'
-import type { AppStore } from './store'
 
-/** Translation build phone UI (SPEC §16.3): tabs 翻訳 / 設定. */
+/** 翻訳 tab (SPEC §16.3, §17.5). Settings live in the main 設定 tab. */
 
 const DIRECTION_LABEL = { 'ja-en': '日→英', 'x-ja': '→日' } as const
 
@@ -141,8 +126,8 @@ export function TranslatePage() {
         ) : null}
       </ion-list>
       <Hint>
-        グラスでは
-        ・（タップ）で開始、‥（ダブルタップ）で停止、長押しで音声認識に再接続します。翻訳の内容は保存しません。
+        グラスでは開始画面で ∨
+        を押して「翻訳」を選び、・（タップ）で開始、‥（ダブルタップ）で停止、長押しで音声認識に再接続します。翻訳の内容は保存しません。会話セッション中や動作チェック中は翻訳を開始できません。
       </Hint>
       {pairs.length > 0 ? (
         <ion-list inset={true} data-testid="tr-pairs">
@@ -172,160 +157,4 @@ export function TranslatePage() {
       </Hint>
     </Page>
   )
-}
-
-export function TranslateSettingsPage() {
-  const env = useEnv()
-  const { settings } = useData()
-  const llm = activeLlm(settings)
-  const stt = activeStt(settings)
-  const go = (page: preact.VNode) => () => env.nav.push(page)
-  const ready =
-    (llm && recordChip(llm, 'llm') === '接続済み' ? 1 : 0) + (stt && recordChip(stt, 'stt') === '接続済み' ? 1 : 0)
-  return (
-    <Page title="設定" large={true}>
-      <ion-list inset={true}>
-        <ion-list-header>
-          <ion-label>接続</ion-label>
-        </ion-list-header>
-        <ion-item button={true} detail={true} onClick={go(<ProviderListPage kind="llm" />)} data-testid="nav-llm">
-          <ion-icon slot="start" name="sparkles-outline" color="primary" />
-          <ion-label>
-            AI
-            <p>{llm ? `${llm.label}${llm.model ? `　${llm.model}` : ''}` : '未選択'}</p>
-          </ion-label>
-          {llm ? <RecordChip record={llm} kind="llm" /> : null}
-        </ion-item>
-        <ion-item button={true} detail={true} onClick={go(<ProviderListPage kind="stt" />)} data-testid="nav-stt">
-          <ion-icon slot="start" name="mic-outline" color="primary" />
-          <ion-label>
-            音声認識
-            <p>
-              {stt ? stt.label : '未選択'}　マイク: {settings.mic === 'glasses' ? 'グラス' : 'スマホ'}
-            </p>
-          </ion-label>
-          {stt ? <RecordChip record={stt} kind="stt" /> : null}
-        </ion-item>
-      </ion-list>
-      <Hint>
-        {ready === 2
-          ? 'AIと音声認識の準備ができています。'
-          : 'AIと音声認識の両方に、接続先・モデル・APIキーを入れて「接続テスト」を押してください。'}
-        翻訳では、音声認識の言語設定にかかわらず常に「自動（多言語）」で認識します。
-      </Hint>
-      <ion-list inset={true}>
-        <ion-item button={true} detail={true} onClick={go(<CapsPage />)} data-testid="nav-caps">
-          <ion-label>費用上限</ion-label>
-          <ion-note slot="end">1日{settings.caps.dailyCalls}回</ion-note>
-        </ion-item>
-        <ion-item button={true} detail={true} onClick={go(<AppearancePage />)} data-testid="nav-appearance">
-          <ion-label>外観</ion-label>
-        </ion-item>
-        <ion-item button={true} detail={true} onClick={go(<AboutPage />)} data-testid="nav-about">
-          <ion-label>このアプリについて</ion-label>
-        </ion-item>
-      </ion-list>
-      <Hint>
-        この版は翻訳だけを先に使えるようにしたものです。翻訳1回ごとにAIを1回呼び出します（1日の上限は費用上限で変えられます）。
-      </Hint>
-    </Page>
-  )
-}
-
-const TABS = [
-  { tab: 'home', label: '翻訳', icon: 'chatbubbles-outline' },
-  { tab: 'settings', label: '設定', icon: 'settings-outline' },
-] as const
-
-const ROOTS = { home: <TranslatePage />, settings: <TranslateSettingsPage /> } as const
-
-function Shell({
-  nav,
-  applyAppearance,
-}: {
-  nav: TabNav
-  applyAppearance?: ((p: 'light' | 'dark' | 'auto') => void) | undefined
-}) {
-  const { settings } = useData()
-  const [, bump] = useReducer((n: number) => n + 1, 0)
-  useEffect(() => nav.subscribe(() => bump(undefined)), [nav])
-  useEffect(() => {
-    applyAppearance?.(settings.appearance)
-    const mq = window.matchMedia?.('(prefers-color-scheme: dark)')
-    if (!mq || settings.appearance !== 'auto') return
-    const on = () => applyAppearance?.('auto')
-    mq.addEventListener('change', on)
-    return () => mq.removeEventListener('change', on)
-  }, [settings.appearance])
-  const ionic = typeof customElements !== 'undefined' && customElements.get('ion-tabs') !== undefined
-  const current = nav.current()
-  return (
-    <ion-app>
-      <ion-tabs
-        ref={(el: HTMLElement | null) => el && nav.attachTabs(el)}
-        onionTabsDidChange={(e: Event) => {
-          const t = (e as CustomEvent<{ tab?: string }>).detail?.tab
-          if ((t === 'home' || t === 'settings') && t !== nav.current()) nav.onTabChange(t)
-        }}
-      >
-        {TABS.map(({ tab }) => (
-          <ion-tab tab={tab} key={tab} hidden={ionic ? undefined : current !== tab} data-tab={tab}>
-            <ion-nav
-              ref={(el: HTMLElement | null) => {
-                if (el && !el.dataset.attached) {
-                  el.dataset.attached = '1'
-                  nav.attach(tab, el, ROOTS[tab])
-                }
-              }}
-            />
-          </ion-tab>
-        ))}
-        <ion-tab-bar slot="bottom" selectedTab={current}>
-          {TABS.map(({ tab, label, icon }) => (
-            <ion-tab-button
-              tab={tab}
-              key={tab}
-              data-tab-button={tab}
-              onClick={ionic ? undefined : () => nav.selectTab(tab)}
-            >
-              <ion-icon name={icon} />
-              <ion-label>{label}</ion-label>
-            </ion-tab-button>
-          ))}
-        </ion-tab-bar>
-      </ion-tabs>
-    </ion-app>
-  )
-}
-
-export interface TranslateAppDeps {
-  store: AppStore
-  controller: AppController & TranslateApi
-  overlays: (getEnv: () => Env) => Overlays
-  version: string
-  applyAppearance?: (pref: 'light' | 'dark' | 'auto') => void
-}
-
-export function mountTranslateApp(root: HTMLElement, deps: TranslateAppDeps): Env {
-  let env: Env | null = null
-  const getEnv = () => {
-    if (!env) throw new Error('env not ready')
-    return env
-  }
-  const nav = createTabNav(getEnv)
-  env = {
-    store: deps.store,
-    controller: deps.controller,
-    translate: deps.controller,
-    overlays: deps.overlays(getEnv),
-    nav,
-    version: deps.version,
-  }
-  render(
-    <EnvProvider env={env}>
-      <Shell nav={nav} applyAppearance={deps.applyAppearance} />
-    </EnvProvider>,
-    root,
-  )
-  return env
 }
