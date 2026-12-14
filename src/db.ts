@@ -148,16 +148,16 @@ export type FinalizeResult = 'saved' | 'deleted' | 'already' | 'missing'
 
 /**
  * Idempotent by session id (SPEC §10): sets endedAt once; a session with no segments and no cues
- * is deleted instead of saved, unless `keepEmpty` (segments still unsaved in memory).
+ * is deleted instead of saved.
  */
-export async function finalizeSession(db: AppDB, id: string, at: number, keepEmpty = false): Promise<FinalizeResult> {
+export async function finalizeSession(db: AppDB, id: string, at: number): Promise<FinalizeResult> {
   return db.transaction('rw', db.sessions, db.segments, db.cues, async () => {
     const s = await db.sessions.get(id)
     if (!s) return 'missing'
     if (s.endedAt !== null) return 'already'
     const n =
       (await db.segments.where('sessionId').equals(id).count()) + (await db.cues.where('sessionId').equals(id).count())
-    if (n === 0 && !keepEmpty) {
+    if (n === 0) {
       await db.sessions.delete(id)
       return 'deleted'
     }

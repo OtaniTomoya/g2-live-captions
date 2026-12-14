@@ -222,6 +222,32 @@ describe('pause / resume / background', () => {
     expect(row?.gaps).toEqual([]) // a pause is not a gap
   })
 
+  it('pause stops capture before awaiting a slow checkpoint: no frames forwarded, no finals accepted meanwhile', async () => {
+    const env = setup()
+    await startPhone(env)
+    env.stt().final('前')
+    await settle()
+    const real = env.db.transaction.bind(env.db)
+    let release: () => void = () => {}
+    const gate = new Promise<void>((r) => (release = r))
+    vi.spyOn(env.db, 'transaction').mockImplementationOnce(((...a: unknown[]) =>
+      gate.then(() => (real as (...x: unknown[]) => unknown)(...a))) as never)
+    const p = env.c.pause()
+    await settle()
+    expect(lastAudio(env)).toMatchObject({ open: false })
+    const stt = env.stt()
+    const pushed = stt.pushed.length
+    env.fb.audioFrame()
+    stt.final('後')
+    await settle()
+    expect(stt.pushed).toHaveLength(pushed)
+    expect(env.live()?.transcript.map((l) => l.text)).toEqual(['前'])
+    release()
+    await done(p)
+    await advance(CHECKPOINT_MS)
+    expect((await env.db.segments.toArray()).map((r) => r.text)).toEqual(['前'])
+  })
+
   it('background / foreground exit does not stop audio or STT', async () => {
     const env = setup()
     await startPhone(env)
@@ -360,15 +386,25 @@ describe('checkpoints and restore', () => {
     expect((await env.db.sessions.get(id))?.endedAt).toBeNull()
   })
 
-  it('End with finals still unsaved rejects (no 保存しました) and keeps the row instead of deleting it as empty', async () => {
+  it('End with finals still unsaved rejects (no 保存しました), sets no endedAt and keeps the session paused for retry', async () => {
     const env = setup()
     await startPhone(env)
     const id = env.live()?.id ?? ''
-    vi.spyOn(env.db.segments, 'bulkAdd').mockRejectedValue(new Error('QuotaExceededError'))
+    const bulkAdd = vi.spyOn(env.db.segments, 'bulkAdd').mockRejectedValue(new Error('QuotaExceededError'))
     env.stt().final('こんにちは')
     await advance(CHECKPOINT_MS)
     await expect(finish(env.c.end())).rejects.toThrow(SAVE_ERROR)
+    expect(env.live()).toMatchObject({ id, phase: 'paused' })
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.saveFailed)
+    expect(lastAudio(env)).toMatchObject({ open: false })
+    expect(env.fb.lensText()).toContain('再開')
+    expect((await env.db.sessions.get(id))?.endedAt).toBeNull()
+    // Storage recovers: the next End saves the queued words, then finalizes.
+    bulkAdd.mockRestore()
+    vi.setSystemTime(Date.now() + 1000)
+    await finish(env.c.end())
     expect(env.live()).toBeNull()
+    expect((await env.db.segments.toArray()).map((r) => r.text)).toEqual(['こんにちは'])
     expect((await env.db.sessions.get(id))?.endedAt).toBe(Date.now())
   })
 
@@ -673,6 +709,28 @@ describe('settings changes mid-session', () => {
     expect(env.live()?.statusLine).toContain(STATUS_TEXT.settingsMissing)
     env.setSettings(before)
     await settle()
+    expect(lastAudio(env)).toEqual({ open: true, source: 'phone' })
+  })
+
+  it('STT record deleted during the foreground recovery wait: the mic stays closed; restoring it resumes', async () => {
+    const env = setup()
+    await startPhone(env)
+    env.fb.audioFrame()
+    await advance(500) // the mic reads `on`: recovery waits for a frame first
+    const opens = () => env.fb.audio.filter((a) => a.open).length
+    const p = env.c.recover()
+    await settle()
+    const before = env.settings()
+    env.setSettings(deleteRecord(before, 'stt', before.activeSttId ?? ''))
+    await settle()
+    expect(lastAudio(env)).toMatchObject({ open: false })
+    await finish(p, 50)
+    expect(opens()).toBe(1)
+    expect(lastAudio(env)).toMatchObject({ open: false })
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.settingsMissing)
+    env.setSettings(before)
+    await settle()
+    expect(opens()).toBe(2)
     expect(lastAudio(env)).toEqual({ open: true, source: 'phone' })
   })
 

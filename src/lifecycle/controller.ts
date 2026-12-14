@@ -319,9 +319,16 @@ export class LifecycleController implements AppController {
       streaming: false,
     }))
     this.run = run
+    this.showStopped(run)
+    this.log('session', `restore offer (${run.phase})`)
+    this.changed()
+  }
+
+  /** A persisted run that is not recording (restore offer, End that could not save): engine + paused screen. */
+  private showStopped(run: Run): void {
     this.engine.start({
       sessionId: run.id,
-      mode,
+      mode: run.mode,
       prepNote: run.prepNote,
       cueState: run.cueState,
       cuePausedUntil: run.cuePausedUntil,
@@ -334,8 +341,6 @@ export class LifecycleController implements AppController {
     for (const s of run.transcript.all().slice(-20)) this.lens.final(s.text, s.speaker, s.startMs, s.endMs)
     this.lens.setHistory(historyOf(run))
     this.lens.paused(this.lensSession(run))
-    this.log('session', `restore offer (${run.phase})`)
-    this.changed()
   }
 
   // ---- observable state ---------------------------------------------------------------
@@ -603,8 +608,8 @@ export class LifecycleController implements AppController {
     this.lens.paused(this.lensSession(run))
     this.log('session', 'pause')
     this.changed()
-    await this.flush(run, true)
-    await this.stopResources()
+    // Teardown starts first (STT detached, mic unsubscribed at once): nothing is captured during the checkpoint.
+    await Promise.all([this.stopResources(), this.flush(run, true)])
     this.changed()
   }
 
@@ -641,8 +646,7 @@ export class LifecycleController implements AppController {
         run.phase = 'paused'
         this.engine.pause()
         this.lens.paused(this.lensSession(run))
-        await this.flush(run, true)
-        await this.stopResources()
+        await Promise.all([this.stopResources(), this.flush(run, true)])
       }
       throw e
     } finally {
@@ -658,7 +662,8 @@ export class LifecycleController implements AppController {
   /**
    * Finalization, once per session: everything stops, pending writes land, then the row gets
    * endedAt (or is deleted when empty). Without a session it only retries an unconfirmed mic close.
-   * False = finals still unsaved after the last flush: the row is kept (not deleted as empty).
+   * False = not saved: row missing, or finals still unsaved / finalize transaction failed (no
+   * endedAt; the run comes back paused with its rows queued, so a later End retries).
    */
   private async finalize(reason: string): Promise<boolean> {
     const run = this.run
@@ -682,13 +687,23 @@ export class LifecycleController implements AppController {
       run.recordingDesired = false
       run.dirty = true
       await this.flush(run, true)
-      saved = run.pendingRows.length === 0
+      // undefined = finals unsaved or the finalize transaction failed: no endedAt, the row stays
+      // unfinished (restore offer after process loss) and the run waits paused for the next End.
+      const r =
+        run.pendingRows.length > 0 ? undefined : await this.write(() => finalizeSession(this.d.db, run.id, this.now()))
+      if (r === undefined) {
+        this.board = report(this.board, 'db', { severity: 'error', text: STATUS_TEXT.saveFailed })
+        if (!this.run) {
+          run.phase = 'paused'
+          run.interruptedAt = null
+          this.run = run
+          this.showStopped(run)
+        }
+        this.changed()
+        return false
+      }
       // A vanished row means nothing is saved: End must not report success.
-      // undefined = the finalize transaction failed: endedAt not set; the row stays unfinished
-      // (restore offer / recovery on next launch), and End reports the failure.
-      const r = await this.write(() => finalizeSession(this.d.db, run.id, this.now(), !saved))
-      if (r === undefined || r === 'missing') saved = false
-      if (r === undefined) this.board = report(this.board, 'db', { severity: 'error', text: STATUS_TEXT.saveFailed })
+      if (r === 'missing') saved = false
       this.d.onFinalized?.()
     }
     this.board = report(report(this.board, 'stt', null), 'llm', null)
@@ -708,8 +723,7 @@ export class LifecycleController implements AppController {
     this.lens.paused(this.lensSession(run))
     this.log('session', 'abnormal exit: interrupted')
     this.changed()
-    await this.flush(run, true)
-    await this.stopResources()
+    await Promise.all([this.stopResources(), this.flush(run, true)])
     this.changed()
   }
 
@@ -848,15 +862,17 @@ export class LifecycleController implements AppController {
     const run = this.run
     if (run?.phase !== 'live' || !run.recordingDesired || this.awaitingPage || this.sttBlocked) return
     const gen = this.runGen
+    // The STT record can go unusable during any await here (sttBlocked, runGen unchanged): no reopen then.
+    const stale = () => gen !== this.runGen || this.run !== run || this.sttBlocked
     if (this.sttKind === 'gaveUp' || this.sttKind === 'error') {
       this.sttKind = 'connecting'
       await this.retryStt()
-      if (gen !== this.runGen) return
+      if (stale()) return
     }
     if (this.audio.current.kind === 'on') {
       const since = this.now()
       await sleep(this.d.resumeCheckMs ?? RESUME_CHECK_MS)
-      if (gen !== this.runGen || this.lastFrameAt >= since) return
+      if (stale() || this.lastFrameAt >= since) return
     }
     if (this.audio.current.kind === 'opening') return
     const now = this.now()
@@ -1084,7 +1100,7 @@ export class LifecycleController implements AppController {
       this.clearSettingsMissing()
       const gen = this.runGen
       await this.startStt(r)
-      if (gen === this.runGen && this.run === run) await this.audio.start(run.mic)
+      if (gen === this.runGen && this.run === run && !this.sttBlocked) await this.audio.start(run.mic)
       this.changed()
       return
     }
@@ -1368,8 +1384,7 @@ export class LifecycleController implements AppController {
     const run = this.run
     ++this.runGen
     this.engine.stop()
-    if (run) await this.flush(run, true)
-    await this.stopResources()
+    await Promise.all([this.stopResources(), run ? this.flush(run, true) : undefined])
     if (this.audio.current.kind === 'closeError') await this.audio.stop()
     await this.writes
     this.disposed = true
