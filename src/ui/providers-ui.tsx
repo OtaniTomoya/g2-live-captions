@@ -205,7 +205,14 @@ export function ProviderForm<T extends LlmRecord | SttRecord>({
   const keyWillDrop = hasSavedKey && d.newKey.trim() === '' && credentialFor(next.endpoint) === null
   const touch = (k: string) => setTouched((t) => (t[k] ? t : { ...t, [k]: true }))
   const set = <K extends keyof Draft>(k: K, v: Draft[K]) => {
-    setD((x) => ({ ...x, [k]: v }))
+    setD((x) => {
+      // A key typed before a URL edit belongs to the previous origin, even before the first save.
+      if (k === 'baseUrl' && x.newKey) {
+        const origin = originOf(v)
+        if (!origin || origin !== originOf(x.baseUrl)) return { ...x, baseUrl: v, newKey: '' }
+      }
+      return { ...x, [k]: v }
+    })
     touch(k === 'newKey' ? 'apiKey' : k)
   }
   const err = (field: string): string | undefined => {

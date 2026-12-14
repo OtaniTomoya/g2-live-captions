@@ -71,6 +71,50 @@ describe('設定 > AI provider records', () => {
     expect(disabled($('[data-testid="save-provider"]'))).toBe(true)
   })
 
+  it('drops an unsaved replacement key before testing or saving a new origin', async () => {
+    const h = await harness()
+    await openLlmList(h)
+    await click($('[data-record]'))
+    await input($('[data-field="apiKey"]'), 'draft-for-original')
+    await input($('[data-field="baseUrl"]'), 'https://openrouter.ai/api/v1')
+    expect(disabled($('[data-testid="test-provider"]'))).toBe(true)
+    expect(disabled($('[data-testid="save-provider"]'))).toBe(true)
+    expect(errorOf($('[data-field="apiKey"]'))).toBe('APIキーを入力してください')
+    await input($('[data-field="apiKey"]'), 'replacement')
+    await click($('[data-testid="save-provider"]'))
+    expect(activeLlm(h.store.get().settings)?.endpoint).toMatchObject({
+      apiKey: 'replacement',
+      keyOrigin: 'https://openrouter.ai',
+    })
+  })
+
+  it('keeps a custom draft key only across valid same-origin edits, including for keyless tests', async () => {
+    const h = await harness()
+    await openLlmList(h)
+    h.overlays.chooseAnswers.push('custom')
+    await click($('[data-testid="add-provider"]'))
+    await input($('[data-field="model"]'), 'demo')
+    const url = $('[data-field="baseUrl"]')
+    await input(url, 'https://api.openai.com/v1')
+    await input($('[data-field="apiKey"]'), 'draft')
+    const tested: string[] = []
+    h.controller.testLlm = async (r) => {
+      tested.push(r.endpoint.apiKey)
+      return { ok: true, message: '接続できました' }
+    }
+    await input(url, 'https://API.OPENAI.COM:443/other')
+    await click($('[data-testid="test-provider"]'))
+    await input(url, 'https://openrouter.ai/api/v1')
+    await click($('[data-testid="test-provider"]'))
+    await input($('[data-field="apiKey"]'), 'another-draft')
+    await input(url, '')
+    await input(url, 'https://openrouter.ai/api/v1')
+    await click($('[data-testid="test-provider"]'))
+    expect(tested).toEqual(['draft', '', ''])
+    await click($('[data-testid="save-provider"]'))
+    expect(h.store.get().settings.llmProviders.at(-1)?.endpoint).toMatchObject({ apiKey: '', keyOrigin: '' })
+  })
+
   it('model empty → inline error, save disabled; fixing it enables save and persists via saveSettings', async () => {
     const h = await harness()
     await openLlmList(h)
