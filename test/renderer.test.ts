@@ -229,4 +229,29 @@ describe('GlassesRenderer', () => {
     await vi.advanceTimersByTimeAsync(2000)
     expect(f.calls.length).toBe(n)
   })
+  it('invalidate (lens owner changed, SPEC §17.4) redraws the whole page, also when it lands mid-send', async () => {
+    const f = fakeBridge()
+    let owned = () => {}
+    const bridge: LensBridge = {
+      ...f.bridge,
+      onOwned: (cb) => {
+        owned = cb
+        return () => {}
+      },
+    }
+    const r = new GlassesRenderer(bridge)
+    r.show(session('a'))
+    await vi.advanceTimersByTimeAsync(100)
+    expect(f.calls.filter((c) => c.t === 'create' || c.t === 'rebuild').map((c) => c.t)).toEqual(['create'])
+    owned()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(f.calls.filter((c) => c.t === 'rebuild')).toHaveLength(1)
+    // Invalidated while the rebuild is in flight: that page no longer counts, it is sent again.
+    owned()
+    await vi.advanceTimersByTimeAsync(1)
+    owned()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(f.calls.filter((c) => c.t === 'rebuild')).toHaveLength(3)
+    r.dispose()
+  })
 })

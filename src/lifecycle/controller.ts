@@ -34,12 +34,30 @@ import { GlassesRenderer, type LensBridge } from '../glasses/renderer'
 import { actionsMenu, type Effect } from '../glasses/screen'
 import { LLM_FAILURE_MESSAGE, testLlmConnection } from '../llm/check'
 import { createLlmTransport, LlmError, type LlmTransport } from '../llm/client'
-import { BUILTIN_MODES, CAPTIONS_ONLY, hasEnabledCues, isCaptionsOnly, type Mode, startOrder } from '../modes'
-import { pickStatus, report, STATUS_TEXT, type Status, type StatusBoard, type StatusSource } from '../status'
+import {
+  BUILTIN_MODES,
+  CAPTIONS_ONLY,
+  hasEnabledCues,
+  isCaptionsOnly,
+  type Mode,
+  startOrder,
+  TRANSLATE_ENTRY,
+} from '../modes'
+import {
+  glassesRefusal,
+  pickStatus,
+  REFUSAL,
+  report,
+  STATUS_TEXT,
+  type Status,
+  type StatusBoard,
+  type StatusSource,
+} from '../status'
 import { STT_CHECK_MS, SttCheck, sttStatusLine } from '../stt/check'
 import { createDeepgramStt, testSttConnection } from '../stt/deepgram'
 import type { PcmFrame, SttEngine, SttEvent, SttStatus } from '../stt/types'
 import { type Segment, TranscriptStore, toSegmentRow } from '../transcript/store'
+import { START_ERROR as TRANSLATE_START_ERROR } from '../translate/controller'
 import type {
   AppController,
   ControllerState,
@@ -92,6 +110,13 @@ export interface LifecycleDeps {
   readonly timeZone?: string
   /** After a finalization reached Dexie (session list refresh for glasses / system exits). */
   readonly onFinalized?: () => void
+  /** Full build (SPEC §17): 翻訳 is the last glasses Start entry; exclusive use with translation. */
+  readonly translation?: {
+    /** Glasses Start CLICK on 翻訳; rejects with a user-facing text when refused. */
+    start(): Promise<void>
+    /** A translation run exists (incl. starting/stopping). */
+    active(): boolean
+  }
 }
 
 /** Longest wait for the start-up page before opening the mic anyway (mic error shows then). */
@@ -107,6 +132,8 @@ const LOG_MAX = 200
 const SELF_CHECK_POLL_MS = 100
 /** Unsaved segment rows kept for retry after failed writes (oldest dropped beyond this). */
 const PENDING_MAX = 10_000
+/** A refused glasses start shows its reason on the Start status line this long (SPEC §17.3). */
+export const REFUSAL_STATUS_MS = 5000
 
 export const START_ERROR = {
   settings: '設定が未完了です。設定タブで接続先とキーを確認してください',
@@ -270,8 +297,37 @@ export class LifecycleController implements AppController {
       d.subscribe(() => void this.onStoreChanged()),
     )
     this.lens.setFlags({ hintPending: !this.lastSettings.lensHintSeen })
-    this.lens.setModes(startOrder(this.lastModes), this.lastSettings.activeModeId)
+    this.lens.setModes(this.startList(this.lastModes), this.lastSettings.activeModeId)
     this.changed()
+  }
+
+  /** Glasses Start entries: modes in start order (incl. 字幕のみ), then 翻訳 in the full build. */
+  private startList(modes: readonly Mode[]): Mode[] {
+    const list = startOrder(modes)
+    return this.d.translation ? [...list, TRANSLATE_ENTRY] : list
+  }
+
+  /** Exclusive use (SPEC §17.3): why translation may not start now, or null. */
+  translationRefusal(): string | null {
+    if (this.run || this.finalizing) return REFUSAL.session
+    if (this.check) return REFUSAL.selfCheck
+    return null
+  }
+
+  /** A glasses start refused by exclusive use (or translation settings): reason on the Start status line. */
+  private glassesRefused(err: unknown): void {
+    const m = err instanceof Error ? err.message : ''
+    if (Object.values(REFUSAL).includes(m as never)) this.showRefusal(glassesRefusal(m))
+    else if (m === TRANSLATE_START_ERROR.settings) this.showRefusal(STATUS_TEXT.settingsMissing)
+  }
+
+  /** A refused glasses start: its reason on the Start status line for a few seconds. */
+  private showRefusal(text: string): void {
+    const s: Status = { severity: 'warn', text }
+    this.setStatus('settings', s)
+    setTimeout(() => {
+      if (this.board.settings === s) this.setStatus('settings', null)
+    }, REFUSAL_STATUS_MS)
   }
 
   /** App start (SPEC §10): finalize stale unfinished sessions; offer the newest one < 15 min old. */
@@ -283,7 +339,7 @@ export class LifecycleController implements AppController {
       this.log('db', 'recover failed')
       return
     }
-    if (!row || this.run || this.disposed) return
+    if (!row || this.run || this.disposed || this.d.translation?.active()) return
     const mode = this.d.getModes().find((m) => m.id === row.modeId)
     const detail = mode ? await sessionDetail(this.d.db, row.id).catch(() => null) : null
     if (!mode || !detail || this.run) {
@@ -491,6 +547,7 @@ export class LifecycleController implements AppController {
   async startSession(opts: StartOptions, from: 'phone' | 'glasses' = 'phone'): Promise<void> {
     // The previous End may still be saving; if it fails, that session comes back paused (busy).
     if (this.finalizing) await this.finalizing
+    if (this.d.translation?.active()) throw new Error(REFUSAL.translating)
     if (this.run) throw new Error(START_ERROR.busy)
     if (this.check) throw new Error(START_ERROR.selfCheck)
     const mode = isCaptionsOnly({ id: opts.modeId })
@@ -1096,7 +1153,7 @@ export class LifecycleController implements AppController {
       const followActive = s.activeModeId !== this.lastActiveModeId
       this.lastModes = modes
       this.lastActiveModeId = s.activeModeId
-      this.lens.setModes(startOrder(modes), s.activeModeId, followActive)
+      this.lens.setModes(this.startList(modes), s.activeModeId, followActive)
     }
     if (s === this.lastSettings) return
     this.lastSettings = s
@@ -1180,6 +1237,7 @@ export class LifecycleController implements AppController {
             await this.startSession({ modeId: e.modeId, prepNote: mode?.prepNote ?? '', mic: 'glasses' }, 'glasses')
           } catch (err) {
             if (!this.run) this.lens.idle()
+            this.glassesRefused(err)
             throw err
           }
           return
@@ -1214,6 +1272,14 @@ export class LifecycleController implements AppController {
           this.lens.setFlags({ hintPending: false })
           await this.d.updateSettings((s) => ({ ...s, lensHintSeen: true }))
           return
+        case 'startTranslation':
+          try {
+            await this.d.translation?.start()
+          } catch (err) {
+            this.glassesRefused(err)
+            throw err
+          }
+          return
         case 'cueNextPage':
         case 'cueDismiss':
           return
@@ -1238,6 +1304,7 @@ export class LifecycleController implements AppController {
   /** 動作チェック (SPEC §8): settings → glasses → mic → STT → LLM, stops at the first failure. */
   async runSelfCheck(): Promise<void> {
     if (this.run) throw new Error(SELF_CHECK_TEXT.busy)
+    if (this.d.translation?.active()) throw new Error(REFUSAL.translating)
     if (this.check) return
     const token = { cancelled: false, abort: new AbortController() }
     this.check = token

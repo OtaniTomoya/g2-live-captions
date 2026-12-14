@@ -35,6 +35,8 @@ export interface LensBridge {
   rebuildPageContainer(c: RebuildPageContainer): Promise<boolean>
   textContainerUpgrade(c: TextContainerUpgrade): Promise<boolean>
   updateImageRawData(d: ImageRawDataUpdate): Promise<ImageRawDataUpdateResult>
+  /** Shared bridge (SPEC §17.4): called when this view owns the lens again; the page must be redrawn. */
+  onOwned?(cb: () => void): () => void
 }
 
 export type WriteTarget = TextRole | ImageRole | 'page'
@@ -74,6 +76,9 @@ export class GlassesRenderer {
   private pageFailedReported = false
   private disposed = false
   private createdWaiters: (() => void)[] = []
+  /** Bumped by invalidate(): a page sent before it no longer counts as shown. */
+  private epoch = 0
+  private readonly unsubOwned: (() => void) | undefined
 
   constructor(
     private readonly bridge: LensBridge,
@@ -93,6 +98,7 @@ export class GlassesRenderer {
       onRecover: (k) => this.o.onRecover?.(k as ImageRole),
       clock: this.clock,
     })
+    this.unsubOwned = bridge.onOwned?.(() => this.invalidate())
   }
 
   /** True once the start-up page exists (the glasses mic may open only after that, SPEC §2). */
@@ -114,7 +120,16 @@ export class GlassesRenderer {
     else this.pushContents(frame)
   }
 
+  /** The lens page was replaced by someone else (SPEC §17.4): redraw the whole wanted frame. */
+  invalidate(): void {
+    if (this.disposed) return
+    this.epoch++
+    this.shownKey = null
+    if (this.desired) this.requestPage()
+  }
+
   dispose(): void {
+    this.unsubOwned?.()
     this.disposed = true
     for (const l of this.text.values()) l.dispose()
     this.image.dispose()
@@ -210,12 +225,14 @@ export class GlassesRenderer {
       for (const l of this.lanes()) l.pause()
       await Promise.all(this.lanes().map((l) => l.settled()))
       if (this.disposed) return
+      const epoch = this.epoch
       const ok = await this.sendPage(frame)
       if (this.disposed) return
       if (ok) {
         const wasCreated = this.created
         this.created = true
-        this.shownKey = frame.layout.key
+        // Invalidated while sending: the page may have been replaced again, so send it once more.
+        this.shownKey = epoch === this.epoch ? frame.layout.key : null
         this.pageFailures = 0
         if (this.pageFailedReported) {
           this.pageFailedReported = false

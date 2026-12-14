@@ -53,6 +53,8 @@ export interface TranslateDeps {
   readonly testLlm?: typeof testLlmConnection
   /** Foreground check window for mic frames (tests pass a small value). */
   readonly resumeCheckMs?: number
+  /** Exclusive use (SPEC §17.3): a refusal text while another run exists, else null. */
+  readonly refuse?: () => string | null
 }
 
 export interface TranslateState {
@@ -172,6 +174,11 @@ export class TranslateController implements AppController {
 
   // ---- observable state ----
 
+  /** A run exists, incl. starting and stopping (SPEC §17.3). */
+  get active(): boolean {
+    return this.running || this.busy
+  }
+
   getTranslateState(): TranslateState {
     const picked = pickStatus(this.board)
     return {
@@ -227,6 +234,8 @@ export class TranslateController implements AppController {
   async start(from: 'phone' | 'glasses' = 'phone'): Promise<void> {
     if (this.running) return
     if (!this.d.bridge || !this.audio || !this.renderer) throw new Error(START_ERROR.noBridge)
+    const refusal = this.d.refuse?.()
+    if (refusal) throw new Error(refusal)
     const settings = this.d.getSettings()
     if (validateSettings(settings, true).length > 0) {
       this.setStatus('settings', { severity: 'error', text: STATUS_TEXT.settingsMissing })

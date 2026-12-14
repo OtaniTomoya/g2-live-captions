@@ -1,5 +1,5 @@
 import type { Settings } from '../config'
-import type { Mode } from '../modes'
+import { type Mode, TRANSLATE_ID } from '../modes'
 import { type ApertureState, apertureBitmap, type Bitmap, emptyBitmap, iconBitmap } from './aperture'
 import { type CueViewState, renderCue } from './cue-view'
 import {
@@ -94,13 +94,16 @@ function statusFor(layout: PageLayout, v: LensView, withMode: boolean): string {
   return composeStatus(v.status, withMode ? v.activeModeName : '', roleInnerWidth(layout, 'status'))
 }
 
-function modeLine(v: LensView, width: number): string {
+/** Start mode line(s): `category／name` + blank line; 翻訳 gets its sub-line instead (SPEC §17.2). */
+function modeLines(v: LensView, width: number): string {
   const n = v.modes.length
   const m = n > 0 ? v.modes[((v.lens.modeIndex % n) + n) % n] : undefined
-  if (!m) return ''
+  if (!m) return '\n'
+  if (m.id === TRANSLATE_ID)
+    return `${fitLine(LENS_TEXT.translateTitle, width)}\n${fitLine(LENS_TEXT.translateDesc, width)}`
   const name = sanitizeGlyphs(m.name)
   const cat = sanitizeGlyphs(m.category).trim()
-  return fitLine(cat === '' ? name : `${cat}${LENS_TEXT.categorySeparator}${name}`, width)
+  return `${fitLine(cat === '' ? name : `${cat}${LENS_TEXT.categorySeparator}${name}`, width)}\n`
 }
 
 export function composeFrame(v: LensView): Frame {
@@ -112,7 +115,7 @@ export function composeFrame(v: LensView): Frame {
       const w = roleInnerWidth(layout, 'main')
       return {
         layout,
-        text: { main: `${modeLine(v, w)}\n\n${LENS_TEXT.startHint}`, status: statusFor(layout, v, false) },
+        text: { main: `${modeLines(v, w)}\n${LENS_TEXT.startHint}`, status: statusFor(layout, v, false) },
         images: {},
       }
     }

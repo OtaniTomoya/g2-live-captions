@@ -79,3 +79,15 @@ export const STATUS_TEXT = {
   /** Translation mode (SPEC §16.3): no Even bridge (opened outside the Even app). */
   noBridge: '▲ グラス未接続',
 } as const
+
+/** Exclusive use (SPEC §17.3): start refusals (phone toast; glasses status, see `glassesRefusal`). */
+export const REFUSAL = {
+  session: '会話セッション中は翻訳を開始できません（終了してから開始してください）',
+  translating: '翻訳中は開始できません（翻訳を停止してから開始してください）',
+  selfCheck: '動作チェック中は開始できません',
+} as const
+
+/** One status line on the glasses: the refusal without its parenthesised advice. */
+export function glassesRefusal(text: string): string {
+  return `▲ ${text.split('（')[0]}`
+}

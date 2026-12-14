@@ -85,6 +85,10 @@ export const CAPTIONS_ONLY: Mode = {
   order: 1000,
 }
 
+/** Glasses Start entry for translation (SPEC §17.2): last in the list, never a mode or activeModeId. */
+export const TRANSLATE_ID = 'translate'
+export const TRANSLATE_ENTRY: Mode = { ...CAPTIONS_ONLY, id: TRANSLATE_ID, name: '翻訳', order: 1001 }
+
 /** Seeded into the DB on first run; editable afterwards. */
 export const BUILTIN_MODES: readonly Mode[] = [
   {

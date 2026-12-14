@@ -1,5 +1,5 @@
 import type { CueState } from '../db'
-import { CAPTIONS_ONLY_ID, type Mode } from '../modes'
+import { CAPTIONS_ONLY_ID, type Mode, TRANSLATE_ID } from '../modes'
 import type { Gesture } from './input'
 import { clampListItem, LIMITS } from './layout'
 import { LENS_TEXT, MENU_TEXT_BY_ACTION_ID } from './strings'
@@ -127,6 +127,8 @@ export type Effect =
   | { readonly kind: 'retryStt' }
   | { readonly kind: 'setCueState'; readonly state: CueState }
   | { readonly kind: 'hintSeen' }
+  /** Start CLICK on 翻訳 (SPEC §17.2): the lens stays on Start until translation owns it. */
+  | { readonly kind: 'startTranslation' }
 
 export type LensEvent = Gesture | { readonly kind: 'tick' }
 
@@ -166,6 +168,7 @@ function startOf(state: LensState, ctx: LensContext): Step {
   const n = ctx.modes.length
   const mode = n > 0 ? ctx.modes[((state.modeIndex % n) + n) % n] : undefined
   if (!mode) return stay(state)
+  if (mode.id === TRANSLATE_ID) return { state, effects: [{ kind: 'startTranslation' }] }
   const effect: Effect = { kind: 'startSession', modeId: mode.id }
   if (mode.id === CAPTIONS_ONLY_ID) return go(state, { kind: 'captions' }, effect)
   return go(state, { kind: ctx.hintPending ? 'hint' : 'session' }, effect)
