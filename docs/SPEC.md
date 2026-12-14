@@ -45,7 +45,7 @@ P0 parity scope = rows/sub-rows marked P0 in PARITY.md (85 + 1 'P0 (verify)'; ev
 | Phone UI | `@ionic/core` (components build, `ios` mode) + `ionicons` | 9.1.0 (2026-12-11) / 8.1.1 | Web Awesome, Pico (stale), Shoelace (stale), even-toolkit (stale) |
 | Phone UI rendering | `preact` (JSX, hooks; no deps) | 11.3.0 (2026-12-05) | lit-html (last release 2026-05, > 6 mo), plain DOM (more own code) |
 | UI test DOM | `happy-dom` (vitest per-file env) | 21.0.4 (2026-10-20) | jsdom (many more transitive deps) |
-| Build/test/lint | Vite 7, TS 5.9, Vitest 3.2, Biome 2.6.11 | — | ESLint+Prettier |
+| Build/test/lint | Vite 7, TS 5.9, Vitest 5.1.2, Biome 2.6.11 | — | ESLint+Prettier |
 | Updates | Dependabot weekly | — | Renovate |
 Later phases (evaluate when spec'd): Soniox `@soniox/speech-to-text-web` 1.4.0, Tavily `@tavily/core` 1.1.0, offline STT (vosk-browser is stale 2022 → find maintained alternative).
 Own code only: key↔origin binding, status arbitration, glasses rendering/layout/paging, cue scheduler, transcript window, gesture state machine, lifecycle wiring.

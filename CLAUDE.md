@@ -1,0 +1,58 @@
+# CLAUDE.md
+
+Implementation rules for agents changing this repo. Review rules: AGENTS.md (Codex reviews every PR
+against them).
+
+Personal Even G2 (Even Hub) app reproducing IRIS's behaviour (live captions, AI cues, modes, sessions,
+translation, live minutes) with user-chosen STT/LLM providers. Owner does not read code; docs are for
+agents.
+
+## Sources of truth
+- `docs/SPEC.md`: requirements, stack, design decisions. `docs/PARITY.md`: IRIS behaviour map.
+- `docs/DEVICE_TEST*.md`: manual device acceptance steps. `README.md`: owner-facing, Japanese.
+- **Docs vs code**: when a doc and existing code disagree, follow the existing code's way. Collect every
+  discrepancy you find and list all of them in your final reply (file, what the doc says, what the code
+  does). Fix the doc in the same PR when the code is right.
+
+## Rules
+- **Public repo.** Never commit API keys, tokens, personal emails/phones, real transcripts or recordings.
+  Keys are entered at runtime in the phone UI and stored with `bridge.setLocalStorage` only. Never log a
+  key, a full request header, or a URL carrying a key. Tests use mocks, never real keys.
+- **Spec first.** No feature code before its requirements/spec/stack are in `docs/SPEC.md` and approved
+  by the owner. Change the spec in the same PR as any behaviour change.
+- **Maintained OSS first, minimal own code.** Before writing code, check whether the SDK, an existing dep,
+  or an official/widely used, actively maintained library covers it; use it. Own code only for app-
+  specific logic (SPEC §3 lists it). New deps: release within 6 months, few transitive deps, browser
+  support, exact version pin. Dependabot keeps them current.
+- **Display limits**: 576x288 px, <= 8 text containers, exactly one with `isEventCapture: 1`, <= 1000
+  chars on create/rebuild, <= 2000 on `textContainerUpgrade`. `createStartUpPageContainer` once per
+  launch, then `rebuildPageContainer`.
+- **Lifecycle**: assume the WebView, WebSocket and audio capture can die on background/lock; every
+  long-lived resource needs a recovery path and cleanup.
+- **Audio**: mic PCM is 16 kHz s16le mono.
+- **Tests**: every fix gets a test that fails without it. `npm run check` must pass before push (CI runs
+  it; a Biome error fails CI).
+- **Readability is not a goal**: optimize for correctness, testability, agent maintainability. Docs in
+  concise, token-efficient English.
+- **UI must be polished** on glasses and phone (SPEC §5, §11). User-facing text is Japanese.
+- Do not copy IRIS code, name, icons, images or wording.
+
+## Repo map
+- `src/main.ts` entry, bridge/storage wiring. `src/host.ts` single SDK bridge shared by the main and
+  translate controllers (ownership, start-up page vs rebuild).
+- `src/lifecycle/` session controller (start/pause/end, flush, checkpoints, recovery) and lens state.
+- `src/stt/` Deepgram streaming, budget, self-check. `src/audio/` mic input.
+- `src/llm/` OpenAI-compatible client and check. `src/cues/` cue engine, context, prompts.
+- `src/translate/` translation mode. `src/transcript/` transcript window store.
+- `src/glasses/` layout, text measurement (pretext), paging, screens, renderer/writer to the SDK.
+- `src/ui/` phone UI (Preact + Ionic ios mode): app, pages, store, controller interface, fake controller.
+- `src/config.ts` settings schema (zod), storage, key-to-origin binding. `src/providers.ts` provider
+  presets; `WHITELIST` must equal app.json's network whitelist (tested). `src/modes.ts` modes. `src/db.ts` Dexie tables. `src/status.ts` status texts and refusals.
+- `test/` vitest (happy-dom per file for UI), `test/helpers/` fakes. `app.json` Even Hub manifest
+  (network whitelist).
+
+## Commands
+- `npm ci` install. `npm run dev` Vite dev server (phone-less: localStorage + in-memory bridge).
+- `npm run check` = `biome check . && tsc --noEmit && vitest run`. `npm run fix` applies Biome fixes.
+- `npm run qr -- http://<lan-ip>:5173` sideload to the Even app. `npm run pack` builds
+  `g2-live-captions.ehpk` (app name <= 20 chars).
