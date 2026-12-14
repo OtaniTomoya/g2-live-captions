@@ -1,6 +1,7 @@
 import { type ComponentChildren, createContext, render, type VNode } from 'preact'
 import { useContext, useEffect, useReducer } from 'preact/hooks'
-import { redact } from '../config'
+import { type MicSource, redact } from '../config'
+import type { TranslateState } from '../translate/controller'
 import type { AppController, ControllerState } from './controller'
 import type { AppData, AppStore } from './store'
 
@@ -30,12 +31,24 @@ export interface Nav {
   selectTab(tab: Tab): void
 }
 
+/** Translation build (SPEC §16.3): what the 翻訳 tab reads and calls. */
+export interface TranslateApi {
+  getTranslateState(): TranslateState
+  subscribe(fn: () => void): () => void
+  start(from?: 'phone' | 'glasses'): Promise<void>
+  stop(): Promise<void>
+  setMic(source: MicSource): Promise<void>
+  retryStt(): Promise<void>
+}
+
 export interface Env {
   readonly store: AppStore
   readonly controller: AppController
   readonly overlays: Overlays
   readonly nav: Nav
   readonly version: string
+  /** Set only in the translation build. */
+  readonly translate?: TranslateApi
 }
 
 const EnvContext = createContext<Env | null>(null)
@@ -59,6 +72,13 @@ export function useData(): AppData {
   const { store } = useEnv()
   useSubscription(store)
   return store.get()
+}
+
+export function useTranslate(): { api: TranslateApi; state: TranslateState } {
+  const { translate } = useEnv()
+  if (!translate) throw new Error('not the translation build')
+  useSubscription(translate)
+  return { api: translate, state: translate.getTranslateState() }
 }
 
 export function useController(): ControllerState {

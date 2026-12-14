@@ -1,0 +1,400 @@
+import { validateEvenHubPageContainer } from '@evenrealities/even_hub_sdk'
+import { describe, expect, it } from 'vitest'
+import { createPayload, LIMITS, rebuildPayload, TR_LINES } from '../src/glasses/layout'
+import { fits } from '../src/glasses/text'
+import { type LlmCall, LlmError, type LlmFailure, type LlmTransport } from '../src/llm/client'
+import type { Status } from '../src/status'
+import { STATUS_TEXT } from '../src/status'
+import { cleanTranslation, PAIR_NOTE, type Pair, TranslationEngine } from '../src/translate/engine'
+import { composeTranslateFrame, fitTail, shownIndex } from '../src/translate/lens'
+import { translationSystem, translationUser } from '../src/translate/prompt'
+import {
+  cutIndex,
+  directionOf,
+  endsSentence,
+  IDLE_FLUSH_MS,
+  joinText,
+  langClass,
+  scriptLang,
+  UNIT_CAP,
+  type Unit,
+  UnitBuilder,
+  weight,
+} from '../src/translate/units'
+
+describe('units', () => {
+  it('weights, sentence ends, script heuristic, direction', () => {
+    expect(weight('日本')).toBe(2)
+    expect(weight('ab')).toBe(1)
+    expect(endsSentence('こんにちは。')).toBe(true)
+    expect(endsSentence('He said "yes."')).toBe(true)
+    expect(endsSentence('so we')).toBe(false)
+    expect(scriptLang('これはペンです')).toBe('ja')
+    expect(scriptLang('This is a pen')).toBe('other')
+    expect(langClass('ja', 'abc')).toBe('ja')
+    expect(langClass('en', 'これは')).toBe('other')
+    expect(langClass(undefined, 'これは')).toBe('ja')
+    expect(directionOf('ja')).toBe('ja-en')
+    expect(directionOf('other')).toBe('x-ja')
+    expect(joinText('hello', 'world')).toBe('hello world')
+    expect(joinText('今日は', '晴れ')).toBe('今日は晴れ')
+    expect(joinText('', 'x')).toBe('x')
+  })
+
+  it('a sentence end flushes one unit with the right direction', () => {
+    const b = new UnitBuilder()
+    expect(b.final('So the main result', 'en', 0)).toEqual([])
+    expect(b.pendingText).toBe('So the main result')
+    const out = b.final('is significant.', 'en', 100)
+    expect(out).toHaveLength(1)
+    expect(out[0]).toMatchObject({ text: 'So the main result is significant.', lang: 'other', direction: 'x-ja' })
+    expect(b.pendingText).toBe('')
+  })
+
+  it('a language switch flushes the pending unit first', () => {
+    const b = new UnitBuilder()
+    b.final('Thank you very much', 'en', 0)
+    const out = b.final('質問があります', 'ja', 10)
+    expect(out.map((u) => u.direction)).toEqual(['x-ja'])
+    expect(out[0]?.text).toBe('Thank you very much')
+    expect(b.pendingText).toBe('質問があります')
+    const end = b.final('。', 'ja', 20)
+    expect(end[0]).toMatchObject({ text: '質問があります。', direction: 'ja-en' })
+  })
+
+  it('utterance end flushes only units of at least the minimum weight; idle tick flushes the rest', () => {
+    const b = new UnitBuilder()
+    b.final('はい', 'ja', 1000)
+    expect(b.utteranceEnd()).toEqual([])
+    expect(b.deadline()).toBe(1000 + IDLE_FLUSH_MS)
+    expect(b.tick(1000 + IDLE_FLUSH_MS - 1)).toEqual([])
+    expect(b.tick(1000 + IDLE_FLUSH_MS)).toHaveLength(1)
+    expect(b.deadline()).toBeNull()
+    b.final('this is long enough to flush', 'en', 0)
+    expect(b.utteranceEnd()).toHaveLength(1)
+  })
+
+  it('long talk without punctuation is cut near the cap at a boundary; nothing is lost', () => {
+    const b = new UnitBuilder()
+    const words = Array.from({ length: 60 }, (_, i) => `word${i}`)
+    const units: Unit[] = []
+    for (const w of words) units.push(...b.final(w, 'en', 0))
+    units.push(...b.flush())
+    expect(units.length).toBeGreaterThan(1)
+    for (const u of units.slice(0, -1)) expect(weight(u.text)).toBeLessThanOrEqual(UNIT_CAP.other)
+    expect(units.map((u) => u.text).join(' ')).toBe(words.join(' '))
+    // Japanese: cap 50, cut after 、 past 60 %
+    const ja = new UnitBuilder()
+    const t = `${'あ'.repeat(35)}、${'い'.repeat(30)}`
+    const out = ja.final(t, 'ja', 0)
+    expect(out[0]?.text).toBe(`${'あ'.repeat(35)}、`)
+    expect(ja.pendingText).toBe('い'.repeat(30))
+    expect(cutIndex('あ'.repeat(80), 50)).toBe(50)
+  })
+
+  it('reset discards pending text; empty finals are ignored; ids increase', () => {
+    const b = new UnitBuilder()
+    expect(b.final('   ', 'en', 0)).toEqual([])
+    b.final('pending words', 'en', 0)
+    b.reset()
+    expect(b.pendingText).toBe('')
+    const [a] = b.final('One.', 'en', 0)
+    const [c] = b.final('Two.', 'en', 0)
+    expect((c?.id ?? 0) > (a?.id ?? 0)).toBe(true)
+  })
+})
+
+describe('prompt', () => {
+  it('system prompt names the direction; user prompt carries context then the text', () => {
+    expect(translationSystem('x-ja')).toMatch(/Japanese/)
+    expect(translationSystem('ja-en')).toMatch(/English/)
+    const u = translationUser('Hello there.', ['a', 'b'])
+    expect(u).toContain('- a')
+    expect(u.indexOf('- b')).toBeLessThan(u.indexOf('Hello there.'))
+    expect(translationUser('x', [])).not.toContain('Context')
+  })
+})
+
+type Reply = string | LlmError | Promise<string>
+
+class StubTransport implements LlmTransport {
+  calls: { call: LlmCall; signal: AbortSignal }[] = []
+  replies: Reply[] = []
+  fallback: Reply = '翻訳'
+  pre: LlmFailure | null = null
+  preflight() {
+    return this.pre
+  }
+  async complete(call: LlmCall, signal: AbortSignal) {
+    return this.stream(call, signal, () => {})
+  }
+  async stream(call: LlmCall, signal: AbortSignal, onText: (t: string) => void) {
+    this.calls.push({ call, signal })
+    const r = this.replies.length ? (this.replies.shift() as Reply) : this.fallback
+    if (r instanceof LlmError) throw r
+    const full = await new Promise<string>((res, rej) => {
+      signal.addEventListener('abort', () => rej(new LlmError('aborted', 'aborted')), { once: true })
+      Promise.resolve(r).then(res, rej)
+    })
+    onText(full.slice(0, 1))
+    return full
+  }
+}
+
+function deferred() {
+  let resolve!: (s: string) => void
+  const promise = new Promise<string>((a) => {
+    resolve = a
+  })
+  return { promise, resolve }
+}
+
+const tick = () => new Promise((r) => setTimeout(r, 0))
+async function settle(n = 10) {
+  for (let i = 0; i < n; i++) await tick()
+}
+
+function engine(o: { cap?: number } = {}) {
+  const t = new StubTransport()
+  const statuses: (Status | null)[] = []
+  let used = 0
+  let changes = 0
+  const e = new TranslationEngine({
+    transport: t,
+    reserveCall: async () => {
+      if (used >= (o.cap ?? 1000)) return false
+      used++
+      return true
+    },
+    maxTokens: () => 400,
+    onChange: () => {
+      changes++
+    },
+    onStatus: (s) => statuses.push(s),
+    now: () => 0,
+  })
+  return { e, t, statuses, used: () => used, changes: () => changes }
+}
+
+const unit = (id: number, text: string, direction: Unit['direction'] = 'x-ja'): Unit => ({
+  id,
+  text,
+  lang: direction === 'ja-en' ? 'ja' : 'other',
+  direction,
+})
+
+describe('TranslationEngine', () => {
+  it('translates a unit with context of earlier units; kind action, maxTokens from caps, no temperature', async () => {
+    const { e, t } = engine()
+    t.replies = ['こんにちは', 'お元気ですか']
+    e.enqueue(unit(1, 'Hello.'))
+    await settle()
+    e.enqueue(unit(2, 'How are you?'))
+    await settle()
+    expect(e.pairs.map((p) => [p.state, p.translation])).toEqual([
+      ['done', 'こんにちは'],
+      ['done', 'お元気ですか'],
+    ])
+    const call = t.calls[1]?.call
+    expect(call?.kind).toBe('action')
+    expect(call?.maxTokens).toBe(400)
+    expect(call?.user).toContain('- Hello.')
+    expect(call?.system).toMatch(/Japanese/)
+    expect(Object.keys(call ?? {})).not.toContain('temperature')
+  })
+
+  it('at most 2 requests in flight; a backlog of the same direction is merged', async () => {
+    const { e, t } = engine()
+    const d1 = deferred()
+    const d2 = deferred()
+    t.replies = [d1.promise, d2.promise, 'まとめ']
+    e.enqueue(unit(1, 'One.'))
+    e.enqueue(unit(2, 'Two.'))
+    e.enqueue(unit(3, 'Three.'))
+    e.enqueue(unit(4, 'Four.'))
+    await settle()
+    expect(t.calls).toHaveLength(2)
+    expect(e.inFlightCount).toBe(2)
+    d1.resolve('一')
+    await settle()
+    expect(t.calls).toHaveLength(3)
+    expect(t.calls[2]?.call.user).toContain('Three. Four.')
+    d2.resolve('二')
+    await settle()
+    expect(e.pairs.map((p) => p.source)).toEqual(['One.', 'Two.', 'Three. Four.'])
+    expect(e.pairs.every((p) => p.state === 'done')).toBe(true)
+  })
+
+  it('daily cap: no request, pair marked, warn status; later units are not sent', async () => {
+    const { e, t, statuses } = engine({ cap: 1 })
+    e.enqueue(unit(1, 'One.'))
+    await settle()
+    e.enqueue(unit(2, 'Two.'))
+    await settle()
+    e.enqueue(unit(3, 'Three.'))
+    await settle()
+    expect(t.calls).toHaveLength(1)
+    expect(e.pairs[1]).toMatchObject({ state: 'failed', note: PAIR_NOTE.cap })
+    expect(e.pairs[2]).toMatchObject({ state: 'failed', note: PAIR_NOTE.cap })
+    expect(statuses).toContainEqual({ severity: 'warn', text: STATUS_TEXT.llmCapTranslate })
+  })
+
+  it('failures: note on the pair, warn then error after 3 in a row; success clears the status', async () => {
+    const { e, t, statuses } = engine()
+    t.replies = [new LlmError('network', 'x'), new LlmError('network', 'x'), new LlmError('network', 'x'), '']
+    for (let i = 1; i <= 4; i++) {
+      e.enqueue(unit(i, `S${i}.`))
+      await settle()
+    }
+    expect(e.pairs.map((p) => p.state)).toEqual(['failed', 'failed', 'failed', 'failed'])
+    expect(e.pairs[0]?.note).toBe(PAIR_NOTE.failed)
+    const sev = statuses.filter((s): s is Status => s !== null).map((s) => s.severity)
+    expect(sev.slice(0, 3)).toEqual(['warn', 'warn', 'error'])
+    t.replies = ['OK']
+    e.enqueue(unit(5, 'Five.'))
+    await settle()
+    expect(statuses.at(-1)).toBeNull()
+  })
+
+  it('missing key / auth failures ask for the key (error)', async () => {
+    const { e, t, statuses } = engine()
+    t.replies = [new LlmError('auth', 'x')]
+    e.enqueue(unit(1, 'One.'))
+    await settle()
+    expect(statuses.at(-1)).toEqual({ severity: 'error', text: STATUS_TEXT.keyNeeded })
+  })
+
+  it('stop aborts in-flight requests and cancels queued pairs; reset clears all', async () => {
+    const { e, t } = engine()
+    t.replies = [deferred().promise, deferred().promise]
+    e.enqueue(unit(1, 'One.'))
+    e.enqueue(unit(2, 'Two.', 'ja-en'))
+    e.enqueue(unit(3, 'Three.'))
+    await settle()
+    e.stop()
+    await settle()
+    expect(t.calls.every((c) => c.signal.aborted)).toBe(true)
+    expect(e.pairs.map((p) => p.state)).toEqual(['cancelled', 'cancelled', 'cancelled'])
+    expect(e.inFlightCount).toBe(0)
+    e.reset()
+    expect(e.pairs).toEqual([])
+  })
+
+  it('cleanTranslation strips wrapping quotes only', () => {
+    expect(cleanTranslation('「こんにちは」')).toBe('こんにちは')
+    expect(cleanTranslation('"Hello"')).toBe('Hello')
+    expect(cleanTranslation('「A」と「B」')).toBe('「A」と「B」')
+  })
+})
+
+const pair = (id: number, p: Partial<Pair> = {}): Pair => ({
+  id,
+  direction: 'x-ja',
+  source: `Source sentence number ${id}.`,
+  translation: `訳文${id}です。`,
+  state: 'done',
+  note: '',
+  at: 0,
+  ...p,
+})
+
+function checkFrame(f: ReturnType<typeof composeTranslateFrame>) {
+  const texts = f.layout.boxes.filter((b) => b.kind === 'text')
+  expect(texts.length).toBeLessThanOrEqual(LIMITS.text)
+  expect(f.layout.boxes.filter((b) => b.kind !== 'image' && b.capture)).toHaveLength(1)
+  expect(validateEvenHubPageContainer(createPayload(f.layout, f.text))).toEqual({ valid: true })
+  expect(validateEvenHubPageContainer(rebuildPayload(f.layout, f.text))).toEqual({ valid: true })
+  const total = Object.values(f.text).reduce((n, s) => n + (s?.length ?? 0), 0)
+  expect(total).toBeLessThanOrEqual(LIMITS.createChars)
+  for (const b of texts) {
+    if (b.kind !== 'text') continue
+    const content = f.text[b.role] ?? ''
+    const lines = content === '' ? [] : content.split('\n')
+    expect(lines.length, b.role).toBeLessThanOrEqual(b.lines)
+    for (const l of lines) expect(fits(l, b.w - 8), `${b.role}: ${l}`).toBe(true)
+  }
+}
+
+describe('translation lens', () => {
+  it('start screen: title, directions and gestures; one capture container', () => {
+    const f = composeTranslateFrame({ screen: 'start', pairs: [], pendingSource: '', partial: '', status: null })
+    expect(f.layout.screen).toBe('translateStart')
+    expect(f.text.main).toContain('翻訳')
+    checkFrame(f)
+  })
+
+  it('running: newest translation bright and big, its source dim, older history, live partial', () => {
+    const pairs = [pair(1), pair(2), pair(3, { translation: '', state: 'streaming' })]
+    const f = composeTranslateFrame({
+      screen: 'running',
+      pairs,
+      pendingSource: 'and then',
+      partial: 'we found',
+      status: '● 翻訳中',
+    })
+    expect(f.layout.screen).toBe('translate')
+    expect(f.text.trText).toBe('訳文2です。')
+    expect(f.text.trSource).toBe('Source sentence number 2.')
+    expect(f.text.trHistory).toContain('訳文1です。')
+    expect(f.text.trPartial).toContain('Source sentence number 3.')
+    expect(f.text.trPartial).toContain('we found')
+    const bright = (role: string) => f.layout.boxes.find((b) => b.kind === 'text' && b.role === role)
+    expect(bright('trText')).toMatchObject({ lines: TR_LINES.text })
+    checkFrame(f)
+  })
+
+  it('japanese speech shows the japanese source and the english translation', () => {
+    const f = composeTranslateFrame({
+      screen: 'running',
+      pairs: [
+        pair(1, { direction: 'ja-en', source: '本日はありがとうございます。', translation: 'Thank you for today.' }),
+      ],
+      pendingSource: '',
+      partial: '',
+      status: null,
+    })
+    expect(f.text.trSource).toBe('本日はありがとうございます。')
+    expect(f.text.trText).toBe('Thank you for today.')
+    checkFrame(f)
+  })
+
+  it('stays within limits with very long texts and many pairs', () => {
+    const long = (i: number) =>
+      pair(i, {
+        source: 'This is a very long sentence that keeps going '.repeat(8),
+        translation: 'とても長い翻訳文がここに続きます。'.repeat(10),
+      })
+    const pairs = Array.from({ length: 50 }, (_, i) => long(i + 1))
+    const f = composeTranslateFrame({
+      screen: 'running',
+      pairs,
+      pendingSource: 'pending '.repeat(40),
+      partial: 'あ'.repeat(200),
+      status: STATUS_TEXT.llmCapTranslate,
+    })
+    checkFrame(f)
+    expect(f.text.trPartial?.endsWith('あ')).toBe(true)
+  })
+
+  it('failed pairs show their note; cancelled empty pairs are hidden', () => {
+    const pairs = [pair(1), pair(2, { translation: '', state: 'failed', note: PAIR_NOTE.failed })]
+    expect(shownIndex(pairs)).toBe(1)
+    const f = composeTranslateFrame({
+      screen: 'running',
+      pairs: [...pairs, pair(3, { translation: '', state: 'cancelled' })],
+      pendingSource: '',
+      partial: '',
+      status: null,
+    })
+    expect(f.text.trText).toBe(PAIR_NOTE.failed)
+    expect(f.text.trPartial).toBe('')
+  })
+
+  it('fitTail keeps the end of the text with a leading ellipsis', () => {
+    const t = fitTail(`${'word '.repeat(100)}END`, 200)
+    expect(t.startsWith('…')).toBe(true)
+    expect(t.endsWith('END')).toBe(true)
+    expect(fits(t, 200)).toBe(true)
+    expect(fitTail('short', 200)).toBe('short')
+  })
+})

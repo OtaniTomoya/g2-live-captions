@@ -60,9 +60,24 @@ export const BRIGHTNESS = {
   captions: 4,
   main: 4,
   footer: 2,
+  trHistory: 3,
+  trSource: 2,
+  trText: 4,
+  trPartial: 2,
 } as const
 
-export type TextRole = 'cue' | 'trigger' | 'status' | 'strip' | 'captions' | 'main' | 'footer'
+export type TextRole =
+  | 'cue'
+  | 'trigger'
+  | 'status'
+  | 'strip'
+  | 'captions'
+  | 'main'
+  | 'footer'
+  | 'trHistory'
+  | 'trSource'
+  | 'trText'
+  | 'trPartial'
 export type ImageRole = 'aperture' | 'icon'
 export type ListRole = 'menu'
 export type Role = TextRole | ImageRole | ListRole
@@ -79,6 +94,10 @@ export const CONTAINER_ID: Readonly<Record<Role, number>> = {
   menu: 8,
   aperture: 9,
   icon: 10,
+  trHistory: 11,
+  trSource: 12,
+  trText: 13,
+  trPartial: 14,
 }
 
 interface BoxBase {
@@ -108,7 +127,17 @@ export interface ListBox extends BoxBase {
 export type Box = TextBox | ImageBox | ListBox
 
 export type ScreenKind =
-  'start' | 'hint' | 'session' | 'captions' | 'menu' | 'history' | 'prepNote' | 'paused' | 'endConfirm'
+  | 'start'
+  | 'hint'
+  | 'session'
+  | 'captions'
+  | 'menu'
+  | 'history'
+  | 'prepNote'
+  | 'paused'
+  | 'endConfirm'
+  | 'translate'
+  | 'translateStart'
 
 export interface PageLayout {
   readonly screen: ScreenKind
@@ -264,6 +293,28 @@ export function menuLayout(items: readonly string[]): PageLayout {
   ])
 }
 
+/** Translation mode lines (SPEC §16.2). */
+export const TR_LINES = { history: 2, source: 1, text: 4, partial: 1 } as const
+
+/** Translation mode (SPEC §16.2): fixed geometry, so a run never rebuilds the page. */
+export function translateLayout(): PageLayout {
+  const w = SCREEN.width
+  const y1 = textHeight(TR_LINES.history)
+  const y2 = y1 + textHeight(TR_LINES.source)
+  const y3 = y2 + textHeight(TR_LINES.text)
+  return page('translate', [
+    text('trHistory', 0, 0, w, TR_LINES.history, true),
+    text('trSource', 0, y1, w, TR_LINES.source),
+    text('trText', 0, y2, w, TR_LINES.text),
+    text('trPartial', 0, y3, w, TR_LINES.partial),
+    bottomStatus(),
+  ])
+}
+
+export function translateStartLayout(): PageLayout {
+  return page('translateStart', [text('main', 0, 81, SCREEN.width, 4, true), bottomStatus()])
+}
+
 export function textBox(layout: PageLayout, role: TextRole): TextBox | undefined {
   return layout.boxes.find((x): x is TextBox => x.kind === 'text' && x.role === role)
 }
@@ -311,6 +362,10 @@ export const KEEP: Readonly<Record<TextRole, 'head' | 'tail'>> = {
   captions: 'tail',
   main: 'head',
   footer: 'head',
+  trHistory: 'tail',
+  trSource: 'head',
+  trText: 'tail',
+  trPartial: 'tail',
 }
 
 /**

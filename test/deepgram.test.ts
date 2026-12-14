@@ -3,8 +3,10 @@ import { editRecordEndpoint, newSttRecord, type SttRecord } from '../src/config'
 import type { Speaker } from '../src/db'
 import {
   AudioTimeline,
+  baseLanguage,
   connectArgs,
   createDeepgramStt,
+  dominantLanguage,
   KEEPALIVE_MS,
   MAX_BUFFERED_BYTES,
   normalizeText,
@@ -455,5 +457,63 @@ describe('connection test (SPEC §8)', () => {
     const sdk = fakeSdk()
     expect((await testSttConnection(newSttRecord('deepgram', 'x'), {}, sdk.factory)).result).toBe('config')
     expect(sdk.targets).toHaveLength(0)
+  })
+})
+
+describe('language (translation build, SPEC §16.1)', () => {
+  it('language_hint only with multi on nova-3 and non-empty hints', () => {
+    const multi = rec({ languageMode: 'multi' })
+    expect(connectArgs(multi, { languageHints: ['ja', 'en'] }).language_hint).toEqual(['ja', 'en'])
+    expect(connectArgs(multi).language_hint).toBeUndefined()
+    expect(connectArgs(multi, { languageHints: [] }).language_hint).toBeUndefined()
+    expect(connectArgs(rec(), { languageHints: ['ja'] }).language_hint).toBeUndefined()
+    expect(connectArgs({ ...multi, model: 'nova-2' }, { languageHints: ['ja'] }).language_hint).toBeUndefined()
+  })
+
+  it('baseLanguage / dominantLanguage', () => {
+    expect(baseLanguage('en-US')).toBe('en')
+    expect(baseLanguage('JA')).toBe('ja')
+    expect(baseLanguage('')).toBeNull()
+    expect(baseLanguage(3)).toBeNull()
+    expect(
+      dominantLanguage([
+        { word: 'これは', language: 'ja' },
+        { word: 'GPU', language: 'en' },
+        { word: 'です', language: 'ja' },
+      ]),
+    ).toBe('ja')
+    expect(dominantLanguage([{ word: 'x' }])).toBeNull()
+  })
+
+  it('final and partial events carry the language from words, else from alternatives.languages', async () => {
+    const sdk = fakeSdk()
+    const events: SttEvent[] = []
+    const engine = createDeepgramStt(rec({ languageMode: 'multi' }), (e) => events.push(e), sdk.factory, {
+      languageHints: ['ja', 'en'],
+    })
+    await engine.start()
+    expect(sdk.last.args.language).toBe('multi')
+    expect(sdk.last.args.language_hint).toEqual(['ja', 'en'])
+    sdk.last.open()
+    sdk.last.results('Hello world.', {
+      final: true,
+      words: [
+        { word: 'hello', punctuated_word: 'Hello', start: 0, end: 0.4, language: 'en' },
+        { word: 'world', punctuated_word: 'world.', start: 0.4, end: 0.8, language: 'en' },
+      ],
+    })
+    sdk.last.message({
+      type: 'Results',
+      channel_index: [0],
+      start: 1,
+      duration: 1,
+      is_final: false,
+      speech_final: false,
+      channel: { alternatives: [{ transcript: 'こんにちは', confidence: 0.9, words: [], languages: ['ja'] }] },
+      metadata: {},
+    })
+    const data = events.filter((e) => e.type === 'final' || e.type === 'partial')
+    expect(data[0]).toMatchObject({ type: 'final', text: 'Hello world.', language: 'en' })
+    expect(data[1]).toMatchObject({ type: 'partial', language: 'ja' })
   })
 })

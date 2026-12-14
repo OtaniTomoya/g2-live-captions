@@ -70,4 +70,8 @@ export const STATUS_TEXT = {
   llmCap: '▲ AI 上限到達 字幕は継続',
   /** Summary requests failed; oldest context dropped at the 3000-char hard cap (SPEC §6). */
   llmContextLost: '▲ AI 古い文脈を破棄',
+  /** Translation mode (SPEC §16): daily call cap reached; recognition continues, no translation. */
+  llmCapTranslate: '▲ AI 上限到達 翻訳停止',
+  /** Translation mode (SPEC §16.3): no Even bridge (opened outside the Even app). */
+  noBridge: '▲ グラス未接続',
 } as const

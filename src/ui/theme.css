@@ -310,3 +310,29 @@ button.live-banner:focus-visible {
   outline: 3px solid var(--ion-color-primary);
   outline-offset: 2px;
 }
+
+/* Translation build (SPEC §16.3) */
+.tr-shown {
+  margin-top: 8px;
+}
+.tr-big {
+  font-size: 20px;
+  line-height: 1.4;
+  font-weight: 600;
+  margin-top: 4px;
+}
+.tr-live {
+  margin-top: 8px;
+  opacity: 0.7;
+}
+.tr-src {
+  font-size: 13px;
+  color: var(--ion-color-medium);
+}
+.tr-text {
+  font-size: 16px;
+  margin-top: 2px;
+}
+.tr-text.muted {
+  color: var(--ion-color-medium);
+}

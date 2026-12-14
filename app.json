@@ -2,13 +2,13 @@
   "package_id": "com.otanitomoya.g2livecaptions",
   "edition": "202601",
   "name": "G2 Live Captions",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "min_sdk_version": "0.0.16",
   "entrypoint": "index.html",
   "permissions": [
     {
       "name": "g2-microphone",
-      "desc": "Captures speech from the glasses microphones to show live captions."
+      "desc": "Captures speech from the glasses microphones to translate it live on the lens."
     },
     {
       "name": "phone-microphone",
@@ -16,7 +16,7 @@
     },
     {
       "name": "network",
-      "desc": "Sends audio to the speech-to-text service and transcript excerpts to the AI model the user configured.",
+      "desc": "Sends audio to the speech-to-text service and recognized text to the AI model the user configured for translation.",
       "whitelist": [
         "https://api.anthropic.com",
         "https://api.deepgram.com",

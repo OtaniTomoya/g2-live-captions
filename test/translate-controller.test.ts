@@ -1,0 +1,250 @@
+import 'fake-indexeddb/auto'
+import { OsEventTypeList } from '@evenrealities/even_hub_sdk'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { editRecordEndpoint, type LlmRecord, newLlmRecord, parseSettings, type Settings } from '../src/config'
+import { AppDB, usageOn } from '../src/db'
+import { LLM_TEST_MESSAGE, testLlmConnection } from '../src/llm/check'
+import { STATUS_TEXT } from '../src/status'
+import type { testSttConnection } from '../src/stt/deepgram'
+import { START_ERROR, TRANSLATE_HINTS, TranslateController, translationSttRecord } from '../src/translate/controller'
+import { FakeStt, fakeBridge, StubTransport } from './helpers/translate'
+import { configured, FAKE_LLM_KEY } from './helpers/ui'
+
+const tick = () => new Promise((r) => setTimeout(r, 0))
+async function settle(n = 30) {
+  for (let i = 0; i < n; i++) await tick()
+}
+
+const dbs: AppDB[] = []
+afterEach(async () => {
+  for (const d of dbs.splice(0)) {
+    d.close()
+    await d.delete()
+  }
+})
+
+function setup(o: { settings?: Settings; bridge?: boolean } = {}) {
+  let settings = o.settings ?? configured()
+  const listeners = new Set<() => void>()
+  const fb = fakeBridge()
+  const db = new AppDB(`tr-${Math.random()}`)
+  dbs.push(db)
+  const stts: FakeStt[] = []
+  const transport = new StubTransport()
+  const c = new TranslateController({
+    bridge: o.bridge === false ? null : fb.bridge,
+    getSettings: () => settings,
+    subscribeSettings: (fn) => {
+      listeners.add(fn)
+      return () => listeners.delete(fn)
+    },
+    db,
+    transport,
+    textIntervalMs: 0,
+    sttFactory: (record, emit, tuning) => {
+      const s = new FakeStt(record, emit, tuning)
+      stts.push(s)
+      return s
+    },
+  })
+  const setSettings = (s: Settings) => {
+    settings = s
+    for (const fn of [...listeners]) fn()
+  }
+  return { c, fb, db, stts, transport, setSettings, stt: () => stts.at(-1) as FakeStt }
+}
+
+describe('TranslateController', () => {
+  it('start from the phone: page created, STT multi with ja/en hints, phone mic opened', async () => {
+    const { c, fb, stt } = setup({ settings: configured({ mic: 'phone' }) })
+    await c.start('phone')
+    expect(fb.pages[0]).toBe('create')
+    expect(stt().record.languageMode).toBe('multi')
+    expect(stt().tuning.languageHints).toEqual(TRANSLATE_HINTS)
+    expect(stt().started).toBe(1)
+    expect(fb.audio.at(-1)).toMatchObject({ open: true })
+    expect(c.getTranslateState()).toMatchObject({ running: true, busy: false, mic: 'phone' })
+  })
+
+  it('speech → unit → LLM → pair; japanese goes to english, other languages to japanese', async () => {
+    const { c, stt, transport } = setup()
+    transport.reply = (call) => (call.system.includes('into English') ? 'Thank you.' : 'ありがとう。')
+    await c.start('phone')
+    stt().final('Thank you very much.', 'en')
+    await settle()
+    stt().final('ありがとうございます。', 'ja')
+    await settle()
+    const pairs = c.getTranslateState().pairs
+    expect(pairs.map((p) => [p.direction, p.source, p.translation])).toEqual([
+      ['x-ja', 'Thank you very much.', 'ありがとう。'],
+      ['ja-en', 'ありがとうございます。', 'Thank you.'],
+    ])
+    expect(c.getTranslateState().todayCalls).toBe(2)
+  })
+
+  it('the lens shows the translation (trText) during a run', async () => {
+    const { c, fb, stt } = setup()
+    await c.start('phone')
+    stt().final('Good morning.', 'en')
+    await settle()
+    const all = fb.texts.map((t) => t.content).join('\n')
+    expect(all).toContain('訳')
+  })
+
+  it('stop: discards pending speech, closes mic and STT; no request after stop', async () => {
+    const { c, fb, stt, transport } = setup()
+    await c.start('phone')
+    const s = stt()
+    s.final('this is pending without an end', 'en')
+    expect(c.getTranslateState().pendingSource).toContain('pending')
+    await c.stop()
+    await settle()
+    expect(transport.calls).toHaveLength(0)
+    expect(s.stopped).toBe(1)
+    expect(fb.audio.at(-1)).toMatchObject({ open: false })
+    expect(c.getTranslateState()).toMatchObject({ running: false, pendingSource: '' })
+    s.final('late.', 'en')
+    await settle()
+    expect(transport.calls).toHaveLength(0)
+  })
+
+  it('glasses: tap starts with the glasses mic, double tap stops, double tap on the start screen exits', async () => {
+    const { c, fb, stts } = setup({ settings: configured({ mic: 'phone' }) })
+    await settle()
+    fb.gesture(OsEventTypeList.CLICK_EVENT)
+    await settle()
+    expect(c.getTranslateState()).toMatchObject({ running: true, mic: 'glasses' })
+    expect(stts).toHaveLength(1)
+    fb.gesture(OsEventTypeList.LONG_PRESS_EVENT)
+    await settle()
+    expect(stts[0]?.restarted).toBe(1)
+    fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
+    await settle()
+    expect(c.getTranslateState().running).toBe(false)
+    fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
+    await settle()
+    expect(fb.shutdowns()).toBe(1)
+  })
+
+  it('system exit stops a run', async () => {
+    const { c, fb } = setup()
+    await c.start('phone')
+    fb.sys(OsEventTypeList.SYSTEM_EXIT_EVENT)
+    await settle()
+    expect(c.getTranslateState().running).toBe(false)
+  })
+
+  it('refuses to start without settings or without the bridge (ja message)', async () => {
+    const bare = setup({ settings: parseSettings('') })
+    await expect(bare.c.start()).rejects.toThrow(START_ERROR.settings)
+    expect(bare.c.getTranslateState()).toMatchObject({ running: false, statusLine: STATUS_TEXT.settingsMissing })
+    const nob = setup({ bridge: false })
+    await expect(nob.c.start()).rejects.toThrow(START_ERROR.noBridge)
+    expect(nob.c.getTranslateState()).toMatchObject({ bridge: false, statusLine: STATUS_TEXT.noBridge })
+  })
+
+  it('daily cap from settings: no request past the cap, status shown', async () => {
+    const s = configured()
+    const { c, stt, transport, db } = setup({ settings: { ...s, caps: { ...s.caps, dailyCalls: 1 } } })
+    await c.start('phone')
+    stt().final('One.', 'en')
+    await settle()
+    stt().final('Two.', 'en')
+    await settle()
+    expect(transport.calls).toHaveLength(1)
+    expect(c.getTranslateState().statusLine).toBe(STATUS_TEXT.llmCapTranslate)
+    expect((await usageOn(db, Date.now())).llmCalls).toBe(1)
+  })
+
+  it('changing the STT record while running restarts STT; setMic switches the source', async () => {
+    const { c, stts, setSettings, fb } = setup()
+    await c.start('phone')
+    const s = configured()
+    const r = s.sttProviders[0]
+    if (!r) throw new Error('no stt')
+    setSettings({ ...s, sttProviders: [{ ...r, model: 'nova-3-general' }] })
+    await settle()
+    expect(stts).toHaveLength(2)
+    expect(stts[0]?.stopped).toBe(1)
+    await c.setMic('phone')
+    expect(fb.audio.at(-1)).toMatchObject({ open: true })
+  })
+
+  it('a mic that closed in the background is reopened on recover()', async () => {
+    const { c, fb } = setup()
+    await c.start('phone')
+    const opens = fb.audio.filter((a) => a.open).length
+    await c.recover()
+    expect(fb.audio.filter((a) => a.open).length).toBe(opens)
+  })
+
+  it('testStt always tests multi; translationSttRecord keeps the record otherwise', async () => {
+    const s = configured()
+    const r = s.sttProviders[0]
+    if (!r) throw new Error('no stt')
+    expect(translationSttRecord(r)).toEqual({ ...r, languageMode: 'multi' })
+    const seen: string[] = []
+    const fb = fakeBridge()
+    const db = new AppDB(`tr-${Math.random()}`)
+    dbs.push(db)
+    const c = new TranslateController({
+      bridge: fb.bridge,
+      getSettings: () => s,
+      db,
+      transport: new StubTransport(),
+      textIntervalMs: 0,
+      testStt: async (rec) => {
+        seen.push(rec.languageMode)
+        return { result: 'ok', message: 'OK' } as Awaited<ReturnType<typeof testSttConnection>>
+      },
+    })
+    expect(await c.testStt(r)).toEqual({ ok: true, message: 'OK' })
+    expect(seen).toEqual(['multi'])
+  })
+})
+
+describe('testLlmConnection', () => {
+  const settingsWith = (key: string): { s: Settings; r: LlmRecord } => {
+    const base = newLlmRecord('openai', 'r1')
+    const r: LlmRecord = { ...editRecordEndpoint(base, base.endpoint.baseUrl, key), model: 'test-model' }
+    return { s: { ...parseSettings(''), llmProviders: [r], activeLlmId: 'r1' }, r }
+  }
+
+  it('one tiny request to the record origin only; ok message', async () => {
+    const { s, r } = settingsWith(FAKE_LLM_KEY)
+    const urls: string[] = []
+    const auth: string[] = []
+    const fetchFn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      urls.push(String(input instanceof Request ? input.url : input))
+      auth.push(new Headers(init?.headers).get('authorization') ?? '')
+      return new Response(
+        JSON.stringify({
+          id: 'x',
+          object: 'chat.completion',
+          created: 0,
+          model: 'm',
+          choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'OK' } }],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    })
+    const res = await testLlmConnection(r, s, { fetch: fetchFn as unknown as typeof fetch })
+    expect(res).toEqual({ ok: true, message: LLM_TEST_MESSAGE.ok })
+    expect(urls).toHaveLength(1)
+    expect(new URL(urls[0] ?? '').origin).toBe(new URL(r.endpoint.baseUrl).origin)
+    expect(auth[0]).toBe(`Bearer ${FAKE_LLM_KEY}`)
+  })
+
+  it('401 → key message; missing key → no request', async () => {
+    const { s, r } = settingsWith(FAKE_LLM_KEY)
+    const f401 = vi.fn(async () => new Response('{"error":{"message":"bad"}}', { status: 401 }))
+    expect((await testLlmConnection(r, s, { fetch: f401 as unknown as typeof fetch })).message).toBe(
+      LLM_TEST_MESSAGE.auth,
+    )
+    const none = settingsWith('')
+    const f = vi.fn()
+    const res = await testLlmConnection(none.r, none.s, { fetch: f as unknown as typeof fetch })
+    expect(res.ok).toBe(false)
+    expect(f).not.toHaveBeenCalled()
+  })
+})

@@ -53,13 +53,22 @@ export function sdkTarget(record: SttSettings): SdkTarget | null {
   return { apiKey, baseUrl }
 }
 
+/** Per-mode connect tweaks (SPEC §16: translation forces multi with ja/en hints). */
+export interface SttTuning {
+  /** `language_hint` values; sent only with language=multi on nova-3 models (SPEC §16.1). */
+  readonly languageHints?: readonly string[]
+}
+
 /** Connect options (§11 language: ja / pinned code / multi). Audio: 16 kHz s16le mono. */
-export function connectArgs(record: SttSettings) {
+export function connectArgs(record: SttSettings, tuning: SttTuning = {}) {
   const language =
     record.languageMode === 'multi' ? 'multi' : record.languageMode === 'pinned' ? record.pinnedLanguage : 'ja'
+  const model = record.model.trim() || 'nova-3'
+  const hints = tuning.languageHints ?? []
   return {
-    model: record.model.trim() || 'nova-3',
+    model,
     language,
+    ...(language === 'multi' && hints.length > 0 && model.startsWith('nova-3') ? { language_hint: [...hints] } : {}),
     encoding: 'linear16',
     sample_rate: SAMPLE_RATE,
     channels: 1,
@@ -164,8 +173,9 @@ export function createDeepgramStt(
   record: SttSettings,
   emit: (e: SttEvent) => void,
   createClientFn: (t: SdkTarget) => DeepgramClient = createClient,
+  tuning: SttTuning = {},
 ): SttEngine {
-  return new DeepgramStt(record, emit, createClientFn)
+  return new DeepgramStt(record, emit, createClientFn, tuning)
 }
 
 class DeepgramStt implements SttEngine {
@@ -190,6 +200,7 @@ class DeepgramStt implements SttEngine {
     private readonly record: SttSettings,
     private readonly emit: (e: SttEvent) => void,
     private readonly createClientFn: (t: SdkTarget) => DeepgramClient,
+    private readonly tuning: SttTuning = {},
   ) {}
 
   get droppedFrames(): number {
@@ -244,7 +255,7 @@ class DeepgramStt implements SttEngine {
     let socket: LiveSocket
     try {
       socket = await this.createClientFn(target).listen.v1.connect({
-        ...connectArgs(this.record),
+        ...connectArgs(this.record, this.tuning),
         reconnectAttempts: SDK_RECONNECT_ATTEMPTS,
         connectionTimeoutInSeconds: CONNECT_TIMEOUT_S,
         abortSignal: abort.signal,
@@ -405,15 +416,19 @@ class DeepgramStt implements SttEngine {
     const t0 = typeof r.start === 'number' ? r.start : 0
     const t1 = t0 + (typeof r.duration === 'number' ? r.duration : 0)
     const now = Date.now()
+    const words = alt?.words ?? []
+    const altLang = baseLanguage(alt?.languages?.[0])
     if (!isFinal) {
       if (text === '') return
       this.partialShown = true
+      const language = dominantLanguage(words) ?? altLang
       this.emit({
         type: 'partial',
         text,
         speaker: this.timeline.speakerOver(t0, t1),
         startMs: this.timeline.wallAt(t0, now),
         endMs: this.timeline.wallAt(t1, now),
+        ...(language ? { language } : {}),
       })
       return
     }
@@ -421,13 +436,15 @@ class DeepgramStt implements SttEngine {
       if (this.partialShown) this.clearPartial()
     } else {
       this.partialShown = false
-      for (const part of this.splitBySpeaker(text, alt?.words ?? [], t0, t1)) {
+      for (const part of this.splitBySpeaker(text, words, t0, t1)) {
+        const language = dominantLanguage(part.words) ?? altLang
         this.emit({
           type: 'final',
           text: part.text,
           speaker: part.speaker,
           startMs: this.timeline.wallAt(part.t0, now),
           endMs: this.timeline.wallAt(part.t1, now),
+          ...(language ? { language } : {}),
         })
       }
       this.pendingUtterance = true
@@ -436,7 +453,7 @@ class DeepgramStt implements SttEngine {
   }
 
   private splitBySpeaker(text: string, words: readonly Word[], t0: number, t1: number) {
-    const groups: { speaker: Speaker; words: string[]; t0: number; t1: number }[] = []
+    const groups: { speaker: Speaker; words: string[]; raw: Word[]; t0: number; t1: number }[] = []
     for (const w of words) {
       if (typeof w?.start !== 'number' || typeof w.end !== 'number') continue
       const sp = this.timeline.speakerOver(w.start, Math.max(w.end, w.start + 0.001))
@@ -445,12 +462,14 @@ class DeepgramStt implements SttEngine {
       const last = groups[groups.length - 1]
       if (last && last.speaker === sp) {
         last.words.push(token)
+        last.raw.push(w)
         last.t1 = w.end
-      } else groups.push({ speaker: sp, words: [token], t0: w.start, t1: w.end })
+      } else groups.push({ speaker: sp, words: [token], raw: [w], t0: w.start, t1: w.end })
     }
-    if (groups.length <= 1) return [{ text, speaker: groups[0]?.speaker ?? this.timeline.speakerOver(t0, t1), t0, t1 }]
+    if (groups.length <= 1)
+      return [{ text, speaker: groups[0]?.speaker ?? this.timeline.speakerOver(t0, t1), words, t0, t1 }]
     return groups
-      .map((gr) => ({ text: joinWords(gr.words), speaker: gr.speaker, t0: gr.t0, t1: gr.t1 }))
+      .map((gr) => ({ text: joinWords(gr.words), speaker: gr.speaker, words: gr.raw, t0: gr.t0, t1: gr.t1 }))
       .filter((p) => p.text !== '')
   }
 
@@ -510,6 +529,35 @@ class DeepgramStt implements SttEngine {
   private status(s: SttStatus): void {
     this.emit({ type: 'status', status: s })
   }
+}
+
+/** Lower-case base language of a BCP-47 tag ('ja-JP' → 'ja'), or null. */
+export function baseLanguage(tag: unknown): string | null {
+  if (typeof tag !== 'string') return null
+  const base = tag.trim().toLowerCase().split(/[-_]/)[0] ?? ''
+  return /^[a-z]{2,3}$/.test(base) ? base : null
+}
+
+/** Language with the most characters among the words that carry one (multi only), or null. */
+export function dominantLanguage(
+  words: readonly { word?: string | undefined; punctuated_word?: string | undefined; language?: string | undefined }[],
+): string | null {
+  const acc = new Map<string, number>()
+  for (const w of words) {
+    const lang = baseLanguage(w?.language)
+    if (lang === null) continue
+    const n = Array.from((w.punctuated_word ?? w.word ?? '').trim()).length || 1
+    acc.set(lang, (acc.get(lang) ?? 0) + n)
+  }
+  let best: string | null = null
+  let bestN = 0
+  for (const [lang, n] of acc) {
+    if (n > bestN) {
+      best = lang
+      bestN = n
+    }
+  }
+  return best
 }
 
 /** Bytes queued on the SDK socket and its native WebSocket but not yet transmitted. */

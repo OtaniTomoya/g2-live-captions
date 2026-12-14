@@ -1,0 +1,229 @@
+import type { LlmCall, LlmError, LlmFailure, LlmTransport } from '../llm/client'
+import { STATUS_TEXT, type Status } from '../status'
+import { translationSystem, translationUser } from './prompt'
+import { type Direction, joinText, UNIT_CAP, type Unit, weight } from './units'
+
+/**
+ * Translation requests (SPEC §16.1): one streamed LLM request per unit, ≤ MAX_IN_FLIGHT at a
+ * time, queued units of the same direction merged when a slot frees, daily cap checked per
+ * request, no retries. Pairs live in memory only.
+ */
+
+export type PairState = 'queued' | 'streaming' | 'done' | 'failed' | 'cancelled'
+
+export interface Pair {
+  readonly id: number
+  readonly direction: Direction
+  readonly source: string
+  /** Translation so far (streaming) or final. */
+  readonly translation: string
+  readonly state: PairState
+  /** Short ja text shown instead of a translation (failed). */
+  readonly note: string
+  readonly at: number
+}
+
+export const MAX_IN_FLIGHT = 2
+export const MAX_PAIRS = 200
+/** Consecutive failures before the status turns to error severity (SPEC §6 rule reused). */
+export const FAILS_FOR_ERROR = 3
+
+export const PAIR_NOTE = {
+  failed: '翻訳できませんでした',
+  cap: '上限のため翻訳しません',
+} as const
+
+export interface EngineDeps {
+  readonly transport: LlmTransport
+  /** Reserves one call against the daily cap; false = cap reached (no request is sent). */
+  reserveCall(): Promise<boolean>
+  readonly maxTokens: () => number
+  /** Any pair changed. */
+  onChange(): void
+  /** Status for the `llm` source (null = clear). */
+  onStatus(s: Status | null): void
+  readonly now?: () => number
+}
+
+type MutablePair = { -readonly [K in keyof Pair]: Pair[K] }
+
+/** Strips wrapping quotes some models add despite the prompt. */
+export function cleanTranslation(t: string): string {
+  const s = t.trim()
+  const m = /^(["“「『])([\s\S]*)(["”」』])$/u.exec(s)
+  if (m && !(m[2] ?? '').includes(m[1] as string)) return (m[2] ?? '').trim()
+  return s
+}
+
+export class TranslationEngine {
+  private list: MutablePair[] = []
+  private readonly inFlight = new Map<number, AbortController>()
+  private failStreak = 0
+  private capped = false
+  private gen = 0
+  private pumping = false
+  private readonly now: () => number
+
+  constructor(private readonly d: EngineDeps) {
+    this.now = d.now ?? Date.now
+  }
+
+  get pairs(): readonly Pair[] {
+    return this.list
+  }
+
+  get inFlightCount(): number {
+    return this.inFlight.size
+  }
+
+  enqueue(unit: Unit): void {
+    const p: MutablePair = {
+      id: unit.id,
+      direction: unit.direction,
+      source: unit.text,
+      translation: '',
+      state: this.capped ? 'failed' : 'queued',
+      note: this.capped ? PAIR_NOTE.cap : '',
+      at: this.now(),
+    }
+    this.list.push(p)
+    this.trim()
+    this.d.onChange()
+    this.pump()
+  }
+
+  /** Aborts requests in flight; queued pairs are cancelled. Pairs stay for display. */
+  stop(): void {
+    this.gen++
+    for (const c of this.inFlight.values()) c.abort()
+    this.inFlight.clear()
+    for (const p of this.list) if (p.state === 'queued' || p.state === 'streaming') p.state = 'cancelled'
+    this.d.onChange()
+  }
+
+  /** New run: everything cleared (pairs are never persisted). */
+  reset(): void {
+    this.stop()
+    this.list = []
+    this.failStreak = 0
+    this.capped = false
+    this.d.onStatus(null)
+    this.d.onChange()
+  }
+
+  private trim(): void {
+    while (this.list.length > MAX_PAIRS) {
+      const i = this.list.findIndex((p) => p.state !== 'streaming' && p.state !== 'queued')
+      if (i < 0) break
+      this.list.splice(i, 1)
+    }
+  }
+
+  /** Merges consecutive queued pairs of the same direction behind `first` (backlog only). */
+  private mergeBacklog(first: MutablePair): void {
+    const i = this.list.indexOf(first)
+    const cap = 2 * UNIT_CAP[first.direction === 'ja-en' ? 'ja' : 'other']
+    while (i + 1 < this.list.length) {
+      const next = this.list[i + 1] as MutablePair
+      if (next.state !== 'queued' || next.direction !== first.direction) break
+      if (weight(first.source) + weight(next.source) > cap) break
+      first.source = joinText(first.source, next.source)
+      this.list.splice(i + 1, 1)
+    }
+  }
+
+  private pump(): void {
+    if (this.pumping) return
+    this.pumping = true
+    try {
+      while (this.inFlight.size < MAX_IN_FLIGHT) {
+        const first = this.list.find((p) => p.state === 'queued')
+        if (!first) break
+        // Merge only when more than one unit waits for this slot (slow model / fast talk).
+        this.mergeBacklog(first)
+        first.state = 'streaming'
+        const ctl = new AbortController()
+        this.inFlight.set(first.id, ctl)
+        void this.run(first, ctl, this.gen)
+      }
+    } finally {
+      this.pumping = false
+    }
+  }
+
+  private context(p: MutablePair): string[] {
+    const i = this.list.indexOf(p)
+    return this.list.slice(Math.max(0, i - 3), i).map((x) => x.source)
+  }
+
+  private async run(p: MutablePair, ctl: AbortController, gen: number): Promise<void> {
+    const done = () => {
+      this.inFlight.delete(p.id)
+      if (gen === this.gen) this.pump()
+    }
+    let allowed = false
+    try {
+      allowed = await this.d.reserveCall()
+    } catch {
+      allowed = false
+    }
+    if (gen !== this.gen || ctl.signal.aborted) return done()
+    if (!allowed) {
+      this.capped = true
+      for (const q of this.list)
+        if (q === p || q.state === 'queued') {
+          q.state = 'failed'
+          q.note = PAIR_NOTE.cap
+        }
+      this.d.onStatus({ severity: 'warn', text: STATUS_TEXT.llmCapTranslate })
+      this.d.onChange()
+      return done()
+    }
+    const call: LlmCall = {
+      kind: 'action',
+      system: translationSystem(p.direction),
+      user: translationUser(p.source, this.context(p)),
+      maxTokens: this.d.maxTokens(),
+    }
+    try {
+      const text = await this.d.transport.stream(call, ctl.signal, (soFar) => {
+        if (gen !== this.gen) return
+        p.translation = cleanTranslation(soFar)
+        this.d.onChange()
+      })
+      if (gen !== this.gen) return done()
+      p.translation = cleanTranslation(text)
+      if (p.translation === '') throw new LlmFailureError('empty')
+      p.state = 'done'
+      this.d.onStatus(null)
+      this.failStreak = 0
+      this.d.onChange()
+    } catch (e) {
+      if (gen !== this.gen || ctl.signal.aborted) return done()
+      p.state = 'failed'
+      p.note = PAIR_NOTE.failed
+      this.failStreak++
+      this.d.onStatus(statusFor(e, this.failStreak))
+      this.d.onChange()
+    }
+    done()
+  }
+}
+
+class LlmFailureError extends Error {
+  constructor(readonly reason: LlmFailure) {
+    super(reason)
+  }
+}
+
+function reasonOf(e: unknown): LlmFailure | null {
+  if (e && typeof e === 'object' && 'reason' in e) return (e as LlmError).reason
+  return null
+}
+
+export function statusFor(e: unknown, streak: number): Status {
+  const r = reasonOf(e)
+  if (r === 'config') return { severity: 'error', text: STATUS_TEXT.settingsMissing }
+  if (r === 'noKey' || r === 'auth') return { severity: 'error', text: STATUS_TEXT.keyNeeded }
+  return { severity: streak >= FAILS_FOR_ERROR ? 'error' : 'warn', text: STATUS_TEXT.llmError }
+}
