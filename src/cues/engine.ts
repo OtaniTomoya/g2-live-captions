@@ -598,8 +598,8 @@ export class CueEngine {
   }): void {
     const sid = this.sessionId
     if (sid === null) return
-    if (this.deps.persist) return this.deps.persist({ sessionId: sid, ...row })
-    appendCue(this.deps.db, { sessionId: sid, ...row }).catch(() => this.deps.emit({ type: 'persistError' }))
+    if (this.deps.persist) this.deps.persist({ sessionId: sid, ...row })
+    else appendCue(this.deps.db, { sessionId: sid, ...row }).catch(() => this.deps.emit({ type: 'persistError' }))
   }
 
   private emitContext(): void {
