@@ -53,8 +53,8 @@ Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IR
 | I-041 | In-session tap | Single tap dismisses visible cue / selects. | F/P | P0 | §5.4 Session CLICK |
 | I-042 | In-session scroll up | Opens actions menu: quick actions (incl. "Answer that"), "Prep notes", "Pause session", follow-up draft etc.; one swipe = one item. | F/P | P0 | §5.4 actions menu incl. 準備メモ (§5.1 prep note view), A34 |
 | I-043 | In-session scroll down | Cue history. | F/P | P0 | §5.4 SCROLL down |
-| I-044 | Double-tap | Exit / close current page. | F/P | P0 | §5.4 DOUBLE_CLICK close/back |
-| I-045 | End session from glasses | "Triple double-tap" (3-step safety flow); Settings toggle. v1 allowed phone-only ending. | F/P | P0 | §5.4 end via actions menu + confirm (own flow) |
+| I-044 | Double-tap | Exit / close current page. | F/P | P0 | §5.4 DOUBLE_CLICK back/close; in Session/Captions/Paused → end confirm, A37 |
+| I-045 | End session from glasses | "Triple double-tap" (3-step safety flow); Settings toggle. v1 allowed phone-only ending. | F/P | P0 | §5.4 end confirm: double-tap twice (own flow), A37 |
 | I-046 | Lens menu | Tap then long-press (hold): cue controls, quick actions, Type, Hide/Show translation. | F/P | split ↓ |  |
 | I-046a | ↳ | Lens menu: cue pause/off/quiet, STT retry | | P0 | SPEC §5.4 |
 | I-046b | ↳ | Lens menu: Type (ring input) | | P2 | with I-050 |
@@ -91,7 +91,7 @@ Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IR
 | I-068 | Question queue | Buffered question detection so questions aren't dropped while answering. | F/P | P0 | §6 question queue |
 | I-069 | Cue cadence | Checks for cues every few seconds while listening; paces itself in fast conversation. | F/P | P0 | §6 cadence, one request in flight |
 | I-070 | Running context | Running account of everything said so far feeds every cue (late "why?" still lands). | F/P | P0 | §6 running summary + buffer, A22 |
-| I-071 | Fact-check rule | Only high-confidence false claims; opinions excluded; correction shown with checked words under it. | F/P | P0 | §6 fact-check rule; trigger line under correction |
+| I-071 | Fact-check rule | Only high-confidence false claims; opinions excluded; correction shown with checked words under it. | F/P | P0 | §6 fact-check rule + silence-rule exception; trigger line under correction, A36 |
 | I-072 | Live web search | Model decides if lookup needed (any language); sources listed; every answer states checked/unverifiable; backup search source on outage; says when search unavailable. Free: own Tavily key or SearXNG address. | P (F w/ key) | P1 | Tavily (@tavily/core) / SearXNG; needs CORS+whitelist check |
 | I-073 | Who/what named lookup | Per-mode "Fine-tune cues > Look up companies and people": web-lookup unknown named entities → one-line background. | P (F w/ key) | P1 |  |
 | I-074 | Jargon / time zones | Explains industry terms; correct time-zone/DST conversions; knows today's date. | F/P | P0 | clock context (local date/time, offset, IANA zone) in every request, SPEC §6, A30/A31 |
@@ -165,7 +165,9 @@ Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IR
 | I-120 | Pro managed stack | STT: Soniox (live audio). LLM: OpenAI + Anthropic (cues, Ask, summaries, search text, session review). Voice mode live audio: OpenAI. TTS: ElevenLabs. Request classification: TypeSafe. Weather: Open-Meteo. Email: Rese… | P | N/A | replaced by BYO keys (R3/R4) |
 | I-121 | Own keys: direct path | Own STT/AI keys used phone → provider directly; keys stored on phone, excluded from backup. | F | P0 | core: keys on phone, direct to provider (R6, §8) |
 | I-122 | Own AI engines (v1 docs) | Settings > AI engine: Claude Haiku 4.5 (needs Cloudflare Worker relay), GPT-4o (direct), Gemini 2.5 Flash, Groq Llama 3.3 70B, Custom (OpenAI-compatible). Switching keeps other keys saved. Also Vertex AI provider (RL1… | F | P0 | any OpenAI-compatible endpoint in whitelist; per-provider key records, switching keeps keys (SPEC §8, A23) |
-| I-123 | Custom engine fields | Base URL (e.g. http://LAN-IP:11434/v1), Model name, API key (blank for local). Needs single-JSON output; 7B+ local models recommended (Llama 3.1 8B, Qwen 2.5 7B, Mistral 7B, Phi-4). Same Wi-Fi for LAN. | F | P0 | §8 Base URL + model + key; LAN/http depends on Even whitelist (Q4) |
+| I-123 | Custom engine fields | Base URL (e.g. http://LAN-IP:11434/v1), Model name, API key (blank for local). Needs single-JSON output; 7B+ local models recommended (Llama 3.1 8B, Qwen 2.5 7B, Mistral 7B, Phi-4). Same Wi-Fi for LAN. | F | split ↓ |  |
+| I-123a | ↳ | Custom engine: base URL + model + optional key on a whitelisted HTTPS origin | | P0 | §8 その他 record, keyless allowed |
+| I-123b | ↳ | HTTP/LAN local server (e.g. Ollama on LAN) | | P2 | needs Even whitelist http/LAN support (Q4) |
 | I-124 | Own STT providers (v1 docs) | Deepgram (default, WebSocket; tuned endpointing/utterance_end), Soniox, OpenAI Realtime, Gemini; plus Self-hosted STT. | F | split ↓ | P0 Deepgram; Soniox (@soniox/speech-to-text-web) P1; others P2 |
 | I-124a | ↳ | STT Deepgram | | P0 | §3, §9 |
 | I-124b | ↳ | STT Soniox | | P1 | @soniox/speech-to-text-web |
@@ -252,4 +254,4 @@ Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IR
 | I-194 | Fair use | Monthly cost ceiling (amount unpublished); emails before/at limit; AI pauses until 1st; capture/transcription keep working. | P | P0 | §6 caps + daily cap (R7), A11 |
 | I-195 | Bundle | IRIS Pro + Navigaze Pro (monthly). | P | N/A | commercial |
 
-Counts: N/A 9, P0 85, P0 (verify) 1, P1 67, P2 39, P3 26
+Counts: N/A 9, P0 85, P0 (verify) 1, P1 67, P2 40, P3 26
