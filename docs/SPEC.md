@@ -62,7 +62,7 @@ No backend in P0. Backend-dependent IRIS features (calendar proxy, audience Q&A,
 
 ## 5. Glasses UI (P0)
 ### 5.1 Screens
-- **Start** (idle): current mode name (with category) + hint glyphs. SCROLL cycles modes (incl. "字幕のみ"), CLICK starts, DOUBLE_CLICK exits via `shutDownPageContainer(1)` (OS exit confirm). First session ever: one hint card listing the three ways to get an answer (ask aloud and wait / scroll up → 直前の質問に答える / phone chip), dismissed by CLICK (I-037). A phone start of a non-captions session shows the same card first.
+- **Start** (idle): current mode name (with category) + hint glyphs. SCROLL cycles modes (incl. "字幕のみ"), CLICK starts (selection follows `activeModeId` whenever the phone changes it, incl. a phone start), DOUBLE_CLICK exits via `shutDownPageContainer(1)` (OS exit confirm). First session ever: one hint card listing the three ways to get an answer (ask aloud and wait / scroll up → 直前の質問に答える / phone chip), dismissed by CLICK (I-037). A phone start of a non-captions session shows the same card first.
 - **Hint glyphs** (I-024): `・` tap, `‥` double-tap, `∧`/`∨` scroll up/down; glyph-advance tested, fallback `^`/`v`; glyph key shown in 設定 > about.
 - **Session**: cue area + optional transcript strip + status.
 - **Captions-only**: full-height captions (text 1 capture, up to 9 lines at y=0 + status line), no AI, rules §5.5.
@@ -201,7 +201,7 @@ Tabs: ホーム / 会話 / 設定.
 - Onboarding (I-114, own-keys path only): short intro, enter keys, 動作チェック, three ways to ask.
 Rules: zod-validated inline errors, save disabled until valid, key fields show "保存済み" not the key, toasts for results, no raw stacks.
 Decisions (implementation, v2.8):
-- Boundary: UI talks only to `AppController` (`src/ui/controller.ts`: observable live session / self-check / log + actions) and `AppStore` (config/db). `FakeController` backs tests and `npm run dev`; `src/lifecycle/controller.ts` is the real one, used when the Even app bridge answers within 6 s of page load (a bridge that answers later reloads the page).
+- Boundary: UI talks only to `AppController` (`src/ui/controller.ts`: observable live session / self-check / log + actions) and `AppStore` (config/db). `FakeController` backs tests and `npm run dev`; `src/lifecycle/controller.ts` is the real one, used when the Even app bridge answers within 6 s of page load (a bridge that answers later unmounts the demo wiring and wires the real controller in place; never left on FakeController inside the Even app).
 - Shell: Ionic `ios` mode on every platform; one `ion-nav` per tab (push, back, swipe-back); alerts/sheets/toasts via Ionic controllers. Ionic host classes are never written through `class` (error state toggled with classList).
 - Home: lens panel (current mode; tap → Start sheet) + 開始; rows 準備メモ (preview → sheet), マイク toggle (writes `settings.mic`; mid-session also `setMic`, failure → toast; same in 設定 > 音声認識 and the no-audio card), 字幕のみで開始 (starts at once). Start sheet: modes grouped by category, 字幕のみ last; prep note is saved into the mode's `prepNote` (so glasses Start uses it); mic saved to `settings.mic`; starting saves `activeModeId` (not for 字幕のみ); 開始 disabled with the first validation issue + 設定を開く.
 - Paused/Interrupted card when the live phase is `paused`/`interrupted`; live banner + tab badge when a running session is minimized. Live view closes itself when the session ends elsewhere. Mic failure alert once per failure (再試行 / switch mic; `micError` keeps its object identity until the failure changes); no-audio card offers スマホのマイク.

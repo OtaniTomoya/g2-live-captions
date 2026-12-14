@@ -102,10 +102,11 @@ export class LensDriver {
   }
 
   /** Start-screen modes (start order) and the one to preselect. */
-  setModes(modes: readonly Mode[], activeModeId: string): void {
+  setModes(modes: readonly Mode[], activeModeId: string, followActive = false): void {
     const prevId = this.modes[this.lens.modeIndex]?.id
     this.modes = modes
-    const keep = this.lens.screen.kind === 'start' && prevId !== undefined ? prevId : activeModeId
+    // followActive: the phone changed activeModeId; the glasses selection follows it (SPEC §5.1).
+    const keep = !followActive && this.lens.screen.kind === 'start' && prevId !== undefined ? prevId : activeModeId
     const i = modes.findIndex((m) => m.id === keep)
     this.lens = { ...this.lens, modeIndex: Math.max(0, i) }
     this.render()

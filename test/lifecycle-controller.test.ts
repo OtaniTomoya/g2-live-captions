@@ -155,6 +155,18 @@ describe('start', () => {
     expect(env.settings().lensHintSeen).toBe(true)
   })
 
+  it('a phone start of another mode moves the glasses Start selection to it after End', async () => {
+    const env = setup()
+    await settle()
+    const other = BUILTIN_MODES.find((m) => m.id !== env.settings().activeModeId && m.id !== CAPTIONS_ONLY_ID) as Mode
+    env.setSettings({ ...env.settings(), activeModeId: other.id })
+    await done(env.c.startSession({ modeId: other.id, prepNote: '', mic: 'phone' }))
+    await finish(env.c.end())
+    env.fb.gesture(OsEventTypeList.CLICK_EVENT)
+    await settle()
+    expect(env.live()?.mode.id).toBe(other.id)
+  })
+
   it('refuses without usable settings: settingsMissing, nothing opened, no row', async () => {
     const env = setup({ settings: configured({ llmProviders: [] }) })
     const err = await done(env.c.startSession({ modeId: 'conversation', prepNote: '', mic: 'phone' }).catch((e) => e))

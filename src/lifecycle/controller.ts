@@ -197,6 +197,7 @@ export class LifecycleController implements AppController {
   private checkSink: ((f: PcmFrame) => void) | null = null
   private lastSettings: Settings
   private lastModes: readonly Mode[]
+  private lastActiveModeId: string
   private settingsMic: MicSource
   private transcriptCache: { lastId: number; lines: LiveLine[] } = { lastId: -1, lines: [] }
   private disposed = false
@@ -215,6 +216,7 @@ export class LifecycleController implements AppController {
     this.transport = d.transport ?? createLlmTransport(d.getSettings)
     this.lastSettings = d.getSettings()
     this.lastModes = d.getModes()
+    this.lastActiveModeId = d.getSettings().activeModeId
     this.settingsMic = this.lastSettings.mic
     this.renderer = new GlassesRenderer(d.bridge, {
       ...(d.textIntervalMs !== undefined ? { textIntervalMs: d.textIntervalMs } : {}),
@@ -1052,9 +1054,11 @@ export class LifecycleController implements AppController {
   private async onStoreChanged(): Promise<void> {
     const s = this.d.getSettings()
     const modes = this.d.getModes()
-    if (modes !== this.lastModes) {
+    if (modes !== this.lastModes || s.activeModeId !== this.lastActiveModeId) {
+      const followActive = s.activeModeId !== this.lastActiveModeId
       this.lastModes = modes
-      this.lens.setModes(startOrder(modes), s.activeModeId)
+      this.lastActiveModeId = s.activeModeId
+      this.lens.setModes(startOrder(modes), s.activeModeId, followActive)
     }
     if (s === this.lastSettings) return
     this.lastSettings = s
