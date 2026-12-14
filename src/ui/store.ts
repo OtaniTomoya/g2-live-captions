@@ -39,7 +39,8 @@ export class AppStore {
   }
 
   static async open(kv: KeyValueStore, db: AppDB): Promise<AppStore> {
-    const [settings, modes, sessions] = await Promise.all([loadSettings(kv), loadModes(db), listSessions(db)])
+    const settings = await loadSettings(kv)
+    const [modes, sessions] = await Promise.all([loadModes(db), listSessions(db)])
     return new AppStore(kv, db, { settings, modes, sessions })
   }
 
@@ -116,18 +117,9 @@ export class AppStore {
     return this.queueSettings(async () => {
       await deleteAllData(this.db)
       const ok = await this.kv.set(SETTINGS_STORAGE_KEY, '')
-      if (!ok) throw new Error('settings clear failed')
+      if (!ok) throw new Error('設定を消去できませんでした。アプリを開き直してください。')
       const [modes, sessions] = await Promise.all([loadModes(this.db), listSessions(this.db)])
       this.set({ settings: parseSettings(''), modes, sessions })
     })
   }
-}
-
-/** localStorage-backed store for `npm run dev` outside the Even app. */
-export const browserKeyValueStore: KeyValueStore = {
-  get: async (k) => localStorage.getItem(k) ?? '',
-  set: async (k, v) => {
-    localStorage.setItem(k, v)
-    return true
-  },
 }

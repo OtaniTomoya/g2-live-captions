@@ -127,6 +127,7 @@ export interface StartOptions {
 export type UiCueState = 'on' | 'quiet' | 'paused' | 'off'
 
 export interface AppController {
+  readonly demo?: boolean
   getState(): ControllerState
   /** Called after every state change; returns unsubscribe. */
   subscribe(fn: () => void): () => void

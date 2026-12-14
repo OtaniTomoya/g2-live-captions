@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import 'fake-indexeddb/auto'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { activeLlm, type LlmRecord, putRecord, SETTINGS_STORAGE_KEY } from '../src/config'
 import { AppDB, appendCue, appendSegments, createSession, finalizeSession, listSessions } from '../src/db'
 import { LLM_EFFORT_UNSUPPORTED } from '../src/llm/check'
@@ -32,6 +32,16 @@ async function openLlmList(h: Awaited<ReturnType<typeof harness>>) {
 }
 
 describe('設定 > AI provider records', () => {
+  it('never offers a key input or connection test in the explicit development demo', async () => {
+    const h = await harness()
+    vi.spyOn(h.controller, 'demo', 'get').mockReturnValue(true)
+    await openLlmList(h)
+    await click($('[data-record]'))
+    expect(document.body.textContent).toContain('デモでは接続先を変更')
+    expect(document.querySelector('[data-field="apiKey"]')).toBeNull()
+    expect(document.querySelector('[data-testid="test-provider"]')).toBeNull()
+  })
+
   it('lists records with chips; the stored key is never rendered anywhere', async () => {
     const h = await harness()
     await openLlmList(h)

@@ -19,6 +19,36 @@ import { SettingsPage } from './settings'
 import type { AppStore } from './store'
 import { TranslatePage } from './translate'
 
+/** A usable phone screen even before a store, controller or overlay service exists. */
+export function showStartup(root: HTMLElement, message: string, retry?: () => void, reset?: () => void) {
+  render(
+    <ion-app>
+      <ion-content class="ion-padding">
+        <main class="ob">
+          <h1>G2 Live Captions</h1>
+          <p role="status">{message}</p>
+          {retry && (
+            <ion-button expand="block" onClick={retry}>
+              再試行
+            </ion-button>
+          )}
+          {reset && (
+            <ion-button expand="block" fill="clear" color="danger" onClick={reset}>
+              設定を初期化
+            </ion-button>
+          )}
+          {import.meta.env.DEV && (
+            <ion-button href="?demo=1" fill="clear">
+              開発用デモを開く
+            </ion-button>
+          )}
+        </main>
+      </ion-content>
+    </ion-app>,
+    root,
+  )
+}
+
 /** Phone UI shell: tabs ホーム / 翻訳 / 会話 / 設定, each with its own navigation stack (SPEC §11, §17.5). */
 
 export interface AppDeps {
@@ -88,6 +118,7 @@ function Shell({ nav, applyAppearance }: { nav: TabNav; applyAppearance?: AppDep
           </ion-tab>
         ))}
         <ion-tab-bar slot="bottom" selectedTab={current}>
+          {import.meta.env.DEV && env.controller.demo && <ion-badge>デモ</ion-badge>}
           {tabs.map(({ tab, label, icon }) => (
             <ion-tab-button
               tab={tab}

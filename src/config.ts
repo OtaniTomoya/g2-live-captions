@@ -246,8 +246,7 @@ export const DEFAULT_SETTINGS = {
 
 const D = DEFAULT_SETTINGS
 /**
- * Persisted settings. Every field has `.catch(default)`, so one corrupt field falls back alone
- * and loading never throws.
+ * Each field falls back independently. Storage and document errors are handled by loadSettings.
  */
 export const SettingsSchema = z.object({
   version: z.literal(2).catch(2),
@@ -437,24 +436,31 @@ export interface KeyValueStore {
 
 export const SETTINGS_STORAGE_KEY = 'g2lc.settings.v2'
 
-/** Parses stored JSON with field-level fallback; never throws. */
-export function parseSettings(raw: string): Settings {
-  let json: unknown = {}
+export class UnreadableSettings extends Error {}
+
+/** A broken document is not an empty store. Keep §8's field-level recovery for valid objects. */
+function decodeSettings(raw: string): Settings {
+  let json: unknown
   try {
     json = raw ? JSON.parse(raw) : {}
   } catch {
-    json = {}
+    throw new UnreadableSettings()
   }
-  const r = SettingsSchema.safeParse(json && typeof json === 'object' ? json : {})
-  return r.success ? r.data : SettingsSchema.parse({})
+  if (!json || typeof json !== 'object' || Array.isArray(json)) throw new UnreadableSettings()
+  return SettingsSchema.parse(json)
+}
+
+/** Tolerant parser for defaults and imports. Never used to recover a failed storage read. */
+export function parseSettings(raw: string): Settings {
+  try {
+    return decodeSettings(raw)
+  } catch {
+    return SettingsSchema.parse({})
+  }
 }
 
 export async function loadSettings(store: KeyValueStore): Promise<Settings> {
-  try {
-    return parseSettings(await store.get(SETTINGS_STORAGE_KEY))
-  } catch {
-    return parseSettings('')
-  }
+  return decodeSettings(await store.get(SETTINGS_STORAGE_KEY))
 }
 
 /** Whether another record can be added to this list (UI disables 追加 otherwise). */
@@ -478,7 +484,7 @@ export async function saveSettings(store: KeyValueStore, s: Settings): Promise<v
   )
     throw new Error('settings rejected: provider records invalid')
   const ok = await store.set(SETTINGS_STORAGE_KEY, JSON.stringify(parsed))
-  if (!ok) throw new Error('settings save failed')
+  if (!ok) throw new Error('設定を保存できませんでした。アプリを開き直してください。')
 }
 
 /** Settings with every key replaced, for debug export / logs. */

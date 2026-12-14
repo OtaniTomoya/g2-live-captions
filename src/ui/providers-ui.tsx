@@ -196,6 +196,8 @@ export function ProviderForm<T extends LlmRecord | SttRecord>({
   compact?: boolean
 }) {
   const env = useEnv()
+  if (import.meta.env.DEV && env.controller.demo)
+    return <Hint>デモでは接続先を変更したり、キーを入力したりできません。</Hint>
   const [d, setD] = useState<Draft>(() => toDraft(record))
   const [touched, setTouched] = useState<Record<string, boolean>>({})
   const [testing, setTesting] = useState(false)

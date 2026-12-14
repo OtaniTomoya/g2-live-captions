@@ -40,8 +40,14 @@ export class BridgeHost {
 
   constructor(
     private readonly sdk: SessionBridge,
-    private readonly ownerNow: () => Owner,
+    private ownerNow: () => Owner = () => 'main',
   ) {}
+
+  /** Reuse the same SDK page after the startup error screen. */
+  followTranslation(translate: TranslateController): void {
+    this.ownerNow = () => (translate.holdsLens ? 'translate' : 'main')
+    translate.subscribe(() => this.sync())
+  }
 
   /** Re-reads the owner; on a change the new owner redraws its whole page. */
   sync(): Owner {
@@ -126,12 +132,12 @@ export class BridgeHost {
  * its run is active; main's glasses Start lists 翻訳 last; each refuses to start while the other runs.
  */
 export function wireFull(
-  bridge: SessionBridge,
+  bridge: SessionBridge | BridgeHost,
   mainDeps: Omit<LifecycleDeps, 'bridge' | 'translation'>,
   translateDeps: Omit<TranslateDeps, 'bridge' | 'refuse' | 'onSettingsStop'>,
 ): { host: BridgeHost; main: LifecycleController; translate: TranslateController } {
   let translate: TranslateController | undefined
-  const host = new BridgeHost(bridge, () => (translate?.holdsLens ? 'translate' : 'main'))
+  const host = bridge instanceof BridgeHost ? bridge : new BridgeHost(bridge)
   const main = new LifecycleController({
     ...mainDeps,
     bridge: host.view('main'),
@@ -146,6 +152,6 @@ export function wireFull(
     refuse: () => main.translationRefusal(),
     onSettingsStop: () => main.showSettingsMissing(),
   })
-  translate.subscribe(() => host.sync())
+  host.followTranslation(translate)
   return { host, main, translate }
 }

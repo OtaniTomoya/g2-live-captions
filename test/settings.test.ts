@@ -83,14 +83,22 @@ describe('settings schema', () => {
   it('save failure throws (caller shows a toast)', async () => {
     await expect(saveSettings({ get: async () => '', set: async () => false }, base())).rejects.toThrow()
   })
-  it('load survives a throwing store', async () => {
-    const s = await loadSettings({
-      get: async () => {
-        throw new Error('x')
-      },
-      set: async () => true,
-    })
-    expect(s.version).toBe(2)
+  it('a failed read cannot become a writable first launch; a retry recovers the settings', async () => {
+    const st = mem({ [SETTINGS_STORAGE_KEY]: JSON.stringify(withOpenAi()) })
+    const read = st.get
+    st.get = async () => {
+      throw new Error('unavailable')
+    }
+    await expect(loadSettings(st)).rejects.toThrow()
+    st.get = read
+    expect(await loadSettings(st)).toEqual(withOpenAi())
+    expect(await loadSettings(mem())).toEqual(base())
+  })
+
+  it.each(['not json', 'null', '[]', '100'])('does not treat unreadable saved settings as empty (%s)', async (raw) => {
+    const st = mem({ [SETTINGS_STORAGE_KEY]: raw })
+    await expect(loadSettings(st)).rejects.toThrow()
+    expect(st.data[SETTINGS_STORAGE_KEY]).toBe(raw)
   })
 })
 
