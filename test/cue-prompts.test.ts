@@ -108,7 +108,7 @@ describe('context window', () => {
     expect(c.chars).toBeGreaterThan(FOLD_AT)
     const s = c.foldSlice()
     expect(s.map((e) => e.seq)).toEqual([1, 2, 3])
-    c.applyFold(3, 'x'.repeat(2000))
+    c.applyFold(c.foldJob()!, 'x'.repeat(2000))
     expect(c.summary).toHaveLength(SUMMARY_MAX_CHARS)
     expect(c.size).toBe(1)
     expect(c.needsFold()).toBe(false)
@@ -128,14 +128,32 @@ describe('context window', () => {
     c.markRecap()
     for (let i = 0; i < 4; i++) c.add('あ'.repeat(400), 'other', i)
     expect(c.foldSlice().map((e) => e.seq)).toEqual([1])
-    c.applyFold(1, 'old', c.foldTarget(c.foldSlice()).toSince)
-    const s = c.foldSlice()
-    const target = c.foldTarget(s)
-    expect(target).toEqual({ base: '', toSince: true })
+    c.applyFold(c.foldJob()!, 'old')
+    const job = c.foldJob()!
+    expect(job).toMatchObject({ base: '', throughSeq: 4, toSince: true, mergesSince: false })
     c.markRecap() // recap lands while the fold is in flight: it saw these entries
-    c.applyFold(s.at(-1)!.seq, 'new', target.toSince)
+    c.applyFold(job, 'new')
     expect([c.earlierSummary, c.sinceSummary, c.checkpoint]).toEqual(['old\nnew', '', 'old\nnew'])
-    expect(c.foldTarget([])).toEqual({ base: 'old\nnew', toSince: false })
+    c.add('あ'.repeat(1600), 'other', 9)
+    // Covered: merged with the next earlier-side slice by the same summary request.
+    expect(c.foldJob()).toMatchObject({ base: 'old\nnew', throughSeq: 5, toSince: false, mergesSince: true })
+  })
+  it('covered since-recap summary before a since-side fold: merged by its own summary request, not truncated', () => {
+    const c = new ContextWindow()
+    const [S, T] = ['S'.repeat(SUMMARY_MAX_CHARS), 'T'.repeat(SUMMARY_MAX_CHARS)]
+    c.add('あ'.repeat(1600), 'other', 0)
+    c.applyFold(c.foldJob()!, S)
+    c.markRecap()
+    c.add('い'.repeat(1600), 'other', 1)
+    c.applyFold(c.foldJob()!, T)
+    c.markRecap()
+    c.add('う'.repeat(1600), 'other', 2)
+    const merge = c.foldJob()!
+    expect(merge).toEqual({ base: S, excerpt: T, throughSeq: 0, toSince: false, mergesSince: true })
+    expect(c.earlierSummary).toBe(`${S}\n${T}`) // until the merge succeeds, both parts stay whole
+    c.applyFold(merge, 'merged')
+    expect([c.earlierSummary, c.sinceSummary, c.size]).toEqual(['merged', '', 1])
+    expect(c.foldJob()).toMatchObject({ base: '', throughSeq: 3, toSince: true, mergesSince: false })
   })
   it('recap marking', () => {
     const c = new ContextWindow()

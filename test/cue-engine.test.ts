@@ -163,6 +163,23 @@ describe('triggers', () => {
     expect(t.calls[1]!.call.user).toContain('"どこですか？"')
   })
 
+  it('min interval counts from the transport start, not a slow usage reservation', async () => {
+    const get = db.usage.get.bind(db.usage)
+    vi.spyOn(db.usage, 'get').mockImplementationOnce(((k: string) =>
+      new Promise((r) => setTimeout(r, 5000)).then(() => get(k))) as typeof db.usage.get)
+    startEngine()
+    await utter('最初の質問ですか？')
+    await utter('次の質問ですか？')
+    expect(t.calls).toHaveLength(0)
+    await advance(5000)
+    expect(t.calls).toHaveLength(1)
+    await advance(3900)
+    expect(t.calls).toHaveLength(1)
+    await advance(100)
+    expect(t.calls).toHaveLength(2)
+    expect(t.calls[1]!.call.user).toContain('"次の質問ですか？"')
+  })
+
   it('one request in flight; triggers coalesce into one follow-up; queued questions first (max 3)', async () => {
     startEngine()
     const d = deferred()
@@ -490,8 +507,9 @@ describe('recap boundary (I-076)', () => {
     c.add('前半の話です。', 'other', 0)
     c.markRecap()
     expect(c.hasTextSinceRecap()).toBe(false)
-    const e = c.add('あ'.repeat(1600), 'other', 1)!
-    c.applyFold(e.seq, 'Summary.')
+    c.add('あ'.repeat(1600), 'other', 1)
+    c.applyFold(c.foldJob()!, 'Before.')
+    c.applyFold(c.foldJob()!, 'Summary.')
     expect(c.size).toBe(0)
     expect(c.hasTextSinceRecap()).toBe(true)
   })
@@ -536,6 +554,29 @@ describe('recap boundary (I-076)', () => {
     expect(u).toContain('-- last recap --\n(summary) NEW respiration.\nOther: 3333')
     // Now covered: shown as earlier conversation, no marker.
     expect(of('context').at(-1)?.summary).toBe('OLD photosynthesis.\nNEW respiration.')
+  })
+
+  it('covered since-recap summary is merged by a summary request, never truncated (I-070)', async () => {
+    // Ideal summarizer: keeps every FACTn it sees and uses the full 1200-char budget.
+    const complete = t.complete.bind(t)
+    t.complete = (call, signal) =>
+      call.kind === 'summary'
+        ? (t.calls.push({ call, signal }),
+          Promise.resolve([...new Set(call.user.match(/FACT\d/g))].join(' ').padEnd(1200, '.')))
+        : complete(call, signal)
+    startEngine({ mode: mode('lecture') })
+    for (const [i, f] of ['FACT1', 'FACT2', 'FACT3'].entries()) {
+      if (i > 0) await advance(10 * 60_000) // recap covers everything so far
+      final(f + 'あ'.repeat(1600))
+      await settle()
+    }
+    const s = t.cue('summary')
+    expect(s).toHaveLength(4)
+    expect(s[2]!.call.user).toContain('(summary) FACT2')
+    expect(s[2]!.call.user).not.toContain('FACT3')
+    const [earlier, since] = of('context').at(-1)!.summary.split('\n-- last recap --\n')
+    expect(earlier).toMatch(/^FACT1 FACT2\.+$/)
+    expect(since).toMatch(/^FACT3\.+$/)
   })
 
   it('checkpoint keeps the since-recap summary across a restore', async () => {
