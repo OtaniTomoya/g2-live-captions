@@ -222,8 +222,11 @@ export const SUMMARY_SYSTEM = [
   'Write in English; keep names and terms in their original script. Output only the summary.',
 ].join('\n')
 
-export function summaryUserPrompt(summary: string, excerpt: readonly ContextEntry[]): string {
-  return `Previous summary:\n${summary || '(none)'}\n\nNew excerpt:\n${excerpt.map((e) => `${WHO[e.speaker]}: ${e.text}`).join('\n')}`
+/** `excerpt` as a string: a later summary to merge in (shown as `(summary) …`). */
+export function summaryUserPrompt(summary: string, excerpt: readonly ContextEntry[] | string): string {
+  const body =
+    typeof excerpt === 'string' ? `(summary) ${excerpt}` : excerpt.map((e) => `${WHO[e.speaker]}: ${e.text}`).join('\n')
+  return `Previous summary:\n${summary || '(none)'}\n\nNew excerpt:\n${body}`
 }
 
 export function actionSystemPrompt(m: Mode): string {

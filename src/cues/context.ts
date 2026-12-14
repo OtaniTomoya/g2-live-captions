@@ -6,7 +6,8 @@ import { type ContextEntry, RECAP_MARK, SUMMARY_MAX_CHARS } from './prompts'
  * Buffer > 1500 chars → the oldest ≥ 1000 chars are folded into the summary (by the engine's
  * summary request) before they leave. Hard cap 3000 chars: only then is the oldest text dropped
  * unsummarized (caller reports it). After a recap, folds never cross the recap boundary and speech
- * after it is folded into a separate since-recap summary, so a recap never skips folded speech.
+ * after it is folded into a separate since-recap summary, so a recap never skips folded speech;
+ * once covered, it is merged into the earlier summary by a summary request (`foldJob`).
  * Pure data structure, no I/O.
  */
 
@@ -22,6 +23,19 @@ export interface BufferEntry {
   readonly text: string
   readonly speaker: Speaker
   readonly at: number
+}
+
+export interface FoldJob {
+  /** Summary the excerpt is merged into. */
+  readonly base: string
+  /** Buffer entries to fold, or a covered since-recap summary to merge. */
+  readonly excerpt: readonly ContextEntry[] | string
+  /** Entries up to this seq leave the buffer once applied (0: merge only). */
+  readonly throughSeq: number
+  /** Result replaces the since-recap summary (else the earlier summary). */
+  readonly toSince: boolean
+  /** The covered since-recap summary is in this request and is cleared on apply. */
+  readonly mergesSince: boolean
 }
 
 export class ContextWindow {
@@ -110,25 +124,36 @@ export class ContextWindow {
     return out
   }
 
-  /** Starts folding `slice`: the summary to merge it into, and whether that is the since-recap part. */
-  foldTarget(slice: readonly BufferEntry[]): { base: string; toSince: boolean } {
-    if (this.since !== '' && this.sinceCovered()) {
-      // Bounded even if no earlier-side fold compresses it before the next recap (rare).
-      this.summary = join(this.summary, this.since).slice(-2 * SUMMARY_MAX_CHARS)
-      this.since = ''
-    }
-    const toSince = slice[0] !== undefined && this.isAfter(slice[0].seq)
-    return { base: toSince ? this.since : this.summary, toSince }
+  /**
+   * Next summary request, or null if nothing to fold. A since-recap summary covered by a recap is
+   * merged into the earlier summary by a summary request too (never truncated): together with an
+   * earlier-side slice, or alone (excerpt = that summary, nothing leaves the buffer) before a
+   * since-side fold. If that request fails, both parts stay as they are (SPEC §6 fold failure).
+   */
+  foldJob(): FoldJob | null {
+    const slice = this.foldSlice()
+    const first = slice[0]
+    const last = slice[slice.length - 1]
+    if (!first || !last) return null
+    const toSince = this.isAfter(first.seq)
+    const mergesSince = this.since !== '' && this.sinceCovered()
+    if (mergesSince && toSince)
+      return { base: this.summary, excerpt: this.since, throughSeq: 0, toSince: false, mergesSince }
+    const base = mergesSince ? join(this.summary, this.since) : toSince ? this.since : this.summary
+    return { base, excerpt: this.slice(slice), throughSeq: last.seq, toSince, mergesSince }
   }
 
-  /** Replace that summary and remove entries up to `throughSeq` (they are now in it). */
-  applyFold(throughSeq: number, summary: string, toSince = this.isAfter(throughSeq)): void {
+  /** Stores the request's summary for `job` and removes entries up to `job.throughSeq`. */
+  applyFold(job: FoldJob, summary: string): void {
     const s = summary.trim().slice(0, SUMMARY_MAX_CHARS)
-    if (toSince) {
+    if (job.toSince) {
       this.since = s
-      this.sinceSeq = throughSeq
-    } else this.summary = s
-    this.entries = this.entries.filter((e) => e.seq > throughSeq)
+      this.sinceSeq = job.throughSeq
+    } else {
+      this.summary = s
+      if (job.mergesSince) this.since = ''
+    }
+    this.entries = this.entries.filter((e) => e.seq > job.throughSeq)
   }
 
   /** Drops oldest entries until within HARD_CAP; returns the number of chars dropped unsummarized. */

@@ -465,7 +465,6 @@ export class CueEngine {
     const ac = new AbortController()
     this.inFlight = ac
     this.triggeredInFlight = false
-    this.lastStartAt = this.now()
     this.clear('flushTimer')
     const restoreChars = reason.kind === 'recap' ? 0 : this.pendingChars
     if (reason.kind !== 'recap') {
@@ -500,6 +499,8 @@ export class CueEngine {
       let raw: string
       try {
         rev = this.settingsRev
+        // Pacing counts from the transport start, not the (possibly slow) reservation (I-069).
+        this.lastStartAt = this.now()
         raw = await this.deps.transport.complete(call, ac.signal)
       } catch (e) {
         if (g !== this.gen) return
@@ -674,10 +675,8 @@ export class CueEngine {
   }
 
   private fold(): void {
-    const slice = this.ctx.foldSlice()
-    const last = slice[slice.length - 1]
-    if (!last) return
-    const { base, toSince } = this.ctx.foldTarget(slice)
+    const job = this.ctx.foldJob()
+    if (!job) return
     const g = this.gen
     const ac = new AbortController()
     this.folding = ac
@@ -690,14 +689,14 @@ export class CueEngine {
         {
           kind: 'summary',
           system: SUMMARY_SYSTEM,
-          user: summaryUserPrompt(base, this.ctx.slice(slice)),
+          user: summaryUserPrompt(job.base, job.excerpt),
           maxTokens: SUMMARY_MAX_TOKENS,
         },
         ac.signal,
       )
       if (raw.trim() === '') throw new LlmError('empty', 'empty summary')
       if (g !== this.gen) return
-      this.ctx.applyFold(last.seq, raw, toSince)
+      this.ctx.applyFold(job, raw)
       this.unblock(rev)
       if (this.contextDropped) this.contextDropped = false
       this.pushStatus()
