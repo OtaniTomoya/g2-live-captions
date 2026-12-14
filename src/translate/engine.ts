@@ -91,8 +91,10 @@ export class TranslationEngine {
       direction: unit.direction,
       source: unit.text,
       translation: '',
-      state: this.capped ? 'failed' : 'queued',
-      note: this.capped ? PAIR_NOTE.cap : '',
+      // Always queued, even while capped: reserveCall rechecks the allowance per unit, so a raised
+      // cap or a new day takes effect mid-run (SPEC §16.1).
+      state: 'queued',
+      note: '',
       at: this.now(),
     }
     this.list.push(p)
@@ -200,6 +202,11 @@ export class TranslationEngine {
       allowed = false
     }
     if (gen !== this.gen || ctl.signal.aborted) return done()
+    if (allowed && this.capped) {
+      // Allowance back (cap raised or new day): the cap warning goes.
+      this.capped = false
+      this.d.onStatus(this.okStatus())
+    }
     if (!allowed) {
       this.capped = true
       for (const q of this.list)
@@ -235,7 +242,7 @@ export class TranslationEngine {
       p.state = 'failed'
       p.note = PAIR_NOTE.failed
       this.failStreak++
-      // Capped: no further request is sent today, so the cap warning stays.
+      // Capped: no further request is allowed until the cap is raised or the day changes, so the cap warning stays.
       this.d.onStatus(this.capped ? this.okStatus() : statusFor(e, this.failStreak))
       this.d.onChange()
     }

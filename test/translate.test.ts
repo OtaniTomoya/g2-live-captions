@@ -162,7 +162,7 @@ async function settle(n = 10) {
   for (let i = 0; i < n; i++) await tick()
 }
 
-function engine(o: { cap?: number; now?: () => number } = {}) {
+function engine(o: { cap?: number | (() => number); now?: () => number } = {}) {
   const t = new StubTransport()
   const statuses: (Status | null)[] = []
   let used = 0
@@ -170,7 +170,8 @@ function engine(o: { cap?: number; now?: () => number } = {}) {
   const e = new TranslationEngine({
     transport: t,
     reserveCall: async () => {
-      if (used >= (o.cap ?? 1000)) return false
+      const cap = typeof o.cap === 'function' ? o.cap() : (o.cap ?? 1000)
+      if (used >= cap) return false
       used++
       return true
     },
@@ -245,6 +246,55 @@ describe('TranslationEngine', () => {
     expect(e.pairs[1]).toMatchObject({ state: 'failed', note: PAIR_NOTE.cap })
     expect(e.pairs[2]).toMatchObject({ state: 'failed', note: PAIR_NOTE.cap })
     expect(statuses).toContainEqual({ severity: 'warn', text: STATUS_TEXT.llmCapTranslate })
+  })
+
+  it('daily cap is rechecked per new unit: a raised cap translates the next unit and clears the warning', async () => {
+    let cap = 1
+    const { e, t, statuses } = engine({ cap: () => cap })
+    t.replies = ['一', '三']
+    e.enqueue(unit(1, 'One.'))
+    await settle()
+    e.enqueue(unit(2, 'Two.'))
+    await settle()
+    expect(e.pairs[1]).toMatchObject({ state: 'failed', note: PAIR_NOTE.cap })
+    expect(statuses.at(-1)).toEqual({ severity: 'warn', text: STATUS_TEXT.llmCapTranslate })
+    cap = 5
+    e.enqueue(unit(3, 'Three.'))
+    await settle()
+    expect(t.calls).toHaveLength(2)
+    expect(e.pairs[2]).toMatchObject({ state: 'done', translation: '三' })
+    expect(statuses.at(-1)).toBeNull()
+  })
+
+  it('daily cap: a new day allowance translates the next unit without a restart', async () => {
+    let day = 0
+    const used = new Map<number, number>()
+    const t = new StubTransport()
+    const statuses: (Status | null)[] = []
+    const e = new TranslationEngine({
+      transport: t,
+      reserveCall: async () => {
+        const n = used.get(day) ?? 0
+        if (n >= 1) return false
+        used.set(day, n + 1)
+        return true
+      },
+      maxTokens: () => 400,
+      onChange: () => {},
+      onStatus: (s) => statuses.push(s),
+      now: () => 0,
+    })
+    t.replies = ['一', '三']
+    e.enqueue(unit(1, 'One.'))
+    await settle()
+    e.enqueue(unit(2, 'Two.'))
+    await settle()
+    expect(e.pairs[1]?.state).toBe('failed')
+    day = 1
+    e.enqueue(unit(3, 'Three.'))
+    await settle()
+    expect(e.pairs[2]).toMatchObject({ state: 'done', translation: '三' })
+    expect(statuses.at(-1)).toBeNull()
   })
 
   it('overload: waiting units are bounded; the oldest are skipped with a note and a warning', async () => {

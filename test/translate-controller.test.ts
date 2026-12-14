@@ -30,7 +30,9 @@ afterEach(async () => {
   }
 })
 
-function setup(o: { settings?: Settings; bridge?: boolean; resumeCheckMs?: number; holdPage?: boolean } = {}) {
+function setup(
+  o: { settings?: Settings; bridge?: boolean; resumeCheckMs?: number; holdPage?: boolean; now?: () => number } = {},
+) {
   let settings = o.settings ?? configured()
   const listeners = new Set<() => void>()
   const fb = fakeBridge({ holdPage: o.holdPage ?? false })
@@ -48,6 +50,7 @@ function setup(o: { settings?: Settings; bridge?: boolean; resumeCheckMs?: numbe
     db,
     transport,
     textIntervalMs: 0,
+    ...(o.now ? { now: o.now } : {}),
     ...(o.resumeCheckMs !== undefined ? { resumeCheckMs: o.resumeCheckMs } : {}),
     sttFactory: (record, emit, tuning) => {
       const s = new FakeStt(record, emit, tuning)
@@ -162,6 +165,43 @@ describe('TranslateController', () => {
     expect(transport.calls).toHaveLength(1)
     expect(c.getTranslateState().statusLine).toBe(STATUS_TEXT.llmCapTranslate)
     expect((await usageOn(db, Date.now())).llmCalls).toBe(1)
+  })
+
+  it('daily cap raised in settings mid-run: the next unit is translated, cap status cleared', async () => {
+    const s = configured()
+    const capped = { ...s, caps: { ...s.caps, dailyCalls: 1 } }
+    const { c, stt, transport, setSettings } = setup({ settings: capped })
+    await c.start('phone')
+    stt().final('One.', 'en')
+    await settle()
+    stt().final('Two.', 'en')
+    await settle()
+    expect(c.getTranslateState().statusLine).toBe(STATUS_TEXT.llmCapTranslate)
+    setSettings({ ...capped, caps: { ...capped.caps, dailyCalls: 10 } })
+    await settle()
+    stt().final('Three.', 'en')
+    await settle()
+    expect(transport.calls).toHaveLength(2)
+    expect(c.getTranslateState().pairs.at(-1)?.state).toBe('done')
+    expect(c.getTranslateState().statusLine).not.toBe(STATUS_TEXT.llmCapTranslate)
+  })
+
+  it('daily cap: after the day changes the next unit is translated without a restart', async () => {
+    const s = configured()
+    let clock = new Date(2026, 11, 14, 23, 59).getTime()
+    const { c, stt, transport } = setup({ settings: { ...s, caps: { ...s.caps, dailyCalls: 1 } }, now: () => clock })
+    await c.start('phone')
+    stt().final('One.', 'en')
+    await settle()
+    stt().final('Two.', 'en')
+    await settle()
+    expect(c.getTranslateState().statusLine).toBe(STATUS_TEXT.llmCapTranslate)
+    clock = new Date(2026, 11, 15, 0, 1).getTime()
+    stt().final('Three.', 'en')
+    await settle()
+    expect(transport.calls).toHaveLength(2)
+    expect(c.getTranslateState().pairs.at(-1)?.state).toBe('done')
+    expect(c.getTranslateState().statusLine).not.toBe(STATUS_TEXT.llmCapTranslate)
   })
 
   it('changing the STT record while running restarts STT; setMic switches the source', async () => {
