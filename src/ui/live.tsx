@@ -15,6 +15,7 @@ import {
   SPEAKER_LABEL,
   toTurns,
 } from './format'
+import { openUseSheet } from './llm-use-ui'
 
 /** Live session view (SPEC §11, I-056a, I-100a, §5.7). */
 
@@ -144,6 +145,59 @@ export async function switchMic(env: Env, mic: MicSource): Promise<void> {
   }
 }
 
+const MINUTES_END_WARNING = 'このまま終了すると、残りの議事録は作成されません。'
+
+export function MinutesWarning() {
+  const env = useEnv()
+  return (
+    <WarnCard
+      action={
+        <ion-button
+          size="small"
+          fill="clear"
+          data-testid="minutes-settings"
+          onClick={() => openUseSheet(env, 'summary')}
+        >
+          要約のAIを確認
+        </ion-button>
+      }
+    >
+      AIの返事を読み取れず、議事録の作成を止めました。{MINUTES_END_WARNING}
+    </WarnCard>
+  )
+}
+
+/** The glasses can change sessions and a sent replay can finish while the dialog is open. */
+export async function endFromPhone(env: Env, id: string): Promise<void> {
+  for (;;) {
+    const live = env.controller.getState().live
+    if (!live || live.id !== id) return
+    const message = live.minutesBlocked
+      ? `${MINUTES_END_WARNING}文字起こしと作成済みの議事録は会話タブに保存されます。`
+      : live.persisted
+        ? 'ここまでの内容は会話タブに保存されます。'
+        : 'このモードの内容は保存されません。'
+    const ok = await env.overlays.confirm({
+      header: 'セッションを終了しますか',
+      message,
+      confirm: '終了',
+      destructive: true,
+    })
+    if (!ok) return
+    const current = env.controller.getState().live
+    if (!current || current.id !== id) return
+    if (live.minutesBlocked !== current.minutesBlocked) continue
+    try {
+      await env.controller.end()
+      await env.store.refreshSessions()
+      env.overlays.toast(live.persisted ? '保存しました' : '終了しました')
+    } catch (e) {
+      env.overlays.toast(errorText(e, env), 'danger')
+    }
+    return
+  }
+}
+
 export function LivePage() {
   const env = useEnv()
   const { live } = useController()
@@ -191,23 +245,7 @@ export function LivePage() {
 
   const paused = live.phase === 'paused' || live.phase === 'interrupted'
 
-  const end = async () => {
-    const ok = await env.overlays.confirm({
-      header: 'セッションを終了しますか',
-      message: live.persisted ? 'ここまでの内容は会話タブに保存されます。' : 'このモードの内容は保存されません。',
-      confirm: '終了',
-      destructive: true,
-    })
-    if (!ok) return
-    try {
-      await env.controller.end()
-      await env.store.refreshSessions()
-      env.nav.popToRoot('home')
-      env.overlays.toast(live.persisted ? '保存しました' : '終了しました')
-    } catch (e) {
-      env.overlays.toast(errorText(e, env), 'danger')
-    }
-  }
+  const end = () => endFromPhone(env, live.id)
 
   const pauseOrResume = async () => {
     try {
@@ -258,6 +296,7 @@ export function LivePage() {
           <div class={`lens-status grow ${live.statusSeverity ?? ''}`}>{live.statusLine || '　'}</div>
         </div>
       </div>
+      {live.minutesBlocked ? <MinutesWarning /> : null}
       {live.noAudio ? (
         <WarnCard
           action={
@@ -359,7 +398,10 @@ export function LivePage() {
       {view === 'cues' ? (
         <CueList cues={live.cues} />
       ) : view === 'minutes' ? (
-        <MinuteList items={live.minutes} empty={MINUTES_EMPTY_LIVE} />
+        <MinuteList
+          items={live.minutes}
+          empty={live.minutesBlocked ? '議事録の作成を停止中です。' : MINUTES_EMPTY_LIVE}
+        />
       ) : (
         <LiveTranscript live={live} />
       )}

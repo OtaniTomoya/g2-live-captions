@@ -133,6 +133,51 @@ describe('LensDriver', () => {
     expect(effects).toEqual(['resume'])
   })
 
+  it.each([true, false])(
+    'a minutes suspension change to %s requires a fresh End confirmation, never resumes the mic',
+    (blocked) => {
+      lens.paused(session)
+      lens.setStatus(null, !blocked)
+      lens.input({ kind: 'doubleClick' })
+      vi.advanceTimersByTime(4000)
+      lens.setStatus(null, blocked)
+      expect(text()).toContain('終了の確認へ')
+      lens.input({ kind: 'doubleClick' })
+      vi.advanceTimersByTime(2000)
+      expect(lens.screen.kind).toBe('endConfirm')
+      expect(text()).toContain('終了しますか')
+      expect(text().includes('残りの議事録は作成されません')).toBe(blocked)
+      lens.input({ kind: 'click' })
+      expect(lens.screen).toEqual({ kind: 'paused', live: 'session' })
+      lens.input({ kind: 'doubleClick' })
+      lens.setStatus(null, !blocked)
+      vi.advanceTimersByTime(5000)
+      expect(lens.screen).toEqual({ kind: 'paused', live: 'session' })
+    },
+  )
+
+  it('a renewed prompt must be renewed again if the minutes warning changes again', () => {
+    const effects: string[] = []
+    const driver = new LensDriver({
+      show: (frame) => frames.push(frame),
+      display: () => display,
+      onEffect: (effect) => effects.push(effect.kind),
+      now: Date.now,
+    })
+    driver.live(session)
+    driver.input({ kind: 'doubleClick' })
+    for (const blocked of [true, false, true]) {
+      driver.setStatus(null, blocked)
+      expect(text()).toContain('終了の確認へ')
+      driver.input({ kind: 'doubleClick' })
+      expect(text()).toContain('終了しますか')
+      expect(effects).toEqual([])
+    }
+    driver.input({ kind: 'doubleClick' })
+    expect(effects).toEqual(['endSession'])
+    driver.dispose()
+  })
+
   it('automatic cues follow the cue state; explicit actions show in every state', () => {
     lens.live(session)
     lens.pushCue(cue('c1', '自動の答え'), 'quiet')

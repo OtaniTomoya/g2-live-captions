@@ -352,9 +352,12 @@ export function parseFold(raw: string): { summary: string; minutes: ParsedMinute
   return { summary: r.data.summary.trim(), minutes: minuteItems((json as { minutes?: unknown }).minutes) }
 }
 
-export function parseMinutes(raw: string): ParsedMinute[] {
-  const json = parseJsonObject(raw)
-  return json && typeof json === 'object' ? minuteItems((json as { minutes?: unknown }).minutes) : []
+const MinutesReply = z.object({ minutes: z.array(z.unknown()) })
+
+/** Only a valid minutes envelope (including an empty array) can advance the replay cursor. */
+export function parseMinutes(raw: string): ParsedMinute[] | undefined {
+  const r = MinutesReply.safeParse(parseJsonObject(raw))
+  return r.success ? minuteItems(r.data.minutes) : undefined
 }
 
 export function actionSystemPrompt(m: Mode): string {

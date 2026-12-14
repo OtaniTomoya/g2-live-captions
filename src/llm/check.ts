@@ -22,7 +22,7 @@ export const LLM_FAILURE_MESSAGE: Readonly<Record<LlmFailure, string>> = {
   timeout: '応答がありません。時間をおいて再試行してください',
   aborted: '中止しました',
   empty: '応答が空でした。モデル名を確認してください',
-  invalid: '応答の形式が正しくありません。設定の構造化出力を変えて試してください',
+  invalid: 'AIの応答を読み取れません。通信状態と接続先の設定を確認してください',
   cap: 'AIの呼び出し上限に達しています',
 }
 

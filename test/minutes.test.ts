@@ -27,10 +27,11 @@ import { initialCueView } from '../src/glasses/cue-view'
 import { composeFrame, type LensView, minuteText } from '../src/glasses/frame'
 import { actionItemText, actionsMenu, LENS_MENU, type LensContext, reduce, type Screen } from '../src/glasses/screen'
 import { INITIAL_QUIET } from '../src/glasses/transcript-view'
-import { type LlmCall, LlmError, type LlmTransport } from '../src/llm/client'
+import { createLlmTransport, type LlmCall, LlmError, type LlmTransport } from '../src/llm/client'
 import { BUILTIN_MODES, type Mode } from '../src/modes'
 import { TranscriptStore } from '../src/transcript/store'
 import { sessionText } from '../src/ui/format'
+import { configured } from './helpers/ui'
 
 /** Live minutes (SPEC §18): engine, prompts, storage and the glasses screen. */
 
@@ -143,7 +144,8 @@ describe('fold reply parsing (SPEC §18.2)', () => {
   it('M2: non-JSON (or JSON without summary) → whole reply is the summary, no items', () => {
     expect(parseFold('Plain summary text.')).toEqual({ summary: 'Plain summary text.', minutes: [] })
     expect(parseFold('{"minutes":[{"k":"topic","t":"a"}]}').minutes).toEqual([])
-    expect(parseMinutes('nope')).toEqual([])
+    expect(parseMinutes('nope')).toBeUndefined()
+    expect(parseMinutes('{"minutes":[]}')).toEqual([])
   })
   it('(old) marks lines at or before the cursor; the latest items are listed', () => {
     const u = summaryUserPrompt(
@@ -246,6 +248,506 @@ describe('engine (SPEC §18.2)', () => {
     expect(engine.snapshot().minutesThroughAt).toBe(T0 - 2)
     expect(of('context').at(-1)?.minutesThroughAt).toBe(T0 - 2)
     expect(engine.endMinutesJob()?.lines.map((l) => l.text[0])).toEqual(['い', 'は'])
+  })
+
+  it('M3: restored speech pushed out of context during a slow replay stays in order, once per final', async () => {
+    const first = { text: 'あ'.repeat(1000), speaker: 'other' as const, at: T0 - 2 }
+    const second = { text: 'い'.repeat(1500), speaker: 'self' as const, at: T0 - 1 }
+    const third = { text: 'う'.repeat(2000), speaker: 'other' as const, at: T0 }
+    start({ minutesBacklog: [first], context: [second] })
+    let release!: (value: string) => void
+    t.replies.push(
+      new Promise<string>((resolve) => {
+        release = resolve
+      }),
+      '{"minutes":[]}',
+      FOLD,
+    )
+    engine.onFinal(third)
+    await settle()
+    expect(t.of('summary')).toHaveLength(1)
+    expect(engine.speechAtEnd().map((l) => l.at)).toEqual([first.at, second.at, third.at])
+    release('{"minutes":[]}')
+    await settle()
+    expect(t.of('summary').map((c) => c.user.split('New excerpt:\n')[1])).toEqual([
+      `Other: ${first.text}`,
+      `Me: ${second.text}`,
+      `Other: ${third.text}`,
+    ])
+    expect(of('context').map((c) => c.minutesThroughAt)).toEqual([first.at, second.at, third.at])
+  })
+
+  it('M3: pausing a session during replay finishes only the pending batch and starts no more until new speech', async () => {
+    const first = { text: '先'.repeat(1000), speaker: 'other' as const, at: T0 - 2 }
+    const next = { text: '後'.repeat(1000), speaker: 'self' as const, at: T0 - 1 }
+    start({ minutesBacklog: [first, next] })
+    let release!: (value: string) => void
+    t.replies.push(
+      new Promise<string>((resolve) => {
+        release = resolve
+      }),
+      '{"minutes":[]}',
+    )
+    engine.onFinal({ text: '再開', speaker: 'other', at: T0 })
+    await settle()
+    engine.pause()
+    release('{"minutes":[]}')
+    await settle()
+    expect(t.of('summary')).toHaveLength(1)
+    expect(engine.snapshot().minutesThroughAt).toBe(first.at)
+    engine.resume()
+    await settle()
+    expect(t.of('summary')).toHaveLength(1)
+    engine.onFinal({ text: '続き', speaker: 'self', at: T0 + 1 })
+    await settle()
+    expect(t.of('summary').map((c) => c.user)).toEqual([
+      `New excerpt:\nOther: ${first.text}`,
+      `New excerpt:\nMe: ${next.text}`,
+    ])
+    expect(engine.snapshot().minutesThroughAt).toBe(next.at)
+  })
+
+  it.each(['pause', 'interrupt'])(
+    'M3: %s and resume before a delayed reply still waits for new speech',
+    async (kind) => {
+      const first = { text: '先'.repeat(1000), speaker: 'other' as const, at: T0 - 2 }
+      const second = { text: '後'.repeat(1000), speaker: 'self' as const, at: T0 - 1 }
+      start({ minutesBacklog: [first, second] })
+      let release!: (value: string) => void
+      t.replies.push(
+        new Promise<string>((resolve) => {
+          release = resolve
+        }),
+        '{"minutes":[]}',
+      )
+      engine.onFinal({ text: '再開', speaker: 'other', at: T0 })
+      await settle()
+      if (kind === 'pause') engine.pause()
+      else engine.setRecording(false)
+      engine.setRecording(true)
+      engine.resume()
+      release('{"minutes":[]}')
+      await settle()
+      expect(t.of('summary')).toHaveLength(1)
+      expect(engine.snapshot().minutesThroughAt).toBe(first.at)
+      engine.onFinal({ text: '続き', speaker: 'self', at: T0 + 1 })
+      await settle()
+      expect(t.of('summary')).toHaveLength(2)
+      expect(engine.snapshot().minutesThroughAt).toBe(second.at)
+    },
+  )
+
+  it.each([true, false])(
+    'M3: tail evicted during a fold stays outstanding only until the fold succeeds (restore: %s)',
+    async (restore) => {
+      const first = { text: 'あ'.repeat(1500), speaker: 'other' as const, at: T0 - 1 }
+      const next = { text: 'い'.repeat(2000), speaker: 'self' as const, at: T0 }
+      start({ context: restore ? [first] : [] })
+      if (!restore) engine.onFinal(first)
+      let release!: (value: string) => void
+      t.replies.push(
+        new Promise<string>((resolve) => {
+          release = resolve
+        }),
+        FOLD,
+      )
+      engine.onFinal(next)
+      await settle()
+      expect(engine.speechAtEnd().map((l) => l.text)).toEqual([first.text, next.text])
+      release(FOLD)
+      await settle()
+      const calls = t.of('summary')
+      expect(calls).toHaveLength(2)
+      expect(calls[1]?.user).toContain(next.text)
+      expect(calls[1]?.user).not.toContain(first.text)
+      expect(engine.speechAtEnd()).toEqual([])
+      expect(of('context').map((c) => c.minutesThroughAt)).toEqual([first.at, next.at])
+    },
+  )
+
+  it('M3: a fold covering only the clipped old tail cannot reinsert minutes returned by replay', async () => {
+    const whole = { text: '冒頭'.padEnd(2000, 'あ'), speaker: 'other' as const, at: T0 - 1 }
+    start({ minutesBacklog: [whole], context: [{ ...whole, text: whole.text.slice(-1500) }] })
+    const items = [{ k: 'topic', t: '議題' }]
+    t.replies.push(JSON.stringify({ minutes: items }), JSON.stringify({ summary: 'Old.', minutes: items }))
+    engine.onFinal({ text: '続', speaker: 'self', at: T0 })
+    await settle()
+    expect(t.of('summary')).toHaveLength(2)
+    expect(engine.snapshot().summary).toBe('Old.')
+    expect(rows.flat().map((r) => [r.text, r.at])).toEqual([['議題', whole.at]])
+    expect(engine.speechAtEnd().map((l) => l.text)).toEqual(['続'])
+  })
+
+  it.each(['', 'no JSON', '{"minutes":', '{"minutes":{}}'])(
+    'M3: a bad reply "%s" cannot retire speech or start another paid replay',
+    async (bad) => {
+      const first = { text: 'あ'.repeat(1000), speaker: 'other' as const, at: T0 - 2 }
+      const next = { text: 'い'.repeat(1000), speaker: 'self' as const, at: T0 - 1 }
+      start({ minutesBacklog: [first, next] })
+      t.replies.push(bad, '{"minutes":[]}')
+      engine.onFinal({ text: '続き', speaker: 'self', at: T0 })
+      await settle()
+      expect(t.of('summary')).toHaveLength(1)
+      expect(engine.snapshot().minutesThroughAt).toBe(0)
+      expect(engine.endMinutesJob()?.lines.map((e) => e.at)).toEqual([T0 - 2, T0 - 1, T0])
+      expect(of('llmError').at(-1)?.reason).toBe(bad === '' ? 'empty' : 'invalid')
+      expect(of('status').at(-1)?.status?.severity).toBe('warn')
+    },
+  )
+
+  it('M3: auth failures belong to the settings in use at the replay send, even if changed during reservation', async () => {
+    const first = { text: '冒頭'.repeat(200), speaker: 'other' as const, at: T0 - 1 }
+    start({ minutesBacklog: [first] })
+    const saving = () => {
+      engine.settingsChanged()
+    }
+    db.usage.hook('creating', saving)
+    t.replies.push(new LlmError('auth', 401))
+    try {
+      engine.onFinal({ text: '再開', speaker: 'self', at: T0 })
+      await settle()
+    } finally {
+      db.usage.hook.creating.unsubscribe(saving)
+    }
+    expect(t.of('summary')).toHaveLength(1)
+    expect(of('status').at(-1)?.status?.severity).toBe('error')
+    expect(engine.endMinutesJob()).toBeNull()
+    engine.settingsChanged()
+    expect(engine.endMinutesJob()?.lines[0]?.text).toBe(first.text)
+  })
+
+  it('M3: a failed live fold keeps its evicted excerpt for immediate End and retry without paid replay', async () => {
+    start()
+    const a = { text: 'あ'.repeat(1500), speaker: 'self' as const, at: T0 }
+    const b = { text: 'い'.repeat(2000), speaker: 'other' as const, at: T0 + 1 }
+    t.replies.push(new LlmError('network'))
+    engine.onFinal(a)
+    engine.onFinal(b)
+    await settle()
+    const end = engine.endMinutesJob()
+    expect(end?.lines.map((s) => s.at)).toEqual([a.at, b.at])
+    expect(engine.snapshot().minutesThroughAt).toBe(0)
+    engine.beginEnd()
+    engine.endFailed(null)
+    expect(engine.endMinutesJob()).toEqual(end)
+    expect(t.calls).toHaveLength(1)
+  })
+
+  it('M3: two malformed replay replies stop automatic requests without skipping speech until settings are saved', async () => {
+    const first = { text: '未処理'.repeat(100), speaker: 'other' as const, at: T0 - 1 }
+    start({ minutesBacklog: [first] })
+    t.replies.push('', '{"minutes":[', '{"minutes":[]}')
+    for (let i = 0; i < 4; i++) {
+      engine.onFinal({ text: '続き', speaker: 'self', at: Date.now() })
+      await settle()
+      await vi.advanceTimersByTimeAsync(31_000)
+    }
+    expect(t.of('summary')).toHaveLength(2)
+    expect((await usageOn(db, Date.now())).llmCalls).toBe(2)
+    expect(engine.snapshot().minutesThroughAt).toBe(0)
+    expect(engine.speechAtEnd()[0]?.text).toBe(first.text)
+    expect(engine.endMinutesJob()).toBeNull()
+    expect(of('status').at(-1)?.status).toEqual({ severity: 'error', text: '▲ 議事録停止 AI設定を確認' })
+    engine.settingsChanged()
+    engine.onFinal({ text: '再開', speaker: 'self', at: Date.now() })
+    await settle()
+    expect(t.of('summary')).toHaveLength(3)
+    expect(t.of('summary').at(-1)?.user).toContain(first.text)
+    expect(engine.snapshot().minutesThroughAt).toBe(first.at)
+    expect(of('status').at(-1)?.status).toBeNull()
+  })
+
+  it.each([
+    ['chat', '{}'],
+    ['chat', '{"error":{"message":"private speech"}}'],
+    ['chat', '{"error":{"message":"private speech"},"choices":[]}'],
+    [
+      'chat',
+      JSON.stringify({ error: { message: 'private speech' }, choices: [{ message: { content: '{"minutes":[]}' } }] }),
+    ],
+    ['responses', '{"error":{"message":"private speech"},"output_text":"{\\"minutes\\":[]}"}'],
+    ['chat', '{"choices":[{"message":{"content":[{"text":"private speech"}]}}]}'],
+    ['chat', '{"choices":['],
+    ['responses', '{"object":"response","output":[{"type":"message"}]}'],
+    ['responses', '{"output_text":{"text":"private speech"}}'],
+    ['responses', '{"object":"response"'],
+    [
+      'responses',
+      JSON.stringify({
+        object: 'response',
+        output: [{ type: 'message', content: [{ type: 'output_text', text: ['{"minutes":[]}'] }] }],
+      }),
+    ],
+  ] as const)('M3: malformed HTTP 200 from %s counts toward the replay stop (%s)', async (apiStyle, body) => {
+    const s = configured()
+    const settings = { ...s, llmProviders: s.llmProviders.map((r) => ({ ...r, apiStyle })) }
+    const send = vi.fn(async () => new Response(body, { status: 200, headers: { 'content-type': 'application/json' } }))
+    const transport = createLlmTransport(() => settings, { fetch: send })
+    t.complete = transport.complete
+    start({ minutesBacklog: [{ text: '先'.repeat(300), speaker: 'other', at: T0 - 1 }] })
+    for (let i = 0; i < 4; i++) {
+      engine.onFinal({ text: '続き', speaker: 'self', at: Date.now() })
+      await settle()
+      await vi.advanceTimersByTimeAsync(31_000)
+    }
+    expect(send).toHaveBeenCalledTimes(2)
+    expect((await usageOn(db, Date.now())).llmCalls).toBe(2)
+    expect(of('llmError').map((e) => e.reason)).toEqual(['invalid', 'invalid'])
+    expect(engine.snapshot().minutesThroughAt).toBe(0)
+    expect(engine.endMinutesJob()).toBeNull()
+    expect(JSON.stringify(events)).not.toContain('private speech')
+  })
+
+  it('M3: omitted Chat content is empty and keeps replay suspended after two replies', async () => {
+    const settings = configured()
+    const body = JSON.stringify({ choices: [{ message: { role: 'assistant' }, finish_reason: 'length' }] })
+    const send = vi.fn(async () => new Response(body, { headers: { 'content-type': 'application/json' } }))
+    t.complete = createLlmTransport(() => settings, { fetch: send }).complete
+    start({ minutesBacklog: [replayFirst] })
+    for (let i = 0; i < 3; i++) await nextSpeech()
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(of('llmError').map((e) => e.reason)).toEqual(['empty', 'empty'])
+    expect(engine.snapshot().minutesThroughAt).toBe(0)
+    expect(engine.endMinutesJob()).toBeNull()
+  })
+
+  const replayFirst = { text: '復元した発言'.repeat(100), speaker: 'other' as const, at: T0 - 1 }
+  async function nextSpeech(text = '続き') {
+    engine.onFinal({ text, speaker: 'self', at: Date.now() })
+    await settle()
+    await vi.advanceTimersByTimeAsync(31_000)
+  }
+
+  it('M3: replay counts only bad replies, across a network failure, and stays blocked after a failed End', async () => {
+    start({ minutesBacklog: [replayFirst] })
+    t.replies.push('', new LlmError('network'), '{"minutes":')
+    await nextSpeech()
+    await nextSpeech()
+    expect(engine.endMinutesJob()).not.toBeNull()
+    await nextSpeech()
+    expect(engine.endMinutesJob()).toBeNull()
+    expect(of('status').at(-1)?.status?.text).toBe('▲ AI失敗 議事録停止')
+    engine.beginEnd()
+    engine.endFailed(null)
+    expect(engine.endMinutesJob()).toBeNull()
+    engine.setRecording(true)
+    await nextSpeech()
+    expect(t.of('summary')).toHaveLength(3)
+    expect(engine.speechAtEnd()[0]).toEqual(replayFirst)
+  })
+
+  it('M3: a settings save forgets bad replies, including one arriving from the previous settings', async () => {
+    start({ minutesBacklog: [replayFirst] })
+    let deliver!: (s: string) => void
+    t.replies.push(
+      '',
+      new Promise<string>((res) => {
+        deliver = res
+      }),
+      'bad',
+      '{"minutes":[]}',
+    )
+    await nextSpeech()
+    engine.onFinal({ text: '続き', speaker: 'self', at: Date.now() })
+    await settle()
+    expect(t.of('summary')).toHaveLength(2)
+    engine.settingsChanged()
+    deliver('bad')
+    await settle()
+    await vi.advanceTimersByTimeAsync(31_000)
+    await nextSpeech()
+    expect(engine.endMinutesJob()).not.toBeNull()
+    await nextSpeech()
+    expect(t.of('summary')).toHaveLength(4)
+    expect(engine.snapshot().minutesThroughAt).toBe(replayFirst.at)
+  })
+
+  it('M3: a valid batch resets the bad reply count for the next batch', async () => {
+    const second = { ...replayFirst, at: T0 }
+    start({ minutesBacklog: [{ ...replayFirst, text: '最'.repeat(1000) }, second] })
+    t.replies.push('', '{"minutes":[]}', 'bad', '{"minutes":[]}')
+    await nextSpeech()
+    await nextSpeech()
+    expect(t.of('summary')).toHaveLength(3)
+    expect(engine.endMinutesJob()?.lines[0]?.at).toBe(second.at)
+    await nextSpeech()
+    expect(engine.snapshot().minutesThroughAt).toBe(second.at)
+  })
+
+  it('M3: two empty regular folds do not suspend minutes', async () => {
+    start()
+    t.replies.push('', '', FOLD)
+    await nextSpeech('あ'.repeat(1501))
+    await nextSpeech()
+    expect(engine.endMinutesJob()).not.toBeNull()
+    await nextSpeech()
+    expect(t.of('summary')).toHaveLength(3)
+    expect(engine.snapshot().summary).toBe('They planned the launch.')
+  })
+
+  it('M3: blocked replay warns of context loss, keeps the restored text and honors the live limit', async () => {
+    start({ minutesBacklog: [replayFirst] })
+    t.replies.push('', 'bad')
+    await nextSpeech()
+    await nextSpeech()
+    await nextSpeech('あ'.repeat(1800))
+    await nextSpeech('い'.repeat(1800))
+    expect(t.of('summary')).toHaveLength(2)
+    expect(engine.speechAtEnd().map((e) => e.text)).toEqual([replayFirst.text, 'い'.repeat(1800)])
+    expect(of('status').at(-1)?.status).toEqual({ severity: 'error', text: '▲ 議事録停止 古い文脈を破棄' })
+  })
+
+  it.each(['cap', 'usage'] as const)(
+    'M3: blocked minutes do not hide %s failures on other requests',
+    async (reason) => {
+      start({ minutesBacklog: [replayFirst] })
+      t.replies.push('', 'bad')
+      await nextSpeech()
+      await nextSpeech()
+      const old = caps.sessionCalls
+      if (reason === 'cap') caps.sessionCalls = 2
+      else vi.spyOn(db.usage, 'put').mockRejectedValueOnce(new Error('full'))
+      try {
+        const request = engine.runSummary()
+        await settle()
+        await request
+        expect(t.calls).toHaveLength(2)
+        expect(of('status').at(-1)?.status?.text).toBe(
+          reason === 'cap' ? '▲ AI 上限到達 字幕は継続' : '▲ AI利用回数を記録できません',
+        )
+        expect(engine.endMinutesJob()).toBeNull()
+      } finally {
+        caps.sessionCalls = old
+        vi.restoreAllMocks()
+      }
+    },
+  )
+
+  it('M3: after a failed replay a new session can process its own first batch immediately', async () => {
+    const first = { text: '前の会話'.repeat(30), speaker: 'other' as const, at: T0 - 1 }
+    start({ minutesBacklog: [first] })
+    t.replies.push(new LlmError('network'), '{"minutes":[]}')
+    engine.onFinal({ text: '一回目', speaker: 'self', at: T0 })
+    await settle()
+    expect(engine.snapshot().minutesThroughAt).toBe(0)
+    const next = { ...first, text: '別の会話'.repeat(30) }
+    start({ sessionId: 's2', minutesBacklog: [next] })
+    engine.onFinal({ text: '二回目', speaker: 'self', at: T0 + 1 })
+    await settle()
+    expect(t.of('summary').map((c) => c.user)).toEqual([
+      `New excerpt:\nOther: ${first.text}`,
+      `New excerpt:\nOther: ${next.text}`,
+    ])
+  })
+
+  it('M3: a failed replay followed by context eviction keeps the uncovered restored finals for a retry', async () => {
+    const first = { text: '先'.repeat(1000), speaker: 'other' as const, at: T0 - 2 }
+    const second = { text: '次'.repeat(1500), speaker: 'self' as const, at: T0 - 1 }
+    start({ minutesBacklog: [first], context: [second] })
+    t.replies.push(new LlmError('network'))
+    engine.onFinal({ text: '待ち', speaker: 'other', at: T0 })
+    await settle()
+    engine.onFinal({ text: '新'.repeat(2000), speaker: 'other', at: T0 + 1 })
+    expect(t.of('summary')).toHaveLength(1)
+    expect(engine.speechAtEnd().map((f) => f.at)).toEqual([first.at, second.at, T0, T0 + 1])
+    expect(engine.snapshot().minutesThroughAt).toBe(0)
+  })
+
+  it('M8: a long live burst while a fold is pending cannot create minutes-only calls', async () => {
+    start()
+    t.replies.push(FOLD, FOLD, FOLD)
+    for (let i = 0; i < 5; i++) engine.onFinal({ text: String(i).repeat(1500), speaker: 'self', at: T0 + i })
+    await settle()
+    expect(t.of('summary').length).toBeGreaterThan(0)
+    expect(t.of('summary').every((call) => call.system.includes('{"summary":'))).toBe(true)
+  })
+
+  it.each(['off', 'pause', 'failed End'])(
+    'M8: canceling a live fold via %s never converts it to replay',
+    async (reason) => {
+      start()
+      const first = { text: '先'.repeat(1500), speaker: 'self' as const, at: T0 }
+      const second = { text: '後'.repeat(2000), speaker: 'other' as const, at: T0 + 1 }
+      if (reason !== 'pause') t.replies.push(new Promise<string>(() => {}))
+      t.replies.push(FOLD, FOLD)
+      engine.onFinal(first)
+      engine.onFinal(second)
+      if (reason === 'pause') {
+        engine.pause()
+        engine.resume()
+      } else {
+        await settle()
+        if (reason === 'off') {
+          engine.setCueState('off')
+          engine.setCueState('on')
+        } else {
+          engine.beginEnd()
+          engine.endFailed(null)
+          engine.setRecording(true)
+          engine.resume()
+        }
+      }
+      expect(engine.speechAtEnd().map((s) => s.at)).toEqual([first.at, second.at])
+      engine.onFinal({ text: '再開', speaker: 'self', at: T0 + 2 })
+      await settle()
+      expect(t.of('summary').some((call) => call.user.includes(second.text))).toBe(true)
+      expect(t.of('summary').every((call) => call.system.includes('{"summary":'))).toBe(true)
+      expect(engine.speechAtEnd().map((s) => s.text)).toEqual(['再開'])
+    },
+  )
+
+  it('M8: live speech overflowing during replay cannot become another minutes-only request', async () => {
+    const a = { text: 'あ'.repeat(1000), speaker: 'other' as const, at: T0 - 2 }
+    const b = { text: 'い'.repeat(1500), speaker: 'other' as const, at: T0 - 1 }
+    start({ minutesBacklog: [a], context: [b] })
+    t.replies.push('{"minutes":[]}', '{"minutes":[]}', FOLD, FOLD)
+    engine.onFinal({ text: 'う'.repeat(2000), speaker: 'self', at: T0 })
+    engine.onFinal({ text: 'え'.repeat(2000), speaker: 'self', at: T0 + 1 })
+    await settle()
+    const calls = t.of('summary')
+    expect(calls.filter((call) => call.system.includes('{"minutes":[...]}')).map((call) => call.user)).toEqual([
+      `New excerpt:\nOther: ${a.text}`,
+      `New excerpt:\nOther: ${b.text}`,
+    ])
+    expect(calls.at(-1)?.system).toContain('{"summary":')
+    expect(calls.at(-1)?.user).toContain('え'.repeat(2000))
+  })
+
+  it('M5/M8: after consecutive cancellations, End and its save retry cover the same speech', async () => {
+    start()
+    t.replies.push(new Promise<string>(() => {}), new Promise<string>(() => {}))
+    const utter = (char: string, count: number, at: number) =>
+      engine.onFinal({ text: char.repeat(count), speaker: 'self', at })
+    utter('あ', 1500, T0)
+    utter('い', 2000, T0 + 1)
+    await settle()
+    engine.setCueState('off')
+    engine.setCueState('on')
+    expect(engine.speechAtEnd().map((s) => s.at)).toEqual([T0, T0 + 1])
+    utter('う', 2000, T0 + 2)
+    await settle()
+    const before = engine.endMinutesJob()
+    engine.beginEnd()
+    engine.endFailed(null)
+    expect(engine.endMinutesJob()).toEqual(before)
+    expect(before?.lines.map((s) => s.at)).toEqual([T0 + 1, T0 + 2])
+    expect(t.calls).toHaveLength(2)
+  })
+
+  it('M3: pausing before the replay reservation settles sends nothing until a new final', async () => {
+    const first = { text: '冒頭'.repeat(100), speaker: 'other' as const, at: T0 - 1 }
+    start({ minutesBacklog: [first] })
+    t.replies.push('{"minutes":[]}')
+    engine.onFinal({ text: 'もう一度', speaker: 'other', at: T0 })
+    engine.pause()
+    engine.resume()
+    await settle()
+    expect(t.calls).toHaveLength(0)
+    expect(engine.calls).toBe(0)
+    engine.onFinal({ text: '新しい発言', speaker: 'other', at: T0 + 1 })
+    await settle()
+    expect(t.of('summary')).toHaveLength(1)
+    expect(engine.snapshot().minutesThroughAt).toBe(first.at)
   })
 
   it('End run and a cue request with one daily call left: only one reaches the provider', async () => {

@@ -276,6 +276,69 @@ describe('LLM transport', () => {
     expect(f.calls()).toBe(1)
   })
 
+  it.each(['chat', 'responses'] as const)(
+    '%s: a broken body stream is a network error, not a malformed AI reply',
+    async (apiStyle) => {
+      const f = fakeFetch(
+        () =>
+          new Response(
+            new ReadableStream({
+              start(c) {
+                c.error(new TypeError('private network detail'))
+              },
+            }),
+            { headers: { 'content-type': 'application/json' } },
+          ),
+      )
+      const t = createLlmTransport(() => settingsWith({ presetId: 'openai', apiStyle }), { fetch: f.fn })
+      await expect(t.complete(textCall, never())).rejects.toMatchObject({ reason: 'network', message: 'network' })
+      expect(f.calls()).toBe(1)
+    },
+  )
+
+  it.each([
+    ['chat', { choices: [] }, ''],
+    ['chat', { choices: [{ message: { content: null } }] }, ''],
+    ['responses', { object: 'response', status: 'incomplete', output: [{ type: 'reasoning' }] }, ''],
+    [
+      'responses',
+      {
+        object: 'response',
+        status: 'incomplete',
+        output: [{ type: 'message', content: [{ type: 'output_text', text: '途中' }] }],
+      },
+      '途中',
+    ],
+  ] as const)('%s: allows empty or partial replies without coercion (%j)', async (apiStyle, reply, expected) => {
+    const t = createLlmTransport(() => settingsWith({ presetId: 'openai', apiStyle }), {
+      fetch: fakeFetch(() => json(reply)).fn,
+    })
+    await expect(t.complete(textCall, never())).resolves.toBe(expected)
+  })
+
+  it('responses: joins text around reasoning and refusal items, also accepts compatible text-only replies', async () => {
+    const f = fakeFetch(() =>
+      json({
+        object: 'response',
+        output: [
+          { type: 'reasoning', summary: [] },
+          {
+            type: 'message',
+            content: [
+              { type: 'output_text', text: '前' },
+              { type: 'refusal', refusal: '非表示' },
+            ],
+          },
+          { type: 'message', content: [{ type: 'output_text', text: '後' }] },
+        ],
+      }),
+    )
+    const settings = () => settingsWith({ presetId: 'openai', apiStyle: 'responses' })
+    expect(await createLlmTransport(settings, { fetch: f.fn }).complete(textCall, never())).toBe('前後')
+    const other = fakeFetch(() => json({ output_text: '要点' }))
+    expect(await createLlmTransport(settings, { fetch: other.fn }).complete(textCall, never())).toBe('要点')
+  })
+
   it('user abort → aborted', async () => {
     const f = fakeFetch(() => new Promise<Response>(() => {}))
     const t = createLlmTransport(() => settingsWith({ presetId: 'openai' }), { fetch: f.fn })
@@ -299,6 +362,25 @@ describe('LLM deadline (A8)', () => {
       status: 200,
       headers: { 'content-type': 'application/json' },
     })
+
+  it.each(['chat', 'responses'] as const)(
+    '%s: abort during response body cancels the fetch and reports aborted',
+    async (apiStyle) => {
+      let seen: AbortSignal | null = null
+      const ac = new AbortController()
+      const t = createLlmTransport(() => settingsWith({ presetId: 'openai', apiStyle }), {
+        fetch: async (_input, init) => {
+          seen = init?.signal ?? null
+          return stalledBody()
+        },
+      })
+      const p = t.complete(textCall, ac.signal).catch((e) => e)
+      await vi.advanceTimersByTimeAsync(1)
+      ac.abort()
+      expect(await p).toMatchObject({ reason: 'aborted' })
+      expect(seen).toMatchObject({ aborted: true })
+    },
+  )
 
   it('body stalls after headers → timeout at 30 s', async () => {
     const f = fakeFetch(() => stalledBody())

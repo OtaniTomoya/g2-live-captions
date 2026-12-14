@@ -14,7 +14,9 @@ import {
   CONTAINER_ID,
   captionsLayout,
   containerRef,
+  endConfirmLayout,
   LIMITS,
+  pausedLayout,
   sessionLayout,
   startLayout,
   type TextRole,
@@ -80,6 +82,60 @@ afterEach(() => {
 })
 
 describe('GlassesRenderer', () => {
+  it('requires the right page for mic input and checks the retry status only on Start', async () => {
+    const f = fakeBridge()
+    const r = new GlassesRenderer(f.bridge)
+    const prompt = (layout: Frame['layout'], status: string) =>
+      r.show({ layout, text: { main: 'm', status }, images: {} })
+    expect(r.promptReady('start')).toBe(false)
+    prompt(startLayout(), '再試行')
+    await vi.advanceTimersByTimeAsync(6)
+    expect(r.promptReady('paused')).toBe(false)
+    expect(r.promptReady('start')).toBe(true)
+    prompt(startLayout(), '')
+    expect(r.promptReady('start')).toBe(false)
+    await vi.advanceTimersByTimeAsync(7)
+    expect(r.promptReady('start')).toBe(true)
+    prompt(pausedLayout(), '')
+    expect(r.promptReady('paused')).toBe(false)
+    await vi.advanceTimersByTimeAsync(6)
+    prompt(pausedLayout(), '状態')
+    expect(r.promptReady('paused')).toBe(true)
+    r.invalidate()
+    expect(r.promptReady('paused')).toBe(false)
+    await vi.advanceTimersByTimeAsync(12)
+    expect(r.promptReady('paused')).toBe(true)
+    r.dispose()
+    expect(r.promptReady('paused')).toBe(false)
+  })
+
+  it('recognizes only an acknowledged End prompt and ignores unrelated status writes', async () => {
+    const f = fakeBridge({ textOk: [false, false, true] })
+    const r = new GlassesRenderer(f.bridge, { textIntervalMs: 0 })
+    const prompt = (main: string, status = '') =>
+      r.show({ layout: endConfirmLayout(), text: { main, status }, images: {} })
+    prompt('a')
+    expect(r.promptReady('endConfirm')).toBe(false)
+    await vi.advanceTimersByTimeAsync(6)
+    expect(r.promptReady('endConfirm')).toBe(true)
+    prompt('b')
+    expect(r.promptReady('endConfirm')).toBe(false)
+    await vi.advanceTimersByTimeAsync(14)
+    expect(r.promptReady('endConfirm')).toBe(false)
+    prompt('b')
+    await vi.advanceTimersByTimeAsync(7)
+    expect(r.promptReady('endConfirm')).toBe(true)
+    prompt('b', '状態')
+    expect(r.promptReady('endConfirm')).toBe(true)
+    r.invalidate()
+    expect(r.promptReady('endConfirm')).toBe(false)
+    await vi.advanceTimersByTimeAsync(12)
+    expect(r.promptReady('endConfirm')).toBe(true)
+    r.show(session('会話'))
+    expect(r.promptReady('endConfirm')).toBe(false)
+    r.dispose()
+  })
+
   it('creates the start-up page once, then only paced upgrades for content changes', async () => {
     const f = fakeBridge()
     const r = new GlassesRenderer(f.bridge)

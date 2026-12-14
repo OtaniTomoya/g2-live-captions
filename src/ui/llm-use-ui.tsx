@@ -13,7 +13,7 @@ import {
   USE_DEFAULT_EFFORT,
 } from '../config'
 import { evValue, Hint } from './common'
-import { type Env, errorText, useData, useEnv } from './env'
+import { type Env, errorText, useController, useData, useEnv } from './env'
 
 /** 設定 > AI > 用途ごとのAI (SPEC §8.1, owner decision 2026-12-14). */
 
@@ -82,6 +82,8 @@ export function openUseSheet(env: Env, use: LlmUse): void {
 export function LlmUseSheet({ use, close }: { use: LlmUse; close: () => void }) {
   const env = useEnv()
   const { settings } = useData()
+  const { live } = useController()
+  const recover = use === 'summary' && live?.minutesBlocked
   const stored = settings.llmUse[use]
   const [recordId, setRecordId] = useState<string | null>(
     stored.recordId !== null && settings.llmProviders.some((r) => r.id === stored.recordId) ? stored.recordId : null,
@@ -140,6 +142,11 @@ export function LlmUseSheet({ use, close }: { use: LlmUse; close: () => void }) 
       </ion-header>
       <ion-content color="light" data-testid="llm-use-sheet">
         <Hint>{USE_DETAIL[use]}に使うAIです。</Hint>
+        {recover ? (
+          <Hint>
+            設定に問題がなければ、変更せずに保存できます。前回の失敗から30秒以上たった後の発言で、議事録の作成を再試行します。
+          </Hint>
+        ) : null}
         <ion-list inset={true}>
           <ion-item>
             <ion-select
@@ -207,7 +214,12 @@ export function LlmUseSheet({ use, close }: { use: LlmUse; close: () => void }) 
           >
             {testing ? <ion-spinner name="crescent" /> : '接続テスト'}
           </ion-button>
-          <ion-button style={{ flex: 1 }} disabled={!dirty || saving} data-testid="use-save" onClick={save}>
+          <ion-button
+            style={{ flex: 1 }}
+            disabled={(!dirty && !recover) || saving}
+            data-testid="use-save"
+            onClick={save}
+          >
             保存
           </ion-button>
         </div>

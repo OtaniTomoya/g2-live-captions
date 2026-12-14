@@ -72,6 +72,7 @@ export class LensDriver {
   private modes: readonly Mode[] = []
   private session: LensSession | null = null
   private status: string | null = null
+  private minutesBlocked = false
   private cue: CueViewState
   private captions = new TranscriptStore(null, DISPLAY_LIMITS)
   private history: readonly HistoryItem[] = []
@@ -115,8 +116,13 @@ export class LensDriver {
     this.render()
   }
 
-  setStatus(text: string | null): void {
+  setStatus(text: string | null, minutesBlocked = false): void {
     this.status = text
+    // Preserve CLICK as cancel even from Pause. A changed warning voids the previous confirmation.
+    const screen = this.lens.screen
+    if (screen.kind === 'endConfirm' && minutesBlocked !== this.minutesBlocked)
+      this.lens = { ...this.lens, screen: { ...screen, recheck: 'required' } }
+    this.minutesBlocked = minutesBlocked
     this.render()
   }
 
@@ -180,6 +186,7 @@ export class LensDriver {
     this.captions = new TranscriptStore(null, DISPLAY_LIMITS)
     this.history = []
     this.minutes = []
+    this.minutesBlocked = false
     this.actionIds = new Set()
     this.sttGaveUp = false
     this.noInput = false
@@ -245,9 +252,14 @@ export class LensDriver {
 
   // ---- input --------------------------------------------------------------------------
 
-  input(g: Gesture): void {
+  input(g: Gesture, accept?: (effect: Effect) => boolean): void {
     if (this.disposed) return
     const step = reduce(this.lens, g, this.context())
+    // Drop the entire transition before changing screens. Re-send stale text, never replay the tap.
+    if (accept && !step.effects.every(accept)) {
+      this.render()
+      return
+    }
     this.lens = step.state
     for (const e of step.effects) {
       if (e.kind === 'cueNextPage' || e.kind === 'cueDismiss')
@@ -308,6 +320,7 @@ export class LensDriver {
       modes: this.modes,
       activeModeName: this.session?.modeName ?? '',
       status: this.status,
+      minutesBlocked: this.minutesBlocked,
       display,
       cue: this.cue,
       transcript: {

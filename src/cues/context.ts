@@ -168,11 +168,12 @@ export class ContextWindow {
   }
 
   /** Drops oldest entries until within HARD_CAP; returns the number of chars dropped unsummarized. */
-  enforceHardCap(): number {
+  enforceHardCap(onDrop?: (entry: BufferEntry) => void): number {
     let dropped = 0
     let total = this.chars
     while (total > HARD_CAP && this.entries.length > 1) {
       const e = this.entries.shift() as BufferEntry
+      onDrop?.(e)
       total -= e.text.length
       dropped += e.text.length
     }
@@ -220,8 +221,8 @@ export class ContextWindow {
     return entries.map((e) => ({ text: e.text, speaker: e.speaker, afterRecap: e.seq > this.recapSeq, at: e.at }))
   }
 
-  /** Unfolded entries after `at` (End minutes catch-up, SPEC §18.2). */
-  entriesAfter(at: number): ContextEntry[] {
-    return this.slice(this.entries.filter((e) => e.at > at))
+  /** Unfolded finals after `at`, including their precise cursor for recovery. */
+  entriesAfter(at: number): BufferEntry[] {
+    return this.entries.filter((e) => e.at > at)
   }
 }

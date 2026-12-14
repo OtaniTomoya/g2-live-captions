@@ -12,7 +12,7 @@ import {
 import { LlmError, type LlmFailure, type LlmKind, type LlmTransport, realTimers, type Timers } from '../llm/client'
 import { CUE_LABEL, type CueType, hasEnabledCues, isCaptionsOnly, type Mode } from '../modes'
 import { STATUS_TEXT, type Status } from '../status'
-import { ContextWindow, FOLD_CHUNK, HARD_CAP } from './context'
+import { type BufferEntry, ContextWindow, FOLD_CHUNK, HARD_CAP } from './context'
 import {
   actionSystemPrompt,
   actionUserPrompt,
@@ -62,6 +62,7 @@ export const MINUTES_MAX_TOKENS = 500
 export const END_MINUTES_MIN_CHARS = 100
 export const END_MINUTES_TIMEOUT_MS = 20_000
 export const FAILS_FOR_ERROR = 3
+const REPLAY_BAD_REPLY_LIMIT = 2
 const RECENT_CUES = 3
 
 /** Same shape as the glasses cue view's LensCue (src/glasses/cue-view.ts). */
@@ -169,6 +170,14 @@ export interface CueSessionStart {
   readonly minutesBacklog?: readonly { readonly text: string; readonly speaker: Speaker; readonly at: number }[]
 }
 
+interface PendingFold {
+  readonly ac: AbortController
+  /** null = replay. Keep only a live fold's own evicted excerpt available to End. */
+  readonly throughAt: number | null
+  readonly evicted: BufferEntry[]
+  sent: boolean
+}
+
 interface Question {
   readonly text: string
   readonly attempts: number
@@ -192,6 +201,12 @@ function blockText(use: EngineUse, b: BlockReason): string {
 
 export class DailyUsageError extends Error {}
 
+function readMinutes(raw: string): ParsedMinute[] {
+  const found = parseMinutes(raw)
+  if (!found) throw new LlmError(raw.trim() ? 'invalid' : 'empty')
+  return found
+}
+
 /** A fold that never reached the model. The reservation already reported the reason. */
 class FoldDenied extends Error {}
 
@@ -209,6 +224,8 @@ export class CueEngine {
   private ctx = new ContextWindow()
   private lastRecapAt: number | null = null
   private minutesThroughAt = 0
+  private restoredThroughAt = 0
+  private badReplayReplies = 0
   private recentMinutes: ParsedMinute[] = []
   private backlog: { readonly text: string; readonly speaker: Speaker; readonly at: number }[] = []
 
@@ -226,8 +243,11 @@ export class CueEngine {
 
   private inFlight: AbortController | null = null
   private lastStartAt = Number.NEGATIVE_INFINITY
-  private folding: AbortController | null = null
+  private folding: PendingFold | null = null
+  /** At most the evicted part of one cancelled live fold. Never starts a replay. */
+  private endOnly: BufferEntry[] = []
   private foldRetryAt = 0
+  private speechSinceResume = false
   private action: AbortController | null = null
 
   private followTimer: Handle = null
@@ -271,9 +291,9 @@ export class CueEngine {
     this.recording = s.recording ?? true
     this.paused = false
     this.sessionCalls = s.sessionCalls ?? 0
-    this.ctx = new ContextWindow()
     this.lastRecapAt = s.lastRecapAt ?? null
     this.minutesThroughAt = s.minutesThroughAt ?? 0
+    this.restoredThroughAt = s.context?.at(-1)?.at ?? 0
     this.recentMinutes = (s.minutes ?? []).slice(-MINUTES_RECENT)
     this.backlog = s.sessionId === null ? [] : [...(s.minutesBacklog ?? [])]
     this.ctx.restore(s.summary ?? '', this.lastRecapAt !== null)
@@ -284,28 +304,54 @@ export class CueEngine {
     this.pushStatus()
   }
 
-  /** Aborts every request and clears every timer. Safe to call twice. */
-  stop(): void {
+  /** Stop all work immediately but keep this session's data and blocks until End commits. */
+  beginEnd(): void {
     this.gen++
     this.started = false
-    for (const ac of [this.inFlight, this.folding, this.action]) ac?.abort()
-    this.inFlight = this.folding = this.action = null
+    this.cancelFold()
+    this.inFlight?.abort()
+    this.action?.abort()
+    this.inFlight = this.action = null
     for (const t of [this.followTimer, this.flushTimer, this.silenceTimer, this.recapTimer, this.cuePauseTimer])
       if (t !== null) this.timers.clearTimeout(t)
     this.followTimer = this.flushTimer = this.silenceTimer = this.recapTimer = this.cuePauseTimer = null
     this.pendingChars = 0
     this.utterance = ''
+    this.ctx.partial = ''
+    this.ctx.endRecap()
+    this.speechSinceResume = false
     this.questions = []
     this.pendingUtterance = this.pendingRecap = false
     this.pendingSilence = null
     this.heardSpeech = this.silenceFired = this.triggeredInFlight = false
     this.lastStartAt = Number.NEGATIVE_INFINITY
+    this.streaming = false
+    this.pushStatus()
+  }
+
+  /** No recording or automatic requests on a failed save. The next End can retry. */
+  endFailed(cuePausedUntil: number | null): void {
+    this.started = true
+    this.recording = false
+    this.setCueState(this.cueState, cuePausedUntil)
+    this.pushStatus()
+  }
+
+  /** Aborts every request and clears every timer. Safe to call twice. */
+  stop(): void {
+    this.beginEnd()
+    this.backlog = []
+    this.endOnly = []
+    this.ctx = new ContextWindow()
+    this.foldRetryAt = 0
     this.failures = 0
     this.blocks = { ...NO_BLOCKS }
+    this.badReplayReplies = 0
     this.limit = null
-    this.contextDropped = this.streaming = false
+    this.contextDropped = false
     this.recent = []
-    this.pushStatus()
+    this.recentMinutes = []
+    this.sessionContext = ''
   }
 
   setRecording(on: boolean): void {
@@ -348,17 +394,20 @@ export class CueEngine {
       this.pendingSilence = null
       this.pendingChars = 0
     }
-    if (state === 'off') {
-      this.folding?.abort()
-      this.folding = null
-    }
+    if (state === 'off') this.cancelFold()
   }
 
   /** Call after settings are saved: lifts a key/config block so the next trigger tries again. */
   settingsChanged(): void {
     this.settingsRev++
     this.blocks = { ...NO_BLOCKS }
+    this.badReplayReplies = 0
     this.pushStatus()
+  }
+
+  /** Visible to the phone even if another status has priority on the glasses. */
+  get minutesBlocked(): boolean {
+    return this.badReplayReplies >= REPLAY_BAD_REPLY_LIMIT
   }
 
   get calls(): number {
@@ -376,19 +425,25 @@ export class CueEngine {
 
   // ---- End minutes catch-up (SPEC §18.2) ---------------------------------------------------
 
+  /** The context can start with the clipped tail of the last whole backlog final. */
+  speechAtEnd(): NonNullable<CueSessionStart['minutesBacklog']> {
+    const through = this.backlog.at(-1)?.at ?? this.minutesThroughAt
+    return this.backlog.concat(this.endOnly, this.folding?.evicted ?? [], this.ctx.entriesAfter(through))
+  }
+
   /**
-   * Call before stop(): the unfolded new speech if a catch-up would run (persisted session, AI
+   * Call before beginEnd(): the unfolded new speech if a catch-up would run (persisted session, AI
    * on, summary not blocked, cue state not off, session cap left, ≥ END_MINUTES_MIN_CHARS).
    */
   endMinutesJob(): EndMinutesJob | null {
-    if (!this.started || this.sessionId === null || !this.mode || !this.foldAllowed || this.limit === 'cap') return null
+    if (!this.started || this.sessionId === null || !this.mode || !this.foldAllowed) return null
     if (this.sessionCalls >= this.deps.caps().sessionCalls) return null
-    const lines = [...this.backlogLines(this.backlog), ...this.ctx.entriesAfter(this.minutesThroughAt)]
-    if (lines.reduce((n, e) => n + e.text.length, 0) < END_MINUTES_MIN_CHARS) return null
+    const speech = this.speechAtEnd()
+    if (speech.reduce((n, e) => n + e.text.length, 0) < END_MINUTES_MIN_CHARS) return null
     return {
       sessionId: this.sessionId,
       outputLanguage: this.mode.outputLanguage,
-      lines,
+      lines: this.backlogLines(speech),
       recent: [...this.recentMinutes],
     }
   }
@@ -419,7 +474,7 @@ export class CueEngine {
         ac.signal,
       )
       const at = job.lines[job.lines.length - 1]?.at ?? t
-      return parseMinutes(raw).map((m) => ({ sessionId: job.sessionId, at, ...m }))
+      return readMinutes(raw).map((m) => ({ sessionId: job.sessionId, at, ...m }))
     } finally {
       this.timers.clearTimeout(timer)
     }
@@ -438,10 +493,14 @@ export class CueEngine {
     this.ctx.partial = ''
     const e = this.ctx.add(f.text, f.speaker, f.at)
     if (!e) return
+    // Continuing the conversation ends the immediate End retry window for a
+    // cancelled live excerpt. Restored finals use the independent backlog.
+    this.endOnly = []
     this.pendingChars += e.text.length
     this.utterance = (this.utterance + e.text).slice(-2000)
     this.heardSpeech = true
     this.speech()
+    if (this.active) this.speechSinceResume = true
     this.maybeFold()
   }
 
@@ -496,7 +555,7 @@ export class CueEngine {
   }
 
   private get foldAllowed(): boolean {
-    return this.aiOn && this.cueState !== 'off' && !this.blocks.summary
+    return this.aiOn && this.cueState !== 'off' && !this.blocks.summary && !this.minutesBlocked
   }
 
   private clear(k: 'followTimer' | 'flushTimer' | 'silenceTimer' | 'recapTimer' | 'cuePauseTimer'): void {
@@ -516,6 +575,8 @@ export class CueEngine {
 
   private activeChanged(): void {
     if (!this.active) {
+      this.speechSinceResume = false
+      if (!this.folding?.sent) this.cancelFold()
       this.abortCheck()
       this.clear('flushTimer')
       this.clear('followTimer')
@@ -810,6 +871,12 @@ export class CueEngine {
       if (b) return { severity: 'error', text: blockText(use, b) }
     }
     if (this.limit === 'usage') return { severity: 'error', text: STATUS_TEXT.usageFailed }
+    if (this.minutesBlocked) {
+      if (this.limit === 'cap') return { severity: 'warn', text: STATUS_TEXT.llmCap }
+      if (this.contextDropped) return { severity: 'error', text: STATUS_TEXT.minutesContextLost }
+      if (this.failures >= FAILS_FOR_ERROR) return { severity: 'error', text: STATUS_TEXT.minutesAiFailed }
+      return { severity: 'error', text: STATUS_TEXT.minutesBlocked }
+    }
     if (this.failures >= FAILS_FOR_ERROR) return { severity: 'error', text: STATUS_TEXT.llmError }
     if (this.limit === 'cap') return { severity: 'warn', text: STATUS_TEXT.llmCap }
     if (this.failures > 0) return { severity: 'warn', text: STATUS_TEXT.llmError }
@@ -820,7 +887,7 @@ export class CueEngine {
 
   private pushStatus(): void {
     const s = this.computeStatus()
-    const key = s ? `${s.severity}|${s.text}` : ''
+    const key = s ? `${s.severity}|${s.text}|${this.minutesBlocked}` : ''
     if (key === this.lastStatus) return
     this.lastStatus = key
     this.deps.emit({ type: 'status', status: s })
@@ -828,8 +895,22 @@ export class CueEngine {
 
   // ---- summary folds -----------------------------------------------------------------------
 
+  private cancelFold(): void {
+    const work = this.folding
+    if (!work) return
+    this.folding = null
+    if (work.evicted.length > 0) this.endOnly = work.evicted
+    work.ac.abort()
+  }
+
+  private beginFold(throughAt: number | null): PendingFold {
+    this.folding = { ac: new AbortController(), sent: false, throughAt, evicted: [] }
+    return this.folding
+  }
+
   private maybeFold(): void {
-    const ready = !this.folding && this.foldAllowed && this.now() >= this.foldRetryAt
+    const ready =
+      this.active && this.speechSinceResume && !this.folding && this.foldAllowed && this.now() >= this.foldRetryAt
     // Restored speech the minutes never covered goes first, so a fold cannot move the cursor past it.
     if (this.backlog.length > 0) {
       if (ready && this.mode) this.replayBacklog()
@@ -852,12 +933,14 @@ export class CueEngine {
     const last = batch[batch.length - 1]
     if (!last) return
     const g = this.gen
-    const ac = new AbortController()
-    this.folding = ac
-    const rev = this.settingsRev
+    const pending = this.beginFold(null)
+    const { ac } = pending
+    let rev = this.settingsRev
     const work = async () => {
       if (await this.reserve('summary', 'summary', ac.signal)) throw new FoldDenied()
       if (g !== this.gen || ac.signal.aborted) throw new LlmError('aborted')
+      pending.sent = true
+      rev = this.settingsRev
       const raw = await this.deps.transport.complete(
         {
           kind: 'summary',
@@ -868,8 +951,10 @@ export class CueEngine {
         },
         ac.signal,
       )
-      const found = parseMinutes(raw)
-      if (g !== this.gen) return
+      if (g !== this.gen || ac.signal.aborted) return
+      const found = readMinutes(raw)
+      this.badReplayReplies = 0
+      this.failures = 0
       this.backlog = this.backlog.slice(take)
       this.addMinutes(found, last.at)
       this.unblock('summary', rev)
@@ -884,12 +969,21 @@ export class CueEngine {
     void work()
       .then(
         () => {
-          if (this.folding === ac) this.folding = null
-          if (g === this.gen) this.maybeFold()
+          if (this.folding?.ac !== ac || g !== this.gen) return
+          this.folding = null
+          this.maybeFold()
         },
         (e) => {
-          if (this.folding === ac) this.folding = null
-          if (g !== this.gen) return
+          if (this.folding?.ac !== ac || g !== this.gen) return
+          if (
+            this.folding.throughAt === null &&
+            rev() === this.settingsRev &&
+            e instanceof LlmError &&
+            (e.reason === 'empty' || e.reason === 'invalid')
+          )
+            this.badReplayReplies++
+          // The request failed, so none of its evicted excerpt is covered yet.
+          this.cancelFold()
           if (!(e instanceof FoldDenied)) this.fail('summary', 'summary', e, rev())
           this.foldRetryAt = this.now() + FOLD_RETRY_MS
           this.hardCap()
@@ -900,7 +994,16 @@ export class CueEngine {
 
   private hardCap(): void {
     if (this.ctx.chars <= HARD_CAP) return
-    const dropped = this.ctx.enforceHardCap()
+    const dropped = this.ctx.enforceHardCap((e) => {
+      // A fold can still fail or be interrupted at End. Keep evicted restored
+      // speech until covered, skipping a clipped copy already queued in full.
+      const last = this.backlog.at(-1)
+      if (e.at <= (last?.at ?? this.minutesThroughAt)) return
+      const work = this.folding
+      if (this.sessionId === null) return
+      if (e.at <= this.restoredThroughAt) this.backlog.push(e)
+      else if (work && work.throughAt !== null && e.at <= work.throughAt) work.evicted.push(e)
+    })
     // Expected (no warn) when AI is off for this session/state: nothing would have summarized it.
     if (dropped > 0 && this.aiOn && this.cueState !== 'off' && !this.contextDropped) {
       this.contextDropped = true
@@ -912,12 +1015,13 @@ export class CueEngine {
     const job = this.ctx.foldJob()
     if (!job) return
     const g = this.gen
-    const ac = new AbortController()
-    this.folding = ac
+    const pending = this.beginFold(job.throughAt)
+    const { ac } = pending
     let rev = this.settingsRev
     const work = async () => {
       if (await this.reserve('summary', 'summary', ac.signal)) throw new FoldDenied()
       if (g !== this.gen || ac.signal.aborted) throw new LlmError('aborted')
+      pending.sent = true
       rev = this.settingsRev
       // Minutes only from buffer lines; a since-recap summary merge stays a plain fold (SPEC §18.2).
       const lines = typeof job.excerpt === 'string' || !this.mode ? null : job.excerpt
@@ -937,9 +1041,14 @@ export class CueEngine {
       )
       const parsed = lines ? parseFold(raw) : { summary: raw.trim(), minutes: [] }
       if (parsed.summary === '') throw new LlmError('empty')
-      if (g !== this.gen) return
+      if (g !== this.gen || ac.signal.aborted) return
+      pending.evicted.length = 0
       this.ctx.applyFold(job, parsed.summary)
-      if (lines) this.addMinutes(parsed.minutes, job.throughAt)
+      if (lines && job.throughAt > this.minutesThroughAt) {
+        // A restored final may have left the live window while this fold was running.
+        this.backlog = this.backlog.filter((f) => f.at > job.throughAt)
+        this.addMinutes(parsed.minutes, job.throughAt)
+      }
       this.unblock('summary', rev)
       if (this.contextDropped) this.contextDropped = false
       this.pushStatus()

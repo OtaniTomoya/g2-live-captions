@@ -117,6 +117,18 @@ export class WriteLane<V> {
     return this.inFlight !== null || this.pending.size > 0
   }
 
+  /** The last acknowledged value still matches and no later write for the key can replace it. */
+  isDelivered(key: string, value: V): boolean {
+    const known = this.known.get(key)
+    return (
+      !this.disposed &&
+      this.inFlight?.key !== key &&
+      !this.pending.has(key) &&
+      known !== undefined &&
+      this.o.equals(known, value)
+    )
+  }
+
   dispose(): void {
     this.disposed = true
     this.clearTimer()

@@ -29,7 +29,13 @@ export type Screen =
   /** Minutes (SPEC §18.5); index 0 = newest item. */
   | { readonly kind: 'minutes'; readonly index: number }
   | PausedScreen
-  | { readonly kind: 'endConfirm'; readonly back: BackScreen; readonly until: number }
+  | {
+      readonly kind: 'endConfirm'
+      readonly back: BackScreen
+      readonly until: number
+      /** A changed minutes warning requires a fresh prompt before End can be confirmed. */
+      readonly recheck?: 'required' | 'renewed'
+    }
 
 export interface LensState {
   readonly screen: Screen
@@ -329,6 +335,7 @@ export function reduce(state: LensState, ev: LensEvent, ctx: LensContext): Step 
     case 'endConfirm':
       switch (ev.kind) {
         case 'doubleClick':
+          if (s.recheck === 'required') return go(state, { ...s, recheck: 'renewed', until: ctx.now + END_CONFIRM_MS })
           if (ctx.now < s.until) return go(state, { kind: 'start' }, { kind: 'endSession' })
           return go(state, endConfirm(s.back, ctx.now)) // late: this is a new first double-click
         case 'click':

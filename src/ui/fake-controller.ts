@@ -151,6 +151,7 @@ export class FakeController implements AppController {
       cuePausedUntil: null,
       cues: [],
       minutes: [],
+      minutesBlocked: false,
       transcript: [],
       statusLine: STATUS_TEXT.listening,
       statusSeverity: 'info',

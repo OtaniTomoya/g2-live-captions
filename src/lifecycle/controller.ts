@@ -167,6 +167,7 @@ export const SELF_CHECK_TEXT = {
   glassesFix: 'Evenアプリでグラスが接続されているか確認してください',
   sttOk: (text: string) => `「${text}」を認識しました`,
   llmOk: 'AIから正しい形式の応答がありました',
+  cueFormat: 'AIの返事がヒントの形式に合いません。ライブのヒントに使うAIの「構造化出力」を確認してください',
 } as const
 
 export const MIC_FAILURE = {
@@ -184,6 +185,8 @@ function sttKey(r: SttRecord | undefined): string {
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
+
+type Speech = Pick<Segment, 'text' | 'speaker' | 'at'>
 
 interface Run {
   readonly id: string
@@ -261,7 +264,7 @@ export class LifecycleController implements AppController {
   private sttRecordKey = ''
   private sttKind: SttStatus['kind'] = 'idle'
   private lastFrameAt = -1
-  private restoring = false
+  private restoring: Speech[] | null = null
   private seq = 0
   private writes: Promise<unknown> = Promise.resolve()
   private recovering: Promise<void> | null = null
@@ -444,11 +447,14 @@ export class LifecycleController implements AppController {
     run.lastRecapAt = st.lastRecapAt
     run.minutesThroughAt = st.minutesThroughAt ?? 0
     run.gaps = [...row.gaps]
-    this.restoring = true
+    // Collect every normalized final emitted from the saved rows, including ones evicted
+    // from the display window. Both restore inputs must use the same monotonic timestamps.
+    const restored: Speech[] = []
+    this.restoring = restored
     try {
       for (const s of detail.segments) run.transcript.addFinal(s.text, s.speaker, s.at, s.at, s.at)
     } finally {
-      this.restoring = false
+      this.restoring = null
     }
     run.cues = detail.cues.map((c) => ({
       id: ++this.seq,
@@ -468,6 +474,7 @@ export class LifecycleController implements AppController {
       answer: m.answer,
     }))
     this.run = run
+    this.startEngine(run, false, restored)
     this.showStopped(run)
     this.log('session', `restore offer (${run.phase})`)
     this.changed()
@@ -475,15 +482,13 @@ export class LifecycleController implements AppController {
 
   /** A persisted run that is not recording (restore offer, End that could not save): engine + paused screen. */
   private showStopped(run: Run): void {
-    this.startEngine(run, false)
     for (const s of run.transcript.all().slice(-20)) this.lens.final(s.text, s.speaker, s.startMs, s.endMs)
     this.lens.setHistory(historyOf(run))
     this.lens.setMinutes(run.minutes)
     this.lens.paused(this.lensSession(run))
   }
 
-  private startEngine(run: Run, recording: boolean): void {
-    const segs = run.transcript.all()
+  private startEngine(run: Run, recording: boolean, segs: readonly Speech[] = run.transcript.all()): void {
     const context = contextTail(segs)
     this.engine.start({
       sessionId: run.persisted ? run.id : null,
@@ -525,7 +530,7 @@ export class LifecycleController implements AppController {
       idleClose && mic ? { severity: mic.severity, text: STATUS_TEXT.micCloseRetry } : mic,
     )
     const picked = pickStatus(this.board)
-    this.lens.setStatus(picked?.status.text ?? null)
+    this.lens.setStatus(picked?.status.text ?? null, this.run !== null && this.engine.minutesBlocked)
     this.state = {
       ...this.state,
       live: this.liveState(picked?.status.severity ?? null),
@@ -558,6 +563,7 @@ export class LifecycleController implements AppController {
       cuePausedUntil: run.cuePausedUntil,
       cues: run.cues,
       minutes: run.minutes,
+      minutesBlocked: this.engine.minutesBlocked,
       transcript: this.transcriptLines(run),
       statusLine: this.lens.statusLine,
       statusSeverity: severity,
@@ -889,9 +895,9 @@ export class LifecycleController implements AppController {
     run.heartbeatTimer = null
     ++this.runGen
     this.awaitingPage = false
-    // Taken before stop(): the engine forgets the buffer; sent only after End saved (SPEC §18.2).
+    // Freeze the engine for the save. Failed End keeps the same context, backlog and blocks.
     const minutesJob = run.persisted ? this.engine.endMinutesJob() : null
-    this.engine.stop()
+    this.engine.beginEnd()
     this.lens.idle()
     this.log('session', `end (${reason})`)
     this.changed()
@@ -914,6 +920,8 @@ export class LifecycleController implements AppController {
           run.phase = 'paused'
           run.interruptedAt = null
           this.run = run
+          if (run.engineStarted) this.engine.endFailed(run.cuePausedUntil)
+          else this.startEngine(run, false)
           this.showStopped(run)
         }
         this.changed()
@@ -924,6 +932,7 @@ export class LifecycleController implements AppController {
       this.d.onFinalized?.()
       if (saved && minutesJob) void this.endMinutes(minutesJob)
     }
+    this.engine.stop()
     this.board = report(report(this.board, 'stt', null), 'llm', null)
     this.changed()
     return saved
@@ -1040,7 +1049,10 @@ export class LifecycleController implements AppController {
 
   /** Each stored final segment: to the cue engine and (debounced) to Dexie. */
   private onStoreFinal(run: Run, seg: Segment): void {
-    if (this.restoring) return
+    if (this.restoring) {
+      this.restoring.push(seg)
+      return
+    }
     this.engine.onFinal({ text: seg.text, speaker: seg.speaker, at: seg.at })
     if (!run.persisted) return
     run.pendingRows.push(toSegmentRow(run.id, seg))
@@ -1399,6 +1411,7 @@ export class LifecycleController implements AppController {
     this.settingsMic = s.mic
     const run = this.run
     if (!run) {
+      if (this.finalizing) this.engine.settingsChanged()
       if (this.board.settings?.text === STATUS_TEXT.settingsMissing && validateSettings(s, null).length === 0)
         this.setStatus('settings', null)
       else this.changed()
@@ -1463,7 +1476,26 @@ export class LifecycleController implements AppController {
       } else if (input.event === 'foregroundEnter') await this.recover()
       return
     }
-    if (input.kind === 'gesture') this.lens.input(input.gesture)
+    if (input.kind !== 'gesture') return
+    const screen = this.lens.screen
+    // A tap on an old "Back" prompt must never start or resume recording.
+    this.lens.input(input.gesture, (e) => {
+      switch (e.kind) {
+        case 'startSession':
+        case 'startTranslation':
+          return this.idleCloseError || this.renderer.promptReady('start')
+        case 'resume':
+          return this.renderer.promptReady('paused')
+        case 'endSession':
+          // An ordinary End still accepts consecutive gestures.
+          return (
+            !(this.engine.minutesBlocked || (screen.kind === 'endConfirm' && screen.recheck === 'renewed')) ||
+            this.renderer.promptReady('endConfirm')
+          )
+        default:
+          return true
+      }
+    })
   }
 
   private async onEffect(e: Effect): Promise<void> {
@@ -1720,7 +1752,8 @@ export class LifecycleController implements AppController {
         },
         signal,
       )
-      return parseCue(raw, types) === undefined ? LLM_FAILURE_MESSAGE.invalid : null
+      if (raw.trim() === '') return LLM_FAILURE_MESSAGE.empty
+      return parseCue(raw, types) === undefined ? SELF_CHECK_TEXT.cueFormat : null
     } catch (e) {
       return LLM_FAILURE_MESSAGE[e instanceof LlmError ? e.reason : 'network']
     }
@@ -1807,11 +1840,11 @@ function historyOf(run: Run): HistoryItem[] {
 }
 
 /** Newest finals totalling ≤ FOLD_AT chars; the oldest one kept is cut to its newest chars (SPEC §10). */
-function contextTail(segs: readonly Segment[]): { text: string; speaker: Segment['speaker']; at: number }[] {
-  const out: { text: string; speaker: Segment['speaker']; at: number }[] = []
+function contextTail(segs: readonly Speech[]): Speech[] {
+  const out: Speech[] = []
   let n = 0
   for (let i = segs.length - 1; i >= 0 && n < FOLD_AT; i--) {
-    const s = segs[i] as Segment
+    const s = segs[i] as Speech
     if (s.text.length <= FOLD_AT - n) {
       n += s.text.length
       out.unshift({ text: s.text, speaker: s.speaker, at: s.at })
@@ -1828,16 +1861,10 @@ function contextTail(segs: readonly Segment[]): { text: string; speaker: Segment
  * Finals after the minutes cursor that `context` does not hold whole (SPEC §18.3): an unsaved minutes
  * write left them uncovered, and the context tail alone would lose all but its newest chars.
  */
-function minutesBacklog(
-  segs: readonly Segment[],
-  context: readonly { text: string; at: number }[],
-  cursor: number,
-): { text: string; speaker: Segment['speaker']; at: number }[] {
+function minutesBacklog(segs: readonly Speech[], context: readonly Speech[], cursor: number): Speech[] {
   const first = context[0]
   if (!first) return []
-  return segs
-    .filter((s) => s.at > cursor && (s.at < first.at || (s.at === first.at && s.text !== first.text)))
-    .map((s) => ({ text: s.text, speaker: s.speaker, at: s.at }))
+  return segs.filter((s) => s.at > cursor && (s.at < first.at || (s.at === first.at && s.text !== first.text)))
 }
 
 function micFailure(s: MicState, mic: MicSource): MicFailure | null {
