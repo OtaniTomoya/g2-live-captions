@@ -18,6 +18,8 @@ export interface SessionState {
   readonly lastRecapAt: number | null
   /** The session context (SPEC §6.1), fixed at start; field name kept for stored rows. */
   readonly prepNote: string
+  /** Live minutes (SPEC §18.2): finals with at ≤ this are covered; absent on old rows = 0. */
+  readonly minutesThroughAt?: number
 }
 
 export interface SessionRow {
@@ -59,6 +61,18 @@ export interface CueRow {
   readonly quiet: boolean
 }
 
+export type MinuteKind = 'topic' | 'qa' | 'todo'
+
+/** Live minutes item (SPEC §18): `answer` only for qa ('' = 未回答). */
+export interface MinuteRow {
+  id?: number
+  readonly sessionId: string
+  readonly at: number
+  readonly kind: MinuteKind
+  readonly text: string
+  readonly answer: string
+}
+
 export interface UsageRow {
   /** Local day YYYY-MM-DD. */
   readonly day: string
@@ -79,6 +93,7 @@ export class AppDB extends Dexie {
   segments!: EntityTable<SegmentRow, 'id'>
   cues!: EntityTable<CueRow, 'id'>
   usage!: EntityTable<UsageRow, 'day'>
+  minutes!: EntityTable<MinuteRow, 'id'>
 
   constructor(name = 'g2lc') {
     super(name)
@@ -89,6 +104,7 @@ export class AppDB extends Dexie {
       cues: '++id, sessionId, [sessionId+at]',
       usage: 'day',
     })
+    this.version(2).stores({ minutes: '++id, sessionId, [sessionId+at]' })
   }
 }
 
@@ -150,6 +166,23 @@ export async function appendCues(db: AppDB, rows: readonly CueRow[]): Promise<vo
     for (const row of rows) await db.cues.add({ ...row })
     const last = rows[rows.length - 1] as CueRow
     await db.sessions.update(last.sessionId, { lastActiveAt: Math.max(...rows.map((r) => r.at)) })
+  })
+}
+
+/** Minutes rows (SPEC §18.3), in order, in one transaction: all or none land. */
+export async function appendMinutes(db: AppDB, rows: readonly MinuteRow[]): Promise<void> {
+  if (rows.length === 0) return
+  await db.minutes.bulkAdd(rows.map((r) => ({ ...r })))
+}
+
+/** End catch-up (SPEC §18.2): appended only while the saved row still exists; false = skipped. */
+export async function appendMinutesIfSaved(db: AppDB, rows: readonly MinuteRow[]): Promise<boolean> {
+  const sid = rows[0]?.sessionId
+  if (!sid) return false
+  return db.transaction('rw', db.sessions, db.minutes, async () => {
+    if (!(await db.sessions.get(sid))) return false
+    await db.minutes.bulkAdd(rows.map((r) => ({ ...r })))
+    return true
   })
 }
 
@@ -215,14 +248,28 @@ export async function recoverSessions(db: AppDB, now: number): Promise<SessionRo
 export async function sessionDetail(
   db: AppDB,
   id: string,
-): Promise<{ session: SessionRow; segments: SegmentRow[]; cues: CueRow[] } | null> {
+): Promise<{ session: SessionRow; segments: SegmentRow[]; cues: CueRow[]; minutes: MinuteRow[] } | null> {
   const session = await db.sessions.get(id)
   if (!session) return null
-  const [segments, cues] = await Promise.all([
-    db.segments.where('[sessionId+at]').between([id, Dexie.minKey], [id, Dexie.maxKey]).toArray(),
-    db.cues.where('[sessionId+at]').between([id, Dexie.minKey], [id, Dexie.maxKey]).toArray(),
+  const range = [
+    [id, Dexie.minKey],
+    [id, Dexie.maxKey],
+  ] as const
+  const [segments, cues, minutes] = await Promise.all([
+    db.segments
+      .where('[sessionId+at]')
+      .between(...range)
+      .toArray(),
+    db.cues
+      .where('[sessionId+at]')
+      .between(...range)
+      .toArray(),
+    db.minutes
+      .where('[sessionId+at]')
+      .between(...range)
+      .toArray(),
   ])
-  return { session, segments, cues }
+  return { session, segments, cues, minutes }
 }
 
 /** Finished sessions, newest first. */
@@ -231,9 +278,10 @@ export async function listSessions(db: AppDB): Promise<SessionRow[]> {
 }
 
 export async function deleteSession(db: AppDB, id: string): Promise<void> {
-  await db.transaction('rw', db.sessions, db.segments, db.cues, async () => {
+  await db.transaction('rw', [db.sessions, db.segments, db.cues, db.minutes], async () => {
     await db.segments.where('sessionId').equals(id).delete()
     await db.cues.where('sessionId').equals(id).delete()
+    await db.minutes.where('sessionId').equals(id).delete()
     await db.sessions.delete(id)
   })
 }
@@ -254,6 +302,21 @@ export async function addUsage(db: AppDB, at: number, calls: number, costUsd: nu
   })
 }
 
+/**
+ * Counts one LLM call for the day of `at` only if the day's count is below `cap`, in one transaction,
+ * so concurrent callers (a detached End catch-up, a new session, translation) cannot overshoot.
+ */
+export async function takeDailyCall(db: AppDB, at: number, cap: number): Promise<{ ok: boolean; row: UsageRow }> {
+  const day = localDay(at)
+  return db.transaction('rw', db.usage, async () => {
+    const cur = (await db.usage.get(day)) ?? { day, llmCalls: 0, costUsd: 0 }
+    if (cur.llmCalls >= cap) return { ok: false, row: cur }
+    const row = { ...cur, llmCalls: cur.llmCalls + 1 }
+    await db.usage.put(row)
+    return { ok: true, row }
+  })
+}
+
 export async function usageOn(db: AppDB, at: number): Promise<UsageRow> {
   const day = localDay(at)
   return (await db.usage.get(day)) ?? { day, llmCalls: 0, costUsd: 0 }
@@ -261,7 +324,14 @@ export async function usageOn(db: AppDB, at: number): Promise<UsageRow> {
 
 /** データ削除 (I-146): sessions, modes, usage. Settings/keys are cleared by the caller's store. */
 export async function deleteAllData(db: AppDB): Promise<void> {
-  await db.transaction('rw', [db.sessions, db.segments, db.cues, db.modes, db.usage], async () => {
-    await Promise.all([db.sessions.clear(), db.segments.clear(), db.cues.clear(), db.modes.clear(), db.usage.clear()])
+  await db.transaction('rw', [db.sessions, db.segments, db.cues, db.modes, db.usage, db.minutes], async () => {
+    await Promise.all([
+      db.sessions.clear(),
+      db.segments.clear(),
+      db.cues.clear(),
+      db.modes.clear(),
+      db.usage.clear(),
+      db.minutes.clear(),
+    ])
   })
 }

@@ -14,6 +14,17 @@ describe('TranscriptStore basics', () => {
     expect(s.finalsSince(0)).toEqual({ segments: [], complete: true })
   })
 
+  it('at is strictly increasing: split segments and same-ms finals get +1 ms; kept after a checkpoint', () => {
+    const s = new TranscriptStore()
+    s.addFinal('あ'.repeat(4500), 'other', 0, 1000, 5000)
+    s.addFinal('次', 'self', 1000, 1100, 5000)
+    s.addFinal('後', 'self', 1100, 1200, 9000)
+    expect(s.all().map((x) => x.at)).toEqual([5000, 5001, 5002, 5003, 9000])
+    const r = TranscriptStore.fromJSON(JSON.parse(JSON.stringify(s.toJSON())))
+    r.addFinal('同', 'other', 1200, 1300, 9000)
+    expect(r.all().at(-1)?.at).toBe(9001)
+  })
+
   it('final clears the partial and is emitted to onFinal', () => {
     const got: Segment[] = []
     const s = new TranscriptStore((x) => got.push(x))

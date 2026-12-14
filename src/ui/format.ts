@@ -1,4 +1,4 @@
-import type { CueRow, SegmentRow, SessionRow, Speaker } from '../db'
+import type { CueRow, MinuteKind, SegmentRow, SessionRow, Speaker } from '../db'
 
 /** Pure formatting for the phone UI (session detail, export, live view). */
 
@@ -121,7 +121,24 @@ export function fmtCost(usd: number): string {
 export const cueTag = (c: Pick<CueRow, 'label'>): string => `［${c.label}］`
 
 /** Plain-text export of one session (copy / share). */
-export function sessionText(s: SessionRow, segments: readonly SegmentRow[], cues: readonly CueRow[]): string {
+/** Minutes item as the phone and export show it (SPEC §18.4). */
+export interface MinuteLike {
+  readonly at: number
+  readonly kind: MinuteKind
+  readonly text: string
+  readonly answer: string
+}
+
+export const MINUTE_LABEL: Readonly<Record<MinuteKind, string>> = { topic: '話題', qa: 'Q', todo: '決定・やること' }
+export const MINUTE_ANSWER_LABEL = 'A'
+export const MINUTE_UNANSWERED = '（未回答）'
+
+export function sessionText(
+  s: SessionRow,
+  segments: readonly SegmentRow[],
+  cues: readonly CueRow[],
+  minutes: readonly MinuteLike[] = [],
+): string {
   const lines: string[] = [`${s.modeName}　${fmtDateTime(s.startedAt)}`]
   if (s.endedAt !== null) lines.push(`長さ: ${fmtDuration(s.endedAt - s.startedAt)}　AI費用: ${fmtCost(s.costUsd)}`)
   lines.push('', '■ 文字起こし')
@@ -141,6 +158,12 @@ export function sessionText(s: SessionRow, segments: readonly SegmentRow[], cues
   for (const c of cues) {
     lines.push(`${fmtTime(c.at)} ${cueTag(c)}${c.text}`)
     if (c.trigger) lines.push(`　← ${c.trigger}`)
+  }
+  lines.push('', '■ 議事録')
+  if (minutes.length === 0) lines.push('（なし）')
+  for (const m of minutes) {
+    lines.push(`${fmtTime(m.at)} ${MINUTE_LABEL[m.kind]}: ${m.text}`)
+    if (m.kind === 'qa') lines.push(`　${MINUTE_ANSWER_LABEL}: ${m.answer || MINUTE_UNANSWERED}`)
   }
   return `${lines.join('\n').trimEnd()}\n`
 }

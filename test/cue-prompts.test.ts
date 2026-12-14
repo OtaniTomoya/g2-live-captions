@@ -160,7 +160,7 @@ describe('context window', () => {
     c.markRecap()
     c.add('う'.repeat(1600), 'other', 2)
     const merge = c.foldJob()!
-    expect(merge).toEqual({ base: S, excerpt: T, throughSeq: 0, toSince: false, mergesSince: true })
+    expect(merge).toEqual({ base: S, excerpt: T, throughSeq: 0, throughAt: 0, toSince: false, mergesSince: true })
     expect(c.earlierSummary).toBe(`${S}\n${T}`) // until the merge succeeds, both parts stay whole
     c.applyFold(merge, 'merged')
     expect([c.earlierSummary, c.sinceSummary, c.size]).toEqual(['merged', '', 1])

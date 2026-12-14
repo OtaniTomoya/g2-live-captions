@@ -655,7 +655,7 @@ describe('running context (A22)', () => {
     const s = t.cue('summary')
     expect(s).toHaveLength(1)
     expect(s[0]!.call.user).toContain('三月五日')
-    expect(s[0]!.call.maxTokens).toBe(600)
+    expect(s[0]!.call.maxTokens).toBe(1100)
     fold.resolve('Birthday: March 5 (三月五日).')
     await settle()
     expect(of('context').at(-1)?.summary).toBe('Birthday: March 5 (三月五日).')

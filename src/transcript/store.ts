@@ -117,6 +117,7 @@ export class TranscriptStore {
   private chars = 0
   private dropped = 0
   private lastActivity = 0
+  private lastFinalAt = Number.NEGATIVE_INFINITY
 
   constructor(
     private readonly onFinal: ((s: Segment) => void) | null = null,
@@ -132,16 +133,27 @@ export class TranscriptStore {
   /**
    * Adds a final, clears the partial, emits it to `onFinal`. Empty text is ignored (partial still
    * cleared). A final longer than maxSegmentChars becomes consecutive segments (times split
-   * proportionally), each emitted; returns the last one.
+   * proportionally), each emitted; returns the last one. `at` is made strictly increasing per store
+   * (segments of one final and finals in the same millisecond get +1 ms each), so an `at` is a
+   * unique, ordered cursor for the minutes (SPEC §18.2) in memory, in Dexie and after restore.
    */
   addFinal(text: string, speaker: Speaker, startMs: number, endMs: number, at: number = Date.now()): Segment | null {
     this.partialText = null
     const t = text.trim()
     if (t === '') return null
     const msAt = (i: number) => (i >= t.length ? endMs : startMs + Math.round(((endMs - startMs) * i) / t.length))
+    const base = Math.max(at, this.lastFinalAt + 1)
     const added = splitLong(t, this.limits.maxSegmentChars).map(
-      (c): Segment => ({ id: this.nextId++, text: c.text, speaker, startMs: msAt(c.from), endMs: msAt(c.to), at }),
+      (c, i): Segment => ({
+        id: this.nextId++,
+        text: c.text,
+        speaker,
+        startMs: msAt(c.from),
+        endMs: msAt(c.to),
+        at: base + i,
+      }),
     )
+    this.lastFinalAt = base + added.length - 1
     for (const seg of added) {
       this.segments.push(seg)
       this.chars += seg.text.length
@@ -338,6 +350,7 @@ export class TranscriptStore {
     st.utteranceEnds = r.data.utteranceEnds.slice(-limits.maxSegments)
     st.dropped = r.data.dropped
     st.lastActivity = segs[segs.length - 1]?.at ?? 0
+    st.lastFinalAt = segs.reduce((m, s) => Math.max(m, s.at), Number.NEGATIVE_INFINITY)
     st.trim()
     return st
   }

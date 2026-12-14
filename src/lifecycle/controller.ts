@@ -11,12 +11,13 @@ import {
   validateSttRecord,
 } from '../config'
 import { FOLD_AT } from '../cues/context'
-import { CueEngine, type CueEvent, type LensCue } from '../cues/engine'
+import { CueEngine, type CueEvent, type LensCue, type MinuteItem } from '../cues/engine'
 import { clockContext, cueSystemPrompt, cueUserPrompt, cueWireSchema, enabledTypes, parseCue } from '../cues/prompts'
 import {
   type AppDB,
-  addUsage,
   appendCues,
+  appendMinutes,
+  appendMinutesIfSaved,
   appendSegments,
   type CueRow,
   type CueState,
@@ -25,12 +26,13 @@ import {
   finalizeSession,
   heartbeat,
   lastAlive,
+  type MinuteRow,
   persists,
   recoverSessions,
   type SegmentRow,
   type SessionState,
   sessionDetail,
-  usageOn,
+  takeDailyCall,
 } from '../db'
 import type { HistoryItem } from '../glasses/frame'
 import { type LensInput, toLensInput } from '../glasses/input'
@@ -67,6 +69,7 @@ import type {
   ControllerState,
   LiveCue,
   LiveLine,
+  LiveMinute,
   LivePhase,
   LiveSession,
   LogLine,
@@ -197,6 +200,9 @@ interface Run {
   cuePausedUntil: number | null
   recordingDesired: boolean
   cues: LiveCue[]
+  /** Minutes items (SPEC §18), oldest first. */
+  minutes: LiveMinute[]
+  minutesThroughAt: number
   /** Engine cue/action id → phone cue id. */
   readonly cueIds: Map<string, number>
   llmCalls: number
@@ -210,6 +216,10 @@ interface Run {
   pendingRows: SegmentRow[]
   /** Cue rows not saved yet (SPEC §10): retried with segments; End needs them written. */
   pendingCues: CueRow[]
+  /** Minutes rows not saved yet (SPEC §18.3): same queue rules as cue rows. */
+  pendingMinutes: MinuteRow[]
+  /** Minutes rows taken by a write that has not finished yet (checkpoint cursor floor, §18.3). */
+  minutesInFlight: MinuteRow[]
   /** Cue engine started for this run (an abnormal exit during the start's row write skips it). */
   engineStarted?: boolean
   dirty: boolean
@@ -309,6 +319,7 @@ export class LifecycleController implements AppController {
       caps: () => this.d.getSettings().caps,
       emit: (e) => this.onCueEvent(e),
       persist: (row) => this.queueCue(row),
+      persistMinutes: (rows) => this.queueMinutes(rows),
       now: this.now,
       ...(d.timeZone ? { timeZone: d.timeZone } : {}),
     })
@@ -426,6 +437,7 @@ export class LifecycleController implements AppController {
     run.llmCalls = row.llmCalls
     run.summary = st.summary
     run.lastRecapAt = st.lastRecapAt
+    run.minutesThroughAt = st.minutesThroughAt ?? 0
     run.gaps = [...row.gaps]
     this.restoring = true
     try {
@@ -443,6 +455,13 @@ export class LifecycleController implements AppController {
       quiet: c.quiet,
       streaming: false,
     }))
+    run.minutes = detail.minutes.map((m) => ({
+      id: ++this.seq,
+      at: m.at,
+      kind: m.kind,
+      text: m.text,
+      answer: m.answer,
+    }))
     this.run = run
     this.showStopped(run)
     this.log('session', `restore offer (${run.phase})`)
@@ -454,10 +473,13 @@ export class LifecycleController implements AppController {
     this.startEngine(run, false)
     for (const s of run.transcript.all().slice(-20)) this.lens.final(s.text, s.speaker, s.startMs, s.endMs)
     this.lens.setHistory(historyOf(run))
+    this.lens.setMinutes(run.minutes)
     this.lens.paused(this.lensSession(run))
   }
 
   private startEngine(run: Run, recording: boolean): void {
+    const segs = run.transcript.all()
+    const context = contextTail(segs)
     this.engine.start({
       sessionId: run.persisted ? run.id : null,
       mode: run.mode,
@@ -467,8 +489,11 @@ export class LifecycleController implements AppController {
       sessionCalls: run.llmCalls,
       summary: run.summary,
       lastRecapAt: run.lastRecapAt,
+      minutesThroughAt: run.minutesThroughAt,
+      minutes: run.minutes,
       recording,
-      context: contextTail(run.transcript.all()),
+      context,
+      minutesBacklog: minutesBacklog(segs, context, run.minutesThroughAt),
     })
     run.engineStarted = true
   }
@@ -527,6 +552,7 @@ export class LifecycleController implements AppController {
       cueState: run.cueState,
       cuePausedUntil: run.cuePausedUntil,
       cues: run.cues,
+      minutes: run.minutes,
       transcript: this.transcriptLines(run),
       statusLine: this.lens.statusLine,
       statusSeverity: severity,
@@ -593,6 +619,8 @@ export class LifecycleController implements AppController {
       transcript: new TranscriptStore((seg) => this.onStoreFinal(run, seg)),
       recordingDesired: true,
       cues: [],
+      minutes: [],
+      minutesThroughAt: 0,
       cueIds: new Map(),
       llmCalls: 0,
       summary: '',
@@ -602,6 +630,8 @@ export class LifecycleController implements AppController {
       interruptedAt: null,
       pendingRows: [],
       pendingCues: [],
+      pendingMinutes: [],
+      minutesInFlight: [],
       dirty: false,
       flushTimer: null,
       lastWriteAt: this.now(),
@@ -687,6 +717,7 @@ export class LifecycleController implements AppController {
     if (gen !== this.runGen) return
     this.startEngine(run, true)
     this.lens.setHistory([])
+    this.lens.setMinutes([])
     this.lens.live(this.lensSession(run))
     this.log('session', `start ${mode.id} (${from}, mic ${run.mic})`)
     this.changed()
@@ -850,6 +881,8 @@ export class LifecycleController implements AppController {
     run.heartbeatTimer = null
     ++this.runGen
     this.awaitingPage = false
+    // Taken before stop(): the engine forgets the buffer; sent only after End saved (SPEC §18.2).
+    const minutesJob = run.persisted ? this.engine.endMinutesJob() : null
     this.engine.stop()
     this.lens.idle()
     this.log('session', `end (${reason})`)
@@ -881,10 +914,22 @@ export class LifecycleController implements AppController {
       // A vanished row means nothing is saved: End must not report success.
       if (r === 'missing') saved = false
       this.d.onFinalized?.()
+      if (saved && minutesJob) void this.endMinutes(minutesJob)
     }
     this.board = report(report(this.board, 'stt', null), 'llm', null)
     this.changed()
     return saved
+  }
+
+  /** End minutes catch-up (SPEC §18.2): detached; appended only while the session row exists. */
+  private async endMinutes(job: NonNullable<ReturnType<CueEngine['endMinutesJob']>>): Promise<void> {
+    try {
+      const rows = await this.engine.runEndMinutes(job)
+      if (rows.length === 0) return
+      if (!(await appendMinutesIfSaved(this.d.db, rows))) this.log('llm', 'end minutes: session gone')
+    } catch (e) {
+      this.log('llm', `end minutes failed: ${e instanceof Error ? e.message : 'unknown'}`)
+    }
   }
 
   /** Abnormal exit (SPEC §10): not finalized; recording stops and the row waits for 再開 / 終了. */
@@ -1137,8 +1182,13 @@ export class LifecycleController implements AppController {
       case 'context':
         run.summary = e.summary
         run.lastRecapAt = e.lastRecapAt
+        run.minutesThroughAt = e.minutesThroughAt
         this.markDirty(run)
         return
+      case 'minutes':
+        run.minutes = [...run.minutes, ...e.items.map((m) => this.liveMinute(m))]
+        this.lens.setMinutes(run.minutes)
+        break
       case 'usage':
         run.llmCalls = e.sessionCalls
         this.markDirty(run)
@@ -1157,6 +1207,10 @@ export class LifecycleController implements AppController {
         break
     }
     this.changed()
+  }
+
+  private liveMinute(m: MinuteItem): LiveMinute {
+    return { id: ++this.seq, at: m.at, kind: m.kind, text: m.text, answer: m.answer }
   }
 
   private liveCue(run: Run, cue: LensCue, kind: LiveCue['kind'], quiet: boolean, at: number): LiveCue {
@@ -1212,6 +1266,16 @@ export class LifecycleController implements AppController {
     void this.flush(run)
   }
 
+  /** Minutes rows of the current run (SPEC §18.3): queued like cue rows. */
+  private queueMinutes(rows: readonly MinuteRow[]): void {
+    const run = this.run
+    if (!run?.persisted || rows.some((r) => r.sessionId !== run.id)) return
+    // The engine emits the rows before the context event that moves the cursor past them.
+    for (const r of rows) minutesBefore.set(r, run.minutesThroughAt)
+    run.pendingMinutes.push(...rows)
+    void this.flush(run)
+  }
+
   /** Pending segments and cues, then state (SPEC §10). Writes are serialized in call order. */
   private flush(run: Run, immediate = false): Promise<unknown> {
     if (run.flushTimer !== null) clearTimeout(run.flushTimer)
@@ -1219,18 +1283,25 @@ export class LifecycleController implements AppController {
     if (!run.persisted) return Promise.resolve()
     const rows = run.pendingRows.splice(0)
     const cues = run.pendingCues.splice(0)
+    const minutes = run.pendingMinutes.splice(0)
     // An immediate flush (pause, resume, interruption, cue state, end) always writes the state.
     const dirty = run.dirty || immediate
     run.dirty = false
-    if (rows.length === 0 && cues.length === 0 && !dirty) return this.writes
+    if (rows.length === 0 && cues.length === 0 && minutes.length === 0 && !dirty) return this.writes
     const at = this.now()
     run.lastWriteAt = at
+    // Before this flush's minutes join the in-flight set: they are written before its checkpoint.
     const state = stateOf(run)
+    run.minutesInFlight.push(...minutes)
     const gaps = [...run.gaps]
     const llmCalls = run.llmCalls
+    const settled = () => {
+      if (minutes.length > 0) run.minutesInFlight = run.minutesInFlight.filter((m) => !minutes.includes(m))
+    }
     return this.write(async () => {
       let appended = rows.length === 0
       let cuesAppended = cues.length === 0
+      let minutesAppended = minutes.length === 0
       try {
         if (!appended) {
           await appendSegments(this.d.db, rows, at)
@@ -1240,16 +1311,23 @@ export class LifecycleController implements AppController {
           await appendCues(this.d.db, cues)
           cuesAppended = true
         }
+        if (!minutesAppended) {
+          await appendMinutes(this.d.db, minutes)
+          minutesAppended = true
+        }
         if (dirty) await checkpoint(this.d.db, run.id, { state, gaps, llmCalls, costUsd: 0 }, at)
       } catch {
         // Retried by the next flush: each append transaction wrote none of its rows; order kept.
         if (!appended) run.pendingRows = [...rows, ...run.pendingRows].slice(-PENDING_MAX)
         if (!cuesAppended) run.pendingCues = [...cues, ...run.pendingCues].slice(-PENDING_MAX)
+        if (!minutesAppended) run.pendingMinutes = [...minutes, ...run.pendingMinutes].slice(-PENDING_MAX)
+        settled()
         run.dirty = true
         this.log('db', 'checkpoint failed')
         this.setStatus('db', { severity: 'error', text: STATUS_TEXT.saveFailed })
         return
       }
+      settled()
       if (this.board.db) this.setStatus('db', null)
     })
   }
@@ -1593,8 +1671,7 @@ export class LifecycleController implements AppController {
     if (pre !== null) return LLM_FAILURE_MESSAGE[pre]
     const now = this.now()
     try {
-      if ((await usageOn(this.d.db, now)).llmCalls >= settings.caps.dailyCalls) return LLM_FAILURE_MESSAGE.cap
-      await addUsage(this.d.db, now, 1, 0)
+      if (!(await takeDailyCall(this.d.db, now, settings.caps.dailyCalls)).ok) return LLM_FAILURE_MESSAGE.cap
     } catch {
       // Usage store unavailable: one request is still bounded.
     }
@@ -1671,9 +1748,9 @@ export class LifecycleController implements AppController {
   }
 }
 
-/** Rows still waiting for a successful write (segments or cues). */
+/** Rows still waiting for a successful write (segments, cues or minutes). */
 function hasPending(run: Run): boolean {
-  return run.pendingRows.length > 0 || run.pendingCues.length > 0
+  return run.pendingRows.length > 0 || run.pendingCues.length > 0 || run.pendingMinutes.length > 0
 }
 
 function stateOf(run: Run): SessionState {
@@ -1685,7 +1762,21 @@ function stateOf(run: Run): SessionState {
     recordingDesired: run.recordingDesired,
     lastRecapAt: run.lastRecapAt,
     prepNote: run.sessionContext,
+    minutesThroughAt: durableMinutesCursor(run),
   }
+}
+
+/** Cursor before each queued minutes row (SPEC §18.3). */
+const minutesBefore = new WeakMap<MinuteRow, number>()
+
+/**
+ * Minutes cursor safe to checkpoint: never past a minutes row that is not saved yet (queued, or in a
+ * write that may still fail), so a crash cannot leave lines marked covered whose items were lost.
+ */
+function durableMinutesCursor(run: Run): number {
+  let at = run.minutesThroughAt
+  for (const m of [...run.minutesInFlight, ...run.pendingMinutes]) at = Math.min(at, minutesBefore.get(m) ?? at)
+  return at
 }
 
 /** Lens history: newest first; quiet cues stay off the lens, streaming results wait until done. */
@@ -1712,6 +1803,22 @@ function contextTail(segs: readonly Segment[]): { text: string; speaker: Segment
     break
   }
   return out
+}
+
+/**
+ * Finals after the minutes cursor that `context` does not hold whole (SPEC §18.3): an unsaved minutes
+ * write left them uncovered, and the context tail alone would lose all but its newest chars.
+ */
+function minutesBacklog(
+  segs: readonly Segment[],
+  context: readonly { text: string; at: number }[],
+  cursor: number,
+): { text: string; speaker: Segment['speaker']; at: number }[] {
+  const first = context[0]
+  if (!first) return []
+  return segs
+    .filter((s) => s.at > cursor && (s.at < first.at || (s.at === first.at && s.text !== first.text)))
+    .map((s) => ({ text: s.text, speaker: s.speaker, at: s.at }))
 }
 
 function micFailure(s: MicState, mic: MicSource): MicFailure | null {

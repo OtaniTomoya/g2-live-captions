@@ -4,7 +4,17 @@ import { isCaptionsOnly } from '../modes'
 import { evValue, Page, WarnCard } from './common'
 import type { LiveCue, LiveSession, MicFailure, UiCueState } from './controller'
 import { type Env, errorText, useController, useEnv } from './env'
-import { cueTag, fmtClock, fmtTime, SPEAKER_LABEL, toTurns } from './format'
+import {
+  cueTag,
+  fmtClock,
+  fmtTime,
+  MINUTE_ANSWER_LABEL,
+  MINUTE_LABEL,
+  MINUTE_UNANSWERED,
+  type MinuteLike,
+  SPEAKER_LABEL,
+  toTurns,
+} from './format'
 
 /** Live session view (SPEC §11, I-056a, I-100a, §5.7). */
 
@@ -14,6 +24,34 @@ const CUE_STATES: readonly { value: UiCueState; label: string }[] = [
   { value: 'paused', label: '10分停止' },
   { value: 'off', label: 'オフ' },
 ]
+
+/** Minutes (SPEC §18.4): oldest first, append-only; shared by the live view and 会話 detail. */
+export function MinuteList({ items, empty }: { items: readonly MinuteLike[]; empty: string }) {
+  if (items.length === 0) return <div class="empty">{empty}</div>
+  return (
+    <ion-list inset={true} data-testid="minute-list">
+      {items.map((m, i) => (
+        <ion-item key={`${m.at}-${i}`} lines="full" data-kind={m.kind}>
+          <ion-label class="ion-text-wrap cue-item">
+            <div>
+              <span class="cue-label">{MINUTE_LABEL[m.kind]}</span>
+              <span class="cue-quiet">{fmtTime(m.at)}</span>
+            </div>
+            <div class="cue-text">{m.text}</div>
+            {m.kind === 'qa' ? (
+              <div class="cue-text">
+                <span class="cue-label">{MINUTE_ANSWER_LABEL}</span>
+                {m.answer || MINUTE_UNANSWERED}
+              </div>
+            ) : null}
+          </ion-label>
+        </ion-item>
+      ))}
+    </ion-list>
+  )
+}
+
+export const MINUTES_EMPTY_LIVE = 'まだありません。数分話すと、ここに話題・質問と答え・決まったことが追加されます。'
 
 export function CueList({ cues }: { cues: readonly LiveCue[] }) {
   if (cues.length === 0)
@@ -109,7 +147,7 @@ export async function switchMic(env: Env, mic: MicSource): Promise<void> {
 export function LivePage() {
   const env = useEnv()
   const { live } = useController()
-  const [tab, setTab] = useState<'cues' | 'transcript'>('cues')
+  const [tab, setTab] = useState<'cues' | 'transcript' | 'minutes'>('cues')
   const [now, setNow] = useState(Date.now())
   const content = useRef<HTMLElement | null>(null)
   const alerted = useRef<MicFailure | null>(null)
@@ -302,7 +340,7 @@ export function LivePage() {
               data-testid="live-tabs"
               onionChange={(e: Event) => {
                 const v = evValue(e)
-                if (v === 'cues' || v === 'transcript') setTab(v)
+                if (v === 'cues' || v === 'transcript' || v === 'minutes') setTab(v)
               }}
             >
               <ion-segment-button value="cues">
@@ -311,11 +349,20 @@ export function LivePage() {
               <ion-segment-button value="transcript">
                 <ion-label>文字起こし</ion-label>
               </ion-segment-button>
+              <ion-segment-button value="minutes">
+                <ion-label>議事録</ion-label>
+              </ion-segment-button>
             </ion-segment>
           </div>
         </>
       )}
-      {view === 'cues' ? <CueList cues={live.cues} /> : <LiveTranscript live={live} />}
+      {view === 'cues' ? (
+        <CueList cues={live.cues} />
+      ) : view === 'minutes' ? (
+        <MinuteList items={live.minutes} empty={MINUTES_EMPTY_LIVE} />
+      ) : (
+        <LiveTranscript live={live} />
+      )}
     </Page>
   )
 }

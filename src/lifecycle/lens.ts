@@ -14,7 +14,7 @@ import {
   tickCue,
   updateCue,
 } from '../glasses/cue-view'
-import { composeFrame, type Frame, type HistoryItem, prepNotePages } from '../glasses/frame'
+import { composeFrame, type Frame, type HistoryItem, type LensMinute, prepNotePages } from '../glasses/frame'
 import type { Gesture } from '../glasses/input'
 import { CAPTION_LINES } from '../glasses/layout'
 import {
@@ -75,6 +75,8 @@ export class LensDriver {
   private cue: CueViewState
   private captions = new TranscriptStore(null, DISPLAY_LIMITS)
   private history: readonly HistoryItem[] = []
+  /** Newest first (SPEC §18.5). */
+  private minutes: readonly LensMinute[] = []
   /** Quick-action / 要約 ids already put on the lens this session (independent of visibility). */
   private actionIds = new Set<string>()
   private sttGaveUp = false
@@ -131,6 +133,18 @@ export class LensDriver {
     this.render()
   }
 
+  /** Oldest first, as the session keeps them; an open minutes screen keeps its item (SPEC §18.5). */
+  setMinutes(items: readonly LensMinute[]): void {
+    const shown = this.minutes.length
+    const added = items.length - shown
+    this.minutes = [...items].reverse()
+    const s = this.lens.screen
+    // An empty screen showed no item, so the first batch opens on the newest (index stays 0).
+    if (s.kind === 'minutes' && added > 0 && shown > 0)
+      this.lens = { ...this.lens, screen: { kind: 'minutes', index: s.index + added } }
+    this.render()
+  }
+
   /**
    * Live screen of a (re)started session. A screen the reducer already moved to (hint, menu) is
    * kept; a phone start shows the first-session hint card like a glasses start (I-037).
@@ -165,6 +179,7 @@ export class LensDriver {
     this.cue = initialCueView(this.d.display().cueWidth)
     this.captions = new TranscriptStore(null, DISPLAY_LIMITS)
     this.history = []
+    this.minutes = []
     this.actionIds = new Set()
     this.sttGaveUp = false
     this.noInput = false
@@ -257,6 +272,7 @@ export class LensDriver {
       cueVisible: this.cue.current !== null,
       cueLastPage: r.lastPage,
       historyCount: this.history.length,
+      minutesCount: this.minutes.length,
       prepPages: prepNotePages(this.session?.sessionContext ?? '').length,
       actions: this.session?.actions ?? [],
       lensMenu: LENS_MENU,
@@ -305,6 +321,7 @@ export class LensDriver {
       aperture: this.aperture(now),
       apertureFrame: this.frameNo,
       history: this.history,
+      minutes: this.minutes,
       prepNote: this.session?.sessionContext ?? '',
       actions: this.session?.actions ?? [],
       lensMenu: LENS_MENU,

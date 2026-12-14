@@ -30,6 +30,7 @@ const ctx = (o: Partial<LensContext> = {}): LensContext => ({
   cueVisible: false,
   cueLastPage: true,
   historyCount: 3,
+  minutesCount: 3,
   prepPages: 2,
   actions: actionsMenu(conv, '準備メモの本文'),
   lensMenu: LENS_MENU,
@@ -125,10 +126,11 @@ describe('Captions (row Captions)', () => {
 describe('Actions menu (row Actions menu)', () => {
   const M = at({ kind: 'menu' })
   const names = ctx().actions.map(actionItemText)
-  it('items: quick actions, 準備メモ (only with a session context), 要約, 一時停止, セッション終了', () => {
-    expect(names).toEqual(['直前の質問に答える', '準備メモ', '要約', '一時停止', 'セッション終了'])
+  it('items: quick actions, 準備メモ (only with a session context), 議事録, 要約, 一時停止, セッション終了', () => {
+    expect(names).toEqual(['直前の質問に答える', '準備メモ', '議事録', '要約', '一時停止', 'セッション終了'])
     expect(actionsMenu(conv, '  ').map(actionItemText)).toEqual([
       '直前の質問に答える',
+      '議事録',
       '要約',
       '一時停止',
       'セッション終了',
@@ -141,27 +143,31 @@ describe('Actions menu (row Actions menu)', () => {
     })
     expect(step(M, { kind: 'click', listIndex: 1 }).screen).toEqual({ kind: 'prepNote', page: 0 })
     expect(step(M, { kind: 'click', listIndex: 2 })).toMatchObject({
+      screen: { kind: 'minutes', index: 0 },
+      effects: [],
+    })
+    expect(step(M, { kind: 'click', listIndex: 3 })).toMatchObject({
       screen: { kind: 'session' },
       effects: [{ kind: 'runSummary' }],
     })
-    expect(step(M, { kind: 'click', listIndex: 3 })).toMatchObject({
+    expect(step(M, { kind: 'click', listIndex: 4 })).toMatchObject({
       screen: { kind: 'paused', live: 'session' },
       effects: [{ kind: 'pause' }],
     })
-    expect(step(M, { kind: 'click', listIndex: 4 }).screen).toMatchObject({
+    expect(step(M, { kind: 'click', listIndex: 5 }).screen).toMatchObject({
       kind: 'endConfirm',
       back: { kind: 'session' },
     })
   })
-  it('empty session context (this build): no 準備メモ item, index 1 is 要約', () => {
+  it('empty session context (this build): no 準備メモ item, index 2 is 要約', () => {
     const c = ctx({ actions: actionsMenu(conv, ''), prepPages: 0 })
-    expect(step(M, { kind: 'click', listIndex: 1 }, c)).toMatchObject({
+    expect(step(M, { kind: 'click', listIndex: 2 }, c)).toMatchObject({
       screen: { kind: 'session' },
       effects: [{ kind: 'runSummary' }],
     })
   })
   it('missing index → by name, else first item (host omits zero values); out of range → nothing', () => {
-    expect(resolveListIndex({ kind: 'click', listName: '要約' }, names)).toBe(2)
+    expect(resolveListIndex({ kind: 'click', listName: '要約' }, names)).toBe(3)
     expect(resolveListIndex({ kind: 'click' }, names)).toBe(0)
     expect(resolveListIndex({ kind: 'click', listIndex: 99 }, names)).toBe(-1)
     expect(step(M, { kind: 'click', listIndex: 99 }).effects).toEqual([])

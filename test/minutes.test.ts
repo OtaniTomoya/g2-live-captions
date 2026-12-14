@@ -1,0 +1,442 @@
+import 'fake-indexeddb/auto'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DEFAULT_SETTINGS } from '../src/config'
+import {
+  CueEngine,
+  type CueEvent,
+  type CueSessionStart,
+  END_MINUTES_TIMEOUT_MS,
+  MINUTES_MAX_TOKENS,
+  SUMMARY_MAX_TOKENS,
+} from '../src/cues/engine'
+import { parseFold, parseMinutes, summaryUserPrompt } from '../src/cues/prompts'
+import {
+  AppDB,
+  addUsage,
+  appendMinutesIfSaved,
+  createSession,
+  deleteAllData,
+  deleteSession,
+  type MinuteRow,
+  type SessionRow,
+  sessionDetail,
+  usageOn,
+} from '../src/db'
+import { initialCueView } from '../src/glasses/cue-view'
+import { composeFrame, type LensView, minuteText } from '../src/glasses/frame'
+import { actionItemText, actionsMenu, LENS_MENU, type LensContext, reduce, type Screen } from '../src/glasses/screen'
+import { INITIAL_QUIET } from '../src/glasses/transcript-view'
+import { type LlmCall, LlmError, type LlmTransport } from '../src/llm/client'
+import { BUILTIN_MODES, type Mode } from '../src/modes'
+import { TranscriptStore } from '../src/transcript/store'
+import { sessionText } from '../src/ui/format'
+
+/** Live minutes (SPEC §18): engine, prompts, storage and the glasses screen. */
+
+type Reply = string | LlmError | Promise<string>
+class Stub implements LlmTransport {
+  calls: LlmCall[] = []
+  pre: 'noKey' | null = null
+  replies: Reply[] = []
+  preflight() {
+    return this.pre
+  }
+  complete(call: LlmCall, signal: AbortSignal) {
+    this.calls.push(call)
+    const r = this.replies.length ? (this.replies.shift() as Reply) : '{"cue":null}'
+    const p = r instanceof LlmError ? Promise.reject(r) : Promise.resolve(r)
+    return new Promise<string>((res, rej) => {
+      signal.addEventListener('abort', () => rej(new LlmError('aborted', 'aborted')), { once: true })
+      p.then(res, rej)
+    })
+  }
+  async stream(call: LlmCall) {
+    this.calls.push(call)
+    return ''
+  }
+  of(kind: LlmCall['kind']) {
+    return this.calls.filter((c) => c.kind === kind)
+  }
+}
+
+const setImmediateReal = (globalThis as unknown as { setImmediate: (f: () => void) => void }).setImmediate
+async function settle(rounds = 60) {
+  for (let i = 0; i < rounds; i++) {
+    await new Promise<void>((r) => setImmediateReal(r))
+    await vi.advanceTimersByTimeAsync(0)
+  }
+}
+
+const T0 = Date.UTC(2026, 11, 14, 3, 0, 0)
+const conv = BUILTIN_MODES[0] as Mode
+const FOLD = JSON.stringify({
+  summary: 'They planned the launch.',
+  minutes: [
+    { k: 'topic', t: 'ローンチ日程' },
+    { k: 'qa', t: 'いつ出す？', a: '来週の月曜' },
+    { k: 'qa', t: '予算は？' },
+    { k: 'todo', t: '相手が資料を送る' },
+    { k: 'oops', t: '不正' },
+    { k: 'topic', t: '   ' },
+  ],
+})
+
+let db: AppDB
+let n = 0
+let t: Stub
+let events: CueEvent[]
+let rows: MinuteRow[][]
+let engine: CueEngine
+const caps = { ...DEFAULT_SETTINGS.caps }
+
+function start(p: Partial<CueSessionStart> = {}) {
+  engine.start({ sessionId: 's1', mode: conv, sessionContext: '', cueState: 'on', ...p })
+}
+const of = <K extends CueEvent['type']>(k: K) => events.filter((e): e is Extract<CueEvent, { type: K }> => e.type === k)
+/** ≥ FOLD_AT chars of finals: one fold, no utterance end (no cue check). */
+async function foldSpeech(tag: string) {
+  for (let i = 0; i < 4; i++) engine.onFinal({ text: `${tag}${i}`.padEnd(400, 'ー'), speaker: 'other', at: Date.now() })
+  await settle()
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: T0 })
+  db = new AppDB(`min${n++}`)
+  t = new Stub()
+  events = []
+  rows = []
+  engine = new CueEngine({
+    transport: t,
+    db,
+    caps: () => caps,
+    emit: (e) => events.push(e),
+    persistMinutes: (r) => rows.push([...r]),
+    timeZone: 'Asia/Tokyo',
+  })
+})
+afterEach(async () => {
+  engine.stop()
+  vi.useRealTimers()
+  db.close()
+  await db.delete()
+})
+
+describe('fold reply parsing (SPEC §18.2)', () => {
+  it('JSON → summary + valid items (cut, unanswered qa = ""), invalid dropped; fenced JSON too', () => {
+    const r = parseFold(`\`\`\`json\n${FOLD}\n\`\`\``)
+    expect(r.summary).toBe('They planned the launch.')
+    expect(r.minutes).toEqual([
+      { kind: 'topic', text: 'ローンチ日程', answer: '' },
+      { kind: 'qa', text: 'いつ出す？', answer: '来週の月曜' },
+      { kind: 'qa', text: '予算は？', answer: '' },
+      { kind: 'todo', text: '相手が資料を送る', answer: '' },
+    ])
+    const long = parseFold(
+      JSON.stringify({ summary: 's', minutes: [{ k: 'qa', t: 'x'.repeat(200), a: 'y'.repeat(300) }] }),
+    )
+    expect(long.minutes[0]?.text).toHaveLength(80)
+    expect(long.minutes[0]?.answer).toHaveLength(120)
+    const many = Array.from({ length: 9 }, (_, i) => ({ k: 'topic', t: `t${i}` }))
+    expect(parseFold(JSON.stringify({ summary: 's', minutes: many })).minutes).toHaveLength(6)
+  })
+  it('M2: non-JSON (or JSON without summary) → whole reply is the summary, no items', () => {
+    expect(parseFold('Plain summary text.')).toEqual({ summary: 'Plain summary text.', minutes: [] })
+    expect(parseFold('{"minutes":[{"k":"topic","t":"a"}]}').minutes).toEqual([])
+    expect(parseMinutes('nope')).toEqual([])
+  })
+  it('(old) marks lines at or before the cursor; the latest items are listed', () => {
+    const u = summaryUserPrompt(
+      'S',
+      [
+        { text: '古い', speaker: 'other', afterRecap: false, at: 10 },
+        { text: '新しい', speaker: 'self', afterRecap: false, at: 20 },
+      ],
+      { throughAt: 10, recent: [{ kind: 'qa', text: '予算は？', answer: '' }] },
+    )
+    expect(u).toContain('(old) Other: 古い\nMe: 新しい')
+    expect(u).toContain('Minutes so far (latest):\n- qa: 予算は？ / (open)')
+    expect(summaryUserPrompt('S', [{ text: 'x', speaker: 'other', afterRecap: false, at: 1 }])).not.toContain('(old)')
+  })
+})
+
+describe('engine (SPEC §18.2)', () => {
+  it('M1/M8: a fold with minutes emits items, hands rows to the owner, moves the cursor; no extra request', async () => {
+    start()
+    t.replies.push(FOLD)
+    await foldSpeech('A')
+    const folds = t.of('summary')
+    expect(folds).toHaveLength(1)
+    expect(folds[0]?.system).toContain('"minutes"')
+    expect(folds[0]?.system).toContain('Japanese')
+    expect(folds[0]?.maxTokens).toBe(SUMMARY_MAX_TOKENS + MINUTES_MAX_TOKENS)
+    const m = of('minutes')
+    expect(m).toHaveLength(1)
+    expect(m[0]?.items.map((i) => i.kind)).toEqual(['topic', 'qa', 'qa', 'todo'])
+    expect(m[0]?.items.every((i) => i.at === T0)).toBe(true)
+    expect(rows[0]?.map((r) => r.sessionId)).toEqual(['s1', 's1', 's1', 's1'])
+    expect(of('context').at(-1)).toMatchObject({ summary: 'They planned the launch.', minutesThroughAt: T0 })
+    expect(engine.snapshot().minutesThroughAt).toBe(T0)
+    // M8: only checks and folds call the AI.
+    expect(t.calls.every((c) => c.kind === 'cue' || c.kind === 'summary')).toBe(true)
+  })
+
+  it('M2: a plain-text fold reply stores the summary, adds no items, still moves the cursor', async () => {
+    start()
+    t.replies.push('Just a summary.')
+    await foldSpeech('B')
+    expect(of('minutes')).toHaveLength(0)
+    expect(rows).toHaveLength(0)
+    expect(of('context').at(-1)).toMatchObject({ summary: 'Just a summary.', minutesThroughAt: T0 })
+  })
+
+  it('保存しない: items reach the live state but no rows are written', async () => {
+    start({ sessionId: null })
+    t.replies.push(FOLD)
+    await foldSpeech('C')
+    expect(of('minutes')[0]?.items).toHaveLength(4)
+    expect(rows).toHaveLength(0)
+    expect(await db.minutes.count()).toBe(0)
+  })
+
+  it('M3: restored lines at or before minutesThroughAt are sent as (old); restored items are listed', async () => {
+    const at = T0 - 60_000
+    start({
+      minutesThroughAt: at,
+      minutes: [{ at, kind: 'topic', text: '前回の話題', answer: '' }],
+      context: [{ text: '復元した発言'.padEnd(400, 'ー'), speaker: 'other', at }],
+    })
+    t.replies.push(FOLD)
+    await foldSpeech('D')
+    const user = t.of('summary')[0]?.user ?? ''
+    expect(user).toContain('(old) Other: 復元した発言')
+    expect(user).toContain('\nOther: D0')
+    expect(user).not.toContain('(old) Other: D0')
+    expect(user).toContain('- topic: 前回の話題')
+  })
+
+  it('a long final split into segments (TranscriptStore) keeps its tail after a fold of its head', async () => {
+    start()
+    t.replies.push(FOLD)
+    const store = new TranscriptStore((seg) => engine.onFinal(seg))
+    store.addFinal(`${'あ'.repeat(2000)}尾${'い'.repeat(499)}`, 'other', 0, 1000, T0 + 1)
+    await settle()
+    expect(t.of('summary')[0]?.user).not.toContain('尾')
+    expect(engine.endMinutesJob()?.lines.map((l) => l.text[0])).toEqual(['尾'])
+    store.addFinal('う'.repeat(1100), 'self', 1000, 2000, T0 + 1)
+    t.replies.push(FOLD)
+    await settle()
+    expect(t.of('summary')[1]?.user).toContain('\nOther: 尾')
+    expect(t.of('summary')[1]?.user).not.toContain('(old)')
+  })
+
+  it('restore backlog (SPEC §18.3): replayed oldest first before any fold; End job includes what is left', async () => {
+    const head = `【頭】${'あ'.repeat(1198)}`
+    start({
+      minutesBacklog: [{ text: head, speaker: 'other', at: T0 - 2 }],
+      context: [{ text: 'い'.repeat(300), speaker: 'self', at: T0 - 1 }],
+    })
+    expect(engine.endMinutesJob()?.lines.map((l) => l.text[0])).toEqual(['【', 'い'])
+    t.replies.push('{"minutes":[{"k":"topic","t":"冒頭"}]}')
+    engine.onFinal({ text: 'はい', speaker: 'other', at: T0 })
+    await settle()
+    expect(t.of('summary')).toHaveLength(1)
+    expect(t.of('summary')[0]?.user).toContain('【頭】')
+    expect(rows.flat().map((r) => [r.text, r.at])).toEqual([['冒頭', T0 - 2]])
+    expect(engine.snapshot().minutesThroughAt).toBe(T0 - 2)
+    expect(of('context').at(-1)?.minutesThroughAt).toBe(T0 - 2)
+    expect(engine.endMinutesJob()?.lines.map((l) => l.text[0])).toEqual(['い', 'は'])
+  })
+
+  it('End run and a cue request with one daily call left: only one reaches the provider', async () => {
+    start()
+    engine.onFinal({ text: 'あ'.repeat(120), speaker: 'self', at: T0 })
+    const job = engine.endMinutesJob()!
+    engine.stop()
+    await addUsage(db, Date.now(), caps.dailyCalls - 1, 0)
+    start({ sessionId: 's2' })
+    t.replies.push('{"minutes":[]}', '{"cue":null}')
+    const r = engine.runEndMinutes(job).catch((e: unknown) => e)
+    engine.onFinal({ text: '明日は何時に集合しますか？', speaker: 'other', at: T0 + 10 })
+    engine.onUtteranceEnd(T0 + 10)
+    await settle()
+    await r
+    expect(t.calls).toHaveLength(1)
+    expect((await usageOn(db, Date.now())).llmCalls).toBe(caps.dailyCalls)
+  })
+
+  it('End job: only for a persisted AI session with ≥ 100 new unfolded chars, cue state not off', () => {
+    start()
+    engine.onFinal({ text: '短い', speaker: 'other', at: Date.now() })
+    expect(engine.endMinutesJob()).toBeNull()
+    engine.onFinal({ text: 'あ'.repeat(120), speaker: 'self', at: Date.now() })
+    expect(engine.endMinutesJob()).toMatchObject({ sessionId: 's1', outputLanguage: 'ja' })
+    expect(engine.endMinutesJob()?.lines.map((l) => l.speaker)).toEqual(['other', 'self'])
+    engine.setCueState('off')
+    expect(engine.endMinutesJob()).toBeNull()
+    start({ sessionId: null })
+    engine.onFinal({ text: 'あ'.repeat(120), speaker: 'self', at: Date.now() })
+    expect(engine.endMinutesJob()).toBeNull()
+    start({ minutesThroughAt: Date.now() })
+    engine.onFinal({ text: 'あ'.repeat(120), speaker: 'self', at: Date.now() })
+    expect(engine.endMinutesJob()).toBeNull()
+  })
+
+  it('End run: detached (works after stop), one counted call, rows at the last line; cap/preflight → rejects without a call', async () => {
+    start()
+    engine.onFinal({ text: 'あ'.repeat(120), speaker: 'self', at: T0 + 5 })
+    const job = engine.endMinutesJob()
+    expect(job).not.toBeNull()
+    engine.stop()
+    t.replies.push('{"minutes":[{"k":"todo","t":"自分が見積もりを出す"}]}')
+    const r = engine.runEndMinutes(job!)
+    await settle()
+    expect(await r).toEqual([{ sessionId: 's1', at: T0 + 5, kind: 'todo', text: '自分が見積もりを出す', answer: '' }])
+    expect(t.calls.at(-1)?.system).toContain('{"minutes":[...]}')
+    expect((await usageOn(db, Date.now())).llmCalls).toBe(1)
+    const calls = t.calls.length
+    t.pre = 'noKey'
+    await expect(engine.runEndMinutes(job!)).rejects.toThrow()
+    t.pre = null
+    await addUsage(db, Date.now(), caps.dailyCalls, 0)
+    await expect(engine.runEndMinutes(job!)).rejects.toThrow('cap')
+    expect(t.calls).toHaveLength(calls)
+  })
+
+  it('End run gives up after the timeout', async () => {
+    start()
+    engine.onFinal({ text: 'あ'.repeat(120), speaker: 'self', at: T0 })
+    const job = engine.endMinutesJob()!
+    t.replies.push(new Promise<string>(() => {}))
+    const r = engine.runEndMinutes(job).catch((e: unknown) => e)
+    await settle()
+    await vi.advanceTimersByTimeAsync(END_MINUTES_TIMEOUT_MS)
+    expect(await r).toBeInstanceOf(LlmError)
+  })
+})
+
+const session = (id: string): SessionRow => ({
+  id,
+  modeId: 'conversation',
+  modeName: '会話',
+  startedAt: 0,
+  endedAt: null,
+  lastActiveAt: 0,
+  state: {
+    cueState: 'on',
+    cuePausedUntil: null,
+    summary: '',
+    summarizedThrough: 0,
+    recordingDesired: true,
+    lastRecapAt: null,
+    prepNote: '',
+  },
+  gaps: [],
+  llmCalls: 0,
+  costUsd: 0,
+})
+const row = (sessionId: string, at: number, kind: MinuteRow['kind'], text: string, answer = ''): MinuteRow => ({
+  sessionId,
+  at,
+  kind,
+  text,
+  answer,
+})
+
+describe('storage and export (SPEC §18.3, M7)', () => {
+  it('detail lists rows in time order; append only while the row exists; delete / データ削除 remove them', async () => {
+    await createSession(db, session('a'))
+    expect(await appendMinutesIfSaved(db, [row('a', 20, 'qa', 'Q2'), row('a', 10, 'topic', 'T1')])).toBe(true)
+    expect(await appendMinutesIfSaved(db, [row('gone', 1, 'topic', 'x')])).toBe(false)
+    expect((await sessionDetail(db, 'a'))?.minutes.map((m) => m.text)).toEqual(['T1', 'Q2'])
+    await deleteSession(db, 'a')
+    expect(await db.minutes.count()).toBe(0)
+    await createSession(db, session('b'))
+    await appendMinutesIfSaved(db, [row('b', 1, 'todo', 'D')])
+    await deleteAllData(db)
+    expect(await db.minutes.count()).toBe(0)
+  })
+  it('export has a 議事録 section with Q/A and （未回答）', () => {
+    const s = { modeName: '会話', startedAt: 0, endedAt: 60_000, costUsd: 0, gaps: [] } as unknown as SessionRow
+    const txt = sessionText(
+      s,
+      [],
+      [],
+      [row('x', 0, 'topic', '日程'), row('x', 0, 'qa', '予算は？'), row('x', 0, 'qa', 'いつ？', '月曜')],
+    )
+    expect(txt).toContain('■ 議事録')
+    expect(txt).toMatch(/話題: 日程/)
+    expect(txt).toContain('Q: 予算は？\n　A: （未回答）')
+    expect(txt).toContain('A: 月曜')
+    expect(sessionText(s, [], [])).toContain('■ 議事録\n（なし）')
+  })
+})
+
+describe('glasses 議事録 (SPEC §18.5, M6)', () => {
+  const ctx = (o: Partial<LensContext> = {}): LensContext => ({
+    modes: [conv],
+    sttGaveUp: false,
+    cueVisible: false,
+    cueLastPage: true,
+    historyCount: 0,
+    minutesCount: 3,
+    prepPages: 0,
+    actions: actionsMenu(conv, ''),
+    lensMenu: LENS_MENU,
+    hintPending: false,
+    now: 0,
+    ...o,
+  })
+  const at = (screen: Screen) => ({ screen, modeIndex: 0 })
+  it('menu item after 準備メモ, before 要約; CLICK opens the newest item; scroll pages; CLICK/DOUBLE back', () => {
+    const names = actionsMenu(conv, 'メモ').map(actionItemText)
+    expect(names.slice(names.indexOf('準備メモ'), names.indexOf('要約') + 1)).toEqual(['準備メモ', '議事録', '要約'])
+    const items = ctx().actions
+    const i = items.findIndex((a) => a.kind === 'minutes')
+    expect(reduce(at({ kind: 'menu' }), { kind: 'click', listIndex: i }, ctx()).state.screen).toEqual({
+      kind: 'minutes',
+      index: 0,
+    })
+    const m = at({ kind: 'minutes', index: 0 })
+    expect(reduce(m, { kind: 'scrollDown' }, ctx()).state.screen).toEqual({ kind: 'minutes', index: 1 })
+    expect(reduce(at({ kind: 'minutes', index: 2 }), { kind: 'scrollDown' }, ctx()).state.screen).toEqual({
+      kind: 'minutes',
+      index: 2,
+    })
+    expect(reduce(m, { kind: 'scrollUp' }, ctx()).state.screen).toEqual({ kind: 'minutes', index: 0 })
+    expect(reduce(m, { kind: 'click' }, ctx()).state.screen).toEqual({ kind: 'session' })
+    expect(reduce(m, { kind: 'doubleClick' }, ctx()).state.screen).toEqual({ kind: 'session' })
+  })
+  it('page texts, footer and empty text', () => {
+    expect(minuteText({ kind: 'topic', text: '日程', answer: '' })).toBe('［話題］日程')
+    expect(minuteText({ kind: 'qa', text: '予算は？', answer: '' })).toBe('［質問］予算は？\n［答え］未回答')
+    expect(minuteText({ kind: 'qa', text: 'いつ？', answer: '月曜' })).toBe('［質問］いつ？\n［答え］月曜')
+    expect(minuteText({ kind: 'todo', text: '資料を送る', answer: '' })).toBe('［決定］資料を送る')
+    const view = (screen: Screen, minutes: LensView['minutes']): LensView => ({
+      lens: at(screen),
+      modes: [conv],
+      activeModeName: conv.name,
+      status: null,
+      display: DEFAULT_SETTINGS.display,
+      cue: initialCueView(DEFAULT_SETTINGS.display.cueWidth),
+      transcript: { segments: [], partial: null },
+      quiet: INITIAL_QUIET,
+      now: 0,
+      aperture: 'silent',
+      apertureFrame: 0,
+      history: [],
+      minutes,
+      prepNote: '',
+      actions: [],
+      lensMenu: LENS_MENU,
+    })
+    const f = composeFrame(
+      view({ kind: 'minutes', index: 1 }, [
+        { kind: 'todo', text: '新', answer: '' },
+        { kind: 'topic', text: '旧', answer: '' },
+      ]),
+    )
+    expect(f.text.main).toBe('［話題］旧')
+    expect(f.text.footer).toBe('2/2　スクロールで前後')
+    expect(composeFrame(view({ kind: 'minutes', index: 0 }, [])).text.main).toBe('まだ議事録はありません')
+  })
+})

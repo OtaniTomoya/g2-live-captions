@@ -1,5 +1,5 @@
 import type { LlmRecord, MicSource, SttRecord } from '../config'
-import type { CueRow, CueState, Speaker } from '../db'
+import type { CueRow, CueState, MinuteKind, Speaker } from '../db'
 import type { Mode } from '../modes'
 import type { Severity } from '../status'
 
@@ -36,6 +36,15 @@ export interface LiveCue {
   readonly streaming: boolean
 }
 
+/** Live minutes item (SPEC §18); answer '' = 未回答 for qa. */
+export interface LiveMinute {
+  readonly id: number
+  readonly at: number
+  readonly kind: MinuteKind
+  readonly text: string
+  readonly answer: string
+}
+
 export interface MicFailure {
   readonly message: string
   /** What the user can do, e.g. switch to the phone mic or reconnect the glasses. */
@@ -52,6 +61,8 @@ export interface LiveSession {
   readonly cuePausedUntil: number | null
   /** Oldest first. */
   readonly cues: readonly LiveCue[]
+  /** Minutes (SPEC §18), oldest first, append-only. */
+  readonly minutes: readonly LiveMinute[]
   /** Oldest first; the last line may be partial. */
   readonly transcript: readonly LiveLine[]
   /** Exactly the glasses status line text (composeStatus), '' when none. */
