@@ -222,6 +222,8 @@ export class LifecycleController implements AppController {
   private run: Run | null = null
   /** End in progress (SPEC §10): Start waits and repeated Ends share its result until saving settles. */
   private finalizing: Promise<boolean> | null = null
+  /** Open データ削除 holds (SPEC §11): starts of every kind are refused while > 0. */
+  private startHolds = 0
   /** In-flight live mic switch: same-target calls join it; `prev` is the source confirmed before it. */
   private micSwitch: { run: Run; prev: MicSource; done: Promise<void> } | null = null
   private runGen = 0
@@ -322,12 +324,29 @@ export class LifecycleController implements AppController {
 
   /** Exclusive use (SPEC §17.3): why translation may not start now, or null. */
   translationRefusal(): string | null {
+    if (this.startHolds > 0) return REFUSAL.deleting
     if (this.run || this.finalizing) return REFUSAL.session
     if (this.check) return REFUSAL.selfCheck
     // Main's close after End / 動作チェック never confirmed: translation's own AudioInput does not
     // know the mic may be open, so it must not open it beside main's capture (SPEC §17.3).
     if (this.audio.current.kind === 'closeError') return REFUSAL.micClose
     return null
+  }
+
+  /**
+   * データ削除 (SPEC §11), checked and taken synchronously so no start can slip in between: null while
+   * a session, an End save, 動作チェック or translation exists; otherwise every start (session, 動作チェック,
+   * translation) is refused until the returned release runs (idempotent).
+   */
+  holdStarts(): (() => void) | null {
+    if (this.run || this.finalizing || this.check || this.d.translation?.active()) return null
+    this.startHolds++
+    let held = true
+    return () => {
+      if (!held) return
+      held = false
+      this.startHolds--
+    }
   }
 
   /** Idle main whose last mic close never confirmed (SPEC §17.3): Start CLICK / 再試行 retry the close only. */
@@ -595,6 +614,7 @@ export class LifecycleController implements AppController {
   async startSession(opts: StartOptions, from: 'phone' | 'glasses' = 'phone'): Promise<void> {
     // The previous End may still be saving; if it fails, that session comes back paused (busy).
     if (this.finalizing) await this.finalizing
+    if (this.startHolds > 0) throw new Error(REFUSAL.deleting)
     if (this.d.translation?.active()) throw new Error(REFUSAL.translating)
     if (this.run) throw new Error(START_ERROR.busy)
     if (this.check) throw new Error(START_ERROR.selfCheck)
@@ -1397,6 +1417,7 @@ export class LifecycleController implements AppController {
 
   /** 動作チェック (SPEC §8): settings → glasses → mic → STT → LLM, stops at the first failure. */
   async runSelfCheck(): Promise<void> {
+    if (this.startHolds > 0) throw new Error(REFUSAL.deleting)
     if (this.run) throw new Error(SELF_CHECK_TEXT.busy)
     if (this.d.translation?.active()) throw new Error(REFUSAL.translating)
     if (this.check) return

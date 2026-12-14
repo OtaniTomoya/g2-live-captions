@@ -57,14 +57,30 @@ export class AppStore {
     for (const fn of [...this.listeners]) fn()
   }
 
-  /** Validates + persists; throws (store untouched) when saveSettings refuses. */
-  async saveSettings(next: Settings): Promise<void> {
-    await saveSettings(this.kv, next)
-    this.set({ settings: next })
+  /** Settings writes run one at a time so each update sees the previous one's committed result. */
+  private settingsQueue: Promise<unknown> = Promise.resolve()
+
+  private queueSettings(task: () => Promise<void>): Promise<void> {
+    const p = this.settingsQueue.then(task)
+    this.settingsQueue = p.catch(() => undefined)
+    return p
   }
 
-  async update(fn: (s: Settings) => Settings): Promise<void> {
-    await this.saveSettings(fn(this.data.settings))
+  /** Validates + persists; throws (store untouched) when saveSettings refuses. */
+  saveSettings(next: Settings): Promise<void> {
+    return this.queueSettings(async () => {
+      await saveSettings(this.kv, next)
+      this.set({ settings: next })
+    })
+  }
+
+  /** `fn` runs against the latest committed settings, after every earlier queued write settled. */
+  update(fn: (s: Settings) => Settings): Promise<void> {
+    return this.queueSettings(async () => {
+      const next = fn(this.data.settings)
+      await saveSettings(this.kv, next)
+      this.set({ settings: next })
+    })
   }
 
   async saveMode(m: Mode): Promise<void> {
@@ -95,12 +111,15 @@ export class AppStore {
   }
 
   /** データ削除 (I-146): sessions, modes, usage, settings and keys. Built-in modes are re-seeded. */
-  async deleteAll(): Promise<void> {
-    await deleteAllData(this.db)
-    const ok = await this.kv.set(SETTINGS_STORAGE_KEY, '')
-    if (!ok) throw new Error('settings clear failed')
-    const [modes, sessions] = await Promise.all([loadModes(this.db), listSessions(this.db)])
-    this.set({ settings: parseSettings(''), modes, sessions })
+  deleteAll(): Promise<void> {
+    // Queued with settings writes so a pending auto-save cannot re-write keys after the clear.
+    return this.queueSettings(async () => {
+      await deleteAllData(this.db)
+      const ok = await this.kv.set(SETTINGS_STORAGE_KEY, '')
+      if (!ok) throw new Error('settings clear failed')
+      const [modes, sessions] = await Promise.all([loadModes(this.db), listSessions(this.db)])
+      this.set({ settings: parseSettings(''), modes, sessions })
+    })
   }
 }
 

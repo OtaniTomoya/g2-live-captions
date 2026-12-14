@@ -1,7 +1,7 @@
 import { credentialFor, type LlmRecord, type Settings, type SttRecord, validateSettings } from '../config'
 import { type AppDB, appendCue, appendSegments, createSession, finalizeSession, persists } from '../db'
 import { CAPTIONS_ONLY, CUE_LABEL, isCaptionsOnly, type Mode } from '../modes'
-import { STATUS_TEXT } from '../status'
+import { REFUSAL, STATUS_TEXT } from '../status'
 import type {
   AppController,
   ControllerState,
@@ -58,6 +58,7 @@ export class FakeController implements AppController {
   private step = 0
   private seq = 1
   private selfCheckCancelled = false
+  private holds = 0
 
   constructor(private readonly deps: FakeDeps) {}
 
@@ -91,8 +92,19 @@ export class FakeController implements AppController {
     return isCaptionsOnly({ id }) ? CAPTIONS_ONLY : this.deps.getModes().find((m) => m.id === id)
   }
 
+  holdStarts(): (() => void) | null {
+    if (this.state.live) return null
+    this.holds++
+    let held = true
+    return () => {
+      if (held) this.holds--
+      held = false
+    }
+  }
+
   async startSession(opts: StartOptions): Promise<void> {
     this.record('startSession', opts)
+    if (this.holds > 0) throw new Error(REFUSAL.deleting)
     const mode = this.mode(opts.modeId)
     if (!mode) throw new Error('モードが見つかりません')
     const issues = validateSettings(this.deps.getSettings(), isCaptionsOnly(mode) ? null : 'cues')

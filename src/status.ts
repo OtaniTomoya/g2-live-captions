@@ -97,6 +97,8 @@ export const REFUSAL = {
   selfCheck: '動作チェック中は開始できません',
   /** Main's mic close (after End / 動作チェック) never confirmed: capture may still be open. */
   micClose: 'マイクを閉じられていません（ホームの再試行で閉じてから開始してください）',
+  /** データ削除 in progress (SPEC §11): no start may create a row it would erase. */
+  deleting: 'データを削除中は開始できません',
 } as const
 
 /** One status line on the glasses: the refusal without its parenthesised advice. */

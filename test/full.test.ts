@@ -178,6 +178,29 @@ describe('full build: glasses Start and translation (T1)', () => {
 })
 
 describe('full build: exclusive use (T2)', () => {
+  it('データ削除 hold: refused while live or translating; while held every start is refused (§11)', async () => {
+    const env = setup()
+    await settle()
+    const release = env.main.holdStarts()
+    expect(release).not.toBeNull()
+    await expect(env.main.startSession({ modeId: 'conversation', mic: 'phone' })).rejects.toThrow(REFUSAL.deleting)
+    await expect(env.main.runSelfCheck()).rejects.toThrow(REFUSAL.deleting)
+    await expect(env.translate.start('phone')).rejects.toThrow(REFUSAL.deleting)
+    expect(env.main.getState().live).toBeNull()
+    expect(env.running()).toBe(false)
+    release?.()
+    await env.main.startSession({ modeId: 'conversation', mic: 'phone' })
+    await settle()
+    expect(env.main.holdStarts()).toBeNull()
+  })
+
+  it('データ削除 hold is refused while translating', async () => {
+    const env = setup()
+    await startFromGlasses(env)
+    expect(env.running()).toBe(true)
+    expect(env.main.holdStarts()).toBeNull()
+  })
+
   it('session live → translation start refused with the §17.3 text', async () => {
     const env = setup()
     await settle()

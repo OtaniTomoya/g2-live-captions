@@ -384,6 +384,14 @@ export function DataPage() {
       destructive: true,
     })
     if (!ok) return
+    // Re-check after the confirm (a glasses start may have begun meanwhile) and keep starts out
+    // until the deletion settles, so no running session's row is erased (SPEC §11).
+    const c = env.controller
+    const release = c.holdStarts ? c.holdStarts() : c.getState().live ? null : () => undefined
+    if (!release) {
+      env.overlays.toast('セッションを終了してから削除してください', 'danger')
+      return
+    }
     try {
       await env.store.deleteAll()
       // Drop pushed pages in every tab (e.g. a cached 会話 detail) so deleted data is not shown.
@@ -392,6 +400,8 @@ export function DataPage() {
       openOnboarding(env)
     } catch (e) {
       env.overlays.toast(errorText(e, env), 'danger')
+    } finally {
+      release()
     }
   }
   return (

@@ -2,10 +2,12 @@
 import 'fake-indexeddb/auto'
 import { describe, expect, it } from 'vitest'
 import { activeLlm, type LlmRecord, putRecord, SETTINGS_STORAGE_KEY } from '../src/config'
-import { appendCue, appendSegments, createSession, finalizeSession, listSessions } from '../src/db'
+import { AppDB, appendCue, appendSegments, createSession, finalizeSession, listSessions } from '../src/db'
 import { LLM_EFFORT_UNSUPPORTED } from '../src/llm/check'
 import { NOT_WHITELISTED_MESSAGE } from '../src/providers'
+import { REFUSAL } from '../src/status'
 import { capError } from '../src/ui/settings'
+import { AppStore } from '../src/ui/store'
 import {
   $,
   byText,
@@ -18,6 +20,7 @@ import {
   harness,
   input,
   ion,
+  memStore,
   settle,
   top,
 } from './helpers/ui'
@@ -440,5 +443,67 @@ describe('session cues in detail', () => {
     expect(cues).toContain('［回答］')
     expect(cues).toContain('12%です')
     expect(cues).toContain('控えめ')
+  })
+})
+
+describe('settings writes and data deletion races (PR #9 final review)', () => {
+  it('two auto-saves before the first write lands keep both changes', async () => {
+    const kv = memStore({ [SETTINGS_STORAGE_KEY]: JSON.stringify(configured()) })
+    const store = await AppStore.open(kv, new AppDB(`race-${Date.now()}`))
+    const gates: (() => void)[] = []
+    const set = kv.set
+    kv.set = (k, v) => new Promise((r) => gates.push(() => void set(k, v).then(r)))
+    const a = store.update((s) => ({ ...s, display: { ...s.display, cueWidth: 'narrow' } }))
+    const b = store.update((s) => ({ ...s, display: { ...s.display, quietCues: true } }))
+    await settle()
+    expect(gates).toHaveLength(1) // the second write waits for the first
+    gates.shift()?.()
+    await settle()
+    gates.shift()?.()
+    await Promise.all([a, b])
+    expect(store.get().settings.display).toMatchObject({ cueWidth: 'narrow', quietCues: true })
+    expect(JSON.parse(kv.data[SETTINGS_STORAGE_KEY] ?? '{}').display).toMatchObject({
+      cueWidth: 'narrow',
+      quietCues: true,
+    })
+  })
+
+  it('a refused update does not block later ones', async () => {
+    const kv = memStore({ [SETTINGS_STORAGE_KEY]: JSON.stringify(configured()) })
+    const store = await AppStore.open(kv, new AppDB(`race2-${Date.now()}`))
+    const bad = store.update(() => {
+      throw new Error('no')
+    })
+    const ok = store.update((s) => ({ ...s, appearance: 'dark' }))
+    await expect(bad).rejects.toThrow('no')
+    await ok
+    expect(store.get().settings.appearance).toBe('dark')
+  })
+
+  it('a session started while the deletion confirm is open is not erased; starts wait until deletion ends', async () => {
+    const h = await harness()
+    h.env.nav.selectTab('settings')
+    await settle()
+    await click($('[data-testid="nav-data"]'))
+    const confirm = h.overlays.confirm
+    h.overlays.confirm = async (o) => {
+      await h.controller.startSession({ modeId: 'conversation', mic: 'glasses' })
+      return confirm(o)
+    }
+    await click($('[data-testid="delete-all"]'))
+    expect(h.controller.getState().live).not.toBeNull()
+    expect(h.overlays.toasts.at(-1)).toEqual({ message: 'セッションを終了してから削除してください', tone: 'danger' })
+    expect(h.kv.data[SETTINGS_STORAGE_KEY]).toContain(FAKE_LLM_KEY)
+  })
+
+  it('no start can begin while the deletion runs', async () => {
+    const h = await harness()
+    const release = h.controller.holdStarts()
+    expect(release).not.toBeNull()
+    await expect(h.controller.startSession({ modeId: 'conversation', mic: 'phone' })).rejects.toThrow(REFUSAL.deleting)
+    release?.()
+    release?.()
+    await h.controller.startSession({ modeId: 'conversation', mic: 'phone' })
+    expect(h.controller.holdStarts()).toBeNull()
   })
 })

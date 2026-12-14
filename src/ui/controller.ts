@@ -121,6 +121,12 @@ export interface AppController {
   subscribe(fn: () => void): () => void
   /** Rejects with an Error whose message is user-facing ja (e.g. settings incomplete). */
   startSession(opts: StartOptions): Promise<void>
+  /**
+   * データ削除 (SPEC §11): atomically null while anything runs that writes app data (session, End
+   * save, 動作チェック, translation); else blocks every start until the returned release runs.
+   * Absent: the UI falls back to `getState().live === null`.
+   */
+  holdStarts?(): (() => void) | null
   pause(): Promise<void>
   /** Resumes a paused session or an interrupted (recovered) one. */
   resume(): Promise<void>
