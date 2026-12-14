@@ -99,6 +99,10 @@ export class TranslateController implements AppController {
   private runGen = 0
   private busy = false
   private mic: MicSource
+  /** settings.mic as last seen: only a change of the setting itself moves a running capture. */
+  private settingsMic: MicSource
+  /** True while start() waits for the glasses page: STT/mic changes are left to start(). */
+  private awaitingPage = false
   private partial = ''
   private todayCalls = 0
   private memCalls: { day: string; n: number } = { day: '', n: 0 }
@@ -122,6 +126,7 @@ export class TranslateController implements AppController {
     this.now = d.now ?? Date.now
     this.sttFactory = d.sttFactory ?? defaultSttFactory
     this.mic = d.getSettings().mic
+    this.settingsMic = this.mic
     const transport = d.transport ?? createLlmTransport(d.getSettings)
     this.engine = new TranslationEngine({
       transport,
@@ -225,8 +230,7 @@ export class TranslateController implements AppController {
       this.setStatus('settings', { severity: 'error', text: STATUS_TEXT.settingsMissing })
       throw new Error(START_ERROR.settings)
     }
-    const record = activeStt(settings)
-    if (!record) throw new Error(START_ERROR.settings)
+    if (!activeStt(settings)) throw new Error(START_ERROR.settings)
     const gen = ++this.runGen
     this.busy = true
     this.board = report(report(report(this.board, 'settings', null), 'llm', null), 'mic', null)
@@ -235,11 +239,20 @@ export class TranslateController implements AppController {
     this.partial = ''
     this.running = true
     this.mic = from === 'glasses' ? 'glasses' : settings.mic
+    this.settingsMic = settings.mic
+    this.awaitingPage = true
     this.changed()
     try {
       // The glasses mic needs the start-up page (SPEC §2); never wait forever for it.
       await Promise.race([this.renderer.whenCreated(), new Promise((r) => setTimeout(r, PAGE_WAIT_MS))])
       if (gen !== this.runGen) return
+      this.awaitingPage = false
+      // Settings may have changed during the wait (SPEC §16.1): use the record active now.
+      const record = activeStt(this.d.getSettings())
+      if (!record || validateSttRecord(translationSttRecord(record)).length > 0) {
+        this.setStatus('settings', { severity: 'error', text: STATUS_TEXT.settingsMissing })
+        throw new Error(START_ERROR.settings)
+      }
       const stt = await this.startStt(record)
       // Stale run: touch only our own engine. stop() already detached and stopped it unless it is
       // still current; a newer run's engine and mic are never touched (its mic run aborted ours).
@@ -253,7 +266,10 @@ export class TranslateController implements AppController {
       }
       throw e
     } finally {
-      if (gen === this.runGen) this.busy = false
+      if (gen === this.runGen) {
+        this.busy = false
+        this.awaitingPage = false
+      }
       this.changed()
     }
   }
@@ -263,6 +279,7 @@ export class TranslateController implements AppController {
     const gen = ++this.runGen
     this.running = false
     this.busy = true
+    this.awaitingPage = false
     this.clearIdle()
     // Pending speech is discarded on stop (no request after the user asked to stop).
     this.units.reset()
@@ -285,10 +302,19 @@ export class TranslateController implements AppController {
     }
   }
 
+  /** Mid-run: audio only. While start() waits for the page, start() opens the chosen source. */
   async setMic(source: MicSource): Promise<void> {
+    const prev = this.mic
+    const gen = this.runGen
     this.mic = source
     this.changed()
-    if (this.running && this.audio) await this.audio.switchSource(source)
+    if (!this.running || !this.audio || this.awaitingPage) return
+    const ok = await this.audio.switchSource(source)
+    // Old mic could not be closed, so the new one was never opened: show what is still capturing.
+    if (!ok && gen === this.runGen && this.mic === source && this.audio.current.kind === 'closeError') {
+      this.mic = prev
+      this.changed()
+    }
   }
 
   /** LONG_PRESS / phone: fresh STT connection (also leaves sttGaveUp). */
@@ -410,6 +436,8 @@ export class TranslateController implements AppController {
 
   private async onSettingsChanged(): Promise<void> {
     const s = this.d.getSettings()
+    const micChanged = s.mic !== this.settingsMic
+    this.settingsMic = s.mic
     if (!this.running) {
       this.mic = s.mic
       if (pickStatus(this.board)?.status.text === STATUS_TEXT.settingsMissing && validateSettings(s, true).length === 0)
@@ -425,7 +453,12 @@ export class TranslateController implements AppController {
       this.setStatus('settings', { severity: 'error', text: STATUS_TEXT.settingsMissing })
       return
     }
-    if (sttKey(r) !== this.sttRecordKey) await this.startStt(r)
+    await Promise.all([
+      // Mic chosen on any screen (e.g. 設定 → 音声認識) moves the running capture (SPEC §16.1).
+      micChanged && s.mic !== this.mic ? this.setMic(s.mic) : undefined,
+      // During the page wait start() reads the record active after the wait.
+      !this.awaitingPage && sttKey(r) !== this.sttRecordKey ? this.startStt(r) : undefined,
+    ])
   }
 
   private async onLensInput(input: LensInput): Promise<void> {

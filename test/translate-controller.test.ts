@@ -30,10 +30,10 @@ afterEach(async () => {
   }
 })
 
-function setup(o: { settings?: Settings; bridge?: boolean; resumeCheckMs?: number } = {}) {
+function setup(o: { settings?: Settings; bridge?: boolean; resumeCheckMs?: number; holdPage?: boolean } = {}) {
   let settings = o.settings ?? configured()
   const listeners = new Set<() => void>()
-  const fb = fakeBridge()
+  const fb = fakeBridge({ holdPage: o.holdPage ?? false })
   const db = new AppDB(`tr-${Math.random()}`)
   dbs.push(db)
   const stts: FakeStt[] = []
@@ -176,6 +176,81 @@ describe('TranslateController', () => {
     expect(stts[0]?.stopped).toBe(1)
     await c.setMic('phone')
     expect(fb.audio.at(-1)).toMatchObject({ open: true })
+  })
+
+  it('STT record edited while start waits for the glasses page: the run uses the edited record', async () => {
+    const { c, fb, stts, setSettings } = setup({ holdPage: true })
+    const startP = c.start('phone')
+    await settle()
+    const s = configured()
+    const r = s.sttProviders[0]
+    if (!r) throw new Error('no stt')
+    setSettings({ ...s, sttProviders: [{ ...r, model: 'nova-3-general' }] })
+    await settle()
+    fb.releasePage()
+    await startP
+    await settle()
+    const live = stts.filter((x) => x.stopped === 0)
+    expect(live).toHaveLength(1)
+    expect(live[0]?.record.model).toBe('nova-3-general')
+    expect(c.getTranslateState()).toMatchObject({ running: true, busy: false })
+    // Pushed audio reaches the edited engine.
+    fb.audioFrame()
+    expect(live[0]?.pushed.length).toBe(1)
+  })
+
+  it('STT record made unusable while start waits for the page: start refused, nothing left running', async () => {
+    const { c, fb, stts, setSettings } = setup({ holdPage: true })
+    const startP = c.start('phone').catch((e: unknown) => e)
+    await settle()
+    const cur = configured()
+    setSettings(deleteRecord(cur, 'stt', cur.activeSttId ?? ''))
+    await settle()
+    fb.releasePage()
+    await startP
+    await settle()
+    expect(stts.every((x) => x.stopped >= x.started)).toBe(true)
+    expect(fb.audio.filter((a) => a.open)).toHaveLength(0)
+    expect(c.getTranslateState()).toMatchObject({ running: false, statusLine: STATUS_TEXT.settingsMissing })
+  })
+
+  it('mic changed in settings (音声認識 screen) during a run switches the capture; unrelated saves do not', async () => {
+    const { c, fb, setSettings } = setup({ settings: configured({ mic: 'glasses' }) })
+    await c.start('phone')
+    expect(fb.audio.at(-1)).toMatchObject({ open: true, source: 'glasses' })
+    setSettings(configured({ mic: 'phone' }))
+    await settle()
+    expect(fb.audio.at(-1)).toMatchObject({ open: true, source: 'phone' })
+    expect(c.getTranslateState().mic).toBe('phone')
+    await c.stop()
+    // Glasses-started run keeps the glasses mic when some other setting is saved.
+    await c.start('glasses')
+    const n = fb.audio.length
+    const s = configured({ mic: 'phone' })
+    setSettings({ ...s, caps: { ...s.caps, dailyCalls: s.caps.dailyCalls + 1 } })
+    await settle()
+    expect(fb.audio.length).toBe(n)
+    expect(c.getTranslateState().mic).toBe('glasses')
+  })
+
+  it('setMic whose close of the old mic fails (closeError) keeps showing the old source', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      const { c, fb } = setup({ settings: configured({ mic: 'glasses' }) })
+      const startP = c.start('phone')
+      await vi.advanceTimersByTimeAsync(10)
+      await startP
+      fb.setFailClose(true)
+      const p = c.setMic('phone')
+      await vi.advanceTimersByTimeAsync(3000)
+      await p
+      expect(fb.audio.filter((a) => a.open && a.source === 'phone')).toHaveLength(0)
+      expect(c.getTranslateState()).toMatchObject({ mic: 'glasses', statusLine: STATUS_TEXT.micCloseError })
+      fb.setFailClose(false)
+      await c.stop()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('foreground: a mic that reads on but gets no frames, or is noAudio, is reopened', async () => {

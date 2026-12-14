@@ -12,7 +12,7 @@ export class FakeStt implements SttEngine {
   restarted = 0
   pushed: PcmFrame[] = []
   constructor(
-    readonly record: { languageMode: string },
+    readonly record: { languageMode: string; model?: string },
     readonly emit: (e: SttEvent) => void,
     readonly tuning: SttTuning,
   ) {}
@@ -54,7 +54,7 @@ export class StubTransport implements LlmTransport {
   }
 }
 
-export function fakeBridge() {
+export function fakeBridge(o: { holdPage?: boolean } = {}) {
   const handlers = new Set<(e: EvenHubEvent) => void>()
   const audio: { open: boolean; source?: unknown }[] = []
   const pages: string[] = []
@@ -63,9 +63,15 @@ export function fakeBridge() {
   /** While set, mic opens wait for it (an open still pending in the bridge). */
   let gate: Promise<void> | null = null
   let openGate = () => {}
+  /** While set, the start-up page create waits for it (glasses page not up yet). */
+  let releasePage = () => {}
+  const pageGate = o.holdPage ? new Promise<void>((r) => (releasePage = r)) : null
+  /** While true, every mic close fails (bridge returns false). */
+  let failClose = false
   const bridge = {
     async createStartUpPageContainer() {
       pages.push('create')
+      if (pageGate) await pageGate
       return StartUpPageCreateResult.success
     },
     async rebuildPageContainer() {
@@ -82,7 +88,7 @@ export function fakeBridge() {
     async audioControl(open: boolean, source?: unknown) {
       audio.push({ open, source })
       if (open && gate) await gate
-      return true
+      return open || !failClose
     },
     onEvenHubEvent(cb: (e: EvenHubEvent) => void) {
       handlers.add(cb)
@@ -118,6 +124,10 @@ export function fakeBridge() {
     audioFrame,
     holdMicOpen,
     releaseMicOpen: () => openGate(),
+    releasePage: () => releasePage(),
+    setFailClose: (v: boolean) => {
+      failClose = v
+    },
     shutdowns: () => shutdowns,
   }
 }
