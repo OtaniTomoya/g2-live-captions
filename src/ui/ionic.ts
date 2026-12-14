@@ -165,6 +165,35 @@ export function applyAppearance(pref: 'light' | 'dark' | 'auto'): void {
   document.documentElement.classList.toggle('ion-palette-dark', dark)
 }
 
+/** Keep the delay visible until the non-cancellable native write actually finishes. */
+export async function slowWrite(write: Promise<boolean>): Promise<void> {
+  const toast = await toastController.create({
+    message: '設定の保存が完了していません。Evenアプリとの接続を確認してください。',
+    position: 'top',
+    duration: 0,
+  })
+  await toast.present()
+  try {
+    await write
+  } finally {
+    await toast.dismiss()
+  }
+}
+
+export const confirmAction: Overlays['confirm'] = async ({ header, message, confirm, destructive }) => {
+  const a = await alertController.create({
+    header,
+    message,
+    buttons: [
+      { text: 'キャンセル', role: 'cancel' },
+      { text: confirm, role: destructive ? 'destructive' : 'confirm' },
+    ],
+  })
+  await a.present()
+  const { role } = await a.onDidDismiss()
+  return role === 'destructive' || role === 'confirm'
+}
+
 export function ionicOverlays(getEnv: () => Env): Overlays {
   return {
     toast(message, tone = 'medium') {
@@ -172,19 +201,7 @@ export function ionicOverlays(getEnv: () => Env): Overlays {
         .create({ message, duration: 2200, position: 'top', ...(tone === 'medium' ? {} : { color: tone }) })
         .then((t) => t.present())
     },
-    async confirm({ header, message, confirm, destructive }) {
-      const a = await alertController.create({
-        header,
-        message,
-        buttons: [
-          { text: 'キャンセル', role: 'cancel' },
-          { text: confirm, role: destructive ? 'destructive' : 'confirm' },
-        ],
-      })
-      await a.present()
-      const { role } = await a.onDidDismiss()
-      return role === 'destructive' || role === 'confirm'
-    },
+    confirm: confirmAction,
     async ask({ header, message, buttons }) {
       let chosen: string | null = null
       const a = await alertController.create({

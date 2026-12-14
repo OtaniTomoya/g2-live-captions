@@ -1,0 +1,574 @@
+// @vitest-environment happy-dom
+import 'fake-indexeddb/auto'
+import { EvenAppBridge, EvenAppMethod, OsEventTypeList } from '@evenrealities/even_hub_sdk'
+import { render } from 'preact'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { SETTINGS_STORAGE_KEY } from '../src/config'
+import { AppDB } from '../src/db'
+import { LifecycleController } from '../src/lifecycle/controller'
+import { boot, bridgeKeyValueStore } from '../src/main'
+import { STATUS_TEXT } from '../src/status'
+import type { AppDeps } from '../src/ui/app'
+import { AppStore } from '../src/ui/store'
+import { fakeBridge } from './helpers/lifecycle'
+
+const { wait, mounted, confirmAction, slowWrite } = vi.hoisted(() => ({
+  wait: vi.fn(),
+  mounted: vi.fn(),
+  confirmAction: vi.fn(),
+  slowWrite: vi.fn(async () => {}),
+}))
+vi.mock('@evenrealities/even_hub_sdk', async (original) => ({
+  ...(await original<typeof import('@evenrealities/even_hub_sdk')>()),
+  waitForEvenAppBridge: wait,
+}))
+vi.mock('../src/ui/ionic', () => ({
+  setupIonic: vi.fn(),
+  applyAppearance: vi.fn(),
+  ionicOverlays: vi.fn(),
+  confirmAction,
+  slowWrite,
+}))
+vi.mock('../src/ui/app', async (original) => ({
+  ...(await original<typeof import('../src/ui/app')>()),
+  mountApp: mounted,
+}))
+
+let root: HTMLElement
+function fixture(holdPage = false) {
+  const fb = fakeBridge({ holdPage })
+  const bridge = {
+    ...fb.bridge,
+    callEvenApp: vi.fn<() => Promise<unknown>>().mockResolvedValue(''),
+    setLocalStorage: vi.fn().mockResolvedValue(true),
+    onEvenHubEvent: vi.fn(fb.bridge.onEvenHubEvent),
+  }
+  wait.mockResolvedValue(bridge)
+  return { fb, bridge }
+}
+function data(): AppDeps {
+  expect(mounted).toHaveBeenCalledTimes(1)
+  return mounted.mock.calls[0]?.[1]
+}
+function button(label = '再試行') {
+  const el = Array.from(root.querySelectorAll<HTMLElement>('ion-button')).find((b) => b.textContent === label)
+  if (!el) throw new Error('startup button missing')
+  return el
+}
+const shows = (text: string) => vi.waitFor(() => expect(root.textContent).toContain(text))
+
+beforeEach(() => {
+  vi.stubGlobal('flutter_inappwebview', { callHandler: vi.fn() })
+  root = document.createElement('div')
+  document.body.appendChild(root)
+  vi.spyOn(document, 'addEventListener')
+})
+afterEach(async () => {
+  vi.useRealTimers()
+  for (const [name, cb] of vi.mocked(document.addEventListener).mock.calls) {
+    if (name === 'visibilitychange') document.removeEventListener(name, cb)
+  }
+  for (const [, deps] of mounted.mock.calls) {
+    await deps.translate?.dispose()
+    await deps.controller.dispose?.()
+    await deps.store.db.delete()
+  }
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  vi.resetAllMocks()
+  render(null, root)
+  root.remove()
+  history.replaceState(null, '', '/')
+})
+
+it.each([5900, 6100, 60000])(
+  'waits %i ms for the real bridge without ever entering demo or storing browser settings',
+  async (ms) => {
+    const { bridge } = fixture()
+    const localWrite = vi.spyOn(Storage.prototype, 'setItem')
+    let resolve!: (b: typeof bridge) => void
+    wait.mockReturnValueOnce(
+      new Promise((r) => {
+        resolve = r
+      }),
+    )
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const task = boot(root)
+    await vi.advanceTimersByTimeAsync(ms)
+    expect(root.textContent).toContain('Evenアプリ')
+    expect(root.textContent?.includes('再試行')).toBe(ms >= 6000)
+    expect(mounted).not.toHaveBeenCalled()
+    expect(bridge.onEvenHubEvent).not.toHaveBeenCalled()
+    vi.useRealTimers()
+    resolve(bridge)
+    await task
+    expect(data().controller.demo).toBeFalsy()
+    expect(bridge.callEvenApp).toHaveBeenCalledWith(EvenAppMethod.GetLocalStorage, { key: SETTINGS_STORAGE_KEY })
+    expect(bridge.onEvenHubEvent).toHaveBeenCalledTimes(1)
+    expect(localWrite).not.toHaveBeenCalled()
+  },
+)
+
+it('waits for the native handler even when the SDK wrapper is already ready', async () => {
+  const { bridge } = fixture()
+  vi.stubGlobal('flutter_inappwebview', undefined)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const task = boot(root)
+  await vi.advanceTimersByTimeAsync(6100)
+  const message = root.textContent
+  const reads = bridge.callEvenApp.mock.calls.length
+  vi.stubGlobal('flutter_inappwebview', { callHandler: vi.fn() })
+  await vi.advanceTimersByTimeAsync(1100)
+  vi.useRealTimers()
+  await task
+  expect(message).toContain('Evenアプリとの接続を待っています')
+  expect(reads).toBe(0)
+  expect(bridge.onEvenHubEvent).toHaveBeenCalledTimes(1)
+  expect(mounted).toHaveBeenCalledTimes(1)
+})
+
+it('offers retry on a rejected bridge without showing raw errors', async () => {
+  wait.mockRejectedValueOnce(new Error('internal detail'))
+  await boot(root)
+  expect(root.textContent).not.toContain('internal detail')
+  expect(button()).toBeDefined()
+  expect(mounted).not.toHaveBeenCalled()
+})
+
+it.each(['unavailable', 'reject', 'hang'])(
+  'recovers once from a settings read failure (%s) without overwriting existing settings',
+  async (failure) => {
+    const { bridge, fb } = fixture()
+    let release = () => {}
+    if (failure === 'hang') {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      bridge.callEvenApp.mockReturnValueOnce(
+        new Promise((resolve) => {
+          release = () => resolve('')
+        }),
+      )
+    } else if (failure === 'reject') bridge.callEvenApp.mockRejectedValueOnce(new Error('internal detail'))
+    else bridge.callEvenApp.mockResolvedValueOnce(undefined)
+    bridge.callEvenApp.mockResolvedValue('{"onboarded":true}')
+    const task = boot(root)
+    if (failure === 'hang') {
+      await vi.waitFor(() => expect(bridge.callEvenApp).toHaveBeenCalled())
+      await vi.advanceTimersByTimeAsync(10100)
+      vi.useRealTimers()
+    }
+    await shows('再試行')
+    expect(root.textContent).not.toContain('internal detail')
+    expect(root.textContent).not.toContain('初期化')
+    expect(bridge.setLocalStorage).not.toHaveBeenCalled()
+    expect(mounted).not.toHaveBeenCalled()
+    expect(fb.audio).toEqual([])
+    await vi.waitFor(() => expect(fb.lensText()).toContain(STATUS_TEXT.startupFailed))
+    const retry = button()
+    retry.click()
+    retry.click()
+    await task
+    release()
+    await vi.waitFor(() => expect(fb.pages).toContain('rebuild'))
+    expect(data().store.get().settings.onboarded).toBe(true)
+    expect(fb.pages.filter((p) => p === 'create')).toHaveLength(1)
+    expect(bridge.onEvenHubEvent).toHaveBeenCalledTimes(1)
+    expect(bridge.setLocalStorage).not.toHaveBeenCalled()
+    expect(
+      vi.mocked(document.addEventListener).mock.calls.filter(([name]) => name === 'visibilitychange'),
+    ).toHaveLength(1)
+  },
+)
+
+it('allows exit but not microphone or session start from the startup error screen', async () => {
+  const { bridge, fb } = fixture()
+  const shutdown = vi.spyOn(bridge, 'shutDownPageContainer').mockResolvedValue(false)
+  vi.spyOn(indexedDB, 'open').mockImplementationOnce(() => {
+    throw new DOMException('cannot open', 'SecurityError')
+  })
+  const task = boot(root)
+  await shows('再試行')
+  expect(mounted).not.toHaveBeenCalled()
+  fb.gesture(OsEventTypeList.CLICK_EVENT)
+  fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
+  const exitRequests = shutdown.mock.calls.length
+  expect(fb.audio).toEqual([])
+  expect(bridge.setLocalStorage).not.toHaveBeenCalled()
+  button().click()
+  await task
+  expect(data().store.get().modes.length).toBeGreaterThan(1)
+  expect(exitRequests).toBe(1)
+  expect(shutdown).toHaveBeenCalledWith(1)
+  expect(bridge.onEvenHubEvent).toHaveBeenCalledTimes(1)
+  fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
+  await vi.waitFor(() => expect(shutdown).toHaveBeenCalledTimes(2))
+})
+
+it('waits for the glasses warning write before starting, including after a connection delay', async () => {
+  const { bridge, fb } = fixture(true)
+  const shutdown = vi.spyOn(bridge, 'shutDownPageContainer').mockResolvedValue(false)
+  bridge.callEvenApp.mockRejectedValueOnce(new Error('read'))
+  const task = boot(root)
+  await shows('再試行')
+  expect(fb.pages).toEqual(['create'])
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  button().click()
+  await shows('グラスの画面')
+  await vi.advanceTimersByTimeAsync(12000)
+  vi.useRealTimers()
+  try {
+    await shows('グラスからの応答')
+    expect(button()).toBeDefined()
+    expect(fb.pages).toEqual(['create'])
+    expect(mounted).not.toHaveBeenCalled()
+    expect(fb.audio).toEqual([])
+    fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
+    expect(shutdown).toHaveBeenCalledExactlyOnceWith(1)
+  } finally {
+    fb.releasePage()
+    await task
+  }
+  await vi.waitFor(() => expect(fb.pages).toContain('rebuild'))
+  expect(fb.pages.filter((p) => p === 'create')).toHaveLength(1)
+  expect(mounted).toHaveBeenCalledTimes(1)
+})
+
+it('keeps only exit enabled until a successful rebuild actually replaces the warning', async () => {
+  const { bridge, fb } = fixture()
+  const start = vi.spyOn(LifecycleController.prototype, 'startSession').mockResolvedValue(undefined)
+  const shutdown = vi.spyOn(bridge, 'shutDownPageContainer').mockResolvedValue(false)
+  bridge.callEvenApp
+    .mockRejectedValueOnce(new Error('read'))
+    .mockResolvedValue('{"onboarded":true,"lensHintSeen":true}')
+  let release!: () => void
+  const paused = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const rebuild = vi
+    .spyOn(bridge, 'rebuildPageContainer')
+    .mockResolvedValueOnce(false)
+    .mockImplementationOnce(async (page) => {
+      await paused
+      return fb.bridge.rebuildPageContainer(page)
+    })
+  const task = boot(root)
+  await shows('再試行')
+  await vi.waitFor(() => expect(fb.lensText()).toContain(STATUS_TEXT.startupFailed))
+  button().click()
+  await vi.waitFor(() => expect(rebuild).toHaveBeenCalledTimes(2))
+  try {
+    fb.gesture(OsEventTypeList.CLICK_EVENT)
+    fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
+    await vi.waitFor(() => expect(shutdown).toHaveBeenCalledExactlyOnceWith(1))
+    expect(start).not.toHaveBeenCalled()
+    expect(fb.audio).toEqual([])
+    expect(mounted).not.toHaveBeenCalled()
+  } finally {
+    release()
+    await task
+  }
+  fb.gesture(OsEventTypeList.CLICK_EVENT)
+  await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(1))
+  expect(bridge.onEvenHubEvent).toHaveBeenCalledTimes(1)
+})
+
+it('replaces the warning directly with the restored paused page before enabling resume', async () => {
+  const { bridge, fb } = fixture()
+  const db = new AppDB()
+  await db.sessions.add({
+    id: 'previous',
+    modeId: 'conversation',
+    modeName: '会話',
+    startedAt: 1,
+    endedAt: null,
+    lastActiveAt: 2,
+    state: {
+      cueState: 'on',
+      cuePausedUntil: null,
+      summary: '',
+      summarizedThrough: 0,
+      recordingDesired: false,
+      lastRecapAt: null,
+      prepNote: '',
+    },
+    gaps: [],
+    llmCalls: 0,
+    costUsd: 0,
+  })
+  db.close()
+  bridge.callEvenApp.mockRejectedValueOnce(new Error('read'))
+  const resume = vi.spyOn(LifecycleController.prototype, 'resume').mockResolvedValue(undefined)
+  let release!: () => void
+  const paused = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const rebuild = vi.spyOn(bridge, 'rebuildPageContainer').mockImplementationOnce(async (page) => {
+    await paused
+    return fb.bridge.rebuildPageContainer(page)
+  })
+  const task = boot(root)
+  await shows('再試行')
+  await vi.waitFor(() => expect(fb.lensText()).toContain(STATUS_TEXT.startupFailed))
+  button().click()
+  await vi.waitFor(() => expect(rebuild).toHaveBeenCalled())
+  try {
+    fb.gesture(OsEventTypeList.CLICK_EVENT)
+    expect(resume).not.toHaveBeenCalled()
+    const page = rebuild.mock.calls[0]?.[0].textObject?.map((t) => t.content).join('') ?? ''
+    expect(page).toContain('一時停止中')
+    expect(page.length).toBeLessThanOrEqual(1000)
+  } finally {
+    release()
+    await task
+  }
+  expect(data().controller.getState().live).toMatchObject({ id: 'previous', phase: 'paused' })
+  fb.gesture(OsEventTypeList.CLICK_EVENT)
+  await vi.waitFor(() => expect(resume).toHaveBeenCalledExactlyOnceWith('glasses'))
+  expect(rebuild).toHaveBeenCalledTimes(1)
+  expect(fb.pages.filter((p) => p === 'create')).toHaveLength(1)
+})
+
+it('reuses the only pending open while an old database connection blocks the upgrade', async () => {
+  const { bridge } = fixture()
+  const legacy = await new Promise<IDBDatabase>((resolve, reject) => {
+    const req = indexedDB.open('g2lc', 1)
+    req.onsuccess = () => resolve(req.result)
+    req.onerror = () => reject(req.error)
+  })
+  const opening = vi.spyOn(AppDB.prototype, 'open')
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const task = boot(root)
+  await vi.waitFor(() => expect(opening).toHaveBeenCalled())
+  const first = opening.mock.contexts[0] as AppDB
+  await vi.advanceTimersByTimeAsync(10100)
+  button().click()
+  await vi.advanceTimersByTimeAsync(10100)
+  vi.useRealTimers()
+  legacy.close()
+  try {
+    await shows('再試行')
+    button().click()
+    await task
+    expect(data().store.db.isOpen()).toBe(true)
+    expect(bridge.onEvenHubEvent).toHaveBeenCalledTimes(1)
+    expect(opening).toHaveBeenCalledTimes(1)
+    expect(data().store.db).toBe(first)
+  } finally {
+    first.close()
+  }
+})
+
+it('rolls back a partial first-run seed and retries the database on the phone', async () => {
+  const { bridge } = fixture()
+  bridge.callEvenApp.mockResolvedValue(null)
+  const open = AppStore.open
+  vi.spyOn(AppStore, 'open').mockImplementationOnce(async (kv, db) => {
+    vi.spyOn(db.modes, 'bulkPut').mockImplementationOnce((async (rows: Parameters<typeof db.modes.bulkPut>[0]) => {
+      if (rows[0]) await db.modes.put(rows[0])
+      throw new Error('QuotaExceededError')
+    }) as never)
+    return open(kv, db)
+  })
+  const task = boot(root)
+  await shows('再試行')
+  expect(mounted).not.toHaveBeenCalled()
+  expect(bridge.setLocalStorage).not.toHaveBeenCalled()
+  const snapshot = new AppDB('g2lc')
+  try {
+    expect(await snapshot.modes.count()).toBe(0)
+  } finally {
+    snapshot.close()
+  }
+  button().click()
+  await task
+  expect(data().store.get().modes.length).toBeGreaterThan(1)
+})
+
+it('requires explicit confirmation to reset broken settings, and handles a failed write', async () => {
+  const { bridge } = fixture()
+  bridge.callEvenApp.mockResolvedValue('{bad')
+  confirmAction.mockResolvedValueOnce(false).mockResolvedValue(true)
+  bridge.setLocalStorage.mockResolvedValueOnce(false)
+  const task = boot(root)
+  await shows('設定を初期化')
+  button('設定を初期化').click()
+  await vi.waitFor(() => expect(bridge.callEvenApp).toHaveBeenCalledTimes(2))
+  expect(bridge.setLocalStorage).not.toHaveBeenCalled()
+  button('設定を初期化').click()
+  await shows('空き容量')
+  expect(bridge.setLocalStorage).toHaveBeenCalledWith(SETTINGS_STORAGE_KEY, expect.stringContaining('"resetId"'))
+  expect(mounted).not.toHaveBeenCalled()
+  bridge.callEvenApp.mockResolvedValue('{"onboarded":true}')
+  button().click()
+  await task
+  expect(data().store.get().settings.onboarded).toBe(true)
+})
+
+it('can reset a confirmed broken document without resetting unrelated storage', async () => {
+  const { bridge } = fixture()
+  let value = '[]'
+  bridge.callEvenApp.mockImplementation(async () => value)
+  bridge.setLocalStorage.mockImplementation(async (_: string, next: string) => {
+    value = next
+    return true
+  })
+  confirmAction.mockResolvedValue(true)
+  const task = boot(root)
+  await shows('設定を初期化')
+  button('設定を初期化').click()
+  await task
+  expect(bridge.setLocalStorage).toHaveBeenCalledExactlyOnceWith(SETTINGS_STORAGE_KEY, value)
+  expect(JSON.parse(value)).toEqual({ version: 2, resetId: expect.any(String) })
+  expect(data().store.get().settings.onboarded).toBe(false)
+})
+
+it('does not overwrite a previously unreadable document that appeared after a first-launch read', async () => {
+  const { bridge } = fixture()
+  bridge.callEvenApp.mockResolvedValueOnce('').mockResolvedValue('{"onboarded":true}')
+  const kv = bridgeKeyValueStore(bridge)
+  expect(await kv.get(SETTINGS_STORAGE_KEY)).toBe('')
+  expect(await kv.set(SETTINGS_STORAGE_KEY, '{}')).toBe(false)
+  expect(bridge.setLocalStorage).not.toHaveBeenCalled()
+})
+
+it('does not reopen settings while a confirmed reset is still pending', async () => {
+  const { bridge } = fixture()
+  let value = '[]'
+  bridge.callEvenApp.mockImplementation(async () => value)
+  let release!: () => void
+  const paused = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  bridge.setLocalStorage.mockImplementation(async (_: string, next: string) => {
+    await paused
+    value = next
+    return true
+  })
+  confirmAction.mockResolvedValue(true)
+  const task = boot(root)
+  await shows('設定を初期化')
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  button('設定を初期化').click()
+  await vi.advanceTimersByTimeAsync(20100)
+  vi.useRealTimers()
+  expect(mounted).not.toHaveBeenCalled()
+  expect(root.textContent).toContain('初期化の結果を確認')
+  expect(slowWrite).not.toHaveBeenCalled()
+  release()
+  await task
+  expect(data().store.get().settings.onboarded).toBe(false)
+  expect(bridge.setLocalStorage).toHaveBeenCalledTimes(1)
+})
+
+it('can independently verify an applied reset with a lost acknowledgment, never by treating a missing value as success', async () => {
+  const { bridge } = fixture()
+  let value: unknown = '[]'
+  bridge.callEvenApp.mockImplementation(async () => value)
+  let release!: (ok: boolean) => void
+  bridge.setLocalStorage.mockImplementation(
+    () =>
+      new Promise<boolean>((resolve) => {
+        release = resolve
+      }),
+  )
+  confirmAction.mockResolvedValue(true)
+  const task = boot(root)
+  await shows('設定を初期化')
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  button('設定を初期化').click()
+  await vi.advanceTimersByTimeAsync(11000)
+  vi.useRealTimers()
+  const marker = bridge.setLocalStorage.mock.calls[0]?.[1]
+  const label = '初期化の結果を確認'
+  const partial = JSON.stringify({ ...JSON.parse(marker), llmProviders: [{ old: true }] })
+  for (const absent of [undefined, null, '', '{"version":2,"resetId":"unrelated"}', partial]) {
+    value = absent
+    button(label).click()
+    await shows(label)
+    expect(mounted).not.toHaveBeenCalled()
+  }
+  value = marker
+  button(label).click()
+  await task
+  release(false)
+  await Promise.resolve()
+  expect(data().store.get().settings.onboarded).toBe(false)
+  expect(bridge.setLocalStorage).toHaveBeenCalledTimes(1)
+  expect(bridge.onEvenHubEvent).toHaveBeenCalledTimes(1)
+})
+
+it('uses the pinned SDK storage request shape while keeping a missing handler distinct from empty data', async () => {
+  const { bridge } = fixture()
+  bridge.callEvenApp.mockResolvedValue(undefined)
+  expect(await EvenAppBridge.prototype.getLocalStorage.call(bridge, SETTINGS_STORAGE_KEY)).toBe('')
+  await expect(bridgeKeyValueStore(bridge).get(SETTINGS_STORAGE_KEY)).rejects.toThrow()
+  expect(bridge.callEvenApp.mock.calls[0]).toEqual([EvenAppMethod.GetLocalStorage, { key: SETTINGS_STORAGE_KEY }])
+  expect(bridge.callEvenApp.mock.calls[1]).toEqual(bridge.callEvenApp.mock.calls[0])
+})
+
+it('keeps a slow native save ahead of a queued deletion so deleted settings cannot reappear', async () => {
+  const { bridge } = fixture()
+  let value = '{"onboarded":true}'
+  bridge.callEvenApp.mockImplementation(async () => value)
+  let release!: () => void
+  const paused = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  bridge.setLocalStorage.mockImplementation(async (_: string, next: string) => {
+    if (next) await paused
+    value = next
+    return true
+  })
+  await boot(root)
+  const { store } = data()
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const save = store
+    .update((s) => ({ ...s, appearance: 'dark' }))
+    .then(
+      () => true,
+      () => false,
+    )
+  const clear = store.deleteAll()
+  await vi.advanceTimersByTimeAsync(10100)
+  vi.useRealTimers()
+  const pendingCalls = bridge.setLocalStorage.mock.calls.length
+  release()
+  await clear
+  expect(await save).toBe(true)
+  expect(pendingCalls).toBe(1)
+  expect(slowWrite).toHaveBeenCalledTimes(1)
+  expect(bridge.setLocalStorage).toHaveBeenCalledTimes(2)
+  expect(value).toBe('')
+})
+
+it('does not report a save that the native store acknowledged but did not persist', async () => {
+  const { bridge } = fixture()
+  await boot(root)
+  const { store } = data()
+  await expect(store.update((s) => ({ ...s, appearance: 'dark' }))).rejects.toThrow('保存できません')
+  expect(store.get().settings.appearance).toBe('auto')
+  expect(bridge.setLocalStorage).toHaveBeenCalledTimes(1)
+})
+
+it('does not claim success or leave a timer behind if the read-back hangs', async () => {
+  const { bridge } = fixture()
+  const kv = bridgeKeyValueStore(bridge)
+  await kv.get(SETTINGS_STORAGE_KEY)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  bridge.callEvenApp.mockResolvedValueOnce('').mockReturnValueOnce(new Promise(() => {}))
+  const save = kv.set(SETTINGS_STORAGE_KEY, '{}')
+  await vi.advanceTimersByTimeAsync(10100)
+  expect(await save).toBe(false)
+  expect(slowWrite).not.toHaveBeenCalled()
+  expect(vi.getTimerCount()).toBe(0)
+})
+
+it('uses an isolated in-memory demo only when explicitly requested during development', async () => {
+  const localWrite = vi.spyOn(Storage.prototype, 'setItem')
+  history.replaceState(null, '', '/?demo=1')
+  await boot(root)
+  expect(wait).not.toHaveBeenCalled()
+  expect(data().controller.demo).toBe(true)
+  expect(data().store.db.name).toBe('g2lc-demo')
+  await data().store.update((s) => ({ ...s, lensHintSeen: true }))
+  expect(localWrite).not.toHaveBeenCalled()
+})

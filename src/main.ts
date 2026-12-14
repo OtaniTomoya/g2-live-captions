@@ -1,121 +1,278 @@
-import { type EvenAppBridge, waitForEvenAppBridge } from '@evenrealities/even_hub_sdk'
-import { render } from 'preact'
+import { type EvenAppBridge, EvenAppMethod, waitForEvenAppBridge } from '@evenrealities/even_hub_sdk'
 import appJson from '../app.json'
-import type { KeyValueStore } from './config'
+import { type KeyValueStore, SETTINGS_STORAGE_KEY, UnreadableSettings } from './config'
 import { AppDB } from './db'
-import { wireFull } from './host'
-import type { SessionBridge } from './lifecycle/controller'
+import { startLayout } from './glasses/layout'
+import { GlassesRenderer } from './glasses/renderer'
+import { BridgeHost, wireFull } from './host'
+import { loadRestore, type SessionBridge } from './lifecycle/controller'
+import { STATUS_TEXT } from './status'
 import { TranslateController } from './translate/controller'
-import { mountApp } from './ui/app'
-import type { AppController } from './ui/controller'
-import { FakeController } from './ui/fake-controller'
-import { applyAppearance, ionicOverlays, setupIonic } from './ui/ionic'
-import { AppStore, browserKeyValueStore } from './ui/store'
+import { mountApp, showStartup } from './ui/app'
+import { demoSettings, FakeController } from './ui/fake-controller'
+import { applyAppearance, confirmAction, ionicOverlays, setupIonic, slowWrite } from './ui/ionic'
+import { AppStore } from './ui/store'
 
-/**
- * Startup and wiring (SPEC §4, §10, §11, §17).
- *
- * 1. Wait for the Even app bridge (BRIDGE_WAIT_MS). Inside the Even app: settings live in the
- *    bridge's local storage and the real LifecycleController owns lens, mic, STT, cue engine and
- *    checkpoints. Outside it (`npm run dev` in a browser): localStorage + the in-memory
- *    FakeController, so the phone UI stays clickable without keys or glasses. A bridge that
- *    answers late unmounts the demo wiring and wires the real controller in place.
- *    Full build (§17): a BridgeHost gives the LifecycleController and the TranslateController one
- *    view each of the bridge; translation owns the lens/input/audio while its run is active. Outside
- *    the Even app translation has no bridge (start refused, warning card).
- * 2. controller.init() finalizes stale unfinished sessions and offers the newest one < 15 min.
- * 3. Page visible again → recover() on both (STT that gave up, mic that died in background).
- * 4. A session finalized anywhere (phone, glasses, SYSTEM_EXIT) refreshes the session list.
- */
 const BRIDGE_WAIT_MS = 6000
+const STORAGE_WAIT_MS = 10000
+const STORAGE_ERROR =
+  '保存データを読み込めませんでした。スマホの空き容量とEvenアプリの接続を確認して、再試行してください。'
 
-interface BridgeStorage {
-  getLocalStorage(k: string): Promise<string>
-  setLocalStorage(k: string, v: string): Promise<boolean>
-}
-
-function bridgeKeyValueStore(b: BridgeStorage): KeyValueStore {
-  return {
-    get: async (k) => (await b.getLocalStorage(k)) ?? '',
-    set: (k, v) => b.setLocalStorage(k, v),
+/** Native writes cannot be cancelled. Never release the settings queue on a timer. */
+async function awaitWrite(write: Promise<boolean>): Promise<boolean> {
+  const timer = setTimeout(() => void slowWrite(write).catch(() => {}), STORAGE_WAIT_MS)
+  try {
+    return await write
+  } finally {
+    clearTimeout(timer)
   }
 }
 
-async function wire(root: HTMLElement, bridge: EvenAppBridge | null): Promise<() => void> {
-  const db = new AppDB()
-  const store = await AppStore.open(bridge ? bridgeKeyValueStore(bridge) : browserKeyValueStore, db)
-  let controller: AppController
-  let teardown: () => void
-  let translate: TranslateController
-  const translateDeps = {
-    getSettings: () => store.get().settings,
-    subscribeSettings: (fn: () => void) => store.subscribe(fn),
-    db,
+/** A lost reset acknowledgment can be replaced by evidence of that exact write, never an empty read. */
+async function awaitReset(root: HTMLElement, write: Promise<boolean>, applied: () => Promise<boolean>) {
+  let pending = true
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const verified = new Promise<boolean>((resolve) => {
+    const offer = () =>
+      showStartup(
+        root,
+        '設定の初期化を待っています。接続を確認してから、結果を確認してください。',
+        async () => {
+          if (!pending) return
+          showStartup(root, '初期化の結果を調べています…')
+          const ok = await applied().catch(() => false)
+          if (!pending) return
+          if (ok) resolve(true)
+          else offer()
+        },
+        undefined,
+        '初期化の結果を確認',
+      )
+    timer = setTimeout(offer, STORAGE_WAIT_MS)
+  })
+  try {
+    return await Promise.race([write, verified])
+  } finally {
+    pending = false
+    clearTimeout(timer)
   }
-  if (bridge) {
-    const full = wireFull(
-      bridge as unknown as SessionBridge,
-      {
-        db,
-        getSettings: () => store.get().settings,
-        updateSettings: (fn) => store.update(fn),
-        getModes: () => store.get().modes,
-        subscribe: (fn) => store.subscribe(fn),
-        onFinalized: () => void store.refreshSessions(),
-      },
-      translateDeps,
-    )
-    const real = full.main
-    const tr = full.translate
-    translate = tr
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState !== 'visible') return
-      void real.recover()
-      void tr.recover()
-    })
-    await real.init()
-    controller = real
-    teardown = () => {}
-  } else {
-    const fake = new FakeController({
-      getSettings: () => store.get().settings,
-      getModes: () => store.get().modes,
-      db,
-      autoplay: true,
-    })
-    const tr = new TranslateController({ ...translateDeps, bridge: null })
-    translate = tr
-    controller = fake
-    teardown = () => {
-      fake.dispose()
-      void tr.dispose().finally(() => db.close())
+}
+
+type BridgeSettings = KeyValueStore & { reset(root: HTMLElement): Promise<boolean> }
+
+/** SDK 0.0.16 getLocalStorage collapses a missing native handler (undefined) into an empty store. */
+export function bridgeKeyValueStore(b: Pick<EvenAppBridge, 'callEvenApp' | 'setLocalStorage'>): BridgeSettings {
+  const read = async (key: string): Promise<string> => {
+    const value: unknown = await withTimeout(b.callEvenApp(EvenAppMethod.GetLocalStorage, { key }))
+    if (value === null) return ''
+    if (typeof value !== 'string') throw new Error('設定を読み込めませんでした')
+    return value
+  }
+  let previous: string | undefined
+  const set = async (key: string, value: string, wait = awaitWrite) => {
+    try {
+      // Never let a stale first-launch form overwrite settings that became readable later.
+      if (previous === undefined || (await read(key)) !== previous) return false
+      if ((await wait(b.setLocalStorage(key, value))) !== true || (await read(key)) !== value) return false
+      previous = value
+      return true
+    } catch {
+      return false
     }
   }
-  mountApp(root, { store, controller, translate, overlays: ionicOverlays, version: appJson.version, applyAppearance })
-  return () => {
-    render(null, root)
-    teardown()
+  return {
+    get: async (key) => {
+      previous = await read(key)
+      return previous
+    },
+    set,
+    reset: (root) => {
+      // Only defaults plus a per-reset marker. SettingsSchema drops the marker on the next save.
+      const next = JSON.stringify({ version: 2, resetId: crypto.getRandomValues(new Uint32Array(4)).join('-') })
+      return set(SETTINGS_STORAGE_KEY, next, (write) =>
+        awaitReset(root, write, async () => (await read(SETTINGS_STORAGE_KEY)) === next),
+      )
+    },
   }
 }
 
-async function boot(): Promise<void> {
-  const root = document.getElementById('app')
-  if (!root) return
-  setupIonic()
-  const pending = waitForEvenAppBridge()
-  const bridge = await Promise.race([
-    pending,
-    new Promise<null>((r) => setTimeout(() => r(null), BRIDGE_WAIT_MS)),
-  ]).catch(() => null)
-  const unmount = await wire(root, bridge)
-  // A late bridge replaces the demo controller in place (never left on FakeController in the Even app).
-  if (!bridge)
-    void pending
-      .then(async (late) => {
-        unmount()
-        await wire(root, late)
-      })
-      .catch(() => {})
+async function withTimeout<T>(task: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      task,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('storage timeout')), STORAGE_WAIT_MS)
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
-void boot()
+function recovery(root: HTMLElement, broken: boolean): Promise<boolean> {
+  return new Promise((resolve) => {
+    const retry = () => resolve(false)
+    if (!broken) return showStartup(root, STORAGE_ERROR, retry)
+    showStartup(root, '保存した設定を読み取れません。再試行しても直らない場合は、設定を初期化できます。', retry, () =>
+      resolve(true),
+    )
+  })
+}
+
+/** No live resources until all reads succeed. A late result from a timed-out attempt cannot mount. */
+async function prepare(db: AppDB, kv: KeyValueStore, demo: boolean) {
+  const store = await AppStore.open(kv, db)
+  const restore = demo ? null : await loadRestore(db, store.get().modes, Date.now())
+  return { store, restore }
+}
+
+/** BridgeHost queues the controller's first page behind any in-flight warning write. */
+async function waitForLens(root: HTMLElement, ready: Promise<void>) {
+  showStartup(root, 'グラスの画面を準備しています…')
+  const timer = setTimeout(
+    () =>
+      showStartup(root, 'グラスからの応答を待っています。接続を確認して、再試行してください。', () =>
+        location.reload(),
+      ),
+    BRIDGE_WAIT_MS,
+  )
+  try {
+    await ready
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
+  const host = bridge ? new BridgeHost(bridge as unknown as SessionBridge) : null
+  const warning = host ? new GlassesRenderer(host.view('main')) : null
+  let releaseInput: (() => void) | undefined
+  let ready: Awaited<ReturnType<typeof prepare>>
+  let opening: Promise<AppDB> | undefined
+  const open = async () => {
+    const db = import.meta.env.DEV && !bridge ? new AppDB('g2lc-demo') : new AppDB()
+    try {
+      await db.open()
+      return db
+    } catch (error) {
+      db.close()
+      throw error
+    }
+  }
+  for (;;) {
+    showStartup(root, '保存データを読み込んでいます…')
+    const native = bridge && bridgeKeyValueStore(bridge)
+    const kv = native ?? (import.meta.env.DEV ? demoSettings() : null)
+    if (!kv) return
+    let db: AppDB | undefined
+    try {
+      // A native upgrade may remain blocked after close(). Reuse that open across retries.
+      opening ??= open().catch((error) => {
+        opening = undefined
+        throw error
+      })
+      db = await withTimeout(opening)
+      opening = undefined
+      ready = await withTimeout(prepare(db, kv, !bridge))
+      break
+    } catch (error) {
+      db?.close()
+      releaseInput ??= host?.holdStartupInput()
+      warning?.show({ layout: startLayout(), text: { main: STATUS_TEXT.startupFailed }, images: {} })
+      const reset = await recovery(root, error instanceof UnreadableSettings)
+      if (
+        reset &&
+        native &&
+        (await confirmAction({
+          header: '設定を初期化しますか？',
+          message: '設定と保存したキーをすべて削除します。会話の記録は残ります。',
+          confirm: '初期化する',
+          destructive: true,
+        }).catch(() => false))
+      ) {
+        showStartup(root, '設定を初期化しています…')
+        if (!(await native.reset(root))) await recovery(root, false)
+      }
+    }
+  }
+  warning?.dispose()
+  const { store, restore } = ready
+  const db = store.db
+  const getSettings = () => store.get().settings
+  const getModes = () => store.get().modes
+  const subscribe = (fn: () => void) => store.subscribe(fn)
+  const translateDeps = { getSettings, subscribeSettings: subscribe, db }
+  const ui = { store, overlays: ionicOverlays, version: appJson.version, applyAppearance }
+  if (import.meta.env.DEV && !host) {
+    const controller = new FakeController({ db, getSettings, getModes, autoplay: true })
+    const translate = new TranslateController({ ...translateDeps, bridge: null })
+    mountApp(root, { ...ui, controller, translate })
+    return
+  }
+  if (!host) return
+  const { main, translate } = wireFull(
+    host,
+    {
+      db,
+      getSettings,
+      updateSettings: (fn) => store.update(fn),
+      getModes,
+      subscribe,
+      onFinalized: () => void store.refreshSessions(),
+    },
+    translateDeps,
+  )
+  try {
+    await main.init(restore)
+    if (releaseInput) await waitForLens(root, main.whenLensReady())
+    mountApp(root, { ...ui, controller: main, translate })
+    releaseInput?.()
+  } catch {
+    showStartup(root, STORAGE_ERROR, () => location.reload())
+    await Promise.allSettled([main.dispose(), translate.dispose()])
+    db.close()
+    return
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return
+    void main.recover()
+    void translate.recover()
+  })
+}
+
+export async function boot(root: HTMLElement) {
+  setupIonic()
+  if (import.meta.env.DEV && new URLSearchParams(location.search).get('demo') === '1') return start(root, null)
+  showStartup(root, 'Evenアプリに接続しています…')
+  const reconnect = () =>
+    showStartup(root, 'Evenアプリとの接続を待っています。Evenアプリから開いてください。', () => location.reload())
+  const timer = setTimeout(reconnect, BRIDGE_WAIT_MS)
+  let bridge: EvenAppBridge
+  try {
+    bridge = await waitForEvenAppBridge()
+    if (!bridge) return reconnect()
+    // SDK 0.0.16 signals DOM readiness before the WebView necessarily installs its transport.
+    // Check the documented runtime prerequisite without sending any native request.
+    const webView = window as Window & { flutter_inappwebview?: { callHandler?: unknown } }
+    let delay = 100
+    while (typeof webView.flutter_inappwebview?.callHandler !== 'function') {
+      await new Promise<void>((resolve) => setTimeout(resolve, delay))
+      delay = Math.min(1000, delay * 2)
+    }
+  } catch {
+    return reconnect()
+  } finally {
+    clearTimeout(timer)
+  }
+  try {
+    await start(root, bridge)
+  } catch {
+    showStartup(root, '起動できませんでした。Evenアプリとの接続を確認して、再試行してください。', () =>
+      location.reload(),
+    )
+  }
+}
+
+const root = document.getElementById('app')
+if (root) void boot(root)

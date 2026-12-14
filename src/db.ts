@@ -110,7 +110,10 @@ export class AppDB extends Dexie {
 
 /** Seeds built-in modes once; returns all valid modes sorted by order. Corrupt rows are skipped. */
 export async function loadModes(db: AppDB): Promise<Mode[]> {
-  if ((await db.modes.count()) === 0) await db.modes.bulkPut(BUILTIN_MODES.map((m) => ({ ...m })))
+  if ((await db.modes.count()) === 0)
+    await db.transaction('rw', db.modes, async () => {
+      if ((await db.modes.count()) === 0) await db.modes.bulkPut(BUILTIN_MODES.map((m) => ({ ...m })))
+    })
   const rows = await db.modes.orderBy('order').toArray()
   return rows.flatMap((r) => {
     const p = ModeSchema.safeParse(r)

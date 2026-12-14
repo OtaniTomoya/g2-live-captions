@@ -49,7 +49,7 @@ agents.
 ## Repo map
 Keep this map current: update it in the same PR whenever you add, remove, move or repurpose a file or
 module.
-- `src/main.ts` entry, bridge/storage wiring. `src/host.ts` single SDK bridge shared by the main and
+- `src/main.ts` entry, bridge/storage startup and retry (`test/startup.test.ts`). `src/host.ts` single SDK bridge shared by the main and
   translate controllers (ownership, start-up page vs rebuild).
 - `src/lifecycle/` session controller (start/pause/end, flush, checkpoints, recovery) and lens state.
 - `src/stt/` Deepgram streaming, budget, self-check. `src/audio/` mic input.
@@ -63,7 +63,7 @@ module.
   (network whitelist).
 
 ## Commands
-- `npm ci` install. `npm run dev` Vite dev server (phone-less: localStorage + in-memory bridge).
+- `npm ci` install. `npm run dev` Vite dev server. Phone-less demo only at `?demo=1` in dev (memory settings, no key entry).
 - `npm run check` = `biome check . && tsc --noEmit && vitest run`. `npm run fix` applies Biome fixes.
 - `npm run qr -- http://<lan-ip>:5173` sideload to the Even app. `npm run pack` builds
   `g2-live-captions.ehpk` (app name <= 20 chars).

@@ -229,6 +229,19 @@ interface Run {
   heartbeatTimer: ReturnType<typeof setTimeout> | null
 }
 
+/** Read before attaching the live controllers. A failed read must never finalize a paused row. */
+export async function loadRestore(db: AppDB, modes: readonly Mode[], now: number) {
+  const row = await recoverSessions(db, now)
+  if (!row) return null
+  const mode = modes.find((m) => m.id === row.modeId)
+  if (!mode) {
+    await finalizeSession(db, row.id, lastAlive(row))
+    return null
+  }
+  const detail = await sessionDetail(db, row.id)
+  return detail && detail.session.endedAt === null ? { row: detail.session, mode, detail } : null
+}
+
 export class LifecycleController implements AppController {
   private readonly listeners = new Set<() => void>()
   private state: ControllerState = { live: null, selfCheck: null, log: [] }
@@ -335,6 +348,11 @@ export class LifecycleController implements AppController {
     this.changed()
   }
 
+  /** Recovery must not accept a start gesture while the previous storage warning is visible. */
+  whenLensReady(): Promise<void> {
+    return this.renderer.whenCreated()
+  }
+
   /** Glasses Start entries: modes in start order (incl. 字幕のみ), then 翻訳 in the full build. */
   private startList(modes: readonly Mode[]): Mode[] {
     const list = startOrder(modes)
@@ -401,24 +419,12 @@ export class LifecycleController implements AppController {
    * App start (SPEC §10): offer the newest eligible unfinished session (paused: any age; lost while
    * recording: last alive < 15 min); every other unfinished one is finalized by recoverSessions.
    */
-  async init(): Promise<void> {
-    let row: Awaited<ReturnType<typeof recoverSessions>>
-    try {
-      row = await recoverSessions(this.d.db, this.now())
-    } catch {
-      this.log('db', 'recover failed')
-      return
-    }
-    if (!row || this.run || this.disposed || this.d.translation?.active()) return
-    const mode = this.d.getModes().find((m) => m.id === row.modeId)
-    const detail = mode ? await sessionDetail(this.d.db, row.id).catch(() => null) : null
-    // Translation started during the read (SPEC §17.3): no offer beside it; the row stays for the next launch.
-    if (this.disposed || this.d.translation?.active()) return
-    if (!mode || !detail || this.run) {
-      // Its mode was deleted (or the row vanished): nothing to resume it with; keep what was saved.
-      await finalizeSession(this.d.db, row.id, lastAlive(row)).catch(() => {})
-      return
-    }
+  async init(ready?: Awaited<ReturnType<typeof loadRestore>>): Promise<void> {
+    if (this.run || this.disposed || this.d.translation?.active()) return
+    const offer = ready === undefined ? await loadRestore(this.d.db, this.d.getModes(), this.now()) : ready
+    // A start during the read wins (SPEC §17.3). Leave the row for the next launch.
+    if (!offer || this.run || this.disposed || this.d.translation?.active()) return
+    const { row, mode, detail } = offer
     const st = row.state
     const run = this.newRun({
       id: row.id,

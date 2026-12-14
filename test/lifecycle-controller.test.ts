@@ -491,6 +491,24 @@ describe('checkpoints and restore', () => {
     expect((await env.db.sessions.get(id))?.endedAt).not.toBeNull()
   })
 
+  it('a transient restore detail failure leaves a paused conversation available on retry', async () => {
+    const db = new AppDB(`lc-${dbN++}`)
+    dbs.push(db)
+    const a = setup({ db })
+    await startPhone(a)
+    await say(a, 'こんにちは')
+    await done(a.c.pause())
+    const id = a.live()?.id ?? ''
+    await done(a.c.dispose())
+    const b = setup({ db })
+    vi.spyOn(db.sessions, 'get').mockRejectedValueOnce(new Error('unavailable'))
+    await expect(finish(b.c.init())).rejects.toThrow('unavailable')
+    expect((await db.sessions.get(id))?.endedAt).toBeNull()
+    await done(b.c.init())
+    expect(b.live()).toMatchObject({ id, phase: 'paused' })
+    expect(b.live()?.transcript.map((l) => l.text)).toEqual(['こんにちは'])
+  })
+
   it('process loss keeps the row; the next start offers it (<15 min) and resume continues the same session', async () => {
     const db = new AppDB(`lc-${dbN++}`)
     dbs.push(db)

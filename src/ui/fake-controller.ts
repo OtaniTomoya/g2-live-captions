@@ -1,4 +1,13 @@
-import { credentialFor, type LlmRecord, type Settings, type SttRecord, validateSettings } from '../config'
+import {
+  credentialFor,
+  editRecordEndpoint,
+  type KeyValueStore,
+  type LlmRecord,
+  parseSettings,
+  type Settings,
+  type SttRecord,
+  validateSettings,
+} from '../config'
 import { type AppDB, appendCue, appendSegments, createSession, finalizeSession, persists } from '../db'
 import { CAPTIONS_ONLY, CUE_LABEL, isCaptionsOnly, type Mode } from '../modes'
 import { REFUSAL, STATUS_TEXT } from '../status'
@@ -26,6 +35,25 @@ export interface FakeDeps {
   autoplay?: boolean
   /** ms between scripted lines (autoplay). */
   stepMs?: number
+}
+
+/** An explicitly selected dev demo has separate data and never reads browser settings. */
+export function demoSettings(): KeyValueStore {
+  const s = parseSettings('')
+  const mock = <T extends LlmRecord | SttRecord>(r: T) => editRecordEndpoint(r, r.endpoint.baseUrl, 'demo')
+  let data = JSON.stringify({
+    ...s,
+    onboarded: true,
+    llmProviders: s.llmProviders.map((r) => mock({ ...r, model: 'demo' })),
+    sttProviders: s.sttProviders.map(mock),
+  })
+  return {
+    get: async () => data,
+    set: async (_, v) => {
+      data = v
+      return true
+    },
+  }
 }
 
 const SCRIPT: readonly {
@@ -61,6 +89,10 @@ export class FakeController implements AppController {
   private holds = 0
 
   constructor(private readonly deps: FakeDeps) {}
+
+  get demo(): boolean {
+    return this.deps.autoplay === true
+  }
 
   getState(): ControllerState {
     return this.state
@@ -285,7 +317,7 @@ export class FakeController implements AppController {
   }
 
   private async keyTest(r: LlmRecord | SttRecord): Promise<TestResult> {
-    await new Promise((res) => setTimeout(res, this.deps.autoplay ? 700 : 0))
+    if (this.demo) return { ok: false, message: 'デモでは接続を確認できません' }
     if (credentialFor(r.endpoint) === null && r.presetId !== 'custom')
       return { ok: false, message: 'APIキーが未設定です' }
     return { ok: true, message: '接続できました' }
@@ -302,6 +334,7 @@ export class FakeController implements AppController {
   }
 
   async runSelfCheck(): Promise<void> {
+    if (this.demo) throw new Error('デモでは動作チェックを実行できません')
     this.record('runSelfCheck')
     this.selfCheckCancelled = false
     const ids = ['settings', 'glasses', 'mic', 'stt', 'llm'] as const
