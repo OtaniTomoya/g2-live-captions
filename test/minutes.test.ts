@@ -454,6 +454,57 @@ describe('engine (SPEC §18.2)', () => {
     expect(t.of('summary').every((call) => call.system.includes('{"summary":'))).toBe(true)
   })
 
+  it.each(['off', 'pause', 'failed End'])(
+    'M8: canceling a live fold via %s never converts it to replay',
+    async (reason) => {
+      start()
+      const first = { text: '先'.repeat(1500), speaker: 'self' as const, at: T0 }
+      const second = { text: '後'.repeat(2000), speaker: 'other' as const, at: T0 + 1 }
+      if (reason !== 'pause') t.replies.push(new Promise<string>(() => {}))
+      t.replies.push(FOLD, FOLD)
+      engine.onFinal(first)
+      engine.onFinal(second)
+      if (reason === 'pause') {
+        engine.pause()
+        engine.resume()
+      } else {
+        await settle()
+        if (reason === 'off') {
+          engine.setCueState('off')
+          engine.setCueState('on')
+        } else {
+          engine.beginEnd()
+          engine.endFailed(null)
+          engine.setRecording(true)
+          engine.resume()
+        }
+      }
+      expect(engine.speechAtEnd().map((s) => s.at)).toEqual([first.at, second.at])
+      engine.onFinal({ text: '再開', speaker: 'self', at: T0 + 2 })
+      await settle()
+      expect(t.of('summary').some((call) => call.user.includes(second.text))).toBe(true)
+      expect(t.of('summary').every((call) => call.system.includes('{"summary":'))).toBe(true)
+      expect(engine.speechAtEnd().map((s) => s.text)).toEqual(['再開'])
+    },
+  )
+
+  it('M8: live speech overflowing during replay cannot become another minutes-only request', async () => {
+    const a = { text: 'あ'.repeat(1000), speaker: 'other' as const, at: T0 - 2 }
+    const b = { text: 'い'.repeat(1500), speaker: 'other' as const, at: T0 - 1 }
+    start({ minutesBacklog: [a], context: [b] })
+    t.replies.push('{"minutes":[]}', '{"minutes":[]}', FOLD, FOLD)
+    engine.onFinal({ text: 'う'.repeat(2000), speaker: 'self', at: T0 })
+    engine.onFinal({ text: 'え'.repeat(2000), speaker: 'self', at: T0 + 1 })
+    await settle()
+    const calls = t.of('summary')
+    expect(calls.filter((call) => call.system.includes('{"minutes":[...]}')).map((call) => call.user)).toEqual([
+      `New excerpt:\nOther: ${a.text}`,
+      `New excerpt:\nOther: ${b.text}`,
+    ])
+    expect(calls.at(-1)?.system).toContain('{"summary":')
+    expect(calls.at(-1)?.user).toContain('え'.repeat(2000))
+  })
+
   it('M3: pausing before the replay reservation settles sends nothing until a new final', async () => {
     const first = { text: '冒頭'.repeat(100), speaker: 'other' as const, at: T0 - 1 }
     start({ minutesBacklog: [first] })

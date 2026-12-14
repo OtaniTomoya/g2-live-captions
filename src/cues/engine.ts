@@ -242,6 +242,8 @@ export class CueEngine {
   private inFlight: AbortController | null = null
   private lastStartAt = Number.NEGATIVE_INFINITY
   private folding: PendingFold | null = null
+  /** At most the evicted part of one cancelled live fold. Never starts a replay. */
+  private endOnly: BufferEntry[] = []
   private foldRetryAt = 0
   private speechSinceResume = false
   private action: AbortController | null = null
@@ -337,6 +339,7 @@ export class CueEngine {
   stop(): void {
     this.beginEnd()
     this.backlog = []
+    this.endOnly = []
     this.ctx = new ContextWindow()
     this.foldRetryAt = 0
     this.failures = 0
@@ -416,7 +419,7 @@ export class CueEngine {
   /** The context can start with the clipped tail of the last whole backlog final. */
   speechAtEnd(): NonNullable<CueSessionStart['minutesBacklog']> {
     const through = this.backlog.at(-1)?.at ?? this.minutesThroughAt
-    return this.backlog.concat(this.folding?.evicted ?? [], this.ctx.entriesAfter(through))
+    return this.backlog.concat(this.endOnly, this.folding?.evicted ?? [], this.ctx.entriesAfter(through))
   }
 
   /**
@@ -878,7 +881,7 @@ export class CueEngine {
     const work = this.folding
     if (!work) return
     this.folding = null
-    this.backlog.push(...work.evicted)
+    if (work.evicted.length > 0) this.endOnly = work.evicted
     work.ac.abort()
   }
 
@@ -970,8 +973,8 @@ export class CueEngine {
       if (e.at <= (last?.at ?? this.minutesThroughAt)) return
       const work = this.folding
       if (this.sessionId === null) return
-      if (e.at <= this.restoredThroughAt || work?.throughAt === null) this.backlog.push(e)
-      else if (work && e.at <= work.throughAt) work.evicted.push(e)
+      if (e.at <= this.restoredThroughAt) this.backlog.push(e)
+      else if (work && work.throughAt !== null && e.at <= work.throughAt) work.evicted.push(e)
     })
     // Expected (no warn) when AI is off for this session/state: nothing would have summarized it.
     if (dropped > 0 && this.aiOn && this.cueState !== 'off' && !this.contextDropped) {
@@ -1028,6 +1031,7 @@ export class CueEngine {
 
   private addMinutes(found: readonly ParsedMinute[], throughAt: number): void {
     this.minutesThroughAt = Math.max(this.minutesThroughAt, throughAt)
+    this.endOnly = this.endOnly.filter((e) => e.at > this.minutesThroughAt)
     if (found.length === 0) return
     this.recentMinutes = [...this.recentMinutes, ...found].slice(-MINUTES_RECENT)
     const items = found.map((m) => ({ at: throughAt, ...m }))
