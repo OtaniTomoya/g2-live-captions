@@ -325,11 +325,13 @@ export class FakeController implements AppController {
   }
 
   async testLlm(record: LlmRecord): Promise<TestResult> {
+    if (this.holds) return { ok: false, message: REFUSAL.deleting }
     this.record('testLlm', record.id)
     return this.keyTest(record)
   }
 
   async testStt(record: SttRecord): Promise<TestResult> {
+    if (this.holds) return { ok: false, message: REFUSAL.deleting }
     this.record('testStt', record.id)
     return this.keyTest(record)
   }

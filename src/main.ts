@@ -1,6 +1,6 @@
 import { type EvenAppBridge, EvenAppMethod, waitForEvenAppBridge } from '@evenrealities/even_hub_sdk'
 import appJson from '../app.json'
-import { type KeyValueStore, SETTINGS_STORAGE_KEY, UnreadableSettings } from './config'
+import { type KeyValueStore, newResetId, resetDocument, SETTINGS_STORAGE_KEY, UnreadableSettings } from './config'
 import { AppDB } from './db'
 import { startLayout } from './glasses/layout'
 import { GlassesRenderer } from './glasses/renderer'
@@ -11,7 +11,7 @@ import { TranslateController } from './translate/controller'
 import { mountApp, showStartup } from './ui/app'
 import { demoSettings, FakeController } from './ui/fake-controller'
 import { applyAppearance, confirmAction, ionicOverlays, setupIonic, slowWrite } from './ui/ionic'
-import { AppStore } from './ui/store'
+import { AppStore, deletionMessage, finishDeletion } from './ui/store'
 
 const BRIDGE_WAIT_MS = 6000
 const STORAGE_WAIT_MS = 10000
@@ -58,10 +58,11 @@ async function awaitReset(root: HTMLElement, write: Promise<boolean>, applied: (
   }
 }
 
-type BridgeSettings = KeyValueStore & { reset(root: HTMLElement): Promise<boolean> }
-
 /** SDK 0.0.16 getLocalStorage collapses a missing native handler (undefined) into an empty store. */
-export function bridgeKeyValueStore(b: Pick<EvenAppBridge, 'callEvenApp' | 'setLocalStorage'>): BridgeSettings {
+export function bridgeKeyValueStore(
+  b: Pick<EvenAppBridge, 'callEvenApp' | 'setLocalStorage'>,
+  root?: HTMLElement,
+): KeyValueStore {
   const read = async (key: string): Promise<string> => {
     const value: unknown = await withTimeout(b.callEvenApp(EvenAppMethod.GetLocalStorage, { key }))
     if (value === null) return ''
@@ -85,14 +86,10 @@ export function bridgeKeyValueStore(b: Pick<EvenAppBridge, 'callEvenApp' | 'setL
       previous = await read(key)
       return previous
     },
-    set,
-    reset: (root) => {
-      // Only defaults plus a per-reset marker. SettingsSchema drops the marker on the next save.
-      const next = JSON.stringify({ version: 2, resetId: crypto.getRandomValues(new Uint32Array(4)).join('-') })
-      return set(SETTINGS_STORAGE_KEY, next, (write) =>
-        awaitReset(root, write, async () => (await read(SETTINGS_STORAGE_KEY)) === next),
-      )
-    },
+    set: (key, value, action) =>
+      action === 'reset' && root
+        ? set(key, value, (write) => awaitReset(root, write, async () => (await read(key)) === value))
+        : set(key, value),
   }
 }
 
@@ -144,6 +141,21 @@ async function waitForLens(root: HTMLElement, ready: Promise<void>) {
   }
 }
 
+/** Never restore old data or resume a destructive operation silently after WebView eviction. */
+async function retryDeletion(root: HTMLElement, kv: KeyValueStore, db: AppDB, id: string): Promise<void> {
+  let message = 'すべてのデータの削除が途中で止まりました。削除を再試行すると会話や設定が消えます。元には戻せません。'
+  for (;;) {
+    await new Promise<void>((resolve) => showStartup(root, message, resolve, undefined, '削除を再試行'))
+    showStartup(root, 'データを削除しています…')
+    try {
+      await finishDeletion(kv, db, id)
+      return
+    } catch (e) {
+      message = deletionMessage(e)
+    }
+  }
+}
+
 async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
   const host = bridge ? new BridgeHost(bridge as unknown as SessionBridge) : null
   const warning = host ? new GlassesRenderer(host.view('main')) : null
@@ -162,7 +174,7 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
   }
   for (;;) {
     showStartup(root, '保存データを読み込んでいます…')
-    const native = bridge && bridgeKeyValueStore(bridge)
+    const native = bridge && bridgeKeyValueStore(bridge, root)
     const kv = native ?? (import.meta.env.DEV ? demoSettings() : null)
     if (!kv) return
     let db: AppDB | undefined
@@ -174,6 +186,11 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
       })
       db = await withTimeout(opening)
       opening = undefined
+      const deletion = await withTimeout(db.deletion.get('all'))
+      if (deletion) {
+        releaseInput ??= host?.holdStartupInput()
+        await retryDeletion(root, kv, db, deletion.id)
+      }
       ready = await withTimeout(prepare(db, kv, !bridge))
       break
     } catch (error) {
@@ -192,7 +209,7 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
         }).catch(() => false))
       ) {
         showStartup(root, '設定を初期化しています…')
-        if (!(await native.reset(root))) await recovery(root, false)
+        if (!(await native.set(SETTINGS_STORAGE_KEY, resetDocument(newResetId()), 'reset'))) await recovery(root, false)
       }
     }
   }

@@ -77,6 +77,8 @@ export class LlmError extends Error {
 }
 
 export interface LlmTransport {
+  /** Forget model-specific fallbacks on full data deletion. */
+  clearPrivateData?(): void
   /** Cheap synchronous config check (no network) for a use (absent = default record); null = ready. */
   preflight(use?: LlmUse): LlmFailure | null
   /** One non-streamed request; resolves to the full text. Rejects with LlmError. */
@@ -398,6 +400,7 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
   }
 
   return {
+    clearPrivateData: () => noEffort.clear(),
     preflight(use) {
       const res = resolveRecord(getSettings(), use)
       return typeof res === 'string' ? res : null

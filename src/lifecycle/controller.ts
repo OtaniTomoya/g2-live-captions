@@ -373,9 +373,8 @@ export class LifecycleController implements AppController {
   }
 
   /**
-   * データ削除 (SPEC §11), checked and taken synchronously so no start can slip in between: null while
-   * a session, an End save, 動作チェック or translation exists; otherwise every start (session, 動作チェック,
-   * translation) is refused until the returned release runs (idempotent).
+   * Take the exclusive データ削除 hold synchronously (SPEC §11).
+   * Block all starts and provider tests until the idempotent release.
    */
   holdStarts(): (() => void) | null {
     if (
@@ -623,6 +622,10 @@ export class LifecycleController implements AppController {
 
   clearPrivateData(): void {
     if (!this.startHolds) return
+    this.transport.clearPrivateData?.()
+    this.board = this.renderer.hasFailedWrites
+      ? { settings: { severity: 'warn', text: STATUS_TEXT.lensWriteFailed } }
+      : {}
     this.sttRecordKey = ''
     this.transcriptCache = { lastId: -1, lines: [] }
     this.state = { live: null, selfCheck: null, log: [] }

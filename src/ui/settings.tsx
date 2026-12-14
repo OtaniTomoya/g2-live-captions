@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks'
+import { useEffect, useRef, useState } from 'preact/hooks'
 import { activeLlm, activeStt, recordChip, type Settings, SettingsSchema } from '../config'
 import { type UsageRow, watchDailyUsage } from '../db'
 import { WHITELIST } from '../providers'
@@ -380,24 +380,32 @@ export function AppearancePage() {
 export function DataPage() {
   const env = useEnv()
   const { live } = useController()
+  const confirming = useRef(false)
   const del = async () => {
+    if (confirming.current) return
     if (live) {
       env.overlays.toast('セッションを終了してから削除してください', 'danger')
       return
     }
-    const ok = await env.overlays.confirm({
-      header: 'すべてのデータを削除しますか',
-      message:
-        '会話、議事録、翻訳、モード、設定、保存したキー、利用回数、動作チェックの結果とログが消えます。元に戻せません。',
-      confirm: 'すべて削除',
-      destructive: true,
-    })
-    if (!ok) return
-    await env.deleteAll()
+    confirming.current = true
+    try {
+      const ok = await env.overlays.confirm({
+        header: 'すべてのデータを削除しますか',
+        message:
+          '会話、議事録、翻訳、モード、設定、保存したキー、利用回数、動作チェックの結果とログが消えます。元に戻せません。',
+        confirm: 'すべて削除',
+        destructive: true,
+      })
+      if (ok) await env.deleteAll()
+    } finally {
+      confirming.current = false
+    }
   }
   return (
     <Page title="データを削除" back={true}>
-      <Hint>このアプリのデータを削除します。共有済みの文章や、接続先に送ったデータは消せません。</Hint>
+      <Hint>
+        スマホ内のデータを削除します。共有した文章や接続先に送ったデータは消せません。グラスの接続が切れていると、再接続まで前の表示が残ることがあります。
+      </Hint>
       <ion-list inset={true}>
         <ion-item>
           <ion-label class="ion-text-wrap">会話の記録（文字起こし、ヒント、議事録、費用）</ion-label>

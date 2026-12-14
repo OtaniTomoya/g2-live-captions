@@ -1,7 +1,9 @@
 import {
   type KeyValueStore,
   loadSettings,
+  newResetId,
   parseSettings,
+  resetDocument,
   SETTINGS_STORAGE_KEY,
   type Settings,
   saveSettings,
@@ -28,9 +30,32 @@ export interface AppData {
 }
 
 export const DELETE_FAILURE = {
+  prepare: '削除の準備ができませんでした。スマホの空き容量を確認して再試行してください。',
   settings: '設定とキーの削除を確認できません。接続を確認して、もう一度削除してください。',
   data: '設定とキーは削除しました。会話などのデータを削除できませんでした。スマホの空き容量を確認して再試行してください。',
 } as const
+
+export function deletionMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message : ''
+  return Object.values(DELETE_FAILURE).find((s) => s === message) ?? DELETE_FAILURE.prepare
+}
+
+/** The database owns the pending request. The bridge marker proves this exact settings clear. */
+export async function finishDeletion(kv: KeyValueStore, db: AppDB, id: string): Promise<void> {
+  if (!/^\d+(-\d+){3}$/.test(id) || (await db.deletion.get('all'))?.id !== id) throw new Error(DELETE_FAILURE.prepare)
+  try {
+    const key = SETTINGS_STORAGE_KEY
+    const marker = resetDocument(id)
+    if ((await kv.get(key)) !== marker && !(await kv.set(key, marker, 'reset'))) throw new Error()
+  } catch {
+    throw new Error(DELETE_FAILURE.settings)
+  }
+  try {
+    await deleteAllData(db, BUILTIN_MODES, id)
+  } catch {
+    throw new Error(DELETE_FAILURE.data)
+  }
+}
 
 const EXPIRED = 'データ削除前の画面からは変更できません。'
 
@@ -69,7 +94,8 @@ export class AppStore {
   /** Settings writes run one at a time so each update sees the previous one's committed result. */
   private settingsQueue: Promise<unknown> = Promise.resolve()
 
-  private deletion: keyof typeof DELETE_FAILURE | null = null
+  private deletion: string | null = null
+  private prepared = false
   private deleting = false
 
   private queueSettings(task: () => Promise<void>, erase = false): Promise<void> {
@@ -160,25 +186,21 @@ export class AppStore {
   /** A failed erase stays exclusive until explicit retry. The two stores cannot commit together. */
   async deleteAll(): Promise<void> {
     if (this.deleting) throw new Error(EXPIRED)
+    const id = this.deletion ?? newResetId()
     this.deleting = true
-    const retry = this.deletion !== null
-    this.deletion ??= 'settings'
+    this.deletion = id
     try {
       await this.queueSettings(async () => {
         ++this.sessionsRead
-        const modes = structuredClone(BUILTIN_MODES)
-        this.set({ settings: parseSettings(''), modes, sessions: [] })
-        if (this.deletion === 'settings') {
-          // A write can succeed even when the native acknowledgment or read-back was lost.
-          const empty = retry && (await this.kv.get(SETTINGS_STORAGE_KEY)) === ''
-          if (!empty && !(await this.kv.set(SETTINGS_STORAGE_KEY, ''))) throw new Error()
-          this.deletion = 'data'
+        this.set({ settings: parseSettings(''), modes: structuredClone(BUILTIN_MODES), sessions: [] })
+        if (!this.prepared) {
+          await this.db.deletion.add({ scope: 'all', id })
+          this.prepared = true
         }
-        await deleteAllData(this.db, modes)
+        await finishDeletion(this.kv, this.db, id)
         this.deletion = null
+        this.prepared = false
       }, true)
-    } catch {
-      throw new Error(DELETE_FAILURE[this.deletion ?? 'settings'])
     } finally {
       this.deleting = false
     }

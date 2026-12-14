@@ -130,6 +130,14 @@ describe('full app phone UI: 翻訳 tab', () => {
     await h.translate.dispose()
   })
 
+  it('preserves the missing bridge warning when local translation state is erased', async () => {
+    const h = await translateHarness(configured(), { bridge: false })
+    expect(h.translate.getTranslateState().statusLine).toBe(STATUS_TEXT.noBridge)
+    h.translate.clearPrivateData()
+    expect(h.translate.getTranslateState().statusLine).toBe(STATUS_TEXT.noBridge)
+    await h.translate.dispose()
+  })
+
   it('keeps both open daily totals in sync with provider checks, translation and data deletion', async () => {
     const s = configured()
     const h = await translateHarness({ ...s, caps: { ...s.caps, dailyCalls: 2 } })

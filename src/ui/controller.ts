@@ -136,9 +136,8 @@ export interface AppController {
   /** Rejects with an Error whose message is user-facing ja (e.g. settings incomplete). */
   startSession(opts: StartOptions): Promise<void>
   /**
-   * データ削除 (SPEC §11): atomically null while anything runs that writes app data (session, End
-   * save, 動作チェック, translation); else blocks every start until the returned release runs.
-   * Absent: the UI falls back to `getState().live === null`.
+   * データ削除 (SPEC §11) requires an exclusive hold through completion.
+   * Refuse if absent, busy, checking a provider or still closing a microphone.
    */
   holdStarts?(): (() => void) | null
   /** Only under the exclusive deletion hold. */

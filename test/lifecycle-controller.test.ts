@@ -464,6 +464,25 @@ describe('checkpoints and restore', () => {
     expect(env.live()?.statusLine).not.toContain(STATUS_TEXT.saveFailed)
   })
 
+  it('clears a stale save warning on full deletion before any new session', async () => {
+    const env = setup()
+    vi.spyOn(env.db.sessions, 'add').mockRejectedValueOnce(new Error('write failed'))
+    await done(env.c.startSession({ modeId: 'conversation', mic: 'phone' }).catch(() => {}))
+    const status = env.fb.texts.find((t) => t.content.includes(STATUS_TEXT.saveFailed))
+    expect(status).toBeDefined()
+    const release = env.c.holdStarts()
+    expect(release).toBeTypeOf('function')
+    env.c.clearPrivateData()
+    release?.()
+    await settle()
+    expect(
+      env.fb.texts
+        .filter((t) => t.id === status?.id)
+        .at(-1)
+        ?.content.trim(),
+    ).toBe('')
+  })
+
   it('End rejects when the session row is gone (never reports a save that did not happen)', async () => {
     const env = setup()
     await startPhone(env)

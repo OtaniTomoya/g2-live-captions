@@ -499,6 +499,10 @@ describe('考える量 / reasoning effort (SPEC §8)', () => {
     expect(f.calls()).toBe(2)
     expect(f.seen[1]?.body).not.toHaveProperty('reasoning_effort')
     expect(dropped).toHaveBeenCalledTimes(1)
+    t.clearPrivateData?.()
+    await t.complete(textCall, never())
+    expect(f.seen[2]?.body).toHaveProperty('reasoning_effort')
+    expect(dropped).toHaveBeenCalledTimes(2)
     // Streams too, and no longer sent at all for this record.
     let got = ''
     const g = fakeFetch((req) => ('reasoning_effort' in req.body ? reject() : sse([chunk('a'), chunk('b')])))
