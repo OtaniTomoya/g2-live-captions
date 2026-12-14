@@ -152,6 +152,8 @@ export interface PromptContext {
   readonly clock: string
   readonly prepNote: string
   readonly summary: string
+  /** Folded speech after the last recap (shown right after the marker). */
+  readonly sinceSummary?: string
   readonly entries: readonly ContextEntry[]
   readonly partial: string
   /** Recent cue texts (dedupe). */
@@ -166,6 +168,10 @@ export const RECAP_MARK = '-- last recap --'
 export function contextBlock(c: PromptContext): string {
   const lines: string[] = []
   let marked = false
+  if (c.sinceSummary) {
+    lines.push(RECAP_MARK, `(summary) ${c.sinceSummary}`)
+    marked = true
+  }
   for (const e of c.entries) {
     if (e.afterRecap && !marked && c.hadRecap) lines.push(RECAP_MARK)
     if (e.afterRecap) marked = true

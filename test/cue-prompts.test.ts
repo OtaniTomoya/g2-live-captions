@@ -122,6 +122,21 @@ describe('context window', () => {
     big.add('う'.repeat(HARD_CAP + 10), 'other', 0)
     expect(big.enforceHardCap()).toBe(10)
   })
+  it('since-recap fold: boundary-limited slice, covered by the next recap, merged on the next fold', () => {
+    const c = new ContextWindow()
+    c.add('前', 'other', 0)
+    c.markRecap()
+    for (let i = 0; i < 4; i++) c.add('あ'.repeat(400), 'other', i)
+    expect(c.foldSlice().map((e) => e.seq)).toEqual([1])
+    c.applyFold(1, 'old', c.foldTarget(c.foldSlice()).toSince)
+    const s = c.foldSlice()
+    const target = c.foldTarget(s)
+    expect(target).toEqual({ base: '', toSince: true })
+    c.markRecap() // recap lands while the fold is in flight: it saw these entries
+    c.applyFold(s.at(-1)!.seq, 'new', target.toSince)
+    expect([c.earlierSummary, c.sinceSummary, c.checkpoint]).toEqual(['old\nnew', '', 'old\nnew'])
+    expect(c.foldTarget([])).toEqual({ base: 'old\nnew', toSince: false })
+  })
   it('recap marking', () => {
     const c = new ContextWindow()
     expect(c.hasTextSinceRecap()).toBe(false)

@@ -10,7 +10,7 @@ export interface SessionState {
   readonly cueState: CueState
   /** ms epoch; cue state `paused` (10分停止) ends then. */
   readonly cuePausedUntil: number | null
-  /** Running summary ≤ 1200 chars (SPEC §6). */
+  /** Running summary (SPEC §6): parts ≤ 1200 chars each; since-recap part after a `-- last recap --` line. */
   readonly summary: string
   /** Segments with id ≤ this are folded into `summary`; the rest form the unsummarized buffer. */
   readonly summarizedThrough: number

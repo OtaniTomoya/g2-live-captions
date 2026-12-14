@@ -170,9 +170,8 @@ export class CueEngine {
     this.paused = false
     this.sessionCalls = s.sessionCalls ?? 0
     this.ctx = new ContextWindow()
-    this.ctx.summary = s.summary ?? ''
     this.lastRecapAt = s.lastRecapAt ?? null
-    if (this.lastRecapAt !== null) this.ctx.markRecap()
+    this.ctx.restore(s.summary ?? '', this.lastRecapAt !== null)
     this.setCueState(s.cueState, s.cuePausedUntil ?? null)
     this.armSilence()
     this.armRecap()
@@ -264,7 +263,7 @@ export class CueEngine {
   }
 
   snapshot(): { summary: string; lastRecapAt: number | null; sessionCalls: number } {
-    return { summary: this.ctx.summary, lastRecapAt: this.lastRecapAt, sessionCalls: this.sessionCalls }
+    return { summary: this.ctx.checkpoint, lastRecapAt: this.lastRecapAt, sessionCalls: this.sessionCalls }
   }
 
   // ---- transcript input --------------------------------------------------------------------
@@ -450,7 +449,8 @@ export class CueEngine {
     return {
       clock: clockContext(this.now(), this.deps.timeZone),
       prepNote: this.prepNote,
-      summary: this.ctx.summary,
+      summary: this.ctx.earlierSummary,
+      sinceSummary: this.ctx.sinceSummary,
       entries: this.ctx.view(),
       partial: this.ctx.partial,
       recent: this.recent,
@@ -571,7 +571,7 @@ export class CueEngine {
   }
 
   private emitContext(): void {
-    this.deps.emit({ type: 'context', summary: this.ctx.summary, lastRecapAt: this.lastRecapAt })
+    this.deps.emit({ type: 'context', summary: this.ctx.checkpoint, lastRecapAt: this.lastRecapAt })
   }
 
   /** Preflight + session cap + daily cap, serialized so concurrent requests cannot overshoot. */
@@ -668,6 +668,7 @@ export class CueEngine {
     const slice = this.ctx.foldSlice()
     const last = slice[slice.length - 1]
     if (!last) return
+    const { base, toSince } = this.ctx.foldTarget(slice)
     const g = this.gen
     const ac = new AbortController()
     this.folding = ac
@@ -680,14 +681,14 @@ export class CueEngine {
         {
           kind: 'summary',
           system: SUMMARY_SYSTEM,
-          user: summaryUserPrompt(this.ctx.summary, this.ctx.slice(slice)),
+          user: summaryUserPrompt(base, this.ctx.slice(slice)),
           maxTokens: SUMMARY_MAX_TOKENS,
         },
         ac.signal,
       )
       if (raw.trim() === '') throw new LlmError('empty', 'empty summary')
       if (g !== this.gen) return
-      this.ctx.applyFold(last.seq, raw)
+      this.ctx.applyFold(last.seq, raw, toSince)
       this.unblock(rev)
       if (this.contextDropped) this.contextDropped = false
       this.pushStatus()
