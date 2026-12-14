@@ -124,6 +124,8 @@ export class CueEngine {
   private heardSpeech = false
   private silenceFired = false
   private triggeredInFlight = false
+  /** Bumped when cues enter off/paused (queued triggers cleared); older checks must not re-queue. */
+  private cueEpoch = 0
 
   private inFlight: AbortController | null = null
   private lastStartAt = Number.NEGATIVE_INFINITY
@@ -139,6 +141,8 @@ export class CueEngine {
 
   private failures = 0
   private blocked: LlmFailure | null = null
+  /** Bumped on settingsChanged(); auth/config results of older requests neither block nor unblock. */
+  private settingsRev = 0
   private capped = false
   private contextDropped = false
   private streaming = false
@@ -231,6 +235,7 @@ export class CueEngine {
     }
     if (state === 'off' || state === 'paused') {
       // Nothing generated meanwhile; stale questions are not answered when cues come back.
+      this.cueEpoch++
       this.abortCheck()
       this.questions = []
       this.pendingUtterance = this.pendingRecap = false
@@ -249,6 +254,7 @@ export class CueEngine {
 
   /** Call after settings are saved: lifts a key/config block so the next trigger tries again. */
   settingsChanged(): void {
+    this.settingsRev++
     this.blocked = null
     this.pushStatus()
   }
@@ -467,20 +473,23 @@ export class CueEngine {
       this.pendingUtterance = false
     }
     const types = enabledTypes(mode)
+    const epoch = this.cueEpoch
     let failed = false
+    let rev = this.settingsRev
+    let recapThrough = 0
     const restore = () => {
       failed = true
+      // Only for this session and if cues did not enter off/paused since (that cleared the queue).
+      if (g !== this.gen || epoch !== this.cueEpoch) return
       this.pendingChars += restoreChars
       if (question && question.attempts + 1 < QUESTION_ATTEMPTS)
         this.questions.unshift({ text: question.text, attempts: question.attempts + 1 })
       while (this.questions.length > QUESTION_QUEUE_MAX) this.questions.pop()
     }
     const work = async () => {
-      if (!(await this.reserve('cue'))) {
-        if (g === this.gen) restore()
-        return
-      }
+      if (!(await this.reserve('cue'))) return restore()
       if (g !== this.gen || ac.signal.aborted) return restore()
+      recapThrough = this.ctx.lastSeq
       const call = {
         kind: 'cue' as const,
         system: cueSystemPrompt(mode),
@@ -490,11 +499,12 @@ export class CueEngine {
       }
       let raw: string
       try {
+        rev = this.settingsRev
         raw = await this.deps.transport.complete(call, ac.signal)
       } catch (e) {
         if (g !== this.gen) return
         restore()
-        this.fail('cue', e)
+        this.fail('cue', e, rev)
         return
       }
       if (g !== this.gen) return
@@ -505,10 +515,11 @@ export class CueEngine {
         return
       }
       this.failures = 0
-      this.blocked = null
+      this.unblock(rev)
       this.pushStatus()
       if (reason.kind === 'recap') {
-        this.ctx.markRecap()
+        // Only what the request saw; finals that arrived meanwhile stay "since last recap".
+        this.ctx.markRecap(recapThrough)
         this.lastRecapAt = this.now()
         this.emitContext()
       }
@@ -598,13 +609,19 @@ export class CueEngine {
     return !on
   }
 
-  private fail(kind: LlmKind, e: unknown): void {
+  /** `rev` = settingsRev when the request was sent; a block from obsolete settings is ignored. */
+  private fail(kind: LlmKind, e: unknown, rev = this.settingsRev): void {
     const err = e instanceof LlmError ? e : new LlmError('network', 'unknown')
     if (err.reason === 'aborted') return
     this.deps.emit({ type: 'llmError', kind, reason: err.reason, detail: err.message })
-    if (err.reason === 'noKey' || err.reason === 'config' || err.reason === 'auth') this.blocked = err.reason
-    else this.failures++
+    if (err.reason === 'noKey' || err.reason === 'config' || err.reason === 'auth') {
+      if (rev === this.settingsRev) this.blocked = err.reason
+    } else this.failures++
     this.pushStatus()
+  }
+
+  private unblock(rev: number): void {
+    if (rev === this.settingsRev) this.blocked = null
   }
 
   private computeStatus(): Status | null {
@@ -654,9 +671,11 @@ export class CueEngine {
     const g = this.gen
     const ac = new AbortController()
     this.folding = ac
+    let rev = this.settingsRev
     const work = async () => {
       if (!(await this.reserve('summary'))) throw new LlmError('cap', 'cap')
       if (g !== this.gen || ac.signal.aborted) throw new LlmError('aborted', 'aborted')
+      rev = this.settingsRev
       const raw = await this.deps.transport.complete(
         {
           kind: 'summary',
@@ -669,7 +688,7 @@ export class CueEngine {
       if (raw.trim() === '') throw new LlmError('empty', 'empty summary')
       if (g !== this.gen) return
       this.ctx.applyFold(last.seq, raw)
-      this.blocked = null
+      this.unblock(rev)
       if (this.contextDropped) this.contextDropped = false
       this.pushStatus()
       this.emitContext()
@@ -683,7 +702,7 @@ export class CueEngine {
         (e) => {
           if (this.folding === ac) this.folding = null
           if (g !== this.gen) return
-          if (!(e instanceof LlmError && e.reason === 'cap')) this.fail('summary', e)
+          if (!(e instanceof LlmError && e.reason === 'cap')) this.fail('summary', e, rev)
           this.foldRetryAt = this.now() + FOLD_RETRY_MS
           this.hardCap()
         },
@@ -711,6 +730,7 @@ export class CueEngine {
     this.streaming = true
     this.pushStatus()
     this.deps.emit({ type: 'action', cue: { ...base, text: '', streaming: true } })
+    const rev = this.settingsRev
     try {
       const text = (
         await this.deps.transport.stream(
@@ -731,13 +751,13 @@ export class CueEngine {
       if (text === '') throw new LlmError('empty', 'empty: no text')
       this.deps.emit({ type: 'action', cue: { ...base, text, streaming: false } })
       this.failures = 0
-      this.blocked = null
+      this.unblock(rev)
       this.persist({ at: this.now(), kind, label, text, trigger: '', quiet: false })
     } catch (e) {
       if (g !== this.gen) return
       const reason = e instanceof LlmError ? e.reason : 'network'
       failed(reason)
-      this.fail('action', e)
+      this.fail('action', e, rev)
     } finally {
       if (this.action === ac) {
         this.action = null

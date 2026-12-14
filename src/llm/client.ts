@@ -154,10 +154,14 @@ async function consume<T>(
 ): Promise<string> {
   const it = stream[Symbol.asyncIterator]()
   let acc = ''
+  let ended = false
   try {
     for (;;) {
       const n = await abortable(it.next(), signal)
-      if (n.done) return acc
+      if (n.done) {
+        ended = true
+        return acc
+      }
       const d = delta(n.value)
       if (d) {
         acc += d
@@ -165,7 +169,11 @@ async function consume<T>(
       }
     }
   } finally {
-    if (signal.aborted) stream.controller.abort()
+    // Any early exit (abort, error event, throwing callback) closes the HTTP stream.
+    if (!ended) {
+      stream.controller.abort()
+      Promise.resolve(it.return?.()).catch(() => {})
+    }
   }
 }
 

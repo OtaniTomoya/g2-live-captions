@@ -263,6 +263,35 @@ describe('LLM deadline (A8)', () => {
     expect(((await p) as LlmError).reason).toBe('timeout')
   })
 
+  it('responses error event mid-stream → server error and the HTTP stream is closed', async () => {
+    const enc = new TextEncoder()
+    let cancelled = false
+    let fetchSignal: AbortSignal | undefined
+    const ev = (o: unknown) => enc.encode(`data: ${JSON.stringify(o)}\n\n`)
+    const fn = (async (_i: RequestInfo | URL, init?: RequestInit) => {
+      fetchSignal = init?.signal ?? undefined
+      return new Response(
+        new ReadableStream({
+          start(c) {
+            c.enqueue(
+              ev({ type: 'response.output_text.delta', delta: 'A', item_id: 'i', output_index: 0, content_index: 0 }),
+            )
+            c.enqueue(ev({ type: 'response.failed', response: { id: 'r', status: 'failed' } }))
+          },
+          cancel() {
+            cancelled = true
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'text/event-stream' } },
+      )
+    }) as unknown as typeof fetch
+    const t = createLlmTransport(() => settingsWith({ presetId: 'openai', apiStyle: 'responses' }), { fetch: fn })
+    const e = (await t.stream(textCall, never(), () => {}).catch((x) => x)) as LlmError
+    expect(e.reason).toBe('server')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(cancelled || fetchSignal?.aborted).toBe(true)
+  })
+
   it('stream stalls mid-way → timeout (deadline covers stream consumption)', async () => {
     const enc = new TextEncoder()
     const f = fakeFetch(

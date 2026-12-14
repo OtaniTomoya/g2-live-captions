@@ -91,8 +91,9 @@ export class ContextWindow {
     return dropped
   }
 
-  markRecap(): void {
-    this.recapSeq = this.lastSeq
+  /** Marks finals up to `throughSeq` (default: all so far) as covered by a recap. */
+  markRecap(throughSeq = this.lastSeq): void {
+    this.recapSeq = Math.max(this.recapSeq, throughSeq)
     this.recapped = true
   }
 
@@ -100,9 +101,9 @@ export class ContextWindow {
     return this.recapped
   }
 
-  /** Any final since the last recap (or ever, if none). */
+  /** Any final since the last recap (or ever, if none); by seq, so finals already folded count. */
   hasTextSinceRecap(): boolean {
-    return this.entries.some((e) => e.seq > this.recapSeq) || (!this.recapped && this.summary !== '')
+    return this.lastSeq > this.recapSeq || (!this.recapped && this.summary !== '')
   }
 
   view(): ContextEntry[] {

@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS } from '../src/config'
+import { ContextWindow } from '../src/cues/context'
 import { CueEngine, type CueEvent, type CueSessionStart, FOLD_RETRY_MS } from '../src/cues/engine'
 import { AppDB, addUsage, usageOn } from '../src/db'
 import { type LlmCall, LlmError, type LlmFailure, type LlmTransport } from '../src/llm/client'
@@ -269,6 +270,22 @@ describe('validation and status', () => {
   })
 })
 
+describe('settings revision', () => {
+  it('401 from a request sent before settings were saved does not block the new settings', async () => {
+    startEngine()
+    const d = deferred()
+    t.replies.push(d.promise)
+    await utter('何時ですか？')
+    engine.settingsChanged()
+    d.reject(new LlmError('auth', 'auth 401: ***'))
+    await settle()
+    expect(lastStatus()?.text).not.toBe(STATUS_TEXT.keyNeeded)
+    await advance(4000)
+    await utter('どこですか？')
+    expect(t.cue('cue')).toHaveLength(2)
+  })
+})
+
 describe('cue states', () => {
   it('quiet: generated and saved, flagged quiet', async () => {
     startEngine({ cueState: 'quiet' })
@@ -327,6 +344,31 @@ describe('cue states', () => {
     await settle()
     expect(t.calls[0]!.signal.aborted).toBe(true)
     expect(of('cue')).toHaveLength(0)
+  })
+
+  it('question aborted by cues off is not re-queued when cues come back', async () => {
+    startEngine()
+    const d = deferred()
+    t.replies.push(d.promise)
+    await utter('何時ですか？')
+    engine.setCueState('off')
+    await settle()
+    engine.setCueState('on')
+    await advance(4000)
+    await utter('うん、なるほど、それはとても面白い話ですね。')
+    expect(t.cue('cue')).toHaveLength(2)
+    expect(t.calls[1]!.call.user).not.toContain('"何時ですか？"')
+  })
+
+  it('a question of an ended session never leaks into the next session', async () => {
+    startEngine()
+    final('何時ですか？')
+    engine.onUtteranceEnd(Date.now())
+    startEngine()
+    await settle()
+    await advance(4000)
+    await utter('うん、なるほど、それはとても面白い話ですね。')
+    expect(t.calls.every((c) => !c.call.user.includes('"何時ですか？"'))).toBe(true)
   })
 
   it('保存しない (sessionId null): cues shown, nothing persisted', async () => {
@@ -422,6 +464,36 @@ describe('timer triggers (A15)', () => {
     startEngine({ mode: mode('lecture') })
     await advance(10 * 60_000)
     expect(t.calls).toHaveLength(0)
+  })
+})
+
+describe('recap boundary (I-076)', () => {
+  it('a final fully folded after a recap still counts as new speech', () => {
+    const c = new ContextWindow()
+    c.add('前半の話です。', 'other', 0)
+    c.markRecap()
+    expect(c.hasTextSinceRecap()).toBe(false)
+    const e = c.add('あ'.repeat(1600), 'other', 1)!
+    c.applyFold(e.seq, 'Summary.')
+    expect(c.size).toBe(0)
+    expect(c.hasTextSinceRecap()).toBe(true)
+  })
+
+  it('finals arriving while a recap is in flight stay after the recap marker', async () => {
+    startEngine({ mode: mode('lecture') })
+    await utter('光合成とは植物が光で糖を作る反応のことで、とても重要です。')
+    await advance(4000)
+    const d = deferred()
+    t.replies.push(d.promise)
+    await advance(10 * 60_000 - 4000)
+    expect(t.calls.at(-1)!.call.user).toContain('Task: give a recap cue')
+    const n = t.calls.length
+    final('途中で話された新しい内容です。')
+    d.resolve(cueJson('recap', '光合成の定義'))
+    await settle()
+    await advance(10 * 60_000)
+    expect(t.calls).toHaveLength(n + 1)
+    expect(t.calls.at(-1)!.call.user).toContain('-- last recap --\nOther: 途中で話された')
   })
 })
 
