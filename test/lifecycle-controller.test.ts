@@ -13,7 +13,7 @@ import {
   SELF_CHECK_TEXT,
   START_ERROR,
 } from '../src/lifecycle/controller'
-import type { LlmCall } from '../src/llm/client'
+import { createLlmTransport, type LlmCall } from '../src/llm/client'
 import { BUILTIN_MODES, CAPTIONS_ONLY_ID, type Mode } from '../src/modes'
 import { STATUS_TEXT } from '../src/status'
 import { FakeStt, fakeBridge, StubTransport } from './helpers/lifecycle'
@@ -782,6 +782,42 @@ describe('finalization', () => {
     expect(await env.db.sessions.count()).toBe(0)
   })
 
+  it('keeps an echoed no-save prompt out of the debug log, glasses errors and saved data', async () => {
+    const settings = configured({ debugLog: true, lensHintSeen: true })
+    const question = '架空の打ち合わせは何時ですか？'
+    const echo = `模擬エラー q7! ${question}`
+    const fetch = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ error: { message: echo } }), {
+          status: 400,
+          headers: { 'content-type': 'application/json' },
+        }),
+    )
+    const env = setup({ settings, deps: { transport: createLlmTransport(() => settings, { fetch }) } })
+    await startPhone(env, 'nosave')
+    await say(env, question)
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.llmError)
+    expect(env.c.getState().log.filter((l) => l.source === 'llm')).toMatchObject([{ text: 'cue: badRequest HTTP 400' }])
+    expect(env.c.getState().log.find((l) => l.source === 'session')?.text).toContain('start custom (')
+    expect(JSON.stringify(env.c.getState().log)).not.toMatch(/架空の打ち合わせ|nosave|q7!/)
+    expect(env.fb.lensText()).not.toContain('模擬エラー')
+    await done(env.c.end())
+    expect(JSON.stringify(env.c.getState())).not.toContain(question)
+    expect(await env.db.sessions.count()).toBe(0)
+    expect(await env.db.segments.count()).toBe(0)
+    expect(await env.db.cues.count()).toBe(0)
+    expect(await env.db.minutes.count()).toBe(0)
+  })
+
+  it('does not log a bridge rejection message on a glasses action', async () => {
+    const env = setup({ settings: configured({ debugLog: true, lensHintSeen: true }) })
+    vi.spyOn(env.fb.bridge, 'shutDownPageContainer').mockRejectedValueOnce(new Error('private bridge response'))
+    env.fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
+    await settle()
+    expect(env.c.getState().log.filter((l) => l.source === 'lens')).toMatchObject([{ text: 'exitApp failed' }])
+  })
+
   it('保存しない modes and 字幕のみ write no rows at all', async () => {
     for (const modeId of ['nosave', CAPTIONS_ONLY_ID]) {
       const env = setup()
@@ -1335,6 +1371,50 @@ describe('live minutes (SPEC §18)', () => {
     expect((await env.db.sessions.get(id))?.state.minutesThroughAt ?? 0).toBeGreaterThan(0)
   })
 
+  it('does not log raw errors from detached minutes after End', async () => {
+    const env = setup({ settings: configured({ debugLog: true, lensHintSeen: true }) })
+    route(env, {
+      end: async () => {
+        throw new Error('private end minutes response')
+      },
+    })
+    await startPhone(env)
+    await say(env, 'あ'.repeat(150))
+    await finish(env.c.end())
+    await settle()
+    expect(env.c.getState().log.filter((l) => l.source === 'llm')).toMatchObject([{ text: 'end minutes failed' }])
+  })
+
+  it('identifies built-ins and distinguishes a detached minutes write failure without logging its details', async () => {
+    const env = setup({ settings: configured({ debugLog: true, lensHintSeen: true }) })
+    route(env, { end: async () => '{"minutes":[{"k":"todo","t":"予定を確認"}]}' })
+    const write = vi.spyOn(env.db.minutes, 'bulkAdd').mockRejectedValue(new Error('private storage detail'))
+    await startPhone(env)
+    await say(env, 'あ'.repeat(150))
+    await finish(env.c.end())
+    await settle()
+    expect(write).toHaveBeenCalledTimes(1)
+    const { log } = env.c.getState()
+    expect(log.filter((l) => l.source === 'db')).toMatchObject([{ text: 'end minutes write failed' }])
+    expect(log.find((l) => l.source === 'session')?.text).toContain('start conversation (')
+    expect(JSON.stringify(log)).not.toContain('private storage detail')
+  })
+
+  it('distinguishes a detached usage write failure from an AI failure without sending the request', async () => {
+    const env = setup({ settings: configured({ debugLog: true, lensHintSeen: true }) })
+    const calls = route(env)
+    await startPhone(env)
+    await say(env, 'あ'.repeat(150))
+    const write = vi.spyOn(env.db.usage, 'put').mockRejectedValue(new Error('private usage detail'))
+    await finish(env.c.end())
+    await settle()
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(calls.filter((c) => c.kind === 'summary')).toHaveLength(0)
+    const { log } = env.c.getState()
+    expect(log.filter((l) => l.source === 'db')).toMatchObject([{ text: 'end minutes usage failed' }])
+    expect(JSON.stringify(log)).not.toContain('private usage detail')
+  })
+
   it('M5: End catch-up appends after a successful End only, and only while the row exists', async () => {
     // Success: the tail after the last fold becomes items of the saved session.
     const ok = setup()
@@ -1360,7 +1440,7 @@ describe('live minutes (SPEC §18)', () => {
 
     // Row deleted while the catch-up runs: nothing appended.
     let release: (s: string) => void = () => {}
-    const gone = setup()
+    const gone = setup({ settings: configured({ debugLog: true, lensHintSeen: true }) })
     route(gone, { end: () => new Promise<string>((r) => (release = r)) })
     await startPhone(gone)
     const gid = gone.live()?.id ?? ''
@@ -1370,6 +1450,9 @@ describe('live minutes (SPEC §18)', () => {
     release('{"minutes":[{"k":"topic","t":"消えた会話"}]}')
     await settle()
     expect(await gone.db.minutes.count()).toBe(0)
+    expect(gone.c.getState().log.filter((l) => l.source === 'db')).toMatchObject([
+      { text: 'end minutes: session gone' },
+    ])
   })
 
   it('M8: 字幕のみ and short tails make no minutes request', async () => {

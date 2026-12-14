@@ -29,7 +29,7 @@ class StubTransport implements LlmTransport {
     this.calls.push({ call, signal })
     const p = this.next()
     return new Promise<string>((res, rej) => {
-      signal.addEventListener('abort', () => rej(new LlmError('aborted', 'aborted')), { once: true })
+      signal.addEventListener('abort', () => rej(new LlmError('aborted')), { once: true })
       p.then(res, rej)
     })
   }
@@ -224,6 +224,16 @@ describe('triggers', () => {
 })
 
 describe('validation and status', () => {
+  it('sends only the coded failure and HTTP status to diagnostic listeners', async () => {
+    startEngine()
+    const error = new LlmError('rateLimit', 429)
+    error.message = 'private provider echo'
+    t.replies.push(error)
+    await utter('何時ですか？')
+    expect(of('llmError')).toEqual([{ type: 'llmError', kind: 'cue', reason: 'rateLimit', httpStatus: 429 }])
+    expect(lastStatus()?.text).toBe(STATUS_TEXT.llmError)
+  })
+
   it('A20/A29: invalid output → nothing shown, warn; no auto retry; next valid clears; 3 in a row → error', async () => {
     startEngine()
     t.replies.push('not json')
@@ -248,7 +258,7 @@ describe('validation and status', () => {
 
   it('timeout/network failures show llmError; failed question retried with the next speech', async () => {
     startEngine()
-    t.replies.push(new LlmError('timeout', 'timeout'))
+    t.replies.push(new LlmError('timeout'))
     await utter('何時ですか？')
     expect(lastStatus()?.text).toBe(STATUS_TEXT.llmError)
     expect(of('llmError')[0]).toMatchObject({ kind: 'cue', reason: 'timeout' })
@@ -277,7 +287,7 @@ describe('validation and status', () => {
 
   it('401 blocks automatic checks; config error shows settings status', async () => {
     startEngine()
-    t.replies.push(new LlmError('auth', 'auth 401: ***'))
+    t.replies.push(new LlmError('auth', 401))
     await utter('何時ですか？')
     expect(lastStatus()).toEqual({ severity: 'error', text: STATUS_TEXT.keyNeeded })
     await advance(5000)
@@ -297,7 +307,7 @@ describe('settings revision', () => {
     t.replies.push(d.promise)
     await utter('何時ですか？')
     engine.settingsChanged()
-    d.reject(new LlmError('auth', 'auth 401: ***'))
+    d.reject(new LlmError('auth', 401))
     await settle()
     expect(lastStatus()?.text).not.toBe(STATUS_TEXT.keyNeeded)
     await advance(4000)
@@ -621,7 +631,7 @@ describe('recap boundary (I-076)', () => {
 
   it('a failed first recap leaves no marker: speech folded meanwhile stays earlier conversation', async () => {
     const d = await foldDuringFirstRecap()
-    d.reject(new LlmError('network', 'network'))
+    d.reject(new LlmError('network'))
     await settle()
     expect(engine.snapshot().summary).toBe('S1.\nS2.')
     t.replies.push(cueJson('recap', '次'))
@@ -669,7 +679,7 @@ describe('running context (A22)', () => {
 
   it('summary failure: no retry for 30 s, hard cap drops oldest, context-lost warn once failures clear', async () => {
     startEngine()
-    t.fallback = new LlmError('server', 'server 500')
+    t.fallback = new LlmError('server', 500)
     for (let i = 0; i < 4; i++) final('あ'.repeat(400))
     await settle()
     expect(t.cue('summary')).toHaveLength(1)
@@ -757,7 +767,7 @@ describe('key/config blocks per use (SPEC §6)', () => {
 
   it('401 on a quick action leaves cues running; only a successful action or a save lifts it', async () => {
     startEngine()
-    t.replies.push(new LlmError('auth', 'auth 401: ***'))
+    t.replies.push(new LlmError('auth', 401))
     await engine.runAction({ label: '回答', prompt: 'p' })
     await settle()
     expect(lastStatus()).toEqual({ severity: 'error', text: STATUS_TEXT.keyNeededActions })
@@ -768,7 +778,7 @@ describe('key/config blocks per use (SPEC §6)', () => {
     expect(lastStatus()?.text).toBe(STATUS_TEXT.keyNeededActions)
     engine.settingsChanged()
     expect(lastStatus()).toBeNull()
-    t.replies.push(new LlmError('config', 'config'))
+    t.replies.push(new LlmError('config'))
     await engine.runAction({ label: '回答', prompt: 'p' })
     await settle()
     expect(lastStatus()?.text).toBe(STATUS_TEXT.settingsMissingActions)
@@ -781,7 +791,7 @@ describe('key/config blocks per use (SPEC §6)', () => {
   it('a cues block outranks other blocks in the status and does not stop folds', async () => {
     startEngine()
     t.preByUse.cues = 'config'
-    t.replies.push(new LlmError('auth', 'auth 401: ***'))
+    t.replies.push(new LlmError('auth', 401))
     await engine.runAction({ label: '回答', prompt: 'p' })
     await settle()
     await utter('何時ですか？')
@@ -826,7 +836,7 @@ describe('quick actions (A4, A21)', () => {
 
   it('failure → actionFailed + llmError warn, nothing saved', async () => {
     startEngine()
-    t.replies.push(new LlmError('network', 'network: x'))
+    t.replies.push(new LlmError('network'))
     await engine.runAction({ label: '回答', prompt: 'p' })
     await settle()
     expect(of('actionFailed')[0]).toMatchObject({ reason: 'network' })
@@ -849,7 +859,7 @@ describe('quick actions (A4, A21)', () => {
     expect(lastStatus()?.text).toBe(STATUS_TEXT.llmAnswering)
     t.pre = 'noKey'
     await engine.runAction({ label: 'B', prompt: 'p' })
-    d.reject(new LlmError('aborted', 'aborted'))
+    d.reject(new LlmError('aborted'))
     await settle()
     expect(lastStatus()?.text).toBe(STATUS_TEXT.keyNeededActions)
     t.pre = null

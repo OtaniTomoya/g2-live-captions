@@ -47,7 +47,7 @@ class Stub implements LlmTransport {
     const r = this.replies.length ? (this.replies.shift() as Reply) : '{"cue":null}'
     const p = r instanceof LlmError ? Promise.reject(r) : Promise.resolve(r)
     return new Promise<string>((res, rej) => {
-      signal.addEventListener('abort', () => rej(new LlmError('aborted', 'aborted')), { once: true })
+      signal.addEventListener('abort', () => rej(new LlmError('aborted')), { once: true })
       p.then(res, rej)
     })
   }

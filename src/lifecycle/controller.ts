@@ -11,7 +11,7 @@ import {
   validateSttRecord,
 } from '../config'
 import { FOLD_AT } from '../cues/context'
-import { CueEngine, type CueEvent, type LensCue, type MinuteItem } from '../cues/engine'
+import { CueEngine, type CueEvent, DailyUsageError, type LensCue, type MinuteItem } from '../cues/engine'
 import { clockContext, cueSystemPrompt, cueUserPrompt, cueWireSchema, enabledTypes, parseCue } from '../cues/prompts'
 import {
   type AppDB,
@@ -39,7 +39,7 @@ import { type LensInput, toLensInput } from '../glasses/input'
 import { GlassesRenderer, type LensBridge } from '../glasses/renderer'
 import { actionsMenu, type Effect } from '../glasses/screen'
 import { LLM_FAILURE_MESSAGE, testLlmConnection } from '../llm/check'
-import { createLlmTransport, LlmError, type LlmTransport } from '../llm/client'
+import { createLlmTransport, LlmError, type LlmTransport, llmDiagnostic } from '../llm/client'
 import {
   BUILTIN_MODES,
   CAPTIONS_ONLY,
@@ -725,7 +725,10 @@ export class LifecycleController implements AppController {
     this.lens.setHistory([])
     this.lens.setMinutes([])
     this.lens.live(this.lensSession(run))
-    this.log('session', `start ${mode.id} (${from}, mic ${run.mic})`)
+    const modeKind = isCaptionsOnly(mode)
+      ? CAPTIONS_ONLY.id
+      : (BUILTIN_MODES.find((m) => m.id === mode.id)?.id ?? 'custom')
+    this.log('session', `start ${modeKind} (${from}, mic ${run.mic})`)
     this.changed()
     try {
       await this.bringUp(run, gen)
@@ -929,12 +932,22 @@ export class LifecycleController implements AppController {
 
   /** End minutes catch-up (SPEC §18.2): detached; appended only while the session row exists. */
   private async endMinutes(job: NonNullable<ReturnType<CueEngine['endMinutesJob']>>): Promise<void> {
+    let rows: MinuteRow[]
     try {
-      const rows = await this.engine.runEndMinutes(job)
-      if (rows.length === 0) return
-      if (!(await appendMinutesIfSaved(this.d.db, rows))) this.log('llm', 'end minutes: session gone')
+      rows = await this.engine.runEndMinutes(job)
     } catch (e) {
-      this.log('llm', `end minutes failed: ${e instanceof Error ? e.message : 'unknown'}`)
+      if (e instanceof DailyUsageError) return this.log('db', 'end minutes usage failed')
+      this.log(
+        'llm',
+        e instanceof LlmError ? `end minutes failed: ${llmDiagnostic(e.reason, e.httpStatus)}` : 'end minutes failed',
+      )
+      return
+    }
+    if (rows.length === 0) return
+    try {
+      if (!(await appendMinutesIfSaved(this.d.db, rows))) this.log('db', 'end minutes: session gone')
+    } catch {
+      this.log('db', 'end minutes write failed')
     }
   }
 
@@ -1200,7 +1213,7 @@ export class LifecycleController implements AppController {
         this.markDirty(run)
         break
       case 'llmError':
-        this.log('llm', `${e.kind}: ${e.reason} ${e.detail}`)
+        this.log('llm', `${e.kind}: ${llmDiagnostic(e.reason, e.httpStatus)}`)
         return
       case 'cueState':
         run.cueState = e.state
@@ -1511,8 +1524,8 @@ export class LifecycleController implements AppController {
         case 'cueDismiss':
           return
       }
-    } catch (err) {
-      this.log('lens', err instanceof Error ? err.message : 'effect failed')
+    } catch {
+      this.log('lens', `${e.kind} failed`)
     }
   }
 

@@ -109,8 +109,13 @@ export type CueEvent =
   /** New minutes items of a fold (SPEC §18), also for 保存しない sessions. */
   | { readonly type: 'minutes'; readonly items: readonly MinuteItem[] }
   | { readonly type: 'usage'; readonly sessionCalls: number }
-  /** Phone/debug detail; `detail` is redacted by the transport. */
-  | { readonly type: 'llmError'; readonly kind: LlmKind; readonly reason: LlmFailure; readonly detail: string }
+  /** Keep provider messages, request data and arbitrary exception strings out of listeners. */
+  | {
+      readonly type: 'llmError'
+      readonly kind: LlmKind
+      readonly reason: LlmFailure
+      readonly httpStatus: number | undefined
+    }
   /** 10分停止 ended → on. */
   | { readonly type: 'cueState'; readonly state: CueState }
   | { readonly type: 'persistError' }
@@ -182,6 +187,8 @@ function blockText(use: EngineUse, b: BlockReason): string {
   if (use === 'actions') return config ? STATUS_TEXT.settingsMissingActions : STATUS_TEXT.keyNeededActions
   return config ? STATUS_TEXT.settingsMissing : STATUS_TEXT.keyNeeded
 }
+
+export class DailyUsageError extends Error {}
 
 export class CueEngine {
   private readonly now: () => number
@@ -386,9 +393,12 @@ export class CueEngine {
    */
   async runEndMinutes(job: EndMinutesJob): Promise<MinuteRow[]> {
     const pre = this.deps.transport.preflight('summary')
-    if (pre !== null) throw new LlmError(pre, pre)
+    if (pre !== null) throw new LlmError(pre)
     const t = this.now()
-    if (!(await takeDailyCall(this.deps.db, t, this.deps.caps().dailyCalls)).ok) throw new LlmError('cap', 'cap')
+    const usage = await takeDailyCall(this.deps.db, t, this.deps.caps().dailyCalls).catch(() => {
+      throw new DailyUsageError()
+    })
+    if (!usage.ok) throw new LlmError('cap')
     const ac = new AbortController()
     const timer = this.timers.setTimeout(() => ac.abort(), END_MINUTES_TIMEOUT_MS)
     try {
@@ -657,7 +667,7 @@ export class CueEngine {
       const parsed = parseCue(raw, types)
       if (parsed === undefined) {
         restore()
-        this.fail('cue', 'cues', new LlmError('invalid', 'invalid: cue output failed validation'))
+        this.fail('cue', 'cues', new LlmError('invalid'))
         return
       }
       this.failures = 0
@@ -738,7 +748,7 @@ export class CueEngine {
       if (g !== this.gen) return false
       const pre = this.deps.transport.preflight(use)
       if (pre !== null) {
-        this.fail(kind, use, new LlmError(pre, pre))
+        this.fail(kind, use, new LlmError(pre))
         return false
       }
       const caps = this.deps.caps()
@@ -772,9 +782,9 @@ export class CueEngine {
 
   /** `rev` = settingsRev when the request was sent; a block from obsolete settings is ignored. */
   private fail(kind: LlmKind, use: EngineUse, e: unknown, rev = this.settingsRev): void {
-    const err = e instanceof LlmError ? e : new LlmError('network', 'unknown')
+    const err = e instanceof LlmError ? e : new LlmError('network')
     if (err.reason === 'aborted') return
-    this.deps.emit({ type: 'llmError', kind, reason: err.reason, detail: err.message })
+    this.deps.emit({ type: 'llmError', kind, reason: err.reason, httpStatus: err.httpStatus })
     if (err.reason === 'noKey' || err.reason === 'config' || err.reason === 'auth') {
       if (rev === this.settingsRev) this.blocks[use] = err.reason
     } else this.failures++
@@ -838,8 +848,8 @@ export class CueEngine {
     this.folding = ac
     const rev = this.settingsRev
     const work = async () => {
-      if (!(await this.reserve('summary', 'summary'))) throw new LlmError('cap', 'cap')
-      if (g !== this.gen || ac.signal.aborted) throw new LlmError('aborted', 'aborted')
+      if (!(await this.reserve('summary', 'summary'))) throw new LlmError('cap')
+      if (g !== this.gen || ac.signal.aborted) throw new LlmError('aborted')
       const raw = await this.deps.transport.complete(
         {
           kind: 'summary',
@@ -898,8 +908,8 @@ export class CueEngine {
     this.folding = ac
     let rev = this.settingsRev
     const work = async () => {
-      if (!(await this.reserve('summary', 'summary'))) throw new LlmError('cap', 'cap')
-      if (g !== this.gen || ac.signal.aborted) throw new LlmError('aborted', 'aborted')
+      if (!(await this.reserve('summary', 'summary'))) throw new LlmError('cap')
+      if (g !== this.gen || ac.signal.aborted) throw new LlmError('aborted')
       rev = this.settingsRev
       // Minutes only from buffer lines; a since-recap summary merge stays a plain fold (SPEC §18.2).
       const lines = typeof job.excerpt === 'string' || !this.mode ? null : job.excerpt
@@ -918,7 +928,7 @@ export class CueEngine {
         ac.signal,
       )
       const parsed = lines ? parseFold(raw) : { summary: raw.trim(), minutes: [] }
-      if (parsed.summary === '') throw new LlmError('empty', 'empty summary')
+      if (parsed.summary === '') throw new LlmError('empty')
       if (g !== this.gen) return
       this.ctx.applyFold(job, parsed.summary)
       if (lines) this.addMinutes(parsed.minutes, job.throughAt)
@@ -986,7 +996,7 @@ export class CueEngine {
         )
       ).trim()
       if (g !== this.gen) return
-      if (text === '') throw new LlmError('empty', 'empty: no text')
+      if (text === '') throw new LlmError('empty')
       this.deps.emit({ type: 'action', cue: { ...base, text, streaming: false } })
       this.failures = 0
       this.unblock(use, rev)

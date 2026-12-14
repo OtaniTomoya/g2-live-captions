@@ -160,7 +160,7 @@ class StubTransport implements LlmTransport {
     const r = this.replies.length ? (this.replies.shift() as Reply) : this.fallback
     if (r instanceof LlmError) throw r
     const full = await new Promise<string>((res, rej) => {
-      signal.addEventListener('abort', () => rej(new LlmError('aborted', 'aborted')), { once: true })
+      signal.addEventListener('abort', () => rej(new LlmError('aborted')), { once: true })
       Promise.resolve(r).then(res, rej)
     })
     onText(full.slice(0, 1))
@@ -376,7 +376,7 @@ describe('TranslationEngine', () => {
 
   it('failures: note on the pair, warn then error after 3 in a row; success clears the status', async () => {
     const { e, t, statuses } = engine()
-    t.replies = [new LlmError('network', 'x'), new LlmError('network', 'x'), new LlmError('network', 'x'), '']
+    t.replies = [new LlmError('network'), new LlmError('network'), new LlmError('network'), '']
     for (let i = 1; i <= 4; i++) {
       e.enqueue(unit(i, `S${i}.`))
       await settle()
@@ -393,7 +393,7 @@ describe('TranslationEngine', () => {
 
   it('missing key / auth failures ask for the key (error)', async () => {
     const { e, t, statuses } = engine()
-    t.replies = [new LlmError('auth', 'x')]
+    t.replies = [new LlmError('auth')]
     e.enqueue(unit(1, 'One.'))
     await settle()
     expect(statuses.at(-1)).toEqual({ severity: 'error', text: STATUS_TEXT.keyNeeded })
