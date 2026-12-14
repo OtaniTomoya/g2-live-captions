@@ -49,6 +49,11 @@ export const LENS_TEXT = {
   lensCueOn: 'キューを再開する',
   lensSttRetry: '音声認識に再接続',
   categorySeparator: '／',
+  translateTitle: '翻訳',
+  translateDesc: '外国語→日本語　日本語→英語',
+  translateStartHint: `${G.tap} 開始　${G.doubleTap} 終了`,
+  translateRunHint: `翻訳中　${G.doubleTap} 停止　長押し 再接続`,
+  translateWaiting: '…',
 } as const
 
 /** Quick-action label on the lens and in history: `［ラベル］` (SPEC §5.3, §6). */

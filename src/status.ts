@@ -72,4 +72,10 @@ export const STATUS_TEXT = {
   llmContextLost: '▲ AI 古い文脈を破棄',
   /** A session write to Dexie failed (SPEC §10); cleared by the next successful checkpoint. */
   saveFailed: '▲ 会話の保存に失敗',
+  /** Translation mode (SPEC §16): daily call cap reached; recognition continues, no translation. */
+  llmCapTranslate: '▲ AI 上限到達 翻訳停止',
+  /** Translation mode (SPEC §16.1): backlog over MAX_QUEUED, oldest waiting units skipped. */
+  llmBehind: '▲ 翻訳が追いつかず一部省略',
+  /** Translation mode (SPEC §16.3): no Even bridge (opened outside the Even app). */
+  noBridge: '▲ グラス未接続',
 } as const

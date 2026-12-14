@@ -24,6 +24,8 @@ import {
   SCREEN,
   sessionLayout,
   startLayout,
+  translateLayout,
+  translateStartLayout,
   utf8Bytes,
   WIDTHS,
 } from '../src/glasses/layout'
@@ -37,6 +39,8 @@ function allLayouts(): PageLayout[] {
     pagedLayout('history'),
     pagedLayout('prepNote'),
     menuLayout(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j']),
+    translateLayout(),
+    translateStartLayout(),
   ]
   for (const w of WIDTHS) out.push(captionsLayout(w))
   for (const cueWidth of WIDTHS)

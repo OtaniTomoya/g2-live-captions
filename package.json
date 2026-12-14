@@ -1,7 +1,7 @@
 {
   "name": "g2-live-captions",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.4",
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0 --port 5173 --strictPort",
@@ -10,7 +10,7 @@
     "test": "vitest run",
     "check": "biome check . && tsc --noEmit && vitest run",
     "qr": "evenhub qr --url",
-    "pack": "npm run build && evenhub pack app.json dist -o g2-live-captions.ehpk",
+    "pack": "npm run build && evenhub pack app.json dist -o g2-live-captions.ehpk --sdk-ver 0.0.16",
     "lint": "biome check .",
     "fix": "biome check --write ."
   },

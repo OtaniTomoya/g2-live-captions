@@ -250,6 +250,12 @@ export class AudioInput {
    * (an open that returns false leaves it closed), cleared only by a close that returns true.
    */
   private mayBeOpen = false
+  private lastFrame = -1
+
+  /** Time of the last bridge audio frame while open (-1 = none yet). */
+  get lastFrameAt(): number {
+    return this.lastFrame
+  }
 
   constructor(
     private readonly bridge: MicBridge,
@@ -360,6 +366,7 @@ export class AudioInput {
 
   private onAudio(pcm: RawPcm, role: unknown): void {
     if (this.state.kind !== 'on' && this.state.kind !== 'noAudio') return
+    this.lastFrame = this.now()
     const samples = this.decoder.decode(pcm)
     this.watchdog.frame()
     if (samples.length === 0) return
