@@ -14,6 +14,7 @@ import {
 import { CAPTIONS_ONLY_ID, newCustomMode } from '../src/modes'
 import { STATUS_TEXT } from '../src/status'
 import { fmtClock, fmtCost, PARAGRAPH_CHARS, sessionText, toTurns, transcriptItems } from '../src/ui/format'
+import { startFromPhone } from '../src/ui/home'
 import { EXPORT_ERROR } from '../src/ui/sessions'
 import { $, byText, click, configured, disabled, harness, input, ion, settle, top } from './helpers/ui'
 
@@ -86,6 +87,19 @@ describe('format', () => {
 })
 
 describe('ホーム and Start sheet', () => {
+  it('phone start cancelled by exit while saving the microphone never starts a session', async () => {
+    const h = await harness(configured({ mic: 'glasses' }))
+    const lifetime = new AbortController()
+    Object.defineProperty(h.controller, 'startSignal', { get: () => lifetime.signal })
+    const update = h.env.store.update
+    vi.spyOn(h.env.store, 'update').mockImplementationOnce(async (change) => {
+      await update(change)
+      lifetime.abort()
+    })
+    expect(await startFromPhone(h.env, 'conversation', 'phone')).toBe(false)
+    expect(h.controller.calls.some((call) => call.name === 'startSession')).toBe(false)
+  })
+
   it('Start sheet → saves mode + mic, calls controller.startSession, opens the live view; no prep note field', async () => {
     const h = await harness()
     await click($('[data-testid="home-start"]'))

@@ -334,7 +334,8 @@ export function reduce(state: LensState, ev: LensEvent, ctx: LensContext): Step 
     case 'paused':
       switch (ev.kind) {
         case 'click':
-          return go(state, { kind: s.live }, { kind: 'resume' })
+          // The controller enters live only after the previous mic close is confirmed.
+          return go(state, s, { kind: 'resume' })
         case 'doubleClick':
           return go(state, endConfirm(s, ctx.now))
         default:

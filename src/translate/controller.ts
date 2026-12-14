@@ -17,6 +17,7 @@ import { createLlmTransport, LlmError, type LlmTransport } from '../llm/client'
 import { pickStatus, report, type Severity, STATUS_TEXT, type StatusBoard } from '../status'
 import { sttStatusLine } from '../stt/check'
 import { createDeepgramStt, type SttTuning, testSttConnection } from '../stt/deepgram'
+import { SttSession } from '../stt/session'
 import type { SttEngine, SttEvent, SttStatus } from '../stt/types'
 import type { AppController, ControllerState, StartOptions, TestResult, UiCueState } from '../ui/controller'
 import { type Pair, TranslationEngine } from './engine'
@@ -55,6 +56,8 @@ export interface TranslateDeps {
   readonly resumeCheckMs?: number
   /** Exclusive use (SPEC §17.3): a refusal text while another run exists, else null. */
   readonly refuse?: () => string | null
+  /** An exit gesture while stopping goes to the owner of the main Start screen (§17.4). */
+  readonly startSignal?: () => AbortSignal
   /**
    * Full build (SPEC §17.4): the run stopped because the active STT record became unusable. The
    * lens goes back to main, so main shows the reason on its Start; the phone 翻訳 tab keeps it too.
@@ -118,9 +121,8 @@ export class TranslateController implements AppController {
   private partial = ''
   private todayCalls: number | null | undefined
   private readonly usage: ReturnType<typeof watchDailyUsage>
-  private stt: SttEngine | null = null
+  private readonly speech = new SttSession((event) => this.onStt(event))
   private sttRecordKey = ''
-  private sttGen = 0
   /** Last STT status kind of the current engine (resume restarts gaveUp/error). */
   private sttKind: SttStatus['kind'] = 'idle'
   private idleTimer: ReturnType<typeof setTimeout> | null = null
@@ -166,7 +168,7 @@ export class TranslateController implements AppController {
       this.audio = new AudioInput(
         micBridge,
         {
-          onFrame: (f) => this.stt?.push(f),
+          onFrame: (f) => this.speech.current?.push(f),
           onState: (s) => this.onMicState(s),
         },
         this.now,
@@ -277,7 +279,13 @@ export class TranslateController implements AppController {
 
   /** Starts translating. Rejects with a user-facing ja message. */
   async start(from: 'phone' | 'glasses' = 'phone'): Promise<void> {
-    if (this.running) return
+    if (this.running || this.disposed || this.closeFailed) return
+    if (this.speech.stopping) {
+      const previous = this.runGen
+      const signal = this.d.startSignal?.()
+      await this.speech.stopping
+      if (signal?.aborted || previous !== this.runGen || this.disposed || this.closeFailed) return
+    }
     if (!this.d.bridge || !this.audio || !this.renderer) throw new Error(START_ERROR.noBridge)
     const refusal = this.d.refuse?.()
     if (refusal) throw new Error(refusal)
@@ -312,7 +320,7 @@ export class TranslateController implements AppController {
       const stt = await this.startStt(record)
       // Stale run: touch only our own engine. stop() already detached and stopped it unless it is
       // still current; a newer run's engine and mic are never touched (its mic run aborted ours).
-      if (gen !== this.runGen) return void (this.stt === stt ? await this.stopStt() : undefined)
+      if (gen !== this.runGen) return void (this.speech.current === stt ? await this.speech.stop() : undefined)
       await this.audio.start(this.mic)
     } catch (e) {
       // A failed start leaves nothing running; the status line keeps the cause.
@@ -331,15 +339,17 @@ export class TranslateController implements AppController {
   }
 
   async stop(): Promise<void> {
+    // Also invalidate a start waiting for a previous stop to finish.
+    ++this.runGen
     // Not running: only retry a mic close that never confirmed (closeError keeps capture possibly open).
     if (!this.running) {
+      if (this.speech.stopping) return this.speech.stopping
       if (this.audio?.current.kind === 'closeError' && !this.busy) {
-        await this.audio.stop()
+        await this.speech.stop(this.audio)
         this.changed()
       }
       return
     }
-    const gen = ++this.runGen
     this.running = false
     this.busy = true
     this.awaitingPage = false
@@ -347,21 +357,15 @@ export class TranslateController implements AppController {
     // Pending speech is discarded on stop (no request after the user asked to stop).
     this.units.reset()
     this.partial = ''
+    const closing = this.speech.stop(this.audio)
     this.engine.stop()
-    // Detach the STT now, so a start() racing this stop keeps its own new engine.
-    const stt = this.stt
-    this.stt = null
-    this.sttGen++
     this.sttKind = 'idle'
+    this.board = report(report(this.board, 'stt', null), 'llm', null)
     this.changed()
     try {
-      await this.audio?.stop()
-      await stt?.stop()
+      await closing
     } finally {
-      if (gen === this.runGen) {
-        this.board = report(report(this.board, 'stt', null), 'llm', null)
-        this.busy = false
-      }
+      this.busy = false
       this.changed()
     }
   }
@@ -398,7 +402,7 @@ export class TranslateController implements AppController {
   /** LONG_PRESS / phone: fresh STT connection (also leaves sttGaveUp). */
   async retryStt(): Promise<void> {
     if (!this.running) return
-    if (this.stt) await this.stt.restart()
+    if (this.speech.current) await this.speech.current.restart()
     else {
       const r = activeStt(this.d.getSettings())
       if (r) await this.startStt(r)
@@ -441,33 +445,24 @@ export class TranslateController implements AppController {
   }
 
   async dispose(): Promise<void> {
-    await this.stop()
     this.disposed = true
     for (const u of this.unsubs.splice(0)) u()
+    await this.stop()
     this.renderer?.dispose()
   }
 
-  private async startStt(record: SttRecord): Promise<SttEngine> {
-    await this.stopStt()
-    const gen = ++this.sttGen
+  private startStt(record: SttRecord): Promise<SttEngine | undefined> {
     this.sttRecordKey = sttKey(record)
-    const stt = this.sttFactory(translationSttRecord(record), (e) => this.onStt(e, gen), {
-      languageHints: TRANSLATE_HINTS,
-    })
-    this.stt = stt
-    await stt.start()
-    return stt
+    this.sttKind = 'idle'
+    return this.speech.start((emit) =>
+      this.sttFactory(translationSttRecord(record), emit, {
+        languageHints: TRANSLATE_HINTS,
+      }),
+    )
   }
 
-  private async stopStt(): Promise<void> {
-    const s = this.stt
-    this.stt = null
-    this.sttGen++
-    if (s) await s.stop()
-  }
-
-  private onStt(e: SttEvent, gen: number): void {
-    if (gen !== this.sttGen || !this.running) return
+  private onStt(e: SttEvent): void {
+    if (!this.running) return
     switch (e.type) {
       case 'partial':
         this.partial = e.text
@@ -528,10 +523,7 @@ export class TranslateController implements AppController {
     this.settingsMic = s.mic
     if (!this.running) {
       this.mic = s.mic
-      if (
-        pickStatus(this.board)?.status.text === STATUS_TEXT.settingsMissing &&
-        validateSettings(s, 'translate').length === 0
-      )
+      if (this.board.settings?.text === STATUS_TEXT.settingsMissing && validateSettings(s, 'translate').length === 0)
         this.setStatus('settings', null)
       this.changed()
       return
@@ -542,8 +534,8 @@ export class TranslateController implements AppController {
     if (!r || validateSttRecord(translationSttRecord(r)).length > 0) {
       // Before stop(): the lens returns to main there, and this renderer is hidden from then on.
       this.d.onSettingsStop?.()
+      this.board = report(this.board, 'settings', { severity: 'error', text: STATUS_TEXT.settingsMissing })
       await this.stop()
-      this.setStatus('settings', { severity: 'error', text: STATUS_TEXT.settingsMissing })
       return
     }
     await Promise.all([
@@ -567,6 +559,7 @@ export class TranslateController implements AppController {
       if (g === 'click' && this.closeFailed) await this.stop()
       else if (g === 'click') await this.start('glasses').catch(() => {})
       else if (g === 'doubleClick') {
+        ++this.runGen
         try {
           await this.d.bridge?.shutDownPageContainer(1)
         } catch {

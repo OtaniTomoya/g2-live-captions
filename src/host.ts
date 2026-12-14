@@ -43,6 +43,7 @@ export class BridgeHost {
   constructor(
     private readonly sdk: SessionBridge,
     private ownerNow: () => Owner = () => 'main',
+    private readonly waitForMic: (call: Promise<boolean>) => Promise<boolean> = (call) => call,
   ) {}
 
   /** Reuse the same SDK page after the startup error screen. */
@@ -85,7 +86,7 @@ export class BridgeHost {
       textContainerUpgrade: async (c) => (mine() ? this.write(this.sdk.textContainerUpgrade(c)) : true),
       updateImageRawData: async (d) =>
         mine() ? this.write(this.sdk.updateImageRawData(d)) : ImageRawDataUpdateResult.success,
-      audioControl: (open, source) => this.sdk.audioControl(open, source),
+      audioControl: (open, source) => this.waitForMic(this.sdk.audioControl(open, source)),
       shutDownPageContainer: async (mode) => (mine() ? this.sdk.shutDownPageContainer(mode) : false),
       onEvenHubEvent: (cb) => {
         this.listen()
@@ -161,7 +162,7 @@ export class BridgeHost {
 export function wireFull(
   bridge: SessionBridge | BridgeHost,
   mainDeps: Omit<LifecycleDeps, 'bridge' | 'translation'>,
-  translateDeps: Omit<TranslateDeps, 'bridge' | 'refuse' | 'onSettingsStop'>,
+  translateDeps: Omit<TranslateDeps, 'bridge' | 'refuse' | 'onSettingsStop' | 'startSignal'>,
 ): { host: BridgeHost; main: LifecycleController; translate: TranslateController } {
   let translate: TranslateController | undefined
   const host = bridge instanceof BridgeHost ? bridge : new BridgeHost(bridge)
@@ -177,6 +178,7 @@ export function wireFull(
     ...translateDeps,
     bridge: host.view('translate'),
     refuse: () => main.translationRefusal(),
+    startSignal: () => main.startSignal,
     onSettingsStop: () => main.showSettingsMissing(),
   })
   host.followTranslation(translate)

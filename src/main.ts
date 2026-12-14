@@ -21,15 +21,15 @@ import { applyAppearance, confirmAction, ionicOverlays, setupIonic, slowWrite } 
 import { AppStore, deletionMessage, finishDeletion } from './ui/store'
 
 const BRIDGE_WAIT_MS = 6000
-const STORAGE_WAIT_MS = 10000
+const NATIVE_WAIT_MS = 10000
 const STORAGE_ERROR =
   '保存データを読み込めませんでした。スマホの空き容量とEvenアプリの接続を確認して、再試行してください。'
 
-/** Native writes cannot be cancelled. Never release the settings queue on a timer. */
-async function awaitWrite(write: Promise<boolean>): Promise<boolean> {
-  const timer = setTimeout(() => void slowWrite(write).catch(() => {}), STORAGE_WAIT_MS)
+/** Never release a settings write or mic command on a timer. Only the SDK knows its outcome. */
+async function awaitNative(call: Promise<boolean>, message?: string): Promise<boolean> {
+  const timer = setTimeout(() => void slowWrite(call, message).catch(() => {}), NATIVE_WAIT_MS)
   try {
-    return await write
+    return await call
   } finally {
     clearTimeout(timer)
   }
@@ -57,7 +57,7 @@ async function awaitReset(root: HTMLElement, write: Promise<boolean>, applied: (
         undefined,
         full ? '設定とキーの削除結果を確認' : '初期化の結果を確認',
       )
-    timer = setTimeout(offer, STORAGE_WAIT_MS)
+    timer = setTimeout(offer, NATIVE_WAIT_MS)
   })
   try {
     return await Promise.race([write, verified])
@@ -88,7 +88,7 @@ export function bridgeKeyValueStore(
       const ok =
         options?.reset && root
           ? await awaitReset(root, write, async () => (await read(key)) === value, options.stillPending !== undefined)
-          : await awaitWrite(write)
+          : await awaitNative(write)
       if (ok !== true || (await read(key)) !== value) return false
       previous = value
       return true
@@ -111,7 +111,7 @@ async function withTimeout<T>(task: Promise<T>): Promise<T> {
     return await Promise.race([
       task,
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('storage timeout')), STORAGE_WAIT_MS)
+        timer = setTimeout(() => reject(new Error('storage timeout')), NATIVE_WAIT_MS)
       }),
     ])
   } finally {
@@ -193,7 +193,14 @@ async function retryDeletion(root: HTMLElement, kv: KeyValueStore, db: AppDB): P
 }
 
 async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
-  const host = bridge ? new BridgeHost(bridge as unknown as SessionBridge) : null
+  const host = bridge
+    ? new BridgeHost(bridge as unknown as SessionBridge, undefined, (call) =>
+        awaitNative(
+          call,
+          'マイクの応答を待っています。接続を確認してください。Evenアプリを開き直すと、未保存の発言が失われることがあります。',
+        ),
+      )
+    : null
   const warning = host ? new GlassesRenderer(host.view('main')) : null
   let releaseInput: (() => void) | undefined
   let ready: Awaited<ReturnType<typeof prepare>>
