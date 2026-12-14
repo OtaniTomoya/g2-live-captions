@@ -1,6 +1,6 @@
 import type { Settings } from '../config'
 import type { MinuteKind } from '../db'
-import { type Mode, TRANSLATE_ID } from '../modes'
+import { isCaptionsOnly, type Mode, TRANSLATE_ID } from '../modes'
 import { type ApertureState, apertureBitmap, type Bitmap, emptyBitmap, iconBitmap } from './aperture'
 import { type CueViewState, renderCue } from './cue-view'
 import {
@@ -119,7 +119,7 @@ function statusFor(layout: PageLayout, v: LensView, withMode: boolean): string {
   return composeStatus(v.status, withMode ? v.activeModeName : '', roleInnerWidth(layout, 'status'))
 }
 
-/** Start mode line(s): `category／name` + blank line; 翻訳 gets its sub-line instead (SPEC §17.2). */
+/** Only fixed entries can use the second line of Start (SPEC §5.1, §17.2). */
 function modeLines(v: LensView, width: number): string {
   const n = v.modes.length
   const m = n > 0 ? v.modes[((v.lens.modeIndex % n) + n) % n] : undefined
@@ -128,7 +128,9 @@ function modeLines(v: LensView, width: number): string {
     return `${fitLine(LENS_TEXT.translateTitle, width)}\n${fitLine(LENS_TEXT.translateDesc, width)}`
   const name = sanitizeGlyphs(m.name)
   const cat = sanitizeGlyphs(m.category).trim()
-  return `${fitLine(cat === '' ? name : `${cat}${LENS_TEXT.categorySeparator}${name}`, width)}\n`
+  const title = cat === '' ? name : `${cat}${LENS_TEXT.categorySeparator}${name}`
+  const detail = isCaptionsOnly(m) ? LENS_TEXT.captionsOnlyDetail : ''
+  return `${fitLine(title, width)}\n${fitLine(detail, width)}`
 }
 
 export function composeFrame(v: LensView): Frame {

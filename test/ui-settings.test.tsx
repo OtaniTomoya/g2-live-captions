@@ -354,6 +354,8 @@ describe('設定 > モード', () => {
 
   it('reorder persists the new order', async () => {
     const h = await openModes()
+    expect(top().textContent).toContain('分類ごと')
+    expect(top().textContent).toContain('「字幕のみ」の次に「翻訳」')
     const before = h.store.get().modes.map((m) => m.id)
     let completed = false
     await ion($('[data-testid="mode-reorder"]'), 'ionReorderEnd', {

@@ -120,7 +120,7 @@ Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IR
 | I-090f | ↳ | Mode field: memory export auto-save | | P3 | with I-173 |
 | I-090g | ↳ | Mode field: privacy switches (keep separate) | | P1 | with I-094 |
 | I-091 | Generate mode | Describe in one sentence → full mode (Settings > Modes > describe > Generate, or via Ask). | P | P1 |  |
-| I-092 | Mode order & grouping | Drag handle reorder; categories group the Home list. | F/P | P0 | §7 reorder + category grouping |
+| I-092 | Mode order & grouping | Drag handle reorder; categories group the Home list. | F/P | P0 | §7 reorder and §11 grouped Start sheet. 字幕のみ follows all user categories, before 翻訳 on the glasses (§17.2). |
 | I-093 | Mode selection | Before start via ring or phone (tap mode name); idle swipe switches; Home suggests a better mode after a meeting/lecture. | F/P | split ↓ |  |
 | I-093a | ↳ | Mode selection before start (glasses Start scroll, phone mode line); idle scroll switches | | P0 | §5.1 Start, §11 Start sheet |
 | I-093b | ↳ | Home suggests a better mode after a session | | P1 | needs post-session analysis |

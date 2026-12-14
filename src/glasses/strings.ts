@@ -1,4 +1,5 @@
 import { getAdvW } from '@evenrealities/pretext'
+import { CAPTIONS_ONLY_DETAIL } from '../modes'
 
 /**
  * Every fixed lens string (SPEC §5.1, §5.3 "all fixed strings centralized"). Own wording.
@@ -59,6 +60,7 @@ export const LENS_TEXT = {
   lensCueOn: 'キューを再開する',
   lensSttRetry: '音声認識に再接続',
   categorySeparator: '／',
+  captionsOnlyDetail: CAPTIONS_ONLY_DETAIL,
   translateTitle: '翻訳',
   translateDesc: '外国語→日本語　日本語→英語',
   translateStartHint: `${G.tap} 開始　${G.doubleTap} 終了`,

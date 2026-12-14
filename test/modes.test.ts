@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
+  allModes,
   BUILTIN_MODES,
   CAPTIONS_ONLY,
   CAPTIONS_ONLY_ID,
+  groupModes,
   hasEnabledCues,
   MODE_NAME_MAX,
   ModeSchema,
@@ -50,6 +52,24 @@ describe('modes', () => {
 })
 
 describe('startOrder (glasses Start, SPEC §5.1)', () => {
+  it('keeps 字幕のみ separate from user categories, preserving group and within-group order', () => {
+    const modes = ['字幕', '仕事', '字幕', '', '翻訳', 'その他'].map((category, i) => ({
+      ...newCustomMode(String(i), i),
+      category,
+    }))
+    const groups = groupModes(allModes(modes))
+    expect(groups.map((g) => g.modes.map((m) => m.id))).toEqual([
+      ['0', '2'],
+      ['1'],
+      ['3', '5'],
+      ['4'],
+      [CAPTIONS_ONLY_ID],
+    ])
+    expect(startOrder(modes).map((m) => m.id)).toEqual(['0', '2', '1', '3', '5', '4', CAPTIONS_ONLY_ID])
+    expect(startOrder([])).toEqual([CAPTIONS_ONLY])
+    expect(groupModes(modes).flatMap((g) => g.modes)).toHaveLength(modes.length)
+    expect(startOrder(allModes(modes))).toEqual(startOrder(modes))
+  })
   it('groups by category in list order, 字幕のみ last', () => {
     const [a, b] = BUILTIN_MODES
     if (!a || !b) throw new Error('modes')

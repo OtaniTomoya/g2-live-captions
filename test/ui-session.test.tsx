@@ -10,7 +10,7 @@ import {
   type SegmentRow,
   type SessionRow,
 } from '../src/db'
-import { CAPTIONS_ONLY_ID } from '../src/modes'
+import { CAPTIONS_ONLY_ID, newCustomMode } from '../src/modes'
 import { STATUS_TEXT } from '../src/status'
 import { fmtClock, fmtCost, PARAGRAPH_CHARS, sessionText, toTurns, transcriptItems } from '../src/ui/format'
 import { EXPORT_ERROR } from '../src/ui/sessions'
@@ -111,6 +111,49 @@ describe('ホーム and Start sheet', () => {
     await click($('[data-testid="mic-close-retry"]'))
     await settle()
     expect(h.controller.calls.some((c) => c.name === 'retryMic')).toBe(true)
+  })
+
+  it('keeps the fixed captions row separate after a custom 字幕 category moves on the Start sheet', async () => {
+    const h = await harness()
+    const original = h.store.get().modes.map((m) => m.id)
+    await h.store.saveMode({ ...newCustomMode('study', 4), name: '予習', category: '字幕' })
+    await h.store.saveMode({ ...newCustomMode('work', 5), name: '報告', category: '仕事' })
+    await click($('[data-testid="home-start"]'))
+    const groups = () =>
+      [...$('[data-testid="start-modes"]').querySelectorAll('ion-list')].map((list) => [
+        list.querySelector('ion-list-header')?.textContent,
+        ...[...list.querySelectorAll<HTMLElement>('ion-radio')].map((r) => r.dataset.mode),
+      ])
+    expect(groups().slice(-3)).toEqual([
+      ['字幕', 'study'],
+      ['仕事', 'work'],
+      [undefined, CAPTIONS_ONLY_ID],
+    ])
+    await h.store.reorderModes(['work', 'study', ...original])
+    await settle()
+    expect(groups().slice(0, 2)).toEqual([
+      ['仕事', 'work'],
+      ['字幕', 'study'],
+    ])
+    expect(groups().at(-1)).toEqual([undefined, CAPTIONS_ONLY_ID])
+    await ion($('[data-testid="start-modes"]'), 'ionChange', { value: CAPTIONS_ONLY_ID })
+    await click($('[data-testid="start-go"]'))
+    expect(h.controller.calls[0]?.args[0]).toMatchObject({ modeId: CAPTIONS_ONLY_ID })
+    expect(h.store.get().settings.activeModeId).toBe('conversation')
+  })
+
+  it('shows the no-save description only on the fixed 字幕のみ row when the names match', async () => {
+    const h = await harness()
+    await h.store.saveMode({ ...newCustomMode('custom', 4), name: '字幕のみ' })
+    await click($('[data-testid="home-start"]'))
+    expect($('[data-mode="custom"]').textContent).toBe('字幕のみ')
+    const label = $('[data-mode="captions-only"] ion-label')
+    expect(label.textContent).toContain('AI回答なし　アプリに保存しません')
+    // The Ionic radio's label wrapper defaults to nowrap, which clips the warning on narrow phones.
+    expect(label.style.whiteSpace).toBe('normal')
+    await ion($('[data-testid="start-modes"]'), 'ionChange', { value: 'custom' })
+    await click($('[data-testid="start-go"]'))
+    expect(h.controller.calls[0]?.args[0]).toMatchObject({ modeId: 'custom' })
   })
 
   it('Start sheet blocks start with incomplete settings and points to 設定', async () => {

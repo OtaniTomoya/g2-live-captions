@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'preact/hooks'
 import { type MicSource, validateSettings } from '../config'
-import { allModes, CAPTIONS_ONLY, CAPTIONS_ONLY_ID, groupModes, isCaptionsOnly } from '../modes'
+import { allModes, CAPTIONS_ONLY, CAPTIONS_ONLY_DETAIL, CAPTIONS_ONLY_ID, groupModes, isCaptionsOnly } from '../modes'
 import { evValue, MicCloseCard, Page, WarnCard } from './common'
 import type { LiveSession } from './controller'
 import { type Env, errorText, useController, useData, useEnv } from './env'
@@ -74,14 +74,23 @@ export function StartSheet({ close, initialModeId }: { close: () => void; initia
       <ion-content color="light">
         <ion-radio-group value={modeId} onionChange={(e: Event) => setModeId(evValue(e))} data-testid="start-modes">
           {groupModes(list).map((g) => (
-            <ion-list inset={true} key={g.category}>
-              <ion-list-header>
-                <ion-label>{g.category}</ion-label>
-              </ion-list-header>
+            <ion-list inset={true} key={g.category === null ? CAPTIONS_ONLY_ID : `category:${g.category}`}>
+              {g.category === null ? null : (
+                <ion-list-header>
+                  <ion-label>{g.category}</ion-label>
+                </ion-list-header>
+              )}
               {g.modes.map((m) => (
                 <ion-item key={m.id}>
                   <ion-radio value={m.id} justify="space-between" data-mode={m.id}>
-                    {m.name}
+                    {isCaptionsOnly(m) ? (
+                      <ion-label style={{ whiteSpace: 'normal' }}>
+                        {m.name}
+                        <p>{CAPTIONS_ONLY_DETAIL}</p>
+                      </ion-label>
+                    ) : (
+                      m.name
+                    )}
                   </ion-radio>
                 </ion-item>
               ))}
