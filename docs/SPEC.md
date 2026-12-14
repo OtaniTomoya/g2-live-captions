@@ -103,7 +103,7 @@ Cue width (I-012, "just enough"): one page = the cue area's body lines (4 lines 
 | Paused | resume | — | — | end confirm | — |
 | Captions | — | — | — | end confirm | if `sttGaveUp`: retry STT; else nothing |
 
-History (I-010, I-011): open at the newest completed non-quiet cue. While browsing, keep the selected cue by its session-local ID when the list changes, including a streamed action completing between existing entries. Update the position and count. If there is no selection or it disappears, use the newest visible cue or the empty state.
+History (I-010, I-011): show completed non-quiet entries in reverse order of insertion into the live session. Automatic cues enter on delivery. Quick actions and summaries take their position when streaming starts and become visible on completion. Restored entries use their saved timestamps (completion time for streamed replies). Open at the first visible entry. While browsing, keep the selected cue by its session-local ID when the list changes, even if a reply appears between entries. Update the position and count. If there is no selection or it disappears, use the first visible entry or the empty state.
 
 On glasses CLICK, gate start (including translation) and resume on bridge acknowledgement of the current Start or Paused page and main text. Start also requires its current status line because an old mic-close retry instruction can still be visible. A tap that can only retry closing the mic (§17.3) remains available. Discard premature taps and request a redraw, never replay them. Phone actions are independent.
 
