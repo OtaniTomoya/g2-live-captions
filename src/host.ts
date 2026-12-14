@@ -49,6 +49,12 @@ export class BridgeHost {
     translate.subscribe(() => this.sync())
   }
 
+  /** Called after stopping the startup renderer and before attaching the live controllers. */
+  async whenIdle(): Promise<void> {
+    await this.pages
+    await Promise.allSettled([...this.writes])
+  }
+
   /** Re-reads the owner; on a change the new owner redraws its whole page. */
   sync(): Owner {
     const o = this.ownerNow()
