@@ -505,6 +505,27 @@ describe('engine (SPEC §18.2)', () => {
     expect(calls.at(-1)?.user).toContain('え'.repeat(2000))
   })
 
+  it('M5/M8: after consecutive cancellations, End and its save retry cover the same speech', async () => {
+    start()
+    t.replies.push(new Promise<string>(() => {}), new Promise<string>(() => {}))
+    const utter = (char: string, count: number, at: number) =>
+      engine.onFinal({ text: char.repeat(count), speaker: 'self', at })
+    utter('あ', 1500, T0)
+    utter('い', 2000, T0 + 1)
+    await settle()
+    engine.setCueState('off')
+    engine.setCueState('on')
+    expect(engine.speechAtEnd().map((s) => s.at)).toEqual([T0, T0 + 1])
+    utter('う', 2000, T0 + 2)
+    await settle()
+    const before = engine.endMinutesJob()
+    engine.beginEnd()
+    engine.endFailed(null)
+    expect(engine.endMinutesJob()).toEqual(before)
+    expect(before?.lines.map((s) => s.at)).toEqual([T0 + 1, T0 + 2])
+    expect(t.calls).toHaveLength(2)
+  })
+
   it('M3: pausing before the replay reservation settles sends nothing until a new final', async () => {
     const first = { text: '冒頭'.repeat(100), speaker: 'other' as const, at: T0 - 1 }
     start({ minutesBacklog: [first] })

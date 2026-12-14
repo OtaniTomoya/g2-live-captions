@@ -484,6 +484,9 @@ export class CueEngine {
     this.ctx.partial = ''
     const e = this.ctx.add(f.text, f.speaker, f.at)
     if (!e) return
+    // Continuing the conversation ends the immediate End retry window for a
+    // cancelled live excerpt. Restored finals use the independent backlog.
+    this.endOnly = []
     this.pendingChars += e.text.length
     this.utterance = (this.utterance + e.text).slice(-2000)
     this.heardSpeech = true
@@ -1031,7 +1034,6 @@ export class CueEngine {
 
   private addMinutes(found: readonly ParsedMinute[], throughAt: number): void {
     this.minutesThroughAt = Math.max(this.minutesThroughAt, throughAt)
-    this.endOnly = this.endOnly.filter((e) => e.at > this.minutesThroughAt)
     if (found.length === 0) return
     this.recentMinutes = [...this.recentMinutes, ...found].slice(-MINUTES_RECENT)
     const items = found.map((m) => ({ at: throughAt, ...m }))
