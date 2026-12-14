@@ -11,8 +11,52 @@
 export interface Endpoint {
   /** e.g. "https://api.openai.com/v1". No trailing slash. Must be https:// (or wss://). */
   readonly baseUrl: string
-  /** Empty string = not set. Never logged, never rendered. */
+  /** Empty string = not set. Never logged, never rendered. Read it only via credentialFor(). */
   readonly apiKey: string
+  /**
+   * Origin of `baseUrl` at the moment `apiKey` was entered. Stored separately so that editing
+   * `baseUrl` later can never silently carry the key to a new host.
+   */
+  readonly keyOrigin: string
+}
+
+/** Origin of an http(s)/ws(s) URL, or null if it is not one. wss:// and https:// differ. */
+export function originOf(url: string): string | null {
+  try {
+    const u = new URL(url)
+    if (!['https:', 'wss:', 'http:', 'ws:'].includes(u.protocol)) return null
+    return u.origin
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The ONLY way to read a key for sending. Returns the key only if the endpoint's current
+ * origin is exactly the origin the key was entered for.
+ */
+export function credentialFor(e: Endpoint): string | null {
+  if (e.apiKey === '') return null
+  const origin = originOf(e.baseUrl)
+  if (origin === null || origin !== e.keyOrigin) return null
+  return e.apiKey
+}
+
+/**
+ * Applies a settings-form edit to one endpoint.
+ *  - newKey non-empty → store it bound to the new URL's origin.
+ *  - newKey empty and origin unchanged → keep the old key.
+ *  - newKey empty and origin changed → DROP the old key (user must re-enter it).
+ */
+export function applyEndpointEdit(prev: Endpoint, newBaseUrl: string, newKey: string): Endpoint {
+  const baseUrl = newBaseUrl.trim().replace(/\/+$/, '')
+  const origin = originOf(baseUrl) ?? ''
+  const key = newKey.trim()
+  if (key !== '') return { baseUrl, apiKey: key, keyOrigin: origin }
+  if (origin !== '' && origin === prev.keyOrigin && originOf(prev.baseUrl) === origin) {
+    return { baseUrl, apiKey: prev.apiKey, keyOrigin: prev.keyOrigin }
+  }
+  return { baseUrl, apiKey: '', keyOrigin: '' }
 }
 
 export type MicSource = 'glasses' | 'phone'
@@ -52,12 +96,12 @@ export const DEFAULT_SETTINGS: Settings = {
     provider: 'deepgram',
     model: 'nova-3',
     language: 'ja',
-    endpoint: { baseUrl: 'wss://api.deepgram.com/v1', apiKey: '' },
+    endpoint: { baseUrl: 'wss://api.deepgram.com/v1', apiKey: '', keyOrigin: '' },
   },
   llm: {
     apiStyle: 'chat',
     model: '',
-    endpoint: { baseUrl: 'https://api.openai.com/v1', apiKey: '' },
+    endpoint: { baseUrl: 'https://api.openai.com/v1', apiKey: '', keyOrigin: '' },
     maxOutputTokens: 300,
     systemPrompt:
       'あなたは会話中の私を助けるアシスタントです。日本語で、グラスに収まるよう3文以内で簡潔に答えてください。',

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { AI, CAPTION, REGIONS, SCREEN, maxLines } from '../src/glasses/layout'
+import { AI, CAPTION, REGIONS, SCREEN, STATUS, maxLines } from '../src/glasses/layout'
 
 describe('layout', () => {
   it('stays inside the 576x288 canvas', () => {
@@ -12,10 +12,12 @@ describe('layout', () => {
     expect(REGIONS.filter((r) => r.captureInput)).toHaveLength(1)
   })
   it('regions do not overlap', () => {
-    expect(CAPTION.y + CAPTION.height).toBeLessThanOrEqual(AI.y)
+    expect(CAPTION.y + CAPTION.height).toBeLessThanOrEqual(STATUS.y)
+    expect(STATUS.y + STATUS.height).toBeLessThanOrEqual(AI.y)
   })
-  it('fits 5+ caption lines and 3+ AI lines', () => {
+  it('fits 5 caption lines, 1 status line and 3+ AI lines', () => {
     expect(maxLines(CAPTION)).toBeGreaterThanOrEqual(5)
     expect(maxLines(AI)).toBeGreaterThanOrEqual(3)
+    expect(maxLines(STATUS)).toBe(1)
   })
 })

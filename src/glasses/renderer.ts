@@ -30,6 +30,10 @@ export class GlassesRenderer {
   setCaption(_finals: readonly string[], _partial: string): void {
     throw new Error('not implemented')
   }
+  /** Status line (region STATUS). Fed only from pickStatus(); never from AI output. */
+  setStatus(_text: string): void {
+    throw new Error('not implemented')
+  }
   setAi(_text: string): void {
     throw new Error('not implemented')
   }

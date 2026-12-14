@@ -11,6 +11,9 @@
  *    a new click while answering aborts the current one)
  * 8. On resume / visibility change: verify audio + STT socket, recreate what died.
  *    On exit: audioControl(false), stt.stop(), unsubscribe, renderer.dispose().
- * 9. Settings saved mid-session: restart STT; LLM picks up new settings on the next ask.
+ * 9. Settings saved mid-session: restart STT (resets the reconnect budget); LLM picks up new
+ *    settings on the next ask.
+ * 10. Every failure (mic, STT, settings, LLM) goes through status.report(); the status line
+ *    shows pickStatus(). AI output goes only to the AI pane.
  */
 export {}
