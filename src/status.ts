@@ -63,4 +63,8 @@ export const STATUS_TEXT = {
   keyNeeded: '▲ キーを入れ直してください',
   llmAnswering: '… AI 回答中',
   llmError: '▲ AI 失敗 次の発言で再試行',
+  /** Session or daily LLM call cap reached (SPEC §6 caps); cues stop, captions continue. */
+  llmCap: '▲ AI 上限到達 字幕は継続',
+  /** Summary requests failed; oldest context dropped at the 3000-char hard cap (SPEC §6). */
+  llmContextLost: '▲ AI 古い文脈を破棄',
 } as const

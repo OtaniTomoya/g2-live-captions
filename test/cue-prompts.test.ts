@@ -1,0 +1,135 @@
+import { describe, expect, it } from 'vitest'
+import { ContextWindow, FOLD_AT, HARD_CAP } from '../src/cues/context'
+import {
+  clockContext,
+  contextBlock,
+  cueSystemPrompt,
+  isQuestion,
+  parseCue,
+  RECAP_MARK,
+  SUMMARY_MAX_CHARS,
+} from '../src/cues/prompts'
+import { BUILTIN_MODES } from '../src/modes'
+
+const conversation = BUILTIN_MODES.find((m) => m.id === 'conversation')!
+const debate = BUILTIN_MODES.find((m) => m.id === 'debate')!
+
+describe('question detection', () => {
+  it.each([
+    ['何時ですか？', true],
+    ['今何時?', true],
+    ['それは本当ですか', true],
+    ['行きますか。', true],
+    ['どうでしょう', true],
+    ['どこに行くの', true],
+    ['知ってるか', true],
+    ['What time is it?', true],
+    ['今日は晴れです。', false],
+    ['そうですね', false],
+    ['', false],
+  ])('%s → %s', (t, q) => expect(isQuestion(t)).toBe(q))
+})
+
+describe('clock context', () => {
+  const summer = Date.UTC(2026, 6, 1, 3, 4, 5) // 2026-07-01 03:04:05Z
+  const winter = Date.UTC(2026, 0, 15, 3, 4, 5)
+  it('local ISO 8601 with offset, weekday and IANA zone', () => {
+    expect(clockContext(summer, 'Asia/Tokyo')).toBe('Now: 2026-07-01T12:04:05+09:00 (Wednesday), time zone Asia/Tokyo.')
+  })
+  it('offset follows DST of the date (A31 basis)', () => {
+    expect(clockContext(summer, 'America/New_York')).toContain('2026-06-30T23:04:05-04:00')
+    expect(clockContext(winter, 'America/New_York')).toContain('2026-01-14T22:04:05-05:00')
+    expect(clockContext(winter, 'UTC')).toContain('03:04:05+00:00')
+  })
+})
+
+describe('cue output validation', () => {
+  const types = ['answer', 'factCheck'] as const
+  it('accepts null and valid cues, with code fences or surrounding text', () => {
+    expect(parseCue('{"cue":null}', [...types])).toBeNull()
+    expect(
+      parseCue('```json\n{"cue":{"type":"answer","text":" 15時です ","trigger":"何時？"}}\n```', [...types]),
+    ).toEqual({ type: 'answer', text: '15時です', trigger: '何時？' })
+    expect(parseCue('Sure: {"cue":null} done', [...types])).toBeNull()
+  })
+  it('rejects malformed JSON, wrong shapes, disabled types, empty text', () => {
+    for (const raw of [
+      '',
+      'not json',
+      '{"cue":',
+      '{"cue":{"type":"answer"}}',
+      '{"cue":{"type":"share","text":"x","trigger":""}}',
+      '{"cue":{"type":"answer","text":"  ","trigger":""}}',
+      '[]',
+    ])
+      expect(parseCue(raw, [...types]), raw).toBeUndefined()
+    expect(parseCue('{"cue":null}', [])).toBeUndefined()
+  })
+})
+
+describe('prompts', () => {
+  it('lists only enabled cue types, silence rule, output language, IANA rule', () => {
+    const p = cueSystemPrompt(conversation)
+    expect(p).toContain('answer:')
+    expect(p).toContain('factCheck')
+    expect(p).not.toContain('fallacy:')
+    expect(p).not.toContain('recap:')
+    expect(p).toContain('in Japanese')
+    expect(p).toContain('IANA')
+    expect(p).toMatch(/small talk get null/)
+    expect(cueSystemPrompt(debate)).toContain('fallacy:')
+    expect(cueSystemPrompt({ ...conversation, outputLanguage: 'en' })).toContain('in English')
+  })
+  it('context block: prep note, summary, speakers, partial, recap marker', () => {
+    const b = contextBlock({
+      clock: 'Now: X',
+      prepNote: '議題: 予算',
+      summary: 'earlier',
+      entries: [
+        { text: 'こんにちは', speaker: 'self', afterRecap: false },
+        { text: '予算は100万円', speaker: 'other', afterRecap: true },
+      ],
+      partial: '次は',
+      recent: ['前のキュー'],
+      hadRecap: true,
+    })
+    expect(b).toContain('Prep note from the wearer:\n議題: 予算')
+    expect(b).toContain('Summary of earlier conversation:\nearlier')
+    expect(b).toContain(`Me: こんにちは\n${RECAP_MARK}\nOther: 予算は100万円\n(unfinished) 次は`)
+    expect(b).toContain('- 前のキュー')
+  })
+})
+
+describe('context window', () => {
+  it('folds the oldest ≥1000 chars once over 1500, keeps the rest', () => {
+    const c = new ContextWindow()
+    for (let i = 0; i < 4; i++) c.add('あ'.repeat(400), 'other', i)
+    expect(c.needsFold()).toBe(true)
+    expect(c.chars).toBeGreaterThan(FOLD_AT)
+    const s = c.foldSlice()
+    expect(s.map((e) => e.seq)).toEqual([1, 2, 3])
+    c.applyFold(3, 'x'.repeat(2000))
+    expect(c.summary).toHaveLength(SUMMARY_MAX_CHARS)
+    expect(c.size).toBe(1)
+    expect(c.needsFold()).toBe(false)
+  })
+  it('hard cap drops oldest unsummarized text and reports it', () => {
+    const c = new ContextWindow()
+    for (let i = 0; i < 8; i++) c.add('い'.repeat(500), 'other', i)
+    expect(c.enforceHardCap()).toBe(1000)
+    expect(c.chars).toBe(HARD_CAP)
+    const big = new ContextWindow()
+    big.add('う'.repeat(HARD_CAP + 10), 'other', 0)
+    expect(big.enforceHardCap()).toBe(10)
+  })
+  it('recap marking', () => {
+    const c = new ContextWindow()
+    expect(c.hasTextSinceRecap()).toBe(false)
+    c.add('a', 'self', 0)
+    expect(c.hasTextSinceRecap()).toBe(true)
+    c.markRecap()
+    expect(c.hasTextSinceRecap()).toBe(false)
+    c.add('b', 'other', 1)
+    expect(c.view().map((e) => e.afterRecap)).toEqual([false, true])
+  })
+})

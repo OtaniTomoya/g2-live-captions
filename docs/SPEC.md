@@ -1,7 +1,7 @@
 # SPEC v2 — g2-live-captions
 
 Status: **v2.7 — owner approved 2026-12-14; P0 implementation in progress (one PR per module, each Codex-reviewed).**
-Audience: agents. Owner does not read code. Implemented: `src/providers.ts`, `src/config.ts` (settings v2), `src/modes.ts`, `src/db.ts`, `src/status.ts`. Remaining `src/` files are pre-v2 stubs rewritten by later PRs.
+Audience: agents. Owner does not read code. Implemented: `src/providers.ts`, `src/config.ts` (settings v2), `src/modes.ts`, `src/db.ts`, `src/status.ts`, `src/llm/client.ts`, `src/cues/` (cue engine). Remaining `src/` files are pre-v2 stubs rewritten by later PRs.
 
 ## 0. Direction (owner decisions)
 - Reproduce the functionality and behaviour of IRIS (Even Hub app) as fully as possible, with a bring-your-own OpenAI-compatible model. Never copy IRIS code, name, logo, icons, images or wording.
@@ -138,6 +138,17 @@ Sources mic > stt > settings > llm; error > warn > info; error sticky until reco
 - Language: transcript in source language, cues in output language setting (default ja).
 - Caps: per-session max LLM calls (default 300) and max output tokens per call (cue 120, action 400); daily cap (default 1500 calls, local day, Dexie `usage`); on cap → status warn, cues stop, captions continue.
 - LLM deadline: `AbortSignal.any([user, AbortSignal.timeout(30 s)])` passed to SDK and kept through stream consumption; cleaned up on finish. No auto retry.
+- Implementation decisions (`src/cues/`, `src/llm/client.ts`):
+  - Engine input: `onPartial`, `onFinal({text, speaker, at})`, `onUtteranceEnd`, `setRecording`/`pause`/`resume`, `setCueState`; output: events (`cue`, `action` stream updates shaped as the lens `LensCue`, `status` for source `llm`, `context` for checkpoints, `usage`, `llmError` detail) + `appendCue` rows (none when the session is not persisted).
+  - Deadline timer is a cleared `setTimeout` feeding the `AbortSignal.any` (same semantics, testable). Each body/stream read is raced against the signal.
+  - Request params: chat `max_completion_tokens` on api.openai.com, `max_tokens` elsewhere; responses `max_output_tokens`, `store:false`. json_schema via the SDK's `zodResponseFormat`/`zodTextFormat` (wire schema: enum of enabled types, plain strings). Keyless custom records send no Authorization header.
+  - Failure handling: a failed check is never re-sent by itself. A failed question is re-queued (≤ 2 attempts) and retried at the next utterance end; a follow-up runs only for triggers that arrived during the failed request. Missing key / invalid record / 401 / 403 block automatic checks (status `keyNeeded`/`settingsMissing`, error) until settings are saved or a request succeeds; quick actions still try.
+  - Validation: type ∈ enabled types, text 1–400 chars (lens pages longer text), trigger cut to 200; empty trigger on a question falls back to the question. Any LLM failure counts toward "3 in a row"; a valid cue or a successful quick action resets it.
+  - Cue states: utterances heard while `off`/`paused` are not queued; entering `off`/`paused` aborts the check in flight and clears queued triggers. Summary folds continue in `paused` (context only); `off` makes no calls at all (buffer then drops at the hard cap without warn). Quick actions and 要約 run in every cue state (explicit request) and obey caps.
+  - Silence prompt: opener if no final yet, else silence prompt; one per silence. Recap: skipped (not queued) while cues are off/paused or when nothing was said since the last recap; on resume the timer restarts with a full interval. Recap prompt marks the last recap position in the transcript.
+  - Summary folds: internal summary written in English (names/terms in original script), max 600 output tokens; repeated until the buffer is ≤ 1500; after a failure no fold for 30 s. Hard-cap loss shows `llmContextLost` (warn) until the next successful fold.
+  - LLM status priority (one source): block (error) > 3 failures (error) > cap `llmCap` (warn) > failure `llmError` (warn) > `llmContextLost` (warn) > streaming `llmAnswering` (info).
+  - Usage: every attempted request (cue, fold, action) counts one call (session + Dexie daily); `costUsd` stays 0 in P0 (no pricing data). Prompt context also lists the last 3 cue texts to avoid repeats. 要約 is saved as CueRow kind `summary`, label 要約.
 
 ## 7. Modes (P0)
 Mode name max 16 chars (lens shows it cut per §5.2). Built-in (own wording): 会話 (meetings: answers, gentle corrections, follow-ups), 傾聴 (one person: few cues), 講義 (define terms, names, recaps, never prompt to speak), 討論 (fallacies, fact-checks), 字幕のみ (no AI; **never persisted** regardless of settings: no session row, no checkpoints, transcript only in memory). Custom: name, category (groups the mode list on Home and Start, I-092), purpose line, cue types on/off, silence prompt on/off (default off), recap interval, prep note, quick actions (label + prompt), output language, "保存しない". Reorder by drag. Sessions tagged by mode. "保存しない": cues as usual, nothing saved (explicit memories/to-dos are P1 features and follow I-095 then).
@@ -202,4 +213,4 @@ Detailed P1 spec comes before P1 work; these constraints are fixed now.
 - D2 Backend (Cloudflare Worker) for P1+ features that need it (calendar proxy, audience Q&A, voice agent endpoint, cloud backup). Default: decide at P1.
 
 ## 15. Open questions
-Q1 ja glyph coverage on firmware. Q2 nova-3 ja quality. Q3 CORS of each whitelisted provider from WebView. Q4 whitelist enforcement in QR dev mode; http/LAN origins allowed? Q5 captions during lock. Q6 per-container brightness (dim trigger/transcript). Q7 image container update rate for aperture animation. Q8 Google OAuth client mode for calendar (Testing = 7-day refresh tokens vs verification/internal app).
+Q1 ja glyph coverage on firmware. Q2 nova-3 ja quality. Q3 CORS of each whitelisted provider from WebView. Q4 whitelist enforcement in QR dev mode; http/LAN origins allowed? Q5 captions during lock. Q6 per-container brightness (dim trigger/transcript). Q7 image container update rate for aperture animation. Q8 Google OAuth client mode for calendar (Testing = 7-day refresh tokens vs verification/internal app). Q9 Reasoning models: the 120-token cue cap can be spent on reasoning tokens (empty output); per-record reasoning effort or a larger cap may be needed (owner). Q10 The `openai` SDK adds `x-stainless-*` request headers; check they pass each provider's CORS preflight (part of Q3). Q11 json_schema acceptance per provider (Gemini/xAI/OpenRouter models); otherwise set the record to json_object.

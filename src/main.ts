@@ -7,8 +7,8 @@
  * 4. start STT engine; bridge.audioControl(true, source)
  * 5. onEvenHubEvent: audioEvent → stt.push; input → toAction → ask / preset / mic / exit
  * 6. STT handlers → TranscriptStore → renderer.setCaption
- * 7. ask → streamAnswer(llm, store.recent(...)) → renderer.setAi (one request at a time;
- *    a new click while answering aborts the current one)
+ * 7. CueEngine (src/cues/engine.ts) fed with STT partials/finals/utterance ends; its events →
+ *    cue view (lens), phone, status.report('llm', …); quick actions → engine.runAction
  * 8. On resume / visibility change: verify audio + STT socket, recreate what died.
  *    On exit: audioControl(false), stt.stop(), unsubscribe, renderer.dispose().
  * 9. Settings saved mid-session: restart STT (resets the reconnect budget); LLM picks up new
