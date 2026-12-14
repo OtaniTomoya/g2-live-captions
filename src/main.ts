@@ -2,10 +2,9 @@ import { type EvenAppBridge, EvenAppMethod, waitForEvenAppBridge } from '@evenre
 import appJson from '../app.json'
 import { type KeyValueStore, SETTINGS_STORAGE_KEY, UnreadableSettings } from './config'
 import { AppDB } from './db'
-import { toLensInput } from './glasses/input'
 import { startLayout } from './glasses/layout'
 import { GlassesRenderer } from './glasses/renderer'
-import { BridgeHost, type HostView, wireFull } from './host'
+import { BridgeHost, wireFull } from './host'
 import { loadRestore, type SessionBridge } from './lifecycle/controller'
 import { STATUS_TEXT } from './status'
 import { TranslateController } from './translate/controller'
@@ -19,8 +18,50 @@ const STORAGE_WAIT_MS = 10000
 const STORAGE_ERROR =
   '保存データを読み込めませんでした。スマホの空き容量とEvenアプリの接続を確認して、再試行してください。'
 
+/** Native writes cannot be cancelled. Never release the settings queue on a timer. */
+async function awaitWrite(write: Promise<boolean>): Promise<boolean> {
+  const timer = setTimeout(() => void slowWrite(write).catch(() => {}), STORAGE_WAIT_MS)
+  try {
+    return await write
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** A lost reset acknowledgment can be replaced by evidence of that exact write, never an empty read. */
+async function awaitReset(root: HTMLElement, write: Promise<boolean>, applied: () => Promise<boolean>) {
+  let pending = true
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const verified = new Promise<boolean>((resolve) => {
+    const offer = () =>
+      showStartup(
+        root,
+        '設定の初期化を待っています。接続を確認してから、結果を確認してください。',
+        async () => {
+          if (!pending) return
+          showStartup(root, '初期化の結果を調べています…')
+          const ok = await applied().catch(() => false)
+          if (!pending) return
+          if (ok) resolve(true)
+          else offer()
+        },
+        undefined,
+        '初期化の結果を確認',
+      )
+    timer = setTimeout(offer, STORAGE_WAIT_MS)
+  })
+  try {
+    return await Promise.race([write, verified])
+  } finally {
+    pending = false
+    clearTimeout(timer)
+  }
+}
+
+type BridgeSettings = KeyValueStore & { reset(root: HTMLElement): Promise<boolean> }
+
 /** SDK 0.0.16 getLocalStorage collapses a missing native handler (undefined) into an empty store. */
-export function bridgeKeyValueStore(b: Pick<EvenAppBridge, 'callEvenApp' | 'setLocalStorage'>): KeyValueStore {
+export function bridgeKeyValueStore(b: Pick<EvenAppBridge, 'callEvenApp' | 'setLocalStorage'>): BridgeSettings {
   const read = async (key: string): Promise<string> => {
     const value: unknown = await withTimeout(b.callEvenApp(EvenAppMethod.GetLocalStorage, { key }))
     if (value === null) return ''
@@ -28,30 +69,29 @@ export function bridgeKeyValueStore(b: Pick<EvenAppBridge, 'callEvenApp' | 'setL
     return value
   }
   let previous: string | undefined
+  const set = async (key: string, value: string, wait = awaitWrite) => {
+    try {
+      // Never let a stale first-launch form overwrite settings that became readable later.
+      if (previous === undefined || (await read(key)) !== previous) return false
+      if ((await wait(b.setLocalStorage(key, value))) !== true || (await read(key)) !== value) return false
+      previous = value
+      return true
+    } catch {
+      return false
+    }
+  }
   return {
     get: async (key) => {
       previous = await read(key)
       return previous
     },
-    set: async (key, value) => {
-      try {
-        // Never let a stale first-launch form overwrite settings that became readable later.
-        if (previous === undefined || (await read(key)) !== previous) return false
-        // Native writes cannot be cancelled. Never release the settings queue on a timer:
-        // an older write could otherwise finish after a successful deletion and restore keys.
-        const write = b.setLocalStorage(key, value)
-        const timer = setTimeout(() => void slowWrite(write).catch(() => {}), STORAGE_WAIT_MS)
-        try {
-          if ((await write) !== true) return false
-        } finally {
-          clearTimeout(timer)
-        }
-        if ((await read(key)) !== value) return false
-        previous = value
-        return true
-      } catch {
-        return false
-      }
+    set,
+    reset: (root) => {
+      // Only defaults plus a per-reset marker. SettingsSchema drops the marker on the next save.
+      const next = JSON.stringify({ version: 2, resetId: crypto.getRandomValues(new Uint32Array(4)).join('-') })
+      return set(SETTINGS_STORAGE_KEY, next, (write) =>
+        awaitReset(root, write, async () => (await read(SETTINGS_STORAGE_KEY)) === next),
+      )
     },
   }
 }
@@ -87,27 +127,27 @@ async function prepare(db: AppDB, kv: KeyValueStore, demo: boolean) {
   return { store, restore }
 }
 
-/** Permit only the normal Start exit gesture while the storage warning owns the lens. */
-function allowExit(view: HostView) {
-  let pending = false
-  return view.onEvenHubEvent((event) => {
-    const input = toLensInput(event)
-    if (pending || input?.kind !== 'gesture' || input.gesture.kind !== 'doubleClick') return
-    pending = true
-    void view
-      .shutDownPageContainer(1)
-      .catch(() => false)
-      .finally(() => {
-        pending = false
-      })
-  })
+/** BridgeHost queues the controller's first page behind any in-flight warning write. */
+async function waitForLens(root: HTMLElement, ready: Promise<void>) {
+  showStartup(root, 'グラスの画面を準備しています…')
+  const timer = setTimeout(
+    () =>
+      showStartup(root, 'グラスからの応答を待っています。接続を確認して、再試行してください。', () =>
+        location.reload(),
+      ),
+    BRIDGE_WAIT_MS,
+  )
+  try {
+    await ready
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
   const host = bridge ? new BridgeHost(bridge as unknown as SessionBridge) : null
-  const view = host?.view('main')
-  const warning = view ? new GlassesRenderer(view) : null
-  let removeExit: (() => void) | undefined
+  const warning = host ? new GlassesRenderer(host.view('main')) : null
+  let releaseInput: (() => void) | undefined
   let ready: Awaited<ReturnType<typeof prepare>>
   let opening: Promise<AppDB> | undefined
   const open = async () => {
@@ -122,7 +162,8 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
   }
   for (;;) {
     showStartup(root, '保存データを読み込んでいます…')
-    const kv = bridge ? bridgeKeyValueStore(bridge) : import.meta.env.DEV ? demoSettings() : null
+    const native = bridge && bridgeKeyValueStore(bridge)
+    const kv = native ?? (import.meta.env.DEV ? demoSettings() : null)
     if (!kv) return
     let db: AppDB | undefined
     try {
@@ -137,11 +178,12 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
       break
     } catch (error) {
       db?.close()
-      if (view) removeExit ??= allowExit(view)
+      releaseInput ??= host?.holdStartupInput()
       warning?.show({ layout: startLayout(), text: { main: STATUS_TEXT.startupFailed }, images: {} })
       const reset = await recovery(root, error instanceof UnreadableSettings)
       if (
         reset &&
+        native &&
         (await confirmAction({
           header: '設定を初期化しますか？',
           message: '設定と保存したキーをすべて削除します。会話の記録は残ります。',
@@ -150,29 +192,11 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
         }).catch(() => false))
       ) {
         showStartup(root, '設定を初期化しています…')
-        if (!(await kv.set(SETTINGS_STORAGE_KEY, ''))) await recovery(root, false)
+        if (!(await native.reset(root))) await recovery(root, false)
       }
     }
   }
-  removeExit?.()
   warning?.dispose()
-  if (host) {
-    // The warning may still be creating the only SDK page. Do not silently queue the entire
-    // live application behind a hung create, or issue a second create while it is pending.
-    showStartup(root, 'グラスの画面を準備しています…')
-    const timer = setTimeout(
-      () =>
-        showStartup(root, 'グラスからの応答を待っています。接続を確認して、再試行してください。', () =>
-          location.reload(),
-        ),
-      BRIDGE_WAIT_MS,
-    )
-    try {
-      await host.whenIdle()
-    } finally {
-      clearTimeout(timer)
-    }
-  }
   const { store, restore } = ready
   const db = store.db
   const getSettings = () => store.get().settings
@@ -201,7 +225,9 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
   )
   try {
     await main.init(restore)
+    if (releaseInput) await waitForLens(root, main.whenLensReady())
     mountApp(root, { ...ui, controller: main, translate })
+    releaseInput?.()
   } catch {
     showStartup(root, STORAGE_ERROR, () => location.reload())
     await Promise.allSettled([main.dispose(), translate.dispose()])

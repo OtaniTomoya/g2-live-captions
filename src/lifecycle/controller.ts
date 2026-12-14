@@ -348,6 +348,11 @@ export class LifecycleController implements AppController {
     this.changed()
   }
 
+  /** Recovery must not accept a start gesture while the previous storage warning is visible. */
+  whenLensReady(): Promise<void> {
+    return this.renderer.whenCreated()
+  }
+
   /** Glasses Start entries: modes in start order (incl. 字幕のみ), then 翻訳 in the full build. */
   private startList(modes: readonly Mode[]): Mode[] {
     const list = startOrder(modes)

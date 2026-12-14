@@ -20,7 +20,13 @@ import type { AppStore } from './store'
 import { TranslatePage } from './translate'
 
 /** A usable phone screen even before a store, controller or overlay service exists. */
-export function showStartup(root: HTMLElement, message: string, retry?: () => void, reset?: () => void) {
+export function showStartup(
+  root: HTMLElement,
+  message: string,
+  retry?: () => void,
+  reset?: () => void,
+  retryLabel = '再試行',
+) {
   render(
     <ion-app>
       <ion-content class="ion-padding">
@@ -29,7 +35,7 @@ export function showStartup(root: HTMLElement, message: string, retry?: () => vo
           <p role="status">{message}</p>
           {retry && (
             <ion-button expand="block" onClick={retry}>
-              再試行
+              {retryLabel}
             </ion-button>
           )}
           {reset && (

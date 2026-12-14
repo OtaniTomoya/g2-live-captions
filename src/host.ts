@@ -35,6 +35,8 @@ export class BridgeHost {
   private readonly handlers: Record<Owner, Set<(e: EvenHubEvent) => void>> = { main: new Set(), translate: new Set() }
   private readonly owned: Record<Owner, Set<() => void>> = { main: new Set(), translate: new Set() }
   private subscribed = false
+  private exitOnly = false
+  private exiting = false
   /** SDK lens writes (text/image upgrades) still in flight, from either view. */
   private readonly writes = new Set<Promise<unknown>>()
 
@@ -49,10 +51,19 @@ export class BridgeHost {
     translate.subscribe(() => this.sync())
   }
 
-  /** Called after stopping the startup renderer and before attaching the live controllers. */
-  async whenIdle(): Promise<void> {
-    await this.pages
-    await Promise.allSettled([...this.writes])
+  private listen(): void {
+    if (this.subscribed) return
+    this.sdk.onEvenHubEvent((e) => this.dispatch(e))
+    this.subscribed = true
+  }
+
+  /** Discard session input until the controller's first successful page replaces the warning. */
+  holdStartupInput(): () => void {
+    this.exitOnly = true
+    this.listen()
+    return () => {
+      this.exitOnly = false
+    }
   }
 
   /** Re-reads the owner; on a change the new owner redraws its whole page. */
@@ -77,10 +88,7 @@ export class BridgeHost {
       audioControl: (open, source) => this.sdk.audioControl(open, source),
       shutDownPageContainer: async (mode) => (mine() ? this.sdk.shutDownPageContainer(mode) : false),
       onEvenHubEvent: (cb) => {
-        if (!this.subscribed) {
-          this.subscribed = true
-          this.sdk.onEvenHubEvent((e) => this.dispatch(e))
-        }
+        this.listen()
         this.handlers[who].add(cb)
         return () => this.handlers[who].delete(cb)
       },
@@ -99,6 +107,19 @@ export class BridgeHost {
   }
 
   private dispatch(e: EvenHubEvent): void {
+    if (this.exitOnly) {
+      const input = toLensInput(e)
+      if (!this.exiting && input?.kind === 'gesture' && input.gesture.kind === 'doubleClick') {
+        this.exiting = true
+        void this.sdk
+          .shutDownPageContainer(1)
+          .catch(() => false)
+          .finally(() => {
+            this.exiting = false
+          })
+      }
+      return
+    }
     const owner = this.sync()
     const all = !e.audioEvent && toLensInput(e)?.kind === 'lifecycle'
     for (const who of ['main', 'translate'] as const)
