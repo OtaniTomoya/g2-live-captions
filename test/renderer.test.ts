@@ -1,0 +1,232 @@
+import {
+  type CreateStartUpPageContainer,
+  type ImageRawDataUpdate,
+  ImageRawDataUpdateResult,
+  type RebuildPageContainer,
+  StartUpPageCreateResult,
+  type TextContainerUpgrade,
+  validateEvenHubPageContainer,
+} from '@evenrealities/even_hub_sdk'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { apertureBitmap } from '../src/glasses/aperture'
+import type { Frame } from '../src/glasses/frame'
+import { CONTAINER_ID, captionsLayout, LIMITS, sessionLayout, startLayout } from '../src/glasses/layout'
+import { GlassesRenderer, type LensBridge } from '../src/glasses/renderer'
+
+type Call =
+  | { t: 'create'; p: CreateStartUpPageContainer; at: number }
+  | { t: 'rebuild'; p: RebuildPageContainer; at: number }
+  | { t: 'text'; p: TextContainerUpgrade; at: number }
+  | { t: 'image'; p: ImageRawDataUpdate; at: number }
+
+const isText = (c: Call): c is Extract<Call, { t: 'text' }> => c.t === 'text'
+
+function fakeBridge(o: { createOk?: boolean[]; rebuildOk?: boolean[]; textOk?: boolean[]; delay?: number } = {}) {
+  const calls: Call[] = []
+  let active = 0
+  let overlapDuringPage = false
+  const wait = () => new Promise((r) => setTimeout(r, o.delay ?? 5))
+  const bridge: LensBridge = {
+    async createStartUpPageContainer(p) {
+      calls.push({ t: 'create', p, at: Date.now() })
+      if (active > 0) overlapDuringPage = true
+      await wait()
+      return (o.createOk?.shift() ?? true) ? StartUpPageCreateResult.success : StartUpPageCreateResult.invalid
+    },
+    async rebuildPageContainer(p) {
+      calls.push({ t: 'rebuild', p, at: Date.now() })
+      if (active > 0) overlapDuringPage = true
+      await wait()
+      return o.rebuildOk?.shift() ?? true
+    },
+    async textContainerUpgrade(p) {
+      calls.push({ t: 'text', p, at: Date.now() })
+      active++
+      await wait()
+      active--
+      return o.textOk?.shift() ?? true
+    },
+    async updateImageRawData(p) {
+      calls.push({ t: 'image', p, at: Date.now() })
+      active++
+      await wait()
+      active--
+      return ImageRawDataUpdateResult.success
+    },
+  }
+  return { bridge, calls, overlap: () => overlapDuringPage }
+}
+
+const session = (cue: string, status = '● 認識中'): Frame => ({
+  layout: sessionLayout({ cueWidth: 'wide', bodyLines: 3, statusWidth: 'wide', strip: true, captionWidth: 'wide' }),
+  text: { cue, trigger: '', status, strip: '' },
+  images: { aperture: apertureBitmap('silent') },
+})
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.setSystemTime(0)
+})
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+describe('GlassesRenderer', () => {
+  it('creates the start-up page once, then only paced upgrades for content changes', async () => {
+    const f = fakeBridge()
+    const r = new GlassesRenderer(f.bridge)
+    let created = false
+    void r.whenCreated().then(() => {
+      created = true
+    })
+    r.show(session('a'))
+    await vi.advanceTimersByTimeAsync(10)
+    expect(created).toBe(true)
+    expect(f.calls[0]?.t).toBe('create')
+    const p = (f.calls[0] as { p: CreateStartUpPageContainer }).p
+    expect(validateEvenHubPageContainer(p)).toEqual({ valid: true })
+    for (let i = 0; i < 10; i++) {
+      r.show(session(`cue ${i}`))
+      await vi.advanceTimersByTimeAsync(30)
+    }
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(f.calls.filter((c) => c.t === 'create')).toHaveLength(1)
+    expect(f.calls.filter((c) => c.t === 'rebuild')).toHaveLength(0)
+    const cueWrites = f.calls.filter(isText).filter((c) => c.p.containerID === CONTAINER_ID.cue)
+    expect(cueWrites.at(-1)?.p.content).toBe('cue 9')
+    for (let i = 1; i < cueWrites.length; i++)
+      expect((cueWrites[i] as Call).at - (cueWrites[i - 1] as Call).at).toBeGreaterThanOrEqual(150)
+    expect(cueWrites.length).toBeLessThan(10)
+    // status unchanged → never re-sent; textColor omitted on upgrade (keeps brightness)
+    expect(f.calls.filter(isText).filter((c) => c.p.containerID === CONTAINER_ID.status)).toHaveLength(0)
+    for (const c of cueWrites) expect(c.p.textColor).toBeUndefined()
+    r.dispose()
+  })
+
+  it('a page change requested from whenCreated().then is not stranded', async () => {
+    const f = fakeBridge()
+    const r = new GlassesRenderer(f.bridge)
+    const start: Frame = { layout: startLayout(), text: { main: 'm' }, images: {} }
+    void r.whenCreated().then(() => r.show(session('x')))
+    r.show(start)
+    await vi.advanceTimersByTimeAsync(500)
+    expect(f.calls.filter((c) => c.t === 'create')).toHaveLength(1)
+    expect(f.calls.filter((c) => c.t === 'rebuild')).toHaveLength(1)
+    r.dispose()
+  })
+
+  it('images are sent after create/rebuild (never part of the payload) and paced ≤ 4/s', async () => {
+    const f = fakeBridge()
+    const r = new GlassesRenderer(f.bridge)
+    r.show(session('a'))
+    await vi.advanceTimersByTimeAsync(2000)
+    const imgs = f.calls.filter((c) => c.t === 'image')
+    expect(imgs.map((c) => c.t === 'image' && c.p.containerID).sort()).toEqual(
+      [CONTAINER_ID.aperture, CONTAINER_ID.icon].sort(),
+    )
+    expect((imgs[1] as Call).at - (imgs[0] as Call).at).toBeGreaterThanOrEqual(250)
+    const ap = imgs.find((c) => c.t === 'image' && c.p.containerID === CONTAINER_ID.aperture)
+    expect(ap?.t === 'image' && (ap.p.imageData as number[]).length).toBe(28 * 28)
+    r.dispose()
+  })
+
+  it('layout change → rebuild with no upgrade in flight; stale roles not written', async () => {
+    const f = fakeBridge({ delay: 40 })
+    const r = new GlassesRenderer(f.bridge)
+    r.show(session('a'))
+    await vi.advanceTimersByTimeAsync(100)
+    r.show(session('b'))
+    await vi.advanceTimersByTimeAsync(1)
+    r.show({
+      layout: captionsLayout('wide'),
+      text: { captions: 'こんにちは', status: 'x' },
+      images: { aperture: apertureBitmap('speech') },
+    })
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(f.overlap()).toBe(false)
+    const reb = f.calls.findIndex((c) => c.t === 'rebuild')
+    expect(reb).toBeGreaterThan(0)
+    const after = f.calls.slice(reb + 1)
+    expect(after.some((c) => c.t === 'text' && c.p.containerID === CONTAINER_ID.cue)).toBe(false)
+    const rp = (f.calls[reb] as { p: RebuildPageContainer }).p
+    expect(rp.textObject?.find((t) => t.containerID === CONTAINER_ID.captions)?.content).toBe('こんにちは')
+    // content already in the rebuild payload is not re-sent
+    expect(after.some((c) => c.t === 'text')).toBe(false)
+    expect(after.some((c) => c.t === 'image')).toBe(true)
+    r.dispose()
+  })
+
+  it('over-budget content: rebuild carries ≤ 1000 chars, the full text follows by upgrade', async () => {
+    const f = fakeBridge()
+    const r = new GlassesRenderer(f.bridge)
+    const long = Array.from({ length: 40 }, (_, i) => `${i} ${'w'.repeat(40)}`).join('\n')
+    r.show({ layout: captionsLayout('wide'), text: { captions: long, status: 's' }, images: {} })
+    await vi.advanceTimersByTimeAsync(2000)
+    const create = (f.calls[0] as { p: CreateStartUpPageContainer }).p
+    const total = (create.textObject ?? []).reduce((n, t) => n + (t.content ?? '').length, 0)
+    expect(total).toBeLessThanOrEqual(LIMITS.createChars)
+    const up = f.calls.find((c) => c.t === 'text' && c.p.containerID === CONTAINER_ID.captions)
+    expect(up?.t === 'text' && up.p.content?.length).toBeLessThanOrEqual(LIMITS.upgradeChars)
+    expect(up?.t === 'text' && up.p.content?.endsWith(`39 ${'w'.repeat(40)}`)).toBe(true)
+    r.dispose()
+  })
+
+  it('page failure: retried once at once, then reported, then retried with backoff and recovers', async () => {
+    const errors: string[] = []
+    const recovered: string[] = []
+    const f = fakeBridge({ createOk: [false, false, true] })
+    const r = new GlassesRenderer(f.bridge, { onError: (t) => errors.push(t), onRecover: (t) => recovered.push(t) })
+    r.show({ layout: startLayout(), text: { main: 'm' }, images: {} })
+    await vi.advanceTimersByTimeAsync(50)
+    expect(f.calls.filter((c) => c.t === 'create')).toHaveLength(2)
+    expect(errors).toEqual(['page'])
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(f.calls.filter((c) => c.t === 'create')).toHaveLength(3)
+    expect(r.isCreated).toBe(true)
+    expect(recovered).toEqual(['page'])
+    r.dispose()
+  })
+
+  it('page backoff retries with the latest frame while new frames keep arriving', async () => {
+    const f = fakeBridge({ createOk: [false, false, true] })
+    const r = new GlassesRenderer(f.bridge)
+    let n = 0
+    const timer = setInterval(() => r.show({ layout: startLayout(), text: { main: `m${n++}` }, images: {} }), 25)
+    r.show({ layout: startLayout(), text: { main: 'm' }, images: {} })
+    await vi.advanceTimersByTimeAsync(3000)
+    clearInterval(timer)
+    expect(f.calls.filter((c) => c.t === 'create')).toHaveLength(3)
+    expect(r.isCreated).toBe(true)
+    await vi.advanceTimersByTimeAsync(500)
+    const last = f.calls.filter(isText).at(-1)
+    expect(last?.p.content).toBe(`m${n - 1}`)
+    r.dispose()
+  })
+
+  it('failed text write twice → onError(role)', async () => {
+    const errors: string[] = []
+    const f = fakeBridge({ textOk: [false, false] })
+    const r = new GlassesRenderer(f.bridge, { onError: (t) => errors.push(t) })
+    r.show(session('a'))
+    await vi.advanceTimersByTimeAsync(100)
+    r.show(session('b'))
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(errors).toEqual(['cue'])
+    r.dispose()
+  })
+
+  it('dispose stops all writes and timers', async () => {
+    const f = fakeBridge()
+    const r = new GlassesRenderer(f.bridge)
+    r.show(session('a'))
+    await vi.advanceTimersByTimeAsync(100)
+    r.show(session('b'))
+    r.dispose()
+    const n = f.calls.length
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(f.calls.length).toBe(n)
+    r.show(session('c'))
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(f.calls.length).toBe(n)
+  })
+})

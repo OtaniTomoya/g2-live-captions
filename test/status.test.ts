@@ -26,13 +26,13 @@ describe('status arbitration', () => {
 })
 
 import { getAdvW, getTextWidth } from '@evenrealities/pretext'
-import { innerWidth, STATUS } from '../src/glasses/layout'
+import { statusInnerWidth } from '../src/glasses/layout'
 import { STATUS_TEXT } from '../src/status'
 
-describe('status texts fit one STATUS line', () => {
+describe('status texts fit one status line at the narrowest width', () => {
   for (const [name, text] of Object.entries(STATUS_TEXT)) {
     it(`${name}: "${text}"`, () => {
-      expect(getTextWidth(text)).toBeLessThanOrEqual(innerWidth(STATUS))
+      expect(getTextWidth(text)).toBeLessThanOrEqual(statusInnerWidth('narrow'))
       // every glyph must exist in the firmware font (missing glyphs are silently dropped)
       for (const ch of text) expect(getAdvW(ch.codePointAt(0)!), `glyph ${ch}`).toBeGreaterThan(0)
     })

@@ -1,7 +1,7 @@
 # SPEC v2 — g2-live-captions
 
 Status: **v2.7 — owner approved 2026-12-14; P0 implementation in progress (one PR per module, each Codex-reviewed).**
-Audience: agents. Owner does not read code. Implemented: `src/providers.ts`, `src/config.ts` (settings v2), `src/modes.ts`, `src/db.ts`, `src/status.ts`. Remaining `src/` files are pre-v2 stubs rewritten by later PRs.
+Audience: agents. Owner does not read code. Implemented: `src/providers.ts`, `src/config.ts` (settings v2), `src/modes.ts`, `src/db.ts`, `src/status.ts`, `src/glasses/*` (layout, text fitting, strings, transcript/cue views, screen reducer, frame composer, input mapping, aperture/icon bitmaps, paced writer, renderer). Remaining `src/` files are pre-v2 stubs rewritten by later PRs.
 
 ## 0. Direction (owner decisions)
 - Reproduce the functionality and behaviour of IRIS (Even Hub app) as fully as possible, with a bring-your-own OpenAI-compatible model. Never copy IRIS code, name, logo, icons, images or wording.
@@ -64,23 +64,25 @@ No backend in P0. Backend-dependent IRIS features (calendar proxy, audience Q&A,
 - **Hint glyphs** (I-024): `・` tap, `‥` double-tap, `∧`/`∨` scroll up/down; glyph-advance tested, fallback `^`/`v`; glyph key shown in 設定 > about.
 - **Session**: cue area + optional transcript strip + status.
 - **Captions-only**: full-height captions (text 1 capture, up to 9 lines at y=0 + status line), no AI, rules §5.5.
-- **Actions menu**: list, one item per scroll step.
+- **Actions menu**: native `ListContainerProperty` list (AGENTS rule 10: firmware draws the selection border and moves it per scroll step; ≤ 20 items, item text ≤ 63 UTF-8 bytes, clamped with `…`). The list is the capture container; CLICK reports the selected index (fallback: item name, matched against the displayed sanitized labels; unmatched, ambiguous or out-of-range → no action). Lens menu (LONG_PRESS) uses the same native list.
 - **Prep note** (from actions menu, I-042): read-only view of the session prep note, paged like a long cue (CLICK next page, last page CLICK or DOUBLE_CLICK back to live). Empty note → item shows 「準備メモなし」 and is not selectable.
-- **History**: past cues of this session, newest first.
+- **History**: past cues of this session, newest first, one cue per view (label, body up to 6 lines, 「trigger」 line) + footer `n/m` and hint glyphs. Own text view, not a native list: list items are single-line ≤ 63 bytes, too short for a cue.
+- **Hint card** (first session ever, I-037): shown over the started session on the first Start CLICK (the session starts at once); CLICK dismisses it and marks it seen. Not shown for 字幕のみ.
 - **Paused**: paused screen, aperture closed.
 
-### 5.2 Session layout (576×288; widths per setting narrow 336 / medium 456 / wide 576, centred)
+### 5.2 Session layout (576×288; columns narrow x=120 w=336 / medium x=60 w=456 / wide x=0 w=576)
 | Element | Container | Geometry | Notes |
 |---|---|---|---|
-| Aperture | image 1 | x=548 y=0 28×28 | own bitmap; states listening-speech / listening-silent / no-input / paused |
-| Cue icon | image 2 | at cue start, 24×24 | own bitmaps per cue type; replaces aperture slot while cue fresh |
-| Cue text | text 1 (capture) | y=0, 4 lines | line 1.. = cue; last line = trigger words (the question/claim) |
-| Status | text 2 | y=135, 1 line | `STATUS_TEXT` then mode name; composed by `composeStatus(status, mode, width)`: status text is never cut; mode name gets the remaining width, cut with `…`, omitted if < 2 chars fit; test at narrow/medium/wide with the longest status + a 30-char mode name |
-| Transcript strip | text 3 | y=180, 3 lines (setting: off/3 lines) | whole-word wrap, scrolls by line, new line per sentence, `> ` for self |
-Cue width (I-012, "just enough"): one page = the cue area's body lines (4 lines minus the trigger line = 3). Pick the smallest width ≥ the selected cue width at which the wrapped body fits in 1 page (pretext measure); if it fits at none, use wide (576) and page per §5.3. Short cues keep the selected width; width is chosen once per cue and fixed while it is shown. Exact geometry finalized in `src/glasses/layout.ts` with tests (no overlap, fits, line counts).
+| Aperture | image | x=548 y=0 28×28 | own bitmap; states speech (4 frames) / silent / no-input / paused; blank while a cue is shown |
+| Cue icon | image | x=548 y=0 24×24 (in the aperture slot) | own bitmaps per cue type + quick action; replaces the aperture while a cue is shown |
+| Cue body | text (capture) | y=0, 1–3 lines, cue column (right edge ≤ 544, clear of the 28 px aperture slot) | brightness 4 |
+| Trigger line | text | directly below the body, 1 line | page marker `n/m`, dropped count, 「trigger」 (cut with `…`; marker and count never cut); brightness 2 |
+| Status | text | y=135, 1 line, column = cue width setting; brightness 3 | `STATUS_TEXT` then mode name; composed by `composeStatus(status, mode, width)`: status text is never cut; mode name gets the remaining width, cut with `…`, omitted if < 2 chars fit; test at narrow/medium/wide with the longest status + a 30-char mode name |
+| Transcript strip | text | y=180, 3 lines, caption column (setting: off/3 lines); brightness 2 | whole-word wrap, scrolls by line, new line per sentence, `> ` for self |
+Cue width (I-012, "just enough"): one page = the cue area's body lines (4 lines minus the trigger line = 3). Pick the smallest width ≥ the selected cue width at which the wrapped body fits in 1 page (pretext measure); if it fits at none, use wide (576) and page per §5.3. Short cues keep the selected width; width is chosen once per cue and fixed while it is shown. Exact geometry finalized in `src/glasses/layout.ts` with tests (no overlap, fits, line counts, SDK validator). Inner text width = box width − 2×4 px padding (narrow 15 / medium 21 / wide 25 CJK chars on the cue column). Streaming quick-action results are laid out at wide with 3 body lines from the first token (no re-layout per token). Captions-only: captions y=0 9 lines, status y=252, aperture bottom-right (548,258). Other screens: content + status at y=252. Container IDs are fixed per role (`g2lc-<role>`); exactly one capture container per page.
 
 ### 5.3 Cue display rules
-- New cue does not replace a cue being read: queue (max 3); oldest dropped with count shown.
+- New cue does not replace a cue being read: queue (max 3); oldest dropped; the dropped count (`N件省略`) is shown on the next shown cue's trigger line.
 - Long cue: head-first pages of the cue area; page marker `n/m`; CLICK = next page, CLICK on last page = dismiss. Cues prompted to ≤ 2 lines (~50 ja chars).
 - Cue stays until dismissed or 20 s after last page shown (setting), then next queued cue.
 - Quick-action results carry the action's label as the first token `［ラベル］` on the lens and in history (own wording), so requested output is distinguishable from automatic cues.
@@ -98,7 +100,7 @@ Cue width (I-012, "just enough"): one page = the cue area's body lines (4 lines 
 | History | back to live | newer | older | back | — |
 | Paused | resume | — | — | end confirm | — |
 | Captions | — | — | — | end confirm | if `sttGaveUp`: retry STT; else nothing |
-End confirm (I-044, I-045): DOUBLE_CLICK shows 「終了しますか　‥ もう一度で終了　・ 戻る」; a second DOUBLE_CLICK within 5 s ends the session (§10 finalize); CLICK or 5 s timeout returns unchanged. Same flow from actions menu セッション終了.
+End confirm (I-044, I-045): DOUBLE_CLICK shows 「終了しますか　‥ もう一度で終了　・ 戻る」; a second DOUBLE_CLICK within 5 s ends the session (§10 finalize); CLICK or 5 s timeout returns unchanged. Same flow from actions menu セッション終了 (returns to live, not to the menu). A DOUBLE_CLICK arriving after the 5 s window counts as a new first DOUBLE_CLICK. Menus and history: DOUBLE_CLICK = back to live; scroll inside a native list only moves the firmware selection. Mapping is pure (`src/glasses/screen.ts` reducer + `input.ts`); unknown/IMU/audio events are ignored.
 Actions menu items: quick actions (mode-defined, default "直前の質問に答える"), 準備メモ, 要約, 一時停止, セッション終了 (confirm CLICK). Lens menu: cues pause 10 min / quiet cues / cues off / resume / STT reconnect.
 Cue presentation states: `on` (generate+show+save), `quiet` (generate+save to session, not shown on lens; phone shows them), `paused` (no generation until timer ends, then `on`), `off` (no generation, no LLM calls). Default per setting (グラス表示 > 控えめ表示).
 
@@ -106,11 +108,12 @@ Cue presentation states: `on` (generate+show+save), `quiet` (generate+save to se
 - Width setting 字幕の幅: 狭い / 中 / 全幅, default 全幅 (I-013, I-030); separate from cue width; applies to the transcript strip and captions-only.
 - New line per sentence and per speaker change (I-064, I-065); self lines prefixed `> ` (speakerRole self); unknown speaker shown as other.
 - 自分の発言を隠す (default off, I-064): display-only; finals/partials with speakerRole `self` are not drawn in strip/captions-only; `unknown` is shown; transcript, cues and saved session still contain them.
-- Scroll by whole lines only; partial text replaces only its own last line (no reflow of earlier lines). Dimming via Q6 if firmware allows, else plain.
+- Scroll by whole lines only; partial text replaces only its own last line (no reflow of earlier lines).
+- Dimming (Q6 resolved): `textColor` 0–4 per text container, set at create/rebuild; upgrades omit it (keeps it). Values: cue/captions/main 4, status 3, trigger/strip/footer 2.
 - Clear after quiet: §5.3.
 
 ### 5.6 Lens write pacing (I-038)
-One writer queue per container; updates coalesced (latest wins) and sent at most every 150 ms per container and never concurrently; image (aperture) updates at most 4/s (Q7). Writes that fail are retried once then reported as status warn.
+One writer lane per text container; updates coalesced (latest wins), unchanged content skipped, sent at most every 150 ms per container and never concurrently; one shared image lane for all image containers, ≤ 4 updates/s total (250 ms, Q7). Write failures are counted per container across superseding values and reset only by a success; a failed value is retried once unless a newer one is pending; the 2nd consecutive failure is reported as status warn (`STATUS_TEXT.lensWriteFailed`). After 2 create/rebuild failures, each backoff retry uses the latest wanted frame. Rebuild: all lanes paused and drained first (no write in flight), rebuild payload carries ≤ 1000 chars in total (even share, captions keep the tail), the full text follows by upgrade (≤ 2000); images are re-sent after every create/rebuild. Image data: raw Gray8 (w×h bytes, row-major, 0–255) via `updateImageRawData`, encoded in one function (`encodeImage`). A failed create/rebuild is retried at once, then reported and retried with 1 s×n backoff (≤ 5 s).
 
 ### 5.7 No-input indication (I-003)
 While recording: no PCM frames for 3 s → aperture `no-input` (solid circle) + status `noAudio` (mic source); frames but STT not open → stt status. Questions detected just before a gap stay in the question queue and are retried when input returns.
@@ -202,4 +205,4 @@ Detailed P1 spec comes before P1 work; these constraints are fixed now.
 - D2 Backend (Cloudflare Worker) for P1+ features that need it (calendar proxy, audience Q&A, voice agent endpoint, cloud backup). Default: decide at P1.
 
 ## 15. Open questions
-Q1 ja glyph coverage on firmware. Q2 nova-3 ja quality. Q3 CORS of each whitelisted provider from WebView. Q4 whitelist enforcement in QR dev mode; http/LAN origins allowed? Q5 captions during lock. Q6 per-container brightness (dim trigger/transcript). Q7 image container update rate for aperture animation. Q8 Google OAuth client mode for calendar (Testing = 7-day refresh tokens vs verification/internal app).
+Q1 ja glyph coverage on firmware. Q2 nova-3 ja quality. Q3 CORS of each whitelisted provider from WebView. Q4 whitelist enforcement in QR dev mode; http/LAN origins allowed? Q5 captions during lock. Q6 resolved: per-container brightness via `textColor` 0–4 (§5.5); device-verify the visual steps. Q7 image container update rate for aperture animation. Q9 OS contextual menu (`menuObject`, `menuItemClick` events): how the user opens it on device is unknown; the app does not depend on it (events mapped but unused). Q10 device-verify: image pixel format (raw Gray8 chosen per simulator 0.9.2 changelog; packed Gray4 is the alternative), native list behaviour (selection index on CLICK, DOUBLE_CLICK delivery on a list, 63-byte item limit), scroll events from a capture text container whose text does not overflow, exact inner width with `paddingLength` 4, whether the 1000-char limit is per page or per container (we assume per page), aperture readability at 28×28. Q8 Google OAuth client mode for calendar (Testing = 7-day refresh tokens vs verification/internal app).

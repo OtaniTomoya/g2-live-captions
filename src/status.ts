@@ -63,4 +63,6 @@ export const STATUS_TEXT = {
   keyNeeded: '▲ キーを入れ直してください',
   llmAnswering: '… AI 回答中',
   llmError: '▲ AI 失敗 次の発言で再試行',
+  /** A lens write failed twice (SPEC §5.6); the renderer keeps retrying with later content. */
+  lensWriteFailed: '▲ グラス表示の更新に失敗',
 } as const

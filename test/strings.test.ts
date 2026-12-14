@@ -1,0 +1,83 @@
+import { getAdvW } from '@evenrealities/pretext'
+import { describe, expect, it } from 'vitest'
+import { composeTriggerLine } from '../src/glasses/cue-view'
+import {
+  cueInnerWidth,
+  endConfirmLayout,
+  hintLayout,
+  pagedLayout,
+  pausedLayout,
+  roleInnerWidth,
+  startLayout,
+  WIDTHS,
+} from '../src/glasses/layout'
+import { actionItemText, actionsMenu, LENS_MENU, lensMenuText } from '../src/glasses/screen'
+import { bracketLabel, droppedText, GLYPH, LENS_TEXT, MENU_TEXT_BY_ACTION_ID } from '../src/glasses/strings'
+import { fits, pageMarker, wrapLines } from '../src/glasses/text'
+import { BUILTIN_MODES, CUE_LABEL } from '../src/modes'
+
+function glyphsOk(s: string): void {
+  for (const ch of s) {
+    if (ch === '\n') continue
+    expect(getAdvW(ch.codePointAt(0) as number), `glyph ${JSON.stringify(ch)} in "${s}"`).toBeGreaterThan(0)
+  }
+}
+
+function linesFit(s: string, width: number, maxLines: number): void {
+  const parts = s.split('\n')
+  expect(parts.length).toBeLessThanOrEqual(maxLines)
+  for (const p of parts) expect(fits(p, width), `"${p}" @${width}`).toBe(true)
+}
+
+describe('fixed lens strings', () => {
+  it('hint glyphs use the primary glyphs (all present in the firmware font)', () => {
+    expect(GLYPH).toEqual({ tap: '・', doubleTap: '‥', up: '∧', down: '∨' })
+  })
+
+  it('every fixed string has glyphs', () => {
+    for (const s of Object.values(LENS_TEXT)) glyphsOk(s)
+    for (const s of Object.values(MENU_TEXT_BY_ACTION_ID)) glyphsOk(s)
+    for (const l of Object.values(CUE_LABEL)) glyphsOk(bracketLabel(l))
+    glyphsOk(droppedText(99))
+    glyphsOk(pageMarker(98, 99))
+  })
+
+  it('each fits the box it is drawn in', () => {
+    const main = (l: Parameters<typeof roleInnerWidth>[0]) => roleInnerWidth(l, 'main')
+    linesFit(LENS_TEXT.startHint, main(startLayout()), 1)
+    linesFit(LENS_TEXT.hintCard, main(hintLayout()), 6)
+    linesFit(LENS_TEXT.paused, main(pausedLayout()), 2)
+    expect(wrapLines(LENS_TEXT.endConfirm, main(endConfirmLayout())).length).toBeLessThanOrEqual(3)
+    linesFit(LENS_TEXT.historyEmpty, main(pagedLayout('history')), 1)
+    const footer = roleInnerWidth(pagedLayout('history'), 'footer')
+    linesFit(`${pageMarker(98, 99)}　${LENS_TEXT.historyHint}`, footer, 1)
+    linesFit(`${pageMarker(98, 99)}　${LENS_TEXT.prepNext}`, footer, 1)
+  })
+
+  it('menu items are single short lines', () => {
+    for (const mode of BUILTIN_MODES) {
+      for (const item of actionsMenu(mode, 'note')) {
+        glyphsOk(actionItemText(item))
+        expect(fits(actionItemText(item), 560)).toBe(true)
+      }
+    }
+    for (const item of LENS_MENU) {
+      glyphsOk(lensMenuText(item))
+      expect(fits(lensMenuText(item), 560)).toBe(true)
+    }
+  })
+
+  it('trigger line keeps page marker and dropped count at every width', () => {
+    for (const w of WIDTHS) {
+      const width = cueInnerWidth(w)
+      const line = composeTriggerLine(
+        pageMarker(8, 9),
+        3,
+        'とても長い質問のきっかけになった言葉がここに入ります'.repeat(2),
+        width,
+      )
+      expect(line.startsWith(`9/9 ${droppedText(3)}`)).toBe(true)
+      expect(fits(line, width)).toBe(true)
+    }
+  })
+})
