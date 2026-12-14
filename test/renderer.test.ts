@@ -14,6 +14,7 @@ import {
   CONTAINER_ID,
   captionsLayout,
   containerRef,
+  endConfirmLayout,
   LIMITS,
   sessionLayout,
   startLayout,
@@ -80,6 +81,33 @@ afterEach(() => {
 })
 
 describe('GlassesRenderer', () => {
+  it('recognizes only an acknowledged End prompt and ignores unrelated status writes', async () => {
+    const f = fakeBridge({ textOk: [false, false, true] })
+    const r = new GlassesRenderer(f.bridge, { textIntervalMs: 0 })
+    const prompt = (main: string, status = '') =>
+      r.show({ layout: endConfirmLayout(), text: { main, status }, images: {} })
+    prompt('a')
+    expect(r.endPromptReady).toBe(false)
+    await vi.advanceTimersByTimeAsync(6)
+    expect(r.endPromptReady).toBe(true)
+    prompt('b')
+    expect(r.endPromptReady).toBe(false)
+    await vi.advanceTimersByTimeAsync(14)
+    expect(r.endPromptReady).toBe(false)
+    prompt('b')
+    await vi.advanceTimersByTimeAsync(7)
+    expect(r.endPromptReady).toBe(true)
+    prompt('b', '状態')
+    expect(r.endPromptReady).toBe(true)
+    r.invalidate()
+    expect(r.endPromptReady).toBe(false)
+    await vi.advanceTimersByTimeAsync(12)
+    expect(r.endPromptReady).toBe(true)
+    r.show(session('会話'))
+    expect(r.endPromptReady).toBe(false)
+    r.dispose()
+  })
+
   it('creates the start-up page once, then only paced upgrades for content changes', async () => {
     const f = fakeBridge()
     const r = new GlassesRenderer(f.bridge)

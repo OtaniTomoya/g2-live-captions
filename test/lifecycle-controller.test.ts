@@ -1471,6 +1471,97 @@ describe('live minutes (SPEC §18)', () => {
     expect(calls).toHaveLength(1)
   })
 
+  it('M3: a late suspension invalidates the visible glasses confirmation before the warning is written', async () => {
+    const { b } = await restoreSpeech(['会話'.repeat(850)])
+    let deliver!: (value: string) => void
+    let count = 0
+    route(b, {
+      end: async () =>
+        ++count === 1
+          ? 'bad'
+          : new Promise<string>((r) => {
+              deliver = r
+            }),
+    })
+    await done(b.c.resume())
+    b.stt().final('続き')
+    await settle()
+    await advance(31_000)
+    b.stt().final('続き')
+    await settle()
+    expect(count).toBe(2)
+    const tap = () => b.fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
+    tap()
+    await settle()
+    expect(b.fb.lensText()).toContain('終了しますか')
+    // Act on the old prompt synchronously, before the new main text can reach the bridge.
+    let acted = false
+    const off = b.c.subscribe(() => {
+      if (acted || !b.live()?.minutesBlocked) return
+      acted = true
+      tap()
+    })
+    deliver('bad')
+    await settle()
+    off()
+    expect(acted).toBe(true)
+    expect(b.live()?.minutesBlocked).toBe(true)
+    expect(b.fb.lensText()).toContain('残りの議事録は作成されません')
+    tap()
+    await settle()
+    expect(b.live()).toBeNull()
+    expect(count).toBe(2)
+  })
+
+  it('an ordinary End without a minutes warning still accepts two quick gestures', async () => {
+    const env = setup()
+    await startPhone(env)
+    await say(env, '発言')
+    env.fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
+    env.fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
+    expect(env.live()).toBeNull()
+    await settle()
+  })
+
+  it('M3: a pending glasses page cannot confirm End before the bridge acknowledges it', async () => {
+    const { b } = await restoreSpeech(['会話'.repeat(850)])
+    route(b, { end: async () => 'bad' })
+    await done(b.c.resume())
+    b.stt().final('続き')
+    await settle()
+    await advance(31_000)
+    b.stt().final('続き')
+    await settle()
+    expect(b.live()?.minutesBlocked).toBe(true)
+    let release!: () => void
+    const wait = new Promise<void>((r) => {
+      release = r
+    })
+    const bridge = b.fb.bridge,
+      rebuild = bridge.rebuildPageContainer.bind(bridge)
+    const rebuilding = vi.spyOn(bridge, 'rebuildPageContainer').mockImplementationOnce(async (p) => {
+      await wait
+      return rebuild(p)
+    })
+    const tap = () => b.fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
+    try {
+      tap()
+      await settle()
+      expect(rebuilding).toHaveBeenCalledTimes(1)
+      tap()
+      expect(b.live()).not.toBeNull()
+    } finally {
+      release()
+      rebuilding.mockRestore()
+    }
+    await settle()
+    expect(b.fb.lensText()).toContain('残りの議事録は作成されません')
+    expect(b.live()?.minutesBlocked).toBe(true)
+    tap()
+    await settle()
+    expect(b.live()).toBeNull()
+  })
+
   it('M3: the live view can still explain blocked minutes after a failed End, then re-enable them on save', async () => {
     const { b } = await restoreSpeech(['会話'.repeat(850)])
     b.c.setCueState('quiet')
@@ -1495,6 +1586,12 @@ describe('live minutes (SPEC §18)', () => {
     b.setSettings({ ...b.settings() })
     await settle()
     expect(b.live()?.minutesBlocked).toBe(false)
+    expect(b.fb.lensText()).toContain('議事録の停止が解除されました')
+    b.fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
+    // Confirmation is being renewed. Ignore another gesture until the updated text arrives.
+    b.fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
+    await settle()
+    expect(b.live()?.phase).toBe('paused')
     expect(b.fb.texts.filter((t) => t.content.includes('終了しますか')).at(-1)?.content).not.toContain(
       '残りの議事録は作成されません',
     )

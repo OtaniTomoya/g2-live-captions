@@ -461,6 +461,10 @@ describe('engine (SPEC §18.2)', () => {
     ['chat', '{}'],
     ['chat', '{"error":{"message":"private speech"}}'],
     ['chat', '{"error":{"message":"private speech"},"choices":[]}'],
+    [
+      'chat',
+      JSON.stringify({ error: { message: 'private speech' }, choices: [{ message: { content: '{"minutes":[]}' } }] }),
+    ],
     ['responses', '{"error":{"message":"private speech"},"output_text":"{\\"minutes\\":[]}"}'],
     ['chat', '{"choices":[{"message":{"content":[{"text":"private speech"}]}}]}'],
     ['chat', '{"choices":['],

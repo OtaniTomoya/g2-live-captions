@@ -1476,7 +1476,19 @@ export class LifecycleController implements AppController {
       } else if (input.event === 'foregroundEnter') await this.recover()
       return
     }
-    if (input.kind === 'gesture') this.lens.input(input.gesture)
+    if (input.kind !== 'gesture') return
+    const screen = this.lens.screen
+    // Wait for a warning or renewed prompt, without queuing gestures or slowing an ordinary End.
+    if (
+      input.gesture.kind === 'doubleClick' &&
+      screen.kind === 'endConfirm' &&
+      screen.recheck !== 'required' &&
+      (this.engine.minutesBlocked || screen.recheck === 'renewed') &&
+      this.now() < screen.until &&
+      !this.renderer.endPromptReady
+    )
+      return
+    this.lens.input(input.gesture)
   }
 
   private async onEffect(e: Effect): Promise<void> {

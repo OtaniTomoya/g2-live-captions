@@ -260,7 +260,9 @@ export function composeFrame(v: LensView): Frame {
     }
     case 'endConfirm': {
       const layout = endConfirmLayout()
-      const prompt = v.minutesBlocked ? `${LENS_TEXT.endMinutesWarning}\n${LENS_TEXT.endConfirm}` : LENS_TEXT.endConfirm
+      const recheck = s.recheck === 'required'
+      const note = v.minutesBlocked ? LENS_TEXT.endMinutesWarning : recheck ? LENS_TEXT.endMinutesUnblocked : ''
+      const prompt = [note, recheck ? LENS_TEXT.endRecheck : LENS_TEXT.endConfirm].filter(Boolean).join('\n')
       return {
         layout,
         text: {

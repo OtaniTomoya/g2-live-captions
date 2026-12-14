@@ -109,6 +109,21 @@ export class GlassesRenderer {
     return this.created
   }
 
+  /** Only the confirmation text must have arrived. An unrelated status write can still be pending. */
+  get endPromptReady(): boolean {
+    const frame = this.desired
+    const main = frame?.text.main
+    return (
+      !this.disposed &&
+      this.created &&
+      !this.pageBusy &&
+      frame?.layout.screen === 'endConfirm' &&
+      this.shownKey === frame.layout.key &&
+      main !== undefined &&
+      this.text.get('main')?.isDelivered('main', clampContent(main, LIMITS.upgradeChars, KEEP.main)) === true
+    )
+  }
+
   /** Some target still shows stale content after repeated write failures (SPEC §5.6). */
   get hasFailedWrites(): boolean {
     return this.failedTargets.size > 0

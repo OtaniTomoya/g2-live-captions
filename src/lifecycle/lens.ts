@@ -118,6 +118,10 @@ export class LensDriver {
 
   setStatus(text: string | null, minutesBlocked = false): void {
     this.status = text
+    // Preserve CLICK as cancel even from Pause. A changed warning voids the previous confirmation.
+    const screen = this.lens.screen
+    if (screen.kind === 'endConfirm' && minutesBlocked !== this.minutesBlocked)
+      this.lens = { ...this.lens, screen: { ...screen, recheck: 'required' } }
     this.minutesBlocked = minutesBlocked
     this.render()
   }
