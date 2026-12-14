@@ -65,6 +65,24 @@ export function TranslatePage() {
           </div>
         ) : null}
       </div>
+      {state.closeError ? (
+        <WarnCard
+          action={
+            <ion-button
+              size="small"
+              fill="clear"
+              data-testid="tr-retry-close"
+              onClick={() => void api.stop().catch((e) => env.overlays.toast(errorText(e, env), 'danger'))}
+            >
+              再試行
+            </ion-button>
+          }
+        >
+          <span data-testid="tr-close-error">
+            マイクを閉じられませんでした。再試行でマイクだけを閉じ直します（閉じるまで翻訳もセッションも開始できません）。
+          </span>
+        </WarnCard>
+      ) : null}
       {!state.bridge ? (
         <WarnCard>Evenアプリの中で開くと、グラスとマイクが使えます。</WarnCard>
       ) : issues.length > 0 ? (
@@ -97,7 +115,7 @@ export function TranslatePage() {
         <ion-button
           expand="block"
           color={state.running ? 'danger' : 'primary'}
-          disabled={state.busy || (!state.running && (issues.length > 0 || !state.bridge))}
+          disabled={state.busy || (!state.running && (state.closeError || issues.length > 0 || !state.bridge))}
           onClick={toggle}
           data-testid="tr-toggle"
         >

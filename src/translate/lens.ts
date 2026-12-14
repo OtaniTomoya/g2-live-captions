@@ -10,7 +10,8 @@ import { joinText } from './units'
 export const MODE_LABEL = '翻訳'
 
 export interface TranslateLensView {
-  readonly screen: 'start' | 'running'
+  /** closeError: the run ended but its mic close never confirmed (SPEC §17.4). */
+  readonly screen: 'start' | 'running' | 'closeError'
   readonly pairs: readonly Pair[]
   /** Finals not yet in a unit (UnitBuilder pending text). */
   readonly pendingSource: string
@@ -54,15 +55,14 @@ export function shownIndex(pairs: readonly Pair[]): number {
 }
 
 export function composeTranslateFrame(v: TranslateLensView): Frame {
-  if (v.screen === 'start') {
+  if (v.screen !== 'running') {
     const layout = translateStartLayout()
     const w = roleInnerWidth(layout, 'main')
-    const main = [
-      LENS_TEXT.translateTitle,
-      LENS_TEXT.translateDesc,
-      LENS_TEXT.translateStartHint,
-      LENS_TEXT.translateRunHint,
-    ]
+    const main = (
+      v.screen === 'closeError'
+        ? [LENS_TEXT.translateTitle, LENS_TEXT.translateCloseError, LENS_TEXT.translateCloseRetry]
+        : [LENS_TEXT.translateTitle, LENS_TEXT.translateDesc, LENS_TEXT.translateStartHint, LENS_TEXT.translateRunHint]
+    )
       .map((l) => fitLine(l, w))
       .join('\n')
     return {

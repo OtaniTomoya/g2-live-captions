@@ -15,7 +15,8 @@ import { TranslateController, type TranslateDeps } from './translate/controller'
  * lens writes reach the SDK; a non-owner's lens writes are dropped (reported as done, so its
  * renderer never backs off). System events go to both, audioControl passes from both. The first
  * page call creates the start-up page; every later one becomes a rebuild. A new owner is told
- * (`onOwned`) and its renderer redraws its whole page.
+ * (`onOwned`) and its renderer redraws its whole page. Page calls wait until every SDK lens write
+ * in flight (from either view) has settled, so an old owner's write never lands after the rebuild.
  */
 
 export type Owner = 'main' | 'translate'
@@ -34,6 +35,8 @@ export class BridgeHost {
   private readonly handlers: Record<Owner, Set<(e: EvenHubEvent) => void>> = { main: new Set(), translate: new Set() }
   private readonly owned: Record<Owner, Set<() => void>> = { main: new Set(), translate: new Set() }
   private subscribed = false
+  /** SDK lens writes (text/image upgrades) still in flight, from either view. */
+  private readonly writes = new Set<Promise<unknown>>()
 
   constructor(
     private readonly sdk: SessionBridge,
@@ -56,8 +59,9 @@ export class BridgeHost {
       createStartUpPageContainer: async (c) =>
         (await this.page(who, c)) ? StartUpPageCreateResult.success : StartUpPageCreateResult.invalid,
       rebuildPageContainer: (c) => this.page(who, c),
-      textContainerUpgrade: async (c) => (mine() ? this.sdk.textContainerUpgrade(c) : true),
-      updateImageRawData: async (d) => (mine() ? this.sdk.updateImageRawData(d) : ImageRawDataUpdateResult.success),
+      textContainerUpgrade: async (c) => (mine() ? this.write(this.sdk.textContainerUpgrade(c)) : true),
+      updateImageRawData: async (d) =>
+        mine() ? this.write(this.sdk.updateImageRawData(d)) : ImageRawDataUpdateResult.success,
       audioControl: (open, source) => this.sdk.audioControl(open, source),
       shutDownPageContainer: async (mode) => (mine() ? this.sdk.shutDownPageContainer(mode) : false),
       onEvenHubEvent: (cb) => {
@@ -75,6 +79,13 @@ export class BridgeHost {
     }
   }
 
+  private write<T>(p: Promise<T>): Promise<T> {
+    this.writes.add(p)
+    const done = () => this.writes.delete(p)
+    p.then(done, done)
+    return p
+  }
+
   private dispatch(e: EvenHubEvent): void {
     const owner = this.sync()
     const all = !e.audioEvent && toLensInput(e)?.kind === 'lifecycle'
@@ -85,6 +96,10 @@ export class BridgeHost {
   /** Page calls run one at a time; the owner is checked when the call's turn comes. */
   private page(who: Owner, c: PageCall): Promise<boolean> {
     const run = async (): Promise<boolean> => {
+      if (this.sync() !== who) return true
+      // No lens write in flight during a create/rebuild (SPEC §5.6), incl. the old owner's writes
+      // sent before an owner change: otherwise they could land on the new page's containers.
+      while (this.writes.size > 0) await Promise.allSettled([...this.writes])
       if (this.sync() !== who) return true
       const data: PageCall = {
         ...(c.containerTotalNum !== undefined ? { containerTotalNum: c.containerTotalNum } : {}),
@@ -116,7 +131,7 @@ export function wireFull(
   translateDeps: Omit<TranslateDeps, 'bridge' | 'refuse'>,
 ): { host: BridgeHost; main: LifecycleController; translate: TranslateController } {
   let translate: TranslateController | undefined
-  const host = new BridgeHost(bridge, () => (translate?.getTranslateState().running ? 'translate' : 'main'))
+  const host = new BridgeHost(bridge, () => (translate?.holdsLens ? 'translate' : 'main'))
   const main = new LifecycleController({
     ...mainDeps,
     bridge: host.view('main'),

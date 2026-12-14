@@ -3,7 +3,7 @@ import 'fake-indexeddb/auto'
 import { describe, expect, it } from 'vitest'
 import { parseSettings, SETTINGS_STORAGE_KEY, type Settings } from '../src/config'
 import { AppDB } from '../src/db'
-import { REFUSAL } from '../src/status'
+import { REFUSAL, STATUS_TEXT } from '../src/status'
 import { TranslateController } from '../src/translate/controller'
 import { mountApp } from '../src/ui/app'
 import { FakeController } from '../src/ui/fake-controller'
@@ -94,6 +94,29 @@ describe('full app phone UI: 翻訳 tab', () => {
     expect(await h.db.sessions.count()).toBe(0)
     expect(await h.db.segments.count()).toBe(0)
     expect(await h.db.cues.count()).toBe(0)
+  })
+
+  it('a stop whose mic close failed: error card with 再試行 (close only), start disabled until it closes', async () => {
+    const h = await translateHarness()
+    await click($('[data-testid="tr-toggle"]'))
+    await settle()
+    h.fb.setFailClose(true)
+    await click($('[data-testid="tr-toggle"]'))
+    await new Promise((r) => setTimeout(r, 2500))
+    await settle()
+    expect(h.translate.getTranslateState()).toMatchObject({ running: false, closeError: true })
+    expect($('[data-testid="tr-close-error"]')).toBeTruthy()
+    expect($('[data-testid="tr-status"]').textContent).toContain(STATUS_TEXT.micCloseError)
+    expect(disabled($('[data-testid="tr-toggle"]'))).toBe(true)
+    h.fb.setFailClose(false)
+    const opens = h.fb.audio.filter((a) => a.open).length
+    await click($('[data-testid="tr-retry-close"]'))
+    await settle()
+    expect(h.fb.audio.filter((a) => a.open)).toHaveLength(opens)
+    expect(h.fb.audio.at(-1)?.open).toBe(false)
+    expect(h.translate.getTranslateState().closeError).toBe(false)
+    expect(document.querySelector('[data-testid="tr-close-error"]')).toBeNull()
+    expect(disabled($('[data-testid="tr-toggle"]'))).toBe(false)
   })
 
   it('T2: a refused start shows the §17.3 text as a toast', async () => {

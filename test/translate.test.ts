@@ -1,6 +1,7 @@
 import { validateEvenHubPageContainer } from '@evenrealities/even_hub_sdk'
 import { describe, expect, it } from 'vitest'
 import { createPayload, LIMITS, rebuildPayload, TR_LINES } from '../src/glasses/layout'
+import { LENS_TEXT } from '../src/glasses/strings'
 import { fits } from '../src/glasses/text'
 import { type LlmCall, LlmError, type LlmFailure, type LlmTransport } from '../src/llm/client'
 import type { Status } from '../src/status'
@@ -432,6 +433,20 @@ describe('translation lens', () => {
     const f = composeTranslateFrame({ screen: 'start', pairs: [], pendingSource: '', partial: '', status: null })
     expect(f.layout.screen).toBe('translateStart')
     expect(f.text.main).toContain('翻訳')
+    checkFrame(f)
+  })
+
+  it('close-error screen: what failed and the 再試行 gesture, with the status; fits', () => {
+    const f = composeTranslateFrame({
+      screen: 'closeError',
+      pairs: [],
+      pendingSource: '',
+      partial: '',
+      status: STATUS_TEXT.micCloseError,
+    })
+    expect(f.text.main).toContain(LENS_TEXT.translateCloseError)
+    expect(f.text.main).toContain(LENS_TEXT.translateCloseRetry)
+    expect(f.text.status).toContain(STATUS_TEXT.micCloseError)
     checkFrame(f)
   })
 

@@ -10,6 +10,7 @@ import {
   type Settings,
 } from '../src/config'
 import { AppDB, usageOn } from '../src/db'
+import { LENS_TEXT } from '../src/glasses/strings'
 import { LLM_FAILURE_MESSAGE, LLM_TEST_OK, testLlmConnection } from '../src/llm/check'
 import { STATUS_TEXT } from '../src/status'
 import type { testSttConnection } from '../src/stt/deepgram'
@@ -361,6 +362,37 @@ describe('TranslateController', () => {
       await p2
       expect(fb.audio.filter((a) => !a.open).length).toBeGreaterThan(closesBefore)
       expect(c.getTranslateState().statusLine).not.toBe(STATUS_TEXT.micCloseError)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('an unconfirmed close after stop: closeError state, foreground recovery retries the close only', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      const { c, fb } = setup()
+      const startP = c.start('phone')
+      await vi.advanceTimersByTimeAsync(10)
+      await startP
+      fb.setFailClose(true)
+      const p = c.stop()
+      await vi.advanceTimersByTimeAsync(3000)
+      await p
+      expect(c.getTranslateState()).toMatchObject({ running: false, busy: false, closeError: true })
+      expect(c.active).toBe(true)
+      expect(c.holdsLens).toBe(true)
+      expect(fb.texts.map((t) => t.content).join('\n')).toContain(LENS_TEXT.translateCloseError)
+      fb.setFailClose(false)
+      const opens = fb.audio.filter((a) => a.open).length
+      const closes = fb.audio.filter((a) => !a.open).length
+      const r = c.recover()
+      await vi.advanceTimersByTimeAsync(10)
+      await r
+      expect(fb.audio.filter((a) => a.open)).toHaveLength(opens)
+      expect(fb.audio.filter((a) => !a.open).length).toBeGreaterThan(closes)
+      expect(c.getTranslateState()).toMatchObject({ running: false, closeError: false })
+      expect(c.getTranslateState().statusLine).not.toBe(STATUS_TEXT.micCloseError)
+      expect(c.active).toBe(false)
     } finally {
       vi.useRealTimers()
     }

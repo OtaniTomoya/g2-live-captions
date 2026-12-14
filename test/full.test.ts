@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { Settings } from '../src/config'
 import { AppDB } from '../src/db'
 import { createPayload, roleInnerWidth, startLayout } from '../src/glasses/layout'
+import { LENS_TEXT } from '../src/glasses/strings'
 import { fits } from '../src/glasses/text'
 import { BridgeHost, type Owner, wireFull } from '../src/host'
 import { BUILTIN_MODES, CAPTIONS_ONLY, type Mode, startOrder } from '../src/modes'
@@ -228,6 +229,42 @@ describe('full build: exclusive use (T2)', () => {
     await new Promise((r) => setTimeout(r, 2500))
   })
 
+  it('a stop whose mic close fails: translation stays active and on the lens with 再試行; CLICK retries the close only', async () => {
+    const env = setup()
+    await startFromGlasses(env)
+    env.fb.setFailClose(true)
+    env.fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
+    await new Promise((r) => setTimeout(r, 2500))
+    await settle()
+    expect(env.running()).toBe(false)
+    expect(env.translate.getTranslateState()).toMatchObject({
+      busy: false,
+      closeError: true,
+      statusLine: STATUS_TEXT.micCloseError,
+    })
+    expect(env.translate.active).toBe(true)
+    expect(env.host.sync()).toBe('translate')
+    expect(env.fb.lensText()).toContain(LENS_TEXT.translateCloseError)
+    expect(env.fb.lensText()).toContain(STATUS_TEXT.micCloseError)
+    await expect(env.main.startSession({ modeId: 'conversation', prepNote: '', mic: 'phone' })).rejects.toThrow(
+      REFUSAL.translating,
+    )
+    const opens = env.fb.audio.filter((a) => a.open).length
+    env.fb.setFailClose(false)
+    const pagesBefore = env.fb.pages.length
+    env.fb.gesture(OsEventTypeList.CLICK_EVENT)
+    await settle()
+    expect(env.fb.audio.filter((a) => a.open)).toHaveLength(opens)
+    expect(env.lastAudio()?.open).toBe(false)
+    expect(env.translate.getTranslateState().closeError).toBe(false)
+    expect(env.translate.active).toBe(false)
+    expect(env.running()).toBe(false)
+    // Main owns the lens again and redrew its Start.
+    expect(env.host.sync()).toBe('main')
+    expect(env.fb.pages.slice(pagesBefore)).toContain('rebuild')
+    expect(env.lastMain()).toContain('外国語→日本語')
+  })
+
   it('glasses 翻訳 with incomplete settings: Start stays with 設定が未完了 on the status line', async () => {
     const env = setup({ settings: { ...configured({ lensHintSeen: true }), activeLlmId: '' } })
     await startFromGlasses(env)
@@ -250,6 +287,35 @@ describe('full build: exclusive use (T2)', () => {
     await started
     expect(b.running()).toBe(true)
     expect(b.main.getState().live).toBeNull()
+  })
+
+  it('translation started while init reads the restore detail: no offer installed, the row stays unfinished', async () => {
+    const a = setup()
+    await settle()
+    await a.main.startSession({ modeId: 'conversation', prepNote: '', mic: 'phone' })
+    await settle()
+    a.mainStts.at(-1)?.final('こんにちは')
+    await new Promise((r) => setTimeout(r, 2100))
+    await settle()
+    await a.dispose()
+    const b = setup({ db: a.db })
+    await settle()
+    // The glasses CLICK lands after init's translation check, while sessionDetail is reading.
+    const table = b.db.sessions
+    const get = table.get.bind(table)
+    let started: Promise<void> | null = null
+    ;(table as { get: unknown }).get = (...args: Parameters<typeof get>) => {
+      started ??= b.translate.start('phone')
+      return get(...args)
+    }
+    await b.main.init()
+    await started
+    expect(b.running()).toBe(true)
+    expect(b.main.getState().live).toBeNull()
+    expect(b.main.translationRefusal()).toBeNull()
+    const rows = await b.db.sessions.toArray()
+    expect(rows).toHaveLength(1)
+    expect(rows[0]?.endedAt).toBeNull()
   })
 })
 
@@ -351,6 +417,36 @@ describe('BridgeHost (T3, T4)', () => {
     expect(await main.shutDownPageContainer(1)).toBe(false)
     await main.audioControl(true)
     expect(s.calls).toEqual(['create', 'rebuild', 'image', 'mic-on'])
+  })
+
+  it("owner change: the new owner's rebuild waits for the old owner's lens write still in flight", async () => {
+    const s = sdk()
+    let release!: () => void
+    s.b.textContainerUpgrade = () => {
+      s.calls.push('text-sent')
+      return new Promise<boolean>((r) => {
+        release = () => {
+          s.calls.push('text-done')
+          r(true)
+        }
+      })
+    }
+    let owner: Owner = 'main'
+    const host = new BridgeHost(s.b as never, () => owner)
+    const main = host.view('main')
+    const tr = host.view('translate')
+    await main.createStartUpPageContainer(payload())
+    const stale = main.textContainerUpgrade(new TextContainerUpgrade({ containerID: 3, content: 'old' }))
+    await tick()
+    owner = 'translate'
+    host.sync()
+    const rebuilt = tr.rebuildPageContainer(new RebuildPageContainer({}))
+    await settle(5)
+    expect(s.calls).toEqual(['create', 'text-sent'])
+    release()
+    await stale
+    expect(await rebuilt).toBe(true)
+    expect(s.calls).toEqual(['create', 'text-sent', 'text-done', 'rebuild'])
   })
 
   it('owner change tells the new owner (redraw); input and audio only to the owner, system events to both', () => {

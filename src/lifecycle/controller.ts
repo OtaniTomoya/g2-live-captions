@@ -342,6 +342,8 @@ export class LifecycleController implements AppController {
     if (!row || this.run || this.disposed || this.d.translation?.active()) return
     const mode = this.d.getModes().find((m) => m.id === row.modeId)
     const detail = mode ? await sessionDetail(this.d.db, row.id).catch(() => null) : null
+    // Translation started during the read (SPEC §17.3): no offer beside it; the row stays for the next launch.
+    if (this.disposed || this.d.translation?.active()) return
     if (!mode || !detail || this.run) {
       // Its mode was deleted (or the row vanished): nothing to resume it with; keep what was saved.
       await finalizeSession(this.d.db, row.id, row.lastActiveAt).catch(() => {})

@@ -60,6 +60,8 @@ export interface TranslateDeps {
 export interface TranslateState {
   readonly running: boolean
   readonly busy: boolean
+  /** The run ended but its mic close never confirmed: capture may be open; 再試行 retries the close. */
+  readonly closeError: boolean
   readonly bridge: boolean
   readonly mic: MicSource
   readonly pairs: readonly Pair[]
@@ -174,9 +176,19 @@ export class TranslateController implements AppController {
 
   // ---- observable state ----
 
-  /** A run exists, incl. starting and stopping (SPEC §17.3). */
+  /** A run exists, incl. starting, stopping and an unconfirmed mic close after it (SPEC §17.3). */
   get active(): boolean {
-    return this.running || this.busy
+    return this.running || this.busy || this.closeFailed
+  }
+
+  /** Lens owner in the full build (SPEC §17.4): running, or showing an unconfirmed mic close. */
+  get holdsLens(): boolean {
+    return this.running || this.closeFailed
+  }
+
+  /** The run ended but its mic close never confirmed (SPEC §16.1, §17.4). */
+  private get closeFailed(): boolean {
+    return !this.running && this.audio?.current.kind === 'closeError'
   }
 
   getTranslateState(): TranslateState {
@@ -184,6 +196,7 @@ export class TranslateController implements AppController {
     return {
       running: this.running,
       busy: this.busy,
+      closeError: this.closeFailed,
       bridge: this.d.bridge !== null,
       mic: this.mic,
       pairs: this.engine.pairs,
@@ -219,7 +232,7 @@ export class TranslateController implements AppController {
     const picked = pickStatus(this.board)
     this.renderer.show(
       composeTranslateFrame({
-        screen: this.running ? 'running' : 'start',
+        screen: this.running ? 'running' : this.closeFailed ? 'closeError' : 'start',
         pairs: this.engine.pairs,
         pendingSource: this.units.pendingText,
         partial: this.partial,
@@ -360,6 +373,8 @@ export class TranslateController implements AppController {
 
   private async recoverMic(): Promise<void> {
     const audio = this.audio
+    // A run that ended with an unconfirmed mic close: retry the close only (never reopen).
+    if (this.closeFailed) return this.stop()
     if (!this.running || !audio || this.busy) return
     const gen = this.runGen
     // STT that gave up (or failed) in background gets a fresh connection on resume (SPEC §9).
@@ -496,7 +511,9 @@ export class TranslateController implements AppController {
     if (input.kind !== 'gesture') return
     const g = input.gesture.kind
     if (!this.running) {
-      if (g === 'click') await this.start('glasses').catch(() => {})
+      // Unconfirmed mic close after a run (SPEC §17.4): CLICK retries the close only.
+      if (g === 'click' && this.closeFailed) await this.stop()
+      else if (g === 'click') await this.start('glasses').catch(() => {})
       else if (g === 'doubleClick') {
         try {
           await this.d.bridge?.shutDownPageContainer(1)
@@ -575,6 +592,7 @@ export class TranslateController implements AppController {
   runSummary(): void {}
   async retryMic(): Promise<void> {
     if (this.running && this.audio) await this.audio.start(this.mic)
+    else await this.stop()
   }
   async runSelfCheck(): Promise<void> {
     throw new Error(START_ERROR.notInBuild)
