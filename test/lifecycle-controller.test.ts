@@ -1137,6 +1137,23 @@ describe('provider tests and self-check', () => {
     expect(env.c.getState().selfCheck).toBeNull()
   })
 
+  it('中止 while the probe mic open is retrying closes mic + STT at once; no further open is sent', async () => {
+    const env = setup()
+    await settle()
+    env.fb.setFailOpen(true)
+    const p = env.c.runSelfCheck()
+    await settle()
+    const opens = () => env.fb.audio.filter((a) => a.open).length
+    expect(opens()).toBe(1) // first try failed; the retry waits 1 s
+    env.c.cancelSelfCheck()
+    await settle()
+    expect(env.stt().stopped).toBe(1)
+    await advance(5000)
+    await finish(p, 100)
+    expect(opens()).toBe(1)
+    env.fb.setFailOpen(false)
+  })
+
   it('self-check: a silent mic fails at the mic stage', async () => {
     const env = setup()
     await settle()

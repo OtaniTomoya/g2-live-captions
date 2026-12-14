@@ -247,6 +247,8 @@ export class LifecycleController implements AppController {
   private checkRun: Promise<void> | null = null
   private micFail: { state: MicState; value: MicFailure | null } | null = null
   private checkSink: ((f: PcmFrame) => void) | null = null
+  /** Closes the running probe's mic + STT (shared promise); set only during the mic/STT stage. */
+  private checkStopProbe: (() => Promise<void>) | null = null
   private lastSettings: Settings
   private lastModes: readonly Mode[]
   private lastActiveModeId: string
@@ -1529,8 +1531,20 @@ export class LifecycleController implements AppController {
       stt.push(f)
     }
     let micOk = false
+    // One close for both paths: cancel (中止 / exit) closes at once, aborting an open still
+    // retrying, and the finally below awaits the same promise.
+    let stopping: Promise<void> | null = null
+    const stopProbe = () => {
+      stopping ??= (async () => {
+        this.checkSink = null
+        await Promise.all([this.audio.stop(), stt.stop()])
+      })()
+      return stopping
+    }
+    this.checkStopProbe = stopProbe
     try {
       await stt.start()
+      if (token.cancelled) return null
       await this.audio.start(settings.mic)
       for (;;) {
         if (token.cancelled) return null
@@ -1562,9 +1576,8 @@ export class LifecycleController implements AppController {
         await sleep(SELF_CHECK_POLL_MS)
       }
     } finally {
-      this.checkSink = null
-      await stt.stop()
-      await this.audio.stop()
+      if (this.checkStopProbe === stopProbe) this.checkStopProbe = null
+      await stopProbe()
       if (!micOk && !token.cancelled && this.state.selfCheck?.stages.find((s) => s.id === 'mic')?.state === 'running')
         fail('mic', MIC_CHECK_MESSAGE.noFrames)
     }
@@ -1617,6 +1630,8 @@ export class LifecycleController implements AppController {
     if (this.check) {
       this.check.cancelled = true
       this.check.abort.abort()
+      // Probe mic/STT close now, not after an open retry finishes (no audioControl(true) after 中止).
+      this.checkStopProbe?.().catch(() => {})
     }
     this.state = { ...this.state, selfCheck: null }
     for (const fn of [...this.listeners]) fn()
