@@ -66,5 +66,10 @@ Look hard for, and report as P0/P1 when real:
     phase assignment that is wrong or unjustified; any row whose "our approach" cannot work on
     Even Hub. Also flag copying of IRIS code, name, icons, images or wording.
 
+13. **Calendar access** (P0 when violated): Google Calendar code may request only the scope
+    `calendar.events.owned.readonly`, may call only `calendarId=primary`, must never list or read
+    other calendars (colleagues, shared, resource, subscribed), even on Workspace accounts, and
+    must not send calendar data anywhere but the user's own LLM endpoint. See SPEC §13a.
+
 Do not spend findings on style, naming, formatting, or human readability. If you are unsure whether something is a
 bug, say why it could be one and what would prove it.

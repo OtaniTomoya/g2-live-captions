@@ -226,7 +226,10 @@ Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IR
 | I-166 | Your files | PDF, Word, Excel, CSV, Markdown, text, pasted text; folders; thousands; exact spreadsheet sums; answers cite doc + section, say when absent. | P | P2 |  |
 | I-167 | Import recording | Voice memo / recorder audio / transcript → session (pick mode). | P | P2 |  |
 | I-168 | Edit transcript | Transcript > Edit > Save; Clean up. | P | P1 |  |
-| I-169 | Calendar | .ics read-only link (Google/iCloud/Outlook) via IRIS server; CalDAV; Outlook/M365 sign-in (read-only); events added by Hey Even as card with "Add to calendar". | P | P1 | .ics fetch needs CORS → may need backend |
+| I-169 | Calendar | .ics read-only link (Google/iCloud/Outlook) via IRIS server; CalDAV; Outlook/M365 sign-in (read-only); events added by Hey Even as card with "Add to calendar". | P | split ↓ |  |
+| I-169a | ↳ | Google Calendar read-only (owner primary calendar only) | | P1 | SPEC §13a: scope events.owned.readonly, calendarId=primary, system-browser OAuth via backend (D2) |
+| I-169b | ↳ | .ics link / CalDAV / Outlook-M365 calendars | | N/A | owner chose Google Calendar only (2026-12-14) |
+| I-169c | ↳ | Add event from voice agent card | | P2 | with I-130; needs write scope → separate owner decision |
 | I-170 | Google Drive | One Google Doc per session (headings, bullets, checkbox action items); updates same doc; drive.file scope. | F | P3 |  |
 | I-171 | OneDrive | Word file per session in IRIS Apps folder. | P | P3 |  |
 | I-172 | Obsidian | Note per session (auto); 4 methods: Local REST API, GitHub, WebDAV, local; vault browse on lens; pin note as cue context; "Sync vault now" into Your files. | P | P3 |  |
@@ -254,4 +257,4 @@ Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IR
 | I-194 | Fair use | Monthly cost ceiling (amount unpublished); emails before/at limit; AI pauses until 1st; capture/transcription keep working. | P | P0 | §6 caps + daily cap (R7), A11 |
 | I-195 | Bundle | IRIS Pro + Navigaze Pro (monthly). | P | N/A | commercial |
 
-Counts: N/A 9, P0 85, P0 (verify) 1, P1 67, P2 40, P3 26
+Counts: N/A 10, P0 85, P0 (verify) 1, P1 67, P2 41, P3 26
