@@ -183,7 +183,7 @@ export function mountApp(root: HTMLElement, deps: AppDeps): Env {
         ? 'セッションを終了してから削除してください'
         : tr?.closeError || c.getState().micCloseError
           ? 'マイクを閉じ直してから削除してください。'
-          : '翻訳・動作チェック・接続テスト・議事録の作成が終わってから再試行してください。'
+          : '会話の保存・議事録の作成・翻訳・動作チェック・接続テストが終わってから再試行してください。'
       overlays.toast(message, 'danger')
       return
     }
@@ -193,11 +193,14 @@ export function mountApp(root: HTMLElement, deps: AppDeps): Env {
     async function attempt() {
       if (pending || env) return
       pending = true
-      showStartup(root, 'データを削除しています…')
+      showStartup(
+        root,
+        '直前の保存が終わるのを待っています。削除はまだ始まっていません。Evenアプリの接続を確認してください。',
+      )
       c.clearPrivateData()
       deps.translate?.clearPrivateData()
       try {
-        await deps.store.deleteAll()
+        await deps.store.deleteAll(() => showStartup(root, 'データを削除しています…'))
       } catch (e) {
         pending = false
         showStartup(root, deletionMessage(e), attempt)

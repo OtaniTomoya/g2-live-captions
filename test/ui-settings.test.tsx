@@ -534,6 +534,43 @@ describe('費用上限 / データ削除 / 外観', () => {
     expect(JSON.parse(h.kv.data[SETTINGS_STORAGE_KEY] ?? '{}')).toEqual({ version: 2, resetId: expect.any(String) })
   })
 
+  it('includes an End save in the reasons to wait when deletion cannot start', async () => {
+    const h = await deletionPage()
+    const release = h.controller.holdStarts()
+    try {
+      await click($('[data-testid=delete-all]'))
+      expect(h.overlays.toasts.at(-1)?.message).toContain('会話の保存')
+      expect(await h.db.deletion.count()).toBe(0)
+    } finally {
+      release?.()
+    }
+  })
+
+  it('explains a wait behind an unfinished save before clearing anything', async () => {
+    const h = await deletionPage()
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const set = h.kv.set.bind(h.kv)
+    vi.spyOn(h.kv, 'set').mockImplementationOnce(async (key, value) => {
+      await gate
+      return set(key, value)
+    })
+    const saving = h.store.update((s) => ({ ...s, appearance: 'dark' }))
+    try {
+      await click($('[data-testid=delete-all]'))
+      expect(document.body.textContent).toContain('削除はまだ始まっていません')
+      expect(await h.db.deletion.count()).toBe(0)
+      expect(await h.db.usage.count()).toBe(1)
+    } finally {
+      release()
+      await saving
+      await vi.waitFor(() => expect(document.querySelector('[data-testid=ob-close]')).toBeTruthy())
+    }
+    expect(await h.db.usage.count()).toBe(0)
+  })
+
   it('a delayed clear blocks duplicate resets, old writes and starts, then releases once', async () => {
     const h = await deletionPage()
     const button = $('[data-testid=delete-all]')

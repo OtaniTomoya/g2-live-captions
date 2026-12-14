@@ -236,7 +236,10 @@ export class TranslateController implements AppController {
     this.sttRecordKey = ''
     this.partial = ''
     this.units.reset()
-    this.board = this.d.bridge ? {} : { settings: { severity: 'error', text: STATUS_TEXT.noBridge } }
+    this.board = {}
+    if (!this.d.bridge) this.board = report(this.board, 'settings', { severity: 'error', text: STATUS_TEXT.noBridge })
+    else if (this.renderer?.hasFailedWrites)
+      this.board = report(this.board, 'settings', { severity: 'warn', text: STATUS_TEXT.lensWriteFailed })
     this.engine.reset()
     this.usage.refresh()
   }

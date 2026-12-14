@@ -106,6 +106,18 @@ afterEach(async () => {
   db.close()
 })
 
+it('drops even the in-memory session identifier, mode and context on stop', () => {
+  const id = 'previous-session'
+  const custom = { ...mode('conversation'), name: '前のモード' }
+  startEngine({ sessionId: id, mode: custom, sessionContext: '前の会話のメモ' })
+  final('テスト用の発言')
+  expect(engine).toMatchObject({ sessionId: id, mode: custom })
+  engine.stop()
+  expect(engine).toMatchObject({ sessionId: null, mode: null, sessionContext: '' })
+  expect(engine.speechAtEnd()).toEqual([])
+  expect(engine.endMinutesJob()).toBeNull()
+})
+
 describe('triggers', () => {
   it('A14/A2: short question at utterance end → immediate answer cue, persisted, usage counted', async () => {
     startEngine()

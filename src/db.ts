@@ -393,7 +393,7 @@ export function watchDailyUsage(db: AppDB, now: () => number, update: (row: Usag
   }
 }
 
-/** データ削除 (I-146): sessions, modes, usage. Settings/keys are cleared by the caller's store. */
+/** Clear local tables and optionally re-seed built-in modes in the same transaction (I-146). */
 export async function deleteAllData(db: AppDB, seed: readonly Mode[] = [], id?: string): Promise<void> {
   await db.transaction('rw', db.tables, async () => {
     // A stale retry cannot remove data added after another attempt finished.

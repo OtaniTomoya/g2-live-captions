@@ -7,6 +7,7 @@ import {
   SETTINGS_STORAGE_KEY,
   type Settings,
   saveSettings,
+  validResetId,
 } from '../config'
 import {
   type AppDB,
@@ -42,11 +43,14 @@ export function deletionMessage(error: unknown): string {
 
 /** The database owns the pending request. The bridge marker proves this exact settings clear. */
 export async function finishDeletion(kv: KeyValueStore, db: AppDB, id: string): Promise<void> {
-  if (!/^\d+(-\d+){3}$/.test(id) || (await db.deletion.get('all'))?.id !== id) throw new Error(DELETE_FAILURE.prepare)
+  const stillPending = async () => (await db.deletion.get('all'))?.id === id
+  if (!validResetId(id) || !(await stillPending())) throw new Error(DELETE_FAILURE.prepare)
   try {
     const key = SETTINGS_STORAGE_KEY
     const marker = resetDocument(id)
-    if ((await kv.get(key)) !== marker && !(await kv.set(key, marker, 'reset'))) throw new Error()
+    if ((await kv.get(key)) !== marker) {
+      if (!(await stillPending()) || !(await kv.set(key, marker, { reset: true, stillPending }))) throw new Error()
+    }
   } catch {
     throw new Error(DELETE_FAILURE.settings)
   }
@@ -184,13 +188,14 @@ export class AppStore {
   }
 
   /** A failed erase stays exclusive until explicit retry. The two stores cannot commit together. */
-  async deleteAll(): Promise<void> {
+  async deleteAll(onReady?: () => void): Promise<void> {
     if (this.deleting) throw new Error(EXPIRED)
     const id = this.deletion ?? newResetId()
     this.deleting = true
     this.deletion = id
     try {
       await this.queueSettings(async () => {
+        onReady?.()
         ++this.sessionsRead
         this.set({ settings: parseSettings(''), modes: structuredClone(BUILTIN_MODES), sessions: [] })
         if (!this.prepared) {

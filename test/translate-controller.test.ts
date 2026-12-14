@@ -78,6 +78,24 @@ describe('TranslateController', () => {
     expect(c.getTranslateState()).toMatchObject({ running: true, busy: false, mic: 'phone' })
   })
 
+  it('keeps an unresolved lens failure visible when clearing stopped translations', async () => {
+    const { c, fb, stt } = setup()
+    try {
+      await c.start('phone')
+      stt().final('Meeting update.', 'en')
+      await settle()
+      expect(c.getTranslateState().pairs).toHaveLength(1)
+      vi.spyOn(fb.bridge, 'rebuildPageContainer').mockResolvedValue(false)
+      await c.stop()
+      await vi.waitFor(() => expect(c.getTranslateState().statusLine).toBe(STATUS_TEXT.lensWriteFailed))
+      c.clearPrivateData()
+      expect(c.getTranslateState().pairs).toHaveLength(0)
+      expect(c.getTranslateState().statusLine).toBe(STATUS_TEXT.lensWriteFailed)
+    } finally {
+      await c.dispose()
+    }
+  })
+
   it('speech → unit → LLM → pair; japanese goes to english, other languages to japanese', async () => {
     const { c, stt, transport } = setup()
     transport.reply = (call) => (call.system.includes('into English') ? 'Thank you.' : 'ありがとう。')

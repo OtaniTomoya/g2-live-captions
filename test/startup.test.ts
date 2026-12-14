@@ -9,7 +9,7 @@ import { LifecycleController } from '../src/lifecycle/controller'
 import { boot, bridgeKeyValueStore } from '../src/main'
 import { STATUS_TEXT } from '../src/status'
 import type { AppDeps } from '../src/ui/app'
-import { AppStore } from '../src/ui/store'
+import { AppStore, finishDeletion } from '../src/ui/store'
 import { fakeBridge } from './helpers/lifecycle'
 
 const { wait, mounted, confirmAction, slowWrite } = vi.hoisted(() => ({
@@ -582,7 +582,7 @@ it('lets the wearer check a full erase after a lost native reply without repeati
   await vi.advanceTimersByTimeAsync(11000)
   vi.useRealTimers()
   const marker = bridge.setLocalStorage.mock.calls[0]?.[1]
-  const label = '初期化の結果を確認'
+  const label = '設定とキーの削除結果を確認'
   await shows(label)
   value = null
   button(label).click()
@@ -600,7 +600,7 @@ it('lets the wearer check a full erase after a lost native reply without repeati
 it.each([true, false])(
   'holds startup until a pending deletion is explicitly retried (settings cleared = %s)',
   async (cleared) => {
-    const { bridge } = fixture()
+    const { bridge, fb } = fixture()
     const db = new AppDB()
     const id = '1-2-3-4'
     const marker = JSON.stringify({ version: 2, resetId: id })
@@ -616,6 +616,9 @@ it.each([true, false])(
     const task = boot(root)
     try {
       await shows('削除を再試行')
+      await vi.waitFor(() => expect(fb.lensText()).toContain('削除未完了'))
+      fb.gesture(OsEventTypeList.CLICK_EVENT)
+      expect(fb.audio).toEqual([])
       expect(open).not.toHaveBeenCalled()
       expect(bridge.setLocalStorage).not.toHaveBeenCalled()
       expect(await db.usage.count()).toBe(1)
@@ -624,6 +627,8 @@ it.each([true, false])(
       expect(data().store.get().settings.onboarded).toBe(false)
       expect(await db.usage.count()).toBe(0)
       expect(await db.deletion.count()).toBe(0)
+      expect(fb.pages.filter((p) => p === 'create')).toHaveLength(1)
+      expect(fb.pages).toContain('rebuild')
       expect(bridge.setLocalStorage).toHaveBeenCalledTimes(cleared ? 0 : 1)
       expect(value).toBe(marker)
     } finally {
@@ -631,6 +636,80 @@ it.each([true, false])(
     }
   },
 )
+
+it('can repair a broken deletion record only after renewed destructive confirmation', async () => {
+  const { bridge } = fixture()
+  const db = new AppDB()
+  let value = '{"onboarded":true}'
+  bridge.callEvenApp.mockImplementation(async () => value)
+  bridge.setLocalStorage.mockImplementation(async (_: string, next: string) => {
+    value = next
+    return true
+  })
+  await db.usage.put({ day: '2030-01-01', llmCalls: 2, costUsd: 0 })
+  await db.deletion.add({ scope: 'all', id: 'broken' })
+  confirmAction.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+  const task = boot(root)
+  try {
+    await shows('削除を再試行')
+    button('削除を再試行').click()
+    await vi.waitFor(() => expect(confirmAction).toHaveBeenCalledTimes(1))
+    await shows('削除を再試行')
+    expect(await db.usage.count()).toBe(1)
+    expect(bridge.setLocalStorage).not.toHaveBeenCalled()
+    expect(mounted).not.toHaveBeenCalled()
+    button('削除を再試行').click()
+    await task
+    expect(confirmAction).toHaveBeenCalledTimes(2)
+    expect(await db.deletion.count()).toBe(0)
+    expect(await db.usage.count()).toBe(0)
+    expect(JSON.parse(value).resetId).toMatch(/^\d+(-\d+){3}$/)
+  } finally {
+    db.close()
+  }
+})
+
+it.each([1, 2])('revalidates deletion after a stale native read %i before sending a write', async (delay) => {
+  const db = new AppDB('parallel-clear')
+  const id = '1-2-3-4'
+  await db.deletion.add({ scope: 'all', id })
+  const initial = '{"onboarded":true}'
+  const saved = '{"appearance":"dark"}'
+  let value = initial
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const write = async (_: string, next: string) => {
+    value = next
+    return true
+  }
+  let reads = 0
+  const fast = fixture().bridge
+  const slow = fixture().bridge
+  fast.callEvenApp.mockImplementation(async () => value)
+  fast.setLocalStorage.mockImplementation(write)
+  slow.callEvenApp.mockImplementation(async () => {
+    const snapshot = value
+    if (++reads === delay) await gate
+    return delay === 1 ? value : snapshot
+  })
+  slow.setLocalStorage.mockImplementation(write)
+  try {
+    const stale = finishDeletion(bridgeKeyValueStore(slow), db, id)
+    await vi.waitFor(() => expect(reads).toBe(delay))
+    const live = bridgeKeyValueStore(fast)
+    await finishDeletion(live, db, id)
+    expect(await live.set(SETTINGS_STORAGE_KEY, saved)).toBe(true)
+    release()
+    await expect(stale).rejects.toThrow()
+    expect(slow.setLocalStorage).not.toHaveBeenCalled()
+    expect(value).toBe(saved)
+  } finally {
+    release()
+    await db.delete()
+  }
+})
 
 it('does not report a save that the native store acknowledged but did not persist', async () => {
   const { bridge } = fixture()

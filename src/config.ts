@@ -431,10 +431,15 @@ export function recordChip(r: LlmRecord | SttRecord, kind: ProviderKind): 'æŽ¥ç¶
 /** Storage abstraction so tests do not need the bridge (bridge.getLocalStorage/setLocalStorage). */
 export interface KeyValueStore {
   get(key: string): Promise<string>
-  set(key: string, value: string, action?: 'reset'): Promise<boolean>
+  /** A full reset must still be pending at the instant the bridge write starts. */
+  set(key: string, value: string, options?: { reset: true; stillPending?: () => Promise<boolean> }): Promise<boolean>
 }
 
 export const SETTINGS_STORAGE_KEY = 'g2lc.settings.v2'
+
+export function validResetId(value: unknown): value is string {
+  return typeof value === 'string' && /^\d{1,10}(-\d{1,10}){3}$/.test(value)
+}
 
 export function newResetId(): string {
   return crypto.getRandomValues(new Uint32Array(4)).join('-')

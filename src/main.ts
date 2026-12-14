@@ -1,6 +1,13 @@
 import { type EvenAppBridge, EvenAppMethod, waitForEvenAppBridge } from '@evenrealities/even_hub_sdk'
 import appJson from '../app.json'
-import { type KeyValueStore, newResetId, resetDocument, SETTINGS_STORAGE_KEY, UnreadableSettings } from './config'
+import {
+  type KeyValueStore,
+  newResetId,
+  resetDocument,
+  SETTINGS_STORAGE_KEY,
+  UnreadableSettings,
+  validResetId,
+} from './config'
 import { AppDB } from './db'
 import { startLayout } from './glasses/layout'
 import { GlassesRenderer } from './glasses/renderer'
@@ -29,24 +36,26 @@ async function awaitWrite(write: Promise<boolean>): Promise<boolean> {
 }
 
 /** A lost reset acknowledgment can be replaced by evidence of that exact write, never an empty read. */
-async function awaitReset(root: HTMLElement, write: Promise<boolean>, applied: () => Promise<boolean>) {
+async function awaitReset(root: HTMLElement, write: Promise<boolean>, applied: () => Promise<boolean>, full: boolean) {
   let pending = true
   let timer: ReturnType<typeof setTimeout> | undefined
   const verified = new Promise<boolean>((resolve) => {
     const offer = () =>
       showStartup(
         root,
-        '設定の初期化を待っています。接続を確認してから、結果を確認してください。',
+        full
+          ? '設定とキーの削除を待っています。Evenアプリの接続を確認してください。'
+          : '設定の初期化を待っています。接続を確認してから、結果を確認してください。',
         async () => {
           if (!pending) return
-          showStartup(root, '初期化の結果を調べています…')
+          showStartup(root, full ? '設定とキーの削除結果を調べています…' : '初期化の結果を調べています…')
           const ok = await applied().catch(() => false)
           if (!pending) return
           if (ok) resolve(true)
           else offer()
         },
         undefined,
-        '初期化の結果を確認',
+        full ? '設定とキーの削除結果を確認' : '初期化の結果を確認',
       )
     timer = setTimeout(offer, STORAGE_WAIT_MS)
   })
@@ -70,11 +79,17 @@ export function bridgeKeyValueStore(
     return value
   }
   let previous: string | undefined
-  const set = async (key: string, value: string, wait = awaitWrite) => {
+  const set: KeyValueStore['set'] = async (key, value, options) => {
     try {
       // Never let a stale first-launch form overwrite settings that became readable later.
       if (previous === undefined || (await read(key)) !== previous) return false
-      if ((await wait(b.setLocalStorage(key, value))) !== true || (await read(key)) !== value) return false
+      if (options?.stillPending && !(await options.stillPending())) return false
+      const write = b.setLocalStorage(key, value)
+      const ok =
+        options?.reset && root
+          ? await awaitReset(root, write, async () => (await read(key)) === value, options.stillPending !== undefined)
+          : await awaitWrite(write)
+      if (ok !== true || (await read(key)) !== value) return false
       previous = value
       return true
     } catch {
@@ -86,10 +101,7 @@ export function bridgeKeyValueStore(
       previous = await read(key)
       return previous
     },
-    set: (key, value, action) =>
-      action === 'reset' && root
-        ? set(key, value, (write) => awaitReset(root, write, async () => (await read(key)) === value))
-        : set(key, value),
+    set,
   }
 }
 
@@ -142,12 +154,36 @@ async function waitForLens(root: HTMLElement, ready: Promise<void>) {
 }
 
 /** Never restore old data or resume a destructive operation silently after WebView eviction. */
-async function retryDeletion(root: HTMLElement, kv: KeyValueStore, db: AppDB, id: string): Promise<void> {
-  let message = 'すべてのデータの削除が途中で止まりました。削除を再試行すると会話や設定が消えます。元には戻せません。'
+async function retryDeletion(root: HTMLElement, kv: KeyValueStore, db: AppDB): Promise<void> {
+  const prompt = 'すべてのデータの削除が途中で止まりました。削除を再試行すると会話や設定が消えます。元には戻せません。'
+  let message = prompt
   for (;;) {
+    const pending = await withTimeout(db.deletion.get('all'))
+    if (!pending) return
     await new Promise<void>((resolve) => showStartup(root, message, resolve, undefined, '削除を再試行'))
     showStartup(root, 'データを削除しています…')
     try {
+      let id = pending.id
+      if (!validResetId(id)) {
+        const ok = await confirmAction({
+          header: 'すべてのデータを削除しますか？',
+          message:
+            '削除の記録が壊れています。会話や議事録、設定、保存したキーを含むすべてのデータを削除します。元には戻せません。',
+          confirm: 'すべて削除',
+          destructive: true,
+        })
+        message = prompt
+        if (!ok) continue
+        const replacement = newResetId()
+        const repaired = await db.transaction('rw', db.deletion, async () => {
+          const current = await db.deletion.get('all')
+          if (!current || validResetId(current.id)) return false
+          await db.deletion.put({ scope: 'all', id: replacement })
+          return true
+        })
+        if (!repaired) continue
+        id = replacement
+      }
       await finishDeletion(kv, db, id)
       return
     } catch (e) {
@@ -189,7 +225,8 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
       const deletion = await withTimeout(db.deletion.get('all'))
       if (deletion) {
         releaseInput ??= host?.holdStartupInput()
-        await retryDeletion(root, kv, db, deletion.id)
+        warning?.show({ layout: startLayout(), text: { main: STATUS_TEXT.deletionPending }, images: {} })
+        await retryDeletion(root, kv, db)
       }
       ready = await withTimeout(prepare(db, kv, !bridge))
       break
@@ -209,7 +246,8 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
         }).catch(() => false))
       ) {
         showStartup(root, '設定を初期化しています…')
-        if (!(await native.set(SETTINGS_STORAGE_KEY, resetDocument(newResetId()), 'reset'))) await recovery(root, false)
+        if (!(await native.set(SETTINGS_STORAGE_KEY, resetDocument(newResetId()), { reset: true })))
+          await recovery(root, false)
       }
     }
   }
