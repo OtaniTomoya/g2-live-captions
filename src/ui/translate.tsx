@@ -28,7 +28,8 @@ const DIRECTION_LABEL = { 'ja-en': '日→英', 'x-ja': '→日' } as const
 
 function pairTranslation(p: Pair): { text: string; muted: boolean } {
   if (p.state === 'failed') return { text: p.note || PAIR_NOTE.failed, muted: true }
-  if (p.translation === '') return { text: p.state === 'cancelled' ? '（停止しました）' : '翻訳中…', muted: true }
+  if (p.translation === '')
+    return { text: p.state === 'cancelled' ? p.note || '（停止しました）' : '翻訳中…', muted: true }
   return { text: p.translation, muted: false }
 }
 

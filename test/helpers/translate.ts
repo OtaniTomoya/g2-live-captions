@@ -60,6 +60,9 @@ export function fakeBridge() {
   const pages: string[] = []
   const texts: { id: number; content: string }[] = []
   let shutdowns = 0
+  /** While set, mic opens wait for it (an open still pending in the bridge). */
+  let gate: Promise<void> | null = null
+  let openGate = () => {}
   const bridge = {
     async createStartUpPageContainer() {
       pages.push('create')
@@ -78,6 +81,7 @@ export function fakeBridge() {
     },
     async audioControl(open: boolean, source?: unknown) {
       audio.push({ open, source })
+      if (open && gate) await gate
       return true
     },
     onEvenHubEvent(cb: (e: EvenHubEvent) => void) {
@@ -95,6 +99,15 @@ export function fakeBridge() {
   const gesture = (eventType: OsEventTypeList | undefined) =>
     emit({ textEvent: { containerID: 1, containerName: 'x', eventType } } as unknown as EvenHubEvent)
   const sys = (eventType: OsEventTypeList) => emit({ sysEvent: { eventType } } as unknown as EvenHubEvent)
+  const audioFrame = () => emit({ audioEvent: { audioPcm: new Uint8Array(320) } } as unknown as EvenHubEvent)
+  const holdMicOpen = () => {
+    gate = new Promise<void>((r) => {
+      openGate = () => {
+        gate = null
+        r()
+      }
+    })
+  }
   return {
     bridge: bridge as unknown as TranslateBridge,
     audio,
@@ -102,6 +115,9 @@ export function fakeBridge() {
     texts,
     gesture,
     sys,
+    audioFrame,
+    holdMicOpen,
+    releaseMicOpen: () => openGate(),
     shutdowns: () => shutdowns,
   }
 }

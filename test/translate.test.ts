@@ -5,7 +5,15 @@ import { fits } from '../src/glasses/text'
 import { type LlmCall, LlmError, type LlmFailure, type LlmTransport } from '../src/llm/client'
 import type { Status } from '../src/status'
 import { STATUS_TEXT } from '../src/status'
-import { cleanTranslation, PAIR_NOTE, type Pair, TranslationEngine } from '../src/translate/engine'
+import {
+  cleanTranslation,
+  MAX_PAIRS,
+  MAX_QUEUED,
+  PAIR_NOTE,
+  type Pair,
+  SKIP_WARN_MS,
+  TranslationEngine,
+} from '../src/translate/engine'
 import { composeTranslateFrame, fitTail, shownIndex } from '../src/translate/lens'
 import { translationSystem, translationUser } from '../src/translate/prompt'
 import {
@@ -154,7 +162,7 @@ async function settle(n = 10) {
   for (let i = 0; i < n; i++) await tick()
 }
 
-function engine(o: { cap?: number } = {}) {
+function engine(o: { cap?: number; now?: () => number } = {}) {
   const t = new StubTransport()
   const statuses: (Status | null)[] = []
   let used = 0
@@ -171,7 +179,7 @@ function engine(o: { cap?: number } = {}) {
       changes++
     },
     onStatus: (s) => statuses.push(s),
-    now: () => 0,
+    now: o.now ?? (() => 0),
   })
   return { e, t, statuses, used: () => used, changes: () => changes }
 }
@@ -237,6 +245,45 @@ describe('TranslationEngine', () => {
     expect(e.pairs[1]).toMatchObject({ state: 'failed', note: PAIR_NOTE.cap })
     expect(e.pairs[2]).toMatchObject({ state: 'failed', note: PAIR_NOTE.cap })
     expect(statuses).toContainEqual({ severity: 'warn', text: STATUS_TEXT.llmCapTranslate })
+  })
+
+  it('overload: waiting units are bounded; the oldest are skipped with a note and a warning', async () => {
+    let clock = 0
+    const { e, t, statuses } = engine({ now: () => clock })
+    const d1 = deferred()
+    const d2 = deferred()
+    t.replies = [d1.promise, d2.promise]
+    for (let i = 1; i <= 1000; i++) e.enqueue(unit(i, `Sentence ${i}.`))
+    await settle()
+    expect(t.calls).toHaveLength(2)
+    expect(e.pairs.filter((p) => p.state === 'queued')).toHaveLength(MAX_QUEUED)
+    expect(e.pairs.length).toBeLessThanOrEqual(MAX_PAIRS)
+    expect(e.pairs.filter((p) => p.state === 'cancelled').every((p) => p.note === PAIR_NOTE.skipped)).toBe(true)
+    expect(statuses.at(-1)).toEqual({ severity: 'warn', text: STATUS_TEXT.llmBehind })
+    // The newest units are the ones kept; a freed slot merges them into one request.
+    d1.resolve('一')
+    await settle()
+    expect(t.calls[2]?.call.user).toContain('Sentence 1000.')
+    // A success soon after a skip keeps the warning; later successes clear it.
+    expect(statuses.at(-1)).toEqual({ severity: 'warn', text: STATUS_TEXT.llmBehind })
+    clock = SKIP_WARN_MS
+    d2.resolve('二')
+    await settle()
+    expect(statuses.at(-1)).toBeNull()
+  })
+
+  it('daily cap reached while an earlier request streams: its success keeps the cap warning', async () => {
+    const { e, t, statuses } = engine({ cap: 1 })
+    const d1 = deferred()
+    t.replies = [d1.promise]
+    e.enqueue(unit(1, 'One.'))
+    e.enqueue(unit(2, 'Two.'))
+    await settle()
+    expect(statuses.at(-1)).toEqual({ severity: 'warn', text: STATUS_TEXT.llmCapTranslate })
+    d1.resolve('一')
+    await settle()
+    expect(e.pairs[0]?.state).toBe('done')
+    expect(statuses.at(-1)).toEqual({ severity: 'warn', text: STATUS_TEXT.llmCapTranslate })
   })
 
   it('failures: note on the pair, warn then error after 3 in a row; success clears the status', async () => {

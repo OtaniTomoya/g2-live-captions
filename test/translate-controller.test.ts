@@ -1,7 +1,14 @@
 import 'fake-indexeddb/auto'
 import { OsEventTypeList } from '@evenrealities/even_hub_sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { editRecordEndpoint, type LlmRecord, newLlmRecord, parseSettings, type Settings } from '../src/config'
+import {
+  deleteRecord,
+  editRecordEndpoint,
+  type LlmRecord,
+  newLlmRecord,
+  parseSettings,
+  type Settings,
+} from '../src/config'
 import { AppDB, usageOn } from '../src/db'
 import { LLM_TEST_MESSAGE, testLlmConnection } from '../src/llm/check'
 import { STATUS_TEXT } from '../src/status'
@@ -23,7 +30,7 @@ afterEach(async () => {
   }
 })
 
-function setup(o: { settings?: Settings; bridge?: boolean } = {}) {
+function setup(o: { settings?: Settings; bridge?: boolean; resumeCheckMs?: number } = {}) {
   let settings = o.settings ?? configured()
   const listeners = new Set<() => void>()
   const fb = fakeBridge()
@@ -41,6 +48,7 @@ function setup(o: { settings?: Settings; bridge?: boolean } = {}) {
     db,
     transport,
     textIntervalMs: 0,
+    ...(o.resumeCheckMs !== undefined ? { resumeCheckMs: o.resumeCheckMs } : {}),
     sttFactory: (record, emit, tuning) => {
       const s = new FakeStt(record, emit, tuning)
       stts.push(s)
@@ -170,12 +178,72 @@ describe('TranslateController', () => {
     expect(fb.audio.at(-1)).toMatchObject({ open: true })
   })
 
-  it('a mic that closed in the background is reopened on recover()', async () => {
-    const { c, fb } = setup()
+  it('foreground: a mic that reads on but gets no frames, or is noAudio, is reopened', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      const { c, fb, stt } = setup({ resumeCheckMs: 50 })
+      const run = async (ms: number) => vi.advanceTimersByTimeAsync(ms)
+      const startP = c.start('phone')
+      await run(10)
+      await startP
+      const opens = () => fb.audio.filter((a) => a.open).length
+      const before = opens()
+      // Healthy mic: frames keep arriving during the check window → untouched.
+      const healthy = c.recover()
+      for (let i = 0; i < 5; i++) {
+        fb.audioFrame()
+        await run(20)
+      }
+      await healthy
+      expect(opens()).toBe(before)
+      expect(stt().pushed.length).toBeGreaterThan(0)
+      // Capture killed in background, watchdog not yet fired: still `on`, but no frames → reopen.
+      const stalled = c.recover()
+      await run(60)
+      await stalled
+      expect(opens()).toBe(before + 1)
+      // Watchdog fired (noAudio) → reopen straight away.
+      await run(3100)
+      expect(c.getTranslateState().statusLine).toBe(STATUS_TEXT.noAudio)
+      await c.recover()
+      expect(opens()).toBe(before + 2)
+      await c.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('deleting the active STT record mid-run stops STT and mic and shows the settings status', async () => {
+    const { c, fb, stt, setSettings } = setup()
     await c.start('phone')
-    const opens = fb.audio.filter((a) => a.open).length
-    await c.recover()
-    expect(fb.audio.filter((a) => a.open).length).toBe(opens)
+    const s = stt()
+    const cur = configured()
+    setSettings(deleteRecord(cur, 'stt', cur.activeSttId ?? ''))
+    await settle()
+    expect(s.stopped).toBe(1)
+    expect(fb.audio.at(-1)).toMatchObject({ open: false })
+    expect(c.getTranslateState()).toMatchObject({ running: false, statusLine: STATUS_TEXT.settingsMissing })
+  })
+
+  it('start → stop while the mic open is pending → start: the stale start leaves the new mic and STT alone', async () => {
+    const { c, fb, stts } = setup()
+    await settle()
+    fb.holdMicOpen()
+    const first = c.start('phone')
+    await settle()
+    expect(fb.audio.at(-1)).toMatchObject({ open: true })
+    const stopP = c.stop()
+    const second = c.start('phone')
+    await settle()
+    fb.releaseMicOpen()
+    await Promise.all([first, stopP, second])
+    await settle()
+    expect(c.getTranslateState()).toMatchObject({ running: true, busy: false })
+    expect(fb.audio.at(-1)).toMatchObject({ open: true })
+    const live = stts.at(-1)
+    expect(live?.stopped).toBe(0)
+    fb.audioFrame()
+    expect(live?.pushed.length).toBe(1)
   })
 
   it('testStt always tests multi; translationSttRecord keeps the record otherwise', async () => {

@@ -25,12 +25,20 @@ export interface Pair {
 
 export const MAX_IN_FLIGHT = 2
 export const MAX_PAIRS = 200
+/**
+ * Most units waiting for a slot (SPEC §16.1 overload). A new unit past this drops the oldest
+ * waiting one (cancelled, note `skipped`), so memory and lag stay bounded under sustained overload.
+ */
+export const MAX_QUEUED = 6
+/** The `llmBehind` warning outlives a success until this long after the last skip. */
+export const SKIP_WARN_MS = 10_000
 /** Consecutive failures before the status turns to error severity (SPEC §6 rule reused). */
 export const FAILS_FOR_ERROR = 3
 
 export const PAIR_NOTE = {
   failed: '翻訳できませんでした',
   cap: '上限のため翻訳しません',
+  skipped: '追いつかないため省略',
 } as const
 
 export interface EngineDeps {
@@ -60,6 +68,7 @@ export class TranslationEngine {
   private readonly inFlight = new Map<number, AbortController>()
   private failStreak = 0
   private capped = false
+  private lastSkipAt: number | null = null
   private gen = 0
   private pumping = false
   private readonly now: () => number
@@ -87,6 +96,7 @@ export class TranslationEngine {
       at: this.now(),
     }
     this.list.push(p)
+    this.dropOverflow()
     this.trim()
     this.d.onChange()
     this.pump()
@@ -107,8 +117,30 @@ export class TranslationEngine {
     this.list = []
     this.failStreak = 0
     this.capped = false
+    this.lastSkipAt = null
     this.d.onStatus(null)
     this.d.onChange()
+  }
+
+  /** Oldest waiting units beyond MAX_QUEUED are skipped (SPEC §16.1 overload). */
+  private dropOverflow(): void {
+    const queued = this.list.filter((p) => p.state === 'queued')
+    if (queued.length <= MAX_QUEUED) return
+    for (const p of queued.slice(0, queued.length - MAX_QUEUED)) {
+      p.state = 'cancelled'
+      p.note = PAIR_NOTE.skipped
+    }
+    this.lastSkipAt = this.now()
+    // A cap or failure status says more; the skip shows on the pairs (phone) either way.
+    if (!this.capped && this.failStreak === 0) this.d.onStatus({ severity: 'warn', text: STATUS_TEXT.llmBehind })
+  }
+
+  /** Status after a success: the cap warning while capped, a recent skip warning, else clear. */
+  private okStatus(): Status | null {
+    if (this.capped) return { severity: 'warn', text: STATUS_TEXT.llmCapTranslate }
+    if (this.lastSkipAt !== null && this.now() - this.lastSkipAt < SKIP_WARN_MS)
+      return { severity: 'warn', text: STATUS_TEXT.llmBehind }
+    return null
   }
 
   private trim(): void {
@@ -195,7 +227,7 @@ export class TranslationEngine {
       p.translation = cleanTranslation(text)
       if (p.translation === '') throw new LlmFailureError('empty')
       p.state = 'done'
-      this.d.onStatus(null)
+      this.d.onStatus(this.okStatus())
       this.failStreak = 0
       this.d.onChange()
     } catch (e) {
@@ -203,7 +235,8 @@ export class TranslationEngine {
       p.state = 'failed'
       p.note = PAIR_NOTE.failed
       this.failStreak++
-      this.d.onStatus(statusFor(e, this.failStreak))
+      // Capped: no further request is sent today, so the cap warning stays.
+      this.d.onStatus(this.capped ? this.okStatus() : statusFor(e, this.failStreak))
       this.d.onChange()
     }
     done()

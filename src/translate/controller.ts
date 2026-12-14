@@ -1,6 +1,14 @@
 import type { EvenHubEvent } from '@evenrealities/even_hub_sdk'
 import { AudioInput, bridgeMic, type MicBridge, type MicState, micStatusLine } from '../audio/input'
-import { activeStt, type LlmRecord, type MicSource, type Settings, type SttRecord, validateSettings } from '../config'
+import {
+  activeStt,
+  type LlmRecord,
+  type MicSource,
+  type Settings,
+  type SttRecord,
+  validateSettings,
+  validateSttRecord,
+} from '../config'
 import { type AppDB, addUsage, usageOn } from '../db'
 import { type LensInput, toLensInput } from '../glasses/input'
 import { GlassesRenderer, type LensBridge } from '../glasses/renderer'
@@ -43,6 +51,8 @@ export interface TranslateDeps {
   readonly textIntervalMs?: number
   readonly testStt?: typeof testSttConnection
   readonly testLlm?: typeof testLlmConnection
+  /** Foreground check window for mic frames (tests pass a small value). */
+  readonly resumeCheckMs?: number
 }
 
 export interface TranslateState {
@@ -60,6 +70,8 @@ export interface TranslateState {
 
 /** Longest wait for the start-up page before opening the mic anyway (mic error shows then). */
 export const PAGE_WAIT_MS = 5000
+/** On foreground, an `on` mic with no frame within this window is treated as stalled (SPEC §16.1). */
+export const RESUME_CHECK_MS = 1500
 
 export const TRANSLATE_HINTS: readonly string[] = ['ja', 'en']
 
@@ -104,6 +116,7 @@ export class TranslateController implements AppController {
   private readonly sttFactory: SttFactory
   private readonly emptyControllerState: ControllerState = { live: null, selfCheck: null, log: [] }
   private disposed = false
+  private recovering: Promise<void> | null = null
 
   constructor(private readonly d: TranslateDeps) {
     this.now = d.now ?? Date.now
@@ -126,10 +139,14 @@ export class TranslateController implements AppController {
         onRecover: () => this.setStatus('settings', null),
       })
       const micBridge: MicBridge = bridgeMic(b)
-      this.audio = new AudioInput(micBridge, {
-        onFrame: (f) => this.stt?.push(f),
-        onState: (s) => this.onMicState(s),
-      })
+      this.audio = new AudioInput(
+        micBridge,
+        {
+          onFrame: (f) => this.stt?.push(f),
+          onState: (s) => this.onMicState(s),
+        },
+        this.now,
+      )
       this.unsubs.push(
         b.onEvenHubEvent((e) => {
           const input = toLensInput(e)
@@ -223,10 +240,11 @@ export class TranslateController implements AppController {
       // The glasses mic needs the start-up page (SPEC §2); never wait forever for it.
       await Promise.race([this.renderer.whenCreated(), new Promise((r) => setTimeout(r, PAGE_WAIT_MS))])
       if (gen !== this.runGen) return
-      await this.startStt(record)
-      if (gen !== this.runGen) return void (await this.stopStt())
+      const stt = await this.startStt(record)
+      // Stale run: touch only our own engine. stop() already detached and stopped it unless it is
+      // still current; a newer run's engine and mic are never touched (its mic run aborted ours).
+      if (gen !== this.runGen) return void (this.stt === stt ? await this.stopStt() : undefined)
       await this.audio.start(this.mic)
-      if (gen !== this.runGen) await this.audio.stop()
     } catch (e) {
       // A failed start leaves nothing running; the status line keeps the cause.
       if (gen === this.runGen) {
@@ -283,11 +301,30 @@ export class TranslateController implements AppController {
     }
   }
 
-  /** Foreground enter / page visible: reopen a mic that died while running (SPEC §16.1). */
-  async recover(): Promise<void> {
-    if (!this.running || !this.audio || this.busy) return
-    const k = this.audio.current.kind
-    if (k === 'off' || k === 'error' || k === 'closeError') await this.audio.start(this.mic)
+  /**
+   * Foreground enter / page visible (SPEC §16.1): reopen a mic that is off/error/noAudio, or that
+   * reads `on` but delivers no frame within RESUME_CHECK_MS (native capture killed in background
+   * gives no close event). Concurrent calls share one check.
+   */
+  recover(): Promise<void> {
+    this.recovering ??= this.recoverMic().finally(() => {
+      this.recovering = null
+    })
+    return this.recovering
+  }
+
+  private async recoverMic(): Promise<void> {
+    const audio = this.audio
+    if (!this.running || !audio || this.busy) return
+    const gen = this.runGen
+    if (audio.current.kind === 'on') {
+      const since = this.now()
+      await new Promise((r) => setTimeout(r, this.d.resumeCheckMs ?? RESUME_CHECK_MS))
+      if (gen !== this.runGen || !this.running || audio.lastFrameAt >= since) return
+    }
+    const k = audio.current.kind
+    if (k === 'opening') return
+    await audio.start(this.mic)
   }
 
   async dispose(): Promise<void> {
@@ -297,7 +334,7 @@ export class TranslateController implements AppController {
     this.renderer?.dispose()
   }
 
-  private async startStt(record: SttRecord): Promise<void> {
+  private async startStt(record: SttRecord): Promise<SttEngine> {
     await this.stopStt()
     const gen = ++this.sttGen
     this.sttRecordKey = sttKey(record)
@@ -306,6 +343,7 @@ export class TranslateController implements AppController {
     })
     this.stt = stt
     await stt.start()
+    return stt
   }
 
   private async stopStt(): Promise<void> {
@@ -380,7 +418,14 @@ export class TranslateController implements AppController {
       return
     }
     const r = activeStt(s)
-    if (r && sttKey(r) !== this.sttRecordKey) await this.startStt(r)
+    // Active STT record deleted or left without a usable key/model mid-run: stop everything (no
+    // stream keeps a deleted key) and say why (SPEC §16.1).
+    if (!r || validateSttRecord(translationSttRecord(r)).length > 0) {
+      await this.stop()
+      this.setStatus('settings', { severity: 'error', text: STATUS_TEXT.settingsMissing })
+      return
+    }
+    if (sttKey(r) !== this.sttRecordKey) await this.startStt(r)
   }
 
   private async onLensInput(input: LensInput): Promise<void> {
