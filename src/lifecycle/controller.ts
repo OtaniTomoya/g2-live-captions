@@ -572,10 +572,21 @@ export class LifecycleController implements AppController {
       if (this.stt === stt) await this.stopStt()
       return
     }
+    // STT record went unusable during the STT start: the blocked handler already stopped
+    // resources; stay live-but-blocked (no mic) until the record is fixed (SPEC §10).
+    if (this.sttBlocked) {
+      if (this.stt === stt) await this.stopStt()
+      run.phase = 'live'
+      return
+    }
     const opened = run.mic
     await this.audio.start(opened)
     if (gen !== this.runGen || this.run !== run) return
     run.phase = 'live'
+    if (this.sttBlocked) {
+      await this.audio.stop()
+      return
+    }
     // Mic changed while the open was in flight (setMic skips 'starting'): apply it now.
     if (run.mic !== opened && !this.sttBlocked) await this.switchMic(run, opened)
   }
@@ -673,8 +684,11 @@ export class LifecycleController implements AppController {
       await this.flush(run, true)
       saved = run.pendingRows.length === 0
       // A vanished row means nothing is saved: End must not report success.
+      // undefined = the finalize transaction failed: endedAt not set; the row stays unfinished
+      // (restore offer / recovery on next launch), and End reports the failure.
       const r = await this.write(() => finalizeSession(this.d.db, run.id, this.now(), !saved))
-      if (r === 'missing') saved = false
+      if (r === undefined || r === 'missing') saved = false
+      if (r === undefined) this.board = report(this.board, 'db', { severity: 'error', text: STATUS_TEXT.saveFailed })
       this.d.onFinalized?.()
     }
     this.board = report(report(this.board, 'stt', null), 'llm', null)

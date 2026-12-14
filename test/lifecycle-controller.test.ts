@@ -349,6 +349,17 @@ describe('checkpoints and restore', () => {
     await expect(finish(env.c.end())).rejects.toThrow(SAVE_ERROR)
   })
 
+  it('a failed finalize transaction rejects End with saveFailed and leaves the row unfinished', async () => {
+    const env = setup()
+    await startPhone(env)
+    const id = env.live()?.id ?? ''
+    await say(env, 'こんにちは')
+    await advance(CHECKPOINT_MS)
+    vi.spyOn(env.db.sessions, 'update').mockRejectedValue(new Error('AbortError'))
+    await expect(finish(env.c.end())).rejects.toThrow(SAVE_ERROR)
+    expect((await env.db.sessions.get(id))?.endedAt).toBeNull()
+  })
+
   it('End with finals still unsaved rejects (no 保存しました) and keeps the row instead of deleting it as empty', async () => {
     const env = setup()
     await startPhone(env)
@@ -627,6 +638,42 @@ describe('settings changes mid-session', () => {
     expect(env.stts).toHaveLength(2)
     expect(lastAudio(env)).toEqual({ open: true, source: 'phone' })
     expect(env.live()?.statusLine).not.toContain(STATUS_TEXT.settingsMissing)
+  })
+
+  it('STT record deleted while the STT start is in flight: the mic is never opened; restoring it resumes', async () => {
+    let release: () => void = () => {}
+    const gate = new Promise<void>((r) => (release = r))
+    const holder: { env?: Env } = {}
+    const env = setup({
+      deps: {
+        sttFactory: (record, emit) => {
+          const s = new FakeStt(record, emit)
+          const first = holder.env?.stts.length === 0
+          if (first)
+            s.start = async () => {
+              s.started++
+              await gate
+              emit({ type: 'status', status: { kind: 'listening' } })
+            }
+          holder.env?.stts.push(s)
+          return s
+        },
+      },
+    })
+    holder.env = env
+    const p = env.c.startSession({ modeId: 'conversation', prepNote: '', mic: env.settings().mic })
+    await settle()
+    const before = env.settings()
+    env.setSettings(deleteRecord(before, 'stt', before.activeSttId ?? ''))
+    await settle()
+    release()
+    await done(p)
+    expect(env.fb.audio.some((a) => a.open)).toBe(false)
+    expect(env.live()?.phase).toBe('live')
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.settingsMissing)
+    env.setSettings(before)
+    await settle()
+    expect(lastAudio(env)).toEqual({ open: true, source: 'phone' })
   })
 
   it('settings.mic changed elsewhere moves the running capture', async () => {
