@@ -182,7 +182,7 @@ export class GlassesRenderer {
   private async runPage(): Promise<void> {
     do {
       this.pageDirty = false
-      const frame = this.desired
+      let frame = this.desired
       if (!frame || this.disposed) return
       if (this.created && frame.layout.key === this.shownKey) {
         this.pushContents(frame)
@@ -191,8 +191,12 @@ export class GlassesRenderer {
       if (this.pageFailures >= 2) {
         await this.sleep(Math.min(PAGE_BACKOFF_MAX_MS, PAGE_BACKOFF_MS * (this.pageFailures - 1)))
         if (this.disposed) return
-        if (this.desired !== frame) {
-          this.pageDirty = true
+        // Retry with whatever is wanted now: a stream of new frames must not keep restarting the wait.
+        this.pageDirty = false
+        frame = this.desired
+        if (!frame) return
+        if (this.created && frame.layout.key === this.shownKey) {
+          this.pushContents(frame)
           continue
         }
       }

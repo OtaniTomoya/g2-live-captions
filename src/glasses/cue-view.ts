@@ -3,7 +3,17 @@ import type { CueState } from '../db'
 import type { CueType } from '../modes'
 import { CUE_BODY_LINES, cueInnerWidth } from './layout'
 import { bracketLabel, droppedText } from './strings'
-import { chooseCueWidth, fitLine, fits, pageMarker, paginate, prepareCueText, sanitizeGlyphs, wrapLines } from './text'
+import {
+  chooseCueWidth,
+  fitLine,
+  fits,
+  pageMarker,
+  paginate,
+  prepareCueText,
+  prepareTrigger,
+  sanitizeGlyphs,
+  wrapLines,
+} from './text'
 
 /**
  * Cue area model (SPEC §5.2, §5.3). Pure.
@@ -170,7 +180,7 @@ export interface CueRender {
  */
 export function composeTriggerLine(marker: string, dropped: number, trigger: string, width: number): string {
   const fixed = [marker, dropped > 0 ? droppedText(dropped) : ''].filter((x) => x !== '').join(' ')
-  const words = sanitizeGlyphs(trigger).replace(/\s+/g, ' ').trim()
+  const words = prepareTrigger(trigger)
   if (words === '') return fixed
   const prefix = fixed === '' ? '' : `${fixed} `
   const quoted = `${prefix}「${words}」`

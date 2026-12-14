@@ -175,6 +175,22 @@ describe('GlassesRenderer', () => {
     r.dispose()
   })
 
+  it('page backoff retries with the latest frame while new frames keep arriving', async () => {
+    const f = fakeBridge({ createOk: [false, false, true] })
+    const r = new GlassesRenderer(f.bridge)
+    let n = 0
+    const timer = setInterval(() => r.show({ layout: startLayout(), text: { main: `m${n++}` }, images: {} }), 25)
+    r.show({ layout: startLayout(), text: { main: 'm' }, images: {} })
+    await vi.advanceTimersByTimeAsync(3000)
+    clearInterval(timer)
+    expect(f.calls.filter((c) => c.t === 'create')).toHaveLength(3)
+    expect(r.isCreated).toBe(true)
+    await vi.advanceTimersByTimeAsync(500)
+    const last = f.calls.filter(isText).at(-1)
+    expect(last?.p.content).toBe(`m${n - 1}`)
+    r.dispose()
+  })
+
   it('failed text write twice → onError(role)', async () => {
     const errors: string[] = []
     const f = fakeBridge({ textOk: [false, false] })

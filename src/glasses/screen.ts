@@ -1,7 +1,9 @@
 import type { CueState } from '../db'
 import { CAPTIONS_ONLY_ID, type Mode } from '../modes'
 import type { Gesture } from './input'
+import { clampListItem, LIMITS } from './layout'
 import { LENS_TEXT, MENU_TEXT_BY_ACTION_ID } from './strings'
+import { sanitizeGlyphs } from './text'
 
 /**
  * Lens screen state machine (SPEC §5.1, §5.4). Pure reducer: (state, input, context) →
@@ -136,14 +138,24 @@ export interface Step {
 const stay = (state: LensState): Step => ({ state, effects: [] })
 const go = (state: LensState, screen: Screen, ...effects: Effect[]): Step => ({ state: { ...state, screen }, effects })
 
-/** Native list CLICK → item index: index when given; else the item with that name; else 0. */
-export function resolveListIndex(g: Extract<Gesture, { kind: 'click' }>, names: readonly string[]): number {
-  if (g.listIndex !== undefined) return g.listIndex
+/** Exactly the item names the native list shows (glyph-safe, byte-clamped, item limit). */
+export function listLabels(texts: readonly string[]): string[] {
+  return texts.slice(0, LIMITS.listItems).map((t) => clampListItem(sanitizeGlyphs(t)))
+}
+export const actionMenuLabels = (items: readonly ActionItem[]): string[] => listLabels(items.map(actionItemText))
+export const lensMenuLabels = (items: readonly LensMenuItem[]): string[] => listLabels(items.map(lensMenuText))
+
+/**
+ * Native list CLICK → item index, -1 = no action. Index when given; else the one displayed label
+ * equal to the name (unmatched or ambiguous name = -1); with neither, 0 (the host omits zero values).
+ */
+export function resolveListIndex(g: Extract<Gesture, { kind: 'click' }>, labels: readonly string[]): number {
+  if (g.listIndex !== undefined) return g.listIndex >= 0 && g.listIndex < labels.length ? g.listIndex : -1
   if (g.listName !== undefined) {
-    const i = names.indexOf(g.listName)
-    if (i >= 0) return i
+    const i = labels.indexOf(g.listName)
+    return i >= 0 && labels.lastIndexOf(g.listName) === i ? i : -1
   }
-  return 0 // the host omits zero values, so a missing index is the first item
+  return labels.length > 0 ? 0 : -1
 }
 
 function endConfirm(back: BackScreen, now: number): Screen {
@@ -217,7 +229,7 @@ export function reduce(state: LensState, ev: LensEvent, ctx: LensContext): Step 
     case 'menu':
       switch (ev.kind) {
         case 'click': {
-          const item = ctx.actions[resolveListIndex(ev, ctx.actions.map(actionItemText))]
+          const item = ctx.actions[resolveListIndex(ev, actionMenuLabels(ctx.actions))]
           if (!item) return stay(state)
           switch (item.kind) {
             case 'quickAction':
@@ -242,7 +254,7 @@ export function reduce(state: LensState, ev: LensEvent, ctx: LensContext): Step 
     case 'lensMenu':
       switch (ev.kind) {
         case 'click': {
-          const item = ctx.lensMenu[resolveListIndex(ev, ctx.lensMenu.map(lensMenuText))]
+          const item = ctx.lensMenu[resolveListIndex(ev, lensMenuLabels(ctx.lensMenu))]
           if (!item) return stay(state)
           return go(
             state,

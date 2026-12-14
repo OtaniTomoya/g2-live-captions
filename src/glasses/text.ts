@@ -61,6 +61,11 @@ export function prepareCueText(text: string): string {
   return sanitizeGlyphs(stripMarkdown(text))
 }
 
+/** Trigger words for the lens: same pipeline as the cue body (URLs out), one line. */
+export function prepareTrigger(text: string): string {
+  return prepareCueText(text).replace(/\s+/g, ' ').trim()
+}
+
 const CJK = /[ᄀ-ᇿ⺀-⿿　-〿぀-ヿ㄀-ㇿ㐀-䶿一-鿿ꥠ-꥿가-힯豈-﫿︰-﹏＀-￯]|[\u{20000}-\u{3FFFF}]/u
 /** Characters a Japanese line should not start with (simple kinsoku). */
 const NO_START = new Set(

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   clearCues,
   clickCue,
+  composeTriggerLine,
   cueDeadline,
   dismissCue,
   initialCueView,
@@ -12,6 +13,7 @@ import {
   tickCue,
   updateCue,
 } from '../src/glasses/cue-view'
+import { historyText } from '../src/glasses/frame'
 import { cueInnerWidth } from '../src/glasses/layout'
 import { droppedText } from '../src/glasses/strings'
 import { fits } from '../src/glasses/text'
@@ -146,5 +148,17 @@ describe('cue view', () => {
     expect(s.current).toBeNull()
     expect(s.queue).toEqual([])
     expect(clickCue(s, 0, 'wide')).toBe(s)
+  })
+})
+
+describe('trigger text (SPEC §5.3: no URLs on the lens)', () => {
+  it('trigger line drops URLs like the cue body', () => {
+    expect(composeTriggerLine('', 0, 'https://x.co', 400)).toBe('')
+    expect(composeTriggerLine('', 0, '見て https://x.co/a?b=1 これ', 400)).toBe('「見て これ」')
+  })
+  it('history entry drops URLs from the trigger', () => {
+    const t = historyText({ label: '回答', text: '本文', trigger: 'www.example.com を参照' })
+    expect(t).not.toMatch(/example|https?:/)
+    expect(t).toContain('「を参照」')
   })
 })

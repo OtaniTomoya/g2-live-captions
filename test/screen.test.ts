@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { Gesture } from '../src/glasses/input'
 import {
   actionItemText,
+  actionMenuLabels,
   actionsMenu,
   END_CONFIRM_MS,
   enterLive,
@@ -154,7 +155,22 @@ describe('Actions menu (row Actions menu)', () => {
   it('missing index → by name, else first item (host omits zero values); out of range → nothing', () => {
     expect(resolveListIndex({ kind: 'click', listName: '要約' }, names)).toBe(2)
     expect(resolveListIndex({ kind: 'click' }, names)).toBe(0)
+    expect(resolveListIndex({ kind: 'click', listIndex: 99 }, names)).toBe(-1)
     expect(step(M, { kind: 'click', listIndex: 99 }).effects).toEqual([])
+  })
+  it('name events match the displayed (sanitized) labels; unmatched or ambiguous name → nothing', () => {
+    const mode = {
+      quickActions: [
+        { id: 'qa-a', label: '要点', prompt: 'p' },
+        { id: 'qa-b', label: '注意⚠', prompt: 'p' },
+      ],
+    }
+    const c = ctx({ actions: actionsMenu(mode, '') })
+    const shown = actionMenuLabels(c.actions)
+    expect(shown[1]).toBe('注意?')
+    expect(step(M, { kind: 'click', listName: '注意?' }, c).effects).toEqual([{ kind: 'runQuickAction', id: 'qa-b' }])
+    expect(step(M, { kind: 'click', listName: 'ない項目' }, c).effects).toEqual([])
+    expect(resolveListIndex({ kind: 'click', listName: 'x' }, ['x', 'x'])).toBe(-1)
   })
   it('SCROLL is native (stays), DOUBLE_CLICK closes, LONG_PRESS nothing', () => {
     expect(step(M, UP).screen).toEqual({ kind: 'menu' })

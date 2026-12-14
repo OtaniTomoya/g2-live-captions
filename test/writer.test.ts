@@ -119,6 +119,26 @@ describe('WriteLane (SPEC §5.6)', () => {
     expect(t.errors).toEqual([])
   })
 
+  it('failures are counted across superseding values: onError after 2 even while content changes', async () => {
+    const t = setup(Array(40).fill(false), 150, 10)
+    for (let i = 0; i < 20; i++) {
+      t.lane.set('cue', `v${i}`)
+      await vi.advanceTimersByTimeAsync(160)
+    }
+    expect(t.calls.length).toBeGreaterThanOrEqual(10)
+    expect(t.errors).toEqual(['cue'])
+  })
+
+  it('a success resets the failure count', async () => {
+    const t = setup([false, true, false, true], 150, 10)
+    for (const v of ['a', 'b', 'c', 'd']) {
+      t.lane.set('cue', v)
+      await vi.advanceTimersByTimeAsync(400)
+    }
+    expect(t.calls.map((c) => c.value)).toEqual(['a', 'a', 'b', 'b', 'c', 'd'])
+    expect(t.errors).toEqual([])
+  })
+
   it('shared lane serves keys in turn with the interval (image ≤ 4/s)', async () => {
     const t = setup([], 250)
     t.lane.set('aperture', 'a0') // coalesced away by a1

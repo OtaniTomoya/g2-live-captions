@@ -4,8 +4,9 @@
  * - latest value wins (older pending values for a key are coalesced away);
  * - at most one send in flight per lane, and sends start ≥ `minIntervalMs` apart;
  * - unchanged content (equal to what the device already has) is never sent;
- * - a failed send is retried once (unless a newer value superseded it), then `onError(key)`;
- *   the next success for that key calls `onRecover(key)`;
+ * - failures are counted per key across superseding values and reset only by a success; the
+ *   failed value is retried once if nothing newer is pending; the 2nd consecutive failure calls
+ *   `onError(key)` once, and the next success for that key calls `onRecover(key)`;
  * - `pause()` + `settled()` let the renderer rebuild the page with no write in flight;
  * - `dispose()` cancels timers and drops pending values.
  */
@@ -33,13 +34,16 @@ export interface LaneOptions<V> {
 
 interface Pending<V> {
   readonly value: V
-  readonly retry: boolean
 }
+
+/** Consecutive failures for one key before `onError`. */
+export const FAILS_BEFORE_ERROR = 2
 
 export class WriteLane<V> {
   private readonly pending = new Map<string, Pending<V>>()
   private readonly known = new Map<string, V>()
   private readonly failed = new Set<string>()
+  private readonly fails = new Map<string, number>()
   private inFlight: { key: string; value: V } | null = null
   private lastSendAt = Number.NEGATIVE_INFINITY
   private timer: unknown = null
@@ -62,7 +66,7 @@ export class WriteLane<V> {
     }
     // Re-insert so keys of a shared lane are served in arrival order.
     this.pending.delete(key)
-    this.pending.set(key, { value, retry: false })
+    this.pending.set(key, { value })
     this.schedule()
   }
 
@@ -163,17 +167,18 @@ export class WriteLane<V> {
     }
     if (ok) {
       this.known.set(key, entry.value)
+      this.fails.delete(key)
       if (this.failed.delete(key)) this.o.onRecover?.(key)
     } else {
       this.known.delete(key)
-      if (this.pending.has(key)) {
-        // A newer value supersedes the failed one and gets its own retry.
-      } else if (!entry.retry) {
-        this.pending.set(key, { value: entry.value, retry: true })
-      } else if (!this.failed.has(key)) {
+      const n = (this.fails.get(key) ?? 0) + 1
+      this.fails.set(key, n)
+      if (n >= FAILS_BEFORE_ERROR && !this.failed.has(key)) {
         this.failed.add(key)
         this.o.onError?.(key)
       }
+      // A newer pending value supersedes the failed one; otherwise retry it once.
+      if (!this.pending.has(key) && n < FAILS_BEFORE_ERROR) this.pending.set(key, { value: entry.value })
     }
     this.wake()
     this.schedule()

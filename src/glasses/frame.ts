@@ -23,7 +23,7 @@ import {
   TEXT_PAD,
   type TextContents,
 } from './layout'
-import { type ActionItem, actionItemText, type LensMenuItem, type LensState, lensMenuText } from './screen'
+import { type ActionItem, actionMenuLabels, type LensMenuItem, type LensState, lensMenuLabels } from './screen'
 import { bracketLabel, LENS_TEXT } from './strings'
 import {
   composeStatus,
@@ -32,6 +32,7 @@ import {
   pageMarker,
   paginate,
   prepareCueText,
+  prepareTrigger,
   sanitizeGlyphs,
   wrapLines,
 } from './text'
@@ -84,7 +85,7 @@ export function prepNotePages(note: string): string[][] {
 /** One history entry: `［ラベル］text`, head-first, trigger words on the last line. */
 export function historyText(item: HistoryItem, width: number = PAGED_INNER): string {
   const body = wrapLines(bracketLabel(sanitizeGlyphs(item.label)) + prepareCueText(item.text), width)
-  const trig = sanitizeGlyphs(item.trigger).replace(/\s+/g, ' ').trim()
+  const trig = prepareTrigger(item.trigger)
   if (trig === '') return headLines(body, PAGE_LINES, width).join('\n')
   return [...headLines(body, PAGE_LINES - 1, width), fitLine(`「${trig}」`, width)].join('\n')
 }
@@ -169,11 +170,11 @@ export function composeFrame(v: LensView): Frame {
       }
     }
     case 'menu': {
-      const layout = menuLayout(v.actions.map(actionItemText).map(sanitizeGlyphs))
+      const layout = menuLayout(actionMenuLabels(v.actions))
       return { layout, text: { status: statusFor(layout, v, true) }, images: {} }
     }
     case 'lensMenu': {
-      const layout = menuLayout(v.lensMenu.map(lensMenuText))
+      const layout = menuLayout(lensMenuLabels(v.lensMenu))
       return { layout, text: { status: statusFor(layout, v, true) }, images: {} }
     }
     case 'history': {
