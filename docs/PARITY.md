@@ -94,7 +94,7 @@ Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IR
 | I-071 | Fact-check rule | Only high-confidence false claims; opinions excluded; correction shown with checked words under it. | F/P | P0 |  |
 | I-072 | Live web search | Model decides if lookup needed (any language); sources listed; every answer states checked/unverifiable; backup search source on outage; says when search unavailable. Free: own Tavily key or SearXNG address. | P (F w/ key) | P1 | Tavily (@tavily/core) / SearXNG; needs CORS+whitelist check |
 | I-073 | Who/what named lookup | Per-mode "Fine-tune cues > Look up companies and people": web-lookup unknown named entities → one-line background. | P (F w/ key) | P1 |  |
-| I-074 | Jargon / time zones | Explains industry terms; correct time-zone/DST conversions; knows today's date. | F/P | P0 |  |
+| I-074 | Jargon / time zones | Explains industry terms; correct time-zone/DST conversions; knows today's date. | F/P | P0 | clock context (local date/time, offset, IANA zone) in every request, SPEC §6, A30/A31 |
 | I-075 | Silence prompts / openers | After ~30 s quiet suggests question/topic; opener when session starts quiet. Off by default since 1.6.91 (per mode, cue settings). | F/P | P0 | SPEC §6 timer triggers; healthy silence never stops STT (§9, A28) |
 | I-076 | Periodic recaps | Recap cues in long sessions (Study); respect pause/off; on re-enable, next recap covers since last. | F/P | P0 |  |
 | I-077 | Chattiness (v1) | Per mode Low / Medium (default) / High. | hist. | N/A | superseded by I-078 |
