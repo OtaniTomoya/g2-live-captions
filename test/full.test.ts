@@ -7,7 +7,7 @@ import {
   StartUpPageCreateResult,
   TextContainerUpgrade,
 } from '@evenrealities/even_hub_sdk'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { deleteRecord, type Settings } from '../src/config'
 import { AppDB } from '../src/db'
 import { createPayload, roleInnerWidth, startLayout } from '../src/glasses/layout'
@@ -288,6 +288,46 @@ describe('full build: exclusive use (T2)', () => {
     env.fb.setFailClose(false)
     await new Promise((r) => setTimeout(r, 2500))
   })
+
+  it.each(['exit', 'continue'])(
+    'a translation restart pending on the main Start screen respects %s',
+    async (choice) => {
+      const env = setup()
+      await startFromGlasses(env)
+      expect(env.running()).toBe(true)
+      let release = () => {}
+      const close = new Promise<boolean>((resolve) => {
+        release = () => resolve(true)
+      })
+      const control = vi.spyOn(env.fb.bridge, 'audioControl').mockReturnValueOnce(close)
+      env.fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
+      try {
+        await settle()
+        expect(env.host.sync()).toBe('main')
+        expect(env.lastMain()).toContain('外国語→日本語')
+        env.fb.gesture(OsEventTypeList.CLICK_EVENT)
+        await settle()
+        expect(env.trStts).toHaveLength(1)
+        if (choice === 'exit') {
+          env.fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
+          await settle()
+          expect(env.fb.shutdowns()).toBe(1)
+        }
+      } finally {
+        release()
+        await settle()
+      }
+      const exit = choice === 'exit'
+      expect(env.running()).toBe(!exit)
+      expect(env.trStts).toHaveLength(exit ? 1 : 2)
+      expect(control.mock.calls.map(([open]) => open)).toEqual(exit ? [false] : [false, true])
+      if (exit) {
+        env.fb.gesture(OsEventTypeList.CLICK_EVENT)
+        await settle()
+        expect(env.running()).toBe(true)
+      }
+    },
+  )
 
   it('a stop whose mic close fails: translation stays active and on the lens with 再試行; CLICK retries the close only', async () => {
     const env = setup()

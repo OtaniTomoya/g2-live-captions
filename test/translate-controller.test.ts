@@ -249,29 +249,32 @@ describe('TranslateController', () => {
     }
   })
 
-  it('a translation restart waits for native mic close and a later stop cancels that restart', async () => {
-    const { c, fb, stts } = setup()
-    await c.start()
-    let release = () => {}
-    const blocked = new Promise<boolean>((resolve) => {
-      release = () => resolve(true)
-    })
-    vi.spyOn(fb.bridge, 'audioControl').mockReturnValueOnce(blocked)
-    const stop = c.stop()
-    const restart = c.start()
-    await settle(3)
-    const last = c.stop()
-    try {
+  it.each(['stop', 'glasses exit'])(
+    'a translation restart waits for native mic close and a later %s cancels that restart',
+    async (action) => {
+      const { c, fb, stts } = setup()
+      await c.start()
+      let release = () => {}
+      const blocked = new Promise<boolean>((resolve) => {
+        release = () => resolve(true)
+      })
+      vi.spyOn(fb.bridge, 'audioControl').mockReturnValueOnce(blocked)
+      const stop = c.stop()
+      const restart = c.start()
+      await settle(3)
+      const last = action === 'stop' ? c.stop() : fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
+      try {
+        expect(stts).toHaveLength(1)
+        expect(stts[0]?.stopped).toBe(1)
+      } finally {
+        release()
+        await Promise.all([stop, restart, last])
+        await c.dispose()
+      }
       expect(stts).toHaveLength(1)
-      expect(stts[0]?.stopped).toBe(1)
-    } finally {
-      release()
-      await Promise.all([stop, restart, last])
-      await c.dispose()
-    }
-    expect(stts).toHaveLength(1)
-    expect(c.active).toBe(false)
-  })
+      expect(c.active).toBe(false)
+    },
+  )
 
   it('glasses: tap starts with the glasses mic, double tap stops, double tap on the start screen exits', async () => {
     const { c, fb, stts } = setup({ settings: configured({ mic: 'phone' }) })

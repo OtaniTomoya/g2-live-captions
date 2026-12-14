@@ -56,6 +56,8 @@ export interface TranslateDeps {
   readonly resumeCheckMs?: number
   /** Exclusive use (SPEC §17.3): a refusal text while another run exists, else null. */
   readonly refuse?: () => string | null
+  /** An exit gesture while stopping goes to the owner of the main Start screen (§17.4). */
+  readonly startSignal?: () => AbortSignal
   /**
    * Full build (SPEC §17.4): the run stopped because the active STT record became unusable. The
    * lens goes back to main, so main shows the reason on its Start; the phone 翻訳 tab keeps it too.
@@ -280,8 +282,9 @@ export class TranslateController implements AppController {
     if (this.running || this.disposed || this.closeFailed) return
     if (this.speech.stopping) {
       const previous = this.runGen
+      const signal = this.d.startSignal?.()
       await this.speech.stopping
-      if (previous !== this.runGen || this.disposed || this.closeFailed) return
+      if (signal?.aborted || previous !== this.runGen || this.disposed || this.closeFailed) return
     }
     if (!this.d.bridge || !this.audio || !this.renderer) throw new Error(START_ERROR.noBridge)
     const refusal = this.d.refuse?.()
@@ -556,6 +559,7 @@ export class TranslateController implements AppController {
       if (g === 'click' && this.closeFailed) await this.stop()
       else if (g === 'click') await this.start('glasses').catch(() => {})
       else if (g === 'doubleClick') {
+        ++this.runGen
         try {
           await this.d.bridge?.shutDownPageContainer(1)
         } catch {

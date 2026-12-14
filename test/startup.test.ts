@@ -5,6 +5,7 @@ import { render } from 'preact'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { SETTINGS_STORAGE_KEY } from '../src/config'
 import { AppDB } from '../src/db'
+import { BridgeHost } from '../src/host'
 import { LifecycleController } from '../src/lifecycle/controller'
 import { boot, bridgeKeyValueStore } from '../src/main'
 import { STATUS_TEXT } from '../src/status'
@@ -504,6 +505,39 @@ it('uses the pinned SDK storage request shape while keeping a missing handler di
   expect(bridge.callEvenApp.mock.calls[0]).toEqual([EvenAppMethod.GetLocalStorage, { key: SETTINGS_STORAGE_KEY }])
   expect(bridge.callEvenApp.mock.calls[1]).toEqual(bridge.callEvenApp.mock.calls[0])
 })
+
+it.each(['main', 'translate'] as const)(
+  'warns on the phone about a stalled %s mic command without unblocking it',
+  async (owner) => {
+    const { bridge } = fixture()
+    const views = vi.spyOn(BridgeHost.prototype, 'view')
+    await boot(root)
+    const view = views.mock.results[views.mock.calls.findIndex(([who]) => who === owner)]?.value
+    expect(view).toBeDefined()
+    let release = () => {}
+    const pending = new Promise<boolean>((resolve) => {
+      release = () => resolve(false)
+    })
+    const mic = vi.spyOn(bridge, 'audioControl').mockReturnValueOnce(pending)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const replied = vi.fn()
+    const done = view.audioControl(false).then(replied)
+    try {
+      await vi.advanceTimersByTimeAsync(9900)
+      expect(slowWrite).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(10200)
+      expect(slowWrite).toHaveBeenCalledTimes(1)
+      expect(slowWrite).toHaveBeenCalledWith(pending, expect.stringContaining('マイク'))
+      expect(replied).not.toHaveBeenCalled()
+      expect(mic).toHaveBeenCalledTimes(1)
+    } finally {
+      release()
+      await done
+      vi.useRealTimers()
+    }
+    expect(replied).toHaveBeenCalledWith(false)
+  },
+)
 
 it('keeps a slow native save ahead of a queued deletion so deleted settings cannot reappear', async () => {
   const { bridge } = fixture()

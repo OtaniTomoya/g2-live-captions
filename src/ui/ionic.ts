@@ -165,10 +165,13 @@ export function applyAppearance(pref: 'light' | 'dark' | 'auto'): void {
   document.documentElement.classList.toggle('ion-palette-dark', dark)
 }
 
-/** Keep the delay visible until the non-cancellable native write actually finishes. */
-export async function slowWrite(write: Promise<boolean>): Promise<void> {
+/** Keep the delay visible until the non-cancellable native command actually finishes. */
+export async function slowWrite(
+  write: Promise<boolean>,
+  message = '設定の保存が完了していません。Evenアプリとの接続を確認してください。',
+): Promise<void> {
   const toast = await toastController.create({
-    message: '設定の保存が完了していません。Evenアプリとの接続を確認してください。',
+    message,
     position: 'top',
     duration: 0,
   })
