@@ -169,6 +169,8 @@ interface Run {
   /** When recording stopped without the user's pause (abnormal exit / process loss): gap start. */
   interruptedAt: number | null
   pendingRows: SegmentRow[]
+  /** Cue engine started for this run (an abnormal exit during the start's row write skips it). */
+  engineStarted?: boolean
   dirty: boolean
   flushTimer: ReturnType<typeof setTimeout> | null
 }
@@ -332,8 +334,15 @@ export class LifecycleController implements AppController {
 
   /** A persisted run that is not recording (restore offer, End that could not save): engine + paused screen. */
   private showStopped(run: Run): void {
+    this.startEngine(run, false)
+    for (const s of run.transcript.all().slice(-20)) this.lens.final(s.text, s.speaker, s.startMs, s.endMs)
+    this.lens.setHistory(historyOf(run))
+    this.lens.paused(this.lensSession(run))
+  }
+
+  private startEngine(run: Run, recording: boolean): void {
     this.engine.start({
-      sessionId: run.id,
+      sessionId: run.persisted ? run.id : null,
       mode: run.mode,
       prepNote: run.prepNote,
       cueState: run.cueState,
@@ -341,12 +350,10 @@ export class LifecycleController implements AppController {
       sessionCalls: run.llmCalls,
       summary: run.summary,
       lastRecapAt: run.lastRecapAt,
-      recording: false,
+      recording,
       context: contextTail(run.transcript.all()),
     })
-    for (const s of run.transcript.all().slice(-20)) this.lens.final(s.text, s.speaker, s.startMs, s.endMs)
-    this.lens.setHistory(historyOf(run))
-    this.lens.paused(this.lensSession(run))
+    run.engineStarted = true
   }
 
   // ---- observable state ---------------------------------------------------------------
@@ -544,12 +551,7 @@ export class LifecycleController implements AppController {
       }
     }
     if (gen !== this.runGen) return
-    this.engine.start({
-      sessionId: run.persisted ? run.id : null,
-      mode,
-      prepNote: run.prepNote,
-      cueState: run.cueState,
-    })
+    this.startEngine(run, true)
     this.lens.setHistory([])
     this.lens.live(this.lensSession(run))
     this.log('session', `start ${mode.id} (${from}, mic ${run.mic})`)
@@ -640,6 +642,7 @@ export class LifecycleController implements AppController {
     this.sttBlocked = false
     this.lastFrameAt = -1
     this.clearSettingsMissing()
+    if (!run.engineStarted) this.startEngine(run, true)
     this.engine.setRecording(true)
     this.engine.resume()
     this.lens.live(this.lensSession(run))
@@ -878,6 +881,8 @@ export class LifecycleController implements AppController {
     const run = this.run
     if (run?.phase === 'live' && !this.awaitingPage && !this.sttBlocked) await this.audio.start(run.mic)
     else if (!run) await this.finalize('retry close')
+    // Paused / interrupted / STT-blocked with an unconfirmed close: retry the close, never reopen.
+    else if (run.phase !== 'starting' && this.audio.current.kind === 'closeError') await this.audio.stop()
     this.changed()
   }
 

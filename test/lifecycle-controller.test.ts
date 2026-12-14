@@ -592,6 +592,27 @@ describe('finalization', () => {
     expect(onFinalized).toHaveBeenCalledTimes(1)
   })
 
+  it('ABNORMAL_EXIT during the start row write: 再開 starts the cue engine, so cues work', async () => {
+    const env = setup()
+    let created = () => {}
+    const add = env.db.sessions.add.bind(env.db.sessions)
+    vi.spyOn(env.db.sessions, 'add').mockImplementation(
+      ((row: never) => new Promise((r) => (created = () => r(add(row))))) as never,
+    )
+    const start = env.c.startSession({ modeId: 'conversation', prepNote: '', mic: 'phone' })
+    await settle()
+    env.fb.sys(OsEventTypeList.ABNORMAL_EXIT_EVENT)
+    await settle()
+    created()
+    await done(start)
+    expect(env.live()?.phase).toBe('interrupted')
+    await done(env.c.resume())
+    expect(env.live()?.phase).toBe('live')
+    env.transport.replies.push(cueJson('12時です', '何時ですか？'))
+    await say(env, '何時ですか？')
+    expect(env.live()?.cues.map((c) => c.text)).toEqual(['12時です'])
+  })
+
   it('an empty session is deleted on end', async () => {
     const env = setup()
     await startPhone(env)
@@ -642,6 +663,21 @@ describe('mic', () => {
     expect(env.live()?.micError?.message).toBe('マイクを閉じられません')
     expect(env.live()?.statusLine).toContain(STATUS_TEXT.micCloseError)
     env.fb.setFailClose(false)
+  })
+
+  it('a failed close on Pause is retried by 再試行 without reopening the mic', async () => {
+    const env = setup()
+    await startPhone(env)
+    env.fb.setFailClose(true)
+    await finish(env.c.pause())
+    expect(env.live()?.phase).toBe('paused')
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.micCloseError)
+    env.fb.setFailClose(false)
+    const n = env.fb.audio.length
+    await finish(env.c.retryMic())
+    expect(env.fb.audio.slice(n)).toEqual([{ open: false, source: undefined }])
+    expect(env.live()?.phase).toBe('paused')
+    expect(env.live()?.statusLine ?? '').not.toContain(STATUS_TEXT.micCloseError)
   })
 
   it('a phone mic change (settings save + explicit setMic) switches once; a failed close keeps the real old source', async () => {
