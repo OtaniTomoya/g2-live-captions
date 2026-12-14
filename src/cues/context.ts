@@ -1,16 +1,21 @@
 import type { Speaker } from '../db'
-import { type ContextEntry, SUMMARY_MAX_CHARS } from './prompts'
+import { type ContextEntry, RECAP_MARK, SUMMARY_MAX_CHARS } from './prompts'
 
 /**
  * Running context (SPEC §6): summary (≤ 1200 chars) + unsummarized buffer of finals.
  * Buffer > 1500 chars → the oldest ≥ 1000 chars are folded into the summary (by the engine's
  * summary request) before they leave. Hard cap 3000 chars: only then is the oldest text dropped
- * unsummarized (caller reports it). Pure data structure, no I/O.
+ * unsummarized (caller reports it). After a recap, folds never cross the recap boundary and speech
+ * after it is folded into a separate since-recap summary, so a recap never skips folded speech.
+ * Pure data structure, no I/O.
  */
 
 export const FOLD_AT = 1500
 export const FOLD_CHUNK = 1000
 export const HARD_CAP = 3000
+/** Joins the two summary parts in a checkpoint (SessionState.summary is one string). */
+const CHECKPOINT_SEP = `\n${RECAP_MARK}\n`
+const join = (a: string, b: string) => [a, b].filter((x) => x !== '').join('\n')
 
 export interface BufferEntry {
   readonly seq: number
@@ -20,6 +25,7 @@ export interface BufferEntry {
 }
 
 export class ContextWindow {
+  /** Folded speech up to the last recap (all of it before the first recap). */
   summary = ''
   partial = ''
   private entries: BufferEntry[] = []
@@ -27,6 +33,43 @@ export class ContextWindow {
   /** Entries with seq > this are after the last recap. */
   private recapSeq = 0
   private recapped = false
+  /** Folded speech after a recap, through seq `sinceSeq`; covered once a recap reaches that seq. */
+  private since = ''
+  private sinceSeq = 0
+
+  private isAfter(seq: number): boolean {
+    return this.recapped && seq > this.recapSeq
+  }
+
+  private sinceCovered(): boolean {
+    return this.sinceSeq <= this.recapSeq
+  }
+
+  /** Summary shown before the transcript: everything folded that the last recap covered. */
+  get earlierSummary(): string {
+    return this.sinceCovered() ? join(this.summary, this.since) : this.summary
+  }
+
+  /** Folded speech after the last recap ('' if none). */
+  get sinceSummary(): string {
+    return this.sinceCovered() ? '' : this.since
+  }
+
+  /** One string for SessionState.summary; `restore` splits it again. */
+  get checkpoint(): string {
+    const s = this.sinceSummary
+    return s ? `${this.earlierSummary}${CHECKPOINT_SEP}${s}` : this.earlierSummary
+  }
+
+  restore(checkpoint: string, recapped: boolean): void {
+    const i = recapped ? checkpoint.indexOf(CHECKPOINT_SEP) : -1
+    this.summary = i < 0 ? checkpoint : checkpoint.slice(0, i)
+    if (recapped) this.markRecap()
+    if (i >= 0) {
+      this.since = checkpoint.slice(i + CHECKPOINT_SEP.length)
+      this.recapSeq = -1 // since (seq 0) stays uncovered until the next recap
+    }
+  }
 
   add(text: string, speaker: Speaker, at: number): BufferEntry | null {
     const t = text.trim()
@@ -54,21 +97,37 @@ export class ContextWindow {
     return this.chars > FOLD_AT
   }
 
-  /** Oldest entries totalling ≥ FOLD_CHUNK chars (at least one), to be folded. */
+  /** Oldest entries totalling ≥ FOLD_CHUNK chars (at least one), never crossing the recap boundary. */
   foldSlice(): BufferEntry[] {
     const out: BufferEntry[] = []
     let n = 0
+    const after = this.entries[0] ? this.isAfter(this.entries[0].seq) : false
     for (const e of this.entries) {
-      if (n >= FOLD_CHUNK) break
+      if (n >= FOLD_CHUNK || this.isAfter(e.seq) !== after) break
       out.push(e)
       n += e.text.length
     }
     return out
   }
 
-  /** Replace the summary and remove entries up to `throughSeq` (they are now in the summary). */
-  applyFold(throughSeq: number, summary: string): void {
-    this.summary = summary.trim().slice(0, SUMMARY_MAX_CHARS)
+  /** Starts folding `slice`: the summary to merge it into, and whether that is the since-recap part. */
+  foldTarget(slice: readonly BufferEntry[]): { base: string; toSince: boolean } {
+    if (this.since !== '' && this.sinceCovered()) {
+      // Bounded even if no earlier-side fold compresses it before the next recap (rare).
+      this.summary = join(this.summary, this.since).slice(-2 * SUMMARY_MAX_CHARS)
+      this.since = ''
+    }
+    const toSince = slice[0] !== undefined && this.isAfter(slice[0].seq)
+    return { base: toSince ? this.since : this.summary, toSince }
+  }
+
+  /** Replace that summary and remove entries up to `throughSeq` (they are now in it). */
+  applyFold(throughSeq: number, summary: string, toSince = this.isAfter(throughSeq)): void {
+    const s = summary.trim().slice(0, SUMMARY_MAX_CHARS)
+    if (toSince) {
+      this.since = s
+      this.sinceSeq = throughSeq
+    } else this.summary = s
     this.entries = this.entries.filter((e) => e.seq > throughSeq)
   }
 

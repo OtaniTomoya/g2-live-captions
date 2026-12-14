@@ -495,6 +495,41 @@ describe('recap boundary (I-076)', () => {
     expect(t.calls).toHaveLength(n + 1)
     expect(t.calls.at(-1)!.call.user).toContain('-- last recap --\nOther: 途中で話された')
   })
+  it('speech folded after a recap stays in the next recap; covered summary is not repeated', async () => {
+    startEngine({ mode: mode('lecture') })
+    await utter('光合成とは植物が光で糖を作る反応のことで、とても重要です。')
+    await advance(4000)
+    t.replies.push(cueJson('recap', '光合成の定義'))
+    await advance(10 * 60_000 - 4000)
+    t.replies.push('OLD photosynthesis.', 'NEW respiration.')
+    for (let i = 0; i < 4; i++) final(`${i}`.repeat(400))
+    await settle()
+    const s = t.cue('summary')
+    // The fold stops at the recap boundary: covered speech and new speech never share a summary.
+    expect(s).toHaveLength(2)
+    expect(s[0]!.call.user).not.toContain('0000')
+    expect(s[1]!.call.user).toContain('Previous summary:\n(none)')
+    expect(s[1]!.call.user).not.toContain('光合成')
+    expect(of('context').at(-1)?.summary).toBe('OLD photosynthesis.\n-- last recap --\nNEW respiration.')
+    t.replies.push(cueJson('recap', '呼吸'))
+    await advance(10 * 60_000)
+    const u = t.cue('cue').at(-1)!.call.user
+    expect(u).toContain('Task: give a recap cue')
+    expect(u).toContain('Summary of earlier conversation:\nOLD photosynthesis.\n\n')
+    expect(u).toContain('-- last recap --\n(summary) NEW respiration.\nOther: 3333')
+    // Now covered: shown as earlier conversation, no marker.
+    expect(of('context').at(-1)?.summary).toBe('OLD photosynthesis.\nNEW respiration.')
+  })
+
+  it('checkpoint keeps the since-recap summary across a restore', async () => {
+    startEngine({ mode: mode('lecture'), summary: 'OLD.\n-- last recap --\nNEW.', lastRecapAt: T0 - 60_000 })
+    t.replies.push(cueJson('recap', '呼吸'))
+    await advance(10 * 60_000)
+    const u = t.cue('cue').at(-1)!.call.user
+    expect(u).toContain('Summary of earlier conversation:\nOLD.\n\n')
+    expect(u).toContain('-- last recap --\n(summary) NEW.')
+    expect(of('context').at(-1)?.summary).toBe('OLD.\nNEW.')
+  })
 })
 
 describe('running context (A22)', () => {
