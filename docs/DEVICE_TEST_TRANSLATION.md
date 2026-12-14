@@ -1,8 +1,8 @@
-# 翻訳ビルド（v0.2.2）実機での入れ方と確認手順
+# 翻訳ビルド（v0.2.3）実機での入れ方と確認手順
 
 この版は「翻訳」だけを先に使えるようにしたビルドです（SPEC §16）。外国語の発話は日本語に、日本語の発話は英語に翻訳してグラスに出します。
 
-- パッケージ: `g2-live-captions-translate-0.2.2.ehpk`（プロジェクトファイルの `g2-live-captions/` フォルダ）
+- パッケージ: `g2-live-captions-translate-0.2.3.ehpk`（プロジェクトファイルの `g2-live-captions/` フォルダ）
 - 作り直す場合: `npm ci && npm run pack`（`g2-live-captions.ehpk` ができます。`evenhub pack app.json dist -o … --sdk-ver 0.0.16`）
 - 必要な Even アプリ: 2.2.10 以上（パッケージの `min_app_version`。SDK 0.0.16 から CLI が決めた値）
 
@@ -37,11 +37,11 @@ CLI で登録する場合（自分のアカウントでログインが必要）:
 
 ```bash
 npx evenhub login
-npx evenhub create g2-live-captions-translate-0.2.2.ehpk --name "G2 Live Captions" --tagline "学会向けリアルタイム翻訳"
+npx evenhub create g2-live-captions-translate-0.2.3.ehpk --name "G2 Live Captions" --tagline "学会向けリアルタイム翻訳"
 # 2回目以降のビルド: npx evenhub upload <file.ehpk>
 ```
 
-`create` はアプリと最初の Draft ビルドを作ります。ベータとして入れる場合は `npx evenhub promote 0.2.2 --to beta` と `npx evenhub testers add <自分のメール>` が必要です（README: ベータのインストールには Active な招待とベータ チャンネル上のビルドが必要）。
+`create` はアプリと最初の Draft ビルドを作ります。ベータとして入れる場合は `npx evenhub promote 0.2.3 --to beta` と `npx evenhub testers add <自分のメール>` が必要です（README: ベータのインストールには Active な招待とベータ チャンネル上のビルドが必要）。
 
 ## 2. キーの入力（初回だけ）
 
