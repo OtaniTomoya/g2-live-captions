@@ -189,14 +189,14 @@ export function mountApp(root: HTMLElement, deps: AppDeps): Env {
     }
     env = null
     nav.reset()
+    showStartup(
+      root,
+      '直前の保存が終わるのを待っています。削除はまだ始まっていません。Evenアプリの接続を確認してください。',
+    )
     let pending = false
     async function attempt() {
       if (pending || env) return
       pending = true
-      showStartup(
-        root,
-        '直前の保存が終わるのを待っています。削除はまだ始まっていません。Evenアプリの接続を確認してください。',
-      )
       c.clearPrivateData()
       deps.translate?.clearPrivateData()
       try {
