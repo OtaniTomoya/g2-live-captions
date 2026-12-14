@@ -9,7 +9,7 @@ import { BUILTIN_MODES, newCustomMode } from '../src/modes'
 import { NOT_WHITELISTED_MESSAGE } from '../src/providers'
 import { REFUSAL } from '../src/status'
 import { capError } from '../src/ui/settings'
-import { AppStore } from '../src/ui/store'
+import { AppStore, finishDeletion } from '../src/ui/store'
 import {
   $,
   byText,
@@ -533,6 +533,82 @@ describe('費用上限 / データ削除 / 外観', () => {
     expect(h.store.get().modes).toEqual(BUILTIN_MODES)
     expect(await h.db.deletion.count()).toBe(0)
     expect(JSON.parse(h.kv.data[SETTINGS_STORAGE_KEY] ?? '{}')).toEqual({ version: 2, resetId: expect.any(String) })
+  })
+
+  it('reloads if a different request was recorded before retrying a failed deletion request write', async () => {
+    const h = await deletionPage()
+    vi.spyOn(h.db.deletion, 'add').mockRejectedValueOnce(new Error('private'))
+    const write = vi.spyOn(h.kv, 'set')
+    await click($('[data-testid=delete-all]'))
+    await vi.waitFor(() => expect(document.body.textContent).toContain('削除の準備ができませんでした'))
+    await h.db.deletion.add({ scope: 'all', id: '1-2-3-4' })
+    await click(byText('再試行', 'ion-button', document))
+    await vi.waitFor(() => expect(document.body.textContent).toContain('再読み込み'))
+    expect((await h.db.deletion.get('all'))?.id).toBe('1-2-3-4')
+    expect(await h.db.usage.count()).toBe(1)
+    expect(write).not.toHaveBeenCalled()
+  })
+
+  it.each(['finished', 'replaced'])('offers reload for a %s deletion without erasing new data', async (outcome) => {
+    const h = await deletionPage()
+    vi.spyOn(h.db.modes, 'bulkPut').mockRejectedValueOnce(new Error('private'))
+    await click($('[data-testid=delete-all]'))
+    await vi.waitFor(() => expect(document.body.textContent).toContain('設定とキーは削除しました'))
+    const previous = await h.db.deletion.get('all')
+    if (!previous) throw new Error('missing pending row')
+    // Another instance finished and the user began using the app again.
+    await finishDeletion(h.kv, h.db, previous.id)
+    const saved = JSON.stringify(configured({ appearance: 'dark' }))
+    await h.kv.set(SETTINGS_STORAGE_KEY, saved)
+    await createSession(h.db, {
+      id: 'new',
+      modeId: 'conversation',
+      modeName: '会話',
+      startedAt: 3,
+      endedAt: null,
+      lastActiveAt: 3,
+      state: {
+        cueState: 'on',
+        cuePausedUntil: null,
+        summary: '',
+        summarizedThrough: 0,
+        recordingDesired: false,
+        lastRecapAt: null,
+        prepNote: '',
+      },
+      gaps: [],
+      llmCalls: 0,
+      costUsd: 0,
+    })
+    if (outcome === 'replaced') await h.db.deletion.add({ scope: 'all', id: '1-2-3-4' })
+    const write = vi.spyOn(h.kv, 'set')
+    await click(byText('再試行', 'ion-button', document))
+    await vi.waitFor(() => expect(document.body.textContent).toContain('削除の状態が変わりました'))
+    expect(byText('再読み込み', 'ion-button', document)).toBeTruthy()
+    expect(document.body.textContent).not.toMatch(/再試行|空き容量/)
+    expect(document.querySelector('ion-tabs')).toBeNull()
+    expect(write).not.toHaveBeenCalled()
+    expect(h.kv.data[SETTINGS_STORAGE_KEY]).toBe(saved)
+    expect(await h.db.sessions.get('new')).toBeTruthy()
+    expect((await h.db.deletion.get('all'))?.id).toBe(outcome === 'replaced' ? '1-2-3-4' : undefined)
+    await expect(h.controller.startSession({ modeId: 'conversation', mic: 'phone' })).rejects.toThrow(REFUSAL.deleting)
+  })
+
+  it('a deletion retry with a failed request read stays locked and offers another retry', async () => {
+    const h = await deletionPage()
+    const write = vi.spyOn(h.kv, 'set').mockResolvedValueOnce(false)
+    await click($('[data-testid=delete-all]'))
+    await vi.waitFor(() => expect(document.body.textContent).toContain('設定とキーの削除を確認できません'))
+    vi.spyOn(h.db.deletion, 'get').mockRejectedValueOnce(new Error('private'))
+    await click(byText('再試行', 'ion-button', document))
+    await vi.waitFor(() => expect(document.body.textContent).toContain('削除の準備ができませんでした'))
+    expect(document.body.textContent).not.toMatch(/再読み込み|private/)
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(await h.db.usage.count()).toBe(1)
+    await expect(h.store.saveSettings(configured())).rejects.toThrow()
+    await click(byText('再試行', 'ion-button', document))
+    await vi.waitFor(() => expect(document.querySelector('[data-testid=ob-close]')).toBeTruthy())
+    expect(await h.db.usage.count()).toBe(0)
   })
 
   it('includes an End save in the reasons to wait when deletion cannot start', async () => {

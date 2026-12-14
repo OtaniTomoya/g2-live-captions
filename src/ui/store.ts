@@ -31,6 +31,7 @@ export interface AppData {
 }
 
 export const DELETE_FAILURE = {
+  changed: '削除の状態が変わりました。再読み込みして最新の状態を確認してください。',
   prepare: '削除の準備ができませんでした。スマホの空き容量を確認して再試行してください。',
   settings: '設定とキーの削除を確認できません。接続を確認して、もう一度削除してください。',
   data: '設定とキーは削除しました。会話などのデータを削除できませんでした。スマホの空き容量を確認して再試行してください。',
@@ -199,8 +200,16 @@ export class AppStore {
         ++this.sessionsRead
         this.set({ settings: parseSettings(''), modes: structuredClone(BUILTIN_MODES), sessions: [] })
         if (!this.prepared) {
-          await this.db.deletion.add({ scope: 'all', id })
+          try {
+            await this.db.deletion.add({ scope: 'all', id })
+          } catch (error) {
+            // The only key in this table is the pending full deletion.
+            if (error instanceof Error && error.name === 'ConstraintError') throw new Error(DELETE_FAILURE.changed)
+            throw error
+          }
           this.prepared = true
+        } else if ((await this.db.deletion.get('all'))?.id !== id) {
+          throw new Error(DELETE_FAILURE.changed)
         }
         await finishDeletion(this.kv, this.db, id)
         this.deletion = null

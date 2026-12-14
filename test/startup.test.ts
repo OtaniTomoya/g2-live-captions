@@ -637,6 +637,24 @@ it.each([true, false])(
   },
 )
 
+it('does not read settings or mount when the startup deletion check fails', async () => {
+  const { bridge } = fixture()
+  const open = AppDB.prototype.open
+  vi.spyOn(AppDB.prototype, 'open').mockImplementationOnce(function (this: AppDB) {
+    vi.spyOn(this.deletion, 'get').mockRejectedValueOnce(new Error('private'))
+    return open.call(this)
+  })
+  const task = boot(root)
+  await shows('保存データを読み込めませんでした')
+  expect(root.textContent).not.toContain('private')
+  expect(bridge.callEvenApp).not.toHaveBeenCalled()
+  expect(bridge.setLocalStorage).not.toHaveBeenCalled()
+  expect(mounted).not.toHaveBeenCalled()
+  button().click()
+  await task
+  expect(mounted).toHaveBeenCalledTimes(1)
+})
+
 it('can repair a broken deletion record only after renewed destructive confirmation', async () => {
   const { bridge } = fixture()
   const db = new AppDB()

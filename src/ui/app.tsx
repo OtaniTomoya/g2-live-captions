@@ -16,7 +16,7 @@ import { createTabNav, type TabNav } from './nav'
 import { openOnboarding } from './onboarding'
 import { SessionsPage } from './sessions'
 import { SettingsPage } from './settings'
-import { type AppStore, deletionMessage } from './store'
+import { type AppStore, DELETE_FAILURE, deletionMessage } from './store'
 import { TranslatePage } from './translate'
 
 /** A usable phone screen even before a store, controller or overlay service exists. */
@@ -202,8 +202,13 @@ export function mountApp(root: HTMLElement, deps: AppDeps): Env {
       try {
         await deps.store.deleteAll(() => showStartup(root, 'データを削除しています…'))
       } catch (e) {
+        const message = deletionMessage(e)
+        if (message === DELETE_FAILURE.changed) {
+          showStartup(root, message, () => location.reload(), undefined, '再読み込み')
+          return
+        }
         pending = false
-        showStartup(root, deletionMessage(e), attempt)
+        showStartup(root, message, attempt)
         return
       }
       c.clearPrivateData()
