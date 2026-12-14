@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'preact/hooks'
 import { type MicSource, validateSettings } from '../config'
-import { CAPTIONS_ONLY, CAPTIONS_ONLY_ID, isCaptionsOnly, type Mode } from '../modes'
+import { allModes, CAPTIONS_ONLY, CAPTIONS_ONLY_ID, groupModes, isCaptionsOnly } from '../modes'
 import { evValue, Page, WarnCard } from './common'
 import type { LiveSession } from './controller'
 import { type Env, errorText, useController, useData, useEnv } from './env'
@@ -9,21 +9,7 @@ import { LivePage, switchMic } from './live'
 
 /** ホーム (SPEC §11, I-098a/c, I-099, I-134a). */
 
-export function allModes(modes: readonly Mode[]): Mode[] {
-  return [...modes, CAPTIONS_ONLY]
-}
-
-/** Groups by category in list order (I-092); empty category → その他; 字幕のみ last. */
-export function groupModes(modes: readonly Mode[]): { category: string; modes: Mode[] }[] {
-  const out: { category: string; modes: Mode[] }[] = []
-  for (const m of modes) {
-    const cat = isCaptionsOnly(m) ? '字幕' : m.category || 'その他'
-    const g = out.find((x) => x.category === cat)
-    if (g) g.modes.push(m)
-    else out.push({ category: cat, modes: [m] })
-  }
-  return out
-}
+export { allModes, groupModes }
 
 export function MicSegment({ value, onChange }: { value: MicSource; onChange: (v: MicSource) => void }) {
   return (

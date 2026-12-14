@@ -197,6 +197,8 @@ export const DEFAULT_SETTINGS = {
   activeModeId: 'conversation',
   lastSeenVersion: '',
   onboarded: false,
+  /** First-session hint card on the lens was dismissed (SPEC §5.1, I-037). */
+  lensHintSeen: false,
   debugLog: false,
 }
 
@@ -235,6 +237,7 @@ export const SettingsSchema = z.object({
   activeModeId: id.catch(D.activeModeId),
   lastSeenVersion: z.string().max(32).catch(''),
   onboarded: z.boolean().catch(false),
+  lensHintSeen: z.boolean().catch(false),
   debugLog: z.boolean().catch(false),
 })
 export type Settings = z.infer<typeof SettingsSchema>

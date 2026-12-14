@@ -69,7 +69,7 @@ No backend in P0. Backend-dependent IRIS features (calendar proxy, audience Q&A,
 - **Actions menu**: native `ListContainerProperty` list (AGENTS rule 10: firmware draws the selection border and moves it per scroll step; ≤ 20 items, item text ≤ 63 UTF-8 bytes, clamped with `…`). The list is the capture container; CLICK reports the selected index (fallback: item name, matched against the displayed sanitized labels; unmatched, ambiguous or out-of-range → no action). Lens menu (LONG_PRESS) uses the same native list.
 - **Prep note** (from actions menu, I-042): read-only view of the session prep note, paged like a long cue (CLICK next page, last page CLICK or DOUBLE_CLICK back to live). Empty note → item shows 「準備メモなし」 and is not selectable.
 - **History**: past cues of this session, newest first, one cue per view (label, body up to 6 lines, 「trigger」 line) + footer `n/m` and hint glyphs. Own text view, not a native list: list items are single-line ≤ 63 bytes, too short for a cue.
-- **Hint card** (first session ever, I-037): shown over the started session on the first Start CLICK (the session starts at once); CLICK dismisses it and marks it seen. Not shown for 字幕のみ.
+- **Hint card** (first session ever, I-037): shown over the started session on the first Start CLICK (the session starts at once); CLICK dismisses it and marks it seen (settings `lensHintSeen`). Not shown for 字幕のみ.
 - **Paused**: paused screen, aperture closed.
 
 ### 5.2 Session layout (576×288; columns narrow x=120 w=336 / medium x=60 w=456 / wide x=0 w=576)

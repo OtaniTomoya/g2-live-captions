@@ -165,6 +165,28 @@ export function hasEnabledCues(m: Mode): boolean {
   return !isCaptionsOnly(m) && CUE_TYPES.some((t) => m.cueTypes[t])
 }
 
+/** Every startable mode: stored modes in order, 字幕のみ last. */
+export function allModes(modes: readonly Mode[]): Mode[] {
+  return [...modes, CAPTIONS_ONLY]
+}
+
+/** Groups by category in list order (I-092); empty category → その他; 字幕のみ last. */
+export function groupModes(modes: readonly Mode[]): { category: string; modes: Mode[] }[] {
+  const out: { category: string; modes: Mode[] }[] = []
+  for (const m of modes) {
+    const cat = isCaptionsOnly(m) ? '字幕' : m.category || 'その他'
+    const g = out.find((x) => x.category === cat)
+    if (g) g.modes.push(m)
+    else out.push({ category: cat, modes: [m] })
+  }
+  return out
+}
+
+/** Glasses Start order (SPEC §5.1, §11): grouped like the Start sheet, 字幕のみ last. */
+export function startOrder(modes: readonly Mode[]): Mode[] {
+  return groupModes(allModes(modes)).flatMap((g) => g.modes)
+}
+
 /** A new custom mode with sensible defaults. */
 export function newCustomMode(id: string, order: number): Mode {
   return {

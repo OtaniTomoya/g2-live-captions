@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { BUILTIN_MODES, CAPTIONS_ONLY, hasEnabledCues, MODE_NAME_MAX, ModeSchema, newCustomMode } from '../src/modes'
+import {
+  BUILTIN_MODES,
+  CAPTIONS_ONLY,
+  CAPTIONS_ONLY_ID,
+  hasEnabledCues,
+  MODE_NAME_MAX,
+  ModeSchema,
+  newCustomMode,
+  startOrder,
+} from '../src/modes'
 
 describe('modes', () => {
   it('built-ins are schema-valid with unique ids and orders', () => {
@@ -37,5 +46,15 @@ describe('modes', () => {
     expect(by.lecture?.cueTypes.answer).toBe(true)
     expect(by.debate?.cueTypes.fallacy).toBe(true)
     expect(BUILTIN_MODES.every((m) => !m.silencePrompt)).toBe(true)
+  })
+})
+
+describe('startOrder (glasses Start, SPEC §5.1)', () => {
+  it('groups by category in list order, 字幕のみ last', () => {
+    const [a, b] = BUILTIN_MODES
+    if (!a || !b) throw new Error('modes')
+    const x = { ...a, id: 'x', category: 'その他の分類' }
+    const y = { ...b, id: 'y', category: a.category }
+    expect(startOrder([a, x, y]).map((m) => m.id)).toEqual([a.id, 'y', 'x', CAPTIONS_ONLY_ID])
   })
 })
