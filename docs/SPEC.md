@@ -268,3 +268,28 @@ Mic/STT/LLM/settings statuses via §5.8 arbitration on lens and phone. Start ref
 ### 16.5 Acceptance (T = mocks in CI, D = device)
 T1 English finals "Hello everyone. Today" → unit "Hello everyone." translated to ja, request has English→Japanese direction, lens trText shows streamed ja, trSource the English. T2 Japanese final → en request; lens shows ja source + en text. T3 unit ≥ cap without terminator is cut at a boundary. T4 language switch mid-utterance flushes. T5 3 units queued behind 2 in flight → merged into one request. T6 LLM error → failed pair + llmError; next success clears. T7 daily cap → no request, llmCap. T8 lens text containers ≤ 8, one capture, all lines fit pretext, payload ≤ 1000 chars. T9 stop closes mic and STT; DOUBLE_CLICK on Start exits. T10 key only sent to the record origin (transport reuse). T11 phone start/stop, pairs shown, settings test buttons call real tests (mocked network).
 D1 English talk → ja on lens ≤ ~3 s after sentence end. D2 owner speaks ja → en on lens. D3 mixed-language Q&A switches direction. D4 phone locked 2 min while translating keeps working (or limitation noted). D5 wrong LLM key → `▲ AI 失敗` visible, captions-like partial continues. D6 brightness steps (2/3/4) distinguishable (Q6).
+
+## 17. Full build (owner request 2026-12-14: "今から全機能を作成して")
+One app = P0 (§§4–11, branch `lifecycle`) + translation mode (§16, branch `translate`). Branch `full` (base `lifecycle`, `translate` merged). §16 behaviour, lens and phone screen are unchanged except as below. Version 0.3.0.
+### 17.1 Package
+- `package_id` `com.otanitomoya.g2livecaptions.full`, name `G2 Live Captions Full`, so it installs beside the 0.2.4 translation build (owner keeps 0.2.4 for the 12/14–17 conference). Own settings storage: keys entered again in this app. Id is merged back to the main one only on owner decision (§15). Permissions text covers captions, AI cues and translation.
+### 17.2 Glasses
+- Start (§5.1): SCROLL cycle = modes (startOrder, incl. 字幕のみ) then `翻訳` last. Label `翻訳` / sub-line `外国語→日本語　日本語→英語`. Never written to `activeModeId`; selection follows activeModeId as before (翻訳 only by SCROLL).
+- CLICK on `翻訳` → translation run at once (glasses mic, I-135), §16.2 running lens. Running: DOUBLE_CLICK stop → main Start with `翻訳` still selected; LONG_PRESS STT restart; CLICK nothing. §16.2's own Start screen and its DOUBLE_CLICK exit are not used in this build.
+- SYSTEM_EXIT / ABNORMAL_EXIT while translating: translation stops (mic off), main controller handles the event as idle.
+### 17.3 Exclusive use
+At most one of: session run (any phase: starting, live, paused, interrupted, restore offer), translation run (incl. starting/stopping), 動作チェック. Starting another is refused (phone toast; glasses: stays on Start with the text as status):
+- translation while a session run exists: `会話セッション中は翻訳を開始できません（終了してから開始してください）`
+- session or 動作チェック while translating: `翻訳中は開始できません（翻訳を停止してから開始してください）`
+- translation while 動作チェック runs: `動作チェック中は開始できません`
+### 17.4 Bridge ownership (`src/host.ts`)
+- One host wraps the SDK bridge and gives each controller a view. Owner = main (LifecycleController) by default; translation from its start until its stop completes, then main again.
+- Page: the first createStartUpPageContainer reaches the SDK; any later create from a view becomes rebuildPageContainer with the same containers. On owner change the new owner redraws its whole page (the old page's containers are gone).
+- To the owner only: input events (gestures, list/text clicks) and audio frames. To both: system events (exit, foreground enter/exit) and device status. Lens writes (text/image upgrade, rebuild) from a non-owner are dropped. audioControl passes from both (one mic; §17.3 keeps one user).
+- Page visible / foreground: recover() on both (each no-ops when idle).
+### 17.5 Phone
+- Tabs ホーム / 翻訳 / 会話 / 設定. 翻訳 = §16.3 screen (start/stop, mic segment, pairs, partial, today's calls), with the §17.3 refusals as toasts. 設定 = P0 settings (§11) incl. the §16.3 hint that translation always uses 自動（多言語）.
+- Translation pairs stay memory-only (never in 会話 history, no Dexie rows). Daily cap shared (§16.1).
+- Outside the Even app (browser dev): FakeController for the main side as §11; translation start disabled with the §16.3 warning.
+### 17.6 Acceptance (T = mocks, D = device)
+T1 glasses SCROLL reaches 翻訳 after 字幕のみ; CLICK starts translation (glasses mic), lens shows §16.2 running layout; DOUBLE_CLICK returns to main Start with 翻訳 selected. T2 session live → phone translation start refused with the §17.3 text; translating → phone/glasses session start refused. T3 while translating, gestures and audio reach only translation; after stop, main receives them again. T4 a second createStartUpPageContainer becomes a rebuild; owner change redraws. T5 SYSTEM_EXIT while translating stops translation and closes the mic. T6 phone tabs show 翻訳; pairs never reach Dexie. D: docs/DEVICE_TEST.md.
