@@ -223,6 +223,15 @@ ion-chip.status-chip {
 .turn p.partial {
   color: var(--ion-color-medium);
 }
+.transcript-gap {
+  margin: 4px 20px;
+  padding: 6px 0;
+  border-top: 1px dashed var(--ion-color-step-250, rgba(127, 127, 127, 0.35));
+  border-bottom: 1px dashed var(--ion-color-step-250, rgba(127, 127, 127, 0.35));
+  text-align: center;
+  font-size: 12px;
+  color: var(--ion-color-medium);
+}
 .empty {
   text-align: center;
   padding: 48px 32px;

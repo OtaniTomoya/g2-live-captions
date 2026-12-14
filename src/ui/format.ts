@@ -38,6 +38,43 @@ export function toTurns(segments: readonly Pick<SegmentRow, 'at' | 'text' | 'spe
   return out.map(({ speaker, at, paragraphs }) => ({ speaker, at, paragraphs }))
 }
 
+export type Gap = { readonly from: number; readonly to: number }
+export type TranscriptItem = ({ readonly kind: 'turn' } & Turn) | ({ readonly kind: 'gap' } & Gap)
+
+/**
+ * Saved transcript (session detail, export): turns, cut at every recording gap that falls between
+ * two kept segments, with the gap itself as an item (SPEC §10, §11). A segment at or after a gap's
+ * `to` comes after it.
+ */
+export function transcriptItems(
+  segments: readonly Pick<SegmentRow, 'at' | 'text' | 'speaker'>[],
+  gaps: readonly Gap[],
+): TranscriptItem[] {
+  const kept = segments.filter((s) => s.text.trim() !== '')
+  const order = [...gaps].filter((g) => g.to > g.from).sort((a, b) => a.from - b.from)
+  const out: TranscriptItem[] = []
+  let chunk: typeof kept = []
+  const flush = () => {
+    for (const t of toTurns(chunk)) out.push({ kind: 'turn', ...t })
+    chunk = []
+  }
+  let gi = 0
+  for (const s of kept) {
+    while (gi < order.length && (order[gi]?.to ?? 0) <= s.at) {
+      const g = order[gi++] as Gap
+      if (chunk.length > 0 || out.length > 0) {
+        flush()
+        out.push({ kind: 'gap', from: g.from, to: g.to })
+      }
+    }
+    chunk.push(s)
+  }
+  flush()
+  return out
+}
+
+export const gapText = (g: Gap): string => `録音が途切れました（${fmtTime(g.from)}〜${fmtTime(g.to)}）`
+
 /** Joins two segments: no space between CJK text, one space otherwise. */
 function joinText(a: string, b: string): string {
   const cjk = /[　-鿿＀-￯]/
@@ -88,9 +125,13 @@ export function sessionText(s: SessionRow, segments: readonly SegmentRow[], cues
   const lines: string[] = [`${s.modeName}　${fmtDateTime(s.startedAt)}`]
   if (s.endedAt !== null) lines.push(`長さ: ${fmtDuration(s.endedAt - s.startedAt)}　AI費用: ${fmtCost(s.costUsd)}`)
   lines.push('', '■ 文字起こし')
-  const turns = toTurns(segments)
-  if (turns.length === 0) lines.push('（なし）')
-  for (const t of turns) {
+  const items = transcriptItems(segments, s.gaps)
+  if (items.length === 0) lines.push('（なし）')
+  for (const t of items) {
+    if (t.kind === 'gap') {
+      lines.push(`―― ${gapText(t)} ――`, '')
+      continue
+    }
     lines.push(`${SPEAKER_LABEL[t.speaker]}（${fmtTime(t.at)}）`)
     for (const p of t.paragraphs) lines.push(p)
     lines.push('')

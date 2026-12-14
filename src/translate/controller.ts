@@ -108,6 +108,8 @@ export class TranslateController implements AppController {
   private runGen = 0
   private busy = false
   private mic: MicSource
+  /** In-flight mid-run mic switch; `prev` is the source confirmed before it. */
+  private micSwitch: { gen: number; prev: MicSource; done: Promise<void> } | null = null
   /** settings.mic as last seen: only a change of the setting itself moves a running capture. */
   private settingsMic: MicSource
   /** True while start() waits for the glasses page: STT/mic changes are left to start(). */
@@ -344,14 +346,28 @@ export class TranslateController implements AppController {
 
   /** Mid-run: audio only. While start() waits for the page, start() opens the chosen source. */
   async setMic(source: MicSource): Promise<void> {
-    const prev = this.mic
     const gen = this.runGen
+    const inflight = this.micSwitch?.gen === gen ? this.micSwitch : null
+    // Same target while a switch runs: join it, never restart capture.
+    if (inflight && source === this.mic) return inflight.done
+    // Overlapping switches keep the source confirmed before the first one (SPEC §16.1).
+    const prev = inflight ? inflight.prev : this.mic
     this.mic = source
     this.changed()
     if (!this.running || !this.audio || this.awaitingPage) return
-    const ok = await this.audio.switchSource(source)
+    const entry = { gen, prev, done: this.doSwitchMic(this.audio, source, prev, gen) }
+    this.micSwitch = entry
+    try {
+      await entry.done
+    } finally {
+      if (this.micSwitch === entry) this.micSwitch = null
+    }
+  }
+
+  private async doSwitchMic(audio: AudioInput, source: MicSource, prev: MicSource, gen: number): Promise<void> {
+    const ok = await audio.switchSource(source)
     // Old mic could not be closed, so the new one was never opened: show what is still capturing.
-    if (!ok && gen === this.runGen && this.mic === source && this.audio.current.kind === 'closeError') {
+    if (!ok && gen === this.runGen && this.mic === source && audio.current.kind === 'closeError') {
       this.mic = prev
       this.changed()
     }

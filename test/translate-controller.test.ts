@@ -306,6 +306,28 @@ describe('TranslateController', () => {
     }
   })
 
+  it('overlapping switches glasses → phone → glasses with a failing close roll back to glasses, not phone', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      const { c, fb } = setup({ settings: configured({ mic: 'glasses' }) })
+      const startP = c.start('phone')
+      await vi.advanceTimersByTimeAsync(10)
+      await startP
+      fb.setFailClose(true)
+      const first = c.setMic('phone')
+      await vi.advanceTimersByTimeAsync(5)
+      const second = c.setMic('glasses')
+      await vi.advanceTimersByTimeAsync(3000)
+      await Promise.all([first, second])
+      expect(fb.audio.filter((a) => a.open && a.source === 'phone')).toHaveLength(0)
+      expect(c.getTranslateState()).toMatchObject({ mic: 'glasses', statusLine: STATUS_TEXT.micCloseError })
+      fb.setFailClose(false)
+      await c.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('foreground: a mic that reads on but gets no frames, or is noAudio, is reopened', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     try {

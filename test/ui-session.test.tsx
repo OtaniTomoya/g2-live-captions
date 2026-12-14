@@ -11,7 +11,7 @@ import {
 } from '../src/db'
 import { CAPTIONS_ONLY_ID } from '../src/modes'
 import { STATUS_TEXT } from '../src/status'
-import { fmtClock, fmtCost, PARAGRAPH_CHARS, sessionText, toTurns } from '../src/ui/format'
+import { fmtClock, fmtCost, PARAGRAPH_CHARS, sessionText, toTurns, transcriptItems } from '../src/ui/format'
 import { EXPORT_ERROR } from '../src/ui/sessions'
 import { $, byText, click, configured, disabled, harness, input, ion, settle, top } from './helpers/ui'
 
@@ -33,13 +33,40 @@ describe('format', () => {
     expect(turns[2]?.paragraphs).toEqual([long, '次の段落。', '間が空いた。'])
     expect(toTurns([seg(0, 'other', 'hello'), seg(1, 'other', 'world')])[0]?.paragraphs).toEqual(['hello world'])
   })
+  it('saved transcript: a recording gap between segments cuts the turn and shows as its own item (SPEC §10)', () => {
+    const items = transcriptItems(
+      [seg(0, 'other', 'はじめ。'), seg(5_000, 'other', 'つづき。'), seg(9_000, 'self', 'はい。')],
+      [
+        { from: 1_000, to: 4_000 },
+        { from: 10_000, to: 12_000 }, // after the last segment: nothing to separate
+      ],
+    )
+    expect(items.map((i) => i.kind)).toEqual(['turn', 'gap', 'turn', 'turn'])
+    expect(items[1]).toMatchObject({ kind: 'gap', from: 1_000, to: 4_000 })
+    expect(items[2]).toMatchObject({ kind: 'turn', speaker: 'other', paragraphs: ['つづき。'] })
+    // A gap before the first kept segment separates nothing either.
+    expect(transcriptItems([seg(5_000, 'self', 'x')], [{ from: 0, to: 1_000 }]).map((i) => i.kind)).toEqual(['turn'])
+    const s = { modeName: '会話', startedAt: 0, endedAt: 60_000, costUsd: 0, gaps: [{ from: 1_000, to: 4_000 }] }
+    const txt = sessionText(
+      s as unknown as SessionRow,
+      [
+        { sessionId: 'x', at: 0, speaker: 'other', text: 'はじめ。' },
+        { sessionId: 'x', at: 5_000, speaker: 'other', text: 'つづき。' },
+      ],
+      [],
+    )
+    expect(txt).toContain('録音が途切れました')
+    expect(txt.indexOf('はじめ。')).toBeLessThan(txt.indexOf('録音が途切れました'))
+    expect(txt.indexOf('録音が途切れました')).toBeLessThan(txt.indexOf('つづき。'))
+    expect(txt).not.toContain('はじめ。つづき。')
+  })
   it('cost, clock and export text', () => {
     expect(fmtCost(0)).toBe('$0')
     expect(fmtCost(0.004)).toBe('$0.01未満')
     expect(fmtCost(1.234)).toBe('$1.23')
     expect(fmtClock(65_000)).toBe('1:05')
     expect(fmtClock(3_725_000)).toBe('1:02:05')
-    const s = { modeName: '会話', startedAt: 0, endedAt: 600_000, costUsd: 0.02 } as SessionRow
+    const s = { modeName: '会話', startedAt: 0, endedAt: 600_000, costUsd: 0.02, gaps: [] } as unknown as SessionRow
     const txt = sessionText(
       s,
       [{ sessionId: 'x', at: 0, speaker: 'self', text: 'はい' }],
@@ -287,7 +314,7 @@ describe('live session view', () => {
 })
 
 describe('session export (SPEC §11, Q14)', () => {
-  async function openDetail() {
+  async function openDetail(gaps: { from: number; to: number }[] = [], extra: SegmentRow[] = []) {
     const h = await harness()
     await createSession(h.db, {
       id: 's1',
@@ -305,11 +332,11 @@ describe('session export (SPEC §11, Q14)', () => {
         lastRecapAt: null,
         prepNote: '',
       },
-      gaps: [],
+      gaps,
       llmCalls: 0,
       costUsd: 0,
     })
-    await appendSegments(h.db, [{ sessionId: 's1', at: 1100, text: 'こんにちは', speaker: 'other' }], 1100)
+    await appendSegments(h.db, [{ sessionId: 's1', at: 1100, text: 'こんにちは', speaker: 'other' }, ...extra], 1100)
     await finalizeSession(h.db, 's1', 2000)
     await h.store.refreshSessions()
     h.env.nav.selectTab('sessions')
@@ -320,6 +347,17 @@ describe('session export (SPEC §11, Q14)', () => {
   }
   const setNav = (key: 'clipboard' | 'share', value: unknown) =>
     Object.defineProperty(navigator, key, { value, configurable: true, writable: true })
+
+  it('detail view marks a recording gap between turns instead of joining the speech around it', async () => {
+    await openDetail(
+      [{ from: 1200, to: 1500 }],
+      [{ sessionId: 's1', at: 1600, text: 'また会いましたね', speaker: 'other' }],
+    )
+    const tr = $('[data-testid="detail-transcript"]')
+    expect(tr.querySelectorAll('[data-testid="transcript-gap"]')).toHaveLength(1)
+    expect(tr.textContent).not.toContain('こんにちはまた会いましたね')
+    expect(tr.querySelectorAll('.turn')).toHaveLength(2)
+  })
 
   it('no Clipboard API → clear toast, not a raw error; a rejected copy or share → its own toast; share cancel is silent', async () => {
     const h = await openDetail()

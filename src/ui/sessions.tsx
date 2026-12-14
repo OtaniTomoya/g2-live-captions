@@ -2,7 +2,17 @@ import { useEffect, useState } from 'preact/hooks'
 import { type CueRow, type SegmentRow, type SessionRow, sessionDetail } from '../db'
 import { evValue, Page } from './common'
 import { errorText, useData, useEnv } from './env'
-import { cueTag, fmtCost, fmtDateTime, fmtDuration, fmtTime, SPEAKER_LABEL, sessionText, toTurns } from './format'
+import {
+  cueTag,
+  fmtCost,
+  fmtDateTime,
+  fmtDuration,
+  fmtTime,
+  gapText,
+  SPEAKER_LABEL,
+  sessionText,
+  transcriptItems,
+} from './format'
 
 /** 会話 tab (SPEC §11, I-147, I-152). */
 
@@ -138,7 +148,7 @@ export function SessionDetailPage({ id }: { id: string }) {
     }
   }
 
-  const turns = toTurns(segments)
+  const items = transcriptItems(segments, s.gaps)
   return (
     <Page
       title={s.modeName}
@@ -182,20 +192,26 @@ export function SessionDetailPage({ id }: { id: string }) {
         </ion-segment>
       </div>
       {tab === 'transcript' ? (
-        turns.length === 0 ? (
+        items.length === 0 ? (
           <div class="empty">文字起こしはありません。</div>
         ) : (
           <div data-testid="detail-transcript" style={{ paddingTop: '8px' }}>
-            {turns.map((t) => (
-              <div class={`turn ${t.speaker}`} key={`${t.at}-${t.speaker}`}>
-                <div class="turn-head">
-                  {SPEAKER_LABEL[t.speaker]}　{fmtTime(t.at)}
+            {items.map((t) =>
+              t.kind === 'gap' ? (
+                <div class="transcript-gap" data-testid="transcript-gap" key={`gap-${t.from}`}>
+                  {gapText(t)}
                 </div>
-                {t.paragraphs.map((p) => (
-                  <p key={p}>{p}</p>
-                ))}
-              </div>
-            ))}
+              ) : (
+                <div class={`turn ${t.speaker}`} key={`${t.at}-${t.speaker}`}>
+                  <div class="turn-head">
+                    {SPEAKER_LABEL[t.speaker]}　{fmtTime(t.at)}
+                  </div>
+                  {t.paragraphs.map((p) => (
+                    <p key={p}>{p}</p>
+                  ))}
+                </div>
+              ),
+            )}
           </div>
         )
       ) : cues.length === 0 ? (
