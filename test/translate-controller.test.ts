@@ -144,6 +144,8 @@ describe('TranslateController', () => {
       const { c, fb, stt, transport } = setup()
       await c.start()
       const before = stt()
+      before.emit({ type: 'status', status: { kind: 'listening' } })
+      expect(c.getTranslateState().statusLine).toBe(STATUS_TEXT.listening)
       let release = () => {}
       const blocked = new Promise<boolean>((resolve) => {
         release = () => resolve(true)
@@ -157,6 +159,7 @@ describe('TranslateController', () => {
         await tick()
         expect(close.mock.calls.map(([open]) => open)).toEqual([false])
         expect(before.stopped).toBe(1)
+        expect(c.getTranslateState().statusLine).not.toContain(STATUS_TEXT.listening)
         expect(c.getTranslateState()).toMatchObject({ running: false, busy: true })
         expect(c.active).toBe(true)
         before.final('Late.', 'en')
@@ -174,6 +177,25 @@ describe('TranslateController', () => {
       expect(c.active).toBe(false)
     },
   )
+
+  it('a late translation stop does not restore a corrected settings warning', async () => {
+    const { c, fb, setSettings } = setup()
+    await c.start()
+    const s = configured()
+    let release = () => {}
+    const wait = new Promise<boolean>((resolve) => {
+      release = () => resolve(true)
+    })
+    vi.spyOn(fb.bridge, 'audioControl').mockReturnValueOnce(wait)
+    setSettings(deleteRecord(s, 'stt', s.activeSttId ?? ''))
+    await tick()
+    setSettings(s)
+    release()
+    await settle(3)
+    expect(c.getTranslateState()).toMatchObject({ running: false, busy: false })
+    expect(c.getTranslateState().statusLine).not.toContain(STATUS_TEXT.settingsMissing)
+    await c.dispose()
+  })
 
   it('a pending STT replacement cannot start after translation stops', async () => {
     const { c, stts, setSettings } = setup()

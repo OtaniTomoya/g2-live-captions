@@ -34,12 +34,16 @@ export function MicSegment({ value, onChange }: { value: MicSource; onChange: (v
 /** Starts a session, saving the chosen mode / mic first; opens the live view. */
 export async function startFromPhone(env: Env, modeId: string, mic: MicSource): Promise<boolean> {
   const { store, controller, nav, overlays } = env
+  const signal = controller.startSignal
   try {
     const s = store.get().settings
     if (s.mic !== mic || (s.activeModeId !== modeId && !isCaptionsOnly({ id: modeId })))
       await store.update((x) => ({ ...x, mic, activeModeId: isCaptionsOnly({ id: modeId }) ? x.activeModeId : modeId }))
+    if (signal?.aborted) return false
     await controller.startSession({ modeId, mic })
+    if (signal?.aborted) return false
   } catch (e) {
+    if (signal?.aborted) return false
     overlays.toast(errorText(e, env), 'danger')
     return false
   }

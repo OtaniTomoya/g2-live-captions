@@ -277,7 +277,7 @@ export class TranslateController implements AppController {
 
   /** Starts translating. Rejects with a user-facing ja message. */
   async start(from: 'phone' | 'glasses' = 'phone'): Promise<void> {
-    if (this.running) return
+    if (this.running || this.disposed) return
     if (!this.d.bridge || !this.audio || !this.renderer) throw new Error(START_ERROR.noBridge)
     const refusal = this.d.refuse?.()
     if (refusal) throw new Error(refusal)
@@ -334,7 +334,7 @@ export class TranslateController implements AppController {
     // Not running: only retry a mic close that never confirmed (closeError keeps capture possibly open).
     if (!this.running) {
       if (this.audio?.current.kind === 'closeError' && !this.busy) {
-        await this.audio.stop()
+        await this.speech.stop(this.audio)
         this.changed()
       }
       return
@@ -350,14 +350,12 @@ export class TranslateController implements AppController {
     this.engine.stop()
     const closing = this.speech.stop(this.audio)
     this.sttKind = 'idle'
+    this.board = report(report(this.board, 'stt', null), 'llm', null)
     this.changed()
     try {
       await closing
     } finally {
-      if (gen === this.runGen) {
-        this.board = report(report(this.board, 'stt', null), 'llm', null)
-        this.busy = false
-      }
+      if (gen === this.runGen) this.busy = false
       this.changed()
     }
   }
@@ -437,9 +435,9 @@ export class TranslateController implements AppController {
   }
 
   async dispose(): Promise<void> {
-    await this.stop()
     this.disposed = true
     for (const u of this.unsubs.splice(0)) u()
+    await this.stop()
     this.renderer?.dispose()
   }
 
@@ -515,10 +513,7 @@ export class TranslateController implements AppController {
     this.settingsMic = s.mic
     if (!this.running) {
       this.mic = s.mic
-      if (
-        pickStatus(this.board)?.status.text === STATUS_TEXT.settingsMissing &&
-        validateSettings(s, 'translate').length === 0
-      )
+      if (this.board.settings?.text === STATUS_TEXT.settingsMissing && validateSettings(s, 'translate').length === 0)
         this.setStatus('settings', null)
       this.changed()
       return
@@ -529,8 +524,8 @@ export class TranslateController implements AppController {
     if (!r || validateSttRecord(translationSttRecord(r)).length > 0) {
       // Before stop(): the lens returns to main there, and this renderer is hidden from then on.
       this.d.onSettingsStop?.()
+      this.board = report(this.board, 'settings', { severity: 'error', text: STATUS_TEXT.settingsMissing })
       await this.stop()
-      this.setStatus('settings', { severity: 'error', text: STATUS_TEXT.settingsMissing })
       return
     }
     await Promise.all([

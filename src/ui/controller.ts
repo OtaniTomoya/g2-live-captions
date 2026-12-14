@@ -130,6 +130,8 @@ export type UiCueState = 'on' | 'quiet' | 'paused' | 'off'
 
 export interface AppController {
   readonly demo?: boolean
+  /** Aborted on exit, including while the phone saves the mic choice before Start. */
+  readonly startSignal?: AbortSignal
   getState(): ControllerState
   /** Called after every state change; returns unsubscribe. */
   subscribe(fn: () => void): () => void

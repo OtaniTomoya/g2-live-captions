@@ -135,6 +135,15 @@ async function say(env: Env, text: string) {
 }
 const lastAudio = (env: Env) => env.fb.audio.at(-1)
 
+function blockClose(env: Env) {
+  let release = () => {}
+  const wait = new Promise<boolean>((resolve) => {
+    release = () => resolve(true)
+  })
+  const control = vi.spyOn(env.fb.bridge, 'audioControl').mockReturnValueOnce(wait)
+  return { release, control }
+}
+
 function delayNextPage(env: Env) {
   const bridge = env.fb.bridge
   const rebuild = bridge.rebuildPageContainer.bind(bridge)
@@ -330,11 +339,7 @@ describe('pause / resume / background', () => {
       const socket = sdk.last
       socket.open()
       socket.results('確定分', { final: true })
-      let release = () => {}
-      const blocked = new Promise<boolean>((resolve) => {
-        release = () => resolve(true)
-      })
-      const close = vi.spyOn(env.fb.bridge, 'audioControl').mockReturnValueOnce(blocked)
+      const { release, control: close } = blockClose(env)
       let stop: Promise<void> | undefined
       if (action === 'pause') stop = env.c.pause()
       else if (action === 'end') stop = env.c.end()
@@ -385,11 +390,7 @@ describe('pause / resume / background', () => {
     const env = setup()
     await startPhone(env)
     const initial = env.stt()
-    let release = () => {}
-    const blocked = new Promise<boolean>((resolve) => {
-      release = () => resolve(true)
-    })
-    const control = vi.spyOn(env.fb.bridge, 'audioControl').mockReturnValueOnce(blocked)
+    const { release, control } = blockClose(env)
     const pause = env.c.pause()
     await settle()
     const resume = env.c.resume()
@@ -409,6 +410,114 @@ describe('pause / resume / background', () => {
     expect(env.stts).toHaveLength(2)
     expect(env.stt().stopped).toBe(0)
     expect(env.live()?.phase).toBe('live')
+  })
+
+  it('clears the listening status while a paused mic close is pending', async () => {
+    const env = setup()
+    await startPhone(env)
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.listening)
+    const { release } = blockClose(env)
+    const pause = env.c.pause()
+    try {
+      await settle()
+      expect(env.live()?.statusLine).not.toContain(STATUS_TEXT.listening)
+    } finally {
+      release()
+      await done(pause)
+    }
+  })
+
+  it.each(['system exit', 'abnormal exit', 'dispose'])(
+    '%s cancels starts and checks queued behind End',
+    async (action) => {
+      const env = setup()
+      await startPhone(env)
+      const { release } = blockClose(env)
+      const end = env.c.end()
+      await settle()
+      const pending = Promise.allSettled([
+        env.c.startSession({ modeId: 'conversation', mic: 'phone' }),
+        env.c.runSelfCheck(),
+      ])
+      const exit =
+        action === 'dispose'
+          ? env.c.dispose()
+          : env.fb.sys(
+              action === 'system exit' ? OsEventTypeList.SYSTEM_EXIT_EVENT : OsEventTypeList.ABNORMAL_EXIT_EVENT,
+            )
+      await settle()
+      release()
+      await finish(Promise.all([end, pending, exit]))
+      expect(env.stts).toHaveLength(1)
+      expect(env.fb.audio.filter((a) => a.open)).toHaveLength(1)
+      expect(env.c.getState()).toMatchObject({ live: null, selfCheck: null })
+      if (action !== 'dispose') {
+        await startPhone(env)
+        expect(env.live()?.phase).toBe('live')
+        expect(env.stts).toHaveLength(2)
+      }
+    },
+  )
+
+  it.each(['resume', 'start', 'check'])('a pending close retry keeps STT off before %s', async (action) => {
+    const env = setup()
+    await startPhone(env)
+    env.fb.setFailClose(true)
+    await finish(action === 'resume' ? env.c.pause() : env.c.end())
+    env.fb.setFailClose(false)
+    const { release, control } = blockClose(env)
+    const retry = env.c.retryMic()
+    await settle()
+    const next =
+      action === 'resume'
+        ? env.c.resume()
+        : action === 'check'
+          ? env.c.runSelfCheck()
+          : env.c.startSession({ modeId: 'conversation', mic: 'phone' })
+    try {
+      await settle()
+      expect(control.mock.calls.map(([open]) => open)).toEqual([false])
+      expect(env.stts).toHaveLength(1)
+    } finally {
+      release()
+      await settle()
+      if (action === 'check') env.c.cancelSelfCheck()
+      await finish(Promise.all([retry, next]))
+    }
+    expect(env.stts).toHaveLength(2)
+    if (action !== 'check') expect(env.live()?.phase).toBe('live')
+  })
+
+  it('dispose stops a check immediately even during a native mic open', async () => {
+    const env = setup()
+    env.fb.holdMicOpen()
+    const checking = env.c.runSelfCheck()
+    await settle()
+    expect(lastAudio(env)?.open).toBe(true)
+    const disposed = env.c.dispose()
+    try {
+      await settle()
+      expect(env.stt().stopped).toBe(1)
+    } finally {
+      env.fb.releaseMicOpen()
+      await finish(Promise.all([checking, disposed]))
+    }
+    expect(env.stt().stopped).toBe(1)
+    expect(env.transport.calls).toHaveLength(0)
+  })
+
+  it('dispose ignores setting changes while mic close is pending', async () => {
+    const env = setup()
+    await startPhone(env)
+    const { release } = blockClose(env)
+    const disposed = env.c.dispose()
+    const r = activeStt(env.settings())
+    if (!r) throw new Error('no STT')
+    env.setSettings(putRecord(env.settings(), 'stt', { ...r, model: 'nova-2' }))
+    release()
+    await done(disposed)
+    expect(env.stts).toHaveLength(1)
+    expect(env.stt().stopped).toBe(1)
   })
 
   it('pause stops capture before awaiting a slow checkpoint: no frames forwarded, no finals accepted meanwhile', async () => {

@@ -257,6 +257,8 @@ export class LifecycleController implements AppController {
   /** In-flight live mic switch: same-target calls join it; `prev` is the source confirmed before it. */
   private micSwitch: { run: Run; prev: MicSource; done: Promise<void> } | null = null
   private runGen = 0
+  private starts = new AbortController()
+  private closeRetry: Promise<void> | null = null
   private awaitingPage = false
   /** Active STT record unusable mid-run: STT and mic are down until settings are fixed. */
   private sttBlocked = false
@@ -691,10 +693,38 @@ export class LifecycleController implements AppController {
     }
   }
 
+  get startSignal(): AbortSignal {
+    return this.starts.signal
+  }
+
+  private cancelStarts(): void {
+    this.starts.abort(new Error('終了したため開始を取り消しました。'))
+    if (!this.disposed) this.starts = new AbortController()
+  }
+
+  /** Only a waiting request is cancelled. The save and the native close run to completion. */
+  private async waitForStart(signal: AbortSignal, work: Promise<unknown>): Promise<void> {
+    signal.throwIfAborted()
+    let cancel = () => {}
+    const stopped = new Promise<void>((resolve) => {
+      cancel = resolve
+    })
+    signal.addEventListener('abort', cancel, { once: true })
+    try {
+      await Promise.race([work, stopped])
+    } finally {
+      signal.removeEventListener('abort', cancel)
+    }
+  }
+
   /** Phone start (Start sheet / 字幕のみ) or glasses Start CLICK (always the glasses mic, I-135). */
   async startSession(opts: StartOptions, from: 'phone' | 'glasses' = 'phone'): Promise<void> {
     // The previous End may still be saving; if it fails, that session comes back paused (busy).
-    if (this.finalizing) await this.finalizing
+    const signal = this.startSignal
+    if (this.finalizing) await this.waitForStart(signal, this.finalizing)
+    if (!signal.aborted && this.idleCloseError) await this.waitForStart(signal, this.retryClose())
+    signal.throwIfAborted()
+    if (this.idleCloseError) throw new Error(REFUSAL.micClose)
     if (this.startHolds > 0) throw new Error(REFUSAL.deleting)
     if (this.d.translation?.active()) throw new Error(REFUSAL.translating)
     if (this.run) throw new Error(START_ERROR.busy)
@@ -839,6 +869,13 @@ export class LifecycleController implements AppController {
   async resume(from: 'phone' | 'glasses' = 'phone'): Promise<void> {
     const run = this.run
     if (!run || (run.phase !== 'paused' && run.phase !== 'interrupted')) return
+    if (this.audio.current.kind === 'closeError') {
+      const signal = this.startSignal
+      const previous = this.runGen
+      await this.waitForStart(signal, this.retryClose())
+      if (signal.aborted || previous !== this.runGen || this.run !== run || this.audio.current.kind === 'closeError')
+        return
+    }
     if (validateSettings(this.d.getSettings(), isCaptionsOnly(run.mode) ? null : 'cues').length > 0) {
       this.setStatus('settings', { severity: 'error', text: STATUS_TEXT.settingsMissing })
       this.lens.paused(this.lensSession(run))
@@ -905,16 +942,17 @@ export class LifecycleController implements AppController {
   }
 
   /** Glasses Start CLICK while idle with an unconfirmed close: retry the close only, start nothing. */
-  private async retryIdleClose(): Promise<boolean> {
-    if (!this.idleCloseError) return false
+  private async retryIdleClose(): Promise<void> {
     this.lens.idle()
     await this.retryClose()
-    return true
   }
 
   private async retryClose(): Promise<boolean> {
     if (this.audio.current.kind === 'closeError' && !this.check) {
-      await this.audio.stop()
+      this.closeRetry ??= this.speech.stop(this.audio).finally(() => {
+        this.closeRetry = null
+      })
+      await this.closeRetry
       this.changed()
     }
     return true
@@ -947,7 +985,7 @@ export class LifecycleController implements AppController {
           : await this.write(() => finalizeSession(this.d.db, run.id, this.now()))
       if (r === undefined) {
         this.board = report(this.board, 'db', { severity: 'error', text: STATUS_TEXT.saveFailed })
-        if (!this.run) {
+        if (!this.run && !this.disposed) {
           run.phase = 'paused'
           run.interruptedAt = null
           this.run = run
@@ -1011,6 +1049,7 @@ export class LifecycleController implements AppController {
     this.sttKind = 'idle'
     this.board = report(this.board, 'stt', null)
     this.lens.setFlags({ sttGaveUp: false, noInput: false })
+    this.changed()
     return closing
   }
 
@@ -1124,7 +1163,7 @@ export class LifecycleController implements AppController {
     if (run?.phase === 'live' && !this.awaitingPage && !this.sttBlocked) await this.audio.start(run.mic)
     else if (!run) await this.finalize('retry close')
     // Paused / interrupted / STT-blocked with an unconfirmed close: retry the close, never reopen.
-    else if (run.phase !== 'starting' && this.audio.current.kind === 'closeError') await this.audio.stop()
+    else if (run.phase !== 'starting' && this.audio.current.kind === 'closeError') await this.retryClose()
     this.changed()
   }
 
@@ -1482,6 +1521,7 @@ export class LifecycleController implements AppController {
 
   private async onLensInput(input: LensInput): Promise<void> {
     if (input.kind === 'lifecycle') {
+      if (input.event === 'systemExit' || input.event === 'abnormalExit') this.cancelStarts()
       if (input.event === 'systemExit') {
         await this.stopSelfCheck()
         await this.finalize('system exit')
@@ -1518,7 +1558,7 @@ export class LifecycleController implements AppController {
     try {
       switch (e.kind) {
         case 'startSession': {
-          if (await this.retryIdleClose()) return
+          if (this.idleCloseError) return await this.retryIdleClose()
           try {
             await this.startSession({ modeId: e.modeId, mic: 'glasses' }, 'glasses')
           } catch (err) {
@@ -1529,6 +1569,7 @@ export class LifecycleController implements AppController {
           return
         }
         case 'exitApp':
+          this.cancelStarts()
           await this.stopSelfCheck()
           await this.finalize('exit')
           await this.d.bridge.shutDownPageContainer(1)
@@ -1559,7 +1600,7 @@ export class LifecycleController implements AppController {
           await this.d.updateSettings((s) => ({ ...s, lensHintSeen: true }))
           return
         case 'startTranslation':
-          if (await this.retryIdleClose()) return
+          if (this.idleCloseError) return await this.retryIdleClose()
           try {
             await this.d.translation?.start()
           } catch (err) {
@@ -1601,7 +1642,11 @@ export class LifecycleController implements AppController {
   async runSelfCheck(): Promise<void> {
     if (this.startHolds > 0) throw new Error(REFUSAL.deleting)
     // End may still be closing/saving; if its save fails the session comes back paused (busy).
-    if (this.finalizing) await this.finalizing
+    const signal = this.startSignal
+    if (this.finalizing) await this.waitForStart(signal, this.finalizing)
+    if (!signal.aborted && this.idleCloseError) await this.waitForStart(signal, this.retryClose())
+    signal.throwIfAborted()
+    if (this.idleCloseError) throw new Error(REFUSAL.micClose)
     if (this.startHolds > 0) throw new Error(REFUSAL.deleting)
     if (this.run) throw new Error(SELF_CHECK_TEXT.busy)
     if (this.d.translation?.active()) throw new Error(REFUSAL.translating)
@@ -1799,11 +1844,12 @@ export class LifecycleController implements AppController {
 
   /** Closes everything (tests, page unload); does not finalize (same as process loss). */
   async dispose(): Promise<void> {
-    if (this.check) {
-      this.check.cancelled = true
-      this.check.abort.abort()
-    }
+    this.disposed = true
+    this.cancelStarts()
+    for (const u of this.unsubs.splice(0)) u()
+    if (this.check) this.cancelSelfCheck()
     const run = this.run
+    this.run = null
     ++this.runGen
     if (run?.heartbeatTimer) {
       clearTimeout(run.heartbeatTimer)
@@ -1813,8 +1859,6 @@ export class LifecycleController implements AppController {
     await Promise.all([this.stopResources(), run ? this.flush(run, true) : undefined])
     if (this.audio.current.kind === 'closeError') await this.audio.stop()
     await this.writes
-    this.disposed = true
-    for (const u of this.unsubs.splice(0)) u()
     this.lens.dispose()
     this.renderer.dispose()
   }
