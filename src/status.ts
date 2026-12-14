@@ -58,6 +58,7 @@ export const STATUS_TEXT = {
   sttGaveUp: '▲ 認識できず 長押しで再試行',
   micOff: '■ マイク停止中 長押しで再開',
   micError: '▲ マイクを開けません',
+  noAudio: '▲ 音声が届いていません',
   settingsMissing: '▲ 設定が未完了（スマホで設定）',
   keyNeeded: '▲ キーを入れ直してください',
   llmAnswering: '… AI 回答中',

@@ -1,7 +1,7 @@
 # SPEC v2 — g2-live-captions
 
-Status: **DRAFT v2.2, awaiting owner approval + Codex review. No implementation until approved.**
-Audience: agents. Owner does not read code. `src/`/`test/` are pre-v2 interface stubs; only §8 key binding and §5.5 status helpers stay as is, the rest is rewritten to this spec after approval.
+Status: **DRAFT v2.3, awaiting owner approval + Codex review. No implementation until approved.**
+Audience: agents. Owner does not read code. `src/`/`test/` are pre-v2 interface stubs; only §8 key binding and §5.8 status helpers stay as is, the rest is rewritten to this spec after approval.
 
 ## 0. Direction (owner decisions)
 - Reproduce the functionality and behaviour of IRIS (Even Hub app) as fully as possible, with a bring-your-own OpenAI-compatible model. Never copy IRIS code, name, logo, icons, images or wording.
@@ -19,7 +19,7 @@ Audience: agents. Owner does not read code. `src/`/`test/` are pre-v2 interface 
 - R8 Keep listening with phone locked/pocketed (I-137, device-verified); survive process loss with checkpoints; user's pause persists across lifecycle.
 - R9 Modes (built-in + custom), sessions saved locally (transcript + cues), captions-only mode.
 - R10 Polished UI on glasses and phone.
-P0 parity scope = rows/sub-rows marked P0 in PARITY.md (85 + 1 'P0 (verify)'). Mixed IRIS features are split into sub-rows with their own phase. Non-goals for P0: everything P1–P3, any backend.
+P0 parity scope = rows/sub-rows marked P0 in PARITY.md (85 + 1 'P0 (verify)'; every P0 row names its SPEC section). Mixed IRIS features are split into sub-rows with their own phase. Non-goals for P0: everything P1–P3, any backend.
 
 ## 2. Platform facts (Even Hub, verified 2026-12)
 | Item | Fact |
@@ -60,10 +60,12 @@ No backend in P0. Backend-dependent IRIS features (calendar proxy, audience Q&A,
 
 ## 5. Glasses UI (P0)
 ### 5.1 Screens
-- **Start**: current mode name + hint glyphs. SCROLL cycles modes (incl. "字幕のみ"), CLICK starts, DOUBLE_CLICK exits.
+- **Start** (idle): current mode name (with category) + hint glyphs. SCROLL cycles modes (incl. "字幕のみ"), CLICK starts, DOUBLE_CLICK exits via `shutDownPageContainer(1)` (OS exit confirm). First session ever: one hint card listing the three ways to get an answer (ask aloud and wait / scroll up → 直前の質問に答える / phone chip), dismissed by CLICK (I-037).
+- **Hint glyphs** (I-024): `・` tap, `‥` double-tap, `∧`/`∨` scroll up/down; glyph-advance tested, fallback `^`/`v`; glyph key shown in 設定 > about.
 - **Session**: cue area + optional transcript strip + status.
-- **Captions-only**: full-height captions with speaker labels, no AI.
+- **Captions-only**: full-height captions (text 1 capture, up to 9 lines at y=0 + status line), no AI, rules §5.5.
 - **Actions menu**: list, one item per scroll step.
+- **Prep note** (from actions menu, I-042): read-only view of the session prep note, paged like a long cue (CLICK next page, last page CLICK or DOUBLE_CLICK back to live). Empty note → item shows 「準備メモなし」 and is not selectable.
 - **History**: past cues of this session, newest first.
 - **Paused**: paused screen, aperture closed.
 
@@ -75,7 +77,7 @@ No backend in P0. Backend-dependent IRIS features (calendar proxy, audience Q&A,
 | Cue text | text 1 (capture) | y=0, 4 lines | line 1.. = cue; last line = trigger words (the question/claim) |
 | Status | text 2 | y=135, 1 line | `STATUS_TEXT` then mode name; composed by `composeStatus(status, mode, width)`: status text is never cut; mode name gets the remaining width, cut with `…`, omitted if < 2 chars fit; test at narrow/medium/wide with the longest status + a 30-char mode name |
 | Transcript strip | text 3 | y=180, 3 lines (setting: off/3 lines) | whole-word wrap, scrolls by line, new line per sentence, `> ` for self |
-Exact geometry finalized in `src/glasses/layout.ts` with tests (no overlap, fits, line counts).
+Long cues in narrow/medium widen to the next width only when the cue would need more than its pages at the current width ("just enough", I-012). Exact geometry finalized in `src/glasses/layout.ts` with tests (no overlap, fits, line counts).
 
 ### 5.3 Cue display rules
 - New cue does not replace a cue being read: queue (max 3); oldest dropped with count shown.
@@ -96,10 +98,23 @@ Exact geometry finalized in `src/glasses/layout.ts` with tests (no overlap, fits
 | History | back to live | newer | older | back | — |
 | Paused | resume | — | — | end (confirm) | — |
 | Captions | — | — | — | end (confirm) | if `sttGaveUp`: retry STT; else nothing |
-Actions menu items: quick actions (mode-defined, default "直前の質問に答える"), 要約, 一時停止, セッション終了 (confirm CLICK). Lens menu: cues pause 10 min / quiet cues / cues off / resume / STT reconnect.
+Actions menu items: quick actions (mode-defined, default "直前の質問に答える"), 準備メモ, 要約, 一時停止, セッション終了 (confirm CLICK). Lens menu: cues pause 10 min / quiet cues / cues off / resume / STT reconnect.
 Cue presentation states: `on` (generate+show+save), `quiet` (generate+save to session, not shown on lens; phone shows them), `paused` (no generation until timer ends, then `on`), `off` (no generation, no LLM calls). Default per setting (グラス表示 > 控えめ表示).
 
-### 5.5 Status arbitration
+### 5.5 Captions & transcript (strip and captions-only)
+- Width setting 字幕の幅: 狭い / 中 / 全幅, default 全幅 (I-013, I-030); separate from cue width; applies to the transcript strip and captions-only.
+- New line per sentence and per speaker change (I-064, I-065); self lines prefixed `> ` (speakerRole self); unknown speaker shown as other.
+- 自分の発言を隠す (default off, I-064): display-only; finals/partials with speakerRole `self` are not drawn in strip/captions-only; `unknown` is shown; transcript, cues and saved session still contain them.
+- Scroll by whole lines only; partial text replaces only its own last line (no reflow of earlier lines). Dimming via Q6 if firmware allows, else plain.
+- Clear after quiet: §5.3.
+
+### 5.6 Lens write pacing (I-038)
+One writer queue per container; updates coalesced (latest wins) and sent at most every 150 ms per container and never concurrently; image (aperture) updates at most 4/s (Q7). Writes that fail are retried once then reported as status warn.
+
+### 5.7 No-input indication (I-003)
+While recording: no PCM frames for 3 s → aperture `no-input` (solid circle) + status `noAudio` (mic source); frames but STT not open → stt status. Questions detected just before a gap stay in the question queue and are retried when input returns.
+
+### 5.8 Status arbitration
 Sources mic > stt > settings > llm; error > warn > info; error sticky until recovery. `src/status.ts`.
 
 ## 6. Cue engine (P0)
@@ -113,6 +128,10 @@ Sources mic > stt > settings > llm; error > warn > info; error sticky until reco
 - Input: system prompt (mode) + **clock context** built per request (device local date/time ISO 8601 with UTC offset, weekday, IANA time zone from `Intl.DateTimeFormat().resolvedOptions().timeZone`; time-zone conversions are asked to use IANA names so DST follows the date) + prep note + running summary (≤ 1200 chars) + **unsummarized buffer** (all finals not yet folded into the summary, plus partial). When the buffer exceeds 1500 chars, the oldest 1000 chars are folded into the summary by a summary request before they leave the buffer; buffer hard cap 3000 chars (if summary requests fail, oldest text is dropped with status warn). Nothing leaves the context without being summarized first.
 - Output: JSON `{cue: null | {type, text, trigger}}` validated with zod. Use `response_format` json_schema when endpoint supports it (setting), else json_object/prompt; invalid → content never shown; status `llmError` (warn, short) immediately on the first failure, cleared by the next valid response; 3 in a row → error severity. Recovery is automatic: the next trigger (or flush 3 s later) sends a new request; no gesture retries a failed cue. A failed quick action shows `llmError` and is rerun from the actions menu. `STATUS_TEXT.llmError` says exactly this (`▲ AI 失敗 次の発言で再試行`).
 - Question queue: questions detected while a request is in flight are kept (max 3).
+- Cadence (I-069): at most one cue request in flight; triggers arriving during it are coalesced into one follow-up check after it ends (queued questions first); in fast conversation this paces checks to ≥ 4 s apart.
+- Silence rule (I-067): prompt requires `cue: null` for statements, small talk and anything not useful; questions are answered only after the utterance ends.
+- History labels: every cue in history carries its type label (e.g. `［回答］`, `［補足］`, `［訂正］`), quick actions their action label (I-008).
+- Answer that (I-082): answers from transcript + model knowledge; web search joins when I-072 (P1) lands.
 - Fact-check only high-confidence false claims; no opinions.
 - Quick actions: one request, streamed into cue area, same paging.
 - Language: transcript in source language, cues in output language setting (default ja).
@@ -120,7 +139,7 @@ Sources mic > stt > settings > llm; error > warn > info; error sticky until reco
 - LLM deadline: `AbortSignal.any([user, AbortSignal.timeout(30 s)])` passed to SDK and kept through stream consumption; cleaned up on finish. No auto retry.
 
 ## 7. Modes (P0)
-Mode name max 16 chars (lens shows it cut per §5.2). Built-in (own wording): 会話 (meetings: answers, gentle corrections, follow-ups), 傾聴 (one person: few cues), 講義 (define terms, names, recaps, never prompt to speak), 討論 (fallacies, fact-checks), 字幕のみ (no AI; **never persisted** regardless of settings: no session row, no checkpoints, transcript only in memory). Custom: name, purpose line, cue types on/off, silence prompt on/off (default off), recap interval, prep note, quick actions (label + prompt), output language, "保存しない". Reorder by drag. Sessions tagged by mode.
+Mode name max 16 chars (lens shows it cut per §5.2). Built-in (own wording): 会話 (meetings: answers, gentle corrections, follow-ups), 傾聴 (one person: few cues), 講義 (define terms, names, recaps, never prompt to speak), 討論 (fallacies, fact-checks), 字幕のみ (no AI; **never persisted** regardless of settings: no session row, no checkpoints, transcript only in memory). Custom: name, category (groups the mode list on Home and Start, I-092), purpose line, cue types on/off, silence prompt on/off (default off), recap interval, prep note, quick actions (label + prompt), output language, "保存しない". Reorder by drag. Sessions tagged by mode. "保存しない": cues as usual, nothing saved (explicit memories/to-dos are P1 features and follow I-095 then).
 
 ## 8. Providers, keys, whitelist
 - Whitelist (packaged): Deepgram (https/wss), OpenAI, OpenRouter, Groq, DeepSeek, Together, Fireworks, x.ai, Google Gemini OpenAI-compat (generativelanguage.googleapis.com), Anthropic OpenAI-compat. Each verified for CORS before release; failing ones removed.
@@ -138,6 +157,8 @@ Mode name max 16 chars (lens shows it cut per §5.2). Built-in (own wording): �
 - Checkpoints: live session row in Dexie created at start; each final segment and each cue appended (debounced ≤ 2 s); state (mode, cue state, summary, recordingDesired) saved on change. After process loss, app start finds an unfinished session < 15 min old → glasses/phone offer 再開 (same session id) or 終了 (finalize). Older → finalized automatically.
 - End: finalize the row. Finalization (set `endedAt`, run once, idempotent by session id) is triggered by: End (phone/actions menu/paused DOUBLE_CLICK), app exit by DOUBLE_CLICK on Start (`shutDownPageContainer`), and `SYSTEM_EXIT_EVENT` (glasses display closed; I-140). `ABNORMAL_EXIT_EVENT` and process loss do NOT finalize: the row stays unfinished for the restore offer. Sessions with no finals and no cues are deleted instead of saved. "保存しない" modes and 字幕のみ: no row, no checkpoints (process loss = data gone, by design).
 - Exit: close everything, `audioControl(false)`.
+- Mic open (I-135): warm-up; on failure retry twice (1 s apart) then `micError`.
+- Pause (I-138): persists across app close; Home shows Paused card (再開 / 終了); one continuous transcript per session.
 
 Mic source: setting default グラス. Phone-started sessions use the setting; glasses-started sessions always use the glasses mic (I-135). Switching mid-session restarts audio only (STT stream kept).
 
@@ -145,14 +166,23 @@ Mic source: setting default グラス. Phone-started sessions use the setting; g
 Tabs: ホーム / 会話 / 設定.
 - ホーム: one Start button + mode line + prep note field + mic source toggle (グラス/スマホ); Paused/Interrupted card (再開 / 終了); live session view (status, cues list, transcript, quick-action chips, pause/end, minimize).
 - 会話: session list by mode, detail (transcript, cues, plain-text export/copy, delete).
-- 設定: 動作チェック, AI (provider list: add/select/edit/delete records; base URL, API style, model, key, test), 音声認識 (base URL, model, language, key, test, **マイク: グラス / スマホ**), モード, グラス表示 (cue width, transcript strip, cue hold time, 字幕を消す), 費用上限, 外観, データ削除, デバッグログ, about. Onboarding: enter keys + test, then first session hint.
+- 設定: 動作チェック, AI (provider list: add/select/edit/delete records; base URL, API style, model, key, test), 音声認識 (base URL, model, language, key, test, **マイク: グラス / スマホ**), モード, グラス表示 (cue width, transcript strip, cue hold time; 字幕: 字幕の幅, 字幕を消す, 自分の発言を隠す — I-060), 費用上限, 外観, データ削除, デバッグログ, about. Onboarding: enter keys + test, then first session hint.
+- Start (I-099, I-134a): Home Start opens a small sheet (mode, prep note, mic source, 開始). Glasses CLICK on Start starts with the current mode and saved prep note.
+- Home also shows: 字幕のみ shortcut (I-098c); one-line 更新のお知らせ after a version change, dismissible (I-098a).
+- Live session view (I-056a, I-100a): lens-look status line (same text as glasses), tabs キュー / 文字起こし, quick-action chips, pause, end, cue state control (オン / 控えめ / 10分停止 / オフ), minimize (back to Home with a live banner), no-audio warning (§5.7) and mic failure alert with fix.
+- Session detail: transcript as one line per speaker turn, paragraphs for long turns (I-152); cues with labels; per-session cost (I-147).
+- 設定 > AI / 音声認識 list each provider record as one row with chip 接続済み / 未設定 / キーが必要 (I-111); tap = details.
+- 音声認識 language (I-126a): 日本語 (default) / pinned other language / 自動（多言語, Deepgram `multi`）for two languages in one session.
+- 外観: ライト / ダーク / 自動 (I-112).
+- データ削除: deletes sessions, modes, settings and keys after confirm (I-146).
+- Onboarding (I-114, own-keys path only): short intro, enter keys, 動作チェック, three ways to ask.
 Rules: zod-validated inline errors, save disabled until valid, key fields show "保存済み" not the key, toasts for results, no raw stacks.
 
 ## 12. Cost (2026-12 public prices)
 Deepgram Nova-3 $0.0048/min ≈ $0.29/h. Cue checks ≤ 15/min × ~1.5k tokens: gpt-6-luna ≈ $0.15/h; larger models scale linearly (shown live on phone).
 
 ## 13. Acceptance (device, P0)
-A1 captions-only shows Japanese captions with speaker marks. A2 question in conversation → answer cue within ~5 s, trigger line shown. A3 statement/small talk → no cue. A4 quick action from actions menu streams result; long result pages with CLICK. A5 switch to OpenRouter base URL + model → next cue uses it. A6 non-whitelisted origin rejected inline. A7 wrong STT key → `sttGaveUp` ≤ 60 s, no further connects. A8 LLM endpoint stalls after headers → timeout status at 30 s. A9 pause → lock → unlock: no audio/STT until resume. A10 session saved and visible on phone; 保存しない mode saves nothing. A11 cost cap reached → cues stop, captions continue. A12 phone locked + pocketed 2 min while talking → transcript continuous (or limitation recorded). A13 字幕のみ end → no stored session. A14 short question 「何時ですか？」 then silence → answer cue. A15 silence prompt on, 30 s quiet → one prompt; recap interval fires and covers since last recap after pause/resume. A16 quiet cues → nothing on lens, cues visible on phone and in saved session. A17 kill app mid-session, restart within 15 min → resume same session with transcript+cues. A18 mic set to スマホ → captions come from phone mic; glasses-started session uses glasses mic. A19 captions-only with bad STT key → sttGaveUp → LONG_PRESS retries. A20 malformed cue JSON → status warn on first failure, nothing shown. A21 quick action result shows its label on lens and in history. A22 question at minute 3 about a fact said at 0:30 → answer uses it. A23 OpenAI → OpenRouter → OpenAI switch → OpenAI works without re-entering its key. A24 close the glasses app display mid-session → session finalized once; next launch offers no resume. A25 custom mode with a 16-char name + longest status → status fully readable at all widths. A26 動作チェック with mic muted → fails at mic stage with fix text; with wrong STT language → fails at STT stage. A27 字幕を消す=5秒 → captions blank 5 s after speech stops, reappear on next speech. A28 90 s silence then speech → captions resume without sttGaveUp. A29 malformed cue JSON then next utterance → new request, valid cue clears the warn. A30 「今何時？」 → cue gives the device's current local time. A31 「ニューヨークは今何時？」 asked in summer and in winter → offset differs by DST (−13 h vs −14 h from JST).
+A1 captions-only shows Japanese captions with speaker marks. A2 question in conversation → answer cue within ~5 s, trigger line shown. A3 statement/small talk → no cue. A4 quick action from actions menu streams result; long result pages with CLICK. A5 switch to OpenRouter base URL + model → next cue uses it. A6 non-whitelisted origin rejected inline. A7 wrong STT key → `sttGaveUp` ≤ 60 s, no further connects. A8 LLM endpoint stalls after headers → timeout status at 30 s. A9 pause → lock → unlock: no audio/STT until resume. A10 session saved and visible on phone; 保存しない mode saves nothing. A11 cost cap reached → cues stop, captions continue. A12 phone locked + pocketed 2 min while talking → transcript continuous (or limitation recorded). A13 字幕のみ end → no stored session. A14 short question 「何時ですか？」 then silence → answer cue. A15 silence prompt on, 30 s quiet → one prompt; recap interval fires and covers since last recap after pause/resume. A16 quiet cues → nothing on lens, cues visible on phone and in saved session. A17 kill app mid-session, restart within 15 min → resume same session with transcript+cues. A18 mic set to スマホ → captions come from phone mic; glasses-started session uses glasses mic. A19 captions-only with bad STT key → sttGaveUp → LONG_PRESS retries. A20 malformed cue JSON → status warn on first failure, nothing shown. A21 quick action result shows its label on lens and in history. A22 question at minute 3 about a fact said at 0:30 → answer uses it. A23 OpenAI → OpenRouter → OpenAI switch → OpenAI works without re-entering its key. A24 close the glasses app display mid-session → session finalized once; next launch offers no resume. A25 custom mode with a 16-char name + longest status → status fully readable at all widths. A26 動作チェック with mic muted → fails at mic stage with fix text; with wrong STT language → fails at STT stage. A27 字幕を消す=5秒 → captions blank 5 s after speech stops, reappear on next speech. A28 90 s silence then speech → captions resume without sttGaveUp. A29 malformed cue JSON then next utterance → new request, valid cue clears the warn. A30 「今何時？」 → cue gives the device's current local time. A32 字幕の幅=狭い → strip and captions-only use the narrow column, cue width unchanged. A33 自分の発言を隠す on → own words not on lens but in saved transcript. A34 actions menu → 準備メモ shows the note paged, back to live. A35 cut glasses audio 3 s → aperture solid + 音声なし status. A31 「ニューヨークは今何時？」 asked in summer and in winter → offset differs by DST (−13 h vs −14 h from JST).
 
 ## 14. Decisions for owner
 - D1 Phase plan in PARITY.md (P0 first, then P1…).
