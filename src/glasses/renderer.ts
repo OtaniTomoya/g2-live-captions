@@ -160,6 +160,11 @@ export class GlassesRenderer {
     this.pageBusy = true
     void this.runPage().finally(() => {
       this.pageBusy = false
+      // show() calls made between runPage's last check and here only set pageDirty (e.g. from whenCreated().then).
+      const d = this.desired
+      if (this.pageDirty && !this.disposed && d && (!this.created || d.layout.key !== this.shownKey)) this.requestPage()
+      else if (this.pageDirty && !this.disposed && d) this.pushContents(d)
+      this.pageDirty = false
     })
   }
 

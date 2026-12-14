@@ -103,6 +103,18 @@ describe('GlassesRenderer', () => {
     r.dispose()
   })
 
+  it('a page change requested from whenCreated().then is not stranded', async () => {
+    const f = fakeBridge()
+    const r = new GlassesRenderer(f.bridge)
+    const start: Frame = { layout: startLayout(), text: { main: 'm' }, images: {} }
+    void r.whenCreated().then(() => r.show(session('x')))
+    r.show(start)
+    await vi.advanceTimersByTimeAsync(500)
+    expect(f.calls.filter((c) => c.t === 'create')).toHaveLength(1)
+    expect(f.calls.filter((c) => c.t === 'rebuild')).toHaveLength(1)
+    r.dispose()
+  })
+
   it('images are sent after create/rebuild (never part of the payload) and paced ≤ 4/s', async () => {
     const f = fakeBridge()
     const r = new GlassesRenderer(f.bridge)
