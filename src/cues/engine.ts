@@ -574,9 +574,15 @@ export class CueEngine {
     this.deps.emit({ type: 'context', summary: this.ctx.checkpoint, lastRecapAt: this.lastRecapAt })
   }
 
-  /** Preflight + session cap + daily cap, serialized so concurrent requests cannot overshoot. */
+  /**
+   * Preflight + session cap + daily cap, serialized so concurrent requests cannot overshoot.
+   * Bound to the session that asked: once it ends (also during the usage-store awaits) the
+   * reservation fails without touching the next session's counters or status.
+   */
   private reserve(kind: LlmKind): Promise<boolean> {
+    const g = this.gen
     const run = async (): Promise<boolean> => {
+      if (g !== this.gen) return false
       const pre = this.deps.transport.preflight()
       if (pre !== null) {
         this.fail(kind, new LlmError(pre, pre))
@@ -586,11 +592,14 @@ export class CueEngine {
       if (this.sessionCalls >= caps.sessionCalls) return this.setCapped(true)
       const t = this.now()
       try {
-        if ((await usageOn(this.deps.db, t)).llmCalls >= caps.dailyCalls) return this.setCapped(true)
+        const used = (await usageOn(this.deps.db, t)).llmCalls
+        if (g !== this.gen) return false
+        if (used >= caps.dailyCalls) return this.setCapped(true)
         await addUsage(this.deps.db, t, 1, 0)
       } catch {
         // Usage store unavailable: the session cap still bounds cost.
       }
+      if (g !== this.gen) return false
       this.sessionCalls++
       this.deps.emit({ type: 'usage', sessionCalls: this.sessionCalls })
       this.setCapped(false)
@@ -726,13 +735,15 @@ export class CueEngine {
     const failed = (reason: LlmFailure) => {
       if (g === this.gen) this.deps.emit({ type: 'actionFailed', id, reason })
     }
-    if (!(await this.reserve('action'))) return failed(this.capped ? 'cap' : (this.blocked ?? 'config'))
-    if (g !== this.gen || ac.signal.aborted) return failed('aborted')
-    this.streaming = true
-    this.pushStatus()
-    this.deps.emit({ type: 'action', cue: { ...base, text: '', streaming: true } })
-    const rev = this.settingsRev
+    let rev = this.settingsRev
     try {
+      // Inside try: a rejected/cancelled replacement still clears action state in finally.
+      if (!(await this.reserve('action'))) return failed(this.capped ? 'cap' : (this.blocked ?? 'config'))
+      if (g !== this.gen || ac.signal.aborted) return failed('aborted')
+      this.streaming = true
+      this.pushStatus()
+      this.deps.emit({ type: 'action', cue: { ...base, text: '', streaming: true } })
+      rev = this.settingsRev
       const text = (
         await this.deps.transport.stream(
           {

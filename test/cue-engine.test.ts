@@ -402,6 +402,23 @@ describe('caps (A11)', () => {
     expect((await usageOn(db, Date.now())).llmCalls).toBe(5)
   })
 
+  it("a reservation of an ended session never spends the next session's cap", async () => {
+    caps.sessionCalls = 1
+    startEngine()
+    void engine.runAction({ label: '回答', prompt: 'p' })
+    // Reservation is now awaiting the usage store (real macrotask); the session ends and another starts.
+    await vi.advanceTimersByTimeAsync(0)
+    engine.stop()
+    startEngine({ sessionId: 's2' })
+    await settle()
+    expect(engine.calls).toBe(0)
+    expect(of('usage')).toHaveLength(0)
+    expect(lastStatus()).toBeNull()
+    await utter('何時ですか？')
+    expect(t.cue('cue')).toHaveLength(1)
+    expect(engine.calls).toBe(1)
+  })
+
   it('resumed session counts earlier calls', async () => {
     caps.sessionCalls = 3
     startEngine({ sessionCalls: 3 })
@@ -637,6 +654,23 @@ describe('quick actions (A4, A21)', () => {
     startEngine({ mode: CAPTIONS_ONLY })
     await engine.runSummary()
     expect(t.calls).toHaveLength(0)
+  })
+
+  it('a replacement action rejected at preflight does not leave the answering status behind', async () => {
+    startEngine()
+    const d = deferred()
+    t.replies.push(d.promise)
+    void engine.runAction({ label: 'A', prompt: 'p' })
+    await settle()
+    expect(lastStatus()?.text).toBe(STATUS_TEXT.llmAnswering)
+    t.pre = 'noKey'
+    await engine.runAction({ label: 'B', prompt: 'p' })
+    d.reject(new LlmError('aborted', 'aborted'))
+    await settle()
+    expect(lastStatus()?.text).toBe(STATUS_TEXT.keyNeeded)
+    t.pre = null
+    engine.settingsChanged()
+    expect(lastStatus()).toBeNull()
   })
 
   it('cap applies to actions', async () => {
