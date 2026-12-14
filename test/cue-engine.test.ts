@@ -579,6 +579,56 @@ describe('recap boundary (I-076)', () => {
     expect(since).toMatch(/^FACT3\.+$/)
   })
 
+  /** First recap in flight (covers seq 1); seqs 2–3 arrive and fold before it completes. */
+  async function foldDuringFirstRecap() {
+    startEngine({ mode: mode('lecture') })
+    await utter('光合成とは植物が光で糖を作る反応のことで、とても重要です。')
+    await advance(4000)
+    const d = deferred()
+    t.replies.push(d.promise)
+    await advance(10 * 60_000 - 4000)
+    expect(t.calls.at(-1)!.call.user).toContain('Task: give a recap cue')
+    t.replies.push('S1.', 'S2.')
+    final('2'.repeat(1000))
+    final('3'.repeat(600))
+    await settle()
+    const s = t.cue('summary')
+    // The pending recap's boundary holds: seq 1 and seq 2 never share a summary.
+    expect(s.map((c) => c.call.user.includes('光合成'))).toEqual([true, false])
+    expect(s[0]!.call.user).not.toContain('2222')
+    expect(s[1]!.call.user).toContain('2222')
+    expect(s[1]!.call.user).not.toContain('3333')
+    // No recap yet: a checkpoint keeps both parts, unmarked.
+    expect(of('context').at(-1)?.summary).toBe('S1.\nS2.')
+    return d
+  }
+
+  it('speech folded while the first recap is in flight stays in the next recap', async () => {
+    const d = await foldDuringFirstRecap()
+    d.resolve(cueJson('recap', '光合成の定義'))
+    await settle()
+    expect(of('context').at(-1)?.summary).toBe('S1.\n-- last recap --\nS2.')
+    t.replies.push(cueJson('recap', '次'))
+    await advance(10 * 60_000)
+    const u = t.cue('cue').at(-1)!.call.user
+    expect(u).toContain('Task: give a recap cue')
+    expect(u).toContain('Summary of earlier conversation:\nS1.\n\n')
+    expect(u).toContain('-- last recap --\n(summary) S2.\nOther: 3333')
+  })
+
+  it('a failed first recap leaves no marker: speech folded meanwhile stays earlier conversation', async () => {
+    const d = await foldDuringFirstRecap()
+    d.reject(new LlmError('network', 'network'))
+    await settle()
+    expect(engine.snapshot().summary).toBe('S1.\nS2.')
+    t.replies.push(cueJson('recap', '次'))
+    await advance(10 * 60_000)
+    const u = t.cue('cue').at(-1)!.call.user
+    expect(u).toContain('Task: give a recap cue')
+    expect(u).toContain('Summary of earlier conversation:\nS1.\nS2.\n\n')
+    expect(u).not.toContain('-- last recap --\n')
+  })
+
   it('checkpoint keeps the since-recap summary across a restore', async () => {
     startEngine({ mode: mode('lecture'), summary: 'OLD.\n-- last recap --\nNEW.', lastRecapAt: T0 - 60_000 })
     t.replies.push(cueJson('recap', '呼吸'))

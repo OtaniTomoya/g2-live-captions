@@ -7,7 +7,9 @@ import { type ContextEntry, RECAP_MARK, SUMMARY_MAX_CHARS } from './prompts'
  * summary request) before they leave. Hard cap 3000 chars: only then is the oldest text dropped
  * unsummarized (caller reports it). After a recap, folds never cross the recap boundary and speech
  * after it is folded into a separate since-recap summary, so a recap never skips folded speech;
- * once covered, it is merged into the earlier summary by a summary request (`foldJob`).
+ * once covered, it is merged into the earlier summary by a summary request (`foldJob`). A first recap
+ * in flight already holds its boundary for folds (`beginRecap`); if it fails, the since part counts
+ * as earlier speech again.
  * Pure data structure, no I/O.
  */
 
@@ -47,26 +49,33 @@ export class ContextWindow {
   /** Entries with seq > this are after the last recap. */
   private recapSeq = 0
   private recapped = false
+  /** Seq captured by a first recap still in flight (null: none). */
+  private pendingSeq: number | null = null
   /** Folded speech after a recap, through seq `sinceSeq`; covered once a recap reaches that seq. */
   private since = ''
   private sinceSeq = 0
 
   private isAfter(seq: number): boolean {
-    return this.recapped && seq > this.recapSeq
+    return this.recapped ? seq > this.recapSeq : this.pendingSeq !== null && seq > this.pendingSeq
   }
 
   private sinceCovered(): boolean {
-    return this.sinceSeq <= this.recapSeq
+    return (!this.recapped && this.pendingSeq === null) || this.sinceSeq <= this.recapSeq
+  }
+
+  /** Since part shown after the marker; never before a completed recap. */
+  private sinceShown(): boolean {
+    return this.recapped && !this.sinceCovered()
   }
 
   /** Summary shown before the transcript: everything folded that the last recap covered. */
   get earlierSummary(): string {
-    return this.sinceCovered() ? join(this.summary, this.since) : this.summary
+    return this.sinceShown() ? this.summary : join(this.summary, this.since)
   }
 
   /** Folded speech after the last recap ('' if none). */
   get sinceSummary(): string {
-    return this.sinceCovered() ? '' : this.since
+    return this.sinceShown() ? this.since : ''
   }
 
   /** One string for SessionState.summary; `restore` splits it again. */
@@ -175,10 +184,21 @@ export class ContextWindow {
     return dropped
   }
 
+  /** A recap request covering finals up to `throughSeq` was sent; folds keep that boundary. */
+  beginRecap(throughSeq: number): void {
+    if (!this.recapped) this.pendingSeq = throughSeq
+  }
+
+  /** The recap request ended without `markRecap` (failed/aborted): drop its boundary. */
+  endRecap(): void {
+    this.pendingSeq = null
+  }
+
   /** Marks finals up to `throughSeq` (default: all so far) as covered by a recap. */
   markRecap(throughSeq = this.lastSeq): void {
     this.recapSeq = Math.max(this.recapSeq, throughSeq)
     this.recapped = true
+    this.pendingSeq = null
   }
 
   get hadRecap(): boolean {
