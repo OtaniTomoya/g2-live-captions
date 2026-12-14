@@ -255,7 +255,7 @@ export class TranslateController implements AppController {
     const refusal = this.d.refuse?.()
     if (refusal) throw new Error(refusal)
     const settings = this.d.getSettings()
-    if (validateSettings(settings, true).length > 0) {
+    if (validateSettings(settings, 'translate').length > 0) {
       this.setStatus('settings', { severity: 'error', text: STATUS_TEXT.settingsMissing })
       throw new Error(START_ERROR.settings)
     }
@@ -486,7 +486,10 @@ export class TranslateController implements AppController {
     this.settingsMic = s.mic
     if (!this.running) {
       this.mic = s.mic
-      if (pickStatus(this.board)?.status.text === STATUS_TEXT.settingsMissing && validateSettings(s, true).length === 0)
+      if (
+        pickStatus(this.board)?.status.text === STATUS_TEXT.settingsMissing &&
+        validateSettings(s, 'translate').length === 0
+      )
         this.setStatus('settings', null)
       this.changed()
       return

@@ -59,7 +59,7 @@ export function StartSheet({ close, initialModeId }: { close: () => void; initia
   const [mic, setMic] = useState<MicSource>(settings.mic)
   const [busy, setBusy] = useState(false)
   const captions = isCaptionsOnly({ id: modeId })
-  const issues = validateSettings(settings, !captions)
+  const issues = validateSettings(settings, captions ? null : 'cues')
 
   return (
     <>

@@ -95,7 +95,7 @@ export class FakeController implements AppController {
     this.record('startSession', opts)
     const mode = this.mode(opts.modeId)
     if (!mode) throw new Error('モードが見つかりません')
-    const issues = validateSettings(this.deps.getSettings(), !isCaptionsOnly(mode))
+    const issues = validateSettings(this.deps.getSettings(), isCaptionsOnly(mode) ? null : 'cues')
     if (issues.length > 0) throw new Error('設定が未完了です。設定タブで接続先とキーを確認してください')
     const live: LiveSession = {
       id: `s-${Date.now().toString(36)}`,

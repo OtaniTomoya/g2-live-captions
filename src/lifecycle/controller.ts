@@ -603,7 +603,7 @@ export class LifecycleController implements AppController {
       : this.d.getModes().find((m) => m.id === opts.modeId)
     if (!mode) throw new Error(START_ERROR.mode)
     const settings = this.d.getSettings()
-    if (validateSettings(settings, !isCaptionsOnly(mode)).length > 0) {
+    if (validateSettings(settings, isCaptionsOnly(mode) ? null : 'cues').length > 0) {
       this.setStatus('settings', { severity: 'error', text: STATUS_TEXT.settingsMissing })
       throw new Error(START_ERROR.settings)
     }
@@ -734,7 +734,7 @@ export class LifecycleController implements AppController {
   async resume(from: 'phone' | 'glasses' = 'phone'): Promise<void> {
     const run = this.run
     if (!run || (run.phase !== 'paused' && run.phase !== 'interrupted')) return
-    if (validateSettings(this.d.getSettings(), !isCaptionsOnly(run.mode)).length > 0) {
+    if (validateSettings(this.d.getSettings(), isCaptionsOnly(run.mode) ? null : 'cues').length > 0) {
       this.setStatus('settings', { severity: 'error', text: STATUS_TEXT.settingsMissing })
       this.lens.paused(this.lensSession(run))
       throw new Error(START_ERROR.settings)
@@ -1256,7 +1256,7 @@ export class LifecycleController implements AppController {
     this.settingsMic = s.mic
     const run = this.run
     if (!run) {
-      if (this.board.settings?.text === STATUS_TEXT.settingsMissing && validateSettings(s, false).length === 0)
+      if (this.board.settings?.text === STATUS_TEXT.settingsMissing && validateSettings(s, null).length === 0)
         this.setStatus('settings', null)
       else this.changed()
       return

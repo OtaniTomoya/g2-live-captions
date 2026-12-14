@@ -2,8 +2,10 @@ import 'fake-indexeddb/auto'
 import type { VNode } from 'preact'
 import {
   DEFAULT_SETTINGS,
+  deleteRecord,
   editRecordEndpoint,
   type KeyValueStore,
+  type LlmUse,
   putRecord,
   SETTINGS_STORAGE_KEY,
   type Settings,
@@ -45,6 +47,24 @@ export function configured(patch: Partial<Settings> = {}): Settings {
   s = putRecord(s, 'llm', { ...editRecordEndpoint(llm, llm.endpoint.baseUrl, FAKE_LLM_KEY), model: 'test-model' })
   s = putRecord(s, 'stt', editRecordEndpoint(stt, stt.endpoint.baseUrl, FAKE_STT_KEY))
   return { ...s, ...patch }
+}
+
+/**
+ * `use` on its own record (copy of the default AI, id `llm-own`, key cleared when `keyless`);
+ * `dropDefault` deletes the default record (activeLlmId → null). SPEC §8.1.
+ */
+export function ownUseRecord(s: Settings, use: LlmUse, o: { keyless?: boolean; dropDefault?: boolean } = {}): Settings {
+  const def = s.llmProviders.find((r) => r.id === s.activeLlmId)
+  if (!def) throw new Error('no default llm')
+  const own = {
+    ...def,
+    id: 'llm-own',
+    label: '専用',
+    endpoint: o.keyless ? { ...def.endpoint, apiKey: '' } : def.endpoint,
+  }
+  let next = putRecord(s, 'llm', own)
+  next = { ...next, llmUse: { ...next.llmUse, [use]: { recordId: own.id, model: null, effort: null } } }
+  return o.dropDefault ? deleteRecord(next, 'llm', def.id) : next
 }
 
 export interface FakeOverlays extends Overlays {

@@ -19,6 +19,7 @@ import {
   type FakeOverlays,
   fakeOverlays,
   memStore,
+  ownUseRecord,
   settle,
 } from './helpers/ui'
 
@@ -132,6 +133,22 @@ describe('full app phone UI: 翻訳 tab', () => {
     expect(disabled($('[data-testid="tr-toggle"]'))).toBe(true)
     await click($('[data-testid="tr-setup-llm"]'))
     expect($('[data-testid="provider-list"]')).toBeTruthy()
+  })
+
+  it('Start follows the translation AI (SPEC §8.1): own valid record without a default → enabled', async () => {
+    const h = await translateHarness(ownUseRecord(configured(), 'translate', { dropDefault: true }))
+    expect(document.querySelector('[data-testid="tr-setup-llm"]')).toBeNull()
+    expect(disabled($('[data-testid="tr-toggle"]'))).toBe(false)
+    expect(document.body.textContent).toContain('AI: 専用')
+    await click($('[data-testid="tr-toggle"]'))
+    await settle()
+    expect(h.translate.getTranslateState().running).toBe(true)
+  })
+
+  it('Start follows the translation AI: own record without a key → setup card, disabled', async () => {
+    await translateHarness(ownUseRecord(configured(), 'translate', { keyless: true }))
+    expect($('[data-testid="tr-setup-llm"]')).toBeTruthy()
+    expect(disabled($('[data-testid="tr-toggle"]'))).toBe(true)
   })
 
   it('outside the Even app: warning and start disabled', async () => {

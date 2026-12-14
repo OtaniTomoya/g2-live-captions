@@ -107,6 +107,20 @@ interface Question {
 
 type Handle = unknown
 
+/** The uses the cue engine calls (SPEC §8.1); `translate` belongs to the translation controller. */
+type EngineUse = Exclude<LlmUse, 'translate'>
+type BlockReason = Extract<LlmFailure, 'noKey' | 'config' | 'auth'>
+const BLOCK_ORDER: readonly EngineUse[] = ['cues', 'summary', 'actions']
+const NO_BLOCKS = { cues: null, summary: null, actions: null } as const
+
+/** Status for a key/config block (SPEC §5.8): live hints keep the generic texts, other uses name themselves. */
+function blockText(use: EngineUse, b: BlockReason): string {
+  const config = b === 'config'
+  if (use === 'summary') return config ? STATUS_TEXT.settingsMissingSummary : STATUS_TEXT.keyNeededSummary
+  if (use === 'actions') return config ? STATUS_TEXT.settingsMissingActions : STATUS_TEXT.keyNeededActions
+  return config ? STATUS_TEXT.settingsMissing : STATUS_TEXT.keyNeeded
+}
+
 export class CueEngine {
   private readonly now: () => number
   private readonly timers: Timers
@@ -146,7 +160,12 @@ export class CueEngine {
   private cuePauseTimer: Handle = null
 
   private failures = 0
-  private blocked: LlmFailure | null = null
+  /**
+   * Key/config blocks per use (SPEC §6): a broken summary or actions AI never stops live hints.
+   * Only automatic calls of the blocked use stop (cues: checks; summary: folds); explicit 要約 and
+   * quick actions still try.
+   */
+  private blocks: Record<EngineUse, BlockReason | null> = { ...NO_BLOCKS }
   /** Bumped on settingsChanged(); auth/config results of older requests neither block nor unblock. */
   private settingsRev = 0
   private capped = false
@@ -202,7 +221,7 @@ export class CueEngine {
     this.heardSpeech = this.silenceFired = this.triggeredInFlight = false
     this.lastStartAt = Number.NEGATIVE_INFINITY
     this.failures = 0
-    this.blocked = null
+    this.blocks = { ...NO_BLOCKS }
     this.capped = this.contextDropped = this.streaming = false
     this.recent = []
     this.pushStatus()
@@ -257,7 +276,7 @@ export class CueEngine {
   /** Call after settings are saved: lifts a key/config block so the next trigger tries again. */
   settingsChanged(): void {
     this.settingsRev++
-    this.blocked = null
+    this.blocks = { ...NO_BLOCKS }
     this.pushStatus()
   }
 
@@ -336,11 +355,11 @@ export class CueEngine {
   }
 
   private get cueAllowed(): boolean {
-    return this.active && this.aiOn && (this.cueState === 'on' || this.cueState === 'quiet') && this.blocked === null
+    return this.active && this.aiOn && (this.cueState === 'on' || this.cueState === 'quiet') && !this.blocks.cues
   }
 
   private get foldAllowed(): boolean {
-    return this.aiOn && this.cueState !== 'off' && this.blocked === null
+    return this.aiOn && this.cueState !== 'off' && !this.blocks.summary
   }
 
   private clear(k: 'followTimer' | 'flushTimer' | 'silenceTimer' | 'recapTimer' | 'cuePauseTimer'): void {
@@ -510,18 +529,18 @@ export class CueEngine {
       } catch (e) {
         if (g !== this.gen) return
         restore()
-        this.fail('cue', e, rev)
+        this.fail('cue', 'cues', e, rev)
         return
       }
       if (g !== this.gen) return
       const parsed = parseCue(raw, types)
       if (parsed === undefined) {
         restore()
-        this.fail('cue', new LlmError('invalid', 'invalid: cue output failed validation'))
+        this.fail('cue', 'cues', new LlmError('invalid', 'invalid: cue output failed validation'))
         return
       }
       this.failures = 0
-      this.unblock(rev)
+      this.unblock('cues', rev)
       this.pushStatus()
       if (reason.kind === 'recap') {
         // Only what the request saw; finals that arrived meanwhile stay "since last recap".
@@ -586,13 +605,13 @@ export class CueEngine {
    * Bound to the session that asked: once it ends (also during the usage-store awaits) the
    * reservation fails without touching the next session's counters or status.
    */
-  private reserve(kind: LlmKind, use: LlmUse): Promise<boolean> {
+  private reserve(kind: LlmKind, use: EngineUse): Promise<boolean> {
     const g = this.gen
     const run = async (): Promise<boolean> => {
       if (g !== this.gen) return false
       const pre = this.deps.transport.preflight(use)
       if (pre !== null) {
-        this.fail(kind, new LlmError(pre, pre))
+        this.fail(kind, use, new LlmError(pre, pre))
         return false
       }
       const caps = this.deps.caps()
@@ -626,27 +645,27 @@ export class CueEngine {
   }
 
   /** `rev` = settingsRev when the request was sent; a block from obsolete settings is ignored. */
-  private fail(kind: LlmKind, e: unknown, rev = this.settingsRev): void {
+  private fail(kind: LlmKind, use: EngineUse, e: unknown, rev = this.settingsRev): void {
     const err = e instanceof LlmError ? e : new LlmError('network', 'unknown')
     if (err.reason === 'aborted') return
     this.deps.emit({ type: 'llmError', kind, reason: err.reason, detail: err.message })
     if (err.reason === 'noKey' || err.reason === 'config' || err.reason === 'auth') {
-      if (rev === this.settingsRev) this.blocked = err.reason
+      if (rev === this.settingsRev) this.blocks[use] = err.reason
     } else this.failures++
     this.pushStatus()
   }
 
-  private unblock(rev: number): void {
-    if (rev === this.settingsRev) this.blocked = null
+  private unblock(use: EngineUse, rev: number): void {
+    if (rev === this.settingsRev) this.blocks[use] = null
   }
 
   private computeStatus(): Status | null {
     if (!this.started) return null
-    if (this.blocked)
-      return {
-        severity: 'error',
-        text: this.blocked === 'config' ? STATUS_TEXT.settingsMissing : STATUS_TEXT.keyNeeded,
-      }
+    // Live hints first (the core use), then summary, then actions; the text names the use.
+    for (const use of BLOCK_ORDER) {
+      const b = this.blocks[use]
+      if (b) return { severity: 'error', text: blockText(use, b) }
+    }
     if (this.failures >= FAILS_FOR_ERROR) return { severity: 'error', text: STATUS_TEXT.llmError }
     if (this.capped) return { severity: 'warn', text: STATUS_TEXT.llmCap }
     if (this.failures > 0) return { severity: 'warn', text: STATUS_TEXT.llmError }
@@ -704,7 +723,7 @@ export class CueEngine {
       if (raw.trim() === '') throw new LlmError('empty', 'empty summary')
       if (g !== this.gen) return
       this.ctx.applyFold(job, raw)
-      this.unblock(rev)
+      this.unblock('summary', rev)
       if (this.contextDropped) this.contextDropped = false
       this.pushStatus()
       this.emitContext()
@@ -718,7 +737,7 @@ export class CueEngine {
         (e) => {
           if (this.folding === ac) this.folding = null
           if (g !== this.gen) return
-          if (!(e instanceof LlmError && e.reason === 'cap')) this.fail('summary', e, rev)
+          if (!(e instanceof LlmError && e.reason === 'cap')) this.fail('summary', 'summary', e, rev)
           this.foldRetryAt = this.now() + FOLD_RETRY_MS
           this.hardCap()
         },
@@ -739,14 +758,14 @@ export class CueEngine {
     const id = `act-${++this.seq}`
     const base = { id, kind: 'action' as const, label, trigger: '' }
     // 要約 runs on the summary AI, quick actions on the actions AI (SPEC §8.1).
-    const use = kind === 'summary' ? 'summary' : 'actions'
+    const use: EngineUse = kind === 'summary' ? 'summary' : 'actions'
     const failed = (reason: LlmFailure) => {
       if (g === this.gen) this.deps.emit({ type: 'actionFailed', id, reason })
     }
     let rev = this.settingsRev
     try {
       // Inside try: a rejected/cancelled replacement still clears action state in finally.
-      if (!(await this.reserve('action', use))) return failed(this.capped ? 'cap' : (this.blocked ?? 'config'))
+      if (!(await this.reserve('action', use))) return failed(this.capped ? 'cap' : (this.blocks[use] ?? 'config'))
       if (g !== this.gen || ac.signal.aborted) return failed('aborted')
       this.streaming = true
       this.pushStatus()
@@ -772,13 +791,13 @@ export class CueEngine {
       if (text === '') throw new LlmError('empty', 'empty: no text')
       this.deps.emit({ type: 'action', cue: { ...base, text, streaming: false } })
       this.failures = 0
-      this.unblock(rev)
+      this.unblock(use, rev)
       this.persist({ at: this.now(), kind, label, text, trigger: '', quiet: false })
     } catch (e) {
       if (g !== this.gen) return
       const reason = e instanceof LlmError ? e.reason : 'network'
       failed(reason)
-      this.fail('action', e, rev)
+      this.fail('action', use, e, rev)
     } finally {
       if (this.action === ac) {
         this.action = null

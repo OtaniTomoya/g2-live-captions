@@ -1,4 +1,4 @@
-import { activeLlm, activeStt, validateSettings } from '../config'
+import { activeStt, llmForUse, validateSettings } from '../config'
 import type { Pair } from '../translate/engine'
 import { PAIR_NOTE } from '../translate/engine'
 import { shownIndex } from '../translate/lens'
@@ -22,8 +22,8 @@ export function TranslatePage() {
   const env = useEnv()
   const { settings } = useData()
   const { api, state } = useTranslate()
-  const issues = validateSettings(settings, true)
-  const llm = activeLlm(settings)
+  const issues = validateSettings(settings, 'translate')
+  const llm = llmForUse(settings, 'translate')
   const stt = activeStt(settings)
   const pairs = state.pairs
   const shown = pairs[shownIndex(pairs)]

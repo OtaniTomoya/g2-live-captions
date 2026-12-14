@@ -16,7 +16,7 @@ import { STATUS_TEXT } from '../src/status'
 import type { testSttConnection } from '../src/stt/deepgram'
 import { START_ERROR, TRANSLATE_HINTS, TranslateController, translationSttRecord } from '../src/translate/controller'
 import { FakeStt, fakeBridge, StubTransport } from './helpers/translate'
-import { configured, FAKE_LLM_KEY } from './helpers/ui'
+import { configured, FAKE_LLM_KEY, ownUseRecord } from './helpers/ui'
 
 const tick = () => new Promise((r) => setTimeout(r, 0))
 async function settle(n = 30) {
@@ -153,6 +153,18 @@ describe('TranslateController', () => {
     const nob = setup({ bridge: false })
     await expect(nob.c.start()).rejects.toThrow(START_ERROR.noBridge)
     expect(nob.c.getTranslateState()).toMatchObject({ bridge: false, statusLine: STATUS_TEXT.noBridge })
+  })
+
+  it('start validates the translation AI (SPEC §8.1), not the default record', async () => {
+    // Dedicated translation record valid, default record deleted: translation starts.
+    const own = setup({ settings: ownUseRecord(configured(), 'translate', { dropDefault: true }) })
+    await own.c.start('phone')
+    expect(own.c.getTranslateState().running).toBe(true)
+    // Dedicated translation record without a key, default valid: refused before STT opens.
+    const bad = setup({ settings: ownUseRecord(configured(), 'translate', { keyless: true }) })
+    await expect(bad.c.start('phone')).rejects.toThrow(START_ERROR.settings)
+    expect(bad.stts).toHaveLength(0)
+    expect(bad.c.getTranslateState()).toMatchObject({ running: false, statusLine: STATUS_TEXT.settingsMissing })
   })
 
   it('daily cap from settings: no request past the cap, status shown', async () => {

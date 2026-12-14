@@ -16,9 +16,10 @@ class StubTransport implements LlmTransport {
   replies: Reply[] = []
   fallback: Reply = '{"cue":null}'
   preUses: (LlmUse | undefined)[] = []
+  preByUse: Partial<Record<LlmUse, LlmFailure>> = {}
   preflight(use?: LlmUse) {
     this.preUses.push(use)
-    return this.pre
+    return (use && this.preByUse[use]) ?? this.pre
   }
   private next(): Promise<string> {
     const r = this.replies.length ? (this.replies.shift() as Reply) : this.fallback
@@ -729,6 +730,70 @@ describe('AI per use (SPEC §8.1)', () => {
   })
 })
 
+describe('key/config blocks per use (SPEC §6)', () => {
+  it('a broken summary AI blocks folds only; live hints keep running; the status names 要約', async () => {
+    startEngine()
+    t.preByUse.summary = 'noKey'
+    await engine.runSummary()
+    await settle()
+    expect(of('actionFailed')[0]).toMatchObject({ reason: 'noKey' })
+    expect(lastStatus()).toEqual({ severity: 'error', text: STATUS_TEXT.keyNeededSummary })
+    t.replies.push(cueJson('answer', '12時です'))
+    await utter('何時ですか？')
+    expect(t.cue('cue')).toHaveLength(1)
+    expect(of('cue')).toHaveLength(1)
+    // Folds (summary use) stay blocked: the buffer is only cut at the hard cap.
+    for (let i = 0; i < 4; i++) final(`${'長い発言です。'.repeat(60)}${i}`)
+    await advance(5000)
+    expect(t.preUses.filter((u) => u === 'summary')).toHaveLength(1)
+    expect(lastStatus()?.text).toBe(STATUS_TEXT.keyNeededSummary)
+    // A successful 要約 lifts the summary block.
+    t.preByUse = {}
+    t.replies.push('まとめ')
+    await engine.runSummary()
+    await settle()
+    expect(lastStatus()?.text).not.toBe(STATUS_TEXT.keyNeededSummary)
+  })
+
+  it('401 on a quick action leaves cues running; only a successful action or a save lifts it', async () => {
+    startEngine()
+    t.replies.push(new LlmError('auth', 'auth 401: ***'))
+    await engine.runAction({ label: '回答', prompt: 'p' })
+    await settle()
+    expect(lastStatus()).toEqual({ severity: 'error', text: STATUS_TEXT.keyNeededActions })
+    t.replies.push(cueJson('answer', '12時です'))
+    await utter('何時ですか？')
+    expect(of('cue')).toHaveLength(1)
+    // A valid cue does not prove the actions AI works.
+    expect(lastStatus()?.text).toBe(STATUS_TEXT.keyNeededActions)
+    engine.settingsChanged()
+    expect(lastStatus()).toBeNull()
+    t.replies.push(new LlmError('config', 'config'))
+    await engine.runAction({ label: '回答', prompt: 'p' })
+    await settle()
+    expect(lastStatus()?.text).toBe(STATUS_TEXT.settingsMissingActions)
+    t.replies.push('答え')
+    await engine.runAction({ label: '回答', prompt: 'p' })
+    await settle()
+    expect(lastStatus()).toBeNull()
+  })
+
+  it('a cues block outranks other blocks in the status and does not stop folds', async () => {
+    startEngine()
+    t.preByUse.cues = 'config'
+    t.replies.push(new LlmError('auth', 'auth 401: ***'))
+    await engine.runAction({ label: '回答', prompt: 'p' })
+    await settle()
+    await utter('何時ですか？')
+    expect(lastStatus()?.text).toBe(STATUS_TEXT.settingsMissing)
+    expect(t.cue('cue')).toHaveLength(0)
+    t.fallback = 'summary text'
+    for (let i = 0; i < 4; i++) final(`${'長い発言です。'.repeat(60)}${i}`)
+    await advance(5000)
+    expect(t.cue('summary').length).toBeGreaterThan(0)
+  })
+})
+
 describe('quick actions (A4, A21)', () => {
   it('streams one request into action events, persists with label, info status while streaming', async () => {
     startEngine()
@@ -786,7 +851,7 @@ describe('quick actions (A4, A21)', () => {
     await engine.runAction({ label: 'B', prompt: 'p' })
     d.reject(new LlmError('aborted', 'aborted'))
     await settle()
-    expect(lastStatus()?.text).toBe(STATUS_TEXT.keyNeeded)
+    expect(lastStatus()?.text).toBe(STATUS_TEXT.keyNeededActions)
     t.pre = null
     engine.settingsChanged()
     expect(lastStatus()).toBeNull()

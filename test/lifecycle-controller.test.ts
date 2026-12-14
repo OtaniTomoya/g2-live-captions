@@ -16,7 +16,7 @@ import {
 import { BUILTIN_MODES, CAPTIONS_ONLY_ID, type Mode } from '../src/modes'
 import { STATUS_TEXT } from '../src/status'
 import { FakeStt, fakeBridge, StubTransport } from './helpers/lifecycle'
-import { configured } from './helpers/ui'
+import { configured, ownUseRecord } from './helpers/ui'
 
 const T0 = Date.UTC(2026, 11, 14, 3, 0, 0)
 const setImmediateReal = (globalThis as unknown as { setImmediate: (f: () => void) => void }).setImmediate
@@ -181,6 +181,26 @@ describe('start', () => {
     // 字幕のみ needs no AI record.
     await startPhone(env, CAPTIONS_ONLY_ID)
     expect(env.live()?.phase).toBe('live')
+  })
+
+  it('start validates STT + the live-hints AI only (SPEC §8.1); summary/actions fail at call time', async () => {
+    // Live hints on their own valid record, default record deleted: the session starts.
+    const own = setup({ settings: ownUseRecord(configured(), 'cues', { dropDefault: true }) })
+    await startPhone(own)
+    expect(own.live()?.phase).toBe('live')
+    await done(own.c.end())
+    // Live hints on a keyless record: refused.
+    const bad = setup({ settings: ownUseRecord(configured(), 'cues', { keyless: true }) })
+    const err = await done(bad.c.startSession({ modeId: 'conversation', mic: 'phone' }).catch((e) => e))
+    expect((err as Error).message).toBe(START_ERROR.settings)
+    // A broken summary AI does not stop a start.
+    const sum = setup({ settings: ownUseRecord(configured(), 'summary', { keyless: true }) })
+    await startPhone(sum)
+    expect(sum.live()?.phase).toBe('live')
+    // 動作チェック stage 1 follows the live-hints AI too.
+    const check = setup({ settings: ownUseRecord(configured(), 'cues', { keyless: true }) })
+    await done(check.c.runSelfCheck())
+    expect(check.c.getState().selfCheck?.stages[0]?.state).toBe('fail')
   })
 
   it('waits for the start-up page before opening the mic; after PAGE_WAIT_MS it opens anyway', async () => {

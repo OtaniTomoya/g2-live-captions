@@ -357,16 +357,18 @@ export function llmForUse(s: Settings, use: LlmUse): LlmRecord | undefined {
 }
 
 /**
- * Pure. Every problem that would stop captions (STT) or, when `needLlm`, AI cues from working.
- * 字幕のみ calls this with needLlm=false.
+ * Pure. Every problem that stops a start (SPEC §8.1): the active STT record plus, unless `use` is
+ * null, the effective record of the use the start needs (`llmForUse`: its own record, else the
+ * default). Sessions and 動作チェック need `cues`, translation `translate`, 字幕のみ null. Other
+ * uses (summary, actions) are not checked at start; they fail at call time only.
  */
-export function validateSettings(s: Settings, needLlm = true): ValidationIssue[] {
+export function validateSettings(s: Settings, use: LlmUse | null = 'cues'): ValidationIssue[] {
   const out: ValidationIssue[] = []
   const stt = activeStt(s)
   if (!stt) out.push({ field: 'stt', message: '音声認識の接続先を選んでください' })
   else out.push(...validateSttRecord(stt))
-  if (needLlm) {
-    const llm = activeLlm(s)
+  if (use !== null) {
+    const llm = llmForUse(s, use)
     if (!llm) out.push({ field: 'llm', message: 'AIの接続先を選んでください' })
     else out.push(...validateLlmRecord(llm))
   }

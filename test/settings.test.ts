@@ -104,8 +104,29 @@ describe('validation', () => {
   it('captions-only needs STT only', () => {
     const s = withOpenAi()
     const noLlm = deleteRecord(s, 'llm', 'llm-openai')
-    expect(validateSettings(noLlm, false)).toEqual([])
-    expect(validateSettings(noLlm, true).map((i) => i.field)).toEqual(['llm'])
+    expect(validateSettings(noLlm, null)).toEqual([])
+    expect(validateSettings(noLlm, 'cues').map((i) => i.field)).toEqual(['llm'])
+  })
+  it('checks the effective record of the use (SPEC §8.1), not only the default record', () => {
+    const s = withOpenAi()
+    const def = activeLlm(s)!
+    const tr = { ...def, id: 'llm-tr', label: 'tr' }
+    const own = { ...s, llmUse: { ...s.llmUse, translate: { recordId: 'llm-tr', model: null, effort: null } } }
+    // Dedicated translation record valid, default deleted: translation may start, sessions may not.
+    const noDefault = deleteRecord(putRecord(own, 'llm', tr), 'llm', def.id)
+    expect(noDefault.activeLlmId).toBeNull()
+    expect(validateSettings(noDefault, 'translate')).toEqual([])
+    expect(validateSettings(noDefault, 'cues').map((i) => i.field)).toEqual(['llm'])
+    expect(validateSettings(noDefault).map((i) => i.field)).toEqual(['llm'])
+    // Dedicated translation record without a key: translation refused, sessions fine.
+    const noKey = putRecord(own, 'llm', { ...tr, endpoint: { ...tr.endpoint, apiKey: '' } })
+    expect(validateSettings(noKey, 'translate').map((i) => i.field)).toEqual(['llm.apiKey'])
+    expect(validateSettings(noKey, 'cues')).toEqual([])
+    // A use's model override fills a record whose own model is blank.
+    const blank = putRecord(s, 'llm', { ...def, model: '' })
+    expect(validateSettings(blank, 'cues').map((i) => i.field)).toEqual(['llm.model'])
+    const withModel = { ...blank, llmUse: { ...blank.llmUse, cues: { recordId: null, model: 'm-1', effort: null } } }
+    expect(validateSettings(withModel, 'cues')).toEqual([])
   })
   it('complete settings pass', () => {
     expect(validateSettings(withOpenAi())).toEqual([])

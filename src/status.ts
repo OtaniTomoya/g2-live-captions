@@ -67,6 +67,11 @@ export const STATUS_TEXT = {
   noAudio: '▲ 音声が届いていません',
   settingsMissing: '▲ 設定が未完了（スマホで設定）',
   keyNeeded: '▲ キーを入れ直してください',
+  /** Key/config block of one non-cue use (SPEC §6, §8.1); live hints keep running. */
+  settingsMissingSummary: '▲ 要約のAI 設定が未完了',
+  keyNeededSummary: '▲ 要約のAI キーを入れ直して',
+  settingsMissingActions: '▲ アクションのAI 設定が未完了',
+  keyNeededActions: '▲ アクションのAI キーを入れ直して',
   llmAnswering: '… AI 回答中',
   llmError: '▲ AI 失敗 次の発言で再試行',
   /** A lens write failed twice (SPEC §5.6); the renderer keeps retrying with later content. */
