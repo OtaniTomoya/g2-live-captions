@@ -73,6 +73,9 @@ export class WriteLane<V> {
   /** The device now shows `value` for `key` (e.g. sent inside a rebuild payload). */
   markKnown(key: string, value: V): void {
     this.known.set(key, value)
+    // Delivered successfully by other means: counts as a successful write for this key.
+    this.fails.delete(key)
+    if (this.failed.delete(key)) this.o.onRecover?.(key)
     const p = this.pending.get(key)
     if (p && this.o.equals(p.value, value)) this.pending.delete(key)
   }

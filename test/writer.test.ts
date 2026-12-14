@@ -139,6 +139,18 @@ describe('WriteLane (SPEC §5.6)', () => {
     expect(t.errors).toEqual([])
   })
 
+  it('markKnown (content delivered by a rebuild) clears failure state and reports recovery', async () => {
+    const t = setup([false, false], 150, 10)
+    t.lane.set('cue', 'a')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(t.errors).toEqual(['cue'])
+    t.lane.markKnown('cue', 'a')
+    expect(t.recovered).toEqual(['cue'])
+    t.lane.set('cue', 'a')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(t.calls).toHaveLength(2)
+  })
+
   it('shared lane serves keys in turn with the interval (image ≤ 4/s)', async () => {
     const t = setup([], 250)
     t.lane.set('aperture', 'a0') // coalesced away by a1
