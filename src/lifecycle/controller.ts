@@ -562,6 +562,7 @@ export class LifecycleController implements AppController {
       cuePausedUntil: run.cuePausedUntil,
       cues: run.cues,
       minutes: run.minutes,
+      minutesBlocked: this.engine.minutesBlocked,
       transcript: this.transcriptLines(run),
       statusLine: this.lens.statusLine,
       statusSeverity: severity,

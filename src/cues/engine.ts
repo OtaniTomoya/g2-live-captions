@@ -405,6 +405,11 @@ export class CueEngine {
     this.pushStatus()
   }
 
+  /** Visible to the phone even if another status has priority on the glasses. */
+  get minutesBlocked(): boolean {
+    return this.badReplayReplies >= REPLAY_BAD_REPLY_LIMIT
+  }
+
   get calls(): number {
     return this.sessionCalls
   }
@@ -550,9 +555,7 @@ export class CueEngine {
   }
 
   private get foldAllowed(): boolean {
-    return (
-      this.aiOn && this.cueState !== 'off' && !this.blocks.summary && this.badReplayReplies < REPLAY_BAD_REPLY_LIMIT
-    )
+    return this.aiOn && this.cueState !== 'off' && !this.blocks.summary && !this.minutesBlocked
   }
 
   private clear(k: 'followTimer' | 'flushTimer' | 'silenceTimer' | 'recapTimer' | 'cuePauseTimer'): void {
@@ -867,8 +870,13 @@ export class CueEngine {
       const b = this.blocks[use]
       if (b) return { severity: 'error', text: blockText(use, b) }
     }
-    if (this.badReplayReplies >= REPLAY_BAD_REPLY_LIMIT) return { severity: 'error', text: STATUS_TEXT.minutesBlocked }
     if (this.limit === 'usage') return { severity: 'error', text: STATUS_TEXT.usageFailed }
+    if (this.minutesBlocked) {
+      if (this.limit === 'cap') return { severity: 'warn', text: STATUS_TEXT.llmCap }
+      if (this.contextDropped) return { severity: 'error', text: STATUS_TEXT.minutesContextLost }
+      if (this.failures >= FAILS_FOR_ERROR) return { severity: 'error', text: STATUS_TEXT.minutesAiFailed }
+      return { severity: 'error', text: STATUS_TEXT.minutesBlocked }
+    }
     if (this.failures >= FAILS_FOR_ERROR) return { severity: 'error', text: STATUS_TEXT.llmError }
     if (this.limit === 'cap') return { severity: 'warn', text: STATUS_TEXT.llmCap }
     if (this.failures > 0) return { severity: 'warn', text: STATUS_TEXT.llmError }
@@ -879,7 +887,7 @@ export class CueEngine {
 
   private pushStatus(): void {
     const s = this.computeStatus()
-    const key = s ? `${s.severity}|${s.text}` : ''
+    const key = s ? `${s.severity}|${s.text}|${this.minutesBlocked}` : ''
     if (key === this.lastStatus) return
     this.lastStatus = key
     this.deps.emit({ type: 'status', status: s })

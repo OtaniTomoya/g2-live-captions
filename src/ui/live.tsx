@@ -15,6 +15,7 @@ import {
   SPEAKER_LABEL,
   toTurns,
 } from './format'
+import { openUseSheet } from './llm-use-ui'
 
 /** Live session view (SPEC §11, I-056a, I-100a, §5.7). */
 
@@ -258,6 +259,22 @@ export function LivePage() {
           <div class={`lens-status grow ${live.statusSeverity ?? ''}`}>{live.statusLine || '　'}</div>
         </div>
       </div>
+      {live.minutesBlocked ? (
+        <WarnCard
+          action={
+            <ion-button
+              size="small"
+              fill="clear"
+              data-testid="minutes-settings"
+              onClick={() => openUseSheet(env, 'summary')}
+            >
+              要約のAIを確認
+            </ion-button>
+          }
+        >
+          AIの返事を読み取れず、議事録の作成を止めました。このまま終了すると、残りの発言は文字起こしにだけ残ります。
+        </WarnCard>
+      ) : null}
       {live.noAudio ? (
         <WarnCard
           action={
@@ -359,7 +376,10 @@ export function LivePage() {
       {view === 'cues' ? (
         <CueList cues={live.cues} />
       ) : view === 'minutes' ? (
-        <MinuteList items={live.minutes} empty={MINUTES_EMPTY_LIVE} />
+        <MinuteList
+          items={live.minutes}
+          empty={live.minutesBlocked ? '議事録の作成を停止中です。' : MINUTES_EMPTY_LIVE}
+        />
       ) : (
         <LiveTranscript live={live} />
       )}

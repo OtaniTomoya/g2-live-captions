@@ -63,6 +63,8 @@ export interface LiveSession {
   readonly cues: readonly LiveCue[]
   /** Minutes (SPEC §18), oldest first, append-only. */
   readonly minutes: readonly LiveMinute[]
+  /** §18.3: a suspended replay also disables End catch-up. */
+  readonly minutesBlocked: boolean
   /** Oldest first; the last line may be partial. */
   readonly transcript: readonly LiveLine[]
   /** Exactly the glasses status line text (composeStatus), '' when none. */

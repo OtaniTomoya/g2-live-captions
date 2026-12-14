@@ -1,6 +1,6 @@
 import OpenAI, { APIConnectionTimeoutError, APIError } from 'openai'
 import { zodResponseFormat, zodTextFormat } from 'openai/helpers/zod'
-import type { ZodType } from 'zod'
+import { type ZodType, z } from 'zod'
 import {
   activeLlm,
   credentialFor,
@@ -51,7 +51,7 @@ export type LlmFailure =
   | 'timeout'
   | 'aborted'
   | 'empty' // no text
-  | 'invalid' // output failed validation (set by callers)
+  | 'invalid' // malformed response envelope or model output
   | 'cap' // call cap reached (set by callers)
 
 function safeHttpStatus(value: unknown): number | undefined {
@@ -208,6 +208,50 @@ function resolveRecord(s: Settings, use: LlmUse | undefined): Resolved | LlmFail
   return { r, origin, key }
 }
 
+// The SDK joins Responses text before returning it, coercing arrays to strings. Inspect the
+// wire types first so malformed replies cannot advance minutes or look like network failures.
+const ChatReply = z.object({ choices: z.array(z.object({ message: z.object({ content: z.string().nullable() }) })) })
+const ResponseReply = z.object({
+  output: z.array(z.object({ type: z.string(), content: z.unknown().optional() })).optional(),
+  output_text: z.string().optional(),
+})
+const MessageParts = z.array(z.object({ type: z.string(), text: z.string().optional() }))
+
+async function completionText(response: Response, style: LlmApiStyle): Promise<string> {
+  // Read under send()'s deadline. A failed read is a transport error, not a bad reply.
+  const body = await response.text()
+  let json: unknown
+  try {
+    json = JSON.parse(body)
+  } catch {
+    throw new LlmError('invalid')
+  }
+  if (style === 'chat') {
+    const reply = ChatReply.safeParse(json)
+    if (!reply.success) throw new LlmError('invalid')
+    return reply.data.choices[0]?.message.content ?? ''
+  }
+  const reply = ResponseReply.safeParse(json)
+  if (!reply.success) throw new LlmError('invalid')
+  // Compatible endpoints may return just the pre-joined string.
+  if (!reply.data.output) {
+    if (reply.data.output_text === undefined) throw new LlmError('invalid')
+    return reply.data.output_text
+  }
+  const texts: string[] = []
+  for (const item of reply.data.output) {
+    if (item.type !== 'message') continue
+    const parts = MessageParts.safeParse(item.content)
+    if (!parts.success) throw new LlmError('invalid')
+    for (const part of parts.data) {
+      if (part.type !== 'output_text') continue
+      if (part.text === undefined) throw new LlmError('invalid')
+      texts.push(part.text)
+    }
+  }
+  return texts.join('')
+}
+
 async function consume<T>(
   stream: AsyncIterable<T> & { controller: AbortController },
   signal: AbortSignal,
@@ -298,8 +342,10 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
           ...(text ? { text } : {}),
         }
         if (onText === null) {
-          const out = await send((x) => client.responses.create({ ...body, ...x, stream: false }, reqOpts))
-          return out.output_text ?? ''
+          return await send(async (x) => {
+            const response = await client.responses.create({ ...body, ...x, stream: false }, reqOpts).asResponse()
+            return completionText(response, 'responses')
+          })
         }
         const stream = await send((x) => client.responses.create({ ...body, ...x, stream: true }, reqOpts))
         return await consume(
@@ -333,8 +379,10 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
         ...(response_format ? { response_format } : {}),
       }
       if (onText === null) {
-        const out = await send((x) => client.chat.completions.create({ ...body, ...x, stream: false }, reqOpts))
-        return out.choices[0]?.message?.content ?? ''
+        return await send(async (x) => {
+          const response = await client.chat.completions.create({ ...body, ...x, stream: false }, reqOpts).asResponse()
+          return completionText(response, 'chat')
+        })
       }
       const stream = await send((x) => client.chat.completions.create({ ...body, ...x, stream: true }, reqOpts))
       return await consume(stream, signal, (c) => c.choices[0]?.delta?.content ?? '', onText)

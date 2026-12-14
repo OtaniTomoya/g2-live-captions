@@ -217,6 +217,27 @@ describe('live session view', () => {
     expect(tr.querySelector('.partial')?.textContent).toBe('たしか')
   })
 
+  it('M3: shows the missing minutes warning even behind a higher error and lets the user save unchanged summary settings', async () => {
+    const h = await live()
+    const before = h.store.get().settings
+    h.controller.patchLive({ statusLine: STATUS_TEXT.usageFailed, statusSeverity: 'error', minutesBlocked: true })
+    await settle()
+    expect($('[data-testid="lens-status"]').textContent).toContain(STATUS_TEXT.usageFailed)
+    expect(top().textContent).toContain('このまま終了すると')
+    await ion($('[data-testid="live-tabs"]'), 'ionChange', { value: 'minutes' })
+    expect(top().textContent).not.toContain('数分話すと')
+    await click($('[data-testid="minutes-settings"]'))
+    expect(disabled($('[data-testid="use-save"]'))).toBe(false)
+    expect(top().textContent).toContain('変更せずに保存')
+    await click($('[data-testid="use-save"]'))
+    expect(h.store.get().settings).toEqual(before)
+    expect(h.store.get().settings).not.toBe(before)
+    h.controller.patchLive({ minutesBlocked: false })
+    await settle()
+    expect(top().querySelector('[data-testid="minutes-settings"]')).toBeNull()
+    expect(top().textContent).toContain('数分話すと')
+  })
+
   it('cue state control, quick actions and summary call the controller', async () => {
     const h = await live()
     await ion($('[data-testid="cue-state"]'), 'ionChange', { value: 'paused' })

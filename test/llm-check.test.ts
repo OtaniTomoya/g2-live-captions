@@ -104,6 +104,16 @@ describe('testLlmConnection (SPEC §8)', () => {
     expect(seen[0]?.body.max_completion_tokens).toBe(LLM_TEST_MAX_TOKENS)
   })
 
+  it('an unreadable HTTP success does not recommend a schema change or expose the body', async () => {
+    const { s, r } = settingsWith(FAKE_LLM_KEY)
+    const fetch = vi.fn(async () => new Response('<html>private detail</html>', { status: 200 }))
+    expect(await testLlmConnection(r, s, { db, fetch })).toEqual({
+      ok: false,
+      message: 'AIの応答を読み取れません。通信状態と接続先の設定を確認してください',
+    })
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
   it('empty answer counts as reachable; 401 → key message; missing key → no request', async () => {
     const { s, r } = settingsWith(FAKE_LLM_KEY)
     const empty = vi.fn(async () => chatOk(''))
