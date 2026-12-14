@@ -1,7 +1,7 @@
 # AGENTS.md
 
-Personal Even G2 (Even Hub) app: Japanese live captions + AI answers with a user-chosen
-OpenAI-compatible model. TypeScript + Vite + `@evenrealities/even_hub_sdk`.
+Personal Even G2 (Even Hub) app reproducing IRIS's behaviour (live captions, contextual AI cues,
+modes, sessions) with a user-chosen OpenAI-compatible model. Spec: docs/SPEC.md, parity: docs/PARITY.md. TypeScript + Vite + `@evenrealities/even_hub_sdk`.
 
 ## Ground rules for anyone changing this repo
 
@@ -60,6 +60,11 @@ Look hard for, and report as P0/P1 when real:
     missing from the firmware font, shows raw errors/URLs, or leaves the user unsure what state
     the app is in; phone UI that is inconsistent with SPEC §7, lacks validation feedback, or looks
     unfinished (unstyled controls, layout breakage, no dark mode).
+
+12. **IRIS parity** (P1): verify `docs/SPEC.md` and the code against `docs/PARITY.md` precisely.
+    Flag any IRIS behaviour in the current phase that is missing, different, or weaker; any
+    phase assignment that is wrong or unjustified; any row whose "our approach" cannot work on
+    Even Hub. Also flag copying of IRIS code, name, icons, images or wording.
 
 Do not spend findings on style, naming, formatting, or human readability. If you are unsure whether something is a
 bug, say why it could be one and what would prove it.

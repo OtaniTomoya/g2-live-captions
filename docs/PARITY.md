@@ -1,0 +1,206 @@
+# IRIS parity matrix
+
+Every IRIS feature found in public sources (inventory 2026-12-14, 195 items) mapped to this app.
+Phase: P0 = MVP (in-conversation core), P1 = after-session & daily, P2 = advanced input/presentation/agent, P3 = integrations/desktop/backend, N/A = commercial or superseded.
+Rule: reproduce behaviour, never IRIS code, names, wording, icons or images. Labels are our own Japanese.
+Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IRIS tier (F free, P Pro, B beta).
+
+| ID | Feature | IRIS behaviour (summary) | IRIS plan | Phase | Our approach |
+|---|---|---|---|---|---|
+| I-001 | Visual style | Monochrome green text/lines on black (G2 HUD); "glow green" look; bordered cards/menus. | F/P | P0 | 4-bit green, own visual design; no IRIS assets |
+| I-002 | Listening aperture | Small aperture (shutter) icon in a lens corner while a session listens. Rotates while speech heard, holds still in silence, closes when paused. | F/P | P0 | own aperture bitmap via image container; states: listening/speech/silent/paused |
+| I-003 | No-input indicator | Aperture becomes solid circle when nothing is coming through; lens shows the reason (e.g. can't hear). Missed questions retried. | F/P | P0 |  |
+| I-004 | Cue icon | On cue arrival a cue-type icon replaces the aperture, placed directly before the cue's first word. Icons: Answer=speech bubble w/ lines, Follow-up=?, Explain=i-in-circle, Fact-check=tick-in-circle, Share=lightbulb, Ad… | F/P | P0 | own cue-type icons (bitmap, ≤4 image containers) before first word |
+| I-005 | Cue layout | Line 1: icon + cue text (bright). Line 2 below: dimmer text of the words that triggered it (question asked / claim made). | F/P | P0 | line1 cue text, last line trigger words (dim if firmware supports, else prefix) |
+| I-006 | Quick-action result label | Result shown with the action's name in [brackets] next to the aperture. | F/P | P0 |  |
+| I-007 | Agent cue label | Agent replies show robot icon + agent name in brackets; history/agent cues always self-name. | P | P2 |  |
+| I-008 | ANSWER label | Answers in Q&A flow carry an "ANSWER" label. | F/P | P0 |  |
+| I-009 | Legacy text tags (v1) | Older builds used inline tags [ANS] [ASK?] [INFO] [!] [TRY] [SHARE]; cues in upper area, 1–2 lines each; pulsing dot = mic active; optional rolling transcript strip at bottom. | hist. | N/A | superseded by I-004/005 |
+| I-010 | Cue queueing | Default "hold the cue you are reading": a new cue waits behind the visible card instead of replacing it mid-read. | F/P | P0 |  |
+| I-011 | Cue history | Scroll down opens history; newest at top; scroll to browse; tap returns to live view. | F/P | P0 |  |
+| I-012 | Cue width (narrow cue column) | Narrow / Medium / Wide. Narrow = slim centred column (less eye travel); long cues widen just enough to fit. Settings > Glasses and display > Cue width. | P | P0 | width setting narrow/medium/wide via container x/width |
+| I-013 | Transcript & Captions width | Narrow or Medium column (default full width) for live transcript and Captions. | P | P0 |  |
+| I-014 | On-lens live transcript | Optional; dimmed so cues stand out; wraps on whole words, scrolls one line at a time (no char-by-char reflow); option for three lines; new line per sentence; cue text kept clear of reading area. | F/P | P0 |  |
+| I-015 | Status line | Session lens shows one steady status line. | F/P | P0 |  |
+| I-016 | PAUSED screen | Pausing from glasses shows a PAUSED screen; aperture closes. | F/P | P0 |  |
+| I-017 | Lens hub ("quad home") | Idle home: time/date/temp (weather icon) top-left; next event + open loops cards top-right; tool menu as bordered list; aperture icon. Screenshot: left menu Presentation, Captions, Record (sub-label = current mode e.g… | P,B | P1 |  |
+| I-018 | Hub navigation | Scroll cycles tools, wraps at both ends; shows current pick + position counter (e.g. "3/8"); tap opens. No standing hint text; a live moment takes the top-right card and shows a verb line for what tap does. | P,B | P1 |  |
+| I-019 | Hub tiles | Ask, Calendar, To-dos, Terminal, Present(ation), Captions, Recaps, Record; configurable via Settings > The lens and Home > Tiles and order; hub switch "Glasses home screen"/"Hub on the glasses" (on by default with Pro). | P,B | P1 |  |
+| I-020 | Hub off | Plain list of tiles; each opens as its own page. | P | P1 |  |
+| I-021 | Lens home variants (history) | Fast text home (default, instant) vs "Dashboard lens home" (drawn cards); "Blank lens when idle" switch; earlier idle 30 s → dark except small "I", tap wakes (timer later removed). | P | P1 |  |
+| I-022 | Header formats | 12/24 h, date order, °C/°F settings; header shows open to-do count. | P | P1 |  |
+| I-023 | NEXT card | Says "tmrw" or weekday when next event is not today. | P | P1 |  |
+| I-024 | Glyph hints | Hints drawn as glyphs: dot=tap, two dots=double-tap, v / ^ = scroll. Glyph key in Settings > About & help. | F/P | P0 |  |
+| I-025 | Calendar views | Day = line of hours with next event up front; Week = 7 columns; Month = grid. Reopens on last view. (Earlier: agenda today + next 2 weeks grouped by day.) | P | P1 |  |
+| I-026 | To-dos on lens | Ring-scroll list; long item shown in full when selected; multiple Google Tasks lists: lists left, highlighted list's tasks right; "All lists" opens on My Tasks. | P | P1 |  |
+| I-027 | Recaps on lens | Pick a session (newest first) then part: summary, key points, action items, cues, transcript. | F/P | P1 |  |
+| I-028 | Read on glasses | Any past session summary paged on lens with ring. | F/P | P1 |  |
+| I-029 | Who/what was just named | One line explaining a named person/company/place/term; people get a photo where available. On by default in work/meeting modes. | P (F w/ search key) | P1 |  |
+| I-030 | Captions full width | Captions use full lens width by default. | F | P0 |  |
+| I-031 | Script support | CJK, Cantonese, Cyrillic, Greek rendered directly; Arabic, Hebrew, Hindi, Bengali, Urdu, Thai shown transliterated (G2 font limits); accents/Arabic readable. | F/P | P0 | ja primary; glyph-coverage test for every fixed string |
+| I-032 | Lens formatting of answers | Answers formatted for lens: short lines, essentials only; markdown markers stripped. | F/P | P0 |  |
+| I-033 | Translation display | Translation shown under the original speech line; "Hide / Show translation" in glasses menu. | P,B | P1 |  |
+| I-034 | Reminder on lens | Timed reminder appears on lens when due if IRIS open; emailed otherwise. | P | P1 |  |
+| I-035 | Briefing/brief cards | Daily briefing card (tap dismisses); pre-meeting brief 10 min before event; "Follow-up ready" after session. | P | P1 |  |
+| I-036 | Start screen | Shows mode; scroll flips modes, tap starts, double-tap cancels. (v1: "Start [Mode]?" confirm.) | F/P | P0 |  |
+| I-037 | First-session hint | First session shows three ways to ask IRIS. | F/P | P0 |  |
+| I-038 | Lens write pacing | Lens updates throttled/queued (stability on long sessions, mic coexistence). | impl | P0 |  |
+| I-039 | Idle | Scroll = cycle hub tools (or modes on start screen); swipe on idle lens switches mode; tap = open/select; double-tap = exit app (OS exit confirm). | F/P | P0 |  |
+| I-040 | Start listening | One tap on glasses starts listening (from Record/start). | F/P | P0 |  |
+| I-041 | In-session tap | Single tap dismisses visible cue / selects. | F/P | P0 |  |
+| I-042 | In-session scroll up | Opens actions menu: quick actions (incl. "Answer that"), "Prep notes", "Pause session", follow-up draft etc.; one swipe = one item. | F/P | P0 | actions menu: quick actions, prep note, pause, end session |
+| I-043 | In-session scroll down | Cue history. | F/P | P0 |  |
+| I-044 | Double-tap | Exit / close current page. | F/P | P0 |  |
+| I-045 | End session from glasses | "Triple double-tap" (3-step safety flow); Settings toggle. v1 allowed phone-only ending. | F/P | P0 | end via actions menu + confirm (own flow) |
+| I-046 | Lens menu | Tap then long-press (hold): cue controls, quick actions, Type, Hide/Show translation. | F/P | P0 |  |
+| I-047 | Ask tile flow | Tap → speak; listens ≤20 s, auto-stops ~2 s after speech ends (or tap when done); shows heard text first: tap sends, swipe up redoes; answer on lens; tap asks another; double-tap closes. | P | P1 |  |
+| I-048 | Terminal flow | Speak command; shows heard command; tap sends (two taps), swipe up redoes; result streamed on lens. | P | P2 |  |
+| I-049 | Agent approvals | One-line summary; tap approves; swipe or double-tap refuses; timeout/app closed = refuse; final. | P | P2 |  |
+| I-050 | Type on the ring (Silent Input) | Lens menu > Type. Swipe up = A–I, tap = J–R, swipe down = S–Z (T9-like); candidate list narrows; hold steps down list, release picks; double-tap undo; short hold between words opens Tools (punctuation, Spell a word, R… | P | P2 |  |
+| I-051 | Calendar gestures | Tap → week, tap → month; tap+hold → choose Day/Week/Month; swipe moves a day; double-tap closes. | P | P1 |  |
+| I-052 | Teleprompter gestures | Ring double tap ends (optional switch disables); option to hide script while paused; scroll peeks then rejoins voice. | P | P2 |  |
+| I-053 | Slides | Ring moves slides. | P | P3 |  |
+| I-054 | Audience Q&A | Scroll queue; tap marks answered; double-tap closes. | P | P2 |  |
+| I-055 | Read on glasses / vault | Swipe turns pages. | F/P | P1 |  |
+| I-056 | Phone session controls | "Pause" beside "End session"; "Lens off"; "Pause cues"; Cues toggle; minimize (two-arrow button hides screen, session keeps running). | F/P | P0 |  |
+| I-057 | Voice steering | Mid-session Ask (typed/spoken): e.g. "only flag numbers", "we switched to Spanish", "pause cues for ten minutes", "speaker 2 is Dana" (live relabel), "fewer", "pause the session". | F/P | P1 |  |
+| I-058 | Windows hotkey | Ctrl+Enter = "Answer that" from any app. | P | P3 |  |
+| I-059 | Captions-only mode | Live transcript with speaker labels; no cues, no AI, no recording, nothing saved. Start from "Captions" tile (phone Home or lens hub). Accessibility never opt-in. | F (all plans) | P0 |  |
+| I-060 | Captions settings path | Settings > The lens and Home > Captions. | F | P0 |  |
+| I-061 | Offline captions | Download on-phone model; "Always use offline" option; runs fully on phone. Engine = Vosk (vosk-browser) + onnxruntime-web; model downloaded on demand (not bundled). | F | P2 | vosk-browser stale (2022) → re-evaluate maintained offline STT before P2 |
+| I-062 | Auto offline fallback | If cloud STT drops mid-session, switch to on-phone recognition within seconds and back automatically. | F/P | P2 |  |
+| I-063 | Clear after quiet | Off by default; blank captions after 5, 10 or 30 s silence. | F | P0 |  |
+| I-064 | Group captions | New line per speaker; Pro can hide own words. | F/P | P0 |  |
+| I-065 | Line per sentence | New lens line per sentence (Captions + transcript). | F/P | P0 |  |
+| I-066 | Cue types | Answer, Follow-up, Explain, Fact-check, Share (thought), Advice, Recap; plus Agent, quick-action result, who/what named, debate fallacy, language-switch translation. | F/P | P0 | P0 types: answer, follow-up, explain, fact-check, share, advice, recap |
+| I-067 | Speak-only-when-useful | No output for statements/small talk; factual question from anyone → answer a few seconds after the question finishes (waits for full question). | F/P | P0 |  |
+| I-068 | Question queue | Buffered question detection so questions aren't dropped while answering. | F/P | P0 |  |
+| I-069 | Cue cadence | Checks for cues every few seconds while listening; paces itself in fast conversation. | F/P | P0 |  |
+| I-070 | Running context | Running account of everything said so far feeds every cue (late "why?" still lands). | F/P | P0 |  |
+| I-071 | Fact-check rule | Only high-confidence false claims; opinions excluded; correction shown with checked words under it. | F/P | P0 |  |
+| I-072 | Live web search | Model decides if lookup needed (any language); sources listed; every answer states checked/unverifiable; backup search source on outage; says when search unavailable. Free: own Tavily key or SearXNG address. | P (F w/ key) | P1 | Tavily (@tavily/core) / SearXNG; needs CORS+whitelist check |
+| I-073 | Who/what named lookup | Per-mode "Fine-tune cues > Look up companies and people": web-lookup unknown named entities → one-line background. | P (F w/ key) | P1 |  |
+| I-074 | Jargon / time zones | Explains industry terms; correct time-zone/DST conversions; knows today's date. | F/P | P0 |  |
+| I-075 | Silence prompts / openers | After ~30 s quiet suggests question/topic; opener when session starts quiet. Off by default since 1.6.91 (per mode, cue settings). | F/P | P0 |  |
+| I-076 | Periodic recaps | Recap cues in long sessions (Study); respect pause/off; on re-enable, next recap covers since last. | F/P | P0 |  |
+| I-077 | Chattiness (v1) | Per mode Low / Medium (default) / High. | hist. | N/A | superseded by I-078 |
+| I-078 | Cue toggles | Per-mode cue-type selection; modes with all types off make no AI calls. | F/P | P0 |  |
+| I-079 | Pause / off / quiet cues | Pause cues (button or voice, timed), Cues off, "Quiet cues" (not shown on lens but saved with session; Settings > The lens & Home). | F/P; quiet=P | P0 |  |
+| I-080 | Reference docs in cues | Mode files searched by the current question for each cue/Answer that (right passage, not first page). | F/P | P1 |  |
+| I-081 | Prep notes in cues | Prep notes/files injected as context. | F/P | P0 |  |
+| I-082 | Answer that | Default quick action: answer from what was just heard; web search only if needed. | F/P | P0 |  |
+| I-083 | Mid-session Ask | Full assistant: conversation, memory, documents, web; can act (pause cues, fewer, pause session); can ask about anything earlier even with cues off. | F/P | P1 |  |
+| I-084 | Photo / screenshot mid-session | Photo from Ask during session → answer on glasses; extension "Screenshot/Send this screen" → answer on lens. | P | P2 |  |
+| I-085 | Language-switch cue | Name a language you don't follow; when spoken, IRIS cues what was said in your language unasked. | F/P | P1 |  |
+| I-086 | Debate mode | Names logical fallacies, fact-checks confident claims, flags weak arguments on all sides. | F/P | P0 |  |
+| I-087 | Output language | Transcribes in original language; cues/summaries in chosen language. | F/P | P0 |  |
+| I-088 | Code answers | Code shown as copyable block on phone; lens gets condensed version. | F/P | P1 |  |
+| I-089 | Built-in modes | Conversation (meetings/calls: answers, tactful corrections, follow-ups); Listening (one person opening up: gentle follow-ups, quiet otherwise); Study (lectures: define terms, identify names, answer speaker's questions… | F/P | P0 |  |
+| I-090 | Mode fields | Name, description line ("what it is for"), category, cue types, silence prompts, recaps, reference documents (≤5), prep note/files, quick actions, summary template, agent/model for cues, privacy switches, Chesly inbox… | F/P | P0 |  |
+| I-091 | Generate mode | Describe in one sentence → full mode (Settings > Modes > describe > Generate, or via Ask). | P | P1 |  |
+| I-092 | Mode order & grouping | Drag handle reorder; categories group the Home list. | F/P | P0 |  |
+| I-093 | Mode selection | Before start via ring or phone (tap mode name); idle swipe switches; Home suggests a better mode after a meeting/lecture. | F/P | P0 |  |
+| I-094 | Keep separate (own memory) | Private/closed-context mode: memories, saved voices, sessions never surface elsewhere (other modes, Ask, weekly review); voices only auto-recognised there; memories labelled with "Make global"; optional switch lets He… | P | P1 |  |
+| I-095 | Don't keep this conversation | Per mode: cues as usual, nothing auto-saved; explicitly requested memories/to-dos still saved. | P | P0 |  |
+| I-096 | Mode = folder | Sessions filed by mode; renaming mode renames folder. | F/P | P1 |  |
+| I-097 | Tab structure (current) | Home, Today, Ask, Memory, Conversations (+ Terminal, Present screens). v1.5: Home, Today, Library, Ask, Settings. | F/P | P0 |  |
+| I-098 | Home | IRIS card (one message) + one Start button; slim "Focus" mode line; Add notes or files; quiet row Terminal / Captions / Present; Paused/Interrupted card (Resume, End & process); weekly-review banner; daily briefing; f… | F/P | P0 |  |
+| I-099 | Pre-start sheet | Small sheet: mode + notes (+ Translate) before recording. | F/P | P0 |  |
+| I-100 | Session screen | Black "lens" look, status line; tabs IRIS (cues) / The room (transcript) / Ask; quick-action chip strip; context panel for typed instructions; no-audio warning + words heard; mic-failure alert naming which mic. | F/P | P0 |  |
+| I-101 | Session detail | Rename; location in header; Summary (Template, Regenerate); Key points / Action items / Cues as folding sections with counts; Transcript (Tag speakers, Edit speakers, Edit/Save, Clean up); Export; Read on glasses; Sen… | F/P | P1 |  |
+| I-102 | Speaker sheet | After session asks who was in the room. | F/P | P1 |  |
+| I-103 | Conversations | Mode chips with counts; custom folders (+ create, pencil rename/delete); Select → batch move; Import a recording (pick mode); Sync all; Export; Folder overview (Update); search; processing dot pulsing → green. | F/P | P1 |  |
+| I-104 | Memory | Kept & files; Notes vault; People (people pages); What I know about you (by topic, add/edit/remove); category tabs People / Tasks / Events / Places / Ideas with counts + search; Find duplicates; profile "Who you are". | F/P | P1 |  |
+| I-105 | Today | Daily briefing; "How does my day look" with in-card follow-up; agenda (tap name → person page); to-dos (Today / All to-dos; categories Home, Work, Study, Health, Personal). | P | P1 |  |
+| I-106 | Ask IRIS | Text box, mic, voice-mode button, photo, clock (history by day), plus (new chat); IRIS/agent switch; attach a session; sources under answers; markdown rendered. | F/P (history, photo=P) | P1 |  |
+| I-107 | Terminal | One-tap + saved command buttons; reachability light. | P | P2 |  |
+| I-108 | Present | Slides, Teleprompter (Load latest script), Q&A. | P | P2 |  |
+| I-109 | Settings panels (current) | Modes (Quick actions, Add action, Fine-tune cues, summary template); Presentation; You (Voice ID, Import and smart merge); Listening & language (mic source, Heads-up display off, Translate, Session audio recordings, l… | F/P | P0 |  |
+| I-110 | Settings by sentence | Free-text box at top of Settings: describe the change, IRIS applies it. | F/P | P2 |  |
+| I-111 | Connections list | Each service one row: icon + chip connected / off / needs key; details on tap. | F/P | P0 |  |
+| I-112 | Appearance | Light / Dark / Auto. | F/P | P0 |  |
+| I-113 | IRIS Pro panel | Licence key with Copy; Enter a licence key → Activate; "Lost your key? Email it to me"; Manage subscription → Cancel; "Have a promo code"; Basic vs Pro table; IRIS+Navigaze bundle. | — | N/A | commercial licence; not applicable |
+| I-114 | Onboarding | Branching: Pro vs bring-your-own keys; IRIS introduces herself; Discover tour ("what can I do for you", six choices); trial-day tips + recap. | F/P | P0 |  |
+| I-115 | Built-in manual | Ask IRIS about any setting/screen → exact menu path (phone, glasses, Hey Even). | F/P | P2 |  |
+| I-116 | Test IRIS | Settings > Help & support > Test IRIS: real round-trip health check naming failures + fixes. | F/P | P0 |  |
+| I-117 | Diagnostics | Anonymous diagnostics switch (on by default outside EEA/UK/CH); debug log view/send. | F/P | P0 | local debug log only; no telemetry |
+| I-118 | Storage warning | Warns when phone too full to save. | F/P | P1 |  |
+| I-119 | Dashboard widget | Next event, to-dos, recap widget. | P | P3 |  |
+| I-120 | Pro managed stack | STT: Soniox (live audio). LLM: OpenAI + Anthropic (cues, Ask, summaries, search text, session review). Voice mode live audio: OpenAI. TTS: ElevenLabs. Request classification: TypeSafe. Weather: Open-Meteo. Email: Rese… | P | N/A | replaced by BYO keys (R3/R4) |
+| I-121 | Own keys: direct path | Own STT/AI keys used phone → provider directly; keys stored on phone, excluded from backup. | F | P0 | core: keys on phone, direct to provider |
+| I-122 | Own AI engines (v1 docs) | Settings > AI engine: Claude Haiku 4.5 (needs Cloudflare Worker relay), GPT-4o (direct), Gemini 2.5 Flash, Groq Llama 3.3 70B, Custom (OpenAI-compatible). Switching keeps other keys saved. Also Vertex AI provider (RL1… | F | P0 | any OpenAI-compatible endpoint in whitelist (SPEC §8) |
+| I-123 | Custom engine fields | Base URL (e.g. http://LAN-IP:11434/v1), Model name, API key (blank for local). Needs single-JSON output; 7B+ local models recommended (Llama 3.1 8B, Qwen 2.5 7B, Mistral 7B, Phi-4). Same Wi-Fi for LAN. | F | P0 | Base URL + model + key; LAN/http depends on Even whitelist (open Q) |
+| I-124 | Own STT providers (v1 docs) | Deepgram (default, WebSocket; tuned endpointing/utterance_end), Soniox, OpenAI Realtime, Gemini; plus Self-hosted STT. | F | P0 | P0 Deepgram; Soniox (@soniox/speech-to-text-web) P1; others P2 |
+| I-125 | Self-hosted STT protocol | Requests carry session ID + live/replay marker; returned text may contain speaker tags [S0]/[S1] or names, [TV] (broadcast audio), [SFX: …] (non-speech) — kept as context, never treated as user speech/to-dos. | F | P2 |  |
+| I-126 | Language settings | "Auto" or pinned language; set which languages you speak (Auto avoids look-alikes); two languages in one session; 16 languages locked precisely; most major languages. | F/P | P0 |  |
+| I-127 | Pro + own keys | Pro may still use own keys; included engines listed first in pickers and act as fallback. | P | N/A | no managed engines |
+| I-128 | Search keys | Tavily key or SearXNG address (Settings). | F | P1 |  |
+| I-129 | Your agent (Pro) | Settings > Connections > Your agent. Options: Hermes (tunnel URL + API_SERVER_KEY; default port 8642), OpenClaw (gateway URL, Gateway token, optional Agent ID; port 18789), Other model (Base URL, `/v1` optional, API k… | P | P2 |  |
+| I-130 | Agent per mode/surface | Multiple agents, default + per-mode; "Cues from your model/agent" per mode (every few seconds); quick actions answered by agent; replies >12 s dropped → IRIS answers; agent unreachable → IRIS. Ask tab + lens Ask send … | P | P2 |  |
+| I-131 | Agent extras | Ask tab IRIS/agent switch (glasses Ask follows); Hermes threads (named, resumable, visible in `hermes sessions list`); record-until-tap-done; live-session agent button; "Auto-send sessions to agent memory" (not for pl… | P | P2 |  |
+| I-132 | Agent errors | "Could not reach that URL", "The agent rejected the API key", "The agent answered 404", "Add the model name to finish connecting", "command not found". | P | P2 |  |
+| I-133 | Teleprompter script API | PUT https://iris.eveniris.com/agent/script, header x-license-key, body text/markdown; `#` lines = sections; replace on resend; 60 000 char limit (refuse, no truncate); GET/DELETE. | P | P3 | needs own backend (decision D2) |
+| I-134 | Start | Phone Start, glasses tap (Record), voice prep option (speak notes then tap); no account needed. | F/P | P0 |  |
+| I-135 | Mic source | Glasses / Phone toggle; hands-free Ask/Terminal/glasses-started sessions force glasses mic; mic warm-up/retry. | F/P | P0 |  |
+| I-136 | Lens off / phone recorder | Lens off per session or "Heads-up display off" default; keeps listening via phone mic; option to keep recording on phone mic when leaving lens display. | F/P | P1 |  |
+| I-137 | Background running | Continues with phone screen off/in pocket. | F/P | P0 |  |
+| I-138 | Pause / resume | Pause (phone or glasses) → Home shows Paused (Resume / End & process); survives app close; one continuous transcript/recording. All plans. | F/P | P0 |  |
+| I-139 | Interrupted recovery | Restart mid-session → tap start within 15 min to continue same session; Home offers Resume. | F/P | P0 |  |
+| I-140 | End | Phone End session or glasses gesture; glasses display closing auto-ends and saves; one meeting = one session (dedup guard); empty sessions skip processing. | F/P | P0 |  |
+| I-141 | Post-processing | Background: transcript cleanup (fillers, garbled terms), title, summary + key points + action items, memory suggestions; auto-retry; "Writing it up" state; Pro re-checks speakers (3+ speakers). | F/P | P1 |  |
+| I-142 | What is saved | Transcript, cues, summary, prep, location; audio NOT saved unless Session audio recordings on (Pro, cloud, saved progressively while talking; disabled where consent law forbids). | F/P | P0 |  |
+| I-143 | Storage locations | Phone: sessions, transcripts, summaries, memories, modes, to-dos, chats, voiceprints. Cloud backup (Pro, default on): sessions, memories, modes, to-dos, settings; excludes keys & voiceprints; expires 2 y; "Recover mis… | F/P | P0 | local only (Dexie/IndexedDB); cloud backup P3 needs backend |
+| I-144 | Private mode | One switch in Privacy & legal: off cloud backup (deletes copy), 48-h question log, diagnostics, recordings. | F/P | P1 |  |
+| I-145 | Retention | Ask/Hey Even Q&A 48 h; session review 30 d; Q&A event data 12 h; unnamed-speaker profiles 30 d; web sign-in 30 d. | P | P1 | no server; local retention setting |
+| I-146 | Delete my IRIS data | One place in Settings > Privacy & data. | F/P | P0 |  |
+| I-147 | Session cost | Per-session cost figure shown (BYO). | F | P0 |  |
+| I-148 | Session merging | Merge sessions; session search. | F/P | P2 |  |
+| I-149 | Voice ID | Record 90 s of yourself (quiet place, checked before saving); others 15 s each with permission (confirm each time). Settings > You > Voice ID. Voiceprints on phone only. | F/P | P2 |  |
+| I-150 | Wearer gate | Real-time wearer voice match (needs real match, not loudness). | F/P | P0 | Even SDK speakerRole self/other |
+| I-151 | Recognition behaviour | Listens longer before naming, self-corrects; correcting a name teaches voice ("Remember voice"); swap speakers via session chat; tag speakers on past sessions (Speaker 1/2…) → summary rewritten. | F/P | P1 |  |
+| I-152 | Transcript turns | One line per speaker turn; paragraphs for long transcripts; call participants separated. | F/P | P0 |  |
+| I-153 | Summary templates | Free 2; Pro 19 + custom ("Create with IRIS" by description); categories (meetings, learning, calls, interviews, personal); template per mode; persistent style preference. | F/P | P1 |  |
+| I-154 | Export | Plain text (F); PDF/Word (P: titled first page, jump-to sections, key points, action items, named transcript); optional "AI cues in exports" (off); accuracy disclaimer. | F/P | P1 |  |
+| I-155 | Follow-up draft | Actions > "Draft a follow-up message"; Copy / Open in email; never sends. | F/P | P1 |  |
+| I-156 | Session chat | Ask about session, request corrections → Apply. | F/P | P1 |  |
+| I-157 | Ask across history | Ask tab searches all past sessions (e.g. "what did I promise Dana?"). | F/P | P1 |  |
+| I-158 | Memory suggestions | Post-session proposals; dedup/merge with known people/places; edit before save; skipped kept as "Previously skipped". | F/P | P1 |  |
+| I-159 | People pages | Facts, conversations, open commitments, last spoken. | F/P | P1 |  |
+| I-160 | Weekly review | Themes, open action items, what slipped; banner on Home. | F/P | P2 |  |
+| I-161 | Folder overview | One synthesis per folder; Update. | P | P2 |  |
+| I-162 | Action items | Done / Dismiss / Reopen / Restore; survive regeneration; Add to To-dos. | P | P1 |  |
+| I-163 | To-dos & briefings | Voice to-do list (5 categories, urgency, due dates); to-dos spotted in sessions; "How does my day look" (calendar + to-dos, free windows, clashes); daily briefing first open; pre-meeting brief (phone ≤3 h, glasses 10 … | P | P1 |  |
+| I-164 | Correct memory by chat | "Sarah's sister is Amy" → memory updated + confirmation (phone/glasses). | P | P2 |  |
+| I-165 | Bulk memory import | CSV/Markdown → People/Tasks/Events/Places/Ideas ("Import and smart merge"). | F/P | P2 |  |
+| I-166 | Your files | PDF, Word, Excel, CSV, Markdown, text, pasted text; folders; thousands; exact spreadsheet sums; answers cite doc + section, say when absent. | P | P2 |  |
+| I-167 | Import recording | Voice memo / recorder audio / transcript → session (pick mode). | P | P2 |  |
+| I-168 | Edit transcript | Transcript > Edit > Save; Clean up. | P | P1 |  |
+| I-169 | Calendar | .ics read-only link (Google/iCloud/Outlook) via IRIS server; CalDAV; Outlook/M365 sign-in (read-only); events added by Hey Even as card with "Add to calendar". | P | P1 | .ics fetch needs CORS → may need backend |
+| I-170 | Google Drive | One Google Doc per session (headings, bullets, checkbox action items); updates same doc; drive.file scope. | F | P3 |  |
+| I-171 | OneDrive | Word file per session in IRIS Apps folder. | P | P3 |  |
+| I-172 | Obsidian | Note per session (auto); 4 methods: Local REST API, GitHub, WebDAV, local; vault browse on lens; pin note as cue context; "Sync vault now" into Your files. | P | P3 |  |
+| I-173 | Hindsight | API key + bank name; write-only; auto-save per chosen modes or manual. | P | P3 |  |
+| I-174 | Google Tasks / Todoist / CalDAV tasks | Two-way sync (complete/edit/delete both ways); list choice. | P | P3 |  |
+| I-175 | Raindrop / Karakeep | Read-only bookmark search as Ask context, cites link. Raindrop free (test token); Karakeep Pro (API key + https address). | F / P | P3 |  |
+| I-176 | Chesly | Messages & email: ask, promises→to-dos, briefs, morning digest (each off by default), voice reply after yes; Full access key; inbox per mode. | P | P3 |  |
+| I-177 | Home Assistant | Long-lived token + server address; lights/plugs/blinds/fans/speakers/thermostat; locks/alarms/garage/scripts ask first; per-device enable. | P | P3 |  |
+| I-178 | Tesla via Tessie | Access token; charge/range/lock read; climate/lock/charge commands; unlock/start needs phone confirm. | P | P3 |  |
+| I-179 | ChatGPT / Claude | Import/sync chats via browser extension; use IRIS from ChatGPT/Claude connectors. | P | P3 |  |
+| I-180 | Notion | Import pages/databases (read-only, daily refresh) via web. | P | P3 |  |
+| I-181 | Browser extension | Chrome/Edge; captures any tab audio (Meet/Zoom/Teams web, lectures) as the remote speaker into the glasses session; side panel; Connect via emailed link ("Connect this browser"); legacy 6-char pairing. | P | P3 |  |
+| I-182 | Send this screen | Extension button sends screenshot → answer on lens. | P | P3 |  |
+| I-183 | IRIS on the web | eveniris.com/web: Live mode (share tab + optional mic, cues on page), Ask, Sessions, People, Preps, Teleprompter panel, import; needs Cloud backup. | P | P3 |  |
+| I-184 | Windows app | IRIS Live Cues: mic + system audio, any app; small window beside call; Glance mode (always-on-top see-through strip, adjustable transparency); "Private to you" (excluded from screen share); actions Answer that / Catch… | P | P3 |  |
+| I-185 | iPhone photo shortcut | Shortcut posts photo → answer on lens. | P | P3 |  |
+| I-186 | Presenter extension | Google Slides/Canva/PowerPoint web; notes, counter, timer on lens; pair with short code. | P | P3 |  |
+| I-187 | IRIS speaks | Ask aloud → spoken answer (glasses or phone voice mode); interrupt by talking over; morning greeting once daily; otherwise only when addressed. | P,B | P2 |  |
+| I-188 | Hey Even agent | Even app Settings > Even AI > Agent Configuration > Add Agent "IRIS", URL https://iris.eveniris.com/agent, token = licence key; select IRIS. Captures to-dos, notes, timed reminders (emailed), calendar events; memory &… | P,B | P3 | needs public HTTPS endpoint → backend |
+| I-189 | Teleprompter (voice-following) | Script follows voice; holds place on interruption, marks position, cues answer (own docs first); transcript saved; Focus mode; upload .txt/.md/.docx/.pdf; non-Latin scripts. | P | P2 |  |
+| I-190 | Audience Q&A | Settings > Presentation > Q&A > Start; guests at eveniris.com/join (6-char code / QR), ask (optional name), vote; top-voted on lens; close questions; data deleted 12 h after. | P | P2 | guest join needs backend |
+| I-191 | Free | 3 full sessions (no keys), then own keys; captions free forever. | F | N/A | commercial; not applicable |
+| I-192 | Pro | $14.99/mo or $149.99/yr; 3-day trial; student/teacher 10% off monthly; PayPal; licence key. | P | N/A | commercial |
+| I-193 | Pro Max | $29.99/mo; double cost ceiling; "Ambient" day-long listening. | — | N/A | commercial |
+| I-194 | Fair use | Monthly cost ceiling (amount unpublished); emails before/at limit; AI pauses until 1st; capture/transcription keep working. | P | P0 | own hard cost cap per session/day instead of vendor fair use (R7) |
+| I-195 | Bundle | IRIS Pro + Navigaze Pro (monthly). | P | N/A | commercial |
+
+Counts: N/A 9, P0 83, P1 52, P2 29, P3 22
