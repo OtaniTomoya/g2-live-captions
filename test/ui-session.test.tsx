@@ -238,6 +238,54 @@ describe('live session view', () => {
     expect(top().textContent).toContain('数分話すと')
   })
 
+  it.each(['live', 'paused', 'interrupted'] as const)(
+    'M3: %s Home shows suspended minutes and lets the user open summary settings',
+    async (phase) => {
+      const h = await live()
+      await click($('[data-testid="minimize"]'))
+      h.controller.patchLive({ phase, minutesBlocked: true, statusLine: STATUS_TEXT.saveFailed })
+      await settle()
+      expect(top().textContent).toContain('このまま終了すると')
+      if (phase !== 'live') {
+        h.overlays.confirmAnswers.push(false)
+        await click($('[data-testid="resume-end"]'))
+        expect(h.overlays.confirmMessages.at(-1)).toContain('残りの議事録は作成されません')
+        expect(h.controller.getState().live).not.toBeNull()
+      }
+      await click($('[data-testid="minutes-settings"]'))
+      expect(disabled($('[data-testid="use-save"]'))).toBe(false)
+      expect(top().textContent).toContain('変更せずに保存')
+    },
+  )
+
+  it('M3: a replay failing during the phone End confirmation cannot skip the warning', async () => {
+    const h = await live()
+    const messages: string[] = []
+    h.overlays.confirm = async ({ message }) => {
+      messages.push(message)
+      if (messages.length !== 1) return false
+      h.controller.patchLive({ minutesBlocked: true })
+      return true
+    }
+    await click($('[data-testid="end"]'))
+    expect(messages).toHaveLength(2)
+    expect(messages[1]).toContain('残りの議事録は作成されません')
+    expect(h.controller.getState().live).not.toBeNull()
+    h.overlays.confirm = async () => true
+    await click($('[data-testid="end"]'))
+    expect(h.controller.getState().live).toBeNull()
+  })
+
+  it('a confirmation left open on the phone never ends a replacement session', async () => {
+    const h = await live()
+    h.overlays.confirm = async () => {
+      h.controller.patchLive({ id: 'later' })
+      return true
+    }
+    await click($('[data-testid="end"]'))
+    expect(h.controller.getState().live?.id).toBe('later')
+  })
+
   it('cue state control, quick actions and summary call the controller', async () => {
     const h = await live()
     await ion($('[data-testid="cue-state"]'), 'ionChange', { value: 'paused' })

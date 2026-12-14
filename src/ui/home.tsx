@@ -5,7 +5,7 @@ import { evValue, MicCloseCard, Page, WarnCard } from './common'
 import type { LiveSession } from './controller'
 import { type Env, errorText, useController, useData, useEnv } from './env'
 import { fmtClock, fmtDateTime } from './format'
-import { LivePage, switchMic } from './live'
+import { endFromPhone, LivePage, MinutesWarning, switchMic } from './live'
 
 /** ホーム (SPEC §11, I-098a/c, I-099, I-134a). */
 
@@ -188,22 +188,7 @@ export async function retryMicClose(env: Env): Promise<void> {
 export function ResumeCard({ live }: { live: LiveSession }) {
   const env = useEnv()
   const interrupted = live.phase === 'interrupted'
-  const end = async () => {
-    const ok = await env.overlays.confirm({
-      header: 'セッションを終了しますか',
-      message: live.persisted ? 'ここまでの内容は会話タブに保存されます。' : 'このモードの内容は保存されません。',
-      confirm: '終了',
-      destructive: true,
-    })
-    if (!ok) return
-    try {
-      await env.controller.end()
-      await env.store.refreshSessions()
-      env.overlays.toast(live.persisted ? '保存しました' : '終了しました')
-    } catch (e) {
-      env.overlays.toast(errorText(e, env), 'danger')
-    }
-  }
+  const end = () => endFromPhone(env, live.id)
   return (
     <div class="lens" data-testid="resume-card">
       <div class="lens-row">
@@ -268,6 +253,7 @@ export function HomePage() {
         </div>
       ) : null}
       {micCloseError ? <MicCloseCard onRetry={() => retryMicClose(env)} /> : null}
+      {live?.minutesBlocked ? <MinutesWarning /> : null}
       {live && (live.phase === 'paused' || live.phase === 'interrupted') ? <ResumeCard live={live} /> : null}
       {live && (live.phase === 'live' || live.phase === 'starting') ? <LiveBanner live={live} /> : null}
       {busy ? null : (
