@@ -33,7 +33,6 @@ import {
   type SessionState,
   sessionDetail,
 } from '../db'
-import type { HistoryItem } from '../glasses/frame'
 import { type LensInput, toLensInput } from '../glasses/input'
 import { GlassesRenderer, type LensBridge } from '../glasses/renderer'
 import { actionsMenu, type Effect } from '../glasses/screen'
@@ -1832,11 +1831,8 @@ function durableMinutesCursor(run: Run): number {
 }
 
 /** Lens history: newest first; quiet cues stay off the lens, streaming results wait until done. */
-function historyOf(run: Run): HistoryItem[] {
-  return run.cues
-    .filter((c) => !c.quiet && !c.streaming)
-    .map((c) => ({ label: c.label, text: c.text, trigger: c.trigger }))
-    .reverse()
+function historyOf(run: Run): LiveCue[] {
+  return run.cues.filter((c) => !c.quiet && !c.streaming).reverse()
 }
 
 /** Newest finals totalling ≤ FOLD_AT chars; the oldest one kept is cut to its newest chars (SPEC §10). */
