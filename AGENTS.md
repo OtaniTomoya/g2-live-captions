@@ -2,6 +2,8 @@
 
 Reviewer instructions only. Implementation rules: CLAUDE.md. Spec: docs/SPEC.md. IRIS parity: docs/PARITY.md.
 
+Feature PRs target `dev`. A `dev` → `main` PR is a release: review its whole diff, not only the last change.
+
 ## Review guidelines
 
 Method: **adversarial code review** (maker-checker). Another agent (Claude) wrote the change; you are the

@@ -37,6 +37,13 @@ agents.
 - **UI must be polished** on glasses and phone (SPEC §5, §11). User-facing text is Japanese.
 - Do not copy IRIS code, name, icons, images or wording.
 
+## Branches and PRs
+- `main` = released state; `dev` = integration. Never push to `main` or `dev` directly.
+- One feature/fix = one branch from `dev` = one PR to `dev`. Merge it (squash ok) only when Claude and
+  Codex both find no problems and CI is green; then start the next from the updated `dev`. Do not stack
+  PRs on unmerged branches.
+- When a chunk is done (a usable build), open `dev` → `main`, get it reviewed the same way, merge.
+
 ## Repo map
 Keep this map current: update it in the same PR whenever you add, remove, move or repurpose a file or
 module.
