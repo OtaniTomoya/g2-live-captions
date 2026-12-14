@@ -1,0 +1,87 @@
+import { type ComponentChildren, createContext, render, type VNode } from 'preact'
+import { useContext, useEffect, useReducer } from 'preact/hooks'
+import { redact } from '../config'
+import type { AppController, ControllerState } from './controller'
+import type { AppData, AppStore } from './store'
+
+/** Overlay services (Ionic controllers in the app, fakes in tests). */
+export interface Overlays {
+  toast(message: string, tone?: 'success' | 'danger' | 'medium'): void
+  confirm(o: { header: string; message: string; confirm: string; destructive?: boolean }): Promise<boolean>
+  /** Alert with custom buttons; resolves the chosen value or null (dismissed). */
+  ask(o: {
+    header: string
+    message: string
+    buttons: readonly { text: string; value: string }[]
+  }): Promise<string | null>
+  /** Action sheet; resolves the chosen value or null. */
+  choose(o: { header: string; options: readonly { text: string; value: string }[] }): Promise<string | null>
+  /** Modal with Preact content. `sheet` = bottom sheet at that height fraction (0–1). */
+  present(content: VNode, o?: { sheet?: number; onDismiss?: () => void }): { dismiss(): void }
+}
+
+export type Tab = 'home' | 'sessions' | 'settings'
+
+export interface Nav {
+  push(page: VNode): void
+  pop(): void
+  /** Defaults to the selected tab. */
+  popToRoot(tab?: Tab): void
+  selectTab(tab: Tab): void
+}
+
+export interface Env {
+  readonly store: AppStore
+  readonly controller: AppController
+  readonly overlays: Overlays
+  readonly nav: Nav
+  readonly version: string
+}
+
+const EnvContext = createContext<Env | null>(null)
+
+export function EnvProvider({ env, children }: { env: Env; children: ComponentChildren }) {
+  return <EnvContext.Provider value={env}>{children}</EnvContext.Provider>
+}
+
+export function useEnv(): Env {
+  const env = useContext(EnvContext)
+  if (!env) throw new Error('no env')
+  return env
+}
+
+function useSubscription(source: { subscribe(fn: () => void): () => void }): void {
+  const [, bump] = useReducer((n: number) => n + 1, 0)
+  useEffect(() => source.subscribe(() => bump(undefined)), [source])
+}
+
+export function useData(): AppData {
+  const { store } = useEnv()
+  useSubscription(store)
+  return store.get()
+}
+
+export function useController(): ControllerState {
+  const { controller } = useEnv()
+  useSubscription(controller)
+  return controller.getState()
+}
+
+/** User-facing error text: never a stack, never a key. */
+export function errorText(e: unknown, env: Env): string {
+  const raw = e instanceof Error ? e.message : String(e)
+  const firstLine = raw.split('\n')[0] ?? ''
+  return redact(firstLine, env.store.get().settings).slice(0, 200) || 'エラーが発生しました'
+}
+
+/** Render a Preact tree into a detached `.ion-page` element (pages, modals). */
+export function mountPage(vnode: VNode, env: Env): HTMLElement {
+  const el = document.createElement('div')
+  el.className = 'ion-page'
+  render(<EnvProvider env={env}>{vnode}</EnvProvider>, el)
+  return el
+}
+
+export function unmountPage(el: HTMLElement): void {
+  render(null, el)
+}

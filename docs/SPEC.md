@@ -1,7 +1,7 @@
 # SPEC v2 — g2-live-captions
 
-Status: **v2.7 — owner approved 2026-12-14; P0 implementation in progress (one PR per module, each Codex-reviewed).**
-Audience: agents. Owner does not read code. Implemented: `src/providers.ts`, `src/config.ts` (settings v2), `src/modes.ts`, `src/db.ts`, `src/status.ts`, `src/glasses/*` (layout, text fitting, strings, transcript/cue views, screen reducer, frame composer, input mapping, aperture/icon bitmaps, paced writer, renderer), `src/stt/*` (Deepgram engine, budget, 動作チェック stage 3–4 probes), `src/audio/input.ts`, `src/transcript/store.ts`, `src/llm/client.ts`, `src/cues/` (cue engine). Remaining `src/` files are pre-v2 stubs rewritten by later PRs.
+Status: **v2.8 — v2.7 owner approved 2026-12-14; v2.8 adds §11 implementation decisions (pending owner review); P0 implementation in progress (one PR per module, each Codex-reviewed).**
+Audience: agents. Owner does not read code. Implemented: `src/providers.ts`, `src/config.ts` (settings v2), `src/modes.ts`, `src/db.ts`, `src/status.ts`, `src/glasses/*` (layout, text fitting, strings, transcript/cue views, screen reducer, frame composer, input mapping, aperture/icon bitmaps, paced writer, renderer), `src/stt/*` (Deepgram engine, budget, 動作チェック stage 3–4 probes), `src/audio/input.ts`, `src/transcript/store.ts`, `src/llm/client.ts`, `src/cues/` (cue engine), `src/ui/` (phone UI over a fake controller). Remaining `src/` files are pre-v2 stubs rewritten by later PRs.
 
 ## 0. Direction (owner decisions)
 - Reproduce the functionality and behaviour of IRIS (Even Hub app) as fully as possible, with a bring-your-own OpenAI-compatible model. Never copy IRIS code, name, logo, icons, images or wording.
@@ -42,7 +42,9 @@ P0 parity scope = rows/sub-rows marked P0 in PARITY.md (85 + 1 'P0 (verify)'; ev
 | LLM | `openai` (chat + responses streaming, `baseURL`, `maxRetries:0`) | 7.74.0 (2026-12-12) | own SSE; Vercel AI SDK |
 | Schemas (settings, cue JSON) | `zod` | 4.6.7 (2026-12-12) | hand validation |
 | Local DB (sessions, modes) | `dexie` (IndexedDB) | 4.4.7 (2026-10-23) | idb (lower level), localStorage (size) |
-| Phone UI | `@ionic/core` | 9.1.0 (2026-12-11) | Web Awesome, Pico (stale), Shoelace (stale), even-toolkit (stale) |
+| Phone UI | `@ionic/core` (components build, `ios` mode) + `ionicons` | 9.1.0 (2026-12-11) / 8.1.1 | Web Awesome, Pico (stale), Shoelace (stale), even-toolkit (stale) |
+| Phone UI rendering | `preact` (JSX, hooks; no deps) | 11.3.0 (2026-12-05) | lit-html (last release 2026-05, > 6 mo), plain DOM (more own code) |
+| UI test DOM | `happy-dom` (vitest per-file env) | 21.0.4 (2026-10-20) | jsdom (many more transitive deps) |
 | Build/test/lint | Vite 7, TS 5.9, Vitest 3.2, Biome 2.6.11 | — | ESLint+Prettier |
 | Updates | Dependabot weekly | — | Renovate |
 Later phases (evaluate when spec'd): Soniox `@soniox/speech-to-text-web` 1.4.0, Tavily `@tavily/core` 1.1.0, offline STT (vosk-browser is stale 2022 → find maintained alternative).
@@ -198,6 +200,16 @@ Tabs: ホーム / 会話 / 設定.
 - データ削除: deletes sessions, modes, settings and keys after confirm (I-146).
 - Onboarding (I-114, own-keys path only): short intro, enter keys, 動作チェック, three ways to ask.
 Rules: zod-validated inline errors, save disabled until valid, key fields show "保存済み" not the key, toasts for results, no raw stacks.
+Decisions (implementation, v2.8):
+- Boundary: UI talks only to `AppController` (`src/ui/controller.ts`: observable live session / self-check / log + actions) and `AppStore` (config/db). `FakeController` backs tests and `npm run dev`; the lifecycle PR provides the real one.
+- Shell: Ionic `ios` mode on every platform; one `ion-nav` per tab (push, back, swipe-back); alerts/sheets/toasts via Ionic controllers. Ionic host classes are never written through `class` (error state toggled with classList).
+- Home: lens panel (current mode; tap → Start sheet) + 開始; rows 準備メモ (preview → sheet), マイク toggle (writes `settings.mic`; mid-session also `setMic`), 字幕のみで開始 (starts at once). Start sheet: modes grouped by category, 字幕のみ last; prep note is saved into the mode's `prepNote` (so glasses Start uses it); mic saved to `settings.mic`; starting saves `activeModeId` (not for 字幕のみ); 開始 disabled with the first validation issue + 設定を開く.
+- Paused/Interrupted card when the live phase is `paused`/`interrupted`; live banner + tab badge when a running session is minimized. Live view closes itself when the session ends elsewhere. Mic failure alert once per failure (再試行 / switch mic); no-audio card offers スマホのマイク.
+- Provider forms: an error shows once its field is edited, blurred or non-empty; 保存 needs valid + changed; 接続テスト needs valid; a preset draft becomes a record only on 保存; the first saved record becomes active if none is; key placeholder 保存済み/未設定; base-URL origin change shows a re-enter-key hint.
+- Modes: built-ins read-only except 準備メモ and 保存しない (複製 to customise); custom modes deletable; drag order is the order on Home, Start sheet and glasses (字幕のみ always last).
+- グラス表示 saves on change; adds `display.quietCues` (控えめ表示で始める) = default cue state `quiet` (§5.4). 費用上限 uses SettingsSchema bounds and shows today's usage. データ削除 is refused while a session exists, then reopens onboarding.
+- 更新のお知らせ: shown when onboarded and `lastSeenVersion` ≠ app.json version; dismiss or finishing onboarding stores the version.
+- Onboarding: modal; every step skippable; 閉じる or finishing sets `onboarded`. Export: clipboard, plus `navigator.share` when present.
 
 ## 12. Cost (2026-12 public prices)
 Deepgram Nova-3 $0.0048/min ≈ $0.29/h. Cue checks ≤ 15/min × ~1.5k tokens: gpt-6-luna ≈ $0.15/h; larger models scale linearly (shown live on phone).
@@ -222,3 +234,4 @@ Detailed P1 spec comes before P1 work; these constraints are fixed now.
 
 ## 15. Open questions
 Q1 ja glyph coverage on firmware. Q2 nova-3 ja quality. Q3 CORS of each whitelisted provider from WebView. Q4 whitelist enforcement in QR dev mode; http/LAN origins allowed? Q5 captions during lock. Q6 resolved: per-container brightness via `textColor` 0–4 (§5.5); device-verify the visual steps. Q7 image container update rate for aperture animation. Q9 OS contextual menu (`menuObject`, `menuItemClick` events): how the user opens it on device is unknown; the app does not depend on it (events mapped but unused). Q10 device-verify: image pixel format (raw Gray8 chosen per simulator 0.9.2 changelog; packed Gray4 is the alternative), native list behaviour (selection index on CLICK, DOUBLE_CLICK delivery on a list, 63-byte item limit), scroll events from a capture text container whose text does not overflow, exact inner width with `paddingLength` 4, whether the 1000-char limit is per page or per container (we assume per page), aperture readability at 28×28. Q8 Google OAuth client mode for calendar (Testing = 7-day refresh tokens vs verification/internal app). Q11 Reasoning models: the 120-token cue cap can be spent on reasoning tokens (empty output); per-record reasoning effort or a larger cap may be needed (owner). Q12 The `openai` SDK adds `x-stainless-*` request headers; check they pass each provider's CORS preflight (part of Q3). Q13 json_schema acceptance per provider (Gemini/xAI/OpenRouter models); otherwise set the record to json_object.
+Q14 Even app WebView: do `navigator.clipboard` / `navigator.share` work (session export)? Q15 Phone UI uses Ionic `ios` styling on Android too — OK? Q16 Start-sheet prep note is stored on the mode (shared with glasses Start) rather than per session — OK? Q17 Built-in modes editable only for 準備メモ / 保存しない (others via 複製) — OK?
