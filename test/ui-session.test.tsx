@@ -564,8 +564,32 @@ describe('session export (SPEC §11, Q14)', () => {
     await settle()
     expect(send).not.toHaveBeenCalled()
     expect(remove).not.toHaveBeenCalled()
-    expect(h.overlays.toasts).toHaveLength(0)
+    expect(h.overlays.toasts).toEqual([
+      {
+        message:
+          action === 'delete'
+            ? '会話の状態が変わったため、削除を中止しました。'
+            : '会話の状態が変わったため、書き出しを中止しました。',
+        tone: 'danger',
+      },
+    ])
     setNav('share', undefined)
+  })
+
+  it.each([true, false])('failed read while the delete dialog is open, confirmation = %s', async (yes) => {
+    const h = await openDetail()
+    const { wait, release } = pause()
+    h.overlays.confirm = () => wait.then(() => yes)
+    await click($('[data-testid=delete-session]'))
+    vi.spyOn(h.db.sessions, 'get').mockRejectedValueOnce(new Error('private read failure'))
+    await h.db.minutes.add({ sessionId: 's1', at: 1800, kind: 'topic', text: '図書館', answer: '' })
+    await vi.waitFor(expectReadError)
+    release()
+    await settle()
+    expect(await h.db.sessions.count()).toBe(1)
+    expect(h.overlays.toasts.map((t) => t.message)).toEqual(
+      yes ? ['会話の状態が変わったため、削除を中止しました。'] : [],
+    )
   })
 
   it('export uses minutes that arrived while the choice was open', async () => {
@@ -600,6 +624,9 @@ describe('session export (SPEC §11, Q14)', () => {
     release()
     await settle()
     expect(send).not.toHaveBeenCalled()
+    expect(h.overlays.toasts.map((t) => t.message)).toEqual(
+      reason === 'gone' ? ['会話の状態が変わったため、書き出しを中止しました。'] : [],
+    )
     setNav('share', undefined)
   })
 

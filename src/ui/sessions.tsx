@@ -182,8 +182,12 @@ export function SessionDetailPage({ id }: { id: string }) {
         })
       : 'copy'
     // The final minutes (§18.2) may have arrived while the share menu was open.
+    if (choice !== 'copy' && choice !== 'share') return
     const latest = read.latest
-    if (!latest) return
+    if (!latest) {
+      if (page.mounted) env.overlays.toast('会話の状態が変わったため、書き出しを中止しました。', 'danger')
+      return
+    }
     const text = () => sessionText(latest.session, latest.segments, latest.cues, latest.minutes)
     if (choice === 'copy') {
       // The Even app WebView may lack the Clipboard API (SPEC §11, Q14): say so instead of a raw error.
@@ -216,7 +220,11 @@ export function SessionDetailPage({ id }: { id: string }) {
       confirm: '削除',
       destructive: true,
     })
-    if (!ok || !read.latest) return
+    if (!ok) return
+    if (!read.latest) {
+      if (page.mounted) env.overlays.toast('会話の状態が変わったため、削除を中止しました。', 'danger')
+      return
+    }
     try {
       await env.store.deleteSession(page.id)
       if (page.mounted) env.nav.popToRoot('sessions')
