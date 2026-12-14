@@ -94,7 +94,7 @@ describe('connect options', () => {
     expect(typeof a.shouldReconnect).toBe('function')
     expect(a.abortSignal).toBeInstanceOf(AbortSignal)
     expect(a.connectionTimeoutInSeconds).toBe(10)
-    expect(a.reconnectAttempts).toBeGreaterThan(5)
+    expect(a.reconnectAttempts).toBe(Number.POSITIVE_INFINITY)
     expect(sdk.last.connectCalls).toBe(1)
   })
   it('SDK refusing to create the socket → error status, no retry loop', async () => {
@@ -322,6 +322,37 @@ describe('results mapping', () => {
     sdk.last.message({ type: 'UtteranceEnd', channel: [0], last_word_end: 0.5 })
     sdk.last.message({ type: 'UtteranceEnd', channel: [0], last_word_end: 0.5 })
     expect(events.filter((e) => e.type === 'utteranceEnd')).toHaveLength(1)
+  })
+
+  it('a stale UtteranceEnd for a closed utterance does not end the next one early', async () => {
+    const { sdk, events } = await opened()
+    const ends = () => events.filter((e) => e.type === 'utteranceEnd')
+    sdk.last.results('はい', { final: true, speechFinal: true, start: 0, duration: 2 })
+    expect(ends()).toHaveLength(1)
+    sdk.last.results('それで', { final: true, start: 2, duration: 1.5 })
+    sdk.last.message({ type: 'UtteranceEnd', channel: [0], last_word_end: 1.9 })
+    expect(ends()).toHaveLength(1)
+    sdk.last.message({ type: 'UtteranceEnd', channel: [0], last_word_end: 3.4 })
+    expect(ends()).toHaveLength(2)
+  })
+
+  it('UtteranceEnd with last_word_end -1 (already finalized) is ignored', async () => {
+    const { sdk, events } = await opened()
+    sdk.last.results('それで', { final: true, start: 0, duration: 1 })
+    sdk.last.message({ type: 'UtteranceEnd', channel: [0], last_word_end: -1 })
+    expect(events.filter((e) => e.type === 'utteranceEnd')).toHaveLength(0)
+    sdk.last.results('はい', { final: true, speechFinal: true, start: 1, duration: 1 })
+    expect(events.filter((e) => e.type === 'utteranceEnd')).toHaveLength(1)
+  })
+
+  it('stream time restarts per connection: an UtteranceEnd after a reconnect is not stale', async () => {
+    const { sdk, events } = await opened()
+    sdk.last.results('はい', { final: true, speechFinal: true, start: 100, duration: 2 })
+    sdk.last.serverClose(1006)
+    sdk.last.open()
+    sdk.last.results('次', { final: true, start: 0, duration: 1 })
+    sdk.last.message({ type: 'UtteranceEnd', channel: [0], last_word_end: 0.8 })
+    expect(events.filter((e) => e.type === 'utteranceEnd')).toHaveLength(2)
   })
 
   it('speaker comes from the bridge speakerRole of the frames the result covers', async () => {

@@ -107,6 +107,23 @@ describe('ホーム and Start sheet', () => {
     expect(h.store.get().settings.onboarded).toBe(true)
     expect(document.querySelector('[data-modal]')).toBeNull()
   })
+
+  it('onboarding STT step with no STT records offers an unsaved draft and stays skippable (§11)', async () => {
+    const h = await harness(configured({ onboarded: false, sttProviders: [], activeSttId: null }))
+    await click($('[data-testid="ob-start"]'))
+    await click($('[data-testid="ob-skip"]'))
+    expect(top().querySelector('ion-content')?.getAttribute('data-step')).toBe('2')
+    expect($('[data-testid="provider-form"]')).toBeTruthy()
+    expect(h.store.get().settings.sttProviders).toHaveLength(0) // draft only
+    await input($('[data-field="apiKey"]'), 'sk-test-xxxx-stt-9999')
+    await click($('[data-testid="save-provider"]'))
+    const s = h.store.get().settings
+    expect(s.sttProviders).toHaveLength(1)
+    expect(s.activeSttId).toBe(s.sttProviders[0]?.id)
+    expect(disabled($('[data-testid="ob-next"]'))).toBe(false)
+    await click($('[data-testid="ob-skip"]'))
+    expect(top().querySelector('ion-content')?.getAttribute('data-step')).toBe('3')
+  })
 })
 
 describe('live session view', () => {
@@ -174,6 +191,22 @@ describe('live session view', () => {
     expect(h.overlays.asks).toEqual(['マイクを使えません'])
     expect(h.store.get().settings.mic).toBe('phone')
     expect(h.controller.calls.some((c) => c.name === 'setMic' && c.args[0] === 'phone')).toBe(true)
+  })
+
+  it('mic change in 設定 > 音声認識 mid-session switches the live mic; failure shows a toast', async () => {
+    const h = await live()
+    h.env.nav.selectTab('settings')
+    await settle()
+    await click($('[data-testid="nav-stt"]'))
+    await ion($('[data-testid="mic-segment"]'), 'ionChange', { value: 'phone' })
+    expect(h.store.get().settings.mic).toBe('phone')
+    expect(h.controller.calls.some((c) => c.name === 'setMic' && c.args[0] === 'phone')).toBe(true)
+    expect(h.controller.getState().live?.mic).toBe('phone')
+    h.controller.setMic = async () => {
+      throw new Error('マイクを切り替えられません\n    at x (file.ts:1)')
+    }
+    await ion($('[data-testid="mic-segment"]'), 'ionChange', { value: 'glasses' })
+    expect(h.overlays.toasts.at(-1)).toEqual({ message: 'マイクを切り替えられません', tone: 'danger' })
   })
 
   it('pause → Home shows the paused card; 再開 resumes; minimize shows a live banner', async () => {

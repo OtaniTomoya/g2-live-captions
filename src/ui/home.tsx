@@ -5,7 +5,7 @@ import { evValue, Page, WarnCard } from './common'
 import type { LiveSession } from './controller'
 import { type Env, errorText, useController, useData, useEnv } from './env'
 import { fmtClock, fmtDateTime } from './format'
-import { LivePage } from './live'
+import { LivePage, switchMic } from './live'
 
 /** ホーム (SPEC §11, I-098a/c, I-099, I-134a). */
 
@@ -331,13 +331,7 @@ export function HomePage() {
         <ion-item>
           <ion-label>マイク</ion-label>
           <div slot="end" style={{ width: '150px' }}>
-            <MicSegment
-              value={settings.mic}
-              onChange={(mic) => {
-                void env.store.update((s) => ({ ...s, mic }))
-                if (live) void env.controller.setMic(mic)
-              }}
-            />
+            <MicSegment value={settings.mic} onChange={(mic) => void switchMic(env, mic)} />
           </div>
         </ion-item>
         <ion-item

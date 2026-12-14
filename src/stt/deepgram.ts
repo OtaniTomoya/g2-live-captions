@@ -20,8 +20,12 @@ type LiveSocket = Awaited<ReturnType<DeepgramClient['listen']['v1']['connect']>>
 type Results = Deepgram.listen.ListenV1Results
 type Word = Results['channel']['alternatives'][number]['words'][number]
 
-/** SDK reconnect count resets after 5 s uptime, so it only must exceed our own budget. */
-const SDK_RECONNECT_ATTEMPTS = 50
+/**
+ * No SDK retry cap: the app budget (§9) is the only cap, enforced through `shouldReconnect` and
+ * the abort signal. The SDK counter resets only after 5 s uptime, so any finite cap could run out
+ * on a link whose streams each give Results but drop sooner, ending in gaveUp while they worked.
+ */
+const SDK_RECONNECT_ATTEMPTS = Number.POSITIVE_INFINITY
 export const CONNECT_TIMEOUT_S = 10
 /** Send KeepAlive when no audio was sent for this long while open (Deepgram idles out ~10 s). */
 export const KEEPALIVE_MS = 4_000
@@ -193,6 +197,10 @@ class DeepgramStt implements SttEngine {
   private readonly queue = new PcmQueue()
   private readonly timeline = new AudioTimeline()
   private pendingUtterance = false
+  /** Stream time (s) of the end of the newest pending final (its Result's start + duration). */
+  private pendingEnd = 0
+  /** Stream time (s) through which utterances are closed; an UtteranceEnd at or before it is stale. */
+  private closedThrough = -1
   private partialShown = false
   private stallDropped = 0
 
@@ -289,6 +297,8 @@ class DeepgramStt implements SttEngine {
     this.clearDeadline()
     this.state = 'open'
     this.timeline.reset()
+    this.pendingEnd = 0
+    this.closedThrough = -1
     this.lastSentAt = Date.now()
     this.status({ kind: 'listening' })
     this.flushQueue()
@@ -393,6 +403,8 @@ class DeepgramStt implements SttEngine {
     this.skipClose = false
     this.skipError = false
     this.pendingUtterance = false
+    this.pendingEnd = 0
+    this.closedThrough = -1
     if (this.partialShown) this.clearPartial()
   }
 
@@ -402,6 +414,8 @@ class DeepgramStt implements SttEngine {
     if (msg.type === 'Results') this.onResults(m as Results)
     else if (msg.type === 'UtteranceEnd') {
       const last = (m as { last_word_end?: unknown }).last_word_end
+      // -1 = already finalized (Deepgram: ignore); at/before closedThrough = an utterance already closed.
+      if (typeof last === 'number' && (last < 0 || last <= this.closedThrough)) return
       this.endUtterance(typeof last === 'number' ? last : null)
     }
   }
@@ -448,6 +462,7 @@ class DeepgramStt implements SttEngine {
         })
       }
       this.pendingUtterance = true
+      this.pendingEnd = t1
     }
     if (r.speech_final === true) this.endUtterance(t1)
   }
@@ -476,6 +491,7 @@ class DeepgramStt implements SttEngine {
   private endUtterance(streamTime: number | null): void {
     if (!this.pendingUtterance) return
     this.pendingUtterance = false
+    this.closedThrough = this.pendingEnd
     const now = Date.now()
     this.emit({ type: 'utteranceEnd', at: streamTime === null ? now : this.timeline.wallAt(streamTime, now) })
   }
