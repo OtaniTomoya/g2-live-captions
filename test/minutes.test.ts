@@ -415,6 +415,47 @@ describe('engine (SPEC §18.2)', () => {
     expect(engine.endMinutesJob()?.lines[0]?.text).toBe(first.text)
   })
 
+  it('M3: a failed live fold keeps its evicted excerpt for immediate End and retry without paid replay', async () => {
+    start()
+    const a = { text: 'あ'.repeat(1500), speaker: 'self' as const, at: T0 }
+    const b = { text: 'い'.repeat(2000), speaker: 'other' as const, at: T0 + 1 }
+    t.replies.push(new LlmError('network'))
+    engine.onFinal(a)
+    engine.onFinal(b)
+    await settle()
+    const end = engine.endMinutesJob()
+    expect(end?.lines.map((s) => s.at)).toEqual([a.at, b.at])
+    expect(engine.snapshot().minutesThroughAt).toBe(0)
+    engine.beginEnd()
+    engine.endFailed(null)
+    expect(engine.endMinutesJob()).toEqual(end)
+    expect(t.calls).toHaveLength(1)
+  })
+
+  it('M3: two malformed replay replies stop automatic requests without skipping speech until settings are saved', async () => {
+    const first = { text: '未処理'.repeat(100), speaker: 'other' as const, at: T0 - 1 }
+    start({ minutesBacklog: [first] })
+    t.replies.push('', '{"minutes":[', '{"minutes":[]}')
+    for (let i = 0; i < 4; i++) {
+      engine.onFinal({ text: '続き', speaker: 'self', at: Date.now() })
+      await settle()
+      await vi.advanceTimersByTimeAsync(31_000)
+    }
+    expect(t.of('summary')).toHaveLength(2)
+    expect((await usageOn(db, Date.now())).llmCalls).toBe(2)
+    expect(engine.snapshot().minutesThroughAt).toBe(0)
+    expect(engine.speechAtEnd()[0]?.text).toBe(first.text)
+    expect(engine.endMinutesJob()).toBeNull()
+    expect(of('status').at(-1)?.status).toEqual({ severity: 'error', text: '▲ 議事録停止 AI設定を確認' })
+    engine.settingsChanged()
+    engine.onFinal({ text: '再開', speaker: 'self', at: Date.now() })
+    await settle()
+    expect(t.of('summary')).toHaveLength(3)
+    expect(t.of('summary').at(-1)?.user).toContain(first.text)
+    expect(engine.snapshot().minutesThroughAt).toBe(first.at)
+    expect(of('status').at(-1)?.status).toBeNull()
+  })
+
   it('M3: after a failed replay a new session can process its own first batch immediately', async () => {
     const first = { text: '前の会話'.repeat(30), speaker: 'other' as const, at: T0 - 1 }
     start({ minutesBacklog: [first] })

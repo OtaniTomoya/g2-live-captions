@@ -62,6 +62,7 @@ export const MINUTES_MAX_TOKENS = 500
 export const END_MINUTES_MIN_CHARS = 100
 export const END_MINUTES_TIMEOUT_MS = 20_000
 export const FAILS_FOR_ERROR = 3
+const REPLAY_BAD_REPLY_LIMIT = 2
 const RECENT_CUES = 3
 
 /** Same shape as the glasses cue view's LensCue (src/glasses/cue-view.ts). */
@@ -224,6 +225,7 @@ export class CueEngine {
   private lastRecapAt: number | null = null
   private minutesThroughAt = 0
   private restoredThroughAt = 0
+  private badReplayReplies = 0
   private recentMinutes: ParsedMinute[] = []
   private backlog: { readonly text: string; readonly speaker: Speaker; readonly at: number }[] = []
 
@@ -344,6 +346,7 @@ export class CueEngine {
     this.foldRetryAt = 0
     this.failures = 0
     this.blocks = { ...NO_BLOCKS }
+    this.badReplayReplies = 0
     this.limit = null
     this.contextDropped = false
     this.recent = []
@@ -398,6 +401,7 @@ export class CueEngine {
   settingsChanged(): void {
     this.settingsRev++
     this.blocks = { ...NO_BLOCKS }
+    this.badReplayReplies = 0
     this.pushStatus()
   }
 
@@ -546,7 +550,9 @@ export class CueEngine {
   }
 
   private get foldAllowed(): boolean {
-    return this.aiOn && this.cueState !== 'off' && !this.blocks.summary
+    return (
+      this.aiOn && this.cueState !== 'off' && !this.blocks.summary && this.badReplayReplies < REPLAY_BAD_REPLY_LIMIT
+    )
   }
 
   private clear(k: 'followTimer' | 'flushTimer' | 'silenceTimer' | 'recapTimer' | 'cuePauseTimer'): void {
@@ -861,6 +867,7 @@ export class CueEngine {
       const b = this.blocks[use]
       if (b) return { severity: 'error', text: blockText(use, b) }
     }
+    if (this.badReplayReplies >= REPLAY_BAD_REPLY_LIMIT) return { severity: 'error', text: STATUS_TEXT.minutesBlocked }
     if (this.limit === 'usage') return { severity: 'error', text: STATUS_TEXT.usageFailed }
     if (this.failures >= FAILS_FOR_ERROR) return { severity: 'error', text: STATUS_TEXT.llmError }
     if (this.limit === 'cap') return { severity: 'warn', text: STATUS_TEXT.llmCap }
@@ -938,6 +945,8 @@ export class CueEngine {
       )
       if (g !== this.gen || ac.signal.aborted) return
       const found = readMinutes(raw)
+      this.badReplayReplies = 0
+      this.failures = 0
       this.backlog = this.backlog.slice(take)
       this.addMinutes(found, last.at)
       this.unblock('summary', rev)
@@ -958,7 +967,15 @@ export class CueEngine {
         },
         (e) => {
           if (this.folding?.ac !== ac || g !== this.gen) return
-          this.folding = null
+          if (
+            this.folding.throughAt === null &&
+            rev() === this.settingsRev &&
+            e instanceof LlmError &&
+            (e.reason === 'empty' || e.reason === 'invalid')
+          )
+            this.badReplayReplies++
+          // The request failed, so none of its evicted excerpt is covered yet.
+          this.cancelFold()
           if (!(e instanceof FoldDenied)) this.fail('summary', 'summary', e, rev())
           this.foldRetryAt = this.now() + FOLD_RETRY_MS
           this.hardCap()

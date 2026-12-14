@@ -75,6 +75,7 @@ export const STATUS_TEXT = {
   keyNeededActions: '▲ アクションのAI キーを入れ直して',
   llmAnswering: '… AI 回答中',
   llmError: '▲ AI 失敗 次の発言で再試行',
+  minutesBlocked: '▲ 議事録停止 AI設定を確認',
   /** A lens write failed twice (SPEC §5.6); the renderer keeps retrying with later content. */
   lensWriteFailed: '▲ グラス表示の更新に失敗',
   /** Session or daily LLM call cap reached (SPEC §6 caps); cues stop, captions continue. */
