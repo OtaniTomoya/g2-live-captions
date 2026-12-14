@@ -13,6 +13,7 @@ import {
   SELF_CHECK_TEXT,
   START_ERROR,
 } from '../src/lifecycle/controller'
+import type { LlmCall } from '../src/llm/client'
 import { BUILTIN_MODES, CAPTIONS_ONLY_ID, type Mode } from '../src/modes'
 import { STATUS_TEXT } from '../src/status'
 import { FakeStt, fakeBridge, StubTransport } from './helpers/lifecycle'
@@ -1185,5 +1186,136 @@ describe('provider tests and self-check', () => {
     const mic = env.c.getState().selfCheck?.stages.find((s) => s.id === 'mic')
     expect(mic?.state).toBe('fail')
     expect(env.c.getState().selfCheck?.stages.find((s) => s.id === 'llm')?.state).toBe('skipped')
+  })
+})
+
+describe('live minutes (SPEC §18)', () => {
+  const FOLD = JSON.stringify({
+    summary: 'Launch planning.',
+    minutes: [
+      { k: 'topic', t: 'ローンチ日程' },
+      { k: 'qa', t: 'いつ出す？', a: '来週の月曜' },
+    ],
+  })
+  /** Folds answer with `fold`, End catch-ups with `end`, checks with no cue. */
+  function route(env: Env, o: { fold?: string; end?: () => Promise<string> } = {}) {
+    const calls: LlmCall[] = []
+    env.transport.complete = async (call: LlmCall) => {
+      calls.push(call)
+      if (call.kind !== 'summary') return '{"cue":null}'
+      if (call.system.includes('{"minutes":[...]}')) return o.end ? o.end() : '{"minutes":[]}'
+      return o.fold ?? FOLD
+    }
+    return calls
+  }
+  async function talk(env: Env, tag: string, chunks = 4) {
+    for (let i = 0; i < chunks; i++) await say(env, `${tag}${i}`.padEnd(400, 'ー'))
+  }
+
+  it('M1/M3: fold items reach the live state, Dexie and the checkpoint; restore shows them and sends (old) lines', async () => {
+    const db = new AppDB(`lc-${dbN++}`)
+    dbs.push(db)
+    const a = setup({ db })
+    const callsA = route(a)
+    await startPhone(a)
+    const id = a.live()?.id ?? ''
+    await talk(a, 'A')
+    expect(a.live()?.minutes).toMatchObject([
+      { kind: 'topic', text: 'ローンチ日程', answer: '' },
+      { kind: 'qa', text: 'いつ出す？', answer: '来週の月曜' },
+    ])
+    await advance(CHECKPOINT_MS)
+    expect((await db.minutes.toArray()).map((m) => [m.sessionId, m.kind, m.text])).toEqual([
+      [id, 'topic', 'ローンチ日程'],
+      [id, 'qa', 'いつ出す？'],
+    ])
+    const row = await db.sessions.get(id)
+    expect(row?.state.summary).toContain('Launch planning.')
+    const through = row?.state.minutesThroughAt ?? 0
+    expect(through).toBeGreaterThan(0)
+    expect(callsA.filter((c) => c.kind === 'summary')).toHaveLength(1)
+    await done(a.c.dispose())
+
+    const b = setup({ db })
+    const callsB = route(b, { fold: '{"summary":"More.","minutes":[]}' })
+    await done(b.c.init())
+    expect(b.live()?.minutes.map((m) => m.text)).toEqual(['ローンチ日程', 'いつ出す？'])
+    await done(b.c.resume())
+    await talk(b, 'B')
+    const fold = callsB.find((c) => c.kind === 'summary')
+    expect(fold?.user).toContain('(old) Other: A')
+    expect(fold?.user).toContain('- qa: いつ出す？ / 来週の月曜')
+    expect(fold?.user).not.toContain('(old) Other: B')
+  })
+
+  it('M4: a failed minutes write is kept; End rejects until it is saved', async () => {
+    const env = setup()
+    route(env)
+    await startPhone(env)
+    const id = env.live()?.id ?? ''
+    const add = vi.spyOn(env.db.minutes, 'bulkAdd').mockRejectedValue(new Error('QuotaExceededError'))
+    await talk(env, 'A')
+    await advance(CHECKPOINT_MS)
+    expect(await env.db.minutes.count()).toBe(0)
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.saveFailed)
+    await expect(finish(env.c.end())).rejects.toThrow(SAVE_ERROR)
+    expect(env.live()).toMatchObject({ id, phase: 'paused' })
+    add.mockRestore()
+    vi.setSystemTime(Date.now() + 1000)
+    await finish(env.c.end())
+    expect(env.live()).toBeNull()
+    expect((await env.db.minutes.toArray()).map((m) => m.text)).toEqual(['ローンチ日程', 'いつ出す？'])
+  })
+
+  it('M5: End catch-up appends after a successful End only, and only while the row exists', async () => {
+    // Success: the tail after the last fold becomes items of the saved session.
+    const ok = setup()
+    const calls = route(ok, { end: async () => '{"minutes":[{"k":"todo","t":"自分が見積もりを出す"}]}' })
+    await startPhone(ok)
+    const id = ok.live()?.id ?? ''
+    await say(ok, 'あ'.repeat(150))
+    await finish(ok.c.end())
+    await settle()
+    expect(calls.filter((c) => c.kind === 'summary')).toHaveLength(1)
+    expect(await ok.db.minutes.toArray()).toMatchObject([{ sessionId: id, kind: 'todo', text: '自分が見積もりを出す' }])
+
+    // Failed End: no catch-up request.
+    const bad = setup()
+    const badCalls = route(bad)
+    await startPhone(bad)
+    await say(bad, 'あ'.repeat(150))
+    const seg = vi.spyOn(bad.db.segments, 'bulkAdd').mockRejectedValue(new Error('QuotaExceededError'))
+    await expect(finish(bad.c.end())).rejects.toThrow(SAVE_ERROR)
+    await settle()
+    expect(badCalls.filter((c) => c.kind === 'summary')).toHaveLength(0)
+    seg.mockRestore()
+
+    // Row deleted while the catch-up runs: nothing appended.
+    let release: (s: string) => void = () => {}
+    const gone = setup()
+    route(gone, { end: () => new Promise<string>((r) => (release = r)) })
+    await startPhone(gone)
+    const gid = gone.live()?.id ?? ''
+    await say(gone, 'あ'.repeat(150))
+    await finish(gone.c.end())
+    await gone.db.sessions.delete(gid)
+    release('{"minutes":[{"k":"topic","t":"消えた会話"}]}')
+    await settle()
+    expect(await gone.db.minutes.count()).toBe(0)
+  })
+
+  it('M8: 字幕のみ and short tails make no minutes request', async () => {
+    const env = setup()
+    const calls = route(env)
+    await startPhone(env, CAPTIONS_ONLY_ID)
+    await say(env, 'あ'.repeat(150))
+    await finish(env.c.end())
+    const short = setup()
+    const shortCalls = route(short)
+    await startPhone(short)
+    await say(short, '短い')
+    await finish(short.c.end())
+    await settle()
+    expect([...calls, ...shortCalls].filter((c) => c.kind === 'summary')).toHaveLength(0)
   })
 })

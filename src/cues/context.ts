@@ -34,6 +34,8 @@ export interface FoldJob {
   readonly excerpt: readonly ContextEntry[] | string
   /** Entries up to this seq leave the buffer once applied (0: merge only). */
   readonly throughSeq: number
+  /** `at` of the last folded entry (0: merge only); the minutes cursor after success (SPEC §18.2). */
+  readonly throughAt: number
   /** Result replaces the since-recap summary (else the earlier summary). */
   readonly toSince: boolean
   /** The covered since-recap summary is in this request and is cleared on apply. */
@@ -147,9 +149,9 @@ export class ContextWindow {
     const toSince = this.isAfter(first.seq)
     const mergesSince = this.since !== '' && this.sinceCovered()
     if (mergesSince && toSince)
-      return { base: this.summary, excerpt: this.since, throughSeq: 0, toSince: false, mergesSince }
+      return { base: this.summary, excerpt: this.since, throughSeq: 0, throughAt: 0, toSince: false, mergesSince }
     const base = mergesSince ? join(this.summary, this.since) : toSince ? this.since : this.summary
-    return { base, excerpt: this.slice(slice), throughSeq: last.seq, toSince, mergesSince }
+    return { base, excerpt: this.slice(slice), throughSeq: last.seq, throughAt: last.at, toSince, mergesSince }
   }
 
   /** Stores the request's summary for `job` and removes entries up to `job.throughSeq`. */
@@ -211,10 +213,15 @@ export class ContextWindow {
   }
 
   view(): ContextEntry[] {
-    return this.entries.map((e) => ({ text: e.text, speaker: e.speaker, afterRecap: e.seq > this.recapSeq }))
+    return this.slice(this.entries)
   }
 
   slice(entries: readonly BufferEntry[]): ContextEntry[] {
-    return entries.map((e) => ({ text: e.text, speaker: e.speaker, afterRecap: e.seq > this.recapSeq }))
+    return entries.map((e) => ({ text: e.text, speaker: e.speaker, afterRecap: e.seq > this.recapSeq, at: e.at }))
+  }
+
+  /** Unfolded entries after `at` (End minutes catch-up, SPEC §18.2). */
+  entriesAfter(at: number): ContextEntry[] {
+    return this.slice(this.entries.filter((e) => e.at > at))
   }
 }

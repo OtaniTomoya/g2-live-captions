@@ -26,6 +26,8 @@ export type Screen =
   /** index 0 = newest cue. */
   | { readonly kind: 'history'; readonly index: number }
   | { readonly kind: 'prepNote'; readonly page: number }
+  /** Minutes (SPEC §18.5); index 0 = newest item. */
+  | { readonly kind: 'minutes'; readonly index: number }
   | PausedScreen
   | { readonly kind: 'endConfirm'; readonly back: BackScreen; readonly until: number }
 
@@ -42,17 +44,19 @@ export const END_CONFIRM_MS = 5000
 export type ActionItem =
   | { readonly kind: 'quickAction'; readonly id: string; readonly label: string }
   | { readonly kind: 'prepNote' }
+  | { readonly kind: 'minutes' }
   | { readonly kind: 'summary' }
   | { readonly kind: 'pause' }
   | { readonly kind: 'end' }
 
 export type LensMenuItem = { readonly kind: 'cueState'; readonly state: CueState } | { readonly kind: 'retryStt' }
 
-/** Actions menu (SPEC §5.4): quick actions, 準備メモ (only with a session context, §6.1), 要約, 一時停止, セッション終了. */
+/** Actions menu (SPEC §5.4): quick actions, 準備メモ (only with a session context, §6.1), 議事録 (§18.5), 要約, 一時停止, セッション終了. */
 export function actionsMenu(mode: Pick<Mode, 'quickActions'>, sessionContext: string): ActionItem[] {
   return [
     ...mode.quickActions.map((q): ActionItem => ({ kind: 'quickAction', id: q.id, label: q.label })),
     ...(sessionContext.trim() !== '' ? [{ kind: 'prepNote' } as const] : []),
+    { kind: 'minutes' },
     { kind: 'summary' },
     { kind: 'pause' },
     { kind: 'end' },
@@ -74,6 +78,8 @@ export function actionItemText(item: ActionItem): string {
       return MENU_TEXT_BY_ACTION_ID[item.id] ?? item.label
     case 'prepNote':
       return LENS_TEXT.menuPrepNote
+    case 'minutes':
+      return LENS_TEXT.menuMinutes
     case 'summary':
       return LENS_TEXT.menuSummary
     case 'pause':
@@ -104,6 +110,7 @@ export interface LensContext {
   readonly cueVisible: boolean
   readonly cueLastPage: boolean
   readonly historyCount: number
+  readonly minutesCount: number
   /** Pages of the prep note view; 0 = empty note. */
   readonly prepPages: number
   readonly actions: readonly ActionItem[]
@@ -239,6 +246,8 @@ export function reduce(state: LensState, ev: LensEvent, ctx: LensContext): Step 
               return go(state, SESSION, { kind: 'runQuickAction', id: item.id })
             case 'prepNote':
               return ctx.prepPages > 0 ? go(state, { kind: 'prepNote', page: 0 }) : stay(state)
+            case 'minutes':
+              return go(state, { kind: 'minutes', index: 0 })
             case 'summary':
               return go(state, SESSION, { kind: 'runSummary' })
             case 'pause':
@@ -280,6 +289,19 @@ export function reduce(state: LensState, ev: LensEvent, ctx: LensContext): Step 
           return go(state, { kind: 'history', index: Math.max(0, s.index - 1) })
         case 'scrollDown':
           return go(state, { kind: 'history', index: Math.max(0, Math.min(ctx.historyCount - 1, s.index + 1)) })
+        default:
+          return stay(state)
+      }
+
+    case 'minutes':
+      switch (ev.kind) {
+        case 'click':
+        case 'doubleClick':
+          return go(state, SESSION)
+        case 'scrollUp':
+          return go(state, { kind: 'minutes', index: Math.max(0, s.index - 1) })
+        case 'scrollDown':
+          return go(state, { kind: 'minutes', index: Math.max(0, Math.min(ctx.minutesCount - 1, s.index + 1)) })
         default:
           return stay(state)
       }

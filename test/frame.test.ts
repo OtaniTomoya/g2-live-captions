@@ -37,6 +37,7 @@ function view(screen: Screen, o: Partial<LensView> = {}, display: Partial<Settin
       { label: '回答', text: '三時からです。', trigger: '会議は何時から？' },
       { label: '補足', text: 'あ'.repeat(300), trigger: '' },
     ],
+    minutes: [],
     prepNote: LONG_NOTE,
     actions: actionsMenu(conv, LONG_NOTE),
     lensMenu: LENS_MENU,
@@ -199,6 +200,7 @@ describe('composeFrame', () => {
     expect(list?.kind === 'list' && list.items).toEqual([
       '直前の質問に答える',
       '準備メモ',
+      '議事録',
       '要約',
       '一時停止',
       'セッション終了',

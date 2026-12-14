@@ -1,4 +1,5 @@
 import type { Settings } from '../config'
+import type { MinuteKind } from '../db'
 import { type Mode, TRANSLATE_ID } from '../modes'
 import { type ApertureState, apertureBitmap, type Bitmap, emptyBitmap, iconBitmap } from './aperture'
 import { type CueViewState, renderCue } from './cue-view'
@@ -52,6 +53,13 @@ export interface HistoryItem {
   readonly trigger: string
 }
 
+/** Minutes item (SPEC §18.5); answer '' = 未回答 for qa. */
+export interface LensMinute {
+  readonly kind: MinuteKind
+  readonly text: string
+  readonly answer: string
+}
+
 export interface LensView {
   readonly lens: LensState
   /** Same order as LensContext.modes. */
@@ -69,6 +77,8 @@ export interface LensView {
   readonly apertureFrame: number
   /** Newest first. */
   readonly history: readonly HistoryItem[]
+  /** Newest first. */
+  readonly minutes: readonly LensMinute[]
   readonly prepNote: string
   readonly actions: readonly ActionItem[]
   readonly lensMenu: readonly LensMenuItem[]
@@ -88,6 +98,19 @@ export function historyText(item: HistoryItem, width: number = PAGED_INNER): str
   const trig = prepareTrigger(item.trigger)
   if (trig === '') return headLines(body, PAGE_LINES, width).join('\n')
   return [...headLines(body, PAGE_LINES - 1, width), fitLine(`「${trig}」`, width)].join('\n')
+}
+
+/** One minutes item: `［話題］…` / `［質問］…` + `［答え］…|未回答` / `［決定］…`, head-first. */
+export function minuteText(item: LensMinute, width: number = PAGED_INNER): string {
+  const line = (label: string, t: string) => wrapLines(bracketLabel(label) + prepareCueText(t), width)
+  if (item.kind !== 'qa') {
+    const label = item.kind === 'topic' ? LENS_TEXT.minutesTopic : LENS_TEXT.minutesTodo
+    return headLines(line(label, item.text), PAGE_LINES, width).join('\n')
+  }
+  const a = line(LENS_TEXT.minutesAnswer, item.answer || LENS_TEXT.minutesUnanswered)
+  const aKept = Math.min(a.length, Math.ceil(PAGE_LINES / 2))
+  const q = headLines(line(LENS_TEXT.minutesQuestion, item.text), PAGE_LINES - aKept, width)
+  return [...q, ...headLines(a, PAGE_LINES - q.length, width)].join('\n')
 }
 
 function statusFor(layout: PageLayout, v: LensView, withMode: boolean): string {
@@ -190,6 +213,21 @@ export function composeFrame(v: LensView): Frame {
         text: {
           main: item ? historyText(item) : LENS_TEXT.historyEmpty,
           footer: n === 0 ? `${LENS_TEXT.prepLast}` : `${pageMarker(i, n)}　${LENS_TEXT.historyHint}`,
+          status: statusFor(layout, v, true),
+        },
+        images: {},
+      }
+    }
+    case 'minutes': {
+      const layout = pagedLayout('minutes')
+      const n = v.minutes.length
+      const i = Math.max(0, Math.min(n - 1, s.index))
+      const item = v.minutes[i]
+      return {
+        layout,
+        text: {
+          main: item ? minuteText(item) : LENS_TEXT.minutesEmpty,
+          footer: n === 0 ? LENS_TEXT.prepLast : `${pageMarker(i, n)}　${LENS_TEXT.minutesHint}`,
           status: statusFor(layout, v, true),
         },
         images: {},

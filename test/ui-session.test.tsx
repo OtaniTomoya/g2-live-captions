@@ -2,6 +2,7 @@
 import 'fake-indexeddb/auto'
 import { describe, expect, it } from 'vitest'
 import {
+  appendMinutesIfSaved,
   appendSegments,
   createSession,
   finalizeSession,
@@ -314,7 +315,7 @@ describe('live session view', () => {
 })
 
 describe('session export (SPEC §11, Q14)', () => {
-  async function openDetail(gaps: { from: number; to: number }[] = [], extra: SegmentRow[] = []) {
+  async function openDetail(gaps: { from: number; to: number }[] = [], extra: SegmentRow[] = [], minutes = false) {
     const h = await harness()
     await createSession(h.db, {
       id: 's1',
@@ -337,6 +338,11 @@ describe('session export (SPEC §11, Q14)', () => {
       costUsd: 0,
     })
     await appendSegments(h.db, [{ sessionId: 's1', at: 1100, text: 'こんにちは', speaker: 'other' }, ...extra], 1100)
+    if (minutes)
+      await appendMinutesIfSaved(h.db, [
+        { sessionId: 's1', at: 1200, kind: 'topic', text: '週末の予定', answer: '' },
+        { sessionId: 's1', at: 1300, kind: 'qa', text: '何時に集合？', answer: '' },
+      ])
     await finalizeSession(h.db, 's1', 2000)
     await h.store.refreshSessions()
     h.env.nav.selectTab('sessions')
@@ -387,5 +393,60 @@ describe('session export (SPEC §11, Q14)', () => {
     await click($('[data-testid="export"]'))
     expect(h.overlays.toasts).toHaveLength(n)
     setNav('share', undefined)
+  })
+
+  it('detail 議事録 tab (SPEC §18.4): items with Q/（未回答）; empty text; export lists them (M7)', async () => {
+    const h = await openDetail([], [], true)
+    await ion($('[data-testid="detail-tabs"]'), 'ionChange', { value: 'minutes' })
+    const list = $('[data-testid="minute-list"]').textContent ?? ''
+    expect(list).toContain('話題')
+    expect(list).toContain('週末の予定')
+    expect(list).toContain('何時に集合？')
+    expect(list).toContain('（未回答）')
+    let copied = ''
+    setNav('share', undefined)
+    setNav('clipboard', {
+      writeText: async (t: string) => {
+        copied = t
+      },
+    })
+    await click($('[data-testid="export"]'))
+    expect(copied).toContain('■ 議事録')
+    expect(copied).toContain('Q: 何時に集合？')
+    expect(h.overlays.toasts.at(-1)?.message).toBe('コピーしました')
+  })
+
+  it('detail 議事録 tab without items shows 議事録はありません', async () => {
+    await openDetail()
+    await ion($('[data-testid="detail-tabs"]'), 'ionChange', { value: 'minutes' })
+    expect(top().textContent).toContain('議事録はありません')
+  })
+})
+
+describe('live 議事録 tab (SPEC §18.4)', () => {
+  it('empty text first, then items from the controller, newest last', async () => {
+    const h = await harness()
+    await click($('[data-testid="home-start"]'))
+    await click($('[data-testid="start-go"]'))
+    await settle()
+    await ion($('[data-testid="live-tabs"]'), 'ionChange', { value: 'minutes' })
+    expect(top().textContent).toContain(
+      'まだありません。数分話すと、ここに話題・質問と答え・決まったことが追加されます。',
+    )
+    h.controller.patchLive({
+      minutes: [
+        { id: 1, at: 0, kind: 'topic', text: '売上の話', answer: '' },
+        { id: 2, at: 1, kind: 'qa', text: '何%？', answer: '12%' },
+        { id: 3, at: 2, kind: 'todo', text: '資料を送る', answer: '' },
+      ],
+    })
+    await settle()
+    const items = [...document.querySelectorAll('[data-testid="minute-list"] ion-item')].map((e) =>
+      e.getAttribute('data-kind'),
+    )
+    expect(items).toEqual(['topic', 'qa', 'todo'])
+    const text = $('[data-testid="minute-list"]').textContent ?? ''
+    expect(text).toContain('決定・やること')
+    expect(text).toContain('12%')
   })
 })

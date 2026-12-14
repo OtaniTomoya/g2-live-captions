@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { Speaker } from '../db'
+import type { MinuteKind, Speaker } from '../db'
 import { CUE_TYPES, type CueType, type Mode } from '../modes'
 
 /**
@@ -146,6 +146,8 @@ export interface ContextEntry {
   readonly speaker: Speaker
   /** After the last recap. */
   readonly afterRecap: boolean
+  /** Final's time (minutes cursor, SPEC §18.2). */
+  readonly at?: number
 }
 
 export interface PromptContext {
@@ -223,11 +225,136 @@ export const SUMMARY_SYSTEM = [
   'Write in English; keep names and terms in their original script. Output only the summary.',
 ].join('\n')
 
-/** `excerpt` as a string: a later summary to merge in (shown as `(summary) …`). */
-export function summaryUserPrompt(summary: string, excerpt: readonly ContextEntry[] | string): string {
+// ---- live minutes (SPEC §18) --------------------------------------------------------------
+
+export const MINUTE_TEXT_MAX = 80
+export const MINUTE_ANSWER_MAX = 120
+export const MINUTES_PER_CALL = 6
+/** Items listed in the prompt to avoid repeats. */
+export const MINUTES_RECENT = 8
+
+export type { MinuteKind }
+
+export interface ParsedMinute {
+  readonly kind: MinuteKind
+  readonly text: string
+  /** qa only; '' = unanswered. */
+  readonly answer: string
+}
+
+function minuteRules(lang: string): string {
+  return [
+    `Minutes items, at most ${MINUTES_PER_CALL}, only for what is NEW in the excerpt (never from "(old)" lines or the summary):`,
+    '- {"k":"topic","t":"..."}: a topic that was discussed, one line.',
+    '- {"k":"qa","t":"question","a":"how it was answered in the conversation, or empty if not answered"}. Answers come only from what people said.',
+    '- {"k":"todo","t":"..."}: something decided, or a task someone will do.',
+    `t at most ${MINUTE_TEXT_MAX} characters, a at most ${MINUTE_ANSWER_MAX}, plain text, in ${lang}. Me = the wearer (write as 自分 in Japanese), Other = 相手 unless named.`,
+    'Do not repeat "Minutes so far". A later answer to an earlier open question is a new qa item. No items if nothing new: [].',
+  ].join('\n')
+}
+
+/** Summary fold with minutes (SPEC §18.2): one request, JSON reply. */
+export function foldSystemPrompt(outputLanguage: string): string {
+  return [
+    SUMMARY_SYSTEM.replace('Output only the summary.', ''),
+    'Reply with JSON only: {"summary":"...","minutes":[...]}.',
+    minuteRules(languageName(outputLanguage)),
+  ].join('\n')
+}
+
+/** End catch-up (SPEC §18.2): minutes only. */
+export function minutesSystemPrompt(outputLanguage: string): string {
+  return [
+    'You keep the running minutes of a live conversation.',
+    'Reply with JSON only: {"minutes":[...]}.',
+    minuteRules(languageName(outputLanguage)),
+  ].join('\n')
+}
+
+const MINUTE_TAG: Readonly<Record<MinuteKind, string>> = { topic: 'topic', qa: 'qa', todo: 'todo' }
+
+function recentBlock(recent: readonly ParsedMinute[]): string {
+  if (recent.length === 0) return ''
+  const lines = recent.map(
+    (m) => `- ${MINUTE_TAG[m.kind]}: ${m.text}${m.kind === 'qa' ? ` / ${m.answer || '(open)'}` : ''}`,
+  )
+  return `\n\nMinutes so far (latest):\n${lines.join('\n')}`
+}
+
+function excerptLines(excerpt: readonly ContextEntry[], minutesThroughAt: number): string {
+  return excerpt
+    .map((e) => `${e.at !== undefined && e.at <= minutesThroughAt ? '(old) ' : ''}${WHO[e.speaker]}: ${e.text}`)
+    .join('\n')
+}
+
+/**
+ * `excerpt` as a string: a later summary to merge in (shown as `(summary) …`). With `minutes`,
+ * lines at or before its cursor are marked `(old)` and the latest items are listed (SPEC §18.2).
+ */
+export function summaryUserPrompt(
+  summary: string,
+  excerpt: readonly ContextEntry[] | string,
+  minutes?: { readonly throughAt: number; readonly recent: readonly ParsedMinute[] },
+): string {
   const body =
-    typeof excerpt === 'string' ? `(summary) ${excerpt}` : excerpt.map((e) => `${WHO[e.speaker]}: ${e.text}`).join('\n')
-  return `Previous summary:\n${summary || '(none)'}\n\nNew excerpt:\n${body}`
+    typeof excerpt === 'string' ? `(summary) ${excerpt}` : excerptLines(excerpt, minutes?.throughAt ?? Number.NaN)
+  return `Previous summary:\n${summary || '(none)'}\n\nNew excerpt:\n${body}${minutes ? recentBlock(minutes.recent) : ''}`
+}
+
+export function minutesUserPrompt(lines: readonly ContextEntry[], recent: readonly ParsedMinute[]): string {
+  return `New excerpt:\n${excerptLines(lines, Number.NaN)}${recentBlock(recent)}`
+}
+
+const cut = (n: number) => z.string().transform((s) => s.trim().slice(0, n))
+const MinuteWire = z.object({
+  k: z.enum(['topic', 'qa', 'todo']),
+  t: cut(MINUTE_TEXT_MAX).refine((s) => s !== ''),
+  a: cut(MINUTE_ANSWER_MAX).optional(),
+})
+
+function parseJsonObject(raw: string): unknown {
+  let s = raw
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/, '')
+  try {
+    return JSON.parse(s)
+  } catch {
+    const a = s.indexOf('{')
+    const b = s.lastIndexOf('}')
+    if (a < 0 || b <= a) return undefined
+    s = s.slice(a, b + 1)
+    try {
+      return JSON.parse(s)
+    } catch {
+      return undefined
+    }
+  }
+}
+
+/** Items valid one by one; invalid ones are dropped (SPEC §18.2). */
+function minuteItems(v: unknown): ParsedMinute[] {
+  if (!Array.isArray(v)) return []
+  return v
+    .flatMap((x) => {
+      const r = MinuteWire.safeParse(x)
+      if (!r.success) return []
+      return [{ kind: r.data.k, text: r.data.t, answer: r.data.k === 'qa' ? (r.data.a ?? '') : '' }]
+    })
+    .slice(0, MINUTES_PER_CALL)
+}
+
+/** Fold reply: JSON → summary + items; anything else → the whole reply is the summary (old behaviour). */
+export function parseFold(raw: string): { summary: string; minutes: ParsedMinute[] } {
+  const json = parseJsonObject(raw)
+  const r = z.object({ summary: z.string() }).passthrough().safeParse(json)
+  if (!r.success) return { summary: raw.trim(), minutes: [] }
+  return { summary: r.data.summary.trim(), minutes: minuteItems((json as { minutes?: unknown }).minutes) }
+}
+
+export function parseMinutes(raw: string): ParsedMinute[] {
+  const json = parseJsonObject(raw)
+  return json && typeof json === 'object' ? minuteItems((json as { minutes?: unknown }).minutes) : []
 }
 
 export function actionSystemPrompt(m: Mode): string {

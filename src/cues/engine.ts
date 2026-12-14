@@ -1,5 +1,15 @@
 import type { LlmUse, Settings } from '../config'
-import { type AppDB, addUsage, appendCue, type CueRow, type CueState, type Speaker, usageOn } from '../db'
+import {
+  type AppDB,
+  addUsage,
+  appendCue,
+  appendMinutes,
+  type CueRow,
+  type CueState,
+  type MinuteRow,
+  type Speaker,
+  usageOn,
+} from '../db'
 import { LlmError, type LlmFailure, type LlmKind, type LlmTransport, realTimers, type Timers } from '../llm/client'
 import { CUE_LABEL, type CueType, hasEnabledCues, isCaptionsOnly, type Mode } from '../modes'
 import { STATUS_TEXT, type Status } from '../status'
@@ -8,14 +18,23 @@ import {
   actionSystemPrompt,
   actionUserPrompt,
   type CheckReason,
+  type ContextEntry,
   clockContext,
   cueSystemPrompt,
   cueUserPrompt,
   cueWireSchema,
   enabledTypes,
+  foldSystemPrompt,
   isQuestion,
+  MINUTES_RECENT,
+  type MinuteKind,
+  minutesSystemPrompt,
+  minutesUserPrompt,
+  type ParsedMinute,
   type PromptContext,
   parseCue,
+  parseFold,
+  parseMinutes,
   SUMMARY_ACTION,
   SUMMARY_SYSTEM,
   summaryUserPrompt,
@@ -38,6 +57,11 @@ export const QUESTION_ATTEMPTS = 2
 export const FOLD_RETRY_MS = 30_000
 /** Summary folds write ≤ 1200 chars of mostly English. */
 export const SUMMARY_MAX_TOKENS = 600
+/** Extra output for the minutes items of a fold, and the whole End catch-up (SPEC §18.2). */
+export const MINUTES_MAX_TOKENS = 500
+/** End catch-up: unfolded new speech below this many chars is not worth a call. */
+export const END_MINUTES_MIN_CHARS = 100
+export const END_MINUTES_TIMEOUT_MS = 20_000
 export const FAILS_FOR_ERROR = 3
 const RECENT_CUES = 3
 
@@ -52,6 +76,22 @@ export interface LensCue {
   readonly streaming: boolean
 }
 
+/** One minutes item (SPEC §18.1); answer '' = unanswered (qa) or n/a. */
+export interface MinuteItem {
+  readonly at: number
+  readonly kind: MinuteKind
+  readonly text: string
+  readonly answer: string
+}
+
+/** End catch-up input, taken before the engine stops (SPEC §18.2). */
+export interface EndMinutesJob {
+  readonly sessionId: string
+  readonly outputLanguage: string
+  readonly lines: readonly ContextEntry[]
+  readonly recent: readonly ParsedMinute[]
+}
+
 export type CueEvent =
   /** Automatic cue; quiet = phone/history only (cue state 控えめ). */
   | { readonly type: 'cue'; readonly cue: LensCue; readonly quiet: boolean; readonly at: number }
@@ -61,7 +101,14 @@ export type CueEvent =
   /** LLM status for the `llm` source of the status board (null = clear). */
   | { readonly type: 'status'; readonly status: Status | null }
   /** For checkpoints (SessionState.summary / lastRecapAt). */
-  | { readonly type: 'context'; readonly summary: string; readonly lastRecapAt: number | null }
+  | {
+      readonly type: 'context'
+      readonly summary: string
+      readonly lastRecapAt: number | null
+      readonly minutesThroughAt: number
+    }
+  /** New minutes items of a fold (SPEC §18), also for 保存しない sessions. */
+  | { readonly type: 'minutes'; readonly items: readonly MinuteItem[] }
   | { readonly type: 'usage'; readonly sessionCalls: number }
   /** Phone/debug detail; `detail` is redacted by the transport. */
   | { readonly type: 'llmError'; readonly kind: LlmKind; readonly reason: LlmFailure; readonly detail: string }
@@ -79,6 +126,8 @@ export interface CueEngineDeps {
    * Absent: the engine appends directly and reports failures as `persistError`.
    */
   readonly persist?: (row: CueRow) => void
+  /** Same for minutes rows (SPEC §18.3). */
+  readonly persistMinutes?: (rows: readonly MinuteRow[]) => void
   readonly now?: () => number
   readonly timers?: Timers
   readonly timeZone?: string
@@ -96,6 +145,10 @@ export interface CueSessionStart {
   readonly sessionCalls?: number
   readonly summary?: string
   readonly lastRecapAt?: number | null
+  /** Minutes cursor (SPEC §18.2): finals at or before it never yield items again. */
+  readonly minutesThroughAt?: number
+  /** Latest items (resume), listed in the fold prompt to avoid repeats. */
+  readonly minutes?: readonly MinuteItem[]
   /** Recording at start (default true). */
   readonly recording?: boolean
   /**
@@ -139,6 +192,8 @@ export class CueEngine {
   private paused = false
   private ctx = new ContextWindow()
   private lastRecapAt: number | null = null
+  private minutesThroughAt = 0
+  private recentMinutes: ParsedMinute[] = []
 
   private pendingChars = 0
   private utterance = ''
@@ -201,6 +256,8 @@ export class CueEngine {
     this.sessionCalls = s.sessionCalls ?? 0
     this.ctx = new ContextWindow()
     this.lastRecapAt = s.lastRecapAt ?? null
+    this.minutesThroughAt = s.minutesThroughAt ?? 0
+    this.recentMinutes = (s.minutes ?? []).slice(-MINUTES_RECENT)
     this.ctx.restore(s.summary ?? '', this.lastRecapAt !== null)
     for (const f of s.context ?? []) this.ctx.add(f.text, f.speaker, f.at)
     this.setCueState(s.cueState, s.cuePausedUntil ?? null)
@@ -289,8 +346,62 @@ export class CueEngine {
     return this.sessionCalls
   }
 
-  snapshot(): { summary: string; lastRecapAt: number | null; sessionCalls: number } {
-    return { summary: this.ctx.checkpoint, lastRecapAt: this.lastRecapAt, sessionCalls: this.sessionCalls }
+  snapshot(): { summary: string; lastRecapAt: number | null; sessionCalls: number; minutesThroughAt: number } {
+    return {
+      summary: this.ctx.checkpoint,
+      lastRecapAt: this.lastRecapAt,
+      sessionCalls: this.sessionCalls,
+      minutesThroughAt: this.minutesThroughAt,
+    }
+  }
+
+  // ---- End minutes catch-up (SPEC §18.2) ---------------------------------------------------
+
+  /**
+   * Call before stop(): the unfolded new speech if a catch-up would run (persisted session, AI
+   * on, summary not blocked, cue state not off, session cap left, ≥ END_MINUTES_MIN_CHARS).
+   */
+  endMinutesJob(): EndMinutesJob | null {
+    if (!this.started || this.sessionId === null || !this.mode || !this.foldAllowed || this.capped) return null
+    if (this.sessionCalls >= this.deps.caps().sessionCalls) return null
+    const lines = this.ctx.entriesAfter(this.minutesThroughAt)
+    if (lines.reduce((n, e) => n + e.text.length, 0) < END_MINUTES_MIN_CHARS) return null
+    return {
+      sessionId: this.sessionId,
+      outputLanguage: this.mode.outputLanguage,
+      lines,
+      recent: [...this.recentMinutes],
+    }
+  }
+
+  /**
+   * Detached from any session (End does not wait): preflight + daily cap, one counted call,
+   * END_MINUTES_TIMEOUT_MS. Resolves to the rows to append; rejects on any failure.
+   */
+  async runEndMinutes(job: EndMinutesJob): Promise<MinuteRow[]> {
+    const pre = this.deps.transport.preflight('summary')
+    if (pre !== null) throw new LlmError(pre, pre)
+    const t = this.now()
+    if ((await usageOn(this.deps.db, t)).llmCalls >= this.deps.caps().dailyCalls) throw new LlmError('cap', 'cap')
+    await addUsage(this.deps.db, t, 1, 0)
+    const ac = new AbortController()
+    const timer = this.timers.setTimeout(() => ac.abort(), END_MINUTES_TIMEOUT_MS)
+    try {
+      const raw = await this.deps.transport.complete(
+        {
+          kind: 'summary',
+          use: 'summary',
+          system: minutesSystemPrompt(job.outputLanguage),
+          user: minutesUserPrompt(job.lines, job.recent),
+          maxTokens: MINUTES_MAX_TOKENS,
+        },
+        ac.signal,
+      )
+      const at = job.lines[job.lines.length - 1]?.at ?? t
+      return parseMinutes(raw).map((m) => ({ sessionId: job.sessionId, at, ...m }))
+    } finally {
+      this.timers.clearTimeout(timer)
+    }
   }
 
   // ---- transcript input --------------------------------------------------------------------
@@ -603,7 +714,12 @@ export class CueEngine {
   }
 
   private emitContext(): void {
-    this.deps.emit({ type: 'context', summary: this.ctx.checkpoint, lastRecapAt: this.lastRecapAt })
+    this.deps.emit({
+      type: 'context',
+      summary: this.ctx.checkpoint,
+      lastRecapAt: this.lastRecapAt,
+      minutesThroughAt: this.minutesThroughAt,
+    })
   }
 
   /**
@@ -716,19 +832,27 @@ export class CueEngine {
       if (!(await this.reserve('summary', 'summary'))) throw new LlmError('cap', 'cap')
       if (g !== this.gen || ac.signal.aborted) throw new LlmError('aborted', 'aborted')
       rev = this.settingsRev
+      // Minutes only from buffer lines; a since-recap summary merge stays a plain fold (SPEC §18.2).
+      const lines = typeof job.excerpt === 'string' || !this.mode ? null : job.excerpt
       const raw = await this.deps.transport.complete(
         {
           kind: 'summary',
           use: 'summary',
-          system: SUMMARY_SYSTEM,
-          user: summaryUserPrompt(job.base, job.excerpt),
-          maxTokens: SUMMARY_MAX_TOKENS,
+          system: lines && this.mode ? foldSystemPrompt(this.mode.outputLanguage) : SUMMARY_SYSTEM,
+          user: summaryUserPrompt(
+            job.base,
+            job.excerpt,
+            lines ? { throughAt: this.minutesThroughAt, recent: this.recentMinutes } : undefined,
+          ),
+          maxTokens: lines ? SUMMARY_MAX_TOKENS + MINUTES_MAX_TOKENS : SUMMARY_MAX_TOKENS,
         },
         ac.signal,
       )
-      if (raw.trim() === '') throw new LlmError('empty', 'empty summary')
+      const parsed = lines ? parseFold(raw) : { summary: raw.trim(), minutes: [] }
+      if (parsed.summary === '') throw new LlmError('empty', 'empty summary')
       if (g !== this.gen) return
-      this.ctx.applyFold(job, raw)
+      this.ctx.applyFold(job, parsed.summary)
+      if (lines) this.addMinutes(parsed.minutes, job.throughAt)
       this.unblock('summary', rev)
       if (this.contextDropped) this.contextDropped = false
       this.pushStatus()
@@ -749,6 +873,19 @@ export class CueEngine {
         },
       )
       .catch(() => {})
+  }
+
+  private addMinutes(found: readonly ParsedMinute[], throughAt: number): void {
+    this.minutesThroughAt = Math.max(this.minutesThroughAt, throughAt)
+    if (found.length === 0) return
+    this.recentMinutes = [...this.recentMinutes, ...found].slice(-MINUTES_RECENT)
+    const items = found.map((m) => ({ at: throughAt, ...m }))
+    this.deps.emit({ type: 'minutes', items })
+    const sid = this.sessionId
+    if (sid === null) return
+    const rows = items.map((m) => ({ sessionId: sid, ...m }))
+    if (this.deps.persistMinutes) this.deps.persistMinutes(rows)
+    else appendMinutes(this.deps.db, rows).catch(() => this.deps.emit({ type: 'persistError' }))
   }
 
   // ---- streamed actions --------------------------------------------------------------------

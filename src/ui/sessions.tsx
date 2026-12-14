@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'preact/hooks'
-import { type CueRow, type SegmentRow, type SessionRow, sessionDetail } from '../db'
+import { type CueRow, type MinuteRow, type SegmentRow, type SessionRow, sessionDetail } from '../db'
 import { evValue, Page } from './common'
 import { errorText, useData, useEnv } from './env'
 import {
@@ -13,6 +13,7 @@ import {
   sessionText,
   transcriptItems,
 } from './format'
+import { MinuteList } from './live'
 
 /** 会話 tab (SPEC §11, I-147, I-152). */
 
@@ -70,7 +71,7 @@ export function SessionsPage() {
   )
 }
 
-type Detail = { session: SessionRow; segments: SegmentRow[]; cues: CueRow[] }
+type Detail = { session: SessionRow; segments: SegmentRow[]; cues: CueRow[]; minutes: MinuteRow[] }
 
 /** Export failure toasts (SPEC §11). */
 export const EXPORT_ERROR = {
@@ -82,7 +83,7 @@ export const EXPORT_ERROR = {
 export function SessionDetailPage({ id }: { id: string }) {
   const env = useEnv()
   const [d, setD] = useState<Detail | null | undefined>(undefined)
-  const [tab, setTab] = useState<'transcript' | 'cues'>('transcript')
+  const [tab, setTab] = useState<'transcript' | 'cues' | 'minutes'>('transcript')
   useEffect(() => {
     void sessionDetail(env.store.db, id).then(setD)
   }, [id])
@@ -94,8 +95,8 @@ export function SessionDetailPage({ id }: { id: string }) {
         <div class="empty">この会話は見つかりません。</div>
       </Page>
     )
-  const { session: s, segments, cues } = d
-  const text = () => sessionText(s, segments, cues)
+  const { session: s, segments, cues, minutes } = d
+  const text = () => sessionText(s, segments, cues, minutes)
 
   const exportText = async () => {
     const canShare = typeof navigator.share === 'function'
@@ -178,9 +179,10 @@ export function SessionDetailPage({ id }: { id: string }) {
       <div style={{ padding: '0 16px' }}>
         <ion-segment
           value={tab}
+          data-testid="detail-tabs"
           onionChange={(e: Event) => {
             const v = evValue(e)
-            if (v === 'transcript' || v === 'cues') setTab(v)
+            if (v === 'transcript' || v === 'cues' || v === 'minutes') setTab(v)
           }}
         >
           <ion-segment-button value="transcript">
@@ -188,6 +190,9 @@ export function SessionDetailPage({ id }: { id: string }) {
           </ion-segment-button>
           <ion-segment-button value="cues">
             <ion-label>キュー（{cues.length}）</ion-label>
+          </ion-segment-button>
+          <ion-segment-button value="minutes">
+            <ion-label>議事録（{minutes.length}）</ion-label>
           </ion-segment-button>
         </ion-segment>
       </div>
@@ -214,6 +219,8 @@ export function SessionDetailPage({ id }: { id: string }) {
             )}
           </div>
         )
+      ) : tab === 'minutes' ? (
+        <MinuteList items={minutes} empty="議事録はありません" />
       ) : cues.length === 0 ? (
         <div class="empty">キューはありません。</div>
       ) : (
