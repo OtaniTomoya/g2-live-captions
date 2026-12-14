@@ -147,7 +147,10 @@ describe('ホーム and Start sheet', () => {
     await h.store.saveMode({ ...newCustomMode('custom', 4), name: '字幕のみ' })
     await click($('[data-testid="home-start"]'))
     expect($('[data-mode="custom"]').textContent).toBe('字幕のみ')
-    expect($('[data-mode="captions-only"]').textContent).toContain('AI回答なし　アプリに保存しません')
+    const label = $('[data-mode="captions-only"] ion-label')
+    expect(label.textContent).toContain('AI回答なし　アプリに保存しません')
+    // The Ionic radio's label wrapper defaults to nowrap, which clips the warning on narrow phones.
+    expect(label.style.whiteSpace).toBe('normal')
     await ion($('[data-testid="start-modes"]'), 'ionChange', { value: 'custom' })
     await click($('[data-testid="start-go"]'))
     expect(h.controller.calls[0]?.args[0]).toMatchObject({ modeId: 'custom' })

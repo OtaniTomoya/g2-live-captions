@@ -84,7 +84,7 @@ export function StartSheet({ close, initialModeId }: { close: () => void; initia
                 <ion-item key={m.id}>
                   <ion-radio value={m.id} justify="space-between" data-mode={m.id}>
                     {isCaptionsOnly(m) ? (
-                      <ion-label class="ion-text-wrap">
+                      <ion-label style={{ whiteSpace: 'normal' }}>
                         {m.name}
                         <p>{CAPTIONS_ONLY_DETAIL}</p>
                       </ion-label>
