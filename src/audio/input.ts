@@ -381,7 +381,11 @@ export class AudioInput {
   }
 }
 
-/** 動作チェック stage 3 (§8): frames within 3 s, and RMS rising while the user speaks. */
+/**
+ * 動作チェック stage 3 (§8): frames within 3 s, and a frame at speech level while the phrase is
+ * shown. Absolute floor only, no baseline: the user may speak from the first frame (a calibration
+ * taken then would be speech); stage 4 verifies the speech itself.
+ */
 export type MicCheckResult =
   { readonly ok: true } | { readonly ok: false; readonly cause: 'noFrames' | 'silent'; readonly message: string }
 
@@ -393,8 +397,6 @@ export const MIC_CHECK_MESSAGE = {
 /** Feed frames; `result(now)` once the check window ends. Pure apart from its own counters. */
 export class MicCheck {
   private firstFrameAt: number | null = null
-  private baseline: number | null = null
-  private early: number[] = []
   private peak = 0
 
   constructor(
@@ -406,22 +408,12 @@ export class MicCheck {
   feed(samples: Int16Array, at: number): void {
     if (this.firstFrameAt === null) this.firstFrameAt = at
     const level = rms(samples)
-    if (at - this.firstFrameAt < 500) {
-      this.early.push(level)
-      return
-    }
-    if (this.baseline === null) {
-      const sorted = [...this.early].sort((a, b) => a - b)
-      this.baseline = sorted.length ? (sorted[sorted.length >> 1] ?? 0) : 0
-    }
     if (level > this.peak) this.peak = level
   }
 
-  /** True once frames arrived and the level rose; false/undefined → keep waiting or fail. */
+  /** True once frames arrived and one reached speech level; false → keep waiting or fail. */
   get passed(): boolean {
-    return (
-      this.firstFrameAt !== null && this.baseline !== null && this.peak >= Math.max(this.speechFloor, this.baseline * 2)
-    )
+    return this.firstFrameAt !== null && this.peak >= this.speechFloor
   }
 
   result(now: number): MicCheckResult | null {
