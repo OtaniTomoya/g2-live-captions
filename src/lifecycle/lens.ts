@@ -143,11 +143,16 @@ export class LensDriver {
     this.render()
   }
 
-  /** Paused screen; also the restore offer (CLICK 再開, DOUBLE_CLICK end confirm). */
+  /**
+   * Paused screen; also the restore offer (CLICK 再開, DOUBLE_CLICK end confirm). An open end
+   * confirm stays, but its cancel/timeout now returns to the paused screen.
+   */
   paused(session: LensSession): void {
     this.session = session
-    if (this.lens.screen.kind !== 'paused' && this.lens.screen.kind !== 'endConfirm')
-      this.lens = enterPaused(this.lens, session.kind)
+    const cur = this.lens.screen
+    if (cur.kind === 'endConfirm')
+      this.lens = { ...this.lens, screen: { ...cur, back: { kind: 'paused', live: session.kind } } }
+    else if (cur.kind !== 'paused') this.lens = enterPaused(this.lens, session.kind)
     this.render()
   }
 

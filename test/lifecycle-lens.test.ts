@@ -67,6 +67,31 @@ describe('LensDriver', () => {
     expect(lens.screen.kind).toBe('session')
   })
 
+  it('pausing (or an abnormal exit) under an open end confirm makes cancel and timeout land on the paused screen', () => {
+    const effects: string[] = []
+    lens.dispose()
+    lens = new LensDriver({
+      show: (f) => frames.push(f),
+      display: () => display,
+      onEffect: (e) => effects.push(e.kind),
+      now: Date.now,
+    })
+    lens.setModes(BUILTIN_MODES, mode.id)
+    lens.live(session)
+    lens.input({ kind: 'doubleClick' })
+    lens.paused(session) // paused from the phone while confirming
+    expect(lens.screen.kind).toBe('endConfirm')
+    lens.input({ kind: 'click' }) // cancel
+    expect(lens.screen).toEqual({ kind: 'paused', live: 'session' })
+    lens.live(session)
+    lens.input({ kind: 'doubleClick' })
+    lens.paused(session)
+    vi.advanceTimersByTime(5000) // timeout
+    expect(lens.screen).toEqual({ kind: 'paused', live: 'session' })
+    lens.input({ kind: 'click' })
+    expect(effects).toEqual(['resume'])
+  })
+
   it('automatic cues follow the cue state; explicit actions show in every state', () => {
     lens.live(session)
     lens.pushCue(cue('c1', '自動の答え'), 'quiet')

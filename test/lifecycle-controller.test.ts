@@ -326,6 +326,29 @@ describe('checkpoints and restore', () => {
     expect(env.live()?.statusLine).not.toContain(STATUS_TEXT.saveFailed)
   })
 
+  it('a failed session row create fails the start: nothing opened, saveFailed shown, no unsaved recording', async () => {
+    const env = setup()
+    vi.spyOn(env.db.sessions, 'add').mockRejectedValueOnce(new Error('QuotaExceededError'))
+    const err = await done(env.c.startSession({ modeId: 'conversation', prepNote: '', mic: 'phone' }).catch((e) => e))
+    expect((err as Error).message).toBe(START_ERROR.save)
+    expect(env.live()).toBeNull()
+    expect(env.stts).toHaveLength(0)
+    expect(env.fb.audio.filter((a) => a.open)).toHaveLength(0)
+    expect(env.fb.lensText()).toContain(STATUS_TEXT.saveFailed)
+    expect(await env.db.sessions.count()).toBe(0)
+    await startPhone(env) // the next start clears it and records normally
+    expect(env.live()?.phase).toBe('live')
+    expect(env.live()?.statusLine).not.toContain(STATUS_TEXT.saveFailed)
+  })
+
+  it('End rejects when the session row is gone (never reports a save that did not happen)', async () => {
+    const env = setup()
+    await startPhone(env)
+    await say(env, 'こんにちは')
+    await env.db.sessions.delete(env.live()?.id ?? '')
+    await expect(finish(env.c.end())).rejects.toThrow(SAVE_ERROR)
+  })
+
   it('End with finals still unsaved rejects (no 保存しました) and keeps the row instead of deleting it as empty', async () => {
     const env = setup()
     await startPhone(env)
@@ -366,6 +389,24 @@ describe('checkpoints and restore', () => {
     const row = await db.sessions.get(id)
     expect(row?.endedAt).not.toBeNull()
     expect(row?.gaps[0]?.from).toBe(lastActive)
+  })
+
+  it('restore context keeps the newest chars of a saved final longer than the budget', async () => {
+    const db = new AppDB(`lc-${dbN++}`)
+    dbs.push(db)
+    const a = setup({ db })
+    await startPhone(a)
+    await say(a, `【頭】${'あ'.repeat(1790)}【尾】`)
+    await advance(CHECKPOINT_MS)
+    await done(a.c.dispose())
+    const b = setup({ db })
+    await done(b.c.init())
+    await done(b.c.resume())
+    b.transport.replies.push(cueJson('はい'))
+    await say(b, '何時ですか？')
+    const sent = JSON.stringify(b.transport.calls)
+    expect(sent).toContain('あ【尾】')
+    expect(sent).not.toContain('【頭】')
   })
 
   it('a paused session comes back paused; one older than 15 min is finalized without an offer', async () => {

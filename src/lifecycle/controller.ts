@@ -113,6 +113,7 @@ export const START_ERROR = {
   mode: 'モードが見つかりません',
   busy: 'セッションが進行中です',
   selfCheck: '動作チェック中は開始できません',
+  save: '会話を保存できません。スマホの空き容量を確認してください',
 } as const
 
 /** End rejected: finals could not be written (SPEC §10); the row is kept, not deleted as empty. */
@@ -500,8 +501,8 @@ export class LifecycleController implements AppController {
     this.clearSettingsMissing()
     this.board = report(report(this.board, 'llm', null), 'db', null)
     if (run.persisted) {
-      const created = this.write(() =>
-        createSession(this.d.db, {
+      const created = await this.write(async () => {
+        await createSession(this.d.db, {
           id: run.id,
           modeId: mode.id,
           modeName: mode.name,
@@ -512,9 +513,22 @@ export class LifecycleController implements AppController {
           gaps: [],
           llmCalls: 0,
           costUsd: 0,
-        }),
-      )
-      await created
+        })
+        return true
+      })
+      // No row = nothing could be saved or restored: the start fails before anything opens.
+      if (!created) {
+        if (this.run === run) {
+          this.run = null
+          ++this.runGen
+          this.awaitingPage = false
+          this.engine.stop()
+          this.lens.idle()
+          await this.stopResources()
+        }
+        this.setStatus('db', { severity: 'error', text: STATUS_TEXT.saveFailed })
+        throw new Error(START_ERROR.save)
+      }
     }
     if (gen !== this.runGen) return
     this.engine.start({
@@ -658,7 +672,9 @@ export class LifecycleController implements AppController {
       run.dirty = true
       await this.flush(run, true)
       saved = run.pendingRows.length === 0
-      await this.write(() => finalizeSession(this.d.db, run.id, this.now(), !saved))
+      // A vanished row means nothing is saved: End must not report success.
+      const r = await this.write(() => finalizeSession(this.d.db, run.id, this.now(), !saved))
+      if (r === 'missing') saved = false
       this.d.onFinalized?.()
     }
     this.board = report(report(this.board, 'stt', null), 'llm', null)
@@ -1369,15 +1385,20 @@ function historyOf(run: Run): HistoryItem[] {
     .reverse()
 }
 
-/** Newest finals totalling ≤ FOLD_AT chars (restore context, SPEC §10). */
+/** Newest finals totalling ≤ FOLD_AT chars; the oldest one kept is cut to its newest chars (SPEC §10). */
 function contextTail(segs: readonly Segment[]): { text: string; speaker: Segment['speaker']; at: number }[] {
   const out: { text: string; speaker: Segment['speaker']; at: number }[] = []
   let n = 0
-  for (let i = segs.length - 1; i >= 0; i--) {
+  for (let i = segs.length - 1; i >= 0 && n < FOLD_AT; i--) {
     const s = segs[i] as Segment
-    if (n + s.text.length > FOLD_AT) break
-    n += s.text.length
-    out.unshift({ text: s.text, speaker: s.speaker, at: s.at })
+    if (s.text.length <= FOLD_AT - n) {
+      n += s.text.length
+      out.unshift({ text: s.text, speaker: s.speaker, at: s.at })
+      continue
+    }
+    const text = s.text.slice(n - FOLD_AT).replace(/^[\uDC00-\uDFFF]/, '') // no split surrogate pair
+    if (text !== '') out.unshift({ text, speaker: s.speaker, at: s.at })
+    break
   }
   return out
 }
