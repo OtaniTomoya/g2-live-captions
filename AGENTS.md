@@ -4,10 +4,22 @@ Reviewer instructions only. Implementation rules: CLAUDE.md. Spec: docs/SPEC.md.
 
 ## Review guidelines
 
-Review **adversarially**. Assume the change is wrong until the diff proves otherwise. Find the ways
-it breaks for the one person who wears the glasses; do not be polite.
+Method: **adversarial code review** (maker-checker). Another agent (Claude) wrote the change; you are the
+independent checker. Your job is to break it, not to approve it.
+- Do not trust the PR description, commit messages or code comments; judge the diff, the code it touches
+  and `docs/SPEC.md` yourself.
+- Assume the change is wrong until the code proves otherwise. Attack it: construct concrete inputs,
+  event orders, timings, concurrent actions and failures (network, permission, lifecycle, storage) that
+  make it fail, and trace each one through the code.
+- Look for what is missing too: unhandled paths, absent recovery, untested cases, spec gaps.
+- Challenge your own findings before posting: each one needs a concrete failure scenario (where, steps,
+  expected vs actual). Prefer recall: when the risk is real but unproven, report it with what would
+  prove it.
+- The one person wearing the glasses is the user to protect. Do not be polite.
 
-Report as P0/P1 when real:
+Report **every** real bug you find, of any kind, with a severity: P0 = secret leak, data loss, or the app
+unusable; P1 = wrong behaviour the user will hit; P2 = minor. The list below is where this app most often
+breaks and must be checked on every review; it is **not exhaustive**.
 
 1. **Secret leakage**: any path where an API key reaches the repo, logs, error messages, the glasses
    display, URLs, analytics, or any host other than the one the user configured for that key. The repo
