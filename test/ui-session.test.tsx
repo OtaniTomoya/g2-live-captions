@@ -592,6 +592,24 @@ describe('session export (SPEC §11, Q14)', () => {
     )
   })
 
+  it('confirming a stale deletion still explains the cancellation after a tab change behind the dialog', async () => {
+    const h = await openDetail()
+    const { wait, release } = pause()
+    h.overlays.confirm = () => wait.then(() => true)
+    await click($('[data-testid=delete-session]'))
+    vi.spyOn(h.db.sessions, 'get').mockRejectedValueOnce(new Error('private read failure'))
+    await h.db.minutes.add({ sessionId: 's1', at: 1800, kind: 'topic', text: '図書館', answer: '' })
+    await vi.waitFor(expectReadError)
+    h.env.nav.selectTab('home')
+    await settle()
+    const home = top()
+    release()
+    await settle()
+    expect(top()).toBe(home)
+    expect(await h.db.sessions.count()).toBe(1)
+    expect(h.overlays.toasts).toEqual([{ message: '会話の状態が変わったため、削除を中止しました。', tone: 'danger' }])
+  })
+
   it('export uses minutes that arrived while the choice was open', async () => {
     const h = await openDetail()
     const { wait, release } = pause()
