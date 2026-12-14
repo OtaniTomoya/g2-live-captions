@@ -195,7 +195,10 @@ async function retryDeletion(root: HTMLElement, kv: KeyValueStore, db: AppDB): P
 async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
   const host = bridge
     ? new BridgeHost(bridge as unknown as SessionBridge, undefined, (call) =>
-        awaitNative(call, 'マイクの応答を待っています。接続を確認し、応答がなければEvenアプリを開き直してください。'),
+        awaitNative(
+          call,
+          'マイクの応答を待っています。接続を確認してください。Evenアプリを開き直すと、未保存の発言が失われることがあります。',
+        ),
       )
     : null
   const warning = host ? new GlassesRenderer(host.view('main')) : null

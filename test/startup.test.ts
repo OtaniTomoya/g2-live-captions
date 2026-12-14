@@ -528,6 +528,7 @@ it.each(['main', 'translate'] as const)(
       await vi.advanceTimersByTimeAsync(10200)
       expect(slowWrite).toHaveBeenCalledTimes(1)
       expect(slowWrite).toHaveBeenCalledWith(pending, expect.stringContaining('マイク'))
+      expect(slowWrite).toHaveBeenCalledWith(pending, expect.stringContaining('未保存の発言'))
       expect(replied).not.toHaveBeenCalled()
       expect(mic).toHaveBeenCalledTimes(1)
     } finally {
@@ -538,6 +539,66 @@ it.each(['main', 'translate'] as const)(
     expect(replied).toHaveBeenCalledWith(false)
   },
 )
+
+it.each(['mic', 'storage'])(
+  'the %s delay notice can be dismissed without confirming a native command',
+  async (kind) => {
+    const { toastController } = await import('@ionic/core/components')
+    const ionic = await vi.importActual<typeof import('../src/ui/ionic')>('../src/ui/ionic')
+    let release = () => {}
+    const pending = new Promise<boolean>((resolve) => {
+      release = () => resolve(false)
+    })
+    const present = vi.fn(async () => {})
+    const dismiss = vi.fn(async () => true)
+    const onWillDismiss = () => new Promise<void>(() => {})
+    const create = vi
+      .spyOn(toastController, 'create')
+      .mockResolvedValue({ present, dismiss, onWillDismiss } as unknown as HTMLIonToastElement)
+    const notice = ionic.slowWrite(pending, kind === 'mic' ? 'マイクの応答待ち' : undefined)
+    await vi.waitFor(() => expect(present).toHaveBeenCalledOnce())
+    try {
+      expect(create.mock.calls[0]?.[0]).toMatchObject({
+        buttons: [{ text: '案内を閉じる', role: 'cancel' }],
+        position: kind === 'mic' ? 'bottom' : 'top',
+        duration: 0,
+      })
+      expect(dismiss).not.toHaveBeenCalled()
+    } finally {
+      release()
+      await notice
+    }
+    expect(dismiss).toHaveBeenCalledOnce()
+    await expect(pending).resolves.toBe(false)
+  },
+)
+
+it('closing a mic notice leaves the native request pending and does not dismiss it twice', async () => {
+  const { toastController } = await import('@ionic/core/components')
+  const ionic = await vi.importActual<typeof import('../src/ui/ionic')>('../src/ui/ionic')
+  let release = () => {}
+  const pending = new Promise<boolean>((resolve) => {
+    release = () => resolve(false)
+  })
+  const reply = vi.fn()
+  const done = pending.then(reply)
+  const dismiss = vi.fn()
+  let close = () => {}
+  const closed = new Promise<void>((resolve) => {
+    close = resolve
+  })
+  vi.spyOn(toastController, 'create').mockResolvedValue({
+    present: async () => close(),
+    dismiss,
+    onWillDismiss: () => closed,
+  } as unknown as HTMLIonToastElement)
+  await ionic.slowWrite(pending, 'マイクの応答待ち')
+  expect(reply).not.toHaveBeenCalled()
+  release()
+  await done
+  expect(reply).toHaveBeenCalledWith(false)
+  expect(dismiss).not.toHaveBeenCalled()
+})
 
 it('keeps a slow native save ahead of a queued deletion so deleted settings cannot reappear', async () => {
   const { bridge } = fixture()

@@ -165,22 +165,21 @@ export function applyAppearance(pref: 'light' | 'dark' | 'auto'): void {
   document.documentElement.classList.toggle('ion-palette-dark', dark)
 }
 
-/** Keep the delay visible until the non-cancellable native command actually finishes. */
-export async function slowWrite(
-  write: Promise<boolean>,
-  message = '設定の保存が完了していません。Evenアプリとの接続を確認してください。',
-): Promise<void> {
+/** Dismissing the notice never releases the settings or mic queue (SPEC §10). */
+export async function slowWrite(write: Promise<boolean>, micMessage?: string): Promise<void> {
   const toast = await toastController.create({
-    message,
-    position: 'top',
+    message: micMessage ?? '設定の保存が完了していません。Evenアプリとの接続を確認してください。',
+    position: micMessage ? 'bottom' : 'top',
+    buttons: [{ text: '案内を閉じる', role: 'cancel' }],
     duration: 0,
   })
+  const closed = toast.onWillDismiss().then(() => false)
+  const settled = write.then(
+    () => true,
+    () => true,
+  )
   await toast.present()
-  try {
-    await write
-  } finally {
-    await toast.dismiss()
-  }
+  if (await Promise.race([closed, settled])) await toast.dismiss()
 }
 
 export const confirmAction: Overlays['confirm'] = async ({ header, message, confirm, destructive }) => {
