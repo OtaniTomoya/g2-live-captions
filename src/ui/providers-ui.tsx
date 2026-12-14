@@ -21,6 +21,7 @@ import { CUSTOM_PRESET_ID, LLM_PRESETS, type ProviderKind, STT_PRESETS } from '.
 import { evValue, Hint, invalid, Page, RecordChip } from './common'
 import { errorText, useData, useEnv } from './env'
 import { MicSegment } from './home'
+import { switchMic } from './live'
 
 /** 設定 > AI / 音声認識 (SPEC §8, §11, I-111, I-122, I-126a). Keys are never rendered. */
 
@@ -73,7 +74,7 @@ export function ProviderListPage({ kind }: { kind: ProviderKind }) {
             <ion-label>マイク</ion-label>
           </ion-list-header>
           <ion-item lines="none">
-            <MicSegment value={settings.mic} onChange={(mic) => void env.store.update((s) => ({ ...s, mic }))} />
+            <MicSegment value={settings.mic} onChange={(mic) => void switchMic(env, mic)} />
           </ion-item>
         </ion-list>
       ) : null}

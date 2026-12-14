@@ -243,6 +243,46 @@ describe('費用上限 / データ削除 / 外観', () => {
     expect(top().dataset.modal).toBe('1') // onboarding again
   })
 
+  it('data deletion also drops an open session detail in the 会話 tab', async () => {
+    const h = await harness()
+    await createSession(h.db, {
+      id: 's3',
+      modeId: 'conversation',
+      modeName: '会話',
+      startedAt: 1,
+      endedAt: null,
+      lastActiveAt: 1,
+      state: {
+        cueState: 'on',
+        cuePausedUntil: null,
+        summary: '',
+        summarizedThrough: 0,
+        recordingDesired: false,
+        lastRecapAt: null,
+        prepNote: '',
+      },
+      gaps: [],
+      llmCalls: 0,
+      costUsd: 0,
+    })
+    await appendSegments(h.db, [{ sessionId: 's3', at: 2, text: '消えるべき発言', speaker: 'other' }], 2)
+    await finalizeSession(h.db, 's3', 3)
+    await h.store.refreshSessions()
+    h.env.nav.selectTab('sessions')
+    await settle()
+    await click($('[data-session="s3"]'))
+    expect($('[data-testid="detail-transcript"]').textContent).toContain('消えるべき発言')
+    h.env.nav.selectTab('settings')
+    await settle()
+    await click($('[data-testid="nav-data"]'))
+    await click($('[data-testid="delete-all"]'))
+    await click($('[data-testid="ob-close"]'))
+    h.env.nav.selectTab('sessions')
+    await settle()
+    expect(top().textContent).not.toContain('消えるべき発言')
+    expect($('[data-testid="sessions-empty"]')).toBeTruthy()
+  })
+
   it('外観 radio saves the preference', async () => {
     const h = await harness()
     h.env.nav.selectTab('settings')

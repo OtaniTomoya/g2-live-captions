@@ -385,7 +385,8 @@ export function DataPage() {
     if (!ok) return
     try {
       await env.store.deleteAll()
-      env.nav.popToRoot()
+      // Drop pushed pages in every tab (e.g. a cached 会話 detail) so deleted data is not shown.
+      for (const t of ['home', 'sessions', 'settings'] as const) env.nav.popToRoot(t)
       env.overlays.toast('すべてのデータを削除しました')
       openOnboarding(env)
     } catch (e) {
