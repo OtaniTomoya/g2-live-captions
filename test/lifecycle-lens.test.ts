@@ -1,0 +1,80 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DEFAULT_SETTINGS, type Settings } from '../src/config'
+import type { LensCue } from '../src/glasses/cue-view'
+import type { Frame } from '../src/glasses/frame'
+import { actionsMenu } from '../src/glasses/screen'
+import { APERTURE_FRAME_MS, LensDriver, type LensSession, SPEECH_WINDOW_MS } from '../src/lifecycle/lens'
+import { BUILTIN_MODES, type Mode } from '../src/modes'
+
+const T0 = Date.UTC(2026, 11, 14, 3, 0, 0)
+const mode = BUILTIN_MODES[0] as Mode
+const session: LensSession = { kind: 'session', modeName: mode.name, prepNote: '', actions: actionsMenu(mode, '') }
+
+let frames: Frame[]
+let display: Settings['display']
+let lens: LensDriver
+const text = () => Object.values(frames.at(-1)?.text ?? {}).join('\n')
+const cue = (id: string, body: string, streaming = false): LensCue =>
+  ({ id, kind: 'cue', type: 'answer', label: '回答', text: body, trigger: '', streaming }) as LensCue
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: T0 })
+  frames = []
+  display = { ...DEFAULT_SETTINGS.display }
+  lens = new LensDriver({ show: (f) => frames.push(f), display: () => display, onEffect: () => {}, now: Date.now })
+  lens.setModes(BUILTIN_MODES, mode.id)
+})
+afterEach(() => {
+  lens.dispose()
+  vi.useRealTimers()
+})
+
+describe('LensDriver', () => {
+  it('captions show finals and the partial; 字幕を消す clears them after the quiet time', () => {
+    display = { ...display, clearAfterQuietSec: 5 }
+    lens.live(session)
+    lens.final('こんにちは', 'other', T0, T0)
+    lens.partial('元気ですか', 'other', T0)
+    expect(text()).toContain('こんにちは')
+    expect(text()).toContain('元気ですか')
+    vi.advanceTimersByTime(5000)
+    expect(text()).not.toContain('こんにちは')
+  })
+
+  it('speech aperture animates at APERTURE_FRAME_MS only while speech is recent', () => {
+    lens.live(session)
+    lens.final('はい', 'other', T0, T0)
+    const n = frames.length
+    vi.advanceTimersByTime(SPEECH_WINDOW_MS)
+    const during = frames.length - n
+    expect(during).toBe(SPEECH_WINDOW_MS / APERTURE_FRAME_MS)
+    const m = frames.length
+    vi.advanceTimersByTime(10_000)
+    expect(frames.length - m).toBeLessThanOrEqual(1)
+  })
+
+  it('a phone start shows the first-session hint; resume leaves the paused screen and its end confirm', () => {
+    lens.setFlags({ hintPending: true })
+    lens.live(session)
+    expect(lens.screen.kind).toBe('hint')
+    lens.paused(session)
+    expect(lens.screen.kind).toBe('paused')
+    lens.input({ kind: 'doubleClick' })
+    expect(lens.screen.kind).toBe('endConfirm')
+    lens.paused(session) // a repeated paused() keeps the confirm
+    expect(lens.screen.kind).toBe('endConfirm')
+    lens.live(session)
+    expect(lens.screen.kind).toBe('session')
+  })
+
+  it('automatic cues follow the cue state; explicit actions show in every state', () => {
+    lens.live(session)
+    lens.pushCue(cue('c1', '自動の答え'), 'quiet')
+    expect(text()).not.toContain('自動の答え')
+    lens.action(cue('a1', '途中', true))
+    lens.action(cue('a1', '頼んだ答え'))
+    expect(text()).toContain('頼んだ答え')
+    lens.actionFailed('a1')
+    expect(text()).not.toContain('頼んだ答え')
+  })
+})

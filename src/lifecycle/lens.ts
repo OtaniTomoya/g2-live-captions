@@ -1,0 +1,333 @@
+import type { Settings } from '../config'
+import type { CueState, Speaker } from '../db'
+import type { ApertureState } from '../glasses/aperture'
+import {
+  type CueViewState,
+  clearCues,
+  clickCue,
+  cueDeadline,
+  dismissCue,
+  initialCueView,
+  type LensCue,
+  pushCue,
+  renderCue,
+  tickCue,
+  updateCue,
+} from '../glasses/cue-view'
+import { composeFrame, type Frame, type HistoryItem, prepNotePages } from '../glasses/frame'
+import type { Gesture } from '../glasses/input'
+import { CAPTION_LINES } from '../glasses/layout'
+import {
+  type ActionItem,
+  type Effect,
+  enterLive,
+  enterPaused,
+  INITIAL_LENS,
+  LENS_MENU,
+  type LensState,
+  type LiveKind,
+  lensDeadline,
+  liveOf,
+  reduce,
+  toStart,
+} from '../glasses/screen'
+import { INITIAL_QUIET } from '../glasses/transcript-view'
+import { realTimers, type Timers } from '../llm/client'
+import type { Mode } from '../modes'
+import { TranscriptStore } from '../transcript/store'
+
+/**
+ * Lens presentation for the lifecycle (SPEC §5): lens screen state machine, cue area, captions
+ * view and timers → composed frames. Session effects of gestures go to `onEffect`; the cue-area
+ * effects (next page / dismiss) are handled here. No bridge, STT or LLM access.
+ */
+
+/** Speech aperture: shown this long after the last partial/final (SPEC §5.2). */
+export const SPEECH_WINDOW_MS = 1500
+/** Speech aperture frame step; 2/s keeps the shared image lane (≤ 4/s) free for cue icons. */
+export const APERTURE_FRAME_MS = 500
+/** Display-only transcript kept for the lens (captions use the newest lines only). */
+const DISPLAY_LIMITS = { maxSegments: 200, maxChars: 20_000, maxSegmentChars: 2000 }
+
+export interface LensSession {
+  readonly kind: LiveKind
+  readonly modeName: string
+  readonly prepNote: string
+  readonly actions: readonly ActionItem[]
+}
+
+export interface LensDriverDeps {
+  readonly show: (frame: Frame) => void
+  readonly display: () => Settings['display']
+  readonly onEffect: (e: Effect) => void
+  readonly now: () => number
+  readonly timers?: Timers
+}
+
+export class LensDriver {
+  private lens: LensState = INITIAL_LENS
+  private modes: readonly Mode[] = []
+  private session: LensSession | null = null
+  private status: string | null = null
+  private cue: CueViewState
+  private captions = new TranscriptStore(null, DISPLAY_LIMITS)
+  private history: readonly HistoryItem[] = []
+  private sttGaveUp = false
+  private noInput = false
+  private hintPending = false
+  private lastSpeechAt = Number.NEGATIVE_INFINITY
+  private frameNo = 0
+  private timer: unknown = null
+  private timerAt = 0
+  private disposed = false
+  private lastFrame: Frame | null = null
+  private readonly timers: Timers
+
+  constructor(private readonly d: LensDriverDeps) {
+    this.timers = d.timers ?? realTimers
+    this.cue = initialCueView(d.display().cueWidth)
+  }
+
+  /** Status line text exactly as last composed for the lens ('' when none). */
+  get statusLine(): string {
+    return this.lastFrame?.text.status ?? ''
+  }
+
+  get screen(): LensState['screen'] {
+    return this.lens.screen
+  }
+
+  /** Start-screen modes (start order) and the one to preselect. */
+  setModes(modes: readonly Mode[], activeModeId: string): void {
+    const prevId = this.modes[this.lens.modeIndex]?.id
+    this.modes = modes
+    const keep = this.lens.screen.kind === 'start' && prevId !== undefined ? prevId : activeModeId
+    const i = modes.findIndex((m) => m.id === keep)
+    this.lens = { ...this.lens, modeIndex: Math.max(0, i) }
+    this.render()
+  }
+
+  setStatus(text: string | null): void {
+    this.status = text
+    this.render()
+  }
+
+  setFlags(f: { readonly sttGaveUp?: boolean; readonly noInput?: boolean; readonly hintPending?: boolean }): void {
+    if (f.sttGaveUp !== undefined) this.sttGaveUp = f.sttGaveUp
+    if (f.noInput !== undefined) this.noInput = f.noInput
+    if (f.hintPending !== undefined) this.hintPending = f.hintPending
+    this.render()
+  }
+
+  /** Newest first; quiet and still-streaming cues are left out by the caller. */
+  setHistory(items: readonly HistoryItem[]): void {
+    this.history = items
+    this.render()
+  }
+
+  /**
+   * Live screen of a (re)started session. A screen the reducer already moved to (hint, menu) is
+   * kept; a phone start shows the first-session hint card like a glasses start (I-037).
+   */
+  live(session: LensSession): void {
+    this.session = session
+    const cur = this.lens.screen
+    const fromPaused = cur.kind === 'paused' || (cur.kind === 'endConfirm' && cur.back.kind === 'paused')
+    if (cur.kind === 'start' && session.kind === 'session' && this.hintPending)
+      this.lens = { ...this.lens, screen: { kind: 'hint' } }
+    else if (liveOf(cur) !== session.kind || fromPaused) this.lens = enterLive(this.lens, session.kind)
+    this.render()
+  }
+
+  /** Paused screen; also the restore offer (CLICK 再開, DOUBLE_CLICK end confirm). */
+  paused(session: LensSession): void {
+    this.session = session
+    if (this.lens.screen.kind !== 'paused' && this.lens.screen.kind !== 'endConfirm')
+      this.lens = enterPaused(this.lens, session.kind)
+    this.render()
+  }
+
+  /** Session gone: Start screen, empty cue area and captions. */
+  idle(): void {
+    this.session = null
+    this.lens = toStart(this.lens)
+    this.cue = initialCueView(this.d.display().cueWidth)
+    this.captions = new TranscriptStore(null, DISPLAY_LIMITS)
+    this.history = []
+    this.sttGaveUp = false
+    this.noInput = false
+    this.lastSpeechAt = Number.NEGATIVE_INFINITY
+    this.render()
+  }
+
+  // ---- transcript ---------------------------------------------------------------------
+
+  partial(text: string, speaker: Speaker, startMs: number): void {
+    const now = this.d.now()
+    this.captions.setPartial(text, speaker, startMs, now)
+    if (text.trim() !== '') this.lastSpeechAt = now
+    this.render()
+  }
+
+  final(text: string, speaker: Speaker, startMs: number, endMs: number): void {
+    const now = this.d.now()
+    if (this.captions.addFinal(text, speaker, startMs, endMs, now)) this.lastSpeechAt = now
+    this.render()
+  }
+
+  gap(from: number, to: number): void {
+    this.captions.markGap(from, to)
+    this.render()
+  }
+
+  // ---- cues ---------------------------------------------------------------------------
+
+  /** Automatic cue: drawn only while the cue state is `on`. */
+  pushCue(cue: LensCue, state: CueState): void {
+    this.cue = pushCue(this.cue, cue, this.d.now(), this.d.display().cueWidth, state)
+    this.render()
+  }
+
+  /** Quick action / 要約 (explicit request): drawn in every cue state. */
+  action(cue: LensCue): void {
+    const now = this.d.now()
+    const known = this.cue.current?.cue.id === cue.id || this.cue.queue.some((c) => c.id === cue.id)
+    this.cue = known
+      ? updateCue(this.cue, cue.id, cue.text, cue.streaming, now)
+      : pushCue(this.cue, cue, now, this.d.display().cueWidth, 'on')
+    this.render()
+  }
+
+  /** A failed quick action leaves the lens (the status line says why). */
+  actionFailed(id: string): void {
+    if (this.cue.current?.cue.id === id) this.cue = dismissCue(this.cue, this.d.now(), this.d.display().cueWidth)
+    else this.cue = { ...this.cue, queue: this.cue.queue.filter((c) => c.id !== id) }
+    this.render()
+  }
+
+  /** Cue state left `on`: nothing more on the lens. */
+  clearCues(): void {
+    this.cue = clearCues(this.cue)
+    this.render()
+  }
+
+  // ---- input --------------------------------------------------------------------------
+
+  input(g: Gesture): void {
+    if (this.disposed) return
+    const step = reduce(this.lens, g, this.context())
+    this.lens = step.state
+    for (const e of step.effects) {
+      if (e.kind === 'cueNextPage' || e.kind === 'cueDismiss')
+        this.cue = clickCue(this.cue, this.d.now(), this.d.display().cueWidth)
+      else this.d.onEffect(e)
+    }
+    this.render()
+  }
+
+  dispose(): void {
+    this.disposed = true
+    this.clearTimer()
+  }
+
+  // ---- rendering ----------------------------------------------------------------------
+
+  private context() {
+    const r = renderCue(this.cue)
+    return {
+      modes: this.modes,
+      sttGaveUp: this.sttGaveUp,
+      cueVisible: this.cue.current !== null,
+      cueLastPage: r.lastPage,
+      historyCount: this.history.length,
+      prepPages: prepNotePages(this.session?.prepNote ?? '').length,
+      actions: this.session?.actions ?? [],
+      lensMenu: LENS_MENU,
+      hintPending: this.hintPending,
+      now: this.d.now(),
+    }
+  }
+
+  private aperture(now: number): ApertureState {
+    if (this.noInput) return 'noInput'
+    return now - this.lastSpeechAt < SPEECH_WINDOW_MS ? 'speech' : 'silent'
+  }
+
+  /** Display-only quiet clearing (SPEC §5.3 字幕を消す): the display store starts over. */
+  private applyQuiet(now: number): void {
+    const sec = this.d.display().clearAfterQuietSec
+    const last = this.captions.lastActivityAt
+    if (sec > 0 && last > 0 && now - last >= sec * 1000 && (this.captions.lastId > 0 || this.captions.partial))
+      this.captions = new TranscriptStore(null, DISPLAY_LIMITS)
+  }
+
+  render(): void {
+    if (this.disposed) return
+    const now = this.d.now()
+    const display = this.d.display()
+    const step = reduce(this.lens, { kind: 'tick' }, this.context())
+    this.lens = step.state
+    this.cue = tickCue(this.cue, now, display.cueHoldSec, display.cueWidth)
+    this.applyQuiet(now)
+    const lines = this.captions.captionLines({ hideSelf: display.hideOwnWords, maxLines: CAPTION_LINES })
+    const frame = composeFrame({
+      lens: this.lens,
+      modes: this.modes,
+      activeModeName: this.session?.modeName ?? '',
+      status: this.status,
+      display,
+      cue: this.cue,
+      transcript: {
+        segments: lines
+          .map((l) => ({ text: l.text + l.partial, speaker: l.speaker }))
+          .filter((l) => l.text.trim() !== ''),
+        partial: null,
+      },
+      quiet: INITIAL_QUIET,
+      now,
+      aperture: this.aperture(now),
+      apertureFrame: this.frameNo,
+      history: this.history,
+      prepNote: this.session?.prepNote ?? '',
+      actions: this.session?.actions ?? [],
+      lensMenu: LENS_MENU,
+    })
+    this.lastFrame = frame
+    this.d.show(frame)
+    this.schedule(now)
+  }
+
+  private schedule(now: number): void {
+    const display = this.d.display()
+    const at: number[] = []
+    const lens = lensDeadline(this.lens)
+    if (lens !== null) at.push(lens)
+    const hold = cueDeadline(this.cue, display.cueHoldSec)
+    if (hold !== null) at.push(hold)
+    const last = this.captions.lastActivityAt
+    if (display.clearAfterQuietSec > 0 && last > 0 && (this.captions.lastId > 0 || this.captions.partial))
+      at.push(last + display.clearAfterQuietSec * 1000)
+    if (this.aperture(now) === 'speech') at.push(now + APERTURE_FRAME_MS)
+    const next = at.length > 0 ? Math.min(...at) : null
+    if (next === null) {
+      this.clearTimer()
+      return
+    }
+    if (this.timer !== null && this.timerAt <= next) return
+    this.clearTimer()
+    this.timerAt = next
+    this.timer = this.timers.setTimeout(
+      () => {
+        this.timer = null
+        if (this.d.now() - this.lastSpeechAt < SPEECH_WINDOW_MS + APERTURE_FRAME_MS) this.frameNo++
+        this.render()
+      },
+      Math.max(0, next - now),
+    )
+  }
+
+  private clearTimer(): void {
+    if (this.timer !== null) this.timers.clearTimeout(this.timer)
+    this.timer = null
+  }
+}
