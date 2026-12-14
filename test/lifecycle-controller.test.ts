@@ -1248,6 +1248,34 @@ describe('live minutes (SPEC §18)', () => {
     expect(fold?.user).not.toContain('(old) Other: B')
   })
 
+  it('M3: a restore after an unsaved minutes write replays the uncovered speech beyond the context tail', async () => {
+    const db = new AppDB(`lc-${dbN++}`)
+    dbs.push(db)
+    const a = setup({ db })
+    route(a)
+    await startPhone(a)
+    const add = vi.spyOn(db.minutes, 'bulkAdd').mockRejectedValue(new Error('QuotaExceededError'))
+    await say(a, `【頭】${'あ'.repeat(1995)}${'い'.repeat(500)}`)
+    await advance(CHECKPOINT_MS)
+    expect(await db.minutes.count()).toBe(0)
+    await done(a.c.dispose())
+    add.mockRestore()
+
+    const b = setup({ db })
+    const callsB = route(b, { end: async () => '{"minutes":[{"k":"topic","t":"冒頭の話題"}]}' })
+    await done(b.c.init())
+    await done(b.c.resume())
+    await say(b, 'はい')
+    const replay = callsB.find((c) => c.kind === 'summary' && c.system.includes('{"minutes":[...]}'))
+    expect(replay?.user).toContain('【頭】')
+    // Replay first; a later fold sends the restored head as (old), never as new speech.
+    const summaries = callsB.filter((c) => c.kind === 'summary')
+    expect(summaries[0]).toBe(replay)
+    for (const f of summaries.slice(1)) expect(f.user).not.toMatch(/\nOther: あ/)
+    await advance(CHECKPOINT_MS)
+    expect((await db.minutes.toArray()).map((m) => m.text)[0]).toBe('冒頭の話題')
+  })
+
   it('M4: a failed minutes write is kept; End rejects until it is saved', async () => {
     const env = setup()
     route(env)

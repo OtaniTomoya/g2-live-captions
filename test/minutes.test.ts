@@ -229,6 +229,23 @@ describe('engine (SPEC §18.2)', () => {
     expect(t.of('summary')[1]?.user).not.toContain('(old)')
   })
 
+  it('restore backlog (SPEC §18.3): replayed oldest first before any fold; End job includes what is left', async () => {
+    const head = `【頭】${'あ'.repeat(1198)}`
+    start({
+      minutesBacklog: [{ text: head, speaker: 'other', at: T0 - 2 }],
+      context: [{ text: 'い'.repeat(300), speaker: 'self', at: T0 - 1 }],
+    })
+    expect(engine.endMinutesJob()?.lines.map((l) => l.text[0])).toEqual(['【', 'い'])
+    t.replies.push('{"minutes":[{"k":"topic","t":"冒頭"}]}')
+    engine.onFinal({ text: 'はい', speaker: 'other', at: T0 })
+    await settle()
+    expect(t.of('summary')).toHaveLength(1)
+    expect(t.of('summary')[0]?.user).toContain('【頭】')
+    expect(rows.flat().map((r) => [r.text, r.at])).toEqual([['冒頭', T0 - 2]])
+    expect(engine.snapshot().minutesThroughAt).toBe(T0 - 2)
+    expect(engine.endMinutesJob()?.lines.map((l) => l.text[0])).toEqual(['い', 'は'])
+  })
+
   it('End run and a cue request with one daily call left: only one reaches the provider', async () => {
     start()
     engine.onFinal({ text: 'あ'.repeat(120), speaker: 'self', at: T0 })

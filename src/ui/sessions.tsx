@@ -138,7 +138,7 @@ export function SessionDetailPage({ id }: { id: string }) {
   const del = async () => {
     const ok = await env.overlays.confirm({
       header: 'この会話を削除しますか',
-      message: '文字起こしとキューが削除されます。元に戻せません。',
+      message: '文字起こし・キュー・議事録が削除されます。元に戻せません。',
       confirm: '削除',
       destructive: true,
     })

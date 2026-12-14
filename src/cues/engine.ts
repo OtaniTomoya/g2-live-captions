@@ -12,7 +12,7 @@ import {
 import { LlmError, type LlmFailure, type LlmKind, type LlmTransport, realTimers, type Timers } from '../llm/client'
 import { CUE_LABEL, type CueType, hasEnabledCues, isCaptionsOnly, type Mode } from '../modes'
 import { STATUS_TEXT, type Status } from '../status'
-import { ContextWindow, HARD_CAP } from './context'
+import { ContextWindow, FOLD_CHUNK, HARD_CAP } from './context'
 import {
   actionSystemPrompt,
   actionUserPrompt,
@@ -155,6 +155,11 @@ export interface CueSessionStart {
    * never count as unchecked text or trigger a check. The caller keeps them ≤ FOLD_AT chars.
    */
   readonly context?: readonly { readonly text: string; readonly speaker: Speaker; readonly at: number }[]
+  /**
+   * Restore (SPEC §18.3): finals after the minutes cursor that are older than `context` (whole, also a
+   * final `context` holds only the tail of). Replayed as minutes-only requests before any fold.
+   */
+  readonly minutesBacklog?: readonly { readonly text: string; readonly speaker: Speaker; readonly at: number }[]
 }
 
 interface Question {
@@ -193,6 +198,7 @@ export class CueEngine {
   private lastRecapAt: number | null = null
   private minutesThroughAt = 0
   private recentMinutes: ParsedMinute[] = []
+  private backlog: { readonly text: string; readonly speaker: Speaker; readonly at: number }[] = []
 
   private pendingChars = 0
   private utterance = ''
@@ -257,6 +263,7 @@ export class CueEngine {
     this.lastRecapAt = s.lastRecapAt ?? null
     this.minutesThroughAt = s.minutesThroughAt ?? 0
     this.recentMinutes = (s.minutes ?? []).slice(-MINUTES_RECENT)
+    this.backlog = s.sessionId === null ? [] : [...(s.minutesBacklog ?? [])]
     this.ctx.restore(s.summary ?? '', this.lastRecapAt !== null)
     for (const f of s.context ?? []) this.ctx.add(f.text, f.speaker, f.at)
     this.setCueState(s.cueState, s.cuePausedUntil ?? null)
@@ -363,7 +370,7 @@ export class CueEngine {
   endMinutesJob(): EndMinutesJob | null {
     if (!this.started || this.sessionId === null || !this.mode || !this.foldAllowed || this.capped) return null
     if (this.sessionCalls >= this.deps.caps().sessionCalls) return null
-    const lines = this.ctx.entriesAfter(this.minutesThroughAt)
+    const lines = [...this.backlogLines(this.backlog), ...this.ctx.entriesAfter(this.minutesThroughAt)]
     if (lines.reduce((n, e) => n + e.text.length, 0) < END_MINUTES_MIN_CHARS) return null
     return {
       sessionId: this.sessionId,
@@ -804,8 +811,71 @@ export class CueEngine {
   // ---- summary folds -----------------------------------------------------------------------
 
   private maybeFold(): void {
-    if (this.ctx.needsFold() && !this.folding && this.foldAllowed && this.now() >= this.foldRetryAt) this.fold()
+    const ready = !this.folding && this.foldAllowed && this.now() >= this.foldRetryAt
+    // Restored speech the minutes never covered goes first, so a fold cannot move the cursor past it.
+    if (this.backlog.length > 0) {
+      if (ready && this.mode) this.replayBacklog()
+    } else if (this.ctx.needsFold() && ready) this.fold()
     this.hardCap()
+  }
+
+  private backlogLines(b: readonly { text: string; speaker: Speaker; at: number }[]): ContextEntry[] {
+    return b.map((e) => ({ text: e.text, speaker: e.speaker, afterRecap: false, at: e.at }))
+  }
+
+  /** One minutes-only request over the oldest backlog finals (≥ FOLD_CHUNK chars, at least one). */
+  private replayBacklog(): void {
+    const mode = this.mode
+    if (!mode) return
+    let n = 0
+    let take = 0
+    while (take < this.backlog.length && n < FOLD_CHUNK) n += (this.backlog[take++] as { text: string }).text.length
+    const batch = this.backlog.slice(0, take)
+    const last = batch[batch.length - 1]
+    if (!last) return
+    const g = this.gen
+    const ac = new AbortController()
+    this.folding = ac
+    const rev = this.settingsRev
+    const work = async () => {
+      if (!(await this.reserve('summary', 'summary'))) throw new LlmError('cap', 'cap')
+      if (g !== this.gen || ac.signal.aborted) throw new LlmError('aborted', 'aborted')
+      const raw = await this.deps.transport.complete(
+        {
+          kind: 'summary',
+          use: 'summary',
+          system: minutesSystemPrompt(mode.outputLanguage),
+          user: minutesUserPrompt(this.backlogLines(batch), this.recentMinutes),
+          maxTokens: MINUTES_MAX_TOKENS,
+        },
+        ac.signal,
+      )
+      const found = parseMinutes(raw)
+      if (g !== this.gen) return
+      this.backlog = this.backlog.slice(take)
+      this.addMinutes(found, last.at)
+      this.unblock('summary', rev)
+    }
+    this.settle(ac, g, () => rev, work)
+  }
+
+  /** Shared end of a fold or backlog request: next step on success, retry delay on failure. */
+  private settle(ac: AbortController, g: number, rev: () => number, work: () => Promise<void>): void {
+    void work()
+      .then(
+        () => {
+          if (this.folding === ac) this.folding = null
+          if (g === this.gen) this.maybeFold()
+        },
+        (e) => {
+          if (this.folding === ac) this.folding = null
+          if (g !== this.gen) return
+          if (!(e instanceof LlmError && e.reason === 'cap')) this.fail('summary', 'summary', e, rev())
+          this.foldRetryAt = this.now() + FOLD_RETRY_MS
+          this.hardCap()
+        },
+      )
+      .catch(() => {})
   }
 
   private hardCap(): void {
@@ -855,21 +925,7 @@ export class CueEngine {
       this.pushStatus()
       this.emitContext()
     }
-    void work()
-      .then(
-        () => {
-          if (this.folding === ac) this.folding = null
-          if (g === this.gen) this.maybeFold()
-        },
-        (e) => {
-          if (this.folding === ac) this.folding = null
-          if (g !== this.gen) return
-          if (!(e instanceof LlmError && e.reason === 'cap')) this.fail('summary', 'summary', e, rev)
-          this.foldRetryAt = this.now() + FOLD_RETRY_MS
-          this.hardCap()
-        },
-      )
-      .catch(() => {})
+    this.settle(ac, g, () => rev, work)
   }
 
   private addMinutes(found: readonly ParsedMinute[], throughAt: number): void {

@@ -307,6 +307,7 @@ describe('live session view', () => {
     expect(tr).toContain('来週のレビュー')
     h.overlays.confirmAnswers.push(false)
     await click($('[data-testid="delete-session"]'))
+    expect(h.overlays.confirmMessages.at(-1)).toContain('議事録')
     expect(await listSessions(h.db)).toHaveLength(1)
     await click($('[data-testid="delete-session"]'))
     expect(await listSessions(h.db)).toHaveLength(0)

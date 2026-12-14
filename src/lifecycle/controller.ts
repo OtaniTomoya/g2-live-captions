@@ -478,6 +478,8 @@ export class LifecycleController implements AppController {
   }
 
   private startEngine(run: Run, recording: boolean): void {
+    const segs = run.transcript.all()
+    const context = contextTail(segs)
     this.engine.start({
       sessionId: run.persisted ? run.id : null,
       mode: run.mode,
@@ -490,7 +492,8 @@ export class LifecycleController implements AppController {
       minutesThroughAt: run.minutesThroughAt,
       minutes: run.minutes,
       recording,
-      context: contextTail(run.transcript.all()),
+      context,
+      minutesBacklog: minutesBacklog(segs, context, run.minutesThroughAt),
     })
     run.engineStarted = true
   }
@@ -1800,6 +1803,22 @@ function contextTail(segs: readonly Segment[]): { text: string; speaker: Segment
     break
   }
   return out
+}
+
+/**
+ * Finals after the minutes cursor that `context` does not hold whole (SPEC §18.3): an unsaved minutes
+ * write left them uncovered, and the context tail alone would lose all but its newest chars.
+ */
+function minutesBacklog(
+  segs: readonly Segment[],
+  context: readonly { text: string; at: number }[],
+  cursor: number,
+): { text: string; speaker: Segment['speaker']; at: number }[] {
+  const first = context[0]
+  if (!first) return []
+  return segs
+    .filter((s) => s.at > cursor && (s.at < first.at || (s.at === first.at && s.text !== first.text)))
+    .map((s) => ({ text: s.text, speaker: s.speaker, at: s.at }))
 }
 
 function micFailure(s: MicState, mic: MicSource): MicFailure | null {

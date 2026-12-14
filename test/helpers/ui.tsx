@@ -70,6 +70,7 @@ export function ownUseRecord(s: Settings, use: LlmUse, o: { keyless?: boolean; d
 export interface FakeOverlays extends Overlays {
   toasts: { message: string; tone: string }[]
   confirms: string[]
+  confirmMessages: string[]
   asks: string[]
   /** Next answers (shifted); default true / null. */
   confirmAnswers: boolean[]
@@ -81,6 +82,7 @@ export function fakeOverlays(getEnv: () => Env): FakeOverlays {
   const o: FakeOverlays = {
     toasts: [],
     confirms: [],
+    confirmMessages: [],
     asks: [],
     confirmAnswers: [],
     chooseAnswers: [],
@@ -88,8 +90,9 @@ export function fakeOverlays(getEnv: () => Env): FakeOverlays {
     toast(message, tone = 'medium') {
       o.toasts.push({ message, tone })
     },
-    async confirm({ header }) {
+    async confirm({ header, message }) {
       o.confirms.push(header)
+      o.confirmMessages.push(message ?? '')
       return o.confirmAnswers.shift() ?? true
     },
     async ask({ header }) {
