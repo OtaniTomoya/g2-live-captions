@@ -1,5 +1,5 @@
 import type { LlmUse, Settings } from '../config'
-import { type AppDB, addUsage, appendCue, type CueState, type Speaker, usageOn } from '../db'
+import { type AppDB, addUsage, appendCue, type CueRow, type CueState, type Speaker, usageOn } from '../db'
 import { LlmError, type LlmFailure, type LlmKind, type LlmTransport, realTimers, type Timers } from '../llm/client'
 import { CUE_LABEL, type CueType, hasEnabledCues, isCaptionsOnly, type Mode } from '../modes'
 import { STATUS_TEXT, type Status } from '../status'
@@ -74,6 +74,11 @@ export interface CueEngineDeps {
   readonly db: AppDB
   readonly caps: () => Settings['caps']
   readonly emit: (e: CueEvent) => void
+  /**
+   * Owner of cue rows (SPEC §10): queues, retries and requires them before End succeeds.
+   * Absent: the engine appends directly and reports failures as `persistError`.
+   */
+  readonly persist?: (row: CueRow) => void
   readonly now?: () => number
   readonly timers?: Timers
   readonly timeZone?: string
@@ -593,6 +598,7 @@ export class CueEngine {
   }): void {
     const sid = this.sessionId
     if (sid === null) return
+    if (this.deps.persist) return this.deps.persist({ sessionId: sid, ...row })
     appendCue(this.deps.db, { sessionId: sid, ...row }).catch(() => this.deps.emit({ type: 'persistError' }))
   }
 

@@ -16,7 +16,9 @@ import { clockContext, cueSystemPrompt, cueUserPrompt, cueWireSchema, enabledTyp
 import {
   type AppDB,
   addUsage,
+  appendCues,
   appendSegments,
+  type CueRow,
   type CueState,
   checkpoint,
   createSession,
@@ -206,6 +208,8 @@ interface Run {
   /** When recording stopped without the user's pause (abnormal exit / process loss): gap start. */
   interruptedAt: number | null
   pendingRows: SegmentRow[]
+  /** Cue rows not saved yet (SPEC §10): retried with segments; End needs them written. */
+  pendingCues: CueRow[]
   /** Cue engine started for this run (an abnormal exit during the start's row write skips it). */
   engineStarted?: boolean
   dirty: boolean
@@ -301,6 +305,7 @@ export class LifecycleController implements AppController {
       db: d.db,
       caps: () => this.d.getSettings().caps,
       emit: (e) => this.onCueEvent(e),
+      persist: (row) => this.queueCue(row),
       now: this.now,
       ...(d.timeZone ? { timeZone: d.timeZone } : {}),
     })
@@ -593,6 +598,7 @@ export class LifecycleController implements AppController {
       restored: false,
       interruptedAt: null,
       pendingRows: [],
+      pendingCues: [],
       dirty: false,
       flushTimer: null,
       lastWriteAt: this.now(),
@@ -853,8 +859,7 @@ export class LifecycleController implements AppController {
       await this.flush(run, true)
       // undefined = finals unsaved or the finalize transaction failed: no endedAt, the row stays
       // unfinished (restore offer after process loss) and the run waits paused for the next End.
-      const r =
-        run.pendingRows.length > 0 ? undefined : await this.write(() => finalizeSession(this.d.db, run.id, this.now()))
+      const r = hasPending(run) ? undefined : await this.write(() => finalizeSession(this.d.db, run.id, this.now()))
       if (r === undefined) {
         this.board = report(this.board, 'db', { severity: 'error', text: STATUS_TEXT.saveFailed })
         if (!this.run) {
@@ -1192,16 +1197,25 @@ export class LifecycleController implements AppController {
     }, CHECKPOINT_MS)
   }
 
-  /** Pending segments, then state (SPEC §10). Writes are serialized in call order. */
+  /** A cue row of the current run (SPEC §10): written with the next flush, kept until saved. */
+  private queueCue(row: CueRow): void {
+    const run = this.run
+    if (!run?.persisted || run.id !== row.sessionId) return
+    run.pendingCues.push(row)
+    void this.flush(run)
+  }
+
+  /** Pending segments and cues, then state (SPEC §10). Writes are serialized in call order. */
   private flush(run: Run, immediate = false): Promise<unknown> {
     if (run.flushTimer !== null) clearTimeout(run.flushTimer)
     run.flushTimer = null
     if (!run.persisted) return Promise.resolve()
     const rows = run.pendingRows.splice(0)
+    const cues = run.pendingCues.splice(0)
     // An immediate flush (pause, resume, interruption, cue state, end) always writes the state.
     const dirty = run.dirty || immediate
     run.dirty = false
-    if (rows.length === 0 && !dirty) return this.writes
+    if (rows.length === 0 && cues.length === 0 && !dirty) return this.writes
     const at = this.now()
     run.lastWriteAt = at
     const state = stateOf(run)
@@ -1209,15 +1223,21 @@ export class LifecycleController implements AppController {
     const llmCalls = run.llmCalls
     return this.write(async () => {
       let appended = rows.length === 0
+      let cuesAppended = cues.length === 0
       try {
         if (!appended) {
           await appendSegments(this.d.db, rows, at)
           appended = true
         }
+        if (!cuesAppended) {
+          await appendCues(this.d.db, cues)
+          cuesAppended = true
+        }
         if (dirty) await checkpoint(this.d.db, run.id, { state, gaps, llmCalls, costUsd: 0 }, at)
       } catch {
-        // Retried by the next flush: the append transaction wrote none of `rows`; order kept.
+        // Retried by the next flush: each append transaction wrote none of its rows; order kept.
         if (!appended) run.pendingRows = [...rows, ...run.pendingRows].slice(-PENDING_MAX)
+        if (!cuesAppended) run.pendingCues = [...cues, ...run.pendingCues].slice(-PENDING_MAX)
         run.dirty = true
         this.log('db', 'checkpoint failed')
         this.setStatus('db', { severity: 'error', text: STATUS_TEXT.saveFailed })
@@ -1239,7 +1259,7 @@ export class LifecycleController implements AppController {
       if (this.run !== run || this.disposed || run.phase !== 'live' || !run.recordingDesired) return
       const at = this.now()
       if (at - run.lastWriteAt >= HEARTBEAT_MS) {
-        if (run.dirty || run.pendingRows.length > 0) void this.flush(run)
+        if (run.dirty || hasPending(run)) void this.flush(run)
         else {
           run.lastWriteAt = at
           void this.write(async () => {
@@ -1250,7 +1270,7 @@ export class LifecycleController implements AppController {
               this.setStatus('db', { severity: 'error', text: STATUS_TEXT.saveFailed })
               return
             }
-            if (this.board.db && !run.dirty && run.pendingRows.length === 0) this.setStatus('db', null)
+            if (this.board.db && !run.dirty && !hasPending(run)) this.setStatus('db', null)
           })
         }
       }
@@ -1417,6 +1437,9 @@ export class LifecycleController implements AppController {
 
   /** 動作チェック (SPEC §8): settings → glasses → mic → STT → LLM, stops at the first failure. */
   async runSelfCheck(): Promise<void> {
+    if (this.startHolds > 0) throw new Error(REFUSAL.deleting)
+    // End may still be closing/saving; if its save fails the session comes back paused (busy).
+    if (this.finalizing) await this.finalizing
     if (this.startHolds > 0) throw new Error(REFUSAL.deleting)
     if (this.run) throw new Error(SELF_CHECK_TEXT.busy)
     if (this.d.translation?.active()) throw new Error(REFUSAL.translating)
@@ -1623,6 +1646,11 @@ export class LifecycleController implements AppController {
     this.lens.dispose()
     this.renderer.dispose()
   }
+}
+
+/** Rows still waiting for a successful write (segments or cues). */
+function hasPending(run: Run): boolean {
+  return run.pendingRows.length > 0 || run.pendingCues.length > 0
 }
 
 function stateOf(run: Run): SessionState {

@@ -980,6 +980,41 @@ describe('cues, actions, status', () => {
     expect(env.live()?.llmCalls).toBe(3)
   })
 
+  it('a failed cue write is kept and retried; End succeeds only once the cue row is saved', async () => {
+    const env = setup()
+    await startPhone(env)
+    const id = env.live()?.id ?? ''
+    const add = vi.spyOn(env.db.cues, 'add').mockRejectedValue(new Error('QuotaExceededError'))
+    env.transport.replies.push(cueJson('12時です', '何時ですか？'))
+    await say(env, '何時ですか？')
+    await advance(CHECKPOINT_MS)
+    expect(await env.db.cues.count()).toBe(0)
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.saveFailed)
+    // Segments save fine, but the shown cue is still unsaved: End must not report success.
+    await expect(finish(env.c.end())).rejects.toThrow(SAVE_ERROR)
+    expect(env.live()).toMatchObject({ id, phase: 'paused' })
+    expect((await env.db.sessions.get(id))?.endedAt).toBeNull()
+    add.mockRestore()
+    vi.setSystemTime(Date.now() + 1000)
+    await finish(env.c.end())
+    expect(env.live()).toBeNull()
+    expect(await env.db.cues.toArray()).toMatchObject([{ sessionId: id, kind: 'cue', text: '12時です' }])
+    expect((await env.db.sessions.get(id))?.endedAt).not.toBeNull()
+  })
+
+  it('a cue write that fails once lands with the next flush and clears saveFailed', async () => {
+    const env = setup()
+    await startPhone(env)
+    vi.spyOn(env.db.cues, 'add').mockRejectedValueOnce(new Error('QuotaExceededError'))
+    env.transport.replies.push(cueJson('12時です', '何時ですか？'))
+    await say(env, '何時ですか？')
+    expect(await env.db.cues.count()).toBe(0)
+    env.stt().final('次')
+    await advance(CHECKPOINT_MS)
+    expect((await env.db.cues.toArray()).map((r) => r.text)).toEqual(['12時です'])
+    expect(env.live()?.statusLine).not.toContain(STATUS_TEXT.saveFailed)
+  })
+
   it('cue state changes persist immediately; the phone status line is the lens status line', async () => {
     const env = setup()
     await startPhone(env)
@@ -1026,6 +1061,20 @@ describe('provider tests and self-check', () => {
     await done(p)
     const glasses = noPage.c.getState().selfCheck?.stages.find((s) => s.id === 'glasses')
     expect(glasses).toMatchObject({ state: 'fail', message: SELF_CHECK_TEXT.glasses })
+  })
+
+  it('self-check waits for an End still saving; a failed save brings the session back and refuses the check', async () => {
+    const env = setup()
+    await startPhone(env)
+    await say(env, 'こんにちは')
+    await advance(CHECKPOINT_MS)
+    vi.spyOn(env.db.sessions, 'update').mockRejectedValue(new Error('AbortError'))
+    const end = env.c.end()
+    const check = env.c.runSelfCheck().catch((e: unknown) => e)
+    await expect(finish(end)).rejects.toThrow(SAVE_ERROR)
+    expect(((await check) as Error).message).toBe(SELF_CHECK_TEXT.busy)
+    expect(env.c.getState().selfCheck).toBeNull()
+    expect(env.live()?.phase).toBe('paused')
   })
 
   it('self-check passes on the real pipeline: frames → STT final → one schema-valid cue request', async () => {

@@ -143,6 +143,16 @@ export async function appendCue(db: AppDB, row: CueRow): Promise<void> {
   })
 }
 
+/** Retried cue rows (SPEC §10), in order, in one transaction: all or none land. */
+export async function appendCues(db: AppDB, rows: readonly CueRow[]): Promise<void> {
+  if (rows.length === 0) return
+  await db.transaction('rw', db.cues, db.sessions, async () => {
+    for (const row of rows) await db.cues.add({ ...row })
+    const last = rows[rows.length - 1] as CueRow
+    await db.sessions.update(last.sessionId, { lastActiveAt: Math.max(...rows.map((r) => r.at)) })
+  })
+}
+
 export async function checkpoint(
   db: AppDB,
   id: string,
