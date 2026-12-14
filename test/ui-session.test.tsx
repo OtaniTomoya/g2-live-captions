@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import 'fake-indexeddb/auto'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   appendMinutesIfSaved,
   appendSegments,
@@ -432,7 +432,11 @@ describe('live session view', () => {
 })
 
 describe('session export (SPEC §11, Q14)', () => {
-  async function openDetail(gaps: { from: number; to: number }[] = [], extra: SegmentRow[] = [], minutes = false) {
+  async function savedConversation(
+    gaps: { from: number; to: number }[] = [],
+    extra: SegmentRow[] = [],
+    minutes = false,
+  ) {
     const h = await harness()
     await createSession(h.db, {
       id: 's1',
@@ -464,12 +468,156 @@ describe('session export (SPEC §11, Q14)', () => {
     await h.store.refreshSessions()
     h.env.nav.selectTab('sessions')
     await settle()
+    return h
+  }
+  async function openDetail(...args: Parameters<typeof savedConversation>) {
+    const h = await savedConversation(...args)
     await click($('[data-session]'))
     await settle()
     return h
   }
   const setNav = (key: 'clipboard' | 'share', value: unknown) =>
     Object.defineProperty(navigator, key, { value, configurable: true, writable: true })
+
+  function pause() {
+    let release!: () => void
+    const wait = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    return { wait, release }
+  }
+
+  function expectReadError() {
+    expect($('[role=alert]').textContent).toContain('会話を読み込めませんでした。')
+    expect(top().textContent).not.toMatch(/private|こんにちは|週末の予定|見つかりません/)
+    expect(
+      top().querySelector('[data-testid=export], [data-testid=delete-session], [data-testid=detail-tabs]'),
+    ).toBeNull()
+    expect($('ion-back-button')).toBeTruthy()
+    expect($('[data-testid=detail-retry]').textContent).toBe('再試行')
+  }
+
+  it.each(['Error', 'DatabaseClosedError', 'AbortError'])(
+    'recover after an initial %s and keep watching minutes',
+    async (name) => {
+      const h = await savedConversation()
+      const failure = Object.assign(new Error('private read detail'), { name })
+      const get = vi.spyOn(h.db.sessions, 'get').mockRejectedValueOnce(failure).mockRejectedValueOnce(failure)
+      const item = $('[data-session]')
+      item.click()
+      expect(top().textContent).toContain('会話を読み込んでいます…')
+      await vi.waitFor(expectReadError)
+      await click($('[data-testid=detail-retry]'))
+      await vi.waitFor(expectReadError)
+      expect(get).toHaveBeenCalledTimes(2)
+      await click($('[data-testid=detail-retry]'))
+      await vi.waitFor(() => expect(top().textContent).toContain('こんにちは'))
+      expect(get).toHaveBeenCalledTimes(3)
+      await ion($('[data-testid=detail-tabs]'), 'ionChange', { value: 'minutes' })
+      await h.db.minutes.add({ sessionId: 's1', at: 1900, kind: 'todo', text: '資料を送る', answer: '' })
+      await vi.waitFor(() => expect(top().textContent).toContain('資料を送る'))
+      expect(get).toHaveBeenCalledTimes(4)
+    },
+  )
+
+  it.each(['copy', 'share', 'delete'])('a live read failure cancels pending %s even after retry', async (action) => {
+    const h = await openDetail([], [], true)
+    await ion($('[data-testid=detail-tabs]'), 'ionChange', { value: 'minutes' })
+    expect(top().textContent).toContain('週末の予定')
+    const { wait, release } = pause()
+    const send = vi.fn()
+    setNav('share', send)
+    setNav('clipboard', { writeText: send })
+    const choose = vi.spyOn(h.overlays, 'choose').mockReturnValueOnce(wait.then(() => action))
+    const confirm = vi.spyOn(h.overlays, 'confirm').mockReturnValueOnce(wait.then(() => true))
+    const remove = vi.spyOn(h.store, 'deleteSession')
+    await click($(action === 'delete' ? '[data-testid=delete-session]' : '[data-testid=export]'))
+    expect(action === 'delete' ? confirm : choose).toHaveBeenCalledOnce()
+    const get = vi.spyOn(h.db.sessions, 'get').mockRejectedValueOnce(new Error('private details'))
+    await h.db.minutes.add({ sessionId: 's1', at: 1500, kind: 'topic', text: '図書館', answer: '' })
+    await vi.waitFor(expectReadError)
+    await h.db.minutes.add({ sessionId: 's1', at: 1900, kind: 'todo', text: '資料を送る', answer: '' })
+    await settle()
+    expect(get).toHaveBeenCalledOnce()
+    expectReadError()
+    await click($('[data-testid=detail-retry]'))
+    await vi.waitFor(() => expect($('[data-testid=minute-list]').textContent).toContain('資料を送る'))
+    release()
+    await settle()
+    expect(send).not.toHaveBeenCalled()
+    expect(remove).not.toHaveBeenCalled()
+    expect(h.overlays.toasts).toHaveLength(0)
+    setNav('share', undefined)
+  })
+
+  it('export uses minutes that arrived while the choice was open', async () => {
+    const h = await openDetail()
+    const { wait, release } = pause()
+    const send = vi.fn()
+    setNav('share', send)
+    h.overlays.choose = () => wait.then(() => 'share')
+    await click($('[data-testid=export]'))
+    await h.db.minutes.add({ sessionId: 's1', at: 1900, kind: 'todo', text: '資料を送る', answer: '' })
+    await vi.waitFor(() => expect(top().textContent).toContain('議事録（1）'))
+    release()
+    await settle()
+    expect(send).toHaveBeenCalledExactlyOnceWith({ title: '会話', text: expect.stringContaining('資料を送る') })
+    setNav('share', undefined)
+  })
+
+  it.each(['gone', 'back'])('drops a share choice after the conversation is unavailable (%s)', async (reason) => {
+    const h = await openDetail()
+    const { wait, release } = pause()
+    const send = vi.fn()
+    setNav('share', send)
+    h.overlays.choose = () => wait.then(() => 'share')
+    await click($('[data-testid=export]'))
+    if (reason === 'gone') {
+      await h.store.deleteSession('s1')
+      await vi.waitFor(() => expect(top().textContent).toContain('この会話は見つかりません。'))
+      expect(top().querySelector('[role=alert], [data-testid=detail-retry]')).toBeNull()
+    } else {
+      h.env.nav.pop()
+    }
+    release()
+    await settle()
+    expect(send).not.toHaveBeenCalled()
+    setNav('share', undefined)
+  })
+
+  it('a late delete completion cannot pop another conversation', async () => {
+    const h = await openDetail()
+    const { wait, release } = pause()
+    vi.spyOn(h.store, 'deleteSession').mockReturnValueOnce(wait)
+    await click($('[data-testid=delete-session]'))
+    h.env.nav.pop()
+    await click($('[data-session]'))
+    const reopened = top()
+    release()
+    await settle()
+    expect(top()).toBe(reopened)
+  })
+
+  it('a delete completion goes back only in 会話 if the user switched tabs', async () => {
+    const h = await openDetail()
+    const { wait, release } = pause()
+    const remove = h.store.deleteSession.bind(h.store)
+    vi.spyOn(h.store, 'deleteSession').mockImplementationOnce(async (id) => {
+      await wait
+      await remove(id)
+    })
+    await click($('[data-testid=delete-session]'))
+    h.env.nav.selectTab('settings')
+    h.env.nav.push(<div>別の画面</div>)
+    await settle()
+    const other = top()
+    release()
+    await vi.waitFor(() => expect(h.overlays.toasts.at(-1)?.message).toBe('削除しました'))
+    expect(top()).toBe(other)
+    h.env.nav.selectTab('sessions')
+    await settle()
+    expect($('[data-testid=sessions-empty]')).toBeTruthy()
+  })
 
   it('detail view marks a recording gap between turns instead of joining the speech around it', async () => {
     await openDetail(
