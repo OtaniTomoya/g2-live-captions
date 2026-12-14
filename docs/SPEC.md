@@ -1,7 +1,7 @@
 # SPEC v2 — g2-live-captions
 
-Status: **DRAFT v2.6 (owner approved phase plan 2026-12-14), awaiting owner approval + Codex review. No implementation until approved.**
-Audience: agents. Owner does not read code. `src/`/`test/` are pre-v2 interface stubs; only §8 key binding and §5.8 status helpers stay as is, the rest is rewritten to this spec after approval.
+Status: **v2.7 — owner approved 2026-12-14; P0 implementation in progress (one PR per module, each Codex-reviewed).**
+Audience: agents. Owner does not read code. Implemented: `src/providers.ts`, `src/config.ts` (settings v2), `src/modes.ts`, `src/db.ts`, `src/status.ts`. Remaining `src/` files are pre-v2 stubs rewritten by later PRs.
 
 ## 0. Direction (owner decisions)
 - Reproduce the functionality and behaviour of IRIS (Even Hub app) as fully as possible, with a bring-your-own OpenAI-compatible model. Never copy IRIS code, name, logo, icons, images or wording.
@@ -131,12 +131,12 @@ Sources mic > stt > settings > llm; error > warn > info; error sticky until reco
 - Question queue: questions detected while a request is in flight are kept (max 3).
 - Cadence (I-069): at most one cue request in flight; triggers arriving during it are coalesced into one follow-up check after it ends (queued questions first); in fast conversation this paces checks to ≥ 4 s apart.
 - Silence rule (I-067): prompt requires `cue: null` unless an enabled cue type applies; plain statements and small talk get no cue, but a high-confidence false factual claim gets a fact-check cue (I-071) and debate mode flags fallacies/claims (I-086) even without a question. Questions are answered only after the utterance ends.
-- History labels: every cue in history carries its type label (e.g. `［回答］`, `［補足］`, `［訂正］`), quick actions their action label (I-008).
+- Cue types and labels (`src/modes.ts`): answer 回答, followUp 質問案, explain 補足, factCheck 訂正, share 話題, advice 助言, recap まとめ, fallacy 論点 (debate). History labels: every cue in history carries its type label as `［ラベル］`, quick actions their action label (I-008).
 - Answer that (I-082): answers from transcript + model knowledge; web search joins when I-072 (P1) lands.
 - Fact-check only high-confidence false claims; no opinions.
 - Quick actions: one request, streamed into cue area, same paging.
 - Language: transcript in source language, cues in output language setting (default ja).
-- Caps: per-session max LLM calls (default 300) and max output tokens per call (cue 120, action 400); daily cap; on cap → status warn, cues stop, captions continue.
+- Caps: per-session max LLM calls (default 300) and max output tokens per call (cue 120, action 400); daily cap (default 1500 calls, local day, Dexie `usage`); on cap → status warn, cues stop, captions continue.
 - LLM deadline: `AbortSignal.any([user, AbortSignal.timeout(30 s)])` passed to SDK and kept through stream consumption; cleaned up on finish. No auto retry.
 
 ## 7. Modes (P0)
@@ -146,7 +146,7 @@ Mode name max 16 chars (lens shows it cut per §5.2). Built-in (own wording): �
 - Whitelist (packaged): Deepgram (https/wss), OpenAI, OpenRouter, Groq, DeepSeek, Together, Fireworks, x.ai, Google Gemini OpenAI-compat (generativelanguage.googleapis.com), Anthropic OpenAI-compat. Each verified for CORS before release; failing ones removed.
 - Base URL UI: provider picker (whitelisted origin + default path) or "その他": origin must be in whitelist; otherwise inline error "この接続先はアプリに登録されていません（追加にはアプリの再ビルドが必要）". Adding an origin = edit `app.json` + `evenhub pack` + reinstall Private build (documented in README).
 - Custom (その他) records may leave the key empty (no Authorization header) for keyless endpoints on whitelisted HTTPS origins. HTTP/LAN local servers are P2 (PARITY I-123b, needs Q4).
-- Credentials are stored per provider record `{id, origin, baseUrl, model, apiStyle, key}` (separate stores for LLM and STT); settings hold only `activeLlmId`/`activeSttId`. Switching provider changes the active id only, so keys of other providers stay saved (I-122). Each record's key is bound to its origin: `canonicalBaseUrl`, `keyOrigin`, `credentialFor`, `applyEndpointEdit` apply within one record (https/wss only, no userinfo/query/fragment; editing a record's base URL to another origin without a new key drops that record's key). Delete record = delete its key.
+- Credentials are stored per provider record `{id, origin, baseUrl, model, apiStyle, key}` (separate stores for LLM and STT); settings hold only `activeLlmId`/`activeSttId`. Switching provider changes the active id only, so keys of other providers stay saved (I-122). Each record's key is bound to its origin: `canonicalBaseUrl`, `keyOrigin`, `credentialFor`, `applyEndpointEdit` apply within one record (https/wss only, no userinfo/query/fragment; editing a record's base URL to another origin without a new key drops that record's key). Delete record = delete its key. Records: LLM `{id, presetId, label, endpoint{baseUrl, apiKey, keyOrigin}, apiStyle, model, structuredOutput json_schema|json_object|prompt}`, STT `{id, presetId, label, endpoint, model, languageMode ja|pinned|multi, pinnedLanguage}`. Settings JSON (zod, field-level fallback, corrupt records dropped) under `g2lc.settings.v2` in bridge local storage; sessions/modes/usage in Dexie. `app.json` whitelist == `WHITELIST` in `src/providers.ts` (test-enforced).
 - Test connection buttons (per field): LLM = 1 request max 1 token; STT = open + close stream. These prove reachability only.
 - 動作チェック (設定 top + after onboarding; I-116): end-to-end, stops at the first failing stage and names cause + fix in ja: (1) settings complete/valid; (2) glasses connected (bridge + display write ok); (3) mic: selected source delivers PCM frames within 3 s and RMS rises while the user says the shown phrase (fail → マイク/接続先の案内); (4) STT: those frames give a final result containing speech within 10 s (stream open but no Results → 音声が届いていない or 言語/モデル設定; auth/close codes → キー/接続先); (5) LLM: one cue request with the recognized text returns schema-valid JSON within 30 s (auth/404/model/CORS/timeout each mapped to a fix). Uses the real session pipeline, not separate code paths; cost ≤ 1 small request. Test with mocks: WS opens but no audio frames → stage 3 fails; frames but no Results → stage 4.
 

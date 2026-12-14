@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { AI, CAPTION, REGIONS, SCREEN, STATUS, maxLines } from '../src/glasses/layout'
+import { AI, CAPTION, maxLines, REGIONS, SCREEN, STATUS } from '../src/glasses/layout'
 
 describe('layout', () => {
   it('stays inside the 576x288 canvas', () => {

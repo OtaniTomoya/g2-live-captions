@@ -8,22 +8,27 @@
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "check": "tsc --noEmit && vitest run",
+    "check": "biome check . && tsc --noEmit && vitest run",
     "qr": "evenhub qr --url",
-    "pack": "npm run build && evenhub pack app.json dist -o g2-live-captions.ehpk"
+    "pack": "npm run build && evenhub pack app.json dist -o g2-live-captions.ehpk",
+    "lint": "biome check .",
+    "fix": "biome check --write ."
   },
   "dependencies": {
     "@deepgram/sdk": "5.23.0",
     "@evenrealities/even_hub_sdk": "0.0.16",
     "@evenrealities/pretext": "0.1.4",
+    "dexie": "4.4.7",
     "openai": "7.74.0",
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.11",
     "@evenrealities/evenhub-cli": "0.3.1",
     "@evenrealities/evenhub-simulator": "0.9.5",
+    "fake-indexeddb": "6.2.9",
     "typescript": "^5.9.0",
     "vite": "^7.0.0",
-    "vitest": "^3.2.0"
+    "vitest": "5.1.2"
   }
 }

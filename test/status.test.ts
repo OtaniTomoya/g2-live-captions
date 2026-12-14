@@ -26,8 +26,8 @@ describe('status arbitration', () => {
 })
 
 import { getAdvW, getTextWidth } from '@evenrealities/pretext'
+import { innerWidth, STATUS } from '../src/glasses/layout'
 import { STATUS_TEXT } from '../src/status'
-import { STATUS, innerWidth } from '../src/glasses/layout'
 
 describe('status texts fit one STATUS line', () => {
   for (const [name, text] of Object.entries(STATUS_TEXT)) {

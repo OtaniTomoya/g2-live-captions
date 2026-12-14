@@ -1,0 +1,40 @@
+import { describe, expect, it } from 'vitest'
+import { BUILTIN_MODES, CAPTIONS_ONLY, hasEnabledCues, MODE_NAME_MAX, ModeSchema, newCustomMode } from '../src/modes'
+
+describe('modes', () => {
+  it('built-ins are schema-valid with unique ids and orders', () => {
+    for (const m of [...BUILTIN_MODES, CAPTIONS_ONLY]) expect(ModeSchema.parse(m)).toEqual(m)
+    const ids = BUILTIN_MODES.map((m) => m.id)
+    expect(new Set(ids).size).toBe(ids.length)
+    expect(new Set(BUILTIN_MODES.map((m) => m.order)).size).toBe(BUILTIN_MODES.length)
+  })
+  it('built-in names: 会話 傾聴 講義 討論 (+ 字幕のみ)', () => {
+    expect(BUILTIN_MODES.map((m) => m.name)).toEqual(['会話', '傾聴', '講義', '討論'])
+    expect(CAPTIONS_ONLY.name).toBe('字幕のみ')
+  })
+  it('captions-only has no AI and is noSave', () => {
+    expect(hasEnabledCues(CAPTIONS_ONLY)).toBe(false)
+    expect(CAPTIONS_ONLY.noSave).toBe(true)
+  })
+  it('mode name limit is 16 chars', () => {
+    const m = newCustomMode('c', 9)
+    expect(ModeSchema.safeParse({ ...m, name: 'あ'.repeat(MODE_NAME_MAX) }).success).toBe(true)
+    expect(ModeSchema.safeParse({ ...m, name: 'あ'.repeat(MODE_NAME_MAX + 1) }).success).toBe(false)
+    expect(ModeSchema.safeParse({ ...m, name: '   ' }).success).toBe(false)
+  })
+  it('a mode with every cue type off has no AI work', () => {
+    const m = newCustomMode('c', 9)
+    const off = {
+      ...m,
+      cueTypes: Object.fromEntries(Object.keys(m.cueTypes).map((k) => [k, false])) as typeof m.cueTypes,
+    }
+    expect(hasEnabledCues(off)).toBe(false)
+    expect(hasEnabledCues(m)).toBe(true)
+  })
+  it('lecture recaps every 10 min, debate flags fallacies, all start with silence prompt off', () => {
+    const by = Object.fromEntries(BUILTIN_MODES.map((m) => [m.id, m]))
+    expect(by.lecture?.recapIntervalMin).toBe(10)
+    expect(by.debate?.cueTypes.fallacy).toBe(true)
+    expect(BUILTIN_MODES.every((m) => !m.silencePrompt)).toBe(true)
+  })
+})

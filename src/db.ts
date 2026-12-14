@@ -1,0 +1,237 @@
+import Dexie, { type EntityTable } from 'dexie'
+import { BUILTIN_MODES, isCaptionsOnly, type Mode, ModeSchema } from './modes'
+
+/** Local DB (SPEC §3, §10): modes, sessions with checkpoints, transcript, cues, daily usage. */
+
+export type Speaker = 'self' | 'other' | 'unknown'
+export type CueState = 'on' | 'quiet' | 'paused' | 'off'
+
+export interface SessionState {
+  readonly cueState: CueState
+  /** ms epoch; cue state `paused` (10分停止) ends then. */
+  readonly cuePausedUntil: number | null
+  /** Running summary ≤ 1200 chars (SPEC §6). */
+  readonly summary: string
+  /** Segments with id ≤ this are folded into `summary`; the rest form the unsummarized buffer. */
+  readonly summarizedThrough: number
+  readonly recordingDesired: boolean
+  readonly lastRecapAt: number | null
+  readonly prepNote: string
+}
+
+export interface SessionRow {
+  readonly id: string
+  readonly modeId: string
+  readonly modeName: string
+  readonly startedAt: number
+  /** null = unfinished (live, paused or interrupted). */
+  readonly endedAt: number | null
+  /** Last checkpoint time; restore offer only within RESTORE_WINDOW_MS of it. */
+  readonly lastActiveAt: number
+  readonly state: SessionState
+  /** Recording gaps (platform suspend), marked in the transcript. */
+  readonly gaps: readonly { readonly from: number; readonly to: number }[]
+  readonly llmCalls: number
+  readonly costUsd: number
+}
+
+export interface SegmentRow {
+  id?: number
+  readonly sessionId: string
+  readonly at: number
+  readonly text: string
+  readonly speaker: Speaker
+}
+
+export interface CueRow {
+  id?: number
+  readonly sessionId: string
+  readonly at: number
+  readonly kind: 'cue' | 'action' | 'summary'
+  /** Lens/history label without brackets, e.g. 回答 or a quick action's label. */
+  readonly label: string
+  readonly text: string
+  readonly trigger: string
+  /** Shown only on phone/history (cue state quiet). */
+  readonly quiet: boolean
+}
+
+export interface UsageRow {
+  /** Local day YYYY-MM-DD. */
+  readonly day: string
+  readonly llmCalls: number
+  readonly costUsd: number
+}
+
+export const RESTORE_WINDOW_MS = 15 * 60 * 1000
+
+export class AppDB extends Dexie {
+  modes!: EntityTable<Mode, 'id'>
+  sessions!: EntityTable<SessionRow, 'id'>
+  segments!: EntityTable<SegmentRow, 'id'>
+  cues!: EntityTable<CueRow, 'id'>
+  usage!: EntityTable<UsageRow, 'day'>
+
+  constructor(name = 'g2lc') {
+    super(name)
+    this.version(1).stores({
+      modes: 'id, order',
+      sessions: 'id, startedAt, endedAt, modeId',
+      segments: '++id, sessionId, [sessionId+at]',
+      cues: '++id, sessionId, [sessionId+at]',
+      usage: 'day',
+    })
+  }
+}
+
+/** Seeds built-in modes once; returns all valid modes sorted by order. Corrupt rows are skipped. */
+export async function loadModes(db: AppDB): Promise<Mode[]> {
+  if ((await db.modes.count()) === 0) await db.modes.bulkPut(BUILTIN_MODES.map((m) => ({ ...m })))
+  const rows = await db.modes.orderBy('order').toArray()
+  return rows.flatMap((r) => {
+    const p = ModeSchema.safeParse(r)
+    return p.success && !isCaptionsOnly(p.data) ? [p.data] : []
+  })
+}
+
+export async function saveMode(db: AppDB, m: Mode): Promise<void> {
+  if (isCaptionsOnly(m)) throw new Error('captions-only is not stored')
+  await db.modes.put(ModeSchema.parse(m))
+}
+
+export async function deleteMode(db: AppDB, id: string): Promise<void> {
+  await db.modes.delete(id)
+}
+
+/** Persist a new order (drag reorder). */
+export async function reorderModes(db: AppDB, ids: readonly string[]): Promise<void> {
+  await db.transaction('rw', db.modes, async () => {
+    for (const [i, id] of ids.entries()) await db.modes.update(id, { order: i })
+  })
+}
+
+/** Whether a session in this mode is persisted at all (SPEC §7, §10). */
+export function persists(m: Mode): boolean {
+  return !isCaptionsOnly(m) && !m.noSave
+}
+
+export async function createSession(db: AppDB, row: SessionRow): Promise<void> {
+  await db.sessions.add(row)
+}
+
+export async function appendSegments(db: AppDB, rows: readonly SegmentRow[], at: number): Promise<void> {
+  const sid = rows[0]?.sessionId
+  if (!sid) return
+  await db.transaction('rw', db.segments, db.sessions, async () => {
+    await db.segments.bulkAdd(rows.map((r) => ({ ...r })))
+    await db.sessions.update(sid, { lastActiveAt: at })
+  })
+}
+
+export async function appendCue(db: AppDB, row: CueRow): Promise<void> {
+  await db.transaction('rw', db.cues, db.sessions, async () => {
+    await db.cues.add({ ...row })
+    await db.sessions.update(row.sessionId, { lastActiveAt: row.at })
+  })
+}
+
+export async function checkpoint(
+  db: AppDB,
+  id: string,
+  patch: Partial<Pick<SessionRow, 'state' | 'gaps' | 'llmCalls' | 'costUsd'>>,
+  at: number,
+): Promise<void> {
+  await db.sessions.update(id, { ...patch, lastActiveAt: at })
+}
+
+export type FinalizeResult = 'saved' | 'deleted' | 'already' | 'missing'
+
+/**
+ * Idempotent by session id (SPEC §10): sets endedAt once; a session with no segments and no cues
+ * is deleted instead of saved.
+ */
+export async function finalizeSession(db: AppDB, id: string, at: number): Promise<FinalizeResult> {
+  return db.transaction('rw', db.sessions, db.segments, db.cues, async () => {
+    const s = await db.sessions.get(id)
+    if (!s) return 'missing'
+    if (s.endedAt !== null) return 'already'
+    const n =
+      (await db.segments.where('sessionId').equals(id).count()) + (await db.cues.where('sessionId').equals(id).count())
+    if (n === 0) {
+      await db.sessions.delete(id)
+      return 'deleted'
+    }
+    await db.sessions.update(id, { endedAt: at })
+    return 'saved'
+  })
+}
+
+/**
+ * App start: finalizes unfinished sessions older than the restore window (as of their last
+ * checkpoint) and returns the newest unfinished one still inside it, if any.
+ */
+export async function recoverSessions(db: AppDB, now: number): Promise<SessionRow | null> {
+  const open = (await db.sessions.toArray())
+    .filter((s) => s.endedAt === null)
+    .sort((a, b) => b.lastActiveAt - a.lastActiveAt)
+  let offer: SessionRow | null = null
+  for (const s of open) {
+    if (offer === null && now - s.lastActiveAt <= RESTORE_WINDOW_MS && now >= s.lastActiveAt) offer = s
+    else await finalizeSession(db, s.id, s.lastActiveAt)
+  }
+  return offer
+}
+
+export async function sessionDetail(
+  db: AppDB,
+  id: string,
+): Promise<{ session: SessionRow; segments: SegmentRow[]; cues: CueRow[] } | null> {
+  const session = await db.sessions.get(id)
+  if (!session) return null
+  const [segments, cues] = await Promise.all([
+    db.segments.where('[sessionId+at]').between([id, Dexie.minKey], [id, Dexie.maxKey]).toArray(),
+    db.cues.where('[sessionId+at]').between([id, Dexie.minKey], [id, Dexie.maxKey]).toArray(),
+  ])
+  return { session, segments, cues }
+}
+
+/** Finished sessions, newest first. */
+export async function listSessions(db: AppDB): Promise<SessionRow[]> {
+  return (await db.sessions.orderBy('startedAt').reverse().toArray()).filter((s) => s.endedAt !== null)
+}
+
+export async function deleteSession(db: AppDB, id: string): Promise<void> {
+  await db.transaction('rw', db.sessions, db.segments, db.cues, async () => {
+    await db.segments.where('sessionId').equals(id).delete()
+    await db.cues.where('sessionId').equals(id).delete()
+    await db.sessions.delete(id)
+  })
+}
+
+export function localDay(at: number): string {
+  const d = new Date(at)
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
+}
+
+export async function addUsage(db: AppDB, at: number, calls: number, costUsd: number): Promise<UsageRow> {
+  const day = localDay(at)
+  return db.transaction('rw', db.usage, async () => {
+    const cur = (await db.usage.get(day)) ?? { day, llmCalls: 0, costUsd: 0 }
+    const next = { day, llmCalls: cur.llmCalls + calls, costUsd: cur.costUsd + costUsd }
+    await db.usage.put(next)
+    return next
+  })
+}
+
+export async function usageOn(db: AppDB, at: number): Promise<UsageRow> {
+  const day = localDay(at)
+  return (await db.usage.get(day)) ?? { day, llmCalls: 0, costUsd: 0 }
+}
+
+/** データ削除 (I-146): sessions, modes, usage. Settings/keys are cleared by the caller's store. */
+export async function deleteAllData(db: AppDB): Promise<void> {
+  await db.transaction('rw', [db.sessions, db.segments, db.cues, db.modes, db.usage], async () => {
+    await Promise.all([db.sessions.clear(), db.segments.clear(), db.cues.clear(), db.modes.clear(), db.usage.clear()])
+  })
+}

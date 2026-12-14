@@ -14,14 +14,38 @@ export interface Region {
 }
 
 export const CAPTION: Region = {
-  id: 1, name: 'cap', x: 0, y: 0, width: 576, height: 143, padding: 4, border: 0, captureInput: true,
+  id: 1,
+  name: 'cap',
+  x: 0,
+  y: 0,
+  width: 576,
+  height: 143,
+  padding: 4,
+  border: 0,
+  captureInput: true,
 }
 /** One persistent status line, separate from the AI pane so failures stay visible. */
 export const STATUS: Region = {
-  id: 3, name: 'status', x: 0, y: 145, width: 576, height: 31, padding: 2, border: 0, captureInput: false,
+  id: 3,
+  name: 'status',
+  x: 0,
+  y: 145,
+  width: 576,
+  height: 31,
+  padding: 2,
+  border: 0,
+  captureInput: false,
 }
 export const AI: Region = {
-  id: 2, name: 'ai', x: 0, y: 178, width: 576, height: 110, padding: 4, border: 1, captureInput: false,
+  id: 2,
+  name: 'ai',
+  x: 0,
+  y: 178,
+  width: 576,
+  height: 110,
+  padding: 4,
+  border: 1,
+  captureInput: false,
 }
 export const REGIONS: readonly Region[] = [CAPTION, STATUS, AI]
 
