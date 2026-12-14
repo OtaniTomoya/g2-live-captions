@@ -166,6 +166,36 @@ describe('start', () => {
     expect(lastAudio(env)?.open).toBe(true)
   })
 
+  it('cannot start a same-named saving mode while the fixed 字幕のみ prompt is still visible', async () => {
+    const custom: Mode = { ...NO_SAVE, name: '字幕のみ', category: '', id: 'custom', noSave: false }
+    const env = setup({ modes: [custom] })
+    const shown = () => env.fb.texts.filter((t) => t.id === CONTAINER_ID.main).at(-1)?.content
+    await settle()
+    env.fb.gesture(OsEventTypeList.SCROLL_BOTTOM_EVENT)
+    await settle()
+    const fixed = shown()
+    const update = vi.spyOn(env.fb.bridge, 'textContainerUpgrade').mockResolvedValue(false)
+    env.fb.gesture(OsEventTypeList.SCROLL_TOP_EVENT)
+    env.fb.gesture(OsEventTypeList.CLICK_EVENT)
+    await advance(30)
+    env.fb.gesture(OsEventTypeList.CLICK_EVENT)
+    await settle()
+    expect(env.fb.audio).toEqual([])
+    expect(await env.db.sessions.count()).toBe(0)
+    expect(fixed).toContain('アプリに保存しません')
+    expect(shown()).toBe(fixed)
+    update.mockRestore()
+    // A tap while the old prompt is still visible retries delivery only.
+    env.fb.gesture(OsEventTypeList.CLICK_EVENT)
+    await advance(50)
+    expect(shown()).toContain('字幕のみ\n\n')
+    expect(env.live()).toBeNull()
+    env.fb.gesture(OsEventTypeList.CLICK_EVENT)
+    await settle()
+    expect(env.live()?.mode.id).toBe(custom.id)
+    expect(await env.db.sessions.count()).toBe(1)
+  })
+
   it('phone start: page first, then STT with the active record, then the phone mic; row persisted', async () => {
     const env = setup()
     await startPhone(env)

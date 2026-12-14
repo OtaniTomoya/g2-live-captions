@@ -103,6 +103,17 @@ describe('composeFrame', () => {
     expect(cap.text.main?.startsWith('字幕のみ')).toBe(true)
   })
 
+  it('reserves the second Start line for the fixed modes, even with a matching custom name', () => {
+    const fixed = composeFrame(view({ kind: 'start' }, { modes: [CAPTIONS_ONLY] }))
+    expect(fixed.text.main).toBe(`字幕のみ\nAI回答なし　アプリに保存しません\n${LENS_TEXT.startHint}`)
+    expectFrameFits(fixed)
+    for (const name of ['字幕のみ', '字幕のみ\nAI回答なし', '翻訳']) {
+      const custom = composeFrame(view({ kind: 'start' }, { modes: [{ id: 'custom', name, category: '' }] }))
+      expect(custom.text.main?.split('\n')).toEqual([name.replace('\n', ' '), '', LENS_TEXT.startHint])
+      expectFrameFits(custom)
+    }
+  })
+
   it('session with a cue: icon replaces the aperture, trigger line below', () => {
     const c: LensCue = {
       id: 'a',

@@ -142,6 +142,17 @@ describe('ホーム and Start sheet', () => {
     expect(h.store.get().settings.activeModeId).toBe('conversation')
   })
 
+  it('shows the no-save description only on the fixed 字幕のみ row when the names match', async () => {
+    const h = await harness()
+    await h.store.saveMode({ ...newCustomMode('custom', 4), name: '字幕のみ' })
+    await click($('[data-testid="home-start"]'))
+    expect($('[data-mode="custom"]').textContent).toBe('字幕のみ')
+    expect($('[data-mode="captions-only"]').textContent).toContain('AI回答なし　アプリに保存しません')
+    await ion($('[data-testid="start-modes"]'), 'ionChange', { value: 'custom' })
+    await click($('[data-testid="start-go"]'))
+    expect(h.controller.calls[0]?.args[0]).toMatchObject({ modeId: 'custom' })
+  })
+
   it('Start sheet blocks start with incomplete settings and points to 設定', async () => {
     const h = await harness(configured({ activeLlmId: null }))
     await click($('[data-testid="home-start"]'))

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'preact/hooks'
 import { type MicSource, validateSettings } from '../config'
-import { allModes, CAPTIONS_ONLY, CAPTIONS_ONLY_ID, groupModes, isCaptionsOnly } from '../modes'
+import { allModes, CAPTIONS_ONLY, CAPTIONS_ONLY_DETAIL, CAPTIONS_ONLY_ID, groupModes, isCaptionsOnly } from '../modes'
 import { evValue, MicCloseCard, Page, WarnCard } from './common'
 import type { LiveSession } from './controller'
 import { type Env, errorText, useController, useData, useEnv } from './env'
@@ -83,7 +83,14 @@ export function StartSheet({ close, initialModeId }: { close: () => void; initia
               {g.modes.map((m) => (
                 <ion-item key={m.id}>
                   <ion-radio value={m.id} justify="space-between" data-mode={m.id}>
-                    {m.name}
+                    {isCaptionsOnly(m) ? (
+                      <ion-label class="ion-text-wrap">
+                        {m.name}
+                        <p>{CAPTIONS_ONLY_DETAIL}</p>
+                      </ion-label>
+                    ) : (
+                      m.name
+                    )}
                   </ion-radio>
                 </ion-item>
               ))}

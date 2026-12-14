@@ -69,6 +69,7 @@ export const ANSWER_LAST: Readonly<QuickAction> = {
 
 /** Id of the built-in captions-only mode. Never stored in the DB, never persisted (SPEC §7). */
 export const CAPTIONS_ONLY_ID = 'captions-only'
+export const CAPTIONS_ONLY_DETAIL = 'AI回答なし　アプリに保存しません'
 
 export const CAPTIONS_ONLY: Mode = {
   id: CAPTIONS_ONLY_ID,
