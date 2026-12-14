@@ -6,6 +6,7 @@ import {
   deleteRecord,
   editRecordEndpoint,
   type KeyValueStore,
+  llmForUse,
   loadSettings,
   MAX_RECORDS,
   newLlmRecord,
@@ -18,6 +19,7 @@ import {
   SettingsSchema,
   saveSettings,
   setActive,
+  USE_DEFAULT_EFFORT,
   validateLlmRecord,
   validateSettings,
   withoutKeys,
@@ -225,5 +227,57 @@ describe('考える量 (SPEC §8): migration-free default', () => {
     expect(s.llmProviders.map((r) => r.reasoningEffort)).toEqual(['minimal', 'minimal'])
     const t = parseSettings(JSON.stringify({ version: 2, llmProviders: [{ ...fresh, reasoningEffort: 'auto' }] }))
     expect(t.llmProviders[0]?.reasoningEffort).toBe('auto')
+  })
+})
+
+describe('AI per use (SPEC §8.1): migration-free settings', () => {
+  it('stored settings without llmUse (or with corrupt entries) load with every use on the default', () => {
+    const unset = { recordId: null, model: null, effort: null }
+    const s = parseSettings(JSON.stringify({ version: 2 }))
+    expect(s.llmUse).toEqual({ cues: unset, actions: unset, summary: unset, translate: unset })
+    const t = parseSettings(
+      JSON.stringify({
+        version: 2,
+        llmUse: { cues: { recordId: 'r1', model: 'm', effort: 'xxl' }, actions: 'junk', summary: { effort: 'high' } },
+      }),
+    )
+    expect(t.llmUse.cues).toEqual({ recordId: 'r1', model: 'm', effort: null })
+    expect(t.llmUse.actions).toEqual(unset)
+    expect(t.llmUse.summary).toEqual({ recordId: null, model: null, effort: 'high' })
+    expect(t.llmUse.translate).toEqual(unset)
+  })
+
+  it("llmForUse: the use's record + model override + effort, defaults 最小/低/中/最小; endpoint stays the record's", () => {
+    const base = parseSettings('')
+    const r1 = { ...newLlmRecord('openai', 'r1'), model: 'm1' }
+    const r2 = { ...newLlmRecord('openrouter', 'r2'), model: 'm2' }
+    const s: Settings = {
+      ...base,
+      llmProviders: [r1, r2],
+      activeLlmId: 'r1',
+      llmUse: { ...base.llmUse, summary: { recordId: 'r2', model: '  ', effort: null } },
+    }
+    expect(USE_DEFAULT_EFFORT).toEqual({ cues: 'minimal', actions: 'low', summary: 'medium', translate: 'minimal' })
+    expect(llmForUse(s, 'cues')).toEqual({ ...r1, reasoningEffort: 'minimal' })
+    expect(llmForUse(s, 'actions')?.reasoningEffort).toBe('low')
+    expect(llmForUse(s, 'summary')).toEqual({ ...r2, reasoningEffort: 'medium' })
+    expect(llmForUse({ ...s, activeLlmId: null }, 'cues')).toBeUndefined()
+  })
+
+  it('deleting a record resets the uses that called it to the default AI (model override dropped, effort kept)', () => {
+    const base = parseSettings('')
+    const r2 = newLlmRecord('openrouter', 'r2')
+    const s: Settings = {
+      ...base,
+      llmProviders: [...base.llmProviders, r2],
+      llmUse: {
+        ...base.llmUse,
+        summary: { recordId: 'r2', model: 'big', effort: 'high' },
+        actions: { recordId: base.activeLlmId, model: 'x', effort: null },
+      },
+    }
+    const out = deleteRecord(s, 'llm', 'r2')
+    expect(out.llmUse.summary).toEqual({ recordId: null, model: null, effort: 'high' })
+    expect(out.llmUse.actions).toEqual(s.llmUse.actions)
   })
 })

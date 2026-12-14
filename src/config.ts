@@ -108,6 +108,34 @@ export const REASONING_EFFORTS = ['auto', 'minimal', 'low', 'medium', 'high'] as
 export type ReasoningEffort = (typeof REASONING_EFFORTS)[number]
 export const DEFAULT_REASONING_EFFORT: ReasoningEffort = 'minimal'
 
+/**
+ * AI per use (SPEC §8.1, owner decision 2026-12-14): cues = live hints (incl. silence prompt and
+ * recaps), actions = quick actions, summary = summary folds + 要約, translate = translation mode.
+ */
+export const LLM_USES = ['cues', 'actions', 'summary', 'translate'] as const
+export type LlmUse = (typeof LLM_USES)[number]
+/** 考える量 when a use sets none: instant uses 最小, accuracy-first uses more. */
+export const USE_DEFAULT_EFFORT: Readonly<Record<LlmUse, ReasoningEffort>> = {
+  cues: 'minimal',
+  actions: 'low',
+  summary: 'medium',
+  translate: 'minimal',
+}
+/** null = the default: recordId → activeLlmId, model → the record's model, effort → USE_DEFAULT_EFFORT. */
+export interface LlmUseSetting {
+  readonly recordId: string | null
+  readonly model: string | null
+  readonly effort: ReasoningEffort | null
+}
+const USE_UNSET: LlmUseSetting = { recordId: null, model: null, effort: null }
+const llmUseSchema = z
+  .object({
+    recordId: id.nullable().catch(null),
+    model: z.string().trim().max(200).nullable().catch(null),
+    effort: z.enum(REASONING_EFFORTS).nullable().catch(null),
+  })
+  .catch(USE_UNSET)
+
 export const LlmRecordSchema = z.object({
   id,
   presetId: z.string().min(1).max(32),
@@ -202,6 +230,12 @@ export const DEFAULT_SETTINGS = {
   },
   caps: { sessionCalls: 300, dailyCalls: 1500, cueMaxTokens: 120, actionMaxTokens: 400 },
   appearance: 'auto' as 'light' | 'dark' | 'auto',
+  llmUse: {
+    cues: USE_UNSET,
+    actions: USE_UNSET,
+    summary: USE_UNSET,
+    translate: USE_UNSET,
+  } as Record<LlmUse, LlmUseSetting>,
   activeModeId: 'conversation',
   lastSeenVersion: '',
   onboarded: false,
@@ -242,6 +276,14 @@ export const SettingsSchema = z.object({
     })
     .catch(D.caps),
   appearance: z.enum(['light', 'dark', 'auto']).catch(D.appearance),
+  llmUse: z
+    .object({
+      cues: llmUseSchema,
+      actions: llmUseSchema,
+      summary: llmUseSchema,
+      translate: llmUseSchema,
+    })
+    .catch(D.llmUse),
   activeModeId: id.catch(D.activeModeId),
   lastSeenVersion: z.string().max(32).catch(''),
   onboarded: z.boolean().catch(false),
@@ -293,6 +335,27 @@ export function validateSttRecord(r: SttRecord, prefix = 'stt'): ValidationIssue
 export const activeLlm = (s: Settings): LlmRecord | undefined => s.llmProviders.find((r) => r.id === s.activeLlmId)
 export const activeStt = (s: Settings): SttRecord | undefined => s.sttProviders.find((r) => r.id === s.activeSttId)
 
+/** The record a use calls (its own, else the default AI record); undefined = none. */
+export function recordForUse(s: Settings, use: LlmUse): LlmRecord | undefined {
+  const own = s.llmUse[use].recordId
+  return (own === null ? undefined : s.llmProviders.find((r) => r.id === own)) ?? activeLlm(s)
+}
+
+/** 考える量 a use sends (SPEC §8.1). */
+export const effortForUse = (s: Settings, use: LlmUse): ReasoningEffort =>
+  s.llmUse[use].effort ?? USE_DEFAULT_EFFORT[use]
+
+/**
+ * What a use sends (SPEC §8.1): its record with the model override and the use's 考える量 applied.
+ * Endpoint and key stay the record's own, so the key still goes only to that record's origin.
+ */
+export function llmForUse(s: Settings, use: LlmUse): LlmRecord | undefined {
+  const r = recordForUse(s, use)
+  if (!r) return undefined
+  const model = s.llmUse[use].model?.trim() || r.model
+  return { ...r, model, reasoningEffort: effortForUse(s, use) }
+}
+
 /**
  * Pure. Every problem that would stop captions (STT) or, when `needLlm`, AI cues from working.
  * 字幕のみ calls this with needLlm=false.
@@ -338,12 +401,18 @@ export function putRecord(s: Settings, kind: ProviderKind, r: LlmRecord | SttRec
 
 /** Delete a record (and with it its key). Clears the active id if it pointed there. */
 export function deleteRecord(s: Settings, kind: ProviderKind, recordId: string): Settings {
-  if (kind === 'llm')
+  if (kind === 'llm') {
+    // Uses that called this record go back to the default AI (its model override goes with it).
+    const llmUse = { ...s.llmUse }
+    for (const u of LLM_USES)
+      if (llmUse[u].recordId === recordId) llmUse[u] = { ...llmUse[u], recordId: null, model: null }
     return {
       ...s,
       llmProviders: s.llmProviders.filter((r) => r.id !== recordId),
       activeLlmId: s.activeLlmId === recordId ? null : s.activeLlmId,
+      llmUse,
     }
+  }
   return {
     ...s,
     sttProviders: s.sttProviders.filter((r) => r.id !== recordId),

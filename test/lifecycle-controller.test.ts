@@ -1024,6 +1024,8 @@ describe('provider tests and self-check', () => {
     expect(sc?.done).toBe(true)
     expect(env.transport.calls).toHaveLength(1)
     expect(env.transport.calls[0]?.user).toContain(SELF_CHECK_TEXT.phrase)
+    // Stage 5 is a cue request: the live-hints use's AI (SPEC §8.1).
+    expect(env.transport.calls[0]?.use).toBe('cues')
     expect(env.stt().stopped).toBe(1)
     expect(lastAudio(env)).toMatchObject({ open: false })
   })

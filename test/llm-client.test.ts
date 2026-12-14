@@ -387,3 +387,72 @@ describe('考える量 / reasoning effort (SPEC §8)', () => {
     expect(k.calls()).toBe(2)
   })
 })
+
+describe('AI per use (SPEC §8.1)', () => {
+  const KEY2 = 'sk-other-yyyyyyyyyyyyyyyy'
+  function twoRecords(patch: Partial<Settings['llmUse']> = {}, key2 = KEY2): Settings {
+    const s = settingsWith({ presetId: 'openai' })
+    const base = newLlmRecord('openrouter', 'r2')
+    const r2: LlmRecord = {
+      ...base,
+      model: 'router-model',
+      endpoint: { ...base.endpoint, apiKey: key2, keyOrigin: key2 ? new URL(base.endpoint.baseUrl).origin : '' },
+    }
+    return { ...s, llmProviders: [...s.llmProviders, r2], llmUse: { ...s.llmUse, ...patch } }
+  }
+  const call = (use: LlmCall['use']): LlmCall => ({ ...textCall, use })
+
+  it('each use: its record (key only to that origin), model override and 考える量 (defaults 最小/低/中/最小)', async () => {
+    const f = fakeFetch(() => chatOk('ok'))
+    const s = twoRecords({
+      summary: { recordId: 'r2', model: 'big-model', effort: 'high' },
+      translate: { recordId: null, model: 'fast-model', effort: null },
+    })
+    const t = createLlmTransport(() => s, { fetch: f.fn })
+    for (const u of ['cues', 'actions', 'summary', 'translate'] as const) await t.complete(call(u), never())
+    const [cues, actions, summary, translate] = f.seen
+    expect(cues?.url).toMatch(/^https:\/\/api\.openai\.com\//)
+    expect(cues?.headers.get('authorization')).toBe(`Bearer ${KEY}`)
+    expect(cues?.body).toMatchObject({ model: 'test-model', reasoning_effort: 'minimal' })
+    expect(actions?.body).toMatchObject({ model: 'test-model', reasoning_effort: 'low' })
+    expect(summary?.url).toMatch(/^https:\/\/openrouter\.ai\//)
+    expect(summary?.headers.get('authorization')).toBe(`Bearer ${KEY2}`)
+    expect(summary?.body).toMatchObject({ model: 'big-model', reasoning: { effort: 'high' } })
+    // A model override never moves the key: same record origin and key.
+    expect(translate?.url).toMatch(/^https:\/\/api\.openai\.com\//)
+    expect(translate?.headers.get('authorization')).toBe(`Bearer ${KEY}`)
+    expect(translate?.body).toMatchObject({ model: 'fast-model', reasoning_effort: 'minimal' })
+  })
+
+  it("preflight per use: a use's own record without a key blocks only that use; a missing record falls back to the default", async () => {
+    const s = twoRecords({ summary: { recordId: 'r2', model: null, effort: null } }, '')
+    const f = fakeFetch(() => chatOk('ok'))
+    const t = createLlmTransport(() => s, { fetch: f.fn })
+    expect(t.preflight('summary')).toBe('noKey')
+    expect(t.preflight('cues')).toBeNull()
+    await expect(t.complete(call('summary'), never())).rejects.toMatchObject({ reason: 'noKey' })
+    expect(f.calls()).toBe(0)
+    const gone = createLlmTransport(
+      () => twoRecords({ actions: { recordId: 'deleted', model: null, effort: 'high' } }),
+      {
+        fetch: f.fn,
+      },
+    )
+    await gone.complete(call('actions'), never())
+    expect(f.seen[0]?.url).toMatch(/^https:\/\/api\.openai\.com\//)
+    expect(f.seen[0]?.body).toMatchObject({ model: 'test-model', reasoning_effort: 'high' })
+  })
+
+  it('the 400 fallback is remembered per record + origin + model + effort: another use with another effort still tries it', async () => {
+    const f = fakeFetch((req) =>
+      'reasoning_effort' in req.body ? json({ error: { message: 'reasoning_effort unsupported' } }, 400) : chatOk('ok'),
+    )
+    const t = createLlmTransport(() => twoRecords(), { fetch: f.fn })
+    await t.complete(call('cues'), never())
+    await t.complete(call('cues'), never())
+    expect(f.calls()).toBe(3) // first cue: rejected + retry; second: without the param
+    await t.complete(call('actions'), never())
+    expect(f.calls()).toBe(5)
+    expect(f.seen[3]?.body.reasoning_effort).toBe('low')
+  })
+})

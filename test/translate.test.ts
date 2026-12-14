@@ -1,5 +1,6 @@
 import { validateEvenHubPageContainer } from '@evenrealities/even_hub_sdk'
 import { describe, expect, it } from 'vitest'
+import type { LlmUse } from '../src/config'
 import { createPayload, LIMITS, rebuildPayload, TR_LINES } from '../src/glasses/layout'
 import { LENS_TEXT } from '../src/glasses/strings'
 import { fits } from '../src/glasses/text'
@@ -146,7 +147,9 @@ class StubTransport implements LlmTransport {
   replies: Reply[] = []
   fallback: Reply = '翻訳'
   pre: LlmFailure | null = null
-  preflight() {
+  preUses: (LlmUse | undefined)[] = []
+  preflight(use?: LlmUse) {
+    this.preUses.push(use)
     return this.pre
   }
   async complete(call: LlmCall, signal: AbortSignal) {
@@ -264,6 +267,9 @@ describe('TranslationEngine', () => {
     await settle()
     expect(used()).toBe(1)
     expect(e.pairs[1]).toMatchObject({ state: 'done' })
+    // Translation runs on the translate use's AI (SPEC §8.1).
+    expect(t.preUses).toEqual(['translate', 'translate'])
+    expect(t.calls[0]?.call.use).toBe('translate')
   })
 
   it('daily cap: no request, pair marked, warn status; later units are not sent', async () => {

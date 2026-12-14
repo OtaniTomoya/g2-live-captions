@@ -1524,7 +1524,7 @@ export class LifecycleController implements AppController {
 
   /** Stage 5: one cue request with the recognized text; null = schema-valid JSON came back. */
   private async checkLlm(settings: Settings, heard: string, signal: AbortSignal): Promise<string | null> {
-    const pre = this.transport.preflight()
+    const pre = this.transport.preflight('cues')
     if (pre !== null) return LLM_FAILURE_MESSAGE[pre]
     const now = this.now()
     try {
@@ -1540,6 +1540,7 @@ export class LifecycleController implements AppController {
       const raw = await this.transport.complete(
         {
           kind: 'cue',
+          use: 'cues',
           system: cueSystemPrompt(mode),
           user: cueUserPrompt(
             {

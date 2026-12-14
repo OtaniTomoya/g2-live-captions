@@ -5,6 +5,8 @@ import {
   activeLlm,
   credentialFor,
   type LlmApiStyle,
+  type LlmUse,
+  llmForUse,
   originOf,
   type ReasoningEffort,
   redact,
@@ -26,6 +28,11 @@ export type LlmKind = 'cue' | 'summary' | 'action'
 
 export interface LlmCall {
   readonly kind: LlmKind
+  /**
+   * Which use's AI answers (SPEC §8.1): its record, model and 考える量. Absent = the default AI
+   * record as stored (接続テスト of one record).
+   */
+  readonly use?: LlmUse | undefined
   readonly system: string
   readonly user: string
   readonly maxTokens: number
@@ -60,8 +67,8 @@ export class LlmError extends Error {
 }
 
 export interface LlmTransport {
-  /** Cheap synchronous config check (no network); null = ready. */
-  preflight(): LlmFailure | null
+  /** Cheap synchronous config check (no network) for a use (absent = default record); null = ready. */
+  preflight(use?: LlmUse): LlmFailure | null
   /** One non-streamed request; resolves to the full text. Rejects with LlmError. */
   complete(call: LlmCall, signal: AbortSignal): Promise<string>
   /** One streamed request; onText gets the accumulated text after each delta. Rejects with LlmError. */
@@ -178,9 +185,9 @@ type Resolved = {
   readonly key: string | null
 }
 
-/** Active record → what may be sent where, or why nothing may be sent. */
-function resolveRecord(s: Settings): Resolved | LlmFailure {
-  const r = activeLlm(s)
+/** The use's effective record (or the default one) → what may be sent where, or why nothing may be sent. */
+function resolveRecord(s: Settings, use: LlmUse | undefined): Resolved | LlmFailure {
+  const r = use === undefined ? activeLlm(s) : llmForUse(s, use)
   if (!r) return 'config'
   const origin = originOf(r.endpoint.baseUrl)
   if (origin === null || !isAllowedOrigin(origin, 'llm') || r.endpoint.baseUrl.startsWith('wss:')) return 'config'
@@ -231,7 +238,7 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
   const noEffort = new Set<string>()
 
   async function run(call: LlmCall, user: AbortSignal, onText: ((t: string) => void) | null): Promise<string> {
-    const res = resolveRecord(getSettings())
+    const res = resolveRecord(getSettings(), call.use)
     if (typeof res === 'string') throw new LlmError(res, res)
     const { s, r, origin, key } = res
     const scrub = (t: string) => redact(t, s).slice(0, 200)
@@ -333,8 +340,8 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
   }
 
   return {
-    preflight() {
-      const res = resolveRecord(getSettings())
+    preflight(use) {
+      const res = resolveRecord(getSettings(), use)
       return typeof res === 'string' ? res : null
     },
     complete: (call, signal) => run(call, signal, null),

@@ -197,7 +197,7 @@ export class TranslationEngine {
     }
     // Local config failure (record deleted/invalid, no key): no request would be sent, so no
     // daily call is reserved (same order as the cue engine's reserve, SPEC §16.1).
-    const pre = this.d.transport.preflight()
+    const pre = this.d.transport.preflight('translate')
     if (pre !== null) {
       p.state = 'failed'
       p.note = PAIR_NOTE.failed
@@ -231,6 +231,7 @@ export class TranslationEngine {
     }
     const call: LlmCall = {
       kind: 'action',
+      use: 'translate',
       system: translationSystem(p.direction),
       user: translationUser(p.source, this.context(p)),
       maxTokens: this.d.maxTokens(),

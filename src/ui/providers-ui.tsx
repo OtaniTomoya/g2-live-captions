@@ -11,8 +11,6 @@ import {
   newSttRecord,
   originOf,
   putRecord,
-  REASONING_EFFORTS,
-  type ReasoningEffort,
   type SttRecord,
   SttRecordSchema,
   setActive,
@@ -25,15 +23,7 @@ import { evValue, Hint, invalid, Page, RecordChip } from './common'
 import { errorText, useData, useEnv } from './env'
 import { MicSegment } from './home'
 import { switchMic } from './live'
-
-/** 考える量 labels (SPEC §8). */
-const REASONING_EFFORT_LABEL: Readonly<Record<ReasoningEffort, string>> = {
-  auto: '自動（送らない）',
-  minimal: '最小',
-  low: '低',
-  medium: '中',
-  high: '高',
-}
+import { LlmUseSection } from './llm-use-ui'
 
 /** 設定 > AI / 音声認識 (SPEC §8, §11, I-111, I-122, I-126a). Keys are never rendered. */
 
@@ -125,6 +115,7 @@ export function ProviderListPage({ kind }: { kind: ProviderKind }) {
       <Hint>
         キーはこのスマホの中だけに保存され、入力した接続先以外には送られません。保存したキーは表示されません。
       </Hint>
+      {kind === 'llm' ? <LlmUseSection /> : null}
     </Page>
   )
 }
@@ -136,7 +127,6 @@ interface Draft {
   model: string
   apiStyle: LlmRecord['apiStyle']
   structuredOutput: LlmRecord['structuredOutput']
-  reasoningEffort: LlmRecord['reasoningEffort']
   languageMode: SttRecord['languageMode']
   pinnedLanguage: string
 }
@@ -149,7 +139,6 @@ function toDraft(r: LlmRecord | SttRecord): Draft {
     model: r.model,
     apiStyle: 'apiStyle' in r ? r.apiStyle : 'chat',
     structuredOutput: 'structuredOutput' in r ? r.structuredOutput : 'json_object',
-    reasoningEffort: 'reasoningEffort' in r ? r.reasoningEffort : DEFAULT_REASONING_EFFORT,
     languageMode: 'languageMode' in r ? r.languageMode : 'ja',
     pinnedLanguage: 'pinnedLanguage' in r ? r.pinnedLanguage : 'en',
   }
@@ -165,7 +154,6 @@ export function applyDraft<T extends LlmRecord | SttRecord>(orig: T, d: Draft): 
       model: d.model.trim(),
       apiStyle: d.apiStyle,
       structuredOutput: d.structuredOutput,
-      reasoningEffort: d.reasoningEffort,
     }
   return {
     ...base,
@@ -254,7 +242,8 @@ export function ProviderForm<T extends LlmRecord | SttRecord>({
     try {
       const r =
         kind === 'llm'
-          ? await env.controller.testLlm(next as LlmRecord)
+          ? // 考える量 is set per use (SPEC §8.1); the record test sends the default 最小.
+            await env.controller.testLlm({ ...(next as LlmRecord), reasoningEffort: DEFAULT_REASONING_EFFORT })
           : await env.controller.testStt(next as SttRecord)
       const text = r.ok && r.note ? `${r.message}（${r.note}）` : r.message
       env.overlays.toast(errorText(new Error(text), env), r.ok ? 'success' : 'danger')
@@ -371,24 +360,6 @@ export function ProviderForm<T extends LlmRecord | SttRecord>({
               <ion-select-option value="json_schema">JSONスキーマ</ion-select-option>
               <ion-select-option value="json_object">JSONモード</ion-select-option>
               <ion-select-option value="prompt">指示文のみ</ion-select-option>
-            </ion-select>
-          </ion-item>
-          <ion-item>
-            <ion-select
-              label="考える量"
-              value={d.reasoningEffort}
-              interface="popover"
-              data-field="reasoningEffort"
-              onionChange={(e: Event) => {
-                const v = REASONING_EFFORTS.find((x) => x === evValue(e))
-                if (v) set('reasoningEffort', v)
-              }}
-            >
-              {REASONING_EFFORTS.map((v) => (
-                <ion-select-option key={v} value={v}>
-                  {REASONING_EFFORT_LABEL[v]}
-                </ion-select-option>
-              ))}
             </ion-select>
           </ion-item>
         </ion-list>

@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { DEFAULT_SETTINGS } from '../src/config'
+import { DEFAULT_SETTINGS, type LlmUse } from '../src/config'
 import { ContextWindow } from '../src/cues/context'
 import { CueEngine, type CueEvent, type CueSessionStart, FOLD_RETRY_MS } from '../src/cues/engine'
 import { AppDB, addUsage, usageOn } from '../src/db'
@@ -15,7 +15,9 @@ class StubTransport implements LlmTransport {
   pre: LlmFailure | null = null
   replies: Reply[] = []
   fallback: Reply = '{"cue":null}'
-  preflight() {
+  preUses: (LlmUse | undefined)[] = []
+  preflight(use?: LlmUse) {
+    this.preUses.push(use)
     return this.pre
   }
   private next(): Promise<string> {
@@ -698,6 +700,32 @@ describe('running context (A22)', () => {
     await settle()
     expect(t.cue('summary')).toHaveLength(0)
     expect(lastStatus()?.text).toBe(STATUS_TEXT.llmCap)
+  })
+})
+
+describe('AI per use (SPEC §8.1)', () => {
+  it('cue checks use cues, summary folds and 要約 use summary, quick actions use actions (preflight too)', async () => {
+    startEngine()
+    t.replies.push('{"cue":null}')
+    await utter('何時ですか？')
+    expect(t.cue('cue')[0]?.call.use).toBe('cues')
+    expect(t.preUses.at(-1)).toBe('cues')
+    t.replies.push('答え')
+    await engine.runAction({ label: '回答', prompt: 'p' })
+    await settle()
+    expect(t.calls.at(-1)?.call.use).toBe('actions')
+    expect(t.preUses.at(-1)).toBe('actions')
+    t.replies.push('まとめ')
+    await engine.runSummary()
+    await settle()
+    expect(t.calls.at(-1)?.call.use).toBe('summary')
+    expect(t.preUses.at(-1)).toBe('summary')
+    t.fallback = 'summary text'
+    for (let i = 0; i < 4; i++) final(`${'長い発言です。'.repeat(60)}${i}`)
+    await advance(5000)
+    const folds = t.cue('summary')
+    expect(folds.length).toBeGreaterThan(0)
+    expect(folds.every((c) => c.call.use === 'summary')).toBe(true)
   })
 })
 

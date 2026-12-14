@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import 'fake-indexeddb/auto'
 import { describe, expect, it } from 'vitest'
-import { activeLlm, SETTINGS_STORAGE_KEY } from '../src/config'
+import { activeLlm, type LlmRecord, putRecord, SETTINGS_STORAGE_KEY } from '../src/config'
 import { appendCue, appendSegments, createSession, finalizeSession, listSessions } from '../src/db'
 import { LLM_EFFORT_UNSUPPORTED } from '../src/llm/check'
 import { NOT_WHITELISTED_MESSAGE } from '../src/providers'
@@ -117,30 +117,66 @@ describe('設定 > AI provider records', () => {
     expect(h.overlays.toasts.at(-1)).toEqual({ message: '接続できました', tone: 'success' })
   })
 
-  it('考える量 select (SPEC §8): five choices, default 最小, saved with the record; test note in the toast', async () => {
+  it('record form has no 考える量 (set per use, SPEC §8.1); the record test sends 最小; test note in the toast', async () => {
     const h = await harness()
     await openLlmList(h)
     await click($('[data-record]'))
-    const sel = $('[data-field="reasoningEffort"]')
-    expect(sel.getAttribute('label')).toBe('考える量')
-    expect([...sel.querySelectorAll('ion-select-option')].map((o) => o.textContent)).toEqual([
-      '自動（送らない）',
-      '最小',
-      '低',
-      '中',
-      '高',
-    ])
-    expect(activeLlm(h.store.get().settings)?.reasoningEffort).toBe('minimal')
-    await ion(sel, 'ionChange', { value: 'high' })
-    await click($('[data-testid="save-provider"]'))
-    expect(activeLlm(h.store.get().settings)?.reasoningEffort).toBe('high')
-    expect(JSON.parse(h.kv.data[SETTINGS_STORAGE_KEY] ?? '{}').llmProviders[0].reasoningEffort).toBe('high')
-    h.controller.testLlm = async () => ({ ok: true, message: '接続できました', note: LLM_EFFORT_UNSUPPORTED })
+    expect(top().querySelector('[data-field="reasoningEffort"]')).toBeNull()
+    let tested: LlmRecord | undefined
+    h.controller.testLlm = async (r) => {
+      tested = r
+      return { ok: true, message: '接続できました', note: LLM_EFFORT_UNSUPPORTED }
+    }
     await click($('[data-testid="test-provider"]'))
+    expect(tested?.reasoningEffort).toBe('minimal')
     expect(h.overlays.toasts.at(-1)).toEqual({
       message: `接続できました（${LLM_EFFORT_UNSUPPORTED}）`,
       tone: 'success',
     })
+  })
+
+  it('用途ごとのAI (SPEC §8.1): 4 rows with defaults; a sheet saves record, model override and 考える量; test uses them', async () => {
+    const base = configured()
+    const other = { ...(base.llmProviders[0] as LlmRecord), id: 'llm-2', label: 'サブ', model: 'sub-model' }
+    const h = await harness(putRecord(base, 'llm', other))
+    await openLlmList(h)
+    const rows = [...top().querySelectorAll<HTMLElement>('[data-use]')]
+    expect(rows.map((r) => r.dataset.use)).toEqual(['cues', 'actions', 'summary', 'translate'])
+    expect(rows.map((r) => r.querySelector('p')?.textContent)).toEqual([
+      '既定のAI　test-model　考える量: 最小',
+      '既定のAI　test-model　考える量: 低',
+      '既定のAI　test-model　考える量: 中',
+      '既定のAI　test-model　考える量: 最小',
+    ])
+    expect(top().textContent).toContain('即答が必要な用途は「最小」、正確さ優先は「中」以上')
+    await click($('[data-use="summary"]'))
+    expect(top().dataset.modal).toBe('1')
+    expect($('[data-field="use-effort"]').getAttribute('value')).toBe('medium')
+    expect($('[data-field="use-model"]').getAttribute('placeholder')).toContain('test-model')
+    expect(disabled($('[data-testid="use-save"]'))).toBe(true)
+    await ion($('[data-field="use-record"]'), 'ionChange', { value: 'llm-2' })
+    expect($('[data-field="use-model"]').getAttribute('placeholder')).toContain('sub-model')
+    await ion($('[data-field="use-model"]'), 'ionInput', { value: ' big-model ' })
+    await ion($('[data-field="use-effort"]'), 'ionChange', { value: 'high' })
+    let tested: LlmRecord | undefined
+    h.controller.testLlm = async (r) => {
+      tested = r
+      return { ok: true, message: '接続できました' }
+    }
+    await click($('[data-testid="use-test"]'))
+    expect(tested).toMatchObject({ id: 'llm-2', model: 'big-model', reasoningEffort: 'high' })
+    await click($('[data-testid="use-save"]'))
+    expect(h.store.get().settings.llmUse.summary).toEqual({ recordId: 'llm-2', model: 'big-model', effort: 'high' })
+    expect(JSON.parse(h.kv.data[SETTINGS_STORAGE_KEY] ?? '{}').llmUse.summary.recordId).toBe('llm-2')
+    expect(document.querySelector('[data-modal]')).toBeNull()
+    expect($('[data-use="summary"] p').textContent).toBe('サブ　big-model　考える量: 高')
+    // Back to the standard effort and default AI: stored as null (default).
+    await click($('[data-use="summary"]'))
+    await ion($('[data-field="use-record"]'), 'ionChange', { value: '' })
+    await ion($('[data-field="use-model"]'), 'ionInput', { value: '' })
+    await ion($('[data-field="use-effort"]'), 'ionChange', { value: 'medium' })
+    await click($('[data-testid="use-save"]'))
+    expect(h.store.get().settings.llmUse.summary).toEqual({ recordId: null, model: null, effort: null })
   })
 
   it('STT page: language pinned needs a code; mic toggle writes settings', async () => {

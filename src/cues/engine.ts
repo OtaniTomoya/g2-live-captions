@@ -1,4 +1,4 @@
-import type { Settings } from '../config'
+import type { LlmUse, Settings } from '../config'
 import { type AppDB, addUsage, appendCue, type CueState, type Speaker, usageOn } from '../db'
 import { LlmError, type LlmFailure, type LlmKind, type LlmTransport, realTimers, type Timers } from '../llm/client'
 import { CUE_LABEL, type CueType, hasEnabledCues, isCaptionsOnly, type Mode } from '../modes'
@@ -489,11 +489,12 @@ export class CueEngine {
       while (this.questions.length > QUESTION_QUEUE_MAX) this.questions.pop()
     }
     const work = async () => {
-      if (!(await this.reserve('cue'))) return restore()
+      if (!(await this.reserve('cue', 'cues'))) return restore()
       if (g !== this.gen || ac.signal.aborted) return restore()
       recapThrough = this.ctx.lastSeq
       const call = {
         kind: 'cue' as const,
+        use: 'cues' as const,
         system: cueSystemPrompt(mode),
         user: cueUserPrompt(this.promptContext(), reason),
         maxTokens: this.deps.caps().cueMaxTokens,
@@ -585,11 +586,11 @@ export class CueEngine {
    * Bound to the session that asked: once it ends (also during the usage-store awaits) the
    * reservation fails without touching the next session's counters or status.
    */
-  private reserve(kind: LlmKind): Promise<boolean> {
+  private reserve(kind: LlmKind, use: LlmUse): Promise<boolean> {
     const g = this.gen
     const run = async (): Promise<boolean> => {
       if (g !== this.gen) return false
-      const pre = this.deps.transport.preflight()
+      const pre = this.deps.transport.preflight(use)
       if (pre !== null) {
         this.fail(kind, new LlmError(pre, pre))
         return false
@@ -687,12 +688,13 @@ export class CueEngine {
     this.folding = ac
     let rev = this.settingsRev
     const work = async () => {
-      if (!(await this.reserve('summary'))) throw new LlmError('cap', 'cap')
+      if (!(await this.reserve('summary', 'summary'))) throw new LlmError('cap', 'cap')
       if (g !== this.gen || ac.signal.aborted) throw new LlmError('aborted', 'aborted')
       rev = this.settingsRev
       const raw = await this.deps.transport.complete(
         {
           kind: 'summary',
+          use: 'summary',
           system: SUMMARY_SYSTEM,
           user: summaryUserPrompt(job.base, job.excerpt),
           maxTokens: SUMMARY_MAX_TOKENS,
@@ -736,13 +738,15 @@ export class CueEngine {
     this.action = ac
     const id = `act-${++this.seq}`
     const base = { id, kind: 'action' as const, label, trigger: '' }
+    // 要約 runs on the summary AI, quick actions on the actions AI (SPEC §8.1).
+    const use = kind === 'summary' ? 'summary' : 'actions'
     const failed = (reason: LlmFailure) => {
       if (g === this.gen) this.deps.emit({ type: 'actionFailed', id, reason })
     }
     let rev = this.settingsRev
     try {
       // Inside try: a rejected/cancelled replacement still clears action state in finally.
-      if (!(await this.reserve('action'))) return failed(this.capped ? 'cap' : (this.blocked ?? 'config'))
+      if (!(await this.reserve('action', use))) return failed(this.capped ? 'cap' : (this.blocked ?? 'config'))
       if (g !== this.gen || ac.signal.aborted) return failed('aborted')
       this.streaming = true
       this.pushStatus()
@@ -752,6 +756,7 @@ export class CueEngine {
         await this.deps.transport.stream(
           {
             kind: 'action',
+            use,
             system: actionSystemPrompt(mode),
             user: actionUserPrompt(this.promptContext(), prompt),
             maxTokens: this.deps.caps().actionMaxTokens,
