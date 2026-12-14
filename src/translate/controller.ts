@@ -9,7 +9,7 @@ import {
   validateSettings,
   validateSttRecord,
 } from '../config'
-import { type AppDB, addUsage, usageOn } from '../db'
+import { type AppDB, takeDailyCall, usageOn } from '../db'
 import { type LensInput, toLensInput } from '../glasses/input'
 import { GlassesRenderer, type LensBridge } from '../glasses/renderer'
 import { testLlmConnection } from '../llm/check'
@@ -572,13 +572,9 @@ export class TranslateController implements AppController {
       const now = this.now()
       const cap = this.d.getSettings().caps.dailyCalls
       try {
-        const u = await usageOn(this.d.db, now)
-        if (u.llmCalls >= cap) {
-          this.todayCalls = u.llmCalls
-          return false
-        }
-        this.todayCalls = (await addUsage(this.d.db, now, 1, 0)).llmCalls
-        return true
+        const r = await takeDailyCall(this.d.db, now, cap)
+        this.todayCalls = r.row.llmCalls
+        return r.ok
       } catch {
         const day = new Date(now).toDateString()
         if (this.memCalls.day !== day) this.memCalls = { day, n: 0 }

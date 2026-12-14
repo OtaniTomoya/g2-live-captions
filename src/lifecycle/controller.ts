@@ -15,7 +15,6 @@ import { CueEngine, type CueEvent, type LensCue, type MinuteItem } from '../cues
 import { clockContext, cueSystemPrompt, cueUserPrompt, cueWireSchema, enabledTypes, parseCue } from '../cues/prompts'
 import {
   type AppDB,
-  addUsage,
   appendCues,
   appendMinutes,
   appendMinutesIfSaved,
@@ -33,7 +32,7 @@ import {
   type SegmentRow,
   type SessionState,
   sessionDetail,
-  usageOn,
+  takeDailyCall,
 } from '../db'
 import type { HistoryItem } from '../glasses/frame'
 import { type LensInput, toLensInput } from '../glasses/input'
@@ -1657,8 +1656,7 @@ export class LifecycleController implements AppController {
     if (pre !== null) return LLM_FAILURE_MESSAGE[pre]
     const now = this.now()
     try {
-      if ((await usageOn(this.d.db, now)).llmCalls >= settings.caps.dailyCalls) return LLM_FAILURE_MESSAGE.cap
-      await addUsage(this.d.db, now, 1, 0)
+      if (!(await takeDailyCall(this.d.db, now, settings.caps.dailyCalls)).ok) return LLM_FAILURE_MESSAGE.cap
     } catch {
       // Usage store unavailable: one request is still bounded.
     }

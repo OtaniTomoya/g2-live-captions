@@ -302,6 +302,21 @@ export async function addUsage(db: AppDB, at: number, calls: number, costUsd: nu
   })
 }
 
+/**
+ * Counts one LLM call for the day of `at` only if the day's count is below `cap`, in one transaction,
+ * so concurrent callers (a detached End catch-up, a new session, translation) cannot overshoot.
+ */
+export async function takeDailyCall(db: AppDB, at: number, cap: number): Promise<{ ok: boolean; row: UsageRow }> {
+  const day = localDay(at)
+  return db.transaction('rw', db.usage, async () => {
+    const cur = (await db.usage.get(day)) ?? { day, llmCalls: 0, costUsd: 0 }
+    if (cur.llmCalls >= cap) return { ok: false, row: cur }
+    const row = { ...cur, llmCalls: cur.llmCalls + 1 }
+    await db.usage.put(row)
+    return { ok: true, row }
+  })
+}
+
 export async function usageOn(db: AppDB, at: number): Promise<UsageRow> {
   const day = localDay(at)
   return (await db.usage.get(day)) ?? { day, llmCalls: 0, costUsd: 0 }

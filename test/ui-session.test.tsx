@@ -416,6 +416,24 @@ describe('session export (SPEC §11, Q14)', () => {
     expect(h.overlays.toasts.at(-1)?.message).toBe('コピーしました')
   })
 
+  it('detail open while the End catch-up runs: minutes saved later appear and reach the export', async () => {
+    const h = await openDetail()
+    await ion($('[data-testid="detail-tabs"]'), 'ionChange', { value: 'minutes' })
+    expect(top().textContent).toContain('議事録はありません')
+    await appendMinutesIfSaved(h.db, [{ sessionId: 's1', at: 1900, kind: 'todo', text: '資料を送る', answer: '' }])
+    await settle(30)
+    expect($('[data-testid="minute-list"]').textContent ?? '').toContain('資料を送る')
+    let copied = ''
+    setNav('share', undefined)
+    setNav('clipboard', {
+      writeText: async (t: string) => {
+        copied = t
+      },
+    })
+    await click($('[data-testid="export"]'))
+    expect(copied).toContain('資料を送る')
+  })
+
   it('detail 議事録 tab without items shows 議事録はありません', async () => {
     await openDetail()
     await ion($('[data-testid="detail-tabs"]'), 'ionChange', { value: 'minutes' })

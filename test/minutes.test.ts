@@ -28,6 +28,7 @@ import { actionItemText, actionsMenu, LENS_MENU, type LensContext, reduce, type 
 import { INITIAL_QUIET } from '../src/glasses/transcript-view'
 import { type LlmCall, LlmError, type LlmTransport } from '../src/llm/client'
 import { BUILTIN_MODES, type Mode } from '../src/modes'
+import { TranscriptStore } from '../src/transcript/store'
 import { sessionText } from '../src/ui/format'
 
 /** Live minutes (SPEC §18): engine, prompts, storage and the glasses screen. */
@@ -211,6 +212,38 @@ describe('engine (SPEC §18.2)', () => {
     expect(user).toContain('\nOther: D0')
     expect(user).not.toContain('(old) Other: D0')
     expect(user).toContain('- topic: 前回の話題')
+  })
+
+  it('a long final split into segments (TranscriptStore) keeps its tail after a fold of its head', async () => {
+    start()
+    t.replies.push(FOLD)
+    const store = new TranscriptStore((seg) => engine.onFinal(seg))
+    store.addFinal(`${'あ'.repeat(2000)}尾${'い'.repeat(499)}`, 'other', 0, 1000, T0 + 1)
+    await settle()
+    expect(t.of('summary')[0]?.user).not.toContain('尾')
+    expect(engine.endMinutesJob()?.lines.map((l) => l.text[0])).toEqual(['尾'])
+    store.addFinal('う'.repeat(1100), 'self', 1000, 2000, T0 + 1)
+    t.replies.push(FOLD)
+    await settle()
+    expect(t.of('summary')[1]?.user).toContain('\nOther: 尾')
+    expect(t.of('summary')[1]?.user).not.toContain('(old)')
+  })
+
+  it('End run and a cue request with one daily call left: only one reaches the provider', async () => {
+    start()
+    engine.onFinal({ text: 'あ'.repeat(120), speaker: 'self', at: T0 })
+    const job = engine.endMinutesJob()!
+    engine.stop()
+    await addUsage(db, Date.now(), caps.dailyCalls - 1, 0)
+    start({ sessionId: 's2' })
+    t.replies.push('{"minutes":[]}', '{"cue":null}')
+    const r = engine.runEndMinutes(job).catch((e: unknown) => e)
+    engine.onFinal({ text: '明日は何時に集合しますか？', speaker: 'other', at: T0 + 10 })
+    engine.onUtteranceEnd(T0 + 10)
+    await settle()
+    await r
+    expect(t.calls).toHaveLength(1)
+    expect((await usageOn(db, Date.now())).llmCalls).toBe(caps.dailyCalls)
   })
 
   it('End job: only for a persisted AI session with ≥ 100 new unfolded chars, cue state not off', () => {

@@ -1,3 +1,4 @@
+import { liveQuery } from 'dexie'
 import { useEffect, useState } from 'preact/hooks'
 import { type CueRow, type MinuteRow, type SegmentRow, type SessionRow, sessionDetail } from '../db'
 import { evValue, Page } from './common'
@@ -84,8 +85,10 @@ export function SessionDetailPage({ id }: { id: string }) {
   const env = useEnv()
   const [d, setD] = useState<Detail | null | undefined>(undefined)
   const [tab, setTab] = useState<'transcript' | 'cues' | 'minutes'>('transcript')
+  // Live: the detached End minutes catch-up (SPEC §18.2) can append rows after the page opened.
   useEffect(() => {
-    void sessionDetail(env.store.db, id).then(setD)
+    const sub = liveQuery(() => sessionDetail(env.store.db, id)).subscribe({ next: setD, error: () => {} })
+    return () => sub.unsubscribe()
   }, [id])
 
   if (d === undefined) return <Page title="会話" back={true} />

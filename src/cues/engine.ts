@@ -1,14 +1,13 @@
 import type { LlmUse, Settings } from '../config'
 import {
   type AppDB,
-  addUsage,
   appendCue,
   appendMinutes,
   type CueRow,
   type CueState,
   type MinuteRow,
   type Speaker,
-  usageOn,
+  takeDailyCall,
 } from '../db'
 import { LlmError, type LlmFailure, type LlmKind, type LlmTransport, realTimers, type Timers } from '../llm/client'
 import { CUE_LABEL, type CueType, hasEnabledCues, isCaptionsOnly, type Mode } from '../modes'
@@ -382,8 +381,7 @@ export class CueEngine {
     const pre = this.deps.transport.preflight('summary')
     if (pre !== null) throw new LlmError(pre, pre)
     const t = this.now()
-    if ((await usageOn(this.deps.db, t)).llmCalls >= this.deps.caps().dailyCalls) throw new LlmError('cap', 'cap')
-    await addUsage(this.deps.db, t, 1, 0)
+    if (!(await takeDailyCall(this.deps.db, t, this.deps.caps().dailyCalls)).ok) throw new LlmError('cap', 'cap')
     const ac = new AbortController()
     const timer = this.timers.setTimeout(() => ac.abort(), END_MINUTES_TIMEOUT_MS)
     try {
@@ -740,10 +738,9 @@ export class CueEngine {
       if (this.sessionCalls >= caps.sessionCalls) return this.setCapped(true)
       const t = this.now()
       try {
-        const used = (await usageOn(this.deps.db, t)).llmCalls
+        const taken = (await takeDailyCall(this.deps.db, t, caps.dailyCalls)).ok
         if (g !== this.gen) return false
-        if (used >= caps.dailyCalls) return this.setCapped(true)
-        await addUsage(this.deps.db, t, 1, 0)
+        if (!taken) return this.setCapped(true)
       } catch {
         // Usage store unavailable: the session cap still bounds cost.
       }
