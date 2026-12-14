@@ -510,6 +510,22 @@ describe('caps (A11)', () => {
     expect(engine.calls).toBe(1)
   })
 
+  it.each(['dailyCalls', 'sessionCalls'] as const)(
+    'checks a lower %s limit before committing the next action',
+    async (key) => {
+      startEngine()
+      await engine.runSummary()
+      db.usage.hook('updating', () => {
+        caps[key] = 1
+      })
+      await engine.runSummary()
+      expect(engine.calls).toBe(1)
+      expect(t.calls).toHaveLength(1)
+      expect(lastStatus()?.text).toBe(STATUS_TEXT.llmCap)
+      expect((await usageOn(db, Date.now())).llmCalls).toBe(1)
+    },
+  )
+
   it('a replacement action can still spend the last slot when the first is cancelled during reservation', async () => {
     caps.dailyCalls = 1
     startEngine()

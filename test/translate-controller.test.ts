@@ -9,7 +9,7 @@ import {
   parseSettings,
   type Settings,
 } from '../src/config'
-import { AppDB, usageOn } from '../src/db'
+import { AppDB, addUsage, usageOn } from '../src/db'
 import { LENS_TEXT } from '../src/glasses/strings'
 import { LLM_FAILURE_MESSAGE, LLM_TEST_OK, testLlmConnection } from '../src/llm/check'
 import { STATUS_TEXT } from '../src/status'
@@ -194,6 +194,45 @@ describe('TranslateController', () => {
     await c.dispose()
   })
 
+  it('uses a lower daily limit saved while the reservation write is pending', async () => {
+    const s = configured()
+    const { c, db, stt, setSettings, transport } = setup({ settings: { ...s, caps: { ...s.caps, dailyCalls: 2 } } })
+    await addUsage(db, Date.now(), 1, 0)
+    await c.start()
+    const lower = vi.fn(() => {
+      setSettings({ ...s, caps: { ...s.caps, dailyCalls: 1 } })
+    })
+    db.usage.hook('updating', lower)
+    stt().final('Hello.', 'en')
+    await settle()
+    expect(lower).toHaveBeenCalledTimes(1)
+    expect(transport.calls).toHaveLength(0)
+    expect((await usageOn(db, Date.now())).llmCalls).toBe(1)
+    expect(c.getTranslateState()).toMatchObject({ statusLine: STATUS_TEXT.llmCapTranslate, todayCalls: 1 })
+    await c.dispose()
+  })
+
+  it('a prior write error never masks later counts after stop, a provider check, or midnight', async () => {
+    const s = configured()
+    let now = new Date(2026, 11, 12, 23, 59).getTime()
+    const { c, db, stt, transport } = setup({ settings: s, now: () => now })
+    await c.start()
+    vi.spyOn(db.usage, 'put').mockRejectedValueOnce(new Error('full'))
+    stt().final('Hello.', 'en')
+    await settle()
+    expect(c.getTranslateState().statusLine).toBe(STATUS_TEXT.usageFailed)
+    await c.stop()
+    const result = await testLlmConnection(s.llmProviders[0]!, s, { db, transport, now: () => now })
+    expect(result.ok).toBe(true)
+    await settle()
+    expect(c.getTranslateState().todayCalls).toBe(1)
+    now += 120_000
+    await c.recover()
+    await settle()
+    expect(c.getTranslateState().todayCalls).toBe(0)
+    await c.dispose()
+  })
+
   it('does not start a fresh in-memory allowance when usage cannot be read or saved', async () => {
     const s = configured()
     const { c, stt, transport, db } = setup({ settings: { ...s, caps: { ...s.caps, dailyCalls: 1 } } })
@@ -205,7 +244,7 @@ describe('TranslateController', () => {
     expect(c.getTranslateState()).toMatchObject({
       statusLine: STATUS_TEXT.usageFailed,
       running: true,
-      todayCalls: null,
+      todayCalls: 0,
     })
     expect(c.getTranslateState().pairs[0]).toMatchObject({
       state: 'failed',
@@ -217,11 +256,13 @@ describe('TranslateController', () => {
     expect(transport.calls).toHaveLength(1)
     expect(c.getTranslateState().todayCalls).toBe(1)
     expect(c.getTranslateState().statusLine).not.toBe(STATUS_TEXT.usageFailed)
-    vi.spyOn(db.usage, 'get').mockRejectedValueOnce(new Error('private usage read error'))
+    const read = vi.spyOn(db.usage, 'get').mockRejectedValue(new Error('private usage read error'))
     stt().final('Third.', 'en')
     await settle()
     expect(c.getTranslateState().statusLine).toBe(STATUS_TEXT.usageFailed)
     expect(JSON.stringify(c.getTranslateState())).not.toContain('private usage')
+    expect(c.getTranslateState().todayCalls).toBeNull()
+    read.mockRestore()
     stt().final('Fourth.', 'en')
     await settle()
     expect(c.getTranslateState()).toMatchObject({ statusLine: STATUS_TEXT.llmCapTranslate, todayCalls: 1 })

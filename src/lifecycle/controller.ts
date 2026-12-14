@@ -1534,6 +1534,7 @@ export class LifecycleController implements AppController {
     const r = await (this.d.testLlm ?? testLlmConnection)(record, this.d.getSettings(), {
       db: this.d.db,
       now: this.now,
+      dailyCap: () => this.d.getSettings().caps.dailyCalls,
     })
     if (!r.ok) return { ok: false, message: r.message }
     return r.note ? { ok: true, message: r.message, note: r.note } : { ok: true, message: r.message }
@@ -1691,7 +1692,7 @@ export class LifecycleController implements AppController {
     const pre = this.transport.preflight('cues')
     if (pre !== null) return LLM_FAILURE_MESSAGE[pre]
     const now = this.now()
-    const denied = await reserveCheck(this.d.db, now, this.d.getSettings().caps.dailyCalls, signal)
+    const denied = await reserveCheck(this.d.db, this.now, () => this.d.getSettings().caps.dailyCalls, signal)
     if (denied) return denied
     const active = this.d.getModes().find((m) => m.id === settings.activeModeId)
     const mode = active && hasEnabledCues(active) ? active : (BUILTIN_MODES[0] as Mode)

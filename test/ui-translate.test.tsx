@@ -139,7 +139,7 @@ describe('full app phone UI: 翻訳 tab', () => {
     await click($('[data-testid="nav-caps"]'))
     const clock = vi.spyOn(Date, 'now').mockReturnValue(new Date(2026, 11, 10, 23, 59).getTime())
     try {
-      await takeDailyCall(h.db, Date.now(), 1)
+      await takeDailyCall(h.db, Date.now, () => 1)
       document.dispatchEvent(new Event('visibilitychange'))
       await h.translate.recover() // main.ts forwards visibilitychange to both controllers.
       await settle(20)
@@ -166,7 +166,7 @@ describe('full app phone UI: 翻訳 tab', () => {
     stt?.final('Good morning.', 'en')
     await settle(20)
     expect($('[data-testid="tr-status"]').textContent).toBe(STATUS_TEXT.usageFailed)
-    expect(document.body.textContent).toContain('今日のAI呼び出し 確認できません')
+    expect(document.body.textContent).toContain('今日のAI呼び出し 0 /')
     expect(document.querySelector('[data-testid="tr-retry"]')).toBeNull()
     stt?.emit({ type: 'status', status: { kind: 'gaveUp', reason: STT_REASON.gaveUp } })
     await settle()

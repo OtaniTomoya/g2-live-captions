@@ -182,28 +182,54 @@ describe('sessions', () => {
 })
 
 describe('usage + delete all', () => {
+  const oneSlot = (at: number, signal?: AbortSignal) =>
+    takeDailyCall(
+      db,
+      () => at,
+      () => 1,
+      signal,
+    )
+
   it('a cancelled reservation rolls back even if cancellation arrives while writing', async () => {
     const controller = new AbortController()
     db.usage.hook('creating', () => {
       controller.abort()
     })
-    await expect(takeDailyCall(db, 0, 1, controller.signal)).rejects.toThrow()
+    await expect(oneSlot(0, controller.signal)).rejects.toThrow()
     expect((await usageOn(db, 0)).llmCalls).toBe(0)
   })
 
   it('a corrupt counter cannot grant calls or be replaced by a new allowance', async () => {
     const day = localDay(0)
     await db.usage.put({ day, llmCalls: -1, costUsd: 0 })
-    await expect(takeDailyCall(db, 0, 1)).rejects.toThrow()
+    await expect(oneSlot(0)).rejects.toThrow()
     expect((await db.usage.get(day))?.llmCalls).toBe(-1)
   })
 
   it('concurrent callers share the last slot and a different day cannot reset it', async () => {
     const at = new Date(2026, 11, 14, 23, 59).getTime()
-    const slots = await Promise.all(Array.from({ length: 4 }, () => takeDailyCall(db, at, 1)))
+    const slots = await Promise.all(Array.from({ length: 4 }, () => oneSlot(at)))
     expect(slots.filter((r) => r.ok)).toHaveLength(1)
-    expect((await takeDailyCall(db, at + 120_000, 1)).ok).toBe(true)
-    expect((await takeDailyCall(db, at, 1)).ok).toBe(false)
+    expect((await oneSlot(at + 120_000)).ok).toBe(true)
+    expect((await oneSlot(at)).ok).toBe(false)
+  })
+
+  it('never loops or spends a slot if the clock changes again during the one local retry', async () => {
+    let now = new Date(2026, 11, 14, 12).getTime()
+    let attempts = 0
+    db.usage.hook('creating', () => {
+      attempts++
+      now += 86_400_000
+    })
+    await expect(
+      takeDailyCall(
+        db,
+        () => now,
+        () => 1,
+      ),
+    ).rejects.toThrow()
+    expect(attempts).toBe(2)
+    expect(await db.usage.count()).toBe(0)
   })
 
   it('accumulates per local day', async () => {

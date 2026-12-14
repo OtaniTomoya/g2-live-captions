@@ -32,9 +32,14 @@ export const LLM_EFFORT_UNSUPPORTED = 'このモデルは考える量の指定�
 export const LLM_TEST_MAX_TOKENS = 16
 
 /** Both phone checks spend one daily call after configuration has passed. */
-export async function reserveCheck(db: AppDB, at: number, cap: number, signal?: AbortSignal): Promise<string | null> {
+export async function reserveCheck(
+  db: AppDB,
+  now: () => number,
+  cap: () => number,
+  signal?: AbortSignal,
+): Promise<string | null> {
   try {
-    const { ok } = await takeDailyCall(db, at, cap, signal)
+    const { ok } = await takeDailyCall(db, now, cap, signal)
     if (signal?.aborted) return LLM_FAILURE_MESSAGE.aborted
     return ok ? null : LLM_FAILURE_MESSAGE.cap
   } catch {
@@ -56,7 +61,13 @@ export function withActiveLlm(settings: Settings, record: LlmRecord): Settings {
 export async function testLlmConnection(
   record: LlmRecord,
   settings: Settings,
-  opts: TransportOptions & { db: AppDB; now?: () => number; signal?: AbortSignal; transport?: LlmTransport },
+  opts: TransportOptions & {
+    db: AppDB
+    now?: () => number
+    dailyCap?: () => number
+    signal?: AbortSignal
+    transport?: LlmTransport
+  },
 ): Promise<{ readonly ok: boolean; readonly message: string; readonly note?: string }> {
   const s = withActiveLlm(settings, record)
   let effortUnsupported = false
@@ -74,7 +85,12 @@ export async function testLlmConnection(
       : { ok: true, message: LLM_TEST_OK }
   const pre = transport.preflight()
   if (pre !== null) return { ok: false, message: LLM_FAILURE_MESSAGE[pre] }
-  const denied = await reserveCheck(opts.db, opts.now?.() ?? Date.now(), settings.caps.dailyCalls, opts.signal)
+  const denied = await reserveCheck(
+    opts.db,
+    opts.now ?? Date.now,
+    opts.dailyCap ?? (() => settings.caps.dailyCalls),
+    opts.signal,
+  )
   if (denied) return { ok: false, message: denied }
   try {
     await transport.complete(

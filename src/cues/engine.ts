@@ -401,7 +401,7 @@ export class CueEngine {
     const pre = this.deps.transport.preflight('summary')
     if (pre !== null) throw new LlmError(pre)
     const t = this.now()
-    const usage = await takeDailyCall(this.deps.db, t, this.deps.caps().dailyCalls).catch(() => {
+    const usage = await takeDailyCall(this.deps.db, this.now, () => this.deps.caps().dailyCalls).catch(() => {
       throw new DailyUsageError()
     })
     if (!usage.ok) throw new LlmError('cap')
@@ -763,11 +763,14 @@ export class CueEngine {
         this.fail(kind, use, new LlmError(pre))
         return pre
       }
-      const caps = this.deps.caps()
-      if (this.sessionCalls >= caps.sessionCalls) return deny('cap')
+      const available = () => {
+        const caps = this.deps.caps()
+        return this.sessionCalls >= caps.sessionCalls ? 0 : caps.dailyCalls
+      }
+      if (!available()) return deny('cap')
       let taken: boolean
       try {
-        taken = (await takeDailyCall(this.deps.db, this.now(), caps.dailyCalls, signal)).ok
+        taken = (await takeDailyCall(this.deps.db, this.now, available, signal)).ok
       } catch {
         return cancelled() ? 'aborted' : deny('usage')
       }

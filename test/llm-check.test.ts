@@ -57,6 +57,21 @@ describe('testLlmConnection (SPEC §8)', () => {
     expect((await usageOn(db, 0)).llmCalls).toBe(1)
   })
 
+  it('rechecks the local day when a provider test crosses midnight during reservation', async () => {
+    const { s, r } = settingsWith(FAKE_LLM_KEY)
+    const day1 = new Date(2026, 11, 14, 23, 59).getTime()
+    const day2 = day1 + 120_000
+    let now = day1
+    db.usage.hook('creating', () => {
+      now = day2
+    })
+    const fetch = vi.fn(async () => chatOk('OK'))
+    expect((await testLlmConnection(r, s, { db, fetch, now: () => now })).ok).toBe(true)
+    expect((await usageOn(db, day1)).llmCalls).toBe(0)
+    expect((await usageOn(db, day2)).llmCalls).toBe(1)
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
   it('a closed database blocks the test without assuming the device is out of space', async () => {
     const { s, r } = settingsWith(FAKE_LLM_KEY)
     const fetch = vi.fn(async () => chatOk('OK'))

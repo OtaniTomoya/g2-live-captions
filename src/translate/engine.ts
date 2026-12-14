@@ -82,10 +82,6 @@ export class TranslationEngine {
     return this.list
   }
 
-  get usageFailed(): boolean {
-    return this.blocked === 'usage'
-  }
-
   get inFlightCount(): number {
     return this.inFlight.size
   }

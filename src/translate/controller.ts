@@ -220,7 +220,7 @@ export class TranslateController implements AppController {
       statusLine: picked?.status.text ?? '',
       statusSeverity: picked?.status.severity ?? null,
       sttError: this.board.stt?.severity === 'error',
-      todayCalls: this.engine.usageFailed ? null : this.todayCalls,
+      todayCalls: this.todayCalls,
     }
   }
 
@@ -572,10 +572,16 @@ export class TranslateController implements AppController {
         const pre = transport.preflight('translate')
         if (pre !== null) throw new LlmError(pre)
       }
-      const cap = this.d.getSettings().caps.dailyCalls
-      const r = await takeDailyCall(this.d.db, this.now(), cap, signal, validate)
-      this.usage.refreshIfNeeded()
-      return r.ok
+      const cap = () => this.d.getSettings().caps.dailyCalls
+      try {
+        const r = await takeDailyCall(this.d.db, this.now, cap, signal, validate)
+        this.usage.refreshIfNeeded()
+        return r.ok
+      } catch (e) {
+        // A failed write need not prevent reading the total. Only the watcher owns that value.
+        if (!signal.aborted && !(e instanceof LlmError)) this.usage.refresh()
+        throw e
+      }
     })
     this.reserveChain = p.catch(() => {})
     return p
@@ -587,6 +593,7 @@ export class TranslateController implements AppController {
     const r = await (this.d.testLlm ?? testLlmConnection)(record, this.d.getSettings(), {
       db: this.d.db,
       now: this.now,
+      dailyCap: () => this.d.getSettings().caps.dailyCalls,
     })
     if (!r.ok) return { ok: false, message: r.message }
     return r.note ? { ok: true, message: r.message, note: r.note } : { ok: true, message: r.message }

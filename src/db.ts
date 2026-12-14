@@ -307,14 +307,14 @@ export async function addUsage(db: AppDB, at: number, calls: number, costUsd: nu
   })
 }
 
-/**
- * Counts one LLM call for the day of `at` only if the day's count is below `cap`, in one transaction,
- * so concurrent callers (a detached End catch-up, a new session, translation) cannot overshoot.
- */
+/** A day change or a lowered cap invalidates a pending write. Not a storage failure. */
+class AllowanceChanged extends Error {}
+
+/** Check and increment together, including callers sharing the last slot across controllers. */
 export async function takeDailyCall(
   db: AppDB,
-  at: number,
-  cap: number,
+  now: () => number,
+  cap: () => number,
   signal?: AbortSignal,
   validate?: () => void,
 ): Promise<{ ok: boolean; row: UsageRow }> {
@@ -322,17 +322,27 @@ export async function takeDailyCall(
     signal?.throwIfAborted()
     validate?.()
   }
-  return db.transaction('rw', db.usage, async () => {
-    check()
-    const cur = await usageOn(db, at)
-    check()
-    if (cur.llmCalls >= cap) return { ok: false, row: cur }
-    const row = { ...cur, llmCalls: cur.llmCalls + 1 }
-    await db.usage.put(row)
-    // A cancellation while writing must reject inside the transaction to undo the put.
-    check()
-    return { ok: true, row }
-  })
+  const attempt = () =>
+    db.transaction('rw', db.usage, async () => {
+      check()
+      const cur = await usageOn(db, now())
+      check()
+      if (localDay(now()) !== cur.day) throw new AllowanceChanged()
+      if (cur.llmCalls >= cap()) return { ok: false, row: cur }
+      const row = { ...cur, llmCalls: cur.llmCalls + 1 }
+      await db.usage.put(row)
+      // Throw inside the transaction so changes observed while writing roll the put back.
+      check()
+      if (localDay(now()) !== row.day || row.llmCalls > cap()) throw new AllowanceChanged()
+      return { ok: true, row }
+    })
+  try {
+    return await attempt()
+  } catch (e) {
+    // Retry only the local reservation, once, after the first transaction aborted.
+    if (e instanceof AllowanceChanged) return attempt()
+    throw e
+  }
 }
 
 export async function usageOn(db: AppDB, at: number): Promise<UsageRow> {
@@ -369,6 +379,7 @@ export function watchDailyUsage(db: AppDB, now: () => number, update: (row: Usag
   }
   restart()
   return {
+    refresh: restart,
     refreshIfNeeded() {
       if (unavailable || day !== localDay(now())) restart()
     },
