@@ -55,6 +55,22 @@ describe('LensDriver', () => {
     expect(lens.screen.kind).toBe('session')
   })
 
+  it('議事録 screen opened empty: the first batch opens on its newest item, index in range', () => {
+    lens.live(session)
+    lens.input({ kind: 'scrollUp' })
+    lens.input({ kind: 'click', listIndex: session.actions.findIndex((a) => a.kind === 'minutes') })
+    expect(text()).toContain('まだ議事録はありません')
+    lens.setMinutes([
+      { kind: 'topic', text: '最初の話題', answer: '' },
+      { kind: 'qa', text: '次の質問', answer: '' },
+    ])
+    expect(lens.screen).toEqual({ kind: 'minutes', index: 0 })
+    expect(text()).toContain('［質問］次の質問')
+    expect(text()).toContain('1/2')
+    lens.input({ kind: 'scrollDown' })
+    expect(text()).toContain('［話題］最初の話題')
+  })
+
   it('captions show finals and the partial; 字幕を消す clears them after the quiet time', () => {
     display = { ...display, clearAfterQuietSec: 5 }
     lens.live(session)

@@ -135,10 +135,12 @@ export class LensDriver {
 
   /** Oldest first, as the session keeps them; an open minutes screen keeps its item (SPEC §18.5). */
   setMinutes(items: readonly LensMinute[]): void {
-    const added = items.length - this.minutes.length
+    const shown = this.minutes.length
+    const added = items.length - shown
     this.minutes = [...items].reverse()
     const s = this.lens.screen
-    if (s.kind === 'minutes' && added > 0)
+    // An empty screen showed no item, so the first batch opens on the newest (index stays 0).
+    if (s.kind === 'minutes' && added > 0 && shown > 0)
       this.lens = { ...this.lens, screen: { kind: 'minutes', index: s.index + added } }
     this.render()
   }
