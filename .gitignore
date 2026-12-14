@@ -1,0 +1,22 @@
+# deps / build
+node_modules/
+dist/
+*.ehpk
+*.tsbuildinfo
+coverage/
+
+# secrets: never commit API keys or local config
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+secrets.*
+local.settings.*
+
+# OS / editor
+.DS_Store
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.log
