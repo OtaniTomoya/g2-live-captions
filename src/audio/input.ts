@@ -209,11 +209,14 @@ export type MicState =
   | { readonly kind: 'noAudio'; readonly source: MicSource }
   /** Open failed after retries (§10 micError). */
   | { readonly kind: 'error'; readonly source: MicSource }
+  /** Close not confirmed after retries: the mic may still be open; the next stop()/start() closes again. */
+  | { readonly kind: 'closeError' }
 
 /** Status line for the `mic` source (SPEC §5.7, §5.8). null = nothing to report. */
 export function micStatusLine(s: MicState): Status | null {
   if (s.kind === 'noAudio') return { severity: 'warn', text: STATUS_TEXT.noAudio }
   if (s.kind === 'error') return { severity: 'error', text: STATUS_TEXT.micError }
+  if (s.kind === 'closeError') return { severity: 'error', text: STATUS_TEXT.micCloseError }
   return null
 }
 
@@ -242,6 +245,11 @@ export class AudioInput {
   private source: MicSource = 'glasses'
   /** Bridge audioControl calls run strictly in order, so a stale open can never land after a close. */
   private chain: Promise<unknown> = Promise.resolve()
+  /**
+   * Mic possibly open, as of the last bridge call in `chain` order: set when an open is issued
+   * (an open that returns false leaves it closed), cleared only by a close that returns true.
+   */
+  private mayBeOpen = false
 
   constructor(
     private readonly bridge: MicBridge,
@@ -267,7 +275,7 @@ export class AudioInput {
     this.run?.abort()
     const run = new AbortController()
     this.run = run
-    await this.release()
+    await this.release(run.signal)
     if (run.signal.aborted) return false
     this.source = source
     this.setState({ kind: 'opening', source })
@@ -293,27 +301,47 @@ export class AudioInput {
     return this.start(source)
   }
 
+  /**
+   * Closes the mic. `off` only once the bridge confirmed the close; otherwise retries (§10, same
+   * schedule as open) and ends in `closeError`, and a later stop()/start() tries again.
+   */
   async stop(): Promise<void> {
     this.run?.abort()
+    const run = new AbortController()
+    this.run = run
+    const closed = await this.release(run.signal)
+    if (run.signal.aborted) return
     this.run = null
-    await this.release()
-    this.setState({ kind: 'off' })
+    this.setState(closed ? { kind: 'off' } : { kind: 'closeError' })
   }
 
-  /** Unsubscribes, stops the watchdog and closes the mic if it may be open. */
-  private async release(): Promise<void> {
-    const mayBeOpen = this.state.kind === 'on' || this.state.kind === 'noAudio' || this.state.kind === 'opening'
+  /**
+   * Unsubscribes, stops the watchdog and closes the mic if it may be open: first try + MIC_RETRIES
+   * retries, MIC_RETRY_DELAY_MS apart. Returns true when the mic is known closed.
+   */
+  private async release(signal: AbortSignal): Promise<boolean> {
     this.watchdog.stop()
     this.unsub?.()
     this.unsub = null
     this.decoder.reset()
-    if (mayBeOpen) await this.control(false)
+    for (let attempt = 0; attempt <= MIC_RETRIES; attempt++) {
+      if (attempt > 0) await sleep(MIC_RETRY_DELAY_MS, signal)
+      if (signal.aborted) return false
+      if (await this.control(false)) return true
+    }
+    return false
   }
 
+  /** Serialized bridge call. A close is skipped (true) when the mic is known closed at its turn. */
   private control(open: boolean, source?: MicSource): Promise<boolean> {
     const p = this.chain.then(async () => {
+      if (!open && !this.mayBeOpen) return true
+      if (open) this.mayBeOpen = true
       try {
-        return open ? await this.bridge.audioControl(true, source) : await this.bridge.audioControl(false)
+        const ok = open ? await this.bridge.audioControl(true, source) : await this.bridge.audioControl(false)
+        if (open && ok === false) this.mayBeOpen = false
+        if (!open && ok === true) this.mayBeOpen = false
+        return ok === true
       } catch {
         return false
       }

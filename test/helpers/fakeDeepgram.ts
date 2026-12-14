@@ -23,6 +23,18 @@ export class FakeSocket {
   json: unknown[] = []
   connectCalls = 0
   closed = false
+  reconnects = 0
+  /** Stand-in for the SDK's ReconnectingWebSocket (`socket.socket`): backpressure + reconnect. */
+  readonly socket = {
+    bufferedAmount: 0,
+    /** Like ws.mjs reconnect(): _disconnect emits a synthetic close (no shouldReconnect), then reconnects. */
+    reconnect: () => {
+      this.reconnects++
+      this.readyState = 0
+      this.socket.bufferedAmount = 0
+      this.handlers.close?.({ code: 1000 })
+    },
+  }
 
   constructor(
     readonly args: Record<string, unknown> & {
@@ -42,9 +54,12 @@ export class FakeSocket {
     this.connectCalls++
     return this
   }
+  /** When true, sent bytes stay in bufferedAmount (stalled uplink). */
+  stalled = false
   sendMedia(b: Uint8Array): void {
     if (this.readyState !== 1) throw new Error('Socket is not open.')
     this.sent.push(new Uint8Array(b))
+    if (this.stalled) this.socket.bufferedAmount += b.byteLength
   }
   sendKeepAlive(m: unknown): void {
     if (this.readyState !== 1) throw new Error('Socket is not open.')

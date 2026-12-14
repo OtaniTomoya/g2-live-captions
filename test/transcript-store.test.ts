@@ -124,6 +124,42 @@ describe('caption lines (SPEC §5.5)', () => {
   it('splitSentences keeps enders', () => {
     expect(splitSentences('はい。そうですか？ ok!')).toEqual(['はい。', 'そうですか？', 'ok!'])
   })
+
+  it('hidden self finals do not push the visible other line out of the window', () => {
+    const s = new TranscriptStore()
+    add(s, '相手の発言です。', 'other')
+    for (let i = 0; i < 100; i++) add(s, `自分${i}。`, 'self')
+    expect(s.captionLines({ hideSelf: true }).map((l) => [l.speaker, l.text])).toEqual([['other', '相手の発言です。']])
+    expect(s.captionLines({ hideSelf: true, maxLines: 3 })).toHaveLength(1)
+  })
+
+  it('a sentence merged from many finals is never cut at the window start', () => {
+    const s = new TranscriptStore()
+    for (const t of ['一', '二', '三', '四', '五。']) add(s, t)
+    add(s, '次。')
+    expect(s.captionLines({ maxLines: 2 }).map((l) => l.text)).toEqual(['一二三四五。', '次。'])
+  })
+
+  it('ASCII period and ellipsis end sentences like 。 (one terminator set)', () => {
+    const s = new TranscriptStore()
+    add(s, 'Hello. How are you?')
+    expect(s.captionLines().map((l) => l.text)).toEqual(['Hello.', 'How are you?'])
+    add(s, 'えっと…')
+    add(s, 'それで')
+    expect(
+      s
+        .captionLines()
+        .map((l) => l.text)
+        .slice(-2),
+    ).toEqual(['えっと…', 'それで'])
+  })
+
+  it('splitSentences: decimals and dotted abbreviations stay whole; terminator runs and closers stay attached', () => {
+    expect(splitSentences('It costs 3.5 dollars. OK')).toEqual(['It costs 3.5 dollars.', 'OK'])
+    expect(splitSentences('U.S.A is big.')).toEqual(['U.S.A is big.'])
+    expect(splitSentences('本当？！「はい。」次')).toEqual(['本当？！', '「はい。」', '次'])
+    expect(splitSentences('Wait... what')).toEqual(['Wait...', 'what'])
+  })
 })
 
 describe('cue engine accessors (SPEC §6)', () => {

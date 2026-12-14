@@ -25,6 +25,12 @@ const SDK_RECONNECT_ATTEMPTS = 50
 export const CONNECT_TIMEOUT_S = 10
 /** Send KeepAlive when no audio was sent for this long while open (Deepgram idles out ~10 s). */
 export const KEEPALIVE_MS = 4_000
+/**
+ * Uplink backpressure: audio the native socket may hold unsent (bytes), same 5 s budget as the
+ * connecting queue (PcmQueue). Past it the uplink counts as stalled: the frame is dropped and the
+ * connection is recycled (§9), so captions never fall further behind than this.
+ */
+export const MAX_BUFFERED_BYTES = 5 * SAMPLE_RATE * 2
 /** Speaker/time timeline kept for this much audio per connection. */
 const TIMELINE_KEEP_S = 300
 
@@ -178,6 +184,7 @@ class DeepgramStt implements SttEngine {
   private readonly timeline = new AudioTimeline()
   private pendingUtterance = false
   private partialShown = false
+  private stallDropped = 0
 
   constructor(
     private readonly record: SttSettings,
@@ -186,7 +193,7 @@ class DeepgramStt implements SttEngine {
   ) {}
 
   get droppedFrames(): number {
-    return this.queue.dropped
+    return this.queue.dropped + this.stallDropped
   }
 
   async start(): Promise<void> {
@@ -208,6 +215,11 @@ class DeepgramStt implements SttEngine {
 
   push(frame: PcmFrame): void {
     if (this.state === 'open' && this.socket?.readyState === 1) {
+      if (bufferedBytes(this.socket) > MAX_BUFFERED_BYTES) {
+        this.stallDropped++
+        this.recycleStalled(this.socket)
+        return
+      }
       this.flushQueue()
       this.send(frame)
       return
@@ -455,6 +467,20 @@ class DeepgramStt implements SttEngine {
     this.emit({ type: 'partial', text: '', speaker: 'unknown', startMs: now, endMs: now })
   }
 
+  /**
+   * Stalled uplink: drop what the socket holds and reconnect through the SDK. Its synthetic
+   * close runs onSdkClose → endCycle (counted by the §9 budget, status `reconnecting`); frames
+   * then wait in the bounded queue until the next open.
+   */
+  private recycleStalled(socket: LiveSocket): void {
+    try {
+      socket.socket.reconnect()
+    } catch {
+      // Fall through: the state check below forces the cycle end.
+    }
+    if (this.state === 'open' && this.socket === socket) this.endCycle(this.gen)
+  }
+
   private flushQueue(): void {
     if (this.queue.length === 0) return
     for (const f of this.queue.drain()) this.send(f)
@@ -484,6 +510,12 @@ class DeepgramStt implements SttEngine {
   private status(s: SttStatus): void {
     this.emit({ type: 'status', status: s })
   }
+}
+
+/** Bytes queued on the SDK socket and its native WebSocket but not yet transmitted. */
+function bufferedBytes(socket: LiveSocket): number {
+  const n = socket.socket?.bufferedAmount
+  return typeof n === 'number' && Number.isFinite(n) ? n : 0
 }
 
 function safeClose(socket: LiveSocket): void {
@@ -519,12 +551,19 @@ export async function testSttConnection(
   const abort = new AbortController()
   let socket: LiveSocket | null = null
   let timer: ReturnType<typeof setTimeout> | null = null
+  let closeTimer: ReturnType<typeof setTimeout> | null = null
+  let settled = false
   const fail = (kind: 'auth' | 'network' | 'timeout'): SttTestResult => ({
     result: kind,
     message: STT_TEST_MESSAGE[kind],
   })
   try {
-    return await new Promise<SttTestResult>((resolve) => {
+    return await new Promise<SttTestResult>((resolvePromise) => {
+      const resolve = (r: SttTestResult) => {
+        if (settled) return
+        settled = true
+        resolvePromise(r)
+      }
       timer = setTimeout(() => resolve(fail('timeout')), timeoutMs)
       createClientFn(target)
         .listen.v1.connect({
@@ -549,13 +588,20 @@ export async function testSttConnection(
             resolve({ result: 'ok', message: STT_TEST_MESSAGE.ok })
           })
           s.on('error', (e) => resolve(classify(e, online())))
-          s.on('close', () => resolve(classifyClose(online())))
+          // The SDK's error path (handshake failure, TIMEOUT) emits a synthetic close right before
+          // the error, so a close decides only after a turn of the event loop: the error, if any,
+          // classifies the failure first.
+          s.on('close', () => {
+            if (settled || closeTimer !== null) return
+            closeTimer = setTimeout(() => resolve(classifyClose(online())), 0)
+          })
           s.connect()
         })
         .catch(() => resolve(online() ? fail('auth') : fail('network')))
     })
   } finally {
     if (timer !== null) clearTimeout(timer)
+    if (closeTimer !== null) clearTimeout(closeTimer)
     abort.abort()
     if (socket) safeClose(socket)
   }

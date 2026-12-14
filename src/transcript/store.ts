@@ -53,20 +53,37 @@ export interface StoreLimits {
 
 export const DEFAULT_LIMITS: StoreLimits = { maxSegments: 1000, maxChars: 100_000, maxSegmentChars: 2000 }
 
-const SENTENCE_END = /[。．！？!?.…]$/
+/** Sentence terminators (§5.5): one set for splitting and for "line has a sentence end". */
+const TERMINATORS = '。．！？!?.…'
+/** Closing quotes/brackets that stay with the sentence they end (「はい。」). */
+const CLOSERS = '」』）)"\'”’'
+const SENTENCE_END = new RegExp(`[${TERMINATORS}][${CLOSERS}]*$`)
 
 const displaySpeaker = (s: Speaker): 'self' | 'other' => (s === 'self' ? 'self' : 'other')
 
-/** Splits text after sentence enders, keeping them (「…か？」「はい。」). */
+/**
+ * Splits text after sentence terminators, keeping them with any run of further terminators and
+ * closers (「本当？！」「はい。」). ASCII `.` ends a sentence only before whitespace or the end, so
+ * `3.5` and `U.S.A` stay whole.
+ */
 export function splitSentences(text: string): string[] {
+  const chars = [...text]
   const out: string[] = []
   let cur = ''
-  for (const ch of text) {
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i] as string
     cur += ch
-    if ('。．！？!?'.includes(ch)) {
-      out.push(cur)
-      cur = ''
-    }
+    if (!TERMINATORS.includes(ch)) continue
+    let j = i + 1
+    while (j < chars.length && (TERMINATORS.includes(chars[j] as string) || CLOSERS.includes(chars[j] as string))) j++
+    const run = chars.slice(i + 1, j)
+    const next = chars[j]
+    const lastTerm = [ch, ...run].filter((c) => TERMINATORS.includes(c)).at(-1)
+    if (lastTerm === '.' && next !== undefined && !/\s/.test(next)) continue
+    cur += run.join('')
+    i = j - 1
+    out.push(cur)
+    cur = ''
   }
   if (cur !== '') out.push(cur)
   return out.map((s) => s.trim()).filter((s) => s !== '')
@@ -219,10 +236,22 @@ export class TranscriptStore {
    * Logical caption lines (§5.5): a new line per sentence and per speaker change; unknown shown
    * as other; `hideSelf` drops self finals/partial from display only. The partial continues the
    * last line when same speaker and that line has no sentence end; else it starts its own line.
-   * Returns at most `maxLines` newest lines.
+   * Returns at most `maxLines` newest lines, each complete: the window of finals grows backward
+   * until it yields more than `maxLines` visible lines (so the first kept line starts at a
+   * boundary inside the window) or reaches the oldest final.
    */
   captionLines(opts: { hideSelf?: boolean; maxLines?: number } = {}): CaptionLine[] {
-    const maxLines = opts.maxLines ?? 50
+    const maxLines = Math.max(1, opts.maxLines ?? 50)
+    const hideSelf = opts.hideSelf === true
+    for (let n = maxLines * 2; ; n *= 2) {
+      const start = Math.max(0, this.segments.length - n)
+      const lines = this.buildLines(start, hideSelf)
+      if (start === 0 || lines.length > maxLines) return lines.slice(-maxLines)
+    }
+  }
+
+  /** Caption lines built from segments[start..] plus the partial (see captionLines). */
+  private buildLines(start: number, hideSelf: boolean): CaptionLine[] {
     type L = { speaker: 'self' | 'other'; text: string; partial: string; gapBefore: boolean; closed: boolean }
     const lines: L[] = []
     let gi = 0
@@ -234,14 +263,12 @@ export class TranscriptStore {
         gi++
       }
     }
-    // Only the tail matters; walk enough segments to fill maxLines (each yields ≥ 1 line part).
-    const start = Math.max(0, this.segments.length - maxLines * 2)
     while (gi < gaps.length && (gaps[gi]?.afterId ?? 0) < (this.segments[start]?.id ?? Number.POSITIVE_INFINITY) - 1)
       gi++
     for (let i = start; i < this.segments.length; i++) {
       const seg = this.segments[i] as Segment
       takeGaps(seg.id)
-      if (opts.hideSelf && seg.speaker === 'self') continue
+      if (hideSelf && seg.speaker === 'self') continue
       const sp = displaySpeaker(seg.speaker)
       for (const sentence of splitSentences(seg.text)) {
         const last = lines[lines.length - 1]
@@ -255,7 +282,7 @@ export class TranscriptStore {
     }
     takeGaps(Number.POSITIVE_INFINITY)
     const p = this.partialText
-    if (p && !(opts.hideSelf && p.speaker === 'self')) {
+    if (p && !(hideSelf && p.speaker === 'self')) {
       const sp = displaySpeaker(p.speaker)
       const last = lines[lines.length - 1]
       if (last && !last.closed && last.speaker === sp && !pendingGap) last.partial = joiner(last.text, p.text) + p.text
@@ -264,9 +291,7 @@ export class TranscriptStore {
       // Trailing gap with nothing after it yet: shown before the next line.
       lines.push({ speaker: 'other', text: '', partial: '', gapBefore: true, closed: true })
     }
-    return lines
-      .slice(-maxLines)
-      .map(({ speaker, text, partial, gapBefore }) => ({ speaker, text, partial, gapBefore }))
+    return lines.map(({ speaker, text, partial, gapBefore }) => ({ speaker, text, partial, gapBefore }))
   }
 
   toJSON(): TranscriptSnapshot {

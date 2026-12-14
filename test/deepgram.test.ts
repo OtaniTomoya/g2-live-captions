@@ -6,6 +6,7 @@ import {
   connectArgs,
   createDeepgramStt,
   KEEPALIVE_MS,
+  MAX_BUFFERED_BYTES,
   normalizeText,
   sdkTarget,
   testSttConnection,
@@ -240,6 +241,45 @@ describe('audio path', () => {
     expect(sdk.last.sent).toHaveLength(50)
   })
 
+  it('stalled uplink: past the buffered-audio budget frames are dropped and the connection is recycled', async () => {
+    const { sdk, engine, statuses, events } = setup()
+    await engine.start()
+    const s = sdk.last
+    s.open()
+    s.results('話し中', { final: true }) // a healthy connection had Results
+    s.stalled = true
+    // 100 ms frames = 3200 bytes; 5 s budget = 50 frames buffered, the 52nd push finds it exceeded.
+    for (let i = 0; i < 51; i++) engine.push(frame(1600))
+    expect(s.socket.bufferedAmount).toBeGreaterThan(MAX_BUFFERED_BYTES)
+    expect(s.reconnects).toBe(0)
+    const sentBefore = s.sent.length
+    engine.push(frame(1600))
+    expect(s.sent.length).toBe(sentBefore)
+    expect(engine.droppedFrames).toBe(1)
+    expect(s.reconnects).toBe(1)
+    expect(statuses().at(-1)).toEqual({ kind: 'reconnecting', failedCycles: 0 })
+    expect(events.filter((e) => e.type === 'status' && e.status.kind === 'reconnecting')).toHaveLength(1)
+    // While reconnecting, frames wait in the bounded queue; the reopened socket gets them.
+    s.stalled = false
+    engine.push(frame(1600))
+    s.open()
+    expect(statuses().at(-1)).toEqual({ kind: 'listening' })
+    expect(s.sent.length).toBe(sentBefore + 1)
+  })
+
+  it('a stall that keeps recurring without Results ends in gaveUp (budget applies)', async () => {
+    const { sdk, engine, statuses } = setup()
+    await engine.start()
+    const s = sdk.last
+    s.stalled = true
+    for (let cycle = 0; cycle < 5; cycle++) {
+      s.open()
+      for (let i = 0; i < 52; i++) engine.push(frame(1600))
+    }
+    expect(statuses().at(-1)?.kind).toBe('gaveUp')
+    expect(s.aborted).toBe(true)
+  })
+
   it('sends a KeepAlive only after no audio for a while', async () => {
     const { sdk, engine } = setup()
     await engine.start()
@@ -371,6 +411,30 @@ describe('connection test (SPEC §8)', () => {
     const r = await p
     expect(r.result).toBe('auth')
     expect(JSON.stringify(r)).not.toContain(KEY)
+  })
+  it('SDK timeout path: synthetic close then TIMEOUT error → timeout (not auth)', async () => {
+    const sdk = fakeSdk()
+    const p = testSttConnection(rec(), { online: () => true }, sdk.factory)
+    await vi.waitFor(() => expect(sdk.sockets).toHaveLength(1))
+    sdk.last.errorFail(undefined, 'TIMEOUT')
+    expect((await p).result).toBe('timeout')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+  it('handshake 503 (close then error with status) → network, not auth', async () => {
+    const sdk = fakeSdk()
+    const p = testSttConnection(rec(), { online: () => true }, sdk.factory)
+    await vi.waitFor(() => expect(sdk.sockets).toHaveLength(1))
+    sdk.last.errorFail(503)
+    expect((await p).result).toBe('network')
+  })
+  it('close before open with no error event → auth after one tick', async () => {
+    const sdk = fakeSdk()
+    const p = testSttConnection(rec(), { online: () => true }, sdk.factory)
+    await vi.waitFor(() => expect(sdk.sockets).toHaveLength(1))
+    sdk.last.serverClose(1006)
+    await vi.advanceTimersByTimeAsync(1)
+    expect((await p).result).toBe('auth')
+    expect(vi.getTimerCount()).toBe(0)
   })
   it('network: offline', async () => {
     const sdk = fakeSdk()

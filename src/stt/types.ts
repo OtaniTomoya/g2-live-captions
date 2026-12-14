@@ -63,6 +63,6 @@ export interface SttEngine {
   /** Fresh connection with a reset recovery budget (§9 retry entry points). */
   restart(): Promise<void>
   stop(): Promise<void>
-  /** Frames dropped from the connecting queue since start (queue cap). */
+  /** Frames dropped since start: connecting-queue cap, or stalled uplink (buffered audio over budget). */
   readonly droppedFrames: number
 }

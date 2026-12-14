@@ -226,6 +226,70 @@ describe('AudioInput', () => {
   })
 })
 
+describe('AudioInput close failures (SPEC §10)', () => {
+  function rejecting(closeResults: (boolean | 'throw')[]) {
+    const calls: boolean[] = []
+    const bridge: MicBridge = {
+      audioControl: async (open) => {
+        calls.push(open)
+        if (open) return true
+        const r = closeResults.shift() ?? true
+        if (r === 'throw') throw new Error('bridge')
+        return r
+      },
+      onAudio: () => () => {},
+    }
+    const states: MicState[] = []
+    const input = new AudioInput(bridge, { onFrame: () => {}, onState: (s) => states.push(s) })
+    return { calls, input, states, closes: () => calls.filter((c) => !c).length }
+  }
+
+  it('a close that returns false or throws is retried twice 1 s apart, then closeError; a later stop() retries', async () => {
+    const m = rejecting([false, 'throw', false])
+    await m.input.start('glasses')
+    const p = m.input.stop()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(m.closes()).toBe(1)
+    expect(m.input.current.kind).toBe('on')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(m.closes()).toBe(2)
+    await vi.advanceTimersByTimeAsync(1000)
+    await p
+    expect(m.closes()).toBe(3)
+    expect(m.input.current).toEqual({ kind: 'closeError' })
+    expect(micStatusLine(m.input.current)).toEqual({ severity: 'error', text: '▲ マイクを閉じられません' })
+    expect(m.states.map((s) => s.kind)).not.toContain('off')
+    await m.input.stop()
+    expect(m.closes()).toBe(4)
+    expect(m.input.current.kind).toBe('off')
+    await m.input.stop()
+    expect(m.closes()).toBe(4) // known closed: no further bridge call
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('a close confirmed on a retry ends off', async () => {
+    const m = rejecting([false, true])
+    await m.input.start('phone')
+    const p = m.input.stop()
+    await vi.advanceTimersByTimeAsync(1000)
+    await p
+    expect(m.closes()).toBe(2)
+    expect(m.input.current.kind).toBe('off')
+  })
+
+  it('start() during close retries cancels them; the new open is not closed by a stale retry', async () => {
+    const m = rejecting([false, false])
+    await m.input.start('glasses')
+    void m.input.stop()
+    await vi.advanceTimersByTimeAsync(0)
+    const started = m.input.start('phone')
+    await vi.advanceTimersByTimeAsync(5000)
+    await expect(started).resolves.toBe(true)
+    expect(m.calls).toEqual([true, false, false, false, true])
+    expect(['on', 'noAudio']).toContain(m.input.current.kind)
+  })
+})
+
 describe('MicCheck (動作チェック stage 3)', () => {
   const tone = (amp: number) => new Int16Array(1600).fill(amp)
   it('no frames within 3 s → noFrames', () => {
