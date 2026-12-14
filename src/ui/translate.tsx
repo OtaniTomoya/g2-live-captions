@@ -169,8 +169,8 @@ export function TranslatePage() {
         </ion-list>
       ) : null}
       <Hint>
-        今日のAI呼び出し {state.todayCalls ?? '確認できません'} / {settings.caps.dailyCalls}回
-        {llm ? `　AI: ${llm.label}${llm.model ? `（${llm.model}）` : ''}` : ''}
+        今日のAI呼び出し {state.todayCalls === undefined ? '…' : (state.todayCalls ?? '確認できません')} /{' '}
+        {settings.caps.dailyCalls}回{llm ? `　AI: ${llm.label}${llm.model ? `（${llm.model}）` : ''}` : ''}
         {stt ? `　音声認識: ${stt.label}` : ''}
       </Hint>
     </Page>

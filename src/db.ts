@@ -1,4 +1,4 @@
-import Dexie, { type EntityTable } from 'dexie'
+import Dexie, { type EntityTable, liveQuery } from 'dexie'
 import { BUILTIN_MODES, isCaptionsOnly, type Mode, ModeSchema } from './modes'
 
 /** Local DB (SPEC §3, §10): modes, sessions with checkpoints, transcript, cues, daily usage. */
@@ -316,16 +316,21 @@ export async function takeDailyCall(
   at: number,
   cap: number,
   signal?: AbortSignal,
+  validate?: () => void,
 ): Promise<{ ok: boolean; row: UsageRow }> {
+  const check = () => {
+    signal?.throwIfAborted()
+    validate?.()
+  }
   return db.transaction('rw', db.usage, async () => {
-    signal?.throwIfAborted()
+    check()
     const cur = await usageOn(db, at)
-    signal?.throwIfAborted()
+    check()
     if (cur.llmCalls >= cap) return { ok: false, row: cur }
     const row = { ...cur, llmCalls: cur.llmCalls + 1 }
     await db.usage.put(row)
     // A cancellation while writing must reject inside the transaction to undo the put.
-    signal?.throwIfAborted()
+    check()
     return { ok: true, row }
   })
 }
@@ -336,6 +341,43 @@ export async function usageOn(db: AppDB, at: number): Promise<UsageRow> {
   if (row === undefined) return { day, llmCalls: 0, costUsd: 0 }
   if (row.day !== day || !Number.isSafeInteger(row.llmCalls) || row.llmCalls < 0) throw new Error('Invalid daily usage')
   return row
+}
+
+/** Display only. Both phone tabs can remain mounted while other callers reserve a slot. */
+export function watchDailyUsage(db: AppDB, now: () => number, update: (row: UsageRow | null | undefined) => void) {
+  let sub: { unsubscribe(): void } | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let day = ''
+  let stopped = false
+  let unavailable = false
+  const restart = () => {
+    if (stopped) return
+    sub?.unsubscribe()
+    clearTimeout(timer)
+    const at = now()
+    const date = new Date(at)
+    day = localDay(at)
+    update(undefined)
+    sub = liveQuery(() => usageOn(db, at).catch(() => null)).subscribe((row) => {
+      if (day !== localDay(now())) return restart()
+      unavailable = row === null
+      update(row)
+    })
+    // Calendar midnight (including 23/25-hour days). A suspended WebView can miss this timer.
+    const midnight = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1)
+    timer = setTimeout(restart, midnight.getTime() - at)
+  }
+  restart()
+  return {
+    refreshIfNeeded() {
+      if (unavailable || day !== localDay(now())) restart()
+    },
+    dispose() {
+      stopped = true
+      clearTimeout(timer)
+      sub?.unsubscribe()
+    },
+  }
 }
 
 /** データ削除 (I-146): sessions, modes, usage. Settings/keys are cleared by the caller's store. */

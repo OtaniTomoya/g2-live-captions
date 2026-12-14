@@ -510,6 +510,21 @@ describe('caps (A11)', () => {
     expect(engine.calls).toBe(1)
   })
 
+  it('a replacement action can still spend the last slot when the first is cancelled during reservation', async () => {
+    caps.dailyCalls = 1
+    startEngine()
+    let next: Promise<void> | undefined
+    db.usage.hook('creating', () => {
+      next ??= engine.runSummary()
+    })
+    await engine.runAction({ label: '回答', prompt: 'first' })
+    await next
+    expect(t.calls.map((c) => c.call.use)).toEqual(['summary'])
+    expect(engine.calls).toBe(1)
+    expect((await usageOn(db, Date.now())).llmCalls).toBe(1)
+    expect(lastStatus()).toBeNull()
+  })
+
   it('resumed session counts earlier calls', async () => {
     caps.sessionCalls = 3
     startEngine({ sessionCalls: 3 })

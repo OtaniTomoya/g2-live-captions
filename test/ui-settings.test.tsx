@@ -207,6 +207,7 @@ describe('設定 > AI provider records', () => {
     const h = await harness()
     await openLlmList(h)
     await click($('[data-record]'))
+    expect(top().textContent).toContain('接続テストも1日のAI呼び出しに1回分として数えます')
     await click($('[data-testid="test-provider"]'))
     expect(h.controller.calls.some((c) => c.name === 'testLlm')).toBe(true)
     expect(h.overlays.toasts.at(-1)).toEqual({ message: '接続できました', tone: 'success' })

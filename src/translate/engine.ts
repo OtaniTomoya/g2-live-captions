@@ -1,4 +1,4 @@
-import type { LlmCall, LlmError, LlmFailure, LlmTransport } from '../llm/client'
+import { type LlmCall, LlmError, type LlmFailure, type LlmTransport } from '../llm/client'
 import { STATUS_TEXT, type Status } from '../status'
 import { translationSystem, translationUser } from './prompt'
 import { type Direction, joinText, UNIT_CAP, type Unit, weight } from './units'
@@ -44,7 +44,7 @@ export const PAIR_NOTE = {
 
 export interface EngineDeps {
   readonly transport: LlmTransport
-  /** false = daily cap reached. Rejection = storage failure. Neither permits sending. */
+  /** false = daily cap reached. LlmError = configuration changed. Other rejection = storage failure. */
   reserveCall(signal: AbortSignal): Promise<boolean>
   readonly maxTokens: () => number
   /** Any pair changed. */
@@ -68,7 +68,7 @@ export class TranslationEngine {
   private list: MutablePair[] = []
   private readonly inFlight = new Map<number, AbortController>()
   private failStreak = 0
-  private limit: 'cap' | 'usage' | null = null
+  private blocked: LlmFailure | 'usage' | null = null
   private lastSkipAt: number | null = null
   private gen = 0
   private pumping = false
@@ -80,6 +80,10 @@ export class TranslationEngine {
 
   get pairs(): readonly Pair[] {
     return this.list
+  }
+
+  get usageFailed(): boolean {
+    return this.blocked === 'usage'
   }
 
   get inFlightCount(): number {
@@ -119,7 +123,7 @@ export class TranslationEngine {
     this.stop()
     this.list = []
     this.failStreak = 0
-    this.limit = null
+    this.blocked = null
     this.lastSkipAt = null
     this.d.onStatus(null)
     this.d.onChange()
@@ -135,13 +139,14 @@ export class TranslationEngine {
     }
     this.lastSkipAt = this.now()
     // A cap or failure status says more; the skip shows on the pairs (phone) either way.
-    if (!this.limit && this.failStreak === 0) this.d.onStatus({ severity: 'warn', text: STATUS_TEXT.llmBehind })
+    if (!this.blocked && this.failStreak === 0) this.d.onStatus({ severity: 'warn', text: STATUS_TEXT.llmBehind })
   }
 
-  /** Status after a success: the cap warning while capped, a recent skip warning, else clear. */
+  /** A pending local error or limit outlasts older streams. Otherwise show a recent skip or clear. */
   private okStatus(): Status | null {
-    if (this.limit === 'usage') return { severity: 'error', text: STATUS_TEXT.usageFailed }
-    if (this.limit === 'cap') return { severity: 'warn', text: STATUS_TEXT.llmCapTranslate }
+    if (this.blocked === 'usage') return { severity: 'error', text: STATUS_TEXT.usageFailed }
+    if (this.blocked === 'cap') return { severity: 'warn', text: STATUS_TEXT.llmCapTranslate }
+    if (this.blocked) return statusFor(new LlmError(this.blocked), this.failStreak)
     if (this.lastSkipAt !== null && this.now() - this.lastSkipAt < SKIP_WARN_MS)
       return { severity: 'warn', text: STATUS_TEXT.llmBehind }
     return null
@@ -200,24 +205,28 @@ export class TranslationEngine {
     }
     // Local config failure (record deleted/invalid, no key): no request would be sent, so no
     // daily call is reserved (same order as the cue engine's reserve, SPEC §16.1).
-    const pre = this.d.transport.preflight('translate')
-    if (pre !== null) {
+    const invalid = (reason: LlmFailure) => {
       p.state = 'failed'
       p.note = PAIR_NOTE.failed
       this.failStreak++
-      this.d.onStatus(this.limit ? this.okStatus() : statusFor(new LlmFailureError(pre), this.failStreak))
+      this.blocked = reason
+      this.d.onStatus(this.okStatus())
       this.d.onChange()
       return done()
     }
+    const pre = this.d.transport.preflight('translate')
+    if (pre !== null) return invalid(pre)
     let denied: 'cap' | 'usage' | null = null
     try {
       if (!(await this.d.reserveCall(ctl.signal))) denied = 'cap'
-    } catch {
+    } catch (e) {
+      if (gen !== this.gen || ctl.signal.aborted) return done()
+      if (e instanceof LlmError) return invalid(e.reason)
       denied = 'usage'
     }
     if (gen !== this.gen || ctl.signal.aborted) return done()
     if (denied) {
-      this.limit = denied
+      this.blocked = denied
       for (const q of this.list)
         if (q === p || q.state === 'queued') {
           q.state = 'failed'
@@ -227,8 +236,8 @@ export class TranslationEngine {
       this.d.onChange()
       return done()
     }
-    if (this.limit) {
-      this.limit = null
+    if (this.blocked) {
+      this.blocked = null
       this.d.onStatus(this.okStatus())
     }
     const call: LlmCall = {
@@ -246,7 +255,7 @@ export class TranslationEngine {
       })
       if (gen !== this.gen) return done()
       p.translation = cleanTranslation(text)
-      if (p.translation === '') throw new LlmFailureError('empty')
+      if (p.translation === '') throw new LlmError('empty')
       p.state = 'done'
       this.d.onStatus(this.okStatus())
       this.failStreak = 0
@@ -256,17 +265,11 @@ export class TranslationEngine {
       p.state = 'failed'
       p.note = PAIR_NOTE.failed
       this.failStreak++
-      // Capped: no further request is allowed until the cap is raised or the day changes, so the cap warning stays.
-      this.d.onStatus(this.limit ? this.okStatus() : statusFor(e, this.failStreak))
+      // A stream started before a newer reservation or configuration failure cannot hide it.
+      this.d.onStatus(this.blocked ? this.okStatus() : statusFor(e, this.failStreak))
       this.d.onChange()
     }
     done()
-  }
-}
-
-class LlmFailureError extends Error {
-  constructor(readonly reason: LlmFailure) {
-    super(reason)
   }
 }
 

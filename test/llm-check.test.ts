@@ -57,6 +57,17 @@ describe('testLlmConnection (SPEC §8)', () => {
     expect((await usageOn(db, 0)).llmCalls).toBe(1)
   })
 
+  it('a closed database blocks the test without assuming the device is out of space', async () => {
+    const { s, r } = settingsWith(FAKE_LLM_KEY)
+    const fetch = vi.fn(async () => chatOk('OK'))
+    await db.open()
+    db.close()
+    const result = await testLlmConnection(r, s, { db, fetch })
+    expect(result.message).toContain('利用回数')
+    expect(result.message).not.toContain('空き容量')
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
   it('one tiny request to the record origin only, key in the header; an unsaved record works', async () => {
     const { s, r } = settingsWith(FAKE_LLM_KEY)
     const seen: { url: string; auth: string; body: Record<string, unknown> }[] = []

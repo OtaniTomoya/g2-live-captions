@@ -40,7 +40,7 @@ export async function reserveCheck(db: AppDB, at: number, cap: number, signal?: 
   } catch {
     return signal?.aborted
       ? LLM_FAILURE_MESSAGE.aborted
-      : 'AIの利用回数を記録できません。スマホの空き容量を確認してください'
+      : 'AIの利用回数を記録できないため、送信を中止しました。時間をおいて再試行してください'
   }
 }
 

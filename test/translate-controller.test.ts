@@ -167,6 +167,33 @@ describe('TranslateController', () => {
     expect(bad.c.getTranslateState()).toMatchObject({ running: false, statusLine: STATUS_TEXT.settingsMissing })
   })
 
+  it('keeps a pending daily count distinct from an unreadable one', async () => {
+    const { c } = setup()
+    expect(c.getTranslateState().todayCalls).toBeUndefined()
+    await settle()
+    expect(c.getTranslateState().todayCalls).toBe(0)
+    await c.dispose()
+  })
+
+  it('a deleted translation AI blocks both the pending write and the next queued reservation', async () => {
+    const { c, db, stt, transport } = setup()
+    await c.start('phone')
+    let valid = true
+    vi.spyOn(transport, 'preflight').mockImplementation(() => (valid ? null : 'config'))
+    db.usage.hook('creating', () => {
+      valid = false
+    })
+    stt().final('One.', 'en')
+    stt().final('Two.', 'en')
+    await settle()
+    expect(valid).toBe(false)
+    expect(transport.calls).toHaveLength(0)
+    expect((await usageOn(db, Date.now())).llmCalls).toBe(0)
+    expect(c.getTranslateState().statusLine).toBe(STATUS_TEXT.settingsMissing)
+    expect(c.getTranslateState().pairs.map((p) => p.state)).toEqual(['failed', 'failed'])
+    await c.dispose()
+  })
+
   it('does not start a fresh in-memory allowance when usage cannot be read or saved', async () => {
     const s = configured()
     const { c, stt, transport, db } = setup({ settings: { ...s, caps: { ...s.caps, dailyCalls: 1 } } })

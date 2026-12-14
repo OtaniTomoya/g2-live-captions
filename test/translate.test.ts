@@ -388,6 +388,36 @@ describe('TranslationEngine', () => {
     expect(statuses.at(-1)?.text).not.toBe(STATUS_TEXT.usageFailed)
   })
 
+  it('shows the current missing key above an old storage error even if an earlier stream finishes', async () => {
+    let denied = false
+    const { e, t, statuses } = engine({
+      cap: () => {
+        if (denied) throw new Error('storage')
+        return 10
+      },
+    })
+    const d = deferred()
+    t.replies = [d.promise]
+    e.enqueue(unit(1, 'First.'))
+    await settle()
+    denied = true
+    e.enqueue(unit(2, 'Second.'))
+    await settle()
+    expect(statuses.at(-1)?.text).toBe(STATUS_TEXT.usageFailed)
+    t.pre = 'noKey'
+    e.enqueue(unit(3, 'Third.'))
+    expect(statuses.at(-1)?.text).toBe(STATUS_TEXT.keyNeeded)
+    d.resolve('一')
+    await settle()
+    expect(statuses.at(-1)?.text).toBe(STATUS_TEXT.keyNeeded)
+    t.pre = null
+    denied = false
+    e.enqueue(unit(4, 'Fourth.'))
+    await settle()
+    expect(t.calls).toHaveLength(2)
+    expect(statuses.at(-1)).toBeNull()
+  })
+
   it('daily cap reached while an earlier request streams: its success keeps the cap warning', async () => {
     const { e, t, statuses } = engine({ cap: 1 })
     const d1 = deferred()

@@ -9,11 +9,11 @@ import {
   validateSettings,
   validateSttRecord,
 } from '../config'
-import { type AppDB, takeDailyCall, usageOn } from '../db'
+import { type AppDB, takeDailyCall, watchDailyUsage } from '../db'
 import { type LensInput, toLensInput } from '../glasses/input'
 import { GlassesRenderer, type LensBridge } from '../glasses/renderer'
 import { testLlmConnection } from '../llm/check'
-import { createLlmTransport, type LlmTransport } from '../llm/client'
+import { createLlmTransport, LlmError, type LlmTransport } from '../llm/client'
 import { pickStatus, report, type Severity, STATUS_TEXT, type StatusBoard } from '../status'
 import { sttStatusLine } from '../stt/check'
 import { createDeepgramStt, type SttTuning, testSttConnection } from '../stt/deepgram'
@@ -75,7 +75,7 @@ export interface TranslateState {
   readonly statusLine: string
   readonly statusSeverity: Severity | null
   readonly sttError: boolean
-  readonly todayCalls: number | null
+  readonly todayCalls: number | null | undefined
 }
 
 /** Longest wait for the start-up page before opening the mic anyway (mic error shows then). */
@@ -116,7 +116,8 @@ export class TranslateController implements AppController {
   /** True while start() waits for the glasses page: STT/mic changes are left to start(). */
   private awaitingPage = false
   private partial = ''
-  private todayCalls: number | null = null
+  private todayCalls: number | null | undefined
+  private readonly usage: ReturnType<typeof watchDailyUsage>
   private stt: SttEngine | null = null
   private sttRecordKey = ''
   private sttGen = 0
@@ -136,14 +137,14 @@ export class TranslateController implements AppController {
   private recovering: Promise<void> | null = null
 
   constructor(private readonly d: TranslateDeps) {
-    this.now = d.now ?? Date.now
+    this.now = d.now ?? (() => Date.now())
     this.sttFactory = d.sttFactory ?? defaultSttFactory
     this.mic = d.getSettings().mic
     this.settingsMic = this.mic
     const transport = d.transport ?? createLlmTransport(d.getSettings)
     this.engine = new TranslationEngine({
       transport,
-      reserveCall: (signal) => this.reserveCall(signal),
+      reserveCall: (signal) => this.reserveCall(signal, transport),
       maxTokens: () => d.getSettings().caps.actionMaxTokens,
       onChange: () => this.changed(),
       onStatus: (s) => this.setStatus('llm', s),
@@ -181,7 +182,11 @@ export class TranslateController implements AppController {
     }
     if (d.subscribeSettings) this.unsubs.push(d.subscribeSettings(() => void this.onSettingsChanged()))
     this.render()
-    void this.refreshUsage()
+    this.usage = watchDailyUsage(d.db, this.now, (row) => {
+      this.todayCalls = row ? row.llmCalls : row
+      for (const fn of [...this.listeners]) fn()
+    })
+    this.unsubs.push(this.usage.dispose)
   }
 
   // ---- observable state ----
@@ -215,7 +220,7 @@ export class TranslateController implements AppController {
       statusLine: picked?.status.text ?? '',
       statusSeverity: picked?.status.severity ?? null,
       sttError: this.board.stt?.severity === 'error',
-      todayCalls: this.todayCalls,
+      todayCalls: this.engine.usageFailed ? null : this.todayCalls,
     }
   }
 
@@ -390,6 +395,7 @@ export class TranslateController implements AppController {
    * gives no close event). Concurrent calls share one check.
    */
   recover(): Promise<void> {
+    this.usage.refreshIfNeeded()
     this.recovering ??= this.recoverMic().finally(() => {
       this.recovering = null
     })
@@ -559,31 +565,17 @@ export class TranslateController implements AppController {
 
   // ---- daily cap (SPEC §16.1) ----
 
-  private async refreshUsage(): Promise<void> {
-    const before = this.reserveChain
-    try {
-      const { llmCalls } = await usageOn(this.d.db, this.now())
-      if (before !== this.reserveChain || this.disposed) return
-      this.todayCalls = llmCalls
-    } catch {
-      if (before !== this.reserveChain || this.disposed) return
-      this.todayCalls = null
-    }
-    this.changed()
-  }
-
-  private reserveCall(signal: AbortSignal): Promise<boolean> {
+  private reserveCall(signal: AbortSignal, transport: LlmTransport): Promise<boolean> {
     const p = this.reserveChain.then(async () => {
       if (signal.aborted) return false
-      const cap = this.d.getSettings().caps.dailyCalls
-      try {
-        const r = await takeDailyCall(this.d.db, this.now(), cap, signal)
-        if (!signal.aborted) this.todayCalls = r.row.llmCalls
-        return r.ok
-      } catch (e) {
-        if (!signal.aborted) this.todayCalls = null
-        throw e
+      const validate = () => {
+        const pre = transport.preflight('translate')
+        if (pre !== null) throw new LlmError(pre)
       }
+      const cap = this.d.getSettings().caps.dailyCalls
+      const r = await takeDailyCall(this.d.db, this.now(), cap, signal, validate)
+      this.usage.refreshIfNeeded()
+      return r.ok
     })
     this.reserveChain = p.catch(() => {})
     return p
