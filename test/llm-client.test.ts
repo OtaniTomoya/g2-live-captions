@@ -1,0 +1,315 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { type LlmRecord, newLlmRecord, parseSettings, type Settings } from '../src/config'
+import { cueWireSchema } from '../src/cues/prompts'
+import { createLlmTransport, type LlmCall, LlmError } from '../src/llm/client'
+
+const KEY = 'sk-test-xxxxxxxxxxxxxxxx'
+
+function settingsWith(r: Partial<LlmRecord> & { presetId: string }, key = KEY): Settings {
+  const base = newLlmRecord(r.presetId, 'r1')
+  const baseUrl = r.endpoint?.baseUrl ?? base.endpoint.baseUrl
+  const rec: LlmRecord = {
+    ...base,
+    model: 'test-model',
+    ...r,
+    endpoint: { baseUrl, apiKey: key, keyOrigin: key ? new URL(baseUrl).origin : '' },
+  }
+  return { ...parseSettings(''), llmProviders: [rec], activeLlmId: 'r1' }
+}
+
+interface Seen {
+  url: string
+  headers: Headers
+  body: Record<string, unknown>
+}
+
+function fakeFetch(respond: (s: Seen) => Response | Promise<Response>) {
+  const seen: Seen[] = []
+  const fn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const s: Seen = {
+      url: String(input instanceof Request ? input.url : input),
+      headers: new Headers(init?.headers),
+      body: init?.body ? JSON.parse(String(init.body)) : {},
+    }
+    seen.push(s)
+    return respond(s)
+  })
+  return { fn: fn as unknown as typeof fetch, seen, calls: () => fn.mock.calls.length }
+}
+
+const json = (o: unknown, status = 200) =>
+  new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json' } })
+
+const sse = (events: unknown[], done = true) =>
+  new Response(`${events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join('')}${done ? 'data: [DONE]\n\n' : ''}`, {
+    status: 200,
+    headers: { 'content-type': 'text/event-stream' },
+  })
+
+const chatOk = (content: string) =>
+  json({
+    id: 'x',
+    object: 'chat.completion',
+    created: 0,
+    model: 'm',
+    choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content } }],
+  })
+
+const chunk = (content: string) => ({
+  id: 'x',
+  object: 'chat.completion.chunk',
+  created: 0,
+  model: 'm',
+  choices: [{ index: 0, delta: { content }, finish_reason: null }],
+})
+
+const cueCall: LlmCall = {
+  kind: 'cue',
+  system: 'sys JSON',
+  user: 'usr',
+  maxTokens: 120,
+  schema: { name: 'cue', zod: cueWireSchema(['answer']) },
+}
+const textCall: LlmCall = { kind: 'action', system: 'sys', user: 'usr', maxTokens: 400 }
+
+const never = () => new AbortController().signal
+
+describe('LLM transport', () => {
+  it('chat: sends model/messages/json_schema/max_completion_tokens to the record origin with its key', async () => {
+    const f = fakeFetch(() => chatOk('{"cue":null}'))
+    const t = createLlmTransport(() => settingsWith({ presetId: 'openai' }), { fetch: f.fn })
+    expect(await t.complete(cueCall, never())).toBe('{"cue":null}')
+    const s = f.seen[0]!
+    expect(s.url).toBe('https://api.openai.com/v1/chat/completions')
+    expect(s.headers.get('authorization')).toBe(`Bearer ${KEY}`)
+    expect(s.body.model).toBe('test-model')
+    expect(s.body.max_completion_tokens).toBe(120)
+    expect(s.body.max_tokens).toBeUndefined()
+    const rf = s.body.response_format as { type: string; json_schema: { strict: boolean; schema: unknown } }
+    expect(rf.type).toBe('json_schema')
+    expect(rf.json_schema.strict).toBe(true)
+    expect(JSON.stringify(rf.json_schema.schema)).toContain('"enum":["answer"]')
+    expect(s.body.messages).toEqual([
+      { role: 'system', content: 'sys JSON' },
+      { role: 'user', content: 'usr' },
+    ])
+  })
+
+  it('json_object and prompt-only fallbacks; other origins get max_tokens', async () => {
+    const f = fakeFetch(() => chatOk('{}'))
+    let s = settingsWith({ presetId: 'groq' })
+    const t = createLlmTransport(() => s, { fetch: f.fn })
+    await t.complete(cueCall, never())
+    expect(f.seen[0]!.url).toBe('https://api.groq.com/openai/v1/chat/completions')
+    expect(f.seen[0]!.body.response_format).toEqual({ type: 'json_object' })
+    expect(f.seen[0]!.body.max_tokens).toBe(120)
+    s = settingsWith({ presetId: 'anthropic' })
+    await t.complete(cueCall, never())
+    expect(f.seen[1]!.body.response_format).toBeUndefined()
+    await t.complete(textCall, never())
+    expect(f.seen[2]!.body.response_format).toBeUndefined()
+  })
+
+  it('responses API: instructions/input/store:false/text.format/max_output_tokens', async () => {
+    const f = fakeFetch(() =>
+      json({
+        id: 'r',
+        object: 'response',
+        created_at: 0,
+        status: 'completed',
+        model: 'm',
+        output: [
+          {
+            type: 'message',
+            id: 'm1',
+            role: 'assistant',
+            status: 'completed',
+            content: [{ type: 'output_text', text: '{"cue":null}', annotations: [] }],
+          },
+        ],
+      }),
+    )
+    const t = createLlmTransport(() => settingsWith({ presetId: 'openai', apiStyle: 'responses' }), { fetch: f.fn })
+    expect(await t.complete(cueCall, never())).toBe('{"cue":null}')
+    const s = f.seen[0]!
+    expect(s.url).toBe('https://api.openai.com/v1/responses')
+    expect(s.body).toMatchObject({ model: 'test-model', instructions: 'sys JSON', input: 'usr', store: false })
+    expect(s.body.max_output_tokens).toBe(120)
+    expect((s.body.text as { format: { type: string } }).format.type).toBe('json_schema')
+  })
+
+  it('streams chat deltas as accumulated text', async () => {
+    const f = fakeFetch(() => sse([chunk('こん'), chunk('にちは')]))
+    const t = createLlmTransport(() => settingsWith({ presetId: 'openai' }), { fetch: f.fn })
+    const seen: string[] = []
+    expect(await t.stream(textCall, never(), (x) => seen.push(x))).toBe('こんにちは')
+    expect(seen).toEqual(['こん', 'こんにちは'])
+    expect(f.seen[0]!.body.stream).toBe(true)
+  })
+
+  it('streams responses output_text deltas', async () => {
+    const f = fakeFetch(() =>
+      sse(
+        [
+          { type: 'response.output_text.delta', delta: 'A', item_id: 'i', output_index: 0, content_index: 0 },
+          { type: 'response.output_text.delta', delta: 'B', item_id: 'i', output_index: 0, content_index: 0 },
+        ],
+        false,
+      ),
+    )
+    const t = createLlmTransport(() => settingsWith({ presetId: 'openai', apiStyle: 'responses' }), { fetch: f.fn })
+    expect(await t.stream(textCall, never(), () => {})).toBe('AB')
+  })
+
+  it('no key / non-whitelisted origin: nothing is sent', async () => {
+    const f = fakeFetch(() => chatOk('x'))
+    let s = settingsWith({ presetId: 'openai' }, '')
+    const t = createLlmTransport(() => s, { fetch: f.fn })
+    expect(t.preflight()).toBe('noKey')
+    await expect(t.complete(textCall, never())).rejects.toMatchObject({ reason: 'noKey' })
+    s = settingsWith({ presetId: 'custom', endpoint: { baseUrl: 'https://evil.example.com/v1' } as never })
+    expect(t.preflight()).toBe('config')
+    await expect(t.complete(textCall, never())).rejects.toMatchObject({ reason: 'config' })
+    s = { ...s, activeLlmId: null }
+    expect(t.preflight()).toBe('config')
+    expect(f.calls()).toBe(0)
+  })
+
+  it('key bound to another origin is never sent', async () => {
+    const f = fakeFetch(() => chatOk('x'))
+    const s0 = settingsWith({ presetId: 'openai' })
+    const r = s0.llmProviders[0]!
+    const s = { ...s0, llmProviders: [{ ...r, endpoint: { ...r.endpoint, keyOrigin: 'https://api.groq.com' } }] }
+    const t = createLlmTransport(() => s, { fetch: f.fn })
+    expect(t.preflight()).toBe('noKey')
+    expect(f.calls()).toBe(0)
+  })
+
+  it('keyless custom record on a whitelisted origin sends no Authorization header', async () => {
+    const f = fakeFetch(() => chatOk('ok'))
+    const s = settingsWith({ presetId: 'custom', endpoint: { baseUrl: 'https://api.together.xyz/v1' } as never }, '')
+    const t = createLlmTransport(() => s, { fetch: f.fn })
+    expect(t.preflight()).toBeNull()
+    expect(await t.complete(textCall, never())).toBe('ok')
+    expect(f.seen[0]!.headers.has('authorization')).toBe(false)
+  })
+
+  it('maps HTTP errors, never retries, redacts details', async () => {
+    const f = fakeFetch(() => json({ error: { message: `Incorrect API key provided: ${KEY}` } }, 401))
+    const t = createLlmTransport(() => settingsWith({ presetId: 'openai' }), { fetch: f.fn })
+    const e = (await t.complete(textCall, never()).catch((x) => x)) as LlmError
+    expect(e).toBeInstanceOf(LlmError)
+    expect(e.reason).toBe('auth')
+    expect(e.message).not.toContain(KEY)
+    expect(f.calls()).toBe(1)
+    for (const [status, reason] of [
+      [404, 'notFound'],
+      [429, 'rateLimit'],
+      [400, 'badRequest'],
+      [503, 'server'],
+    ] as const) {
+      const g = fakeFetch(() => json({ error: { message: 'x' } }, status))
+      const u = createLlmTransport(() => settingsWith({ presetId: 'openai' }), { fetch: g.fn })
+      await expect(u.complete(textCall, never())).rejects.toMatchObject({ reason })
+      expect(g.calls()).toBe(1)
+    }
+  })
+
+  it('network failure (e.g. CORS) → network', async () => {
+    const f = fakeFetch(() => {
+      throw new TypeError('Failed to fetch')
+    })
+    const t = createLlmTransport(() => settingsWith({ presetId: 'openai' }), { fetch: f.fn })
+    await expect(t.complete(textCall, never())).rejects.toMatchObject({ reason: 'network' })
+    expect(f.calls()).toBe(1)
+  })
+
+  it('user abort → aborted', async () => {
+    const f = fakeFetch(() => new Promise<Response>(() => {}))
+    const t = createLlmTransport(() => settingsWith({ presetId: 'openai' }), { fetch: f.fn })
+    const ac = new AbortController()
+    const p = t.complete(textCall, ac.signal)
+    ac.abort()
+    await expect(p).rejects.toMatchObject({ reason: 'aborted' })
+  })
+})
+
+describe('LLM deadline (A8)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  const stalledBody = () =>
+    new Response(new ReadableStream({ start() {} }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+
+  it('body stalls after headers → timeout at 30 s', async () => {
+    const f = fakeFetch(() => stalledBody())
+    const t = createLlmTransport(() => settingsWith({ presetId: 'openai' }), { fetch: f.fn })
+    const p = t.complete(cueCall, never()).catch((e) => e)
+    await vi.advanceTimersByTimeAsync(29_000)
+    let settled = false
+    void p.then(() => {
+      settled = true
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(settled).toBe(false)
+    await vi.advanceTimersByTimeAsync(1_100)
+    expect(((await p) as LlmError).reason).toBe('timeout')
+  })
+
+  it('responses error event mid-stream → server error and the HTTP stream is closed', async () => {
+    const enc = new TextEncoder()
+    let cancelled = false
+    let fetchSignal: AbortSignal | undefined
+    const ev = (o: unknown) => enc.encode(`data: ${JSON.stringify(o)}\n\n`)
+    const fn = (async (_i: RequestInfo | URL, init?: RequestInit) => {
+      fetchSignal = init?.signal ?? undefined
+      return new Response(
+        new ReadableStream({
+          start(c) {
+            c.enqueue(
+              ev({ type: 'response.output_text.delta', delta: 'A', item_id: 'i', output_index: 0, content_index: 0 }),
+            )
+            c.enqueue(ev({ type: 'response.failed', response: { id: 'r', status: 'failed' } }))
+          },
+          cancel() {
+            cancelled = true
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'text/event-stream' } },
+      )
+    }) as unknown as typeof fetch
+    const t = createLlmTransport(() => settingsWith({ presetId: 'openai', apiStyle: 'responses' }), { fetch: fn })
+    const e = (await t.stream(textCall, never(), () => {}).catch((x) => x)) as LlmError
+    expect(e.reason).toBe('server')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(cancelled || fetchSignal?.aborted).toBe(true)
+  })
+
+  it('stream stalls mid-way → timeout (deadline covers stream consumption)', async () => {
+    const enc = new TextEncoder()
+    const f = fakeFetch(
+      () =>
+        new Response(
+          new ReadableStream({
+            start(c) {
+              c.enqueue(enc.encode(`data: ${JSON.stringify(chunk('途中'))}\n\n`))
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'text/event-stream' } },
+        ),
+    )
+    const t = createLlmTransport(() => settingsWith({ presetId: 'openai' }), { fetch: f.fn })
+    const seen: string[] = []
+    const p = t.stream(textCall, never(), (x) => seen.push(x)).catch((e) => e)
+    await vi.advanceTimersByTimeAsync(31_000)
+    expect(((await p) as LlmError).reason).toBe('timeout')
+    expect(seen).toEqual(['途中'])
+  })
+})

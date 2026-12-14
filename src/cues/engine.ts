@@ -1,0 +1,769 @@
+import type { Settings } from '../config'
+import { type AppDB, addUsage, appendCue, type CueState, type Speaker, usageOn } from '../db'
+import { LlmError, type LlmFailure, type LlmKind, type LlmTransport, realTimers, type Timers } from '../llm/client'
+import { CUE_LABEL, type CueType, hasEnabledCues, isCaptionsOnly, type Mode } from '../modes'
+import { STATUS_TEXT, type Status } from '../status'
+import { ContextWindow, HARD_CAP } from './context'
+import {
+  actionSystemPrompt,
+  actionUserPrompt,
+  type CheckReason,
+  clockContext,
+  cueSystemPrompt,
+  cueUserPrompt,
+  cueWireSchema,
+  enabledTypes,
+  isQuestion,
+  type PromptContext,
+  parseCue,
+  SUMMARY_ACTION,
+  SUMMARY_SYSTEM,
+  summaryUserPrompt,
+} from './prompts'
+
+/**
+ * Cue engine (SPEC §6): trigger scheduling, running context, cue validation, quick actions,
+ * caps, persistence and LLM status. Input comes from the transcript pipeline via
+ * onPartial/onFinal/onUtteranceEnd; output is events (lens/phone) + Dexie rows.
+ * Clock, timers and transport are injected.
+ */
+
+export const MIN_INTERVAL_MS = 4000
+export const FLUSH_MS = 3000
+export const SILENCE_MS = 30_000
+export const NEW_CHARS = 20
+export const QUESTION_QUEUE_MAX = 3
+/** A queued question is dropped after this many failed requests. */
+export const QUESTION_ATTEMPTS = 2
+export const FOLD_RETRY_MS = 30_000
+/** Summary folds write ≤ 1200 chars of mostly English. */
+export const SUMMARY_MAX_TOKENS = 600
+export const FAILS_FOR_ERROR = 3
+const RECENT_CUES = 3
+
+/** Same shape as the glasses cue view's LensCue (src/glasses/cue-view.ts). */
+export interface LensCue {
+  readonly id: string
+  readonly kind: 'cue' | 'action'
+  readonly type?: CueType
+  readonly label: string
+  readonly text: string
+  readonly trigger: string
+  readonly streaming: boolean
+}
+
+export type CueEvent =
+  /** Automatic cue; quiet = phone/history only (cue state 控えめ). */
+  | { readonly type: 'cue'; readonly cue: LensCue; readonly quiet: boolean; readonly at: number }
+  /** Quick action / 要約 result: first with streaming=true and empty text, then updates, last streaming=false. */
+  | { readonly type: 'action'; readonly cue: LensCue }
+  | { readonly type: 'actionFailed'; readonly id: string; readonly reason: LlmFailure }
+  /** LLM status for the `llm` source of the status board (null = clear). */
+  | { readonly type: 'status'; readonly status: Status | null }
+  /** For checkpoints (SessionState.summary / lastRecapAt). */
+  | { readonly type: 'context'; readonly summary: string; readonly lastRecapAt: number | null }
+  | { readonly type: 'usage'; readonly sessionCalls: number }
+  /** Phone/debug detail; `detail` is redacted by the transport. */
+  | { readonly type: 'llmError'; readonly kind: LlmKind; readonly reason: LlmFailure; readonly detail: string }
+  /** 10分停止 ended → on. */
+  | { readonly type: 'cueState'; readonly state: CueState }
+  | { readonly type: 'persistError' }
+
+export interface CueEngineDeps {
+  readonly transport: LlmTransport
+  readonly db: AppDB
+  readonly caps: () => Settings['caps']
+  readonly emit: (e: CueEvent) => void
+  readonly now?: () => number
+  readonly timers?: Timers
+  readonly timeZone?: string
+}
+
+export interface CueSessionStart {
+  /** null = not persisted (保存しない). */
+  readonly sessionId: string | null
+  readonly mode: Mode
+  readonly prepNote: string
+  readonly cueState: CueState
+  readonly cuePausedUntil?: number | null
+  /** Calls already made in this session (resume). */
+  readonly sessionCalls?: number
+  readonly summary?: string
+  readonly lastRecapAt?: number | null
+  /** Recording at start (default true). */
+  readonly recording?: boolean
+}
+
+interface Question {
+  readonly text: string
+  readonly attempts: number
+}
+
+type Handle = unknown
+
+export class CueEngine {
+  private readonly now: () => number
+  private readonly timers: Timers
+  private gen = 0
+  private started = false
+  private sessionId: string | null = null
+  private mode: Mode | null = null
+  private prepNote = ''
+  private cueState: CueState = 'off'
+  private recording = false
+  private paused = false
+  private ctx = new ContextWindow()
+  private lastRecapAt: number | null = null
+
+  private pendingChars = 0
+  private utterance = ''
+  private questions: Question[] = []
+  private pendingUtterance = false
+  private pendingRecap = false
+  private pendingSilence: 'silence' | 'opener' | null = null
+  private heardSpeech = false
+  private silenceFired = false
+  private triggeredInFlight = false
+  /** Bumped when cues enter off/paused (queued triggers cleared); older checks must not re-queue. */
+  private cueEpoch = 0
+
+  private inFlight: AbortController | null = null
+  private lastStartAt = Number.NEGATIVE_INFINITY
+  private folding: AbortController | null = null
+  private foldRetryAt = 0
+  private action: AbortController | null = null
+
+  private followTimer: Handle = null
+  private flushTimer: Handle = null
+  private silenceTimer: Handle = null
+  private recapTimer: Handle = null
+  private cuePauseTimer: Handle = null
+
+  private failures = 0
+  private blocked: LlmFailure | null = null
+  /** Bumped on settingsChanged(); auth/config results of older requests neither block nor unblock. */
+  private settingsRev = 0
+  private capped = false
+  private contextDropped = false
+  private streaming = false
+  private lastStatus = ''
+
+  private sessionCalls = 0
+  private chain: Promise<unknown> = Promise.resolve()
+  private recent: string[] = []
+  private seq = 0
+
+  constructor(private readonly deps: CueEngineDeps) {
+    this.now = deps.now ?? (() => Date.now())
+    this.timers = deps.timers ?? realTimers
+  }
+
+  // ---- lifecycle -------------------------------------------------------------------------
+
+  start(s: CueSessionStart): void {
+    this.stop()
+    this.started = true
+    this.sessionId = s.sessionId
+    this.mode = s.mode
+    this.prepNote = s.prepNote
+    this.recording = s.recording ?? true
+    this.paused = false
+    this.sessionCalls = s.sessionCalls ?? 0
+    this.ctx = new ContextWindow()
+    this.ctx.summary = s.summary ?? ''
+    this.lastRecapAt = s.lastRecapAt ?? null
+    if (this.lastRecapAt !== null) this.ctx.markRecap()
+    this.setCueState(s.cueState, s.cuePausedUntil ?? null)
+    this.armSilence()
+    this.armRecap()
+    this.pushStatus()
+  }
+
+  /** Aborts every request and clears every timer. Safe to call twice. */
+  stop(): void {
+    this.gen++
+    this.started = false
+    for (const ac of [this.inFlight, this.folding, this.action]) ac?.abort()
+    this.inFlight = this.folding = this.action = null
+    for (const t of [this.followTimer, this.flushTimer, this.silenceTimer, this.recapTimer, this.cuePauseTimer])
+      if (t !== null) this.timers.clearTimeout(t)
+    this.followTimer = this.flushTimer = this.silenceTimer = this.recapTimer = this.cuePauseTimer = null
+    this.pendingChars = 0
+    this.utterance = ''
+    this.questions = []
+    this.pendingUtterance = this.pendingRecap = false
+    this.pendingSilence = null
+    this.heardSpeech = this.silenceFired = this.triggeredInFlight = false
+    this.lastStartAt = Number.NEGATIVE_INFINITY
+    this.failures = 0
+    this.blocked = null
+    this.capped = this.contextDropped = this.streaming = false
+    this.recent = []
+    this.pushStatus()
+  }
+
+  setRecording(on: boolean): void {
+    this.recording = on
+    this.activeChanged()
+  }
+
+  /** Session pause (SPEC §10): no triggers, timers stop; recap restarts with a full interval on resume. */
+  pause(): void {
+    this.paused = true
+    this.activeChanged()
+  }
+
+  resume(): void {
+    this.paused = false
+    this.activeChanged()
+  }
+
+  setCueState(state: CueState, pausedUntil: number | null = null): void {
+    this.cueState = state
+    this.clear('cuePauseTimer')
+    if (state === 'paused' && pausedUntil !== null) {
+      const g = this.gen
+      this.cuePauseTimer = this.timers.setTimeout(
+        () => {
+          this.cuePauseTimer = null
+          if (g !== this.gen) return
+          this.setCueState('on')
+          this.deps.emit({ type: 'cueState', state: 'on' })
+        },
+        Math.max(0, pausedUntil - this.now()),
+      )
+    }
+    if (state === 'off' || state === 'paused') {
+      // Nothing generated meanwhile; stale questions are not answered when cues come back.
+      this.cueEpoch++
+      this.abortCheck()
+      this.questions = []
+      this.pendingUtterance = this.pendingRecap = false
+      this.pendingSilence = null
+      this.pendingChars = 0
+    }
+    if (state === 'off') {
+      this.folding?.abort()
+      this.folding = null
+    }
+  }
+
+  setPrepNote(note: string): void {
+    this.prepNote = note
+  }
+
+  /** Call after settings are saved: lifts a key/config block so the next trigger tries again. */
+  settingsChanged(): void {
+    this.settingsRev++
+    this.blocked = null
+    this.pushStatus()
+  }
+
+  get calls(): number {
+    return this.sessionCalls
+  }
+
+  snapshot(): { summary: string; lastRecapAt: number | null; sessionCalls: number } {
+    return { summary: this.ctx.summary, lastRecapAt: this.lastRecapAt, sessionCalls: this.sessionCalls }
+  }
+
+  // ---- transcript input --------------------------------------------------------------------
+
+  onPartial(text: string): void {
+    if (!this.started) return
+    this.ctx.partial = text.trim()
+    if (this.ctx.partial !== '') this.speech()
+  }
+
+  onFinal(f: { readonly text: string; readonly speaker: Speaker; readonly at: number }): void {
+    if (!this.started) return
+    this.ctx.partial = ''
+    const e = this.ctx.add(f.text, f.speaker, f.at)
+    if (!e) return
+    this.pendingChars += e.text.length
+    this.utterance = (this.utterance + e.text).slice(-2000)
+    this.heardSpeech = true
+    this.speech()
+    this.maybeFold()
+  }
+
+  onUtteranceEnd(_at: number): void {
+    if (!this.started) return
+    const u = this.utterance.trim()
+    this.utterance = ''
+    if (u === '') return
+    if (this.cueState === 'off' || this.cueState === 'paused') {
+      this.pendingChars = 0
+      return
+    }
+    if (isQuestion(u)) {
+      this.questions.push({ text: u.slice(-200), attempts: 0 })
+      while (this.questions.length > QUESTION_QUEUE_MAX) this.questions.shift()
+      this.request()
+    } else if (this.pendingChars >= NEW_CHARS || this.questions.length > 0) {
+      // Queued (earlier failed or gap-interrupted) questions are retried when speech returns.
+      this.pendingUtterance = true
+      this.request()
+    } else if (this.pendingChars > 0) {
+      this.armFlush()
+    }
+  }
+
+  // ---- quick actions -----------------------------------------------------------------------
+
+  runAction(a: { readonly label: string; readonly prompt: string }): Promise<void> {
+    return this.runStreamed('action', a.label, a.prompt)
+  }
+
+  runSummary(): Promise<void> {
+    return this.runStreamed('summary', SUMMARY_ACTION.label, SUMMARY_ACTION.prompt)
+  }
+
+  cancelAction(): void {
+    this.action?.abort()
+  }
+
+  // ---- internals ---------------------------------------------------------------------------
+
+  private get active(): boolean {
+    return this.started && this.recording && !this.paused
+  }
+
+  private get aiOn(): boolean {
+    return this.started && this.mode !== null && hasEnabledCues(this.mode)
+  }
+
+  private get cueAllowed(): boolean {
+    return this.active && this.aiOn && (this.cueState === 'on' || this.cueState === 'quiet') && this.blocked === null
+  }
+
+  private get foldAllowed(): boolean {
+    return this.aiOn && this.cueState !== 'off' && this.blocked === null
+  }
+
+  private clear(k: 'followTimer' | 'flushTimer' | 'silenceTimer' | 'recapTimer' | 'cuePauseTimer'): void {
+    const h = this[k]
+    if (h !== null) this.timers.clearTimeout(h)
+    this[k] = null
+  }
+
+  private after(k: 'followTimer' | 'flushTimer' | 'silenceTimer' | 'recapTimer', ms: number, fn: () => void): void {
+    this.clear(k)
+    const g = this.gen
+    this[k] = this.timers.setTimeout(() => {
+      this[k] = null
+      if (g === this.gen) fn()
+    }, ms)
+  }
+
+  private activeChanged(): void {
+    if (!this.active) {
+      this.abortCheck()
+      this.clear('flushTimer')
+      this.clear('followTimer')
+      this.clear('silenceTimer')
+      this.clear('recapTimer')
+      return
+    }
+    this.silenceFired = false
+    this.armSilence()
+    this.armRecap()
+  }
+
+  private abortCheck(): void {
+    this.inFlight?.abort()
+  }
+
+  private speech(): void {
+    this.silenceFired = false
+    this.pendingSilence = null
+    this.armSilence()
+  }
+
+  private armFlush(): void {
+    this.after('flushTimer', FLUSH_MS, () => {
+      if (this.pendingChars > 0) {
+        this.pendingUtterance = true
+        this.request()
+      }
+    })
+  }
+
+  private armSilence(): void {
+    this.clear('silenceTimer')
+    if (!this.active || !this.mode?.silencePrompt || !this.aiOn) return
+    this.after('silenceTimer', SILENCE_MS, () => {
+      if (this.silenceFired) return
+      this.silenceFired = true
+      this.pendingSilence = this.heardSpeech ? 'silence' : 'opener'
+      this.request()
+    })
+  }
+
+  private armRecap(): void {
+    this.clear('recapTimer')
+    const m = this.mode
+    if (!this.active || !m || m.recapIntervalMin <= 0 || !m.cueTypes.recap || !this.aiOn) return
+    this.after('recapTimer', m.recapIntervalMin * 60_000, () => {
+      // Skipped while cues are off/paused; the next recap then covers everything since the last one.
+      if (this.cueAllowed) {
+        this.pendingRecap = true
+        this.request()
+      }
+      this.armRecap()
+    })
+  }
+
+  /** Schedules a cue check honouring single flight + min interval; coalesces triggers. */
+  private request(): void {
+    if (!this.cueAllowed) return
+    if (this.inFlight) {
+      this.triggeredInFlight = true
+      return
+    }
+    const wait = this.lastStartAt + MIN_INTERVAL_MS - this.now()
+    if (wait > 0) {
+      if (this.followTimer === null) this.after('followTimer', wait, () => this.request())
+      return
+    }
+    const reason = this.nextReason()
+    if (reason) this.runCheck(reason)
+  }
+
+  private nextReason(): { reason: CheckReason; question?: Question } | null {
+    const q = this.questions.shift()
+    if (q) return { reason: { kind: 'question', question: q.text }, question: q }
+    if (this.pendingRecap) {
+      this.pendingRecap = false
+      if (this.ctx.hasTextSinceRecap()) return { reason: { kind: 'recap' } }
+    }
+    if (this.pendingUtterance) return { reason: { kind: 'utterance' } }
+    if (this.pendingSilence) {
+      const kind = this.pendingSilence
+      this.pendingSilence = null
+      return { reason: { kind } }
+    }
+    return null
+  }
+
+  private promptContext(): PromptContext {
+    return {
+      clock: clockContext(this.now(), this.deps.timeZone),
+      prepNote: this.prepNote,
+      summary: this.ctx.summary,
+      entries: this.ctx.view(),
+      partial: this.ctx.partial,
+      recent: this.recent,
+      hadRecap: this.ctx.hadRecap,
+    }
+  }
+
+  private runCheck({ reason, question }: { reason: CheckReason; question?: Question }): void {
+    const mode = this.mode
+    if (!mode) return
+    const g = this.gen
+    const ac = new AbortController()
+    this.inFlight = ac
+    this.triggeredInFlight = false
+    this.lastStartAt = this.now()
+    this.clear('flushTimer')
+    const restoreChars = reason.kind === 'recap' ? 0 : this.pendingChars
+    if (reason.kind !== 'recap') {
+      this.pendingChars = 0
+      this.pendingUtterance = false
+    }
+    const types = enabledTypes(mode)
+    const epoch = this.cueEpoch
+    let failed = false
+    let rev = this.settingsRev
+    let recapThrough = 0
+    const restore = () => {
+      failed = true
+      // Only for this session and if cues did not enter off/paused since (that cleared the queue).
+      if (g !== this.gen || epoch !== this.cueEpoch) return
+      this.pendingChars += restoreChars
+      if (question && question.attempts + 1 < QUESTION_ATTEMPTS)
+        this.questions.unshift({ text: question.text, attempts: question.attempts + 1 })
+      while (this.questions.length > QUESTION_QUEUE_MAX) this.questions.pop()
+    }
+    const work = async () => {
+      if (!(await this.reserve('cue'))) return restore()
+      if (g !== this.gen || ac.signal.aborted) return restore()
+      recapThrough = this.ctx.lastSeq
+      const call = {
+        kind: 'cue' as const,
+        system: cueSystemPrompt(mode),
+        user: cueUserPrompt(this.promptContext(), reason),
+        maxTokens: this.deps.caps().cueMaxTokens,
+        schema: { name: 'cue', zod: cueWireSchema(types) },
+      }
+      let raw: string
+      try {
+        rev = this.settingsRev
+        raw = await this.deps.transport.complete(call, ac.signal)
+      } catch (e) {
+        if (g !== this.gen) return
+        restore()
+        this.fail('cue', e, rev)
+        return
+      }
+      if (g !== this.gen) return
+      const parsed = parseCue(raw, types)
+      if (parsed === undefined) {
+        restore()
+        this.fail('cue', new LlmError('invalid', 'invalid: cue output failed validation'))
+        return
+      }
+      this.failures = 0
+      this.unblock(rev)
+      this.pushStatus()
+      if (reason.kind === 'recap') {
+        // Only what the request saw; finals that arrived meanwhile stay "since last recap".
+        this.ctx.markRecap(recapThrough)
+        this.lastRecapAt = this.now()
+        this.emitContext()
+      }
+      if (parsed !== null) this.deliver(parsed, reason)
+    }
+    void work().finally(() => {
+      if (this.inFlight === ac) this.inFlight = null
+      if (g !== this.gen) return
+      // Follow-up only for new triggers; a failure never retries by itself (SPEC §6: no auto retry).
+      if (!failed || this.triggeredInFlight) {
+        const more =
+          this.questions.length > 0 || this.pendingUtterance || this.pendingRecap || this.pendingSilence !== null
+        if (more) this.request()
+      }
+      this.triggeredInFlight = false
+    })
+  }
+
+  private deliver(c: { type: CueType; text: string; trigger: string }, reason: CheckReason): void {
+    if (this.cueState !== 'on' && this.cueState !== 'quiet') return
+    const at = this.now()
+    const quiet = this.cueState === 'quiet'
+    const trigger = c.trigger || (reason.kind === 'question' ? reason.question.slice(-60) : '')
+    const cue: LensCue = {
+      id: `cue-${++this.seq}`,
+      kind: 'cue',
+      type: c.type,
+      label: CUE_LABEL[c.type],
+      text: c.text,
+      trigger,
+      streaming: false,
+    }
+    this.recent = [...this.recent, c.text].slice(-RECENT_CUES)
+    this.deps.emit({ type: 'cue', cue, quiet, at })
+    this.persist({ at, kind: 'cue', label: cue.label, text: c.text, trigger, quiet })
+  }
+
+  private persist(row: {
+    at: number
+    kind: 'cue' | 'action' | 'summary'
+    label: string
+    text: string
+    trigger: string
+    quiet: boolean
+  }): void {
+    const sid = this.sessionId
+    if (sid === null) return
+    appendCue(this.deps.db, { sessionId: sid, ...row }).catch(() => this.deps.emit({ type: 'persistError' }))
+  }
+
+  private emitContext(): void {
+    this.deps.emit({ type: 'context', summary: this.ctx.summary, lastRecapAt: this.lastRecapAt })
+  }
+
+  /** Preflight + session cap + daily cap, serialized so concurrent requests cannot overshoot. */
+  private reserve(kind: LlmKind): Promise<boolean> {
+    const run = async (): Promise<boolean> => {
+      const pre = this.deps.transport.preflight()
+      if (pre !== null) {
+        this.fail(kind, new LlmError(pre, pre))
+        return false
+      }
+      const caps = this.deps.caps()
+      if (this.sessionCalls >= caps.sessionCalls) return this.setCapped(true)
+      const t = this.now()
+      try {
+        if ((await usageOn(this.deps.db, t)).llmCalls >= caps.dailyCalls) return this.setCapped(true)
+        await addUsage(this.deps.db, t, 1, 0)
+      } catch {
+        // Usage store unavailable: the session cap still bounds cost.
+      }
+      this.sessionCalls++
+      this.deps.emit({ type: 'usage', sessionCalls: this.sessionCalls })
+      this.setCapped(false)
+      return true
+    }
+    const p = this.chain.then(run, run)
+    this.chain = p.catch(() => false)
+    return p
+  }
+
+  private setCapped(on: boolean): false | true {
+    if (this.capped !== on) {
+      this.capped = on
+      this.pushStatus()
+    }
+    return !on
+  }
+
+  /** `rev` = settingsRev when the request was sent; a block from obsolete settings is ignored. */
+  private fail(kind: LlmKind, e: unknown, rev = this.settingsRev): void {
+    const err = e instanceof LlmError ? e : new LlmError('network', 'unknown')
+    if (err.reason === 'aborted') return
+    this.deps.emit({ type: 'llmError', kind, reason: err.reason, detail: err.message })
+    if (err.reason === 'noKey' || err.reason === 'config' || err.reason === 'auth') {
+      if (rev === this.settingsRev) this.blocked = err.reason
+    } else this.failures++
+    this.pushStatus()
+  }
+
+  private unblock(rev: number): void {
+    if (rev === this.settingsRev) this.blocked = null
+  }
+
+  private computeStatus(): Status | null {
+    if (!this.started) return null
+    if (this.blocked)
+      return {
+        severity: 'error',
+        text: this.blocked === 'config' ? STATUS_TEXT.settingsMissing : STATUS_TEXT.keyNeeded,
+      }
+    if (this.failures >= FAILS_FOR_ERROR) return { severity: 'error', text: STATUS_TEXT.llmError }
+    if (this.capped) return { severity: 'warn', text: STATUS_TEXT.llmCap }
+    if (this.failures > 0) return { severity: 'warn', text: STATUS_TEXT.llmError }
+    if (this.contextDropped) return { severity: 'warn', text: STATUS_TEXT.llmContextLost }
+    if (this.streaming) return { severity: 'info', text: STATUS_TEXT.llmAnswering }
+    return null
+  }
+
+  private pushStatus(): void {
+    const s = this.computeStatus()
+    const key = s ? `${s.severity}|${s.text}` : ''
+    if (key === this.lastStatus) return
+    this.lastStatus = key
+    this.deps.emit({ type: 'status', status: s })
+  }
+
+  // ---- summary folds -----------------------------------------------------------------------
+
+  private maybeFold(): void {
+    if (this.ctx.needsFold() && !this.folding && this.foldAllowed && this.now() >= this.foldRetryAt) this.fold()
+    this.hardCap()
+  }
+
+  private hardCap(): void {
+    if (this.ctx.chars <= HARD_CAP) return
+    const dropped = this.ctx.enforceHardCap()
+    // Expected (no warn) when AI is off for this session/state: nothing would have summarized it.
+    if (dropped > 0 && this.aiOn && this.cueState !== 'off' && !this.contextDropped) {
+      this.contextDropped = true
+      this.pushStatus()
+    }
+  }
+
+  private fold(): void {
+    const slice = this.ctx.foldSlice()
+    const last = slice[slice.length - 1]
+    if (!last) return
+    const g = this.gen
+    const ac = new AbortController()
+    this.folding = ac
+    let rev = this.settingsRev
+    const work = async () => {
+      if (!(await this.reserve('summary'))) throw new LlmError('cap', 'cap')
+      if (g !== this.gen || ac.signal.aborted) throw new LlmError('aborted', 'aborted')
+      rev = this.settingsRev
+      const raw = await this.deps.transport.complete(
+        {
+          kind: 'summary',
+          system: SUMMARY_SYSTEM,
+          user: summaryUserPrompt(this.ctx.summary, this.ctx.slice(slice)),
+          maxTokens: SUMMARY_MAX_TOKENS,
+        },
+        ac.signal,
+      )
+      if (raw.trim() === '') throw new LlmError('empty', 'empty summary')
+      if (g !== this.gen) return
+      this.ctx.applyFold(last.seq, raw)
+      this.unblock(rev)
+      if (this.contextDropped) this.contextDropped = false
+      this.pushStatus()
+      this.emitContext()
+    }
+    void work()
+      .then(
+        () => {
+          if (this.folding === ac) this.folding = null
+          if (g === this.gen) this.maybeFold()
+        },
+        (e) => {
+          if (this.folding === ac) this.folding = null
+          if (g !== this.gen) return
+          if (!(e instanceof LlmError && e.reason === 'cap')) this.fail('summary', e, rev)
+          this.foldRetryAt = this.now() + FOLD_RETRY_MS
+          this.hardCap()
+        },
+      )
+      .catch(() => {})
+  }
+
+  // ---- streamed actions --------------------------------------------------------------------
+
+  private async runStreamed(kind: 'action' | 'summary', label: string, prompt: string): Promise<void> {
+    const mode = this.mode
+    // 字幕のみ: no AI at all (SPEC §7).
+    if (!this.started || !mode || isCaptionsOnly(mode)) return
+    this.action?.abort()
+    const g = this.gen
+    const ac = new AbortController()
+    this.action = ac
+    const id = `act-${++this.seq}`
+    const base = { id, kind: 'action' as const, label, trigger: '' }
+    const failed = (reason: LlmFailure) => {
+      if (g === this.gen) this.deps.emit({ type: 'actionFailed', id, reason })
+    }
+    if (!(await this.reserve('action'))) return failed(this.capped ? 'cap' : (this.blocked ?? 'config'))
+    if (g !== this.gen || ac.signal.aborted) return failed('aborted')
+    this.streaming = true
+    this.pushStatus()
+    this.deps.emit({ type: 'action', cue: { ...base, text: '', streaming: true } })
+    const rev = this.settingsRev
+    try {
+      const text = (
+        await this.deps.transport.stream(
+          {
+            kind: 'action',
+            system: actionSystemPrompt(mode),
+            user: actionUserPrompt(this.promptContext(), prompt),
+            maxTokens: this.deps.caps().actionMaxTokens,
+          },
+          ac.signal,
+          (t) => {
+            if (g === this.gen && this.action === ac)
+              this.deps.emit({ type: 'action', cue: { ...base, text: t, streaming: true } })
+          },
+        )
+      ).trim()
+      if (g !== this.gen) return
+      if (text === '') throw new LlmError('empty', 'empty: no text')
+      this.deps.emit({ type: 'action', cue: { ...base, text, streaming: false } })
+      this.failures = 0
+      this.unblock(rev)
+      this.persist({ at: this.now(), kind, label, text, trigger: '', quiet: false })
+    } catch (e) {
+      if (g !== this.gen) return
+      const reason = e instanceof LlmError ? e.reason : 'network'
+      failed(reason)
+      this.fail('action', e, rev)
+    } finally {
+      if (this.action === ac) {
+        this.action = null
+        this.streaming = false
+      }
+      if (g === this.gen) this.pushStatus()
+    }
+  }
+}

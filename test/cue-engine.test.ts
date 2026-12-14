@@ -1,0 +1,636 @@
+import 'fake-indexeddb/auto'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DEFAULT_SETTINGS } from '../src/config'
+import { ContextWindow } from '../src/cues/context'
+import { CueEngine, type CueEvent, type CueSessionStart, FOLD_RETRY_MS } from '../src/cues/engine'
+import { AppDB, addUsage, usageOn } from '../src/db'
+import { type LlmCall, LlmError, type LlmFailure, type LlmTransport } from '../src/llm/client'
+import { BUILTIN_MODES, CAPTIONS_ONLY, type Mode } from '../src/modes'
+import { STATUS_TEXT } from '../src/status'
+
+type Reply = string | LlmError | Promise<string>
+
+class StubTransport implements LlmTransport {
+  calls: { call: LlmCall; signal: AbortSignal }[] = []
+  pre: LlmFailure | null = null
+  replies: Reply[] = []
+  fallback: Reply = '{"cue":null}'
+  preflight() {
+    return this.pre
+  }
+  private next(): Promise<string> {
+    const r = this.replies.length ? (this.replies.shift() as Reply) : this.fallback
+    return r instanceof LlmError ? Promise.reject(r) : Promise.resolve(r)
+  }
+  complete(call: LlmCall, signal: AbortSignal) {
+    this.calls.push({ call, signal })
+    const p = this.next()
+    return new Promise<string>((res, rej) => {
+      signal.addEventListener('abort', () => rej(new LlmError('aborted', 'aborted')), { once: true })
+      p.then(res, rej)
+    })
+  }
+  async stream(call: LlmCall, signal: AbortSignal, onText: (t: string) => void) {
+    this.calls.push({ call, signal })
+    const full = await this.next()
+    for (let i = 1; i <= full.length; i += 4) onText(full.slice(0, i))
+    return full
+  }
+  cue(kind?: LlmCall['kind']) {
+    return this.calls.filter((c) => kind === undefined || c.call.kind === kind)
+  }
+}
+
+function deferred() {
+  let resolve!: (s: string) => void
+  let reject!: (e: unknown) => void
+  const promise = new Promise<string>((a, b) => {
+    resolve = a
+    reject = b
+  })
+  return { promise, resolve, reject }
+}
+
+const mode = (id: string, patch: Partial<Mode> = {}): Mode => ({ ...BUILTIN_MODES.find((m) => m.id === id)!, ...patch })
+const cueJson = (type: string, text: string, trigger = '') => JSON.stringify({ cue: { type, text, trigger } })
+
+const setImmediateReal = (globalThis as unknown as { setImmediate: (f: () => void) => void }).setImmediate
+/** Real macrotasks (Dexie/fake-indexeddb run on setImmediate, not faked) + fake timers' microtasks. */
+async function settle(rounds = 60) {
+  for (let i = 0; i < rounds; i++) {
+    await new Promise<void>((r) => setImmediateReal(r))
+    await vi.advanceTimersByTimeAsync(0)
+  }
+}
+async function advance(ms: number) {
+  await vi.advanceTimersByTimeAsync(ms)
+  await settle()
+}
+
+let db: AppDB
+let n = 0
+let t: StubTransport
+let events: CueEvent[]
+let caps: typeof DEFAULT_SETTINGS.caps
+let engine: CueEngine
+
+const T0 = Date.UTC(2026, 11, 14, 3, 0, 0)
+
+function startEngine(p: Partial<CueSessionStart> = {}) {
+  engine.start({ sessionId: 's1', mode: mode('conversation'), prepNote: '', cueState: 'on', ...p })
+}
+const of = <K extends CueEvent['type']>(k: K) => events.filter((e): e is Extract<CueEvent, { type: K }> => e.type === k)
+const lastStatus = () => of('status').at(-1)?.status ?? null
+const final = (text: string, speaker: 'self' | 'other' | 'unknown' = 'other') =>
+  engine.onFinal({ text, speaker, at: Date.now() })
+async function utter(text: string, speaker: 'self' | 'other' = 'other') {
+  final(text, speaker)
+  engine.onUtteranceEnd(Date.now())
+  await settle()
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: T0 })
+  db = new AppDB(`cue${n++}`)
+  t = new StubTransport()
+  events = []
+  caps = { ...DEFAULT_SETTINGS.caps }
+  engine = new CueEngine({ transport: t, db, caps: () => caps, emit: (e) => events.push(e), timeZone: 'Asia/Tokyo' })
+})
+afterEach(async () => {
+  engine.stop()
+  vi.useRealTimers()
+  db.close()
+})
+
+describe('triggers', () => {
+  it('A14/A2: short question at utterance end → immediate answer cue, persisted, usage counted', async () => {
+    startEngine()
+    t.replies.push(cueJson('answer', '12時です', '何時ですか？'))
+    await utter('何時ですか？')
+    expect(t.cue('cue')).toHaveLength(1)
+    const c = of('cue')[0]!
+    expect(c.cue).toMatchObject({
+      kind: 'cue',
+      type: 'answer',
+      label: '回答',
+      text: '12時です',
+      trigger: '何時ですか？',
+    })
+    expect(c.quiet).toBe(false)
+    const rows = await db.cues.toArray()
+    expect(rows).toMatchObject([{ sessionId: 's1', kind: 'cue', label: '回答', text: '12時です', quiet: false }])
+    expect((await usageOn(db, Date.now())).llmCalls).toBe(1)
+    expect(of('usage').at(-1)?.sessionCalls).toBe(1)
+    const u = t.calls[0]!.call
+    expect(u.user).toContain('Other: 何時ですか？')
+    expect(u.user).toContain('2026-12-14T12:00:00+09:00 (Monday), time zone Asia/Tokyo')
+    expect(u.user).toContain('this question was just asked: "何時ですか？"')
+    expect(u.maxTokens).toBe(120)
+    expect(u.schema?.name).toBe('cue')
+  })
+
+  it('A3: statement ≥ 20 chars → one check, null → nothing shown, no status', async () => {
+    startEngine()
+    await utter('今日はとても良い天気で、散歩するにはちょうどいい日ですね。')
+    expect(t.cue('cue')).toHaveLength(1)
+    expect(of('cue')).toHaveLength(0)
+    expect(lastStatus()).toBeNull()
+  })
+
+  it('short statement waits for the 3 s flush; new speech re-arms it', async () => {
+    startEngine()
+    await utter('はい。')
+    await advance(2000)
+    await utter('そうです。')
+    await advance(2900)
+    expect(t.calls).toHaveLength(0)
+    await advance(200)
+    expect(t.cue('cue')).toHaveLength(1)
+    expect(t.calls[0]!.call.user).toContain('latest utterances')
+  })
+
+  it('min interval 4 s between checks', async () => {
+    startEngine()
+    await utter('何時ですか？')
+    await advance(1000)
+    await utter('どこですか？')
+    expect(t.calls).toHaveLength(1)
+    await advance(2900)
+    expect(t.calls).toHaveLength(1)
+    await advance(100)
+    expect(t.calls).toHaveLength(2)
+    expect(t.calls[1]!.call.user).toContain('"どこですか？"')
+  })
+
+  it('one request in flight; triggers coalesce into one follow-up; queued questions first (max 3)', async () => {
+    startEngine()
+    const d = deferred()
+    t.replies.push(d.promise)
+    await utter('最初の質問ですか？')
+    await utter('これは長めの普通の発言で、二十文字を超えています。')
+    for (const q of ['一？', '二？', '三？', '四？']) await utter(q)
+    expect(t.calls).toHaveLength(1)
+    await advance(5000)
+    expect(t.calls).toHaveLength(1)
+    d.resolve('{"cue":null}')
+    await settle()
+    expect(t.calls[1]!.call.user).toContain('"二？"')
+    await advance(4000)
+    expect(t.calls[2]!.call.user).toContain('"三？"')
+    await advance(4000)
+    expect(t.calls[3]!.call.user).toContain('"四？"')
+    await advance(4000)
+    expect(t.calls).toHaveLength(4)
+  })
+
+  it('skips everything when no cue type is enabled (captions-only, all off)', async () => {
+    const off = mode('conversation', {
+      cueTypes: Object.fromEntries(
+        Object.keys(mode('conversation').cueTypes).map((k) => [k, false]),
+      ) as Mode['cueTypes'],
+      silencePrompt: true,
+      recapIntervalMin: 1,
+    })
+    for (const m of [CAPTIONS_ONLY, off]) {
+      startEngine({ mode: m })
+      await utter('何時ですか？')
+      for (let i = 0; i < 4; i++) final('あ'.repeat(500))
+      await advance(120_000)
+    }
+    expect(t.calls).toHaveLength(0)
+    expect(lastStatus()).toBeNull()
+  })
+})
+
+describe('validation and status', () => {
+  it('A20/A29: invalid output → nothing shown, warn; no auto retry; next valid clears; 3 in a row → error', async () => {
+    startEngine()
+    t.replies.push('not json')
+    await utter('何時ですか？')
+    expect(of('cue')).toHaveLength(0)
+    expect(lastStatus()).toEqual({ severity: 'warn', text: STATUS_TEXT.llmError })
+    await advance(60_000)
+    expect(t.calls).toHaveLength(1)
+    t.replies.push(cueJson('answer', '12時です'))
+    await utter('教えてください。')
+    expect(t.calls).toHaveLength(2)
+    expect(of('cue')).toHaveLength(1)
+    expect(lastStatus()).toBeNull()
+    t.fallback = '{"cue":{"type":"fallacy","text":"x","trigger":""}}'
+    for (const q of ['一？', '二？', '三？']) {
+      await advance(4000)
+      await utter(q)
+    }
+    expect(lastStatus()).toEqual({ severity: 'error', text: STATUS_TEXT.llmError })
+    expect(of('cue')).toHaveLength(1)
+  })
+
+  it('timeout/network failures show llmError; failed question retried with the next speech', async () => {
+    startEngine()
+    t.replies.push(new LlmError('timeout', 'timeout'))
+    await utter('何時ですか？')
+    expect(lastStatus()?.text).toBe(STATUS_TEXT.llmError)
+    expect(of('llmError')[0]).toMatchObject({ kind: 'cue', reason: 'timeout' })
+    await advance(4000)
+    await utter('えっと。')
+    expect(t.calls).toHaveLength(2)
+    expect(t.calls[1]!.call.user).toContain('"何時ですか？"')
+  })
+
+  it('missing key → error status, no calls until settings change', async () => {
+    t.pre = 'noKey'
+    startEngine()
+    await utter('何時ですか？')
+    expect(t.calls).toHaveLength(0)
+    expect(lastStatus()).toEqual({ severity: 'error', text: STATUS_TEXT.keyNeeded })
+    await advance(5000)
+    await utter('どこですか？')
+    expect(lastStatus()?.text).toBe(STATUS_TEXT.keyNeeded)
+    t.pre = null
+    engine.settingsChanged()
+    expect(lastStatus()).toBeNull()
+    await utter('なぜですか？')
+    expect(t.calls).toHaveLength(1)
+    expect((await usageOn(db, Date.now())).llmCalls).toBe(1)
+  })
+
+  it('401 blocks automatic checks; config error shows settings status', async () => {
+    startEngine()
+    t.replies.push(new LlmError('auth', 'auth 401: ***'))
+    await utter('何時ですか？')
+    expect(lastStatus()).toEqual({ severity: 'error', text: STATUS_TEXT.keyNeeded })
+    await advance(5000)
+    await utter('どこですか？')
+    expect(t.calls).toHaveLength(1)
+    t.pre = 'config'
+    engine.settingsChanged()
+    await utter('なぜですか？')
+    expect(lastStatus()).toEqual({ severity: 'error', text: STATUS_TEXT.settingsMissing })
+  })
+})
+
+describe('settings revision', () => {
+  it('401 from a request sent before settings were saved does not block the new settings', async () => {
+    startEngine()
+    const d = deferred()
+    t.replies.push(d.promise)
+    await utter('何時ですか？')
+    engine.settingsChanged()
+    d.reject(new LlmError('auth', 'auth 401: ***'))
+    await settle()
+    expect(lastStatus()?.text).not.toBe(STATUS_TEXT.keyNeeded)
+    await advance(4000)
+    await utter('どこですか？')
+    expect(t.cue('cue')).toHaveLength(2)
+  })
+})
+
+describe('cue states', () => {
+  it('quiet: generated and saved, flagged quiet', async () => {
+    startEngine({ cueState: 'quiet' })
+    t.replies.push(cueJson('answer', '答え'))
+    await utter('何時ですか？')
+    expect(of('cue')[0]?.quiet).toBe(true)
+    expect((await db.cues.toArray())[0]?.quiet).toBe(true)
+  })
+
+  it('off: no calls at all; paused: none until the timer, then on', async () => {
+    startEngine({ cueState: 'off' })
+    await utter('何時ですか？')
+    for (let i = 0; i < 8; i++) final('あ'.repeat(500))
+    await advance(10_000)
+    expect(t.calls).toHaveLength(0)
+    expect(lastStatus()).toBeNull()
+    startEngine({ cueState: 'paused', cuePausedUntil: Date.now() + 600_000 })
+    await utter('何時ですか？')
+    await advance(599_000)
+    expect(t.calls.filter((c) => c.call.kind === 'cue')).toHaveLength(0)
+    await advance(1000)
+    expect(of('cueState')).toEqual([{ type: 'cueState', state: 'on' }])
+    await utter('どこですか？')
+    expect(t.cue('cue').at(-1)?.call.user).toContain('どこですか？')
+  })
+
+  it('questions heard while cues are off/paused are not answered later', async () => {
+    startEngine({ cueState: 'off' })
+    await utter('何時ですか？')
+    engine.setCueState('on')
+    await utter('うん。')
+    await advance(3000)
+    expect(t.cue('cue')).toHaveLength(1)
+    expect(t.calls[0]!.call.user).not.toContain('this question was just asked')
+  })
+
+  it('A36: a false claim without a question can get a fact-check cue with the claim as trigger', async () => {
+    startEngine()
+    t.replies.push(cueJson('factCheck', '最高峰は富士山です', '富士山は日本で2番目に高い山'))
+    await utter('富士山は日本で2番目に高い山なんですよ。')
+    expect(t.calls[0]!.call.system).toContain('factCheck even without a question')
+    expect(of('cue')[0]?.cue).toMatchObject({
+      type: 'factCheck',
+      label: '訂正',
+      trigger: '富士山は日本で2番目に高い山',
+    })
+  })
+
+  it('turning cues off mid-request aborts it and shows nothing', async () => {
+    startEngine()
+    const d = deferred()
+    t.replies.push(d.promise)
+    await utter('何時ですか？')
+    engine.setCueState('off')
+    d.resolve(cueJson('answer', 'x'))
+    await settle()
+    expect(t.calls[0]!.signal.aborted).toBe(true)
+    expect(of('cue')).toHaveLength(0)
+  })
+
+  it('question aborted by cues off is not re-queued when cues come back', async () => {
+    startEngine()
+    const d = deferred()
+    t.replies.push(d.promise)
+    await utter('何時ですか？')
+    engine.setCueState('off')
+    await settle()
+    engine.setCueState('on')
+    await advance(4000)
+    await utter('うん、なるほど、それはとても面白い話ですね。')
+    expect(t.cue('cue')).toHaveLength(2)
+    expect(t.calls[1]!.call.user).not.toContain('"何時ですか？"')
+  })
+
+  it('a question of an ended session never leaks into the next session', async () => {
+    startEngine()
+    final('何時ですか？')
+    engine.onUtteranceEnd(Date.now())
+    startEngine()
+    await settle()
+    await advance(4000)
+    await utter('うん、なるほど、それはとても面白い話ですね。')
+    expect(t.calls.every((c) => !c.call.user.includes('"何時ですか？"'))).toBe(true)
+  })
+
+  it('保存しない (sessionId null): cues shown, nothing persisted', async () => {
+    startEngine({ sessionId: null })
+    t.replies.push(cueJson('answer', '答え'))
+    await utter('何時ですか？')
+    expect(of('cue')).toHaveLength(1)
+    expect(await db.cues.count()).toBe(0)
+  })
+})
+
+describe('caps (A11)', () => {
+  it('session cap → warn, cues stop', async () => {
+    caps.sessionCalls = 2
+    startEngine()
+    for (const q of ['一？', '二？', '三？']) {
+      await utter(q)
+      await advance(4000)
+    }
+    expect(t.calls).toHaveLength(2)
+    expect(lastStatus()).toEqual({ severity: 'warn', text: STATUS_TEXT.llmCap })
+  })
+
+  it('daily cap from Dexie usage (local day)', async () => {
+    caps.dailyCalls = 5
+    await addUsage(db, Date.now(), 5, 0)
+    startEngine()
+    await utter('何時ですか？')
+    expect(t.calls).toHaveLength(0)
+    expect(lastStatus()?.text).toBe(STATUS_TEXT.llmCap)
+    expect((await usageOn(db, Date.now())).llmCalls).toBe(5)
+  })
+
+  it('resumed session counts earlier calls', async () => {
+    caps.sessionCalls = 3
+    startEngine({ sessionCalls: 3 })
+    await utter('何時ですか？')
+    expect(t.calls).toHaveLength(0)
+  })
+})
+
+describe('timer triggers (A15)', () => {
+  it('silence prompt: opener after 30 s quiet at start, one per silence, silence prompt after speech', async () => {
+    startEngine({ mode: mode('conversation', { silencePrompt: true }) })
+    await advance(29_000)
+    expect(t.calls).toHaveLength(0)
+    await advance(1000)
+    expect(t.calls).toHaveLength(1)
+    expect(t.calls[0]!.call.user).toContain('session just started')
+    await advance(120_000)
+    expect(t.calls).toHaveLength(1)
+    await utter('はい。')
+    await advance(3000) // flush check
+    expect(t.calls).toHaveLength(2)
+    await advance(27_000)
+    expect(t.calls).toHaveLength(3)
+    expect(t.calls[2]!.call.user).toContain('nobody has spoken for 30 s')
+    await advance(120_000)
+    expect(t.calls).toHaveLength(3)
+  })
+
+  it('no silence prompt when the mode has it off (default)', async () => {
+    startEngine()
+    await advance(120_000)
+    expect(t.calls).toHaveLength(0)
+  })
+
+  it('recap timer: fires at the interval, stops on pause, restarts on resume, covers since last recap', async () => {
+    startEngine({ mode: mode('lecture') })
+    await utter('光合成とは植物が光で糖を作る反応のことで、とても重要です。')
+    await advance(4000)
+    const before = t.calls.length
+    t.replies.push(cueJson('recap', '光合成の定義'))
+    await advance(10 * 60_000 - 4000)
+    expect(t.calls).toHaveLength(before + 1)
+    expect(t.calls.at(-1)!.call.user).toContain('Task: give a recap cue')
+    expect(of('cue').at(-1)?.cue.label).toBe('まとめ')
+    expect(of('context').at(-1)?.lastRecapAt).toBe(Date.now())
+    await utter('次は呼吸について説明します。呼吸は糖を分解する反応です。')
+    await advance(4000)
+    engine.pause()
+    const atPause = t.calls.length
+    await advance(30 * 60_000)
+    expect(t.calls).toHaveLength(atPause)
+    engine.resume()
+    await advance(10 * 60_000)
+    expect(t.calls).toHaveLength(atPause + 1)
+    const u = t.calls.at(-1)!.call.user
+    expect(u).toContain('-- last recap --\nOther: 次は呼吸')
+  })
+
+  it('recap skipped when nothing new was said', async () => {
+    startEngine({ mode: mode('lecture') })
+    await advance(10 * 60_000)
+    expect(t.calls).toHaveLength(0)
+  })
+})
+
+describe('recap boundary (I-076)', () => {
+  it('a final fully folded after a recap still counts as new speech', () => {
+    const c = new ContextWindow()
+    c.add('前半の話です。', 'other', 0)
+    c.markRecap()
+    expect(c.hasTextSinceRecap()).toBe(false)
+    const e = c.add('あ'.repeat(1600), 'other', 1)!
+    c.applyFold(e.seq, 'Summary.')
+    expect(c.size).toBe(0)
+    expect(c.hasTextSinceRecap()).toBe(true)
+  })
+
+  it('finals arriving while a recap is in flight stay after the recap marker', async () => {
+    startEngine({ mode: mode('lecture') })
+    await utter('光合成とは植物が光で糖を作る反応のことで、とても重要です。')
+    await advance(4000)
+    const d = deferred()
+    t.replies.push(d.promise)
+    await advance(10 * 60_000 - 4000)
+    expect(t.calls.at(-1)!.call.user).toContain('Task: give a recap cue')
+    const n = t.calls.length
+    final('途中で話された新しい内容です。')
+    d.resolve(cueJson('recap', '光合成の定義'))
+    await settle()
+    await advance(10 * 60_000)
+    expect(t.calls).toHaveLength(n + 1)
+    expect(t.calls.at(-1)!.call.user).toContain('-- last recap --\nOther: 途中で話された')
+  })
+})
+
+describe('running context (A22)', () => {
+  it('earlier facts stay in context; >1500 chars folds oldest via summary before dropping', async () => {
+    startEngine()
+    await utter('私の誕生日は三月五日です。覚えておいてください。')
+    await advance(4000)
+    const fold = deferred()
+    t.replies.push(fold.promise)
+    for (let i = 0; i < 4; i++) final(`${i}`.repeat(400))
+    await settle()
+    const s = t.cue('summary')
+    expect(s).toHaveLength(1)
+    expect(s[0]!.call.user).toContain('三月五日')
+    expect(s[0]!.call.maxTokens).toBe(600)
+    fold.resolve('Birthday: March 5 (三月五日).')
+    await settle()
+    expect(of('context').at(-1)?.summary).toBe('Birthday: March 5 (三月五日).')
+    engine.onUtteranceEnd(Date.now())
+    await advance(4000)
+    await utter('私の誕生日はいつでしたか？')
+    const u = t.cue('cue').at(-1)!.call.user
+    expect(u).toContain('Summary of earlier conversation:\nBirthday: March 5')
+    expect(u).not.toContain('覚えておいてください')
+  })
+
+  it('summary failure: no retry for 30 s, hard cap drops oldest, context-lost warn once failures clear', async () => {
+    startEngine()
+    t.fallback = new LlmError('server', 'server 500')
+    for (let i = 0; i < 4; i++) final('あ'.repeat(400))
+    await settle()
+    expect(t.cue('summary')).toHaveLength(1)
+    expect(lastStatus()).toEqual({ severity: 'warn', text: STATUS_TEXT.llmError })
+    for (let i = 0; i < 4; i++) final('い'.repeat(400))
+    await settle()
+    expect(t.cue('summary')).toHaveLength(1)
+    expect(t.cue('cue')).toHaveLength(0)
+    // 3200 chars > hard cap: oldest dropped unsummarized (failure status still has priority)
+    expect(lastStatus()?.text).toBe(STATUS_TEXT.llmError)
+    t.fallback = '{"cue":null}'
+    await utter('何時ですか？')
+    expect(lastStatus()).toEqual({ severity: 'warn', text: STATUS_TEXT.llmContextLost })
+    await advance(FOLD_RETRY_MS)
+    t.fallback = 'Summary.'
+    final('う'.repeat(10))
+    await settle()
+    // ~3000 buffered chars need two folds to get back under 1500
+    expect(t.cue('summary')).toHaveLength(3)
+    expect(of('context').at(-1)?.summary).toBe('Summary.')
+    expect(lastStatus()).toBeNull()
+  })
+
+  it('hard cap with call cap reached → cap status, no summary calls', async () => {
+    caps.sessionCalls = 1
+    startEngine()
+    await utter('何時ですか？')
+    for (let i = 0; i < 8; i++) final('あ'.repeat(400))
+    await settle()
+    expect(t.cue('summary')).toHaveLength(0)
+    expect(lastStatus()?.text).toBe(STATUS_TEXT.llmCap)
+  })
+})
+
+describe('quick actions (A4, A21)', () => {
+  it('streams one request into action events, persists with label, info status while streaming', async () => {
+    startEngine()
+    await utter('東京の人口はどれくらいかな。')
+    t.replies.push('約1400万人です。')
+    await engine.runAction({ label: '回答', prompt: '直前の質問に答えて' })
+    await settle()
+    const acts = of('action')
+    expect(acts[0]!.cue).toMatchObject({ kind: 'action', label: '回答', text: '', trigger: '', streaming: true })
+    expect(acts.at(-1)!.cue).toMatchObject({ text: '約1400万人です。', streaming: false })
+    expect(new Set(acts.map((a) => a.cue.id)).size).toBe(1)
+    expect(events.some((e) => e.type === 'status' && e.status?.text === STATUS_TEXT.llmAnswering)).toBe(true)
+    expect(lastStatus()).toBeNull()
+    const call = t.cue('action')[0]!.call
+    expect(call.maxTokens).toBe(400)
+    expect(call.user).toContain('Request: 直前の質問に答えて')
+    expect(call.user).toContain('東京の人口')
+    expect(await db.cues.toArray()).toMatchObject([{ kind: 'action', label: '回答', text: '約1400万人です。' }])
+  })
+
+  it('要約 action is saved as kind summary; runs even with cues off', async () => {
+    startEngine({ cueState: 'off' })
+    final('今日は予算と日程を決めました。')
+    t.replies.push('予算と日程を決定。')
+    await engine.runSummary()
+    await settle()
+    expect(of('action').at(-1)!.cue).toMatchObject({ label: '要約', streaming: false })
+    expect((await db.cues.toArray())[0]).toMatchObject({ kind: 'summary', label: '要約' })
+  })
+
+  it('failure → actionFailed + llmError warn, nothing saved', async () => {
+    startEngine()
+    t.replies.push(new LlmError('network', 'network: x'))
+    await engine.runAction({ label: '回答', prompt: 'p' })
+    await settle()
+    expect(of('actionFailed')[0]).toMatchObject({ reason: 'network' })
+    expect(lastStatus()).toEqual({ severity: 'warn', text: STATUS_TEXT.llmError })
+    expect(await db.cues.count()).toBe(0)
+  })
+
+  it('字幕のみ makes no action calls', async () => {
+    startEngine({ mode: CAPTIONS_ONLY })
+    await engine.runSummary()
+    expect(t.calls).toHaveLength(0)
+  })
+
+  it('cap applies to actions', async () => {
+    caps.sessionCalls = 1
+    startEngine({ sessionCalls: 1 })
+    await engine.runAction({ label: '回答', prompt: 'p' })
+    expect(of('actionFailed')[0]).toMatchObject({ reason: 'cap' })
+    expect(t.calls).toHaveLength(0)
+  })
+})
+
+describe('lifecycle', () => {
+  it('pause aborts the in-flight check and stops triggers; stop clears everything', async () => {
+    startEngine({ mode: mode('conversation', { silencePrompt: true }) })
+    const d = deferred()
+    t.replies.push(d.promise)
+    await utter('何時ですか？')
+    engine.pause()
+    d.resolve(cueJson('answer', 'x'))
+    await settle()
+    expect(t.calls[0]!.signal.aborted).toBe(true)
+    expect(of('cue')).toHaveLength(0)
+    await utter('どこですか？')
+    await advance(60_000)
+    expect(t.calls).toHaveLength(1)
+    engine.resume()
+    engine.stop()
+    await utter('なぜですか？')
+    await advance(120_000)
+    expect(t.calls).toHaveLength(1)
+  })
+})
