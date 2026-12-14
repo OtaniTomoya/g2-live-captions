@@ -1,5 +1,5 @@
 import { liveQuery } from 'dexie'
-import { useEffect, useLayoutEffect, useState } from 'preact/hooks'
+import { useEffect, useLayoutEffect, useMemo, useState } from 'preact/hooks'
 import { type CueRow, type MinuteRow, type SegmentRow, type SessionRow, sessionDetail } from '../db'
 import { evValue, Page, WarnCard } from './common'
 import { errorText, useData, useEnv } from './env'
@@ -73,7 +73,7 @@ export function SessionsPage() {
 }
 
 type Detail = { session: SessionRow; segments: SegmentRow[]; cues: CueRow[]; minutes: MinuteRow[] }
-type Read = { latest: Detail | null; mounted: boolean }
+type Read = { latest: Detail | null }
 type DetailView = 'loading' | 'failed' | 'missing' | { detail: Detail; read: Read }
 
 function useSessionDetail(id: string) {
@@ -83,7 +83,7 @@ function useSessionDetail(id: string) {
   useLayoutEffect(() => {
     setView('loading')
     // A fresh subscription on retry must never revalidate an old dialog choice.
-    const read: Read = { latest: null, mounted: true }
+    const read: Read = { latest: null }
     const receive = (detail: Detail | null | 'failed') => {
       if (sub.closed) return
       if (detail === null || detail === 'failed') {
@@ -102,7 +102,6 @@ function useSessionDetail(id: string) {
     })
     return () => {
       read.latest = null
-      read.mounted = false
       sub.unsubscribe()
     }
   }, [db, id, attempt])
@@ -118,6 +117,13 @@ export const EXPORT_ERROR = {
 
 export function SessionDetailPage({ id }: { id: string }) {
   const env = useEnv()
+  // A confirmed deletion belongs to this page, even if its live read is retried.
+  const page = useMemo(() => ({ id, mounted: true }), [id])
+  useLayoutEffect(() => {
+    return () => {
+      page.mounted = false
+    }
+  }, [page])
   const { view, retry } = useSessionDetail(id)
   const [tab, setTab] = useState<'transcript' | 'cues' | 'minutes'>('transcript')
 
@@ -193,8 +199,8 @@ export function SessionDetailPage({ id }: { id: string }) {
     })
     if (!ok || !read.latest) return
     try {
-      await env.store.deleteSession(s.id)
-      if (read.mounted) env.nav.popToRoot('sessions')
+      await env.store.deleteSession(page.id)
+      if (page.mounted) env.nav.popToRoot('sessions')
       env.overlays.toast('削除しました')
     } catch (e) {
       env.overlays.toast(errorText(e, env), 'danger')

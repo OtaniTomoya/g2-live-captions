@@ -598,6 +598,26 @@ describe('session export (SPEC §11, Q14)', () => {
     expect(top()).toBe(reopened)
   })
 
+  it('a retry on the same page still returns to the list when a confirmed delete finishes', async () => {
+    const h = await openDetail()
+    const { wait, release } = pause()
+    const remove = h.store.deleteSession.bind(h.store)
+    vi.spyOn(h.store, 'deleteSession').mockImplementationOnce(async (id) => {
+      await wait
+      await remove(id)
+    })
+    await click($('[data-testid=delete-session]'))
+    vi.spyOn(h.db.sessions, 'get').mockRejectedValueOnce(new Error('private read failure'))
+    await h.db.minutes.add({ sessionId: 's1', at: 1800, kind: 'topic', text: '図書館', answer: '' })
+    await vi.waitFor(expectReadError)
+    await click($('[data-testid=detail-retry]'))
+    await vi.waitFor(() => expect(top().textContent).toContain('こんにちは'))
+    release()
+    await vi.waitFor(() => expect(h.overlays.toasts.at(-1)?.message).toBe('削除しました'))
+    await settle()
+    expect($('[data-testid=sessions-empty]')).toBeTruthy()
+  })
+
   it('a delete completion goes back only in 会話 if the user switched tabs', async () => {
     const h = await openDetail()
     const { wait, release } = pause()
