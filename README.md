@@ -8,4 +8,4 @@ Even Realities **Even G2** 用の自分向けアプリ。
 
 API キーはリポジトリに入れません。アプリの設定画面で入力し、スマホの中にだけ保存します。
 
-設計は [docs/DESIGN.md](docs/DESIGN.md) を参照。
+Spec: [docs/SPEC.md](docs/SPEC.md).

@@ -45,3 +45,21 @@ export function pickStatus(board: StatusBoard): { readonly source: StatusSource;
   }
   return best
 }
+
+/**
+ * Every fixed text the status line can show. Each must fit ONE line of the STATUS region
+ * (checked in test/status.test.ts with the firmware font metrics). Details that do not fit
+ * (what to check, which setting) go to the phone UI, not the glasses.
+ */
+export const STATUS_TEXT = {
+  listening: '● 認識中',
+  connecting: '… 認識に接続中',
+  reconnecting: '… 認識 再接続中',
+  sttGaveUp: '▲ 認識できず 長押しで再試行',
+  micOff: '■ マイク停止中 長押しで再開',
+  micError: '▲ マイクを開けません',
+  settingsMissing: '▲ 設定が未完了（スマホで設定）',
+  keyNeeded: '▲ キーを入れ直してください',
+  llmAnswering: '… AI 回答中',
+  llmError: '▲ AI 失敗 タップで再試行',
+} as const

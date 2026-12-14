@@ -1,3 +1,4 @@
+import OpenAI from 'openai'
 import type { LlmSettings } from '../config'
 
 export interface LlmRequest {
@@ -13,11 +14,13 @@ export interface LlmStreamHandlers {
 }
 
 /**
- * Streams one answer from an OpenAI-compatible endpoint.
- *  - apiStyle 'chat'      → POST `${baseUrl}/chat/completions` (stream: true, SSE)
- *  - apiStyle 'responses' → POST `${baseUrl}/responses` (stream: true, SSE)
- * The key from `settings.endpoint` is sent only to `settings.endpoint.baseUrl`.
- * Hard timeout; `signal` aborts. Never retries automatically (cost control).
+ * Streams one answer from an OpenAI-compatible endpoint using the official `openai` SDK
+ * (no hand-written SSE parsing or request bodies).
+ *  - apiStyle 'chat'      → client.chat.completions.create({ stream: true, ... })
+ *  - apiStyle 'responses' → client.responses.stream({ ... })
+ * Client options: baseURL = settings.endpoint.baseUrl (canonical), apiKey = credentialFor(...),
+ * dangerouslyAllowBrowser: true (key lives only on the user's own phone), maxRetries: 0
+ * (cost control), timeout (hard cap). `signal` aborts.
  */
 export function streamAnswer(
   _settings: LlmSettings,
@@ -25,15 +28,6 @@ export function streamAnswer(
   _handlers: LlmStreamHandlers,
   _signal: AbortSignal,
 ): Promise<void> {
-  throw new Error('not implemented')
-}
-
-/** Pure: request body for either API style. Exported for tests. */
-export function buildRequestBody(_settings: LlmSettings, _req: LlmRequest): Record<string, unknown> {
-  throw new Error('not implemented')
-}
-
-/** Pure: extracts text deltas from one SSE `data:` payload for the given API style. */
-export function parseSseData(_style: LlmSettings['apiStyle'], _data: string): string | null {
+  void OpenAI
   throw new Error('not implemented')
 }

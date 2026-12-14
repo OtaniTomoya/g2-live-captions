@@ -44,3 +44,32 @@ describe('key ↔ endpoint binding', () => {
     expect(credentialFor(e)).toBeNull()
   })
 })
+
+describe('base URL canonicalization (Codex #1 round 2)', () => {
+  it('rejects scheme without authority, e.g. "https:api.openai.com/v1", and drops the key', () => {
+    const e = applyEndpointEdit(openai, 'https:api.openai.com/v1', '')
+    expect(credentialFor(e)).toBeNull()
+    expect(e.apiKey).toBe('')
+  })
+  it('stores the canonical form that was checked', () => {
+    const e = applyEndpointEdit(openai, '  HTTPS://API.OPENAI.COM/v1/  ', '')
+    expect(e.baseUrl).toBe('https://api.openai.com/v1')
+    expect(credentialFor(e)).toBe('test-key-openai')
+  })
+  it('rejects plain http, userinfo, query and fragment', () => {
+    for (const bad of [
+      'http://api.openai.com/v1',
+      'https://user:pw@api.openai.com/v1',
+      'https://api.openai.com/v1?x=1',
+      'https://api.openai.com/v1#a',
+      '//api.openai.com/v1',
+      '/v1',
+    ]) {
+      expect(credentialFor(applyEndpointEdit(openai, bad, 'k'))).toBeNull()
+    }
+  })
+  it('refuses a stored non-canonical baseUrl even if the origin matches', () => {
+    const tampered: Endpoint = { ...openai, baseUrl: 'https:api.openai.com/v1' }
+    expect(credentialFor(tampered)).toBeNull()
+  })
+})

@@ -13,8 +13,11 @@
     "pack": "npm run build && evenhub pack app.json dist -o g2-live-captions.ehpk"
   },
   "dependencies": {
+    "@deepgram/sdk": "5.23.0",
     "@evenrealities/even_hub_sdk": "0.0.16",
-    "@evenrealities/pretext": "0.1.4"
+    "@evenrealities/pretext": "0.1.4",
+    "openai": "7.74.0",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@evenrealities/evenhub-cli": "0.3.1",
