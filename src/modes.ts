@@ -61,7 +61,7 @@ const only = (...ts: CueType[]): Record<CueType, boolean> => ({
   ...Object.fromEntries(ts.map((t) => [t, true])),
 })
 
-const ANSWER_LAST: QuickAction = {
+export const ANSWER_LAST: Readonly<QuickAction> = {
   id: 'qa-answer',
   label: '回答',
   prompt: '直前に出た質問に、会話の内容と一般知識をもとに短く答えてください。',

@@ -47,12 +47,12 @@ Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IR
 | I-034 | Reminder on lens | Timed reminder appears on lens when due if IRIS open; emailed otherwise. | P | P1 |  |
 | I-035 | Briefing/brief cards | Daily briefing card (tap dismisses); pre-meeting brief 10 min before event; "Follow-up ready" after session. | P | P1 |  |
 | I-036 | Start screen | Shows mode; scroll flips modes, tap starts, double-tap cancels. (v1: "Start [Mode]?" confirm.) | F/P | P0 | §5.1 Start |
-| I-037 | First-session hint | First session shows three ways to ask IRIS. | F/P | P0 | §5.1 first-session hint card |
+| I-037 | First-session hint | First session shows three ways to ask IRIS. | F/P | P0 | §5.1 first-session hint card using built-in 会話 as the example |
 | I-038 | Lens write pacing | Lens updates throttled/queued (stability on long sessions, mic coexistence). | impl | P0 | §5.6 writer queue 150 ms |
 | I-039 | Idle | Scroll = cycle hub tools (or modes on start screen); swipe on idle lens switches mode; tap = open/select; double-tap = exit app (OS exit confirm). | F/P | P0 | §5.1 Start = idle; DOUBLE_CLICK shutDownPageContainer(1) |
 | I-040 | Start listening | One tap on glasses starts listening (from Record/start). | F/P | P0 | §5.4 Start CLICK |
 | I-041 | In-session tap | Single tap dismisses visible cue / selects. | F/P | P0 | §5.4 Session CLICK |
-| I-042 | In-session scroll up | Opens actions menu: quick actions (incl. "Answer that"), "Prep notes", "Pause session", follow-up draft etc.; one swipe = one item. | F/P | P0 | §5.4 actions menu; 準備メモ item only when a session context exists (owner override 2026-12-14: no manual note; context from the calendar, §6.1, P1), A34 |
+| I-042 | In-session scroll up | Opens actions menu: quick actions (incl. "Answer that"), "Prep notes", "Pause session", follow-up draft etc.; one swipe = one item. | F/P | P0 | §5.4 actions menu with mode-defined labels. 準備メモ item only when a session context exists (owner override 2026-12-14: no manual note; context from the calendar, §6.1, P1), A34 |
 | I-043 | In-session scroll down | Cue history. | F/P | P0 | §5.4 SCROLL down |
 | I-044 | Double-tap | Exit / close current page. | F/P | P0 | §5.4 DOUBLE_CLICK back/close; in Session/Captions/Paused → end confirm, A37 |
 | I-045 | End session from glasses | "Triple double-tap" (3-step safety flow); Settings toggle. v1 allowed phone-only ending. | F/P | P0 | §5.4 end confirm: double-tap twice (own flow), A37 |

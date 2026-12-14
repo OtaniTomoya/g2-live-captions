@@ -1,8 +1,8 @@
 import type { CueState } from '../db'
-import { CAPTIONS_ONLY_ID, type Mode, TRANSLATE_ID } from '../modes'
+import { ANSWER_LAST, CAPTIONS_ONLY_ID, type Mode, TRANSLATE_ID } from '../modes'
 import type { Gesture } from './input'
 import { clampListItem, LIMITS } from './layout'
-import { LENS_TEXT, MENU_TEXT_BY_ACTION_ID } from './strings'
+import { LENS_TEXT } from './strings'
 import { sanitizeGlyphs } from './text'
 
 /**
@@ -60,7 +60,16 @@ export type LensMenuItem = { readonly kind: 'cueState'; readonly state: CueState
 /** Actions menu (SPEC §5.4): quick actions, 準備メモ (only with a session context, §6.1), 議事録 (§18.5), 要約, 一時停止, セッション終了. */
 export function actionsMenu(mode: Pick<Mode, 'quickActions'>, sessionContext: string): ActionItem[] {
   return [
-    ...mode.quickActions.map((q): ActionItem => ({ kind: 'quickAction', id: q.id, label: q.label })),
+    ...mode.quickActions.map(
+      ({ id, label, prompt }): ActionItem => ({
+        kind: 'quickAction',
+        id,
+        label:
+          id === ANSWER_LAST.id && label === ANSWER_LAST.label && prompt === ANSWER_LAST.prompt
+            ? LENS_TEXT.menuAnswerLast
+            : label,
+      }),
+    ),
     ...(sessionContext.trim() !== '' ? [{ kind: 'prepNote' } as const] : []),
     { kind: 'minutes' },
     { kind: 'summary' },
@@ -81,7 +90,7 @@ export const LENS_MENU: readonly LensMenuItem[] = [
 export function actionItemText(item: ActionItem): string {
   switch (item.kind) {
     case 'quickAction':
-      return MENU_TEXT_BY_ACTION_ID[item.id] ?? item.label
+      return item.label
     case 'prepNote':
       return LENS_TEXT.menuPrepNote
     case 'minutes':
@@ -155,7 +164,7 @@ const go = (state: LensState, screen: Screen, ...effects: Effect[]): Step => ({ 
 
 /** Exactly the item names the native list shows (glyph-safe, byte-clamped, item limit). */
 export function listLabels(texts: readonly string[]): string[] {
-  return texts.slice(0, LIMITS.listItems).map((t) => clampListItem(sanitizeGlyphs(t)))
+  return texts.slice(0, LIMITS.listItems).map((t) => clampListItem(sanitizeGlyphs(t).replace(/\n/g, ' ').trim() || '?'))
 }
 export const actionMenuLabels = (items: readonly ActionItem[]): string[] => listLabels(items.map(actionItemText))
 export const lensMenuLabels = (items: readonly LensMenuItem[]): string[] => listLabels(items.map(lensMenuText))

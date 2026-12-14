@@ -24,7 +24,7 @@ const G = GLYPH
 export const LENS_TEXT = {
   startHint: `${G.tap} 開始　${G.up}${G.down} モード切替　${G.doubleTap} 終了`,
   hintCard: [
-    'AIに答えを出してもらう3つの方法',
+    '標準の「会話」でAIに聞く3つの方法',
     '1　質問を声に出して、少し待つ',
     `2　${G.up} で操作メニュー → 直前の質問に答える`,
     '3　スマホの操作ボタンを押す',
@@ -76,9 +76,4 @@ export function bracketLabel(label: string): string {
 /** Shown on the trigger line of the next cue when older queued cues were dropped (SPEC §5.3). */
 export function droppedText(count: number): string {
   return `${count}件省略`
-}
-
-/** Quick action whose menu text is spelled out (SPEC §5.4 default "直前の質問に答える"). */
-export const MENU_TEXT_BY_ACTION_ID: Readonly<Record<string, string>> = {
-  'qa-answer': LENS_TEXT.menuAnswerLast,
 }

@@ -19,7 +19,14 @@ import {
   type Screen,
   toStart,
 } from '../src/glasses/screen'
-import { BUILTIN_MODES, CAPTIONS_ONLY, CAPTIONS_ONLY_ID } from '../src/modes'
+import {
+  BUILTIN_MODES,
+  CAPTIONS_ONLY,
+  CAPTIONS_ONLY_ID,
+  ModeSchema,
+  newCustomMode,
+  type QuickAction,
+} from '../src/modes'
 
 const MODES = [...BUILTIN_MODES, CAPTIONS_ONLY]
 const conv = BUILTIN_MODES[0] as (typeof BUILTIN_MODES)[number]
@@ -135,6 +142,39 @@ describe('Actions menu (row Actions menu)', () => {
       '一時停止',
       'セッション終了',
     ])
+  })
+  it('uses the saved quick-action label for both the display and name-only taps, including prompt-only edits', () => {
+    const mode = newCustomMode('custom', 4)
+    const menu = (patch: Partial<QuickAction>) => {
+      const saved = ModeSchema.parse({ ...mode, quickActions: mode.quickActions.map((q) => ({ ...q, ...patch })) })
+      return actionsMenu(saved, '')
+    }
+    const prompt = '次にすることを一つ挙げてください。'
+    const label = '次の手順'
+    for (const edit of [{ label }, { label, prompt }, { prompt }]) {
+      const actions = menu(edit)
+      const shown = 'label' in edit ? label : '回答'
+      expect(actionMenuLabels(actions)[0]).toBe(shown)
+      expect(actions[0]).toEqual({ kind: 'quickAction', id: 'qa-answer', label: shown })
+      const choose = (listName: string) => step(M, { kind: 'click', listName }, ctx({ actions })).effects
+      expect(choose(shown)).toEqual([{ kind: 'runQuickAction', id: 'qa-answer' }])
+      expect(choose('直前の質問に答える')).toEqual([])
+    }
+    expect(actionMenuLabels(menu({}))[0]).toBe('直前の質問に答える')
+    expect(actionMenuLabels(menu({ id: 'copy' }))[0]).toBe('回答')
+  })
+  it('treats inherited property names as ordinary action IDs', () => {
+    const actions = actionsMenu({ quickActions: [{ id: 'constructor', label: '次の手順', prompt: 'p' }] }, '')
+    expect(actionMenuLabels(actions)[0]).toBe('次の手順')
+  })
+  it('keeps menu rows nonempty and single-line after filtering, ignoring ambiguous taps by name', () => {
+    const quickActions = ['次の\n手順', '\u200b', '要約'].map((label, i) => ({ id: String(i), label, prompt: 'p' }))
+    const actions = actionsMenu({ quickActions }, '')
+    expect(actionMenuLabels(actions).slice(0, 3)).toEqual(['次の 手順', '?', '要約'])
+    expect(step(M, { kind: 'click', listName: '次の 手順' }, ctx({ actions })).effects).toEqual([
+      { kind: 'runQuickAction', id: '0' },
+    ])
+    expect(step(M, { kind: 'click', listName: '要約' }, ctx({ actions })).effects).toEqual([])
   })
   it('CLICK runs the selected item', () => {
     expect(step(M, { kind: 'click', listIndex: 0 })).toMatchObject({

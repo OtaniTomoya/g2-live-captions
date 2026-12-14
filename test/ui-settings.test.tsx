@@ -3,6 +3,7 @@ import 'fake-indexeddb/auto'
 import { describe, expect, it, vi } from 'vitest'
 import { activeLlm, type LlmRecord, putRecord, SETTINGS_STORAGE_KEY } from '../src/config'
 import { AppDB, appendCue, appendSegments, createSession, finalizeSession, listSessions } from '../src/db'
+import { actionMenuLabels, actionsMenu } from '../src/glasses/screen'
 import { LLM_EFFORT_UNSUPPORTED } from '../src/llm/check'
 import { NOT_WHITELISTED_MESSAGE } from '../src/providers'
 import { REFUSAL } from '../src/status'
@@ -301,6 +302,18 @@ describe('設定 > モード', () => {
     await click($('[data-testid="nav-modes"]'))
     return h
   }
+
+  it('uses the first action edited on the phone in a new mode’s glasses menu', async () => {
+    const h = await openModes()
+    await click($('[data-testid="add-mode"]'))
+    await input($('[data-field="name"]'), '手順の確認')
+    await input($('[data-field="qa-label-0"]'), '次の手順')
+    await input($('[data-field="qa-prompt-0"]'), '次にすることを一つ挙げてください。')
+    await click($('[data-testid="save-mode"]'))
+    const saved = h.store.get().modes.find((m) => m.name === '手順の確認')
+    if (!saved) throw new Error('missing saved mode')
+    expect(actionMenuLabels(actionsMenu(saved, ''))[0]).toBe('次の手順')
+  })
 
   it('custom mode: 16-char name limit and max 6 quick actions enforced before save', async () => {
     const h = await openModes()

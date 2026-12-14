@@ -12,7 +12,7 @@ import {
   WIDTHS,
 } from '../src/glasses/layout'
 import { actionItemText, actionsMenu, LENS_MENU, lensMenuText } from '../src/glasses/screen'
-import { bracketLabel, droppedText, GLYPH, LENS_TEXT, MENU_TEXT_BY_ACTION_ID } from '../src/glasses/strings'
+import { bracketLabel, droppedText, GLYPH, LENS_TEXT } from '../src/glasses/strings'
 import { fits, pageMarker, wrapLines } from '../src/glasses/text'
 import { BUILTIN_MODES, CUE_LABEL } from '../src/modes'
 
@@ -36,7 +36,6 @@ describe('fixed lens strings', () => {
 
   it('every fixed string has glyphs', () => {
     for (const s of Object.values(LENS_TEXT)) glyphsOk(s)
-    for (const s of Object.values(MENU_TEXT_BY_ACTION_ID)) glyphsOk(s)
     for (const l of Object.values(CUE_LABEL)) glyphsOk(bracketLabel(l))
     glyphsOk(droppedText(99))
     glyphsOk(pageMarker(98, 99))

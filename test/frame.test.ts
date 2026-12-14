@@ -194,6 +194,13 @@ describe('composeFrame', () => {
     expect(e.text.main).toBe(LENS_TEXT.historyEmpty)
   })
 
+  it('identifies the default mode in the first hint even when the session has no quick actions', () => {
+    const hint = composeFrame(
+      view({ kind: 'hint' }, { activeModeName: '練習', actions: actionsMenu({ quickActions: [] }, '') }),
+    )
+    expect(hint.text.main).toContain('標準の「会話」')
+  })
+
   it('menus use the native list with the SPEC items', () => {
     const f = composeFrame(view({ kind: 'menu' }))
     const list = f.layout.boxes.find((b) => b.kind === 'list')
