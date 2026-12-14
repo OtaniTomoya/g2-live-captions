@@ -1,0 +1,395 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { editRecordEndpoint, newSttRecord, type SttRecord } from '../src/config'
+import type { Speaker } from '../src/db'
+import {
+  AudioTimeline,
+  connectArgs,
+  createDeepgramStt,
+  KEEPALIVE_MS,
+  normalizeText,
+  sdkTarget,
+  testSttConnection,
+} from '../src/stt/deepgram'
+import type { PcmFrame, SttEvent, SttStatus } from '../src/stt/types'
+import { fakeSdk } from './helpers/fakeDeepgram'
+
+const KEY = 'test-key-deepgram-0000'
+const rec = (over: Partial<SttRecord> = {}): SttRecord => ({
+  ...editRecordEndpoint(newSttRecord('deepgram', 'stt-1'), 'wss://api.deepgram.com/v1', KEY),
+  ...over,
+})
+
+function frame(n: number, speaker: Speaker = 'other', fill = 1): PcmFrame {
+  return { samples: new Int16Array(n).fill(fill), speaker, at: Date.now() }
+}
+
+function setup(record = rec()) {
+  const sdk = fakeSdk()
+  const events: SttEvent[] = []
+  const engine = createDeepgramStt(record, (e) => events.push(e), sdk.factory)
+  const statuses = () => events.filter((e) => e.type === 'status').map((e) => (e as { status: SttStatus }).status)
+  const kinds = () => statuses().map((s) => s.kind)
+  return { sdk, events, engine, statuses, kinds }
+}
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.setSystemTime(1_700_000_000_000)
+})
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+describe('key ↔ host binding', () => {
+  it('uses only credentialFor() and the same origin for the SDK base URL', () => {
+    expect(sdkTarget(rec())).toEqual({ apiKey: KEY, baseUrl: 'wss://api.deepgram.com' })
+  })
+  it('refuses a key bound to another origin', () => {
+    const r = rec()
+    expect(sdkTarget({ ...r, endpoint: { ...r.endpoint, keyOrigin: 'wss://evil.example' } })).toBeNull()
+    expect(sdkTarget({ ...r, endpoint: { ...r.endpoint, baseUrl: 'wss://evil.example/v1' } })).toBeNull()
+  })
+  it('refuses a non-whitelisted origin even with a bound key', () => {
+    const r = editRecordEndpoint(newSttRecord('deepgram', 'x'), 'wss://stt.example.com/v1', KEY)
+    expect(sdkTarget(r)).toBeNull()
+  })
+  it('missing key → status error, no client is created', async () => {
+    const r = newSttRecord('deepgram', 'x')
+    const { sdk, engine, statuses } = setup(r)
+    await engine.start()
+    expect(sdk.targets).toHaveLength(0)
+    expect(statuses()).toEqual([{ kind: 'error', reason: 'キーを入れ直してください' }])
+    engine.push(frame(160))
+    expect(engine.droppedFrames).toBe(0)
+  })
+  it('status/events never contain the key or the URL', async () => {
+    const { sdk, engine, events } = setup()
+    await engine.start()
+    for (let i = 0; i < 5; i++) sdk.last.errorFail(401)
+    const dump = JSON.stringify(events)
+    expect(dump).not.toContain(KEY)
+    expect(dump).not.toContain('deepgram.com')
+  })
+})
+
+describe('connect options', () => {
+  it('ja / pinned / multi and 16 kHz linear16 mono', () => {
+    expect(connectArgs(rec())).toMatchObject({
+      language: 'ja',
+      encoding: 'linear16',
+      sample_rate: 16000,
+      channels: 1,
+      model: 'nova-3',
+    })
+    expect(connectArgs(rec({ languageMode: 'pinned', pinnedLanguage: 'en' })).language).toBe('en')
+    expect(connectArgs(rec({ languageMode: 'multi' })).language).toBe('multi')
+  })
+  it('passes our reconnect policy, abort signal and timeout to the SDK', async () => {
+    const { sdk, engine } = setup()
+    await engine.start()
+    const a = sdk.last.args
+    expect(typeof a.shouldReconnect).toBe('function')
+    expect(a.abortSignal).toBeInstanceOf(AbortSignal)
+    expect(a.connectionTimeoutInSeconds).toBe(10)
+    expect(a.reconnectAttempts).toBeGreaterThan(5)
+    expect(sdk.last.connectCalls).toBe(1)
+  })
+  it('SDK refusing to create the socket → error status, no retry loop', async () => {
+    const { sdk, engine, kinds } = setup()
+    sdk.failConnect = true
+    await engine.start()
+    expect(kinds()).toEqual(['connecting', 'error'])
+    expect(vi.getTimerCount()).toBe(0)
+  })
+})
+
+describe('recovery budget wiring (SPEC §9)', () => {
+  it('open-without-Results close cycles give up after 5 and stop reconnecting (A7)', async () => {
+    const { sdk, engine, kinds } = setup()
+    await engine.start()
+    const s = sdk.last
+    for (let i = 1; i <= 4; i++) {
+      s.open()
+      vi.advanceTimersByTime(2000)
+      expect(s.serverClose(1011)).toBe(true)
+    }
+    s.open()
+    expect(s.serverClose(1011)).toBe(false)
+    expect(s.aborted).toBe(true)
+    expect(kinds().at(-1)).toBe('gaveUp')
+    expect(sdk.sockets).toHaveLength(1)
+    expect(vi.getTimerCount()).toBe(0)
+    // Frames while gaveUp are dropped, not queued.
+    engine.push(frame(1600))
+    expect(engine.droppedFrames).toBe(0)
+  })
+
+  it('error-path failures (close + error in one run) count once each', async () => {
+    const { sdk, engine, statuses } = setup()
+    await engine.start()
+    for (let i = 1; i <= 4; i++) expect(sdk.last.errorFail()).toBe(true)
+    expect(statuses().at(-1)).toEqual({ kind: 'reconnecting', failedCycles: 4 })
+    expect(sdk.last.errorFail()).toBe(false)
+    expect(statuses().at(-1)?.kind).toBe('gaveUp')
+  })
+
+  it('gives up 60 s into recovery when no connection opens, even with few failures', async () => {
+    const { sdk, engine, kinds } = setup()
+    await engine.start()
+    sdk.last.errorFail()
+    vi.advanceTimersByTime(30_000)
+    sdk.last.errorFail()
+    vi.advanceTimersByTime(29_999)
+    expect(kinds().at(-1)).toBe('reconnecting')
+    vi.advanceTimersByTime(1)
+    expect(kinds().at(-1)).toBe('gaveUp')
+    expect(sdk.last.aborted).toBe(true)
+  })
+
+  it('an open stream with 90 s of silence then speech never gives up (A28)', async () => {
+    const { sdk, engine, events, kinds } = setup()
+    await engine.start()
+    const s = sdk.last
+    s.open()
+    for (let i = 0; i < 90; i++) vi.advanceTimersByTime(1000)
+    expect(kinds()).toEqual(['connecting', 'listening'])
+    expect(s.json.filter((m) => (m as { type: string }).type === 'KeepAlive').length).toBeGreaterThan(10)
+    engine.push(frame(1600))
+    s.results('こんにちは', { final: true, speechFinal: true })
+    expect(events.some((e) => e.type === 'final' && e.text === 'こんにちは')).toBe(true)
+    expect(kinds()).not.toContain('gaveUp')
+    expect(kinds()).not.toContain('reconnecting')
+  })
+
+  it('a reconnected stream that stays open in silence is healthy (open time is not recovery time)', async () => {
+    const { sdk, engine, kinds } = setup()
+    await engine.start()
+    const s = sdk.last
+    s.errorFail()
+    s.errorFail()
+    s.open()
+    vi.advanceTimersByTime(120_000)
+    expect(kinds()).not.toContain('gaveUp')
+    s.results('', { final: true })
+    expect(s.serverClose(1006)).toBe(true)
+    expect(kinds().at(-1)).toBe('reconnecting')
+  })
+
+  it('Results reset the failure count', async () => {
+    const { sdk, engine, statuses } = setup()
+    await engine.start()
+    const s = sdk.last
+    for (let i = 0; i < 4; i++) s.errorFail()
+    s.open()
+    s.results('', { final: false })
+    expect(s.serverClose(1006)).toBe(true)
+    expect(statuses().at(-1)).toEqual({ kind: 'reconnecting', failedCycles: 0 })
+  })
+
+  it('restart() after gaveUp opens a fresh connection with a full budget', async () => {
+    const { sdk, engine, statuses } = setup()
+    await engine.start()
+    for (let i = 0; i < 5; i++) sdk.last.errorFail()
+    await engine.restart()
+    expect(sdk.sockets).toHaveLength(2)
+    expect(sdk.last.aborted).toBe(false)
+    expect(statuses().at(-1)).toEqual({ kind: 'connecting' })
+    sdk.last.errorFail()
+    expect(statuses().at(-1)).toEqual({ kind: 'reconnecting', failedCycles: 1 })
+  })
+
+  it('stop() closes, aborts, clears timers and ignores late SDK events', async () => {
+    const { sdk, engine, events } = setup()
+    await engine.start()
+    const s = sdk.last
+    s.open()
+    await engine.stop()
+    expect(s.aborted).toBe(true)
+    expect(s.closed).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+    const n = events.length
+    s.results('late', { final: true })
+    s.handlers.close?.({ code: 1006 })
+    expect(events.length).toBe(n)
+    expect(events.at(-1)).toEqual({ type: 'status', status: { kind: 'idle' } })
+  })
+})
+
+describe('audio path', () => {
+  it('queues frames while connecting and flushes them in order as s16le bytes on open', async () => {
+    const { sdk, engine } = setup()
+    await engine.start()
+    engine.push({ samples: Int16Array.of(1, -2), speaker: 'other', at: Date.now() })
+    engine.push({ samples: Int16Array.of(0x7fff), speaker: 'other', at: Date.now() })
+    expect(sdk.last.sent).toHaveLength(0)
+    sdk.last.open()
+    expect(sdk.last.sent.map((b) => [...b])).toEqual([
+      [1, 0, 0xfe, 0xff],
+      [0xff, 0x7f],
+    ])
+    engine.push({ samples: Int16Array.of(-32768), speaker: 'self', at: Date.now() })
+    expect([...(sdk.last.sent[2] ?? [])]).toEqual([0, 0x80])
+  })
+
+  it('bounds the connecting queue (oldest dropped, counted)', async () => {
+    const { sdk, engine } = setup()
+    await engine.start()
+    for (let i = 0; i < 60; i++) engine.push(frame(1600)) // 6 s of audio, cap is 5 s
+    expect(engine.droppedFrames).toBe(10)
+    sdk.last.open()
+    expect(sdk.last.sent).toHaveLength(50)
+  })
+
+  it('sends a KeepAlive only after no audio for a while', async () => {
+    const { sdk, engine } = setup()
+    await engine.start()
+    sdk.last.open()
+    for (let t = 0; t < 10_000; t += 100) {
+      engine.push(frame(1600))
+      vi.advanceTimersByTime(100)
+    }
+    expect(sdk.last.json).toHaveLength(0)
+    vi.advanceTimersByTime(KEEPALIVE_MS + 2000)
+    expect(sdk.last.json).toContainEqual({ type: 'KeepAlive' })
+  })
+})
+
+describe('results mapping', () => {
+  async function opened() {
+    const ctx = setup()
+    await ctx.engine.start()
+    ctx.sdk.last.open()
+    return ctx
+  }
+
+  it('partial → final → one utteranceEnd (speech_final then UtteranceEnd)', async () => {
+    const { sdk, engine, events } = await opened()
+    engine.push(frame(16000, 'other'))
+    sdk.last.results('今 何時', { final: false, start: 0, duration: 0.5 })
+    sdk.last.results('今 何時 です か？', { final: true, speechFinal: true, start: 0, duration: 1 })
+    sdk.last.message({ type: 'UtteranceEnd', channel: [0], last_word_end: 1 })
+    const data = events.filter((e) => e.type !== 'status' && e.type !== 'results')
+    expect(data.map((e) => e.type)).toEqual(['partial', 'final', 'utteranceEnd'])
+    expect(data[0]).toMatchObject({ text: '今何時', speaker: 'other' })
+    expect(data[1]).toMatchObject({ text: '今何時ですか？', speaker: 'other' })
+  })
+
+  it('UtteranceEnd without speech_final still ends the utterance once', async () => {
+    const { sdk, events } = await opened()
+    sdk.last.results('はい', { final: true })
+    sdk.last.message({ type: 'UtteranceEnd', channel: [0], last_word_end: 0.5 })
+    sdk.last.message({ type: 'UtteranceEnd', channel: [0], last_word_end: 0.5 })
+    expect(events.filter((e) => e.type === 'utteranceEnd')).toHaveLength(1)
+  })
+
+  it('speaker comes from the bridge speakerRole of the frames the result covers', async () => {
+    const { sdk, engine, events } = await opened()
+    engine.push(frame(16000, 'self'))
+    sdk.last.results('はい', { final: true, start: 0, duration: 1 })
+    expect(events.find((e) => e.type === 'final')).toMatchObject({ speaker: 'self' })
+  })
+
+  it('splits a final at a speaker change using word times', async () => {
+    const { sdk, engine, events } = await opened()
+    engine.push(frame(16000, 'self'))
+    vi.advanceTimersByTime(1000)
+    engine.push(frame(16000, 'other'))
+    sdk.last.results('元気 です か 元気 です', {
+      final: true,
+      start: 0,
+      duration: 2,
+      words: [
+        { word: '元気', start: 0.1, end: 0.4 },
+        { word: 'です', start: 0.4, end: 0.6 },
+        { word: 'か', punctuated_word: 'か？', start: 0.6, end: 0.8 },
+        { word: '元気', start: 1.1, end: 1.4 },
+        { word: 'です', start: 1.4, end: 1.7 },
+      ],
+    })
+    const finals = events.filter((e) => e.type === 'final')
+    expect(finals).toMatchObject([
+      { text: '元気ですか？', speaker: 'self' },
+      { text: '元気です', speaker: 'other' },
+    ])
+  })
+
+  it('empty final clears a shown partial; a dropped connection clears it too', async () => {
+    const { sdk, events } = await opened()
+    sdk.last.results('あの', { final: false })
+    sdk.last.results('', { final: true })
+    expect(events.filter((e) => e.type === 'partial').map((e) => (e as { text: string }).text)).toEqual(['あの', ''])
+    sdk.last.results('えっと', { final: false })
+    sdk.last.serverClose(1006)
+    expect(events.filter((e) => e.type === 'partial').at(-1)).toMatchObject({ text: '' })
+  })
+
+  it('emits a results event for every Results message (動作チェック input)', async () => {
+    const { sdk, events } = await opened()
+    sdk.last.results('', { final: true })
+    sdk.last.results('はい', { final: true })
+    expect(events.filter((e) => e.type === 'results')).toEqual([
+      { type: 'results', isFinal: true, hasSpeech: false },
+      { type: 'results', isFinal: true, hasSpeech: true },
+    ])
+  })
+})
+
+describe('helpers', () => {
+  it('normalizeText removes spaces between Japanese tokens only', () => {
+    expect(normalizeText(' 今日 は いい 天気 です ね 。 ')).toBe('今日はいい天気ですね。')
+    expect(normalizeText('Hello  world')).toBe('Hello world')
+    expect(normalizeText('iPhone を 買った')).toBe('iPhone を買った')
+  })
+  it('timeline maps stream time to wall time across queued frames', () => {
+    const t = new AudioTimeline()
+    t.add(16000, 'other', 10_000) // covers wall 9000..10000
+    t.add(16000, 'self', 20_000) // late frame after a gap: 19000..20000
+    expect(t.wallAt(0.5, 0)).toBe(9500)
+    expect(t.wallAt(1.5, 0)).toBe(19_500)
+    expect(t.speakerOver(0, 1)).toBe('other')
+    expect(t.speakerOver(1, 2)).toBe('self')
+  })
+})
+
+describe('connection test (SPEC §8)', () => {
+  it('ok: opens, sends CloseStream, closes', async () => {
+    const sdk = fakeSdk()
+    const p = testSttConnection(rec(), { online: () => true }, sdk.factory)
+    await vi.waitFor(() => expect(sdk.sockets).toHaveLength(1))
+    sdk.last.open()
+    await expect(p).resolves.toEqual({ result: 'ok', message: '接続できました' })
+    expect(sdk.last.json).toContainEqual({ type: 'CloseStream' })
+    expect(sdk.last.aborted).toBe(true)
+    expect(sdk.last.args.reconnectAttempts).toBe(0)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+  it('auth: opaque handshake rejection while online', async () => {
+    const sdk = fakeSdk()
+    const p = testSttConnection(rec(), { online: () => true }, sdk.factory)
+    await vi.waitFor(() => expect(sdk.sockets).toHaveLength(1))
+    sdk.last.errorFail()
+    const r = await p
+    expect(r.result).toBe('auth')
+    expect(JSON.stringify(r)).not.toContain(KEY)
+  })
+  it('network: offline', async () => {
+    const sdk = fakeSdk()
+    const p = testSttConnection(rec(), { online: () => false }, sdk.factory)
+    await vi.waitFor(() => expect(sdk.sockets).toHaveLength(1))
+    sdk.last.errorFail()
+    expect((await p).result).toBe('network')
+  })
+  it('timeout: no answer', async () => {
+    const sdk = fakeSdk()
+    const p = testSttConnection(rec(), { online: () => true, timeoutMs: 5000 }, sdk.factory)
+    await vi.waitFor(() => expect(sdk.sockets).toHaveLength(1))
+    vi.advanceTimersByTime(5000)
+    expect((await p).result).toBe('timeout')
+    expect(sdk.last.aborted).toBe(true)
+  })
+  it('config: no usable key, nothing is opened', async () => {
+    const sdk = fakeSdk()
+    expect((await testSttConnection(newSttRecord('deepgram', 'x'), {}, sdk.factory)).result).toBe('config')
+    expect(sdk.targets).toHaveLength(0)
+  })
+})
