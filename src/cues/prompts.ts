@@ -344,9 +344,11 @@ function minuteItems(v: unknown): ParsedMinute[] {
     .slice(0, MINUTES_PER_CALL)
 }
 
-/** Fold reply: JSON → summary + items; anything else → the whole reply is the summary (old behaviour). */
-export function parseFold(raw: string): { summary: string; minutes: ParsedMinute[] } {
+/** Preserve plain summaries, but never treat an unreadable fold object as plain text. */
+export function parseFold(raw: string): { summary: string; minutes: ParsedMinute[] } | undefined {
   const json = parseJsonObject(raw)
+  // parseJsonObject also accepts a preface before the object or fence.
+  if (json === undefined && /(^\s*\{|```(?:json\b|\s*\{)|\{\s*"(?:summary|minutes)")/i.test(raw)) return undefined
   const r = z.object({ summary: z.string() }).passthrough().safeParse(json)
   if (!r.success) return { summary: raw.trim(), minutes: [] }
   return { summary: r.data.summary.trim(), minutes: minuteItems((json as { minutes?: unknown }).minutes) }

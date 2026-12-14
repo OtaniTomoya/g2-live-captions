@@ -1042,6 +1042,7 @@ export class CueEngine {
         ac.signal,
       )
       const parsed = lines ? parseFold(raw) : { summary: raw.trim(), minutes: [] }
+      if (!parsed) throw new LlmError('invalid')
       if (parsed.summary === '') throw new LlmError('empty')
       if (g !== this.gen || ac.signal.aborted) return
       pending.evicted.length = 0

@@ -316,6 +316,64 @@ describe('LLM transport', () => {
     await expect(t.complete(textCall, never())).resolves.toBe(expected)
   })
 
+  it.each([
+    ['chat', { choices: [{ finish_reason: 'length', message: { content: 'private speech' } }] }],
+    ['chat', { choices: [{ finish_reason: 'content_filter', message: { content: 'private speech' } }] }],
+    ['chat', { choices: [{ finish_reason: 'incomplete', message: { content: 'private speech' } }] }],
+    ['chat', { choices: [{ finish_reason: 'tool_calls', message: { content: 'private speech' } }] }],
+    ['responses', { status: 'failed', output_text: 'private speech' }],
+    ['responses', { status: 'incomplete', output_text: 'private speech' }],
+    ['responses', { incomplete_details: { reason: 'max_output_tokens' }, output_text: 'private speech' }],
+    [
+      'responses',
+      {
+        status: 'completed',
+        output: [
+          { type: 'message', status: 'completed', content: [{ type: 'output_text', text: 'private speech' }] },
+          { type: 'message', status: 'incomplete', content: [] },
+        ],
+      },
+    ],
+  ] as const)('%s: reject incomplete summary text, preserve connection probes (%j)', async (apiStyle, reply) => {
+    const f = fakeFetch(() => json(reply))
+    const t = createLlmTransport(() => settingsWith({ presetId: 'openai', apiStyle }), { fetch: f.fn })
+    await expect(t.complete({ ...textCall, kind: 'summary' }, never())).rejects.toMatchObject({
+      reason: 'invalid',
+      message: 'invalid',
+    })
+    expect(f.calls()).toBe(1)
+    await expect(t.complete(textCall, never())).resolves.toBe('private speech')
+  })
+
+  it.each([
+    ['chat', { choices: [{ message: { content: 'OK' } }] }],
+    ['chat', { choices: [{ finish_reason: null, message: { content: 'OK' } }] }],
+    ['chat', { choices: [{ finish_reason: 'eos_token', message: { content: 'OK' } }] }],
+    [
+      'chat',
+      {
+        choices: [
+          { finish_reason: 'stop', message: { content: 'OK' } },
+          { finish_reason: 'length', message: { content: 'skip' } },
+        ],
+      },
+    ],
+    ['responses', { output_text: 'OK' }],
+    [
+      'responses',
+      {
+        status: 'completed',
+        incomplete_details: null,
+        output: [{ type: 'message', status: 'completed', content: [{ type: 'output_text', text: 'OK' }] }],
+      },
+    ],
+  ] as const)('%s: compatible, complete summary reply (%j)', async (apiStyle, reply) => {
+    const t = createLlmTransport(() => settingsWith({ presetId: 'openai', apiStyle }), {
+      fetch: fakeFetch(() => json(reply)).fn,
+    })
+    await expect(t.complete({ ...textCall, kind: 'summary' }, never())).resolves.toBe('OK')
+  })
+
   it('responses: joins text around reasoning and refusal items, also accepts compatible text-only replies', async () => {
     const f = fakeFetch(() =>
       json({

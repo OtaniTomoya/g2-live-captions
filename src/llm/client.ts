@@ -214,16 +214,35 @@ function resolveRecord(s: Settings, use: LlmUse | undefined): Resolved | LlmFail
 // wire types first so malformed replies cannot advance minutes or look like network failures.
 const ChatReply = z.object({
   error: z.null().optional(),
-  choices: z.array(z.object({ message: z.object({ content: z.string().nullish() }) })),
+  choices: z.array(
+    z.object({ finish_reason: z.string().nullish(), message: z.object({ content: z.string().nullish() }) }),
+  ),
 })
 const ResponseReply = z.object({
   error: z.null().optional(),
-  output: z.array(z.object({ type: z.string(), content: z.unknown().optional() })).optional(),
+  status: z.string().nullish(),
+  incomplete_details: z.unknown().optional(),
+  output: z
+    .array(z.object({ type: z.string(), status: z.string().nullish(), content: z.unknown().optional() }))
+    .optional(),
   output_text: z.string().optional(),
 })
 const MessageParts = z.array(z.object({ type: z.string(), text: z.string().optional() }))
 
-async function completionText(response: Response, style: LlmApiStyle): Promise<string> {
+// Compatible Chat endpoints also use provider-specific markers for normal completion.
+const UNFINISHED_CHAT = new Set([
+  'length',
+  'max_tokens',
+  'max_output_tokens',
+  'incomplete',
+  'content_filter',
+  'tool_calls',
+  'function_call',
+  'error',
+])
+const unfinished = (status: string | null | undefined) => status != null && status !== 'completed'
+
+async function completionText(response: Response, style: LlmApiStyle, kind: LlmKind): Promise<string> {
   // Read under send()'s deadline. A failed read is a transport error, not a bad reply.
   const body = await response.text()
   let json: unknown
@@ -232,21 +251,32 @@ async function completionText(response: Response, style: LlmApiStyle): Promise<s
   } catch {
     throw new LlmError('invalid')
   }
+  // A partial reply proves reachability, but must never retire speech from a summary or minutes job.
+  const checked = (text: string, incomplete: boolean) => {
+    if (kind === 'summary' && incomplete && text.trim()) throw new LlmError('invalid')
+    return text
+  }
   if (style === 'chat') {
     const reply = ChatReply.safeParse(json)
     if (!reply.success) throw new LlmError('invalid')
-    return reply.data.choices[0]?.message.content ?? ''
+    const choice = reply.data.choices[0]
+    return checked(
+      choice?.message.content ?? '',
+      UNFINISHED_CHAT.has(choice?.finish_reason?.trim().toLowerCase() ?? ''),
+    )
   }
   const reply = ResponseReply.safeParse(json)
   if (!reply.success) throw new LlmError('invalid')
+  let incomplete = unfinished(reply.data.status) || reply.data.incomplete_details != null
   // Compatible endpoints may return just the pre-joined string.
   if (!reply.data.output) {
     if (reply.data.output_text === undefined) throw new LlmError('invalid')
-    return reply.data.output_text
+    return checked(reply.data.output_text, incomplete)
   }
   const texts: string[] = []
   for (const item of reply.data.output) {
     if (item.type !== 'message') continue
+    incomplete ||= unfinished(item.status)
     const parts = MessageParts.safeParse(item.content)
     if (!parts.success) throw new LlmError('invalid')
     for (const part of parts.data) {
@@ -255,7 +285,7 @@ async function completionText(response: Response, style: LlmApiStyle): Promise<s
       texts.push(part.text)
     }
   }
-  return texts.join('')
+  return checked(texts.join(''), incomplete)
 }
 
 async function consume<T>(
@@ -350,7 +380,7 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
         if (onText === null) {
           return await send(async (x) => {
             const response = await client.responses.create({ ...body, ...x, stream: false }, reqOpts).asResponse()
-            return completionText(response, 'responses')
+            return completionText(response, 'responses', call.kind)
           })
         }
         const stream = await send((x) => client.responses.create({ ...body, ...x, stream: true }, reqOpts))
@@ -387,7 +417,7 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
       if (onText === null) {
         return await send(async (x) => {
           const response = await client.chat.completions.create({ ...body, ...x, stream: false }, reqOpts).asResponse()
-          return completionText(response, 'chat')
+          return completionText(response, 'chat', call.kind)
         })
       }
       const stream = await send((x) => client.chat.completions.create({ ...body, ...x, stream: true }, reqOpts))
