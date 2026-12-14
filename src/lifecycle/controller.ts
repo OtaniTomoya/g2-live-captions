@@ -218,6 +218,8 @@ interface Run {
   pendingCues: CueRow[]
   /** Minutes rows not saved yet (SPEC §18.3): same queue rules as cue rows. */
   pendingMinutes: MinuteRow[]
+  /** Minutes rows taken by a write that has not finished yet (checkpoint cursor floor, §18.3). */
+  minutesInFlight: MinuteRow[]
   /** Cue engine started for this run (an abnormal exit during the start's row write skips it). */
   engineStarted?: boolean
   dirty: boolean
@@ -626,6 +628,7 @@ export class LifecycleController implements AppController {
       pendingRows: [],
       pendingCues: [],
       pendingMinutes: [],
+      minutesInFlight: [],
       dirty: false,
       flushTimer: null,
       lastWriteAt: this.now(),
@@ -1264,6 +1267,8 @@ export class LifecycleController implements AppController {
   private queueMinutes(rows: readonly MinuteRow[]): void {
     const run = this.run
     if (!run?.persisted || rows.some((r) => r.sessionId !== run.id)) return
+    // The engine emits the rows before the context event that moves the cursor past them.
+    for (const r of rows) minutesBefore.set(r, run.minutesThroughAt)
     run.pendingMinutes.push(...rows)
     void this.flush(run)
   }
@@ -1282,9 +1287,14 @@ export class LifecycleController implements AppController {
     if (rows.length === 0 && cues.length === 0 && minutes.length === 0 && !dirty) return this.writes
     const at = this.now()
     run.lastWriteAt = at
+    // Before this flush's minutes join the in-flight set: they are written before its checkpoint.
     const state = stateOf(run)
+    run.minutesInFlight.push(...minutes)
     const gaps = [...run.gaps]
     const llmCalls = run.llmCalls
+    const settled = () => {
+      if (minutes.length > 0) run.minutesInFlight = run.minutesInFlight.filter((m) => !minutes.includes(m))
+    }
     return this.write(async () => {
       let appended = rows.length === 0
       let cuesAppended = cues.length === 0
@@ -1308,11 +1318,13 @@ export class LifecycleController implements AppController {
         if (!appended) run.pendingRows = [...rows, ...run.pendingRows].slice(-PENDING_MAX)
         if (!cuesAppended) run.pendingCues = [...cues, ...run.pendingCues].slice(-PENDING_MAX)
         if (!minutesAppended) run.pendingMinutes = [...minutes, ...run.pendingMinutes].slice(-PENDING_MAX)
+        settled()
         run.dirty = true
         this.log('db', 'checkpoint failed')
         this.setStatus('db', { severity: 'error', text: STATUS_TEXT.saveFailed })
         return
       }
+      settled()
       if (this.board.db) this.setStatus('db', null)
     })
   }
@@ -1747,8 +1759,21 @@ function stateOf(run: Run): SessionState {
     recordingDesired: run.recordingDesired,
     lastRecapAt: run.lastRecapAt,
     prepNote: run.sessionContext,
-    minutesThroughAt: run.minutesThroughAt,
+    minutesThroughAt: durableMinutesCursor(run),
   }
+}
+
+/** Cursor before each queued minutes row (SPEC §18.3). */
+const minutesBefore = new WeakMap<MinuteRow, number>()
+
+/**
+ * Minutes cursor safe to checkpoint: never past a minutes row that is not saved yet (queued, or in a
+ * write that may still fail), so a crash cannot leave lines marked covered whose items were lost.
+ */
+function durableMinutesCursor(run: Run): number {
+  let at = run.minutesThroughAt
+  for (const m of [...run.minutesInFlight, ...run.pendingMinutes]) at = Math.min(at, minutesBefore.get(m) ?? at)
+  return at
 }
 
 /** Lens history: newest first; quiet cues stay off the lens, streaming results wait until done. */

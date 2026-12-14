@@ -1267,6 +1267,28 @@ describe('live minutes (SPEC §18)', () => {
     expect((await env.db.minutes.toArray()).map((m) => m.text)).toEqual(['ローンチ日程', 'いつ出す？'])
   })
 
+  it('M4: a checkpoint queued behind a failing minutes write does not move the cursor past the unsaved items', async () => {
+    const env = setup()
+    route(env)
+    await startPhone(env)
+    const id = env.live()?.id ?? ''
+    let fail: (e: Error) => void = () => {}
+    const add = vi
+      .spyOn(env.db.minutes, 'bulkAdd')
+      .mockImplementationOnce(() => new Promise<never>((_, rej) => (fail = rej)) as never)
+    await talk(env, 'A')
+    expect(env.live()?.minutes).toHaveLength(2)
+    await advance(CHECKPOINT_MS)
+    fail(new Error('QuotaExceededError'))
+    await advance(0)
+    expect((await env.db.sessions.get(id))?.state.minutesThroughAt ?? 0).toBe(0)
+    expect(await env.db.minutes.count()).toBe(0)
+    add.mockRestore()
+    await advance(HEARTBEAT_MS)
+    expect(await env.db.minutes.count()).toBe(2)
+    expect((await env.db.sessions.get(id))?.state.minutesThroughAt ?? 0).toBeGreaterThan(0)
+  })
+
   it('M5: End catch-up appends after a successful End only, and only while the row exists', async () => {
     // Success: the tail after the last fold becomes items of the saved session.
     const ok = setup()
