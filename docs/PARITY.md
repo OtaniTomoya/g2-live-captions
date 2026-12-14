@@ -77,7 +77,7 @@ Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IR
 | I-060 | Captions settings path | Settings > The lens and Home > Captions. | F | P0 |  |
 | I-061 | Offline captions | Download on-phone model; "Always use offline" option; runs fully on phone. Engine = Vosk (vosk-browser) + onnxruntime-web; model downloaded on demand (not bundled). | F | P2 | vosk-browser stale (2022) → re-evaluate maintained offline STT before P2 |
 | I-062 | Auto offline fallback | If cloud STT drops mid-session, switch to on-phone recognition within seconds and back automatically. | F/P | P2 |  |
-| I-063 | Clear after quiet | Off by default; blank captions after 5, 10 or 30 s silence. | F | P0 |  |
+| I-063 | Clear after quiet | Off by default; blank captions after 5, 10 or 30 s silence. | F | P0 | setting 字幕を消す off/5/10/30 s, SPEC §5.3, A27 |
 | I-064 | Group captions | New line per speaker; Pro can hide own words. | F/P | P0 |  |
 | I-065 | Line per sentence | New lens line per sentence (Captions + transcript). | F/P | P0 |  |
 | I-066 | Cue types | Answer, Follow-up, Explain, Fact-check, Share (thought), Advice, Recap; plus Agent, quick-action result, who/what named, debate fallacy, language-switch translation. | F/P | split ↓ | P0 types: answer, follow-up, explain, fact-check, share, advice, recap |
@@ -95,7 +95,7 @@ Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IR
 | I-072 | Live web search | Model decides if lookup needed (any language); sources listed; every answer states checked/unverifiable; backup search source on outage; says when search unavailable. Free: own Tavily key or SearXNG address. | P (F w/ key) | P1 | Tavily (@tavily/core) / SearXNG; needs CORS+whitelist check |
 | I-073 | Who/what named lookup | Per-mode "Fine-tune cues > Look up companies and people": web-lookup unknown named entities → one-line background. | P (F w/ key) | P1 |  |
 | I-074 | Jargon / time zones | Explains industry terms; correct time-zone/DST conversions; knows today's date. | F/P | P0 |  |
-| I-075 | Silence prompts / openers | After ~30 s quiet suggests question/topic; opener when session starts quiet. Off by default since 1.6.91 (per mode, cue settings). | F/P | P0 |  |
+| I-075 | Silence prompts / openers | After ~30 s quiet suggests question/topic; opener when session starts quiet. Off by default since 1.6.91 (per mode, cue settings). | F/P | P0 | SPEC §6 timer triggers; healthy silence never stops STT (§9, A28) |
 | I-076 | Periodic recaps | Recap cues in long sessions (Study); respect pause/off; on re-enable, next recap covers since last. | F/P | P0 |  |
 | I-077 | Chattiness (v1) | Per mode Low / Medium (default) / High. | hist. | N/A | superseded by I-078 |
 | I-078 | Cue toggles | Per-mode cue-type selection; modes with all types off make no AI calls. | F/P | P0 |  |
@@ -156,13 +156,13 @@ Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IR
 | I-113 | IRIS Pro panel | Licence key with Copy; Enter a licence key → Activate; "Lost your key? Email it to me"; Manage subscription → Cancel; "Have a promo code"; Basic vs Pro table; IRIS+Navigaze bundle. | — | N/A | commercial licence; not applicable |
 | I-114 | Onboarding | Branching: Pro vs bring-your-own keys; IRIS introduces herself; Discover tour ("what can I do for you", six choices); trial-day tips + recap. | F/P | P0 |  |
 | I-115 | Built-in manual | Ask IRIS about any setting/screen → exact menu path (phone, glasses, Hey Even). | F/P | P2 |  |
-| I-116 | Test IRIS | Settings > Help & support > Test IRIS: real round-trip health check naming failures + fixes. | F/P | P0 |  |
+| I-116 | Test IRIS | Settings > Help & support > Test IRIS: real round-trip health check naming failures + fixes. | F/P | P0 | 動作チェック end-to-end stages, SPEC §8, A26 |
 | I-117 | Diagnostics | Anonymous diagnostics switch (on by default outside EEA/UK/CH); debug log view/send. | F/P | P0 | local debug log only; no telemetry |
 | I-118 | Storage warning | Warns when phone too full to save. | F/P | P1 |  |
 | I-119 | Dashboard widget | Next event, to-dos, recap widget. | P | P3 |  |
 | I-120 | Pro managed stack | STT: Soniox (live audio). LLM: OpenAI + Anthropic (cues, Ask, summaries, search text, session review). Voice mode live audio: OpenAI. TTS: ElevenLabs. Request classification: TypeSafe. Weather: Open-Meteo. Email: Rese… | P | N/A | replaced by BYO keys (R3/R4) |
 | I-121 | Own keys: direct path | Own STT/AI keys used phone → provider directly; keys stored on phone, excluded from backup. | F | P0 | core: keys on phone, direct to provider |
-| I-122 | Own AI engines (v1 docs) | Settings > AI engine: Claude Haiku 4.5 (needs Cloudflare Worker relay), GPT-4o (direct), Gemini 2.5 Flash, Groq Llama 3.3 70B, Custom (OpenAI-compatible). Switching keeps other keys saved. Also Vertex AI provider (RL1… | F | P0 | any OpenAI-compatible endpoint in whitelist (SPEC §8) |
+| I-122 | Own AI engines (v1 docs) | Settings > AI engine: Claude Haiku 4.5 (needs Cloudflare Worker relay), GPT-4o (direct), Gemini 2.5 Flash, Groq Llama 3.3 70B, Custom (OpenAI-compatible). Switching keeps other keys saved. Also Vertex AI provider (RL1… | F | P0 | any OpenAI-compatible endpoint in whitelist; per-provider key records, switching keeps keys (SPEC §8, A23) |
 | I-123 | Custom engine fields | Base URL (e.g. http://LAN-IP:11434/v1), Model name, API key (blank for local). Needs single-JSON output; 7B+ local models recommended (Llama 3.1 8B, Qwen 2.5 7B, Mistral 7B, Phi-4). Same Wi-Fi for LAN. | F | P0 | Base URL + model + key; LAN/http depends on Even whitelist (open Q) |
 | I-124 | Own STT providers (v1 docs) | Deepgram (default, WebSocket; tuned endpointing/utterance_end), Soniox, OpenAI Realtime, Gemini; plus Self-hosted STT. | F | split ↓ | P0 Deepgram; Soniox (@soniox/speech-to-text-web) P1; others P2 |
 | I-124a | ↳ | STT Deepgram | | P0 |  |
@@ -184,7 +184,7 @@ Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IR
 | I-137a | ↳ | Keep listening with screen off / phone pocketed | | P0 (verify) | do not stop on background; device test A12; if Even Hub suspends WebView, document limitation + resume-only fallback |
 | I-138 | Pause / resume | Pause (phone or glasses) → Home shows Paused (Resume / End & process); survives app close; one continuous transcript/recording. All plans. | F/P | P0 |  |
 | I-139 | Interrupted recovery | Restart mid-session → tap start within 15 min to continue same session; Home offers Resume. | F/P | P0 |  |
-| I-140 | End | Phone End session or glasses gesture; glasses display closing auto-ends and saves; one meeting = one session (dedup guard); empty sessions skip processing. | F/P | P0 |  |
+| I-140 | End | Phone End session or glasses gesture; glasses display closing auto-ends and saves; one meeting = one session (dedup guard); empty sessions skip processing. | F/P | P0 | finalize once on End / exit / SYSTEM_EXIT_EVENT; empty sessions dropped (SPEC §10, A24) |
 | I-141 | Post-processing | Background: transcript cleanup (fillers, garbled terms), title, summary + key points + action items, memory suggestions; auto-retry; "Writing it up" state; Pro re-checks speakers (3+ speakers). | F/P | P1 |  |
 | I-142 | What is saved | Transcript, cues, summary, prep, location; audio NOT saved unless Session audio recordings on (Pro, cloud, saved progressively while talking; disabled where consent law forbids). | F/P | split ↓ |  |
 | I-142a | ↳ | Saved: transcript, cues, mode, timestamps (local) | | P0 |  |

@@ -61,5 +61,5 @@ export const STATUS_TEXT = {
   settingsMissing: '▲ 設定が未完了（スマホで設定）',
   keyNeeded: '▲ キーを入れ直してください',
   llmAnswering: '… AI 回答中',
-  llmError: '▲ AI 失敗 タップで再試行',
+  llmError: '▲ AI 失敗 次の発言で再試行',
 } as const
