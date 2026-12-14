@@ -16,10 +16,10 @@ Audience: agents. Owner does not read code. `src/`/`test/` are pre-v2 interface 
 - R5 STT endpoint/model/key user-set, separate from LLM.
 - R6 Keys only on phone; never in repo/logs/glasses/URLs.
 - R7 Every failure visible on glasses within 2 s; details on phone. Hard cost caps per session/day.
-- R8 Survive background/lock/resume; user's pause persists across lifecycle.
+- R8 Keep listening with phone locked/pocketed (I-137, device-verified); survive process loss with checkpoints; user's pause persists across lifecycle.
 - R9 Modes (built-in + custom), sessions saved locally (transcript + cues), captions-only mode.
 - R10 Polished UI on glasses and phone.
-P0 parity scope = rows marked P0 in PARITY.md (83). Non-goals for P0: everything P1–P3, any backend.
+P0 parity scope = rows/sub-rows marked P0 in PARITY.md (85 + 1 'P0 (verify)'). Mixed IRIS features are split into sub-rows with their own phase. Non-goals for P0: everything P1–P3, any backend.
 
 ## 2. Platform facts (Even Hub, verified 2026-12)
 | Item | Fact |
@@ -81,27 +81,36 @@ Exact geometry finalized in `src/glasses/layout.ts` with tests (no overlap, fits
 - New cue does not replace a cue being read: queue (max 3); oldest dropped with count shown.
 - Long cue: head-first pages of the cue area; page marker `n/m`; CLICK = next page, CLICK on last page = dismiss. Cues prompted to ≤ 2 lines (~50 ja chars).
 - Cue stays until dismissed or 20 s after last page shown (setting), then next queued cue.
+- Quick-action results carry the action's label as the first token `［ラベル］` on the lens and in history (own wording), so requested output is distinguishable from automatic cues.
 - Markdown stripped; essentials only; never keys/URLs/raw errors.
+- Dynamic text (captions/cues): characters whose pretext advance is 0 are replaced by `?`; ja/en first. Transliteration of non-supported scripts is P2 (PARITY I-031b).
 - All fixed strings centralized; tests: width fits, glyph advance > 0.
 
 ### 5.4 Gestures
 | Context | CLICK | SCROLL up | SCROLL down | DOUBLE_CLICK | LONG_PRESS |
 |---|---|---|---|---|---|
 | Start | start mode | prev mode | next mode | exit app | — |
-| Session | next page / dismiss cue | actions menu | history | — | lens menu (cue controls) |
+| Session | next page / dismiss cue | actions menu | history | — | if `sttGaveUp`: retry STT; else lens menu |
 | Actions menu | run item | prev | next | close | — |
 | History | back to live | newer | older | back | — |
 | Paused | resume | — | — | end (confirm) | — |
-| Captions | — | — | — | end (confirm) | — |
-Actions menu items: quick actions (mode-defined, default "直前の質問に答える"), 要約, 一時停止, セッション終了 (confirm CLICK). Lens menu: cues pause 10 min / cues off / resume.
+| Captions | — | — | — | end (confirm) | if `sttGaveUp`: retry STT; else nothing |
+Actions menu items: quick actions (mode-defined, default "直前の質問に答える"), 要約, 一時停止, セッション終了 (confirm CLICK). Lens menu: cues pause 10 min / quiet cues / cues off / resume / STT reconnect.
+Cue presentation states: `on` (generate+show+save), `quiet` (generate+save to session, not shown on lens; phone shows them), `paused` (no generation until timer ends, then `on`), `off` (no generation, no LLM calls). Default per setting (グラス表示 > 控えめ表示).
 
 ### 5.5 Status arbitration
 Sources mic > stt > settings > llm; error > warn > info; error sticky until recovery. `src/status.ts`.
 
 ## 6. Cue engine (P0)
-- Trigger: on STT utterance end with ≥ 20 new chars since last check, at most every 4 s; skip if cue types all off.
-- Input: system prompt (mode) + prep note + running summary (rolling, ≤ 800 chars, updated every 5 min) + transcript window (last 60 s / 1500 chars).
-- Output: JSON `{cue: null | {type, text, trigger}}` validated with zod. Use `response_format` json_schema when endpoint supports it (setting), else json_object/prompt; invalid → drop silently, count as error after 3 in a row.
+- Triggers (all subject to min interval 4 s, caps, and state `on`/`quiet`):
+  - utterance end with ≥ 20 new chars since last check;
+  - utterance end that looks like a complete question (ends with ？/? or ja question endings か・の・ですか・ますか・でしょう), any length;
+  - flush: 3 s after the last utterance end if any unchecked text remains;
+  - silence prompt (mode opt-in, default off): 30 s with no speech while recording and not paused → one prompt; at session start if quiet for 30 s → opener; at most one per silence;
+  - recap (mode interval, e.g. 10 min, 0 = off): timer while recording; on pause the timer stops; on resume the next recap covers everything since the previous recap.
+  Skip all if every cue type is off.
+- Input: system prompt (mode) + prep note + running summary (≤ 1200 chars) + **unsummarized buffer** (all finals not yet folded into the summary, plus partial). When the buffer exceeds 1500 chars, the oldest 1000 chars are folded into the summary by a summary request before they leave the buffer; buffer hard cap 3000 chars (if summary requests fail, oldest text is dropped with status warn). Nothing leaves the context without being summarized first.
+- Output: JSON `{cue: null | {type, text, trigger}}` validated with zod. Use `response_format` json_schema when endpoint supports it (setting), else json_object/prompt; invalid → content never shown; status `llmError` (warn, short) immediately on the first failure, cleared by the next valid response; 3 in a row → error severity.
 - Question queue: questions detected while a request is in flight are kept (max 3).
 - Fact-check only high-confidence false claims; no opinions.
 - Quick actions: one request, streamed into cue area, same paging.
@@ -110,7 +119,7 @@ Sources mic > stt > settings > llm; error > warn > info; error sticky until reco
 - LLM deadline: `AbortSignal.any([user, AbortSignal.timeout(30 s)])` passed to SDK and kept through stream consumption; cleaned up on finish. No auto retry.
 
 ## 7. Modes (P0)
-Built-in (own wording): 会話 (meetings: answers, gentle corrections, follow-ups), 傾聴 (one person: few cues), 講義 (define terms, names, recaps, never prompt to speak), 討論 (fallacies, fact-checks), 字幕のみ. Custom: name, purpose line, cue types on/off, silence prompt on/off (default off), recap interval, prep note, quick actions (label + prompt), output language, "保存しない". Reorder by drag. Sessions tagged by mode.
+Built-in (own wording): 会話 (meetings: answers, gentle corrections, follow-ups), 傾聴 (one person: few cues), 講義 (define terms, names, recaps, never prompt to speak), 討論 (fallacies, fact-checks), 字幕のみ (no AI; **never persisted** regardless of settings: no session row, no checkpoints, transcript only in memory). Custom: name, purpose line, cue types on/off, silence prompt on/off (default off), recap interval, prep note, quick actions (label + prompt), output language, "保存しない". Reorder by drag. Sessions tagged by mode.
 
 ## 8. Providers, keys, whitelist
 - Whitelist (packaged): Deepgram (https/wss), OpenAI, OpenRouter, Groq, DeepSeek, Together, Fireworks, x.ai, Google Gemini OpenAI-compat (generativelanguage.googleapis.com), Anthropic OpenAI-compat. Each verified for CORS before release; failing ones removed.
@@ -123,22 +132,25 @@ Built-in (own wording): 会話 (meetings: answers, gentle corrections, follow-up
 
 ## 10. Lifecycle & state
 - `recordingDesired` (persisted) separate from resource state. Pause sets false. Resume/unlock recreates audio+STT only if true.
-- Background/lock: stop audio + STT. Interrupted session can continue within 15 min (same session id).
-- End: flush session to Dexie (transcript, cues, mode, timestamps). "保存しない" mode: nothing written.
+- Background/lock: do **not** stop audio/STT (I-137). Listening continues as long as Even Hub keeps the WebView alive. If the platform suspends it, on return: detect gap, mark it in the transcript, recreate audio+STT if `recordingDesired`. Device test A12 decides; if Even Hub cannot capture while locked, PARITY I-137a is revised to a documented limitation.
+- Checkpoints: live session row in Dexie created at start; each final segment and each cue appended (debounced ≤ 2 s); state (mode, cue state, summary, recordingDesired) saved on change. After process loss, app start finds an unfinished session < 15 min old → glasses/phone offer 再開 (same session id) or 終了 (finalize). Older → finalized automatically.
+- End: finalize the row. "保存しない" modes and 字幕のみ: no row, no checkpoints (process loss = data gone, by design).
 - Exit: close everything, `audioControl(false)`.
+
+Mic source: setting default グラス. Phone-started sessions use the setting; glasses-started sessions always use the glasses mic (I-135). Switching mid-session restarts audio only (STT stream kept).
 
 ## 11. Phone UI (P0, Ionic, ja, dark mode auto)
 Tabs: ホーム / 会話 / 設定.
-- ホーム: one Start button + mode line + prep note field; Paused/Interrupted card (再開 / 終了); live session view (status, cues list, transcript, quick-action chips, pause/end, minimize).
+- ホーム: one Start button + mode line + prep note field + mic source toggle (グラス/スマホ); Paused/Interrupted card (再開 / 終了); live session view (status, cues list, transcript, quick-action chips, pause/end, minimize).
 - 会話: session list by mode, detail (transcript, cues, plain-text export/copy, delete).
-- 設定: AI (provider/base URL, API style, model, key, test), 音声認識 (base URL, model, language, key, test), モード, グラス表示 (cue width, transcript strip, cue hold time), 費用上限, 外観, データ削除, デバッグログ, about. Onboarding: enter keys + test, then first session hint.
+- 設定: AI (provider/base URL, API style, model, key, test), 音声認識 (base URL, model, language, key, test, **マイク: グラス / スマホ**), モード, グラス表示 (cue width, transcript strip, cue hold time), 費用上限, 外観, データ削除, デバッグログ, about. Onboarding: enter keys + test, then first session hint.
 Rules: zod-validated inline errors, save disabled until valid, key fields show "保存済み" not the key, toasts for results, no raw stacks.
 
 ## 12. Cost (2026-12 public prices)
 Deepgram Nova-3 $0.0048/min ≈ $0.29/h. Cue checks ≤ 15/min × ~1.5k tokens: gpt-6-luna ≈ $0.15/h; larger models scale linearly (shown live on phone).
 
 ## 13. Acceptance (device, P0)
-A1 captions-only shows Japanese captions with speaker marks. A2 question in conversation → answer cue within ~5 s, trigger line shown. A3 statement/small talk → no cue. A4 quick action from actions menu streams result; long result pages with CLICK. A5 switch to OpenRouter base URL + model → next cue uses it. A6 non-whitelisted origin rejected inline. A7 wrong STT key → `sttGaveUp` ≤ 60 s, no further connects. A8 LLM endpoint stalls after headers → timeout status at 30 s. A9 pause → lock → unlock: no audio/STT until resume. A10 session saved and visible on phone; 保存しない mode saves nothing. A11 cost cap reached → cues stop, captions continue.
+A1 captions-only shows Japanese captions with speaker marks. A2 question in conversation → answer cue within ~5 s, trigger line shown. A3 statement/small talk → no cue. A4 quick action from actions menu streams result; long result pages with CLICK. A5 switch to OpenRouter base URL + model → next cue uses it. A6 non-whitelisted origin rejected inline. A7 wrong STT key → `sttGaveUp` ≤ 60 s, no further connects. A8 LLM endpoint stalls after headers → timeout status at 30 s. A9 pause → lock → unlock: no audio/STT until resume. A10 session saved and visible on phone; 保存しない mode saves nothing. A11 cost cap reached → cues stop, captions continue. A12 phone locked + pocketed 2 min while talking → transcript continuous (or limitation recorded). A13 字幕のみ end → no stored session. A14 short question 「何時ですか？」 then silence → answer cue. A15 silence prompt on, 30 s quiet → one prompt; recap interval fires and covers since last recap after pause/resume. A16 quiet cues → nothing on lens, cues visible on phone and in saved session. A17 kill app mid-session, restart within 15 min → resume same session with transcript+cues. A18 mic set to スマホ → captions come from phone mic; glasses-started session uses glasses mic. A19 captions-only with bad STT key → sttGaveUp → LONG_PRESS retries. A20 malformed cue JSON → status warn on first failure, nothing shown. A21 quick action result shows its label on lens and in history. A22 question at minute 3 about a fact said at 0:30 → answer uses it.
 
 ## 14. Decisions for owner
 - D1 Phase plan in PARITY.md (P0 first, then P1…).
