@@ -1,0 +1,28 @@
+{
+  "package_id": "com.otanitomoya.g2livecaptions",
+  "edition": "202601",
+  "name": "G2 Live Captions",
+  "version": "0.1.0",
+  "min_sdk_version": "0.0.16",
+  "entrypoint": "index.html",
+  "permissions": [
+    {
+      "name": "g2-microphone",
+      "desc": "Captures speech from the glasses microphones to show live captions."
+    },
+    {
+      "name": "phone-microphone",
+      "desc": "Optional: captures speech from the phone microphone instead of the glasses."
+    },
+    {
+      "name": "network",
+      "desc": "Sends audio to the speech-to-text service and transcript excerpts to the AI model the user configured.",
+      "whitelist": [
+        "https://api.deepgram.com",
+        "wss://api.deepgram.com",
+        "https://api.openai.com"
+      ]
+    }
+  ],
+  "supported_languages": ["ja", "en"]
+}
