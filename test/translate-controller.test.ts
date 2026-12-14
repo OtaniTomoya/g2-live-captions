@@ -9,7 +9,7 @@ import {
   parseSettings,
   type Settings,
 } from '../src/config'
-import { AppDB, usageOn } from '../src/db'
+import { AppDB, addUsage, usageOn } from '../src/db'
 import { LENS_TEXT } from '../src/glasses/strings'
 import { LLM_FAILURE_MESSAGE, LLM_TEST_OK, testLlmConnection } from '../src/llm/check'
 import { STATUS_TEXT } from '../src/status'
@@ -165,6 +165,108 @@ describe('TranslateController', () => {
     await expect(bad.c.start('phone')).rejects.toThrow(START_ERROR.settings)
     expect(bad.stts).toHaveLength(0)
     expect(bad.c.getTranslateState()).toMatchObject({ running: false, statusLine: STATUS_TEXT.settingsMissing })
+  })
+
+  it('keeps a pending daily count distinct from an unreadable one', async () => {
+    const { c } = setup()
+    expect(c.getTranslateState().todayCalls).toBeUndefined()
+    await settle()
+    expect(c.getTranslateState().todayCalls).toBe(0)
+    await c.dispose()
+  })
+
+  it('a deleted translation AI blocks both the pending write and the next queued reservation', async () => {
+    const { c, db, stt, transport } = setup()
+    await c.start('phone')
+    let valid = true
+    vi.spyOn(transport, 'preflight').mockImplementation(() => (valid ? null : 'config'))
+    db.usage.hook('creating', () => {
+      valid = false
+    })
+    stt().final('One.', 'en')
+    stt().final('Two.', 'en')
+    await settle()
+    expect(valid).toBe(false)
+    expect(transport.calls).toHaveLength(0)
+    expect((await usageOn(db, Date.now())).llmCalls).toBe(0)
+    expect(c.getTranslateState().statusLine).toBe(STATUS_TEXT.settingsMissing)
+    expect(c.getTranslateState().pairs.map((p) => p.state)).toEqual(['failed', 'failed'])
+    await c.dispose()
+  })
+
+  it('uses a lower daily limit saved while the reservation write is pending', async () => {
+    const s = configured()
+    const { c, db, stt, setSettings, transport } = setup({ settings: { ...s, caps: { ...s.caps, dailyCalls: 2 } } })
+    await addUsage(db, Date.now(), 1, 0)
+    await c.start()
+    const lower = vi.fn(() => {
+      setSettings({ ...s, caps: { ...s.caps, dailyCalls: 1 } })
+    })
+    db.usage.hook('updating', lower)
+    stt().final('Hello.', 'en')
+    await settle()
+    expect(lower).toHaveBeenCalledTimes(1)
+    expect(transport.calls).toHaveLength(0)
+    expect((await usageOn(db, Date.now())).llmCalls).toBe(1)
+    expect(c.getTranslateState()).toMatchObject({ statusLine: STATUS_TEXT.llmCapTranslate, todayCalls: 1 })
+    await c.dispose()
+  })
+
+  it('a prior write error never masks later counts after stop, a provider check, or midnight', async () => {
+    const s = configured()
+    let now = new Date(2026, 11, 12, 23, 59).getTime()
+    const { c, db, stt, transport } = setup({ settings: s, now: () => now })
+    await c.start()
+    vi.spyOn(db.usage, 'put').mockRejectedValueOnce(new Error('full'))
+    stt().final('Hello.', 'en')
+    await settle()
+    expect(c.getTranslateState().statusLine).toBe(STATUS_TEXT.usageFailed)
+    await c.stop()
+    const result = await testLlmConnection(s.llmProviders[0]!, s, { db, transport, now: () => now })
+    expect(result.ok).toBe(true)
+    await settle()
+    expect(c.getTranslateState().todayCalls).toBe(1)
+    now += 120_000
+    await c.recover()
+    await settle()
+    expect(c.getTranslateState().todayCalls).toBe(0)
+    await c.dispose()
+  })
+
+  it('does not start a fresh in-memory allowance when usage cannot be read or saved', async () => {
+    const s = configured()
+    const { c, stt, transport, db } = setup({ settings: { ...s, caps: { ...s.caps, dailyCalls: 1 } } })
+    await c.start('phone')
+    vi.spyOn(db.usage, 'put').mockRejectedValueOnce(new Error('private usage write error'))
+    stt().final('First.', 'en')
+    await settle()
+    expect(transport.calls).toHaveLength(0)
+    expect(c.getTranslateState()).toMatchObject({
+      statusLine: STATUS_TEXT.usageFailed,
+      running: true,
+      todayCalls: 0,
+    })
+    expect(c.getTranslateState().pairs[0]).toMatchObject({
+      state: 'failed',
+      source: 'First.',
+      note: '利用回数を記録できません',
+    })
+    stt().final('Second.', 'en')
+    await settle()
+    expect(transport.calls).toHaveLength(1)
+    expect(c.getTranslateState().todayCalls).toBe(1)
+    expect(c.getTranslateState().statusLine).not.toBe(STATUS_TEXT.usageFailed)
+    const read = vi.spyOn(db.usage, 'get').mockRejectedValue(new Error('private usage read error'))
+    stt().final('Third.', 'en')
+    await settle()
+    expect(c.getTranslateState().statusLine).toBe(STATUS_TEXT.usageFailed)
+    expect(JSON.stringify(c.getTranslateState())).not.toContain('private usage')
+    expect(c.getTranslateState().todayCalls).toBeNull()
+    read.mockRestore()
+    stt().final('Fourth.', 'en')
+    await settle()
+    expect(c.getTranslateState()).toMatchObject({ statusLine: STATUS_TEXT.llmCapTranslate, todayCalls: 1 })
+    expect(transport.calls).toHaveLength(1)
   })
 
   it('daily cap from settings: no request past the cap, status shown', async () => {
@@ -491,6 +593,11 @@ describe('TranslateController', () => {
 })
 
 describe('testLlmConnection', () => {
+  function usageDB() {
+    const db = new AppDB('tr-test-llm')
+    dbs.push(db)
+    return db
+  }
   const settingsWith = (key: string): { s: Settings; r: LlmRecord } => {
     const base = newLlmRecord('openai', 'r1')
     const r: LlmRecord = { ...editRecordEndpoint(base, base.endpoint.baseUrl, key), model: 'test-model' }
@@ -515,7 +622,7 @@ describe('testLlmConnection', () => {
         { status: 200, headers: { 'content-type': 'application/json' } },
       )
     })
-    const res = await testLlmConnection(r, s, { fetch: fetchFn as unknown as typeof fetch })
+    const res = await testLlmConnection(r, s, { db: usageDB(), fetch: fetchFn as unknown as typeof fetch })
     expect(res).toEqual({ ok: true, message: LLM_TEST_OK })
     expect(urls).toHaveLength(1)
     expect(new URL(urls[0] ?? '').origin).toBe(new URL(r.endpoint.baseUrl).origin)
@@ -524,13 +631,14 @@ describe('testLlmConnection', () => {
 
   it('401 → key message; missing key → no request', async () => {
     const { s, r } = settingsWith(FAKE_LLM_KEY)
+    const db = usageDB()
     const f401 = vi.fn(async () => new Response('{"error":{"message":"bad"}}', { status: 401 }))
-    expect((await testLlmConnection(r, s, { fetch: f401 as unknown as typeof fetch })).message).toBe(
+    expect((await testLlmConnection(r, s, { db, fetch: f401 as unknown as typeof fetch })).message).toBe(
       LLM_FAILURE_MESSAGE.auth,
     )
     const none = settingsWith('')
     const f = vi.fn()
-    const res = await testLlmConnection(none.r, none.s, { fetch: f as unknown as typeof fetch })
+    const res = await testLlmConnection(none.r, none.s, { db, fetch: f as unknown as typeof fetch })
     expect(res.ok).toBe(false)
     expect(f).not.toHaveBeenCalled()
   })

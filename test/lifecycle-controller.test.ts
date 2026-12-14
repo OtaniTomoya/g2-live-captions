@@ -1175,6 +1175,43 @@ describe('provider tests and self-check', () => {
     expect(lastAudio(env)).toMatchObject({ open: false })
   })
 
+  it('self-check cancelled during the reservation rolls it back and does not send the phrase', async () => {
+    const env = setup()
+    await settle()
+    let writes = 0
+    env.db.usage.hook('creating', () => {
+      writes++
+      env.c.cancelSelfCheck()
+    })
+    const p = env.c.runSelfCheck()
+    await settle()
+    env.fb.loudFrame()
+    await advance(200)
+    env.stt().final(SELF_CHECK_TEXT.phrase, 'self')
+    await finish(p, 100)
+    expect(writes).toBe(1)
+    expect(env.transport.calls).toHaveLength(0)
+    expect(await env.db.usage.count()).toBe(0)
+    expect(env.c.getState().selfCheck).toBeNull()
+  })
+
+  it('self-check reports an unavailable usage store without sending speech to the AI', async () => {
+    const env = setup()
+    await settle()
+    vi.spyOn(env.db.usage, 'put').mockRejectedValueOnce(new Error('private usage error'))
+    const p = env.c.runSelfCheck()
+    await settle()
+    env.fb.loudFrame()
+    await advance(200)
+    env.stt().final(SELF_CHECK_TEXT.phrase, 'self')
+    await finish(p, 100)
+    expect(env.transport.calls).toHaveLength(0)
+    const sc = env.c.getState().selfCheck
+    expect(sc?.stages.at(-1)).toMatchObject({ state: 'fail', message: expect.stringContaining('利用回数') })
+    expect(JSON.stringify(sc)).not.toContain('private usage error')
+    expect(lastAudio(env)).toMatchObject({ open: false })
+  })
+
   it('SYSTEM_EXIT during the self-check closes its mic and STT; the LLM stage is never reached', async () => {
     const env = setup()
     await settle()

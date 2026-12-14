@@ -1,4 +1,4 @@
-import Dexie, { type EntityTable } from 'dexie'
+import Dexie, { type EntityTable, liveQuery } from 'dexie'
 import { BUILTIN_MODES, isCaptionsOnly, type Mode, ModeSchema } from './modes'
 
 /** Local DB (SPEC §3, §10): modes, sessions with checkpoints, transcript, cues, daily usage. */
@@ -307,24 +307,88 @@ export async function addUsage(db: AppDB, at: number, calls: number, costUsd: nu
   })
 }
 
-/**
- * Counts one LLM call for the day of `at` only if the day's count is below `cap`, in one transaction,
- * so concurrent callers (a detached End catch-up, a new session, translation) cannot overshoot.
- */
-export async function takeDailyCall(db: AppDB, at: number, cap: number): Promise<{ ok: boolean; row: UsageRow }> {
-  const day = localDay(at)
-  return db.transaction('rw', db.usage, async () => {
-    const cur = (await db.usage.get(day)) ?? { day, llmCalls: 0, costUsd: 0 }
-    if (cur.llmCalls >= cap) return { ok: false, row: cur }
-    const row = { ...cur, llmCalls: cur.llmCalls + 1 }
-    await db.usage.put(row)
-    return { ok: true, row }
-  })
+/** A day change or a lowered cap invalidates a pending write. Not a storage failure. */
+class AllowanceChanged extends Error {}
+
+/** Check and increment together, including callers sharing the last slot across controllers. */
+export async function takeDailyCall(
+  db: AppDB,
+  now: () => number,
+  cap: () => number,
+  signal?: AbortSignal,
+  validate?: () => void,
+): Promise<{ ok: boolean; row: UsageRow }> {
+  const check = () => {
+    signal?.throwIfAborted()
+    validate?.()
+  }
+  const attempt = () =>
+    db.transaction('rw', db.usage, async () => {
+      check()
+      const cur = await usageOn(db, now())
+      check()
+      if (localDay(now()) !== cur.day) throw new AllowanceChanged()
+      if (cur.llmCalls >= cap()) return { ok: false, row: cur }
+      const row = { ...cur, llmCalls: cur.llmCalls + 1 }
+      await db.usage.put(row)
+      // Throw inside the transaction so changes observed while writing roll the put back.
+      check()
+      if (localDay(now()) !== row.day || row.llmCalls > cap()) throw new AllowanceChanged()
+      return { ok: true, row }
+    })
+  try {
+    return await attempt()
+  } catch (e) {
+    // Retry only the local reservation, once, after the first transaction aborted.
+    if (e instanceof AllowanceChanged) return attempt()
+    throw e
+  }
 }
 
 export async function usageOn(db: AppDB, at: number): Promise<UsageRow> {
   const day = localDay(at)
-  return (await db.usage.get(day)) ?? { day, llmCalls: 0, costUsd: 0 }
+  const row = await db.usage.get(day)
+  if (row === undefined) return { day, llmCalls: 0, costUsd: 0 }
+  if (row.day !== day || !Number.isSafeInteger(row.llmCalls) || row.llmCalls < 0) throw new Error('Invalid daily usage')
+  return row
+}
+
+/** Display only. Both phone tabs can remain mounted while other callers reserve a slot. */
+export function watchDailyUsage(db: AppDB, now: () => number, update: (row: UsageRow | null | undefined) => void) {
+  let sub: { unsubscribe(): void } | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let day = ''
+  let stopped = false
+  let unavailable = false
+  const restart = () => {
+    if (stopped) return
+    sub?.unsubscribe()
+    clearTimeout(timer)
+    const at = now()
+    const date = new Date(at)
+    day = localDay(at)
+    update(undefined)
+    sub = liveQuery(() => usageOn(db, at).catch(() => null)).subscribe((row) => {
+      if (day !== localDay(now())) return restart()
+      unavailable = row === null
+      update(row)
+    })
+    // Calendar midnight (including 23/25-hour days). A suspended WebView can miss this timer.
+    const midnight = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1)
+    timer = setTimeout(restart, midnight.getTime() - at)
+  }
+  restart()
+  return {
+    refresh: restart,
+    refreshIfNeeded() {
+      if (unavailable || day !== localDay(now())) restart()
+    },
+    dispose() {
+      stopped = true
+      clearTimeout(timer)
+      sub?.unsubscribe()
+    },
+  }
 }
 
 /** データ削除 (I-146): sessions, modes, usage. Settings/keys are cleared by the caller's store. */

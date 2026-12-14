@@ -418,6 +418,7 @@ export function ProviderForm<T extends LlmRecord | SttRecord>({
         </ion-list>
       )}
       {kind === 'stt' && d.languageMode === 'multi' ? <Hint>1回の会話で2つの言語が混ざるときに使います。</Hint> : null}
+      {kind === 'llm' ? <Hint>接続テストも1日のAI呼び出しに1回分として数えます。</Hint> : null}
       <div class="ion-padding" style={{ display: 'flex', gap: '10px' }}>
         <ion-button
           style={{ flex: 1 }}

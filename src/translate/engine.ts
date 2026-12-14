@@ -1,4 +1,4 @@
-import type { LlmCall, LlmError, LlmFailure, LlmTransport } from '../llm/client'
+import { type LlmCall, LlmError, type LlmFailure, type LlmTransport } from '../llm/client'
 import { STATUS_TEXT, type Status } from '../status'
 import { translationSystem, translationUser } from './prompt'
 import { type Direction, joinText, UNIT_CAP, type Unit, weight } from './units'
@@ -38,13 +38,14 @@ export const FAILS_FOR_ERROR = 3
 export const PAIR_NOTE = {
   failed: '翻訳できませんでした',
   cap: '上限のため翻訳しません',
+  usage: '利用回数を記録できません',
   skipped: '追いつかないため省略',
 } as const
 
 export interface EngineDeps {
   readonly transport: LlmTransport
-  /** Reserves one call against the daily cap; false = cap reached (no request is sent). */
-  reserveCall(): Promise<boolean>
+  /** false = daily cap reached. LlmError = configuration changed. Other rejection = storage failure. */
+  reserveCall(signal: AbortSignal): Promise<boolean>
   readonly maxTokens: () => number
   /** Any pair changed. */
   onChange(): void
@@ -67,7 +68,7 @@ export class TranslationEngine {
   private list: MutablePair[] = []
   private readonly inFlight = new Map<number, AbortController>()
   private failStreak = 0
-  private capped = false
+  private blocked: LlmFailure | 'usage' | null = null
   private lastSkipAt: number | null = null
   private gen = 0
   private pumping = false
@@ -118,7 +119,7 @@ export class TranslationEngine {
     this.stop()
     this.list = []
     this.failStreak = 0
-    this.capped = false
+    this.blocked = null
     this.lastSkipAt = null
     this.d.onStatus(null)
     this.d.onChange()
@@ -134,12 +135,14 @@ export class TranslationEngine {
     }
     this.lastSkipAt = this.now()
     // A cap or failure status says more; the skip shows on the pairs (phone) either way.
-    if (!this.capped && this.failStreak === 0) this.d.onStatus({ severity: 'warn', text: STATUS_TEXT.llmBehind })
+    if (!this.blocked && this.failStreak === 0) this.d.onStatus({ severity: 'warn', text: STATUS_TEXT.llmBehind })
   }
 
-  /** Status after a success: the cap warning while capped, a recent skip warning, else clear. */
+  /** A pending local error or limit outlasts older streams. Otherwise show a recent skip or clear. */
   private okStatus(): Status | null {
-    if (this.capped) return { severity: 'warn', text: STATUS_TEXT.llmCapTranslate }
+    if (this.blocked === 'usage') return { severity: 'error', text: STATUS_TEXT.usageFailed }
+    if (this.blocked === 'cap') return { severity: 'warn', text: STATUS_TEXT.llmCapTranslate }
+    if (this.blocked) return statusFor(new LlmError(this.blocked), this.failStreak)
     if (this.lastSkipAt !== null && this.now() - this.lastSkipAt < SKIP_WARN_MS)
       return { severity: 'warn', text: STATUS_TEXT.llmBehind }
     return null
@@ -192,42 +195,46 @@ export class TranslationEngine {
 
   private async run(p: MutablePair, ctl: AbortController, gen: number): Promise<void> {
     const done = () => {
+      if (gen !== this.gen) return
       this.inFlight.delete(p.id)
-      if (gen === this.gen) this.pump()
+      this.pump()
     }
     // Local config failure (record deleted/invalid, no key): no request would be sent, so no
     // daily call is reserved (same order as the cue engine's reserve, SPEC §16.1).
-    const pre = this.d.transport.preflight('translate')
-    if (pre !== null) {
+    const invalid = (reason: LlmFailure) => {
       p.state = 'failed'
       p.note = PAIR_NOTE.failed
       this.failStreak++
-      this.d.onStatus(this.capped ? this.okStatus() : statusFor(new LlmFailureError(pre), this.failStreak))
+      this.blocked = reason
+      this.d.onStatus(this.okStatus())
       this.d.onChange()
       return done()
     }
-    let allowed = false
+    const pre = this.d.transport.preflight('translate')
+    if (pre !== null) return invalid(pre)
+    let denied: 'cap' | 'usage' | null = null
     try {
-      allowed = await this.d.reserveCall()
-    } catch {
-      allowed = false
+      if (!(await this.d.reserveCall(ctl.signal))) denied = 'cap'
+    } catch (e) {
+      if (gen !== this.gen || ctl.signal.aborted) return done()
+      if (e instanceof LlmError) return invalid(e.reason)
+      denied = 'usage'
     }
     if (gen !== this.gen || ctl.signal.aborted) return done()
-    if (allowed && this.capped) {
-      // Allowance back (cap raised or new day): the cap warning goes.
-      this.capped = false
-      this.d.onStatus(this.okStatus())
-    }
-    if (!allowed) {
-      this.capped = true
+    if (denied) {
+      this.blocked = denied
       for (const q of this.list)
         if (q === p || q.state === 'queued') {
           q.state = 'failed'
-          q.note = PAIR_NOTE.cap
+          q.note = PAIR_NOTE[denied]
         }
-      this.d.onStatus({ severity: 'warn', text: STATUS_TEXT.llmCapTranslate })
+      this.d.onStatus(this.okStatus())
       this.d.onChange()
       return done()
+    }
+    if (this.blocked) {
+      this.blocked = null
+      this.d.onStatus(this.okStatus())
     }
     const call: LlmCall = {
       kind: 'action',
@@ -244,7 +251,7 @@ export class TranslationEngine {
       })
       if (gen !== this.gen) return done()
       p.translation = cleanTranslation(text)
-      if (p.translation === '') throw new LlmFailureError('empty')
+      if (p.translation === '') throw new LlmError('empty')
       p.state = 'done'
       this.d.onStatus(this.okStatus())
       this.failStreak = 0
@@ -254,17 +261,11 @@ export class TranslationEngine {
       p.state = 'failed'
       p.note = PAIR_NOTE.failed
       this.failStreak++
-      // Capped: no further request is allowed until the cap is raised or the day changes, so the cap warning stays.
-      this.d.onStatus(this.capped ? this.okStatus() : statusFor(e, this.failStreak))
+      // A stream started before a newer reservation or configuration failure cannot hide it.
+      this.d.onStatus(this.blocked ? this.okStatus() : statusFor(e, this.failStreak))
       this.d.onChange()
     }
     done()
-  }
-}
-
-class LlmFailureError extends Error {
-  constructor(readonly reason: LlmFailure) {
-    super(reason)
   }
 }
 

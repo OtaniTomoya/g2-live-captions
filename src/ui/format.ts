@@ -113,7 +113,8 @@ export function fmtClock(ms: number): string {
 
 /** I-147: LLM cost of a session (USD, BYO keys). */
 export function fmtCost(usd: number): string {
-  if (usd <= 0) return '$0'
+  if (!Number.isFinite(usd) || usd < 0) return '確認できません'
+  if (usd === 0) return '$0'
   if (usd < 0.01) return '$0.01未満'
   return `$${usd.toFixed(2)}`
 }

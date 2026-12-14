@@ -79,6 +79,8 @@ export const STATUS_TEXT = {
   lensWriteFailed: '▲ グラス表示の更新に失敗',
   /** Session or daily LLM call cap reached (SPEC §6 caps); cues stop, captions continue. */
   llmCap: '▲ AI 上限到達 字幕は継続',
+  /** No AI request until the shared daily counter can be updated again. */
+  usageFailed: '▲ AI利用回数を記録できません',
   /** Summary requests failed; oldest context dropped at the 3000-char hard cap (SPEC §6). */
   llmContextLost: '▲ AI 古い文脈を破棄',
   /** A session write to Dexie failed (SPEC §10); cleared by the next successful checkpoint. */

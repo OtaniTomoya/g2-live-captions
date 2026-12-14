@@ -32,13 +32,12 @@ import {
   type SegmentRow,
   type SessionState,
   sessionDetail,
-  takeDailyCall,
 } from '../db'
 import type { HistoryItem } from '../glasses/frame'
 import { type LensInput, toLensInput } from '../glasses/input'
 import { GlassesRenderer, type LensBridge } from '../glasses/renderer'
 import { actionsMenu, type Effect } from '../glasses/screen'
-import { LLM_FAILURE_MESSAGE, testLlmConnection } from '../llm/check'
+import { LLM_FAILURE_MESSAGE, reserveCheck, testLlmConnection } from '../llm/check'
 import { createLlmTransport, LlmError, type LlmTransport, llmDiagnostic } from '../llm/client'
 import {
   BUILTIN_MODES,
@@ -1532,7 +1531,11 @@ export class LifecycleController implements AppController {
   // ---- provider tests / 動作チェック -----------------------------------------------------
 
   async testLlm(record: LlmRecord): Promise<TestResult> {
-    const r = await (this.d.testLlm ?? testLlmConnection)(record, this.d.getSettings())
+    const r = await (this.d.testLlm ?? testLlmConnection)(record, this.d.getSettings(), {
+      db: this.d.db,
+      now: this.now,
+      dailyCap: () => this.d.getSettings().caps.dailyCalls,
+    })
     if (!r.ok) return { ok: false, message: r.message }
     return r.note ? { ok: true, message: r.message, note: r.note } : { ok: true, message: r.message }
   }
@@ -1689,11 +1692,8 @@ export class LifecycleController implements AppController {
     const pre = this.transport.preflight('cues')
     if (pre !== null) return LLM_FAILURE_MESSAGE[pre]
     const now = this.now()
-    try {
-      if (!(await takeDailyCall(this.d.db, now, settings.caps.dailyCalls)).ok) return LLM_FAILURE_MESSAGE.cap
-    } catch {
-      // Usage store unavailable: one request is still bounded.
-    }
+    const denied = await reserveCheck(this.d.db, this.now, () => this.d.getSettings().caps.dailyCalls, signal)
+    if (denied) return denied
     const active = this.d.getModes().find((m) => m.id === settings.activeModeId)
     const mode = active && hasEnabledCues(active) ? active : (BUILTIN_MODES[0] as Mode)
     const types = enabledTypes(mode)

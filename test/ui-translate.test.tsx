@@ -1,9 +1,11 @@
 // @vitest-environment happy-dom
 import 'fake-indexeddb/auto'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { parseSettings, SETTINGS_STORAGE_KEY, type Settings } from '../src/config'
-import { AppDB } from '../src/db'
+import { AppDB, takeDailyCall } from '../src/db'
+import { testLlmConnection } from '../src/llm/check'
 import { REFUSAL, STATUS_TEXT } from '../src/status'
+import { STT_REASON } from '../src/stt/types'
 import { TranslateController } from '../src/translate/controller'
 import { mountApp } from '../src/ui/app'
 import { FakeController } from '../src/ui/fake-controller'
@@ -95,6 +97,82 @@ describe('full app phone UI: 翻訳 tab', () => {
     expect(await h.db.sessions.count()).toBe(0)
     expect(await h.db.segments.count()).toBe(0)
     expect(await h.db.cues.count()).toBe(0)
+  })
+
+  it('keeps both open daily totals in sync with provider checks, translation and data deletion', async () => {
+    const s = configured()
+    const h = await translateHarness({ ...s, caps: { ...s.caps, dailyCalls: 2 } })
+    h.env.nav.selectTab('settings')
+    await settle()
+    await click($('[data-testid="nav-caps"]'))
+    await settle()
+    const total = (n: number) => {
+      expect($('[data-testid="usage-today"]', document).textContent).toBe(`${n} / 2回`)
+      expect(document.body.textContent).toContain(`今日のAI呼び出し ${n} / 2回`)
+    }
+    total(0)
+    const res = await testLlmConnection(s.llmProviders[0]!, h.store.get().settings, {
+      db: h.db,
+      transport: h.transport,
+    })
+    expect(res.ok).toBe(true)
+    await settle(20)
+    total(1)
+    h.env.nav.selectTab('translate')
+    await settle()
+    await click($('[data-testid="tr-toggle"]'))
+    await settle()
+    h.stts.at(-1)?.final('Welcome.', 'en')
+    await settle(20)
+    total(2)
+    await h.translate.stop()
+    await h.db.usage.clear()
+    await settle(20)
+    total(0)
+    await h.translate.dispose()
+  })
+
+  it('refreshes both counters when foregrounded on a new local day', async () => {
+    const h = await translateHarness()
+    h.env.nav.selectTab('settings')
+    await settle()
+    await click($('[data-testid="nav-caps"]'))
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(new Date(2026, 11, 10, 23, 59).getTime())
+    try {
+      await takeDailyCall(h.db, Date.now, () => 1)
+      document.dispatchEvent(new Event('visibilitychange'))
+      await h.translate.recover() // main.ts forwards visibilitychange to both controllers.
+      await settle(20)
+      expect($('[data-testid="usage-today"]').textContent).toMatch(/^1 \//)
+      expect(document.body.textContent).toContain('今日のAI呼び出し 1 /')
+      clock.mockReturnValue(new Date(2026, 11, 11, 0, 1).getTime())
+      document.dispatchEvent(new Event('visibilitychange'))
+      await h.translate.recover() // main.ts forwards visibilitychange to both controllers.
+      await settle(20)
+      expect($('[data-testid="usage-today"]').textContent).toMatch(/^0 \//)
+      expect(document.body.textContent).toContain('今日のAI呼び出し 0 /')
+    } finally {
+      clock.mockRestore()
+      await h.translate.dispose()
+    }
+  })
+
+  it('offers a recognition retry only for a recognition error, not a daily counter failure', async () => {
+    const h = await translateHarness()
+    await click($('[data-testid="tr-toggle"]'))
+    await settle()
+    vi.spyOn(h.db.usage, 'put').mockRejectedValueOnce(new Error('private'))
+    const stt = h.stts.at(-1)
+    stt?.final('Good morning.', 'en')
+    await settle(20)
+    expect($('[data-testid="tr-status"]').textContent).toBe(STATUS_TEXT.usageFailed)
+    expect(document.body.textContent).toContain('今日のAI呼び出し 0 /')
+    expect(document.querySelector('[data-testid="tr-retry"]')).toBeNull()
+    stt?.emit({ type: 'status', status: { kind: 'gaveUp', reason: STT_REASON.gaveUp } })
+    await settle()
+    await click($('[data-testid="tr-retry"]'))
+    expect(stt?.restarted).toBe(1)
+    await h.translate.stop()
   })
 
   it('a stop whose mic close failed: error card with 再試行 (close only), start disabled until it closes', async () => {

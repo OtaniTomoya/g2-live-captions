@@ -62,6 +62,10 @@ describe('format', () => {
     expect(txt).not.toContain('はじめ。つづき。')
   })
   it('cost, clock and export text', () => {
+    expect(fmtCost(undefined as unknown as number)).toBe('確認できません')
+    expect(fmtCost('unavailable' as unknown as number)).toBe('確認できません')
+    expect(fmtCost(Number.NaN)).toBe('確認できません')
+    expect(fmtCost(-1)).toBe('確認できません')
     expect(fmtCost(0)).toBe('$0')
     expect(fmtCost(0.004)).toBe('$0.01未満')
     expect(fmtCost(1.234)).toBe('$1.23')

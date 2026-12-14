@@ -411,6 +411,67 @@ describe('cue states', () => {
 })
 
 describe('caps (A11)', () => {
+  it('a failed usage read cannot bypass an exhausted day, even across sessions', async () => {
+    caps.dailyCalls = 1
+    await addUsage(db, Date.now(), 1, 0)
+    const read = vi.spyOn(db.usage, 'get').mockRejectedValue(new Error('private read failure'))
+    for (const sessionId of ['s1', null]) {
+      startEngine({ sessionId })
+      await utter('何時ですか？')
+      await engine.runSummary()
+      await engine.runAction({ label: '回答', prompt: 'p' })
+      expect(engine.calls).toBe(0)
+      expect(lastStatus()?.text).toBe(STATUS_TEXT.usageFailed)
+      expect(of('actionFailed').at(-1)?.reason).toBe('usage')
+      expect(JSON.stringify(events)).not.toContain('private read failure')
+      engine.stop()
+    }
+    expect(t.calls).toHaveLength(0)
+    expect(of('usage')).toHaveLength(0)
+    read.mockRestore()
+    startEngine()
+    await engine.runSummary()
+    expect(lastStatus()?.text).toBe(STATUS_TEXT.llmCap)
+    expect(t.calls).toHaveLength(0)
+  })
+
+  it('a failed usage write stops a fold and actions, recovery needs a committed reservation', async () => {
+    startEngine()
+    const write = vi.spyOn(db.usage, 'put').mockRejectedValue(new Error('private write failure'))
+    final('あ'.repeat(1600))
+    await settle()
+    expect(write).toHaveBeenCalled()
+    expect(lastStatus()?.text).toBe(STATUS_TEXT.usageFailed)
+    expect(engine.snapshot().minutesThroughAt).toBe(0)
+    await engine.runAction({ label: '回答', prompt: 'p' })
+    expect(t.calls).toHaveLength(0)
+    expect(engine.calls).toBe(0)
+    expect((await usageOn(db, Date.now())).llmCalls).toBe(0)
+    write.mockRestore()
+    engine.settingsChanged()
+    expect(lastStatus()?.text).toBe(STATUS_TEXT.usageFailed)
+    await engine.runSummary()
+    expect(engine.calls).toBe(1)
+    expect(t.calls).toHaveLength(1)
+    expect(lastStatus()).toBeNull()
+  })
+
+  it('late AI success cannot hide a newer storage failure', async () => {
+    startEngine()
+    const d = deferred()
+    t.replies.push(d.promise)
+    await utter('何時ですか？')
+    vi.spyOn(db.usage, 'put').mockRejectedValueOnce(new Error('quota'))
+    await engine.runSummary()
+    d.resolve('{"cue":null}')
+    await settle()
+    expect(t.calls).toHaveLength(1)
+    expect(lastStatus()?.text).toBe(STATUS_TEXT.usageFailed)
+    await engine.runSummary()
+    expect(t.calls).toHaveLength(2)
+    expect(lastStatus()).toBeNull()
+  })
+
   it('session cap → warn, cues stop', async () => {
     caps.sessionCalls = 2
     startEngine()
@@ -447,6 +508,37 @@ describe('caps (A11)', () => {
     await utter('何時ですか？')
     expect(t.cue('cue')).toHaveLength(1)
     expect(engine.calls).toBe(1)
+  })
+
+  it.each(['dailyCalls', 'sessionCalls'] as const)(
+    'checks a lower %s limit before committing the next action',
+    async (key) => {
+      startEngine()
+      await engine.runSummary()
+      db.usage.hook('updating', () => {
+        caps[key] = 1
+      })
+      await engine.runSummary()
+      expect(engine.calls).toBe(1)
+      expect(t.calls).toHaveLength(1)
+      expect(lastStatus()?.text).toBe(STATUS_TEXT.llmCap)
+      expect((await usageOn(db, Date.now())).llmCalls).toBe(1)
+    },
+  )
+
+  it('a replacement action can still spend the last slot when the first is cancelled during reservation', async () => {
+    caps.dailyCalls = 1
+    startEngine()
+    let next: Promise<void> | undefined
+    db.usage.hook('creating', () => {
+      next ??= engine.runSummary()
+    })
+    await engine.runAction({ label: '回答', prompt: 'first' })
+    await next
+    expect(t.calls.map((c) => c.call.use)).toEqual(['summary'])
+    expect(engine.calls).toBe(1)
+    expect((await usageOn(db, Date.now())).llmCalls).toBe(1)
+    expect(lastStatus()).toBeNull()
   })
 
   it('resumed session counts earlier calls', async () => {

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'preact/hooks'
 import { activeLlm, activeStt, recordChip, type Settings, SettingsSchema } from '../config'
-import { usageOn } from '../db'
+import { type UsageRow, watchDailyUsage } from '../db'
 import { WHITELIST } from '../providers'
 import { evChecked, evValue, Hint, invalid, Page, RecordChip } from './common'
 import { errorText, useController, useData, useEnv } from './env'
@@ -259,10 +259,19 @@ export function CapsPage() {
     cueMaxTokens: String(settings.caps.cueMaxTokens),
     actionMaxTokens: String(settings.caps.actionMaxTokens),
   }))
-  const [usage, setUsage] = useState<{ llmCalls: number; costUsd: number } | null>(null)
+  const [usage, setUsage] = useState<UsageRow | null | undefined>(undefined)
+  const missing = usage === null ? '確認できません' : '…'
   useEffect(() => {
-    void usageOn(env.store.db, Date.now()).then(setUsage)
-  }, [])
+    const watch = watchDailyUsage(env.store.db, () => Date.now(), setUsage)
+    const visible = () => {
+      if (!document.hidden) watch.refreshIfNeeded()
+    }
+    document.addEventListener('visibilitychange', visible)
+    return () => {
+      document.removeEventListener('visibilitychange', visible)
+      watch.dispose()
+    }
+  }, [env.store.db])
   const errors = Object.fromEntries(CAP_FIELDS.map((f) => [f.key, capError(f.key, vals[f.key])])) as Record<
     CapKey,
     string | undefined
@@ -304,12 +313,12 @@ export function CapsPage() {
         <ion-item>
           <ion-label>AI呼び出し</ion-label>
           <ion-note slot="end" data-testid="usage-today">
-            {usage ? `${usage.llmCalls} / ${settings.caps.dailyCalls}回` : '…'}
+            {usage ? `${usage.llmCalls} / ${settings.caps.dailyCalls}回` : missing}
           </ion-note>
         </ion-item>
         <ion-item>
           <ion-label>AI費用（概算）</ion-label>
-          <ion-note slot="end">{usage ? fmtCost(usage.costUsd) : '…'}</ion-note>
+          <ion-note slot="end">{usage ? fmtCost(usage.costUsd) : missing}</ion-note>
         </ion-item>
       </ion-list>
       <ion-list inset={true}>

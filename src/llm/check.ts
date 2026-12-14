@@ -1,4 +1,5 @@
 import type { LlmRecord, Settings } from '../config'
+import { type AppDB, takeDailyCall } from '../db'
 import { createLlmTransport, LlmError, type LlmFailure, type LlmTransport, type TransportOptions } from './client'
 
 /**
@@ -30,6 +31,24 @@ export const LLM_TEST_OK = '接続できました'
 export const LLM_EFFORT_UNSUPPORTED = 'このモデルは考える量の指定に対応していません'
 export const LLM_TEST_MAX_TOKENS = 16
 
+/** Both phone checks spend one daily call after configuration has passed. */
+export async function reserveCheck(
+  db: AppDB,
+  now: () => number,
+  cap: () => number,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  try {
+    const { ok } = await takeDailyCall(db, now, cap, signal)
+    if (signal?.aborted) return LLM_FAILURE_MESSAGE.aborted
+    return ok ? null : LLM_FAILURE_MESSAGE.cap
+  } catch {
+    return signal?.aborted
+      ? LLM_FAILURE_MESSAGE.aborted
+      : 'AIの利用回数を記録できないため、送信を中止しました。時間をおいて再試行してください'
+  }
+}
+
 /** Settings in which `record` is the active LLM record (unsaved form drafts included). */
 export function withActiveLlm(settings: Settings, record: LlmRecord): Settings {
   return {
@@ -42,7 +61,13 @@ export function withActiveLlm(settings: Settings, record: LlmRecord): Settings {
 export async function testLlmConnection(
   record: LlmRecord,
   settings: Settings,
-  opts: TransportOptions & { signal?: AbortSignal; transport?: LlmTransport } = {},
+  opts: TransportOptions & {
+    db: AppDB
+    now?: () => number
+    dailyCap?: () => number
+    signal?: AbortSignal
+    transport?: LlmTransport
+  },
 ): Promise<{ readonly ok: boolean; readonly message: string; readonly note?: string }> {
   const s = withActiveLlm(settings, record)
   let effortUnsupported = false
@@ -60,6 +85,13 @@ export async function testLlmConnection(
       : { ok: true, message: LLM_TEST_OK }
   const pre = transport.preflight()
   if (pre !== null) return { ok: false, message: LLM_FAILURE_MESSAGE[pre] }
+  const denied = await reserveCheck(
+    opts.db,
+    opts.now ?? Date.now,
+    opts.dailyCap ?? (() => settings.caps.dailyCalls),
+    opts.signal,
+  )
+  if (denied) return { ok: false, message: denied }
   try {
     await transport.complete(
       { kind: 'action', system: 'Reply with OK.', user: 'OK', maxTokens: LLM_TEST_MAX_TOKENS },

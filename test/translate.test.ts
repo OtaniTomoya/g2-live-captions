@@ -360,6 +360,64 @@ describe('TranslationEngine', () => {
     expect(statuses.at(-1)).toBeNull()
   })
 
+  it('storage failure is distinct from a cap and survives older results and queue overflow', async () => {
+    let fault = false
+    const { e, t, statuses } = engine({
+      cap: () => {
+        if (fault) throw new Error('private')
+        return 10
+      },
+    })
+    const first = deferred()
+    t.replies = [first.promise]
+    e.enqueue(unit(1, 'One.'))
+    await settle()
+    fault = true
+    for (let i = 2; i < 14; i++) e.enqueue(unit(i, 'Test.'))
+    await settle()
+    expect(e.pairs[1]?.note).toBe(PAIR_NOTE.usage)
+    expect(statuses.at(-1)?.text).toBe(STATUS_TEXT.usageFailed)
+    first.resolve('一')
+    await settle()
+    expect(t.calls).toHaveLength(1)
+    expect(statuses.at(-1)?.text).toBe(STATUS_TEXT.usageFailed)
+    fault = false
+    e.enqueue(unit(14, 'Last.'))
+    await settle()
+    expect(t.calls).toHaveLength(2)
+    expect(statuses.at(-1)?.text).not.toBe(STATUS_TEXT.usageFailed)
+  })
+
+  it('shows the current missing key above an old storage error even if an earlier stream finishes', async () => {
+    let denied = false
+    const { e, t, statuses } = engine({
+      cap: () => {
+        if (denied) throw new Error('storage')
+        return 10
+      },
+    })
+    const d = deferred()
+    t.replies = [d.promise]
+    e.enqueue(unit(1, 'First.'))
+    await settle()
+    denied = true
+    e.enqueue(unit(2, 'Second.'))
+    await settle()
+    expect(statuses.at(-1)?.text).toBe(STATUS_TEXT.usageFailed)
+    t.pre = 'noKey'
+    e.enqueue(unit(3, 'Third.'))
+    expect(statuses.at(-1)?.text).toBe(STATUS_TEXT.keyNeeded)
+    d.resolve('一')
+    await settle()
+    expect(statuses.at(-1)?.text).toBe(STATUS_TEXT.keyNeeded)
+    t.pre = null
+    denied = false
+    e.enqueue(unit(4, 'Fourth.'))
+    await settle()
+    expect(t.calls).toHaveLength(2)
+    expect(statuses.at(-1)).toBeNull()
+  })
+
   it('daily cap reached while an earlier request streams: its success keeps the cap warning', async () => {
     const { e, t, statuses } = engine({ cap: 1 })
     const d1 = deferred()
@@ -397,6 +455,24 @@ describe('TranslationEngine', () => {
     e.enqueue(unit(1, 'One.'))
     await settle()
     expect(statuses.at(-1)).toEqual({ severity: 'error', text: STATUS_TEXT.keyNeeded })
+  })
+
+  it('a stopped reservation cannot release a slot in a new run with the same pair id', async () => {
+    const { e, t } = engine()
+    const wait = deferred()
+    t.replies = [wait.promise, wait.promise, wait.promise]
+    e.enqueue(unit(1, 'Old.'))
+    e.reset()
+    e.enqueue(unit(1, 'New.'))
+    e.enqueue(unit(2, 'Two.'))
+    await settle()
+    e.enqueue(unit(3, 'Three.'))
+    await settle()
+    expect(e.inFlightCount).toBe(2)
+    expect(t.calls).toHaveLength(2)
+    expect(e.pairs[2]?.state).toBe('queued')
+    e.stop()
+    wait.resolve('完了')
   })
 
   it('stop aborts in-flight requests and cancels queued pairs; reset clears all', async () => {
