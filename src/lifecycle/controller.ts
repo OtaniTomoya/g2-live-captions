@@ -105,6 +105,8 @@ export const GAP_MIN_MS = 3000
 export const CUE_PAUSE_MS = 10 * 60_000
 const LOG_MAX = 200
 const SELF_CHECK_POLL_MS = 100
+/** Unsaved segment rows kept for retry after failed writes (oldest dropped beyond this). */
+const PENDING_MAX = 10_000
 
 export const START_ERROR = {
   settings: '設定が未完了です。設定タブで接続先とキーを確認してください',
@@ -112,6 +114,9 @@ export const START_ERROR = {
   busy: 'セッションが進行中です',
   selfCheck: '動作チェック中は開始できません',
 } as const
+
+/** End rejected: finals could not be written (SPEC §10); the row is kept, not deleted as empty. */
+export const SAVE_ERROR = '保存できなかった発言があります。スマホの空き容量を確認してください'
 
 export const SELF_CHECK_TEXT = {
   phrase: 'きょうは いい てんき ですね',
@@ -185,7 +190,9 @@ export class LifecycleController implements AppController {
   private seq = 0
   private writes: Promise<unknown> = Promise.resolve()
   private recovering: Promise<void> | null = null
-  private check: { cancelled: boolean } | null = null
+  private check: { cancelled: boolean; readonly abort: AbortController } | null = null
+  private checkRun: Promise<void> | null = null
+  private micFail: { state: MicState; value: MicFailure | null } | null = null
   private checkSink: ((f: PcmFrame) => void) | null = null
   private lastSettings: Settings
   private lastModes: readonly Mode[]
@@ -226,9 +233,13 @@ export class LifecycleController implements AppController {
       bridgeMic(d.bridge),
       {
         onFrame: (f) => {
+          const prev = this.lastFrameAt
           this.lastFrameAt = f.at
           this.checkSink?.(f)
           this.stt?.push(f)
+          // Capture that stopped and came back by itself is a gap too, reopen or not (SPEC §10).
+          const run = this.run
+          if (run?.phase === 'live' && prev > 0 && f.at - prev >= GAP_MIN_MS) this.markGap(run, prev, f.at)
         },
         onState: (s) => this.onMicState(s),
       },
@@ -372,11 +383,20 @@ export class LifecycleController implements AppController {
       statusLine: this.lens.statusLine,
       statusSeverity: severity,
       noAudio: mic.kind === 'noAudio',
-      micError: micFailure(mic, run.mic),
+      micError: this.micFailureOf(mic, run.mic),
       llmCalls: run.llmCalls,
       costUsd: 0,
       persisted: run.persisted,
     }
+  }
+
+  /** Same object while the failure is unchanged: the phone alerts once per failure (identity). */
+  private micFailureOf(s: MicState, mic: MicSource): MicFailure | null {
+    const value = micFailure(s, mic)
+    const c = this.micFail
+    if (c && c.state === s && c.value?.message === value?.message && c.value?.fix === value?.fix) return c.value
+    this.micFail = { state: s, value }
+    return value
   }
 
   private transcriptLines(run: Run): LiveLine[] {
@@ -478,7 +498,7 @@ export class LifecycleController implements AppController {
     this.sttBlocked = false
     this.lastFrameAt = -1
     this.clearSettingsMissing()
-    this.board = report(this.board, 'llm', null)
+    this.board = report(report(this.board, 'llm', null), 'db', null)
     if (run.persisted) {
       const created = this.write(() =>
         createSession(this.d.db, {
@@ -509,7 +529,6 @@ export class LifecycleController implements AppController {
     this.changed()
     try {
       await this.bringUp(run, gen)
-      if (gen === this.runGen && this.run === run) run.phase = 'live'
     } catch (e) {
       // Nothing is left running after a failed start; an empty row is deleted by finalization.
       if (gen === this.runGen) await this.finalize('start failed')
@@ -519,7 +538,7 @@ export class LifecycleController implements AppController {
     }
   }
 
-  /** Waits for the start-up page (glasses mic needs it), then STT, then the mic. */
+  /** Waits for the start-up page (glasses mic needs it), then STT, then the mic; then live. */
   private async bringUp(run: Run, gen: number): Promise<void> {
     this.awaitingPage = true
     try {
@@ -539,7 +558,12 @@ export class LifecycleController implements AppController {
       if (this.stt === stt) await this.stopStt()
       return
     }
-    await this.audio.start(run.mic)
+    const opened = run.mic
+    await this.audio.start(opened)
+    if (gen !== this.runGen || this.run !== run) return
+    run.phase = 'live'
+    // Mic changed while the open was in flight (setMic skips 'starting'): apply it now.
+    if (run.mic !== opened && !this.sttBlocked) await this.switchMic(run, opened)
   }
 
   async pause(): Promise<void> {
@@ -586,7 +610,6 @@ export class LifecycleController implements AppController {
     await this.flush(run, true)
     try {
       await this.bringUp(run, gen)
-      if (gen === this.runGen && this.run === run) run.phase = 'live'
     } catch (e) {
       if (gen === this.runGen && this.run === run) {
         run.recordingDesired = false
@@ -604,21 +627,22 @@ export class LifecycleController implements AppController {
 
   /** Phone End / actions menu / paused DOUBLE_CLICK: finalize (SPEC §10). */
   async end(): Promise<void> {
-    await this.finalize('end')
+    if (!(await this.finalize('end'))) throw new Error(SAVE_ERROR)
   }
 
   /**
    * Finalization, once per session: everything stops, pending writes land, then the row gets
    * endedAt (or is deleted when empty). Without a session it only retries an unconfirmed mic close.
+   * False = finals still unsaved after the last flush: the row is kept (not deleted as empty).
    */
-  private async finalize(reason: string): Promise<void> {
+  private async finalize(reason: string): Promise<boolean> {
     const run = this.run
     if (!run) {
       if (this.audio.current.kind === 'closeError' && !this.check) {
         await this.audio.stop()
         this.changed()
       }
-      return
+      return true
     }
     this.run = null
     ++this.runGen
@@ -628,15 +652,18 @@ export class LifecycleController implements AppController {
     this.log('session', `end (${reason})`)
     this.changed()
     await this.stopResources()
+    let saved = true
     if (run.persisted) {
       run.recordingDesired = false
       run.dirty = true
       await this.flush(run, true)
-      await this.write(() => finalizeSession(this.d.db, run.id, this.now()))
+      saved = run.pendingRows.length === 0
+      await this.write(() => finalizeSession(this.d.db, run.id, this.now(), !saved))
       this.d.onFinalized?.()
     }
     this.board = report(report(this.board, 'stt', null), 'llm', null)
     this.changed()
+    return saved
   }
 
   /** Abnormal exit (SPEC §10): not finalized; recording stops and the row waits for 再開 / 終了. */
@@ -750,10 +777,16 @@ export class LifecycleController implements AppController {
     const run = this.run
     if (!run) return
     const prev = run.mic
-    const gen = this.runGen
     run.mic = source
     this.changed()
+    // Not live yet: bringUp() opens (or switches to) run.mic.
     if (run.phase !== 'live' || this.awaitingPage || this.sttBlocked) return
+    await this.switchMic(run, prev)
+  }
+
+  private async switchMic(run: Run, prev: MicSource): Promise<void> {
+    const source = run.mic
+    const gen = this.runGen
     const ok = await this.audio.switchSource(source)
     // The old mic could not be closed, so the new one was never opened: show what may still capture.
     if (!ok && gen === this.runGen && run.mic === source && this.audio.current.kind === 'closeError') {
@@ -797,7 +830,10 @@ export class LifecycleController implements AppController {
     }
     if (this.audio.current.kind === 'opening') return
     const now = this.now()
-    if (this.lastFrameAt > 0 && now - this.lastFrameAt >= GAP_MIN_MS) this.markGap(run, this.lastFrameAt, now)
+    if (this.lastFrameAt > 0 && now - this.lastFrameAt >= GAP_MIN_MS) {
+      this.markGap(run, this.lastFrameAt, now)
+      this.lastFrameAt = now // the frame handler measures any further silence from here
+    }
     this.log('mic', 'foreground: reopen')
     await this.audio.start(run.mic)
   }
@@ -880,7 +916,8 @@ export class LifecycleController implements AppController {
         break
       case 'persistError':
         this.log('db', 'cue save failed')
-        return
+        this.board = report(this.board, 'db', { severity: 'error', text: STATUS_TEXT.saveFailed })
+        break
     }
     this.changed()
   }
@@ -945,8 +982,22 @@ export class LifecycleController implements AppController {
     const gaps = [...run.gaps]
     const llmCalls = run.llmCalls
     return this.write(async () => {
-      if (rows.length > 0) await appendSegments(this.d.db, rows, at)
-      if (dirty) await checkpoint(this.d.db, run.id, { state, gaps, llmCalls, costUsd: 0 }, at)
+      let appended = rows.length === 0
+      try {
+        if (!appended) {
+          await appendSegments(this.d.db, rows, at)
+          appended = true
+        }
+        if (dirty) await checkpoint(this.d.db, run.id, { state, gaps, llmCalls, costUsd: 0 }, at)
+      } catch {
+        // Retried by the next flush: the append transaction wrote none of `rows`; order kept.
+        if (!appended) run.pendingRows = [...rows, ...run.pendingRows].slice(-PENDING_MAX)
+        run.dirty = true
+        this.log('db', 'checkpoint failed')
+        this.setStatus('db', { severity: 'error', text: STATUS_TEXT.saveFailed })
+        return
+      }
+      if (this.board.db) this.setStatus('db', null)
     })
   }
 
@@ -1020,8 +1071,10 @@ export class LifecycleController implements AppController {
 
   private async onLensInput(input: LensInput): Promise<void> {
     if (input.kind === 'lifecycle') {
-      if (input.event === 'systemExit') await this.finalize('system exit')
-      else if (input.event === 'abnormalExit') await this.suspend()
+      if (input.event === 'systemExit') {
+        await this.stopSelfCheck()
+        await this.finalize('system exit')
+      } else if (input.event === 'abnormalExit') await this.suspend()
       else if (input.event === 'foregroundEnter') await this.recover()
       return
     }
@@ -1044,6 +1097,7 @@ export class LifecycleController implements AppController {
           return
         }
         case 'exitApp':
+          await this.stopSelfCheck()
           await this.finalize('exit')
           await this.d.bridge.shutDownPageContainer(1)
           return
@@ -1097,8 +1151,18 @@ export class LifecycleController implements AppController {
   async runSelfCheck(): Promise<void> {
     if (this.run) throw new Error(SELF_CHECK_TEXT.busy)
     if (this.check) return
-    const token = { cancelled: false }
+    const token = { cancelled: false, abort: new AbortController() }
     this.check = token
+    const run = this.selfCheck(token)
+    this.checkRun = run
+    try {
+      await run
+    } finally {
+      if (this.checkRun === run) this.checkRun = null
+    }
+  }
+
+  private async selfCheck(token: { cancelled: boolean; readonly abort: AbortController }): Promise<void> {
     const ids: SelfCheckStageId[] = ['settings', 'glasses', 'mic', 'stt', 'llm']
     let stages: SelfCheckStage[] = ids.map((id) => ({ id, state: 'pending', message: '', fix: '' }))
     const publish = (done: boolean) => {
@@ -1135,7 +1199,7 @@ export class LifecycleController implements AppController {
       if (heard === null || token.cancelled) return
 
       set('llm', { state: 'running' })
-      const llm = await this.checkLlm(settings, heard)
+      const llm = await this.checkLlm(settings, heard, token.abort.signal)
       if (token.cancelled) return
       if (llm !== null) return fail('llm', llm)
       set('llm', { state: 'ok', message: SELF_CHECK_TEXT.llmOk })
@@ -1208,7 +1272,7 @@ export class LifecycleController implements AppController {
   }
 
   /** Stage 5: one cue request with the recognized text; null = schema-valid JSON came back. */
-  private async checkLlm(settings: Settings, heard: string): Promise<string | null> {
+  private async checkLlm(settings: Settings, heard: string, signal: AbortSignal): Promise<string | null> {
     const pre = this.transport.preflight()
     if (pre !== null) return LLM_FAILURE_MESSAGE[pre]
     const now = this.now()
@@ -1241,7 +1305,7 @@ export class LifecycleController implements AppController {
           maxTokens: settings.caps.cueMaxTokens,
           schema: { name: 'cue', zod: cueWireSchema(types) },
         },
-        new AbortController().signal,
+        signal,
       )
       return parseCue(raw, types) === undefined ? LLM_FAILURE_MESSAGE.invalid : null
     } catch (e) {
@@ -1250,14 +1314,27 @@ export class LifecycleController implements AppController {
   }
 
   cancelSelfCheck(): void {
-    if (this.check) this.check.cancelled = true
+    if (this.check) {
+      this.check.cancelled = true
+      this.check.abort.abort()
+    }
     this.state = { ...this.state, selfCheck: null }
     for (const fn of [...this.listeners]) fn()
   }
 
+  /** Glasses app exit: a running 動作チェック stops and its probe mic/STT close (SPEC §8, §10). */
+  private async stopSelfCheck(): Promise<void> {
+    if (!this.check) return
+    this.cancelSelfCheck()
+    await this.checkRun?.catch(() => {})
+  }
+
   /** Closes everything (tests, page unload); does not finalize (same as process loss). */
   async dispose(): Promise<void> {
-    if (this.check) this.check.cancelled = true
+    if (this.check) {
+      this.check.cancelled = true
+      this.check.abort.abort()
+    }
     const run = this.run
     ++this.runGen
     this.engine.stop()

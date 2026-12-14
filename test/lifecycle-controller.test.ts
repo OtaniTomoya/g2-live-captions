@@ -8,6 +8,7 @@ import {
   LifecycleController,
   type LifecycleDeps,
   PAGE_WAIT_MS,
+  SAVE_ERROR,
   SELF_CHECK_TEXT,
   START_ERROR,
 } from '../src/lifecycle/controller'
@@ -265,6 +266,24 @@ describe('pause / resume / background', () => {
     expect(opens()).toBe(2)
   })
 
+  it('foreground enter: capture that resumed by itself during the check still records the gap', async () => {
+    const env = setup()
+    await startPhone(env)
+    env.fb.audioFrame()
+    const lastFrame = Date.now()
+    vi.setSystemTime(lastFrame + 20_000) // suspended: timers frozen, the mic still reads `on`
+    const p = env.c.recover()
+    await vi.advanceTimersByTimeAsync(50)
+    env.fb.audioFrame() // frames came back on their own before the check ended
+    const back = Date.now()
+    await advance(100)
+    await done(p)
+    expect(env.fb.audio.filter((a) => a.open)).toHaveLength(1)
+    await advance(CHECKPOINT_MS)
+    const row = await env.db.sessions.get(env.live()?.id ?? '')
+    expect(row?.gaps).toEqual([{ from: lastFrame, to: back }])
+  })
+
   it('foreground enter restarts an STT stream that gave up', async () => {
     const env = setup()
     await startPhone(env)
@@ -291,6 +310,32 @@ describe('checkpoints and restore', () => {
     await advance(CHECKPOINT_MS)
     const rows = await env.db.segments.toArray()
     expect(rows).toMatchObject([{ sessionId: env.live()?.id, text: 'こんにちは', speaker: 'other' }])
+  })
+
+  it('a failed segment write keeps its rows (in order) for the next flush and shows saveFailed meanwhile', async () => {
+    const env = setup()
+    await startPhone(env)
+    vi.spyOn(env.db.segments, 'bulkAdd').mockRejectedValueOnce(new Error('QuotaExceededError'))
+    env.stt().final('一つ目')
+    await advance(CHECKPOINT_MS)
+    expect(await env.db.segments.count()).toBe(0)
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.saveFailed)
+    env.stt().final('二つ目')
+    await advance(CHECKPOINT_MS)
+    expect((await env.db.segments.toArray()).map((r) => r.text)).toEqual(['一つ目', '二つ目'])
+    expect(env.live()?.statusLine).not.toContain(STATUS_TEXT.saveFailed)
+  })
+
+  it('End with finals still unsaved rejects (no 保存しました) and keeps the row instead of deleting it as empty', async () => {
+    const env = setup()
+    await startPhone(env)
+    const id = env.live()?.id ?? ''
+    vi.spyOn(env.db.segments, 'bulkAdd').mockRejectedValue(new Error('QuotaExceededError'))
+    env.stt().final('こんにちは')
+    await advance(CHECKPOINT_MS)
+    await expect(finish(env.c.end())).rejects.toThrow(SAVE_ERROR)
+    expect(env.live()).toBeNull()
+    expect((await env.db.sessions.get(id))?.endedAt).toBe(Date.now())
   })
 
   it('process loss keeps the row; the next start offers it (<15 min) and resume continues the same session', async () => {
@@ -471,6 +516,36 @@ describe('mic', () => {
     env.fb.setFailClose(false)
   })
 
+  it('a mic change while the initial open is in flight is applied once the open completes', async () => {
+    const env = setup()
+    env.fb.holdMicOpen()
+    const p = env.c.startSession({ modeId: 'conversation', prepNote: '', mic: 'phone' })
+    await settle()
+    expect(lastAudio(env)).toEqual({ open: true, source: 'phone' })
+    expect(env.live()?.phase).toBe('starting')
+    env.setSettings({ ...env.settings(), mic: 'glasses' })
+    await settle()
+    env.fb.releaseMicOpen()
+    await finish(p)
+    expect(lastAudio(env)).toEqual({ open: true, source: 'glasses' })
+    expect(env.live()).toMatchObject({ phase: 'live', mic: 'glasses' })
+  })
+
+  it('an unchanged mic failure keeps its object identity across unrelated updates (alert once)', async () => {
+    const env = setup()
+    env.fb.setFailOpen(true)
+    await finish(env.c.startSession({ modeId: 'conversation', prepNote: '', mic: 'phone' }))
+    const failure = env.live()?.micError
+    expect(failure?.message).toBe('マイクを開けません')
+    env.stt().partial('こんにちは')
+    env.c.setCueState('quiet')
+    await settle()
+    expect(env.live()?.micError).toBe(failure)
+    env.fb.setFailOpen(false)
+    await finish(env.c.retryMic())
+    expect(env.live()?.micError).toBeNull()
+  })
+
   it('open failure after retries shows micError with a fix', async () => {
     const env = setup()
     env.fb.setFailOpen(true)
@@ -609,6 +684,25 @@ describe('provider tests and self-check', () => {
     expect(env.transport.calls[0]?.user).toContain(SELF_CHECK_TEXT.phrase)
     expect(env.stt().stopped).toBe(1)
     expect(lastAudio(env)).toMatchObject({ open: false })
+  })
+
+  it('SYSTEM_EXIT during the self-check closes its mic and STT; the LLM stage is never reached', async () => {
+    const env = setup()
+    await settle()
+    const p = env.c.runSelfCheck()
+    await settle()
+    env.fb.loudFrame()
+    await advance(200)
+    expect(env.c.getState().selfCheck?.stages.find((s) => s.id === 'stt')?.state).toBe('running')
+    env.fb.sys(OsEventTypeList.SYSTEM_EXIT_EVENT)
+    await advance(200)
+    expect(env.stt().stopped).toBe(1)
+    expect(lastAudio(env)).toMatchObject({ open: false })
+    env.stt().final(SELF_CHECK_TEXT.phrase, 'self')
+    env.transport.replies.push(cueJson('いい天気ですね'))
+    await finish(p, 100)
+    expect(env.transport.calls).toHaveLength(0)
+    expect(env.c.getState().selfCheck).toBeNull()
   })
 
   it('self-check: a silent mic fails at the mic stage', async () => {
