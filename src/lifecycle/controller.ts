@@ -178,6 +178,10 @@ export class LifecycleController implements AppController {
   private state: ControllerState = { live: null, selfCheck: null, log: [] }
   private board: StatusBoard = {}
   private run: Run | null = null
+  /** End in progress (SPEC §10): Start waits and repeated Ends share its result until saving settles. */
+  private finalizing: Promise<boolean> | null = null
+  /** In-flight live mic switch: same-target calls join it; `prev` is the source confirmed before it. */
+  private micSwitch: { run: Run; prev: MicSource; done: Promise<void> } | null = null
   private runGen = 0
   private awaitingPage = false
   /** Active STT record unusable mid-run: STT and mic are down until settings are fixed. */
@@ -478,6 +482,8 @@ export class LifecycleController implements AppController {
 
   /** Phone start (Start sheet / 字幕のみ) or glasses Start CLICK (always the glasses mic, I-135). */
   async startSession(opts: StartOptions, from: 'phone' | 'glasses' = 'phone'): Promise<void> {
+    // The previous End may still be saving; if it fails, that session comes back paused (busy).
+    if (this.finalizing) await this.finalizing
     if (this.run) throw new Error(START_ERROR.busy)
     if (this.check) throw new Error(START_ERROR.selfCheck)
     const mode = isCaptionsOnly({ id: opts.modeId })
@@ -667,15 +673,29 @@ export class LifecycleController implements AppController {
    * False = not saved: row missing, or finals still unsaved / finalize transaction failed (no
    * endedAt; the run comes back paused with its rows queued, so a later End retries).
    */
-  private async finalize(reason: string): Promise<boolean> {
+  private finalize(reason: string): Promise<boolean> {
+    if (this.finalizing) return this.finalizing
     const run = this.run
-    if (!run) {
-      if (this.audio.current.kind === 'closeError' && !this.check) {
-        await this.audio.stop()
-        this.changed()
-      }
-      return true
+    if (!run) return this.retryClose()
+    // Guard set before finalizeRun runs: its synchronous part already exposes Start (run = null).
+    let settle!: (r: Promise<boolean>) => void
+    const p: Promise<boolean> = new Promise<boolean>((r) => (settle = r)).finally(() => {
+      if (this.finalizing === p) this.finalizing = null
+    })
+    this.finalizing = p
+    settle(this.finalizeRun(run, reason))
+    return p
+  }
+
+  private async retryClose(): Promise<boolean> {
+    if (this.audio.current.kind === 'closeError' && !this.check) {
+      await this.audio.stop()
+      this.changed()
     }
+    return true
+  }
+
+  private async finalizeRun(run: Run, reason: string): Promise<boolean> {
     this.run = null
     ++this.runGen
     this.awaitingPage = false
@@ -822,7 +842,10 @@ export class LifecycleController implements AppController {
   async setMic(source: MicSource): Promise<void> {
     const run = this.run
     if (!run) return
-    const prev = run.mic
+    const inflight = this.micSwitch?.run === run ? this.micSwitch : null
+    // Same target (settings save + explicit UI call): join, never restart capture.
+    if (source === run.mic) return inflight?.done
+    const prev = inflight ? inflight.prev : run.mic
     run.mic = source
     this.changed()
     // Not live yet: bringUp() opens (or switches to) run.mic.
@@ -831,6 +854,16 @@ export class LifecycleController implements AppController {
   }
 
   private async switchMic(run: Run, prev: MicSource): Promise<void> {
+    const entry = { run, prev, done: this.doSwitchMic(run, prev) }
+    this.micSwitch = entry
+    try {
+      await entry.done
+    } finally {
+      if (this.micSwitch === entry) this.micSwitch = null
+    }
+  }
+
+  private async doSwitchMic(run: Run, prev: MicSource): Promise<void> {
     const source = run.mic
     const gen = this.runGen
     const ok = await this.audio.switchSource(source)

@@ -420,6 +420,34 @@ describe('checkpoints and restore', () => {
     expect((await env.db.sessions.get(id))?.endedAt).toBe(Date.now())
   })
 
+  it('Start during a saving End waits for it; a failed save keeps the old session (busy) and repeated Ends share the result', async () => {
+    const env = setup()
+    await startPhone(env)
+    const id = env.live()?.id ?? ''
+    let fail = (_e: Error) => {}
+    const bulkAdd = vi
+      .spyOn(env.db.segments, 'bulkAdd')
+      .mockImplementation(() => new Promise((_r, rej) => (fail = rej)) as never)
+    env.stt().final('こんにちは')
+    const end1 = env.c.end()
+    end1.catch(() => {})
+    await settle()
+    const end2 = env.c.end()
+    end2.catch(() => {})
+    const start = env.c.startSession({ modeId: 'conversation', prepNote: '', mic: 'phone' })
+    start.catch(() => {})
+    await settle()
+    fail(new Error('QuotaExceededError'))
+    await expect(finish(end1)).rejects.toThrow(SAVE_ERROR)
+    await expect(end2).rejects.toThrow(SAVE_ERROR)
+    await expect(start).rejects.toThrow(START_ERROR.busy)
+    expect(env.live()).toMatchObject({ id, phase: 'paused' })
+    bulkAdd.mockRestore()
+    await finish(env.c.end())
+    expect((await env.db.segments.toArray()).map((r) => r.text)).toEqual(['こんにちは'])
+    expect((await env.db.sessions.get(id))?.endedAt).not.toBeNull()
+  })
+
   it('process loss keeps the row; the next start offers it (<15 min) and resume continues the same session', async () => {
     const db = new AppDB(`lc-${dbN++}`)
     dbs.push(db)
@@ -614,6 +642,24 @@ describe('mic', () => {
     expect(env.live()?.micError?.message).toBe('マイクを閉じられません')
     expect(env.live()?.statusLine).toContain(STATUS_TEXT.micCloseError)
     env.fb.setFailClose(false)
+  })
+
+  it('a phone mic change (settings save + explicit setMic) switches once; a failed close keeps the real old source', async () => {
+    const env = setup()
+    await startPhone(env)
+    const opens = env.fb.audio.filter((a) => a.open).length
+    env.fb.setFailClose(true)
+    env.setSettings({ ...env.settings(), mic: 'glasses' })
+    await finish(env.c.setMic('glasses'))
+    expect(env.fb.audio.filter((a) => a.open).length).toBe(opens)
+    expect(env.live()?.mic).toBe('phone')
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.micCloseError)
+    env.fb.setFailClose(false)
+    // Close works again: reopen the phone mic, then one switch to glasses.
+    await finish(env.c.retryMic())
+    await finish(env.c.setMic('glasses'))
+    expect(lastAudio(env)).toEqual({ open: true, source: 'glasses' })
+    expect(env.fb.audio.filter((a) => a.open).length).toBe(opens + 2)
   })
 
   it('a mic change while the initial open is in flight is applied once the open completes', async () => {
