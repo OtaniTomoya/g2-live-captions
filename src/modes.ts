@@ -121,8 +121,9 @@ export const BUILTIN_MODES: readonly Mode[] = [
     id: 'lecture',
     name: '講義',
     category: '学習',
-    purpose: '授業や講演を聞くとき。専門用語や人名を短く説明し、定期的に要点をまとめる。発言は促さない。',
-    cueTypes: only('explain', 'factCheck', 'recap'),
+    purpose:
+      '授業や講演を聞くとき。専門用語や人名を短く説明し、話し手の問いに答え、定期的に要点をまとめる。発言は促さない。',
+    cueTypes: only('answer', 'explain', 'factCheck', 'recap'),
     silencePrompt: false,
     recapIntervalMin: 10,
     prepNote: '',
