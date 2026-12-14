@@ -175,7 +175,9 @@ export async function appendCues(db: AppDB, rows: readonly CueRow[]): Promise<vo
 /** Minutes rows (SPEC §18.3), in order, in one transaction: all or none land. */
 export async function appendMinutes(db: AppDB, rows: readonly MinuteRow[]): Promise<void> {
   if (rows.length === 0) return
-  await db.minutes.bulkAdd(rows.map((r) => ({ ...r })))
+  await db.transaction('rw', db.minutes, async () => {
+    await db.minutes.bulkAdd(rows.map((r) => ({ ...r })))
+  })
 }
 
 /** End catch-up (SPEC §18.2): appended only while the saved row still exists; false = skipped. */
