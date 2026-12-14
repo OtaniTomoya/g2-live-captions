@@ -248,6 +248,93 @@ describe('engine (SPEC §18.2)', () => {
     expect(engine.endMinutesJob()?.lines.map((l) => l.text[0])).toEqual(['い', 'は'])
   })
 
+  it('M3: restored speech pushed out of context during a slow replay stays in order, once per final', async () => {
+    const first = { text: 'あ'.repeat(1000), speaker: 'other' as const, at: T0 - 2 }
+    const second = { text: 'い'.repeat(1500), speaker: 'self' as const, at: T0 - 1 }
+    const third = { text: 'う'.repeat(2000), speaker: 'other' as const, at: T0 }
+    start({ minutesBacklog: [first], context: [second] })
+    let release!: (value: string) => void
+    t.replies.push(
+      new Promise<string>((resolve) => {
+        release = resolve
+      }),
+      '{"minutes":[]}',
+      FOLD,
+    )
+    engine.onFinal(third)
+    await settle()
+    expect(t.of('summary')).toHaveLength(1)
+    expect(engine.speechAtEnd().map((l) => l.at)).toEqual([first.at, second.at, third.at])
+    release('{"minutes":[]}')
+    await settle()
+    expect(t.of('summary').map((c) => c.user.split('New excerpt:\n')[1])).toEqual([
+      `Other: ${first.text}`,
+      `Me: ${second.text}`,
+      `Other: ${third.text}`,
+    ])
+    expect(of('context').map((c) => c.minutesThroughAt)).toEqual([first.at, second.at, third.at])
+  })
+
+  it('M3: pausing a session during replay finishes only the pending batch and starts no more until new speech', async () => {
+    const first = { text: '先'.repeat(1000), speaker: 'other' as const, at: T0 - 2 }
+    const next = { text: '後'.repeat(1000), speaker: 'self' as const, at: T0 - 1 }
+    start({ minutesBacklog: [first, next] })
+    let release!: (value: string) => void
+    t.replies.push(
+      new Promise<string>((resolve) => {
+        release = resolve
+      }),
+      '{"minutes":[]}',
+    )
+    engine.onFinal({ text: '再開', speaker: 'other', at: T0 })
+    await settle()
+    engine.pause()
+    release('{"minutes":[]}')
+    await settle()
+    expect(t.of('summary')).toHaveLength(1)
+    expect(engine.snapshot().minutesThroughAt).toBe(first.at)
+    engine.resume()
+    await settle()
+    expect(t.of('summary')).toHaveLength(1)
+    engine.onFinal({ text: '続き', speaker: 'self', at: T0 + 1 })
+    await settle()
+    expect(t.of('summary').map((c) => c.user)).toEqual([
+      `New excerpt:\nOther: ${first.text}`,
+      `New excerpt:\nMe: ${next.text}`,
+    ])
+    expect(engine.snapshot().minutesThroughAt).toBe(next.at)
+  })
+
+  it('M3: after a failed replay a new session can process its own first batch immediately', async () => {
+    const first = { text: '前の会話'.repeat(30), speaker: 'other' as const, at: T0 - 1 }
+    start({ minutesBacklog: [first] })
+    t.replies.push(new LlmError('network'), '{"minutes":[]}')
+    engine.onFinal({ text: '一回目', speaker: 'self', at: T0 })
+    await settle()
+    expect(engine.snapshot().minutesThroughAt).toBe(0)
+    const next = { ...first, text: '別の会話'.repeat(30) }
+    start({ sessionId: 's2', minutesBacklog: [next] })
+    engine.onFinal({ text: '二回目', speaker: 'self', at: T0 + 1 })
+    await settle()
+    expect(t.of('summary').map((c) => c.user)).toEqual([
+      `New excerpt:\nOther: ${first.text}`,
+      `New excerpt:\nOther: ${next.text}`,
+    ])
+  })
+
+  it('M3: a failed replay followed by context eviction keeps the uncovered restored finals for a retry', async () => {
+    const first = { text: '先'.repeat(1000), speaker: 'other' as const, at: T0 - 2 }
+    const second = { text: '次'.repeat(1500), speaker: 'self' as const, at: T0 - 1 }
+    start({ minutesBacklog: [first], context: [second] })
+    t.replies.push(new LlmError('network'))
+    engine.onFinal({ text: '待ち', speaker: 'other', at: T0 })
+    await settle()
+    engine.onFinal({ text: '新'.repeat(2000), speaker: 'other', at: T0 + 1 })
+    expect(t.of('summary')).toHaveLength(1)
+    expect(engine.speechAtEnd().map((f) => f.at)).toEqual([first.at, second.at, T0, T0 + 1])
+    expect(engine.snapshot().minutesThroughAt).toBe(0)
+  })
+
   it('End run and a cue request with one daily call left: only one reaches the provider', async () => {
     start()
     engine.onFinal({ text: 'あ'.repeat(120), speaker: 'self', at: T0 })

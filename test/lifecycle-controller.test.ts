@@ -1367,6 +1367,87 @@ describe('live minutes (SPEC §18)', () => {
     expect((await db.minutes.toArray()).map((m) => m.text)[0]).toBe('冒頭の話題')
   })
 
+  /** Persist a covered prefix, then speech whose minutes have yet to reach disk. */
+  async function restoreSpeech(texts: string[], paused = true) {
+    const a = setup()
+    const db = a.db
+    await startPhone(a)
+    const id = a.live()!.id
+    if (paused) await done(a.c.pause())
+    await done(a.c.dispose())
+    await db.segments.bulkAdd(
+      ['処理済み', ...texts].map((text, i) => ({
+        sessionId: id,
+        at: T0 + i,
+        speaker: 'other' as const,
+        text,
+      })),
+    )
+    await db.sessions.update(id, { 'state.minutesThroughAt': T0 })
+    vi.setSystemTime(T0 + texts.length + 1)
+    const b = setup({ db })
+    const calls = route(b)
+    await done(b.c.init())
+    expect(b.live()?.phase).toBe(paused ? 'paused' : 'interrupted')
+    expect(calls).toHaveLength(0)
+    return { b, calls, id }
+  }
+
+  it.each([false, true])(
+    'M3/M5: restore >1000 finals then End includes all new speech once (failed save: %s)',
+    async (retry) => {
+      const speech = ['最初の発言', ...Array<string>(999).fill('会話'), '最後の発言']
+      const { b, calls } = await restoreSpeech(speech)
+      expect(b.live()?.transcript).toHaveLength(1000)
+      expect(b.live()?.transcript[0]?.text).toBe('会話')
+      if (retry) {
+        const write = vi.spyOn(b.db.sessions, 'update').mockRejectedValueOnce(new Error('full'))
+        await expect(finish(b.c.end())).rejects.toThrow(SAVE_ERROR)
+        write.mockRestore()
+        expect(calls).toHaveLength(0)
+      }
+      await finish(b.c.end())
+      await settle()
+      expect(calls).toHaveLength(1)
+      expect(calls[0]?.user.split('\n').slice(1)).toEqual(speech.map((text) => `Other: ${text}`))
+    },
+  )
+
+  it('M3/M5: a failed End retains restored speech even when more than 1000 short finals fit in the context', async () => {
+    const speech = ['頭', ...Array<string>(1000).fill('声')]
+    const { b, calls } = await restoreSpeech(speech)
+    const write = vi.spyOn(b.db.sessions, 'update').mockRejectedValueOnce(new Error('full'))
+    await expect(finish(b.c.end())).rejects.toThrow(SAVE_ERROR)
+    write.mockRestore()
+    await finish(b.c.end())
+    await settle()
+    expect(calls.map((c) => c.user.split('\n')[1])).toEqual(['Other: 頭'])
+  })
+
+  it('M3/M5: End just after restore sends a final cut at the context boundary only once, in full', async () => {
+    const long = `${'前'.repeat(1999)}尾`
+    const { b, calls } = await restoreSpeech([long, '次の発言'])
+    await finish(b.c.end())
+    await settle()
+    expect(calls.map((c) => c.user)).toEqual([`New excerpt:\nOther: ${long}\nOther: 次の発言`])
+  })
+
+  it('M3: the first replay after interruption starts at the persisted cursor even beyond 100000 chars', async () => {
+    const first = '未処理の冒頭'.padEnd(1000, 'あ')
+    const { b, calls, id } = await restoreSpeech([first, ...Array<string>(50).fill('い'.repeat(2000))], false)
+    expect(b.live()?.transcript).toHaveLength(50)
+    b.setSettings({ ...b.settings(), caps: { ...b.settings().caps, sessionCalls: 1 } })
+    await done(b.c.resume())
+    expect(calls).toHaveLength(0)
+    b.stt().final('再開')
+    await settle()
+    expect(calls.map((c) => c.user)).toEqual([`New excerpt:\nOther: ${first}`])
+    await advance(CHECKPOINT_MS)
+    expect((await b.db.sessions.get(id))?.state.minutesThroughAt).toBe(T0 + 1)
+    await finish(b.c.end())
+    expect(calls).toHaveLength(1)
+  })
+
   it('M4: a failed minutes write is kept; End rejects until it is saved', async () => {
     const env = setup()
     route(env)

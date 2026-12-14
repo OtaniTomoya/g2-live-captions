@@ -209,6 +209,7 @@ export class CueEngine {
   private ctx = new ContextWindow()
   private lastRecapAt: number | null = null
   private minutesThroughAt = 0
+  private restoredThroughAt = 0
   private recentMinutes: ParsedMinute[] = []
   private backlog: { readonly text: string; readonly speaker: Speaker; readonly at: number }[] = []
 
@@ -271,9 +272,9 @@ export class CueEngine {
     this.recording = s.recording ?? true
     this.paused = false
     this.sessionCalls = s.sessionCalls ?? 0
-    this.ctx = new ContextWindow()
     this.lastRecapAt = s.lastRecapAt ?? null
     this.minutesThroughAt = s.minutesThroughAt ?? 0
+    this.restoredThroughAt = s.context?.at(-1)?.at ?? 0
     this.recentMinutes = (s.minutes ?? []).slice(-MINUTES_RECENT)
     this.backlog = s.sessionId === null ? [] : [...(s.minutesBacklog ?? [])]
     this.ctx.restore(s.summary ?? '', this.lastRecapAt !== null)
@@ -295,6 +296,9 @@ export class CueEngine {
     this.followTimer = this.flushTimer = this.silenceTimer = this.recapTimer = this.cuePauseTimer = null
     this.pendingChars = 0
     this.utterance = ''
+    this.backlog = []
+    this.ctx = new ContextWindow()
+    this.foldRetryAt = 0
     this.questions = []
     this.pendingUtterance = this.pendingRecap = false
     this.pendingSilence = null
@@ -376,19 +380,25 @@ export class CueEngine {
 
   // ---- End minutes catch-up (SPEC §18.2) ---------------------------------------------------
 
+  /** The context can start with the clipped tail of the last whole backlog final.
+   * Also used on failed End, even if a setting or cap prevents the catch-up. */
+  speechAtEnd(): NonNullable<CueSessionStart['minutesBacklog']> {
+    const through = this.backlog.at(-1)?.at ?? this.minutesThroughAt
+    return this.backlog.concat(this.ctx.entriesAfter(through))
+  }
+
   /**
    * Call before stop(): the unfolded new speech if a catch-up would run (persisted session, AI
    * on, summary not blocked, cue state not off, session cap left, ≥ END_MINUTES_MIN_CHARS).
    */
-  endMinutesJob(): EndMinutesJob | null {
+  endMinutesJob(speech = this.speechAtEnd()): EndMinutesJob | null {
     if (!this.started || this.sessionId === null || !this.mode || !this.foldAllowed || this.limit === 'cap') return null
     if (this.sessionCalls >= this.deps.caps().sessionCalls) return null
-    const lines = [...this.backlogLines(this.backlog), ...this.ctx.entriesAfter(this.minutesThroughAt)]
-    if (lines.reduce((n, e) => n + e.text.length, 0) < END_MINUTES_MIN_CHARS) return null
+    if (speech.reduce((n, e) => n + e.text.length, 0) < END_MINUTES_MIN_CHARS) return null
     return {
       sessionId: this.sessionId,
       outputLanguage: this.mode.outputLanguage,
-      lines,
+      lines: this.backlogLines(speech),
       recent: [...this.recentMinutes],
     }
   }
@@ -829,7 +839,7 @@ export class CueEngine {
   // ---- summary folds -----------------------------------------------------------------------
 
   private maybeFold(): void {
-    const ready = !this.folding && this.foldAllowed && this.now() >= this.foldRetryAt
+    const ready = this.active && !this.folding && this.foldAllowed && this.now() >= this.foldRetryAt
     // Restored speech the minutes never covered goes first, so a fold cannot move the cursor past it.
     if (this.backlog.length > 0) {
       if (ready && this.mode) this.replayBacklog()
@@ -900,7 +910,13 @@ export class CueEngine {
 
   private hardCap(): void {
     if (this.ctx.chars <= HARD_CAP) return
-    const dropped = this.ctx.enforceHardCap()
+    const dropped = this.ctx.enforceHardCap((e) => {
+      // Replay can delay folding the restored tail. Keep evicted, still-uncovered
+      // finals in sequence, skipping the clipped copy of a whole backlog final.
+      const last = this.backlog.at(-1)
+      if (last && e.at > last.at && (e.at <= this.restoredThroughAt || (this.folding && this.foldAllowed)))
+        this.backlog.push(e)
+    })
     // Expected (no warn) when AI is off for this session/state: nothing would have summarized it.
     if (dropped > 0 && this.aiOn && this.cueState !== 'off' && !this.contextDropped) {
       this.contextDropped = true

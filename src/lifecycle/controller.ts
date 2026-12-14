@@ -185,6 +185,8 @@ function sttKey(r: SttRecord | undefined): string {
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
+type Speech = Pick<Segment, 'text' | 'speaker' | 'at'>
+
 interface Run {
   readonly id: string
   readonly mode: Mode
@@ -261,7 +263,7 @@ export class LifecycleController implements AppController {
   private sttRecordKey = ''
   private sttKind: SttStatus['kind'] = 'idle'
   private lastFrameAt = -1
-  private restoring = false
+  private restoring: Speech[] | null = null
   private seq = 0
   private writes: Promise<unknown> = Promise.resolve()
   private recovering: Promise<void> | null = null
@@ -444,11 +446,14 @@ export class LifecycleController implements AppController {
     run.lastRecapAt = st.lastRecapAt
     run.minutesThroughAt = st.minutesThroughAt ?? 0
     run.gaps = [...row.gaps]
-    this.restoring = true
+    // Collect every normalized final emitted from the saved rows, including ones evicted
+    // from the display window. Both restore inputs must use the same monotonic timestamps.
+    const restored: Speech[] = []
+    this.restoring = restored
     try {
       for (const s of detail.segments) run.transcript.addFinal(s.text, s.speaker, s.at, s.at, s.at)
     } finally {
-      this.restoring = false
+      this.restoring = null
     }
     run.cues = detail.cues.map((c) => ({
       id: ++this.seq,
@@ -468,22 +473,21 @@ export class LifecycleController implements AppController {
       answer: m.answer,
     }))
     this.run = run
-    this.showStopped(run)
+    this.showStopped(run, restored)
     this.log('session', `restore offer (${run.phase})`)
     this.changed()
   }
 
   /** A persisted run that is not recording (restore offer, End that could not save): engine + paused screen. */
-  private showStopped(run: Run): void {
-    this.startEngine(run, false)
+  private showStopped(run: Run, speech: readonly Speech[]): void {
+    this.startEngine(run, false, speech)
     for (const s of run.transcript.all().slice(-20)) this.lens.final(s.text, s.speaker, s.startMs, s.endMs)
     this.lens.setHistory(historyOf(run))
     this.lens.setMinutes(run.minutes)
     this.lens.paused(this.lensSession(run))
   }
 
-  private startEngine(run: Run, recording: boolean): void {
-    const segs = run.transcript.all()
+  private startEngine(run: Run, recording: boolean, segs: readonly Speech[] = run.transcript.all()): void {
     const context = contextTail(segs)
     this.engine.start({
       sessionId: run.persisted ? run.id : null,
@@ -890,7 +894,8 @@ export class LifecycleController implements AppController {
     ++this.runGen
     this.awaitingPage = false
     // Taken before stop(): the engine forgets the buffer; sent only after End saved (SPEC §18.2).
-    const minutesJob = run.persisted ? this.engine.endMinutesJob() : null
+    const speech = run.persisted ? this.engine.speechAtEnd() : []
+    const minutesJob = run.persisted ? this.engine.endMinutesJob(speech) : null
     this.engine.stop()
     this.lens.idle()
     this.log('session', `end (${reason})`)
@@ -914,7 +919,10 @@ export class LifecycleController implements AppController {
           run.phase = 'paused'
           run.interruptedAt = null
           this.run = run
-          this.showStopped(run)
+          // The display may have evicted even the restored context (many short finals).
+          // Restore exactly the outstanding speech, including unsaved finals.
+          const old = run.transcript.all().filter((s) => s.at <= run.minutesThroughAt)
+          this.showStopped(run, [...old, ...speech])
         }
         this.changed()
         return false
@@ -1040,7 +1048,10 @@ export class LifecycleController implements AppController {
 
   /** Each stored final segment: to the cue engine and (debounced) to Dexie. */
   private onStoreFinal(run: Run, seg: Segment): void {
-    if (this.restoring) return
+    if (this.restoring) {
+      this.restoring.push(seg)
+      return
+    }
     this.engine.onFinal({ text: seg.text, speaker: seg.speaker, at: seg.at })
     if (!run.persisted) return
     run.pendingRows.push(toSegmentRow(run.id, seg))
@@ -1807,11 +1818,11 @@ function historyOf(run: Run): HistoryItem[] {
 }
 
 /** Newest finals totalling ≤ FOLD_AT chars; the oldest one kept is cut to its newest chars (SPEC §10). */
-function contextTail(segs: readonly Segment[]): { text: string; speaker: Segment['speaker']; at: number }[] {
-  const out: { text: string; speaker: Segment['speaker']; at: number }[] = []
+function contextTail(segs: readonly Speech[]): Speech[] {
+  const out: Speech[] = []
   let n = 0
   for (let i = segs.length - 1; i >= 0 && n < FOLD_AT; i--) {
-    const s = segs[i] as Segment
+    const s = segs[i] as Speech
     if (s.text.length <= FOLD_AT - n) {
       n += s.text.length
       out.unshift({ text: s.text, speaker: s.speaker, at: s.at })
@@ -1828,16 +1839,10 @@ function contextTail(segs: readonly Segment[]): { text: string; speaker: Segment
  * Finals after the minutes cursor that `context` does not hold whole (SPEC §18.3): an unsaved minutes
  * write left them uncovered, and the context tail alone would lose all but its newest chars.
  */
-function minutesBacklog(
-  segs: readonly Segment[],
-  context: readonly { text: string; at: number }[],
-  cursor: number,
-): { text: string; speaker: Segment['speaker']; at: number }[] {
+function minutesBacklog(segs: readonly Speech[], context: readonly Speech[], cursor: number): Speech[] {
   const first = context[0]
   if (!first) return []
-  return segs
-    .filter((s) => s.at > cursor && (s.at < first.at || (s.at === first.at && s.text !== first.text)))
-    .map((s) => ({ text: s.text, speaker: s.speaker, at: s.at }))
+  return segs.filter((s) => s.at > cursor && (s.at < first.at || (s.at === first.at && s.text !== first.text)))
 }
 
 function micFailure(s: MicState, mic: MicSource): MicFailure | null {
