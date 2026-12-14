@@ -124,6 +124,7 @@ interface Draft {
   label: string
   baseUrl: string
   newKey: string
+  draftKeyCleared: boolean
   model: string
   apiStyle: LlmRecord['apiStyle']
   structuredOutput: LlmRecord['structuredOutput']
@@ -136,6 +137,7 @@ function toDraft(r: LlmRecord | SttRecord): Draft {
     label: r.label,
     baseUrl: r.endpoint.baseUrl,
     newKey: '',
+    draftKeyCleared: false,
     model: r.model,
     apiStyle: 'apiStyle' in r ? r.apiStyle : 'chat',
     structuredOutput: 'structuredOutput' in r ? r.structuredOutput : 'json_object',
@@ -202,10 +204,19 @@ export function ProviderForm<T extends LlmRecord | SttRecord>({
   const issues = recordIssues(kind, next)
   const dirty = !existing || JSON.stringify(next) !== JSON.stringify(record)
   const hasSavedKey = credentialFor(record.endpoint) !== null
-  const keyWillDrop = hasSavedKey && d.newKey.trim() === '' && credentialFor(next.endpoint) === null
+  const sameSavedOrigin = hasSavedKey && originOf(d.baseUrl) === record.endpoint.keyOrigin
+  const keyWillDrop = hasSavedKey && !sameSavedOrigin && d.newKey.trim() === ''
   const touch = (k: string) => setTouched((t) => (t[k] ? t : { ...t, [k]: true }))
-  const set = <K extends keyof Draft>(k: K, v: Draft[K]) => {
-    setD((x) => ({ ...x, [k]: v }))
+  const set = <K extends Exclude<keyof Draft, 'draftKeyCleared'>>(k: K, v: Draft[K]) => {
+    setD((x) => {
+      // A key typed before a URL edit belongs to the previous origin, even before the first save.
+      if (k === 'baseUrl' && x.newKey) {
+        const origin = originOf(v)
+        if (!origin || origin !== originOf(x.baseUrl)) return { ...x, baseUrl: v, newKey: '', draftKeyCleared: true }
+      }
+      if (k === 'newKey') return { ...x, newKey: v, draftKeyCleared: false }
+      return { ...x, [k]: v }
+    })
     touch(k === 'newKey' ? 'apiKey' : k)
   }
   const err = (field: string): string | undefined => {
@@ -226,7 +237,7 @@ export function ProviderForm<T extends LlmRecord | SttRecord>({
         if (active === null || !recordsOf(kind, out).some((r) => r.id === active)) out = setActive(out, kind, next.id)
         return out
       })
-      setD((x) => ({ ...x, newKey: '' }))
+      setD((x) => ({ ...x, newKey: '', draftKeyCleared: false }))
       setTouched({})
       env.overlays.toast('保存しました', 'success')
       onSaved?.(next)
@@ -315,7 +326,7 @@ export function ProviderForm<T extends LlmRecord | SttRecord>({
             autocapitalize="off"
             autocorrect="off"
             spellcheck={false}
-            placeholder={hasSavedKey && !keyWillDrop ? '保存済み' : '未設定'}
+            placeholder={sameSavedOrigin ? '保存済み' : '未設定'}
             value={d.newKey}
             ref={invalid(err('apiKey'))}
             errorText={err('apiKey')}
@@ -326,10 +337,15 @@ export function ProviderForm<T extends LlmRecord | SttRecord>({
         </ion-item>
       </ion-list>
       <Hint>
-        {keyWillDrop
-          ? '接続先を変えたため、保存済みのキーは使えません。新しいキーを入力してください。'
-          : hasSavedKey
-            ? 'キーは保存済みです。変えるときだけ入力してください。'
+        {d.draftKeyCleared && '接続先を変更したため、入力中のキーを消去しました。'}
+        {keyWillDrop &&
+          (d.draftKeyCleared
+            ? '保存すると以前のキーも削除されます。'
+            : '接続先を変更したため、保存すると以前のキーは削除されます。')}
+        {sameSavedOrigin
+          ? 'キーは保存済みです。変えるときだけ入力してください。'
+          : custom
+            ? 'キーが必要な場合は、この接続先で発行したキーを入力してください。'
             : '接続先のサービスで発行したキーを入力してください。'}
       </Hint>
       {kind === 'llm' ? (
