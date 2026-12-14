@@ -13,11 +13,17 @@ export class SttSession {
   private engine: SttEngine | null = null
   private generation = 0
   private closing: Promise<void> = Promise.resolve()
+  private captureStop: Promise<void> | null = null
 
   constructor(private readonly emit: Emit) {}
 
   get current(): SttEngine | null {
     return this.engine
+  }
+
+  /** Includes the first shutdown attempt as well as any later close retry. */
+  get stopping(): Promise<void> | null {
+    return this.captureStop
   }
 
   async start(create: (emit: Emit) => SttEngine): Promise<SttEngine | undefined> {
@@ -34,7 +40,12 @@ export class SttSession {
 
   stop(mic: Stoppable | null = null): Promise<void> {
     this.generation++
-    return this.disconnect(mic)
+    if (!mic) return this.disconnect(null)
+    // Each controller owns one mic. Repeated stops join the same close instead of aborting it.
+    this.captureStop ??= this.disconnect(mic).finally(() => {
+      this.captureStop = null
+    })
+    return this.captureStop
   }
 
   private async disconnect(mic: Stoppable | null): Promise<void> {

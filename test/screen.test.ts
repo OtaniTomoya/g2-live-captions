@@ -274,12 +274,12 @@ describe('Prep note (SPEC §5.1, A34)', () => {
 })
 
 describe('Paused (row Paused)', () => {
-  it('CLICK resumes into the live screen it came from; DOUBLE_CLICK → end confirm', () => {
+  it('CLICK asks the controller to resume and stays paused until accepted; DOUBLE_CLICK → end confirm', () => {
     expect(step(at({ kind: 'paused', live: 'session' }), CLICK)).toMatchObject({
-      screen: { kind: 'session' },
+      screen: { kind: 'paused', live: 'session' },
       effects: [{ kind: 'resume' }],
     })
-    expect(step(at({ kind: 'paused', live: 'captions' }), CLICK).screen).toEqual({ kind: 'captions' })
+    expect(step(at({ kind: 'paused', live: 'captions' }), CLICK).screen).toEqual({ kind: 'paused', live: 'captions' })
     expect(step(at({ kind: 'paused', live: 'session' }), DBL).screen).toMatchObject({
       kind: 'endConfirm',
       back: { kind: 'paused', live: 'session' },

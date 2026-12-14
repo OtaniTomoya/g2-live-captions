@@ -277,7 +277,12 @@ export class TranslateController implements AppController {
 
   /** Starts translating. Rejects with a user-facing ja message. */
   async start(from: 'phone' | 'glasses' = 'phone'): Promise<void> {
-    if (this.running || this.disposed) return
+    if (this.running || this.disposed || this.closeFailed) return
+    if (this.speech.stopping) {
+      const previous = this.runGen
+      await this.speech.stopping
+      if (previous !== this.runGen || this.disposed || this.closeFailed) return
+    }
     if (!this.d.bridge || !this.audio || !this.renderer) throw new Error(START_ERROR.noBridge)
     const refusal = this.d.refuse?.()
     if (refusal) throw new Error(refusal)
@@ -331,15 +336,17 @@ export class TranslateController implements AppController {
   }
 
   async stop(): Promise<void> {
+    // Also invalidate a start waiting for a previous stop to finish.
+    ++this.runGen
     // Not running: only retry a mic close that never confirmed (closeError keeps capture possibly open).
     if (!this.running) {
+      if (this.speech.stopping) return this.speech.stopping
       if (this.audio?.current.kind === 'closeError' && !this.busy) {
         await this.speech.stop(this.audio)
         this.changed()
       }
       return
     }
-    const gen = ++this.runGen
     this.running = false
     this.busy = true
     this.awaitingPage = false
@@ -347,15 +354,15 @@ export class TranslateController implements AppController {
     // Pending speech is discarded on stop (no request after the user asked to stop).
     this.units.reset()
     this.partial = ''
-    this.engine.stop()
     const closing = this.speech.stop(this.audio)
+    this.engine.stop()
     this.sttKind = 'idle'
     this.board = report(report(this.board, 'stt', null), 'llm', null)
     this.changed()
     try {
       await closing
     } finally {
-      if (gen === this.runGen) this.busy = false
+      this.busy = false
       this.changed()
     }
   }

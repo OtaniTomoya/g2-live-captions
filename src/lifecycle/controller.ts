@@ -258,7 +258,6 @@ export class LifecycleController implements AppController {
   private micSwitch: { run: Run; prev: MicSource; done: Promise<void> } | null = null
   private runGen = 0
   private starts = new AbortController()
-  private closeRetry: Promise<void> | null = null
   private awaitingPage = false
   /** Active STT record unusable mid-run: STT and mic are down until settings are fixed. */
   private sttBlocked = false
@@ -840,16 +839,14 @@ export class LifecycleController implements AppController {
     if (gen !== this.runGen || this.run !== run) return
     run.phase = 'live'
     this.armHeartbeat(run)
-    if (this.sttBlocked) {
-      await this.audio.stop()
-      return
-    }
+    // An invalidated STT record already stopped the mic, including a pending open.
     // Mic changed while the open was in flight (setMic skips 'starting'): apply it now.
     if (run.mic !== opened && !this.sttBlocked) await this.switchMic(run, opened)
   }
 
   async pause(): Promise<void> {
     const run = this.run
+    if (run?.phase === 'paused' || run?.phase === 'interrupted') this.cancelStarts()
     if (!run || (run.phase !== 'live' && run.phase !== 'starting')) return
     ++this.runGen
     this.awaitingPage = false
@@ -869,7 +866,7 @@ export class LifecycleController implements AppController {
   async resume(from: 'phone' | 'glasses' = 'phone'): Promise<void> {
     const run = this.run
     if (!run || (run.phase !== 'paused' && run.phase !== 'interrupted')) return
-    if (this.audio.current.kind === 'closeError') {
+    if (this.speech.stopping || this.audio.current.kind === 'closeError') {
       const signal = this.startSignal
       const previous = this.runGen
       await this.waitForStart(signal, this.retryClose())
@@ -948,11 +945,9 @@ export class LifecycleController implements AppController {
   }
 
   private async retryClose(): Promise<boolean> {
-    if (this.audio.current.kind === 'closeError' && !this.check) {
-      this.closeRetry ??= this.speech.stop(this.audio).finally(() => {
-        this.closeRetry = null
-      })
-      await this.closeRetry
+    if (this.speech.stopping) await this.speech.stopping
+    else if (this.audio.current.kind === 'closeError' && !this.check) {
+      await this.speech.stop(this.audio)
       this.changed()
     }
     return true
@@ -1160,11 +1155,32 @@ export class LifecycleController implements AppController {
 
   async retryMic(): Promise<void> {
     const run = this.run
-    if (run?.phase === 'live' && !this.awaitingPage && !this.sttBlocked) await this.audio.start(run.mic)
+    if (run?.phase === 'live' && this.sttBlocked) await this.restoreCapture(run)
+    else if (run?.phase === 'live' && !this.awaitingPage) await this.audio.start(run.mic)
     else if (!run) await this.finalize('retry close')
-    // Paused / interrupted / STT-blocked with an unconfirmed close: retry the close, never reopen.
+    // Paused / interrupted with an unconfirmed close: retry the close, never reopen.
     else if (run.phase !== 'starting' && this.audio.current.kind === 'closeError') await this.retryClose()
     this.changed()
+  }
+
+  /** A valid record may return while its predecessor's mic shutdown is still in flight. */
+  private async restoreCapture(run: Run): Promise<void> {
+    const gen = this.runGen
+    const signal = this.startSignal
+    await this.waitForStart(signal, this.retryClose())
+    if (
+      signal.aborted ||
+      gen !== this.runGen ||
+      this.run !== run ||
+      !this.sttBlocked ||
+      this.audio.current.kind !== 'off'
+    )
+      return
+    const record = activeStt(this.d.getSettings())
+    if (!record || validateSttRecord(record).length > 0) return
+    this.sttBlocked = false
+    await this.startStt(record)
+    if (gen === this.runGen && this.run === run && !this.sttBlocked) await this.audio.start(run.mic)
   }
 
   /**
@@ -1488,23 +1504,20 @@ export class LifecycleController implements AppController {
     const r = activeStt(s)
     if (!r || validateSttRecord(r).length > 0) {
       // Active STT record deleted or unusable: no stream keeps a deleted key; recording resumes on fix.
+      if (micChanged) run.mic = s.mic
       if (!this.sttBlocked) {
         this.sttBlocked = true
         this.log('settings', 'stt record unusable: stopped')
         this.setStatus('settings', { severity: 'error', text: STATUS_TEXT.settingsMissing })
         await this.stopResources()
-      }
-      if (micChanged) run.mic = s.mic
+      } else this.setStatus('settings', { severity: 'error', text: STATUS_TEXT.settingsMissing })
       this.changed()
       return
     }
     if (this.sttBlocked) {
-      this.sttBlocked = false
       if (micChanged) run.mic = s.mic
       this.clearSettingsMissing()
-      const gen = this.runGen
-      await this.startStt(r)
-      if (gen === this.runGen && this.run === run && !this.sttBlocked) await this.audio.start(run.mic)
+      await this.restoreCapture(run)
       this.changed()
       return
     }
@@ -1534,6 +1547,7 @@ export class LifecycleController implements AppController {
     }
     if (input.kind !== 'gesture') return
     const screen = this.lens.screen
+    if (screen.kind === 'paused' && input.gesture.kind === 'doubleClick') this.cancelStarts()
     // A tap on an old "Back" prompt must never start or resume recording.
     this.lens.input(input.gesture, (e) => {
       switch (e.kind) {
