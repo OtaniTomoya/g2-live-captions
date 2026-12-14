@@ -188,6 +188,8 @@ function blockText(use: EngineUse, b: BlockReason): string {
   return config ? STATUS_TEXT.settingsMissing : STATUS_TEXT.keyNeeded
 }
 
+export class DailyUsageError extends Error {}
+
 export class CueEngine {
   private readonly now: () => number
   private readonly timers: Timers
@@ -393,7 +395,10 @@ export class CueEngine {
     const pre = this.deps.transport.preflight('summary')
     if (pre !== null) throw new LlmError(pre)
     const t = this.now()
-    if (!(await takeDailyCall(this.deps.db, t, this.deps.caps().dailyCalls)).ok) throw new LlmError('cap')
+    const usage = await takeDailyCall(this.deps.db, t, this.deps.caps().dailyCalls).catch(() => {
+      throw new DailyUsageError()
+    })
+    if (!usage.ok) throw new LlmError('cap')
     const ac = new AbortController()
     const timer = this.timers.setTimeout(() => ac.abort(), END_MINUTES_TIMEOUT_MS)
     try {

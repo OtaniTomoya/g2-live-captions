@@ -1400,6 +1400,21 @@ describe('live minutes (SPEC §18)', () => {
     expect(JSON.stringify(log)).not.toContain('private storage detail')
   })
 
+  it('distinguishes a detached usage write failure from an AI failure without sending the request', async () => {
+    const env = setup({ settings: configured({ debugLog: true, lensHintSeen: true }) })
+    const calls = route(env)
+    await startPhone(env)
+    await say(env, 'あ'.repeat(150))
+    const write = vi.spyOn(env.db.usage, 'put').mockRejectedValue(new Error('private usage detail'))
+    await finish(env.c.end())
+    await settle()
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(calls.filter((c) => c.kind === 'summary')).toHaveLength(0)
+    const { log } = env.c.getState()
+    expect(log.filter((l) => l.source === 'db')).toMatchObject([{ text: 'end minutes usage failed' }])
+    expect(JSON.stringify(log)).not.toContain('private usage detail')
+  })
+
   it('M5: End catch-up appends after a successful End only, and only while the row exists', async () => {
     // Success: the tail after the last fold becomes items of the saved session.
     const ok = setup()
@@ -1425,7 +1440,7 @@ describe('live minutes (SPEC §18)', () => {
 
     // Row deleted while the catch-up runs: nothing appended.
     let release: (s: string) => void = () => {}
-    const gone = setup()
+    const gone = setup({ settings: configured({ debugLog: true, lensHintSeen: true }) })
     route(gone, { end: () => new Promise<string>((r) => (release = r)) })
     await startPhone(gone)
     const gid = gone.live()?.id ?? ''
@@ -1435,6 +1450,9 @@ describe('live minutes (SPEC §18)', () => {
     release('{"minutes":[{"k":"topic","t":"消えた会話"}]}')
     await settle()
     expect(await gone.db.minutes.count()).toBe(0)
+    expect(gone.c.getState().log.filter((l) => l.source === 'db')).toMatchObject([
+      { text: 'end minutes: session gone' },
+    ])
   })
 
   it('M8: 字幕のみ and short tails make no minutes request', async () => {

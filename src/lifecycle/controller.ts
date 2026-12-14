@@ -11,7 +11,7 @@ import {
   validateSttRecord,
 } from '../config'
 import { FOLD_AT } from '../cues/context'
-import { CueEngine, type CueEvent, type LensCue, type MinuteItem } from '../cues/engine'
+import { CueEngine, type CueEvent, DailyUsageError, type LensCue, type MinuteItem } from '../cues/engine'
 import { clockContext, cueSystemPrompt, cueUserPrompt, cueWireSchema, enabledTypes, parseCue } from '../cues/prompts'
 import {
   type AppDB,
@@ -936,6 +936,7 @@ export class LifecycleController implements AppController {
     try {
       rows = await this.engine.runEndMinutes(job)
     } catch (e) {
+      if (e instanceof DailyUsageError) return this.log('db', 'end minutes usage failed')
       this.log(
         'llm',
         e instanceof LlmError ? `end minutes failed: ${llmDiagnostic(e.reason, e.httpStatus)}` : 'end minutes failed',
