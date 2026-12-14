@@ -25,6 +25,8 @@ const CUT_MIN_FRACTION = 0.6
 const TERMINATORS = '。．！？!?.…'
 const CLOSERS = '」』）)"\'”’'
 const SENTENCE_END = new RegExp(`[${TERMINATORS}][${CLOSERS}]*$`)
+/** A cut whose remainder is only terminators/closers keeps them on the head instead. */
+const PUNCT_ONLY = new RegExp(`^[${TERMINATORS}${CLOSERS}\\s、，,]*$`)
 const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}　-〿＀-￯ー]/u
 const KANA = /[\p{Script=Hiragana}\p{Script=Katakana}]/u
 const HAN = /\p{Script=Han}/u
@@ -104,11 +106,7 @@ export class UnitBuilder {
     p.text = joinText(p.text, t)
     p.lastAt = at
     p.votes[lang] += weight(t)
-    if (endsSentence(p.text)) {
-      out.push(...this.flush())
-      return out
-    }
-    // Long talk without a sentence end: cut at a boundary, keep the rest pending.
+    // Size cuts first (also for punctuated text), then a sentence end flushes the remaining tail.
     for (;;) {
       const cur = this.pending as Pending | null
       if (!cur) break
@@ -117,7 +115,7 @@ export class UnitBuilder {
       const i = cutIndex(cur.text, cap)
       const head = cur.text.slice(0, i).trim()
       const rest = cur.text.slice(i).trim()
-      if (head === '' || rest === cur.text) {
+      if (head === '' || rest === cur.text || PUNCT_ONLY.test(rest)) {
         out.push(...this.flush())
         break
       }
@@ -128,6 +126,7 @@ export class UnitBuilder {
         break
       }
     }
+    if (this.pending && endsSentence(this.pending.text)) out.push(...this.flush())
     return out
   }
 

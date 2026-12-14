@@ -49,6 +49,21 @@ describe('units', () => {
     expect(joinText('', 'x')).toBe('x')
   })
 
+  it('a long punctuated final is size-cut like an unpunctuated one', () => {
+    const b = new UnitBuilder()
+    const out = b.final(`${'あ'.repeat(500)}。`, 'ja', 0)
+    expect(out).toHaveLength(10)
+    for (const u of out) expect(weight(u.text)).toBeLessThanOrEqual(UNIT_CAP.ja + 1)
+    expect(out.map((u) => u.text).join('')).toBe(`${'あ'.repeat(500)}。`)
+    expect(out[9]?.text.endsWith('。')).toBe(true)
+    expect(b.pendingText).toBe('')
+    const b2 = new UnitBuilder()
+    const en = b2.final(`${'word '.repeat(60).trim()}. Next part.`, 'en', 0)
+    for (const u of en) expect(weight(u.text)).toBeLessThanOrEqual(UNIT_CAP.other + 1)
+    expect(en.length).toBeGreaterThan(1)
+    expect(b2.pendingText).toBe('')
+  })
+
   it('a sentence end flushes one unit with the right direction', () => {
     const b = new UnitBuilder()
     expect(b.final('So the main result', 'en', 0)).toEqual([])
