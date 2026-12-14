@@ -276,13 +276,21 @@ export class AudioInput {
     return this.state
   }
 
-  /** Opens `source`. Resolves true when open, false on micError or when stopped/restarted meanwhile. */
+  /**
+   * Opens `source`. Resolves true when open, false on micError, on closeError (the previous mic
+   * could not be closed: no other source is opened) or when stopped/restarted meanwhile.
+   */
   async start(source: MicSource): Promise<boolean> {
     this.run?.abort()
     const run = new AbortController()
     this.run = run
-    await this.release(run.signal)
+    const closed = await this.release(run.signal)
     if (run.signal.aborted) return false
+    if (!closed) {
+      this.run = null
+      this.setState({ kind: 'closeError' })
+      return false
+    }
     this.source = source
     this.setState({ kind: 'opening', source })
     for (let attempt = 0; attempt <= MIC_RETRIES; attempt++) {
