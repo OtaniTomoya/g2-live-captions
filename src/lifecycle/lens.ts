@@ -48,6 +48,8 @@ export const SPEECH_WINDOW_MS = 1500
 export const APERTURE_FRAME_MS = 500
 /** Display-only transcript kept for the lens (captions use the newest lines only). */
 const DISPLAY_LIMITS = { maxSegments: 200, maxChars: 20_000, maxSegmentChars: 2000 }
+/** Action ids remembered per session so a dismissed/cleared/dropped result never comes back. */
+const ACTION_IDS_MAX = 200
 
 export interface LensSession {
   readonly kind: LiveKind
@@ -72,6 +74,8 @@ export class LensDriver {
   private cue: CueViewState
   private captions = new TranscriptStore(null, DISPLAY_LIMITS)
   private history: readonly HistoryItem[] = []
+  /** Quick-action / 要約 ids already put on the lens this session (independent of visibility). */
+  private actionIds = new Set<string>()
   private sttGaveUp = false
   private noInput = false
   private hintPending = false
@@ -154,6 +158,7 @@ export class LensDriver {
     this.cue = initialCueView(this.d.display().cueWidth)
     this.captions = new TranscriptStore(null, DISPLAY_LIMITS)
     this.history = []
+    this.actionIds = new Set()
     this.sttGaveUp = false
     this.noInput = false
     this.lastSpeechAt = Number.NEGATIVE_INFINITY
@@ -188,13 +193,18 @@ export class LensDriver {
     this.render()
   }
 
-  /** Quick action / 要約 (explicit request): drawn in every cue state. */
+  /**
+   * Quick action / 要約 (explicit request): drawn in every cue state. Pushed once per id; later
+   * tokens only update it while still on the lens (a dismissed or cleared result stays off).
+   */
   action(cue: LensCue): void {
     const now = this.d.now()
-    const known = this.cue.current?.cue.id === cue.id || this.cue.queue.some((c) => c.id === cue.id)
-    this.cue = known
-      ? updateCue(this.cue, cue.id, cue.text, cue.streaming, now)
-      : pushCue(this.cue, cue, now, this.d.display().cueWidth, 'on')
+    if (this.actionIds.has(cue.id)) this.cue = updateCue(this.cue, cue.id, cue.text, cue.streaming, now)
+    else {
+      this.actionIds.add(cue.id)
+      if (this.actionIds.size > ACTION_IDS_MAX) this.actionIds.delete(this.actionIds.values().next().value as string)
+      this.cue = pushCue(this.cue, cue, now, this.d.display().cueWidth, 'on')
+    }
     this.render()
   }
 

@@ -87,7 +87,7 @@ Cue width (I-012, "just enough"): one page = the cue area's body lines (4 lines 
 - New cue does not replace a cue being read: queue (max 3); oldest dropped; the dropped count (`N件省略`) is shown on the next shown cue's trigger line.
 - Long cue: head-first pages of the cue area; page marker `n/m`; CLICK = next page, CLICK on last page = dismiss. Cues prompted to ≤ 2 lines (~50 ja chars).
 - Cue stays until dismissed or 20 s after last page shown (setting), then next queued cue.
-- Quick-action results carry the action's label as the first token `［ラベル］` on the lens and in history (own wording), so requested output is distinguishable from automatic cues.
+- Quick-action results carry the action's label as the first token `［ラベル］` on the lens and in history (own wording), so requested output is distinguishable from automatic cues. A result dismissed, cleared (cue state left `on`) or dropped from the queue stays off the lens; its later tokens update only the phone.
 - Markdown stripped; essentials only; never keys/URLs/raw errors.
 - Clear after quiet (setting 字幕を消す: オフ/5秒/10秒/30秒, default オフ; I-063): after that much time with no new partial/final, the transcript strip and captions-only text are blanked (display only; transcript kept in memory/history/saved session); the next partial shows again from a fresh line. Cue area unaffected.
 - Dynamic text (captions/cues): characters whose pretext advance is 0 are replaced by `?`; ja/en first. Transliteration of non-supported scripts is P2 (PARITY I-031b).

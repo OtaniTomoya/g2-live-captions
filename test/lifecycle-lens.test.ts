@@ -77,4 +77,23 @@ describe('LensDriver', () => {
     lens.actionFailed('a1')
     expect(text()).not.toContain('頼んだ答え')
   })
+
+  it('a dismissed, cleared or session-ended streaming action stays off the lens when more tokens arrive', () => {
+    lens.live(session)
+    lens.action(cue('a1', '途中の答え', true))
+    expect(text()).toContain('途中の答え')
+    lens.input({ kind: 'click' }) // dismiss while streaming
+    expect(text()).not.toContain('途中の答え')
+    lens.action(cue('a1', '途中の答えの続き', true))
+    lens.action(cue('a1', '途中の答えの続きです'))
+    expect(text()).not.toContain('途中の答え')
+    lens.action(cue('a2', '二つ目', true))
+    lens.clearCues() // cue state left `on`
+    lens.action(cue('a2', '二つ目の続き'))
+    expect(text()).not.toContain('二つ目')
+    lens.idle()
+    lens.live(session)
+    lens.action(cue('a1', '次のセッション'))
+    expect(text()).toContain('次のセッション')
+  })
 })
