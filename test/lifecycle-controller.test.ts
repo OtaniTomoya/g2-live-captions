@@ -3,6 +3,7 @@ import { OsEventTypeList } from '@evenrealities/even_hub_sdk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { activeStt, deleteRecord, putRecord, type Settings } from '../src/config'
 import { AppDB } from '../src/db'
+import { CONTAINER_ID } from '../src/glasses/layout'
 import {
   CHECKPOINT_MS,
   HEARTBEAT_MS,
@@ -1097,6 +1098,85 @@ describe('settings changes mid-session', () => {
 })
 
 describe('cues, actions, status', () => {
+  it('history keeps a restored entry through a quiet cue, an automatic reply and a late summary', async () => {
+    const a = setup()
+    await startPhone(a)
+    a.transport.replies.push(cueJson('最初の答え'))
+    await say(a, '最初の質問ですか？')
+    await done(a.c.pause())
+    await done(a.c.dispose())
+
+    const b = setup({ db: a.db })
+    await done(b.c.init())
+    await done(b.c.resume())
+    const latest = (id: number) => b.fb.texts.filter((t) => t.id === id).at(-1)?.content
+    const position = (n: string) => {
+      expect(latest(CONTAINER_ID.main)).toContain('最初の答え')
+      expect(latest(CONTAINER_ID.footer)).toContain(n)
+    }
+    b.fb.gesture(OsEventTypeList.SCROLL_BOTTOM_EVENT)
+    await settle()
+    position('1/1')
+    b.c.setCueState('quiet')
+    b.transport.replies.push(cueJson('控えめの答え'))
+    await say(b, '次の質問ですか？')
+    expect(b.live()?.cues.at(-1)).toMatchObject({ quiet: true, text: '控えめの答え' })
+    position('1/1')
+    b.c.setCueState('on')
+    await advance(5000)
+    let finishSummary!: (text: string) => void
+    vi.spyOn(b.transport, 'stream').mockImplementationOnce(
+      () =>
+        new Promise<string>((r) => {
+          finishSummary = r
+        }),
+    )
+    b.c.runSummary()
+    await settle()
+    b.transport.replies.push(cueJson('最新の答え'))
+    await say(b, '三度目の質問ですか？')
+    position('2/2')
+    finishSummary('後から完成した要約')
+    await settle()
+    position('3/3')
+  })
+
+  it('history holds a newer automatic cue when an earlier summary finishes, then follows it past a new action', async () => {
+    const env = setup()
+    await startPhone(env)
+    const latest = (id: number) => env.fb.texts.filter((t) => t.id === id).at(-1)?.content
+    const main = () => latest(CONTAINER_ID.main)
+    const footer = () => latest(CONTAINER_ID.footer)
+    let finishSummary!: (text: string) => void
+    vi.spyOn(env.transport, 'stream').mockImplementationOnce(async (_call, _signal, onText) => {
+      onText('途中')
+      return new Promise<string>((r) => {
+        finishSummary = r
+      })
+    })
+    env.c.runSummary()
+    await settle()
+    env.transport.replies.push(cueJson('正午です', '何時ですか？'))
+    await say(env, '何時ですか？')
+    env.fb.gesture(OsEventTypeList.SCROLL_BOTTOM_EVENT)
+    await settle()
+    expect(main()).toContain('正午です')
+    expect(footer()).toContain('1/1')
+    finishSummary('以前の要約')
+    await settle()
+    expect(main()).toContain('正午です')
+    expect(footer()).toContain('1/2')
+    env.transport.replies.push('新しい答え')
+    env.c.runQuickAction('qa-answer')
+    await settle()
+    expect(main()).toContain('正午です')
+    expect(footer()).toContain('2/3')
+    env.fb.gesture(OsEventTypeList.SCROLL_BOTTOM_EVENT)
+    await settle()
+    expect(main()).toContain('以前の要約')
+    expect(footer()).toContain('3/3')
+  })
+
   it('a cue reaches the phone list and the lens; quick action and summary land as action/summary', async () => {
     const env = setup()
     await startPhone(env)

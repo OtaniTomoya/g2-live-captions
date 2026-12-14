@@ -19,7 +19,7 @@ Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IR
 | I-008 | ANSWER label | Answers in Q&A flow carry an "ANSWER" label. | F/P | P0 | §6 history type labels; answer icon on lens |
 | I-009 | Legacy text tags (v1) | Older builds used inline tags [ANS] [ASK?] [INFO] [!] [TRY] [SHARE]; cues in upper area, 1–2 lines each; pulsing dot = mic active; optional rolling transcript strip at bottom. | hist. | N/A | superseded by I-004/005 |
 | I-010 | Cue queueing | Default "hold the cue you are reading": a new cue waits behind the visible card instead of replacing it mid-read. | F/P | P0 | §5.3 queue max 3 |
-| I-011 | Cue history | Scroll down opens history; newest at top; scroll to browse; tap returns to live view. | F/P | P0 | §5.4 SCROLL down history |
+| I-011 | Cue history | Scroll down opens history; newest at top; scroll to browse; tap returns to live view. | F/P | P0 | §5.4 SCROLL down history, keep the selected cue on arrival |
 | I-012 | Cue width (narrow cue column) | Narrow / Medium / Wide. Narrow = slim centred column (less eye travel); long cues widen just enough to fit. Settings > Glasses and display > Cue width. | P | P0 | §5.2 widths + widen rule |
 | I-013 | Transcript & Captions width | Narrow or Medium column (default full width) for live transcript and Captions. | P | P0 | §5.5 字幕の幅 狭い/中/全幅 default 全幅, A32 |
 | I-014 | On-lens live transcript | Optional; dimmed so cues stand out; wraps on whole words, scrolls one line at a time (no char-by-char reflow); option for three lines; new line per sentence; cue text kept clear of reading area. | F/P | P0 | §5.2 strip + §5.5 line rules |

@@ -50,6 +50,7 @@ export const APERTURE_FRAME_MS = 500
 const DISPLAY_LIMITS = { maxSegments: 200, maxChars: 20_000, maxSegmentChars: 2000 }
 /** Action ids remembered per session so a dismissed/cleared/dropped result never comes back. */
 const ACTION_IDS_MAX = 200
+type HistoryCue = HistoryItem & { readonly id: number }
 
 export interface LensSession {
   readonly kind: LiveKind
@@ -75,7 +76,7 @@ export class LensDriver {
   private minutesBlocked = false
   private cue: CueViewState
   private captions = new TranscriptStore(null, DISPLAY_LIMITS)
-  private history: readonly HistoryItem[] = []
+  private history: readonly HistoryCue[] = []
   /** Newest first (SPEC §18.5). */
   private minutes: readonly LensMinute[] = []
   /** Quick-action / 要約 ids already put on the lens this session (independent of visibility). */
@@ -134,7 +135,19 @@ export class LensDriver {
   }
 
   /** Newest first; quiet and still-streaming cues are left out by the caller. */
-  setHistory(items: readonly HistoryItem[]): void {
+  setHistory(items: readonly HistoryCue[]): void {
+    const s = this.lens.screen
+    if (s.kind === 'history') {
+      // A streamed action can finish between existing entries. Counts and labels cannot identify the selection.
+      const selected = this.history[s.index]
+      const index = selected
+        ? Math.max(
+            0,
+            items.findIndex((c) => c.id === selected.id),
+          )
+        : 0
+      if (s.index !== index) this.lens = { ...this.lens, screen: { kind: 'history', index } }
+    }
     this.history = items
     this.render()
   }

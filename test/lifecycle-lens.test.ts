@@ -35,6 +35,49 @@ afterEach(() => {
 })
 
 describe('LensDriver', () => {
+  it('history follows the selected cue across arrivals, including identical replies (I-010/011)', () => {
+    const a = { id: 1, label: '回答', text: '同じ答え', trigger: '質問' }
+    const b = { ...a, id: 2 }
+    const c = { ...a, id: 3, text: '新しい答え' }
+    lens.live(session)
+    lens.setHistory([b, a])
+    lens.input({ kind: 'scrollDown' })
+    lens.input({ kind: 'scrollDown' })
+    expect(text()).toContain('2/2')
+    lens.setHistory([c, { ...b }, { ...a }])
+    expect(lens.screen).toEqual({ kind: 'history', index: 2 })
+    expect(text()).toContain('3/3')
+    lens.input({ kind: 'scrollUp' })
+    expect(text()).toContain('2/3')
+    lens.setHistory([c, b, a])
+    expect(text()).toContain('2/3')
+    lens.input({ kind: 'click' })
+    lens.input({ kind: 'scrollDown' })
+    expect(text()).toContain('新しい答え')
+    expect(text()).toContain('1/3')
+  })
+
+  it('empty history shows the first arrival and resets if the selected cue disappears', () => {
+    const a = { id: 1, label: '回答', text: '最初', trigger: '' }
+    const b = { ...a, id: 2, text: '次' }
+    lens.live(session)
+    lens.input({ kind: 'scrollDown' })
+    expect(text()).toContain('まだありません')
+    lens.setHistory([b, a])
+    expect(text()).toContain('1/2')
+    expect(text()).toContain('次')
+    lens.input({ kind: 'scrollDown' })
+    lens.setHistory([b])
+    expect(lens.screen).toEqual({ kind: 'history', index: 0 })
+    lens.setHistory([])
+    expect(text()).toContain('まだありません')
+    lens.setHistory([a])
+    expect(text()).toContain('最初')
+    lens.setHistory([b, a])
+    expect(text()).toContain('最初')
+    expect(text()).toContain('2/2')
+  })
+
   it('議事録 screen (SPEC §18.5): opens on the newest item; new items keep the shown one', () => {
     lens.live(session)
     lens.setMinutes([{ kind: 'topic', text: '最初の話題', answer: '' }])
