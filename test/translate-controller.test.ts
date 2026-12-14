@@ -138,6 +138,81 @@ describe('TranslateController', () => {
     expect(transport.calls).toHaveLength(0)
   })
 
+  it.each(['stop', 'system exit', 'abnormal exit'])(
+    'translation %s stops recognition before native mic close returns',
+    async (action) => {
+      const { c, fb, stt, transport } = setup()
+      await c.start()
+      const before = stt()
+      let release = () => {}
+      const blocked = new Promise<boolean>((resolve) => {
+        release = () => resolve(true)
+      })
+      const close = vi.spyOn(fb.bridge, 'audioControl').mockReturnValueOnce(blocked)
+      const done =
+        action === 'stop'
+          ? c.stop()
+          : fb.sys(action === 'system exit' ? OsEventTypeList.SYSTEM_EXIT_EVENT : OsEventTypeList.ABNORMAL_EXIT_EVENT)
+      try {
+        await tick()
+        expect(close.mock.calls.map(([open]) => open)).toEqual([false])
+        expect(before.stopped).toBe(1)
+        expect(c.getTranslateState()).toMatchObject({ running: false, busy: true })
+        expect(c.active).toBe(true)
+        before.final('Late.', 'en')
+        fb.audioFrame()
+        await c.stop()
+        expect(before.stopped).toBe(1)
+        expect(before.pushed).toHaveLength(0)
+        expect(transport.calls).toHaveLength(0)
+      } finally {
+        release()
+        await done
+        await tick()
+        await c.dispose()
+      }
+      expect(c.active).toBe(false)
+    },
+  )
+
+  it('a pending STT replacement cannot start after translation stops', async () => {
+    const { c, stts, setSettings } = setup()
+    await c.start()
+    const s = configured()
+    const r = s.sttProviders[0]
+    if (!r) throw new Error('no stt')
+    setSettings({ ...s, sttProviders: [{ ...r, model: 'nova-3-general' }] })
+    await c.stop()
+    await tick()
+    expect(stts[0]?.stopped).toBe(1)
+    expect(stts).toHaveLength(1)
+    await c.dispose()
+  })
+
+  it('a translation restart waits for native mic close and a later stop cancels that restart', async () => {
+    const { c, fb, stts } = setup()
+    await c.start()
+    let release = () => {}
+    const blocked = new Promise<boolean>((resolve) => {
+      release = () => resolve(true)
+    })
+    vi.spyOn(fb.bridge, 'audioControl').mockReturnValueOnce(blocked)
+    const stop = c.stop()
+    const restart = c.start()
+    await settle(3)
+    const last = c.stop()
+    try {
+      expect(stts).toHaveLength(1)
+      expect(stts[0]?.stopped).toBe(1)
+    } finally {
+      release()
+      await Promise.all([stop, restart, last])
+      await c.dispose()
+    }
+    expect(stts).toHaveLength(1)
+    expect(c.active).toBe(false)
+  })
+
   it('glasses: tap starts with the glasses mic, double tap stops, double tap on the start screen exits', async () => {
     const { c, fb, stts } = setup({ settings: configured({ mic: 'phone' }) })
     await settle()

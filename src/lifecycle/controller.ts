@@ -59,6 +59,7 @@ import {
 } from '../status'
 import { STT_CHECK_MS, SttCheck, sttStatusLine } from '../stt/check'
 import { createDeepgramStt, testSttConnection } from '../stt/deepgram'
+import { SttSession } from '../stt/session'
 import type { PcmFrame, SttEngine, SttEvent, SttStatus } from '../stt/types'
 import { type Segment, TranscriptStore, toSegmentRow } from '../transcript/store'
 import { START_ERROR as TRANSLATE_START_ERROR } from '../translate/controller'
@@ -259,8 +260,7 @@ export class LifecycleController implements AppController {
   private awaitingPage = false
   /** Active STT record unusable mid-run: STT and mic are down until settings are fixed. */
   private sttBlocked = false
-  private stt: SttEngine | null = null
-  private sttGen = 0
+  private readonly speech = new SttSession((event) => this.onStt(event))
   private sttRecordKey = ''
   private sttKind: SttStatus['kind'] = 'idle'
   private lastFrameAt = -1
@@ -319,7 +319,7 @@ export class LifecycleController implements AppController {
           const prev = this.lastFrameAt
           this.lastFrameAt = f.at
           this.checkSink?.(f)
-          this.stt?.push(f)
+          this.speech.current?.push(f)
           // Capture that stopped and came back by itself is a gap too, reopen or not (SPEC §10).
           const run = this.run
           if (run?.phase === 'live' && prev > 0 && f.at - prev >= GAP_MIN_MS) this.markGap(run, prev, f.at)
@@ -794,13 +794,13 @@ export class LifecycleController implements AppController {
     }
     const stt = await this.startStt(record)
     if (gen !== this.runGen) {
-      if (this.stt === stt) await this.stopStt()
+      if (this.speech.current === stt) await this.speech.stop()
       return
     }
     // STT record went unusable during the STT start: the blocked handler already stopped
     // resources; stay live-but-blocked (no mic) until the record is fixed (SPEC §10).
     if (this.sttBlocked) {
-      if (this.stt === stt) await this.stopStt()
+      if (this.speech.current === stt) await this.speech.stop()
       run.phase = 'live'
       this.armHeartbeat(run)
       return
@@ -1006,51 +1006,36 @@ export class LifecycleController implements AppController {
     this.changed()
   }
 
-  private async stopResources(): Promise<void> {
-    const stt = this.stt
-    this.stt = null
-    this.sttGen++
+  private stopResources(): Promise<void> {
+    const closing = this.speech.stop(this.audio)
     this.sttKind = 'idle'
-    await this.audio.stop()
-    await stt?.stop()
     this.board = report(this.board, 'stt', null)
     this.lens.setFlags({ sttGaveUp: false, noInput: false })
+    return closing
   }
 
   // ---- STT ----------------------------------------------------------------------------
 
-  private async startStt(record: SttRecord): Promise<SttEngine> {
-    await this.stopStt()
-    const gen = ++this.sttGen
+  private startStt(record: SttRecord): Promise<SttEngine | undefined> {
     this.sttRecordKey = sttKey(record)
-    const stt = this.sttFactory(record, (e) => this.onStt(e, gen))
-    this.stt = stt
-    await stt.start()
-    return stt
-  }
-
-  private async stopStt(): Promise<void> {
-    const s = this.stt
-    this.stt = null
-    this.sttGen++
     this.sttKind = 'idle'
-    if (s) await s.stop()
+    return this.speech.start((emit) => this.sttFactory(record, emit))
   }
 
   /** LONG_PRESS (sttGaveUp) / lens 再接続: fresh connection with a full budget (SPEC §9). */
   async retryStt(): Promise<void> {
     const run = this.run
     if (run?.phase !== 'live' || this.sttBlocked) return
-    if (this.stt) await this.stt.restart()
+    if (this.speech.current) await this.speech.current.restart()
     else {
       const r = activeStt(this.d.getSettings())
       if (r && validateSttRecord(r).length === 0) await this.startStt(r)
     }
   }
 
-  private onStt(e: SttEvent, gen: number): void {
+  private onStt(e: SttEvent): void {
     const run = this.run
-    if (gen !== this.sttGen || !run) return
+    if (!run) return
     switch (e.type) {
       case 'partial':
         run.transcript.setPartial(e.text, e.speaker, e.startMs, this.now())

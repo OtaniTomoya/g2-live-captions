@@ -17,6 +17,7 @@ import { createLlmTransport, LlmError, type LlmTransport } from '../llm/client'
 import { pickStatus, report, type Severity, STATUS_TEXT, type StatusBoard } from '../status'
 import { sttStatusLine } from '../stt/check'
 import { createDeepgramStt, type SttTuning, testSttConnection } from '../stt/deepgram'
+import { SttSession } from '../stt/session'
 import type { SttEngine, SttEvent, SttStatus } from '../stt/types'
 import type { AppController, ControllerState, StartOptions, TestResult, UiCueState } from '../ui/controller'
 import { type Pair, TranslationEngine } from './engine'
@@ -118,9 +119,8 @@ export class TranslateController implements AppController {
   private partial = ''
   private todayCalls: number | null | undefined
   private readonly usage: ReturnType<typeof watchDailyUsage>
-  private stt: SttEngine | null = null
+  private readonly speech = new SttSession((event) => this.onStt(event))
   private sttRecordKey = ''
-  private sttGen = 0
   /** Last STT status kind of the current engine (resume restarts gaveUp/error). */
   private sttKind: SttStatus['kind'] = 'idle'
   private idleTimer: ReturnType<typeof setTimeout> | null = null
@@ -166,7 +166,7 @@ export class TranslateController implements AppController {
       this.audio = new AudioInput(
         micBridge,
         {
-          onFrame: (f) => this.stt?.push(f),
+          onFrame: (f) => this.speech.current?.push(f),
           onState: (s) => this.onMicState(s),
         },
         this.now,
@@ -312,7 +312,7 @@ export class TranslateController implements AppController {
       const stt = await this.startStt(record)
       // Stale run: touch only our own engine. stop() already detached and stopped it unless it is
       // still current; a newer run's engine and mic are never touched (its mic run aborted ours).
-      if (gen !== this.runGen) return void (this.stt === stt ? await this.stopStt() : undefined)
+      if (gen !== this.runGen) return void (this.speech.current === stt ? await this.speech.stop() : undefined)
       await this.audio.start(this.mic)
     } catch (e) {
       // A failed start leaves nothing running; the status line keeps the cause.
@@ -348,15 +348,11 @@ export class TranslateController implements AppController {
     this.units.reset()
     this.partial = ''
     this.engine.stop()
-    // Detach the STT now, so a start() racing this stop keeps its own new engine.
-    const stt = this.stt
-    this.stt = null
-    this.sttGen++
+    const closing = this.speech.stop(this.audio)
     this.sttKind = 'idle'
     this.changed()
     try {
-      await this.audio?.stop()
-      await stt?.stop()
+      await closing
     } finally {
       if (gen === this.runGen) {
         this.board = report(report(this.board, 'stt', null), 'llm', null)
@@ -398,7 +394,7 @@ export class TranslateController implements AppController {
   /** LONG_PRESS / phone: fresh STT connection (also leaves sttGaveUp). */
   async retryStt(): Promise<void> {
     if (!this.running) return
-    if (this.stt) await this.stt.restart()
+    if (this.speech.current) await this.speech.current.restart()
     else {
       const r = activeStt(this.d.getSettings())
       if (r) await this.startStt(r)
@@ -447,27 +443,18 @@ export class TranslateController implements AppController {
     this.renderer?.dispose()
   }
 
-  private async startStt(record: SttRecord): Promise<SttEngine> {
-    await this.stopStt()
-    const gen = ++this.sttGen
+  private startStt(record: SttRecord): Promise<SttEngine | undefined> {
     this.sttRecordKey = sttKey(record)
-    const stt = this.sttFactory(translationSttRecord(record), (e) => this.onStt(e, gen), {
-      languageHints: TRANSLATE_HINTS,
-    })
-    this.stt = stt
-    await stt.start()
-    return stt
+    this.sttKind = 'idle'
+    return this.speech.start((emit) =>
+      this.sttFactory(translationSttRecord(record), emit, {
+        languageHints: TRANSLATE_HINTS,
+      }),
+    )
   }
 
-  private async stopStt(): Promise<void> {
-    const s = this.stt
-    this.stt = null
-    this.sttGen++
-    if (s) await s.stop()
-  }
-
-  private onStt(e: SttEvent, gen: number): void {
-    if (gen !== this.sttGen || !this.running) return
+  private onStt(e: SttEvent): void {
+    if (!this.running) return
     switch (e.type) {
       case 'partial':
         this.partial = e.text

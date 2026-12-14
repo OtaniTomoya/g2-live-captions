@@ -52,7 +52,7 @@ module.
 - `src/main.ts` entry, bridge/storage startup, pending deletion recovery and retry (`test/startup.test.ts`). `src/host.ts` single SDK bridge shared by the main and
   translate controllers (ownership, start-up page vs rebuild).
 - `src/lifecycle/` session controller (start/pause/end, flush, checkpoints, recovery) and lens state.
-- `src/stt/` Deepgram streaming, budget, self-check. `src/audio/` mic input.
+- `src/stt/` Deepgram streaming, budget, self-check. `src/stt/session.ts` controls STT replacement and shutdown for conversation and translation (`test/stt-session.test.ts`). `src/audio/` mic input.
 - `src/llm/` OpenAI-compatible client and check. `src/cues/` cue engine, context, prompts.
 - `src/translate/` translation mode. `src/transcript/` transcript window store.
 - `src/glasses/` layout, text measurement (pretext), paging, screens, renderer/writer to the SDK.

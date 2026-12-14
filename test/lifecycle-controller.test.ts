@@ -17,6 +17,8 @@ import {
 import { createLlmTransport, type LlmCall, LlmError } from '../src/llm/client'
 import { BUILTIN_MODES, CAPTIONS_ONLY_ID, type Mode } from '../src/modes'
 import { STATUS_TEXT } from '../src/status'
+import { createDeepgramStt, KEEPALIVE_MS } from '../src/stt/deepgram'
+import { fakeSdk } from './helpers/fakeDeepgram'
 import { FakeStt, fakeBridge, StubTransport } from './helpers/lifecycle'
 import { configured, ownUseRecord } from './helpers/ui'
 
@@ -317,6 +319,96 @@ describe('pause / resume / background', () => {
     const row = await env.db.sessions.get(id)
     expect(row?.state.recordingDesired).toBe(true)
     expect(row?.gaps).toEqual([]) // a pause is not a gap
+  })
+
+  it.each(['pause', 'end', 'system exit', 'abnormal exit', 'dispose', 'settings'])(
+    '%s shuts down the recognition socket even while native mic close is stuck',
+    async (action) => {
+      const sdk = fakeSdk()
+      const env = setup({ deps: { sttFactory: (record, emit) => createDeepgramStt(record, emit, sdk.factory) } })
+      await startPhone(env)
+      const socket = sdk.last
+      socket.open()
+      socket.results('確定分', { final: true })
+      let release = () => {}
+      const blocked = new Promise<boolean>((resolve) => {
+        release = () => resolve(true)
+      })
+      const close = vi.spyOn(env.fb.bridge, 'audioControl').mockReturnValueOnce(blocked)
+      let stop: Promise<void> | undefined
+      if (action === 'pause') stop = env.c.pause()
+      else if (action === 'end') stop = env.c.end()
+      else if (action === 'dispose') stop = env.c.dispose()
+      else if (action === 'settings')
+        env.setSettings(deleteRecord(env.settings(), 'stt', env.settings().activeSttId ?? ''))
+      else
+        env.fb.sys(action === 'system exit' ? OsEventTypeList.SYSTEM_EXIT_EVENT : OsEventTypeList.ABNORMAL_EXIT_EVENT)
+      try {
+        await settle()
+        expect(close.mock.calls.map(([open]) => open)).toEqual([false])
+        expect(socket.aborted).toBe(true)
+        expect(socket.closed).toBe(true)
+        socket.results('遅れた通知', { final: true })
+        env.fb.audioFrame()
+        await advance(KEEPALIVE_MS * 3)
+        expect(socket.json).toHaveLength(0)
+        expect(socket.sent).toHaveLength(0)
+        expect(socket.serverClose()).toBe(false)
+        expect(sdk.sockets).toHaveLength(1)
+        if (action === 'end' || action === 'system exit') expect(env.c.holdStarts()).toBeNull()
+      } finally {
+        release()
+        await settle()
+        await stop
+      }
+      expect((await env.db.segments.toArray()).map((r) => r.text)).toEqual(['確定分'])
+    },
+  )
+
+  it('a pending STT replacement cannot start after pause or overwrite the next run', async () => {
+    const env = setup()
+    await startPhone(env)
+    const first = env.stt()
+    const r = activeStt(env.settings())
+    if (!r) throw new Error('missing STT')
+    env.setSettings(putRecord(env.settings(), 'stt', { ...r, model: 'nova-2' }))
+    await done(env.c.pause())
+    expect(first.stopped).toBe(1)
+    expect(env.stts).toHaveLength(1)
+    await done(env.c.resume())
+    expect(env.stt().record.model).toBe('nova-2')
+    expect(env.stt().stopped).toBe(0)
+    expect(env.stts).toHaveLength(2)
+  })
+
+  it('does not reconnect STT while a prior close is stuck, including a second pause', async () => {
+    const env = setup()
+    await startPhone(env)
+    const initial = env.stt()
+    let release = () => {}
+    const blocked = new Promise<boolean>((resolve) => {
+      release = () => resolve(true)
+    })
+    const control = vi.spyOn(env.fb.bridge, 'audioControl').mockReturnValueOnce(blocked)
+    const pause = env.c.pause()
+    await settle()
+    const resume = env.c.resume()
+    await settle()
+    const pauseAgain = env.c.pause()
+    try {
+      await settle()
+      expect(control.mock.calls.map(([open]) => open)).toEqual([false])
+      expect(initial.stopped).toBe(1)
+      expect(env.stts).toHaveLength(1)
+    } finally {
+      release()
+      await done(Promise.all([pause, resume, pauseAgain]))
+    }
+    expect(env.stts).toHaveLength(1)
+    await done(env.c.resume())
+    expect(env.stts).toHaveLength(2)
+    expect(env.stt().stopped).toBe(0)
+    expect(env.live()?.phase).toBe('live')
   })
 
   it('pause stops capture before awaiting a slow checkpoint: no frames forwarded, no finals accepted meanwhile', async () => {
