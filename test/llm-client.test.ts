@@ -194,12 +194,13 @@ describe('LLM transport', () => {
     expect(f.seen[0]!.headers.has('authorization')).toBe(false)
   })
 
-  it('maps HTTP errors, never retries, redacts details', async () => {
+  it('maps HTTP errors without passing through provider text', async () => {
     const f = fakeFetch(() => json({ error: { message: `Incorrect API key provided: ${KEY}` } }, 401))
     const t = createLlmTransport(() => settingsWith({ presetId: 'openai' }), { fetch: f.fn })
     const e = (await t.complete(textCall, never()).catch((x) => x)) as LlmError
     expect(e).toBeInstanceOf(LlmError)
     expect(e.reason).toBe('auth')
+    expect(e.message).toBe('auth HTTP 401')
     expect(e.message).not.toContain(KEY)
     expect(f.calls()).toBe(1)
     for (const [status, reason] of [
@@ -212,6 +213,57 @@ describe('LLM transport', () => {
       const u = createLlmTransport(() => settingsWith({ presetId: 'openai' }), { fetch: g.fn })
       await expect(u.complete(textCall, never())).rejects.toMatchObject({ reason })
       expect(g.calls()).toBe(1)
+    }
+  })
+
+  it.each(['chat', 'responses'] as const)(
+    'drops echoed prompts and short credentials from %s diagnostics',
+    async (apiStyle) => {
+      const echo = '架空の予定は火曜日です'
+      const f = fakeFetch(() => json({ error: { message: `${echo} q7! https://example.invalid/private` } }, 400))
+      const t = createLlmTransport(() => settingsWith({ presetId: 'openai', apiStyle }, 'q7!'), { fetch: f.fn })
+      const error = await t.complete({ ...textCall, user: echo }, never()).catch((e: unknown) => e)
+      expect(error).toMatchObject({ reason: 'badRequest', httpStatus: 400, message: 'badRequest HTTP 400' })
+      expect(error).not.toHaveProperty('cause')
+      expect(JSON.stringify(error, Object.getOwnPropertyNames(error))).not.toMatch(/架空の予定|q7!|example\.invalid/)
+      expect(f.calls()).toBe(1)
+    },
+  )
+
+  it('never exposes stream callback errors through the transport', async () => {
+    const f = fakeFetch(() => sse([chunk('ok')]))
+    const t = createLlmTransport(() => settingsWith({ presetId: 'openai' }), { fetch: f.fn })
+    await expect(
+      t.stream(textCall, never(), () => {
+        throw new Error('private stream detail')
+      }),
+    ).rejects.toMatchObject({ reason: 'network', message: 'network' })
+  })
+
+  it('drops invalid status numbers from the error and its message', () => {
+    for (const status of [Number.NaN, 99, 400.5, 600, Number.POSITIVE_INFINITY]) {
+      const error = new LlmError('network', status)
+      expect(error.httpStatus).toBeUndefined()
+      expect(error.message).toBe('network')
+    }
+  })
+
+  it.each(['chat', 'responses'] as const)('keeps %s stream errors out of text and diagnostics', async (apiStyle) => {
+    const error = { message: 'private stream echo' }
+    const event = apiStyle === 'chat' ? { error } : { type: 'response.failed', response: { error } }
+    const f = fakeFetch(() => sse([event]))
+    const t = createLlmTransport(() => settingsWith({ presetId: 'openai', apiStyle }), { fetch: f.fn })
+    const onText = vi.fn()
+    const logger = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const failure = await t.stream(textCall, never(), onText).catch((e: unknown) => e)
+      expect(failure).toBeInstanceOf(LlmError)
+      expect(failure).not.toHaveProperty('cause')
+      expect(JSON.stringify(failure, Object.getOwnPropertyNames(failure))).not.toContain(error.message)
+      expect(onText).not.toHaveBeenCalled()
+      expect(logger).not.toHaveBeenCalled()
+    } finally {
+      logger.mockRestore()
     }
   })
 

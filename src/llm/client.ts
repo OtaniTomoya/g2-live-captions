@@ -9,7 +9,6 @@ import {
   llmForUse,
   originOf,
   type ReasoningEffort,
-  redact,
   type Settings,
   validateLlmRecord,
 } from '../config'
@@ -19,7 +18,7 @@ import { CUSTOM_PRESET_ID, isAllowedOrigin } from '../providers'
  * LLM transport (SPEC §3, §6, §8) on the official `openai` SDK. The active LLM record and its key
  * are read from settings at call time; the key goes only to the record's own whitelisted origin
  * (credentialFor + isAllowedOrigin). No retries. Every request has a 30 s deadline that also
- * covers body/stream consumption. Error details are redacted; nothing is logged.
+ * covers body/stream consumption. Discard all provider text on errors, including echoed prompts.
  */
 
 export const LLM_DEADLINE_MS = 30_000
@@ -55,13 +54,24 @@ export type LlmFailure =
   | 'invalid' // output failed validation (set by callers)
   | 'cap' // call cap reached (set by callers)
 
-/** `message` is a fixed code plus redacted, truncated detail; safe for the phone debug view. */
+function safeHttpStatus(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 100 && value <= 599 ? value : undefined
+}
+
+/** Only application-defined reasons and HTTP status numbers can enter diagnostics. */
+export function llmDiagnostic(reason: LlmFailure, httpStatus?: number): string {
+  const status = safeHttpStatus(httpStatus)
+  return status === undefined ? reason : `${reason} HTTP ${status}`
+}
+
 export class LlmError extends Error {
+  readonly httpStatus: number | undefined
   constructor(
     readonly reason: LlmFailure,
-    message: string,
+    httpStatus?: number,
   ) {
-    super(message)
+    super(llmDiagnostic(reason, httpStatus))
+    this.httpStatus = safeHttpStatus(httpStatus)
     this.name = 'LlmError'
   }
 }
@@ -154,13 +164,12 @@ function abortable<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
   })
 }
 
-function classify(e: unknown, user: AbortSignal, deadline: AbortSignal, scrub: (t: string) => string): LlmError {
-  if (e instanceof LlmError) return e
-  if (user.aborted) return new LlmError('aborted', 'aborted')
-  if (deadline.aborted || e instanceof APIConnectionTimeoutError) return new LlmError('timeout', 'timeout')
-  const detail = scrub(e instanceof Error ? e.message : String(e))
+function classify(e: unknown, user: AbortSignal, deadline: AbortSignal): LlmError {
+  if (e instanceof LlmError) return new LlmError(e.reason, e.httpStatus)
+  if (user.aborted) return new LlmError('aborted')
+  if (deadline.aborted || e instanceof APIConnectionTimeoutError) return new LlmError('timeout')
   if (e instanceof APIError) {
-    const s = e.status as number | undefined
+    const s = safeHttpStatus(e.status)
     const reason: LlmFailure =
       s === undefined
         ? 'network'
@@ -173,13 +182,12 @@ function classify(e: unknown, user: AbortSignal, deadline: AbortSignal, scrub: (
               : s >= 500
                 ? 'server'
                 : 'badRequest'
-    return new LlmError(reason, `${reason} ${s ?? ''}: ${detail}`)
+    return new LlmError(reason, s)
   }
-  return new LlmError('network', `network: ${detail}`)
+  return new LlmError('network')
 }
 
 type Resolved = {
-  readonly s: Settings
   readonly r: NonNullable<ReturnType<typeof activeLlm>>
   readonly origin: string
   readonly key: string | null
@@ -197,7 +205,7 @@ function resolveRecord(s: Settings, use: LlmUse | undefined): Resolved | LlmFail
   const key = credentialFor(r.endpoint)
   // Keyless is allowed only for custom records (SPEC §8); validateLlmRecord already enforces it.
   if (key === null && r.presetId !== CUSTOM_PRESET_ID) return 'noKey'
-  return { s, r, origin, key }
+  return { r, origin, key }
 }
 
 async function consume<T>(
@@ -239,9 +247,8 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
 
   async function run(call: LlmCall, user: AbortSignal, onText: ((t: string) => void) | null): Promise<string> {
     const res = resolveRecord(getSettings(), call.use)
-    if (typeof res === 'string') throw new LlmError(res, res)
-    const { s, r, origin, key } = res
-    const scrub = (t: string) => redact(t, s).slice(0, 200)
+    if (typeof res === 'string') throw new LlmError(res)
+    const { r, origin, key } = res
     const dl = new AbortController()
     const timer = timers.setTimeout(() => dl.abort(new Error('timeout')), deadlineMs)
     const signal = AbortSignal.any([user, dl.signal])
@@ -300,8 +307,7 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
           signal,
           (ev) => {
             if (ev.type === 'response.output_text.delta') return ev.delta
-            if (ev.type === 'error' || ev.type === 'response.failed')
-              throw new LlmError('server', 'server: stream error event')
+            if (ev.type === 'error' || ev.type === 'response.failed') throw new LlmError('server')
             return ''
           },
           onText,
@@ -333,7 +339,7 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
       const stream = await send((x) => client.chat.completions.create({ ...body, ...x, stream: true }, reqOpts))
       return await consume(stream, signal, (c) => c.choices[0]?.delta?.content ?? '', onText)
     } catch (e) {
-      throw classify(e, user, dl.signal, scrub)
+      throw classify(e, user, dl.signal)
     } finally {
       timers.clearTimeout(timer)
     }
