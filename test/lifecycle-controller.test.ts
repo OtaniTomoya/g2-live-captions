@@ -799,6 +799,7 @@ describe('finalization', () => {
     expect(fetch).toHaveBeenCalledTimes(1)
     expect(env.live()?.statusLine).toContain(STATUS_TEXT.llmError)
     expect(env.c.getState().log.filter((l) => l.source === 'llm')).toMatchObject([{ text: 'cue: badRequest HTTP 400' }])
+    expect(env.c.getState().log.find((l) => l.source === 'session')?.text).toContain('start custom (')
     expect(JSON.stringify(env.c.getState().log)).not.toMatch(/架空の打ち合わせ|nosave|q7!/)
     expect(env.fb.lensText()).not.toContain('模擬エラー')
     await done(env.c.end())
@@ -1382,6 +1383,21 @@ describe('live minutes (SPEC §18)', () => {
     await finish(env.c.end())
     await settle()
     expect(env.c.getState().log.filter((l) => l.source === 'llm')).toMatchObject([{ text: 'end minutes failed' }])
+  })
+
+  it('identifies built-ins and distinguishes a detached minutes write failure without logging its details', async () => {
+    const env = setup({ settings: configured({ debugLog: true, lensHintSeen: true }) })
+    route(env, { end: async () => '{"minutes":[{"k":"todo","t":"予定を確認"}]}' })
+    const write = vi.spyOn(env.db.minutes, 'bulkAdd').mockRejectedValue(new Error('private storage detail'))
+    await startPhone(env)
+    await say(env, 'あ'.repeat(150))
+    await finish(env.c.end())
+    await settle()
+    expect(write).toHaveBeenCalledTimes(1)
+    const { log } = env.c.getState()
+    expect(log.filter((l) => l.source === 'db')).toMatchObject([{ text: 'end minutes write failed' }])
+    expect(log.find((l) => l.source === 'session')?.text).toContain('start conversation (')
+    expect(JSON.stringify(log)).not.toContain('private storage detail')
   })
 
   it('M5: End catch-up appends after a successful End only, and only while the row exists', async () => {
