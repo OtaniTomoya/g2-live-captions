@@ -10,6 +10,8 @@ agents.
 ## Sources of truth
 - `docs/SPEC.md`: requirements, stack, design decisions. `docs/PARITY.md`: IRIS behaviour map.
 - `docs/DEVICE_TEST*.md`: manual device acceptance steps. `README.md`: owner-facing, Japanese.
+- **Where things stand**: the SPEC status line and the PARITY status line. Update both in the PR that
+  changes it (phase started/shipped, release to `main`, device acceptance done).
 - **Docs vs code**: when a doc and existing code disagree, follow the existing code's way. Collect every
   discrepancy you find and list all of them in your final reply (file, what the doc says, what the code
   does). Fix the doc in the same PR when the code is right.
