@@ -10,7 +10,15 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { apertureBitmap } from '../src/glasses/aperture'
 import type { Frame } from '../src/glasses/frame'
-import { CONTAINER_ID, captionsLayout, LIMITS, sessionLayout, startLayout } from '../src/glasses/layout'
+import {
+  CONTAINER_ID,
+  captionsLayout,
+  containerRef,
+  LIMITS,
+  sessionLayout,
+  startLayout,
+  type TextRole,
+} from '../src/glasses/layout'
 import { GlassesRenderer, type LensBridge } from '../src/glasses/renderer'
 
 type Call =
@@ -212,6 +220,54 @@ describe('GlassesRenderer', () => {
     r.show(session('b'))
     await vi.advanceTimersByTimeAsync(2000)
     expect(errors).toEqual(['cue'])
+    r.dispose()
+  })
+
+  it('hasFailedWrites stays true until every failed target recovers', async () => {
+    const failing = new Set(['cue', 'status'])
+    const f = fakeBridge()
+    const bridge: LensBridge = {
+      ...f.bridge,
+      async textContainerUpgrade(p) {
+        await new Promise((r) => setTimeout(r, 5))
+        return ![...failing].some((role) => p.containerName === containerRef(role as TextRole).containerName)
+      },
+    }
+    const errors: string[] = []
+    const recovered: string[] = []
+    const r = new GlassesRenderer(bridge, { onError: (t) => errors.push(t), onRecover: (t) => recovered.push(t) })
+    r.show(session('a', 's0'))
+    await vi.advanceTimersByTimeAsync(100)
+    r.show(session('b', 's1'))
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(errors.sort()).toEqual(['cue', 'status'])
+    expect(r.hasFailedWrites).toBe(true)
+    failing.delete('cue')
+    r.show(session('c', 's2'))
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(recovered).toEqual(['cue'])
+    expect(r.hasFailedWrites).toBe(true)
+    failing.clear()
+    r.show(session('d', 's3'))
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(recovered).toEqual(['cue', 'status'])
+    expect(r.hasFailedWrites).toBe(false)
+    r.dispose()
+  })
+
+  it('a failed target that leaves the page after a rebuild no longer counts as failed', async () => {
+    const f = fakeBridge({ textOk: [false, false] })
+    const recovered: string[] = []
+    const r = new GlassesRenderer(f.bridge, { onRecover: (t) => recovered.push(t) })
+    r.show(session('a'))
+    await vi.advanceTimersByTimeAsync(100)
+    r.show(session('b'))
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(r.hasFailedWrites).toBe(true)
+    r.show({ layout: startLayout(), text: { main: 'm' }, images: {} })
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(recovered).toEqual(['cue'])
+    expect(r.hasFailedWrites).toBe(false)
     r.dispose()
   })
 

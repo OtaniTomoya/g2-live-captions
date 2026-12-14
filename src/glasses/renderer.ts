@@ -46,7 +46,8 @@ export interface RendererOptions {
   readonly imageIntervalMs?: number
   /** A write failed twice (status warn, SPEC §5.6). */
   readonly onError?: (target: WriteTarget) => void
-  /** A target that had failed was written successfully again. */
+  /** A target that had failed was written successfully again, or left the page (its stale
+   *  content is gone). Check `hasFailedWrites` before clearing a shared warning. */
   readonly onRecover?: (target: WriteTarget) => void
   readonly clock?: Clock
 }
@@ -75,6 +76,8 @@ export class GlassesRenderer {
   private pageFailures = 0
   private pageFailedReported = false
   private disposed = false
+  /** Targets reported via onError and not yet recovered. */
+  private readonly failedTargets = new Set<WriteTarget>()
   private createdWaiters: (() => void)[] = []
   /** Bumped by invalidate(): a page sent before it no longer counts as shown. */
   private epoch = 0
@@ -94,8 +97,8 @@ export class GlassesRenderer {
         )
         return r === ImageRawDataUpdateResult.success
       },
-      onError: (k) => this.o.onError?.(k as ImageRole),
-      onRecover: (k) => this.o.onRecover?.(k as ImageRole),
+      onError: (k) => this.failed(k as ImageRole),
+      onRecover: (k) => this.recovered(k as ImageRole),
       clock: this.clock,
     })
     this.unsubOwned = bridge.onOwned?.(() => this.invalidate())
@@ -104,6 +107,21 @@ export class GlassesRenderer {
   /** True once the start-up page exists (the glasses mic may open only after that, SPEC §2). */
   get isCreated(): boolean {
     return this.created
+  }
+
+  /** Some target still shows stale content after repeated write failures (SPEC §5.6). */
+  get hasFailedWrites(): boolean {
+    return this.failedTargets.size > 0
+  }
+
+  private failed(t: WriteTarget): void {
+    this.failedTargets.add(t)
+    this.o.onError?.(t)
+  }
+
+  private recovered(t: WriteTarget): void {
+    this.failedTargets.delete(t)
+    this.o.onRecover?.(t)
   }
 
   /** Resolves when the start-up page has been created. */
@@ -144,8 +162,8 @@ export class GlassesRenderer {
         equals: (a, b) => a === b,
         send: (key, content) =>
           this.bridge.textContainerUpgrade(new TextContainerUpgrade({ ...containerRef(key as TextRole), content })),
-        onError: (k) => this.o.onError?.(k as TextRole),
-        onRecover: (k) => this.o.onRecover?.(k as TextRole),
+        onError: (k) => this.failed(k as TextRole),
+        onRecover: (k) => this.recovered(k as TextRole),
         clock: this.clock,
       })
       this.text.set(role, l)
@@ -236,7 +254,7 @@ export class GlassesRenderer {
         this.pageFailures = 0
         if (this.pageFailedReported) {
           this.pageFailedReported = false
-          this.o.onRecover?.('page')
+          this.recovered('page')
         }
         const sent = rebuildContents(frame.layout, frame.text)
         const textRoles = new Set(frame.layout.boxes.filter((b): b is TextBox => b.kind === 'text').map((b) => b.role))
@@ -254,6 +272,13 @@ export class GlassesRenderer {
         // Images are never part of a rebuild payload: every image must be sent again.
         this.image.forget()
         this.image.dropPending((k) => imageRoles.has(k as ImageRole))
+        // A failed container that is not on the new page shows nothing stale any more.
+        for (const t of [...this.failedTargets]) {
+          if (t === 'page' || textRoles.has(t as TextRole) || imageRoles.has(t as ImageRole)) continue
+          const lane = this.text.get(t as TextRole) ?? this.image
+          lane.clearFailed(t)
+          this.recovered(t)
+        }
         for (const l of this.lanes()) l.resume()
         if (!wasCreated) for (const w of this.createdWaiters.splice(0)) w()
         const latest = this.desired ?? frame
@@ -264,7 +289,7 @@ export class GlassesRenderer {
         this.shownKey = null
         if (this.pageFailures >= 2 && !this.pageFailedReported) {
           this.pageFailedReported = true
-          this.o.onError?.('page')
+          this.failed('page')
         }
         // Lanes stay paused: the lens still shows the old page, so writes would go astray.
         this.pageDirty = true // first failure: retry at once; later: with backoff

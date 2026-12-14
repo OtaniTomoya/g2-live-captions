@@ -1118,6 +1118,25 @@ describe('provider tests and self-check', () => {
     expect(env.c.getState().selfCheck).toBeNull()
   })
 
+  it('ABNORMAL_EXIT during the self-check closes its mic and STT; the LLM stage is never reached', async () => {
+    const env = setup()
+    await settle()
+    const p = env.c.runSelfCheck()
+    await settle()
+    env.fb.loudFrame()
+    await advance(200)
+    expect(env.c.getState().selfCheck?.stages.find((s) => s.id === 'stt')?.state).toBe('running')
+    env.fb.sys(OsEventTypeList.ABNORMAL_EXIT_EVENT)
+    await advance(200)
+    expect(env.stt().stopped).toBe(1)
+    expect(lastAudio(env)).toMatchObject({ open: false })
+    env.stt().final(SELF_CHECK_TEXT.phrase, 'self')
+    env.transport.replies.push(cueJson('いい天気ですね'))
+    await finish(p, 100)
+    expect(env.transport.calls).toHaveLength(0)
+    expect(env.c.getState().selfCheck).toBeNull()
+  })
+
   it('self-check: a silent mic fails at the mic stage', async () => {
     const env = setup()
     await settle()

@@ -152,7 +152,10 @@ export class TranslateController implements AppController {
       this.renderer = new GlassesRenderer(b, {
         ...(d.textIntervalMs !== undefined ? { textIntervalMs: d.textIntervalMs } : {}),
         onError: () => this.setStatus('settings', { severity: 'warn', text: STATUS_TEXT.lensWriteFailed }),
-        onRecover: () => this.setStatus('settings', null),
+        onRecover: () => {
+          if (this.renderer?.hasFailedWrites) return
+          if (this.board.settings?.text === STATUS_TEXT.lensWriteFailed) this.setStatus('settings', null)
+        },
       })
       const micBridge: MicBridge = bridgeMic(b)
       this.audio = new AudioInput(

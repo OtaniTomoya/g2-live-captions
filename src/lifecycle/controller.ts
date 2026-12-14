@@ -275,6 +275,7 @@ export class LifecycleController implements AppController {
       ...(d.imageIntervalMs !== undefined ? { imageIntervalMs: d.imageIntervalMs } : {}),
       onError: () => this.setStatus('settings', { severity: 'warn', text: STATUS_TEXT.lensWriteFailed }),
       onRecover: () => {
+        if (this.renderer.hasFailedWrites) return
         if (this.board.settings?.text === STATUS_TEXT.lensWriteFailed) this.setStatus('settings', null)
       },
     })
@@ -1353,8 +1354,11 @@ export class LifecycleController implements AppController {
       if (input.event === 'systemExit') {
         await this.stopSelfCheck()
         await this.finalize('system exit')
-      } else if (input.event === 'abnormalExit') await this.suspend()
-      else if (input.event === 'foregroundEnter') await this.recover()
+      } else if (input.event === 'abnormalExit') {
+        // A running 動作チェック has no session run, so suspend() alone would leave its probe open.
+        await this.stopSelfCheck()
+        await this.suspend()
+      } else if (input.event === 'foregroundEnter') await this.recover()
       return
     }
     if (input.kind === 'gesture') this.lens.input(input.gesture)

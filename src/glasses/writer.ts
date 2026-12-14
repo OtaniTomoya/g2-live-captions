@@ -86,6 +86,12 @@ export class WriteLane<V> {
     else this.known.delete(key)
   }
 
+  /** Drop a key's failure state without reporting recovery (its container left the page). */
+  clearFailed(key: string): void {
+    this.fails.delete(key)
+    this.failed.delete(key)
+  }
+
   /** Drop pending values (keys no longer on the page). */
   dropPending(keep?: (key: string) => boolean): void {
     for (const k of [...this.pending.keys()]) if (!keep?.(k)) this.pending.delete(k)
