@@ -345,6 +345,11 @@ export class LifecycleController implements AppController {
     for (const fn of [...this.listeners]) fn()
   }
 
+  /** The settings source also carries lensWriteFailed, which only a successful write clears. */
+  private clearSettingsMissing(): void {
+    if (this.board.settings?.text === STATUS_TEXT.settingsMissing) this.board = report(this.board, 'settings', null)
+  }
+
   private setStatus(source: StatusSource, s: Status | null): void {
     this.board = report(this.board, source, s)
     this.changed()
@@ -472,7 +477,8 @@ export class LifecycleController implements AppController {
     this.run = run
     this.sttBlocked = false
     this.lastFrameAt = -1
-    this.board = report(report(this.board, 'settings', null), 'llm', null)
+    this.clearSettingsMissing()
+    this.board = report(this.board, 'llm', null)
     if (run.persisted) {
       const created = this.write(() =>
         createSession(this.d.db, {
@@ -571,7 +577,7 @@ export class LifecycleController implements AppController {
     run.phase = 'starting'
     this.sttBlocked = false
     this.lastFrameAt = -1
-    this.board = report(this.board, 'settings', null)
+    this.clearSettingsMissing()
     this.engine.setRecording(true)
     this.engine.resume()
     this.lens.live(this.lensSession(run))
@@ -994,7 +1000,7 @@ export class LifecycleController implements AppController {
     if (this.sttBlocked) {
       this.sttBlocked = false
       if (micChanged) run.mic = s.mic
-      this.board = report(this.board, 'settings', null)
+      this.clearSettingsMissing()
       const gen = this.runGen
       await this.startStt(r)
       if (gen === this.runGen && this.run === run) await this.audio.start(run.mic)
