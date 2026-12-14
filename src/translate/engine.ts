@@ -195,6 +195,17 @@ export class TranslationEngine {
       this.inFlight.delete(p.id)
       if (gen === this.gen) this.pump()
     }
+    // Local config failure (record deleted/invalid, no key): no request would be sent, so no
+    // daily call is reserved (same order as the cue engine's reserve, SPEC §16.1).
+    const pre = this.d.transport.preflight()
+    if (pre !== null) {
+      p.state = 'failed'
+      p.note = PAIR_NOTE.failed
+      this.failStreak++
+      this.d.onStatus(this.capped ? this.okStatus() : statusFor(new LlmFailureError(pre), this.failStreak))
+      this.d.onChange()
+      return done()
+    }
     let allowed = false
     try {
       allowed = await this.d.reserveCall()

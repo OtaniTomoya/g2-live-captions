@@ -128,7 +128,7 @@ export class BridgeHost {
 export function wireFull(
   bridge: SessionBridge,
   mainDeps: Omit<LifecycleDeps, 'bridge' | 'translation'>,
-  translateDeps: Omit<TranslateDeps, 'bridge' | 'refuse'>,
+  translateDeps: Omit<TranslateDeps, 'bridge' | 'refuse' | 'onSettingsStop'>,
 ): { host: BridgeHost; main: LifecycleController; translate: TranslateController } {
   let translate: TranslateController | undefined
   const host = new BridgeHost(bridge, () => (translate?.holdsLens ? 'translate' : 'main'))
@@ -144,6 +144,7 @@ export function wireFull(
     ...translateDeps,
     bridge: host.view('translate'),
     refuse: () => main.translationRefusal(),
+    onSettingsStop: () => main.showSettingsMissing(),
   })
   translate.subscribe(() => host.sync())
   return { host, main, translate }

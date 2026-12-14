@@ -1,6 +1,7 @@
-import { Hint, Page } from './common'
+import { Hint, MicCloseCard, Page } from './common'
 import { SELF_CHECK_LABEL, type SelfCheckStage } from './controller'
 import { errorText, useController, useEnv } from './env'
+import { retryMicClose } from './home'
 
 /** 動作チェック (SPEC §8, I-116): end-to-end check that stops at the first failing stage. */
 
@@ -19,7 +20,7 @@ function StageIcon({ s }: { s: SelfCheckStage }) {
 
 export function SelfCheckBody() {
   const env = useEnv()
-  const { selfCheck, live } = useController()
+  const { selfCheck, live, micCloseError } = useController()
   const running = selfCheck !== null && !selfCheck.done
   const listening = selfCheck?.stages.some((s) => (s.id === 'mic' || s.id === 'stt') && s.state === 'running') ?? false
   const failed = selfCheck?.stages.find((s) => s.state === 'fail')
@@ -67,6 +68,7 @@ export function SelfCheckBody() {
       </ion-list>
       {allOk ? <Hint>すべて問題ありません。グラスでモードを選んでタップすると始まります。</Hint> : null}
       {failed ? <Hint>{SELF_CHECK_LABEL[failed.id]}で止まりました。対処のあと、もう一度実行してください。</Hint> : null}
+      {micCloseError ? <MicCloseCard onRetry={() => retryMicClose(env)} /> : null}
       {live ? <Hint>セッション中は実行できません。終了してから実行してください。</Hint> : null}
       <div class="ion-padding">
         {running ? (

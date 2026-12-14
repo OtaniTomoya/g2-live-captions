@@ -70,6 +70,17 @@ describe('ホーム and Start sheet', () => {
     expect($('[data-testid="lens-status"]').textContent).toContain(STATUS_TEXT.listening)
   })
 
+  it('idle unconfirmed mic close (SPEC §17.3): Home card 再試行 calls retryMic (close only)', async () => {
+    const h = await harness()
+    expect(document.querySelector('[data-testid="mic-close-error"]')).toBeNull()
+    h.controller.setState({ micCloseError: true })
+    await settle()
+    expect($('[data-testid="mic-close-error"]').textContent).toContain('マイクを閉じられませんでした')
+    await click($('[data-testid="mic-close-retry"]'))
+    await settle()
+    expect(h.controller.calls.some((c) => c.name === 'retryMic')).toBe(true)
+  })
+
   it('Start sheet blocks start with incomplete settings and points to 設定', async () => {
     const h = await harness(configured({ activeLlmId: null }))
     await click($('[data-testid="home-start"]'))

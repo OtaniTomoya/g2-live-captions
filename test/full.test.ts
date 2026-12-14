@@ -8,7 +8,7 @@ import {
   TextContainerUpgrade,
 } from '@evenrealities/even_hub_sdk'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { Settings } from '../src/config'
+import { deleteRecord, type Settings } from '../src/config'
 import { AppDB } from '../src/db'
 import { createPayload, roleInnerWidth, startLayout } from '../src/glasses/layout'
 import { LENS_TEXT } from '../src/glasses/strings'
@@ -108,6 +108,10 @@ function setup(o: { settings?: Settings; db?: AppDB } = {}) {
     trStts,
     trTransport,
     settings: () => settings,
+    update: (fn: (s: Settings) => Settings) => {
+      settings = fn(settings)
+      for (const l of [...listeners]) l()
+    },
     lastMain,
     running: () => translate.getTranslateState().running,
     lastAudio: () => fb.audio.at(-1),
@@ -259,6 +263,86 @@ describe('full build: exclusive use (T2)', () => {
     expect(env.host.sync()).toBe('main')
     expect(env.fb.pages.slice(pagesBefore)).toContain('rebuild')
     expect(env.lastMain()).toContain('外国語→日本語')
+  })
+
+  it("End whose mic close fails: main's unconfirmed close refuses translation; glasses CLICK on 翻訳 retries the close only", async () => {
+    const env = setup()
+    await settle()
+    await env.main.startSession({ modeId: 'conversation', mic: 'phone' })
+    await settle()
+    env.fb.setFailClose(true)
+    await env.main.end()
+    await settle()
+    expect(env.main.getState().live).toBeNull()
+    expect(env.main.getState().micCloseError).toBe(true)
+    expect(env.fb.lensText()).toContain(STATUS_TEXT.micCloseRetry)
+    const opens = env.fb.audio.filter((a) => a.open).length
+    await expect(env.translate.start('phone')).rejects.toThrow(REFUSAL.micClose)
+    expect(env.running()).toBe(false)
+    expect(env.fb.audio.filter((a) => a.open)).toHaveLength(opens)
+    // Glasses: CLICK on 翻訳 retries the close only (no translation, no open).
+    env.fb.setFailClose(false)
+    await scrollToTranslate(env)
+    env.fb.gesture(OsEventTypeList.CLICK_EVENT)
+    await settle()
+    expect(env.running()).toBe(false)
+    expect(env.fb.audio.filter((a) => a.open)).toHaveLength(opens)
+    expect(env.lastAudio()?.open).toBe(false)
+    expect(env.main.getState().micCloseError).toBe(false)
+    expect(env.main.translationRefusal()).toBeNull()
+    await env.translate.start('phone')
+    expect(env.running()).toBe(true)
+  })
+
+  it('動作チェック whose probe mic close fails: translation refused until the phone 再試行 (close only) succeeds', async () => {
+    const env = setup()
+    await settle()
+    const check = env.main.runSelfCheck().catch(() => {})
+    await settle()
+    env.fb.setFailClose(true)
+    env.main.cancelSelfCheck()
+    await check
+    await settle()
+    expect(env.main.getState().micCloseError).toBe(true)
+    await expect(env.translate.start('phone')).rejects.toThrow(REFUSAL.micClose)
+    const opens = env.fb.audio.filter((a) => a.open).length
+    // Glasses CLICK on a mode while the close is still failing: close retried, no session starts.
+    env.fb.gesture(OsEventTypeList.CLICK_EVENT)
+    await new Promise((r) => setTimeout(r, 2500))
+    await settle()
+    expect(env.main.getState().live).toBeNull()
+    expect(env.fb.audio.filter((a) => a.open)).toHaveLength(opens)
+    expect(env.main.getState().micCloseError).toBe(true)
+    env.fb.setFailClose(false)
+    await env.main.retryMic()
+    expect(env.fb.audio.filter((a) => a.open)).toHaveLength(opens)
+    expect(env.main.getState().micCloseError).toBe(false)
+    expect(env.fb.lensText()).toContain(STATUS_TEXT.micCloseRetry)
+    await env.translate.start('phone')
+    expect(env.running()).toBe(true)
+  })
+
+  it('active STT record deleted while translating: the lens goes back to main Start with 設定が未完了 until settings are fixed', async () => {
+    const env = setup()
+    await startFromGlasses(env)
+    expect(env.running()).toBe(true)
+    const before = env.settings()
+    const from = env.fb.texts.length
+    env.update((s) => deleteRecord(s, 'stt', s.activeSttId ?? ''))
+    await settle()
+    expect(env.running()).toBe(false)
+    expect(env.host.sync()).toBe('main')
+    expect(env.translate.getTranslateState().statusLine).toBe(STATUS_TEXT.settingsMissing)
+    // What the glasses show now (main's page): Start with the reason on its status line.
+    const shown = env.fb.texts.slice(from).map((t) => t.content)
+    expect(shown.some((c) => c.includes('外国語→日本語'))).toBe(true)
+    expect(shown.join('\n')).toContain(STATUS_TEXT.settingsMissing)
+    // Settings fixed → the reason leaves main's Start.
+    const statusId = env.fb.texts.slice(from).find((t) => t.content === STATUS_TEXT.settingsMissing)?.id
+    env.update(() => before)
+    await settle()
+    expect(env.fb.texts.filter((t) => t.id === statusId).at(-1)?.content).not.toBe(STATUS_TEXT.settingsMissing)
+    expect(env.main.translationRefusal()).toBeNull()
   })
 
   it('glasses 翻訳 with incomplete settings: Start stays with 設定が未完了 on the status line', async () => {

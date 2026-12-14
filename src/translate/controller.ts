@@ -55,6 +55,11 @@ export interface TranslateDeps {
   readonly resumeCheckMs?: number
   /** Exclusive use (SPEC §17.3): a refusal text while another run exists, else null. */
   readonly refuse?: () => string | null
+  /**
+   * Full build (SPEC §17.4): the run stopped because the active STT record became unusable. The
+   * lens goes back to main, so main shows the reason on its Start; the phone 翻訳 tab keeps it too.
+   */
+  readonly onSettingsStop?: () => void
 }
 
 export interface TranslateState {
@@ -490,6 +495,8 @@ export class TranslateController implements AppController {
     // Active STT record deleted or left without a usable key/model mid-run: stop everything (no
     // stream keeps a deleted key) and say why (SPEC §16.1).
     if (!r || validateSttRecord(translationSttRecord(r)).length > 0) {
+      // Before stop(): the lens returns to main there, and this renderer is hidden from then on.
+      this.d.onSettingsStop?.()
       await this.stop()
       this.setStatus('settings', { severity: 'error', text: STATUS_TEXT.settingsMissing })
       return

@@ -95,6 +95,11 @@ export interface ControllerState {
   /** null = no session (idle). */
   readonly live: LiveSession | null
   readonly selfCheck: SelfCheckRun | null
+  /**
+   * No session and no 動作チェック, but the last mic close never confirmed (after End / 動作チェック):
+   * capture may still be open. retryMic() retries the close only (SPEC §17.3). Absent = false.
+   */
+  readonly micCloseError?: boolean
   /** Debug log (only filled while 設定 > デバッグログ is on). */
   readonly log: readonly LogLine[]
 }

@@ -91,6 +91,26 @@ export function WarnCard({ children, action }: { children: ComponentChildren; ac
 }
 
 /**
+ * Main's mic close never confirmed while idle (after End / 動作チェック, SPEC §17.3): capture may
+ * still be open. 再試行 retries the close only; until it succeeds translation cannot start.
+ */
+export function MicCloseCard({ onRetry }: { onRetry: () => Promise<void> }) {
+  return (
+    <WarnCard
+      action={
+        <ion-button size="small" fill="clear" data-testid="mic-close-retry" onClick={() => void onRetry()}>
+          再試行
+        </ion-button>
+      }
+    >
+      <span data-testid="mic-close-error">
+        マイクを閉じられませんでした。再試行でマイクだけを閉じ直します（閉じるまで翻訳は開始できません）。
+      </span>
+    </WarnCard>
+  )
+}
+
+/**
  * Ionic error display: `ion-invalid ion-touched` makes ion-input/ion-textarea show `errorText`.
  * Toggled via classList (ref) so Stencil's own host classes (hydrated, ios, …) are never wiped
  * by a `class` attribute write.

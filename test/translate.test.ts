@@ -250,6 +250,22 @@ describe('TranslationEngine', () => {
     expect(e.pairs.every((p) => p.state === 'done')).toBe(true)
   })
 
+  it('a local config failure (LLM record deleted) reserves no daily call and sends nothing', async () => {
+    const { e, t, statuses, used } = engine()
+    t.pre = 'config'
+    e.enqueue(unit(1, 'One.'))
+    await settle()
+    expect(used()).toBe(0)
+    expect(t.calls).toHaveLength(0)
+    expect(e.pairs[0]).toMatchObject({ state: 'failed', note: PAIR_NOTE.failed })
+    expect(statuses.at(-1)).toEqual({ severity: 'error', text: STATUS_TEXT.settingsMissing })
+    t.pre = null
+    e.enqueue(unit(2, 'Two.'))
+    await settle()
+    expect(used()).toBe(1)
+    expect(e.pairs[1]).toMatchObject({ state: 'done' })
+  })
+
   it('daily cap: no request, pair marked, warn status; later units are not sent', async () => {
     const { e, t, statuses } = engine({ cap: 1 })
     e.enqueue(unit(1, 'One.'))

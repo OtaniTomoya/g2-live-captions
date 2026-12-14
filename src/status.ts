@@ -62,6 +62,8 @@ export const STATUS_TEXT = {
   micOff: '■ マイク停止中 タップで再開',
   micError: '▲ マイクを開けません',
   micCloseError: '▲ マイクを閉じられません',
+  /** No session (after End / 動作チェック) and the mic close never confirmed: Start CLICK retries the close (SPEC §17.3). */
+  micCloseRetry: '▲ マイク閉じ失敗 タップで再試行',
   noAudio: '▲ 音声が届いていません',
   settingsMissing: '▲ 設定が未完了（スマホで設定）',
   keyNeeded: '▲ キーを入れ直してください',
@@ -88,6 +90,8 @@ export const REFUSAL = {
   session: '会話セッション中は翻訳を開始できません（終了してから開始してください）',
   translating: '翻訳中は開始できません（翻訳を停止してから開始してください）',
   selfCheck: '動作チェック中は開始できません',
+  /** Main's mic close (after End / 動作チェック) never confirmed: capture may still be open. */
+  micClose: 'マイクを閉じられていません（ホームの再試行で閉じてから開始してください）',
 } as const
 
 /** One status line on the glasses: the refusal without its parenthesised advice. */

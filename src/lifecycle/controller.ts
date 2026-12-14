@@ -324,7 +324,23 @@ export class LifecycleController implements AppController {
   translationRefusal(): string | null {
     if (this.run || this.finalizing) return REFUSAL.session
     if (this.check) return REFUSAL.selfCheck
+    // Main's close after End / 動作チェック never confirmed: translation's own AudioInput does not
+    // know the mic may be open, so it must not open it beside main's capture (SPEC §17.3).
+    if (this.audio.current.kind === 'closeError') return REFUSAL.micClose
     return null
+  }
+
+  /** Idle main whose last mic close never confirmed (SPEC §17.3): Start CLICK / 再試行 retry the close only. */
+  private get idleCloseError(): boolean {
+    return !this.run && !this.finalizing && !this.check && this.audio.current.kind === 'closeError'
+  }
+
+  /**
+   * Translation stopped because the active STT record became unusable (SPEC §17.4): the lens is
+   * main's again, so its Start shows `settingsMissing` until settings are valid (store change rule).
+   */
+  showSettingsMissing(): void {
+    if (!this.run) this.setStatus('settings', { severity: 'error', text: STATUS_TEXT.settingsMissing })
   }
 
   /** A glasses start refused by exclusive use (or translation settings): reason on the Start status line. */
@@ -443,9 +459,21 @@ export class LifecycleController implements AppController {
 
   private changed(): void {
     if (this.disposed) return
+    // Mic status follows the capture state; idle with an unconfirmed close names the retry gesture.
+    const mic = micStatusLine(this.audio.current)
+    const idleClose = this.idleCloseError
+    this.board = report(
+      this.board,
+      'mic',
+      idleClose && mic ? { severity: mic.severity, text: STATUS_TEXT.micCloseRetry } : mic,
+    )
     const picked = pickStatus(this.board)
     this.lens.setStatus(picked?.status.text ?? null)
-    this.state = { ...this.state, live: this.liveState(picked?.status.severity ?? null) }
+    this.state = {
+      ...this.state,
+      live: this.liveState(picked?.status.severity ?? null),
+      micCloseError: idleClose,
+    }
     for (const fn of [...this.listeners]) fn()
   }
 
@@ -762,11 +790,21 @@ export class LifecycleController implements AppController {
     // Guard set before finalizeRun runs: its synchronous part already exposes Start (run = null).
     let settle!: (r: Promise<boolean>) => void
     const p: Promise<boolean> = new Promise<boolean>((r) => (settle = r)).finally(() => {
-      if (this.finalizing === p) this.finalizing = null
+      if (this.finalizing !== p) return
+      this.finalizing = null
+      this.changed() // an unconfirmed close is now idle main activity (SPEC §17.3)
     })
     this.finalizing = p
     settle(this.finalizeRun(run, reason))
     return p
+  }
+
+  /** Glasses Start CLICK while idle with an unconfirmed close: retry the close only, start nothing. */
+  private async retryIdleClose(): Promise<boolean> {
+    if (!this.idleCloseError) return false
+    this.lens.idle()
+    await this.retryClose()
+    return true
   }
 
   private async retryClose(): Promise<boolean> {
@@ -919,7 +957,7 @@ export class LifecycleController implements AppController {
   private onMicState(s: MicState): void {
     this.lens.setFlags({ noInput: s.kind === 'noAudio' })
     if (s.kind !== 'opening') this.log('mic', s.kind)
-    this.setStatus('mic', micStatusLine(s))
+    this.changed()
   }
 
   /** Mid-session mic switch: audio only, STT stream kept (SPEC §10). */
@@ -1286,6 +1324,7 @@ export class LifecycleController implements AppController {
     try {
       switch (e.kind) {
         case 'startSession': {
+          if (await this.retryIdleClose()) return
           try {
             await this.startSession({ modeId: e.modeId, mic: 'glasses' }, 'glasses')
           } catch (err) {
@@ -1326,6 +1365,7 @@ export class LifecycleController implements AppController {
           await this.d.updateSettings((s) => ({ ...s, lensHintSeen: true }))
           return
         case 'startTranslation':
+          if (await this.retryIdleClose()) return
           try {
             await this.d.translation?.start()
           } catch (err) {
@@ -1415,6 +1455,8 @@ export class LifecycleController implements AppController {
       publish(true)
     } finally {
       if (this.check === token) this.check = null
+      // An unconfirmed probe-mic close now counts as idle main activity (status + phone card).
+      this.changed()
     }
   }
 
