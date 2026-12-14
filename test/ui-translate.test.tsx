@@ -1,9 +1,10 @@
 // @vitest-environment happy-dom
 import 'fake-indexeddb/auto'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { parseSettings, SETTINGS_STORAGE_KEY, type Settings } from '../src/config'
 import { AppDB } from '../src/db'
 import { REFUSAL, STATUS_TEXT } from '../src/status'
+import { STT_REASON } from '../src/stt/types'
 import { TranslateController } from '../src/translate/controller'
 import { mountApp } from '../src/ui/app'
 import { FakeController } from '../src/ui/fake-controller'
@@ -95,6 +96,24 @@ describe('full app phone UI: 翻訳 tab', () => {
     expect(await h.db.sessions.count()).toBe(0)
     expect(await h.db.segments.count()).toBe(0)
     expect(await h.db.cues.count()).toBe(0)
+  })
+
+  it('offers a recognition retry only for a recognition error, not a daily counter failure', async () => {
+    const h = await translateHarness()
+    await click($('[data-testid="tr-toggle"]'))
+    await settle()
+    vi.spyOn(h.db.usage, 'put').mockRejectedValueOnce(new Error('private'))
+    const stt = h.stts.at(-1)
+    stt?.final('Good morning.', 'en')
+    await settle(20)
+    expect($('[data-testid="tr-status"]').textContent).toBe(STATUS_TEXT.usageFailed)
+    expect(document.body.textContent).toContain('今日のAI呼び出し 確認できません')
+    expect(document.querySelector('[data-testid="tr-retry"]')).toBeNull()
+    stt?.emit({ type: 'status', status: { kind: 'gaveUp', reason: STT_REASON.gaveUp } })
+    await settle()
+    await click($('[data-testid="tr-retry"]'))
+    expect(stt?.restarted).toBe(1)
+    await h.translate.stop()
   })
 
   it('a stop whose mic close failed: error card with 再試行 (close only), start disabled until it closes', async () => {

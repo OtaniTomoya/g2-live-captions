@@ -21,6 +21,7 @@ import {
   type SessionRow,
   saveMode,
   sessionDetail,
+  takeDailyCall,
   usageOn,
 } from '../src/db'
 import { BUILTIN_MODES, CAPTIONS_ONLY, newCustomMode } from '../src/modes'
@@ -181,6 +182,30 @@ describe('sessions', () => {
 })
 
 describe('usage + delete all', () => {
+  it('a cancelled reservation rolls back even if cancellation arrives while writing', async () => {
+    const controller = new AbortController()
+    db.usage.hook('creating', () => {
+      controller.abort()
+    })
+    await expect(takeDailyCall(db, 0, 1, controller.signal)).rejects.toThrow()
+    expect((await usageOn(db, 0)).llmCalls).toBe(0)
+  })
+
+  it('a corrupt counter cannot grant calls or be replaced by a new allowance', async () => {
+    const day = localDay(0)
+    await db.usage.put({ day, llmCalls: -1, costUsd: 0 })
+    await expect(takeDailyCall(db, 0, 1)).rejects.toThrow()
+    expect((await db.usage.get(day))?.llmCalls).toBe(-1)
+  })
+
+  it('concurrent callers share the last slot and a different day cannot reset it', async () => {
+    const at = new Date(2026, 11, 14, 23, 59).getTime()
+    const slots = await Promise.all(Array.from({ length: 4 }, () => takeDailyCall(db, at, 1)))
+    expect(slots.filter((r) => r.ok)).toHaveLength(1)
+    expect((await takeDailyCall(db, at + 120_000, 1)).ok).toBe(true)
+    expect((await takeDailyCall(db, at, 1)).ok).toBe(false)
+  })
+
   it('accumulates per local day', async () => {
     const t = new Date(2026, 11, 14, 23, 0).getTime()
     await addUsage(db, t, 1, 0.01)

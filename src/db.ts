@@ -311,20 +311,31 @@ export async function addUsage(db: AppDB, at: number, calls: number, costUsd: nu
  * Counts one LLM call for the day of `at` only if the day's count is below `cap`, in one transaction,
  * so concurrent callers (a detached End catch-up, a new session, translation) cannot overshoot.
  */
-export async function takeDailyCall(db: AppDB, at: number, cap: number): Promise<{ ok: boolean; row: UsageRow }> {
-  const day = localDay(at)
+export async function takeDailyCall(
+  db: AppDB,
+  at: number,
+  cap: number,
+  signal?: AbortSignal,
+): Promise<{ ok: boolean; row: UsageRow }> {
   return db.transaction('rw', db.usage, async () => {
-    const cur = (await db.usage.get(day)) ?? { day, llmCalls: 0, costUsd: 0 }
+    signal?.throwIfAborted()
+    const cur = await usageOn(db, at)
+    signal?.throwIfAborted()
     if (cur.llmCalls >= cap) return { ok: false, row: cur }
     const row = { ...cur, llmCalls: cur.llmCalls + 1 }
     await db.usage.put(row)
+    // A cancellation while writing must reject inside the transaction to undo the put.
+    signal?.throwIfAborted()
     return { ok: true, row }
   })
 }
 
 export async function usageOn(db: AppDB, at: number): Promise<UsageRow> {
   const day = localDay(at)
-  return (await db.usage.get(day)) ?? { day, llmCalls: 0, costUsd: 0 }
+  const row = await db.usage.get(day)
+  if (row === undefined) return { day, llmCalls: 0, costUsd: 0 }
+  if (row.day !== day || !Number.isSafeInteger(row.llmCalls) || row.llmCalls < 0) throw new Error('Invalid daily usage')
+  return row
 }
 
 /** データ削除 (I-146): sessions, modes, usage. Settings/keys are cleared by the caller's store. */

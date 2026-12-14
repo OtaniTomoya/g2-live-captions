@@ -167,6 +167,40 @@ describe('TranslateController', () => {
     expect(bad.c.getTranslateState()).toMatchObject({ running: false, statusLine: STATUS_TEXT.settingsMissing })
   })
 
+  it('does not start a fresh in-memory allowance when usage cannot be read or saved', async () => {
+    const s = configured()
+    const { c, stt, transport, db } = setup({ settings: { ...s, caps: { ...s.caps, dailyCalls: 1 } } })
+    await c.start('phone')
+    vi.spyOn(db.usage, 'put').mockRejectedValueOnce(new Error('private usage write error'))
+    stt().final('First.', 'en')
+    await settle()
+    expect(transport.calls).toHaveLength(0)
+    expect(c.getTranslateState()).toMatchObject({
+      statusLine: STATUS_TEXT.usageFailed,
+      running: true,
+      todayCalls: null,
+    })
+    expect(c.getTranslateState().pairs[0]).toMatchObject({
+      state: 'failed',
+      source: 'First.',
+      note: '利用回数を記録できません',
+    })
+    stt().final('Second.', 'en')
+    await settle()
+    expect(transport.calls).toHaveLength(1)
+    expect(c.getTranslateState().todayCalls).toBe(1)
+    expect(c.getTranslateState().statusLine).not.toBe(STATUS_TEXT.usageFailed)
+    vi.spyOn(db.usage, 'get').mockRejectedValueOnce(new Error('private usage read error'))
+    stt().final('Third.', 'en')
+    await settle()
+    expect(c.getTranslateState().statusLine).toBe(STATUS_TEXT.usageFailed)
+    expect(JSON.stringify(c.getTranslateState())).not.toContain('private usage')
+    stt().final('Fourth.', 'en')
+    await settle()
+    expect(c.getTranslateState()).toMatchObject({ statusLine: STATUS_TEXT.llmCapTranslate, todayCalls: 1 })
+    expect(transport.calls).toHaveLength(1)
+  })
+
   it('daily cap from settings: no request past the cap, status shown', async () => {
     const s = configured()
     const { c, stt, transport, db } = setup({ settings: { ...s, caps: { ...s.caps, dailyCalls: 1 } } })
@@ -491,6 +525,11 @@ describe('TranslateController', () => {
 })
 
 describe('testLlmConnection', () => {
+  function usageDB() {
+    const db = new AppDB('tr-test-llm')
+    dbs.push(db)
+    return db
+  }
   const settingsWith = (key: string): { s: Settings; r: LlmRecord } => {
     const base = newLlmRecord('openai', 'r1')
     const r: LlmRecord = { ...editRecordEndpoint(base, base.endpoint.baseUrl, key), model: 'test-model' }
@@ -515,7 +554,7 @@ describe('testLlmConnection', () => {
         { status: 200, headers: { 'content-type': 'application/json' } },
       )
     })
-    const res = await testLlmConnection(r, s, { fetch: fetchFn as unknown as typeof fetch })
+    const res = await testLlmConnection(r, s, { db: usageDB(), fetch: fetchFn as unknown as typeof fetch })
     expect(res).toEqual({ ok: true, message: LLM_TEST_OK })
     expect(urls).toHaveLength(1)
     expect(new URL(urls[0] ?? '').origin).toBe(new URL(r.endpoint.baseUrl).origin)
@@ -524,13 +563,14 @@ describe('testLlmConnection', () => {
 
   it('401 → key message; missing key → no request', async () => {
     const { s, r } = settingsWith(FAKE_LLM_KEY)
+    const db = usageDB()
     const f401 = vi.fn(async () => new Response('{"error":{"message":"bad"}}', { status: 401 }))
-    expect((await testLlmConnection(r, s, { fetch: f401 as unknown as typeof fetch })).message).toBe(
+    expect((await testLlmConnection(r, s, { db, fetch: f401 as unknown as typeof fetch })).message).toBe(
       LLM_FAILURE_MESSAGE.auth,
     )
     const none = settingsWith('')
     const f = vi.fn()
-    const res = await testLlmConnection(none.r, none.s, { fetch: f as unknown as typeof fetch })
+    const res = await testLlmConnection(none.r, none.s, { db, fetch: f as unknown as typeof fetch })
     expect(res.ok).toBe(false)
     expect(f).not.toHaveBeenCalled()
   })

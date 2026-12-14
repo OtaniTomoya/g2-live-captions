@@ -357,6 +357,17 @@ describe('設定 > モード', () => {
 })
 
 describe('費用上限 / データ削除 / 外観', () => {
+  it('shows an unavailable usage counter without displaying a storage exception', async () => {
+    const h = await harness()
+    h.env.nav.selectTab('settings')
+    await settle()
+    vi.spyOn(h.db.usage, 'get').mockRejectedValueOnce(new Error('private usage details'))
+    await click($('[data-testid="nav-caps"]'))
+    await settle()
+    expect($('[data-testid="usage-today"]').textContent).toContain('確認できません')
+    expect(document.body.textContent).not.toContain('private usage details')
+  })
+
   it('cap bounds come from SettingsSchema', () => {
     expect(capError('sessionCalls', '0')).toBe('1〜5000の整数を入力してください')
     expect(capError('sessionCalls', '1.5')).toBeDefined()

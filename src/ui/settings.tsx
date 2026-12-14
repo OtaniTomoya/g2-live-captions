@@ -259,9 +259,10 @@ export function CapsPage() {
     cueMaxTokens: String(settings.caps.cueMaxTokens),
     actionMaxTokens: String(settings.caps.actionMaxTokens),
   }))
-  const [usage, setUsage] = useState<{ llmCalls: number; costUsd: number } | null>(null)
+  const [usage, setUsage] = useState<{ llmCalls: number; costUsd: number } | null | undefined>(undefined)
+  const missing = usage === null ? '確認できません' : '…'
   useEffect(() => {
-    void usageOn(env.store.db, Date.now()).then(setUsage)
+    void usageOn(env.store.db, Date.now()).then(setUsage, () => setUsage(null))
   }, [])
   const errors = Object.fromEntries(CAP_FIELDS.map((f) => [f.key, capError(f.key, vals[f.key])])) as Record<
     CapKey,
@@ -304,12 +305,12 @@ export function CapsPage() {
         <ion-item>
           <ion-label>AI呼び出し</ion-label>
           <ion-note slot="end" data-testid="usage-today">
-            {usage ? `${usage.llmCalls} / ${settings.caps.dailyCalls}回` : '…'}
+            {usage ? `${usage.llmCalls} / ${settings.caps.dailyCalls}回` : missing}
           </ion-note>
         </ion-item>
         <ion-item>
           <ion-label>AI費用（概算）</ion-label>
-          <ion-note slot="end">{usage ? fmtCost(usage.costUsd) : '…'}</ion-note>
+          <ion-note slot="end">{usage ? fmtCost(usage.costUsd) : missing}</ion-note>
         </ion-item>
       </ion-list>
       <ion-list inset={true}>

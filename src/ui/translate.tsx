@@ -137,7 +137,7 @@ export function TranslatePage() {
             }}
           />
         </ion-item>
-        {state.running && sev === 'error' ? (
+        {state.running && state.sttError ? (
           <ion-item button={true} detail={false} onClick={() => void api.retryStt()} data-testid="tr-retry">
             <ion-label color="primary">音声認識に再接続</ion-label>
           </ion-item>
@@ -169,7 +169,7 @@ export function TranslatePage() {
         </ion-list>
       ) : null}
       <Hint>
-        今日のAI呼び出し {state.todayCalls} / {settings.caps.dailyCalls}回
+        今日のAI呼び出し {state.todayCalls ?? '確認できません'} / {settings.caps.dailyCalls}回
         {llm ? `　AI: ${llm.label}${llm.model ? `（${llm.model}）` : ''}` : ''}
         {stt ? `　音声認識: ${stt.label}` : ''}
       </Hint>

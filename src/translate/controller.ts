@@ -74,7 +74,8 @@ export interface TranslateState {
   readonly pendingSource: string
   readonly statusLine: string
   readonly statusSeverity: Severity | null
-  readonly todayCalls: number
+  readonly sttError: boolean
+  readonly todayCalls: number | null
 }
 
 /** Longest wait for the start-up page before opening the mic anyway (mic error shows then). */
@@ -115,8 +116,7 @@ export class TranslateController implements AppController {
   /** True while start() waits for the glasses page: STT/mic changes are left to start(). */
   private awaitingPage = false
   private partial = ''
-  private todayCalls = 0
-  private memCalls: { day: string; n: number } = { day: '', n: 0 }
+  private todayCalls: number | null = null
   private stt: SttEngine | null = null
   private sttRecordKey = ''
   private sttGen = 0
@@ -143,7 +143,7 @@ export class TranslateController implements AppController {
     const transport = d.transport ?? createLlmTransport(d.getSettings)
     this.engine = new TranslationEngine({
       transport,
-      reserveCall: () => this.reserveCall(),
+      reserveCall: (signal) => this.reserveCall(signal),
       maxTokens: () => d.getSettings().caps.actionMaxTokens,
       onChange: () => this.changed(),
       onStatus: (s) => this.setStatus('llm', s),
@@ -214,6 +214,7 @@ export class TranslateController implements AppController {
       pendingSource: this.units.pendingText,
       statusLine: picked?.status.text ?? '',
       statusSeverity: picked?.status.severity ?? null,
+      sttError: this.board.stt?.severity === 'error',
       todayCalls: this.todayCalls,
     }
   }
@@ -559,29 +560,29 @@ export class TranslateController implements AppController {
   // ---- daily cap (SPEC §16.1) ----
 
   private async refreshUsage(): Promise<void> {
+    const before = this.reserveChain
     try {
-      this.todayCalls = (await usageOn(this.d.db, this.now())).llmCalls
-      this.changed()
+      const { llmCalls } = await usageOn(this.d.db, this.now())
+      if (before !== this.reserveChain || this.disposed) return
+      this.todayCalls = llmCalls
     } catch {
-      // IndexedDB unavailable: in-memory counting only.
+      if (before !== this.reserveChain || this.disposed) return
+      this.todayCalls = null
     }
+    this.changed()
   }
 
-  private reserveCall(): Promise<boolean> {
+  private reserveCall(signal: AbortSignal): Promise<boolean> {
     const p = this.reserveChain.then(async () => {
-      const now = this.now()
+      if (signal.aborted) return false
       const cap = this.d.getSettings().caps.dailyCalls
       try {
-        const r = await takeDailyCall(this.d.db, now, cap)
-        this.todayCalls = r.row.llmCalls
+        const r = await takeDailyCall(this.d.db, this.now(), cap, signal)
+        if (!signal.aborted) this.todayCalls = r.row.llmCalls
         return r.ok
-      } catch {
-        const day = new Date(now).toDateString()
-        if (this.memCalls.day !== day) this.memCalls = { day, n: 0 }
-        if (this.memCalls.n >= cap) return false
-        this.memCalls.n++
-        this.todayCalls = this.memCalls.n
-        return true
+      } catch (e) {
+        if (!signal.aborted) this.todayCalls = null
+        throw e
       }
     })
     this.reserveChain = p.catch(() => {})
@@ -591,7 +592,10 @@ export class TranslateController implements AppController {
   // ---- AppController (settings screens) ----
 
   async testLlm(record: LlmRecord): Promise<TestResult> {
-    const r = await (this.d.testLlm ?? testLlmConnection)(record, this.d.getSettings())
+    const r = await (this.d.testLlm ?? testLlmConnection)(record, this.d.getSettings(), {
+      db: this.d.db,
+      now: this.now,
+    })
     if (!r.ok) return { ok: false, message: r.message }
     return r.note ? { ok: true, message: r.message, note: r.note } : { ok: true, message: r.message }
   }

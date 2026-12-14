@@ -1,5 +1,7 @@
-import { describe, expect, it, vi } from 'vitest'
+import 'fake-indexeddb/auto'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { editRecordEndpoint, type LlmRecord, newLlmRecord, parseSettings, type Settings } from '../src/config'
+import { AppDB, usageOn } from '../src/db'
 import {
   LLM_EFFORT_UNSUPPORTED,
   LLM_FAILURE_MESSAGE,
@@ -8,6 +10,14 @@ import {
   testLlmConnection,
 } from '../src/llm/check'
 import { FAKE_LLM_KEY } from './helpers/ui'
+
+let db: AppDB
+beforeEach(() => {
+  db = new AppDB('test-llm-check')
+})
+afterEach(async () => {
+  await db.delete()
+})
 
 const settingsWith = (key: string): { s: Settings; r: LlmRecord } => {
   const base = newLlmRecord('openai', 'r1')
@@ -28,6 +38,25 @@ const chatOk = (content: string) =>
   )
 
 describe('testLlmConnection (SPEC §8)', () => {
+  it('guards the provider test after preflight with the same persistent daily cap', async () => {
+    const { s, r } = settingsWith(FAKE_LLM_KEY)
+    const settings = { ...s, caps: { ...s.caps, dailyCalls: 1 } }
+    const fetch = vi.fn(async () => chatOk('OK'))
+    const opts = { db, fetch, now: () => 0 }
+    const write = vi.spyOn(db.usage, 'put').mockRejectedValueOnce(new Error('private details'))
+    await testLlmConnection(settingsWith('').r, settings, opts)
+    expect(write).not.toHaveBeenCalled()
+    expect(await testLlmConnection(r, settings, opts)).toEqual({
+      ok: false,
+      message: expect.stringContaining('利用回数'),
+    })
+    expect(fetch).not.toHaveBeenCalled()
+    expect((await testLlmConnection(r, settings, opts)).ok).toBe(true)
+    expect((await testLlmConnection(r, settings, opts)).message).toBe(LLM_FAILURE_MESSAGE.cap)
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect((await usageOn(db, 0)).llmCalls).toBe(1)
+  })
+
   it('one tiny request to the record origin only, key in the header; an unsaved record works', async () => {
     const { s, r } = settingsWith(FAKE_LLM_KEY)
     const seen: { url: string; auth: string; body: Record<string, unknown> }[] = []
@@ -39,7 +68,7 @@ describe('testLlmConnection (SPEC §8)', () => {
       })
       return chatOk('OK')
     })
-    expect(await testLlmConnection(r, s, { fetch: fetchFn as unknown as typeof fetch })).toEqual({
+    expect(await testLlmConnection(r, s, { db, fetch: fetchFn as unknown as typeof fetch })).toEqual({
       ok: true,
       message: LLM_TEST_OK,
     })
@@ -52,15 +81,15 @@ describe('testLlmConnection (SPEC §8)', () => {
   it('empty answer counts as reachable; 401 → key message; missing key → no request', async () => {
     const { s, r } = settingsWith(FAKE_LLM_KEY)
     const empty = vi.fn(async () => chatOk(''))
-    expect((await testLlmConnection(r, s, { fetch: empty as unknown as typeof fetch })).ok).toBe(true)
+    expect((await testLlmConnection(r, s, { db, fetch: empty as unknown as typeof fetch })).ok).toBe(true)
     const f401 = vi.fn(async () => new Response('{"error":{"message":"bad"}}', { status: 401 }))
-    expect(await testLlmConnection(r, s, { fetch: f401 as unknown as typeof fetch })).toEqual({
+    expect(await testLlmConnection(r, s, { db, fetch: f401 as unknown as typeof fetch })).toEqual({
       ok: false,
       message: LLM_FAILURE_MESSAGE.auth,
     })
     const none = settingsWith('')
     const f = vi.fn()
-    const res = await testLlmConnection(none.r, none.s, { fetch: f as unknown as typeof fetch })
+    const res = await testLlmConnection(none.r, none.s, { db, fetch: f as unknown as typeof fetch })
     expect(res).toEqual({ ok: false, message: LLM_FAILURE_MESSAGE.noKey })
     expect(f).not.toHaveBeenCalled()
   })
@@ -75,7 +104,7 @@ describe('testLlmConnection (SPEC §8)', () => {
           })
         : chatOk('OK'),
     )
-    expect(await testLlmConnection(r, s, { fetch: fetchFn as unknown as typeof fetch })).toEqual({
+    expect(await testLlmConnection(r, s, { db, fetch: fetchFn as unknown as typeof fetch })).toEqual({
       ok: true,
       message: LLM_TEST_OK,
       note: LLM_EFFORT_UNSUPPORTED,

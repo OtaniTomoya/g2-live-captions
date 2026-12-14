@@ -91,12 +91,14 @@ export interface EndMinutesJob {
   readonly recent: readonly ParsedMinute[]
 }
 
+type ReservationFailure = LlmFailure | 'usage'
+
 export type CueEvent =
   /** Automatic cue; quiet = phone/history only (cue state 控えめ). */
   | { readonly type: 'cue'; readonly cue: LensCue; readonly quiet: boolean; readonly at: number }
   /** Quick action / 要約 result: first with streaming=true and empty text, then updates, last streaming=false. */
   | { readonly type: 'action'; readonly cue: LensCue }
-  | { readonly type: 'actionFailed'; readonly id: string; readonly reason: LlmFailure }
+  | { readonly type: 'actionFailed'; readonly id: string; readonly reason: ReservationFailure }
   /** LLM status for the `llm` source of the status board (null = clear). */
   | { readonly type: 'status'; readonly status: Status | null }
   /** For checkpoints (SessionState.summary / lastRecapAt). */
@@ -190,6 +192,9 @@ function blockText(use: EngineUse, b: BlockReason): string {
 
 export class DailyUsageError extends Error {}
 
+/** A fold that never reached the model. The reservation already reported the reason. */
+class FoldDenied extends Error {}
+
 export class CueEngine {
   private readonly now: () => number
   private readonly timers: Timers
@@ -240,7 +245,7 @@ export class CueEngine {
   private blocks: Record<EngineUse, BlockReason | null> = { ...NO_BLOCKS }
   /** Bumped on settingsChanged(); auth/config results of older requests neither block nor unblock. */
   private settingsRev = 0
-  private capped = false
+  private limit: 'cap' | 'usage' | null = null
   private contextDropped = false
   private streaming = false
   private lastStatus = ''
@@ -297,7 +302,8 @@ export class CueEngine {
     this.lastStartAt = Number.NEGATIVE_INFINITY
     this.failures = 0
     this.blocks = { ...NO_BLOCKS }
-    this.capped = this.contextDropped = this.streaming = false
+    this.limit = null
+    this.contextDropped = this.streaming = false
     this.recent = []
     this.pushStatus()
   }
@@ -375,7 +381,7 @@ export class CueEngine {
    * on, summary not blocked, cue state not off, session cap left, ≥ END_MINUTES_MIN_CHARS).
    */
   endMinutesJob(): EndMinutesJob | null {
-    if (!this.started || this.sessionId === null || !this.mode || !this.foldAllowed || this.capped) return null
+    if (!this.started || this.sessionId === null || !this.mode || !this.foldAllowed || this.limit === 'cap') return null
     if (this.sessionCalls >= this.deps.caps().sessionCalls) return null
     const lines = [...this.backlogLines(this.backlog), ...this.ctx.entriesAfter(this.minutesThroughAt)]
     if (lines.reduce((n, e) => n + e.text.length, 0) < END_MINUTES_MIN_CHARS) return null
@@ -639,7 +645,7 @@ export class CueEngine {
       while (this.questions.length > QUESTION_QUEUE_MAX) this.questions.pop()
     }
     const work = async () => {
-      if (!(await this.reserve('cue', 'cues'))) return restore()
+      if (await this.reserve('cue', 'cues', ac.signal)) return restore()
       if (g !== this.gen || ac.signal.aborted) return restore()
       recapThrough = this.ctx.lastSeq
       const call = {
@@ -742,42 +748,40 @@ export class CueEngine {
    * Bound to the session that asked: once it ends (also during the usage-store awaits) the
    * reservation fails without touching the next session's counters or status.
    */
-  private reserve(kind: LlmKind, use: EngineUse): Promise<boolean> {
+  private reserve(kind: LlmKind, use: EngineUse, signal: AbortSignal): Promise<ReservationFailure | null> {
     const g = this.gen
-    const run = async (): Promise<boolean> => {
-      if (g !== this.gen) return false
+    const cancelled = () => g !== this.gen || signal.aborted
+    const deny = (reason: 'cap' | 'usage') => {
+      this.limit = reason
+      this.pushStatus()
+      return reason
+    }
+    const run = async (): Promise<ReservationFailure | null> => {
+      if (cancelled()) return 'aborted'
       const pre = this.deps.transport.preflight(use)
       if (pre !== null) {
         this.fail(kind, use, new LlmError(pre))
-        return false
+        return pre
       }
       const caps = this.deps.caps()
-      if (this.sessionCalls >= caps.sessionCalls) return this.setCapped(true)
-      const t = this.now()
+      if (this.sessionCalls >= caps.sessionCalls) return deny('cap')
+      let taken: boolean
       try {
-        const taken = (await takeDailyCall(this.deps.db, t, caps.dailyCalls)).ok
-        if (g !== this.gen) return false
-        if (!taken) return this.setCapped(true)
+        taken = (await takeDailyCall(this.deps.db, this.now(), caps.dailyCalls, signal)).ok
       } catch {
-        // Usage store unavailable: the session cap still bounds cost.
+        return cancelled() ? 'aborted' : deny('usage')
       }
-      if (g !== this.gen) return false
+      if (cancelled()) return 'aborted'
+      if (!taken) return deny('cap')
+      this.limit = null
       this.sessionCalls++
       this.deps.emit({ type: 'usage', sessionCalls: this.sessionCalls })
-      this.setCapped(false)
-      return true
+      this.pushStatus()
+      return null
     }
     const p = this.chain.then(run, run)
     this.chain = p.catch(() => false)
     return p
-  }
-
-  private setCapped(on: boolean): false | true {
-    if (this.capped !== on) {
-      this.capped = on
-      this.pushStatus()
-    }
-    return !on
   }
 
   /** `rev` = settingsRev when the request was sent; a block from obsolete settings is ignored. */
@@ -802,8 +806,9 @@ export class CueEngine {
       const b = this.blocks[use]
       if (b) return { severity: 'error', text: blockText(use, b) }
     }
+    if (this.limit === 'usage') return { severity: 'error', text: STATUS_TEXT.usageFailed }
     if (this.failures >= FAILS_FOR_ERROR) return { severity: 'error', text: STATUS_TEXT.llmError }
-    if (this.capped) return { severity: 'warn', text: STATUS_TEXT.llmCap }
+    if (this.limit === 'cap') return { severity: 'warn', text: STATUS_TEXT.llmCap }
     if (this.failures > 0) return { severity: 'warn', text: STATUS_TEXT.llmError }
     if (this.contextDropped) return { severity: 'warn', text: STATUS_TEXT.llmContextLost }
     if (this.streaming) return { severity: 'info', text: STATUS_TEXT.llmAnswering }
@@ -848,7 +853,7 @@ export class CueEngine {
     this.folding = ac
     const rev = this.settingsRev
     const work = async () => {
-      if (!(await this.reserve('summary', 'summary'))) throw new LlmError('cap')
+      if (await this.reserve('summary', 'summary', ac.signal)) throw new FoldDenied()
       if (g !== this.gen || ac.signal.aborted) throw new LlmError('aborted')
       const raw = await this.deps.transport.complete(
         {
@@ -882,7 +887,7 @@ export class CueEngine {
         (e) => {
           if (this.folding === ac) this.folding = null
           if (g !== this.gen) return
-          if (!(e instanceof LlmError && e.reason === 'cap')) this.fail('summary', 'summary', e, rev())
+          if (!(e instanceof FoldDenied)) this.fail('summary', 'summary', e, rev())
           this.foldRetryAt = this.now() + FOLD_RETRY_MS
           this.hardCap()
         },
@@ -908,7 +913,7 @@ export class CueEngine {
     this.folding = ac
     let rev = this.settingsRev
     const work = async () => {
-      if (!(await this.reserve('summary', 'summary'))) throw new LlmError('cap')
+      if (await this.reserve('summary', 'summary', ac.signal)) throw new FoldDenied()
       if (g !== this.gen || ac.signal.aborted) throw new LlmError('aborted')
       rev = this.settingsRev
       // Minutes only from buffer lines; a since-recap summary merge stays a plain fold (SPEC §18.2).
@@ -967,13 +972,14 @@ export class CueEngine {
     const base = { id, kind: 'action' as const, label, trigger: '' }
     // 要約 runs on the summary AI, quick actions on the actions AI (SPEC §8.1).
     const use: EngineUse = kind === 'summary' ? 'summary' : 'actions'
-    const failed = (reason: LlmFailure) => {
+    const failed = (reason: ReservationFailure) => {
       if (g === this.gen) this.deps.emit({ type: 'actionFailed', id, reason })
     }
     let rev = this.settingsRev
     try {
       // Inside try: a rejected/cancelled replacement still clears action state in finally.
-      if (!(await this.reserve('action', use))) return failed(this.capped ? 'cap' : (this.blocks[use] ?? 'config'))
+      const denied = await this.reserve('action', use, ac.signal)
+      if (denied) return failed(denied)
       if (g !== this.gen || ac.signal.aborted) return failed('aborted')
       this.streaming = true
       this.pushStatus()
