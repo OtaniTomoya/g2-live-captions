@@ -1,0 +1,178 @@
+import { activeStt, llmForUse, validateSettings } from '../config'
+import type { Pair } from '../translate/engine'
+import { PAIR_NOTE } from '../translate/engine'
+import { shownIndex } from '../translate/lens'
+import { Hint, Page, WarnCard } from './common'
+import { errorText, useData, useEnv, useTranslate } from './env'
+import { MicSegment } from './home'
+import { ProviderListPage } from './providers-ui'
+
+/** 翻訳 tab (SPEC §16.3, §17.5). Settings live in the main 設定 tab. */
+
+const DIRECTION_LABEL = { 'ja-en': '日→英', 'x-ja': '→日' } as const
+
+function pairTranslation(p: Pair): { text: string; muted: boolean } {
+  if (p.state === 'failed') return { text: p.note || PAIR_NOTE.failed, muted: true }
+  if (p.translation === '')
+    return { text: p.state === 'cancelled' ? p.note || '（停止しました）' : '翻訳中…', muted: true }
+  return { text: p.translation, muted: false }
+}
+
+export function TranslatePage() {
+  const env = useEnv()
+  const { settings } = useData()
+  const { api, state } = useTranslate()
+  const issues = validateSettings(settings, 'translate')
+  const llm = llmForUse(settings, 'translate')
+  const stt = activeStt(settings)
+  const pairs = state.pairs
+  const shown = pairs[shownIndex(pairs)]
+  const live = [state.pendingSource, state.partial].filter((t) => t.trim() !== '').join(' ')
+  const sev = state.statusSeverity
+
+  const toggle = async () => {
+    try {
+      if (state.running) await api.stop()
+      else await api.start('phone')
+    } catch (e) {
+      env.overlays.toast(errorText(e, env), 'danger')
+    }
+  }
+
+  return (
+    <Page title="翻訳" large={true}>
+      <div class="lens" data-testid="tr-lens">
+        <div class="lens-row">
+          {state.running ? <span class="live-dot" /> : null}
+          <div class={`lens-status grow ${sev ?? ''}`} data-testid="tr-status">
+            {state.statusLine || (state.running ? '翻訳中' : '停止中')}
+          </div>
+          <span class="lens-clock">{state.mic === 'glasses' ? 'グラスのマイク' : 'スマホのマイク'}</span>
+        </div>
+        {shown ? (
+          <div class="tr-shown" data-testid="tr-shown">
+            <div class="lens-sub">{shown.source}</div>
+            <div class="tr-big">{pairTranslation(shown).text}</div>
+          </div>
+        ) : (
+          <div class="lens-sub" style={{ marginTop: '10px' }}>
+            外国語は日本語に、日本語は英語に翻訳してグラスに出します。
+          </div>
+        )}
+        {live ? (
+          <div class="lens-sub tr-live" data-testid="tr-live">
+            {live}
+          </div>
+        ) : null}
+      </div>
+      {state.closeError ? (
+        <WarnCard
+          action={
+            <ion-button
+              size="small"
+              fill="clear"
+              data-testid="tr-retry-close"
+              onClick={() => void api.stop().catch((e) => env.overlays.toast(errorText(e, env), 'danger'))}
+            >
+              再試行
+            </ion-button>
+          }
+        >
+          <span data-testid="tr-close-error">
+            マイクを閉じられませんでした。再試行でマイクだけを閉じ直します（閉じるまで翻訳もセッションも開始できません）。
+          </span>
+        </WarnCard>
+      ) : null}
+      {!state.bridge ? (
+        <WarnCard>Evenアプリの中で開くと、グラスとマイクが使えます。</WarnCard>
+      ) : issues.length > 0 ? (
+        <WarnCard
+          action={
+            <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
+              <ion-button
+                size="small"
+                fill="clear"
+                data-testid="tr-setup-llm"
+                onClick={() => env.nav.push(<ProviderListPage kind="llm" />)}
+              >
+                AIを設定
+              </ion-button>
+              <ion-button
+                size="small"
+                fill="clear"
+                data-testid="tr-setup-stt"
+                onClick={() => env.nav.push(<ProviderListPage kind="stt" />)}
+              >
+                音声認識を設定
+              </ion-button>
+            </div>
+          }
+        >
+          {issues[0]?.message ?? '設定が未完了です'}
+        </WarnCard>
+      ) : null}
+      <div class="start-wrap">
+        <ion-button
+          expand="block"
+          color={state.running ? 'danger' : 'primary'}
+          disabled={state.busy || (!state.running && (state.closeError || issues.length > 0 || !state.bridge))}
+          onClick={toggle}
+          data-testid="tr-toggle"
+        >
+          {state.busy ? <ion-spinner name="crescent" /> : state.running ? '翻訳を停止' : '翻訳を開始'}
+        </ion-button>
+      </div>
+      <ion-list inset={true}>
+        <ion-list-header>
+          <ion-label>マイク</ion-label>
+        </ion-list-header>
+        <ion-item lines="none">
+          <MicSegment
+            value={state.mic}
+            onChange={(mic) => {
+              void env.store
+                .update((s) => ({ ...s, mic }))
+                .catch((e) => env.overlays.toast(errorText(e, env), 'danger'))
+              void api.setMic(mic).catch((e) => env.overlays.toast(errorText(e, env), 'danger'))
+            }}
+          />
+        </ion-item>
+        {state.running && sev === 'error' ? (
+          <ion-item button={true} detail={false} onClick={() => void api.retryStt()} data-testid="tr-retry">
+            <ion-label color="primary">音声認識に再接続</ion-label>
+          </ion-item>
+        ) : null}
+      </ion-list>
+      <Hint>
+        グラスでは開始画面で ∨
+        を押して「翻訳」を選び、・（タップ）で開始、‥（ダブルタップ）で停止、長押しで音声認識に再接続します。翻訳の内容は保存しません。会話セッション中や動作チェック中は翻訳を開始できません。
+      </Hint>
+      {pairs.length > 0 ? (
+        <ion-list inset={true} data-testid="tr-pairs">
+          <ion-list-header>
+            <ion-label>翻訳（新しい順）</ion-label>
+          </ion-list-header>
+          {[...pairs].reverse().map((p) => {
+            const t = pairTranslation(p)
+            return (
+              <ion-item key={p.id} data-pair={p.id}>
+                <ion-label class="ion-text-wrap">
+                  <div class="tr-src">
+                    <span class="cue-label">{DIRECTION_LABEL[p.direction]}</span>
+                    {p.source}
+                  </div>
+                  <div class={t.muted ? 'tr-text muted' : 'tr-text'}>{t.text}</div>
+                </ion-label>
+              </ion-item>
+            )
+          })}
+        </ion-list>
+      ) : null}
+      <Hint>
+        今日のAI呼び出し {state.todayCalls} / {settings.caps.dailyCalls}回
+        {llm ? `　AI: ${llm.label}${llm.model ? `（${llm.model}）` : ''}` : ''}
+        {stt ? `　音声認識: ${stt.label}` : ''}
+      </Hint>
+    </Page>
+  )
+}

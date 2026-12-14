@@ -1,0 +1,1722 @@
+import type { EvenHubEvent } from '@evenrealities/even_hub_sdk'
+import { AudioInput, bridgeMic, MIC_CHECK_MESSAGE, MicCheck, type MicState, micStatusLine } from '../audio/input'
+import {
+  activeStt,
+  type LlmRecord,
+  type MicSource,
+  redact,
+  type Settings,
+  type SttRecord,
+  validateSettings,
+  validateSttRecord,
+} from '../config'
+import { FOLD_AT } from '../cues/context'
+import { CueEngine, type CueEvent, type LensCue } from '../cues/engine'
+import { clockContext, cueSystemPrompt, cueUserPrompt, cueWireSchema, enabledTypes, parseCue } from '../cues/prompts'
+import {
+  type AppDB,
+  addUsage,
+  appendCues,
+  appendSegments,
+  type CueRow,
+  type CueState,
+  checkpoint,
+  createSession,
+  finalizeSession,
+  heartbeat,
+  lastAlive,
+  persists,
+  recoverSessions,
+  type SegmentRow,
+  type SessionState,
+  sessionDetail,
+  usageOn,
+} from '../db'
+import type { HistoryItem } from '../glasses/frame'
+import { type LensInput, toLensInput } from '../glasses/input'
+import { GlassesRenderer, type LensBridge } from '../glasses/renderer'
+import { actionsMenu, type Effect } from '../glasses/screen'
+import { LLM_FAILURE_MESSAGE, testLlmConnection } from '../llm/check'
+import { createLlmTransport, LlmError, type LlmTransport } from '../llm/client'
+import {
+  BUILTIN_MODES,
+  CAPTIONS_ONLY,
+  hasEnabledCues,
+  isCaptionsOnly,
+  type Mode,
+  startOrder,
+  TRANSLATE_ENTRY,
+} from '../modes'
+import {
+  glassesRefusal,
+  pickStatus,
+  REFUSAL,
+  report,
+  STATUS_TEXT,
+  type Status,
+  type StatusBoard,
+  type StatusSource,
+} from '../status'
+import { STT_CHECK_MS, SttCheck, sttStatusLine } from '../stt/check'
+import { createDeepgramStt, testSttConnection } from '../stt/deepgram'
+import type { PcmFrame, SttEngine, SttEvent, SttStatus } from '../stt/types'
+import { type Segment, TranscriptStore, toSegmentRow } from '../transcript/store'
+import { START_ERROR as TRANSLATE_START_ERROR } from '../translate/controller'
+import type {
+  AppController,
+  ControllerState,
+  LiveCue,
+  LiveLine,
+  LivePhase,
+  LiveSession,
+  LogLine,
+  MicFailure,
+  SelfCheckStage,
+  SelfCheckStageId,
+  StartOptions,
+  TestResult,
+  UiCueState,
+} from '../ui/controller'
+import { LensDriver, type LensSession } from './lens'
+
+/**
+ * Real AppController (SPEC §4, §10, §11): wires mic → STT → TranscriptStore → cue engine → lens
+ * and phone, persists sessions in Dexie (checkpoints, restore offer, idempotent finalization) and
+ * owns every recovery path (page wait, stale runs, settings changes, foreground resume).
+ */
+
+export interface SessionBridge extends LensBridge {
+  audioControl(open: boolean, source?: never): Promise<boolean>
+  onEvenHubEvent(cb: (e: EvenHubEvent) => void): () => void
+  shutDownPageContainer(exitMode?: number): Promise<boolean>
+}
+
+export type SttFactory = (record: SttRecord, emit: (e: SttEvent) => void) => SttEngine
+
+export interface LifecycleDeps {
+  readonly bridge: SessionBridge
+  readonly db: AppDB
+  readonly getSettings: () => Settings
+  readonly updateSettings: (fn: (s: Settings) => Settings) => Promise<void>
+  readonly getModes: () => readonly Mode[]
+  /** Store change notifications (settings, modes, sessions). */
+  readonly subscribe: (fn: () => void) => () => void
+  readonly sttFactory?: SttFactory
+  readonly transport?: LlmTransport
+  readonly now?: () => number
+  /** Lens write pacing (tests pass 0). */
+  readonly textIntervalMs?: number
+  readonly imageIntervalMs?: number
+  readonly testStt?: typeof testSttConnection
+  readonly testLlm?: typeof testLlmConnection
+  readonly resumeCheckMs?: number
+  readonly pageWaitMs?: number
+  readonly timeZone?: string
+  /** After a finalization reached Dexie (session list refresh for glasses / system exits). */
+  readonly onFinalized?: () => void
+  /**
+   * Session context for a new non-captions session (SPEC §6.1): read once at start, saved with the
+   * session. Stage 2 = calendar event (P1, not built); absent = empty (this build).
+   */
+  readonly sessionContext?: (mode: Mode) => string
+  /** Full build (SPEC §17): 翻訳 is the last glasses Start entry; exclusive use with translation. */
+  readonly translation?: {
+    /** Glasses Start CLICK on 翻訳; rejects with a user-facing text when refused. */
+    start(): Promise<void>
+    /** A translation run exists (incl. starting/stopping). */
+    active(): boolean
+  }
+}
+
+/** Longest wait for the start-up page before opening the mic anyway (mic error shows then). */
+export const PAGE_WAIT_MS = 5000
+/** On foreground, an `on` mic with no frame within this window is treated as stalled. */
+export const RESUME_CHECK_MS = 1500
+/** Checkpoint debounce: segments/state reach Dexie at most this long after they change (SPEC §10). */
+export const CHECKPOINT_MS = 2000
+/** Liveness write while recording (SPEC §10): at most this long without a write to the row. */
+export const HEARTBEAT_MS = 60_000
+/** No frames for this long before a foreground reopen = a recording gap (same as §5.7 no-input). */
+export const GAP_MIN_MS = 3000
+export const CUE_PAUSE_MS = 10 * 60_000
+const LOG_MAX = 200
+const SELF_CHECK_POLL_MS = 100
+/** Unsaved segment rows kept for retry after failed writes (oldest dropped beyond this). */
+const PENDING_MAX = 10_000
+/** A refused glasses start shows its reason on the Start status line this long (SPEC §17.3). */
+export const REFUSAL_STATUS_MS = 5000
+
+export const START_ERROR = {
+  settings: '設定が未完了です。設定タブで接続先とキーを確認してください',
+  mode: 'モードが見つかりません',
+  busy: 'セッションが進行中です',
+  selfCheck: '動作チェック中は開始できません',
+  save: '会話を保存できません。スマホの空き容量を確認してください',
+} as const
+
+/** End rejected: finals could not be written (SPEC §10); the row is kept, not deleted as empty. */
+export const SAVE_ERROR = '保存できなかった発言があります。スマホの空き容量を確認してください'
+
+export const SELF_CHECK_TEXT = {
+  phrase: 'きょうは いい てんき ですね',
+  busy: 'セッション中は動作チェックできません',
+  settingsFix: '設定タブで接続先とキーを入力してください',
+  glasses: 'グラスに表示できません',
+  glassesFix: 'Evenアプリでグラスが接続されているか確認してください',
+  sttOk: (text: string) => `「${text}」を認識しました`,
+  llmOk: 'AIから正しい形式の応答がありました',
+} as const
+
+export const MIC_FAILURE = {
+  open: 'マイクを開けません',
+  close: 'マイクを閉じられません',
+  fixGlasses: 'グラスの接続を確認するか、スマホのマイクに切り替えてください',
+  fixPhone: 'マイクの使用が許可されているか確認するか、グラスのマイクに切り替えてください',
+  fixClose: 'もう一度お試しください',
+} as const
+
+const defaultSttFactory: SttFactory = (record, emit) => createDeepgramStt(record, emit)
+
+function sttKey(r: SttRecord | undefined): string {
+  return r ? JSON.stringify([r.id, r.endpoint, r.model, r.languageMode, r.pinnedLanguage]) : ''
+}
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
+
+interface Run {
+  readonly id: string
+  readonly mode: Mode
+  /** SPEC §6.1; persisted in SessionState.prepNote (field name kept for stored rows). */
+  readonly sessionContext: string
+  readonly startedAt: number
+  readonly persisted: boolean
+  readonly transcript: TranscriptStore
+  phase: LivePhase
+  mic: MicSource
+  cueState: CueState
+  cuePausedUntil: number | null
+  recordingDesired: boolean
+  cues: LiveCue[]
+  /** Engine cue/action id → phone cue id. */
+  readonly cueIds: Map<string, number>
+  llmCalls: number
+  summary: string
+  lastRecapAt: number | null
+  gaps: { from: number; to: number }[]
+  /** Restored after process loss and not resumed yet: first resume re-picks the mic. */
+  restored: boolean
+  /** When recording stopped without the user's pause (abnormal exit / process loss): gap start. */
+  interruptedAt: number | null
+  pendingRows: SegmentRow[]
+  /** Cue rows not saved yet (SPEC §10): retried with segments; End needs them written. */
+  pendingCues: CueRow[]
+  /** Cue engine started for this run (an abnormal exit during the start's row write skips it). */
+  engineStarted?: boolean
+  dirty: boolean
+  flushTimer: ReturnType<typeof setTimeout> | null
+  /** Time of the last write attempt to the session row (flush or heartbeat). */
+  lastWriteAt: number
+  heartbeatTimer: ReturnType<typeof setTimeout> | null
+}
+
+export class LifecycleController implements AppController {
+  private readonly listeners = new Set<() => void>()
+  private state: ControllerState = { live: null, selfCheck: null, log: [] }
+  private board: StatusBoard = {}
+  private run: Run | null = null
+  /** End in progress (SPEC §10): Start waits and repeated Ends share its result until saving settles. */
+  private finalizing: Promise<boolean> | null = null
+  /** Open データ削除 holds (SPEC §11): starts of every kind are refused while > 0. */
+  private startHolds = 0
+  /** In-flight live mic switch: same-target calls join it; `prev` is the source confirmed before it. */
+  private micSwitch: { run: Run; prev: MicSource; done: Promise<void> } | null = null
+  private runGen = 0
+  private awaitingPage = false
+  /** Active STT record unusable mid-run: STT and mic are down until settings are fixed. */
+  private sttBlocked = false
+  private stt: SttEngine | null = null
+  private sttGen = 0
+  private sttRecordKey = ''
+  private sttKind: SttStatus['kind'] = 'idle'
+  private lastFrameAt = -1
+  private restoring = false
+  private seq = 0
+  private writes: Promise<unknown> = Promise.resolve()
+  private recovering: Promise<void> | null = null
+  private check: { cancelled: boolean; readonly abort: AbortController } | null = null
+  private checkRun: Promise<void> | null = null
+  private micFail: { state: MicState; value: MicFailure | null } | null = null
+  private checkSink: ((f: PcmFrame) => void) | null = null
+  /** Closes the running probe's mic + STT (shared promise); set only during the mic/STT stage. */
+  private checkStopProbe: (() => Promise<void>) | null = null
+  private lastSettings: Settings
+  private lastModes: readonly Mode[]
+  private lastActiveModeId: string
+  private settingsMic: MicSource
+  private transcriptCache: { lastId: number; lines: LiveLine[] } = { lastId: -1, lines: [] }
+  private disposed = false
+  private readonly now: () => number
+  private readonly sttFactory: SttFactory
+  private readonly transport: LlmTransport
+  private readonly renderer: GlassesRenderer
+  private readonly audio: AudioInput
+  private readonly engine: CueEngine
+  private readonly lens: LensDriver
+  private readonly unsubs: (() => void)[] = []
+
+  constructor(private readonly d: LifecycleDeps) {
+    this.now = d.now ?? Date.now
+    this.sttFactory = d.sttFactory ?? defaultSttFactory
+    this.transport = d.transport ?? createLlmTransport(d.getSettings)
+    this.lastSettings = d.getSettings()
+    this.lastModes = d.getModes()
+    this.lastActiveModeId = d.getSettings().activeModeId
+    this.settingsMic = this.lastSettings.mic
+    this.renderer = new GlassesRenderer(d.bridge, {
+      ...(d.textIntervalMs !== undefined ? { textIntervalMs: d.textIntervalMs } : {}),
+      ...(d.imageIntervalMs !== undefined ? { imageIntervalMs: d.imageIntervalMs } : {}),
+      onError: () => this.setStatus('settings', { severity: 'warn', text: STATUS_TEXT.lensWriteFailed }),
+      onRecover: () => {
+        if (this.renderer.hasFailedWrites) return
+        if (this.board.settings?.text === STATUS_TEXT.lensWriteFailed) this.setStatus('settings', null)
+      },
+    })
+    this.lens = new LensDriver({
+      show: (f) => this.renderer.show(f),
+      display: () => this.d.getSettings().display,
+      onEffect: (e) => void this.onEffect(e),
+      now: this.now,
+    })
+    this.audio = new AudioInput(
+      bridgeMic(d.bridge),
+      {
+        onFrame: (f) => {
+          const prev = this.lastFrameAt
+          this.lastFrameAt = f.at
+          this.checkSink?.(f)
+          this.stt?.push(f)
+          // Capture that stopped and came back by itself is a gap too, reopen or not (SPEC §10).
+          const run = this.run
+          if (run?.phase === 'live' && prev > 0 && f.at - prev >= GAP_MIN_MS) this.markGap(run, prev, f.at)
+        },
+        onState: (s) => this.onMicState(s),
+      },
+      this.now,
+    )
+    this.engine = new CueEngine({
+      transport: this.transport,
+      db: d.db,
+      caps: () => this.d.getSettings().caps,
+      emit: (e) => this.onCueEvent(e),
+      persist: (row) => this.queueCue(row),
+      now: this.now,
+      ...(d.timeZone ? { timeZone: d.timeZone } : {}),
+    })
+    this.unsubs.push(
+      d.bridge.onEvenHubEvent((e) => {
+        const input = toLensInput(e)
+        if (input) void this.onLensInput(input)
+      }),
+      d.subscribe(() => void this.onStoreChanged()),
+    )
+    this.lens.setFlags({ hintPending: !this.lastSettings.lensHintSeen })
+    this.lens.setModes(this.startList(this.lastModes), this.lastSettings.activeModeId)
+    this.changed()
+  }
+
+  /** Glasses Start entries: modes in start order (incl. 字幕のみ), then 翻訳 in the full build. */
+  private startList(modes: readonly Mode[]): Mode[] {
+    const list = startOrder(modes)
+    return this.d.translation ? [...list, TRANSLATE_ENTRY] : list
+  }
+
+  /** Exclusive use (SPEC §17.3): why translation may not start now, or null. */
+  translationRefusal(): string | null {
+    if (this.startHolds > 0) return REFUSAL.deleting
+    if (this.run || this.finalizing) return REFUSAL.session
+    if (this.check) return REFUSAL.selfCheck
+    // Main's close after End / 動作チェック never confirmed: translation's own AudioInput does not
+    // know the mic may be open, so it must not open it beside main's capture (SPEC §17.3).
+    if (this.audio.current.kind === 'closeError') return REFUSAL.micClose
+    return null
+  }
+
+  /**
+   * データ削除 (SPEC §11), checked and taken synchronously so no start can slip in between: null while
+   * a session, an End save, 動作チェック or translation exists; otherwise every start (session, 動作チェック,
+   * translation) is refused until the returned release runs (idempotent).
+   */
+  holdStarts(): (() => void) | null {
+    if (this.run || this.finalizing || this.check || this.d.translation?.active()) return null
+    this.startHolds++
+    let held = true
+    return () => {
+      if (!held) return
+      held = false
+      this.startHolds--
+    }
+  }
+
+  /** Idle main whose last mic close never confirmed (SPEC §17.3): Start CLICK / 再試行 retry the close only. */
+  private get idleCloseError(): boolean {
+    return !this.run && !this.finalizing && !this.check && this.audio.current.kind === 'closeError'
+  }
+
+  /**
+   * Translation stopped because the active STT record became unusable (SPEC §17.4): the lens is
+   * main's again, so its Start shows `settingsMissing` until settings are valid (store change rule).
+   */
+  showSettingsMissing(): void {
+    if (!this.run) this.setStatus('settings', { severity: 'error', text: STATUS_TEXT.settingsMissing })
+  }
+
+  /** A glasses start refused by exclusive use (or translation settings): reason on the Start status line. */
+  private glassesRefused(err: unknown): void {
+    const m = err instanceof Error ? err.message : ''
+    if (Object.values(REFUSAL).includes(m as never)) this.showRefusal(glassesRefusal(m))
+    else if (m === TRANSLATE_START_ERROR.settings) this.showRefusal(STATUS_TEXT.settingsMissing)
+  }
+
+  /** A refused glasses start: its reason on the Start status line for a few seconds. */
+  private showRefusal(text: string): void {
+    const s: Status = { severity: 'warn', text }
+    this.setStatus('settings', s)
+    setTimeout(() => {
+      if (this.board.settings === s) this.setStatus('settings', null)
+    }, REFUSAL_STATUS_MS)
+  }
+
+  /**
+   * App start (SPEC §10): offer the newest eligible unfinished session (paused: any age; lost while
+   * recording: last alive < 15 min); every other unfinished one is finalized by recoverSessions.
+   */
+  async init(): Promise<void> {
+    let row: Awaited<ReturnType<typeof recoverSessions>>
+    try {
+      row = await recoverSessions(this.d.db, this.now())
+    } catch {
+      this.log('db', 'recover failed')
+      return
+    }
+    if (!row || this.run || this.disposed || this.d.translation?.active()) return
+    const mode = this.d.getModes().find((m) => m.id === row.modeId)
+    const detail = mode ? await sessionDetail(this.d.db, row.id).catch(() => null) : null
+    // Translation started during the read (SPEC §17.3): no offer beside it; the row stays for the next launch.
+    if (this.disposed || this.d.translation?.active()) return
+    if (!mode || !detail || this.run) {
+      // Its mode was deleted (or the row vanished): nothing to resume it with; keep what was saved.
+      await finalizeSession(this.d.db, row.id, lastAlive(row)).catch(() => {})
+      return
+    }
+    const st = row.state
+    const run = this.newRun({
+      id: row.id,
+      mode,
+      sessionContext: st.prepNote,
+      startedAt: row.startedAt,
+      persisted: true,
+      mic: this.d.getSettings().mic,
+      phase: st.recordingDesired ? 'interrupted' : 'paused',
+      cueState: st.cueState,
+      cuePausedUntil: st.cuePausedUntil,
+    })
+    run.restored = true
+    run.recordingDesired = st.recordingDesired
+    run.interruptedAt = st.recordingDesired ? lastAlive(row) : null
+    run.llmCalls = row.llmCalls
+    run.summary = st.summary
+    run.lastRecapAt = st.lastRecapAt
+    run.gaps = [...row.gaps]
+    this.restoring = true
+    try {
+      for (const s of detail.segments) run.transcript.addFinal(s.text, s.speaker, s.at, s.at, s.at)
+    } finally {
+      this.restoring = false
+    }
+    run.cues = detail.cues.map((c) => ({
+      id: ++this.seq,
+      at: c.at,
+      kind: c.kind,
+      label: c.label,
+      text: c.text,
+      trigger: c.trigger,
+      quiet: c.quiet,
+      streaming: false,
+    }))
+    this.run = run
+    this.showStopped(run)
+    this.log('session', `restore offer (${run.phase})`)
+    this.changed()
+  }
+
+  /** A persisted run that is not recording (restore offer, End that could not save): engine + paused screen. */
+  private showStopped(run: Run): void {
+    this.startEngine(run, false)
+    for (const s of run.transcript.all().slice(-20)) this.lens.final(s.text, s.speaker, s.startMs, s.endMs)
+    this.lens.setHistory(historyOf(run))
+    this.lens.paused(this.lensSession(run))
+  }
+
+  private startEngine(run: Run, recording: boolean): void {
+    this.engine.start({
+      sessionId: run.persisted ? run.id : null,
+      mode: run.mode,
+      sessionContext: run.sessionContext,
+      cueState: run.cueState,
+      cuePausedUntil: run.cuePausedUntil,
+      sessionCalls: run.llmCalls,
+      summary: run.summary,
+      lastRecapAt: run.lastRecapAt,
+      recording,
+      context: contextTail(run.transcript.all()),
+    })
+    run.engineStarted = true
+  }
+
+  // ---- observable state ---------------------------------------------------------------
+
+  getState(): ControllerState {
+    return this.state
+  }
+
+  subscribe(fn: () => void): () => void {
+    this.listeners.add(fn)
+    return () => this.listeners.delete(fn)
+  }
+
+  private changed(): void {
+    if (this.disposed) return
+    // Mic status follows the capture state; idle with an unconfirmed close names the retry gesture.
+    const mic = micStatusLine(this.audio.current)
+    const idleClose = this.idleCloseError
+    this.board = report(
+      this.board,
+      'mic',
+      idleClose && mic ? { severity: mic.severity, text: STATUS_TEXT.micCloseRetry } : mic,
+    )
+    const picked = pickStatus(this.board)
+    this.lens.setStatus(picked?.status.text ?? null)
+    this.state = {
+      ...this.state,
+      live: this.liveState(picked?.status.severity ?? null),
+      micCloseError: idleClose,
+    }
+    for (const fn of [...this.listeners]) fn()
+  }
+
+  /** The settings source also carries lensWriteFailed, which only a successful write clears. */
+  private clearSettingsMissing(): void {
+    if (this.board.settings?.text === STATUS_TEXT.settingsMissing) this.board = report(this.board, 'settings', null)
+  }
+
+  private setStatus(source: StatusSource, s: Status | null): void {
+    this.board = report(this.board, source, s)
+    this.changed()
+  }
+
+  private liveState(severity: LiveSession['statusSeverity']): LiveSession | null {
+    const run = this.run
+    if (!run) return null
+    const mic = this.audio.current
+    return {
+      id: run.id,
+      mode: run.mode,
+      startedAt: run.startedAt,
+      phase: run.phase,
+      mic: run.mic,
+      cueState: run.cueState,
+      cuePausedUntil: run.cuePausedUntil,
+      cues: run.cues,
+      transcript: this.transcriptLines(run),
+      statusLine: this.lens.statusLine,
+      statusSeverity: severity,
+      noAudio: mic.kind === 'noAudio',
+      micError: this.micFailureOf(mic, run.mic),
+      llmCalls: run.llmCalls,
+      costUsd: 0,
+      persisted: run.persisted,
+    }
+  }
+
+  /** Same object while the failure is unchanged: the phone alerts once per failure (identity). */
+  private micFailureOf(s: MicState, mic: MicSource): MicFailure | null {
+    const value = micFailure(s, mic)
+    const c = this.micFail
+    if (c && c.state === s && c.value?.message === value?.message && c.value?.fix === value?.fix) return c.value
+    this.micFail = { state: s, value }
+    return value
+  }
+
+  private transcriptLines(run: Run): LiveLine[] {
+    const t = run.transcript
+    if (this.transcriptCache.lastId !== t.lastId)
+      this.transcriptCache = {
+        lastId: t.lastId,
+        lines: t.all().map((s) => ({ id: s.id, at: s.at, speaker: s.speaker, text: s.text, final: true })),
+      }
+    const p = t.partial
+    if (!p) return this.transcriptCache.lines
+    return [
+      ...this.transcriptCache.lines,
+      { id: t.lastId + 1, at: p.at, speaker: p.speaker, text: p.text, final: false },
+    ]
+  }
+
+  private log(source: string, text: string): void {
+    const s = this.d.getSettings()
+    if (!s.debugLog) return
+    const line: LogLine = { at: this.now(), source, text: redact(text, s) }
+    this.state = { ...this.state, log: [...this.state.log, line].slice(-LOG_MAX) }
+    for (const fn of [...this.listeners]) fn()
+  }
+
+  clearLog(): void {
+    this.state = { ...this.state, log: [] }
+    for (const fn of [...this.listeners]) fn()
+  }
+
+  // ---- session lifecycle --------------------------------------------------------------
+
+  private newRun(o: {
+    id: string
+    mode: Mode
+    sessionContext: string
+    startedAt: number
+    persisted: boolean
+    mic: MicSource
+    phase: LivePhase
+    cueState: CueState
+    cuePausedUntil: number | null
+  }): Run {
+    const run: Run = {
+      ...o,
+      transcript: new TranscriptStore((seg) => this.onStoreFinal(run, seg)),
+      recordingDesired: true,
+      cues: [],
+      cueIds: new Map(),
+      llmCalls: 0,
+      summary: '',
+      lastRecapAt: null,
+      gaps: [],
+      restored: false,
+      interruptedAt: null,
+      pendingRows: [],
+      pendingCues: [],
+      dirty: false,
+      flushTimer: null,
+      lastWriteAt: this.now(),
+      heartbeatTimer: null,
+    }
+    return run
+  }
+
+  private lensSession(run: Run): LensSession {
+    return {
+      kind: isCaptionsOnly(run.mode) ? 'captions' : 'session',
+      modeName: run.mode.name,
+      sessionContext: run.sessionContext,
+      actions: actionsMenu(run.mode, run.sessionContext),
+    }
+  }
+
+  /** Phone start (Start sheet / 字幕のみ) or glasses Start CLICK (always the glasses mic, I-135). */
+  async startSession(opts: StartOptions, from: 'phone' | 'glasses' = 'phone'): Promise<void> {
+    // The previous End may still be saving; if it fails, that session comes back paused (busy).
+    if (this.finalizing) await this.finalizing
+    if (this.startHolds > 0) throw new Error(REFUSAL.deleting)
+    if (this.d.translation?.active()) throw new Error(REFUSAL.translating)
+    if (this.run) throw new Error(START_ERROR.busy)
+    if (this.check) throw new Error(START_ERROR.selfCheck)
+    const mode = isCaptionsOnly({ id: opts.modeId })
+      ? CAPTIONS_ONLY
+      : this.d.getModes().find((m) => m.id === opts.modeId)
+    if (!mode) throw new Error(START_ERROR.mode)
+    const settings = this.d.getSettings()
+    if (validateSettings(settings, isCaptionsOnly(mode) ? null : 'cues').length > 0) {
+      this.setStatus('settings', { severity: 'error', text: STATUS_TEXT.settingsMissing })
+      throw new Error(START_ERROR.settings)
+    }
+    const gen = ++this.runGen
+    const now = this.now()
+    const run = this.newRun({
+      id: crypto.randomUUID(),
+      mode,
+      sessionContext: isCaptionsOnly(mode) ? '' : (this.d.sessionContext?.(mode) ?? ''),
+      startedAt: now,
+      persisted: persists(mode),
+      mic: from === 'glasses' ? 'glasses' : opts.mic,
+      phase: 'starting',
+      cueState: settings.display.quietCues ? 'quiet' : 'on',
+      cuePausedUntil: null,
+    })
+    this.run = run
+    this.sttBlocked = false
+    this.lastFrameAt = -1
+    this.clearSettingsMissing()
+    this.board = report(report(this.board, 'llm', null), 'db', null)
+    if (run.persisted) {
+      const created = await this.write(async () => {
+        await createSession(this.d.db, {
+          id: run.id,
+          modeId: mode.id,
+          modeName: mode.name,
+          startedAt: now,
+          endedAt: null,
+          lastActiveAt: now,
+          state: stateOf(run),
+          gaps: [],
+          llmCalls: 0,
+          costUsd: 0,
+        })
+        return true
+      })
+      // No row = nothing could be saved or restored: the start fails before anything opens.
+      if (!created) {
+        if (this.run === run) {
+          this.run = null
+          ++this.runGen
+          this.awaitingPage = false
+          this.engine.stop()
+          this.lens.idle()
+          await this.stopResources()
+        }
+        this.setStatus('db', { severity: 'error', text: STATUS_TEXT.saveFailed })
+        throw new Error(START_ERROR.save)
+      }
+    }
+    if (gen !== this.runGen) return
+    this.startEngine(run, true)
+    this.lens.setHistory([])
+    this.lens.live(this.lensSession(run))
+    this.log('session', `start ${mode.id} (${from}, mic ${run.mic})`)
+    this.changed()
+    try {
+      await this.bringUp(run, gen)
+    } catch (e) {
+      // Nothing is left running after a failed start; an empty row is deleted by finalization.
+      if (gen === this.runGen) await this.finalize('start failed')
+      throw e
+    } finally {
+      this.changed()
+    }
+  }
+
+  /** Waits for the start-up page (glasses mic needs it), then STT, then the mic; then live. */
+  private async bringUp(run: Run, gen: number): Promise<void> {
+    this.awaitingPage = true
+    try {
+      await Promise.race([this.renderer.whenCreated(), sleep(this.d.pageWaitMs ?? PAGE_WAIT_MS)])
+    } finally {
+      if (gen === this.runGen) this.awaitingPage = false
+    }
+    if (gen !== this.runGen) return
+    // Settings may have changed during the wait: use the record active now.
+    const record = activeStt(this.d.getSettings())
+    if (!record || validateSttRecord(record).length > 0) {
+      this.setStatus('settings', { severity: 'error', text: STATUS_TEXT.settingsMissing })
+      throw new Error(START_ERROR.settings)
+    }
+    const stt = await this.startStt(record)
+    if (gen !== this.runGen) {
+      if (this.stt === stt) await this.stopStt()
+      return
+    }
+    // STT record went unusable during the STT start: the blocked handler already stopped
+    // resources; stay live-but-blocked (no mic) until the record is fixed (SPEC §10).
+    if (this.sttBlocked) {
+      if (this.stt === stt) await this.stopStt()
+      run.phase = 'live'
+      this.armHeartbeat(run)
+      return
+    }
+    const opened = run.mic
+    await this.audio.start(opened)
+    if (gen !== this.runGen || this.run !== run) return
+    run.phase = 'live'
+    this.armHeartbeat(run)
+    if (this.sttBlocked) {
+      await this.audio.stop()
+      return
+    }
+    // Mic changed while the open was in flight (setMic skips 'starting'): apply it now.
+    if (run.mic !== opened && !this.sttBlocked) await this.switchMic(run, opened)
+  }
+
+  async pause(): Promise<void> {
+    const run = this.run
+    if (!run || (run.phase !== 'live' && run.phase !== 'starting')) return
+    ++this.runGen
+    this.awaitingPage = false
+    run.recordingDesired = false
+    run.phase = 'paused'
+    run.interruptedAt = null
+    this.engine.pause()
+    this.lens.paused(this.lensSession(run))
+    this.log('session', 'pause')
+    this.changed()
+    // Teardown starts first (STT detached, mic unsubscribed at once): nothing is captured during the checkpoint.
+    await Promise.all([this.stopResources(), this.flush(run, true)])
+    this.changed()
+  }
+
+  /** Resumes a paused or interrupted session (phone, or glasses CLICK on the paused screen). */
+  async resume(from: 'phone' | 'glasses' = 'phone'): Promise<void> {
+    const run = this.run
+    if (!run || (run.phase !== 'paused' && run.phase !== 'interrupted')) return
+    if (validateSettings(this.d.getSettings(), isCaptionsOnly(run.mode) ? null : 'cues').length > 0) {
+      this.setStatus('settings', { severity: 'error', text: STATUS_TEXT.settingsMissing })
+      this.lens.paused(this.lensSession(run))
+      throw new Error(START_ERROR.settings)
+    }
+    const gen = ++this.runGen
+    if (run.interruptedAt !== null) this.markGap(run, run.interruptedAt, this.now())
+    if (run.restored) run.mic = from === 'glasses' ? 'glasses' : this.d.getSettings().mic
+    run.restored = false
+    run.interruptedAt = null
+    run.recordingDesired = true
+    run.phase = 'starting'
+    this.sttBlocked = false
+    this.lastFrameAt = -1
+    this.clearSettingsMissing()
+    if (!run.engineStarted) this.startEngine(run, true)
+    this.engine.setRecording(true)
+    this.engine.resume()
+    this.lens.live(this.lensSession(run))
+    this.log('session', `resume (${from}, mic ${run.mic})`)
+    this.changed()
+    await this.flush(run, true)
+    try {
+      await this.bringUp(run, gen)
+    } catch (e) {
+      if (gen === this.runGen && this.run === run) {
+        run.recordingDesired = false
+        run.phase = 'paused'
+        this.engine.pause()
+        this.lens.paused(this.lensSession(run))
+        await Promise.all([this.stopResources(), this.flush(run, true)])
+      }
+      throw e
+    } finally {
+      this.changed()
+    }
+  }
+
+  /** Phone End / actions menu / paused DOUBLE_CLICK: finalize (SPEC §10). */
+  async end(): Promise<void> {
+    if (!(await this.finalize('end'))) throw new Error(SAVE_ERROR)
+  }
+
+  /**
+   * Finalization, once per session: everything stops, pending writes land, then the row gets
+   * endedAt (or is deleted when empty). Without a session it only retries an unconfirmed mic close.
+   * False = not saved: row missing, or finals still unsaved / finalize transaction failed (no
+   * endedAt; the run comes back paused with its rows queued, so a later End retries).
+   */
+  private finalize(reason: string): Promise<boolean> {
+    if (this.finalizing) return this.finalizing
+    const run = this.run
+    if (!run) return this.retryClose()
+    // Guard set before finalizeRun runs: its synchronous part already exposes Start (run = null).
+    let settle!: (r: Promise<boolean>) => void
+    const p: Promise<boolean> = new Promise<boolean>((r) => (settle = r)).finally(() => {
+      if (this.finalizing !== p) return
+      this.finalizing = null
+      this.changed() // an unconfirmed close is now idle main activity (SPEC §17.3)
+    })
+    this.finalizing = p
+    settle(this.finalizeRun(run, reason))
+    return p
+  }
+
+  /** Glasses Start CLICK while idle with an unconfirmed close: retry the close only, start nothing. */
+  private async retryIdleClose(): Promise<boolean> {
+    if (!this.idleCloseError) return false
+    this.lens.idle()
+    await this.retryClose()
+    return true
+  }
+
+  private async retryClose(): Promise<boolean> {
+    if (this.audio.current.kind === 'closeError' && !this.check) {
+      await this.audio.stop()
+      this.changed()
+    }
+    return true
+  }
+
+  private async finalizeRun(run: Run, reason: string): Promise<boolean> {
+    this.run = null
+    if (run.heartbeatTimer !== null) clearTimeout(run.heartbeatTimer)
+    run.heartbeatTimer = null
+    ++this.runGen
+    this.awaitingPage = false
+    this.engine.stop()
+    this.lens.idle()
+    this.log('session', `end (${reason})`)
+    this.changed()
+    await this.stopResources()
+    let saved = true
+    if (run.persisted) {
+      run.recordingDesired = false
+      run.dirty = true
+      await this.flush(run, true)
+      // undefined = finals or the state checkpoint (gaps, summary, usage) unsaved, or the finalize
+      // transaction failed: no endedAt, the row stays unfinished (restore offer after process loss)
+      // and the run waits paused for the next End.
+      const r =
+        hasPending(run) || run.dirty
+          ? undefined
+          : await this.write(() => finalizeSession(this.d.db, run.id, this.now()))
+      if (r === undefined) {
+        this.board = report(this.board, 'db', { severity: 'error', text: STATUS_TEXT.saveFailed })
+        if (!this.run) {
+          run.phase = 'paused'
+          run.interruptedAt = null
+          this.run = run
+          this.showStopped(run)
+        }
+        this.changed()
+        return false
+      }
+      // A vanished row means nothing is saved: End must not report success.
+      if (r === 'missing') saved = false
+      this.d.onFinalized?.()
+    }
+    this.board = report(report(this.board, 'stt', null), 'llm', null)
+    this.changed()
+    return saved
+  }
+
+  /** Abnormal exit (SPEC §10): not finalized; recording stops and the row waits for 再開 / 終了. */
+  private async suspend(): Promise<void> {
+    const run = this.run
+    if (!run || (run.phase !== 'live' && run.phase !== 'starting')) return
+    ++this.runGen
+    this.awaitingPage = false
+    run.phase = 'interrupted'
+    run.interruptedAt = this.now()
+    this.engine.setRecording(false)
+    this.lens.paused(this.lensSession(run))
+    this.log('session', 'abnormal exit: interrupted')
+    this.changed()
+    await Promise.all([this.stopResources(), this.flush(run, true)])
+    this.changed()
+  }
+
+  private async stopResources(): Promise<void> {
+    const stt = this.stt
+    this.stt = null
+    this.sttGen++
+    this.sttKind = 'idle'
+    await this.audio.stop()
+    await stt?.stop()
+    this.board = report(this.board, 'stt', null)
+    this.lens.setFlags({ sttGaveUp: false, noInput: false })
+  }
+
+  // ---- STT ----------------------------------------------------------------------------
+
+  private async startStt(record: SttRecord): Promise<SttEngine> {
+    await this.stopStt()
+    const gen = ++this.sttGen
+    this.sttRecordKey = sttKey(record)
+    const stt = this.sttFactory(record, (e) => this.onStt(e, gen))
+    this.stt = stt
+    await stt.start()
+    return stt
+  }
+
+  private async stopStt(): Promise<void> {
+    const s = this.stt
+    this.stt = null
+    this.sttGen++
+    this.sttKind = 'idle'
+    if (s) await s.stop()
+  }
+
+  /** LONG_PRESS (sttGaveUp) / lens 再接続: fresh connection with a full budget (SPEC §9). */
+  async retryStt(): Promise<void> {
+    const run = this.run
+    if (run?.phase !== 'live' || this.sttBlocked) return
+    if (this.stt) await this.stt.restart()
+    else {
+      const r = activeStt(this.d.getSettings())
+      if (r && validateSttRecord(r).length === 0) await this.startStt(r)
+    }
+  }
+
+  private onStt(e: SttEvent, gen: number): void {
+    const run = this.run
+    if (gen !== this.sttGen || !run) return
+    switch (e.type) {
+      case 'partial':
+        run.transcript.setPartial(e.text, e.speaker, e.startMs, this.now())
+        this.lens.partial(e.text, e.speaker, e.startMs)
+        this.engine.onPartial(e.text)
+        this.changed()
+        return
+      case 'final':
+        run.transcript.addFinal(e.text, e.speaker, e.startMs, e.endMs, this.now())
+        this.lens.final(e.text, e.speaker, e.startMs, e.endMs)
+        this.changed()
+        return
+      case 'utteranceEnd':
+        run.transcript.markUtteranceEnd()
+        this.engine.onUtteranceEnd(e.at)
+        return
+      case 'status':
+        if (e.status.kind !== this.sttKind) this.log('stt', e.status.kind)
+        this.sttKind = e.status.kind
+        this.lens.setFlags({ sttGaveUp: e.status.kind === 'gaveUp' })
+        this.setStatus('stt', sttStatusLine(e.status))
+        return
+      case 'results':
+        return
+    }
+  }
+
+  /** Each stored final segment: to the cue engine and (debounced) to Dexie. */
+  private onStoreFinal(run: Run, seg: Segment): void {
+    if (this.restoring) return
+    this.engine.onFinal({ text: seg.text, speaker: seg.speaker, at: seg.at })
+    if (!run.persisted) return
+    run.pendingRows.push(toSegmentRow(run.id, seg))
+    this.scheduleFlush(run)
+  }
+
+  // ---- mic ----------------------------------------------------------------------------
+
+  private onMicState(s: MicState): void {
+    this.lens.setFlags({ noInput: s.kind === 'noAudio' })
+    if (s.kind !== 'opening') this.log('mic', s.kind)
+    this.changed()
+  }
+
+  /** Mid-session mic switch: audio only, STT stream kept (SPEC §10). */
+  async setMic(source: MicSource): Promise<void> {
+    const run = this.run
+    if (!run) return
+    const inflight = this.micSwitch?.run === run ? this.micSwitch : null
+    // Same target (settings save + explicit UI call): join, never restart capture.
+    if (source === run.mic) return inflight?.done
+    const prev = inflight ? inflight.prev : run.mic
+    run.mic = source
+    this.changed()
+    // Not live yet: bringUp() opens (or switches to) run.mic.
+    if (run.phase !== 'live' || this.awaitingPage || this.sttBlocked) return
+    await this.switchMic(run, prev)
+  }
+
+  private async switchMic(run: Run, prev: MicSource): Promise<void> {
+    const entry = { run, prev, done: this.doSwitchMic(run, prev) }
+    this.micSwitch = entry
+    try {
+      await entry.done
+    } finally {
+      if (this.micSwitch === entry) this.micSwitch = null
+    }
+  }
+
+  private async doSwitchMic(run: Run, prev: MicSource): Promise<void> {
+    const source = run.mic
+    const gen = this.runGen
+    const ok = await this.audio.switchSource(source)
+    // The old mic could not be closed, so the new one was never opened: show what may still capture.
+    if (!ok && gen === this.runGen && run.mic === source && this.audio.current.kind === 'closeError') {
+      run.mic = prev
+      this.changed()
+    }
+  }
+
+  async retryMic(): Promise<void> {
+    const run = this.run
+    if (run?.phase === 'live' && !this.awaitingPage && !this.sttBlocked) await this.audio.start(run.mic)
+    else if (!run) await this.finalize('retry close')
+    // Paused / interrupted / STT-blocked with an unconfirmed close: retry the close, never reopen.
+    else if (run.phase !== 'starting' && this.audio.current.kind === 'closeError') await this.audio.stop()
+    this.changed()
+  }
+
+  /**
+   * Foreground enter / page visible (SPEC §10): background never stops audio/STT, but the platform
+   * may have. Restart an STT that gave up or failed; reopen a mic that is off/error/noAudio or that
+   * reads `on` without a frame within RESUME_CHECK_MS, and mark the silence as a recording gap.
+   */
+  recover(): Promise<void> {
+    this.recovering ??= this.recoverNow().finally(() => {
+      this.recovering = null
+    })
+    return this.recovering
+  }
+
+  private async recoverNow(): Promise<void> {
+    const run = this.run
+    if (run?.phase !== 'live' || !run.recordingDesired || this.awaitingPage || this.sttBlocked) return
+    const gen = this.runGen
+    // The STT record can go unusable during any await here (sttBlocked, runGen unchanged): no reopen then.
+    const stale = () => gen !== this.runGen || this.run !== run || this.sttBlocked
+    if (this.sttKind === 'gaveUp' || this.sttKind === 'error') {
+      this.sttKind = 'connecting'
+      await this.retryStt()
+      if (stale()) return
+    }
+    if (this.audio.current.kind === 'on') {
+      const since = this.now()
+      await sleep(this.d.resumeCheckMs ?? RESUME_CHECK_MS)
+      if (stale() || this.lastFrameAt >= since) return
+    }
+    if (this.audio.current.kind === 'opening') return
+    const now = this.now()
+    if (this.lastFrameAt > 0 && now - this.lastFrameAt >= GAP_MIN_MS) {
+      this.markGap(run, this.lastFrameAt, now)
+      this.lastFrameAt = now // the frame handler measures any further silence from here
+    }
+    this.log('mic', 'foreground: reopen')
+    await this.audio.start(run.mic)
+  }
+
+  private markGap(run: Run, from: number, to: number): void {
+    if (to <= from) return
+    run.transcript.markGap(from, to)
+    run.gaps = [...run.gaps, { from, to }].slice(-100)
+    this.lens.gap(from, to)
+    this.markDirty(run)
+  }
+
+  // ---- cues ---------------------------------------------------------------------------
+
+  setCueState(state: UiCueState): void {
+    const run = this.run
+    if (!run || isCaptionsOnly(run.mode)) return
+    const until = state === 'paused' ? this.now() + CUE_PAUSE_MS : null
+    run.cueState = state
+    run.cuePausedUntil = until
+    this.engine.setCueState(state, until)
+    if (state !== 'on') this.lens.clearCues()
+    this.markDirty(run, true)
+    this.changed()
+  }
+
+  runQuickAction(actionId: string): void {
+    const run = this.run
+    const qa = run?.mode.quickActions.find((q) => q.id === actionId)
+    if (qa) void this.engine.runAction(qa)
+  }
+
+  runSummary(): void {
+    if (this.run) void this.engine.runSummary()
+  }
+
+  private onCueEvent(e: CueEvent): void {
+    const run = this.run
+    if (!run) return
+    switch (e.type) {
+      case 'cue':
+        run.cues = [...run.cues, this.liveCue(run, e.cue, 'cue', e.quiet, e.at)]
+        if (!e.quiet) this.lens.pushCue(e.cue, run.cueState)
+        this.lens.setHistory(historyOf(run))
+        break
+      case 'action': {
+        const kind = e.cue.label === '要約' ? 'summary' : 'action'
+        const known = run.cueIds.get(e.cue.id)
+        const c = this.liveCue(run, e.cue, kind, false, this.now())
+        run.cues = known === undefined ? [...run.cues, c] : run.cues.map((x) => (x.id === known ? c : x))
+        this.lens.action(e.cue)
+        if (!e.cue.streaming) this.lens.setHistory(historyOf(run))
+        break
+      }
+      case 'actionFailed': {
+        const id = run.cueIds.get(e.id)
+        if (id !== undefined) run.cues = run.cues.filter((x) => x.id !== id)
+        this.lens.actionFailed(e.id)
+        break
+      }
+      case 'status':
+        this.board = report(this.board, 'llm', e.status)
+        break
+      case 'context':
+        run.summary = e.summary
+        run.lastRecapAt = e.lastRecapAt
+        this.markDirty(run)
+        return
+      case 'usage':
+        run.llmCalls = e.sessionCalls
+        this.markDirty(run)
+        break
+      case 'llmError':
+        this.log('llm', `${e.kind}: ${e.reason} ${e.detail}`)
+        return
+      case 'cueState':
+        run.cueState = e.state
+        run.cuePausedUntil = null
+        this.markDirty(run, true)
+        break
+      case 'persistError':
+        this.log('db', 'cue save failed')
+        this.board = report(this.board, 'db', { severity: 'error', text: STATUS_TEXT.saveFailed })
+        break
+    }
+    this.changed()
+  }
+
+  private liveCue(run: Run, cue: LensCue, kind: LiveCue['kind'], quiet: boolean, at: number): LiveCue {
+    let id = run.cueIds.get(cue.id)
+    if (id === undefined) {
+      id = ++this.seq
+      run.cueIds.set(cue.id, id)
+    }
+    const prev = run.cues.find((x) => x.id === id)
+    return {
+      id,
+      at: prev?.at ?? at,
+      kind,
+      label: cue.label,
+      text: cue.text,
+      trigger: cue.trigger,
+      quiet,
+      streaming: cue.streaming,
+    }
+  }
+
+  // ---- checkpoints --------------------------------------------------------------------
+
+  private write<T>(fn: () => Promise<T>): Promise<T | undefined> {
+    const p = this.writes.then(fn).catch(() => {
+      this.log('db', 'write failed')
+      return undefined
+    })
+    this.writes = p
+    return p
+  }
+
+  private markDirty(run: Run, now = false): void {
+    if (!run.persisted) return
+    run.dirty = true
+    if (now) void this.flush(run, true)
+    else this.scheduleFlush(run)
+  }
+
+  private scheduleFlush(run: Run): void {
+    if (run.flushTimer !== null) return
+    run.flushTimer = setTimeout(() => {
+      run.flushTimer = null
+      void this.flush(run)
+    }, CHECKPOINT_MS)
+  }
+
+  /** A cue row of the current run (SPEC §10): written with the next flush, kept until saved. */
+  private queueCue(row: CueRow): void {
+    const run = this.run
+    if (!run?.persisted || run.id !== row.sessionId) return
+    run.pendingCues.push(row)
+    void this.flush(run)
+  }
+
+  /** Pending segments and cues, then state (SPEC §10). Writes are serialized in call order. */
+  private flush(run: Run, immediate = false): Promise<unknown> {
+    if (run.flushTimer !== null) clearTimeout(run.flushTimer)
+    run.flushTimer = null
+    if (!run.persisted) return Promise.resolve()
+    const rows = run.pendingRows.splice(0)
+    const cues = run.pendingCues.splice(0)
+    // An immediate flush (pause, resume, interruption, cue state, end) always writes the state.
+    const dirty = run.dirty || immediate
+    run.dirty = false
+    if (rows.length === 0 && cues.length === 0 && !dirty) return this.writes
+    const at = this.now()
+    run.lastWriteAt = at
+    const state = stateOf(run)
+    const gaps = [...run.gaps]
+    const llmCalls = run.llmCalls
+    return this.write(async () => {
+      let appended = rows.length === 0
+      let cuesAppended = cues.length === 0
+      try {
+        if (!appended) {
+          await appendSegments(this.d.db, rows, at)
+          appended = true
+        }
+        if (!cuesAppended) {
+          await appendCues(this.d.db, cues)
+          cuesAppended = true
+        }
+        if (dirty) await checkpoint(this.d.db, run.id, { state, gaps, llmCalls, costUsd: 0 }, at)
+      } catch {
+        // Retried by the next flush: each append transaction wrote none of its rows; order kept.
+        if (!appended) run.pendingRows = [...rows, ...run.pendingRows].slice(-PENDING_MAX)
+        if (!cuesAppended) run.pendingCues = [...cues, ...run.pendingCues].slice(-PENDING_MAX)
+        run.dirty = true
+        this.log('db', 'checkpoint failed')
+        this.setStatus('db', { severity: 'error', text: STATUS_TEXT.saveFailed })
+        return
+      }
+      if (this.board.db) this.setStatus('db', null)
+    })
+  }
+
+  /**
+   * Heartbeat (SPEC §10): while the run records, the row is written at least every HEARTBEAT_MS.
+   * A checkpoint inside the interval moves the next beat; pending work makes the beat a flush.
+   */
+  private armHeartbeat(run: Run): void {
+    if (!run.persisted || run.heartbeatTimer !== null) return
+    const delay = Math.max(0, run.lastWriteAt + HEARTBEAT_MS - this.now())
+    run.heartbeatTimer = setTimeout(() => {
+      run.heartbeatTimer = null
+      if (this.run !== run || this.disposed || run.phase !== 'live' || !run.recordingDesired) return
+      const at = this.now()
+      if (at - run.lastWriteAt >= HEARTBEAT_MS) {
+        if (run.dirty || hasPending(run)) void this.flush(run)
+        else {
+          run.lastWriteAt = at
+          void this.write(async () => {
+            try {
+              await heartbeat(this.d.db, run.id, at)
+            } catch {
+              this.log('db', 'heartbeat failed')
+              this.setStatus('db', { severity: 'error', text: STATUS_TEXT.saveFailed })
+              return
+            }
+            if (this.board.db && !run.dirty && !hasPending(run)) this.setStatus('db', null)
+          })
+        }
+      }
+      this.armHeartbeat(run)
+    }, delay)
+  }
+
+  // ---- settings / store ---------------------------------------------------------------
+
+  private async onStoreChanged(): Promise<void> {
+    const s = this.d.getSettings()
+    const modes = this.d.getModes()
+    if (modes !== this.lastModes || s.activeModeId !== this.lastActiveModeId) {
+      const followActive = s.activeModeId !== this.lastActiveModeId
+      this.lastModes = modes
+      this.lastActiveModeId = s.activeModeId
+      this.lens.setModes(this.startList(modes), s.activeModeId, followActive)
+    }
+    if (s === this.lastSettings) return
+    this.lastSettings = s
+    this.lens.setFlags({ hintPending: !s.lensHintSeen })
+    const micChanged = s.mic !== this.settingsMic
+    this.settingsMic = s.mic
+    const run = this.run
+    if (!run) {
+      if (this.board.settings?.text === STATUS_TEXT.settingsMissing && validateSettings(s, null).length === 0)
+        this.setStatus('settings', null)
+      else this.changed()
+      return
+    }
+    // A save lifts a key/config block of the cue engine (SPEC §6).
+    this.engine.settingsChanged()
+    if (run.phase !== 'live' && run.phase !== 'starting') {
+      if (micChanged) run.mic = s.mic
+      this.changed()
+      return
+    }
+    if (this.awaitingPage) {
+      // start()/resume() read the record and open the chosen mic after the page wait.
+      if (micChanged) run.mic = s.mic
+      this.changed()
+      return
+    }
+    const r = activeStt(s)
+    if (!r || validateSttRecord(r).length > 0) {
+      // Active STT record deleted or unusable: no stream keeps a deleted key; recording resumes on fix.
+      if (!this.sttBlocked) {
+        this.sttBlocked = true
+        this.log('settings', 'stt record unusable: stopped')
+        this.setStatus('settings', { severity: 'error', text: STATUS_TEXT.settingsMissing })
+        await this.stopResources()
+      }
+      if (micChanged) run.mic = s.mic
+      this.changed()
+      return
+    }
+    if (this.sttBlocked) {
+      this.sttBlocked = false
+      if (micChanged) run.mic = s.mic
+      this.clearSettingsMissing()
+      const gen = this.runGen
+      await this.startStt(r)
+      if (gen === this.runGen && this.run === run && !this.sttBlocked) await this.audio.start(run.mic)
+      this.changed()
+      return
+    }
+    await Promise.all([
+      // Mic chosen on any screen (e.g. 設定 → 音声認識) moves the running capture.
+      micChanged && s.mic !== run.mic ? this.setMic(s.mic) : undefined,
+      // Settings save restarts STT with the edited record (fresh budget, SPEC §9).
+      sttKey(r) !== this.sttRecordKey ? this.startStt(r) : undefined,
+    ])
+    this.changed()
+  }
+
+  // ---- glasses input ------------------------------------------------------------------
+
+  private async onLensInput(input: LensInput): Promise<void> {
+    if (input.kind === 'lifecycle') {
+      if (input.event === 'systemExit') {
+        await this.stopSelfCheck()
+        await this.finalize('system exit')
+      } else if (input.event === 'abnormalExit') {
+        // A running 動作チェック has no session run, so suspend() alone would leave its probe open.
+        await this.stopSelfCheck()
+        await this.suspend()
+      } else if (input.event === 'foregroundEnter') await this.recover()
+      return
+    }
+    if (input.kind === 'gesture') this.lens.input(input.gesture)
+  }
+
+  private async onEffect(e: Effect): Promise<void> {
+    try {
+      switch (e.kind) {
+        case 'startSession': {
+          if (await this.retryIdleClose()) return
+          try {
+            await this.startSession({ modeId: e.modeId, mic: 'glasses' }, 'glasses')
+          } catch (err) {
+            if (!this.run) this.lens.idle()
+            this.glassesRefused(err)
+            throw err
+          }
+          return
+        }
+        case 'exitApp':
+          await this.stopSelfCheck()
+          await this.finalize('exit')
+          await this.d.bridge.shutDownPageContainer(1)
+          return
+        case 'runQuickAction':
+          this.runQuickAction(e.id)
+          return
+        case 'runSummary':
+          this.runSummary()
+          return
+        case 'pause':
+          await this.pause()
+          return
+        case 'resume':
+          await this.resume('glasses')
+          return
+        case 'endSession':
+          await this.finalize('end')
+          return
+        case 'retryStt':
+          await this.retryStt()
+          return
+        case 'setCueState':
+          this.setCueState(e.state)
+          return
+        case 'hintSeen':
+          this.lens.setFlags({ hintPending: false })
+          await this.d.updateSettings((s) => ({ ...s, lensHintSeen: true }))
+          return
+        case 'startTranslation':
+          if (await this.retryIdleClose()) return
+          try {
+            await this.d.translation?.start()
+          } catch (err) {
+            this.glassesRefused(err)
+            throw err
+          }
+          return
+        case 'cueNextPage':
+        case 'cueDismiss':
+          return
+      }
+    } catch (err) {
+      this.log('lens', err instanceof Error ? err.message : 'effect failed')
+    }
+  }
+
+  // ---- provider tests / 動作チェック -----------------------------------------------------
+
+  async testLlm(record: LlmRecord): Promise<TestResult> {
+    const r = await (this.d.testLlm ?? testLlmConnection)(record, this.d.getSettings())
+    if (!r.ok) return { ok: false, message: r.message }
+    return r.note ? { ok: true, message: r.message, note: r.note } : { ok: true, message: r.message }
+  }
+
+  async testStt(record: SttRecord): Promise<TestResult> {
+    const r = await (this.d.testStt ?? testSttConnection)(record)
+    return r.result === 'ok' ? { ok: true, message: r.message } : { ok: false, message: r.message }
+  }
+
+  /** 動作チェック (SPEC §8): settings → glasses → mic → STT → LLM, stops at the first failure. */
+  async runSelfCheck(): Promise<void> {
+    if (this.startHolds > 0) throw new Error(REFUSAL.deleting)
+    // End may still be closing/saving; if its save fails the session comes back paused (busy).
+    if (this.finalizing) await this.finalizing
+    if (this.startHolds > 0) throw new Error(REFUSAL.deleting)
+    if (this.run) throw new Error(SELF_CHECK_TEXT.busy)
+    if (this.d.translation?.active()) throw new Error(REFUSAL.translating)
+    if (this.check) return
+    const token = { cancelled: false, abort: new AbortController() }
+    this.check = token
+    const run = this.selfCheck(token)
+    this.checkRun = run
+    try {
+      await run
+    } finally {
+      if (this.checkRun === run) this.checkRun = null
+    }
+  }
+
+  private async selfCheck(token: { cancelled: boolean; readonly abort: AbortController }): Promise<void> {
+    const ids: SelfCheckStageId[] = ['settings', 'glasses', 'mic', 'stt', 'llm']
+    let stages: SelfCheckStage[] = ids.map((id) => ({ id, state: 'pending', message: '', fix: '' }))
+    const publish = (done: boolean) => {
+      if (token.cancelled) return
+      this.state = { ...this.state, selfCheck: { stages, phrase: SELF_CHECK_TEXT.phrase, done } }
+      for (const fn of [...this.listeners]) fn()
+    }
+    const set = (id: SelfCheckStageId, s: Partial<SelfCheckStage>) => {
+      stages = stages.map((x) => (x.id === id ? { ...x, ...s } : x))
+      publish(false)
+    }
+    const fail = (id: SelfCheckStageId, message: string, fix = '') => {
+      stages = stages.map((x) =>
+        x.id === id ? { ...x, state: 'fail', message, fix } : x.state === 'pending' ? { ...x, state: 'skipped' } : x,
+      )
+      publish(true)
+    }
+    try {
+      set('settings', { state: 'running' })
+      const settings = this.d.getSettings()
+      const issue = validateSettings(settings)[0]
+      if (issue) return fail('settings', issue.message, SELF_CHECK_TEXT.settingsFix)
+      set('settings', { state: 'ok' })
+
+      set('glasses', { state: 'running' })
+      await Promise.race([this.renderer.whenCreated(), sleep(this.d.pageWaitMs ?? PAGE_WAIT_MS)])
+      if (token.cancelled) return
+      if (!this.renderer.isCreated || this.board.settings?.text === STATUS_TEXT.lensWriteFailed)
+        return fail('glasses', SELF_CHECK_TEXT.glasses, SELF_CHECK_TEXT.glassesFix)
+      set('glasses', { state: 'ok' })
+
+      set('mic', { state: 'running' })
+      const heard = await this.checkMicAndStt(settings, token, set, fail)
+      if (heard === null || token.cancelled) return
+
+      set('llm', { state: 'running' })
+      const llm = await this.checkLlm(settings, heard, token.abort.signal)
+      if (token.cancelled) return
+      if (llm !== null) return fail('llm', llm)
+      set('llm', { state: 'ok', message: SELF_CHECK_TEXT.llmOk })
+      publish(true)
+    } finally {
+      if (this.check === token) this.check = null
+      // An unconfirmed probe-mic close now counts as idle main activity (status + phone card).
+      this.changed()
+    }
+  }
+
+  /** Stages 3–4 on the real pipeline (AudioInput + STT engine). Returns the recognized text. */
+  private async checkMicAndStt(
+    settings: Settings,
+    token: { cancelled: boolean },
+    set: (id: SelfCheckStageId, s: Partial<SelfCheckStage>) => void,
+    fail: (id: SelfCheckStageId, message: string, fix?: string) => void,
+  ): Promise<string | null> {
+    const record = activeStt(settings)
+    if (!record) {
+      fail('stt', SELF_CHECK_TEXT.settingsFix)
+      return null
+    }
+    const started = this.now()
+    const mic = new MicCheck(started)
+    const sttCheck = new SttCheck(started)
+    const stt = this.sttFactory(record, (e) => sttCheck.feed(e))
+    this.checkSink = (f) => {
+      mic.feed(f.samples, f.at)
+      stt.push(f)
+    }
+    let micOk = false
+    // One close for both paths: cancel (中止 / exit) closes at once, aborting an open still
+    // retrying, and the finally below awaits the same promise.
+    let stopping: Promise<void> | null = null
+    const stopProbe = () => {
+      stopping ??= (async () => {
+        this.checkSink = null
+        await Promise.all([this.audio.stop(), stt.stop()])
+      })()
+      return stopping
+    }
+    this.checkStopProbe = stopProbe
+    try {
+      await stt.start()
+      if (token.cancelled) return null
+      await this.audio.start(settings.mic)
+      for (;;) {
+        if (token.cancelled) return null
+        const now = this.now()
+        if (!micOk) {
+          if (mic.passed) {
+            micOk = true
+            set('mic', { state: 'ok' })
+            set('stt', { state: 'running' })
+          } else {
+            const r = mic.result(now) ?? (now - started >= STT_CHECK_MS ? mic.finish() : null)
+            if (r && !r.ok) {
+              fail('mic', r.message)
+              return null
+            }
+          }
+        }
+        if (micOk) {
+          const r = sttCheck.result(now)
+          if (r?.ok) {
+            set('stt', { state: 'ok', message: SELF_CHECK_TEXT.sttOk(r.text) })
+            return r.text
+          }
+          if (r) {
+            fail('stt', r.message)
+            return null
+          }
+        }
+        await sleep(SELF_CHECK_POLL_MS)
+      }
+    } finally {
+      if (this.checkStopProbe === stopProbe) this.checkStopProbe = null
+      await stopProbe()
+      if (!micOk && !token.cancelled && this.state.selfCheck?.stages.find((s) => s.id === 'mic')?.state === 'running')
+        fail('mic', MIC_CHECK_MESSAGE.noFrames)
+    }
+  }
+
+  /** Stage 5: one cue request with the recognized text; null = schema-valid JSON came back. */
+  private async checkLlm(settings: Settings, heard: string, signal: AbortSignal): Promise<string | null> {
+    const pre = this.transport.preflight('cues')
+    if (pre !== null) return LLM_FAILURE_MESSAGE[pre]
+    const now = this.now()
+    try {
+      if ((await usageOn(this.d.db, now)).llmCalls >= settings.caps.dailyCalls) return LLM_FAILURE_MESSAGE.cap
+      await addUsage(this.d.db, now, 1, 0)
+    } catch {
+      // Usage store unavailable: one request is still bounded.
+    }
+    const active = this.d.getModes().find((m) => m.id === settings.activeModeId)
+    const mode = active && hasEnabledCues(active) ? active : (BUILTIN_MODES[0] as Mode)
+    const types = enabledTypes(mode)
+    try {
+      const raw = await this.transport.complete(
+        {
+          kind: 'cue',
+          use: 'cues',
+          system: cueSystemPrompt(mode),
+          user: cueUserPrompt(
+            {
+              clock: clockContext(now, this.d.timeZone),
+              sessionContext: '',
+              summary: '',
+              entries: [{ text: heard, speaker: 'self', afterRecap: false }],
+              partial: '',
+              recent: [],
+              hadRecap: false,
+            },
+            { kind: 'utterance' },
+          ),
+          maxTokens: settings.caps.cueMaxTokens,
+          schema: { name: 'cue', zod: cueWireSchema(types) },
+        },
+        signal,
+      )
+      return parseCue(raw, types) === undefined ? LLM_FAILURE_MESSAGE.invalid : null
+    } catch (e) {
+      return LLM_FAILURE_MESSAGE[e instanceof LlmError ? e.reason : 'network']
+    }
+  }
+
+  cancelSelfCheck(): void {
+    if (this.check) {
+      this.check.cancelled = true
+      this.check.abort.abort()
+      // Probe mic/STT close now, not after an open retry finishes (no audioControl(true) after 中止).
+      this.checkStopProbe?.().catch(() => {})
+    }
+    this.state = { ...this.state, selfCheck: null }
+    for (const fn of [...this.listeners]) fn()
+  }
+
+  /** Glasses app exit: a running 動作チェック stops and its probe mic/STT close (SPEC §8, §10). */
+  private async stopSelfCheck(): Promise<void> {
+    if (!this.check) return
+    this.cancelSelfCheck()
+    await this.checkRun?.catch(() => {})
+  }
+
+  /** Closes everything (tests, page unload); does not finalize (same as process loss). */
+  async dispose(): Promise<void> {
+    if (this.check) {
+      this.check.cancelled = true
+      this.check.abort.abort()
+    }
+    const run = this.run
+    ++this.runGen
+    if (run?.heartbeatTimer) {
+      clearTimeout(run.heartbeatTimer)
+      run.heartbeatTimer = null
+    }
+    this.engine.stop()
+    await Promise.all([this.stopResources(), run ? this.flush(run, true) : undefined])
+    if (this.audio.current.kind === 'closeError') await this.audio.stop()
+    await this.writes
+    this.disposed = true
+    for (const u of this.unsubs.splice(0)) u()
+    this.lens.dispose()
+    this.renderer.dispose()
+  }
+}
+
+/** Rows still waiting for a successful write (segments or cues). */
+function hasPending(run: Run): boolean {
+  return run.pendingRows.length > 0 || run.pendingCues.length > 0
+}
+
+function stateOf(run: Run): SessionState {
+  return {
+    cueState: run.cueState,
+    cuePausedUntil: run.cuePausedUntil,
+    summary: run.summary,
+    summarizedThrough: 0,
+    recordingDesired: run.recordingDesired,
+    lastRecapAt: run.lastRecapAt,
+    prepNote: run.sessionContext,
+  }
+}
+
+/** Lens history: newest first; quiet cues stay off the lens, streaming results wait until done. */
+function historyOf(run: Run): HistoryItem[] {
+  return run.cues
+    .filter((c) => !c.quiet && !c.streaming)
+    .map((c) => ({ label: c.label, text: c.text, trigger: c.trigger }))
+    .reverse()
+}
+
+/** Newest finals totalling ≤ FOLD_AT chars; the oldest one kept is cut to its newest chars (SPEC §10). */
+function contextTail(segs: readonly Segment[]): { text: string; speaker: Segment['speaker']; at: number }[] {
+  const out: { text: string; speaker: Segment['speaker']; at: number }[] = []
+  let n = 0
+  for (let i = segs.length - 1; i >= 0 && n < FOLD_AT; i--) {
+    const s = segs[i] as Segment
+    if (s.text.length <= FOLD_AT - n) {
+      n += s.text.length
+      out.unshift({ text: s.text, speaker: s.speaker, at: s.at })
+      continue
+    }
+    const text = s.text.slice(n - FOLD_AT).replace(/^[\uDC00-\uDFFF]/, '') // no split surrogate pair
+    if (text !== '') out.unshift({ text, speaker: s.speaker, at: s.at })
+    break
+  }
+  return out
+}
+
+function micFailure(s: MicState, mic: MicSource): MicFailure | null {
+  if (s.kind === 'error')
+    return { message: MIC_FAILURE.open, fix: mic === 'glasses' ? MIC_FAILURE.fixGlasses : MIC_FAILURE.fixPhone }
+  if (s.kind === 'closeError') return { message: MIC_FAILURE.close, fix: MIC_FAILURE.fixClose }
+  return null
+}

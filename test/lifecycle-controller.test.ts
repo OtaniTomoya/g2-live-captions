@@ -1,0 +1,1189 @@
+import 'fake-indexeddb/auto'
+import { OsEventTypeList } from '@evenrealities/even_hub_sdk'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { activeStt, deleteRecord, putRecord, type Settings } from '../src/config'
+import { AppDB } from '../src/db'
+import {
+  CHECKPOINT_MS,
+  HEARTBEAT_MS,
+  LifecycleController,
+  type LifecycleDeps,
+  PAGE_WAIT_MS,
+  SAVE_ERROR,
+  SELF_CHECK_TEXT,
+  START_ERROR,
+} from '../src/lifecycle/controller'
+import { BUILTIN_MODES, CAPTIONS_ONLY_ID, type Mode } from '../src/modes'
+import { STATUS_TEXT } from '../src/status'
+import { FakeStt, fakeBridge, StubTransport } from './helpers/lifecycle'
+import { configured, ownUseRecord } from './helpers/ui'
+
+const T0 = Date.UTC(2026, 11, 14, 3, 0, 0)
+const setImmediateReal = (globalThis as unknown as { setImmediate: (f: () => void) => void }).setImmediate
+/** Real macrotasks (Dexie / fake-indexeddb) + fake timers' zero-delay work. */
+async function settle(rounds = 80) {
+  for (let i = 0; i < rounds; i++) {
+    await new Promise<void>((r) => setImmediateReal(r))
+    await vi.advanceTimersByTimeAsync(0)
+  }
+}
+async function advance(ms: number) {
+  await vi.advanceTimersByTimeAsync(ms)
+  await settle()
+}
+async function done<T>(p: Promise<T>): Promise<T> {
+  await settle()
+  return p
+}
+/** Lets fake time run (mic retries, page wait, resume check) until `p` settles. */
+async function finish<T>(p: Promise<T>, stepMs = 500, maxSteps = 40): Promise<T> {
+  let settled = false
+  p.then(
+    () => (settled = true),
+    () => (settled = true),
+  )
+  for (let i = 0; i < maxSteps && !settled; i++) {
+    await settle(20)
+    if (!settled) await vi.advanceTimersByTimeAsync(stepMs)
+  }
+  return p
+}
+
+const NO_SAVE: Mode = { ...(BUILTIN_MODES[0] as Mode), id: 'nosave', name: '保存なし', builtin: false, noSave: true }
+const cueJson = (text: string, trigger = '') => JSON.stringify({ cue: { type: 'answer', text, trigger } })
+
+const dbs: AppDB[] = []
+const controllers: LifecycleController[] = []
+let dbN = 0
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'], now: T0 })
+})
+afterEach(async () => {
+  for (const c of controllers.splice(0)) await finish(c.dispose())
+  vi.useRealTimers()
+  for (const d of dbs.splice(0)) {
+    d.close()
+    await d.delete()
+  }
+})
+
+function setup(
+  o: { settings?: Settings; holdPage?: boolean; db?: AppDB; deps?: Partial<LifecycleDeps>; modes?: Mode[] } = {},
+) {
+  let settings = o.settings ?? configured({ mic: 'phone', lensHintSeen: true })
+  const modes = o.modes ?? [...BUILTIN_MODES, NO_SAVE]
+  const listeners = new Set<() => void>()
+  const fb = fakeBridge({ holdPage: o.holdPage ?? false })
+  const db = o.db ?? new AppDB(`lc-${dbN++}`)
+  if (!o.db) dbs.push(db)
+  const stts: FakeStt[] = []
+  const transport = new StubTransport()
+  const setSettings = (s: Settings) => {
+    settings = s
+    for (const fn of [...listeners]) fn()
+  }
+  const c = new LifecycleController({
+    bridge: fb.bridge,
+    db,
+    getSettings: () => settings,
+    updateSettings: async (fn) => setSettings(fn(settings)),
+    getModes: () => modes,
+    subscribe: (fn) => {
+      listeners.add(fn)
+      return () => listeners.delete(fn)
+    },
+    transport,
+    textIntervalMs: 0,
+    imageIntervalMs: 0,
+    resumeCheckMs: 100,
+    timeZone: 'Asia/Tokyo',
+    sttFactory: (record, emit) => {
+      const s = new FakeStt(record, emit)
+      stts.push(s)
+      return s
+    },
+    ...o.deps,
+  })
+  controllers.push(c)
+  return {
+    c,
+    fb,
+    db,
+    stts,
+    transport,
+    setSettings,
+    settings: () => settings,
+    stt: () => stts.at(-1) as FakeStt,
+    live: () => c.getState().live,
+  }
+}
+
+type Env = ReturnType<typeof setup>
+
+async function startPhone(env: Env, modeId = 'conversation') {
+  await done(env.c.startSession({ modeId, mic: env.settings().mic }))
+}
+async function say(env: Env, text: string) {
+  env.stt().final(text)
+  env.stt().utteranceEnd()
+  await settle()
+}
+const lastAudio = (env: Env) => env.fb.audio.at(-1)
+
+describe('start', () => {
+  it('phone start: page first, then STT with the active record, then the phone mic; row persisted', async () => {
+    const env = setup()
+    await startPhone(env)
+    expect(env.fb.pages[0]).toBe('create')
+    expect(env.stt().record.id).toBe(env.settings().activeSttId)
+    expect(env.stt().started).toBe(1)
+    expect(lastAudio(env)).toEqual({ open: true, source: 'phone' })
+    expect(env.live()).toMatchObject({ phase: 'live', mic: 'phone', persisted: true, mode: { id: 'conversation' } })
+    const row = await env.db.sessions.get(env.live()?.id ?? '')
+    expect(row).toMatchObject({ endedAt: null, modeId: 'conversation', state: { recordingDesired: true } })
+  })
+
+  it('glasses Start CLICK always uses the glasses mic (I-135) and shows the first-session hint once', async () => {
+    const env = setup({ settings: configured({ mic: 'phone', lensHintSeen: false }) })
+    await settle()
+    env.fb.gesture(OsEventTypeList.CLICK_EVENT)
+    await settle()
+    expect(env.live()).toMatchObject({ phase: 'live', mic: 'glasses', mode: { id: 'conversation' } })
+    expect(lastAudio(env)).toEqual({ open: true, source: 'glasses' })
+    env.fb.gesture(OsEventTypeList.CLICK_EVENT)
+    await settle()
+    expect(env.settings().lensHintSeen).toBe(true)
+  })
+
+  it('a phone start of another mode moves the glasses Start selection to it after End', async () => {
+    const env = setup()
+    await settle()
+    const other = BUILTIN_MODES.find((m) => m.id !== env.settings().activeModeId && m.id !== CAPTIONS_ONLY_ID) as Mode
+    env.setSettings({ ...env.settings(), activeModeId: other.id })
+    await done(env.c.startSession({ modeId: other.id, mic: 'phone' }))
+    await finish(env.c.end())
+    env.fb.gesture(OsEventTypeList.CLICK_EVENT)
+    await settle()
+    expect(env.live()?.mode.id).toBe(other.id)
+  })
+
+  it('refuses without usable settings: settingsMissing, nothing opened, no row', async () => {
+    const env = setup({ settings: configured({ llmProviders: [] }) })
+    const err = await done(env.c.startSession({ modeId: 'conversation', mic: 'phone' }).catch((e) => e))
+    expect(err).toBeInstanceOf(Error)
+    expect((err as Error).message).toBe(START_ERROR.settings)
+    expect(env.c.getState().live).toBeNull()
+    expect(env.live()).toBeNull()
+    expect(env.stts).toHaveLength(0)
+    expect(env.fb.audio.filter((a) => a.open)).toHaveLength(0)
+    expect(await env.db.sessions.count()).toBe(0)
+    // 字幕のみ needs no AI record.
+    await startPhone(env, CAPTIONS_ONLY_ID)
+    expect(env.live()?.phase).toBe('live')
+  })
+
+  it('start validates STT + the live-hints AI only (SPEC §8.1); summary/actions fail at call time', async () => {
+    // Live hints on their own valid record, default record deleted: the session starts.
+    const own = setup({ settings: ownUseRecord(configured(), 'cues', { dropDefault: true }) })
+    await startPhone(own)
+    expect(own.live()?.phase).toBe('live')
+    await done(own.c.end())
+    // Live hints on a keyless record: refused.
+    const bad = setup({ settings: ownUseRecord(configured(), 'cues', { keyless: true }) })
+    const err = await done(bad.c.startSession({ modeId: 'conversation', mic: 'phone' }).catch((e) => e))
+    expect((err as Error).message).toBe(START_ERROR.settings)
+    // A broken summary AI does not stop a start.
+    const sum = setup({ settings: ownUseRecord(configured(), 'summary', { keyless: true }) })
+    await startPhone(sum)
+    expect(sum.live()?.phase).toBe('live')
+    // 動作チェック stage 1 follows the live-hints AI too.
+    const check = setup({ settings: ownUseRecord(configured(), 'cues', { keyless: true }) })
+    await done(check.c.runSelfCheck())
+    expect(check.c.getState().selfCheck?.stages[0]?.state).toBe('fail')
+  })
+
+  it('waits for the start-up page before opening the mic; after PAGE_WAIT_MS it opens anyway', async () => {
+    const env = setup({ holdPage: true })
+    const p = env.c.startSession({ modeId: 'conversation', mic: 'glasses' })
+    await settle()
+    expect(env.fb.audio).toHaveLength(0)
+    expect(env.live()?.phase).toBe('starting')
+    env.fb.releasePage()
+    await done(p)
+    expect(lastAudio(env)).toEqual({ open: true, source: 'glasses' })
+
+    const env2 = setup({ holdPage: true })
+    const p2 = env2.c.startSession({ modeId: 'conversation', mic: 'glasses' })
+    await settle()
+    expect(env2.fb.audio).toHaveLength(0)
+    await advance(PAGE_WAIT_MS)
+    await done(p2)
+    expect(lastAudio(env2)).toEqual({ open: true, source: 'glasses' })
+  })
+
+  it('a run ended during the page wait never opens STT or the mic (stale generation)', async () => {
+    const env = setup({ holdPage: true })
+    const p = env.c.startSession({ modeId: 'conversation', mic: 'phone' })
+    await settle()
+    await done(env.c.end())
+    env.fb.releasePage()
+    await done(p)
+    expect(env.stts).toHaveLength(0)
+    expect(env.fb.audio.filter((a) => a.open)).toHaveLength(0)
+    expect(env.live()).toBeNull()
+    expect(await env.db.sessions.count()).toBe(0)
+  })
+})
+
+describe('pause / resume / background', () => {
+  it('pause stops mic and STT and persists recordingDesired=false; resume brings both back', async () => {
+    const env = setup()
+    await startPhone(env)
+    const id = env.live()?.id ?? ''
+    await done(env.c.pause())
+    expect(env.live()?.phase).toBe('paused')
+    expect(lastAudio(env)).toEqual({ open: false, source: undefined })
+    expect(env.stt().stopped).toBe(1)
+    expect((await env.db.sessions.get(id))?.state.recordingDesired).toBe(false)
+    await done(env.c.resume())
+    expect(env.live()?.phase).toBe('live')
+    expect(env.stts).toHaveLength(2)
+    expect(lastAudio(env)).toEqual({ open: true, source: 'phone' })
+    const row = await env.db.sessions.get(id)
+    expect(row?.state.recordingDesired).toBe(true)
+    expect(row?.gaps).toEqual([]) // a pause is not a gap
+  })
+
+  it('pause stops capture before awaiting a slow checkpoint: no frames forwarded, no finals accepted meanwhile', async () => {
+    const env = setup()
+    await startPhone(env)
+    env.stt().final('前')
+    await settle()
+    const real = env.db.transaction.bind(env.db)
+    let release: () => void = () => {}
+    const gate = new Promise<void>((r) => (release = r))
+    vi.spyOn(env.db, 'transaction').mockImplementationOnce(((...a: unknown[]) =>
+      gate.then(() => (real as (...x: unknown[]) => unknown)(...a))) as never)
+    const p = env.c.pause()
+    await settle()
+    expect(lastAudio(env)).toMatchObject({ open: false })
+    const stt = env.stt()
+    const pushed = stt.pushed.length
+    env.fb.audioFrame()
+    stt.final('後')
+    await settle()
+    expect(stt.pushed).toHaveLength(pushed)
+    expect(env.live()?.transcript.map((l) => l.text)).toEqual(['前'])
+    release()
+    await done(p)
+    await advance(CHECKPOINT_MS)
+    expect((await env.db.segments.toArray()).map((r) => r.text)).toEqual(['前'])
+  })
+
+  it('background / foreground exit does not stop audio or STT', async () => {
+    const env = setup()
+    await startPhone(env)
+    const before = env.fb.audio.length
+    env.fb.sys(OsEventTypeList.FOREGROUND_EXIT_EVENT)
+    await settle()
+    expect(env.fb.audio).toHaveLength(before)
+    expect(env.stt().stopped).toBe(0)
+    expect(env.live()?.phase).toBe('live')
+  })
+
+  it('foreground enter: a mic that stopped delivering is reopened and the silence is a gap', async () => {
+    const env = setup()
+    await startPhone(env)
+    env.fb.audioFrame()
+    const lastFrame = Date.now()
+    await advance(20_000) // platform suspended capture: no frames
+    expect(env.live()?.noAudio).toBe(true)
+    const opens = env.fb.audio.filter((a) => a.open).length
+    env.fb.sys(OsEventTypeList.FOREGROUND_ENTER_EVENT)
+    await settle()
+    expect(env.fb.audio.filter((a) => a.open)).toHaveLength(opens + 1)
+    await advance(CHECKPOINT_MS)
+    const row = await env.db.sessions.get(env.live()?.id ?? '')
+    expect(row?.gaps).toEqual([{ from: lastFrame, to: lastFrame + 20_000 }])
+  })
+
+  it('foreground enter: an `on` mic without a frame within the check window is reopened; flowing frames are left alone', async () => {
+    const env = setup()
+    await startPhone(env)
+    env.fb.audioFrame()
+    const opens = () => env.fb.audio.filter((a) => a.open).length
+    // Frames keep coming: nothing to do.
+    const p = env.c.recover()
+    await vi.advanceTimersByTimeAsync(50)
+    env.fb.audioFrame()
+    await advance(100)
+    await done(p)
+    expect(opens()).toBe(1)
+    // No frame within the window: reopened.
+    await finish(env.c.recover(), 50)
+    expect(opens()).toBe(2)
+  })
+
+  it('foreground enter: capture that resumed by itself during the check still records the gap', async () => {
+    const env = setup()
+    await startPhone(env)
+    env.fb.audioFrame()
+    const lastFrame = Date.now()
+    vi.setSystemTime(lastFrame + 20_000) // suspended: timers frozen, the mic still reads `on`
+    const p = env.c.recover()
+    await vi.advanceTimersByTimeAsync(50)
+    env.fb.audioFrame() // frames came back on their own before the check ended
+    const back = Date.now()
+    await advance(100)
+    await done(p)
+    expect(env.fb.audio.filter((a) => a.open)).toHaveLength(1)
+    await advance(CHECKPOINT_MS)
+    const row = await env.db.sessions.get(env.live()?.id ?? '')
+    expect(row?.gaps).toEqual([{ from: lastFrame, to: back }])
+  })
+
+  it('foreground enter restarts an STT stream that gave up', async () => {
+    const env = setup()
+    await startPhone(env)
+    env.stt().status({ kind: 'gaveUp', reason: '音声認識に接続できません' })
+    await settle()
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.sttGaveUp)
+    env.fb.audioFrame()
+    env.fb.sys(OsEventTypeList.FOREGROUND_ENTER_EVENT)
+    await advance(50)
+    env.fb.audioFrame()
+    await advance(100)
+    expect(env.stt().restarted).toBe(1)
+    expect(env.live()?.statusLine).not.toContain(STATUS_TEXT.sttGaveUp)
+  })
+})
+
+describe('checkpoints and restore', () => {
+  it('segments reach Dexie within CHECKPOINT_MS, not per final', async () => {
+    const env = setup()
+    await startPhone(env)
+    env.stt().final('こんにちは')
+    await settle()
+    expect(await env.db.segments.count()).toBe(0)
+    await advance(CHECKPOINT_MS)
+    const rows = await env.db.segments.toArray()
+    expect(rows).toMatchObject([{ sessionId: env.live()?.id, text: 'こんにちは', speaker: 'other' }])
+  })
+
+  it('a failed segment write keeps its rows (in order) for the next flush and shows saveFailed meanwhile', async () => {
+    const env = setup()
+    await startPhone(env)
+    vi.spyOn(env.db.segments, 'bulkAdd').mockRejectedValueOnce(new Error('QuotaExceededError'))
+    env.stt().final('一つ目')
+    await advance(CHECKPOINT_MS)
+    expect(await env.db.segments.count()).toBe(0)
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.saveFailed)
+    env.stt().final('二つ目')
+    await advance(CHECKPOINT_MS)
+    expect((await env.db.segments.toArray()).map((r) => r.text)).toEqual(['一つ目', '二つ目'])
+    expect(env.live()?.statusLine).not.toContain(STATUS_TEXT.saveFailed)
+  })
+
+  it('a failed session row create fails the start: nothing opened, saveFailed shown, no unsaved recording', async () => {
+    const env = setup()
+    vi.spyOn(env.db.sessions, 'add').mockRejectedValueOnce(new Error('QuotaExceededError'))
+    const err = await done(env.c.startSession({ modeId: 'conversation', mic: 'phone' }).catch((e) => e))
+    expect((err as Error).message).toBe(START_ERROR.save)
+    expect(env.live()).toBeNull()
+    expect(env.stts).toHaveLength(0)
+    expect(env.fb.audio.filter((a) => a.open)).toHaveLength(0)
+    expect(env.fb.lensText()).toContain(STATUS_TEXT.saveFailed)
+    expect(await env.db.sessions.count()).toBe(0)
+    await startPhone(env) // the next start clears it and records normally
+    expect(env.live()?.phase).toBe('live')
+    expect(env.live()?.statusLine).not.toContain(STATUS_TEXT.saveFailed)
+  })
+
+  it('End rejects when the session row is gone (never reports a save that did not happen)', async () => {
+    const env = setup()
+    await startPhone(env)
+    await say(env, 'こんにちは')
+    await env.db.sessions.delete(env.live()?.id ?? '')
+    await expect(finish(env.c.end())).rejects.toThrow(SAVE_ERROR)
+  })
+
+  it('a failed finalize transaction rejects End with saveFailed and leaves the row unfinished', async () => {
+    const env = setup()
+    await startPhone(env)
+    const id = env.live()?.id ?? ''
+    await say(env, 'こんにちは')
+    await advance(CHECKPOINT_MS)
+    vi.spyOn(env.db.sessions, 'update').mockRejectedValue(new Error('AbortError'))
+    await expect(finish(env.c.end())).rejects.toThrow(SAVE_ERROR)
+    expect((await env.db.sessions.get(id))?.endedAt).toBeNull()
+  })
+
+  it('End with finals still unsaved rejects (no 保存しました), sets no endedAt and keeps the session paused for retry', async () => {
+    const env = setup()
+    await startPhone(env)
+    const id = env.live()?.id ?? ''
+    const bulkAdd = vi.spyOn(env.db.segments, 'bulkAdd').mockRejectedValue(new Error('QuotaExceededError'))
+    env.stt().final('こんにちは')
+    await advance(CHECKPOINT_MS)
+    await expect(finish(env.c.end())).rejects.toThrow(SAVE_ERROR)
+    expect(env.live()).toMatchObject({ id, phase: 'paused' })
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.saveFailed)
+    expect(lastAudio(env)).toMatchObject({ open: false })
+    expect(env.fb.lensText()).toContain('再開')
+    expect((await env.db.sessions.get(id))?.endedAt).toBeNull()
+    // Storage recovers: the next End saves the queued words, then finalizes.
+    bulkAdd.mockRestore()
+    vi.setSystemTime(Date.now() + 1000)
+    await finish(env.c.end())
+    expect(env.live()).toBeNull()
+    expect((await env.db.segments.toArray()).map((r) => r.text)).toEqual(['こんにちは'])
+    expect((await env.db.sessions.get(id))?.endedAt).toBe(Date.now())
+  })
+
+  it('Start during a saving End waits for it; a failed save keeps the old session (busy) and repeated Ends share the result', async () => {
+    const env = setup()
+    await startPhone(env)
+    const id = env.live()?.id ?? ''
+    let fail = (_e: Error) => {}
+    const bulkAdd = vi
+      .spyOn(env.db.segments, 'bulkAdd')
+      .mockImplementation(() => new Promise((_r, rej) => (fail = rej)) as never)
+    env.stt().final('こんにちは')
+    const end1 = env.c.end()
+    end1.catch(() => {})
+    await settle()
+    const end2 = env.c.end()
+    end2.catch(() => {})
+    const start = env.c.startSession({ modeId: 'conversation', mic: 'phone' })
+    start.catch(() => {})
+    await settle()
+    fail(new Error('QuotaExceededError'))
+    await expect(finish(end1)).rejects.toThrow(SAVE_ERROR)
+    await expect(end2).rejects.toThrow(SAVE_ERROR)
+    await expect(start).rejects.toThrow(START_ERROR.busy)
+    expect(env.live()).toMatchObject({ id, phase: 'paused' })
+    bulkAdd.mockRestore()
+    await finish(env.c.end())
+    expect((await env.db.segments.toArray()).map((r) => r.text)).toEqual(['こんにちは'])
+    expect((await env.db.sessions.get(id))?.endedAt).not.toBeNull()
+  })
+
+  it('End whose final state checkpoint fails is not finalized: the session stays paused and the next End saves it', async () => {
+    const env = setup()
+    await startPhone(env)
+    const id = env.live()?.id ?? ''
+    env.stt().final('こんにちは')
+    await advance(CHECKPOINT_MS) // segments saved
+    const orig = env.db.sessions.update.bind(env.db.sessions)
+    const update = vi
+      .spyOn(env.db.sessions, 'update')
+      .mockImplementation(((key: string, changes: Record<string, unknown>) =>
+        'gaps' in changes ? Promise.reject(new Error('QuotaExceededError')) : orig(key, changes)) as never)
+    const end1 = env.c.end()
+    end1.catch(() => {})
+    await expect(finish(end1)).rejects.toThrow(SAVE_ERROR)
+    expect(env.live()).toMatchObject({ id, phase: 'paused' })
+    expect((await env.db.sessions.get(id))?.endedAt).toBeNull()
+    update.mockRestore()
+    await finish(env.c.end())
+    expect((await env.db.sessions.get(id))?.endedAt).not.toBeNull()
+  })
+
+  it('process loss keeps the row; the next start offers it (<15 min) and resume continues the same session', async () => {
+    const db = new AppDB(`lc-${dbN++}`)
+    dbs.push(db)
+    const a = setup({ db })
+    await startPhone(a)
+    a.transport.replies.push(cueJson('12時です', '何時ですか？'))
+    await say(a, '何時ですか？')
+    await advance(CHECKPOINT_MS)
+    const id = a.live()?.id ?? ''
+    await done(a.c.dispose()) // process loss: no finalization
+    expect((await db.sessions.get(id))?.endedAt).toBeNull()
+
+    vi.setSystemTime(Date.now() + 5 * 60_000)
+    const b = setup({ db })
+    await done(b.c.init())
+    expect(b.live()).toMatchObject({ id, phase: 'interrupted' })
+    expect(b.live()?.transcript.map((l) => l.text)).toEqual(['何時ですか？'])
+    expect(b.live()?.cues.map((c) => c.text)).toEqual(['12時です'])
+    expect(b.stts).toHaveLength(0) // nothing records until 再開
+    expect(b.fb.lensText()).toContain('再開')
+    const lastActive = (await db.sessions.get(id))?.lastActiveAt ?? 0
+    await done(b.c.resume())
+    expect(b.live()).toMatchObject({ id, phase: 'live' })
+    expect(b.stt().started).toBe(1)
+    await done(b.c.end())
+    const row = await db.sessions.get(id)
+    expect(row?.endedAt).not.toBeNull()
+    expect(row?.gaps[0]?.from).toBe(lastActive)
+  })
+
+  it('restore context keeps the newest chars of a saved final longer than the budget', async () => {
+    const db = new AppDB(`lc-${dbN++}`)
+    dbs.push(db)
+    const a = setup({ db })
+    await startPhone(a)
+    await say(a, `【頭】${'あ'.repeat(1790)}【尾】`)
+    await advance(CHECKPOINT_MS)
+    await done(a.c.dispose())
+    const b = setup({ db })
+    await done(b.c.init())
+    await done(b.c.resume())
+    b.transport.replies.push(cueJson('はい'))
+    await say(b, '何時ですか？')
+    const sent = JSON.stringify(b.transport.calls)
+    expect(sent).toContain('あ【尾】')
+    expect(sent).not.toContain('【頭】')
+  })
+
+  it("session context (SPEC §6.1): a mode's stored prepNote never reaches the LLM; the context seam does and is saved", async () => {
+    const conv = { ...(BUILTIN_MODES[0] as Mode), prepNote: '古い準備メモ' }
+    const a = setup({ modes: [conv] })
+    await startPhone(a, conv.id)
+    a.transport.replies.push(cueJson('はい'))
+    await say(a, '何時ですか？')
+    expect(a.transport.calls.length).toBeGreaterThan(0)
+    expect(JSON.stringify(a.transport.calls)).not.toContain('古い準備メモ')
+    await advance(CHECKPOINT_MS)
+    expect((await a.db.sessions.get(a.live()?.id ?? ''))?.state.prepNote).toBe('')
+    const b = setup({ modes: [conv], deps: { sessionContext: () => '定例会議 予算' } })
+    await startPhone(b, conv.id)
+    b.transport.replies.push(cueJson('はい'))
+    await say(b, '何時ですか？')
+    const sent = JSON.stringify(b.transport.calls)
+    expect(sent).toContain('定例会議 予算')
+    expect(sent).not.toContain('古い準備メモ')
+    await advance(CHECKPOINT_MS)
+    expect((await b.db.sessions.get(b.live()?.id ?? ''))?.state.prepNote).toBe('定例会議 予算')
+  })
+
+  it('a paused session comes back paused at any age (owner 2026-12-14); resume continues it without a gap', async () => {
+    const db = new AppDB(`lc-${dbN++}`)
+    dbs.push(db)
+    const a = setup({ db })
+    await startPhone(a)
+    const id = a.live()?.id ?? ''
+    await say(a, 'メモ')
+    await done(a.c.pause())
+    await done(a.c.dispose())
+    const b = setup({ db })
+    await done(b.c.init())
+    expect(b.live()?.phase).toBe('paused')
+    await done(b.c.dispose())
+
+    vi.setSystemTime(Date.now() + 3 * 24 * 60 * 60_000)
+    const c = setup({ db })
+    await done(c.c.init())
+    expect(c.live()).toMatchObject({ id, phase: 'paused' })
+    expect(c.live()?.transcript.map((l) => l.text)).toEqual(['メモ'])
+    expect((await db.sessions.get(id))?.endedAt).toBeNull()
+    await done(c.c.resume())
+    expect(c.live()).toMatchObject({ id, phase: 'live' })
+    expect((await db.sessions.get(id))?.gaps).toEqual([])
+  })
+
+  it('a session lost while recording is finalized without an offer once its last alive time is > 15 min old', async () => {
+    const db = new AppDB(`lc-${dbN++}`)
+    dbs.push(db)
+    const a = setup({ db })
+    await startPhone(a)
+    const id = a.live()?.id ?? ''
+    await say(a, 'メモ')
+    await advance(CHECKPOINT_MS)
+    await done(a.c.dispose())
+    vi.setSystemTime(Date.now() + 16 * 60_000)
+    const c = setup({ db })
+    await done(c.c.init())
+    expect(c.live()).toBeNull()
+    expect((await db.sessions.get(id))?.endedAt).not.toBeNull()
+  })
+
+  it('heartbeat (SPEC §10): aliveAt every HEARTBEAT_MS while recording, skipped after a recent checkpoint, none while paused', async () => {
+    const env = setup()
+    await startPhone(env)
+    const id = env.live()?.id ?? ''
+    const row = () => env.db.sessions.get(id)
+    const startedActive = (await row())?.lastActiveAt
+    await advance(HEARTBEAT_MS - 1000)
+    expect((await row())?.aliveAt).toBeUndefined()
+    await advance(1000)
+    expect((await row())?.aliveAt).toBe(T0 + HEARTBEAT_MS)
+    expect((await row())?.lastActiveAt).toBe(startedActive) // cheap: only aliveAt changes
+    // A checkpoint 30 s into the next interval moves the next beat to 60 s after it.
+    await advance(30_000 - CHECKPOINT_MS)
+    env.stt().final('こんにちは')
+    await advance(CHECKPOINT_MS)
+    const checkpointAt = (await row())?.lastActiveAt ?? 0
+    expect(checkpointAt).toBeGreaterThan(T0 + HEARTBEAT_MS)
+    await advance(HEARTBEAT_MS - 30_000)
+    expect((await row())?.aliveAt).toBe(T0 + HEARTBEAT_MS) // no extra write at the old beat time
+    await advance(checkpointAt + HEARTBEAT_MS - Date.now())
+    expect((await row())?.aliveAt).toBe(checkpointAt + HEARTBEAT_MS)
+    await done(env.c.pause())
+    const pausedAlive = (await row())?.aliveAt
+    await advance(3 * HEARTBEAT_MS)
+    expect((await row())?.aliveAt).toBe(pausedAlive)
+  })
+
+  it('a failed heartbeat write shows saveFailed until the next successful write', async () => {
+    const env = setup()
+    await startPhone(env)
+    const update = vi.spyOn(env.db.sessions, 'update').mockRejectedValueOnce(new Error('QuotaExceededError'))
+    await advance(HEARTBEAT_MS)
+    expect(update).toHaveBeenCalled()
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.saveFailed)
+    await advance(HEARTBEAT_MS)
+    expect(env.live()?.statusLine).not.toContain(STATUS_TEXT.saveFailed)
+  })
+
+  it('restore uses max(last checkpoint, heartbeat): offered within 15 min of the heartbeat, gap from it', async () => {
+    const db = new AppDB(`lc-${dbN++}`)
+    dbs.push(db)
+    const a = setup({ db })
+    await startPhone(a)
+    const id = a.live()?.id ?? ''
+    await say(a, 'メモ')
+    await advance(CHECKPOINT_MS)
+    await done(a.c.dispose())
+    // As if the process died after a long silence: old checkpoint, recent heartbeat.
+    const alive = Date.now() + 20 * 60_000
+    await db.sessions.update(id, { lastActiveAt: T0 + CHECKPOINT_MS, aliveAt: alive })
+    vi.setSystemTime(alive + 10 * 60_000)
+    const b = setup({ db })
+    await done(b.c.init())
+    expect(b.live()).toMatchObject({ id, phase: 'interrupted' })
+    await done(b.c.resume())
+    await done(b.c.end())
+    expect((await db.sessions.get(id))?.gaps[0]?.from).toBe(alive)
+  })
+
+  it('glasses CLICK on the restore offer resumes with the glasses mic', async () => {
+    const db = new AppDB(`lc-${dbN++}`)
+    dbs.push(db)
+    const a = setup({ db })
+    await startPhone(a)
+    await say(a, 'メモ')
+    await advance(CHECKPOINT_MS)
+    await done(a.c.dispose())
+    const b = setup({ db })
+    await done(b.c.init())
+    b.fb.gesture(OsEventTypeList.CLICK_EVENT)
+    await settle()
+    expect(b.live()).toMatchObject({ phase: 'live', mic: 'glasses' })
+    expect(lastAudio(b)).toEqual({ open: true, source: 'glasses' })
+  })
+})
+
+describe('finalization', () => {
+  it('End finalizes once; later triggers are no-ops', async () => {
+    const env = setup()
+    await startPhone(env)
+    await say(env, 'こんにちは')
+    const id = env.live()?.id ?? ''
+    await done(env.c.end())
+    expect(env.live()).toBeNull()
+    expect(env.stt().stopped).toBe(1)
+    expect(lastAudio(env)).toMatchObject({ open: false })
+    const ended = (await env.db.sessions.get(id))?.endedAt
+    expect(ended).toBe(Date.now())
+    vi.setSystemTime(Date.now() + 1000)
+    env.fb.sys(OsEventTypeList.SYSTEM_EXIT_EVENT)
+    await done(env.c.end())
+    expect((await env.db.sessions.get(id))?.endedAt).toBe(ended)
+    expect(await env.db.segments.count()).toBe(1) // pending segment flushed before endedAt
+  })
+
+  it('lens DOUBLE_CLICK twice (end confirm) finalizes; Start DOUBLE_CLICK exits with shutDownPageContainer', async () => {
+    const env = setup()
+    await startPhone(env)
+    await say(env, 'こんにちは')
+    const id = env.live()?.id ?? ''
+    env.fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
+    await settle()
+    expect(env.live()).not.toBeNull()
+    env.fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
+    await settle()
+    expect(env.live()).toBeNull()
+    expect((await env.db.sessions.get(id))?.endedAt).not.toBeNull()
+    env.fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
+    await settle()
+    expect(env.fb.shutdowns()).toBe(1)
+  })
+
+  it('SYSTEM_EXIT finalizes; ABNORMAL_EXIT only interrupts (row stays open, recording wanted)', async () => {
+    const onFinalized = vi.fn()
+    const env = setup({ deps: { onFinalized } })
+    await startPhone(env)
+    await say(env, 'こんにちは')
+    const id = env.live()?.id ?? ''
+    env.fb.sys(OsEventTypeList.ABNORMAL_EXIT_EVENT)
+    await settle()
+    expect(env.live()?.phase).toBe('interrupted')
+    expect(env.stt().stopped).toBe(1)
+    expect(lastAudio(env)).toMatchObject({ open: false })
+    let row = await env.db.sessions.get(id)
+    expect(row).toMatchObject({ endedAt: null, state: { recordingDesired: true } })
+    expect(await env.db.segments.count()).toBe(1)
+    expect(onFinalized).not.toHaveBeenCalled()
+    env.fb.sys(OsEventTypeList.SYSTEM_EXIT_EVENT)
+    await settle()
+    expect(env.live()).toBeNull()
+    row = await env.db.sessions.get(id)
+    expect(row?.endedAt).not.toBeNull()
+    expect(onFinalized).toHaveBeenCalledTimes(1)
+  })
+
+  it('ABNORMAL_EXIT during the start row write: 再開 starts the cue engine, so cues work', async () => {
+    const env = setup()
+    let created = () => {}
+    const add = env.db.sessions.add.bind(env.db.sessions)
+    vi.spyOn(env.db.sessions, 'add').mockImplementation(
+      ((row: never) => new Promise((r) => (created = () => r(add(row))))) as never,
+    )
+    const start = env.c.startSession({ modeId: 'conversation', mic: 'phone' })
+    await settle()
+    env.fb.sys(OsEventTypeList.ABNORMAL_EXIT_EVENT)
+    await settle()
+    created()
+    await done(start)
+    expect(env.live()?.phase).toBe('interrupted')
+    await done(env.c.resume())
+    expect(env.live()?.phase).toBe('live')
+    env.transport.replies.push(cueJson('12時です', '何時ですか？'))
+    await say(env, '何時ですか？')
+    expect(env.live()?.cues.map((c) => c.text)).toEqual(['12時です'])
+  })
+
+  it('an empty session is deleted on end', async () => {
+    const env = setup()
+    await startPhone(env)
+    await done(env.c.end())
+    expect(await env.db.sessions.count()).toBe(0)
+  })
+
+  it('保存しない modes and 字幕のみ write no rows at all', async () => {
+    for (const modeId of ['nosave', CAPTIONS_ONLY_ID]) {
+      const env = setup()
+      await startPhone(env, modeId)
+      expect(env.live()?.persisted).toBe(false)
+      await say(env, '何時ですか？')
+      await advance(CHECKPOINT_MS)
+      await done(env.c.end())
+      expect(await env.db.sessions.count()).toBe(0)
+      expect(await env.db.segments.count()).toBe(0)
+      expect(await env.db.cues.count()).toBe(0)
+    }
+  })
+})
+
+describe('mic', () => {
+  it('an unconfirmed mic close is retried after the session ended', async () => {
+    const env = setup()
+    await startPhone(env)
+    env.fb.setFailClose(true)
+    await finish(env.c.end())
+    expect(env.live()).toBeNull()
+    env.fb.setFailClose(false)
+    const closes = env.fb.audio.filter((a) => !a.open).length
+    await done(env.c.retryMic())
+    expect(env.fb.audio.filter((a) => !a.open).length).toBe(closes + 1)
+    // Also on the next End press with no session.
+    await done(env.c.end())
+  })
+
+  it('setMic: switches the source, STT untouched; a failed close keeps the old source shown', async () => {
+    const env = setup()
+    await startPhone(env)
+    await done(env.c.setMic('glasses'))
+    expect(lastAudio(env)).toEqual({ open: true, source: 'glasses' })
+    expect(env.live()?.mic).toBe('glasses')
+    expect(env.stt().stopped).toBe(0)
+    env.fb.setFailClose(true)
+    await finish(env.c.setMic('phone'))
+    expect(env.live()?.mic).toBe('glasses')
+    expect(env.live()?.micError?.message).toBe('マイクを閉じられません')
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.micCloseError)
+    env.fb.setFailClose(false)
+  })
+
+  it('a failed close on Pause is retried by 再試行 without reopening the mic', async () => {
+    const env = setup()
+    await startPhone(env)
+    env.fb.setFailClose(true)
+    await finish(env.c.pause())
+    expect(env.live()?.phase).toBe('paused')
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.micCloseError)
+    env.fb.setFailClose(false)
+    const n = env.fb.audio.length
+    await finish(env.c.retryMic())
+    expect(env.fb.audio.slice(n)).toEqual([{ open: false, source: undefined }])
+    expect(env.live()?.phase).toBe('paused')
+    expect(env.live()?.statusLine ?? '').not.toContain(STATUS_TEXT.micCloseError)
+  })
+
+  it('a phone mic change (settings save + explicit setMic) switches once; a failed close keeps the real old source', async () => {
+    const env = setup()
+    await startPhone(env)
+    const opens = env.fb.audio.filter((a) => a.open).length
+    env.fb.setFailClose(true)
+    env.setSettings({ ...env.settings(), mic: 'glasses' })
+    await finish(env.c.setMic('glasses'))
+    expect(env.fb.audio.filter((a) => a.open).length).toBe(opens)
+    expect(env.live()?.mic).toBe('phone')
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.micCloseError)
+    env.fb.setFailClose(false)
+    // Close works again: reopen the phone mic, then one switch to glasses.
+    await finish(env.c.retryMic())
+    await finish(env.c.setMic('glasses'))
+    expect(lastAudio(env)).toEqual({ open: true, source: 'glasses' })
+    expect(env.fb.audio.filter((a) => a.open).length).toBe(opens + 2)
+  })
+
+  it('a mic change while the initial open is in flight is applied once the open completes', async () => {
+    const env = setup()
+    env.fb.holdMicOpen()
+    const p = env.c.startSession({ modeId: 'conversation', mic: 'phone' })
+    await settle()
+    expect(lastAudio(env)).toEqual({ open: true, source: 'phone' })
+    expect(env.live()?.phase).toBe('starting')
+    env.setSettings({ ...env.settings(), mic: 'glasses' })
+    await settle()
+    env.fb.releaseMicOpen()
+    await finish(p)
+    expect(lastAudio(env)).toEqual({ open: true, source: 'glasses' })
+    expect(env.live()).toMatchObject({ phase: 'live', mic: 'glasses' })
+  })
+
+  it('an unchanged mic failure keeps its object identity across unrelated updates (alert once)', async () => {
+    const env = setup()
+    env.fb.setFailOpen(true)
+    await finish(env.c.startSession({ modeId: 'conversation', mic: 'phone' }))
+    const failure = env.live()?.micError
+    expect(failure?.message).toBe('マイクを開けません')
+    env.stt().partial('こんにちは')
+    env.c.setCueState('quiet')
+    await settle()
+    expect(env.live()?.micError).toBe(failure)
+    env.fb.setFailOpen(false)
+    await finish(env.c.retryMic())
+    expect(env.live()?.micError).toBeNull()
+  })
+
+  it('open failure after retries shows micError with a fix', async () => {
+    const env = setup()
+    env.fb.setFailOpen(true)
+    await finish(env.c.startSession({ modeId: 'conversation', mic: 'phone' }))
+    expect(env.fb.audio.filter((a) => a.open)).toHaveLength(3)
+    expect(env.live()?.micError?.message).toBe('マイクを開けません')
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.micError)
+  })
+})
+
+describe('settings changes mid-session', () => {
+  it('editing the active STT record restarts STT; the mic is kept', async () => {
+    const env = setup()
+    await startPhone(env)
+    const audio = env.fb.audio.length
+    const r = activeStt(env.settings())
+    if (!r) throw new Error('stt')
+    env.setSettings(putRecord(env.settings(), 'stt', { ...r, model: 'nova-2' }))
+    await settle()
+    expect(env.stts).toHaveLength(2)
+    expect(env.stts[0]?.stopped).toBe(1)
+    expect(env.stt().record.model).toBe('nova-2')
+    expect(env.fb.audio).toHaveLength(audio)
+  })
+
+  it('a deleted STT record stops STT and mic with settingsMissing; restoring it resumes', async () => {
+    const env = setup()
+    await startPhone(env)
+    const before = env.settings()
+    env.setSettings(deleteRecord(before, 'stt', before.activeSttId ?? ''))
+    await settle()
+    expect(env.stt().stopped).toBe(1)
+    expect(lastAudio(env)).toMatchObject({ open: false })
+    expect(env.live()?.phase).toBe('live')
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.settingsMissing)
+    env.setSettings(before)
+    await settle()
+    expect(env.stts).toHaveLength(2)
+    expect(lastAudio(env)).toEqual({ open: true, source: 'phone' })
+    expect(env.live()?.statusLine).not.toContain(STATUS_TEXT.settingsMissing)
+  })
+
+  it('STT record deleted while the STT start is in flight: the mic is never opened; restoring it resumes', async () => {
+    let release: () => void = () => {}
+    const gate = new Promise<void>((r) => (release = r))
+    const holder: { env?: Env } = {}
+    const env = setup({
+      deps: {
+        sttFactory: (record, emit) => {
+          const s = new FakeStt(record, emit)
+          const first = holder.env?.stts.length === 0
+          if (first)
+            s.start = async () => {
+              s.started++
+              await gate
+              emit({ type: 'status', status: { kind: 'listening' } })
+            }
+          holder.env?.stts.push(s)
+          return s
+        },
+      },
+    })
+    holder.env = env
+    const p = env.c.startSession({ modeId: 'conversation', mic: env.settings().mic })
+    await settle()
+    const before = env.settings()
+    env.setSettings(deleteRecord(before, 'stt', before.activeSttId ?? ''))
+    await settle()
+    release()
+    await done(p)
+    expect(env.fb.audio.some((a) => a.open)).toBe(false)
+    expect(env.live()?.phase).toBe('live')
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.settingsMissing)
+    env.setSettings(before)
+    await settle()
+    expect(lastAudio(env)).toEqual({ open: true, source: 'phone' })
+  })
+
+  it('STT record deleted during the foreground recovery wait: the mic stays closed; restoring it resumes', async () => {
+    const env = setup()
+    await startPhone(env)
+    env.fb.audioFrame()
+    await advance(500) // the mic reads `on`: recovery waits for a frame first
+    const opens = () => env.fb.audio.filter((a) => a.open).length
+    const p = env.c.recover()
+    await settle()
+    const before = env.settings()
+    env.setSettings(deleteRecord(before, 'stt', before.activeSttId ?? ''))
+    await settle()
+    expect(lastAudio(env)).toMatchObject({ open: false })
+    await finish(p, 50)
+    expect(opens()).toBe(1)
+    expect(lastAudio(env)).toMatchObject({ open: false })
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.settingsMissing)
+    env.setSettings(before)
+    await settle()
+    expect(opens()).toBe(2)
+    expect(lastAudio(env)).toEqual({ open: true, source: 'phone' })
+  })
+
+  it('settings.mic changed elsewhere moves the running capture', async () => {
+    const env = setup()
+    await startPhone(env)
+    env.setSettings({ ...env.settings(), mic: 'glasses' })
+    await settle()
+    expect(lastAudio(env)).toEqual({ open: true, source: 'glasses' })
+    expect(env.live()?.mic).toBe('glasses')
+  })
+})
+
+describe('cues, actions, status', () => {
+  it('a cue reaches the phone list and the lens; quick action and summary land as action/summary', async () => {
+    const env = setup()
+    await startPhone(env)
+    env.transport.replies.push(cueJson('12時です', '何時ですか？'))
+    await say(env, '何時ですか？')
+    expect(env.live()?.cues).toMatchObject([{ kind: 'cue', text: '12時です', quiet: false, streaming: false }])
+    await advance(100)
+    expect(env.fb.lensText()).toContain('12時です')
+    env.transport.replies.push('答えです')
+    env.c.runQuickAction('qa-answer')
+    await settle()
+    expect(env.live()?.cues.at(-1)).toMatchObject({ kind: 'action', text: '答えです', streaming: false })
+    env.transport.replies.push('要約です')
+    env.c.runSummary()
+    await settle()
+    expect(env.live()?.cues.at(-1)).toMatchObject({ kind: 'summary', text: '要約です' })
+    expect(env.live()?.llmCalls).toBe(3)
+  })
+
+  it('a failed cue write is kept and retried; End succeeds only once the cue row is saved', async () => {
+    const env = setup()
+    await startPhone(env)
+    const id = env.live()?.id ?? ''
+    const add = vi.spyOn(env.db.cues, 'add').mockRejectedValue(new Error('QuotaExceededError'))
+    env.transport.replies.push(cueJson('12時です', '何時ですか？'))
+    await say(env, '何時ですか？')
+    await advance(CHECKPOINT_MS)
+    expect(await env.db.cues.count()).toBe(0)
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.saveFailed)
+    // Segments save fine, but the shown cue is still unsaved: End must not report success.
+    await expect(finish(env.c.end())).rejects.toThrow(SAVE_ERROR)
+    expect(env.live()).toMatchObject({ id, phase: 'paused' })
+    expect((await env.db.sessions.get(id))?.endedAt).toBeNull()
+    add.mockRestore()
+    vi.setSystemTime(Date.now() + 1000)
+    await finish(env.c.end())
+    expect(env.live()).toBeNull()
+    expect(await env.db.cues.toArray()).toMatchObject([{ sessionId: id, kind: 'cue', text: '12時です' }])
+    expect((await env.db.sessions.get(id))?.endedAt).not.toBeNull()
+  })
+
+  it('a cue write that fails once lands with the next flush and clears saveFailed', async () => {
+    const env = setup()
+    await startPhone(env)
+    vi.spyOn(env.db.cues, 'add').mockRejectedValueOnce(new Error('QuotaExceededError'))
+    env.transport.replies.push(cueJson('12時です', '何時ですか？'))
+    await say(env, '何時ですか？')
+    expect(await env.db.cues.count()).toBe(0)
+    env.stt().final('次')
+    await advance(CHECKPOINT_MS)
+    expect((await env.db.cues.toArray()).map((r) => r.text)).toEqual(['12時です'])
+    expect(env.live()?.statusLine).not.toContain(STATUS_TEXT.saveFailed)
+  })
+
+  it('cue state changes persist immediately; the phone status line is the lens status line', async () => {
+    const env = setup()
+    await startPhone(env)
+    env.c.setCueState('paused')
+    await settle()
+    const row = await env.db.sessions.get(env.live()?.id ?? '')
+    expect(row?.state).toMatchObject({ cueState: 'paused', cuePausedUntil: Date.now() + 10 * 60_000 })
+    env.stt().status({ kind: 'reconnecting', failedCycles: 1 })
+    await advance(50)
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.reconnecting)
+    expect(env.fb.texts.at(-1)?.content).toBe(env.live()?.statusLine)
+  })
+})
+
+describe('provider tests and self-check', () => {
+  it('testStt / testLlm delegate to the shared checks', async () => {
+    const testStt = vi.fn(async () => ({ result: 'ok' as const, message: '接続できました' }))
+    const testLlm = vi.fn(async () => ({ ok: false as const, message: 'キーを確認してください' }))
+    const env = setup({ deps: { testStt, testLlm } as unknown as Partial<LifecycleDeps> })
+    const s = env.settings()
+    expect(await env.c.testStt(s.sttProviders[0] as never)).toEqual({ ok: true, message: '接続できました' })
+    expect(await env.c.testLlm(s.llmProviders[0] as never)).toEqual({ ok: false, message: 'キーを確認してください' })
+  })
+
+  it('self-check: refuses during a session; stops at the settings stage; glasses stage fails without a page', async () => {
+    const env = setup()
+    await startPhone(env)
+    await expect(env.c.runSelfCheck()).rejects.toThrow(SELF_CHECK_TEXT.busy)
+    await done(env.c.end())
+
+    const bad = setup({ settings: configured({ llmProviders: [] }) })
+    await done(bad.c.runSelfCheck())
+    expect(bad.c.getState().selfCheck?.stages.map((s) => s.state)).toEqual([
+      'fail',
+      'skipped',
+      'skipped',
+      'skipped',
+      'skipped',
+    ])
+
+    const noPage = setup({ holdPage: true })
+    const p = noPage.c.runSelfCheck()
+    await advance(PAGE_WAIT_MS)
+    await done(p)
+    const glasses = noPage.c.getState().selfCheck?.stages.find((s) => s.id === 'glasses')
+    expect(glasses).toMatchObject({ state: 'fail', message: SELF_CHECK_TEXT.glasses })
+  })
+
+  it('self-check waits for an End still saving; a failed save brings the session back and refuses the check', async () => {
+    const env = setup()
+    await startPhone(env)
+    await say(env, 'こんにちは')
+    await advance(CHECKPOINT_MS)
+    vi.spyOn(env.db.sessions, 'update').mockRejectedValue(new Error('AbortError'))
+    const end = env.c.end()
+    const check = env.c.runSelfCheck().catch((e: unknown) => e)
+    await expect(finish(end)).rejects.toThrow(SAVE_ERROR)
+    expect(((await check) as Error).message).toBe(SELF_CHECK_TEXT.busy)
+    expect(env.c.getState().selfCheck).toBeNull()
+    expect(env.live()?.phase).toBe('paused')
+  })
+
+  it('self-check passes on the real pipeline: frames → STT final → one schema-valid cue request', async () => {
+    const env = setup()
+    await settle()
+    const p = env.c.runSelfCheck()
+    await settle()
+    env.fb.loudFrame()
+    await advance(200)
+    env.stt().final(SELF_CHECK_TEXT.phrase, 'self')
+    env.transport.replies.push(cueJson('いい天気ですね'))
+    await advance(200)
+    await finish(p, 100)
+    const sc = env.c.getState().selfCheck
+    expect(sc?.stages.map((s) => s.state)).toEqual(['ok', 'ok', 'ok', 'ok', 'ok'])
+    expect(sc?.done).toBe(true)
+    expect(env.transport.calls).toHaveLength(1)
+    expect(env.transport.calls[0]?.user).toContain(SELF_CHECK_TEXT.phrase)
+    // Stage 5 is a cue request: the live-hints use's AI (SPEC §8.1).
+    expect(env.transport.calls[0]?.use).toBe('cues')
+    expect(env.stt().stopped).toBe(1)
+    expect(lastAudio(env)).toMatchObject({ open: false })
+  })
+
+  it('SYSTEM_EXIT during the self-check closes its mic and STT; the LLM stage is never reached', async () => {
+    const env = setup()
+    await settle()
+    const p = env.c.runSelfCheck()
+    await settle()
+    env.fb.loudFrame()
+    await advance(200)
+    expect(env.c.getState().selfCheck?.stages.find((s) => s.id === 'stt')?.state).toBe('running')
+    env.fb.sys(OsEventTypeList.SYSTEM_EXIT_EVENT)
+    await advance(200)
+    expect(env.stt().stopped).toBe(1)
+    expect(lastAudio(env)).toMatchObject({ open: false })
+    env.stt().final(SELF_CHECK_TEXT.phrase, 'self')
+    env.transport.replies.push(cueJson('いい天気ですね'))
+    await finish(p, 100)
+    expect(env.transport.calls).toHaveLength(0)
+    expect(env.c.getState().selfCheck).toBeNull()
+  })
+
+  it('ABNORMAL_EXIT during the self-check closes its mic and STT; the LLM stage is never reached', async () => {
+    const env = setup()
+    await settle()
+    const p = env.c.runSelfCheck()
+    await settle()
+    env.fb.loudFrame()
+    await advance(200)
+    expect(env.c.getState().selfCheck?.stages.find((s) => s.id === 'stt')?.state).toBe('running')
+    env.fb.sys(OsEventTypeList.ABNORMAL_EXIT_EVENT)
+    await advance(200)
+    expect(env.stt().stopped).toBe(1)
+    expect(lastAudio(env)).toMatchObject({ open: false })
+    env.stt().final(SELF_CHECK_TEXT.phrase, 'self')
+    env.transport.replies.push(cueJson('いい天気ですね'))
+    await finish(p, 100)
+    expect(env.transport.calls).toHaveLength(0)
+    expect(env.c.getState().selfCheck).toBeNull()
+  })
+
+  it('中止 while the probe mic open is retrying closes mic + STT at once; no further open is sent', async () => {
+    const env = setup()
+    await settle()
+    env.fb.setFailOpen(true)
+    const p = env.c.runSelfCheck()
+    await settle()
+    const opens = () => env.fb.audio.filter((a) => a.open).length
+    expect(opens()).toBe(1) // first try failed; the retry waits 1 s
+    env.c.cancelSelfCheck()
+    await settle()
+    expect(env.stt().stopped).toBe(1)
+    await advance(5000)
+    await finish(p, 100)
+    expect(opens()).toBe(1)
+    env.fb.setFailOpen(false)
+  })
+
+  it('self-check: a silent mic fails at the mic stage', async () => {
+    const env = setup()
+    await settle()
+    const p = env.c.runSelfCheck()
+    await settle()
+    env.fb.audioFrame()
+    await finish(p, 1000)
+    const mic = env.c.getState().selfCheck?.stages.find((s) => s.id === 'mic')
+    expect(mic?.state).toBe('fail')
+    expect(env.c.getState().selfCheck?.stages.find((s) => s.id === 'llm')?.state).toBe('skipped')
+  })
+})

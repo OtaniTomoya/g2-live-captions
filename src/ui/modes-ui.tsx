@@ -1,0 +1,422 @@
+import { useState } from 'preact/hooks'
+import {
+  CUE_LABEL,
+  CUE_TYPES,
+  type CueType,
+  MODE_NAME_MAX,
+  type Mode,
+  ModeSchema,
+  newCustomMode,
+  QUICK_ACTION_MAX,
+  type QuickAction,
+} from '../modes'
+import { evChecked, evValue, Hint, invalid, Page } from './common'
+import { errorText, useData, useEnv } from './env'
+
+/** 設定 > モード (SPEC §7, I-092). Built-ins: only 保存しない is editable; 複製 for more. */
+
+const CUE_HELP: Readonly<Record<CueType, string>> = {
+  answer: '聞かれたことに答える',
+  followUp: '話を深める質問を出す',
+  explain: '用語や固有名詞を説明する',
+  factCheck: '明らかな事実の誤りを指摘する',
+  share: '話題になりそうな情報を出す',
+  advice: '進め方の助言を出す',
+  recap: '一定時間ごとに要点をまとめる',
+  fallacy: '論理の飛躍を指摘する',
+}
+
+const LANGS: readonly { value: string; label: string }[] = [
+  { value: 'ja', label: '日本語' },
+  { value: 'en', label: '英語' },
+  { value: 'zh', label: '中国語' },
+  { value: 'ko', label: '韓国語' },
+  { value: 'es', label: 'スペイン語' },
+  { value: 'fr', label: 'フランス語' },
+  { value: 'de', label: 'ドイツ語' },
+]
+
+const RECAP: readonly number[] = [0, 5, 10, 15, 20, 30, 60]
+
+const newId = (p: string) => `${p}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
+
+/** zod issues → field path string ("name", "quickActions.0.label", …) → ja message. */
+export function modeIssues(m: Mode): Map<string, string> {
+  const out = new Map<string, string>()
+  const r = ModeSchema.safeParse(m)
+  if (r.success) return out
+  for (const i of r.error.issues) {
+    const path = i.path.join('.')
+    const f = String(i.path.at(-1) ?? '')
+    const msg =
+      f === 'name'
+        ? `名前を1〜${MODE_NAME_MAX}文字で入力してください`
+        : f === 'category'
+          ? `分類は${MODE_NAME_MAX}文字以内にしてください`
+          : f === 'purpose'
+            ? '目的は300文字以内にしてください'
+            : f === 'label'
+              ? 'ラベルを1〜8文字で入力してください'
+              : f === 'prompt'
+                ? '指示を1〜500文字で入力してください'
+                : f === 'quickActions'
+                  ? `クイック操作は${QUICK_ACTION_MAX}個までです`
+                  : '値を確認してください'
+    if (!out.has(path)) out.set(path, msg)
+  }
+  return out
+}
+
+export function ModesPage() {
+  const env = useEnv()
+  const { modes } = useData()
+  const add = () => {
+    const order = Math.max(-1, ...modes.map((m) => m.order)) + 1
+    env.nav.push(<ModeEditorPage draft={newCustomMode(newId('mode'), order)} />)
+  }
+  return (
+    <Page
+      title="モード"
+      back={true}
+      end={
+        <ion-button onClick={add} data-testid="add-mode">
+          追加
+        </ion-button>
+      }
+    >
+      <ion-list inset={true}>
+        <ion-reorder-group
+          disabled={false}
+          data-testid="mode-reorder"
+          onionReorderEnd={async (e: Event) => {
+            const detail = (e as CustomEvent<{ from: number; to: number; complete: (x?: unknown) => unknown }>).detail
+            // Revert Ionic's DOM move; Preact re-renders the list in the stored order.
+            detail.complete(false)
+            if (detail.from === detail.to) return
+            const ids = modes.map((m) => m.id)
+            const [moved] = ids.splice(detail.from, 1)
+            if (moved === undefined) return
+            ids.splice(detail.to, 0, moved)
+            try {
+              await env.store.reorderModes(ids)
+            } catch (err) {
+              env.overlays.toast(errorText(err, env), 'danger')
+            }
+          }}
+        >
+          {modes.map((m) => (
+            <ion-item
+              key={m.id}
+              button={true}
+              detail={false}
+              data-mode={m.id}
+              onClick={() => env.nav.push(<ModeEditorPage modeId={m.id} />)}
+            >
+              <ion-label>
+                {m.name}
+                <p>
+                  {m.category || 'その他'}
+                  {m.builtin ? '　標準' : ''}
+                  {m.noSave ? '　保存しない' : ''}
+                </p>
+              </ion-label>
+              <ion-reorder slot="end" />
+            </ion-item>
+          ))}
+        </ion-reorder-group>
+      </ion-list>
+      <Hint>
+        右端をドラッグして並べ替えます。ホームとグラスのモード一覧もこの順になります。「字幕のみ」はいつも最後に表示されます。
+      </Hint>
+    </Page>
+  )
+}
+
+export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mode }) {
+  const env = useEnv()
+  const { modes } = useData()
+  const stored = modeId ? modes.find((m) => m.id === modeId) : undefined
+  const base = stored ?? draft
+  const [m, setM] = useState<Mode | null>(base ? structuredClone(base) : null)
+  const [saving, setSaving] = useState(false)
+  if (!m || !base)
+    return (
+      <Page title="モード" back={true}>
+        <div class="empty">このモードは削除されました。</div>
+      </Page>
+    )
+  const ro = m.builtin
+  const issues = modeIssues(m)
+  const dirty = !stored || JSON.stringify(m) !== JSON.stringify(stored)
+  const set = <K extends keyof Mode>(k: K, v: Mode[K]) => setM((x) => (x ? { ...x, [k]: v } : x))
+  const setQa = (i: number, patch: Partial<QuickAction>) =>
+    set(
+      'quickActions',
+      m.quickActions.map((q, j) => (j === i ? { ...q, ...patch } : q)),
+    )
+
+  const save = async () => {
+    setSaving(true)
+    try {
+      await env.store.saveMode(ModeSchema.parse(m))
+      env.overlays.toast('保存しました', 'success')
+      if (!stored) env.nav.pop()
+    } catch (e) {
+      env.overlays.toast(errorText(e, env), 'danger')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const del = async () => {
+    const ok = await env.overlays.confirm({
+      header: 'このモードを削除しますか',
+      message: 'これまでの会話は残ります。',
+      confirm: '削除',
+      destructive: true,
+    })
+    if (!ok) return
+    try {
+      await env.store.deleteMode(m.id)
+      env.nav.pop()
+      env.overlays.toast('削除しました')
+    } catch (e) {
+      env.overlays.toast(errorText(e, env), 'danger')
+    }
+  }
+
+  const duplicate = () => {
+    const order = Math.max(-1, ...modes.map((x) => x.order)) + 1
+    const name = `${m.name}のコピー`.slice(0, MODE_NAME_MAX)
+    env.nav.push(
+      <ModeEditorPage
+        draft={{
+          ...structuredClone(m),
+          id: newId('mode'),
+          name,
+          builtin: false,
+          order,
+          quickActions: m.quickActions.map((q) => ({ ...q, id: newId('qa') })),
+        }}
+      />,
+    )
+  }
+
+  const err = (path: string) => issues.get(path)
+
+  return (
+    <Page
+      title={stored ? m.name || 'モード' : '新しいモード'}
+      back={true}
+      end={
+        <ion-button strong={true} disabled={issues.size > 0 || !dirty || saving} onClick={save} data-testid="save-mode">
+          保存
+        </ion-button>
+      }
+    >
+      {ro ? <Hint>標準のモードは「保存しない」だけ変更できます。ほかを変えるときは複製してください。</Hint> : null}
+      <ion-list inset={true}>
+        <ion-item>
+          <ion-input
+            label="名前"
+            labelPlacement="stacked"
+            value={m.name}
+            maxlength={MODE_NAME_MAX}
+            counter={!ro}
+            disabled={ro}
+            ref={invalid(err('name'))}
+            errorText={err('name')}
+            data-field="name"
+            onionInput={(e: Event) => set('name', evValue(e))}
+          />
+        </ion-item>
+        <ion-item>
+          <ion-input
+            label="分類"
+            labelPlacement="stacked"
+            placeholder="例: 仕事"
+            value={m.category}
+            maxlength={MODE_NAME_MAX}
+            disabled={ro}
+            ref={invalid(err('category'))}
+            errorText={err('category')}
+            data-field="category"
+            onionInput={(e: Event) => set('category', evValue(e))}
+          />
+        </ion-item>
+        <ion-item>
+          <ion-textarea
+            label="目的"
+            labelPlacement="stacked"
+            placeholder="どんな場面で、どんなヒントがほしいか"
+            autoGrow={true}
+            value={m.purpose}
+            maxlength={300}
+            disabled={ro}
+            ref={invalid(err('purpose'))}
+            errorText={err('purpose')}
+            data-field="purpose"
+            onionInput={(e: Event) => set('purpose', evValue(e))}
+          />
+        </ion-item>
+      </ion-list>
+      <ion-list inset={true}>
+        <ion-list-header>
+          <ion-label>出すヒント</ion-label>
+        </ion-list-header>
+        {CUE_TYPES.map((t) => (
+          <ion-item key={t}>
+            <ion-toggle
+              checked={m.cueTypes[t]}
+              disabled={ro}
+              data-cue={t}
+              onionChange={(e: Event) => set('cueTypes', { ...m.cueTypes, [t]: evChecked(e) })}
+            >
+              <ion-label>
+                {CUE_LABEL[t]}
+                <p>{CUE_HELP[t]}</p>
+              </ion-label>
+            </ion-toggle>
+          </ion-item>
+        ))}
+      </ion-list>
+      <ion-list inset={true}>
+        <ion-item>
+          <ion-toggle
+            checked={m.silencePrompt}
+            disabled={ro}
+            data-field="silencePrompt"
+            onionChange={(e: Event) => set('silencePrompt', evChecked(e))}
+          >
+            <ion-label>
+              沈黙のときに話題を出す
+              <p>30秒話が止まると、一度だけ話題を出します</p>
+            </ion-label>
+          </ion-toggle>
+        </ion-item>
+        <ion-item>
+          <ion-select
+            label="まとめの間隔"
+            interface="popover"
+            value={m.recapIntervalMin}
+            disabled={ro}
+            data-field="recapIntervalMin"
+            onionChange={(e: Event) => set('recapIntervalMin', Number(evValue(e)))}
+          >
+            {(RECAP.includes(m.recapIntervalMin) ? RECAP : [...RECAP, m.recapIntervalMin]).map((n) => (
+              <ion-select-option key={n} value={n}>
+                {n === 0 ? 'オフ' : `${n}分`}
+              </ion-select-option>
+            ))}
+          </ion-select>
+        </ion-item>
+        <ion-item>
+          <ion-select
+            label="ヒントの言語"
+            interface="popover"
+            value={m.outputLanguage}
+            disabled={ro}
+            data-field="outputLanguage"
+            onionChange={(e: Event) => set('outputLanguage', evValue(e))}
+          >
+            {(LANGS.some((l) => l.value === m.outputLanguage)
+              ? LANGS
+              : [...LANGS, { value: m.outputLanguage, label: m.outputLanguage }]
+            ).map((l) => (
+              <ion-select-option key={l.value} value={l.value}>
+                {l.label}
+              </ion-select-option>
+            ))}
+          </ion-select>
+        </ion-item>
+        <ion-item>
+          <ion-toggle checked={m.noSave} data-field="noSave" onionChange={(e: Event) => set('noSave', evChecked(e))}>
+            <ion-label>
+              保存しない
+              <p>ヒントは出しますが、会話は記録しません</p>
+            </ion-label>
+          </ion-toggle>
+        </ion-item>
+      </ion-list>
+      <ion-list inset={true} data-testid="quick-action-list">
+        <ion-list-header>
+          <ion-label>クイック操作</ion-label>
+        </ion-list-header>
+        {m.quickActions.map((q, i) => (
+          <ion-item-group key={q.id}>
+            <ion-item>
+              <ion-input
+                label="ラベル"
+                value={q.label}
+                maxlength={8}
+                disabled={ro}
+                ref={invalid(err(`quickActions.${i}.label`))}
+                errorText={err(`quickActions.${i}.label`)}
+                data-field={`qa-label-${i}`}
+                onionInput={(e: Event) => setQa(i, { label: evValue(e) })}
+              />
+              {ro ? null : (
+                <ion-button
+                  slot="end"
+                  fill="clear"
+                  color="danger"
+                  aria-label="削除"
+                  data-testid={`qa-remove-${i}`}
+                  onClick={() =>
+                    set(
+                      'quickActions',
+                      m.quickActions.filter((_, j) => j !== i),
+                    )
+                  }
+                >
+                  <ion-icon slot="icon-only" name="trash-outline" />
+                </ion-button>
+              )}
+            </ion-item>
+            <ion-item>
+              <ion-textarea
+                label="AIへの指示"
+                labelPlacement="stacked"
+                autoGrow={true}
+                value={q.prompt}
+                maxlength={500}
+                disabled={ro}
+                ref={invalid(err(`quickActions.${i}.prompt`))}
+                errorText={err(`quickActions.${i}.prompt`)}
+                data-field={`qa-prompt-${i}`}
+                onionInput={(e: Event) => setQa(i, { prompt: evValue(e) })}
+              />
+            </ion-item>
+          </ion-item-group>
+        ))}
+        {ro ? null : (
+          <ion-item
+            button={m.quickActions.length < QUICK_ACTION_MAX}
+            disabled={m.quickActions.length >= QUICK_ACTION_MAX}
+            detail={false}
+            data-testid="qa-add"
+            onClick={() =>
+              m.quickActions.length < QUICK_ACTION_MAX &&
+              set('quickActions', [...m.quickActions, { id: newId('qa'), label: '', prompt: '' }])
+            }
+          >
+            <ion-icon slot="start" name="add-outline" color="primary" />
+            <ion-label color="primary">クイック操作を追加（最大{QUICK_ACTION_MAX}個）</ion-label>
+          </ion-item>
+        )}
+      </ion-list>
+      {stored ? (
+        <ion-list inset={true}>
+          <ion-item button={true} detail={false} onClick={duplicate} data-testid="duplicate-mode">
+            <ion-label color="primary">複製して新しいモードを作る</ion-label>
+          </ion-item>
+          {ro ? null : (
+            <ion-item button={true} detail={false} onClick={del} data-testid="delete-mode">
+              <ion-label color="danger">このモードを削除</ion-label>
+            </ion-item>
+          )}
+        </ion-list>
+      ) : null}
+    </Page>
+  )
+}

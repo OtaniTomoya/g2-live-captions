@@ -1,0 +1,155 @@
+import type { LlmRecord, MicSource, SttRecord } from '../config'
+import type { CueRow, CueState, Speaker } from '../db'
+import type { Mode } from '../modes'
+import type { Severity } from '../status'
+
+/**
+ * Narrow contract between the phone UI and the session/lifecycle layer (SPEC §10, §11).
+ * The UI reads observable state and calls actions; it never touches STT, LLM or the glasses
+ * directly. The lifecycle PR implements the real controller; `fake-controller.ts` is used by
+ * tests and `npm run dev`. Every user-facing string in this state is Japanese, short, and free
+ * of keys/URLs/stacks (the UI still runs it through `redact`).
+ */
+
+export type LivePhase = 'starting' | 'live' | 'paused' | 'interrupted'
+
+export interface LiveLine {
+  readonly id: number
+  readonly at: number
+  readonly speaker: Speaker
+  readonly text: string
+  /** false = partial (replaced by the next update with the same id). */
+  readonly final: boolean
+}
+
+export interface LiveCue {
+  readonly id: number
+  readonly at: number
+  readonly kind: CueRow['kind']
+  /** Label without brackets: cue type label (回答 …) or quick-action label. */
+  readonly label: string
+  readonly text: string
+  readonly trigger: string
+  /** Generated while cue state was 控えめ: phone/history only. */
+  readonly quiet: boolean
+  /** Quick action / summary still streaming. */
+  readonly streaming: boolean
+}
+
+export interface MicFailure {
+  readonly message: string
+  /** What the user can do, e.g. switch to the phone mic or reconnect the glasses. */
+  readonly fix: string
+}
+
+export interface LiveSession {
+  readonly id: string
+  readonly mode: Mode
+  readonly startedAt: number
+  readonly phase: LivePhase
+  readonly mic: MicSource
+  readonly cueState: CueState
+  readonly cuePausedUntil: number | null
+  /** Oldest first. */
+  readonly cues: readonly LiveCue[]
+  /** Oldest first; the last line may be partial. */
+  readonly transcript: readonly LiveLine[]
+  /** Exactly the glasses status line text (composeStatus), '' when none. */
+  readonly statusLine: string
+  readonly statusSeverity: Severity | null
+  /** §5.7: recording but no PCM frames for 3 s. */
+  readonly noAudio: boolean
+  readonly micError: MicFailure | null
+  readonly llmCalls: number
+  readonly costUsd: number
+  /** false for 字幕のみ and 保存しない modes. */
+  readonly persisted: boolean
+}
+
+export type SelfCheckStageId = 'settings' | 'glasses' | 'mic' | 'stt' | 'llm'
+export type SelfCheckStageState = 'pending' | 'running' | 'ok' | 'fail' | 'skipped'
+
+export interface SelfCheckStage {
+  readonly id: SelfCheckStageId
+  readonly state: SelfCheckStageState
+  /** Cause (fail) or result detail (ok), ja. */
+  readonly message: string
+  /** How to fix it (fail only), ja. */
+  readonly fix: string
+}
+
+export interface SelfCheckRun {
+  readonly stages: readonly SelfCheckStage[]
+  /** Phrase the user should say during the mic/STT stages. */
+  readonly phrase: string
+  readonly done: boolean
+}
+
+export interface LogLine {
+  readonly at: number
+  readonly source: string
+  readonly text: string
+}
+
+export interface ControllerState {
+  /** null = no session (idle). */
+  readonly live: LiveSession | null
+  readonly selfCheck: SelfCheckRun | null
+  /**
+   * No session and no 動作チェック, but the last mic close never confirmed (after End / 動作チェック):
+   * capture may still be open. retryMic() retries the close only (SPEC §17.3). Absent = false.
+   */
+  readonly micCloseError?: boolean
+  /** Debug log (only filled while 設定 > デバッグログ is on). */
+  readonly log: readonly LogLine[]
+}
+
+export type TestResult =
+  | { readonly ok: true; readonly message: string; readonly note?: string }
+  | { readonly ok: false; readonly message: string }
+
+export interface StartOptions {
+  readonly modeId: string
+  readonly mic: MicSource
+}
+
+export type UiCueState = 'on' | 'quiet' | 'paused' | 'off'
+
+export interface AppController {
+  getState(): ControllerState
+  /** Called after every state change; returns unsubscribe. */
+  subscribe(fn: () => void): () => void
+  /** Rejects with an Error whose message is user-facing ja (e.g. settings incomplete). */
+  startSession(opts: StartOptions): Promise<void>
+  /**
+   * データ削除 (SPEC §11): atomically null while anything runs that writes app data (session, End
+   * save, 動作チェック, translation); else blocks every start until the returned release runs.
+   * Absent: the UI falls back to `getState().live === null`.
+   */
+  holdStarts?(): (() => void) | null
+  pause(): Promise<void>
+  /** Resumes a paused session or an interrupted (recovered) one. */
+  resume(): Promise<void>
+  /** Finalizes (SPEC §10). */
+  end(): Promise<void>
+  /** 'paused' = 10 min. */
+  setCueState(state: UiCueState): void
+  runQuickAction(actionId: string): void
+  runSummary(): void
+  /** Mid-session mic switch (restarts audio only). */
+  setMic(source: MicSource): Promise<void>
+  retryMic(): Promise<void>
+  testLlm(record: LlmRecord): Promise<TestResult>
+  testStt(record: SttRecord): Promise<TestResult>
+  runSelfCheck(): Promise<void>
+  cancelSelfCheck(): void
+  clearLog(): void
+}
+
+export const SELF_CHECK_LABEL: Readonly<Record<SelfCheckStageId, string>> = {
+  settings: '設定',
+  glasses: 'グラスとの接続',
+  mic: 'マイク',
+  stt: '音声認識',
+  llm: 'AI',
+}

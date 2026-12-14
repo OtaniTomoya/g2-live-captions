@@ -1,0 +1,116 @@
+/**
+ * Packaged provider presets (SPEC §8). The network whitelist in app.json must equal WHITELIST
+ * (enforced by test/providers.test.ts). Adding an origin = edit here + app.json + repack.
+ */
+export type StructuredOutput = 'json_schema' | 'json_object' | 'prompt'
+export type LlmApiStyle = 'chat' | 'responses'
+
+export interface LlmPreset {
+  readonly id: string
+  readonly name: string
+  readonly baseUrl: string
+  readonly apiStyle: LlmApiStyle
+  readonly structuredOutput: StructuredOutput
+}
+
+export interface SttPreset {
+  readonly id: string
+  readonly name: string
+  readonly baseUrl: string
+}
+
+export const LLM_PRESETS: readonly LlmPreset[] = [
+  {
+    id: 'openai',
+    name: 'OpenAI',
+    baseUrl: 'https://api.openai.com/v1',
+    apiStyle: 'chat',
+    structuredOutput: 'json_schema',
+  },
+  {
+    id: 'openrouter',
+    name: 'OpenRouter',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    apiStyle: 'chat',
+    structuredOutput: 'json_schema',
+  },
+  {
+    id: 'groq',
+    name: 'Groq',
+    baseUrl: 'https://api.groq.com/openai/v1',
+    apiStyle: 'chat',
+    structuredOutput: 'json_object',
+  },
+  {
+    id: 'deepseek',
+    name: 'DeepSeek',
+    baseUrl: 'https://api.deepseek.com/v1',
+    apiStyle: 'chat',
+    structuredOutput: 'json_object',
+  },
+  {
+    id: 'together',
+    name: 'Together AI',
+    baseUrl: 'https://api.together.xyz/v1',
+    apiStyle: 'chat',
+    structuredOutput: 'json_object',
+  },
+  {
+    id: 'fireworks',
+    name: 'Fireworks AI',
+    baseUrl: 'https://api.fireworks.ai/inference/v1',
+    apiStyle: 'chat',
+    structuredOutput: 'json_object',
+  },
+  { id: 'xai', name: 'xAI', baseUrl: 'https://api.x.ai/v1', apiStyle: 'chat', structuredOutput: 'json_schema' },
+  {
+    id: 'gemini',
+    name: 'Google Gemini',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    apiStyle: 'chat',
+    structuredOutput: 'json_schema',
+  },
+  {
+    id: 'anthropic',
+    name: 'Anthropic',
+    baseUrl: 'https://api.anthropic.com/v1',
+    apiStyle: 'chat',
+    structuredOutput: 'prompt',
+  },
+]
+
+export const STT_PRESETS: readonly SttPreset[] = [
+  { id: 'deepgram', name: 'Deepgram', baseUrl: 'wss://api.deepgram.com/v1' },
+]
+
+/** Preset id for user-entered base URLs (still must be on a whitelisted origin). */
+export const CUSTOM_PRESET_ID = 'custom'
+
+const originOfUrl = (u: string): string => new URL(u).origin
+
+/** Origins an LLM record may use. */
+export const LLM_ORIGINS: ReadonlySet<string> = new Set(LLM_PRESETS.map((p) => originOfUrl(p.baseUrl)))
+/** Origins an STT record may use (streaming wss + https for the connection test). */
+export const STT_ORIGINS: ReadonlySet<string> = new Set([
+  ...STT_PRESETS.map((p) => originOfUrl(p.baseUrl)),
+  'https://api.deepgram.com',
+])
+/** Exactly the origins packaged in app.json. */
+export const WHITELIST: readonly string[] = [...new Set([...STT_ORIGINS, ...LLM_ORIGINS])].sort()
+
+export type ProviderKind = 'llm' | 'stt'
+
+export function isAllowedOrigin(origin: string, kind: ProviderKind): boolean {
+  return (kind === 'llm' ? LLM_ORIGINS : STT_ORIGINS).has(origin)
+}
+
+export function llmPreset(id: string): LlmPreset | undefined {
+  return LLM_PRESETS.find((p) => p.id === id)
+}
+
+export function sttPreset(id: string): SttPreset | undefined {
+  return STT_PRESETS.find((p) => p.id === id)
+}
+
+/** User-facing (ja) error for a base URL outside the packaged whitelist (SPEC §8). */
+export const NOT_WHITELISTED_MESSAGE = 'この接続先はアプリに登録されていません（追加にはアプリの再ビルドが必要）'

@@ -1,0 +1,175 @@
+// @vitest-environment happy-dom
+import 'fake-indexeddb/auto'
+import { describe, expect, it } from 'vitest'
+import { parseSettings, SETTINGS_STORAGE_KEY, type Settings } from '../src/config'
+import { AppDB } from '../src/db'
+import { REFUSAL, STATUS_TEXT } from '../src/status'
+import { TranslateController } from '../src/translate/controller'
+import { mountApp } from '../src/ui/app'
+import { FakeController } from '../src/ui/fake-controller'
+import { AppStore } from '../src/ui/store'
+import { FakeStt, fakeBridge, StubTransport } from './helpers/translate'
+import {
+  $,
+  click,
+  configured,
+  disabled,
+  FAKE_LLM_KEY,
+  FAKE_STT_KEY,
+  type FakeOverlays,
+  fakeOverlays,
+  memStore,
+  ownUseRecord,
+  settle,
+} from './helpers/ui'
+
+/** Full app shell (SPEC §17.5): main FakeController + the real TranslateController behind the 翻訳 tab. */
+let n = 0
+async function translateHarness(settings: Settings = configured(), o: { bridge?: boolean; refuse?: string } = {}) {
+  document.body.innerHTML = ''
+  const kv = memStore({ [SETTINGS_STORAGE_KEY]: JSON.stringify(settings) })
+  const db = new AppDB(`uit-${n++}-${Date.now()}`)
+  const store = await AppStore.open(kv, db)
+  const fb = fakeBridge()
+  const stts: FakeStt[] = []
+  const transport = new StubTransport()
+  const controller = new FakeController({
+    getSettings: () => store.get().settings,
+    getModes: () => store.get().modes,
+    db,
+  })
+  const translate = new TranslateController({
+    bridge: o.bridge === false ? null : fb.bridge,
+    getSettings: () => store.get().settings,
+    subscribeSettings: (fn) => store.subscribe(fn),
+    db,
+    transport,
+    textIntervalMs: 0,
+    refuse: () => o.refuse ?? null,
+    sttFactory: (record, emit, tuning) => {
+      const s = new FakeStt(record, emit, tuning)
+      stts.push(s)
+      return s
+    },
+  })
+  const root = document.createElement('div')
+  document.body.append(root)
+  let overlays: FakeOverlays | null = null
+  const env = mountApp(root, {
+    store,
+    controller,
+    translate,
+    overlays: (getEnv) => {
+      overlays = fakeOverlays(getEnv)
+      return overlays
+    },
+    version: '9.9.9',
+  })
+  await settle()
+  if (!overlays) throw new Error('overlays')
+  env.nav.selectTab('translate')
+  await settle()
+  return { env, store, db, controller, translate, overlays: overlays as FakeOverlays, fb, stts, transport }
+}
+
+describe('full app phone UI: 翻訳 tab', () => {
+  it('T6: tabs ホーム / 翻訳 / 会話 / 設定; start works; pairs shown and never written to Dexie', async () => {
+    const h = await translateHarness()
+    const tabs = [...document.querySelectorAll('[data-tab-button]')].map((e) => e.getAttribute('data-tab-button'))
+    expect(tabs).toEqual(['home', 'translate', 'sessions', 'settings'])
+    expect(document.querySelector('[data-tab-button="translate"]')?.textContent).toContain('翻訳')
+    const btn = $('[data-testid="tr-toggle"]')
+    expect(btn.textContent).toContain('翻訳を開始')
+    expect(disabled(btn)).toBe(false)
+    await click(btn)
+    await settle()
+    expect(h.translate.getTranslateState().running).toBe(true)
+    expect($('[data-testid="tr-toggle"]').textContent).toContain('翻訳を停止')
+    h.stts.at(-1)?.final('Good morning everyone.', 'en')
+    await settle(20)
+    expect($('[data-testid="tr-pairs"]').textContent).toContain('Good morning everyone.')
+    expect($('[data-testid="tr-shown"]').textContent).toContain('訳')
+    await click($('[data-testid="tr-toggle"]'))
+    await settle()
+    expect(h.translate.getTranslateState().running).toBe(false)
+    expect(await h.db.sessions.count()).toBe(0)
+    expect(await h.db.segments.count()).toBe(0)
+    expect(await h.db.cues.count()).toBe(0)
+  })
+
+  it('a stop whose mic close failed: error card with 再試行 (close only), start disabled until it closes', async () => {
+    const h = await translateHarness()
+    await click($('[data-testid="tr-toggle"]'))
+    await settle()
+    h.fb.setFailClose(true)
+    await click($('[data-testid="tr-toggle"]'))
+    await new Promise((r) => setTimeout(r, 2500))
+    await settle()
+    expect(h.translate.getTranslateState()).toMatchObject({ running: false, closeError: true })
+    expect($('[data-testid="tr-close-error"]')).toBeTruthy()
+    expect($('[data-testid="tr-status"]').textContent).toContain(STATUS_TEXT.micCloseError)
+    expect(disabled($('[data-testid="tr-toggle"]'))).toBe(true)
+    h.fb.setFailClose(false)
+    const opens = h.fb.audio.filter((a) => a.open).length
+    await click($('[data-testid="tr-retry-close"]'))
+    await settle()
+    expect(h.fb.audio.filter((a) => a.open)).toHaveLength(opens)
+    expect(h.fb.audio.at(-1)?.open).toBe(false)
+    expect(h.translate.getTranslateState().closeError).toBe(false)
+    expect(document.querySelector('[data-testid="tr-close-error"]')).toBeNull()
+    expect(disabled($('[data-testid="tr-toggle"]'))).toBe(false)
+  })
+
+  it('T2: a refused start shows the §17.3 text as a toast', async () => {
+    const h = await translateHarness(configured(), { refuse: REFUSAL.session })
+    await click($('[data-testid="tr-toggle"]'))
+    await settle()
+    expect(h.translate.getTranslateState().running).toBe(false)
+    expect(h.overlays.toasts.at(-1)).toMatchObject({ message: REFUSAL.session, tone: 'danger' })
+  })
+
+  it('without settings: start disabled, setup buttons open the AI / 音声認識 lists', async () => {
+    await translateHarness({ ...parseSettings(''), onboarded: true })
+    expect(disabled($('[data-testid="tr-toggle"]'))).toBe(true)
+    await click($('[data-testid="tr-setup-llm"]'))
+    expect($('[data-testid="provider-list"]')).toBeTruthy()
+  })
+
+  it('Start follows the translation AI (SPEC §8.1): own valid record without a default → enabled', async () => {
+    const h = await translateHarness(ownUseRecord(configured(), 'translate', { dropDefault: true }))
+    expect(document.querySelector('[data-testid="tr-setup-llm"]')).toBeNull()
+    expect(disabled($('[data-testid="tr-toggle"]'))).toBe(false)
+    expect(document.body.textContent).toContain('AI: 専用')
+    await click($('[data-testid="tr-toggle"]'))
+    await settle()
+    expect(h.translate.getTranslateState().running).toBe(true)
+  })
+
+  it('Start follows the translation AI: own record without a key → setup card, disabled', async () => {
+    await translateHarness(ownUseRecord(configured(), 'translate', { keyless: true }))
+    expect($('[data-testid="tr-setup-llm"]')).toBeTruthy()
+    expect(disabled($('[data-testid="tr-toggle"]'))).toBe(true)
+  })
+
+  it('outside the Even app: warning and start disabled', async () => {
+    await translateHarness(configured(), { bridge: false })
+    expect(disabled($('[data-testid="tr-toggle"]'))).toBe(true)
+    expect(document.body.textContent).toContain('Evenアプリの中で開く')
+  })
+
+  it('設定 is the P0 settings screen with the 自動（多言語） hint; keys never rendered', async () => {
+    const h = await translateHarness()
+    h.env.nav.selectTab('settings')
+    await settle()
+    expect($('[data-testid="nav-selfcheck"]')).toBeTruthy()
+    expect(document.body.textContent).toContain('常に「自動（多言語）」で認識')
+    await click($('[data-testid="nav-llm"]'))
+    await click($('[data-record]'))
+    await click($('[data-testid="test-provider"]'))
+    await settle()
+    expect(h.controller.calls.filter((c) => c.name === 'testLlm')).toHaveLength(1)
+    const html = document.documentElement.outerHTML
+    expect(html).not.toContain(FAKE_LLM_KEY)
+    expect(html).not.toContain(FAKE_STT_KEY)
+  })
+})

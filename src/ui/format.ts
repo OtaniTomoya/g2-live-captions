@@ -1,0 +1,146 @@
+import type { CueRow, SegmentRow, SessionRow, Speaker } from '../db'
+
+/** Pure formatting for the phone UI (session detail, export, live view). */
+
+export const SPEAKER_LABEL: Readonly<Record<Speaker, string>> = { self: '自分', other: '相手', unknown: '相手' }
+
+/** unknown is shown as other (SPEC §5.5). */
+const who = (s: Speaker): 'self' | 'other' => (s === 'self' ? 'self' : 'other')
+
+export interface Turn {
+  readonly speaker: 'self' | 'other'
+  readonly at: number
+  /** One entry per paragraph. */
+  readonly paragraphs: readonly string[]
+}
+
+/** A turn's paragraph breaks after this many chars at a sentence end, or after a 30 s pause. */
+export const PARAGRAPH_CHARS = 160
+const PARAGRAPH_GAP_MS = 30_000
+
+/** I-152: one turn per speaker change; long turns split into paragraphs. */
+export function toTurns(segments: readonly Pick<SegmentRow, 'at' | 'text' | 'speaker'>[]): Turn[] {
+  const out: { speaker: 'self' | 'other'; at: number; paragraphs: string[]; lastAt: number }[] = []
+  for (const s of segments) {
+    const text = s.text.trim()
+    if (text === '') continue
+    const sp = who(s.speaker)
+    const cur = out.at(-1)
+    if (!cur || cur.speaker !== sp) {
+      out.push({ speaker: sp, at: s.at, paragraphs: [text], lastAt: s.at })
+      continue
+    }
+    const last = cur.paragraphs.at(-1) ?? ''
+    if (last.length >= PARAGRAPH_CHARS || s.at - cur.lastAt >= PARAGRAPH_GAP_MS) cur.paragraphs.push(text)
+    else cur.paragraphs[cur.paragraphs.length - 1] = joinText(last, text)
+    cur.lastAt = s.at
+  }
+  return out.map(({ speaker, at, paragraphs }) => ({ speaker, at, paragraphs }))
+}
+
+export type Gap = { readonly from: number; readonly to: number }
+export type TranscriptItem = ({ readonly kind: 'turn' } & Turn) | ({ readonly kind: 'gap' } & Gap)
+
+/**
+ * Saved transcript (session detail, export): turns, cut at every recording gap that falls between
+ * two kept segments, with the gap itself as an item (SPEC §10, §11). A segment at or after a gap's
+ * `to` comes after it.
+ */
+export function transcriptItems(
+  segments: readonly Pick<SegmentRow, 'at' | 'text' | 'speaker'>[],
+  gaps: readonly Gap[],
+): TranscriptItem[] {
+  const kept = segments.filter((s) => s.text.trim() !== '')
+  const order = [...gaps].filter((g) => g.to > g.from).sort((a, b) => a.from - b.from)
+  const out: TranscriptItem[] = []
+  let chunk: typeof kept = []
+  const flush = () => {
+    for (const t of toTurns(chunk)) out.push({ kind: 'turn', ...t })
+    chunk = []
+  }
+  let gi = 0
+  for (const s of kept) {
+    while (gi < order.length && (order[gi]?.to ?? 0) <= s.at) {
+      const g = order[gi++] as Gap
+      if (chunk.length > 0 || out.length > 0) {
+        flush()
+        out.push({ kind: 'gap', from: g.from, to: g.to })
+      }
+    }
+    chunk.push(s)
+  }
+  flush()
+  return out
+}
+
+export const gapText = (g: Gap): string => `録音が途切れました（${fmtTime(g.from)}〜${fmtTime(g.to)}）`
+
+/** Joins two segments: no space between CJK text, one space otherwise. */
+function joinText(a: string, b: string): string {
+  const cjk = /[　-鿿＀-￯]/
+  return cjk.test(a.slice(-1)) || cjk.test(b.slice(0, 1)) ? a + b : `${a} ${b}`
+}
+
+export function fmtTime(at: number): string {
+  return new Date(at).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })
+}
+
+export function fmtDateTime(at: number): string {
+  return new Date(at).toLocaleString('ja-JP', {
+    month: 'numeric',
+    day: 'numeric',
+    weekday: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
+
+export function fmtDuration(ms: number): string {
+  const m = Math.max(0, Math.round(ms / 60_000))
+  if (m < 1) return '1分未満'
+  if (m < 60) return `${m}分`
+  return `${Math.floor(m / 60)}時間${m % 60 > 0 ? `${m % 60}分` : ''}`
+}
+
+/** mm:ss or h:mm:ss for the live timer. */
+export function fmtClock(ms: number): string {
+  const t = Math.max(0, Math.floor(ms / 1000))
+  const h = Math.floor(t / 3600)
+  const mm = String(Math.floor((t % 3600) / 60)).padStart(h > 0 ? 2 : 1, '0')
+  const ss = String(t % 60).padStart(2, '0')
+  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`
+}
+
+/** I-147: LLM cost of a session (USD, BYO keys). */
+export function fmtCost(usd: number): string {
+  if (usd <= 0) return '$0'
+  if (usd < 0.01) return '$0.01未満'
+  return `$${usd.toFixed(2)}`
+}
+
+export const cueTag = (c: Pick<CueRow, 'label'>): string => `［${c.label}］`
+
+/** Plain-text export of one session (copy / share). */
+export function sessionText(s: SessionRow, segments: readonly SegmentRow[], cues: readonly CueRow[]): string {
+  const lines: string[] = [`${s.modeName}　${fmtDateTime(s.startedAt)}`]
+  if (s.endedAt !== null) lines.push(`長さ: ${fmtDuration(s.endedAt - s.startedAt)}　AI費用: ${fmtCost(s.costUsd)}`)
+  lines.push('', '■ 文字起こし')
+  const items = transcriptItems(segments, s.gaps)
+  if (items.length === 0) lines.push('（なし）')
+  for (const t of items) {
+    if (t.kind === 'gap') {
+      lines.push(`―― ${gapText(t)} ――`, '')
+      continue
+    }
+    lines.push(`${SPEAKER_LABEL[t.speaker]}（${fmtTime(t.at)}）`)
+    for (const p of t.paragraphs) lines.push(p)
+    lines.push('')
+  }
+  lines.push('■ キュー')
+  if (cues.length === 0) lines.push('（なし）')
+  for (const c of cues) {
+    lines.push(`${fmtTime(c.at)} ${cueTag(c)}${c.text}`)
+    if (c.trigger) lines.push(`　← ${c.trigger}`)
+  }
+  return `${lines.join('\n').trimEnd()}\n`
+}

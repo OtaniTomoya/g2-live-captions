@@ -1,0 +1,632 @@
+import type { EvenHubEvent } from '@evenrealities/even_hub_sdk'
+import { AudioInput, bridgeMic, type MicBridge, type MicState, micStatusLine } from '../audio/input'
+import {
+  activeStt,
+  type LlmRecord,
+  type MicSource,
+  type Settings,
+  type SttRecord,
+  validateSettings,
+  validateSttRecord,
+} from '../config'
+import { type AppDB, addUsage, usageOn } from '../db'
+import { type LensInput, toLensInput } from '../glasses/input'
+import { GlassesRenderer, type LensBridge } from '../glasses/renderer'
+import { testLlmConnection } from '../llm/check'
+import { createLlmTransport, type LlmTransport } from '../llm/client'
+import { pickStatus, report, type Severity, STATUS_TEXT, type StatusBoard } from '../status'
+import { sttStatusLine } from '../stt/check'
+import { createDeepgramStt, type SttTuning, testSttConnection } from '../stt/deepgram'
+import type { SttEngine, SttEvent, SttStatus } from '../stt/types'
+import type { AppController, ControllerState, StartOptions, TestResult, UiCueState } from '../ui/controller'
+import { type Pair, TranslationEngine } from './engine'
+import { composeTranslateFrame } from './lens'
+import { type Unit, UnitBuilder } from './units'
+
+/**
+ * Translation-mode controller (SPEC §16): wires mic → Deepgram (multi) → units → LLM → lens and
+ * phone. Implements AppController so the reused settings screens (provider tests, about) work;
+ * the session/cue methods are unavailable in this build.
+ */
+
+export interface TranslateBridge extends LensBridge {
+  audioControl(open: boolean, source?: never): Promise<boolean>
+  onEvenHubEvent(cb: (e: EvenHubEvent) => void): () => void
+  shutDownPageContainer(exitMode?: number): Promise<boolean>
+}
+
+export type SttFactory = (record: SttRecord, emit: (e: SttEvent) => void, tuning: SttTuning) => SttEngine
+
+export interface TranslateDeps {
+  /** null = opened outside the Even app (browser dev). */
+  readonly bridge: TranslateBridge | null
+  readonly getSettings: () => Settings
+  /** Subscribe to settings changes (store). */
+  readonly subscribeSettings?: (fn: () => void) => () => void
+  readonly db: AppDB
+  readonly sttFactory?: SttFactory
+  readonly transport?: LlmTransport
+  readonly now?: () => number
+  /** Lens write pacing (tests pass 0). */
+  readonly textIntervalMs?: number
+  readonly testStt?: typeof testSttConnection
+  readonly testLlm?: typeof testLlmConnection
+  /** Foreground check window for mic frames (tests pass a small value). */
+  readonly resumeCheckMs?: number
+  /** Exclusive use (SPEC §17.3): a refusal text while another run exists, else null. */
+  readonly refuse?: () => string | null
+  /**
+   * Full build (SPEC §17.4): the run stopped because the active STT record became unusable. The
+   * lens goes back to main, so main shows the reason on its Start; the phone 翻訳 tab keeps it too.
+   */
+  readonly onSettingsStop?: () => void
+}
+
+export interface TranslateState {
+  readonly running: boolean
+  readonly busy: boolean
+  /** The run ended but its mic close never confirmed: capture may be open; 再試行 retries the close. */
+  readonly closeError: boolean
+  readonly bridge: boolean
+  readonly mic: MicSource
+  readonly pairs: readonly Pair[]
+  readonly partial: string
+  readonly pendingSource: string
+  readonly statusLine: string
+  readonly statusSeverity: Severity | null
+  readonly todayCalls: number
+}
+
+/** Longest wait for the start-up page before opening the mic anyway (mic error shows then). */
+export const PAGE_WAIT_MS = 5000
+/** On foreground, an `on` mic with no frame within this window is treated as stalled (SPEC §16.1). */
+export const RESUME_CHECK_MS = 1500
+
+export const TRANSLATE_HINTS: readonly string[] = ['ja', 'en']
+
+export const START_ERROR = {
+  noBridge: 'グラスと接続できません（Evenアプリから開いてください）',
+  settings: '設定が未完了です。設定タブでAIと音声認識の接続先・キーを確認してください',
+  notInBuild: 'この版では翻訳だけが使えます',
+} as const
+
+const defaultSttFactory: SttFactory = (record, emit, tuning) => createDeepgramStt(record, emit, undefined, tuning)
+
+/** STT record used by translation: forced language=multi (SPEC §16.1). */
+export function translationSttRecord(r: SttRecord): SttRecord {
+  return { ...r, languageMode: 'multi' }
+}
+
+function sttKey(r: SttRecord | undefined): string {
+  return r ? JSON.stringify([r.id, r.endpoint, r.model]) : ''
+}
+
+export class TranslateController implements AppController {
+  private readonly listeners = new Set<() => void>()
+  private board: StatusBoard = {}
+  private running = false
+  private runGen = 0
+  private busy = false
+  private mic: MicSource
+  /** In-flight mid-run mic switch; `prev` is the source confirmed before it. */
+  private micSwitch: { gen: number; prev: MicSource; done: Promise<void> } | null = null
+  /** settings.mic as last seen: only a change of the setting itself moves a running capture. */
+  private settingsMic: MicSource
+  /** True while start() waits for the glasses page: STT/mic changes are left to start(). */
+  private awaitingPage = false
+  private partial = ''
+  private todayCalls = 0
+  private memCalls: { day: string; n: number } = { day: '', n: 0 }
+  private stt: SttEngine | null = null
+  private sttRecordKey = ''
+  private sttGen = 0
+  /** Last STT status kind of the current engine (resume restarts gaveUp/error). */
+  private sttKind: SttStatus['kind'] = 'idle'
+  private idleTimer: ReturnType<typeof setTimeout> | null = null
+  private reserveChain: Promise<unknown> = Promise.resolve()
+  private readonly units = new UnitBuilder()
+  private readonly engine: TranslationEngine
+  private readonly renderer: GlassesRenderer | null
+  private readonly audio: AudioInput | null
+  private readonly unsubs: (() => void)[] = []
+  private readonly now: () => number
+  private readonly sttFactory: SttFactory
+  private readonly emptyControllerState: ControllerState = { live: null, selfCheck: null, log: [] }
+  private disposed = false
+  private recovering: Promise<void> | null = null
+
+  constructor(private readonly d: TranslateDeps) {
+    this.now = d.now ?? Date.now
+    this.sttFactory = d.sttFactory ?? defaultSttFactory
+    this.mic = d.getSettings().mic
+    this.settingsMic = this.mic
+    const transport = d.transport ?? createLlmTransport(d.getSettings)
+    this.engine = new TranslationEngine({
+      transport,
+      reserveCall: () => this.reserveCall(),
+      maxTokens: () => d.getSettings().caps.actionMaxTokens,
+      onChange: () => this.changed(),
+      onStatus: (s) => this.setStatus('llm', s),
+      now: this.now,
+    })
+    const b = d.bridge
+    if (b) {
+      this.renderer = new GlassesRenderer(b, {
+        ...(d.textIntervalMs !== undefined ? { textIntervalMs: d.textIntervalMs } : {}),
+        onError: () => this.setStatus('settings', { severity: 'warn', text: STATUS_TEXT.lensWriteFailed }),
+        onRecover: () => {
+          if (this.renderer?.hasFailedWrites) return
+          if (this.board.settings?.text === STATUS_TEXT.lensWriteFailed) this.setStatus('settings', null)
+        },
+      })
+      const micBridge: MicBridge = bridgeMic(b)
+      this.audio = new AudioInput(
+        micBridge,
+        {
+          onFrame: (f) => this.stt?.push(f),
+          onState: (s) => this.onMicState(s),
+        },
+        this.now,
+      )
+      this.unsubs.push(
+        b.onEvenHubEvent((e) => {
+          const input = toLensInput(e)
+          if (input) void this.onLensInput(input)
+        }),
+      )
+    } else {
+      this.renderer = null
+      this.audio = null
+      this.board = report(this.board, 'settings', { severity: 'error', text: STATUS_TEXT.noBridge })
+    }
+    if (d.subscribeSettings) this.unsubs.push(d.subscribeSettings(() => void this.onSettingsChanged()))
+    this.render()
+    void this.refreshUsage()
+  }
+
+  // ---- observable state ----
+
+  /** A run exists, incl. starting, stopping and an unconfirmed mic close after it (SPEC §17.3). */
+  get active(): boolean {
+    return this.running || this.busy || this.closeFailed
+  }
+
+  /** Lens owner in the full build (SPEC §17.4): running, or showing an unconfirmed mic close. */
+  get holdsLens(): boolean {
+    return this.running || this.closeFailed
+  }
+
+  /** The run ended but its mic close never confirmed (SPEC §16.1, §17.4). */
+  private get closeFailed(): boolean {
+    return !this.running && this.audio?.current.kind === 'closeError'
+  }
+
+  getTranslateState(): TranslateState {
+    const picked = pickStatus(this.board)
+    return {
+      running: this.running,
+      busy: this.busy,
+      closeError: this.closeFailed,
+      bridge: this.d.bridge !== null,
+      mic: this.mic,
+      pairs: this.engine.pairs,
+      partial: this.partial,
+      pendingSource: this.units.pendingText,
+      statusLine: picked?.status.text ?? '',
+      statusSeverity: picked?.status.severity ?? null,
+      todayCalls: this.todayCalls,
+    }
+  }
+
+  getState(): ControllerState {
+    return this.emptyControllerState
+  }
+
+  subscribe(fn: () => void): () => void {
+    this.listeners.add(fn)
+    return () => this.listeners.delete(fn)
+  }
+
+  private changed(): void {
+    this.render()
+    for (const fn of [...this.listeners]) fn()
+  }
+
+  private setStatus(source: 'mic' | 'stt' | 'settings' | 'llm', s: Parameters<typeof report>[2]): void {
+    this.board = report(this.board, source, s)
+    this.changed()
+  }
+
+  private render(): void {
+    if (!this.renderer || this.disposed) return
+    const picked = pickStatus(this.board)
+    this.renderer.show(
+      composeTranslateFrame({
+        screen: this.running ? 'running' : this.closeFailed ? 'closeError' : 'start',
+        pairs: this.engine.pairs,
+        pendingSource: this.units.pendingText,
+        partial: this.partial,
+        status: picked?.status.text ?? null,
+      }),
+    )
+  }
+
+  // ---- translation run ----
+
+  /** Starts translating. Rejects with a user-facing ja message. */
+  async start(from: 'phone' | 'glasses' = 'phone'): Promise<void> {
+    if (this.running) return
+    if (!this.d.bridge || !this.audio || !this.renderer) throw new Error(START_ERROR.noBridge)
+    const refusal = this.d.refuse?.()
+    if (refusal) throw new Error(refusal)
+    const settings = this.d.getSettings()
+    if (validateSettings(settings, 'translate').length > 0) {
+      this.setStatus('settings', { severity: 'error', text: STATUS_TEXT.settingsMissing })
+      throw new Error(START_ERROR.settings)
+    }
+    if (!activeStt(settings)) throw new Error(START_ERROR.settings)
+    const gen = ++this.runGen
+    this.busy = true
+    this.board = report(report(report(this.board, 'settings', null), 'llm', null), 'mic', null)
+    this.engine.reset()
+    this.units.reset()
+    this.partial = ''
+    this.running = true
+    this.mic = from === 'glasses' ? 'glasses' : settings.mic
+    this.settingsMic = settings.mic
+    this.awaitingPage = true
+    this.changed()
+    try {
+      // The glasses mic needs the start-up page (SPEC §2); never wait forever for it.
+      await Promise.race([this.renderer.whenCreated(), new Promise((r) => setTimeout(r, PAGE_WAIT_MS))])
+      if (gen !== this.runGen) return
+      this.awaitingPage = false
+      // Settings may have changed during the wait (SPEC §16.1): use the record active now.
+      const record = activeStt(this.d.getSettings())
+      if (!record || validateSttRecord(translationSttRecord(record)).length > 0) {
+        this.setStatus('settings', { severity: 'error', text: STATUS_TEXT.settingsMissing })
+        throw new Error(START_ERROR.settings)
+      }
+      const stt = await this.startStt(record)
+      // Stale run: touch only our own engine. stop() already detached and stopped it unless it is
+      // still current; a newer run's engine and mic are never touched (its mic run aborted ours).
+      if (gen !== this.runGen) return void (this.stt === stt ? await this.stopStt() : undefined)
+      await this.audio.start(this.mic)
+    } catch (e) {
+      // A failed start leaves nothing running; the status line keeps the cause.
+      if (gen === this.runGen) {
+        this.busy = false
+        await this.stop()
+      }
+      throw e
+    } finally {
+      if (gen === this.runGen) {
+        this.busy = false
+        this.awaitingPage = false
+      }
+      this.changed()
+    }
+  }
+
+  async stop(): Promise<void> {
+    // Not running: only retry a mic close that never confirmed (closeError keeps capture possibly open).
+    if (!this.running) {
+      if (this.audio?.current.kind === 'closeError' && !this.busy) {
+        await this.audio.stop()
+        this.changed()
+      }
+      return
+    }
+    const gen = ++this.runGen
+    this.running = false
+    this.busy = true
+    this.awaitingPage = false
+    this.clearIdle()
+    // Pending speech is discarded on stop (no request after the user asked to stop).
+    this.units.reset()
+    this.partial = ''
+    this.engine.stop()
+    // Detach the STT now, so a start() racing this stop keeps its own new engine.
+    const stt = this.stt
+    this.stt = null
+    this.sttGen++
+    this.sttKind = 'idle'
+    this.changed()
+    try {
+      await this.audio?.stop()
+      await stt?.stop()
+    } finally {
+      if (gen === this.runGen) {
+        this.board = report(report(this.board, 'stt', null), 'llm', null)
+        this.busy = false
+      }
+      this.changed()
+    }
+  }
+
+  /** Mid-run: audio only. While start() waits for the page, start() opens the chosen source. */
+  async setMic(source: MicSource): Promise<void> {
+    const gen = this.runGen
+    const inflight = this.micSwitch?.gen === gen ? this.micSwitch : null
+    // Same target while a switch runs: join it, never restart capture.
+    if (inflight && source === this.mic) return inflight.done
+    // Overlapping switches keep the source confirmed before the first one (SPEC §16.1).
+    const prev = inflight ? inflight.prev : this.mic
+    this.mic = source
+    this.changed()
+    if (!this.running || !this.audio || this.awaitingPage) return
+    const entry = { gen, prev, done: this.doSwitchMic(this.audio, source, prev, gen) }
+    this.micSwitch = entry
+    try {
+      await entry.done
+    } finally {
+      if (this.micSwitch === entry) this.micSwitch = null
+    }
+  }
+
+  private async doSwitchMic(audio: AudioInput, source: MicSource, prev: MicSource, gen: number): Promise<void> {
+    const ok = await audio.switchSource(source)
+    // Old mic could not be closed, so the new one was never opened: show what is still capturing.
+    if (!ok && gen === this.runGen && this.mic === source && audio.current.kind === 'closeError') {
+      this.mic = prev
+      this.changed()
+    }
+  }
+
+  /** LONG_PRESS / phone: fresh STT connection (also leaves sttGaveUp). */
+  async retryStt(): Promise<void> {
+    if (!this.running) return
+    if (this.stt) await this.stt.restart()
+    else {
+      const r = activeStt(this.d.getSettings())
+      if (r) await this.startStt(r)
+    }
+  }
+
+  /**
+   * Foreground enter / page visible (SPEC §16.1): reopen a mic that is off/error/noAudio, or that
+   * reads `on` but delivers no frame within RESUME_CHECK_MS (native capture killed in background
+   * gives no close event). Concurrent calls share one check.
+   */
+  recover(): Promise<void> {
+    this.recovering ??= this.recoverMic().finally(() => {
+      this.recovering = null
+    })
+    return this.recovering
+  }
+
+  private async recoverMic(): Promise<void> {
+    const audio = this.audio
+    // A run that ended with an unconfirmed mic close: retry the close only (never reopen).
+    if (this.closeFailed) return this.stop()
+    if (!this.running || !audio || this.busy) return
+    const gen = this.runGen
+    // STT that gave up (or failed) in background gets a fresh connection on resume (SPEC §9).
+    if (this.sttKind === 'gaveUp' || this.sttKind === 'error') {
+      this.sttKind = 'connecting'
+      await this.retryStt()
+      if (gen !== this.runGen || !this.running) return
+    }
+    if (audio.current.kind === 'on') {
+      const since = this.now()
+      await new Promise((r) => setTimeout(r, this.d.resumeCheckMs ?? RESUME_CHECK_MS))
+      if (gen !== this.runGen || !this.running || audio.lastFrameAt >= since) return
+    }
+    const k = audio.current.kind
+    if (k === 'opening') return
+    await audio.start(this.mic)
+  }
+
+  async dispose(): Promise<void> {
+    await this.stop()
+    this.disposed = true
+    for (const u of this.unsubs.splice(0)) u()
+    this.renderer?.dispose()
+  }
+
+  private async startStt(record: SttRecord): Promise<SttEngine> {
+    await this.stopStt()
+    const gen = ++this.sttGen
+    this.sttRecordKey = sttKey(record)
+    const stt = this.sttFactory(translationSttRecord(record), (e) => this.onStt(e, gen), {
+      languageHints: TRANSLATE_HINTS,
+    })
+    this.stt = stt
+    await stt.start()
+    return stt
+  }
+
+  private async stopStt(): Promise<void> {
+    const s = this.stt
+    this.stt = null
+    this.sttGen++
+    if (s) await s.stop()
+  }
+
+  private onStt(e: SttEvent, gen: number): void {
+    if (gen !== this.sttGen || !this.running) return
+    switch (e.type) {
+      case 'partial':
+        this.partial = e.text
+        this.changed()
+        return
+      case 'final':
+        this.partial = ''
+        this.emitUnits(this.units.final(e.text, e.language, this.now()))
+        this.armIdle()
+        this.changed()
+        return
+      case 'utteranceEnd':
+        this.emitUnits(this.units.utteranceEnd())
+        this.armIdle()
+        this.changed()
+        return
+      case 'status':
+        this.sttKind = e.status.kind
+        this.setStatus('stt', sttStatusLine(e.status))
+        return
+      case 'results':
+        return
+    }
+  }
+
+  private emitUnits(units: readonly Unit[]): void {
+    for (const u of units) this.engine.enqueue(u)
+  }
+
+  private armIdle(): void {
+    this.clearIdle()
+    const at = this.units.deadline()
+    if (at === null) return
+    this.idleTimer = setTimeout(
+      () => {
+        this.idleTimer = null
+        if (!this.running) return
+        this.emitUnits(this.units.tick(this.now()))
+        this.armIdle()
+        this.changed()
+      },
+      Math.max(0, at - this.now()),
+    )
+  }
+
+  private clearIdle(): void {
+    if (this.idleTimer !== null) clearTimeout(this.idleTimer)
+    this.idleTimer = null
+  }
+
+  private onMicState(s: MicState): void {
+    this.setStatus('mic', micStatusLine(s))
+  }
+
+  private async onSettingsChanged(): Promise<void> {
+    const s = this.d.getSettings()
+    const micChanged = s.mic !== this.settingsMic
+    this.settingsMic = s.mic
+    if (!this.running) {
+      this.mic = s.mic
+      if (
+        pickStatus(this.board)?.status.text === STATUS_TEXT.settingsMissing &&
+        validateSettings(s, 'translate').length === 0
+      )
+        this.setStatus('settings', null)
+      this.changed()
+      return
+    }
+    const r = activeStt(s)
+    // Active STT record deleted or left without a usable key/model mid-run: stop everything (no
+    // stream keeps a deleted key) and say why (SPEC §16.1).
+    if (!r || validateSttRecord(translationSttRecord(r)).length > 0) {
+      // Before stop(): the lens returns to main there, and this renderer is hidden from then on.
+      this.d.onSettingsStop?.()
+      await this.stop()
+      this.setStatus('settings', { severity: 'error', text: STATUS_TEXT.settingsMissing })
+      return
+    }
+    await Promise.all([
+      // Mic chosen on any screen (e.g. 設定 → 音声認識) moves the running capture (SPEC §16.1).
+      micChanged && s.mic !== this.mic ? this.setMic(s.mic) : undefined,
+      // During the page wait start() reads the record active after the wait.
+      !this.awaitingPage && sttKey(r) !== this.sttRecordKey ? this.startStt(r) : undefined,
+    ])
+  }
+
+  private async onLensInput(input: LensInput): Promise<void> {
+    if (input.kind === 'lifecycle') {
+      if (input.event === 'systemExit' || input.event === 'abnormalExit') await this.stop()
+      else if (input.event === 'foregroundEnter') await this.recover()
+      return
+    }
+    if (input.kind !== 'gesture') return
+    const g = input.gesture.kind
+    if (!this.running) {
+      // Unconfirmed mic close after a run (SPEC §17.4): CLICK retries the close only.
+      if (g === 'click' && this.closeFailed) await this.stop()
+      else if (g === 'click') await this.start('glasses').catch(() => {})
+      else if (g === 'doubleClick') {
+        try {
+          await this.d.bridge?.shutDownPageContainer(1)
+        } catch {
+          // The OS exit dialog is optional; nothing else to do.
+        }
+      }
+      return
+    }
+    if (g === 'doubleClick') await this.stop()
+    else if (g === 'longPress') await this.retryStt()
+  }
+
+  // ---- daily cap (SPEC §16.1) ----
+
+  private async refreshUsage(): Promise<void> {
+    try {
+      this.todayCalls = (await usageOn(this.d.db, this.now())).llmCalls
+      this.changed()
+    } catch {
+      // IndexedDB unavailable: in-memory counting only.
+    }
+  }
+
+  private reserveCall(): Promise<boolean> {
+    const p = this.reserveChain.then(async () => {
+      const now = this.now()
+      const cap = this.d.getSettings().caps.dailyCalls
+      try {
+        const u = await usageOn(this.d.db, now)
+        if (u.llmCalls >= cap) {
+          this.todayCalls = u.llmCalls
+          return false
+        }
+        this.todayCalls = (await addUsage(this.d.db, now, 1, 0)).llmCalls
+        return true
+      } catch {
+        const day = new Date(now).toDateString()
+        if (this.memCalls.day !== day) this.memCalls = { day, n: 0 }
+        if (this.memCalls.n >= cap) return false
+        this.memCalls.n++
+        this.todayCalls = this.memCalls.n
+        return true
+      }
+    })
+    this.reserveChain = p.catch(() => {})
+    return p
+  }
+
+  // ---- AppController (settings screens) ----
+
+  async testLlm(record: LlmRecord): Promise<TestResult> {
+    const r = await (this.d.testLlm ?? testLlmConnection)(record, this.d.getSettings())
+    if (!r.ok) return { ok: false, message: r.message }
+    return r.note ? { ok: true, message: r.message, note: r.note } : { ok: true, message: r.message }
+  }
+
+  async testStt(record: SttRecord): Promise<TestResult> {
+    const r = await (this.d.testStt ?? testSttConnection)(translationSttRecord(record))
+    return r.result === 'ok' ? { ok: true, message: r.message } : { ok: false, message: r.message }
+  }
+
+  async startSession(_opts: StartOptions): Promise<void> {
+    await this.start('phone')
+  }
+  async pause(): Promise<void> {
+    throw new Error(START_ERROR.notInBuild)
+  }
+  async resume(): Promise<void> {
+    throw new Error(START_ERROR.notInBuild)
+  }
+  async end(): Promise<void> {
+    await this.stop()
+  }
+  setCueState(_state: UiCueState): void {}
+  runQuickAction(_actionId: string): void {}
+  runSummary(): void {}
+  async retryMic(): Promise<void> {
+    if (this.running && this.audio) await this.audio.start(this.mic)
+    else await this.stop()
+  }
+  async runSelfCheck(): Promise<void> {
+    throw new Error(START_ERROR.notInBuild)
+  }
+  cancelSelfCheck(): void {}
+  clearLog(): void {}
+}

@@ -1,0 +1,581 @@
+import 'fake-indexeddb/auto'
+import {
+  type EvenHubEvent,
+  ImageRawDataUpdate,
+  OsEventTypeList,
+  RebuildPageContainer,
+  StartUpPageCreateResult,
+  TextContainerUpgrade,
+} from '@evenrealities/even_hub_sdk'
+import { afterEach, describe, expect, it } from 'vitest'
+import { deleteRecord, type Settings } from '../src/config'
+import { AppDB } from '../src/db'
+import { createPayload, roleInnerWidth, startLayout } from '../src/glasses/layout'
+import { LENS_TEXT } from '../src/glasses/strings'
+import { fits } from '../src/glasses/text'
+import { BridgeHost, type Owner, wireFull } from '../src/host'
+import { BUILTIN_MODES, CAPTIONS_ONLY, type Mode, startOrder } from '../src/modes'
+import { glassesRefusal, REFUSAL, STATUS_TEXT } from '../src/status'
+import { FakeStt, fakeBridge, StubTransport } from './helpers/lifecycle'
+import { FakeStt as FakeTrStt, StubTransport as TrTransport } from './helpers/translate'
+import { configured } from './helpers/ui'
+
+/** Full build (SPEC §17.6 T1–T5): host + both controllers on one fake SDK bridge. */
+
+const tick = () => new Promise((r) => setTimeout(r, 0))
+async function settle(n = 40) {
+  for (let i = 0; i < n; i++) await tick()
+}
+
+const dbs: AppDB[] = []
+const disposers: (() => Promise<void>)[] = []
+afterEach(async () => {
+  for (const d of disposers.splice(0)) await d()
+  for (const d of dbs.splice(0)) {
+    d.close()
+    await d.delete()
+  }
+})
+
+function setup(o: { settings?: Settings; db?: AppDB } = {}) {
+  let settings = o.settings ?? configured({ mic: 'phone', lensHintSeen: true })
+  const modes: Mode[] = [...BUILTIN_MODES]
+  const listeners = new Set<() => void>()
+  const subscribe = (fn: () => void) => {
+    listeners.add(fn)
+    return () => listeners.delete(fn)
+  }
+  const fb = fakeBridge()
+  const db = o.db ?? new AppDB(`full-${Math.random()}`)
+  if (!o.db) dbs.push(db)
+  const mainStts: FakeStt[] = []
+  const trStts: FakeTrStt[] = []
+  const trTransport = new TrTransport()
+  const { host, main, translate } = wireFull(
+    fb.bridge,
+    {
+      db,
+      getSettings: () => settings,
+      updateSettings: async (fn) => {
+        settings = fn(settings)
+        for (const l of [...listeners]) l()
+      },
+      getModes: () => modes,
+      subscribe,
+      transport: new StubTransport(),
+      textIntervalMs: 0,
+      imageIntervalMs: 0,
+      resumeCheckMs: 50,
+      timeZone: 'Asia/Tokyo',
+      sttFactory: (record, emit) => {
+        const s = new FakeStt(record, emit)
+        mainStts.push(s)
+        return s
+      },
+    },
+    {
+      getSettings: () => settings,
+      subscribeSettings: subscribe,
+      db,
+      transport: trTransport,
+      textIntervalMs: 0,
+      resumeCheckMs: 50,
+      sttFactory: (record, emit, tuning) => {
+        const s = new FakeTrStt(record, emit, tuning)
+        trStts.push(s)
+        return s
+      },
+    },
+  )
+  const dispose = async () => {
+    await translate.dispose()
+    await main.dispose()
+  }
+  disposers.push(dispose)
+  const lastMain = () => {
+    // Start screen main text = the newest write holding the start hint.
+    const t = fb.texts.map((x) => x.content).filter((c) => c.includes('開始'))
+    return t.at(-1) ?? ''
+  }
+  return {
+    dispose,
+    fb,
+    db,
+    host,
+    main,
+    translate,
+    mainStts,
+    trStts,
+    trTransport,
+    settings: () => settings,
+    update: (fn: (s: Settings) => Settings) => {
+      settings = fn(settings)
+      for (const l of [...listeners]) l()
+    },
+    lastMain,
+    running: () => translate.getTranslateState().running,
+    lastAudio: () => fb.audio.at(-1),
+  }
+}
+
+type Env = ReturnType<typeof setup>
+
+/** SCROLL down on the glasses Start until 翻訳 is shown; returns the main texts seen on the way. */
+async function scrollToTranslate(env: Env): Promise<string[]> {
+  const seen: string[] = []
+  for (let i = 0; i < 20 && !env.lastMain().includes('外国語→日本語'); i++) {
+    env.fb.gesture(OsEventTypeList.SCROLL_BOTTOM_EVENT)
+    await settle(5)
+    seen.push(env.lastMain())
+  }
+  return seen
+}
+
+async function startFromGlasses(env: Env) {
+  await settle()
+  await scrollToTranslate(env)
+  env.fb.gesture(OsEventTypeList.CLICK_EVENT)
+  await settle()
+}
+
+describe('full build: glasses Start and translation (T1)', () => {
+  it('SCROLL reaches 翻訳 after 字幕のみ; CLICK starts translation on the glasses mic; DOUBLE_CLICK returns to Start with 翻訳 selected', async () => {
+    const env = setup()
+    await settle()
+    const seen = await scrollToTranslate(env)
+    const list = startOrder(BUILTIN_MODES)
+    expect(list.at(-1)?.id).toBe(CAPTIONS_ONLY.id)
+    expect(seen.at(-2)).toContain(CAPTIONS_ONLY.name)
+    expect(env.lastMain()).toContain('翻訳\n外国語→日本語　日本語→英語')
+    env.fb.gesture(OsEventTypeList.CLICK_EVENT)
+    await settle()
+    expect(env.running()).toBe(true)
+    expect(env.main.getState().live).toBeNull()
+    expect(env.lastAudio()).toEqual({ open: true, source: 'glasses' })
+    expect(env.fb.pages.filter((p) => p === 'create')).toHaveLength(1)
+    // §16.2 running layout on the lens: source and streamed translation.
+    env.trStts.at(-1)?.final('Hello everyone.', 'en')
+    await settle()
+    expect(env.fb.lensText()).toContain('Hello everyone.')
+    expect(env.fb.lensText()).toContain('訳')
+    const pagesBefore = env.fb.pages.length
+    env.fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
+    await settle()
+    expect(env.running()).toBe(false)
+    expect(env.lastAudio()?.open).toBe(false)
+    // Main redrew its whole page: a rebuild after the stop, Start with 翻訳 still selected.
+    expect(env.fb.pages.slice(pagesBefore)).toContain('rebuild')
+    expect(env.lastMain()).toContain('外国語→日本語')
+    expect(env.settings().activeModeId).toBe('conversation')
+  })
+
+  it('the 翻訳 Start text fits the start layout', () => {
+    const w = roleInnerWidth(startLayout(), 'main')
+    expect(fits('外国語→日本語　日本語→英語', w)).toBe(true)
+    for (const t of Object.values(REFUSAL))
+      expect(fits(glassesRefusal(t), roleInnerWidth(startLayout(), 'status'))).toBe(true)
+  })
+})
+
+describe('full build: exclusive use (T2)', () => {
+  it('データ削除 hold: refused while live or translating; while held every start is refused (§11)', async () => {
+    const env = setup()
+    await settle()
+    const release = env.main.holdStarts()
+    expect(release).not.toBeNull()
+    await expect(env.main.startSession({ modeId: 'conversation', mic: 'phone' })).rejects.toThrow(REFUSAL.deleting)
+    await expect(env.main.runSelfCheck()).rejects.toThrow(REFUSAL.deleting)
+    await expect(env.translate.start('phone')).rejects.toThrow(REFUSAL.deleting)
+    expect(env.main.getState().live).toBeNull()
+    expect(env.running()).toBe(false)
+    release?.()
+    await env.main.startSession({ modeId: 'conversation', mic: 'phone' })
+    await settle()
+    expect(env.main.holdStarts()).toBeNull()
+  })
+
+  it('データ削除 hold is refused while translating', async () => {
+    const env = setup()
+    await startFromGlasses(env)
+    expect(env.running()).toBe(true)
+    expect(env.main.holdStarts()).toBeNull()
+  })
+
+  it('session live → translation start refused with the §17.3 text', async () => {
+    const env = setup()
+    await settle()
+    await env.main.startSession({ modeId: 'conversation', mic: 'phone' })
+    await settle()
+    await expect(env.translate.start('phone')).rejects.toThrow(REFUSAL.session)
+    expect(env.running()).toBe(false)
+  })
+
+  it('translating → phone session start and 動作チェック refused; glasses CLICK starts no session', async () => {
+    const env = setup()
+    await startFromGlasses(env)
+    expect(env.running()).toBe(true)
+    await expect(env.main.startSession({ modeId: 'conversation', mic: 'phone' })).rejects.toThrow(REFUSAL.translating)
+    await expect(env.main.runSelfCheck()).rejects.toThrow(REFUSAL.translating)
+    env.fb.gesture(OsEventTypeList.CLICK_EVENT)
+    await settle()
+    expect(env.main.getState().live).toBeNull()
+    expect(env.running()).toBe(true)
+  })
+
+  it('glasses 翻訳 during 動作チェック: refused, Start stays with the reason on the status line', async () => {
+    const env = setup()
+    await settle()
+    const check = env.main.runSelfCheck().catch(() => {})
+    await settle()
+    await scrollToTranslate(env)
+    env.fb.gesture(OsEventTypeList.CLICK_EVENT)
+    await settle()
+    expect(env.running()).toBe(false)
+    expect(env.fb.lensText()).toContain(glassesRefusal(REFUSAL.selfCheck))
+    env.main.cancelSelfCheck()
+    await check
+  })
+
+  it('glasses session start while translation is still stopping: refused with the reason on Start', async () => {
+    const env = setup()
+    await startFromGlasses(env)
+    env.fb.setFailClose(true) // mic close retries keep the stop busy for ~2 s
+    env.fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
+    await settle()
+    expect(env.running()).toBe(false)
+    expect(env.translate.active).toBe(true)
+    env.fb.gesture(OsEventTypeList.SCROLL_BOTTOM_EVENT) // wraps to the first mode
+    await settle(5)
+    env.fb.gesture(OsEventTypeList.CLICK_EVENT)
+    await settle()
+    expect(env.main.getState().live).toBeNull()
+    expect(env.fb.lensText()).toContain(glassesRefusal(REFUSAL.translating))
+    env.fb.setFailClose(false)
+    await new Promise((r) => setTimeout(r, 2500))
+  })
+
+  it('a stop whose mic close fails: translation stays active and on the lens with 再試行; CLICK retries the close only', async () => {
+    const env = setup()
+    await startFromGlasses(env)
+    env.fb.setFailClose(true)
+    env.fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
+    await new Promise((r) => setTimeout(r, 2500))
+    await settle()
+    expect(env.running()).toBe(false)
+    expect(env.translate.getTranslateState()).toMatchObject({
+      busy: false,
+      closeError: true,
+      statusLine: STATUS_TEXT.micCloseError,
+    })
+    expect(env.translate.active).toBe(true)
+    expect(env.host.sync()).toBe('translate')
+    expect(env.fb.lensText()).toContain(LENS_TEXT.translateCloseError)
+    expect(env.fb.lensText()).toContain(STATUS_TEXT.micCloseError)
+    await expect(env.main.startSession({ modeId: 'conversation', mic: 'phone' })).rejects.toThrow(REFUSAL.translating)
+    const opens = env.fb.audio.filter((a) => a.open).length
+    env.fb.setFailClose(false)
+    const pagesBefore = env.fb.pages.length
+    env.fb.gesture(OsEventTypeList.CLICK_EVENT)
+    await settle()
+    expect(env.fb.audio.filter((a) => a.open)).toHaveLength(opens)
+    expect(env.lastAudio()?.open).toBe(false)
+    expect(env.translate.getTranslateState().closeError).toBe(false)
+    expect(env.translate.active).toBe(false)
+    expect(env.running()).toBe(false)
+    // Main owns the lens again and redrew its Start.
+    expect(env.host.sync()).toBe('main')
+    expect(env.fb.pages.slice(pagesBefore)).toContain('rebuild')
+    expect(env.lastMain()).toContain('外国語→日本語')
+  })
+
+  it("End whose mic close fails: main's unconfirmed close refuses translation; glasses CLICK on 翻訳 retries the close only", async () => {
+    const env = setup()
+    await settle()
+    await env.main.startSession({ modeId: 'conversation', mic: 'phone' })
+    await settle()
+    env.fb.setFailClose(true)
+    await env.main.end()
+    await settle()
+    expect(env.main.getState().live).toBeNull()
+    expect(env.main.getState().micCloseError).toBe(true)
+    expect(env.fb.lensText()).toContain(STATUS_TEXT.micCloseRetry)
+    const opens = env.fb.audio.filter((a) => a.open).length
+    await expect(env.translate.start('phone')).rejects.toThrow(REFUSAL.micClose)
+    expect(env.running()).toBe(false)
+    expect(env.fb.audio.filter((a) => a.open)).toHaveLength(opens)
+    // Glasses: CLICK on 翻訳 retries the close only (no translation, no open).
+    env.fb.setFailClose(false)
+    await scrollToTranslate(env)
+    env.fb.gesture(OsEventTypeList.CLICK_EVENT)
+    await settle()
+    expect(env.running()).toBe(false)
+    expect(env.fb.audio.filter((a) => a.open)).toHaveLength(opens)
+    expect(env.lastAudio()?.open).toBe(false)
+    expect(env.main.getState().micCloseError).toBe(false)
+    expect(env.main.translationRefusal()).toBeNull()
+    await env.translate.start('phone')
+    expect(env.running()).toBe(true)
+  })
+
+  it('動作チェック whose probe mic close fails: translation refused until the phone 再試行 (close only) succeeds', async () => {
+    const env = setup()
+    await settle()
+    const check = env.main.runSelfCheck().catch(() => {})
+    await settle()
+    env.fb.setFailClose(true)
+    env.main.cancelSelfCheck()
+    await check
+    await settle()
+    expect(env.main.getState().micCloseError).toBe(true)
+    await expect(env.translate.start('phone')).rejects.toThrow(REFUSAL.micClose)
+    const opens = env.fb.audio.filter((a) => a.open).length
+    // Glasses CLICK on a mode while the close is still failing: close retried, no session starts.
+    env.fb.gesture(OsEventTypeList.CLICK_EVENT)
+    await new Promise((r) => setTimeout(r, 2500))
+    await settle()
+    expect(env.main.getState().live).toBeNull()
+    expect(env.fb.audio.filter((a) => a.open)).toHaveLength(opens)
+    expect(env.main.getState().micCloseError).toBe(true)
+    env.fb.setFailClose(false)
+    await env.main.retryMic()
+    expect(env.fb.audio.filter((a) => a.open)).toHaveLength(opens)
+    expect(env.main.getState().micCloseError).toBe(false)
+    expect(env.fb.lensText()).toContain(STATUS_TEXT.micCloseRetry)
+    await env.translate.start('phone')
+    expect(env.running()).toBe(true)
+  })
+
+  it('active STT record deleted while translating: the lens goes back to main Start with 設定が未完了 until settings are fixed', async () => {
+    const env = setup()
+    await startFromGlasses(env)
+    expect(env.running()).toBe(true)
+    const before = env.settings()
+    const from = env.fb.texts.length
+    env.update((s) => deleteRecord(s, 'stt', s.activeSttId ?? ''))
+    await settle()
+    expect(env.running()).toBe(false)
+    expect(env.host.sync()).toBe('main')
+    expect(env.translate.getTranslateState().statusLine).toBe(STATUS_TEXT.settingsMissing)
+    // What the glasses show now (main's page): Start with the reason on its status line.
+    const shown = env.fb.texts.slice(from).map((t) => t.content)
+    expect(shown.some((c) => c.includes('外国語→日本語'))).toBe(true)
+    expect(shown.join('\n')).toContain(STATUS_TEXT.settingsMissing)
+    // Settings fixed → the reason leaves main's Start.
+    const statusId = env.fb.texts.slice(from).find((t) => t.content === STATUS_TEXT.settingsMissing)?.id
+    env.update(() => before)
+    await settle()
+    expect(env.fb.texts.filter((t) => t.id === statusId).at(-1)?.content).not.toBe(STATUS_TEXT.settingsMissing)
+    expect(env.main.translationRefusal()).toBeNull()
+  })
+
+  it('glasses 翻訳 with incomplete settings: Start stays with 設定が未完了 on the status line', async () => {
+    const env = setup({ settings: { ...configured({ lensHintSeen: true }), activeLlmId: '' } })
+    await startFromGlasses(env)
+    expect(env.running()).toBe(false)
+    expect(env.fb.lensText()).toContain(STATUS_TEXT.settingsMissing)
+  })
+
+  it('a restore offer found while translating is not shown (no session beside translation)', async () => {
+    const a = setup()
+    await settle()
+    await a.main.startSession({ modeId: 'conversation', mic: 'phone' })
+    await settle()
+    a.mainStts.at(-1)?.final('こんにちは')
+    await new Promise((r) => setTimeout(r, 2100))
+    await settle()
+    await a.dispose() // process loss: the row stays unfinished
+    const b = setup({ db: a.db })
+    const started = b.translate.start('phone')
+    await b.main.init()
+    await started
+    expect(b.running()).toBe(true)
+    expect(b.main.getState().live).toBeNull()
+  })
+
+  it('translation started while init reads the restore detail: no offer installed, the row stays unfinished', async () => {
+    const a = setup()
+    await settle()
+    await a.main.startSession({ modeId: 'conversation', mic: 'phone' })
+    await settle()
+    a.mainStts.at(-1)?.final('こんにちは')
+    await new Promise((r) => setTimeout(r, 2100))
+    await settle()
+    await a.dispose()
+    const b = setup({ db: a.db })
+    await settle()
+    // The glasses CLICK lands after init's translation check, while sessionDetail is reading.
+    const table = b.db.sessions
+    const get = table.get.bind(table)
+    let started: Promise<void> | null = null
+    ;(table as { get: unknown }).get = (...args: Parameters<typeof get>) => {
+      started ??= b.translate.start('phone')
+      return get(...args)
+    }
+    await b.main.init()
+    await started
+    expect(b.running()).toBe(true)
+    expect(b.main.getState().live).toBeNull()
+    expect(b.main.translationRefusal()).toBeNull()
+    const rows = await b.db.sessions.toArray()
+    expect(rows).toHaveLength(1)
+    expect(rows[0]?.endedAt).toBeNull()
+  })
+})
+
+describe('full build: routing (T3) and exits (T5)', () => {
+  it('while translating gestures reach only translation; after stop main receives them again', async () => {
+    const env = setup()
+    await startFromGlasses(env)
+    // A scroll during translation must not move main's Start selection.
+    env.fb.gesture(OsEventTypeList.SCROLL_BOTTOM_EVENT)
+    await settle(5)
+    env.fb.audioFrame()
+    await settle(5)
+    expect(env.trStts.at(-1)?.pushed.length).toBeGreaterThan(0)
+    env.fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
+    await settle()
+    expect(env.lastMain()).toContain('外国語→日本語')
+    env.fb.gesture(OsEventTypeList.SCROLL_BOTTOM_EVENT) // wraps to the first mode
+    await settle(5)
+    expect(env.lastMain()).toContain((startOrder(BUILTIN_MODES)[0] as Mode).name)
+  })
+
+  it('SYSTEM_EXIT while translating stops translation and closes the mic', async () => {
+    const env = setup()
+    await startFromGlasses(env)
+    env.fb.sys(OsEventTypeList.SYSTEM_EXIT_EVENT)
+    await settle()
+    expect(env.running()).toBe(false)
+    expect(env.lastAudio()?.open).toBe(false)
+    expect(env.main.getState().live).toBeNull()
+  })
+
+  it('foreground enter reaches both controllers (translation reopens a dead mic)', async () => {
+    const env = setup()
+    await startFromGlasses(env)
+    const opens = env.fb.audio.filter((a) => a.open).length
+    env.fb.sys(OsEventTypeList.FOREGROUND_ENTER_EVENT)
+    await new Promise((r) => setTimeout(r, 120))
+    await settle()
+    expect(env.fb.audio.filter((a) => a.open).length).toBeGreaterThan(opens)
+  })
+})
+
+describe('BridgeHost (T3, T4)', () => {
+  function sdk() {
+    const calls: string[] = []
+    const handlers = new Set<(e: EvenHubEvent) => void>()
+    const b = {
+      async createStartUpPageContainer() {
+        calls.push('create')
+        return StartUpPageCreateResult.success
+      },
+      async rebuildPageContainer() {
+        calls.push('rebuild')
+        return true
+      },
+      async textContainerUpgrade() {
+        calls.push('text')
+        return true
+      },
+      async updateImageRawData() {
+        calls.push('image')
+        return 0
+      },
+      async audioControl(open: boolean) {
+        calls.push(open ? 'mic-on' : 'mic-off')
+        return true
+      },
+      onEvenHubEvent(cb: (e: EvenHubEvent) => void) {
+        handlers.add(cb)
+        return () => handlers.delete(cb)
+      },
+      async shutDownPageContainer() {
+        calls.push('exit')
+        return true
+      },
+    }
+    const emit = (e: object) => {
+      for (const h of [...handlers]) h(e as EvenHubEvent)
+    }
+    return { b, calls, emit }
+  }
+  const payload = () => createPayload(startLayout(), { main: 'x', status: '' })
+
+  it('a second create becomes a rebuild; non-owner lens writes are dropped but report success', async () => {
+    const s = sdk()
+    let owner: Owner = 'main'
+    const host = new BridgeHost(s.b as never, () => owner)
+    const main = host.view('main')
+    const tr = host.view('translate')
+    expect(await main.createStartUpPageContainer(payload())).toBe(StartUpPageCreateResult.success)
+    expect(await tr.createStartUpPageContainer(payload())).toBe(StartUpPageCreateResult.success)
+    expect(await tr.textContainerUpgrade(new TextContainerUpgrade({ containerID: 1, content: 'x' }))).toBe(true)
+    expect(await tr.rebuildPageContainer(new RebuildPageContainer({}))).toBe(true)
+    expect(s.calls).toEqual(['create'])
+    owner = 'translate'
+    expect(await tr.createStartUpPageContainer(payload())).toBe(StartUpPageCreateResult.success)
+    await tr.updateImageRawData(new ImageRawDataUpdate({ containerID: 2 }))
+    await main.textContainerUpgrade(new TextContainerUpgrade({ containerID: 1, content: 'y' }))
+    expect(await main.shutDownPageContainer(1)).toBe(false)
+    await main.audioControl(true)
+    expect(s.calls).toEqual(['create', 'rebuild', 'image', 'mic-on'])
+  })
+
+  it("owner change: the new owner's rebuild waits for the old owner's lens write still in flight", async () => {
+    const s = sdk()
+    let release!: () => void
+    s.b.textContainerUpgrade = () => {
+      s.calls.push('text-sent')
+      return new Promise<boolean>((r) => {
+        release = () => {
+          s.calls.push('text-done')
+          r(true)
+        }
+      })
+    }
+    let owner: Owner = 'main'
+    const host = new BridgeHost(s.b as never, () => owner)
+    const main = host.view('main')
+    const tr = host.view('translate')
+    await main.createStartUpPageContainer(payload())
+    const stale = main.textContainerUpgrade(new TextContainerUpgrade({ containerID: 3, content: 'old' }))
+    await tick()
+    owner = 'translate'
+    host.sync()
+    const rebuilt = tr.rebuildPageContainer(new RebuildPageContainer({}))
+    await settle(5)
+    expect(s.calls).toEqual(['create', 'text-sent'])
+    release()
+    await stale
+    expect(await rebuilt).toBe(true)
+    expect(s.calls).toEqual(['create', 'text-sent', 'text-done', 'rebuild'])
+  })
+
+  it('owner change tells the new owner (redraw); input and audio only to the owner, system events to both', () => {
+    const s = sdk()
+    let owner: Owner = 'main'
+    const host = new BridgeHost(s.b as never, () => owner)
+    const got: Record<Owner, string[]> = { main: [], translate: [] }
+    const owned: Owner[] = []
+    for (const who of ['main', 'translate'] as const) {
+      const v = host.view(who)
+      v.onEvenHubEvent((e) => got[who].push(e.audioEvent ? 'audio' : e.sysEvent ? 'sys' : 'input'))
+      v.onOwned(() => owned.push(who))
+    }
+    const click = { textEvent: { containerID: 1, eventType: OsEventTypeList.CLICK_EVENT } }
+    s.emit(click)
+    s.emit({ audioEvent: { audioPcm: new Uint8Array(2) } })
+    owner = 'translate'
+    host.sync()
+    expect(owned).toEqual(['translate'])
+    s.emit(click)
+    s.emit({ audioEvent: { audioPcm: new Uint8Array(2) } })
+    s.emit({ sysEvent: { eventType: OsEventTypeList.SYSTEM_EXIT_EVENT } })
+    owner = 'main'
+    s.emit(click)
+    expect(owned).toEqual(['translate', 'main'])
+    expect(got.main).toEqual(['input', 'audio', 'sys', 'input'])
+    expect(got.translate).toEqual(['input', 'audio', 'sys'])
+  })
+})
