@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'preact/hooks'
-import { activeLlm, activeStt, type LlmRecord, newLlmRecord, recordChip } from '../config'
-import { LLM_PRESETS } from '../providers'
+import { activeLlm, activeStt, type LlmRecord, newLlmRecord, newSttRecord, recordChip, type SttRecord } from '../config'
+import { LLM_PRESETS, STT_PRESETS } from '../providers'
 import { evValue, Hint } from './common'
 import { type Env, errorText, useData, useEnv } from './env'
 import { ProviderForm } from './providers-ui'
@@ -19,6 +19,8 @@ export function Onboarding({ close }: { close: () => void }) {
   const fresh = useMemo(() => newLlmRecord(presetId, `llm-${presetId}-${Date.now().toString(36)}`), [presetId])
   const llmDraft: LlmRecord = llm ?? fresh
   const stt = activeStt(settings) ?? settings.sttProviders[0]
+  const freshStt = useMemo(() => newSttRecord(STT_PRESETS[0]?.id ?? '', `stt-${Date.now().toString(36)}`), [])
+  const sttDraft: SttRecord = stt ?? freshStt
   const llmOk = llm !== undefined && recordChip(llm, 'llm') === '接続済み'
   const sttOk = stt !== undefined && recordChip(stt, 'stt') === '接続済み'
 
@@ -112,10 +114,10 @@ export function Onboarding({ close }: { close: () => void }) {
             {footer(llmOk)}
           </>
         ) : null}
-        {step === 2 && stt ? (
+        {step === 2 ? (
           <>
             <Hint>音声認識（Deepgram）のキーを入力して保存します。</Hint>
-            <ProviderForm key={stt.id} kind="stt" record={stt} existing={true} compact={true} />
+            <ProviderForm key={sttDraft.id} kind="stt" record={sttDraft} existing={stt !== undefined} compact={true} />
             {footer(sttOk)}
           </>
         ) : null}

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
+import type { MicSource } from '../config'
 import { isCaptionsOnly } from '../modes'
 import { evValue, Page, WarnCard } from './common'
 import type { LiveCue, LiveSession, MicFailure, UiCueState } from './controller'
@@ -90,6 +91,16 @@ async function showMicAlert(env: Env, live: LiveSession, err: MicFailure): Promi
       await env.store.update((s) => ({ ...s, mic: other }))
       await env.controller.setMic(other)
     }
+  } catch (e) {
+    env.overlays.toast(errorText(e, env), 'danger')
+  }
+}
+
+/** Saves the mic setting; during a session also switches the live mic (SPEC §10). Errors become a toast. */
+export async function switchMic(env: Env, mic: MicSource): Promise<void> {
+  try {
+    await env.store.update((s) => ({ ...s, mic }))
+    if (env.controller.getState().live) await env.controller.setMic(mic)
   } catch (e) {
     env.overlays.toast(errorText(e, env), 'danger')
   }
@@ -213,14 +224,7 @@ export function LivePage() {
         <WarnCard
           action={
             live.mic === 'glasses' ? (
-              <ion-button
-                size="small"
-                fill="clear"
-                onClick={async () => {
-                  await env.store.update((s) => ({ ...s, mic: 'phone' }))
-                  await env.controller.setMic('phone')
-                }}
-              >
+              <ion-button size="small" fill="clear" onClick={() => void switchMic(env, 'phone')}>
                 スマホのマイクに切り替える
               </ion-button>
             ) : undefined
