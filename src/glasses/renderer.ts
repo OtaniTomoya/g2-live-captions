@@ -109,19 +109,21 @@ export class GlassesRenderer {
     return this.created
   }
 
-  /** Only the confirmation text must have arrived. An unrelated status write can still be pending. */
-  get endPromptReady(): boolean {
+  /** Start also uses its status line for instructions (tap to retry mic close). */
+  promptReady(screen: 'start' | 'paused' | 'endConfirm'): boolean {
     const frame = this.desired
-    const main = frame?.text.main
-    return (
-      !this.disposed &&
-      this.created &&
-      !this.pageBusy &&
-      frame?.layout.screen === 'endConfirm' &&
-      this.shownKey === frame.layout.key &&
-      main !== undefined &&
-      this.text.get('main')?.isDelivered('main', clampContent(main, LIMITS.upgradeChars, KEEP.main)) === true
+    if (
+      this.disposed ||
+      !this.created ||
+      this.pageBusy ||
+      frame?.layout.screen !== screen ||
+      this.shownKey !== frame.layout.key
     )
+      return false
+    const delivered = (role: 'main' | 'status') =>
+      this.text.get(role)?.isDelivered(role, clampContent(frame.text[role] ?? '', LIMITS.upgradeChars, KEEP[role])) ===
+      true
+    return delivered('main') && (screen !== 'start' || delivered('status'))
   }
 
   /** Some target still shows stale content after repeated write failures (SPEC §5.6). */

@@ -156,6 +156,28 @@ describe('LensDriver', () => {
     },
   )
 
+  it('a renewed prompt must be renewed again if the minutes warning changes again', () => {
+    const effects: string[] = []
+    const driver = new LensDriver({
+      show: (frame) => frames.push(frame),
+      display: () => display,
+      onEffect: (effect) => effects.push(effect.kind),
+      now: Date.now,
+    })
+    driver.live(session)
+    driver.input({ kind: 'doubleClick' })
+    for (const blocked of [true, false, true]) {
+      driver.setStatus(null, blocked)
+      expect(text()).toContain('終了の確認へ')
+      driver.input({ kind: 'doubleClick' })
+      expect(text()).toContain('終了しますか')
+      expect(effects).toEqual([])
+    }
+    driver.input({ kind: 'doubleClick' })
+    expect(effects).toEqual(['endSession'])
+    driver.dispose()
+  })
+
   it('automatic cues follow the cue state; explicit actions show in every state', () => {
     lens.live(session)
     lens.pushCue(cue('c1', '自動の答え'), 'quiet')

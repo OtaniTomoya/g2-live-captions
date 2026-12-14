@@ -252,9 +252,14 @@ export class LensDriver {
 
   // ---- input --------------------------------------------------------------------------
 
-  input(g: Gesture): void {
+  input(g: Gesture, accept?: (effect: Effect) => boolean): void {
     if (this.disposed) return
     const step = reduce(this.lens, g, this.context())
+    // Drop the entire transition before changing screens. Re-send stale text, never replay the tap.
+    if (accept && !step.effects.every(accept)) {
+      this.render()
+      return
+    }
     this.lens = step.state
     for (const e of step.effects) {
       if (e.kind === 'cueNextPage' || e.kind === 'cueDismiss')

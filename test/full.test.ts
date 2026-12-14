@@ -139,6 +139,21 @@ async function startFromGlasses(env: Env) {
 }
 
 describe('full build: glasses Start and translation (T1)', () => {
+  it('does not queue a translation start on a tap before the new Start label arrives', async () => {
+    const env = setup()
+    await settle()
+    env.fb.gesture(OsEventTypeList.SCROLL_TOP_EVENT) // from the first mode to 翻訳
+    env.fb.gesture(OsEventTypeList.CLICK_EVENT)
+    await settle()
+    expect(env.lastMain()).toContain('外国語→日本語')
+    expect(env.running()).toBe(false)
+    expect(env.fb.audio).toEqual([])
+    env.fb.gesture(OsEventTypeList.CLICK_EVENT)
+    await settle()
+    expect(env.running()).toBe(true)
+    expect(env.lastAudio()).toEqual({ open: true, source: 'glasses' })
+  })
+
   it('SCROLL reaches 翻訳 after 字幕のみ; CLICK starts translation on the glasses mic; DOUBLE_CLICK returns to Start with 翻訳 selected', async () => {
     const env = setup()
     await settle()

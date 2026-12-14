@@ -132,7 +132,39 @@ async function say(env: Env, text: string) {
 }
 const lastAudio = (env: Env) => env.fb.audio.at(-1)
 
+function delayNextPage(env: Env) {
+  const bridge = env.fb.bridge
+  const rebuild = bridge.rebuildPageContainer.bind(bridge)
+  return vi.spyOn(bridge, 'rebuildPageContainer').mockImplementationOnce(async (p) => {
+    await new Promise<void>((resolve) => setTimeout(resolve, 750))
+    return rebuild(p)
+  })
+}
+
 describe('start', () => {
+  it('a Start tap never records under a mode whose label has not been delivered', async () => {
+    const env = setup()
+    await settle()
+    const click = () => env.fb.gesture(OsEventTypeList.CLICK_EVENT)
+    const update = vi.spyOn(env.fb.bridge, 'textContainerUpgrade').mockResolvedValue(false)
+    env.fb.gesture(OsEventTypeList.SCROLL_BOTTOM_EVENT)
+    click()
+    await advance(15)
+    expect(env.fb.audio).toEqual([])
+    expect(env.live()).toBeNull()
+    expect(update.mock.calls.length).toBeGreaterThanOrEqual(2)
+    update.mockRestore()
+    click()
+    await advance(50)
+    expect(env.live()).toBeNull()
+    expect(env.stts).toHaveLength(0)
+    click()
+    await settle()
+    expect(env.live()?.phase).toBe('live')
+    expect(env.live()?.mode.id).toBe('listening')
+    expect(lastAudio(env)?.open).toBe(true)
+  })
+
   it('phone start: page first, then STT with the active record, then the phone mic; row persisted', async () => {
     const env = setup()
     await startPhone(env)
@@ -834,6 +866,34 @@ describe('finalization', () => {
 })
 
 describe('mic', () => {
+  it('a second tap on the stale mic close retry message cannot start another recording', async () => {
+    const env = setup()
+    await startPhone(env)
+    env.fb.setFailClose(true)
+    await finish(env.c.end())
+    await advance(50)
+    expect(env.fb.lensText()).toContain(STATUS_TEXT.micCloseRetry)
+    const opens = env.fb.audio.filter((a) => a.open).length
+    const click = () => env.fb.gesture(OsEventTypeList.CLICK_EVENT)
+    const update = vi.spyOn(env.fb.bridge, 'textContainerUpgrade').mockResolvedValue(false)
+    env.fb.setFailClose(false)
+    click()
+    await advance(25)
+    expect(env.c.getState().micCloseError).toBe(false)
+    expect(lastAudio(env)?.open).toBe(false)
+    click()
+    await settle()
+    expect(env.fb.audio.filter((a) => a.open)).toHaveLength(opens)
+    update.mockRestore()
+    await advance(50)
+    click()
+    await advance(50)
+    expect(env.live()).toBeNull()
+    click()
+    await settle()
+    expect(env.live()?.phase).toBe('live')
+  })
+
   it('an unconfirmed mic close is retried after the session ended', async () => {
     const env = setup()
     await startPhone(env)
@@ -1511,6 +1571,79 @@ describe('live minutes (SPEC §18)', () => {
     await settle()
     expect(b.live()).toBeNull()
     expect(count).toBe(2)
+  })
+
+  it.each(['timeout', 'cancel', 'phone End'])(
+    'M3: a stale Back tap during a slow return after %s never opens the microphone',
+    async (exit) => {
+      const { b } = await restoreSpeech(['会話'.repeat(850)])
+      let deliver!: (value: string) => void
+      let count = 0
+      route(b, {
+        end: async () =>
+          ++count === 1
+            ? 'bad'
+            : new Promise<string>((r) => {
+                deliver = r
+              }),
+      })
+      await done(b.c.resume())
+      b.stt().final('続き')
+      await settle()
+      await advance(31_000)
+      b.stt().final('続き')
+      await settle()
+      await done(b.c.pause())
+      const click = () => b.fb.gesture(OsEventTypeList.CLICK_EVENT)
+      b.fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
+      await advance(4500)
+      deliver('bad')
+      await settle()
+      expect(b.fb.lensText()).toContain('終了の確認へ')
+      const oldAudio = [...b.fb.audio]
+      const oldStts = b.stts.length
+      const rebuild = delayNextPage(b)
+      if (exit === 'timeout') await advance(500)
+      else if (exit === 'cancel') click()
+      else await done(b.c.end())
+      await advance(250)
+      expect(rebuild).toHaveBeenCalledOnce()
+      const phase = exit === 'phone End' ? undefined : 'paused'
+      expect(b.live()?.phase).toBe(phase)
+      click()
+      await settle()
+      expect(b.fb.audio).toEqual(oldAudio)
+      expect(b.stts).toHaveLength(oldStts)
+      await advance(550)
+      rebuild.mockRestore()
+      expect(b.live()?.phase).toBe(phase)
+      expect(b.fb.audio).toEqual(oldAudio)
+      click()
+      await settle()
+      expect(b.live()?.phase).toBe('live')
+      expect(lastAudio(b)?.open).toBe(true)
+    },
+  )
+
+  it('phone Resume still works when the return from End to Pause fails on the glasses', async () => {
+    const env = setup()
+    await startPhone(env)
+    await done(env.c.pause())
+    env.fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
+    await settle()
+    const rebuild = vi.spyOn(env.fb.bridge, 'rebuildPageContainer').mockResolvedValue(false)
+    await advance(5250)
+    expect(rebuild).toHaveBeenCalledTimes(2)
+    env.fb.gesture(OsEventTypeList.CLICK_EVENT)
+    await settle()
+    expect(env.live()?.phase).toBe('paused')
+    expect(lastAudio(env)?.open).toBe(false)
+    await done(env.c.resume())
+    expect(env.live()?.phase).toBe('live')
+    expect(lastAudio(env)?.open).toBe(true)
+    rebuild.mockRestore()
+    await advance(1000)
+    expect(env.live()?.phase).toBe('live')
   })
 
   it('an ordinary End without a minutes warning still accepts two quick gestures', async () => {

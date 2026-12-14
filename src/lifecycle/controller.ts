@@ -1478,17 +1478,24 @@ export class LifecycleController implements AppController {
     }
     if (input.kind !== 'gesture') return
     const screen = this.lens.screen
-    // Wait for a warning or renewed prompt, without queuing gestures or slowing an ordinary End.
-    if (
-      input.gesture.kind === 'doubleClick' &&
-      screen.kind === 'endConfirm' &&
-      screen.recheck !== 'required' &&
-      (this.engine.minutesBlocked || screen.recheck === 'renewed') &&
-      this.now() < screen.until &&
-      !this.renderer.endPromptReady
-    )
-      return
-    this.lens.input(input.gesture)
+    // A tap on an old "Back" prompt must never start or resume recording.
+    this.lens.input(input.gesture, (e) => {
+      switch (e.kind) {
+        case 'startSession':
+        case 'startTranslation':
+          return this.idleCloseError || this.renderer.promptReady('start')
+        case 'resume':
+          return this.renderer.promptReady('paused')
+        case 'endSession':
+          // An ordinary End still accepts consecutive gestures.
+          return (
+            !(this.engine.minutesBlocked || (screen.kind === 'endConfirm' && screen.recheck === 'renewed')) ||
+            this.renderer.promptReady('endConfirm')
+          )
+        default:
+          return true
+      }
+    })
   }
 
   private async onEffect(e: Effect): Promise<void> {
