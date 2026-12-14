@@ -1,8 +1,8 @@
 import { liveQuery } from 'dexie'
-import { useEffect, useState } from 'preact/hooks'
+import { useEffect, useLayoutEffect, useMemo, useState } from 'preact/hooks'
 import { type CueRow, type MinuteRow, type SegmentRow, type SessionRow, sessionDetail } from '../db'
-import { evValue, Page } from './common'
-import { errorText, useData, useEnv } from './env'
+import { evValue, Page, WarnCard } from './common'
+import { useData, useEnv } from './env'
 import {
   cueTag,
   fmtCost,
@@ -37,7 +37,26 @@ export function SessionsPage() {
   }, [])
   return (
     <Page title="会話" large={true}>
-      {sessions.length === 0 ? (
+      {sessions === null ? (
+        <WarnCard
+          action={
+            <ion-button
+              size="small"
+              fill="clear"
+              data-testid="sessions-retry"
+              onClick={() => void env.store.refreshSessions()}
+            >
+              再試行
+            </ion-button>
+          }
+        >
+          会話の一覧を読み込めませんでした。
+        </WarnCard>
+      ) : sessions === undefined ? (
+        <div class="empty" role="status">
+          会話の一覧を読み込んでいます…
+        </div>
+      ) : sessions.length === 0 ? (
         <div class="empty" data-testid="sessions-empty">
           保存された会話はまだありません。
           <br />
@@ -73,6 +92,40 @@ export function SessionsPage() {
 }
 
 type Detail = { session: SessionRow; segments: SegmentRow[]; cues: CueRow[]; minutes: MinuteRow[] }
+type Read = { latest: Detail | null }
+type DetailView = 'loading' | 'failed' | 'missing' | { detail: Detail; read: Read }
+
+function useSessionDetail(id: string) {
+  const { db } = useEnv().store
+  const [view, setView] = useState<DetailView>('loading')
+  const [attempt, setAttempt] = useState(0)
+  useLayoutEffect(() => {
+    setView('loading')
+    // A fresh subscription on retry must never revalidate an old dialog choice.
+    const read: Read = { latest: null }
+    const receive = (detail: Detail | null | 'failed') => {
+      if (sub.closed) return
+      if (detail === null || detail === 'failed') {
+        read.latest = null
+        sub.unsubscribe()
+        setView(detail === null ? 'missing' : 'failed')
+        return
+      }
+      read.latest = detail
+      setView({ detail, read })
+    }
+    // Dexie filters AbortError and DatabaseClosedError before the observer's error callback.
+    const sub = liveQuery(() => sessionDetail(db, id).catch(() => 'failed' as const)).subscribe({
+      next: receive,
+      error: () => receive('failed'),
+    })
+    return () => {
+      read.latest = null
+      sub.unsubscribe()
+    }
+  }, [db, id, attempt])
+  return { view, retry: () => setAttempt(attempt + 1) }
+}
 
 /** Export failure toasts (SPEC §11). */
 export const EXPORT_ERROR = {
@@ -83,25 +136,41 @@ export const EXPORT_ERROR = {
 
 export function SessionDetailPage({ id }: { id: string }) {
   const env = useEnv()
-  const [d, setD] = useState<Detail | null | undefined>(undefined)
+  // A confirmed deletion belongs to this page, even if its live read is retried.
+  const page = useMemo(() => ({ id, mounted: true }), [id])
+  useLayoutEffect(() => {
+    return () => {
+      page.mounted = false
+    }
+  }, [page])
+  const { view, retry } = useSessionDetail(id)
   const [tab, setTab] = useState<'transcript' | 'cues' | 'minutes'>('transcript')
-  // Live: the detached End minutes catch-up (SPEC §18.2) can append rows after the page opened.
-  useEffect(() => {
-    const sub = liveQuery(() => sessionDetail(env.store.db, id)).subscribe({ next: setD, error: () => {} })
-    return () => sub.unsubscribe()
-  }, [id])
 
-  if (d === undefined) return <Page title="会話" back={true} />
-  if (d === null)
+  if (typeof view === 'string' || view.detail.session.id !== id)
     return (
       <Page title="会話" back={true}>
-        <div class="empty">この会話は見つかりません。</div>
+        {view === 'failed' ? (
+          <WarnCard
+            action={
+              <ion-button size="small" fill="clear" data-testid="detail-retry" onClick={retry}>
+                再試行
+              </ion-button>
+            }
+          >
+            会話を読み込めませんでした。
+          </WarnCard>
+        ) : (
+          <div class="empty" role="status">
+            {view === 'missing' ? 'この会話は見つかりません。' : '会話を読み込んでいます…'}
+          </div>
+        )}
       </Page>
     )
-  const { session: s, segments, cues, minutes } = d
-  const text = () => sessionText(s, segments, cues, minutes)
+  const { read, detail } = view
+  const { session: s, segments, cues, minutes } = detail
 
   const exportText = async () => {
+    if (!read.latest) return
     const canShare = typeof navigator.share === 'function'
     const choice = canShare
       ? await env.overlays.choose({
@@ -112,6 +181,14 @@ export function SessionDetailPage({ id }: { id: string }) {
           ],
         })
       : 'copy'
+    // The final minutes (§18.2) may have arrived while the share menu was open.
+    if (choice !== 'copy' && choice !== 'share') return
+    const latest = read.latest
+    if (!latest) {
+      if (page.mounted) env.overlays.toast('会話の状態が変わったため、書き出しを中止しました。', 'danger')
+      return
+    }
+    const text = () => sessionText(latest.session, latest.segments, latest.cues, latest.minutes)
     if (choice === 'copy') {
       // The Even app WebView may lack the Clipboard API (SPEC §11, Q14): say so instead of a raw error.
       if (typeof navigator.clipboard?.writeText !== 'function') {
@@ -126,7 +203,7 @@ export function SessionDetailPage({ id }: { id: string }) {
       }
     } else if (choice === 'share') {
       try {
-        await navigator.share({ title: s.modeName, text: text() })
+        await navigator.share({ title: latest.session.modeName, text: text() })
       } catch (e) {
         // The user closed the share sheet: not a failure.
         if (e instanceof Error && e.name === 'AbortError') return
@@ -136,6 +213,7 @@ export function SessionDetailPage({ id }: { id: string }) {
   }
 
   const del = async () => {
+    if (!read.latest) return
     const ok = await env.overlays.confirm({
       header: 'この会話を削除しますか',
       message: '文字起こし・キュー・議事録が削除されます。元に戻せません。',
@@ -143,12 +221,16 @@ export function SessionDetailPage({ id }: { id: string }) {
       destructive: true,
     })
     if (!ok) return
+    if (!read.latest) {
+      if (page.mounted) env.overlays.toast('会話の状態が変わったため、削除を中止しました。', 'danger')
+      return
+    }
     try {
-      await env.store.deleteSession(s.id)
-      env.nav.pop()
+      await env.store.deleteSession(page.id)
+      if (page.mounted) env.nav.popToRoot('sessions')
       env.overlays.toast('削除しました')
-    } catch (e) {
-      env.overlays.toast(errorText(e, env), 'danger')
+    } catch {
+      env.overlays.toast('会話を削除できませんでした。', 'danger')
     }
   }
 
