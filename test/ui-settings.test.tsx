@@ -5,6 +5,7 @@ import { activeLlm, type LlmRecord, putRecord, SETTINGS_STORAGE_KEY } from '../s
 import { AppDB, appendCue, appendSegments, createSession, finalizeSession, listSessions } from '../src/db'
 import { actionMenuLabels, actionsMenu } from '../src/glasses/screen'
 import { LLM_EFFORT_UNSUPPORTED } from '../src/llm/check'
+import { BUILTIN_MODES, newCustomMode } from '../src/modes'
 import { NOT_WHITELISTED_MESSAGE } from '../src/providers'
 import { REFUSAL } from '../src/status'
 import { capError } from '../src/ui/settings'
@@ -429,6 +430,119 @@ describe('費用上限 / データ削除 / 外観', () => {
     expect(JSON.stringify(h.store.get().settings)).not.toContain(FAKE_LLM_KEY)
     expect(h.store.get().settings.onboarded).toBe(false)
     expect(top().dataset.modal).toBe('1') // onboarding again
+  })
+
+  async function deletionPage() {
+    const h = await harness(configured({ debugLog: true }))
+    await h.store.saveMode(newCustomMode('custom-before-reset', 10))
+    await h.db.usage.put({ day: '2030-01-01', llmCalls: 2, costUsd: 0 })
+    h.controller.setState({
+      log: [{ source: 'test', at: 1, text: 'diagnostic' }],
+      selfCheck: { phrase: '架空のチェック結果', stages: [], done: true },
+    })
+    h.env.nav.selectTab('settings')
+    await settle()
+    await click($('[data-testid=nav-data]'))
+    return h
+  }
+
+  it('deletion clears diagnostics, check results and drafts without reading modes after the erase', async () => {
+    const h = await deletionPage()
+    const previous = h.store.get().settings
+    const oldPage = h.env.store
+    const count = vi.spyOn(h.db.modes, 'count').mockRejectedValueOnce(new Error('private mode error'))
+    await click($('[data-testid=delete-all]'))
+    await vi.waitFor(() => expect(document.querySelector('[data-testid=ob-close]')).toBeTruthy())
+    expect(count).not.toHaveBeenCalled()
+    expect(h.controller.getState()).toMatchObject({ selfCheck: null, log: [] })
+    expect(h.kv.data[SETTINGS_STORAGE_KEY]).toBe('')
+    expect(h.store.get().modes).toEqual(BUILTIN_MODES)
+    expect(await h.db.usage.count()).toBe(0)
+    expect(await h.db.modes.get('custom-before-reset')).toBeUndefined()
+    await expect(oldPage.update(() => previous)).rejects.toThrow()
+    await expect(oldPage.saveMode(newCustomMode('revived', 10))).rejects.toThrow()
+    await expect(oldPage.deleteMode(BUILTIN_MODES[0]!.id)).rejects.toThrow()
+    expect(await h.db.modes.get('revived')).toBeUndefined()
+    await click($('[data-testid=ob-close]'))
+    expect(h.store.get().settings.onboarded).toBe(true)
+    expect(h.kv.data[SETTINGS_STORAGE_KEY]).not.toContain(FAKE_LLM_KEY)
+    expect(h.kv.data[SETTINGS_STORAGE_KEY]).not.toContain(FAKE_STT_KEY)
+  })
+
+  it.each(['unknown', 'applied'])(
+    'an unconfirmed settings clear (%s) discards old memory and holds starts until retry',
+    async (outcome) => {
+      const h = await deletionPage()
+      const set = h.kv.set.bind(h.kv)
+      vi.spyOn(h.kv, 'set').mockImplementationOnce(async (key, value) => {
+        if (outcome === 'applied') await set(key, value)
+        return false
+      })
+      await click($('[data-testid=delete-all]'))
+      expect(document.body.textContent).toContain('設定とキーの削除を確認できません')
+      expect(document.querySelector('[data-testid=ob-close], ion-tabs')).toBeNull()
+      expect(h.overlays.toasts.map((t) => t.message)).not.toContain('すべてのデータを削除しました')
+      expect(JSON.stringify(h.store.get())).not.toContain(FAKE_LLM_KEY)
+      expect(await h.db.usage.count()).toBe(1)
+      await expect(h.store.update((s) => ({ ...s, appearance: 'dark' }))).rejects.toThrow()
+      await expect(h.controller.startSession({ modeId: 'conversation', mic: 'phone' })).rejects.toThrow(
+        REFUSAL.deleting,
+      )
+      await click(byText('再試行', 'ion-button', document))
+      await vi.waitFor(() => expect(document.querySelector('[data-testid=ob-close]')).toBeTruthy())
+      expect(h.kv.data[SETTINGS_STORAGE_KEY]).toBe('')
+      expect(await h.db.usage.count()).toBe(0)
+      expect(h.controller.getState()).toMatchObject({ selfCheck: null, log: [] })
+    },
+  )
+
+  it('mode seeding failure rolls back the database clear but cannot bring credentials back', async () => {
+    const h = await deletionPage()
+    vi.spyOn(h.db.modes, 'bulkPut').mockRejectedValueOnce(new Error('private mode write'))
+    await click($('[data-testid=delete-all]'))
+    await vi.waitFor(() => expect(document.body.textContent).toContain('設定とキーは削除しました'))
+    expect(document.body.textContent).not.toContain('private')
+    expect(h.overlays.toasts.map((t) => t.message).join()).not.toContain('private')
+    expect(h.kv.data[SETTINGS_STORAGE_KEY]).toBe('')
+    expect(JSON.stringify(h.store.get())).not.toContain(FAKE_LLM_KEY)
+    expect(await h.db.modes.get('custom-before-reset')).toBeTruthy()
+    expect(await h.db.usage.count()).toBe(1)
+    await expect(h.store.saveSettings(configured())).rejects.toThrow()
+    await click(byText('再試行', 'ion-button', document))
+    await vi.waitFor(() => expect(document.querySelector('[data-testid=ob-close]')).toBeTruthy())
+    expect(await h.db.usage.count()).toBe(0)
+    expect(await h.db.modes.get('custom-before-reset')).toBeUndefined()
+    expect(h.store.get().modes).toEqual(BUILTIN_MODES)
+    expect(h.kv.data[SETTINGS_STORAGE_KEY]).toBe('')
+  })
+
+  it('a delayed clear blocks duplicate resets, old writes and starts, then releases once', async () => {
+    const h = await deletionPage()
+    const button = $('[data-testid=delete-all]')
+    let release!: () => void
+    const gate = new Promise<void>((r) => {
+      release = r
+    })
+    const set = h.kv.set.bind(h.kv)
+    const writes = vi.spyOn(h.kv, 'set').mockImplementationOnce(async (key, value) => {
+      await gate
+      return set(key, value)
+    })
+    button.click()
+    button.click()
+    await settle()
+    expect(document.body.textContent).toContain('データを削除しています')
+    expect(document.querySelector('ion-tabs')).toBeNull()
+    await expect(h.store.saveMode(newCustomMode('during', 10))).rejects.toThrow()
+    await expect(h.store.update((s) => s)).rejects.toThrow()
+    await expect(h.controller.startSession({ modeId: 'conversation', mic: 'phone' })).rejects.toThrow(REFUSAL.deleting)
+    release()
+    await vi.waitFor(() => expect(document.querySelector('[data-testid=ob-close]')).toBeTruthy())
+    expect(writes).toHaveBeenCalledOnce()
+    expect(document.querySelectorAll('[data-testid=ob-close]')).toHaveLength(1)
+    const unlock = h.controller.holdStarts()
+    expect(unlock).toBeTypeOf('function')
+    unlock?.()
   })
 
   it('data deletion also drops an open session detail in the 会話 tab', async () => {

@@ -252,6 +252,7 @@ export class LifecycleController implements AppController {
   private finalizing: Promise<boolean> | null = null
   /** Open データ削除 holds (SPEC §11): starts of every kind are refused while > 0. */
   private startHolds = 0
+  private backgroundCalls = 0
   /** In-flight live mic switch: same-target calls join it; `prev` is the source confirmed before it. */
   private micSwitch: { run: Run; prev: MicSource; done: Promise<void> } | null = null
   private runGen = 0
@@ -377,7 +378,16 @@ export class LifecycleController implements AppController {
    * translation) is refused until the returned release runs (idempotent).
    */
   holdStarts(): (() => void) | null {
-    if (this.run || this.finalizing || this.check || this.d.translation?.active()) return null
+    if (
+      this.startHolds ||
+      this.backgroundCalls ||
+      this.idleCloseError ||
+      this.run ||
+      this.finalizing ||
+      this.check ||
+      this.d.translation?.active()
+    )
+      return null
     this.startHolds++
     let held = true
     return () => {
@@ -609,6 +619,25 @@ export class LifecycleController implements AppController {
   clearLog(): void {
     this.state = { ...this.state, log: [] }
     for (const fn of [...this.listeners]) fn()
+  }
+
+  clearPrivateData(): void {
+    if (!this.startHolds) return
+    this.sttRecordKey = ''
+    this.transcriptCache = { lastId: -1, lines: [] }
+    this.state = { live: null, selfCheck: null, log: [] }
+    this.lens.idle()
+    this.changed()
+  }
+
+  /** A provider test or final minutes request can outlive the screen that started it. */
+  private async trackCall<T>(work: () => Promise<T>): Promise<T> {
+    this.backgroundCalls++
+    try {
+      return await work()
+    } finally {
+      this.backgroundCalls--
+    }
   }
 
   // ---- session lifecycle --------------------------------------------------------------
@@ -929,7 +958,7 @@ export class LifecycleController implements AppController {
       // A vanished row means nothing is saved: End must not report success.
       if (r === 'missing') saved = false
       this.d.onFinalized?.()
-      if (saved && minutesJob) void this.endMinutes(minutesJob)
+      if (saved && minutesJob) void this.trackCall(() => this.endMinutes(minutesJob))
     }
     this.engine.stop()
     this.board = report(report(this.board, 'stt', null), 'llm', null)
@@ -1562,17 +1591,21 @@ export class LifecycleController implements AppController {
   // ---- provider tests / 動作チェック -----------------------------------------------------
 
   async testLlm(record: LlmRecord): Promise<TestResult> {
-    const r = await (this.d.testLlm ?? testLlmConnection)(record, this.d.getSettings(), {
-      db: this.d.db,
-      now: this.now,
-      dailyCap: () => this.d.getSettings().caps.dailyCalls,
-    })
+    if (this.startHolds) return { ok: false, message: REFUSAL.deleting }
+    const r = await this.trackCall(() =>
+      (this.d.testLlm ?? testLlmConnection)(record, this.d.getSettings(), {
+        db: this.d.db,
+        now: this.now,
+        dailyCap: () => this.d.getSettings().caps.dailyCalls,
+      }),
+    )
     if (!r.ok) return { ok: false, message: r.message }
     return r.note ? { ok: true, message: r.message, note: r.note } : { ok: true, message: r.message }
   }
 
   async testStt(record: SttRecord): Promise<TestResult> {
-    const r = await (this.d.testStt ?? testSttConnection)(record)
+    if (this.startHolds) return { ok: false, message: REFUSAL.deleting }
+    const r = await this.trackCall(() => (this.d.testStt ?? testSttConnection)(record))
     return r.result === 'ok' ? { ok: true, message: r.message } : { ok: false, message: r.message }
   }
 

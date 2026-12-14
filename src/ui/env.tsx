@@ -33,6 +33,7 @@ export interface Nav {
 
 /** Translation (SPEC §16.3, §17.5): what the 翻訳 tab reads and calls. */
 export interface TranslateApi {
+  clearPrivateData(): void
   getTranslateState(): TranslateState
   subscribe(fn: () => void): () => void
   start(from?: 'phone' | 'glasses'): Promise<void>
@@ -42,7 +43,8 @@ export interface TranslateApi {
 }
 
 export interface Env {
-  readonly store: AppStore
+  readonly store: ReturnType<AppStore['forScreens']>
+  deleteAll(): Promise<void>
   readonly controller: AppController
   readonly overlays: Overlays
   readonly nav: Nav

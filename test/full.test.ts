@@ -334,6 +334,7 @@ describe('full build: exclusive use (T2)', () => {
     expect(env.main.getState().live).toBeNull()
     expect(env.main.getState().micCloseError).toBe(true)
     expect(env.fb.lensText()).toContain(STATUS_TEXT.micCloseRetry)
+    expect(env.main.holdStarts()).toBeNull()
     const opens = env.fb.audio.filter((a) => a.open).length
     await expect(env.translate.start('phone')).rejects.toThrow(REFUSAL.micClose)
     expect(env.running()).toBe(false)

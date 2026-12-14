@@ -392,7 +392,7 @@ export function watchDailyUsage(db: AppDB, now: () => number, update: (row: Usag
 }
 
 /** データ削除 (I-146): sessions, modes, usage. Settings/keys are cleared by the caller's store. */
-export async function deleteAllData(db: AppDB): Promise<void> {
+export async function deleteAllData(db: AppDB, seed: readonly Mode[] = []): Promise<void> {
   await db.transaction('rw', [db.sessions, db.segments, db.cues, db.modes, db.usage, db.minutes], async () => {
     await Promise.all([
       db.sessions.clear(),
@@ -402,5 +402,6 @@ export async function deleteAllData(db: AppDB): Promise<void> {
       db.usage.clear(),
       db.minutes.clear(),
     ])
+    if (seed.length > 0) await db.modes.bulkPut([...seed])
   })
 }

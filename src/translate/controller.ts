@@ -228,6 +228,16 @@ export class TranslateController implements AppController {
     return this.emptyControllerState
   }
 
+  clearPrivateData(): void {
+    if (this.active) return
+    this.sttRecordKey = ''
+    this.partial = ''
+    this.units.reset()
+    this.board = {}
+    this.engine.reset()
+    this.usage.refresh()
+  }
+
   subscribe(fn: () => void): () => void {
     this.listeners.add(fn)
     return () => this.listeners.delete(fn)

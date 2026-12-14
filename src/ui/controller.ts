@@ -141,6 +141,8 @@ export interface AppController {
    * Absent: the UI falls back to `getState().live === null`.
    */
   holdStarts?(): (() => void) | null
+  /** Only under the exclusive deletion hold. */
+  clearPrivateData(): void
   pause(): Promise<void>
   /** Resumes a paused session or an interrupted (recovered) one. */
   resume(): Promise<void>

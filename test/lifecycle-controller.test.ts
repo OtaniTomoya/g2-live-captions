@@ -1276,6 +1276,37 @@ describe('cues, actions, status', () => {
 })
 
 describe('provider tests and self-check', () => {
+  it('excludes provider checks and data deletion in both directions', async () => {
+    let finish!: () => void
+    const waiting = new Promise<void>((r) => {
+      finish = r
+    })
+    const testStt = vi.fn(async () => {
+      await waiting
+      return { result: 'ok' as const, message: '接続できました' }
+    })
+    const testLlm = vi.fn(async () => {
+      await waiting
+      return { ok: true as const, message: '接続できました' }
+    })
+    const env = setup({ deps: { testStt, testLlm } as unknown as Partial<LifecycleDeps> })
+    const s = env.settings()
+    const a = env.c.testLlm(s.llmProviders[0]!)
+    expect(env.c.holdStarts()).toBeNull()
+    const b = env.c.testStt(s.sttProviders[0]!)
+    expect(env.c.holdStarts()).toBeNull()
+    finish()
+    await Promise.all([a, b])
+    const release = env.c.holdStarts()
+    expect(release).toBeTypeOf('function')
+    expect(env.c.holdStarts()).toBeNull()
+    expect((await env.c.testStt(s.sttProviders[0]!)).ok).toBe(false)
+    expect((await env.c.testLlm(s.llmProviders[0]!)).ok).toBe(false)
+    expect(testStt).toHaveBeenCalledOnce()
+    expect(testLlm).toHaveBeenCalledOnce()
+    release?.()
+  })
+
   it('testStt / testLlm delegate to the shared checks', async () => {
     const testStt = vi.fn(async () => ({ result: 'ok' as const, message: '接続できました' }))
     const testLlm = vi.fn(async () => ({ ok: false as const, message: 'キーを確認してください' }))
@@ -1999,6 +2030,30 @@ describe('live minutes (SPEC §18)', () => {
     expect(gone.c.getState().log.filter((l) => l.source === 'db')).toMatchObject([
       { text: 'end minutes: session gone' },
     ])
+  })
+
+  it('blocks deletion until final minutes have settled, including their database append', async () => {
+    let resolve!: (reply: string) => void
+    const env = setup({ settings: configured({ debugLog: true, lensHintSeen: true }) })
+    route(env, {
+      end: () =>
+        new Promise<string>((r) => {
+          resolve = r
+        }),
+    })
+    await startPhone(env)
+    await say(env, 'あ'.repeat(150))
+    await finish(env.c.end())
+    expect(env.c.holdStarts()).toBeNull()
+    resolve('{"minutes":[{"k":"topic","t":"架空の話題"}]}')
+    await settle()
+    expect(await env.db.minutes.count()).toBe(1)
+    const release = env.c.holdStarts()
+    expect(release).toBeTypeOf('function')
+    expect(env.c.getState().log.length).toBeGreaterThan(0)
+    env.c.clearPrivateData()
+    expect(env.c.getState()).toMatchObject({ log: [], selfCheck: null, live: null })
+    release?.()
   })
 
   it('M8: 字幕のみ and short tails make no minutes request', async () => {

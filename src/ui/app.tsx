@@ -16,7 +16,7 @@ import { createTabNav, type TabNav } from './nav'
 import { openOnboarding } from './onboarding'
 import { SessionsPage } from './sessions'
 import { SettingsPage } from './settings'
-import type { AppStore } from './store'
+import { type AppStore, DELETE_FAILURE } from './store'
 import { TranslatePage } from './translate'
 
 /** A usable phone screen even before a store, controller or overlay service exists. */
@@ -150,19 +150,66 @@ export function mountApp(root: HTMLElement, deps: AppDeps): Env {
     return env
   }
   const nav = createTabNav(getEnv)
-  env = {
-    store: deps.store,
-    controller: deps.controller,
-    overlays: deps.overlays(getEnv),
-    nav,
-    version: deps.version,
-    ...(deps.translate ? { translate: deps.translate } : {}),
+  const overlays = deps.overlays(getEnv)
+
+  function mount(): Env {
+    const screens: Env = {
+      store: deps.store.forScreens(() => env === screens),
+      controller: deps.controller,
+      overlays,
+      nav,
+      version: deps.version,
+      ...(deps.translate ? { translate: deps.translate } : {}),
+      deleteAll: () => erase(screens),
+    }
+    env = screens
+    render(
+      <EnvProvider env={screens}>
+        <Shell nav={nav} applyAppearance={deps.applyAppearance} />
+      </EnvProvider>,
+      root,
+    )
+    return screens
   }
-  render(
-    <EnvProvider env={env}>
-      <Shell nav={nav} applyAppearance={deps.applyAppearance} />
-    </EnvProvider>,
-    root,
-  )
-  return env
+
+  async function erase(screens: Env) {
+    if (screens !== env) return
+    const c = deps.controller
+    const tr = deps.translate?.getTranslateState()
+    const busy = tr?.running || tr?.busy || tr?.closeError
+    const release = busy ? null : c.holdStarts?.()
+    if (!release) {
+      const message = c.getState().live
+        ? 'セッションを終了してから削除してください'
+        : '翻訳・動作チェック・接続テスト・議事録の作成が終わり、マイクが閉じてから再試行してください。'
+      overlays.toast(message, 'danger')
+      return
+    }
+    env = null
+    nav.reset()
+    let pending = false
+    async function attempt() {
+      if (pending || env) return
+      pending = true
+      showStartup(root, 'データを削除しています…')
+      c.clearPrivateData()
+      deps.translate?.clearPrivateData()
+      try {
+        await deps.store.deleteAll()
+      } catch (e) {
+        pending = false
+        const message =
+          e instanceof Error && e.message === DELETE_FAILURE.data ? DELETE_FAILURE.data : DELETE_FAILURE.settings
+        showStartup(root, message, attempt)
+        return
+      }
+      c.clearPrivateData()
+      deps.translate?.clearPrivateData()
+      mount()
+      release?.()
+      overlays.toast('すべてのデータを削除しました')
+    }
+    await attempt()
+  }
+  return mount()
 }

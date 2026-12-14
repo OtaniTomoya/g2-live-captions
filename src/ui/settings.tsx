@@ -6,7 +6,6 @@ import { evChecked, evValue, Hint, invalid, Page, RecordChip } from './common'
 import { errorText, useController, useData, useEnv } from './env'
 import { fmtCost, fmtTime } from './format'
 import { ModesPage } from './modes-ui'
-import { openOnboarding } from './onboarding'
 import { ProviderListPage } from './providers-ui'
 import { SelfCheckPage } from './selfcheck'
 
@@ -388,37 +387,26 @@ export function DataPage() {
     }
     const ok = await env.overlays.confirm({
       header: 'すべてのデータを削除しますか',
-      message: '会話の記録、モード、設定、保存したキーがすべて削除されます。元に戻せません。',
+      message:
+        '会話、議事録、翻訳、モード、設定、保存したキー、利用回数、動作チェックの結果とログが消えます。元に戻せません。',
       confirm: 'すべて削除',
       destructive: true,
     })
     if (!ok) return
-    // Re-check after the confirm (a glasses start may have begun meanwhile) and keep starts out
-    // until the deletion settles, so no running session's row is erased (SPEC §11).
-    const c = env.controller
-    const release = c.holdStarts ? c.holdStarts() : c.getState().live ? null : () => undefined
-    if (!release) {
-      env.overlays.toast('セッションを終了してから削除してください', 'danger')
-      return
-    }
-    try {
-      await env.store.deleteAll()
-      // Drop pushed pages in every tab (e.g. a cached 会話 detail) so deleted data is not shown.
-      for (const t of ['home', 'sessions', 'settings'] as const) env.nav.popToRoot(t)
-      env.overlays.toast('すべてのデータを削除しました')
-      openOnboarding(env)
-    } catch (e) {
-      env.overlays.toast(errorText(e, env), 'danger')
-    } finally {
-      release()
-    }
+    await env.deleteAll()
   }
   return (
     <Page title="データを削除" back={true}>
-      <Hint>このスマホに保存されている次のデータを削除します。</Hint>
+      <Hint>このアプリのデータを削除します。共有済みの文章や、接続先に送ったデータは消せません。</Hint>
       <ion-list inset={true}>
         <ion-item>
-          <ion-label>会話の記録（文字起こし、ヒント、費用）</ion-label>
+          <ion-label class="ion-text-wrap">会話の記録（文字起こし、ヒント、議事録、費用）</ion-label>
+        </ion-item>
+        <ion-item>
+          <ion-label class="ion-text-wrap">画面に残った翻訳、動作チェックの結果、デバッグログ</ion-label>
+        </ion-item>
+        <ion-item>
+          <ion-label>AIの利用回数</ion-label>
         </ion-item>
         <ion-item>
           <ion-label>モード（自分で作ったモードと変更）</ion-label>

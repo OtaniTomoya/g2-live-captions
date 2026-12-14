@@ -125,7 +125,7 @@ export class FakeController implements AppController {
   }
 
   holdStarts(): (() => void) | null {
-    if (this.state.live) return null
+    if (this.holds || this.state.live || this.state.micCloseError || this.state.selfCheck?.done === false) return null
     this.holds++
     let held = true
     return () => {
@@ -335,6 +335,7 @@ export class FakeController implements AppController {
   }
 
   async runSelfCheck(): Promise<void> {
+    if (this.holds) throw new Error(REFUSAL.deleting)
     if (this.demo) throw new Error('デモでは動作チェックを実行できません')
     this.record('runSelfCheck')
     this.selfCheckCancelled = false
@@ -372,6 +373,12 @@ export class FakeController implements AppController {
 
   clearLog(): void {
     this.setState({ log: [] })
+  }
+
+  clearPrivateData(): void {
+    this.selfCheckCancelled = true
+    this.calls.length = 0
+    this.setState({ selfCheck: null, log: [] })
   }
 
   dispose(): void {
