@@ -288,6 +288,29 @@ describe('AudioInput close failures (SPEC §10)', () => {
     expect(m.calls).toEqual([true, false, false, false, true])
     expect(['on', 'noAudio']).toContain(m.input.current.kind)
   })
+
+  it('switching source when the open mic cannot be closed: closeError, no new open, a later stop() closes again', async () => {
+    const calls: [boolean, MicSource | undefined][] = []
+    const bridge: MicBridge = {
+      audioControl: async (open, source) => {
+        calls.push([open, source])
+        return open && source === 'glasses'
+      },
+      onAudio: () => () => {},
+    }
+    const input = new AudioInput(bridge, { onFrame: () => {}, onState: () => {} })
+    await expect(input.start('glasses')).resolves.toBe(true)
+    const switched = input.switchSource('phone')
+    await vi.advanceTimersByTimeAsync(5000)
+    await expect(switched).resolves.toBe(false)
+    expect(input.current).toEqual({ kind: 'closeError' })
+    expect(calls.filter(([open]) => open)).toEqual([[true, 'glasses']])
+    const p = input.stop()
+    await vi.advanceTimersByTimeAsync(5000)
+    await p
+    expect(calls.filter(([open]) => !open)).toHaveLength(6)
+    expect(input.current).toEqual({ kind: 'closeError' })
+  })
 })
 
 describe('MicCheck (動作チェック stage 3)', () => {
