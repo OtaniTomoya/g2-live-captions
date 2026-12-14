@@ -34,6 +34,7 @@ describe('modes', () => {
   it('lecture recaps every 10 min, debate flags fallacies, all start with silence prompt off', () => {
     const by = Object.fromEntries(BUILTIN_MODES.map((m) => [m.id, m]))
     expect(by.lecture?.recapIntervalMin).toBe(10)
+    expect(by.lecture?.cueTypes.answer).toBe(true)
     expect(by.debate?.cueTypes.fallacy).toBe(true)
     expect(BUILTIN_MODES.every((m) => !m.silencePrompt)).toBe(true)
   })

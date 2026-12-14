@@ -133,17 +133,17 @@ export type SttSettings = SttRecord
 
 const W = z.enum(['narrow', 'medium', 'wide'])
 
-/** Drops corrupt records instead of failing the whole settings blob. */
+/** Max records per provider list. Enforced on add (putRecord) and save; never by dropping a stored list. */
+export const MAX_RECORDS = 20
+
+/** Drops corrupt records instead of failing the whole settings blob; never drops valid ones. */
 const recordList = <T extends z.ZodType>(schema: T) =>
-  z
-    .array(z.unknown())
-    .max(50)
-    .transform((xs) =>
-      xs.flatMap((x) => {
-        const r = schema.safeParse(x)
-        return r.success ? [r.data as z.infer<T>] : []
-      }),
-    )
+  z.array(z.unknown()).transform((xs) =>
+    xs.flatMap((x) => {
+      const r = schema.safeParse(x)
+      return r.success ? [r.data as z.infer<T>] : []
+    }),
+  )
 
 const DEFAULT_LLM_ID = 'llm-openai'
 const DEFAULT_STT_ID = 'stt-deepgram'
@@ -312,8 +312,11 @@ export function setActive(s: Settings, kind: ProviderKind, recordId: string): Se
 export function putRecord(s: Settings, kind: 'llm', r: LlmRecord): Settings
 export function putRecord(s: Settings, kind: 'stt', r: SttRecord): Settings
 export function putRecord(s: Settings, kind: ProviderKind, r: LlmRecord | SttRecord): Settings {
-  const up = <X extends { id: string }>(xs: readonly X[], x: X): X[] =>
-    xs.some((y) => y.id === x.id) ? xs.map((y) => (y.id === x.id ? x : y)) : [...xs, x]
+  const up = <X extends { id: string }>(xs: readonly X[], x: X): X[] => {
+    if (xs.some((y) => y.id === x.id)) return xs.map((y) => (y.id === x.id ? x : y))
+    if (xs.length >= MAX_RECORDS) throw new RangeError('too many provider records')
+    return [...xs, x]
+  }
   return kind === 'llm'
     ? { ...s, llmProviders: up(s.llmProviders, r as LlmRecord) }
     : { ...s, sttProviders: up(s.sttProviders, r as SttRecord) }
@@ -369,8 +372,27 @@ export async function loadSettings(store: KeyValueStore): Promise<Settings> {
   }
 }
 
+/** Whether another record can be added to this list (UI disables 追加 otherwise). */
+export function canAddRecord(s: Settings, kind: ProviderKind): boolean {
+  return (kind === 'llm' ? s.llmProviders : s.sttProviders).length < MAX_RECORDS
+}
+
+/**
+ * Refuses (throws, store untouched) when parsing would lose or alter any provider record,
+ * so a bad in-memory state can never overwrite saved credentials with fallbacks.
+ */
 export async function saveSettings(store: KeyValueStore, s: Settings): Promise<void> {
-  const ok = await store.set(SETTINGS_STORAGE_KEY, JSON.stringify(SettingsSchema.parse(s)))
+  const parsed = SettingsSchema.parse(s)
+  const same = <X>(a: readonly X[], b: readonly X[]) => JSON.stringify(a) === JSON.stringify(b)
+  const norm = (xs: readonly { id: string }[], schema: z.ZodType) => xs.map((x) => schema.parse(x))
+  if (
+    s.llmProviders.length > MAX_RECORDS ||
+    s.sttProviders.length > MAX_RECORDS ||
+    !same(parsed.llmProviders, norm(s.llmProviders, LlmRecordSchema)) ||
+    !same(parsed.sttProviders, norm(s.sttProviders, SttRecordSchema))
+  )
+    throw new Error('settings rejected: provider records invalid')
+  const ok = await store.set(SETTINGS_STORAGE_KEY, JSON.stringify(parsed))
   if (!ok) throw new Error('settings save failed')
 }
 

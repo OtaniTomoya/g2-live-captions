@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import {
   activeLlm,
+  canAddRecord,
   DEFAULT_SETTINGS,
   deleteRecord,
   editRecordEndpoint,
   type KeyValueStore,
   loadSettings,
+  MAX_RECORDS,
   newLlmRecord,
   parseSettings,
   putRecord,
@@ -160,6 +162,41 @@ describe('provider switching keeps keys (I-122, A23)', () => {
     const r = activeLlm(s)
     if (!r) throw new Error()
     expect(editRecordEndpoint(r, 'https://api.groq.com/openai/v1', '').endpoint.apiKey).toBe('')
+  })
+})
+
+describe('record limit keeps credentials (Codex #2)', () => {
+  it('putRecord refuses the record past the limit; existing keys stay', () => {
+    let s = withOpenAi()
+    for (let i = 1; i < MAX_RECORDS; i++) s = putRecord(s, 'llm', newLlmRecord('groq', `g${i}`))
+    expect(canAddRecord(s, 'llm')).toBe(false)
+    expect(() => putRecord(s, 'llm', newLlmRecord('groq', 'over'))).toThrow(RangeError)
+    expect(putRecord(s, 'llm', { ...newLlmRecord('groq', 'g1'), model: 'm' }).llmProviders).toHaveLength(MAX_RECORDS)
+  })
+  it('saveSettings rejects an oversized or invalid list without touching the store', async () => {
+    const st = mem()
+    await saveSettings(st, withOpenAi())
+    const before = st.data[SETTINGS_STORAGE_KEY]
+    const s = withOpenAi()
+    const big = {
+      ...s,
+      llmProviders: [
+        ...s.llmProviders,
+        ...Array.from({ length: MAX_RECORDS }, (_, i) => newLlmRecord('groq', `x${i}`)),
+      ],
+    }
+    await expect(saveSettings(st, big)).rejects.toThrow()
+    const bad = { ...s, llmProviders: [...s.llmProviders, { id: '' } as never] }
+    await expect(saveSettings(st, bad)).rejects.toThrow()
+    expect(st.data[SETTINGS_STORAGE_KEY]).toBe(before)
+  })
+  it('a stored list longer than the limit loads every valid record', () => {
+    const s = withOpenAi()
+    const raw = {
+      ...s,
+      llmProviders: [...s.llmProviders, ...Array.from({ length: 30 }, (_, i) => newLlmRecord('groq', `y${i}`))],
+    }
+    expect(parseSettings(JSON.stringify(raw)).llmProviders).toHaveLength(31)
   })
 })
 
