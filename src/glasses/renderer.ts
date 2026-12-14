@@ -243,6 +243,9 @@ export class GlassesRenderer {
       for (const l of this.lanes()) l.pause()
       await Promise.all(this.lanes().map((l) => l.settled()))
       if (this.disposed) return
+      // Startup may synchronously replace a provisional Start frame with a restore offer.
+      // Never unlock input on that provisional frame, including after a failed create.
+      if (!this.created && this.desired) frame = this.desired
       const epoch = this.epoch
       const ok = await this.sendPage(frame)
       if (this.disposed) return

@@ -271,6 +271,62 @@ it('keeps only exit enabled until a successful rebuild actually replaces the war
   expect(bridge.onEvenHubEvent).toHaveBeenCalledTimes(1)
 })
 
+it('replaces the warning directly with the restored paused page before enabling resume', async () => {
+  const { bridge, fb } = fixture()
+  const db = new AppDB()
+  await db.sessions.add({
+    id: 'previous',
+    modeId: 'conversation',
+    modeName: '会話',
+    startedAt: 1,
+    endedAt: null,
+    lastActiveAt: 2,
+    state: {
+      cueState: 'on',
+      cuePausedUntil: null,
+      summary: '',
+      summarizedThrough: 0,
+      recordingDesired: false,
+      lastRecapAt: null,
+      prepNote: '',
+    },
+    gaps: [],
+    llmCalls: 0,
+    costUsd: 0,
+  })
+  db.close()
+  bridge.callEvenApp.mockRejectedValueOnce(new Error('read'))
+  const resume = vi.spyOn(LifecycleController.prototype, 'resume').mockResolvedValue(undefined)
+  let release!: () => void
+  const paused = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const rebuild = vi.spyOn(bridge, 'rebuildPageContainer').mockImplementationOnce(async (page) => {
+    await paused
+    return fb.bridge.rebuildPageContainer(page)
+  })
+  const task = boot(root)
+  await shows('再試行')
+  await vi.waitFor(() => expect(fb.lensText()).toContain(STATUS_TEXT.startupFailed))
+  button().click()
+  await vi.waitFor(() => expect(rebuild).toHaveBeenCalled())
+  try {
+    fb.gesture(OsEventTypeList.CLICK_EVENT)
+    expect(resume).not.toHaveBeenCalled()
+    const page = rebuild.mock.calls[0]?.[0].textObject?.map((t) => t.content).join('') ?? ''
+    expect(page).toContain('一時停止中')
+    expect(page.length).toBeLessThanOrEqual(1000)
+  } finally {
+    release()
+    await task
+  }
+  expect(data().controller.getState().live).toMatchObject({ id: 'previous', phase: 'paused' })
+  fb.gesture(OsEventTypeList.CLICK_EVENT)
+  await vi.waitFor(() => expect(resume).toHaveBeenCalledExactlyOnceWith('glasses'))
+  expect(rebuild).toHaveBeenCalledTimes(1)
+  expect(fb.pages.filter((p) => p === 'create')).toHaveLength(1)
+})
+
 it('reuses the only pending open while an old database connection blocks the upgrade', async () => {
   const { bridge } = fixture()
   const legacy = await new Promise<IDBDatabase>((resolve, reject) => {
@@ -423,7 +479,8 @@ it('can independently verify an applied reset with a lost acknowledgment, never 
   vi.useRealTimers()
   const marker = bridge.setLocalStorage.mock.calls[0]?.[1]
   const label = '初期化の結果を確認'
-  for (const absent of [undefined, null, '', '{"version":2,"resetId":"unrelated"}']) {
+  const partial = JSON.stringify({ ...JSON.parse(marker), llmProviders: [{ old: true }] })
+  for (const absent of [undefined, null, '', '{"version":2,"resetId":"unrelated"}', partial]) {
     value = absent
     button(label).click()
     await shows(label)
