@@ -67,6 +67,7 @@ export const STATUS_TEXT = {
   noAudio: '▲ 音声が届いていません',
   settingsMissing: '▲ 設定が未完了（スマホで設定）',
   startupFailed: '▲ 読込失敗 スマホで再試行',
+  deletionPending: '▲ 削除未完了 スマホで確認',
   keyNeeded: '▲ キーを入れ直してください',
   /** Key/config block of one non-cue use (SPEC §6, §8.1); live hints keep running. */
   settingsMissingSummary: '▲ 要約のAI 設定が未完了',

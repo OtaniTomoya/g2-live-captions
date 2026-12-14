@@ -16,7 +16,7 @@ import { createTabNav, type TabNav } from './nav'
 import { openOnboarding } from './onboarding'
 import { SessionsPage } from './sessions'
 import { SettingsPage } from './settings'
-import type { AppStore } from './store'
+import { type AppStore, DELETE_FAILURE, deletionMessage } from './store'
 import { TranslatePage } from './translate'
 
 /** A usable phone screen even before a store, controller or overlay service exists. */
@@ -76,10 +76,10 @@ const TABS: readonly { tab: Tab; label: string; icon: string }[] = [
 ]
 
 const ROOTS = {
-  home: <HomePage />,
-  translate: <TranslatePage />,
-  sessions: <SessionsPage />,
-  settings: <SettingsPage />,
+  home: () => <HomePage />,
+  translate: () => <TranslatePage />,
+  sessions: () => <SessionsPage />,
+  settings: () => <SettingsPage />,
 } as const
 
 function Shell({ nav, applyAppearance }: { nav: TabNav; applyAppearance?: AppDeps['applyAppearance'] }) {
@@ -103,43 +103,41 @@ function Shell({ nav, applyAppearance }: { nav: TabNav; applyAppearance?: AppDep
   const current = nav.current()
   const tabs = TABS.filter((t) => t.tab !== 'translate' || env.translate)
   return (
-    <ion-app>
-      <ion-tabs
-        ref={(el: HTMLElement | null) => el && nav.attachTabs(el)}
-        onionTabsDidChange={(e: Event) => {
-          const t = (e as CustomEvent<{ tab?: string }>).detail?.tab
-          if (t && tabs.some((x) => x.tab === t) && t !== nav.current()) nav.onTabChange(t as Tab)
-        }}
-      >
-        {tabs.map(({ tab }) => (
-          <ion-tab tab={tab} key={tab} hidden={ionic ? undefined : current !== tab} data-tab={tab}>
-            <ion-nav
-              ref={(el: HTMLElement | null) => {
-                if (el && !el.dataset.attached) {
-                  el.dataset.attached = '1'
-                  nav.attach(tab, el, ROOTS[tab])
-                }
-              }}
-            />
-          </ion-tab>
+    <ion-tabs
+      ref={(el: HTMLElement | null) => el && nav.attachTabs(el)}
+      onionTabsDidChange={(e: Event) => {
+        const t = (e as CustomEvent<{ tab?: string }>).detail?.tab
+        if (t && tabs.some((x) => x.tab === t) && t !== nav.current()) nav.onTabChange(t as Tab)
+      }}
+    >
+      {tabs.map(({ tab }) => (
+        <ion-tab tab={tab} key={tab} hidden={ionic ? undefined : current !== tab} data-tab={tab}>
+          <ion-nav
+            ref={(el: HTMLElement | null) => {
+              if (el && !el.dataset.attached) {
+                el.dataset.attached = '1'
+                nav.attach(tab, el, ROOTS[tab]())
+              }
+            }}
+          />
+        </ion-tab>
+      ))}
+      <ion-tab-bar slot="bottom" selectedTab={current}>
+        {import.meta.env.DEV && env.controller.demo && <ion-badge>デモ</ion-badge>}
+        {tabs.map(({ tab, label, icon }) => (
+          <ion-tab-button
+            tab={tab}
+            key={tab}
+            data-tab-button={tab}
+            onClick={ionic ? undefined : () => nav.selectTab(tab)}
+          >
+            <ion-icon name={icon} />
+            <ion-label>{label}</ion-label>
+            {tab === 'home' && live && current !== 'home' ? <ion-badge color="primary">●</ion-badge> : null}
+          </ion-tab-button>
         ))}
-        <ion-tab-bar slot="bottom" selectedTab={current}>
-          {import.meta.env.DEV && env.controller.demo && <ion-badge>デモ</ion-badge>}
-          {tabs.map(({ tab, label, icon }) => (
-            <ion-tab-button
-              tab={tab}
-              key={tab}
-              data-tab-button={tab}
-              onClick={ionic ? undefined : () => nav.selectTab(tab)}
-            >
-              <ion-icon name={icon} />
-              <ion-label>{label}</ion-label>
-              {tab === 'home' && live && current !== 'home' ? <ion-badge color="primary">●</ion-badge> : null}
-            </ion-tab-button>
-          ))}
-        </ion-tab-bar>
-      </ion-tabs>
-    </ion-app>
+      </ion-tab-bar>
+    </ion-tabs>
   )
 }
 
@@ -150,19 +148,76 @@ export function mountApp(root: HTMLElement, deps: AppDeps): Env {
     return env
   }
   const nav = createTabNav(getEnv)
-  env = {
-    store: deps.store,
-    controller: deps.controller,
-    overlays: deps.overlays(getEnv),
-    nav,
-    version: deps.version,
-    ...(deps.translate ? { translate: deps.translate } : {}),
+  const overlays = deps.overlays(getEnv)
+
+  function mount(): Env {
+    const screens: Env = {
+      store: deps.store.forScreens(() => env === screens),
+      controller: deps.controller,
+      overlays,
+      nav,
+      version: deps.version,
+      ...(deps.translate ? { translate: deps.translate } : {}),
+      deleteAll: () => erase(screens),
+    }
+    env = screens
+    render(
+      <ion-app>
+        <EnvProvider env={screens}>
+          <Shell nav={nav} applyAppearance={deps.applyAppearance} />
+        </EnvProvider>
+      </ion-app>,
+      root,
+    )
+    return screens
   }
-  render(
-    <EnvProvider env={env}>
-      <Shell nav={nav} applyAppearance={deps.applyAppearance} />
-    </EnvProvider>,
-    root,
-  )
-  return env
+
+  async function erase(screens: Env) {
+    if (screens !== env) return
+    const c = deps.controller
+    const tr = deps.translate?.getTranslateState()
+    const busy = tr?.running || tr?.busy || tr?.closeError
+    const release = busy ? null : c.holdStarts?.()
+    if (!release) {
+      const message = c.getState().live
+        ? 'セッションを終了してから削除してください'
+        : tr?.closeError || c.getState().micCloseError
+          ? 'マイクを閉じ直してから削除してください。'
+          : '会話の保存・議事録の作成・翻訳・動作チェック・接続テストが終わってから再試行してください。'
+      overlays.toast(message, 'danger')
+      return
+    }
+    env = null
+    nav.reset()
+    showStartup(
+      root,
+      '直前の保存が終わるのを待っています。削除はまだ始まっていません。Evenアプリの接続を確認してください。',
+    )
+    let pending = false
+    async function attempt() {
+      if (pending || env) return
+      pending = true
+      c.clearPrivateData()
+      deps.translate?.clearPrivateData()
+      try {
+        await deps.store.deleteAll(() => showStartup(root, 'データを削除しています…'))
+      } catch (e) {
+        const message = deletionMessage(e)
+        if (message === DELETE_FAILURE.changed) {
+          showStartup(root, message, () => location.reload(), undefined, '再読み込み')
+          return
+        }
+        pending = false
+        showStartup(root, message, attempt)
+        return
+      }
+      c.clearPrivateData()
+      deps.translate?.clearPrivateData()
+      mount()
+      release?.()
+      overlays.toast('スマホ内のデータを削除しました')
+    }
+    await attempt()
+  }
+  return mount()
 }

@@ -19,6 +19,7 @@ interface IonTabsLike extends HTMLElement {
 }
 
 export interface TabNav extends Nav {
+  reset(): void
   attach(tab: Tab, el: HTMLElement, root: VNode): void
   attachTabs(el: HTMLElement): void
   current(): Tab
@@ -51,6 +52,15 @@ export function createTabNav(getEnv: () => Env): TabNav {
   }
 
   const self: TabNav = {
+    reset() {
+      // Each page is an independent Preact root, including pages behind the current one.
+      for (const entry of navs.values()) {
+        for (const page of entry.pages.splice(0)) unmountPage(page)
+      }
+      navs.clear()
+      tabsEl = null
+      tab = 'home'
+    },
     attach(t, el, root) {
       const nav = el as IonNavLike
       const page = mountPage(root, getEnv())

@@ -1,4 +1,5 @@
 import 'fake-indexeddb/auto'
+import Dexie from 'dexie'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   AppDB,
@@ -241,6 +242,31 @@ describe('usage + delete all', () => {
     expect(localDay(t)).toBe('2026-12-14')
     expect((await usageOn(db, t + 2 * 3600_000)).llmCalls).toBe(0)
   })
+  it('upgrades a v2 database without losing a conversation or starting deletion', async () => {
+    const old = new Dexie(db.name)
+    old.version(2).stores({
+      modes: 'id, order',
+      sessions: 'id, startedAt, endedAt, modeId',
+      segments: '++id, sessionId, [sessionId+at]',
+      cues: '++id, sessionId, [sessionId+at]',
+      usage: 'day',
+      minutes: '++id, sessionId, [sessionId+at]',
+    })
+    await old.table('sessions').add(session('kept', 1))
+    old.close()
+    expect(await db.sessions.get('kept')).toEqual(session('kept', 1))
+    expect(await db.deletion.count()).toBe(0)
+  })
+
+  it('a stale full erase cannot clear a newer request or newer conversations', async () => {
+    await createSession(db, session('kept', 1))
+    await expect(deleteAllData(db, [], 'old')).rejects.toThrow()
+    await db.deletion.add({ scope: 'all', id: 'new' })
+    await expect(deleteAllData(db, [], 'old')).rejects.toThrow()
+    expect(await db.deletion.get('all')).toEqual({ scope: 'all', id: 'new' })
+    expect(await db.sessions.count()).toBe(1)
+  })
+
   it('deleteAllData clears everything', async () => {
     await loadModes(db)
     await createSession(db, session('x', 0))

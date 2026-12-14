@@ -1,10 +1,13 @@
 import {
   type KeyValueStore,
   loadSettings,
+  newResetId,
   parseSettings,
+  resetDocument,
   SETTINGS_STORAGE_KEY,
   type Settings,
   saveSettings,
+  validResetId,
 } from '../config'
 import {
   type AppDB,
@@ -17,7 +20,7 @@ import {
   type SessionRow,
   saveMode,
 } from '../db'
-import type { Mode } from '../modes'
+import { BUILTIN_MODES, type Mode } from '../modes'
 
 /** App data the phone UI reads and writes through config/db (SPEC §8, §10, §11). */
 export interface AppData {
@@ -26,6 +29,40 @@ export interface AppData {
   /** null on read failure, undefined while retrying. */
   readonly sessions: readonly SessionRow[] | null | undefined
 }
+
+export const DELETE_FAILURE = {
+  changed: '削除の状態が変わりました。再読み込みして最新の状態を確認してください。',
+  prepare: '削除の準備ができませんでした。スマホの空き容量を確認して再試行してください。',
+  settings: '設定とキーの削除を確認できません。接続を確認して、もう一度削除してください。',
+  data: '設定とキーは削除しました。会話などのデータを削除できませんでした。スマホの空き容量を確認して再試行してください。',
+} as const
+
+export function deletionMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message : ''
+  return Object.values(DELETE_FAILURE).find((s) => s === message) ?? DELETE_FAILURE.prepare
+}
+
+/** The database owns the pending request. The bridge marker proves this exact settings clear. */
+export async function finishDeletion(kv: KeyValueStore, db: AppDB, id: string): Promise<void> {
+  const stillPending = async () => (await db.deletion.get('all'))?.id === id
+  if (!validResetId(id) || !(await stillPending())) throw new Error(DELETE_FAILURE.prepare)
+  try {
+    const key = SETTINGS_STORAGE_KEY
+    const marker = resetDocument(id)
+    if ((await kv.get(key)) !== marker) {
+      if (!(await stillPending()) || !(await kv.set(key, marker, { reset: true, stillPending }))) throw new Error()
+    }
+  } catch {
+    throw new Error(DELETE_FAILURE.settings)
+  }
+  try {
+    await deleteAllData(db, BUILTIN_MODES, id)
+  } catch {
+    throw new Error(DELETE_FAILURE.data)
+  }
+}
+
+const EXPIRED = 'データ削除前の画面からは変更できません。'
 
 export class AppStore {
   private data: AppData
@@ -62,7 +99,12 @@ export class AppStore {
   /** Settings writes run one at a time so each update sees the previous one's committed result. */
   private settingsQueue: Promise<unknown> = Promise.resolve()
 
-  private queueSettings(task: () => Promise<void>): Promise<void> {
+  private deletion: string | null = null
+  private prepared = false
+  private deleting = false
+
+  private queueSettings(task: () => Promise<void>, erase = false): Promise<void> {
+    if (this.deletion && !erase) return Promise.reject(new Error(EXPIRED))
     const p = this.settingsQueue.then(task)
     this.settingsQueue = p.catch(() => undefined)
     return p
@@ -85,28 +127,38 @@ export class AppStore {
     })
   }
 
-  async saveMode(m: Mode): Promise<void> {
-    await saveMode(this.db, m)
-    this.set({ modes: await loadModes(this.db) })
+  saveMode(m: Mode): Promise<void> {
+    return this.queueSettings(async () => {
+      await saveMode(this.db, m)
+      this.set({ modes: await loadModes(this.db) })
+    })
   }
 
-  async deleteMode(id: string): Promise<void> {
-    await deleteMode(this.db, id)
-    const modes = await loadModes(this.db)
-    this.set({ modes })
-    if (this.data.settings.activeModeId === id && modes[0])
-      await this.update((s) => ({ ...s, activeModeId: modes[0]?.id ?? s.activeModeId }))
+  deleteMode(id: string): Promise<void> {
+    return this.queueSettings(async () => {
+      await deleteMode(this.db, id)
+      const modes = await loadModes(this.db)
+      this.set({ modes })
+      if (this.data.settings.activeModeId === id && modes[0]) {
+        const settings = { ...this.data.settings, activeModeId: modes[0].id }
+        await saveSettings(this.kv, settings)
+        this.set({ settings })
+      }
+    })
   }
 
-  async reorderModes(ids: readonly string[]): Promise<void> {
-    await reorderModes(this.db, ids)
-    this.set({ modes: await loadModes(this.db) })
+  reorderModes(ids: readonly string[]): Promise<void> {
+    return this.queueSettings(async () => {
+      await reorderModes(this.db, ids)
+      this.set({ modes: await loadModes(this.db) })
+    })
   }
 
   private sessionsRead = 0
 
   /** Only the latest refresh may publish a list, including after End or deletion. */
   async refreshSessions(): Promise<void> {
+    if (this.deletion) return
     const read = ++this.sessionsRead
     if (this.data.sessions === null) this.set({ sessions: undefined })
     const sessions = await listSessions(this.db).catch(() => null)
@@ -114,22 +166,57 @@ export class AppStore {
   }
 
   async deleteSession(id: string): Promise<void> {
+    if (this.deletion) throw new Error(EXPIRED)
     await deleteSession(this.db, id)
     if (this.data.sessions) this.set({ sessions: this.data.sessions.filter((s) => s.id !== id) })
     await this.refreshSessions()
   }
 
-  /** データ削除 (I-146): sessions, modes, usage, settings and keys. Built-in modes are re-seeded. */
-  deleteAll(): Promise<void> {
-    // Queued with settings writes so a pending auto-save cannot re-write keys after the clear.
-    return this.queueSettings(async () => {
-      await deleteAllData(this.db)
-      ++this.sessionsRead
-      this.set({ sessions: [] })
-      const ok = await this.kv.set(SETTINGS_STORAGE_KEY, '')
-      if (!ok) throw new Error('設定を消去できませんでした。アプリを開き直してください。')
-      const modes = await loadModes(this.db)
-      this.set({ settings: parseSettings(''), modes })
-    })
+  /** An unmounted tab or a late modal callback must never save its draft after a reset. */
+  forScreens(active: () => boolean) {
+    const edit = (fn: () => Promise<void>) => (active() ? fn() : Promise.reject(new Error(EXPIRED)))
+    return {
+      db: this.db,
+      get: () => this.get(),
+      subscribe: (fn: () => void) => this.subscribe(fn),
+      update: (fn: (s: Settings) => Settings) => edit(() => this.update(fn)),
+      saveMode: (m: Mode) => edit(() => this.saveMode(m)),
+      deleteMode: (id: string) => edit(() => this.deleteMode(id)),
+      reorderModes: (ids: readonly string[]) => edit(() => this.reorderModes(ids)),
+      refreshSessions: () => (active() ? this.refreshSessions() : Promise.resolve()),
+      deleteSession: (id: string) => edit(() => this.deleteSession(id)),
+    }
+  }
+
+  /** A failed erase stays exclusive until explicit retry. The two stores cannot commit together. */
+  async deleteAll(onReady?: () => void): Promise<void> {
+    if (this.deleting) throw new Error(EXPIRED)
+    const id = this.deletion ?? newResetId()
+    this.deleting = true
+    this.deletion = id
+    try {
+      await this.queueSettings(async () => {
+        onReady?.()
+        ++this.sessionsRead
+        this.set({ settings: parseSettings(''), modes: structuredClone(BUILTIN_MODES), sessions: [] })
+        if (!this.prepared) {
+          try {
+            await this.db.deletion.add({ scope: 'all', id })
+          } catch (error) {
+            // The only key in this table is the pending full deletion.
+            if (error instanceof Error && error.name === 'ConstraintError') throw new Error(DELETE_FAILURE.changed)
+            throw error
+          }
+          this.prepared = true
+        } else if ((await this.db.deletion.get('all'))?.id !== id) {
+          throw new Error(DELETE_FAILURE.changed)
+        }
+        await finishDeletion(this.kv, this.db, id)
+        this.deletion = null
+        this.prepared = false
+      }, true)
+    } finally {
+      this.deleting = false
+    }
   }
 }

@@ -20,6 +20,7 @@ import {
   FAKE_STT_KEY,
   type FakeOverlays,
   fakeOverlays,
+  input,
   memStore,
   ownUseRecord,
   settle,
@@ -97,6 +98,44 @@ describe('full app phone UI: 翻訳 tab', () => {
     expect(await h.db.sessions.count()).toBe(0)
     expect(await h.db.segments.count()).toBe(0)
     expect(await h.db.cues.count()).toBe(0)
+  })
+
+  it('deletion drops stopped translations and the saved and unsaved provider form on 翻訳', async () => {
+    const h = await translateHarness()
+    await click($('[data-testid=tr-toggle]'))
+    h.stts.at(-1)?.final('Private sample for the translation tab.', 'en')
+    await settle(20)
+    await click($('[data-testid=tr-toggle]'))
+    expect(h.translate.getTranslateState().pairs).toHaveLength(1)
+    await h.store.update((s) => ({ ...s, activeSttId: null }))
+    await settle()
+    await click($('[data-testid=tr-setup-llm]'))
+    await click($('[data-record]'))
+    await input($('[data-field=apiKey]'), 'mock draft')
+    const form = $('[data-testid=save-provider]')
+    h.env.nav.selectTab('settings')
+    await settle()
+    await click($('[data-testid=nav-data]'))
+    await click($('[data-testid=delete-all]'))
+    await vi.waitFor(() => expect(document.querySelector('[data-testid=ob-close]')).toBeTruthy())
+    expect(form.isConnected).toBe(false)
+    expect(h.translate.getTranslateState()).toMatchObject({ pairs: [], partial: '', pendingSource: '', running: false })
+    expect(document.body.textContent).not.toContain('Private sample')
+    await click($('[data-testid=ob-close]'))
+    h.env.nav.selectTab('translate')
+    await settle()
+    expect($('[data-testid=tr-toggle]')).toBeTruthy()
+    expect(document.querySelector('[data-testid=tr-shown], [data-testid=provider-list]')).toBeNull()
+    expect(h.translate.getTranslateState().todayCalls).toBe(0)
+    await h.translate.dispose()
+  })
+
+  it('preserves the missing bridge warning when local translation state is erased', async () => {
+    const h = await translateHarness(configured(), { bridge: false })
+    expect(h.translate.getTranslateState().statusLine).toBe(STATUS_TEXT.noBridge)
+    h.translate.clearPrivateData()
+    expect(h.translate.getTranslateState().statusLine).toBe(STATUS_TEXT.noBridge)
+    await h.translate.dispose()
   })
 
   it('keeps both open daily totals in sync with provider checks, translation and data deletion', async () => {

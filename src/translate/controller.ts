@@ -126,6 +126,7 @@ export class TranslateController implements AppController {
   private idleTimer: ReturnType<typeof setTimeout> | null = null
   private reserveChain: Promise<unknown> = Promise.resolve()
   private readonly units = new UnitBuilder()
+  private readonly transport: LlmTransport
   private readonly engine: TranslationEngine
   private readonly renderer: GlassesRenderer | null
   private readonly audio: AudioInput | null
@@ -142,6 +143,7 @@ export class TranslateController implements AppController {
     this.mic = d.getSettings().mic
     this.settingsMic = this.mic
     const transport = d.transport ?? createLlmTransport(d.getSettings)
+    this.transport = transport
     this.engine = new TranslationEngine({
       transport,
       reserveCall: (signal) => this.reserveCall(signal, transport),
@@ -226,6 +228,20 @@ export class TranslateController implements AppController {
 
   getState(): ControllerState {
     return this.emptyControllerState
+  }
+
+  clearPrivateData(): void {
+    if (this.active) return
+    this.transport.clearPrivateData?.()
+    this.sttRecordKey = ''
+    this.partial = ''
+    this.units.reset()
+    this.board = {}
+    if (!this.d.bridge) this.board = report(this.board, 'settings', { severity: 'error', text: STATUS_TEXT.noBridge })
+    else if (this.renderer?.hasFailedWrites)
+      this.board = report(this.board, 'settings', { severity: 'warn', text: STATUS_TEXT.lensWriteFailed })
+    this.engine.reset()
+    this.usage.refresh()
   }
 
   subscribe(fn: () => void): () => void {

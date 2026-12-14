@@ -94,6 +94,7 @@ export class AppDB extends Dexie {
   cues!: EntityTable<CueRow, 'id'>
   usage!: EntityTable<UsageRow, 'day'>
   minutes!: EntityTable<MinuteRow, 'id'>
+  deletion!: EntityTable<{ scope: 'all'; id: string }, 'scope'>
 
   constructor(name = 'g2lc') {
     super(name)
@@ -105,6 +106,7 @@ export class AppDB extends Dexie {
       usage: 'day',
     })
     this.version(2).stores({ minutes: '++id, sessionId, [sessionId+at]' })
+    this.version(3).stores({ deletion: 'scope' })
   }
 }
 
@@ -391,10 +393,13 @@ export function watchDailyUsage(db: AppDB, now: () => number, update: (row: Usag
   }
 }
 
-/** データ削除 (I-146): sessions, modes, usage. Settings/keys are cleared by the caller's store. */
-export async function deleteAllData(db: AppDB): Promise<void> {
-  await db.transaction('rw', [db.sessions, db.segments, db.cues, db.modes, db.usage, db.minutes], async () => {
+/** Clear local tables and optionally re-seed built-in modes in the same transaction (I-146). */
+export async function deleteAllData(db: AppDB, seed: readonly Mode[] = [], id?: string): Promise<void> {
+  await db.transaction('rw', db.tables, async () => {
+    // A stale retry cannot remove data added after another attempt finished.
+    if ((await db.deletion.get('all'))?.id !== id) throw new Error('deletion changed')
     await Promise.all([
+      db.deletion.clear(),
       db.sessions.clear(),
       db.segments.clear(),
       db.cues.clear(),
@@ -402,5 +407,6 @@ export async function deleteAllData(db: AppDB): Promise<void> {
       db.usage.clear(),
       db.minutes.clear(),
     ])
+    if (seed.length > 0) await db.modes.bulkPut([...seed])
   })
 }

@@ -340,6 +340,8 @@ export class CueEngine {
   /** Aborts every request and clears every timer. Safe to call twice. */
   stop(): void {
     this.beginEnd()
+    this.mode = null
+    this.sessionId = null
     this.backlog = []
     this.endOnly = []
     this.ctx = new ContextWindow()

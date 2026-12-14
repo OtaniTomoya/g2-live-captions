@@ -49,7 +49,7 @@ agents.
 ## Repo map
 Keep this map current: update it in the same PR whenever you add, remove, move or repurpose a file or
 module.
-- `src/main.ts` entry, bridge/storage startup and retry (`test/startup.test.ts`). `src/host.ts` single SDK bridge shared by the main and
+- `src/main.ts` entry, bridge/storage startup, pending deletion recovery and retry (`test/startup.test.ts`). `src/host.ts` single SDK bridge shared by the main and
   translate controllers (ownership, start-up page vs rebuild).
 - `src/lifecycle/` session controller (start/pause/end, flush, checkpoints, recovery) and lens state.
 - `src/stt/` Deepgram streaming, budget, self-check. `src/audio/` mic input.
@@ -57,8 +57,9 @@ module.
 - `src/translate/` translation mode. `src/transcript/` transcript window store.
 - `src/glasses/` layout, text measurement (pretext), paging, screens, renderer/writer to the SDK.
 - `src/ui/` phone UI (Preact + Ionic ios mode): app, pages, store, controller interface, fake controller.
+  `app.tsx` coordinates full data deletion with `store.ts` and resets all tabs via `nav.ts`.
 - `src/config.ts` settings schema (zod), storage, key-to-origin binding. `src/providers.ts` provider
-  presets; `WHITELIST` must equal app.json's network whitelist (tested). `src/modes.ts` modes. `src/db.ts` Dexie tables. `src/status.ts` status texts and refusals.
+  presets; `WHITELIST` must equal app.json's network whitelist (tested). `src/modes.ts` modes. `src/db.ts` Dexie tables including pending deletion. `src/status.ts` status texts and refusals.
 - `test/` vitest (happy-dom per file for UI), `test/helpers/` fakes. `test/dependencies.test.ts` checks
   direct dependency pins against resolved versions. `app.json` Even Hub manifest
   (network whitelist).
