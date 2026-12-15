@@ -1051,7 +1051,6 @@ describe('overlapping checkpoint failures', () => {
     await startPhone(env)
     const id = env.live()?.id ?? ''
     vi.spyOn(env.db.sessions, 'update').mockRejectedValueOnce(new Error('full'))
-    env.c.setCueState('quiet')
     env.c.setCueState('on')
     await settle()
     expect(env.live()?.statusLine).toContain(STATUS_TEXT.saveFailed)
@@ -1063,6 +1062,163 @@ describe('overlapping checkpoint failures', () => {
     expect(env.live()?.statusLine).not.toContain(STATUS_TEXT.saveFailed)
     await advance(CHECKPOINT_MS)
     expect(await env.db.segments.count()).toBe(1)
+  })
+
+  it('a later Pause saves the full state even when it was queued before the state failure', async () => {
+    const env = setup()
+    await startPhone(env)
+    const id = env.live()?.id ?? ''
+    vi.spyOn(env.db.sessions, 'update').mockRejectedValueOnce(new Error('full'))
+    env.c.setCueState('quiet')
+    await done(env.c.pause())
+    expect((await env.db.sessions.get(id))?.state).toMatchObject({ cueState: 'quiet', recordingDesired: false })
+    expect(env.live()?.saveFailed).toBe(false)
+  })
+
+  it('a queued heartbeat cannot replace a failed state write', async () => {
+    const env = setup()
+    await startPhone(env)
+    const id = env.live()?.id ?? ''
+    let reject: (e: Error) => void = () => {}
+    vi.spyOn(env.db.sessions, 'update').mockImplementationOnce(
+      () => new Promise<never>((_, fail) => (reject = fail)) as never,
+    )
+    env.c.setCueState('quiet')
+    await advance(HEARTBEAT_MS)
+    reject(new Error('full'))
+    await settle()
+    expect((await env.db.sessions.get(id))?.aliveAt).toBe(T0 + HEARTBEAT_MS)
+    expect(env.live()?.saveFailed).toBe(true)
+    await advance(HEARTBEAT_MS)
+    expect((await env.db.sessions.get(id))?.state.cueState).toBe('quiet')
+    expect(env.live()?.saveFailed).toBe(false)
+  })
+
+  it('End can commit a later complete state while the previous state write is failing', async () => {
+    const env = setup()
+    await startPhone(env)
+    const id = env.live()?.id ?? ''
+    env.stt().final('保存済み。')
+    await advance(CHECKPOINT_MS)
+    let reject: (e: Error) => void = () => {}
+    vi.spyOn(env.db.sessions, 'update').mockImplementationOnce(
+      () => new Promise<never>((_, fail) => (reject = fail)) as never,
+    )
+    env.c.setCueState('quiet')
+    const end = env.c.end()
+    await settle()
+    reject(new Error('full'))
+    await expect(finish(end)).resolves.toBeUndefined()
+    expect(env.live()).toBeNull()
+    expect(await env.db.sessions.get(id)).toMatchObject({ endedAt: expect.any(Number), state: { cueState: 'quiet' } })
+  })
+
+  it('keeps the warning on interruption, then drops it on fresh restore after process loss', async () => {
+    const env = setup()
+    await startPhone(env)
+    vi.spyOn(env.db.segments, 'bulkAdd').mockRejectedValue(new Error('full'))
+    env.stt().final('未保存。')
+    env.c.setCueState('quiet')
+    env.fb.sys(OsEventTypeList.ABNORMAL_EXIT_EVENT)
+    await settle()
+    expect(env.live()).toMatchObject({ phase: 'interrupted', saveFailed: true })
+    await done(env.c.dispose())
+    const restored = setup({ db: env.db })
+    await done(restored.c.init())
+    expect(restored.live()).toMatchObject({ phase: 'interrupted', saveFailed: false, transcript: [] })
+  })
+})
+
+describe('checkpoints during session creation', () => {
+  function holdCreate(env: Env) {
+    let reject: (error: Error) => void = () => {}
+    let release = () => {}
+    const add = env.db.sessions.add.bind(env.db.sessions)
+    const pending = new Promise<void>((resolve, fail) => {
+      release = resolve
+      reject = fail
+    })
+    vi.spyOn(env.db.sessions, 'add').mockImplementationOnce(((row: never) => pending.then(() => add(row))) as never)
+    return { release, fail: () => reject(new Error('write failed')) }
+  }
+
+  it('keeps the start error on the glasses after an interruption while creating the row', async () => {
+    const env = setup()
+    const create = holdCreate(env)
+    await settle()
+    env.fb.gesture(OsEventTypeList.CLICK_EVENT)
+    await settle()
+    env.fb.sys(OsEventTypeList.ABNORMAL_EXIT_EVENT)
+    await settle()
+    expect(env.live()?.phase).toBe('interrupted')
+    create.fail()
+    await settle()
+    expect(env.live()).toBeNull()
+    expect(env.stts).toHaveLength(0)
+    expect(env.fb.audio.some((a) => a.open)).toBe(false)
+    expect(env.fb.texts.filter((t) => t.id === CONTAINER_ID.status).at(-1)?.content).toContain(STATUS_TEXT.saveFailed)
+  })
+
+  it('a failed interrupted start cannot apply an old save warning to 字幕のみ', async () => {
+    const env = setup()
+    const create = holdCreate(env)
+    let reject: (e: Error) => void = () => {}
+    const update = vi
+      .spyOn(env.db.sessions, 'update')
+      .mockImplementationOnce(() => new Promise<never>((_, fail) => (reject = fail)) as never)
+    const start = env.c.startSession({ modeId: 'conversation', mic: 'phone' }).catch((e: Error) => e)
+    await settle()
+    env.fb.sys(OsEventTypeList.ABNORMAL_EXIT_EVENT)
+    await settle()
+    create.fail()
+    expect(await done(start)).toEqual(new Error(START_ERROR.save))
+    await startPhone(env, CAPTIONS_ONLY_ID)
+    reject(new Error('old checkpoint'))
+    await done(env.c.pause())
+    expect(env.live()).toMatchObject({ phase: 'paused', persisted: false, saveFailed: false })
+    expect(update).not.toHaveBeenCalled()
+  })
+
+  it.each([false, true])('End waits for creation and never revives a nonexistent row (created: %s)', async (ok) => {
+    const env = setup()
+    const create = holdCreate(env)
+    const start = env.c.startSession({ modeId: 'conversation', mic: 'phone' }).catch((e: Error) => e)
+    await settle()
+    const end = env.c.end().catch((e: Error) => e)
+    await settle()
+    if (ok) create.release()
+    else {
+      vi.spyOn(env.db.sessions, 'update').mockRejectedValueOnce(new Error('full'))
+      vi.spyOn(env.db.sessions, 'get').mockRejectedValueOnce(new Error('unavailable'))
+      create.fail()
+    }
+    expect(await done(start)).toEqual(ok ? undefined : new Error(START_ERROR.save))
+    expect(await done(end)).toEqual(ok ? undefined : new Error(SAVE_ERROR))
+    expect(env.live()).toBeNull()
+    expect(await env.db.sessions.count()).toBe(0)
+    expect(env.stts).toHaveLength(0)
+    expect(env.fb.audio.some((a) => a.open)).toBe(false)
+  })
+
+  it.each([false, true])('settings recovery cannot open capture before creation (created: %s)', async (ok) => {
+    const env = setup()
+    const settings = env.settings()
+    const stt = activeStt(settings)
+    if (!stt) throw new Error('missing STT')
+    const create = holdCreate(env)
+    const start = env.c.startSession({ modeId: 'conversation', mic: 'phone' }).catch((e: Error) => e)
+    await settle()
+    env.setSettings(deleteRecord(settings, 'stt', stt.id))
+    await settle()
+    env.setSettings(putRecord({ ...settings, mic: 'glasses' }, 'stt', { ...stt, model: 'nova-2' }))
+    await settle()
+    expect.soft(env.stts).toHaveLength(0)
+    expect.soft(env.fb.audio.some((a) => a.open)).toBe(false)
+    if (ok) create.release()
+    else create.fail()
+    expect(await done(start)).toEqual(ok ? undefined : new Error(START_ERROR.save))
+    expect(env.stts.map((s) => s.record.model)).toEqual(ok ? ['nova-2'] : [])
+    expect(env.fb.audio.filter((a) => a.open).map((a) => a.source)).toEqual(ok ? ['glasses'] : [])
   })
 })
 
@@ -1174,6 +1330,7 @@ describe('checkpoints and restore', () => {
     await say(env, 'こんにちは')
     await env.db.sessions.delete(env.live()?.id ?? '')
     await expect(finish(env.c.end())).rejects.toThrow(SAVE_ERROR)
+    expect(env.live()).toBeNull()
   })
 
   it('a failed finalize transaction rejects End with saveFailed and leaves the row unfinished', async () => {
@@ -2981,6 +3138,21 @@ describe('live minutes (SPEC §18)', () => {
     await advance(HEARTBEAT_MS)
     expect(await env.db.minutes.count()).toBe(2)
     expect(env.live()?.statusLine).not.toContain(STATUS_TEXT.saveFailed)
+    expect((await env.db.sessions.get(id))?.state.minutesThroughAt ?? 0).toBeGreaterThan(0)
+  })
+
+  it('M4: a pause queued during a minutes retry keeps the recovered cursor and clears the warning', async () => {
+    const env = setup()
+    route(env)
+    await startPhone(env)
+    const id = env.live()?.id ?? ''
+    vi.spyOn(env.db.minutes, 'bulkAdd').mockRejectedValueOnce(new Error('full'))
+    await talk(env, 'A')
+    expect(env.live()?.saveFailed).toBe(true)
+    env.c.setCueState('quiet')
+    await done(env.c.pause())
+    expect(await env.db.minutes.count()).toBe(2)
+    expect(env.live()?.saveFailed).toBe(false)
     expect((await env.db.sessions.get(id))?.state.minutesThroughAt ?? 0).toBeGreaterThan(0)
   })
 
