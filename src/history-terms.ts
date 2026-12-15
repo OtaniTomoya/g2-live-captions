@@ -26,6 +26,8 @@ export const normalizeHistory = (s: string) =>
       '$1',
     )
     .replace(/([a-z0-9]) (?=[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}])/gu, '$1')
+const dateWord =
+  /^(?:先日|本日|昨日|今日|明日|一昨日|明後日|今朝|今晩|今夜|昨夜|昨年|去年|今年|来年|先週|今週|来週|先月|今月|来月|[月火水木金土日]曜(?:日)?|年|月|日)$/u
 const generic = new Set(
   '明日 昨日 今日 会議 約束 件 予定 来週 今週 先週 か は を に の が と で て た だ 何 どれ これ それ こと ある いる い し な っ さん 様 いつ です ます どこ 誰 なに について 教え ください こと した する どう 何を 何が 何か'.split(
     ' ',
@@ -49,19 +51,34 @@ export function historyMatcher(question: string, terms: HistoryTerms) {
   const original = boundaries(q)
   const { anchors, expressions } = historyTermsSchema.parse(terms)
   const supplied = anchors.map(normalizeHistory)
-  const specific = (a: string) => [...segmenter.segment(a)].some((p) => p.isWordLike && !generic.has(p.segment))
+  const specific = (a: string) =>
+    [...segmenter.segment(a)].some((p) => p.isWordLike && !generic.has(p.segment) && !dateWord.test(p.segment))
   const required = supplied.filter(specific)
   if (!supplied.every(original) || !required.some((a) => Array.from(a).length >= 2)) throw new RangeError()
-  // Keep adjoining surname and given name tokens, stopping at dates and particles.
+  // Keep keyword separators until names are identified. A separated surname
+  // remains required, but a topic may occur elsewhere in the same utterance.
+  const raw = question
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/\s+(?=さん|様|君|氏|ちゃん|先生)/gu, '')
+  let prefix = ''
   let name = ''
-  for (const part of segmenter.segment(q)) {
+  for (const part of segmenter.segment(raw)) {
     const word = part.segment
     if (name && ['さん', '様', '君', '氏', 'ちゃん', '先生'].includes(word)) {
+      if (prefix) required.push(prefix)
       required.push(name + word)
+      prefix = name = ''
+    } else if (/^[\s・]+$/u.test(word)) {
+      if (name) prefix = name
       name = ''
-    } else if (name && word === '・') name += word
-    else if (!part.isWordLike || generic.has(word)) name = ''
-    else if (/^[\p{sc=Han}\p{sc=Katakana}々ー・]+$/u.test(name)) name += word
+    } else if (!part.isWordLike || dateWord.test(word)) {
+      prefix = name = ''
+    } else if (/^\p{sc=Hiragana}+$/u.test(word) && name && /^[\p{sc=Hiragana}\p{sc=Han}々]+$/u.test(name)) {
+      name += word
+    } else if (generic.has(word)) {
+      prefix = name = ''
+    } else if (/^[\p{sc=Han}\p{sc=Katakana}々ーa-z0-9]+$/u.test(name)) name += word
     else name = word
   }
   const identifiers = (s: string) => s.match(/[a-z0-9]+(?:[-_][a-z0-9]+)*/gu) ?? []

@@ -623,10 +623,10 @@ it.each([
   expect(h.transport.calls).toHaveLength(1)
 })
 
-it.each(['ですか', '明日', '会議', '約束', '教えて'])('rejects generic anchor %s', async (anchor) => {
+it.each(['ですか', '明日', '会議', '約束', '教えて', '先日'])('rejects generic anchor %s', async (anchor) => {
   const h = await setup()
   h.transport.replies.push(JSON.stringify({ anchors: [anchor], expressions: [] }))
-  await expanded(h, '明日の会議の約束はいつですか？教えて')
+  await expanded(h, '先日と明日の会議の約束はいつですか？教えて')
   expect($('[data-testid=history-answer]').textContent).toContain('検索語')
 })
 
@@ -789,4 +789,25 @@ it('ranks a reply-qualified request ahead of newer partial matches', async () =>
   })
   expect(hits[0]).toMatchObject({ at: 1, score: 1 })
   expect(hits.some((h) => h.at === 40000 && h.score < 1)).toBe(true)
+})
+
+it.each([
+  ['原稿 田中さん', '田中さんの原稿', '原稿'],
+  ['原稿・田中さん', '田中さんの原稿', '原稿'],
+  ['ABC社 田中様', '田中様はABC社です', 'ABC社'],
+  ['営業部 鈴木さん', '鈴木さんの営業部', '営業部'],
+  ['12月3日 森さん', '森さんの約束', '森さん'],
+  ['プロジェクト 森さん', '森さんのプロジェクト', 'プロジェクト'],
+])('separates a topic from a name in %s', (q, text, anchor) => {
+  expect(historyMatcher(q, { anchors: [anchor], expressions: [] })(text)).toBe(true)
+})
+it.each(['先日', '先月', '来月', '今朝', '去年', '月曜', '月曜日'])('excludes %s before an honorific', (date) => {
+  expect(
+    historyMatcher(date + '田中さんに何を頼んだ？', { anchors: ['田中さん'], expressions: [] })('田中さんに頼んだ'),
+  ).toBe(true)
+})
+it.each(['ゆい', 'まい', 'ゆうこ', 'しずか', 'はな'])('retains a surname before %s even with split kana', (given) => {
+  const match = historyMatcher('田中' + given + 'さんの原稿', { anchors: ['原稿'], expressions: [] })
+  expect(match('鈴木' + given + 'さんの原稿')).toBe(false)
+  expect(match('田中' + given + 'さんの原稿')).toBe(true)
 })
