@@ -5,6 +5,7 @@ import { shownIndex } from '../translate/lens'
 import { Hint, Page, WarnCard } from './common'
 import { errorText, useData, useEnv, useTranslate } from './env'
 import { MicSegment } from './home'
+import { switchMic } from './live'
 import { ProviderListPage } from './providers-ui'
 
 /** 翻訳 tab (SPEC §16.3, §17.5). Settings live in the main 設定 tab. */
@@ -20,7 +21,7 @@ function pairTranslation(p: Pair): { text: string; muted: boolean } {
 
 export function TranslatePage() {
   const env = useEnv()
-  const { settings } = useData()
+  const { settings, pendingMic } = useData()
   const { api, state } = useTranslate()
   const issues = validateSettings(settings, 'translate')
   const llm = llmForUse(settings, 'translate')
@@ -33,7 +34,7 @@ export function TranslatePage() {
   const toggle = async () => {
     try {
       if (state.running) await api.stop()
-      else await api.start('phone')
+      else if (!env.store.get().pendingMic) await api.start('phone')
     } catch (e) {
       env.overlays.toast(errorText(e, env), 'danger')
     }
@@ -125,7 +126,9 @@ export function TranslatePage() {
         <ion-button
           expand="block"
           color={state.running ? 'danger' : 'primary'}
-          disabled={state.busy || (!state.running && (state.closeError || issues.length > 0 || !state.bridge))}
+          disabled={
+            state.busy || (!state.running && (!!pendingMic || state.closeError || issues.length > 0 || !state.bridge))
+          }
           onClick={toggle}
           data-testid="tr-toggle"
         >
@@ -138,14 +141,9 @@ export function TranslatePage() {
         </ion-list-header>
         <ion-item lines="none">
           <MicSegment
-            value={state.mic}
-            disabled={state.busy}
-            onChange={(mic) => {
-              void env.store
-                .update((s) => ({ ...s, mic }))
-                .catch((e) => env.overlays.toast(errorText(e, env), 'danger'))
-              void api.setMic(mic).catch((e) => env.overlays.toast(errorText(e, env), 'danger'))
-            }}
+            value={pendingMic ?? state.mic}
+            disabled={state.busy || !!pendingMic}
+            onChange={(mic) => void switchMic(env, mic)}
           />
         </ion-item>
         {state.running && state.sttError ? (

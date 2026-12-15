@@ -25,19 +25,19 @@ import { type Clock, systemClock, WriteLane } from './writer'
 
 /**
  * Thin glue between composed frames and the bridge (SPEC §5.6). The only lens module that calls
- * the bridge. `createStartUpPageContainer` once, `rebuildPageContainer` when the page layout
+ * the bridge. `createStartUpPageContainer` until success, `rebuildPageContainer` when the page layout
  * changes, `textContainerUpgrade` / `updateImageRawData` through the paced write lanes.
  */
 
 /** The bridge calls the renderer needs (EvenAppBridge satisfies it). */
 export interface LensBridge {
-  createStartUpPageContainer(c: CreateStartUpPageContainer): Promise<StartUpPageCreateResult>
-  rebuildPageContainer(c: RebuildPageContainer): Promise<boolean>
+  createStartUpPageContainer(c: CreateStartUpPageContainer): Promise<StartUpPageCreateResult | 'dropped'>
+  rebuildPageContainer(c: RebuildPageContainer): Promise<boolean | 'dropped'>
   textContainerUpgrade(c: TextContainerUpgrade): Promise<boolean>
   updateImageRawData(d: ImageRawDataUpdate): Promise<ImageRawDataUpdateResult>
   /** Shared bridge (SPEC §17.4): called when this view owns the lens again; the page must be redrawn. */
   onOwned?(cb: () => void): () => void
-  /** A shared host may acknowledge a non-owner's page without sending it to the SDK. */
+  /** Only a real native create by either owner can unlock the glasses mic. */
   readonly nativePage?: Pick<PageCreation, 'created' | 'wait'>
 }
 
@@ -266,11 +266,11 @@ export class GlassesRenderer {
     return new Promise((r) => this.clock.setTimeout(r, ms))
   }
 
-  private async sendPage(frame: Frame): Promise<boolean> {
+  private async sendPage(frame: Frame): Promise<boolean | 'dropped'> {
     try {
       if (!this.firstPage.created) {
         const r = await this.bridge.createStartUpPageContainer(createPayload(frame.layout, frame.text))
-        return r === StartUpPageCreateResult.success
+        return r === 'dropped' ? r : r === StartUpPageCreateResult.success
       }
       return await this.bridge.rebuildPageContainer(rebuildPayload(frame.layout, frame.text))
     } catch {
@@ -310,7 +310,7 @@ export class GlassesRenderer {
       const epoch = this.epoch
       const ok = await this.sendPage(frame)
       if (this.disposed) return
-      if (ok && this.bridge.nativePage?.created === false) {
+      if (ok === 'dropped') {
         // Dropped while idle. Ownership will trigger a redraw, with no backoff.
         this.pageFailures = 0
         continue

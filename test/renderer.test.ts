@@ -82,6 +82,15 @@ afterEach(() => {
 })
 
 describe('GlassesRenderer', () => {
+  it('requires a fresh attempt when the wall clock moves before the start of a wait', async () => {
+    const page = new PageCreation()
+    const wait = page.wait(5000)
+    vi.setSystemTime(-10)
+    page.confirm()
+    expect(await wait).toBe(false)
+    expect(await page.wait(5000)).toBe(true)
+  })
+
   it('checks each page deadline even when the webview defers timers during sleep', async () => {
     const page = new PageCreation()
     const first = page.wait(5000)

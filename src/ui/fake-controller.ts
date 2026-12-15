@@ -135,7 +135,8 @@ export class FakeController implements AppController {
   }
 
   async startSession(opts: StartOptions): Promise<void> {
-    this.record('startSession', opts)
+    if (opts.saveSelection) await opts.saveSelection()
+    this.record('startSession', { modeId: opts.modeId, mic: opts.mic })
     if (this.holds > 0) throw new Error(REFUSAL.deleting)
     const mode = this.mode(opts.modeId)
     if (!mode) throw new Error('モードが見つかりません')

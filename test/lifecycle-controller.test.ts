@@ -1421,6 +1421,66 @@ describe('checkpoints during session creation', () => {
     return { release, fail: () => reject(new Error('write failed')) }
   }
 
+  it.each(['create', 'resume'])(
+    'counts a slow %s write against the page deadline even if the timer was suspended',
+    async (step) => {
+      const a = setup({ settings: configured({ mic: 'glasses' }) })
+      if (step === 'resume') {
+        await startPhone(a)
+        await done(a.c.pause())
+        await done(a.c.dispose())
+      }
+      const env = setup({ holdPage: true, settings: a.settings(), ...(step === 'resume' ? { db: a.db } : {}) })
+      if (step === 'resume') await done(env.c.init())
+      let release = () => {}
+      if (step === 'create') release = holdCreate(env).release
+      else {
+        const gate = new Promise<void>((resolve) => {
+          release = resolve
+        })
+        const update = env.db.sessions.update.bind(env.db.sessions)
+        vi.spyOn(env.db.sessions, 'update').mockImplementationOnce(((id: string, patch: never) =>
+          gate.then(() => update(id, patch))) as never)
+      }
+      const opening = (step === 'resume' ? env.c.resume() : startPhone(env)).catch((e: Error) => e.message)
+      await settle()
+      vi.setSystemTime(Date.now() + 6000)
+      env.fb.releasePage()
+      await settle()
+      release()
+      expect(await finish(opening)).toMatch(/グラス.*再試行/)
+      expect(env.stts).toHaveLength(0)
+      expect(env.fb.audio).toEqual([])
+      expect(env.live()?.phase).toBe(step === 'create' ? undefined : 'paused')
+      if (step === 'create') expect(await env.db.sessions.count()).toBe(0)
+    },
+  )
+
+  it('starts the page deadline before saving the phone selection', async () => {
+    const env = setup({ holdPage: true })
+    const saveSelection = async () => {
+      vi.setSystemTime(Date.now() + 5100)
+      env.fb.releasePage()
+      await settle()
+    }
+    const start = env.c.startSession({ modeId: 'conversation', mic: 'glasses', saveSelection })
+    await expect(finish(start)).rejects.toThrow(/グラス.*再試行/)
+    expect(env.fb.audio).toEqual([])
+    expect(await env.db.sessions.count()).toBe(0)
+  })
+
+  it('a mic change still saving when the page arrives cannot open the old mic', async () => {
+    let saving = false
+    const env = setup({ holdPage: true, deps: { savingMic: () => saving } })
+    const start = startPhone(env).catch((e: Error) => e.message)
+    await settle()
+    saving = true
+    env.fb.releasePage()
+    expect(await finish(start)).toMatch(/マイク設定を保存中/)
+    expect(env.fb.audio).toEqual([])
+    expect(env.stts).toHaveLength(0)
+  })
+
   it('keeps the start error on the glasses after an interruption while creating the row', async () => {
     const env = setup()
     const create = holdCreate(env)

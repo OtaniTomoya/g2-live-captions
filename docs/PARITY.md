@@ -187,7 +187,7 @@ Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IR
 | I-134 | Start | Phone Start, glasses tap (Record), voice prep option (speak notes then tap); no account needed. | F/P | split ↓ |  |
 | I-134a | ↳ | Start from phone or glasses tap, no account | | P0 | §11 Start sheet, §5.4 |
 | I-134b | ↳ | Voice prep (speak notes then tap) | | P1 |  |
-| I-135 | Mic source | Glasses / Phone toggle; hands-free Ask/Terminal/glasses-started sessions force glasses mic; mic warm-up/retry. | F/P | P0 | §10 mic source + native page prerequisite for glasses + warm-up retry, A18, DEVICE_TEST 8d |
+| I-135 | Mic source | Glasses / Phone toggle; hands-free Ask/Terminal/glasses-started sessions force glasses mic; mic warm-up/retry. | F/P | P0 | §10 mic source + native page prerequisite for glasses + warm-up retry, A18, DEVICE_TEST 8d–8g |
 | I-136 | Lens off / phone recorder | Lens off per session or "Heads-up display off" default; keeps listening via phone mic; option to keep recording on phone mic when leaving lens display. | F/P | P1 |  |
 | I-137 | Background running | Continues with phone screen off/in pocket. | F/P | split ↓ |  |
 | I-137a | ↳ | Keep listening with screen off / phone pocketed | | P0 (verify) | do not stop on background; device test A12; if Even Hub suspends WebView, document limitation + resume-only fallback |

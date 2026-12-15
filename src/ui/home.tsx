@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'preact/hooks'
 import { type MicSource, validateSettings } from '../config'
 import { allModes, CAPTIONS_ONLY, CAPTIONS_ONLY_DETAIL, CAPTIONS_ONLY_ID, groupModes, isCaptionsOnly } from '../modes'
+import { REFUSAL } from '../status'
 import { evValue, MicCloseCard, Page, WarnCard } from './common'
 import type { LiveSession } from './controller'
 import { type Env, errorText, useController, useData, useEnv } from './env'
@@ -46,11 +47,14 @@ export async function startFromPhone(env: Env, modeId: string, mic: MicSource): 
   const { store, controller, nav, overlays } = env
   const signal = controller.startSignal
   try {
-    const s = store.get().settings
-    if (s.mic !== mic || (s.activeModeId !== modeId && !isCaptionsOnly({ id: modeId })))
-      await store.update((x) => ({ ...x, mic, activeModeId: isCaptionsOnly({ id: modeId }) ? x.activeModeId : modeId }))
-    if (signal?.aborted) return false
-    await controller.startSession({ modeId, mic })
+    const { settings: s, pendingMic } = store.get()
+    if (pendingMic) throw new Error(REFUSAL.micSaving)
+    const saveSelection = async () => {
+      if (s.mic !== mic || (s.activeModeId !== modeId && !isCaptionsOnly({ id: modeId })))
+        await store.saveMic(mic, isCaptionsOnly({ id: modeId }) ? undefined : modeId)
+      signal?.throwIfAborted()
+    }
+    await controller.startSession({ modeId, mic, saveSelection })
     if (signal?.aborted) return false
   } catch (e) {
     if (signal?.aborted) return false
@@ -65,7 +69,7 @@ export async function startFromPhone(env: Env, modeId: string, mic: MicSource): 
 
 export function StartSheet({ close, initialModeId }: { close: () => void; initialModeId?: string }) {
   const env = useEnv()
-  const { settings, modes } = useData()
+  const { settings, modes, pendingMic } = useData()
   const list = allModes(modes)
   const [modeId, setModeId] = useState(
     initialModeId ?? (list.some((m) => m.id === settings.activeModeId) ? settings.activeModeId : (list[0]?.id ?? '')),
@@ -147,8 +151,9 @@ export function StartSheet({ close, initialModeId }: { close: () => void; initia
           <ion-button
             expand="block"
             data-testid="start-go"
-            disabled={busy || issues.length > 0 || !modeId}
+            disabled={busy || !!pendingMic || issues.length > 0 || !modeId}
             onClick={async () => {
+              if (busy || pendingMic) return
               setBusy(true)
               const ok = await startFromPhone(env, modeId, mic)
               setBusy(false)
@@ -259,7 +264,7 @@ export function ResumeCard({ live }: { live: LiveSession }) {
 
 export function HomePage() {
   const env = useEnv()
-  const { settings, modes } = useData()
+  const { settings, modes, pendingMic } = useData()
   const { live, micCloseError } = useController()
   const mode = modes.find((m) => m.id === settings.activeModeId) ?? modes[0] ?? CAPTIONS_ONLY
   const showUpdate = settings.onboarded && settings.lastSeenVersion !== env.version
@@ -292,6 +297,7 @@ export function HomePage() {
             type="button"
             class="lens lens-button"
             data-testid="mode-lens"
+            disabled={!!pendingMic}
             onClick={() => openStartSheet(env, mode.id)}
           >
             <div class="lens-sub" style={{ marginTop: 0 }}>
@@ -301,7 +307,12 @@ export function HomePage() {
             <div class="lens-sub">グラスをタップしても、このモードで始まります</div>
           </button>
           <div class="start-wrap">
-            <ion-button expand="block" data-testid="home-start" onClick={() => openStartSheet(env)}>
+            <ion-button
+              expand="block"
+              disabled={!!pendingMic}
+              data-testid="home-start"
+              onClick={() => openStartSheet(env)}
+            >
               開始
             </ion-button>
           </div>
@@ -311,13 +322,17 @@ export function HomePage() {
         <ion-item>
           <ion-label>マイク</ion-label>
           <div slot="end" style={{ width: '150px' }}>
-            <MicSegment value={settings.mic} onChange={(mic) => void switchMic(env, mic)} />
+            <MicSegment
+              value={pendingMic ?? settings.mic}
+              disabled={!!pendingMic}
+              onChange={(mic) => void switchMic(env, mic)}
+            />
           </div>
         </ion-item>
         <ion-item
           button={!busy}
           detail={false}
-          disabled={busy}
+          disabled={busy || !!pendingMic}
           data-testid="captions-shortcut"
           onClick={() => void startFromPhone(env, CAPTIONS_ONLY_ID, settings.mic)}
         >

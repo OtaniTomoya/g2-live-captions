@@ -128,10 +128,7 @@ async function showMicAlert(env: Env, live: LiveSession, err: MicFailure): Promi
   })
   try {
     if (v === 'retry') await env.controller.retryMic()
-    if (v === 'switch') {
-      await env.store.update((s) => ({ ...s, mic: other }))
-      await env.controller.setMic(other)
-    }
+    if (v === 'switch' && env.controller.getState().live?.id === live.id) await switchMic(env, other)
   } catch (e) {
     env.overlays.toast(errorText(e, env), 'danger')
   }
@@ -140,8 +137,14 @@ async function showMicAlert(env: Env, live: LiveSession, err: MicFailure): Promi
 /** Saves the mic setting; during a session also switches the live mic (SPEC §10). Errors become a toast. */
 export async function switchMic(env: Env, mic: MicSource): Promise<void> {
   try {
-    await env.store.update((s) => ({ ...s, mic }))
-    if (env.controller.getState().live) await env.controller.setMic(mic)
+    const session = env.controller.getState().live
+    const tr = env.translate?.getTranslateState()
+    const same = env.store.get().settings.mic === mic
+    await env.store.saveMic(mic)
+    if (session && env.controller.getState().live?.id === session.id) await env.controller.setMic(mic)
+    // A glasses start may override the saved source, so a save with the same value sends no switch.
+    if (same && tr?.running && tr.mic !== mic && env.translate?.getTranslateState().running)
+      await env.translate.setMic(mic)
   } catch (e) {
     env.overlays.toast(errorText(e, env), 'danger')
   }

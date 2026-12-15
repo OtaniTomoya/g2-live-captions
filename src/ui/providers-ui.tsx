@@ -42,7 +42,7 @@ function subtitle(r: LlmRecord | SttRecord): string {
 
 export function ProviderListPage({ kind }: { kind: ProviderKind }) {
   const env = useEnv()
-  const { settings } = useData()
+  const { settings, pendingMic } = useData()
   const list = recordsOf(kind, settings)
   const activeId = kind === 'llm' ? settings.activeLlmId : settings.activeSttId
 
@@ -76,7 +76,11 @@ export function ProviderListPage({ kind }: { kind: ProviderKind }) {
             <ion-label>マイク</ion-label>
           </ion-list-header>
           <ion-item lines="none">
-            <MicSegment value={settings.mic} onChange={(mic) => void switchMic(env, mic)} />
+            <MicSegment
+              value={pendingMic ?? settings.mic}
+              disabled={!!pendingMic}
+              onChange={(mic) => void switchMic(env, mic)}
+            />
           </ion-item>
         </ion-list>
       ) : null}

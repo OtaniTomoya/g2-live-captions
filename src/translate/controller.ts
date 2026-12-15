@@ -244,7 +244,7 @@ export class TranslateController implements AppController {
       busy: this.busy,
       closeError: this.closeFailed,
       bridge: this.d.bridge !== null,
-      mic: this.mic,
+      mic: this.running || this.busy || this.closeFailed ? this.mic : this.d.getSettings().mic,
       pairs: this.engine.pairs,
       partial: this.partial,
       pendingSource: this.units.pendingText,
@@ -308,6 +308,7 @@ export class TranslateController implements AppController {
   /** Starts translating. Rejects with a user-facing ja message. */
   async start(from: 'phone' | 'glasses' = 'phone'): Promise<void> {
     if (this.running || this.disposed || this.closeFailed) return
+    const page = this.renderer?.whenCreated(PAGE_WAIT_MS)
     if (this.speech.stopping) {
       const previous = this.runGen
       const signal = this.d.startSignal?.()
@@ -340,9 +341,11 @@ export class TranslateController implements AppController {
     this.changed()
     try {
       // The glasses mic needs the start-up page (SPEC §2); never wait forever for it.
-      const ready = await this.renderer.whenCreated(PAGE_WAIT_MS)
+      const ready = await page
       if (gen !== this.runGen) return
       this.awaitingPage = false
+      const blocked = this.d.refuse?.()
+      if (blocked) throw new Error(blocked)
       if (this.mic === 'glasses' && !ready) throw new Error(MIC_PAGE_ERROR)
       // Settings may have changed during the wait (SPEC §16.1): use the record active now.
       const record = activeStt(this.d.getSettings())
@@ -572,7 +575,7 @@ export class TranslateController implements AppController {
     const micChanged = s.mic !== this.settingsMic
     this.settingsMic = s.mic
     if (!this.running) {
-      this.mic = s.mic
+      if (!this.busy && !this.closeFailed) this.mic = s.mic
       if (this.board.settings?.text === STATUS_TEXT.settingsMissing && validateSettings(s, 'translate').length === 0)
         this.setStatus('settings', null)
       this.changed()

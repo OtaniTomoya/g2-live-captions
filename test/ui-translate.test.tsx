@@ -77,7 +77,7 @@ async function translateHarness(
   if (!overlays) throw new Error('overlays')
   env.nav.selectTab('translate')
   await settle()
-  return { env, store, db, controller, translate, overlays: overlays as FakeOverlays, fb, stts, transport }
+  return { env, store, db, controller, translate, overlays: overlays as FakeOverlays, fb, stts, transport, kv }
 }
 
 describe('full app phone UI: 翻訳 tab', () => {
@@ -105,12 +105,49 @@ describe('full app phone UI: 翻訳 tab', () => {
     },
   )
 
+  it.each([true, false])('holds translation start until the mic choice is saved (success: %s)', async (ok) => {
+    const h = await translateHarness(configured({ mic: 'phone' }))
+    let release = () => {}
+    const hold = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const set = h.kv.set.bind(h.kv)
+    const save = vi.spyOn(h.kv, 'set').mockImplementationOnce(async (key, value) => {
+      await hold
+      return ok && set(key, value)
+    })
+    try {
+      const mic = $('[data-testid=mic-segment]')
+      const start = $('[data-testid=tr-toggle]')
+      await ion(mic, 'ionChange', { value: 'glasses' })
+      expect(save).toHaveBeenCalledOnce()
+      expect.soft(disabled(mic)).toBe(true)
+      expect.soft(disabled(start)).toBe(true)
+      await click(start)
+      expect.soft(h.stts).toHaveLength(0)
+      expect.soft(h.fb.audio).toEqual([])
+      release()
+      await settle()
+      expect(disabled(start)).toBe(false)
+      const expected = ok ? 'glasses' : 'phone'
+      expect(h.translate.getTranslateState().mic).toBe(expected)
+      expect(h.store.get().settings.mic).toBe(expected)
+      expect(h.fb.audio).toEqual([])
+      if (!ok) expect(h.overlays.toasts.at(-1)?.tone).toBe('danger')
+      await click(start)
+      expect(h.fb.audio).toEqual([{ open: true, source: expected }])
+    } finally {
+      release()
+      await h.translate.dispose()
+    }
+  })
+
   it('blocks translation mic edits during startup and accepts a switch after capture begins', async () => {
     const h = await translateHarness(configured({ mic: 'glasses' }), { holdPage: true })
     try {
       await click($('[data-testid="tr-toggle"]'))
       const mic = $('[data-testid="mic-segment"]')
-      const update = vi.spyOn(h.env.store, 'update')
+      const update = vi.spyOn(h.env.store, 'saveMic')
       expect(disabled(mic)).toBe(true)
       await ion(mic, 'ionChange', { value: 'phone' })
       await ion(mic, 'ionChange', { value: 'glasses' })
@@ -123,6 +160,60 @@ describe('full app phone UI: 翻訳 tab', () => {
       expect(h.fb.audio.at(-1)).toMatchObject({ open: true, source: 'phone' })
     } finally {
       h.fb.releasePage()
+      await h.translate.dispose()
+    }
+  })
+
+  it('saves once across tabs and lets stop cancel a pending translation mic change', async () => {
+    const h = await translateHarness(configured({ mic: 'phone' }))
+    let release = () => {}
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const set = h.kv.set.bind(h.kv)
+    vi.spyOn(h.kv, 'set').mockImplementationOnce(async (key, value) => {
+      await gate
+      return set(key, value)
+    })
+    try {
+      await click($('[data-testid=tr-toggle]'))
+      await ion($('[data-testid=mic-segment]'), 'ionChange', { value: 'glasses' })
+      await expect(h.env.store.saveMic('phone')).rejects.toThrow(REFUSAL.micSaving)
+      expect(h.fb.audio).toEqual([{ open: true, source: 'phone' }])
+      expect(disabled($('[data-testid=tr-toggle]'))).toBe(false)
+      await click($('[data-testid=tr-toggle]'))
+      h.env.nav.selectTab('home')
+      await settle()
+      expect(disabled($('[data-testid=home-start]'))).toBe(true)
+      expect(disabled($('[data-testid=captions-shortcut]'))).toBe(true)
+      release()
+      await settle()
+      expect(disabled($('[data-testid=home-start]'))).toBe(false)
+      expect(h.store.get().settings.mic).toBe('glasses')
+      expect(h.fb.audio.map((a) => a.open)).toEqual([true, false])
+      expect(h.translate.active).toBe(false)
+    } finally {
+      release()
+      await h.translate.dispose()
+    }
+  })
+
+  it('a glasses override can switch to the saved source and does not persist into the next phone start', async () => {
+    const h = await translateHarness(configured({ mic: 'phone' }))
+    try {
+      await h.translate.start('glasses')
+      await settle()
+      expect(h.translate.getTranslateState().mic).toBe('glasses')
+      await ion($('[data-testid=mic-segment]'), 'ionChange', { value: 'phone' })
+      expect(h.fb.audio.filter((a) => a.open).map((a) => a.source)).toEqual(['glasses', 'phone'])
+      await h.translate.stop()
+      await h.translate.start('glasses')
+      await h.translate.stop()
+      await settle()
+      expect(h.translate.getTranslateState().mic).toBe('phone')
+      await click($('[data-testid=tr-toggle]'))
+      expect(h.fb.audio.at(-1)).toEqual({ open: true, source: 'phone' })
+    } finally {
       await h.translate.dispose()
     }
   })

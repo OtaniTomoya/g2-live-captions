@@ -228,13 +228,16 @@ Mode name max 16 chars (lens shows it cut per §5.2). Built-in (own wording): �
 ## 10. Lifecycle & state
 
 On conversation start, resume and translation start, wait up to 5 elapsed seconds for the first native page (§2, §17.4).
-Check elapsed time even when backgrounding delays the timer.
+Start the page deadline with the request, in parallel with any settings save, session write or previous shutdown. These must still finish before recording.
+Check elapsed time even when backgrounding delays the timer. If either clock goes backwards during the wait, require a retry for the glasses mic.
 Use the run's latest mic selection at the end of the wait.
 If the page is still missing, the phone mic may proceed.
 For the glasses mic, fail before opening STT or capture, tell the phone user to check the connection and retry or choose the phone mic, and leave a failed resume paused.
 A late page success cannot start a cancelled or timed-out run.
 Do not allow retries or long presses to bypass the wait.
 Every glasses mic open, including a source switch or recovery, requires native creation.
+Reserve a phone mic choice synchronously until its settings write settles. While saving, reject another mic choice, new capture starts (including on the glasses), resume and self-check. Allow stop, pause and End.
+Keep the effective source until the save succeeds. On failure, show the committed choice again and allow a retry. A stopped translation offers the saved source, except while its last close is unconfirmed.
 On a switch, close the previous mic first (§10). If creation is still pending, show `micPageMissing` instead of issuing a glasses open command. A failed close still takes precedence.
 After a cancelled or failed attempt to resume a restored session, apply the restore mic rule again until the session goes live. Record the interruption once, up to the first resume request.
 Once created, later display failures do not block capture.
@@ -377,10 +380,11 @@ At most one of: session run (any phase: starting, live, paused, interrupted, res
 - translation while a session run exists: `会話セッション中は翻訳を開始できません（終了してから開始してください）`
 - session or 動作チェック while translating: `翻訳中は開始できません（翻訳を停止してから開始してください）`
 - translation while 動作チェック runs: `動作チェック中は開始できません`
+- new start, resume or 動作チェック during a mic choice save: `マイク設定を保存中です（保存後にもう一度お試しください）`. On Start or pause, show the short version only during the save and behind any existing status.
 - translation while main's close is unconfirmed: `マイクを閉じられていません（ホームの再試行で閉じてから開始してください）`
 ### 17.4 Bridge ownership (`src/host.ts`)
 - One host wraps the SDK bridge and gives each controller a view. Owner = main (LifecycleController) by default; translation while its run is `running` (from start until stop begins; the mic close of a stop runs with main already owning the lens, and §17.3 still counts the stopping run), then main again. Exception: a stop whose mic close ends in `closeError` gives the lens back to translation until a close succeeds: its Start-layout screen shows `翻訳` / `マイクを閉じられませんでした` / `・ 再試行` + status `micCloseError`; CLICK retries the close only (no reopen), DOUBLE_CLICK exits as §16.2. Phone 翻訳 shows the same error card with 再試行 (close only) and Start disabled; foreground recovery and any later stop also retry the close only. Success → main owns the lens again. Non-owner lens writes are reported as done (no failure status/backoff); the renderer of a new owner invalidates and rebuilds its whole wanted frame. Every create/rebuild waits until all SDK lens writes still in flight from either view (e.g. the old owner's, sent before the change) have settled (§5.6 no write in flight during a rebuild; both views share container ids). Wiring: `wireFull()` in `src/host.ts`.
-- The owner retries createStartUpPageContainer until the SDK reports success. Only then use rebuildPageContainer for later pages. A dropped non-owner write counts as done for that renderer only. Both views share the native creation result for §10. This does not release the separate wait to replace a startup warning. On owner change the new owner redraws its whole page.
+- The owner retries createStartUpPageContainer until the SDK reports success. Only then use rebuildPageContainer for later pages. A dropped non-owner page ends that attempt without triggering retries or confirming that renderer's first page, even if the other view has created one. Both views share the native creation result for §10. This does not release the separate wait to replace a startup warning. On owner change the new owner redraws its whole page.
 - To the owner only: input events (gestures, list/text clicks) and audio frames. To both: system events (exit, foreground enter/exit) and device status. Lens writes (text/image upgrade, rebuild) from a non-owner are dropped. audioControl passes from both (one mic; §17.3 keeps one user).
 - Page visible / foreground: recover() on both (each no-ops when idle).
 ### 17.5 Phone

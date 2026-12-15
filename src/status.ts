@@ -121,6 +121,7 @@ export const REFUSAL = {
   session: '会話セッション中は翻訳を開始できません（終了してから開始してください）',
   translating: '翻訳中は開始できません（翻訳を停止してから開始してください）',
   selfCheck: '動作チェック中は開始できません',
+  micSaving: 'マイク設定を保存中です（保存後にもう一度お試しください）',
   /** Main's mic close (after End / 動作チェック) never confirmed: capture may still be open. */
   micClose: 'マイクを閉じられていません（ホームの再試行で閉じてから開始してください）',
   /** データ削除 in progress (SPEC §11): no start may create a row it would erase. */

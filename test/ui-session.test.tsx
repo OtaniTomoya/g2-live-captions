@@ -119,9 +119,9 @@ describe('ホーム and Start sheet', () => {
     const h = await harness(configured({ mic: 'glasses' }))
     const lifetime = new AbortController()
     Object.defineProperty(h.controller, 'startSignal', { get: () => lifetime.signal })
-    const update = h.env.store.update
-    vi.spyOn(h.env.store, 'update').mockImplementationOnce(async (change) => {
-      await update(change)
+    const save = h.env.store.saveMic
+    vi.spyOn(h.env.store, 'saveMic').mockImplementationOnce(async (...args) => {
+      await save(...args)
       lifetime.abort()
     })
     expect(await startFromPhone(h.env, 'conversation', 'phone')).toBe(false)
