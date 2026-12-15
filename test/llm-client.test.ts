@@ -921,3 +921,65 @@ describe('AI per use (SPEC §8.1)', () => {
     expect(f.seen[3]?.body.reasoning_effort).toBe('low')
   })
 })
+
+it.each(['chat', 'responses'] as const)(
+  'history uses unconfirmed effort once and shares rejection memory (%s)',
+  async (apiStyle) => {
+    const settings = settingsWith({ presetId: 'openai', apiStyle })
+    const rejected = vi.fn()
+    const f = fakeFetch(() =>
+      f.calls() === 1
+        ? json({ error: { message: 'unsupported reasoning effort' } }, 400)
+        : apiStyle === 'chat'
+          ? chatOk('ok')
+          : json({ status: 'completed', output_text: 'ok' }),
+    )
+    const t = createLlmTransport(() => settings, { fetch: f.fn })
+    const call = { ...textCall, use: 'actions', singleAttempt: 'history', onHistoryEffortRejected: rejected } as const
+    await expect(t.complete(call, never())).rejects.toMatchObject({ reason: 'badRequest' })
+    expect(f.calls()).toBe(1)
+    expect(rejected).toHaveBeenCalledOnce()
+    expect(f.fn).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ redirect: 'error' }))
+    const key = apiStyle === 'chat' ? 'reasoning_effort' : 'reasoning'
+    expect(f.seen[0]?.body).toHaveProperty(key)
+    expect(await t.complete(call, never())).toBe('ok')
+    expect(f.seen[1]?.body).not.toHaveProperty(key)
+  },
+)
+it.each(['length', 'content_filter', null])('history rejects unfinished chat %s', async (finish_reason) => {
+  const f = fakeFetch(() => json({ choices: [{ finish_reason, message: { content: '{"sources":[1]}' } }] }))
+  const settings = settingsWith({ presetId: 'openai', apiStyle: 'chat' })
+  await expect(
+    createLlmTransport(() => settings, { fetch: f.fn }).complete({ ...textCall, singleAttempt: 'history' }, never()),
+  ).rejects.toMatchObject({ reason: 'invalid' })
+  expect(f.calls()).toBe(1)
+})
+
+it.each([
+  { output_text: '{"sources":[1]}' },
+  { status: 'incomplete', output_text: '{"sources":[1]}' },
+  {
+    status: 'completed',
+    output: [
+      {
+        type: 'message',
+        status: 'completed',
+        content: [{ type: 'refusal' }, { type: 'output_text', text: '{"sources":[1]}' }],
+      },
+    ],
+  },
+  {
+    status: 'completed',
+    output: [
+      { type: 'function_call' },
+      { type: 'message', status: 'completed', content: [{ type: 'output_text', text: '{"sources":[1]}' }] },
+    ],
+  },
+])('history rejects missing completion, incomplete, refusal and tool responses %#', async (body) => {
+  const f = fakeFetch(() => json(body))
+  const settings = settingsWith({ presetId: 'openai', apiStyle: 'responses' })
+  await expect(
+    createLlmTransport(() => settings, { fetch: f.fn }).complete({ ...textCall, singleAttempt: 'history' }, never()),
+  ).rejects.toMatchObject({ reason: 'invalid' })
+  expect(f.calls()).toBe(1)
+})

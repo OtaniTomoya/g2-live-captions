@@ -38,7 +38,8 @@ export interface LlmCall {
   readonly user: string
   readonly maxTokens: number
   /** End minutes must never resend the same speech (§18.2). */
-  readonly singleAttempt?: boolean
+  readonly singleAttempt?: boolean | 'history'
+  readonly onHistoryEffortRejected?: () => void
   /** Structured output (cue requests). Used as json_schema / json_object per the record's setting. */
   readonly schema?: { readonly name: string; readonly zod: ZodType } | undefined
 }
@@ -278,7 +279,7 @@ function unfinishedChat(
 
 const unfinished = (status: unknown) => status != null && status !== 'completed'
 
-async function completionText(response: Response, style: LlmApiStyle, kind: LlmKind): Promise<string> {
+async function completionText(response: Response, style: LlmApiStyle, kind: LlmKind, history = false): Promise<string> {
   // Read under send()'s deadline. A failed read is a transport error, not a bad reply.
   const body = await response.text()
   let json: unknown
@@ -289,7 +290,7 @@ async function completionText(response: Response, style: LlmApiStyle, kind: LlmK
   }
   // A partial reply proves reachability, but must never retire speech from a summary or minutes job.
   const checked = (text: string, incomplete: boolean) => {
-    if (kind === 'summary' && incomplete && text.trim()) throw new LlmError('invalid')
+    if ((history && incomplete) || (kind === 'summary' && incomplete && text.trim())) throw new LlmError('invalid')
     return text
   }
   if (style === 'chat') {
@@ -299,10 +300,13 @@ async function completionText(response: Response, style: LlmApiStyle, kind: LlmK
     if (!choice) return ''
     const { message, finish_reason: finish } = choice
     const incomplete = choice.error != null || unfinishedChat(finish, message)
+    if (history && (finish !== 'stop' || reply.data.choices.length !== 1)) throw new LlmError('invalid')
     return checked(message.content ?? '', incomplete)
   }
   const reply = ResponseReply.safeParse(json)
   if (!reply.success) throw new LlmError('invalid')
+  if (history && (reply.data.status !== 'completed' || reply.data.output?.some((item) => toolOutput(item.type))))
+    throw new LlmError('invalid')
   let incomplete = unfinished(reply.data.status) || reply.data.incomplete_details != null
   // Compatible endpoints may return just the pre-joined string.
   if (!reply.data.output) {
@@ -414,7 +418,9 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
       const memory = effortMemory
       const summaryKey = r.apiStyle + effortKey
       const unconfirmed =
-        call.singleAttempt && !isReducedEffort(r.reasoningEffort) && !memory.confirmed.get(r.endpoint)?.has(summaryKey)
+        call.singleAttempt === true &&
+        !isReducedEffort(r.reasoningEffort) &&
+        !memory.confirmed.get(r.endpoint)?.has(summaryKey)
       const effort =
         unconfirmed || memory.rejected.has(effortKey) ? {} : reasoningParams(origin, r.apiStyle, r.reasoningEffort)
       const sentEffort = Object.keys(effort).length > 0
@@ -437,6 +443,7 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
           if (!sentEffort || !rejectsEffort(e) || signal.aborted) throw e
           memory.rejected.add(effortKey)
           opts.onEffortUnsupported?.()
+          if (call.singleAttempt === 'history') call.onHistoryEffortRejected?.()
           if (call.singleAttempt) throw e
           return await abortable(make({}), signal)
         }
@@ -461,7 +468,7 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
         if (onText === null) {
           return await send(async (x) => {
             const response = await client.responses.create({ ...body, ...x, stream: false }, reqOpts).asResponse()
-            return completionText(response, 'responses', call.kind)
+            return completionText(response, 'responses', call.kind, call.singleAttempt === 'history')
           })
         }
         const stream = await send((x) => client.responses.create({ ...body, ...x, stream: true }, reqOpts))
@@ -518,7 +525,7 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
       if (onText === null) {
         return await send(async (x) => {
           const response = await client.chat.completions.create({ ...body, ...x, stream: false }, reqOpts).asResponse()
-          return completionText(response, 'chat', call.kind)
+          return completionText(response, 'chat', call.kind, call.singleAttempt === 'history')
         })
       }
       const stream = await send((x) => client.chat.completions.create({ ...body, ...x, stream: true }, reqOpts))

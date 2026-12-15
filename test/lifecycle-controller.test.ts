@@ -5,6 +5,7 @@ import { PAGE_WAIT_MS } from '../src/audio/input'
 import { activeStt, deleteRecord, putRecord, type Settings } from '../src/config'
 import { AppDB, type CueRow, localDay, type MinuteRow, type SegmentRow } from '../src/db'
 import { CONTAINER_ID } from '../src/glasses/layout'
+import { lookup } from '../src/history'
 import {
   CHECKPOINT_MS,
   HEARTBEAT_MS,
@@ -4360,4 +4361,28 @@ describe('live minutes (SPEC §18)', () => {
     await settle()
     expect([...calls, ...shortCalls].filter((c) => c.kind === 'summary')).toHaveLength(0)
   })
+})
+
+it('keeps history questions out of live accounting and refuses concurrent dispatch', async () => {
+  const env = setup()
+  await startPhone(env)
+  await env.db.sessions.add({ ...session('saved'), endedAt: 100 })
+  await env.db.segments.add({ sessionId: 'saved', at: 1, speaker: 'self', text: '練習の開始は朝九時' })
+  const signal = new AbortController().signal
+  const { hits } = await done(lookup(env.db, '練習', signal))
+  env.transport.replies.push('{"sources":[1]}')
+  const first = env.c.askHistory('練習', hits, signal)
+  expect((await env.c.askHistory('練習', hits, signal)).sources).toBeUndefined()
+  expect((await done(first)).sources?.[0]?.text).toContain('九時')
+  expect(env.live()?.llmCalls).toBe(0)
+  expect(env.transport.calls).toHaveLength(1)
+})
+it('excludes full deletion until the history request settles', async () => {
+  const { c } = setup()
+  const question = c.askHistory('練習', [], new AbortController().signal)
+  expect(c.holdStarts()).toBeNull()
+  await question
+  const release = c.holdStarts()
+  expect(release).toBeTypeOf('function')
+  release?.()
 })

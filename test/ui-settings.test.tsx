@@ -1139,6 +1139,7 @@ describe('費用上限 / データ削除 / 外観', () => {
     try {
       await click($('[data-testid=delete-all]'))
       expect(h.overlays.toasts.at(-1)?.message).toContain('会話の保存')
+      expect(h.overlays.toasts.at(-1)?.message).toContain('履歴への質問')
       expect(await h.db.deletion.count()).toBe(0)
     } finally {
       release?.()

@@ -16,8 +16,10 @@ export interface Passage {
   ids: number[]
   inferred: boolean
   score: number
+  beforeId?: number
   before?: string
   after?: string
+  following?: Pick<Passage, 'text' | 'at' | 'label'>
 }
 
 const normalize = (s: string) =>
@@ -120,10 +122,9 @@ async function* rows<T extends Entry>(table: EntityTable<T, 'id'>, sid: string, 
   }
 }
 const speaker = { self: '自分', other: '相手', unknown: '話者不明' }
-function adjacent(a: SegmentRow, b: SegmentRow, s: SessionRow) {
+function nearby(a: SegmentRow, b: SegmentRow, s: SessionRow) {
   return (
-    a.speaker !== 'unknown' &&
-    a.speaker === b.speaker &&
+    b.at >= a.at &&
     b.at - a.at <= 15000 &&
     !s.saveIncomplete &&
     (s.gaps.length < 100 || a.at > (s.gaps[0]?.to ?? Infinity)) &&
@@ -131,8 +132,11 @@ function adjacent(a: SegmentRow, b: SegmentRow, s: SessionRow) {
   )
 }
 
+export const eligibleSpeech = (h: Passage) =>
+  h.kind === 'speech' && !h.inferred && h.score >= 0.95 && !h.source.saveIncomplete
 export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
   const hits: Passage[] = []
+  const candidates: Passage[] = []
   let incomplete = false
   const trimmed = query.trim()
   if (!trimmed || Array.from(trimmed).length > 500) throw new RangeError()
@@ -175,11 +179,12 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
         text: string,
         ids: number[],
         rank = score(text),
-        context: Pick<Passage, 'before' | 'after'> = {},
+        context: Pick<Passage, 'beforeId' | 'before' | 'after' | 'following'> = {},
       ) {
         if (!rank) return
         const inferred = kind === 'speech' && !score(text)
-        hits.push({ inferred, gaps: gapKey, source, kind, label, at, text, ids, score: rank, ...context })
+        const hit = { inferred, gaps: gapKey, source, kind, label, at, text, ids, score: rank, ...context }
+        hits.push(hit)
         hits.sort(
           (a, b) =>
             Number(a.inferred) - Number(b.inferred) ||
@@ -188,6 +193,7 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
             b.at - a.at,
         )
         if (hits.length > 50) hits.pop()
+        return hit
       }
       add(
         'metadata',
@@ -202,8 +208,39 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
       type Final = SegmentRow & { id: number }
       let before: Final | undefined
       let previous: Final | undefined
-      let covered = false
-      function emit(row: Final, next?: Final) {
+      let covered: Passage | undefined
+      let withAfter: Passage | undefined
+      // Finish context before counting sources, independently of the 50 visible hits.
+      let lastAfterId: number | undefined
+      function collect(hit: Passage, afterId?: number) {
+        if (candidates.length >= 4 || !eligibleSpeech(hit)) return
+        const last = candidates.at(-1)
+        if (
+          last &&
+          last.source === source &&
+          hit.beforeId !== undefined &&
+          (hit.beforeId === last.ids.at(-1) || hit.beforeId === lastAfterId) &&
+          Array.from(last.text).length <= 1200
+        ) {
+          // Adjacent hits share two finals. With one intervening final, retain it once.
+          const bridge = hit.beforeId === lastAfterId ? [hit.beforeId] : []
+          const text = bridge.length ? [last.text, hit.before, hit.text] : [last.text, hit.text]
+          const merged = { ...last, ids: [...last.ids, ...bridge, ...hit.ids], text: text.join('\n') }
+          delete merged.after
+          if (hit.after !== undefined) merged.after = hit.after
+          if (hit.following) merged.following = hit.following
+          candidates[candidates.length - 1] = merged
+        } else candidates.push(hit)
+        lastAfterId = afterId
+      }
+      function emit(row: Final, next?: Final, separate?: Final) {
+        const following = separate && { text: separate.text, at: separate.at, label: speaker[separate.speaker] }
+        if (withAfter) {
+          if (following) withAfter.following = following
+          collect(withAfter, row.id)
+        }
+        withAfter = undefined
+        if (covered && following) covered.following = following
         const rank = score(row.text, true)
         const pair = next ? `${row.text}\n${next.text}` : ''
         const combined = next ? score(pair, true) : 0
@@ -214,21 +251,53 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
             ? combined > score(row.text) && combined > score(next.text)
             : combined > rank && combined > score(next.text, true))
         ) {
-          add('speech', speaker[row.speaker], row.at, pair, [row.id, next.id], combined)
-          covered = true
+          // The second pair begins on the last final of the first one.
+          if (
+            covered &&
+            eligibleSpeech(covered) &&
+            combined >= 0.95 &&
+            score(pair) &&
+            Array.from(covered.text).length <= 1200
+          ) {
+            covered.ids.push(next.id)
+            covered.text += '\n' + next.text
+            return
+          }
+          if (covered) {
+            covered.after = next.text
+            withAfter = covered
+          }
+          covered = add(
+            'speech',
+            speaker[row.speaker],
+            row.at,
+            pair,
+            [row.id, next.id],
+            combined,
+            before ? { beforeId: before.id, before: before.text } : {},
+          )
           return
         }
-        if (rank && !covered) {
-          add('speech', speaker[row.speaker], row.at, row.text, [row.id], rank, {
-            ...(before ? { before: before.text } : {}),
-            ...(next ? { after: next.text } : {}),
-          })
+        if (covered && next) {
+          covered.after = next.text
+          withAfter = covered
         }
-        covered = false
+        if (covered && !next) collect(covered)
+        if (rank && !covered) {
+          const hit = add('speech', speaker[row.speaker], row.at, row.text, [row.id], rank, {
+            ...(before ? { beforeId: before.id, before: before.text } : {}),
+            ...(next ? { after: next.text } : {}),
+            ...(following ? { following } : {}),
+          })
+          if (next) withAfter = hit
+          else if (hit) collect(hit)
+        }
+        covered = undefined
       }
       for await (const row of rows(db.segments, id, signal)) {
-        const linked = previous && adjacent(previous, row, s)
-        if (previous) emit(previous, linked ? row : undefined)
+        const close = previous && nearby(previous, row, s)
+        const linked = previous && close && previous.speaker !== 'unknown' && previous.speaker === row.speaker
+        if (previous) emit(previous, linked ? row : undefined, close && !linked ? row : undefined)
         before = linked ? previous : undefined
         previous = row
       }
@@ -247,7 +316,7 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
     }
   }
   await check()
-  return { hits, incomplete }
+  return { hits, incomplete, candidates }
 }
 
 // Stored transcript, cue and minute rows are append-only until their session is deleted.

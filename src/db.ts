@@ -363,6 +363,7 @@ export function validCallCount(count: number): boolean {
 }
 
 interface ReservationChecks {
+  readonly historySources?: () => Promise<boolean>
   readonly validate?: () => void
   /** Only live AI requests have a session budget. A null id keeps its count in memory. */
   readonly session?: { id: string | null; calls: number; cap: () => number }
@@ -374,17 +375,22 @@ export async function takeDailyCall(
   now: () => number,
   cap: () => number,
   signal?: AbortSignal,
-  { validate, session }: ReservationChecks = {},
+  { validate, session, historySources }: ReservationChecks = {},
 ): Promise<{ ok: boolean; row: UsageRow; sessionCalls?: number }> {
   const check = () => {
     signal?.throwIfAborted()
     validate?.()
   }
   const id = session?.id ?? null
-  const tables = id === null ? [db.usage] : [db.usage, db.sessions]
+  const tables = historySources
+    ? [db.usage, db.sessions, db.deletion]
+    : id === null
+      ? [db.usage]
+      : [db.usage, db.sessions]
   const attempt = () =>
     db.transaction('rw', tables, async () => {
       check()
+      if (historySources && !(await historySources())) throw new Error('history changed')
       const cur = await usageOn(db, now())
       let calls = session?.calls ?? 0
       if (session && !validCallCount(session.calls)) throw new Error('Invalid session usage')
