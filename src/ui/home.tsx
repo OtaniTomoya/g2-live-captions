@@ -2,7 +2,7 @@ import { useEffect, useState } from 'preact/hooks'
 import { conversationSetupMessages, conversationUse, type MicSource } from '../config'
 import { allModes, CAPTIONS_ONLY, CAPTIONS_ONLY_DETAIL, CAPTIONS_ONLY_ID, groupModes, isCaptionsOnly } from '../modes'
 import { REFUSAL } from '../status'
-import { canRetryClose, evValue, MicCloseCard, Page, WarnCard } from './common'
+import { canRetryClose, evValue, MicCloseCard, Page, useLocalZone, WarnCard } from './common'
 import type { LiveSession } from './controller'
 import { type Env, errorText, useController, useData, useEnv } from './env'
 import { fmtClock, fmtDateTime } from './format'
@@ -227,6 +227,7 @@ export function LiveBanner({ live }: { live: LiveSession }) {
 
 /** Paused / Interrupted card (I-138, SPEC §10): 再開 / 終了. */
 export function ResumeCard({ live }: { live: LiveSession }) {
+  const zone = useLocalZone()
   const env = useEnv()
   const interrupted = live.phase === 'interrupted'
   const end = () => endFromPhone(env, live.id)
@@ -242,7 +243,7 @@ export function ResumeCard({ live }: { live: LiveSession }) {
         {live.mode.name}
       </div>
       <div class="lens-sub">
-        {fmtDateTime(live.startedAt)} に開始
+        {fmtDateTime(live.startedAt, zone)} に開始
         {interrupted ? '。アプリが閉じられたため止まっています' : ''}
       </div>
       {!isCaptionsOnly(live.mode) ? (

@@ -934,9 +934,14 @@ describe('session export (SPEC §11, Q14)', () => {
     expect($('[data-testid=rename]').textContent).toContain('先に保存')
   })
 
-  it.each([true, false])(
-    'reports a late rename failure after Back unless screens were erased, erase=%s',
-    async (erase) => {
+  it.each([
+    [false, false],
+    [false, true],
+    [true, false],
+    [true, true],
+  ] as const)(
+    'reports a late rename failure after Back unless screens were erased, erase=%s conflict=%s',
+    async (erase, conflict) => {
       const h = await openDetail()
       await vi.waitFor(() => expect($('[data-testid=rename]')).toBeTruthy())
       await click($('[data-testid=rename]'))
@@ -944,8 +949,8 @@ describe('session export (SPEC §11, Q14)', () => {
       let fail!: () => void
       vi.spyOn(h.store, 'renameSession').mockImplementationOnce(
         () =>
-          new Promise((_, reject) => {
-            fail = () => reject(new Error('secret'))
+          new Promise<boolean>((resolve, reject) => {
+            fail = () => (conflict ? resolve(false) : reject(new Error('secret')))
           }),
       )
       await click($('[data-testid=save-title]'))
@@ -954,9 +959,44 @@ describe('session export (SPEC §11, Q14)', () => {
       await settle()
       fail()
       await settle()
-      expect(h.overlays.toasts.some((t) => t.message.includes('会話名を保存できませんでした'))).toBe(!erase)
+      const notice = conflict ? '会話が変更されました' : '会話名を保存できませんでした'
+      expect(h.overlays.toasts.some((t) => t.message.includes(notice))).toBe(!erase)
     },
   )
+  it('does not restore a removed filter when the same mode is used again', async () => {
+    const h = await savedConversation()
+    const [row] = await listSessions(h.db)
+    if (!row) throw new Error('missing')
+    await click($('[data-filter=conversation]'))
+    await h.store.deleteSession(row.id)
+    await vi.waitFor(() => expect($('[data-testid=sessions-empty]')).toBeTruthy())
+    await h.db.sessions.add({ ...row, id: 'next' })
+    await h.store.refreshSessions()
+    await vi.waitFor(() => expect($('[data-testid=all-modes]').getAttribute('aria-pressed')).toBe('true'))
+  })
+  it('rebuilds session dates and search on a time zone change', async () => {
+    const original = Intl.DateTimeFormat().resolvedOptions()
+    const zone = vi
+      .spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions')
+      .mockReturnValue({ ...original, timeZone: 'Asia/Tokyo' })
+    try {
+      const h = await savedConversation()
+      await input($('[data-testid=session-search]'), '01/01')
+      expect($('[data-session=s1]').textContent).toContain('1970年1月1日')
+      await click($('[data-session=s1]'))
+      await vi.waitFor(() => expect(top().textContent).toContain('1970年1月1日'))
+      zone.mockReturnValue({ ...original, timeZone: 'America/Los_Angeles' })
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.waitFor(() => expect(top().textContent).toContain('1969年12月31日'))
+      h.env.nav.pop()
+      await settle()
+      expect(top().textContent).toContain('条件に合う会話はありません')
+      await input($('[data-testid=session-search]'), '12/31')
+      expect($('[data-session=s1]').textContent).toContain('1969年12月31日')
+    } finally {
+      zone.mockRestore()
+    }
+  })
   it('retains search and mode selection when a refresh needs a retry', async () => {
     const h = await savedConversation()
     await input($('[data-testid=session-search]'), '一致しない名前')
@@ -977,6 +1017,10 @@ describe('session export (SPEC §11, Q14)', () => {
     const at = new Date(2025, 11, 15, 13, 20).getTime()
     await h.db.sessions.update('s1', { startedAt: at, endedAt: at + 1000 })
     await h.store.refreshSessions()
+    await input($('[data-testid=session-search]'), '2/1')
+    expect(top().textContent).toContain('条件に合う会話はありません')
+    await input($('[data-testid=session-search]'), '１２／１５')
+    expect($('[data-session=s1]').textContent).toContain('2025年12月15日')
     await input($('[data-testid=session-search]'), '１２月１５日')
     expect($('[data-session=s1]').textContent).toContain('2025年12月15日')
     await click($('[data-session=s1]'))

@@ -92,8 +92,9 @@ export function fmtTime(at: number): string {
   return new Date(at).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })
 }
 
-export function fmtDateTime(at: number): string {
+export function fmtDateTime(at: number, timeZone?: string): string {
   return new Date(at).toLocaleString('ja-JP', {
+    timeZone,
     month: 'numeric',
     day: 'numeric',
     weekday: 'short',

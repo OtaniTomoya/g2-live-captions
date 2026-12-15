@@ -9,7 +9,7 @@ import {
   validCallCount,
   validSessionTitle,
 } from '../db'
-import { evValue, Page, WarnCard } from './common'
+import { evValue, Page, useLocalZone, WarnCard } from './common'
 import { useData, useEnv } from './env'
 import {
   cueTag,
@@ -72,14 +72,24 @@ export function SessionsPage() {
   )
 }
 
-const sessionDate = new Intl.DateTimeFormat('ja-JP', {
-  year: 'numeric',
-  month: 'long',
-  day: 'numeric',
-  weekday: 'short',
-  hour: '2-digit',
-  minute: '2-digit',
-})
+function useSessionDates() {
+  const timeZone = useLocalZone()
+  return useMemo(
+    () => ({
+      md: new Intl.DateTimeFormat('ja-JP', { timeZone, month: 'numeric', day: 'numeric' }),
+      long: new Intl.DateTimeFormat('ja-JP', {
+        timeZone,
+        year: 'numeric',
+        month: 'long',
+        day: 'numeric',
+        weekday: 'short',
+        hour: '2-digit',
+        minute: '2-digit',
+      }),
+    }),
+    [timeZone],
+  )
+}
 
 const searchKey = (text: string) => text.normalize('NFKC').trim().toLowerCase()
 
@@ -98,6 +108,7 @@ function SessionLibrary({
 }) {
   const env = useEnv()
   const { query, setQuery, filter, setFilter } = filters
+  const dates = useSessionDates()
   const { modes: configured } = useData()
   const { modes, entries } = useMemo(() => {
     const names = new Map(configured.map((m) => [m.id, m.name]))
@@ -122,18 +133,27 @@ function SessionLibrary({
       modes.set(id, `${name}（${n}）`)
     }
     const entries = sessions.map((row) => {
-      const date = sessionDate.format(row.startedAt)
-      return { row, date, key: [row.title ?? '', row.modeName, modes.get(row.modeId) ?? '', date].map(searchKey) }
+      const date = dates.long.format(row.startedAt)
+      return {
+        row,
+        date,
+        md: dates.md.format(row.startedAt),
+        key: [row.title ?? '', row.modeName, modes.get(row.modeId) ?? '', date].map(searchKey),
+      }
     })
     return { modes, entries }
-  }, [sessions, configured])
+  }, [sessions, configured, dates])
   const active = filter !== null && modes.has(filter) ? filter : null
   useLayoutEffect(() => {
     if (active !== filter) setFilter(null)
   }, [active, filter])
   const needle = searchKey(query)
   const counts = new Map<string, number>()
-  const matches = entries.filter(({ key }) => !needle || key.some((value) => value.includes(needle)))
+  const parts = /^([0-9]{1,2})\/([0-9]{1,2})$/.exec(needle)
+  const md = parts ? `${Number(parts[1])}/${Number(parts[2])}` : null
+  const matches = entries.filter(
+    ({ key, md: day }) => !needle || day === md || key.some((value) => value.includes(needle)),
+  )
   const visible = new Map<string, typeof entries>()
   for (const entry of matches) {
     const { row } = entry
@@ -335,6 +355,7 @@ export const EXPORT_ERROR = {
 export function SessionDetailPage({ id }: { id: string }) {
   const env = useEnv()
   // A confirmed deletion belongs to this page, even if its live read is retried.
+  const dates = useSessionDates()
   const page = useMemo(() => ({ id, mounted: true }), [id])
   useLayoutEffect(() => {
     return () => {
@@ -449,7 +470,7 @@ export function SessionDetailPage({ id }: { id: string }) {
         <SessionTitle session={s} read={read} />
         <ion-item>
           <ion-label>開始</ion-label>
-          <ion-note slot="end">{sessionDate.format(s.startedAt)}</ion-note>
+          <ion-note slot="end">{dates.long.format(s.startedAt)}</ion-note>
         </ion-item>
         <ion-item>
           <ion-label>長さ</ion-label>
