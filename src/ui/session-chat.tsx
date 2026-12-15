@@ -237,7 +237,8 @@ function Panel({ session, segments }: Props) {
                         : (provider?.label || '既定のAI') + '　' + provider?.model + '　最大' + counts[mode] + '回'}
               </Hint>
               <Hint>
-                質問は1,000文字以内です。絵文字などは複数文字分になります。入力した内容、直近{context.length}
+                {mode === 'edit' ? '訂正依頼' : '質問'}
+                は1,000文字以内です。絵文字などは複数文字分になります。入力した内容、直近{context.length}
                 件のやり取り、発言をAIに送ります。
                 {mode === 'edit'
                   ? 'AIは個別の訂正案を出します。すべての一致を直すには「一括置換」を選んでください。'

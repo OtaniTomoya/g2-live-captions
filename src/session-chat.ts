@@ -39,14 +39,15 @@ export const verifyAnswer =
 
 function textChange(row: SegmentRow, turn: number, text: string, count: number): Change {
   const editedText = correction.parse(text)
-  if (!row.id || editedText === (row.editedText ?? row.text)) throw new Error('unchanged')
+  if (!row.id) throw new Error('missing id')
+  if (editedText === (row.editedText ?? row.text)) throw new ReplacementError(turn, 'unchanged')
   return { turn, count, edit: { id: row.id, participantId: row.participantId, editedText } }
 }
 
 export class ReplacementError extends Error {
   constructor(
     readonly turn: number,
-    readonly reason: 'overlap' | 'invalid',
+    readonly reason: 'overlap' | 'invalid' | 'unchanged',
   ) {
     super(reason)
   }
@@ -75,7 +76,8 @@ export function replaceEvery(rows: SegmentRow[], before: string, after: string) 
           count,
         ),
       )
-    } catch {
+    } catch (error) {
+      if (error instanceof ReplacementError) throw error
       throw new ReplacementError(i + 1, 'invalid')
     }
   }

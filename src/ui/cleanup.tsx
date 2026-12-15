@@ -56,7 +56,7 @@ export function useCleanup(
     }
   }, [changes, people, locked])
   const tooLong = before.length > 500 || after.length > 500
-  function preview(terms: boolean) {
+  function preview(terms: boolean, english = false) {
     if (locked) return
     reset()
     try {
@@ -64,7 +64,7 @@ export function useCleanup(
         if (!row.id) throw new Error('missing row')
         return { ...row, ...changes.get(row.id) }
       })
-      const list = suggestions(source, terms ? { before, after } : undefined)
+      const list = suggestions(source, terms ? { before, after } : undefined, english)
       show(list)
       report(list.length ? `${list.length}件の候補があります。変更する発言を選んでください。` : '候補はありません。')
     } catch (error) {
@@ -74,8 +74,10 @@ export function useCleanup(
               error.turn +
               (error.reason === 'overlap'
                 ? 'で一致箇所が重なります。用語を変更してください。'
-                : 'の変更後の本文を確認してください。空欄や改行は使えず、上限は2,000文字です。')
-          : '変更前と変更後には、目に見える文字を入力してください。',
+                : error.reason === 'unchanged'
+                  ? 'は前後の空白を除くと本文が変わりません。'
+                  : 'の変更後の本文を確認してください。空欄や改行は使えず、上限は2,000文字です。')
+          : '変更前と変更後には、文字化けのない、目に見える文字を入力してください。',
       )
     }
   }
@@ -114,7 +116,10 @@ export function useCleanup(
       <ion-list inset={true}>
         <ion-item-divider>文字起こしを整理</ion-item-divider>
         <ion-item button={true} disabled={locked} data-testid="cleanup-fillers" onClick={() => preview(false)}>
-          「えーと」などの候補を探す
+          「えーと」など日本語の候補を探す
+        </ion-item>
+        <ion-item button={true} disabled={locked} data-testid="cleanup-english" onClick={() => preview(false, true)}>
+          英語の「um」「uh」なども含めて探す
         </ion-item>
         <ion-item>
           <ion-input
@@ -152,7 +157,7 @@ export function useCleanup(
         </ion-item>
       </ion-list>
       <Hint>
-        端末内で全発言を調べます。用語は各500文字以内（絵文字などは複数文字分）で、単語の一部でも完全に一致した箇所をすべて置き換えます。
+        端末内で全発言を調べます。英語の候補にはほかの言語の単語も含まれる場合があります。用語は各500文字以内（絵文字などは複数文字分）で、単語の一部でも完全に一致した箇所をすべて置き換えます。
       </Hint>
       {tooLong && (
         <Hint>

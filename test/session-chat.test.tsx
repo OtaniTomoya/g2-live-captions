@@ -452,3 +452,15 @@ it.each(['が', '👩‍💻', '😀'])(
     expect(messageSchema.safeParse(full + full + 'a').success).toBe(false)
   },
 )
+it.each(['ask', 'edit'])('counts trimmed UTF-16 units in the %s form', async (mode) => {
+  const { open } = await setup()
+  await open()
+  await choose(mode)
+  expect(panel()).toContain(mode === 'ask' ? '質問は1,000文字' : '訂正依頼は1,000文字')
+  await input(el('input'), '　' + '😀'.repeat(500) + ' ')
+  expect(panel()).not.toContain('1,000文字以内で入力してください')
+  expect(el('send').hasAttribute('disabled')).toBe(false)
+  await input(el('input'), '😀'.repeat(501))
+  expect(panel()).toContain('1,000文字以内で入力してください')
+  expect(el('send').hasAttribute('disabled')).toBe(true)
+})

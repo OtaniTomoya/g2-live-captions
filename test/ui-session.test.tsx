@@ -1275,6 +1275,27 @@ describe('session export (SPEC §11, Q14)', () => {
     await vi.waitFor(() => expect($('[data-text="0"]')).toBeTruthy())
     return h
   }
+  it('only includes English hesitations on request', async () => {
+    await editor()
+    await input($('[data-text="0"]'), 'OK, um,')
+    await click($('[data-testid=cleanup-fillers]'))
+    expect(top().querySelector('[data-clean]')).toBeNull()
+    await click($('[data-testid=cleanup-english]'))
+    expect($('[data-clean="0"]').textContent).toContain('変更後　OK')
+  })
+  it.each([
+    ['a'.repeat(2000), 'a', 'abc', '2,000文字'],
+    ['ab', 'b', 'b ', '変わりません'],
+    ['ab', 'b', 'x\ny', '改行'],
+  ])('identifies invalid replacements %#', async (text, before, after, reason) => {
+    await editor()
+    await input($('[data-text="1"]'), text)
+    await input($('[data-testid=cleanup-before]'), before)
+    await input($('[data-testid=cleanup-after]'), after)
+    await click($('[data-testid=cleanup-terms]'))
+    expect($('[role=status]').textContent).toContain('発言2')
+    expect($('[role=status]').textContent).toContain(reason)
+  })
   it('shows the failing turn for ambiguous terms without offering partial cleanup', async () => {
     await editor()
     await input($('[data-text="0"]'), 'ああ')
@@ -1391,6 +1412,8 @@ describe('session export (SPEC §11, Q14)', () => {
     expect(top().querySelectorAll('[data-clean]')).toHaveLength(20)
     await ion($('[data-clean="0"]'), 'ionChange', { checked: true })
     expect($('[data-clean="0"]').textContent).toContain('発言2　')
+    await click($('[data-testid=speech-next]'))
+    expect($('[data-speech="0"]').textContent).toContain('発言21')
     await click($('[data-testid=cleanup-next]'))
     expect($('[data-clean="20"]').textContent).toContain('発言22　')
     expect(top().querySelectorAll('[data-clean]')).toHaveLength(1)
