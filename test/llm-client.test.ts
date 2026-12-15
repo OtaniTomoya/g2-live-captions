@@ -1152,29 +1152,37 @@ it('distinguishes free cache from unknown cache and falls back only for exact st
   expect(priceFor(base, { ...model, model: model.model + '-proxy' })).toBeNull()
 })
 
-it.each([
-  ['auto', 'default', true],
-  ['auto', 'auto', false],
-  ['auto', undefined, false],
-  ['auto', 'priority', false],
-  ['flex', 'default', false],
-] as const)('resolves tentative Responses tier %s only with final standard tier %s', async (initial, final, priced) => {
-  const f = fakeFetch(() =>
-    sse([
-      { type: 'response.created', response: { service_tier: initial } },
-      { type: 'response.output_text.delta', delta: '文' },
-      {
-        type: 'response.completed',
-        response: { service_tier: final, usage: { input_tokens: 1000, output_tokens: 1000 } },
-      },
-    ]),
-  )
-  const t = createLlmTransport(
-    () => settingsWith({ presetId: 'openai', apiStyle: 'responses', model: 'gpt-4.1-mini' }),
-    { fetch: f.fn },
-  )
-  const settle = vi.fn(async () => {})
-  expect(await t.stream({ ...textCall, receipt: { settle } }, never(), () => {})).toBe('文')
-  if (priced) expect(settle).toHaveBeenCalledExactlyOnceWith(0.002)
-  else expect(settle).not.toHaveBeenCalled()
+describe.each(['chat', 'responses'] as const)('%s stream tier', (apiStyle) => {
+  it.each([
+    ['auto', 'default', true],
+    ['auto', 'auto', false],
+    ['auto', undefined, false],
+    ['auto', 'priority', false],
+    ['flex', 'default', false],
+  ] as const)('resolves tentative tier %s only with final standard tier %s', async (initial, final, priced) => {
+    const f = fakeFetch(() =>
+      sse(
+        apiStyle === 'chat'
+          ? [
+              { ...chunk('文'), service_tier: initial },
+              { choices: [], usage: { prompt_tokens: 1000, completion_tokens: 1000 }, service_tier: final },
+            ]
+          : [
+              { type: 'response.created', response: { service_tier: initial } },
+              { type: 'response.output_text.delta', delta: '文' },
+              {
+                type: 'response.completed',
+                response: { service_tier: final, usage: { input_tokens: 1000, output_tokens: 1000 } },
+              },
+            ],
+      ),
+    )
+    const t = createLlmTransport(() => settingsWith({ presetId: 'openai', apiStyle, model: 'gpt-4.1-mini' }), {
+      fetch: f.fn,
+    })
+    const settle = vi.fn(async () => {})
+    expect(await t.stream({ ...textCall, receipt: { settle } }, never(), () => {})).toBe('文')
+    if (priced) expect(settle).toHaveBeenCalledExactlyOnceWith(0.002)
+    else expect(settle).not.toHaveBeenCalled()
+  })
 })
