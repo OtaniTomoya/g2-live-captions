@@ -1873,7 +1873,7 @@ export class LifecycleController implements AppController {
   }
   makeDraft: MakeDraft = async (source, signal, progress) => {
     if (this.startHolds || this.disposed || this.drafting)
-      return { busy: false, message: '別の処理が終わってから作成してください。', spent: 0, total: 0 }
+      return { busy: false, message: '別の処理が終わってからもう一度お試しください。', spent: 0, total: 0 }
     const job = new AbortController()
     this.drafting = job
     try {

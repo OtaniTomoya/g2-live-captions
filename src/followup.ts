@@ -129,9 +129,9 @@ export async function makeDraft(
   try {
     if (!initial.display.showSupport) return result('設定で会話サポートをオンにしてください。')
     if (deps.savingAI?.()) return result('AI設定の保存が終わってから作成してください。')
-    const query = chat
-      ? { question: messageSchema.parse(chat.question), context: recentContext(chat.context) }
-      : undefined
+    if (chat && !messageSchema.safeParse(chat.question).success)
+      return result('質問や訂正の内容を1,000文字以内で入力してください。')
+    const query = chat ? { question: chat.question.trim(), context: recentContext(chat.context) } : undefined
     const pre = transport.preflight('actions')
     if (pre) return result(LLM_FAILURE_MESSAGE[pre])
     const detail = 'rows' in source ? null : await sessionDetail(db, source.sessionId)
@@ -189,7 +189,9 @@ export async function makeDraft(
             rejected = true
           },
           system:
-            (chat ? 'P番号は画面の話者番号です。例としてP2は話者2です。' : '') +
+            (chat
+              ? 'P番号は画面の話者番号です。回答ではP2は話者2のように表記し、selfは自分、otherは相手、?番号は話者不明と記し、内部記号は使わない。'
+              : '') +
             (editing
               ? editPrompt
               : (verifyPoints ? verificationPrompt : recapPrompt) +

@@ -12,7 +12,7 @@ import {
 } from '../session-chat'
 import { evValue, Hint } from './common'
 import { useData, useEnv } from './env'
-import { SPEAKER_LABEL } from './format'
+import { recapLabels, SPEAKER_LABEL } from './format'
 import { useOperation } from './recap'
 
 type Props = { session: SessionRow; segments: SegmentRow[] }
@@ -127,8 +127,11 @@ function Panel({ session, segments }: Props) {
       const result = await request({ sessionId: session.id, revision, chat }, signal, (spent, total) =>
         op.report('確認中です。AIの利用回数 ' + spent + ' / ' + total + '回'),
       )
-      notify(result.message + '　今回の利用回数 ' + result.spent + '回')
-      if (!active()) return
+      const valid = active()
+      const message =
+        !valid && (result.answer || result.changes) ? '処理を中止し、結果を破棄しました。' : result.message
+      notify(message + '　今回の利用回数 ' + result.spent + '回')
+      if (!valid) return
       if (result.answer) {
         const answer = result.answer.map((p) => p.text).join('\n')
         setMessages([...messages.slice(-11), { question: chat.question, answer, points: result.answer }])
@@ -157,14 +160,14 @@ function Panel({ session, segments }: Props) {
         }
         notify(
           status === 'expired'
-            ? '画面が切り替わったため保存できませんでした。'
+            ? '保存を中止しました。訂正は反映されていません。'
             : '会話が変更されたか、訂正内容が無効です。最新の発言を確認してください。',
         )
       } catch (error) {
         if (env.store.active())
           notify(
             error instanceof TranscriptExpired
-              ? '画面が切り替わったため保存できませんでした。'
+              ? '保存を中止しました。訂正は反映されていません。'
               : '訂正を保存できませんでした。',
           )
       }
@@ -185,7 +188,9 @@ function Panel({ session, segments }: Props) {
             <h2>{m.question}</h2>
             {m.points.map((p) => (
               <div>
-                <p>{p.text}</p>
+                <p>
+                  {recapLabels[p.kind]}　{p.text}
+                </p>
                 {p.sources.map((s) => (
                   <p>
                     {describe(s.turn)}「{s.quote}」
@@ -227,7 +232,9 @@ function Panel({ session, segments }: Props) {
                     ? 'AI設定を保存中です。'
                     : !ready
                       ? 'クイック操作用のAIとキーを設定してください。'
-                      : (provider?.label || '既定のAI') + '　' + provider?.model + '　最大' + counts[mode] + '回'}
+                      : !counts[mode]
+                        ? '質問や訂正に使える確定発言がありません。'
+                        : (provider?.label || '既定のAI') + '　' + provider?.model + '　最大' + counts[mode] + '回'}
               </Hint>
               <Hint>
                 入力した内容、直近{context.length}件のやり取り、発言をAIに送ります。
@@ -261,32 +268,33 @@ function Panel({ session, segments }: Props) {
               {mode === 'literal' && (before.length > 500 || after.length > 500) && (
                 <Hint>変更前と変更後はそれぞれ500文字以内で入力してください。</Hint>
               )}
-              {[first, second].map((set, i) => (
-                <ion-item>
-                  {mode === 'literal' ? (
-                    <ion-input
-                      data-testid={'chat-field-' + i}
-                      label={i ? '変更後' : '変更前'}
-                      value={i ? after : before}
-                      disabled={locked}
-                      onionInput={(e: Event) => set(evValue(e))}
-                    />
-                  ) : (
-                    <ion-select
-                      data-testid={'chat-person-' + i}
-                      label={i ? '2人目' : '1人目'}
-                      interface="popover"
-                      value={i ? after : before}
-                      disabled={locked}
-                      onionChange={(e: Event) => set(evValue(e))}
-                    >
-                      {assigned.map((p) => (
-                        <ion-select-option value={p.id}>{participantLabel(roster, p.id)}</ion-select-option>
-                      ))}
-                    </ion-select>
-                  )}
-                </ion-item>
-              ))}
+              {(mode === 'literal' || assigned.length >= 2) &&
+                [first, second].map((set, i) => (
+                  <ion-item>
+                    {mode === 'literal' ? (
+                      <ion-input
+                        data-testid={'chat-field-' + i}
+                        label={i ? '変更後' : '変更前'}
+                        value={i ? after : before}
+                        disabled={locked}
+                        onionInput={(e: Event) => set(evValue(e))}
+                      />
+                    ) : (
+                      <ion-select
+                        data-testid={'chat-person-' + i}
+                        label={i ? '2人目' : '1人目'}
+                        interface="popover"
+                        value={i ? after : before}
+                        disabled={locked}
+                        onionChange={(e: Event) => set(evValue(e))}
+                      >
+                        {assigned.map((p) => (
+                          <ion-select-option value={p.id}>{participantLabel(roster, p.id)}</ion-select-option>
+                        ))}
+                      </ion-select>
+                    )}
+                  </ion-item>
+                ))}
             </>
           )}
           <ion-button fill="clear" data-testid="chat-send" disabled={unavailable || locked} onClick={send}>
@@ -339,7 +347,7 @@ function Panel({ session, segments }: Props) {
           )}
           {page + pageSize < changes.length && (
             <ion-button fill="clear" onClick={() => move(page + pageSize)}>
-              次の変更
+              次の20件
             </ion-button>
           )}
           <ion-button data-testid="chat-apply" disabled={locked} onClick={apply}>

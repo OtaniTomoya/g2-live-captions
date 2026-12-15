@@ -58,6 +58,11 @@ it('deduplicates shared turns but rejects proposals outside the current window',
   const all = Array.from({ length: 201 }, (_, i) => row('田中です', i))
   const windows = planRecap(all).windows
   expect(windows).toHaveLength(2)
+  await expect(
+    proposeEdits(all, windows, async (speech) =>
+      edits({ ...item, turn: 200, after: speech[0]!.turn === 1 ? '甲' : '乙' }),
+    ),
+  ).rejects.toThrow()
   expect(await proposeEdits(all, windows, async () => edits({ ...item, turn: 200 }))).toEqual([
     { turn: 200, count: 1, edit: { id: 299, editedText: '佐藤です', participantId: undefined } },
   ])
@@ -123,13 +128,14 @@ it('answers and resolves follow-ups with verified speech only and clears exchang
   await click($('[data-testid=open-chat]'))
   expect(panel()).not.toContain('木曜です。')
 })
-it.each(['removed', 'revision', 'settings', 'conflict', 'invented', 'off', 'limit'])(
+it.each(['removed', 'erase', 'revision', 'settings', 'conflict', 'invented', 'off', 'limit'])(
   'does not publish after %s',
   async (reason) => {
     const { deps, db, transport, run } = await setup()
     if (reason === 'off') deps.getSettings().display.showSupport = false
     if (reason === 'limit') deps.getSettings().caps.dailyCalls = 1
     const spy = vi.spyOn(transport, 'complete').mockImplementationOnce(async () => {
+      if (reason === 'erase') await db.deletion.add({ scope: 'all', id: 'retry' })
       if (reason === 'removed') await db.sessions.delete('s')
       if (reason === 'revision') await db.sessions.update('s', { transcriptRevision: 2 })
       if (reason === 'settings') deps.getSettings.mockReturnValue({ ...deps.getSettings() })
@@ -256,7 +262,7 @@ it('allows only explicit local apply with support off, including after paginatio
   await input(el('field-1'), '佐藤')
   await click(el('send'))
   expect(panel()).toContain('24発言・24か所')
-  expect(panel()).toContain('次の変更')
+  expect(panel()).toContain('次の20件')
   expect((await db.segments.get(125))?.editedText).toBeUndefined()
   await click(el('apply'))
   await vi.waitFor(async () => expect((await db.segments.get(125))?.editedText).toBe('佐藤'))
@@ -314,9 +320,57 @@ it('reports an expired queued save once after closing the panel', async () => {
   await click($('[data-testid=open-chat]'))
   resume()
   await expect(pending.mock.results[0]!.value).resolves.toBe('expired')
-  expect(overlays.toasts.filter((t) => t.message.includes('保存できませんでした'))).toHaveLength(1)
+  expect(overlays.toasts.filter((t) => t.message.includes('保存を中止しました'))).toHaveLength(1)
   expect((await db.sessions.get('s'))?.transcriptRevision).toBe(1)
 })
 it('only replaces the exact width across all matches', () => {
   expect(replaceEvery([row('ＡAＡ', 0)], 'Ａ', 'B')[0]?.edit.editedText).toBe('BAB')
+})
+it('rejects an AI proposal exceeding the corrected turn limit', async () => {
+  const source = [row('a'.repeat(1999) + 'b', 0)]
+  await expect(
+    proposeEdits(source, planRecap(source).windows, async () => edits({ turn: 1, before: 'b', after: 'cc' })),
+  ).rejects.toThrow()
+})
+it('serializes competing swaps and restores the exact prior transcript on reversal', async () => {
+  const { db } = await setup()
+  const original = await db.segments.toArray()
+  const apply = (source: SegmentRow[], rev: number) =>
+    saveTranscript(
+      db,
+      's',
+      rev,
+      people,
+      swapAssignments(source, people[0]!.id, people[1]!.id).map((c) => c.edit),
+      () => true,
+    )
+  expect((await Promise.all([apply(original, 1), apply(original, 1)])).sort()).toEqual(['changed', 'saved'])
+  expect(await apply(await db.segments.toArray(), 2)).toBe('saved')
+  expect(await db.segments.toArray()).toEqual(original)
+})
+it('labels uncertain answers', async () => {
+  const { open, transport } = await setup()
+  await open()
+  transport.replies.push(reply().replace('decision', 'uncertain'), verdict())
+  await input(el('input'), '納品日は？')
+  await click(el('send'))
+  await vi.waitFor(() => expect(panel()).toContain('未確認　木曜です。'))
+})
+it('discards late success and still reports reserved calls on cancel', async () => {
+  const { open, env } = await setup()
+  let release = () => {}
+  const wait = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  env.controller.makeDraft = async () => {
+    await wait
+    return { busy: false, message: '発言と照合しました。', spent: 2, total: 2, answer: JSON.parse(reply()).points }
+  }
+  await open()
+  await input(el('input'), '納品日は？')
+  await click(el('send'))
+  await click(Array.from(top().querySelectorAll('ion-button')).find((b) => b.textContent.trim() === '中止')!)
+  release()
+  await vi.waitFor(() => expect(panel()).toContain('結果を破棄しました。　今回の利用回数 2回'))
+  expect(panel()).not.toContain('照合しました')
 })
