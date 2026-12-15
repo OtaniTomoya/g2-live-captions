@@ -2,7 +2,16 @@
 import 'fake-indexeddb/auto'
 import { describe, expect, it, vi } from 'vitest'
 import { activeLlm, type LlmRecord, putRecord, SETTINGS_STORAGE_KEY } from '../src/config'
-import { AppDB, appendCue, appendSegments, createSession, finalizeSession, listSessions } from '../src/db'
+import {
+  AppDB,
+  appendCue,
+  appendSegments,
+  createSession,
+  finalizeSession,
+  listSessions,
+  localDay,
+  takeDailyCall,
+} from '../src/db'
 import { actionMenuLabels, actionsMenu } from '../src/glasses/screen'
 import { LLM_EFFORT_UNSUPPORTED } from '../src/llm/check'
 import { BUILTIN_MODES, newCustomMode } from '../src/modes'
@@ -374,6 +383,25 @@ describe('設定 > モード', () => {
 })
 
 describe('費用上限 / データ削除 / 外観', () => {
+  it('I-147 shows the daily count while its price is unavailable and clears stale estimates', async () => {
+    const h = await harness()
+    const day = localDay(Date.now())
+    await h.db.usage.put({ day, llmCalls: 2, costUsd: 0 })
+    h.env.nav.selectTab('settings')
+    await settle()
+    await click($('[data-testid="nav-caps"]'))
+    const row = () => byText('AI費用（概算）', 'ion-label').closest('ion-item')?.textContent
+    await vi.waitFor(() => expect($('[data-testid="usage-today"]').textContent).toMatch(/^2 \/ /))
+    expect.soft(row()).toContain('確認できません')
+    expect.soft(top().textContent).not.toContain('$')
+    expect.soft(top().textContent).toContain('各サービス')
+    await h.db.usage.put({ day, llmCalls: 2, costUsd: 0.001 })
+    await vi.waitFor(() => expect(row()).toContain('$0.01未満'))
+    await takeDailyCall(h.db, Date.now, () => 3)
+    await vi.waitFor(() => expect($('[data-testid="usage-today"]').textContent).toMatch(/^3 \/ /))
+    expect(row()).toContain('確認できません')
+  })
+
   it('shows an unavailable usage counter without displaying a storage exception', async () => {
     const h = await harness()
     h.env.nav.selectTab('settings')

@@ -579,7 +579,7 @@ export class LifecycleController implements AppController {
       noAudio: mic.kind === 'noAudio',
       micError: this.micFailureOf(mic, run.mic),
       llmCalls: run.llmCalls,
-      costUsd: 0,
+      costUsd: null,
       persisted: run.persisted,
     }
   }
@@ -767,7 +767,7 @@ export class LifecycleController implements AppController {
           state: stateOf(run),
           gaps: [],
           llmCalls: 0,
-          costUsd: 0,
+          costUsd: null,
         })
         return true
       })
@@ -1416,7 +1416,7 @@ export class LifecycleController implements AppController {
           await appendMinutes(this.d.db, minutes)
           minutesAppended = true
         }
-        if (dirty) await checkpoint(this.d.db, run.id, { state, gaps, llmCalls, costUsd: 0 }, at)
+        if (dirty) await checkpoint(this.d.db, run.id, { state, gaps, llmCalls, costUsd: null }, at)
       } catch {
         // Retried by the next flush: each append transaction wrote none of its rows; order kept.
         if (!appended) run.pendingRows = [...rows, ...run.pendingRows].slice(-PENDING_MAX)

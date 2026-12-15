@@ -4,7 +4,7 @@ Every IRIS feature found in public sources (inventory 2026-12-14, 195 items) map
 Phase: P0 = MVP (in-conversation core), P1 = after-session & daily, P2 = advanced input/presentation/agent, P3 = integrations/desktop/backend, N/A = commercial or superseded.
 Mixed rows are split (suffix a/b/…); each sub-row has its own phase. Every P0 row names the SPEC section(s) that define it.
 Rule: reproduce behaviour, never IRIS code, names, wording, icons or images. Labels are our own Japanese.
-Status (2026-12-15): P0 rows implemented on `dev` (with SPEC §16 translation, §17 full build, §18 live minutes); device acceptance not run yet (incl. I-137a). P1/P2/P3 rows not started. Mark progress here when a phase ships.
+Status (2026-12-15): P0 rows implemented on `dev` except for price estimates in I-147 (with SPEC §16 translation, §17 full build, §18 live minutes); device acceptance not run yet (incl. I-137a). P1/P2/P3 rows not started. Mark progress here when a phase ships.
 Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IRIS tier (F free, P Pro, B beta).
 
 | ID | Feature | IRIS behaviour (summary) | IRIS plan | Phase | Our approach |
@@ -205,7 +205,7 @@ Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IR
 | I-144 | Private mode | One switch in Privacy & legal: off cloud backup (deletes copy), 48-h question log, diagnostics, recordings. | F/P | P1 |  |
 | I-145 | Retention | Ask/Hey Even Q&A 48 h; session review 30 d; Q&A event data 12 h; unnamed-speaker profiles 30 d; web sign-in 30 d. | P | P1 | no server; local retention setting |
 | I-146 | Delete my IRIS data | One place in Settings > Privacy & data. | F/P | P0 | §11 データ削除, including stopped translation, self-check and local log |
-| I-147 | Session cost | Per-session cost figure shown (BYO). | F | P0 | §11 session detail cost; §12 |
+| I-147 | Session cost | Per-session cost figure shown (BYO). | F | P0 | §11, §12 show AI call count and cost when available. Partial in P0. No pricing data yet, so show 確認できません. |
 | I-148 | Session merging | Merge sessions; session search. | F/P | P2 |  |
 | I-149 | Voice ID | Record 90 s of yourself (quiet place, checked before saving); others 15 s each with permission (confirm each time). Settings > You > Voice ID. Voiceprints on phone only. | F/P | P2 |  |
 | I-150 | Wearer gate | Real-time wearer voice match (needs real match, not loudness). | F/P | P0 | Even SDK speakerRole self/other (§5.5) |

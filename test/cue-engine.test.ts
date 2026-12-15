@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS, type LlmUse } from '../src/config'
 import { ContextWindow } from '../src/cues/context'
 import { CueEngine, type CueEvent, type CueSessionStart, FOLD_RETRY_MS } from '../src/cues/engine'
-import { AppDB, addUsage, usageOn } from '../src/db'
+import { AppDB, localDay, usageOn } from '../src/db'
 import { type LlmCall, LlmError, type LlmFailure, type LlmTransport } from '../src/llm/client'
 import { BUILTIN_MODES, CAPTIONS_ONLY, type Mode } from '../src/modes'
 import { STATUS_TEXT } from '../src/status'
@@ -425,7 +425,7 @@ describe('cue states', () => {
 describe('caps (A11)', () => {
   it('a failed usage read cannot bypass an exhausted day, even across sessions', async () => {
     caps.dailyCalls = 1
-    await addUsage(db, Date.now(), 1, 0)
+    await db.usage.put({ day: localDay(Date.now()), llmCalls: 1, costUsd: null })
     const read = vi.spyOn(db.usage, 'get').mockRejectedValue(new Error('private read failure'))
     for (const sessionId of ['s1', null]) {
       startEngine({ sessionId })
@@ -497,7 +497,7 @@ describe('caps (A11)', () => {
 
   it('daily cap from Dexie usage (local day)', async () => {
     caps.dailyCalls = 5
-    await addUsage(db, Date.now(), 5, 0)
+    await db.usage.put({ day: localDay(Date.now()), llmCalls: 5, costUsd: null })
     startEngine()
     await utter('何時ですか？')
     expect(t.calls).toHaveLength(0)

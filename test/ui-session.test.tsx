@@ -429,6 +429,12 @@ describe('live session view', () => {
     await vi.waitFor(() => expect($('[data-session]')).toBeTruthy())
   })
 
+  it('I-147 the demo does not invent a price for a scripted answer', async () => {
+    const h = await live()
+    for (let i = 0; i < 3; i++) h.controller.tick()
+    expect(h.controller.getState().live).toMatchObject({ llmCalls: 1, costUsd: null })
+  })
+
   it('end needs confirm, saves the session and it appears in 会話 with detail + delete', async () => {
     const h = await live()
     h.controller.tick()
@@ -510,6 +516,29 @@ describe('session export (SPEC §11, Q14)', () => {
   }
   const setNav = (key: 'clipboard' | 'share', value: unknown) =>
     Object.defineProperty(navigator, key, { value, configurable: true, writable: true })
+
+  it.each([
+    [2, 0],
+    [0, 0],
+    [4, null],
+  ] as const)(
+    'I-147 a saved session with %i calls and cost %s stays unpriced in the list, detail and copy',
+    async (llmCalls, costUsd) => {
+      const h = await savedConversation()
+      await h.db.sessions.update('s1', { llmCalls, costUsd })
+      await h.store.refreshSessions()
+      await settle()
+      expect.soft($('[data-session]').textContent).toContain('AI費用 確認できません')
+      await click($('[data-session]'))
+      await vi.waitFor(() => expect($('[data-testid=session-cost]')).toBeTruthy())
+      expect.soft($('[data-testid=session-cost]').textContent).toBe(`確認できません（${llmCalls}回）`)
+      const writeText = vi.fn(async (_text: string) => {})
+      setNav('share', undefined)
+      setNav('clipboard', { writeText })
+      await click($('[data-testid=export]'))
+      expect(writeText).toHaveBeenCalledWith(expect.stringContaining('AI費用: 確認できません'))
+    },
+  )
 
   function pause() {
     let release!: () => void

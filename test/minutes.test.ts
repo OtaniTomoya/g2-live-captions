@@ -12,12 +12,12 @@ import {
 import { parseFold, parseMinutes, summaryUserPrompt } from '../src/cues/prompts'
 import {
   AppDB,
-  addUsage,
   appendMinutes,
   appendMinutesIfSaved,
   createSession,
   deleteAllData,
   deleteSession,
+  localDay,
   type MinuteRow,
   type SessionRow,
   sessionDetail,
@@ -930,7 +930,7 @@ describe('engine (SPEC §18.2)', () => {
     engine.onFinal({ text: 'あ'.repeat(120), speaker: 'self', at: T0 })
     const job = engine.endMinutesJob()!
     engine.stop()
-    await addUsage(db, Date.now(), caps.dailyCalls - 1, 0)
+    await db.usage.put({ day: localDay(Date.now()), llmCalls: caps.dailyCalls - 1, costUsd: null })
     start({ sessionId: 's2' })
     t.replies.push('{"minutes":[]}', '{"cue":null}')
     const r = engine.runEndMinutes(job).catch((e: unknown) => e)
@@ -975,7 +975,7 @@ describe('engine (SPEC §18.2)', () => {
     t.pre = 'noKey'
     await expect(engine.runEndMinutes(job!)).rejects.toThrow()
     t.pre = null
-    await addUsage(db, Date.now(), caps.dailyCalls, 0)
+    await db.usage.put({ day: localDay(Date.now()), llmCalls: caps.dailyCalls, costUsd: null })
     await expect(engine.runEndMinutes(job!)).rejects.toThrow('cap')
     expect(t.calls).toHaveLength(calls)
   })

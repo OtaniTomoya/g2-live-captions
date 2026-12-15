@@ -9,7 +9,7 @@ import {
   parseSettings,
   type Settings,
 } from '../src/config'
-import { AppDB, addUsage, usageOn } from '../src/db'
+import { AppDB, localDay, usageOn } from '../src/db'
 import { LENS_TEXT } from '../src/glasses/strings'
 import { LLM_FAILURE_MESSAGE, LLM_TEST_OK, testLlmConnection } from '../src/llm/check'
 import { STATUS_TEXT } from '../src/status'
@@ -353,7 +353,7 @@ describe('TranslateController', () => {
   it('uses a lower daily limit saved while the reservation write is pending', async () => {
     const s = configured()
     const { c, db, stt, setSettings, transport } = setup({ settings: { ...s, caps: { ...s.caps, dailyCalls: 2 } } })
-    await addUsage(db, Date.now(), 1, 0)
+    await db.usage.put({ day: localDay(Date.now()), llmCalls: 1, costUsd: null })
     await c.start()
     const lower = vi.fn(() => {
       setSettings({ ...s, caps: { ...s.caps, dailyCalls: 1 } })

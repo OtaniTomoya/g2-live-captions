@@ -74,7 +74,7 @@ export interface LiveSession {
   readonly noAudio: boolean
   readonly micError: MicFailure | null
   readonly llmCalls: number
-  readonly costUsd: number
+  readonly costUsd: number | null
   /** false for 字幕のみ and 保存しない modes. */
   readonly persisted: boolean
 }

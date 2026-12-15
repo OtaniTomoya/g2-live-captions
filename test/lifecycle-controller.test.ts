@@ -725,6 +725,37 @@ describe('pause / resume / background', () => {
 })
 
 describe('checkpoints and restore', () => {
+  it('I-147 keeps a real controller call unpriced on the live snapshot, checkpoint and saved session', async () => {
+    const env = setup()
+    await startPhone(env)
+    const id = env.live()?.id ?? ''
+    expect.soft((await env.db.sessions.get(id))?.costUsd).toBeNull()
+    env.transport.replies.push(cueJson('明日です'))
+    await say(env, '開催日はいつですか？')
+    const expected = { llmCalls: 1, costUsd: null }
+    expect.soft(env.live()).toMatchObject(expected)
+    await advance(CHECKPOINT_MS)
+    expect.soft(await env.db.sessions.get(id)).toMatchObject(expected)
+    await finish(env.c.end())
+    expect(await env.db.sessions.get(id)).toMatchObject({ ...expected, endedAt: expect.any(Number) })
+  })
+
+  it('I-147 restores an old zero placeholder as unknown and persists that on End', async () => {
+    const a = setup()
+    await startPhone(a)
+    const id = a.live()?.id ?? ''
+    a.stt().final('練習')
+    await done(a.c.pause())
+    await done(a.c.dispose())
+    await a.db.sessions.update(id, { llmCalls: 3, costUsd: 0 })
+    const b = setup({ db: a.db })
+    await done(b.c.init())
+    const expected = { llmCalls: 3, costUsd: null }
+    expect.soft(b.live()).toMatchObject(expected)
+    await finish(b.c.end())
+    expect(await a.db.sessions.get(id)).toMatchObject(expected)
+  })
+
   it('segments reach Dexie within CHECKPOINT_MS, not per final', async () => {
     const env = setup()
     await startPhone(env)
@@ -1846,6 +1877,18 @@ describe('live minutes (SPEC §18)', () => {
   async function talk(env: Env, tag: string, chunks = 4) {
     for (let i = 0; i < chunks; i++) await say(env, `${tag}${i}`.padEnd(400, 'ー'))
   }
+
+  it('I-147 a final minutes request can cost money even with zero live calls', async () => {
+    const env = setup()
+    const calls = route(env)
+    await startPhone(env)
+    env.stt().final('あ'.repeat(150))
+    await finish(env.c.end())
+    await settle()
+    expect(calls.map((c) => c.kind)).toEqual(['summary'])
+    expect.soft((await env.db.sessions.toArray())[0]).toMatchObject({ llmCalls: 0, costUsd: null })
+    expect((await env.db.usage.toArray())[0]).toMatchObject({ llmCalls: 1, costUsd: null })
+  })
 
   it('M1/M3: fold items reach the live state, Dexie and the checkpoint; restore shows them and sends (old) lines', async () => {
     const db = new AppDB(`lc-${dbN++}`)
