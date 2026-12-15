@@ -312,20 +312,37 @@ const MinuteWire = z.object({
   a: cut(MINUTE_ANSWER_MAX).optional(),
 })
 
-function parseJsonObject(raw: string): unknown {
-  let s = raw
+function withoutFence(raw: string): string {
+  return raw
     .trim()
-    .replace(/^```(?:json)?\s*/i, '')
-    .replace(/\s*```$/, '')
+    .replace(/^```(?:[ \t]*jsonc?)?\s*/i, '')
+    .replace(/```$/, '')
+    .trimEnd()
+}
+
+// Ignore simple labels like [JSON], never a bracket inside a quoted array element.
+function opensArray(s: string): boolean {
+  return s.replace(/\[[^[\]"]*\]/g, '').includes('[')
+}
+
+function parseJsonObject(raw: string): unknown {
   try {
-    return JSON.parse(s)
+    return JSON.parse(withoutFence(raw))
   } catch {
-    const a = s.indexOf('{')
-    const b = s.lastIndexOf('}')
+    // Allow prose around one object, optionally fenced. Never pick one item out of a broken array.
+    const a = raw.indexOf('{')
+    const b = raw.lastIndexOf('}')
     if (a < 0 || b <= a) return undefined
-    s = s.slice(a, b + 1)
+    const before = raw.slice(0, a).trimEnd()
+    let after = raw.slice(b + 1).trimStart()
+    const fence = before.indexOf('```')
+    if (fence >= 0) {
+      if (!/^```[ \t]*[\w.+-]*$/.test(before.slice(fence))) return undefined
+      if (after.startsWith('```')) after = after.slice(3)
+    }
+    if (opensArray(before) || opensArray(after) || after.includes('{') || after.includes('```')) return undefined
     try {
-      return JSON.parse(s)
+      return JSON.parse(raw.slice(a, b + 1))
     } catch {
       return undefined
     }
@@ -344,9 +361,15 @@ function minuteItems(v: unknown): ParsedMinute[] {
     .slice(0, MINUTES_PER_CALL)
 }
 
-/** Fold reply: JSON → summary + items; anything else → the whole reply is the summary (old behaviour). */
-export function parseFold(raw: string): { summary: string; minutes: ParsedMinute[] } {
+/** Preserve plain summaries, but never treat an unreadable fold object as plain text. */
+export function parseFold(raw: string): { summary: string; minutes: ParsedMinute[] } | undefined {
   const json = parseJsonObject(raw)
+  if (json === undefined) {
+    // A preface may precede an empty fence, or the object may end just before the closing fence.
+    const fence = raw.indexOf('```')
+    if (fence >= 0 && (!withoutFence(raw.slice(fence)) || /```[ \t]*jsonc?\b/i.test(raw))) return undefined
+    if (/\bjson(?:です)?\s*[:：]$|\{\s*(?:"|$)|\[$/i.test(withoutFence(raw))) return undefined
+  }
   const r = z.object({ summary: z.string() }).passthrough().safeParse(json)
   if (!r.success) return { summary: raw.trim(), minutes: [] }
   return { summary: r.data.summary.trim(), minutes: minuteItems((json as { minutes?: unknown }).minutes) }

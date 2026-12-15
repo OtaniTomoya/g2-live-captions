@@ -126,8 +126,8 @@ afterEach(async () => {
 describe('fold reply parsing (SPEC §18.2)', () => {
   it('JSON → summary + valid items (cut, unanswered qa = ""), invalid dropped; fenced JSON too', () => {
     const r = parseFold(`\`\`\`json\n${FOLD}\n\`\`\``)
-    expect(r.summary).toBe('They planned the launch.')
-    expect(r.minutes).toEqual([
+    expect(r?.summary).toBe('They planned the launch.')
+    expect(r?.minutes).toEqual([
       { kind: 'topic', text: 'ローンチ日程', answer: '' },
       { kind: 'qa', text: 'いつ出す？', answer: '来週の月曜' },
       { kind: 'qa', text: '予算は？', answer: '' },
@@ -136,16 +136,51 @@ describe('fold reply parsing (SPEC §18.2)', () => {
     const long = parseFold(
       JSON.stringify({ summary: 's', minutes: [{ k: 'qa', t: 'x'.repeat(200), a: 'y'.repeat(300) }] }),
     )
-    expect(long.minutes[0]?.text).toHaveLength(80)
-    expect(long.minutes[0]?.answer).toHaveLength(120)
+    expect(long?.minutes[0]?.text).toHaveLength(80)
+    expect(long?.minutes[0]?.answer).toHaveLength(120)
     const many = Array.from({ length: 9 }, (_, i) => ({ k: 'topic', t: `t${i}` }))
-    expect(parseFold(JSON.stringify({ summary: 's', minutes: many })).minutes).toHaveLength(6)
+    expect(parseFold(JSON.stringify({ summary: 's', minutes: many }))?.minutes).toHaveLength(6)
   })
-  it('M2: non-JSON (or JSON without summary) → whole reply is the summary, no items', () => {
+  it('M2: plain text (or JSON without summary) → whole reply is the summary, no items', () => {
     expect(parseFold('Plain summary text.')).toEqual({ summary: 'Plain summary text.', minutes: [] })
-    expect(parseFold('{"minutes":[{"k":"topic","t":"a"}]}').minutes).toEqual([])
+    expect(parseFold('Use {name} for the placeholder.')).toEqual({
+      summary: 'Use {name} for the placeholder.',
+      minutes: [],
+    })
+    expect(parseFold(`Here is the result:\n${FOLD}`)?.minutes).toHaveLength(4)
+    expect(parseFold('{"minutes":[{"k":"topic","t":"a"}]}')?.minutes).toEqual([])
     expect(parseMinutes('nope')).toBeUndefined()
     expect(parseMinutes('{"minutes":[]}')).toEqual([])
+  })
+  it('accepts a complete object without the closing code fence, never a prefix of a broken reply', () => {
+    expect(parseFold(`\`\`\`json\n${FOLD}`)).toEqual(parseFold(FOLD))
+    expect(parseMinutes('{"minutes":[]}\n{"minutes":[')).toBeUndefined()
+    expect(parseMinutes('```json\n{"minutes":[]}\n```\n```json\n```')).toBeUndefined()
+    expect(parseMinutes('[{"minutes":[]},')).toBeUndefined()
+    expect(parseMinutes('["title",{"minutes":[]},')).toBeUndefined()
+    expect(parseMinutes('["Use ] to close",{"minutes":[]},')).toBeUndefined()
+  })
+  it.each(['json', ' json', '\tJSON', 'jsonc', 'javascript'])(
+    'accepts one complete fenced object surrounded by prose (%s)',
+    (tag) => {
+      const result = `Result:\n\`\`\`${tag}\n${FOLD}\n\`\`\`\nDone.`
+      expect(parseFold(result)).toEqual(parseFold(FOLD))
+      expect(parseMinutes(result)).toEqual(parseMinutes(FOLD))
+    },
+  )
+  it('keeps bracketed labels around a complete object without extracting a broken nested array', () => {
+    const annotated = `[JSON]\n${FOLD}\n[1]`
+    expect(parseFold(annotated)).toEqual(parseFold(FOLD))
+    expect(parseMinutes(annotated)).toEqual(parseMinutes(FOLD))
+    expect(parseFold(`[[],${FOLD},`)).toBeUndefined()
+    expect(parseMinutes(`[[],${FOLD},`)).toBeUndefined()
+  })
+  it('M2: a leading placeholder is plain summary text', () => {
+    const text = '{name} is the placeholder for the user display name.'
+    expect(parseFold(text)).toEqual({ summary: text, minutes: [] })
+    expect(parseFold('[topic] later')).toEqual({ summary: '[topic] later', minutes: [] })
+    const fenced = '```\n{name} was discussed.\n```'
+    expect(parseFold(fenced)).toEqual({ summary: fenced, minutes: [] })
   })
   it('(old) marks lines at or before the cursor; the latest items are listed', () => {
     const u = summaryUserPrompt(
@@ -191,6 +226,98 @@ describe('engine (SPEC §18.2)', () => {
     expect(rows).toHaveLength(0)
     expect(of('context').at(-1)).toMatchObject({ summary: 'Just a summary.', minutesThroughAt: T0 })
   })
+
+  it.each(['chat', 'responses'] as const)(
+    'M2: %s truncation preserves the excerpt for End or a later fold',
+    async (apiStyle) => {
+      const s = configured()
+      const settings = { ...s, llmProviders: s.llmProviders.map((r) => ({ ...r, apiStyle })) }
+      const fragment = '{"summary":"private speech","minutes":[{"k":"topic","t":"unfinished'
+      const requests: string[] = []
+      const send = async (_input: RequestInfo | URL, init?: RequestInit) => {
+        requests.push(String(init?.body))
+        const first = requests.length === 1
+        const content = first ? fragment : FOLD
+        const reply =
+          apiStyle === 'chat'
+            ? { choices: [{ finish_reason: first ? 'length' : 'stop', message: { content } }] }
+            : {
+                status: first ? 'incomplete' : 'completed',
+                output: [{ type: 'message', content: [{ type: 'output_text', text: content }] }],
+              }
+        return Response.json(reply)
+      }
+      t.complete = createLlmTransport(() => settings, { fetch: send }).complete
+      start({ summary: 'Previous.', minutesThroughAt: T0 - 1 })
+      for (let i = 0; i < 4; i++) engine.onFinal({ text: `発言${i}`.padEnd(400, 'ー'), speaker: 'other', at: T0 + i })
+      await settle()
+      expect(engine.snapshot()).toMatchObject({ summary: 'Previous.', minutesThroughAt: T0 - 1, sessionCalls: 1 })
+      expect(engine.endMinutesJob()?.lines.map((l) => l.at)).toEqual([T0, T0 + 1, T0 + 2, T0 + 3])
+      expect(rows).toHaveLength(0)
+      expect(of('llmError')).toMatchObject([{ kind: 'summary', reason: 'invalid' }])
+      expect(of('status').at(-1)?.status?.severity).toBe('warn')
+      expect(JSON.stringify(events)).not.toContain('private speech')
+
+      await vi.advanceTimersByTimeAsync(29_999)
+      engine.onFinal({ text: '待機中', speaker: 'self', at: Date.now() })
+      await settle()
+      expect(requests).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(1)
+      engine.onFinal({ text: '続き', speaker: 'self', at: Date.now() })
+      await settle()
+      expect(requests).toHaveLength(2)
+      for (const request of requests) expect(request).toContain('発言0')
+      expect((await usageOn(db, Date.now())).llmCalls).toBe(2)
+      expect(engine.snapshot()).toMatchObject({ summary: 'They planned the launch.', minutesThroughAt: T0 + 2 })
+      expect(rows).toHaveLength(1)
+      expect(rows[0]).toHaveLength(4)
+      expect(engine.speechAtEnd()[0]?.at).toBe(T0 + 3)
+    },
+  )
+
+  it.each([
+    '{"summary":"cut',
+    'Here is the result:\n{"summary":"cut',
+    'Here is the result:\n{"sum',
+    'Here is the result:\n{"language":"ja","summary":"cut',
+    'Here is the result:\n{',
+    '```json\n{"summary":"a","minutes":[]}\n```\n```json\n```',
+    '[',
+    '[{"summary":"test"},',
+    '[null,{"summary":"s","minutes":[]},',
+    '["Use ] to close",{"summary":"s","minutes":[]},',
+    '``` json\nplain unfinished',
+    '```jsonc\n{"summary":"unfinished',
+    '```jsonc\n// missing object\n```',
+    '以下がJSONです：',
+    '以下が結果です：\n```',
+    'JSON：',
+    'Here is the JSON:\n',
+    'Here is the JSON:\n```',
+    'Here is the result:\n```',
+    '```\n{\n```',
+    '```\n\n```',
+    '```',
+    '```json\n{"summary":"s"}\n{"minutes":[',
+    'Here is the result:\n```json\n{"min',
+    '```json\n{"summary":"cut","minutes":[',
+    '  ```\n{"summary":"cut"',
+  ])(
+    'M2: unreadable fold objects cannot become plain summaries even without completion metadata (%s)',
+    async (fragment) => {
+      start({ sessionCalls: caps.sessionCalls - 1 })
+      t.replies.push(fragment)
+      await foldSpeech('冒頭')
+      expect(engine.snapshot()).toMatchObject({ summary: '', minutesThroughAt: 0 })
+      expect(of('llmError')).toMatchObject([{ kind: 'summary', reason: 'invalid' }])
+      await vi.advanceTimersByTimeAsync(31_000)
+      engine.onFinal({ text: '続き', speaker: 'self', at: Date.now() })
+      await settle()
+      expect(t.calls).toHaveLength(1)
+      expect(engine.calls).toBe(caps.sessionCalls)
+      expect(engine.speechAtEnd()[0]?.text).toContain('冒頭')
+    },
+  )
 
   it('保存しない: items reach the live state but no rows are written', async () => {
     start({ sessionId: null })
@@ -459,6 +586,8 @@ describe('engine (SPEC §18.2)', () => {
 
   it.each([
     ['chat', '{}'],
+    ['chat', JSON.stringify({ choices: [{ finish_reason: 'length', message: { content: '{"minutes":[]}' } }] })],
+    ['responses', JSON.stringify({ status: 'incomplete', output_text: '{"minutes":[]}' })],
     ['chat', '{"error":{"message":"private speech"}}'],
     ['chat', '{"error":{"message":"private speech"},"choices":[]}'],
     [
@@ -572,6 +701,52 @@ describe('engine (SPEC §18.2)', () => {
     expect(engine.endMinutesJob()?.lines[0]?.at).toBe(second.at)
     await nextSpeech()
     expect(engine.snapshot().minutesThroughAt).toBe(second.at)
+  })
+
+  it('M2: a normal stop marker cannot make broken fold JSON a plain summary', async () => {
+    const reply = { choices: [{ finish_reason: 'stop', message: { content: '{"summary":"unfinished' } }] }
+    t.complete = createLlmTransport(() => configured(), { fetch: async () => Response.json(reply) }).complete
+    start()
+    await foldSpeech('先頭')
+    expect(of('llmError')).toMatchObject([{ kind: 'summary', reason: 'invalid' }])
+    expect(engine.snapshot()).toMatchObject({ summary: '', minutesThroughAt: 0 })
+  })
+
+  it('M2: interrupted plain-text merge after recap keeps both parts and the original coverage', async () => {
+    const mode = BUILTIN_MODES.find((m) => m.id === 'lecture')!
+    const through = T0 - 1
+    start({ mode, summary: 'First.\n-- last recap --\nSecond.', lastRecapAt: T0 - 60_000, minutesThroughAt: through })
+    await vi.advanceTimersByTimeAsync(mode.recapIntervalMin * 60_000)
+    await settle()
+    expect(engine.snapshot().summary).toBe('First.\nSecond.')
+    const reply = { choices: [{ finish_reason: 'insufficient_system_resource', message: { content: 'Part' } }] }
+    const transport = createLlmTransport(() => configured(), { fetch: async () => Response.json(reply) })
+    t.complete = (call, signal) => {
+      t.calls.push(call)
+      return transport.complete(call, signal)
+    }
+    await foldSpeech('次')
+    expect(t.of('summary')).toHaveLength(1)
+    expect(t.of('summary')[0]?.user).toContain('(summary) Second.')
+    expect(engine.snapshot()).toMatchObject({ summary: 'First.\nSecond.', minutesThroughAt: through })
+    expect(of('llmError')).toMatchObject([{ kind: 'summary', reason: 'invalid' }])
+    expect(rows).toHaveLength(0)
+  })
+
+  it('M2: repeatedly truncated folds warn, wait for speech and honor the remaining call budget', async () => {
+    const reply = { choices: [{ finish_reason: 'length', message: { content: 'not a complete summary' } }] }
+    const send = vi.fn(async () => Response.json(reply))
+    t.complete = createLlmTransport(() => configured(), { fetch: send }).complete
+    start({ sessionCalls: caps.sessionCalls - 3 })
+    await foldSpeech('未処理')
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(send).toHaveBeenCalledTimes(1)
+    for (let i = 0; i < 4; i++) await nextSpeech()
+    expect(send).toHaveBeenCalledTimes(3)
+    expect((await usageOn(db, Date.now())).llmCalls).toBe(3)
+    expect(of('llmError').map((e) => e.reason)).toEqual(['invalid', 'invalid', 'invalid'])
+    expect(of('status').at(-1)?.status?.severity).toBe('error')
+    expect(engine.snapshot()).toMatchObject({ summary: '', minutesThroughAt: 0 })
   })
 
   it('M3: two empty regular folds do not suspend minutes', async () => {
@@ -803,6 +978,19 @@ describe('engine (SPEC §18.2)', () => {
     await addUsage(db, Date.now(), caps.dailyCalls, 0)
     await expect(engine.runEndMinutes(job!)).rejects.toThrow('cap')
     expect(t.calls).toHaveLength(calls)
+  })
+
+  it('End run: a parseable but incomplete reply cannot add rows, costs one call and is never retried', async () => {
+    const reply = { choices: [{ finish_reason: 'length', message: { content: FOLD } }] }
+    const send = vi.fn(async () => Response.json(reply))
+    t.complete = createLlmTransport(() => configured(), { fetch: send }).complete
+    start()
+    engine.onFinal({ text: 'あ'.repeat(120), speaker: 'self', at: T0 })
+    const job = engine.endMinutesJob()!
+    engine.stop()
+    await expect(engine.runEndMinutes(job)).rejects.toMatchObject({ reason: 'invalid', message: 'invalid' })
+    expect(send).toHaveBeenCalledTimes(1)
+    expect((await usageOn(db, Date.now())).llmCalls).toBe(1)
   })
 
   it('End run gives up after the timeout', async () => {
