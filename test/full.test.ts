@@ -10,7 +10,7 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { deleteRecord, type Settings } from '../src/config'
 import { AppDB } from '../src/db'
-import { createPayload, roleInnerWidth, startLayout } from '../src/glasses/layout'
+import { CONTAINER_ID, createPayload, roleInnerWidth, startLayout } from '../src/glasses/layout'
 import { LENS_TEXT } from '../src/glasses/strings'
 import { fits } from '../src/glasses/text'
 import { BridgeHost, type Owner, wireFull } from '../src/host'
@@ -609,6 +609,34 @@ describe('full build: exclusive use (T2)', () => {
     await settle()
     expect(env.fb.texts.filter((t) => t.id === statusId).at(-1)?.content).not.toBe(STATUS_TEXT.settingsMissing)
     expect(env.main.translationRefusal()).toBeNull()
+  })
+
+  it('a failed redraw on return from translation preserves the reason capture stopped on Start', async () => {
+    const env = setup()
+    await startFromGlasses(env)
+    expect(env.running()).toBe(true)
+    const before = env.settings()
+    vi.useFakeTimers()
+    try {
+      const rebuild = vi
+        .spyOn(env.fb.bridge, 'rebuildPageContainer')
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(false)
+      env.update((s) => deleteRecord(s, 'stt', s.activeSttId ?? ''))
+      await vi.advanceTimersByTimeAsync(1100)
+      expect(rebuild).toHaveBeenCalledTimes(3)
+      expect(env.host.sync()).toBe('main')
+      const shown = () => env.fb.texts.filter((t) => t.id === CONTAINER_ID.status).at(-1)?.content
+      expect(shown()).toContain(STATUS_TEXT.settingsMissing)
+      expect(env.translate.getTranslateState().statusLine).toBe(STATUS_TEXT.settingsMissing)
+      env.update(() => before)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(shown()).toBe('')
+      expect(env.running()).toBe(false)
+      expect(env.lastAudio()).toMatchObject({ open: false })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('glasses 翻訳 with incomplete settings: Start stays with 設定が未完了 on the status line', async () => {

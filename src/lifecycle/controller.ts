@@ -326,10 +326,9 @@ export class LifecycleController implements AppController {
     this.renderer = new GlassesRenderer(d.bridge, {
       ...(d.textIntervalMs !== undefined ? { textIntervalMs: d.textIntervalMs } : {}),
       ...(d.imageIntervalMs !== undefined ? { imageIntervalMs: d.imageIntervalMs } : {}),
-      onError: () => this.setStatus('settings', { severity: 'warn', text: STATUS_TEXT.lensWriteFailed }),
+      onError: () => this.setStatus('display', { severity: 'warn', text: STATUS_TEXT.lensWriteFailed }),
       onRecover: () => {
-        if (this.renderer.hasFailedWrites) return
-        if (this.board.settings?.text === STATUS_TEXT.lensWriteFailed) this.setStatus('settings', null)
+        if (!this.renderer.hasFailedWrites) this.setStatus('display', null)
       },
     })
     this.lens = new LensDriver({
@@ -444,8 +443,9 @@ export class LifecycleController implements AppController {
     else if (m === TRANSLATE_START_ERROR.settings) this.showBriefStatus('settings', STATUS_TEXT.settingsMissing)
   }
 
-  /** A temporary Start notice must never clear a subsequent failure. */
+  /** A temporary Start notice must not replace a settings error or clear a subsequent failure. */
   private showBriefStatus(source: 'settings' | 'db', text: string): void {
+    if (source === 'settings' && this.board.settings?.severity === 'error') return
     const s: Status = { severity: 'warn', text }
     this.setStatus(source, s)
     setTimeout(() => {
@@ -587,7 +587,6 @@ export class LifecycleController implements AppController {
     for (const fn of [...this.listeners]) fn()
   }
 
-  /** The settings source also carries lensWriteFailed, which only a successful write clears. */
   private clearSettingsMissing(): void {
     if (this.board.settings?.text === STATUS_TEXT.settingsMissing) this.board = report(this.board, 'settings', null)
   }
@@ -666,9 +665,7 @@ export class LifecycleController implements AppController {
   clearPrivateData(): void {
     if (!this.startHolds) return
     this.transport.clearPrivateData?.()
-    this.board = this.renderer.hasFailedWrites
-      ? { settings: { severity: 'warn', text: STATUS_TEXT.lensWriteFailed } }
-      : {}
+    this.board = this.board.display ? { display: this.board.display } : {}
     this.sttRecordKey = ''
     this.transcriptCache = { lastId: -1, lines: [] }
     this.state = { live: null, selfCheck: null, log: [] }

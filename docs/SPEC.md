@@ -133,9 +133,15 @@ One writer lane per text container; updates coalesced (latest wins), unchanged c
 While recording: no PCM frames for 3 s → aperture `no-input` (solid circle) + status `noAudio` (mic source); frames but STT not open → stt status. Questions detected just before a gap stay in the question queue and are retried when input returns.
 
 ### 5.8 Status arbitration
-Sources mic > stt > settings > db > llm; error > warn > info; error sticky until recovery. `src/status.ts`.
+Pick by severity (error > warn > info), then by source (mic > stt > settings > display > db > llm).
+Keep errors until their own source recovers (`src/status.ts`).
+On both phone and glasses, a display failure, its recovery or a temporary Start refusal cannot replace an outstanding settings error.
+If settings recover first, show any remaining display warning subject to the same priority.
+
 | Key | Text | Source / severity | When |
 |---|---|---|---|
+| `settingsMissing` | `▲ 設定が未完了（スマホで設定）` | settings error | Unusable active STT settings stop capture (§10, §16.1). Keep the reason on return to Start after translation stops (§17.4). |
+| `lensWriteFailed` | `▲ グラス表示の更新に失敗` | display warn | Repeated write failure on this renderer. Clear when all failed targets recover or leave the page (§5.6). |
 | `reconnecting` | `… 認識 再接続中` | stt warn | STT recovery after a network-side cycle end (§9) |
 | `sttService` | `▲ 音声認識サービス障害` | stt warn | STT recovery whose last cycle ended by a server error (owner 2026-12-14): handshake HTTP 5xx (SDK error `statusCode` ≥ 500, Node only; browsers hide it) or WS close 1011/1012/1013/1014, except a 1011 whose reason names `NET-0001`, `NET-0002` or `no_audio_timeout` (Deepgram: client-side no-data timeouts). Retry/backoff exactly as network (§9). |
 | `usageFailed` | `▲ AI利用回数を記録できません` | llm error | Unable to record session or daily usage (§6, §16.1). Recognition continues. |
@@ -381,7 +387,7 @@ Tabs 翻訳 / 設定 only (会話 tab, modes, 動作チェック, onboarding, se
 - 設定: AI and 音声認識 provider screens (existing; test buttons real: LLM = one request ≤ 16 tokens, empty text counts as reachable; STT = open + close stream), hint that translation always uses 自動（多言語）, 費用上限, 外観, このアプリについて.
 - Startup in the full build follows §10. The explicit dev demo has no bridge and refuses translation with `グラスと接続できません（Evenアプリから開いてください）`.
 ### 16.4 Errors
-Mic/STT/LLM/settings statuses via §5.8 arbitration on lens and phone. Start refused (toast on phone, status on lens) when settings invalid (`validateSettings(s, 'translate')`: active STT record + the translation AI `llmForUse(s, 'translate')`, §8.1 → `settingsMissing`); the phone 翻訳 setup card and Start button use the same check, and its hint names the translation AI. On the phone explain persistent translation blocks even if another status wins. Ask the user to check the key and access, or the provider usage limits, then stop and start translation if the target stays unchanged.
+Mic/STT/LLM/settings/display statuses via §5.8 arbitration on lens and phone. Start refused (toast on phone, status on lens) when settings invalid (`validateSettings(s, 'translate')`: active STT record + the translation AI `llmForUse(s, 'translate')`, §8.1 → `settingsMissing`); the phone 翻訳 setup card and Start button use the same check, and its hint names the translation AI. On the phone explain persistent translation blocks even if another status wins. Ask the user to check the key and access, or the provider usage limits, then stop and start translation if the target stays unchanged.
 ### 16.5 Acceptance (T = mocks in CI, D = device)
 T1 English finals "Hello everyone. Today" → unit "Hello everyone." translated to ja, request has English→Japanese direction, lens trText shows streamed ja, trSource the English. T2 Japanese final → en request; lens shows ja source + en text. T3 unit ≥ cap without terminator is cut at a boundary. T4 language switch mid-utterance flushes. T5 3 units queued behind 2 in flight → merged into one request. T6 Transient LLM error → failed pair + llmError; next success clears. 401/403 and 429 follow §16.1, including late responses, pending speech, queue and reservation races. T7 daily cap → no request, llmCapTranslate. T8 lens text containers ≤ 8, one capture, all lines fit pretext, payload ≤ 1000 chars. T9 stop closes mic and STT; DOUBLE_CLICK on Start exits. T10 key only sent to the record origin (transport reuse). T11 phone start/stop, pairs shown, settings test buttons call real tests (mocked network).
 D1 English talk → ja on lens ≤ ~3 s after sentence end. D2 owner speaks ja → en on lens. D3 mixed-language Q&A switches direction. D4 phone locked 2 min while translating keeps working (or limitation noted). D5 rejected LLM key → `llmAuthTranslate`, source text continues, no new calls. Rate limit → `llmRateTranslate`, new speech eligible 30 s later. HTTP 402 or a trial rejected with 429 → `llmQuotaTranslate`. D6 brightness steps (2/3/4) distinguishable (Q6).
