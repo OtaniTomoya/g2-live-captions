@@ -9,6 +9,7 @@ import {
   planRecap,
   recapPrompt,
   recapWire,
+  speakerPrompt,
   synthesize,
   verificationPrompt,
   verificationSchema,
@@ -138,7 +139,7 @@ export async function makeDraft(
     await verify()
     const rows = 'rows' in source ? source.rows : (detail?.segments ?? [])
     const gaps = detail?.session.gaps ?? []
-    const { windows, calls } = planRecap(rows, gaps, chat ? (detail?.session.participants ?? []) : undefined)
+    const { windows, calls } = planRecap(rows, gaps, detail ? (detail.session.participants ?? []) : undefined)
     total = editing ? windows.length : calls
     if (!total) return result('確定した発言がありません。')
     failure = 'AIの利用回数を確認できませんでした。'
@@ -189,9 +190,7 @@ export async function makeDraft(
             rejected = true
           },
           system:
-            (chat
-              ? 'P番号は画面の話者番号です。回答ではP2は話者2のように表記し、selfは自分、otherは相手、?番号は話者不明と記し、内部記号は使わない。'
-              : '') +
+            (detail ? speakerPrompt : '') +
             (editing
               ? editPrompt
               : (verifyPoints ? verificationPrompt : recapPrompt) +

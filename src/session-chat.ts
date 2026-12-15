@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { correction, type SegmentRow, type TranscriptEdit } from './db'
+import { correction, hasVisibleText, type SegmentRow, type TranscriptEdit } from './db'
 import { readJson, type Turn } from './recap'
 
 export type Exchange = { question: string; answer: string }
@@ -21,7 +21,7 @@ const literal = z
   .string()
   .min(1)
   .max(500)
-  .regex(/\S/)
+  .refine(hasVisibleText)
   .refine((value) => !/\p{Cs}/u.test(value))
 const replacement = z.strictObject({ turn: z.int().positive(), before: literal, after: literal })
 export const editWire = z.strictObject({

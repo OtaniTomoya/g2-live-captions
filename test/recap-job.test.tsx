@@ -558,3 +558,15 @@ it.each(['conflict', 'unrelated', 'malformed'])('distinguishes evidence failure 
     verdict === 'conflict' ? '食い違い' : verdict === 'unrelated' ? '根拠が不足' : '確認結果を読み取れません',
   )
 })
+it('uses displayed speaker numbers in recap creation and verification without names', async () => {
+  const { db, transport, run } = await setup()
+  const participants = ['非公開甲', '非公開乙'].map((name) => ({ id: crypto.randomUUID(), name }))
+  await db.sessions.update('s', { participants })
+  await db.segments.update(41, { participantId: participants[1]!.id })
+  transport.replies.push(response, support)
+  expect(await run()).toMatchObject({ ok: true })
+  for (const call of transport.calls) {
+    expect(JSON.parse(call.user).speech[0].speaker).toBe('P2')
+    expect(call.user).not.toContain('非公開')
+  }
+})

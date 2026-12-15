@@ -121,7 +121,9 @@ it('answers and resolves follow-ups with verified speech only and clears exchang
     expect(call).toMatchObject({ use: 'actions', singleAttempt: 'recap' })
     expect(call.user).not.toMatch(/田中と田中|同名|非公開の題名/)
   }
-  expect(JSON.parse(transport.calls[2]!.user).context).toEqual([{ question: '納品日は？', answer: '木曜です。' }])
+  expect(JSON.parse(transport.calls[2]!.user).context).toEqual([
+    { question: '納品日は？', answer: '決定事項　木曜です。' },
+  ])
   expect((await db.usage.toArray())[0]?.llmCalls).toBe(4)
   expect((await db.sessions.get('s'))?.llmCalls).toBe(0)
   await click($('[data-testid=open-chat]'))
@@ -262,7 +264,7 @@ it('allows only explicit local apply with support off, including after paginatio
   await input(el('field-1'), '佐藤')
   await click(el('send'))
   expect(panel()).toContain('24発言・24か所')
-  expect(panel()).toContain('次の20件')
+  expect(panel()).toContain('次の4件')
   expect((await db.segments.get(125))?.editedText).toBeUndefined()
   await click(el('apply'))
   await vi.waitFor(async () => expect((await db.segments.get(125))?.editedText).toBe('佐藤'))
@@ -274,6 +276,7 @@ it.each(['ask', 'edit'] as const)('uses roster numbering without sending names f
   await db.sessions.update('s', { participants: [...people].reverse() })
   transport.replies.push(...(kind === 'ask' ? [reply(), verdict()] : [edits(item)]))
   await run(kind)
+  expect(transport.calls[0]!.system).toContain('P番号は画面の話者番号')
   expect(transport.calls[0]!.user).not.toContain('同名')
   expect(JSON.parse(transport.calls[0]!.user).speech[0].speaker).toBe('P3')
 })
@@ -285,7 +288,7 @@ it('keeps spaces visible in the correction preview', async () => {
   await input(el('field-1'), '田  中')
   await click(el('send'))
   const line = Array.from(top().querySelectorAll('p')).find((p) => p.textContent.includes('田  中'))!
-  expect(line.closest('ion-label')?.style.whiteSpace).toBe('pre-wrap')
+  expect(getComputedStyle(line).whiteSpace).toBe('pre-wrap')
 })
 it('rejects unpaired surrogates without splitting emoji', async () => {
   const source = [row('😀', 0)]
@@ -355,6 +358,11 @@ it('labels uncertain answers', async () => {
   await input(el('input'), '納品日は？')
   await click(el('send'))
   await vi.waitFor(() => expect(panel()).toContain('未確認　木曜です。'))
+  transport.replies.push(reply(), verdict())
+  await input(el('input'), '誰が？')
+  await click(el('send'))
+  await vi.waitFor(() => expect(transport.calls).toHaveLength(4))
+  expect(JSON.parse(transport.calls[2]!.user).context[0].answer).toBe('未確認　木曜です。')
 })
 it('discards late success and still reports reserved calls on cancel', async () => {
   const { open, env } = await setup()
@@ -373,4 +381,53 @@ it('discards late success and still reports reserved calls on cancel', async () 
   release()
   await vi.waitFor(() => expect(panel()).toContain('結果を破棄しました。　今回の利用回数 2回'))
   expect(panel()).not.toContain('照合しました')
+})
+it.each(['', '　 ', 'a'.repeat(1001)])('rejects invalid question before preflight %#', async (question) => {
+  const { deps, transport } = await setup()
+  const result = await makeDraft(
+    deps,
+    { sessionId: 's', revision: 1, chat: { kind: 'ask', question, context: [] } },
+    new AbortController().signal,
+    () => {},
+  )
+  expect(result.message).toContain('1,000文字以内')
+  expect(result.spent).toBe(0)
+  expect(transport.calls).toHaveLength(0)
+})
+it('explains unusable speech instead of offering zero calls', async () => {
+  const { db, open } = await setup()
+  await db.segments.update(101, { text: '　' })
+  await open()
+  expect(panel()).toContain('質問や訂正に使える確定発言がありません')
+  expect(el('send').hasAttribute('disabled')).toBe(true)
+})
+it('discards notices on a retired store', async () => {
+  const { env, open, overlays } = await setup()
+  await open()
+  env.controller.makeDraft = async () => {
+    vi.spyOn(env.store, 'active').mockReturnValue(false)
+    return { busy: false, message: '失効した通知', spent: 1, total: 2 }
+  }
+  await input(el('input'), '納品日は？')
+  await click(el('send'))
+  expect(panel()).not.toContain('失効した通知')
+  expect(overlays.toasts).toHaveLength(0)
+})
+it('rejects invisible-only changes even within visible speech', async () => {
+  const source = [row('abc', 0)]
+  expect(() => replaceEvery(source, 'b', '\u200b')).toThrow()
+  await expect(
+    proposeEdits(source, planRecap(source).windows, async () => edits({ turn: 1, before: 'b', after: '\u2800' })),
+  ).rejects.toThrow()
+})
+it('keeps anonymous roster order in saved drafts too', async () => {
+  const { deps, db, transport } = await setup()
+  await db.sessions.update('s', { participants: [...people].reverse() })
+  transport.replies.push(reply(), verdict())
+  await makeDraft(deps, { sessionId: 's', revision: 1 }, new AbortController().signal, () => {})
+  expect(transport.calls).toHaveLength(2)
+  for (const c of transport.calls) {
+    expect(JSON.parse(c.user).speech[0].speaker).toBe('P3')
+    expect(c.user).not.toContain('同名')
+  }
 })

@@ -133,7 +133,7 @@ function Panel({ session, segments }: Props) {
       notify(message + '　今回の利用回数 ' + result.spent + '回')
       if (!valid) return
       if (result.answer) {
-        const answer = result.answer.map((p) => p.text).join('\n')
+        const answer = result.answer.map((p) => recapLabels[p.kind] + '　' + p.text).join('\n')
         setMessages([...messages.slice(-11), { question: chat.question, answer, points: result.answer }])
         type('')
       }
@@ -347,7 +347,7 @@ function Panel({ session, segments }: Props) {
           )}
           {page + pageSize < changes.length && (
             <ion-button fill="clear" onClick={() => move(page + pageSize)}>
-              次の20件
+              次の{Math.min(pageSize, changes.length - page - pageSize)}件
             </ion-button>
           )}
           <ion-button data-testid="chat-apply" disabled={locked} onClick={apply}>

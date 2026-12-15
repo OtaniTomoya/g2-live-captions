@@ -13,6 +13,7 @@ import {
   recapPrompt,
   recapWire,
   type Style,
+  speakerPrompt,
   synthesize,
   type Template,
   templates,
@@ -131,7 +132,7 @@ export async function generateRecap(
     const template = [...templates, ...prefs.custom].find((t) => t.id === request.templateId)
     if (!detail || detail.session.endedAt === null || !template) return { message: changed, spent }
     failure = '要約できる発言がありません。'
-    const plan = planRecap(detail.segments, detail.session.gaps)
+    const plan = planRecap(detail.segments, detail.session.gaps, detail.session.participants ?? [])
     total = plan.calls
     if (!total) return { message: failure, spent }
     failure = '利用回数を確認できませんでした。'
@@ -142,7 +143,7 @@ export async function generateRecap(
     const gapPrompt =
       'gapBeforeは直前に録音の中断または中断の可能性があります。interruptedやincompleteの場合、欠落を補ったり中断をまたいで合意を推測したりしないでください。'
     const points = await synthesize(plan.windows, (input) =>
-      call(recapPrompt + gapPrompt, {
+      call(speakerPrompt + recapPrompt + gapPrompt, {
         ...input,
         incomplete,
         interrupted,
@@ -151,7 +152,7 @@ export async function generateRecap(
       }),
     )
     const uncited = await checkEvidence(plan.windows, points, (data) =>
-      call(verificationPrompt + gapPrompt, { ...data, incomplete, interrupted }, false, true),
+      call(speakerPrompt + verificationPrompt + gapPrompt, { ...data, incomplete, interrupted }, false, true),
     )
     const anchored = anchorPoints(points, detail.segments)
     failure = '要約を保存できませんでした。'
