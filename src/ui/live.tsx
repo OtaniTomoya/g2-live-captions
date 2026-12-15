@@ -314,16 +314,19 @@ export function LivePage() {
         content.current = el
       }}
       footer={
-        <div class="control-bar">
-          <ion-button fill="outline" onClick={pauseOrResume} data-testid="pause-toggle">
-            <ion-icon slot="start" name={paused ? 'play-outline' : 'pause-outline'} />
-            {paused ? '再開' : '一時停止'}
-          </ion-button>
-          <ion-button color="danger" onClick={end} data-testid="end">
-            <ion-icon slot="start" name="stop-outline" />
-            終了
-          </ion-button>
-        </div>
+        <>
+          {live.persisted && <StorageWarning compact={true} />}
+          <div class="control-bar">
+            <ion-button fill="outline" onClick={pauseOrResume} data-testid="pause-toggle">
+              <ion-icon slot="start" name={paused ? 'play-outline' : 'pause-outline'} />
+              {paused ? '再開' : '一時停止'}
+            </ion-button>
+            <ion-button color="danger" onClick={end} data-testid="end">
+              <ion-icon slot="start" name="stop-outline" />
+              終了
+            </ion-button>
+          </div>
+        </>
       }
     >
       <div class="lens" data-testid="lens-status">
@@ -334,7 +337,6 @@ export function LivePage() {
         </div>
       </div>
       <SaveWarning live={live} />
-      {live.persisted && <StorageWarning />}
       {live.minutesBlocked ? <MinutesWarning /> : null}
       {live.noAudio ? (
         <WarnCard

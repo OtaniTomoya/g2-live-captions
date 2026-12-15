@@ -93,11 +93,13 @@ export function WarnCard({ children, action }: { children: ComponentChildren; ac
   )
 }
 
-export function StorageWarning() {
+export function StorageWarning({ compact = false }: { compact?: boolean }) {
   const { lowStorage } = useData()
   return lowStorage ? (
     <WarnCard>
-      アプリの保存領域が残りわずかです。会話を保存できない場合があります。「会話」で不要な記録を整理してください。
+      {compact
+        ? 'アプリの保存領域が残りわずかです。'
+        : 'アプリの保存領域が残りわずかです。会話を保存できない場合があります。「会話」で不要な記録を整理してください。'}
     </WarnCard>
   ) : null
 }
