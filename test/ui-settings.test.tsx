@@ -936,17 +936,36 @@ describe('費用上限 / データ削除 / 外観', () => {
     })
     await appendSegments(h.db, [{ sessionId: 's1', at: 2, text: 'こんにちは', speaker: 'other' }], 2)
     await finalizeSession(h.db, 's1', 3)
+    await h.db.folders.add({ id: 'f', name: '仕事', key: '仕事' })
+    await h.db.tasks.add({
+      id: 't',
+      title: '整理',
+      category: '個人',
+      createdAt: 1,
+      revision: 1,
+      status: 'open',
+      due: null,
+      urgent: false,
+    })
     h.env.nav.selectTab('settings')
     await settle()
     await click($('[data-testid="nav-data"]'))
     h.overlays.confirmAnswers.push(false)
     await click($('[data-testid="delete-all"]'))
+    for (const message of [top().textContent, h.overlays.confirmMessages.at(-1)]) {
+      expect(message).toContain('フォルダ')
+      expect(message).toContain('やること（単独で作成したものを含む）')
+    }
+    expect(await h.db.folders.count()).toBe(1)
+    expect(await h.db.tasks.count()).toBe(1)
     expect(await listSessions(h.db)).toHaveLength(1)
     expect(h.kv.data[SETTINGS_STORAGE_KEY]).toContain(FAKE_LLM_KEY)
     await click($('[data-testid="delete-all"]'))
     await vi.waitFor(() => $('[data-testid=ob-close]'))
     expect(h.overlays.confirms).toEqual(['すべてのデータを削除しますか', 'すべてのデータを削除しますか'])
     expect(await listSessions(h.db)).toHaveLength(0)
+    expect(await h.db.folders.count()).toBe(0)
+    expect(await h.db.tasks.count()).toBe(0)
     expect(JSON.parse(h.kv.data[SETTINGS_STORAGE_KEY] ?? '{}')).toEqual({ version: 2, resetId: expect.any(String) })
     expect(JSON.stringify(h.store.get().settings)).not.toContain(FAKE_LLM_KEY)
     expect(h.store.get().settings.onboarded).toBe(false)
