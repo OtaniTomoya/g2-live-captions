@@ -19,6 +19,7 @@ import { defineCustomElement as d04 } from '@ionic/core/components/ion-back-butt
 import { defineCustomElement as d05 } from '@ionic/core/components/ion-badge.js'
 import { defineCustomElement as d06 } from '@ionic/core/components/ion-button.js'
 import { defineCustomElement as d07 } from '@ionic/core/components/ion-buttons.js'
+import { defineCustomElement as d45 } from '@ionic/core/components/ion-checkbox.js'
 import { defineCustomElement as d08 } from '@ionic/core/components/ion-chip.js'
 import { defineCustomElement as d09 } from '@ionic/core/components/ion-content.js'
 import { defineCustomElement as d10 } from '@ionic/core/components/ion-footer.js'
@@ -131,6 +132,7 @@ export function setupIonic(): void {
     d42,
     d43,
     d44,
+    d45,
   ])
     d()
   addIcons({

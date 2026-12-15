@@ -5,6 +5,7 @@ import {
   AppDB,
   appendCue,
   appendSegments,
+  changeFolder,
   checkpoint,
   createSession,
   deleteAllData,
@@ -376,5 +377,82 @@ describe('usage + delete all', () => {
     expect(await db.modes.count()).toBe(0)
     expect(await db.sessions.count()).toBe(0)
     expect(await db.usage.count()).toBe(0)
+  })
+})
+
+describe('local folders', () => {
+  const active = () => true
+  const create = (name: string) => changeFolder(db, { type: 'save', before: null, name }, active)
+  const saved = (id: string) => ({ ...session(id, 1), endedAt: 2 })
+  it('upgrades v3 with unfiled records, preserving content and clearing folders on full deletion', async () => {
+    const old = new Dexie(db.name)
+    old.version(3).stores({ sessions: 'id, startedAt, endedAt, modeId', deletion: 'scope' })
+    await old.table('sessions').add(saved('a'))
+    old.close()
+    expect(await db.sessions.get('a')).toEqual(saved('a'))
+    expect(await create('　ＡＢＣ ')).toBe('saved')
+    expect(await create('abc')).toBe('duplicate')
+    for (const name of [
+      '未分類',
+      'すべて',
+      '\u200b',
+      'すべて\u200b',
+      '\u2800',
+      '未分類\u2800',
+      '  ',
+      '空\n白',
+      'あ'.repeat(81),
+    ])
+      expect(await create(name)).toBe('invalid')
+    const [folder] = await db.folders.toArray()
+    if (!folder) throw new Error()
+    expect(await changeFolder(db, { type: 'move', rows: [saved('a')], destination: folder }, active)).toBe('saved')
+    expect(await db.sessions.get('a')).toEqual({ ...saved('a'), folderId: folder.id })
+    await deleteAllData(db)
+    expect(await db.folders.count()).toBe(0)
+  })
+  it('rejects a deleted destination for the whole batch and clears folders on a pending erase retry', async () => {
+    const rows = [saved('a'), saved('b')]
+    await db.sessions.bulkAdd(rows)
+    await create('予定')
+    const [folder] = await db.folders.toArray()
+    if (!folder) throw new Error()
+    expect(await changeFolder(db, { type: 'delete', before: folder }, active)).toBe('saved')
+    await create('予定')
+    expect(await changeFolder(db, { type: 'move', rows, destination: folder }, active)).toBe('changed')
+    expect(await db.sessions.bulkGet(['a', 'b'])).toEqual(rows)
+    await db.deletion.add({ scope: 'all', id: 'retry' })
+    db.close()
+    await db.open()
+    await deleteAllData(db, [], 'retry')
+    expect(await db.folders.count()).toBe(0)
+    expect(await db.deletion.count()).toBe(0)
+  })
+  it('rejects stale sources, targets, expired screens, unfinished sessions and pending erasure atomically', async () => {
+    const rows = [saved('a'), saved('b')]
+    await db.sessions.bulkAdd([...rows, session('live', 1)])
+    await create('仕事')
+    const [folder] = await db.folders.toArray()
+    if (!folder) throw new Error()
+    const move = { type: 'move' as const, rows, destination: folder }
+    for (const id of ['missing', 'live', 'a'])
+      expect(await changeFolder(db, { ...move, rows: [saved('a'), saved(id)] }, active)).toBe('changed')
+    await db.sessions.update('b', { title: '別件' })
+    expect(await changeFolder(db, move, active)).toBe('changed')
+    expect(await db.sessions.get('a')).toEqual(saved('a'))
+    await db.sessions.update('b', { title: undefined })
+    expect(await changeFolder(db, move, () => false)).toBe('changed')
+    expect(await changeFolder(db, { ...move, rows: [saved('b')] }, active)).toBe('saved')
+    expect(await changeFolder(db, move, active)).toBe('changed')
+    expect(await db.sessions.get('a')).toEqual(saved('a'))
+    await changeFolder(db, { type: 'save', before: folder, name: '会議' }, active)
+    expect(await changeFolder(db, { ...move, rows: [saved('a')] }, active)).toBe('changed')
+    expect(await changeFolder(db, { type: 'delete', before: folder }, active)).toBe('changed')
+    await db.deletion.add({ scope: 'all', id: 'reset' })
+    expect(await create('勉強')).toBe('changed')
+    expect(
+      await changeFolder(db, { ...move, destination: null, rows: [{ id: 'b', folderId: folder.id }] }, active),
+    ).toBe('changed')
+    expect((await db.sessions.get('b'))?.folderId).toBe(folder.id)
   })
 })

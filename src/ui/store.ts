@@ -13,9 +13,12 @@ import {
 } from '../config'
 import {
   type AppDB,
+  changeFolder,
   deleteAllData,
   deleteMode,
   deleteSession,
+  type Folder,
+  type FolderChange,
   listSessions,
   loadModes,
   renameSession,
@@ -34,6 +37,7 @@ export interface AppData {
   readonly lowStorage?: boolean
   readonly pendingAI?: boolean
   readonly pendingMic?: MicSource | null
+  readonly folders: readonly Folder[]
   readonly modes: readonly Mode[]
   /** null on read failure, undefined while retrying. */
   readonly sessions: readonly SessionRow[] | null | undefined
@@ -113,8 +117,12 @@ export class AppStore {
 
   static async open(kv: KeyValueStore, db: AppDB): Promise<AppStore> {
     const settings = await loadSettings(kv)
-    const [modes, sessions] = await Promise.all([loadModes(db), listSessions(db)])
-    return new AppStore(kv, db, { settings, modes, sessions })
+    const [modes, sessions, folders] = await Promise.all([
+      loadModes(db),
+      listSessions(db),
+      db.folders.orderBy('key').toArray(),
+    ])
+    return new AppStore(kv, db, { settings, modes, sessions, folders })
   }
 
   get(): AppData {
@@ -248,8 +256,10 @@ export class AppStore {
     if (this.deletion) return
     const read = ++this.sessionsRead
     if (this.data.sessions === null) this.set({ sessions: undefined })
-    const sessions = await listSessions(this.db).catch(() => null)
-    if (read === this.sessionsRead) this.set({ sessions })
+    const result = await Promise.all([listSessions(this.db), this.db.folders.orderBy('key').toArray()]).catch(
+      () => null,
+    )
+    if (read === this.sessionsRead) this.set(result ? { sessions: result[0], folders: result[1] } : { sessions: null })
   }
 
   async renameSession(id: string, before: string | undefined, draft: string): Promise<boolean> {
@@ -299,6 +309,13 @@ export class AppStore {
       deleteMode: (id: string) => edit(() => this.deleteMode(id)),
       reorderModes: (ids: readonly string[], before?: string[]) => edit(() => this.reorderModes(ids, before)),
       refreshSessions: () => (active() ? this.refreshSessions() : Promise.resolve()),
+      changeFolder: (change: FolderChange) =>
+        edit(async () => {
+          if (this.deletion) throw new ExpiredScreen()
+          const result = await changeFolder(this.db, change, () => active() && !this.deletion)
+          if (active() && (result === 'saved' || result === 'changed')) await this.refreshSessions()
+          return result
+        }),
       renameSession: (id: string, before: string | undefined, draft: string) =>
         edit(() => this.renameSession(id, before, draft)),
       deleteSession: (id: string) => edit(() => this.deleteSession(id)),
@@ -315,7 +332,7 @@ export class AppStore {
       await this.queueSettings(async () => {
         onReady?.()
         ++this.sessionsRead
-        this.set({ settings: parseSettings(''), modes: structuredClone(BUILTIN_MODES), sessions: [] })
+        this.set({ settings: parseSettings(''), modes: structuredClone(BUILTIN_MODES), sessions: [], folders: [] })
         if (!this.prepared) {
           try {
             await this.db.deletion.add({ scope: 'all', id })

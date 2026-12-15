@@ -11,6 +11,7 @@ import {
 } from '../db'
 import { evValue, Page, StorageWarning, useLocalZone, WarnCard } from './common'
 import { useData, useEnv } from './env'
+import { useFolders } from './folders'
 import {
   cueTag,
   endMinutesNotice,
@@ -33,6 +34,7 @@ export function SessionsPage() {
   const env = useEnv()
   const { sessions } = useData()
   const filters = useSessionFilters()
+  const folders = useFolders(sessions)
   useLayoutEffect(() => {
     if (sessions?.length === 0) filters.setFilter(null)
   }, [sessions])
@@ -52,6 +54,7 @@ export function SessionsPage() {
           <ion-label>履歴を検索</ion-label>
         </ion-item>
       </ion-list>
+      {sessions && folders.controls}
       {sessions === null ? (
         <WarnCard
           action={
@@ -78,7 +81,7 @@ export function SessionsPage() {
           ホームからセッションを始めると、終了後にここに残ります。
         </div>
       ) : (
-        <SessionLibrary sessions={sessions} filters={filters} />
+        <SessionLibrary sessions={sessions} filters={filters} folders={folders} />
       )}
     </Page>
   )
@@ -114,7 +117,9 @@ function useSessionFilters() {
 function SessionLibrary({
   sessions,
   filters,
+  folders,
 }: {
+  folders: ReturnType<typeof useFolders>
   sessions: readonly SessionRow[]
   filters: ReturnType<typeof useSessionFilters>
 }) {
@@ -144,7 +149,7 @@ function SessionLibrary({
       seen.set(name, n)
       modes.set(id, `${name}（${n}）`)
     }
-    const entries = sessions.map((row) => {
+    const entries = folders.rows.map((row) => {
       const date = dates.long.format(row.startedAt)
       return {
         row,
@@ -153,8 +158,10 @@ function SessionLibrary({
         key: [row.title ?? '', row.modeName, modes.get(row.modeId) ?? ''].map(searchKey),
       }
     })
+    const included = new Set(folders.rows.map((row) => row.modeId))
+    for (const id of modes.keys()) if (!included.has(id)) modes.delete(id)
     return { modes, entries }
-  }, [sessions, configured, dates])
+  }, [sessions, folders.rows, configured, dates])
   const active = filter !== null && modes.has(filter) ? filter : null
   useLayoutEffect(() => {
     if (active !== filter) setFilter(null)
@@ -186,6 +193,15 @@ function SessionLibrary({
     if (group) group.push(entry)
     else visible.set(row.modeId, [entry])
   }
+  useLayoutEffect(() => {
+    if (!folders.selection?.length) return
+    const shown = new Set(
+      Array.from(visible.values())
+        .flat()
+        .map((e) => e.row.id),
+    )
+    if (folders.selection.some((row) => !shown.has(row.id))) folders.retain(shown)
+  })
   return (
     <>
       <ion-list inset={true}>
@@ -199,17 +215,23 @@ function SessionLibrary({
             autocomplete="off"
             value={query}
             data-testid="session-search"
-            onionInput={(e: Event) => setQuery(evValue(e))}
+            disabled={folders.busy}
+            onionInput={(e: Event) => {
+              folders.clear()
+              setQuery(evValue(e))
+            }}
           />
         </ion-item>
       </ion-list>
       <ion-segment
+        disabled={folders.busy}
         scrollable={true}
         data-testid="mode-filter"
         class="session-filters"
         aria-label="モードで絞り込み"
         value={active === null ? 'all' : `mode:${active}`}
         onionChange={(e: Event) => {
+          folders.clear()
           const value = evValue(e)
           if (value === 'all') setFilter(null)
           else if (value.startsWith('mode:') && modes.has(value.slice(5))) setFilter(value.slice(5))
@@ -232,6 +254,7 @@ function SessionLibrary({
             fill="clear"
             data-testid="clear-search"
             onClick={() => {
+              folders.reset()
               setQuery('')
               setFilter(null)
             }}
@@ -248,19 +271,24 @@ function SessionLibrary({
           {rows.map(({ row: s, date }) => (
             <ion-item
               key={s.id}
-              button={true}
-              detail={true}
+              button={!folders.selection}
+              detail={!folders.selection}
               data-session={s.id}
-              onClick={() => env.nav.push(<SessionDetailPage id={s.id} />)}
+              onClick={() => {
+                if (!folders.selection) env.nav.push(<SessionDetailPage id={s.id} />)
+              }}
             >
-              <ion-label>
-                {s.title ? <h2 class="ion-text-wrap session-title">{s.title}</h2> : null}
-                {date}
-                {s.saveIncomplete ? <p>一部を保存できませんでした</p> : null}
-                <p>
-                  {s.endedAt !== null ? fmtDuration(s.endedAt - s.startedAt) : ''}　AI費用 {fmtCost(s.costUsd)}
-                </p>
-              </ion-label>
+              {folders.checkbox(
+                s,
+                <ion-label style={folders.selection ? { whiteSpace: 'normal', overflowWrap: 'anywhere' } : undefined}>
+                  {s.title ? <h2 class="ion-text-wrap session-title">{s.title}</h2> : null}
+                  {date}
+                  {s.saveIncomplete ? <p>一部を保存できませんでした</p> : null}
+                  <p>
+                    {s.endedAt !== null ? fmtDuration(s.endedAt - s.startedAt) : ''}　AI費用 {fmtCost(s.costUsd)}
+                  </p>
+                </ion-label>,
+              )}
             </ion-item>
           ))}
         </ion-list>
