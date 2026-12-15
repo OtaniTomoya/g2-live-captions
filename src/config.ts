@@ -390,6 +390,20 @@ export function validateSettings(s: Settings, use: LlmUse | null = conversationU
   return out
 }
 
+export function conversationSetupMessages(
+  s: Settings,
+  use: 'cues' | 'summary' | null = conversationUse(s.display),
+): string[] {
+  const ai = use === 'summary' ? '議事録用AI' : '会話サポート用AI'
+  const messages = validateSettings(s, use).map(({ field, message }) => {
+    if (field === 'llm') return `${ai}の接続先を選んでください`
+    const label = field.startsWith('stt.') ? '音声認識' : field.startsWith('llm.') ? ai : ''
+    if (!label) return message
+    return label + (field.endsWith('.apiKey') || field.endsWith('.model') ? 'の' : '　') + message
+  })
+  return [...new Set(messages)]
+}
+
 /** Edits one record's base URL / key with key↔origin binding (applyEndpointEdit). */
 export function editRecordEndpoint<T extends { endpoint: Endpoint }>(r: T, baseUrl: string, newKey: string): T {
   return { ...r, endpoint: applyEndpointEdit(r.endpoint, baseUrl, newKey) }

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'preact/hooks'
-import { conversationUse, type MicSource, type ValidationIssue, validateSettings } from '../config'
+import { conversationSetupMessages, conversationUse, type MicSource } from '../config'
 import { allModes, CAPTIONS_ONLY, CAPTIONS_ONLY_DETAIL, CAPTIONS_ONLY_ID, groupModes, isCaptionsOnly } from '../modes'
 import { REFUSAL } from '../status'
 import { canRetryClose, evValue, MicCloseCard, Page, WarnCard } from './common'
@@ -68,24 +68,8 @@ export async function startFromPhone(env: Env, modeId: string, mic: MicSource): 
   return true
 }
 
-function setupMessages(issues: readonly ValidationIssue[], support: boolean) {
-  return issues.map(({ field, message }) => {
-    const label = field.startsWith('stt.')
-      ? '音声認識'
-      : field.startsWith('llm.')
-        ? support
-          ? '会話サポート用AI'
-          : '議事録用AI'
-        : ''
-    if (!label) return <div key={field}>{message}</div>
-    return (
-      <div key={field}>
-        {label}
-        {field.endsWith('.apiKey') || field.endsWith('.model') ? 'の' : '　'}
-        {message}
-      </div>
-    )
-  })
+function setupMessages(messages: readonly string[]) {
+  return messages.map((message) => <div key={message}>{message}</div>)
 }
 
 export function StartSheet({ close, initialModeId }: { close: () => void; initialModeId?: string }) {
@@ -99,7 +83,7 @@ export function StartSheet({ close, initialModeId }: { close: () => void; initia
   const [mic, setMic] = useState<MicSource>(settings.mic)
   const [busy, setBusy] = useState(false)
   const captions = isCaptionsOnly({ id: modeId })
-  const issues = validateSettings(settings, captions ? null : undefined)
+  const issues = conversationSetupMessages(settings, captions ? null : undefined)
 
   return (
     <>
@@ -174,7 +158,7 @@ export function StartSheet({ close, initialModeId }: { close: () => void; initia
               </ion-button>
             }
           >
-            {setupMessages(issues, settings.display.showSupport)}
+            {setupMessages(issues)}
           </WarnCard>
         ) : null}
         <div class="ion-padding">
@@ -297,7 +281,7 @@ export function HomePage() {
   const { live } = state
   const mode = modes.find((m) => m.id === settings.activeModeId) ?? modes[0] ?? CAPTIONS_ONLY
   const showUpdate = settings.onboarded && settings.lastSeenVersion !== env.version
-  const issues = validateSettings(
+  const issues = conversationSetupMessages(
     settings,
     live && isCaptionsOnly(live.mode) ? null : conversationUse(live?.ai ?? settings.display),
   )
@@ -383,7 +367,7 @@ export function HomePage() {
             </ion-button>
           }
         >
-          {setupMessages(issues, (live?.ai ?? settings.display).showSupport)}
+          {setupMessages(issues)}
         </WarnCard>
       ) : null}
     </Page>

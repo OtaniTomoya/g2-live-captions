@@ -236,6 +236,24 @@ describe('conversation visibility', () => {
     expect(await env.db.usage.count()).toBe(0)
   })
 
+  it.each([true, false])('names both setup problems during the probe, delayed=%s', async (delayed) => {
+    const s = configured({ display: { ...configured().display, showSupport: false, showMinutes: true } })
+    const invalid = ownUseRecord({ ...s, activeSttId: null }, 'summary', { keyless: true })
+    const env = setup({ holdPage: delayed, settings: delayed ? s : invalid })
+    const check = env.c.runSelfCheck()
+    await settle()
+    if (delayed) {
+      env.setSettings(invalid)
+      env.fb.releasePage()
+    }
+    await done(check)
+    const stage = env.c.getState().selfCheck?.stages[0]
+    expect(stage?.message).toContain('音声認識の接続先を選んでください')
+    expect(stage?.message).toContain('議事録用AIのAPIキーを入力してください')
+    expect(env.transport.calls).toEqual([])
+    expect(await env.db.usage.count()).toBe(0)
+  })
+
   it('refuses to start during a queued feature save', async () => {
     const env = setup({ deps: { savingAI: () => true } })
     await expect(env.c.startSession({ modeId: 'conversation', mic: 'phone' })).rejects.toThrow(REFUSAL.aiSaving)

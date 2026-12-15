@@ -224,7 +224,7 @@ describe('ホーム and Start sheet', () => {
     expect(top().textContent).not.toContain('AIの接続先を選んでください')
     h.controller.patchLive({ ai: { showSupport: false, showMinutes: true } })
     await settle()
-    expect(top().textContent).toContain('AIの接続先を選んでください')
+    expect(top().textContent).toContain('議事録用AIの接続先を選んでください')
     expect(top().textContent).not.toContain('AIのヒントを使うには')
   })
 
@@ -252,7 +252,7 @@ describe('ホーム and Start sheet', () => {
     const h = await harness(configured({ activeLlmId: null }))
     await click($('[data-testid="home-start"]'))
     expect(disabled($('[data-testid="start-go"]'))).toBe(true)
-    expect(top().textContent).toContain('AIの接続先を選んでください')
+    expect(top().textContent).toContain('会話サポート用AIの接続先を選んでください')
     // 字幕のみ needs no LLM
     await ion($('[data-testid="start-modes"]'), 'ionChange', { value: CAPTIONS_ONLY_ID })
     expect(disabled($('[data-testid="start-go"]'))).toBe(false)

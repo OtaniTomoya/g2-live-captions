@@ -1,5 +1,6 @@
 import {
   conversationAI,
+  conversationSetupMessages,
   credentialFor,
   editRecordEndpoint,
   type KeyValueStore,
@@ -363,7 +364,7 @@ export class FakeController implements AppController {
       stages = stages.map((x, j) => (j === i ? { ...x, ...s } : x))
       this.setState({ selfCheck: { stages, phrase: PHRASE, done } })
     }
-    const issues = validateSettings(this.deps.getSettings())
+    const issues = conversationSetupMessages(this.deps.getSettings())
     for (const [i] of ids.entries()) {
       if (this.selfCheckCancelled) return
       if (i === 4 && !this.deps.getSettings().display.showSupport) {
@@ -375,7 +376,7 @@ export class FakeController implements AppController {
       if (i === 0 && issues.length > 0) {
         set(0, {
           state: 'fail',
-          message: issues[0]?.message ?? '設定が未完了です',
+          message: issues.join('　'),
           fix: '設定タブで接続先とキーを入力してください',
         })
         stages = stages.map((x, j) => (j > 0 ? { ...x, state: 'skipped' } : x))

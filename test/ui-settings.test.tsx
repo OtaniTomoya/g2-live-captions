@@ -1318,6 +1318,28 @@ describe('費用上限 / データ削除 / 外観', () => {
     expect(top().textContent).not.toContain('中止')
   })
 
+  it('identifies two problems with one AI address on Home and in the probe', async () => {
+    const s = configured()
+    const h = await harness({
+      ...s,
+      llmProviders: s.llmProviders.map((r) => ({
+        ...r,
+        endpoint: { ...r.endpoint, baseUrl: 'wss://example.invalid' },
+      })),
+    })
+    const check = () => {
+      expect(top().textContent).toContain('会話サポート用AI　この接続先はアプリに登録されていません')
+      expect(top().textContent).toContain('会話サポート用AI　https://')
+    }
+    check()
+    h.env.nav.selectTab('settings')
+    await settle()
+    await click($('[data-testid="nav-selfcheck"]'))
+    await h.controller.runSelfCheck()
+    await settle()
+    check()
+  })
+
   it('動作チェック: stops at the first failing stage with a fix', async () => {
     const s = configured()
     const h = await harness({ ...s, activeSttId: null })

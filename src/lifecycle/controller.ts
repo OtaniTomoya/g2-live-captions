@@ -13,6 +13,7 @@ import {
   activeStt,
   type ConversationAI,
   conversationAI,
+  conversationSetupMessages,
   conversationUse,
   type LlmRecord,
   type MicSource,
@@ -1875,8 +1876,8 @@ export class LifecycleController implements AppController {
     }
     try {
       set('settings', { state: 'running' })
-      const issue = validateSettings(this.d.getSettings())[0]
-      if (issue) return fail('settings', issue.message, SELF_CHECK_TEXT.settingsFix)
+      const issue = conversationSetupMessages(this.d.getSettings()).join('　')
+      if (issue) return fail('settings', issue, SELF_CHECK_TEXT.settingsFix)
       set('settings', { state: 'ok' })
 
       set('glasses', { state: 'running' })
@@ -1890,8 +1891,8 @@ export class LifecycleController implements AppController {
       if (token.cancelled) return
       if (this.d.savingMic?.()) return fail('mic', REFUSAL.micSaving)
       const settings = this.d.getSettings()
-      const currentIssue = validateSettings(settings)[0]
-      if (currentIssue) return fail('settings', currentIssue.message, SELF_CHECK_TEXT.settingsFix)
+      const currentIssue = conversationSetupMessages(settings).join('　')
+      if (currentIssue) return fail('settings', currentIssue, SELF_CHECK_TEXT.settingsFix)
       const heard = await this.checkMicAndStt(settings, token, set, fail)
       if (heard === null || token.cancelled || stages.some((s) => s.state === 'fail')) return
 
@@ -2002,7 +2003,7 @@ export class LifecycleController implements AppController {
       } else if (!token.cancelled && failure !== null) {
         const fix =
           failure === SELF_CHECK_TEXT.settingsChanged
-            ? validateSettings(this.d.getSettings(), null)[0]?.message
+            ? conversationSetupMessages(this.d.getSettings(), null)[0]
             : undefined
         fail(micOk ? 'stt' : 'mic', failure, fix)
       } else if (!micOk && !token.cancelled) fail('mic', MIC_CHECK_MESSAGE.noFrames)
