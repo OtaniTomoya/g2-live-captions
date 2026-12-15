@@ -605,9 +605,9 @@ export class LifecycleController implements AppController {
     const blocked = this.run !== null && this.engine.minutesBlocked
     const saving =
       this.d.savingMic?.() && (!this.run || this.run.phase === 'paused' || this.run.phase === 'interrupted')
-    if (this.run?.phase !== 'live' || (status && status.text !== STATUS_TEXT.listening)) this.clearDraftNotice()
+    if (this.run?.phase !== 'live' || (status && status.severity !== 'info')) this.clearDraftNotice()
     this.lens.setStatus(
-      this.draftNotice?.text ??
+      (!status || status.text === STATUS_TEXT.listening ? this.draftNotice?.text : undefined) ??
         (this.run?.followup?.busy && this.run.phase === 'live' && (!status || status.text === STATUS_TEXT.listening)
           ? status
             ? STATUS_TEXT.draftListening
@@ -1898,7 +1898,9 @@ export class LifecycleController implements AppController {
     const draft = run.followup?.draft
     const refuse = (message: string, notice: string = STATUS_TEXT.draftRefused) => {
       if (!run.followup?.busy) {
-        run.followup = { busy: false, message, spent: 0, total: 0, draft }
+        const prior = run.followup
+        const previous = prior?.previous ?? (prior?.spent ? { message: prior.message, spent: prior.spent } : undefined)
+        run.followup = { busy: false, message, spent: 0, total: 0, draft, previous }
         this.changed()
       }
       show(notice)
@@ -1922,7 +1924,10 @@ export class LifecycleController implements AppController {
     this.clearDraftNotice()
     this.liveJob = job
     this.drafting = job
-    const active = () => this.run === run && run.phase === 'live' && !this.disposed && visible()
+    const active = () => {
+      if (!visible()) job.abort()
+      return this.run === run && run.phase === 'live' && !this.disposed && !job.signal.aborted
+    }
     const progress = (spent: number, total: number) => {
       if (active()) {
         run.followup = { busy: true, message: '下書きを作成中です。', spent, total, draft }

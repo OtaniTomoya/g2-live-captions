@@ -379,7 +379,14 @@ describe('live session view', () => {
   it('preserves live draft edits on minimize and avoids following speech while editing', async () => {
     const h = await live()
     const draft = { id: 'one', body: '原文', from: 1, through: 2, sources: [] }
-    const followup = { draft, busy: false, message: '', spent: 2, total: 2 }
+    const followup = {
+      draft,
+      busy: false,
+      message: '編集済み',
+      spent: 0,
+      total: 0,
+      previous: { message: '作成しました。', spent: 2 },
+    }
     h.env.controller.liveDraft = async () => {}
     h.env.controller.editLiveDraft = (id, body) =>
       h.controller.patchLive({ followup: { ...followup, draft: { ...draft, id, body } } })
@@ -388,6 +395,7 @@ describe('live session view', () => {
     await ion($('[data-testid=live-tabs]'), 'ionChange', { value: 'transcript' })
     const scroll = vi.fn()
     Object.assign(top().querySelector('ion-content')!, { scrollToBottom: scroll })
+    expect(top().textContent).toContain('前回の利用回数 2回')
     const editor = $('[data-testid=draft-body]')
     editor.tabIndex = 0
     editor.focus()

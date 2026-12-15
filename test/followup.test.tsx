@@ -272,3 +272,20 @@ it('drops a partial final at the 200-row boundary despite room in the character 
   for (let i = 0; i < 199; i++) t.addFinal('後', 'other', i + 3, i + 4)
   expect(recentSpeech(t, 's').map((r) => r.text)).toEqual(Array(199).fill('後'))
 })
+
+it('rejects a stale reply even if the wall clock moved back', async () => {
+  const { run, transport } = await setup()
+  const elapsed = vi.spyOn(performance, 'now').mockReturnValue(100)
+  const wall = vi.spyOn(Date, 'now').mockReturnValue(100000)
+  try {
+    vi.spyOn(transport, 'complete').mockImplementationOnce(async () => {
+      elapsed.mockReturnValue(90101)
+      wall.mockReturnValue(50000)
+      return reply()
+    })
+    expect(await run()).toMatchObject({ spent: 1, message: expect.stringContaining('応答がありません') })
+  } finally {
+    elapsed.mockRestore()
+    wall.mockRestore()
+  }
+})

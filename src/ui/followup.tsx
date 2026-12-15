@@ -86,6 +86,11 @@ export function DraftPanel({
       )}
       {live ? (
         <div class="hint" role="status">
+          {state?.previous && (
+            <div>
+              {state.previous.message}　前回の利用回数 {state.previous.spent}回
+            </div>
+          )}
           {state && state.message + '　今回の利用回数 ' + state.spent + '回'}
         </div>
       ) : (

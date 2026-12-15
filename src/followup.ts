@@ -22,7 +22,14 @@ export type Followup = {
   through: number
   sources: { at: number; quote: string; line: number }[]
 }
-export type DraftState = { busy: boolean; message: string; spent: number; total: number; draft?: Followup | undefined }
+export type DraftState = {
+  previous?: { message: string; spent: number } | undefined
+  busy: boolean
+  message: string
+  spent: number
+  total: number
+  draft?: Followup | undefined
+}
 export type SavedSource = { sessionId: string; revision: number }
 export type MakeDraft = (
   source: SavedSource,
@@ -145,6 +152,7 @@ export async function makeDraft(
       failure = verifyPoints ? '下書きの確認結果を読み取れませんでした。' : '下書きの内容や出典を確認できませんでした。'
       check()
       const deadline = Date.now() + 90000
+      const elapsedDeadline = performance.now() + 90000
       const text = await transport.complete(
         {
           kind: 'action',
@@ -163,7 +171,7 @@ export async function makeDraft(
         },
         signal,
       )
-      if (Date.now() >= deadline) throw new LlmError('timeout')
+      if (Date.now() >= deadline || performance.now() >= elapsedDeadline) throw new LlmError('timeout')
       await verify()
       return text
     }
