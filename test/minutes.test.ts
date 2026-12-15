@@ -159,6 +159,8 @@ describe('fold reply parsing (SPEC §18.2)', () => {
   it('M2: a leading placeholder is plain summary text', () => {
     const text = '{name} is the placeholder for the user display name.'
     expect(parseFold(text)).toEqual({ summary: text, minutes: [] })
+    const fenced = '```\n{name} was discussed.\n```'
+    expect(parseFold(fenced)).toEqual({ summary: fenced, minutes: [] })
   })
   it('(old) marks lines at or before the cursor; the latest items are listed', () => {
     const u = summaryUserPrompt(
@@ -260,6 +262,10 @@ describe('engine (SPEC §18.2)', () => {
     'Here is the result:\n{"language":"ja","summary":"cut',
     'Here is the result:\n{',
     'Here is the JSON:\n',
+    'Here is the JSON:\n```',
+    'Here is the result:\n```',
+    '```\n{\n```',
+    '```\n\n```',
     '```',
     '```json\n{"summary":"s"}\n{"minutes":[',
     'Here is the result:\n```json\n{"min',
@@ -664,6 +670,15 @@ describe('engine (SPEC §18.2)', () => {
     expect(engine.endMinutesJob()?.lines[0]?.at).toBe(second.at)
     await nextSpeech()
     expect(engine.snapshot().minutesThroughAt).toBe(second.at)
+  })
+
+  it('M2: a normal stop marker cannot make broken fold JSON a plain summary', async () => {
+    const reply = { choices: [{ finish_reason: 'stop', message: { content: '{"summary":"unfinished' } }] }
+    t.complete = createLlmTransport(() => configured(), { fetch: async () => Response.json(reply) }).complete
+    start()
+    await foldSpeech('先頭')
+    expect(of('llmError')).toMatchObject([{ kind: 'summary', reason: 'invalid' }])
+    expect(engine.snapshot()).toMatchObject({ summary: '', minutesThroughAt: 0 })
   })
 
   it('M2: interrupted plain-text merge after recap keeps both parts and the original coverage', async () => {

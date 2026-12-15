@@ -312,11 +312,15 @@ const MinuteWire = z.object({
   a: cut(MINUTE_ANSWER_MAX).optional(),
 })
 
-function parseJsonObject(raw: string): unknown {
-  let s = raw
+function withoutFence(raw: string): string {
+  return raw
     .trim()
     .replace(/^```(?:json)?\s*/i, '')
-    .replace(/\s*```$/, '')
+    .replace(/```$/, '')
+    .trimEnd()
+}
+
+function parseJsonObject(s: string): unknown {
   try {
     return JSON.parse(s)
   } catch {
@@ -347,9 +351,14 @@ function minuteItems(v: unknown): ParsedMinute[] {
 
 /** Preserve plain summaries, but never treat an unreadable fold object as plain text. */
 export function parseFold(raw: string): { summary: string; minutes: ParsedMinute[] } | undefined {
-  const json = parseJsonObject(raw)
-  // parseJsonObject also accepts a preface before the object or fence.
-  if (json === undefined && /```json\b|^\s*```\s*$|\bjson\s*[:：]\s*$|\{\s*(?:"|$)/i.test(raw)) return undefined
+  const body = withoutFence(raw)
+  const json = parseJsonObject(body)
+  if (json === undefined) {
+    // A preface may precede an empty fence, or the object may end just before the closing fence.
+    const fence = raw.indexOf('```')
+    if (fence >= 0 && (!withoutFence(raw.slice(fence)) || /```json\b/i.test(raw))) return undefined
+    if (/\bjson\s*[:：]$|\{\s*(?:"|$)/i.test(body)) return undefined
+  }
   const r = z.object({ summary: z.string() }).passthrough().safeParse(json)
   if (!r.success) return { summary: raw.trim(), minutes: [] }
   return { summary: r.data.summary.trim(), minutes: minuteItems((json as { minutes?: unknown }).minutes) }
@@ -359,7 +368,7 @@ const MinutesReply = z.object({ minutes: z.array(z.unknown()) })
 
 /** Only a valid minutes envelope (including an empty array) can advance the replay cursor. */
 export function parseMinutes(raw: string): ParsedMinute[] | undefined {
-  const r = MinutesReply.safeParse(parseJsonObject(raw))
+  const r = MinutesReply.safeParse(parseJsonObject(withoutFence(raw)))
   return r.success ? minuteItems(r.data.minutes) : undefined
 }
 
