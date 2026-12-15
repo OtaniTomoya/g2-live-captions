@@ -4,7 +4,7 @@ Every IRIS feature found in public sources (inventory 2026-12-14, 195 items) map
 Phase: P0 = MVP (in-conversation core), P1 = after-session & daily, P2 = advanced input/presentation/agent, P3 = integrations/desktop/backend, N/A = commercial or superseded.
 Mixed rows are split (suffix a/b/…); each sub-row has its own phase. Every P0 row names the SPEC section(s) that define it.
 Rule: reproduce behaviour, never IRIS code, names, wording, icons or images. Labels are our own Japanese.
-Status (2026-12-15): Integration snapshot (2026-12-15, `dev` at `dedbaa5`): 0.3.0 implemented on `dev`, merge into `main` pending at that point. The merge precedes device acceptance and is separate from distribution. App 0.3.0 includes the P0 rows except for price estimates in I-147 (with SPEC §16 translation, §17 full build, §18 live minutes); device acceptance (including I-137a) pending until P1–P3 are complete. P1/P2/P3 rows not started. Mark progress here when a phase ships.
+Status (2026-12-15): 0.3.0 merged to `main` at `f975c48` (2026-12-15). No distribution or device acceptance yet. App 0.3.0 includes the P0 rows except for price estimates in I-147 (with SPEC §16 translation, §17 full build, §18 live minutes); device acceptance (including I-137a) pending until P1–P3 are complete. P1 started (§19, parts of I-101 and I-103). P2/P3 implementation pending. Mark progress here when a phase ships.
 Owner option (SPEC §11): ordinary conversations can hide the glasses transcript and independently disable support and minutes, including their AI calls.
 Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IRIS tier (F free, P Pro, B beta).
 
@@ -127,7 +127,7 @@ Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IR
 | I-093b | ↳ | Home suggests a better mode after a session | | P1 | needs post-session analysis |
 | I-094 | Keep separate (own memory) | Private/closed-context mode: memories, saved voices, sessions never surface elsewhere (other modes, Ask, weekly review); voices only auto-recognised there; memories labelled with "Make global"; optional switch lets He… | P | P1 |  |
 | I-095 | Don't keep this conversation | Per mode: cues as usual, nothing auto-saved; explicitly requested memories/to-dos still saved. | P | P0 | §7 保存しない, A10 |
-| I-096 | Mode = folder | Sessions filed by mode; renaming mode renames folder. | F/P | P1 |  |
+| I-096 | Mode = folder | Sessions filed by mode; renaming mode renames folder. | F/P | P1 | §19 group by mode ID with current labels |
 | I-097 | Tab structure (current) | Home, Today, Ask, Memory, Conversations (+ Terminal, Present screens). v1.5: Home, Today, Library, Ask, Settings. | F/P | split ↓ |  |
 | I-097a | ↳ | Tabs Home / Conversations / Settings | | P0 | §11 tabs |
 | I-097b | ↳ | Tabs Today / Ask / Memory | | P1 |  |
@@ -141,9 +141,9 @@ Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IR
 | I-100 | Session screen | Black "lens" look, status line; tabs IRIS (cues) / The room (transcript) / Ask; quick-action chip strip; context panel for typed instructions; no-audio warning + words heard; mic-failure alert naming which mic. | F/P | split ↓ |  |
 | I-100a | ↳ | Session screen: lens-look status, cues tab, transcript tab, quick-action chips, no-audio warning, mic failure alert | | P0 | §11 live session view, §5.7 |
 | I-100b | ↳ | Session screen: Ask tab, typed context instructions | | P1 | with I-083 |
-| I-101 | Session detail | Rename; location in header; Summary (Template, Regenerate); Key points / Action items / Cues as folding sections with counts; Transcript (Tag speakers, Edit speakers, Edit/Save, Clean up); Export; Read on glasses; Sen… | F/P | P1 |  |
+| I-101 | Session detail | Rename; location in header; Summary (Template, Regenerate); Key points / Action items / Cues as folding sections with counts; Transcript (Tag speakers, Edit speakers, Edit/Save, Clean up); Export; Read on glasses; Sen… | F/P | P1 | §19 local rename only, further detail actions pending |
 | I-102 | Speaker sheet | After session asks who was in the room. | F/P | P1 |  |
-| I-103 | Conversations | Mode chips with counts; custom folders (+ create, pencil rename/delete); Select → batch move; Import a recording (pick mode); Sync all; Export; Folder overview (Update); search; processing dot pulsing → green. | F/P | P1 |  |
+| I-103 | Conversations | Mode chips with counts; custom folders (+ create, pencil rename/delete); Select → batch move; Import a recording (pick mode); Sync all; Export; Folder overview (Update); search; processing dot pulsing → green. | F/P | P1 | §19 mode filters and metadata search, remaining work below |
 | I-104 | Memory | Kept & files; Notes vault; People (people pages); What I know about you (by topic, add/edit/remove); category tabs People / Tasks / Events / Places / Ideas with counts + search; Find duplicates; profile "Who you are". | F/P | P1 |  |
 | I-105 | Today | Daily briefing; "How does my day look" with in-card follow-up; agenda (tap name → person page); to-dos (Today / All to-dos; categories Home, Work, Study, Health, Personal). | P | P1 |  |
 | I-106 | Ask IRIS | Text box, mic, voice-mode button, photo, clock (history by day), plus (new chat); IRIS/agent switch; attach a session; sources under answers; markdown rendered. | F/P (history, photo=P) | P1 |  |
@@ -259,4 +259,26 @@ Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IR
 | I-194 | Fair use | Monthly cost ceiling (amount unpublished); emails before/at limit; AI pauses until 1st; capture/transcription keep working. | P | P0 | §6 caps + daily cap (R7), A11 |
 | I-195 | Bundle | IRIS Pro + Navigaze Pro (monthly). | P | N/A | commercial |
 
-Counts: N/A 10, P0 85, P0 (verify) 1, P1 67, P2 41, P3 26
+Counts: N/A 10, P0 84, P0 (verify) 1, P1 68, P2 41, P3 26
+
+## Delivery plan after 0.3.0
+
+Each ID below omits the I- prefix and has one primary workstream. These are scope rows, not remaining feature counts. Some have partial implementations (e.g. I-033 in §16) or owner overrides. A workstream may require several independent PRs. Specify each increment in SPEC and get owner approval before coding. Continue independent local work while external decisions are pending. Run device acceptance once P1–P3 are complete.
+
+| Phase | Workstream | IDs | Sequence and dependencies |
+|---|---|---|---|
+| P1 | Saved conversations | 101 103 096 118 | Start with local title, search and mode filters (§19). Group by current mode (I-096). Then text body search, folders, batch moves and low-storage warnings. Track remaining detail actions with the features below. |
+| P1 | Live language and explanations | 029 033 046c 066d 066f 073 085 109b | Reuse §16 translation inside regular sessions. Keep Japanese unchanged, show the original and translation on the phone, Japanese on the lens. Short explanations, no suggested questions. External lookup requires opt-in. |
+| P1 | Transcript and recap | 102 141 151 153 090c 154 155 162 168 142c | Speaker corrections, text edits, templates, action state, exports and drafts. Preserve originals. Define regeneration costs before enabling it. Own the location header here (I-142c, requires consent). |
+| P1 | Privacy and memory | 090g 094 104 144 145 158 159 | Apply isolation before list, search and counts, invalidate visible results on changes, and enforce retention before cross-session retrieval. Review suggestions before keeping them. |
+| P1 | Questions and preparation | 047 057 080 081 083 088 090b 091 093b 097b 100b 106 134b 156 157 | Session and history questions, references, modes and voice controls. Respect §6.1 and memory boundaries. |
+| P1 | Glasses home and reading | 017 018 019 020 021 022 023 027 028 055 056b 136 | Local navigation and reading first. Use only available data for cards. Review microphone behavior separately. |
+| P1 | Daily planning | 025 026 034 035 051 105 163 169a | Local tasks first. Calendar requires §13a and a separate backend decision. External task sync belongs to P3. |
+| P1 | Optional providers | 072 124b 126b 128 | Search and speech providers require origin, key and budget review before integration. |
+| P2 | Local review and files | 098b 115 148 160 161 164 165 166 167 | Extend P1 isolation, import validation and deletion to files and reviews. |
+| P2 | Input and recognition | 031b 046b 050 061 062 084 124c 125 142b 149 | Check device and provider support first. Recording and speaker enrollment require explicit consent. |
+| P2 | Agent and approvals | 007 048 049 066c 090d 097c 098d 107 110 123b 129 130 131 132 169c 187 | Keep actions behind approvals. Calendar writes remain excluded under §13a. No LAN assumptions. |
+| P2 | Presentation | 052 054 108 109c 189 190 | Local script and controls first. Audience input depends on backend approval. |
+| P3 | Desktop and browser | 053 058 119 133 181 182 183 184 185 186 | Confirm platform and SDK support before implementing each companion. |
+| P3 | Data integrations | 090e 090f 109d 143b 170 171 172 173 174 175 176 179 180 | Decide each destination, permissions, deletion and synchronization conflicts independently. |
+| P3 | External controls | 177 178 188 | Require explicit device and action policies before connecting services. |

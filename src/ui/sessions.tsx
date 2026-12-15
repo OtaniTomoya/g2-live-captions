@@ -1,13 +1,20 @@
 import { liveQuery } from 'dexie'
-import { useEffect, useLayoutEffect, useMemo, useState } from 'preact/hooks'
-import { type CueRow, type MinuteRow, type SegmentRow, type SessionRow, sessionDetail, validCallCount } from '../db'
-import { evValue, Page, WarnCard } from './common'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
+import {
+  type CueRow,
+  type MinuteRow,
+  type SegmentRow,
+  type SessionRow,
+  sessionDetail,
+  validCallCount,
+  validSessionTitle,
+} from '../db'
+import { evValue, Page, useLocalZone, WarnCard } from './common'
 import { useData, useEnv } from './env'
 import {
   cueTag,
   endMinutesNotice,
   fmtCost,
-  fmtDateTime,
   fmtDuration,
   fmtTime,
   gapText,
@@ -17,23 +24,17 @@ import {
   transcriptItems,
 } from './format'
 import { MinuteList } from './live'
+import { ExpiredScreen } from './store'
 
 /** 会話 tab (SPEC §11, I-147, I-152). */
-
-/** Sessions grouped by mode name; groups ordered by their newest session. */
-export function groupSessions(rows: readonly SessionRow[]): { mode: string; rows: SessionRow[] }[] {
-  const out: { mode: string; rows: SessionRow[] }[] = []
-  for (const r of rows) {
-    const g = out.find((x) => x.mode === r.modeName)
-    if (g) g.rows.push(r)
-    else out.push({ mode: r.modeName, rows: [r] })
-  }
-  return out
-}
 
 export function SessionsPage() {
   const env = useEnv()
   const { sessions } = useData()
+  const filters = useSessionFilters()
+  useLayoutEffect(() => {
+    if (sessions?.length === 0) filters.setFilter(null)
+  }, [sessions])
   useEffect(() => {
     void env.store.refreshSessions()
   }, [])
@@ -65,32 +66,268 @@ export function SessionsPage() {
           ホームからセッションを始めると、終了後にここに残ります。
         </div>
       ) : (
-        groupSessions(sessions).map((g) => (
-          <ion-list inset={true} key={g.mode} data-group={g.mode}>
-            <ion-list-header>
-              <ion-label>{g.mode}</ion-label>
-            </ion-list-header>
-            {g.rows.map((s) => (
-              <ion-item
-                key={s.id}
-                button={true}
-                detail={true}
-                data-session={s.id}
-                onClick={() => env.nav.push(<SessionDetailPage id={s.id} />)}
-              >
-                <ion-label>
-                  {fmtDateTime(s.startedAt)}
-                  {s.saveIncomplete ? <p>一部を保存できませんでした</p> : null}
-                  <p>
-                    {s.endedAt !== null ? fmtDuration(s.endedAt - s.startedAt) : ''}　AI費用 {fmtCost(s.costUsd)}
-                  </p>
-                </ion-label>
-              </ion-item>
-            ))}
-          </ion-list>
-        ))
+        <SessionLibrary sessions={sessions} filters={filters} />
       )}
     </Page>
+  )
+}
+
+function useSessionDates() {
+  const timeZone = useLocalZone()
+  return useMemo(
+    () => ({
+      md: new Intl.DateTimeFormat('ja-JP', { timeZone, month: 'numeric', day: 'numeric' }),
+      long: new Intl.DateTimeFormat('ja-JP', {
+        timeZone,
+        year: 'numeric',
+        month: 'long',
+        day: 'numeric',
+        weekday: 'short',
+        hour: '2-digit',
+        minute: '2-digit',
+      }),
+    }),
+    [timeZone],
+  )
+}
+
+const searchKey = (text: string) => text.normalize('NFKC').trim().toLowerCase()
+
+function useSessionFilters() {
+  const [query, setQuery] = useState('')
+  const [filter, setFilter] = useState<string | null>(null)
+  return { query, setQuery, filter, setFilter }
+}
+
+function SessionLibrary({
+  sessions,
+  filters,
+}: {
+  sessions: readonly SessionRow[]
+  filters: ReturnType<typeof useSessionFilters>
+}) {
+  const env = useEnv()
+  const { query, setQuery, filter, setFilter } = filters
+  const dates = useSessionDates()
+  const { modes: configured } = useData()
+  const { modes, entries } = useMemo(() => {
+    const names = new Map(configured.map((m) => [m.id, m.name]))
+    const modes = new Map<string, string>()
+    const totals = new Map<string, number>()
+    for (const row of sessions) {
+      if (modes.has(row.modeId)) continue
+      const name = names.get(row.modeId) ?? row.modeName
+      modes.set(row.modeId, name)
+      totals.set(name, (totals.get(name) ?? 0) + 1)
+    }
+    const reserved = new Set(modes.values())
+    const seen = new Map<string, number>()
+    for (const id of [...modes.keys()].sort()) {
+      const name = modes.get(id) ?? ''
+      if (totals.get(name) === 1) continue
+      let n = seen.get(name) ?? 0
+      do {
+        n++
+      } while (reserved.has(`${name}（${n}）`))
+      seen.set(name, n)
+      modes.set(id, `${name}（${n}）`)
+    }
+    const entries = sessions.map((row) => {
+      const date = dates.long.format(row.startedAt)
+      return {
+        row,
+        date,
+        md: dates.md.format(row.startedAt),
+        key: [row.title ?? '', row.modeName, modes.get(row.modeId) ?? ''].map(searchKey),
+      }
+    })
+    return { modes, entries }
+  }, [sessions, configured, dates])
+  const active = filter !== null && modes.has(filter) ? filter : null
+  useLayoutEffect(() => {
+    if (active !== filter) setFilter(null)
+  }, [active, filter])
+  const needle = searchKey(query)
+  const month = /^([0-9]{1,2})月(?:([0-9]{1,2})日?)?$/.exec(needle)
+  const day = /^([0-9]{1,2})日$/.exec(needle)
+  const dateNeedle = month
+    ? `年${Number(month[1])}月${month[2] ? `${Number(month[2])}日` : ''}`
+    : day
+      ? `月${Number(day[1])}日`
+      : needle
+  const counts = new Map<string, number>()
+  const parts = /^([0-9]{1,2})\/([0-9]{1,2})$/.exec(needle)
+  const md = parts ? `${Number(parts[1])}/${Number(parts[2])}` : null
+  const matches = entries.filter(
+    ({ key, md: shortDate, date }) =>
+      !needle ||
+      shortDate === md ||
+      searchKey(date).includes(dateNeedle) ||
+      key.some((value) => value.includes(needle)),
+  )
+  const visible = new Map<string, typeof entries>()
+  for (const entry of matches) {
+    const { row } = entry
+    counts.set(row.modeId, (counts.get(row.modeId) ?? 0) + 1)
+    if (active !== null && active !== row.modeId) continue
+    const group = visible.get(row.modeId)
+    if (group) group.push(entry)
+    else visible.set(row.modeId, [entry])
+  }
+  return (
+    <>
+      <ion-list inset={true}>
+        <ion-item>
+          <ion-input
+            type="search"
+            label="会話を検索"
+            labelPlacement="stacked"
+            placeholder="会話名・モード名・日時"
+            clearInput={true}
+            autocomplete="off"
+            value={query}
+            data-testid="session-search"
+            onionInput={(e: Event) => setQuery(evValue(e))}
+          />
+        </ion-item>
+      </ion-list>
+      <ion-segment
+        scrollable={true}
+        data-testid="mode-filter"
+        class="session-filters"
+        aria-label="モードで絞り込み"
+        value={active === null ? 'all' : `mode:${active}`}
+        onionChange={(e: Event) => {
+          const value = evValue(e)
+          if (value === 'all') setFilter(null)
+          else if (value.startsWith('mode:') && modes.has(value.slice(5))) setFilter(value.slice(5))
+        }}
+      >
+        <ion-segment-button value="all" data-testid="all-modes">
+          すべて　{matches.length}件
+        </ion-segment-button>
+        {Array.from(modes, ([id, label]) => (
+          <ion-segment-button key={id} value={`mode:${id}`} data-filter={id}>
+            {label}　{counts.get(id) ?? 0}件
+          </ion-segment-button>
+        ))}
+      </ion-segment>
+      {!visible.size ? (
+        <div class="empty" role="status">
+          条件に合う会話はありません。
+          <br />
+          <ion-button
+            fill="clear"
+            data-testid="clear-search"
+            onClick={() => {
+              setQuery('')
+              setFilter(null)
+            }}
+          >
+            条件をクリア
+          </ion-button>
+        </div>
+      ) : null}
+      {Array.from(visible, ([id, rows]) => (
+        <ion-list inset={true} key={id} data-group={modes.get(id)}>
+          <ion-list-header>
+            <ion-label>{modes.get(id)}</ion-label>
+          </ion-list-header>
+          {rows.map(({ row: s, date }) => (
+            <ion-item
+              key={s.id}
+              button={true}
+              detail={true}
+              data-session={s.id}
+              onClick={() => env.nav.push(<SessionDetailPage id={s.id} />)}
+            >
+              <ion-label>
+                {s.title ? <h2 class="ion-text-wrap session-title">{s.title}</h2> : null}
+                {date}
+                {s.saveIncomplete ? <p>一部を保存できませんでした</p> : null}
+                <p>
+                  {s.endedAt !== null ? fmtDuration(s.endedAt - s.startedAt) : ''}　AI費用 {fmtCost(s.costUsd)}
+                </p>
+              </ion-label>
+            </ion-item>
+          ))}
+        </ion-list>
+      ))}
+    </>
+  )
+}
+
+function SessionTitle({ session, read }: { session: SessionRow; read: Read }) {
+  const env = useEnv()
+  const [edit, setEdit] = useState<{ before: string | undefined; draft: string } | null>(null)
+  const [saving, setSaving] = useState(false)
+  const pending = useRef(false)
+  if (!edit)
+    return (
+      <ion-item
+        button={true}
+        data-testid="rename"
+        onClick={() => setEdit({ before: session.title, draft: session.title ?? '' })}
+      >
+        <ion-label class="ion-text-wrap session-title">
+          <p>会話名</p>
+          {session.title ?? '名前を付ける'}
+        </ion-label>
+      </ion-item>
+    )
+  const valid = validSessionTitle(edit.draft.trim())
+  const changed = !saving && edit.before !== session.title
+  const save = async () => {
+    if (!read.latest || pending.current || !valid || changed) return
+    pending.current = true
+    setSaving(true)
+    try {
+      const saved = await env.store.renameSession(session.id, edit.before, edit.draft)
+      if (!env.store.active()) return
+      if (saved) {
+        if (read.latest) setEdit(null)
+      } else env.overlays.toast('会話が変更されました。開き直してください。', 'danger')
+    } catch (error) {
+      if (env.store.active())
+        env.overlays.toast(
+          error instanceof ExpiredScreen
+            ? ExpiredScreen.text
+            : '会話名を保存できませんでした。もう一度お試しください。',
+          'danger',
+        )
+    } finally {
+      pending.current = false
+      setSaving(false)
+    }
+  }
+  return (
+    <>
+      <ion-item>
+        <ion-input
+          data-testid="title-input"
+          label="会話名"
+          labelPlacement="stacked"
+          value={edit.draft}
+          disabled={saving}
+          autocomplete="off"
+          placeholder="空欄で元の表示に戻します"
+          onionInput={(e: Event) => setEdit({ ...edit, draft: evValue(e) })}
+        />
+      </ion-item>
+      {changed ? (
+        <WarnCard>会話名が変更されました。キャンセルしてから編集し直してください。</WarnCard>
+      ) : !valid ? (
+        <WarnCard>会話名は改行や制御文字を含めず80文字以内で入力してください。</WarnCard>
+      ) : null}
+      <ion-item lines="none">
+        <ion-button fill="clear" disabled={saving} onClick={() => setEdit(null)}>
+          キャンセル
+        </ion-button>
+        <ion-button slot="end" data-testid="save-title" disabled={saving || changed || !valid} onClick={save}>
+          保存
+        </ion-button>
+      </ion-item>
+    </>
   )
 }
 
@@ -139,6 +376,7 @@ export const EXPORT_ERROR = {
 
 export function SessionDetailPage({ id }: { id: string }) {
   const env = useEnv()
+  const dates = useSessionDates()
   // A confirmed deletion belongs to this page, even if its live read is retried.
   const page = useMemo(() => ({ id, mounted: true }), [id])
   useLayoutEffect(() => {
@@ -251,9 +489,10 @@ export function SessionDetailPage({ id }: { id: string }) {
       }
     >
       <ion-list inset={true}>
+        <SessionTitle session={s} read={read} />
         <ion-item>
           <ion-label>開始</ion-label>
-          <ion-note slot="end">{fmtDateTime(s.startedAt)}</ion-note>
+          <ion-note slot="end">{dates.long.format(s.startedAt)}</ion-note>
         </ion-item>
         <ion-item>
           <ion-label>長さ</ion-label>

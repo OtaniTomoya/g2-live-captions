@@ -1,4 +1,5 @@
 import type { ComponentChildren } from 'preact'
+import { useLayoutEffect, useState } from 'preact/hooks'
 import { type LlmRecord, type MicSource, recordChip, type SttRecord } from '../config'
 import type { ProviderKind } from '../providers'
 import type { ControllerState } from './controller'
@@ -148,4 +149,18 @@ export function invalid(err: string | undefined): (el: HTMLElement | null) => vo
 
 export function Hint({ children }: { children: ComponentChildren }) {
   return <div class="hint">{children}</div>
+}
+
+export function useLocalZone() {
+  const [, tick] = useState(0)
+  useLayoutEffect(() => {
+    const refresh = () => tick((n) => n + 1)
+    document.addEventListener('visibilitychange', refresh)
+    window.addEventListener('pageshow', refresh)
+    return () => {
+      document.removeEventListener('visibilitychange', refresh)
+      window.removeEventListener('pageshow', refresh)
+    }
+  }, [])
+  return Intl.DateTimeFormat().resolvedOptions().timeZone
 }

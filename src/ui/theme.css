@@ -345,3 +345,17 @@ button.live-banner:focus-visible {
 .tr-text.muted {
   color: var(--ion-color-medium);
 }
+
+.session-filters {
+  margin-inline: 16px;
+  grid-auto-columns: minmax(max-content, 1fr);
+}
+.session-filters ion-segment-button {
+  max-width: 70vw;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.session-title {
+  overflow-wrap: anywhere;
+}
