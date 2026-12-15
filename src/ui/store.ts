@@ -266,6 +266,7 @@ export class AppStore {
   forScreens(active: () => boolean) {
     const edit = <T>(fn: () => Promise<T>) => (active() ? fn() : Promise.reject(new ExpiredScreen()))
     return {
+      active,
       db: this.db,
       get: () => this.get(),
       subscribe: (fn: () => void) => this.subscribe(fn),

@@ -31,6 +31,10 @@ import { MinuteList } from './live'
 export function SessionsPage() {
   const env = useEnv()
   const { sessions } = useData()
+  const filters = useSessionFilters()
+  useLayoutEffect(() => {
+    if (sessions?.length === 0) filters.setFilter(null)
+  }, [sessions])
   useEffect(() => {
     void env.store.refreshSessions()
   }, [])
@@ -62,7 +66,7 @@ export function SessionsPage() {
           ホームからセッションを始めると、終了後にここに残ります。
         </div>
       ) : (
-        <SessionLibrary sessions={sessions} />
+        <SessionLibrary sessions={sessions} filters={filters} />
       )}
     </Page>
   )
@@ -70,10 +74,21 @@ export function SessionsPage() {
 
 const searchKey = (text: string) => text.normalize('NFKC').trim().toLowerCase()
 
-function SessionLibrary({ sessions }: { sessions: readonly SessionRow[] }) {
-  const env = useEnv()
+function useSessionFilters() {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<string | null>(null)
+  return { query, setQuery, filter, setFilter }
+}
+
+function SessionLibrary({
+  sessions,
+  filters,
+}: {
+  sessions: readonly SessionRow[]
+  filters: ReturnType<typeof useSessionFilters>
+}) {
+  const env = useEnv()
+  const { query, setQuery, filter, setFilter } = filters
   const { modes: configured } = useData()
   const { modes, entries } = useMemo(() => {
     const names = new Map(configured.map((m) => [m.id, m.name]))
@@ -217,11 +232,12 @@ function SessionTitle({ session, read }: { session: SessionRow; read: Read }) {
     setSaving(true)
     try {
       const saved = await env.store.renameSession(session.id, edit.before, edit.draft)
-      if (!read.latest) return
-      if (saved) setEdit(null)
-      else env.overlays.toast('会話が変更されました。開き直してください。', 'danger')
+      if (!env.store.active()) return
+      if (saved) {
+        if (read.latest) setEdit(null)
+      } else env.overlays.toast('会話が変更されました。開き直してください。', 'danger')
     } catch {
-      if (read.latest) env.overlays.toast('会話名を保存できませんでした。もう一度お試しください。', 'danger')
+      if (env.store.active()) env.overlays.toast('会話名を保存できませんでした。もう一度お試しください。', 'danger')
     } finally {
       pending.current = false
       setSaving(false)

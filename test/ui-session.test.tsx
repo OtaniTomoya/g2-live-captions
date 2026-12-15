@@ -802,7 +802,8 @@ describe('session export (SPEC §11, Q14)', () => {
       await click($('[data-testid=rename]'))
       await input($('[data-testid=title-input]'), '  ＡＢＣ💬  ')
       await appendMinutesIfSaved(h.db, [{ sessionId: 's1', at: 1250, kind: 'topic', text: '追加', answer: '' }])
-      await vi.waitFor(() => expect(top().textContent).toContain('議事録'))
+      await vi.waitFor(() => expect(top().textContent).toContain('議事録（1）'))
+      expect(($('[data-testid=title-input]') as HTMLInputElement).value).toBe('  ＡＢＣ💬  ')
       await click($('[data-testid=save-title]'))
       await vi.waitFor(() => expect($('[data-testid=rename]').textContent).toContain('ＡＢＣ💬'))
       const detail = await storage.sessionDetail(h.db, 's1')
@@ -932,6 +933,44 @@ describe('session export (SPEC §11, Q14)', () => {
     expect($('[data-testid=rename]').textContent).toContain('先に保存')
   })
 
+  it.each([true, false])(
+    'reports a late rename failure after Back unless screens were erased, erase=%s',
+    async (erase) => {
+      const h = await openDetail()
+      await vi.waitFor(() => expect($('[data-testid=rename]')).toBeTruthy())
+      await click($('[data-testid=rename]'))
+      await input($('[data-testid=title-input]'), '保存操作')
+      let fail!: () => void
+      vi.spyOn(h.store, 'renameSession').mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            fail = () => reject(new Error('secret'))
+          }),
+      )
+      await click($('[data-testid=save-title]'))
+      if (erase) await h.env.deleteAll()
+      else h.env.nav.pop()
+      await settle()
+      fail()
+      await settle()
+      expect(h.overlays.toasts.some((t) => t.message.includes('会話名を保存できませんでした'))).toBe(!erase)
+    },
+  )
+  it('retains search and mode selection when a refresh needs a retry', async () => {
+    const h = await savedConversation()
+    await input($('[data-testid=session-search]'), '一致しない名前')
+    await click($('[data-filter=conversation]'))
+    const list = vi.spyOn(storage, 'listSessions').mockRejectedValueOnce(new Error('offline'))
+    try {
+      await h.store.refreshSessions()
+      await settle()
+      await click($('[data-testid=sessions-retry]'))
+      await vi.waitFor(() => expect($('[data-filter=conversation]').getAttribute('aria-pressed')).toBe('true'))
+      expect(top().textContent).toContain('条件に合う会話はありません')
+    } finally {
+      list.mockRestore()
+    }
+  })
   const setNav = (key: 'clipboard' | 'share', value: unknown) =>
     Object.defineProperty(navigator, key, { value, configurable: true, writable: true })
 
