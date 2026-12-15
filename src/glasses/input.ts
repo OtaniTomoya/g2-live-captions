@@ -1,4 +1,4 @@
-import { type EvenHubEvent, type List_ItemEvent, OsEventTypeList } from '@evenrealities/even_hub_sdk'
+import { type EvenHubEvent, type List_ItemEvent, normalizeLooseKey, OsEventTypeList } from '@evenrealities/even_hub_sdk'
 
 /**
  * Maps a bridge event to a lens input (SPEC §2 input, §5.4). Pure.
@@ -42,7 +42,7 @@ function validListClick(list: List_ItemEvent, data?: Record<string, unknown>): b
   if (name !== undefined && typeof name !== 'string') return false
   for (const [key, value] of Object.entries(data ?? {})) {
     if (value === undefined) continue
-    const field = key.replaceAll('_', '').toLowerCase()
+    const field = normalizeLooseKey(key)
     switch (field) {
       case 'containerid':
       case 'currentselectitemindex':

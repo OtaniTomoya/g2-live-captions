@@ -100,6 +100,7 @@ describe('toLensInput (SPEC §2, §5.4)', () => {
       expect(parse({ Event_Type: 0, CurrentSelect_ItemIndex: value, CurrentSelect_ItemName: '要約' })).toBeNull()
     }
     expect(parse({ currentSelectItemIndex: 0, CurrentSelect_ItemIndex: 1 })).toBeNull()
+    expect(parse({ CURRENT_SELECT_ITEM_INDEX: false })).toBeNull()
     expect(parse({ containerID: 'garbled' })).toBeNull()
     expect(parse({ Container_Name: ['g2lc-menu'] })).toBeNull()
     expect(parse({ Container_ID: '8', containerID: 15 })).toBeNull()
