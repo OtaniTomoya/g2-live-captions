@@ -16,6 +16,8 @@ import {
   type ImageRole,
   KEEP,
   LIMITS,
+  type PagePayload,
+  pagePayload,
   rebuildContents,
   rebuildPayload,
   type TextBox,
@@ -38,6 +40,8 @@ export interface LensBridge {
   rebuildPageContainer(c: RebuildPageContainer): Promise<boolean | 'dropped'>
   textContainerUpgrade(c: TextContainerUpgrade): Promise<boolean>
   updateImageRawData(d: ImageRawDataUpdate): Promise<ImageRawDataUpdateResult>
+  /** The shared bridge reads the frame only after the other view's outstanding writes settle. */
+  sendLatestPage?(read: () => PagePayload | null): Promise<boolean | 'dropped'>
   onLensChange?(cb: (change: LensChange) => void): () => void
   /** Only a real native create by either owner can unlock the glasses mic. */
   readonly nativePage?: Pick<PageCreation, 'created' | 'wait'>
@@ -293,8 +297,16 @@ export class GlassesRenderer {
     })
   }
 
-  private async sendPage(frame: Frame): Promise<boolean | 'dropped'> {
+  private async sendPage(read: () => Frame | null): Promise<boolean | 'dropped'> {
     try {
+      if (this.bridge.sendLatestPage) {
+        return await this.bridge.sendLatestPage(() => {
+          const latest = read()
+          return latest && pagePayload(latest.layout, latest.text)
+        })
+      }
+      const frame = read()
+      if (!frame) return 'dropped'
       if (!this.firstPage.created) {
         const r = await this.bridge.createStartUpPageContainer(createPayload(frame.layout, frame.text))
         return r === 'dropped' ? r : r === StartUpPageCreateResult.success
@@ -331,10 +343,15 @@ export class GlassesRenderer {
       for (const l of this.lanes()) l.pause()
       await Promise.all(this.lanes().map((l) => l.settled()))
       if (this.disposed) return
-      // Startup, restore and translation handoffs can all supersede a provisional Start frame.
-      if (this.desired) frame = this.desired
-      const epoch = this.epoch
-      const ok = await this.sendPage(frame)
+      // Account for exactly the frame handed to the SDK, including changes during a shared wait.
+      let epoch = this.epoch
+      const ok = await this.sendPage(() => {
+        if (!this.desired || this.disposed) return null
+        frame = this.desired
+        epoch = this.epoch
+        this.pageDirty = false
+        return frame
+      })
       if (this.disposed) return
       if (ok === 'dropped') {
         // Dropped while idle. Ownership will trigger a redraw, with no backoff.

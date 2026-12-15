@@ -1648,6 +1648,8 @@ export class LifecycleController implements AppController {
     }
     if (this.sttBlocked) {
       if (micChanged) run.mic = s.mic
+      // A repaired setting no longer masks other failures while the previous close is pending.
+      this.changed()
       await this.restoreCapture(run)
       this.changed()
       return

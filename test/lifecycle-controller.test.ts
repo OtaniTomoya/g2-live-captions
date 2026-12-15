@@ -2642,28 +2642,42 @@ describe('settings changes mid-session', () => {
     },
   )
 
-  it('reveals a still-failing captions write when the STT setting is repaired first', async () => {
-    const env = setup()
-    await startPhone(env, CAPTIONS_ONLY_ID)
-    const before = env.settings()
-    const send = env.fb.bridge.textContainerUpgrade.bind(env.fb.bridge)
-    const writes = vi
-      .spyOn(env.fb.bridge, 'textContainerUpgrade')
-      .mockImplementation(async (p) => (p.containerID === CONTAINER_ID.captions ? false : send(p)))
-    env.stt().partial('表示待ちの字幕')
-    await advance(350)
-    expect(env.live()?.statusLine).toContain(STATUS_TEXT.lensWriteFailed)
-    env.setSettings(deleteRecord(before, 'stt', before.activeSttId ?? ''))
-    await advance(350)
-    expect(env.live()?.statusLine).toContain(STATUS_TEXT.settingsMissing)
-    env.setSettings(before)
-    await advance(350)
-    expect(env.live()?.statusLine).toContain(STATUS_TEXT.lensWriteFailed)
-    writes.mockRestore()
-    env.stt().partial('新しい字幕')
-    await advance(350)
-    expect(env.live()?.statusLine).toContain(STATUS_TEXT.listening)
-  })
+  it.each([false, true])(
+    'reveals a still-failing captions write when STT is repaired (mic close pending: %s)',
+    async (pending) => {
+      const env = setup()
+      await startPhone(env, CAPTIONS_ONLY_ID)
+      const before = env.settings()
+      const send = env.fb.bridge.textContainerUpgrade.bind(env.fb.bridge)
+      const writes = vi
+        .spyOn(env.fb.bridge, 'textContainerUpgrade')
+        .mockImplementation(async (p) => (p.containerID === CONTAINER_ID.captions ? false : send(p)))
+      env.stt().partial('表示待ちの字幕')
+      await advance(350)
+      expect(env.live()?.statusLine).toContain(STATUS_TEXT.lensWriteFailed)
+      const close = pending ? blockClose(env) : null
+      env.setSettings(deleteRecord(before, 'stt', before.activeSttId ?? ''))
+      await advance(350)
+      expect(env.live()?.statusLine).toContain(STATUS_TEXT.settingsMissing)
+      env.setSettings(before)
+      await advance(350)
+      try {
+        expect(env.live()?.statusLine).toContain(STATUS_TEXT.lensWriteFailed)
+        expect(env.fb.texts.filter((t) => t.id === CONTAINER_ID.status).at(-1)?.content).toContain(
+          STATUS_TEXT.lensWriteFailed,
+        )
+        if (pending) expect(env.stts).toHaveLength(1)
+      } finally {
+        close?.release()
+        await settle()
+      }
+      expect(env.stts).toHaveLength(2)
+      writes.mockRestore()
+      env.stt().partial('新しい字幕')
+      await advance(350)
+      expect(env.live()?.statusLine).toContain(STATUS_TEXT.listening)
+    },
+  )
 
   it('a temporary Start refusal cannot erase the settings error when its timer expires', async () => {
     const env = setup({ settings: configured({ activeSttId: null, lensHintSeen: true }) })

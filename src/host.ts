@@ -86,12 +86,13 @@ export class BridgeHost {
     const mine = () => this.sync() === who
     return {
       nativePage: this.nativePage,
+      sendLatestPage: (read) => this.page(who, read),
       createStartUpPageContainer: async (c) => {
-        const result = await this.page(who, c)
+        const result = await this.page(who, () => c)
         if (result === 'dropped') return result
         return result ? StartUpPageCreateResult.success : StartUpPageCreateResult.invalid
       },
-      rebuildPageContainer: (c) => this.page(who, c),
+      rebuildPageContainer: (c) => this.page(who, () => c),
       textContainerUpgrade: async (c) => (mine() ? this.write(this.sdk.textContainerUpgrade(c)) : true),
       updateImageRawData: async (d) =>
         mine() ? this.write(this.sdk.updateImageRawData(d)) : ImageRawDataUpdateResult.success,
@@ -137,7 +138,7 @@ export class BridgeHost {
   }
 
   /** A queued page belongs to a single period of ownership, including its acknowledgment. */
-  private page(who: Owner, c: PageCall): Promise<boolean | 'dropped'> {
+  private page(who: Owner, read: () => PageCall | null): Promise<boolean | 'dropped'> {
     if (this.sync() !== who) return Promise.resolve('dropped')
     const period = this.ownership
     const current = () => this.sync() === who && period === this.ownership
@@ -147,6 +148,8 @@ export class BridgeHost {
       // sent before an owner change: otherwise they could land on the new page's containers.
       while (this.writes.size > 0) await Promise.allSettled([...this.writes])
       if (!current()) return 'dropped'
+      const c = read()
+      if (!c) return 'dropped'
       const data: PageCall = {
         ...(c.containerTotalNum !== undefined ? { containerTotalNum: c.containerTotalNum } : {}),
         ...(c.listObject ? { listObject: c.listObject } : {}),

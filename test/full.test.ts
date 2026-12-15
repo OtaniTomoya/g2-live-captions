@@ -655,6 +655,45 @@ describe('full build: exclusive use (T2)', () => {
     }
   })
 
+  it.each(['repair', 'captions'])(
+    'refreshes the page after draining the other view’s last write (%s)',
+    async (action) => {
+      const env = setup()
+      await startFromGlasses(env)
+      const before = env.settings()
+      let release!: () => void
+      const gate = new Promise<boolean>((resolve) => {
+        release = () => resolve(true)
+      })
+      const send = env.fb.bridge.textContainerUpgrade.bind(env.fb.bridge)
+      const writes = vi
+        .spyOn(env.fb.bridge, 'textContainerUpgrade')
+        .mockImplementation((p) => (p.containerID === CONTAINER_ID.trPartial ? gate : send(p)))
+      env.trStts.at(-1)?.emit({ type: 'partial', speaker: 'other', text: 'test', startMs: 1, endMs: 2 })
+      await vi.waitFor(() =>
+        expect(writes.mock.calls.some(([p]) => p.containerID === CONTAINER_ID.trPartial)).toBe(true),
+      )
+      const rebuild = vi.spyOn(env.fb.bridge, 'rebuildPageContainer')
+      try {
+        env.update((s) => deleteRecord(s, 'stt', s.activeSttId ?? ''))
+        await settle()
+        expect(env.host.sync()).toBe('main')
+        env.update(() => before)
+        if (action === 'captions') await env.main.startSession({ modeId: CAPTIONS_ONLY.id, mic: 'phone' })
+        await settle()
+        expect(rebuild).not.toHaveBeenCalled()
+      } finally {
+        release()
+      }
+      await vi.waitFor(() => expect(rebuild).toHaveBeenCalled())
+      const first = rebuild.mock.calls[0]?.[0].textObject
+      expect(first?.map((t) => t.containerID)).toContain(
+        action === 'captions' ? CONTAINER_ID.captions : CONTAINER_ID.main,
+      )
+      expect(first?.map((t) => t.content).join('')).not.toContain(STATUS_TEXT.settingsMissing)
+    },
+  )
+
   it('restoring only STT does not clear the translation setup error on Start', async () => {
     const env = setup()
     await startFromGlasses(env)
