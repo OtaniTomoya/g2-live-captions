@@ -408,3 +408,15 @@ it('searches retained tasks without treating them as speech, then invalidates ed
     await db.delete()
   }
 })
+it('matches complete task states and calendar dates without confusing adjacent digits', async () => {
+  const { db, find } = await corpus()
+  const task = { createdAt: 1, category: '仕事' as const, urgent: false, title: '提出', revision: 1 }
+  await db.tasks.bulkAdd([
+    { ...task, id: 'one', status: 'done', due: '2026-01-02' },
+    { ...task, id: 'two', status: 'open', due: '2026-11-20' },
+  ])
+  for (const query of ['完了', '１月２日', '01/02', '2026-01-02']) {
+    expect((await find(query)).filter((h) => h.kind === 'task').map((h) => h.source.id)).toEqual(['one'])
+  }
+  expect((await find('未完了')).filter((h) => h.kind === 'task').map((h) => h.source.id)).toEqual(['two'])
+})

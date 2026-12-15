@@ -161,6 +161,24 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
     )
     if (hits.length > 50) hits.pop()
   }
+  const term = trimmed.normalize('NFKC')
+  const monthDay = /^(\d{1,2})(?:月(\d{1,2})日?|\/(\d{1,2}))$/u.exec(term)
+  const iso = /^\d{4}-\d{2}-\d{2}$/u.test(term)
+  const state = ['完了', '完了済み', '未完了', '対象外'].includes(term)
+  function matchMetadata(task: TaskRow, label: string) {
+    if (state)
+      return Number(
+        term === '対象外' ? task.status.startsWith('dismissed') : task.status === (term === '未完了' ? 'open' : 'done'),
+      )
+    if (iso) return Number(task.due === term)
+    if (monthDay)
+      return Number(
+        !!task.due &&
+          Number(task.due.slice(5, 7)) === Number(monthDay[1]) &&
+          Number(task.due.slice(8)) === Number(monthDay[2] ?? monthDay[3]),
+      )
+    return score(label)
+  }
   let taskCursor: string | undefined
   const lastTask = await db.tasks.orderBy(':id').last()
   while (lastTask && taskCursor !== lastTask.id) {
@@ -176,7 +194,7 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
       const label = [task.category, statusText[task.status], task.urgent ? '急ぎ' : '', task.due]
         .filter(Boolean)
         .join(' ・ ')
-      const rank = Math.max(score(task.title), score(label))
+      const rank = Math.max(score(task.title), matchMetadata(task, label))
       if (rank)
         rankHit({
           kind: 'task',

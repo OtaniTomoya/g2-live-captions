@@ -43,7 +43,7 @@ function useWrite() {
       } else
         overlays.toast(
           result === 'invalid'
-            ? '入力内容を確認してください。'
+            ? '内容を追加できません。ホームの「やること」で文字を入力して追加してください。'
             : '記録が変更されました。最新の内容を確認してください。',
           'danger',
         )
@@ -168,7 +168,7 @@ function Editor({
   task: TaskRow | undefined
   latest: TaskRow | undefined
   problem: import('preact').ComponentChildren
-  close: () => void
+  close: (saved: boolean) => void
 }) {
   const [base, rebase] = useState(task)
   const conflict =
@@ -182,6 +182,7 @@ function Editor({
   const { store } = useEnv()
   const [fields, set] = useState<TaskFields>(task ?? { title: '', category: '個人', urgent: false, due: null })
   const { busy, run } = useWrite()
+  const [touched, touch] = useState(false)
   const valid = taskFields.safeParse(fields).success
   if (problem) return <>{problem}</>
   if (task && !latest) return null
@@ -211,7 +212,10 @@ function Editor({
           data-testid="task-title"
           value={fields.title}
           disabled={busy}
-          onionInput={(e: Event) => set({ ...fields, title: evValue(e) })}
+          onionInput={(e: Event) => {
+            touch(true)
+            set({ ...fields, title: evValue(e) })
+          }}
         />
       </ion-item>
       <ion-item>
@@ -249,8 +253,8 @@ function Editor({
           onInput={(e) => set({ ...fields, due: e.currentTarget.value || null })}
         />
       </ion-item>
-      {!valid && <Hint>やることは改行を含めず1〜2,000文字で入力してください。期限は省略できます。</Hint>}
-      <ion-button fill="clear" disabled={busy} onClick={close}>
+      {touched && !valid && <Hint>やることは改行を含めず1〜2,000文字で入力してください。期限は省略できます。</Hint>}
+      <ion-button fill="clear" disabled={busy} onClick={() => close(false)}>
         キャンセル
       </ion-button>
       <ion-button
@@ -260,7 +264,7 @@ function Editor({
           void run(
             event,
             (active) => (latest ? changeTask(store.db, latest, fields, active) : createTask(store.db, fields, active)),
-            close,
+            () => close(true),
           )
         }
       >
@@ -344,9 +348,9 @@ export function TasksPage() {
           task={editing === 'new' ? undefined : editing}
           latest={editing === 'new' ? undefined : items?.find((t) => t.id === editing.id)}
           problem={problem}
-          close={() => {
+          close={(saved) => {
             edit(null)
-            showAll(true)
+            if (saved) showAll(true)
           }}
         />
       ) : (

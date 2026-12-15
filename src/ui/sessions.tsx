@@ -386,8 +386,23 @@ function SessionTitle({ session, read }: { session: SessionRow; read: Read }) {
 }
 
 type Detail = { session: SessionRow; segments: SegmentRow[]; cues: CueRow[]; minutes: MinuteRow[]; tasks: TaskRow[] }
-type Read = { latest: Detail | null }
-type DetailView = 'loading' | 'failed' | 'missing' | { detail: Detail; read: Read }
+type Read = { latest: Detail | null; document: Detail | null }
+function sameDocument(a: Detail, b: Detail) {
+  // Only task fields and action status/revision can change without invalidating the file.
+  return (
+    JSON.stringify(a.session) === JSON.stringify(b.session) &&
+    a.segments.length === b.segments.length &&
+    a.segments.every((v, i) => JSON.stringify(v) === JSON.stringify(b.segments[i])) &&
+    a.cues.length === b.cues.length &&
+    a.cues.every((v, i) => JSON.stringify(v) === JSON.stringify(b.cues[i])) &&
+    a.minutes.length === b.minutes.length &&
+    a.minutes.every((m, i) => {
+      const n = b.minutes[i]
+      return n && n.id === m.id && n.text === m.text && n.kind === m.kind && n.answer === m.answer && n.at === m.at
+    })
+  )
+}
+type DetailView = 'loading' | 'failed' | 'missing' | { detail: Detail; read: Read; document: Detail }
 
 function useSessionDetail(id: string) {
   const { db } = useEnv().store
@@ -396,17 +411,18 @@ function useSessionDetail(id: string) {
   useLayoutEffect(() => {
     setView('loading')
     // A fresh subscription on retry must never revalidate an old dialog choice.
-    const read: Read = { latest: null }
+    const read: Read = { latest: null, document: null }
     const receive = (detail: Detail | null | 'failed') => {
       if (sub.closed) return
       if (detail === null || detail === 'failed') {
-        read.latest = null
+        read.document = read.latest = null
         sub.unsubscribe()
         setView(detail === null ? 'missing' : 'failed')
         return
       }
+      if (!read.document || !sameDocument(read.document, detail)) read.document = { ...detail, tasks: [] }
       read.latest = detail
-      setView({ detail, read })
+      setView({ detail, read, document: read.document })
     }
     // Dexie filters AbortError and DatabaseClosedError before the observer's error callback.
     const sub = liveQuery(() => sessionDetail(db, id).catch(() => 'failed' as const)).subscribe({
@@ -414,7 +430,7 @@ function useSessionDetail(id: string) {
       error: () => receive('failed'),
     })
     return () => {
-      read.latest = null
+      read.document = read.latest = null
       sub.unsubscribe()
     }
   }, [db, id, attempt])
@@ -533,7 +549,7 @@ function DocumentExport({
   useLayoutEffect(() => {
     const clear = () => {
       if (exportJob?.phase === 'prepare' && exportJob.token === task.current) {
-        if (canNotify(exportJob.token) && read.latest && read.latest !== detail)
+        if (canNotify(exportJob.token) && read.document && read.document !== detail)
           env.overlays.toast('会話が更新されました。ファイルを作成し直してください。', 'danger')
         publishExport(null)
       }
@@ -571,8 +587,8 @@ function DocumentExport({
       if (ready) {
         URL.revokeObjectURL(ready.url)
         if (
-          read.latest &&
-          read.latest !== ready.source &&
+          read.document &&
+          read.document !== ready.source &&
           mounted.current &&
           env.store.active() &&
           env.nav.current() === 'sessions' &&
@@ -584,7 +600,7 @@ function DocumentExport({
     [ready],
   )
   const current = () =>
-    mounted.current && env.store.active() && env.nav.current() === 'sessions' && read.latest === detail
+    mounted.current && env.store.active() && env.nav.current() === 'sessions' && read.document === detail
   function prepare(format: Format) {
     if (exportJob || !current()) return
     consume()
@@ -882,7 +898,7 @@ export function SessionDetailPage({ id }: { id: string }) {
           </ion-item>
         )}
         <DocumentExport
-          detail={detail}
+          detail={view.document}
           read={read}
           include={cueRead === read && available === read}
           consume={() => setCueRead(null)}

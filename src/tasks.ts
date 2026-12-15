@@ -69,7 +69,7 @@ export function changeAction(db: AppDB, source: Source, op: Operation | 'promote
     const current = row.status ?? 'open'
     if (op === 'promote') {
       const fields = taskFields.safeParse({
-        title: row.text.replace(/\s+/gu, ' '),
+        title: row.text.replace(/\s+/gu, ' ').replace(/[\p{Cc}\p{Bidi_Control}]/gu, ''),
         category: '個人',
         urgent: false,
         due: null,

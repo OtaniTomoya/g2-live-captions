@@ -880,3 +880,11 @@ it('validates task text, dates and category and rejects expired writes atomicall
   expect(await changeTask(db, row, 'remove', () => true)).toBe('changed')
   expect(await db.tasks.get(row.id)).toEqual(row)
 })
+it('cleans controls on promotion without changing the original or splitting emoji', async () => {
+  await db.sessions.add({ ...session('a', 0), endedAt: 10 })
+  const text = '確認\u200e\n👩‍💻\u0001'
+  const minuteId = (await db.minutes.add({ sessionId: 'a', text, answer: '', at: 5, kind: 'todo' }))!
+  expect(await changeAction(db, { sessionId: 'a', minuteId, revision: 0 }, 'promote', () => true)).toBe('saved')
+  expect((await db.tasks.toArray())[0]?.title).toBe('確認 👩‍💻')
+  expect((await db.minutes.get(minuteId))?.text).toBe(text)
+})

@@ -1776,6 +1776,47 @@ describe('session export (SPEC §11, Q14)', () => {
       revoke.mockRestore()
     }
   })
+  it.each(['pdf', 'docx'])(
+    'retains %s during action updates but invalidates it on speech correction',
+    async (format) => {
+      const h = await openDetail([], [], true)
+      await h.db.minutes.add({ sessionId: 's1', at: 1800, kind: 'todo', text: '提出', answer: '' })
+      await ion($('[data-testid=detail-tabs]'), 'ionChange', { value: 'minutes' })
+      await vi.waitFor(() => expect($('[data-action=done]')).toBeTruthy())
+      const terminate = vi.fn()
+      let finish!: () => void
+      vi.stubGlobal(
+        'Worker',
+        class {
+          terminate = terminate
+          onmessage?: (e: { data: Blob }) => void
+          postMessage() {
+            finish = () => this.onmessage?.({ data: new Blob(['document']) })
+          }
+        },
+      )
+      const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:temp')
+      const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+      try {
+        await click($('[data-testid=make-' + format + ']'))
+        await click($('[data-action=done]'))
+        await vi.waitFor(() => expect($('[data-action=reopen]')).toBeTruthy())
+        expect(terminate).not.toHaveBeenCalled()
+        finish()
+        await settle()
+        await click($('[data-action=promote]'))
+        await vi.waitFor(() => expect(top().textContent).toContain('追加済み'))
+        expect(revoke).not.toHaveBeenCalled()
+        expect($('ion-button[download]')).toBeTruthy()
+        await h.db.sessions.update('s1', { transcriptRevision: 1 })
+        await vi.waitFor(() => expect(revoke).toHaveBeenCalled())
+      } finally {
+        vi.unstubAllGlobals()
+        create.mockRestore()
+        revoke.mockRestore()
+      }
+    },
+  )
   it.each(['release', 'error', 'background', 'hidden'])('stops a document worker on %s', async (reason) => {
     const h = await openDetail()
     const terminate = vi.fn()
@@ -2752,4 +2793,49 @@ it('cancels a task write during Back and lets a cancelled swipe save again', asy
   nav.dispatchEvent(new Event('ionNavDidChange'))
   await click($('[data-testid=save-task]'))
   await vi.waitFor(async () => expect(await h.db.tasks.count()).toBe(1))
+})
+it('does not warn before typing or leave Today on cancel', async () => {
+  await harness()
+  await click($('[data-testid=tasks]'))
+  await click($('[data-testid=add-task]'))
+  expect(top().textContent).not.toContain('2,000文字')
+  await input($('[data-testid=task-title]'), '   ')
+  expect(top().textContent).toContain('2,000文字')
+  await click(byText('キャンセル', 'ion-button'))
+  expect($('[data-testid=task-filter]').getAttribute('value')).toBe('today')
+})
+it('rolls Today at the new local midnight after returning in another zone on the same date', async () => {
+  const h = await harness()
+  const original = process.env.TZ
+  const at = Date.parse('2026-11-01T09:15:00Z')
+  const now = vi.spyOn(Date, 'now').mockReturnValue(at)
+  try {
+    process.env.TZ = 'America/Los_Angeles'
+    await h.db.tasks.add({
+      id: 'due',
+      title: '新しい日',
+      category: '家庭',
+      urgent: false,
+      due: '2026-11-02',
+      status: 'open',
+      createdAt: 1,
+      revision: 1,
+    })
+    await click($('[data-testid=tasks]'))
+    await vi.waitFor(() => expect(top().textContent).toContain('今日までに期限'))
+    window.dispatchEvent(new Event('pagehide'))
+    process.env.TZ = 'Asia/Tokyo'
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    window.dispatchEvent(new Event('pageshow'))
+    now.mockReturnValue(at + 5.75 * 3600000)
+    await vi.advanceTimersByTimeAsync(5.75 * 3600000)
+    vi.useRealTimers()
+    await vi.waitFor(() => expect(top().textContent).toContain('今日が期限（1）'))
+    expect(top().textContent).toContain('新しい日')
+  } finally {
+    vi.useRealTimers()
+    now.mockRestore()
+    if (original === undefined) delete process.env.TZ
+    else process.env.TZ = original
+  }
 })
