@@ -262,7 +262,9 @@ export function LivePage() {
   }, [ended])
 
   const captions = live ? isCaptionsOnly(live.mode) : false
-  const view = captions ? 'transcript' : tab
+  const support = !captions && live?.ai.showSupport
+  const minutes = !captions && live?.ai.showMinutes
+  const view = (tab === 'cues' && support) || (tab === 'minutes' && minutes) ? tab : 'transcript'
   const transcriptLen = live?.transcript.length ?? 0
   useEffect(() => {
     if (view !== 'transcript') return
@@ -365,7 +367,7 @@ export function LivePage() {
           </span>
         </WarnCard>
       ) : null}
-      {captions ? null : (
+      {support ? (
         <>
           <ion-list inset={true}>
             <ion-list-header>
@@ -410,28 +412,34 @@ export function LivePage() {
               <ion-label>要約</ion-label>
             </ion-chip>
           </div>
-          <div style={{ padding: '8px 16px 0' }}>
-            <ion-segment
-              value={view}
-              data-testid="live-tabs"
-              onionChange={(e: Event) => {
-                const v = evValue(e)
-                if (v === 'cues' || v === 'transcript' || v === 'minutes') setTab(v)
-              }}
-            >
+        </>
+      ) : null}
+      {support || minutes ? (
+        <div style={{ padding: '8px 16px 0' }}>
+          <ion-segment
+            value={view}
+            data-testid="live-tabs"
+            onionChange={(e: Event) => {
+              const v = evValue(e)
+              if (v === 'cues' || v === 'transcript' || v === 'minutes') setTab(v)
+            }}
+          >
+            {support ? (
               <ion-segment-button value="cues">
                 <ion-label>キュー</ion-label>
               </ion-segment-button>
-              <ion-segment-button value="transcript">
-                <ion-label>文字起こし</ion-label>
-              </ion-segment-button>
+            ) : null}
+            <ion-segment-button value="transcript">
+              <ion-label>文字起こし</ion-label>
+            </ion-segment-button>
+            {minutes ? (
               <ion-segment-button value="minutes">
                 <ion-label>議事録</ion-label>
               </ion-segment-button>
-            </ion-segment>
-          </div>
-        </>
-      )}
+            ) : null}
+          </ion-segment>
+        </div>
+      ) : null}
       {view === 'cues' ? (
         <CueList cues={live.cues} />
       ) : view === 'minutes' ? (

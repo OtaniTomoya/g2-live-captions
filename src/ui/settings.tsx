@@ -128,12 +128,76 @@ function WidthSegment({
 const HOLD = [10, 20, 30, 60] as const
 
 export function DisplayPage() {
-  const { settings } = useData()
+  const env = useEnv()
+  const { settings, pendingAI } = useData()
+  const { live, selfCheck } = useController()
+  const locked = !!live || !!(selfCheck && !selfCheck.done)
+  const ai = live?.ai ?? settings.display
   const save = useAutoSave()
   const d = settings.display
   const setD = (patch: Partial<Settings['display']>) => save((s) => ({ ...s, display: { ...s.display, ...patch } }))
   return (
     <Page title="グラス表示" back={true}>
+      <ion-list inset={true}>
+        <ion-list-header>
+          <ion-label>通常の会話</ion-label>
+        </ion-list-header>
+        <ion-item>
+          <ion-toggle
+            checked={d.transcriptStrip}
+            data-field="transcriptStrip"
+            onionChange={(e: Event) => setD({ transcriptStrip: evChecked(e) })}
+          >
+            <ion-label>
+              文字起こし（グラス）<p>オフでもスマホに表示します。音声認識の利用料はかかる場合があります。</p>
+            </ion-label>
+          </ion-toggle>
+        </ion-item>
+        {(['showSupport', 'showMinutes'] as const).map((field) => (
+          <ion-item key={field}>
+            <ion-toggle
+              data-field={field}
+              checked={ai[field]}
+              disabled={locked || !!pendingAI}
+              onionChange={async (e: Event) => {
+                const toggle = e.target as HTMLElement & { checked: boolean }
+                const current = env.controller.getState()
+                if (
+                  current.live ||
+                  (current.selfCheck && !current.selfCheck.done) ||
+                  env.store.get().pendingAI ||
+                  evChecked(e) === ai[field]
+                ) {
+                  toggle.checked = ai[field]
+                  return
+                }
+                try {
+                  await env.store.saveConversationAI(field, evChecked(e))
+                } catch (err) {
+                  toggle.checked = env.store.get().settings.display[field]
+                  env.overlays.toast(errorText(err, env), 'danger')
+                }
+              }}
+            >
+              <ion-label class="ion-text-wrap">
+                {field === 'showSupport' ? '会話サポート' : '議事録'}
+                <p>
+                  {field === 'showSupport'
+                    ? 'ヒント・クイック操作・手動の要約'
+                    : '会話中と終了時にAIが議事録を作成します'}
+                </p>
+              </ion-label>
+            </ion-toggle>
+          </ion-item>
+        ))}
+      </ion-list>
+      <Hint>
+        {pendingAI
+          ? '保存中です。'
+          : locked
+            ? '会話サポートと議事録は、会話や動作チェックの終了後に変更できます。'
+            : '会話サポートと議事録は、オフにするとスマホとグラスで非表示になり、その機能のAI送信も止まります。'}
+      </Hint>
       <ion-list inset={true}>
         <ion-list-header>
           <ion-label>ヒント</ion-label>
@@ -161,6 +225,7 @@ export function DisplayPage() {
         </ion-item>
         <ion-item>
           <ion-toggle
+            disabled={!ai.showSupport}
             checked={d.quietCues}
             data-field="quietCues"
             onionChange={(e: Event) => setD({ quietCues: evChecked(e) })}
@@ -169,15 +234,6 @@ export function DisplayPage() {
               控えめ表示で始める
               <p>ヒントはスマホと記録にだけ残し、グラスには出しません</p>
             </ion-label>
-          </ion-toggle>
-        </ion-item>
-        <ion-item>
-          <ion-toggle
-            checked={d.transcriptStrip}
-            data-field="transcriptStrip"
-            onionChange={(e: Event) => setD({ transcriptStrip: evChecked(e) })}
-          >
-            <ion-label>ヒントの下に文字起こし（3行）</ion-label>
           </ion-toggle>
         </ion-item>
       </ion-list>

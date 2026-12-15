@@ -1,4 +1,5 @@
 import Dexie, { type EntityTable, liveQuery } from 'dexie'
+import type { ConversationAI } from './config'
 import { BUILTIN_MODES, isCaptionsOnly, type Mode, ModeSchema } from './modes'
 
 /** Local DB (SPEC §3, §10): modes, sessions with checkpoints, transcript, cues, daily usage. */
@@ -7,6 +8,7 @@ export type Speaker = 'self' | 'other' | 'unknown'
 export type CueState = 'on' | 'quiet' | 'paused' | 'off'
 
 export interface SessionState {
+  readonly ai?: ConversationAI
   readonly cueState: CueState
   /** ms epoch; cue state `paused` (10分停止) ends then. */
   readonly cuePausedUntil: number | null

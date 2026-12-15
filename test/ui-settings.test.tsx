@@ -1264,7 +1264,11 @@ describe('費用上限 / データ削除 / 外観', () => {
     await ion($('[data-field="hideOwnWords"]'), 'ionChange', { checked: true })
     await ion($('[data-testid="caption-width"]'), 'ionChange', { value: 'narrow' })
     await ion($('[data-field="clearAfterQuietSec"]'), 'ionChange', { value: 5 })
+    for (const field of ['showSupport', 'showMinutes', 'transcriptStrip']) {
+      await ion($(`[data-field="${field}"]`), 'ionChange', { checked: false })
+    }
     const d = h.store.get().settings.display
+    expect(d).toMatchObject({ showSupport: false, showMinutes: false, transcriptStrip: false })
     expect(d).toMatchObject({ hideOwnWords: true, captionWidth: 'narrow', clearAfterQuietSec: 5, cueWidth: 'wide' })
   })
 

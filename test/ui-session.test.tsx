@@ -83,6 +83,8 @@ describe('format', () => {
     expect(txt).toContain('［回答］答え')
     expect(txt).toContain('← 質問？')
     expect(txt).toContain('AI費用: $0.02')
+    const off = { ...s, state: { ...s.state, ai: { showSupport: false, showMinutes: false } } }
+    expect(sessionText(off, [], [])).not.toMatch(/■ (キュー|議事録)/)
   })
 })
 
@@ -276,6 +278,22 @@ describe('live session view', () => {
     await settle()
     return h
   }
+
+  it.each([false, true])('shows the transcript without support, minutes=%s', async (showMinutes) => {
+    const h = await harness(
+      configured({ display: { ...configured().display, showSupport: false, showMinutes, transcriptStrip: false } }),
+    )
+    await click($('[data-testid="home-start"]'))
+    await click($('[data-testid="start-go"]'))
+    await settle()
+    h.controller.tick()
+    await settle()
+    expect($('[data-testid="live-transcript"]').textContent).toBeTruthy()
+    expect(
+      top().querySelector('[data-testid="quick-actions"],[data-testid="cue-state"],ion-segment-button[value="cues"]'),
+    ).toBeNull()
+    expect(!!top().querySelector('[data-testid="live-tabs"]')).toBe(showMinutes)
+  })
 
   it('reflects controller state: status line, cues, quiet marker, transcript with partial', async () => {
     const h = await live()

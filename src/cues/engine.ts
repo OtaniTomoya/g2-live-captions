@@ -1,4 +1,4 @@
-import type { LlmUse, Settings } from '../config'
+import type { ConversationAI, LlmUse, Settings } from '../config'
 import {
   type AppDB,
   appendCue,
@@ -146,6 +146,7 @@ export interface CueEngineDeps {
 }
 
 export interface CueSessionStart {
+  readonly ai?: ConversationAI
   /** null = not persisted (保存しない). */
   readonly sessionId: string | null
   readonly mode: Mode
@@ -223,6 +224,8 @@ export class CueEngine {
   private sessionId: string | null = null
   private mode: Mode | null = null
   private sessionContext = ''
+  private support = true
+  private minutesEnabled = true
   private cueState: CueState = 'off'
   private recording = false
   private paused = false
@@ -292,6 +295,8 @@ export class CueEngine {
     this.stop()
     this.started = true
     this.sessionId = s.sessionId
+    this.support = s.ai?.showSupport ?? true
+    this.minutesEnabled = s.ai?.showMinutes ?? true
     this.mode = s.mode
     this.sessionContext = s.sessionContext
     this.recording = s.recording ?? true
@@ -302,7 +307,7 @@ export class CueEngine {
     this.minutesThroughAt = s.minutesThroughAt ?? 0
     this.restoredThroughAt = s.context?.at(-1)?.at ?? 0
     this.recentMinutes = (s.minutes ?? []).slice(-MINUTES_RECENT)
-    this.backlog = s.sessionId === null ? [] : [...(s.minutesBacklog ?? [])]
+    this.backlog = !this.minutesEnabled || s.sessionId === null ? [] : [...(s.minutesBacklog ?? [])]
     this.ctx.restore(s.summary ?? '', this.lastRecapAt !== null)
     for (const f of s.context ?? []) this.ctx.add(f.text, f.speaker, f.at)
     this.setCueState(s.cueState, s.cuePausedUntil ?? null)
@@ -561,7 +566,7 @@ export class CueEngine {
     const u = this.utterance.trim()
     this.utterance = ''
     if (u === '') return
-    if (this.cueState === 'off' || this.cueState === 'paused') {
+    if (!this.support || this.cueState === 'off' || this.cueState === 'paused') {
       this.pendingChars = 0
       return
     }
@@ -603,11 +608,17 @@ export class CueEngine {
   }
 
   private get cueAllowed(): boolean {
-    return this.active && this.aiOn && (this.cueState === 'on' || this.cueState === 'quiet') && !this.blocks.cues
+    return (
+      this.support &&
+      this.active &&
+      this.aiOn &&
+      (this.cueState === 'on' || this.cueState === 'quiet') &&
+      !this.blocks.cues
+    )
   }
 
   private get foldAllowed(): boolean {
-    return this.aiOn && this.cueState !== 'off' && !this.blocks.summary && !this.minutesBlocked
+    return this.minutesEnabled && this.aiOn && this.cueState !== 'off' && !this.blocks.summary && !this.minutesBlocked
   }
 
   private clear(k: 'followTimer' | 'flushTimer' | 'silenceTimer' | 'recapTimer' | 'cuePauseTimer'): void {
@@ -662,7 +673,7 @@ export class CueEngine {
 
   private armSilence(): void {
     this.clear('silenceTimer')
-    if (!this.active || !this.mode?.silencePrompt || !this.aiOn) return
+    if (!this.support || !this.active || !this.mode?.silencePrompt || !this.aiOn) return
     this.after('silenceTimer', SILENCE_MS, () => {
       if (this.silenceFired) return
       this.silenceFired = true
@@ -674,7 +685,7 @@ export class CueEngine {
   private armRecap(): void {
     this.clear('recapTimer')
     const m = this.mode
-    if (!this.active || !m || m.recapIntervalMin <= 0 || !m.cueTypes.recap || !this.aiOn) return
+    if (!this.support || !this.active || !m || m.recapIntervalMin <= 0 || !m.cueTypes.recap || !this.aiOn) return
     this.after('recapTimer', m.recapIntervalMin * 60_000, () => {
       // Skipped while cues are off/paused; the next recap then covers everything since the last one.
       if (this.cueAllowed) {
@@ -922,7 +933,7 @@ export class CueEngine {
   }
 
   private computeStatus(): Status | null {
-    if (!this.started) return null
+    if (!this.started || (!this.support && !this.minutesEnabled)) return null
     // Live hints first (the core use), then summary, then actions; the text names the use.
     for (const use of BLOCK_ORDER) {
       const b = this.blocks[use]
@@ -1059,12 +1070,12 @@ export class CueEngine {
       const last = this.backlog.at(-1)
       if (e.at <= (last?.at ?? this.minutesThroughAt)) return
       const work = this.folding
-      if (this.sessionId === null) return
+      if (!this.minutesEnabled || this.sessionId === null) return
       if (e.at <= this.restoredThroughAt) this.backlog.push(e)
       else if (work && work.throughAt !== null && e.at <= work.throughAt) work.evicted.push(e)
     })
     // Expected (no warn) when AI is off for this session/state: nothing would have summarized it.
-    if (dropped > 0 && this.aiOn && this.cueState !== 'off' && !this.contextDropped) {
+    if (dropped > 0 && this.minutesEnabled && this.aiOn && this.cueState !== 'off' && !this.contextDropped) {
       this.contextDropped = true
       this.pushStatus()
     }
@@ -1135,7 +1146,7 @@ export class CueEngine {
   private async runStreamed(kind: 'action' | 'summary', label: string, prompt: string): Promise<void> {
     const mode = this.mode
     // 字幕のみ: no AI at all (SPEC §7).
-    if (!this.started || !mode || isCaptionsOnly(mode)) return
+    if (!this.support || !this.started || !mode || isCaptionsOnly(mode)) return
     this.action?.abort()
     const g = this.gen
     const ac = new AbortController()

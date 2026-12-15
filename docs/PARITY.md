@@ -5,6 +5,7 @@ Phase: P0 = MVP (in-conversation core), P1 = after-session & daily, P2 = advance
 Mixed rows are split (suffix a/b/…); each sub-row has its own phase. Every P0 row names the SPEC section(s) that define it.
 Rule: reproduce behaviour, never IRIS code, names, wording, icons or images. Labels are our own Japanese.
 Status (2026-12-15): P0 rows implemented on `dev` except for price estimates in I-147 (with SPEC §16 translation, §17 full build, §18 live minutes); device acceptance not run yet (incl. I-137a). P1/P2/P3 rows not started. Mark progress here when a phase ships.
+Owner option (SPEC §11): ordinary conversations can hide the glasses transcript and independently disable support and minutes, including their AI calls.
 Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IRIS tier (F free, P Pro, B beta).
 
 | ID | Feature | IRIS behaviour (summary) | IRIS plan | Phase | Our approach |

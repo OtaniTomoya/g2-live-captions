@@ -233,7 +233,9 @@ export function reduce(state: LensState, ev: LensEvent, ctx: LensContext): Step 
         case 'scrollUp':
           return go(state, { kind: 'menu' })
         case 'scrollDown':
-          return go(state, { kind: 'history', index: 0 })
+          return ctx.lensMenu.some((i) => i.kind === 'cueState')
+            ? go(state, { kind: 'history', index: 0 })
+            : stay(state)
         case 'doubleClick':
           return go(state, endConfirm({ kind: 'session' }, ctx.now))
         case 'longPress':

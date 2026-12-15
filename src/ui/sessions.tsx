@@ -171,6 +171,8 @@ export function SessionDetailPage({ id }: { id: string }) {
     )
   const { read, detail } = view
   const { session: s, segments, cues, minutes } = detail
+  const support = s.state.ai?.showSupport !== false || cues.length > 0
+  const minutesVisible = s.state.ai?.showMinutes !== false || minutes.length > 0
 
   const exportText = async () => {
     if (!read.latest) return
@@ -266,26 +268,32 @@ export function SessionDetailPage({ id }: { id: string }) {
       </ion-list>
       {s.saveIncomplete ? <WarnCard>{SAVE_INCOMPLETE_NOTICE}</WarnCard> : null}
       {s.endMinutesLimited ? <WarnCard>{endMinutesNotice(s)}</WarnCard> : null}
-      <div style={{ padding: '0 16px' }}>
-        <ion-segment
-          value={tab}
-          data-testid="detail-tabs"
-          onionChange={(e: Event) => {
-            const v = evValue(e)
-            if (v === 'transcript' || v === 'cues' || v === 'minutes') setTab(v)
-          }}
-        >
-          <ion-segment-button value="transcript">
-            <ion-label>文字起こし</ion-label>
-          </ion-segment-button>
-          <ion-segment-button value="cues">
-            <ion-label>キュー（{cues.length}）</ion-label>
-          </ion-segment-button>
-          <ion-segment-button value="minutes">
-            <ion-label>議事録（{minutes.length}）</ion-label>
-          </ion-segment-button>
-        </ion-segment>
-      </div>
+      {support || minutesVisible ? (
+        <div style={{ padding: '0 16px' }}>
+          <ion-segment
+            value={tab}
+            data-testid="detail-tabs"
+            onionChange={(e: Event) => {
+              const v = evValue(e)
+              if (v === 'transcript' || v === 'cues' || v === 'minutes') setTab(v)
+            }}
+          >
+            <ion-segment-button value="transcript">
+              <ion-label>文字起こし</ion-label>
+            </ion-segment-button>
+            {support ? (
+              <ion-segment-button value="cues">
+                <ion-label>キュー（{cues.length}）</ion-label>
+              </ion-segment-button>
+            ) : null}
+            {minutesVisible ? (
+              <ion-segment-button value="minutes">
+                <ion-label>議事録（{minutes.length}）</ion-label>
+              </ion-segment-button>
+            ) : null}
+          </ion-segment>
+        </div>
+      ) : null}
       {tab === 'transcript' ? (
         items.length === 0 ? (
           <div class="empty">文字起こしはありません。</div>

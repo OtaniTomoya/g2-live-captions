@@ -279,6 +279,7 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
       db,
       getSettings,
       updateSettings: (fn) => store.update(fn),
+      savingAI: () => Boolean(store.get().pendingAI),
       savingMic: () => Boolean(store.get().pendingMic),
       getModes,
       subscribe,

@@ -37,7 +37,7 @@ export function SelfCheckBody() {
   return (
     <div data-testid="self-check">
       <Hint>
-        設定、グラス、マイク、音声認識、AIを順に確かめます。途中で止まったら、表示される対処を試してください。AIへのリクエストは小さなもの1回だけです。
+        設定、グラス、マイク、音声認識、AIを順に確かめます。途中で止まったら、表示される対処を試してください。会話サポートがオンならAIに1回だけ送信します。オフならAIへの送信を省きます。
       </Hint>
       {listening && selfCheck ? (
         <>
