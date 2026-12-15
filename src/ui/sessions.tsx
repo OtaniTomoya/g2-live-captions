@@ -499,12 +499,14 @@ function DocumentExport({
   read,
   include,
   consume,
+  canNotify,
   disabled,
 }: {
   detail: Detail
   read: Read
   include: boolean
   consume: () => void
+  canNotify: (token: symbol) => boolean
   disabled: boolean
 }) {
   const env = useEnv()
@@ -519,7 +521,11 @@ function DocumentExport({
   const mounted = useRef(true)
   useLayoutEffect(() => {
     const clear = () => {
-      if (exportJob?.phase === 'prepare' && exportJob.token === task.current) publishExport(null)
+      if (exportJob?.phase === 'prepare' && exportJob.token === task.current) {
+        if (canNotify(exportJob.token) && read.latest && read.latest !== detail)
+          env.overlays.toast('会話が更新されました。ファイルを作成し直してください。', 'danger')
+        publishExport(null)
+      }
       setReady(null)
     }
     const off = env.nav.subscribe(() => {
@@ -592,7 +598,7 @@ function DocumentExport({
     try {
       await navigator.share({ files: [ready.file] })
     } catch (e) {
-      if (current() && currentExport()?.token === token && !(e instanceof Error && e.name === 'AbortError'))
+      if (canNotify(token) && !(e instanceof Error && e.name === 'AbortError'))
         env.overlays.toast(EXPORT_ERROR.share, 'danger')
     } finally {
       if (currentExport()?.token === token) publishExport(null)
@@ -612,7 +618,7 @@ function DocumentExport({
         <>
           <div class="hint" role="status">
             {ready.file.name}（{ready.included ? 'キューと引用あり' : 'キューと引用なし'}
-            ）を作成しました。端末で保存できない場合はテキストで書き出してください。
+            ）を作成しました。タブを移動するとファイルは破棄されます。端末で保存できない場合はテキストで書き出してください。
           </div>
           <ion-item>
             {!disabled && (
@@ -799,6 +805,7 @@ export function SessionDetailPage({ id }: { id: string }) {
           read={read}
           include={cueRead === read && available === read}
           consume={() => setCueRead(null)}
+          canNotify={canNotify}
           disabled={exporting}
         />
         <ion-item>

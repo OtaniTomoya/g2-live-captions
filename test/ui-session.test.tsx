@@ -1432,6 +1432,51 @@ describe('session export (SPEC §11, Q14)', () => {
     expect(h.overlays.toasts).toEqual([{ message: '会話の状態が変わったため、削除を中止しました。', tone: 'danger' }])
   })
 
+  it.each(['refresh', 'failed', 'preparing'])('notifies about interrupted document export on %s', async (reason) => {
+    const h = await openDetail()
+    let reject!: (e: Error) => void
+    let resolve!: () => void
+    const promise = new Promise<void>((ok, fail) => {
+      resolve = ok
+      reject = fail
+    })
+    const handoff = { promise, resolve, reject }
+    const share = vi.fn(() => handoff.promise)
+    vi.stubGlobal('navigator', { share, canShare: () => true })
+    const terminate = vi.fn()
+    vi.stubGlobal(
+      'Worker',
+      class {
+        terminate = terminate
+        onmessage?: (e: { data: Blob }) => void
+        postMessage() {
+          if (reason !== 'preparing') this.onmessage?.({ data: new Blob(['pdf']) })
+        }
+      },
+    )
+    const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:test')
+    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    try {
+      await click($('[data-testid=make-pdf]'))
+      if (reason !== 'preparing') await click($('[data-testid=share-file]'))
+      if (reason === 'failed') vi.spyOn(h.db.sessions, 'get').mockRejectedValueOnce(new Error('private'))
+      await h.db.minutes.add({ sessionId: 's1', at: 1900, kind: 'todo', text: '連絡', answer: '' })
+      if (reason === 'preparing') {
+        await vi.waitFor(() => expect(terminate).toHaveBeenCalled())
+        expect(h.overlays.toasts.at(-1)?.message).toContain('作成し直してください')
+      } else {
+        await vi.waitFor(() => expect(revoke).toHaveBeenCalled())
+        handoff.reject(new DOMException('private', 'NotAllowedError'))
+        await settle()
+        expect(h.overlays.toasts.at(-1)?.message).toBe(EXPORT_ERROR.share)
+      }
+    } finally {
+      handoff.resolve()
+      vi.unstubAllGlobals()
+      create.mockRestore()
+      revoke.mockRestore()
+    }
+  })
   it('prepares only formatted sections, consumes cue opt-in and discards stale downloads', async () => {
     const h = await openDetail([], [], true)
     await h.db.sessions.update('s1', { title: 'ローカル名' })
