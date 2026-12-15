@@ -401,6 +401,23 @@ describe('local folders', () => {
     await deleteAllData(db)
     expect(await db.folders.count()).toBe(0)
   })
+  it('rejects a deleted destination for the whole batch and clears folders on a pending erase retry', async () => {
+    const rows = [saved('a'), saved('b')]
+    await db.sessions.bulkAdd(rows)
+    await create('予定')
+    const [folder] = await db.folders.toArray()
+    if (!folder) throw new Error()
+    expect(await changeFolder(db, { type: 'delete', before: folder }, active)).toBe('saved')
+    await create('予定')
+    expect(await changeFolder(db, { type: 'move', rows, destination: folder }, active)).toBe('changed')
+    expect(await db.sessions.bulkGet(['a', 'b'])).toEqual(rows)
+    await db.deletion.add({ scope: 'all', id: 'retry' })
+    db.close()
+    await db.open()
+    await deleteAllData(db, [], 'retry')
+    expect(await db.folders.count()).toBe(0)
+    expect(await db.deletion.count()).toBe(0)
+  })
   it('rejects stale sources, targets, expired screens, unfinished sessions and pending erasure atomically', async () => {
     const rows = [saved('a'), saved('b')]
     await db.sessions.bulkAdd([...rows, session('live', 1)])
