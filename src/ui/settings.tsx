@@ -4,8 +4,9 @@ import { type UsageRow, watchDailyUsage } from '../db'
 import { WHITELIST } from '../providers'
 import { evChecked, evValue, Hint, invalid, Page, RecordChip } from './common'
 import { errorText, useController, useData, useEnv } from './env'
-import { fmtCost, fmtTime } from './format'
+import { fmtEstimate, fmtTime } from './format'
 import { ModesPage } from './modes-ui'
+import { PricesPage } from './prices'
 import { ProviderListPage } from './providers-ui'
 import { SelfCheckPage } from './selfcheck'
 
@@ -388,7 +389,7 @@ export function CapsPage() {
         </ion-item>
         <ion-item>
           <ion-label>AI費用（概算）</ion-label>
-          <ion-note slot="end">{usage ? fmtCost(usage.costUsd) : missing}</ion-note>
+          <ion-note slot="end">{usage ? fmtEstimate(usage, true) : missing}</ion-note>
         </ion-item>
       </ion-list>
       <ion-list inset={true}>
@@ -411,8 +412,13 @@ export function CapsPage() {
           </ion-item>
         ))}
       </ion-list>
+      <ion-list inset={true}>
+        <ion-item button={true} detail={true} onClick={() => env.nav.push(<PricesPage />)} data-testid="nav-prices">
+          <ion-label>AIの単価</ion-label>
+        </ion-item>
+      </ion-list>
       <Hint>
-        AIの呼び出し回数が上限に達しても、音声認識は続きます。このアプリでは利用料を計算できません。料金はAIと音声認識の各サービスで確認してください。
+        AIの呼び出し回数が上限に達しても、音声認識は続きます。AI費用は単価と利用量が分かる分の概算です。音声認識は含みません。料金はAIと音声認識の各サービスで確認してください。
       </Hint>
     </Page>
   )

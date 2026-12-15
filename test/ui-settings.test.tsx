@@ -885,6 +885,8 @@ describe('費用上限 / データ削除 / 外観', () => {
     expect.soft(row()).toContain('確認できません')
     expect.soft(top().textContent).not.toContain('$')
     expect.soft(top().textContent).toContain('各サービス')
+    await h.db.usage.put({ day, llmCalls: 2, costUsd: null, estimate: { epoch: 'sample', priced: 1, subtotal: 0.03 } })
+    await vi.waitFor(() => expect(row()).toContain('判明分 $0.03（不明1件）'))
     await h.db.usage.put({ day, llmCalls: 2, costUsd: 0.001 })
     await vi.waitFor(() => expect(row()).toContain('$0.01未満'))
     await takeDailyCall(h.db, Date.now, () => 3)
@@ -1406,6 +1408,10 @@ describe('session cues in detail', () => {
     await click($('[data-session="s2"]'))
     await settle()
     expect($('[data-testid="session-cost"]').textContent).toBe('$0.03（3回）')
+    await takeDailyCall(h.db, Date.now, () => 9, undefined, { endSessionId: 's2', receipt: {} })
+    await vi.waitFor(() =>
+      expect($('[data-testid="session-cost"]').textContent).toContain('不明1件・会話中3回・終了後1回'),
+    )
     await ion($('ion-segment'), 'ionChange', { value: 'cues' })
     const cues = $('[data-testid="detail-cues"]').textContent ?? ''
     expect(cues).toContain('［回答］')
@@ -1474,4 +1480,42 @@ describe('settings writes and data deletion races (PR #9 final review)', () => {
     await h.controller.startSession({ modeId: 'conversation', mic: 'phone' })
     expect(h.controller.holdStarts()).toBeNull()
   })
+})
+
+it('saves, validates and removes per-model rates without storing a key in them', async () => {
+  const h = await harness()
+  h.env.nav.selectTab('settings')
+  await settle()
+  await click($('[data-testid="nav-caps"]'))
+  await click($('[data-testid="nav-prices"]'))
+  const save = () => $('[data-testid="save-price"]')
+  await input($('[data-field="price-input"]'), '-1')
+  expect(disabled(save())).toBe(true)
+  await input($('[data-field="price-output"]'), '1')
+  await input($('[data-field="price-input"]'), '0')
+  expect(disabled(save())).toBe(true)
+  await input($('[data-field="price-input"]'), '2.5')
+  await input($('[data-field="price-output"]'), '10')
+  await input($('[data-field="price-cached"]'), '')
+  await click(save())
+  expect(h.store.get().settings.rates).toMatchObject([{ input: 2.5, output: 10, cached: null }])
+  expect(JSON.stringify(h.store.get().settings.rates)).not.toContain(FAKE_LLM_KEY)
+  await click($('[data-testid="reset-price"]'))
+  expect(h.store.get().settings.rates).toEqual([])
+})
+it('distinguishes same-label models and reopens small decimal prices for editing', async () => {
+  const s = configured()
+  const r = activeLlm(s)!
+  const h = await harness({
+    ...s,
+    llmProviders: [r, { ...r, id: 'second' }],
+    rates: [{ recordId: r.id, model: r.model, baseUrl: r.endpoint.baseUrl, input: 0.0000001, output: 1, cached: null }],
+  })
+  h.env.nav.selectTab('settings')
+  await settle()
+  await click($('[data-testid="nav-caps"]'))
+  await click($('[data-testid="nav-prices"]'))
+  expect.soft(top().textContent).toContain('接続先1')
+  expect.soft(top().textContent).toContain('接続先2')
+  expect(disabled($('[data-testid="save-price"]'))).toBe(false)
 })

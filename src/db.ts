@@ -1,4 +1,5 @@
 import Dexie, { type EntityTable, liveQuery } from 'dexie'
+import { z } from 'zod'
 import type { ConversationAI } from './config'
 import { BUILTIN_MODES, isCaptionsOnly, type Mode, ModeSchema } from './modes'
 
@@ -46,6 +47,7 @@ export interface SessionRow {
   readonly gaps: readonly { readonly from: number; readonly to: number }[]
   readonly llmCalls: number
   readonly costUsd: number | null
+  readonly estimate?: Estimate
 }
 
 export interface SegmentRow {
@@ -86,6 +88,7 @@ export interface UsageRow {
   readonly day: string
   readonly llmCalls: number
   readonly costUsd: number | null
+  readonly estimate?: Estimate
 }
 
 /** Older builds wrote zero without pricing, even when a provider could charge (SPEC §12). */
@@ -103,6 +106,7 @@ export function lastAlive(s: Pick<SessionRow, 'lastActiveAt' | 'aliveAt'>): numb
 }
 
 export class AppDB extends Dexie {
+  readonly estimateChanges = new EventTarget()
   folders!: EntityTable<Folder, 'id'>
   modes!: EntityTable<Mode, 'id'>
   sessions!: EntityTable<SessionRow, 'id'>
@@ -217,12 +221,11 @@ export async function checkpoint(
   at: number,
 ): Promise<void> {
   // A queued snapshot can predate a committed reservation. Never restore its count or estimate.
-  const { state, gaps, costUsd, saveIncomplete } = patch
+  const { state, gaps, saveIncomplete } = patch
   await db.sessions.update(id, {
     state,
     gaps,
     lastActiveAt: at,
-    ...(costUsd === null ? { costUsd } : {}),
     ...(saveIncomplete ? { saveIncomplete: true } : {}),
   })
 }
@@ -258,7 +261,6 @@ export async function finalizeSession(
     const schedule = pendingMinutes && validCallCount(s.llmCalls) && s.llmCalls < pendingMinutes.sessionCap
     await db.sessions.update(id, {
       endedAt: at,
-      ...(schedule ? { costUsd: null } : {}),
       ...(schedule && pendingMinutes.limited ? { endMinutesLimited: true } : {}),
     })
     return schedule ? 'savedWithMinutesJob' : 'saved'
@@ -365,7 +367,82 @@ export function validCallCount(count: number): boolean {
   return Number.isSafeInteger(count) && count >= 0
 }
 
+const EstimateSchema = z.object({
+  epoch: z.string().min(1),
+  subtotal: z.number().nonnegative(),
+  priced: z.number().int().nonnegative(),
+  end: z.boolean().optional(),
+})
+type Estimate = z.infer<typeof EstimateSchema>
+function storedEstimate(row: UsageRow | SessionRow) {
+  const result = EstimateSchema.safeParse(row.estimate)
+  if (!result.success) return
+  const e = result.data
+  if (e.priced > row.llmCalls + Number(!!e.end) || (e.priced === 0) !== (e.subtotal === 0)) return
+  return e
+}
+
+export interface Receipt {
+  settle?: (usd: number) => Promise<void>
+}
+
+function ledger(row: UsageRow | SessionRow): Estimate {
+  const stored = storedEstimate(row)
+  if (stored) return stored
+  const previous = row.llmCalls > 0 ? withStoredEstimate(row).costUsd : null
+  return { epoch: crypto.randomUUID(), subtotal: previous ?? 0, priced: previous === null ? 0 : row.llmCalls }
+}
+
+export function partialEstimate(row: UsageRow | SessionRow) {
+  const e = storedEstimate(row)
+  if (
+    !e ||
+    row.costUsd !== null ||
+    !validCallCount(row.llmCalls) ||
+    !validCallCount(e.priced) ||
+    !Number.isFinite(e.subtotal) ||
+    e.subtotal <= 0
+  )
+    return null
+  const missing = row.llmCalls + Number(!!e.end) - e.priced
+  return missing > 0 ? { usd: e.subtotal, missing } : null
+}
+
+function credit(row: UsageRow | SessionRow | undefined, epoch: string | undefined, usd: number) {
+  const e = row && storedEstimate(row)
+  if (!row || !e || !epoch || e.epoch !== epoch || !validCallCount(row.llmCalls) || !validCallCount(e.priced)) return
+  const total = row.llmCalls + Number(!!e.end)
+  const priced = e.priced + 1
+  const subtotal = e.subtotal + usd
+  if (priced > total || !Number.isFinite(subtotal) || subtotal <= 0) return
+  return { estimate: { ...e, priced, subtotal }, costUsd: priced === total ? subtotal : null }
+}
+
+function settlement(db: AppDB, day: string, dayEpoch: string, id: string | null, sessionEpoch: string | undefined) {
+  let used = false
+  return async (usd: number) => {
+    if (used || !Number.isFinite(usd) || usd <= 0) return
+    used = true
+    let refresh = false
+    await db.transaction('rw', db.usage, db.sessions, db.deletion, async () => {
+      if (await db.deletion.get('all')) return
+      const daily = credit(await db.usage.get(day), dayEpoch, usd)
+      if (!daily) return
+      await db.usage.update(day, daily)
+      if (id !== null && sessionEpoch) {
+        const session = await db.sessions.get(id)
+        const update = credit(session, sessionEpoch, usd)
+        refresh = !!update && session?.endedAt !== null
+        if (update) await db.sessions.update(id, update)
+      }
+    })
+    if (refresh) db.estimateChanges.dispatchEvent(new Event('change'))
+  }
+}
+
 interface ReservationChecks {
+  readonly receipt?: Receipt | undefined
+  readonly endSessionId?: string
   readonly historySources?: () => Promise<boolean>
   readonly validate?: () => void
   /** Only live AI requests have a session budget. A null id keeps its count in memory. */
@@ -378,7 +455,7 @@ export async function takeDailyCall(
   now: () => number,
   cap: () => number,
   signal?: AbortSignal,
-  { validate, session, historySources }: ReservationChecks = {},
+  { validate, session, historySources, receipt, endSessionId }: ReservationChecks = {},
 ): Promise<{ ok: boolean; row: UsageRow; sessionCalls?: number }> {
   const check = () => {
     signal?.throwIfAborted()
@@ -387,45 +464,60 @@ export async function takeDailyCall(
   const id = session?.id ?? null
   const tables = historySources
     ? [db.usage, db.sessions, db.deletion]
-    : id === null
+    : id === null && !endSessionId
       ? [db.usage]
       : [db.usage, db.sessions]
+  let settle: Receipt['settle']
   const attempt = () =>
     db.transaction('rw', tables, async () => {
       check()
       if (historySources && !(await historySources())) throw new Error('history changed')
       const cur = await usageOn(db, now())
       let calls = session?.calls ?? 0
+      let estimate: Estimate | undefined
+      if (endSessionId) {
+        const stored = await db.sessions.get(endSessionId)
+        if (stored && stored.endedAt !== null && validCallCount(stored.llmCalls))
+          estimate = { ...ledger(stored), end: true }
+      }
       if (session && !validCallCount(session.calls)) throw new Error('Invalid session usage')
       if (id !== null) {
         const stored = await db.sessions.get(id)
         if (!stored || stored.endedAt !== null || !validCallCount(stored.llmCalls))
           throw new Error('Invalid session usage')
         calls = Math.max(calls, stored.llmCalls)
+        if (receipt) estimate = ledger(stored)
       }
       check()
       if (localDay(now()) !== cur.day) throw new AllowanceChanged()
       if (cur.llmCalls >= cap() || (session && calls >= session.cap()))
         return { ok: false, row: cur, ...(session && { sessionCalls: calls }) }
-      const row = { ...cur, llmCalls: cur.llmCalls + 1, costUsd: null }
+      const row = { ...cur, llmCalls: cur.llmCalls + 1, costUsd: null, ...(receipt && { estimate: ledger(cur) }) }
       await db.usage.put(row)
       if (id !== null) {
-        const updated = await db.sessions.update(id, { llmCalls: calls + 1, costUsd: null })
+        const updated = await db.sessions.update(id, {
+          llmCalls: calls + 1,
+          costUsd: null,
+          ...(estimate && { estimate }),
+        })
         if (updated !== 1) throw new Error('Missing session')
       }
+      if (endSessionId && estimate) await db.sessions.update(endSessionId, { costUsd: null, estimate })
       // Throw inside the transaction so a late cancellation, rollover or lower cap undoes both writes.
       check()
       if (localDay(now()) !== row.day || row.llmCalls > cap() || (session && calls >= session.cap()))
         throw new AllowanceChanged()
+      if (receipt && row.estimate)
+        settle = settlement(db, row.day, row.estimate.epoch, id ?? endSessionId ?? null, estimate?.epoch)
       return { ok: true, row, ...(session && { sessionCalls: calls + 1 }) }
     })
-  try {
-    return await attempt()
-  } catch (e) {
-    // Retry only the local reservation, once, after the first transaction aborted.
+  const result = await attempt().catch((e) => {
     if (e instanceof AllowanceChanged) return attempt()
     throw e
-  }
+  })
+  if (result.ok && receipt && settle) receipt.settle = settle
+  if (result.ok && endSessionId) db.estimateChanges.dispatchEvent(new Event('change'))
+  return result
 }
 
 export async function usageOn(db: AppDB, at: number): Promise<UsageRow> {

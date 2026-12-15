@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { RateSchema } from './llm/pricing'
 import {
   CUSTOM_PRESET_ID,
   isAllowedOrigin,
@@ -254,6 +255,11 @@ const D = DEFAULT_SETTINGS
  * Each field falls back independently. Storage and document errors are handled by loadSettings.
  */
 export const SettingsSchema = z.object({
+  rates: z
+    .array(RateSchema.nullable().catch(null))
+    .transform((rows) => rows.filter((r) => r !== null))
+    .optional()
+    .catch(undefined),
   version: z.literal(2).catch(2),
   llmProviders: recordList(LlmRecordSchema).catch(D.llmProviders),
   sttProviders: recordList(SttRecordSchema).catch(D.sttProviders),
@@ -426,7 +432,11 @@ export function putRecord(s: Settings, kind: ProviderKind, r: LlmRecord | SttRec
     return [...xs, x]
   }
   return kind === 'llm'
-    ? { ...s, llmProviders: up(s.llmProviders, r as LlmRecord) }
+    ? {
+        ...s,
+        ...(s.rates && { rates: s.rates.filter((x) => x.recordId !== r.id || x.baseUrl === r.endpoint.baseUrl) }),
+        llmProviders: up(s.llmProviders, r as LlmRecord),
+      }
     : { ...s, sttProviders: up(s.sttProviders, r as SttRecord) }
 }
 
@@ -439,6 +449,7 @@ export function deleteRecord(s: Settings, kind: ProviderKind, recordId: string):
       if (llmUse[u].recordId === recordId) llmUse[u] = { ...llmUse[u], recordId: null, model: null }
     return {
       ...s,
+      ...(s.rates && { rates: s.rates.filter((x) => x.recordId !== recordId) }),
       llmProviders: s.llmProviders.filter((r) => r.id !== recordId),
       activeLlmId: s.activeLlmId === recordId ? null : s.activeLlmId,
       llmUse,

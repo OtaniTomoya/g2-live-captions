@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { type LlmRecord, newLlmRecord, parseSettings, type Settings } from '../src/config'
+import { deleteRecord, type LlmRecord, newLlmRecord, parseSettings, putRecord, type Settings } from '../src/config'
 import { cueWireSchema } from '../src/cues/prompts'
 import { createLlmTransport, type LlmCall, LlmError, reasoningParams } from '../src/llm/client'
+import { estimateUsd, priceFor } from '../src/llm/pricing'
 
 const KEY = 'sk-test-xxxxxxxxxxxxxxxx'
 
@@ -982,4 +983,206 @@ it.each([
     createLlmTransport(() => settings, { fetch: f.fn }).complete({ ...textCall, singleAttempt: 'history' }, never()),
   ).rejects.toMatchObject({ reason: 'invalid' })
   expect(f.calls()).toBe(1)
+})
+
+describe('I-147 reported token usage', () => {
+  it.each([
+    ['chat', true],
+    ['chat', false],
+    ['responses', true],
+    ['responses', false],
+  ] as const)('prices %s stream=%s once with cached input', async (apiStyle, stream) => {
+    const s = settingsWith({ presetId: 'openai', apiStyle, model: 'gpt-4.1-mini' })
+    const chat = apiStyle === 'chat'
+    const usage = chat
+      ? { prompt_tokens: 10000, completion_tokens: 1000, prompt_tokens_details: { cached_tokens: 2000 } }
+      : { input_tokens: 10000, output_tokens: 1000, input_tokens_details: { cached_tokens: 2000 } }
+    const f = fakeFetch(() =>
+      stream
+        ? sse(
+            chat
+              ? [chunk('文'), { usage, choices: [] }]
+              : [
+                  { type: 'response.output_text.delta', delta: '文' },
+                  { type: 'response.completed', response: { usage } },
+                ],
+          )
+        : json({ usage, ...(chat ? { choices: [{ message: { content: '文' } }] } : { output_text: '文' }) }),
+    )
+    const t = createLlmTransport(() => s, { fetch: f.fn })
+    const settle = vi.fn(async () => {})
+    const call = { ...textCall, receipt: { settle } }
+    expect(await (stream ? t.stream(call, never(), () => {}) : t.complete(call, never()))).toBe('文')
+    expect(settle).toHaveBeenCalledExactlyOnceWith(0.005)
+    expect(f.seen[0]?.body.stream_options).toEqual(stream && chat ? { include_usage: true } : undefined)
+  })
+  it.each([
+    { total_tokens: 1 },
+    { completion_tokens: 1.1 },
+    { prompt_tokens: -2 },
+    { prompt_tokens_details: { cached_tokens: 11 } },
+    { prompt_tokens: 1e20 },
+  ])('keeps replies with inconsistent counters %j unpriced', async (extra) => {
+    const f = fakeFetch(() =>
+      json({ usage: { prompt_tokens: 10, completion_tokens: 1, ...extra }, choices: [{ message: { content: '文' } }] }),
+    )
+    const t = createLlmTransport(() => settingsWith({ presetId: 'openai', model: 'gpt-4.1-mini' }), { fetch: f.fn })
+    const settle = vi.fn(async () => {})
+    expect(await t.complete({ ...textCall, receipt: { settle } }, never())).toBe('文')
+    expect(settle).not.toHaveBeenCalled()
+  })
+})
+
+it('keeps custom rates local to record, exact endpoint and model and applies manual prices to compatible tiers', () => {
+  const base = settingsWith({ presetId: 'groq', model: 'gpt-4.1-mini' })
+  const r = base.llmProviders[0]!
+  const s = {
+    ...base,
+    rates: [{ recordId: r.id, baseUrl: r.endpoint.baseUrl, model: r.model, input: 1, output: 2, cached: null }],
+  }
+  expect(priceFor(base, r)).toBeNull()
+  expect(priceFor(s, { ...r, id: 'other' })).toBeNull()
+  expect(priceFor(s, { ...r, model: r.model + '-new' })).toBeNull()
+  const rate = priceFor(s, r)
+  const usage = { prompt_tokens: 100, completion_tokens: 50 }
+  expect(estimateUsd(rate, 'chat', { usage })).toBe(0.0002)
+  expect(estimateUsd(rate, 'chat', { usage, service_tier: 'on_demand' })).toBe(0.0002)
+  expect(parseSettings(JSON.stringify({ ...s, rates: [null, ...s.rates, {}] })).rates).toEqual(s.rates)
+  expect(estimateUsd(rate, 'chat', { usage: { ...usage, prompt_tokens_details: { cached_tokens: 50 } } })).toBeNull()
+  expect(
+    putRecord(s, 'llm', { ...r, endpoint: { ...r.endpoint, baseUrl: 'https://api.openai.com/v1' } }).rates,
+  ).toEqual([])
+  expect(deleteRecord(s, 'llm', r.id).rates).toEqual([])
+})
+it('retains the effective model rate through an effort retry, even when rates change', async () => {
+  let s = settingsWith({ presetId: 'openai', reasoningEffort: 'high' })
+  s = { ...s, llmUse: { ...s.llmUse, actions: { model: 'gpt-4.1-mini', recordId: 'r1', effort: 'high' } } }
+  const f = fakeFetch((req) => {
+    s = {
+      ...s,
+      rates: [
+        {
+          recordId: 'r1',
+          model: 'gpt-4.1-mini',
+          baseUrl: 'https://api.openai.com/v1',
+          input: 10,
+          output: 10,
+          cached: null,
+        },
+      ],
+    }
+    return 'reasoning_effort' in req.body
+      ? json({ error: { message: 'reasoning_effort unsupported' } }, 400)
+      : json({ usage: { prompt_tokens: 1000, completion_tokens: 1000 }, choices: [{ message: { content: '文' } }] })
+  })
+  const t = createLlmTransport(() => s, { fetch: f.fn })
+  const settle = vi.fn(async () => {})
+  expect(await t.complete({ ...textCall, use: 'actions', receipt: { settle } }, never())).toBe('文')
+  expect(f.calls()).toBe(2)
+  expect(settle).toHaveBeenCalledExactlyOnceWith(0.002)
+})
+
+it.each(['early', 'priority', 'aborted', 'unterminated', 'responses'] as const)(
+  'does not settle %s usage as a final standard-rate stream',
+  async (kind) => {
+    const usage = { prompt_tokens: 10, completion_tokens: 1 }
+    const bill = { usage, choices: [] }
+    const events = {
+      early: [{ ...chunk('A'), usage }, chunk('B')],
+      priority: [{ ...chunk('A'), service_tier: 'priority' }, bill],
+      aborted: [chunk('A'), bill, { choices: [{ finish_reason: 'length', delta: {} }] }],
+      unterminated: [{ ...chunk('A'), usage }],
+      responses: [
+        { type: 'response.created', response: { service_tier: 'flex' } },
+        { type: 'response.output_text.delta', delta: 'A' },
+        { type: 'response.completed', response: { usage: { input_tokens: 10, output_tokens: 1 } } },
+      ],
+    }
+    const f = fakeFetch(() => sse(events[kind]))
+    const t = createLlmTransport(
+      () =>
+        settingsWith({
+          presetId: 'openai',
+          model: 'gpt-4.1-mini',
+          apiStyle: kind === 'responses' ? 'responses' : 'chat',
+        }),
+      { fetch: f.fn },
+    )
+    const settle = vi.fn(async () => {})
+    const result = t.stream({ ...textCall, receipt: { settle } }, never(), () => {})
+    if (kind === 'aborted') await expect(result).rejects.toMatchObject({ reason: 'invalid' })
+    else expect(await result).toBe(kind === 'early' ? 'AB' : 'A')
+    expect(settle).not.toHaveBeenCalled()
+  },
+)
+
+it('never credits a terminal usage chunk followed by an SDK stream error', async () => {
+  const f = fakeFetch(() =>
+    sse([
+      chunk('文'),
+      { choices: [], usage: { prompt_tokens: 200, completion_tokens: 1 } },
+      { error: { message: 'interrupted' } },
+    ]),
+  )
+  const t = createLlmTransport(() => settingsWith({ presetId: 'openai', model: 'gpt-4.1-mini' }), { fetch: f.fn })
+  const settle = vi.fn(async () => {})
+  await expect(t.stream({ ...textCall, receipt: { settle } }, never(), () => {})).rejects.toBeInstanceOf(LlmError)
+  expect(settle).not.toHaveBeenCalled()
+})
+
+it('distinguishes free cache from unknown cache and falls back only for exact standard models', () => {
+  const base = settingsWith({ presetId: 'openai', model: 'gpt-4.1-mini' })
+  const model = base.llmProviders[0]!
+  const custom = {
+    recordId: model.id,
+    baseUrl: model.endpoint.baseUrl,
+    model: model.model,
+    input: 5,
+    output: 4,
+    cached: 0,
+  }
+  const resolve = (cached: unknown) =>
+    priceFor(parseSettings(JSON.stringify({ ...base, rates: [{ ...custom, cached }] })), model)
+  const reply = {
+    usage: { prompt_tokens: 1000, prompt_tokens_details: { cached_tokens: 1000 }, completion_tokens: 1000 },
+  }
+  expect(estimateUsd(resolve(null), 'chat', reply)).toBeNull()
+  expect(estimateUsd(resolve(0), 'chat', reply)).toBe(0.004)
+  expect(resolve(-1)).toMatchObject({ manual: false, input: 0.4 })
+  expect(priceFor(base, { ...model, model: model.model + '-proxy' })).toBeNull()
+})
+
+describe.each(['chat', 'responses'] as const)('%s stream tier', (apiStyle) => {
+  it.each([
+    ['auto', 'default', true],
+    ['auto', 'auto', false],
+    ['auto', undefined, false],
+    ['auto', 'priority', false],
+    ['flex', 'default', false],
+  ] as const)('resolves tentative tier %s only with final standard tier %s', async (initial, final, priced) => {
+    const f = fakeFetch(() =>
+      sse(
+        apiStyle === 'chat'
+          ? [
+              { ...chunk('文'), service_tier: initial },
+              { choices: [], usage: { prompt_tokens: 1000, completion_tokens: 1000 }, service_tier: final },
+            ]
+          : [
+              { type: 'response.created', response: { service_tier: initial } },
+              { type: 'response.output_text.delta', delta: '文' },
+              {
+                type: 'response.completed',
+                response: { service_tier: final, usage: { input_tokens: 1000, output_tokens: 1000 } },
+              },
+            ],
+      ),
+    )
+    const t = createLlmTransport(() => settingsWith({ presetId: 'openai', apiStyle, model: 'gpt-4.1-mini' }), {
+      fetch: f.fn,
+    })
+    const settle = vi.fn(async () => {})
+    expect(await t.stream({ ...textCall, receipt: { settle } }, never(), () => {})).toBe('文')
+    if (priced) expect(settle).toHaveBeenCalledExactlyOnceWith(0.002)
+    else expect(settle).not.toHaveBeenCalled()
+  })
 })

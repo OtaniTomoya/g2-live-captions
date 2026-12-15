@@ -1,5 +1,5 @@
 import type { LlmRecord, Settings } from '../config'
-import { type AppDB, takeDailyCall } from '../db'
+import { type AppDB, type Receipt, takeDailyCall } from '../db'
 import { createLlmTransport, LlmError, type LlmFailure, type LlmTransport, type TransportOptions } from './client'
 
 /**
@@ -38,10 +38,12 @@ export async function reserveCheck(
   cap: () => number,
   signal?: AbortSignal,
   unavailable?: () => string | null,
+  receipt?: Receipt,
 ): Promise<string | null> {
   let refused: string | null = null
   try {
     const { ok } = await takeDailyCall(db, now, cap, signal, {
+      receipt,
       validate: () => {
         refused = unavailable?.() ?? null
         if (refused) throw new Error('check cancelled')
@@ -93,16 +95,19 @@ export async function testLlmConnection(
       : { ok: true, message: LLM_TEST_OK }
   const pre = transport.preflight()
   if (pre !== null) return { ok: false, message: LLM_FAILURE_MESSAGE[pre] }
+  const receipt: Receipt = {}
   const denied = await reserveCheck(
     opts.db,
     opts.now ?? Date.now,
     opts.dailyCap ?? (() => settings.caps.dailyCalls),
     opts.signal,
+    undefined,
+    receipt,
   )
   if (denied) return { ok: false, message: denied }
   try {
     await transport.complete(
-      { kind: 'action', system: 'Reply with OK.', user: 'OK', maxTokens: LLM_TEST_MAX_TOKENS },
+      { receipt, kind: 'action', system: 'Reply with OK.', user: 'OK', maxTokens: LLM_TEST_MAX_TOKENS },
       opts.signal ?? new AbortController().signal,
     )
     return okResult()

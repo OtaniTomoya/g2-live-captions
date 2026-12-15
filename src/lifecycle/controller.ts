@@ -2054,12 +2054,14 @@ export class LifecycleController implements AppController {
         : !this.d.getSettings().display.showSupport
           ? '会話サポートがオフのため、AIに送信しませんでした。'
           : null
+    const receipt = {}
     const denied = await reserveCheck(
       this.d.db,
       this.now,
       () => this.d.getSettings().caps.dailyCalls,
       signal,
       unavailable,
+      receipt,
     )
     const reason = unavailable() ?? denied
     if (reason) return reason
@@ -2069,6 +2071,7 @@ export class LifecycleController implements AppController {
     try {
       const raw = await this.transport.complete(
         {
+          receipt,
           kind: 'cue',
           use: 'cues',
           system: cueSystemPrompt(mode),

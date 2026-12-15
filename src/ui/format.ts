@@ -1,4 +1,12 @@
-import type { CueRow, MinuteKind, SegmentRow, SessionRow, Speaker } from '../db'
+import {
+  type CueRow,
+  type MinuteKind,
+  partialEstimate,
+  type SegmentRow,
+  type SessionRow,
+  type Speaker,
+  type UsageRow,
+} from '../db'
 
 /** Pure formatting for the phone UI (session detail, export, live view). */
 
@@ -127,6 +135,15 @@ export function fmtCost(usd: number | null): string {
   return `$${usd.toFixed(2)}`
 }
 
+export function fmtEstimate(row: SessionRow | UsageRow, labeled = false, count?: string) {
+  const partial = partialEstimate(row)
+  const usd = partial?.usd ?? row.costUsd
+  const known = usd !== null && Number.isFinite(usd) && usd > 0
+  const value = known ? (partial ? '判明分 ' : '') + fmtCost(usd) : '確認できません'
+  const details = [!labeled && known ? '概算' : '', partial ? `不明${partial.missing}件` : '', count].filter(Boolean)
+  return details.length ? `${value}（${details.join('・')}）` : value
+}
+
 export const cueTag = (c: Pick<CueRow, 'label'>): string => `［${c.label}］`
 
 /** Plain-text export of one session (copy / share). */
@@ -154,7 +171,7 @@ export function sessionText(
 ): string {
   const lines: string[] = [`${s.modeName}　${fmtDateTime(s.startedAt)}`, EXPORT_NOTICE]
   if (s.saveIncomplete) lines.push(SAVE_INCOMPLETE_NOTICE)
-  if (s.endedAt !== null) lines.push(`長さ: ${fmtDuration(s.endedAt - s.startedAt)}　AI費用: ${fmtCost(s.costUsd)}`)
+  if (s.endedAt !== null) lines.push(`長さ: ${fmtDuration(s.endedAt - s.startedAt)}　AI費用: ${fmtEstimate(s)}`)
   lines.push('', '■ 文字起こし')
   for (const line of transcriptLines(s, segments)) lines.push(line)
   const included = cueLines(cues, includeCues)
@@ -214,8 +231,7 @@ export function sessionDocument(
   const title = s.modeName + '　' + fmtDateTime(s.startedAt)
   const notes = [EXPORT_NOTICE]
   if (s.saveIncomplete) notes.push(SAVE_INCOMPLETE_NOTICE)
-  if (s.endedAt !== null)
-    notes.push('長さ: ' + fmtDuration(s.endedAt - s.startedAt) + '　AI費用: ' + fmtCost(s.costUsd))
+  if (s.endedAt !== null) notes.push('長さ: ' + fmtDuration(s.endedAt - s.startedAt) + '　AI費用: ' + fmtEstimate(s))
   const sections = []
   if (s.state?.ai?.showMinutes !== false || minutes.length) {
     if (s.endMinutesLimited) notes.push(endMinutesNotice(s))

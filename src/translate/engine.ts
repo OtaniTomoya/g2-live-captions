@@ -1,3 +1,4 @@
+import type { Receipt } from '../db'
 import { type LlmCall, LlmError, type LlmFailure, type LlmTransport } from '../llm/client'
 import { STATUS_TEXT, type Status } from '../status'
 import { CONTEXT_UNITS, translationSystem, translationUser } from './prompt'
@@ -51,7 +52,7 @@ export const PAIR_NOTE = {
 export interface EngineDeps {
   readonly transport: LlmTransport
   /** false = daily cap reached. LlmError = configuration changed. Other rejection = storage failure. */
-  reserveCall(signal: AbortSignal): Promise<boolean>
+  reserveCall(signal: AbortSignal, receipt: Receipt): Promise<boolean>
   /** Drain confirmed text that has not reached a sentence boundary yet. */
   takePending?(): readonly Unit[]
   readonly maxTokens: () => number
@@ -327,9 +328,10 @@ export class TranslationEngine {
     }
     const pre = this.d.transport.preflight('translate')
     if (pre !== null) return invalid(pre)
+    const receipt: Receipt = {}
     let denied: 'cap' | 'usage' | null = null
     try {
-      if (!(await this.d.reserveCall(ctl.signal))) denied = 'cap'
+      if (!(await this.d.reserveCall(ctl.signal, receipt))) denied = 'cap'
     } catch (e) {
       if (gen !== this.gen || ctl.signal.aborted) return done()
       if (e instanceof LlmError) return invalid(e.reason)
@@ -355,6 +357,7 @@ export class TranslationEngine {
     }
     if (gen !== this.gen || ctl.signal.aborted) return done()
     const call: LlmCall = {
+      receipt,
       kind: 'action',
       use: 'translate',
       system: translationSystem(p.direction),
