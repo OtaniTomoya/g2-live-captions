@@ -4,7 +4,7 @@ Every IRIS feature found in public sources (inventory 2026-12-14, 195 items) map
 Phase: P0 = MVP (in-conversation core), P1 = after-session & daily, P2 = advanced input/presentation/agent, P3 = integrations/desktop/backend, N/A = commercial or superseded.
 Mixed rows are split (suffix a/b/…); each sub-row has its own phase. Every P0 row names the SPEC section(s) that define it.
 Rule: reproduce behaviour, never IRIS code, names, wording, icons or images. Labels are our own Japanese.
-Status (2026-12-15): 0.3.0 merged to `main` at `f975c48` (2026-12-15). No distribution or device acceptance yet. App 0.3.0 includes the P0 rows except for price estimates in I-147 (with SPEC §16 translation, §17 full build, §18 live minutes); device acceptance (including I-137a) pending until P1–P3 are complete. P1 started (§19, parts of I-101 and I-103). §20.1 local history lookup implemented (partial I-157). Answer synthesis pending. P2/P3 implementation pending. Mark progress here when a phase ships.
+Status (2026-12-15): 0.3.0 merged to `main` at `f975c48` (2026-12-15). No distribution or device acceptance yet. App 0.3.0 includes the P0 rows except for price estimates in I-147 (with SPEC §16 translation, §17 full build, §18 live minutes); device acceptance (including I-137a) pending until P1–P3 are complete. P1 started (§19, parts of I-101 and I-103). §20.1 local lookup and extractive phone answers implemented (I-157). P2/P3 implementation pending. Mark progress here when a phase ships.
 Owner option (SPEC §11): ordinary conversations can hide the glasses transcript and independently disable support and minutes, including their AI calls.
 Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IRIS tier (F free, P Pro, B beta).
 
@@ -216,7 +216,7 @@ Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IR
 | I-154 | Export | Plain text (F); PDF/Word (P: titled first page, jump-to sections, key points, action items, named transcript); optional "AI cues in exports" (off); accuracy disclaimer. | F/P | P1 |  |
 | I-155 | Follow-up draft | Actions > "Draft a follow-up message"; Copy / Open in email; never sends. | F/P | P1 |  |
 | I-156 | Session chat | Ask about session, request corrections → Apply. | F/P | P1 |  |
-| I-157 | Ask across history | Ask tab searches all past sessions (e.g. "what did I promise Dana?"). | F/P | P1 | §20.1 local sources in 会話, synthesis pending |
+| I-157 | Ask across history | Ask tab searches all past sessions (e.g. "what did I promise Dana?"). | F/P | P1 | §20.1 lookup and cited speech answers within 会話 instead of a dedicated tab |
 | I-158 | Memory suggestions | Post-session proposals; dedup/merge with known people/places; edit before save; skipped kept as "Previously skipped". | F/P | P1 | §20 includes all saved records without approval. Search only on submission (§20.1). Keep dedup and corrections |
 | I-159 | People pages | Facts, conversations, open commitments, last spoken. | F/P | P1 |  |
 | I-160 | Weekly review | Themes, open action items, what slipped; banner on Home. | F/P | P2 |  |

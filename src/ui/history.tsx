@@ -1,21 +1,26 @@
 import { liveQuery } from 'dexie'
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { currentSources, lookup, type Passage } from '../history'
+import { excerpt, type HistoryAnswer } from '../history-answer'
 import { evValue, Hint, Page, useLocalZone, WarnCard } from './common'
 import { useEnv } from './env'
 
 type View = 'busy' | 'failed' | 'stale' | Passage[] | null
 export function HistoryPage({ open }: { open: (id: string) => void }) {
-  const { store, nav } = useEnv()
+  const { store, nav, controller: api } = useEnv()
   const zone = useLocalZone()
   const [query, setQuery] = useState('')
   const [view, setView] = useState<View>(null)
   const [partial, setPartial] = useState(false)
   const [changed, setChanged] = useState(false)
+  const [answer, setAnswer] = useState<HistoryAnswer | 'waiting' | null>(null)
+  const busy = useRef(false)
   const request = useRef<AbortController | null>(null)
   const cancel = () => {
     request.current?.abort()
     request.current = null
+    busy.current = false
+    setAnswer(null)
     setView(null)
     setChanged(false)
     setPartial(false)
@@ -37,10 +42,11 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
     }
   }, [])
   const tooLong = Array.from(query.trim()).length > 500
-  const disabled = !query.trim() || tooLong || view === 'busy'
-  async function submit() {
-    if (disabled || !store.active() || document.hidden) return
+  const disabled = !query.trim() || tooLong || view === 'busy' || answer === 'waiting'
+  async function submit(ask = false) {
+    if (busy.current || disabled || !store.active() || document.hidden) return
     cancel()
+    busy.current = true
     const controller = new AbortController()
     request.current = controller
     const { signal } = controller
@@ -48,21 +54,48 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
     const stop = (why: View) => {
       if (!current()) return
       controller.abort()
+      busy.current = false
+      setAnswer(null)
       setView(why)
+    }
+    if (ask) {
+      const initial = store.get().settings
+      const offSettings = store.subscribe(() => {
+        if (initial !== store.get().settings || store.get().pendingAI) stop('stale')
+      })
+      signal.addEventListener('abort', offSettings, { once: true })
     }
     setView('busy')
     try {
       const result = await lookup(store.db, query, signal)
       let hits = result.hits
       if (!current()) return
+      let started = false
       const sub = liveQuery(() => currentSources(store.db, hits)).subscribe({
         next: (valid) => {
           if (!current()) return
           if (!valid || (!valid.length && hits.length)) return stop('stale')
+          if (valid.length !== hits.length && ask) return stop('stale')
           if (valid.length !== hits.length) setChanged(true)
           hits = valid
           setPartial(result.incomplete)
           setView(valid)
+          if (started) return
+          started = true
+          if (!ask || !api.askHistory) {
+            busy.current = false
+            return
+          }
+          setAnswer('waiting')
+          void api
+            .askHistory(query, valid, signal)
+            .then((reply) => {
+              if (!current()) return
+              if (reply.stale) return stop('stale')
+              busy.current = false
+              setAnswer(reply)
+            })
+            .catch(() => stop('failed'))
         },
         error: () => stop('failed'),
       })
@@ -94,19 +127,70 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
           />
         </ion-item>
       </ion-list>
-      <Hint>端末に保存済みの文字起こし・議事録・ヒント・要約・会話名などを探します。AIには送信しません。</Hint>
+      <Hint>「検索」は端末内だけで、全モードの文字起こし・議事録・ヒント・要約・会話名などを探します。</Hint>
+      {api.askHistory && (
+        <Hint>
+          「履歴に質問」は質問と発言を最大3件、クイック操作用のAIに送り、回答にあたる原文を表示します。クイック操作の最大トークンを使い、送信枠の確保で1日分の上限から1回を使います。会話サポートがオフのときは検索だけ行います。
+        </Hint>
+      )}
       {tooLong && <WarnCard>500文字以内で入力してください。</WarnCard>}
       <div class="ion-padding-horizontal">
-        {view === 'busy' ? (
+        {view === 'busy' || answer === 'waiting' ? (
           <ion-button expand="block" fill="outline" onClick={cancel}>
-            検索を中止
+            {answer === 'waiting' ? '質問を中止' : '検索を中止'}
           </ion-button>
         ) : (
-          <ion-button expand="block" disabled={disabled} onClick={submit} data-testid="history-submit">
-            {view === 'failed' || view === 'stale' ? '再試行' : '検索'}
-          </ion-button>
+          <>
+            <ion-button expand="block" disabled={disabled} onClick={() => void submit()} data-testid="history-submit">
+              {view === 'failed' || view === 'stale' ? '再試行' : '検索'}
+            </ion-button>
+            {api.askHistory && (
+              <ion-button
+                expand="block"
+                fill="outline"
+                disabled={disabled}
+                data-testid="history-ask"
+                onClick={() => void submit(true)}
+              >
+                履歴に質問
+              </ion-button>
+            )}
+          </>
         )}
       </div>
+      {answer === 'waiting' ? (
+        <div class="empty" role="status">
+          回答の根拠を確認しています…
+        </div>
+      ) : (
+        answer && (
+          <ion-list inset={true} data-testid="history-answer">
+            <ion-item>
+              <ion-label class="ion-text-wrap" role="status">
+                {answer.message}
+              </ion-label>
+            </ion-item>
+            {answer.sources?.map((h, i) => (
+              <ion-item
+                key={i}
+                button={h.source.endedAt !== null}
+                detail={h.source.endedAt !== null}
+                onClick={() => {
+                  if (h.source.endedAt !== null) open(h.source.id)
+                }}
+              >
+                <ion-label class="ion-text-wrap cue-item session-title">
+                  <h2>{h.source.title || h.source.modeName}</h2>
+                  <p>
+                    {new Date(h.at).toLocaleString('ja-JP', { timeZone: zone })} ・ {h.label}
+                  </p>
+                  <div style={{ whiteSpace: 'pre-wrap' }}>{excerpt(h)}</div>
+                </ion-label>
+              </ion-item>
+            ))}
+          </ion-list>
+        )
+      )}
       {view === 'busy' && (
         <div class="empty" role="status">
           履歴を検索しています…
@@ -115,7 +199,7 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
       {view === 'failed' && <WarnCard>履歴を読み込めませんでした。もう一度お試しください。</WarnCard>}
       {partial && Array.isArray(view) && <Hint>検索した会話には録音や保存、議事録に抜けがあるものが含まれます。</Hint>}
       {(view === 'stale' || (changed && Array.isArray(view))) && (
-        <WarnCard>記録が変更されました。もう一度検索してください。</WarnCard>
+        <WarnCard>設定または記録が変更されました。もう一度お試しください。</WarnCard>
       )}
       {Array.isArray(view) &&
         (view.length === 0 ? (

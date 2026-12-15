@@ -1,0 +1,179 @@
+// @vitest-environment happy-dom
+import 'fake-indexeddb/auto'
+import { expect, it, vi } from 'vitest'
+import { usageOn } from '../src/db'
+import { lookup } from '../src/history'
+import { answerHistory } from '../src/history-answer'
+import { StubTransport, session } from './helpers/lifecycle'
+import { $, click, harness, input, settle, top } from './helpers/ui'
+
+async function setup() {
+  const h = await harness()
+  const { db, store } = h
+  const transport = new StubTransport()
+  const cfg = { db, getSettings: () => store.get().settings, now: () => 1000, transport }
+  await db.sessions.bulkAdd([
+    { ...session('a'), title: '名前は送らない', endedAt: 2 },
+    { ...session('b'), modeId: 'x', modeName: '別のモード' },
+  ])
+  await db.segments.bulkAdd([
+    { sessionId: 'a', at: 1, speaker: 'other', text: '青空展の締め切りは火曜日' },
+    { sessionId: 'b', at: 100, speaker: 'self', text: '青空展の締め切りは' },
+    { sessionId: 'b', at: 110, speaker: 'self', text: '木曜日に変更です' },
+  ])
+  await db.cues.add({
+    sessionId: 'a',
+    at: 10,
+    label: '回答',
+    kind: 'cue',
+    trigger: '青空展',
+    text: '金曜日',
+    quiet: false,
+  })
+  const abort = new AbortController()
+  const query = '青空展の締め切りは？'
+  const find = async (q: string) => (await lookup(db, q, abort.signal)).hits
+  const hits = await find(query)
+  const ask = () => answerHistory(cfg, query, hits, abort.signal)
+  const count = async () => (await usageOn(db, 1000)).llmCalls
+  h.env.controller.askHistory = (q, s, signal) => answerHistory(cfg, q, s, signal)
+  async function open() {
+    h.env.nav.selectTab('sessions')
+    await settle()
+    await click($('[data-testid=history-open]'))
+    await input($('[data-testid=history-query]'), query)
+  }
+  return { ...h, cfg, ask, count, find, query, hits, open, transport, abort }
+}
+it('answers using only numbered speech across modes and charges the day, never the active session', async () => {
+  const { ask, transport, db, count } = await setup()
+  transport.replies.push('{"sources":[2]}')
+  expect((await ask()).sources?.map((h) => h.after)).toEqual(['木曜日に変更です'])
+  expect(transport.calls).toHaveLength(1)
+  expect(transport.calls[0]).toMatchObject({ singleAttempt: 'history', kind: 'action', use: 'actions', maxTokens: 400 })
+  expect(JSON.parse(transport.calls[0]?.user ?? '')).toEqual({
+    question: '青空展の締め切りは？',
+    passages: [
+      { id: 1, text: '青空展の締め切りは火曜日' },
+      { id: 2, text: '青空展の締め切りは\n木曜日に変更です' },
+    ],
+  })
+  expect(await count()).toBe(1)
+  expect((await db.sessions.get('b'))?.llmCalls).toBe(0)
+  expect(await db.cues.count()).toBe(1)
+})
+it.each(['{"sources":[]}', '{"sources":[3]}', '{"sources":[1,1]}', '{"sources":[1],"text":"捏造"}', '捏造'])(
+  'never displays model prose or invalid citations %s',
+  async (raw) => {
+    const { ask, transport, count } = await setup()
+    transport.replies.push(raw)
+    const answer = await ask()
+    expect(answer.sources).toBeUndefined()
+    expect(answer.message).not.toContain('捏造')
+    expect(await count()).toBe(1)
+    expect(transport.calls).toHaveLength(1)
+  },
+)
+it('keeps results local when unsupported or too broad, partial, inferred or metadata-only', async () => {
+  const { cfg, ask, transport, count, find, query, hits, store, abort } = await setup()
+  for (const local of [
+    await find('金曜日'),
+    await find('名前は送らない'),
+    hits.map((h) => ({ ...h, inferred: true })),
+    hits.map((h) => ({ ...h, score: 0.4 })),
+    [...hits, ...hits],
+    hits.map((h) => ({ ...h, text: '長'.repeat(1201) })),
+  ]) {
+    await answerHistory(cfg, query, local, abort.signal)
+  }
+  transport.pre = 'noKey'
+  await ask()
+  transport.pre = null
+  await store.update((s) => ({ ...s, display: { ...s.display, showSupport: false } }))
+  await ask()
+  expect(await count()).toBe(0)
+  expect(transport.calls).toHaveLength(0)
+})
+it('does not send after source deletion or a failed usage write', async () => {
+  const { ask, db, count, transport } = await setup()
+  vi.spyOn(db.usage, 'put').mockRejectedValueOnce(new Error('private'))
+  expect((await ask()).message).toContain('送信を中止')
+  await db.sessions.delete('b')
+  expect((await ask()).stale).toBe(true)
+  expect(await count()).toBe(0)
+  expect(transport.calls).toHaveLength(0)
+})
+it('rejects late answers after source deletion despite a committed daily reservation', async () => {
+  const { ask, db, transport, count } = await setup()
+  vi.spyOn(transport, 'complete').mockImplementation(async () => {
+    await db.sessions.delete('a')
+    return '{"sources":[1]}'
+  })
+  expect((await ask()).stale).toBe(true)
+  expect(await count()).toBe(1)
+})
+it('submits only once even as the live query refreshes, then removes answers on deletion', async () => {
+  const { open, db, transport, count } = await setup()
+  await open()
+  transport.replies.push('{"sources":[2]}')
+  const btn = $('[data-testid=history-ask]')
+  btn.click()
+  btn.click()
+  await vi.waitFor(() => expect($('[data-testid=history-answer]').textContent).toContain('木曜日'))
+  await db.sessions.update('b', { lastActiveAt: 500 })
+  await settle()
+  expect(transport.calls).toHaveLength(1)
+  await db.sessions.delete('b')
+  await vi.waitFor(() => expect(top().textContent).not.toContain('木曜日'))
+  expect(await count()).toBe(1)
+})
+it('cancels a pending question across settings changes and refuses a late reply', async () => {
+  const { open, store, transport } = await setup()
+  await open()
+  let resolve = (_s: string) => {}
+  vi.spyOn(transport, 'complete').mockImplementationOnce(
+    () =>
+      new Promise<string>((r) => {
+        resolve = r
+      }),
+  )
+  await click($('[data-testid=history-ask]'))
+  await vi.waitFor(() => expect(transport.complete).toHaveBeenCalledOnce())
+  await store.update((s) => ({ ...s, display: { ...s.display, showSupport: false } }))
+  resolve('{"sources":[2]}')
+  await settle()
+  expect(top().textContent).not.toContain('木曜日')
+  expect(top().textContent).toContain('変更')
+})
+it('rolls back cancellation during usage write and keeps a committed slot when cancelled afterwards', async () => {
+  const h = await setup()
+  const put = h.db.usage.put.bind(h.db.usage)
+  vi.spyOn(h.db.usage, 'put').mockImplementationOnce((row) => {
+    h.abort.abort()
+    return put(row)
+  })
+  await h.ask()
+  expect(await h.count()).toBe(0)
+  expect(h.transport.calls).toHaveLength(0)
+  const next = await setup()
+  const get = next.db.sessions.bulkGet.bind(next.db.sessions)
+  let reads = 0
+  vi.spyOn(next.db.sessions, 'bulkGet').mockImplementation((ids) => {
+    if (++reads === 3) next.abort.abort()
+    return get(ids)
+  })
+  await next.ask()
+  expect(await next.count()).toBe(1)
+  expect(next.transport.calls).toHaveLength(0)
+})
+it('keeps the local results on exhaustion of the daily budget', async () => {
+  const h = await setup()
+  await h.store.update((s) => ({ ...s, caps: { ...s.caps, dailyCalls: 1 } }))
+  await h.ask()
+  await h.open()
+  await click($('[data-testid=history-ask]'))
+  await vi.waitFor(() => expect($('[data-testid=history-answer]').textContent).toContain('上限'))
+  expect($('[data-testid=history-results]').textContent).toContain('木曜日')
+  expect(await h.count()).toBe(1)
+  expect(h.transport.calls).toHaveLength(1)
+})

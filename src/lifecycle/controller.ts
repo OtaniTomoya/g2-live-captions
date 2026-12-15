@@ -51,6 +51,8 @@ import { type LensInput, toLensInput } from '../glasses/input'
 import { containerRef } from '../glasses/layout'
 import { GlassesRenderer, type LensBridge } from '../glasses/renderer'
 import { actionsMenu, type Effect } from '../glasses/screen'
+import type { Passage } from '../history'
+import { answerHistory, type HistoryAnswer } from '../history-answer'
 import { LLM_FAILURE_MESSAGE, reserveCheck, testLlmConnection } from '../llm/check'
 import { createLlmTransport, LlmError, type LlmTransport, llmDiagnostic } from '../llm/client'
 import {
@@ -1804,6 +1806,29 @@ export class LifecycleController implements AppController {
   }
 
   // ---- provider tests / 動作チェック -----------------------------------------------------
+
+  private askingHistory = false
+  async askHistory(query: string, hits: Passage[], signal: AbortSignal): Promise<HistoryAnswer> {
+    if (this.startHolds) return { message: REFUSAL.deleting }
+    if (this.askingHistory || this.disposed) return { message: '質問を開始できませんでした。' }
+    this.askingHistory = true
+    try {
+      return await answerHistory(
+        {
+          db: this.d.db,
+          getSettings: this.d.getSettings,
+          savingAI: this.d.savingAI,
+          now: this.now,
+          transport: this.transport,
+        },
+        query,
+        hits,
+        AbortSignal.any([signal, this.startSignal]),
+      )
+    } finally {
+      this.askingHistory = false
+    }
+  }
 
   async testLlm(record: LlmRecord): Promise<TestResult> {
     if (this.startHolds) return { ok: false, message: REFUSAL.deleting }

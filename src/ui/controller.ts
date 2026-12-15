@@ -1,5 +1,7 @@
 import type { ConversationAI, LlmRecord, MicSource, SttRecord } from '../config'
 import type { CueRow, CueState, MinuteKind, Speaker } from '../db'
+import type { Passage } from '../history'
+import type { HistoryAnswer } from '../history-answer'
 import type { Mode } from '../modes'
 import type { Severity } from '../status'
 
@@ -168,6 +170,7 @@ export interface AppController {
   /** Mid-session mic switch (restarts audio only). */
   setMic(source: MicSource): Promise<void>
   retryMic(): Promise<void>
+  askHistory?(query: string, hits: Passage[], signal: AbortSignal): Promise<HistoryAnswer>
   testLlm(record: LlmRecord): Promise<TestResult>
   testStt(record: SttRecord): Promise<TestResult>
   runSelfCheck(): Promise<void>
