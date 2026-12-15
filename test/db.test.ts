@@ -644,4 +644,12 @@ describe('saved transcript transactions', () => {
       expect((await db.sessions.get('s'))?.transcriptRevision).toBeUndefined()
     },
   )
+  it.each(['single', 'all'])('clears names, corrections and originals on %s deletion', async (kind) => {
+    const { first } = await seed()
+    expect(await saveTranscript(db, 's', 0, people, [edit(first)], () => true)).toBe('saved')
+    if (kind === 'all') await deleteAllData(db)
+    else await deleteSession(db, 's')
+    expect(await db.sessions.get('s')).toBeUndefined()
+    expect(await db.segments.where('sessionId').equals('s').count()).toBe(0)
+  })
 })

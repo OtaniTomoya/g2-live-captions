@@ -13,8 +13,14 @@ import { useEnv } from './env'
 import { fmtTime, SPEAKER_LABEL } from './format'
 
 const PAGE = 20
-type Props = { session: SessionRow; segments: SegmentRow[]; reload: () => void }
-export function TranscriptDraft({ session, segments, reload }: Props) {
+type Props = {
+  unavailable: string | null
+  retry: () => void
+  session: SessionRow
+  segments: SegmentRow[]
+  reload: () => void
+}
+export function TranscriptDraft({ session, segments, reload, unavailable, retry }: Props) {
   const env = useEnv()
   const [base] = useState({ session, segments })
   const [people, setPeople] = useState(base.session.participants ?? [])
@@ -32,7 +38,7 @@ export function TranscriptDraft({ session, segments, reload }: Props) {
     [],
   )
   const stale = base.session.transcriptRevision !== session.transcriptRevision
-  const locked = saving || stale
+  const locked = saving || stale || !!unavailable
   const valid =
     people.every((p) => participantName.safeParse(p.name).success) &&
     Array.from(changes.values()).every((c) => c.editedText === undefined || correction.safeParse(c.editedText).success)
@@ -57,6 +63,12 @@ export function TranscriptDraft({ session, segments, reload }: Props) {
   async function save(e: Event) {
     if (locked || !valid) return
     const page = (e.currentTarget as HTMLElement).closest('.ion-page')
+    let committed = false
+    function failure(text: string) {
+      if (!env.store.active()) return
+      if (mounted.current) report(text)
+      env.overlays.toast(text, 'danger')
+    }
     busy(true)
     report('')
     try {
@@ -70,17 +82,33 @@ export function TranscriptDraft({ session, segments, reload }: Props) {
       )
       if (!env.store.active()) return
       if (result !== 'saved') {
-        report('保存できませんでした。会話が変更された可能性があります。')
+        failure('保存できませんでした。会話が変更された可能性があります。')
         return
       }
+      committed = true
       if (mounted.current) env.nav.pop(page)
       await env.store.refreshSessions()
     } catch {
-      if (mounted.current) report('保存できませんでした。もう一度お試しください。')
+      if (!committed) failure('保存できませんでした。もう一度お試しください。')
     } finally {
-      if (mounted.current) busy(false)
+      if (!committed && mounted.current) busy(false)
     }
   }
+  if (unavailable)
+    return (
+      <Page title="参加者と発言" back={true}>
+        <ion-list inset={true}>
+          <ion-item>
+            {unavailable === 'failed' ? '会話を読み込めませんでした。下書きを保持しています。' : '確認中…'}
+          </ion-item>
+          {unavailable === 'failed' && (
+            <ion-button fill="clear" onClick={retry}>
+              再試行
+            </ion-button>
+          )}
+        </ion-list>
+      </Page>
+    )
   return (
     <Page
       title="参加者と発言"
@@ -101,7 +129,7 @@ export function TranscriptDraft({ session, segments, reload }: Props) {
       )}
       {message && <Hint>{message}</Hint>}
       <Hint>
-        戻ると変更は破棄されます。参加者名は端末内だけで使います。発言に入力した名前などは、履歴に質問するとAIに送られる場合があります。
+        戻ると変更は破棄されます。割り当てた参加者名はテキスト・PDF・Wordの書き出しに含まれます。発言に入力した名前などは、履歴に質問するとAIに送られる場合があります。
       </Hint>
       <ion-list inset={true}>
         {people.map((p, i) => (

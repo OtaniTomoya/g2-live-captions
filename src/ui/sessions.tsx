@@ -842,6 +842,11 @@ export function SessionDetailPage({ id }: { id: string }) {
     >
       <ion-list inset={true}>
         <SessionTitle session={s} read={read} />
+        {segments.some((row) => row.participantId) && (
+          <ion-item>
+            <ion-label>割り当てた参加者名はテキスト・PDF・Wordの書き出しに含まれます。</ion-label>
+          </ion-item>
+        )}
         <ion-item
           button={true}
           data-testid="edit-transcript"
@@ -985,6 +990,22 @@ export function SessionDetailPage({ id }: { id: string }) {
 
 export function TranscriptEditor({ id }: { id: string }) {
   const { view, retry } = useSessionDetail(id)
+  const retained = useRef<Detail | null>(null)
+  const [generation, reset] = useState(0)
+  if (view === 'missing') retained.current = null
+  else if (typeof view !== 'string') retained.current = view.detail
+  const detail = retained.current
+  if (detail && detail.session.id === id)
+    return (
+      <TranscriptDraft
+        key={generation}
+        session={detail.session}
+        segments={detail.segments}
+        unavailable={typeof view === 'string' ? view : null}
+        retry={retry}
+        reload={() => reset(generation + 1)}
+      />
+    )
   if (typeof view === 'string')
     return (
       <Page title="参加者と発言" back={true}>
@@ -1004,5 +1025,5 @@ export function TranscriptEditor({ id }: { id: string }) {
         </ion-list>
       </Page>
     )
-  return <TranscriptDraft key={id} session={view.detail.session} segments={view.detail.segments} reload={retry} />
+  return null
 }

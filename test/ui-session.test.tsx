@@ -1022,6 +1022,7 @@ describe('session export (SPEC §11, Q14)', () => {
     expect(($('[data-text="0"]') as HTMLTextAreaElement).value).toBe('訂正 後')
     await click($('[data-testid=save-transcript]'))
     await vi.waitFor(() => expect(top().textContent).toContain('編集前'))
+    expect(top().textContent).toContain('割り当てた参加者名')
     const saved = await storage.sessionDetail(h.db, 's1')
     expect(saved?.segments[0]).toMatchObject({
       participantId: saved?.session.participants?.[1]?.id,
@@ -1050,6 +1051,54 @@ describe('session export (SPEC §11, Q14)', () => {
     expect(($('[data-text="0"]') as HTMLTextAreaElement).value).toBe('下書き')
     await click(byText('読み直す', 'ion-button'))
     await vi.waitFor(() => expect($('[data-text="0"]').getAttribute('value')).toBe('こんにちは'))
+  })
+  it('retains edits, names and selection through a failed detail read but clears them on deletion', async () => {
+    const h = await editor()
+    await click($('[data-testid=add-person]'))
+    expect(top().textContent).toContain('書き出しに含まれます')
+    await input($('[data-person="0"]'), '記録係')
+    await input($('[data-text="0"]'), '訂正予定')
+    await ion($('[data-speech="0"]'), 'ionChange', { checked: true })
+    const read = vi.spyOn(storage, 'sessionDetail').mockRejectedValue(new Error('private'))
+    await h.db.sessions.update('s1', { title: '変更' })
+    await vi.waitFor(() => expect(top().textContent).toContain('下書きを保持'))
+    expect(top().querySelector('[data-testid=save-transcript]')).toBeNull()
+    read.mockRestore()
+    await click(byText('再試行', 'ion-button'))
+    await vi.waitFor(() => expect($('[data-assign="0"]').textContent).toContain('記録係'))
+    expect($('[data-text="0"]').getAttribute('value')).toBe('訂正予定')
+    await storage.deleteSession(h.db, 's1')
+    await vi.waitFor(() => expect(top().textContent).toContain('会話がありません'))
+    expect(top().querySelector('[data-text]')).toBeNull()
+  })
+  it('never reports a competing edit while leaving after a successful save', async () => {
+    const h = await editor()
+    await input($('[data-text="0"]'), '保存成功')
+    const pop = vi.spyOn(h.env.nav, 'pop').mockImplementationOnce(() => {})
+    await click($('[data-testid=save-transcript]'))
+    await vi.waitFor(() => expect(pop).toHaveBeenCalled())
+    await h.store.refreshSessions()
+    await settle()
+    expect(top().textContent).not.toContain('別の画面で編集')
+    expect(disabled($('[data-testid=save-transcript]'))).toBe(true)
+  })
+  it.each([true, false])('reports a failed correction after leaving unless erased (%s)', async (erase) => {
+    const h = await editor()
+    await input($('[data-text="0"]'), '保存失敗')
+    let fail!: () => void
+    vi.spyOn(storage, 'saveTranscript').mockImplementationOnce(
+      () =>
+        new Promise<never>((_resolve, reject) => {
+          fail = () => reject(new Error('private'))
+        }),
+    )
+    await click($('[data-testid=save-transcript]'))
+    if (erase) await h.env.deleteAll()
+    else h.env.nav.pop()
+    await settle()
+    fail()
+    await settle()
+    expect(h.overlays.toasts.some((t) => t.message.includes('保存できませんでした'))).toBe(!erase)
   })
   it('keeps a local name across late minutes and return navigation without sharing it', async () => {
     const h = await openDetail()
