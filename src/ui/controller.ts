@@ -119,6 +119,8 @@ export interface ControllerState {
    * capture may still be open. retryMic() retries the close only (SPEC §17.3). Absent = false.
    */
   readonly micCloseError?: boolean
+  /** Last source that may still be open, even if a switch was interrupted by Pause or Stop. */
+  readonly micCloseSource?: MicSource | null
   /** Debug log (only filled while 設定 > デバッグログ is on). */
   readonly log: readonly LogLine[]
 }

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'preact/hooks'
 import { type MicSource, validateSettings } from '../config'
 import { allModes, CAPTIONS_ONLY, CAPTIONS_ONLY_DETAIL, CAPTIONS_ONLY_ID, groupModes, isCaptionsOnly } from '../modes'
 import { REFUSAL } from '../status'
-import { evValue, MicCloseCard, Page, WarnCard } from './common'
+import { canRetryClose, evValue, MicCloseCard, Page, WarnCard } from './common'
 import type { LiveSession } from './controller'
 import { type Env, errorText, useController, useData, useEnv } from './env'
 import { fmtClock, fmtDateTime } from './format'
@@ -209,15 +209,6 @@ export function LiveBanner({ live }: { live: LiveSession }) {
   )
 }
 
-/** Idle unconfirmed mic close (SPEC §17.3): close only; a failure shows as a toast. */
-export async function retryMicClose(env: Env): Promise<void> {
-  try {
-    await env.controller.retryMic()
-  } catch (e) {
-    env.overlays.toast(errorText(e, env), 'danger')
-  }
-}
-
 /** Paused / Interrupted card (I-138, SPEC §10): 再開 / 終了. */
 export function ResumeCard({ live }: { live: LiveSession }) {
   const env = useEnv()
@@ -265,7 +256,8 @@ export function ResumeCard({ live }: { live: LiveSession }) {
 export function HomePage() {
   const env = useEnv()
   const { settings, modes, pendingMic } = useData()
-  const { live, micCloseError } = useController()
+  const state = useController()
+  const { live } = state
   const mode = modes.find((m) => m.id === settings.activeModeId) ?? modes[0] ?? CAPTIONS_ONLY
   const showUpdate = settings.onboarded && settings.lastSeenVersion !== env.version
   const issues = validateSettings(settings)
@@ -286,7 +278,7 @@ export function HomePage() {
           </ion-button>
         </div>
       ) : null}
-      {micCloseError ? <MicCloseCard onRetry={() => retryMicClose(env)} /> : null}
+      {canRetryClose(state) ? <MicCloseCard /> : null}
       {live ? <SaveWarning live={live} /> : null}
       {live?.minutesBlocked ? <MinutesWarning /> : null}
       {live && (live.phase === 'paused' || live.phase === 'interrupted') ? <ResumeCard live={live} /> : null}

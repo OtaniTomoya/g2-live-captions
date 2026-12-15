@@ -582,6 +582,7 @@ export class LifecycleController implements AppController {
       ...this.state,
       live: this.liveState(status?.severity ?? null, limited),
       micCloseError: idleClose,
+      micCloseSource: this.audio.unclosedSource,
     }
     for (const fn of [...this.listeners]) fn()
   }

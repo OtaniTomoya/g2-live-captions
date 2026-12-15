@@ -1,6 +1,8 @@
 import type { ComponentChildren } from 'preact'
-import { type LlmRecord, recordChip, type SttRecord } from '../config'
+import { type LlmRecord, type MicSource, recordChip, type SttRecord } from '../config'
 import type { ProviderKind } from '../providers'
+import type { ControllerState } from './controller'
+import { errorText, useController, useEnv } from './env'
 
 /** Shared bits for the phone UI (Ionic iOS patterns). */
 
@@ -90,11 +92,31 @@ export function WarnCard({ children, action }: { children: ComponentChildren; ac
   )
 }
 
-/**
- * Main's mic close never confirmed while idle (after End / 動作チェック, SPEC §17.3): capture may
- * still be open. 再試行 retries the close only; until it succeeds translation cannot start.
- */
-export function MicCloseCard({ onRetry }: { onRetry: () => Promise<void> }) {
+export function micCloseWarning(source: MicSource | null | undefined): string {
+  return source
+    ? `${source === 'glasses' ? 'グラス' : 'スマホ'}のマイクがオンのままの可能性があります。`
+    : 'マイクを閉じられませんでした。'
+}
+
+export const CLOSE_ONLY = '「再試行」でマイクだけを閉じ直します。'
+
+export function canRetryClose({ live, micCloseSource, micCloseError }: ControllerState): boolean {
+  if (!live) return !!micCloseError
+  return !!micCloseSource && (live.phase === 'paused' || live.phase === 'interrupted')
+}
+
+/** Idle or paused (§10, §17.3). Never let a delayed close retry restart a live mic. */
+export function MicCloseCard() {
+  const env = useEnv()
+  const { micCloseSource, live } = useController()
+  const onRetry = async () => {
+    if (!canRetryClose(env.controller.getState())) return
+    try {
+      await env.controller.retryMic()
+    } catch (e) {
+      env.overlays.toast(errorText(e, env), 'danger')
+    }
+  }
   return (
     <WarnCard
       action={
@@ -104,7 +126,9 @@ export function MicCloseCard({ onRetry }: { onRetry: () => Promise<void> }) {
       }
     >
       <span data-testid="mic-close-error">
-        マイクを閉じられませんでした。再試行でマイクだけを閉じ直します（閉じるまで翻訳は開始できません）。
+        {micCloseWarning(micCloseSource)}
+        {CLOSE_ONLY}
+        {!live ? '閉じるまで翻訳は開始できません。' : null}
       </span>
     </WarnCard>
   )

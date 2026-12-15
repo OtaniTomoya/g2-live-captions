@@ -2,7 +2,7 @@ import { activeStt, llmForUse, validateSettings } from '../config'
 import type { Pair } from '../translate/engine'
 import { PAIR_NOTE } from '../translate/engine'
 import { shownIndex } from '../translate/lens'
-import { Hint, Page, WarnCard } from './common'
+import { Hint, micCloseWarning, Page, WarnCard } from './common'
 import { errorText, useData, useEnv, useTranslate } from './env'
 import { MicSegment } from './home'
 import { switchMic } from './live'
@@ -90,7 +90,7 @@ export function TranslatePage() {
           }
         >
           <span data-testid="tr-close-error">
-            {state.mic === 'glasses' ? 'グラス' : 'スマホ'}のマイクがオンのままの可能性があります。
+            {micCloseWarning(state.mic)}
             「再試行」でマイクを閉じてから、翻訳や会話を始めてください。
           </span>
         </WarnCard>

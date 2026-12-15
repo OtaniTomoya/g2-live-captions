@@ -320,6 +320,7 @@ export class FakeController implements AppController {
 
   async retryMic(): Promise<void> {
     this.record('retryMic')
+    this.setState({ micCloseSource: null, micCloseError: false })
     this.patchLive({ micError: null, noAudio: false, statusLine: STATUS_TEXT.listening, statusSeverity: 'info' })
   }
 

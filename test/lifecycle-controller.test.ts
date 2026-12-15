@@ -2215,9 +2215,11 @@ describe('mic', () => {
     env.fb.setFailClose(true)
     await finish(env.c.end())
     expect(env.live()).toBeNull()
+    expect(env.c.getState().micCloseSource).toBe('phone')
     env.fb.setFailClose(false)
     const closes = env.fb.audio.filter((a) => !a.open).length
     await done(env.c.retryMic())
+    expect(env.c.getState().micCloseSource).toBeNull()
     expect(env.fb.audio.filter((a) => !a.open).length).toBe(closes + 1)
     // Also on the next End press with no session.
     await done(env.c.end())
@@ -2248,7 +2250,13 @@ describe('mic', () => {
     env.fb.setFailClose(false)
     expect(env.fb.audio.filter((a) => a.open)).toEqual([{ open: true, source: 'phone' }])
     expect(env.live()).toMatchObject({ phase: 'paused', mic: 'phone', micError: { message: 'マイクを閉じられません' } })
+    expect(env.c.getState().micCloseSource).toBe('phone')
+    const stt = env.stt()
+    const count = stt.pushed.length
+    env.fb.loudFrame()
+    expect(stt.pushed).toHaveLength(count)
     await finish(env.c.retryMic())
+    expect(env.c.getState().micCloseSource).toBeNull()
     expect(env.live()).toMatchObject({ phase: 'paused', mic: 'glasses', micError: null })
     expect(lastAudio(env)?.open).toBe(false)
   })
