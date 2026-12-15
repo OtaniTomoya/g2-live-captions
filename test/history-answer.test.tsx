@@ -298,13 +298,63 @@ it('keeps local results and identifies a failed question', async () => {
   expect($('[data-testid=history-results]').textContent).toContain('木曜日')
   expect(top().textContent).not.toContain('private')
 })
-it.each([15000, 16000])('respects the next-turn boundary at %i ms for a normalized natural question', async (delay) => {
-  const { db, abort } = await setup()
-  await db.segments.bulkAdd([
-    { sessionId: 'b', at: 30000, speaker: 'self', text: 'AB12の納期は火曜です' },
-    { sessionId: 'b', at: 30000 + delay, speaker: 'other', text: '木曜に変更しましょう' },
-  ])
-  const { candidates } = await lookup(db, 'ＡＢ１２の納期はいつですか？', abort.signal)
+it.each([14999, 15000, 15001, 16000])(
+  'respects the next-turn boundary at %i ms for a normalized natural question',
+  async (delay) => {
+    const { db, abort } = await setup()
+    await db.segments.bulkAdd([
+      { sessionId: 'b', at: 30000, speaker: 'self', text: 'AB12の納期は火曜です' },
+      { sessionId: 'b', at: 30000 + delay, speaker: 'other', text: '木曜に変更しましょう' },
+    ])
+    const { candidates } = await lookup(db, 'ＡＢ１２の納期はいつですか？', abort.signal)
+    expect(candidates).toHaveLength(1)
+    expect(candidates[0]?.following?.text).toBe(delay <= 15000 ? '木曜に変更しましょう' : undefined)
+  },
+)
+it.each(
+  [['港町の納期は火曜'], ['港町', '納期は火曜'], ['港町', '納期は火曜', '港町', '納期は火曜']].map((parts) => ({
+    parts,
+  })),
+)('retains corrections after the same speaker continues and merges overlap $parts', async ({ parts }) => {
+  const { db, abort, transport, cfg } = await setup()
+  const lines = [...parts, 'でいいよね']
+  await db.segments.bulkAdd(lines.map((text, i) => ({ sessionId: 'b', at: 30000 + i, speaker: 'self' as const, text })))
+  await db.segments.add({ sessionId: 'b', at: 31000, speaker: 'other', text: 'いや木曜です' })
+  const query = '港町 納期'
+  const { candidates } = await lookup(db, query, abort.signal)
   expect(candidates).toHaveLength(1)
-  expect(candidates[0]?.following?.text).toBe(delay === 15000 ? '木曜に変更しましょう' : undefined)
+  expect(candidates[0]?.ids).toHaveLength(parts.length)
+  expect(candidates[0]?.following).toMatchObject({ text: 'いや木曜です', label: '相手' })
+  transport.replies.push('{"sources":[1]}')
+  await answerHistory(cfg, query, candidates, abort.signal)
+  expect(JSON.parse(transport.calls[0]?.user ?? '').passages).toEqual([{ id: 1, text: lines.join('\n') }])
+})
+it('allows local lookup while cancellation settles and still reports the late charge', async () => {
+  const { env, open } = await setup()
+  let finish = () => {}
+  const ask = vi.fn<NonNullable<typeof env.controller.askHistory>>(
+    (_q, _hits, _signal, charge) =>
+      new Promise((resolve) => {
+        finish = () => {
+          charge?.()
+          resolve({ message: '古い回答' })
+        }
+      }),
+  )
+  env.controller.askHistory = ask
+  await open()
+  await click($('[data-testid=history-ask]'))
+  await vi.waitFor(() => expect(ask).toHaveBeenCalledOnce())
+  await click(byText('質問を中止', 'ion-button'))
+  expect(top().textContent).toContain('前の質問を終了')
+  await click($('[data-testid=history-submit]'))
+  await vi.waitFor(() => expect($('[data-testid=history-results]').textContent).toContain('木曜日'))
+  expect($('[data-testid=history-ask]').hasAttribute('disabled')).toBe(true)
+  await click($('[data-testid=history-ask]'))
+  expect(ask).toHaveBeenCalledOnce()
+  finish()
+  await settle()
+  expect(top().textContent).toContain('1日のAI利用回数を1回分使いました')
+  expect(top().textContent).not.toContain('古い回答')
+  expect($('[data-testid=history-ask]').hasAttribute('disabled')).toBe(false)
 })

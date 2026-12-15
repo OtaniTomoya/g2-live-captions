@@ -183,7 +183,7 @@ export function mountApp(root: HTMLElement, deps: AppDeps): Env {
         ? 'セッションを終了してから削除してください'
         : tr?.closeError || c.getState().micCloseError
           ? 'マイクを閉じ直してから削除してください。'
-          : '会話の保存・議事録の作成・翻訳・動作チェック・接続テストが終わってから再試行してください。'
+          : '会話の保存・議事録の作成・翻訳・動作チェック・接続テスト・履歴への質問が終わってから再試行してください。'
       overlays.toast(message, 'danger')
       return
     }

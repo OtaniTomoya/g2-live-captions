@@ -210,10 +210,12 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
       let before: Final | undefined
       let previous: Final | undefined
       let covered: Passage | undefined
+      let withAfter: Passage | undefined
       function emit(row: Final, next?: Final, separate?: Final) {
         const following = separate && { text: separate.text, at: separate.at, label: speaker[separate.speaker] }
+        if (withAfter && following) withAfter.following = following
+        withAfter = undefined
         if (covered && following) covered.following = following
-        if (covered && next) covered.after = next.text
         const rank = score(row.text, true)
         const pair = next ? `${row.text}\n${next.text}` : ''
         const combined = next ? score(pair, true) : 0
@@ -224,6 +226,22 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
             ? combined > score(row.text) && combined > score(next.text)
             : combined > rank && combined > score(next.text, true))
         ) {
+          // The second pair begins on the last final of the first one.
+          if (
+            covered &&
+            eligibleSpeech(covered) &&
+            combined >= 0.95 &&
+            score(pair) &&
+            Array.from(covered.text).length <= 1200
+          ) {
+            covered.ids.push(next.id)
+            covered.text += '\n' + next.text
+            return
+          }
+          if (covered) {
+            covered.after = next.text
+            withAfter = covered
+          }
           covered = add(
             'speech',
             speaker[row.speaker],
@@ -235,12 +253,17 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
           )
           return
         }
+        if (covered && next) {
+          covered.after = next.text
+          withAfter = covered
+        }
         if (rank && !covered) {
-          add('speech', speaker[row.speaker], row.at, row.text, [row.id], rank, {
+          const hit = add('speech', speaker[row.speaker], row.at, row.text, [row.id], rank, {
             ...(before ? { before: before.text } : {}),
             ...(next ? { after: next.text } : {}),
             ...(following ? { following } : {}),
           })
+          if (next) withAfter = hit
         }
         covered = undefined
       }

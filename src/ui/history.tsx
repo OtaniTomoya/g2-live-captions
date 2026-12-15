@@ -14,8 +14,8 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
   const [partial, setPartial] = useState(false)
   const [changed, setChanged] = useState(false)
   const [answer, setAnswer] = useState<HistoryAnswer | 'waiting' | null>(null)
-  const [spent, setSpent] = useState(false)
-  const latest = useRef(0)
+  const [spent, setSpent] = useState(0)
+  const [asking, setAsking] = useState(false)
   const busy = useRef(false)
   const request = useRef<AbortController | null>(null)
   const cancel = () => {
@@ -37,7 +37,6 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
     document.addEventListener('visibilitychange', hide)
     window.addEventListener('pagehide', cancel)
     return () => {
-      latest.current++
       off()
       request.current?.abort()
       document.removeEventListener('visibilitychange', hide)
@@ -47,10 +46,8 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
   const tooLong = Array.from(query.trim()).length > 500
   const disabled = !query.trim() || tooLong || view === 'busy' || answer === 'waiting'
   async function submit(ask = false) {
-    if (busy.current || disabled || !store.active() || document.hidden) return
+    if ((ask && asking) || busy.current || disabled || !store.active() || document.hidden) return
     cancel()
-    const ticket = ++latest.current
-    setSpent(false)
     busy.current = true
     const controller = new AbortController()
     request.current = controller
@@ -91,10 +88,11 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
             busy.current = false
             return
           }
+          setAsking(true)
           setAnswer('waiting')
           void api
             .askHistory(query, result.candidates, signal, () => {
-              if (ticket === latest.current && store.active()) setSpent(true)
+              if (store.active()) setSpent((n) => n + 1)
             })
             .then((reply) => {
               if (!current()) return
@@ -107,6 +105,7 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
               busy.current = false
               setAnswer({ message: 'AIへの質問に失敗しました。検索結果を確認してください。' })
             })
+            .finally(() => setAsking(false))
         },
         error: () => stop('failed'),
       })
@@ -144,11 +143,13 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
           「履歴に質問」は質問と発言を最大3件、クイック操作用のAIに送り、回答にあたる原文を表示します。クイック操作の最大トークンを使い、送信枠の確保で1日分の上限から1回を使います。会話サポートがオフのときは検索だけ行います。
         </Hint>
       )}
-      {spent && (
+      {spent > 0 && (
         <Hint>
-          この質問で1日のAI利用回数を1回分使いました。中止しても回数は戻りません。再送にはさらに1回分必要です。
+          この画面を開いてから1日のAI利用回数を{spent}
+          回分使いました。中止しても回数は戻りません。再送にはさらに1回分必要です。
         </Hint>
       )}
+      {asking && answer !== 'waiting' && <Hint>前の質問を終了しています。終了後にもう一度質問できます。</Hint>}
       {tooLong && <WarnCard>500文字以内で入力してください。</WarnCard>}
       <div class="ion-padding-horizontal">
         {view === 'busy' || answer === 'waiting' ? (
@@ -164,7 +165,7 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
               <ion-button
                 expand="block"
                 fill="outline"
-                disabled={disabled}
+                disabled={disabled || asking}
                 data-testid="history-ask"
                 onClick={() => void submit(true)}
               >
@@ -236,7 +237,7 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
           <>
             <Hint>関連度順に最大50件を表示します。日時は端末の時間帯です。新しい記録は再検索すると反映されます。</Hint>
             <ion-list inset={true} data-testid="history-results">
-              {view.map(({ source: s, label, at, text, kind, ids, before, after, gaps, inferred }) => (
+              {view.map(({ source: s, label, at, text, kind, ids, before, after, following, gaps, inferred }) => (
                 <ion-item
                   key={JSON.stringify([s.id, kind, ids])}
                   button={s.endedAt !== null}
@@ -261,6 +262,12 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
                     {before && <p>直前の発言 ・ {before}</p>}
                     <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{text}</div>
                     {after && <p>直後の発言 ・ {after}</p>}
+                    {following && (
+                      <p>
+                        直後の発言 ・ {new Date(following.at).toLocaleString('ja-JP', { timeZone: zone })} ・{' '}
+                        {following.label} ・ {following.text}
+                      </p>
+                    )}
                   </ion-label>
                 </ion-item>
               ))}
