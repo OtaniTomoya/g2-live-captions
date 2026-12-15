@@ -77,10 +77,14 @@ export function historyMatcher(question: string, terms: HistoryTerms) {
     const tail = raw.slice(part.index + word.length)
     const particle =
       /^[のをはがとにでへもや]$/u.test(word) &&
-      (supplied.includes(name) ||
+      (word === 'を' ||
+        supplied.includes(name) ||
         supplied.some((a) => titles.some((t) => a.endsWith(t)) && tail.startsWith(a)) ||
         (word === 'は' && name.endsWith('の')))
-    const predicate = /^(?:した|する|された|だった)$/u.test(word) || (/^[ただ]$/u.test(word) && /^の[はが]/u.test(tail))
+    const predicate =
+      /^(?:した|する|された|だった)$/u.test(word) ||
+      (/^[ただ]$/u.test(word) && /^の[はが]/u.test(tail)) ||
+      (/^\p{sc=Hiragana}/u.test(tail) && /(?:った|んだ|くれた)$/u.test(name + word))
     if (name && titles.includes(word)) {
       if (prefix) {
         if (!enumerated) separate.add(prefix)

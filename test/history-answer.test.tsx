@@ -908,3 +908,14 @@ it('accepts enumerated surnames separated by a middle dot', () => {
   expect(match('鈴木さんと山田さんが原稿を出した')).toBe(true)
   expect(match('山田さんが原稿を出した')).toBe(false)
 })
+
+it.each([
+  ['原稿をゆうこさんに渡した？', 'ゆうこ'],
+  ['昨日会ったゆうこさん', 'ゆうこ'],
+  ['頼んだまいさん', 'まい'],
+  ['電話をくれたまいさん', 'まい'],
+])('retains a kana name after %s without a model-supplied name or adjacent noun', (phrase, given) => {
+  const match = historyMatcher('風鈴展の' + phrase, { anchors: ['風鈴展'], expressions: [] })
+  expect(match(given + 'さんに風鈴展の原稿を渡します')).toBe(true)
+  expect(match('鈴木さんに風鈴展の原稿を渡します')).toBe(false)
+})
