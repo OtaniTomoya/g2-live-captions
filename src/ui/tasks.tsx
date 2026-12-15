@@ -19,8 +19,36 @@ import { useEnv } from './env'
 import { inTransition } from './nav'
 
 const expired = '画面が切り替わったため保存できませんでした。'
+export function useTaskVisibility() {
+  const { taskScreen: screen, store, overlays } = useEnv()
+  useLayoutEffect(() => {
+    const hide = () => {
+      if (!screen.hidden) screen.generation++
+      screen.hidden = true
+    }
+    const refresh = () => {
+      if (document.hidden) return hide()
+      screen.hidden = false
+      const count = screen.missed
+      screen.missed = 0
+      if (count && store.active())
+        overlays.toast(
+          count === 1 ? expired : `画面が切り替わったため、やることの変更を${count}件保存できませんでした。`,
+          'danger',
+        )
+    }
+    document.addEventListener('visibilitychange', refresh)
+    window.addEventListener('pagehide', hide)
+    window.addEventListener('pageshow', refresh)
+    return () => {
+      document.removeEventListener('visibilitychange', refresh)
+      window.removeEventListener('pagehide', hide)
+      window.removeEventListener('pageshow', refresh)
+    }
+  }, [screen, store, overlays])
+}
 function useWrite() {
-  const { store, overlays, nav } = useEnv()
+  const { store, overlays, nav, taskScreen: screen } = useEnv()
   const mounted = useRef(true)
   const lock = useRef(false)
   const [busy, setBusy] = useState(false)
@@ -37,11 +65,18 @@ function useWrite() {
     const tab = page?.closest<HTMLElement>('ion-tab')
     const origin = tab?.dataset.tab
     const tabs = tab?.closest('ion-tabs')
+    const generation = screen.generation
+    const notifyExpired = () => {
+      if (screen.hidden || document.hidden) screen.missed++
+      else overlays.toast(expired, 'danger')
+    }
     const visible = () =>
       active() &&
       !!page?.isConnected &&
       nav.current() === origin &&
       !document.hidden &&
+      !screen.hidden &&
+      generation === screen.generation &&
       !page.closest('[hidden], .ion-page-hidden, .ion-page-invisible, .tab-hidden') &&
       tab?.getAttribute('aria-hidden') !== 'true' &&
       !inTransition(page)
@@ -50,9 +85,6 @@ function useWrite() {
     const leave = () => {
       left = true
     }
-    const visibility = () => {
-      if (document.hidden) leave()
-    }
     const switching = (e: Event) => {
       if (e.target === tabs && (e as CustomEvent).detail?.tab !== origin) leave()
     }
@@ -60,32 +92,28 @@ function useWrite() {
       if (nav.current() !== origin) leave()
     })
     tabs?.addEventListener('ionTabsWillChange', switching)
-    document.addEventListener('visibilitychange', visibility)
-    window.addEventListener('pagehide', leave)
     lock.current = true
     setBusy(true)
     try {
       const result = await write(valid)
       if (!store.active() || !result) return
+      if (result === 'expired') return notifyExpired()
       if (result === 'saved') {
         if (active()) done?.()
       } else
         overlays.toast(
-          result === 'expired'
-            ? expired
-            : result === 'invalid'
-              ? '内容を追加できません。ホームの「やること」で文字を入力して追加してください。'
-              : '記録が変更されました。最新の内容を確認してください。',
+          result === 'invalid'
+            ? '内容を追加できません。ホームの「やること」で文字を入力して追加してください。'
+            : '記録が変更されました。最新の内容を確認してください。',
           'danger',
         )
     } catch (error) {
-      if (store.active())
-        overlays.toast(error instanceof TaskExpired ? expired : 'やることを保存できませんでした。', 'danger')
+      if (!store.active()) return
+      if (error instanceof TaskExpired) notifyExpired()
+      else overlays.toast('やることを保存できませんでした。', 'danger')
     } finally {
       unsubscribe()
       tabs?.removeEventListener('ionTabsWillChange', switching)
-      document.removeEventListener('visibilitychange', visibility)
-      window.removeEventListener('pagehide', leave)
       lock.current = false
       if (active()) setBusy(false)
     }

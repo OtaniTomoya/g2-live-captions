@@ -1044,54 +1044,86 @@ describe('session export (SPEC §11, Q14)', () => {
     await vi.waitFor(() => expect(top().querySelector('[data-testid=task-title]')).toBeNull())
     expect(await h.db.tasks.count()).toBe(0)
   })
-  it.each(['tab', 'return', 'will', 'hidden', 'covered', 'background', 'hide', 'both', 'same'])(
-    'validates task screen while queued (%s)',
-    async (reason) => {
-      const h = await harness()
-      await click($('[data-testid=tasks]'))
-      await click($('[data-testid=add-task]'))
-      await input($('[data-testid=task-title]'), '資料確認')
-      const page = top()
-      const { wait, release } = pause()
-      const create = tasks.createTask
-      const pending = vi.spyOn(tasks, 'createTask').mockImplementationOnce(async (...args) => {
-        await wait
-        return create(...args)
-      })
-      const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
-      try {
-        await click($('[data-testid=save-task]'))
-        if (reason === 'tab' || reason === 'return') h.env.nav.selectTab('settings')
-        if (reason === 'return' || reason === 'same') h.env.nav.selectTab('home')
-        if (reason === 'will')
-          page.closest('ion-tabs')!.dispatchEvent(new CustomEvent('ionTabsWillChange', { detail: { tab: 'settings' } }))
-        if (reason === 'hidden') page.hidden = true
-        if (reason === 'covered') page.classList.add('ion-page-hidden')
-        if (reason === 'background' || reason === 'both') {
-          hidden.mockReturnValue(true)
-          document.dispatchEvent(new Event('visibilitychange'))
-        }
-        if (reason === 'hide' || reason === 'both') window.dispatchEvent(new Event('pagehide'))
-        if (reason === 'both') hidden.mockReturnValue(false)
-        release()
-        await expect(pending.mock.results[0]!.value).resolves.toBe(reason === 'same' ? 'saved' : 'expired')
-        await settle()
-        expect(await h.db.tasks.count()).toBe(reason === 'same' ? 1 : 0)
-        expect(h.overlays.toasts.map((t) => t.message)).toEqual(
-          reason === 'same' ? [] : ['画面が切り替わったため保存できませんでした。'],
-        )
-        if (reason === 'return') {
-          expect(($('[data-testid=task-title]') as HTMLIonInputElement).value).toBe('資料確認')
-          await click($('[data-testid=save-task]'))
-          await vi.waitFor(async () => expect((await h.db.tasks.toArray())[0]?.title).toBe('資料確認'))
-        }
-      } finally {
-        release()
-        pending.mockRestore()
-        hidden.mockRestore()
+  it.each([
+    'tab',
+    'return',
+    'will',
+    'hidden',
+    'covered',
+    'tab-hidden',
+    'aria-hidden',
+    'roundtrip',
+    'background',
+    'hide',
+    'both',
+    'erase-hidden',
+    'same',
+  ])('validates task screen while queued (%s)', async (reason) => {
+    const h = await harness()
+    await click($('[data-testid=tasks]'))
+    await click($('[data-testid=add-task]'))
+    await input($('[data-testid=task-title]'), '資料確認')
+    const page = top()
+    const { wait, release } = pause()
+    const create = tasks.createTask
+    const pending = vi.spyOn(tasks, 'createTask').mockImplementationOnce(async (...args) => {
+      await wait
+      return create(...args)
+    })
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    try {
+      await click($('[data-testid=save-task]'))
+      if (reason === 'tab' || reason === 'return') h.env.nav.selectTab('settings')
+      if (reason === 'return' || reason === 'same') h.env.nav.selectTab('home')
+      if (reason === 'will')
+        page.closest('ion-tabs')!.dispatchEvent(new CustomEvent('ionTabsWillChange', { detail: { tab: 'settings' } }))
+      if (reason === 'tab-hidden') page.closest('ion-tab')!.classList.add('tab-hidden')
+      if (reason === 'aria-hidden') page.closest('ion-tab')!.setAttribute('aria-hidden', 'true')
+      if (reason === 'roundtrip') {
+        window.dispatchEvent(new Event('pagehide'))
+        window.dispatchEvent(new Event('pageshow'))
       }
-    },
-  )
+      if (reason === 'hidden') page.hidden = true
+      if (reason === 'covered') page.classList.add('ion-page-hidden')
+      if (reason === 'background' || reason === 'both' || reason === 'erase-hidden') {
+        hidden.mockReturnValue(true)
+        document.dispatchEvent(new Event('visibilitychange'))
+      }
+      if (reason === 'hide' || reason === 'both') window.dispatchEvent(new Event('pagehide'))
+      if (reason === 'both') hidden.mockReturnValue(false)
+      release()
+      await expect(pending.mock.results[0]!.value).resolves.toBe(reason === 'same' ? 'saved' : 'expired')
+      await settle()
+      expect(await h.db.tasks.count()).toBe(reason === 'same' ? 1 : 0)
+      if (['background', 'hide', 'both', 'erase-hidden'].includes(reason)) {
+        expect(h.overlays.toasts).toHaveLength(0)
+        if (reason === 'erase-hidden') {
+          await h.env.deleteAll()
+          await vi.waitFor(() => $('[data-testid=ob-close]'))
+          expect(h.overlays.toasts.map((t) => t.message)).toEqual(['スマホ内のデータを削除しました'])
+          h.overlays.toasts.length = 0
+        }
+        hidden.mockReturnValue(false)
+        if (reason === 'hide') window.dispatchEvent(new Event('pageshow'))
+        else document.dispatchEvent(new Event('visibilitychange'))
+        expect(h.overlays.toasts).toHaveLength(reason === 'erase-hidden' ? 0 : 1)
+        window.dispatchEvent(new Event('pageshow'))
+        document.dispatchEvent(new Event('visibilitychange'))
+      }
+      expect(h.overlays.toasts.map((t) => t.message)).toEqual(
+        reason === 'same' || reason === 'erase-hidden' ? [] : ['画面が切り替わったため保存できませんでした。'],
+      )
+      if (reason === 'return') {
+        expect(($('[data-testid=task-title]') as HTMLIonInputElement).value).toBe('資料確認')
+        await click($('[data-testid=save-task]'))
+        await vi.waitFor(async () => expect((await h.db.tasks.toArray())[0]?.title).toBe('資料確認'))
+      }
+    } finally {
+      release()
+      pending.mockRestore()
+      hidden.mockRestore()
+    }
+  })
   it('aborts a promotion across a tab round trip during its transaction', async () => {
     const h = await openDetail([], [], true)
     const id = await h.db.minutes.add({ sessionId: 's1', at: 1500, kind: 'todo', text: '資料確認', answer: '' })

@@ -46,6 +46,7 @@ export interface TranslateApi {
 }
 
 export interface Env {
+  readonly taskScreen: { generation: number; hidden: boolean; missed: number }
   readonly store: ReturnType<AppStore['forScreens']>
   deleteAll(): Promise<void>
   readonly controller: AppController
