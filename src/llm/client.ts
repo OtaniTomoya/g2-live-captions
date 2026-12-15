@@ -41,7 +41,7 @@ export interface LlmCall {
   readonly user: string
   readonly maxTokens: number
   /** End minutes must never resend the same speech (§18.2). */
-  readonly singleAttempt?: boolean | 'history'
+  readonly singleAttempt?: boolean | 'history' | 'recap'
   readonly onHistoryEffortRejected?: () => void
   /** Structured output (cue requests). Used as json_schema / json_object per the record's setting. */
   readonly schema?: { readonly name: string; readonly zod: ZodType } | undefined
@@ -470,7 +470,7 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
           if (!sentEffort || !rejectsEffort(e) || signal.aborted) throw e
           memory.rejected.add(effortKey)
           opts.onEffortUnsupported?.()
-          if (call.singleAttempt === 'history') call.onHistoryEffortRejected?.()
+          if (typeof call.singleAttempt === 'string') call.onHistoryEffortRejected?.()
           if (call.singleAttempt) throw e
           return await abortable(make({}), signal)
         }
@@ -495,7 +495,7 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
         if (onText === null) {
           return await send(async (x) => {
             const response = await client.responses.create({ ...body, ...x, stream: false }, reqOpts).asResponse()
-            return completionText(response, 'responses', call.kind, report, call.singleAttempt === 'history')
+            return completionText(response, 'responses', call.kind, report, typeof call.singleAttempt === 'string')
           })
         }
         const stream = await send((x) => client.responses.create({ ...body, ...x, stream: true }, reqOpts))
@@ -555,7 +555,7 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
       if (onText === null) {
         return await send(async (x) => {
           const response = await client.chat.completions.create({ ...body, ...x, stream: false }, reqOpts).asResponse()
-          return completionText(response, 'chat', call.kind, report, call.singleAttempt === 'history')
+          return completionText(response, 'chat', call.kind, report, typeof call.singleAttempt === 'string')
         })
       }
       const stream = await send((x) =>

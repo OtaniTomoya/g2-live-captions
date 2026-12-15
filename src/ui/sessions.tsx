@@ -32,6 +32,7 @@ import {
 } from './format'
 import { HistoryPage } from './history'
 import { MinuteList } from './live'
+import { RecapPanel } from './recap'
 import { ExpiredScreen } from './store'
 import { ActionControls } from './tasks'
 import { TranscriptDraft } from './transcript-edit'
@@ -385,11 +386,19 @@ function SessionTitle({ session, read }: { session: SessionRow; read: Read }) {
   )
 }
 
-type Detail = { session: SessionRow; segments: SegmentRow[]; cues: CueRow[]; minutes: MinuteRow[]; tasks: TaskRow[] }
+type Detail = {
+  recap?: import('../recap').Recap
+  session: SessionRow
+  segments: SegmentRow[]
+  cues: CueRow[]
+  minutes: MinuteRow[]
+  tasks: TaskRow[]
+}
 type Read = { latest: Detail | null; document: Detail | null }
 function sameDocument(a: Detail, b: Detail) {
   // Only task fields and action status/revision can change without invalidating the file.
   return (
+    a.recap?.generation === b.recap?.generation &&
     JSON.stringify(a.session) === JSON.stringify(b.session) &&
     a.segments.length === b.segments.length &&
     a.segments.every((v, i) => JSON.stringify(v) === JSON.stringify(b.segments[i])) &&
@@ -637,7 +646,7 @@ function DocumentExport({
       }
       worker.postMessage({
         format,
-        report: sessionDocument(detail.session, detail.segments, detail.cues, detail.minutes, include),
+        report: sessionDocument(detail.session, detail.segments, detail.cues, detail.minutes, include, detail.recap),
       })
     } catch {
       fail()
@@ -802,7 +811,8 @@ export function SessionDetailPage({ id }: { id: string }) {
       if (page.mounted) env.overlays.toast('会話の状態が変わったため、書き出しを中止しました。', 'danger')
       return
     }
-    const text = () => sessionText(latest.session, latest.segments, latest.cues, latest.minutes, includeCues)
+    const text = () =>
+      sessionText(latest.session, latest.segments, latest.cues, latest.minutes, includeCues, latest.recap)
     if (choice === 'copy') {
       // The Even app WebView may lack the Clipboard API (SPEC §11, Q14): say so instead of a raw error.
       if (typeof navigator.clipboard?.writeText !== 'function') {
@@ -830,7 +840,8 @@ export function SessionDetailPage({ id }: { id: string }) {
     if (!read.latest) return
     const ok = await env.overlays.confirm({
       header: 'この会話を削除しますか',
-      message: '文字起こし・キュー・議事録と、この会話から追加したやることが削除されます。元に戻せません。',
+      message:
+        '文字起こし・キュー・議事録・保存した要約と、この会話から追加したやることが削除されます。元に戻せません。',
       confirm: '削除',
       destructive: true,
     })
@@ -930,6 +941,7 @@ export function SessionDetailPage({ id }: { id: string }) {
       </ion-list>
       {s.saveIncomplete ? <WarnCard>{SAVE_INCOMPLETE_NOTICE}</WarnCard> : null}
       {s.endMinutesLimited ? <WarnCard>{endMinutesNotice(s)}</WarnCard> : null}
+      <RecapPanel {...detail} />
       {support || minutesVisible ? (
         <div style={{ padding: '0 16px' }}>
           <ion-segment

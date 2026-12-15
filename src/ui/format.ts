@@ -9,6 +9,7 @@ import {
   type Speaker,
   type UsageRow,
 } from '../db'
+import type { Recap } from '../recap'
 
 /** Pure formatting for the phone UI (session detail, export, live view). */
 
@@ -198,11 +199,13 @@ export function sessionText(
   cues: readonly CueRow[],
   minutes: readonly MinuteLike[] = [],
   includeCues = false,
+  recap?: Recap,
 ): string {
   const lines: string[] = [`${s.modeName}　${fmtDateTime(s.startedAt)}`, EXPORT_NOTICE]
   if (s.transcriptRevision && (minutes.length || (includeCues && cues.some(hasCueText)))) lines.push(ORIGINAL_AI)
   if (s.saveIncomplete) lines.push(SAVE_INCOMPLETE_NOTICE)
   if (s.endedAt !== null) lines.push(`長さ: ${fmtDuration(s.endedAt - s.startedAt)}　AI費用: ${fmtEstimate(s)}`)
+  if (recap) lines.push('', '■ 保存したAI要約', ...recapLines(recap, segments))
   lines.push('', '■ 文字起こし')
   for (const line of transcriptLines(s, segments)) lines.push(line)
   const included = cueLines(cues, includeCues)
@@ -258,6 +261,7 @@ export function sessionDocument(
   cues: readonly CueRow[],
   minutes: readonly MinuteLike[],
   includeCues: boolean,
+  recap?: Recap,
 ) {
   const title = s.modeName + '　' + fmtDateTime(s.startedAt)
   const notes = [EXPORT_NOTICE]
@@ -265,6 +269,7 @@ export function sessionDocument(
   if (s.saveIncomplete) notes.push(SAVE_INCOMPLETE_NOTICE)
   if (s.endedAt !== null) notes.push('長さ: ' + fmtDuration(s.endedAt - s.startedAt) + '　AI費用: ' + fmtEstimate(s))
   const sections = []
+  if (recap) sections.push({ id: 'recap', label: '保存したAI要約', lines: recapLines(recap, segments) })
   if (s.state?.ai?.showMinutes !== false || minutes.length) {
     if (s.endMinutesLimited) notes.push(endMinutesNotice(s))
     sections.push(
@@ -276,4 +281,22 @@ export function sessionDocument(
   const included = cueLines(cues, includeCues)
   if (included.length) sections.push({ id: 'cues', label: 'キュー', lines: included })
   return { title, notes, sections }
+}
+
+export const recapLabels = {
+  overview: '概要',
+  key: '要点',
+  decision: '決定事項',
+  action: '行動の候補',
+  uncertain: '未確認',
+}
+function recapLines(recap: Recap, segments: readonly SegmentRow[]) {
+  const times = new Map(segments.map((s) => [s.id, s.at]))
+  return [
+    fmtDateTime(recap.at) + ' 作成',
+    ...recap.points.flatMap((p) => [
+      recapLabels[p.kind] + '　' + p.text,
+      ...p.sources.map((s) => '　' + fmtTime(times.get(s.id)!) + ' 「' + s.quote + '」'),
+    ]),
+  ]
 }

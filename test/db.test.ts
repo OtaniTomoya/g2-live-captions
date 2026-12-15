@@ -897,3 +897,112 @@ it('cleans controls on promotion without changing the original or splitting emoj
   expect((await db.tasks.toArray())[0]?.title).toBe('確認 👩‍💻 A B')
   expect((await db.minutes.get(minuteId))?.text).toBe(text)
 })
+
+import { initialRecapSettings, type Recap } from '../src/recap'
+import { acceptAction, publishRecap, savePreferences, validTemplate } from '../src/recap-store'
+
+describe('saved recaps', () => {
+  const active = () => true
+  const snapshot = { sessionId: 's', revision: 0, generation: undefined, settingsVersion: 0 }
+  const recap: Recap = {
+    sessionId: 's',
+    at: 10,
+    generation: 'a',
+    revision: 0,
+    count: 1,
+    template: { id: 'general', version: 1, name: '会話の要点' },
+    style: '標準',
+    points: [{ kind: 'action', text: '資料を送る', sources: [{ id: 4, start: 0, quote: '資料' }] }],
+  }
+  beforeEach(async () => {
+    await db.sessions.add({ ...session('s', 0), endedAt: 5 })
+    await db.segments.add({ id: 4, sessionId: 's', text: '資料を送ります', speaker: 'self', at: 2 })
+  })
+  it('keeps a single winner, rechecks evidence and rolls back cancellation', async () => {
+    const other = { ...recap, generation: 'b' }
+    expect(await Promise.all([recap, other].map((r) => publishRecap(db, snapshot, r, active)))).toEqual([true, false])
+    const second = { ...snapshot, generation: 'a' }
+    let checks = 0
+    await expect(publishRecap(db, second, other, () => ++checks === 1)).rejects.toThrow()
+    expect((await sessionDetail(db, 's'))?.recap).toEqual(recap)
+    await db.segments.update(4, { editedText: 'ファイルを送る' })
+    expect(await publishRecap(db, second, other, active)).toBe(false)
+  })
+  it('keeps accepted minutes and linked tasks on regeneration and correction', async () => {
+    await db.recaps.add(recap)
+    expect(await Promise.all([1, 2].map(() => acceptAction(db, recap, 0, false, active)))).toEqual([
+      'added',
+      'existing',
+    ])
+    const minuteId = (await db.minutes.toArray())[0]!.id!
+    await changeAction(db, { minuteId, sessionId: 's', revision: 0 }, 'promote', active)
+    const tasks = await db.tasks.toArray()
+    expect(tasks).toHaveLength(1)
+    const next = { ...recap, generation: 'b' }
+    expect(await publishRecap(db, { ...snapshot, generation: 'a' }, next, active)).toBe(true)
+    expect(await acceptAction(db, recap, 0, false, active)).toBe('changed')
+    expect(await acceptAction(db, next, 0, false, active)).toBe('existing')
+    await saveTranscript(db, 's', 0, [], [{ id: 4, editedText: '訂正' }], active)
+    expect(await db.recaps.count()).toBe(0)
+    expect(await publishRecap(db, snapshot, recap, active)).toBe(false)
+    expect(await db.tasks.toArray()).toEqual(tasks)
+    expect(await db.minutes.count()).toBe(1)
+  })
+  it('requires explicit separation for a matching original minute', async () => {
+    await db.recaps.add(recap)
+    await db.minutes.add({ sessionId: 's', at: 2, text: '資料を送る', kind: 'todo', answer: '' })
+    expect(await acceptAction(db, recap, 0, false, active)).toBe('confirm')
+    expect(await db.minutes.count()).toBe(1)
+    expect(await acceptAction(db, recap, 0, true, active)).toBe('added')
+  })
+  it('rejects ambiguous templates and stale preference edits and clears data on retry', async () => {
+    const draft = { name: '会話の要点\u2800', guidance: '要点' }
+    expect(validTemplate(draft, initialRecapSettings)).toBe(false)
+    expect(await savePreferences(db, initialRecapSettings, active)).toBe(true)
+    expect(await savePreferences(db, initialRecapSettings, active)).toBe(false)
+    expect(await publishRecap(db, snapshot, recap, active)).toBe(false)
+    await db.recaps.add(recap)
+    await db.deletion.add({ scope: 'all', id: 'retry' })
+    db.close()
+    await db.open()
+    await deleteAllData(db, [], 'retry')
+    expect(await db.recaps.count()).toBe(0)
+    expect(await db.recapSettings.count()).toBe(0)
+  })
+  it('deletes a recap with its session and prevents stale publication', async () => {
+    await db.recaps.add(recap)
+    await deleteSession(db, 's')
+    expect(await db.recaps.count()).toBe(0)
+    expect(await publishRecap(db, snapshot, recap, active)).toBe(false)
+  })
+})
+it('recovers from aborted v6 upgrade with v5 folder, minute and task links intact', async () => {
+  const old = new Dexie(db.name)
+  old.version(5).stores({
+    folders: 'id,&key',
+    minutes: '++id,sessionId,[sessionId+at]',
+    tasks: 'id,sessionId,&minuteId',
+    sessions: 'id,startedAt,endedAt,modeId,folderId',
+  })
+  try {
+    await old.table('sessions').put({ ...session('s', 0), endedAt: 5, folderId: 'folder' })
+    await old.table('folders').put({ id: 'folder', name: '仕事', key: '仕事' })
+    await old.table('minutes').put({ id: 1, sessionId: 's', kind: 'todo', text: '送る', answer: '', at: 2 })
+    await old.table('tasks').put({ id: 'linked', sessionId: 's', minuteId: 1, title: '資料を送る' })
+  } finally {
+    old.close()
+  }
+  const interrupted = new AppDB(db.name)
+  interrupted.version(6).upgrade((tx) => tx.abort())
+  try {
+    await expect(interrupted.open()).rejects.toThrow()
+  } finally {
+    interrupted.close()
+  }
+  await db.open()
+  expect((await db.sessions.get('s'))?.folderId).toBe('folder')
+  expect((await db.folders.get('folder'))?.name).toBe('仕事')
+  expect((await db.minutes.get(1))?.text).toBe('送る')
+  expect((await db.tasks.get('linked'))?.minuteId).toBe(1)
+  expect(await db.recaps.count()).toBe(0)
+})

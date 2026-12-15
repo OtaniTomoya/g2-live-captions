@@ -64,6 +64,7 @@ import {
   startOrder,
   TRANSLATE_ENTRY,
 } from '../modes'
+import { type GenerateRecap, generateRecap } from '../recap-job'
 import {
   glassesRefusal,
   pickStatus,
@@ -422,6 +423,7 @@ export class LifecycleController implements AppController {
       this.startHolds ||
       this.backgroundCalls ||
       this.askingHistory ||
+      this.generatingRecap ||
       this.idleCloseError ||
       this.run ||
       this.finalizing ||
@@ -1816,6 +1818,28 @@ export class LifecycleController implements AppController {
 
   // ---- provider tests / 動作チェック -----------------------------------------------------
 
+  private generatingRecap = false
+  generateRecap: GenerateRecap = async (request, signal, progress) => {
+    if (this.startHolds || this.disposed || this.generatingRecap)
+      return { message: '別の処理が終わってから作成してください。', spent: 0 }
+    this.generatingRecap = true
+    try {
+      return await generateRecap(
+        {
+          db: this.d.db,
+          getSettings: this.d.getSettings,
+          savingAI: this.d.savingAI,
+          now: this.now,
+          transport: this.transport,
+        },
+        request,
+        AbortSignal.any([signal, this.startSignal]),
+        progress,
+      )
+    } finally {
+      this.generatingRecap = false
+    }
+  }
   private askingHistory = false
   async askHistory(
     query: string,

@@ -4404,3 +4404,17 @@ it('excludes full deletion until the history request settles', async () => {
   expect(release).toBeTypeOf('function')
   release?.()
 })
+it('excludes concurrent recap jobs, disposal and erase', async () => {
+  const { c, transport } = setup()
+  const args = [{ description: '例', settingsVersion: 0 }, new AbortController().signal, () => {}] as const
+  const hold = c.holdStarts()
+  expect(hold).toBeTypeOf('function')
+  expect((await c.generateRecap(...args)).spent).toBe(0)
+  hold?.()
+  const first = c.generateRecap(...args)
+  expect(c.holdStarts()).toBeNull()
+  expect((await c.generateRecap(...args)).spent).toBe(0)
+  await done(c.dispose())
+  expect((await done(first)).spent).toBe(0)
+  expect(transport.calls).toHaveLength(0)
+})
