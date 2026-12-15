@@ -336,14 +336,15 @@ const INTERRUPTED_EVENTS = new Set([
 
 // Match both output item names and event families, including argument deltas without an item.
 function toolOutput(type: string) {
-  return type.endsWith('_call') || type.includes('_call_') || type.startsWith('mcp_')
+  return type.endsWith('_call') || type.includes('_call_') || type.startsWith('mcp_') || type === 'tool_search_output'
 }
 
 const INTERRUPTED_STATUSES = new Set(['failed', 'incomplete', 'cancelled', 'canceled', 'aborted'])
 
 function unfinishedOutput(item: OpenAI.Responses.ResponseOutputItem, final: boolean) {
   // No tools are enabled for these text-only requests.
-  if (toolOutput(item.type)) return true
+  if (!item || typeof item !== 'object') return false
+  if (typeof item.type === 'string' && toolOutput(item.type)) return true
   if (item.type === 'message' && item.content?.some((part) => part.type === 'refusal')) return true
   if (!('status' in item)) return false
   return final ? unfinished(item.status) : item.status != null && INTERRUPTED_STATUSES.has(item.status)

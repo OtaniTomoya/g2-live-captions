@@ -193,6 +193,7 @@ describe('LLM transport', () => {
     { type: 'response.shell_call_command.added' },
     { type: 'response.mcp_list_tools.failed' },
     { type: 'response.output_item.added', item: { type: 'mcp_list_tools' } },
+    { type: 'response.output_item.done', item: { type: 'tool_search_output', status: 'completed', tools: [] } },
     { type: 'response.incomplete' },
     { type: 'response.content_part.added', part: { type: 'refusal' } },
     { type: 'response.output_item.done', item: { type: 'function_call' } },
@@ -251,6 +252,19 @@ describe('LLM transport', () => {
     )
     const t = createLlmTransport(() => settingsWith({ presetId: 'openai', apiStyle }), { fetch: f.fn })
     expect(await t.stream(textCall, never(), () => {})).toBe('AB')
+  })
+
+  it('handles omitted optional stream items and null placeholders from compatible providers', async () => {
+    const f = fakeFetch(() =>
+      sse([
+        { type: 'response.output_item.added' },
+        { type: 'response.output_text.delta', delta: '訳' },
+        { type: 'response.output_item.done', item: {} },
+        { type: 'response.completed', response: { output: [null], status: 'completed' } },
+      ]),
+    )
+    const t = createLlmTransport(() => settingsWith({ presetId: 'openai', apiStyle: 'responses' }), { fetch: f.fn })
+    expect(await t.stream(textCall, never(), () => {})).toBe('訳')
   })
 
   it('no key / non-whitelisted origin: nothing is sent', async () => {
