@@ -74,7 +74,9 @@ it('selects and deselects rows through real Ionic checkboxes without opening the
   await click($('[data-testid=folder-select]'))
   const box = $('[data-pick=row]') as HTMLIonCheckboxElement
   await vi.waitFor(() => expect(box.checked).toBe(false))
-  await click($('[data-session=row] ion-checkbox ion-label.ion-text-wrap'))
+  const label = $('[data-session=row] ion-checkbox ion-label')
+  expect(getComputedStyle(label).whiteSpace).toBe('normal')
+  await click(label)
   await vi.waitFor(() => expect($('[data-testid=folder-move]').textContent).toContain('1件'))
   expect(box.checked).toBe(true)
   await click(box)
