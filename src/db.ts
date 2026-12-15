@@ -694,15 +694,15 @@ export function participantLabel(people: readonly Participant[] = [], id?: strin
   return person ? `話者${index + 1}・${person.name}` : undefined
 }
 
-function visible(value: string) {
+export function hasVisibleText(value: string) {
   return value.replace(/[\p{Default_Ignorable_Code_Point}\u2800]/gu, '').trim().length > 0
 }
-export const participantName = z.string().refine(validSessionTitle).trim().refine(visible)
+export const participantName = z.string().refine(validSessionTitle).trim().refine(hasVisibleText)
 export const correction = z
   .string()
   .refine((value) => !/[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]/u.test(value) && Array.from(value).length <= 2000)
   .trim()
-  .refine(visible)
+  .refine(hasVisibleText)
 const roster = z.array(z.object({ id: z.uuid(), name: participantName }))
 const revisions = z.array(
   z.object({ id: z.int().positive(), participantId: z.uuid().optional(), editedText: correction.optional() }),

@@ -36,6 +36,7 @@ import {
 import { HistoryPage } from './history'
 import { MinuteList } from './live'
 import { RecapPanel } from './recap'
+import { SessionChat } from './session-chat'
 import { ExpiredScreen } from './store'
 import { ActionControls } from './tasks'
 import { TranscriptDraft } from './transcript-edit'
@@ -875,6 +876,9 @@ export function SessionDetailPage({ id }: { id: string }) {
           saved={{ sessionId: s.id, revision: s.transcriptRevision ?? 0 }}
           segments={segments}
         />
+      )}
+      {s.endedAt !== null && segments.length > 0 && (
+        <SessionChat key={JSON.stringify(['chat', s.id, s.transcriptRevision ?? 0])} session={s} segments={segments} />
       )}
       <RecapPanel {...detail} />
       {support || minutesVisible ? (
