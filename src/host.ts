@@ -6,7 +6,7 @@ import {
   StartUpPageCreateResult,
 } from '@evenrealities/even_hub_sdk'
 import { toLensInput } from './glasses/input'
-import { PageCreation } from './glasses/renderer'
+import { type LensChange, PageCreation } from './glasses/renderer'
 import { LifecycleController, type LifecycleDeps, type SessionBridge } from './lifecycle/controller'
 import { TranslateController, type TranslateDeps } from './translate/controller'
 
@@ -16,7 +16,7 @@ import { TranslateController, type TranslateDeps } from './translate/controller'
  * lens writes reach the SDK. A dropped page cannot confirm delivery or trigger backoff.
  * System events go to both, audioControl passes from both. The first
  * successful native create unlocks the glasses mic and turns later page calls into rebuilds. A new owner is told
- * (`onOwned`) and its renderer redraws its whole page. Page calls wait until every SDK lens write
+ * (`onLensChange`) and its renderer redraws its whole page. Page calls wait until every SDK lens write
  * in flight (from either view) has settled, so an old owner's write never lands after the rebuild.
  */
 
@@ -24,17 +24,18 @@ export type Owner = 'main' | 'translate'
 
 /** A controller's bridge: the SDK calls it uses plus the ownership signal (renderer invalidate). */
 export interface HostView extends SessionBridge {
-  onOwned(cb: () => void): () => void
+  onLensChange(cb: (change: LensChange) => void): () => void
 }
 
 type PageCall = Omit<CreateStartUpPageContainer, 'widgetId' | 'toJson'>
 
 export class BridgeHost {
   private owner: Owner = 'main'
+  private ownership = 0
   private readonly nativePage = new PageCreation()
   private pages: Promise<unknown> = Promise.resolve()
   private readonly handlers: Record<Owner, Set<(e: EvenHubEvent) => void>> = { main: new Set(), translate: new Set() }
-  private readonly owned: Record<Owner, Set<() => void>> = { main: new Set(), translate: new Set() }
+  private readonly views: Record<Owner, Set<(change: LensChange) => void>> = { main: new Set(), translate: new Set() }
   private subscribed = false
   private exitOnly = false
   private exiting = false
@@ -72,8 +73,11 @@ export class BridgeHost {
   sync(): Owner {
     const o = this.ownerNow()
     if (o !== this.owner) {
+      const old = this.owner
       this.owner = o
-      for (const cb of [...this.owned[o]]) cb()
+      this.ownership++
+      for (const cb of [...this.views[old]]) cb('released')
+      for (const cb of [...this.views[o]]) cb('owned')
     }
     return o
   }
@@ -82,12 +86,13 @@ export class BridgeHost {
     const mine = () => this.sync() === who
     return {
       nativePage: this.nativePage,
+      sendLatestPage: (read) => this.page(who, read),
       createStartUpPageContainer: async (c) => {
-        const result = await this.page(who, c)
+        const result = await this.page(who, () => c)
         if (result === 'dropped') return result
         return result ? StartUpPageCreateResult.success : StartUpPageCreateResult.invalid
       },
-      rebuildPageContainer: (c) => this.page(who, c),
+      rebuildPageContainer: (c) => this.page(who, () => c),
       textContainerUpgrade: async (c) => (mine() ? this.write(this.sdk.textContainerUpgrade(c)) : true),
       updateImageRawData: async (d) =>
         mine() ? this.write(this.sdk.updateImageRawData(d)) : ImageRawDataUpdateResult.success,
@@ -98,9 +103,9 @@ export class BridgeHost {
         this.handlers[who].add(cb)
         return () => this.handlers[who].delete(cb)
       },
-      onOwned: (cb) => {
-        this.owned[who].add(cb)
-        return () => this.owned[who].delete(cb)
+      onLensChange: (cb) => {
+        this.views[who].add(cb)
+        return () => this.views[who].delete(cb)
       },
     }
   }
@@ -132,14 +137,19 @@ export class BridgeHost {
       if (all || who === owner) for (const h of [...this.handlers[who]]) h(e)
   }
 
-  /** Page calls run one at a time; the owner is checked when the call's turn comes. */
-  private page(who: Owner, c: PageCall): Promise<boolean | 'dropped'> {
+  /** A queued page belongs to a single period of ownership, including its acknowledgment. */
+  private page(who: Owner, read: () => PageCall | null): Promise<boolean | 'dropped'> {
+    if (this.sync() !== who) return Promise.resolve('dropped')
+    const period = this.ownership
+    const current = () => this.sync() === who && period === this.ownership
     const run = async (): Promise<boolean | 'dropped'> => {
-      if (this.sync() !== who) return 'dropped'
+      if (!current()) return 'dropped'
       // No lens write in flight during a create/rebuild (SPEC §5.6), incl. the old owner's writes
       // sent before an owner change: otherwise they could land on the new page's containers.
       while (this.writes.size > 0) await Promise.allSettled([...this.writes])
-      if (this.sync() !== who) return 'dropped'
+      if (!current()) return 'dropped'
+      const c = read()
+      if (!c) return 'dropped'
       const data: PageCall = {
         ...(c.containerTotalNum !== undefined ? { containerTotalNum: c.containerTotalNum } : {}),
         ...(c.listObject ? { listObject: c.listObject } : {}),
@@ -157,7 +167,11 @@ export class BridgeHost {
     const p = this.pages
       .then(run)
       .catch(() => false)
-      .then((ok) => (this.sync() === who ? ok : ('dropped' as const)))
+      .then((ok) => {
+        // This native success precedes any later page, even if ownership changed during the call.
+        if (ok === true) for (const cb of [...this.views[who === 'main' ? 'translate' : 'main']]) cb('replaced')
+        return current() ? ok : ('dropped' as const)
+      })
     this.pages = p
     return p
   }

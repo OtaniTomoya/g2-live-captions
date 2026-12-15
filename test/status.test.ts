@@ -20,6 +20,16 @@ describe('status arbitration', () => {
     b = report(b, 'mic', { severity: 'error', text: 'b' })
     expect(pickStatus(b)?.source).toBe('mic')
   })
+  it('ranks display warnings below settings and above storage warnings in either arrival order', () => {
+    const display = { severity: 'warn', text: STATUS_TEXT.lensWriteFailed } as const
+    const settings = { severity: 'warn', text: STATUS_TEXT.settingsMissing } as const
+    const db = { severity: 'warn', text: STATUS_TEXT.lastSaveIncomplete } as const
+    expect(pickStatus({ display, settings })?.source).toBe('settings')
+    expect(pickStatus({ settings, display })?.source).toBe('settings')
+    expect(pickStatus({ db, display })?.source).toBe('display')
+    expect(pickStatus({ display, db })?.source).toBe('display')
+    expect(pickStatus({ display, db: { severity: 'error', text: STATUS_TEXT.saveFailed } })?.source).toBe('db')
+  })
   it('empty board shows nothing', () => {
     expect(pickStatus({})).toBeNull()
   })

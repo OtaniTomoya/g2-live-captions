@@ -184,10 +184,9 @@ export class TranslateController implements AppController {
     if (b) {
       this.renderer = new GlassesRenderer(b, {
         ...(d.textIntervalMs !== undefined ? { textIntervalMs: d.textIntervalMs } : {}),
-        onError: () => this.setStatus('settings', { severity: 'warn', text: STATUS_TEXT.lensWriteFailed }),
+        onError: () => this.setStatus('display', { severity: 'warn', text: STATUS_TEXT.lensWriteFailed }),
         onRecover: () => {
-          if (this.renderer?.hasFailedWrites) return
-          if (this.board.settings?.text === STATUS_TEXT.lensWriteFailed) this.setStatus('settings', null)
+          if (!this.renderer?.hasFailedWrites) this.setStatus('display', null)
         },
       })
       const micBridge: MicBridge = bridgeMic(b, this.renderer)
@@ -266,10 +265,8 @@ export class TranslateController implements AppController {
     this.sttRecordKey = ''
     this.partial = ''
     this.units.reset()
-    this.board = {}
+    this.board = this.board.display ? { display: this.board.display } : {}
     if (!this.d.bridge) this.board = report(this.board, 'settings', { severity: 'error', text: STATUS_TEXT.noBridge })
-    else if (this.renderer?.hasFailedWrites)
-      this.board = report(this.board, 'settings', { severity: 'warn', text: STATUS_TEXT.lensWriteFailed })
     this.engine.reset()
     this.usage.refresh()
   }
@@ -284,7 +281,7 @@ export class TranslateController implements AppController {
     for (const fn of [...this.listeners]) fn()
   }
 
-  private setStatus(source: 'mic' | 'stt' | 'settings' | 'llm', s: Parameters<typeof report>[2]): void {
+  private setStatus(source: 'mic' | 'stt' | 'settings' | 'display' | 'llm', s: Parameters<typeof report>[2]): void {
     this.board = report(this.board, source, s)
     this.changed()
   }
@@ -328,10 +325,7 @@ export class TranslateController implements AppController {
     if (!activeStt(settings)) throw new Error(START_ERROR.settings)
     const gen = ++this.runGen
     this.busy = true
-    const display = this.renderer.hasFailedWrites
-      ? ({ severity: 'warn', text: STATUS_TEXT.lensWriteFailed } as const)
-      : null
-    this.board = report(report(report(this.board, 'settings', display), 'llm', null), 'mic', null)
+    this.board = report(report(report(this.board, 'settings', null), 'llm', null), 'mic', null)
     this.engine.reset()
     this.units.reset()
     this.partial = ''
@@ -456,6 +450,7 @@ export class TranslateController implements AppController {
    * gives no close event). Concurrent calls share one check.
    */
   recover(): Promise<void> {
+    if (this.renderer?.hasFailedWrites) this.render()
     this.usage.refreshIfNeeded()
     if (this.running) this.engine.refreshPause()
     this.recovering ??= this.recoverMic().finally(() => {

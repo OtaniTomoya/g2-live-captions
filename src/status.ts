@@ -2,11 +2,11 @@
  * Status arbitration for the single status line.
  *
  * Each source keeps its own latest status. The shown status is chosen by severity first
- * (error > warn > info), then by source priority (mic > stt > settings > db > llm). A source's
+ * (error > warn > info), then by source priority (mic > stt > settings > display > db > llm). A source's
  * error stays until that same source reports something else, so a streaming AI answer can
  * never hide a recognition or permission failure.
  */
-export type StatusSource = 'mic' | 'stt' | 'settings' | 'db' | 'llm'
+export type StatusSource = 'mic' | 'stt' | 'settings' | 'display' | 'db' | 'llm'
 export type Severity = 'info' | 'warn' | 'error'
 
 export interface Status {
@@ -18,7 +18,7 @@ export interface Status {
 export type StatusBoard = Readonly<Partial<Record<StatusSource, Status>>>
 
 const SEVERITY_RANK: Record<Severity, number> = { error: 3, warn: 2, info: 1 }
-const SOURCE_RANK: Record<StatusSource, number> = { mic: 5, stt: 4, settings: 3, db: 2, llm: 1 }
+const SOURCE_RANK: Record<StatusSource, number> = { mic: 6, stt: 5, settings: 4, display: 3, db: 2, llm: 1 }
 
 /** Pure: returns a new board with `source` set (or cleared when status is null). */
 export function report(board: StatusBoard, source: StatusSource, status: Status | null): StatusBoard {

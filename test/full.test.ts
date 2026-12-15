@@ -10,7 +10,7 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { deleteRecord, type Settings } from '../src/config'
 import { AppDB } from '../src/db'
-import { createPayload, roleInnerWidth, startLayout } from '../src/glasses/layout'
+import { CONTAINER_ID, createPayload, roleInnerWidth, startLayout } from '../src/glasses/layout'
 import { LENS_TEXT } from '../src/glasses/strings'
 import { fits } from '../src/glasses/text'
 import { BridgeHost, type Owner, wireFull } from '../src/host'
@@ -191,6 +191,22 @@ describe('full build: glasses Start and translation (T1)', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('restarting translation shows its running page first after ownership returns', async () => {
+    const env = setup()
+    await settle()
+    await env.translate.start()
+    await settle()
+    await env.translate.stop()
+    await settle()
+    const rebuild = vi.spyOn(env.fb.bridge, 'rebuildPageContainer')
+    await env.translate.start()
+    await settle()
+    const first = rebuild.mock.calls[0]?.[0].textObject
+    expect(first?.map((t) => t.containerID)).toContain(CONTAINER_ID.trHistory)
+    expect(first?.map((t) => t.content).join('')).not.toContain(LENS_TEXT.translateStartHint)
+    expect(env.running()).toBe(true)
   })
 
   it('a dropped translation page cannot unlock capture while native creation is retrying', async () => {
@@ -611,6 +627,121 @@ describe('full build: exclusive use (T2)', () => {
     expect(env.main.translationRefusal()).toBeNull()
   })
 
+  it('a failed redraw on return from translation preserves the reason capture stopped on Start', async () => {
+    const env = setup()
+    await startFromGlasses(env)
+    expect(env.running()).toBe(true)
+    const before = env.settings()
+    vi.useFakeTimers()
+    try {
+      const rebuild = vi
+        .spyOn(env.fb.bridge, 'rebuildPageContainer')
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(false)
+      env.update((s) => deleteRecord(s, 'stt', s.activeSttId ?? ''))
+      await vi.advanceTimersByTimeAsync(1100)
+      expect(rebuild).toHaveBeenCalledTimes(3)
+      expect(env.host.sync()).toBe('main')
+      const shown = () => env.fb.texts.filter((t) => t.id === CONTAINER_ID.status).at(-1)?.content
+      expect(shown()).toContain(STATUS_TEXT.settingsMissing)
+      expect(env.translate.getTranslateState().statusLine).toBe(STATUS_TEXT.settingsMissing)
+      env.update(() => before)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(shown()).toBe('')
+      expect(env.running()).toBe(false)
+      expect(env.lastAudio()).toMatchObject({ open: false })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['repair', 'captions'])(
+    'refreshes the page after draining the other view’s last write (%s)',
+    async (action) => {
+      const env = setup()
+      await startFromGlasses(env)
+      const before = env.settings()
+      let release!: () => void
+      const gate = new Promise<boolean>((resolve) => {
+        release = () => resolve(true)
+      })
+      const send = env.fb.bridge.textContainerUpgrade.bind(env.fb.bridge)
+      const writes = vi
+        .spyOn(env.fb.bridge, 'textContainerUpgrade')
+        .mockImplementation((p) => (p.containerID === CONTAINER_ID.trPartial ? gate : send(p)))
+      env.trStts.at(-1)?.emit({ type: 'partial', speaker: 'other', text: 'test', startMs: 1, endMs: 2 })
+      await vi.waitFor(() =>
+        expect(writes.mock.calls.some(([p]) => p.containerID === CONTAINER_ID.trPartial)).toBe(true),
+      )
+      const rebuild = vi.spyOn(env.fb.bridge, 'rebuildPageContainer')
+      try {
+        env.update((s) => deleteRecord(s, 'stt', s.activeSttId ?? ''))
+        await settle()
+        expect(env.host.sync()).toBe('main')
+        env.update(() => before)
+        if (action === 'captions') await env.main.startSession({ modeId: CAPTIONS_ONLY.id, mic: 'phone' })
+        await settle()
+        expect(rebuild).not.toHaveBeenCalled()
+      } finally {
+        release()
+      }
+      await vi.waitFor(() => expect(rebuild).toHaveBeenCalled())
+      const first = rebuild.mock.calls[0]?.[0].textObject
+      expect(first?.map((t) => t.containerID)).toContain(
+        action === 'captions' ? CONTAINER_ID.captions : CONTAINER_ID.main,
+      )
+      expect(first?.map((t) => t.content).join('')).not.toContain(STATUS_TEXT.settingsMissing)
+    },
+  )
+
+  it('restoring only STT does not clear the translation setup error on Start', async () => {
+    const env = setup()
+    await startFromGlasses(env)
+    const before = env.settings()
+    env.update((s) => deleteRecord(s, 'stt', s.activeSttId ?? ''))
+    await settle()
+    env.update(() => ({ ...before, activeLlmId: null }))
+    await settle()
+    const shown = () => env.fb.texts.filter((t) => t.id === CONTAINER_ID.status).at(-1)?.content
+    expect(env.translate.getTranslateState().statusLine).toBe(STATUS_TEXT.settingsMissing)
+    expect(shown()).toContain(STATUS_TEXT.settingsMissing)
+    env.update(() => before)
+    await settle()
+    expect(shown()).toBe('')
+    expect(env.running()).toBe(false)
+  })
+
+  it('retires the old translation display warning only once the native Start page replaces it', async () => {
+    const env = setup()
+    await startFromGlasses(env)
+    const before = env.settings()
+    const send = env.fb.bridge.textContainerUpgrade.bind(env.fb.bridge)
+    vi.spyOn(env.fb.bridge, 'textContainerUpgrade').mockImplementation(async (p) =>
+      p.containerID === CONTAINER_ID.trPartial ? false : send(p),
+    )
+    env.trStts.at(-1)?.emit({ type: 'partial', speaker: 'other', text: 'test', startMs: 1, endMs: 2 })
+    await vi.waitFor(() => expect(env.translate.getTranslateState().statusLine).toBe(STATUS_TEXT.lensWriteFailed))
+    let release!: () => void
+    const promise = new Promise<boolean>((resolve) => {
+      release = () => resolve(true)
+    })
+    const rebuild = vi
+      .spyOn(env.fb.bridge, 'rebuildPageContainer')
+      .mockResolvedValueOnce(false)
+      .mockReturnValueOnce(promise)
+    env.update((s) => deleteRecord(s, 'stt', s.activeSttId ?? ''))
+    await vi.waitFor(() => expect(rebuild).toHaveBeenCalledTimes(2))
+    expect(env.host.sync()).toBe('main')
+    env.update(() => before)
+    await settle()
+    expect(env.translate.getTranslateState().statusLine).toBe(STATUS_TEXT.lensWriteFailed)
+    release()
+    await settle()
+    expect(env.translate.getTranslateState().statusLine).toBe('')
+    expect(env.running()).toBe(false)
+    expect(env.lastAudio()).toMatchObject({ open: false })
+  })
+
   it('glasses 翻訳 with incomplete settings: Start stays with 設定が未完了 on the status line', async () => {
     const env = setup({ settings: { ...configured({ lensHintSeen: true }), activeLlmId: '' } })
     await startFromGlasses(env)
@@ -767,6 +898,69 @@ describe('BridgeHost (T3, T4)', () => {
     expect(s.calls).toEqual(['rebuild'])
   })
 
+  it.each([true, false])(
+    'the old page retires on native success even after a quick return (success=%s)',
+    async (ok) => {
+      const s = sdk()
+      let owner: Owner = 'main'
+      const host = new BridgeHost(s.b as never, () => owner)
+      const main = host.view('main')
+      await main.createStartUpPageContainer(payload())
+      const log: string[] = []
+      main.onLensChange((change) => log.push(change))
+      let release!: () => void
+      const pending = new Promise<boolean>((resolve) => {
+        release = () => resolve(ok)
+      })
+      const redraw = vi.spyOn(s.b, 'rebuildPageContainer').mockReturnValueOnce(pending)
+      owner = 'translate'
+      const next = host.view('translate').rebuildPageContainer(new RebuildPageContainer({}))
+      await tick()
+      expect(redraw).toHaveBeenCalledOnce()
+      owner = 'main'
+      host.sync()
+      expect(log).toEqual(['released', 'owned'])
+      const back = main.rebuildPageContainer(new RebuildPageContainer({}))
+      release()
+      expect(await next).toBe('dropped')
+      expect(await back).toBe(true)
+      expect(log).toEqual(ok ? ['released', 'owned', 'replaced'] : ['released', 'owned'])
+    },
+  )
+
+  it.each(['waiting', 'away'])(
+    'never sends a stale page requested while %s even if ownership returns',
+    async (when) => {
+      const s = sdk()
+      let owner: Owner = 'main'
+      const host = new BridgeHost(s.b as never, () => owner)
+      const main = host.view('main')
+      const tr = host.view('translate')
+      await main.createStartUpPageContainer(payload())
+      let release!: () => void
+      const gate = new Promise<boolean>((resolve) => {
+        release = () => resolve(true)
+      })
+      const calls = vi.spyOn(s.b, 'rebuildPageContainer').mockReturnValueOnce(gate)
+      const busy = main.rebuildPageContainer(new RebuildPageContainer({}))
+      await tick()
+      expect(calls).toHaveBeenCalledOnce()
+      const stale = (when === 'away' ? tr : main).rebuildPageContainer(new RebuildPageContainer({}))
+      owner = 'translate'
+      host.sync()
+      if (when === 'waiting') {
+        owner = 'main'
+        host.sync()
+      }
+      const current = host.view(owner).rebuildPageContainer(new RebuildPageContainer({}))
+      release()
+      expect.soft(await busy).toBe('dropped')
+      expect.soft(await stale).toBe('dropped')
+      expect(await current).toBe(true)
+      expect(calls).toHaveBeenCalledTimes(2)
+    },
+  )
+
   it('a second create becomes a rebuild; non-owner pages report a drop without blocking upgrades', async () => {
     const s = sdk()
     let owner: Owner = 'main'
@@ -826,7 +1020,9 @@ describe('BridgeHost (T3, T4)', () => {
     for (const who of ['main', 'translate'] as const) {
       const v = host.view(who)
       v.onEvenHubEvent((e) => got[who].push(e.audioEvent ? 'audio' : e.sysEvent ? 'sys' : 'input'))
-      v.onOwned(() => owned.push(who))
+      v.onLensChange((change) => {
+        if (change === 'owned') owned.push(who)
+      })
     }
     const click = { textEvent: { containerID: 1, eventType: OsEventTypeList.CLICK_EVENT } }
     s.emit(click)

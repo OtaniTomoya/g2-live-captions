@@ -16,6 +16,8 @@ import {
   type ImageRole,
   KEEP,
   LIMITS,
+  type PagePayload,
+  pagePayload,
   rebuildContents,
   rebuildPayload,
   type TextBox,
@@ -29,14 +31,18 @@ import { type Clock, systemClock, WriteLane } from './writer'
  * changes, `textContainerUpgrade` / `updateImageRawData` through the paced write lanes.
  */
 
+/** Shared bridge (§17.4). Releasing ownership is not evidence that the page was replaced. */
+export type LensChange = 'owned' | 'released' | 'replaced'
+
 /** The bridge calls the renderer needs (EvenAppBridge satisfies it). */
 export interface LensBridge {
   createStartUpPageContainer(c: CreateStartUpPageContainer): Promise<StartUpPageCreateResult | 'dropped'>
   rebuildPageContainer(c: RebuildPageContainer): Promise<boolean | 'dropped'>
   textContainerUpgrade(c: TextContainerUpgrade): Promise<boolean>
   updateImageRawData(d: ImageRawDataUpdate): Promise<ImageRawDataUpdateResult>
-  /** Shared bridge (SPEC §17.4): called when this view owns the lens again; the page must be redrawn. */
-  onOwned?(cb: () => void): () => void
+  /** The shared bridge reads the frame only after the other view's outstanding writes settle. */
+  sendLatestPage?(read: () => PagePayload | null): Promise<boolean | 'dropped'>
+  onLensChange?(cb: (change: LensChange) => void): () => void
   /** Only a real native create by either owner can unlock the glasses mic. */
   readonly nativePage?: Pick<PageCreation, 'created' | 'wait'>
 }
@@ -113,12 +119,13 @@ export class GlassesRenderer {
   private pageDirty = false
   private pageFailures = 0
   private pageFailedReported = false
+  private endBackoff: (() => void) | null = null
   private disposed = false
   /** Targets reported via onError and not yet recovered. */
   private readonly failedTargets = new Set<WriteTarget>()
   /** Bumped by invalidate(): a page sent before it no longer counts as shown. */
   private epoch = 0
-  private readonly unsubOwned: (() => void) | undefined
+  private readonly unsubLens: (() => void) | undefined
 
   constructor(
     private readonly bridge: LensBridge,
@@ -138,7 +145,22 @@ export class GlassesRenderer {
       onRecover: (k) => this.recovered(k as ImageRole),
       clock: this.clock,
     })
-    this.unsubOwned = bridge.onOwned?.(() => this.invalidate())
+    this.unsubLens = bridge.onLensChange?.((change) => {
+      if (change === 'owned') return this.invalidate()
+      if (change === 'released') {
+        // No dropped upgrade from this view can now count as a successful retry.
+        this.epoch++
+        this.shownKey = null
+        for (const l of this.lanes()) l.pause()
+        return
+      }
+      // The other view's native page replaced all our targets after the host drained writes.
+      this.pageFailures = 0
+      this.pageFailedReported = false
+      this.endBackoff?.()
+      for (const l of this.lanes()) l.clearFailed()
+      for (const t of [...this.failedTargets]) this.recovered(t)
+    })
   }
 
   /** True once the start-up page exists (the glasses mic may open only after that, SPEC §2). */
@@ -207,8 +229,9 @@ export class GlassesRenderer {
   }
 
   dispose(): void {
-    this.unsubOwned?.()
+    this.unsubLens?.()
     this.disposed = true
+    this.endBackoff?.()
     for (const l of this.text.values()) l.dispose()
     this.image.dispose()
     this.desired = null
@@ -262,12 +285,28 @@ export class GlassesRenderer {
     })
   }
 
-  private sleep(ms: number): Promise<void> {
-    return new Promise((r) => this.clock.setTimeout(r, ms))
+  private backoff(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const finish = () => {
+        this.clock.clearTimeout(timer)
+        this.endBackoff = null
+        resolve()
+      }
+      const timer = this.clock.setTimeout(finish, ms)
+      this.endBackoff = finish
+    })
   }
 
-  private async sendPage(frame: Frame): Promise<boolean | 'dropped'> {
+  private async sendPage(read: () => Frame | null): Promise<boolean | 'dropped'> {
     try {
+      if (this.bridge.sendLatestPage) {
+        return await this.bridge.sendLatestPage(() => {
+          const latest = read()
+          return latest && pagePayload(latest.layout, latest.text)
+        })
+      }
+      const frame = read()
+      if (!frame) return 'dropped'
       if (!this.firstPage.created) {
         const r = await this.bridge.createStartUpPageContainer(createPayload(frame.layout, frame.text))
         return r === 'dropped' ? r : r === StartUpPageCreateResult.success
@@ -288,7 +327,7 @@ export class GlassesRenderer {
         continue
       }
       if (this.pageFailures >= 2) {
-        await this.sleep(Math.min(PAGE_BACKOFF_MAX_MS, PAGE_BACKOFF_MS * (this.pageFailures - 1)))
+        await this.backoff(Math.min(PAGE_BACKOFF_MAX_MS, PAGE_BACKOFF_MS * (this.pageFailures - 1)))
         if (this.disposed) return
         // Retry with whatever is wanted now: a stream of new frames must not keep restarting the wait.
         this.pageDirty = false
@@ -304,11 +343,15 @@ export class GlassesRenderer {
       for (const l of this.lanes()) l.pause()
       await Promise.all(this.lanes().map((l) => l.settled()))
       if (this.disposed) return
-      // Startup may synchronously replace a provisional Start frame with a restore offer.
-      // Never unlock input on that provisional frame, including after a failed create.
-      if (!this.firstPage.created && this.desired) frame = this.desired
-      const epoch = this.epoch
-      const ok = await this.sendPage(frame)
+      // Account for exactly the frame handed to the SDK, including changes during a shared wait.
+      let epoch = this.epoch
+      const ok = await this.sendPage(() => {
+        if (!this.desired || this.disposed) return null
+        frame = this.desired
+        epoch = this.epoch
+        this.pageDirty = false
+        return frame
+      })
       if (this.disposed) return
       if (ok === 'dropped') {
         // Dropped while idle. Ownership will trigger a redraw, with no backoff.

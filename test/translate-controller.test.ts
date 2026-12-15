@@ -199,6 +199,74 @@ describe('TranslateController', () => {
     expect(c.getTranslateState()).toMatchObject({ running: true, busy: false, mic: 'phone' })
   })
 
+  it.each(['settings', 'display'])(
+    'keeps stopped translation settings and display errors independent when %s recover first',
+    async (first) => {
+      const before = configured({ mic: 'phone' })
+      const { c, fb, stts, setSettings } = setup({ settings: before })
+      try {
+        await c.start()
+        await settle()
+        vi.useFakeTimers()
+        const rebuild = vi
+          .spyOn(fb.bridge, 'rebuildPageContainer')
+          .mockResolvedValueOnce(false)
+          .mockResolvedValueOnce(false)
+        setSettings(deleteRecord(before, 'stt', before.activeSttId ?? ''))
+        await vi.advanceTimersByTimeAsync(50)
+        expect(rebuild).toHaveBeenCalledTimes(2)
+        expect(c.getTranslateState()).toMatchObject({
+          running: false,
+          statusSeverity: 'error',
+          statusLine: STATUS_TEXT.settingsMissing,
+        })
+        if (first === 'settings') {
+          setSettings(before)
+          expect(c.getTranslateState().statusLine).toBe(STATUS_TEXT.lensWriteFailed)
+        }
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(rebuild).toHaveBeenCalledTimes(3)
+        if (first === 'display') {
+          expect(c.getTranslateState().statusLine).toBe(STATUS_TEXT.settingsMissing)
+          await expect(c.start()).rejects.toThrow(START_ERROR.settings)
+          setSettings(before)
+        }
+        expect(c.getTranslateState()).toMatchObject({ running: false, statusLine: '' })
+        expect(stts).toHaveLength(1)
+        expect(fb.audio.at(-1)).toMatchObject({ open: false })
+      } finally {
+        vi.useRealTimers()
+        await c.dispose()
+      }
+    },
+  )
+
+  it('foreground sends the latest translation partial again if its display failed', async () => {
+    const { c, fb, stt } = setup({ resumeCheckMs: 50 })
+    try {
+      await c.start()
+      await settle()
+      const send = fb.bridge.textContainerUpgrade.bind(fb.bridge)
+      const writes = vi
+        .spyOn(fb.bridge, 'textContainerUpgrade')
+        .mockImplementation(async (p) => (p.containerID === CONTAINER_ID.trPartial ? false : send(p)))
+      stt().emit({ type: 'partial', speaker: 'other', text: 'latest', startMs: 1, endMs: 2 })
+      await vi.waitFor(() => expect(c.getTranslateState().statusLine).toBe(STATUS_TEXT.lensWriteFailed))
+      await settle()
+      writes.mockRestore()
+      const recovery = c.recover()
+      fb.audioFrame()
+      await recovery
+      await vi.waitFor(() =>
+        expect(fb.texts.filter((t) => t.id === CONTAINER_ID.trPartial).at(-1)?.content).toContain('latest'),
+      )
+      expect(c.getTranslateState().statusLine).not.toBe(STATUS_TEXT.lensWriteFailed)
+      expect(fb.audio).toHaveLength(1)
+    } finally {
+      await c.dispose()
+    }
+  })
+
   it('keeps an unresolved lens failure visible when clearing stopped translations', async () => {
     const { c, fb, stt } = setup()
     try {

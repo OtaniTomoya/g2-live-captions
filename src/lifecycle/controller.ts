@@ -198,6 +198,10 @@ function sttKey(r: SttRecord | undefined): string {
   return r ? JSON.stringify([r.id, r.endpoint, r.model, r.languageMode, r.pinnedLanguage]) : ''
 }
 
+function startUse(mode: Mode): 'cues' | null {
+  return isCaptionsOnly(mode) ? null : 'cues'
+}
+
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
 interface Run {
@@ -269,6 +273,8 @@ export class LifecycleController implements AppController {
   private readonly listeners = new Set<() => void>()
   private state: ControllerState = { live: null, selfCheck: null, log: [] }
   private board: StatusBoard = {}
+  /** Which start requirement failed, or null for STT alone (§8.1). */
+  private missingUse: 'cues' | 'translate' | null = null
   private run: Run | null = null
   /** End in progress (SPEC §10): Start waits and repeated Ends share its result until saving settles. */
   private finalizing: Promise<EndResult> | null = null
@@ -326,10 +332,9 @@ export class LifecycleController implements AppController {
     this.renderer = new GlassesRenderer(d.bridge, {
       ...(d.textIntervalMs !== undefined ? { textIntervalMs: d.textIntervalMs } : {}),
       ...(d.imageIntervalMs !== undefined ? { imageIntervalMs: d.imageIntervalMs } : {}),
-      onError: () => this.setStatus('settings', { severity: 'warn', text: STATUS_TEXT.lensWriteFailed }),
+      onError: () => this.setStatus('display', { severity: 'warn', text: STATUS_TEXT.lensWriteFailed }),
       onRecover: () => {
-        if (this.renderer.hasFailedWrites) return
-        if (this.board.settings?.text === STATUS_TEXT.lensWriteFailed) this.setStatus('settings', null)
+        if (!this.renderer.hasFailedWrites) this.setStatus('display', null)
       },
     })
     this.lens = new LensDriver({
@@ -433,7 +438,12 @@ export class LifecycleController implements AppController {
    * main's again, so its Start shows `settingsMissing` until settings are valid (store change rule).
    */
   showSettingsMissing(): void {
-    if (!this.run) this.setStatus('settings', { severity: 'error', text: STATUS_TEXT.settingsMissing })
+    if (!this.run) this.settingsError('translate')
+  }
+
+  private settingsError(use: 'cues' | 'translate' | null): void {
+    this.missingUse = use
+    this.setStatus('settings', { severity: 'error', text: STATUS_TEXT.settingsMissing })
   }
 
   /** A glasses start refused by exclusive use (or translation settings): reason on the Start status line. */
@@ -444,8 +454,9 @@ export class LifecycleController implements AppController {
     else if (m === TRANSLATE_START_ERROR.settings) this.showBriefStatus('settings', STATUS_TEXT.settingsMissing)
   }
 
-  /** A temporary Start notice must never clear a subsequent failure. */
+  /** A temporary Start notice must not replace a settings error or clear a subsequent failure. */
   private showBriefStatus(source: 'settings' | 'db', text: string): void {
+    if (source === 'settings' && this.board.settings?.severity === 'error') return
     const s: Status = { severity: 'warn', text }
     this.setStatus(source, s)
     setTimeout(() => {
@@ -587,8 +598,8 @@ export class LifecycleController implements AppController {
     for (const fn of [...this.listeners]) fn()
   }
 
-  /** The settings source also carries lensWriteFailed, which only a successful write clears. */
   private clearSettingsMissing(): void {
+    this.missingUse = null
     if (this.board.settings?.text === STATUS_TEXT.settingsMissing) this.board = report(this.board, 'settings', null)
   }
 
@@ -666,9 +677,8 @@ export class LifecycleController implements AppController {
   clearPrivateData(): void {
     if (!this.startHolds) return
     this.transport.clearPrivateData?.()
-    this.board = this.renderer.hasFailedWrites
-      ? { settings: { severity: 'warn', text: STATUS_TEXT.lensWriteFailed } }
-      : {}
+    this.board = this.board.display ? { display: this.board.display } : {}
+    this.missingUse = null
     this.sttRecordKey = ''
     this.transcriptCache = { lastId: -1, lines: [] }
     this.state = { live: null, selfCheck: null, log: [] }
@@ -774,8 +784,9 @@ export class LifecycleController implements AppController {
     if (this.check) throw new Error(START_ERROR.selfCheck)
     const mode = isCaptionsOnly({ id: modeId }) ? CAPTIONS_ONLY : this.d.getModes().find((m) => m.id === modeId)
     if (!mode) throw new Error(START_ERROR.mode)
-    if (validateSettings(this.d.getSettings(), isCaptionsOnly(mode) ? null : 'cues').length > 0) {
-      this.setStatus('settings', { severity: 'error', text: STATUS_TEXT.settingsMissing })
+    const use = startUse(mode)
+    if (validateSettings(this.d.getSettings(), use).length > 0) {
+      this.settingsError(use)
       throw new Error(START_ERROR.settings)
     }
     return mode
@@ -879,7 +890,7 @@ export class LifecycleController implements AppController {
     // Settings may have changed during the wait: use the record active now.
     const record = activeStt(this.d.getSettings())
     if (!record || validateSttRecord(record).length > 0) {
-      this.setStatus('settings', { severity: 'error', text: STATUS_TEXT.settingsMissing })
+      this.settingsError(startUse(run.mode))
       throw new Error(START_ERROR.settings)
     }
     const stt = await this.startStt(record)
@@ -935,8 +946,9 @@ export class LifecycleController implements AppController {
         return
     }
     if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)
-    if (validateSettings(this.d.getSettings(), isCaptionsOnly(run.mode) ? null : 'cues').length > 0) {
-      this.setStatus('settings', { severity: 'error', text: STATUS_TEXT.settingsMissing })
+    const use = startUse(run.mode)
+    if (validateSettings(this.d.getSettings(), use).length > 0) {
+      this.settingsError(use)
       this.lens.paused(this.lensSession(run))
       throw new Error(START_ERROR.settings)
     }
@@ -1279,6 +1291,7 @@ export class LifecycleController implements AppController {
    * reads `on` without a frame within RESUME_CHECK_MS, and mark the silence as a recording gap.
    */
   recover(): Promise<void> {
+    if (this.renderer.hasFailedWrites) this.lens.render()
     this.recovering ??= this.recoverNow().finally(() => {
       this.recovering = null
     })
@@ -1596,11 +1609,15 @@ export class LifecycleController implements AppController {
     if (micChanged) this.micRevision++
     this.settingsMic = s.mic
     const run = this.run
+    const error = this.board.settings
+    if (error?.text === STATUS_TEXT.settingsMissing) {
+      // A timed warning on Start comes from a refused translation attempt.
+      const use = error.severity === 'warn' ? 'translate' : this.missingUse
+      if (validateSettings(s, use).length === 0) this.clearSettingsMissing()
+    }
     if (!run) {
       if (this.finalizing) this.engine.settingsChanged()
-      if (this.board.settings?.text === STATUS_TEXT.settingsMissing && validateSettings(s, null).length === 0)
-        this.setStatus('settings', null)
-      else this.changed()
+      this.changed()
       return
     }
     // A save lifts a key/config block of the cue engine (SPEC §6).
@@ -1623,15 +1640,16 @@ export class LifecycleController implements AppController {
       if (!this.sttBlocked) {
         this.sttBlocked = true
         this.log('settings', 'stt record unusable: stopped')
-        this.setStatus('settings', { severity: 'error', text: STATUS_TEXT.settingsMissing })
+        this.settingsError(null)
         await this.stopResources()
-      } else this.setStatus('settings', { severity: 'error', text: STATUS_TEXT.settingsMissing })
+      } else this.settingsError(null)
       this.changed()
       return
     }
     if (this.sttBlocked) {
       if (micChanged) run.mic = s.mic
-      this.clearSettingsMissing()
+      // A repaired setting no longer masks other failures while the previous close is pending.
+      this.changed()
       await this.restoreCapture(run)
       this.changed()
       return
