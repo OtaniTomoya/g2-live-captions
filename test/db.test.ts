@@ -764,6 +764,13 @@ it('upgrades v4 without changing existing minutes and allows multiple independen
   } finally {
     old.close()
   }
+  const interrupted = new AppDB(db.name)
+  interrupted.version(5).upgrade((tx) => tx.abort())
+  try {
+    await expect(interrupted.open()).rejects.toThrow()
+  } finally {
+    interrupted.close()
+  }
   await db.open()
   expect(await db.minutes.get(92)).toEqual(minute)
   expect((await db.sessions.get('saved'))?.folderId).toBe('f')

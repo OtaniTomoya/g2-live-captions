@@ -2668,3 +2668,88 @@ it.each(['saved', 'empty', 'captions', 'noSave'] as const)(
     expect((await listSessions(h.db))[0]?.id).toBe(id)
   },
 )
+it('refreshes the task day on foreground after missing midnight, keeping completed items out of Today', async () => {
+  const h = await harness()
+  const now = vi.spyOn(Date, 'now').mockReturnValue(new Date(2026, 11, 31, 23, 59).getTime())
+  try {
+    const draft = {
+      title: '翌年の予定',
+      category: '家庭' as const,
+      urgent: false,
+      due: '2027-01-01',
+      status: 'open' as const,
+      createdAt: 10,
+      revision: 1,
+    }
+    await h.db.tasks.bulkAdd([
+      { ...draft, id: 'a' },
+      { ...draft, id: 'b', title: '処理済み', status: 'done' },
+    ])
+    await click($('[data-testid=tasks]'))
+    await vi.waitFor(() => expect(top().textContent).toContain('今日までに期限'))
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+    document.dispatchEvent(new Event('visibilitychange'))
+    now.mockReturnValue(new Date(2027, 0, 1, 1).getTime())
+    hidden.mockReturnValue(false)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.waitFor(() => expect(top().textContent).toContain('翌年の予定'))
+    expect(top().textContent).not.toContain('処理済み')
+    hidden.mockRestore()
+  } finally {
+    now.mockRestore()
+  }
+})
+it.each(['AbortError', 'DatabaseClosedError'])(
+  'hides the draft on %s, retries and reconciles status-only changes',
+  async (name) => {
+    const h = await harness()
+    const task = {
+      id: 'saved',
+      title: '提出',
+      category: '仕事' as const,
+      urgent: false,
+      due: null,
+      status: 'open' as const,
+      createdAt: 10,
+      revision: 1,
+    }
+    await h.db.tasks.add(task)
+    await click($('[data-testid=tasks]'))
+    await ion($('[data-testid=task-filter]'), 'ionChange', { value: 'all' })
+    await vi.waitFor(() => expect($('[data-testid=edit-task]')).toBeTruthy())
+    await click($('[data-testid=edit-task]'))
+    await input($('[data-testid=task-title]'), '提出先の確認')
+    const read = vi.spyOn(h.db.tasks, 'toArray').mockRejectedValue(Object.assign(new Error('private'), { name }))
+    await h.db.tasks.update('saved', { status: 'done', revision: 2 })
+    await vi.waitFor(() => expect(top().textContent).toContain('やることを読み込めませんでした'))
+    expect(top().textContent).not.toContain('private')
+    expect(top().querySelector('[data-testid=save-task]')).toBeNull()
+    read.mockRestore()
+    await click(byText('再試行', 'ion-button'))
+    await vi.waitFor(() => expect($('[data-testid=task-title]').getAttribute('value')).toBe('提出先の確認'))
+    await click($('[data-testid=save-task]'))
+    await vi.waitFor(async () =>
+      expect(await h.db.tasks.get('saved')).toMatchObject({ status: 'done', title: '提出先の確認', revision: 3 }),
+    )
+    await vi.waitFor(() => expect($('[data-testid=edit-task]')).toBeTruthy())
+    await click($('[data-testid=edit-task]'))
+    await h.db.tasks.update('saved', { title: '競合', revision: 4 })
+    await vi.waitFor(() => expect(disabled($('[data-testid=save-task]'))).toBe(true))
+    await click(byText('読み直す', 'ion-button'))
+    expect($('[data-testid=task-title]').getAttribute('value')).toBe('競合')
+  },
+)
+it('cancels a task write during Back and lets a cancelled swipe save again', async () => {
+  const h = await harness()
+  await click($('[data-testid=tasks]'))
+  await click($('[data-testid=add-task]'))
+  await input($('[data-testid=task-title]'), '来週の予定')
+  const nav = top().closest('ion-nav')!
+  nav.dispatchEvent(new Event('ionNavWillChange'))
+  await click($('[data-testid=save-task]'))
+  await settle()
+  expect(await h.db.tasks.count()).toBe(0)
+  nav.dispatchEvent(new Event('ionNavDidChange'))
+  await click($('[data-testid=save-task]'))
+  await vi.waitFor(async () => expect(await h.db.tasks.count()).toBe(1))
+})

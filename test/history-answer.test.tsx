@@ -460,3 +460,25 @@ it('finds a name without spending a request and hides it after removal', async (
   await db.sessions.update('a', { participants: [], transcriptRevision: 2 })
   await vi.waitFor(() => expect(top().textContent).not.toContain('話者1・司会担当'))
 })
+it('excludes task text, dates and labels even with a matching speech result', async () => {
+  const { db, query, find, cfg, abort, transport, count } = await setup()
+  await db.tasks.add({
+    id: 'a',
+    createdAt: 123,
+    title: '青空展の締め切りは極秘',
+    category: '家庭',
+    urgent: true,
+    due: '2030-11-25',
+    revision: 1,
+    status: 'open',
+  })
+  const matches = await find(query)
+  expect(matches.some((h) => h.kind === 'task')).toBe(true)
+  transport.replies.push('{"sources":[1]}')
+  const reply = await answerHistory(cfg, query, matches, abort.signal)
+  expect(reply.sources?.[0]?.kind).toBe('speech')
+  expect(transport.calls[0]?.user).not.toMatch(/極秘|家庭|急ぎ|2030-11-25/u)
+  expect(await count()).toBe(1)
+  await answerHistory(cfg, '極秘', await find('極秘'), abort.signal)
+  expect(await count()).toBe(1)
+})

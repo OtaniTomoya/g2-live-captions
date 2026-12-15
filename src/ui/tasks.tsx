@@ -15,6 +15,7 @@ import {
 } from '../tasks'
 import { evChecked, evValue, Hint, Page, WarnCard } from './common'
 import { useEnv } from './env'
+import { inTransition } from './nav'
 
 function useWrite() {
   const { store, overlays } = useEnv()
@@ -28,12 +29,14 @@ function useWrite() {
     [],
   )
   const active = () => mounted.current && store.active()
-  async function run(write: (active: () => boolean) => Promise<Result | null>, done?: () => void) {
+  async function run(event: Event, write: (active: () => boolean) => Promise<Result | null>, done?: () => void) {
+    const page = (event.currentTarget as HTMLElement).closest<HTMLElement>('.ion-page')
+    const valid = () => active() && !!page?.isConnected && !inTransition(page)
     if (lock.current || !active()) return
     lock.current = true
     setBusy(true)
     try {
-      const result = await write(active)
+      const result = await write(valid)
       if (!store.active() || !result) return
       if (result === 'saved') {
         if (active()) done?.()
@@ -65,8 +68,8 @@ export function ActionControls({ minute, task }: { minute?: MinuteRow | undefine
         size="small"
         data-action={op}
         disabled={busy}
-        onClick={() =>
-          void run(async (active) => {
+        onClick={(event: Event) =>
+          void run(event, async (active) => {
             if (task && op !== 'promote') {
               if (
                 op === 'remove' &&
@@ -156,13 +159,51 @@ function useToday() {
   }, [nav])
   return today
 }
-function Editor({ task, close }: { task: TaskRow | undefined; close: () => void }) {
+function Editor({
+  task,
+  latest,
+  problem,
+  close,
+}: {
+  task: TaskRow | undefined
+  latest: TaskRow | undefined
+  problem: import('preact').ComponentChildren
+  close: () => void
+}) {
+  const [base, rebase] = useState(task)
+  const conflict =
+    base &&
+    latest &&
+    (base.title !== latest.title ||
+      base.urgent !== latest.urgent ||
+      base.category !== latest.category ||
+      base.due !== latest.due)
+
   const { store } = useEnv()
   const [fields, set] = useState<TaskFields>(task ?? { title: '', category: '個人', urgent: false, due: null })
   const { busy, run } = useWrite()
   const valid = taskFields.safeParse(fields).success
+  if (problem) return <>{problem}</>
+  if (task && !latest) return null
   return (
     <ion-list inset={true}>
+      {conflict && (
+        <WarnCard
+          action={
+            <ion-button
+              disabled={busy}
+              onClick={() => {
+                rebase(latest)
+                set(latest)
+              }}
+            >
+              読み直す
+            </ion-button>
+          }
+        >
+          別の画面で編集されました。読み直すと下書きは失われます。
+        </WarnCard>
+      )}
       <ion-item>
         <ion-input
           label="やること"
@@ -214,10 +255,11 @@ function Editor({ task, close }: { task: TaskRow | undefined; close: () => void 
       </ion-button>
       <ion-button
         data-testid="save-task"
-        disabled={!valid || busy}
-        onClick={() =>
+        disabled={!valid || busy || !!conflict}
+        onClick={(event: Event) =>
           void run(
-            (active) => (task ? changeTask(store.db, task, fields, active) : createTask(store.db, fields, active)),
+            event,
+            (active) => (latest ? changeTask(store.db, latest, fields, active) : createTask(store.db, fields, active)),
             close,
           )
         }
@@ -236,15 +278,15 @@ export function TasksPage() {
   const [editing, edit] = useState<TaskRow | 'new' | null>(null)
   useLayoutEffect(() => {
     setItems(undefined)
-    const sub = liveQuery(() => store.db.tasks.toArray()).subscribe({
+    const sub = liveQuery(() => store.db.tasks.toArray().catch(() => null)).subscribe({
       next: (rows) =>
         setItems(
-          rows.sort(
+          rows?.sort(
             (a, b) =>
               Number(b.urgent) - Number(a.urgent) ||
               (a.due ?? 'z').localeCompare(b.due ?? 'z') ||
               b.createdAt - a.createdAt,
-          ),
+          ) ?? null,
         ),
       error: () => setItems(null),
     })
@@ -284,6 +326,14 @@ export function TasksPage() {
       </ion-list>
     )
   }
+  const problem =
+    items === null ? (
+      <WarnCard action={<ion-button onClick={() => retry(attempt + 1)}>再試行</ion-button>}>
+        やることを読み込めませんでした。
+      </WarnCard>
+    ) : !items ? (
+      <Hint>読み込んでいます…</Hint>
+    ) : null
   const open = items?.filter((t) => t.status === 'open') ?? []
   const due = open.filter((t) => t.due === today)
   const overdue = open.filter((t) => t.due && t.due < today)
@@ -292,6 +342,8 @@ export function TasksPage() {
       {editing ? (
         <Editor
           task={editing === 'new' ? undefined : editing}
+          latest={editing === 'new' ? undefined : items?.find((t) => t.id === editing.id)}
+          problem={problem}
           close={() => {
             edit(null)
             showAll(true)
@@ -312,12 +364,8 @@ export function TasksPage() {
             <ion-segment-button value="today">今日</ion-segment-button>
             <ion-segment-button value="all">すべて</ion-segment-button>
           </ion-segment>
-          {items === null ? (
-            <WarnCard action={<ion-button onClick={() => retry(attempt + 1)}>再試行</ion-button>}>
-              やることを読み込めませんでした。
-            </WarnCard>
-          ) : !items ? (
-            <Hint>読み込んでいます…</Hint>
+          {problem || !items ? (
+            problem
           ) : all ? (
             <>
               {group('未完了', open)}
