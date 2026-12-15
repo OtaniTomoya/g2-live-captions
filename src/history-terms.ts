@@ -20,7 +20,7 @@ const normalized = (s: string) =>
   s
     .normalize('NFKC')
     .toLowerCase()
-    .replace(/([\p{sc=Han}々])[ \t]+(?=[\p{sc=Han}々]+[ \t]*(?:さん|様|君|氏|ちゃん|先生))/gu, '$1')
+    .replace(/([\p{sc=Han}\p{sc=Katakana}々ー])[ \t]+(?=[\p{L}々ー]+[ \t]*(?:さん|様|君|氏|ちゃん|先生))/gu, '$1')
     .replace(/[ \t]+(?=さん|様|君|氏|ちゃん|先生)/gu, '')
 const generic = new Set(
   '明日 昨日 今日 会議 約束 件 予定 来週 今週 先週 か は を に の が と で て た だ 何 どれ これ それ こと ある いる い し な っ さん 様 いつ です ます どこ 誰 なに について 教え ください こと した する どう 何を 何が 何か'.split(
@@ -55,9 +55,10 @@ export function historyMatcher(question: string, terms: HistoryTerms) {
     if (name && ['さん', '様', '君', '氏', 'ちゃん', '先生'].includes(word)) {
       required.push(name + word)
       name = ''
-    } else if (/^[\p{sc=Han}々]+$/u.test(word) && !generic.has(word)) {
-      name = (/^[\p{sc=Han}々]+$/u.test(name) ? name : '') + word
-    } else name = part.isWordLike && !generic.has(word) ? word : ''
+    } else if (name && word === '・') name += word
+    else if (!part.isWordLike || generic.has(word)) name = ''
+    else if (/^[\p{sc=Han}\p{sc=Katakana}々ー・]+$/u.test(name)) name += word
+    else name = word
   }
   const identifiers = (s: string) => s.match(/[a-z0-9]+(?:[-_][a-z0-9]+)*/gu) ?? []
   const codes = identifiers(q).filter((id) => /[a-z]/u.test(id) && /[0-9]/u.test(id))
