@@ -606,6 +606,7 @@ it('does not continue after cancelling a delayed term request', async () => {
 })
 
 it.each([
+  ['山田太郎さんの原稿の納期は？', '鈴木太郎さんの原稿の締め切りは金曜です'],
   ['森悠さんの原稿の納期は？', '悠さんの原稿の締め切りは金曜です'],
   ['森 さんの原稿の納期は？', '大森さんの原稿の締め切りは金曜です'],
   ['A12の原稿の納期は？', 'A12-3の原稿の締め切りは金曜です'],
@@ -681,30 +682,34 @@ it('does not restart after a glasses exit between expansion and selection', asyn
   expect(top().textContent).not.toContain('木曜日')
 })
 
-it('checks a split request against its separate reply even if only the reply has a related expression', async () => {
-  const h = await setup()
-  await h.db.sessions.add(session('c'))
-  await h.db.segments.bulkAdd([
-    { sessionId: 'c', at: 1, text: '秋祭りの', speaker: 'other' },
-    { sessionId: 'c', at: 2, text: '資料作りをお願いします。', speaker: 'other' },
-    { sessionId: 'c', at: 4, text: 'それ、やっときます。', speaker: 'self' },
-  ])
-  h.transport.replies.push(
-    JSON.stringify({ anchors: ['秋祭り', '資料作り'], expressions: ['やっときます'] }),
-    '{"sources":[1]}',
-  )
-  await expanded(h, '秋祭りの資料作りを引き受けた？')
-  expect(h.transport.calls).toHaveLength(2)
-  expect(JSON.parse(h.transport.calls[1]!.user).passages).toEqual([
-    {
-      id: 1,
-      speaker: 'other',
-      replySpeaker: 'self',
-      text: '秋祭りの\n資料作りをお願いします。',
-      reply: 'それ、やっときます。',
-    },
-  ])
-})
+it.each(['', '来週までにできますか。'])(
+  'checks a split request and trailing context %s against its reply',
+  async (extra) => {
+    const h = await setup()
+    await h.db.sessions.add(session('c'))
+    await h.db.segments.bulkAdd([
+      { sessionId: 'c', at: 1, text: '秋祭りの', speaker: 'other' },
+      { sessionId: 'c', at: 2, text: '資料作りをお願いします。', speaker: 'other' },
+      ...(extra ? [{ sessionId: 'c', at: 3, text: extra, speaker: 'other' as const }] : []),
+      { sessionId: 'c', at: 4, text: 'それ、やっときます。', speaker: 'self' },
+    ])
+    h.transport.replies.push(
+      JSON.stringify({ anchors: ['秋祭り', '資料作り'], expressions: ['やっときます'] }),
+      '{"sources":[1]}',
+    )
+    await expanded(h, '秋祭りの資料作りを引き受けた？')
+    expect(h.transport.calls).toHaveLength(2)
+    expect(JSON.parse(h.transport.calls[1]!.user).passages).toEqual([
+      {
+        id: 1,
+        speaker: 'other',
+        replySpeaker: 'self',
+        text: ['秋祭りの', '資料作りをお願いします。', extra].filter(Boolean).join('\n'),
+        reply: 'それ、やっときます。',
+      },
+    ])
+  },
+)
 
 it('retains direct matches when the model leaves out the original expression', async () => {
   const h = await setup()

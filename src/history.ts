@@ -302,6 +302,7 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal, term
       // Finish context before counting sources, independently of the 50 visible hits.
       let lastAfterId: number | undefined
       function collect(hit: Passage, afterId?: number) {
+        if (hit.following && matches?.(hit.text, hit.following.text)) hit.score = 1
         if (candidates.length >= 4 || !eligibleSpeech(hit)) return
         const last = candidates.at(-1)
         if (
@@ -335,10 +336,7 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal, term
           collect(withAfter, row.id)
         }
         withAfter = undefined
-        if (covered && following) {
-          covered.following = following
-          if (matches?.(covered.text, following.text)) covered.score = 1
-        }
+        if (covered && following) covered.following = following
         const request = before ? before.text + '\n' + row.text : row.text
         const rank = following && matches?.(request, following.text) ? 1 : score(row.text, true)
         const pair = next ? `${row.text}\n${next.text}` : ''
