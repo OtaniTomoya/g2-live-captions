@@ -200,7 +200,7 @@ function SessionLibrary({
         .flat()
         .map((e) => e.row.id),
     )
-    if (folders.selection.some((row) => !shown.has(row.id))) folders.clear()
+    if (folders.selection.some((row) => !shown.has(row.id))) folders.retain(shown)
   })
   return (
     <>
@@ -278,15 +278,17 @@ function SessionLibrary({
                 if (!folders.selection) env.nav.push(<SessionDetailPage id={s.id} />)
               }}
             >
-              {folders.selection && folders.checkbox(s, s.title || date)}
-              <ion-label>
-                {s.title ? <h2 class="ion-text-wrap session-title">{s.title}</h2> : null}
-                {date}
-                {s.saveIncomplete ? <p>一部を保存できませんでした</p> : null}
-                <p>
-                  {s.endedAt !== null ? fmtDuration(s.endedAt - s.startedAt) : ''}　AI費用 {fmtCost(s.costUsd)}
-                </p>
-              </ion-label>
+              {folders.checkbox(
+                s,
+                <ion-label>
+                  {s.title ? <h2 class="ion-text-wrap session-title">{s.title}</h2> : null}
+                  {date}
+                  {s.saveIncomplete ? <p>一部を保存できませんでした</p> : null}
+                  <p>
+                    {s.endedAt !== null ? fmtDuration(s.endedAt - s.startedAt) : ''}　AI費用 {fmtCost(s.costUsd)}
+                  </p>
+                </ion-label>,
+              )}
             </ion-item>
           ))}
         </ion-list>

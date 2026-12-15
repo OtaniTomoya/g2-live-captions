@@ -505,7 +505,8 @@ export type FolderChange =
 
 export function folderKey(name: string) {
   const key = name.normalize('NFKC').trim().toLowerCase()
-  return validSessionTitle(name.trim()) && key !== 'すべて' && key !== '未分類' ? key : ''
+  const visible = key.replace(/\p{Default_Ignorable_Code_Point}/gu, '').trim()
+  return validSessionTitle(name.trim()) && visible !== 'すべて' && visible !== '未分類' ? visible : ''
 }
 
 export async function changeFolder(

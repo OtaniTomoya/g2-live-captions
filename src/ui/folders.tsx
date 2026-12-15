@@ -1,10 +1,11 @@
+import type { ComponentChildren } from 'preact'
 import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { type Folder, type FolderChange, folderKey, type SessionRow } from '../db'
 import { evValue, Hint } from './common'
 import { useData, useEnv } from './env'
 
 const messages = {
-  invalid: 'フォルダ名は80文字以内で入力してください。「すべて」「未分類」は使えません。',
+  invalid: 'フォルダ名は表示できる文字で1〜80文字にしてください。改行や制御文字、「すべて」「未分類」は使えません。',
   duplicate: '同じ名前のフォルダがあります。',
   changed: '会話またはフォルダが変更されました。一覧を確認してください。',
 }
@@ -12,7 +13,7 @@ export function useFolders(sessions: readonly SessionRow[] | null | undefined) {
   const { store, overlays } = useEnv()
   const { folders } = useData()
   const [filter, setFilter] = useState('all')
-  const [draft, setDraft] = useState<{ before: Folder | null; name: string } | null>(null)
+  const [draft, setDraft] = useState<{ before: Folder | null; name: string; touched?: boolean } | null>(null)
   const [selection, select] = useState<SessionRow[] | null>(null)
   const [busy, setBusy] = useState(false)
   const lock = useRef(false)
@@ -32,14 +33,15 @@ export function useFolders(sessions: readonly SessionRow[] | null | undefined) {
       return
     }
     if (scope !== filter) setFilter(scope)
-    if (
-      selection &&
-      (scope !== filter ||
-        selection.some(
-          (old) => !rows.some((row) => row.id === old.id && row.folderId === old.folderId && row.title === old.title),
-        ))
-    )
-      select(null)
+    if (scope !== filter) select((old) => old && [])
+    else
+      select((old) => {
+        if (!old) return null
+        const kept = old.filter((item) =>
+          rows.some((row) => row.id === item.id && row.folderId === item.folderId && row.title === item.title),
+        )
+        return kept.length === old.length ? old : kept
+      })
   }, [sessions, filter, scope])
   async function run(get: () => Promise<FolderChange | null>) {
     if (lock.current || !store.active()) return
@@ -58,7 +60,10 @@ export function useFolders(sessions: readonly SessionRow[] | null | undefined) {
       setDraft(null)
       select(null)
       if (change.type === 'delete') setFilter('all')
-      if (change.type === 'move') overlays.toast(`${change.rows.length}件を移動しました`)
+      if (change.type === 'move') {
+        const count = change.rows.filter((row) => row.folderId !== change.destination?.id).length
+        overlays.toast(`${count}件を移動しました`)
+      }
     } catch {
       if (store.active()) overlays.toast('フォルダの変更を保存できませんでした。もう一度お試しください。', 'danger')
     } finally {
@@ -71,7 +76,9 @@ export function useFolders(sessions: readonly SessionRow[] | null | undefined) {
       if (!selection?.length) return null
       const target = await overlays.choose({
         header: `${selection.length}件の移動先`,
-        options: [{ text: '未分類', value: 'none' }, ...folders.map((f) => ({ text: f.name, value: f.id }))],
+        options: [{ text: '未分類', value: 'none' }, ...folders.map((f) => ({ text: f.name, value: f.id }))].filter(
+          (option) => selection.some((row) => (row.folderId ?? 'none') !== option.value),
+        ),
       })
       if (!target) return null
       if (selection !== selected.current) {
@@ -80,7 +87,8 @@ export function useFolders(sessions: readonly SessionRow[] | null | undefined) {
       }
       const destination = folders.find((f) => f.id === target) ?? null
       if (!destination && target !== 'none') return null
-      return { type: 'move', rows: selection, destination }
+      const moving = selection.some((row) => row.folderId !== destination?.id)
+      return moving ? { type: 'move', rows: selection, destination } : null
     })
   const counts = new Map<string, number>()
   for (const s of sessions ?? []) {
@@ -103,7 +111,7 @@ export function useFolders(sessions: readonly SessionRow[] | null | undefined) {
           data-testid="folder-filter"
           onionChange={(e: Event) => {
             if (lock.current || draft) return
-            select(null)
+            select((old) => old && [])
             setFilter(evValue(e))
           }}
         >
@@ -127,11 +135,11 @@ export function useFolders(sessions: readonly SessionRow[] | null | undefined) {
               autocomplete="off"
               value={draft.name}
               onionInput={(e: Event) => {
-                if (!lock.current) setDraft({ ...draft, name: evValue(e) })
+                if (!lock.current) setDraft({ ...draft, touched: true, name: evValue(e) })
               }}
             />
           </ion-item>
-          {!folderKey(draft.name) && <Hint>{messages.invalid}</Hint>}
+          {draft.touched && !folderKey(draft.name) && <Hint>{messages.invalid}</Hint>}
           <ion-item>
             <ion-button fill="clear" disabled={busy} onClick={() => setDraft(null)}>
               キャンセル
@@ -226,24 +234,31 @@ export function useFolders(sessions: readonly SessionRow[] | null | undefined) {
     scope,
     busy,
     selection,
-    clear: () => select(null),
+    clear: () => select((old) => old && []),
+    retain: (shown: Set<string>) => select((old) => old && old.filter((row) => shown.has(row.id))),
     reset: () => {
       setFilter('all')
-      select(null)
+      select((old) => old && [])
     },
-    checkbox: (s: SessionRow, label: string) => (
-      <ion-checkbox
-        slot="start"
-        aria-label={label}
-        data-pick={s.id}
-        checked={selection?.some((r) => r.id === s.id) ?? false}
-        disabled={busy}
-        onionChange={(e: CustomEvent<{ checked: boolean }>) => {
-          if (lock.current) return
-          const checked = e.detail.checked
-          select((old) => old && [...old.filter((row) => row.id !== s.id), ...(checked ? [s] : [])])
-        }}
-      />
-    ),
+    checkbox: (s: SessionRow, label: ComponentChildren) =>
+      selection ? (
+        <ion-checkbox
+          labelPlacement="end"
+          justify="start"
+          class="ion-text-wrap"
+          data-pick={s.id}
+          checked={selection?.some((r) => r.id === s.id) ?? false}
+          disabled={busy}
+          onionChange={(e: CustomEvent<{ checked: boolean }>) => {
+            if (lock.current) return
+            const checked = e.detail.checked
+            select((old) => old && [...old.filter((row) => row.id !== s.id), ...(checked ? [s] : [])])
+          }}
+        >
+          {label}
+        </ion-checkbox>
+      ) : (
+        label
+      ),
   }
 }
