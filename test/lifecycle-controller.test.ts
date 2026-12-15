@@ -4553,6 +4553,58 @@ describe('follow-up draft', () => {
     for (const call of restored.transport.calls.filter((c) => c.use === 'actions'))
       expect(call.user).not.toContain('中断前')
   })
+  it('shows failure in status even with an unexpired multi-page cue and clears it', async () => {
+    const env = setup()
+    await startPhone(env, 'nosave')
+    const lens = (env.c as unknown as { lens: import('../src/lifecycle/lens').LensDriver }).lens
+    lens.action({ kind: 'action', id: 'long', label: '確認', text: '長文'.repeat(250), trigger: '', streaming: false })
+    env.stt().final('木曜です')
+    await settle()
+    env.transport.replies.push('{"points":[]}')
+    await done(env.c.liveDraft())
+    expect(env.live()?.statusLine).toContain('下書き')
+    expect(env.live()?.statusLine).toContain('材料')
+    await advance(REFUSAL_STATUS_MS + 100)
+    expect(env.live()?.statusLine).not.toContain('下書き')
+  })
+  it('only allows an explicit glasses request to start while locked', async () => {
+    const env = setup()
+    await startPhone(env, 'nosave')
+    env.stt().final('木曜です')
+    await settle()
+    vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: true }))
+    try {
+      env.transport.replies.push(body, support)
+      await done(env.c.liveDraft())
+      expect(env.live()?.llmCalls).toBe(0)
+      expect(env.live()?.statusLine).toContain('スマホ')
+      await done(env.c.liveDraft(false, true))
+      expect(env.live()?.llmCalls).toBe(2)
+      expect(env.live()?.statusLine).toContain('下書き')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+  it('stops before verification if the phone becomes hidden without an event', async () => {
+    const env = setup()
+    await startPhone(env, 'nosave')
+    env.stt().final('木曜です')
+    await settle()
+    const doc = Object.assign(new EventTarget(), { hidden: false })
+    vi.stubGlobal('document', doc)
+    try {
+      vi.spyOn(env.transport, 'complete').mockImplementationOnce(async () => {
+        doc.hidden = true
+        return body
+      })
+      env.transport.replies.push(support)
+      await done(env.c.liveDraft())
+      expect(env.live()?.llmCalls).toBe(1)
+      expect(env.live()?.followup?.draft).toBeUndefined()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
   it('preflights the session cap and ignores late results after pause', async () => {
     const env = setup()
     await startPhone(env)

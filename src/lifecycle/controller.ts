@@ -605,10 +605,12 @@ export class LifecycleController implements AppController {
     const blocked = this.run !== null && this.engine.minutesBlocked
     const saving =
       this.d.savingMic?.() && (!this.run || this.run.phase === 'paused' || this.run.phase === 'interrupted')
+    if (this.run?.phase !== 'live' || (status && status.text !== STATUS_TEXT.listening)) this.clearDraftNotice()
     this.lens.setStatus(
-      this.run?.followup?.busy && this.run.phase === 'live' && (!status || status.text === STATUS_TEXT.listening)
-        ? [status?.text, '下書きを作成中'].filter(Boolean).join('　')
-        : (status?.text ?? (saving ? glassesRefusal(REFUSAL.micSaving) : null)),
+      this.draftNotice?.text ??
+        (this.run?.followup?.busy && this.run.phase === 'live' && (!status || status.text === STATUS_TEXT.listening)
+          ? [status?.text, '下書きを作成中'].filter(Boolean).join('　')
+          : (status?.text ?? (saving ? glassesRefusal(REFUSAL.micSaving) : null))),
       blocked ? 'blocked' : limited ? 'limited' : null,
     )
     this.state = {
@@ -1842,6 +1844,11 @@ export class LifecycleController implements AppController {
 
   // ---- provider tests / 動作チェック -----------------------------------------------------
 
+  private draftNotice: { text: string; timer: ReturnType<typeof setTimeout> } | null = null
+  private clearDraftNotice() {
+    if (this.draftNotice) clearTimeout(this.draftNotice.timer)
+    this.draftNotice = null
+  }
   private drafting: AbortController | null = null
   private liveJob: AbortController | null = null
   editLiveDraft(id: string, body: string) {
@@ -1876,15 +1883,16 @@ export class LifecycleController implements AppController {
   async liveDraft(regenerate = false, fromGlasses = false) {
     const run = this.run
     if (!run || run.phase !== 'live' || !run.ai.showSupport || isCaptionsOnly(run.mode) || this.disposed) return
-    const show = (text: string) =>
-      this.lens.action({
-        kind: 'action',
-        id: 'draft-' + crypto.randomUUID(),
-        label: '下書き',
-        text,
-        trigger: '',
-        streaming: false,
-      })
+    const show = (text: string) => {
+      this.clearDraftNotice()
+      const timer = setTimeout(() => {
+        if (this.draftNotice?.timer !== timer) return
+        this.draftNotice = null
+        this.changed()
+      }, REFUSAL_STATUS_MS)
+      this.draftNotice = { text, timer }
+      this.changed()
+    }
     const draft = run.followup?.draft
     const refuse = (message: string) => {
       if (!run.followup?.busy) {
@@ -1894,6 +1902,8 @@ export class LifecycleController implements AppController {
       show(message)
     }
     if (this.drafting || this.startHolds) return refuse('作成中の処理があります。')
+    const visible = () => fromGlasses || !globalThis.document?.hidden
+    if (!visible()) return refuse('スマホを開いてから作成してください。')
     const rows = recentSpeech(run.transcript, run.id, run.draftAfter)
     if (!rows.length) {
       const last = run.transcript.all().at(-1)
@@ -1906,9 +1916,10 @@ export class LifecycleController implements AppController {
     }
     if (draft?.edited && (fromGlasses || !regenerate)) return refuse('編集済みです。スマホで作り直してください。')
     const job = new AbortController()
+    this.clearDraftNotice()
     this.liveJob = job
     this.drafting = job
-    const active = () => this.run === run && run.phase === 'live' && !this.disposed
+    const active = () => this.run === run && run.phase === 'live' && !this.disposed && visible()
     const progress = (spent: number, total: number) => {
       if (active()) {
         run.followup = { busy: true, message: '下書きを作成中です。', spent, total, draft }
@@ -1936,8 +1947,8 @@ export class LifecycleController implements AppController {
       )
       if (this.run !== run || this.disposed) return
       run.followup = { ...result, draft: result.draft ?? draft }
-      if (active()) show(result.draft ? '仮の下書きができました。スマホで確認' : result.message)
-      this.changed()
+      if (run.phase === 'live') show(result.draft ? '仮の下書きができました。スマホで確認' : result.message)
+      else this.changed()
     } finally {
       globalThis.window?.removeEventListener('pagehide', stop)
       globalThis.document?.removeEventListener('visibilitychange', hide)
@@ -2278,6 +2289,7 @@ export class LifecycleController implements AppController {
   /** Closes everything (tests, page unload); does not finalize (same as process loss). */
   async dispose(): Promise<void> {
     this.disposed = true
+    this.clearDraftNotice()
     this.generatingRecap?.abort()
     this.drafting?.abort()
     this.cancelStarts()
