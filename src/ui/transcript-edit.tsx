@@ -67,7 +67,7 @@ export function TranscriptDraft({ session, segments, reload, unavailable, retry 
     update(new Map(changes).set(current.id, { ...current, editedText: text === row.text ? undefined : text }))
   }
   async function save(e: Event) {
-    if (locked || !valid) return
+    if (locked || !valid || cleanup.pending) return
     const page = (e.currentTarget as HTMLElement).closest<HTMLElement>('.ion-page')
     const tab = env.nav.current()
     const active = () => env.store.active() && mounted.current && !!page?.isConnected && !inTransition(page)
@@ -115,6 +115,10 @@ export function TranscriptDraft({ session, segments, reload, unavailable, retry 
     <div class="ion-padding-horizontal" role="alert" style={{ color: 'var(--ion-color-danger)' }}>
       {message}
     </div>
+  ) : cleanup.pending ? (
+    <div role="status" class="ion-padding-horizontal">
+      保存する前に、選んだ変更を下書きに反映するか候補を閉じてください。
+    </div>
   ) : null
   if (unavailable)
     return (
@@ -137,7 +141,7 @@ export function TranscriptDraft({ session, segments, reload, unavailable, retry 
       back={true}
       footer={footer}
       end={
-        <ion-button data-testid="save-transcript" disabled={locked || !valid} onClick={save}>
+        <ion-button data-testid="save-transcript" disabled={locked || !valid || cleanup.pending} onClick={save}>
           保存
         </ion-button>
       }
@@ -260,7 +264,7 @@ export function TranscriptDraft({ session, segments, reload, unavailable, retry 
           </ion-item>
         </ion-list>
       )}
-      {cleanup}
+      {cleanup.controls}
       {base.segments.length > PAGE && (
         <ion-list inset={true}>
           <ion-item>
@@ -294,6 +298,8 @@ export function TranscriptDraft({ session, segments, reload, unavailable, retry 
                 }}
               >
                 <span style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+                  発言{start + i + 1}
+                  {'　'}
                   {fmtTime(row.at)}　{role}　{participantLabel(people, c.participantId) ?? '未割り当て'}
                 </span>
               </ion-checkbox>

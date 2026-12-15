@@ -1275,6 +1275,18 @@ describe('session export (SPEC §11, Q14)', () => {
     await vi.waitFor(() => expect($('[data-text="0"]')).toBeTruthy())
     return h
   }
+  it('blocks Save while cleanup picks are pending and identifies duplicate speech by original turn', async () => {
+    const h = await editor()
+    for (const i of [0, 1]) await input($('[data-text="' + i + '"]'), 'えーと、同じ')
+    await click($('[data-testid=cleanup-fillers]'))
+    await ion($('[data-clean="1"]'), 'ionChange', { checked: true })
+    expect(disabled($('[data-testid=save-transcript]'))).toBe(true)
+    expect(top().textContent).toContain('反映するか候補を閉じてください')
+    await click($('[data-testid=save-transcript]'))
+    expect((await storage.sessionDetail(h.db, 's1'))?.segments[0]?.editedText).toBeUndefined()
+    await click(byText('候補を閉じる', 'ion-item'))
+    expect(disabled($('[data-testid=save-transcript]'))).toBe(false)
+  })
   it('undoes reviewed cleanup without losing subsequent typing or assignments', async () => {
     const h = await editor()
     await input($('[data-text="0"]'), 'えっと、木曜です。')
@@ -1337,7 +1349,9 @@ describe('session export (SPEC §11, Q14)', () => {
     await click($('[data-testid=cleanup-fillers]'))
     expect(top().querySelectorAll('[data-clean]')).toHaveLength(20)
     await ion($('[data-clean="0"]'), 'ionChange', { checked: true })
+    expect($('[data-clean="0"]').textContent).toContain('発言2　')
     await click($('[data-testid=cleanup-next]'))
+    expect($('[data-clean="20"]').textContent).toContain('発言22　')
     expect(top().querySelectorAll('[data-clean]')).toHaveLength(1)
     await ion($('[data-clean="20"]'), 'ionChange', { checked: true })
     await click($('[data-testid=cleanup-apply]'))

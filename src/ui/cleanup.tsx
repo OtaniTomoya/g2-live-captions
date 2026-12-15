@@ -76,7 +76,7 @@ export function useCleanup(
         : `${changed}件を編集中の発言に反映しました。保存はまだです。`,
     )
   }
-  return (
+  const controls = (
     <>
       <ion-list inset={true}>
         <ion-item-divider>文字起こしを整理</ion-item-divider>
@@ -126,7 +126,7 @@ export function useCleanup(
       </div>
       {!!items.length && (
         <ion-list inset={true}>
-          {items.slice(page, page + size).map(({ row, before, after, count }, offset) => {
+          {items.slice(page, page + size).map(({ turn, row, before, after, count }, offset) => {
             const i = page + offset
             return (
               <ion-item key={row.id}>
@@ -142,6 +142,8 @@ export function useCleanup(
                   }}
                 >
                   <span style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                    発言{turn}
+                    {'　'}
                     {fmtTime(row.at)}　
                     {participantLabel(people, row.participantId) ??
                       (row.speaker === 'unknown' ? '話者不明' : SPEAKER_LABEL[row.speaker])}
@@ -199,4 +201,5 @@ export function useCleanup(
       )}
     </>
   )
+  return { controls, pending: picked.size > 0 }
 }

@@ -17,17 +17,17 @@ export function removeFillers(source: string) {
   return result.success && /[\p{L}\p{N}\p{S}]/u.test(result.data) ? { text: result.data, count } : null
 }
 
-export type Suggestion = { row: SegmentRow; before: string; after: string; count: number }
+export type Suggestion = { turn: number; row: SegmentRow; before: string; after: string; count: number }
 export function suggestions(rows: SegmentRow[], term?: { before: string; after: string }): Suggestion[] {
   if (term)
     return replaceEvery(rows, term.before, term.after).map(({ turn, count, edit }) => {
       const row = rows[turn - 1]
       if (!row || !edit.editedText) throw new Error('invalid change')
-      return { row, before: row.editedText ?? row.text, after: edit.editedText, count }
+      return { turn, row, before: row.editedText ?? row.text, after: edit.editedText, count }
     })
-  return rows.flatMap((row) => {
+  return rows.flatMap((row, index) => {
     const before = row.editedText ?? row.text
     const clean = removeFillers(before)
-    return clean ? [{ row, before, after: clean.text, count: clean.count }] : []
+    return clean ? [{ turn: index + 1, row, before, after: clean.text, count: clean.count }] : []
   })
 }
