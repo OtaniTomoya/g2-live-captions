@@ -86,8 +86,13 @@ export class WriteLane<V> {
     else this.known.delete(key)
   }
 
-  /** Drop a key's failure state without reporting recovery (its container left the page). */
-  clearFailed(key: string): void {
+  /** Forget a removed container, or every container when another view replaced the page. */
+  clearFailed(key?: string): void {
+    if (key === undefined) {
+      this.fails.clear()
+      this.failed.clear()
+      return
+    }
     this.fails.delete(key)
     this.failed.delete(key)
   }

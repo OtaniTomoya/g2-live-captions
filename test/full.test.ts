@@ -639,6 +639,54 @@ describe('full build: exclusive use (T2)', () => {
     }
   })
 
+  it('restoring only STT does not clear the translation setup error on Start', async () => {
+    const env = setup()
+    await startFromGlasses(env)
+    const before = env.settings()
+    env.update((s) => deleteRecord(s, 'stt', s.activeSttId ?? ''))
+    await settle()
+    env.update(() => ({ ...before, activeLlmId: null }))
+    await settle()
+    const shown = () => env.fb.texts.filter((t) => t.id === CONTAINER_ID.status).at(-1)?.content
+    expect(env.translate.getTranslateState().statusLine).toBe(STATUS_TEXT.settingsMissing)
+    expect(shown()).toContain(STATUS_TEXT.settingsMissing)
+    env.update(() => before)
+    await settle()
+    expect(shown()).toBe('')
+    expect(env.running()).toBe(false)
+  })
+
+  it('retires the old translation display warning only once the native Start page replaces it', async () => {
+    const env = setup()
+    await startFromGlasses(env)
+    const before = env.settings()
+    const send = env.fb.bridge.textContainerUpgrade.bind(env.fb.bridge)
+    vi.spyOn(env.fb.bridge, 'textContainerUpgrade').mockImplementation(async (p) =>
+      p.containerID === CONTAINER_ID.trPartial ? false : send(p),
+    )
+    env.trStts.at(-1)?.emit({ type: 'partial', speaker: 'other', text: 'test', startMs: 1, endMs: 2 })
+    await vi.waitFor(() => expect(env.translate.getTranslateState().statusLine).toBe(STATUS_TEXT.lensWriteFailed))
+    let release!: () => void
+    const promise = new Promise<boolean>((resolve) => {
+      release = () => resolve(true)
+    })
+    const rebuild = vi
+      .spyOn(env.fb.bridge, 'rebuildPageContainer')
+      .mockResolvedValueOnce(false)
+      .mockReturnValueOnce(promise)
+    env.update((s) => deleteRecord(s, 'stt', s.activeSttId ?? ''))
+    await vi.waitFor(() => expect(rebuild).toHaveBeenCalledTimes(2))
+    expect(env.host.sync()).toBe('main')
+    env.update(() => before)
+    await settle()
+    expect(env.translate.getTranslateState().statusLine).toBe(STATUS_TEXT.lensWriteFailed)
+    release()
+    await settle()
+    expect(env.translate.getTranslateState().statusLine).toBe('')
+    expect(env.running()).toBe(false)
+    expect(env.lastAudio()).toMatchObject({ open: false })
+  })
+
   it('glasses 翻訳 with incomplete settings: Start stays with 設定が未完了 on the status line', async () => {
     const env = setup({ settings: { ...configured({ lensHintSeen: true }), activeLlmId: '' } })
     await startFromGlasses(env)
@@ -795,6 +843,36 @@ describe('BridgeHost (T3, T4)', () => {
     expect(s.calls).toEqual(['rebuild'])
   })
 
+  it.each([true, false])(
+    'the old page retires on native success even after a quick return (success=%s)',
+    async (ok) => {
+      const s = sdk()
+      let owner: Owner = 'main'
+      const host = new BridgeHost(s.b as never, () => owner)
+      const main = host.view('main')
+      await main.createStartUpPageContainer(payload())
+      const log: string[] = []
+      main.onLensChange((change) => log.push(change))
+      let release!: () => void
+      const pending = new Promise<boolean>((resolve) => {
+        release = () => resolve(ok)
+      })
+      const redraw = vi.spyOn(s.b, 'rebuildPageContainer').mockReturnValueOnce(pending)
+      owner = 'translate'
+      const next = host.view('translate').rebuildPageContainer(new RebuildPageContainer({}))
+      await tick()
+      expect(redraw).toHaveBeenCalledOnce()
+      owner = 'main'
+      host.sync()
+      expect(log).toEqual(['released', 'owned'])
+      const back = main.rebuildPageContainer(new RebuildPageContainer({}))
+      release()
+      expect(await next).toBe('dropped')
+      expect(await back).toBe(true)
+      expect(log).toEqual(ok ? ['released', 'owned', 'replaced'] : ['released', 'owned'])
+    },
+  )
+
   it('a second create becomes a rebuild; non-owner pages report a drop without blocking upgrades', async () => {
     const s = sdk()
     let owner: Owner = 'main'
@@ -854,7 +932,9 @@ describe('BridgeHost (T3, T4)', () => {
     for (const who of ['main', 'translate'] as const) {
       const v = host.view(who)
       v.onEvenHubEvent((e) => got[who].push(e.audioEvent ? 'audio' : e.sysEvent ? 'sys' : 'input'))
-      v.onOwned(() => owned.push(who))
+      v.onLensChange((change) => {
+        if (change === 'owned') owned.push(who)
+      })
     }
     const click = { textEvent: { containerID: 1, eventType: OsEventTypeList.CLICK_EVENT } }
     s.emit(click)

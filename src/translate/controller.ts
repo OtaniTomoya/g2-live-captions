@@ -450,6 +450,7 @@ export class TranslateController implements AppController {
    * gives no close event). Concurrent calls share one check.
    */
   recover(): Promise<void> {
+    if (this.renderer?.hasFailedWrites) this.render()
     this.usage.refreshIfNeeded()
     if (this.running) this.engine.refreshPause()
     this.recovering ??= this.recoverMic().finally(() => {

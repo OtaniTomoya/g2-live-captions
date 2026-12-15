@@ -29,14 +29,16 @@ import { type Clock, systemClock, WriteLane } from './writer'
  * changes, `textContainerUpgrade` / `updateImageRawData` through the paced write lanes.
  */
 
+/** Shared bridge (§17.4). Releasing ownership is not evidence that the page was replaced. */
+export type LensChange = 'owned' | 'released' | 'replaced'
+
 /** The bridge calls the renderer needs (EvenAppBridge satisfies it). */
 export interface LensBridge {
   createStartUpPageContainer(c: CreateStartUpPageContainer): Promise<StartUpPageCreateResult | 'dropped'>
   rebuildPageContainer(c: RebuildPageContainer): Promise<boolean | 'dropped'>
   textContainerUpgrade(c: TextContainerUpgrade): Promise<boolean>
   updateImageRawData(d: ImageRawDataUpdate): Promise<ImageRawDataUpdateResult>
-  /** Shared bridge (SPEC §17.4): called when this view owns the lens again; the page must be redrawn. */
-  onOwned?(cb: () => void): () => void
+  onLensChange?(cb: (change: LensChange) => void): () => void
   /** Only a real native create by either owner can unlock the glasses mic. */
   readonly nativePage?: Pick<PageCreation, 'created' | 'wait'>
 }
@@ -118,7 +120,7 @@ export class GlassesRenderer {
   private readonly failedTargets = new Set<WriteTarget>()
   /** Bumped by invalidate(): a page sent before it no longer counts as shown. */
   private epoch = 0
-  private readonly unsubOwned: (() => void) | undefined
+  private readonly unsubLens: (() => void) | undefined
 
   constructor(
     private readonly bridge: LensBridge,
@@ -138,7 +140,21 @@ export class GlassesRenderer {
       onRecover: (k) => this.recovered(k as ImageRole),
       clock: this.clock,
     })
-    this.unsubOwned = bridge.onOwned?.(() => this.invalidate())
+    this.unsubLens = bridge.onLensChange?.((change) => {
+      if (change === 'owned') return this.invalidate()
+      if (change === 'released') {
+        // No dropped upgrade from this view can now count as a successful retry.
+        this.epoch++
+        this.shownKey = null
+        for (const l of this.lanes()) l.pause()
+        return
+      }
+      // The other view's native page replaced all our targets after the host drained writes.
+      this.pageFailures = 0
+      this.pageFailedReported = false
+      for (const l of this.lanes()) l.clearFailed()
+      for (const t of [...this.failedTargets]) this.recovered(t)
+    })
   }
 
   /** True once the start-up page exists (the glasses mic may open only after that, SPEC §2). */
@@ -207,7 +223,7 @@ export class GlassesRenderer {
   }
 
   dispose(): void {
-    this.unsubOwned?.()
+    this.unsubLens?.()
     this.disposed = true
     for (const l of this.text.values()) l.dispose()
     this.image.dispose()

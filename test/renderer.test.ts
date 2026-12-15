@@ -21,7 +21,7 @@ import {
   startLayout,
   type TextRole,
 } from '../src/glasses/layout'
-import { GlassesRenderer, type LensBridge, PageCreation } from '../src/glasses/renderer'
+import { GlassesRenderer, type LensBridge, type LensChange, PageCreation } from '../src/glasses/renderer'
 
 type Call =
   | { t: 'create'; p: CreateStartUpPageContainer; at: number }
@@ -377,13 +377,45 @@ describe('GlassesRenderer', () => {
     await vi.advanceTimersByTimeAsync(2000)
     expect(f.calls.length).toBe(n)
   })
+  it('pauses old image retries and starts a new failure count after a real replacement', async () => {
+    const f = fakeBridge()
+    let notify!: (change: LensChange) => void
+    const image = vi
+      .spyOn(f.bridge, 'updateImageRawData')
+      .mockRejectedValueOnce(new Error('old'))
+      .mockRejectedValueOnce(new Error('new'))
+    const onError = vi.fn()
+    const r = new GlassesRenderer(
+      {
+        ...f.bridge,
+        onLensChange: (cb) => {
+          notify = cb
+          return () => {}
+        },
+      },
+      { onError },
+    )
+    r.show({ layout: pausedLayout(), text: { main: '一時停止' }, images: { aperture: apertureBitmap('paused') } })
+    await vi.advanceTimersByTimeAsync(100)
+    expect(image).toHaveBeenCalledTimes(1)
+    notify('released')
+    await vi.advanceTimersByTimeAsync(500)
+    expect(image).toHaveBeenCalledTimes(1)
+    notify('replaced')
+    notify('owned')
+    await vi.advanceTimersByTimeAsync(600)
+    expect(image).toHaveBeenCalledTimes(3)
+    expect(onError).not.toHaveBeenCalled()
+    r.dispose()
+  })
+
   it('invalidate (lens owner changed, SPEC §17.4) redraws the whole page, also when it lands mid-send', async () => {
     const f = fakeBridge()
     let owned = () => {}
     const bridge: LensBridge = {
       ...f.bridge,
-      onOwned: (cb) => {
-        owned = cb
+      onLensChange: (cb) => {
+        owned = () => cb('owned')
         return () => {}
       },
     }

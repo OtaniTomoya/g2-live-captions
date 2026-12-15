@@ -241,6 +241,32 @@ describe('TranslateController', () => {
     },
   )
 
+  it('foreground sends the latest translation partial again if its display failed', async () => {
+    const { c, fb, stt } = setup({ resumeCheckMs: 50 })
+    try {
+      await c.start()
+      await settle()
+      const send = fb.bridge.textContainerUpgrade.bind(fb.bridge)
+      const writes = vi
+        .spyOn(fb.bridge, 'textContainerUpgrade')
+        .mockImplementation(async (p) => (p.containerID === CONTAINER_ID.trPartial ? false : send(p)))
+      stt().emit({ type: 'partial', speaker: 'other', text: 'latest', startMs: 1, endMs: 2 })
+      await vi.waitFor(() => expect(c.getTranslateState().statusLine).toBe(STATUS_TEXT.lensWriteFailed))
+      await settle()
+      writes.mockRestore()
+      const recovery = c.recover()
+      fb.audioFrame()
+      await recovery
+      await vi.waitFor(() =>
+        expect(fb.texts.filter((t) => t.id === CONTAINER_ID.trPartial).at(-1)?.content).toContain('latest'),
+      )
+      expect(c.getTranslateState().statusLine).not.toBe(STATUS_TEXT.lensWriteFailed)
+      expect(fb.audio).toHaveLength(1)
+    } finally {
+      await c.dispose()
+    }
+  })
+
   it('keeps an unresolved lens failure visible when clearing stopped translations', async () => {
     const { c, fb, stt } = setup()
     try {
