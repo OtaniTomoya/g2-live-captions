@@ -914,7 +914,8 @@ export class CueEngine {
 
   private pushStatus(): void {
     const s = this.computeStatus()
-    const key = s ? `${s.severity}|${s.text}|${this.minutesBlocked}` : ''
+    // A higher-priority cue error can mask a summary block that changes the End warning.
+    const key = s ? `${s.severity}|${s.text}|${this.minutesBlocked}|${this.blocks.summary !== null}` : ''
     if (key === this.lastStatus) return
     this.lastStatus = key
     this.deps.emit({ type: 'status', status: s })

@@ -2106,6 +2106,32 @@ describe('live minutes (SPEC §18)', () => {
     },
   )
 
+  it('M9: a higher-priority cue error cannot hide a change in summary eligibility', async () => {
+    const { b } = await restoreSpeech(['昔'.repeat(2000), '今'.repeat(2000)])
+    let rejectSummary!: (e: unknown) => void
+    b.transport.complete = async (call) => {
+      if (call.kind === 'cue') throw new LlmError('auth', 401)
+      return new Promise<string>((_, reject) => {
+        rejectSummary = reject
+      })
+    }
+    await done(b.c.resume())
+    await say(b, '次は何時ですか？')
+    expect(b.live()?.statusLine).toContain(STATUS_TEXT.keyNeeded)
+    expect(b.live()?.endMinutesLimited).toBe(true)
+    rejectSummary(new LlmError('auth', 401))
+    await settle()
+    expect(b.live()?.endMinutesLimited).toBe(false)
+    b.transport.replies.push('今の要約')
+    b.c.runSummary()
+    await settle()
+    expect(b.live()?.statusLine).toContain(STATUS_TEXT.keyNeeded)
+    expect(b.live()?.endMinutesLimited).toBe(true)
+    b.fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
+    await advance(500)
+    expect(b.fb.lensText()).toContain('直近3,000字')
+  })
+
   it('M9: the glasses wait for the size warning, then recheck when an empty replay clears it', async () => {
     const { b } = await restoreSpeech(['前'.repeat(1000), '中'.repeat(1000), '末'.repeat(1200)])
     let deliver!: (s: string) => void
