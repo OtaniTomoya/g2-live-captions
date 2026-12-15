@@ -67,7 +67,12 @@ it('Ionic mode filter distinguishes a mode named all from clearing the filter', 
 it('selects and deselects rows through real Ionic checkboxes without opening the session', async () => {
   checkbox()
   const h = await harness()
-  await h.db.sessions.add({ ...session('row'), endedAt: 100 })
+  await h.db.sessions.add({
+    ...session('row'),
+    endedAt: 100,
+    title: '練習用の長い会話名'.repeat(8),
+    saveIncomplete: true,
+  })
   await h.env.store.changeFolder({ type: 'save', before: null, name: '受信箱' })
   h.env.nav.selectTab('sessions')
   await vi.waitFor(() => expect($('[data-testid=folder-select]')).toBeTruthy())
@@ -75,7 +80,9 @@ it('selects and deselects rows through real Ionic checkboxes without opening the
   const box = $('[data-pick=row]') as HTMLIonCheckboxElement
   await vi.waitFor(() => expect(box.checked).toBe(false))
   const label = $('[data-session=row] ion-checkbox ion-label')
-  expect(getComputedStyle(label).whiteSpace).toBe('normal')
+  expect(label.textContent).toContain('一部を保存できませんでした')
+  expect(label.style.whiteSpace).toBe('normal')
+  expect(label.style.overflowWrap).toBe('anywhere')
   await click(label)
   await vi.waitFor(() => expect($('[data-testid=folder-move]').textContent).toContain('1件'))
   expect(box.checked).toBe(true)

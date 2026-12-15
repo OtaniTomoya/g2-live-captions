@@ -248,7 +248,6 @@ export function useFolders(sessions: readonly SessionRow[] | null | undefined) {
         <ion-checkbox
           labelPlacement="end"
           justify="start"
-          class="ion-text-wrap"
           data-pick={s.id}
           checked={selection?.some((r) => r.id === s.id) ?? false}
           disabled={busy}
