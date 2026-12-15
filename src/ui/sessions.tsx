@@ -463,7 +463,9 @@ function useExportRecovery() {
             ? 'ファイルの作成を中止します。'
             : job.phase === 'choose'
               ? '選択中の書き出しを中止します。'
-              : '端末の処理は止まりません。再度書き出すと二重に共有されたり、遅れてコピー内容が上書きされたりする可能性があります。',
+              : job.phase === 'share'
+                ? '端末の共有処理は止まりません。もう一度共有すると二重に共有される可能性があります。'
+                : '端末のコピー処理は止まりません。遅れてコピー内容が上書きされる可能性があります。',
         confirm: '待機を解除',
         destructive: true,
       })
@@ -544,7 +546,18 @@ function DocumentExport({
   )
   useLayoutEffect(
     () => () => {
-      if (ready) URL.revokeObjectURL(ready.url)
+      if (ready) {
+        URL.revokeObjectURL(ready.url)
+        if (
+          read.latest &&
+          read.latest !== ready.source &&
+          mounted.current &&
+          env.store.active() &&
+          env.nav.current() === 'sessions' &&
+          exportJob?.phase !== 'share'
+        )
+          env.overlays.toast('会話が更新されたため、作成済みのファイルを破棄しました。')
+      }
     },
     [ready],
   )
@@ -617,21 +630,33 @@ function DocumentExport({
       {ready?.source === detail && (
         <>
           <div class="hint" role="status">
-            {ready.file.name}（{ready.included ? 'キューと引用あり' : 'キューと引用なし'}
+            {ready.file.name.endsWith('.pdf') ? 'PDF' : 'Word'}（
+            {ready.included ? 'キューと引用あり' : 'キューと引用なし'}
             ）を作成しました。タブを移動するとファイルは破棄されます。端末で保存できない場合はテキストで書き出してください。
           </div>
           <ion-item>
-            {!disabled && (
-              <a
-                href={ready.url}
-                download={ready.file.name}
-                onClick={(e) => {
-                  if (exportJob || !current()) e.preventDefault()
-                }}
-              >
-                保存
-              </a>
-            )}
+            <ion-button
+              fill="clear"
+              disabled={disabled}
+              href={ready.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              download={ready.file.name}
+              onClick={(e: Event) => {
+                if (exportJob || !current()) {
+                  e.preventDefault()
+                  return
+                }
+                const state = env.controller.getState()
+                const translation = env.translate?.getTranslateState()
+                if (state.live || state.selfCheck?.done === false || translation?.running || translation?.busy) {
+                  e.preventDefault()
+                  env.overlays.toast('保存は会話・翻訳・動作チェックを終了してからお試しください。')
+                }
+              }}
+            >
+              保存
+            </ion-button>
             {ready.share && (
               <ion-button disabled={disabled} fill="clear" data-testid="share-file" onClick={shareFile}>
                 ファイルを共有

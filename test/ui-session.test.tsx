@@ -1477,6 +1477,36 @@ describe('session export (SPEC §11, Q14)', () => {
       revoke.mockRestore()
     }
   })
+  it.each(['release', 'error'])('stops a document worker on %s', async (reason) => {
+    const h = await openDetail()
+    const terminate = vi.fn()
+    let error = () => {}
+    vi.stubGlobal(
+      'Worker',
+      class {
+        terminate = terminate
+        postMessage() {}
+        set onerror(cb: () => void) {
+          error = cb
+        }
+      },
+    )
+    try {
+      await click($('[data-testid=make-pdf]'))
+      if (reason === 'release') {
+        h.overlays.confirmAnswers.push(true)
+        await click($('[data-testid=release-export]'))
+      } else {
+        error()
+        await settle()
+        expect(h.overlays.toasts.at(-1)?.message).toContain('作成できません')
+      }
+      expect(terminate).toHaveBeenCalledOnce()
+      expect(disabled($('[data-testid=export]'))).toBe(false)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
   it('prepares only formatted sections, consumes cue opt-in and discards stale downloads', async () => {
     const h = await openDetail([], [], true)
     await h.db.sessions.update('s1', { title: 'ローカル名' })
@@ -1525,12 +1555,26 @@ describe('session export (SPEC §11, Q14)', () => {
       finish(new Blob(['data']))
       await settle()
       expect(share).not.toHaveBeenCalled()
-      expect($('a[download]').getAttribute('download')).toBe('conversation.docx')
+      const link = $('ion-button[download]')
+      expect(link.getAttribute('target')).toBe('_blank')
+      const state = h.env.controller.getState()
+      const get = vi
+        .spyOn(h.env.controller, 'getState')
+        .mockReturnValue({ ...state, selfCheck: { done: false, stages: [], phrase: '' } })
+      expect(link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))).toBe(false)
+      get.mockRestore()
+      expect(link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))).toBe(true)
+      expect($('ion-button[download]').getAttribute('download')).toBe('conversation.docx')
       await click($('[data-testid=share-file]'))
       expect(share).toHaveBeenCalledOnce()
+      share.mockRejectedValueOnce(new DOMException('private', 'AbortError'))
+      const notices = h.overlays.toasts.length
+      await click($('[data-testid=share-file]'))
+      expect(h.overlays.toasts).toHaveLength(notices)
       await h.db.minutes.add({ sessionId: 's1', at: 1900, kind: 'todo', text: '連絡', answer: '' })
       await vi.waitFor(() => expect(revoke).toHaveBeenCalledWith('blob:test'))
-      expect(top().querySelector('a[download]')).toBeNull()
+      expect(top().querySelector('ion-button[download]')).toBeNull()
+      expect(h.overlays.toasts.at(-1)?.message).toContain('破棄しました')
       await pdf()
       expect(JSON.stringify(post.mock.calls[2])).not.toContain('引用例')
       expect(JSON.stringify(post.mock.calls[2])).toContain('連絡')
