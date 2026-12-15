@@ -214,6 +214,26 @@ describe('ホーム and Start sheet', () => {
     expect(top().textContent).toContain('会話サポート用AIのモデル名を入力してください')
   })
 
+  it('refreshes the paused start date on Home after a zone change', async () => {
+    const original = Intl.DateTimeFormat().resolvedOptions()
+    const zone = vi
+      .spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions')
+      .mockReturnValue({ ...original, timeZone: 'Asia/Tokyo' })
+    try {
+      const h = await harness()
+      await click($('[data-testid="home-start"]'))
+      await click($('[data-testid="start-go"]'))
+      h.controller.patchLive({ phase: 'paused', startedAt: 0 })
+      await click($('[data-testid="minimize"]'))
+      expect($('[data-testid=resume-card]').textContent).toContain('1/1(')
+      zone.mockReturnValue({ ...original, timeZone: 'America/Los_Angeles' })
+      window.dispatchEvent(new Event('pageshow'))
+      await vi.waitFor(() => expect($('[data-testid=resume-card]').textContent).toContain('12/31('))
+    } finally {
+      zone.mockRestore()
+    }
+  })
+
   it('uses restored AI choices for the home setup warning', async () => {
     const h = await harness()
     await click($('[data-testid="home-start"]'))
@@ -1017,8 +1037,10 @@ describe('session export (SPEC §11, Q14)', () => {
     const at = new Date(2025, 11, 15, 13, 20).getTime()
     await h.db.sessions.update('s1', { startedAt: at, endedAt: at + 1000 })
     await h.store.refreshSessions()
-    await input($('[data-testid=session-search]'), '2/1')
-    expect(top().textContent).toContain('条件に合う会話はありません')
+    for (const query of ['2/1', '2月', '2月15日', '5日', '13/40']) {
+      await input($('[data-testid=session-search]'), query)
+      expect(top().textContent).toContain('条件に合う会話はありません')
+    }
     await input($('[data-testid=session-search]'), '１２／１５')
     expect($('[data-session=s1]').textContent).toContain('2025年12月15日')
     await input($('[data-testid=session-search]'), '１２月１５日')

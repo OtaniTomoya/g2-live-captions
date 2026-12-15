@@ -138,7 +138,7 @@ function SessionLibrary({
         row,
         date,
         md: dates.md.format(row.startedAt),
-        key: [row.title ?? '', row.modeName, modes.get(row.modeId) ?? '', date].map(searchKey),
+        key: [row.title ?? '', row.modeName, modes.get(row.modeId) ?? ''].map(searchKey),
       }
     })
     return { modes, entries }
@@ -148,11 +148,22 @@ function SessionLibrary({
     if (active !== filter) setFilter(null)
   }, [active, filter])
   const needle = searchKey(query)
+  const month = /^([0-9]{1,2})月(?:([0-9]{1,2})日)?$/.exec(needle)
+  const day = /^([0-9]{1,2})日$/.exec(needle)
+  const dateNeedle = month
+    ? `年${Number(month[1])}月${month[2] ? `${Number(month[2])}日` : ''}`
+    : day
+      ? `月${Number(day[1])}日`
+      : needle
   const counts = new Map<string, number>()
   const parts = /^([0-9]{1,2})\/([0-9]{1,2})$/.exec(needle)
   const md = parts ? `${Number(parts[1])}/${Number(parts[2])}` : null
   const matches = entries.filter(
-    ({ key, md: day }) => !needle || day === md || key.some((value) => value.includes(needle)),
+    ({ key, md: shortDate, date }) =>
+      !needle ||
+      shortDate === md ||
+      searchKey(date).includes(dateNeedle) ||
+      key.some((value) => value.includes(needle)),
   )
   const visible = new Map<string, typeof entries>()
   for (const entry of matches) {
@@ -354,8 +365,8 @@ export const EXPORT_ERROR = {
 
 export function SessionDetailPage({ id }: { id: string }) {
   const env = useEnv()
-  // A confirmed deletion belongs to this page, even if its live read is retried.
   const dates = useSessionDates()
+  // A confirmed deletion belongs to this page, even if its live read is retried.
   const page = useMemo(() => ({ id, mounted: true }), [id])
   useLayoutEffect(() => {
     return () => {
