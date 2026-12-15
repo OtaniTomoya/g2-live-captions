@@ -326,8 +326,10 @@ function parseJsonObject(s: string): unknown {
   } catch {
     const a = s.indexOf('{')
     const b = s.lastIndexOf('}')
-    // Do not strip a second, truncated object as if it were trailing prose.
-    if (a < 0 || b <= a || s.lastIndexOf('{') > b) return undefined
+    // Allow surrounding prose, never extract one object from a broken array or a second unfinished block.
+    if (a < 0 || b <= a || s.slice(0, a).trimEnd().endsWith('[')) return undefined
+    const tail = s.slice(b + 1)
+    if (tail.includes('{') || tail.includes('[') || tail.includes('```')) return undefined
     s = s.slice(a, b + 1)
     try {
       return JSON.parse(s)
@@ -357,7 +359,7 @@ export function parseFold(raw: string): { summary: string; minutes: ParsedMinute
     // A preface may precede an empty fence, or the object may end just before the closing fence.
     const fence = raw.indexOf('```')
     if (fence >= 0 && (!withoutFence(raw.slice(fence)) || /```json\b/i.test(raw))) return undefined
-    if (/\bjson\s*[:：]$|\{\s*(?:"|$)/i.test(body)) return undefined
+    if (/\bjson\s*[:：]$|\{\s*(?:"|$)|\[$/i.test(body)) return undefined
   }
   const r = z.object({ summary: z.string() }).passthrough().safeParse(json)
   if (!r.success) return { summary: raw.trim(), minutes: [] }

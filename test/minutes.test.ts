@@ -155,10 +155,13 @@ describe('fold reply parsing (SPEC §18.2)', () => {
   it('accepts a complete object without the closing code fence, never a prefix of a broken reply', () => {
     expect(parseFold(`\`\`\`json\n${FOLD}`)).toEqual(parseFold(FOLD))
     expect(parseMinutes('{"minutes":[]}\n{"minutes":[')).toBeUndefined()
+    expect(parseMinutes('```json\n{"minutes":[]}\n```\n```json\n```')).toBeUndefined()
+    expect(parseMinutes('[{"minutes":[]},')).toBeUndefined()
   })
   it('M2: a leading placeholder is plain summary text', () => {
     const text = '{name} is the placeholder for the user display name.'
     expect(parseFold(text)).toEqual({ summary: text, minutes: [] })
+    expect(parseFold('[topic] later')).toEqual({ summary: '[topic] later', minutes: [] })
     const fenced = '```\n{name} was discussed.\n```'
     expect(parseFold(fenced)).toEqual({ summary: fenced, minutes: [] })
   })
@@ -261,6 +264,9 @@ describe('engine (SPEC §18.2)', () => {
     'Here is the result:\n{"sum',
     'Here is the result:\n{"language":"ja","summary":"cut',
     'Here is the result:\n{',
+    '```json\n{"summary":"a","minutes":[]}\n```\n```json\n```',
+    '[',
+    '[{"summary":"test"},',
     'Here is the JSON:\n',
     'Here is the JSON:\n```',
     'Here is the result:\n```',
