@@ -4377,3 +4377,12 @@ it('keeps history questions out of live accounting and refuses concurrent dispat
   expect(env.live()?.llmCalls).toBe(0)
   expect(env.transport.calls).toHaveLength(1)
 })
+it('excludes full deletion until the history request settles', async () => {
+  const { c } = setup()
+  const question = c.askHistory('練習', [], new AbortController().signal)
+  expect(c.holdStarts()).toBeNull()
+  await question
+  const release = c.holdStarts()
+  expect(release).toBeTypeOf('function')
+  release?.()
+})

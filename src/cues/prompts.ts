@@ -312,7 +312,7 @@ const MinuteWire = z.object({
   a: cut(MINUTE_ANSWER_MAX).optional(),
 })
 
-function withoutFence(raw: string): string {
+export function withoutFence(raw: string): string {
   return raw
     .trim()
     .replace(/^```(?:[ \t]*jsonc?)?\s*/i, '')

@@ -14,6 +14,8 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
   const [partial, setPartial] = useState(false)
   const [changed, setChanged] = useState(false)
   const [answer, setAnswer] = useState<HistoryAnswer | 'waiting' | null>(null)
+  const [spent, setSpent] = useState(false)
+  const latest = useRef(0)
   const busy = useRef(false)
   const request = useRef<AbortController | null>(null)
   const cancel = () => {
@@ -35,6 +37,7 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
     document.addEventListener('visibilitychange', hide)
     window.addEventListener('pagehide', cancel)
     return () => {
+      latest.current++
       off()
       request.current?.abort()
       document.removeEventListener('visibilitychange', hide)
@@ -46,6 +49,8 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
   async function submit(ask = false) {
     if (busy.current || disabled || !store.active() || document.hidden) return
     cancel()
+    const ticket = ++latest.current
+    setSpent(false)
     busy.current = true
     const controller = new AbortController()
     request.current = controller
@@ -88,14 +93,20 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
           }
           setAnswer('waiting')
           void api
-            .askHistory(query, result.candidates, signal)
+            .askHistory(query, result.candidates, signal, () => {
+              if (ticket === latest.current && store.active()) setSpent(true)
+            })
             .then((reply) => {
               if (!current()) return
               if (reply.stale) return stop('stale')
               busy.current = false
               setAnswer(reply)
             })
-            .catch(() => stop('failed'))
+            .catch(() => {
+              if (!current()) return
+              busy.current = false
+              setAnswer({ message: 'AIへの質問に失敗しました。検索結果を確認してください。' })
+            })
         },
         error: () => stop('failed'),
       })
@@ -131,6 +142,11 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
       {api.askHistory && (
         <Hint>
           「履歴に質問」は質問と発言を最大3件、クイック操作用のAIに送り、回答にあたる原文を表示します。クイック操作の最大トークンを使い、送信枠の確保で1日分の上限から1回を使います。会話サポートがオフのときは検索だけ行います。
+        </Hint>
+      )}
+      {spent && (
+        <Hint>
+          この質問で1日のAI利用回数を1回分使いました。中止しても回数は戻りません。再送にはさらに1回分必要です。
         </Hint>
       )}
       {tooLong && <WarnCard>500文字以内で入力してください。</WarnCard>}
@@ -170,6 +186,7 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
                 {answer.message}
               </ion-label>
             </ion-item>
+            {answer.sources && <Hint>後からの訂正を見落としている可能性があります。元の会話も確認してください。</Hint>}
             {answer.sources?.map((h, i) => (
               <ion-item
                 key={i}
@@ -185,6 +202,15 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
                     {new Date(h.at).toLocaleString('ja-JP', { timeZone: zone })} ・ {h.label}
                   </p>
                   <div style={{ whiteSpace: 'pre-wrap' }}>{excerpt(h)}</div>
+                  {h.following && (
+                    <>
+                      <p>
+                        直後の発言 ・ {new Date(h.following.at).toLocaleString('ja-JP', { timeZone: zone })} ・{' '}
+                        {h.following.label}
+                      </p>
+                      <div style={{ whiteSpace: 'pre-wrap' }}>{h.following.text}</div>
+                    </>
+                  )}
                 </ion-label>
               </ion-item>
             ))}

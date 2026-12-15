@@ -18,6 +18,7 @@ export interface Passage {
   score: number
   before?: string
   after?: string
+  following?: Pick<Passage, 'text' | 'at' | 'label'>
 }
 
 const normalize = (s: string) =>
@@ -120,10 +121,9 @@ async function* rows<T extends Entry>(table: EntityTable<T, 'id'>, sid: string, 
   }
 }
 const speaker = { self: '自分', other: '相手', unknown: '話者不明' }
-function adjacent(a: SegmentRow, b: SegmentRow, s: SessionRow) {
+function nearby(a: SegmentRow, b: SegmentRow, s: SessionRow) {
   return (
-    a.speaker !== 'unknown' &&
-    a.speaker === b.speaker &&
+    b.at >= a.at &&
     b.at - a.at <= 15000 &&
     !s.saveIncomplete &&
     (s.gaps.length < 100 || a.at > (s.gaps[0]?.to ?? Infinity)) &&
@@ -178,7 +178,7 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
         text: string,
         ids: number[],
         rank = score(text),
-        context: Pick<Passage, 'before' | 'after'> = {},
+        context: Pick<Passage, 'before' | 'after' | 'following'> = {},
       ) {
         if (!rank) return
         const inferred = kind === 'speech' && !score(text)
@@ -210,7 +210,9 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
       let before: Final | undefined
       let previous: Final | undefined
       let covered: Passage | undefined
-      function emit(row: Final, next?: Final) {
+      function emit(row: Final, next?: Final, separate?: Final) {
+        const following = separate && { text: separate.text, at: separate.at, label: speaker[separate.speaker] }
+        if (covered && following) covered.following = following
         if (covered && next) covered.after = next.text
         const rank = score(row.text, true)
         const pair = next ? `${row.text}\n${next.text}` : ''
@@ -237,13 +239,15 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
           add('speech', speaker[row.speaker], row.at, row.text, [row.id], rank, {
             ...(before ? { before: before.text } : {}),
             ...(next ? { after: next.text } : {}),
+            ...(following ? { following } : {}),
           })
         }
         covered = undefined
       }
       for await (const row of rows(db.segments, id, signal)) {
-        const linked = previous && adjacent(previous, row, s)
-        if (previous) emit(previous, linked ? row : undefined)
+        const close = previous && nearby(previous, row, s)
+        const linked = previous && close && previous.speaker !== 'unknown' && previous.speaker === row.speaker
+        if (previous) emit(previous, linked ? row : undefined, close && !linked ? row : undefined)
         before = linked ? previous : undefined
         previous = row
       }

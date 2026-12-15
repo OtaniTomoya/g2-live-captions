@@ -2,7 +2,9 @@
 
 Owner decision, 2026-12-15 (SPEC §20). All retained conversation records are automatically available across modes for this single-user app. No separate permission, selection, enrollment, approval queue or per-use prompt. This design supersedes earlier drafts requiring confirmed excerpts. Local lookup and extractive answers on the phone. Real model quality remains unevaluated.
 
-## Example
+## Target example (partial)
+
+Lexical selection can miss implicit promises and later corrections. Check adjacent speaker changes separately on the phone. Do not infer whether a new turn is a correction from keywords or numbers alone.
 
 A meeting records a Tuesday deadline. In a different mode the date changes to Thursday. When asked about the deadline, find both sources, show the correction as dated speech with a link to the original session and keep the earlier statement distinguishable as history. If the project or correction is ambiguous, show the dated evidence without guessing. Never generate suggested questions.
 

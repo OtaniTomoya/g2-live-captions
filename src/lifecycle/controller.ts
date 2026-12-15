@@ -420,6 +420,7 @@ export class LifecycleController implements AppController {
     if (
       this.startHolds ||
       this.backgroundCalls ||
+      this.askingHistory ||
       this.idleCloseError ||
       this.run ||
       this.finalizing ||
@@ -1808,7 +1809,12 @@ export class LifecycleController implements AppController {
   // ---- provider tests / 動作チェック -----------------------------------------------------
 
   private askingHistory = false
-  async askHistory(query: string, hits: Passage[], signal: AbortSignal): Promise<HistoryAnswer> {
+  async askHistory(
+    query: string,
+    hits: Passage[],
+    signal: AbortSignal,
+    onReserved?: () => void,
+  ): Promise<HistoryAnswer> {
     if (this.startHolds) return { message: REFUSAL.deleting }
     if (this.askingHistory || this.disposed) return { message: '質問を開始できませんでした。' }
     this.askingHistory = true
@@ -1824,6 +1830,7 @@ export class LifecycleController implements AppController {
         query,
         hits,
         AbortSignal.any([signal, this.startSignal]),
+        onReserved,
       )
     } finally {
       this.askingHistory = false

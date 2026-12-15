@@ -5,7 +5,7 @@ import { usageOn } from '../src/db'
 import { lookup } from '../src/history'
 import { answerHistory } from '../src/history-answer'
 import { StubTransport, session } from './helpers/lifecycle'
-import { $, click, harness, input, settle, top } from './helpers/ui'
+import { $, byText, click, harness, input, settle, top } from './helpers/ui'
 
 async function setup() {
   const h = await harness()
@@ -36,7 +36,7 @@ async function setup() {
   const hits = await find(query)
   const ask = () => answerHistory(cfg, query, hits, abort.signal)
   const count = async () => (await usageOn(db, 1000)).llmCalls
-  h.env.controller.askHistory = (q, s, signal) => answerHistory(cfg, q, s, signal)
+  h.env.controller.askHistory = (q, s, signal, reserved) => answerHistory(cfg, q, s, signal, reserved)
   async function open() {
     h.env.nav.selectTab('sessions')
     await settle()
@@ -62,18 +62,22 @@ it('answers using only numbered speech across modes and charges the day, never t
   expect((await db.sessions.get('b'))?.llmCalls).toBe(0)
   expect(await db.cues.count()).toBe(1)
 })
-it.each(['{"sources":[]}', '{"sources":[3]}', '{"sources":[1,1]}', '{"sources":[1],"text":"捏造"}', '捏造'])(
-  'never displays model prose or invalid citations %s',
-  async (raw) => {
-    const { ask, transport, count } = await setup()
-    transport.replies.push(raw)
-    const answer = await ask()
-    expect(answer.sources).toBeUndefined()
-    expect(answer.message).not.toContain('捏造')
-    expect(await count()).toBe(1)
-    expect(transport.calls).toHaveLength(1)
-  },
-)
+it.each([
+  '```json\n{"sources":[1]}',
+  '{"sources":[]}',
+  '{"sources":[3]}',
+  '{"sources":[1,1]}',
+  '{"sources":[1],"text":"捏造"}',
+  '捏造',
+])('never displays model prose or invalid citations %s', async (raw) => {
+  const { ask, transport, count } = await setup()
+  transport.replies.push(raw)
+  const answer = await ask()
+  expect(answer.sources).toBeUndefined()
+  expect(answer.message).not.toContain('捏造')
+  expect(await count()).toBe(1)
+  expect(transport.calls).toHaveLength(1)
+})
 it('keeps results local when unsupported or too broad, partial, inferred or metadata-only', async () => {
   const { cfg, ask, transport, count, find, query, hits, store, abort } = await setup()
   for (const local of [
@@ -144,6 +148,7 @@ it('cancels a pending question across settings changes and refuses a late reply'
   await settle()
   expect(top().textContent).not.toContain('木曜日')
   expect(top().textContent).toContain('変更')
+  expect(top().textContent).toContain('1日のAI利用回数を1回分使いました')
 })
 it('rolls back cancellation during usage write and keeps a committed slot when cancelled afterwards', async () => {
   const h = await setup()
@@ -243,4 +248,53 @@ it('cancels an outstanding question before opening an original conversation', as
   await click(row)
   expect(call.mock.calls[0]?.[1].aborted).toBe(true)
   release()
+})
+it('shows an adjacent correction separately on the phone, accepting fenced JSON', async () => {
+  const { db, open, transport } = await setup()
+  await db.segments.add({ sessionId: 'a', at: 2, speaker: 'self', text: 'やっぱり木曜にしましょう' })
+  transport.replies.push('```json\n{"sources":[1]}\n```')
+  await open()
+  await click($('[data-testid=history-ask]'))
+  await vi.waitFor(() => expect($('[data-testid=history-answer]').textContent).toContain('やっぱり木曜'))
+  const text = $('[data-testid=history-answer]').textContent
+  expect(text).toContain('後からの訂正')
+  expect(text).toMatch(/相手.*火曜日.*直後の発言.*自分/)
+  expect(transport.calls[0]?.user).not.toContain('やっぱり木曜')
+})
+it('reports the spent slot when a question is cancelled', async () => {
+  const { open, transport } = await setup()
+  await open()
+  const call = vi
+    .spyOn(transport, 'complete')
+    .mockImplementation(
+      async (_, signal) =>
+        new Promise<string>((_, reject) => signal.addEventListener('abort', () => reject(new Error()))),
+    )
+  await click($('[data-testid=history-ask]'))
+  await vi.waitFor(() => expect(call).toHaveBeenCalledOnce())
+  await click(byText('質問を中止', 'ion-button'))
+  expect(top().textContent).toContain('1日のAI利用回数を1回分使いました')
+})
+it('explains effort rejection without retrying', async () => {
+  const { open, transport, count } = await setup()
+  const call = vi.spyOn(transport, 'complete').mockImplementation(async (req) => {
+    req.onHistoryEffortRejected?.()
+    throw new Error('private')
+  })
+  await open()
+  await click($('[data-testid=history-ask]'))
+  await vi.waitFor(() => expect($('[data-testid=history-answer]').textContent).toContain('再起動かデータの全削除まで'))
+  expect(call).toHaveBeenCalledOnce()
+  expect(await count()).toBe(1)
+})
+it('keeps local results and identifies a failed question', async () => {
+  const { open, env } = await setup()
+  env.controller.askHistory = async () => {
+    throw new Error('private')
+  }
+  await open()
+  await click($('[data-testid=history-ask]'))
+  await vi.waitFor(() => expect($('[data-testid=history-answer]').textContent).toContain('AIへの質問に失敗'))
+  expect($('[data-testid=history-results]').textContent).toContain('木曜日')
+  expect(top().textContent).not.toContain('private')
 })

@@ -170,7 +170,7 @@ export interface AppController {
   /** Mid-session mic switch (restarts audio only). */
   setMic(source: MicSource): Promise<void>
   retryMic(): Promise<void>
-  askHistory?(query: string, hits: Passage[], signal: AbortSignal): Promise<HistoryAnswer>
+  askHistory?(query: string, hits: Passage[], signal: AbortSignal, onReserved?: () => void): Promise<HistoryAnswer>
   testLlm(record: LlmRecord): Promise<TestResult>
   testStt(record: SttRecord): Promise<TestResult>
   runSelfCheck(): Promise<void>

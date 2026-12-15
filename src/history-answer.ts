@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type { Settings } from './config'
+import { withoutFence } from './cues/prompts'
 import { type AppDB, takeDailyCall } from './db'
 import { currentSources, eligibleSpeech, type Passage } from './history'
 import { LLM_FAILURE_MESSAGE } from './llm/check'
@@ -26,6 +27,7 @@ export async function answerHistory(
   question: string,
   hits: Passage[],
   signal: AbortSignal,
+  onReserved?: () => void,
 ): Promise<HistoryAnswer> {
   const initial = getSettings()
   const query = question.trim()
@@ -57,6 +59,7 @@ export async function answerHistory(
     })
     if (!slot.ok) return { message: LLM_FAILURE_MESSAGE.cap }
     reserved = true
+    onReserved?.()
     if (!(await valid())) return changed
     const raw = await transport.complete(
       {
@@ -74,7 +77,9 @@ export async function answerHistory(
       signal,
     )
     if (!(await valid())) return changed
-    const parsed = schema.safeParse(JSON.parse(raw))
+    const body = raw.trim()
+    if (body.startsWith('```') !== body.endsWith('```')) throw new LlmError('invalid')
+    const parsed = schema.safeParse(JSON.parse(withoutFence(body)))
     if (!parsed.success) throw new LlmError('invalid')
     const ids = parsed.data.sources
     if (!ids.length) return { message: '保存された発言からは回答を特定できませんでした。' }
