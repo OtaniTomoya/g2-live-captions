@@ -158,9 +158,10 @@ describe('fold reply parsing (SPEC §18.2)', () => {
     expect(parseMinutes('```json\n{"minutes":[]}\n```\n```json\n```')).toBeUndefined()
     expect(parseMinutes('[{"minutes":[]},')).toBeUndefined()
     expect(parseMinutes('["title",{"minutes":[]},')).toBeUndefined()
+    expect(parseMinutes('["Use ] to close",{"minutes":[]},')).toBeUndefined()
   })
-  it('accepts one complete fenced object surrounded by prose', () => {
-    const result = `Result:\n\`\`\`json\n${FOLD}\n\`\`\`\nDone.`
+  it.each(['json', ' json', '\tJSON'])('accepts one complete fenced object surrounded by prose (%s)', (tag) => {
+    const result = `Result:\n\`\`\`${tag}\n${FOLD}\n\`\`\`\nDone.`
     expect(parseFold(result)).toEqual(parseFold(FOLD))
     expect(parseMinutes(result)).toEqual(parseMinutes(FOLD))
   })
@@ -281,6 +282,8 @@ describe('engine (SPEC §18.2)', () => {
     '[',
     '[{"summary":"test"},',
     '[null,{"summary":"s","minutes":[]},',
+    '["Use ] to close",{"summary":"s","minutes":[]},',
+    '``` json\nplain unfinished',
     '以下がJSONです：',
     '以下が結果です：\n```',
     'JSON：',
