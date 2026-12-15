@@ -14,6 +14,7 @@ export interface Passage {
   text: string
   kind: 'speech' | 'metadata' | 'summary' | 'minute' | 'hint'
   ids: number[]
+  inferred: boolean
   score: number
   before?: string
   after?: string
@@ -77,14 +78,14 @@ function matcher(query: string) {
   return (value: string, speech = false) => {
     const text = normalize(value)
     const direct = rank(text)
-    if (!speech || !identifiers.size || direct >= 0.9) return direct
+    if (!speech || !identifiers.size || direct > 0) return direct
     // Preserve word boundaries. Only bridge two entire runs named by this query.
     const raw = value.normalize('NFKC').toLowerCase()
     let previous: RegExpExecArray | undefined
     let joined = ''
     let cursor = 0
     for (const run of raw.matchAll(/[a-z0-9]+/gu)) {
-      if (previous && identifiers.has(previous[0] + run[0])) {
+      if (previous && previous[0].length + run[0].length >= 3 && identifiers.has(previous[0] + run[0])) {
         const end = previous.index + previous[0].length
         if (/^(?:[ \t]+|[.,。、!?]?[ \t]*\n[ \t]*)$/u.test(raw.slice(end, run.index))) {
           joined += raw.slice(cursor, end)
@@ -97,7 +98,7 @@ function matcher(query: string) {
     }
     if (!cursor) return direct
     joined += raw.slice(cursor)
-    return Math.max(direct, 0.9 * rank(normalize(joined)))
+    return rank(normalize(joined))
   }
 }
 
@@ -177,9 +178,14 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
         context: Pick<Passage, 'before' | 'after'> = {},
       ) {
         if (!rank) return
-        hits.push({ gaps: gapKey, source, kind, label, at, text, ids, score: rank, ...context })
+        const inferred = kind === 'speech' && !score(text)
+        hits.push({ inferred, gaps: gapKey, source, kind, label, at, text, ids, score: rank, ...context })
         hits.sort(
-          (a, b) => b.score - a.score || Number(b.kind === 'speech') - Number(a.kind === 'speech') || b.at - a.at,
+          (a, b) =>
+            Number(a.inferred) - Number(b.inferred) ||
+            b.score - a.score ||
+            Number(b.kind === 'speech') - Number(a.kind === 'speech') ||
+            b.at - a.at,
         )
         if (hits.length > 50) hits.pop()
       }
@@ -201,7 +207,13 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
         const rank = score(row.text, true)
         const pair = next ? `${row.text}\n${next.text}` : ''
         const combined = next ? score(pair, true) : 0
-        if (next && combined > rank && combined > score(next.text, true)) {
+        if (
+          next &&
+          combined &&
+          (score(pair)
+            ? combined > score(row.text) && combined > score(next.text)
+            : combined > rank && combined > score(next.text, true))
+        ) {
           add('speech', speaker[row.speaker], row.at, pair, [row.id, next.id], combined)
           covered = true
           return

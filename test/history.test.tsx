@@ -365,3 +365,20 @@ it('avoids linking finals before a full gap log but still searches both sides', 
   expect((await find('AB12')).map((h) => h.at)).toEqual([300])
   expect((await find('AB')).map((h) => h.at)).toContain(1)
 })
+it('puts inferred identifiers below direct partial matches and labels the inference', async () => {
+  const { db, find } = await enter()
+  await db.segments.bulkAdd([
+    { sessionId: 'A', at: 100000, speaker: 'self', text: '納期を出しました' },
+    { sessionId: 'D', at: 200000, speaker: 'self', text: 'ビタミンB 2回分、AB1 2人' },
+    { sessionId: 'C', at: 300000, speaker: 'self', text: 'B2の資料、AB12' },
+  ])
+  expect((await find('B2')).map((h) => h.source.id)).toEqual(['C'])
+  const hits = await find('AB12 納期')
+  expect(hits.map((h) => h.source.id)).toEqual(['C', 'A', 'D'])
+  await input($('[data-testid=history-query]'), 'AB12')
+  await click($('[data-testid=history-submit]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('ビタミンB'))
+  const items = Array.from($('[data-testid=history-results]').querySelectorAll('ion-item'))
+  expect(items[0]?.textContent).not.toContain('推定')
+  expect(items[1]?.textContent).toContain('推定')
+})

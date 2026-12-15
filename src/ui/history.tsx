@@ -126,7 +126,7 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
           <>
             <Hint>関連度順に最大50件を表示します。日時は端末の時間帯です。新しい記録は再検索すると反映されます。</Hint>
             <ion-list inset={true} data-testid="history-results">
-              {view.map(({ source: s, label, at, text, kind, ids, before, after, gaps }) => (
+              {view.map(({ source: s, label, at, text, kind, ids, before, after, gaps, inferred }) => (
                 <ion-item
                   key={JSON.stringify([s.id, kind, ids])}
                   button={s.endedAt !== null}
@@ -140,6 +140,7 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
                     <p>
                       {new Date(at).toLocaleString('ja-JP', { timeZone: zone })} ・ {label}
                     </p>
+                    {inferred && <p>英数字をつなげて推定した候補です</p>}
                     {s.endedAt === null && <p>終了前の記録</p>}
                     {s.saveIncomplete && <p>保存できなかった記録があります</p>}
                     {s.endMinutesLimited && <p>議事録に抜けがあります</p>}
