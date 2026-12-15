@@ -13,7 +13,7 @@ import {
 } from '../src/db'
 import { CAPTIONS_ONLY_ID, newCustomMode } from '../src/modes'
 import { STATUS_TEXT } from '../src/status'
-import { fmtClock, fmtCost, PARAGRAPH_CHARS, sessionText, toTurns, transcriptItems } from '../src/ui/format'
+import { fmtClock, fmtCost, fmtTime, PARAGRAPH_CHARS, sessionText, toTurns, transcriptItems } from '../src/ui/format'
 import { startFromPhone } from '../src/ui/home'
 import { EXPORT_ERROR } from '../src/ui/sessions'
 import { ExpiredScreen } from '../src/ui/store'
@@ -36,6 +36,31 @@ describe('format', () => {
     expect(turns[0]?.paragraphs).toEqual(['こんにちは。元気ですか？'])
     expect(turns[2]?.paragraphs).toEqual([long, '次の段落。', '間が空いた。'])
     expect(toTurns([seg(0, 'other', 'hello'), seg(1, 'other', 'world')])[0]?.paragraphs).toEqual(['hello world'])
+  })
+  it('groups nearby unknowns visually without merging speech, crossing gaps or hiding assignments', () => {
+    const rows = [0, 2000, 3000, 3500, 33500, 34000].map((at, i) => ({
+      ...seg(at, 'unknown', '発言' + i),
+      sessionId: 's',
+    }))
+    const gaps = [{ from: 2400, to: 2600 }]
+    const items = transcriptItems(rows, gaps)
+    expect(items.map((t) => t.kind)).toEqual(['turn', 'gap', 'turn', 'turn'])
+    expect(items[0]).toMatchObject({
+      label: '話者不明（同一人物とは限りません）',
+      paragraphs: [fmtTime(0) + '　発言0', fmtTime(2000) + '　発言1'],
+    })
+    const text = sessionText(
+      { modeName: '会話', startedAt: 0, endedAt: 40000, costUsd: null, gaps } as unknown as SessionRow,
+      rows,
+      [],
+    )
+    expect(text.match(/話者不明/g)).toHaveLength(3)
+    expect(text).not.toContain('発言0発言1')
+    const three = rows.slice(0, 3)
+    expect(transcriptItems(three, [])).toHaveLength(1)
+    const assigned = three.map((r, i) => (i === 1 ? { ...r, participantId: 'one' } : r))
+    expect(transcriptItems(assigned, [], [{ id: 'one', name: '司会' }])).toHaveLength(3)
+    expect(transcriptItems([seg(0, 'unknown', '発言'), seg(1, 'other', '返答')], [])).toHaveLength(2)
   })
   it('saved transcript: a recording gap between segments cuts the turn and shows as its own item (SPEC §10)', () => {
     const items = transcriptItems(
@@ -1068,7 +1093,7 @@ describe('session export (SPEC §11, Q14)', () => {
     await vi.waitFor(() => expect($('[data-assign="0"]').textContent).toContain('記録係'))
     expect($('[data-text="0"]').getAttribute('value')).toBe('訂正予定')
     await storage.deleteSession(h.db, 's1')
-    await vi.waitFor(() => expect(top().textContent).toContain('会話がありません'))
+    await vi.waitFor(() => expect(top().textContent).toContain('この会話は見つかりません。'))
     expect(top().querySelector('[data-text]')).toBeNull()
   })
   it('never reports a competing edit while leaving after a successful save', async () => {

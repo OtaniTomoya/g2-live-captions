@@ -1275,6 +1275,7 @@ describe('session retry limits', () => {
       expect(restored.live()).toMatchObject({ saveIncomplete: lost, saveFailed: false })
       if (lost) expect(restored.live()?.statusLine).toContain(STATUS_TEXT.saveIncomplete)
       expect(await done(restored.c.end())).toBe(lost ? 'incomplete' : undefined)
+      expect(restored.c.getState().lastSavedId).toBe(lost ? null : id)
       expect((await env.db.sessions.get(id))?.saveIncomplete).toBe(lost || undefined)
       await advance(100)
       const status = () => restored.fb.texts.filter((t) => t.id === CONTAINER_ID.status).at(-1)?.content
@@ -2243,6 +2244,7 @@ describe('finalization', () => {
     env.fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
     await settle()
     expect(env.live()).toBeNull()
+    expect(env.c.getState().lastSavedId).toBe(id)
     expect((await env.db.sessions.get(id))?.endedAt).not.toBeNull()
     env.fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
     await settle()
@@ -2269,6 +2271,7 @@ describe('finalization', () => {
     expect(env.live()).toBeNull()
     row = await env.db.sessions.get(id)
     expect(row?.endedAt).not.toBeNull()
+    expect(env.c.getState().lastSavedId).toBeNull()
     expect(onFinalized).toHaveBeenCalledTimes(1)
   })
 
@@ -2297,6 +2300,7 @@ describe('finalization', () => {
     const env = setup()
     await startPhone(env)
     await done(env.c.end())
+    expect(env.c.getState().lastSavedId).toBeNull()
     expect(await env.db.sessions.count()).toBe(0)
   })
 
@@ -2333,6 +2337,7 @@ describe('finalization', () => {
     vi.spyOn(env.fb.bridge, 'shutDownPageContainer').mockRejectedValueOnce(new Error('private bridge response'))
     env.fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
     await settle()
+    expect(env.c.getState().lastSavedId).toBeNull()
     expect(env.c.getState().log.filter((l) => l.source === 'lens')).toMatchObject([{ text: 'exitApp failed' }])
   })
 
@@ -3288,6 +3293,7 @@ describe('provider tests and self-check', () => {
     expect(env.transport.calls).toHaveLength(0)
     expect(await env.db.usage.count()).toBe(0)
     await finish(env.c.retryMic())
+    expect(env.c.getState().lastSavedId).toBeNull()
     expect(env.c.getState().micCloseError).toBe(false)
     expect(lastAudio(env)?.open).toBe(false)
     expect(env.transport.calls).toHaveLength(0)

@@ -446,3 +446,17 @@ it('uses corrected speech, preserving speaker boundaries and keeping participant
   expect(reply.sources?.[0]?.label).toContain('一人目')
   expect(JSON.parse(transport.calls[0]!.user).passages).toEqual([{ id: 1, text: '校正会の期限は水曜' }])
 })
+it('finds a name without spending a request and hides it after removal', async () => {
+  const { db, open, transport, count } = await setup()
+  const name = '司会担当'
+  const participantId = crypto.randomUUID()
+  await db.sessions.update('a', { participants: [{ id: participantId, name }], transcriptRevision: 1 })
+  await open()
+  await input($('[data-testid=history-query]'), name)
+  await click($('[data-testid=history-ask]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('話者1・司会担当'))
+  expect(transport.calls).toHaveLength(0)
+  expect(await count()).toBe(0)
+  await db.sessions.update('a', { participants: [], transcriptRevision: 2 })
+  await vi.waitFor(() => expect(top().textContent).not.toContain('話者1・司会担当'))
+})

@@ -25,6 +25,7 @@ export const SPEAKER_LABEL: Readonly<Record<Speaker, string>> = { self: '自分'
 const who = (s: Speaker): 'self' | 'other' => (s === 'self' ? 'self' : 'other')
 
 export interface Turn {
+  readonly timedParagraphs?: boolean
   readonly label?: string
   readonly speaker: 'self' | 'other'
   readonly at: number
@@ -76,6 +77,18 @@ export function transcriptItems(
   const flush = () => {
     const first = chunk[0]
     if (!first) return
+    if (!first.participantId && first.speaker === 'unknown' && chunk.length > 1) {
+      out.push({
+        kind: 'turn',
+        speaker: 'other',
+        at: first.at,
+        label: '話者不明（同一人物とは限りません）',
+        timedParagraphs: true,
+        paragraphs: chunk.map((row) => fmtTime(row.at) + '　' + row.text.trim()),
+      })
+      chunk = []
+      return
+    }
     const label =
       participantLabel(people, first.participantId) ?? (first.speaker === 'unknown' ? '話者不明' : undefined)
     for (const t of toTurns(chunk)) out.push({ kind: 'turn', ...t, ...(label ? { label } : {}) })
@@ -94,7 +107,8 @@ export function transcriptItems(
     if (
       prev &&
       (prev.participantId !== s.participantId ||
-        (!s.participantId && (s.speaker === 'unknown' || prev.speaker !== s.speaker)))
+        (!s.participantId &&
+          (prev.speaker !== s.speaker || (s.speaker === 'unknown' && s.at - prev.at >= PARAGRAPH_GAP_MS))))
     )
       flush()
     chunk.push(s)
@@ -211,7 +225,7 @@ function transcriptLines(s: SessionRow, segments: readonly SegmentRow[]) {
       lines.push(`―― ${gapText(t)} ――`, '')
       continue
     }
-    lines.push(`${t.label ?? SPEAKER_LABEL[t.speaker]}（${fmtTime(t.at)}）`)
+    lines.push(t.timedParagraphs && t.label ? t.label : `${t.label ?? SPEAKER_LABEL[t.speaker]}（${fmtTime(t.at)}）`)
     for (const p of t.paragraphs) lines.push(p)
     lines.push('')
   }

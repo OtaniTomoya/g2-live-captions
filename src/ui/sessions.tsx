@@ -946,10 +946,11 @@ export function SessionDetailPage({ id }: { id: string }) {
               ) : (
                 <div class={`turn ${t.speaker}`} key={`${t.at}-${t.speaker}`}>
                   <div class="turn-head">
-                    {t.label ?? SPEAKER_LABEL[t.speaker]}　{fmtTime(t.at)}
+                    {t.label ?? SPEAKER_LABEL[t.speaker]}
+                    {!t.timedParagraphs && '　' + fmtTime(t.at)}
                   </div>
-                  {t.paragraphs.map((p) => (
-                    <p key={p}>{p}</p>
+                  {t.paragraphs.map((p, index) => (
+                    <p key={`${index}-${p}`}>{p}</p>
                   ))}
                 </div>
               ),
@@ -1012,9 +1013,9 @@ export function TranscriptEditor({ id }: { id: string }) {
         <ion-list inset={true}>
           <ion-item>
             {view === 'loading'
-              ? '読み込み中…'
+              ? '会話を読み込んでいます…'
               : view === 'missing'
-                ? '会話がありません。'
+                ? 'この会話は見つかりません。'
                 : '会話を読み込めませんでした。'}
           </ion-item>
           {view === 'failed' && (
