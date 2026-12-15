@@ -409,6 +409,45 @@ describe('start', () => {
 })
 
 describe('pause / resume / background', () => {
+  it.each([false, true])('settings wait for the resume checkpoint and page (paused again: %s)', async (cancel) => {
+    const before = setup()
+    await startPhone(before)
+    await done(before.c.pause())
+    await done(before.c.dispose())
+    const env = setup({ db: before.db, holdPage: true })
+    await done(env.c.init())
+    const settings = env.settings()
+    const stt = activeStt(settings)
+    if (!stt) throw new Error('missing STT')
+    let release = () => {}
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    const update = env.db.sessions.update.bind(env.db.sessions)
+    const write = vi
+      .spyOn(env.db.sessions, 'update')
+      .mockImplementationOnce(((id: string, patch: never) => gate.then(() => update(id, patch))) as never)
+    let returned = false
+    const resume = env.c.resume().then(() => {
+      returned = true
+    })
+    await settle()
+    expect.soft(write).toHaveBeenCalledOnce()
+    env.setSettings(putRecord({ ...settings, mic: 'glasses' }, 'stt', { ...stt, model: 'nova-2' }))
+    await settle()
+    expect.soft(env.stts).toHaveLength(0)
+    const pause = cancel ? env.c.pause() : undefined
+    release()
+    await settle()
+    // A cancelled resume no longer depends on the glasses page becoming available.
+    expect.soft(returned).toBe(cancel)
+    expect.soft(env.stts).toHaveLength(0)
+    expect.soft(env.fb.audio.some((a) => a.open)).toBe(false)
+    env.fb.releasePage()
+    await done(Promise.all([resume, pause]))
+    expect(env.live()?.phase).toBe(cancel ? 'paused' : 'live')
+    expect(env.stts.map((s) => s.record.model)).toEqual(cancel ? [] : ['nova-2'])
+    expect(env.fb.audio.filter((a) => a.open).map((a) => a.source)).toEqual(cancel ? [] : ['glasses'])
+  })
+
   it.each([
     ['conversation', CONTAINER_ID.strip],
     [CAPTIONS_ONLY_ID, CONTAINER_ID.captions],
