@@ -1,6 +1,6 @@
 # Personal memory for conversation support
 
-Owner decision, 2026-12-15 (SPEC §20). All retained conversation records are automatically available across modes for this single-user app. No separate permission, selection, enrollment, approval queue or per-use prompt. This design supersedes earlier drafts requiring confirmed excerpts. Design only. No runtime change or deployment.
+Owner decision, 2026-12-15 (SPEC §20). All retained conversation records are automatically available across modes for this single-user app. No separate permission, selection, enrollment, approval queue or per-use prompt. This design supersedes earlier drafts requiring confirmed excerpts. Local lookup first. Answer generation and the evaluation of model quality remain planned.
 
 ## Example
 

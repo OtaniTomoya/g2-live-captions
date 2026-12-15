@@ -23,6 +23,7 @@ import {
   sessionText,
   transcriptItems,
 } from './format'
+import { HistoryPage } from './history'
 import { MinuteList } from './live'
 import { ExpiredScreen } from './store'
 
@@ -40,6 +41,16 @@ export function SessionsPage() {
   }, [])
   return (
     <Page title="会話" large={true}>
+      <ion-list inset={true}>
+        <ion-item
+          button={true}
+          detail={true}
+          data-testid="history-open"
+          onClick={() => env.nav.push(<HistoryPage open={(id) => env.nav.push(<SessionDetailPage id={id} />)} />)}
+        >
+          <ion-label>履歴を検索</ion-label>
+        </ion-item>
+      </ion-list>
       {sessions === null ? (
         <WarnCard
           action={
