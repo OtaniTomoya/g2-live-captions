@@ -312,8 +312,10 @@ describe('live session view', () => {
 
   it('marks a slow start and keeps support actions disabled until live', async () => {
     const h = await live()
-    h.controller.patchLive({ phase: 'starting' })
+    h.controller.patchLive({ phase: 'starting', statusLine: '会話' })
     await settle()
+    expect($('[data-testid="lens-status"]').textContent).toContain('開始中')
+    expect($('[data-testid="lens-status"]').textContent).toContain('会話')
     expect(disabled($('[data-action="summary"]'))).toBe(true)
     expect(disabled($('[data-testid="quick-actions"] ion-chip'))).toBe(true)
     await click($('[data-testid="minimize"]'))

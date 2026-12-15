@@ -327,11 +327,10 @@ export function LivePage() {
       }
     >
       <div class="lens" data-testid="lens-status">
+        {live.phase === 'starting' ? <div>開始中</div> : null}
         <div class="lens-row">
           <span class={`live-dot${paused ? ' paused' : ''}`} />
-          <div class={`lens-status grow ${live.statusSeverity ?? ''}`}>
-            {live.statusLine || (live.phase === 'starting' ? '開始中' : '　')}
-          </div>
+          <div class={`lens-status grow ${live.statusSeverity ?? ''}`}>{live.statusLine || '　'}</div>
         </div>
       </div>
       <SaveWarning live={live} />
