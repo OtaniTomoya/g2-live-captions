@@ -9,6 +9,7 @@ import { fmtClock, fmtDateTime } from './format'
 import { endFromPhone, LivePage, MinutesWarning, SaveWarning, switchMic } from './live'
 import { TranscriptEditor } from './sessions'
 import { MODE_REMOVED } from './store'
+import { TasksPage } from './tasks'
 
 /** ホーム (SPEC §11, I-098a/c, I-099, I-134a). */
 
@@ -384,6 +385,11 @@ export function HomePage() {
             字幕のみで開始
             <p>AIを使わず字幕だけを表示します。記録は残りません</p>
           </ion-label>
+        </ion-item>
+      </ion-list>
+      <ion-list inset={true}>
+        <ion-item button={true} detail={true} data-testid="tasks" onClick={() => env.nav.push(<TasksPage />)}>
+          やること
         </ion-item>
       </ion-list>
       {issues.length > 0 ? (

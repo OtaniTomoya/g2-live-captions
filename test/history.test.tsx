@@ -2,7 +2,8 @@
 import 'fake-indexeddb/auto'
 import Dexie from 'dexie'
 import { describe, expect, it, vi } from 'vitest'
-import { currentSources, lookup } from '../src/history'
+import { AppDB } from '../src/db'
+import { currentSources, eligibleSpeech, lookup } from '../src/history'
 import { session } from './helpers/lifecycle'
 import { $, click, harness, input, settle, top } from './helpers/ui'
 
@@ -381,4 +382,29 @@ it('puts inferred identifiers below direct partial matches and labels the infere
   const items = Array.from($('[data-testid=history-results]').querySelectorAll('ion-item'))
   expect(items[0]?.textContent).not.toContain('推定')
   expect(items[1]?.textContent).toContain('推定')
+})
+it('searches retained tasks without treating them as speech, then invalidates edits and deletion', async () => {
+  const db = new AppDB('retained-tasks')
+  try {
+    const abort = new AbortController()
+    const query = '橙色の表紙'
+    const find = () => lookup(db, query, abort.signal)
+    const draft = { title: query, category: '勉強' as const, urgent: false, due: null, revision: 1, createdAt: 1000 }
+    const states = ['open', 'done', 'dismissed', 'dismissedDone'] as const
+    await db.tasks.bulkAdd(states.map((status) => ({ ...draft, id: status, status })))
+    const { hits, candidates } = await find()
+    expect(hits.map((h) => h.kind)).toEqual(states.map(() => 'task'))
+    expect(candidates).toEqual([])
+    expect(hits.some(eligibleSpeech)).toBe(false)
+    expect(await currentSources(db, hits)).toHaveLength(4)
+    await db.tasks.update('done', { revision: 2, title: '確認済み' })
+    await db.tasks.delete('open')
+    expect(await currentSources(db, hits)).toHaveLength(2)
+    expect((await find()).hits).toHaveLength(2)
+    await db.deletion.put({ scope: 'all', id: 'retry' })
+    expect(await currentSources(db, hits)).toBeNull()
+    await expect(find()).rejects.toThrow()
+  } finally {
+    await db.delete()
+  }
 })

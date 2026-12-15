@@ -29,7 +29,15 @@ const CUE_STATES: readonly { value: UiCueState; label: string }[] = [
 ]
 
 /** Minutes (SPEC §18.4): oldest first, append-only; shared by the live view and 会話 detail. */
-export function MinuteList({ items, empty }: { items: readonly MinuteLike[]; empty: string }) {
+export function MinuteList({
+  items,
+  empty,
+  actions,
+}: {
+  actions?: (index: number) => import('preact').ComponentChildren
+  items: readonly MinuteLike[]
+  empty: string
+}) {
   if (items.length === 0) return <div class="empty">{empty}</div>
   return (
     <ion-list inset={true} data-testid="minute-list">
@@ -47,6 +55,7 @@ export function MinuteList({ items, empty }: { items: readonly MinuteLike[]; emp
                 {m.answer || MINUTE_UNANSWERED}
               </div>
             ) : null}
+            {m.kind === 'todo' && actions?.(i)}
           </ion-label>
         </ion-item>
       ))}

@@ -11,6 +11,7 @@ import {
   validSessionTitle,
 } from '../db'
 import type { Format } from '../documents'
+import type { TaskRow } from '../tasks'
 import { evChecked, evValue, Page, StorageWarning, useLocalZone, WarnCard } from './common'
 import { useData, useEnv } from './env'
 import { useFolders } from './folders'
@@ -32,6 +33,7 @@ import {
 import { HistoryPage } from './history'
 import { MinuteList } from './live'
 import { ExpiredScreen } from './store'
+import { ActionControls } from './tasks'
 import { TranscriptDraft } from './transcript-edit'
 
 /** 会話 tab (SPEC §11, I-147, I-152). */
@@ -383,7 +385,7 @@ function SessionTitle({ session, read }: { session: SessionRow; read: Read }) {
   )
 }
 
-type Detail = { session: SessionRow; segments: SegmentRow[]; cues: CueRow[]; minutes: MinuteRow[] }
+type Detail = { session: SessionRow; segments: SegmentRow[]; cues: CueRow[]; minutes: MinuteRow[]; tasks: TaskRow[] }
 type Read = { latest: Detail | null }
 type DetailView = 'loading' | 'failed' | 'missing' | { detail: Detail; read: Read }
 
@@ -747,6 +749,7 @@ export function SessionDetailPage({ id }: { id: string }) {
   const { read, detail } = view
   const { session: s, segments, cues, minutes } = detail
   const support = s.state.ai?.showSupport !== false || cues.length > 0
+  const byMinute = new Map(detail.tasks.map((t) => [t.minuteId, t]))
   const minutesVisible = s.state.ai?.showMinutes !== false || minutes.length > 0
 
   const canNotify = (token: symbol) =>
@@ -811,7 +814,7 @@ export function SessionDetailPage({ id }: { id: string }) {
     if (!read.latest) return
     const ok = await env.overlays.confirm({
       header: 'この会話を削除しますか',
-      message: '文字起こし・キュー・議事録が削除されます。元に戻せません。',
+      message: '文字起こし・キュー・議事録と、この会話から追加したやることが削除されます。元に戻せません。',
       confirm: '削除',
       destructive: true,
     })
@@ -962,7 +965,11 @@ export function SessionDetailPage({ id }: { id: string }) {
           </div>
         )
       ) : tab === 'minutes' ? (
-        <MinuteList items={minutes} empty="議事録はありません" />
+        <MinuteList
+          items={minutes}
+          empty="議事録はありません"
+          actions={(i) => <ActionControls minute={minutes[i]} task={byMinute.get(minutes[i]?.id)} />}
+        />
       ) : cues.length === 0 ? (
         <div class="empty">キューはありません。</div>
       ) : (
