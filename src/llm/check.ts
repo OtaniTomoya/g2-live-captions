@@ -37,12 +37,20 @@ export async function reserveCheck(
   now: () => number,
   cap: () => number,
   signal?: AbortSignal,
+  unavailable?: () => string | null,
 ): Promise<string | null> {
+  let refused: string | null = null
   try {
-    const { ok } = await takeDailyCall(db, now, cap, signal)
+    const { ok } = await takeDailyCall(db, now, cap, signal, {
+      validate: () => {
+        refused = unavailable?.() ?? null
+        if (refused) throw new Error('check cancelled')
+      },
+    })
     if (signal?.aborted) return LLM_FAILURE_MESSAGE.aborted
     return ok ? null : LLM_FAILURE_MESSAGE.cap
   } catch {
+    if (refused) return refused
     return signal?.aborted
       ? LLM_FAILURE_MESSAGE.aborted
       : 'AIの利用回数を記録できないため、送信を中止しました。時間をおいて再試行してください'

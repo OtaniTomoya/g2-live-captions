@@ -480,6 +480,7 @@ export class LifecycleController implements AppController {
     if (!offer || this.run || this.disposed || this.d.translation?.active()) return
     const { row, mode, detail } = offer
     const st = row.state
+    const ai = st.ai ?? conversationAI(this.d.getSettings().display)
     const run = this.newRun({
       id: row.id,
       mode,
@@ -488,7 +489,7 @@ export class LifecycleController implements AppController {
       persisted: true,
       mic: this.d.getSettings().mic,
       phase: st.recordingDesired ? 'interrupted' : 'paused',
-      ai: st.ai ?? conversationAI(this.d.getSettings().display),
+      ai: !st.ai && !ai.showSupport && st.cueState === 'off' ? { ...ai, showMinutes: false } : ai,
       cueState: st.cueState,
       cuePausedUntil: st.cuePausedUntil,
     })
@@ -2014,9 +2015,21 @@ export class LifecycleController implements AppController {
     const pre = this.transport.preflight('cues')
     if (pre !== null) return LLM_FAILURE_MESSAGE[pre]
     const now = this.now()
-    const denied = await reserveCheck(this.d.db, this.now, () => this.d.getSettings().caps.dailyCalls, signal)
-    if (denied) return denied
-    if (this.d.savingAI?.() || !this.d.getSettings().display.showSupport) return REFUSAL.aiSaving
+    const unavailable = () =>
+      this.d.savingAI?.()
+        ? REFUSAL.aiSaving
+        : !this.d.getSettings().display.showSupport
+          ? '会話サポートがオフのため、AIに送信しませんでした。'
+          : null
+    const denied = await reserveCheck(
+      this.d.db,
+      this.now,
+      () => this.d.getSettings().caps.dailyCalls,
+      signal,
+      unavailable,
+    )
+    const reason = unavailable() ?? denied
+    if (reason) return reason
     const active = this.d.getModes().find((m) => m.id === settings.activeModeId)
     const mode = active && hasEnabledCues(active) ? active : (BUILTIN_MODES[0] as Mode)
     const types = enabledTypes(mode)

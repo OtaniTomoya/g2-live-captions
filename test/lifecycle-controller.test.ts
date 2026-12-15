@@ -191,6 +191,51 @@ describe('conversation visibility', () => {
     expect(env.transport.calls).toEqual([])
   })
 
+  it('honours an old AI-off choice when restoring without support controls', async () => {
+    const a = setup()
+    await startPhone(a)
+    a.c.setCueState('off')
+    await say(a, '予定の確認です。'.repeat(20))
+    await done(a.c.pause())
+    const row = (await a.db.sessions.toArray())[0]
+    if (!row) throw new Error('missing session')
+    const { ai: _ai, ...legacy } = row.state
+    await a.db.sessions.update(row.id, { state: legacy })
+    const b = setup({
+      db: a.db,
+      settings: configured({
+        llmProviders: [],
+        display: { ...configured().display, showSupport: false, showMinutes: true },
+      }),
+    })
+    await done(b.c.init())
+    expect(b.live()?.ai).toEqual({ showMinutes: false, showSupport: false })
+    await done(b.c.resume())
+    await done(b.c.end())
+    await settle()
+    expect(b.transport.calls).toEqual([])
+    expect(await b.db.usage.count()).toBe(0)
+  })
+
+  it('rolls back a cue probe reservation when support turns off during the write', async () => {
+    const env = setup()
+    const put = env.db.usage.put.bind(env.db.usage)
+    vi.spyOn(env.db.usage, 'put').mockImplementationOnce((row) => {
+      env.setSettings({ ...env.settings(), display: { ...env.settings().display, showSupport: false } })
+      return put(row)
+    })
+    await settle()
+    const check = env.c.runSelfCheck()
+    await settle()
+    env.fb.loudFrame()
+    await advance(200)
+    env.stt().final(SELF_CHECK_TEXT.phrase, 'self')
+    await finish(check)
+    expect(env.c.getState().selfCheck?.stages.at(-1)?.message).toContain('会話サポート')
+    expect(env.transport.calls).toEqual([])
+    expect(await env.db.usage.count()).toBe(0)
+  })
+
   it('refuses to start during a queued feature save', async () => {
     const env = setup({ deps: { savingAI: () => true } })
     await expect(env.c.startSession({ modeId: 'conversation', mic: 'phone' })).rejects.toThrow(REFUSAL.aiSaving)
