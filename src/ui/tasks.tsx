@@ -17,6 +17,7 @@ import {
 import { evChecked, evValue, Hint, Page, WarnCard } from './common'
 import { useEnv } from './env'
 import { inTransition } from './nav'
+import { useRetentionHold } from './retention'
 
 const expired = '画面が切り替わったため保存できませんでした。'
 export function useTaskVisibility() {
@@ -235,6 +236,7 @@ function Editor({
   close: (saved: boolean) => void
 }) {
   const [base, rebase] = useState(task)
+  useRetentionHold(task?.sessionId)
   const conflict =
     base &&
     latest &&

@@ -5,7 +5,18 @@ import { Hint, Page, WarnCard } from './common'
 import { useEnv } from './env'
 import { inTransition } from './nav'
 
-const failed = '保存期間を確認できませんでした。設定の「会話の保存期間」で再試行してください。'
+const failed = '保存期間を確認できませんでした。再びアプリを開くと再試行します。設定で自動削除を停止できます。'
+export function useRetentionHold(id: string | undefined) {
+  const { db } = useEnv().store
+  useLayoutEffect(() => {
+    if (!id) return
+    const token = Symbol()
+    db.retentionHolds.set(token, id)
+    return () => {
+      db.retentionHolds.delete(token)
+    }
+  }, [db, id])
+}
 export function useRetention() {
   const { store, overlays } = useEnv()
   useLayoutEffect(() => {
@@ -60,7 +71,6 @@ export function RetentionPage() {
   const [busy, lock] = useState(false)
   const guard = useRef(false)
   useLayoutEffect(() => {
-    let mounted = true
     const sub = liveQuery(async () => {
       const saved = await readPolicy(db)
       if (!saved) return null
@@ -70,13 +80,7 @@ export function RetentionPage() {
       next: (value) => set(value),
       error: () => fail(true),
     })
-    void reconcile(db).catch(() => {
-      if (mounted) fail(true)
-    })
-    return () => {
-      mounted = false
-      sub.unsubscribe()
-    }
+    return () => sub.unsubscribe()
   }, [db, version])
   async function select(event: Event, days: Retention['days']) {
     if (guard.current || policy === undefined) return
@@ -105,8 +109,15 @@ export function RetentionPage() {
           return
       }
       if (!active()) return
-      await reconcile(db, { days, revision: policy?.revision, active })
-      if (store.active()) overlays.toast(days ? '保存期間を設定しました。' : '自動削除を停止しました。')
+      const result = await reconcile(db, { days, revision: policy?.revision, active })
+      if (store.active())
+        overlays.toast(
+          result?.added
+            ? `会話${result.added}件を7日後に削除予定です。設定で取り消せます。`
+            : days
+              ? '保存期間を設定しました。'
+              : '自動削除を停止しました。',
+        )
     } catch {
       if (store.active()) overlays.toast('保存期間を変更できませんでした。現在の設定を確認してください。', 'danger')
     } finally {
@@ -117,7 +128,7 @@ export function RetentionPage() {
   return (
     <Page title="会話の保存期間" back={true}>
       <Hint>
-        会話を終了した日時から数えます。未終了の会話、未完了のやることがある会話、ホームで直接追加したやることは削除しません。端末の時計を使い、アプリを開いたときや使用中に確認します。
+        会話を終了した日時から数えます。未終了の会話、未完了のやることがある会話、ホームで直接追加したやることは削除しません。会話の詳細や関連するやることの編集画面を開いている間は削除を保留します。端末の時計を使い、アプリを開いたときや使用中に確認します。
       </Hint>
       <Hint>
         削除予定になってから7日間は会話を利用できます。時計が戻った場合や確認間隔が7日を超えた場合は、再び7日間待ちます。削除前に「無期限」に戻すとすべての予定を取り消せます。保存期間を変更すると猶予期間が始めからになります。

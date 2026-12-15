@@ -36,6 +36,7 @@ import {
 import { HistoryPage } from './history'
 import { MinuteList } from './live'
 import { RecapPanel } from './recap'
+import { useRetentionHold } from './retention'
 import { SessionChat } from './session-chat'
 import { ExpiredScreen } from './store'
 import { ActionControls } from './tasks'
@@ -418,6 +419,7 @@ function sameDocument(a: Detail, b: Detail) {
 type DetailView = 'loading' | 'failed' | 'missing' | { detail: Detail; read: Read; document: Detail }
 
 function useSessionDetail(id: string) {
+  useRetentionHold(id)
   const { db } = useEnv().store
   const [view, setView] = useState<DetailView>('loading')
   const [attempt, setAttempt] = useState(0)

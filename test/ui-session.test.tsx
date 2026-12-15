@@ -1348,6 +1348,24 @@ describe('session export (SPEC §11, Q14)', () => {
     await click(byText('候補を閉じる', 'ion-item'))
     expect(disabled($('[data-testid=save-transcript]'))).toBe(false)
   })
+
+  it('defers retention while the conversation or its editor is open', async () => {
+    const { reconcile, grace } = await import('../src/retention')
+    const h = await editor()
+    const at = Date.now() - grace
+    await reconcile(h.db, { days: 30, revision: undefined, active: () => true }, () => at)
+    const check = () => reconcile(h.db, undefined, () => at + grace)
+    await check()
+    expect(await h.db.sessions.get('s1')).toBeDefined()
+    h.env.nav.pop()
+    await settle()
+    await check()
+    expect(await h.db.sessions.get('s1')).toBeDefined()
+    h.env.nav.pop()
+    await settle()
+    await check()
+    expect(await h.db.sessions.get('s1')).toBeUndefined()
+  })
   it('undoes reviewed cleanup without losing subsequent typing or assignments', async () => {
     const h = await editor()
     await input($('[data-text="0"]'), 'えっと、木曜です。')

@@ -1158,3 +1158,43 @@ it('keeps existing v6 data and unlimited retention after interrupted upgrade', a
   expect(await db.sessions.count()).toBe(1)
   expect((await db.recaps.get('s'))?.generation).toBe('old')
 })
+describe('retention safeguards', () => {
+  const day = 86400000,
+    at = 100 * day
+  const enable = { days: 30 as const, revision: undefined, active: () => true }
+  it('counts from the later timestamp after a clock reversal during recording', async () => {
+    await db.sessions.add({ ...session('s', at), endedAt: at - day })
+    await reconcile(db, enable, () => at + 29 * day)
+    expect((await readPolicy(db))?.pending).toHaveLength(0)
+    await reconcile(db, undefined, () => at + 30 * day)
+    expect((await readPolicy(db))?.pending).toHaveLength(1)
+  })
+  it('restarts grace after promoting or reopening and completing between scans', async () => {
+    await db.sessions.add({ ...session('s', 1), endedAt: 2 })
+    const minuteId = await db.minutes.add({ sessionId: 's', kind: 'todo', at: 2, text: '連絡', answer: '' })
+    await reconcile(db, enable, () => at)
+    if (!minuteId) throw new Error('missing minute')
+    await changeAction(db, { sessionId: 's', minuteId, revision: 0 }, 'promote', () => true)
+    for (const now of [at + grace, at + 2 * grace]) {
+      const task = (await db.tasks.toArray())[0]!
+      if (task.status === 'done') await changeTask(db, task, 'reopen', () => true)
+      expect((await readPolicy(db))?.pending).toEqual([])
+      await changeTask(db, (await db.tasks.toArray())[0]!, 'done', () => true)
+      await reconcile(db, undefined, () => now)
+      expect((await readPolicy(db))?.pending[0]?.since).toBe(now)
+    }
+  })
+  it('clears scheduled removals on extension from a second handle', async () => {
+    await db.sessions.add({ ...session('s', 1), endedAt: at - 45 * day })
+    await reconcile(db, enable, () => at)
+    const other = new AppDB(db.name)
+    try {
+      await reconcile(other, { ...enable, days: 90, revision: (await readPolicy(other))?.revision }, () => at)
+      await reconcile(db, undefined, () => at + grace)
+      expect((await readPolicy(db))?.pending).toEqual([])
+      expect(await db.sessions.count()).toBe(1)
+    } finally {
+      other.close()
+    }
+  })
+})

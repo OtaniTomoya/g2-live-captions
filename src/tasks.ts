@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { type AppDB, correction } from './db'
+import { protectTaskSource } from './retention'
 
 export const categories = ['家庭', '仕事', '勉強', '健康', '個人'] as const
 export const taskFields = z.object({
@@ -30,7 +31,7 @@ const transitions: Record<Status, Partial<Record<Operation, Status>>> = {
 export class TaskExpired extends Error {}
 export type Result = 'expired' | 'changed' | 'invalid' | 'saved'
 function write(db: AppDB, active: () => boolean, run: () => Promise<Result>): Promise<Result> {
-  return db.transaction('rw', [db.tasks, db.minutes, db.sessions, db.deletion], async () => {
+  return db.transaction('rw', [db.tasks, db.minutes, db.sessions, db.deletion, db.retention], async () => {
     const deleting = await db.deletion.get('all')
     if (!active()) return 'expired'
     if (deleting) return 'changed'
@@ -82,6 +83,7 @@ export function changeAction(db: AppDB, source: Source, op: Operation | 'promote
       })
       if (!fields.success) return 'invalid'
       await insert(db, fields.data, current, source)
+      if (current === 'open') await protectTaskSource(db, sessionId)
       await db.minutes.update(minuteId, { revision: revision + 1, status: undefined })
     } else {
       const status = transitions[current][op]
@@ -112,6 +114,7 @@ export function changeTask(db: AppDB, expected: TaskRow, op: Operation | 'remove
       const status = transitions[row.status][op]
       if (!status) return 'changed'
       await db.tasks.update(row.id, { status, revision: row.revision + 1 })
+      if (status === 'open' && row.sessionId) await protectTaskSource(db, row.sessionId)
     } else {
       const parsed = taskFields.safeParse(op)
       if (!parsed.success) return 'invalid'

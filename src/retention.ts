@@ -34,7 +34,12 @@ export async function eligible(db: AppDB, period: Retention['days'], now: number
     ).map((t) => t.sessionId),
   )
   return ended.filter(
-    (s) => !protectedIds.has(s.id) && s.endedAt !== null && Number.isSafeInteger(s.endedAt) && s.endedAt >= s.startedAt,
+    (s) =>
+      !protectedIds.has(s.id) &&
+      s.endedAt !== null &&
+      Number.isSafeInteger(s.endedAt) &&
+      Number.isSafeInteger(s.startedAt) &&
+      s.startedAt <= now - period * day,
   )
 }
 
@@ -56,13 +61,21 @@ export async function reconcile(db: AppDB, change?: Change, clock = Date.now) {
       const pending: Retention['pending'] = []
       let added = 0,
         removed = 0
+      const held = (id: string) => Array.from(db.retentionHolds.values()).includes(id)
+      const deleting: string[] = []
       for (const row of await eligible(db, period, now)) {
         if (row.endedAt === null) continue
         const item = previous.get(row.id)
-        if (!item || item.end !== row.endedAt || item.since > now || item.since < item.end + period * day) {
+        if (
+          !item ||
+          item.end !== row.endedAt ||
+          item.since > now ||
+          item.since < Math.max(item.end, row.startedAt) + period * day
+        ) {
           pending.push({ id: row.id, end: row.endedAt, since: now })
           added++
-        } else if (now - item.since >= grace) {
+        } else if (now - item.since >= grace && !held(row.id)) {
+          deleting.push(row.id)
           await deleteSession(db, row.id)
           removed++
         } else pending.push(item)
@@ -74,10 +87,17 @@ export async function reconcile(db: AppDB, change?: Change, clock = Date.now) {
         checked: now,
         pending,
       })
-      if (change && !change.active()) throw new Error('expired')
+      if (deleting.some(held) || (change && !change.active())) throw new Error('expired')
       return { added, removed }
     },
   )
-  if (result && (result.added || result.removed))
+  if (!change && result && (result.added || result.removed))
     db.retentionChanges.dispatchEvent(new CustomEvent('change', { detail: result }))
+  return result
+}
+
+export async function protectTaskSource(db: AppDB, id: string) {
+  const saved = await readPolicy(db)
+  if (saved?.pending.some((p) => p.id === id))
+    await db.retention.update('local', { pending: saved.pending.filter((p) => p.id !== id) })
 }

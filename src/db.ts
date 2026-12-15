@@ -120,6 +120,7 @@ export function lastAlive(s: Pick<SessionRow, 'lastActiveAt' | 'aliveAt'>): numb
 }
 
 export class AppDB extends Dexie {
+  readonly retentionHolds = new Map<symbol, string>()
   readonly retentionChanges = new EventTarget()
   retention!: EntityTable<Retention, 'id'>
   readonly estimateChanges = new EventTarget()
