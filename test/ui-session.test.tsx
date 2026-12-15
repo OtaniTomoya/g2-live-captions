@@ -1458,7 +1458,12 @@ describe('session export (SPEC §11, Q14)', () => {
     const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
     try {
       await click($('[data-testid=make-pdf]'))
-      if (reason !== 'preparing') await click($('[data-testid=share-file]'))
+      if (reason !== 'preparing') {
+        await click($('[data-testid=share-file]'))
+        window.dispatchEvent(new Event('pagehide'))
+        await settle()
+        expect(revoke).not.toHaveBeenCalled()
+      }
       if (reason === 'failed') vi.spyOn(h.db.sessions, 'get').mockRejectedValueOnce(new Error('private'))
       await h.db.minutes.add({ sessionId: 's1', at: 1900, kind: 'todo', text: '連絡', answer: '' })
       if (reason === 'preparing') {
@@ -1477,7 +1482,7 @@ describe('session export (SPEC §11, Q14)', () => {
       revoke.mockRestore()
     }
   })
-  it.each(['release', 'error'])('stops a document worker on %s', async (reason) => {
+  it.each(['release', 'error', 'background'])('stops a document worker on %s', async (reason) => {
     const h = await openDetail()
     const terminate = vi.fn()
     let error = () => {}
@@ -1493,7 +1498,11 @@ describe('session export (SPEC §11, Q14)', () => {
     )
     try {
       await click($('[data-testid=make-pdf]'))
-      if (reason === 'release') {
+      if (reason === 'background') {
+        window.dispatchEvent(new Event('pagehide'))
+        await settle()
+        expect(top().textContent).toContain('画面を離れたため')
+      } else if (reason === 'release') {
         h.overlays.confirmAnswers.push(true)
         await click($('[data-testid=release-export]'))
       } else {

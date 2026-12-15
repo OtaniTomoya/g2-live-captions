@@ -520,6 +520,7 @@ function DocumentExport({
     source: Detail
   } | null>(null)
   const task = useRef<symbol | null>(null)
+  const [interrupted, setInterrupted] = useState(false)
   const mounted = useRef(true)
   useLayoutEffect(() => {
     const clear = () => {
@@ -530,10 +531,23 @@ function DocumentExport({
       }
       setReady(null)
     }
+    const background = () => {
+      if (exportJob?.phase === 'prepare' && exportJob.token === task.current) {
+        clear()
+        setInterrupted(true)
+      }
+    }
+    const visibility = () => {
+      if (document.hidden) background()
+    }
+    window.addEventListener('pagehide', background)
+    document.addEventListener('visibilitychange', visibility)
     const off = env.nav.subscribe(() => {
       if (env.nav.current() !== 'sessions') clear()
     })
     return () => {
+      window.removeEventListener('pagehide', background)
+      document.removeEventListener('visibilitychange', visibility)
       off()
       clear()
     }
@@ -566,6 +580,7 @@ function DocumentExport({
   function prepare(format: Format) {
     if (exportJob || !current()) return
     consume()
+    setInterrupted(false)
     setReady(null)
     const token = Symbol()
     task.current = token
@@ -627,6 +642,9 @@ function DocumentExport({
           Wordを作成
         </ion-button>
       </ion-item>
+      {interrupted && (
+        <div class="hint">画面を離れたため、ファイルの作成を中止しました。もう一度作成してください。</div>
+      )}
       {ready?.source === detail && (
         <>
           <div class="hint" role="status">
