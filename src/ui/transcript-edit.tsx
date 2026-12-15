@@ -75,6 +75,7 @@ export function TranscriptDraft({ session, segments, reload, unavailable, retry 
     }
     nav?.addEventListener('ionNavWillChange', willChange)
     nav?.addEventListener('ionNavDidChange', didChange)
+    const active = () => env.store.active() && mounted.current && !!page?.isConnected && !transitioning
     let committed = false
     function failure(text: string) {
       if (!env.store.active()) return
@@ -98,11 +99,15 @@ export function TranscriptDraft({ session, segments, reload, unavailable, retry 
         base.session.transcriptRevision ?? 0,
         people,
         Array.from(changes.values()),
-        env.store.active,
+        active,
       )
       if (!env.store.active()) return
       if (result !== 'saved') {
-        failure('保存できませんでした。会話が変更された可能性があります。')
+        failure(
+          result === 'expired'
+            ? '画面が切り替わったため保存できませんでした。'
+            : '保存できませんでした。会話が変更された可能性があります。',
+        )
         return
       }
       committed = true

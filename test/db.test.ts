@@ -644,6 +644,15 @@ describe('saved transcript transactions', () => {
       expect((await db.sessions.get('s'))?.transcriptRevision).toBeUndefined()
     },
   )
+  it('rolls back both tables when the editor expires during writes', async () => {
+    const { first } = await seed()
+    const before = await db.segments.toArray()
+    await expect(
+      saveTranscript(db, 's', 0, people, [edit(first)], vi.fn().mockReturnValueOnce(true).mockReturnValue(false)),
+    ).rejects.toThrow('expired')
+    expect(await db.segments.toArray()).toEqual(before)
+    expect(await db.sessions.get('s')).toEqual({ ...session('s', 1), endedAt: 3 })
+  })
   it.each(['single', 'all'])('clears names, corrections and originals on %s deletion', async (kind) => {
     const { first } = await seed()
     expect(await saveTranscript(db, 's', 0, people, [edit(first)], () => true)).toBe('saved')

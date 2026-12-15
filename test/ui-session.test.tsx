@@ -1141,6 +1141,35 @@ describe('session export (SPEC §11, Q14)', () => {
     expect(top().textContent).not.toContain('別の画面で編集')
     expect(disabled($('[data-testid=save-transcript]'))).toBe(true)
   })
+  it.each(['back', 'during', 'cancel', 'tab'])(
+    'checks editor lifetime before a queued correction (%s)',
+    async (exit) => {
+      const h = await editor()
+      const nav = top().closest('ion-nav')!
+      await input($('[data-text="0"]'), '待機中の訂正')
+      const { wait, release } = pause()
+      const save = storage.saveTranscript
+      const pending = vi.spyOn(storage, 'saveTranscript').mockImplementationOnce(async (...args) => {
+        await wait
+        return save(...args)
+      })
+      await click($('[data-testid=save-transcript]'))
+      if (exit === 'back') h.env.nav.pop()
+      else if (exit === 'tab') h.env.nav.selectTab('settings')
+      else {
+        nav.dispatchEvent(new Event('ionNavWillChange'))
+        if (exit === 'cancel') nav.dispatchEvent(new Event('ionNavDidChange'))
+      }
+      await settle()
+      release()
+      const expired = exit === 'back' || exit === 'during'
+      await expect(pending.mock.results[0]!.value).resolves.toBe(expired ? 'expired' : 'saved')
+      const detail = await storage.sessionDetail(h.db, 's1')
+      expect(detail?.session.transcriptRevision).toBe(expired ? undefined : 1)
+      expect(detail?.segments[0]?.editedText).toBe(expired ? undefined : '待機中の訂正')
+      expect(h.overlays.toasts.filter((t) => t.message.includes('保存できませんでした'))).toHaveLength(expired ? 1 : 0)
+    },
+  )
   it.each(['erase', 'back', 'tab'])('reports a failed correction after leaving unless erased (%s)', async (exit) => {
     const h = await editor()
     await input($('[data-text="0"]'), '保存失敗')
