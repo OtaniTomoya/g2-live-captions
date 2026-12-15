@@ -37,6 +37,7 @@ const skip = new Set(
 function matcher(query: string) {
   const q = query.normalize('NFKC').toLowerCase().trim()
   const phrase = normalize(q).replace(/[?。!]+$/u, '')
+  const identifiers = new Set((q.match(/[a-z0-9]+/gu) ?? []).filter((id) => /[a-z]/u.test(id) && /[0-9]/u.test(id)))
   const terms = new Set<string>()
   if (typeof Intl.Segmenter === 'function') {
     let compound = ''
@@ -67,12 +68,36 @@ function matcher(query: string) {
     }
     return false
   }
-  return (value: string) => {
-    const text = normalize(value)
+  function rank(text: string) {
     if (includes(text, phrase)) return 1
     if (!words.length) return 0
     const matches = words.filter((w) => includes(text, w)).length
     return (matches / words.length) * 0.95
+  }
+  return (value: string, speech = false) => {
+    const text = normalize(value)
+    const direct = rank(text)
+    if (!speech || !identifiers.size || direct >= 0.9) return direct
+    // Preserve word boundaries. Only bridge two entire runs named by this query.
+    const raw = value.normalize('NFKC').toLowerCase()
+    let previous: RegExpExecArray | undefined
+    let joined = ''
+    let cursor = 0
+    for (const run of raw.matchAll(/[a-z0-9]+/gu)) {
+      if (previous && identifiers.has(previous[0] + run[0])) {
+        const end = previous.index + previous[0].length
+        if (/^(?:[ \t]+|[.,。、!?]?[ \t]*\n[ \t]*)$/u.test(raw.slice(end, run.index))) {
+          joined += raw.slice(cursor, end)
+          cursor = run.index
+          previous = undefined
+          continue
+        }
+      }
+      previous = run
+    }
+    if (!cursor) return direct
+    joined += raw.slice(cursor)
+    return Math.max(direct, 0.9 * rank(normalize(joined)))
   }
 }
 
@@ -100,6 +125,7 @@ function adjacent(a: SegmentRow, b: SegmentRow, s: SessionRow) {
     a.speaker === b.speaker &&
     b.at - a.at <= 15000 &&
     !s.saveIncomplete &&
+    (s.gaps.length < 100 || a.at > (s.gaps[0]?.to ?? Infinity)) &&
     !s.gaps.some((g) => g.from <= b.at && g.to >= a.at)
   )
 }
@@ -172,18 +198,10 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
       let previous: Final | undefined
       let covered = false
       function emit(row: Final, next?: Final) {
-        const rank = score(row.text)
+        const rank = score(row.text, true)
         const pair = next ? `${row.text}\n${next.text}` : ''
-        // Preserve ordinary word boundaries, but also consider an identifier split by STT.
-        let combined = next ? score(pair) : 0
-        if (next) {
-          const left = /[a-z0-9]+$/iu.exec(row.text.normalize('NFKC'))?.[0]
-          const right = /^[a-z0-9]+/iu.exec(next.text.normalize('NFKC'))?.[0]
-          if (left && right && /[a-z]/iu.test(left + right) && /[0-9]/u.test(left + right)) {
-            combined = Math.max(combined, 0.9 * score(row.text + next.text))
-          }
-        }
-        if (next && combined > rank && combined > score(next.text)) {
+        const combined = next ? score(pair, true) : 0
+        if (next && combined > rank && combined > score(next.text, true)) {
           add('speech', speaker[row.speaker], row.at, pair, [row.id, next.id], combined)
           covered = true
           return

@@ -337,3 +337,31 @@ it('returns the unchanged source even when normalization changes its length', as
   await db.segments.add({ sessionId: 'D', speaker: 'self', at: 1, text })
   for (const q of ['abc123', 'ＡＢＣ１２３']) expect((await find(q))[0]?.text).toBe(text)
 })
+it('ranks literal IDs ahead of punctuated finals and spaced IDs, retaining exact source text', async () => {
+  const { db, find } = await corpus()
+  await db.segments.bulkAdd([
+    { sessionId: 'A', at: 1, speaker: 'self', text: 'AB12' },
+    { sessionId: 'D', at: 500, speaker: 'self', text: '案件番号はＡＢ。' },
+    { sessionId: 'D', at: 501, speaker: 'self', text: ' 12です' },
+    { sessionId: 'B', at: 800, speaker: 'self', text: '案件番号はAB 12です' },
+    { sessionId: 'C', at: 900, speaker: 'self', text: 'AB 123、XAB 12、3 4日' },
+  ])
+  const hits = await find('AB12')
+  expect(hits.map((h) => h.source.id)).toEqual(['A', 'B', 'D'])
+  expect(hits[2]?.text).toBe('案件番号はＡＢ。\n 12です')
+  expect((await find('34日')).map((h) => h.source.id)).not.toContain('C')
+})
+it('avoids linking finals before a full gap log but still searches both sides', async () => {
+  const { db, find } = await corpus()
+  await db.sessions.update('D', { gaps: Array.from({ length: 100 }, (_, i) => ({ from: 100 + i, to: 101 + i })) })
+  await db.segments.bulkAdd(
+    ['AB、', '12です', 'AB、', '12です'].map((text, i) => ({
+      sessionId: 'D',
+      at: [1, 2, 300, 301][i] ?? 0,
+      speaker: 'self' as const,
+      text,
+    })),
+  )
+  expect((await find('AB12')).map((h) => h.at)).toEqual([300])
+  expect((await find('AB')).map((h) => h.at)).toContain(1)
+})
