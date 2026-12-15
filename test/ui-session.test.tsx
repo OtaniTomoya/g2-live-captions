@@ -83,6 +83,7 @@ describe('format', () => {
       true,
     )
     expect(txt).toContain('自分（')
+    expect(txt).toContain('重要な内容は確認してください。')
     expect(txt).toContain('［回答］答え')
     expect(txt).toContain('← 質問？')
     expect(txt).toContain('AI費用: $0.02')
@@ -1431,6 +1432,56 @@ describe('session export (SPEC §11, Q14)', () => {
     expect(h.overlays.toasts).toEqual([{ message: '会話の状態が変わったため、削除を中止しました。', tone: 'danger' }])
   })
 
+  it.each(['missing', 'copy', 'share', 'abort', 'reopen', 'retry'])(
+    'drops summary export opt-in after %s',
+    async (reason) => {
+      const h = await openDetail()
+      await h.db.cues.add({
+        sessionId: 's1',
+        at: 1234,
+        kind: 'summary',
+        label: '要約',
+        text: '要約例',
+        trigger: '引用例',
+        quiet: false,
+      })
+      const toggle = '[data-testid=export-cues]'
+      await vi.waitFor(() => expect($(toggle)).toBeTruthy())
+      await ion($(toggle), 'ionChange', { checked: true })
+      const send = () => click($('[data-testid=export]'))
+      setNav('share', undefined)
+      if (reason === 'reopen') {
+        h.env.nav.pop()
+        await settle()
+        await click($('[data-session]'))
+      } else if (reason === 'retry') {
+        vi.spyOn(h.db.sessions, 'get').mockRejectedValueOnce(new Error('private'))
+        await h.db.minutes.add({ sessionId: 's1', at: 1900, kind: 'topic', text: '追加', answer: '' })
+        await vi.waitFor(expectReadError)
+        await click($('[data-testid=detail-retry]'))
+      } else {
+        const fail = vi.fn(async () => {
+          throw new DOMException('private', reason === 'abort' ? 'AbortError' : 'NotAllowedError')
+        })
+        setNav('clipboard', reason === 'missing' ? undefined : { writeText: fail })
+        if (reason === 'share' || reason === 'abort') {
+          setNav('share', fail)
+          h.overlays.chooseAnswers.push('share')
+        }
+        await send()
+        if (reason !== 'missing') expect(fail).toHaveBeenCalledOnce()
+        setNav('share', undefined)
+      }
+      await vi.waitFor(() => expect($(toggle)).toBeTruthy())
+      const writeText = vi.fn()
+      setNav('clipboard', { writeText })
+      await send()
+      expect(writeText).toHaveBeenCalledWith(expect.not.stringContaining('要約例'))
+      await ion($(toggle), 'ionChange', { checked: true })
+      await send()
+      expect(writeText.mock.calls[1]?.[0]).toContain('要約例')
+    },
+  )
   it('serializes clipboard writes across reopened pages and suppresses stale success', async () => {
     const h = await openDetail()
     const { wait, release } = pause()
@@ -1439,6 +1490,7 @@ describe('session export (SPEC §11, Q14)', () => {
     setNav('clipboard', { writeText })
     const send = () => click($('[data-testid=export]'))
     await send()
+    expect(top().textContent).toContain('端末から応答が戻らない場合')
     h.env.nav.pop()
     await settle()
     await click($('[data-session]'))

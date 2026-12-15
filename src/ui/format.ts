@@ -143,8 +143,7 @@ export const MINUTE_ANSWER_LABEL = 'A'
 export const MINUTE_UNANSWERED = '（未回答）'
 
 export const hasCueText = (cue: CueRow) => cue.text.trim().length > 0
-export const EXPORT_NOTICE =
-  '文字起こしやAIの出力には誤りが含まれる場合があります。重要な内容は原文と照らし合わせてください。'
+export const EXPORT_NOTICE = '文字起こしやAIの出力には誤りが含まれる場合があります。重要な内容は確認してください。'
 
 export function sessionText(
   s: SessionRow,

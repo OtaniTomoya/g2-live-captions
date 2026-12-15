@@ -417,6 +417,8 @@ export const EXPORT_ERROR = {
 
 // Clipboard and Web Share outlive a popped detail page.
 let exportOwner: Read | null = null
+const exportPending =
+  '前の書き出しが終わるまでお待ちください。端末から応答が戻らない場合は、書き出し結果を確認してからアプリを開き直してください。'
 
 export function SessionDetailPage({ id }: { id: string }) {
   const env = useEnv()
@@ -466,7 +468,7 @@ export function SessionDetailPage({ id }: { id: string }) {
   const exportText = async () => {
     if (!read.latest) return
     if (exportOwner) {
-      if (exportOwner !== read) env.overlays.toast('前の書き出しが終わるまでお待ちください。')
+      if (exportOwner !== read) env.overlays.toast(exportPending)
       return
     }
     exportOwner = read
@@ -558,6 +560,13 @@ export function SessionDetailPage({ id }: { id: string }) {
     >
       <ion-list inset={true}>
         <SessionTitle session={s} read={read} />
+        {exporting && (
+          <ion-item>
+            <ion-label style={{ whiteSpace: 'normal' }} role="status">
+              {exportPending}
+            </ion-label>
+          </ion-item>
+        )}
         {available && (
           <ion-item>
             <ion-toggle

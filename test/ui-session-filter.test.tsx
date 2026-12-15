@@ -103,3 +103,40 @@ it('refreshes the selected Ionic folder count after deleting a conversation', as
   await h.store.deleteSession('first')
   await vi.waitFor(() => expect(text()).toContain('1件'))
 })
+
+it('opts in through a real Ionic toggle and resets after the clipboard settles', async () => {
+  const { defineCustomElement } = await import('@ionic/core/components/ion-toggle.js')
+  defineCustomElement()
+  const h = await harness()
+  await h.db.sessions.add({ ...session('export'), endedAt: 100 })
+  await h.db.cues.add({
+    sessionId: 'export',
+    at: 50,
+    kind: 'summary',
+    label: '要約',
+    text: '要約例',
+    trigger: '',
+    quiet: false,
+  })
+  await h.store.refreshSessions()
+  h.env.nav.selectTab('sessions')
+  await vi.waitFor(() => expect($('[data-session=export]')).toBeTruthy())
+  await click($('[data-session=export]'))
+  const toggle = () => $('[data-testid=export-cues]') as HTMLIonToggleElement
+  await vi.waitFor(() => expect(toggle().checked).toBe(false))
+  await vi.waitFor(() => expect(toggle().getAttribute('role')).toBe('switch'))
+  await click(toggle())
+  await vi.waitFor(() => expect(toggle().checked).toBe(true))
+  const writeText = vi.fn()
+  vi.stubGlobal(
+    'navigator',
+    Object.create(navigator, { share: { value: undefined }, clipboard: { value: { writeText } } }),
+  )
+  try {
+    await click($('[data-testid=export]'))
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining('要約例'))
+    await vi.waitFor(() => expect(toggle().checked).toBe(false))
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
