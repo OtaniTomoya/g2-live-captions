@@ -153,6 +153,86 @@ function delayNextPage(env: Env) {
   })
 }
 
+describe('native menus (SPEC §5.1)', () => {
+  it.each([
+    [OsEventTypeList.SCROLL_TOP_EVENT, '要約'],
+    [OsEventTypeList.LONG_PRESS_EVENT, 'キューを控えめ表示にする'],
+  ] as const)('invalid selections in the menu containing %s / %s have no side effects', async (open, name) => {
+    const env = setup()
+    await startPhone(env)
+    env.fb.gesture(open)
+    await settle()
+    const pages = env.fb.pages.length
+    for (const index of [-1, -0.5, 0.5, 5, 999, false, null, '', 'abc', [0]]) {
+      env.fb.list({ currentSelectItemIndex: index })
+      env.fb.list({ Event_Type: 0, CurrentSelect_ItemIndex: index, CurrentSelect_ItemName: name })
+    }
+    env.fb.list({ currentSelectItemName: 'ない項目' })
+    await settle()
+    expect(env.transport.calls).toHaveLength(0)
+    expect(await env.db.usage.count()).toBe(0)
+    expect(env.live()).toMatchObject({ cueState: 'on', cuePausedUntil: null, llmCalls: 0 })
+    expect(env.fb.pages).toHaveLength(pages)
+    env.fb.list({ currentSelectItemName: name })
+    await settle()
+    if (open === OsEventTypeList.LONG_PRESS_EVENT) expect(env.live()?.cueState).toBe('quiet')
+    else expect(env.live()?.cues).toMatchObject([{ kind: 'summary' }])
+  })
+
+  it.each([{}, { currentSelectItemIndex: 0 }])('accepts a genuine first row once (%j)', async (selection) => {
+    const env = setup()
+    await startPhone(env)
+    env.fb.gesture(OsEventTypeList.SCROLL_TOP_EVENT)
+    await settle()
+    env.fb.list(selection)
+    env.fb.list(selection)
+    await settle()
+    expect(env.transport.calls).toHaveLength(1)
+    expect(env.live()).toMatchObject({ llmCalls: 1, cues: [{ kind: 'action' }] })
+    env.fb.gesture(OsEventTypeList.LONG_PRESS_EVENT)
+    await settle()
+    env.fb.list(selection)
+    await settle()
+    expect(env.live()?.cueState).toBe('paused')
+  })
+
+  it('ignores taps before the list arrives and taps from another capture container', async () => {
+    const env = setup()
+    await startPhone(env)
+    const rebuild = delayNextPage(env)
+    env.fb.gesture(OsEventTypeList.LONG_PRESS_EVENT)
+    await settle()
+    expect(rebuild).toHaveBeenCalledOnce()
+    env.fb.list({ currentSelectItemIndex: 0 })
+    await advance(800)
+    env.fb.gesture(OsEventTypeList.CLICK_EVENT)
+    env.fb.list({ containerID: CONTAINER_ID.menu, currentSelectItemIndex: 0 })
+    env.fb.list({ containerName: 'g2lc-menu', currentSelectItemIndex: 0 })
+    await settle()
+    expect(env.live()?.cueState).toBe('on')
+    const list = rebuild.mock.calls[0]?.[0].listObject?.[0]
+    expect(list?.containerID).toBeDefined()
+    expect(list?.containerName).toBeDefined()
+    env.fb.list({ containerID: list?.containerID, containerName: list?.containerName, currentSelectItemIndex: '2' })
+    await settle()
+    expect(env.live()?.cueState).toBe('off')
+  })
+
+  it('a late list tap cannot start or resume recording', async () => {
+    const env = setup()
+    await settle()
+    env.fb.list({ currentSelectItemIndex: 9 })
+    await settle()
+    expect(env.fb.audio).toEqual([])
+    await startPhone(env)
+    await done(env.c.pause())
+    env.fb.list({})
+    await settle()
+    expect(env.live()?.phase).toBe('paused')
+    expect(lastAudio(env)?.open).toBe(false)
+  })
+})
+
 describe('start', () => {
   it('a Start tap never records under a mode whose label has not been delivered', async () => {
     const env = setup()

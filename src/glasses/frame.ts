@@ -206,7 +206,7 @@ export function composeFrame(v: LensView): Frame {
       return { layout, text: { status: statusFor(layout, v, true) }, images: {} }
     }
     case 'lensMenu': {
-      const layout = menuLayout(lensMenuLabels(v.lensMenu))
+      const layout = menuLayout(lensMenuLabels(v.lensMenu), 'lensMenu')
       return { layout, text: { status: statusFor(layout, v, true) }, images: {} }
     }
     case 'history': {

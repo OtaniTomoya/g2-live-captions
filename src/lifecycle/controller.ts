@@ -35,6 +35,7 @@ import {
   validCallCount,
 } from '../db'
 import { type LensInput, toLensInput } from '../glasses/input'
+import { containerRef } from '../glasses/layout'
 import { GlassesRenderer, type LensBridge } from '../glasses/renderer'
 import { actionsMenu, type Effect } from '../glasses/screen'
 import { LLM_FAILURE_MESSAGE, reserveCheck, testLlmConnection } from '../llm/check'
@@ -342,7 +343,7 @@ export class LifecycleController implements AppController {
     this.unsubs.push(
       d.bridge.onEvenHubEvent((e) => {
         const input = toLensInput(e)
-        if (input) void this.onLensInput(input)
+        if (input) void this.onLensInput(input, e.listEvent)
       }),
       d.subscribe(() => void this.onStoreChanged()),
     )
@@ -1565,7 +1566,7 @@ export class LifecycleController implements AppController {
 
   // ---- glasses input ------------------------------------------------------------------
 
-  private async onLensInput(input: LensInput): Promise<void> {
+  private async onLensInput(input: LensInput, list?: EvenHubEvent['listEvent']): Promise<void> {
     if (input.kind === 'lifecycle') {
       if (input.event === 'systemExit' || input.event === 'abnormalExit') this.cancelStarts()
       if (input.event === 'systemExit') {
@@ -1580,6 +1581,14 @@ export class LifecycleController implements AppController {
     }
     if (input.kind !== 'gesture') return
     const screen = this.lens.screen
+    if (input.gesture.kind === 'click') {
+      if (screen.kind === 'menu' || screen.kind === 'lensMenu') {
+        if (!list || !this.renderer.promptReady('menu')) return
+        const ref = containerRef(screen.kind)
+        if (list.containerID !== undefined && list.containerID !== ref.containerID) return
+        if (list.containerName !== undefined && list.containerName !== ref.containerName) return
+      } else if (list) return
+    }
     if (screen.kind === 'paused' && input.gesture.kind === 'doubleClick') this.cancelStarts()
     // A tap on an old "Back" prompt must never start or resume recording.
     this.lens.input(input.gesture, (e) => {

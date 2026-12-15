@@ -1,4 +1,4 @@
-import { type EvenHubEvent, OsEventTypeList } from '@evenrealities/even_hub_sdk'
+import { type EvenHubEvent, type List_ItemEvent, OsEventTypeList } from '@evenrealities/even_hub_sdk'
 
 /**
  * Maps a bridge event to a lens input (SPEC §2 input, §5.4). Pure.
@@ -33,18 +33,47 @@ function normalizeType(raw: unknown): OsEventTypeList | null | undefined {
   return OsEventTypeList.fromJson(raw)
 }
 
-function fromType(
-  raw: unknown,
-  list?: { readonly index: number | undefined; readonly name: string | undefined },
-): LensInput | null {
+// The SDK can turn false or '' into 0, or null and non-numeric strings into a missing index.
+// Compare every supplied spelling with the decoded field before allowing the omitted-zero fallback.
+function validListClick(list: List_ItemEvent, data?: Record<string, unknown>): boolean {
+  const index = list.currentSelectItemIndex
+  if (index !== undefined && (!Number.isInteger(index) || index < 0)) return false
+  const name = list.currentSelectItemName
+  if (name !== undefined && typeof name !== 'string') return false
+  for (const [key, value] of Object.entries(data ?? {})) {
+    if (value === undefined) continue
+    const field = key.replaceAll('_', '').toLowerCase()
+    switch (field) {
+      case 'containerid':
+      case 'currentselectitemindex':
+        if (typeof value !== 'number' && !(typeof value === 'string' && /^\d+$/.test(value))) return false
+        if (Number(value) !== (field === 'containerid' ? list.containerID : index)) return false
+        break
+      case 'containername':
+        if (value !== list.containerName) return false
+        break
+      case 'currentselectitemname':
+        if (index === undefined && value !== name) return false
+        break
+      case 'eventtype':
+        if (value !== '0' && normalizeType(value) !== OsEventTypeList.CLICK_EVENT) return false
+        break
+    }
+  }
+  return true
+}
+
+function fromType(raw: unknown, source?: EvenHubEvent): LensInput | null {
   const t = normalizeType(raw)
   if (t === undefined) return null
   switch (t) {
     case null:
     case OsEventTypeList.CLICK_EVENT: {
       const g: { kind: 'click'; listIndex?: number; listName?: string } = { kind: 'click' }
-      if (list?.index !== undefined) g.listIndex = list.index
-      if (list?.name !== undefined) g.listName = list.name
+      const list = source?.listEvent
+      if (list && !validListClick(list, source?.jsonData)) return null
+      if (list?.currentSelectItemIndex !== undefined) g.listIndex = list.currentSelectItemIndex
+      if (list?.currentSelectItemName !== undefined) g.listName = list.currentSelectItemName
       return { kind: 'gesture', gesture: g }
     }
     case OsEventTypeList.SCROLL_TOP_EVENT:
@@ -74,13 +103,7 @@ export function toLensInput(e: EvenHubEvent): LensInput | null {
     const id = e.menuItemClickEvent.itemID
     return typeof id === 'number' && Number.isInteger(id) && id > 0 ? { kind: 'osMenu', itemId: id } : null
   }
-  if (e.listEvent) {
-    const idx = e.listEvent.currentSelectItemIndex
-    return fromType(e.listEvent.eventType, {
-      index: typeof idx === 'number' && Number.isInteger(idx) && idx >= 0 ? idx : undefined,
-      name: typeof e.listEvent.currentSelectItemName === 'string' ? e.listEvent.currentSelectItemName : undefined,
-    })
-  }
+  if (e.listEvent) return fromType(e.listEvent.eventType, e)
   if (e.textEvent) return fromType(e.textEvent.eventType)
   if (e.sysEvent) return e.sysEvent.imuData ? null : fromType(e.sysEvent.eventType)
   return null
