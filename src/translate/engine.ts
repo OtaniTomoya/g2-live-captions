@@ -133,7 +133,7 @@ export class TranslationEngine {
     this.d.onStatus(this.okStatus())
   }
 
-  private append(unit: Unit, at: number, note = '', before?: number): void {
+  private append(unit: Unit, at: number, note = ''): void {
     const p: MutablePair = {
       id: unit.id,
       direction: unit.direction,
@@ -141,18 +141,17 @@ export class TranslationEngine {
       translation: '',
       state: note ? 'failed' : 'queued',
       note,
-      at,
+      at: unit.startMs ?? at,
     }
     // A delayed skipped final belongs in history, behind any resumed translations.
-    const i = before === undefined ? -1 : this.list.findIndex((x) => x.at >= before)
+    const i = note ? this.list.findIndex((x) => x.at > p.at) : -1
     if (i < 0) this.list.push(p)
     else this.list.splice(i, 0, p)
   }
 
-  enqueue(unit: Unit, at = this.now(), startMs = at): void {
-    const reason = this.skipReason(startMs, at)
-    const boundary = reason === 'changed' ? this.targetSince : reason === 'rateLimit' ? this.retryAt : undefined
-    this.append(unit, reason ? startMs : at, reason ? PAIR_NOTE[reason] : '', boundary)
+  enqueue(unit: Unit, at = this.now()): void {
+    const reason = this.skipReason(unit.startMs ?? at, at)
+    this.append(unit, at, reason ? PAIR_NOTE[reason] : '')
     if (this.rejection === 'rateLimit' && at >= this.retryAt) this.refreshPause()
     this.dropOverflow()
     this.trim()

@@ -534,6 +534,32 @@ describe('connection test (SPEC §8)', () => {
 })
 
 describe('language (translation build, SPEC §16.1)', () => {
+  it.each([false, true])(
+    'uses reliable first-word capture time after leading silence only for translation (%s)',
+    async (preferWordStart) => {
+      const sdk = fakeSdk()
+      const events: SttEvent[] = []
+      const engine = createDeepgramStt(rec(), (e) => events.push(e), sdk.factory, { preferWordStart })
+      await engine.start()
+      sdk.last.open()
+      engine.push(frame(16_000))
+      const start = Date.now() - 1000
+      const first = { word: 'New', start: 0.6, end: 0.8 }
+      const next = { word: 'words', start: 0.8, end: 0.9 }
+      const result = { final: true, start: 0, duration: 1 }
+      sdk.last.results('New words', { ...result, words: [first, next] })
+      sdk.last.results('New words', { ...result, words: [] })
+      sdk.last.results('New words', { ...result, words: [next] })
+      sdk.last.results('New words', { ...result, words: [{ ...first, start: 2 }, next] })
+      sdk.last.results('New words', { ...result, words: [first, { ...next, start: 0.1 }] })
+      sdk.last.results('New words', { ...result, words: [{ ...first, start: undefined }, next] })
+      const finals = events.filter((e) => e.type === 'final')
+      expect(finals.map((e) => e.startMs - start)).toEqual([preferWordStart ? 600 : 0, 0, 0, 0, 0, 0])
+      expect(finals.every((e) => e.endMs === start + 1000)).toBe(true)
+      await engine.stop()
+    },
+  )
+
   it('language_hint only with multi on nova-3 and non-empty hints', () => {
     const multi = rec({ languageMode: 'multi' })
     expect(connectArgs(multi, { languageHints: ['ja', 'en'] }).language_hint).toEqual(['ja', 'en'])

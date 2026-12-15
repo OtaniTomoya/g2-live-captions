@@ -8,7 +8,14 @@ import { joinText } from './units'
 /** Lens frames for translation mode (SPEC §16.2). Pure. */
 
 export const MODE_LABEL = '翻訳'
-const SOURCE_NOTES = new Set<string>([PAIR_NOTE.auth, PAIR_NOTE.rateLimit, PAIR_NOTE.quota, PAIR_NOTE.changed])
+const SOURCE_NOTES = new Set<string>([
+  PAIR_NOTE.auth,
+  PAIR_NOTE.rateLimit,
+  PAIR_NOTE.quota,
+  PAIR_NOTE.changed,
+  PAIR_NOTE.cap,
+  PAIR_NOTE.usage,
+])
 const sourceOnly = (p: Pair) => p.state === 'failed' && SOURCE_NOTES.has(p.note)
 
 export interface TranslateLensView {

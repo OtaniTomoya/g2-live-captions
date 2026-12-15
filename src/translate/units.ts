@@ -8,6 +8,8 @@ export type LangClass = 'ja' | 'other'
 
 export interface Unit {
   readonly id: number
+  /** Capture start of the first contributing final, independent of the idle deadline. */
+  readonly startMs?: number
   readonly text: string
   readonly lang: LangClass
   readonly direction: Direction
@@ -88,6 +90,7 @@ interface Pending {
   text: string
   votes: Record<LangClass, number>
   lastAt: number
+  startMs: number
 }
 
 export class UnitBuilder {
@@ -95,24 +98,24 @@ export class UnitBuilder {
   private nextId = 1
 
   /** A late or paused final must neither extend nor flush eligible speech. */
-  isolatedFinal(text: string, language: string | undefined, at: number): Unit[] {
+  isolatedFinal(text: string, language: string | undefined, at: number, startMs = at): Unit[] {
     const pending = this.pending
     this.pending = null
     try {
-      return [...this.final(text, language, at), ...this.flush()]
+      return [...this.final(text, language, at, startMs), ...this.flush()]
     } finally {
       this.pending = pending
     }
   }
 
   /** Feeds one final; returns units that became complete. */
-  final(text: string, language: string | undefined, at: number): Unit[] {
+  final(text: string, language: string | undefined, at: number, startMs = at): Unit[] {
     const t = text.trim()
     if (t === '') return []
     const out: Unit[] = []
     const lang = langClass(language, t)
     if (this.pending && this.currentLang() !== lang) out.push(...this.flush())
-    const p = this.pending ?? { text: '', votes: { ja: 0, other: 0 }, lastAt: at }
+    const p = this.pending ?? { text: '', votes: { ja: 0, other: 0 }, lastAt: at, startMs }
     this.pending = p
     p.text = joinText(p.text, t)
     p.lastAt = at
@@ -130,8 +133,10 @@ export class UnitBuilder {
         out.push(...this.flush())
         break
       }
-      out.push(this.make(head))
+      out.push(this.make(head, cur))
       cur.text = rest
+      // Only advance the estimate once the remainder comes entirely from this final.
+      if (rest.length <= t.length) cur.startMs = startMs
       if (rest === '') {
         this.pending = null
         break
@@ -179,8 +184,8 @@ export class UnitBuilder {
     return p.votes.ja >= p.votes.other ? 'ja' : 'other'
   }
 
-  private make(text: string, p: Pending | null = this.pending): Unit {
-    const lang = this.currentLang(p ?? { text, votes: { ja: 0, other: 0 }, lastAt: 0 })
-    return { id: this.nextId++, text, lang, direction: directionOf(lang) }
+  private make(text: string, p: Pending): Unit {
+    const lang = this.currentLang(p)
+    return { id: this.nextId++, startMs: p.startMs, text, lang, direction: directionOf(lang) }
   }
 }

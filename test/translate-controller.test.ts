@@ -77,6 +77,7 @@ describe('TranslateController', () => {
     expect(fb.pages[0]).toBe('create')
     expect(stt().record.languageMode).toBe('multi')
     expect(stt().tuning.languageHints).toEqual(TRANSLATE_HINTS)
+    expect(stt().tuning.preferWordStart).toBe(true)
     expect(stt().started).toBe(1)
     expect(fb.audio.at(-1)).toMatchObject({ open: true })
     expect(c.getTranslateState()).toMatchObject({ running: true, busy: false, mic: 'phone' })
@@ -469,7 +470,7 @@ describe('TranslateController', () => {
     }
   })
 
-  it.each(['end only', 'late final and end'] as const)(
+  it.each(['end only', 'end at next start', 'late final and end'] as const)(
     'a stale %s cannot split resumed speech into two paid requests',
     async (notice) => {
       let now = 50_000
@@ -485,14 +486,14 @@ describe('TranslateController', () => {
           text: 'Old',
           speaker: 'other',
           startMs: now,
-          endMs: now + 500,
+          endMs: now + (notice === 'end at next start' ? 1000 : 500),
           language: 'en',
         } as const
-        if (notice === 'end only') stt().emit(late)
+        if (notice !== 'late final and end') stt().emit(late)
         now += 2000
         transport.reply = () => '新しい訳'
-        stt().final('The next speaker will', 'en')
-        if (notice === 'end only') stt().emit({ type: 'utteranceEnd', at: late.endMs })
+        stt().emit({ ...late, startMs: now - 1000, endMs: now - 200, text: 'The next speaker will' })
+        if (notice !== 'late final and end') stt().emit({ type: 'utteranceEnd', at: late.endMs })
         else {
           stt().emit({ ...late, endMs: now + 100 })
           stt().emit({ type: 'utteranceEnd', at: now + 100 })
@@ -511,6 +512,52 @@ describe('TranslateController', () => {
       }
     },
   )
+
+  it('ignores a zero-duration boundary but accepts the current last-word end before the result ends', async () => {
+    const now = 50_000
+    const { c, stt, transport } = setup({ now: () => now })
+    try {
+      await c.start()
+      const startMs = now - 800
+      const final = { type: 'final', speaker: 'other', startMs, endMs: startMs, language: 'en' } as const
+      stt().emit({ ...final, text: 'The next speaker will' })
+      stt().emit({ type: 'utteranceEnd', at: startMs })
+      expect(c.getTranslateState().pendingSource).toBe('The next speaker will')
+      stt().emit({ ...final, text: 'present', endMs: now })
+      stt().emit({ type: 'utteranceEnd', at: now - 100 })
+      expect(c.getTranslateState().pendingSource).toBe('')
+      await settle()
+      expect(transport.calls.map((call) => call.user)).toEqual([translationUser('The next speaker will present', [])])
+    } finally {
+      await c.dispose()
+    }
+  })
+
+  it('keeps earlier buffered speech before a late final even when drained at the change time', async () => {
+    let now = 50_000
+    const s = configured()
+    const { c, stt, setSettings, transport } = setup({ settings: s, now: () => now })
+    try {
+      await c.start()
+      stt().final('Earlier', 'en')
+      now += 1000
+      setSettings({ ...s, llmUse: { ...s.llmUse, translate: { ...s.llmUse.translate, model: 'new' } } })
+      stt().final('Newest.', 'en')
+      stt().emit({
+        type: 'final',
+        text: 'Later.',
+        speaker: 'other',
+        startMs: now - 600,
+        endMs: now - 200,
+        language: 'en',
+      })
+      await settle()
+      expect(c.getTranslateState().pairs.map((p) => p.source)).toEqual(['Earlier', 'Later.', 'Newest.'])
+      expect(transport.calls.map((call) => call.user)).toEqual([translationUser('Newest.', [])])
+    } finally {
+      await c.dispose()
+    }
+  })
 
   it('keeps the new translation foremost when a prior target final arrives late', async () => {
     let now = 50_000
@@ -537,6 +584,49 @@ describe('TranslateController', () => {
       expect(state.pairs[1]?.translation).toBe('訳')
       expect(fb.texts.filter((t) => t.id === CONTAINER_ID.trText).at(-1)?.content).toBe('訳')
       expect(state.todayCalls).toBe(1)
+    } finally {
+      await c.dispose()
+    }
+  })
+
+  it('orders delayed originals by capture across two target changes without sending them to either new target', async () => {
+    let now = 50_000
+    const s = configured()
+    const { c, stt, setSettings, transport } = setup({ settings: s, now: () => now })
+    const change = (model: string) =>
+      setSettings({ ...s, llmUse: { ...s.llmUse, translate: { ...s.llmUse.translate, model } } })
+    try {
+      await c.start()
+      stt().final('Earlier', 'en')
+      now += 1000
+      change('second')
+      stt().final('Second.', 'en')
+      await settle()
+      now += 1000
+      change('third')
+      stt().final('Third.', 'en')
+      for (const startMs of [now - 500, now - 1500]) {
+        stt().emit({
+          type: 'final',
+          text: `At ${startMs}`,
+          speaker: 'other',
+          startMs,
+          endMs: startMs + 200,
+          language: 'en',
+        })
+      }
+      await settle()
+      expect(c.getTranslateState().pairs.map((p) => p.source)).toEqual([
+        'Earlier',
+        'At 50500',
+        'Second.',
+        'At 51500',
+        'Third.',
+      ])
+      expect(transport.calls.map((call) => call.user)).toEqual([
+        translationUser('Second.', []),
+        translationUser('Third.', []),
+      ])
     } finally {
       await c.dispose()
     }

@@ -117,6 +117,13 @@ describe('units', () => {
     expect(cutIndex('あ'.repeat(80), 50)).toBe(50)
   })
 
+  it('keeps the earlier capture time while a size cut leaves part of the previous final', () => {
+    const b = new UnitBuilder()
+    b.final(`${'あ'.repeat(35)}、${'い'.repeat(10)}`, 'ja', 500, 100)
+    const units = [...b.final('う'.repeat(100), 'ja', 700, 600), ...b.flush()]
+    expect(units.map((u) => u.startMs)).toEqual([100, 100, 600, 600])
+  })
+
   it('reset discards pending text; empty finals are ignored; ids increase', () => {
     const b = new UnitBuilder()
     expect(b.final('   ', 'en', 0)).toEqual([])
@@ -793,7 +800,7 @@ function checkFrame(f: ReturnType<typeof composeTranslateFrame>) {
 }
 
 describe('translation lens', () => {
-  it.each(['auth', 'rateLimit', 'quota', 'changed'] as const)(
+  it.each(['auth', 'rateLimit', 'quota', 'changed', 'cap', 'usage'] as const)(
     'shows the source across four lines after %s',
     (reason) => {
       const pairs = Array.from({ length: 200 }, (_, i) =>

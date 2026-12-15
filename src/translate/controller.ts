@@ -142,7 +142,7 @@ export class TranslateController implements AppController {
   private reserveChain: Promise<unknown> = Promise.resolve()
   private readonly units = new UnitBuilder()
   /** Only a boundary for the latest eligible final can flush pending speech. */
-  private acceptEndFrom = Infinity
+  private acceptEndAfter = Infinity
   private readonly transport: LlmTransport
   private readonly engine: TranslationEngine
   private target: LlmRecord | undefined
@@ -483,6 +483,7 @@ export class TranslateController implements AppController {
     const opening = this.speech.start((emit) =>
       this.sttFactory(translationSttRecord(record), emit, {
         languageHints: TRANSLATE_HINTS,
+        preferWordStart: true,
       }),
     )
     if (replacing) {
@@ -503,17 +504,17 @@ export class TranslateController implements AppController {
         this.partial = ''
         const at = this.now()
         const skipped = this.engine.skipReason(e.startMs, at)
-        this.acceptEndFrom = skipped ? Infinity : e.startMs
+        this.acceptEndAfter = skipped ? Infinity : e.startMs
         const units = skipped
-          ? this.units.isolatedFinal(e.text, e.language, at)
-          : this.units.final(e.text, e.language, at)
-        for (const unit of units) this.engine.enqueue(unit, at, e.startMs)
+          ? this.units.isolatedFinal(e.text, e.language, at, e.startMs)
+          : this.units.final(e.text, e.language, at, e.startMs)
+        for (const unit of units) this.engine.enqueue(unit, at)
         this.armIdle()
         this.changed()
         return
       }
       case 'utteranceEnd':
-        if (e.at < this.acceptEndFrom) return
+        if (e.at <= this.acceptEndAfter) return
         this.emitUnits(this.units.utteranceEnd())
         this.armIdle()
         this.changed()
