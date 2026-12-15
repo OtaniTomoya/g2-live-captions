@@ -2,10 +2,12 @@
 import 'fake-indexeddb/auto'
 import { readFileSync } from 'node:fs'
 import { initialize } from '@ionic/core/components'
+import { defineCustomElement as checkbox } from '@ionic/core/components/ion-checkbox.js'
 import { defineCustomElement as segment } from '@ionic/core/components/ion-segment.js'
 import { defineCustomElement as button } from '@ionic/core/components/ion-segment-button.js'
 import { expect, it, vi } from 'vitest'
-import { $, harness, top } from './helpers/ui'
+import { session } from './helpers/lifecycle'
+import { $, click, harness, top } from './helpers/ui'
 
 it('Ionic mode filter distinguishes a mode named all from clearing the filter', async () => {
   initialize({ mode: 'ios', animated: false })
@@ -60,4 +62,35 @@ it('Ionic mode filter distinguishes a mode named all from clearing the filter', 
   await h.store.deleteSession('all')
   await vi.waitFor(() => expect(filter.value).toBe('all'))
   expect(top().querySelectorAll('[data-session]')).toHaveLength(5)
+})
+
+it('selects and deselects rows through real Ionic checkboxes without opening the session', async () => {
+  checkbox()
+  const h = await harness()
+  await h.db.sessions.add({ ...session('row'), endedAt: 100 })
+  await h.env.store.changeFolder({ type: 'save', before: null, name: '受信箱' })
+  h.env.nav.selectTab('sessions')
+  await vi.waitFor(() => expect($('[data-testid=folder-select]')).toBeTruthy())
+  await click($('[data-testid=folder-select]'))
+  const box = $('[data-pick=row]') as HTMLIonCheckboxElement
+  await vi.waitFor(() => expect(box.checked).toBe(false))
+  await click(box)
+  await vi.waitFor(() => expect($('[data-testid=folder-move]').textContent).toContain('1件'))
+  expect(box.checked).toBe(true)
+  await click(box)
+  await vi.waitFor(() => expect($('[data-testid=folder-move]').textContent).toContain('0件'))
+  expect(box.checked).toBe(false)
+})
+
+it('refreshes the selected Ionic folder count after deleting a conversation', async () => {
+  const { defineCustomElement } = await import('@ionic/core/components/ion-select.js')
+  defineCustomElement()
+  const h = await harness()
+  await h.db.sessions.bulkAdd(['first', 'last'].map((id) => ({ ...session(id), endedAt: 100 })))
+  await h.store.refreshSessions()
+  h.env.nav.selectTab('sessions')
+  const text = () => $('[data-testid=folder-filter]').shadowRoot?.querySelector('.select-text')?.textContent
+  await vi.waitFor(() => expect(text()).toContain('2件'))
+  await h.store.deleteSession('first')
+  await vi.waitFor(() => expect(text()).toContain('1件'))
 })

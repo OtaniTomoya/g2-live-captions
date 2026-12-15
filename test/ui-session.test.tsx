@@ -866,6 +866,48 @@ describe('session export (SPEC §11, Q14)', () => {
     await click($('[data-testid=folder-save]'))
     await vi.waitFor(() => expect(h.store.get().folders).toHaveLength(1))
   })
+  it('invalidates a selected conversation renamed while the move sheet is open', async () => {
+    const h = await savedConversation()
+    await h.env.store.changeFolder({ type: 'save', before: null, name: '予定' })
+    const id = h.store.get().folders[0]?.id
+    if (!id) throw new Error()
+    await h.store.renameSession('s1', undefined, '港町')
+    await settle()
+    await input($('[data-testid=session-search]'), '港町')
+    await click($('[data-testid=folder-select]'))
+    await ion($('[data-pick=s1]'), 'ionChange', { checked: true })
+    let resolve!: (value: string) => void
+    vi.spyOn(h.overlays, 'choose').mockReturnValueOnce(
+      new Promise((r) => {
+        resolve = r
+      }),
+    )
+    await click($('[data-testid=folder-move]'))
+    await h.store.renameSession('s1', '港町', '別件')
+    await settle()
+    expect(top().querySelector('[data-testid=folder-move]')).toBeNull()
+    resolve(id)
+    await settle()
+    expect((await h.db.sessions.get('s1'))?.folderId).toBeUndefined()
+    expect(h.overlays.toasts.at(-1)?.message).toContain('変更されました')
+  })
+  it('derives deleted mode labels and suffixes before filtering by folder', async () => {
+    const h = await savedConversation()
+    const row = await h.db.sessions.get('s1')
+    if (!row) throw new Error()
+    await h.db.folders.add({ id: 'f', name: '予定', key: '予定' })
+    await h.db.sessions.bulkPut([
+      { ...row, modeId: 'gone', modeName: '旧名', folderId: 'f' },
+      { ...row, id: 's2', modeId: 'gone', modeName: '新名', startedAt: 1500 },
+      { ...row, id: 's3', modeId: 'another', modeName: '新名', startedAt: 1600 },
+    ])
+    await h.store.refreshSessions()
+    await settle()
+    await ion($('[data-testid=folder-filter]'), 'ionChange', { value: 'f' })
+    await input($('[data-testid=session-search]'), '新名')
+    expect($('[data-group]').getAttribute('data-group')).toBe('新名（2）')
+    expect(top().querySelectorAll('[data-session]')).toHaveLength(1)
+  })
   async function openDetail(...args: Parameters<typeof savedConversation>) {
     const h = await savedConversation(...args)
     await click($('[data-session]'))

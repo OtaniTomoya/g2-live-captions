@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'preact/hooks'
+import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { type Folder, type FolderChange, folderKey, type SessionRow } from '../db'
 import { evValue, Hint } from './common'
 import { useData, useEnv } from './env'
@@ -18,14 +18,26 @@ export function useFolders(sessions: readonly SessionRow[] | null | undefined) {
   const lock = useRef(false)
   const current = folders.find((f) => f.id === filter)
   const scope = current?.id ?? (filter === 'none' ? 'none' : 'all')
-  const rows = sessions?.filter((s) => scope === 'all' || (s.folderId ?? 'none') === scope) ?? []
+  const rows = useMemo(
+    () => sessions?.filter((s) => scope === 'all' || (s.folderId ?? 'none') === scope) ?? [],
+    [sessions, scope],
+  )
+  const selected = useRef(selection)
   useLayoutEffect(() => {
-    if (!sessions) return
+    selected.current = selection
+  }, [selection])
+  useLayoutEffect(() => {
+    if (!sessions) {
+      select(null)
+      return
+    }
     if (scope !== filter) setFilter(scope)
     if (
       selection &&
       (scope !== filter ||
-        selection.some((old) => !rows.some((row) => row.id === old.id && row.folderId === old.folderId)))
+        selection.some(
+          (old) => !rows.some((row) => row.id === old.id && row.folderId === old.folderId && row.title === old.title),
+        ))
     )
       select(null)
   }, [sessions, filter, scope])
@@ -62,6 +74,10 @@ export function useFolders(sessions: readonly SessionRow[] | null | undefined) {
         options: [{ text: '未分類', value: 'none' }, ...folders.map((f) => ({ text: f.name, value: f.id }))],
       })
       if (!target) return null
+      if (selection !== selected.current) {
+        if (store.active()) overlays.toast(messages.changed, 'danger')
+        return null
+      }
       const destination = folders.find((f) => f.id === target) ?? null
       if (!destination && target !== 'none') return null
       return { type: 'move', rows: selection, destination }
@@ -78,6 +94,11 @@ export function useFolders(sessions: readonly SessionRow[] | null | undefined) {
           label="フォルダ"
           interface="popover"
           value={scope}
+          selectedText={
+            scope === 'all'
+              ? `すべて　${sessions?.length ?? 0}件`
+              : `${current?.name ?? '未分類'}　${counts.get(scope) ?? 0}件`
+          }
           disabled={busy || !!draft}
           data-testid="folder-filter"
           onionChange={(e: Event) => {

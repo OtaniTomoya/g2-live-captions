@@ -501,7 +501,7 @@ export interface Folder {
 export type FolderChange =
   | { type: 'save'; before: Folder | null; name: string }
   | { type: 'delete'; before: Folder }
-  | { type: 'move'; destination: Folder | null; rows: readonly Pick<SessionRow, 'id' | 'folderId'>[] }
+  | { type: 'move'; destination: Folder | null; rows: readonly Pick<SessionRow, 'id' | 'folderId' | 'title'>[] }
 
 export function folderKey(name: string) {
   const key = name.normalize('NFKC').trim().toLowerCase()
@@ -534,7 +534,16 @@ export async function changeFolder(
       const ids = change.rows.map((row) => row.id)
       if (!ids.length || new Set(ids).size !== ids.length) return 'changed'
       const rows = await db.sessions.bulkGet(ids)
-      if (!active() || rows.some((row, i) => !row || row.endedAt === null || row.folderId !== change.rows[i]?.folderId))
+      if (
+        !active() ||
+        rows.some(
+          (row, i) =>
+            !row ||
+            row.endedAt === null ||
+            row.folderId !== change.rows[i]?.folderId ||
+            row.title !== change.rows[i]?.title,
+        )
+      )
         return 'changed'
       await db.sessions.bulkUpdate(ids.map((key) => ({ key, changes: { folderId: folder?.id } })))
     }

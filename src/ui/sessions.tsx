@@ -81,7 +81,7 @@ export function SessionsPage() {
           ホームからセッションを始めると、終了後にここに残ります。
         </div>
       ) : (
-        <SessionLibrary sessions={folders.rows} filters={filters} folders={folders} />
+        <SessionLibrary sessions={sessions} filters={filters} folders={folders} />
       )}
     </Page>
   )
@@ -149,7 +149,7 @@ function SessionLibrary({
       seen.set(name, n)
       modes.set(id, `${name}（${n}）`)
     }
-    const entries = sessions.map((row) => {
+    const entries = folders.rows.map((row) => {
       const date = dates.long.format(row.startedAt)
       return {
         row,
@@ -158,8 +158,10 @@ function SessionLibrary({
         key: [row.title ?? '', row.modeName, modes.get(row.modeId) ?? ''].map(searchKey),
       }
     })
+    const included = new Set(folders.rows.map((row) => row.modeId))
+    for (const id of modes.keys()) if (!included.has(id)) modes.delete(id)
     return { modes, entries }
-  }, [sessions, configured, dates])
+  }, [sessions, folders.rows, configured, dates])
   const active = filter !== null && modes.has(filter) ? filter : null
   useLayoutEffect(() => {
     if (active !== filter) setFilter(null)
@@ -191,6 +193,15 @@ function SessionLibrary({
     if (group) group.push(entry)
     else visible.set(row.modeId, [entry])
   }
+  useLayoutEffect(() => {
+    if (!folders.selection?.length) return
+    const shown = new Set(
+      Array.from(visible.values())
+        .flat()
+        .map((e) => e.row.id),
+    )
+    if (folders.selection.some((row) => !shown.has(row.id))) folders.clear()
+  })
   return (
     <>
       <ion-list inset={true}>

@@ -67,7 +67,7 @@ module.
 - `src/history-answer.ts` evidence and single-attempt phone question, `test/history-answer.test.tsx` coverage.
 - `src/history.ts` local retained-source lookup, `src/ui/history.tsx` phone results, `test/history.test.tsx` coverage.
 - `src/ui/folders.tsx` manages local conversation folders and batch moves (§22), tested in `test/ui-session.test.tsx` and `test/db.test.ts`.
-- `test/ui-session-filter.test.tsx` exercises the saved conversation filter with Ionic's real segment.
+- `test/ui-session-filter.test.tsx` exercises the real Ionic segment, folder select and batch checkboxes.
 - `test/ui-mode-nav.test.tsx` exercises mode editing with Ionic's real navigation stack.
 
 ## Commands
