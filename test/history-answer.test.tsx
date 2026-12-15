@@ -358,3 +358,47 @@ it('allows local lookup while cancellation settles and still reports the late ch
   expect(top().textContent).not.toContain('古い回答')
   expect($('[data-testid=history-ask]').hasAttribute('disabled')).toBe(false)
 })
+it.each([1200, 1201])(
+  'counts shared context once at %i code points without removing distinct repeated speech',
+  async (size) => {
+    const { db, transport, cfg, abort } = await setup()
+    const lines = ['先に確認', '港町の納期', '港町の納期', '補足', '港町の納期は木曜', '']
+    lines[5] = '長'.repeat(size - Array.from(lines.join('\n')).length)
+    await db.segments.bulkAdd(
+      lines.map((text, i) => ({ sessionId: 'b', speaker: 'self' as const, at: 40000 + i, text })),
+    )
+    await db.segments.add({ sessionId: 'b', at: 41000, speaker: 'other', text: '変更します' })
+    const { hits, candidates } = await lookup(db, '港町', abort.signal)
+    expect(hits).toHaveLength(3)
+    expect(candidates).toHaveLength(1)
+    expect(candidates[0]?.following?.text).toBe('変更します')
+    transport.replies.push('{"sources":[1]}')
+    await answerHistory(cfg, '港町', candidates, abort.signal)
+    expect(transport.calls).toHaveLength(size === 1200 ? 1 : 0)
+    if (size === 1200)
+      expect(JSON.parse(transport.calls[0]?.user ?? '').passages).toEqual([{ id: 1, text: lines.join('\n') }])
+  },
+)
+it('keeps speaker changes and recording gaps separate when counting answers', async () => {
+  const { db, abort } = await setup()
+  await db.segments.bulkAdd(
+    (['self', 'other', 'self', 'self'] as const).map((speaker, i) => ({
+      sessionId: 'b',
+      speaker,
+      at: 40000 + i * 100,
+      text: '港町の納期',
+    })),
+  )
+  await db.sessions.update('b', { gaps: [{ from: 40240, to: 40250 }] })
+  const { candidates } = await lookup(db, '港町', abort.signal)
+  expect(candidates).toHaveLength(4)
+})
+it('labels the next turn after same-role context separately in local results', async () => {
+  const { open, db } = await setup()
+  await db.segments.add({ sessionId: 'b', at: 150, speaker: 'other', text: '訂正します' })
+  await open()
+  await click($('[data-testid=history-submit]'))
+  await vi.waitFor(() =>
+    expect($('[data-testid=history-results]').textContent).toMatch(/直後の発言.*木曜日.*その次の発言.*訂正します/),
+  )
+})

@@ -264,8 +264,9 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
                     {after && <p>直後の発言 ・ {after}</p>}
                     {following && (
                       <p>
-                        直後の発言 ・ {new Date(following.at).toLocaleString('ja-JP', { timeZone: zone })} ・{' '}
-                        {following.label} ・ {following.text}
+                        {after ? 'その次の発言' : '直後の発言'} ・{' '}
+                        {new Date(following.at).toLocaleString('ja-JP', { timeZone: zone })} ・ {following.label} ・{' '}
+                        {following.text}
                       </p>
                     )}
                   </ion-label>
