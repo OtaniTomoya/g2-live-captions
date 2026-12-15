@@ -1510,6 +1510,7 @@ describe('checkpoints during session creation', () => {
     const start = env.c.startSession({ modeId: 'conversation', mic: 'phone' }, 'glasses')
     await settle()
     expect.soft(env.c.getState().aiLocked).toBe(true)
+    expect.soft(env.live()?.phase).toBe('starting')
     gate.release()
     await done(start)
     const end = env.c.end()

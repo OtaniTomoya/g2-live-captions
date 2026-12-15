@@ -329,7 +329,9 @@ export function LivePage() {
       <div class="lens" data-testid="lens-status">
         <div class="lens-row">
           <span class={`live-dot${paused ? ' paused' : ''}`} />
-          <div class={`lens-status grow ${live.statusSeverity ?? ''}`}>{live.statusLine || '　'}</div>
+          <div class={`lens-status grow ${live.statusSeverity ?? ''}`}>
+            {live.statusLine || (live.phase === 'starting' ? '開始中' : '　')}
+          </div>
         </div>
       </div>
       <SaveWarning live={live} />
@@ -395,7 +397,7 @@ export function LivePage() {
               <ion-chip
                 key={q.id}
                 color="primary"
-                disabled={paused}
+                disabled={live.phase !== 'live'}
                 data-action={q.id}
                 onClick={() => env.controller.runQuickAction(q.id)}
               >
@@ -405,7 +407,7 @@ export function LivePage() {
             ))}
             <ion-chip
               color="primary"
-              disabled={paused}
+              disabled={live.phase !== 'live'}
               data-action="summary"
               onClick={() => env.controller.runSummary()}
             >

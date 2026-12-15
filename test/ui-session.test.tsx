@@ -310,6 +310,19 @@ describe('live session view', () => {
     expect(!!top().querySelector('[data-testid="live-tabs"]')).toBe(showMinutes)
   })
 
+  it('marks a slow start and keeps support actions disabled until live', async () => {
+    const h = await live()
+    h.controller.patchLive({ phase: 'starting' })
+    await settle()
+    expect(disabled($('[data-action="summary"]'))).toBe(true)
+    expect(disabled($('[data-testid="quick-actions"] ion-chip'))).toBe(true)
+    await click($('[data-testid="minimize"]'))
+    expect($('[data-testid="live-banner"]').textContent).toContain('開始中')
+    h.controller.patchLive({ phase: 'live' })
+    await settle()
+    expect($('[data-testid="live-banner"]').textContent).toContain('記録中')
+  })
+
   it('reflects controller state: status line, cues, quiet marker, transcript with partial', async () => {
     const h = await live()
     h.controller.patchLive({

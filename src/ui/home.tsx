@@ -208,7 +208,9 @@ export function LiveBanner({ live }: { live: LiveSession }) {
       <span class="live-dot" />
       <div class="lens-row grow">
         <div class="grow">
-          <div style={{ fontWeight: 600 }}>{live.mode.name}　記録中</div>
+          <div style={{ fontWeight: 600 }}>
+            {live.mode.name}　{live.phase === 'starting' ? '開始中' : '記録中'}
+          </div>
           <div class="lens-status" style={{ fontSize: '13px' }}>
             {live.statusLine}
           </div>
