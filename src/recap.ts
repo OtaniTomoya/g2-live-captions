@@ -36,8 +36,12 @@ export type Turn = { gapBefore?: boolean; turn: number; speaker: string; text: s
 export type Input = { speech: Turn[] } | { summaries: Point[][] }
 export type SavedPoint = Omit<Point, 'sources'> & { sources: { id: number; start: number; quote: string }[] }
 
-export function planRecap(rows: readonly SegmentRow[], gaps: readonly { from: number; to: number }[] = []) {
-  const speakers = new Map<string, number>()
+export function planRecap(
+  rows: readonly SegmentRow[],
+  gaps: readonly { from: number; to: number }[] = [],
+  roster?: readonly { id: string }[],
+) {
+  const speakers = new Map<string, number>(roster?.map((person, i) => [person.id, i + 1]))
   const windows: Turn[][] = []
   let window: Turn[] = []
   let size = 0
@@ -52,8 +56,9 @@ export function planRecap(rows: readonly SegmentRow[], gaps: readonly { from: nu
     }
     let speaker: string = row.speaker
     if (row.participantId) {
-      if (!speakers.has(row.participantId)) speakers.set(row.participantId, speakers.size + 1)
-      speaker = 'P' + speakers.get(row.participantId)
+      if (!roster && !speakers.has(row.participantId)) speakers.set(row.participantId, speakers.size + 1)
+      const number = speakers.get(row.participantId)
+      speaker = number ? 'P' + number : '?' + (index + 1)
     } else if (row.speaker === 'unknown') speaker = '?' + (index + 1)
     const prev = rows[index - 1]
     const gap =

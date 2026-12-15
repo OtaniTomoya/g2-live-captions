@@ -51,6 +51,18 @@ function Panel({ session, segments }: Props) {
   const { settings, pendingAI } = useData()
   const op = useOperation()
   const { env } = op
+  const mounted = useRef(true)
+  useLayoutEffect(
+    () => () => {
+      mounted.current = false
+    },
+    [],
+  )
+  function notify(message: string) {
+    if (!env.store.active()) return
+    if (mounted.current && env.nav.current() === 'sessions') op.report(message)
+    else env.overlays.toast(message, 'danger')
+  }
   const [messages, setMessages] = useState<Message[]>([])
   const [mode, select] = useState<Mode>('ask')
   const [input, type] = useState('')
@@ -115,7 +127,7 @@ function Panel({ session, segments }: Props) {
       const result = await request({ sessionId: session.id, revision, chat }, signal, (spent, total) =>
         op.report('確認中です。AIの利用回数 ' + spent + ' / ' + total + '回'),
       )
-      op.report(result.message + '　今回の利用回数 ' + result.spent + '回')
+      notify(result.message + '　今回の利用回数 ' + result.spent + '回')
       if (!active()) return
       if (result.answer) {
         const answer = result.answer.map((p) => p.text).join('\n')
@@ -143,14 +155,14 @@ function Panel({ session, segments }: Props) {
           await env.store.refreshSessions().catch(() => {})
           return
         }
-        op.report(
+        notify(
           status === 'expired'
             ? '画面が切り替わったため保存できませんでした。'
             : '会話が変更されたか、訂正内容が無効です。最新の発言を確認してください。',
         )
       } catch (error) {
         if (env.store.active())
-          op.report(
+          notify(
             error instanceof TranscriptExpired
               ? '画面が切り替わったため保存できませんでした。'
               : '訂正を保存できませんでした。',
@@ -289,11 +301,19 @@ function Panel({ session, segments }: Props) {
             {changes.length}発言・{changes.reduce((n, c) => n + c.count, 0)}
             か所。適用すると保存済みの要約とこの画面の質問・下書きは消えます。既存の議事録ややることは書き換えません。
           </Hint>
+          {mode === 'swap' &&
+            [before, after].map((id) => (
+              <Hint>
+                {participantLabel(roster, id)}
+                {'　'}
+                {changes.filter((c) => segments[c.turn - 1]?.participantId === id).length}発言
+              </Hint>
+            ))}
           {changes.slice(page, page + pageSize).map(({ turn, count, edit }) => {
             const row = segments[turn - 1]!
             return (
               <ion-item>
-                <ion-label style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+                <ion-label style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
                   <h2>
                     {describe(turn)}　{count}か所
                   </h2>

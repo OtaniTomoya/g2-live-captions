@@ -138,7 +138,7 @@ export async function makeDraft(
     await verify()
     const rows = 'rows' in source ? source.rows : (detail?.segments ?? [])
     const gaps = detail?.session.gaps ?? []
-    const { windows, calls } = planRecap(rows, gaps)
+    const { windows, calls } = planRecap(rows, gaps, chat ? (detail?.session.participants ?? []) : undefined)
     total = editing ? windows.length : calls
     if (!total) return result('確定した発言がありません。')
     failure = 'AIの利用回数を確認できませんでした。'
@@ -188,10 +188,12 @@ export async function makeDraft(
           onHistoryEffortRejected: () => {
             rejected = true
           },
-          system: editing
-            ? editPrompt
-            : (verifyPoints ? verificationPrompt : recapPrompt) +
-              (chat ? (verifyPoints ? verifyAnswer : answerPrompt) : instructionsFor(verifyPoints)),
+          system:
+            (chat ? 'P番号は画面の話者番号です。例としてP2は話者2です。' : '') +
+            (editing
+              ? editPrompt
+              : (verifyPoints ? verificationPrompt : recapPrompt) +
+                (chat ? (verifyPoints ? verifyAnswer : answerPrompt) : instructionsFor(verifyPoints))),
           user: JSON.stringify({
             ...data,
             ...query,

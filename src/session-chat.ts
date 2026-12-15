@@ -17,7 +17,12 @@ export function recentContext(messages: Exchange[]) {
   return result
 }
 
-const literal = z.string().min(1).max(500).regex(/\S/)
+const literal = z
+  .string()
+  .min(1)
+  .max(500)
+  .regex(/\S/)
+  .refine((value) => !/\p{Cs}/u.test(value))
 const replacement = z.strictObject({ turn: z.int().positive(), before: literal, after: literal })
 export const editWire = z.strictObject({
   edits: z.array(z.strictObject({ turn: z.int(), before: z.string(), after: z.string() })),

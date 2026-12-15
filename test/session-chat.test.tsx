@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import 'fake-indexeddb/auto'
 import { expect, it, vi } from 'vitest'
+import * as storage from '../src/db'
 import { type SegmentRow, saveTranscript } from '../src/db'
 import { makeDraft } from '../src/followup'
 import { planRecap } from '../src/recap'
@@ -179,6 +180,8 @@ it('swaps identical names locally without reverting edits or modifying unrelated
   for (const i of [0, 1]) await ion(el('person-' + i), 'ionChange', { value: people[i]!.id })
   await click(el('send'))
   expect(panel()).toContain('2発言・2か所')
+  expect(panel()).toContain('話者1・同名　1発言')
+  expect(panel()).toContain('話者2・同名　1発言')
   await click(el('apply'))
   await vi.waitFor(async () => expect((await db.sessions.get('s'))?.transcriptRevision).toBe(2))
   expect(await db.segments.toArray()).toEqual(
@@ -219,7 +222,7 @@ it('invalidates a literal preview after a rival revision and disallows stale wri
   expect(transport.calls).toHaveLength(0)
 })
 it('cancels an outstanding question on tab departure and never revives it on return', async () => {
-  const { open, env, transport, db } = await setup()
+  const { open, env, transport, db, overlays } = await setup()
   await open()
   let release = () => {}
   const spy = vi.spyOn(transport, 'complete').mockImplementationOnce(
@@ -238,6 +241,9 @@ it('cancels an outstanding question on tab departure and never revives it on ret
   await vi.waitFor(() => expect(top().querySelector('[data-testid=chat-input]')).toBeNull())
   expect((await db.usage.toArray())[0]?.llmCalls).toBe(1)
   expect(spy).toHaveBeenCalledOnce()
+  await vi.waitFor(() =>
+    expect(overlays.toasts.filter((t) => t.message.includes('今回の利用回数 1回'))).toHaveLength(1),
+  )
 })
 it('allows only explicit local apply with support off, including after pagination', async () => {
   const { open, deps, db, transport } = await setup()
@@ -256,4 +262,61 @@ it('allows only explicit local apply with support off, including after paginatio
   await vi.waitFor(async () => expect((await db.segments.get(125))?.editedText).toBe('佐藤'))
   expect(transport.calls).toHaveLength(0)
   expect(await db.usage.count()).toBe(0)
+})
+it.each(['ask', 'edit'] as const)('uses roster numbering without sending names for %s', async (kind) => {
+  const { db, transport, run } = await setup()
+  await db.sessions.update('s', { participants: [...people].reverse() })
+  transport.replies.push(...(kind === 'ask' ? [reply(), verdict()] : [edits(item)]))
+  await run(kind)
+  expect(transport.calls[0]!.user).not.toContain('同名')
+  expect(JSON.parse(transport.calls[0]!.user).speech[0].speaker).toBe('P3')
+})
+it('keeps spaces visible in the correction preview', async () => {
+  const { open } = await setup()
+  await open()
+  await choose('literal')
+  await input(el('field-0'), '田中')
+  await input(el('field-1'), '田  中')
+  await click(el('send'))
+  const line = Array.from(top().querySelectorAll('p')).find((p) => p.textContent.includes('田  中'))!
+  expect(line.closest('ion-label')?.style.whiteSpace).toBe('pre-wrap')
+})
+it('rejects unpaired surrogates without splitting emoji', async () => {
+  const source = [row('😀', 0)]
+  for (const [before, after] of [
+    ['\ud83d', 'A'],
+    ['😀', '\udc00'],
+  ] as const) {
+    expect(() => replaceEvery(source, before, after)).toThrow()
+    await expect(
+      proposeEdits(source, planRecap(source).windows, async () => edits({ turn: 1, before, after })),
+    ).rejects.toThrow()
+  }
+  expect(replaceEvery(source, '😀', '😅')[0]?.edit.editedText).toBe('😅')
+})
+it('reports an expired queued save once after closing the panel', async () => {
+  const { open, db, overlays } = await setup()
+  await open()
+  await choose('literal')
+  await input(el('field-0'), '田中')
+  await input(el('field-1'), '佐藤')
+  await click(el('send'))
+  let resume = () => {}
+  const wait = new Promise<void>((resolve) => {
+    resume = resolve
+  })
+  const save = storage.saveTranscript
+  const pending = vi.spyOn(storage, 'saveTranscript').mockImplementationOnce(async (...args) => {
+    await wait
+    return save(...args)
+  })
+  await click(el('apply'))
+  await click($('[data-testid=open-chat]'))
+  resume()
+  await expect(pending.mock.results[0]!.value).resolves.toBe('expired')
+  expect(overlays.toasts.filter((t) => t.message.includes('保存できませんでした'))).toHaveLength(1)
+  expect((await db.sessions.get('s'))?.transcriptRevision).toBe(1)
+})
+it('only replaces the exact width across all matches', () => {
+  expect(replaceEvery([row('ＡAＡ', 0)], 'Ａ', 'B')[0]?.edit.editedText).toBe('BAB')
 })
