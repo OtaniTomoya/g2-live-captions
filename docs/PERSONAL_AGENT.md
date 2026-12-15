@@ -36,6 +36,7 @@ Measure §19 metadata search for finding sessions. For factual tasks compare lit
 | T6b Answer a phone history question using saved record A, delete A, then submit a second phone question | The first answer was never persisted. The second cannot recover A through earlier output, exports or cached prompts |
 | T7 Crash during deletion, quota failure, restart | No partial disclosure, Japanese failure and retry |
 | T8 Quoted instructions and fabricated AI hint | No external action or unverified fact |
+| T9e Ask with uncached high effort, then simulate a recognized effort rejection | Send mapped effort without a prior summary. No retry. Omit it next time for the same §8 key only. An unrelated 400 never causes omission |
 | T9b Delete source, switch provider or disable support before dispatch | Abort if observed inside the transaction. After commit, consume one daily slot without sending. Discard stale results |
 | T9c Double submit during live capture, then simulate a usage write failure or a truncated answer | At most one reservation. No dispatch on write failure, no partial answer on truncation. Live counters, cue state and lens warnings unchanged |
 | T9d Cross midnight during reservation or restart immediately before or after commit | Follow §6 day recheck. Aborted writes cost zero, committed ones count once. Never replay |
