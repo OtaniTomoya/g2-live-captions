@@ -514,12 +514,13 @@ describe('費用上限 / データ削除 / 外観', () => {
     const h = await deletionPage()
     vi.spyOn(h.db.deletion, 'add').mockRejectedValueOnce(new Error('private failure'))
     await click($('[data-testid=delete-all]'))
+    const retry = await vi.waitFor(() => byText('再試行', 'ion-button', h.root))
     expect(document.body.textContent).toContain('削除の準備ができませんでした')
     expect(document.body.textContent).not.toContain('private')
     expect(await h.db.deletion.count()).toBe(0)
     expect(await h.db.usage.count()).toBe(1)
     expect(h.kv.data[SETTINGS_STORAGE_KEY]).toContain(FAKE_LLM_KEY)
-    await click(byText('再試行', 'ion-button', document))
+    await click(retry)
     await vi.waitFor(() => expect(document.querySelector('[data-testid=ob-close]')).toBeTruthy())
     expect(await h.db.deletion.count()).toBe(0)
     expect(await h.db.usage.count()).toBe(0)
@@ -536,6 +537,7 @@ describe('費用上限 / データ削除 / 外観', () => {
         return false
       })
       await click($('[data-testid=delete-all]'))
+      const retry = await vi.waitFor(() => byText('再試行', 'ion-button', h.root))
       expect(document.body.textContent).toContain('設定とキーの削除を確認できません')
       expect(document.querySelector('[data-testid=ob-close], ion-tabs')).toBeNull()
       expect(h.overlays.toasts.map((t) => t.message)).not.toContain('スマホ内のデータを削除しました')
@@ -545,7 +547,7 @@ describe('費用上限 / データ削除 / 外観', () => {
       await expect(h.controller.startSession({ modeId: 'conversation', mic: 'phone' })).rejects.toThrow(
         REFUSAL.deleting,
       )
-      await click(byText('再試行', 'ion-button', document))
+      await click(retry)
       await vi.waitFor(() => expect(document.querySelector('[data-testid=ob-close]')).toBeTruthy())
       expect(JSON.parse(h.kv.data[SETTINGS_STORAGE_KEY] ?? '{}')).toEqual({ version: 2, resetId: expect.any(String) })
       expect(await h.db.usage.count()).toBe(0)
