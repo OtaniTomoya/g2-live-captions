@@ -151,7 +151,7 @@ export async function makeDraft(
       await verify()
       failure = verifyPoints ? '下書きの確認結果を読み取れませんでした。' : '下書きの内容や出典を確認できませんでした。'
       check()
-      const deadline = Date.now() + 90000
+      const sentAt = Date.now()
       const elapsedDeadline = performance.now() + 90000
       const text = await transport.complete(
         {
@@ -171,7 +171,8 @@ export async function makeDraft(
         },
         signal,
       )
-      if (Date.now() >= deadline || performance.now() >= elapsedDeadline) throw new LlmError('timeout')
+      const duration = Date.now() - sentAt
+      if (duration < 0 || duration >= 90000 || performance.now() >= elapsedDeadline) throw new LlmError('timeout')
       await verify()
       return text
     }
