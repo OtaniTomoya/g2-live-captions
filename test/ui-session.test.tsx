@@ -453,6 +453,59 @@ describe('live session view', () => {
     expect(h.controller.getState().live).toBeNull()
   })
 
+  it('keeps known omissions visible after a retry and alongside a minutes warning on Home', async () => {
+    const h = await live()
+    h.controller.tick()
+    h.controller.patchLive({ phase: 'paused', saveIncomplete: true, saveFailed: true, minutesBlocked: true })
+    await settle()
+    expect(top().textContent).toContain('未保存の内容')
+    expect(top().textContent).toContain('会話の一部を保存できませんでした')
+    h.controller.patchLive({ saveFailed: false })
+    await settle()
+    expect(top().textContent).not.toContain('未保存の内容')
+    expect(top().textContent).toContain('会話の一部を保存できませんでした')
+    await click($('[data-testid="minimize"]'))
+    expect(top().textContent).toContain('会話の一部を保存できませんでした')
+    await click($('[data-testid="resume-end"]'))
+    const message = h.overlays.confirmMessages.at(-1)
+    expect(message).toContain('会話の一部を保存できませんでした')
+    expect(message).toContain('残りの議事録は作成されません')
+    expect(message).not.toContain('文字起こしと作成済みの議事録は会話タブに保存されます')
+    await vi.waitFor(() => expect(h.overlays.toasts.at(-1)?.message).toBe('会話の一部を保存できませんでした'))
+  })
+
+  it('rechecks a new omission during confirmation without promising a full transcript', async () => {
+    const h = await live()
+    h.controller.patchLive({ endMinutesLimited: true })
+    const messages: string[] = []
+    h.overlays.confirm = async ({ message }) => {
+      messages.push(message)
+      if (messages.length > 1) return false
+      h.controller.patchLive({ saveIncomplete: true })
+      return true
+    }
+    await click($('[data-testid="end"]'))
+    expect(messages).toHaveLength(2)
+    expect(messages[1]).toContain('会話の一部を保存できませんでした')
+    expect(messages[1]).toContain('直近3,000字')
+    expect(messages[1]).not.toContain('文字起こしで確認できます')
+    expect(h.controller.getState().live).not.toBeNull()
+  })
+
+  it('reports loss that first occurred after phone confirmation even if the list fails to load', async () => {
+    const h = await live()
+    const end = h.controller.end.bind(h.controller)
+    h.controller.end = async () => {
+      h.controller.patchLive({ saveIncomplete: true })
+      return end()
+    }
+    vi.spyOn(h.db.sessions, 'orderBy').mockImplementationOnce(() => {
+      throw new Error('list failed')
+    })
+    await click($('[data-testid="end"]'))
+    await vi.waitFor(() => expect(h.overlays.toasts.at(-1)?.message).toBe('会話の一部を保存できませんでした'))
+  })
+
   it('a successful End still reports a saved session when the following list read fails', async () => {
     const h = await live()
     h.controller.tick()
@@ -935,6 +988,28 @@ describe('session export (SPEC §11, Q14)', () => {
     expect(copied).toContain('■ 議事録')
     expect(copied).toContain('Q: 何時に集合？')
     expect(h.overlays.toasts.at(-1)?.message).toBe('コピーしました')
+  })
+
+  it('shows an incomplete save on the list, in detail and before the exported transcript', async () => {
+    const h = await savedConversation()
+    expect($('[data-session]').textContent).not.toContain('一部を保存できませんでした')
+    await h.db.sessions.update('s1', { saveIncomplete: true, endMinutesLimited: true })
+    await h.store.refreshSessions()
+    await settle()
+    expect($('[data-session]').textContent).toContain('一部を保存できませんでした')
+    await click($('[data-session]'))
+    await vi.waitFor(() => expect(top().textContent).toContain('会話の一部を保存できませんでした'))
+    await ion($('[data-testid="detail-tabs"]'), 'ionChange', { value: 'minutes' })
+    expect(top().textContent).toContain('会話の一部を保存できませんでした')
+    expect(top().textContent).toContain('直近3,000字')
+    expect(top().textContent).not.toContain('文字起こしで確認できます')
+    const writeText = vi.fn(async (_: string) => {})
+    setNav('share', undefined)
+    setNav('clipboard', { writeText })
+    await click($('[data-testid="export"]'))
+    const text = writeText.mock.calls[0]?.[0]
+    expect(text).toMatch(/会話の一部を保存できませんでした[\s\S]*■ 文字起こし[\s\S]*こんにちは[\s\S]*直近3,000字/)
+    expect(text).not.toContain('文字起こしで確認できます')
   })
 
   it('M9: the size notice stays in saved detail and the export even with no minutes', async () => {

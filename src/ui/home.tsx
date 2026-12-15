@@ -266,7 +266,7 @@ export function HomePage() {
         </div>
       ) : null}
       {micCloseError ? <MicCloseCard onRetry={() => retryMicClose(env)} /> : null}
-      {live?.saveFailed ? <SaveWarning /> : null}
+      {live ? <SaveWarning live={live} /> : null}
       {live?.minutesBlocked ? <MinutesWarning /> : null}
       {live && (live.phase === 'paused' || live.phase === 'interrupted') ? <ResumeCard live={live} /> : null}
       {live && (live.phase === 'live' || live.phase === 'starting') ? <LiveBanner live={live} /> : null}

@@ -89,6 +89,8 @@ export const STATUS_TEXT = {
   llmContextLost: '▲ AI 古い文脈を破棄',
   /** A session write failed (SPEC §10). Keep the warning through any outstanding retry. */
   saveFailed: '▲ 会話の保存に失敗',
+  saveFailedIncomplete: '▲ 保存失敗 一部は残りません',
+  saveIncomplete: '▲ 会話の一部を保存できず',
   /** Translation mode (SPEC §16): daily call cap reached; recognition continues, no translation. */
   llmCapTranslate: '▲ AI 上限到達 翻訳停止',
   llmRateTranslate: '▲ 利用制限 翻訳を30秒休止',

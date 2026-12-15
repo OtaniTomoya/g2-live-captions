@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto'
 import { evenHubEventFromJson, OsEventTypeList } from '@evenrealities/even_hub_sdk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { activeStt, deleteRecord, putRecord, type Settings } from '../src/config'
-import { AppDB, localDay } from '../src/db'
+import { AppDB, type CueRow, localDay, type MinuteRow, type SegmentRow } from '../src/db'
 import { CONTAINER_ID } from '../src/glasses/layout'
 import {
   CHECKPOINT_MS,
@@ -590,7 +590,7 @@ describe('pause / resume / background', () => {
       socket.results('途中の発言')
       expect(env.live()?.transcript.at(-1)?.final).toBe(false)
       const { release, control: close } = blockClose(env)
-      let stop: Promise<void> | undefined
+      let stop: Promise<unknown> | undefined
       if (action === 'pause') stop = env.c.pause()
       else if (action === 'end') stop = env.c.end()
       else if (action === 'dispose') stop = env.c.dispose()
@@ -816,7 +816,7 @@ describe('pause / resume / background', () => {
     const env = setup()
     await startPhone(env)
     env.fb.setFailClose(true)
-    await finish(action === 'resume' ? env.c.pause() : env.c.end())
+    await finish<unknown>(action === 'resume' ? env.c.pause() : env.c.end())
     env.fb.setFailClose(false)
     const { release, control } = blockClose(env)
     const retry = env.c.retryMic()
@@ -994,6 +994,146 @@ describe('pause / resume / background', () => {
     expect(env.stt().restarted).toBe(1)
     expect(env.live()?.statusLine).not.toContain(STATUS_TEXT.sttGaveUp)
   })
+})
+
+describe('session retry limits', () => {
+  // Fill the actual retry queues without simulating hours of speech or thousands of AI calls.
+  function pending(env: Env) {
+    return (
+      env.c as unknown as {
+        run: { pendingRows: SegmentRow[]; pendingCues: CueRow[]; pendingMinutes: MinuteRow[] }
+      }
+    ).run
+  }
+
+  function fillSegments(env: Env, count: number) {
+    const sessionId = env.live()?.id ?? ''
+    const { pendingRows } = pending(env)
+    for (let i = 0; i < count; i++) {
+      pendingRows.push({ sessionId, text: `発言${i}`, speaker: 'other', at: T0 + i })
+    }
+    return sessionId
+  }
+
+  it.each([
+    ['cues', 10_000],
+    ['cues', 10_001],
+    ['minutes', 10_000],
+    ['minutes', 10_001],
+  ] as const)('applies the retry bound independently to %s (%i rows)', async (kind, count) => {
+    const env = setup()
+    await startPhone(env)
+    const sessionId = env.live()?.id ?? ''
+    const { pendingCues, pendingMinutes } = pending(env)
+    for (let i = 0; i < count; i++) {
+      const row = { sessionId, at: T0 + i, text: `記録${i}` }
+      if (kind === 'cues') pendingCues.push({ ...row, kind: 'cue', quiet: false, label: '', trigger: '' })
+      else pendingMinutes.push({ ...row, kind: 'topic', answer: '' })
+    }
+    if (kind === 'cues') vi.spyOn(env.db.cues, 'add').mockRejectedValue(new Error('full'))
+    else vi.spyOn(env.db.minutes, 'bulkAdd').mockRejectedValue(new Error('full'))
+    await done(env.c.pause())
+    const queues = pending(env)
+    const rows = kind === 'cues' ? queues.pendingCues : queues.pendingMinutes
+    expect(rows).toHaveLength(10_000)
+    expect(rows[0]?.at).toBe(T0 + count - 10_000)
+    expect(env.live()).toMatchObject({ saveFailed: true, saveIncomplete: count > 10_000 })
+    if (count > 10_000) expect(env.live()?.statusLine).toContain(STATUS_TEXT.saveFailedIncomplete)
+  })
+
+  it.each([10_000, 10_001])(
+    'reports irreversible loss only when requeuing %i segments exceeds the bound',
+    async (n) => {
+      const env = setup()
+      await startPhone(env)
+      const id = fillSegments(env, n)
+      const lost = n > 10_000
+      vi.spyOn(env.db.segments, 'bulkAdd').mockRejectedValueOnce(new Error('full'))
+      env.c.setCueState('off')
+      // Pause snapshots state before the failure, but its write runs after requeue.
+      await done(env.c.pause())
+      expect(env.live()).toMatchObject({ saveFailed: true, saveIncomplete: lost })
+      expect((await env.db.sessions.get(id))?.saveIncomplete).toBe(lost || undefined)
+      expect(await env.db.segments.count()).toBe(0)
+      await done(env.c.resume())
+      expect(await env.db.segments.count()).toBe(10_000)
+      expect((await env.db.segments.orderBy('[sessionId+at]').first())?.text).toBe(lost ? '発言1' : '発言0')
+      expect(env.live()).toMatchObject({ saveFailed: false, saveIncomplete: lost })
+      if (lost) expect(env.live()?.statusLine).toContain(STATUS_TEXT.saveIncomplete)
+      await done(env.c.pause())
+      await done(env.c.dispose())
+      const restored = setup({ db: env.db })
+      await done(restored.c.init())
+      expect(restored.live()).toMatchObject({ saveIncomplete: lost, saveFailed: false })
+      if (lost) expect(restored.live()?.statusLine).toContain(STATUS_TEXT.saveIncomplete)
+      expect(await done(restored.c.end())).toBe(lost ? 'incomplete' : undefined)
+      expect((await env.db.sessions.get(id))?.saveIncomplete).toBe(lost || undefined)
+      await startPhone(restored)
+      expect(restored.live()?.saveIncomplete).toBe(false)
+      expect(restored.live()?.statusLine).not.toContain(STATUS_TEXT.saveIncomplete)
+    },
+    20_000,
+  )
+
+  it('shares loss detected during End with all callers, even if the last retry succeeds', async () => {
+    const env = setup()
+    await startPhone(env)
+    const id = fillSegments(env, 10_001)
+    const { release } = blockClose(env)
+    vi.spyOn(env.db.segments, 'bulkAdd').mockRejectedValueOnce(new Error('full'))
+    env.c.setCueState('off')
+    const results = Promise.all([env.c.end(), env.c.end()])
+    await settle()
+    release()
+    expect(await done(results)).toEqual(['incomplete', 'incomplete'])
+    expect(await env.db.segments.count()).toBe(10_000)
+    expect(await env.db.sessions.get(id)).toMatchObject({ endedAt: expect.any(Number), saveIncomplete: true })
+  }, 20_000)
+
+  it('counts speech arriving during a failed write and preserves the warning through failed retries', async () => {
+    const env = setup()
+    await startPhone(env)
+    const id = fillSegments(env, 10_000)
+    vi.spyOn(env.db.segments, 'bulkAdd').mockRejectedValueOnce(new Error('full'))
+    env.c.setCueState('off')
+    env.stt().final('新しい発言。')
+    await settle()
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.saveFailedIncomplete)
+    const save = vi.spyOn(env.db.sessions, 'update').mockRejectedValueOnce(new Error('still full'))
+    env.fb.setFailClose(true)
+    await finish(env.c.pause())
+    expect(save).toHaveBeenCalled()
+    expect(env.live()).toMatchObject({ saveFailed: true, saveIncomplete: true })
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.micCloseError)
+    expect((await env.db.sessions.get(id))?.saveIncomplete).toBeUndefined()
+    env.fb.setFailClose(false)
+    await done(env.c.retryMic())
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.saveFailedIncomplete)
+    await done(env.c.resume())
+    expect(env.live()).toMatchObject({ saveFailed: false, saveIncomplete: true })
+    expect((await env.db.sessions.get(id))?.saveIncomplete).toBe(true)
+    expect(await env.db.segments.count()).toBe(10_000)
+    expect((await env.db.segments.toArray()).at(-1)?.text).toBe('新しい発言。')
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.saveIncomplete)
+    await advance(100)
+    expect(env.fb.texts.filter((t) => t.id === CONTAINER_ID.status).at(-1)?.content).toContain(
+      STATUS_TEXT.saveIncomplete,
+    )
+    await advance(4000)
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.noAudio)
+    env.fb.audioFrame()
+    await settle()
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.saveIncomplete)
+  }, 20_000)
+
+  it('a successful append above the retry bound has no omissions', async () => {
+    const env = setup()
+    await startPhone(env)
+    const id = fillSegments(env, 10_001)
+    expect(await done(env.c.end())).toBeUndefined()
+    expect(await env.db.segments.count()).toBe(10_001)
+    expect((await env.db.sessions.get(id))?.saveIncomplete).toBeUndefined()
+  }, 20_000)
 })
 
 describe('overlapping checkpoint failures', () => {
