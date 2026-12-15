@@ -49,6 +49,7 @@ agents.
 ## Repo map
 Keep this map current: update it in the same PR whenever you add, remove, move or repurpose a file or
 module.
+- `docs/PERSONAL_AGENT.md` personal memory scope (§20), retrieval proposal and evaluation cases.
 - `src/main.ts` entry, bridge/storage startup, pending deletion recovery and retry (`test/startup.test.ts`). `src/host.ts` single SDK bridge shared by the main and
   translate controllers (ownership, start-up page vs rebuild).
 - `src/lifecycle/` session controller (start/pause/end, flush, checkpoints, recovery) and lens state.
