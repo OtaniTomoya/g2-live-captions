@@ -2352,6 +2352,82 @@ describe('finalization', () => {
     expect(env.c.getState().log.filter((l) => l.source === 'lens')).toMatchObject([{ text: 'exitApp failed' }])
   })
 
+  it.each(['phone', 'glasses'])(
+    'private mode from %s keeps usage only through pause, restart and end',
+    async (from) => {
+      const env = setup({ settings: configured({ privateMode: true, lensHintSeen: true }) })
+      await advance(100)
+      expect(env.fb.lensText()).toContain(STATUS_TEXT.privateIdle)
+      if (from === 'phone') await startPhone(env)
+      else {
+        env.fb.gesture(OsEventTypeList.CLICK_EVENT)
+        await settle()
+      }
+      expect(env.live()?.persisted).toBe(false)
+      await advance(100)
+      expect(env.fb.lensText()).toContain(STATUS_TEXT.privateLive)
+      expect(env.c.holdStarts('privacy')).toBeNull()
+      await say(env, '金曜に集合。')
+      env.c.runSummary()
+      await settle()
+      await advance(CHECKPOINT_MS)
+      expect(await env.db.usage.count()).toBe(1)
+      await done(env.c.pause())
+      expect(env.c.holdStarts('privacy')).toBeNull()
+      await done(env.c.resume())
+      await say(env, '来週も集合。')
+      if (from === 'phone') await done(env.c.end())
+      expect(env.c.getState().lastSavedId).toBeNull()
+      for (const t of env.db.tables) if (t.name !== 'usage') expect(await t.count(), t.name).toBe(0)
+      await done(env.c.dispose())
+      const b = setup({ db: env.db })
+      await done(b.c.init())
+      expect(b.live()).toBeNull()
+    },
+  )
+
+  it('keeps connection errors ahead of the private indicator', async () => {
+    const env = setup({ settings: configured({ privateMode: true }) })
+    env.c.showSettingsMissing()
+    await advance(100)
+    expect(env.fb.lensText()).toContain(STATUS_TEXT.settingsMissing)
+    expect(env.fb.lensText()).not.toContain(STATUS_TEXT.privateIdle)
+  })
+
+  it('leaves an older paused conversation untouched until private mode is off', async () => {
+    const a = setup()
+    await startPhone(a)
+    await say(a, '以前の会話')
+    await done(a.c.pause())
+    const b = setup({ db: a.db, settings: configured({ privateMode: true }) })
+    await done(b.c.init())
+    expect(b.live()).toBeNull()
+    const c = setup({ db: a.db })
+    await done(c.c.init())
+    expect(c.live()?.id).toBe(a.live()?.id)
+  })
+
+  it('suppresses bridge diagnostics even with a stale debug preference', async () => {
+    const env = setup({ settings: configured({ privateMode: true, debugLog: true, lensHintSeen: true }) })
+    const exit = vi
+      .spyOn(env.fb.bridge, 'shutDownPageContainer')
+      .mockRejectedValueOnce(new Error('private bridge response'))
+    env.fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
+    await settle()
+    expect(exit).toHaveBeenCalled()
+    expect(env.c.getState().log).toEqual([])
+  })
+
+  it('blocks starts and translation during privacy changes', async () => {
+    const env = setup()
+    const release = env.c.holdStarts('privacy')
+    expect(env.c.translationRefusal()).toBe(REFUSAL.privacySaving)
+    await expect(env.c.startSession({ modeId: 'conversation', mic: 'phone' })).rejects.toThrow(REFUSAL.privacySaving)
+    release?.()
+    await startPhone(env)
+    expect(env.live()?.persisted).toBe(true)
+  })
+
   it('保存しない modes and 字幕のみ write no rows at all', async () => {
     for (const modeId of ['nosave', CAPTIONS_ONLY_ID]) {
       const env = setup()

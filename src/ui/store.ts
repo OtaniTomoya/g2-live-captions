@@ -116,7 +116,9 @@ export class AppStore {
   }
 
   static async open(kv: KeyValueStore, db: AppDB): Promise<AppStore> {
-    const settings = await loadSettings(kv)
+    const saved = await loadSettings(kv)
+    // An unverified opt-out can have reached native storage even when its read-back failed.
+    const settings = (await db.deletion.get('privacy')) ? { ...saved, privateMode: true, debugLog: false } : saved
     const [modes, sessions, folders] = await Promise.all([
       loadModes(db),
       listSessions(db),
@@ -153,19 +155,20 @@ export class AppStore {
     return p
   }
 
-  /** Validates + persists; throws (store untouched) when saveSettings refuses. */
-  saveSettings(next: Settings): Promise<void> {
-    return this.queueSettings(async () => {
-      await saveSettings(this.kv, next)
-      this.set({ settings: next })
-    })
-  }
-
   /** `fn` runs against the latest committed settings, after every earlier queued write settled. */
   update(fn: (s: Settings) => Settings): Promise<void> {
     return this.queueSettings(async () => {
-      const next = fn(this.data.settings)
+      const proposed = fn(this.data.settings)
+      const next = proposed.privateMode && proposed.debugLog ? { ...proposed, debugLog: false } : proposed
+      const optOut = this.data.settings.privateMode && !next.privateMode
+      const id = optOut ? newResetId() : null
+      if (id) await this.db.deletion.put({ scope: 'privacy', id })
       await saveSettings(this.kv, next)
+      if (id)
+        await this.db.transaction('rw', this.db.deletion, async () => {
+          if ((await this.db.deletion.get('privacy'))?.id !== id) throw new ExpiredScreen()
+          await this.db.deletion.delete('privacy')
+        })
       this.set({ settings: next })
     })
   }
@@ -337,7 +340,7 @@ export class AppStore {
           try {
             await this.db.deletion.add({ scope: 'all', id })
           } catch (error) {
-            // The only key in this table is the pending full deletion.
+            // The all key is reserved for pending full deletion.
             if (error instanceof Error && error.name === 'ConstraintError') throw new Error(DELETE_FAILURE.changed)
             throw error
           }

@@ -134,7 +134,7 @@ export class AppDB extends Dexie {
   usage!: EntityTable<UsageRow, 'day'>
   tasks!: EntityTable<TaskRow, 'id'>
   minutes!: EntityTable<MinuteRow, 'id'>
-  deletion!: EntityTable<{ scope: 'all'; id: string }, 'scope'>
+  deletion!: EntityTable<{ scope: 'all' | 'privacy'; id: string }, 'scope'>
 
   constructor(name = 'g2lc') {
     super(name)

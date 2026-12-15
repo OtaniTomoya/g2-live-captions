@@ -293,6 +293,7 @@ export class LifecycleController implements AppController {
   private finalizing: Promise<EndResult> | null = null
   /** Open データ削除 holds (SPEC §11): starts of every kind are refused while > 0. */
   private startHolds = 0
+  private holdReason: string = REFUSAL.deleting
   private backgroundCalls = 0
   /** Only retarget a startup once it has reached the initial open, after the page and STT. */
   private micStartGen = -1
@@ -407,7 +408,7 @@ export class LifecycleController implements AppController {
 
   /** Exclusive use (SPEC §17.3): why translation may not start now, or null. */
   translationRefusal(): string | null {
-    if (this.startHolds > 0) return REFUSAL.deleting
+    if (this.startHolds > 0) return this.holdReason
     if (this.d.savingMic?.()) return REFUSAL.micSaving
     if (this.run || this.finalizing) return REFUSAL.session
     if (this.check) return REFUSAL.selfCheck
@@ -421,7 +422,7 @@ export class LifecycleController implements AppController {
    * Take the exclusive データ削除 hold synchronously (SPEC §11).
    * Block all starts and provider tests until the idempotent release.
    */
-  holdStarts(): (() => void) | null {
+  holdStarts(reason?: 'privacy'): (() => void) | null {
     if (
       this.startHolds ||
       this.backgroundCalls ||
@@ -435,6 +436,7 @@ export class LifecycleController implements AppController {
       this.d.translation?.active()
     )
       return null
+    this.holdReason = reason === 'privacy' ? REFUSAL.privacySaving : REFUSAL.deleting
     this.startHolds++
     let held = true
     return () => {
@@ -488,7 +490,15 @@ export class LifecycleController implements AppController {
     if (this.run || this.disposed || this.d.translation?.active()) return
     const offer = ready === undefined ? await loadRestore(this.d.db, this.d.getModes(), this.now()) : ready
     // A start during the read wins (SPEC §17.3). Leave the row for the next launch.
-    if (!offer || this.run || this.disposed || this.d.translation?.active()) return
+    if (
+      !offer ||
+      this.startHolds ||
+      this.d.getSettings().privateMode ||
+      this.run ||
+      this.disposed ||
+      this.d.translation?.active()
+    )
+      return
     const { row, mode, detail } = offer
     const st = row.state
     const ai = st.ai ?? conversationAI(this.d.getSettings().display)
@@ -606,13 +616,18 @@ export class LifecycleController implements AppController {
     const saving =
       this.d.savingMic?.() && (!this.run || this.run.phase === 'paused' || this.run.phase === 'interrupted')
     if (this.run?.phase !== 'live' || (status && status.severity !== 'info')) this.clearDraftNotice()
+    const privacy = this.d.getSettings().privateMode && !saving && (!status || status.text === STATUS_TEXT.listening)
     this.lens.setStatus(
       (!status || status.text === STATUS_TEXT.listening ? this.draftNotice?.text : undefined) ??
         (this.run?.followup?.busy && this.run.phase === 'live' && (!status || status.text === STATUS_TEXT.listening)
           ? status
             ? STATUS_TEXT.draftListening
             : STATUS_TEXT.draftBusy
-          : (status?.text ?? (saving ? glassesRefusal(REFUSAL.micSaving) : null))),
+          : privacy
+            ? status
+              ? STATUS_TEXT.privateLive
+              : STATUS_TEXT.privateIdle
+            : (status?.text ?? (saving ? glassesRefusal(REFUSAL.micSaving) : null))),
       blocked ? 'blocked' : limited ? 'limited' : null,
     )
     this.state = {
@@ -693,7 +708,7 @@ export class LifecycleController implements AppController {
 
   private log(source: string, text: string): void {
     const s = this.d.getSettings()
-    if (!s.debugLog) return
+    if (!s.debugLog || s.privateMode) return
     const line: LogLine = { at: this.now(), source, text: redact(text, s) }
     this.state = { ...this.state, log: [...this.state.log, line].slice(-LOG_MAX) }
     for (const fn of [...this.listeners]) fn()
@@ -815,7 +830,7 @@ export class LifecycleController implements AppController {
   private checkStart(signal: AbortSignal, modeId: string): Mode {
     signal.throwIfAborted()
     if (this.idleCloseError) throw new Error(REFUSAL.micClose)
-    if (this.startHolds > 0) throw new Error(REFUSAL.deleting)
+    if (this.startHolds > 0) throw new Error(this.holdReason)
     if (this.d.savingAI?.()) throw new Error(REFUSAL.aiSaving)
     if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)
     if (this.d.translation?.active()) throw new Error(REFUSAL.translating)
@@ -855,7 +870,7 @@ export class LifecycleController implements AppController {
       mode,
       sessionContext: isCaptionsOnly(mode) ? '' : (this.d.sessionContext?.(mode) ?? ''),
       startedAt: now,
-      persisted: persists(mode),
+      persisted: !settings.privateMode && persists(mode),
       mic: from === 'glasses' ? 'glasses' : mic,
       phase: 'starting',
       ai: conversationAI(settings.display),
@@ -1997,7 +2012,7 @@ export class LifecycleController implements AppController {
     signal: AbortSignal,
     onReserved?: () => void,
   ): Promise<HistoryAnswer> {
-    if (this.startHolds) return { message: REFUSAL.deleting }
+    if (this.startHolds) return { message: this.holdReason }
     if (this.askingHistory || this.disposed) return { message: '質問を開始できませんでした。' }
     this.askingHistory = true
     try {
@@ -2020,7 +2035,7 @@ export class LifecycleController implements AppController {
   }
 
   async testLlm(record: LlmRecord): Promise<TestResult> {
-    if (this.startHolds) return { ok: false, message: REFUSAL.deleting }
+    if (this.startHolds) return { ok: false, message: this.holdReason }
     const r = await this.trackCall(() =>
       (this.d.testLlm ?? testLlmConnection)(record, this.d.getSettings(), {
         db: this.d.db,
@@ -2033,7 +2048,7 @@ export class LifecycleController implements AppController {
   }
 
   async testStt(record: SttRecord): Promise<TestResult> {
-    if (this.startHolds) return { ok: false, message: REFUSAL.deleting }
+    if (this.startHolds) return { ok: false, message: this.holdReason }
     const r = await this.trackCall(() => (this.d.testStt ?? testSttConnection)(record))
     return r.result === 'ok' ? { ok: true, message: r.message } : { ok: false, message: r.message }
   }
@@ -2041,7 +2056,7 @@ export class LifecycleController implements AppController {
   /** 動作チェック (SPEC §8): settings → glasses → mic → STT → LLM, stops at the first failure. */
   async runSelfCheck(): Promise<void> {
     if (this.d.savingAI?.()) throw new Error(REFUSAL.aiSaving)
-    if (this.startHolds > 0) throw new Error(REFUSAL.deleting)
+    if (this.startHolds > 0) throw new Error(this.holdReason)
     if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)
     // End may still be closing/saving; if its save fails the session comes back paused (busy).
     const signal = this.startSignal
@@ -2049,7 +2064,7 @@ export class LifecycleController implements AppController {
     if (!signal.aborted && this.idleCloseError) await this.waitForStart(signal, this.retryClose())
     signal.throwIfAborted()
     if (this.idleCloseError) throw new Error(REFUSAL.micClose)
-    if (this.startHolds > 0) throw new Error(REFUSAL.deleting)
+    if (this.startHolds > 0) throw new Error(this.holdReason)
     if (this.run) throw new Error(SELF_CHECK_TEXT.busy)
     if (this.d.savingAI?.()) throw new Error(REFUSAL.aiSaving)
     if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)

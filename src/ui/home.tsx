@@ -101,7 +101,11 @@ export function StartSheet({ close, initialModeId }: { close: () => void; initia
         </ion-toolbar>
       </ion-header>
       <ion-content color="light">
-        <StorageWarning />
+        {settings.privateMode ? (
+          <WarnCard>プライベートモード　新しい会話は保存されず、復元できません。</WarnCard>
+        ) : (
+          <StorageWarning />
+        )}
         <ion-radio-group
           value={modeId}
           onionChange={(e: Event) => {
@@ -299,7 +303,11 @@ export function HomePage() {
 
   return (
     <Page title="ホーム" large={true}>
-      <StorageWarning />
+      {settings.privateMode ? (
+        <WarnCard>プライベートモード　新しい会話は保存されず、復元できません。</WarnCard>
+      ) : (
+        <StorageWarning />
+      )}
       {!busy && saved && dismissed !== saved && sessions?.some((s) => s.id === saved) && (
         <ion-list inset={true} data-testid="participant-prompt">
           <ion-item>保存した会話には誰が参加しましたか？　後から「会話」でも編集できます。</ion-item>

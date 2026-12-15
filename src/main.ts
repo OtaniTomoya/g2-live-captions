@@ -247,7 +247,8 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
         native &&
         (await confirmAction({
           header: '設定を初期化しますか？',
-          message: '設定と保存したキーをすべて削除します。会話の記録は残ります。',
+          message:
+            '設定と保存したキーをすべて削除します。会話の記録は残ります。次の会話を始める前にプライベートモードの設定を確認してください。',
           confirm: '初期化する',
           destructive: true,
         }).catch(() => false))

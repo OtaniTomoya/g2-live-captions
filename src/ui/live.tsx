@@ -205,7 +205,7 @@ export function MinutesWarning() {
 }
 
 function endMessage(live: LiveSession): string {
-  if (!live.persisted) return 'このモードの内容は保存されません。'
+  if (!live.persisted) return 'この会話は保存されません。'
   if (live.saveIncomplete) {
     const minutes = live.minutesBlocked ? MINUTES_END_WARNING : live.endMinutesLimited ? endMinutesNotice(live) : ''
     return SAVE_INCOMPLETE_NOTICE + minutes
@@ -325,7 +325,11 @@ export function LivePage() {
       }}
       footer={
         <>
-          {live.persisted && <StorageWarning compact={true} />}
+          {live.persisted ? (
+            <StorageWarning compact={true} />
+          ) : (
+            <div class="ion-text-center">この会話は保存されません。</div>
+          )}
           <div class="control-bar">
             <ion-button fill="outline" onClick={pauseOrResume} data-testid="pause-toggle">
               <ion-icon slot="start" name={paused ? 'play-outline' : 'pause-outline'} />
