@@ -566,6 +566,7 @@ it('uses displayed speaker numbers in recap creation and verification without na
   transport.replies.push(response, support)
   expect(await run()).toMatchObject({ ok: true })
   for (const call of transport.calls) {
+    expect(call.system).toContain('P番号は画面の話者番号')
     expect(JSON.parse(call.user).speech[0].speaker).toBe('P2')
     expect(call.user).not.toContain('非公開')
   }

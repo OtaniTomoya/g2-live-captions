@@ -83,6 +83,8 @@ export function mailDraft(body: string) {
   }
 }
 
+const draftSpeakerPrompt =
+  'P番号は画面の話者番号です。発言の照合にのみ使い、下書き本文に話者番号や内部記号を書かない。自分・相手などの画面用ラベルも使わず、誰の行動か不明な場合は約束にしない。引用は原文を変えない。'
 const instructions =
   '今回は会話後に相手へ渡すフォローアップの下書き用です。各textをそのまま本文に使える簡潔で丁寧な日本語の一文にしてください。宛名、挨拶、署名、引用番号は不要。合意した事項、次の行動、確認が必要な点だけを記載してください。仮の案や撤回を約束にせず、誰が送るか、連絡先や名前を推測しないでください。欠落や中断をまたぐ合意を推測しないでください。根拠がない場合は空のpointsを返してください。'
 export async function makeDraft(
@@ -190,7 +192,7 @@ export async function makeDraft(
             rejected = true
           },
           system:
-            (detail ? speakerPrompt : '') +
+            (chat ? speakerPrompt : draftSpeakerPrompt) +
             (editing
               ? editPrompt
               : (verifyPoints ? verificationPrompt : recapPrompt) +
@@ -260,6 +262,6 @@ export async function makeDraft(
 }
 function instructionsFor(verify: boolean) {
   return verify
-    ? '下書きの文として検証し、未確定の案を約束として書いたものや、欠落を補って作った合意はconflict。'
+    ? '下書きの文として検証し、話者を示す内部記号や画面用ラベルを本文に含むもの、未確定の案を約束として書いたものや、欠落を補って作った合意はconflict。'
     : instructions
 }

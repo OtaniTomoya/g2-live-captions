@@ -427,6 +427,9 @@ it('keeps anonymous roster order in saved drafts too', async () => {
   await makeDraft(deps, { sessionId: 's', revision: 1 }, new AbortController().signal, () => {})
   expect(transport.calls).toHaveLength(2)
   for (const c of transport.calls) {
+    expect(c.system).toContain('P番号は画面の話者番号')
+    expect(c.system).toContain('下書き本文に話者番号や内部記号を書かない')
+    expect(c.system).not.toContain('本文ではP2は話者2')
     expect(JSON.parse(c.user).speech[0].speaker).toBe('P3')
     expect(c.user).not.toContain('同名')
   }
