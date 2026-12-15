@@ -4,7 +4,7 @@ Every IRIS feature found in public sources (inventory 2026-12-14, 195 items) map
 Phase: P0 = MVP (in-conversation core), P1 = after-session & daily, P2 = advanced input/presentation/agent, P3 = integrations/desktop/backend, N/A = commercial or superseded.
 Mixed rows are split (suffix a/b/…); each sub-row has its own phase. Every P0 row names the SPEC section(s) that define it.
 Rule: reproduce behaviour, never IRIS code, names, wording, icons or images. Labels are our own Japanese.
-Status (2026-12-15): 0.3.0 merged to `main` at `f975c48` (2026-12-15). No distribution or device acceptance yet. App 0.3.0 includes the P0 rows except for price estimates in I-147 (with SPEC §16 translation, §17 full build, §18 live minutes); device acceptance (including I-137a) pending until P1–P3 are complete. P1 started (§19, parts of I-101 and I-103). §20.1 local lookup and extractive phone answers (I-157 partial, paraphrase retrieval pending). P2/P3 implementation pending. Mark progress here when a phase ships.
+Status (2026-12-15): 0.3.0 merged to `main` at `f975c48` (2026-12-15). No distribution or device acceptance yet. App 0.3.0 includes the P0 rows except for price estimates in I-147 (with SPEC §16 translation, §17 full build, §18 live minutes); device acceptance (including I-137a) pending until P1–P3 are complete. P1 started (§19, parts of I-101 and I-103). §20.1 local lookup and extractive phone answers (I-157 partial, paraphrase retrieval pending). §21 adds an app storage estimate warning (I-118 partial, device free space unavailable). P2/P3 implementation pending. Mark progress here when a phase ships.
 Owner option (SPEC §11): ordinary conversations can hide the glasses transcript and independently disable support and minutes, including their AI calls.
 Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IRIS tier (F free, P Pro, B beta).
 
@@ -162,7 +162,7 @@ Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IR
 | I-115 | Built-in manual | Ask IRIS about any setting/screen → exact menu path (phone, glasses, Hey Even). | F/P | P2 |  |
 | I-116 | Test IRIS | Settings > Help & support > Test IRIS: real round-trip health check naming failures + fixes. | F/P | P0 | 動作チェック end-to-end stages, SPEC §8, A26, DEVICE_TEST 2–2a |
 | I-117 | Diagnostics | Anonymous diagnostics switch (on by default outside EEA/UK/CH); debug log view/send. | F/P | P0 | local debug log only; no telemetry (§11 デバッグログ) |
-| I-118 | Storage warning | Warns when phone too full to save. | F/P | P1 |  |
+| I-118 | Storage warning | Warns when phone too full to save. | F/P | P1 | §21 warns on estimated app quota. Device free space may differ. |
 | I-119 | Dashboard widget | Next event, to-dos, recap widget. | P | P3 |  |
 | I-120 | Pro managed stack | STT: Soniox (live audio). LLM: OpenAI + Anthropic (cues, Ask, summaries, search text, session review). Voice mode live audio: OpenAI. TTS: ElevenLabs. Request classification: TypeSafe. Weather: Open-Meteo. Email: Rese… | P | N/A | replaced by BYO keys (R3/R4) |
 | I-121 | Own keys: direct path | Own STT/AI keys used phone → provider directly; keys stored on phone, excluded from backup. | F | P0 | core: keys on phone, direct to provider (R6, §8) |

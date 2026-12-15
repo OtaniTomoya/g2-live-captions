@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import {
   type KeyValueStore,
   loadSettings,
@@ -25,9 +26,12 @@ import {
 import { BUILTIN_MODES, type Mode } from '../modes'
 import { REFUSAL } from '../status'
 
+const storageEstimate = z.object({ quota: z.number().positive(), usage: z.number().nonnegative() })
+
 /** App data the phone UI reads and writes through config/db (SPEC §8, §10, §11). */
 export interface AppData {
   readonly settings: Settings
+  readonly lowStorage?: boolean
   readonly pendingAI?: boolean
   readonly pendingMic?: MicSource | null
   readonly modes: readonly Mode[]
@@ -262,11 +266,28 @@ export class AppStore {
     await this.refreshSessions()
   }
 
+  private estimateVersion = 0
+
   /** An unmounted tab or a late modal callback must never save its draft after a reset. */
   forScreens(active: () => boolean) {
     const edit = <T>(fn: () => Promise<T>) => (active() ? fn() : Promise.reject(new ExpiredScreen()))
     return {
       active,
+      refreshStorage: async () => {
+        if (!active() || document.hidden) return
+        const version = ++this.estimateVersion
+        try {
+          const estimate = await navigator.storage.estimate()
+          if (!active() || version !== this.estimateVersion) return
+          const parsed = storageEstimate.safeParse(estimate)
+          if (!parsed.success) return
+          const { quota, usage } = parsed.data
+          const lowStorage = quota - usage <= (this.data.lowStorage ? 12 : 10) * 1024 * 1024
+          if (lowStorage !== !!this.data.lowStorage) this.set({ lowStorage })
+        } catch {
+          // The WebView may not expose an estimate. Actual write errors are reported separately.
+        }
+      },
       db: this.db,
       get: () => this.get(),
       subscribe: (fn: () => void) => this.subscribe(fn),

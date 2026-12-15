@@ -1580,3 +1580,126 @@ describe('live 議事録 tab (SPEC §18.4)', () => {
     expect(text).toContain('12%')
   })
 })
+
+describe('phone storage warning', () => {
+  const warning = 'アプリの保存領域が残りわずかです'
+  const mib = 1024 * 1024
+  const remaining = (n: number) => ({ quota: 100 * mib, usage: (100 - n) * mib })
+  it('warns at 10 MiB, keeps Start available and clears above 12 MiB', async () => {
+    const estimate = vi.fn(async () => remaining(20))
+    vi.stubGlobal('navigator', { storage: { estimate } })
+    try {
+      const h = await harness()
+      await settle()
+      expect(top().textContent).not.toContain(warning)
+      estimate.mockResolvedValue(remaining(10))
+      await click($('[data-testid=home-start]'))
+      expect(top().textContent).toContain(warning)
+      expect(top().textContent).toContain('「会話」タブ')
+      expect(disabled($('[data-testid=start-go]'))).toBe(false)
+      await click(byText('閉じる', 'ion-button'))
+      estimate.mockResolvedValue(remaining(12))
+      window.dispatchEvent(new Event('pageshow'))
+      await settle()
+      expect(top().textContent).toContain(warning)
+      estimate.mockResolvedValue(remaining(13))
+      h.env.nav.selectTab('sessions')
+      await vi.waitFor(() => expect(top().textContent).not.toContain(warning))
+      await settle()
+      estimate.mockResolvedValue(remaining(9))
+      window.dispatchEvent(new Event('pageshow'))
+      await vi.waitFor(() => expect(top().textContent).toContain(warning))
+      estimate.mockResolvedValue(remaining(13))
+      h.env.nav.selectTab('home')
+      await vi.waitFor(() => expect(top().textContent).not.toContain(warning))
+      estimate.mockResolvedValue(remaining(10))
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.waitFor(() => expect(top().textContent).toContain('残量の反映には時間がかかる'))
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+  it('rechecks while saving a live conversation and stops polling on pause', async () => {
+    const h = await harness()
+    const estimate = vi.fn(async () => remaining(20))
+    vi.stubGlobal('navigator', { storage: { estimate } })
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    try {
+      await click($('[data-testid=home-start]'))
+      await click($('[data-testid=start-go]'))
+      expect(top().textContent).not.toContain(warning)
+      estimate.mockResolvedValue(remaining(9))
+      await vi.advanceTimersByTimeAsync(60000)
+      await settle()
+      expect($('ion-footer').textContent).toContain(warning)
+      expect($('ion-footer').textContent).toContain('会話を保存できない場合があります')
+      h.controller.patchLive({ persisted: false, phase: 'live' })
+      await settle()
+      expect(h.store.get().lowStorage).toBe(true)
+      expect($('ion-footer').textContent).not.toContain(warning)
+      estimate.mockClear()
+      await vi.advanceTimersByTimeAsync(60000)
+      expect(estimate).not.toHaveBeenCalled()
+      h.controller.patchLive({ persisted: true })
+      await settle()
+      await h.controller.pause()
+      await settle()
+      estimate.mockClear()
+      await vi.advanceTimersByTimeAsync(60000)
+      expect(estimate).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
+  })
+  it('ignores stale, invalid and rejected estimates', async () => {
+    const h = await harness()
+    const estimate = vi.fn<() => Promise<StorageEstimate>>()
+    vi.stubGlobal('navigator', { storage: { estimate } })
+    try {
+      const { refreshStorage } = h.env.store
+      let finish!: (value: StorageEstimate) => void
+      estimate.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve
+        }),
+      )
+      const old = refreshStorage()
+      estimate.mockResolvedValueOnce(remaining(10))
+      await refreshStorage()
+      finish(remaining(90))
+      await old
+      expect(h.store.get().lowStorage).toBe(true)
+      estimate.mockRejectedValueOnce(new Error('private'))
+      await refreshStorage()
+      expect(h.store.get().lowStorage).toBe(true)
+      for (const invalid of [
+        { quota: Infinity, usage: 0 },
+        { quota: NaN, usage: 0 },
+        { quota: 20 * mib },
+        { quota: 20 * mib, usage: NaN },
+      ]) {
+        estimate.mockResolvedValueOnce(invalid)
+        await refreshStorage()
+        expect(h.store.get().lowStorage).toBe(true)
+      }
+      const detailed = { quota: 13 * mib, usage: 0, usageDetails: { indexedDB: 0 } }
+      estimate.mockResolvedValueOnce(detailed)
+      await refreshStorage()
+      expect(h.store.get().lowStorage).toBe(false)
+      for (const invalid of [{}, { usage: 0, quota: 0 }, { quota: 10, usage: -1 }, { quota: 1, usage: Infinity }]) {
+        estimate.mockResolvedValueOnce(invalid)
+        await refreshStorage()
+        expect(h.store.get().lowStorage).toBe(false)
+      }
+      estimate.mockResolvedValueOnce({ quota: 1, usage: 2 })
+      await refreshStorage()
+      expect(h.store.get().lowStorage).toBe(true)
+      vi.stubGlobal('navigator', {})
+      await expect(refreshStorage()).resolves.toBeUndefined()
+      expect(h.store.get().lowStorage).toBe(true)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+})
