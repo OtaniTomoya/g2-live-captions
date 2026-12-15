@@ -307,8 +307,11 @@ it('keeps live speaker codes out of drafts without assuming a phone roster', asy
   expect(transport.calls).toHaveLength(2)
   for (const c of transport.calls) {
     expect(c.system).not.toContain('画面の話者番号')
+    expect(c.system).toContain('画面用ラベル（自分、相手、話者N）を人の呼称に使わない')
     expect(c.system).toContain('下書き本文に話者番号や内部記号を書かない')
   }
-  expect(transport.calls[1]!.system).toContain('話者を識別する記号を本文で人の呼称として使った場合はconflict')
+  expect(transport.calls[1]!.system).toContain(
+    '話者番号・内部記号・画面用ラベルを本文で人の呼称として使った場合はconflict',
+  )
   expect(transport.calls[1]!.system).toContain('相手先')
 })
