@@ -201,6 +201,18 @@ describe('ホーム and Start sheet', () => {
     expect(h.controller.calls[0]?.args[0]).toMatchObject({ modeId: 'custom' })
   })
 
+  it('shows both missing keys and a missing model together', async () => {
+    const s = configured()
+    await harness({
+      ...s,
+      sttProviders: s.sttProviders.map((r) => ({ ...r, endpoint: { ...r.endpoint, apiKey: '' } })),
+      llmProviders: s.llmProviders.map((r) => ({ ...r, model: '', endpoint: { ...r.endpoint, apiKey: '' } })),
+    })
+    expect(top().textContent).toContain('音声認識のAPIキーを入力してください')
+    expect(top().textContent).toContain('会話サポート用AIのAPIキーを入力してください')
+    expect(top().textContent).toContain('会話サポート用AIのモデル名を入力してください')
+  })
+
   it('uses restored AI choices for the home setup warning', async () => {
     const h = await harness()
     await click($('[data-testid="home-start"]'))
@@ -215,6 +227,26 @@ describe('ホーム and Start sheet', () => {
     expect(top().textContent).toContain('AIの接続先を選んでください')
     expect(top().textContent).not.toContain('AIのヒントを使うには')
   })
+
+  it.each(['音声認識', '会話サポート用AI', '議事録用AI'])(
+    'identifies the missing key for %s on Home and Start',
+    async (label) => {
+      const s = configured()
+      const h = await harness({
+        ...s,
+        display: { ...s.display, showSupport: label === '会話サポート用AI', showMinutes: label === '議事録用AI' },
+        sttProviders: s.sttProviders.map((r) =>
+          label === '音声認識' ? { ...r, endpoint: { ...r.endpoint, apiKey: '' } } : r,
+        ),
+        llmProviders: s.llmProviders.map((r) => ({ ...r, endpoint: { ...r.endpoint, apiKey: '' } })),
+      })
+      const msg = `${label}のAPIキーを入力してください`
+      expect(top().textContent).toContain(msg)
+      await click($('[data-testid="home-start"]'))
+      expect(top().textContent).toContain(msg)
+      expect(h.controller.calls).toHaveLength(0)
+    },
+  )
 
   it('Start sheet blocks start with incomplete settings and points to 設定', async () => {
     const h = await harness(configured({ activeLlmId: null }))

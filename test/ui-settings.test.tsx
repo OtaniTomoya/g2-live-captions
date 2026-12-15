@@ -1268,17 +1268,19 @@ describe('費用上限 / データ削除 / 外観', () => {
     expect(toggle.checked).toBe(true)
   })
 
-  it('acknowledges a completed self-check with support disabled', async () => {
-    const h = await harness(
-      configured({ display: { ...configured().display, showSupport: false, showMinutes: false } }),
-    )
-    h.env.nav.selectTab('settings')
-    await settle()
-    await click($('[data-testid="nav-selfcheck"]'))
-    await h.controller.runSelfCheck()
-    await settle()
-    expect(top().textContent).toContain('音声認識までの確認が終わりました')
-  })
+  it.each([true, false])(
+    'acknowledges a completed self-check with support disabled and minutes=%s',
+    async (showMinutes) => {
+      const h = await harness(configured({ display: { ...configured().display, showSupport: false, showMinutes } }))
+      h.env.nav.selectTab('settings')
+      await settle()
+      await click($('[data-testid="nav-selfcheck"]'))
+      await h.controller.runSelfCheck()
+      await settle()
+      expect(top().textContent).toContain('音声認識までの確認が終わりました')
+      expect(top().textContent?.includes('「要約」→「接続テスト」')).toBe(showMinutes)
+    },
+  )
 
   it('グラス表示 toggles save immediately', async () => {
     const h = await harness()

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'preact/hooks'
-import { conversationUse, type MicSource, validateSettings } from '../config'
+import { conversationUse, type MicSource, type ValidationIssue, validateSettings } from '../config'
 import { allModes, CAPTIONS_ONLY, CAPTIONS_ONLY_DETAIL, CAPTIONS_ONLY_ID, groupModes, isCaptionsOnly } from '../modes'
 import { REFUSAL } from '../status'
 import { canRetryClose, evValue, MicCloseCard, Page, WarnCard } from './common'
@@ -66,6 +66,26 @@ export async function startFromPhone(env: Env, modeId: string, mic: MicSource): 
   nav.popToRoot()
   nav.push(<LivePage />)
   return true
+}
+
+function setupMessages(issues: readonly ValidationIssue[], support: boolean) {
+  return issues.map(({ field, message }) => {
+    const label = field.startsWith('stt.')
+      ? '音声認識'
+      : field.startsWith('llm.')
+        ? support
+          ? '会話サポート用AI'
+          : '議事録用AI'
+        : ''
+    if (!label) return <div key={field}>{message}</div>
+    return (
+      <div key={field}>
+        {label}
+        {field.endsWith('.apiKey') || field.endsWith('.model') ? 'の' : '　'}
+        {message}
+      </div>
+    )
+  })
 }
 
 export function StartSheet({ close, initialModeId }: { close: () => void; initialModeId?: string }) {
@@ -154,7 +174,7 @@ export function StartSheet({ close, initialModeId }: { close: () => void; initia
               </ion-button>
             }
           >
-            {issues[0]?.message}
+            {setupMessages(issues, settings.display.showSupport)}
           </WarnCard>
         ) : null}
         <div class="ion-padding">
@@ -363,7 +383,7 @@ export function HomePage() {
             </ion-button>
           }
         >
-          {issues[0]?.message}
+          {setupMessages(issues, (live?.ai ?? settings.display).showSupport)}
         </WarnCard>
       ) : null}
     </Page>
