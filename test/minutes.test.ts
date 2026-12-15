@@ -93,7 +93,7 @@ let engine: CueEngine
 const caps = { ...DEFAULT_SETTINGS.caps }
 
 function start(p: Partial<CueSessionStart> = {}) {
-  engine.start({ sessionId: 's1', mode: conv, sessionContext: '', cueState: 'on', ...p })
+  engine.start({ sessionId: 's1', sessionCalls: 0, mode: conv, sessionContext: '', cueState: 'on', ...p })
 }
 const of = <K extends CueEvent['type']>(k: K) => events.filter((e): e is Extract<CueEvent, { type: K }> => e.type === k)
 /** ≥ FOLD_AT chars of finals: one fold, no utterance end (no cue check). */

@@ -427,7 +427,7 @@ export class LifecycleController implements AppController {
 
   /**
    * App start (SPEC §10): offer the newest eligible unfinished session (paused: any age; lost while
-   * recording: last alive < 15 min); every other unfinished one is finalized by recoverSessions.
+   * recording: last alive ≤ 15 min); every other unfinished one is finalized by recoverSessions.
    */
   async init(ready?: Awaited<ReturnType<typeof loadRestore>>): Promise<void> {
     if (this.run || this.disposed || this.d.translation?.active()) return
@@ -991,8 +991,13 @@ export class LifecycleController implements AppController {
           run.phase = 'paused'
           run.interruptedAt = null
           this.run = run
-          if (run.engineStarted) this.engine.endFailed(run.cuePausedUntil)
-          else this.startEngine(run, false)
+          if (run.engineStarted) {
+            if (this.engine.calls > run.llmCalls) {
+              run.llmCalls = this.engine.calls
+              run.costUsd = null
+            }
+            this.engine.endFailed(run.cuePausedUntil)
+          } else this.startEngine(run, false)
           this.showStopped(run)
         }
         this.changed()

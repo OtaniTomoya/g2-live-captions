@@ -1,4 +1,5 @@
 import 'fake-indexeddb/auto'
+import Dexie from 'dexie'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS, type LlmUse } from '../src/config'
 import { ContextWindow } from '../src/cues/context'
@@ -81,7 +82,14 @@ let engine: CueEngine
 const T0 = Date.UTC(2026, 11, 14, 3, 0, 0)
 
 function startEngine(p: Partial<CueSessionStart> = {}) {
-  engine.start({ sessionId: 's1', mode: mode('conversation'), sessionContext: '', cueState: 'on', ...p })
+  engine.start({
+    sessionId: 's1',
+    sessionCalls: 0,
+    mode: mode('conversation'),
+    sessionContext: '',
+    cueState: 'on',
+    ...p,
+  })
 }
 const of = <K extends CueEvent['type']>(k: K) => events.filter((e): e is Extract<CueEvent, { type: K }> => e.type === k)
 const lastStatus = () => of('status').at(-1)?.status ?? null
@@ -425,6 +433,51 @@ describe('cue states', () => {
 })
 
 describe('caps (A11)', () => {
+  it('replaces a storage error with the confirmed cap even on pause during commit', async () => {
+    startEngine()
+    caps.dailyCalls = 1
+    await db.usage.put({ day: localDay(Date.now()), llmCalls: 1, costUsd: null })
+    vi.spyOn(db.usage, 'get').mockRejectedValueOnce(new Error('unavailable'))
+    await engine.runSummary()
+    expect(lastStatus()?.text).toBe(STATUS_TEXT.usageFailed)
+    db.usage.hook('reading', (row) => {
+      Dexie.currentTransaction?.on('complete', () => engine.pause())
+      return row
+    })
+    await utter('何時ですか？')
+    engine.resume()
+    expect(t.calls).toHaveLength(0)
+    expect(engine.calls).toBe(0)
+    expect(lastStatus()?.text).toBe(STATUS_TEXT.llmCap)
+  })
+
+  it('clears an exhausted restored session warning when the session cap is raised', () => {
+    caps.sessionCalls = 2
+    startEngine({ sessionCalls: 2, recording: false })
+    expect(lastStatus()?.text).toBe(STATUS_TEXT.llmCap)
+    caps.sessionCalls = 3
+    engine.settingsChanged()
+    expect(lastStatus()).toBeNull()
+    expect(t.calls).toHaveLength(0)
+  })
+
+  it('clears a storage error after a committed reservation even when paused before transport', async () => {
+    startEngine()
+    vi.spyOn(db.usage, 'put').mockRejectedValueOnce(new Error('full'))
+    await engine.runSummary()
+    expect(lastStatus()?.text).toBe(STATUS_TEXT.usageFailed)
+    db.sessions.hook('updating', (_changes, _key, _row, tx) => {
+      tx.on('complete', () => engine.pause())
+    })
+    await utter('何時ですか？')
+    engine.resume()
+    expect(t.calls).toHaveLength(0)
+    expect(engine.calls).toBe(1)
+    expect((await db.sessions.get('s1'))?.llmCalls).toBe(1)
+    expect((await usageOn(db, Date.now())).llmCalls).toBe(1)
+    expect(lastStatus()).toBeNull()
+  })
+
   it('commits both counters before transport and clears a partial estimate even on failure', async () => {
     startEngine()
     await db.sessions.update('s1', { costUsd: 0.23 })

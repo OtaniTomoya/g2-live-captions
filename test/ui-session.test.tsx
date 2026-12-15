@@ -533,6 +533,14 @@ describe('session export (SPEC §11, Q14)', () => {
   const setNav = (key: 'clipboard' | 'share', value: unknown) =>
     Object.defineProperty(navigator, key, { value, configurable: true, writable: true })
 
+  it.each([undefined, null, -1, 'bad'])('I-147: never renders a broken saved count of %s', async (invalid) => {
+    const h = await savedConversation()
+    await h.db.sessions.update('s1', { llmCalls: invalid as number })
+    await click($('[data-session]'))
+    await vi.waitFor(() => expect($('[data-testid=session-cost]')).toBeTruthy())
+    expect($('[data-testid=session-cost]').textContent).toBe('確認できません（回数不明）')
+  })
+
   it.each([
     [2, 0],
     [0, 0],

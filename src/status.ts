@@ -83,7 +83,7 @@ export const STATUS_TEXT = {
   lensWriteFailed: '▲ グラス表示の更新に失敗',
   /** Session or daily LLM call cap reached (SPEC §6 caps); cues stop, captions continue. */
   llmCap: '▲ AI 上限到達 字幕は継続',
-  /** No AI request until the shared daily counter can be updated again. */
+  /** No AI request without valid session and daily usage where required. */
   usageFailed: '▲ AI利用回数を記録できません',
   /** Summary requests failed; oldest context dropped at the 3000-char hard cap (SPEC §6). */
   llmContextLost: '▲ AI 古い文脈を破棄',

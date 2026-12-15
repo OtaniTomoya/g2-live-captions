@@ -2005,6 +2005,7 @@ describe('live minutes (SPEC §18)', () => {
     const calls = route(next)
     await done(next.c.init())
     expect.soft(next.live()).toMatchObject({ id, llmCalls: 1 })
+    expect.soft(next.live()?.statusLine).toContain(STATUS_TEXT.llmCap)
     await done(next.c.resume())
     next.stt().final('再開')
     await settle()
@@ -2013,6 +2014,54 @@ describe('live minutes (SPEC §18)', () => {
     await settle()
     expect.soft(calls).toHaveLength(0)
     expect(await b.db.usage.toArray()).toMatchObject([{ llmCalls: 1 }])
+  })
+
+  it.each([undefined, null, -1, 0.5])(
+    'A11: a restored count of %s cannot offer or attempt minutes',
+    async (invalid) => {
+      const { b, id } = await restoreSpeech(['例'.repeat(1600), '話'.repeat(1600)])
+      await done(b.c.dispose())
+      await b.db.sessions.update(id, { llmCalls: invalid as number })
+      const next = setup({ db: b.db })
+      const calls = route(next)
+      await done(next.c.init())
+      expect.soft(next.live()?.endMinutesLimited).toBe(false)
+      expect.soft(next.live()?.statusLine).toContain(STATUS_TEXT.usageFailed)
+      await done(next.c.resume())
+      next.stt().final('新しい発言')
+      await settle()
+      expect.soft(next.live()?.transcript.at(-1)?.text).toBe('新しい発言')
+      expect.soft(next.live()?.statusLine).toContain(STATUS_TEXT.usageFailed)
+      await finish(next.c.end())
+      await settle()
+      expect(calls).toHaveLength(0)
+      expect(await b.db.usage.count()).toBe(0)
+      expect((await b.db.sessions.get(id))?.endMinutesLimited).toBeUndefined()
+    },
+  )
+
+  it('A11: a failed End remembers a call committed just as End started', async () => {
+    const { b, calls, id } = await restoreSpeech(['前'.repeat(1600), '後'.repeat(1600)])
+    b.setSettings({ ...b.settings(), caps: { ...b.settings().caps, sessionCalls: 1 } })
+    await done(b.c.resume())
+    const fail = vi.spyOn(b.db.segments, 'bulkAdd').mockRejectedValueOnce(new Error('full'))
+    let result: Promise<unknown> | undefined
+    b.db.sessions.hook('updating', (changes, _key, _row, tx) => {
+      if ('llmCalls' in changes)
+        tx.on('complete', () => {
+          result = b.c.end().catch((err) => err)
+        })
+    })
+    b.stt().final('続き')
+    await settle()
+    expect(await result).toMatchObject({ message: SAVE_ERROR })
+    fail.mockRestore()
+    expect(await b.db.sessions.get(id)).toMatchObject({ llmCalls: 1, endedAt: null })
+    expect.soft(b.live()).toMatchObject({ llmCalls: 1, phase: 'paused', endMinutesLimited: false })
+    expect.soft(b.live()?.costUsd).toBeNull()
+    await finish(b.c.end())
+    await settle()
+    expect(calls).toHaveLength(0)
   })
 
   it('M3/A11: a stale paused view cannot rewind usage or spend the final slot again on End', async () => {
