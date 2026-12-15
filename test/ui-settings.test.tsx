@@ -544,6 +544,57 @@ describe('設定 > モード', () => {
     expect(h.overlays.toasts).toHaveLength(1)
   })
 
+  it.each(['cues', 'actions'])('keeps overlapping %s edits when an editor is reopened', async (caseName) => {
+    const h = await customEditor()
+    const row = h.store.get().modes.at(-1)!
+    const first = row.quickActions[0]!
+    const second = { ...first, id: 'second', label: '次' }
+    await h.store.saveMode({ ...row, quickActions: [first, second] })
+    await settle()
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const set = h.kv.set.bind(h.kv)
+    vi.spyOn(h.kv, 'set').mockImplementationOnce(async (...args) => {
+      await gate
+      return set(...args)
+    })
+    const pending = h.store.update((s) => ({ ...s, appearance: 'dark' }))
+    try {
+      if (caseName === 'cues') await ion($('[data-cue="answer"]'), 'ionChange', { checked: false })
+      else await click($('[data-testid="qa-remove-0"]'))
+      await click($('[data-testid="save-mode"]'))
+      h.env.nav.pop()
+      await click($('[data-mode="custom"]'))
+      if (caseName === 'cues') await ion($('[data-cue="followUp"]'), 'ionChange', { checked: false })
+      else {
+        await input($('[data-field="name"]'), '練習')
+        await input($('[data-field="qa-label-1"]'), '続き')
+      }
+      await click($('[data-testid="save-mode"]'))
+    } finally {
+      release()
+      await pending
+      await h.store.update((s) => s)
+    }
+    const saved = await h.db.modes.get('custom')
+    if (caseName === 'cues') expect(saved?.cueTypes).toMatchObject({ answer: false, followUp: false })
+    else {
+      expect(saved?.quickActions).toEqual([second])
+      expect(saved?.name).toBe(row.name)
+      expect(h.overlays.toasts.at(-1)?.message).toContain('クイック操作が変更されました')
+      expect(disabled($('[data-testid="save-mode"]'))).toBe(true)
+      expect($('[data-field="qa-label-1"]')).toHaveProperty('value', '続き')
+      await click($('[data-testid="reload-actions"]'))
+      expect(disabled($('[data-testid="save-mode"]'))).toBe(false)
+      await click($('[data-testid="save-mode"]'))
+      await vi.waitFor(async () =>
+        expect(await h.db.modes.get('custom')).toMatchObject({ name: '練習', quickActions: [second] }),
+      )
+    }
+  })
+
   it('requires a new choice if deletion commits while the Start sheet is open', async () => {
     const h = await customEditor(true)
     h.env.nav.selectTab('home')

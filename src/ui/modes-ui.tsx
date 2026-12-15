@@ -10,9 +10,9 @@ import {
   QUICK_ACTION_MAX,
   type QuickAction,
 } from '../modes'
-import { evChecked, evValue, Hint, invalid, Page } from './common'
+import { evChecked, evValue, Hint, invalid, Page, WarnCard } from './common'
 import { useData, useEnv } from './env'
-import { DeletedMode, ExpiredScreen } from './store'
+import { ActionsChanged, actionsChanged, DeletedMode, ExpiredScreen, editedMode, type ModeEdits } from './store'
 
 /** 設定 > モード (SPEC §7, I-092). Built-ins: only 保存しない is editable; 複製 for more. */
 
@@ -63,7 +63,9 @@ function useModeChange() {
           ? ExpiredScreen.text
           : e instanceof DeletedMode
             ? 'このモードは削除されました。'
-            : MODE_FAILURE[operation]
+            : e instanceof ActionsChanged
+              ? 'クイック操作が変更されました。下書きは保存していません。'
+              : MODE_FAILURE[operation]
       overlays.toast(message, 'danger')
     } finally {
       pending.current = false
@@ -171,9 +173,10 @@ export function ModesPage() {
 export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mode }) {
   const env = useEnv()
   const { modes } = useData()
-  const stored = modeId ? modes.find((m) => m.id === modeId) : undefined
-  const base = stored ?? draft
-  const [edits, setEdits] = useState<Partial<Mode>>({})
+  const [savedId, setSavedId] = useState(modeId)
+  const stored = savedId ? modes.find((m) => m.id === savedId) : undefined
+  const base = savedId ? stored : draft
+  const [edits, setEdits] = useState<ModeEdits>({})
   const { busy, run } = useModeChange()
   if (!base)
     return (
@@ -181,22 +184,23 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
         <div class="empty">このモードは削除されました。</div>
       </Page>
     )
-  const m = { ...base, ...edits }
+  const m = editedMode(base, edits)
+  const conflict = actionsChanged(base, edits)
   const ro = m.builtin
   const issues = modeIssues(m)
   const dirty = !stored || JSON.stringify(m) !== JSON.stringify(stored)
-  const set = <K extends keyof Mode>(k: K, v: Mode[K]) => setEdits((x) => ({ ...x, [k]: v }))
+  const set = <K extends keyof ModeEdits>(k: K, v: ModeEdits[K]) => setEdits((x) => ({ ...x, [k]: v }))
+  const setActions = (after: QuickAction[]) =>
+    set('quickActions', { before: edits.quickActions?.before ?? base.quickActions, after })
   const setQa = (i: number, patch: Partial<QuickAction>) =>
-    set(
-      'quickActions',
-      m.quickActions.map((q, j) => (j === i ? { ...q, ...patch } : q)),
-    )
+    setActions(m.quickActions.map((q, j) => (j === i ? { ...q, ...patch } : q)))
 
   const save = (e: Event) => {
     const page = (e.currentTarget as HTMLElement).closest('.ion-page')
     void run('save', async () => {
       await env.store.saveMode(ModeSchema.parse(m), stored ? edits : undefined)
-      if (stored) setEdits({})
+      setSavedId(m.id)
+      setEdits({})
       env.overlays.toast('保存しました', 'success')
       if (!stored) env.nav.pop(page)
     })
@@ -247,12 +251,36 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
       title={stored ? m.name || 'モード' : '新しいモード'}
       back={true}
       end={
-        <ion-button strong={true} disabled={issues.size > 0 || !dirty || busy} onClick={save} data-testid="save-mode">
+        <ion-button
+          strong={true}
+          disabled={issues.size > 0 || !dirty || busy || conflict}
+          onClick={save}
+          data-testid="save-mode"
+        >
           保存
         </ion-button>
       }
     >
       {ro ? <Hint>標準のモードは「保存しない」だけ変更できます。ほかを変えるときは複製してください。</Hint> : null}
+      {conflict && !busy ? (
+        <WarnCard
+          action={
+            <ion-button
+              size="small"
+              fill="clear"
+              data-testid="reload-actions"
+              onClick={() => {
+                const { quickActions, ...rest } = edits
+                setEdits(rest)
+              }}
+            >
+              クイック操作の下書きを破棄
+            </ion-button>
+          }
+        >
+          編集中にクイック操作が更新されました。クイック操作の下書きだけを破棄すると、保存済みの内容から編集し直せます。
+        </WarnCard>
+      ) : null}
       <ion-list inset={true}>
         <ion-item>
           <ion-input
@@ -308,7 +336,7 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
               checked={m.cueTypes[t]}
               disabled={ro || busy}
               data-cue={t}
-              onionChange={(e: Event) => set('cueTypes', { ...m.cueTypes, [t]: evChecked(e) })}
+              onionChange={(e: Event) => set('cueTypes', { ...edits.cueTypes, [t]: evChecked(e) })}
             >
               <ion-label>
                 {CUE_LABEL[t]}
@@ -406,12 +434,7 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
                   aria-label="削除"
                   disabled={busy}
                   data-testid={`qa-remove-${i}`}
-                  onClick={() =>
-                    set(
-                      'quickActions',
-                      m.quickActions.filter((_, j) => j !== i),
-                    )
-                  }
+                  onClick={() => setActions(m.quickActions.filter((_, j) => j !== i))}
                 >
                   <ion-icon slot="icon-only" name="trash-outline" />
                 </ion-button>
@@ -441,7 +464,7 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
             data-testid="qa-add"
             onClick={() =>
               m.quickActions.length < QUICK_ACTION_MAX &&
-              set('quickActions', [...m.quickActions, { id: newId('qa'), label: '', prompt: '' }])
+              setActions([...m.quickActions, { id: newId('qa'), label: '', prompt: '' }])
             }
           >
             <ion-icon slot="start" name="add-outline" color="primary" />

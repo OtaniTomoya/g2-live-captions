@@ -100,7 +100,7 @@ export function createTabNav(getEnv: () => Env): TabNav {
       if (!entry || entry.pages.length <= 1) return
       const nav = entry.el
       if (page && nav.getPrevious && nav.popTo) {
-        // Back may already be animating. Target the preceding view, even if Back reaches it first.
+        // Target the preceding view even if a Back gesture reaches it first.
         void nav
           .getPrevious()
           .then((previous) => {
