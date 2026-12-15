@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import type { SegmentRow } from '../src/db'
-import { anchorPoints, type Input, planRecap, readPoints, synthesize, templates } from '../src/recap'
+import {
+  anchorPoints,
+  checkEvidence,
+  designSchema,
+  type Input,
+  planRecap,
+  readPoints,
+  responseSchema,
+  synthesize,
+  templates,
+} from '../src/recap'
 import boundaries from './recap-boundaries.json'
 import cases from './recap-cases.json'
 
@@ -62,20 +72,59 @@ describe('saved recap', () => {
 it('accepts a single character only when the full turn consists of that character', () => {
   expect(readPoints(result(1, '鍵'), { speech: [{ turn: 1, text: '鍵', speaker: 'self' }] })).toHaveLength(1)
 })
-it('keeps independent overview claims for separate source windows', async () => {
-  const windows = ['企画を相談', '会場を決定', '経費を確認'].map((text, i) => [{ text, speaker: 'self', turn: i + 1 }])
-  const points = await synthesize(windows, async (input) => {
-    if ('speech' in input) {
-      const t = input.speech[0]!
+it.each(['overview', 'key', 'decision', 'action', 'uncertain'])(
+  'preserves the final %s across nested merges and verifies its latest source',
+  async (kind) => {
+    const windows = ['A館を提案', '一度撤回', '再検討', 'B館を提案', 'それで決定'].map((text, i) => [
+      { text, speaker: 'P' + i, turn: i + 1 },
+    ])
+    const points = await synthesize(windows, async (input) => {
+      const sources =
+        'speech' in input
+          ? input.speech.map((t) => ({ turn: t.turn, quote: t.text }))
+          : input.summaries.flat().flatMap((p) => p.sources)
       return JSON.stringify({
-        points: [{ kind: 'overview', text: t.text, sources: [{ turn: t.turn, quote: t.text }] }],
+        points: [{ kind, text: sources.length === 5 ? 'A館からB館に変更' : sources[0]!.quote, sources }],
       })
-    }
-    return JSON.stringify({
-      points: [
-        { kind: 'overview', text: '企画、会場と経費', sources: input.summaries.flatMap((group) => group[0]!.sources) },
-      ],
     })
-  })
-  expect(points.map((p) => p.text)).toEqual(['企画を相談', '会場を決定', '経費を確認'])
+    expect(points.map((p) => p.text)).toEqual(['A館からB館に変更'])
+    const verify = (supportedAt: number, conflictAt = 0) =>
+      checkEvidence(windows, points, async ({ speech, claims }) => {
+        expect(claims[0]!.sources.map((s) => s.speaker)).toEqual(['P0', 'P1', 'P2', 'P3', 'P4'])
+        const n = speech[0]!.turn
+        return JSON.stringify({
+          verdicts: [
+            { point: 1, result: n === conflictAt ? 'conflict' : n === supportedAt ? 'supported' : 'unrelated' },
+          ],
+        })
+      })
+    await expect(verify(5)).resolves.toEqual([])
+    await expect(verify(1)).rejects.toThrow('根拠')
+    await expect(verify(5, 2)).rejects.toThrow('食い違い')
+  },
+)
+it('bounds generated documents in Zod and preserves exact quotes', () => {
+  const source = { turn: 1, quote: ' ' + 'あ'.repeat(239) }
+  const point = { kind: 'key', text: ' ' + 'あ'.repeat(500), sources: Array(6).fill(source) }
+  const parsed = responseSchema.parse({ points: Array(32).fill(point) })
+  expect(parsed.points[0]?.text).toHaveLength(500)
+  expect(parsed.points[0]?.sources[0]?.quote).toBe(source.quote)
+  for (const points of [
+    [],
+    Array(33).fill(point),
+    ...[
+      { text: '　' },
+      { text: point.text + 'あ' },
+      { sources: [] },
+      { sources: Array(7).fill(source) },
+      { sources: [{ turn: 1, quote: '　' }] },
+      { sources: [{ turn: 1, quote: source.quote + 'あ' }] },
+    ].map((p) => [{ ...point, ...p }]),
+  ])
+    expect(responseSchema.safeParse({ points }).success).toBe(false)
+  const draft = { name: 'あ'.repeat(80), guidance: 'あ'.repeat(1200) }
+  expect(designSchema.parse(draft)).toEqual(draft)
+  for (const field of ['name', 'guidance'] as const)
+    for (const value of ['　', draft[field] + ' '])
+      expect(designSchema.safeParse({ ...draft, [field]: value }).success).toBe(false)
 })

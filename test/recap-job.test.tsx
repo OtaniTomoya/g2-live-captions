@@ -226,7 +226,9 @@ it('shows a previously accepted action in place and distinguishes the edited ver
   await vi.waitFor(() => expect($('[data-testid=saved-recap]').textContent).toContain('完了'))
   expect($('[data-testid=saved-recap]').textContent).not.toContain('議事録のやることに追加')
   expect(top().textContent).not.toContain('編集前')
-  expect($('[data-testid=saved-recap]').textContent).toContain('要約作成')
+  expect($('[data-testid=saved-recap]').textContent).toContain(
+    '要約作成 ' + fmtDateTime((await db.minutes.toArray()).find((m) => m.accepted)!.at),
+  )
   const minutes = await db.minutes.toArray()
   expect(sessionText({ ...saved, transcriptRevision: 2 }, rows, [], minutes)).not.toContain('キューは編集前')
   for (const transcriptRevision of [1, 2]) {
@@ -438,9 +440,9 @@ it('keeps the published recap when a later verification fails', async () => {
   transport.replies.push(response, result(201, '次の話題'), response, support, unrelated)
   expect((await run()).ok).toBe(true)
   const prior = await db.recaps.get('s')
-  expect(prior?.uncited).toEqual([{ from: 11192, to: 11193 }])
+  expect(prior?.uncited).toEqual([{ from: 11193, to: 11193 }])
   const text = sessionText((await db.sessions.get('s'))!, await db.segments.toArray(), [], [], false, prior)
-  expect(text).toContain(fmtTime(11192) + '〜' + fmtTime(11193))
+  expect(text).toContain(new Date(11193).toLocaleString('ja-JP') + '〜' + new Date(11193).toLocaleString('ja-JP'))
   transport.replies.push(
     response,
     result(201, '次の話題'),
@@ -523,7 +525,7 @@ it.each(['unrelated', 'uncited', 'duplicate', 'missing', 'out-of-range'])(
   },
 )
 
-import { fmtTime } from '../src/ui/format'
+import { fmtDateTime } from '../src/ui/format'
 import { byText } from './helpers/ui'
 
 it('preserves a concurrent edit as a copy without overwriting the latest template', async () => {

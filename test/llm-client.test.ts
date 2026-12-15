@@ -1187,7 +1187,7 @@ describe.each(['chat', 'responses'] as const)('%s stream tier', (apiStyle) => {
   })
 })
 
-import { recapPrompt, responseSchema } from '../src/recap'
+import { recapPrompt, recapWire } from '../src/recap'
 
 it.each(['chat', 'responses'] as const)(
   'uses the cited recap SDK schema and rejects incomplete %s replies without retry',
@@ -1209,7 +1209,7 @@ it.each(['chat', 'responses'] as const)(
           system: recapPrompt,
           user: '{}',
           maxTokens: 4096,
-          schema: { name: 'saved_recap', zod: responseSchema },
+          schema: { name: 'saved_recap', zod: recapWire.responseSchema },
         },
         never(),
       ),

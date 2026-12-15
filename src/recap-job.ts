@@ -11,7 +11,7 @@ import {
   planRecap,
   readJson,
   recapPrompt,
-  responseSchema,
+  recapWire,
   type Style,
   synthesize,
   type Template,
@@ -105,8 +105,8 @@ export async function generateRecap(
           schema: verifyPoints
             ? { name: 'verify_recap', zod: verificationSchema }
             : design
-              ? { name: 'template_design', zod: designSchema }
-              : { name: 'saved_recap', zod: responseSchema },
+              ? { name: 'template_design', zod: recapWire.designSchema }
+              : { name: 'saved_recap', zod: recapWire.responseSchema },
         },
         signal,
       )
@@ -125,8 +125,6 @@ export async function generateRecap(
           ),
         ),
       )
-      if (!draft.name.trim() || draft.name.length > 80 || !draft.guidance.trim() || draft.guidance.length > 1200)
-        throw new Error('invalid')
       return { message: '案を確認してから保存してください。', ok: true, spent, draft }
     }
     const detail = await sessionDetail(db, request.sessionId)
