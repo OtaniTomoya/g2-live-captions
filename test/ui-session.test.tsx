@@ -1432,6 +1432,192 @@ describe('session export (SPEC §11, Q14)', () => {
     expect(h.overlays.toasts).toEqual([{ message: '会話の状態が変わったため、削除を中止しました。', tone: 'danger' }])
   })
 
+  it.each(['refresh', 'failed', 'preparing'])('notifies about interrupted document export on %s', async (reason) => {
+    const h = await openDetail()
+    let reject!: (e: Error) => void
+    let resolve!: () => void
+    const promise = new Promise<void>((ok, fail) => {
+      resolve = ok
+      reject = fail
+    })
+    const handoff = { promise, resolve, reject }
+    const share = vi.fn(() => handoff.promise)
+    vi.stubGlobal('navigator', { share, canShare: () => true })
+    const terminate = vi.fn()
+    vi.stubGlobal(
+      'Worker',
+      class {
+        terminate = terminate
+        onmessage?: (e: { data: Blob }) => void
+        postMessage() {
+          if (reason !== 'preparing') this.onmessage?.({ data: new Blob(['pdf']) })
+        }
+      },
+    )
+    const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:test')
+    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    try {
+      await click($('[data-testid=make-pdf]'))
+      if (reason !== 'preparing') {
+        await click($('[data-testid=share-file]'))
+        expect(
+          $('ion-button[download]').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })),
+        ).toBe(false)
+        window.dispatchEvent(new Event('pagehide'))
+        await settle()
+        expect(revoke).not.toHaveBeenCalled()
+      }
+      if (reason === 'failed') vi.spyOn(h.db.sessions, 'get').mockRejectedValueOnce(new Error('private'))
+      await h.db.minutes.add({ sessionId: 's1', at: 1900, kind: 'todo', text: '連絡', answer: '' })
+      if (reason === 'preparing') {
+        await vi.waitFor(() => expect(terminate).toHaveBeenCalled())
+        expect(h.overlays.toasts.at(-1)?.message).toContain('作成し直してください')
+      } else {
+        await vi.waitFor(() => expect(revoke).toHaveBeenCalled())
+        handoff.reject(new DOMException('private', 'NotAllowedError'))
+        await settle()
+        expect(h.overlays.toasts.at(-1)?.message).toBe(EXPORT_ERROR.share)
+      }
+    } finally {
+      handoff.resolve()
+      vi.unstubAllGlobals()
+      create.mockRestore()
+      revoke.mockRestore()
+    }
+  })
+  it.each(['release', 'error', 'background', 'hidden'])('stops a document worker on %s', async (reason) => {
+    const h = await openDetail()
+    const terminate = vi.fn()
+    let error = () => {}
+    vi.stubGlobal(
+      'Worker',
+      class {
+        terminate = terminate
+        postMessage() {}
+        set onerror(cb: () => void) {
+          error = cb
+        }
+      },
+    )
+    try {
+      await click($('[data-testid=make-pdf]'))
+      if (reason === 'background' || reason === 'hidden') {
+        if (reason === 'hidden') {
+          const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+          try {
+            document.dispatchEvent(new Event('visibilitychange'))
+            expect(terminate).not.toHaveBeenCalled()
+            hidden.mockReturnValue(true)
+            document.dispatchEvent(new Event('visibilitychange'))
+          } finally {
+            hidden.mockRestore()
+          }
+        } else window.dispatchEvent(new Event('pagehide'))
+        await settle()
+        expect(top().querySelector('.hint[role=status]')?.textContent).toContain('画面を離れたため')
+      } else if (reason === 'release') {
+        h.overlays.confirmAnswers.push(true)
+        await click($('[data-testid=release-export]'))
+      } else {
+        error()
+        await settle()
+        expect(h.overlays.toasts.at(-1)?.message).toContain('作成できません')
+      }
+      expect(terminate).toHaveBeenCalledOnce()
+      expect(disabled($('[data-testid=export]'))).toBe(false)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+  it('prepares only formatted sections, consumes cue opt-in and discards stale downloads', async () => {
+    const h = await openDetail([], [], true)
+    await h.db.sessions.update('s1', { title: 'ローカル名' })
+    await h.db.cues.add({
+      sessionId: 's1',
+      at: 1234,
+      kind: 'summary',
+      label: '要約',
+      text: '要約例',
+      trigger: '引用例',
+      quiet: false,
+    })
+    await vi.waitFor(() => expect($('[data-testid=export-cues]')).toBeTruthy())
+    const post = vi.fn(),
+      terminate = vi.fn(),
+      share = vi.fn()
+    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:test')
+    let finish: (value: Blob | null) => void = () => {}
+    vi.stubGlobal(
+      'Worker',
+      class {
+        postMessage = post
+        terminate = terminate
+        set onmessage(cb: (e: { data: Blob | null }) => void) {
+          finish = (value) => cb({ data: value })
+        }
+      },
+    )
+    vi.stubGlobal('navigator', { share, canShare: () => true })
+    try {
+      const pdf = () => click($('[data-testid=make-pdf]'))
+      await pdf()
+      expect(disabled($('[data-testid=export]'))).toBe(true)
+      const json = JSON.stringify(post.mock.calls[0])
+      expect(json).toContain('週末の予定')
+      expect(json).toContain('こんにちは')
+      expect(json).not.toMatch(/引用例|要約例|ローカル名|prepNote/)
+      finish(null)
+      await settle()
+      expect(h.overlays.toasts.at(-1)?.message).toContain('作成できません')
+      await ion($('[data-testid=export-cues]'), 'ionChange', { checked: true })
+      await click($('[data-testid=make-docx]'))
+      expect(JSON.stringify(post.mock.calls[1])).toContain('引用例')
+      expect(post.mock.calls[1]?.[0].format).toBe('docx')
+      finish(new Blob(['data']))
+      await settle()
+      expect(share).not.toHaveBeenCalled()
+      const link = $('ion-button[download]')
+      expect(link.getAttribute('target')).toBe('_blank')
+      const save = () => link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+      const busy = h.controller.holdStarts()
+      expect(save()).toBe(false)
+      const state = h.controller.getState()
+      const getState = vi.spyOn(h.controller, 'getState').mockReturnValue({ ...state, micCloseError: true })
+      try {
+        expect(save()).toBe(false)
+        expect(h.overlays.toasts.at(-1)?.message).toContain('マイクを閉じ直して')
+      } finally {
+        getState.mockRestore()
+      }
+      busy?.()
+      expect(save()).toBe(true)
+      expect(save()).toBe(true)
+      expect($('ion-button[download]').getAttribute('download')).toBe('conversation.docx')
+      await click($('[data-testid=share-file]'))
+      expect(share).toHaveBeenCalledOnce()
+      share.mockRejectedValueOnce(new DOMException('private', 'AbortError'))
+      const notices = h.overlays.toasts.length
+      await click($('[data-testid=share-file]'))
+      expect(h.overlays.toasts).toHaveLength(notices)
+      await h.db.minutes.add({ sessionId: 's1', at: 1900, kind: 'todo', text: '連絡', answer: '' })
+      await vi.waitFor(() => expect(revoke).toHaveBeenCalledWith('blob:test'))
+      expect(top().querySelector('ion-button[download]')).toBeNull()
+      expect(h.overlays.toasts.at(-1)?.message).toContain('破棄しました')
+      await pdf()
+      expect(JSON.stringify(post.mock.calls[2])).not.toContain('引用例')
+      expect(JSON.stringify(post.mock.calls[2])).toContain('連絡')
+      h.env.nav.selectTab('home')
+      await settle()
+      expect(terminate).toHaveBeenCalledTimes(3)
+      finish(new Blob(['stale']))
+      expect(create).toHaveBeenCalledOnce()
+    } finally {
+      vi.unstubAllGlobals()
+      revoke.mockRestore()
+      create.mockRestore()
+    }
+  })
   it.each(['missing', 'copy', 'share', 'abort', 'reopen', 'retry'])(
     'drops summary export opt-in after %s',
     async (reason) => {
