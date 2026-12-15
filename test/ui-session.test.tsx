@@ -1673,8 +1673,20 @@ describe('phone storage warning', () => {
       estimate.mockRejectedValueOnce(new Error('private'))
       await refreshStorage()
       expect(h.store.get().lowStorage).toBe(true)
-      estimate.mockResolvedValueOnce(remaining(13))
+      for (const invalid of [
+        { quota: Infinity, usage: 0 },
+        { quota: NaN, usage: 0 },
+        { quota: 20 * mib },
+        { quota: 20 * mib, usage: NaN },
+      ]) {
+        estimate.mockResolvedValueOnce(invalid)
+        await refreshStorage()
+        expect(h.store.get().lowStorage).toBe(true)
+      }
+      const detailed = { quota: 13 * mib, usage: 0, usageDetails: { indexedDB: 0 } }
+      estimate.mockResolvedValueOnce(detailed)
       await refreshStorage()
+      expect(h.store.get().lowStorage).toBe(false)
       for (const invalid of [{}, { usage: 0, quota: 0 }, { quota: 10, usage: -1 }, { quota: 1, usage: Infinity }]) {
         estimate.mockResolvedValueOnce(invalid)
         await refreshStorage()

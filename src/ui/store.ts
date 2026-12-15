@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import {
   type KeyValueStore,
   loadSettings,
@@ -24,6 +25,8 @@ import {
 } from '../db'
 import { BUILTIN_MODES, type Mode } from '../modes'
 import { REFUSAL } from '../status'
+
+const storageEstimate = z.object({ quota: z.number().positive(), usage: z.number().nonnegative() })
 
 /** App data the phone UI reads and writes through config/db (SPEC §8, §10, §11). */
 export interface AppData {
@@ -274,18 +277,11 @@ export class AppStore {
         if (!active() || document.hidden) return
         const version = ++this.estimateVersion
         try {
-          const { quota, usage } = await navigator.storage.estimate()
-          if (
-            !active() ||
-            version !== this.estimateVersion ||
-            quota === undefined ||
-            usage === undefined ||
-            !Number.isFinite(quota) ||
-            !Number.isFinite(usage) ||
-            quota <= 0 ||
-            usage < 0
-          )
-            return
+          const estimate = await navigator.storage.estimate()
+          if (!active() || version !== this.estimateVersion) return
+          const parsed = storageEstimate.safeParse(estimate)
+          if (!parsed.success) return
+          const { quota, usage } = parsed.data
           const lowStorage = quota - usage <= (this.data.lowStorage ? 12 : 10) * 1024 * 1024
           if (lowStorage !== !!this.data.lowStorage) this.set({ lowStorage })
         } catch {
