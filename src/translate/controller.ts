@@ -131,8 +131,8 @@ export class TranslateController implements AppController {
   private runGen = 0
   private busy = false
   private mic: MicSource
-  /** In-flight mid-run mic switch; `prev` is the source confirmed before it. */
-  private micSwitch: { gen: number; prev: MicSource; done: Promise<void> } | null = null
+  private micStartGen = -1
+  private micSwitch: { gen: number; done: Promise<void> } | null = null
   /** settings.mic as last seen: only a change of the setting itself moves a running capture. */
   private settingsMic: MicSource
   /** True while start() waits for the glasses page: STT/mic changes are left to start(). */
@@ -361,7 +361,9 @@ export class TranslateController implements AppController {
       if (gen !== this.runGen) return void (this.speech.current === stt ? await this.speech.stop() : undefined)
       const beforeOpen = this.d.refuse?.()
       if (beforeOpen) throw new Error(beforeOpen)
+      this.micStartGen = gen
       await this.audio.start(this.mic)
+      while (gen === this.runGen && this.micSwitch?.gen === gen) await this.micSwitch.done
     } catch (e) {
       // A failed start leaves nothing running; the status line keeps the cause.
       if (gen === this.runGen) {
@@ -417,12 +419,10 @@ export class TranslateController implements AppController {
     const inflight = this.micSwitch?.gen === gen ? this.micSwitch : null
     // Same target while a switch runs: join it, never restart capture.
     if (inflight && source === this.mic) return inflight.done
-    // Overlapping switches keep the source confirmed before the first one (SPEC §16.1).
-    const prev = inflight ? inflight.prev : this.mic
     this.mic = source
     this.changed()
-    if (!this.running || !this.audio || this.awaitingPage) return
-    const entry = { gen, prev, done: this.doSwitchMic(this.audio, source, prev, gen) }
+    if (!this.running || !this.audio || this.micStartGen !== gen || this.runGen !== gen) return
+    const entry = { gen, done: this.doSwitchMic(this.audio, source, gen) }
     this.micSwitch = entry
     try {
       await entry.done
@@ -431,18 +431,18 @@ export class TranslateController implements AppController {
     }
   }
 
-  private async doSwitchMic(audio: AudioInput, source: MicSource, prev: MicSource, gen: number): Promise<void> {
+  private async doSwitchMic(audio: AudioInput, source: MicSource, gen: number): Promise<void> {
     const ok = await audio.switchSource(source)
     // Old mic could not be closed, so the new one was never opened: show what is still capturing.
-    if (!ok && gen === this.runGen && this.mic === source && audio.current.kind === 'closeError') {
-      this.mic = prev
+    if (!ok && gen === this.runGen && this.mic === source && audio.unclosedSource) {
+      this.mic = audio.unclosedSource
       this.changed()
     }
   }
 
   /** LONG_PRESS / phone: fresh STT connection (also leaves sttGaveUp). */
   async retryStt(): Promise<void> {
-    if (!this.running || this.awaitingPage) return
+    if (!this.running || this.busy) return
     if (this.speech.current) await this.speech.current.restart()
     else {
       const r = activeStt(this.d.getSettings())
@@ -690,7 +690,7 @@ export class TranslateController implements AppController {
   runQuickAction(_actionId: string): void {}
   runSummary(): void {}
   async retryMic(): Promise<void> {
-    if (this.awaitingPage) return
+    if (this.busy) return
     if (this.running && this.audio) await this.audio.start(this.mic)
     else await this.stop()
   }

@@ -290,6 +290,11 @@ export class AudioInput {
     return this.state
   }
 
+  /** The last source sent to the bridge can differ from either selection during overlapping switches. */
+  get unclosedSource(): MicSource | null {
+    return this.state.kind === 'closeError' ? this.source : null
+  }
+
   /**
    * Opens `source`. Resolves true when open, false on micError, on closeError (the previous mic
    * could not be closed: no other source is opened) or when stopped/restarted meanwhile.

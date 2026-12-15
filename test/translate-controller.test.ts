@@ -1112,6 +1112,59 @@ describe('TranslateController', () => {
     }
   })
 
+  it('overlapping translation switches report the source actually opened before a failed close', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const { c, fb } = setup({ settings: configured({ mic: 'glasses' }) })
+    try {
+      const initial = c.start('phone')
+      await vi.advanceTimersByTimeAsync(10)
+      await initial
+      fb.holdMicOpen()
+      const first = c.setMic('phone')
+      await vi.advanceTimersByTimeAsync(5)
+      expect(fb.audio.at(-1)).toMatchObject({ open: true, source: 'phone' })
+      const second = c.setMic('glasses')
+      fb.setFailClose(true)
+      fb.releaseMicOpen()
+      await vi.advanceTimersByTimeAsync(3000)
+      await Promise.all([first, second])
+      expect(c.getTranslateState()).toMatchObject({ mic: 'phone', statusLine: STATUS_TEXT.micCloseError })
+    } finally {
+      fb.releaseMicOpen()
+      fb.setFailClose(false)
+      await c.stop()
+      vi.useRealTimers()
+    }
+  })
+
+  it('a choice saved while translation STT starts does not open the mic early or twice', async () => {
+    const { c, fb, setSettings, stts } = setup({ settings: configured({ mic: 'glasses' }) })
+    let release = () => {}
+    const wait = new Promise<void>((r) => {
+      release = r
+    })
+    const stt = vi.spyOn(FakeStt.prototype, 'start').mockReturnValueOnce(wait)
+    const starting = c.start()
+    try {
+      await settle()
+      setSettings(configured({ mic: 'phone' }))
+      await settle()
+      expect(fb.audio).toEqual([])
+      fb.gesture(OsEventTypeList.LONG_PRESS_EVENT)
+      await c.retryMic()
+      expect(fb.audio).toEqual([])
+      expect(stts[0]?.restarted).toBe(0)
+      release()
+      await starting
+      expect(fb.audio).toEqual([{ open: true, source: 'phone' }])
+    } finally {
+      release()
+      await starting
+      stt.mockRestore()
+      await c.stop()
+    }
+  })
+
   it('overlapping switches glasses → phone → glasses with a failing close roll back to glasses, not phone', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     try {

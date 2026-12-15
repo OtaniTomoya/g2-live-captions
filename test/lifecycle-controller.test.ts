@@ -2271,6 +2271,104 @@ describe('mic', () => {
     expect(env.fb.audio.filter((a) => a.open).length).toBe(opens + 2)
   })
 
+  it.each(['start', 'resume'])('a new selection cancels retries of the original mic during %s', async (phase) => {
+    const env = setup({ settings: configured({ mic: 'glasses', lensHintSeen: true }) })
+    if (phase === 'resume') {
+      await startPhone(env, CAPTIONS_ONLY_ID)
+      await done(env.c.pause())
+    }
+    const offset = env.fb.audio.length
+    env.fb.setFailOpen(true)
+    const start = phase === 'resume' ? env.c.resume() : startPhone(env, CAPTIONS_ONLY_ID)
+    await settle()
+    expect(env.fb.audio.slice(offset)).toEqual([{ open: true, source: 'glasses' }])
+    env.fb.setFailOpen(false)
+    env.setSettings({ ...env.settings(), mic: 'phone' })
+    await finish(start)
+    await advance(2500)
+    expect(env.fb.audio.slice(offset)).toEqual([
+      { open: true, source: 'glasses' },
+      { open: true, source: 'phone' },
+    ])
+    expect(env.live()).toMatchObject({ phase: 'live', mic: 'phone', micError: null })
+  })
+
+  it('does not retry the old source if the replacement also fails during startup', async () => {
+    const env = setup()
+    env.fb.setFailOpen(true)
+    const start = startPhone(env)
+    await settle()
+    env.setSettings({ ...env.settings(), mic: 'glasses' })
+    await finish(start)
+    expect(env.fb.audio.map((a) => a.source)).toEqual(['phone', 'glasses', 'glasses', 'glasses'])
+    expect(env.live()).toMatchObject({ mic: 'glasses', statusLine: expect.stringContaining(STATUS_TEXT.micError) })
+  })
+
+  it('never subscribes to a superseded open even if closing it fails', async () => {
+    const env = setup()
+    env.fb.holdMicOpen()
+    const start = startPhone(env)
+    await settle()
+    const subscribe = vi.spyOn(env.fb.bridge, 'onEvenHubEvent')
+    env.setSettings({ ...env.settings(), mic: 'glasses' })
+    env.fb.setFailClose(true)
+    await settle()
+    expect(env.fb.audio).toEqual([{ open: true, source: 'phone' }])
+    env.fb.releaseMicOpen()
+    await finish(start)
+    env.fb.setFailClose(false)
+    expect(subscribe).not.toHaveBeenCalled()
+    expect(env.fb.audio.map((a) => a.open)).toEqual([true, false, false, false])
+    expect(env.live()).toMatchObject({
+      phase: 'live',
+      mic: 'phone',
+      statusLine: expect.stringContaining(STATUS_TEXT.micCloseError),
+    })
+    env.fb.loudFrame()
+    expect(env.stt().pushed).toHaveLength(0)
+  })
+
+  it('reports the mic actually opened when a second change during startup cannot close it', async () => {
+    const env = setup()
+    env.fb.setFailOpen(true)
+    const start = startPhone(env)
+    await settle()
+    env.fb.setFailOpen(false)
+    env.fb.holdMicOpen()
+    env.setSettings({ ...env.settings(), mic: 'glasses' })
+    await settle()
+    const pending = lastAudio(env)
+    const phase = env.live()?.phase
+    env.fb.setFailClose(true)
+    env.setSettings({ ...env.settings(), mic: 'phone' })
+    env.fb.releaseMicOpen()
+    await finish(start)
+    env.fb.setFailClose(false)
+    expect(pending).toMatchObject({ open: true, source: 'glasses' })
+    expect(phase).toBe('starting')
+    expect(env.fb.audio.filter((a) => a.open).map((a) => a.source)).toEqual(['phone', 'glasses'])
+    expect(env.live()).toMatchObject({
+      phase: 'live',
+      mic: 'glasses',
+      statusLine: expect.stringContaining(STATUS_TEXT.micCloseError),
+    })
+  })
+
+  it('pausing during a superseded initial open cancels the replacement too', async () => {
+    const env = setup()
+    env.fb.holdMicOpen()
+    const start = startPhone(env)
+    await settle()
+    env.setSettings({ ...env.settings(), mic: 'glasses' })
+    await settle()
+    const pause = env.c.pause()
+    env.fb.releaseMicOpen()
+    await finish(Promise.all([start, pause]))
+    expect(env.fb.audio.map((a) => a.open)).toEqual([true, false])
+    expect(env.live()?.phase).toBe('paused')
+    expect(env.stt().stopped).toBe(1)
+  })
+
   it('a mic change while the initial open is in flight is applied once the open completes', async () => {
     const env = setup()
     env.fb.holdMicOpen()
@@ -2734,6 +2832,52 @@ describe('provider tests and self-check', () => {
     expect(env.stts).toHaveLength(2)
     env.c.cancelSelfCheck()
     await finish(retry)
+  })
+
+  it('self-check does not attribute a mic timeout to an unrelated AI setting', async () => {
+    const env = setup()
+    const check = env.c.runSelfCheck()
+    await settle()
+    env.setSettings({ ...env.settings(), llmProviders: [] })
+    await finish(check)
+    expect(env.c.getState().selfCheck?.stages.find((s) => s.id === 'mic')).toMatchObject({ state: 'fail', fix: '' })
+  })
+
+  it('self-check reports an unexpected probe shutdown failure only after the mic closes', async () => {
+    const env = setup()
+    const check = env.c.runSelfCheck().catch((e: unknown) => e)
+    await settle()
+    const { release } = blockClose(env)
+    vi.spyOn(env.stt(), 'stop').mockRejectedValueOnce(new Error('private stop details'))
+    env.setSettings({ ...env.settings(), mic: 'glasses' })
+    try {
+      await advance(200)
+      expect(env.c.getState().selfCheck?.done).toBe(false)
+    } finally {
+      release()
+    }
+    expect(await finish(check)).toBeUndefined()
+    const result = env.c.getState().selfCheck
+    expect(result?.done).toBe(true)
+    expect(result?.stages.find((s) => s.state === 'fail')?.message).toMatch(/停止.*確認/)
+    expect(JSON.stringify(result)).not.toContain('private')
+    expect(env.transport.calls).toHaveLength(0)
+  })
+
+  it('self-check does not send recognized speech to AI if probe shutdown fails', async () => {
+    const env = setup()
+    const check = env.c.runSelfCheck()
+    await settle()
+    vi.spyOn(env.stt(), 'stop').mockRejectedValueOnce(new Error('private stop details'))
+    env.fb.loudFrame()
+    await advance(200)
+    env.stt().final(SELF_CHECK_TEXT.phrase, 'self')
+    await finish(check)
+    const stages = env.c.getState().selfCheck?.stages
+    expect(stages?.find((s) => s.id === 'stt')).toMatchObject({ state: 'fail', message: SELF_CHECK_TEXT.stopFailed })
+    expect(stages?.find((s) => s.id === 'llm')?.state).toBe('skipped')
+    expect(env.transport.calls).toHaveLength(0)
+    expect(await env.db.usage.count()).toBe(0)
   })
 
   it('self-check detaches a deleted STT record even while the probe is listening', async () => {
