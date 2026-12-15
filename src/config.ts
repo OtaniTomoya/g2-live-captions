@@ -1,0 +1,563 @@
+import { z } from 'zod'
+import {
+  CUSTOM_PRESET_ID,
+  isAllowedOrigin,
+  LLM_PRESETS,
+  type LlmApiStyle,
+  NOT_WHITELISTED_MESSAGE,
+  type ProviderKind,
+  STT_PRESETS,
+  type StructuredOutput,
+} from './providers'
+
+/**
+ * Settings v2 (SPEC §8, §11): types, defaults, validation, persistence.
+ *
+ * Keys live only in per-provider records stored via bridge.setLocalStorage on the phone. Each
+ * record's key is bound to the origin it was entered for (Endpoint). LLM and STT records are
+ * separate lists, so the LLM client can never receive an STT key and vice versa.
+ */
+
+/** A base URL and the secret that may be sent to it — and nowhere else. */
+export interface Endpoint {
+  /** Canonical, e.g. "https://api.openai.com/v1" (see canonicalBaseUrl). https:// or wss:// only. */
+  readonly baseUrl: string
+  /** Empty string = not set. Never logged, never rendered. Read it only via credentialFor(). */
+  readonly apiKey: string
+  /**
+   * Origin of `baseUrl` at the moment `apiKey` was entered. Stored separately so that editing
+   * `baseUrl` later can never silently carry the key to a new host.
+   */
+  readonly keyOrigin: string
+}
+
+/**
+ * Canonical absolute https:// or wss:// URL without trailing slash, or null.
+ * Requires an explicit "scheme://host" so inputs like "https:api.openai.com/v1" (which the
+ * WHATWG parser accepts but fetch() would resolve relative to the app's own host) are rejected.
+ * No credentials, query or fragment allowed in a base URL.
+ */
+export function canonicalBaseUrl(input: string): string | null {
+  const raw = input.trim()
+  if (!/^(https|wss):\/\/[^/\\?#@\s]+/i.test(raw)) return null
+  let u: URL
+  try {
+    u = new URL(raw)
+  } catch {
+    return null
+  }
+  if (u.protocol !== 'https:' && u.protocol !== 'wss:') return null
+  if (u.username || u.password || u.search || u.hash) return null
+  return u.href.replace(/\/+$/, '')
+}
+
+/** Origin of a canonical base URL, or null. wss:// and https:// are different origins. */
+export function originOf(url: string): string | null {
+  const c = canonicalBaseUrl(url)
+  return c === null ? null : new URL(c).origin
+}
+
+/**
+ * The ONLY way to read a key for sending. Returns the key only if the endpoint's current
+ * origin is exactly the origin the key was entered for.
+ */
+export function credentialFor(e: Endpoint): string | null {
+  if (e.apiKey === '') return null
+  // The stored baseUrl must already be canonical, so what is sent is exactly what was checked.
+  if (canonicalBaseUrl(e.baseUrl) !== e.baseUrl) return null
+  const origin = originOf(e.baseUrl)
+  if (origin === null || origin !== e.keyOrigin) return null
+  return e.apiKey
+}
+
+/**
+ * Applies a settings-form edit to one endpoint.
+ *  - newKey non-empty → store it bound to the new URL's origin.
+ *  - newKey empty and origin unchanged → keep the old key.
+ *  - newKey empty and origin changed → DROP the old key (user must re-enter it).
+ *  - invalid / non-absolute URL → no key at all.
+ * The stored baseUrl is always the canonical form that was checked.
+ */
+export function applyEndpointEdit(prev: Endpoint, newBaseUrl: string, newKey: string): Endpoint {
+  const canonical = canonicalBaseUrl(newBaseUrl)
+  // Invalid URL: keep the user's text so the form can show it, but bind no key to it.
+  if (canonical === null) return { baseUrl: newBaseUrl.trim(), apiKey: '', keyOrigin: '' }
+  const baseUrl = canonical
+  const origin = originOf(baseUrl) ?? ''
+  const key = newKey.trim()
+  if (key !== '') return { baseUrl, apiKey: key, keyOrigin: origin }
+  if (origin !== '' && origin === prev.keyOrigin && originOf(prev.baseUrl) === origin) {
+    return { baseUrl, apiKey: prev.apiKey, keyOrigin: prev.keyOrigin }
+  }
+  return { baseUrl, apiKey: '', keyOrigin: '' }
+}
+
+export type MicSource = 'glasses' | 'phone'
+export type Width = 'narrow' | 'medium' | 'wide'
+export type SttLanguageMode = 'ja' | 'pinned' | 'multi'
+
+const id = z.string().min(1).max(64)
+const endpointSchema = z.object({
+  baseUrl: z.string().max(2048),
+  apiKey: z.string().max(4096),
+  keyOrigin: z.string().max(2048),
+})
+
+/** 考える量 per LLM record (SPEC §8, owner decision 2026-12-14). `auto` = send no parameter. */
+export const REASONING_EFFORTS = ['auto', 'minimal', 'low', 'medium', 'high'] as const
+export type ReasoningEffort = (typeof REASONING_EFFORTS)[number]
+export const DEFAULT_REASONING_EFFORT: ReasoningEffort = 'minimal'
+
+/** Do not replace a lower effort with an untested provider default at End (§8). */
+export const isReducedEffort = (effort: ReasoningEffort): boolean => effort === 'minimal' || effort === 'low'
+
+/**
+ * AI per use (SPEC §8.1, owner decision 2026-12-14): cues = live hints (incl. silence prompt and
+ * recaps), actions = quick actions, summary = summary folds + 要約, translate = translation mode.
+ */
+export const LLM_USES = ['cues', 'actions', 'summary', 'translate'] as const
+export type LlmUse = (typeof LLM_USES)[number]
+/** 考える量 when a use sets none: instant uses 最小, accuracy-first uses more. */
+export const USE_DEFAULT_EFFORT: Readonly<Record<LlmUse, ReasoningEffort>> = {
+  cues: 'minimal',
+  actions: 'low',
+  summary: 'medium',
+  translate: 'minimal',
+}
+/** null = the default: recordId → activeLlmId, model → the record's model, effort → USE_DEFAULT_EFFORT. */
+export interface LlmUseSetting {
+  readonly recordId: string | null
+  readonly model: string | null
+  readonly effort: ReasoningEffort | null
+}
+const USE_UNSET: LlmUseSetting = { recordId: null, model: null, effort: null }
+const llmUseSchema = z
+  .object({
+    recordId: id.nullable().catch(null),
+    model: z.string().trim().max(200).nullable().catch(null),
+    effort: z.enum(REASONING_EFFORTS).nullable().catch(null),
+  })
+  .catch(USE_UNSET)
+
+export const LlmRecordSchema = z.object({
+  id,
+  presetId: z.string().min(1).max(32),
+  label: z.string().max(40),
+  endpoint: endpointSchema,
+  apiStyle: z.enum(['chat', 'responses']),
+  /** Free-form model name. The whole point of the app. */
+  model: z.string().max(200),
+  structuredOutput: z.enum(['json_schema', 'json_object', 'prompt']),
+  /** 考える量 (SPEC §8): missing or unknown (records saved before v3.1) = minimal, no migration. */
+  reasoningEffort: z.enum(REASONING_EFFORTS).catch(DEFAULT_REASONING_EFFORT),
+})
+export type LlmRecord = z.infer<typeof LlmRecordSchema>
+
+export const SttRecordSchema = z.object({
+  id,
+  presetId: z.string().min(1).max(32),
+  label: z.string().max(40),
+  endpoint: endpointSchema,
+  model: z.string().max(100),
+  languageMode: z.enum(['ja', 'pinned', 'multi']),
+  /** BCP-47 code used when languageMode = 'pinned'. */
+  pinnedLanguage: z.string().max(16),
+})
+export type SttRecord = z.infer<typeof SttRecordSchema>
+
+/** Runtime config handed to the LLM client / STT engine: exactly one record. */
+export type LlmSettings = LlmRecord
+export type SttSettings = SttRecord
+
+const W = z.enum(['narrow', 'medium', 'wide'])
+
+/** Max records per provider list. Enforced on add (putRecord) and save; never by dropping a stored list. */
+export const MAX_RECORDS = 20
+
+/** Drops corrupt records instead of failing the whole settings blob; never drops valid ones. */
+const recordList = <T extends z.ZodType>(schema: T) =>
+  z.array(z.unknown()).transform((xs) =>
+    xs.flatMap((x) => {
+      const r = schema.safeParse(x)
+      return r.success ? [r.data as z.infer<T>] : []
+    }),
+  )
+
+const DEFAULT_LLM_ID = 'llm-openai'
+const DEFAULT_STT_ID = 'stt-deepgram'
+
+export function newLlmRecord(presetId: string, recordId: string): LlmRecord {
+  const p = LLM_PRESETS.find((x) => x.id === presetId)
+  return {
+    id: recordId,
+    presetId: p ? p.id : CUSTOM_PRESET_ID,
+    label: p ? p.name : 'その他',
+    endpoint: { baseUrl: p ? p.baseUrl : '', apiKey: '', keyOrigin: '' },
+    apiStyle: p ? p.apiStyle : 'chat',
+    model: '',
+    structuredOutput: p ? p.structuredOutput : 'json_object',
+    reasoningEffort: DEFAULT_REASONING_EFFORT,
+  }
+}
+
+export function newSttRecord(presetId: string, recordId: string): SttRecord {
+  const p = STT_PRESETS.find((x) => x.id === presetId) ?? STT_PRESETS[0]
+  if (!p) throw new Error('no STT preset')
+  return {
+    id: recordId,
+    presetId: p.id,
+    label: p.name,
+    endpoint: { baseUrl: p.baseUrl, apiKey: '', keyOrigin: '' },
+    model: 'nova-3',
+    languageMode: 'ja',
+    pinnedLanguage: 'en',
+  }
+}
+
+export const DEFAULT_SETTINGS = {
+  version: 2 as const,
+  llmProviders: [newLlmRecord('openai', DEFAULT_LLM_ID)],
+  sttProviders: [newSttRecord('deepgram', DEFAULT_STT_ID)],
+  activeLlmId: DEFAULT_LLM_ID as string | null,
+  activeSttId: DEFAULT_STT_ID as string | null,
+  mic: 'glasses' as MicSource,
+  display: {
+    cueWidth: 'wide' as Width,
+    showSupport: true,
+    showMinutes: true,
+    transcriptStrip: true,
+    cueHoldSec: 20,
+    captionWidth: 'wide' as Width,
+    clearAfterQuietSec: 0 as 0 | 5 | 10 | 30,
+    hideOwnWords: false,
+    /** Default cue presentation state 控えめ (SPEC §5.4: generate + save, not shown on lens). */
+    quietCues: false,
+  },
+  caps: { sessionCalls: 300, dailyCalls: 1500, cueMaxTokens: 120, actionMaxTokens: 400 },
+  appearance: 'auto' as 'light' | 'dark' | 'auto',
+  llmUse: {
+    cues: USE_UNSET,
+    actions: USE_UNSET,
+    summary: USE_UNSET,
+    translate: USE_UNSET,
+  } as Record<LlmUse, LlmUseSetting>,
+  activeModeId: 'conversation',
+  lastSeenVersion: '',
+  onboarded: false,
+  /** First-session hint card on the lens was dismissed (SPEC §5.1, I-037). */
+  lensHintSeen: false,
+  debugLog: false,
+}
+
+const D = DEFAULT_SETTINGS
+/**
+ * Each field falls back independently. Storage and document errors are handled by loadSettings.
+ */
+export const SettingsSchema = z.object({
+  version: z.literal(2).catch(2),
+  llmProviders: recordList(LlmRecordSchema).catch(D.llmProviders),
+  sttProviders: recordList(SttRecordSchema).catch(D.sttProviders),
+  activeLlmId: id.nullable().catch(D.activeLlmId),
+  activeSttId: id.nullable().catch(D.activeSttId),
+  mic: z.enum(['glasses', 'phone']).catch(D.mic),
+  display: z
+    .object({
+      cueWidth: W.catch(D.display.cueWidth),
+      showSupport: z.boolean().catch(true),
+      showMinutes: z.boolean().catch(true),
+      transcriptStrip: z.boolean().catch(D.display.transcriptStrip),
+      cueHoldSec: z.number().int().min(5).max(120).catch(D.display.cueHoldSec),
+      captionWidth: W.catch(D.display.captionWidth),
+      clearAfterQuietSec: z.union([z.literal(0), z.literal(5), z.literal(10), z.literal(30)]).catch(0),
+      hideOwnWords: z.boolean().catch(D.display.hideOwnWords),
+      quietCues: z.boolean().catch(D.display.quietCues),
+    })
+    .catch(D.display),
+  caps: z
+    .object({
+      sessionCalls: z.number().int().min(1).max(5000).catch(D.caps.sessionCalls),
+      dailyCalls: z.number().int().min(1).max(20000).catch(D.caps.dailyCalls),
+      cueMaxTokens: z.number().int().min(16).max(1000).catch(D.caps.cueMaxTokens),
+      actionMaxTokens: z.number().int().min(16).max(4000).catch(D.caps.actionMaxTokens),
+    })
+    .catch(D.caps),
+  appearance: z.enum(['light', 'dark', 'auto']).catch(D.appearance),
+  llmUse: z
+    .object({
+      cues: llmUseSchema,
+      actions: llmUseSchema,
+      summary: llmUseSchema,
+      translate: llmUseSchema,
+    })
+    .catch(D.llmUse),
+  activeModeId: id.catch(D.activeModeId),
+  lastSeenVersion: z.string().max(32).catch(''),
+  onboarded: z.boolean().catch(false),
+  lensHintSeen: z.boolean().catch(false),
+  debugLog: z.boolean().catch(false),
+})
+export type Settings = z.infer<typeof SettingsSchema>
+
+export type ConversationAI = Pick<Settings['display'], 'showSupport' | 'showMinutes'>
+
+export function conversationAI({ showSupport, showMinutes }: ConversationAI): ConversationAI {
+  return { showSupport, showMinutes }
+}
+
+export function conversationUse(ai: ConversationAI) {
+  return ai.showSupport ? 'cues' : ai.showMinutes ? 'summary' : null
+}
+
+export type ValidationIssue = { readonly field: string; readonly message: string }
+
+function endpointIssues(e: Endpoint, kind: ProviderKind, keyRequired: boolean, prefix: string): ValidationIssue[] {
+  const out: ValidationIssue[] = []
+  const c = canonicalBaseUrl(e.baseUrl)
+  if (c === null || c !== e.baseUrl) {
+    out.push({
+      field: `${prefix}.baseUrl`,
+      message:
+        kind === 'stt'
+          ? 'wss:// または https:// で始まるURLを入力してください'
+          : 'https:// で始まるURLを入力してください',
+    })
+    return out
+  }
+  const origin = originOf(c) ?? ''
+  if (!isAllowedOrigin(origin, kind)) out.push({ field: `${prefix}.baseUrl`, message: NOT_WHITELISTED_MESSAGE })
+  else if (keyRequired && credentialFor(e) === null)
+    out.push({ field: `${prefix}.apiKey`, message: 'APIキーを入力してください' })
+  return out
+}
+
+/** Pure. Problems in one LLM record (form-level). Custom records may be keyless (SPEC §8). */
+export function validateLlmRecord(r: LlmRecord, prefix = 'llm'): ValidationIssue[] {
+  const out = endpointIssues(r.endpoint, 'llm', r.presetId !== CUSTOM_PRESET_ID, prefix)
+  if (r.model.trim() === '') out.push({ field: `${prefix}.model`, message: 'モデル名を入力してください' })
+  if (r.endpoint.baseUrl.startsWith('wss:'))
+    out.push({ field: `${prefix}.baseUrl`, message: 'https:// で始まるURLを入力してください' })
+  return out
+}
+
+/** Pure. Problems in one STT record. */
+export function validateSttRecord(r: SttRecord, prefix = 'stt'): ValidationIssue[] {
+  const out = endpointIssues(r.endpoint, 'stt', true, prefix)
+  if (r.model.trim() === '') out.push({ field: `${prefix}.model`, message: 'モデル名を入力してください' })
+  if (r.languageMode === 'pinned' && !/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(r.pinnedLanguage))
+    out.push({ field: `${prefix}.pinnedLanguage`, message: '言語コードを入力してください（例: en）' })
+  return out
+}
+
+export const activeLlm = (s: Settings): LlmRecord | undefined => s.llmProviders.find((r) => r.id === s.activeLlmId)
+export const activeStt = (s: Settings): SttRecord | undefined => s.sttProviders.find((r) => r.id === s.activeSttId)
+
+/** The record a use calls (its own, else the default AI record); undefined = none. */
+export function recordForUse(s: Settings, use: LlmUse): LlmRecord | undefined {
+  const own = s.llmUse[use].recordId
+  return (own === null ? undefined : s.llmProviders.find((r) => r.id === own)) ?? activeLlm(s)
+}
+
+/** 考える量 a use sends (SPEC §8.1). */
+export const effortForUse = (s: Settings, use: LlmUse): ReasoningEffort =>
+  s.llmUse[use].effort ?? USE_DEFAULT_EFFORT[use]
+
+/**
+ * What a use sends (SPEC §8.1): its record with the model override and the use's 考える量 applied.
+ * Endpoint and key stay the record's own, so the key still goes only to that record's origin.
+ */
+export function llmForUse(s: Settings, use: LlmUse): LlmRecord | undefined {
+  const r = recordForUse(s, use)
+  if (!r) return undefined
+  const model = s.llmUse[use].model?.trim() || r.model
+  return { ...r, model, reasoningEffort: effortForUse(s, use) }
+}
+
+/**
+ * Pure. Every problem that stops a start (SPEC §8.1): the active STT record plus, unless `use` is
+ * null, the effective record of the use the start needs (`llmForUse`: its own record, else the
+ * default). Ordinary sessions use conversationUse, translation uses translate and 字幕のみ needs STT only.
+ */
+export function validateSettings(s: Settings, use: LlmUse | null = conversationUse(s.display)): ValidationIssue[] {
+  const out: ValidationIssue[] = []
+  const stt = activeStt(s)
+  if (!stt) out.push({ field: 'stt', message: '音声認識の接続先を選んでください' })
+  else out.push(...validateSttRecord(stt))
+  if (use !== null) {
+    const llm = llmForUse(s, use)
+    if (!llm) out.push({ field: 'llm', message: 'AIの接続先を選んでください' })
+    else out.push(...validateLlmRecord(llm))
+  }
+  return out
+}
+
+export function conversationSetupMessages(
+  s: Settings,
+  use: 'cues' | 'summary' | null = conversationUse(s.display),
+): string[] {
+  const ai = use === 'summary' ? '議事録用AI' : '会話サポート用AI'
+  const messages = validateSettings(s, use).map(({ field, message }) => {
+    if (field === 'llm') return `${ai}の接続先を選んでください`
+    const label = field.startsWith('stt.') ? '音声認識' : field.startsWith('llm.') ? ai : ''
+    if (!label) return message
+    return label + (field.endsWith('.apiKey') || field.endsWith('.model') ? 'の' : '　') + message
+  })
+  return [...new Set(messages)]
+}
+
+/** Edits one record's base URL / key with key↔origin binding (applyEndpointEdit). */
+export function editRecordEndpoint<T extends { endpoint: Endpoint }>(r: T, baseUrl: string, newKey: string): T {
+  return { ...r, endpoint: applyEndpointEdit(r.endpoint, baseUrl, newKey) }
+}
+
+/** Switching provider changes the active id only; other records keep their keys (I-122). */
+export function setActive(s: Settings, kind: ProviderKind, recordId: string): Settings {
+  const list: readonly { id: string }[] = kind === 'llm' ? s.llmProviders : s.sttProviders
+  if (!list.some((r) => r.id === recordId)) return s
+  return kind === 'llm' ? { ...s, activeLlmId: recordId } : { ...s, activeSttId: recordId }
+}
+
+/** Upsert a record by id. */
+export function putRecord(s: Settings, kind: 'llm', r: LlmRecord): Settings
+export function putRecord(s: Settings, kind: 'stt', r: SttRecord): Settings
+export function putRecord(s: Settings, kind: ProviderKind, r: LlmRecord | SttRecord): Settings {
+  const up = <X extends { id: string }>(xs: readonly X[], x: X): X[] => {
+    if (xs.some((y) => y.id === x.id)) return xs.map((y) => (y.id === x.id ? x : y))
+    if (xs.length >= MAX_RECORDS) throw new RangeError('too many provider records')
+    return [...xs, x]
+  }
+  return kind === 'llm'
+    ? { ...s, llmProviders: up(s.llmProviders, r as LlmRecord) }
+    : { ...s, sttProviders: up(s.sttProviders, r as SttRecord) }
+}
+
+/** Delete a record (and with it its key). Clears the active id if it pointed there. */
+export function deleteRecord(s: Settings, kind: ProviderKind, recordId: string): Settings {
+  if (kind === 'llm') {
+    // Uses that called this record go back to the default AI (its model override goes with it).
+    const llmUse = { ...s.llmUse }
+    for (const u of LLM_USES)
+      if (llmUse[u].recordId === recordId) llmUse[u] = { ...llmUse[u], recordId: null, model: null }
+    return {
+      ...s,
+      llmProviders: s.llmProviders.filter((r) => r.id !== recordId),
+      activeLlmId: s.activeLlmId === recordId ? null : s.activeLlmId,
+      llmUse,
+    }
+  }
+  return {
+    ...s,
+    sttProviders: s.sttProviders.filter((r) => r.id !== recordId),
+    activeSttId: s.activeSttId === recordId ? null : s.activeSttId,
+  }
+}
+
+/** Phone list chip per record (I-111). */
+export function recordChip(r: LlmRecord | SttRecord, kind: ProviderKind): '接続済み' | '未設定' | 'キーが必要' {
+  const issues = kind === 'llm' ? validateLlmRecord(r as LlmRecord) : validateSttRecord(r as SttRecord)
+  if (issues.length === 0) return '接続済み'
+  return issues.every((i) => i.field.endsWith('.apiKey')) ? 'キーが必要' : '未設定'
+}
+
+/** Storage abstraction so tests do not need the bridge (bridge.getLocalStorage/setLocalStorage). */
+export interface KeyValueStore {
+  get(key: string): Promise<string>
+  /** A full reset must still be pending at the instant the bridge write starts. */
+  set(key: string, value: string, options?: { reset: true; stillPending?: () => Promise<boolean> }): Promise<boolean>
+}
+
+export const SETTINGS_STORAGE_KEY = 'g2lc.settings.v2'
+
+export function validResetId(value: unknown): value is string {
+  return typeof value === 'string' && /^\d{1,10}(-\d{1,10}){3}$/.test(value)
+}
+
+export function newResetId(): string {
+  return crypto.getRandomValues(new Uint32Array(4)).join('-')
+}
+
+/** All other fields fall back to defaults, and the next ordinary save removes the marker. */
+export function resetDocument(id: string): string {
+  return JSON.stringify({ version: 2, resetId: id })
+}
+
+export class UnreadableSettings extends Error {}
+
+/** A broken document is not an empty store. Keep §8's field-level recovery for valid objects. */
+function decodeSettings(raw: string): Settings {
+  let json: unknown
+  try {
+    json = raw ? JSON.parse(raw) : {}
+  } catch {
+    throw new UnreadableSettings()
+  }
+  if (!json || typeof json !== 'object' || Array.isArray(json)) throw new UnreadableSettings()
+  return SettingsSchema.parse(json)
+}
+
+/** Tolerant parser for defaults and imports. Never used to recover a failed storage read. */
+export function parseSettings(raw: string): Settings {
+  try {
+    return decodeSettings(raw)
+  } catch {
+    return SettingsSchema.parse({})
+  }
+}
+
+export async function loadSettings(store: KeyValueStore): Promise<Settings> {
+  return decodeSettings(await store.get(SETTINGS_STORAGE_KEY))
+}
+
+/** Whether another record can be added to this list (UI disables 追加 otherwise). */
+export function canAddRecord(s: Settings, kind: ProviderKind): boolean {
+  return (kind === 'llm' ? s.llmProviders : s.sttProviders).length < MAX_RECORDS
+}
+
+/**
+ * Refuses (throws, store untouched) when parsing would lose or alter any provider record,
+ * so a bad in-memory state can never overwrite saved credentials with fallbacks.
+ */
+export async function saveSettings(store: KeyValueStore, s: Settings): Promise<void> {
+  const parsed = SettingsSchema.parse(s)
+  const same = <X>(a: readonly X[], b: readonly X[]) => JSON.stringify(a) === JSON.stringify(b)
+  const norm = (xs: readonly { id: string }[], schema: z.ZodType) => xs.map((x) => schema.parse(x))
+  if (
+    s.llmProviders.length > MAX_RECORDS ||
+    s.sttProviders.length > MAX_RECORDS ||
+    !same(parsed.llmProviders, norm(s.llmProviders, LlmRecordSchema)) ||
+    !same(parsed.sttProviders, norm(s.sttProviders, SttRecordSchema))
+  )
+    throw new Error('settings rejected: provider records invalid')
+  const ok = await store.set(SETTINGS_STORAGE_KEY, JSON.stringify(parsed))
+  if (!ok) throw new Error('設定を保存できませんでした。アプリを開き直してください。')
+}
+
+/** Settings with every key replaced, for debug export / logs. */
+export function withoutKeys(s: Settings): Settings {
+  const strip = <T extends { endpoint: Endpoint }>(r: T): T => ({
+    ...r,
+    endpoint: { ...r.endpoint, apiKey: r.endpoint.apiKey ? '***' : '' },
+  })
+  return { ...s, llmProviders: s.llmProviders.map(strip), sttProviders: s.sttProviders.map(strip) }
+}
+
+const KEY_SHAPED: readonly RegExp[] = [
+  /\b(?:Bearer|Token|Basic)\s+[^\s"',;]+/gi,
+  /\b(?:sk|pk|rk|gsk|xai|key|api[-_]?key)[-_][A-Za-z0-9_-]{8,}/gi,
+  /\bAIza[0-9A-Za-z_-]{20,}/g,
+  /(?:[?&](?:key|token|api_key|access_token)=)[^&\s"']+/gi,
+  /\b[A-Za-z0-9_-]{32,}\b/g,
+]
+
+/** Replace every configured key in `text`, and anything key-shaped, with "***". */
+export function redact(text: string, s: Settings): string {
+  let out = text
+  const keys = [...s.llmProviders, ...s.sttProviders]
+    .map((r) => r.endpoint.apiKey)
+    .filter((k) => k.length >= 4)
+    .sort((a, b) => b.length - a.length)
+  for (const k of keys) out = out.split(k).join('***')
+  for (const re of KEY_SHAPED) out = out.replace(re, '***')
+  return out
+}
+
+export type { LlmApiStyle, StructuredOutput }

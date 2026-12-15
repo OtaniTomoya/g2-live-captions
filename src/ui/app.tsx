@@ -1,0 +1,223 @@
+import { render } from 'preact'
+import { useEffect, useReducer } from 'preact/hooks'
+import type { AppController } from './controller'
+import {
+  type Env,
+  EnvProvider,
+  type Overlays,
+  type Tab,
+  type TranslateApi,
+  useController,
+  useData,
+  useEnv,
+} from './env'
+import { HomePage } from './home'
+import { createTabNav, type TabNav } from './nav'
+import { openOnboarding } from './onboarding'
+import { SessionsPage } from './sessions'
+import { SettingsPage } from './settings'
+import { type AppStore, DELETE_FAILURE, deletionMessage } from './store'
+import { TranslatePage } from './translate'
+
+/** A usable phone screen even before a store, controller or overlay service exists. */
+export function showStartup(
+  root: HTMLElement,
+  message: string,
+  retry?: () => void,
+  reset?: () => void,
+  retryLabel = '再試行',
+) {
+  render(
+    <ion-app>
+      <ion-content class="ion-padding">
+        <main class="ob">
+          <h1>G2 Live Captions</h1>
+          <p role="status">{message}</p>
+          {retry && (
+            <ion-button expand="block" onClick={retry}>
+              {retryLabel}
+            </ion-button>
+          )}
+          {reset && (
+            <ion-button expand="block" fill="clear" color="danger" onClick={reset}>
+              設定を初期化
+            </ion-button>
+          )}
+          {import.meta.env.DEV && (
+            <ion-button href="?demo=1" fill="clear">
+              開発用デモを開く
+            </ion-button>
+          )}
+        </main>
+      </ion-content>
+    </ion-app>,
+    root,
+  )
+}
+
+/** Phone UI shell: tabs ホーム / 翻訳 / 会話 / 設定, each with its own navigation stack (SPEC §11, §17.5). */
+
+export interface AppDeps {
+  store: AppStore
+  controller: AppController
+  /** 翻訳 tab (SPEC §17.5); without it the tab is left out. */
+  translate?: TranslateApi | undefined
+  overlays: (getEnv: () => Env) => Overlays
+  version: string
+  /** 外観 hook (Ionic dark palette); no-op in tests. */
+  applyAppearance?: (pref: 'light' | 'dark' | 'auto') => void
+}
+
+const TABS: readonly { tab: Tab; label: string; icon: string }[] = [
+  { tab: 'home', label: 'ホーム', icon: 'home-outline' },
+  { tab: 'translate', label: '翻訳', icon: 'language-outline' },
+  { tab: 'sessions', label: '会話', icon: 'chatbubbles-outline' },
+  { tab: 'settings', label: '設定', icon: 'settings-outline' },
+]
+
+const ROOTS = {
+  home: () => <HomePage />,
+  translate: () => <TranslatePage />,
+  sessions: () => <SessionsPage />,
+  settings: () => <SettingsPage />,
+} as const
+
+function Shell({ nav, applyAppearance }: { nav: TabNav; applyAppearance?: AppDeps['applyAppearance'] }) {
+  const env = useEnv()
+  const { settings } = useData()
+  const { live } = useController()
+  const [, bump] = useReducer((n: number) => n + 1, 0)
+  useEffect(() => nav.subscribe(() => bump(undefined)), [nav])
+  useEffect(() => {
+    applyAppearance?.(settings.appearance)
+    const mq = window.matchMedia?.('(prefers-color-scheme: dark)')
+    if (!mq || settings.appearance !== 'auto') return
+    const on = () => applyAppearance?.('auto')
+    mq.addEventListener('change', on)
+    return () => mq.removeEventListener('change', on)
+  }, [settings.appearance])
+  useEffect(() => {
+    if (!env.store.get().settings.onboarded) openOnboarding(env)
+  }, [])
+  const ionic = typeof customElements !== 'undefined' && customElements.get('ion-tabs') !== undefined
+  const current = nav.current()
+  const tabs = TABS.filter((t) => t.tab !== 'translate' || env.translate)
+  return (
+    <ion-tabs
+      ref={(el: HTMLElement | null) => el && nav.attachTabs(el)}
+      onionTabsDidChange={(e: Event) => {
+        const t = (e as CustomEvent<{ tab?: string }>).detail?.tab
+        if (t && tabs.some((x) => x.tab === t) && t !== nav.current()) nav.onTabChange(t as Tab)
+      }}
+    >
+      {tabs.map(({ tab }) => (
+        <ion-tab tab={tab} key={tab} hidden={ionic ? undefined : current !== tab} data-tab={tab}>
+          <ion-nav
+            ref={(el: HTMLElement | null) => {
+              if (el && !el.dataset.attached) {
+                el.dataset.attached = '1'
+                nav.attach(tab, el, ROOTS[tab]())
+              }
+            }}
+          />
+        </ion-tab>
+      ))}
+      <ion-tab-bar slot="bottom" selectedTab={current}>
+        {import.meta.env.DEV && env.controller.demo && <ion-badge>デモ</ion-badge>}
+        {tabs.map(({ tab, label, icon }) => (
+          <ion-tab-button
+            tab={tab}
+            key={tab}
+            data-tab-button={tab}
+            onClick={ionic ? undefined : () => nav.selectTab(tab)}
+          >
+            <ion-icon name={icon} />
+            <ion-label>{label}</ion-label>
+            {tab === 'home' && live && current !== 'home' ? <ion-badge color="primary">●</ion-badge> : null}
+          </ion-tab-button>
+        ))}
+      </ion-tab-bar>
+    </ion-tabs>
+  )
+}
+
+export function mountApp(root: HTMLElement, deps: AppDeps): Env {
+  let env: Env | null = null
+  const getEnv = () => {
+    if (!env) throw new Error('env not ready')
+    return env
+  }
+  const nav = createTabNav(getEnv)
+  const overlays = deps.overlays(getEnv)
+
+  function mount(): Env {
+    const screens: Env = {
+      store: deps.store.forScreens(() => env === screens),
+      controller: deps.controller,
+      overlays,
+      nav,
+      version: deps.version,
+      ...(deps.translate ? { translate: deps.translate } : {}),
+      deleteAll: () => erase(screens),
+    }
+    env = screens
+    render(
+      <ion-app>
+        <EnvProvider env={screens}>
+          <Shell nav={nav} applyAppearance={deps.applyAppearance} />
+        </EnvProvider>
+      </ion-app>,
+      root,
+    )
+    return screens
+  }
+
+  async function erase(screens: Env) {
+    if (screens !== env) return
+    const c = deps.controller
+    const tr = deps.translate?.getTranslateState()
+    const busy = tr?.running || tr?.busy || tr?.closeError
+    const release = busy ? null : c.holdStarts?.()
+    if (!release) {
+      const message = c.getState().live
+        ? 'セッションを終了してから削除してください'
+        : tr?.closeError || c.getState().micCloseError
+          ? 'マイクを閉じ直してから削除してください。'
+          : '会話の保存・議事録の作成・翻訳・動作チェック・接続テストが終わってから再試行してください。'
+      overlays.toast(message, 'danger')
+      return
+    }
+    env = null
+    nav.reset()
+    showStartup(
+      root,
+      '直前の保存が終わるのを待っています。削除はまだ始まっていません。Evenアプリの接続を確認してください。',
+    )
+    let pending = false
+    async function attempt() {
+      if (pending || env) return
+      pending = true
+      c.clearPrivateData()
+      deps.translate?.clearPrivateData()
+      try {
+        await deps.store.deleteAll(() => showStartup(root, 'データを削除しています…'))
+      } catch (e) {
+        const message = deletionMessage(e)
+        if (message === DELETE_FAILURE.changed) {
+          showStartup(root, message, () => location.reload(), undefined, '再読み込み')
+          return
+        }
+        pending = false
+        showStartup(root, message, attempt)
+        return
+      }
+      c.clearPrivateData()
+      deps.translate?.clearPrivateData()
+      mount()
+      release?.()
+      overlays.toast('スマホ内のデータを削除しました')
+    }
+    await attempt()
+  }
+  return mount()
+}

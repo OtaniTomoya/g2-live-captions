@@ -1,0 +1,456 @@
+import { useEffect, useRef, useState } from 'preact/hooks'
+import type { MicSource } from '../config'
+import { isCaptionsOnly } from '../modes'
+import { CLOSE_ONLY, evValue, MicCloseCard, micCloseWarning, Page, WarnCard } from './common'
+import type { LiveCue, LiveSession, MicFailure, UiCueState } from './controller'
+import { type Env, errorText, useController, useEnv } from './env'
+import {
+  cueTag,
+  endMinutesNotice,
+  fmtClock,
+  fmtTime,
+  MINUTE_ANSWER_LABEL,
+  MINUTE_LABEL,
+  MINUTE_UNANSWERED,
+  type MinuteLike,
+  SAVE_INCOMPLETE_NOTICE,
+  SPEAKER_LABEL,
+  toTurns,
+} from './format'
+import { openUseSheet } from './llm-use-ui'
+
+/** Live session view (SPEC §11, I-056a, I-100a, §5.7). */
+
+const CUE_STATES: readonly { value: UiCueState; label: string }[] = [
+  { value: 'on', label: 'オン' },
+  { value: 'quiet', label: '控えめ' },
+  { value: 'paused', label: '10分停止' },
+  { value: 'off', label: 'オフ' },
+]
+
+/** Minutes (SPEC §18.4): oldest first, append-only; shared by the live view and 会話 detail. */
+export function MinuteList({ items, empty }: { items: readonly MinuteLike[]; empty: string }) {
+  if (items.length === 0) return <div class="empty">{empty}</div>
+  return (
+    <ion-list inset={true} data-testid="minute-list">
+      {items.map((m, i) => (
+        <ion-item key={`${m.at}-${i}`} lines="full" data-kind={m.kind}>
+          <ion-label class="ion-text-wrap cue-item">
+            <div>
+              <span class="cue-label">{MINUTE_LABEL[m.kind]}</span>
+              <span class="cue-quiet">{fmtTime(m.at)}</span>
+            </div>
+            <div class="cue-text">{m.text}</div>
+            {m.kind === 'qa' ? (
+              <div class="cue-text">
+                <span class="cue-label">{MINUTE_ANSWER_LABEL}</span>
+                {m.answer || MINUTE_UNANSWERED}
+              </div>
+            ) : null}
+          </ion-label>
+        </ion-item>
+      ))}
+    </ion-list>
+  )
+}
+
+export const MINUTES_EMPTY_LIVE = 'まだありません。数分話すと、ここに話題・質問と答え・決まったことが追加されます。'
+
+export function CueList({ cues }: { cues: readonly LiveCue[] }) {
+  if (cues.length === 0)
+    return (
+      <div class="empty">
+        役立つことがあると、こことグラスにヒントが出ます。
+        <br />
+        何もなければ静かにしています。
+      </div>
+    )
+  return (
+    <ion-list inset={true} data-testid="cue-list">
+      {[...cues].reverse().map((c) => (
+        <ion-item key={c.id} lines="full">
+          <ion-label class="ion-text-wrap cue-item">
+            <div>
+              <span class="cue-label">{cueTag(c)}</span>
+              <span class="cue-quiet">
+                {fmtTime(c.at)}
+                {c.quiet ? '　控えめ（グラスには非表示）' : ''}
+              </span>
+            </div>
+            <div class="cue-text">
+              {c.text}
+              {c.streaming ? <ion-spinner name="dots" style={{ height: '14px' }} /> : null}
+            </div>
+            {c.trigger ? <div class="cue-trigger">「{c.trigger}」</div> : null}
+          </ion-label>
+        </ion-item>
+      ))}
+    </ion-list>
+  )
+}
+
+export function LiveTranscript({ live }: { live: LiveSession }) {
+  const finals = live.transcript.filter((l) => l.final)
+  const partial = live.transcript.at(-1)?.final === false ? live.transcript.at(-1) : undefined
+  const turns = toTurns(finals)
+  if (turns.length === 0 && !partial) return <div class="empty">話し始めると、ここに文字起こしが出ます。</div>
+  return (
+    <div data-testid="live-transcript">
+      {turns.map((t) => (
+        <div class={`turn ${t.speaker}`} key={`${t.at}-${t.speaker}`}>
+          <div class="turn-head">
+            {SPEAKER_LABEL[t.speaker]}　{fmtTime(t.at)}
+          </div>
+          {t.paragraphs.map((p) => (
+            <p key={p}>{p}</p>
+          ))}
+        </div>
+      ))}
+      {partial ? (
+        <div class={`turn ${partial.speaker === 'self' ? 'self' : 'other'}`}>
+          <p class="partial">{partial.text}</p>
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+function isPaused(live: LiveSession): boolean {
+  return live.phase === 'paused' || live.phase === 'interrupted'
+}
+
+async function showMicAlert(env: Env, live: LiveSession, err: MicFailure, unclosed?: MicSource | null): Promise<void> {
+  const other = live.mic === 'glasses' ? 'phone' : 'glasses'
+  const closeOnly = unclosed && isPaused(live)
+  const v = await env.overlays.ask({
+    header: 'マイクを使えません',
+    message: `${unclosed ? micCloseWarning(unclosed) : err.message}\n${closeOnly ? CLOSE_ONLY : err.fix}`,
+    buttons: [
+      { text: '閉じる', value: 'cancel' },
+      ...(closeOnly
+        ? []
+        : [{ text: other === 'phone' ? 'スマホのマイクに切替' : 'グラスのマイクに切替', value: 'switch' }]),
+      { text: '再試行', value: 'retry' },
+    ],
+  })
+  const current = env.controller.getState().live
+  if (!current || current.id !== live.id || current.micError !== err || isPaused(current) !== isPaused(live)) return
+  try {
+    if (v === 'retry') await env.controller.retryMic()
+    if (v === 'switch' && !closeOnly) await switchMic(env, other)
+  } catch (e) {
+    env.overlays.toast(errorText(e, env), 'danger')
+  }
+}
+
+/** Saves the mic setting; during a session also switches the live mic (SPEC §10). Errors become a toast. */
+export async function switchMic(env: Env, mic: MicSource): Promise<void> {
+  try {
+    const session = env.controller.getState().live
+    const tr = env.translate?.getTranslateState()
+    const same = env.store.get().settings.mic === mic
+    await env.store.saveMic(mic)
+    if (session && env.controller.getState().live?.id === session.id) await env.controller.setMic(mic)
+    // A glasses start may override the saved source, so a save with the same value sends no switch.
+    if (same && tr?.running && tr.mic !== mic && env.translate?.getTranslateState().running)
+      await env.translate.setMic(mic)
+  } catch (e) {
+    env.overlays.toast(errorText(e, env), 'danger')
+  }
+}
+
+const MINUTES_END_WARNING = 'このまま終了すると、残りの議事録は作成されません。'
+
+export function SaveWarning({ live }: { live: LiveSession }) {
+  if (!live.saveFailed && !live.saveIncomplete) return null
+  return (
+    <WarnCard>
+      {live.saveIncomplete ? SAVE_INCOMPLETE_NOTICE : null}
+      {live.saveFailed && !live.saveIncomplete ? '会話の保存に失敗しました。' : null}
+      {live.saveFailed
+        ? 'アプリを閉じると、未保存の内容が失われることがあります。再開時や終了時にも保存を試します。'
+        : null}
+    </WarnCard>
+  )
+}
+
+export function MinutesWarning() {
+  const env = useEnv()
+  return (
+    <WarnCard
+      action={
+        <ion-button
+          size="small"
+          fill="clear"
+          data-testid="minutes-settings"
+          onClick={() => openUseSheet(env, 'summary')}
+        >
+          要約のAIを確認
+        </ion-button>
+      }
+    >
+      AIの返事を読み取れず、議事録の作成を止めました。{MINUTES_END_WARNING}
+    </WarnCard>
+  )
+}
+
+function endMessage(live: LiveSession): string {
+  if (!live.persisted) return 'このモードの内容は保存されません。'
+  if (live.saveIncomplete) {
+    const minutes = live.minutesBlocked ? MINUTES_END_WARNING : live.endMinutesLimited ? endMinutesNotice(live) : ''
+    return SAVE_INCOMPLETE_NOTICE + minutes
+  }
+  if (live.minutesBlocked) return `${MINUTES_END_WARNING}文字起こしと作成済みの議事録は会話タブに保存されます。`
+  return live.endMinutesLimited ? endMinutesNotice(live) : 'ここまでの内容は会話タブに保存されます。'
+}
+
+/** The glasses can change sessions and a replay or save can finish while the dialog is open. */
+export async function endFromPhone(env: Env, id: string): Promise<void> {
+  for (;;) {
+    const live = env.controller.getState().live
+    if (!live || live.id !== id) return
+    const message = endMessage(live)
+    const ok = await env.overlays.confirm({
+      header: 'セッションを終了しますか',
+      message,
+      confirm: '終了',
+      destructive: true,
+    })
+    if (!ok) return
+    const current = env.controller.getState().live
+    if (!current || current.id !== id) return
+    if (message !== endMessage(current)) continue
+    try {
+      const result = await env.controller.end()
+      await env.store.refreshSessions()
+      if (result === 'incomplete') env.overlays.toast('会話を保存しましたが、一部の記録が抜けています')
+      else env.overlays.toast(live.persisted ? '保存しました' : '終了しました')
+    } catch (e) {
+      env.overlays.toast(errorText(e, env), 'danger')
+    }
+    return
+  }
+}
+
+export function LivePage() {
+  const env = useEnv()
+  const { live, micCloseSource } = useController()
+  const [tab, setTab] = useState<'cues' | 'transcript' | 'minutes'>('cues')
+  const [now, setNow] = useState(Date.now())
+  const content = useRef<HTMLElement | null>(null)
+  const alerted = useRef<MicFailure | null>(null)
+
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(t)
+  }, [])
+
+  // Mic failure alert, once per failure (I-100a).
+  const micError = live?.micError ?? null
+  useEffect(() => {
+    if (live && micError && alerted.current !== micError) {
+      alerted.current = micError
+      void showMicAlert(env, live, micError, micCloseSource)
+    }
+    if (!micError) alerted.current = null
+  }, [micError])
+
+  // Session ended elsewhere (glasses, Home card): leave the live view.
+  const ended = live === null
+  useEffect(() => {
+    if (ended) env.nav.popToRoot('home')
+  }, [ended])
+
+  const captions = live ? isCaptionsOnly(live.mode) : false
+  const support = !captions && live?.ai.showSupport
+  const minutes = !captions && live?.ai.showMinutes
+  const view = (tab === 'cues' && support) || (tab === 'minutes' && minutes) ? tab : 'transcript'
+  const transcriptLen = live?.transcript.length ?? 0
+  useEffect(() => {
+    if (view !== 'transcript') return
+    const c = content.current as (HTMLElement & { scrollToBottom?: (ms: number) => Promise<void> }) | null
+    void c?.scrollToBottom?.(200)
+  }, [transcriptLen, view])
+
+  if (!live)
+    return (
+      <Page title="セッション" back={true}>
+        <div class="empty">セッションは終了しました。</div>
+      </Page>
+    )
+
+  const paused = isPaused(live)
+
+  const end = () => endFromPhone(env, live.id)
+
+  const pauseOrResume = async () => {
+    try {
+      if (paused) await env.controller.resume()
+      else await env.controller.pause()
+    } catch (e) {
+      env.overlays.toast(errorText(e, env), 'danger')
+    }
+  }
+
+  const pausedLeft =
+    live.cueState === 'paused' && live.cuePausedUntil
+      ? Math.max(0, Math.ceil((live.cuePausedUntil - Math.max(now, Date.now())) / 60000))
+      : 0
+
+  return (
+    <Page
+      title={live.mode.name}
+      start={
+        <ion-button onClick={() => env.nav.popToRoot()} data-testid="minimize">
+          最小化
+        </ion-button>
+      }
+      end={
+        <span class="lens-clock" style={{ paddingRight: '12px' }}>
+          {fmtClock(now - live.startedAt)}
+        </span>
+      }
+      contentRef={(el) => {
+        content.current = el
+      }}
+      footer={
+        <div class="control-bar">
+          <ion-button fill="outline" onClick={pauseOrResume} data-testid="pause-toggle">
+            <ion-icon slot="start" name={paused ? 'play-outline' : 'pause-outline'} />
+            {paused ? '再開' : '一時停止'}
+          </ion-button>
+          <ion-button color="danger" onClick={end} data-testid="end">
+            <ion-icon slot="start" name="stop-outline" />
+            終了
+          </ion-button>
+        </div>
+      }
+    >
+      <div class="lens" data-testid="lens-status">
+        {live.phase === 'starting' ? <div>開始中</div> : null}
+        <div class="lens-row">
+          <span class={`live-dot${paused ? ' paused' : ''}`} />
+          <div class={`lens-status grow ${live.statusSeverity ?? ''}`}>{live.statusLine || '　'}</div>
+        </div>
+      </div>
+      <SaveWarning live={live} />
+      {live.minutesBlocked ? <MinutesWarning /> : null}
+      {live.noAudio ? (
+        <WarnCard
+          action={
+            live.mic === 'glasses' ? (
+              <ion-button size="small" fill="clear" onClick={() => void switchMic(env, 'phone')}>
+                スマホのマイクに切り替える
+              </ion-button>
+            ) : undefined
+          }
+        >
+          <span data-testid="no-audio">
+            音声が届いていません。
+            {live.mic === 'glasses'
+              ? 'グラスが接続されているか確認してください。'
+              : 'スマホのマイクの許可を確認してください。'}
+          </span>
+        </WarnCard>
+      ) : null}
+      {paused && micCloseSource ? (
+        <MicCloseCard />
+      ) : live.micError ? (
+        <WarnCard
+          action={
+            <ion-button size="small" fill="clear" onClick={() => void env.controller.retryMic()}>
+              再試行
+            </ion-button>
+          }
+        >
+          <span data-testid="mic-error">
+            {micCloseSource ? micCloseWarning(micCloseSource) : live.micError.message}　{live.micError.fix}
+          </span>
+        </WarnCard>
+      ) : null}
+      {support ? (
+        <>
+          <ion-list inset={true}>
+            <ion-list-header>
+              <ion-label>グラスへのヒント{pausedLeft > 0 ? `（あと${pausedLeft}分で再開）` : ''}</ion-label>
+            </ion-list-header>
+            <ion-item lines="none">
+              <ion-segment
+                value={live.cueState}
+                data-testid="cue-state"
+                onionChange={(e: Event) => {
+                  const v = evValue(e) as UiCueState
+                  if (CUE_STATES.some((c) => c.value === v) && v !== live.cueState) env.controller.setCueState(v)
+                }}
+              >
+                {CUE_STATES.map((c) => (
+                  <ion-segment-button value={c.value} key={c.value}>
+                    <ion-label>{c.label}</ion-label>
+                  </ion-segment-button>
+                ))}
+              </ion-segment>
+            </ion-item>
+          </ion-list>
+          <div class="chips" data-testid="quick-actions">
+            {live.mode.quickActions.map((q) => (
+              <ion-chip
+                key={q.id}
+                color="primary"
+                disabled={live.phase !== 'live'}
+                data-action={q.id}
+                onClick={() => env.controller.runQuickAction(q.id)}
+              >
+                <ion-icon name="sparkles-outline" />
+                <ion-label>{q.label}</ion-label>
+              </ion-chip>
+            ))}
+            <ion-chip
+              color="primary"
+              disabled={live.phase !== 'live'}
+              data-action="summary"
+              onClick={() => env.controller.runSummary()}
+            >
+              <ion-label>要約</ion-label>
+            </ion-chip>
+          </div>
+        </>
+      ) : null}
+      {support || minutes ? (
+        <div style={{ padding: '8px 16px 0' }}>
+          <ion-segment
+            value={view}
+            data-testid="live-tabs"
+            onionChange={(e: Event) => {
+              const v = evValue(e)
+              if (v === 'cues' || v === 'transcript' || v === 'minutes') setTab(v)
+            }}
+          >
+            {support ? (
+              <ion-segment-button value="cues">
+                <ion-label>キュー</ion-label>
+              </ion-segment-button>
+            ) : null}
+            <ion-segment-button value="transcript">
+              <ion-label>文字起こし</ion-label>
+            </ion-segment-button>
+            {minutes ? (
+              <ion-segment-button value="minutes">
+                <ion-label>議事録</ion-label>
+              </ion-segment-button>
+            ) : null}
+          </ion-segment>
+        </div>
+      ) : null}
+      {view === 'cues' ? (
+        <CueList cues={live.cues} />
+      ) : view === 'minutes' ? (
+        <MinuteList
+          items={live.minutes}
+          empty={live.minutesBlocked ? '議事録の作成を停止中です。' : MINUTES_EMPTY_LIVE}
+        />
+      ) : (
+        <LiveTranscript live={live} />
+      )}
+    </Page>
+  )
+}

@@ -1,0 +1,1267 @@
+// @vitest-environment happy-dom
+import 'fake-indexeddb/auto'
+import { describe, expect, it, vi } from 'vitest'
+import * as storage from '../src/db'
+import {
+  appendMinutesIfSaved,
+  appendSegments,
+  createSession,
+  finalizeSession,
+  listSessions,
+  type SegmentRow,
+  type SessionRow,
+} from '../src/db'
+import { CAPTIONS_ONLY_ID, newCustomMode } from '../src/modes'
+import { STATUS_TEXT } from '../src/status'
+import { fmtClock, fmtCost, PARAGRAPH_CHARS, sessionText, toTurns, transcriptItems } from '../src/ui/format'
+import { startFromPhone } from '../src/ui/home'
+import { EXPORT_ERROR } from '../src/ui/sessions'
+import { $, byText, click, configured, disabled, harness, input, ion, settle, top } from './helpers/ui'
+
+describe('format', () => {
+  const seg = (at: number, speaker: SegmentRow['speaker'], text: string) => ({ at, speaker, text })
+  it('one turn per speaker change; unknown counts as other; long turns split into paragraphs (I-152)', () => {
+    const long = 'あ'.repeat(PARAGRAPH_CHARS)
+    const turns = toTurns([
+      seg(0, 'other', 'こんにちは。'),
+      seg(1, 'unknown', '元気ですか？'),
+      seg(2, 'self', '元気です。'),
+      seg(3, 'other', long),
+      seg(4, 'other', '次の段落。'),
+      seg(40_000, 'other', '間が空いた。'),
+      seg(40_001, 'other', '  '),
+    ])
+    expect(turns.map((t) => t.speaker)).toEqual(['other', 'self', 'other'])
+    expect(turns[0]?.paragraphs).toEqual(['こんにちは。元気ですか？'])
+    expect(turns[2]?.paragraphs).toEqual([long, '次の段落。', '間が空いた。'])
+    expect(toTurns([seg(0, 'other', 'hello'), seg(1, 'other', 'world')])[0]?.paragraphs).toEqual(['hello world'])
+  })
+  it('saved transcript: a recording gap between segments cuts the turn and shows as its own item (SPEC §10)', () => {
+    const items = transcriptItems(
+      [seg(0, 'other', 'はじめ。'), seg(5_000, 'other', 'つづき。'), seg(9_000, 'self', 'はい。')],
+      [
+        { from: 1_000, to: 4_000 },
+        { from: 10_000, to: 12_000 }, // after the last segment: nothing to separate
+      ],
+    )
+    expect(items.map((i) => i.kind)).toEqual(['turn', 'gap', 'turn', 'turn'])
+    expect(items[1]).toMatchObject({ kind: 'gap', from: 1_000, to: 4_000 })
+    expect(items[2]).toMatchObject({ kind: 'turn', speaker: 'other', paragraphs: ['つづき。'] })
+    // A gap before the first kept segment separates nothing either.
+    expect(transcriptItems([seg(5_000, 'self', 'x')], [{ from: 0, to: 1_000 }]).map((i) => i.kind)).toEqual(['turn'])
+    const s = { modeName: '会話', startedAt: 0, endedAt: 60_000, costUsd: 0, gaps: [{ from: 1_000, to: 4_000 }] }
+    const txt = sessionText(
+      s as unknown as SessionRow,
+      [
+        { sessionId: 'x', at: 0, speaker: 'other', text: 'はじめ。' },
+        { sessionId: 'x', at: 5_000, speaker: 'other', text: 'つづき。' },
+      ],
+      [],
+    )
+    expect(txt).toContain('録音が途切れました')
+    expect(txt.indexOf('はじめ。')).toBeLessThan(txt.indexOf('録音が途切れました'))
+    expect(txt.indexOf('録音が途切れました')).toBeLessThan(txt.indexOf('つづき。'))
+    expect(txt).not.toContain('はじめ。つづき。')
+  })
+  it('cost, clock and export text', () => {
+    expect(fmtCost(undefined as unknown as number)).toBe('確認できません')
+    expect(fmtCost('unavailable' as unknown as number)).toBe('確認できません')
+    expect(fmtCost(Number.NaN)).toBe('確認できません')
+    expect(fmtCost(-1)).toBe('確認できません')
+    expect(fmtCost(0)).toBe('$0')
+    expect(fmtCost(0.004)).toBe('$0.01未満')
+    expect(fmtCost(1.234)).toBe('$1.23')
+    expect(fmtClock(65_000)).toBe('1:05')
+    expect(fmtClock(3_725_000)).toBe('1:02:05')
+    const s = { modeName: '会話', startedAt: 0, endedAt: 600_000, costUsd: 0.02, gaps: [] } as unknown as SessionRow
+    const txt = sessionText(
+      s,
+      [{ sessionId: 'x', at: 0, speaker: 'self', text: 'はい' }],
+      [{ sessionId: 'x', at: 1, kind: 'cue', label: '回答', text: '答え', trigger: '質問？', quiet: false }],
+    )
+    expect(txt).toContain('自分（')
+    expect(txt).toContain('［回答］答え')
+    expect(txt).toContain('← 質問？')
+    expect(txt).toContain('AI費用: $0.02')
+    const off = { ...s, state: { ...s.state, ai: { showSupport: false, showMinutes: false } } }
+    expect(sessionText(off, [], [])).not.toMatch(/■ (キュー|議事録)/)
+  })
+})
+
+describe('ホーム and Start sheet', () => {
+  it('locks the start sheet choices while starting and unlocks them after a page failure', async () => {
+    const h = await harness(configured({ mic: 'phone' }))
+    let fail!: () => void
+    const pending = new Promise<void>((_, reject) => {
+      fail = () => reject(new Error('グラスの接続を確認してください'))
+    })
+    vi.spyOn(h.controller, 'startSession').mockReturnValueOnce(pending)
+    await click($('[data-testid="home-start"]'))
+    const go = $('[data-testid="start-go"]')
+    const mic = $('[data-testid="mic-segment"]')
+    const mode = $('[data-mode="lecture"]')
+    await click(go)
+    try {
+      expect(disabled(go)).toBe(true)
+      expect(disabled(mic)).toBe(true)
+      expect(disabled(mode)).toBe(true)
+    } finally {
+      fail()
+      await settle()
+    }
+    expect(disabled(go)).toBe(false)
+    expect(disabled(mic)).toBe(false)
+    expect(disabled(mode)).toBe(false)
+    await ion(mic, 'ionChange', { value: 'glasses' })
+    await click(go)
+    expect(h.controller.calls.find((call) => call.name === 'startSession')?.args[0]).toMatchObject({ mic: 'glasses' })
+  })
+
+  it('phone start cancelled by exit while saving the microphone never starts a session', async () => {
+    const h = await harness(configured({ mic: 'glasses' }))
+    const lifetime = new AbortController()
+    Object.defineProperty(h.controller, 'startSignal', { get: () => lifetime.signal })
+    const save = h.env.store.saveMic
+    vi.spyOn(h.env.store, 'saveMic').mockImplementationOnce(async (...args) => {
+      await save(...args)
+      lifetime.abort()
+    })
+    expect(await startFromPhone(h.env, 'conversation', 'phone')).toBe(false)
+    expect(h.controller.calls.some((call) => call.name === 'startSession')).toBe(false)
+  })
+
+  it('Start sheet → saves mode + mic, calls controller.startSession, opens the live view; no prep note field', async () => {
+    const h = await harness()
+    await click($('[data-testid="home-start"]'))
+    expect(top().dataset.modal).toBe('1')
+    await ion($('[data-testid="start-modes"]'), 'ionChange', { value: 'lecture' })
+    expect(top().querySelector('[data-testid="start-prep"]')).toBeNull()
+    expect(top().textContent).not.toContain('準備メモ')
+    await ion($('[data-testid="mic-segment"]'), 'ionChange', { value: 'phone' })
+    await click($('[data-testid="start-go"]'))
+    await settle()
+    const call = h.controller.calls.find((c) => c.name === 'startSession')
+    expect(call?.args[0]).toEqual({ modeId: 'lecture', mic: 'phone' })
+    expect(h.store.get().settings).toMatchObject({ mic: 'phone', activeModeId: 'lecture' })
+    expect(document.querySelector('[data-modal]')).toBeNull()
+    expect($('[data-testid="lens-status"]').textContent).toContain(STATUS_TEXT.listening)
+  })
+
+  it('idle unconfirmed mic close (SPEC §17.3): Home card 再試行 calls retryMic (close only)', async () => {
+    const h = await harness()
+    expect(document.querySelector('[data-testid="mic-close-error"]')).toBeNull()
+    h.controller.setState({ micCloseError: true, micCloseSource: 'phone' })
+    await settle()
+    expect($('[data-testid="mic-close-error"]').textContent).toContain('スマホのマイク')
+    await click($('[data-testid="mic-close-retry"]'))
+    await settle()
+    expect(h.controller.calls.some((c) => c.name === 'retryMic')).toBe(true)
+  })
+
+  it('keeps the fixed captions row separate after a custom 字幕 category moves on the Start sheet', async () => {
+    const h = await harness()
+    const original = h.store.get().modes.map((m) => m.id)
+    await h.store.saveMode({ ...newCustomMode('study', 4), name: '予習', category: '字幕' })
+    await h.store.saveMode({ ...newCustomMode('work', 5), name: '報告', category: '仕事' })
+    await click($('[data-testid="home-start"]'))
+    const groups = () =>
+      [...$('[data-testid="start-modes"]').querySelectorAll('ion-list')].map((list) => [
+        list.querySelector('ion-list-header')?.textContent,
+        ...[...list.querySelectorAll<HTMLElement>('ion-radio')].map((r) => r.dataset.mode),
+      ])
+    expect(groups().slice(-3)).toEqual([
+      ['字幕', 'study'],
+      ['仕事', 'work'],
+      [undefined, CAPTIONS_ONLY_ID],
+    ])
+    await h.store.reorderModes(['work', 'study', ...original])
+    await settle()
+    expect(groups().slice(0, 2)).toEqual([
+      ['仕事', 'work'],
+      ['字幕', 'study'],
+    ])
+    expect(groups().at(-1)).toEqual([undefined, CAPTIONS_ONLY_ID])
+    await ion($('[data-testid="start-modes"]'), 'ionChange', { value: CAPTIONS_ONLY_ID })
+    await click($('[data-testid="start-go"]'))
+    expect(h.controller.calls[0]?.args[0]).toMatchObject({ modeId: CAPTIONS_ONLY_ID })
+    expect(h.store.get().settings.activeModeId).toBe('conversation')
+  })
+
+  it('shows the no-save description only on the fixed 字幕のみ row when the names match', async () => {
+    const h = await harness()
+    await h.store.saveMode({ ...newCustomMode('custom', 4), name: '字幕のみ' })
+    await click($('[data-testid="home-start"]'))
+    expect($('[data-mode="custom"]').textContent).toBe('字幕のみ')
+    const label = $('[data-mode="captions-only"] ion-label')
+    expect(label.textContent).toContain('AI回答なし　アプリに保存しません')
+    // The Ionic radio's label wrapper defaults to nowrap, which clips the warning on narrow phones.
+    expect(label.style.whiteSpace).toBe('normal')
+    await ion($('[data-testid="start-modes"]'), 'ionChange', { value: 'custom' })
+    await click($('[data-testid="start-go"]'))
+    expect(h.controller.calls[0]?.args[0]).toMatchObject({ modeId: 'custom' })
+  })
+
+  it('shows both missing keys and a missing model together', async () => {
+    const s = configured()
+    await harness({
+      ...s,
+      sttProviders: s.sttProviders.map((r) => ({ ...r, endpoint: { ...r.endpoint, apiKey: '' } })),
+      llmProviders: s.llmProviders.map((r) => ({ ...r, model: '', endpoint: { ...r.endpoint, apiKey: '' } })),
+    })
+    expect(top().textContent).toContain('音声認識のAPIキーを入力してください')
+    expect(top().textContent).toContain('会話サポート用AIのAPIキーを入力してください')
+    expect(top().textContent).toContain('会話サポート用AIのモデル名を入力してください')
+  })
+
+  it('uses restored AI choices for the home setup warning', async () => {
+    const h = await harness()
+    await click($('[data-testid="home-start"]'))
+    await click($('[data-testid="start-go"]'))
+    h.controller.patchLive({ phase: 'paused', ai: { showSupport: false, showMinutes: false } })
+    await click($('[data-testid="minimize"]'))
+    await h.store.update((s) => ({ ...s, activeLlmId: null }))
+    await settle()
+    expect(top().textContent).not.toContain('AIの接続先を選んでください')
+    h.controller.patchLive({ ai: { showSupport: false, showMinutes: true } })
+    await settle()
+    expect(top().textContent).toContain('議事録用AIの接続先を選んでください')
+    expect(top().textContent).not.toContain('AIのヒントを使うには')
+  })
+
+  it.each(['音声認識', '会話サポート用AI', '議事録用AI'])(
+    'identifies the missing key for %s on Home and Start',
+    async (label) => {
+      const s = configured()
+      const h = await harness({
+        ...s,
+        display: { ...s.display, showSupport: label === '会話サポート用AI', showMinutes: label === '議事録用AI' },
+        sttProviders: s.sttProviders.map((r) =>
+          label === '音声認識' ? { ...r, endpoint: { ...r.endpoint, apiKey: '' } } : r,
+        ),
+        llmProviders: s.llmProviders.map((r) => ({ ...r, endpoint: { ...r.endpoint, apiKey: '' } })),
+      })
+      const msg = `${label}のAPIキーを入力してください`
+      expect(top().textContent).toContain(msg)
+      await click($('[data-testid="home-start"]'))
+      expect(top().textContent).toContain(msg)
+      expect(h.controller.calls).toHaveLength(0)
+    },
+  )
+
+  it('Start sheet blocks start with incomplete settings and points to 設定', async () => {
+    const h = await harness(configured({ activeLlmId: null }))
+    await click($('[data-testid="home-start"]'))
+    expect(disabled($('[data-testid="start-go"]'))).toBe(true)
+    expect(top().textContent).toContain('会話サポート用AIの接続先を選んでください')
+    // 字幕のみ needs no LLM
+    await ion($('[data-testid="start-modes"]'), 'ionChange', { value: CAPTIONS_ONLY_ID })
+    expect(disabled($('[data-testid="start-go"]'))).toBe(false)
+    expect(h.controller.calls).toHaveLength(0)
+  })
+
+  it('字幕のみ shortcut starts captions-only immediately (I-098c)', async () => {
+    const h = await harness()
+    await click($('[data-testid="captions-shortcut"]'))
+    expect(h.controller.calls[0]?.args[0]).toMatchObject({ modeId: CAPTIONS_ONLY_ID })
+    expect(h.controller.calls[0]?.args[0]).not.toHaveProperty('prepNote')
+    expect(top().querySelector('[data-testid="cue-state"]')).toBeNull()
+    expect(top().querySelector('[data-testid="quick-actions"]')).toBeNull()
+  })
+
+  it('controller errors become a toast, not a stack', async () => {
+    const h = await harness()
+    h.controller.startSession = async () => {
+      throw new Error('マイクを開けません\n    at secret (file.ts:1)')
+    }
+    await click($('[data-testid="captions-shortcut"]'))
+    expect(h.overlays.toasts.at(-1)).toEqual({ message: 'マイクを開けません', tone: 'danger' })
+  })
+
+  it('update note shows after a version change and is dismissible (I-098a)', async () => {
+    const h = await harness(configured({ lastSeenVersion: '0.0.1' }), '0.2.0')
+    expect($('[data-testid="update-note"]').textContent).toContain('0.2.0')
+    await click(byText('閉じる', 'ion-button'))
+    expect(h.store.get().settings.lastSeenVersion).toBe('0.2.0')
+    expect(top().querySelector('[data-testid="update-note"]')).toBeNull()
+  })
+
+  it('onboarding opens on first run and 閉じる marks it done', async () => {
+    const h = await harness(configured({ onboarded: false }))
+    expect(top().dataset.modal).toBe('1')
+    await click($('[data-testid="ob-start"]'))
+    expect(top().textContent).toContain('ヒントを作るAIを選び')
+    await click($('[data-testid="ob-close"]'))
+    expect(h.store.get().settings.onboarded).toBe(true)
+    expect(document.querySelector('[data-modal]')).toBeNull()
+  })
+
+  it('onboarding STT step with no STT records offers an unsaved draft and stays skippable (§11)', async () => {
+    const h = await harness(configured({ onboarded: false, sttProviders: [], activeSttId: null }))
+    await click($('[data-testid="ob-start"]'))
+    await click($('[data-testid="ob-skip"]'))
+    expect(top().querySelector('ion-content')?.getAttribute('data-step')).toBe('2')
+    expect($('[data-testid="provider-form"]')).toBeTruthy()
+    expect(h.store.get().settings.sttProviders).toHaveLength(0) // draft only
+    await input($('[data-field="apiKey"]'), 'sk-test-xxxx-stt-9999')
+    await click($('[data-testid="save-provider"]'))
+    const s = h.store.get().settings
+    expect(s.sttProviders).toHaveLength(1)
+    expect(s.activeSttId).toBe(s.sttProviders[0]?.id)
+    expect(disabled($('[data-testid="ob-next"]'))).toBe(false)
+    await click($('[data-testid="ob-skip"]'))
+    expect(top().querySelector('ion-content')?.getAttribute('data-step')).toBe('3')
+  })
+})
+
+describe('live session view', () => {
+  async function live() {
+    const h = await harness()
+    await click($('[data-testid="captions-shortcut"]'))
+    await h.controller.end()
+    await settle()
+    // ended elsewhere → live view closes itself
+    await click($('[data-testid="home-start"]'))
+    await click($('[data-testid="start-go"]'))
+    await settle()
+    return h
+  }
+
+  it.each([false, true])('shows the transcript without support, minutes=%s', async (showMinutes) => {
+    const h = await harness(
+      configured({ display: { ...configured().display, showSupport: false, showMinutes, transcriptStrip: false } }),
+    )
+    await click($('[data-testid="home-start"]'))
+    await click($('[data-testid="start-go"]'))
+    await settle()
+    h.controller.tick()
+    await settle()
+    expect($('[data-testid="live-transcript"]').textContent).toBeTruthy()
+    expect(
+      top().querySelector('[data-testid="quick-actions"],[data-testid="cue-state"],ion-segment-button[value="cues"]'),
+    ).toBeNull()
+    expect(!!top().querySelector('[data-testid="live-tabs"]')).toBe(showMinutes)
+  })
+
+  it('marks a slow start and keeps support actions disabled until live', async () => {
+    const h = await live()
+    h.controller.patchLive({ phase: 'starting', statusLine: '会話' })
+    await settle()
+    expect($('[data-testid="lens-status"]').textContent).toContain('開始中')
+    expect($('[data-testid="lens-status"]').textContent).toContain('会話')
+    expect(disabled($('[data-action="summary"]'))).toBe(true)
+    expect(disabled($('[data-testid="quick-actions"] ion-chip'))).toBe(true)
+    await click($('[data-testid="minimize"]'))
+    expect($('[data-testid="live-banner"]').textContent).toContain('開始中')
+    h.controller.patchLive({ phase: 'live' })
+    await settle()
+    expect($('[data-testid="live-banner"]').textContent).toContain('記録中')
+  })
+
+  it('reflects controller state: status line, cues, quiet marker, transcript with partial', async () => {
+    const h = await live()
+    h.controller.patchLive({
+      statusLine: STATUS_TEXT.llmError,
+      statusSeverity: 'warn',
+      cues: [
+        { id: 1, at: 0, kind: 'cue', label: '回答', text: '12%です', trigger: '何%？', quiet: true, streaming: false },
+      ],
+      transcript: [
+        { id: 1, at: 0, speaker: 'other', text: '売上は何%？', final: true },
+        { id: 2, at: 1, speaker: 'self', text: 'たしか', final: false },
+      ],
+    })
+    await settle()
+    const lens = $('[data-testid="lens-status"]')
+    expect(lens.textContent).toContain(STATUS_TEXT.llmError)
+    expect(lens.querySelector('.warn')).not.toBeNull()
+    const cues = $('[data-testid="cue-list"]').textContent ?? ''
+    expect(cues).toContain('［回答］')
+    expect(cues).toContain('控えめ')
+    await ion($('[data-testid="live-tabs"]'), 'ionChange', { value: 'transcript' })
+    const tr = $('[data-testid="live-transcript"]')
+    expect(tr.textContent).toContain('売上は何%？')
+    expect(tr.querySelector('.partial')?.textContent).toBe('たしか')
+  })
+
+  it('M3: shows the missing minutes warning even behind a higher error and lets the user save unchanged summary settings', async () => {
+    const h = await live()
+    const before = h.store.get().settings
+    h.controller.patchLive({ statusLine: STATUS_TEXT.usageFailed, statusSeverity: 'error', minutesBlocked: true })
+    await settle()
+    expect($('[data-testid="lens-status"]').textContent).toContain(STATUS_TEXT.usageFailed)
+    expect(top().textContent).toContain('このまま終了すると')
+    await ion($('[data-testid="live-tabs"]'), 'ionChange', { value: 'minutes' })
+    expect(top().textContent).not.toContain('数分話すと')
+    await click($('[data-testid="minutes-settings"]'))
+    expect(disabled($('[data-testid="use-save"]'))).toBe(false)
+    expect(top().textContent).toContain('変更せずに保存')
+    await click($('[data-testid="use-save"]'))
+    expect(h.store.get().settings).toEqual(before)
+    expect(h.store.get().settings).not.toBe(before)
+    h.controller.patchLive({ minutesBlocked: false })
+    await settle()
+    expect(top().querySelector('[data-testid="minutes-settings"]')).toBeNull()
+    expect(top().textContent).toContain('数分話すと')
+  })
+
+  it.each(['live', 'paused', 'interrupted'] as const)(
+    'M3: %s Home shows suspended minutes and lets the user open summary settings',
+    async (phase) => {
+      const h = await live()
+      await click($('[data-testid="minimize"]'))
+      h.controller.patchLive({ phase, minutesBlocked: true, statusLine: STATUS_TEXT.saveFailed })
+      await settle()
+      expect(top().textContent).toContain('このまま終了すると')
+      if (phase !== 'live') {
+        h.overlays.confirmAnswers.push(false)
+        await click($('[data-testid="resume-end"]'))
+        expect(h.overlays.confirmMessages.at(-1)).toContain('残りの議事録は作成されません')
+        expect(h.controller.getState().live).not.toBeNull()
+      }
+      await click($('[data-testid="minutes-settings"]'))
+      expect(disabled($('[data-testid="use-save"]'))).toBe(false)
+      expect(top().textContent).toContain('変更せずに保存')
+    },
+  )
+
+  it('M3: a replay failing during the phone End confirmation cannot skip the warning', async () => {
+    const h = await live()
+    const messages: string[] = []
+    h.overlays.confirm = async ({ message }) => {
+      messages.push(message)
+      if (messages.length !== 1) return false
+      h.controller.patchLive({ minutesBlocked: true })
+      return true
+    }
+    await click($('[data-testid="end"]'))
+    expect(messages).toHaveLength(2)
+    expect(messages[1]).toContain('残りの議事録は作成されません')
+    expect(h.controller.getState().live).not.toBeNull()
+    h.overlays.confirm = async () => true
+    await click($('[data-testid="end"]'))
+    expect(h.controller.getState().live).toBeNull()
+  })
+
+  it('M9: End on the phone rechecks a newly limited job and lets the user cancel', async () => {
+    const h = await live()
+    const prompts: string[] = []
+    h.overlays.confirm = async ({ message }) => {
+      prompts.push(message)
+      if (prompts.length > 1) return false
+      h.controller.patchLive({ endMinutesLimited: true })
+      return true
+    }
+    await click($('[data-testid="end"]'))
+    expect(prompts).toHaveLength(2)
+    expect(prompts[1]).toContain('直近3,000字')
+    expect(prompts[1]).toContain('文字起こし')
+    expect(h.controller.getState().live).not.toBeNull()
+  })
+
+  it('a confirmation left open on the phone never ends a replacement session', async () => {
+    const h = await live()
+    h.overlays.confirm = async () => {
+      h.controller.patchLive({ id: 'later' })
+      return true
+    }
+    await click($('[data-testid="end"]'))
+    expect(h.controller.getState().live?.id).toBe('later')
+  })
+
+  it('cue state control, quick actions and summary call the controller', async () => {
+    const h = await live()
+    await ion($('[data-testid="cue-state"]'), 'ionChange', { value: 'paused' })
+    expect(h.controller.getState().live?.cueState).toBe('paused')
+    expect(top().textContent).toContain('あと10分で再開')
+    await click($('[data-action="qa-answer"]'))
+    await click($('[data-action="summary"]'))
+    expect(h.controller.calls.map((c) => c.name)).toEqual(
+      expect.arrayContaining(['setCueState', 'runQuickAction', 'runSummary']),
+    )
+    expect($('[data-testid="cue-list"]').textContent).toContain('［要約］')
+  })
+
+  it('no-audio warning and mic failure alert with fix (once per failure)', async () => {
+    const h = await live()
+    h.controller.patchLive({ noAudio: true })
+    await settle()
+    expect($('[data-testid="no-audio"]').textContent).toContain('音声が届いていません')
+    h.overlays.askAnswers.push('switch')
+    h.controller.patchLive({
+      micError: { message: 'グラスのマイクを開けません。', fix: 'グラスの接続を確認してください。' },
+    })
+    await settle()
+    expect(h.overlays.asks).toEqual(['マイクを使えません'])
+    expect(h.store.get().settings.mic).toBe('phone')
+    expect(h.controller.calls.some((c) => c.name === 'setMic' && c.args[0] === 'phone')).toBe(true)
+  })
+
+  it.each([
+    ['paused', 'glasses', 'グラス'],
+    ['interrupted', 'phone', 'スマホ'],
+  ] as const)(
+    'identifies the possibly open mic in the %s view and Home, even after changing settings',
+    async (phase, mic, label) => {
+      const h = await live()
+      const ask = vi.spyOn(h.overlays, 'ask')
+      h.controller.setState({ micCloseSource: mic })
+      h.controller.patchLive({
+        phase,
+        mic,
+        micError: { message: 'マイクを閉じられません', fix: 'もう一度お試しください' },
+      })
+      await settle()
+      const prompt = ask.mock.calls.at(-1)?.[0]
+      const source = `${label}のマイク`
+      expect(prompt?.message).toContain(source)
+      expect(prompt?.buttons.map((b) => b.value)).toEqual(['cancel', 'retry'])
+      expect(top().querySelector('[data-testid="mic-close-error"]')?.textContent).toContain(source)
+      await click($('[data-testid="minimize"]'))
+      const choice = mic === 'glasses' ? 'phone' : 'glasses'
+      await ion($('[data-testid="mic-segment"]'), 'ionChange', { value: choice })
+      expect(h.store.get().settings.mic).toBe(choice)
+      expect(top().querySelector('[data-testid="mic-close-error"]')?.textContent).toContain(source)
+      await click($('[data-testid="mic-close-retry"]'))
+      expect(h.controller.calls.at(-1)?.name).toBe('retryMic')
+      expect(h.controller.getState().live?.phase).toBe(phase)
+      expect(top().querySelector('[data-testid="mic-close-error"]')).toBeNull()
+    },
+  )
+
+  it.each(['resume', 'different session'])(
+    'a delayed close-only alert cannot restart capture after %s',
+    async (action) => {
+      const h = await live()
+      let respond!: (answer: string) => void
+      h.overlays.ask = () =>
+        new Promise<string>((resolve) => {
+          respond = resolve
+        })
+      h.controller.setState({ micCloseSource: 'glasses' })
+      h.controller.patchLive({ phase: 'paused', micError: { message: 'マイクを閉じられません', fix: '再試行' } })
+      await settle()
+      const close = $('[data-testid="mic-close-retry"]')
+      h.controller.patchLive(action === 'resume' ? { phase: 'live' } : { id: 'new' })
+      if (action === 'resume') close.click()
+      respond('retry')
+      await settle()
+      expect(h.controller.calls.some((c) => c.name === 'retryMic')).toBe(false)
+    },
+  )
+
+  it.each(['retry', 'switch'])('a stale mic dialog cannot %s after the failure cleared', async (answer) => {
+    const h = await live()
+    let respond!: (answer: string) => void
+    h.overlays.ask = () =>
+      new Promise<string>((resolve) => {
+        respond = resolve
+      })
+    h.controller.patchLive({ micError: { message: 'マイクを開けません', fix: '再試行' } })
+    await settle()
+    h.controller.patchLive({ micError: null })
+    respond(answer)
+    await settle()
+    expect(h.controller.calls.filter((c) => c.name === 'retryMic' || c.name === 'setMic')).toEqual([])
+  })
+
+  it('mic change in 設定 > 音声認識 mid-session switches the live mic; failure shows a toast', async () => {
+    const h = await live()
+    h.env.nav.selectTab('settings')
+    await settle()
+    await click($('[data-testid="nav-stt"]'))
+    await ion($('[data-testid="mic-segment"]'), 'ionChange', { value: 'phone' })
+    expect(h.store.get().settings.mic).toBe('phone')
+    expect(h.controller.calls.some((c) => c.name === 'setMic' && c.args[0] === 'phone')).toBe(true)
+    expect(h.controller.getState().live?.mic).toBe('phone')
+    h.controller.setMic = async () => {
+      throw new Error('マイクを切り替えられません\n    at x (file.ts:1)')
+    }
+    await ion($('[data-testid="mic-segment"]'), 'ionChange', { value: 'glasses' })
+    expect(h.overlays.toasts.at(-1)).toEqual({ message: 'マイクを切り替えられません', tone: 'danger' })
+  })
+
+  it.each(['live', 'paused', 'interrupted'] as const)(
+    'keeps the save warning in the %s view and on Home alongside other errors',
+    async (phase) => {
+      const h = await live()
+      h.controller.patchLive({
+        phase,
+        saveFailed: true,
+        minutesBlocked: true,
+        statusLine: phase === 'live' ? STATUS_TEXT.sttGaveUp : STATUS_TEXT.micCloseError,
+        statusSeverity: 'error',
+      })
+      await settle()
+      expect.soft(top().textContent).toContain('未保存の内容')
+      expect.soft(top().textContent).toContain('このまま終了すると')
+      await click($('[data-testid="minimize"]'))
+      expect(top().textContent).toContain('会話の保存に失敗')
+      expect(top().textContent).toContain('未保存の内容')
+      expect(top().textContent).toContain('このまま終了すると')
+      h.controller.patchLive({ saveFailed: false })
+      await settle()
+      expect(top().textContent).not.toContain('会話の保存に失敗')
+      expect(top().textContent).toContain('このまま終了すると')
+    },
+  )
+
+  it('pause → Home shows the paused card; 再開 resumes; minimize shows a live banner', async () => {
+    const h = await live()
+    await click($('[data-testid="pause-toggle"]'))
+    expect(h.controller.getState().live?.phase).toBe('paused')
+    await click($('[data-testid="minimize"]'))
+    expect($('[data-testid="resume-card"]').textContent).toContain('一時停止中')
+    await click($('[data-testid="resume"]'))
+    expect(h.controller.getState().live?.phase).toBe('live')
+    await click($('[data-testid="minimize"]'))
+    expect($('[data-testid="live-banner"]').textContent).toContain('会話')
+    await click($('[data-testid="live-banner"]'))
+    expect(top().querySelector('[data-testid="lens-status"]')).not.toBeNull()
+  })
+
+  it('interrupted session (recovered) offers 再開 / 終了 on Home', async () => {
+    const h = await live()
+    h.controller.patchLive({ phase: 'interrupted' })
+    await click($('[data-testid="minimize"]'))
+    expect($('[data-testid="resume-card"]').textContent).toContain('中断されたセッション')
+    await click($('[data-testid="resume-end"]'))
+    expect(h.overlays.confirms.at(-1)).toBe('セッションを終了しますか')
+    expect(h.controller.getState().live).toBeNull()
+  })
+
+  it('keeps known omissions visible after a retry and alongside a minutes warning on Home', async () => {
+    const h = await live()
+    h.controller.tick()
+    h.controller.patchLive({ phase: 'paused', saveIncomplete: true, saveFailed: true, minutesBlocked: true })
+    await settle()
+    expect(top().textContent).toContain('未保存の内容')
+    expect(top().textContent).toContain('会話の一部を保存できませんでした')
+    h.controller.patchLive({ saveFailed: false })
+    await settle()
+    expect(top().textContent).not.toContain('未保存の内容')
+    expect(top().textContent).toContain('会話の一部を保存できませんでした')
+    await click($('[data-testid="minimize"]'))
+    expect(top().textContent).toContain('会話の一部を保存できませんでした')
+    await click($('[data-testid="resume-end"]'))
+    const message = h.overlays.confirmMessages.at(-1)
+    expect(message).toContain('会話の一部を保存できませんでした')
+    expect(message).toContain('残りの議事録は作成されません')
+    expect(message).not.toContain('文字起こしと作成済みの議事録は会話タブに保存されます')
+    await vi.waitFor(() =>
+      expect(h.overlays.toasts.at(-1)).toEqual({
+        message: '会話を保存しましたが、一部の記録が抜けています',
+        tone: 'medium',
+      }),
+    )
+  })
+
+  it('rechecks a new omission during confirmation without promising a full transcript', async () => {
+    const h = await live()
+    h.controller.patchLive({ endMinutesLimited: true })
+    const messages: string[] = []
+    h.overlays.confirm = async ({ message }) => {
+      messages.push(message)
+      if (messages.length > 1) return false
+      h.controller.patchLive({ saveIncomplete: true })
+      return true
+    }
+    await click($('[data-testid="end"]'))
+    expect(messages).toHaveLength(2)
+    expect(messages[1]).toContain('会話の一部を保存できませんでした')
+    expect(messages[1]).toContain('直近3,000字')
+    expect(messages[1]).not.toContain('文字起こしで確認できます')
+    expect(h.controller.getState().live).not.toBeNull()
+  })
+
+  it('reports loss that first occurred after phone confirmation even if the list fails to load', async () => {
+    const h = await live()
+    const end = h.controller.end.bind(h.controller)
+    h.controller.end = async () => {
+      h.controller.patchLive({ saveIncomplete: true })
+      return end()
+    }
+    vi.spyOn(h.db.sessions, 'orderBy').mockImplementationOnce(() => {
+      throw new Error('list failed')
+    })
+    await click($('[data-testid="end"]'))
+    await vi.waitFor(() =>
+      expect(h.overlays.toasts.at(-1)).toEqual({
+        message: '会話を保存しましたが、一部の記録が抜けています',
+        tone: 'medium',
+      }),
+    )
+  })
+
+  it('a successful End still reports a saved session when the following list read fails', async () => {
+    const h = await live()
+    h.controller.tick()
+    await settle()
+    vi.spyOn(h.db.sessions, 'orderBy').mockImplementationOnce(() => {
+      throw new Error('private list details')
+    })
+    await click($('[data-testid=end]'))
+    await vi.waitFor(() => expect(h.overlays.toasts.at(-1)?.message).toBe('保存しました'))
+    expect(await listSessions(h.db)).toHaveLength(1)
+    h.env.nav.selectTab('sessions')
+    await settle()
+    expect($('[role=alert]').textContent).toContain('会話の一覧を読み込めませんでした。')
+    await click($('[data-testid=sessions-retry]'))
+    await vi.waitFor(() => expect($('[data-session]')).toBeTruthy())
+  })
+
+  it('I-147 the demo does not invent a price for a scripted answer', async () => {
+    const h = await live()
+    for (let i = 0; i < 3; i++) h.controller.tick()
+    expect(h.controller.getState().live).toMatchObject({ llmCalls: 1, costUsd: null })
+  })
+
+  it('end needs confirm, saves the session and it appears in 会話 with detail + delete', async () => {
+    const h = await live()
+    h.controller.tick()
+    h.controller.tick()
+    h.controller.tick()
+    await settle()
+    h.overlays.confirmAnswers.push(false)
+    await click($('[data-testid="end"]'))
+    expect(h.controller.getState().live).not.toBeNull()
+    await click($('[data-testid="end"]'))
+    await settle()
+    expect(h.controller.getState().live).toBeNull()
+    expect(h.overlays.toasts.at(-1)?.message).toBe('保存しました')
+    const rows = await listSessions(h.db)
+    expect(rows).toHaveLength(1)
+
+    h.env.nav.selectTab('sessions')
+    await settle()
+    expect($('[data-group="会話"]')).toBeTruthy()
+    await click($('[data-session]'))
+    await settle()
+    const tr = $('[data-testid="detail-transcript"]').textContent ?? ''
+    expect(tr).toContain('相手')
+    expect(tr).toContain('来週のレビュー')
+    h.overlays.confirmAnswers.push(false)
+    await click($('[data-testid="delete-session"]'))
+    expect(h.overlays.confirmMessages.at(-1)).toContain('議事録')
+    expect(await listSessions(h.db)).toHaveLength(1)
+    await click($('[data-testid="delete-session"]'))
+    expect(await listSessions(h.db)).toHaveLength(0)
+    expect($('[data-testid="sessions-empty"]')).toBeTruthy()
+  })
+})
+
+describe('session export (SPEC §11, Q14)', () => {
+  async function savedConversation(
+    gaps: { from: number; to: number }[] = [],
+    extra: SegmentRow[] = [],
+    minutes = false,
+  ) {
+    const h = await harness()
+    await createSession(h.db, {
+      id: 's1',
+      modeId: 'conversation',
+      modeName: '会話',
+      startedAt: 1000,
+      endedAt: null,
+      lastActiveAt: 1000,
+      state: {
+        cueState: 'on',
+        cuePausedUntil: null,
+        summary: '',
+        summarizedThrough: 0,
+        recordingDesired: false,
+        lastRecapAt: null,
+        prepNote: '',
+      },
+      gaps,
+      llmCalls: 0,
+      costUsd: 0,
+    })
+    await appendSegments(h.db, [{ sessionId: 's1', at: 1100, text: 'こんにちは', speaker: 'other' }, ...extra], 1100)
+    if (minutes)
+      await appendMinutesIfSaved(h.db, [
+        { sessionId: 's1', at: 1200, kind: 'topic', text: '週末の予定', answer: '' },
+        { sessionId: 's1', at: 1300, kind: 'qa', text: '何時に集合？', answer: '' },
+      ])
+    await finalizeSession(h.db, 's1', 2000)
+    await h.store.refreshSessions()
+    h.env.nav.selectTab('sessions')
+    await settle()
+    return h
+  }
+  async function openDetail(...args: Parameters<typeof savedConversation>) {
+    const h = await savedConversation(...args)
+    await click($('[data-session]'))
+    await settle()
+    return h
+  }
+  const setNav = (key: 'clipboard' | 'share', value: unknown) =>
+    Object.defineProperty(navigator, key, { value, configurable: true, writable: true })
+
+  it.each([undefined, null, -1, 'bad'])('I-147: never renders a broken saved count of %s', async (invalid) => {
+    const h = await savedConversation()
+    await h.db.sessions.update('s1', { llmCalls: invalid as number })
+    await click($('[data-session]'))
+    await vi.waitFor(() => expect($('[data-testid=session-cost]')).toBeTruthy())
+    expect($('[data-testid=session-cost]').textContent).toBe('確認できません（回数不明）')
+  })
+
+  it.each([
+    [2, 0],
+    [0, 0],
+    [4, null],
+  ] as const)(
+    'I-147 a saved session with %i calls and cost %s stays unpriced in the list, detail and copy',
+    async (llmCalls, costUsd) => {
+      const h = await savedConversation()
+      await h.db.sessions.update('s1', { llmCalls, costUsd })
+      await h.store.refreshSessions()
+      await settle()
+      expect.soft($('[data-session]').textContent).toContain('AI費用 確認できません')
+      await click($('[data-session]'))
+      await vi.waitFor(() => expect($('[data-testid=session-cost]')).toBeTruthy())
+      expect.soft($('[data-testid=session-cost]').textContent).toBe(`確認できません（${llmCalls}回）`)
+      const writeText = vi.fn(async (_text: string) => {})
+      setNav('share', undefined)
+      setNav('clipboard', { writeText })
+      await click($('[data-testid=export]'))
+      expect(writeText).toHaveBeenCalledWith(expect.stringContaining('AI費用: 確認できません'))
+    },
+  )
+
+  function pause() {
+    let release!: () => void
+    const wait = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    return { wait, release }
+  }
+
+  function expectReadError() {
+    expect($('[role=alert]').textContent).toContain('会話を読み込めませんでした。')
+    expect(top().textContent).not.toMatch(/private|こんにちは|週末の予定|見つかりません/)
+    expect(
+      top().querySelector('[data-testid=export], [data-testid=delete-session], [data-testid=detail-tabs]'),
+    ).toBeNull()
+    expect($('ion-back-button')).toBeTruthy()
+    expect($('[data-testid=detail-retry]').textContent).toBe('再試行')
+  }
+
+  it.each(['Error', 'DatabaseClosedError', 'AbortError'])(
+    'recover after an initial %s and keep watching minutes',
+    async (name) => {
+      const h = await savedConversation()
+      const failure = Object.assign(new Error('private read detail'), { name })
+      const get = vi.spyOn(h.db.sessions, 'get').mockRejectedValueOnce(failure).mockRejectedValueOnce(failure)
+      const item = $('[data-session]')
+      item.click()
+      expect(top().textContent).toContain('会話を読み込んでいます…')
+      await vi.waitFor(expectReadError)
+      await click($('[data-testid=detail-retry]'))
+      await vi.waitFor(expectReadError)
+      expect(get).toHaveBeenCalledTimes(2)
+      await click($('[data-testid=detail-retry]'))
+      await vi.waitFor(() => expect(top().textContent).toContain('こんにちは'))
+      expect(get).toHaveBeenCalledTimes(3)
+      await ion($('[data-testid=detail-tabs]'), 'ionChange', { value: 'minutes' })
+      await h.db.minutes.add({ sessionId: 's1', at: 1900, kind: 'todo', text: '資料を送る', answer: '' })
+      await vi.waitFor(() => expect(top().textContent).toContain('資料を送る'))
+      expect(get).toHaveBeenCalledTimes(4)
+    },
+  )
+
+  it.each(['copy', 'share', 'delete'])('a live read failure cancels pending %s even after retry', async (action) => {
+    const h = await openDetail([], [], true)
+    await ion($('[data-testid=detail-tabs]'), 'ionChange', { value: 'minutes' })
+    expect(top().textContent).toContain('週末の予定')
+    const { wait, release } = pause()
+    const send = vi.fn()
+    setNav('share', send)
+    setNav('clipboard', { writeText: send })
+    const choose = vi.spyOn(h.overlays, 'choose').mockReturnValueOnce(wait.then(() => action))
+    const confirm = vi.spyOn(h.overlays, 'confirm').mockReturnValueOnce(wait.then(() => true))
+    const remove = vi.spyOn(h.store, 'deleteSession')
+    await click($(action === 'delete' ? '[data-testid=delete-session]' : '[data-testid=export]'))
+    expect(action === 'delete' ? confirm : choose).toHaveBeenCalledOnce()
+    const get = vi.spyOn(h.db.sessions, 'get').mockRejectedValueOnce(new Error('private details'))
+    await h.db.minutes.add({ sessionId: 's1', at: 1500, kind: 'topic', text: '図書館', answer: '' })
+    await vi.waitFor(expectReadError)
+    await h.db.minutes.add({ sessionId: 's1', at: 1900, kind: 'todo', text: '資料を送る', answer: '' })
+    await settle()
+    expect(get).toHaveBeenCalledOnce()
+    expectReadError()
+    await click($('[data-testid=detail-retry]'))
+    await vi.waitFor(() => expect($('[data-testid=minute-list]').textContent).toContain('資料を送る'))
+    release()
+    await settle()
+    expect(send).not.toHaveBeenCalled()
+    expect(remove).not.toHaveBeenCalled()
+    expect(h.overlays.toasts).toEqual([
+      {
+        message:
+          action === 'delete'
+            ? '会話の状態が変わったため、削除を中止しました。'
+            : '会話の状態が変わったため、書き出しを中止しました。',
+        tone: 'danger',
+      },
+    ])
+    setNav('share', undefined)
+  })
+
+  it.each([true, false])('failed read while the delete dialog is open, confirmation = %s', async (yes) => {
+    const h = await openDetail()
+    const { wait, release } = pause()
+    h.overlays.confirm = () => wait.then(() => yes)
+    await click($('[data-testid=delete-session]'))
+    vi.spyOn(h.db.sessions, 'get').mockRejectedValueOnce(new Error('private read failure'))
+    await h.db.minutes.add({ sessionId: 's1', at: 1800, kind: 'topic', text: '図書館', answer: '' })
+    await vi.waitFor(expectReadError)
+    release()
+    await settle()
+    expect(await h.db.sessions.count()).toBe(1)
+    expect(h.overlays.toasts.map((t) => t.message)).toEqual(
+      yes ? ['会話の状態が変わったため、削除を中止しました。'] : [],
+    )
+  })
+
+  it('confirming a stale deletion still explains the cancellation after a tab change behind the dialog', async () => {
+    const h = await openDetail()
+    const { wait, release } = pause()
+    h.overlays.confirm = () => wait.then(() => true)
+    await click($('[data-testid=delete-session]'))
+    vi.spyOn(h.db.sessions, 'get').mockRejectedValueOnce(new Error('private read failure'))
+    await h.db.minutes.add({ sessionId: 's1', at: 1800, kind: 'topic', text: '図書館', answer: '' })
+    await vi.waitFor(expectReadError)
+    h.env.nav.selectTab('home')
+    await settle()
+    const home = top()
+    release()
+    await settle()
+    expect(top()).toBe(home)
+    expect(await h.db.sessions.count()).toBe(1)
+    expect(h.overlays.toasts).toEqual([{ message: '会話の状態が変わったため、削除を中止しました。', tone: 'danger' }])
+  })
+
+  it('export uses minutes that arrived while the choice was open', async () => {
+    const h = await openDetail()
+    const { wait, release } = pause()
+    const send = vi.fn()
+    setNav('share', send)
+    h.overlays.choose = () => wait.then(() => 'share')
+    await click($('[data-testid=export]'))
+    await h.db.minutes.add({ sessionId: 's1', at: 1900, kind: 'todo', text: '資料を送る', answer: '' })
+    await vi.waitFor(() => expect(top().textContent).toContain('議事録（1）'))
+    release()
+    await settle()
+    expect(send).toHaveBeenCalledExactlyOnceWith({ title: '会話', text: expect.stringContaining('資料を送る') })
+    setNav('share', undefined)
+  })
+
+  it.each(['gone', 'back'])('drops a share choice after the conversation is unavailable (%s)', async (reason) => {
+    const h = await openDetail()
+    const { wait, release } = pause()
+    const send = vi.fn()
+    setNav('share', send)
+    h.overlays.choose = () => wait.then(() => 'share')
+    await click($('[data-testid=export]'))
+    if (reason === 'gone') {
+      await h.store.deleteSession('s1')
+      await vi.waitFor(() => expect(top().textContent).toContain('この会話は見つかりません。'))
+      expect(top().querySelector('[role=alert], [data-testid=detail-retry]')).toBeNull()
+    } else {
+      h.env.nav.pop()
+    }
+    release()
+    await settle()
+    expect(send).not.toHaveBeenCalled()
+    expect(h.overlays.toasts.map((t) => t.message)).toEqual(
+      reason === 'gone' ? ['会話の状態が変わったため、書き出しを中止しました。'] : [],
+    )
+    setNav('share', undefined)
+  })
+
+  it('a late delete completion cannot pop another conversation', async () => {
+    const h = await openDetail()
+    const { wait, release } = pause()
+    vi.spyOn(h.store, 'deleteSession').mockReturnValueOnce(wait)
+    await click($('[data-testid=delete-session]'))
+    h.env.nav.pop()
+    await click($('[data-session]'))
+    const reopened = top()
+    release()
+    await settle()
+    expect(top()).toBe(reopened)
+  })
+
+  it('a retry on the same page still returns to the list when a confirmed delete finishes', async () => {
+    const h = await openDetail()
+    const { wait, release } = pause()
+    const remove = h.store.deleteSession.bind(h.store)
+    vi.spyOn(h.store, 'deleteSession').mockImplementationOnce(async (id) => {
+      await wait
+      await remove(id)
+    })
+    await click($('[data-testid=delete-session]'))
+    vi.spyOn(h.db.sessions, 'get').mockRejectedValueOnce(new Error('private read failure'))
+    await h.db.minutes.add({ sessionId: 's1', at: 1800, kind: 'topic', text: '図書館', answer: '' })
+    await vi.waitFor(expectReadError)
+    await click($('[data-testid=detail-retry]'))
+    await vi.waitFor(() => expect(top().textContent).toContain('こんにちは'))
+    release()
+    await vi.waitFor(() => expect(h.overlays.toasts.at(-1)?.message).toBe('削除しました'))
+    await settle()
+    expect($('[data-testid=sessions-empty]')).toBeTruthy()
+  })
+
+  it('a delete completion goes back only in 会話 if the user switched tabs', async () => {
+    const h = await openDetail()
+    const { wait, release } = pause()
+    const remove = h.store.deleteSession.bind(h.store)
+    vi.spyOn(h.store, 'deleteSession').mockImplementationOnce(async (id) => {
+      await wait
+      await remove(id)
+    })
+    await click($('[data-testid=delete-session]'))
+    h.env.nav.selectTab('settings')
+    h.env.nav.push(<div>別の画面</div>)
+    await settle()
+    const other = top()
+    release()
+    await vi.waitFor(() => expect(h.overlays.toasts.at(-1)?.message).toBe('削除しました'))
+    expect(top()).toBe(other)
+    h.env.nav.selectTab('sessions')
+    await settle()
+    expect($('[data-testid=sessions-empty]')).toBeTruthy()
+  })
+
+  it('list refresh failure offers retry without stale sessions or raw errors', async () => {
+    const h = await savedConversation()
+    vi.spyOn(h.db.sessions, 'orderBy').mockImplementationOnce(() => {
+      throw new Error('private list failure')
+    })
+    await h.store.refreshSessions()
+    await settle()
+    expect($('[role=alert]').textContent).toContain('会話の一覧を読み込めませんでした。')
+    expect(top().textContent).not.toContain('private')
+    expect(top().querySelector('[data-session], [data-testid=sessions-empty]')).toBeNull()
+    await click($('[data-testid=sessions-retry]'))
+    await vi.waitFor(() => expect($('[data-session=s1]')).toBeTruthy())
+    expect(top().querySelector('[role=alert]')).toBeNull()
+  })
+
+  it('a failed deletion keeps the conversation and reports a fixed message', async () => {
+    const h = await openDetail()
+    vi.spyOn(h.db.sessions, 'delete').mockRejectedValueOnce(new Error('private delete failure'))
+    await click($('[data-testid=delete-session]'))
+    expect(h.overlays.toasts.at(-1)).toEqual({ message: '会話を削除できませんでした。', tone: 'danger' })
+    expect(await h.db.sessions.count()).toBe(1)
+    expect(await h.db.segments.count()).toBe(1)
+    expect($('[data-testid=detail-transcript]').textContent).toContain('こんにちは')
+    await click($('[data-testid=delete-session]'))
+    await vi.waitFor(() => expect($('[data-testid=sessions-empty]')).toBeTruthy())
+  })
+  it('a list read failure after deletion cannot undo the deletion or expose an error', async () => {
+    const h = await openDetail()
+    vi.spyOn(h.db.sessions, 'orderBy').mockImplementationOnce(() => {
+      throw new Error('private read failure')
+    })
+    await click($('[data-testid=delete-session]'))
+    await vi.waitFor(() => expect(h.overlays.toasts.at(-1)?.message).toBe('削除しました'))
+    expect(await h.db.sessions.count()).toBe(0)
+    expect($('[role=alert]').textContent).toContain('会話の一覧を読み込めませんでした。')
+    expect(top().querySelector('[data-session], [data-testid=sessions-empty]')).toBeNull()
+    expect(h.store.get().sessions).toBeNull()
+    await click($('[data-testid=sessions-retry]'))
+    await vi.waitFor(() => expect($('[data-testid=sessions-empty]')).toBeTruthy())
+  })
+
+  it.each(['one', 'all'])('an old session list cannot put a deleted row back (%s)', async (scope) => {
+    const h = await savedConversation()
+    const old = await listSessions(h.db)
+    expect(old).toHaveLength(1)
+    const { wait, release } = pause()
+    const read = vi.spyOn(storage, 'listSessions').mockReturnValueOnce(wait.then(() => old))
+    try {
+      const pending = h.store.refreshSessions()
+      expect(read).toHaveBeenCalledOnce()
+      if (scope === 'all') await h.store.deleteAll()
+      else await h.store.deleteSession('s1')
+      expect(h.store.get().sessions).toEqual([])
+      release()
+      await pending
+      expect(h.store.get().sessions).toEqual([])
+    } finally {
+      read.mockRestore()
+    }
+  })
+
+  it('a delayed failure cannot hide a newer successful refresh', async () => {
+    const h = await savedConversation()
+    const { wait, release } = pause()
+    const read = vi.spyOn(storage, 'listSessions').mockReturnValueOnce(
+      wait.then(() => {
+        throw new Error('private delayed failure')
+      }),
+    )
+    try {
+      const pending = h.store.refreshSessions()
+      expect(read).toHaveBeenCalledOnce()
+      await h.store.refreshSessions()
+      release()
+      await pending
+      expect(h.store.get().sessions).toHaveLength(1)
+    } finally {
+      read.mockRestore()
+    }
+  })
+
+  it('detail view marks a recording gap between turns instead of joining the speech around it', async () => {
+    await openDetail(
+      [{ from: 1200, to: 1500 }],
+      [{ sessionId: 's1', at: 1600, text: 'また会いましたね', speaker: 'other' }],
+    )
+    const tr = $('[data-testid="detail-transcript"]')
+    expect(tr.querySelectorAll('[data-testid="transcript-gap"]')).toHaveLength(1)
+    expect(tr.textContent).not.toContain('こんにちはまた会いましたね')
+    expect(tr.querySelectorAll('.turn')).toHaveLength(2)
+  })
+
+  it('no Clipboard API → clear toast, not a raw error; a rejected copy or share → its own toast; share cancel is silent', async () => {
+    const h = await openDetail()
+    setNav('share', undefined)
+    setNav('clipboard', undefined)
+    await click($('[data-testid="export"]'))
+    expect(h.overlays.toasts.at(-1)).toEqual({ message: EXPORT_ERROR.noClipboard, tone: 'danger' })
+    setNav('clipboard', { writeText: () => Promise.reject(new DOMException('denied', 'NotAllowedError')) })
+    await click($('[data-testid="export"]'))
+    expect(h.overlays.toasts.at(-1)).toEqual({ message: EXPORT_ERROR.copy, tone: 'danger' })
+    let copied = ''
+    setNav('clipboard', {
+      writeText: async (t: string) => {
+        copied = t
+      },
+    })
+    await click($('[data-testid="export"]'))
+    expect(h.overlays.toasts.at(-1)).toEqual({ message: 'コピーしました', tone: 'success' })
+    expect(copied).toContain('こんにちは')
+    setNav('share', () => Promise.reject(new TypeError('share failed')))
+    h.overlays.chooseAnswers.push('share')
+    await click($('[data-testid="export"]'))
+    expect(h.overlays.toasts.at(-1)).toEqual({ message: EXPORT_ERROR.share, tone: 'danger' })
+    const n = h.overlays.toasts.length
+    setNav('share', () => Promise.reject(new DOMException('cancel', 'AbortError')))
+    h.overlays.chooseAnswers.push('share')
+    await click($('[data-testid="export"]'))
+    expect(h.overlays.toasts).toHaveLength(n)
+    setNav('share', undefined)
+  })
+
+  it('detail 議事録 tab (SPEC §18.4): items with Q/（未回答）; empty text; export lists them (M7)', async () => {
+    const h = await openDetail([], [], true)
+    await ion($('[data-testid="detail-tabs"]'), 'ionChange', { value: 'minutes' })
+    const list = $('[data-testid="minute-list"]').textContent ?? ''
+    expect(list).toContain('話題')
+    expect(list).toContain('週末の予定')
+    expect(list).toContain('何時に集合？')
+    expect(list).toContain('（未回答）')
+    let copied = ''
+    setNav('share', undefined)
+    setNav('clipboard', {
+      writeText: async (t: string) => {
+        copied = t
+      },
+    })
+    await click($('[data-testid="export"]'))
+    expect(copied).toContain('■ 議事録')
+    expect(copied).toContain('Q: 何時に集合？')
+    expect(h.overlays.toasts.at(-1)?.message).toBe('コピーしました')
+  })
+
+  it('shows an incomplete save on the list, in detail and before the exported transcript', async () => {
+    const h = await savedConversation()
+    expect($('[data-session]').textContent).not.toContain('一部を保存できませんでした')
+    await h.db.sessions.update('s1', { saveIncomplete: true, endMinutesLimited: true })
+    await h.store.refreshSessions()
+    await settle()
+    expect($('[data-session]').textContent).toContain('一部を保存できませんでした')
+    await click($('[data-session]'))
+    await vi.waitFor(() => expect(top().textContent).toContain('会話の一部を保存できませんでした'))
+    await ion($('[data-testid="detail-tabs"]'), 'ionChange', { value: 'minutes' })
+    expect(top().textContent).toContain('会話の一部を保存できませんでした')
+    expect(top().textContent).toContain('直近3,000字')
+    expect(top().textContent).not.toContain('文字起こしで確認できます')
+    const writeText = vi.fn(async (_: string) => {})
+    setNav('share', undefined)
+    setNav('clipboard', { writeText })
+    await click($('[data-testid="export"]'))
+    const text = writeText.mock.calls[0]?.[0]
+    expect(text).toMatch(/会話の一部を保存できませんでした[\s\S]*■ 文字起こし[\s\S]*こんにちは[\s\S]*直近3,000字/)
+    expect(text).not.toContain('文字起こしで確認できます')
+  })
+
+  it('M9: the size notice stays in saved detail and the export even with no minutes', async () => {
+    const h = await openDetail()
+    expect(top().textContent).not.toContain('直近3,000字')
+    await h.db.sessions.update('s1', { endMinutesLimited: true })
+    await settle(30)
+    expect(top().textContent).toContain('直近3,000字')
+    await ion($('[data-testid="detail-tabs"]'), 'ionChange', { value: 'minutes' })
+    expect(top().textContent).toContain('直近3,000字')
+    const writeText = vi.fn(async (_: string) => {})
+    setNav('share', undefined)
+    setNav('clipboard', { writeText })
+    await click($('[data-testid="export"]'))
+    expect(writeText).toHaveBeenCalledWith(expect.stringMatching(/こんにちは[\s\S]*■ 議事録[\s\S]*直近3,000字/))
+  })
+
+  it('detail open while the End catch-up runs: minutes saved later appear and reach the export', async () => {
+    const h = await openDetail()
+    await ion($('[data-testid="detail-tabs"]'), 'ionChange', { value: 'minutes' })
+    expect(top().textContent).toContain('議事録はありません')
+    await appendMinutesIfSaved(h.db, [{ sessionId: 's1', at: 1900, kind: 'todo', text: '資料を送る', answer: '' }])
+    await settle(30)
+    expect($('[data-testid="minute-list"]').textContent ?? '').toContain('資料を送る')
+    let copied = ''
+    setNav('share', undefined)
+    setNav('clipboard', {
+      writeText: async (t: string) => {
+        copied = t
+      },
+    })
+    await click($('[data-testid="export"]'))
+    expect(copied).toContain('資料を送る')
+  })
+
+  it('detail 議事録 tab without items shows 議事録はありません', async () => {
+    await openDetail()
+    await ion($('[data-testid="detail-tabs"]'), 'ionChange', { value: 'minutes' })
+    expect(top().textContent).toContain('議事録はありません')
+  })
+})
+
+describe('live 議事録 tab (SPEC §18.4)', () => {
+  it('empty text first, then items from the controller, newest last', async () => {
+    const h = await harness()
+    await click($('[data-testid="home-start"]'))
+    await click($('[data-testid="start-go"]'))
+    await settle()
+    await ion($('[data-testid="live-tabs"]'), 'ionChange', { value: 'minutes' })
+    expect(top().textContent).toContain(
+      'まだありません。数分話すと、ここに話題・質問と答え・決まったことが追加されます。',
+    )
+    h.controller.patchLive({
+      minutes: [
+        { id: 1, at: 0, kind: 'topic', text: '売上の話', answer: '' },
+        { id: 2, at: 1, kind: 'qa', text: '何%？', answer: '12%' },
+        { id: 3, at: 2, kind: 'todo', text: '資料を送る', answer: '' },
+      ],
+    })
+    await settle()
+    const items = [...document.querySelectorAll('[data-testid="minute-list"] ion-item')].map((e) =>
+      e.getAttribute('data-kind'),
+    )
+    expect(items).toEqual(['topic', 'qa', 'todo'])
+    const text = $('[data-testid="minute-list"]').textContent ?? ''
+    expect(text).toContain('決定・やること')
+    expect(text).toContain('12%')
+  })
+})

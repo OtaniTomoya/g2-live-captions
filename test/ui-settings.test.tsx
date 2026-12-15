@@ -1,0 +1,1476 @@
+// @vitest-environment happy-dom
+import 'fake-indexeddb/auto'
+import { options } from 'preact'
+import { describe, expect, it, vi } from 'vitest'
+import { activeLlm, type LlmRecord, putRecord, SETTINGS_STORAGE_KEY } from '../src/config'
+import {
+  AppDB,
+  appendCue,
+  appendSegments,
+  createSession,
+  finalizeSession,
+  listSessions,
+  localDay,
+  takeDailyCall,
+} from '../src/db'
+import { actionMenuLabels, actionsMenu } from '../src/glasses/screen'
+import { LLM_EFFORT_UNSUPPORTED } from '../src/llm/check'
+import { BUILTIN_MODES, newCustomMode } from '../src/modes'
+import { NOT_WHITELISTED_MESSAGE } from '../src/providers'
+import { REFUSAL } from '../src/status'
+import { openStartSheet } from '../src/ui/home'
+import { capError } from '../src/ui/settings'
+import { AppStore, finishDeletion } from '../src/ui/store'
+import {
+  $,
+  byText,
+  click,
+  configured,
+  disabled,
+  errorOf,
+  FAKE_LLM_KEY,
+  FAKE_STT_KEY,
+  harness,
+  input,
+  ion,
+  memStore,
+  settle,
+  top,
+} from './helpers/ui'
+
+async function openLlmList(h: Awaited<ReturnType<typeof harness>>) {
+  h.env.nav.selectTab('settings')
+  await settle()
+  await click($('[data-testid="nav-llm"]'))
+}
+
+describe('設定 > AI provider records', () => {
+  it('never offers a key input or connection test in the explicit development demo', async () => {
+    const h = await harness()
+    vi.spyOn(h.controller, 'demo', 'get').mockReturnValue(true)
+    await openLlmList(h)
+    await click($('[data-record]'))
+    expect(document.body.textContent).toContain('デモでは接続先を変更')
+    expect(document.querySelector('[data-field="apiKey"]')).toBeNull()
+    expect(document.querySelector('[data-testid="test-provider"]')).toBeNull()
+  })
+
+  it('lists records with chips; the stored key is never rendered anywhere', async () => {
+    const h = await harness()
+    await openLlmList(h)
+    expect($('[data-chip]').getAttribute('data-chip')).toBe('接続済み')
+    await click($('[data-record]'))
+    const key = $('[data-field="apiKey"]')
+    expect(key.getAttribute('type')).toBe('password')
+    expect(key.getAttribute('placeholder')).toBe('保存済み')
+    expect(key.getAttribute('value') ?? '').toBe('')
+    expect(document.documentElement.outerHTML).not.toContain(FAKE_LLM_KEY)
+    expect(document.documentElement.outerHTML).not.toContain(FAKE_STT_KEY)
+  })
+
+  it('rejects a non-whitelisted origin inline and keeps 保存 disabled (A6)', async () => {
+    const h = await harness()
+    await openLlmList(h)
+    await click($('[data-record]'))
+    const save = $('[data-testid="save-provider"]')
+    expect(disabled(save)).toBe(true) // not dirty
+    await input($('[data-field="model"]'), 'other-model')
+    expect(disabled(save)).toBe(false)
+    await input($('[data-field="baseUrl"]'), 'https://evil.example.com/v1')
+    expect(errorOf($('[data-field="baseUrl"]'))).toBe(NOT_WHITELISTED_MESSAGE)
+    expect(disabled($('[data-testid="save-provider"]'))).toBe(true)
+    expect(disabled($('[data-testid="test-provider"]'))).toBe(true)
+    await input($('[data-field="baseUrl"]'), 'http://api.openai.com/v1')
+    expect(errorOf($('[data-field="baseUrl"]'))).toBe('https:// で始まるURLを入力してください')
+  })
+
+  it('moving a record to another whitelisted origin drops its key and asks for a new one', async () => {
+    const h = await harness()
+    await openLlmList(h)
+    await click($('[data-record]'))
+    await input($('[data-field="baseUrl"]'), 'https://openrouter.ai/api/v1')
+    expect(errorOf($('[data-field="apiKey"]'))).toBe('APIキーを入力してください')
+    expect($('[data-field="apiKey"]').getAttribute('placeholder')).toBe('未設定')
+    expect(disabled($('[data-testid="save-provider"]'))).toBe(true)
+  })
+
+  it('drops an unsaved replacement key before testing or saving a new origin', async () => {
+    const h = await harness()
+    await openLlmList(h)
+    await click($('[data-record]'))
+    await input($('[data-field="apiKey"]'), 'draft-for-original')
+    await input($('[data-field="baseUrl"]'), 'https://openrouter.ai/api/v1')
+    expect(disabled($('[data-testid="test-provider"]'))).toBe(true)
+    expect(disabled($('[data-testid="save-provider"]'))).toBe(true)
+    expect(errorOf($('[data-field="apiKey"]'))).toBe('APIキーを入力してください')
+    await input($('[data-field="apiKey"]'), 'replacement')
+    await click($('[data-testid="save-provider"]'))
+    expect(activeLlm(h.store.get().settings)?.endpoint).toMatchObject({
+      apiKey: 'replacement',
+      keyOrigin: 'https://openrouter.ai',
+    })
+  })
+
+  it('warns before saving over a stored custom key as well as clearing the draft', async () => {
+    const s = configured()
+    const r = activeLlm(s) as LlmRecord
+    const h = await harness(putRecord(s, 'llm', { ...r, presetId: 'custom' }))
+    await openLlmList(h)
+    await click($('[data-record]'))
+    await input($('[data-field="apiKey"]'), 'replacement')
+    await input($('[data-field="baseUrl"]'), 'https://openrouter.ai/api/v1')
+    expect(top().textContent).toContain('入力中のキーを消去しました')
+    expect(top().textContent).toContain('保存すると以前のキーも削除されます')
+    expect(activeLlm(h.store.get().settings)?.endpoint.apiKey).toBe(FAKE_LLM_KEY)
+    await input($('[data-field="baseUrl"]'), r.endpoint.baseUrl)
+    expect(top().textContent).not.toContain('保存すると以前のキーも削除されます')
+    expect($('[data-field="apiKey"]').getAttribute('placeholder')).toBe('保存済み')
+  })
+
+  it('warns and removes the saved custom key on an origin-only edit', async () => {
+    const s = configured()
+    const r = activeLlm(s) as LlmRecord
+    const h = await harness(putRecord(s, 'llm', { ...r, presetId: 'custom' }))
+    await openLlmList(h)
+    await click($('[data-record]'))
+    await input($('[data-field="baseUrl"]'), 'https://openrouter.ai/api/v1')
+    expect(top().textContent).toContain('保存すると以前のキーは削除されます')
+    expect(top().textContent).not.toContain('入力中のキーを消去しました')
+    expect(disabled($('[data-testid="save-provider"]'))).toBe(false)
+    await click($('[data-testid="save-provider"]'))
+    expect(activeLlm(h.store.get().settings)?.endpoint).toEqual({
+      baseUrl: 'https://openrouter.ai/api/v1',
+      apiKey: '',
+      keyOrigin: '',
+    })
+    expect(top().textContent).not.toContain('保存すると以前のキーは削除されます')
+  })
+
+  it('keeps a custom draft key only across valid same-origin edits, including for keyless tests', async () => {
+    const h = await harness()
+    await openLlmList(h)
+    h.overlays.chooseAnswers.push('custom')
+    await click($('[data-testid="add-provider"]'))
+    await input($('[data-field="model"]'), 'demo')
+    const url = $('[data-field="baseUrl"]')
+    await input(url, 'https://api.openai.com/v1')
+    await input($('[data-field="apiKey"]'), 'draft')
+    const tested: string[] = []
+    h.controller.testLlm = async (r) => {
+      tested.push(r.endpoint.apiKey)
+      return { ok: true, message: '接続できました' }
+    }
+    await input(url, 'https://API.OPENAI.COM:443/other')
+    await click($('[data-testid="test-provider"]'))
+    await input(url, 'https://openrouter.ai/api/v1')
+    expect(top().textContent).toContain('入力中のキーを消去しました')
+    await click($('[data-testid="test-provider"]'))
+    await input($('[data-field="apiKey"]'), 'another-draft')
+    expect(top().textContent).not.toContain('入力中のキーを消去しました')
+    await input(url, '')
+    await input(url, 'https://openrouter.ai/api/v1')
+    await click($('[data-testid="test-provider"]'))
+    expect(tested).toEqual(['draft', '', ''])
+    await click($('[data-testid="save-provider"]'))
+    expect(h.store.get().settings.llmProviders.at(-1)?.endpoint).toMatchObject({ apiKey: '', keyOrigin: '' })
+    expect(top().textContent).not.toContain('入力中のキーを消去しました')
+  })
+
+  it('model empty → inline error, save disabled; fixing it enables save and persists via saveSettings', async () => {
+    const h = await harness()
+    await openLlmList(h)
+    await click($('[data-record]'))
+    await input($('[data-field="model"]'), '')
+    expect(errorOf($('[data-field="model"]'))).toBe('モデル名を入力してください')
+    expect(disabled($('[data-testid="save-provider"]'))).toBe(true)
+    await input($('[data-field="model"]'), 'next-model')
+    await click($('[data-testid="save-provider"]'))
+    expect(activeLlm(h.store.get().settings)?.model).toBe('next-model')
+    expect(JSON.parse(h.kv.data[SETTINGS_STORAGE_KEY] ?? '{}').llmProviders[0].model).toBe('next-model')
+    expect(h.overlays.toasts.at(-1)?.message).toBe('保存しました')
+  })
+
+  it('adds a record from a preset, selects it, keeps the other key (I-122), then deletes it after confirm', async () => {
+    const h = await harness()
+    await openLlmList(h)
+    h.overlays.chooseAnswers.push('openrouter')
+    await click($('[data-testid="add-provider"]'))
+    expect(h.store.get().settings.llmProviders).toHaveLength(1) // unsaved draft
+    await input($('[data-field="model"]'), 'router-model')
+    await input($('[data-field="apiKey"]'), 'sk-test-xxxx-router-1111')
+    await click($('[data-testid="save-provider"]'))
+    const s1 = h.store.get().settings
+    expect(s1.llmProviders).toHaveLength(2)
+    expect(s1.activeLlmId).toBe('llm-openai')
+    expect(top().textContent).not.toContain('sk-test-xxxx-router-1111')
+    await click($('[data-testid="select-provider"]'))
+    const s2 = h.store.get().settings
+    expect(activeLlm(s2)?.presetId).toBe('openrouter')
+    expect(s2.llmProviders.find((r) => r.id === 'llm-openai')?.endpoint.apiKey).toBe(FAKE_LLM_KEY)
+    h.overlays.confirmAnswers.push(false)
+    await click($('[data-testid="delete-provider"]'))
+    expect(h.store.get().settings.llmProviders).toHaveLength(2)
+    await click($('[data-testid="delete-provider"]'))
+    const s3 = h.store.get().settings
+    expect(s3.llmProviders.map((r) => r.presetId)).toEqual(['openai'])
+    expect(s3.activeLlmId).toBeNull()
+  })
+
+  it('connection test goes through the controller and reports a toast', async () => {
+    const h = await harness()
+    await openLlmList(h)
+    await click($('[data-record]'))
+    expect(top().textContent).toContain('接続テストも1日のAI呼び出しに1回分として数えます')
+    await click($('[data-testid="test-provider"]'))
+    expect(h.controller.calls.some((c) => c.name === 'testLlm')).toBe(true)
+    expect(h.overlays.toasts.at(-1)).toEqual({ message: '接続できました', tone: 'success' })
+  })
+
+  it('record form has no 考える量 (set per use, SPEC §8.1); the record test sends 最小; test note in the toast', async () => {
+    const h = await harness()
+    await openLlmList(h)
+    await click($('[data-record]'))
+    expect(top().querySelector('[data-field="reasoningEffort"]')).toBeNull()
+    let tested: LlmRecord | undefined
+    h.controller.testLlm = async (r) => {
+      tested = r
+      return { ok: true, message: '接続できました', note: LLM_EFFORT_UNSUPPORTED }
+    }
+    await click($('[data-testid="test-provider"]'))
+    expect(tested?.reasoningEffort).toBe('minimal')
+    expect(h.overlays.toasts.at(-1)).toEqual({
+      message: `接続できました（${LLM_EFFORT_UNSUPPORTED}）`,
+      tone: 'success',
+    })
+  })
+
+  it('用途ごとのAI (SPEC §8.1): 4 rows with defaults; a sheet saves record, model override and 考える量; test uses them', async () => {
+    const base = configured()
+    const other = { ...(base.llmProviders[0] as LlmRecord), id: 'llm-2', label: 'サブ', model: 'sub-model' }
+    const h = await harness(putRecord(base, 'llm', other))
+    await openLlmList(h)
+    const rows = [...top().querySelectorAll<HTMLElement>('[data-use]')]
+    expect(rows.map((r) => r.dataset.use)).toEqual(['cues', 'actions', 'summary', 'translate'])
+    expect(rows.map((r) => r.querySelector('p')?.textContent)).toEqual([
+      '既定のAI　test-model　考える量: 最小',
+      '既定のAI　test-model　考える量: 低',
+      '既定のAI　test-model　考える量: 中',
+      '既定のAI　test-model　考える量: 最小',
+    ])
+    expect(top().textContent).toContain('即答が必要な用途は「最小」、正確さ優先は「中」以上')
+    await click($('[data-use="summary"]'))
+    expect(top().dataset.modal).toBe('1')
+    expect(top().textContent).toContain('終了時の議事録')
+    expect(top().textContent).toContain('「考える量」をAIに任せます')
+    expect($('[data-field="use-effort"]').getAttribute('value')).toBe('medium')
+    await ion($('[data-field="use-effort"]'), 'ionChange', { value: 'auto' })
+    expect(top().textContent).not.toContain('終了時の議事録')
+    for (const effort of ['minimal', 'low']) {
+      await ion($('[data-field="use-effort"]'), 'ionChange', { value: effort })
+      expect(top().textContent).toContain('初回から指定を試します')
+      expect(top().textContent).toContain('送り直しません')
+      expect(top().textContent).not.toContain('「考える量」をAIに任せます')
+    }
+    await ion($('[data-field="use-effort"]'), 'ionChange', { value: 'medium' })
+    expect($('[data-field="use-model"]').getAttribute('placeholder')).toContain('test-model')
+    expect(disabled($('[data-testid="use-save"]'))).toBe(true)
+    await ion($('[data-field="use-record"]'), 'ionChange', { value: 'llm-2' })
+    expect($('[data-field="use-model"]').getAttribute('placeholder')).toContain('sub-model')
+    await ion($('[data-field="use-model"]'), 'ionInput', { value: ' big-model ' })
+    await ion($('[data-field="use-effort"]'), 'ionChange', { value: 'high' })
+    let tested: LlmRecord | undefined
+    h.controller.testLlm = async (r) => {
+      tested = r
+      return { ok: true, message: '接続できました' }
+    }
+    await click($('[data-testid="use-test"]'))
+    expect(tested).toMatchObject({ id: 'llm-2', model: 'big-model', reasoningEffort: 'high' })
+    await click($('[data-testid="use-save"]'))
+    expect(h.store.get().settings.llmUse.summary).toEqual({ recordId: 'llm-2', model: 'big-model', effort: 'high' })
+    expect(JSON.parse(h.kv.data[SETTINGS_STORAGE_KEY] ?? '{}').llmUse.summary.recordId).toBe('llm-2')
+    expect(document.querySelector('[data-modal]')).toBeNull()
+    expect($('[data-use="summary"] p').textContent).toBe('サブ　big-model　考える量: 高')
+    // Back to the standard effort and default AI: stored as null (default).
+    await click($('[data-use="summary"]'))
+    await ion($('[data-field="use-record"]'), 'ionChange', { value: '' })
+    await ion($('[data-field="use-model"]'), 'ionInput', { value: '' })
+    await ion($('[data-field="use-effort"]'), 'ionChange', { value: 'medium' })
+    await click($('[data-testid="use-save"]'))
+    expect(h.store.get().settings.llmUse.summary).toEqual({ recordId: null, model: null, effort: null })
+  })
+
+  it('STT page: language pinned needs a code; mic toggle writes settings', async () => {
+    const h = await harness()
+    h.env.nav.selectTab('settings')
+    await settle()
+    await click($('[data-testid="nav-stt"]'))
+    await ion($('[data-testid="mic-segment"]'), 'ionChange', { value: 'phone' })
+    expect(h.store.get().settings.mic).toBe('phone')
+    await click($('[data-record]'))
+    await ion($('[data-field="languageMode"]'), 'ionChange', { value: 'pinned' })
+    await input($('[data-field="pinnedLanguage"]'), '1x')
+    expect(errorOf($('[data-field="pinnedLanguage"]'))).toBe('言語コードを入力してください（例: en）')
+    expect(disabled($('[data-testid="save-provider"]'))).toBe(true)
+    await input($('[data-field="pinnedLanguage"]'), 'en')
+    await click($('[data-testid="save-provider"]'))
+    expect(h.store.get().settings.sttProviders[0]?.languageMode).toBe('pinned')
+  })
+})
+
+describe('設定 > モード', () => {
+  async function openModes() {
+    const h = await harness()
+    h.env.nav.selectTab('settings')
+    await settle()
+    await click($('[data-testid="nav-modes"]'))
+    return h
+  }
+
+  const reordering = (complete: (apply: boolean) => void) =>
+    ion($('[data-testid="mode-reorder"]'), 'ionReorderEnd', { from: 0, to: 2, complete })
+
+  it.each(['write', 'refresh'] as const)('keeps the draft on a mode save %s failure and retries once', async (at) => {
+    const h = await openModes()
+    await click($('[data-testid="add-mode"]'))
+    await input($('[data-field="name"]'), '練習')
+    const error = new DOMException('private-example', 'QuotaExceededError')
+    if (at === 'write') vi.spyOn(h.db.modes, 'put').mockRejectedValueOnce(error)
+    else vi.spyOn(h.db.modes, 'count').mockRejectedValueOnce(error)
+    const save = () => click($('[data-testid="save-mode"]'))
+    await save()
+    await vi.waitFor(() => expect(h.overlays.toasts).toHaveLength(1))
+    expect.soft(h.overlays.toasts[0]).toEqual({
+      tone: 'danger',
+      message: 'モードを保存できませんでした。もう一度お試しください。',
+    })
+    expect(h.store.get().modes).toEqual(BUILTIN_MODES)
+    expect(await h.db.modes.count()).toBe(BUILTIN_MODES.length)
+    expect(disabled($('[data-testid="save-mode"]'))).toBe(false)
+    await save()
+    await vi.waitFor(() => expect($('[data-testid="add-mode"]')).toBeTruthy())
+    expect(h.store.get().modes.at(-1)?.name).toBe('練習')
+    expect(await h.db.modes.count()).toBe(BUILTIN_MODES.length + 1)
+  })
+
+  async function customEditor(active = false) {
+    const h = await openModes()
+    await h.store.saveMode(newCustomMode('custom', 10))
+    if (active) await h.store.update((s) => ({ ...s, activeModeId: 'custom' }))
+    await vi.waitFor(() => expect($('[data-mode="custom"]')).toBeTruthy())
+    await click($('[data-mode="custom"]'))
+    return h
+  }
+
+  it.each(['write', 'refresh'] as const)('keeps a mode on delete %s failure, then allows deletion', async (at) => {
+    const h = await customEditor(true)
+    const error = new Error('内部情報 private-example', { cause: 'internal' })
+    if (at === 'write') vi.spyOn(h.db.modes, 'delete').mockRejectedValueOnce(error)
+    else vi.spyOn(h.db.modes, 'count').mockRejectedValueOnce(error)
+    const del = () => click($('[data-testid="delete-mode"]'))
+    await del()
+    await vi.waitFor(() => expect(h.overlays.toasts).toHaveLength(1))
+    expect.soft(h.overlays.toasts[0]).toEqual({
+      tone: 'danger',
+      message: 'モードを削除できませんでした。もう一度お試しください。',
+    })
+    expect(h.store.get().settings.activeModeId).toBe('custom')
+    expect(h.store.get().modes.at(-1)?.id).toBe('custom')
+    expect(await h.db.modes.get('custom')).toBeDefined()
+    await del()
+    await vi.waitFor(() => expect($('[data-testid="add-mode"]')).toBeTruthy())
+    expect(await h.db.modes.get('custom')).toBeUndefined()
+    expect(h.store.get().settings.activeModeId).toBe(BUILTIN_MODES[0]!.id)
+    expect(h.overlays.toasts.at(-1)?.message).toBe('削除しました')
+  })
+
+  it.each(['write', 'refresh'] as const)('rolls back a mode reorder %s failure and retries', async (at) => {
+    const h = await openModes()
+    const complete = vi.fn()
+    const error = 'private reorder details'
+    if (at === 'write') {
+      const update = h.db.modes.update.bind(h.db.modes)
+      vi.spyOn(h.db.modes, 'update').mockImplementationOnce(update).mockRejectedValueOnce(error)
+    } else vi.spyOn(h.db.modes, 'count').mockRejectedValueOnce(error)
+    await reordering(complete)
+    await vi.waitFor(() => expect(h.overlays.toasts).toHaveLength(1))
+    expect(complete).toHaveBeenCalledWith(false)
+    expect.soft(h.overlays.toasts[0]).toEqual({
+      tone: 'danger',
+      message: 'モードの並び順を保存できませんでした。もう一度並べ替えてください。',
+    })
+    expect(h.store.get().modes).toEqual(BUILTIN_MODES)
+    expect(await h.db.modes.orderBy('order').toArray()).toEqual(BUILTIN_MODES)
+    await reordering(complete)
+    await vi.waitFor(() => expect(h.store.get().modes[2]?.id).toBe(BUILTIN_MODES[0]!.id))
+    expect(await h.db.modes.orderBy('order').toArray()).toEqual(h.store.get().modes)
+  })
+
+  it.each(['false', 'throw'] as const)(
+    'distinguishes a committed deletion from a failed selection save (%s)',
+    async (failure) => {
+      const h = await customEditor(true)
+      const write = vi.spyOn(h.kv, 'set')
+      if (failure === 'false') write.mockResolvedValueOnce(false)
+      else write.mockRejectedValueOnce(new Error('private bridge details'))
+      await click($('[data-testid="delete-mode"]'))
+      await vi.waitFor(() => expect(h.overlays.toasts).toHaveLength(1))
+      expect(h.overlays.toasts[0]).toEqual({
+        tone: 'danger',
+        message: 'モードは削除しました。開始時のモードを保存できませんでした。アプリを開き直してください。',
+      })
+      expect($('[data-testid="add-mode"]')).toBeTruthy()
+      expect(top().querySelector('[data-mode="custom"]')).toBeNull()
+      expect(await h.db.modes.get('custom')).toBeUndefined()
+      h.env.nav.selectTab('home')
+      await vi.waitFor(() => expect($('.lens-mode').textContent).toBe(BUILTIN_MODES[0]!.name))
+      expect(JSON.parse(h.kv.data[SETTINGS_STORAGE_KEY]!).activeModeId).toBe('custom')
+      const reopened = await AppStore.open(h.kv, h.db)
+      expect(reopened.get().modes).toEqual(BUILTIN_MODES)
+      expect(write).toHaveBeenCalledOnce()
+    },
+  )
+
+  it('uses the visible default at Start after reopening with a missing saved selection', async () => {
+    const h = await harness(configured({ activeModeId: 'removed' }))
+    expect($('.lens-mode').textContent).toBe(BUILTIN_MODES[0]!.name)
+    await click($('[data-testid="home-start"]'))
+    expect($('[data-testid="start-modes"]').getAttribute('value')).toBe(BUILTIN_MODES[0]!.id)
+    await click($('[data-testid="start-go"]'))
+    expect(h.controller.calls[0]?.args[0]).toMatchObject({ modeId: BUILTIN_MODES[0]!.id })
+    expect(h.store.get().settings.activeModeId).toBe(BUILTIN_MODES[0]!.id)
+  })
+
+  it('sees a deletion between mounting Start and the first paint even if saving the selection fails', async () => {
+    const h = await customEditor(true)
+    const afterPaint: Array<() => void> = []
+    const schedule = options.requestAnimationFrame
+    options.requestAnimationFrame = (fn) => afterPaint.push(fn)
+    try {
+      vi.spyOn(h.kv, 'set').mockResolvedValueOnce(false)
+      const pending = h.store.deleteMode('custom')
+      openStartSheet(h.env)
+      expect($('[data-mode="custom"]')).toBeTruthy()
+      expect(await pending).toBe('selectionFailed')
+    } finally {
+      if (schedule) options.requestAnimationFrame = schedule
+      else delete options.requestAnimationFrame
+      for (const fn of afterPaint) fn()
+    }
+    await settle()
+    expect(top().querySelector('[data-mode="custom"]') === null).toBe(true)
+    expect(disabled($('[data-testid="start-go"]'))).toBe(true)
+    expect(top().textContent).toContain('モードを選び直してください')
+  })
+
+  it('preserves noSave if the same editor is reopened behind another write', async () => {
+    const h = await customEditor()
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const set = h.kv.set.bind(h.kv)
+    vi.spyOn(h.kv, 'set').mockImplementationOnce(async (...args) => {
+      await gate
+      return set(...args)
+    })
+    const pending = h.store.update((s) => ({ ...s, appearance: 'dark' }))
+    try {
+      await ion($('[data-field="noSave"]'), 'ionChange', { checked: true })
+      await click($('[data-testid="save-mode"]'))
+      h.env.nav.pop()
+      await click($('[data-mode="custom"]'))
+      expect($('[data-field="name"]')).toBeTruthy()
+      await input($('[data-field="name"]'), '練習')
+      await click($('[data-testid="save-mode"]'))
+    } finally {
+      release()
+      await pending
+      await h.store.update((s) => s)
+    }
+    expect(await h.db.modes.get('custom')).toMatchObject({ name: '練習', noSave: true })
+    expect(h.overlays.toasts.map((t) => t.tone)).toEqual(['success', 'success'])
+    await vi.waitFor(() => expect(disabled($('[data-testid="save-mode"]'))).toBe(true))
+    expect($('[data-field="noSave"]').hasAttribute('checked')).toBe(true)
+  })
+
+  it('explains a rejected edit behind a deletion without asking to retry it', async () => {
+    const h = await customEditor()
+    await input($('[data-field="name"]'), '練習')
+    const deletion = h.store.deleteMode('custom')
+    $('[data-testid="save-mode"]').click()
+    await deletion
+    await vi.waitFor(() =>
+      expect(h.overlays.toasts[0]).toEqual({ tone: 'danger', message: 'このモードは削除されました。' }),
+    )
+    expect(await h.db.modes.get('custom')).toBeUndefined()
+  })
+
+  it('does not move another mode when a row above it is deleted during a drag', async () => {
+    const h = await customEditor()
+    h.env.nav.pop()
+    const order = BUILTIN_MODES.map((m) => m.id)
+    await h.store.reorderModes(['custom', ...order])
+    await settle()
+    const group = $('[data-testid="mode-reorder"]')
+    await ion(group, 'ionReorderStart', {})
+    await h.store.deleteMode('custom')
+    await settle()
+    const complete = vi.fn()
+    await ion(group, 'ionReorderEnd', { from: 1, to: 3, complete })
+    await h.store.update((s) => s)
+    expect(complete).toHaveBeenCalledWith(false)
+    expect((await h.db.modes.orderBy('order').toArray()).map((m) => m.id)).toEqual(order)
+    expect(h.overlays.toasts[0]?.message).toContain('もう一度並べ替えてください')
+  })
+
+  it('rejects a stale drag queued behind a reorder but accepts a rename during a drag', async () => {
+    const h = await openModes()
+    const group = $('[data-testid="mode-reorder"]')
+    const original = h.store.get().modes
+    const ids = original.map((m) => m.id)
+    const reversed = [...ids].reverse()
+    await ion(group, 'ionReorderStart', {})
+    const prior = h.store.reorderModes(reversed)
+    await reordering(vi.fn())
+    await prior
+    await vi.waitFor(() => expect(h.overlays.toasts[0]?.message).toContain('もう一度並べ替えてください'))
+    expect(h.store.get().modes.map((m) => m.id)).toEqual(reversed)
+    await ion(group, 'ionReorderStart', {})
+    await h.store.saveMode({ ...original[0]!, name: '変更' })
+    await settle()
+    await reordering(vi.fn())
+    await vi.waitFor(() => expect(h.store.get().modes[2]?.id).toBe(reversed[0]))
+    expect(h.store.get().modes.at(-1)?.name).toBe('変更')
+    expect(h.overlays.toasts).toHaveLength(1)
+  })
+
+  it.each(['cues', 'actions'])('keeps overlapping %s edits when an editor is reopened', async (caseName) => {
+    const h = await customEditor()
+    const row = h.store.get().modes.at(-1)!
+    const first = row.quickActions[0]!
+    const second = { ...first, id: 'second', label: '次' }
+    await h.store.saveMode({ ...row, quickActions: [first, second] })
+    await settle()
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const set = h.kv.set.bind(h.kv)
+    vi.spyOn(h.kv, 'set').mockImplementationOnce(async (...args) => {
+      await gate
+      return set(...args)
+    })
+    const pending = h.store.update((s) => ({ ...s, appearance: 'dark' }))
+    try {
+      if (caseName === 'cues') await ion($('[data-cue="answer"]'), 'ionChange', { checked: false })
+      else await click($('[data-testid="qa-remove-0"]'))
+      await click($('[data-testid="save-mode"]'))
+      h.env.nav.pop()
+      await click($('[data-mode="custom"]'))
+      if (caseName === 'cues') await ion($('[data-cue="followUp"]'), 'ionChange', { checked: false })
+      else {
+        await input($('[data-field="name"]'), '練習')
+        await input($('[data-field="qa-label-1"]'), '続き')
+      }
+      await click($('[data-testid="save-mode"]'))
+    } finally {
+      release()
+      await pending
+      await h.store.update((s) => s)
+    }
+    const saved = await h.db.modes.get('custom')
+    if (caseName === 'cues') expect(saved?.cueTypes).toMatchObject({ answer: false, followUp: false })
+    else {
+      expect(saved?.quickActions).toEqual([second])
+      expect(saved?.name).toBe(row.name)
+      expect(h.overlays.toasts.at(-1)?.message).toContain('クイック操作が変更されました')
+      expect(disabled($('[data-testid="save-mode"]'))).toBe(true)
+      expect($('[data-field="qa-label-1"]')).toHaveProperty('value', '続き')
+      await click($('[data-testid="reload-actions"]'))
+      expect(disabled($('[data-testid="save-mode"]'))).toBe(false)
+      await click($('[data-testid="save-mode"]'))
+      await vi.waitFor(async () =>
+        expect(await h.db.modes.get('custom')).toMatchObject({ name: '練習', quickActions: [second] }),
+      )
+    }
+  })
+
+  it('requires a new choice if deletion commits while the Start sheet is open', async () => {
+    const h = await customEditor(true)
+    h.env.nav.selectTab('home')
+    await settle()
+    await click($('[data-testid="home-start"]'))
+    const go = $('[data-testid="start-go"]')
+    const group = $('[data-testid="start-modes"]')
+    expect(group.getAttribute('value')).toBe('custom')
+    vi.spyOn(h.db.modes, 'count').mockRejectedValueOnce(new Error())
+    await expect(h.store.deleteMode('custom')).rejects.toThrow()
+    expect(disabled(go)).toBe(false)
+    expect(group.getAttribute('value')).toBe('custom')
+    await h.store.deleteMode('custom')
+    await vi.waitFor(() => expect(group.querySelector('[data-mode="custom"]')).toBeNull())
+    expect(disabled(go)).toBe(true)
+    expect(top().textContent).toContain('モードを選び直してください')
+    await click(go)
+    expect(h.controller.calls).toEqual([])
+    await ion(group, 'ionChange', { value: 'lecture' })
+    expect(disabled(go)).toBe(false)
+    expect(top().textContent).not.toContain('モードを選び直してください')
+    await click(go)
+    expect(h.controller.calls[0]?.args[0]).toMatchObject({ modeId: 'lecture' })
+  })
+
+  it('does not commit a deleted Start choice or change the mic behind a queued deletion', async () => {
+    const h = await customEditor(true)
+    const before = h.store.get().settings.mic
+    const deletion = h.store.deleteMode('custom')
+    const save = h.env.store.saveMic(before === 'phone' ? 'glasses' : 'phone', 'custom')
+    await expect(save).rejects.toThrow('モードを選び直してください')
+    expect(await deletion).toBe('deleted')
+    expect(h.store.get().pendingMic).toBeNull()
+    const saved = { mic: before, activeModeId: BUILTIN_MODES[0]!.id }
+    expect(h.store.get().settings).toMatchObject(saved)
+    expect(JSON.parse(h.kv.data[SETTINGS_STORAGE_KEY]!)).toMatchObject(saved)
+  })
+
+  it('rejects stale edits and order changes queued behind a deletion', async () => {
+    const h = await customEditor()
+    const modes = h.store.get().modes
+    const deletion = h.store.deleteMode('custom')
+    const edit = h.store.saveMode({ ...modes.at(-1)!, name: '変更' })
+    const move = h.store.reorderModes(modes.map((m) => m.id).reverse())
+    const results = await Promise.allSettled([deletion, edit, move])
+    expect(results.map((r) => r.status)).toEqual(['fulfilled', 'rejected', 'rejected'])
+    expect(await h.db.modes.orderBy('order').toArray()).toEqual(BUILTIN_MODES)
+    expect(h.store.get().modes).toEqual(BUILTIN_MODES)
+  })
+
+  it('finishes pending mode changes before a reset and rejects late ones', async () => {
+    const h = await customEditor()
+    const mode = newCustomMode('queued', 11)
+    const save = h.env.store.saveMode(mode)
+    const reset = h.store.deleteAll()
+    await expect(h.env.store.saveMode(mode)).rejects.toThrow('データ削除前の画面')
+    await Promise.all([save, reset])
+    expect(h.store.get().modes).toEqual(BUILTIN_MODES)
+    expect(await h.db.modes.orderBy('order').toArray()).toEqual(BUILTIN_MODES)
+  })
+
+  it('keeps an untouched editor clean when a reorder completes', async () => {
+    const h = await customEditor()
+    const save = $('[data-testid="save-mode"]')
+    expect(disabled(save)).toBe(true)
+    await h.store.reorderModes(
+      h.store
+        .get()
+        .modes.map((m) => m.id)
+        .reverse(),
+    )
+    await settle()
+    expect(disabled(save)).toBe(true)
+    await input($('[data-field="name"]'), '変更')
+    expect(disabled(save)).toBe(false)
+  })
+
+  it('keeps the new order when an earlier view submits a mode edit behind a reorder', async () => {
+    const h = await customEditor()
+    const modes = h.store.get().modes
+    const order = modes.map((m) => m.id).reverse()
+    const reorder = h.store.reorderModes(order)
+    const edit = h.store.saveMode({ ...modes.at(-1)!, name: '変更' })
+    await Promise.all([reorder, edit])
+    expect(h.store.get().modes.map((m) => m.id)).toEqual(order)
+    expect(await h.db.modes.get('custom')).toMatchObject({ name: '変更', order: 0 })
+  })
+
+  it.each(['delete', 'reorder'])('retains the expired screen refusal on %s', async (op) => {
+    const h = await customEditor()
+    const expired = h.store.forScreens(() => false)
+    if (op === 'delete') {
+      vi.spyOn(h.env.store, 'deleteMode').mockImplementationOnce(expired.deleteMode)
+      await click($('[data-testid="delete-mode"]'))
+    } else {
+      h.env.nav.pop()
+      vi.spyOn(h.env.store, 'reorderModes').mockImplementationOnce(expired.reorderModes)
+      await reordering(vi.fn())
+    }
+    expect(h.overlays.toasts).toEqual([{ tone: 'danger', message: 'データ削除前の画面からは変更できません。' }])
+    expect(await h.db.modes.orderBy('order').toArray()).toEqual(h.store.get().modes)
+  })
+
+  it('locks all edit actions during confirmation and releases them on cancel', async () => {
+    const h = await customEditor()
+    await input($('[data-field="name"]'), '練習')
+    let cancel!: () => void
+    vi.spyOn(h.overlays, 'confirm').mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          cancel = () => resolve(false)
+        }),
+    )
+    const buttons = ['delete-mode', 'duplicate-mode', 'save-mode'].map((id) => $(`[data-testid="${id}"]`))
+    const fields = [
+      ...top().querySelectorAll<HTMLElement>(
+        'ion-input,ion-textarea,ion-toggle,ion-select,[data-testid^="qa-remove-"],[data-testid="qa-add"]',
+      ),
+    ]
+    expect(fields.length).toBeGreaterThan(10)
+    await click(buttons[0]!)
+    expect(buttons.map(disabled)).toEqual([true, true, true])
+    expect(fields.every(disabled)).toBe(true)
+    cancel()
+    await vi.waitFor(() => expect(buttons.map(disabled)).toEqual([false, false, false]))
+    expect(fields.some(disabled)).toBe(false)
+  })
+
+  it('preserves the expired-screen message while suppressing arbitrary storage text', async () => {
+    const h = await openModes()
+    await click($('[data-testid="add-mode"]'))
+    const expired = h.store.forScreens(() => false)
+    vi.spyOn(h.env.store, 'saveMode').mockImplementationOnce(expired.saveMode)
+    await click($('[data-testid="save-mode"]'))
+    expect(h.overlays.toasts).toEqual([{ tone: 'danger', message: 'データ削除前の画面からは変更できません。' }])
+    expect(await h.db.modes.count()).toBe(BUILTIN_MODES.length)
+  })
+
+  it('submits a mode save once and never closes a later editor', async () => {
+    const h = await openModes()
+    await click($('[data-testid="add-mode"]'))
+    const original = h.env.store.saveMode
+    let release!: () => void
+    const waiting = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const save = vi.spyOn(h.env.store, 'saveMode').mockImplementation(async (m) => {
+      await waiting
+      return original(m)
+    })
+    const button = $('[data-testid="save-mode"]')
+    button.click()
+    button.click()
+    h.env.nav.pop()
+    await click($('[data-mode="lecture"]'))
+    const other = top()
+    release()
+    await vi.waitFor(() => expect(h.overlays.toasts.length).toBe(save.mock.calls.length))
+    expect.soft(save).toHaveBeenCalledOnce()
+    expect(top() === other).toBe(true)
+  })
+
+  it('confirms a mode deletion once, and closes only its own tab’s editor after a slow selection write', async () => {
+    const h = await customEditor(true)
+    let finish!: (ok: boolean) => void
+    const write = vi.spyOn(h.kv, 'set').mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve
+        }),
+    )
+    const button = $('[data-testid="delete-mode"]')
+    button.click()
+    button.click()
+    await vi.waitFor(() => expect(write).toHaveBeenCalledOnce())
+    h.env.nav.selectTab('home')
+    h.env.nav.push(<div>別の画面</div>)
+    await settle()
+    finish(false)
+    await vi.waitFor(() => expect(h.overlays.toasts.length).toBe(h.overlays.confirms.length))
+    expect.soft(h.overlays.confirms).toHaveLength(1)
+    expect.soft(top().textContent).toContain('別の画面')
+    h.env.nav.selectTab('settings')
+    await vi.waitFor(() => expect($('[data-testid="add-mode"]')).toBeTruthy())
+  })
+
+  it('accepts one mode reorder while waiting and always cancels the tentative Ionic moves', async () => {
+    const h = await openModes()
+    const complete = vi.fn()
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const move = vi.spyOn(h.env.store, 'reorderModes').mockImplementation(async (ids) => {
+      await gate
+      await h.store.reorderModes(ids)
+    })
+    const first = reordering(complete)
+    const second = reordering(complete)
+    await Promise.all([first, second])
+    expect(disabled($('[data-testid="mode-reorder"]'))).toBe(true)
+    release()
+    await vi.waitFor(() => expect(h.store.get().modes[2]?.id).toBe(BUILTIN_MODES[0]!.id))
+    await vi.waitFor(() => expect(disabled($('[data-testid="mode-reorder"]'))).toBe(false))
+    expect(complete.mock.calls).toEqual([[false], [false]])
+    expect(move).toHaveBeenCalledOnce()
+  })
+
+  it('uses the first action edited on the phone in a new mode’s glasses menu', async () => {
+    const h = await openModes()
+    await click($('[data-testid="add-mode"]'))
+    await input($('[data-field="name"]'), '手順の確認')
+    await input($('[data-field="qa-label-0"]'), '次の手順')
+    await input($('[data-field="qa-prompt-0"]'), '次にすることを一つ挙げてください。')
+    await click($('[data-testid="save-mode"]'))
+    const saved = h.store.get().modes.find((m) => m.name === '手順の確認')
+    if (!saved) throw new Error('missing saved mode')
+    expect(actionMenuLabels(actionsMenu(saved, ''))[0]).toBe('次の手順')
+  })
+
+  it('custom mode: 16-char name limit and max 6 quick actions enforced before save', async () => {
+    const h = await openModes()
+    await click($('[data-testid="add-mode"]'))
+    await input($('[data-field="name"]'), 'あ'.repeat(17))
+    expect(errorOf($('[data-field="name"]'))).toBe('名前を1〜16文字で入力してください')
+    expect(disabled($('[data-testid="save-mode"]'))).toBe(true)
+    await input($('[data-field="name"]'), '面接'.repeat(8))
+    expect(disabled($('[data-testid="save-mode"]'))).toBe(false)
+    for (let i = 0; i < 5; i++) await click($('[data-testid="qa-add"]'))
+    expect(disabled($('[data-testid="qa-add"]'))).toBe(true)
+    // empty quick action label/prompt blocks save
+    expect(errorOf($('[data-field="qa-label-1"]'))).toBe('ラベルを1〜8文字で入力してください')
+    expect(disabled($('[data-testid="save-mode"]'))).toBe(true)
+    for (let i = 1; i < 6; i++) {
+      await input($(`[data-field="qa-label-${i}"]`), `操作${i}`)
+      await input($(`[data-field="qa-prompt-${i}"]`), '短く答えてください')
+    }
+    await click($('[data-testid="save-mode"]'))
+    const saved = h.store.get().modes.find((m) => m.name === '面接'.repeat(8))
+    expect(saved?.quickActions).toHaveLength(6)
+    expect(saved?.builtin).toBe(false)
+  })
+
+  it('built-in mode: only 保存しない editable (no prep note field); cannot be deleted', async () => {
+    const h = await openModes()
+    await click($('[data-mode="conversation"]'))
+    expect(disabled($('[data-field="name"]'))).toBe(true)
+    expect(disabled($('[data-cue="answer"]'))).toBe(true)
+    expect(top().querySelector('[data-testid="delete-mode"]')).toBeNull()
+    expect(top().querySelector('[data-field="prepNote"]')).toBeNull()
+    expect(top().textContent).not.toContain('準備メモ')
+    expect(disabled($('[data-field="noSave"]'))).toBe(false)
+    await ion($('[data-field="noSave"]'), 'ionChange', { checked: true })
+    await click($('[data-testid="save-mode"]'))
+    expect(h.store.get().modes.find((m) => m.id === 'conversation')?.noSave).toBe(true)
+  })
+
+  it('reorder persists the new order', async () => {
+    const h = await openModes()
+    expect(top().textContent).toContain('分類ごと')
+    expect(top().textContent).toContain('「字幕のみ」の次に「翻訳」')
+    const before = h.store.get().modes.map((m) => m.id)
+    let completed = false
+    await ion($('[data-testid="mode-reorder"]'), 'ionReorderEnd', {
+      from: 0,
+      to: 2,
+      complete: () => {
+        completed = true
+      },
+    })
+    await settle()
+    expect(completed).toBe(true)
+    const after = h.store.get().modes.map((m) => m.id)
+    expect(after).toEqual([before[1], before[2], before[0], ...before.slice(3)])
+  })
+})
+
+describe('費用上限 / データ削除 / 外観', () => {
+  it('I-147 shows the daily count while its price is unavailable and clears stale estimates', async () => {
+    const h = await harness()
+    const day = localDay(Date.now())
+    await h.db.usage.put({ day, llmCalls: 2, costUsd: 0 })
+    h.env.nav.selectTab('settings')
+    await settle()
+    await click($('[data-testid="nav-caps"]'))
+    const row = () => byText('AI費用（概算）', 'ion-label').closest('ion-item')?.textContent
+    await vi.waitFor(() => expect($('[data-testid="usage-today"]').textContent).toMatch(/^2 \/ /))
+    expect.soft(row()).toContain('確認できません')
+    expect.soft(top().textContent).not.toContain('$')
+    expect.soft(top().textContent).toContain('各サービス')
+    await h.db.usage.put({ day, llmCalls: 2, costUsd: 0.001 })
+    await vi.waitFor(() => expect(row()).toContain('$0.01未満'))
+    await takeDailyCall(h.db, Date.now, () => 3)
+    await vi.waitFor(() => expect($('[data-testid="usage-today"]').textContent).toMatch(/^3 \/ /))
+    expect(row()).toContain('確認できません')
+  })
+
+  it('shows an unavailable usage counter without displaying a storage exception', async () => {
+    const h = await harness()
+    h.env.nav.selectTab('settings')
+    await settle()
+    vi.spyOn(h.db.usage, 'get').mockRejectedValueOnce(new Error('private usage details'))
+    await click($('[data-testid="nav-caps"]'))
+    await settle()
+    expect($('[data-testid="usage-today"]').textContent).toContain('確認できません')
+    expect(document.body.textContent).not.toContain('private usage details')
+  })
+
+  it('cap bounds come from SettingsSchema', () => {
+    expect(capError('sessionCalls', '0')).toBe('1〜5000の整数を入力してください')
+    expect(capError('sessionCalls', '1.5')).toBeDefined()
+    expect(capError('dailyCalls', '20000')).toBeUndefined()
+    expect(capError('cueMaxTokens', '')).toBeDefined()
+  })
+
+  it('data deletion needs confirm; then sessions, modes, settings and keys are gone', async () => {
+    const h = await harness()
+    await createSession(h.db, {
+      id: 's1',
+      modeId: 'conversation',
+      modeName: '会話',
+      startedAt: 1,
+      endedAt: null,
+      lastActiveAt: 1,
+      state: {
+        cueState: 'on',
+        cuePausedUntil: null,
+        summary: '',
+        summarizedThrough: 0,
+        recordingDesired: false,
+        lastRecapAt: null,
+        prepNote: '',
+      },
+      gaps: [],
+      llmCalls: 0,
+      costUsd: 0,
+    })
+    await appendSegments(h.db, [{ sessionId: 's1', at: 2, text: 'こんにちは', speaker: 'other' }], 2)
+    await finalizeSession(h.db, 's1', 3)
+    h.env.nav.selectTab('settings')
+    await settle()
+    await click($('[data-testid="nav-data"]'))
+    h.overlays.confirmAnswers.push(false)
+    await click($('[data-testid="delete-all"]'))
+    expect(await listSessions(h.db)).toHaveLength(1)
+    expect(h.kv.data[SETTINGS_STORAGE_KEY]).toContain(FAKE_LLM_KEY)
+    await click($('[data-testid="delete-all"]'))
+    await vi.waitFor(() => $('[data-testid=ob-close]'))
+    expect(h.overlays.confirms).toEqual(['すべてのデータを削除しますか', 'すべてのデータを削除しますか'])
+    expect(await listSessions(h.db)).toHaveLength(0)
+    expect(JSON.parse(h.kv.data[SETTINGS_STORAGE_KEY] ?? '{}')).toEqual({ version: 2, resetId: expect.any(String) })
+    expect(JSON.stringify(h.store.get().settings)).not.toContain(FAKE_LLM_KEY)
+    expect(h.store.get().settings.onboarded).toBe(false)
+    expect(top().dataset.modal).toBe('1') // onboarding again
+  })
+
+  async function deletionPage() {
+    const h = await harness(configured({ debugLog: true }))
+    await h.store.saveMode(newCustomMode('custom-before-reset', 10))
+    await h.db.usage.put({ day: '2030-01-01', llmCalls: 2, costUsd: 0 })
+    h.controller.setState({
+      log: [{ source: 'test', at: 1, text: 'diagnostic' }],
+      selfCheck: { phrase: '架空のチェック結果', stages: [], done: true },
+    })
+    h.env.nav.selectTab('settings')
+    await settle()
+    await click($('[data-testid=nav-data]'))
+    return h
+  }
+
+  it('deletion clears diagnostics, check results and drafts without reading modes after the erase', async () => {
+    const h = await deletionPage()
+    const previous = h.store.get().settings
+    const oldPage = h.env.store
+    const count = vi.spyOn(h.db.modes, 'count').mockRejectedValueOnce(new Error('private mode error'))
+    await click($('[data-testid=delete-all]'))
+    const close = await vi.waitFor(() => $('[data-testid=ob-close]'))
+    expect(count).not.toHaveBeenCalled()
+    expect(h.controller.getState()).toMatchObject({ selfCheck: null, log: [] })
+    expect(JSON.parse(h.kv.data[SETTINGS_STORAGE_KEY] ?? '{}')).toEqual({ version: 2, resetId: expect.any(String) })
+    expect(h.store.get().modes).toEqual(BUILTIN_MODES)
+    expect(await h.db.usage.count()).toBe(0)
+    expect(await h.db.modes.get('custom-before-reset')).toBeUndefined()
+    await expect(oldPage.update(() => previous)).rejects.toThrow()
+    await expect(oldPage.saveMode(newCustomMode('revived', 10))).rejects.toThrow()
+    await expect(oldPage.deleteMode(BUILTIN_MODES[0]!.id)).rejects.toThrow()
+    expect(await h.db.modes.get('revived')).toBeUndefined()
+    await click(close)
+    await vi.waitFor(() => $('[data-testid=home-start]'))
+    expect(h.store.get().settings.onboarded).toBe(true)
+    expect(h.kv.data[SETTINGS_STORAGE_KEY]).not.toContain(FAKE_LLM_KEY)
+    expect(h.kv.data[SETTINGS_STORAGE_KEY]).not.toContain(FAKE_STT_KEY)
+  })
+
+  it('retry after a failed deletion request write never reports success or clears just the keys', async () => {
+    const h = await deletionPage()
+    vi.spyOn(h.db.deletion, 'add').mockRejectedValueOnce(new Error('private failure'))
+    await click($('[data-testid=delete-all]'))
+    const retry = await vi.waitFor(() => byText('再試行', 'ion-button', h.root))
+    expect(document.body.textContent).toContain('削除の準備ができませんでした')
+    expect(document.body.textContent).not.toContain('private')
+    expect(await h.db.deletion.count()).toBe(0)
+    expect(await h.db.usage.count()).toBe(1)
+    expect(h.kv.data[SETTINGS_STORAGE_KEY]).toContain(FAKE_LLM_KEY)
+    await click(retry)
+    await vi.waitFor(() => expect(document.querySelector('[data-testid=ob-close]')).toBeTruthy())
+    expect(await h.db.deletion.count()).toBe(0)
+    expect(await h.db.usage.count()).toBe(0)
+    expect(h.kv.data[SETTINGS_STORAGE_KEY]).not.toContain(FAKE_LLM_KEY)
+  })
+
+  it.each(['unknown', 'applied'])(
+    'an unconfirmed settings clear (%s) discards old memory and holds starts until retry',
+    async (outcome) => {
+      const h = await deletionPage()
+      const set = h.kv.set.bind(h.kv)
+      vi.spyOn(h.kv, 'set').mockImplementationOnce(async (key, value) => {
+        if (outcome === 'applied') await set(key, value)
+        return false
+      })
+      await click($('[data-testid=delete-all]'))
+      const retry = await vi.waitFor(() => byText('再試行', 'ion-button', h.root))
+      expect(document.body.textContent).toContain('設定とキーの削除を確認できません')
+      expect(document.querySelector('[data-testid=ob-close], ion-tabs')).toBeNull()
+      expect(h.overlays.toasts.map((t) => t.message)).not.toContain('スマホ内のデータを削除しました')
+      expect(JSON.stringify(h.store.get())).not.toContain(FAKE_LLM_KEY)
+      expect(await h.db.usage.count()).toBe(1)
+      await expect(h.store.update((s) => ({ ...s, appearance: 'dark' }))).rejects.toThrow()
+      await expect(h.controller.startSession({ modeId: 'conversation', mic: 'phone' })).rejects.toThrow(
+        REFUSAL.deleting,
+      )
+      await click(retry)
+      await vi.waitFor(() => expect(document.querySelector('[data-testid=ob-close]')).toBeTruthy())
+      expect(JSON.parse(h.kv.data[SETTINGS_STORAGE_KEY] ?? '{}')).toEqual({ version: 2, resetId: expect.any(String) })
+      expect(await h.db.usage.count()).toBe(0)
+      expect(h.controller.getState()).toMatchObject({ selfCheck: null, log: [] })
+    },
+  )
+
+  it('mode seeding failure rolls back the database clear but cannot bring credentials back', async () => {
+    const h = await deletionPage()
+    vi.spyOn(h.db.modes, 'bulkPut').mockRejectedValueOnce(new Error('private mode write'))
+    await click($('[data-testid=delete-all]'))
+    await vi.waitFor(() => expect(document.body.textContent).toContain('設定とキーは削除しました'))
+    expect(document.body.textContent).not.toContain('private')
+    expect(h.overlays.toasts.map((t) => t.message).join()).not.toContain('private')
+    expect(JSON.parse(h.kv.data[SETTINGS_STORAGE_KEY] ?? '{}')).toEqual({ version: 2, resetId: expect.any(String) })
+    expect(JSON.stringify(h.store.get())).not.toContain(FAKE_LLM_KEY)
+    expect(await h.db.modes.get('custom-before-reset')).toBeTruthy()
+    expect((await h.db.deletion.get('all'))?.id).toBe(JSON.parse(h.kv.data[SETTINGS_STORAGE_KEY] ?? '{}').resetId)
+    expect(await h.db.usage.count()).toBe(1)
+    await expect(h.store.saveSettings(configured())).rejects.toThrow()
+    byText('再試行', 'ion-button', document).click()
+    expect(document.body.textContent).not.toContain('削除はまだ始まっていません')
+    await vi.waitFor(() => expect(document.querySelector('[data-testid=ob-close]')).toBeTruthy())
+    expect(await h.db.usage.count()).toBe(0)
+    expect(await h.db.modes.get('custom-before-reset')).toBeUndefined()
+    expect(h.store.get().modes).toEqual(BUILTIN_MODES)
+    expect(await h.db.deletion.count()).toBe(0)
+    expect(JSON.parse(h.kv.data[SETTINGS_STORAGE_KEY] ?? '{}')).toEqual({ version: 2, resetId: expect.any(String) })
+  })
+
+  it('reloads if a different request was recorded before retrying a failed deletion request write', async () => {
+    const h = await deletionPage()
+    vi.spyOn(h.db.deletion, 'add').mockRejectedValueOnce(new Error('private'))
+    const write = vi.spyOn(h.kv, 'set')
+    await click($('[data-testid=delete-all]'))
+    await vi.waitFor(() => expect(document.body.textContent).toContain('削除の準備ができませんでした'))
+    await h.db.deletion.add({ scope: 'all', id: '1-2-3-4' })
+    await click(byText('再試行', 'ion-button', document))
+    await vi.waitFor(() => expect(document.body.textContent).toContain('再読み込み'))
+    expect((await h.db.deletion.get('all'))?.id).toBe('1-2-3-4')
+    expect(await h.db.usage.count()).toBe(1)
+    expect(write).not.toHaveBeenCalled()
+  })
+
+  it.each(['finished', 'replaced'])('offers reload for a %s deletion without erasing new data', async (outcome) => {
+    const h = await deletionPage()
+    vi.spyOn(h.db.modes, 'bulkPut').mockRejectedValueOnce(new Error('private'))
+    await click($('[data-testid=delete-all]'))
+    await vi.waitFor(() => expect(document.body.textContent).toContain('設定とキーは削除しました'))
+    const previous = await h.db.deletion.get('all')
+    if (!previous) throw new Error('missing pending row')
+    // Another instance finished and the user began using the app again.
+    await finishDeletion(h.kv, h.db, previous.id)
+    const saved = JSON.stringify(configured({ appearance: 'dark' }))
+    await h.kv.set(SETTINGS_STORAGE_KEY, saved)
+    await createSession(h.db, {
+      id: 'new',
+      modeId: 'conversation',
+      modeName: '会話',
+      startedAt: 3,
+      endedAt: null,
+      lastActiveAt: 3,
+      state: {
+        cueState: 'on',
+        cuePausedUntil: null,
+        summary: '',
+        summarizedThrough: 0,
+        recordingDesired: false,
+        lastRecapAt: null,
+        prepNote: '',
+      },
+      gaps: [],
+      llmCalls: 0,
+      costUsd: 0,
+    })
+    if (outcome === 'replaced') await h.db.deletion.add({ scope: 'all', id: '1-2-3-4' })
+    const write = vi.spyOn(h.kv, 'set')
+    await click(byText('再試行', 'ion-button', document))
+    await vi.waitFor(() => expect(document.body.textContent).toContain('削除の状態が変わりました'))
+    expect(byText('再読み込み', 'ion-button', document)).toBeTruthy()
+    expect(document.body.textContent).not.toMatch(/再試行|空き容量/)
+    expect(document.querySelector('ion-tabs')).toBeNull()
+    expect(write).not.toHaveBeenCalled()
+    expect(h.kv.data[SETTINGS_STORAGE_KEY]).toBe(saved)
+    expect(await h.db.sessions.get('new')).toBeTruthy()
+    expect((await h.db.deletion.get('all'))?.id).toBe(outcome === 'replaced' ? '1-2-3-4' : undefined)
+    await expect(h.controller.startSession({ modeId: 'conversation', mic: 'phone' })).rejects.toThrow(REFUSAL.deleting)
+  })
+
+  it('a deletion retry with a failed request read stays locked and offers another retry', async () => {
+    const h = await deletionPage()
+    const write = vi.spyOn(h.kv, 'set').mockResolvedValueOnce(false)
+    await click($('[data-testid=delete-all]'))
+    await vi.waitFor(() => expect(document.body.textContent).toContain('設定とキーの削除を確認できません'))
+    vi.spyOn(h.db.deletion, 'get').mockRejectedValueOnce(new Error('private'))
+    await click(byText('再試行', 'ion-button', document))
+    await vi.waitFor(() => expect(document.body.textContent).toContain('削除の準備ができませんでした'))
+    expect(document.body.textContent).not.toMatch(/再読み込み|private/)
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(await h.db.usage.count()).toBe(1)
+    await expect(h.store.saveSettings(configured())).rejects.toThrow()
+    await click(byText('再試行', 'ion-button', document))
+    await vi.waitFor(() => expect(document.querySelector('[data-testid=ob-close]')).toBeTruthy())
+    expect(await h.db.usage.count()).toBe(0)
+  })
+
+  it('includes an End save in the reasons to wait when deletion cannot start', async () => {
+    const h = await deletionPage()
+    const release = h.controller.holdStarts()
+    try {
+      await click($('[data-testid=delete-all]'))
+      expect(h.overlays.toasts.at(-1)?.message).toContain('会話の保存')
+      expect(await h.db.deletion.count()).toBe(0)
+    } finally {
+      release?.()
+    }
+  })
+
+  it('explains a wait behind an unfinished save before clearing anything', async () => {
+    const h = await deletionPage()
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const set = h.kv.set.bind(h.kv)
+    vi.spyOn(h.kv, 'set').mockImplementationOnce(async (key, value) => {
+      await gate
+      return set(key, value)
+    })
+    const saving = h.store.update((s) => ({ ...s, appearance: 'dark' }))
+    try {
+      await click($('[data-testid=delete-all]'))
+      expect(document.body.textContent).toContain('削除はまだ始まっていません')
+      expect(await h.db.deletion.count()).toBe(0)
+      expect(await h.db.usage.count()).toBe(1)
+    } finally {
+      release()
+      await saving
+      await vi.waitFor(() => expect(document.querySelector('[data-testid=ob-close]')).toBeTruthy())
+    }
+    expect(await h.db.usage.count()).toBe(0)
+  })
+
+  it('a delayed clear blocks duplicate resets, old writes and starts, then releases once', async () => {
+    const h = await deletionPage()
+    const button = $('[data-testid=delete-all]')
+    expect(top().textContent).toContain('再接続まで前の表示が残る')
+    const app = h.root.querySelector('ion-app')
+    let release!: () => void
+    const gate = new Promise<void>((r) => {
+      release = r
+    })
+    const set = h.kv.set.bind(h.kv)
+    const writes = vi.spyOn(h.kv, 'set').mockImplementationOnce(async (key, value) => {
+      await gate
+      return set(key, value)
+    })
+    button.click()
+    button.click()
+    await settle()
+    expect(h.overlays.confirms).toHaveLength(1)
+    expect(h.root.querySelector('ion-app') === app).toBe(true)
+    expect(document.body.textContent).toContain('データを削除しています')
+    expect(document.querySelector('ion-tabs')).toBeNull()
+    await expect(h.store.saveMode(newCustomMode('during', 10))).rejects.toThrow()
+    await expect(h.store.update((s) => s)).rejects.toThrow()
+    await expect(h.controller.startSession({ modeId: 'conversation', mic: 'phone' })).rejects.toThrow(REFUSAL.deleting)
+    release()
+    await vi.waitFor(() => expect(document.querySelector('[data-testid=ob-close]')).toBeTruthy())
+    expect(writes).toHaveBeenCalledOnce()
+    expect(h.overlays.toasts.at(-1)?.message).toBe('スマホ内のデータを削除しました')
+    expect(h.root.querySelector('ion-app') === app).toBe(true)
+    expect(document.querySelectorAll('[data-testid=ob-close]')).toHaveLength(1)
+    const unlock = h.controller.holdStarts()
+    expect(unlock).toBeTypeOf('function')
+    unlock?.()
+  })
+
+  it('data deletion also drops an open session detail in the 会話 tab', async () => {
+    const h = await harness()
+    await createSession(h.db, {
+      id: 's3',
+      modeId: 'conversation',
+      modeName: '会話',
+      startedAt: 1,
+      endedAt: null,
+      lastActiveAt: 1,
+      state: {
+        cueState: 'on',
+        cuePausedUntil: null,
+        summary: '',
+        summarizedThrough: 0,
+        recordingDesired: false,
+        lastRecapAt: null,
+        prepNote: '',
+      },
+      gaps: [],
+      llmCalls: 0,
+      costUsd: 0,
+    })
+    await appendSegments(h.db, [{ sessionId: 's3', at: 2, text: '消えるべき発言', speaker: 'other' }], 2)
+    await finalizeSession(h.db, 's3', 3)
+    await h.store.refreshSessions()
+    h.env.nav.selectTab('sessions')
+    await settle()
+    await click($('[data-session="s3"]'))
+    expect($('[data-testid="detail-transcript"]').textContent).toContain('消えるべき発言')
+    h.env.nav.selectTab('settings')
+    await settle()
+    await click($('[data-testid="nav-data"]'))
+    await click($('[data-testid="delete-all"]'))
+    const close = await vi.waitFor(() => $('[data-testid=ob-close]'))
+    await click(close)
+    await vi.waitFor(() => $('[data-testid=home-start]'))
+    h.env.nav.selectTab('sessions')
+    await settle()
+    expect(top().textContent).not.toContain('消えるべき発言')
+    expect($('[data-testid="sessions-empty"]')).toBeTruthy()
+  })
+
+  it('外観 radio saves the preference', async () => {
+    const h = await harness()
+    h.env.nav.selectTab('settings')
+    await settle()
+    await click($('[data-testid="nav-appearance"]'))
+    await ion($('[data-testid="appearance"]'), 'ionChange', { value: 'dark' })
+    expect(h.store.get().settings.appearance).toBe('dark')
+  })
+
+  it.each(['showSupport', 'showMinutes', 'transcriptStrip'])('rolls back a refused toggle for %s', async (field) => {
+    const h = await harness()
+    h.env.nav.selectTab('settings')
+    await settle()
+    await click($('[data-testid="nav-display"]'))
+    vi.spyOn(h.kv, 'set').mockRejectedValueOnce(new Error('write'))
+    const toggle = $(`[data-field="${field}"]`) as HTMLInputElement
+    toggle.checked = false
+    await ion(toggle, 'ionChange', { checked: false })
+    expect(toggle.checked).toBe(true)
+  })
+
+  it.each([true, false])(
+    'acknowledges a completed self-check with support disabled and minutes=%s',
+    async (showMinutes) => {
+      const h = await harness(configured({ display: { ...configured().display, showSupport: false, showMinutes } }))
+      h.env.nav.selectTab('settings')
+      await settle()
+      await click($('[data-testid="nav-selfcheck"]'))
+      await h.controller.runSelfCheck()
+      await settle()
+      expect(top().textContent).toContain('音声認識までの確認が終わりました')
+      expect(top().textContent?.includes('「要約」→「接続テスト」')).toBe(showMinutes)
+    },
+  )
+
+  it('グラス表示 toggles save immediately', async () => {
+    const h = await harness()
+    h.env.nav.selectTab('settings')
+    await settle()
+    await click($('[data-testid="nav-display"]'))
+    await ion($('[data-field="hideOwnWords"]'), 'ionChange', { checked: true })
+    await ion($('[data-testid="caption-width"]'), 'ionChange', { value: 'narrow' })
+    await ion($('[data-field="clearAfterQuietSec"]'), 'ionChange', { value: 5 })
+    for (const field of ['showSupport', 'showMinutes', 'transcriptStrip']) {
+      await ion($(`[data-field="${field}"]`), 'ionChange', { checked: false })
+    }
+    const d = h.store.get().settings.display
+    expect(d).toMatchObject({ showSupport: false, showMinutes: false, transcriptStrip: false })
+    expect(d).toMatchObject({ hideOwnWords: true, captionWidth: 'narrow', clearAfterQuietSec: 5, cueWidth: 'wide' })
+  })
+
+  it('動作チェック: no speech prompt or retry while a failed probe shuts down', async () => {
+    const h = await harness(configured())
+    h.env.nav.selectTab('settings')
+    await settle()
+    await click($('[data-testid="nav-selfcheck"]'))
+    h.controller.setState({
+      selfCheck: {
+        phrase: 'テストです',
+        done: false,
+        stages: [{ id: 'mic', state: 'stopping', message: 'マイクを停止しています', fix: '' }],
+      },
+    })
+    await settle()
+    expect($('[data-stage=mic] ion-spinner')).toBeTruthy()
+    expect(top().textContent).toContain('マイクを停止しています')
+    expect(top().textContent).not.toContain('テストです')
+    expect(top().querySelector('[data-testid=run-self-check]')).toBeNull()
+    expect(top().textContent).not.toContain('中止')
+  })
+
+  it('identifies two problems with one AI address on Home and in the probe', async () => {
+    const s = configured()
+    const h = await harness({
+      ...s,
+      llmProviders: s.llmProviders.map((r) => ({
+        ...r,
+        endpoint: { ...r.endpoint, baseUrl: 'wss://example.invalid' },
+      })),
+    })
+    const check = () => {
+      expect(top().textContent).toContain('会話サポート用AI　この接続先はアプリに登録されていません')
+      expect(top().textContent).toContain('会話サポート用AI　https://')
+    }
+    check()
+    h.env.nav.selectTab('settings')
+    await settle()
+    await click($('[data-testid="nav-selfcheck"]'))
+    await h.controller.runSelfCheck()
+    await settle()
+    check()
+  })
+
+  it('動作チェック: stops at the first failing stage with a fix', async () => {
+    const s = configured()
+    const h = await harness({ ...s, activeSttId: null })
+    h.env.nav.selectTab('settings')
+    await settle()
+    await click($('[data-testid="nav-selfcheck"]'))
+    await click($('[data-testid="run-self-check"]'))
+    await settle()
+    expect($('[data-stage="settings"]').getAttribute('data-state')).toBe('fail')
+    expect($('[data-stage="stt"]').getAttribute('data-state')).toBe('skipped')
+    expect(top().textContent).toContain('音声認識の接続先を選んでください')
+    expect(byText('もう一度実行', 'ion-button')).toBeTruthy()
+  })
+
+  it('debug log lines are redacted', async () => {
+    const h = await harness(configured({ debugLog: true }))
+    h.controller.setState({ log: [{ at: 0, source: 'llm', text: `401 Bearer ${FAKE_LLM_KEY}` }] })
+    h.env.nav.selectTab('settings')
+    await settle()
+    await click($('[data-testid="nav-debug"]'))
+    const text = $('[data-testid="log-lines"]').textContent ?? ''
+    expect(text).toContain('401')
+    expect(text).not.toContain(FAKE_LLM_KEY)
+  })
+})
+
+describe('session cues in detail', () => {
+  it('appendCue rows render with labels', async () => {
+    const h = await harness()
+    await createSession(h.db, {
+      id: 's2',
+      modeId: 'conversation',
+      modeName: '会話',
+      startedAt: 1,
+      endedAt: null,
+      lastActiveAt: 1,
+      state: {
+        cueState: 'on',
+        cuePausedUntil: null,
+        summary: '',
+        summarizedThrough: 0,
+        recordingDesired: false,
+        lastRecapAt: null,
+        prepNote: '',
+      },
+      gaps: [],
+      llmCalls: 3,
+      costUsd: 0.034,
+    })
+    await appendCue(h.db, {
+      sessionId: 's2',
+      at: 5,
+      kind: 'cue',
+      label: '回答',
+      text: '12%です',
+      trigger: '何パーセント？',
+      quiet: true,
+    })
+    await finalizeSession(h.db, 's2', 9)
+    h.env.nav.selectTab('sessions')
+    await h.store.refreshSessions()
+    await settle()
+    await click($('[data-session="s2"]'))
+    await settle()
+    expect($('[data-testid="session-cost"]').textContent).toBe('$0.03（3回）')
+    await ion($('ion-segment'), 'ionChange', { value: 'cues' })
+    const cues = $('[data-testid="detail-cues"]').textContent ?? ''
+    expect(cues).toContain('［回答］')
+    expect(cues).toContain('12%です')
+    expect(cues).toContain('控えめ')
+  })
+})
+
+describe('settings writes and data deletion races (PR #9 final review)', () => {
+  it('two auto-saves before the first write lands keep both changes', async () => {
+    const kv = memStore({ [SETTINGS_STORAGE_KEY]: JSON.stringify(configured()) })
+    const store = await AppStore.open(kv, new AppDB(`race-${Date.now()}`))
+    const gates: (() => void)[] = []
+    const set = kv.set
+    kv.set = (k, v) => new Promise((r) => gates.push(() => void set(k, v).then(r)))
+    const a = store.update((s) => ({ ...s, display: { ...s.display, cueWidth: 'narrow' } }))
+    const b = store.update((s) => ({ ...s, display: { ...s.display, quietCues: true } }))
+    await settle()
+    expect(gates).toHaveLength(1) // the second write waits for the first
+    gates.shift()?.()
+    await settle()
+    gates.shift()?.()
+    await Promise.all([a, b])
+    expect(store.get().settings.display).toMatchObject({ cueWidth: 'narrow', quietCues: true })
+    expect(JSON.parse(kv.data[SETTINGS_STORAGE_KEY] ?? '{}').display).toMatchObject({
+      cueWidth: 'narrow',
+      quietCues: true,
+    })
+  })
+
+  it('a refused update does not block later ones', async () => {
+    const kv = memStore({ [SETTINGS_STORAGE_KEY]: JSON.stringify(configured()) })
+    const store = await AppStore.open(kv, new AppDB(`race2-${Date.now()}`))
+    const bad = store.update(() => {
+      throw new Error('no')
+    })
+    const ok = store.update((s) => ({ ...s, appearance: 'dark' }))
+    await expect(bad).rejects.toThrow('no')
+    await ok
+    expect(store.get().settings.appearance).toBe('dark')
+  })
+
+  it('a session started while the deletion confirm is open is not erased; starts wait until deletion ends', async () => {
+    const h = await harness()
+    h.env.nav.selectTab('settings')
+    await settle()
+    await click($('[data-testid="nav-data"]'))
+    const confirm = h.overlays.confirm
+    h.overlays.confirm = async (o) => {
+      await h.controller.startSession({ modeId: 'conversation', mic: 'glasses' })
+      return confirm(o)
+    }
+    await click($('[data-testid="delete-all"]'))
+    expect(h.controller.getState().live).not.toBeNull()
+    expect(h.overlays.toasts.at(-1)).toEqual({ message: 'セッションを終了してから削除してください', tone: 'danger' })
+    expect(h.kv.data[SETTINGS_STORAGE_KEY]).toContain(FAKE_LLM_KEY)
+  })
+
+  it('no start can begin while the deletion runs', async () => {
+    const h = await harness()
+    const release = h.controller.holdStarts()
+    expect(release).not.toBeNull()
+    await expect(h.controller.startSession({ modeId: 'conversation', mic: 'phone' })).rejects.toThrow(REFUSAL.deleting)
+    release?.()
+    release?.()
+    await h.controller.startSession({ modeId: 'conversation', mic: 'phone' })
+    expect(h.controller.holdStarts()).toBeNull()
+  })
+})

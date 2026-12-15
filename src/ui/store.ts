@@ -1,0 +1,307 @@
+import {
+  type KeyValueStore,
+  loadSettings,
+  type MicSource,
+  newResetId,
+  parseSettings,
+  resetDocument,
+  SETTINGS_STORAGE_KEY,
+  type Settings,
+  saveSettings,
+  validResetId,
+} from '../config'
+import {
+  type AppDB,
+  deleteAllData,
+  deleteMode,
+  deleteSession,
+  listSessions,
+  loadModes,
+  reorderModes,
+  type SessionRow,
+  saveMode,
+} from '../db'
+import { BUILTIN_MODES, type Mode } from '../modes'
+import { REFUSAL } from '../status'
+
+/** App data the phone UI reads and writes through config/db (SPEC §8, §10, §11). */
+export interface AppData {
+  readonly settings: Settings
+  readonly pendingAI?: boolean
+  readonly pendingMic?: MicSource | null
+  readonly modes: readonly Mode[]
+  /** null on read failure, undefined while retrying. */
+  readonly sessions: readonly SessionRow[] | null | undefined
+}
+
+export const DELETE_FAILURE = {
+  changed: '削除の状態が変わりました。再読み込みして最新の状態を確認してください。',
+  prepare: '削除の準備ができませんでした。スマホの空き容量を確認して再試行してください。',
+  settings: '設定とキーの削除を確認できません。接続を確認して、もう一度削除してください。',
+  data: '設定とキーは削除しました。会話などのデータを削除できませんでした。スマホの空き容量を確認して再試行してください。',
+} as const
+
+export function deletionMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message : ''
+  return Object.values(DELETE_FAILURE).find((s) => s === message) ?? DELETE_FAILURE.prepare
+}
+
+/** The database owns the pending request. The bridge marker proves this exact settings clear. */
+export async function finishDeletion(kv: KeyValueStore, db: AppDB, id: string): Promise<void> {
+  const stillPending = async () => (await db.deletion.get('all'))?.id === id
+  if (!validResetId(id) || !(await stillPending())) throw new Error(DELETE_FAILURE.prepare)
+  try {
+    const key = SETTINGS_STORAGE_KEY
+    const marker = resetDocument(id)
+    if ((await kv.get(key)) !== marker) {
+      if (!(await stillPending()) || !(await kv.set(key, marker, { reset: true, stillPending }))) throw new Error()
+    }
+  } catch {
+    throw new Error(DELETE_FAILURE.settings)
+  }
+  try {
+    await deleteAllData(db, BUILTIN_MODES, id)
+  } catch {
+    throw new Error(DELETE_FAILURE.data)
+  }
+}
+
+export class ExpiredScreen extends Error {
+  static readonly text = 'データ削除前の画面からは変更できません。'
+  override readonly message = ExpiredScreen.text
+}
+
+export const MODE_REMOVED = '選んだモードが削除されました。モードを選び直してください。'
+export class DeletedMode extends Error {}
+export class ActionsChanged extends Error {}
+
+export type ModeEdits = Partial<Omit<Mode, 'cueTypes' | 'quickActions' | 'order' | 'id' | 'builtin'>> & {
+  cueTypes?: Partial<Mode['cueTypes']>
+  quickActions?: { before: Mode['quickActions']; after: Mode['quickActions'] }
+}
+
+export function actionsChanged(mode: Mode, edits: ModeEdits): boolean {
+  const actions = edits.quickActions
+  return !!actions && JSON.stringify(actions.before) !== JSON.stringify(mode.quickActions)
+}
+
+export function editedMode(mode: Mode, edits: ModeEdits): Mode {
+  return {
+    ...mode,
+    ...edits,
+    cueTypes: { ...mode.cueTypes, ...edits.cueTypes },
+    quickActions: edits.quickActions?.after ?? mode.quickActions,
+  }
+}
+
+export class AppStore {
+  private data: AppData
+  private readonly listeners = new Set<() => void>()
+
+  private constructor(
+    private readonly kv: KeyValueStore,
+    readonly db: AppDB,
+    initial: AppData,
+  ) {
+    this.data = initial
+  }
+
+  static async open(kv: KeyValueStore, db: AppDB): Promise<AppStore> {
+    const settings = await loadSettings(kv)
+    const [modes, sessions] = await Promise.all([loadModes(db), listSessions(db)])
+    return new AppStore(kv, db, { settings, modes, sessions })
+  }
+
+  get(): AppData {
+    return this.data
+  }
+
+  subscribe(fn: () => void): () => void {
+    this.listeners.add(fn)
+    return () => this.listeners.delete(fn)
+  }
+
+  private set(patch: Partial<AppData>): void {
+    this.data = { ...this.data, ...patch }
+    for (const fn of [...this.listeners]) fn()
+  }
+
+  /** Settings writes run one at a time so each update sees the previous one's committed result. */
+  private settingsQueue: Promise<unknown> = Promise.resolve()
+
+  private deletion: string | null = null
+  private prepared = false
+  private deleting = false
+
+  private queueSettings<T>(task: () => Promise<T>, erase = false): Promise<T> {
+    if (this.deletion && !erase) return Promise.reject(new ExpiredScreen())
+    const p = this.settingsQueue.then(task)
+    this.settingsQueue = p.catch(() => undefined)
+    return p
+  }
+
+  /** Validates + persists; throws (store untouched) when saveSettings refuses. */
+  saveSettings(next: Settings): Promise<void> {
+    return this.queueSettings(async () => {
+      await saveSettings(this.kv, next)
+      this.set({ settings: next })
+    })
+  }
+
+  /** `fn` runs against the latest committed settings, after every earlier queued write settled. */
+  update(fn: (s: Settings) => Settings): Promise<void> {
+    return this.queueSettings(async () => {
+      const next = fn(this.data.settings)
+      await saveSettings(this.kv, next)
+      this.set({ settings: next })
+    })
+  }
+
+  async saveConversationAI(field: 'showSupport' | 'showMinutes', value: boolean): Promise<void> {
+    if (this.data.pendingAI) throw new Error(REFUSAL.aiSaving)
+    this.set({ pendingAI: true })
+    try {
+      await this.update((s) => ({ ...s, display: { ...s.display, [field]: value } }))
+    } finally {
+      this.set({ pendingAI: false })
+    }
+  }
+
+  /** Reserve the selection before the queued write, including across tabs and glasses starts. */
+  private async saveMic(mic: MicSource, modeId?: string): Promise<void> {
+    if (this.data.pendingMic) throw new Error(REFUSAL.micSaving)
+    this.set({ pendingMic: mic })
+    try {
+      await this.update((s) => {
+        if (modeId !== undefined && !this.data.modes.some((m) => m.id === modeId)) throw new Error(MODE_REMOVED)
+        return { ...s, mic, activeModeId: modeId ?? s.activeModeId }
+      })
+    } finally {
+      this.set({ pendingMic: null })
+    }
+  }
+
+  /** A failed list read must roll back the edit before we offer a retry. */
+  private async changeModes(write: () => Promise<void>): Promise<void> {
+    const modes = await this.db.transaction('rw', this.db.modes, async () => {
+      await write()
+      return loadModes(this.db)
+    })
+    this.set({ modes })
+  }
+
+  saveMode(m: Mode, edits?: ModeEdits): Promise<void> {
+    const editing = edits !== undefined || this.data.modes.some((x) => x.id === m.id)
+    return this.queueSettings(() =>
+      this.changeModes(async () => {
+        if (!editing) return saveMode(this.db, m)
+        const current = await this.db.modes.get(m.id)
+        if (!current) throw new DeletedMode()
+        // A second editor may have opened while an earlier 保存しない change was pending.
+        if (edits && actionsChanged(current, edits)) throw new ActionsChanged()
+        await saveMode(this.db, edits ? editedMode(current, edits) : { ...m, order: current.order })
+      }),
+    )
+  }
+
+  deleteMode(id: string): Promise<'deleted' | 'selectionFailed'> {
+    return this.queueSettings(async () => {
+      await this.changeModes(() => deleteMode(this.db, id))
+      const { modes } = this.data
+      if (this.data.settings.activeModeId === id && modes[0]) {
+        const settings = { ...this.data.settings, activeModeId: modes[0].id }
+        // The deletion is committed even if the separate native settings write fails.
+        try {
+          await saveSettings(this.kv, settings)
+        } catch {
+          return 'selectionFailed'
+        }
+        this.set({ settings })
+      }
+      return 'deleted'
+    })
+  }
+
+  reorderModes(ids: readonly string[], before = this.data.modes.map((m) => m.id)): Promise<void> {
+    return this.queueSettings(async () => {
+      const requested = new Set(ids)
+      const { modes } = this.data
+      if (
+        requested.size !== ids.length ||
+        modes.length !== ids.length ||
+        modes.some((m, i) => before[i] !== m.id || !requested.has(m.id))
+      )
+        throw new Error('モードの一覧が変わりました。')
+      await this.changeModes(() => reorderModes(this.db, ids))
+    })
+  }
+
+  private sessionsRead = 0
+
+  /** Only the latest refresh may publish a list, including after End or deletion. */
+  async refreshSessions(): Promise<void> {
+    if (this.deletion) return
+    const read = ++this.sessionsRead
+    if (this.data.sessions === null) this.set({ sessions: undefined })
+    const sessions = await listSessions(this.db).catch(() => null)
+    if (read === this.sessionsRead) this.set({ sessions })
+  }
+
+  async deleteSession(id: string): Promise<void> {
+    if (this.deletion) throw new ExpiredScreen()
+    await deleteSession(this.db, id)
+    if (this.data.sessions) this.set({ sessions: this.data.sessions.filter((s) => s.id !== id) })
+    await this.refreshSessions()
+  }
+
+  /** An unmounted tab or a late modal callback must never save its draft after a reset. */
+  forScreens(active: () => boolean) {
+    const edit = <T>(fn: () => Promise<T>) => (active() ? fn() : Promise.reject(new ExpiredScreen()))
+    return {
+      db: this.db,
+      get: () => this.get(),
+      subscribe: (fn: () => void) => this.subscribe(fn),
+      update: (fn: (s: Settings) => Settings) => edit(() => this.update(fn)),
+      saveConversationAI: (field: 'showSupport' | 'showMinutes', value: boolean) =>
+        edit(() => this.saveConversationAI(field, value)),
+      saveMic: (mic: MicSource, modeId?: string) => edit(() => this.saveMic(mic, modeId)),
+      saveMode: (m: Mode, edits?: ModeEdits) => edit(() => this.saveMode(m, edits)),
+      deleteMode: (id: string) => edit(() => this.deleteMode(id)),
+      reorderModes: (ids: readonly string[], before?: string[]) => edit(() => this.reorderModes(ids, before)),
+      refreshSessions: () => (active() ? this.refreshSessions() : Promise.resolve()),
+      deleteSession: (id: string) => edit(() => this.deleteSession(id)),
+    }
+  }
+
+  /** A failed erase stays exclusive until explicit retry. The two stores cannot commit together. */
+  async deleteAll(onReady?: () => void): Promise<void> {
+    if (this.deleting) throw new ExpiredScreen()
+    const id = this.deletion ?? newResetId()
+    this.deleting = true
+    this.deletion = id
+    try {
+      await this.queueSettings(async () => {
+        onReady?.()
+        ++this.sessionsRead
+        this.set({ settings: parseSettings(''), modes: structuredClone(BUILTIN_MODES), sessions: [] })
+        if (!this.prepared) {
+          try {
+            await this.db.deletion.add({ scope: 'all', id })
+          } catch (error) {
+            // The only key in this table is the pending full deletion.
+            if (error instanceof Error && error.name === 'ConstraintError') throw new Error(DELETE_FAILURE.changed)
+            throw error
+          }
+          this.prepared = true
+        } else if ((await this.db.deletion.get('all'))?.id !== id) {
+          throw new Error(DELETE_FAILURE.changed)
+        }
+        await finishDeletion(this.kv, this.db, id)
+        this.deletion = null
+        this.prepared = false
+      }, true)
+    } finally {
+      this.deleting = false
+    }
+  }
+}

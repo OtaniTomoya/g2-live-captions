@@ -1,0 +1,68 @@
+import { STATUS_TEXT, type Status } from '../status'
+import { STT_REASON, type SttEvent, type SttStatus } from './types'
+
+/** Status line for the `stt` source (SPEC §5.8). null = nothing to report. */
+export function sttStatusLine(s: SttStatus): Status | null {
+  switch (s.kind) {
+    case 'idle':
+      return null
+    case 'connecting':
+      return { severity: 'info', text: STATUS_TEXT.connecting }
+    case 'listening':
+      return { severity: 'info', text: STATUS_TEXT.listening }
+    case 'reconnecting':
+      return { severity: 'warn', text: s.cause === 'service' ? STATUS_TEXT.sttService : STATUS_TEXT.reconnecting }
+    case 'gaveUp':
+      return { severity: 'error', text: STATUS_TEXT.sttGaveUp }
+    case 'error':
+      return {
+        severity: 'error',
+        text: s.reason === STT_REASON.keyNeeded ? STATUS_TEXT.keyNeeded : STATUS_TEXT.settingsMissing,
+      }
+  }
+}
+
+/** 動作チェック stage 4 (§8): the frames give a final containing speech within 10 s. */
+export const STT_CHECK_MS = 10_000
+
+export type SttCheckResult =
+  | { readonly ok: true; readonly text: string }
+  | { readonly ok: false; readonly cause: 'notConnected' | 'noResults' | 'noSpeech'; readonly message: string }
+
+export const STT_CHECK_MESSAGE = {
+  notConnected: '音声認識に接続できません。APIキーと接続先を確認してください',
+  noResults: '音声が音声認識に届いていません。マイクとネットワークを確認してください',
+  noSpeech: '声が文字になりません。言語とモデルの設定を確認してください',
+} as const
+
+/** Feed every SttEvent of the check run; `result(now)` returns a verdict once one is known. */
+export class SttCheck {
+  private opened = false
+  private results = false
+  private failed = false
+  private speech: string | null = null
+
+  constructor(private readonly startedAt: number) {}
+
+  feed(e: SttEvent): void {
+    if (e.type === 'status') {
+      if (e.status.kind === 'listening') this.opened = true
+      if (e.status.kind === 'gaveUp' || e.status.kind === 'error') this.failed = true
+    } else if (e.type === 'results') this.results = true
+    else if (e.type === 'final' && e.text.trim() !== '' && this.speech === null) this.speech = e.text
+  }
+
+  result(now: number): SttCheckResult | null {
+    if (this.speech !== null) return { ok: true, text: this.speech }
+    if (this.failed && !this.opened) return fail('notConnected')
+    if (now - this.startedAt < STT_CHECK_MS) return null
+    if (!this.opened) return fail('notConnected')
+    return fail(this.results ? 'noSpeech' : 'noResults')
+  }
+}
+
+const fail = (cause: 'notConnected' | 'noResults' | 'noSpeech'): SttCheckResult => ({
+  ok: false,
+  cause,
+  message: STT_CHECK_MESSAGE[cause],
+})

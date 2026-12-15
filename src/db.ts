@@ -1,0 +1,462 @@
+import Dexie, { type EntityTable, liveQuery } from 'dexie'
+import type { ConversationAI } from './config'
+import { BUILTIN_MODES, isCaptionsOnly, type Mode, ModeSchema } from './modes'
+
+/** Local DB (SPEC §3, §10): modes, sessions with checkpoints, transcript, cues, daily usage. */
+
+export type Speaker = 'self' | 'other' | 'unknown'
+export type CueState = 'on' | 'quiet' | 'paused' | 'off'
+
+export interface SessionState {
+  readonly ai?: ConversationAI
+  readonly cueState: CueState
+  /** ms epoch; cue state `paused` (10分停止) ends then. */
+  readonly cuePausedUntil: number | null
+  /** Running summary (SPEC §6): parts ≤ 1200 chars each; since-recap part after a `-- last recap --` line. */
+  readonly summary: string
+  /** Segments with id ≤ this are folded into `summary`; the rest form the unsummarized buffer. */
+  readonly summarizedThrough: number
+  readonly recordingDesired: boolean
+  readonly lastRecapAt: number | null
+  /** The session context (SPEC §6.1), fixed at start; field name kept for stored rows. */
+  readonly prepNote: string
+  /** Live minutes (SPEC §18.2): finals with at ≤ this are covered; absent on old rows = 0. */
+  readonly minutesThroughAt?: number
+}
+
+export interface SessionRow {
+  readonly id: string
+  readonly modeId: string
+  readonly modeName: string
+  readonly startedAt: number
+  /** null = unfinished (live, paused or interrupted). */
+  readonly endedAt: number | null
+  /** End omitted some older pending speech under the §18.2 limit. */
+  readonly endMinutesLimited?: boolean
+  /** A failed append discarded rows beyond the §10 retry bound. */
+  readonly saveIncomplete?: boolean
+  /** Last checkpoint time (any write of segments, cues or state). */
+  readonly lastActiveAt: number
+  /** Last heartbeat while recording (SPEC §10); absent on rows that never got one. Not indexed. */
+  readonly aliveAt?: number
+  readonly state: SessionState
+  /** Recording gaps (platform suspend), marked in the transcript. */
+  readonly gaps: readonly { readonly from: number; readonly to: number }[]
+  readonly llmCalls: number
+  readonly costUsd: number | null
+}
+
+export interface SegmentRow {
+  id?: number
+  readonly sessionId: string
+  readonly at: number
+  readonly text: string
+  readonly speaker: Speaker
+}
+
+export interface CueRow {
+  id?: number
+  readonly sessionId: string
+  readonly at: number
+  readonly kind: 'cue' | 'action' | 'summary'
+  /** Lens/history label without brackets, e.g. 回答 or a quick action's label. */
+  readonly label: string
+  readonly text: string
+  readonly trigger: string
+  /** Shown only on phone/history (cue state quiet). */
+  readonly quiet: boolean
+}
+
+export type MinuteKind = 'topic' | 'qa' | 'todo'
+
+/** Live minutes item (SPEC §18): `answer` only for qa ('' = 未回答). */
+export interface MinuteRow {
+  id?: number
+  readonly sessionId: string
+  readonly at: number
+  readonly kind: MinuteKind
+  readonly text: string
+  readonly answer: string
+}
+
+export interface UsageRow {
+  /** Local day YYYY-MM-DD. */
+  readonly day: string
+  readonly llmCalls: number
+  readonly costUsd: number | null
+}
+
+/** Older builds wrote zero without pricing, even when a provider could charge (SPEC §12). */
+function withStoredEstimate<T extends SessionRow | UsageRow>(row: T) {
+  const usd = row.costUsd
+  if (usd === null || (Number.isFinite(usd) && usd > 0)) return row
+  return { ...row, costUsd: null }
+}
+
+export const RESTORE_WINDOW_MS = 15 * 60 * 1000
+
+/** Last time the session is known to have been alive: max(last checkpoint, heartbeat) (SPEC §10). */
+export function lastAlive(s: Pick<SessionRow, 'lastActiveAt' | 'aliveAt'>): number {
+  return Math.max(s.lastActiveAt, s.aliveAt ?? Number.NEGATIVE_INFINITY)
+}
+
+export class AppDB extends Dexie {
+  modes!: EntityTable<Mode, 'id'>
+  sessions!: EntityTable<SessionRow, 'id'>
+  segments!: EntityTable<SegmentRow, 'id'>
+  cues!: EntityTable<CueRow, 'id'>
+  usage!: EntityTable<UsageRow, 'day'>
+  minutes!: EntityTable<MinuteRow, 'id'>
+  deletion!: EntityTable<{ scope: 'all'; id: string }, 'scope'>
+
+  constructor(name = 'g2lc') {
+    super(name)
+    this.version(1).stores({
+      modes: 'id, order',
+      sessions: 'id, startedAt, endedAt, modeId',
+      segments: '++id, sessionId, [sessionId+at]',
+      cues: '++id, sessionId, [sessionId+at]',
+      usage: 'day',
+    })
+    this.version(2).stores({ minutes: '++id, sessionId, [sessionId+at]' })
+    this.version(3).stores({ deletion: 'scope' })
+  }
+}
+
+/** Seeds built-in modes once; returns all valid modes sorted by order. Corrupt rows are skipped. */
+export async function loadModes(db: AppDB): Promise<Mode[]> {
+  if ((await db.modes.count()) === 0)
+    await db.transaction('rw', db.modes, async () => {
+      if ((await db.modes.count()) === 0) await db.modes.bulkPut(BUILTIN_MODES.map((m) => ({ ...m })))
+    })
+  const rows = await db.modes.orderBy('order').toArray()
+  return rows.flatMap((r) => {
+    const p = ModeSchema.safeParse(r)
+    return p.success && !isCaptionsOnly(p.data) ? [p.data] : []
+  })
+}
+
+export async function saveMode(db: AppDB, m: Mode): Promise<void> {
+  if (isCaptionsOnly(m)) throw new Error('captions-only is not stored')
+  await db.modes.put(ModeSchema.parse(m))
+}
+
+export async function deleteMode(db: AppDB, id: string): Promise<void> {
+  await db.modes.delete(id)
+}
+
+/** Persist a new order (drag reorder). */
+export async function reorderModes(db: AppDB, ids: readonly string[]): Promise<void> {
+  await db.transaction('rw', db.modes, async () => {
+    for (const [i, id] of ids.entries()) await db.modes.update(id, { order: i })
+  })
+}
+
+/** Whether a session in this mode is persisted at all (SPEC §7, §10). */
+export function persists(m: Mode): boolean {
+  return !isCaptionsOnly(m) && !m.noSave
+}
+
+export async function createSession(db: AppDB, row: SessionRow): Promise<void> {
+  await db.sessions.add(row)
+}
+
+export async function appendSegments(db: AppDB, rows: readonly SegmentRow[], at: number): Promise<void> {
+  const sid = rows[0]?.sessionId
+  if (!sid) return
+  await db.transaction('rw', db.segments, db.sessions, async () => {
+    await db.segments.bulkAdd(rows.map((r) => ({ ...r })))
+    await db.sessions.update(sid, { lastActiveAt: at })
+  })
+}
+
+export async function appendCue(db: AppDB, row: CueRow): Promise<void> {
+  await db.transaction('rw', db.cues, db.sessions, async () => {
+    await db.cues.add({ ...row })
+    await db.sessions.update(row.sessionId, { lastActiveAt: row.at })
+  })
+}
+
+/** Retried cue rows (SPEC §10), in order, in one transaction: all or none land. */
+export async function appendCues(db: AppDB, rows: readonly CueRow[]): Promise<void> {
+  if (rows.length === 0) return
+  await db.transaction('rw', db.cues, db.sessions, async () => {
+    for (const row of rows) await db.cues.add({ ...row })
+    const last = rows[rows.length - 1] as CueRow
+    await db.sessions.update(last.sessionId, { lastActiveAt: Math.max(...rows.map((r) => r.at)) })
+  })
+}
+
+/** Minutes rows (SPEC §18.3), in order, in one transaction: all or none land. */
+export async function appendMinutes(db: AppDB, rows: readonly MinuteRow[]): Promise<void> {
+  if (rows.length === 0) return
+  await db.transaction('rw', db.minutes, async () => {
+    await db.minutes.bulkAdd(rows.map((r) => ({ ...r })))
+  })
+}
+
+/** End catch-up (SPEC §18.2): appended only while the saved row still exists; false = skipped. */
+export async function appendMinutesIfSaved(db: AppDB, rows: readonly MinuteRow[]): Promise<boolean> {
+  const sid = rows[0]?.sessionId
+  if (!sid) return false
+  return db.transaction('rw', db.sessions, db.minutes, async () => {
+    if (!(await db.sessions.get(sid))) return false
+    await db.minutes.bulkAdd(rows.map((r) => ({ ...r })))
+    return true
+  })
+}
+
+export async function checkpoint(
+  db: AppDB,
+  id: string,
+  patch: Pick<SessionRow, 'state' | 'gaps' | 'costUsd' | 'saveIncomplete'>,
+  at: number,
+): Promise<void> {
+  // A queued snapshot can predate a committed reservation. Never restore its count or estimate.
+  const { state, gaps, costUsd, saveIncomplete } = patch
+  await db.sessions.update(id, {
+    state,
+    gaps,
+    lastActiveAt: at,
+    ...(costUsd === null ? { costUsd } : {}),
+    ...(saveIncomplete ? { saveIncomplete: true } : {}),
+  })
+}
+
+/** Heartbeat (SPEC §10): liveness only, no other field touched. */
+export async function heartbeat(db: AppDB, id: string, at: number): Promise<void> {
+  await db.sessions.update(id, { aliveAt: at })
+}
+
+export type FinalizeResult = 'saved' | 'savedWithMinutesJob' | 'deleted' | 'already' | 'missing'
+
+/**
+ * Idempotent by session id (SPEC §10): sets endedAt once; a session with no segments and no cues
+ * is deleted instead of saved.
+ */
+export async function finalizeSession(
+  db: AppDB,
+  id: string,
+  at: number,
+  pendingMinutes?: { limited: boolean; sessionCap: number },
+): Promise<FinalizeResult> {
+  return db.transaction('rw', db.sessions, db.segments, db.cues, async () => {
+    const s = await db.sessions.get(id)
+    if (!s) return 'missing'
+    if (s.endedAt !== null) return 'already'
+    const n =
+      (await db.segments.where('sessionId').equals(id).count()) + (await db.cues.where('sessionId').equals(id).count())
+    if (n === 0) {
+      await db.sessions.delete(id)
+      return 'deleted'
+    }
+    // A live call may have taken the last slot after the snapshot used to plan End.
+    const schedule = pendingMinutes && validCallCount(s.llmCalls) && s.llmCalls < pendingMinutes.sessionCap
+    await db.sessions.update(id, {
+      endedAt: at,
+      ...(schedule ? { costUsd: null } : {}),
+      ...(schedule && pendingMinutes.limited ? { endMinutesLimited: true } : {}),
+    })
+    return schedule ? 'savedWithMinutesJob' : 'saved'
+  })
+}
+
+/**
+ * App start (SPEC §10, owner decision 2026-12-14): a session the user paused (recordingDesired
+ * false) is eligible at any age; one lost while recording only within RESTORE_WINDOW_MS of its
+ * last alive time. Returns the newest eligible unfinished session; every other unfinished one is
+ * finalized at its last alive time.
+ */
+export async function recoverSessions(db: AppDB, now: number): Promise<SessionRow | null> {
+  const open = (await db.sessions.toArray())
+    .filter((s) => s.endedAt === null)
+    .sort((a, b) => lastAlive(b) - lastAlive(a))
+  const eligible = (s: SessionRow) => {
+    if (!s.state.recordingDesired) return true
+    const at = lastAlive(s)
+    return now >= at && now - at <= RESTORE_WINDOW_MS
+  }
+  let offer: SessionRow | null = null
+  for (const s of open) {
+    if (offer === null && eligible(s)) offer = withStoredEstimate(s)
+    else await finalizeSession(db, s.id, lastAlive(s))
+  }
+  return offer
+}
+
+export async function sessionDetail(
+  db: AppDB,
+  id: string,
+): Promise<{ session: SessionRow; segments: SegmentRow[]; cues: CueRow[]; minutes: MinuteRow[] } | null> {
+  const session = await db.sessions.get(id)
+  if (!session) return null
+  const range = [
+    [id, Dexie.minKey],
+    [id, Dexie.maxKey],
+  ] as const
+  const [segments, cues, minutes] = await Promise.all([
+    db.segments
+      .where('[sessionId+at]')
+      .between(...range)
+      .toArray(),
+    db.cues
+      .where('[sessionId+at]')
+      .between(...range)
+      .toArray(),
+    db.minutes
+      .where('[sessionId+at]')
+      .between(...range)
+      .toArray(),
+  ])
+  return { session: withStoredEstimate(session), segments, cues, minutes }
+}
+
+/** Finished sessions, newest first. */
+export async function listSessions(db: AppDB): Promise<SessionRow[]> {
+  return (await db.sessions.orderBy('startedAt').reverse().toArray())
+    .filter((s) => s.endedAt !== null)
+    .map(withStoredEstimate)
+}
+
+export async function deleteSession(db: AppDB, id: string): Promise<void> {
+  await db.transaction('rw', [db.sessions, db.segments, db.cues, db.minutes], async () => {
+    await db.segments.where('sessionId').equals(id).delete()
+    await db.cues.where('sessionId').equals(id).delete()
+    await db.minutes.where('sessionId').equals(id).delete()
+    await db.sessions.delete(id)
+  })
+}
+
+export function localDay(at: number): string {
+  const d = new Date(at)
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
+}
+
+/** A day change or a lowered cap invalidates a pending write. Not a storage failure. */
+class AllowanceChanged extends Error {}
+
+export function validCallCount(count: number): boolean {
+  return Number.isSafeInteger(count) && count >= 0
+}
+
+interface ReservationChecks {
+  readonly validate?: () => void
+  /** Only live AI requests have a session budget. A null id keeps its count in memory. */
+  readonly session?: { id: string | null; calls: number; cap: () => number }
+}
+
+/** Commit all applicable counters together before transport, including across controllers. */
+export async function takeDailyCall(
+  db: AppDB,
+  now: () => number,
+  cap: () => number,
+  signal?: AbortSignal,
+  { validate, session }: ReservationChecks = {},
+): Promise<{ ok: boolean; row: UsageRow; sessionCalls?: number }> {
+  const check = () => {
+    signal?.throwIfAborted()
+    validate?.()
+  }
+  const id = session?.id ?? null
+  const tables = id === null ? [db.usage] : [db.usage, db.sessions]
+  const attempt = () =>
+    db.transaction('rw', tables, async () => {
+      check()
+      const cur = await usageOn(db, now())
+      let calls = session?.calls ?? 0
+      if (session && !validCallCount(session.calls)) throw new Error('Invalid session usage')
+      if (id !== null) {
+        const stored = await db.sessions.get(id)
+        if (!stored || stored.endedAt !== null || !validCallCount(stored.llmCalls))
+          throw new Error('Invalid session usage')
+        calls = Math.max(calls, stored.llmCalls)
+      }
+      check()
+      if (localDay(now()) !== cur.day) throw new AllowanceChanged()
+      if (cur.llmCalls >= cap() || (session && calls >= session.cap()))
+        return { ok: false, row: cur, ...(session && { sessionCalls: calls }) }
+      const row = { ...cur, llmCalls: cur.llmCalls + 1, costUsd: null }
+      await db.usage.put(row)
+      if (id !== null) {
+        const updated = await db.sessions.update(id, { llmCalls: calls + 1, costUsd: null })
+        if (updated !== 1) throw new Error('Missing session')
+      }
+      // Throw inside the transaction so a late cancellation, rollover or lower cap undoes both writes.
+      check()
+      if (localDay(now()) !== row.day || row.llmCalls > cap() || (session && calls >= session.cap()))
+        throw new AllowanceChanged()
+      return { ok: true, row, ...(session && { sessionCalls: calls + 1 }) }
+    })
+  try {
+    return await attempt()
+  } catch (e) {
+    // Retry only the local reservation, once, after the first transaction aborted.
+    if (e instanceof AllowanceChanged) return attempt()
+    throw e
+  }
+}
+
+export async function usageOn(db: AppDB, at: number): Promise<UsageRow> {
+  const day = localDay(at)
+  const row = await db.usage.get(day)
+  if (row === undefined) return { day, llmCalls: 0, costUsd: null }
+  if (row.day !== day || !validCallCount(row.llmCalls)) throw new Error('Invalid daily usage')
+  return withStoredEstimate(row)
+}
+
+/** Display only. Both phone tabs can remain mounted while other callers reserve a slot. */
+export function watchDailyUsage(db: AppDB, now: () => number, update: (row: UsageRow | null | undefined) => void) {
+  let sub: { unsubscribe(): void } | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let day = ''
+  let stopped = false
+  let unavailable = false
+  const restart = () => {
+    if (stopped) return
+    sub?.unsubscribe()
+    clearTimeout(timer)
+    const at = now()
+    const date = new Date(at)
+    day = localDay(at)
+    update(undefined)
+    sub = liveQuery(() => usageOn(db, at).catch(() => null)).subscribe((row) => {
+      if (day !== localDay(now())) return restart()
+      unavailable = row === null
+      update(row)
+    })
+    // Calendar midnight (including 23/25-hour days). A suspended WebView can miss this timer.
+    const midnight = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1)
+    timer = setTimeout(restart, midnight.getTime() - at)
+  }
+  restart()
+  return {
+    refresh: restart,
+    refreshIfNeeded() {
+      if (unavailable || day !== localDay(now())) restart()
+    },
+    dispose() {
+      stopped = true
+      clearTimeout(timer)
+      sub?.unsubscribe()
+    },
+  }
+}
+
+/** Clear local tables and optionally re-seed built-in modes in the same transaction (I-146). */
+export async function deleteAllData(db: AppDB, seed: readonly Mode[] = [], id?: string): Promise<void> {
+  await db.transaction('rw', db.tables, async () => {
+    // A stale retry cannot remove data added after another attempt finished.
+    if ((await db.deletion.get('all'))?.id !== id) throw new Error('deletion changed')
+    await Promise.all([
+      db.deletion.clear(),
+      db.sessions.clear(),
+      db.segments.clear(),
+      db.cues.clear(),
+      db.modes.clear(),
+      db.usage.clear(),
+      db.minutes.clear(),
+    ])
+    if (seed.length > 0) await db.modes.bulkPut([...seed])
+  })
+}
