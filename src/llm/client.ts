@@ -332,17 +332,18 @@ const INTERRUPTED_EVENTS = new Set([
   'response.canceled',
   'response.refusal.delta',
   'response.refusal.done',
-  'response.function_call_arguments.delta',
-  'response.function_call_arguments.done',
-  'response.custom_tool_call_input.delta',
-  'response.custom_tool_call_input.done',
 ])
+
+// Match both output item names and event families, including argument deltas without an item.
+function toolOutput(type: string) {
+  return type.endsWith('_call') || type.includes('_call_') || type.startsWith('mcp_')
+}
 
 const INTERRUPTED_STATUSES = new Set(['failed', 'incomplete', 'cancelled', 'canceled', 'aborted'])
 
 function unfinishedOutput(item: OpenAI.Responses.ResponseOutputItem, final: boolean) {
   // No tools are enabled for these text-only requests.
-  if (item.type.endsWith('_call') || item.type === 'mcp_approval_request') return true
+  if (toolOutput(item.type)) return true
   if (item.type === 'message' && item.content?.some((part) => part.type === 'refusal')) return true
   if (!('status' in item)) return false
   return final ? unfinished(item.status) : item.status != null && INTERRUPTED_STATUSES.has(item.status)
@@ -472,6 +473,7 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
             // Only terminal items have a final status. Added items can still be in progress.
             if (
               INTERRUPTED_EVENTS.has(ev.type) ||
+              toolOutput(ev.type?.split('.')[1] ?? '') ||
               ((ev.type === 'response.content_part.added' || ev.type === 'response.content_part.done') &&
                 ev.part?.type === 'refusal') ||
               (ev.type === 'response.output_item.added' && unfinishedOutput(ev.item, false)) ||

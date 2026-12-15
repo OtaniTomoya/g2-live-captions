@@ -187,7 +187,7 @@ A valid new session uses its own requirements. Translation keeps its own setup e
     Reject explicit interruptions, refusals and non-text tool requests as `invalid`, even after useful text.
     Check the selected Chat choice's finish reason, error and delta fields as for a non-streamed summary.
     For Responses check incomplete or cancelled events, refusal parts, output items and completion metadata.
-    Reject tool calls and approval requests as soon as they appear, even without a terminal event.
+    Reject tool calls, approvals and tool discovery as soon as they appear in an event or item, even without a terminal event.
     Allow ordinary in-progress messages and reasoning.
     Keep server errors for failed streams and allow compatible streams without completion metadata.
     Discard failed output, show the existing failure indication and never save it as a finished answer.
