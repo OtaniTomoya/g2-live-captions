@@ -298,3 +298,13 @@ it('keeps local results and identifies a failed question', async () => {
   expect($('[data-testid=history-results]').textContent).toContain('木曜日')
   expect(top().textContent).not.toContain('private')
 })
+it.each([15000, 16000])('respects the next-turn boundary at %i ms for a normalized natural question', async (delay) => {
+  const { db, abort } = await setup()
+  await db.segments.bulkAdd([
+    { sessionId: 'b', at: 30000, speaker: 'self', text: 'AB12の納期は火曜です' },
+    { sessionId: 'b', at: 30000 + delay, speaker: 'other', text: '木曜に変更しましょう' },
+  ])
+  const { candidates } = await lookup(db, 'ＡＢ１２の納期はいつですか？', abort.signal)
+  expect(candidates).toHaveLength(1)
+  expect(candidates[0]?.following?.text).toBe(delay === 15000 ? '木曜に変更しましょう' : undefined)
+})
