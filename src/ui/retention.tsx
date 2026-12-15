@@ -66,7 +66,7 @@ export function RetentionPage() {
   const { store, nav, overlays } = useEnv()
   const { db } = store
   const [version, retry] = useState(0)
-  const [policy, set] = useState<(Retention & { titles: Map<string, string | undefined> }) | null>()
+  const [policy, set] = useState<(Retention & { titles: Map<string, string | undefined> | null }) | null>()
   const [error, fail] = useState(false)
   const [busy, lock] = useState(false)
   const guard = useRef(false)
@@ -74,7 +74,9 @@ export function RetentionPage() {
     const sub = liveQuery(async () => {
       const saved = await readPolicy(db)
       if (!saved) return null
-      const titles = new Map((await eligible(db, saved.days, Date.now())).map((row) => [row.id, row.title]))
+      const rows = await eligible(db, saved.days, Date.now()).catch(() => null)
+      if (!rows) return { ...saved, titles: null }
+      const titles = new Map(rows.map((row) => [row.id, row.title]))
       return { ...saved, titles, pending: saved.pending.filter((p) => titles.has(p.id)) }
     }).subscribe({
       next: (value) => set(value),
@@ -170,17 +172,23 @@ export function RetentionPage() {
               )
             })}
           </ion-list>
-          <ion-list inset={true}>
-            <ion-item-divider>削除予定　{policy?.pending.length ?? 0}件</ion-item-divider>
-            {policy?.pending.map((p) => (
-              <ion-item key={p.id}>
-                <ion-label style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
-                  {policy.titles.get(p.id) || `${new Date(p.end).toLocaleString('ja-JP')} 終了`}
-                  <p>{new Date(p.since + grace).toLocaleString('ja-JP')} 以降に削除</p>
-                </ion-label>
-              </ion-item>
-            ))}
-          </ion-list>
+          {policy?.titles === null ? (
+            <WarnCard action={<ion-button onClick={() => retry(version + 1)}>再試行</ion-button>}>
+              削除予定を読み込めません。「無期限」に戻すと自動削除を停止できます。
+            </WarnCard>
+          ) : (
+            <ion-list inset={true}>
+              <ion-item-divider>削除予定　{policy?.pending.length ?? 0}件</ion-item-divider>
+              {policy?.pending.map((p) => (
+                <ion-item key={p.id}>
+                  <ion-label style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+                    {policy.titles?.get(p.id) || `${new Date(p.end).toLocaleString('ja-JP')} 終了`}
+                    <p>{new Date(p.since + grace).toLocaleString('ja-JP')} 以降に削除</p>
+                  </ion-label>
+                </ion-item>
+              ))}
+            </ion-list>
+          )}
         </>
       )}
     </Page>

@@ -1349,6 +1349,36 @@ describe('session export (SPEC §11, Q14)', () => {
     expect(disabled($('[data-testid=save-transcript]'))).toBe(false)
   })
 
+  it('defers retention while editing a completed linked task from Home alone', async () => {
+    const { reconcile, grace } = await import('../src/retention')
+    const h = await savedConversation()
+    await h.db.tasks.add({
+      id: 'linked',
+      sessionId: 's1',
+      title: '完了',
+      createdAt: 1,
+      revision: 1,
+      category: '仕事',
+      urgent: false,
+      due: null,
+      status: 'done',
+    })
+    const at = Date.now() - grace
+    await reconcile(h.db, { days: 30, revision: undefined, active: () => true }, () => at)
+    h.env.nav.selectTab('home')
+    await settle()
+    await click($('[data-testid=tasks]'))
+    await ion($('[data-testid=task-filter]'), 'ionChange', { value: 'all' })
+    await vi.waitFor(() => expect($('[data-testid=edit-task]')).toBeTruthy())
+    await click($('[data-testid=edit-task]'))
+    await reconcile(h.db, undefined, () => at + grace)
+    expect(await h.db.sessions.get('s1')).toBeDefined()
+    expect(await h.db.tasks.count()).toBe(1)
+    await click(byText('キャンセル', 'ion-button'))
+    await reconcile(h.db, undefined, () => at + grace)
+    expect(await h.db.sessions.get('s1')).toBeUndefined()
+    expect(await h.db.tasks.count()).toBe(0)
+  })
   it('defers retention while the conversation or its editor is open', async () => {
     const { reconcile, grace } = await import('../src/retention')
     const h = await editor()

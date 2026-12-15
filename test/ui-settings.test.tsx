@@ -1611,3 +1611,21 @@ it('lets the owner disable retention after a failed sweep without retrying it on
   await click($('[data-period="0"]'))
   await vi.waitFor(() => expect($('[data-period="0"]').textContent).toContain('設定中'))
 })
+it('allows cancellation of retention even if reading scheduled conversations fails', async () => {
+  const h = await harness()
+  await settle()
+  await h.db.retention.put({ id: 'local', days: 30, revision: crypto.randomUUID(), pending: [], checked: Date.now() })
+  h.env.nav.selectTab('settings')
+  await settle()
+  const read = vi.spyOn(h.db.sessions, 'where').mockImplementation(() => {
+    throw new Error('disk')
+  })
+  try {
+    await click($('[data-testid=nav-retention]'))
+    await vi.waitFor(() => expect(top().textContent).toContain('削除予定を読み込めません'))
+    await click($('[data-period="0"]'))
+    await vi.waitFor(() => expect($('[data-period="0"]').textContent).toContain('設定中'))
+  } finally {
+    read.mockRestore()
+  }
+})
