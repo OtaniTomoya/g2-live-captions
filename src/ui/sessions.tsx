@@ -11,6 +11,7 @@ import {
 } from '../db'
 import { evValue, Page, StorageWarning, useLocalZone, WarnCard } from './common'
 import { useData, useEnv } from './env'
+import { useFolders } from './folders'
 import {
   cueTag,
   endMinutesNotice,
@@ -33,6 +34,7 @@ export function SessionsPage() {
   const env = useEnv()
   const { sessions } = useData()
   const filters = useSessionFilters()
+  const folders = useFolders(sessions)
   useLayoutEffect(() => {
     if (sessions?.length === 0) filters.setFilter(null)
   }, [sessions])
@@ -52,6 +54,7 @@ export function SessionsPage() {
           <ion-label>履歴を検索</ion-label>
         </ion-item>
       </ion-list>
+      {sessions && folders.controls}
       {sessions === null ? (
         <WarnCard
           action={
@@ -78,7 +81,7 @@ export function SessionsPage() {
           ホームからセッションを始めると、終了後にここに残ります。
         </div>
       ) : (
-        <SessionLibrary sessions={sessions} filters={filters} />
+        <SessionLibrary sessions={folders.rows} filters={filters} folders={folders} />
       )}
     </Page>
   )
@@ -114,7 +117,9 @@ function useSessionFilters() {
 function SessionLibrary({
   sessions,
   filters,
+  folders,
 }: {
+  folders: ReturnType<typeof useFolders>
   sessions: readonly SessionRow[]
   filters: ReturnType<typeof useSessionFilters>
 }) {
@@ -199,17 +204,23 @@ function SessionLibrary({
             autocomplete="off"
             value={query}
             data-testid="session-search"
-            onionInput={(e: Event) => setQuery(evValue(e))}
+            disabled={folders.busy}
+            onionInput={(e: Event) => {
+              folders.clear()
+              setQuery(evValue(e))
+            }}
           />
         </ion-item>
       </ion-list>
       <ion-segment
+        disabled={folders.busy}
         scrollable={true}
         data-testid="mode-filter"
         class="session-filters"
         aria-label="モードで絞り込み"
         value={active === null ? 'all' : `mode:${active}`}
         onionChange={(e: Event) => {
+          folders.clear()
           const value = evValue(e)
           if (value === 'all') setFilter(null)
           else if (value.startsWith('mode:') && modes.has(value.slice(5))) setFilter(value.slice(5))
@@ -232,6 +243,7 @@ function SessionLibrary({
             fill="clear"
             data-testid="clear-search"
             onClick={() => {
+              folders.reset()
               setQuery('')
               setFilter(null)
             }}
@@ -248,11 +260,14 @@ function SessionLibrary({
           {rows.map(({ row: s, date }) => (
             <ion-item
               key={s.id}
-              button={true}
-              detail={true}
+              button={!folders.selection}
+              detail={!folders.selection}
               data-session={s.id}
-              onClick={() => env.nav.push(<SessionDetailPage id={s.id} />)}
+              onClick={() => {
+                if (!folders.selection) env.nav.push(<SessionDetailPage id={s.id} />)
+              }}
             >
+              {folders.selection && folders.checkbox(s, s.title || date)}
               <ion-label>
                 {s.title ? <h2 class="ion-text-wrap session-title">{s.title}</h2> : null}
                 {date}

@@ -1,0 +1,228 @@
+import { useLayoutEffect, useRef, useState } from 'preact/hooks'
+import { type Folder, type FolderChange, folderKey, type SessionRow } from '../db'
+import { evValue, Hint } from './common'
+import { useData, useEnv } from './env'
+
+const messages = {
+  invalid: 'フォルダ名は80文字以内で入力してください。「すべて」「未分類」は使えません。',
+  duplicate: '同じ名前のフォルダがあります。',
+  changed: '会話またはフォルダが変更されました。一覧を確認してください。',
+}
+export function useFolders(sessions: readonly SessionRow[] | null | undefined) {
+  const { store, overlays } = useEnv()
+  const { folders } = useData()
+  const [filter, setFilter] = useState('all')
+  const [draft, setDraft] = useState<{ before: Folder | null; name: string } | null>(null)
+  const [selection, select] = useState<SessionRow[] | null>(null)
+  const [busy, setBusy] = useState(false)
+  const lock = useRef(false)
+  const current = folders.find((f) => f.id === filter)
+  const scope = current?.id ?? (filter === 'none' ? 'none' : 'all')
+  const rows = sessions?.filter((s) => scope === 'all' || (s.folderId ?? 'none') === scope) ?? []
+  useLayoutEffect(() => {
+    if (!sessions) return
+    if (scope !== filter) setFilter(scope)
+    if (
+      selection &&
+      (scope !== filter ||
+        selection.some((old) => !rows.some((row) => row.id === old.id && row.folderId === old.folderId)))
+    )
+      select(null)
+  }, [sessions, filter, scope])
+  async function run(get: () => Promise<FolderChange | null>) {
+    if (lock.current || !store.active()) return
+    lock.current = true
+    setBusy(true)
+    try {
+      const change = await get()
+      if (!change || !store.active()) return
+      const result = await store.changeFolder(change)
+      if (!store.active()) return
+      if (result !== 'saved') {
+        overlays.toast(messages[result], 'danger')
+        if (result === 'changed') select(null)
+        return
+      }
+      setDraft(null)
+      select(null)
+      if (change.type === 'delete') setFilter('all')
+      if (change.type === 'move') overlays.toast(`${change.rows.length}件を移動しました`)
+    } catch {
+      if (store.active()) overlays.toast('フォルダの変更を保存できませんでした。もう一度お試しください。', 'danger')
+    } finally {
+      lock.current = false
+      setBusy(false)
+    }
+  }
+  const move = () =>
+    run(async () => {
+      if (!selection?.length) return null
+      const target = await overlays.choose({
+        header: `${selection.length}件の移動先`,
+        options: [{ text: '未分類', value: 'none' }, ...folders.map((f) => ({ text: f.name, value: f.id }))],
+      })
+      if (!target) return null
+      const destination = folders.find((f) => f.id === target) ?? null
+      if (!destination && target !== 'none') return null
+      return { type: 'move', rows: selection, destination }
+    })
+  const counts = new Map<string, number>()
+  for (const s of sessions ?? []) {
+    const key = s.folderId ?? 'none'
+    counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
+  const controls = (
+    <ion-list inset={true}>
+      <ion-item>
+        <ion-select
+          label="フォルダ"
+          interface="popover"
+          value={scope}
+          disabled={busy || !!draft}
+          data-testid="folder-filter"
+          onionChange={(e: Event) => {
+            if (lock.current || draft) return
+            select(null)
+            setFilter(evValue(e))
+          }}
+        >
+          <ion-select-option value="all">すべて　{sessions?.length ?? 0}件</ion-select-option>
+          <ion-select-option value="none">未分類　{counts.get('none') ?? 0}件</ion-select-option>
+          {folders.map((f) => (
+            <ion-select-option value={f.id} key={f.id}>
+              {f.name}　{counts.get(f.id) ?? 0}件
+            </ion-select-option>
+          ))}
+        </ion-select>
+      </ion-item>
+      {draft ? (
+        <>
+          <ion-item>
+            <ion-input
+              label="フォルダ名"
+              labelPlacement="stacked"
+              data-testid="folder-name"
+              disabled={busy}
+              autocomplete="off"
+              value={draft.name}
+              onionInput={(e: Event) => {
+                if (!lock.current) setDraft({ ...draft, name: evValue(e) })
+              }}
+            />
+          </ion-item>
+          {!folderKey(draft.name) && <Hint>{messages.invalid}</Hint>}
+          <ion-item>
+            <ion-button fill="clear" disabled={busy} onClick={() => setDraft(null)}>
+              キャンセル
+            </ion-button>
+            <ion-button
+              slot="end"
+              data-testid="folder-save"
+              disabled={busy || !folderKey(draft.name)}
+              onClick={() => void run(async () => ({ type: 'save', ...draft }))}
+            >
+              保存
+            </ion-button>
+          </ion-item>
+        </>
+      ) : selection ? (
+        <ion-item>
+          <ion-button fill="clear" disabled={busy} onClick={() => select(null)}>
+            キャンセル
+          </ion-button>
+          <ion-button
+            slot="end"
+            disabled={busy || !selection.length}
+            data-testid="folder-move"
+            onClick={() => void move()}
+          >
+            {selection.length}件を移動
+          </ion-button>
+        </ion-item>
+      ) : (
+        <>
+          <ion-item>
+            <ion-button
+              fill="clear"
+              disabled={busy}
+              data-testid="folder-new"
+              onClick={() => setDraft({ before: null, name: '' })}
+            >
+              フォルダを作成
+            </ion-button>
+            {rows.length > 0 && folders.length > 0 && (
+              <ion-button
+                slot="end"
+                fill="clear"
+                disabled={busy}
+                data-testid="folder-select"
+                onClick={() => select([])}
+              >
+                選択
+              </ion-button>
+            )}
+          </ion-item>
+          {current && (
+            <ion-item>
+              <ion-button
+                fill="clear"
+                disabled={busy}
+                data-testid="folder-rename"
+                onClick={() => setDraft({ before: current, name: current.name })}
+              >
+                名前を変更
+              </ion-button>
+              <ion-button
+                fill="clear"
+                color="danger"
+                slot="end"
+                disabled={busy}
+                data-testid="folder-delete"
+                onClick={() =>
+                  void run(async () =>
+                    (await overlays.confirm({
+                      header: 'フォルダを削除しますか',
+                      message: '中の会話は削除されず、「未分類」に戻ります。',
+                      confirm: '削除',
+                      destructive: true,
+                    }))
+                      ? { type: 'delete', before: current }
+                      : null,
+                  )
+                }
+              >
+                フォルダを削除
+              </ion-button>
+            </ion-item>
+          )}
+        </>
+      )}
+    </ion-list>
+  )
+  return {
+    controls,
+    rows,
+    scope,
+    busy,
+    selection,
+    clear: () => select(null),
+    reset: () => {
+      setFilter('all')
+      select(null)
+    },
+    checkbox: (s: SessionRow, label: string) => (
+      <ion-checkbox
+        slot="start"
+        aria-label={label}
+        data-pick={s.id}
+        checked={selection?.some((r) => r.id === s.id) ?? false}
+        disabled={busy}
+        onionChange={(e: CustomEvent<{ checked: boolean }>) => {
+          if (lock.current) return
+          const checked = e.detail.checked
+          select((old) => old && [...old.filter((row) => row.id !== s.id), ...(checked ? [s] : [])])
+        }}
+      />
+    ),
+  }
+}

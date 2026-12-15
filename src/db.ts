@@ -28,6 +28,7 @@ export interface SessionRow {
   readonly id: string
   readonly modeId: string
   readonly modeName: string
+  readonly folderId?: string
   readonly title?: string
   readonly startedAt: number
   /** null = unfinished (live, paused or interrupted). */
@@ -102,6 +103,7 @@ export function lastAlive(s: Pick<SessionRow, 'lastActiveAt' | 'aliveAt'>): numb
 }
 
 export class AppDB extends Dexie {
+  folders!: EntityTable<Folder, 'id'>
   modes!: EntityTable<Mode, 'id'>
   sessions!: EntityTable<SessionRow, 'id'>
   segments!: EntityTable<SegmentRow, 'id'>
@@ -121,6 +123,7 @@ export class AppDB extends Dexie {
     })
     this.version(2).stores({ minutes: '++id, sessionId, [sessionId+at]' })
     this.version(3).stores({ deletion: 'scope' })
+    this.version(4).stores({ folders: 'id, &key', sessions: 'id, startedAt, endedAt, modeId, folderId' })
   }
 }
 
@@ -479,6 +482,7 @@ export async function deleteAllData(db: AppDB, seed: readonly Mode[] = [], id?: 
     await Promise.all([
       db.deletion.clear(),
       db.sessions.clear(),
+      db.folders.clear(),
       db.segments.clear(),
       db.cues.clear(),
       db.modes.clear(),
@@ -486,5 +490,54 @@ export async function deleteAllData(db: AppDB, seed: readonly Mode[] = [], id?: 
       db.minutes.clear(),
     ])
     if (seed.length > 0) await db.modes.bulkPut([...seed])
+  })
+}
+
+export interface Folder {
+  readonly id: string
+  readonly name: string
+  readonly key: string
+}
+export type FolderChange =
+  | { type: 'save'; before: Folder | null; name: string }
+  | { type: 'delete'; before: Folder }
+  | { type: 'move'; destination: Folder | null; rows: readonly Pick<SessionRow, 'id' | 'folderId'>[] }
+
+export function folderKey(name: string) {
+  const key = name.normalize('NFKC').trim().toLowerCase()
+  return validSessionTitle(name.trim()) && key !== 'すべて' && key !== '未分類' ? key : ''
+}
+
+export async function changeFolder(
+  db: AppDB,
+  change: FolderChange,
+  active: () => boolean,
+): Promise<'invalid' | 'duplicate' | 'changed' | 'saved'> {
+  return db.transaction('rw', [db.folders, db.sessions, db.deletion], async () => {
+    const folder = change.type === 'move' ? change.destination : change.before
+    if ((await db.deletion.get('all')) || !active()) return 'changed'
+    if (folder && (await db.folders.get(folder.id))?.name !== folder.name) return 'changed'
+    if (change.type === 'save') {
+      const name = change.name.trim()
+      const key = folderKey(name)
+      if (!key) return 'invalid'
+      const existing = await db.folders.where('key').equals(key).first()
+      if (existing && existing.id !== folder?.id) return 'duplicate'
+      if (!active()) return 'changed'
+      if (folder) await db.folders.update(folder.id, { name, key })
+      else await db.folders.add({ id: crypto.randomUUID(), name, key })
+    } else if (change.type === 'delete') {
+      if (!active()) return 'changed'
+      await db.sessions.where('folderId').equals(change.before.id).modify({ folderId: undefined })
+      await db.folders.delete(change.before.id)
+    } else {
+      const ids = change.rows.map((row) => row.id)
+      if (!ids.length || new Set(ids).size !== ids.length) return 'changed'
+      const rows = await db.sessions.bulkGet(ids)
+      if (!active() || rows.some((row, i) => !row || row.endedAt === null || row.folderId !== change.rows[i]?.folderId))
+        return 'changed'
+      await db.sessions.bulkUpdate(ids.map((key) => ({ key, changes: { folderId: folder?.id } })))
+    }
+    return 'saved'
   })
 }
