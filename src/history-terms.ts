@@ -16,12 +16,16 @@ export const termsInstruction = `日本語の履歴検索のための語だけ�
 anchors は質問中の人名（敬称込み）、案件、識別子など、全て一致すべき具体的な語をそのまま1〜6個。助詞、一般的な動詞、疑問語だけを使わず、絞れない場合は空配列。
 expressions は1つ以上一致すればよい表現を最大16個。元の表現、言い換え、暗黙の引き受け、後日の訂正・保留・撤回の言い方も含めてください。必要なければ空配列。各語64文字以内。例「風鈴展の原稿の納期は？」なら {"anchors":["風鈴展","原稿"],"expressions":["納期","締め切り","締切","までに","変更","延期","保留"]}。「森さんに何を約束した？」なら森さんを必須にし、お送りします、担当します、見直し、取り消し等も探す。依頼への短い応答が必要な場合は依頼の言い方も探す。`
 
-const normalized = (s: string) =>
+export const normalizeHistory = (s: string) =>
   s
     .normalize('NFKC')
     .toLowerCase()
-    .replace(/([\p{sc=Han}\p{sc=Katakana}々ー])[ \t]+(?=[\p{L}々ー]+[ \t]*(?:さん|様|君|氏|ちゃん|先生))/gu, '$1')
-    .replace(/[ \t]+(?=さん|様|君|氏|ちゃん|先生)/gu, '')
+    .replace(/\s+/gu, ' ')
+    .replace(
+      /([\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}]) (?=[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}a-z0-9])/gu,
+      '$1',
+    )
+    .replace(/([a-z0-9]) (?=[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}])/gu, '$1')
 const generic = new Set(
   '明日 昨日 今日 会議 約束 件 予定 来週 今週 先週 か は を に の が と で て た だ 何 どれ これ それ こと ある いる い し な っ さん 様 いつ です ます どこ 誰 なに について 教え ください こと した する どう 何を 何が 何か'.split(
     ' ',
@@ -41,10 +45,10 @@ export function historyMatcher(question: string, terms: HistoryTerms) {
       return false
     }
   }
-  const q = normalized(question)
+  const q = normalizeHistory(question)
   const original = boundaries(q)
   const { anchors, expressions } = historyTermsSchema.parse(terms)
-  const supplied = anchors.map(normalized)
+  const supplied = anchors.map(normalizeHistory)
   const specific = (a: string) => [...segmenter.segment(a)].some((p) => p.isWordLike && !generic.has(p.segment))
   const required = supplied.filter(specific)
   if (!supplied.every(original) || !required.some((a) => Array.from(a).length >= 2)) throw new RangeError()
@@ -62,15 +66,15 @@ export function historyMatcher(question: string, terms: HistoryTerms) {
   }
   const identifiers = (s: string) => s.match(/[a-z0-9]+(?:[-_][a-z0-9]+)*/gu) ?? []
   const codes = identifiers(q).filter((id) => /[a-z]/u.test(id) && /[0-9]/u.test(id))
-  const related = expressions.map(normalized)
+  const related = expressions.map(normalizeHistory)
   return (value: string, reply?: string, direct = false) => {
-    const text = normalized(value)
+    const text = normalizeHistory(value)
     if (!required.every((a) => text.includes(a))) return false
     if (codes.length) {
       const actual = new Set(identifiers(text))
       if (!codes.every((id) => actual.has(id))) return false
     }
-    const response = normalized(reply ?? '')
+    const response = normalizeHistory(reply ?? '')
     return (
       required.every(boundaries(text)) &&
       (direct || !related.length || related.some((t) => text.includes(t) || response.includes(t)))

@@ -2,7 +2,7 @@ import Dexie, { type EntityTable } from 'dexie'
 import { RECAP_MARK } from './cues/prompts'
 import type { AppDB, CueRow, MinuteRow, SegmentRow, SessionRow } from './db'
 import { participantLabel } from './db'
-import { type HistoryTerms, historyMatcher } from './history-terms'
+import { type HistoryTerms, historyMatcher, normalizeHistory as normalize } from './history-terms'
 import { reconcile } from './retention'
 import { statusText, type TaskRow } from './tasks'
 
@@ -29,16 +29,6 @@ export interface Passage {
   following?: Pick<Passage, 'text' | 'at' | 'label' | 'role'>
 }
 
-const normalize = (s: string) =>
-  s
-    .normalize('NFKC')
-    .toLowerCase()
-    .replace(/\s+/gu, ' ')
-    .replace(
-      /([\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}]) (?=[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}a-z0-9])/gu,
-      '$1',
-    )
-    .replace(/([a-z0-9]) (?=[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}])/gu, '$1')
 const summaryParts = (s: SessionRow) => s.state.summary.split(`\n${RECAP_MARK}\n`)
 
 const skip = new Set(
@@ -342,12 +332,23 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal, term
         const rank = following && matches?.(request, following.text) ? 1 : score(row.text, true)
         const pair = next ? `${row.text}\n${next.text}` : ''
         const combined = next ? score(pair, true) : 0
+        // A reply can be the only matching expression. Keep the first two request
+        // lines together even if all anchors already occur in the first line.
+        const pendingReply =
+          matches &&
+          !covered &&
+          next &&
+          rank > 0 &&
+          rank < 0.95 &&
+          combined === rank &&
+          score(next.text, true) < rank &&
+          matches(row.text, undefined, true)
         if (
           next &&
           combined &&
           (!matches && score(pair)
             ? combined > score(row.text) && combined > score(next.text)
-            : combined > rank && combined > score(next.text, true))
+            : pendingReply || (combined > rank && combined > score(next.text, true)))
         ) {
           // The second pair begins on the last final of the first one.
           if (

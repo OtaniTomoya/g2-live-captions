@@ -683,34 +683,36 @@ it('does not restart after a glasses exit between expansion and selection', asyn
   expect(top().textContent).not.toContain('木曜日')
 })
 
-it.each(['', '来週までにできますか。'])(
-  'checks a split request and trailing context %s against its reply',
-  async (extra) => {
-    const h = await setup()
-    await h.db.sessions.add(session('c'))
-    await h.db.segments.bulkAdd([
-      { sessionId: 'c', at: 1, text: '秋祭りの', speaker: 'other' },
-      { sessionId: 'c', at: 2, text: '資料作りをお願いします。', speaker: 'other' },
-      ...(extra ? [{ sessionId: 'c', at: 3, text: extra, speaker: 'other' as const }] : []),
-      { sessionId: 'c', at: 4, text: 'それ、やっときます。', speaker: 'self' },
-    ])
-    h.transport.replies.push(
-      JSON.stringify({ anchors: ['秋祭り', '資料作り'], expressions: ['やっときます'] }),
-      '{"sources":[1]}',
-    )
-    await expanded(h, '秋祭りの資料作りを引き受けた？')
-    expect(h.transport.calls).toHaveLength(2)
-    expect(JSON.parse(h.transport.calls[1]!.user).passages).toEqual([
-      {
-        id: 1,
-        speaker: 'other',
-        replySpeaker: 'self',
-        text: ['秋祭りの', '資料作りをお願いします。', extra].filter(Boolean).join('\n'),
-        reply: 'それ、やっときます。',
-      },
-    ])
-  },
-)
+it.each([
+  ['秋祭りの', '資料作りをお願いします。', ''],
+  ['秋祭りの', '資料作りをお願いします。', '来週までにできますか。'],
+  ['秋祭りの資料作りを', 'お願いします。', '来週までにできますか。'],
+  ['秋祭りの資料 作りを', 'お願いします。', '来週までにできますか。'],
+])('checks a split request %s %s and trailing context %s against its reply', async (first, second, extra) => {
+  const h = await setup()
+  await h.db.sessions.add(session('c'))
+  await h.db.segments.bulkAdd([
+    { sessionId: 'c', at: 1, text: first, speaker: 'other' },
+    { sessionId: 'c', at: 2, text: second, speaker: 'other' },
+    ...(extra ? [{ sessionId: 'c', at: 3, text: extra, speaker: 'other' as const }] : []),
+    { sessionId: 'c', at: 4, text: 'それ、やっときます。', speaker: 'self' },
+  ])
+  h.transport.replies.push(
+    JSON.stringify({ anchors: ['秋祭り', '資料作り'], expressions: ['やっときます'] }),
+    '{"sources":[1]}',
+  )
+  await expanded(h, '秋祭りの資料作りを引き受けた？')
+  expect(h.transport.calls).toHaveLength(2)
+  expect(JSON.parse(h.transport.calls[1]!.user).passages).toEqual([
+    {
+      id: 1,
+      speaker: 'other',
+      replySpeaker: 'self',
+      text: [first, second, extra].filter(Boolean).join('\n'),
+      reply: 'それ、やっときます。',
+    },
+  ])
+})
 
 it('retains direct matches when the model leaves out the original expression', async () => {
   const h = await setup()
@@ -751,6 +753,10 @@ it('does not infer a change of speaker when an assignment is incomplete', async 
 })
 
 it.each([
+  ['山田ゆかりさんの原稿', '鈴木ゆかりさんの原稿', ['原稿'], false],
+  ['昨日山田さんの原稿', '山田さんの原稿', ['原稿'], true],
+  ['先週佐藤さんの原稿', '佐藤さんの原稿', ['原稿'], true],
+  ['資料作りの依頼', '資料 作りの依頼', ['資料作り'], true],
   ['昨日田中さんの原稿', '田中さんの原稿', ['原稿'], true],
   ['明日森さんの原稿', '森さんの原稿', ['原稿'], true],
   ['顧客氏名の変更', '顧客氏名の変更', ['変更'], true],
