@@ -409,6 +409,13 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
     const { r, origin, key } = res
     const rate = priceFor(settings, r)
     let amount: number | null = null
+    let standardTier = true
+    function observeTier(raw: unknown) {
+      if (raw && typeof raw === 'object' && 'service_tier' in raw) {
+        const tier = raw.service_tier
+        if (tier != null && tier !== 'default' && tier !== 'standard') standardTier = false
+      }
+    }
     const report = (raw: unknown) => {
       amount = estimateUsd(rate, r.apiStyle, raw)
     }
@@ -492,6 +499,8 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
           stream,
           signal,
           (ev) => {
+            amount = null
+            if ('response' in ev) observeTier(ev.response)
             if (ev.type === 'response.output_text.delta') return ev.delta
             if (ev.type === 'error' || ev.type === 'response.failed') throw new LlmError('server')
             // Only terminal items have a final status. Added items can still be in progress.
@@ -562,7 +571,9 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
         stream,
         signal,
         (c) => {
-          if (c.usage != null) report(c)
+          amount = null
+          observeTier(c)
+          if (c.usage != null && (c.choices.length === 0 || c.choices[0]?.finish_reason === 'stop')) report(c)
           const choice = c.choices[0]
           if (
             choice &&
@@ -574,11 +585,12 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
         onText,
       )
     } catch (e) {
+      if (onText !== null) amount = null
       throw classify(e, user, dl.signal)
     } finally {
       timers.clearTimeout(timer)
       // Accounting cannot fail or delay a reply. An unsettled reservation remains visibly unpriced.
-      if (amount !== null && call.receipt?.settle) void call.receipt.settle(amount).catch(() => {})
+      if (standardTier && amount !== null && call.receipt?.settle) void call.receipt.settle(amount).catch(() => {})
     }
   }
 

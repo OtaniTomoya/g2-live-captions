@@ -1496,3 +1496,19 @@ it('saves, validates and removes per-model rates without storing a key in them',
   await click($('[data-testid="reset-price"]'))
   expect(h.store.get().settings.rates).toEqual([])
 })
+it('distinguishes same-label models and reopens small decimal prices for editing', async () => {
+  const s = configured()
+  const r = activeLlm(s)!
+  const h = await harness({
+    ...s,
+    llmProviders: [r, { ...r, id: 'second' }],
+    rates: [{ recordId: r.id, model: r.model, baseUrl: r.endpoint.baseUrl, input: 0.0000001, output: 1, cached: null }],
+  })
+  h.env.nav.selectTab('settings')
+  await settle()
+  await click($('[data-testid="nav-caps"]'))
+  await click($('[data-testid="nav-prices"]'))
+  expect.soft(top().textContent).toContain('接続先1')
+  expect.soft(top().textContent).toContain('接続先2')
+  expect(disabled($('[data-testid="save-price"]'))).toBe(false)
+})

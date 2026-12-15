@@ -30,7 +30,8 @@ export function PricesPage() {
 const amount = z
   .string()
   .trim()
-  .regex(/^(?:\d+(?:\.\d*)?|\.\d+)$/)
+  .regex(/^(?:\d+(?:\.\d*)?|\.\d+)(?:e-\d+)?$/)
+  .refine((v) => Number(v) > 0 || !/[1-9]/.test(v.split('e')[0] ?? ''))
   .transform(Number)
 const inputs = z.object({
   input: amount,
@@ -77,7 +78,7 @@ function PriceEditor({ id, record: r }: { id: string; record: LlmRecord }) {
     <ion-list inset={true}>
       <ion-item>
         <ion-label style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
-          {r.label}　{r.model}
+          接続先{settings.llmProviders.findIndex((x) => x.id === r.id) + 1}　{r.label}　{r.model}
           <p>{current?.manual ? '指定した単価' : current ? '標準単価' : '単価不明'}</p>
         </ion-label>
       </ion-item>

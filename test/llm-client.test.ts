@@ -1080,3 +1080,37 @@ it('retains the effective model rate through an effort retry, even when rates ch
   expect(f.calls()).toBe(2)
   expect(settle).toHaveBeenCalledExactlyOnceWith(0.002)
 })
+
+it.each(['early', 'priority', 'aborted', 'unterminated', 'responses'] as const)(
+  'does not settle %s usage as a final standard-rate stream',
+  async (kind) => {
+    const usage = { prompt_tokens: 10, completion_tokens: 1 }
+    const bill = { usage, choices: [] }
+    const events = {
+      early: [{ ...chunk('A'), usage }, chunk('B')],
+      priority: [{ ...chunk('A'), service_tier: 'priority' }, bill],
+      aborted: [chunk('A'), bill, { choices: [{ finish_reason: 'length', delta: {} }] }],
+      unterminated: [{ ...chunk('A'), usage }],
+      responses: [
+        { type: 'response.created', response: { service_tier: 'flex' } },
+        { type: 'response.output_text.delta', delta: 'A' },
+        { type: 'response.completed', response: { usage: { input_tokens: 10, output_tokens: 1 } } },
+      ],
+    }
+    const f = fakeFetch(() => sse(events[kind]))
+    const t = createLlmTransport(
+      () =>
+        settingsWith({
+          presetId: 'openai',
+          model: 'gpt-4.1-mini',
+          apiStyle: kind === 'responses' ? 'responses' : 'chat',
+        }),
+      { fetch: f.fn },
+    )
+    const settle = vi.fn(async () => {})
+    const result = t.stream({ ...textCall, receipt: { settle } }, never(), () => {})
+    if (kind === 'aborted') await expect(result).rejects.toMatchObject({ reason: 'invalid' })
+    else expect(await result).toBe(kind === 'early' ? 'AB' : 'A')
+    expect(settle).not.toHaveBeenCalled()
+  },
+)
