@@ -1482,6 +1482,82 @@ describe('session export (SPEC §11, Q14)', () => {
       expect(writeText.mock.calls[1]?.[0]).toContain('要約例')
     },
   )
+  it.each(['failed', 'loading', 'missing', 'empty'])(
+    'allows confirmed release without a readable conversation: %s',
+    async (state) => {
+      const h = await openDetail()
+      const pending = pause()
+      const loading = pause()
+      setNav('share', undefined)
+      setNav('clipboard', { writeText: () => pending.wait })
+      await click($('[data-testid=export]'))
+      try {
+        if (state === 'failed' || state === 'loading') {
+          const get = vi.spyOn(h.db.sessions, 'get').mockRejectedValueOnce(new Error('private'))
+          await h.db.minutes.add({ sessionId: 's1', at: 1800, kind: 'topic', text: '図書館', answer: '' })
+          await vi.waitFor(expectReadError)
+          if (state === 'loading')
+            vi.spyOn(storage, 'sessionDetail').mockImplementationOnce(() => loading.wait.then(() => null))
+          else get.mockRejectedValueOnce(new Error('private'))
+          await click($('[data-testid=detail-retry]'))
+          if (state === 'failed') await vi.waitFor(expectReadError)
+          else expect(top().textContent).toContain('読み込んでいます')
+        } else {
+          await h.store.deleteSession('s1')
+          await vi.waitFor(() => expect(top().textContent).toContain('見つかりません'))
+          if (state === 'empty') {
+            h.env.nav.pop()
+            await vi.waitFor(() => expect($('[data-testid=sessions-empty]')).toBeTruthy())
+          }
+        }
+        expect(top().textContent).toContain('コピー中です')
+        const stop = () => click($('[data-testid=release-export]'))
+        h.overlays.confirmAnswers.push(false, true)
+        await stop()
+        expect(top().querySelectorAll('[data-testid=release-export]')).toHaveLength(1)
+        await stop()
+        expect(top().querySelector('[data-testid=release-export]')).toBeNull()
+      } finally {
+        loading.release()
+        pending.release()
+        await settle()
+      }
+      expect(h.overlays.toasts).toHaveLength(0)
+    },
+  )
+  it('guards repeated release taps, rejected confirmation and a newer export', async () => {
+    const h = await openDetail()
+    const first = pause(),
+      second = pause(),
+      dialog = pause()
+    const confirm = vi
+      .spyOn(h.overlays, 'confirm')
+      .mockRejectedValueOnce(new Error('private'))
+      .mockReturnValueOnce(dialog.wait.then(() => true))
+    setNav('share', undefined)
+    setNav('clipboard', { writeText: vi.fn().mockReturnValueOnce(first.wait).mockReturnValueOnce(second.wait) })
+    const send = () => click($('[data-testid=export]'))
+    const stop = () => click($('[data-testid=release-export]'))
+    try {
+      await send()
+      await stop()
+      expect(h.overlays.toasts.at(-1)?.message).toBe('待機の解除を確認できませんでした。もう一度お試しください。')
+      await stop()
+      await stop()
+      expect(confirm).toHaveBeenCalledTimes(2)
+      first.release()
+      await settle()
+      await send()
+      dialog.release()
+      await settle()
+      expect($('[data-testid=release-export]')).toBeTruthy()
+    } finally {
+      first.release()
+      second.release()
+      dialog.release()
+      await settle()
+    }
+  })
   it('serializes clipboard writes across reopened pages and suppresses stale success', async () => {
     const h = await openDetail()
     const { wait, release } = pause()

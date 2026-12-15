@@ -37,6 +37,7 @@ export function SessionsPage() {
   const { sessions } = useData()
   const filters = useSessionFilters()
   const folders = useFolders(sessions)
+  const { recovery } = useExportRecovery()
   useLayoutEffect(() => {
     if (sessions?.length === 0) filters.setFilter(null)
   }, [sessions])
@@ -46,6 +47,7 @@ export function SessionsPage() {
   return (
     <Page title="会話" large={true}>
       <StorageWarning />
+      {recovery}
       <ion-list inset={true}>
         <ion-item
           button={true}
@@ -435,6 +437,57 @@ const exportProgress = {
   share: '共有中です。端末から応答が戻らない場合は、共有先を確認してから待機を解除してください。',
 }
 
+function useExportRecovery() {
+  const env = useEnv()
+  const job = useSyncExternalStore(subscribeExport, currentExport)
+  const confirming = useRef(false)
+  const mounted = useRef(true)
+  useLayoutEffect(
+    () => () => {
+      mounted.current = false
+    },
+    [],
+  )
+  const stopWaiting = async () => {
+    if (!job || job !== exportJob || confirming.current) return
+    confirming.current = true
+    try {
+      const ok = await env.overlays.confirm({
+        header: '書き出しの待機を解除しますか',
+        message:
+          job.phase === 'choose'
+            ? '選択中の書き出しを中止します。'
+            : '端末の処理は止まりません。再度書き出すと二重に共有されたり、遅れてコピー内容が上書きされたりする可能性があります。',
+        confirm: '待機を解除',
+        destructive: true,
+      })
+      if (ok && mounted.current && env.store.active() && exportJob === job) publishExport(null)
+    } catch {
+      if (mounted.current && env.store.active() && exportJob === job)
+        env.overlays.toast('待機の解除を確認できませんでした。もう一度お試しください。', 'danger')
+    } finally {
+      confirming.current = false
+    }
+  }
+  return {
+    exporting: !!job,
+    recovery: (
+      <>
+        <div role="status" aria-atomic="true">
+          {job && <div class="hint">{exportProgress[job.phase]}</div>}
+        </div>
+        {job && (
+          <ion-item>
+            <ion-button data-testid="release-export" fill="clear" onClick={stopWaiting}>
+              待機を解除
+            </ion-button>
+          </ion-item>
+        )}
+      </>
+    ),
+  }
+}
+
 export function SessionDetailPage({ id }: { id: string }) {
   const env = useEnv()
   const dates = useSessionDates()
@@ -447,8 +500,7 @@ export function SessionDetailPage({ id }: { id: string }) {
   }, [page])
   const { view, retry } = useSessionDetail(id)
   const [cueRead, setCueRead] = useState<Read | null>(null)
-  const job = useSyncExternalStore(subscribeExport, currentExport)
-  const exporting = !!job
+  const { recovery, exporting } = useExportRecovery()
   const available = typeof view !== 'string' && view.detail.cues.some(hasCueText) ? view.read : null
   useLayoutEffect(() => {
     if (!available) setCueRead(null)
@@ -458,6 +510,7 @@ export function SessionDetailPage({ id }: { id: string }) {
   if (typeof view === 'string' || view.detail.session.id !== id)
     return (
       <Page title="会話" back={true}>
+        {recovery}
         {view === 'failed' ? (
           <WarnCard
             action={
@@ -480,19 +533,6 @@ export function SessionDetailPage({ id }: { id: string }) {
   const support = s.state.ai?.showSupport !== false || cues.length > 0
   const minutesVisible = s.state.ai?.showMinutes !== false || minutes.length > 0
 
-  const stopWaiting = async () => {
-    if (!job || job !== exportJob) return
-    const ok = await env.overlays.confirm({
-      header: '書き出しの待機を解除しますか',
-      message:
-        job.phase === 'choose'
-          ? '選択中の書き出しを中止します。'
-          : '端末の処理は止まりません。再度書き出すと二重に共有されたり、遅れてコピー内容が上書きされたりする可能性があります。',
-      confirm: '待機を解除',
-      destructive: true,
-    })
-    if (ok && page.mounted && env.store.active() && exportJob === job) publishExport(null)
-  }
   const canNotify = (token: symbol) =>
     exportJob?.token === token && page.mounted && env.store.active() && env.nav.current() === 'sessions'
   const exportText = async () => {
@@ -586,16 +626,7 @@ export function SessionDetailPage({ id }: { id: string }) {
     >
       <ion-list inset={true}>
         <SessionTitle session={s} read={read} />
-        <div role="status" aria-atomic="true">
-          {job && <div class="hint">{exportProgress[job.phase]}</div>}
-        </div>
-        {job && (
-          <ion-item>
-            <ion-button data-testid="release-export" fill="clear" onClick={stopWaiting}>
-              待機を解除
-            </ion-button>
-          </ion-item>
-        )}
+        {recovery}
         {available && (
           <ion-item>
             <ion-toggle
