@@ -429,6 +429,7 @@ it('keeps anonymous roster order in saved drafts too', async () => {
   for (const c of transport.calls) {
     expect(c.system).toContain('P番号は画面の話者番号')
     expect(c.system).toContain('下書き本文に話者番号や内部記号を書かない')
+    expect(c.system).toContain('確定した行動と期限は担当者を補わず残す')
     expect(c.system).not.toContain('本文ではP2は話者2')
     expect(JSON.parse(c.user).speech[0].speaker).toBe('P3')
     expect(c.user).not.toContain('同名')

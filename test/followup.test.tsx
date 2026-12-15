@@ -289,3 +289,26 @@ it.each(['frozen', 'elapsed'])('rejects a stale reply with a %s timer after a cl
     wall.mockRestore()
   }
 })
+it('keeps live speaker codes out of drafts without assuming a phone roster', async () => {
+  const { deps, transport } = await setup()
+  transport.replies.push(reply(), verdict('supported'))
+  const result = await makeDraft(
+    deps,
+    {
+      rows: [{ sessionId: 'live', id: 1, text: '木曜', at: 10, speaker: 'self' }],
+      active: () => true,
+      remaining: () => 2,
+      reserve: async () => null,
+    },
+    new AbortController().signal,
+    () => {},
+  )
+  expect(result.draft?.body).toContain('木曜日です。')
+  expect(transport.calls).toHaveLength(2)
+  for (const c of transport.calls) {
+    expect(c.system).not.toContain('画面の話者番号')
+    expect(c.system).toContain('下書き本文に話者番号や内部記号を書かない')
+  }
+  expect(transport.calls[1]!.system).toContain('話者を識別する記号を本文で人の呼称として使った場合はconflict')
+  expect(transport.calls[1]!.system).toContain('相手先')
+})
