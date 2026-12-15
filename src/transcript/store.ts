@@ -10,6 +10,7 @@ import type { SegmentRow, Speaker } from '../db'
  */
 
 export interface Segment {
+  readonly continuation?: boolean | undefined
   /** Monotonic within the session; survives toJSON/fromJSON. */
   readonly id: number
   readonly text: string
@@ -90,6 +91,7 @@ export function splitSentences(text: string): string[] {
 }
 
 const SegmentSchema = z.object({
+  continuation: z.boolean().optional(),
   id: z.number().int().positive(),
   text: z.string(),
   speaker: z.enum(['self', 'other', 'unknown']),
@@ -146,6 +148,7 @@ export class TranscriptStore {
     const added = splitLong(t, this.limits.maxSegmentChars).map(
       (c, i): Segment => ({
         id: this.nextId++,
+        ...(i > 0 && { continuation: true }),
         text: c.text,
         speaker,
         startMs: msAt(c.from),

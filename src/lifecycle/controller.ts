@@ -214,6 +214,7 @@ function startUse(mode: Mode, ai: ConversationAI) {
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
 interface Run {
+  draftAfter?: number
   followup?: DraftState | undefined
   readonly id: string
   readonly mode: Mode
@@ -605,7 +606,9 @@ export class LifecycleController implements AppController {
     const saving =
       this.d.savingMic?.() && (!this.run || this.run.phase === 'paused' || this.run.phase === 'interrupted')
     this.lens.setStatus(
-      status?.text ?? (saving ? glassesRefusal(REFUSAL.micSaving) : null),
+      this.run?.followup?.busy && this.run.phase === 'live' && (!status || status.text === STATUS_TEXT.listening)
+        ? [status?.text, '下書きを作成中'].filter(Boolean).join('　')
+        : (status?.text ?? (saving ? glassesRefusal(REFUSAL.micSaving) : null)),
       blocked ? 'blocked' : limited ? 'limited' : null,
     )
     this.state = {
@@ -993,6 +996,7 @@ export class LifecycleController implements AppController {
     const gen = ++this.runGen
     this.awaitingPage = true
     if (run.interruptedAt !== null) this.markGap(run, run.interruptedAt, this.now())
+    run.draftAfter = run.transcript.lastId
     if (run.restored) run.mic = from === 'glasses' ? 'glasses' : this.d.getSettings().mic
     run.interruptedAt = null
     run.recordingDesired = true
@@ -1793,7 +1797,7 @@ export class LifecycleController implements AppController {
           this.runQuickAction(e.id)
           return
         case 'liveDraft':
-          await this.liveDraft()
+          await this.liveDraft(false, true)
           return
         case 'runSummary':
           this.runSummary()
@@ -1869,7 +1873,7 @@ export class LifecycleController implements AppController {
       this.drafting = null
     }
   }
-  async liveDraft(regenerate = false) {
+  async liveDraft(regenerate = false, fromGlasses = false) {
     const run = this.run
     if (!run || run.phase !== 'live' || !run.ai.showSupport || isCaptionsOnly(run.mode) || this.disposed) return
     const show = (text: string) =>
@@ -1881,12 +1885,25 @@ export class LifecycleController implements AppController {
         trigger: '',
         streaming: false,
       })
-    if (this.drafting || this.startHolds) {
-      show('作成中の処理があります')
-      return
-    }
-    const rows = recentSpeech(run.transcript, run.id, run.gaps.at(-1)?.to)
     const draft = run.followup?.draft
+    const refuse = (message: string) => {
+      if (!run.followup?.busy) {
+        run.followup = { busy: false, message, spent: 0, total: 0, draft }
+        this.changed()
+      }
+      show(message)
+    }
+    if (this.drafting || this.startHolds) return refuse('作成中の処理があります。')
+    const gapEnd = run.gaps.at(-1)?.to
+    const rows = recentSpeech(run.transcript, run.id, gapEnd, run.draftAfter)
+    if (!rows.length) {
+      const last = run.transcript.all().at(-1)
+      const over =
+        last &&
+        last.at > (gapEnd ?? -Infinity) &&
+        last.id > Math.max(run.draftAfter ?? 0, run.transcript.gapList.at(-1)?.afterId ?? 0)
+      return refuse(over ? '直近の発言が長いため、次の発言後にお試しください。' : '新しい確定発言がありません。')
+    }
     if (!regenerate && draft && draft.through === rows.at(-1)?.at) {
       show('作成済みです。スマホで確認')
       return
@@ -1903,7 +1920,7 @@ export class LifecycleController implements AppController {
     }
     progress(0, 2)
     const hide = () => {
-      if (document.hidden) job.abort()
+      if (!fromGlasses && document.hidden) job.abort()
     }
     const stop = () => job.abort()
     globalThis.window?.addEventListener('pagehide', stop)

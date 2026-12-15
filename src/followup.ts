@@ -35,15 +35,18 @@ type LiveSource = {
   reserve: (signal: AbortSignal, receipt: Receipt) => Promise<LlmFailure | 'usage' | null>
 }
 
-export function recentSpeech(t: TranscriptStore, sessionId: string, gapEnd = -Infinity) {
+export function recentSpeech(t: TranscriptStore, sessionId: string, gapEnd = -Infinity, resumedAfter = 0) {
   const rows: SegmentRow[] = []
-  const after = t.gapList.at(-1)?.afterId ?? 0
+  const after = Math.max(resumedAfter, t.gapList.at(-1)?.afterId ?? 0)
+  let whole = 0
   let remaining = 3000
   for (const row of t.all().slice().reverse()) {
     if (row.at <= gapEnd || row.id <= after || row.text.length > remaining || rows.length >= 200) break
     remaining -= row.text.length
     rows.push({ ...row, sessionId })
+    if (!row.continuation) whole = rows.length
   }
+  rows.length = whole
   return rows.reverse()
 }
 
@@ -140,6 +143,7 @@ export async function makeDraft(
       await verify()
       failure = verifyPoints ? '下書きの確認結果を読み取れませんでした。' : '下書きの内容や出典を確認できませんでした。'
       check()
+      const deadline = Date.now() + 90000
       const text = await transport.complete(
         {
           kind: 'action',
@@ -158,6 +162,7 @@ export async function makeDraft(
         },
         signal,
       )
+      if (Date.now() >= deadline) throw new LlmError('timeout')
       await verify()
       return text
     }

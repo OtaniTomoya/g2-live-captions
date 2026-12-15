@@ -4520,3 +4520,106 @@ describe('follow-up draft', () => {
     expect(env.transport.calls).toHaveLength(1)
   })
 })
+
+describe('live draft lifecycle', () => {
+  it('does not send anything from before manual pause, and explains oversized speech', async () => {
+    const env = setup()
+    await startPhone(env, 'nosave')
+    env.stt().final('一時停止前')
+    await settle()
+    await done(env.c.pause())
+    await done(env.c.resume())
+    await done(env.c.liveDraft())
+    expect(env.transport.calls).toHaveLength(0)
+    expect(env.live()?.followup?.message).toContain('確定')
+    env.stt().final('あ'.repeat(3001))
+    await settle()
+    await done(env.c.liveDraft())
+    expect(env.transport.calls.filter((c) => c.use === 'actions')).toHaveLength(0)
+    expect(env.live()?.followup?.message).toContain('長い')
+  })
+  it.each(['end', 'dispose', 'pagehide', 'interrupt'])(
+    'cancels live work at %s and ignores late responses',
+    async (reason) => {
+      const env = setup()
+      await startPhone(env, 'nosave')
+      env.stt().final('一度だけ')
+      await settle()
+      const win = new EventTarget()
+      vi.stubGlobal('window', win)
+      try {
+        let finishReply = () => {}
+        const complete = vi.spyOn(env.transport, 'complete').mockImplementationOnce(
+          () =>
+            new Promise<string>((resolve) => {
+              finishReply = () => resolve('{"points":[]}')
+            }),
+        )
+        const job = env.c.liveDraft()
+        await settle()
+        expect(complete).toHaveBeenCalledOnce()
+        expect(env.live()?.statusLine).toContain('下書き')
+        const signal = complete.mock.calls[0]![1]
+        if (reason === 'end') {
+          await finish(env.c.end())
+          await startPhone(env)
+        }
+        if (reason === 'dispose') await finish(env.c.dispose())
+        if (reason === 'pagehide') win.dispatchEvent(new Event('pagehide'))
+        if (reason === 'interrupt') env.fb.sys(OsEventTypeList.ABNORMAL_EXIT_EVENT)
+        await settle()
+        expect(signal.aborted).toBe(true)
+        finishReply()
+        await done(job)
+        expect(env.live()?.followup?.draft).toBeUndefined()
+        if (reason === 'end') expect(env.live()?.followup).toBeUndefined()
+        expect(complete).toHaveBeenCalledOnce()
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    },
+  )
+})
+
+it.each([true, false])('distinguishes glasses and phone drafts on lock (glasses=%s)', async (glasses) => {
+  const env = setup()
+  await startPhone(env, 'nosave')
+  env.stt().final('木曜です')
+  await settle()
+  const doc = Object.assign(new EventTarget(), { hidden: false })
+  vi.stubGlobal('document', doc)
+  try {
+    let release = () => {}
+    const complete = vi.spyOn(env.transport, 'complete').mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          release = () => resolve('{"points":[]}')
+        }),
+    )
+    if (glasses) {
+      env.fb.gesture(OsEventTypeList.SCROLL_TOP_EVENT)
+      await settle()
+      env.fb.list({ eventType: null, currentSelectItemName: 'フォローアップの下書き' })
+    } else void env.c.liveDraft()
+    await settle()
+    doc.hidden = true
+    doc.dispatchEvent(new Event('visibilitychange'))
+    expect(complete.mock.calls[0]![1].aborted).toBe(!glasses)
+    release()
+    await settle()
+    expect(env.live()?.followup?.busy).toBe(false)
+    expect(env.live()?.followup?.message).toContain(glasses ? '材料' : '中止')
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+it('reports a busy saved draft on the phone during a live session', async () => {
+  const env = setup()
+  await startPhone(env)
+  const p = env.c.makeDraft({ sessionId: 'another', revision: 0 }, new AbortController().signal, () => {})
+  await env.c.liveDraft()
+  expect(env.live()?.followup?.message).toContain('作成中の処理')
+  await done(p)
+  expect(env.transport.calls).toHaveLength(0)
+})

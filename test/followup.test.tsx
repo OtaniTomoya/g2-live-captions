@@ -180,3 +180,88 @@ it('honors the last persisted gap after restoring a paused session and the 200-t
   expect(recentSpeech(t, 's', 200).map((s) => s.id)).toEqual([201])
   expect(recentSpeech(t, 's')).toHaveLength(200)
 })
+async function openConversation() {
+  const h = await setup()
+  await h.store.refreshSessions()
+  h.env.nav.selectTab('sessions')
+  await vi.waitFor(() => expect($('[data-session]')).toBeTruthy())
+  await click($('[data-session]'))
+  await vi.waitFor(() => expect($('[data-testid=create-draft]')).toBeTruthy())
+  return h
+}
+it.each(['pagehide', 'tab', 'back'])('discards late replies after %s', async (why) => {
+  const h = await openConversation()
+  let resolve = () => {}
+  const request = vi.spyOn(h.transport, 'complete').mockImplementationOnce(
+    () =>
+      new Promise<string>((r) => {
+        resolve = () => r(reply())
+      }),
+  )
+  await click($('[data-testid=create-draft]'))
+  await vi.waitFor(() => expect(request).toHaveBeenCalledOnce())
+  if (why === 'pagehide') window.dispatchEvent(new Event('pagehide'))
+  if (why === 'tab') h.env.nav.selectTab('home')
+  if (why === 'back') h.env.nav.pop()
+  await vi.waitFor(() => expect(request.mock.calls[0]![1].aborted).toBe(true))
+  resolve()
+  await new Promise((r) => setTimeout(r, 30))
+  expect(request).toHaveBeenCalledOnce()
+  expect(top().querySelector('[data-testid=draft-body]')).toBeNull()
+  expect((await h.db.usage.toArray())[0]!.llmCalls).toBe(1)
+})
+it('cannot clear the second lock by completing the abandoned copy', async () => {
+  const h = await openConversation()
+  h.transport.replies.push(reply(), verdict('supported'))
+  await click($('[data-testid=create-draft]'))
+  await vi.waitFor(() => expect($('[data-testid=draft-body]')).toBeTruthy())
+  const finish: (() => void)[] = []
+  const copy = vi
+    .spyOn(navigator.clipboard, 'writeText')
+    .mockImplementation(() => new Promise<void>((r) => finish.push(r)))
+  try {
+    await click($('[data-testid=copy-draft]'))
+    await click($('[data-testid=release-export]'))
+    await input($('[data-testid=draft-body]'), '再編集')
+    await click($('[data-testid=copy-draft]'))
+    expect(copy).toHaveBeenCalledTimes(2)
+    finish[0]!()
+    await Promise.resolve()
+    expect($('[data-testid=release-export]')).toBeTruthy()
+    expect(top().textContent).not.toContain('コピーしました')
+    finish[1]!()
+    await vi.waitFor(() => expect(top().textContent).toContain('コピーしました'))
+  } finally {
+    copy.mockRestore()
+  }
+})
+it('takes only complete recognition results when a long final spans rows', () => {
+  const t = new TranscriptStore()
+  t.addFinal('あ'.repeat(2500), 'self', 1, 2)
+  expect(
+    recentSpeech(t, 's')
+      .map((s) => s.text)
+      .join(''),
+  ).toHaveLength(2500)
+  t.addFinal('い'.repeat(2000), 'self', 3, 4)
+  expect(recentSpeech(t, 's').map((s) => s.text)).toEqual(['い'.repeat(2000)])
+  t.addFinal('う'.repeat(3001), 'self', 5, 6)
+  expect(recentSpeech(t, 's')).toEqual([])
+})
+it('discards a reply delayed by suspension beyond the deadline before any more reservations', async () => {
+  const { run, transport } = await setup()
+  const now = Date.now()
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+  try {
+    vi.spyOn(transport, 'complete').mockImplementationOnce(async () => {
+      clock.mockReturnValue(now + 90001)
+      return reply()
+    })
+    const r = await run()
+    expect(r.spent).toBe(1)
+    expect(r.message).toContain('応答がありません')
+    expect(r.draft).toBeUndefined()
+  } finally {
+    clock.mockRestore()
+  }
+})
