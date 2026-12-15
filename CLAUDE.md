@@ -58,7 +58,7 @@ module.
 - `src/translate/` translation mode. `src/transcript/` transcript window store.
 - `src/glasses/` layout, text measurement (pretext), paging, screens, renderer/writer to the SDK.
 - `src/ui/` phone UI (Preact + Ionic ios mode): app, pages, store, controller interface, fake controller.
-  `app.tsx` coordinates full data deletion with `store.ts` and resets all tabs via `nav.ts`.
+  `app.tsx` coordinates full data deletion with `store.ts` and resets all tabs via `nav.ts`, which tracks each tab’s transitions for §25.
 - `src/config.ts` settings schema (zod), storage, key-to-origin binding. `src/providers.ts` provider
   presets; `WHITELIST` must equal app.json's network whitelist (tested). `src/modes.ts` modes. `src/db.ts` Dexie tables, atomic session and daily call reservations, pending deletion. `src/status.ts` status texts and refusals.
 - `test/` vitest (happy-dom per file for UI), `test/helpers/` fakes. `test/dependencies.test.ts` checks
@@ -68,8 +68,9 @@ module.
 - `src/history.ts` local retained-source lookup, `src/ui/history.tsx` phone results, `test/history.test.tsx` coverage.
 - `src/ui/folders.tsx` manages local conversation folders and batch moves (§22), tested in `test/ui-session.test.tsx` and `test/db.test.ts`.
 - `test/ui-session-filter.test.tsx` exercises the real Ionic segment, folder select and batch checkboxes.
-- `test/ui-mode-nav.test.tsx` exercises mode editing with Ionic's real navigation stack.
+- `test/ui-mode-nav.test.tsx` exercises mode and transcript editing with Ionic's real navigation stack.
 - `src/documents.ts`, `src/document-worker.ts` render §24 exports, `src/document-modules.d.ts` and `vite.config.ts` provide lazy font coverage. `public/NotoSansJP-LICENSE.txt` ships with the app. `test/documents.test.ts` checks generation.
+- `src/ui/transcript-edit.tsx` saved participant and speech drafts (§25), persisted atomically in `src/db.ts`.
 
 ## Commands
 - `npm ci` install. `npm run dev` Vite dev server. Phone-less demo only at `?demo=1` in dev (memory settings, no key entry).

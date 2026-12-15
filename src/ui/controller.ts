@@ -114,6 +114,7 @@ export interface LogLine {
 }
 
 export interface ControllerState {
+  readonly lastSavedId?: string | null
   readonly aiLocked?: boolean
   /** null = no session (idle). */
   readonly live: LiveSession | null

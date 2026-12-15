@@ -283,6 +283,7 @@ export class LifecycleController implements AppController {
   private board: StatusBoard = {}
   /** Which start requirement failed, or null for STT alone (§8.1). */
   private missingUse: 'cues' | 'summary' | 'translate' | null = null
+  private lastSavedId: string | null = null
   private run: Run | null = null
   /** End in progress (SPEC §10): Start waits and repeated Ends share its result until saving settles. */
   private finalizing: Promise<EndResult> | null = null
@@ -534,6 +535,7 @@ export class LifecycleController implements AppController {
       text: m.text,
       answer: m.answer,
     }))
+    this.lastSavedId = null
     this.run = run
     this.board = report(this.board, 'db', null)
     this.startEngine(run, false, restored)
@@ -603,6 +605,7 @@ export class LifecycleController implements AppController {
     )
     this.state = {
       ...this.state,
+      lastSavedId: this.lastSavedId,
       aiLocked: !!this.run || !!this.finalizing,
       live: this.liveState(status?.severity ?? null, limited),
       micCloseError: idleClose,
@@ -690,6 +693,7 @@ export class LifecycleController implements AppController {
 
   clearPrivateData(): void {
     if (!this.startHolds) return
+    this.lastSavedId = null
     this.transport.clearPrivateData?.()
     this.board = this.board.display ? { display: this.board.display } : {}
     this.missingUse = null
@@ -844,6 +848,7 @@ export class LifecycleController implements AppController {
       cueState: settings.display.quietCues ? 'quiet' : 'on',
       cuePausedUntil: null,
     })
+    this.lastSavedId = null
     this.run = run
     this.awaitingPage = true
     this.sttBlocked = false
@@ -1089,6 +1094,7 @@ export class LifecycleController implements AppController {
         if (!this.run && !this.disposed) {
           run.phase = 'paused'
           run.interruptedAt = null
+          this.lastSavedId = null
           this.run = run
           if (run.engineStarted) {
             if (validCallCount(this.engine.calls) && validCallCount(run.llmCalls) && this.engine.calls > run.llmCalls) {
@@ -1106,6 +1112,8 @@ export class LifecycleController implements AppController {
       // A vanished row means nothing is saved: End must not report success.
       if (r === 'missing') result = 'failed'
       else if (run.saveIncomplete) result = 'incomplete'
+      if (reason === 'end' && !run.saveIncomplete && (r === 'saved' || r === 'savedWithMinutesJob'))
+        this.lastSavedId = run.id
       this.d.onFinalized?.()
       if (r === 'savedWithMinutesJob' && minutesJob) void this.trackCall(() => this.endMinutes(minutesJob))
     }

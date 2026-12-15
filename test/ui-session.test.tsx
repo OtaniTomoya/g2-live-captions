@@ -13,7 +13,7 @@ import {
 } from '../src/db'
 import { CAPTIONS_ONLY_ID, newCustomMode } from '../src/modes'
 import { STATUS_TEXT } from '../src/status'
-import { fmtClock, fmtCost, PARAGRAPH_CHARS, sessionText, toTurns, transcriptItems } from '../src/ui/format'
+import { fmtClock, fmtCost, fmtTime, PARAGRAPH_CHARS, sessionText, toTurns, transcriptItems } from '../src/ui/format'
 import { startFromPhone } from '../src/ui/home'
 import { EXPORT_ERROR } from '../src/ui/sessions'
 import { ExpiredScreen } from '../src/ui/store'
@@ -36,6 +36,31 @@ describe('format', () => {
     expect(turns[0]?.paragraphs).toEqual(['こんにちは。元気ですか？'])
     expect(turns[2]?.paragraphs).toEqual([long, '次の段落。', '間が空いた。'])
     expect(toTurns([seg(0, 'other', 'hello'), seg(1, 'other', 'world')])[0]?.paragraphs).toEqual(['hello world'])
+  })
+  it('groups nearby unknowns visually without merging speech, crossing gaps or hiding assignments', () => {
+    const rows = [0, 2000, 3000, 3500, 33500, 34000].map((at, i) => ({
+      ...seg(at, 'unknown', '発言' + i),
+      sessionId: 's',
+    }))
+    const gaps = [{ from: 2400, to: 2600 }]
+    const items = transcriptItems(rows, gaps)
+    expect(items.map((t) => t.kind)).toEqual(['turn', 'gap', 'turn', 'turn'])
+    expect(items[0]).toMatchObject({
+      label: '話者不明（同一人物とは限りません）',
+      paragraphs: [fmtTime(0) + '　発言0', fmtTime(2000) + '　発言1'],
+    })
+    const text = sessionText(
+      { modeName: '会話', startedAt: 0, endedAt: 40000, costUsd: null, gaps } as unknown as SessionRow,
+      rows,
+      [],
+    )
+    expect(text.match(/話者不明/g)).toHaveLength(3)
+    expect(text).not.toContain('発言0発言1')
+    const three = rows.slice(0, 3)
+    expect(transcriptItems(three, [])).toHaveLength(1)
+    const assigned = three.map((r, i) => (i === 1 ? { ...r, participantId: 'one' } : r))
+    expect(transcriptItems(assigned, [], [{ id: 'one', name: '司会' }])).toHaveLength(3)
+    expect(transcriptItems([seg(0, 'unknown', '発言'), seg(1, 'other', '返答')], [])).toHaveLength(2)
   })
   it('saved transcript: a recording gap between segments cuts the turn and shows as its own item (SPEC §10)', () => {
     const items = transcriptItems(
@@ -991,6 +1016,212 @@ describe('session export (SPEC §11, Q14)', () => {
     await settle()
     return h
   }
+  async function editor() {
+    const h = await openDetail([], [{ sessionId: 's1', at: 1100, text: '返事', speaker: 'unknown' }])
+    await vi.waitFor(() => expect($('[data-testid=edit-transcript]')).toBeTruthy())
+    await click($('[data-testid=edit-transcript]'))
+    await vi.waitFor(() => expect($('[data-text="0"]')).toBeTruthy())
+    return h
+  }
+  it('assigns multiple finals, swaps repeated names, preserves drafts over late writes and restores original speech', async () => {
+    const h = await editor()
+    for (const i of [0, 1]) {
+      await click($('[data-testid=add-person]'))
+      expect(disabled($('[data-testid=save-transcript]'))).toBe(true)
+      await input($(`[data-person="${i}"]`), '記録係')
+      await ion($(`[data-speech="${i}"]`), 'ionChange', { checked: true })
+    }
+    await click($('[data-assign="0"]'))
+    expect($('[data-speech="1"]').textContent).toContain('話者1・記録係')
+    await ion($('[data-speech="1"]'), 'ionChange', { checked: true })
+    await click($('[data-assign="1"]'))
+    const first = $('ion-select-option').getAttribute('value')
+    await ion($('ion-select'), 'ionChange', { value: first })
+    await click($('[data-swap="1"]'))
+    expect($('[data-speech="1"]').textContent).toContain('話者1・記録係')
+    expect($('[data-speech="0"]').textContent).toContain('話者2・記録係')
+    await input($('[data-text="0"]'), '訂正   後')
+    await click(byText('空白を整理して確認', 'ion-item'))
+    await appendMinutesIfSaved(h.db, [{ sessionId: 's1', at: 1250, kind: 'topic', text: '追加', answer: '' }])
+    await settle()
+    expect(($('[data-text="0"]') as HTMLTextAreaElement).value).toBe('訂正 後')
+    await click($('[data-testid=save-transcript]'))
+    await vi.waitFor(() => expect(top().textContent).toContain('編集前'))
+    for (const notice of ['割り当てた参加者名', '編集前']) {
+      const label = Array.from(top().querySelectorAll('ion-label')).find((el) => el.textContent?.includes(notice))
+      expect(label?.style.whiteSpace).toBe('normal')
+      expect(label?.style.overflowWrap).toBe('anywhere')
+    }
+    const saved = await storage.sessionDetail(h.db, 's1')
+    expect(saved?.segments[0]).toMatchObject({
+      participantId: saved?.session.participants?.[1]?.id,
+      editedText: '訂正 後',
+      text: 'こんにちは',
+    })
+    await click($('[data-testid=edit-transcript]'))
+    await vi.waitFor(() => expect($('[data-restore="0"]')).toBeTruthy())
+    await click($('[data-restore="0"]'))
+    await click($('[data-testid=save-transcript]'))
+    await vi.waitFor(async () =>
+      expect((await storage.sessionDetail(h.db, 's1'))?.segments[0]?.editedText).toBeUndefined(),
+    )
+  })
+  it('keeps unsaved text on a failed save or conflict and reloads only when requested', async () => {
+    const h = await editor()
+    await input($('[data-text="0"]'), '下書き')
+    const fail = vi.spyOn(h.db.segments, 'bulkUpdate').mockRejectedValueOnce(new Error('private'))
+    await click($('[data-testid=save-transcript]'))
+    await vi.waitFor(() => expect(top().textContent).toContain('保存できませんでした'))
+    expect(h.overlays.toasts.some((t) => t.message.includes('保存できませんでした'))).toBe(false)
+    expect($('ion-footer [role=alert]').textContent).toContain('保存できませんでした')
+    expect($('ion-footer [role=alert]').style.color).toBe('var(--ion-color-danger)')
+    fail.mockRestore()
+    expect(top().textContent).not.toContain('private')
+    await h.db.sessions.update('s1', { transcriptRevision: 1 })
+    await vi.waitFor(() => expect(top().textContent).toContain('別の画面で編集'))
+    expect(disabled($('[data-testid=save-transcript]'))).toBe(true)
+    expect(($('[data-text="0"]') as HTMLTextAreaElement).value).toBe('下書き')
+    await click(byText('読み直す', 'ion-button'))
+    await vi.waitFor(() => expect($('[data-text="0"]').getAttribute('value')).toBe('こんにちは'))
+  })
+  it('keeps one footer through repeated failures and a read error, then clears it on success', async () => {
+    const h = await editor()
+    await input($('[data-text="0"]'), '再試行')
+    const save = vi.spyOn(storage, 'saveTranscript').mockRejectedValue(new Error('private'))
+    for (const n of [1, 2]) {
+      await click($('[data-testid=save-transcript]'))
+      await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(n))
+      expect(top().querySelectorAll('ion-footer [role=alert]')).toHaveLength(1)
+    }
+    save.mockRestore()
+    const read = vi.spyOn(storage, 'sessionDetail').mockRejectedValue(new Error('private'))
+    await h.db.sessions.update('s1', { title: '改名' })
+    await vi.waitFor(() => expect(top().textContent).toContain('下書きを保持'))
+    expect(top().querySelectorAll('ion-footer [role=alert]')).toHaveLength(1)
+    expect(h.overlays.toasts.filter((t) => t.message.includes('保存できませんでした'))).toHaveLength(0)
+    read.mockRestore()
+    await click(byText('再試行', 'ion-button'))
+    await vi.waitFor(() => expect($('[data-testid=save-transcript]')).toBeTruthy())
+    await click($('[data-testid=save-transcript]'))
+    // The read failure affected both the editor and the detail page underneath it.
+    await vi.waitFor(() => expect($('[data-testid=detail-retry]')).toBeTruthy())
+    expect(top().querySelector('ion-footer [role=alert]')).toBeNull()
+    await click($('[data-testid=detail-retry]'))
+    await vi.waitFor(() => expect($('[data-testid=detail-transcript]').textContent).toContain('再試行'))
+    await vi.waitFor(() => expect($('[data-testid=edit-transcript]')).toBeTruthy())
+    expect(top().querySelector('[role=alert]')).toBeNull()
+  })
+  it('retains edits, names and selection through a failed detail read but clears them on deletion', async () => {
+    const h = await editor()
+    await click($('[data-testid=add-person]'))
+    expect(top().textContent).toContain('書き出しに含まれます')
+    await input($('[data-person="0"]'), '記録係')
+    await input($('[data-text="0"]'), '訂正予定')
+    await ion($('[data-speech="0"]'), 'ionChange', { checked: true })
+    const read = vi.spyOn(storage, 'sessionDetail').mockRejectedValue(new Error('private'))
+    await h.db.sessions.update('s1', { title: '変更' })
+    await vi.waitFor(() => expect(top().textContent).toContain('下書きを保持'))
+    expect(top().querySelector('[data-testid=save-transcript]')).toBeNull()
+    read.mockRestore()
+    await click(byText('再試行', 'ion-button'))
+    await vi.waitFor(() => expect($('[data-assign="0"]').textContent).toContain('記録係'))
+    expect($('[data-text="0"]').getAttribute('value')).toBe('訂正予定')
+    await storage.deleteSession(h.db, 's1')
+    await vi.waitFor(() => expect(top().textContent).toContain('この会話は見つかりません。'))
+    expect(top().querySelector('[data-text]')).toBeNull()
+  })
+  it('never reports a competing edit while leaving after a successful save', async () => {
+    const h = await editor()
+    await input($('[data-text="0"]'), '保存成功')
+    const pop = vi.spyOn(h.env.nav, 'pop').mockImplementationOnce(() => {})
+    await click($('[data-testid=save-transcript]'))
+    await vi.waitFor(() => expect(pop).toHaveBeenCalled())
+    await h.store.refreshSessions()
+    await settle()
+    expect(top().textContent).not.toContain('別の画面で編集')
+    expect(disabled($('[data-testid=save-transcript]'))).toBe(true)
+  })
+  it.each(['before', 'writing'])(
+    'rejects Back starting %s a correction and explains the rollback once',
+    async (when) => {
+      const h = await editor()
+      await input($('[data-text="0"]'), '取消対象')
+      const nav = top().closest('ion-nav')!
+      const leave = () => nav.dispatchEvent(new Event('ionNavWillChange'))
+      if (when === 'before') leave()
+      else {
+        const startBack = () => {
+          h.db.sessions.hook('updating').unsubscribe(startBack)
+          leave()
+        }
+        h.db.sessions.hook('updating', startBack)
+      }
+      await click($('[data-testid=save-transcript]'))
+      await vi.waitFor(() =>
+        expect(h.overlays.toasts.map((t) => t.message)).toEqual(['画面が切り替わったため保存できませんでした。']),
+      )
+      const detail = await storage.sessionDetail(h.db, 's1')
+      expect(detail?.session.transcriptRevision).toBeUndefined()
+      expect(detail?.segments[0]?.editedText).toBeUndefined()
+      nav.dispatchEvent(new Event('ionNavDidChange'))
+      expect(($('[data-text="0"]') as HTMLTextAreaElement).value).toBe('取消対象')
+      await click($('[data-testid=save-transcript]'))
+      await vi.waitFor(async () =>
+        expect((await storage.sessionDetail(h.db, 's1'))?.segments[0]?.editedText).toBe('取消対象'),
+      )
+    },
+  )
+  it.each(['back', 'during', 'cancel', 'failed-nav', 'tab'])(
+    'checks editor lifetime before a queued correction (%s)',
+    async (exit) => {
+      const h = await editor()
+      const nav = top().closest('ion-nav')!
+      await input($('[data-text="0"]'), '待機中の訂正')
+      const { wait, release } = pause()
+      const save = storage.saveTranscript
+      const pending = vi.spyOn(storage, 'saveTranscript').mockImplementationOnce(async (...args) => {
+        await wait
+        return save(...args)
+      })
+      await click($('[data-testid=save-transcript]'))
+      if (exit === 'back') h.env.nav.pop()
+      else if (exit === 'tab') h.env.nav.selectTab('settings')
+      else {
+        nav.dispatchEvent(new Event('ionNavWillChange'))
+        if (exit === 'cancel') nav.dispatchEvent(new Event('ionNavDidChange'))
+        if (exit === 'failed-nav') Object.assign(nav, { isTransitioning: false })
+      }
+      await settle()
+      release()
+      const expired = exit === 'back' || exit === 'during'
+      await expect(pending.mock.results[0]!.value).resolves.toBe(expired ? 'expired' : 'saved')
+      const detail = await storage.sessionDetail(h.db, 's1')
+      expect(detail?.session.transcriptRevision).toBe(expired ? undefined : 1)
+      expect(detail?.segments[0]?.editedText).toBe(expired ? undefined : '待機中の訂正')
+      expect(h.overlays.toasts.filter((t) => t.message.includes('保存できませんでした'))).toHaveLength(expired ? 1 : 0)
+    },
+  )
+  it.each(['erase', 'back', 'tab'])('reports a failed correction after leaving unless erased (%s)', async (exit) => {
+    const h = await editor()
+    await input($('[data-text="0"]'), '保存失敗')
+    let fail!: () => void
+    vi.spyOn(storage, 'saveTranscript').mockImplementationOnce(
+      () =>
+        new Promise<never>((_resolve, reject) => {
+          fail = () => reject(new Error('private'))
+        }),
+    )
+    await click($('[data-testid=save-transcript]'))
+    if (exit === 'erase') await h.env.deleteAll()
+    else if (exit === 'tab') h.env.nav.selectTab('settings')
+    else h.env.nav.pop()
+    await settle()
+    fail()
+    await settle()
+    expect(h.overlays.toasts.filter((t) => t.message.includes('保存できませんでした'))).toHaveLength(
+      exit === 'erase' ? 0 : 1,
+    )
+  })
   it('keeps a local name across late minutes and return navigation without sharing it', async () => {
     const h = await openDetail()
     const fetchSpy = vi.spyOn(globalThis, 'fetch')
@@ -2349,3 +2580,31 @@ describe('phone storage warning', () => {
     }
   })
 })
+
+it.each(['saved', 'empty', 'captions', 'noSave'] as const)(
+  'offers participant editing only for a newly saved session (%s)',
+  async (kind) => {
+    const h = await harness()
+    const mode = h.store.get().modes[0]!
+    await h.controller.startSession({ modeId: kind === 'captions' ? CAPTIONS_ONLY_ID : mode.id, mic: 'phone' })
+    if (kind !== 'empty') h.controller.tick()
+    if (kind === 'noSave') h.controller.patchLive({ persisted: false })
+    const id = h.controller.getState().live!.id
+    await h.controller.end()
+    await h.store.refreshSessions()
+    await settle()
+    const prompt = () => h.root.querySelector('[data-testid=participant-prompt]')
+    if (kind !== 'saved') {
+      expect(prompt()).toBeNull()
+      expect(await h.db.sessions.count()).toBe(0)
+      return
+    }
+    expect(prompt()?.textContent).toContain('参加')
+    expect((await listSessions(h.db))[0]?.id).toBe(id)
+    await click($('[data-testid=dismiss-participants]'))
+    await h.store.refreshSessions()
+    await settle()
+    expect(prompt()).toBeNull()
+    expect((await listSessions(h.db))[0]?.id).toBe(id)
+  },
+)

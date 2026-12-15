@@ -1,7 +1,9 @@
 import {
   type CueRow,
   type MinuteKind,
+  type Participant,
   partialEstimate,
+  participantLabel,
   type SegmentRow,
   type SessionRow,
   type Speaker,
@@ -23,6 +25,8 @@ export const SPEAKER_LABEL: Readonly<Record<Speaker, string>> = { self: '自分'
 const who = (s: Speaker): 'self' | 'other' => (s === 'self' ? 'self' : 'other')
 
 export interface Turn {
+  readonly timedParagraphs?: boolean
+  readonly label?: string
   readonly speaker: 'self' | 'other'
   readonly at: number
   /** One entry per paragraph. */
@@ -62,15 +66,32 @@ export type TranscriptItem = ({ readonly kind: 'turn' } & Turn) | ({ readonly ki
  * `to` comes after it.
  */
 export function transcriptItems(
-  segments: readonly Pick<SegmentRow, 'at' | 'text' | 'speaker'>[],
+  segments: readonly Pick<SegmentRow, 'at' | 'text' | 'speaker' | 'editedText' | 'participantId'>[],
   gaps: readonly Gap[],
+  people: readonly Participant[] = [],
 ): TranscriptItem[] {
-  const kept = segments.filter((s) => s.text.trim() !== '')
+  const kept = segments.map((s) => ({ ...s, text: s.editedText ?? s.text })).filter((s) => s.text.trim())
   const order = [...gaps].filter((g) => g.to > g.from).sort((a, b) => a.from - b.from)
   const out: TranscriptItem[] = []
   let chunk: typeof kept = []
   const flush = () => {
-    for (const t of toTurns(chunk)) out.push({ kind: 'turn', ...t })
+    const first = chunk[0]
+    if (!first) return
+    if (!first.participantId && first.speaker === 'unknown' && chunk.length > 1) {
+      out.push({
+        kind: 'turn',
+        speaker: 'other',
+        at: first.at,
+        label: '話者不明（同一人物とは限りません）',
+        timedParagraphs: true,
+        paragraphs: chunk.map((row) => fmtTime(row.at) + '　' + row.text.trim()),
+      })
+      chunk = []
+      return
+    }
+    const label =
+      participantLabel(people, first.participantId) ?? (first.speaker === 'unknown' ? '話者不明' : undefined)
+    for (const t of toTurns(chunk)) out.push({ kind: 'turn', ...t, ...(label ? { label } : {}) })
     chunk = []
   }
   let gi = 0
@@ -82,6 +103,14 @@ export function transcriptItems(
         out.push({ kind: 'gap', from: g.from, to: g.to })
       }
     }
+    const prev = chunk.at(-1)
+    if (
+      prev &&
+      (prev.participantId !== s.participantId ||
+        (!s.participantId &&
+          (prev.speaker !== s.speaker || (s.speaker === 'unknown' && s.at - prev.at >= PARAGRAPH_GAP_MS))))
+    )
+      flush()
     chunk.push(s)
   }
   flush()
@@ -160,6 +189,7 @@ export const MINUTE_ANSWER_LABEL = 'A'
 export const MINUTE_UNANSWERED = '（未回答）'
 
 export const hasCueText = (cue: CueRow) => cue.text.trim().length > 0
+export const ORIGINAL_AI = '議事録やキューは文字起こしの編集前の内容です。'
 export const EXPORT_NOTICE = '文字起こしやAIの出力には誤りが含まれる場合があります。重要な内容は確認してください。'
 
 export function sessionText(
@@ -170,6 +200,7 @@ export function sessionText(
   includeCues = false,
 ): string {
   const lines: string[] = [`${s.modeName}　${fmtDateTime(s.startedAt)}`, EXPORT_NOTICE]
+  if (s.transcriptRevision && (minutes.length || (includeCues && cues.some(hasCueText)))) lines.push(ORIGINAL_AI)
   if (s.saveIncomplete) lines.push(SAVE_INCOMPLETE_NOTICE)
   if (s.endedAt !== null) lines.push(`長さ: ${fmtDuration(s.endedAt - s.startedAt)}　AI費用: ${fmtEstimate(s)}`)
   lines.push('', '■ 文字起こし')
@@ -187,14 +218,14 @@ export function sessionText(
 
 function transcriptLines(s: SessionRow, segments: readonly SegmentRow[]) {
   const lines: string[] = []
-  const items = transcriptItems(segments, s.gaps)
+  const items = transcriptItems(segments, s.gaps, s.participants)
   if (items.length === 0) lines.push('（なし）')
   for (const t of items) {
     if (t.kind === 'gap') {
       lines.push(`―― ${gapText(t)} ――`, '')
       continue
     }
-    lines.push(`${SPEAKER_LABEL[t.speaker]}（${fmtTime(t.at)}）`)
+    lines.push(t.timedParagraphs && t.label ? t.label : `${t.label ?? SPEAKER_LABEL[t.speaker]}（${fmtTime(t.at)}）`)
     for (const p of t.paragraphs) lines.push(p)
     lines.push('')
   }
@@ -230,6 +261,7 @@ export function sessionDocument(
 ) {
   const title = s.modeName + '　' + fmtDateTime(s.startedAt)
   const notes = [EXPORT_NOTICE]
+  if (s.transcriptRevision && (minutes.length || (includeCues && cues.some(hasCueText)))) notes.push(ORIGINAL_AI)
   if (s.saveIncomplete) notes.push(SAVE_INCOMPLETE_NOTICE)
   if (s.endedAt !== null) notes.push('長さ: ' + fmtDuration(s.endedAt - s.startedAt) + '　AI費用: ' + fmtEstimate(s))
   const sections = []

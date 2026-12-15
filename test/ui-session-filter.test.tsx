@@ -140,3 +140,47 @@ it('opts in through a real Ionic toggle and resets after the clipboard settles',
     vi.unstubAllGlobals()
   }
 })
+
+it('edits a saved utterance through Ionic inputs and assigns its speaker from the checkbox label', async () => {
+  initialize({ mode: 'ios', animated: false })
+  checkbox()
+  const input = await import('@ionic/core/components/ion-input.js')
+  const textarea = await import('@ionic/core/components/ion-textarea.js')
+  input.defineCustomElement()
+  textarea.defineCustomElement()
+  const h = await harness()
+  await h.db.sessions.add({ ...session('speech'), endedAt: 100 })
+  const key = await h.db.segments.add({ sessionId: 'speech', speaker: 'unknown', at: 10, text: '最初' })
+  await h.store.refreshSessions()
+  h.env.nav.selectTab('sessions')
+  await vi.waitFor(() => expect($('[data-session=speech]')).toBeTruthy())
+  await click($('[data-session=speech]'))
+  await vi.waitFor(() => expect($('[data-testid=edit-transcript]')).toBeTruthy())
+  await click($('[data-testid=edit-transcript]'))
+  await vi.waitFor(() => expect($('[data-testid=add-person]')).toBeTruthy())
+  await click($('[data-testid=add-person]'))
+  const name = await ($('[data-person]') as HTMLIonInputElement).getInputElement()
+  const text = await ($('[data-text]') as HTMLIonTextareaElement).getInputElement()
+  expect(text.value).toBe('最初')
+  name.value = '司会'
+  name.dispatchEvent(new Event('input', { bubbles: true }))
+  text.value = '訂正'
+  text.dispatchEvent(new Event('input', { bubbles: true }))
+  await click($('[data-speech] span'))
+  await vi.waitFor(() => expect($('[data-assign]').textContent).toContain('司会'))
+  await click($('[data-assign]'))
+  await click($('[data-testid=save-transcript]'))
+  await vi.waitFor(async () => expect((await h.db.segments.get(key))?.editedText).toBe('訂正'))
+  await vi.waitFor(() => expect($('.turn-head').textContent).toContain('司会'))
+  const style = document.createElement('style')
+  style.textContent = readFileSync('src/ui/theme.css', 'utf8')
+  document.head.append(style)
+  try {
+    expect(getComputedStyle($('.turn')).overflowWrap).toBe('anywhere')
+  } finally {
+    style.remove()
+  }
+  const person = (await h.db.sessions.get('speech'))?.participants?.[0]
+  expect(person?.name).toBe('司会')
+  expect((await h.db.segments.get(key))?.participantId).toBe(person?.id)
+})

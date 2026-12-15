@@ -25,7 +25,13 @@ export interface SessionState {
   readonly minutesThroughAt?: number
 }
 
+export interface Participant {
+  readonly id: string
+  readonly name: string
+}
 export interface SessionRow {
+  readonly participants?: readonly Participant[]
+  readonly transcriptRevision?: number
   readonly id: string
   readonly modeId: string
   readonly modeName: string
@@ -51,6 +57,8 @@ export interface SessionRow {
 }
 
 export interface SegmentRow {
+  readonly participantId?: string | undefined
+  readonly editedText?: string | undefined
   id?: number
   readonly sessionId: string
   readonly at: number
@@ -294,27 +302,29 @@ export async function sessionDetail(
   db: AppDB,
   id: string,
 ): Promise<{ session: SessionRow; segments: SegmentRow[]; cues: CueRow[]; minutes: MinuteRow[] } | null> {
-  const session = await db.sessions.get(id)
-  if (!session) return null
-  const range = [
-    [id, Dexie.minKey],
-    [id, Dexie.maxKey],
-  ] as const
-  const [segments, cues, minutes] = await Promise.all([
-    db.segments
-      .where('[sessionId+at]')
-      .between(...range)
-      .toArray(),
-    db.cues
-      .where('[sessionId+at]')
-      .between(...range)
-      .toArray(),
-    db.minutes
-      .where('[sessionId+at]')
-      .between(...range)
-      .toArray(),
-  ])
-  return { session: withStoredEstimate(session), segments, cues, minutes }
+  return db.transaction('r', db.sessions, db.segments, db.cues, db.minutes, async () => {
+    const session = await db.sessions.get(id)
+    if (!session) return null
+    const range = [
+      [id, Dexie.minKey],
+      [id, Dexie.maxKey],
+    ] as const
+    const [segments, cues, minutes] = await Promise.all([
+      db.segments
+        .where('[sessionId+at]')
+        .between(...range)
+        .toArray(),
+      db.cues
+        .where('[sessionId+at]')
+        .between(...range)
+        .toArray(),
+      db.minutes
+        .where('[sessionId+at]')
+        .between(...range)
+        .toArray(),
+    ])
+    return { session: withStoredEstimate(session), segments, cues, minutes }
+  })
 }
 
 /** Finished sessions, newest first. */
@@ -639,6 +649,83 @@ export async function changeFolder(
       )
         return 'changed'
       await db.sessions.bulkUpdate(ids.map((key) => ({ key, changes: { folderId: folder?.id } })))
+    }
+    return 'saved'
+  })
+}
+
+export function participantLabel(people: readonly Participant[] = [], id?: string) {
+  const index = people.findIndex((p) => p.id === id)
+  const person = people[index]
+  return person ? `話者${index + 1}・${person.name}` : undefined
+}
+
+function visible(value: string) {
+  return value.replace(/[\p{Default_Ignorable_Code_Point}\u2800]/gu, '').trim().length > 0
+}
+export const participantName = z.string().refine(validSessionTitle).trim().refine(visible)
+export const correction = z
+  .string()
+  .refine((value) => !/[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]/u.test(value) && Array.from(value).length <= 2000)
+  .trim()
+  .refine(visible)
+const roster = z.array(z.object({ id: z.uuid(), name: participantName }))
+const revisions = z.array(
+  z.object({ id: z.int().positive(), participantId: z.uuid().optional(), editedText: correction.optional() }),
+)
+export type TranscriptEdit = z.infer<typeof revisions>[number]
+
+export class TranscriptExpired extends Error {}
+
+export async function saveTranscript(
+  db: AppDB,
+  id: string,
+  revision: number,
+  people: readonly Participant[],
+  edits: readonly TranscriptEdit[],
+  active: () => boolean,
+) {
+  const names = roster.safeParse(people)
+  const input = revisions.safeParse(edits)
+  if (!names.success || !input.success) return 'invalid'
+  const ids = new Set(names.data.map((p) => p.id))
+  const changes = new Map(input.data.map((e) => [e.id, e]))
+  if (
+    ids.size !== people.length ||
+    changes.size !== edits.length ||
+    input.data.some((e) => e.participantId && !ids.has(e.participantId))
+  )
+    return 'invalid'
+  return db.transaction('rw', db.sessions, db.segments, db.deletion, async () => {
+    const session = await db.sessions.get(id)
+    if (
+      !session ||
+      session.endedAt === null ||
+      (session.transcriptRevision ?? 0) !== revision ||
+      (await db.deletion.get('all'))
+    )
+      return 'changed'
+    const rows = await db.segments.where('sessionId').equals(id).toArray()
+    const updates = []
+    for (const row of rows) {
+      const key = row.id!
+      const edit = changes.get(key)
+      changes.delete(key)
+      const participantId = edit
+        ? edit.participantId
+        : row.participantId && ids.has(row.participantId)
+          ? row.participantId
+          : undefined
+      const editedText = edit ? (edit.editedText === row.text ? undefined : edit.editedText) : row.editedText
+      if (participantId !== row.participantId || editedText !== row.editedText)
+        updates.push({ key, changes: { participantId, editedText } })
+    }
+    if (changes.size) return 'changed'
+    if (!active()) return 'expired'
+    if (updates.length || JSON.stringify(session.participants ?? []) !== JSON.stringify(names.data)) {
+      if (updates.length) await db.segments.bulkUpdate(updates)
+      await db.sessions.update(id, { participants: names.data, transcriptRevision: revision + 1 })
+      if (!active()) throw new TranscriptExpired('expired')
     }
     return 'saved'
   })
