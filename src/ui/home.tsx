@@ -7,6 +7,7 @@ import type { LiveSession } from './controller'
 import { type Env, errorText, useController, useData, useEnv } from './env'
 import { fmtClock, fmtDateTime } from './format'
 import { endFromPhone, LivePage, MinutesWarning, SaveWarning, switchMic } from './live'
+import { MODE_REMOVED } from './store'
 
 /** ホーム (SPEC §11, I-098a/c, I-099, I-134a). */
 
@@ -71,9 +72,10 @@ export function StartSheet({ close, initialModeId }: { close: () => void; initia
   const env = useEnv()
   const { settings, modes, pendingMic } = useData()
   const list = allModes(modes)
-  const [modeId, setModeId] = useState(
+  const [choice, setModeId] = useState(
     initialModeId ?? (list.some((m) => m.id === settings.activeModeId) ? settings.activeModeId : (list[0]?.id ?? '')),
   )
+  const modeId = list.some((m) => m.id === choice) ? choice : ''
   const [mic, setMic] = useState<MicSource>(settings.mic)
   const [busy, setBusy] = useState(false)
   const captions = isCaptionsOnly({ id: modeId })
@@ -129,7 +131,9 @@ export function StartSheet({ close, initialModeId }: { close: () => void; initia
             <MicSegment value={mic} onChange={setMic} disabled={busy} />
           </ion-item>
         </ion-list>
-        {issues.length > 0 ? (
+        {!modeId ? (
+          <WarnCard>{MODE_REMOVED}</WarnCard>
+        ) : issues.length > 0 ? (
           <WarnCard
             action={
               <ion-button
@@ -153,7 +157,7 @@ export function StartSheet({ close, initialModeId }: { close: () => void; initia
             data-testid="start-go"
             disabled={busy || !!pendingMic || issues.length > 0 || !modeId}
             onClick={async () => {
-              if (busy || pendingMic) return
+              if (busy || pendingMic || !modeId || issues.length > 0) return
               setBusy(true)
               const ok = await startFromPhone(env, modeId, mic)
               setBusy(false)

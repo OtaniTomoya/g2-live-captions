@@ -66,8 +66,11 @@ export async function finishDeletion(kv: KeyValueStore, db: AppDB, id: string): 
 }
 
 export class ExpiredScreen extends Error {
-  override readonly message = 'データ削除前の画面からは変更できません。'
+  static readonly text = 'データ削除前の画面からは変更できません。'
+  override readonly message = ExpiredScreen.text
 }
+
+export const MODE_REMOVED = '選んだモードが削除されました。モードを選び直してください。'
 
 export class AppStore {
   private data: AppData
@@ -137,7 +140,10 @@ export class AppStore {
     if (this.data.pendingMic) throw new Error(REFUSAL.micSaving)
     this.set({ pendingMic: mic })
     try {
-      await this.update((s) => ({ ...s, mic, activeModeId: modeId ?? s.activeModeId }))
+      await this.update((s) => {
+        if (modeId !== undefined && !this.data.modes.some((m) => m.id === modeId)) throw new Error(MODE_REMOVED)
+        return { ...s, mic, activeModeId: modeId ?? s.activeModeId }
+      })
     } finally {
       this.set({ pendingMic: null })
     }
@@ -152,8 +158,14 @@ export class AppStore {
     this.set({ modes })
   }
 
-  saveMode(m: Mode): Promise<void> {
-    return this.queueSettings(() => this.changeModes(() => saveMode(this.db, m)))
+  saveMode(m: Mode, editing = this.data.modes.some((x) => x.id === m.id)): Promise<void> {
+    return this.queueSettings(() =>
+      this.changeModes(async () => {
+        const current = editing ? await this.db.modes.get(m.id) : undefined
+        if (editing && !current) throw new Error(MODE_REMOVED)
+        await saveMode(this.db, current ? { ...m, order: current.order } : m)
+      }),
+    )
   }
 
   deleteMode(id: string): Promise<'deleted' | 'selectionFailed'> {
@@ -175,7 +187,13 @@ export class AppStore {
   }
 
   reorderModes(ids: readonly string[]): Promise<void> {
-    return this.queueSettings(() => this.changeModes(() => reorderModes(this.db, ids)))
+    return this.queueSettings(async () => {
+      const requested = new Set(ids)
+      const { modes } = this.data
+      if (requested.size !== ids.length || modes.length !== ids.length || modes.some((m) => !requested.has(m.id)))
+        throw new Error('モードの一覧が変わりました。')
+      await this.changeModes(() => reorderModes(this.db, ids))
+    })
   }
 
   private sessionsRead = 0
@@ -205,7 +223,7 @@ export class AppStore {
       subscribe: (fn: () => void) => this.subscribe(fn),
       update: (fn: (s: Settings) => Settings) => edit(() => this.update(fn)),
       saveMic: (mic: MicSource, modeId?: string) => edit(() => this.saveMic(mic, modeId)),
-      saveMode: (m: Mode) => edit(() => this.saveMode(m)),
+      saveMode: (m: Mode, editing?: boolean) => edit(() => this.saveMode(m, editing)),
       deleteMode: (id: string) => edit(() => this.deleteMode(id)),
       reorderModes: (ids: readonly string[]) => edit(() => this.reorderModes(ids)),
       refreshSessions: () => (active() ? this.refreshSessions() : Promise.resolve()),

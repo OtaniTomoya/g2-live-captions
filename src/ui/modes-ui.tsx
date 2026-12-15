@@ -42,7 +42,7 @@ const RECAP: readonly number[] = [0, 5, 10, 15, 20, 30, 60]
 const newId = (p: string) => `${p}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
 
 const MODE_FAILURE = {
-  save: 'モードを保存できませんでした。空き容量を確認して再試行してください。',
+  save: 'モードを保存できませんでした。もう一度お試しください。',
   delete: 'モードを削除できませんでした。もう一度お試しください。',
   reorder: 'モードの並び順を保存できませんでした。もう一度並べ替えてください。',
 }
@@ -58,7 +58,7 @@ function useModeChange() {
     try {
       await task()
     } catch (e) {
-      overlays.toast(e instanceof ExpiredScreen ? e.message : MODE_FAILURE[operation], 'danger')
+      overlays.toast(e instanceof ExpiredScreen ? ExpiredScreen.text : MODE_FAILURE[operation], 'danger')
     } finally {
       pending.current = false
       setBusy(false)
@@ -171,7 +171,7 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
     )
   const ro = m.builtin
   const issues = modeIssues(m)
-  const dirty = !stored || JSON.stringify(m) !== JSON.stringify(stored)
+  const dirty = !stored || JSON.stringify({ ...m, order: stored.order }) !== JSON.stringify(stored)
   const set = <K extends keyof Mode>(k: K, v: Mode[K]) => setM((x) => (x ? { ...x, [k]: v } : x))
   const setQa = (i: number, patch: Partial<QuickAction>) =>
     set(
@@ -182,7 +182,7 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
   const save = (e: Event) => {
     const page = (e.currentTarget as HTMLElement).closest('.ion-page')
     void run('save', async () => {
-      await env.store.saveMode(ModeSchema.parse(m))
+      await env.store.saveMode(ModeSchema.parse(m), !!stored)
       env.overlays.toast('保存しました', 'success')
       if (!stored) env.nav.pop(page)
     })
@@ -247,7 +247,7 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
             value={m.name}
             maxlength={MODE_NAME_MAX}
             counter={!ro}
-            disabled={ro}
+            disabled={ro || busy}
             ref={invalid(err('name'))}
             errorText={err('name')}
             data-field="name"
@@ -261,7 +261,7 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
             placeholder="例: 仕事"
             value={m.category}
             maxlength={MODE_NAME_MAX}
-            disabled={ro}
+            disabled={ro || busy}
             ref={invalid(err('category'))}
             errorText={err('category')}
             data-field="category"
@@ -276,7 +276,7 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
             autoGrow={true}
             value={m.purpose}
             maxlength={300}
-            disabled={ro}
+            disabled={ro || busy}
             ref={invalid(err('purpose'))}
             errorText={err('purpose')}
             data-field="purpose"
@@ -292,7 +292,7 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
           <ion-item key={t}>
             <ion-toggle
               checked={m.cueTypes[t]}
-              disabled={ro}
+              disabled={ro || busy}
               data-cue={t}
               onionChange={(e: Event) => set('cueTypes', { ...m.cueTypes, [t]: evChecked(e) })}
             >
@@ -308,7 +308,7 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
         <ion-item>
           <ion-toggle
             checked={m.silencePrompt}
-            disabled={ro}
+            disabled={ro || busy}
             data-field="silencePrompt"
             onionChange={(e: Event) => set('silencePrompt', evChecked(e))}
           >
@@ -323,7 +323,7 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
             label="まとめの間隔"
             interface="popover"
             value={m.recapIntervalMin}
-            disabled={ro}
+            disabled={ro || busy}
             data-field="recapIntervalMin"
             onionChange={(e: Event) => set('recapIntervalMin', Number(evValue(e)))}
           >
@@ -339,7 +339,7 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
             label="ヒントの言語"
             interface="popover"
             value={m.outputLanguage}
-            disabled={ro}
+            disabled={ro || busy}
             data-field="outputLanguage"
             onionChange={(e: Event) => set('outputLanguage', evValue(e))}
           >
@@ -354,7 +354,12 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
           </ion-select>
         </ion-item>
         <ion-item>
-          <ion-toggle checked={m.noSave} data-field="noSave" onionChange={(e: Event) => set('noSave', evChecked(e))}>
+          <ion-toggle
+            disabled={busy}
+            checked={m.noSave}
+            data-field="noSave"
+            onionChange={(e: Event) => set('noSave', evChecked(e))}
+          >
             <ion-label>
               保存しない
               <p>ヒントは出しますが、会話は記録しません</p>
@@ -373,7 +378,7 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
                 label="ラベル"
                 value={q.label}
                 maxlength={8}
-                disabled={ro}
+                disabled={ro || busy}
                 ref={invalid(err(`quickActions.${i}.label`))}
                 errorText={err(`quickActions.${i}.label`)}
                 data-field={`qa-label-${i}`}
@@ -385,6 +390,7 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
                   fill="clear"
                   color="danger"
                   aria-label="削除"
+                  disabled={busy}
                   data-testid={`qa-remove-${i}`}
                   onClick={() =>
                     set(
@@ -404,7 +410,7 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
                 autoGrow={true}
                 value={q.prompt}
                 maxlength={500}
-                disabled={ro}
+                disabled={ro || busy}
                 ref={invalid(err(`quickActions.${i}.prompt`))}
                 errorText={err(`quickActions.${i}.prompt`)}
                 data-field={`qa-prompt-${i}`}
@@ -416,7 +422,7 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
         {ro ? null : (
           <ion-item
             button={m.quickActions.length < QUICK_ACTION_MAX}
-            disabled={m.quickActions.length >= QUICK_ACTION_MAX}
+            disabled={busy || m.quickActions.length >= QUICK_ACTION_MAX}
             detail={false}
             data-testid="qa-add"
             onClick={() =>
