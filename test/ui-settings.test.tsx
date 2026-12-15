@@ -952,9 +952,13 @@ describe('費用上限 / データ削除 / 外観', () => {
     await click($('[data-testid="nav-data"]'))
     h.overlays.confirmAnswers.push(false)
     await click($('[data-testid="delete-all"]'))
+    const notice = Array.from(top().querySelectorAll('ion-label')).find((label) =>
+      label.textContent?.includes('フォルダ'),
+    )
+    expect(notice?.style.whiteSpace).toBe('normal')
     for (const message of [top().textContent, h.overlays.confirmMessages.at(-1)]) {
       expect(message).toContain('フォルダ')
-      expect(message).toContain('やること（単独で作成したものを含む）')
+      expect(message).toContain('やること（議事録から追加したものと自分で追加したもの）')
     }
     expect(await h.db.folders.count()).toBe(1)
     expect(await h.db.tasks.count()).toBe(1)
