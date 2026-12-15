@@ -135,7 +135,8 @@ export class FakeController implements AppController {
   }
 
   async startSession(opts: StartOptions): Promise<void> {
-    this.record('startSession', opts)
+    if (opts.saveSelection) await opts.saveSelection(opts.mic)
+    this.record('startSession', { modeId: opts.modeId, mic: opts.mic })
     if (this.holds > 0) throw new Error(REFUSAL.deleting)
     const mode = this.mode(opts.modeId)
     if (!mode) throw new Error('モードが見つかりません')
@@ -319,6 +320,7 @@ export class FakeController implements AppController {
 
   async retryMic(): Promise<void> {
     this.record('retryMic')
+    this.setState({ micCloseSource: null, micCloseError: false })
     this.patchLive({ micError: null, noAudio: false, statusLine: STATUS_TEXT.listening, statusSeverity: 'info' })
   }
 

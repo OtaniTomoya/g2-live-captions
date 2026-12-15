@@ -1,6 +1,7 @@
 import {
   type KeyValueStore,
   loadSettings,
+  type MicSource,
   newResetId,
   parseSettings,
   resetDocument,
@@ -21,10 +22,12 @@ import {
   saveMode,
 } from '../db'
 import { BUILTIN_MODES, type Mode } from '../modes'
+import { REFUSAL } from '../status'
 
 /** App data the phone UI reads and writes through config/db (SPEC §8, §10, §11). */
 export interface AppData {
   readonly settings: Settings
+  readonly pendingMic?: MicSource | null
   readonly modes: readonly Mode[]
   /** null on read failure, undefined while retrying. */
   readonly sessions: readonly SessionRow[] | null | undefined
@@ -127,6 +130,17 @@ export class AppStore {
     })
   }
 
+  /** Reserve the selection before the queued write, including across tabs and glasses starts. */
+  private async saveMic(mic: MicSource, modeId?: string): Promise<void> {
+    if (this.data.pendingMic) throw new Error(REFUSAL.micSaving)
+    this.set({ pendingMic: mic })
+    try {
+      await this.update((s) => ({ ...s, mic, activeModeId: modeId ?? s.activeModeId }))
+    } finally {
+      this.set({ pendingMic: null })
+    }
+  }
+
   saveMode(m: Mode): Promise<void> {
     return this.queueSettings(async () => {
       await saveMode(this.db, m)
@@ -180,6 +194,7 @@ export class AppStore {
       get: () => this.get(),
       subscribe: (fn: () => void) => this.subscribe(fn),
       update: (fn: (s: Settings) => Settings) => edit(() => this.update(fn)),
+      saveMic: (mic: MicSource, modeId?: string) => edit(() => this.saveMic(mic, modeId)),
       saveMode: (m: Mode) => edit(() => this.saveMode(m)),
       deleteMode: (id: string) => edit(() => this.deleteMode(id)),
       reorderModes: (ids: readonly string[]) => edit(() => this.reorderModes(ids)),

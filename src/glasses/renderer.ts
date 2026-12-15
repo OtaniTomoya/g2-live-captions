@@ -25,18 +25,56 @@ import { type Clock, systemClock, WriteLane } from './writer'
 
 /**
  * Thin glue between composed frames and the bridge (SPEC §5.6). The only lens module that calls
- * the bridge. `createStartUpPageContainer` once, `rebuildPageContainer` when the page layout
+ * the bridge. `createStartUpPageContainer` until success, `rebuildPageContainer` when the page layout
  * changes, `textContainerUpgrade` / `updateImageRawData` through the paced write lanes.
  */
 
 /** The bridge calls the renderer needs (EvenAppBridge satisfies it). */
 export interface LensBridge {
-  createStartUpPageContainer(c: CreateStartUpPageContainer): Promise<StartUpPageCreateResult>
-  rebuildPageContainer(c: RebuildPageContainer): Promise<boolean>
+  createStartUpPageContainer(c: CreateStartUpPageContainer): Promise<StartUpPageCreateResult | 'dropped'>
+  rebuildPageContainer(c: RebuildPageContainer): Promise<boolean | 'dropped'>
   textContainerUpgrade(c: TextContainerUpgrade): Promise<boolean>
   updateImageRawData(d: ImageRawDataUpdate): Promise<ImageRawDataUpdateResult>
   /** Shared bridge (SPEC §17.4): called when this view owns the lens again; the page must be redrawn. */
   onOwned?(cb: () => void): () => void
+  /** Only a real native create by either owner can unlock the glasses mic. */
+  readonly nativePage?: Pick<PageCreation, 'created' | 'wait'>
+}
+
+/** One successful creation per launch. A timed-out attempt must leave no listener behind. */
+export class PageCreation {
+  private readonly waiting = new Set<() => void>()
+  private confirmed = false
+
+  get created(): boolean {
+    return this.confirmed
+  }
+
+  confirm(): void {
+    this.confirmed = true
+    for (const done of this.waiting) done()
+  }
+
+  wait(timeoutMs?: number): Promise<boolean> {
+    if (this.confirmed) return Promise.resolve(true)
+    // WebView suspension may delay the timer and pause the monotonic clock.
+    const wall = Date.now()
+    const tick = performance.now()
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer)
+        this.waiting.delete(done)
+        const elapsed = Date.now() - wall
+        const monotonic = performance.now() - tick
+        resolve(
+          this.confirmed &&
+            (timeoutMs === undefined || (elapsed >= 0 && monotonic >= 0 && Math.max(elapsed, monotonic) <= timeoutMs)),
+        )
+      }
+      const timer = timeoutMs === undefined ? undefined : setTimeout(done, timeoutMs)
+      this.waiting.add(done)
+    })
+  }
 }
 
 export type WriteTarget = TextRole | ImageRole | 'page'
@@ -70,7 +108,7 @@ export class GlassesRenderer {
   private readonly image: WriteLane<Bitmap>
   private desired: Frame | null = null
   private shownKey: string | null = null
-  private created = false
+  private readonly firstPage = new PageCreation()
   private pageBusy = false
   private pageDirty = false
   private pageFailures = 0
@@ -78,7 +116,6 @@ export class GlassesRenderer {
   private disposed = false
   /** Targets reported via onError and not yet recovered. */
   private readonly failedTargets = new Set<WriteTarget>()
-  private createdWaiters: (() => void)[] = []
   /** Bumped by invalidate(): a page sent before it no longer counts as shown. */
   private epoch = 0
   private readonly unsubOwned: (() => void) | undefined
@@ -106,7 +143,7 @@ export class GlassesRenderer {
 
   /** True once the start-up page exists (the glasses mic may open only after that, SPEC §2). */
   get isCreated(): boolean {
-    return this.created
+    return (this.bridge.nativePage ?? this.firstPage).created
   }
 
   /** Start also uses its status line for instructions (tap to retry mic close). */
@@ -114,7 +151,7 @@ export class GlassesRenderer {
     const frame = this.desired
     if (
       this.disposed ||
-      !this.created ||
+      !this.isCreated ||
       this.pageBusy ||
       frame?.layout.screen !== screen ||
       this.shownKey !== frame.layout.key
@@ -143,17 +180,21 @@ export class GlassesRenderer {
     this.o.onRecover?.(t)
   }
 
-  /** Resolves when the start-up page has been created. */
-  whenCreated(): Promise<void> {
-    if (this.created) return Promise.resolve()
-    return new Promise((r) => this.createdWaiters.push(r))
+  /** A late success counts for the next start only. */
+  whenCreated(timeoutMs?: number): Promise<boolean> {
+    return (this.bridge.nativePage ?? this.firstPage).wait(timeoutMs)
+  }
+
+  /** The startup warning can already own a native page. Wait for this renderer to replace it. */
+  whenFirstPageSent(timeoutMs?: number): Promise<boolean> {
+    return this.firstPage.wait(timeoutMs)
   }
 
   /** Show a frame: rebuild if its layout differs from the page on the lens, else paced writes. */
   show(frame: Frame): void {
     if (this.disposed) return
     this.desired = frame
-    if (this.pageBusy || !this.created || frame.layout.key !== this.shownKey) this.requestPage()
+    if (this.pageBusy || !this.firstPage.created || frame.layout.key !== this.shownKey) this.requestPage()
     else this.pushContents(frame)
   }
 
@@ -214,7 +255,8 @@ export class GlassesRenderer {
       this.pageBusy = false
       // show() calls made between runPage's last check and here only set pageDirty (e.g. from whenCreated().then).
       const d = this.desired
-      if (this.pageDirty && !this.disposed && d && (!this.created || d.layout.key !== this.shownKey)) this.requestPage()
+      if (this.pageDirty && !this.disposed && d && (!this.firstPage.created || d.layout.key !== this.shownKey))
+        this.requestPage()
       else if (this.pageDirty && !this.disposed && d) this.pushContents(d)
       this.pageDirty = false
     })
@@ -224,11 +266,11 @@ export class GlassesRenderer {
     return new Promise((r) => this.clock.setTimeout(r, ms))
   }
 
-  private async sendPage(frame: Frame): Promise<boolean> {
+  private async sendPage(frame: Frame): Promise<boolean | 'dropped'> {
     try {
-      if (!this.created) {
+      if (!this.firstPage.created) {
         const r = await this.bridge.createStartUpPageContainer(createPayload(frame.layout, frame.text))
-        return r === StartUpPageCreateResult.success
+        return r === 'dropped' ? r : r === StartUpPageCreateResult.success
       }
       return await this.bridge.rebuildPageContainer(rebuildPayload(frame.layout, frame.text))
     } catch {
@@ -241,7 +283,7 @@ export class GlassesRenderer {
       this.pageDirty = false
       let frame = this.desired
       if (!frame || this.disposed) return
-      if (this.created && frame.layout.key === this.shownKey) {
+      if (this.firstPage.created && frame.layout.key === this.shownKey) {
         this.pushContents(frame)
         continue
       }
@@ -252,7 +294,7 @@ export class GlassesRenderer {
         this.pageDirty = false
         frame = this.desired
         if (!frame) return
-        if (this.created && frame.layout.key === this.shownKey) {
+        if (this.firstPage.created && frame.layout.key === this.shownKey) {
           this.pushContents(frame)
           continue
         }
@@ -264,13 +306,16 @@ export class GlassesRenderer {
       if (this.disposed) return
       // Startup may synchronously replace a provisional Start frame with a restore offer.
       // Never unlock input on that provisional frame, including after a failed create.
-      if (!this.created && this.desired) frame = this.desired
+      if (!this.firstPage.created && this.desired) frame = this.desired
       const epoch = this.epoch
       const ok = await this.sendPage(frame)
       if (this.disposed) return
+      if (ok === 'dropped') {
+        // Dropped while idle. Ownership will trigger a redraw, with no backoff.
+        this.pageFailures = 0
+        continue
+      }
       if (ok) {
-        const wasCreated = this.created
-        this.created = true
         // Invalidated while sending: the page may have been replaced again, so send it once more.
         this.shownKey = epoch === this.epoch ? frame.layout.key : null
         this.pageFailures = 0
@@ -302,7 +347,7 @@ export class GlassesRenderer {
           this.recovered(t)
         }
         for (const l of this.lanes()) l.resume()
-        if (!wasCreated) for (const w of this.createdWaiters.splice(0)) w()
+        this.firstPage.confirm()
         const latest = this.desired ?? frame
         if (latest.layout.key === this.shownKey) this.pushContents(latest)
         else this.pageDirty = true

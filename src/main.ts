@@ -279,6 +279,7 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
       db,
       getSettings,
       updateSettings: (fn) => store.update(fn),
+      savingMic: () => Boolean(store.get().pendingMic),
       getModes,
       subscribe,
       onFinalized: () => void store.refreshSessions(),

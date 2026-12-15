@@ -87,13 +87,41 @@ describe('format', () => {
 })
 
 describe('ホーム and Start sheet', () => {
+  it('locks the start sheet choices while starting and unlocks them after a page failure', async () => {
+    const h = await harness(configured({ mic: 'phone' }))
+    let fail!: () => void
+    const pending = new Promise<void>((_, reject) => {
+      fail = () => reject(new Error('グラスの接続を確認してください'))
+    })
+    vi.spyOn(h.controller, 'startSession').mockReturnValueOnce(pending)
+    await click($('[data-testid="home-start"]'))
+    const go = $('[data-testid="start-go"]')
+    const mic = $('[data-testid="mic-segment"]')
+    const mode = $('[data-mode="lecture"]')
+    await click(go)
+    try {
+      expect(disabled(go)).toBe(true)
+      expect(disabled(mic)).toBe(true)
+      expect(disabled(mode)).toBe(true)
+    } finally {
+      fail()
+      await settle()
+    }
+    expect(disabled(go)).toBe(false)
+    expect(disabled(mic)).toBe(false)
+    expect(disabled(mode)).toBe(false)
+    await ion(mic, 'ionChange', { value: 'glasses' })
+    await click(go)
+    expect(h.controller.calls.find((call) => call.name === 'startSession')?.args[0]).toMatchObject({ mic: 'glasses' })
+  })
+
   it('phone start cancelled by exit while saving the microphone never starts a session', async () => {
     const h = await harness(configured({ mic: 'glasses' }))
     const lifetime = new AbortController()
     Object.defineProperty(h.controller, 'startSignal', { get: () => lifetime.signal })
-    const update = h.env.store.update
-    vi.spyOn(h.env.store, 'update').mockImplementationOnce(async (change) => {
-      await update(change)
+    const save = h.env.store.saveMic
+    vi.spyOn(h.env.store, 'saveMic').mockImplementationOnce(async (...args) => {
+      await save(...args)
       lifetime.abort()
     })
     expect(await startFromPhone(h.env, 'conversation', 'phone')).toBe(false)
@@ -120,9 +148,9 @@ describe('ホーム and Start sheet', () => {
   it('idle unconfirmed mic close (SPEC §17.3): Home card 再試行 calls retryMic (close only)', async () => {
     const h = await harness()
     expect(document.querySelector('[data-testid="mic-close-error"]')).toBeNull()
-    h.controller.setState({ micCloseError: true })
+    h.controller.setState({ micCloseError: true, micCloseSource: 'phone' })
     await settle()
-    expect($('[data-testid="mic-close-error"]').textContent).toContain('マイクを閉じられませんでした')
+    expect($('[data-testid="mic-close-error"]').textContent).toContain('スマホのマイク')
     await click($('[data-testid="mic-close-retry"]'))
     await settle()
     expect(h.controller.calls.some((c) => c.name === 'retryMic')).toBe(true)
@@ -386,6 +414,74 @@ describe('live session view', () => {
     expect(h.overlays.asks).toEqual(['マイクを使えません'])
     expect(h.store.get().settings.mic).toBe('phone')
     expect(h.controller.calls.some((c) => c.name === 'setMic' && c.args[0] === 'phone')).toBe(true)
+  })
+
+  it.each([
+    ['paused', 'glasses', 'グラス'],
+    ['interrupted', 'phone', 'スマホ'],
+  ] as const)(
+    'identifies the possibly open mic in the %s view and Home, even after changing settings',
+    async (phase, mic, label) => {
+      const h = await live()
+      const ask = vi.spyOn(h.overlays, 'ask')
+      h.controller.setState({ micCloseSource: mic })
+      h.controller.patchLive({
+        phase,
+        mic,
+        micError: { message: 'マイクを閉じられません', fix: 'もう一度お試しください' },
+      })
+      await settle()
+      const prompt = ask.mock.calls.at(-1)?.[0]
+      const source = `${label}のマイク`
+      expect(prompt?.message).toContain(source)
+      expect(prompt?.buttons.map((b) => b.value)).toEqual(['cancel', 'retry'])
+      expect(top().querySelector('[data-testid="mic-close-error"]')?.textContent).toContain(source)
+      await click($('[data-testid="minimize"]'))
+      const choice = mic === 'glasses' ? 'phone' : 'glasses'
+      await ion($('[data-testid="mic-segment"]'), 'ionChange', { value: choice })
+      expect(h.store.get().settings.mic).toBe(choice)
+      expect(top().querySelector('[data-testid="mic-close-error"]')?.textContent).toContain(source)
+      await click($('[data-testid="mic-close-retry"]'))
+      expect(h.controller.calls.at(-1)?.name).toBe('retryMic')
+      expect(h.controller.getState().live?.phase).toBe(phase)
+      expect(top().querySelector('[data-testid="mic-close-error"]')).toBeNull()
+    },
+  )
+
+  it.each(['resume', 'different session'])(
+    'a delayed close-only alert cannot restart capture after %s',
+    async (action) => {
+      const h = await live()
+      let respond!: (answer: string) => void
+      h.overlays.ask = () =>
+        new Promise<string>((resolve) => {
+          respond = resolve
+        })
+      h.controller.setState({ micCloseSource: 'glasses' })
+      h.controller.patchLive({ phase: 'paused', micError: { message: 'マイクを閉じられません', fix: '再試行' } })
+      await settle()
+      const close = $('[data-testid="mic-close-retry"]')
+      h.controller.patchLive(action === 'resume' ? { phase: 'live' } : { id: 'new' })
+      if (action === 'resume') close.click()
+      respond('retry')
+      await settle()
+      expect(h.controller.calls.some((c) => c.name === 'retryMic')).toBe(false)
+    },
+  )
+
+  it.each(['retry', 'switch'])('a stale mic dialog cannot %s after the failure cleared', async (answer) => {
+    const h = await live()
+    let respond!: (answer: string) => void
+    h.overlays.ask = () =>
+      new Promise<string>((resolve) => {
+        respond = resolve
+      })
+    h.controller.patchLive({ micError: { message: 'マイクを開けません', fix: '再試行' } })
+    await settle()
+    h.controller.patchLive({ micError: null })
+    respond(answer)
+    await settle()
+    expect(h.controller.calls.filter((c) => c.name === 'retryMic' || c.name === 'setMic')).toEqual([])
   })
 
   it('mic change in 設定 > 音声認識 mid-session switches the live mic; failure shows a toast', async () => {

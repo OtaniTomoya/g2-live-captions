@@ -86,12 +86,12 @@ export interface LiveSession {
 }
 
 export type SelfCheckStageId = 'settings' | 'glasses' | 'mic' | 'stt' | 'llm'
-export type SelfCheckStageState = 'pending' | 'running' | 'ok' | 'fail' | 'skipped'
+export type SelfCheckStageState = 'pending' | 'running' | 'stopping' | 'ok' | 'fail' | 'skipped'
 
 export interface SelfCheckStage {
   readonly id: SelfCheckStageId
   readonly state: SelfCheckStageState
-  /** Cause (fail) or result detail (ok), ja. */
+  /** Progress (stopping), cause (fail) or result detail (ok), ja. */
   readonly message: string
   /** How to fix it (fail only), ja. */
   readonly fix: string
@@ -119,6 +119,8 @@ export interface ControllerState {
    * capture may still be open. retryMic() retries the close only (SPEC §17.3). Absent = false.
    */
   readonly micCloseError?: boolean
+  /** Last source that may still be open, even if a switch was interrupted by Pause or Stop. */
+  readonly micCloseSource?: MicSource | null
   /** Debug log (only filled while 設定 > デバッグログ is on). */
   readonly log: readonly LogLine[]
 }
@@ -130,6 +132,8 @@ export type TestResult =
 export interface StartOptions {
   readonly modeId: string
   readonly mic: MicSource
+  /** The phone's selection must be saved before capture, within the same page wait. */
+  readonly saveSelection?: (selected: MicSource) => Promise<void>
 }
 
 export type UiCueState = 'on' | 'quiet' | 'paused' | 'off'

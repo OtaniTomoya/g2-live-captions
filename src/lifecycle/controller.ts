@@ -1,5 +1,14 @@
 import type { EvenHubEvent } from '@evenrealities/even_hub_sdk'
-import { AudioInput, bridgeMic, MIC_CHECK_MESSAGE, MicCheck, type MicState, micStatusLine } from '../audio/input'
+import {
+  AudioInput,
+  bridgeMic,
+  MIC_CHECK_MESSAGE,
+  MIC_PAGE_ERROR,
+  MicCheck,
+  type MicState,
+  micStatusLine,
+  PAGE_WAIT_MS,
+} from '../audio/input'
 import {
   activeStt,
   type LlmRecord,
@@ -102,6 +111,7 @@ export interface LifecycleDeps {
   readonly db: AppDB
   readonly getSettings: () => Settings
   readonly updateSettings: (fn: (s: Settings) => Settings) => Promise<void>
+  readonly savingMic?: () => boolean
   readonly getModes: () => readonly Mode[]
   /** Store change notifications (settings, modes, sessions). */
   readonly subscribe: (fn: () => void) => () => void
@@ -132,8 +142,6 @@ export interface LifecycleDeps {
   }
 }
 
-/** Longest wait for the start-up page before opening the mic anyway (mic error shows then). */
-export const PAGE_WAIT_MS = 5000
 /** On foreground, an `on` mic with no frame within this window is treated as stalled. */
 export const RESUME_CHECK_MS = 1500
 /** Checkpoint debounce: segments/state reach Dexie at most this long after they change (SPEC §10). */
@@ -165,6 +173,9 @@ export const SELF_CHECK_TEXT = {
   phrase: 'きょうは いい てんき ですね',
   busy: 'セッション中は動作チェックできません',
   settingsFix: '設定タブで接続先とキーを入力してください',
+  settingsChanged: 'マイクか音声認識の設定が変更されました。もう一度お試しください',
+  stopping: 'マイクを停止しています…',
+  stopFailed: '録音と音声認識の停止を確認できませんでした。Evenアプリを開き直してください',
   glasses: 'グラスに表示できません',
   glassesFix: 'Evenアプリでグラスが接続されているか確認してください',
   sttOk: (text: string) => `「${text}」を認識しました`,
@@ -174,6 +185,7 @@ export const SELF_CHECK_TEXT = {
 
 export const MIC_FAILURE = {
   open: 'マイクを開けません',
+  page: 'グラスの画面を準備できず、マイクを停止しました',
   close: 'マイクを閉じられません',
   fixGlasses: 'グラスの接続を確認するか、スマホのマイクに切り替えてください',
   fixPhone: 'マイクの使用が許可されているか確認するか、グラスのマイクに切り替えてください',
@@ -263,8 +275,9 @@ export class LifecycleController implements AppController {
   /** Open データ削除 holds (SPEC §11): starts of every kind are refused while > 0. */
   private startHolds = 0
   private backgroundCalls = 0
-  /** In-flight live mic switch: same-target calls join it; `prev` is the source confirmed before it. */
-  private micSwitch: { run: Run; prev: MicSource; done: Promise<void> } | null = null
+  /** Only retarget a startup once it has reached the initial open, after the page and STT. */
+  private micStartGen = -1
+  private micSwitch: { gen: number; done: Promise<void> } | null = null
   private runGen = 0
   private starts = new AbortController()
   /** Covers the initial session write or resume checkpoint as well as the page wait. */
@@ -289,6 +302,8 @@ export class LifecycleController implements AppController {
   private lastModes: readonly Mode[]
   private lastActiveModeId: string
   private settingsMic: MicSource
+  /** Two changes can restore the original source and still supersede a waiting sheet. */
+  private micRevision = 0
   private transcriptCache: { lastId: number; lines: LiveLine[] } = { lastId: -1, lines: [] }
   private disposed = false
   private readonly now: () => number
@@ -324,7 +339,7 @@ export class LifecycleController implements AppController {
       now: this.now,
     })
     this.audio = new AudioInput(
-      bridgeMic(d.bridge),
+      bridgeMic(d.bridge, this.renderer),
       {
         onFrame: (f) => {
           const prev = this.lastFrameAt
@@ -362,8 +377,8 @@ export class LifecycleController implements AppController {
   }
 
   /** Recovery must not accept a start gesture while the previous storage warning is visible. */
-  whenLensReady(): Promise<void> {
-    return this.renderer.whenCreated()
+  async whenLensReady(): Promise<void> {
+    await this.renderer.whenFirstPageSent()
   }
 
   /** Glasses Start entries: modes in start order (incl. 字幕のみ), then 翻訳 in the full build. */
@@ -375,6 +390,7 @@ export class LifecycleController implements AppController {
   /** Exclusive use (SPEC §17.3): why translation may not start now, or null. */
   translationRefusal(): string | null {
     if (this.startHolds > 0) return REFUSAL.deleting
+    if (this.d.savingMic?.()) return REFUSAL.micSaving
     if (this.run || this.finalizing) return REFUSAL.session
     if (this.check) return REFUSAL.selfCheck
     // Main's close after End / 動作チェック never confirmed: translation's own AudioInput does not
@@ -423,7 +439,8 @@ export class LifecycleController implements AppController {
   /** A glasses start refused by exclusive use (or translation settings): reason on the Start status line. */
   private glassesRefused(err: unknown): void {
     const m = err instanceof Error ? err.message : ''
-    if (Object.values(REFUSAL).includes(m as never)) this.showBriefStatus('settings', glassesRefusal(m))
+    if (m === REFUSAL.micSaving) this.changed()
+    else if (Object.values(REFUSAL).includes(m as never)) this.showBriefStatus('settings', glassesRefusal(m))
     else if (m === TRANSLATE_START_ERROR.settings) this.showBriefStatus('settings', STATUS_TEXT.settingsMissing)
   }
 
@@ -555,11 +572,17 @@ export class LifecycleController implements AppController {
     const status = pickStatus(this.board, this.run?.saveIncomplete)?.status
     const limited = this.run !== null && this.engine.endMinutesLimited
     const blocked = this.run !== null && this.engine.minutesBlocked
-    this.lens.setStatus(status?.text ?? null, blocked ? 'blocked' : limited ? 'limited' : null)
+    const saving =
+      this.d.savingMic?.() && (!this.run || this.run.phase === 'paused' || this.run.phase === 'interrupted')
+    this.lens.setStatus(
+      status?.text ?? (saving ? glassesRefusal(REFUSAL.micSaving) : null),
+      blocked ? 'blocked' : limited ? 'limited' : null,
+    )
     this.state = {
       ...this.state,
       live: this.liveState(status?.severity ?? null, limited),
       micCloseError: idleClose,
+      micCloseSource: this.audio.unclosedSource,
     }
     for (const fn of [...this.listeners]) fn()
   }
@@ -583,7 +606,7 @@ export class LifecycleController implements AppController {
       mode: run.mode,
       startedAt: run.startedAt,
       phase: run.phase,
-      mic: run.mic,
+      mic: this.audio.unclosedSource ?? run.mic,
       cueState: run.cueState,
       cuePausedUntil: run.cuePausedUntil,
       cues: run.cues,
@@ -740,27 +763,41 @@ export class LifecycleController implements AppController {
     }
   }
 
-  /** Phone start (Start sheet / 字幕のみ) or glasses Start CLICK (always the glasses mic, I-135). */
-  async startSession(opts: StartOptions, from: 'phone' | 'glasses' = 'phone'): Promise<void> {
-    // The previous End may still be saving; if it fails, that session comes back paused (busy).
-    const signal = this.startSignal
-    if (this.finalizing) await this.waitForStart(signal, this.finalizing)
-    if (!signal.aborted && this.idleCloseError) await this.waitForStart(signal, this.retryClose())
+  /** A declined Start must not change an existing capture's source. */
+  private checkStart(signal: AbortSignal, modeId: string): Mode {
     signal.throwIfAborted()
     if (this.idleCloseError) throw new Error(REFUSAL.micClose)
     if (this.startHolds > 0) throw new Error(REFUSAL.deleting)
+    if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)
     if (this.d.translation?.active()) throw new Error(REFUSAL.translating)
-    if (this.run) throw new Error(START_ERROR.busy)
+    if (this.run || this.finalizing) throw new Error(START_ERROR.busy)
     if (this.check) throw new Error(START_ERROR.selfCheck)
-    const mode = isCaptionsOnly({ id: opts.modeId })
-      ? CAPTIONS_ONLY
-      : this.d.getModes().find((m) => m.id === opts.modeId)
+    const mode = isCaptionsOnly({ id: modeId }) ? CAPTIONS_ONLY : this.d.getModes().find((m) => m.id === modeId)
     if (!mode) throw new Error(START_ERROR.mode)
-    const settings = this.d.getSettings()
-    if (validateSettings(settings, isCaptionsOnly(mode) ? null : 'cues').length > 0) {
+    if (validateSettings(this.d.getSettings(), isCaptionsOnly(mode) ? null : 'cues').length > 0) {
       this.setStatus('settings', { severity: 'error', text: STATUS_TEXT.settingsMissing })
       throw new Error(START_ERROR.settings)
     }
+    return mode
+  }
+
+  /** Phone start (Start sheet / 字幕のみ) or glasses Start CLICK (always the glasses mic, I-135). */
+  async startSession(opts: StartOptions, from: 'phone' | 'glasses' = 'phone'): Promise<void> {
+    const signal = this.startSignal
+    if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)
+    const page = this.renderer.whenCreated(this.d.pageWaitMs ?? PAGE_WAIT_MS)
+    const revision = this.micRevision
+    // A previous End whose save fails brings the session back paused (busy).
+    if (this.finalizing) await this.waitForStart(signal, this.finalizing)
+    if (!signal.aborted && this.idleCloseError) await this.waitForStart(signal, this.retryClose())
+    let mode = this.checkStart(signal, opts.modeId)
+    const selected = this.micRevision === revision ? opts.mic : this.d.getSettings().mic
+    if (opts.saveSelection) {
+      await opts.saveSelection(selected)
+      mode = this.checkStart(signal, opts.modeId)
+    }
+    const settings = this.d.getSettings()
+    const mic = opts.saveSelection ? settings.mic : selected
     const gen = ++this.runGen
     const now = this.now()
     const run = this.newRun({
@@ -769,7 +806,7 @@ export class LifecycleController implements AppController {
       sessionContext: isCaptionsOnly(mode) ? '' : (this.d.sessionContext?.(mode) ?? ''),
       startedAt: now,
       persisted: persists(mode),
-      mic: from === 'glasses' ? 'glasses' : opts.mic,
+      mic: from === 'glasses' ? 'glasses' : mic,
       phase: 'starting',
       cueState: settings.display.quietCues ? 'quiet' : 'on',
       cuePausedUntil: null,
@@ -822,7 +859,7 @@ export class LifecycleController implements AppController {
     this.log('session', `start ${modeKind} (${from}, mic ${run.mic})`)
     this.changed()
     try {
-      await this.bringUp(run, gen)
+      await this.bringUp(run, gen, page)
     } catch (e) {
       // Nothing is left running after a failed start; an empty row is deleted by finalization.
       if (gen === this.runGen) await this.finalize('start failed')
@@ -833,13 +870,12 @@ export class LifecycleController implements AppController {
   }
 
   /** Waits for the start-up page (glasses mic needs it), then STT, then the mic; then live. */
-  private async bringUp(run: Run, gen: number): Promise<void> {
-    try {
-      await Promise.race([this.renderer.whenCreated(), sleep(this.d.pageWaitMs ?? PAGE_WAIT_MS)])
-    } finally {
-      if (gen === this.runGen) this.awaitingPage = false
-    }
+  private async bringUp(run: Run, gen: number, page: Promise<boolean>): Promise<void> {
+    const ready = await page
     if (gen !== this.runGen) return
+    this.awaitingPage = false
+    if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)
+    if (run.mic === 'glasses' && !ready) throw new Error(MIC_PAGE_ERROR)
     // Settings may have changed during the wait: use the record active now.
     const record = activeStt(this.d.getSettings())
     if (!record || validateSttRecord(record).length > 0) {
@@ -855,18 +891,17 @@ export class LifecycleController implements AppController {
     // resources; stay live-but-blocked (no mic) until the record is fixed (SPEC §10).
     if (this.sttBlocked) {
       if (this.speech.current === stt) await this.speech.stop()
-      run.phase = 'live'
-      this.armHeartbeat(run)
-      return
+    } else {
+      if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)
+      this.micStartGen = gen
+      await this.audio.start(run.mic)
+      // A replacement cancels the old retries and owns the result of this start.
+      while (gen === this.runGen && this.micSwitch?.gen === gen) await this.micSwitch.done
     }
-    const opened = run.mic
-    await this.audio.start(opened)
     if (gen !== this.runGen || this.run !== run) return
     run.phase = 'live'
+    run.restored = false
     this.armHeartbeat(run)
-    // An invalidated STT record already stopped the mic, including a pending open.
-    // Mic changed while the open was in flight (setMic skips 'starting'): apply it now.
-    if (run.mic !== opened && !this.sttBlocked) await this.switchMic(run, opened)
   }
 
   async pause(): Promise<void> {
@@ -890,6 +925,8 @@ export class LifecycleController implements AppController {
   async resume(from: 'phone' | 'glasses' = 'phone'): Promise<void> {
     const run = this.run
     if (!run || (run.phase !== 'paused' && run.phase !== 'interrupted')) return
+    if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)
+    const page = this.renderer.whenCreated(this.d.pageWaitMs ?? PAGE_WAIT_MS)
     if (this.speech.stopping || this.audio.current.kind === 'closeError') {
       const signal = this.startSignal
       const previous = this.runGen
@@ -897,6 +934,7 @@ export class LifecycleController implements AppController {
       if (signal.aborted || previous !== this.runGen || this.run !== run || this.audio.current.kind === 'closeError')
         return
     }
+    if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)
     if (validateSettings(this.d.getSettings(), isCaptionsOnly(run.mode) ? null : 'cues').length > 0) {
       this.setStatus('settings', { severity: 'error', text: STATUS_TEXT.settingsMissing })
       this.lens.paused(this.lensSession(run))
@@ -906,7 +944,6 @@ export class LifecycleController implements AppController {
     this.awaitingPage = true
     if (run.interruptedAt !== null) this.markGap(run, run.interruptedAt, this.now())
     if (run.restored) run.mic = from === 'glasses' ? 'glasses' : this.d.getSettings().mic
-    run.restored = false
     run.interruptedAt = null
     run.recordingDesired = true
     run.phase = 'starting'
@@ -922,7 +959,7 @@ export class LifecycleController implements AppController {
     await this.flush(run, true)
     if (gen !== this.runGen || this.run !== run) return
     try {
-      await this.bringUp(run, gen)
+      await this.bringUp(run, gen, page)
     } catch (e) {
       if (gen === this.runGen && this.run === run) {
         run.recordingDesired = false
@@ -1176,19 +1213,14 @@ export class LifecycleController implements AppController {
   async setMic(source: MicSource): Promise<void> {
     const run = this.run
     if (!run) return
-    const inflight = this.micSwitch?.run === run ? this.micSwitch : null
+    const gen = this.runGen
+    const inflight = this.micSwitch?.gen === gen ? this.micSwitch : null
     // Same target (settings save + explicit UI call): join, never restart capture.
     if (source === run.mic) return inflight?.done
-    const prev = inflight ? inflight.prev : run.mic
     run.mic = source
     this.changed()
-    // Not live yet: bringUp() opens (or switches to) run.mic.
-    if (run.phase !== 'live' || this.awaitingPage || this.sttBlocked) return
-    await this.switchMic(run, prev)
-  }
-
-  private async switchMic(run: Run, prev: MicSource): Promise<void> {
-    const entry = { run, prev, done: this.doSwitchMic(run, prev) }
+    if (gen !== this.runGen || this.micStartGen !== gen || !run.recordingDesired || this.sttBlocked) return
+    const entry = { gen, done: this.doSwitchMic(run) }
     this.micSwitch = entry
     try {
       await entry.done
@@ -1197,13 +1229,13 @@ export class LifecycleController implements AppController {
     }
   }
 
-  private async doSwitchMic(run: Run, prev: MicSource): Promise<void> {
+  private async doSwitchMic(run: Run): Promise<void> {
     const source = run.mic
     const gen = this.runGen
     const ok = await this.audio.switchSource(source)
     // The old mic could not be closed, so the new one was never opened: show what may still capture.
-    if (!ok && gen === this.runGen && run.mic === source && this.audio.current.kind === 'closeError') {
-      run.mic = prev
+    if (!ok && gen === this.runGen && run.mic === source && this.audio.unclosedSource) {
+      run.mic = this.audio.unclosedSource
       this.changed()
     }
   }
@@ -1235,7 +1267,10 @@ export class LifecycleController implements AppController {
     if (!record || validateSttRecord(record).length > 0) return
     this.sttBlocked = false
     await this.startStt(record)
-    if (gen === this.runGen && this.run === run && !this.sttBlocked) await this.audio.start(run.mic)
+    if (gen === this.runGen && this.run === run && !this.sttBlocked) {
+      this.micStartGen = gen
+      await this.audio.start(run.mic)
+    }
   }
 
   /**
@@ -1554,10 +1589,11 @@ export class LifecycleController implements AppController {
       this.lastActiveModeId = s.activeModeId
       this.lens.setModes(this.startList(modes), s.activeModeId, followActive)
     }
-    if (s === this.lastSettings) return
+    if (s === this.lastSettings) return this.changed()
     this.lastSettings = s
     this.lens.setFlags({ hintPending: !s.lensHintSeen })
     const micChanged = s.mic !== this.settingsMic
+    if (micChanged) this.micRevision++
     this.settingsMic = s.mic
     const run = this.run
     if (!run) {
@@ -1688,7 +1724,8 @@ export class LifecycleController implements AppController {
           await this.pause()
           return
         case 'resume':
-          await this.resume('glasses')
+          if (this.d.savingMic?.()) this.glassesRefused(new Error(REFUSAL.micSaving))
+          else await this.resume('glasses')
           return
         case 'endSession':
           await this.finalize('end')
@@ -1745,6 +1782,7 @@ export class LifecycleController implements AppController {
   /** 動作チェック (SPEC §8): settings → glasses → mic → STT → LLM, stops at the first failure. */
   async runSelfCheck(): Promise<void> {
     if (this.startHolds > 0) throw new Error(REFUSAL.deleting)
+    if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)
     // End may still be closing/saving; if its save fails the session comes back paused (busy).
     const signal = this.startSignal
     if (this.finalizing) await this.waitForStart(signal, this.finalizing)
@@ -1753,6 +1791,7 @@ export class LifecycleController implements AppController {
     if (this.idleCloseError) throw new Error(REFUSAL.micClose)
     if (this.startHolds > 0) throw new Error(REFUSAL.deleting)
     if (this.run) throw new Error(SELF_CHECK_TEXT.busy)
+    if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)
     if (this.d.translation?.active()) throw new Error(REFUSAL.translating)
     if (this.check) return
     const token = { cancelled: false, abort: new AbortController() }
@@ -1780,27 +1819,35 @@ export class LifecycleController implements AppController {
     }
     const fail = (id: SelfCheckStageId, message: string, fix = '') => {
       stages = stages.map((x) =>
-        x.id === id ? { ...x, state: 'fail', message, fix } : x.state === 'pending' ? { ...x, state: 'skipped' } : x,
+        x.id === id
+          ? { ...x, state: 'fail', message, fix }
+          : x.state === 'pending' || x.state === 'running' || x.state === 'stopping'
+            ? { ...x, state: 'skipped', message: '' }
+            : x,
       )
       publish(true)
     }
     try {
       set('settings', { state: 'running' })
-      const settings = this.d.getSettings()
-      const issue = validateSettings(settings)[0]
+      const issue = validateSettings(this.d.getSettings())[0]
       if (issue) return fail('settings', issue.message, SELF_CHECK_TEXT.settingsFix)
       set('settings', { state: 'ok' })
 
       set('glasses', { state: 'running' })
-      await Promise.race([this.renderer.whenCreated(), sleep(this.d.pageWaitMs ?? PAGE_WAIT_MS)])
+      const shown = await this.renderer.whenFirstPageSent(this.d.pageWaitMs ?? PAGE_WAIT_MS)
       if (token.cancelled) return
-      if (!this.renderer.isCreated || this.board.settings?.text === STATUS_TEXT.lensWriteFailed)
+      if (!shown || this.renderer.hasFailedWrites)
         return fail('glasses', SELF_CHECK_TEXT.glasses, SELF_CHECK_TEXT.glassesFix)
       set('glasses', { state: 'ok' })
 
       set('mic', { state: 'running' })
+      if (token.cancelled) return
+      if (this.d.savingMic?.()) return fail('mic', REFUSAL.micSaving)
+      const settings = this.d.getSettings()
+      const currentIssue = validateSettings(settings)[0]
+      if (currentIssue) return fail('settings', currentIssue.message, SELF_CHECK_TEXT.settingsFix)
       const heard = await this.checkMicAndStt(settings, token, set, fail)
-      if (heard === null || token.cancelled) return
+      if (heard === null || token.cancelled || stages.some((s) => s.state === 'fail')) return
 
       set('llm', { state: 'running' })
       const llm = await this.checkLlm(settings, heard, token.abort.signal)
@@ -1839,20 +1886,39 @@ export class LifecycleController implements AppController {
     // One close for both paths: cancel (中止 / exit) closes at once, aborting an open still
     // retrying, and the finally below awaits the same promise.
     let stopping: Promise<void> | null = null
+    let stopFailed = false
     const stopProbe = () => {
       stopping ??= (async () => {
         this.checkSink = null
-        await Promise.all([this.audio.stop(), stt.stop()])
+        const results = await Promise.allSettled([this.audio.stop(), stt.stop()])
+        stopFailed = results.some((r) => r.status === 'rejected')
       })()
       return stopping
     }
     this.checkStopProbe = stopProbe
+    let failure: string | null = null
+    const failProbe = (message: string) => {
+      failure = message
+      void stopProbe().catch(() => {})
+      set(micOk ? 'stt' : 'mic', { state: 'stopping', message: SELF_CHECK_TEXT.stopping })
+      return null
+    }
+    const key = sttKey(record)
+    const checkSource = () => {
+      if (token.cancelled || stopping) return
+      const current = this.d.getSettings()
+      const saving = this.d.savingMic?.()
+      if (!saving && settings.mic === current.mic && key === sttKey(activeStt(current))) return
+      failProbe(saving ? REFUSAL.micSaving : SELF_CHECK_TEXT.settingsChanged)
+    }
+    const unsubscribe = this.d.subscribe(checkSource)
     try {
       await stt.start()
-      if (token.cancelled) return null
+      checkSource()
+      if (token.cancelled || stopping) return null
       await this.audio.start(settings.mic)
       for (;;) {
-        if (token.cancelled) return null
+        if (token.cancelled || stopping) return null
         const now = this.now()
         if (!micOk) {
           if (mic.passed) {
@@ -1861,10 +1927,7 @@ export class LifecycleController implements AppController {
             set('stt', { state: 'running' })
           } else {
             const r = mic.result(now) ?? (now - started >= STT_CHECK_MS ? mic.finish() : null)
-            if (r && !r.ok) {
-              fail('mic', r.message)
-              return null
-            }
+            if (r && !r.ok) return failProbe(r.message)
           }
         }
         if (micOk) {
@@ -1873,18 +1936,25 @@ export class LifecycleController implements AppController {
             set('stt', { state: 'ok', message: SELF_CHECK_TEXT.sttOk(r.text) })
             return r.text
           }
-          if (r) {
-            fail('stt', r.message)
-            return null
-          }
+          if (r) return failProbe(r.message)
         }
         await sleep(SELF_CHECK_POLL_MS)
       }
     } finally {
+      unsubscribe()
       if (this.checkStopProbe === stopProbe) this.checkStopProbe = null
       await stopProbe()
-      if (!micOk && !token.cancelled && this.state.selfCheck?.stages.find((s) => s.id === 'mic')?.state === 'running')
-        fail('mic', MIC_CHECK_MESSAGE.noFrames)
+      if (!token.cancelled && this.audio.current.kind === 'closeError') {
+        fail('mic', MIC_FAILURE.close, MIC_FAILURE.fixClose)
+      } else if (!token.cancelled && stopFailed) {
+        fail(micOk ? 'stt' : 'mic', SELF_CHECK_TEXT.stopFailed)
+      } else if (!token.cancelled && failure !== null) {
+        const fix =
+          failure === SELF_CHECK_TEXT.settingsChanged
+            ? validateSettings(this.d.getSettings(), null)[0]?.message
+            : undefined
+        fail(micOk ? 'stt' : 'mic', failure, fix)
+      } else if (!micOk && !token.cancelled) fail('mic', MIC_CHECK_MESSAGE.noFrames)
     }
   }
 
@@ -2031,6 +2101,7 @@ function minutesBacklog(segs: readonly Speech[], context: readonly Speech[], cur
 }
 
 function micFailure(s: MicState, mic: MicSource): MicFailure | null {
+  if (s.kind === 'error' && s.pageMissing) return { message: MIC_FAILURE.page, fix: MIC_FAILURE.fixGlasses }
   if (s.kind === 'error')
     return { message: MIC_FAILURE.open, fix: mic === 'glasses' ? MIC_FAILURE.fixGlasses : MIC_FAILURE.fixPhone }
   if (s.kind === 'closeError') return { message: MIC_FAILURE.close, fix: MIC_FAILURE.fixClose }

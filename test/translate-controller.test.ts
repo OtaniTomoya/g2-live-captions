@@ -1,5 +1,10 @@
 import 'fake-indexeddb/auto'
-import { evenHubEventFromJson, List_ItemEvent, OsEventTypeList } from '@evenrealities/even_hub_sdk'
+import {
+  evenHubEventFromJson,
+  List_ItemEvent,
+  OsEventTypeList,
+  StartUpPageCreateResult,
+} from '@evenrealities/even_hub_sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   deleteRecord,
@@ -71,6 +76,117 @@ function setup(
 }
 
 describe('TranslateController', () => {
+  it('keeps a page failure visible on a phone mic retry until a page actually succeeds', async () => {
+    const { c, fb, stts, setSettings } = setup({ settings: configured({ mic: 'glasses' }) })
+    vi.useFakeTimers()
+    try {
+      const create = vi
+        .spyOn(fb.bridge, 'createStartUpPageContainer')
+        .mockResolvedValue(StartUpPageCreateResult.invalid)
+      const start = c.start().catch((e: Error) => e.message)
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(await start).toMatch(/グラス.*再試行/)
+      expect(stts).toHaveLength(0)
+      expect(c.getTranslateState().statusLine).toBe(STATUS_TEXT.lensWriteFailed)
+      setSettings(configured({ mic: 'phone' }))
+      const retry = c.start()
+      await vi.advanceTimersByTimeAsync(5000)
+      await retry
+      expect(fb.audio).toEqual([{ open: true, source: 'phone' }])
+      expect(c.getTranslateState().statusLine).toBe(STATUS_TEXT.lensWriteFailed)
+      create.mockRestore()
+      await vi.advanceTimersByTimeAsync(5010)
+      expect(c.getTranslateState().statusLine).not.toBe(STATUS_TEXT.lensWriteFailed)
+    } finally {
+      vi.useRealTimers()
+      await c.dispose()
+    }
+  })
+
+  it.each(['phone', 'glasses'] as const)(
+    'a long press and retry cannot bypass the page wait (%s), and stop cancels capture',
+    async (mic) => {
+      const { c, fb, stts } = setup({ holdPage: true, settings: configured({ mic }) })
+      try {
+        const p = c.start('phone')
+        await settle(5)
+        fb.gesture(OsEventTypeList.LONG_PRESS_EVENT)
+        await c.retryMic()
+        await settle(5)
+        expect(c.getTranslateState()).toMatchObject({ running: true, busy: true })
+        expect(fb.audio).toEqual([])
+        expect(stts).toHaveLength(0)
+        await c.stop()
+        fb.releasePage()
+        await p
+        expect(stts).toHaveLength(0)
+        expect(fb.audio).toEqual([])
+      } finally {
+        await c.dispose()
+      }
+    },
+  )
+
+  it('explains a blocked switch after closing the phone mic and allows a retry after page creation', async () => {
+    const { c, fb, stts } = setup({ holdPage: true, settings: configured({ mic: 'phone' }) })
+    vi.useFakeTimers()
+    try {
+      const start = c.start('phone')
+      await vi.advanceTimersByTimeAsync(5000)
+      await start
+      const change = c.setMic('glasses')
+      await vi.advanceTimersByTimeAsync(2100)
+      await change
+      expect(fb.audio.map((a) => a.open)).toEqual([true, false])
+      expect(c.getTranslateState().statusLine).toMatch(/画面.*マイク停止/)
+      fb.releasePage()
+      await vi.advanceTimersByTimeAsync(50)
+      expect(fb.audio).toHaveLength(2)
+      await c.retryMic()
+      expect(fb.audio.at(-1)).toEqual({ open: true, source: 'glasses' })
+      expect(c.getTranslateState().statusLine).not.toMatch(/マイク停止/)
+      expect(stts).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+      await c.dispose()
+    }
+  })
+
+  it.each(['glasses', 'phone'] as const)('uses the latest mic (%s) at the page deadline', async (mic) => {
+    const { c, fb, stts } = setup({
+      holdPage: true,
+      settings: configured({ mic: mic === 'phone' ? 'glasses' : 'phone' }),
+    })
+    vi.useFakeTimers()
+    try {
+      const start = c.start('phone').catch((e: Error) => e.message)
+      await c.setMic(mic)
+      await vi.advanceTimersByTimeAsync(4999)
+      expect(fb.audio).toEqual([])
+      expect(stts).toHaveLength(0)
+      await vi.advanceTimersByTimeAsync(1)
+      const result = await start
+      if (mic === 'glasses') {
+        expect(result).toMatch(/グラス.*再試行.*スマホ/)
+        expect(c.active).toBe(false)
+        fb.releasePage()
+        await vi.advanceTimersByTimeAsync(5)
+        expect(fb.audio).toEqual([])
+        expect(stts).toHaveLength(0)
+        await c.setMic('glasses')
+        await c.start('glasses')
+      } else {
+        expect(result).toBeUndefined()
+      }
+      expect(fb.audio).toEqual([{ open: true, source: mic }])
+      expect(stts).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+      fb.releasePage()
+      await c.dispose()
+    }
+  })
+
   it('start from the phone: page created, STT multi with ja/en hints, phone mic opened', async () => {
     const { c, fb, stt } = setup({ settings: configured({ mic: 'phone' }) })
     await c.start('phone')
@@ -993,6 +1109,118 @@ describe('TranslateController', () => {
       await c.stop()
     } finally {
       vi.useRealTimers()
+    }
+  })
+
+  it('a stop during a translation switch shows the unclosed source until the close succeeds', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const { c, fb } = setup({ settings: configured({ mic: 'phone' }) })
+    try {
+      const starting = c.start('glasses')
+      await vi.advanceTimersByTimeAsync(10)
+      await starting
+      fb.setFailClose(true)
+      const change = c.setMic('phone')
+      await vi.advanceTimersByTimeAsync(100)
+      const stop = c.stop()
+      await vi.advanceTimersByTimeAsync(3000)
+      await Promise.all([change, stop])
+      expect(fb.audio.filter((a) => a.open)).toEqual([{ open: true, source: 'glasses' }])
+      expect(c.getTranslateState()).toMatchObject({ running: false, closeError: true, mic: 'glasses' })
+      fb.setFailClose(false)
+      await c.stop()
+      expect(c.getTranslateState()).toMatchObject({ running: false, closeError: false, mic: 'phone' })
+      expect(fb.audio.at(-1)?.open).toBe(false)
+    } finally {
+      fb.setFailClose(false)
+      await c.stop()
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['false', 'throw'])('tracks a late new mic open after Stop if close returns %s', async (result) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const settings = configured({ mic: 'glasses' })
+    const { c, fb, setSettings, stt } = setup({ settings })
+    const control = vi.spyOn(fb.bridge, 'audioControl')
+    try {
+      const starting = c.start('phone')
+      await vi.advanceTimersByTimeAsync(10)
+      await starting
+      fb.holdMicOpen()
+      const change = c.setMic('phone')
+      await vi.advanceTimersByTimeAsync(10)
+      expect(fb.audio.at(-1)).toMatchObject({ open: true, source: 'phone' })
+      if (result === 'throw') control.mockRejectedValue(new Error('private close details'))
+      else fb.setFailClose(true)
+      const stop = c.stop()
+      fb.releaseMicOpen()
+      await vi.advanceTimersByTimeAsync(3000)
+      await Promise.all([change, stop])
+      setSettings({ ...settings, lensHintSeen: true })
+      expect(c.getTranslateState()).toMatchObject({ running: false, closeError: true, mic: 'phone' })
+      fb.audioFrame()
+      expect(stt().pushed).toHaveLength(0)
+    } finally {
+      control.mockRestore()
+      fb.releaseMicOpen()
+      fb.setFailClose(false)
+      await c.stop()
+      vi.useRealTimers()
+    }
+    expect(c.getTranslateState()).toMatchObject({ closeError: false, mic: 'glasses' })
+  })
+
+  it('overlapping translation switches report the source actually opened before a failed close', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const { c, fb } = setup({ settings: configured({ mic: 'glasses' }) })
+    try {
+      const initial = c.start('phone')
+      await vi.advanceTimersByTimeAsync(10)
+      await initial
+      fb.holdMicOpen()
+      const first = c.setMic('phone')
+      await vi.advanceTimersByTimeAsync(5)
+      expect(fb.audio.at(-1)).toMatchObject({ open: true, source: 'phone' })
+      const second = c.setMic('glasses')
+      fb.setFailClose(true)
+      fb.releaseMicOpen()
+      await vi.advanceTimersByTimeAsync(3000)
+      await Promise.all([first, second])
+      expect(c.getTranslateState()).toMatchObject({ mic: 'phone', statusLine: STATUS_TEXT.micCloseError })
+    } finally {
+      fb.releaseMicOpen()
+      fb.setFailClose(false)
+      await c.stop()
+      vi.useRealTimers()
+    }
+  })
+
+  it('a choice saved while translation STT starts does not open the mic early or twice', async () => {
+    const { c, fb, setSettings, stts } = setup({ settings: configured({ mic: 'glasses' }) })
+    let release = () => {}
+    const wait = new Promise<void>((r) => {
+      release = r
+    })
+    const stt = vi.spyOn(FakeStt.prototype, 'start').mockReturnValueOnce(wait)
+    const starting = c.start()
+    try {
+      await settle()
+      setSettings(configured({ mic: 'phone' }))
+      await settle()
+      expect(fb.audio).toEqual([])
+      fb.gesture(OsEventTypeList.LONG_PRESS_EVENT)
+      await c.retryMic()
+      expect(fb.audio).toEqual([])
+      expect(stts[0]?.restarted).toBe(0)
+      release()
+      await starting
+      expect(fb.audio).toEqual([{ open: true, source: 'phone' }])
+    } finally {
+      release()
+      await starting
+      stt.mockRestore()
+      await c.stop()
     }
   })
 

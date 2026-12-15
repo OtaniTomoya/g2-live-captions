@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'preact/hooks'
 import { type MicSource, validateSettings } from '../config'
 import { allModes, CAPTIONS_ONLY, CAPTIONS_ONLY_DETAIL, CAPTIONS_ONLY_ID, groupModes, isCaptionsOnly } from '../modes'
-import { evValue, MicCloseCard, Page, WarnCard } from './common'
+import { REFUSAL } from '../status'
+import { canRetryClose, evValue, MicCloseCard, Page, WarnCard } from './common'
 import type { LiveSession } from './controller'
 import { type Env, errorText, useController, useData, useEnv } from './env'
 import { fmtClock, fmtDateTime } from './format'
@@ -11,12 +12,22 @@ import { endFromPhone, LivePage, MinutesWarning, SaveWarning, switchMic } from '
 
 export { allModes, groupModes }
 
-export function MicSegment({ value, onChange }: { value: MicSource; onChange: (v: MicSource) => void }) {
+export function MicSegment({
+  value,
+  onChange,
+  disabled = false,
+}: {
+  value: MicSource
+  onChange: (v: MicSource) => void
+  disabled?: boolean
+}) {
   return (
     <ion-segment
       value={value}
+      disabled={disabled}
       data-testid="mic-segment"
       onionChange={(e: Event) => {
+        if (disabled) return
         const v = evValue(e)
         if (v === 'glasses' || v === 'phone') onChange(v)
       }}
@@ -36,11 +47,14 @@ export async function startFromPhone(env: Env, modeId: string, mic: MicSource): 
   const { store, controller, nav, overlays } = env
   const signal = controller.startSignal
   try {
-    const s = store.get().settings
-    if (s.mic !== mic || (s.activeModeId !== modeId && !isCaptionsOnly({ id: modeId })))
-      await store.update((x) => ({ ...x, mic, activeModeId: isCaptionsOnly({ id: modeId }) ? x.activeModeId : modeId }))
-    if (signal?.aborted) return false
-    await controller.startSession({ modeId, mic })
+    if (store.get().pendingMic) throw new Error(REFUSAL.micSaving)
+    const saveSelection = async (selected: MicSource) => {
+      const s = store.get().settings
+      if (s.mic !== selected || (s.activeModeId !== modeId && !isCaptionsOnly({ id: modeId })))
+        await store.saveMic(selected, isCaptionsOnly({ id: modeId }) ? undefined : modeId)
+      signal?.throwIfAborted()
+    }
+    await controller.startSession({ modeId, mic, saveSelection })
     if (signal?.aborted) return false
   } catch (e) {
     if (signal?.aborted) return false
@@ -55,7 +69,7 @@ export async function startFromPhone(env: Env, modeId: string, mic: MicSource): 
 
 export function StartSheet({ close, initialModeId }: { close: () => void; initialModeId?: string }) {
   const env = useEnv()
-  const { settings, modes } = useData()
+  const { settings, modes, pendingMic } = useData()
   const list = allModes(modes)
   const [modeId, setModeId] = useState(
     initialModeId ?? (list.some((m) => m.id === settings.activeModeId) ? settings.activeModeId : (list[0]?.id ?? '')),
@@ -76,7 +90,13 @@ export function StartSheet({ close, initialModeId }: { close: () => void; initia
         </ion-toolbar>
       </ion-header>
       <ion-content color="light">
-        <ion-radio-group value={modeId} onionChange={(e: Event) => setModeId(evValue(e))} data-testid="start-modes">
+        <ion-radio-group
+          value={modeId}
+          onionChange={(e: Event) => {
+            if (!busy) setModeId(evValue(e))
+          }}
+          data-testid="start-modes"
+        >
           {groupModes(list).map((g) => (
             <ion-list inset={true} key={g.category === null ? CAPTIONS_ONLY_ID : `category:${g.category}`}>
               {g.category === null ? null : (
@@ -86,7 +106,7 @@ export function StartSheet({ close, initialModeId }: { close: () => void; initia
               )}
               {g.modes.map((m) => (
                 <ion-item key={m.id}>
-                  <ion-radio value={m.id} justify="space-between" data-mode={m.id}>
+                  <ion-radio value={m.id} disabled={busy} justify="space-between" data-mode={m.id}>
                     {isCaptionsOnly(m) ? (
                       <ion-label style={{ whiteSpace: 'normal' }}>
                         {m.name}
@@ -106,7 +126,7 @@ export function StartSheet({ close, initialModeId }: { close: () => void; initia
             <ion-label>マイク</ion-label>
           </ion-list-header>
           <ion-item lines="none">
-            <MicSegment value={mic} onChange={setMic} />
+            <MicSegment value={mic} onChange={setMic} disabled={busy} />
           </ion-item>
         </ion-list>
         {issues.length > 0 ? (
@@ -131,8 +151,9 @@ export function StartSheet({ close, initialModeId }: { close: () => void; initia
           <ion-button
             expand="block"
             data-testid="start-go"
-            disabled={busy || issues.length > 0 || !modeId}
+            disabled={busy || !!pendingMic || issues.length > 0 || !modeId}
             onClick={async () => {
+              if (busy || pendingMic) return
               setBusy(true)
               const ok = await startFromPhone(env, modeId, mic)
               setBusy(false)
@@ -188,15 +209,6 @@ export function LiveBanner({ live }: { live: LiveSession }) {
   )
 }
 
-/** Idle unconfirmed mic close (SPEC §17.3): close only; a failure shows as a toast. */
-export async function retryMicClose(env: Env): Promise<void> {
-  try {
-    await env.controller.retryMic()
-  } catch (e) {
-    env.overlays.toast(errorText(e, env), 'danger')
-  }
-}
-
 /** Paused / Interrupted card (I-138, SPEC §10): 再開 / 終了. */
 export function ResumeCard({ live }: { live: LiveSession }) {
   const env = useEnv()
@@ -243,8 +255,9 @@ export function ResumeCard({ live }: { live: LiveSession }) {
 
 export function HomePage() {
   const env = useEnv()
-  const { settings, modes } = useData()
-  const { live, micCloseError } = useController()
+  const { settings, modes, pendingMic } = useData()
+  const state = useController()
+  const { live } = state
   const mode = modes.find((m) => m.id === settings.activeModeId) ?? modes[0] ?? CAPTIONS_ONLY
   const showUpdate = settings.onboarded && settings.lastSeenVersion !== env.version
   const issues = validateSettings(settings)
@@ -265,7 +278,7 @@ export function HomePage() {
           </ion-button>
         </div>
       ) : null}
-      {micCloseError ? <MicCloseCard onRetry={() => retryMicClose(env)} /> : null}
+      {canRetryClose(state) ? <MicCloseCard /> : null}
       {live ? <SaveWarning live={live} /> : null}
       {live?.minutesBlocked ? <MinutesWarning /> : null}
       {live && (live.phase === 'paused' || live.phase === 'interrupted') ? <ResumeCard live={live} /> : null}
@@ -276,6 +289,7 @@ export function HomePage() {
             type="button"
             class="lens lens-button"
             data-testid="mode-lens"
+            disabled={!!pendingMic}
             onClick={() => openStartSheet(env, mode.id)}
           >
             <div class="lens-sub" style={{ marginTop: 0 }}>
@@ -285,7 +299,12 @@ export function HomePage() {
             <div class="lens-sub">グラスをタップしても、このモードで始まります</div>
           </button>
           <div class="start-wrap">
-            <ion-button expand="block" data-testid="home-start" onClick={() => openStartSheet(env)}>
+            <ion-button
+              expand="block"
+              disabled={!!pendingMic}
+              data-testid="home-start"
+              onClick={() => openStartSheet(env)}
+            >
               開始
             </ion-button>
           </div>
@@ -295,13 +314,17 @@ export function HomePage() {
         <ion-item>
           <ion-label>マイク</ion-label>
           <div slot="end" style={{ width: '150px' }}>
-            <MicSegment value={settings.mic} onChange={(mic) => void switchMic(env, mic)} />
+            <MicSegment
+              value={pendingMic ?? settings.mic}
+              disabled={!!pendingMic}
+              onChange={(mic) => void switchMic(env, mic)}
+            />
           </div>
         </ion-item>
         <ion-item
           button={!busy}
           detail={false}
-          disabled={busy}
+          disabled={busy || !!pendingMic}
           data-testid="captions-shortcut"
           onClick={() => void startFromPhone(env, CAPTIONS_ONLY_ID, settings.mic)}
         >

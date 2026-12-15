@@ -37,7 +37,7 @@ afterEach(async () => {
   }
 })
 
-function setup(o: { settings?: Settings; db?: AppDB; modes?: Mode[] } = {}) {
+function setup(o: { settings?: Settings; db?: AppDB; modes?: Mode[]; savingMic?: () => boolean } = {}) {
   let settings = o.settings ?? configured({ mic: 'phone', lensHintSeen: true })
   const modes = o.modes ?? [...BUILTIN_MODES]
   const listeners = new Set<() => void>()
@@ -56,6 +56,7 @@ function setup(o: { settings?: Settings; db?: AppDB; modes?: Mode[] } = {}) {
     {
       db,
       getSettings: () => settings,
+      savingMic: () => o.savingMic?.() ?? false,
       updateSettings: async (fn) => {
         settings = fn(settings)
         for (const l of [...listeners]) l()
@@ -139,6 +140,89 @@ async function startFromGlasses(env: Env) {
 }
 
 describe('full build: glasses Start and translation (T1)', () => {
+  it('self-check waits for main when translation created the native page and a main retry was dropped', async () => {
+    vi.useFakeTimers()
+    try {
+      const env = setup()
+      vi.spyOn(env.fb.bridge, 'createStartUpPageContainer')
+        .mockResolvedValueOnce(StartUpPageCreateResult.invalid)
+        .mockResolvedValueOnce(StartUpPageCreateResult.invalid)
+      await vi.advanceTimersByTimeAsync(20)
+      await env.translate.start()
+      await vi.advanceTimersByTimeAsync(1100)
+      expect(env.fb.pages).toEqual(['create'])
+      let release = () => {}
+      const held = new Promise<boolean>((resolve) => {
+        release = () => resolve(true)
+      })
+      const redraw = vi.spyOn(env.fb.bridge, 'rebuildPageContainer').mockReturnValueOnce(held)
+      await env.translate.stop()
+      await vi.advanceTimersByTimeAsync(5)
+      expect(redraw).toHaveBeenCalledOnce()
+      const count = env.fb.audio.length
+      const check = env.main.runSelfCheck()
+      await vi.advanceTimersByTimeAsync(100)
+      expect.soft(env.main.getState().selfCheck?.stages[1]?.state).toBe('running')
+      expect.soft(env.fb.audio).toHaveLength(count)
+      release()
+      await vi.advanceTimersByTimeAsync(4000)
+      await check
+      expect(env.main.getState().selfCheck?.stages[1]?.state).toBe('ok')
+      expect(env.fb.audio.slice(count).some((a) => a.open)).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('self-check sees a successful page retry after the renderer clears the failure', async () => {
+    vi.useFakeTimers()
+    try {
+      const env = setup()
+      vi.spyOn(env.fb.bridge, 'createStartUpPageContainer')
+        .mockResolvedValueOnce(StartUpPageCreateResult.invalid)
+        .mockResolvedValueOnce(StartUpPageCreateResult.invalid)
+      await vi.advanceTimersByTimeAsync(20)
+      const check = env.main.runSelfCheck()
+      await vi.advanceTimersByTimeAsync(4500)
+      await check
+      expect(env.fb.pages).toContain('create')
+      expect(env.main.getState().selfCheck?.stages[1]?.state).toBe('ok')
+      expect(env.fb.audio.some((call) => call.open)).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a dropped translation page cannot unlock capture while native creation is retrying', async () => {
+    vi.useFakeTimers()
+    try {
+      const env = setup({ settings: configured({ mic: 'glasses', lensHintSeen: true }) })
+      const create = vi
+        .spyOn(env.fb.bridge, 'createStartUpPageContainer')
+        .mockRejectedValueOnce(new Error('offline'))
+        .mockResolvedValueOnce(StartUpPageCreateResult.invalid)
+        .mockResolvedValueOnce(StartUpPageCreateResult.invalid)
+        .mockResolvedValueOnce(StartUpPageCreateResult.invalid)
+      await vi.advanceTimersByTimeAsync(10)
+      expect(create).toHaveBeenCalledTimes(2)
+      const start = env.translate.start('phone')
+      await vi.advanceTimersByTimeAsync(999)
+      expect(create).toHaveBeenCalledTimes(4)
+      expect(env.trStts).toHaveLength(0)
+      expect(env.fb.audio).toEqual([])
+      await vi.advanceTimersByTimeAsync(1)
+      await start
+      expect(env.trStts).toHaveLength(1)
+      expect(env.fb.audio).toEqual([{ open: true, source: 'glasses' }])
+      await env.translate.stop()
+      await vi.advanceTimersByTimeAsync(10)
+      expect(create).toHaveBeenCalledTimes(5)
+      expect(env.fb.pages).toEqual(['create', 'rebuild'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('puts 字幕のみ directly before translation even with a custom 字幕 group, in both directions', async () => {
     const env = setup({
       modes: [
@@ -213,6 +297,89 @@ describe('full build: glasses Start and translation (T1)', () => {
 })
 
 describe('full build: exclusive use (T2)', () => {
+  it('a pending mic choice blocks all new starts and resume without blocking pause or End', async () => {
+    let saving = true
+    const env = setup({ savingMic: () => saving })
+    const opts = { modeId: 'conversation', mic: 'phone' as const }
+    await settle()
+    await expect(env.main.startSession(opts)).rejects.toThrow(REFUSAL.micSaving)
+    await expect(env.translate.start('glasses')).rejects.toThrow(REFUSAL.micSaving)
+    await expect(env.main.runSelfCheck()).rejects.toThrow(REFUSAL.micSaving)
+    env.fb.gesture(OsEventTypeList.CLICK_EVENT)
+    await settle()
+    expect(env.fb.audio).toEqual([])
+    expect(env.fb.texts.some((t) => t.content.includes('マイク設定を保存中'))).toBe(true)
+    saving = false
+    await env.main.startSession(opts)
+    expect(env.main.getState().live?.statusLine).not.toContain('マイク設定を保存中')
+    saving = true
+    await env.main.pause()
+    await expect(env.main.resume()).rejects.toThrow(REFUSAL.micSaving)
+    expect(env.fb.audio.map((a) => a.open)).toEqual([true, false])
+    await env.main.end()
+    expect(env.main.getState().live).toBeNull()
+  })
+
+  it.each(['translation', 'session'])('refused phone Start never changes the mic of an active %s', async (owner) => {
+    const env = setup()
+    if (owner === 'translation') await env.translate.start()
+    else await env.main.startSession({ modeId: 'conversation', mic: 'glasses' }, 'glasses')
+    const saveSelection = vi.fn(async () => env.update((s) => ({ ...s, mic: 'glasses' })))
+    await expect(env.main.startSession({ modeId: 'conversation', mic: 'glasses', saveSelection })).rejects.toThrow()
+    await settle()
+    expect(saveSelection).not.toHaveBeenCalled()
+    expect(env.fb.audio.map((a) => a.source)).toEqual([owner === 'translation' ? 'phone' : 'glasses'])
+  })
+
+  it('refuses a translation restart requested during a mic save even if shutdown outlasts it', async () => {
+    let saving = false
+    const env = setup({ savingMic: () => saving })
+    await env.translate.start()
+    let release = () => {}
+    const close = new Promise<boolean>((resolve) => {
+      release = () => resolve(true)
+    })
+    vi.spyOn(env.fb.bridge, 'audioControl').mockReturnValueOnce(close)
+    const stop = env.translate.stop()
+    await settle(5)
+    saving = true
+    const next = env.translate.start('glasses').catch((e: Error) => e.message)
+    saving = false
+    release()
+    await stop
+    expect(await next).toBe(REFUSAL.micSaving)
+    expect(env.trStts).toHaveLength(1)
+  })
+
+  it.each(['session', 'translation'])('rechecks a mic save begun while STT starts for %s', async (kind) => {
+    let saving = false
+    const env = setup({ savingMic: () => saving })
+    const stt = kind === 'session' ? FakeStt.prototype : FakeTrStt.prototype
+    const start = vi.spyOn(stt, 'start').mockImplementationOnce(async () => {
+      saving = true
+    })
+    try {
+      const opening =
+        kind === 'session' ? env.main.startSession({ modeId: 'conversation', mic: 'phone' }) : env.translate.start()
+      await expect(opening).rejects.toThrow(REFUSAL.micSaving)
+      expect(env.fb.audio).toEqual([])
+      expect(env.main.getState().live).toBeNull()
+      expect(env.running()).toBe(false)
+    } finally {
+      start.mockRestore()
+    }
+  })
+
+  it('rechecks for a mic save begun while translation is waiting for native creation', async () => {
+    let saving = false
+    const env = setup({ savingMic: () => saving })
+    const start = env.translate.start()
+    saving = true
+    await expect(start).rejects.toThrow(REFUSAL.micSaving)
+    expect(env.fb.audio).toEqual([])
+    expect(env.trStts).toHaveLength(0)
+  })
+
   it('データ削除 hold: refused while live or translating; while held every start is refused (§11)', async () => {
     const env = setup()
     await settle()
@@ -578,16 +745,38 @@ describe('BridgeHost (T3, T4)', () => {
   }
   const payload = () => createPayload(startLayout(), { main: 'x', status: '' })
 
-  it('a second create becomes a rebuild; non-owner lens writes are dropped but report success', async () => {
+  it('remembers a native create across an ownership change without confirming the displaced view', async () => {
+    const s = sdk()
+    let owner: Owner = 'main'
+    const host = new BridgeHost(s.b as never, () => owner)
+    const main = host.view('main')
+    const tr = host.view('translate')
+    let release = () => {}
+    const gate = new Promise<StartUpPageCreateResult>((resolve) => {
+      release = () => resolve(StartUpPageCreateResult.success)
+    })
+    const create = vi.spyOn(s.b, 'createStartUpPageContainer').mockReturnValueOnce(gate)
+    const old = main.createStartUpPageContainer(payload())
+    await tick()
+    expect(create).toHaveBeenCalledOnce()
+    owner = 'translate'
+    const next = tr.createStartUpPageContainer(payload())
+    release()
+    expect(await old).toBe('dropped')
+    expect(await next).toBe(StartUpPageCreateResult.success)
+    expect(s.calls).toEqual(['rebuild'])
+  })
+
+  it('a second create becomes a rebuild; non-owner pages report a drop without blocking upgrades', async () => {
     const s = sdk()
     let owner: Owner = 'main'
     const host = new BridgeHost(s.b as never, () => owner)
     const main = host.view('main')
     const tr = host.view('translate')
     expect(await main.createStartUpPageContainer(payload())).toBe(StartUpPageCreateResult.success)
-    expect(await tr.createStartUpPageContainer(payload())).toBe(StartUpPageCreateResult.success)
+    expect(await tr.createStartUpPageContainer(payload())).toBe('dropped')
     expect(await tr.textContainerUpgrade(new TextContainerUpgrade({ containerID: 1, content: 'x' }))).toBe(true)
-    expect(await tr.rebuildPageContainer(new RebuildPageContainer({}))).toBe(true)
+    expect(await tr.rebuildPageContainer(new RebuildPageContainer({}))).toBe('dropped')
     expect(s.calls).toEqual(['create'])
     owner = 'translate'
     expect(await tr.createStartUpPageContainer(payload())).toBe(StartUpPageCreateResult.success)

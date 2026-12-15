@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
 import type { MicSource } from '../config'
 import { isCaptionsOnly } from '../modes'
-import { evValue, Page, WarnCard } from './common'
+import { CLOSE_ONLY, evValue, MicCloseCard, micCloseWarning, Page, WarnCard } from './common'
 import type { LiveCue, LiveSession, MicFailure, UiCueState } from './controller'
 import { type Env, errorText, useController, useEnv } from './env'
 import {
@@ -115,23 +115,29 @@ export function LiveTranscript({ live }: { live: LiveSession }) {
   )
 }
 
-async function showMicAlert(env: Env, live: LiveSession, err: MicFailure): Promise<void> {
+function isPaused(live: LiveSession): boolean {
+  return live.phase === 'paused' || live.phase === 'interrupted'
+}
+
+async function showMicAlert(env: Env, live: LiveSession, err: MicFailure, unclosed?: MicSource | null): Promise<void> {
   const other = live.mic === 'glasses' ? 'phone' : 'glasses'
+  const closeOnly = unclosed && isPaused(live)
   const v = await env.overlays.ask({
     header: 'マイクを使えません',
-    message: `${err.message}\n${err.fix}`,
+    message: `${unclosed ? micCloseWarning(unclosed) : err.message}\n${closeOnly ? CLOSE_ONLY : err.fix}`,
     buttons: [
       { text: '閉じる', value: 'cancel' },
-      { text: other === 'phone' ? 'スマホのマイクに切替' : 'グラスのマイクに切替', value: 'switch' },
+      ...(closeOnly
+        ? []
+        : [{ text: other === 'phone' ? 'スマホのマイクに切替' : 'グラスのマイクに切替', value: 'switch' }]),
       { text: '再試行', value: 'retry' },
     ],
   })
+  const current = env.controller.getState().live
+  if (!current || current.id !== live.id || current.micError !== err || isPaused(current) !== isPaused(live)) return
   try {
     if (v === 'retry') await env.controller.retryMic()
-    if (v === 'switch') {
-      await env.store.update((s) => ({ ...s, mic: other }))
-      await env.controller.setMic(other)
-    }
+    if (v === 'switch' && !closeOnly) await switchMic(env, other)
   } catch (e) {
     env.overlays.toast(errorText(e, env), 'danger')
   }
@@ -140,8 +146,14 @@ async function showMicAlert(env: Env, live: LiveSession, err: MicFailure): Promi
 /** Saves the mic setting; during a session also switches the live mic (SPEC §10). Errors become a toast. */
 export async function switchMic(env: Env, mic: MicSource): Promise<void> {
   try {
-    await env.store.update((s) => ({ ...s, mic }))
-    if (env.controller.getState().live) await env.controller.setMic(mic)
+    const session = env.controller.getState().live
+    const tr = env.translate?.getTranslateState()
+    const same = env.store.get().settings.mic === mic
+    await env.store.saveMic(mic)
+    if (session && env.controller.getState().live?.id === session.id) await env.controller.setMic(mic)
+    // A glasses start may override the saved source, so a save with the same value sends no switch.
+    if (same && tr?.running && tr.mic !== mic && env.translate?.getTranslateState().running)
+      await env.translate.setMic(mic)
   } catch (e) {
     env.overlays.toast(errorText(e, env), 'danger')
   }
@@ -222,7 +234,7 @@ export async function endFromPhone(env: Env, id: string): Promise<void> {
 
 export function LivePage() {
   const env = useEnv()
-  const { live } = useController()
+  const { live, micCloseSource } = useController()
   const [tab, setTab] = useState<'cues' | 'transcript' | 'minutes'>('cues')
   const [now, setNow] = useState(Date.now())
   const content = useRef<HTMLElement | null>(null)
@@ -238,7 +250,7 @@ export function LivePage() {
   useEffect(() => {
     if (live && micError && alerted.current !== micError) {
       alerted.current = micError
-      void showMicAlert(env, live, micError)
+      void showMicAlert(env, live, micError, micCloseSource)
     }
     if (!micError) alerted.current = null
   }, [micError])
@@ -265,7 +277,7 @@ export function LivePage() {
       </Page>
     )
 
-  const paused = live.phase === 'paused' || live.phase === 'interrupted'
+  const paused = isPaused(live)
 
   const end = () => endFromPhone(env, live.id)
 
@@ -338,7 +350,9 @@ export function LivePage() {
           </span>
         </WarnCard>
       ) : null}
-      {live.micError ? (
+      {paused && micCloseSource ? (
+        <MicCloseCard />
+      ) : live.micError ? (
         <WarnCard
           action={
             <ion-button size="small" fill="clear" onClick={() => void env.controller.retryMic()}>
@@ -347,7 +361,7 @@ export function LivePage() {
           }
         >
           <span data-testid="mic-error">
-            {live.micError.message}　{live.micError.fix}
+            {micCloseSource ? micCloseWarning(micCloseSource) : live.micError.message}　{live.micError.fix}
           </span>
         </WarnCard>
       ) : null}

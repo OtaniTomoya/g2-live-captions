@@ -2,9 +2,10 @@ import { activeStt, llmForUse, validateSettings } from '../config'
 import type { Pair } from '../translate/engine'
 import { PAIR_NOTE } from '../translate/engine'
 import { shownIndex } from '../translate/lens'
-import { Hint, Page, WarnCard } from './common'
+import { Hint, micCloseWarning, Page, WarnCard } from './common'
 import { errorText, useData, useEnv, useTranslate } from './env'
 import { MicSegment } from './home'
+import { switchMic } from './live'
 import { ProviderListPage } from './providers-ui'
 
 /** 翻訳 tab (SPEC §16.3, §17.5). Settings live in the main 設定 tab. */
@@ -20,7 +21,7 @@ function pairTranslation(p: Pair): { text: string; muted: boolean } {
 
 export function TranslatePage() {
   const env = useEnv()
-  const { settings } = useData()
+  const { settings, pendingMic } = useData()
   const { api, state } = useTranslate()
   const issues = validateSettings(settings, 'translate')
   const llm = llmForUse(settings, 'translate')
@@ -33,7 +34,7 @@ export function TranslatePage() {
   const toggle = async () => {
     try {
       if (state.running) await api.stop()
-      else await api.start('phone')
+      else if (!env.store.get().pendingMic) await api.start('phone')
     } catch (e) {
       env.overlays.toast(errorText(e, env), 'danger')
     }
@@ -89,7 +90,8 @@ export function TranslatePage() {
           }
         >
           <span data-testid="tr-close-error">
-            マイクを閉じられませんでした。再試行でマイクだけを閉じ直します（閉じるまで翻訳もセッションも開始できません）。
+            {micCloseWarning(state.mic)}
+            「再試行」でマイクを閉じてから、翻訳や会話を始めてください。
           </span>
         </WarnCard>
       ) : null}
@@ -125,7 +127,9 @@ export function TranslatePage() {
         <ion-button
           expand="block"
           color={state.running ? 'danger' : 'primary'}
-          disabled={state.busy || (!state.running && (state.closeError || issues.length > 0 || !state.bridge))}
+          disabled={
+            state.busy || (!state.running && (!!pendingMic || state.closeError || issues.length > 0 || !state.bridge))
+          }
           onClick={toggle}
           data-testid="tr-toggle"
         >
@@ -134,17 +138,13 @@ export function TranslatePage() {
       </div>
       <ion-list inset={true}>
         <ion-list-header>
-          <ion-label>マイク</ion-label>
+          <ion-label>{state.closeError ? '次回のマイク' : 'マイク'}</ion-label>
         </ion-list-header>
         <ion-item lines="none">
           <MicSegment
-            value={state.mic}
-            onChange={(mic) => {
-              void env.store
-                .update((s) => ({ ...s, mic }))
-                .catch((e) => env.overlays.toast(errorText(e, env), 'danger'))
-              void api.setMic(mic).catch((e) => env.overlays.toast(errorText(e, env), 'danger'))
-            }}
+            value={pendingMic ?? (state.closeError ? settings.mic : state.mic)}
+            disabled={state.busy || !!pendingMic}
+            onChange={(mic) => void switchMic(env, mic)}
           />
         </ion-item>
         {state.running && state.sttError ? (

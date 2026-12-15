@@ -159,7 +159,7 @@ Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IR
 | I-113 | IRIS Pro panel | Licence key with Copy; Enter a licence key → Activate; "Lost your key? Email it to me"; Manage subscription → Cancel; "Have a promo code"; Basic vs Pro table; IRIS+Navigaze bundle. | — | N/A | commercial licence; not applicable |
 | I-114 | Onboarding | Branching: Pro vs bring-your-own keys; IRIS introduces herself; Discover tour ("what can I do for you", six choices); trial-day tips + recap. | F/P | P0 | §11 onboarding (own-keys path only; Pro branch N/A) |
 | I-115 | Built-in manual | Ask IRIS about any setting/screen → exact menu path (phone, glasses, Hey Even). | F/P | P2 |  |
-| I-116 | Test IRIS | Settings > Help & support > Test IRIS: real round-trip health check naming failures + fixes. | F/P | P0 | 動作チェック end-to-end stages, SPEC §8, A26 |
+| I-116 | Test IRIS | Settings > Help & support > Test IRIS: real round-trip health check naming failures + fixes. | F/P | P0 | 動作チェック end-to-end stages, SPEC §8, A26, DEVICE_TEST 2–2a |
 | I-117 | Diagnostics | Anonymous diagnostics switch (on by default outside EEA/UK/CH); debug log view/send. | F/P | P0 | local debug log only; no telemetry (§11 デバッグログ) |
 | I-118 | Storage warning | Warns when phone too full to save. | F/P | P1 |  |
 | I-119 | Dashboard widget | Next event, to-dos, recap widget. | P | P3 |  |
@@ -187,7 +187,7 @@ Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IR
 | I-134 | Start | Phone Start, glasses tap (Record), voice prep option (speak notes then tap); no account needed. | F/P | split ↓ |  |
 | I-134a | ↳ | Start from phone or glasses tap, no account | | P0 | §11 Start sheet, §5.4 |
 | I-134b | ↳ | Voice prep (speak notes then tap) | | P1 |  |
-| I-135 | Mic source | Glasses / Phone toggle; hands-free Ask/Terminal/glasses-started sessions force glasses mic; mic warm-up/retry. | F/P | P0 | §10 mic source + warm-up retry, A18 |
+| I-135 | Mic source | Glasses / Phone toggle; hands-free Ask/Terminal/glasses-started sessions force glasses mic; mic warm-up/retry. | F/P | P0 | §10 mic source + native page prerequisite for glasses + warm-up retry, A18, DEVICE_TEST 8d–8i |
 | I-136 | Lens off / phone recorder | Lens off per session or "Heads-up display off" default; keeps listening via phone mic; option to keep recording on phone mic when leaving lens display. | F/P | P1 |  |
 | I-137 | Background running | Continues with phone screen off/in pocket. | F/P | split ↓ |  |
 | I-137a | ↳ | Keep listening with screen off / phone pocketed | | P0 (verify) | do not stop on background; device test A12; if Even Hub suspends WebView, document limitation + resume-only fallback |

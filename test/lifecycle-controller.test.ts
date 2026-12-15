@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto'
 import { evenHubEventFromJson, OsEventTypeList } from '@evenrealities/even_hub_sdk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { PAGE_WAIT_MS } from '../src/audio/input'
 import { activeStt, deleteRecord, putRecord, type Settings } from '../src/config'
 import { AppDB, type CueRow, localDay, type MinuteRow, type SegmentRow } from '../src/db'
 import { CONTAINER_ID } from '../src/glasses/layout'
@@ -9,7 +10,6 @@ import {
   HEARTBEAT_MS,
   LifecycleController,
   type LifecycleDeps,
-  PAGE_WAIT_MS,
   SAVE_ERROR,
   SELF_CHECK_TEXT,
   START_ERROR,
@@ -375,7 +375,7 @@ describe('start', () => {
     expect(check.c.getState().selfCheck?.stages[0]?.state).toBe('fail')
   })
 
-  it('waits for the start-up page before opening the mic; after PAGE_WAIT_MS it opens anyway', async () => {
+  it('opens the glasses mic once page creation succeeds within the wait', async () => {
     const env = setup({ holdPage: true })
     const p = env.c.startSession({ modeId: 'conversation', mic: 'glasses' })
     await settle()
@@ -384,14 +384,70 @@ describe('start', () => {
     env.fb.releasePage()
     await done(p)
     expect(lastAudio(env)).toEqual({ open: true, source: 'glasses' })
+  })
 
-    const env2 = setup({ holdPage: true })
-    const p2 = env2.c.startSession({ modeId: 'conversation', mic: 'glasses' })
+  it('refuses glasses capture at the page deadline and waits for an explicit retry', async () => {
+    const env = setup({ holdPage: true })
+    const p = env.c.startSession({ modeId: 'conversation', mic: 'glasses' }).catch((e: Error) => e.message)
     await settle()
-    expect(env2.fb.audio).toHaveLength(0)
+    await advance(PAGE_WAIT_MS - 1)
+    expect(env.live()?.phase).toBe('starting')
+    await advance(1)
+    expect(await finish(p)).toMatch(/グラス.*再試行.*スマホ/)
+    expect(env.live()).toBeNull()
+    expect(await env.db.sessions.count()).toBe(0)
+    env.fb.releasePage()
+    await settle()
+    expect(env.stts).toHaveLength(0)
+    expect(env.fb.audio).toEqual([])
+    await done(env.c.startSession({ modeId: 'conversation', mic: 'glasses' }))
+    expect(env.stts).toHaveLength(1)
+    expect(env.fb.audio).toEqual([{ open: true, source: 'glasses' }])
+  })
+
+  it('rejects delayed page success before the timer fires after a background freeze', async () => {
+    const env = setup({ holdPage: true })
+    const start = env.c.startSession({ modeId: 'conversation', mic: 'glasses' }).catch((e: Error) => e.message)
+    await settle()
+    vi.setSystemTime(Date.now() + PAGE_WAIT_MS + 1)
+    env.fb.releasePage()
+    await settle()
+    expect(await finish(start)).toMatch(/グラス.*再試行/)
+    expect(env.stts).toHaveLength(0)
+    expect(env.fb.audio).toEqual([])
+    expect(await env.db.usage.count()).toBe(0)
+    await done(env.c.startSession({ modeId: 'conversation', mic: 'glasses' }))
+    expect(env.fb.audio).toEqual([{ open: true, source: 'glasses' }])
+  })
+
+  it('allows the phone mic at the deadline but gates a switch, retries and resume on the glasses page', async () => {
+    const env = setup({ holdPage: true })
+    const p = env.c.startSession({ modeId: 'conversation', mic: 'phone' })
+    await settle()
+    expect(env.fb.audio).toHaveLength(0)
     await advance(PAGE_WAIT_MS)
-    await done(p2)
-    expect(lastAudio(env2)).toEqual({ open: true, source: 'glasses' })
+    await done(p)
+    expect(lastAudio(env)).toEqual({ open: true, source: 'phone' })
+    await say(env, '最初の文。')
+    await finish(env.c.setMic('glasses'))
+    await finish(env.c.retryMic())
+    await finish(env.c.recover())
+    expect(env.live()?.statusLine).toMatch(/画面.*マイク停止/)
+    expect(env.live()?.micError?.message).toMatch(/グラスの画面/)
+    expect(env.live()?.micError?.fix).toContain('スマホのマイク')
+    expect(lastAudio(env)?.open).toBe(false)
+    expect(env.fb.audio.filter((a) => a.open)).toEqual([{ open: true, source: 'phone' }])
+    await done(env.c.pause())
+    const retry = env.c.resume().catch((e: Error) => e.message)
+    expect(await finish(retry)).toMatch(/グラス.*再試行.*スマホ/)
+    env.fb.releasePage()
+    await settle()
+    expect(env.live()?.phase).toBe('paused')
+    expect(env.stts).toHaveLength(1)
+    expect(lastAudio(env)?.open).toBe(false)
+    await done(env.c.resume())
+    expect(env.stts).toHaveLength(2)
+    expect(lastAudio(env)).toEqual({ open: true, source: 'glasses' })
   })
 
   it('a run ended during the page wait never opens STT or the mic (stale generation)', async () => {
@@ -1365,6 +1421,118 @@ describe('checkpoints during session creation', () => {
     return { release, fail: () => reject(new Error('write failed')) }
   }
 
+  it.each(['create', 'resume'])(
+    'counts a slow %s write against the page deadline even if the timer was suspended',
+    async (step) => {
+      const a = setup({ settings: configured({ mic: 'glasses' }) })
+      if (step === 'resume') {
+        await startPhone(a)
+        await done(a.c.pause())
+        await done(a.c.dispose())
+      }
+      const env = setup({ holdPage: true, settings: a.settings(), ...(step === 'resume' ? { db: a.db } : {}) })
+      if (step === 'resume') await done(env.c.init())
+      let release = () => {}
+      if (step === 'create') release = holdCreate(env).release
+      else {
+        const gate = new Promise<void>((resolve) => {
+          release = resolve
+        })
+        const update = env.db.sessions.update.bind(env.db.sessions)
+        vi.spyOn(env.db.sessions, 'update').mockImplementationOnce(((id: string, patch: never) =>
+          gate.then(() => update(id, patch))) as never)
+      }
+      const opening = (step === 'resume' ? env.c.resume() : startPhone(env)).catch((e: Error) => e.message)
+      await settle()
+      vi.setSystemTime(Date.now() + 6000)
+      env.fb.releasePage()
+      await settle()
+      release()
+      expect(await finish(opening)).toMatch(/グラス.*再試行/)
+      expect(env.stts).toHaveLength(0)
+      expect(env.fb.audio).toEqual([])
+      expect(env.live()?.phase).toBe(step === 'create' ? undefined : 'paused')
+      if (step === 'create') expect(await env.db.sessions.count()).toBe(0)
+    },
+  )
+
+  it.each(['resume', 'check'])(
+    'refuses %s requested during a mic save even if shutdown outlasts it',
+    async (action) => {
+      let saving = false
+      const env = setup({ deps: { savingMic: () => saving } })
+      await startPhone(env)
+      const { release } = blockClose(env)
+      const close = action === 'resume' ? env.c.pause() : env.c.end()
+      await settle()
+      saving = true
+      const next = (action === 'resume' ? env.c.resume() : env.c.runSelfCheck()).catch((e: Error) => e.message)
+      saving = false
+      release()
+      await finish<unknown>(close)
+      expect(await finish(next)).toMatch(/マイク設定を保存中/)
+      expect(env.stts).toHaveLength(1)
+      expect(env.fb.audio.filter((a) => a.open)).toHaveLength(1)
+    },
+  )
+
+  it('uses a newer committed phone selection made while the previous End closes the mic', async () => {
+    const env = setup()
+    await startPhone(env)
+    const { release } = blockClose(env)
+    const end = env.c.end()
+    await settle()
+    const saveSelection = vi.fn(async (_mic: Settings['mic']) => {})
+    const start = env.c.startSession({ modeId: 'conversation', mic: 'phone', saveSelection })
+    env.setSettings({ ...env.settings(), mic: 'glasses' })
+    release()
+    await finish(Promise.all([end, start]))
+    expect(lastAudio(env)).toMatchObject({ open: true, source: 'glasses' })
+    expect(saveSelection).toHaveBeenCalledWith('glasses')
+  })
+
+  it('a newer mic choice still wins when changed twice while waiting for End', async () => {
+    const env = setup()
+    await startPhone(env)
+    const { release } = blockClose(env)
+    const end = env.c.end()
+    await settle()
+    const saveSelection = async (mic: Settings['mic']) => env.setSettings({ ...env.settings(), mic })
+    const start = env.c.startSession({ modeId: 'conversation', mic: 'glasses', saveSelection })
+    env.setSettings({ ...env.settings(), mic: 'glasses' })
+    env.setSettings({ ...env.settings(), mic: 'phone' })
+    release()
+    await finish(Promise.all([end, start]))
+    expect(lastAudio(env)).toMatchObject({ open: true, source: 'phone' })
+    expect(env.settings().mic).toBe('phone')
+  })
+
+  it('starts the page deadline before saving the phone selection', async () => {
+    const env = setup({ holdPage: true })
+    const saveSelection = async () => {
+      env.setSettings({ ...env.settings(), mic: 'glasses' })
+      vi.setSystemTime(Date.now() + 5100)
+      env.fb.releasePage()
+      await settle()
+    }
+    const start = env.c.startSession({ modeId: 'conversation', mic: 'glasses', saveSelection })
+    await expect(finish(start)).rejects.toThrow(/グラス.*再試行/)
+    expect(env.fb.audio).toEqual([])
+    expect(await env.db.sessions.count()).toBe(0)
+  })
+
+  it('a mic change still saving when the page arrives cannot open the old mic', async () => {
+    let saving = false
+    const env = setup({ holdPage: true, deps: { savingMic: () => saving } })
+    const start = startPhone(env).catch((e: Error) => e.message)
+    await settle()
+    saving = true
+    env.fb.releasePage()
+    expect(await finish(start)).toMatch(/マイク設定を保存中/)
+    expect(env.fb.audio).toEqual([])
+    expect(env.stts).toHaveLength(0)
+  })
+
   it('keeps the start error on the glasses after an interruption while creating the row', async () => {
     const env = setup()
     const create = holdCreate(env)
@@ -1825,6 +1993,38 @@ describe('checkpoints and restore', () => {
     expect((await db.sessions.get(id))?.gaps[0]?.from).toBe(alive)
   })
 
+  it.each(['cancel', 'timeout'])('keeps the restored mic rule after a page wait ends in %s', async (reason) => {
+    const a = setup()
+    await startPhone(a)
+    await say(a, 'メモ')
+    await advance(CHECKPOINT_MS)
+    await done(a.c.dispose())
+    await advance(30_000)
+    const b = setup({
+      db: a.db,
+      holdPage: true,
+      settings: configured({ mic: reason === 'cancel' ? 'phone' : 'glasses', lensHintSeen: true }),
+    })
+    await done(b.c.init())
+    const resume = b.c.resume().catch((e: Error) => e.message)
+    await settle()
+    if (reason === 'cancel') {
+      await done(b.c.pause())
+    } else {
+      expect(await finish(resume)).toMatch(/グラス.*再試行/)
+      b.setSettings({ ...b.settings(), mic: 'phone' })
+    }
+    b.fb.releasePage()
+    await done(resume)
+    expect(b.live()?.phase).toBe('paused')
+    expect(b.fb.audio).toEqual([])
+    b.fb.gesture(OsEventTypeList.CLICK_EVENT)
+    await settle()
+    expect(b.fb.audio).toEqual([{ open: true, source: 'glasses' }])
+    await done(b.c.end())
+    expect((await a.db.sessions.toArray())[0]?.gaps).toHaveLength(1)
+  })
+
   it('glasses CLICK on the restore offer resumes with the glasses mic', async () => {
     const db = new AppDB(`lc-${dbN++}`)
     dbs.push(db)
@@ -2015,9 +2215,11 @@ describe('mic', () => {
     env.fb.setFailClose(true)
     await finish(env.c.end())
     expect(env.live()).toBeNull()
+    expect(env.c.getState().micCloseSource).toBe('phone')
     env.fb.setFailClose(false)
     const closes = env.fb.audio.filter((a) => !a.open).length
     await done(env.c.retryMic())
+    expect(env.c.getState().micCloseSource).toBeNull()
     expect(env.fb.audio.filter((a) => !a.open).length).toBe(closes + 1)
     // Also on the next End press with no session.
     await done(env.c.end())
@@ -2036,6 +2238,27 @@ describe('mic', () => {
     expect(env.live()?.micError?.message).toBe('マイクを閉じられません')
     expect(env.live()?.statusLine).toContain(STATUS_TEXT.micCloseError)
     env.fb.setFailClose(false)
+  })
+
+  it('a pause during a mic switch reports the unclosed source until retry succeeds', async () => {
+    const env = setup()
+    await startPhone(env)
+    env.fb.setFailClose(true)
+    const change = env.c.setMic('glasses')
+    await advance(100)
+    await finish(Promise.all([change, env.c.pause()]))
+    env.fb.setFailClose(false)
+    expect(env.fb.audio.filter((a) => a.open)).toEqual([{ open: true, source: 'phone' }])
+    expect(env.live()).toMatchObject({ phase: 'paused', mic: 'phone', micError: { message: 'マイクを閉じられません' } })
+    expect(env.c.getState().micCloseSource).toBe('phone')
+    const stt = env.stt()
+    const count = stt.pushed.length
+    env.fb.loudFrame()
+    expect(stt.pushed).toHaveLength(count)
+    await finish(env.c.retryMic())
+    expect(env.c.getState().micCloseSource).toBeNull()
+    expect(env.live()).toMatchObject({ phase: 'paused', mic: 'glasses', micError: null })
+    expect(lastAudio(env)?.open).toBe(false)
   })
 
   it('a failed close on Pause is retried by 再試行 without reopening the mic', async () => {
@@ -2069,6 +2292,104 @@ describe('mic', () => {
     await finish(env.c.setMic('glasses'))
     expect(lastAudio(env)).toEqual({ open: true, source: 'glasses' })
     expect(env.fb.audio.filter((a) => a.open).length).toBe(opens + 2)
+  })
+
+  it.each(['start', 'resume'])('a new selection cancels retries of the original mic during %s', async (phase) => {
+    const env = setup({ settings: configured({ mic: 'glasses', lensHintSeen: true }) })
+    if (phase === 'resume') {
+      await startPhone(env, CAPTIONS_ONLY_ID)
+      await done(env.c.pause())
+    }
+    const offset = env.fb.audio.length
+    env.fb.setFailOpen(true)
+    const start = phase === 'resume' ? env.c.resume() : startPhone(env, CAPTIONS_ONLY_ID)
+    await settle()
+    expect(env.fb.audio.slice(offset)).toEqual([{ open: true, source: 'glasses' }])
+    env.fb.setFailOpen(false)
+    env.setSettings({ ...env.settings(), mic: 'phone' })
+    await finish(start)
+    await advance(2500)
+    expect(env.fb.audio.slice(offset)).toEqual([
+      { open: true, source: 'glasses' },
+      { open: true, source: 'phone' },
+    ])
+    expect(env.live()).toMatchObject({ phase: 'live', mic: 'phone', micError: null })
+  })
+
+  it('does not retry the old source if the replacement also fails during startup', async () => {
+    const env = setup()
+    env.fb.setFailOpen(true)
+    const start = startPhone(env)
+    await settle()
+    env.setSettings({ ...env.settings(), mic: 'glasses' })
+    await finish(start)
+    expect(env.fb.audio.map((a) => a.source)).toEqual(['phone', 'glasses', 'glasses', 'glasses'])
+    expect(env.live()).toMatchObject({ mic: 'glasses', statusLine: expect.stringContaining(STATUS_TEXT.micError) })
+  })
+
+  it('never subscribes to a superseded open even if closing it fails', async () => {
+    const env = setup()
+    env.fb.holdMicOpen()
+    const start = startPhone(env)
+    await settle()
+    const subscribe = vi.spyOn(env.fb.bridge, 'onEvenHubEvent')
+    env.setSettings({ ...env.settings(), mic: 'glasses' })
+    env.fb.setFailClose(true)
+    await settle()
+    expect(env.fb.audio).toEqual([{ open: true, source: 'phone' }])
+    env.fb.releaseMicOpen()
+    await finish(start)
+    env.fb.setFailClose(false)
+    expect(subscribe).not.toHaveBeenCalled()
+    expect(env.fb.audio.map((a) => a.open)).toEqual([true, false, false, false])
+    expect(env.live()).toMatchObject({
+      phase: 'live',
+      mic: 'phone',
+      statusLine: expect.stringContaining(STATUS_TEXT.micCloseError),
+    })
+    env.fb.loudFrame()
+    expect(env.stt().pushed).toHaveLength(0)
+  })
+
+  it('reports the mic actually opened when a second change during startup cannot close it', async () => {
+    const env = setup()
+    env.fb.setFailOpen(true)
+    const start = startPhone(env)
+    await settle()
+    env.fb.setFailOpen(false)
+    env.fb.holdMicOpen()
+    env.setSettings({ ...env.settings(), mic: 'glasses' })
+    await settle()
+    const pending = lastAudio(env)
+    const phase = env.live()?.phase
+    env.fb.setFailClose(true)
+    env.setSettings({ ...env.settings(), mic: 'phone' })
+    env.fb.releaseMicOpen()
+    await finish(start)
+    env.fb.setFailClose(false)
+    expect(pending).toMatchObject({ open: true, source: 'glasses' })
+    expect(phase).toBe('starting')
+    expect(env.fb.audio.filter((a) => a.open).map((a) => a.source)).toEqual(['phone', 'glasses'])
+    expect(env.live()).toMatchObject({
+      phase: 'live',
+      mic: 'glasses',
+      statusLine: expect.stringContaining(STATUS_TEXT.micCloseError),
+    })
+  })
+
+  it('pausing during a superseded initial open cancels the replacement too', async () => {
+    const env = setup()
+    env.fb.holdMicOpen()
+    const start = startPhone(env)
+    await settle()
+    env.setSettings({ ...env.settings(), mic: 'glasses' })
+    await settle()
+    const pause = env.c.pause()
+    env.fb.releaseMicOpen()
+    await finish(Promise.all([start, pause]))
+    expect(env.fb.audio.map((a) => a.open)).toEqual([true, false])
+    expect(env.live()?.phase).toBe('paused')
+    expect(env.stt().stopped).toBe(1)
   })
 
   it('a mic change while the initial open is in flight is applied once the open completes', async () => {
@@ -2465,6 +2786,196 @@ describe('provider tests and self-check', () => {
     await done(p)
     const glasses = noPage.c.getState().selfCheck?.stages.find((s) => s.id === 'glasses')
     expect(glasses).toMatchObject({ state: 'fail', message: SELF_CHECK_TEXT.glasses })
+  })
+
+  it.each(['changed', 'deleted', 'pending'])('self-check revalidates after the page wait (%s)', async (action) => {
+    let saving = false
+    const env = setup({ holdPage: true, deps: { savingMic: () => saving } })
+    const check = env.c.runSelfCheck()
+    await settle()
+    const s = env.settings()
+    const record = activeStt(s)
+    if (!record) throw new Error('no test record')
+    if (action === 'pending') saving = true
+    else if (action === 'deleted') env.setSettings(deleteRecord(s, 'stt', record.id))
+    else env.setSettings(putRecord({ ...s, mic: 'glasses' }, 'stt', { ...record, model: 'nova-2' }))
+    env.fb.releasePage()
+    await finish(check)
+    expect(env.stts.map((stt) => stt.record.model)).toEqual(action === 'changed' ? ['nova-2'] : [])
+    expect(env.fb.audio.filter((a) => a.open).map((a) => a.source)).toEqual(action === 'changed' ? ['glasses'] : [])
+    const error = env.c.getState().selfCheck?.stages.find((s) => s.state === 'fail')
+    expect(env.c.getState().selfCheck?.stages.some((s) => s.state === 'running')).toBe(false)
+    if (action === 'deleted') expect(error?.id).toBe('settings')
+    if (action === 'pending') expect(error?.message).toMatch(/マイク設定を保存中/)
+  })
+
+  it.each(['mic', 'stt'])('self-check stops before opening a superseded %s configuration', async (change) => {
+    const env = setup()
+    const s = env.settings()
+    const start = vi.spyOn(FakeStt.prototype, 'start').mockImplementationOnce(async () => {
+      env.setSettings(change === 'mic' ? { ...s, mic: 'glasses' } : deleteRecord(s, 'stt', s.activeSttId ?? ''))
+    })
+    try {
+      await finish(env.c.runSelfCheck())
+      expect(env.fb.audio.filter((a) => a.open)).toEqual([])
+      expect(env.stt().stopped).toBe(1)
+      expect(env.c.getState().selfCheck?.stages.find((s) => s.state === 'fail')?.message).toMatch(/設定.*変更/)
+    } finally {
+      start.mockRestore()
+    }
+  })
+
+  it.each(['mic', 'stt', 'timeout'])('self-check waits for shutdown before offering retry (%s)', async (stage) => {
+    const env = setup()
+    const check = env.c.runSelfCheck()
+    await settle()
+    if (stage === 'stt') {
+      env.fb.loudFrame()
+      await advance(200)
+    }
+    const { release } = blockClose(env)
+    try {
+      if (stage === 'timeout') await advance(12_000)
+      else env.setSettings({ ...env.settings(), mic: 'glasses' })
+      await advance(150)
+      const state = env.c.getState().selfCheck
+      expect(state?.done).toBe(false)
+      expect(state?.stages.find((s) => s.id === (stage === 'stt' ? 'stt' : 'mic'))).toMatchObject({
+        state: 'stopping',
+        message: expect.stringContaining('停止'),
+      })
+    } finally {
+      release()
+      await finish(check)
+    }
+    expect(env.c.getState().selfCheck?.done).toBe(true)
+    expect(env.c.getState().selfCheck?.stages.some((s) => s.state === 'fail')).toBe(true)
+    const retry = env.c.runSelfCheck()
+    await settle()
+    expect(env.stts).toHaveLength(2)
+    env.c.cancelSelfCheck()
+    await finish(retry)
+  })
+
+  it('self-check does not attribute a mic timeout to an unrelated AI setting', async () => {
+    const env = setup()
+    const check = env.c.runSelfCheck()
+    await settle()
+    env.setSettings({ ...env.settings(), llmProviders: [] })
+    await finish(check)
+    expect(env.c.getState().selfCheck?.stages.find((s) => s.id === 'mic')).toMatchObject({ state: 'fail', fix: '' })
+  })
+
+  it('self-check reports an unexpected probe shutdown failure only after the mic closes', async () => {
+    const env = setup()
+    const check = env.c.runSelfCheck().catch((e: unknown) => e)
+    await settle()
+    const { release } = blockClose(env)
+    vi.spyOn(env.stt(), 'stop').mockRejectedValueOnce(new Error('private stop details'))
+    env.setSettings({ ...env.settings(), mic: 'glasses' })
+    try {
+      await advance(200)
+      expect(env.c.getState().selfCheck?.done).toBe(false)
+    } finally {
+      release()
+    }
+    expect(await finish(check)).toBeUndefined()
+    const result = env.c.getState().selfCheck
+    expect(result?.done).toBe(true)
+    expect(result?.stages.find((s) => s.state === 'fail')?.message).toMatch(/停止.*確認/)
+    expect(JSON.stringify(result)).not.toContain('private')
+    expect(env.transport.calls).toHaveLength(0)
+  })
+
+  it('self-check does not send recognized speech to AI if probe shutdown fails', async () => {
+    const env = setup()
+    const check = env.c.runSelfCheck()
+    await settle()
+    vi.spyOn(env.stt(), 'stop').mockRejectedValueOnce(new Error('private stop details'))
+    env.fb.loudFrame()
+    await advance(200)
+    env.stt().final(SELF_CHECK_TEXT.phrase, 'self')
+    await finish(check)
+    const stages = env.c.getState().selfCheck?.stages
+    expect(stages?.find((s) => s.id === 'stt')).toMatchObject({ state: 'fail', message: SELF_CHECK_TEXT.stopFailed })
+    expect(stages?.find((s) => s.id === 'llm')?.state).toBe('skipped')
+    expect(env.transport.calls).toHaveLength(0)
+    expect(await env.db.usage.count()).toBe(0)
+  })
+
+  it.each(['false', 'throw'])('self-check skips AI when native mic shutdown returns %s', async (result) => {
+    const env = setup()
+    const check = env.c.runSelfCheck()
+    await settle()
+    env.fb.loudFrame()
+    await advance(200)
+    const control = vi.spyOn(env.fb.bridge, 'audioControl')
+    if (result === 'throw') control.mockRejectedValue(new Error('private host details'))
+    else control.mockResolvedValue(false)
+    env.stt().final(SELF_CHECK_TEXT.phrase, 'self')
+    env.transport.replies.push(cueJson('いい天気ですね'))
+    await finish(check)
+    const calls = control.mock.calls.slice()
+    control.mockRestore()
+    const state = env.c.getState()
+    expect(calls.map(([open]) => open)).toEqual([false, false, false])
+    expect(state.micCloseError).toBe(true)
+    expect(state.selfCheck?.done).toBe(true)
+    expect(state.selfCheck?.stages.find((s) => s.id === 'mic')).toMatchObject({
+      state: 'fail',
+      message: 'マイクを閉じられません',
+    })
+    expect(state.selfCheck?.stages.find((s) => s.id === 'llm')?.state).toBe('skipped')
+    expect(JSON.stringify(state.selfCheck)).not.toContain('private')
+    expect(env.transport.calls).toHaveLength(0)
+    expect(await env.db.usage.count()).toBe(0)
+    await finish(env.c.retryMic())
+    expect(env.c.getState().micCloseError).toBe(false)
+    expect(lastAudio(env)?.open).toBe(false)
+    expect(env.transport.calls).toHaveLength(0)
+    const retry = env.c.runSelfCheck()
+    await settle()
+    env.fb.loudFrame()
+    await advance(200)
+    env.stt().final(SELF_CHECK_TEXT.phrase, 'self')
+    await finish(retry)
+    expect(env.c.getState().selfCheck?.stages.every((s) => s.state === 'ok')).toBe(true)
+    expect(env.transport.calls).toHaveLength(1)
+  })
+
+  it('self-check clears the stopping stage when another failure also leaves the mic open', async () => {
+    const env = setup()
+    const check = env.c.runSelfCheck()
+    await settle()
+    env.fb.loudFrame()
+    await advance(200)
+    env.fb.setFailClose(true)
+    env.setSettings({ ...env.settings(), mic: 'glasses' })
+    await finish(check)
+    env.fb.setFailClose(false)
+    const stages = env.c.getState().selfCheck?.stages
+    expect(stages?.map((s) => s.state)).toEqual(['ok', 'ok', 'fail', 'skipped', 'skipped'])
+    expect(stages?.find((s) => s.id === 'stt')?.message).toBe('')
+    expect(env.transport.calls).toHaveLength(0)
+    await finish(env.c.retryMic())
+  })
+
+  it('self-check detaches a deleted STT record even while the probe is listening', async () => {
+    const env = setup()
+    const check = env.c.runSelfCheck()
+    await settle()
+    expect(lastAudio(env)?.open).toBe(true)
+    env.setSettings(deleteRecord(env.settings(), 'stt', env.settings().activeSttId ?? ''))
+    env.fb.loudFrame()
+    await settle()
+    expect(env.stt().pushed).toHaveLength(0)
+    expect(lastAudio(env)?.open).toBe(false)
+    await finish(check)
+    expect(env.c.getState().selfCheck?.stages.find((s) => s.state === 'fail')).toMatchObject({
+      message: expect.stringMatching(/設定.*変更/),
+      fix: expect.stringContaining('音声認識の接続先'),
+    })
+    expect(env.transport.calls).toHaveLength(0)
   })
 
   it('self-check waits for an End still saving; a failed save brings the session back and refuses the check', async () => {

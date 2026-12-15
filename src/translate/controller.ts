@@ -1,5 +1,13 @@
 import type { EvenHubEvent } from '@evenrealities/even_hub_sdk'
-import { AudioInput, bridgeMic, type MicBridge, type MicState, micStatusLine } from '../audio/input'
+import {
+  AudioInput,
+  bridgeMic,
+  MIC_PAGE_ERROR,
+  type MicBridge,
+  type MicState,
+  micStatusLine,
+  PAGE_WAIT_MS,
+} from '../audio/input'
 import {
   activeStt,
   credentialFor,
@@ -84,8 +92,6 @@ export interface TranslateState {
   readonly todayCalls: number | null | undefined
 }
 
-/** Longest wait for the start-up page before opening the mic anyway (mic error shows then). */
-export const PAGE_WAIT_MS = 5000
 /** On foreground, an `on` mic with no frame within this window is treated as stalled (SPEC §16.1). */
 export const RESUME_CHECK_MS = 1500
 
@@ -125,8 +131,8 @@ export class TranslateController implements AppController {
   private runGen = 0
   private busy = false
   private mic: MicSource
-  /** In-flight mid-run mic switch; `prev` is the source confirmed before it. */
-  private micSwitch: { gen: number; prev: MicSource; done: Promise<void> } | null = null
+  private micStartGen = -1
+  private micSwitch: { gen: number; done: Promise<void> } | null = null
   /** settings.mic as last seen: only a change of the setting itself moves a running capture. */
   private settingsMic: MicSource
   /** True while start() waits for the glasses page: STT/mic changes are left to start(). */
@@ -184,7 +190,7 @@ export class TranslateController implements AppController {
           if (this.board.settings?.text === STATUS_TEXT.lensWriteFailed) this.setStatus('settings', null)
         },
       })
-      const micBridge: MicBridge = bridgeMic(b)
+      const micBridge: MicBridge = bridgeMic(b, this.renderer)
       this.audio = new AudioInput(
         micBridge,
         {
@@ -238,7 +244,7 @@ export class TranslateController implements AppController {
       busy: this.busy,
       closeError: this.closeFailed,
       bridge: this.d.bridge !== null,
-      mic: this.mic,
+      mic: this.audio?.unclosedSource ?? (this.running || this.busy ? this.mic : this.d.getSettings().mic),
       pairs: this.engine.pairs,
       partial: this.partial,
       pendingSource: this.units.pendingText,
@@ -302,7 +308,10 @@ export class TranslateController implements AppController {
   /** Starts translating. Rejects with a user-facing ja message. */
   async start(from: 'phone' | 'glasses' = 'phone'): Promise<void> {
     if (this.running || this.disposed || this.closeFailed) return
+    const page = this.renderer?.whenCreated(PAGE_WAIT_MS)
     if (this.speech.stopping) {
+      const pending = this.d.refuse?.()
+      if (pending) throw new Error(pending)
       const previous = this.runGen
       const signal = this.d.startSignal?.()
       await this.speech.stopping
@@ -319,7 +328,10 @@ export class TranslateController implements AppController {
     if (!activeStt(settings)) throw new Error(START_ERROR.settings)
     const gen = ++this.runGen
     this.busy = true
-    this.board = report(report(report(this.board, 'settings', null), 'llm', null), 'mic', null)
+    const display = this.renderer.hasFailedWrites
+      ? ({ severity: 'warn', text: STATUS_TEXT.lensWriteFailed } as const)
+      : null
+    this.board = report(report(report(this.board, 'settings', display), 'llm', null), 'mic', null)
     this.engine.reset()
     this.units.reset()
     this.partial = ''
@@ -331,9 +343,12 @@ export class TranslateController implements AppController {
     this.changed()
     try {
       // The glasses mic needs the start-up page (SPEC §2); never wait forever for it.
-      await Promise.race([this.renderer.whenCreated(), new Promise((r) => setTimeout(r, PAGE_WAIT_MS))])
+      const ready = await page
       if (gen !== this.runGen) return
       this.awaitingPage = false
+      const blocked = this.d.refuse?.()
+      if (blocked) throw new Error(blocked)
+      if (this.mic === 'glasses' && !ready) throw new Error(MIC_PAGE_ERROR)
       // Settings may have changed during the wait (SPEC §16.1): use the record active now.
       const record = activeStt(this.d.getSettings())
       if (!record || validateSttRecord(translationSttRecord(record)).length > 0) {
@@ -344,7 +359,11 @@ export class TranslateController implements AppController {
       // Stale run: touch only our own engine. stop() already detached and stopped it unless it is
       // still current; a newer run's engine and mic are never touched (its mic run aborted ours).
       if (gen !== this.runGen) return void (this.speech.current === stt ? await this.speech.stop() : undefined)
+      const beforeOpen = this.d.refuse?.()
+      if (beforeOpen) throw new Error(beforeOpen)
+      this.micStartGen = gen
       await this.audio.start(this.mic)
+      while (gen === this.runGen && this.micSwitch?.gen === gen) await this.micSwitch.done
     } catch (e) {
       // A failed start leaves nothing running; the status line keeps the cause.
       if (gen === this.runGen) {
@@ -400,12 +419,10 @@ export class TranslateController implements AppController {
     const inflight = this.micSwitch?.gen === gen ? this.micSwitch : null
     // Same target while a switch runs: join it, never restart capture.
     if (inflight && source === this.mic) return inflight.done
-    // Overlapping switches keep the source confirmed before the first one (SPEC §16.1).
-    const prev = inflight ? inflight.prev : this.mic
     this.mic = source
     this.changed()
-    if (!this.running || !this.audio || this.awaitingPage) return
-    const entry = { gen, prev, done: this.doSwitchMic(this.audio, source, prev, gen) }
+    if (!this.running || !this.audio || this.micStartGen !== gen || this.runGen !== gen) return
+    const entry = { gen, done: this.doSwitchMic(this.audio, source, gen) }
     this.micSwitch = entry
     try {
       await entry.done
@@ -414,18 +431,18 @@ export class TranslateController implements AppController {
     }
   }
 
-  private async doSwitchMic(audio: AudioInput, source: MicSource, prev: MicSource, gen: number): Promise<void> {
+  private async doSwitchMic(audio: AudioInput, source: MicSource, gen: number): Promise<void> {
     const ok = await audio.switchSource(source)
     // Old mic could not be closed, so the new one was never opened: show what is still capturing.
-    if (!ok && gen === this.runGen && this.mic === source && audio.current.kind === 'closeError') {
-      this.mic = prev
+    if (!ok && gen === this.runGen && this.mic === source && audio.unclosedSource) {
+      this.mic = audio.unclosedSource
       this.changed()
     }
   }
 
   /** LONG_PRESS / phone: fresh STT connection (also leaves sttGaveUp). */
   async retryStt(): Promise<void> {
-    if (!this.running) return
+    if (!this.running || this.busy) return
     if (this.speech.current) await this.speech.current.restart()
     else {
       const r = activeStt(this.d.getSettings())
@@ -562,7 +579,7 @@ export class TranslateController implements AppController {
     const micChanged = s.mic !== this.settingsMic
     this.settingsMic = s.mic
     if (!this.running) {
-      this.mic = s.mic
+      if (!this.busy && !this.closeFailed) this.mic = s.mic
       if (this.board.settings?.text === STATUS_TEXT.settingsMissing && validateSettings(s, 'translate').length === 0)
         this.setStatus('settings', null)
       this.changed()
@@ -673,6 +690,7 @@ export class TranslateController implements AppController {
   runQuickAction(_actionId: string): void {}
   runSummary(): void {}
   async retryMic(): Promise<void> {
+    if (this.busy) return
     if (this.running && this.audio) await this.audio.start(this.mic)
     else await this.stop()
   }
