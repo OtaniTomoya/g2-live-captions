@@ -13,6 +13,7 @@ import {
 } from '../src/db'
 import { CAPTIONS_ONLY_ID, newCustomMode } from '../src/modes'
 import { STATUS_TEXT } from '../src/status'
+import * as tasks from '../src/tasks'
 import { fmtClock, fmtCost, fmtTime, PARAGRAPH_CHARS, sessionText, toTurns, transcriptItems } from '../src/ui/format'
 import { startFromPhone } from '../src/ui/home'
 import { EXPORT_ERROR } from '../src/ui/sessions'
@@ -1043,6 +1044,72 @@ describe('session export (SPEC §11, Q14)', () => {
     await vi.waitFor(() => expect(top().querySelector('[data-testid=task-title]')).toBeNull())
     expect(await h.db.tasks.count()).toBe(0)
   })
+  it.each(['tab', 'return', 'will', 'hidden', 'covered', 'background', 'hide', 'both', 'same'])(
+    'validates task screen while queued (%s)',
+    async (reason) => {
+      const h = await harness()
+      await click($('[data-testid=tasks]'))
+      await click($('[data-testid=add-task]'))
+      await input($('[data-testid=task-title]'), '資料確認')
+      const page = top()
+      const { wait, release } = pause()
+      const create = tasks.createTask
+      const pending = vi.spyOn(tasks, 'createTask').mockImplementationOnce(async (...args) => {
+        await wait
+        return create(...args)
+      })
+      const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+      try {
+        await click($('[data-testid=save-task]'))
+        if (reason === 'tab' || reason === 'return') h.env.nav.selectTab('settings')
+        if (reason === 'return' || reason === 'same') h.env.nav.selectTab('home')
+        if (reason === 'will')
+          page.closest('ion-tabs')!.dispatchEvent(new CustomEvent('ionTabsWillChange', { detail: { tab: 'settings' } }))
+        if (reason === 'hidden') page.hidden = true
+        if (reason === 'covered') page.classList.add('ion-page-hidden')
+        if (reason === 'background' || reason === 'both') {
+          hidden.mockReturnValue(true)
+          document.dispatchEvent(new Event('visibilitychange'))
+        }
+        if (reason === 'hide' || reason === 'both') window.dispatchEvent(new Event('pagehide'))
+        if (reason === 'both') hidden.mockReturnValue(false)
+        release()
+        await expect(pending.mock.results[0]!.value).resolves.toBe(reason === 'same' ? 'saved' : 'expired')
+        await settle()
+        expect(await h.db.tasks.count()).toBe(reason === 'same' ? 1 : 0)
+        expect(h.overlays.toasts.map((t) => t.message)).toEqual(
+          reason === 'same' ? [] : ['画面が切り替わったため保存できませんでした。'],
+        )
+        if (reason === 'return') {
+          expect(($('[data-testid=task-title]') as HTMLIonInputElement).value).toBe('資料確認')
+          await click($('[data-testid=save-task]'))
+          await vi.waitFor(async () => expect((await h.db.tasks.toArray())[0]?.title).toBe('資料確認'))
+        }
+      } finally {
+        release()
+        pending.mockRestore()
+        hidden.mockRestore()
+      }
+    },
+  )
+  it('aborts a promotion across a tab round trip during its transaction', async () => {
+    const h = await openDetail([], [], true)
+    const id = await h.db.minutes.add({ sessionId: 's1', at: 1500, kind: 'todo', text: '資料確認', answer: '' })
+    await ion($('[data-testid=detail-tabs]'), 'ionChange', { value: 'minutes' })
+    await vi.waitFor(() => expect($('[data-action=promote]')).toBeTruthy())
+    const leave = () => {
+      h.db.tasks.hook('creating').unsubscribe(leave)
+      h.env.nav.selectTab('settings')
+      h.env.nav.selectTab('sessions')
+    }
+    h.db.tasks.hook('creating', leave)
+    await click($('[data-action=promote]'))
+    await vi.waitFor(() =>
+      expect(h.overlays.toasts.map((t) => t.message)).toEqual(['画面が切り替わったため保存できませんでした。']),
+    )
+    expect(await h.db.tasks.count()).toBe(0)
+    expect((await h.db.minutes.get(id))?.revision).toBeUndefined()
+  })
   it('explains how to recover from an unusable suggestion', async () => {
     const h = await openDetail([], [], true)
     await h.db.minutes.add({ sessionId: 's1', at: 1500, kind: 'todo', text: '\u200b\u0085\u200e', answer: '' })
@@ -1080,7 +1147,21 @@ describe('session export (SPEC §11, Q14)', () => {
     await vi.waitFor(async () => expect((await h.db.tasks.toArray())[0]?.status).toBe('done'))
     h.env.nav.selectTab('home')
     await settle()
-    vi.spyOn(h.overlays, 'confirm').mockResolvedValueOnce(true)
+    const dialog = pause()
+    const confirm = vi.spyOn(h.overlays, 'confirm').mockImplementationOnce(async () => {
+      await dialog.wait
+      return true
+    })
+    await action('remove')
+    expect(confirm).toHaveBeenCalledTimes(1)
+    h.env.nav.selectTab('sessions')
+    h.env.nav.selectTab('home')
+    dialog.release()
+    await vi.waitFor(() =>
+      expect(h.overlays.toasts.at(-1)?.message).toBe('画面が切り替わったため保存できませんでした。'),
+    )
+    expect(await h.db.tasks.count()).toBe(1)
+    confirm.mockResolvedValueOnce(true)
     await action('remove')
     await vi.waitFor(async () => expect(await h.db.tasks.count()).toBe(0))
     expect(await h.db.minutes.get(id)).toMatchObject({ status: 'done', text: '資料を送る' })

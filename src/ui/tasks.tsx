@@ -20,7 +20,7 @@ import { inTransition } from './nav'
 
 const expired = '画面が切り替わったため保存できませんでした。'
 function useWrite() {
-  const { store, overlays } = useEnv()
+  const { store, overlays, nav } = useEnv()
   const mounted = useRef(true)
   const lock = useRef(false)
   const [busy, setBusy] = useState(false)
@@ -33,8 +33,35 @@ function useWrite() {
   const active = () => mounted.current && store.active()
   async function run(event: Event, write: (active: () => boolean) => Promise<Result | null>, done?: () => void) {
     const page = (event.currentTarget as HTMLElement).closest<HTMLElement>('.ion-page')
-    const valid = () => active() && !!page?.isConnected && !inTransition(page)
     if (lock.current || !active()) return
+    const tab = page?.closest<HTMLElement>('ion-tab')
+    const origin = tab?.dataset.tab
+    const tabs = tab?.closest('ion-tabs')
+    const visible = () =>
+      active() &&
+      !!page?.isConnected &&
+      nav.current() === origin &&
+      !document.hidden &&
+      !page.closest('[hidden], .ion-page-hidden, .ion-page-invisible, .tab-hidden') &&
+      tab?.getAttribute('aria-hidden') !== 'true' &&
+      !inTransition(page)
+    let left = !visible()
+    const valid = () => !left && visible()
+    const leave = () => {
+      left = true
+    }
+    const visibility = () => {
+      if (document.hidden) leave()
+    }
+    const switching = (e: Event) => {
+      if (e.target === tabs && (e as CustomEvent).detail?.tab !== origin) leave()
+    }
+    const unsubscribe = nav.subscribe(() => {
+      if (nav.current() !== origin) leave()
+    })
+    tabs?.addEventListener('ionTabsWillChange', switching)
+    document.addEventListener('visibilitychange', visibility)
+    window.addEventListener('pagehide', leave)
     lock.current = true
     setBusy(true)
     try {
@@ -55,6 +82,10 @@ function useWrite() {
       if (store.active())
         overlays.toast(error instanceof TaskExpired ? expired : 'やることを保存できませんでした。', 'danger')
     } finally {
+      unsubscribe()
+      tabs?.removeEventListener('ionTabsWillChange', switching)
+      document.removeEventListener('visibilitychange', visibility)
+      window.removeEventListener('pagehide', leave)
       lock.current = false
       if (active()) setBusy(false)
     }
