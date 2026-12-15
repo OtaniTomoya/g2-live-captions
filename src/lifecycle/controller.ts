@@ -32,6 +32,7 @@ import {
   type SegmentRow,
   type SessionState,
   sessionDetail,
+  validCallCount,
 } from '../db'
 import { type LensInput, toLensInput } from '../glasses/input'
 import { GlassesRenderer, type LensBridge } from '../glasses/renderer'
@@ -992,7 +993,7 @@ export class LifecycleController implements AppController {
           run.interruptedAt = null
           this.run = run
           if (run.engineStarted) {
-            if (this.engine.calls > run.llmCalls) {
+            if (validCallCount(this.engine.calls) && validCallCount(run.llmCalls) && this.engine.calls > run.llmCalls) {
               run.llmCalls = this.engine.calls
               run.costUsd = null
             }

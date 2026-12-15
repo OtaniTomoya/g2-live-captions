@@ -2064,6 +2064,24 @@ describe('live minutes (SPEC §18)', () => {
     expect(calls).toHaveLength(0)
   })
 
+  it('A11: a broken non-numeric count cannot trap a restored conversation after a failed End', async () => {
+    const { b, id } = await restoreSpeech(['例'.repeat(1600), '話'.repeat(1600)])
+    await done(b.c.dispose())
+    await b.db.sessions.update(id, { llmCalls: { toString: null } as unknown as number })
+    const next = setup({ db: b.db })
+    await done(next.c.init())
+    const fail = vi.spyOn(b.db.sessions, 'update').mockRejectedValueOnce(new Error('full'))
+    await expect(finish(next.c.end())).rejects.toThrow(SAVE_ERROR)
+    fail.mockRestore()
+    expect(next.live()).toMatchObject({ phase: 'paused', endMinutesLimited: false })
+    expect(next.fb.lensText()).toContain('再開')
+    await finish(next.c.end())
+    await settle()
+    expect(next.live()).toBeNull()
+    expect(next.transport.calls).toHaveLength(0)
+    expect(await next.db.usage.count()).toBe(0)
+  })
+
   it('M3/A11: a stale paused view cannot rewind usage or spend the final slot again on End', async () => {
     const { b, calls, id } = await restoreSpeech(['例'.repeat(1600), '話'.repeat(1600)])
     b.setSettings({ ...b.settings(), caps: { ...b.settings().caps, sessionCalls: 1 } })

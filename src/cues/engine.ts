@@ -5,9 +5,11 @@ import {
   appendMinutes,
   type CueRow,
   type CueState,
+  localDay,
   type MinuteRow,
   type Speaker,
   takeDailyCall,
+  type UsageRow,
   validCallCount,
 } from '../db'
 import { LlmError, type LlmFailure, type LlmKind, type LlmTransport, realTimers, type Timers } from '../llm/client'
@@ -268,7 +270,8 @@ export class CueEngine {
   private blocks: Record<EngineUse, BlockReason | null> = { ...NO_BLOCKS }
   /** Bumped on settingsChanged(); auth/config results of older requests neither block nor unblock. */
   private settingsRev = 0
-  private limit: 'session' | 'cap' | 'usage' | null = null
+  /** A denied request's day and total are for the warning only, never permission to send. */
+  private limit: 'session' | 'usage' | UsageRow | null = null
   private contextDropped = false
   private streaming = false
   private lastStatus = ''
@@ -414,9 +417,17 @@ export class CueEngine {
   }
 
   private checkSessionLimit(): void {
+    const caps = this.deps.caps()
     if (!validCallCount(this.sessionCalls)) this.limit = 'usage'
-    else if (this.sessionCalls >= this.deps.caps().sessionCalls) this.limit = 'session'
-    else if (this.limit === 'session') this.limit = null
+    else if (
+      this.limit &&
+      typeof this.limit === 'object' &&
+      this.limit.day === localDay(this.now()) &&
+      this.limit.llmCalls >= caps.dailyCalls
+    )
+      return
+    else if (this.sessionCalls >= caps.sessionCalls) this.limit = 'session'
+    else if (this.limit !== 'usage') this.limit = null
   }
 
   /** Visible to the phone even if another status has priority on the glasses. */
@@ -853,9 +864,11 @@ export class CueEngine {
   private reserve(kind: LlmKind, use: EngineUse, signal: AbortSignal): Promise<ReservationFailure | null> {
     const g = this.gen
     const cancelled = () => g !== this.gen || signal.aborted
-    const result = (reason: 'cap' | 'usage' | null): ReservationFailure | null => {
-      this.limit = reason
-      if (reason === 'cap') this.checkSessionLimit()
+    const result = (reason: 'cap' | 'usage' | null, row?: UsageRow): ReservationFailure | null => {
+      if (reason === 'cap') {
+        if (row) this.limit = row
+        this.checkSessionLimit()
+      } else this.limit = reason
       this.pushStatus()
       return cancelled() ? 'aborted' : reason
     }
@@ -877,7 +890,7 @@ export class CueEngine {
         // End can freeze this same session during commit. Keep the result only for a failed save.
         if (!this.started && id !== null && id === this.sessionId && taken.sessionCalls !== undefined) {
           this.sessionCalls = taken.sessionCalls
-          this.limit = taken.ok ? null : 'cap'
+          this.limit = taken.ok ? null : taken.row
         }
         return 'aborted'
       }
@@ -886,7 +899,7 @@ export class CueEngine {
         this.sessionCalls = taken.sessionCalls
         this.deps.emit({ type: 'usage', sessionCalls: this.sessionCalls })
       }
-      return g !== this.gen ? 'aborted' : result(taken.ok ? null : 'cap')
+      return g !== this.gen ? 'aborted' : result(taken.ok ? null : 'cap', taken.row)
     }
     const p = this.chain.then(run, run)
     this.chain = p.catch(() => false)

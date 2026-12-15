@@ -433,6 +433,28 @@ describe('cue states', () => {
 })
 
 describe('caps (A11)', () => {
+  it.each([false, true])('keeps the daily warning when changing only the session cap (retry: %s)', async (retry) => {
+    caps.sessionCalls = 2
+    caps.dailyCalls = 1
+    startEngine()
+    await engine.runSummary()
+    await engine.runSummary()
+    expect(lastStatus()?.text).toBe(STATUS_TEXT.llmCap)
+    caps.sessionCalls = 1
+    engine.settingsChanged()
+    if (retry) await engine.runSummary()
+    caps.sessionCalls = 2
+    engine.settingsChanged()
+    expect.soft(lastStatus()?.text).toBe(STATUS_TEXT.llmCap)
+    expect(t.calls).toHaveLength(1)
+    if (retry) caps.dailyCalls = 2
+    else vi.setSystemTime(T0 + 86_400_000)
+    engine.settingsChanged()
+    expect(lastStatus()).toBeNull()
+    await engine.runSummary()
+    expect(t.calls).toHaveLength(2)
+  })
+
   it('replaces a storage error with the confirmed cap even on pause during commit', async () => {
     startEngine()
     caps.dailyCalls = 1
