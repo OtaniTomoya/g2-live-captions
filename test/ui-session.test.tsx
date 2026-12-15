@@ -1074,6 +1074,7 @@ describe('session export (SPEC §11, Q14)', () => {
     await vi.waitFor(() => expect(top().textContent).toContain('保存できませんでした'))
     expect(h.overlays.toasts.some((t) => t.message.includes('保存できませんでした'))).toBe(false)
     expect($('ion-footer [role=alert]').textContent).toContain('保存できませんでした')
+    expect($('ion-footer [role=alert]').style.color).toBe('var(--ion-color-danger)')
     fail.mockRestore()
     expect(top().textContent).not.toContain('private')
     await h.db.sessions.update('s1', { transcriptRevision: 1 })

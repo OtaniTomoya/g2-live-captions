@@ -64,10 +64,22 @@ export function TranscriptDraft({ session, segments, reload, unavailable, retry 
     if (locked || !valid) return
     const page = (e.currentTarget as HTMLElement).closest<HTMLElement>('.ion-page')
     const tab = env.nav.current()
+    // Ionic leaves the page visible during Back. A cancelled swipe also emits DidChange.
+    const nav = page?.closest('ion-nav')
+    let transitioning = page?.style.pointerEvents === 'none'
+    const willChange = () => {
+      transitioning = true
+    }
+    const didChange = () => {
+      transitioning = false
+    }
+    nav?.addEventListener('ionNavWillChange', willChange)
+    nav?.addEventListener('ionNavDidChange', didChange)
     let committed = false
     function failure(text: string) {
       if (!env.store.active()) return
       if (
+        !transitioning &&
         mounted.current &&
         env.nav.current() === tab &&
         page?.isConnected &&
@@ -99,11 +111,13 @@ export function TranscriptDraft({ session, segments, reload, unavailable, retry 
     } catch {
       if (!committed) failure('保存できませんでした。もう一度お試しください。')
     } finally {
+      nav?.removeEventListener('ionNavWillChange', willChange)
+      nav?.removeEventListener('ionNavDidChange', didChange)
       if (!committed && mounted.current) busy(false)
     }
   }
   const footer = message ? (
-    <div class="ion-padding-horizontal" role="alert">
+    <div class="ion-padding-horizontal" role="alert" style={{ color: 'var(--ion-color-danger)' }}>
       {message}
     </div>
   ) : null

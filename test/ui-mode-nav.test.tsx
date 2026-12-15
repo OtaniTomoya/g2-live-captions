@@ -95,3 +95,61 @@ describe.each(['save', 'delete'])('Ionic mode editor on %s', (action) => {
     },
   )
 })
+
+it.each(['during', 'cancel'])('reports a transcript failure once with Ionic Back (%s)', async (when) => {
+  initialize({ mode: 'ios', animated: false })
+  defineCustomElement()
+  const storage = await import('../src/db')
+  const { session } = await import('./helpers/lifecycle')
+  const h = await harness()
+  await h.db.sessions.add({ ...session('editing'), endedAt: 300 })
+  await h.store.refreshSessions()
+  h.env.nav.selectTab('sessions')
+  const nav = h.root.querySelector<HTMLIonNavElement>('ion-tab[data-tab="sessions"] ion-nav')!
+  async function control(selector: string) {
+    return vi.waitFor(async () => {
+      const el = (await nav.getActive())?.element?.querySelector<HTMLElement>(selector)
+      expect(el).toBeTruthy()
+      return el!
+    })
+  }
+  ;(await control('[data-session=editing]')).click()
+  ;(await control('[data-testid=edit-transcript]')).click()
+  const save = await control('[data-testid=save-transcript]')
+  const page = save.closest('.ion-page')!
+  let fail!: () => void
+  vi.spyOn(storage, 'saveTranscript').mockImplementationOnce(
+    () =>
+      new Promise<never>((_, reject) => {
+        fail = () => reject(new Error('private'))
+      }),
+  )
+  save.click()
+  await vi.waitFor(() => expect(disabled(save)).toBe(true))
+  if (when === 'during') {
+    let notices = 0
+    expect(
+      await nav.pop({
+        viewIsReady: async () => {
+          fail()
+          await vi.waitFor(() => expect(disabled(save)).toBe(false))
+          notices = h.overlays.toasts.filter((t) => t.message.includes('保存できませんでした')).length
+        },
+      }),
+    ).toBe(true)
+    expect(notices).toBe(1)
+  } else {
+    expect(
+      await nav.pop({
+        animated: true,
+        progressAnimation: true,
+        animationBuilder: () => createAnimation().addElement(page).duration(1),
+      }),
+    ).toBe(false)
+    fail()
+    await vi.waitFor(() =>
+      expect(page.querySelector('ion-footer [role=alert]')?.textContent).toContain('保存できませんでした'),
+    )
+    expect(h.overlays.toasts).toHaveLength(0)
+  }
+})
