@@ -1604,9 +1604,13 @@ describe('phone storage warning', () => {
       estimate.mockResolvedValue(remaining(13))
       h.env.nav.selectTab('sessions')
       await vi.waitFor(() => expect(top().textContent).not.toContain(warning))
+      await settle()
       estimate.mockResolvedValue(remaining(9))
-      h.env.nav.selectTab('home')
+      window.dispatchEvent(new Event('pageshow'))
       await vi.waitFor(() => expect(top().textContent).toContain(warning))
+      estimate.mockResolvedValue(remaining(13))
+      h.env.nav.selectTab('home')
+      await vi.waitFor(() => expect(top().textContent).not.toContain(warning))
     } finally {
       vi.unstubAllGlobals()
     }
