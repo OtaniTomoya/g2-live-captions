@@ -93,8 +93,8 @@ export function createTabNav(getEnv: () => Env): TabNav {
         fallbackShow(entry)
       }
     },
-    pop() {
-      const entry = navs.get(tab)
+    pop(page) {
+      const entry = page === undefined ? navs.get(tab) : [...navs.values()].find((n) => n.pages.at(-1) === page)
       if (!entry || entry.pages.length <= 1) return
       if (typeof entry.el.pop === 'function') void entry.el.pop()
       else {

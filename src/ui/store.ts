@@ -65,7 +65,9 @@ export async function finishDeletion(kv: KeyValueStore, db: AppDB, id: string): 
   }
 }
 
-const EXPIRED = 'データ削除前の画面からは変更できません。'
+export class ExpiredScreen extends Error {
+  override readonly message = 'データ削除前の画面からは変更できません。'
+}
 
 export class AppStore {
   private data: AppData
@@ -106,8 +108,8 @@ export class AppStore {
   private prepared = false
   private deleting = false
 
-  private queueSettings(task: () => Promise<void>, erase = false): Promise<void> {
-    if (this.deletion && !erase) return Promise.reject(new Error(EXPIRED))
+  private queueSettings<T>(task: () => Promise<T>, erase = false): Promise<T> {
+    if (this.deletion && !erase) return Promise.reject(new ExpiredScreen())
     const p = this.settingsQueue.then(task)
     this.settingsQueue = p.catch(() => undefined)
     return p
@@ -141,31 +143,39 @@ export class AppStore {
     }
   }
 
-  saveMode(m: Mode): Promise<void> {
-    return this.queueSettings(async () => {
-      await saveMode(this.db, m)
-      this.set({ modes: await loadModes(this.db) })
+  /** A failed list read must roll back the edit before we offer a retry. */
+  private async changeModes(write: () => Promise<void>): Promise<void> {
+    const modes = await this.db.transaction('rw', this.db.modes, async () => {
+      await write()
+      return loadModes(this.db)
     })
+    this.set({ modes })
   }
 
-  deleteMode(id: string): Promise<void> {
+  saveMode(m: Mode): Promise<void> {
+    return this.queueSettings(() => this.changeModes(() => saveMode(this.db, m)))
+  }
+
+  deleteMode(id: string): Promise<'deleted' | 'selectionFailed'> {
     return this.queueSettings(async () => {
-      await deleteMode(this.db, id)
-      const modes = await loadModes(this.db)
-      this.set({ modes })
+      await this.changeModes(() => deleteMode(this.db, id))
+      const { modes } = this.data
       if (this.data.settings.activeModeId === id && modes[0]) {
         const settings = { ...this.data.settings, activeModeId: modes[0].id }
-        await saveSettings(this.kv, settings)
+        // The deletion is committed even if the separate native settings write fails.
+        try {
+          await saveSettings(this.kv, settings)
+        } catch {
+          return 'selectionFailed'
+        }
         this.set({ settings })
       }
+      return 'deleted'
     })
   }
 
   reorderModes(ids: readonly string[]): Promise<void> {
-    return this.queueSettings(async () => {
-      await reorderModes(this.db, ids)
-      this.set({ modes: await loadModes(this.db) })
-    })
+    return this.queueSettings(() => this.changeModes(() => reorderModes(this.db, ids)))
   }
 
   private sessionsRead = 0
@@ -180,7 +190,7 @@ export class AppStore {
   }
 
   async deleteSession(id: string): Promise<void> {
-    if (this.deletion) throw new Error(EXPIRED)
+    if (this.deletion) throw new ExpiredScreen()
     await deleteSession(this.db, id)
     if (this.data.sessions) this.set({ sessions: this.data.sessions.filter((s) => s.id !== id) })
     await this.refreshSessions()
@@ -188,7 +198,7 @@ export class AppStore {
 
   /** An unmounted tab or a late modal callback must never save its draft after a reset. */
   forScreens(active: () => boolean) {
-    const edit = (fn: () => Promise<void>) => (active() ? fn() : Promise.reject(new Error(EXPIRED)))
+    const edit = <T>(fn: () => Promise<T>) => (active() ? fn() : Promise.reject(new ExpiredScreen()))
     return {
       db: this.db,
       get: () => this.get(),
@@ -205,7 +215,7 @@ export class AppStore {
 
   /** A failed erase stays exclusive until explicit retry. The two stores cannot commit together. */
   async deleteAll(onReady?: () => void): Promise<void> {
-    if (this.deleting) throw new Error(EXPIRED)
+    if (this.deleting) throw new ExpiredScreen()
     const id = this.deletion ?? newResetId()
     this.deleting = true
     this.deletion = id

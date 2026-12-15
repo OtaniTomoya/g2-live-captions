@@ -25,7 +25,8 @@ export type Tab = 'home' | 'translate' | 'sessions' | 'settings'
 
 export interface Nav {
   push(page: VNode): void
-  pop(): void
+  /** With a page, close only that page if it is still on top of its own tab. */
+  pop(page?: Element | null): void
   /** Defaults to the selected tab. */
   popToRoot(tab?: Tab): void
   selectTab(tab: Tab): void

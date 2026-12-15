@@ -1,4 +1,4 @@
-import { useState } from 'preact/hooks'
+import { useRef, useState } from 'preact/hooks'
 import {
   CUE_LABEL,
   CUE_TYPES,
@@ -11,7 +11,8 @@ import {
   type QuickAction,
 } from '../modes'
 import { evChecked, evValue, Hint, invalid, Page } from './common'
-import { errorText, useData, useEnv } from './env'
+import { useData, useEnv } from './env'
+import { ExpiredScreen } from './store'
 
 /** 設定 > モード (SPEC §7, I-092). Built-ins: only 保存しない is editable; 複製 for more. */
 
@@ -39,6 +40,32 @@ const LANGS: readonly { value: string; label: string }[] = [
 const RECAP: readonly number[] = [0, 5, 10, 15, 20, 30, 60]
 
 const newId = (p: string) => `${p}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
+
+const MODE_FAILURE = {
+  save: 'モードを保存できませんでした。空き容量を確認して再試行してください。',
+  delete: 'モードを削除できませんでした。もう一度お試しください。',
+  reorder: 'モードの並び順を保存できませんでした。もう一度並べ替えてください。',
+}
+
+function useModeChange() {
+  const { overlays } = useEnv()
+  const pending = useRef(false)
+  const [busy, setBusy] = useState(false)
+  const run = async (operation: keyof typeof MODE_FAILURE, task: () => Promise<void>) => {
+    if (pending.current) return
+    pending.current = true
+    setBusy(true)
+    try {
+      await task()
+    } catch (e) {
+      overlays.toast(e instanceof ExpiredScreen ? e.message : MODE_FAILURE[operation], 'danger')
+    } finally {
+      pending.current = false
+      setBusy(false)
+    }
+  }
+  return { busy, run }
+}
 
 /** zod issues → field path string ("name", "quickActions.0.label", …) → ja message. */
 export function modeIssues(m: Mode): Map<string, string> {
@@ -70,6 +97,7 @@ export function modeIssues(m: Mode): Map<string, string> {
 export function ModesPage() {
   const env = useEnv()
   const { modes } = useData()
+  const { busy, run } = useModeChange()
   const add = () => {
     const order = Math.max(-1, ...modes.map((m) => m.order)) + 1
     env.nav.push(<ModeEditorPage draft={newCustomMode(newId('mode'), order)} />)
@@ -86,9 +114,9 @@ export function ModesPage() {
     >
       <ion-list inset={true}>
         <ion-reorder-group
-          disabled={false}
+          disabled={busy}
           data-testid="mode-reorder"
-          onionReorderEnd={async (e: Event) => {
+          onionReorderEnd={(e: Event) => {
             const detail = (e as CustomEvent<{ from: number; to: number; complete: (x?: unknown) => unknown }>).detail
             // Revert Ionic's DOM move; Preact re-renders the list in the stored order.
             detail.complete(false)
@@ -97,11 +125,7 @@ export function ModesPage() {
             const [moved] = ids.splice(detail.from, 1)
             if (moved === undefined) return
             ids.splice(detail.to, 0, moved)
-            try {
-              await env.store.reorderModes(ids)
-            } catch (err) {
-              env.overlays.toast(errorText(err, env), 'danger')
-            }
+            void run('reorder', () => env.store.reorderModes(ids))
           }}
         >
           {modes.map((m) => (
@@ -138,7 +162,7 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
   const stored = modeId ? modes.find((m) => m.id === modeId) : undefined
   const base = stored ?? draft
   const [m, setM] = useState<Mode | null>(base ? structuredClone(base) : null)
-  const [saving, setSaving] = useState(false)
+  const { busy, run } = useModeChange()
   if (!m || !base)
     return (
       <Page title="モード" back={true}>
@@ -155,34 +179,34 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
       m.quickActions.map((q, j) => (j === i ? { ...q, ...patch } : q)),
     )
 
-  const save = async () => {
-    setSaving(true)
-    try {
+  const save = (e: Event) => {
+    const page = (e.currentTarget as HTMLElement).closest('.ion-page')
+    void run('save', async () => {
       await env.store.saveMode(ModeSchema.parse(m))
       env.overlays.toast('保存しました', 'success')
-      if (!stored) env.nav.pop()
-    } catch (e) {
-      env.overlays.toast(errorText(e, env), 'danger')
-    } finally {
-      setSaving(false)
-    }
+      if (!stored) env.nav.pop(page)
+    })
   }
 
-  const del = async () => {
-    const ok = await env.overlays.confirm({
-      header: 'このモードを削除しますか',
-      message: 'これまでの会話は残ります。',
-      confirm: '削除',
-      destructive: true,
+  const del = (e: Event) => {
+    const page = (e.currentTarget as HTMLElement).closest('.ion-page')
+    void run('delete', async () => {
+      const ok = await env.overlays.confirm({
+        header: 'このモードを削除しますか',
+        message: 'これまでの会話は残ります。',
+        confirm: '削除',
+        destructive: true,
+      })
+      if (!ok) return
+      const result = await env.store.deleteMode(m.id)
+      env.nav.pop(page)
+      if (result === 'selectionFailed') {
+        env.overlays.toast(
+          'モードは削除しました。開始時のモードを保存できませんでした。アプリを開き直してください。',
+          'danger',
+        )
+      } else env.overlays.toast('削除しました')
     })
-    if (!ok) return
-    try {
-      await env.store.deleteMode(m.id)
-      env.nav.pop()
-      env.overlays.toast('削除しました')
-    } catch (e) {
-      env.overlays.toast(errorText(e, env), 'danger')
-    }
   }
 
   const duplicate = () => {
@@ -209,7 +233,7 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
       title={stored ? m.name || 'モード' : '新しいモード'}
       back={true}
       end={
-        <ion-button strong={true} disabled={issues.size > 0 || !dirty || saving} onClick={save} data-testid="save-mode">
+        <ion-button strong={true} disabled={issues.size > 0 || !dirty || busy} onClick={save} data-testid="save-mode">
           保存
         </ion-button>
       }
@@ -407,11 +431,11 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
       </ion-list>
       {stored ? (
         <ion-list inset={true}>
-          <ion-item button={true} detail={false} onClick={duplicate} data-testid="duplicate-mode">
+          <ion-item button={true} disabled={busy} detail={false} onClick={duplicate} data-testid="duplicate-mode">
             <ion-label color="primary">複製して新しいモードを作る</ion-label>
           </ion-item>
           {ro ? null : (
-            <ion-item button={true} detail={false} onClick={del} data-testid="delete-mode">
+            <ion-item button={true} disabled={busy} detail={false} onClick={del} data-testid="delete-mode">
               <ion-label color="danger">このモードを削除</ion-label>
             </ion-item>
           )}
