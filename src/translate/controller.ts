@@ -666,7 +666,7 @@ export class TranslateController implements AppController {
   async resume(): Promise<void> {
     throw new Error(START_ERROR.notInBuild)
   }
-  async end(): Promise<void> {
+  async end(): Promise<undefined> {
     await this.stop()
   }
   setCueState(_state: UiCueState): void {}

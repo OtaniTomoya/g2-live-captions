@@ -67,6 +67,8 @@ export interface LiveSession {
   readonly minutesBlocked: boolean
   /** §10: the current session's save warning, even when another error wins the status line. */
   readonly saveFailed: boolean
+  /** At least one row was lost even if all remaining rows can now be saved. */
+  readonly saveIncomplete: boolean
   /** End would omit older speech under the §18.2 limit. */
   readonly endMinutesLimited: boolean
   /** Oldest first; the last line may be partial. */
@@ -151,8 +153,8 @@ export interface AppController {
   pause(): Promise<void>
   /** Resumes a paused session or an interrupted (recovered) one. */
   resume(): Promise<void>
-  /** Finalizes (SPEC §10). */
-  end(): Promise<void>
+  /** Reports known omissions after the last write, including failures during End (§10). */
+  end(): Promise<undefined | 'incomplete'>
   /** 'paused' = 10 min. */
   setCueState(state: UiCueState): void
   runQuickAction(actionId: string): void

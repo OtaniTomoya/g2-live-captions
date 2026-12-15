@@ -2,8 +2,12 @@ import type { CueRow, MinuteKind, SegmentRow, SessionRow, Speaker } from '../db'
 
 /** Pure formatting for the phone UI (session detail, export, live view). */
 
-export const END_MINUTES_NOTICE =
-  '終了時に議事録に追加できるのは、直近3,000字までです。対象から外れた発言は文字起こしで確認できます。'
+export const SAVE_INCOMPLETE_NOTICE = '会話の一部を保存できませんでした。保存待ちの上限を超えた部分は元に戻りません。'
+
+export function endMinutesNotice(session: { readonly saveIncomplete?: boolean }): string {
+  const limit = '終了時に議事録に追加できるのは、直近3,000字までです。'
+  return session.saveIncomplete ? limit : `${limit}対象から外れた発言は文字起こしで確認できます。`
+}
 
 export const SPEAKER_LABEL: Readonly<Record<Speaker, string>> = { self: '自分', other: '相手', unknown: '相手' }
 
@@ -144,6 +148,7 @@ export function sessionText(
   minutes: readonly MinuteLike[] = [],
 ): string {
   const lines: string[] = [`${s.modeName}　${fmtDateTime(s.startedAt)}`]
+  if (s.saveIncomplete) lines.push(SAVE_INCOMPLETE_NOTICE)
   if (s.endedAt !== null) lines.push(`長さ: ${fmtDuration(s.endedAt - s.startedAt)}　AI費用: ${fmtCost(s.costUsd)}`)
   lines.push('', '■ 文字起こし')
   const items = transcriptItems(segments, s.gaps)
@@ -164,7 +169,7 @@ export function sessionText(
     if (c.trigger) lines.push(`　← ${c.trigger}`)
   }
   lines.push('', '■ 議事録')
-  if (s.endMinutesLimited) lines.push(END_MINUTES_NOTICE)
+  if (s.endMinutesLimited) lines.push(endMinutesNotice(s))
   if (minutes.length === 0) lines.push('（なし）')
   for (const m of minutes) {
     lines.push(`${fmtTime(m.at)} ${MINUTE_LABEL[m.kind]}: ${m.text}`)

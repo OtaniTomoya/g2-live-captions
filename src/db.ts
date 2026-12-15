@@ -31,6 +31,8 @@ export interface SessionRow {
   readonly endedAt: number | null
   /** End omitted some older pending speech under the §18.2 limit. */
   readonly endMinutesLimited?: boolean
+  /** A failed append discarded rows beyond the §10 retry bound. */
+  readonly saveIncomplete?: boolean
   /** Last checkpoint time (any write of segments, cues or state). */
   readonly lastActiveAt: number
   /** Last heartbeat while recording (SPEC §10); absent on rows that never got one. Not indexed. */
@@ -205,12 +207,18 @@ export async function appendMinutesIfSaved(db: AppDB, rows: readonly MinuteRow[]
 export async function checkpoint(
   db: AppDB,
   id: string,
-  patch: Pick<SessionRow, 'state' | 'gaps' | 'costUsd'>,
+  patch: Pick<SessionRow, 'state' | 'gaps' | 'costUsd' | 'saveIncomplete'>,
   at: number,
 ): Promise<void> {
   // A queued snapshot can predate a committed reservation. Never restore its count or estimate.
-  const { state, gaps, costUsd } = patch
-  await db.sessions.update(id, { state, gaps, lastActiveAt: at, ...(costUsd === null ? { costUsd } : {}) })
+  const { state, gaps, costUsd, saveIncomplete } = patch
+  await db.sessions.update(id, {
+    state,
+    gaps,
+    lastActiveAt: at,
+    ...(costUsd === null ? { costUsd } : {}),
+    ...(saveIncomplete ? { saveIncomplete: true } : {}),
+  })
 }
 
 /** Heartbeat (SPEC §10): liveness only, no other field touched. */

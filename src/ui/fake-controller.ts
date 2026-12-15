@@ -153,6 +153,7 @@ export class FakeController implements AppController {
       minutes: [],
       minutesBlocked: false,
       saveFailed: false,
+      saveIncomplete: false,
       endMinutesLimited: false,
       transcript: [],
       statusLine: STATUS_TEXT.listening,
@@ -221,7 +222,7 @@ export class FakeController implements AppController {
     if (this.deps.autoplay) this.play()
   }
 
-  async end(): Promise<void> {
+  async end(): Promise<undefined | 'incomplete'> {
     this.record('end')
     this.stop()
     const live = this.state.live
@@ -230,6 +231,7 @@ export class FakeController implements AppController {
     if (!live || !db || !live.persisted) return
     await createSession(db, {
       id: live.id,
+      ...(live.saveIncomplete ? { saveIncomplete: true } : {}),
       modeId: live.mode.id,
       modeName: live.mode.name,
       startedAt: live.startedAt,
@@ -266,6 +268,8 @@ export class FakeController implements AppController {
         quiet: c.quiet,
       })
     await finalizeSession(db, live.id, Date.now())
+    if (live.saveIncomplete) return 'incomplete'
+    return undefined
   }
 
   setCueState(state: UiCueState): void {

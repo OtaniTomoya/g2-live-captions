@@ -145,9 +145,9 @@ export const GAP_MIN_MS = 3000
 export const CUE_PAUSE_MS = 10 * 60_000
 const LOG_MAX = 200
 const SELF_CHECK_POLL_MS = 100
-/** Unsaved segment rows kept for retry after failed writes (oldest dropped beyond this). */
+/** Maximum unsaved rows per table retained on requeue (§10). */
 const PENDING_MAX = 10_000
-/** A refused glasses start shows its reason on the Start status line this long (SPEC §17.3). */
+/** Duration of a refused start or incomplete save notice on Start (§5.8, §17.3). */
 export const REFUSAL_STATUS_MS = 5000
 
 export const START_ERROR = {
@@ -232,6 +232,8 @@ interface Run {
   retryState: boolean
   /** Every failed append puts rows back that previously queued writes cannot cover. */
   appendFailures: number
+  /** Set only on a real discard, independently of recoverable failures. */
+  saveIncomplete: boolean
   flushTimer: ReturnType<typeof setTimeout> | null
   /** Time of the last write attempt to the session row (flush or heartbeat). */
   lastWriteAt: number
@@ -257,7 +259,7 @@ export class LifecycleController implements AppController {
   private board: StatusBoard = {}
   private run: Run | null = null
   /** End in progress (SPEC §10): Start waits and repeated Ends share its result until saving settles. */
-  private finalizing: Promise<boolean> | null = null
+  private finalizing: Promise<EndResult> | null = null
   /** Open データ削除 holds (SPEC §11): starts of every kind are refused while > 0. */
   private startHolds = 0
   private backgroundCalls = 0
@@ -421,16 +423,16 @@ export class LifecycleController implements AppController {
   /** A glasses start refused by exclusive use (or translation settings): reason on the Start status line. */
   private glassesRefused(err: unknown): void {
     const m = err instanceof Error ? err.message : ''
-    if (Object.values(REFUSAL).includes(m as never)) this.showRefusal(glassesRefusal(m))
-    else if (m === TRANSLATE_START_ERROR.settings) this.showRefusal(STATUS_TEXT.settingsMissing)
+    if (Object.values(REFUSAL).includes(m as never)) this.showBriefStatus('settings', glassesRefusal(m))
+    else if (m === TRANSLATE_START_ERROR.settings) this.showBriefStatus('settings', STATUS_TEXT.settingsMissing)
   }
 
-  /** A refused glasses start: its reason on the Start status line for a few seconds. */
-  private showRefusal(text: string): void {
+  /** A temporary Start notice must never clear a subsequent failure. */
+  private showBriefStatus(source: 'settings' | 'db', text: string): void {
     const s: Status = { severity: 'warn', text }
-    this.setStatus('settings', s)
+    this.setStatus(source, s)
     setTimeout(() => {
-      if (this.board.settings === s) this.setStatus('settings', null)
+      if (this.board[source] === s) this.setStatus(source, null)
     }, REFUSAL_STATUS_MS)
   }
 
@@ -458,6 +460,7 @@ export class LifecycleController implements AppController {
     })
     run.rowCreated = true
     run.restored = true
+    run.saveIncomplete = row.saveIncomplete === true
     run.recordingDesired = st.recordingDesired
     run.interruptedAt = st.recordingDesired ? lastAlive(row) : null
     run.llmCalls = row.llmCalls
@@ -493,6 +496,7 @@ export class LifecycleController implements AppController {
       answer: m.answer,
     }))
     this.run = run
+    this.board = report(this.board, 'db', null)
     this.startEngine(run, false, restored)
     for (const s of run.transcript.all().slice(-20)) this.lens.final(s.text, s.speaker, s.startMs, s.endMs)
     this.showStopped(run)
@@ -548,13 +552,13 @@ export class LifecycleController implements AppController {
       'mic',
       idleClose && mic ? { severity: mic.severity, text: STATUS_TEXT.micCloseRetry } : mic,
     )
-    const picked = pickStatus(this.board)
+    const status = pickStatus(this.board, this.run?.saveIncomplete)?.status
     const limited = this.run !== null && this.engine.endMinutesLimited
     const blocked = this.run !== null && this.engine.minutesBlocked
-    this.lens.setStatus(picked?.status.text ?? null, blocked ? 'blocked' : limited ? 'limited' : null)
+    this.lens.setStatus(status?.text ?? null, blocked ? 'blocked' : limited ? 'limited' : null)
     this.state = {
       ...this.state,
-      live: this.liveState(picked?.status.severity ?? null, limited),
+      live: this.liveState(status?.severity ?? null, limited),
       micCloseError: idleClose,
     }
     for (const fn of [...this.listeners]) fn()
@@ -585,7 +589,8 @@ export class LifecycleController implements AppController {
       cues: run.cues,
       minutes: run.minutes,
       minutesBlocked: this.engine.minutesBlocked,
-      saveFailed: this.board.db !== undefined,
+      saveFailed: this.board.db?.severity === 'error',
+      saveIncomplete: run.saveIncomplete,
       endMinutesLimited,
       transcript: this.transcriptLines(run),
       statusLine: this.lens.statusLine,
@@ -694,6 +699,7 @@ export class LifecycleController implements AppController {
       dirty: false,
       retryState: false,
       appendFailures: 0,
+      saveIncomplete: false,
       flushTimer: null,
       lastWriteAt: this.now(),
       heartbeatTimer: null,
@@ -932,23 +938,25 @@ export class LifecycleController implements AppController {
   }
 
   /** Phone End / actions menu / paused DOUBLE_CLICK: finalize (SPEC §10). */
-  async end(): Promise<void> {
-    if (!(await this.finalize('end'))) throw new Error(SAVE_ERROR)
+  async end(): Promise<undefined | 'incomplete'> {
+    const result = await this.finalize('end')
+    if (result === 'failed') throw new Error(SAVE_ERROR)
+    return result
   }
 
   /**
    * Finalization, once per session: everything stops, pending writes land, then the row gets
    * endedAt (or is deleted when empty). Without a session it only retries an unconfirmed mic close.
-   * False = not saved: row missing, or finals still unsaved / finalize transaction failed (no
+   * Failed = row missing, or finals still unsaved / finalize transaction failed (no
    * endedAt; the run comes back paused with its rows queued, so a later End retries).
    */
-  private finalize(reason: string): Promise<boolean> {
+  private finalize(reason: string): Promise<EndResult> {
     if (this.finalizing) return this.finalizing
     const run = this.run
     if (!run) return this.retryClose()
     // Guard set before finalizeRun runs: its synchronous part already exposes Start (run = null).
-    let settle!: (r: Promise<boolean>) => void
-    const p: Promise<boolean> = new Promise<boolean>((r) => (settle = r)).finally(() => {
+    let settle!: (r: Promise<EndResult>) => void
+    const p: Promise<EndResult> = new Promise<EndResult>((r) => (settle = r)).finally(() => {
       if (this.finalizing !== p) return
       this.finalizing = null
       this.changed() // an unconfirmed close is now idle main activity (SPEC §17.3)
@@ -964,16 +972,15 @@ export class LifecycleController implements AppController {
     await this.retryClose()
   }
 
-  private async retryClose(): Promise<boolean> {
+  private async retryClose(): Promise<undefined> {
     if (this.speech.stopping) await this.speech.stopping
     else if (this.audio.current.kind === 'closeError' && !this.check) {
       await this.speech.stop(this.audio)
       this.changed()
     }
-    return true
   }
 
-  private async finalizeRun(run: Run, reason: string): Promise<boolean> {
+  private async finalizeRun(run: Run, reason: string): Promise<EndResult> {
     this.run = null
     if (run.heartbeatTimer !== null) clearTimeout(run.heartbeatTimer)
     run.heartbeatTimer = null
@@ -990,7 +997,7 @@ export class LifecycleController implements AppController {
     this.log('session', `end (${reason})`)
     this.changed()
     await this.stopResources(run)
-    let saved = true
+    let result: EndResult
     if (run.persisted) {
       run.recordingDesired = false
       run.dirty = true
@@ -1020,17 +1027,19 @@ export class LifecycleController implements AppController {
           restoreCaptions?.()
         }
         this.changed()
-        return false
+        return 'failed'
       }
       // A vanished row means nothing is saved: End must not report success.
-      if (r === 'missing') saved = false
+      if (r === 'missing') result = 'failed'
+      else if (run.saveIncomplete) result = 'incomplete'
       this.d.onFinalized?.()
       if (r === 'savedWithMinutesJob' && minutesJob) void this.trackCall(() => this.endMinutes(minutesJob))
     }
     this.engine.stop()
     this.board = report(report(this.board, 'stt', null), 'llm', null)
-    this.changed()
-    return saved
+    if (result === 'incomplete') this.showBriefStatus('db', STATUS_TEXT.lastSaveIncomplete)
+    else this.changed()
+    return result
   }
 
   /** End minutes catch-up (SPEC §18.2): detached; appended only while the session row exists. */
@@ -1479,16 +1488,18 @@ export class LifecycleController implements AppController {
         }
         if (dirty) {
           const minutesThroughAt = durableMinutesCursor(run, state.minutesThroughAt ?? 0)
-          await checkpoint(this.d.db, run.id, { state: { ...state, minutesThroughAt }, gaps, costUsd }, at)
+          // A preceding write may have discarded rows after this checkpoint was queued.
+          const patch = { state: { ...state, minutesThroughAt }, gaps, costUsd, saveIncomplete: run.saveIncomplete }
+          await checkpoint(this.d.db, run.id, patch, at)
           // A later snapshot supersedes a failed state write, but cannot replace missing rows.
           if (run.appendFailures === appendFailures) run.retryState = false
         }
       } catch {
         // Retried by the next flush: each append transaction wrote none of its rows; order kept.
-        if (!appended) run.pendingRows = [...rows, ...run.pendingRows].slice(-PENDING_MAX)
-        if (!cuesAppended) run.pendingCues = [...cues, ...run.pendingCues].slice(-PENDING_MAX)
+        if (!appended) run.pendingRows = requeue(run, rows, run.pendingRows)
+        if (!cuesAppended) run.pendingCues = requeue(run, cues, run.pendingCues)
         if (!minutesAppended) {
-          run.pendingMinutes = [...minutes, ...run.pendingMinutes].slice(-PENDING_MAX)
+          run.pendingMinutes = requeue(run, minutes, run.pendingMinutes)
           settled()
         }
         if (!appended || !cuesAppended || !minutesAppended) run.appendFailures++
@@ -1956,6 +1967,16 @@ export class LifecycleController implements AppController {
     this.lens.dispose()
     this.renderer.dispose()
   }
+}
+
+type EndResult = undefined | 'incomplete' | 'failed'
+
+/** Only a failed append can overflow the retry bound, independently for each table. */
+function requeue<T>(run: Run, failed: T[], pending: T[]): T[] {
+  const all = failed.concat(pending)
+  if (all.length <= PENDING_MAX) return all
+  run.saveIncomplete = true
+  return all.slice(-PENDING_MAX)
 }
 
 /** Changes waiting for a checkpoint, including an earlier failure still being retried. */

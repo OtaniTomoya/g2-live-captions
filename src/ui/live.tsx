@@ -6,13 +6,14 @@ import type { LiveCue, LiveSession, MicFailure, UiCueState } from './controller'
 import { type Env, errorText, useController, useEnv } from './env'
 import {
   cueTag,
-  END_MINUTES_NOTICE,
+  endMinutesNotice,
   fmtClock,
   fmtTime,
   MINUTE_ANSWER_LABEL,
   MINUTE_LABEL,
   MINUTE_UNANSWERED,
   type MinuteLike,
+  SAVE_INCOMPLETE_NOTICE,
   SPEAKER_LABEL,
   toTurns,
 } from './format'
@@ -148,10 +149,15 @@ export async function switchMic(env: Env, mic: MicSource): Promise<void> {
 
 const MINUTES_END_WARNING = 'このまま終了すると、残りの議事録は作成されません。'
 
-export function SaveWarning() {
+export function SaveWarning({ live }: { live: LiveSession }) {
+  if (!live.saveFailed && !live.saveIncomplete) return null
   return (
     <WarnCard>
-      会話の保存に失敗しました。アプリを閉じると、未保存の内容が失われることがあります。再開時や終了時にも保存を試します。
+      {live.saveIncomplete ? SAVE_INCOMPLETE_NOTICE : null}
+      {live.saveFailed && !live.saveIncomplete ? '会話の保存に失敗しました。' : null}
+      {live.saveFailed
+        ? 'アプリを閉じると、未保存の内容が失われることがあります。再開時や終了時にも保存を試します。'
+        : null}
     </WarnCard>
   )
 }
@@ -176,18 +182,22 @@ export function MinutesWarning() {
   )
 }
 
-/** The glasses can change sessions and a sent replay can finish while the dialog is open. */
+function endMessage(live: LiveSession): string {
+  if (!live.persisted) return 'このモードの内容は保存されません。'
+  if (live.saveIncomplete) {
+    const minutes = live.minutesBlocked ? MINUTES_END_WARNING : live.endMinutesLimited ? endMinutesNotice(live) : ''
+    return SAVE_INCOMPLETE_NOTICE + minutes
+  }
+  if (live.minutesBlocked) return `${MINUTES_END_WARNING}文字起こしと作成済みの議事録は会話タブに保存されます。`
+  return live.endMinutesLimited ? endMinutesNotice(live) : 'ここまでの内容は会話タブに保存されます。'
+}
+
+/** The glasses can change sessions and a replay or save can finish while the dialog is open. */
 export async function endFromPhone(env: Env, id: string): Promise<void> {
   for (;;) {
     const live = env.controller.getState().live
     if (!live || live.id !== id) return
-    const message = live.minutesBlocked
-      ? `${MINUTES_END_WARNING}文字起こしと作成済みの議事録は会話タブに保存されます。`
-      : live.endMinutesLimited
-        ? END_MINUTES_NOTICE
-        : live.persisted
-          ? 'ここまでの内容は会話タブに保存されます。'
-          : 'このモードの内容は保存されません。'
+    const message = endMessage(live)
     const ok = await env.overlays.confirm({
       header: 'セッションを終了しますか',
       message,
@@ -197,11 +207,12 @@ export async function endFromPhone(env: Env, id: string): Promise<void> {
     if (!ok) return
     const current = env.controller.getState().live
     if (!current || current.id !== id) return
-    if (live.minutesBlocked !== current.minutesBlocked || live.endMinutesLimited !== current.endMinutesLimited) continue
+    if (message !== endMessage(current)) continue
     try {
-      await env.controller.end()
+      const result = await env.controller.end()
       await env.store.refreshSessions()
-      env.overlays.toast(live.persisted ? '保存しました' : '終了しました')
+      if (result === 'incomplete') env.overlays.toast('会話を保存しましたが、一部の記録が抜けています')
+      else env.overlays.toast(live.persisted ? '保存しました' : '終了しました')
     } catch (e) {
       env.overlays.toast(errorText(e, env), 'danger')
     }
@@ -307,7 +318,7 @@ export function LivePage() {
           <div class={`lens-status grow ${live.statusSeverity ?? ''}`}>{live.statusLine || '　'}</div>
         </div>
       </div>
-      {live.saveFailed ? <SaveWarning /> : null}
+      <SaveWarning live={live} />
       {live.minutesBlocked ? <MinutesWarning /> : null}
       {live.noAudio ? (
         <WarnCard

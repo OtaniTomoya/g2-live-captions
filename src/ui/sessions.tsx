@@ -5,12 +5,13 @@ import { evValue, Page, WarnCard } from './common'
 import { useData, useEnv } from './env'
 import {
   cueTag,
-  END_MINUTES_NOTICE,
+  endMinutesNotice,
   fmtCost,
   fmtDateTime,
   fmtDuration,
   fmtTime,
   gapText,
+  SAVE_INCOMPLETE_NOTICE,
   SPEAKER_LABEL,
   sessionText,
   transcriptItems,
@@ -79,6 +80,7 @@ export function SessionsPage() {
               >
                 <ion-label>
                   {fmtDateTime(s.startedAt)}
+                  {s.saveIncomplete ? <p>一部を保存できませんでした</p> : null}
                   <p>
                     {s.endedAt !== null ? fmtDuration(s.endedAt - s.startedAt) : ''}　AI費用 {fmtCost(s.costUsd)}
                   </p>
@@ -262,7 +264,8 @@ export function SessionDetailPage({ id }: { id: string }) {
           </ion-note>
         </ion-item>
       </ion-list>
-      {s.endMinutesLimited ? <WarnCard>{END_MINUTES_NOTICE}</WarnCard> : null}
+      {s.saveIncomplete ? <WarnCard>{SAVE_INCOMPLETE_NOTICE}</WarnCard> : null}
+      {s.endMinutesLimited ? <WarnCard>{endMinutesNotice(s)}</WarnCard> : null}
       <div style={{ padding: '0 16px' }}>
         <ion-segment
           value={tab}

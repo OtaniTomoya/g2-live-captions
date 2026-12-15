@@ -29,7 +29,10 @@ export function report(board: StatusBoard, source: StatusSource, status: Status 
 }
 
 /** Pure: the one status to show, or null when nothing is reported. */
-export function pickStatus(board: StatusBoard): { readonly source: StatusSource; readonly status: Status } | null {
+export function pickStatus(
+  board: StatusBoard,
+  saveIncomplete = false,
+): { readonly source: StatusSource; readonly status: Status } | null {
   let best: { source: StatusSource; status: Status } | null = null
   for (const source of Object.keys(board) as StatusSource[]) {
     const status = board[source]
@@ -41,6 +44,15 @@ export function pickStatus(board: StatusBoard): { readonly source: StatusSource;
         SOURCE_RANK[source] > SOURCE_RANK[best.source])
     ) {
       best = { source, status }
+    }
+  }
+  // A known omission stays visible without replacing recognition progress or other warnings.
+  if (saveIncomplete) {
+    if (best?.source === 'db')
+      return { source: 'db', status: { severity: 'error', text: STATUS_TEXT.saveFailedIncomplete } }
+    if (!best || best.status.severity === 'info') {
+      const text = best ? `${best.status.text}　▲ 一部保存できず` : STATUS_TEXT.saveIncomplete
+      return { source: 'db', status: { severity: 'warn', text } }
     }
   }
   return best
@@ -89,6 +101,9 @@ export const STATUS_TEXT = {
   llmContextLost: '▲ AI 古い文脈を破棄',
   /** A session write failed (SPEC §10). Keep the warning through any outstanding retry. */
   saveFailed: '▲ 会話の保存に失敗',
+  saveFailedIncomplete: '▲ 保存失敗 一部は残りません',
+  saveIncomplete: '▲ 会話の一部を保存できず',
+  lastSaveIncomplete: '▲ 前の会話 一部を保存できず',
   /** Translation mode (SPEC §16): daily call cap reached; recognition continues, no translation. */
   llmCapTranslate: '▲ AI 上限到達 翻訳停止',
   llmRateTranslate: '▲ 利用制限 翻訳を30秒休止',
