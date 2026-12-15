@@ -299,6 +299,8 @@ export class LifecycleController implements AppController {
   private lastModes: readonly Mode[]
   private lastActiveModeId: string
   private settingsMic: MicSource
+  /** Two changes can restore the original source and still supersede a waiting sheet. */
+  private micRevision = 0
   private transcriptCache: { lastId: number; lines: LiveLine[] } = { lastId: -1, lines: [] }
   private disposed = false
   private readonly now: () => number
@@ -780,13 +782,12 @@ export class LifecycleController implements AppController {
     const signal = this.startSignal
     if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)
     const page = this.renderer.whenCreated(this.d.pageWaitMs ?? PAGE_WAIT_MS)
-    const initialMic = this.d.getSettings().mic
+    const revision = this.micRevision
     // A previous End whose save fails brings the session back paused (busy).
     if (this.finalizing) await this.waitForStart(signal, this.finalizing)
     if (!signal.aborted && this.idleCloseError) await this.waitForStart(signal, this.retryClose())
     let mode = this.checkStart(signal, opts.modeId)
-    const saved = this.d.getSettings().mic
-    const selected = saved === initialMic ? opts.mic : saved
+    const selected = this.micRevision === revision ? opts.mic : this.d.getSettings().mic
     if (opts.saveSelection) {
       await opts.saveSelection(selected)
       mode = this.checkStart(signal, opts.modeId)
@@ -1591,6 +1592,7 @@ export class LifecycleController implements AppController {
     this.lastSettings = s
     this.lens.setFlags({ hintPending: !s.lensHintSeen })
     const micChanged = s.mic !== this.settingsMic
+    if (micChanged) this.micRevision++
     this.settingsMic = s.mic
     const run = this.run
     if (!run) {
@@ -1891,14 +1893,20 @@ export class LifecycleController implements AppController {
       return stopping
     }
     this.checkStopProbe = stopProbe
+    let failure: string | null = null
+    const failProbe = (message: string) => {
+      failure = message
+      void stopProbe().catch(() => {})
+      set(micOk ? 'stt' : 'mic', { state: 'stopping', message: 'マイクを停止しています…' })
+      return null
+    }
     const key = sttKey(record)
     const checkSource = () => {
       if (token.cancelled || stopping) return
       const current = this.d.getSettings()
       const saving = this.d.savingMic?.()
       if (!saving && settings.mic === current.mic && key === sttKey(activeStt(current))) return
-      void stopProbe().catch(() => {})
-      fail(micOk ? 'stt' : 'mic', saving ? REFUSAL.micSaving : SELF_CHECK_TEXT.settingsChanged)
+      failProbe(saving ? REFUSAL.micSaving : SELF_CHECK_TEXT.settingsChanged)
     }
     const unsubscribe = this.d.subscribe(checkSource)
     try {
@@ -1916,10 +1924,7 @@ export class LifecycleController implements AppController {
             set('stt', { state: 'running' })
           } else {
             const r = mic.result(now) ?? (now - started >= STT_CHECK_MS ? mic.finish() : null)
-            if (r && !r.ok) {
-              fail('mic', r.message)
-              return null
-            }
+            if (r && !r.ok) return failProbe(r.message)
           }
         }
         if (micOk) {
@@ -1928,10 +1933,7 @@ export class LifecycleController implements AppController {
             set('stt', { state: 'ok', message: SELF_CHECK_TEXT.sttOk(r.text) })
             return r.text
           }
-          if (r) {
-            fail('stt', r.message)
-            return null
-          }
+          if (r) return failProbe(r.message)
         }
         await sleep(SELF_CHECK_POLL_MS)
       }
@@ -1939,8 +1941,10 @@ export class LifecycleController implements AppController {
       unsubscribe()
       if (this.checkStopProbe === stopProbe) this.checkStopProbe = null
       await stopProbe()
-      if (!micOk && !token.cancelled && this.state.selfCheck?.stages.find((s) => s.id === 'mic')?.state === 'running')
-        fail('mic', MIC_CHECK_MESSAGE.noFrames)
+      if (!token.cancelled && failure !== null) {
+        const fix = validateSettings(this.d.getSettings())[0]?.message
+        fail(micOk ? 'stt' : 'mic', failure, fix)
+      } else if (!micOk && !token.cancelled) fail('mic', MIC_CHECK_MESSAGE.noFrames)
     }
   }
 

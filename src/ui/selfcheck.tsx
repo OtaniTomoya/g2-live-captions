@@ -6,7 +6,7 @@ import { retryMicClose } from './home'
 /** 動作チェック (SPEC §8, I-116): end-to-end check that stops at the first failing stage. */
 
 function StageIcon({ s }: { s: SelfCheckStage }) {
-  if (s.state === 'running') return <ion-spinner slot="start" name="crescent" />
+  if (s.state === 'running' || s.state === 'stopping') return <ion-spinner slot="start" name="crescent" />
   const [name, color] =
     s.state === 'ok'
       ? ['checkmark-circle', 'success']
@@ -22,6 +22,7 @@ export function SelfCheckBody() {
   const env = useEnv()
   const { selfCheck, live, micCloseError } = useController()
   const running = selfCheck !== null && !selfCheck.done
+  const stopping = selfCheck?.stages.some((s) => s.state === 'stopping')
   const listening = selfCheck?.stages.some((s) => (s.id === 'mic' || s.id === 'stt') && s.state === 'running') ?? false
   const failed = selfCheck?.stages.find((s) => s.state === 'fail')
   const allOk = selfCheck?.done === true && selfCheck.stages.every((s) => s.state === 'ok')
@@ -71,7 +72,7 @@ export function SelfCheckBody() {
       {micCloseError ? <MicCloseCard onRetry={() => retryMicClose(env)} /> : null}
       {live ? <Hint>セッション中は実行できません。終了してから実行してください。</Hint> : null}
       <div class="ion-padding">
-        {running ? (
+        {stopping ? null : running ? (
           <ion-button expand="block" fill="outline" onClick={() => env.controller.cancelSelfCheck()}>
             中止
           </ion-button>

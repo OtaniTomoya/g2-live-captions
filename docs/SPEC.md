@@ -233,6 +233,7 @@ Check elapsed time even when backgrounding delays the timer. If either clock goe
 Use the run's latest mic selection at the end of the wait.
 Check for a pending mic save both on request and after any previous shutdown.
 Before a phone Start saves its choice, check exclusive use (§17.3) and prefer a newer committed mic choice made during shutdown.
+This includes switching away and back to the original source.
 Recheck exclusive use after the save, before starting the session.
 If the page is still missing, the phone mic may proceed.
 For the glasses mic, fail before opening STT or capture, tell the phone user to check the connection and retry or choose the phone mic, and leave a failed resume paused.
@@ -240,6 +241,7 @@ A late page success cannot start a cancelled or timed-out run.
 Do not allow retries or long presses to bypass the wait.
 Every glasses mic open, including a source switch or recovery, requires native creation.
 Reserve a phone mic choice synchronously until its settings write settles. While saving, reject another mic choice, new capture starts (including on the glasses), resume and self-check. Allow stop, pause and End.
+If a choice is still saving when STT starts, stop that attempt before opening the mic. Leave a resumed session paused and require an explicit retry.
 Keep the effective source until the save succeeds. On failure, show the committed choice again and allow a retry. A stopped translation offers the saved source, except while its last close is unconfirmed.
 On a switch, close the previous mic first (§10). If creation is still pending, show `micPageMissing` instead of issuing a glasses open command. A failed close still takes precedence.
 After a cancelled or failed attempt to resume a restored session, apply the restore mic rule again until the session goes live. Record the interruption once, up to the first resume request.
@@ -247,6 +249,7 @@ Once created, later display failures do not block capture.
 The display stage of 動作チェック also waits for the main renderer to handle its first successful page and clear any preceding page failure.
 After that wait, validate the current settings again and use the current mic and STT record.
 If a mic save is pending or the source or STT record changes during the mic/STT probe, stop the probe and ask the user to retry.
+Report a failing probe as stopping until its shutdown finishes. Do not offer a retry or keep asking for speech during that wait.
 - Startup waits for both the SDK wrapper and the WebView's native handler. After 6 s show connection guidance and a reload button, still accepting a late connection. Read settings, modes, sessions and restore detail before mounting the live UI or attaching session input. Seed built-in modes atomically.
 - If opening the database or loading the store fails or takes >10 s, show 再試行 on the phone and `startupFailed` on a connected lens. No raw errors, fake session or automatic settings write. A restore detail failure leaves the paused row open. Retry with a fresh store, reuse a pending database open and the same SDK page, attach listeners once. Through the first successful replacement of the warning, accept only DOUBLE_CLICK exit and discard all other input. If offering a restore, the first controller page must already show Paused. Offer reload after 6 s of waiting for the lens.
 - Before reading settings, modes or sessions, check the §11 pending deletion row. A failed read is a startup failure. If present, block starts. Display `削除を再試行` on the phone and `deletionPending` on the glasses before restoring or mounting the app. Only double-click exit works on the glasses. Resume deletion only on explicit retry. For a malformed request ID, require renewed destructive confirmation before replacing the invalid row. Continue startup after the row is cleared.

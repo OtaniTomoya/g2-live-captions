@@ -86,12 +86,12 @@ export interface LiveSession {
 }
 
 export type SelfCheckStageId = 'settings' | 'glasses' | 'mic' | 'stt' | 'llm'
-export type SelfCheckStageState = 'pending' | 'running' | 'ok' | 'fail' | 'skipped'
+export type SelfCheckStageState = 'pending' | 'running' | 'stopping' | 'ok' | 'fail' | 'skipped'
 
 export interface SelfCheckStage {
   readonly id: SelfCheckStageId
   readonly state: SelfCheckStageState
-  /** Cause (fail) or result detail (ok), ja. */
+  /** Progress (stopping), cause (fail) or result detail (ok), ja. */
   readonly message: string
   /** How to fix it (fail only), ja. */
   readonly fix: string

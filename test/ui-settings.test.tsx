@@ -783,6 +783,26 @@ describe('費用上限 / データ削除 / 外観', () => {
     expect(d).toMatchObject({ hideOwnWords: true, captionWidth: 'narrow', clearAfterQuietSec: 5, cueWidth: 'wide' })
   })
 
+  it('動作チェック: no speech prompt or retry while a failed probe shuts down', async () => {
+    const h = await harness(configured())
+    h.env.nav.selectTab('settings')
+    await settle()
+    await click($('[data-testid="nav-selfcheck"]'))
+    h.controller.setState({
+      selfCheck: {
+        phrase: 'テストです',
+        done: false,
+        stages: [{ id: 'mic', state: 'stopping', message: 'マイクを停止しています', fix: '' }],
+      },
+    })
+    await settle()
+    expect($('[data-stage=mic] ion-spinner')).toBeTruthy()
+    expect(top().textContent).toContain('マイクを停止しています')
+    expect(top().textContent).not.toContain('テストです')
+    expect(top().querySelector('[data-testid=run-self-check]')).toBeNull()
+    expect(top().textContent).not.toContain('中止')
+  })
+
   it('動作チェック: stops at the first failing stage with a fix', async () => {
     const s = configured()
     const h = await harness({ ...s, activeSttId: null })
