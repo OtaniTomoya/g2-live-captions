@@ -310,7 +310,18 @@ describe('native menus (SPEC §5.1)', () => {
     env.fb.gesture(open)
     await settle()
     const pages = env.fb.pages.length
-    for (const index of [-1, -0.5, 0.5, 5, 999, false, null, '', 'abc', [0]]) {
+    for (const index of [
+      -1,
+      -0.5,
+      0.5,
+      open === OsEventTypeList.SCROLL_TOP_EVENT ? 6 : 5,
+      999,
+      false,
+      null,
+      '',
+      'abc',
+      [0],
+    ]) {
       env.fb.list({ currentSelectItemIndex: index })
       env.fb.list({ Event_Type: 0, CurrentSelect_ItemIndex: index, CurrentSelect_ItemName: name })
     }
@@ -4440,4 +4451,338 @@ it.each(['system', 'abnormal', 'exitApp'])('treats %s appropriately during a pho
   const reply = await done(result)
   if (exit === 'abnormal') expect(reply.ok).toBe(true)
   else expect(reply.message).toContain('中止')
+})
+
+describe('follow-up draft', () => {
+  const body = JSON.stringify({
+    points: [{ kind: 'decision', text: '木曜に伺います。', sources: [{ turn: 1, quote: '木曜' }] }],
+  })
+  const support = JSON.stringify({ verdicts: [{ point: 1, result: 'supported' }] })
+  it.each(['nosave', 'conversation'])(
+    'uses only final speech from glasses without saving a draft in %s',
+    async (mode) => {
+      const env = setup()
+      await startPhone(env, mode)
+      env.stt().final('木曜にします')
+      env.stt().partial('未確定')
+      await settle()
+      env.transport.replies.push(body, support)
+      env.fb.gesture(OsEventTypeList.SCROLL_TOP_EVENT)
+      await settle()
+      env.fb.list({ eventType: null, currentSelectItemName: 'フォローアップの下書き' })
+      await settle(200)
+      expect(env.live()?.followup).toMatchObject({
+        busy: false,
+        spent: 2,
+        draft: { body: expect.stringContaining('木曜に伺います。') },
+      })
+      expect(env.transport.calls.map((c) => c.use)).toEqual(['actions', 'actions'])
+      expect(env.transport.calls.some((c) => c.user.includes('未確定'))).toBe(false)
+      expect(env.live()?.llmCalls).toBe(2)
+      expect(env.live()?.cues).toEqual([])
+      const original = env.live()!.followup!.draft!
+      env.c.editLiveDraft(original.id, '手直し')
+      env.c.editLiveDraft('stale', '古い入力')
+      await done(env.c.liveDraft())
+      expect(env.live()?.followup?.draft?.body).toBe('手直し')
+      expect(env.transport.calls).toHaveLength(2)
+      await finish(env.c.end())
+      expect(env.live()).toBeNull()
+      expect(await env.db.cues.count()).toBe(0)
+      expect(await env.db.sessions.count()).toBe(mode === 'nosave' ? 0 : 1)
+    },
+  )
+  it('protects edited phone text from glasses requests until explicit phone regeneration', async () => {
+    const env = setup()
+    await startPhone(env, 'nosave')
+    env.stt().final('木曜にします')
+    await settle()
+    env.transport.replies.push(body, support, body, support)
+    await done(env.c.liveDraft())
+    env.c.editLiveDraft(env.live()!.followup!.draft!.id, '手直し')
+    env.stt().final('次の発言')
+    await settle()
+    await done(env.c.liveDraft(false, true))
+    expect(env.live()?.followup?.draft?.body).toBe('手直し')
+    expect(env.live()?.followup?.message).toContain('スマホ')
+    expect(env.live()?.followup?.previous).toMatchObject({ spent: 2, message: expect.stringContaining('作成しました') })
+    expect(env.live()?.llmCalls).toBe(2)
+    await done(env.c.liveDraft(true))
+    expect(env.live()?.followup?.draft?.body).toContain('木曜')
+    expect(env.live()?.llmCalls).toBe(4)
+  })
+  it('keeps a save warning ahead of live generation progress', async () => {
+    const env = setup()
+    await startPhone(env)
+    vi.spyOn(env.db.segments, 'bulkAdd').mockRejectedValue(new Error('full'))
+    env.stt().final('木曜です')
+    env.c.setCueState('quiet')
+    await settle()
+    let release = () => {}
+    vi.spyOn(env.transport, 'complete').mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          release = () => resolve('{"points":[]}')
+        }),
+    )
+    const job = env.c.liveDraft()
+    await settle()
+    expect(env.live()?.followup?.busy).toBe(true)
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.saveFailed)
+    expect(env.live()?.statusLine).not.toContain('下書き')
+    release()
+    await done(job)
+  })
+  it('excludes restored speech but accepts new finals after a backwards clock change', async () => {
+    const env = setup()
+    await startPhone(env)
+    env.stt().final('中断前')
+    env.fb.sys(OsEventTypeList.ABNORMAL_EXIT_EVENT)
+    await settle()
+    await done(env.c.dispose())
+    vi.setSystemTime(T0 + 30000)
+    const restored = setup({ db: env.db })
+    await done(restored.c.init())
+    expect(restored.live()?.transcript.length).toBeGreaterThan(0)
+    await done(restored.c.resume())
+    vi.setSystemTime(T0 + 1000)
+    restored.stt().final('木曜です')
+    await settle()
+    restored.transport.replies.push(body, support)
+    await done(restored.c.liveDraft())
+    expect(restored.live()?.followup?.draft?.body).toContain('木曜')
+    for (const call of restored.transport.calls.filter((c) => c.use === 'actions'))
+      expect(call.user).not.toContain('中断前')
+  })
+  it('shows failure in status even with an unexpired multi-page cue and clears it', async () => {
+    const env = setup()
+    await startPhone(env, 'nosave')
+    const lens = (env.c as unknown as { lens: import('../src/lifecycle/lens').LensDriver }).lens
+    lens.action({ kind: 'action', id: 'long', label: '確認', text: '長文'.repeat(250), trigger: '', streaming: false })
+    env.stt().final('木曜です')
+    await settle()
+    env.transport.replies.push('{"points":[]}')
+    await done(env.c.liveDraft())
+    expect(env.live()?.statusLine).toContain('下書き')
+    expect(env.live()?.followup?.message).toContain('材料')
+    await advance(REFUSAL_STATUS_MS + 100)
+    expect(env.live()?.statusLine).not.toContain('下書き')
+  })
+  it('keeps long provider guidance on the phone and a short failure on the lens', async () => {
+    const env = setup()
+    await startPhone(env, 'nosave')
+    env.stt().final('木曜です')
+    await settle()
+    vi.spyOn(env.transport, 'complete').mockImplementationOnce(async (call) => {
+      call.onHistoryEffortRejected?.()
+      throw new LlmError('invalid')
+    })
+    await done(env.c.liveDraft())
+    expect(env.live()?.followup?.message).toContain('再起動')
+    expect(env.live()?.statusLine).toContain('下書き失敗 スマホで確認')
+    expect(env.live()?.statusLine).not.toContain('再起動')
+  })
+  it('keeps the notice through brief connecting info but drops it on a reconnect warning', async () => {
+    const env = setup()
+    await startPhone(env, 'nosave')
+    env.stt().status({ kind: 'connecting' })
+    await done(env.c.liveDraft())
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.connecting)
+    env.stt().status({ kind: 'listening' })
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.draftRefused)
+    env.stt().status({ kind: 'reconnecting', failedCycles: 1 })
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.reconnecting)
+    env.stt().status({ kind: 'listening' })
+    expect(env.live()?.statusLine).not.toContain(STATUS_TEXT.draftRefused)
+  })
+  it('only allows an explicit glasses request to start while locked', async () => {
+    const env = setup()
+    await startPhone(env, 'nosave')
+    env.stt().final('木曜です')
+    await settle()
+    vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: true }))
+    try {
+      env.transport.replies.push(body, support)
+      await done(env.c.liveDraft())
+      expect(env.live()?.llmCalls).toBe(0)
+      expect(env.live()?.statusLine).toContain('スマホ')
+      await done(env.c.liveDraft(false, true))
+      expect(env.live()?.llmCalls).toBe(2)
+      expect(env.live()?.statusLine).toContain('下書き')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+  it('stops before verification if the phone becomes hidden without an event', async () => {
+    const env = setup()
+    await startPhone(env, 'nosave')
+    env.stt().final('木曜です')
+    await settle()
+    const doc = Object.assign(new EventTarget(), { hidden: false })
+    vi.stubGlobal('document', doc)
+    try {
+      vi.spyOn(env.transport, 'complete').mockImplementationOnce(async () => {
+        doc.hidden = true
+        return body
+      })
+      env.transport.replies.push(support)
+      await done(env.c.liveDraft())
+      expect(env.live()?.llmCalls).toBe(1)
+      expect(env.live()?.followup?.message).toContain('下書き作成を中止')
+      expect(env.live()?.followup?.draft).toBeUndefined()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+  it('keeps the last charged result through repeated preflight denials', async () => {
+    const env = setup()
+    await startPhone(env, 'nosave')
+    env.settings().caps.sessionCalls = 3
+    env.stt().final('木曜です')
+    await settle()
+    env.transport.replies.push(body, support)
+    await done(env.c.liveDraft())
+    for (let i = 0; i < 2; i++) {
+      await done(env.c.liveDraft(true))
+      expect(env.live()?.followup).toMatchObject({
+        spent: 0,
+        message: expect.stringContaining('足りません'),
+        previous: { spent: 2, message: expect.stringContaining('作成しました') },
+        draft: { body: expect.stringContaining('木曜') },
+      })
+    }
+    expect(env.transport.calls).toHaveLength(2)
+  })
+  it('preflights the session cap and ignores late results after pause', async () => {
+    const env = setup()
+    await startPhone(env)
+    env.stt().final('木曜です')
+    await settle()
+    env.settings().caps.sessionCalls = 1
+    await done(env.c.liveDraft())
+    expect(env.live()?.followup?.message).toContain('足りません')
+    expect(env.transport.calls).toHaveLength(0)
+    env.settings().caps.sessionCalls = 10
+    let release = () => {}
+    vi.spyOn(env.transport, 'complete').mockImplementationOnce((call) => {
+      env.transport.calls.push(call)
+      return new Promise<string>((resolve) => {
+        release = () => resolve(body)
+      })
+    })
+    const job = env.c.liveDraft()
+    await settle()
+    await done(env.c.liveDraft(false, true))
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.draftBusy)
+    expect(env.transport.calls).toHaveLength(1)
+    await done(env.c.pause())
+    release()
+    await done(job)
+    expect(env.live()?.followup).toMatchObject({ busy: false, spent: 1 })
+    expect(env.live()?.followup?.draft).toBeUndefined()
+    expect(env.transport.calls).toHaveLength(1)
+  })
+})
+
+describe('live draft lifecycle', () => {
+  it('does not send anything from before manual pause, and explains oversized speech', async () => {
+    const env = setup()
+    await startPhone(env, 'nosave')
+    env.stt().final('一時停止前')
+    await settle()
+    await done(env.c.pause())
+    await done(env.c.resume())
+    await done(env.c.liveDraft())
+    expect(env.transport.calls).toHaveLength(0)
+    expect(env.live()?.followup?.message).toContain('確定')
+    env.stt().final('あ'.repeat(3001))
+    await settle()
+    await done(env.c.liveDraft())
+    expect(env.transport.calls.filter((c) => c.use === 'actions')).toHaveLength(0)
+    expect(env.live()?.followup?.message).toContain('長い')
+  })
+  it.each(['end', 'dispose', 'pagehide', 'interrupt'])(
+    'cancels live work at %s and ignores late responses',
+    async (reason) => {
+      const env = setup()
+      await startPhone(env, 'nosave')
+      env.stt().final('一度だけ')
+      await settle()
+      const win = new EventTarget()
+      vi.stubGlobal('window', win)
+      try {
+        let finishReply = () => {}
+        const complete = vi.spyOn(env.transport, 'complete').mockImplementationOnce(
+          () =>
+            new Promise<string>((resolve) => {
+              finishReply = () => resolve('{"points":[]}')
+            }),
+        )
+        const job = env.c.liveDraft()
+        await settle()
+        expect(complete).toHaveBeenCalledOnce()
+        expect(env.live()?.statusLine).toContain('下書き')
+        const signal = complete.mock.calls[0]![1]
+        if (reason === 'end') {
+          await finish(env.c.end())
+          await startPhone(env)
+        }
+        if (reason === 'dispose') await finish(env.c.dispose())
+        if (reason === 'pagehide') win.dispatchEvent(new Event('pagehide'))
+        if (reason === 'interrupt') env.fb.sys(OsEventTypeList.ABNORMAL_EXIT_EVENT)
+        await settle()
+        expect(signal.aborted).toBe(true)
+        finishReply()
+        await done(job)
+        expect(env.live()?.followup?.draft).toBeUndefined()
+        if (reason === 'end') expect(env.live()?.followup).toBeUndefined()
+        expect(complete).toHaveBeenCalledOnce()
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    },
+  )
+})
+
+it.each([true, false])('distinguishes glasses and phone drafts on lock (glasses=%s)', async (glasses) => {
+  const env = setup()
+  await startPhone(env, 'nosave')
+  env.stt().final('木曜です')
+  await settle()
+  const doc = Object.assign(new EventTarget(), { hidden: false })
+  vi.stubGlobal('document', doc)
+  try {
+    let release = () => {}
+    const complete = vi.spyOn(env.transport, 'complete').mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          release = () => resolve('{"points":[]}')
+        }),
+    )
+    if (glasses) {
+      env.fb.gesture(OsEventTypeList.SCROLL_TOP_EVENT)
+      await settle()
+      env.fb.list({ eventType: null, currentSelectItemName: 'フォローアップの下書き' })
+    } else void env.c.liveDraft()
+    await settle()
+    doc.hidden = true
+    doc.dispatchEvent(new Event('visibilitychange'))
+    expect(complete.mock.calls[0]![1].aborted).toBe(!glasses)
+    release()
+    await settle()
+    expect(env.live()?.followup?.busy).toBe(false)
+    expect(env.live()?.followup?.message).toContain(glasses ? '材料' : '中止')
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+it('reports a busy saved draft on the phone during a live session', async () => {
+  const env = setup()
+  await startPhone(env)
+  const p = env.c.makeDraft({ sessionId: 'another', revision: 0 }, new AbortController().signal, () => {})
+  await env.c.liveDraft()
+  expect(env.live()?.followup?.message).toContain('作成中の処理')
+  await done(p)
+  expect(env.transport.calls).toHaveLength(0)
 })

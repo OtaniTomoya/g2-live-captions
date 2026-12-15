@@ -64,6 +64,13 @@ export function pickStatus(
  * (what to check, which setting) go to the phone UI, not the glasses.
  */
 export const STATUS_TEXT = {
+  draftBusy: '下書きを作成中',
+  draftListening: '● 認識中　下書きを作成中',
+  draftFailed: '▲ 下書き失敗 スマホで確認',
+  draftStopped: '下書き作成を中止',
+  draftRefused: '下書き作成不可 スマホで確認',
+  draftEdited: '編集済み スマホで作り直し',
+  draftReady: '仮の下書き スマホで確認',
   listening: '● 認識中',
   connecting: '… 認識に接続中',
   reconnecting: '… 認識 再接続中',

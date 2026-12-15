@@ -54,6 +54,7 @@ export interface MicFailure {
 }
 
 export interface LiveSession {
+  readonly followup?: import('../followup').DraftState | undefined
   readonly ai: ConversationAI
   readonly id: string
   readonly mode: Mode
@@ -167,6 +168,10 @@ export interface AppController {
   /** 'paused' = 10 min. */
   setCueState(state: UiCueState): void
   runQuickAction(actionId: string): void
+  makeDraft?: import('../followup').MakeDraft
+  liveDraft?(regenerate?: boolean): Promise<void>
+  editLiveDraft?(id: string, body: string): void
+  cancelLiveDraft?(): void
   runSummary(): void
   /** Mid-session mic switch (restarts audio only). */
   setMic(source: MicSource): Promise<void>

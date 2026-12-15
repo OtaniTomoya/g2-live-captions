@@ -52,6 +52,7 @@ export type ActionItem =
   | { readonly kind: 'prepNote' }
   | { readonly kind: 'minutes' }
   | { readonly kind: 'summary' }
+  | { readonly kind: 'followup' }
   | { readonly kind: 'pause' }
   | { readonly kind: 'end' }
 
@@ -73,6 +74,7 @@ export function actionsMenu(mode: Pick<Mode, 'quickActions'>, sessionContext: st
     ...(sessionContext.trim() !== '' ? [{ kind: 'prepNote' } as const] : []),
     { kind: 'minutes' },
     { kind: 'summary' },
+    { kind: 'followup' },
     { kind: 'pause' },
     { kind: 'end' },
   ]
@@ -95,6 +97,8 @@ export function actionItemText(item: ActionItem): string {
       return LENS_TEXT.menuPrepNote
     case 'minutes':
       return LENS_TEXT.menuMinutes
+    case 'followup':
+      return LENS_TEXT.menuDraft
     case 'summary':
       return LENS_TEXT.menuSummary
     case 'pause':
@@ -143,6 +147,7 @@ export type Effect =
   | { readonly kind: 'cueDismiss' }
   | { readonly kind: 'runQuickAction'; readonly id: string }
   | { readonly kind: 'runSummary' }
+  | { readonly kind: 'liveDraft' }
   | { readonly kind: 'pause' }
   | { readonly kind: 'resume' }
   | { readonly kind: 'endSession' }
@@ -266,6 +271,8 @@ export function reduce(state: LensState, ev: LensEvent, ctx: LensContext): Step 
               return ctx.prepPages > 0 ? go(state, { kind: 'prepNote', page: 0 }) : stay(state)
             case 'minutes':
               return go(state, { kind: 'minutes', index: 0 })
+            case 'followup':
+              return go(state, SESSION, { kind: 'liveDraft' })
             case 'summary':
               return go(state, SESSION, { kind: 'runSummary' })
             case 'pause':

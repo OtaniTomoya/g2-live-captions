@@ -52,6 +52,7 @@ export const LENS_TEXT = {
   minutesAnswer: '答え',
   minutesUnanswered: '未回答',
   minutesTodo: '決定',
+  menuDraft: 'フォローアップの下書き',
   menuSummary: '要約',
   menuPause: '一時停止',
   menuEnd: 'セッション終了',

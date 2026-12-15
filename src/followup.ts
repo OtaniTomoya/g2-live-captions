@@ -1,0 +1,212 @@
+import type { Settings } from './config'
+import { type AppDB, type Receipt, type SegmentRow, sessionDetail, takeDailyCall, usageOn } from './db'
+import { LLM_FAILURE_MESSAGE } from './llm/check'
+import { LlmError, type LlmFailure, type LlmTransport } from './llm/client'
+import {
+  checkEvidence,
+  EvidenceFailure,
+  planRecap,
+  recapPrompt,
+  recapWire,
+  synthesize,
+  verificationPrompt,
+  verificationSchema,
+} from './recap'
+import type { TranscriptStore } from './transcript/store'
+
+export type Followup = {
+  id: string
+  body: string
+  edited?: boolean
+  from: number
+  through: number
+  sources: { at: number; quote: string; line: number }[]
+}
+export type DraftState = {
+  previous?: { message: string; spent: number } | undefined
+  busy: boolean
+  message: string
+  spent: number
+  total: number
+  draft?: Followup | undefined
+}
+export type SavedSource = { sessionId: string; revision: number }
+export type MakeDraft = (
+  source: SavedSource,
+  signal: AbortSignal,
+  progress: (spent: number, total: number) => void,
+) => Promise<DraftState>
+type LiveSource = {
+  rows: SegmentRow[]
+  active: () => boolean
+  remaining: () => number
+  reserve: (signal: AbortSignal, receipt: Receipt) => Promise<LlmFailure | 'usage' | null>
+}
+
+export function recentSpeech(t: TranscriptStore, sessionId: string, resumedAfter = 0) {
+  const rows: SegmentRow[] = []
+  const after = Math.max(resumedAfter, t.gapList.at(-1)?.afterId ?? 0)
+  let whole = 0
+  let remaining = 3000
+  for (const row of t.all().slice().reverse()) {
+    if (row.id <= after || row.text.length > remaining || rows.length >= 200) break
+    remaining -= row.text.length
+    rows.push({ ...row, sessionId })
+    if (!row.continuation) whole = rows.length
+  }
+  rows.length = whole
+  return rows.reverse()
+}
+
+export function mailDraft(body: string) {
+  if (!body.trim() || body.length > 2000 || body.includes('\0')) return null
+  try {
+    const uri = 'mailto:?body=' + encodeURIComponent(body.replace(/\r\n?|\n/g, '\r\n'))
+    return uri.length <= 2000 ? uri : null
+  } catch {
+    return null
+  }
+}
+
+const instructions =
+  '今回は会話後に相手へ渡すフォローアップの下書き用です。各textをそのまま本文に使える簡潔で丁寧な日本語の一文にしてください。宛名、挨拶、署名、引用番号は不要。合意した事項、次の行動、確認が必要な点だけを記載してください。仮の案や撤回を約束にせず、誰が送るか、連絡先や名前を推測しないでください。欠落や中断をまたぐ合意を推測しないでください。根拠がない場合は空のpointsを返してください。'
+export async function makeDraft(
+  deps: {
+    db: AppDB
+    getSettings: () => Settings
+    savingAI: (() => boolean) | undefined
+    now: () => number
+    transport: LlmTransport
+  },
+  source: SavedSource | LiveSource,
+  signal: AbortSignal,
+  progress: Parameters<MakeDraft>[2],
+): Promise<DraftState> {
+  const { db, getSettings, now, transport } = deps
+  const initial = getSettings()
+  let spent = 0,
+    total = 0,
+    rejected = false
+  const result = (message: string, draft?: Followup) => ({ busy: false, message, spent, total, draft })
+  const active = () =>
+    !signal.aborted && !deps.savingAI?.() && getSettings() === initial && (!('rows' in source) || source.active())
+  let stale = false
+  const current = async () => {
+    if (!active()) return false
+    if ('rows' in source) return true
+    const row = await db.sessions.get(source.sessionId)
+    stale =
+      !row ||
+      row.endedAt === null ||
+      (row.transcriptRevision ?? 0) !== source.revision ||
+      !!(await db.deletion.get('all'))
+    return !stale && active()
+  }
+  const check = () => {
+    if (!active() || stale) throw new Error('cancelled')
+  }
+  const verify = async () => {
+    if (!(await current())) throw new Error('changed')
+    check()
+  }
+  let failure = '会話を読み込めませんでした。'
+  try {
+    if (!initial.display.showSupport) return result('設定で会話サポートをオンにしてください。')
+    if (deps.savingAI?.()) return result('AI設定の保存が終わってから作成してください。')
+    const pre = transport.preflight('actions')
+    if (pre) return result(LLM_FAILURE_MESSAGE[pre])
+    const detail = 'rows' in source ? null : await sessionDetail(db, source.sessionId)
+    await verify()
+    const rows = 'rows' in source ? source.rows : (detail?.segments ?? [])
+    const gaps = detail?.session.gaps ?? []
+    const { windows, calls } = planRecap(rows, gaps)
+    total = calls
+    if (!total) return result('確定した発言がありません。')
+    failure = 'AIの利用回数を確認できませんでした。'
+    if (
+      ('rows' in source && source.remaining() < calls) ||
+      (await usageOn(db, now())).llmCalls + calls > initial.caps.dailyCalls
+    )
+      return result('AIの残り回数が足りません。')
+    const call = async (data: object, verifyPoints = false) => {
+      await verify()
+      failure = 'AIの利用回数を記録できませんでした。'
+      const receipt: Receipt = {}
+      if ('rows' in source) {
+        const denied = await source.reserve(signal, receipt)
+        if (denied) {
+          if (receipt.settle) progress(++spent, total)
+          if (denied === 'usage') throw new Error('usage')
+          throw new LlmError(denied)
+        }
+      } else {
+        const slot = await takeDailyCall(db, now, () => initial.caps.dailyCalls, signal, {
+          receipt,
+          validate: check,
+          recapSources: current,
+        })
+        if (!slot.ok) throw new LlmError('cap')
+      }
+      progress(++spent, total)
+      await verify()
+      failure = verifyPoints ? '下書きの確認結果を読み取れませんでした。' : '下書きの内容や出典を確認できませんでした。'
+      check()
+      const sentAt = Date.now()
+      const elapsedDeadline = performance.now() + 90000
+      const text = await transport.complete(
+        {
+          kind: 'action',
+          use: 'actions',
+          singleAttempt: 'recap',
+          maxTokens: 4096,
+          receipt,
+          onHistoryEffortRejected: () => {
+            rejected = true
+          },
+          system: (verifyPoints ? verificationPrompt : recapPrompt) + instructionsFor(verifyPoints),
+          user: JSON.stringify({ ...data, incomplete: !!detail?.session.saveIncomplete, interrupted: !!gaps.length }),
+          schema: verifyPoints
+            ? { name: 'verify_followup', zod: verificationSchema }
+            : { name: 'followup', zod: recapWire.responseSchema },
+        },
+        signal,
+      )
+      const duration = Date.now() - sentAt
+      if (duration < 0 || duration >= 90000 || performance.now() >= elapsedDeadline) throw new LlmError('timeout')
+      await verify()
+      return text
+    }
+    const points = await synthesize(windows, (input) => call(input), true)
+    if (!points.length) return result('下書きの材料になる発言が見つかりませんでした。')
+    await checkEvidence(windows, points, (data) => call(data, true))
+    await verify()
+    return result('下書きを作成しました。送信はしていません。', {
+      id: crypto.randomUUID(),
+      body: ['お世話になっております。', ...points.map((p) => p.text), 'よろしくお願いいたします。'].join('\n'),
+      from: rows[0]!.at,
+      through: rows.at(-1)!.at,
+      sources: points.flatMap((p, i) =>
+        p.sources.map((s) => ({ line: i + 1, at: rows[s.turn - 1]!.at, quote: s.quote })),
+      ),
+    })
+  } catch (e) {
+    return result(
+      signal.aborted
+        ? '下書き作成を中止しました。'
+        : stale || !active()
+          ? '設定または会話が変わったため中止しました。'
+          : rejected
+            ? '考える量の指定が拒否されました。再起動か全削除までは同じ設定で指定を省きます。再作成には利用回数がかかります。'
+            : e instanceof EvidenceFailure
+              ? '下書きを発言で裏付けられませんでした。'
+              : e instanceof LlmError && e.reason !== 'invalid'
+                ? LLM_FAILURE_MESSAGE[e.reason]
+                : failure,
+    )
+  }
+}
+function instructionsFor(verify: boolean) {
+  return verify
+    ? '下書きの文として検証し、未確定の案を約束として書いたものや、欠落を補って作った合意はconflict。'
+    : instructions
+}

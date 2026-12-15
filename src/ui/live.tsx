@@ -4,6 +4,7 @@ import { isCaptionsOnly } from '../modes'
 import { CLOSE_ONLY, evValue, MicCloseCard, micCloseWarning, Page, StorageWarning, WarnCard } from './common'
 import type { LiveCue, LiveSession, MicFailure, UiCueState } from './controller'
 import { type Env, errorText, useController, useEnv } from './env'
+import { DraftPanel } from './followup'
 import {
   cueTag,
   endMinutesNotice,
@@ -276,7 +277,7 @@ export function LivePage() {
   const view = (tab === 'cues' && support) || (tab === 'minutes' && minutes) ? tab : 'transcript'
   const transcriptLen = live?.transcript.length ?? 0
   useEffect(() => {
-    if (view !== 'transcript') return
+    if (view !== 'transcript' || document.activeElement?.closest('[data-testid=draft-panel]')) return
     const c = content.current as (HTMLElement & { scrollToBottom?: (ms: number) => Promise<void> }) | null
     void c?.scrollToBottom?.(200)
   }, [transcriptLen, view])
@@ -427,6 +428,7 @@ export function LivePage() {
           </div>
         </>
       ) : null}
+      {support && <DraftPanel key={live.id} live={live} />}
       {support || minutes ? (
         <div style={{ padding: '8px 16px 0' }}>
           <ion-segment
