@@ -139,10 +139,29 @@ async function startFromGlasses(env: Env) {
 }
 
 describe('full build: glasses Start and translation (T1)', () => {
-  it('a dropped translation page cannot unlock capture while native creation is retrying', async () => {
-    const env = setup({ settings: configured({ mic: 'glasses', lensHintSeen: true }) })
+  it('self-check sees a successful page retry after the renderer clears the failure', async () => {
     vi.useFakeTimers()
     try {
+      const env = setup()
+      vi.spyOn(env.fb.bridge, 'createStartUpPageContainer')
+        .mockResolvedValueOnce(StartUpPageCreateResult.invalid)
+        .mockResolvedValueOnce(StartUpPageCreateResult.invalid)
+      await vi.advanceTimersByTimeAsync(20)
+      const check = env.main.runSelfCheck()
+      await vi.advanceTimersByTimeAsync(4500)
+      await check
+      expect(env.fb.pages).toContain('create')
+      expect(env.main.getState().selfCheck?.stages[1]?.state).toBe('ok')
+      expect(env.fb.audio.some((call) => call.open)).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a dropped translation page cannot unlock capture while native creation is retrying', async () => {
+    vi.useFakeTimers()
+    try {
+      const env = setup({ settings: configured({ mic: 'glasses', lensHintSeen: true }) })
       const create = vi
         .spyOn(env.fb.bridge, 'createStartUpPageContainer')
         .mockRejectedValueOnce(new Error('offline'))

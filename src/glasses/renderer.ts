@@ -55,13 +55,21 @@ export class PageCreation {
     for (const done of this.waiting) done()
   }
 
-  wait(timeoutMs?: number): Promise<void> {
-    if (this.confirmed) return Promise.resolve()
+  wait(timeoutMs?: number): Promise<boolean> {
+    if (this.confirmed) return Promise.resolve(true)
+    // WebView suspension may delay the timer and pause the monotonic clock.
+    const wall = Date.now()
+    const tick = performance.now()
     return new Promise((resolve) => {
       const done = () => {
         clearTimeout(timer)
         this.waiting.delete(done)
-        resolve()
+        const elapsed = Date.now() - wall
+        const monotonic = performance.now() - tick
+        resolve(
+          this.confirmed &&
+            (timeoutMs === undefined || (elapsed >= 0 && monotonic >= 0 && Math.max(elapsed, monotonic) <= timeoutMs)),
+        )
       }
       const timer = timeoutMs === undefined ? undefined : setTimeout(done, timeoutMs)
       this.waiting.add(done)
@@ -172,14 +180,14 @@ export class GlassesRenderer {
     this.o.onRecover?.(t)
   }
 
-  /** Wait for native creation or the deadline. Check isCreated before opening the glasses mic. */
-  whenCreated(timeoutMs?: number): Promise<void> {
+  /** A late success counts for the next start only. */
+  whenCreated(timeoutMs?: number): Promise<boolean> {
     return (this.bridge.nativePage ?? this.firstPage).wait(timeoutMs)
   }
 
   /** The startup warning can already own a native page. Wait for this renderer to replace it. */
-  whenFirstPageSent(): Promise<void> {
-    return this.firstPage.wait()
+  whenFirstPageSent(timeoutMs?: number): Promise<boolean> {
+    return this.firstPage.wait(timeoutMs)
   }
 
   /** Show a frame: rebuild if its layout differs from the page on the lens, else paced writes. */
@@ -302,8 +310,12 @@ export class GlassesRenderer {
       const epoch = this.epoch
       const ok = await this.sendPage(frame)
       if (this.disposed) return
+      if (ok && this.bridge.nativePage?.created === false) {
+        // Dropped while idle. Ownership will trigger a redraw, with no backoff.
+        this.pageFailures = 0
+        continue
+      }
       if (ok) {
-        this.firstPage.confirm()
         // Invalidated while sending: the page may have been replaced again, so send it once more.
         this.shownKey = epoch === this.epoch ? frame.layout.key : null
         this.pageFailures = 0
@@ -335,6 +347,7 @@ export class GlassesRenderer {
           this.recovered(t)
         }
         for (const l of this.lanes()) l.resume()
+        this.firstPage.confirm()
         const latest = this.desired ?? frame
         if (latest.layout.key === this.shownKey) this.pushContents(latest)
         else this.pageDirty = true

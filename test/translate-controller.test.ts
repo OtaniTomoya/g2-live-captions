@@ -1,5 +1,10 @@
 import 'fake-indexeddb/auto'
-import { evenHubEventFromJson, List_ItemEvent, OsEventTypeList } from '@evenrealities/even_hub_sdk'
+import {
+  evenHubEventFromJson,
+  List_ItemEvent,
+  OsEventTypeList,
+  StartUpPageCreateResult,
+} from '@evenrealities/even_hub_sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   deleteRecord,
@@ -71,23 +76,78 @@ function setup(
 }
 
 describe('TranslateController', () => {
-  it('a long press and retry cannot bypass the page wait, and stop cancels capture', async () => {
-    const { c, fb, stts } = setup({ holdPage: true, settings: configured({ mic: 'glasses' }) })
+  it('keeps a page failure visible on a phone mic retry until a page actually succeeds', async () => {
+    const { c, fb, stts, setSettings } = setup({ settings: configured({ mic: 'glasses' }) })
+    vi.useFakeTimers()
     try {
-      const p = c.start('phone')
-      await settle(5)
-      fb.gesture(OsEventTypeList.LONG_PRESS_EVENT)
-      await c.retryMic()
-      await settle(5)
-      expect(c.getTranslateState()).toMatchObject({ running: true, busy: true })
-      expect(fb.audio).toEqual([])
+      const create = vi
+        .spyOn(fb.bridge, 'createStartUpPageContainer')
+        .mockResolvedValue(StartUpPageCreateResult.invalid)
+      const start = c.start().catch((e: Error) => e.message)
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(await start).toMatch(/グラス.*再試行/)
       expect(stts).toHaveLength(0)
-      await c.stop()
-      fb.releasePage()
-      await p
-      expect(stts).toHaveLength(0)
-      expect(fb.audio).toEqual([])
+      expect(c.getTranslateState().statusLine).toBe(STATUS_TEXT.lensWriteFailed)
+      setSettings(configured({ mic: 'phone' }))
+      const retry = c.start()
+      await vi.advanceTimersByTimeAsync(5000)
+      await retry
+      expect(fb.audio).toEqual([{ open: true, source: 'phone' }])
+      expect(c.getTranslateState().statusLine).toBe(STATUS_TEXT.lensWriteFailed)
+      create.mockRestore()
+      await vi.advanceTimersByTimeAsync(5010)
+      expect(c.getTranslateState().statusLine).not.toBe(STATUS_TEXT.lensWriteFailed)
     } finally {
+      vi.useRealTimers()
+      await c.dispose()
+    }
+  })
+
+  it.each(['phone', 'glasses'] as const)(
+    'a long press and retry cannot bypass the page wait (%s), and stop cancels capture',
+    async (mic) => {
+      const { c, fb, stts } = setup({ holdPage: true, settings: configured({ mic }) })
+      try {
+        const p = c.start('phone')
+        await settle(5)
+        fb.gesture(OsEventTypeList.LONG_PRESS_EVENT)
+        await c.retryMic()
+        await settle(5)
+        expect(c.getTranslateState()).toMatchObject({ running: true, busy: true })
+        expect(fb.audio).toEqual([])
+        expect(stts).toHaveLength(0)
+        await c.stop()
+        fb.releasePage()
+        await p
+        expect(stts).toHaveLength(0)
+        expect(fb.audio).toEqual([])
+      } finally {
+        await c.dispose()
+      }
+    },
+  )
+
+  it('explains a blocked switch after closing the phone mic and allows a retry after page creation', async () => {
+    const { c, fb, stts } = setup({ holdPage: true, settings: configured({ mic: 'phone' }) })
+    vi.useFakeTimers()
+    try {
+      const start = c.start('phone')
+      await vi.advanceTimersByTimeAsync(5000)
+      await start
+      const change = c.setMic('glasses')
+      await vi.advanceTimersByTimeAsync(2100)
+      await change
+      expect(fb.audio.map((a) => a.open)).toEqual([true, false])
+      expect(c.getTranslateState().statusLine).toMatch(/画面.*マイク停止/)
+      fb.releasePage()
+      await vi.advanceTimersByTimeAsync(50)
+      expect(fb.audio).toHaveLength(2)
+      await c.retryMic()
+      expect(fb.audio.at(-1)).toEqual({ open: true, source: 'glasses' })
+      expect(c.getTranslateState().statusLine).not.toMatch(/マイク停止/)
+      expect(stts).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
       await c.dispose()
     }
   })

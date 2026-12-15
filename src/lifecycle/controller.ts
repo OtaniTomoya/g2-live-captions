@@ -181,6 +181,7 @@ export const SELF_CHECK_TEXT = {
 
 export const MIC_FAILURE = {
   open: 'マイクを開けません',
+  page: 'グラスの画面を準備できず、マイクを停止しました',
   close: 'マイクを閉じられません',
   fixGlasses: 'グラスの接続を確認するか、スマホのマイクに切り替えてください',
   fixPhone: 'マイクの使用が許可されているか確認するか、グラスのマイクに切り替えてください',
@@ -369,8 +370,8 @@ export class LifecycleController implements AppController {
   }
 
   /** Recovery must not accept a start gesture while the previous storage warning is visible. */
-  whenLensReady(): Promise<void> {
-    return this.renderer.whenFirstPageSent()
+  async whenLensReady(): Promise<void> {
+    await this.renderer.whenFirstPageSent()
   }
 
   /** Glasses Start entries: modes in start order (incl. 字幕のみ), then 翻訳 in the full build. */
@@ -841,13 +842,10 @@ export class LifecycleController implements AppController {
 
   /** Waits for the start-up page (glasses mic needs it), then STT, then the mic; then live. */
   private async bringUp(run: Run, gen: number): Promise<void> {
-    try {
-      await this.renderer.whenCreated(this.d.pageWaitMs ?? PAGE_WAIT_MS)
-    } finally {
-      if (gen === this.runGen) this.awaitingPage = false
-    }
+    const ready = await this.renderer.whenCreated(this.d.pageWaitMs ?? PAGE_WAIT_MS)
     if (gen !== this.runGen) return
-    if (run.mic === 'glasses' && !this.renderer.isCreated) throw new Error(MIC_PAGE_ERROR)
+    this.awaitingPage = false
+    if (run.mic === 'glasses' && !ready) throw new Error(MIC_PAGE_ERROR)
     // Settings may have changed during the wait: use the record active now.
     const record = activeStt(this.d.getSettings())
     if (!record || validateSttRecord(record).length > 0) {
@@ -861,20 +859,19 @@ export class LifecycleController implements AppController {
     }
     // STT record went unusable during the STT start: the blocked handler already stopped
     // resources; stay live-but-blocked (no mic) until the record is fixed (SPEC §10).
-    if (this.sttBlocked) {
+    const opened = this.sttBlocked ? null : run.mic
+    if (opened === null) {
       if (this.speech.current === stt) await this.speech.stop()
-      run.phase = 'live'
-      this.armHeartbeat(run)
-      return
+    } else {
+      await this.audio.start(opened)
     }
-    const opened = run.mic
-    await this.audio.start(opened)
     if (gen !== this.runGen || this.run !== run) return
     run.phase = 'live'
+    run.restored = false
     this.armHeartbeat(run)
     // An invalidated STT record already stopped the mic, including a pending open.
     // Mic changed while the open was in flight (setMic skips 'starting'): apply it now.
-    if (run.mic !== opened && !this.sttBlocked) await this.switchMic(run, opened)
+    if (opened !== null && run.mic !== opened && !this.sttBlocked) await this.switchMic(run, opened)
   }
 
   async pause(): Promise<void> {
@@ -914,7 +911,6 @@ export class LifecycleController implements AppController {
     this.awaitingPage = true
     if (run.interruptedAt !== null) this.markGap(run, run.interruptedAt, this.now())
     if (run.restored) run.mic = from === 'glasses' ? 'glasses' : this.d.getSettings().mic
-    run.restored = false
     run.interruptedAt = null
     run.recordingDesired = true
     run.phase = 'starting'
@@ -1800,9 +1796,9 @@ export class LifecycleController implements AppController {
       set('settings', { state: 'ok' })
 
       set('glasses', { state: 'running' })
-      await this.renderer.whenCreated(this.d.pageWaitMs ?? PAGE_WAIT_MS)
+      const shown = await this.renderer.whenFirstPageSent(this.d.pageWaitMs ?? PAGE_WAIT_MS)
       if (token.cancelled) return
-      if (!this.renderer.isCreated || this.board.settings?.text === STATUS_TEXT.lensWriteFailed)
+      if (!shown || this.renderer.hasFailedWrites)
         return fail('glasses', SELF_CHECK_TEXT.glasses, SELF_CHECK_TEXT.glassesFix)
       set('glasses', { state: 'ok' })
 
@@ -2039,6 +2035,7 @@ function minutesBacklog(segs: readonly Speech[], context: readonly Speech[], cur
 }
 
 function micFailure(s: MicState, mic: MicSource): MicFailure | null {
+  if (s.kind === 'error' && s.pageMissing) return { message: MIC_FAILURE.page, fix: MIC_FAILURE.fixGlasses }
   if (s.kind === 'error')
     return { message: MIC_FAILURE.open, fix: mic === 'glasses' ? MIC_FAILURE.fixGlasses : MIC_FAILURE.fixPhone }
   if (s.kind === 'closeError') return { message: MIC_FAILURE.close, fix: MIC_FAILURE.fixClose }

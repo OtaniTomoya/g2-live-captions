@@ -11,12 +11,22 @@ import { endFromPhone, LivePage, MinutesWarning, SaveWarning, switchMic } from '
 
 export { allModes, groupModes }
 
-export function MicSegment({ value, onChange }: { value: MicSource; onChange: (v: MicSource) => void }) {
+export function MicSegment({
+  value,
+  onChange,
+  disabled = false,
+}: {
+  value: MicSource
+  onChange: (v: MicSource) => void
+  disabled?: boolean
+}) {
   return (
     <ion-segment
       value={value}
+      disabled={disabled}
       data-testid="mic-segment"
       onionChange={(e: Event) => {
+        if (disabled) return
         const v = evValue(e)
         if (v === 'glasses' || v === 'phone') onChange(v)
       }}
@@ -76,7 +86,13 @@ export function StartSheet({ close, initialModeId }: { close: () => void; initia
         </ion-toolbar>
       </ion-header>
       <ion-content color="light">
-        <ion-radio-group value={modeId} onionChange={(e: Event) => setModeId(evValue(e))} data-testid="start-modes">
+        <ion-radio-group
+          value={modeId}
+          onionChange={(e: Event) => {
+            if (!busy) setModeId(evValue(e))
+          }}
+          data-testid="start-modes"
+        >
           {groupModes(list).map((g) => (
             <ion-list inset={true} key={g.category === null ? CAPTIONS_ONLY_ID : `category:${g.category}`}>
               {g.category === null ? null : (
@@ -86,7 +102,7 @@ export function StartSheet({ close, initialModeId }: { close: () => void; initia
               )}
               {g.modes.map((m) => (
                 <ion-item key={m.id}>
-                  <ion-radio value={m.id} justify="space-between" data-mode={m.id}>
+                  <ion-radio value={m.id} disabled={busy} justify="space-between" data-mode={m.id}>
                     {isCaptionsOnly(m) ? (
                       <ion-label style={{ whiteSpace: 'normal' }}>
                         {m.name}
@@ -106,7 +122,7 @@ export function StartSheet({ close, initialModeId }: { close: () => void; initia
             <ion-label>マイク</ion-label>
           </ion-list-header>
           <ion-item lines="none">
-            <MicSegment value={mic} onChange={setMic} />
+            <MicSegment value={mic} onChange={setMic} disabled={busy} />
           </ion-item>
         </ion-list>
         {issues.length > 0 ? (

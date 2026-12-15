@@ -87,6 +87,34 @@ describe('format', () => {
 })
 
 describe('ホーム and Start sheet', () => {
+  it('locks the start sheet choices while starting and unlocks them after a page failure', async () => {
+    const h = await harness(configured({ mic: 'phone' }))
+    let fail!: () => void
+    const pending = new Promise<void>((_, reject) => {
+      fail = () => reject(new Error('グラスの接続を確認してください'))
+    })
+    vi.spyOn(h.controller, 'startSession').mockReturnValueOnce(pending)
+    await click($('[data-testid="home-start"]'))
+    const go = $('[data-testid="start-go"]')
+    const mic = $('[data-testid="mic-segment"]')
+    const mode = $('[data-mode="lecture"]')
+    await click(go)
+    try {
+      expect(disabled(go)).toBe(true)
+      expect(disabled(mic)).toBe(true)
+      expect(disabled(mode)).toBe(true)
+    } finally {
+      fail()
+      await settle()
+    }
+    expect(disabled(go)).toBe(false)
+    expect(disabled(mic)).toBe(false)
+    expect(disabled(mode)).toBe(false)
+    await ion(mic, 'ionChange', { value: 'glasses' })
+    await click(go)
+    expect(h.controller.calls.find((call) => call.name === 'startSession')?.args[0]).toMatchObject({ mic: 'glasses' })
+  })
+
   it('phone start cancelled by exit while saving the microphone never starts a session', async () => {
     const h = await harness(configured({ mic: 'glasses' }))
     const lifetime = new AbortController()

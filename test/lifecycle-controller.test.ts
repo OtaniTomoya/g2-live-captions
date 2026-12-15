@@ -405,6 +405,21 @@ describe('start', () => {
     expect(env.fb.audio).toEqual([{ open: true, source: 'glasses' }])
   })
 
+  it('rejects delayed page success before the timer fires after a background freeze', async () => {
+    const env = setup({ holdPage: true })
+    const start = env.c.startSession({ modeId: 'conversation', mic: 'glasses' }).catch((e: Error) => e.message)
+    await settle()
+    vi.setSystemTime(Date.now() + PAGE_WAIT_MS + 1)
+    env.fb.releasePage()
+    await settle()
+    expect(await finish(start)).toMatch(/グラス.*再試行/)
+    expect(env.stts).toHaveLength(0)
+    expect(env.fb.audio).toEqual([])
+    expect(await env.db.usage.count()).toBe(0)
+    await done(env.c.startSession({ modeId: 'conversation', mic: 'glasses' }))
+    expect(env.fb.audio).toEqual([{ open: true, source: 'glasses' }])
+  })
+
   it('allows the phone mic at the deadline but gates a switch, retries and resume on the glasses page', async () => {
     const env = setup({ holdPage: true })
     const p = env.c.startSession({ modeId: 'conversation', mic: 'phone' })
@@ -417,7 +432,10 @@ describe('start', () => {
     await finish(env.c.setMic('glasses'))
     await finish(env.c.retryMic())
     await finish(env.c.recover())
-    expect(env.live()?.statusLine).toContain(STATUS_TEXT.micError)
+    expect(env.live()?.statusLine).toMatch(/画面.*マイク停止/)
+    expect(env.live()?.micError?.message).toMatch(/グラスの画面/)
+    expect(env.live()?.micError?.fix).toContain('スマホのマイク')
+    expect(lastAudio(env)?.open).toBe(false)
     expect(env.fb.audio.filter((a) => a.open)).toEqual([{ open: true, source: 'phone' }])
     await done(env.c.pause())
     const retry = env.c.resume().catch((e: Error) => e.message)
@@ -1861,6 +1879,38 @@ describe('checkpoints and restore', () => {
     await done(b.c.resume())
     await done(b.c.end())
     expect((await db.sessions.get(id))?.gaps[0]?.from).toBe(alive)
+  })
+
+  it.each(['cancel', 'timeout'])('keeps the restored mic rule after a page wait ends in %s', async (reason) => {
+    const a = setup()
+    await startPhone(a)
+    await say(a, 'メモ')
+    await advance(CHECKPOINT_MS)
+    await done(a.c.dispose())
+    await advance(30_000)
+    const b = setup({
+      db: a.db,
+      holdPage: true,
+      settings: configured({ mic: reason === 'cancel' ? 'phone' : 'glasses', lensHintSeen: true }),
+    })
+    await done(b.c.init())
+    const resume = b.c.resume().catch((e: Error) => e.message)
+    await settle()
+    if (reason === 'cancel') {
+      await done(b.c.pause())
+    } else {
+      expect(await finish(resume)).toMatch(/グラス.*再試行/)
+      b.setSettings({ ...b.settings(), mic: 'phone' })
+    }
+    b.fb.releasePage()
+    await done(resume)
+    expect(b.live()?.phase).toBe('paused')
+    expect(b.fb.audio).toEqual([])
+    b.fb.gesture(OsEventTypeList.CLICK_EVENT)
+    await settle()
+    expect(b.fb.audio).toEqual([{ open: true, source: 'glasses' }])
+    await done(b.c.end())
+    expect((await a.db.sessions.toArray())[0]?.gaps).toHaveLength(1)
   })
 
   it('glasses CLICK on the restore offer resumes with the glasses mic', async () => {

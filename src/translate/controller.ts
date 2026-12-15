@@ -325,7 +325,10 @@ export class TranslateController implements AppController {
     if (!activeStt(settings)) throw new Error(START_ERROR.settings)
     const gen = ++this.runGen
     this.busy = true
-    this.board = report(report(report(this.board, 'settings', null), 'llm', null), 'mic', null)
+    const display = this.renderer.hasFailedWrites
+      ? ({ severity: 'warn', text: STATUS_TEXT.lensWriteFailed } as const)
+      : null
+    this.board = report(report(report(this.board, 'settings', display), 'llm', null), 'mic', null)
     this.engine.reset()
     this.units.reset()
     this.partial = ''
@@ -337,10 +340,10 @@ export class TranslateController implements AppController {
     this.changed()
     try {
       // The glasses mic needs the start-up page (SPEC §2); never wait forever for it.
-      await this.renderer.whenCreated(PAGE_WAIT_MS)
+      const ready = await this.renderer.whenCreated(PAGE_WAIT_MS)
       if (gen !== this.runGen) return
       this.awaitingPage = false
-      if (this.mic === 'glasses' && !this.renderer.isCreated) throw new Error(MIC_PAGE_ERROR)
+      if (this.mic === 'glasses' && !ready) throw new Error(MIC_PAGE_ERROR)
       // Settings may have changed during the wait (SPEC §16.1): use the record active now.
       const record = activeStt(this.d.getSettings())
       if (!record || validateSttRecord(translationSttRecord(record)).length > 0) {

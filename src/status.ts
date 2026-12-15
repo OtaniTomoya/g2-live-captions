@@ -73,6 +73,7 @@ export const STATUS_TEXT = {
   /** Paused session; the paused lens screen resumes by CLICK (SPEC §5.4, §5.8). */
   micOff: '■ マイク停止中 タップで再開',
   micError: '▲ マイクを開けません',
+  micPageMissing: '▲ 画面が出ず マイク停止',
   micCloseError: '▲ マイクを閉じられません',
   /** No session (after End / 動作チェック) and the mic close never confirmed: Start CLICK retries the close (SPEC §17.3). */
   micCloseRetry: '▲ マイク閉じ失敗 タップで再試行',

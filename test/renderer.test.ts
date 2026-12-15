@@ -21,7 +21,7 @@ import {
   startLayout,
   type TextRole,
 } from '../src/glasses/layout'
-import { GlassesRenderer, type LensBridge } from '../src/glasses/renderer'
+import { GlassesRenderer, type LensBridge, PageCreation } from '../src/glasses/renderer'
 
 type Call =
   | { t: 'create'; p: CreateStartUpPageContainer; at: number }
@@ -82,6 +82,33 @@ afterEach(() => {
 })
 
 describe('GlassesRenderer', () => {
+  it('checks each page deadline even when the webview defers timers during sleep', async () => {
+    const page = new PageCreation()
+    const first = page.wait(5000)
+    vi.setSystemTime(1)
+    const second = page.wait(5000)
+    vi.setSystemTime(5001)
+    page.confirm()
+    expect(await first).toBe(false)
+    expect(await second).toBe(true)
+    expect(await page.wait(5000)).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('rejects a late create even if the wall clock was set back during the wait', async () => {
+    const page = new PageCreation()
+    const clock = vi.spyOn(performance, 'now').mockReturnValueOnce(100).mockReturnValueOnce(5200)
+    try {
+      const start = page.wait(5000)
+      vi.setSystemTime(4000)
+      page.confirm()
+      expect(await start).toBe(false)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
   it('requires the right page for mic input and checks the retry status only on Start', async () => {
     const f = fakeBridge()
     const r = new GlassesRenderer(f.bridge)

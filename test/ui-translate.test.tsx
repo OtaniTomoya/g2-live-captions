@@ -22,6 +22,7 @@ import {
   type FakeOverlays,
   fakeOverlays,
   input,
+  ion,
   memStore,
   ownUseRecord,
   settle,
@@ -29,12 +30,15 @@ import {
 
 /** Full app shell (SPEC §17.5): main FakeController + the real TranslateController behind the 翻訳 tab. */
 let n = 0
-async function translateHarness(settings: Settings = configured(), o: { bridge?: boolean; refuse?: string } = {}) {
+async function translateHarness(
+  settings: Settings = configured(),
+  o: { bridge?: boolean; refuse?: string; holdPage?: boolean } = {},
+) {
   document.body.innerHTML = ''
   const kv = memStore({ [SETTINGS_STORAGE_KEY]: JSON.stringify(settings) })
   const db = new AppDB(`uit-${n++}-${Date.now()}`)
   const store = await AppStore.open(kv, db)
-  const fb = fakeBridge()
+  const fb = fakeBridge({ holdPage: o.holdPage ?? false })
   const stts: FakeStt[] = []
   const transport = new StubTransport()
   const controller = new FakeController({
@@ -100,6 +104,28 @@ describe('full app phone UI: 翻訳 tab', () => {
       }
     },
   )
+
+  it('blocks translation mic edits during startup and accepts a switch after capture begins', async () => {
+    const h = await translateHarness(configured({ mic: 'glasses' }), { holdPage: true })
+    try {
+      await click($('[data-testid="tr-toggle"]'))
+      const mic = $('[data-testid="mic-segment"]')
+      const update = vi.spyOn(h.env.store, 'update')
+      expect(disabled(mic)).toBe(true)
+      await ion(mic, 'ionChange', { value: 'phone' })
+      await ion(mic, 'ionChange', { value: 'glasses' })
+      expect(update).not.toHaveBeenCalled()
+      h.fb.releasePage()
+      await settle()
+      expect(h.fb.audio).toEqual([{ open: true, source: 'glasses' }])
+      expect(disabled(mic)).toBe(false)
+      await ion(mic, 'ionChange', { value: 'phone' })
+      expect(h.fb.audio.at(-1)).toMatchObject({ open: true, source: 'phone' })
+    } finally {
+      h.fb.releasePage()
+      await h.translate.dispose()
+    }
+  })
 
   it('T6: tabs ホーム / 翻訳 / 会話 / 設定; start works; pairs shown and never written to Dexie', async () => {
     const h = await translateHarness()

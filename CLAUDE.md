@@ -27,8 +27,8 @@ agents.
   specific logic (SPEC §3 lists it). New deps: release within 6 months, few transitive deps, browser
   support, exact version pin. Dependabot keeps them current.
 - **Display limits**: 576x288 px, <= 8 text containers, exactly one with `isEventCapture: 1`, <= 1000
-  chars on create/rebuild, <= 2000 on `textContainerUpgrade`. `createStartUpPageContainer` once per
-  launch, then `rebuildPageContainer`.
+  chars on create/rebuild, <= 2000 on `textContainerUpgrade`. Retry failed `createStartUpPageContainer`
+  calls until one succeeds per launch, then use `rebuildPageContainer`.
 - **Lifecycle**: assume the WebView, WebSocket and audio capture can die on background/lock; every
   long-lived resource needs a recovery path and cleanup.
 - **Audio**: mic PCM is 16 kHz s16le mono.

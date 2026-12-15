@@ -180,6 +180,8 @@ export function chooseMicSource(setting: MicSource, startedFrom: 'phone' | 'glas
 
 /** The two bridge calls audio needs; `bridgeMic()` adapts EvenAppBridge, tests use fakes. */
 export interface MicBridge {
+  /** The SDK requires a created page to open the glasses mic. */
+  readonly glassesReady?: boolean
   audioControl(open: boolean, source?: MicSource): Promise<boolean>
   /** Subscribes to audio frames; returns the unsubscribe function. */
   onAudio(cb: (frame: { readonly pcm: RawPcm; readonly speakerRole?: unknown }) => void): () => void
@@ -196,12 +198,11 @@ export function bridgeMic(
   page: { readonly isCreated: boolean },
 ): MicBridge {
   return {
+    get glassesReady() {
+      return page.isCreated
+    },
     // The SDK's AudioInputSource values are exactly 'glasses' | 'phone'.
-    // Also guard switches, retries and foreground recovery after a phone-only start.
-    audioControl: (open, source) =>
-      open && source === 'glasses' && !page.isCreated
-        ? Promise.resolve(false)
-        : bridge.audioControl(open, source as never),
+    audioControl: (open, source) => bridge.audioControl(open, source as never),
     onAudio: (cb) =>
       bridge.onEvenHubEvent((e) => {
         const a = e.audioEvent
@@ -219,15 +220,16 @@ export type MicState =
   | { readonly kind: 'on'; readonly source: MicSource }
   /** Open, but no frames for NO_INPUT_MS. */
   | { readonly kind: 'noAudio'; readonly source: MicSource }
-  /** Open failed after retries (§10 micError). */
-  | { readonly kind: 'error'; readonly source: MicSource }
+  /** No native page or open failed after retries (§10). */
+  | { readonly kind: 'error'; readonly source: MicSource; readonly pageMissing?: true }
   /** Close not confirmed after retries: the mic may still be open; the next stop()/start() closes again. */
   | { readonly kind: 'closeError' }
 
 /** Status line for the `mic` source (SPEC §5.7, §5.8). null = nothing to report. */
 export function micStatusLine(s: MicState): Status | null {
   if (s.kind === 'noAudio') return { severity: 'warn', text: STATUS_TEXT.noAudio }
-  if (s.kind === 'error') return { severity: 'error', text: STATUS_TEXT.micError }
+  if (s.kind === 'error')
+    return { severity: 'error', text: s.pageMissing ? STATUS_TEXT.micPageMissing : STATUS_TEXT.micError }
   if (s.kind === 'closeError') return { severity: 'error', text: STATUS_TEXT.micCloseError }
   return null
 }
@@ -305,6 +307,11 @@ export class AudioInput {
     }
     this.source = source
     this.setState({ kind: 'opening', source })
+    // A switch must close the previous mic even if the new one cannot open.
+    if (source === 'glasses' && this.bridge.glassesReady === false) {
+      this.setState({ kind: 'error', source, pageMissing: true })
+      return false
+    }
     for (let attempt = 0; attempt <= MIC_RETRIES; attempt++) {
       if (attempt > 0) await sleep(MIC_RETRY_DELAY_MS, run.signal)
       if (run.signal.aborted) return false

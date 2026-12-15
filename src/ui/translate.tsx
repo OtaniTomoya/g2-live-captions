@@ -139,6 +139,7 @@ export function TranslatePage() {
         <ion-item lines="none">
           <MicSegment
             value={state.mic}
+            disabled={state.busy}
             onChange={(mic) => {
               void env.store
                 .update((s) => ({ ...s, mic }))
