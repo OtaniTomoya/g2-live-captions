@@ -215,7 +215,16 @@ function resolveRecord(s: Settings, use: LlmUse | undefined): Resolved | LlmFail
 const ChatReply = z.object({
   error: z.null().optional(),
   choices: z.array(
-    z.object({ finish_reason: z.string().nullish(), message: z.object({ content: z.string().nullish() }) }),
+    z.object({
+      finish_reason: z.string().nullish(),
+      error: z.unknown().optional(),
+      message: z.object({
+        content: z.string().nullish(),
+        refusal: z.string().nullish(),
+        function_call: z.unknown().optional(),
+        tool_calls: z.array(z.unknown()).nullish(),
+      }),
+    }),
   ),
 })
 const ResponseReply = z.object({
@@ -235,6 +244,13 @@ const UNFINISHED_CHAT = new Set([
   'max_tokens',
   'max_output_tokens',
   'incomplete',
+  'aborted',
+  'insufficient_system_resource',
+  'model_context_window_exceeded',
+  'pause_turn',
+  'refusal',
+  'safety',
+  'recitation',
   'content_filter',
   'tool_calls',
   'function_call',
@@ -260,10 +276,15 @@ async function completionText(response: Response, style: LlmApiStyle, kind: LlmK
     const reply = ChatReply.safeParse(json)
     if (!reply.success) throw new LlmError('invalid')
     const choice = reply.data.choices[0]
-    return checked(
-      choice?.message.content ?? '',
-      UNFINISHED_CHAT.has(choice?.finish_reason?.trim().toLowerCase() ?? ''),
-    )
+    if (!choice) return ''
+    const { message } = choice
+    const incomplete =
+      choice.error != null ||
+      !!message.refusal ||
+      message.function_call != null ||
+      !!message.tool_calls?.length ||
+      UNFINISHED_CHAT.has(choice.finish_reason?.trim().toLowerCase() ?? '')
+    return checked(message.content ?? '', incomplete)
   }
   const reply = ResponseReply.safeParse(json)
   if (!reply.success) throw new LlmError('invalid')
@@ -280,6 +301,7 @@ async function completionText(response: Response, style: LlmApiStyle, kind: LlmK
     const parts = MessageParts.safeParse(item.content)
     if (!parts.success) throw new LlmError('invalid')
     for (const part of parts.data) {
+      if (part.type === 'refusal') incomplete = true
       if (part.type !== 'output_text') continue
       if (part.text === undefined) throw new LlmError('invalid')
       texts.push(part.text)

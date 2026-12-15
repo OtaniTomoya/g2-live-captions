@@ -152,6 +152,14 @@ describe('fold reply parsing (SPEC §18.2)', () => {
     expect(parseMinutes('nope')).toBeUndefined()
     expect(parseMinutes('{"minutes":[]}')).toEqual([])
   })
+  it('accepts a complete object without the closing code fence, never a prefix of a broken reply', () => {
+    expect(parseFold(`\`\`\`json\n${FOLD}`)).toEqual(parseFold(FOLD))
+    expect(parseMinutes('{"minutes":[]}\n{"minutes":[')).toBeUndefined()
+  })
+  it('M2: a leading placeholder is plain summary text', () => {
+    const text = '{name} is the placeholder for the user display name.'
+    expect(parseFold(text)).toEqual({ summary: text, minutes: [] })
+  })
   it('(old) marks lines at or before the cursor; the latest items are listed', () => {
     const u = summaryUserPrompt(
       'S',
@@ -248,6 +256,12 @@ describe('engine (SPEC §18.2)', () => {
   it.each([
     '{"summary":"cut',
     'Here is the result:\n{"summary":"cut',
+    'Here is the result:\n{"sum',
+    'Here is the result:\n{"language":"ja","summary":"cut',
+    'Here is the result:\n{',
+    'Here is the JSON:\n',
+    '```',
+    '```json\n{"summary":"s"}\n{"minutes":[',
     'Here is the result:\n```json\n{"min',
     '```json\n{"summary":"cut","minutes":[',
     '  ```\n{"summary":"cut"',
@@ -650,6 +664,43 @@ describe('engine (SPEC §18.2)', () => {
     expect(engine.endMinutesJob()?.lines[0]?.at).toBe(second.at)
     await nextSpeech()
     expect(engine.snapshot().minutesThroughAt).toBe(second.at)
+  })
+
+  it('M2: interrupted plain-text merge after recap keeps both parts and the original coverage', async () => {
+    const mode = BUILTIN_MODES.find((m) => m.id === 'lecture')!
+    const through = T0 - 1
+    start({ mode, summary: 'First.\n-- last recap --\nSecond.', lastRecapAt: T0 - 60_000, minutesThroughAt: through })
+    await vi.advanceTimersByTimeAsync(mode.recapIntervalMin * 60_000)
+    await settle()
+    expect(engine.snapshot().summary).toBe('First.\nSecond.')
+    const reply = { choices: [{ finish_reason: 'insufficient_system_resource', message: { content: 'Part' } }] }
+    const transport = createLlmTransport(() => configured(), { fetch: async () => Response.json(reply) })
+    t.complete = (call, signal) => {
+      t.calls.push(call)
+      return transport.complete(call, signal)
+    }
+    await foldSpeech('次')
+    expect(t.of('summary')).toHaveLength(1)
+    expect(t.of('summary')[0]?.user).toContain('(summary) Second.')
+    expect(engine.snapshot()).toMatchObject({ summary: 'First.\nSecond.', minutesThroughAt: through })
+    expect(of('llmError')).toMatchObject([{ kind: 'summary', reason: 'invalid' }])
+    expect(rows).toHaveLength(0)
+  })
+
+  it('M2: repeatedly truncated folds warn, wait for speech and honor the remaining call budget', async () => {
+    const reply = { choices: [{ finish_reason: 'length', message: { content: 'not a complete summary' } }] }
+    const send = vi.fn(async () => Response.json(reply))
+    t.complete = createLlmTransport(() => configured(), { fetch: send }).complete
+    start({ sessionCalls: caps.sessionCalls - 3 })
+    await foldSpeech('未処理')
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(send).toHaveBeenCalledTimes(1)
+    for (let i = 0; i < 4; i++) await nextSpeech()
+    expect(send).toHaveBeenCalledTimes(3)
+    expect((await usageOn(db, Date.now())).llmCalls).toBe(3)
+    expect(of('llmError').map((e) => e.reason)).toEqual(['invalid', 'invalid', 'invalid'])
+    expect(of('status').at(-1)?.status?.severity).toBe('error')
+    expect(engine.snapshot()).toMatchObject({ summary: '', minutesThroughAt: 0 })
   })
 
   it('M3: two empty regular folds do not suspend minutes', async () => {

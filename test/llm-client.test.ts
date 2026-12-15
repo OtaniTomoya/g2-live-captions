@@ -318,9 +318,36 @@ describe('LLM transport', () => {
 
   it.each([
     ['chat', { choices: [{ finish_reason: 'length', message: { content: 'private speech' } }] }],
+    ['chat', { choices: [{ finish_reason: 'max_tokens', message: { content: 'private speech' } }] }],
+    ['chat', { choices: [{ finish_reason: 'max_output_tokens', message: { content: 'private speech' } }] }],
+    ['chat', { choices: [{ finish_reason: 'error', message: { content: 'private speech' } }] }],
+    ['chat', { choices: [{ finish_reason: 'function_call', message: { content: 'private speech' } }] }],
     ['chat', { choices: [{ finish_reason: 'content_filter', message: { content: 'private speech' } }] }],
     ['chat', { choices: [{ finish_reason: 'incomplete', message: { content: 'private speech' } }] }],
     ['chat', { choices: [{ finish_reason: 'tool_calls', message: { content: 'private speech' } }] }],
+    ['chat', { choices: [{ error: { message: 'private' }, message: { content: 'private speech' } }] }],
+    ['chat', { choices: [{ message: { tool_calls: [{}], content: 'private speech' } }] }],
+    ['chat', { choices: [{ message: { function_call: {}, content: 'private speech' } }] }],
+    ['chat', { choices: [{ message: { refusal: 'blocked', content: 'private speech' } }] }],
+    ['chat', { choices: [{ finish_reason: 'insufficient_system_resource', message: { content: 'private speech' } }] }],
+    ['chat', { choices: [{ finish_reason: 'aborted', message: { content: 'private speech' } }] }],
+    ['chat', { choices: [{ finish_reason: 'SAFETY', message: { content: 'private speech' } }] }],
+    ['chat', { choices: [{ finish_reason: 'model_context_window_exceeded', message: { content: 'private speech' } }] }],
+    [
+      'responses',
+      {
+        status: 'completed',
+        output: [
+          {
+            type: 'message',
+            content: [
+              { type: 'output_text', text: 'private speech' },
+              { type: 'refusal', refusal: 'blocked' },
+            ],
+          },
+        ],
+      },
+    ],
     ['responses', { status: 'failed', output_text: 'private speech' }],
     ['responses', { status: 'incomplete', output_text: 'private speech' }],
     ['responses', { incomplete_details: { reason: 'max_output_tokens' }, output_text: 'private speech' }],
@@ -347,6 +374,10 @@ describe('LLM transport', () => {
 
   it.each([
     ['chat', { choices: [{ message: { content: 'OK' } }] }],
+    [
+      'chat',
+      { choices: [{ error: null, message: { content: 'OK', tool_calls: [], refusal: null, function_call: null } }] },
+    ],
     ['chat', { choices: [{ finish_reason: null, message: { content: 'OK' } }] }],
     ['chat', { choices: [{ finish_reason: 'eos_token', message: { content: 'OK' } }] }],
     [

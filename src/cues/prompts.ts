@@ -322,7 +322,8 @@ function parseJsonObject(raw: string): unknown {
   } catch {
     const a = s.indexOf('{')
     const b = s.lastIndexOf('}')
-    if (a < 0 || b <= a) return undefined
+    // Do not strip a second, truncated object as if it were trailing prose.
+    if (a < 0 || b <= a || s.lastIndexOf('{') > b) return undefined
     s = s.slice(a, b + 1)
     try {
       return JSON.parse(s)
@@ -348,7 +349,7 @@ function minuteItems(v: unknown): ParsedMinute[] {
 export function parseFold(raw: string): { summary: string; minutes: ParsedMinute[] } | undefined {
   const json = parseJsonObject(raw)
   // parseJsonObject also accepts a preface before the object or fence.
-  if (json === undefined && /(^\s*\{|```(?:json\b|\s*\{)|\{\s*"(?:summary|minutes)")/i.test(raw)) return undefined
+  if (json === undefined && /```json\b|^\s*```\s*$|\bjson\s*[:：]\s*$|\{\s*(?:"|$)/i.test(raw)) return undefined
   const r = z.object({ summary: z.string() }).passthrough().safeParse(json)
   if (!r.success) return { summary: raw.trim(), minutes: [] }
   return { summary: r.data.summary.trim(), minutes: minuteItems((json as { minutes?: unknown }).minutes) }
