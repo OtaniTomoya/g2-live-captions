@@ -665,12 +665,14 @@ function DocumentExport({
                   e.preventDefault()
                   return
                 }
-                const state = env.controller.getState()
-                const translation = env.translate?.getTranslateState()
-                if (state.live || state.selfCheck?.done === false || translation?.running || translation?.busy) {
+                // Probe the controller's exclusive idle check, including final writes and background minutes.
+                const release = env.controller.holdStarts?.()
+                if (!release) {
                   e.preventDefault()
-                  env.overlays.toast('保存は会話・翻訳・動作チェックを終了してからお試しください。')
+                  env.overlays.toast('会話・翻訳・動作チェックや議事録の作成などが終わってから保存してください。')
+                  return
                 }
+                release()
               }}
             >
               保存

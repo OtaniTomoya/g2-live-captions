@@ -1460,6 +1460,9 @@ describe('session export (SPEC §11, Q14)', () => {
       await click($('[data-testid=make-pdf]'))
       if (reason !== 'preparing') {
         await click($('[data-testid=share-file]'))
+        expect(
+          $('ion-button[download]').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })),
+        ).toBe(false)
         window.dispatchEvent(new Event('pagehide'))
         await settle()
         expect(revoke).not.toHaveBeenCalled()
@@ -1566,13 +1569,12 @@ describe('session export (SPEC §11, Q14)', () => {
       expect(share).not.toHaveBeenCalled()
       const link = $('ion-button[download]')
       expect(link.getAttribute('target')).toBe('_blank')
-      const state = h.env.controller.getState()
-      const get = vi
-        .spyOn(h.env.controller, 'getState')
-        .mockReturnValue({ ...state, selfCheck: { done: false, stages: [], phrase: '' } })
-      expect(link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))).toBe(false)
-      get.mockRestore()
-      expect(link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))).toBe(true)
+      const save = () => link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+      const busy = h.controller.holdStarts()
+      expect(save()).toBe(false)
+      busy?.()
+      expect(save()).toBe(true)
+      expect(save()).toBe(true)
       expect($('ion-button[download]').getAttribute('download')).toBe('conversation.docx')
       await click($('[data-testid=share-file]'))
       expect(share).toHaveBeenCalledOnce()
