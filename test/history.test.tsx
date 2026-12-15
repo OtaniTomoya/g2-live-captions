@@ -414,8 +414,16 @@ it('matches complete task states and calendar dates without confusing adjacent d
   await db.tasks.bulkAdd([
     { ...task, id: 'one', status: 'done', due: '2026-01-02' },
     { ...task, id: 'two', status: 'open', due: '2026-11-20' },
+    { ...task, id: 'three', status: 'dismissed', due: null },
+    { ...task, id: 'four', status: 'dismissedDone', due: null },
   ])
-  for (const query of ['完了', '１月２日', '01/02', '2026-01-02']) {
+  expect(
+    (await find('対象外'))
+      .filter((h) => h.kind === 'task')
+      .map((h) => h.source.id)
+      .sort(),
+  ).toEqual(['four', 'three'])
+  for (const query of ['完了', '完了済み', '１月２日', '01/02', '2026-01-02']) {
     expect((await find(query)).filter((h) => h.kind === 'task').map((h) => h.source.id)).toEqual(['one'])
   }
   expect((await find('未完了')).filter((h) => h.kind === 'task').map((h) => h.source.id)).toEqual(['two'])

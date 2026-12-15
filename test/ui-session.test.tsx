@@ -1043,6 +1043,15 @@ describe('session export (SPEC §11, Q14)', () => {
     await vi.waitFor(() => expect(top().querySelector('[data-testid=task-title]')).toBeNull())
     expect(await h.db.tasks.count()).toBe(0)
   })
+  it('explains how to recover from an unusable suggestion', async () => {
+    const h = await openDetail([], [], true)
+    await h.db.minutes.add({ sessionId: 's1', at: 1500, kind: 'todo', text: '\u200b\u0085\u200e', answer: '' })
+    await ion($('[data-testid=detail-tabs]'), 'ionChange', { value: 'minutes' })
+    await vi.waitFor(() => expect($('[data-action=promote]')).toBeTruthy())
+    await click($('[data-action=promote]'))
+    await vi.waitFor(() => expect(h.overlays.toasts.at(-1)?.message).toContain('ホームの「やること」'))
+    expect(await h.db.tasks.count()).toBe(0)
+  })
   it('shares one action between saved minutes and Home and returns its state on removal', async () => {
     const h = await openDetail([], [], true)
     const id = await h.db.minutes.add({ sessionId: 's1', at: 1500, kind: 'todo', text: '資料を送る', answer: '' })
@@ -2780,20 +2789,33 @@ it.each(['AbortError', 'DatabaseClosedError'])(
     expect($('[data-testid=task-title]').getAttribute('value')).toBe('競合')
   },
 )
-it('cancels a task write during Back and lets a cancelled swipe save again', async () => {
-  const h = await harness()
-  await click($('[data-testid=tasks]'))
-  await click($('[data-testid=add-task]'))
-  await input($('[data-testid=task-title]'), '来週の予定')
-  const nav = top().closest('ion-nav')!
-  nav.dispatchEvent(new Event('ionNavWillChange'))
-  await click($('[data-testid=save-task]'))
-  await settle()
-  expect(await h.db.tasks.count()).toBe(0)
-  nav.dispatchEvent(new Event('ionNavDidChange'))
-  await click($('[data-testid=save-task]'))
-  await vi.waitFor(async () => expect(await h.db.tasks.count()).toBe(1))
-})
+it.each(['before', 'writing'])(
+  'cancels a task write on Back (%s) and lets a cancelled swipe save again',
+  async (when) => {
+    const h = await harness()
+    await click($('[data-testid=tasks]'))
+    await click($('[data-testid=add-task]'))
+    await input($('[data-testid=task-title]'), '来週の予定')
+    const nav = top().closest('ion-nav')!
+    const leave = () => nav.dispatchEvent(new Event('ionNavWillChange'))
+    if (when === 'before') leave()
+    else {
+      const startBack = () => {
+        h.db.tasks.hook('creating').unsubscribe(startBack)
+        leave()
+      }
+      h.db.tasks.hook('creating', startBack)
+    }
+    await click($('[data-testid=save-task]'))
+    await vi.waitFor(() =>
+      expect(h.overlays.toasts.map((t) => t.message)).toEqual(['画面が切り替わったため保存できませんでした。']),
+    )
+    expect(await h.db.tasks.count()).toBe(0)
+    nav.dispatchEvent(new Event('ionNavDidChange'))
+    await click($('[data-testid=save-task]'))
+    await vi.waitFor(async () => expect(await h.db.tasks.count()).toBe(1))
+  },
+)
 it('does not warn before typing or leave Today on cancel', async () => {
   await harness()
   await click($('[data-testid=tasks]'))

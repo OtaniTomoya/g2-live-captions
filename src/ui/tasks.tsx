@@ -9,6 +9,7 @@ import {
   type Operation,
   type Result,
   statusText,
+  TaskExpired,
   type TaskFields,
   type TaskRow,
   taskFields,
@@ -17,6 +18,7 @@ import { evChecked, evValue, Hint, Page, WarnCard } from './common'
 import { useEnv } from './env'
 import { inTransition } from './nav'
 
+const expired = '画面が切り替わったため保存できませんでした。'
 function useWrite() {
   const { store, overlays } = useEnv()
   const mounted = useRef(true)
@@ -42,13 +44,16 @@ function useWrite() {
         if (active()) done?.()
       } else
         overlays.toast(
-          result === 'invalid'
-            ? '内容を追加できません。ホームの「やること」で文字を入力して追加してください。'
-            : '記録が変更されました。最新の内容を確認してください。',
+          result === 'expired'
+            ? expired
+            : result === 'invalid'
+              ? '内容を追加できません。ホームの「やること」で文字を入力して追加してください。'
+              : '記録が変更されました。最新の内容を確認してください。',
           'danger',
         )
-    } catch {
-      if (store.active()) overlays.toast('やることを保存できませんでした。', 'danger')
+    } catch (error) {
+      if (store.active())
+        overlays.toast(error instanceof TaskExpired ? expired : 'やることを保存できませんでした。', 'danger')
     } finally {
       lock.current = false
       if (active()) setBusy(false)

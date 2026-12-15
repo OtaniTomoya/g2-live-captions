@@ -705,6 +705,15 @@ describe('actions and tasks', () => {
     expect(await changeTask(db, task!, 'reopen', active)).toBe('changed')
     expect(await db.tasks.count()).toBe(0)
   })
+  it('rolls back both records on departure during promotion', async () => {
+    const source = await seedAction()
+    const original = await db.minutes.get(source.minuteId)
+    await expect(
+      changeAction(db, source, 'promote', vi.fn().mockReturnValueOnce(true).mockReturnValue(false)),
+    ).rejects.toThrow('expired')
+    expect(await db.tasks.count()).toBe(0)
+    expect(await db.minutes.get(source.minuteId)).toEqual(original)
+  })
   it.each(['erase', 'expired', 'removed', 'wrong', 'qa', 'unfinished'])('rejects %s promotions', async (kind) => {
     const source = await seedAction()
     if (kind === 'erase') await db.deletion.put({ scope: 'all', id: 'retry' })
@@ -882,9 +891,9 @@ it('validates task text, dates and category and rejects expired writes atomicall
 })
 it('cleans controls on promotion without changing the original or splitting emoji', async () => {
   await db.sessions.add({ ...session('a', 0), endedAt: 10 })
-  const text = '確認\u200e\n👩‍💻\u0001'
+  const text = '確認\u200e\n👩‍💻 \u0001 A\u0085B'
   const minuteId = (await db.minutes.add({ sessionId: 'a', text, answer: '', at: 5, kind: 'todo' }))!
   expect(await changeAction(db, { sessionId: 'a', minuteId, revision: 0 }, 'promote', () => true)).toBe('saved')
-  expect((await db.tasks.toArray())[0]?.title).toBe('確認 👩‍💻')
+  expect((await db.tasks.toArray())[0]?.title).toBe('確認 👩‍💻 A B')
   expect((await db.minutes.get(minuteId))?.text).toBe(text)
 })

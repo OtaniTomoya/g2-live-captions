@@ -27,12 +27,15 @@ const transitions: Record<Status, Partial<Record<Operation, Status>>> = {
   dismissed: { restore: 'open' },
   dismissedDone: { restore: 'done' },
 }
-export type Result = 'changed' | 'invalid' | 'saved'
+export class TaskExpired extends Error {}
+export type Result = 'expired' | 'changed' | 'invalid' | 'saved'
 function write(db: AppDB, active: () => boolean, run: () => Promise<Result>): Promise<Result> {
   return db.transaction('rw', [db.tasks, db.minutes, db.sessions, db.deletion], async () => {
-    if ((await db.deletion.get('all')) || !active()) return 'changed'
+    const deleting = await db.deletion.get('all')
+    if (!active()) return 'expired'
+    if (deleting) return 'changed'
     const result = await run()
-    if (!active()) throw new Error('expired')
+    if (!active()) throw new TaskExpired('expired')
     return result
   })
 }
@@ -69,7 +72,10 @@ export function changeAction(db: AppDB, source: Source, op: Operation | 'promote
     const current = row.status ?? 'open'
     if (op === 'promote') {
       const fields = taskFields.safeParse({
-        title: row.text.replace(/\s+/gu, ' ').replace(/[\p{Cc}\p{Bidi_Control}]/gu, ''),
+        title: row.text
+          .replace(/[\s\u0085]/gu, ' ')
+          .replace(/[\p{Cc}\p{Bidi_Control}]/gu, '')
+          .replace(/ +/gu, ' '),
         category: '個人',
         urgent: false,
         due: null,
