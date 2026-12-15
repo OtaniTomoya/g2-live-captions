@@ -153,7 +153,8 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
     signal.throwIfAborted()
   }
   await check()
-  await reconcile(db).catch(() => {
+  await reconcile(db).catch(async () => {
+    await check()
     throw new RetentionCheckFailed()
   })
   await check()

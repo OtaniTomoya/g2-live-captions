@@ -101,7 +101,11 @@ export function RetentionPage() {
         if (days !== 0) return
         const cleared = await resetInvalidPolicy(db, active)
         if (active()) {
-          if (cleared) overlays.toast('保存期間を無期限に戻しました。')
+          overlays.toast(
+            cleared
+              ? '保存期間を無期限に戻しました。'
+              : '設定は変更していません。自動削除を止めるには「無期限」を選んでください。',
+          )
           fail(false)
           set(undefined)
           retry(version + 1)

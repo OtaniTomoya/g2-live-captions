@@ -440,3 +440,13 @@ it('explains retention failures before exposing history and recovers on retry', 
   await click($('[data-testid=history-submit]'))
   await vi.waitFor(() => expect(top().textContent).toContain('木曜'))
 })
+it('keeps the deletion guard when erase starts during the retention check', async () => {
+  const { db } = await enter()
+  await db.retention.put({ id: 'local', days: 30, revision: crypto.randomUUID(), pending: [], checked: Date.now() })
+  await db.deletion.put({ scope: 'all', id: 'erase' })
+  vi.spyOn(db.deletion, 'get').mockResolvedValueOnce(undefined)
+  await click($('[data-testid=history-submit]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('履歴を読み込めません'))
+  expect(top().textContent).not.toContain('保存期間を確認できない')
+  expect(top().textContent).not.toContain('木曜')
+})

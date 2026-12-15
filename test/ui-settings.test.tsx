@@ -1651,4 +1651,5 @@ it('resets only an invalid retention policy and preserves a concurrent valid rep
   await click($('[data-testid=retention-reset]'))
   await vi.waitFor(() => expect($('[data-period="30"]').textContent).toContain('設定中'))
   expect(await h.db.retention.get('local')).toEqual(valid)
+  expect(h.overlays.toasts.at(-1)?.message).toContain('設定は変更していません')
 })
