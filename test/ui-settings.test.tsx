@@ -1542,3 +1542,114 @@ it('distinguishes same-label models and reopens small decimal prices for editing
   expect.soft(top().textContent).toContain('接続先2')
   expect(disabled($('[data-testid="save-price"]'))).toBe(false)
 })
+
+it('confirms retention, keeps conversations during grace and cancels scheduled removal', async () => {
+  const h = await harness()
+  await createSession(h.db, {
+    id: 'old',
+    modeId: 'conversation',
+    modeName: '会話',
+    startedAt: 1,
+    endedAt: null,
+    lastActiveAt: 1,
+    state: {
+      cueState: 'on',
+      cuePausedUntil: null,
+      summary: '',
+      summarizedThrough: 0,
+      recordingDesired: false,
+      lastRecapAt: null,
+      prepNote: '',
+    },
+    gaps: [],
+    llmCalls: 0,
+    costUsd: 0,
+  })
+  await appendSegments(h.db, [{ sessionId: 'old', at: 2, text: '確認', speaker: 'self' }], 2)
+  await h.db.sessions.update('old', { endedAt: 3 })
+  h.env.nav.selectTab('settings')
+  await settle()
+  await click($('[data-testid=nav-retention]'))
+  await vi.waitFor(() => expect($('[data-period="0"]').textContent).toContain('設定中'))
+  h.overlays.confirmAnswers.push(false, true)
+  await click($('[data-period="30"]'))
+  await vi.waitFor(() => expect(h.overlays.confirmMessages.at(-1)).toContain('1件'))
+  expect(await h.db.retention.count()).toBe(0)
+  await click($('[data-period="30"]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('削除予定　1件'))
+  expect(h.overlays.toasts.map((t) => t.message).filter((m) => /7日後|保存期間を設定/.test(m))).toHaveLength(1)
+  expect(await h.db.sessions.get('old')).toBeDefined()
+  await click($('[data-period="0"]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('削除予定　0件'))
+  expect(await h.db.retention.get('local')).toBeUndefined()
+})
+it('refreshes retention on returning to the foreground and reports a storage failure without details', async () => {
+  const h = await harness()
+  await settle()
+  const get = vi.spyOn(h.db.retention, 'get').mockRejectedValueOnce(new Error('secret detail'))
+  window.dispatchEvent(new Event('pageshow'))
+  await vi.waitFor(() => expect(h.overlays.toasts.at(-1)?.message).toContain('保存期間を確認できません'))
+  expect(h.overlays.toasts.at(-1)?.message).not.toContain('secret')
+  get.mockClear()
+  document.dispatchEvent(new Event('visibilitychange'))
+  await vi.waitFor(() => expect(get).toHaveBeenCalledWith('local'))
+  get.mockRestore()
+})
+it('lets the owner disable retention after a failed sweep without retrying it on page entry', async () => {
+  const h = await harness()
+  await settle()
+  await h.db.retention.put({ id: 'local', days: 30, revision: crypto.randomUUID(), pending: [], checked: Date.now() })
+  const write = vi.spyOn(h.db.retention, 'put').mockRejectedValue(new Error('disk'))
+  window.dispatchEvent(new Event('pageshow'))
+  await vi.waitFor(() => expect(h.overlays.toasts.at(-1)?.message).toContain('保存期間を確認できません'))
+  h.env.nav.selectTab('settings')
+  await settle()
+  await click($('[data-testid=nav-retention]'))
+  await vi.waitFor(() => expect($('[data-period="30"]').textContent).toContain('設定中'))
+  expect(write).toHaveBeenCalledTimes(1)
+  await click($('[data-period="0"]'))
+  await vi.waitFor(() => expect($('[data-period="0"]').textContent).toContain('設定中'))
+  write.mockRestore()
+})
+it('allows cancellation of retention even if reading scheduled conversations fails', async () => {
+  const h = await harness()
+  await settle()
+  await h.db.retention.put({ id: 'local', days: 30, revision: crypto.randomUUID(), pending: [], checked: Date.now() })
+  h.env.nav.selectTab('settings')
+  await settle()
+  const read = vi.spyOn(h.db.sessions, 'where').mockImplementation(() => {
+    throw new Error('disk')
+  })
+  try {
+    await click($('[data-testid=nav-retention]'))
+    await vi.waitFor(() => expect(top().textContent).toContain('削除予定を読み込めません'))
+    await click($('[data-period="0"]'))
+    await vi.waitFor(() => expect($('[data-period="0"]').textContent).toContain('設定中'))
+  } finally {
+    read.mockRestore()
+  }
+})
+
+it('resets only an invalid retention policy and preserves a concurrent valid replacement', async () => {
+  const h = await harness()
+  await settle()
+  const corrupt = { id: 'local' as const, days: 30 as const, revision: 'bad', checked: 1, pending: [] }
+  await h.db.retention.put(corrupt)
+  await h.db.folders.add({ id: 'keep', name: '仕事', key: '仕事' })
+  h.env.nav.selectTab('settings')
+  await settle()
+  await click($('[data-testid=nav-retention]'))
+  await vi.waitFor(() => expect($('[data-testid=retention-reset]')).toBeTruthy())
+  await click($('[data-testid=retention-reset]'))
+  await vi.waitFor(() => expect($('[data-period="0"]').textContent).toContain('設定中'))
+  expect(await h.db.retention.count()).toBe(0)
+  expect(await h.db.folders.count()).toBe(1)
+  await h.db.retention.put(corrupt)
+  await vi.waitFor(() => expect($('[data-testid=retention-reset]')).toBeTruthy())
+  const valid = { ...corrupt, revision: crypto.randomUUID() }
+  await h.db.retention.put(valid)
+  await click($('[data-testid=retention-reset]'))
+  await vi.waitFor(() => expect($('[data-period="30"]').textContent).toContain('設定中'))
+  expect(await h.db.retention.get('local')).toEqual(valid)
+  expect(h.overlays.toasts.at(-1)?.message).toContain('設定は変更していません')
+})

@@ -75,6 +75,7 @@ module.
 - `src/documents.ts`, `src/document-worker.ts` render §24 exports, `src/document-modules.d.ts` and `vite.config.ts` provide lazy font coverage. `public/NotoSansJP-LICENSE.txt` ships with the app. `test/documents.test.ts` checks generation.
 - `src/tasks.ts` saved action and task transactions, `src/ui/tasks.tsx` shared controls, due dates, task list and foreground recovery of interrupted write notices (§26, mounted by the app shell).
 - `src/transcript/cleanup.ts` and `src/ui/cleanup.tsx` local transcript cleanup (§30), fixtures in `test/cleanup-cases.json`, tests in `test/cleanup.test.ts` and `test/ui-session.test.tsx`.
+- `src/retention.ts` Dexie retention and expiry, `src/ui/retention.tsx` scheduling and policy settings (§31).
 - `src/ui/transcript-edit.tsx` saved participant and speech drafts (§25), persisted atomically in `src/db.ts`.
 
 ## Commands

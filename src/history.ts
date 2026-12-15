@@ -2,6 +2,7 @@ import Dexie, { type EntityTable } from 'dexie'
 import { RECAP_MARK } from './cues/prompts'
 import type { AppDB, CueRow, MinuteRow, SegmentRow, SessionRow } from './db'
 import { participantLabel } from './db'
+import { reconcile } from './retention'
 import { statusText, type TaskRow } from './tasks'
 
 type Source = Pick<
@@ -138,6 +139,7 @@ function nearby(a: SegmentRow, b: SegmentRow, s: SessionRow) {
 
 export const eligibleSpeech = (h: Passage) =>
   h.kind === 'speech' && !h.inferred && h.score >= 0.95 && !h.source.saveIncomplete
+export class RetentionCheckFailed extends Error {}
 export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
   const hits: Passage[] = []
   const candidates: Passage[] = []
@@ -150,6 +152,11 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
     if (await db.deletion.get('all')) throw new Error('deleting')
     signal.throwIfAborted()
   }
+  await check()
+  await reconcile(db).catch(async () => {
+    await check()
+    throw new RetentionCheckFailed()
+  })
   await check()
   function rankHit(hit: Passage) {
     hits.push(hit)

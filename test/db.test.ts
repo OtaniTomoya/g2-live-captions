@@ -1048,3 +1048,182 @@ it('recovers from aborted v6 upgrade with v5 folder, minute and task links intac
   expect((await db.tasks.get('linked'))?.minuteId).toBe(1)
   expect(await db.recaps.count()).toBe(0)
 })
+
+import { currentSources, lookup } from '../src/history'
+import { grace, readPolicy, reconcile } from '../src/retention'
+
+describe('retention', () => {
+  const day = 86400000,
+    now = day * 100
+  const enable = { days: 30 as const, revision: undefined, active: () => true }
+  const tick = (time: number) => reconcile(db, undefined, () => time)
+  beforeEach(async () => {
+    await db.sessions.bulkAdd([
+      { ...session('old', 1), endedAt: now - 30 * day },
+      { ...session('new', 1), endedAt: now - 30 * day + 1 },
+      session('live', 1),
+    ])
+    await db.segments.add({ sessionId: 'old', at: 2, text: '見積書', speaker: 'self' })
+    await db.tasks.bulkAdd(
+      ['independent', 'linked'].map((id) => ({
+        id,
+        ...(id === 'linked' ? { sessionId: 'old' } : {}),
+        title: '見積書',
+        createdAt: 1,
+        revision: 1,
+        category: '仕事' as const,
+        urgent: false,
+        due: null,
+        status: 'done' as const,
+      })),
+    )
+  })
+  it('is off by default, protects live sessions and atomically expires at the boundary across reopen', async () => {
+    await tick(now + grace)
+    expect(await readPolicy(db)).toBeUndefined()
+    await reconcile(db, enable, () => now)
+    expect((await readPolicy(db))?.pending.map((p) => p.id)).toEqual(['old'])
+    await tick(now + grace - 1)
+    expect(await db.sessions.count()).toBe(3)
+    db.close()
+    await db.open()
+    await Promise.all([tick(now + grace), tick(now + grace)])
+    expect(await db.sessions.toCollection().primaryKeys()).toEqual(['live', 'new'])
+    expect(await db.segments.count()).toBe(0)
+    expect(await db.tasks.toCollection().primaryKeys()).toEqual(['independent'])
+  })
+  it('excludes open tasks and restarts grace when no longer protected', async () => {
+    await reconcile(db, enable, () => now)
+    await db.tasks.update('linked', { status: 'open' })
+    await tick(now + grace)
+    expect(await db.sessions.get('old')).toBeDefined()
+    await db.tasks.update('linked', { status: 'done' })
+    await tick(now + grace + 1)
+    expect((await readPolicy(db))?.pending.find((p) => p.id === 'old')?.since).toBe(now + grace + 1)
+  })
+  it('cancels and rejects stale confirmations and an expired screen during commit', async () => {
+    await reconcile(db, enable, () => now)
+    const revision = (await readPolicy(db))?.revision
+    await expect(reconcile(db, enable)).rejects.toThrow('expired')
+    let n = 0
+    await expect(reconcile(db, { days: 0, revision, active: () => ++n === 1 })).rejects.toThrow('expired')
+    expect((await readPolicy(db))?.days).toBe(30)
+    await reconcile(db, { days: 0, revision, active: () => true })
+    await tick(now + grace)
+    expect(await db.sessions.count()).toBe(3)
+    expect(await readPolicy(db)).toBeUndefined()
+    await db.deletion.add({ scope: 'all', id: 'delete' })
+    await expect(reconcile(db, enable)).rejects.toThrow('deleting')
+    await deleteAllData(db, [], 'delete')
+    expect(await readPolicy(db)).toBeUndefined()
+  })
+
+  it('retention grants one extra grace after a long gap without postponing forever', async () => {
+    await reconcile(db, enable, () => now)
+    await tick(now + 8 * day)
+    expect((await readPolicy(db))?.pending.find((p) => p.id === 'old')?.since).toBe(now + 8 * day)
+    await tick(now + 16 * day)
+    expect(await db.sessions.get('old')).toBeUndefined()
+  })
+  it('retention does not immediately expire after a six day forward clock adjustment', async () => {
+    await reconcile(db, enable, () => now)
+    await tick(now + day)
+    await tick(now + 2 * day)
+    await tick(now + 8 * day)
+    expect(await db.sessions.get('old')).toBeDefined()
+    expect((await readPolicy(db))?.pending.find((p) => p.id === 'old')?.since).toBe(now + 8 * day)
+  })
+  it('resets on time jumps and rolls back cascading deletes on failure', async () => {
+    await reconcile(db, enable, () => now)
+    const later = now + 365 * day
+    await tick(later)
+    expect((await readPolicy(db))?.pending[0]?.since).toBe(later)
+    await tick(later - day)
+    expect((await readPolicy(db))?.pending[0]?.since).toBe(later - day)
+    await tick(later - day + grace - 1)
+    const fail = vi.spyOn(db.retention, 'put').mockRejectedValueOnce(new Error('failure'))
+    await expect(tick(later - day + grace)).rejects.toThrow('failure')
+    fail.mockRestore()
+    expect(await db.sessions.count()).toBe(3)
+    expect(await db.tasks.count()).toBe(2)
+    expect(await db.segments.count()).toBe(1)
+  })
+  it('expires before lookup and invalidates previous hits', async () => {
+    const search = () => lookup(db, '見積書', new AbortController().signal)
+    const hits = (await search()).hits.filter((h) => h.kind === 'speech')
+    expect(hits.length).toBe(1)
+    const start = Date.now() - grace
+    await reconcile(db, enable, () => start)
+    await tick(start + grace - 1000)
+    expect((await search()).hits.some((h) => h.kind === 'speech')).toBe(false)
+    expect(await currentSources(db, hits)).toEqual([])
+  })
+})
+it('keeps existing v6 data and unlimited retention after interrupted upgrade', async () => {
+  const old = new Dexie(db.name)
+  old.version(6).stores({ sessions: 'id,startedAt,endedAt,modeId,folderId', recaps: 'sessionId' })
+  await old.table('sessions').add({ ...session('s', 0), endedAt: 1 })
+  await old.table('recaps').add({ sessionId: 's', generation: 'old' })
+  old.close()
+  const interrupted = new AppDB(db.name)
+  interrupted.version(7).upgrade((tx) => tx.abort())
+  await expect(interrupted.open()).rejects.toThrow()
+  interrupted.close()
+  await db.open()
+  await reconcile(db)
+  expect(await readPolicy(db)).toBeUndefined()
+  expect(await db.sessions.count()).toBe(1)
+  expect((await db.recaps.get('s'))?.generation).toBe('old')
+})
+describe('retention safeguards', () => {
+  const day = 86400000,
+    at = 100 * day
+  const enable = { days: 30 as const, revision: undefined, active: () => true }
+  it('counts from the later timestamp after a clock reversal during recording', async () => {
+    await db.sessions.add({ ...session('s', at), endedAt: at - day })
+    await reconcile(db, enable, () => at + 29 * day)
+    expect((await readPolicy(db))?.pending).toHaveLength(0)
+    await reconcile(db, undefined, () => at + 30 * day)
+    expect((await readPolicy(db))?.pending).toHaveLength(1)
+  })
+  it('restarts grace after promoting or reopening and completing between scans', async () => {
+    await db.sessions.add({ ...session('s', 1), endedAt: 2 })
+    const minuteId = await db.minutes.add({ sessionId: 's', kind: 'todo', at: 2, text: '連絡', answer: '' })
+    await reconcile(db, enable, () => at)
+    if (!minuteId) throw new Error('missing minute')
+    await changeAction(db, { sessionId: 's', minuteId, revision: 0 }, 'promote', () => true)
+    for (const now of [at + grace, at + 2 * grace]) {
+      const task = (await db.tasks.toArray())[0]!
+      if (task.status === 'done') await changeTask(db, task, 'reopen', () => true)
+      expect((await readPolicy(db))?.pending).toEqual([])
+      await changeTask(db, (await db.tasks.toArray())[0]!, 'done', () => true)
+      await reconcile(db, undefined, () => now)
+      expect((await readPolicy(db))?.pending[0]?.since).toBe(now)
+    }
+  })
+  it('clears scheduled removals on extension from a second handle', async () => {
+    await db.sessions.add({ ...session('s', 1), endedAt: at - 45 * day })
+    await reconcile(db, enable, () => at)
+    const other = new AppDB(db.name)
+    try {
+      await reconcile(other, { ...enable, days: 90, revision: (await readPolicy(other))?.revision }, () => at)
+      await reconcile(db, undefined, () => at + grace)
+      expect((await readPolicy(db))?.pending).toEqual([])
+      expect(await db.sessions.count()).toBe(1)
+    } finally {
+      other.close()
+    }
+  })
+})
+it('reserves the retention extension after a minor clock reversal before the deadline', async () => {
+  const day = 86400000,
+    start = Date.now()
+  await db.sessions.add({ ...session('s', 1), endedAt: 2 })
+  await reconcile(db, { days: 30, revision: undefined, active: () => true }, () => start)
+  await reconcile(db, undefined, () => start + day)
+  await reconcile(db, undefined, () => start + day - 3600000)
+  expect((await readPolicy(db))?.pending[0]).toEqual({ id: 's', end: 2, since: start })
+  await reconcile(db, undefined, () => start + 10 * day)
+  expect((await readPolicy(db))?.pending[0]?.extended).toBe(true)
+  expect(await db.sessions.count()).toBe(1)
+})

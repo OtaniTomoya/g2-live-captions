@@ -1348,6 +1348,57 @@ describe('session export (SPEC §11, Q14)', () => {
     await click(byText('候補を閉じる', 'ion-item'))
     expect(disabled($('[data-testid=save-transcript]'))).toBe(false)
   })
+
+  it('defers retention while editing a completed linked task from Home alone', async () => {
+    const { reconcile, grace } = await import('../src/retention')
+    const h = await savedConversation()
+    await h.db.tasks.add({
+      id: 'linked',
+      sessionId: 's1',
+      title: '完了',
+      createdAt: 1,
+      revision: 1,
+      category: '仕事',
+      urgent: false,
+      due: null,
+      status: 'done',
+    })
+    const at = Date.now() - grace
+    await reconcile(h.db, { days: 30, revision: undefined, active: () => true }, () => at)
+    await reconcile(h.db, undefined, () => at + grace - 1)
+    h.env.nav.selectTab('home')
+    await settle()
+    await click($('[data-testid=tasks]'))
+    await ion($('[data-testid=task-filter]'), 'ionChange', { value: 'all' })
+    await vi.waitFor(() => expect($('[data-testid=edit-task]')).toBeTruthy())
+    await click($('[data-testid=edit-task]'))
+    await reconcile(h.db, undefined, () => at + grace)
+    expect(await h.db.sessions.get('s1')).toBeDefined()
+    expect(await h.db.tasks.count()).toBe(1)
+    await click(byText('キャンセル', 'ion-button'))
+    await reconcile(h.db, undefined, () => at + grace)
+    expect(await h.db.sessions.get('s1')).toBeUndefined()
+    expect(await h.db.tasks.count()).toBe(0)
+  })
+  it('defers retention while the conversation or its editor is open', async () => {
+    const { reconcile, grace } = await import('../src/retention')
+    const h = await editor()
+    const at = Date.now() - grace
+    await reconcile(h.db, { days: 30, revision: undefined, active: () => true }, () => at)
+    await reconcile(h.db, undefined, () => at + grace - 1)
+    const check = () => reconcile(h.db, undefined, () => at + grace)
+    await check()
+    expect(await h.db.sessions.get('s1')).toBeDefined()
+    h.env.nav.pop()
+    await settle()
+    await vi.waitFor(() => expect(top().textContent).toContain('自動削除を保留'))
+    await check()
+    expect(await h.db.sessions.get('s1')).toBeDefined()
+    h.env.nav.pop()
+    await settle()
+    await check()
+    expect(await h.db.sessions.get('s1')).toBeUndefined()
+  })
   it('undoes reviewed cleanup without losing subsequent typing or assignments', async () => {
     const h = await editor()
     await input($('[data-text="0"]'), 'えっと、木曜です。')
