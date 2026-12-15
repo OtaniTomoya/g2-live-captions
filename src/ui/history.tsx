@@ -143,7 +143,7 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
                     {s.endedAt === null && <p>終了前の記録</p>}
                     {s.saveIncomplete && <p>保存できなかった記録があります</p>}
                     {s.endMinutesLimited && <p>議事録に抜けがあります</p>}
-                    {gaps > 0 && <p>録音の中断があります</p>}
+                    {gaps.length > 0 && <p>録音の中断があります</p>}
                     {before && <p>直前の発言 ・ {before}</p>}
                     <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{text}</div>
                     {after && <p>直後の発言 ・ {after}</p>}

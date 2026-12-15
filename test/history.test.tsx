@@ -321,3 +321,19 @@ it('does not promote separate numeric statements into a date', async () => {
   ])
   expect((await find('12日')).map((h) => h.source.id)).toEqual(['A'])
 })
+it('normalizes mixed-script spaces and invalidates when gap history rolls over', async () => {
+  const { find, db } = await corpus()
+  const gaps = Array.from({ length: 100 }, (_, from) => ({ from, to: from + 1 }))
+  await db.sessions.update('D', { gaps })
+  await db.segments.add({ sessionId: 'D', speaker: 'self', at: 900, text: 'Ａ 案、会議 Ｂ、時々 会う、〇 〇、㐀 町' })
+  for (const q of ['A案', '会議B', '時々会う', '〇〇', '㐀町']) expect((await find(q))[0]?.source.id, q).toBe('D')
+  const hits = await find('Ａ案')
+  await db.sessions.update('D', { gaps: [...gaps.slice(1), { from: 910, to: 920 }] })
+  expect(await currentSources(db, hits)).toEqual([])
+})
+it('returns the unchanged source even when normalization changes its length', async () => {
+  const { find, db } = await corpus()
+  const text = 'ｶﾞｲﾄﾞ ABC123'
+  await db.segments.add({ sessionId: 'D', speaker: 'self', at: 1, text })
+  for (const q of ['abc123', 'ＡＢＣ１２３']) expect((await find(q))[0]?.text).toBe(text)
+})

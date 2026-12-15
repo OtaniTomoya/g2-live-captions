@@ -8,7 +8,7 @@ type Source = Pick<
 >
 export interface Passage {
   source: Source
-  gaps: number
+  gaps: string
   at: number
   label: string
   text: string
@@ -24,7 +24,11 @@ const normalize = (s: string) =>
     .normalize('NFKC')
     .toLowerCase()
     .replace(/\s+/gu, ' ')
-    .replace(/([ぁ-ヿ一-鿿]) (?=[ぁ-ヿ一-鿿])/gu, '$1')
+    .replace(
+      /([\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}]) (?=[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}a-z0-9])/gu,
+      '$1',
+    )
+    .replace(/([a-z0-9]) (?=[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}])/gu, '$1')
 const summaryParts = (s: SessionRow) => s.state.summary.split(`\n${RECAP_MARK}\n`)
 
 const skip = new Set(
@@ -136,6 +140,7 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
         ...(saveIncomplete ? { saveIncomplete } : {}),
         ...(endMinutesLimited ? { endMinutesLimited } : {}),
       }
+      const gapKey = s.gaps.length ? JSON.stringify(s.gaps) : ''
       function add(
         kind: Passage['kind'],
         label: string,
@@ -146,7 +151,7 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
         context: Pick<Passage, 'before' | 'after'> = {},
       ) {
         if (!rank) return
-        hits.push({ gaps: s.gaps.length, source, kind, label, at, text, ids, score: rank, ...context })
+        hits.push({ gaps: gapKey, source, kind, label, at, text, ids, score: rank, ...context })
         hits.sort(
           (a, b) => b.score - a.score || Number(b.kind === 'speech') - Number(a.kind === 'speech') || b.at - a.at,
         )
@@ -225,7 +230,7 @@ export async function currentSources(db: AppDB, hits: Passage[]) {
     const s = sessions[ids.indexOf(h.source.id)]
     return (
       s &&
-      s.gaps.length === h.gaps &&
+      (s.gaps.length ? JSON.stringify(s.gaps) : '') === h.gaps &&
       s.title === h.source.title &&
       s.endedAt === h.source.endedAt &&
       !!s.saveIncomplete === !!h.source.saveIncomplete &&
