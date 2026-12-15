@@ -410,10 +410,14 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
     const rate = priceFor(settings, r)
     let amount: number | null = null
     let standardTier = true
-    function observeTier(raw: unknown) {
+    let awaitingTier = false
+    function observeTier(raw: unknown, terminal = false) {
       if (raw && typeof raw === 'object' && 'service_tier' in raw) {
         const tier = raw.service_tier
-        if (tier != null && tier !== 'default' && tier !== 'standard') standardTier = false
+        if (tier === 'auto') awaitingTier = true
+        else if (tier === 'default' || tier === 'standard') {
+          if (terminal) awaitingTier = false
+        } else if (tier != null) standardTier = false
       }
     }
     const report = (raw: unknown) => {
@@ -500,7 +504,7 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
           signal,
           (ev) => {
             amount = null
-            if ('response' in ev) observeTier(ev.response)
+            if ('response' in ev) observeTier(ev.response, ev.type === 'response.completed')
             if (ev.type === 'response.output_text.delta') return ev.delta
             if (ev.type === 'error' || ev.type === 'response.failed') throw new LlmError('server')
             // Only terminal items have a final status. Added items can still be in progress.
@@ -572,7 +576,7 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
         signal,
         (c) => {
           amount = null
-          observeTier(c)
+          observeTier(c, c.usage != null)
           if (c.usage != null && (c.choices.length === 0 || c.choices[0]?.finish_reason === 'stop')) report(c)
           const choice = c.choices[0]
           if (
@@ -590,7 +594,7 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
     } finally {
       timers.clearTimeout(timer)
       // Accounting cannot fail or delay a reply. An unsettled reservation remains visibly unpriced.
-      if ((standardTier || rate?.manual) && amount !== null && call.receipt?.settle)
+      if (((standardTier && !awaitingTier) || rate?.manual) && amount !== null && call.receipt?.settle)
         void call.receipt.settle(amount).catch(() => {})
     }
   }

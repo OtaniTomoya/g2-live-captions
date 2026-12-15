@@ -261,7 +261,6 @@ export async function finalizeSession(
     const schedule = pendingMinutes && validCallCount(s.llmCalls) && s.llmCalls < pendingMinutes.sessionCap
     await db.sessions.update(id, {
       endedAt: at,
-
       ...(schedule && pendingMinutes.limited ? { endMinutesLimited: true } : {}),
     })
     return schedule ? 'savedWithMinutesJob' : 'saved'

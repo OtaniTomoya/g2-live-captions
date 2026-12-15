@@ -135,12 +135,13 @@ export function fmtCost(usd: number | null): string {
   return `$${usd.toFixed(2)}`
 }
 
-export function fmtEstimate(row: SessionRow | UsageRow, labeled = false) {
+export function fmtEstimate(row: SessionRow | UsageRow, labeled = false, count?: string) {
   const partial = partialEstimate(row)
-  if (partial) return `判明分 ${fmtCost(partial.usd)}（${labeled ? '' : '概算・'}不明${partial.missing}件）`
-  return row.costUsd !== null && Number.isFinite(row.costUsd) && row.costUsd > 0
-    ? fmtCost(row.costUsd) + (labeled ? '' : '（概算）')
-    : '確認できません'
+  const usd = partial?.usd ?? row.costUsd
+  const known = usd !== null && Number.isFinite(usd) && usd > 0
+  const value = known ? (partial ? '判明分 ' : '') + fmtCost(usd) : '確認できません'
+  const details = [!labeled && known ? '概算' : '', partial ? `不明${partial.missing}件` : '', count].filter(Boolean)
+  return details.length ? `${value}（${details.join('・')}）` : value
 }
 
 export const cueTag = (c: Pick<CueRow, 'label'>): string => `［${c.label}］`

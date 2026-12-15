@@ -874,9 +874,15 @@ export function SessionDetailPage({ id }: { id: string }) {
         <ion-item>
           <ion-label>AI費用（概算）</ion-label>
           <ion-note slot="end" data-testid="session-cost">
-            {fmtEstimate(s, true)}（{s.estimate?.end ? '会話中' : ''}
-            {validCallCount(s.llmCalls) ? `${s.llmCalls}回` : '回数不明'}
-            {s.estimate?.end ? '・終了後1回' : ''}）
+            {fmtEstimate(
+              s,
+              true,
+              validCallCount(s.llmCalls)
+                ? s.estimate?.end
+                  ? `会話中${s.llmCalls}回・終了後1回`
+                  : `${s.llmCalls}回`
+                : '回数不明',
+            )}
           </ion-note>
         </ion-item>
       </ion-list>

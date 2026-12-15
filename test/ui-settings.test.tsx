@@ -1409,7 +1409,9 @@ describe('session cues in detail', () => {
     await settle()
     expect($('[data-testid="session-cost"]').textContent).toBe('$0.03（3回）')
     await takeDailyCall(h.db, Date.now, () => 9, undefined, { endSessionId: 's2', receipt: {} })
-    await vi.waitFor(() => expect($('[data-testid="session-cost"]').textContent).toContain('会話中3回・終了後1回'))
+    await vi.waitFor(() =>
+      expect($('[data-testid="session-cost"]').textContent).toContain('不明1件・会話中3回・終了後1回'),
+    )
     await ion($('ion-segment'), 'ionChange', { value: 'cues' })
     const cues = $('[data-testid="detail-cues"]').textContent ?? ''
     expect(cues).toContain('［回答］')
