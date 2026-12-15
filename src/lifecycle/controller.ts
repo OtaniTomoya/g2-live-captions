@@ -609,7 +609,9 @@ export class LifecycleController implements AppController {
     this.lens.setStatus(
       this.draftNotice?.text ??
         (this.run?.followup?.busy && this.run.phase === 'live' && (!status || status.text === STATUS_TEXT.listening)
-          ? [status?.text, '下書きを作成中'].filter(Boolean).join('　')
+          ? status
+            ? STATUS_TEXT.draftListening
+            : STATUS_TEXT.draftBusy
           : (status?.text ?? (saving ? glassesRefusal(REFUSAL.micSaving) : null))),
       blocked ? 'blocked' : limited ? 'limited' : null,
     )
@@ -1894,12 +1896,12 @@ export class LifecycleController implements AppController {
       this.changed()
     }
     const draft = run.followup?.draft
-    const refuse = (message: string) => {
+    const refuse = (message: string, notice: string = STATUS_TEXT.draftRefused) => {
       if (!run.followup?.busy) {
         run.followup = { busy: false, message, spent: 0, total: 0, draft }
         this.changed()
       }
-      show(message)
+      show(notice)
     }
     if (this.drafting || this.startHolds) return refuse('作成中の処理があります。')
     const visible = () => fromGlasses || !globalThis.document?.hidden
@@ -1911,10 +1913,11 @@ export class LifecycleController implements AppController {
       return refuse(over ? '直近の発言が長いため、次の発言後にお試しください。' : '新しい確定発言がありません。')
     }
     if (!regenerate && draft && draft.through === rows.at(-1)?.at) {
-      show('作成済みです。スマホで確認')
+      show(STATUS_TEXT.draftReady)
       return
     }
-    if (draft?.edited && (fromGlasses || !regenerate)) return refuse('編集済みです。スマホで作り直してください。')
+    if (draft?.edited && (fromGlasses || !regenerate))
+      return refuse('編集済みです。スマホで作り直してください。', STATUS_TEXT.draftEdited)
     const job = new AbortController()
     this.clearDraftNotice()
     this.liveJob = job
@@ -1947,7 +1950,14 @@ export class LifecycleController implements AppController {
       )
       if (this.run !== run || this.disposed) return
       run.followup = { ...result, draft: result.draft ?? draft }
-      if (run.phase === 'live') show(result.draft ? '仮の下書きができました。スマホで確認' : result.message)
+      if (run.phase === 'live')
+        show(
+          result.draft
+            ? STATUS_TEXT.draftReady
+            : job.signal.aborted
+              ? STATUS_TEXT.draftStopped
+              : STATUS_TEXT.draftFailed,
+        )
       else this.changed()
     } finally {
       globalThis.window?.removeEventListener('pagehide', stop)
