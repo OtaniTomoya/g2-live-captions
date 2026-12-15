@@ -57,10 +57,12 @@ describe('retained sources', () => {
     const { find, db } = await corpus()
     await db.sessions.update('B', { gaps: [{ from: 202, to: 209 }] })
     expect((await find('青空展'))[0]?.ids).toHaveLength(1)
+    expect((await find('青空展'))[0]?.after).toBeUndefined()
     await db.sessions.update('B', { gaps: [] })
     await db.segments.update(3, { speaker: 'self' })
     const hits = await find('青空展')
     expect(hits[0]?.ids).toHaveLength(1)
+    expect(hits[0]?.after).toBeUndefined()
     await db.deletion.add({ scope: 'all', id: 'pending' })
     expect((await currentSources(db, hits))?.length ?? 0).toBeLessThan(hits.length)
     await expect(find('青空展')).rejects.toThrow()
@@ -297,5 +299,16 @@ it('keeps a joined match only once when both halves scored separately', async ()
   ])
   const hits = await find('海辺 陶芸教室')
   expect(hits).toHaveLength(1)
+  expect(hits[0]?.ids).toHaveLength(2)
+})
+it('finds a split alphanumeric reference without matching a substring in a different reference', async () => {
+  const { find, db } = await corpus()
+  await db.segments.bulkAdd([
+    { sessionId: 'D', at: 1, speaker: 'self', text: '案件番号はＡＢ' },
+    { sessionId: 'D', at: 2, speaker: 'self', text: '12です' },
+    { sessionId: 'A', at: 1000, speaker: 'self', text: '案件番号はAB123です' },
+  ])
+  const hits = await find('AB12')
+  expect(hits.map((h) => h.source.id)).toEqual(['D'])
   expect(hits[0]?.ids).toHaveLength(2)
 })

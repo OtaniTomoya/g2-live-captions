@@ -169,7 +169,11 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
       function emit(row: Final, next?: Final) {
         const rank = score(row.text)
         const pair = next ? `${row.text}\n${next.text}` : ''
-        const combined = next ? score(pair) : 0
+        // Preserve ordinary word boundaries, but also consider an identifier split by STT.
+        let combined = next ? score(pair) : 0
+        if (next && /[a-z0-9]$/iu.test(row.text.normalize('NFKC')) && /^[a-z0-9]/iu.test(next.text.normalize('NFKC'))) {
+          combined = Math.max(combined, score(row.text + next.text))
+        }
         if (next && combined > rank && combined > score(next.text)) {
           add('speech', speaker[row.speaker], row.at, pair, [row.id, next.id], combined)
           covered = true
