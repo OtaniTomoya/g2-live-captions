@@ -169,6 +169,21 @@ describe('LLM transport', () => {
     { choices: [{ delta: { refusal: 'private' }, finish_reason: 'stop' }] },
     { choices: [{ delta: { function_call: {} } }] },
     { choices: [{ delta: { tool_calls: [{}] } }] },
+    { type: 'response.output_item.added', item: { type: 'function_call', status: 'in_progress' } },
+    { type: 'response.output_item.added', item: { type: 'custom_tool_call' } },
+    {
+      type: 'response.output_item.added',
+      item: { type: 'message', status: 'in_progress', content: [{ type: 'refusal' }] },
+    },
+    { type: 'response.completed', response: { output: [{ type: 'mcp_approval_request' }] } },
+    { type: 'response.output_item.added', item: { type: 'message', status: 'incomplete' } },
+    { type: 'response.output_item.added', item: { type: 'mcp_call' } },
+    { type: 'response.output_item.done', item: { type: 'web_search_call' } },
+    { type: 'response.output_item.done', item: { type: 'reasoning', status: 'incomplete' } },
+    ...['failed', 'cancelled', 'canceled', 'aborted'].map((status) => ({
+      type: 'response.output_item.added',
+      item: { type: 'message', status },
+    })),
     { type: 'response.incomplete' },
     { type: 'response.content_part.added', part: { type: 'refusal' } },
     { type: 'response.output_item.done', item: { type: 'function_call' } },
@@ -215,6 +230,8 @@ describe('LLM transport', () => {
               { choices: [] },
             ]
           : [
+              { type: 'response.output_item.added', item: { type: 'reasoning', status: 'in_progress' } },
+              { type: 'response.output_item.done', item: { type: 'provider_metadata' } },
               { type: 'response.in_progress', response: { status: 'in_progress' } },
               { type: 'response.output_item.added', item: { type: 'message', status: 'in_progress' } },
               { type: 'response.output_text.delta', delta: 'AB' },

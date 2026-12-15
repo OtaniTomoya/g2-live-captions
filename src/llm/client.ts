@@ -338,12 +338,14 @@ const INTERRUPTED_EVENTS = new Set([
   'response.custom_tool_call_input.done',
 ])
 
-function unfinishedOutput(item: OpenAI.Responses.ResponseOutputItem) {
-  return (
-    item?.type === 'function_call' ||
-    item?.type === 'custom_tool_call' ||
-    (item?.type === 'message' && (unfinished(item.status) || item.content?.some((part) => part.type === 'refusal')))
-  )
+const INTERRUPTED_STATUSES = new Set(['failed', 'incomplete', 'cancelled', 'canceled', 'aborted'])
+
+function unfinishedOutput(item: OpenAI.Responses.ResponseOutputItem, final: boolean) {
+  // No tools are enabled for these text-only requests.
+  if (item.type.endsWith('_call') || item.type === 'mcp_approval_request') return true
+  if (item.type === 'message' && item.content?.some((part) => part.type === 'refusal')) return true
+  if (!('status' in item)) return false
+  return final ? unfinished(item.status) : item.status != null && INTERRUPTED_STATUSES.has(item.status)
 }
 
 async function consume<T>(
@@ -472,7 +474,8 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
               INTERRUPTED_EVENTS.has(ev.type) ||
               ((ev.type === 'response.content_part.added' || ev.type === 'response.content_part.done') &&
                 ev.part?.type === 'refusal') ||
-              (ev.type === 'response.output_item.done' && unfinishedOutput(ev.item))
+              (ev.type === 'response.output_item.added' && unfinishedOutput(ev.item, false)) ||
+              (ev.type === 'response.output_item.done' && unfinishedOutput(ev.item, true))
             )
               throw new LlmError('invalid')
             if (ev.type === 'response.completed') {
@@ -481,7 +484,7 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
                 unfinished(r?.status) ||
                 r?.incomplete_details != null ||
                 r?.error != null ||
-                r?.output?.some(unfinishedOutput)
+                r?.output?.some((item) => unfinishedOutput(item, true))
               )
                 throw new LlmError('invalid')
             }

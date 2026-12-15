@@ -779,6 +779,29 @@ describe('TranslationEngine', () => {
     wait.resolve('完了')
   })
 
+  it('stop drops only provisional translations, even when the stream ignores abort', async () => {
+    const { e, t, used } = engine()
+    t.replies = ['完了']
+    e.enqueue(unit(1, 'One.'))
+    await settle()
+    const late = deferred()
+    t.stream = async (_call, _signal, show) => {
+      show('途中')
+      await late.promise
+      show('遅い返答')
+      return '遅い返答'
+    }
+    e.enqueue(unit(2, 'Two.'))
+    await settle()
+    expect(e.pairs[1]?.translation).toBe('途中')
+    e.stop()
+    expect(e.pairs[1]).toMatchObject({ state: 'cancelled', source: 'Two.', translation: '' })
+    late.resolve('')
+    await settle()
+    expect(e.pairs.map((p) => p.translation)).toEqual(['完了', ''])
+    expect(used()).toBe(2)
+  })
+
   it('stop aborts in-flight requests and cancels queued pairs; reset clears all', async () => {
     const { e, t } = engine()
     t.replies = [deferred().promise, deferred().promise]
