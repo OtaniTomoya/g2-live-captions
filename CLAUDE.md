@@ -50,6 +50,7 @@ agents.
 Keep this map current: update it in the same PR whenever you add, remove, move or repurpose a file or
 module.
 - `docs/PERSONAL_AGENT.md` personal memory scope (§20), retrieval proposal and evaluation cases.
+- `src/recap.ts`, `src/recap-catalog.json` windowing, evidence and templates, `src/recap-job.ts` daily-only requests, `src/recap-store.ts` publication and actions, `src/ui/recap.tsx` saved recap and mode preferences (§27). `test/recap*` synthetic examples and job tests.
 - `src/main.ts` entry, bridge/storage startup, pending deletion recovery and retry (`test/startup.test.ts`). `src/host.ts` single SDK bridge shared by the main and
   translate controllers (ownership, start-up page vs rebuild).
 - `src/lifecycle/` session controller (start/pause/end, flush, checkpoints, recovery) and lens state.

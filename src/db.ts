@@ -2,6 +2,7 @@ import Dexie, { type EntityTable, liveQuery } from 'dexie'
 import { z } from 'zod'
 import type { ConversationAI } from './config'
 import { BUILTIN_MODES, isCaptionsOnly, type Mode, ModeSchema } from './modes'
+import type { Recap, RecapSettings, SavedPoint } from './recap'
 import type { Status, TaskRow } from './tasks'
 
 /** Local DB (SPEC §3, §10): modes, sessions with checkpoints, transcript, cues, daily usage. */
@@ -84,6 +85,7 @@ export type MinuteKind = 'topic' | 'qa' | 'todo'
 
 /** Live minutes item (SPEC §18): `answer` only for qa ('' = 未回答). */
 export interface MinuteRow {
+  readonly accepted?: { revision: number; sources: SavedPoint['sources'] }
   revision?: number
   status?: Status | undefined
   id?: number
@@ -118,6 +120,8 @@ export function lastAlive(s: Pick<SessionRow, 'lastActiveAt' | 'aliveAt'>): numb
 
 export class AppDB extends Dexie {
   readonly estimateChanges = new EventTarget()
+  recaps!: EntityTable<Recap, 'sessionId'>
+  recapSettings!: EntityTable<RecapSettings, 'id'>
   folders!: EntityTable<Folder, 'id'>
   modes!: EntityTable<Mode, 'id'>
   sessions!: EntityTable<SessionRow, 'id'>
@@ -141,6 +145,7 @@ export class AppDB extends Dexie {
     this.version(3).stores({ deletion: 'scope' })
     this.version(4).stores({ folders: 'id, &key', sessions: 'id, startedAt, endedAt, modeId, folderId' })
     this.version(5).stores({ tasks: 'id,sessionId,&minuteId' })
+    this.version(6).stores({ recaps: 'sessionId', recapSettings: 'id' })
   }
 }
 
@@ -311,16 +316,17 @@ export async function sessionDetail(
   segments: SegmentRow[]
   cues: CueRow[]
   minutes: MinuteRow[]
+  recap?: Recap
   tasks: TaskRow[]
 } | null> {
-  return db.transaction('r', [db.sessions, db.segments, db.cues, db.minutes, db.tasks], async () => {
+  return db.transaction('r', [db.sessions, db.segments, db.cues, db.minutes, db.tasks, db.recaps], async () => {
     const session = await db.sessions.get(id)
     if (!session) return null
     const range = [
       [id, Dexie.minKey],
       [id, Dexie.maxKey],
     ] as const
-    const [segments, cues, minutes, tasks] = await Promise.all([
+    const [segments, cues, minutes, tasks, recap] = await Promise.all([
       db.segments
         .where('[sessionId+at]')
         .between(...range)
@@ -334,8 +340,9 @@ export async function sessionDetail(
         .between(...range)
         .toArray(),
       db.tasks.where('sessionId').equals(id).toArray(),
+      db.recaps.get(id),
     ])
-    return { session: withStoredEstimate(session), segments, cues, minutes, tasks }
+    return { session: withStoredEstimate(session), segments, cues, minutes, tasks, ...(recap ? { recap } : {}) }
   })
 }
 
@@ -368,7 +375,8 @@ export async function renameSession(
 }
 
 export async function deleteSession(db: AppDB, id: string): Promise<void> {
-  await db.transaction('rw', [db.sessions, db.segments, db.cues, db.minutes, db.tasks], async () => {
+  await db.transaction('rw', [db.sessions, db.segments, db.cues, db.minutes, db.tasks, db.recaps], async () => {
+    await db.recaps.delete(id)
     await db.tasks.where('sessionId').equals(id).delete()
     await db.segments.where('sessionId').equals(id).delete()
     await db.cues.where('sessionId').equals(id).delete()
@@ -466,6 +474,7 @@ function settlement(db: AppDB, day: string, dayEpoch: string, id: string | null,
 interface ReservationChecks {
   readonly receipt?: Receipt | undefined
   readonly endSessionId?: string
+  readonly recapSources?: () => Promise<boolean>
   readonly historySources?: () => Promise<boolean>
   readonly validate?: () => void
   /** Only live AI requests have a session budget. A null id keeps its count in memory. */
@@ -478,22 +487,25 @@ export async function takeDailyCall(
   now: () => number,
   cap: () => number,
   signal?: AbortSignal,
-  { validate, session, historySources, receipt, endSessionId }: ReservationChecks = {},
+  { validate, session, historySources, recapSources, receipt, endSessionId }: ReservationChecks = {},
 ): Promise<{ ok: boolean; row: UsageRow; sessionCalls?: number }> {
   const check = () => {
     signal?.throwIfAborted()
     validate?.()
   }
   const id = session?.id ?? null
-  const tables = historySources
-    ? [db.usage, db.sessions, db.deletion]
-    : id === null && !endSessionId
-      ? [db.usage]
-      : [db.usage, db.sessions]
+  const tables = recapSources
+    ? [db.usage, db.sessions, db.deletion, db.recaps, db.recapSettings, db.modes]
+    : historySources
+      ? [db.usage, db.sessions, db.deletion]
+      : id === null && !endSessionId
+        ? [db.usage]
+        : [db.usage, db.sessions]
   let settle: Receipt['settle']
   const attempt = () =>
     db.transaction('rw', tables, async () => {
       check()
+      if (recapSources && !(await recapSources())) throw new Error('recap changed')
       if (historySources && !(await historySources())) throw new Error('history changed')
       const cur = await usageOn(db, now())
       let calls = session?.calls ?? 0
@@ -610,6 +622,8 @@ export async function deleteAllData(db: AppDB, seed: readonly Mode[] = [], id?: 
       db.usage.clear(),
       db.minutes.clear(),
       db.tasks.clear(),
+      db.recaps.clear(),
+      db.recapSettings.clear(),
     ])
     if (seed.length > 0) await db.modes.bulkPut([...seed])
   })
@@ -716,7 +730,7 @@ export async function saveTranscript(
     input.data.some((e) => e.participantId && !ids.has(e.participantId))
   )
     return 'invalid'
-  return db.transaction('rw', db.sessions, db.segments, db.deletion, async () => {
+  return db.transaction('rw', db.sessions, db.segments, db.deletion, db.recaps, async () => {
     const session = await db.sessions.get(id)
     if (
       !session ||
@@ -743,6 +757,7 @@ export async function saveTranscript(
     if (changes.size) return 'changed'
     if (!active()) return 'expired'
     if (updates.length || JSON.stringify(session.participants ?? []) !== JSON.stringify(names.data)) {
+      await db.recaps.delete(id)
       if (updates.length) await db.segments.bulkUpdate(updates)
       await db.sessions.update(id, { participants: names.data, transcriptRevision: revision + 1 })
       if (!active()) throw new TranscriptExpired('expired')

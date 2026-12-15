@@ -64,6 +64,7 @@ import {
   startOrder,
   TRANSLATE_ENTRY,
 } from '../modes'
+import { type GenerateRecap, generateRecap } from '../recap-job'
 import {
   glassesRefusal,
   pickStatus,
@@ -422,6 +423,7 @@ export class LifecycleController implements AppController {
       this.startHolds ||
       this.backgroundCalls ||
       this.askingHistory ||
+      this.generatingRecap ||
       this.idleCloseError ||
       this.run ||
       this.finalizing ||
@@ -1705,7 +1707,10 @@ export class LifecycleController implements AppController {
 
   private async onLensInput(input: LensInput, list?: EvenHubEvent['listEvent']): Promise<void> {
     if (input.kind === 'lifecycle') {
-      if (input.event === 'systemExit' || input.event === 'abnormalExit') this.cancelStarts()
+      if (input.event === 'systemExit' || input.event === 'abnormalExit') {
+        if (input.event === 'systemExit') this.generatingRecap?.abort()
+        this.cancelStarts()
+      }
       if (input.event === 'systemExit') {
         await this.stopSelfCheck()
         await this.finalize('system exit')
@@ -1765,6 +1770,7 @@ export class LifecycleController implements AppController {
           return
         }
         case 'exitApp':
+          this.generatingRecap?.abort()
           this.cancelStarts()
           await this.stopSelfCheck()
           await this.finalize('exit')
@@ -1816,6 +1822,28 @@ export class LifecycleController implements AppController {
 
   // ---- provider tests / 動作チェック -----------------------------------------------------
 
+  private generatingRecap: AbortController | null = null
+  generateRecap: GenerateRecap = async (request, signal, progress) => {
+    if (this.startHolds || this.disposed || this.generatingRecap)
+      return { message: '別の処理が終わってから作成してください。', spent: 0 }
+    this.generatingRecap = new AbortController()
+    try {
+      return await generateRecap(
+        {
+          db: this.d.db,
+          getSettings: this.d.getSettings,
+          savingAI: this.d.savingAI,
+          now: this.now,
+          transport: this.transport,
+        },
+        request,
+        AbortSignal.any([signal, this.generatingRecap.signal]),
+        progress,
+      )
+    } finally {
+      this.generatingRecap = null
+    }
+  }
   private askingHistory = false
   async askHistory(
     query: string,
@@ -2128,6 +2156,7 @@ export class LifecycleController implements AppController {
   /** Closes everything (tests, page unload); does not finalize (same as process loss). */
   async dispose(): Promise<void> {
     this.disposed = true
+    this.generatingRecap?.abort()
     this.cancelStarts()
     for (const u of this.unsubs.splice(0)) u()
     if (this.check) this.cancelSelfCheck()

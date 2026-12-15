@@ -12,6 +12,7 @@ import {
 } from '../modes'
 import { evChecked, evValue, Hint, invalid, Page, WarnCard } from './common'
 import { useData, useEnv } from './env'
+import { RecapPreferences } from './recap'
 import { ActionsChanged, actionsChanged, DeletedMode, ExpiredScreen, editedMode, type ModeEdits } from './store'
 
 /** 設定 > モード (SPEC §7, I-092). Built-ins: only 保存しない is editable; 複製 for more. */
@@ -122,6 +123,9 @@ export function ModesPage() {
       }
     >
       <ion-list inset={true}>
+        <ion-item button={true} data-testid="recap-settings" onClick={() => env.nav.push(<RecapPreferences />)}>
+          要約の設定
+        </ion-item>
         <ion-reorder-group
           disabled={busy}
           data-testid="mode-reorder"

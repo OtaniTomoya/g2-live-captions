@@ -14,8 +14,9 @@ export interface Passage {
   at: number
   label: string
   text: string
+  generation?: string
   taskRevision?: number
-  kind: 'task' | 'speech' | 'metadata' | 'summary' | 'minute' | 'hint'
+  kind: 'recap' | 'task' | 'speech' | 'metadata' | 'summary' | 'minute' | 'hint'
   ids: number[]
   inferred: boolean
   score: number
@@ -220,7 +221,8 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
       .limit(32)
       .toArray()
     if (!page.length) break
-    for (const s of page) {
+    const recaps = await db.recaps.bulkGet(page.map((s) => s.id))
+    for (const [pageIndex, s] of page.entries()) {
       signal.throwIfAborted()
       cursor = s.id
       if (s.gaps.length || s.saveIncomplete || s.endMinutesLimited) incomplete = true
@@ -244,10 +246,18 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
         text: string,
         ids: number[],
         rank = score(text),
-        context: Pick<Passage, 'beforeId' | 'before' | 'after' | 'following'> = {},
+        context: Pick<Passage, 'generation' | 'beforeId' | 'before' | 'after' | 'following'> = {},
+        revision = 0,
       ) {
         if (!rank) return
-        if (s.transcriptRevision && kind !== 'speech' && kind !== 'metadata') label += '（編集前）'
+        if (
+          s.transcriptRevision &&
+          s.transcriptRevision !== revision &&
+          kind !== 'recap' &&
+          kind !== 'speech' &&
+          kind !== 'metadata'
+        )
+          label += '（編集前）'
         const inferred = kind === 'speech' && !score(text)
         const hit = { inferred, gaps: gapKey, source, kind, label, at, text, ids, score: rank, ...context }
         rankHit(hit)
@@ -265,6 +275,10 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
         add('metadata', '参加者', s.startedAt, participantLabel(s.participants, p.id)!, [], score(p.name))
       for (const [i, text] of summaryParts(s).entries())
         add('summary', 'AIの要約（会話開始日時）', s.startedAt, text, [i])
+      const recap = recaps[pageIndex]
+      if (recap && recap.revision === (s.transcriptRevision ?? 0))
+        for (const [i, point] of recap.points.entries())
+          add('recap', '保存したAI要約', recap.at, point.text, [i], score(point.text), { generation: recap.generation })
       type Final = SegmentRow & { id: number }
       let before: Final | undefined
       let previous: Final | undefined
@@ -369,7 +383,16 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
       }
       if (previous) emit(previous)
       for await (const m of rows(db.minutes, id, signal))
-        add('minute', 'AIの議事録', m.at, [m.text, m.answer].filter(Boolean).join('\n'), [m.id])
+        add(
+          'minute',
+          'AIの議事録',
+          m.at,
+          [m.text, m.answer].filter(Boolean).join('\n'),
+          [m.id],
+          undefined,
+          {},
+          m.accepted?.revision,
+        )
       for await (const c of rows(db.cues, id, signal))
         add(
           'hint',
@@ -389,6 +412,8 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
 // Watch just returned sessions, not another scan on every live checkpoint.
 export async function currentSources(db: AppDB, hits: Passage[]) {
   if (await db.deletion.get('all')) return null
+  const recapIds = [...new Set(hits.filter((h) => h.kind === 'recap').map((h) => h.source.id))]
+  const recaps = recapIds.length ? await db.recaps.bulkGet(recapIds) : []
   const tasks = hits.filter((h) => h.kind === 'task')
   const taskRows = tasks.length ? await db.tasks.bulkGet(tasks.map((h) => h.source.id)) : []
   const ids = [...new Set(hits.filter((h) => h.kind !== 'task').map((h) => h.source.id))]
@@ -401,6 +426,7 @@ export async function currentSources(db: AppDB, hits: Passage[]) {
     const s = sessions[ids.indexOf(h.source.id)]
     return (
       s &&
+      (h.kind !== 'recap' || recaps[recapIds.indexOf(s.id)]?.generation === h.generation) &&
       (s.gaps.length ? JSON.stringify(s.gaps) : '') === h.gaps &&
       (s.transcriptRevision ?? 0) === (h.source.transcriptRevision ?? 0) &&
       s.title === h.source.title &&

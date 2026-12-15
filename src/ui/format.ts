@@ -9,6 +9,7 @@ import {
   type Speaker,
   type UsageRow,
 } from '../db'
+import type { Recap } from '../recap'
 
 /** Pure formatting for the phone UI (session detail, export, live view). */
 
@@ -178,6 +179,7 @@ export const cueTag = (c: Pick<CueRow, 'label'>): string => `［${c.label}］`
 /** Plain-text export of one session (copy / share). */
 /** Minutes item as the phone and export show it (SPEC §18.4). */
 export interface MinuteLike {
+  readonly accepted?: { revision: number }
   readonly at: number
   readonly kind: MinuteKind
   readonly text: string
@@ -189,7 +191,16 @@ export const MINUTE_ANSWER_LABEL = 'A'
 export const MINUTE_UNANSWERED = '（未回答）'
 
 export const hasCueText = (cue: CueRow) => cue.text.trim().length > 0
-export const ORIGINAL_AI = '議事録やキューは文字起こしの編集前の内容です。'
+export const ORIGINAL_AI = '文字起こしの編集前に作成した項目があります。'
+export function uncitedTimes(ranges: NonNullable<Recap['uncited']>) {
+  return ranges
+    .map((r) => new Date(r.from).toLocaleString('ja-JP') + '〜' + new Date(r.to).toLocaleString('ja-JP'))
+    .join('、')
+}
+export const earlierMinute = (s: SessionRow, m: MinuteLike) =>
+  (m.accepted?.revision ?? 0) !== (s.transcriptRevision ?? 0)
+export const markedMinutes = <T extends MinuteLike>(s: SessionRow, minutes: readonly T[]) =>
+  minutes.map((m) => (earlierMinute(s, m) ? { ...m, text: '（編集前）' + m.text } : m))
 export const EXPORT_NOTICE = '文字起こしやAIの出力には誤りが含まれる場合があります。重要な内容は確認してください。'
 
 export function sessionText(
@@ -198,11 +209,14 @@ export function sessionText(
   cues: readonly CueRow[],
   minutes: readonly MinuteLike[] = [],
   includeCues = false,
+  recap?: Recap,
 ): string {
   const lines: string[] = [`${s.modeName}　${fmtDateTime(s.startedAt)}`, EXPORT_NOTICE]
-  if (s.transcriptRevision && (minutes.length || (includeCues && cues.some(hasCueText)))) lines.push(ORIGINAL_AI)
+  if (s.transcriptRevision && (minutes.some((m) => earlierMinute(s, m)) || (includeCues && cues.some(hasCueText))))
+    lines.push(ORIGINAL_AI)
   if (s.saveIncomplete) lines.push(SAVE_INCOMPLETE_NOTICE)
   if (s.endedAt !== null) lines.push(`長さ: ${fmtDuration(s.endedAt - s.startedAt)}　AI費用: ${fmtEstimate(s)}`)
+  if (recap) lines.push('', '■ 保存したAI要約', ...recapLines(recap, segments))
   lines.push('', '■ 文字起こし')
   for (const line of transcriptLines(s, segments)) lines.push(line)
   const included = cueLines(cues, includeCues)
@@ -211,7 +225,7 @@ export function sessionText(
   if (s.state?.ai?.showMinutes !== false || minutes.length) {
     lines.push('', '■ 議事録')
     if (s.endMinutesLimited) lines.push(endMinutesNotice(s))
-    for (const line of minuteLines(minutes)) lines.push(line)
+    for (const line of minuteLines(markedMinutes(s, minutes))) lines.push(line)
   }
   return `${lines.join('\n').trimEnd()}\n`
 }
@@ -258,22 +272,54 @@ export function sessionDocument(
   cues: readonly CueRow[],
   minutes: readonly MinuteLike[],
   includeCues: boolean,
+  recap?: Recap,
 ) {
   const title = s.modeName + '　' + fmtDateTime(s.startedAt)
   const notes = [EXPORT_NOTICE]
-  if (s.transcriptRevision && (minutes.length || (includeCues && cues.some(hasCueText)))) notes.push(ORIGINAL_AI)
+  if (s.transcriptRevision && (minutes.some((m) => earlierMinute(s, m)) || (includeCues && cues.some(hasCueText))))
+    notes.push(ORIGINAL_AI)
   if (s.saveIncomplete) notes.push(SAVE_INCOMPLETE_NOTICE)
   if (s.endedAt !== null) notes.push('長さ: ' + fmtDuration(s.endedAt - s.startedAt) + '　AI費用: ' + fmtEstimate(s))
   const sections = []
+  if (recap) sections.push({ id: 'recap', label: '保存したAI要約', lines: recapLines(recap, segments) })
   if (s.state?.ai?.showMinutes !== false || minutes.length) {
     if (s.endMinutesLimited) notes.push(endMinutesNotice(s))
     sections.push(
-      { id: 'points', label: '要点・質疑応答', lines: minuteLines(minutes.filter((m) => m.kind !== 'todo')) },
-      { id: 'tasks', label: '決定・やること', lines: minuteLines(minutes.filter((m) => m.kind === 'todo')) },
+      {
+        id: 'points',
+        label: '要点・質疑応答',
+        lines: minuteLines(markedMinutes(s, minutes).filter((m) => m.kind !== 'todo')),
+      },
+      {
+        id: 'tasks',
+        label: '決定・やること',
+        lines: minuteLines(markedMinutes(s, minutes).filter((m) => m.kind === 'todo')),
+      },
     )
   }
   sections.push({ id: 'transcript', label: '文字起こし', lines: transcriptLines(s, segments) })
   const included = cueLines(cues, includeCues)
   if (included.length) sections.push({ id: 'cues', label: 'キュー', lines: included })
   return { title, notes, sections }
+}
+
+export const recapLabels = {
+  overview: '概要',
+  key: '要点',
+  decision: '決定事項',
+  action: '行動の候補',
+  uncertain: '未確認',
+}
+function recapLines(recap: Recap, segments: readonly SegmentRow[]) {
+  const times = new Map(segments.map((s) => [s.id, s.at]))
+  return [
+    fmtDateTime(recap.at) + ' 作成',
+    ...(recap.interrupted ? ['録音の中断があります。'] : []),
+    ...(recap.incomplete ? [SAVE_INCOMPLETE_NOTICE] : []),
+    ...(recap.uncited?.length ? ['引用がない区間（最初と最後の発言開始日時）　' + uncitedTimes(recap.uncited)] : []),
+    ...recap.points.flatMap((p) => [
+      recapLabels[p.kind] + '　' + p.text,
+      ...p.sources.map((s) => '　' + fmtTime(times.get(s.id)!) + ' 「' + s.quote + '」'),
+    ]),
+  ]
 }

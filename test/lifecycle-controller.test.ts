@@ -4404,3 +4404,40 @@ it('excludes full deletion until the history request settles', async () => {
   expect(release).toBeTypeOf('function')
   release?.()
 })
+it('excludes concurrent recap jobs, disposal and erase', async () => {
+  const { c, transport } = setup()
+  const args = [{ description: '例', settingsVersion: 0 }, new AbortController().signal, () => {}] as const
+  const hold = c.holdStarts()
+  expect(hold).toBeTypeOf('function')
+  expect((await c.generateRecap(...args)).spent).toBe(0)
+  hold?.()
+  const first = c.generateRecap(...args)
+  expect(c.holdStarts()).toBeNull()
+  expect((await c.generateRecap(...args)).spent).toBe(0)
+  await done(c.dispose())
+  expect((await done(first)).spent).toBe(0)
+  expect(transport.calls).toHaveLength(0)
+})
+it('keeps phone template design independent of a repeated pause on glasses', async () => {
+  const env = setup()
+  await startPhone(env)
+  await done(env.c.pause())
+  env.transport.replies.push(JSON.stringify({ name: '振返り', guidance: '次に試すこと' }))
+  const job = env.c.generateRecap({ description: '例', settingsVersion: 0 }, new AbortController().signal, () => {})
+  await done(env.c.pause())
+  expect(await done(job)).toMatchObject({ spent: 1, ok: true })
+})
+it.each(['system', 'abnormal', 'exitApp'])('treats %s appropriately during a phone recap job', async (exit) => {
+  const env = setup({ settings: configured({ lensHintSeen: true }) })
+  env.transport.replies.push(JSON.stringify({ name: '案', guidance: '確認内容' }))
+  const result = env.c.generateRecap(
+    { description: '話題', settingsVersion: 0 },
+    new AbortController().signal,
+    () => {},
+  )
+  if (exit === 'exitApp') env.fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
+  else env.fb.sys(exit === 'system' ? OsEventTypeList.SYSTEM_EXIT_EVENT : OsEventTypeList.ABNORMAL_EXIT_EVENT)
+  const reply = await done(result)
+  if (exit === 'abnormal') expect(reply.ok).toBe(true)
+  else expect(reply.message).toContain('中止')
+})
