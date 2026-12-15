@@ -283,8 +283,7 @@ export class AppStore {
             !Number.isFinite(quota) ||
             !Number.isFinite(usage) ||
             quota <= 0 ||
-            usage < 0 ||
-            usage > quota
+            usage < 0
           )
             return
           const lowStorage = quota - usage <= (this.data.lowStorage ? 12 : 10) * 1024 * 1024

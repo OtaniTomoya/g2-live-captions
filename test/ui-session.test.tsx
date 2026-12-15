@@ -1611,6 +1611,9 @@ describe('phone storage warning', () => {
       estimate.mockResolvedValue(remaining(13))
       h.env.nav.selectTab('home')
       await vi.waitFor(() => expect(top().textContent).not.toContain(warning))
+      estimate.mockResolvedValue(remaining(10))
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.waitFor(() => expect(top().textContent).toContain('残量の反映には時間がかかる'))
     } finally {
       vi.unstubAllGlobals()
     }
@@ -1629,6 +1632,12 @@ describe('phone storage warning', () => {
       await settle()
       expect($('ion-footer').textContent).toContain(warning)
       await h.controller.pause()
+      await settle()
+      h.controller.patchLive({ persisted: false })
+      await settle()
+      expect(h.store.get().lowStorage).toBe(true)
+      expect($('ion-footer').textContent).not.toContain(warning)
+      h.controller.patchLive({ persisted: true })
       await settle()
       estimate.mockClear()
       await vi.advanceTimersByTimeAsync(60000)
@@ -1661,17 +1670,17 @@ describe('phone storage warning', () => {
       expect(h.store.get().lowStorage).toBe(true)
       estimate.mockResolvedValueOnce(remaining(13))
       await refreshStorage()
-      for (const invalid of [
-        {},
-        { usage: 0, quota: 0 },
-        { quota: 1, usage: 2 },
-        { quota: 10, usage: -1 },
-        { quota: 1, usage: Infinity },
-      ]) {
+      for (const invalid of [{}, { usage: 0, quota: 0 }, { quota: 10, usage: -1 }, { quota: 1, usage: Infinity }]) {
         estimate.mockResolvedValueOnce(invalid)
         await refreshStorage()
         expect(h.store.get().lowStorage).toBe(false)
       }
+      estimate.mockResolvedValueOnce({ quota: 1, usage: 2 })
+      await refreshStorage()
+      expect(h.store.get().lowStorage).toBe(true)
+      vi.stubGlobal('navigator', {})
+      await expect(refreshStorage()).resolves.toBeUndefined()
+      expect(h.store.get().lowStorage).toBe(true)
     } finally {
       vi.unstubAllGlobals()
     }
