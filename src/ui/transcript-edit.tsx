@@ -9,6 +9,7 @@ import {
   type TranscriptEdit,
   TranscriptExpired,
 } from '../db'
+import { useCleanup } from './cleanup'
 import { evChecked, evValue, Hint, Page } from './common'
 import { useEnv } from './env'
 import { fmtTime, SPEAKER_LABEL } from './format'
@@ -43,6 +44,7 @@ export function TranscriptDraft({ session, segments, reload, unavailable, retry 
   )
   const stale = base.session.transcriptRevision !== session.transcriptRevision
   const locked = saving || stale || !!unavailable
+  const cleanup = useCleanup(base.segments, people, changes, update, locked)
   const valid =
     people.every((p) => participantName.safeParse(p.name).success) &&
     Array.from(changes.values()).every((c) => c.editedText === undefined || correction.safeParse(c.editedText).success)
@@ -258,6 +260,7 @@ export function TranscriptDraft({ session, segments, reload, unavailable, retry 
           </ion-item>
         </ion-list>
       )}
+      {cleanup}
       {base.segments.length > PAGE && (
         <ion-list inset={true}>
           <ion-item>

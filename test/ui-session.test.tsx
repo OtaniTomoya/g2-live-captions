@@ -1275,6 +1275,79 @@ describe('session export (SPEC §11, Q14)', () => {
     await vi.waitFor(() => expect($('[data-text="0"]')).toBeTruthy())
     return h
   }
+  it('undoes reviewed cleanup without losing subsequent typing or assignments', async () => {
+    const h = await editor()
+    await input($('[data-text="0"]'), 'えっと、木曜です。')
+    await input($('[data-text="1"]'), 'えーと、まだ仮です。')
+    await click($('[data-testid=cleanup-fillers]'))
+    expect(disabled($('[data-testid=cleanup-apply]'))).toBe(true)
+    for (const i of [0, 1]) await ion($('[data-clean="' + i + '"]'), 'ionChange', { checked: true })
+    await click($('[data-testid=cleanup-apply]'))
+    expect(($('[data-text="0"]') as HTMLTextAreaElement).value).toBe('木曜です。')
+    expect((await storage.sessionDetail(h.db, 's1'))?.segments[0]?.editedText).toBeUndefined()
+    await input($('[data-text="1"]'), '後の手直し')
+    await click($('[data-testid=add-person]'))
+    await input($('[data-person="0"]'), '記録係')
+    await ion($('[data-speech="0"]'), 'ionChange', { checked: true })
+    await click($('[data-assign="0"]'))
+    await click($('[data-testid=cleanup-undo]'))
+    expect(($('[data-text="0"]') as HTMLTextAreaElement).value).toBe('えっと、木曜です。')
+    expect(($('[data-text="1"]') as HTMLTextAreaElement).value).toBe('後の手直し')
+    expect($('[data-speech="0"]').textContent).toContain('話者1・記録係')
+    await click($('[data-testid=save-transcript]'))
+    await vi.waitFor(async () =>
+      expect((await storage.sessionDetail(h.db, 's1'))?.segments[1]?.editedText).toBe('後の手直し'),
+    )
+    const saved = await storage.sessionDetail(h.db, 's1')
+    expect(saved?.segments[0]).toMatchObject({
+      text: 'こんにちは',
+      editedText: 'えっと、木曜です。',
+      participantId: saved?.session.participants?.[0]?.id,
+    })
+  })
+  it('invalidates stale term previews and only applies selected rows', async () => {
+    await editor()
+    await input($('[data-text="0"]'), '東京と東京都')
+    await input($('[data-text="1"]'), '東京')
+    await input($('[data-testid=cleanup-before]'), '東京')
+    await input($('[data-testid=cleanup-after]'), '新東京')
+    await click($('[data-testid=cleanup-terms]'))
+    await ion($('[data-clean="0"]'), 'ionChange', { checked: true })
+    await input($('[data-text="0"]'), '東京から東京へ')
+    expect(top().querySelector('[data-testid=cleanup-apply]')).toBeNull()
+    await click($('[data-testid=cleanup-terms]'))
+    await ion($('[data-clean="0"]'), 'ionChange', { checked: true })
+    await click($('[data-testid=cleanup-apply]'))
+    expect(($('[data-text="0"]') as HTMLTextAreaElement).value).toBe('新東京から新東京へ')
+    expect(($('[data-text="1"]') as HTMLTextAreaElement).value).toBe('東京')
+  })
+  it('reviews cleanup across pages and commits only checked utterances', async () => {
+    const h = await openDetail(
+      [],
+      Array.from({ length: 21 }, (_, i) => ({
+        sessionId: 's1',
+        at: 1100 + i,
+        text: 'えーと、項目' + i,
+        speaker: 'other' as const,
+      })),
+    )
+    await vi.waitFor(() => expect($('[data-testid=edit-transcript]')).toBeTruthy())
+    await click($('[data-testid=edit-transcript]'))
+    await vi.waitFor(() => expect($('[data-testid=cleanup-fillers]')).toBeTruthy())
+    await click($('[data-testid=cleanup-fillers]'))
+    expect(top().querySelectorAll('[data-clean]')).toHaveLength(20)
+    await ion($('[data-clean="0"]'), 'ionChange', { checked: true })
+    await click($('[data-testid=cleanup-next]'))
+    expect(top().querySelectorAll('[data-clean]')).toHaveLength(1)
+    await ion($('[data-clean="20"]'), 'ionChange', { checked: true })
+    await click($('[data-testid=cleanup-apply]'))
+    await click($('[data-testid=save-transcript]'))
+    await vi.waitFor(async () => {
+      const detail = await storage.sessionDetail(h.db, 's1')
+      expect(detail?.segments.filter((row) => row.editedText).map((row) => row.editedText)).toEqual(['項目0', '項目20'])
+    })
+    expect(await h.db.usage.count()).toBe(0)
+  })
   it('assigns multiple finals, swaps repeated names, preserves drafts over late writes and restores original speech', async () => {
     const h = await editor()
     for (const i of [0, 1]) {
