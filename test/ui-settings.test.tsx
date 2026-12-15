@@ -263,6 +263,12 @@ describe('設定 > AI provider records', () => {
     expect($('[data-field="use-effort"]').getAttribute('value')).toBe('medium')
     await ion($('[data-field="use-effort"]'), 'ionChange', { value: 'auto' })
     expect(top().textContent).not.toContain('終了時の議事録')
+    for (const effort of ['minimal', 'low']) {
+      await ion($('[data-field="use-effort"]'), 'ionChange', { value: effort })
+      expect(top().textContent).toContain('初回から指定を試します')
+      expect(top().textContent).toContain('送り直しません')
+      expect(top().textContent).not.toContain('「考える量」をAIに任せます')
+    }
     await ion($('[data-field="use-effort"]'), 'ionChange', { value: 'medium' })
     expect($('[data-field="use-model"]').getAttribute('placeholder')).toContain('test-model')
     expect(disabled($('[data-testid="use-save"]'))).toBe(true)

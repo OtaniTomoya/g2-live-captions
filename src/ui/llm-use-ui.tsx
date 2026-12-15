@@ -2,6 +2,7 @@ import { useState } from 'preact/hooks'
 import {
   activeLlm,
   effortForUse,
+  isReducedEffort,
   LLM_USES,
   type LlmUse,
   type LlmUseSetting,
@@ -144,7 +145,10 @@ export function LlmUseSheet({ use, close }: { use: LlmUse; close: () => void }) 
         <Hint>{USE_DETAIL[use]}に使うAIです。</Hint>
         {use === 'summary' && effort !== 'auto' ? (
           <Hint>
-            終了時の議事録は一度だけ依頼します。アプリを開いてから自動の要約や議事録でこの指定が使えると分かるまでは、終了時の「考える量」をAIに任せます。
+            {isReducedEffort(effort)
+              ? '終了時の議事録でも、非対応と分かっていない限り初回から指定を試します。AIに断られると、その回の分は追加されません。'
+              : 'アプリを開いてから自動の要約や議事録でこの指定が使えると分かるまでは、終了時の議事録の「考える量」をAIに任せます。'}
+            失敗しても送り直しません。料金がかかる場合があります。
           </Hint>
         ) : null}
         {recover ? (

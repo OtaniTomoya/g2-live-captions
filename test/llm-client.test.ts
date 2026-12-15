@@ -588,7 +588,7 @@ describe('考える量 / reasoning effort (SPEC §8)', () => {
   const end = { ...summary, singleAttempt: true }
 
   it.each(['chat', 'responses'] as const)(
-    'M9: %s End uses effort only after a summary has returned text with it and never resends speech',
+    'M9: %s End uses medium only after a summary has returned text with it and never resends speech',
     async (apiStyle) => {
       const key = apiStyle === 'chat' ? 'reasoning_effort' : 'reasoning'
       const settings = settingsWith({ presetId: 'openai', apiStyle })
@@ -640,7 +640,7 @@ describe('考える量 / reasoning effort (SPEC §8)', () => {
       s = { ...base, llmProviders: [{ ...record, ...patch }] }
       await automatic()
     }
-    s = { ...base, llmUse: { ...base.llmUse, summary: { ...base.llmUse.summary, effort: 'low' } } }
+    s = { ...base, llmUse: { ...base.llmUse, summary: { ...base.llmUse.summary, effort: 'high' } } }
     await automatic()
     s = base
     await t.complete(end, never())
@@ -648,6 +648,34 @@ describe('考える量 / reasoning effort (SPEC §8)', () => {
     t.clearPrivateData?.()
     await automatic()
   })
+
+  it.each(['chat', 'responses'] as const)(
+    'M9: %s End tries a reduced effort once and honors a rejection',
+    async (apiStyle) => {
+      const base = settingsWith({ presetId: 'openai', apiStyle })
+      const settings = {
+        ...base,
+        llmUse: { ...base.llmUse, summary: { ...base.llmUse.summary, effort: 'low' as const } },
+      }
+      const sent = fakeFetch(({ body }) => {
+        if ('reasoning' in body || 'reasoning_effort' in body)
+          return json({ error: { message: 'reasoning effort unsupported' } }, 400)
+        return apiStyle === 'chat' ? chatOk('ok') : json({ output_text: 'ok' })
+      })
+      const t = createLlmTransport(() => settings, { fetch: sent.fn })
+      await expect(t.complete(end, never())).rejects.toMatchObject({ reason: 'badRequest', httpStatus: 400 })
+      expect(sent.calls()).toBe(1)
+      expect(sent.seen[0]?.body).toMatchObject(
+        apiStyle === 'chat' ? { reasoning_effort: 'low' } : { reasoning: { effort: 'low' } },
+      )
+      // A different End job in this launch now omits the rejected parameter.
+      expect(await t.complete({ ...end, user: '別の会話' }, never())).toBe('ok')
+      expect(sent.calls()).toBe(2)
+      expect(sent.seen[1]?.body).not.toHaveProperty('reasoning')
+      expect(sent.seen[1]?.body).not.toHaveProperty('reasoning_effort')
+      expect(settings.llmUse.summary.effort).toBe('low')
+    },
+  )
 
   it('M9: a late summary cannot re-enable effort after deletion or override a rejection', async () => {
     const settings = settingsWith({ presetId: 'openai' })

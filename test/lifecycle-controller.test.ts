@@ -2073,6 +2073,41 @@ describe('live minutes (SPEC §18)', () => {
     expect((await b.db.sessions.get(id))?.endMinutesLimited).toBeUndefined()
   })
 
+  it.each(['empty', 'badRequest'] as const)(
+    'M9: low-effort End on %s keeps the transcript and omission notice without retry',
+    async (reason) => {
+      const speech = ['前'.repeat(2000), '後'.repeat(2000)]
+      const { b, id } = await restoreSpeech(speech)
+      const s = b.settings()
+      b.setSettings({ ...s, debugLog: true, llmUse: { ...s.llmUse, summary: { ...s.llmUse.summary, effort: 'low' } } })
+      const send = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body))
+        if (body.reasoning_effort !== 'low')
+          return Response.json({ choices: [{ message: { content: '{"minutes":[{"k":"topic","t":"予定"}]}' } }] })
+        if (reason === 'badRequest')
+          return Response.json({ error: { message: 'unsupported reasoning_effort' } }, { status: 400 })
+        return Response.json({ choices: [{ finish_reason: 'length', message: { content: '' } }] })
+      })
+      b.transport.complete = createLlmTransport(b.settings, { fetch: send }).complete
+      await finish(b.c.end())
+      await settle()
+      expect(send).toHaveBeenCalledTimes(1)
+      expect(await b.db.minutes.count()).toBe(0)
+      expect((await b.db.usage.get(localDay(Date.now())))?.llmCalls).toBe(1)
+      expect((await b.db.segments.toArray()).map((s) => s.text)).toEqual(['処理済み', ...speech])
+      const row = await b.db.sessions.get(id)
+      expect(row?.endMinutesLimited).toBe(true)
+      expect(row?.state.minutesThroughAt).toBe(T0)
+      expect(row?.endedAt).toEqual(expect.any(Number))
+      expect(
+        b.c
+          .getState()
+          .log.filter((l) => l.source === 'llm')
+          .map((l) => l.text),
+      ).toEqual([reason === 'empty' ? 'end minutes failed: empty' : 'end minutes failed: badRequest HTTP 400'])
+    },
+  )
+
   it('M9: a denied daily reservation keeps the omission notice without sending', async () => {
     const { b, calls, id } = await restoreSpeech(['前'.repeat(2000), '後'.repeat(2000)])
     b.setSettings({ ...b.settings(), caps: { ...b.settings().caps, dailyCalls: 1 } })

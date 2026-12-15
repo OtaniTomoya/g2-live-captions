@@ -5,6 +5,7 @@ import {
   activeLlm,
   credentialFor,
   type Endpoint,
+  isReducedEffort,
   type LlmApiStyle,
   type LlmUse,
   llmForUse,
@@ -377,7 +378,8 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
       const effortKey = JSON.stringify([r.id, origin, r.model, r.reasoningEffort])
       const memory = effortMemory
       const summaryKey = r.apiStyle + effortKey
-      const unconfirmed = call.singleAttempt && !memory.confirmed.get(r.endpoint)?.has(summaryKey)
+      const unconfirmed =
+        call.singleAttempt && !isReducedEffort(r.reasoningEffort) && !memory.confirmed.get(r.endpoint)?.has(summaryKey)
       const effort =
         unconfirmed || memory.rejected.has(effortKey) ? {} : reasoningParams(origin, r.apiStyle, r.reasoningEffort)
       const sentEffort = Object.keys(effort).length > 0

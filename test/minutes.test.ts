@@ -966,6 +966,33 @@ describe('engine (SPEC §18.2)', () => {
     },
   )
 
+  it.each(['minimal', 'low'] as const)(
+    'M9: retain %s effort on the first End without raising the output cap',
+    async (effort) => {
+      const base = configured()
+      const settings = { ...base, llmUse: { ...base.llmUse, summary: { ...base.llmUse.summary, effort } } }
+      const send = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body))
+        if (body.reasoning_effort !== effort)
+          return Response.json({ choices: [{ finish_reason: 'length', message: { content: '' } }] })
+        return Response.json({ choices: [{ message: { content: '{"minutes":[{"k":"topic","t":"発表日"}]}' } }] })
+      })
+      t.complete = createLlmTransport(() => settings, { fetch: send }).complete
+      const final = { text: '発表日'.repeat(70), speaker: 'self' as const, at: T0 }
+      if (effort === 'minimal') {
+        start()
+        engine.onFinal(final)
+      } else start({ recording: false, minutesBacklog: [final] })
+      const job = engine.endMinutesJob()!
+      engine.stop()
+      expect(await engine.runEndMinutes(job)).toMatchObject([{ kind: 'topic', text: '発表日' }])
+      expect(send).toHaveBeenCalledTimes(1)
+      const body = JSON.parse(String(send.mock.calls[0]?.[1]?.body))
+      expect(body.max_completion_tokens).toBe(500)
+      expect((await usageOn(db, Date.now())).llmCalls).toBe(1)
+    },
+  )
+
   it('M9: one huge final is clipped at a safe boundary without duplicating its context tail', () => {
     const last = '末'.repeat(2999)
     const huge = { text: `${'冒'.repeat(20_000)}😀${last}`, at: T0, speaker: 'self' as const }
