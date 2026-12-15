@@ -1847,7 +1847,7 @@ export class LifecycleController implements AppController {
   editLiveDraft(id: string, body: string) {
     const state = this.run?.followup
     if (!this.run || !state?.draft || state.busy || id !== state.draft.id) return
-    this.run.followup = { ...state, draft: { ...state.draft, body } }
+    this.run.followup = { ...state, draft: { ...state.draft, body, edited: true } }
     this.changed()
   }
   cancelLiveDraft() {
@@ -1894,20 +1894,17 @@ export class LifecycleController implements AppController {
       show(message)
     }
     if (this.drafting || this.startHolds) return refuse('作成中の処理があります。')
-    const gapEnd = run.gaps.at(-1)?.to
-    const rows = recentSpeech(run.transcript, run.id, gapEnd, run.draftAfter)
+    const rows = recentSpeech(run.transcript, run.id, run.draftAfter)
     if (!rows.length) {
       const last = run.transcript.all().at(-1)
-      const over =
-        last &&
-        last.at > (gapEnd ?? -Infinity) &&
-        last.id > Math.max(run.draftAfter ?? 0, run.transcript.gapList.at(-1)?.afterId ?? 0)
+      const over = last && last.id > Math.max(run.draftAfter ?? 0, run.transcript.gapList.at(-1)?.afterId ?? 0)
       return refuse(over ? '直近の発言が長いため、次の発言後にお試しください。' : '新しい確定発言がありません。')
     }
     if (!regenerate && draft && draft.through === rows.at(-1)?.at) {
       show('作成済みです。スマホで確認')
       return
     }
+    if (draft?.edited && (fromGlasses || !regenerate)) return refuse('編集済みです。スマホで作り直してください。')
     const job = new AbortController()
     this.liveJob = job
     this.drafting = job

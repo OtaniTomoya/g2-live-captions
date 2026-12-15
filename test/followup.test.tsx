@@ -174,7 +174,7 @@ it('does not create a greeting-only message', async () => {
   transport.replies.push('{"points":[]}')
   expect(await run()).toMatchObject({ spent: 1, message: expect.stringContaining('材料') })
 })
-it('honors the last persisted gap after restoring a paused session and the 200-turn limit', () => {
+it('honors the resume cursor and the 200-row limit', () => {
   const t = new TranscriptStore()
   for (let i = 1; i <= 201; i++) t.addFinal('項目', 'self', i, i + 1, i)
   expect(recentSpeech(t, 's', 200).map((s) => s.id)).toEqual([201])
@@ -264,4 +264,11 @@ it('discards a reply delayed by suspension beyond the deadline before any more r
   } finally {
     clock.mockRestore()
   }
+})
+
+it('drops a partial final at the 200-row boundary despite room in the character budget', () => {
+  const t = new TranscriptStore()
+  t.addFinal('あ'.repeat(2001), 'self', 1, 2)
+  for (let i = 0; i < 199; i++) t.addFinal('後', 'other', i + 3, i + 4)
+  expect(recentSpeech(t, 's').map((r) => r.text)).toEqual(Array(199).fill('後'))
 })
