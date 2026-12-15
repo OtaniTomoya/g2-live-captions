@@ -1,7 +1,7 @@
 import { liveQuery } from 'dexie'
 import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { llmForUse, validateLlmRecord } from '../config'
-import { type CueRow, participantLabel, type SegmentRow, type SessionRow } from '../db'
+import { type CueRow, type MinuteRow, participantLabel, type SegmentRow, type SessionRow } from '../db'
 import { CAPTIONS_ONLY_ID, TRANSLATE_ID } from '../modes'
 import {
   initialRecapSettings,
@@ -14,11 +14,13 @@ import {
   templates,
 } from '../recap'
 import type { RecapRequest } from '../recap-job'
-import { acceptAction, savePreferences, validTemplate } from '../recap-store'
+import { acceptAction, sameAction, savePreferences, validTemplate } from '../recap-store'
+import type { TaskRow } from '../tasks'
 import { evValue, Hint, Page, WarnCard } from './common'
 import { useData, useEnv } from './env'
 import { fmtDateTime, fmtTime, recapLabels, SPEAKER_LABEL } from './format'
 import { inTransition } from './nav'
+import { ActionControls } from './tasks'
 
 function usePreferences() {
   const { store } = useEnv()
@@ -193,7 +195,7 @@ export function RecapPreferences() {
   const available = modes.filter((m) => m.id !== CAPTIONS_ONLY_ID && m.id !== TRANSLATE_ID)
   const [id, select] = useState('')
   const mode = available.find((m) => m.id === id) ?? available[0]
-  const [draft, set] = useState<{ template: Template; base: RecapSettings }>()
+  const [draft, set] = useState<{ template: Template }>()
   const [description, describe] = useState('')
   if (!prefs)
     return (
@@ -220,11 +222,12 @@ export function RecapPreferences() {
       } else op.report('設定が変更されました。最新の内容を確認してください。')
     })
   const edit = (template: Template) => {
-    set({ template, base: prefs })
+    set({ template })
     describe('')
     op.report('')
   }
   const t = draft?.template
+  const conflict = t && t.version > 0 && prefs.custom.find((c) => c.id === t.id)?.version !== t.version
   const patch = (changes: Partial<Template>) => {
     if (draft) set({ ...draft, template: { ...draft.template, ...changes } })
   }
@@ -286,11 +289,11 @@ export function RecapPreferences() {
             <ion-button
               fill="clear"
               disabled={op.busy || !op.ready || !description.trim() || description.length > 500}
-              onClick={(e: Event) => op.generate(e, { description, settingsVersion: draft.base.version }, patch)}
+              onClick={(e: Event) => op.generate(e, { description, settingsVersion: prefs.version }, patch)}
             >
               説明から案を作成（1回）
             </ion-button>
-            <Hint>{op.info}。説明は500文字以内です。案を作成すると下の入力欄を置き換えます。</Hint>
+            <Hint>{op.info}　説明は500文字以内です。案を作成すると下の入力欄を置き換えます。</Hint>
             <ion-item>
               <ion-input
                 label="名前"
@@ -314,19 +317,30 @@ export function RecapPreferences() {
             <Hint>
               重複しない名前を80文字以内、整理方法を1,200文字以内で入力してください。説明は案の作成時に、整理方法は要約時にAIへ送信します。回答にも含まれる場合があります。
             </Hint>
+            {conflict && (
+              <WarnCard
+                action={
+                  <ion-button disabled={op.busy} onClick={() => patch({ id: crypto.randomUUID(), version: 0 })}>
+                    別名で保存する準備
+                  </ion-button>
+                }
+              >
+                編集中にテンプレートが変更または削除されました。下書きは別の名前で保存できます。
+              </WarnCard>
+            )}
             <ion-button fill="clear" disabled={op.busy} onClick={() => set(undefined)}>
               キャンセル
             </ion-button>
             <ion-button
               data-testid="template-save"
-              disabled={op.busy || !validTemplate(t, draft.base, t.id)}
+              disabled={op.busy || conflict || !validTemplate(t, prefs, t.id)}
               onClick={(e: Event) =>
                 save(
                   e,
                   {
-                    ...draft.base,
+                    ...prefs,
                     custom: [
-                      ...draft.base.custom.filter((c) => c.id !== t.id),
+                      ...prefs.custom.filter((c) => c.id !== t.id),
                       { ...t, name: t.name.trim(), guidance: t.guidance.trim(), version: t.version + 1 },
                     ],
                   },
@@ -377,10 +391,14 @@ export function RecapPanel({
   segments,
   recap,
   cues,
+  minutes,
+  tasks,
 }: {
   session: SessionRow
   segments: SegmentRow[]
   recap?: Recap
+  minutes: MinuteRow[]
+  tasks: TaskRow[]
   cues: CueRow[]
 }) {
   const { prefs, fallback } = usePreferences()
@@ -434,9 +452,14 @@ export function RecapPanel({
           <Hint>
             {recap.template.name} ・ {recap.style} ・ {fmtDateTime(recap.at)}作成
             <br />
-            保存済みの{recap.count}発言（編集第{recap.revision}
-            版）を使用。AIの解釈は引用元と照らし合わせてください。書き出しには要約と出典も含まれます。
+            保存済みの{recap.count}発言（{recap.revision ? '編集第' + recap.revision + '版' : '未編集'}
+            ）を使用。AIの解釈は引用元と照らし合わせてください。書き出しには要約と出典も含まれます。
           </Hint>
+          {!!recap.uncited?.length && (
+            <WarnCard>
+              最終的な引用がない発言範囲（通し番号）　{recap.uncited.join('、')}。文字起こしも確認してください。
+            </WarnCard>
+          )}
           {(Object.keys(recapLabels) as (keyof typeof recapLabels)[]).map((kind) => {
             const items = recap.points.map((point, i) => ({ point, i })).filter(({ point }) => point.kind === kind)
             return items.length ? (
@@ -458,7 +481,18 @@ export function RecapPanel({
                         </p>
                       ) : null
                     })}
-                    {kind === 'action' && (
+                    {kind === 'action' &&
+                      minutes
+                        .filter((m) => m.kind === 'todo' && m.text === point.text)
+                        .map((m) => (
+                          <div key={m.id}>
+                            <b>
+                              {sameAction(m, recap, point) ? '追加済み' : '同じ内容の議事録'}　{fmtTime(m.at)}
+                            </b>
+                            <ActionControls minute={m} task={tasks.find((t) => t.minuteId === m.id)} />
+                          </div>
+                        ))}
+                    {kind === 'action' && !minutes.some((m) => sameAction(m, recap, point)) && (
                       <ion-button disabled={op.busy} fill="clear" onClick={(e: Event) => accept(e, recap, i)}>
                         議事録のやることに追加
                       </ion-button>
@@ -483,7 +517,7 @@ export function RecapPanel({
       {session.gaps.length > 0 && <WarnCard>録音が途切れた部分は要約に含まれません。</WarnCard>}
       <Choices prefs={prefs} {...choice} disabled={op.busy} change={(_, id, style) => choose({ id, style })} />
       <Hint>
-        今回だけ変更できます。{op.info}。
+        今回だけ変更できます。{op.info}　
         {count ? '訂正を反映した発言を送信します。AIの利用は最大' + count + '回です。' : '要約できる発言がありません。'}
       </Hint>
       <ion-item

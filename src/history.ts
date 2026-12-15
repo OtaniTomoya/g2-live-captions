@@ -247,9 +247,17 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
         ids: number[],
         rank = score(text),
         context: Pick<Passage, 'generation' | 'beforeId' | 'before' | 'after' | 'following'> = {},
+        revision = 0,
       ) {
         if (!rank) return
-        if (s.transcriptRevision && kind !== 'recap' && kind !== 'speech' && kind !== 'metadata') label += '（編集前）'
+        if (
+          s.transcriptRevision &&
+          s.transcriptRevision !== revision &&
+          kind !== 'recap' &&
+          kind !== 'speech' &&
+          kind !== 'metadata'
+        )
+          label += '（編集前）'
         const inferred = kind === 'speech' && !score(text)
         const hit = { inferred, gaps: gapKey, source, kind, label, at, text, ids, score: rank, ...context }
         rankHit(hit)
@@ -375,7 +383,16 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
       }
       if (previous) emit(previous)
       for await (const m of rows(db.minutes, id, signal))
-        add('minute', 'AIの議事録', m.at, [m.text, m.answer].filter(Boolean).join('\n'), [m.id])
+        add(
+          'minute',
+          'AIの議事録',
+          m.at,
+          [m.text, m.answer].filter(Boolean).join('\n'),
+          [m.id],
+          undefined,
+          {},
+          m.accepted?.revision,
+        )
       for await (const c of rows(db.cues, id, signal))
         add(
           'hint',

@@ -36,6 +36,7 @@ describe('saved recap', () => {
   })
   it('requires the exact citation from the actual window or synthesis input', () => {
     const raw = result(7, '木曜の14時')
+    expect(() => readPoints(result(7, 'の'), { speech })).toThrow()
     expect(() => readPoints(raw, { speech: speech.slice(0, 6) })).toThrow()
     const summaries = [readPoints(raw, { speech })]
     expect(() => readPoints(result(7, '木曜'), { summaries })).toThrow()
@@ -43,17 +44,17 @@ describe('saved recap', () => {
     expect(() => anchorPoints(summaries[0]!, rows.slice(0, 6))).toThrow()
     expect(() => readPoints(raw + '```', { speech })).toThrow()
   })
-  it.each(boundaries)('covers $rows rows in $calls calls', async ({ rows: count, units, spans, calls }) => {
+  it.each(boundaries)('covers $rows rows in $calls generation calls', async ({ rows: count, units, spans, calls }) => {
     const plan = planRecap(
       Array.from({ length: count }, (_, i) => ({ ...rows[0]!, id: i + 1, text: 'あ'.repeat(units) })),
     )
     expect(plan.windows.map((w) => [w[0]?.turn, w.at(-1)?.turn])).toEqual(spans)
-    expect(plan.calls).toBe(calls)
+    expect(plan.calls).toBe(calls + spans.length)
     const inputs: Input[] = []
     await synthesize(plan.windows, async (input) => {
       inputs.push(input)
       const turn = 'speech' in input ? input.speech[0]!.turn : input.summaries[0]![0]!.sources[0]!.turn
-      return result(turn, 'あ')
+      return result(turn, 'ああ')
     })
     expect(inputs.length).toBe(calls)
   })

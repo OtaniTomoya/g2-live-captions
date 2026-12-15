@@ -17,12 +17,14 @@ import { useData, useEnv } from './env'
 import { useFolders } from './folders'
 import {
   cueTag,
+  earlierMinute,
   endMinutesNotice,
   fmtDuration,
   fmtEstimate,
   fmtTime,
   gapText,
   hasCueText,
+  markedMinutes,
   ORIGINAL_AI,
   SAVE_INCOMPLETE_NOTICE,
   SPEAKER_LABEL,
@@ -886,7 +888,7 @@ export function SessionDetailPage({ id }: { id: string }) {
         >
           参加者と文字起こしを編集
         </ion-item>
-        {s.transcriptRevision && (minutes.length || cues.length) ? (
+        {s.transcriptRevision && (minutes.some((m) => earlierMinute(s, m)) || cues.length) ? (
           <ion-item>
             <ion-label class="ion-text-wrap" style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
               {ORIGINAL_AI}
@@ -994,7 +996,7 @@ export function SessionDetailPage({ id }: { id: string }) {
         )
       ) : tab === 'minutes' ? (
         <MinuteList
-          items={minutes}
+          items={markedMinutes(s, minutes)}
           empty="議事録はありません"
           actions={(i) => <ActionControls minute={minutes[i]} task={byMinute.get(minutes[i]?.id)} />}
         />

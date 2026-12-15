@@ -1186,3 +1186,48 @@ describe.each(['chat', 'responses'] as const)('%s stream tier', (apiStyle) => {
     else expect(settle).not.toHaveBeenCalled()
   })
 })
+
+import { recapPrompt, responseSchema } from '../src/recap'
+
+it.each(['chat', 'responses'] as const)(
+  'uses the cited recap SDK schema and rejects incomplete %s replies without retry',
+  async (apiStyle) => {
+    const s = settingsWith({ presetId: 'openai', apiStyle })
+    const raw = '{"points":[]}'
+    const f = fakeFetch(() =>
+      apiStyle === 'chat'
+        ? json({ choices: [{ index: 0, finish_reason: 'length', message: { role: 'assistant', content: raw } }] })
+        : json({ status: 'incomplete', output_text: raw }),
+    )
+    const t = createLlmTransport(() => s, { fetch: f.fn })
+    await expect(
+      t.complete(
+        {
+          kind: 'summary',
+          use: 'summary',
+          singleAttempt: 'recap',
+          system: recapPrompt,
+          user: '{}',
+          maxTokens: 4096,
+          schema: { name: 'saved_recap', zod: responseSchema },
+        },
+        never(),
+      ),
+    ).rejects.toMatchObject({ reason: 'invalid' })
+    expect(f.calls()).toBe(1)
+    const body = f.seen[0]!.body
+    const format = JSON.stringify(body.response_format ?? body.text)
+    expect(format).toContain('saved_recap')
+    expect(format).toContain('"quote"')
+    expect(f.fn).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ redirect: 'error' }))
+  },
+)
+it('extends only explicit recap requests to 90 seconds', async () => {
+  const timers = { setTimeout: vi.fn(), clearTimeout: vi.fn() }
+  const f = fakeFetch(() => chatOk('ok'))
+  const t = createLlmTransport(() => settingsWith({ presetId: 'openai' }), { fetch: f.fn, timers })
+  await t.complete({ ...textCall, kind: 'summary', singleAttempt: 'recap' }, never())
+  await t.complete({ ...textCall, kind: 'summary' }, never())
+  expect(timers.setTimeout.mock.calls.map((args) => args[1])).toEqual([90000, 30000])
+  expect(recapPrompt).toContain('1800文字')
+})

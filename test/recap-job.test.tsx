@@ -9,6 +9,8 @@ import cases from './recap-cases.json'
 
 const result = (turn: number, quote: string) =>
   JSON.stringify({ points: [{ kind: 'decision', text: '提出は木曜14時', sources: [{ turn, quote }] }] })
+const support = JSON.stringify({ verdicts: [{ point: 1, result: 'supported' }] })
+const unrelated = JSON.stringify({ verdicts: [{ point: 1, result: 'unrelated' }] })
 const response = result(7, '木曜の14時')
 async function setup(long = false) {
   const { db, store } = await harness()
@@ -52,15 +54,16 @@ async function setup(long = false) {
 }
 it('uses only corrected speech, stores anchors, and charges daily usage', async () => {
   const { db, run, transport, count } = await setup()
-  transport.replies.push(response)
-  expect(await run()).toMatchObject({ ok: true, spent: 1 })
+  transport.replies.push(response, support)
+  expect(await run()).toMatchObject({ ok: true, spent: 2 })
   expect(transport.calls[0]).toMatchObject({ kind: 'summary', use: 'summary', singleAttempt: 'recap', maxTokens: 4096 })
   for (const text of ['private-title', ...cases.expected.neverInPrompt])
     expect(transport.calls[0]?.user).not.toContain(text)
   expect((await db.recaps.get('s'))?.points[0]?.sources).toEqual([{ id: 97, start: 0, quote: '木曜の14時' }])
-  expect(await count()).toBe(1)
+  expect(await count()).toBe(2)
   await transport.calls[0]?.receipt?.settle?.(0.01)
-  expect((await usageOn(db, 1000)).costUsd).toBe(0.01)
+  await transport.calls[1]?.receipt?.settle?.(0.02)
+  expect((await usageOn(db, 1000)).costUsd).toBe(0.03)
   expect((await db.sessions.get('s'))?.llmCalls).toBe(0)
 })
 it.each(['abort', 'change', 'saving'] as const)('prevents dispatch after reservation on %s', async (reason) => {
@@ -93,11 +96,11 @@ it('preflights the full cost, uses distinct receipts for both windows and synthe
   const { cfg, run, transport, count } = await setup(true)
   cfg.getSettings().caps.dailyCalls = 2
   expect((await run()).spent).toBe(0)
-  cfg.getSettings().caps.dailyCalls = 3
-  transport.replies.push(response, result(201, '次の話題'), response)
-  expect(await run()).toMatchObject({ spent: 3, ok: true })
-  expect(await count()).toBe(3)
-  expect(new Set(transport.calls.map((c) => c.receipt)).size).toBe(3)
+  cfg.getSettings().caps.dailyCalls = 5
+  transport.replies.push(response, result(201, '次の話題'), response, support, unrelated)
+  expect(await run()).toMatchObject({ spent: 5, ok: true })
+  expect(await count()).toBe(5)
+  expect(new Set(transport.calls.map((c) => c.receipt)).size).toBe(5)
 })
 it('sends only the description and requires explicit template save', async () => {
   const { cfg, abort, transport, db } = await setup()
@@ -120,7 +123,7 @@ it('generates from the detail page, searches locally, exports, and invalidates e
   const h = await harness()
   const { env, db, store } = h
   const transport = new StubTransport()
-  transport.replies.push(response)
+  transport.replies.push(response, support)
   env.controller.generateRecap = (r, s, p) =>
     generateRecap(
       { db, getSettings: () => store.get().settings, transport, now: () => 1000, savingAI: undefined },
@@ -186,4 +189,300 @@ it('allows an explicitly keyless custom summary provider', async () => {
   await click($('[data-testid=template-add]'))
   await input($('ion-textarea'), '会議')
   expect(disabled($('ion-button[fill=clear]'))).toBe(false)
+})
+it('shows a previously accepted action in place and distinguishes the edited version across views', async () => {
+  const { store, db, env } = await harness()
+  const saved = { ...session('s'), transcriptRevision: 1, endedAt: 10 }
+  await db.sessions.add(saved)
+  const rows = [{ sessionId: 's', at: 1, speaker: 'self' as const, text: '資料を送る', id: 1 }]
+  await db.segments.add(rows[0]!)
+  const sources = [{ id: 1, start: 0, quote: '資料' }]
+  const text = '資料を送る'
+  await db.minutes.add({
+    id: 2,
+    kind: 'todo',
+    text,
+    at: 20,
+    sessionId: 's',
+    answer: '',
+    accepted: { revision: 1, sources },
+    status: 'done',
+  })
+  await db.recaps.add({
+    sessionId: 's',
+    at: 20,
+    generation: 'a',
+    revision: 1,
+    count: 1,
+    template: { id: 'general', version: 1, name: '会話' },
+    style: '標準',
+    points: [{ kind: 'action', text, sources }],
+  })
+  await store.refreshSessions()
+  env.nav.selectTab('sessions')
+  await settle()
+  await click($('[data-session]'))
+  await vi.waitFor(() => expect($('[data-testid=saved-recap]').textContent).toContain('完了'))
+  expect($('[data-testid=saved-recap]').textContent).not.toContain('議事録のやることに追加')
+  expect(top().textContent).not.toContain('編集前')
+  const minutes = await db.minutes.toArray()
+  for (const transcriptRevision of [1, 2]) {
+    const s = { ...saved, transcriptRevision }
+    await db.sessions.put(s)
+    const hit = (await lookup(db, '資料', new AbortController().signal)).hits.find((h) => h.kind === 'minute')
+    for (const rendered of [
+      hit?.label,
+      sessionText(s, rows, [], minutes),
+      JSON.stringify(sessionDocument(s, rows, [], minutes, false)),
+    ])
+      expect(rendered?.includes('編集前')).toBe(transcriptRevision === 2)
+  }
+})
+
+import { editRecordEndpoint, putRecord } from '../src/config'
+import { createLlmTransport } from '../src/llm/client'
+
+it.each(['reservation', 'reserved', 'response', 'publish'])(
+  'does not cross origins or publish after settings change at %s',
+  async (phase) => {
+    const { cfg, db, abort, count } = await setup()
+    let settings = cfg.getSettings()
+    const original = settings.llmProviders[0]!
+    settings = putRecord(
+      settings,
+      'llm',
+      editRecordEndpoint({ ...original, apiStyle: 'chat' }, 'https://api.openai.com/v1', 'test-origin-one'),
+    )
+    const change = () => {
+      settings = putRecord(
+        settings,
+        'llm',
+        editRecordEndpoint({ ...original, presetId: 'groq' }, 'https://api.groq.com/openai/v1', 'test-origin-two'),
+      )
+    }
+    const seen: string[] = []
+    const transport = createLlmTransport(() => settings, {
+      fetch: async (url, init) => {
+        seen.push(new URL(String(url)).origin + ' ' + new Headers(init?.headers).get('authorization'))
+        if (phase === 'response') change()
+        return Response.json({
+          id: 'x',
+          object: 'chat.completion',
+          created: 0,
+          model: 'm',
+          choices: [
+            {
+              index: 0,
+              finish_reason: 'stop',
+              message: { role: 'assistant', content: seen.length === 1 ? response : support },
+            },
+          ],
+        })
+      },
+    })
+    if (phase === 'reservation') db.usage.hook('creating', change)
+    if (phase === 'publish') db.recaps.hook('creating', change)
+    const r = await generateRecap(
+      { ...cfg, getSettings: () => settings, transport },
+      { sessionId: 's', revision: 0, generation: undefined, settingsVersion: 0, style: '標準', templateId: 'general' },
+      abort.signal,
+      () => {
+        if (phase === 'reserved') change()
+      },
+    )
+    expect(r.ok).not.toBe(true)
+    expect(seen).toEqual(
+      Array(['reservation', 'reserved'].includes(phase) ? 0 : phase === 'publish' ? 2 : 1).fill(
+        'https://api.openai.com Bearer test-origin-one',
+      ),
+    )
+    expect(await count()).toBe(phase === 'reservation' ? 0 : phase === 'publish' ? 2 : 1)
+    expect(await db.recaps.count()).toBe(0)
+  },
+)
+it('saves new templates over unrelated setting changes without reverting those changes', async () => {
+  const { db, env } = await harness()
+  env.nav.push(<RecapPreferences />)
+  await vi.waitFor(() => expect($('[data-testid=template-add]')).toBeTruthy())
+  await click($('[data-testid=template-add]'))
+  await input($('[data-testid=template-name]'), '作業報告')
+  await input($('[data-testid=template-guidance]'), '課題')
+  const defaults = [{ modeId: env.store.get().modes[0]!.id, templateId: 'general', style: '詳しく' as const }]
+  await db.recapSettings.put({ id: 'preferences', version: 1, defaults, custom: [] })
+  await settle()
+  await click($('[data-testid=template-save]'))
+  await vi.waitFor(async () => expect((await db.recapSettings.get('preferences'))?.custom[0]?.name).toBe('作業報告'))
+  expect((await db.recapSettings.get('preferences'))?.defaults).toEqual(defaults)
+})
+it.each(cases.expected.unsupportedDespiteExactQuote)(
+  'rejects an exact citation if the verification flags $claim',
+  async ({ turn, claim, quote }) => {
+    const { run, db, transport } = await setup()
+    transport.replies.push(
+      JSON.stringify({ points: [{ kind: 'decision', text: claim, sources: [{ turn, quote }] }] }),
+      JSON.stringify({ verdicts: [{ point: 1, result: 'conflict' }] }),
+    )
+    expect((await run()).spent).toBe(2)
+    expect(transport.calls[1]?.user).toContain(claim)
+    expect(await db.recaps.count()).toBe(0)
+  },
+)
+it('checks a late uncited correction even when the first window supported the claim', async () => {
+  const { run, db, transport } = await setup(true)
+  await db.segments.update(291, { text: '訂正、締切は金曜です' })
+  transport.replies.push(
+    response,
+    result(201, '金曜'),
+    response,
+    support,
+    JSON.stringify({ verdicts: [{ point: 1, result: 'conflict' }] }),
+  )
+  expect((await run()).spent).toBe(5)
+  expect(transport.calls[4]?.user).toContain('訂正、締切は金曜です')
+  expect(await db.recaps.count()).toBe(0)
+})
+
+import { takeDailyCall } from '../src/db'
+import { newCustomMode } from '../src/modes'
+
+it('uses stored IDs across duplicate names, renames and no-save, falling back on mode deletion', async () => {
+  const { store, env, db } = await harness()
+  const a = { ...newCustomMode('mode-a', 20), name: '字幕のみ' }
+  const b = { ...newCustomMode('mode-b', 21), name: a.name }
+  await store.saveMode(a)
+  await store.saveMode(b)
+  await db.recapSettings.put({
+    id: 'preferences',
+    version: 1,
+    custom: [],
+    defaults: [
+      { modeId: a.id, templateId: 'planning', style: '詳しく' },
+      { modeId: b.id, templateId: 'lecture', style: '簡潔' },
+    ],
+  })
+  await db.sessions.add({ ...session('s'), modeId: a.id, endedAt: 2 })
+  await db.segments.add({ sessionId: 's', at: 1, text: '内容', speaker: 'self' })
+  await store.refreshSessions()
+  env.nav.selectTab('sessions')
+  await settle()
+  await click($('[data-session]'))
+  const value = () => $('[data-testid=recap-template]').getAttribute('value')
+  await vi.waitFor(() => expect(value()).toBe('planning'))
+  await store.saveMode({ ...a, name: '新しい名前', noSave: true })
+  await settle()
+  expect(value()).toBe('planning')
+  await store.deleteMode(a.id)
+  await vi.waitFor(() => expect(value()).toBe('general'))
+})
+it.each(['tab', 'background', 'back'])('aborts a pending job on %s and never resumes automatically', async (reason) => {
+  const { store, env, db } = await harness()
+  const generate = vi.fn<NonNullable<typeof env.controller.generateRecap>>(
+    (_, signal) =>
+      new Promise((resolve) => signal.addEventListener('abort', () => resolve({ message: '中止', spent: 1 }))),
+  )
+  env.controller.generateRecap = generate
+  await db.sessions.add({ ...session('s'), endedAt: 2 })
+  await db.segments.add({ sessionId: 's', at: 1, text: '内容', speaker: 'self' })
+  await store.refreshSessions()
+  env.nav.selectTab('sessions')
+  await settle()
+  await click($('[data-session]'))
+  await vi.waitFor(() => expect($('[data-testid=recap-generate]')).toBeTruthy())
+  await click($('[data-testid=recap-generate]'))
+  if (reason === 'tab') {
+    env.nav.selectTab('home')
+    env.nav.selectTab('sessions')
+  }
+  if (reason === 'background') {
+    window.dispatchEvent(new Event('pagehide'))
+    window.dispatchEvent(new Event('pageshow'))
+  }
+  if (reason === 'back') env.nav.pop()
+  await settle()
+  expect(generate).toHaveBeenCalledOnce()
+  expect(generate.mock.calls[0]?.[1].aborted).toBe(true)
+})
+it('charges the verification on the new day when generation crosses midnight', async () => {
+  const { cfg, run, db, transport } = await setup()
+  let now = 1000
+  cfg.now = () => now
+  transport.replies.push(response, support)
+  expect(
+    (
+      await run(() => {
+        now = 86401000
+      })
+    ).ok,
+  ).toBe(true)
+  expect((await usageOn(db, 1000)).llmCalls).toBe(1)
+  expect((await usageOn(db, now)).llmCalls).toBe(1)
+})
+it('stops before verification if another job used the remaining daily slot', async () => {
+  const { cfg, run, db, transport } = await setup()
+  cfg.getSettings().caps.dailyCalls = 2
+  vi.spyOn(transport, 'complete').mockImplementation(async () => {
+    await takeDailyCall(db, cfg.now, () => 2)
+    return response
+  })
+  expect((await run()).spent).toBe(1)
+  expect(transport.complete).toHaveBeenCalledOnce()
+  expect(await db.recaps.count()).toBe(0)
+})
+it('keeps the published recap when a later verification fails', async () => {
+  const { run, db, transport, cfg, abort } = await setup(true)
+  transport.replies.push(response, result(201, '次の話題'), response, support, unrelated)
+  expect((await run()).ok).toBe(true)
+  const prior = await db.recaps.get('s')
+  expect(prior?.uncited).toEqual(['200〜201'])
+  transport.replies.push(
+    response,
+    result(201, '次の話題'),
+    response,
+    support,
+    JSON.stringify({ verdicts: [{ point: 1, result: 'conflict' }] }),
+  )
+  const result2 = await generateRecap(
+    cfg,
+    {
+      sessionId: 's',
+      revision: 0,
+      generation: prior?.generation,
+      settingsVersion: 0,
+      templateId: 'general',
+      style: '標準',
+    },
+    abort.signal,
+    () => {},
+  )
+  expect(result2.spent).toBe(5)
+  expect(result2.ok).not.toBe(true)
+  expect(await db.recaps.get('s')).toEqual(prior)
+})
+it('marks capture breaks for extraction, verification and handoff', async () => {
+  const { db, run, transport } = await setup()
+  await db.sessions.update('s', { gaps: [{ from: 5500, to: 7000 }], saveIncomplete: true })
+  transport.replies.push(response, support)
+  expect((await run()).ok).toBe(true)
+  for (const c of transport.calls) {
+    const input = JSON.parse(c.user)
+    expect(input.incomplete).toBe(true)
+    expect(input.speech[3].gapBefore).toBe(true)
+    expect(c.system).toContain('gapBefore')
+  }
+  const recap = await db.recaps.get('s')
+  const s = await db.sessions.get('s')
+  const segments = await db.segments.toArray()
+  expect(sessionDocument(s!, segments, [], [], false, recap).sections[0]?.lines.join('')).toContain('録音の中断')
+  expect(sessionText(s!, segments, [], [], false, recap)).toContain('録音の中断')
+})
+it('reports remembered effort omission and the cost of retrying', async () => {
+  const { run, transport } = await setup()
+  vi.spyOn(transport, 'complete').mockImplementation(async (call) => {
+    call.onHistoryEffortRejected?.()
+    throw new Error('failure')
+  })
+  const result = await run()
+  expect(result.message).toContain('再起動')
+  expect(result.message).toContain('利用回数')
+  expect(transport.complete).toHaveBeenCalledOnce()
 })

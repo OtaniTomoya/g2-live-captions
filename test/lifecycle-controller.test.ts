@@ -4418,3 +4418,12 @@ it('excludes concurrent recap jobs, disposal and erase', async () => {
   expect((await done(first)).spent).toBe(0)
   expect(transport.calls).toHaveLength(0)
 })
+it('keeps phone template design independent of a repeated pause on glasses', async () => {
+  const env = setup()
+  await startPhone(env)
+  await done(env.c.pause())
+  env.transport.replies.push(JSON.stringify({ name: '振返り', guidance: '次に試すこと' }))
+  const job = env.c.generateRecap({ description: '例', settingsVersion: 0 }, new AbortController().signal, () => {})
+  await done(env.c.pause())
+  expect(await done(job)).toMatchObject({ spent: 1, ok: true })
+})

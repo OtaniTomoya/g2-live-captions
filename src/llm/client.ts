@@ -397,7 +397,7 @@ async function consume<T>(
 
 export function createLlmTransport(getSettings: () => Settings, opts: TransportOptions = {}): LlmTransport {
   const timers = opts.timers ?? realTimers
-  const deadlineMs = opts.deadlineMs ?? LLM_DEADLINE_MS
+
   // Keep proof of support only as long as the saved endpoint exists, without retaining credentials.
   const newMemory = () => ({ rejected: new Set<string>(), confirmed: new WeakMap<Endpoint, Set<string>>() })
   let effortMemory = newMemory()
@@ -423,6 +423,7 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
     const report = (raw: unknown) => {
       amount = estimateUsd(rate, r.apiStyle, raw)
     }
+    const deadlineMs = opts.deadlineMs ?? (call.singleAttempt === 'recap' ? 90000 : LLM_DEADLINE_MS)
     const dl = new AbortController()
     const timer = timers.setTimeout(() => dl.abort(new Error('timeout')), deadlineMs)
     const signal = AbortSignal.any([user, dl.signal])

@@ -1,4 +1,4 @@
-import type { AppDB } from './db'
+import type { AppDB, MinuteRow } from './db'
 import { type Recap, type RecapSettings, type Template, templates } from './recap'
 
 const key = (name: string) =>
@@ -75,6 +75,14 @@ export async function publishRecap(db: AppDB, snapshot: Snapshot, recap: Recap, 
     return true
   })
 }
+export function sameAction(m: MinuteRow, recap: Recap, point: Recap['points'][number]) {
+  return (
+    m.kind === 'todo' &&
+    m.text === point.text &&
+    m.accepted?.revision === recap.revision &&
+    JSON.stringify(m.accepted.sources) === JSON.stringify(point.sources)
+  )
+}
 export async function acceptAction(db: AppDB, recap: Recap, index: number, separate: boolean, active: () => boolean) {
   return db.transaction('rw', [db.sessions, db.recaps, db.deletion, db.minutes], async () => {
     const session = await db.sessions.get(recap.sessionId)
@@ -95,7 +103,7 @@ export async function acceptAction(db: AppDB, recap: Recap, index: number, separ
       (m) => m.kind === 'todo' && m.text === point.text,
     )
     const accepted = { revision: latest.revision, sources: point.sources }
-    if (minutes.some((m) => JSON.stringify(m.accepted) === JSON.stringify(accepted))) return 'existing'
+    if (minutes.some((m) => sameAction(m, latest, point))) return 'existing'
     if (minutes.length && !separate) return 'confirm'
     await db.minutes.add({ sessionId: session.id, at: latest.at, kind: 'todo', text: point.text, answer: '', accepted })
     if (!active()) throw new Error('expired')

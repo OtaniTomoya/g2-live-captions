@@ -4,6 +4,7 @@ import { LLM_EFFORT_UNSUPPORTED, LLM_FAILURE_MESSAGE } from './llm/check'
 import { LlmError, type LlmTransport } from './llm/client'
 import {
   anchorPoints,
+  checkEvidence,
   designSchema,
   initialRecapSettings,
   planRecap,
@@ -14,6 +15,8 @@ import {
   synthesize,
   type Template,
   templates,
+  verificationPrompt,
+  verificationSchema,
 } from './recap'
 import { publishRecap, type Snapshot, stillCurrent } from './recap-store'
 
@@ -65,7 +68,7 @@ export async function generateRecap(
     if (problem) return { message: LLM_FAILURE_MESSAGE[problem], spent }
     await verify()
     const prefs = (await db.recapSettings.get('preferences')) ?? initialRecapSettings
-    async function call(system: string, data: unknown, design = false) {
+    async function call(system: string, data: unknown, design = false, verifyPoints = false) {
       failure = '利用回数を記録できませんでした。'
       const receipt = {}
       const slot = await takeDailyCall(db, now, () => initial.caps.dailyCalls, signal, {
@@ -80,7 +83,11 @@ export async function generateRecap(
       if (!slot.ok) throw new LlmError('cap')
       progress(++spent, total)
       await verify()
-      failure = design ? 'テンプレートの案を読み取れませんでした。' : invalid
+      failure = verifyPoints
+        ? '要約と発言の一致を確認できませんでした。'
+        : design
+          ? 'テンプレートの案を読み取れませんでした。'
+          : invalid
       check()
       const text = await transport.complete(
         {
@@ -94,9 +101,11 @@ export async function generateRecap(
           system,
           user: JSON.stringify(data),
           maxTokens: design ? 1024 : 4096,
-          schema: design
-            ? { name: 'template_design', zod: designSchema }
-            : { name: 'saved_recap', zod: responseSchema },
+          schema: verifyPoints
+            ? { name: 'verify_recap', zod: verificationSchema }
+            : design
+              ? { name: 'template_design', zod: designSchema }
+              : { name: 'saved_recap', zod: responseSchema },
         },
         signal,
       )
@@ -123,14 +132,27 @@ export async function generateRecap(
     const template = [...templates, ...prefs.custom].find((t) => t.id === request.templateId)
     if (!detail || detail.session.endedAt === null || !template) return { message: changed, spent }
     failure = '要約できる発言がありません。'
-    const plan = planRecap(detail.segments)
+    const plan = planRecap(detail.segments, detail.session.gaps)
     total = plan.calls
     if (!total) return { message: failure, spent }
     failure = '利用回数を確認できませんでした。'
     if ((await usageOn(db, now())).llmCalls + total > initial.caps.dailyCalls)
       return { message: '必要な回数が今日の残り回数を超えています。', spent }
+    const interrupted = detail.session.gaps.length > 0
+    const incomplete = !!detail.session.saveIncomplete
+    const gapPrompt =
+      'gapBeforeは直前に録音の中断または中断の可能性があります。interruptedやincompleteの場合、欠落を補ったり中断をまたいで合意を推測したりしないでください。'
     const points = await synthesize(plan.windows, (input) =>
-      call(recapPrompt, { ...input, style: request.style, guidance: template.guidance }),
+      call(recapPrompt + gapPrompt, {
+        ...input,
+        incomplete,
+        interrupted,
+        style: request.style,
+        guidance: template.guidance,
+      }),
+    )
+    const uncited = await checkEvidence(plan.windows, points, (data) =>
+      call(verificationPrompt + gapPrompt, { ...data, incomplete, interrupted }, false, true),
     )
     const anchored = anchorPoints(points, detail.segments)
     failure = '要約を保存できませんでした。'
@@ -143,6 +165,9 @@ export async function generateRecap(
         generation: crypto.randomUUID(),
         template: { id: template.id, version: template.version, name: template.name },
         style: request.style,
+        incomplete,
+        interrupted,
+        uncited,
         points: anchored,
         count: detail.segments.length,
         at: now(),
@@ -156,7 +181,8 @@ export async function generateRecap(
       : !active()
         ? changed
         : rejected
-          ? LLM_EFFORT_UNSUPPORTED
+          ? LLM_EFFORT_UNSUPPORTED +
+            '。再起動かデータの全削除までは、同じ設定なら指定を省きます。再度作成すると利用回数をさらに使います。'
           : error instanceof LlmError && error.reason !== 'invalid'
             ? LLM_FAILURE_MESSAGE[error.reason]
             : failure

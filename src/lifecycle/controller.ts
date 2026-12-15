@@ -1707,7 +1707,10 @@ export class LifecycleController implements AppController {
 
   private async onLensInput(input: LensInput, list?: EvenHubEvent['listEvent']): Promise<void> {
     if (input.kind === 'lifecycle') {
-      if (input.event === 'systemExit' || input.event === 'abnormalExit') this.cancelStarts()
+      if (input.event === 'systemExit' || input.event === 'abnormalExit') {
+        this.generatingRecap?.abort()
+        this.cancelStarts()
+      }
       if (input.event === 'systemExit') {
         await this.stopSelfCheck()
         await this.finalize('system exit')
@@ -1767,6 +1770,7 @@ export class LifecycleController implements AppController {
           return
         }
         case 'exitApp':
+          this.generatingRecap?.abort()
           this.cancelStarts()
           await this.stopSelfCheck()
           await this.finalize('exit')
@@ -1818,11 +1822,11 @@ export class LifecycleController implements AppController {
 
   // ---- provider tests / 動作チェック -----------------------------------------------------
 
-  private generatingRecap = false
+  private generatingRecap: AbortController | null = null
   generateRecap: GenerateRecap = async (request, signal, progress) => {
     if (this.startHolds || this.disposed || this.generatingRecap)
       return { message: '別の処理が終わってから作成してください。', spent: 0 }
-    this.generatingRecap = true
+    this.generatingRecap = new AbortController()
     try {
       return await generateRecap(
         {
@@ -1833,11 +1837,11 @@ export class LifecycleController implements AppController {
           transport: this.transport,
         },
         request,
-        AbortSignal.any([signal, this.startSignal]),
+        AbortSignal.any([signal, this.generatingRecap.signal]),
         progress,
       )
     } finally {
-      this.generatingRecap = false
+      this.generatingRecap = null
     }
   }
   private askingHistory = false
@@ -2152,6 +2156,7 @@ export class LifecycleController implements AppController {
   /** Closes everything (tests, page unload); does not finalize (same as process loss). */
   async dispose(): Promise<void> {
     this.disposed = true
+    this.generatingRecap?.abort()
     this.cancelStarts()
     for (const u of this.unsubs.splice(0)) u()
     if (this.check) this.cancelSelfCheck()

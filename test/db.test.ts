@@ -948,6 +948,48 @@ describe('saved recaps', () => {
     expect(await db.tasks.toArray()).toEqual(tasks)
     expect(await db.minutes.count()).toBe(1)
   })
+  it('preserves linked states, rename and removal through replacement and late minutes', async () => {
+    await db.recaps.add(recap)
+    await acceptAction(db, recap, 0, false, active)
+    const minuteId = (await db.minutes.toArray())[0]!.id!
+    await changeAction(db, { minuteId, sessionId: 's', revision: 0 }, 'promote', active)
+    let latest = recap
+    for (const op of [
+      'dismiss',
+      'restore',
+      'done',
+      'dismiss',
+      'restore',
+      { title: '資料を共有', category: '個人', due: '2027-01-01', urgent: true },
+      'remove',
+    ] as const) {
+      const task = (await db.tasks.toArray())[0]!
+      expect(await changeTask(db, task, op, active)).toBe('saved')
+      const tasks = await db.tasks.toArray()
+      const previous = await db.minutes.get(minuteId)
+      const next = { ...recap, generation: crypto.randomUUID() }
+      expect(await publishRecap(db, { ...snapshot, generation: latest.generation }, next, active)).toBe(true)
+      await appendMinutesIfSaved(db, [{ sessionId: 's', at: 20, text: '別の行動', kind: 'todo', answer: '' }])
+      expect(await acceptAction(db, next, 0, false, active)).toBe('existing')
+      expect(await db.tasks.toArray()).toEqual(tasks)
+      expect(await db.minutes.get(minuteId)).toEqual(previous)
+      latest = next
+    }
+    expect((await db.minutes.get(minuteId))?.status).toBe('done')
+  })
+  it('keeps distinct anchors and separate actions from one turn', async () => {
+    const a = recap.points[0]!
+    const b = { ...a, sources: [{ id: 5, start: 0, quote: '資料' }] }
+    const c = { ...a, text: '資料を確認' }
+    const next = { ...recap, points: [a, b, c] }
+    await db.segments.add({ sessionId: 's', id: 5, text: '資料を送る', at: 3, speaker: 'other' })
+    await db.recaps.add(next)
+    expect(await acceptAction(db, next, 0, false, active)).toBe('added')
+    expect(await acceptAction(db, next, 1, false, active)).toBe('confirm')
+    expect(await acceptAction(db, next, 1, true, active)).toBe('added')
+    expect(await acceptAction(db, next, 2, false, active)).toBe('added')
+    expect(await db.minutes.count()).toBe(3)
+  })
   it('requires explicit separation for a matching original minute', async () => {
     await db.recaps.add(recap)
     await db.minutes.add({ sessionId: 's', at: 2, text: '資料を送る', kind: 'todo', answer: '' })
