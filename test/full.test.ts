@@ -320,6 +320,56 @@ describe('full build: exclusive use (T2)', () => {
     expect(env.main.getState().live).toBeNull()
   })
 
+  it.each(['translation', 'session'])('refused phone Start never changes the mic of an active %s', async (owner) => {
+    const env = setup()
+    if (owner === 'translation') await env.translate.start()
+    else await env.main.startSession({ modeId: 'conversation', mic: 'glasses' }, 'glasses')
+    const saveSelection = vi.fn(async () => env.update((s) => ({ ...s, mic: 'glasses' })))
+    await expect(env.main.startSession({ modeId: 'conversation', mic: 'glasses', saveSelection })).rejects.toThrow()
+    await settle()
+    expect(saveSelection).not.toHaveBeenCalled()
+    expect(env.fb.audio.map((a) => a.source)).toEqual([owner === 'translation' ? 'phone' : 'glasses'])
+  })
+
+  it('refuses a translation restart requested during a mic save even if shutdown outlasts it', async () => {
+    let saving = false
+    const env = setup({ savingMic: () => saving })
+    await env.translate.start()
+    let release = () => {}
+    const close = new Promise<boolean>((resolve) => {
+      release = () => resolve(true)
+    })
+    vi.spyOn(env.fb.bridge, 'audioControl').mockReturnValueOnce(close)
+    const stop = env.translate.stop()
+    await settle(5)
+    saving = true
+    const next = env.translate.start('glasses').catch((e: Error) => e.message)
+    saving = false
+    release()
+    await stop
+    expect(await next).toBe(REFUSAL.micSaving)
+    expect(env.trStts).toHaveLength(1)
+  })
+
+  it.each(['session', 'translation'])('rechecks a mic save begun while STT starts for %s', async (kind) => {
+    let saving = false
+    const env = setup({ savingMic: () => saving })
+    const stt = kind === 'session' ? FakeStt.prototype : FakeTrStt.prototype
+    const start = vi.spyOn(stt, 'start').mockImplementationOnce(async () => {
+      saving = true
+    })
+    try {
+      const opening =
+        kind === 'session' ? env.main.startSession({ modeId: 'conversation', mic: 'phone' }) : env.translate.start()
+      await expect(opening).rejects.toThrow(REFUSAL.micSaving)
+      expect(env.fb.audio).toEqual([])
+      expect(env.main.getState().live).toBeNull()
+      expect(env.running()).toBe(false)
+    } finally {
+      start.mockRestore()
+    }
+  })
+
   it('rechecks for a mic save begun while translation is waiting for native creation', async () => {
     let saving = false
     const env = setup({ savingMic: () => saving })

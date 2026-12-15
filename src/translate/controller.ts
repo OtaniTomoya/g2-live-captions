@@ -310,6 +310,8 @@ export class TranslateController implements AppController {
     if (this.running || this.disposed || this.closeFailed) return
     const page = this.renderer?.whenCreated(PAGE_WAIT_MS)
     if (this.speech.stopping) {
+      const pending = this.d.refuse?.()
+      if (pending) throw new Error(pending)
       const previous = this.runGen
       const signal = this.d.startSignal?.()
       await this.speech.stopping
@@ -357,6 +359,8 @@ export class TranslateController implements AppController {
       // Stale run: touch only our own engine. stop() already detached and stopped it unless it is
       // still current; a newer run's engine and mic are never touched (its mic run aborted ours).
       if (gen !== this.runGen) return void (this.speech.current === stt ? await this.speech.stop() : undefined)
+      const beforeOpen = this.d.refuse?.()
+      if (beforeOpen) throw new Error(beforeOpen)
       await this.audio.start(this.mic)
     } catch (e) {
       // A failed start leaves nothing running; the status line keeps the cause.

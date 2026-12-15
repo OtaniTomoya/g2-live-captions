@@ -47,11 +47,11 @@ export async function startFromPhone(env: Env, modeId: string, mic: MicSource): 
   const { store, controller, nav, overlays } = env
   const signal = controller.startSignal
   try {
-    const { settings: s, pendingMic } = store.get()
-    if (pendingMic) throw new Error(REFUSAL.micSaving)
-    const saveSelection = async () => {
-      if (s.mic !== mic || (s.activeModeId !== modeId && !isCaptionsOnly({ id: modeId })))
-        await store.saveMic(mic, isCaptionsOnly({ id: modeId }) ? undefined : modeId)
+    if (store.get().pendingMic) throw new Error(REFUSAL.micSaving)
+    const saveSelection = async (selected: MicSource) => {
+      const s = store.get().settings
+      if (s.mic !== selected || (s.activeModeId !== modeId && !isCaptionsOnly({ id: modeId })))
+        await store.saveMic(selected, isCaptionsOnly({ id: modeId }) ? undefined : modeId)
       signal?.throwIfAborted()
     }
     await controller.startSession({ modeId, mic, saveSelection })

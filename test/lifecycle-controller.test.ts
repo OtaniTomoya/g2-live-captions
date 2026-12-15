@@ -1456,9 +1456,45 @@ describe('checkpoints during session creation', () => {
     },
   )
 
+  it.each(['resume', 'check'])(
+    'refuses %s requested during a mic save even if shutdown outlasts it',
+    async (action) => {
+      let saving = false
+      const env = setup({ deps: { savingMic: () => saving } })
+      await startPhone(env)
+      const { release } = blockClose(env)
+      const close = action === 'resume' ? env.c.pause() : env.c.end()
+      await settle()
+      saving = true
+      const next = (action === 'resume' ? env.c.resume() : env.c.runSelfCheck()).catch((e: Error) => e.message)
+      saving = false
+      release()
+      await finish<unknown>(close)
+      expect(await finish(next)).toMatch(/マイク設定を保存中/)
+      expect(env.stts).toHaveLength(1)
+      expect(env.fb.audio.filter((a) => a.open)).toHaveLength(1)
+    },
+  )
+
+  it('uses a newer committed phone selection made while the previous End closes the mic', async () => {
+    const env = setup()
+    await startPhone(env)
+    const { release } = blockClose(env)
+    const end = env.c.end()
+    await settle()
+    const saveSelection = vi.fn(async (_mic: Settings['mic']) => {})
+    const start = env.c.startSession({ modeId: 'conversation', mic: 'phone', saveSelection })
+    env.setSettings({ ...env.settings(), mic: 'glasses' })
+    release()
+    await finish(Promise.all([end, start]))
+    expect(lastAudio(env)).toMatchObject({ open: true, source: 'glasses' })
+    expect(saveSelection).toHaveBeenCalledWith('glasses')
+  })
+
   it('starts the page deadline before saving the phone selection', async () => {
     const env = setup({ holdPage: true })
     const saveSelection = async () => {
+      env.setSettings({ ...env.settings(), mic: 'glasses' })
       vi.setSystemTime(Date.now() + 5100)
       env.fb.releasePage()
       await settle()
@@ -2613,6 +2649,58 @@ describe('provider tests and self-check', () => {
     await done(p)
     const glasses = noPage.c.getState().selfCheck?.stages.find((s) => s.id === 'glasses')
     expect(glasses).toMatchObject({ state: 'fail', message: SELF_CHECK_TEXT.glasses })
+  })
+
+  it.each(['changed', 'deleted', 'pending'])('self-check revalidates after the page wait (%s)', async (action) => {
+    let saving = false
+    const env = setup({ holdPage: true, deps: { savingMic: () => saving } })
+    const check = env.c.runSelfCheck()
+    await settle()
+    const s = env.settings()
+    const record = activeStt(s)
+    if (!record) throw new Error('no test record')
+    if (action === 'pending') saving = true
+    else if (action === 'deleted') env.setSettings(deleteRecord(s, 'stt', record.id))
+    else env.setSettings(putRecord({ ...s, mic: 'glasses' }, 'stt', { ...record, model: 'nova-2' }))
+    env.fb.releasePage()
+    await finish(check)
+    expect(env.stts.map((stt) => stt.record.model)).toEqual(action === 'changed' ? ['nova-2'] : [])
+    expect(env.fb.audio.filter((a) => a.open).map((a) => a.source)).toEqual(action === 'changed' ? ['glasses'] : [])
+    const error = env.c.getState().selfCheck?.stages.find((s) => s.state === 'fail')
+    expect(env.c.getState().selfCheck?.stages.some((s) => s.state === 'running')).toBe(false)
+    if (action === 'deleted') expect(error?.id).toBe('settings')
+    if (action === 'pending') expect(error?.message).toMatch(/マイク設定を保存中/)
+  })
+
+  it.each(['mic', 'stt'])('self-check stops before opening a superseded %s configuration', async (change) => {
+    const env = setup()
+    const s = env.settings()
+    const start = vi.spyOn(FakeStt.prototype, 'start').mockImplementationOnce(async () => {
+      env.setSettings(change === 'mic' ? { ...s, mic: 'glasses' } : deleteRecord(s, 'stt', s.activeSttId ?? ''))
+    })
+    try {
+      await finish(env.c.runSelfCheck())
+      expect(env.fb.audio.filter((a) => a.open)).toEqual([])
+      expect(env.stt().stopped).toBe(1)
+      expect(env.c.getState().selfCheck?.stages.find((s) => s.state === 'fail')?.message).toMatch(/設定.*変更/)
+    } finally {
+      start.mockRestore()
+    }
+  })
+
+  it('self-check detaches a deleted STT record even while the probe is listening', async () => {
+    const env = setup()
+    const check = env.c.runSelfCheck()
+    await settle()
+    expect(lastAudio(env)?.open).toBe(true)
+    env.setSettings(deleteRecord(env.settings(), 'stt', env.settings().activeSttId ?? ''))
+    env.fb.loudFrame()
+    await settle()
+    expect(env.stt().pushed).toHaveLength(0)
+    expect(lastAudio(env)?.open).toBe(false)
+    await finish(check)
+    expect(env.c.getState().selfCheck?.stages.find((s) => s.state === 'fail')?.message).toMatch(/設定.*変更/)
+    expect(env.transport.calls).toHaveLength(0)
   })
 
   it('self-check waits for an End still saving; a failed save brings the session back and refuses the check', async () => {

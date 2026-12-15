@@ -173,6 +173,7 @@ export const SELF_CHECK_TEXT = {
   phrase: 'きょうは いい てんき ですね',
   busy: 'セッション中は動作チェックできません',
   settingsFix: '設定タブで接続先とキーを入力してください',
+  settingsChanged: 'マイクか音声認識の設定が変更されました。もう一度お試しください',
   glasses: 'グラスに表示できません',
   glassesFix: 'Evenアプリでグラスが接続されているか確認してください',
   sttOk: (text: string) => `「${text}」を認識しました`,
@@ -756,31 +757,42 @@ export class LifecycleController implements AppController {
     }
   }
 
-  /** Phone start (Start sheet / 字幕のみ) or glasses Start CLICK (always the glasses mic, I-135). */
-  async startSession(opts: StartOptions, from: 'phone' | 'glasses' = 'phone'): Promise<void> {
-    // The previous End may still be saving; if it fails, that session comes back paused (busy).
-    const signal = this.startSignal
-    if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)
-    const page = this.renderer.whenCreated(this.d.pageWaitMs ?? PAGE_WAIT_MS)
-    if (opts.saveSelection) await opts.saveSelection()
-    if (this.finalizing) await this.waitForStart(signal, this.finalizing)
-    if (!signal.aborted && this.idleCloseError) await this.waitForStart(signal, this.retryClose())
+  /** A declined Start must not change an existing capture's source. */
+  private checkStart(signal: AbortSignal, modeId: string): Mode {
     signal.throwIfAborted()
     if (this.idleCloseError) throw new Error(REFUSAL.micClose)
     if (this.startHolds > 0) throw new Error(REFUSAL.deleting)
     if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)
     if (this.d.translation?.active()) throw new Error(REFUSAL.translating)
-    if (this.run) throw new Error(START_ERROR.busy)
+    if (this.run || this.finalizing) throw new Error(START_ERROR.busy)
     if (this.check) throw new Error(START_ERROR.selfCheck)
-    const mode = isCaptionsOnly({ id: opts.modeId })
-      ? CAPTIONS_ONLY
-      : this.d.getModes().find((m) => m.id === opts.modeId)
+    const mode = isCaptionsOnly({ id: modeId }) ? CAPTIONS_ONLY : this.d.getModes().find((m) => m.id === modeId)
     if (!mode) throw new Error(START_ERROR.mode)
-    const settings = this.d.getSettings()
-    if (validateSettings(settings, isCaptionsOnly(mode) ? null : 'cues').length > 0) {
+    if (validateSettings(this.d.getSettings(), isCaptionsOnly(mode) ? null : 'cues').length > 0) {
       this.setStatus('settings', { severity: 'error', text: STATUS_TEXT.settingsMissing })
       throw new Error(START_ERROR.settings)
     }
+    return mode
+  }
+
+  /** Phone start (Start sheet / 字幕のみ) or glasses Start CLICK (always the glasses mic, I-135). */
+  async startSession(opts: StartOptions, from: 'phone' | 'glasses' = 'phone'): Promise<void> {
+    const signal = this.startSignal
+    if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)
+    const page = this.renderer.whenCreated(this.d.pageWaitMs ?? PAGE_WAIT_MS)
+    const initialMic = this.d.getSettings().mic
+    // A previous End whose save fails brings the session back paused (busy).
+    if (this.finalizing) await this.waitForStart(signal, this.finalizing)
+    if (!signal.aborted && this.idleCloseError) await this.waitForStart(signal, this.retryClose())
+    let mode = this.checkStart(signal, opts.modeId)
+    const saved = this.d.getSettings().mic
+    const selected = saved === initialMic ? opts.mic : saved
+    if (opts.saveSelection) {
+      await opts.saveSelection(selected)
+      mode = this.checkStart(signal, opts.modeId)
+    }
+    const settings = this.d.getSettings()
+    const mic = opts.saveSelection ? settings.mic : selected
     const gen = ++this.runGen
     const now = this.now()
     const run = this.newRun({
@@ -789,7 +801,7 @@ export class LifecycleController implements AppController {
       sessionContext: isCaptionsOnly(mode) ? '' : (this.d.sessionContext?.(mode) ?? ''),
       startedAt: now,
       persisted: persists(mode),
-      mic: from === 'glasses' ? 'glasses' : opts.mic,
+      mic: from === 'glasses' ? 'glasses' : mic,
       phase: 'starting',
       cueState: settings.display.quietCues ? 'quiet' : 'on',
       cuePausedUntil: null,
@@ -876,6 +888,7 @@ export class LifecycleController implements AppController {
     if (opened === null) {
       if (this.speech.current === stt) await this.speech.stop()
     } else {
+      if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)
       await this.audio.start(opened)
     }
     if (gen !== this.runGen || this.run !== run) return
@@ -908,6 +921,7 @@ export class LifecycleController implements AppController {
   async resume(from: 'phone' | 'glasses' = 'phone'): Promise<void> {
     const run = this.run
     if (!run || (run.phase !== 'paused' && run.phase !== 'interrupted')) return
+    if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)
     const page = this.renderer.whenCreated(this.d.pageWaitMs ?? PAGE_WAIT_MS)
     if (this.speech.stopping || this.audio.current.kind === 'closeError') {
       const signal = this.startSignal
@@ -1765,6 +1779,7 @@ export class LifecycleController implements AppController {
   /** 動作チェック (SPEC §8): settings → glasses → mic → STT → LLM, stops at the first failure. */
   async runSelfCheck(): Promise<void> {
     if (this.startHolds > 0) throw new Error(REFUSAL.deleting)
+    if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)
     // End may still be closing/saving; if its save fails the session comes back paused (busy).
     const signal = this.startSignal
     if (this.finalizing) await this.waitForStart(signal, this.finalizing)
@@ -1801,14 +1816,17 @@ export class LifecycleController implements AppController {
     }
     const fail = (id: SelfCheckStageId, message: string, fix = '') => {
       stages = stages.map((x) =>
-        x.id === id ? { ...x, state: 'fail', message, fix } : x.state === 'pending' ? { ...x, state: 'skipped' } : x,
+        x.id === id
+          ? { ...x, state: 'fail', message, fix }
+          : x.state === 'pending' || x.state === 'running'
+            ? { ...x, state: 'skipped' }
+            : x,
       )
       publish(true)
     }
     try {
       set('settings', { state: 'running' })
-      const settings = this.d.getSettings()
-      const issue = validateSettings(settings)[0]
+      const issue = validateSettings(this.d.getSettings())[0]
       if (issue) return fail('settings', issue.message, SELF_CHECK_TEXT.settingsFix)
       set('settings', { state: 'ok' })
 
@@ -1820,6 +1838,11 @@ export class LifecycleController implements AppController {
       set('glasses', { state: 'ok' })
 
       set('mic', { state: 'running' })
+      if (token.cancelled) return
+      if (this.d.savingMic?.()) return fail('mic', REFUSAL.micSaving)
+      const settings = this.d.getSettings()
+      const currentIssue = validateSettings(settings)[0]
+      if (currentIssue) return fail('settings', currentIssue.message, SELF_CHECK_TEXT.settingsFix)
       const heard = await this.checkMicAndStt(settings, token, set, fail)
       if (heard === null || token.cancelled) return
 
@@ -1868,12 +1891,23 @@ export class LifecycleController implements AppController {
       return stopping
     }
     this.checkStopProbe = stopProbe
+    const key = sttKey(record)
+    const checkSource = () => {
+      if (token.cancelled || stopping) return
+      const current = this.d.getSettings()
+      const saving = this.d.savingMic?.()
+      if (!saving && settings.mic === current.mic && key === sttKey(activeStt(current))) return
+      void stopProbe().catch(() => {})
+      fail(micOk ? 'stt' : 'mic', saving ? REFUSAL.micSaving : SELF_CHECK_TEXT.settingsChanged)
+    }
+    const unsubscribe = this.d.subscribe(checkSource)
     try {
       await stt.start()
-      if (token.cancelled) return null
+      checkSource()
+      if (token.cancelled || stopping) return null
       await this.audio.start(settings.mic)
       for (;;) {
-        if (token.cancelled) return null
+        if (token.cancelled || stopping) return null
         const now = this.now()
         if (!micOk) {
           if (mic.passed) {
@@ -1902,6 +1936,7 @@ export class LifecycleController implements AppController {
         await sleep(SELF_CHECK_POLL_MS)
       }
     } finally {
+      unsubscribe()
       if (this.checkStopProbe === stopProbe) this.checkStopProbe = null
       await stopProbe()
       if (!micOk && !token.cancelled && this.state.selfCheck?.stages.find((s) => s.id === 'mic')?.state === 'running')

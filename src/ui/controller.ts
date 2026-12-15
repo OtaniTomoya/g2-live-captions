@@ -131,7 +131,7 @@ export interface StartOptions {
   readonly modeId: string
   readonly mic: MicSource
   /** The phone's selection must be saved before capture, within the same page wait. */
-  readonly saveSelection?: () => Promise<void>
+  readonly saveSelection?: (selected: MicSource) => Promise<void>
 }
 
 export type UiCueState = 'on' | 'quiet' | 'paused' | 'off'
