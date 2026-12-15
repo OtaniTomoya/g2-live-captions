@@ -2,8 +2,7 @@ import type { CueRow, MinuteKind, SegmentRow, SessionRow, Speaker } from '../db'
 
 /** Pure formatting for the phone UI (session detail, export, live view). */
 
-export const SAVE_INCOMPLETE = '会話の一部を保存できませんでした'
-export const SAVE_INCOMPLETE_NOTICE = `${SAVE_INCOMPLETE}。保存待ちの上限を超えた部分は元に戻りません。`
+export const SAVE_INCOMPLETE_NOTICE = '会話の一部を保存できませんでした。保存待ちの上限を超えた部分は元に戻りません。'
 
 export function endMinutesNotice(session: { readonly saveIncomplete?: boolean }): string {
   const limit = '終了時に議事録に追加できるのは、直近3,000字までです。'

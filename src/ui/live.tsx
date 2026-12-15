@@ -13,7 +13,6 @@ import {
   MINUTE_LABEL,
   MINUTE_UNANSWERED,
   type MinuteLike,
-  SAVE_INCOMPLETE,
   SAVE_INCOMPLETE_NOTICE,
   SPEAKER_LABEL,
   toTurns,
@@ -212,7 +211,7 @@ export async function endFromPhone(env: Env, id: string): Promise<void> {
     try {
       const result = await env.controller.end()
       await env.store.refreshSessions()
-      if (result === 'incomplete') env.overlays.toast(SAVE_INCOMPLETE, 'danger')
+      if (result === 'incomplete') env.overlays.toast('会話を保存しましたが、一部の記録が抜けています')
       else env.overlays.toast(live.persisted ? '保存しました' : '終了しました')
     } catch (e) {
       env.overlays.toast(errorText(e, env), 'danger')

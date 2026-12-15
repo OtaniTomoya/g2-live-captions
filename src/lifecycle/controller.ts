@@ -147,7 +147,7 @@ const LOG_MAX = 200
 const SELF_CHECK_POLL_MS = 100
 /** Maximum unsaved rows per table retained on requeue (§10). */
 const PENDING_MAX = 10_000
-/** A refused glasses start shows its reason on the Start status line this long (SPEC §17.3). */
+/** Duration of a refused start or incomplete save notice on Start (§5.8, §17.3). */
 export const REFUSAL_STATUS_MS = 5000
 
 export const START_ERROR = {
@@ -423,16 +423,16 @@ export class LifecycleController implements AppController {
   /** A glasses start refused by exclusive use (or translation settings): reason on the Start status line. */
   private glassesRefused(err: unknown): void {
     const m = err instanceof Error ? err.message : ''
-    if (Object.values(REFUSAL).includes(m as never)) this.showRefusal(glassesRefusal(m))
-    else if (m === TRANSLATE_START_ERROR.settings) this.showRefusal(STATUS_TEXT.settingsMissing)
+    if (Object.values(REFUSAL).includes(m as never)) this.showBriefStatus('settings', glassesRefusal(m))
+    else if (m === TRANSLATE_START_ERROR.settings) this.showBriefStatus('settings', STATUS_TEXT.settingsMissing)
   }
 
-  /** A refused glasses start: its reason on the Start status line for a few seconds. */
-  private showRefusal(text: string): void {
+  /** A temporary Start notice must never clear a subsequent failure. */
+  private showBriefStatus(source: 'settings' | 'db', text: string): void {
     const s: Status = { severity: 'warn', text }
-    this.setStatus('settings', s)
+    this.setStatus(source, s)
     setTimeout(() => {
-      if (this.board.settings === s) this.setStatus('settings', null)
+      if (this.board[source] === s) this.setStatus(source, null)
     }, REFUSAL_STATUS_MS)
   }
 
@@ -496,6 +496,7 @@ export class LifecycleController implements AppController {
       answer: m.answer,
     }))
     this.run = run
+    this.board = report(this.board, 'db', null)
     this.startEngine(run, false, restored)
     for (const s of run.transcript.all().slice(-20)) this.lens.final(s.text, s.speaker, s.startMs, s.endMs)
     this.showStopped(run)
@@ -551,12 +552,7 @@ export class LifecycleController implements AppController {
       'mic',
       idleClose && mic ? { severity: mic.severity, text: STATUS_TEXT.micCloseRetry } : mic,
     )
-    const picked = pickStatus(this.board)
-    let status = picked?.status
-    if (this.run?.saveIncomplete) {
-      if (picked?.source === 'db') status = { severity: 'error', text: STATUS_TEXT.saveFailedIncomplete }
-      else if (!status || status.severity === 'info') status = { severity: 'warn', text: STATUS_TEXT.saveIncomplete }
-    }
+    const status = pickStatus(this.board, this.run?.saveIncomplete)?.status
     const limited = this.run !== null && this.engine.endMinutesLimited
     const blocked = this.run !== null && this.engine.minutesBlocked
     this.lens.setStatus(status?.text ?? null, blocked ? 'blocked' : limited ? 'limited' : null)
@@ -593,7 +589,7 @@ export class LifecycleController implements AppController {
       cues: run.cues,
       minutes: run.minutes,
       minutesBlocked: this.engine.minutesBlocked,
-      saveFailed: this.board.db !== undefined,
+      saveFailed: this.board.db?.severity === 'error',
       saveIncomplete: run.saveIncomplete,
       endMinutesLimited,
       transcript: this.transcriptLines(run),
@@ -1041,7 +1037,8 @@ export class LifecycleController implements AppController {
     }
     this.engine.stop()
     this.board = report(report(this.board, 'stt', null), 'llm', null)
-    this.changed()
+    if (result === 'incomplete') this.showBriefStatus('db', STATUS_TEXT.lastSaveIncomplete)
+    else this.changed()
     return result
   }
 

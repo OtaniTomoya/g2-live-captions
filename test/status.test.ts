@@ -30,6 +30,17 @@ import { statusInnerWidth } from '../src/glasses/layout'
 import { STATUS_TEXT } from '../src/status'
 
 describe('status texts fit one status line at the narrowest width', () => {
+  it.each([STATUS_TEXT.listening, STATUS_TEXT.connecting, STATUS_TEXT.llmAnswering])(
+    'keeps %s readable alongside a permanent omission',
+    (text) => {
+      const status = pickStatus({ stt: { severity: 'info', text } }, true)?.status
+      const expected = `${text}　▲ 一部保存できず`
+      expect(status).toEqual({ text: expected, severity: 'warn' })
+      expect(getTextWidth(expected)).toBeLessThanOrEqual(statusInnerWidth('narrow'))
+      for (const ch of expected) expect(getAdvW(ch.codePointAt(0)!)).toBeGreaterThan(0)
+    },
+  )
+
   for (const [name, text] of Object.entries(STATUS_TEXT)) {
     it(`${name}: "${text}"`, () => {
       expect(getTextWidth(text)).toBeLessThanOrEqual(statusInnerWidth('narrow'))

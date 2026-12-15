@@ -471,7 +471,12 @@ describe('live session view', () => {
     expect(message).toContain('会話の一部を保存できませんでした')
     expect(message).toContain('残りの議事録は作成されません')
     expect(message).not.toContain('文字起こしと作成済みの議事録は会話タブに保存されます')
-    await vi.waitFor(() => expect(h.overlays.toasts.at(-1)?.message).toBe('会話の一部を保存できませんでした'))
+    await vi.waitFor(() =>
+      expect(h.overlays.toasts.at(-1)).toEqual({
+        message: '会話を保存しましたが、一部の記録が抜けています',
+        tone: 'medium',
+      }),
+    )
   })
 
   it('rechecks a new omission during confirmation without promising a full transcript', async () => {
@@ -503,7 +508,12 @@ describe('live session view', () => {
       throw new Error('list failed')
     })
     await click($('[data-testid="end"]'))
-    await vi.waitFor(() => expect(h.overlays.toasts.at(-1)?.message).toBe('会話の一部を保存できませんでした'))
+    await vi.waitFor(() =>
+      expect(h.overlays.toasts.at(-1)).toEqual({
+        message: '会話を保存しましたが、一部の記録が抜けています',
+        tone: 'medium',
+      }),
+    )
   })
 
   it('a successful End still reports a saved session when the following list read fails', async () => {

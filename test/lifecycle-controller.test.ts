@@ -19,7 +19,7 @@ import { BUILTIN_MODES, CAPTIONS_ONLY_ID, type Mode } from '../src/modes'
 import { STATUS_TEXT } from '../src/status'
 import { createDeepgramStt, KEEPALIVE_MS } from '../src/stt/deepgram'
 import { fakeSdk } from './helpers/fakeDeepgram'
-import { FakeStt, fakeBridge, StubTransport } from './helpers/lifecycle'
+import { FakeStt, fakeBridge, StubTransport, session } from './helpers/lifecycle'
 import { configured, ownUseRecord } from './helpers/ui'
 
 const T0 = Date.UTC(2026, 11, 14, 3, 0, 0)
@@ -1059,7 +1059,7 @@ describe('session retry limits', () => {
       expect(await env.db.segments.count()).toBe(10_000)
       expect((await env.db.segments.orderBy('[sessionId+at]').first())?.text).toBe(lost ? '発言1' : '発言0')
       expect(env.live()).toMatchObject({ saveFailed: false, saveIncomplete: lost })
-      if (lost) expect(env.live()?.statusLine).toContain(STATUS_TEXT.saveIncomplete)
+      if (lost) expect(env.live()?.statusLine).toContain('● 認識中　▲ 一部保存できず')
       await done(env.c.pause())
       await done(env.c.dispose())
       const restored = setup({ db: env.db })
@@ -1068,12 +1068,51 @@ describe('session retry limits', () => {
       if (lost) expect(restored.live()?.statusLine).toContain(STATUS_TEXT.saveIncomplete)
       expect(await done(restored.c.end())).toBe(lost ? 'incomplete' : undefined)
       expect((await env.db.sessions.get(id))?.saveIncomplete).toBe(lost || undefined)
+      await advance(100)
+      const status = () => restored.fb.texts.filter((t) => t.id === CONTAINER_ID.status).at(-1)?.content
+      if (lost) expect(status()).toContain(STATUS_TEXT.lastSaveIncomplete)
+      else expect(status()).not.toContain(STATUS_TEXT.lastSaveIncomplete)
       await startPhone(restored)
       expect(restored.live()?.saveIncomplete).toBe(false)
-      expect(restored.live()?.statusLine).not.toContain(STATUS_TEXT.saveIncomplete)
+      expect(restored.live()?.statusLine).toContain(STATUS_TEXT.listening)
+      if (lost) {
+        vi.spyOn(env.db.segments, 'bulkAdd').mockRejectedValueOnce(new Error('full'))
+        restored.stt().final('次の会話。')
+        restored.c.setCueState('off')
+        await advance(5000)
+        expect(status()).toContain(STATUS_TEXT.saveFailed)
+      }
     },
     20_000,
   )
+
+  it.each(['delete', 'restore'])('clears the glasses End notice immediately on %s', async (action) => {
+    const env = setup()
+    const first = session('first')
+    const state = { ...first.state, recordingDesired: false, cueState: 'off' as const }
+    await env.db.sessions.add({ ...first, state, saveIncomplete: true })
+    await env.db.segments.add({ sessionId: first.id, at: T0, text: '残った発言。', speaker: 'other' })
+    await done(env.c.init())
+    const status = () => env.fb.texts.filter((t) => t.id === CONTAINER_ID.status).at(-1)?.content
+    env.fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
+    await advance(100)
+    expect(status()).toContain(STATUS_TEXT.saveIncomplete)
+    env.fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
+    await advance(100)
+    expect(status()).toContain(STATUS_TEXT.lastSaveIncomplete)
+    if (action === 'delete') {
+      const release = env.c.holdStarts()
+      expect(release).toBeTypeOf('function')
+      env.c.clearPrivateData()
+      release?.()
+    } else {
+      await env.db.sessions.add({ ...session('next'), state })
+      await done(env.c.init())
+      expect(env.live()).toMatchObject({ id: 'next', saveIncomplete: false, saveFailed: false })
+    }
+    await advance(100)
+    expect(status()).not.toContain(STATUS_TEXT.lastSaveIncomplete)
+  })
 
   it('shares loss detected during End with all callers, even if the last retry succeeds', async () => {
     const env = setup()
@@ -1088,6 +1127,11 @@ describe('session retry limits', () => {
     expect(await done(results)).toEqual(['incomplete', 'incomplete'])
     expect(await env.db.segments.count()).toBe(10_000)
     expect(await env.db.sessions.get(id)).toMatchObject({ endedAt: expect.any(Number), saveIncomplete: true })
+    const status = () => env.fb.texts.filter((t) => t.id === CONTAINER_ID.status).at(-1)?.content
+    await advance(4900)
+    expect(status()).toContain(STATUS_TEXT.lastSaveIncomplete)
+    await advance(200)
+    expect(status()).not.toContain(STATUS_TEXT.lastSaveIncomplete)
   }, 20_000)
 
   it('counts speech arriving during a failed write and preserves the warning through failed retries', async () => {
@@ -1114,16 +1158,16 @@ describe('session retry limits', () => {
     expect((await env.db.sessions.get(id))?.saveIncomplete).toBe(true)
     expect(await env.db.segments.count()).toBe(10_000)
     expect((await env.db.segments.toArray()).at(-1)?.text).toBe('新しい発言。')
-    expect(env.live()?.statusLine).toContain(STATUS_TEXT.saveIncomplete)
+    expect(env.live()?.statusLine).toContain('● 認識中　▲ 一部保存できず')
     await advance(100)
     expect(env.fb.texts.filter((t) => t.id === CONTAINER_ID.status).at(-1)?.content).toContain(
-      STATUS_TEXT.saveIncomplete,
+      '● 認識中　▲ 一部保存できず',
     )
     await advance(4000)
     expect(env.live()?.statusLine).toContain(STATUS_TEXT.noAudio)
     env.fb.audioFrame()
     await settle()
-    expect(env.live()?.statusLine).toContain(STATUS_TEXT.saveIncomplete)
+    expect(env.live()?.statusLine).toContain('● 認識中　▲ 一部保存できず')
   }, 20_000)
 
   it('a successful append above the retry bound has no omissions', async () => {
