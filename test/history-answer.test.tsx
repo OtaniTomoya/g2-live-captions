@@ -497,8 +497,8 @@ it('expands only the explicit question before sending dated evidence across mode
   await expanded(h)
   expect(JSON.parse(h.transport.calls[0]!.user)).toEqual({ question: '青空展の納期は？' })
   expect(JSON.parse(h.transport.calls[1]!.user).passages).toEqual([
-    { id: 1, text: '青空展の締め切りは火曜日' },
-    { id: 2, text: '青空展の締め切りは\n木曜日に変更です' },
+    { id: 1, speaker: 'other', text: '青空展の締め切りは火曜日' },
+    { id: 2, speaker: 'self', text: '青空展の締め切りは\n木曜日に変更です' },
   ])
   expect(h.transport.calls.every((c) => c.singleAttempt === 'history' && c.use === 'actions')).toBe(true)
   expect(await h.count()).toBe(2)
@@ -606,6 +606,7 @@ it('does not continue after cancelling a delayed term request', async () => {
 })
 
 it.each([
+  ['森悠さんの原稿の納期は？', '悠さんの原稿の締め切りは金曜です'],
   ['森 さんの原稿の納期は？', '大森さんの原稿の締め切りは金曜です'],
   ['A12の原稿の納期は？', 'A12-3の原稿の締め切りは金曜です'],
   ['A12の原稿の納期は？', 'X1-A12の原稿の締め切りは金曜です'],
@@ -620,10 +621,10 @@ it.each([
   expect(h.transport.calls).toHaveLength(1)
 })
 
-it('does not accept a generic phrase as an anchor', async () => {
+it.each(['ですか', '明日', '会議', '約束', '教えて'])('rejects generic anchor %s', async (anchor) => {
   const h = await setup()
-  h.transport.replies.push(JSON.stringify({ anchors: ['ですか'], expressions: [] }))
-  await expanded(h, 'いつですか？')
+  h.transport.replies.push(JSON.stringify({ anchors: [anchor], expressions: [] }))
+  await expanded(h, '明日の会議の約束はいつですか？教えて')
   expect($('[data-testid=history-answer]').textContent).toContain('検索語')
 })
 
@@ -695,6 +696,50 @@ it('checks a split request against its separate reply even if only the reply has
   await expanded(h, '秋祭りの資料作りを引き受けた？')
   expect(h.transport.calls).toHaveLength(2)
   expect(JSON.parse(h.transport.calls[1]!.user).passages).toEqual([
-    { id: 1, text: '秋祭りの\n資料作りをお願いします。', reply: 'それ、やっときます。' },
+    {
+      id: 1,
+      speaker: 'other',
+      replySpeaker: 'self',
+      text: '秋祭りの\n資料作りをお願いします。',
+      reply: 'それ、やっときます。',
+    },
   ])
+})
+
+it('retains direct matches when the model leaves out the original expression', async () => {
+  const h = await setup()
+  h.transport.replies.push(JSON.stringify({ anchors: ['青空展'], expressions: ['納期', '締切'] }), '{"sources":[1]}')
+  await expanded(h, h.query)
+  expect(h.transport.calls).toHaveLength(2)
+  expect(JSON.parse(h.transport.calls[1]!.user).passages).toHaveLength(2)
+})
+it('skips unavailable segmentation without spending a call', async () => {
+  const h = await setup()
+  const original = Intl.Segmenter
+  try {
+    Object.defineProperty(Intl, 'Segmenter', { value: undefined, configurable: true })
+    await expanded(h)
+    expect(await h.count()).toBe(0)
+    expect($('[data-testid=history-answer]').textContent).toContain('この端末')
+  } finally {
+    Object.defineProperty(Intl, 'Segmenter', { value: original, configurable: true })
+  }
+})
+it('reports a transport exception without blaming search wording or showing errors', async () => {
+  const h = await setup()
+  vi.spyOn(h.transport, 'complete').mockRejectedValueOnce(new Error('secret'))
+  await expanded(h)
+  expect($('[data-testid=history-answer]').textContent).not.toMatch(/検索語|secret/)
+})
+it('does not infer a change of speaker when an assignment is incomplete', async () => {
+  const h = await setup()
+  await h.db.sessions.update('a', { participants: [{ id: 'local', name: 'テスト担当' }] })
+  await h.db.segments.update(1, { participantId: 'local' })
+  await h.db.segments.add({ sessionId: 'a', at: 2, speaker: 'other', text: '来週にしましょう' })
+  h.transport.replies.push(expandTerms, '{"sources":[1]}')
+  await expanded(h)
+  const call = h.transport.calls[1]!
+  expect(call.user).not.toContain('テスト担当')
+  expect(JSON.parse(call.user).passages[0]).toMatchObject({ speaker: 'unknown', replySpeaker: 'other' })
+  expect(call.system).toContain('同一人物の可能性')
 })

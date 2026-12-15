@@ -45,7 +45,10 @@ export async function answerHistory(
   const passages = evidence.map((h, i) => ({
     id: i + 1,
     text: excerpt(h),
-    ...(stage === 'select' && h.following ? { reply: h.following.text } : {}),
+    ...(stage === 'select' ? { speaker: h.role ?? 'unknown' } : {}),
+    ...(stage === 'select' && h.following
+      ? { reply: h.following.text, replySpeaker: h.following.role ?? 'unknown' }
+      : {}),
   }))
   if (
     !query ||
@@ -57,6 +60,8 @@ export async function answerHistory(
     return { message: unavailable }
   if (!initial.display.showSupport || savingAI?.())
     return { message: '会話サポートがオフまたは設定の保存中のため、端末内の検索結果だけを表示します。' }
+  if (expand && typeof Intl.Segmenter !== 'function')
+    return { message: 'この端末では言い換えを検索できません。通常の履歴検索を使ってください。' }
   const pre = transport.preflight('actions')
   if (pre) return { message: LLM_FAILURE_MESSAGE[pre] }
   const cancelled = () => signal.aborted || initial !== getSettings() || savingAI?.()
@@ -90,7 +95,7 @@ export async function answerHistory(
           ? termsInstruction
           : instruction +
             (stage === 'select'
-              ? ' replyは別の話者または話者不明の直後の発言です。依頼だけを約束とせず、返事、条件、保留や撤回を区別してください。'
+              ? ' replyは直後の発言です。speakerとreplySpeakerはselfが自分、otherが相手、unknownは割り当て済みまたは不明です。unknownは同一人物の可能性もあり、交代や担当を推測しないでください。自分の約束には自分の発言を必要とします。依頼だけを約束とせず、返事、条件、保留や撤回を区別してください。'
               : ''),
         user: JSON.stringify(expand ? { question: query } : { question: query, passages }),
         maxTokens: initial.caps.actionMaxTokens,
@@ -103,9 +108,13 @@ export async function answerHistory(
     if (body.startsWith('```') !== body.endsWith('```')) throw new LlmError('invalid')
     const data: unknown = JSON.parse(withoutFence(body))
     if (expand) {
-      const terms = historyTermsSchema.parse(data)
-      historyMatcher(query, terms)
-      return { message: '検索語を確認しました。', terms }
+      try {
+        const terms = historyTermsSchema.parse(data)
+        historyMatcher(query, terms)
+        return { message: '検索語を確認しました。', terms }
+      } catch {
+        return { message: '検索語を絞り込めませんでした。人名や話題を具体的に入力してください。' }
+      }
     }
     const parsed = schema.safeParse(data)
     if (!parsed.success) throw new LlmError('invalid')
@@ -116,8 +125,6 @@ export async function answerHistory(
   } catch (e) {
     if (cancelled()) return changed
     if (rejected) return { message: unsupported(stage) }
-    if (expand && reserved && !(e instanceof LlmError))
-      return { message: '検索語を絞り込めませんでした。人名や話題を具体的に入力してください。' }
     if (!reserved) return { message: '記録やAIの利用回数を確認できないため、送信を中止しました。' }
     return {
       message:

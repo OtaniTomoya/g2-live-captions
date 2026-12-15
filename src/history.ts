@@ -25,7 +25,8 @@ export interface Passage {
   beforeId?: number
   before?: string
   after?: string
-  following?: Pick<Passage, 'text' | 'at' | 'label'>
+  role?: SegmentRow['speaker']
+  following?: Pick<Passage, 'text' | 'at' | 'label' | 'role'>
 }
 
 const normalize = (s: string) =>
@@ -149,8 +150,11 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal, term
   if (!trimmed || Array.from(trimmed).length > 500) throw new RangeError()
   const ordinary = matcher(trimmed)
   const matches = terms && historyMatcher(trimmed, terms)
-  const score = (text: string, speech = false) =>
-    matches && speech ? (matches(text) ? 1 : Math.min(0.9, ordinary(text))) : ordinary(text, speech)
+  const score = (text: string, speech = false) => {
+    if (!matches || !speech) return ordinary(text, speech)
+    const direct = ordinary(text)
+    return matches(text, undefined, direct >= 0.95) ? 1 : Math.min(0.9, direct)
+  }
   const check = async () => {
     signal.throwIfAborted()
     if (await db.deletion.get('all')) throw new Error('deleting')
@@ -257,7 +261,7 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal, term
         text: string,
         ids: number[],
         rank = score(text),
-        context: Pick<Passage, 'generation' | 'beforeId' | 'before' | 'after' | 'following'> = {},
+        context: Pick<Passage, 'generation' | 'beforeId' | 'before' | 'after' | 'following' | 'role'> = {},
         revision = 0,
       ) {
         if (!rank) return
@@ -318,8 +322,14 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal, term
         } else candidates.push(hit)
         lastAfterId = afterId
       }
+      const roleOf = (row: Final) => (row.participantId ? ('unknown' as const) : row.speaker)
       function emit(row: Final, next?: Final, separate?: Final) {
-        const following = separate && { text: separate.text, at: separate.at, label: labelOf(separate) }
+        const following = separate && {
+          text: separate.text,
+          at: separate.at,
+          label: labelOf(separate),
+          ...(matches ? { role: roleOf(separate) } : {}),
+        }
         if (withAfter) {
           if (following) withAfter.following = following
           collect(withAfter, row.id)
@@ -356,15 +366,10 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal, term
             covered.after = next.text
             withAfter = covered
           }
-          covered = add(
-            'speech',
-            labelOf(row),
-            row.at,
-            pair,
-            [row.id, next.id],
-            combined,
-            before ? { beforeId: before.id, before: before.text } : {},
-          )
+          covered = add('speech', labelOf(row), row.at, pair, [row.id, next.id], combined, {
+            ...(matches ? { role: roleOf(row) } : {}),
+            ...(before ? { beforeId: before.id, before: before.text } : {}),
+          })
           return
         }
         if (covered && next) {
@@ -374,6 +379,7 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal, term
         if (covered && !next) collect(covered)
         if (rank && !covered) {
           const hit = add('speech', labelOf(row), row.at, row.text, [row.id], rank, {
+            ...(matches ? { role: roleOf(row) } : {}),
             ...(before ? { beforeId: before.id, before: before.text } : {}),
             ...(next ? { after: next.text } : {}),
             ...(following ? { following } : {}),

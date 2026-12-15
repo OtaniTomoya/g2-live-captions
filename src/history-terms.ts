@@ -22,7 +22,7 @@ const normalized = (s: string) =>
     .toLowerCase()
     .replace(/[ \t]+(?=さん|様|君|氏|ちゃん|先生)/gu, '')
 const generic = new Set(
-  'か は を に の が と で て た だ 何 どれ これ それ こと ある いる い し な っ さん 様 いつ です ます どこ 誰 なに について 教え ください こと した する どう 何を 何が 何か'.split(
+  '明日 昨日 今日 会議 約束 件 予定 来週 今週 先週 か は を に の が と で て た だ 何 どれ これ それ こと ある いる い し な っ さん 様 いつ です ます どこ 誰 なに について 教え ください こと した する どう 何を 何が 何か'.split(
     ' ',
   ),
 )
@@ -48,6 +48,7 @@ export function historyMatcher(question: string, terms: HistoryTerms) {
   if (required.some((a) => !original(a) || !specific(a)) || !required.some((a) => Array.from(a).length >= 2))
     throw new RangeError()
   // Never rely on the model to repeat the question's name or product constraints.
+  for (const name of q.matchAll(/[\p{sc=Han}々]+(?:さん|様|君|氏|ちゃん|先生)/gu)) required.push(name[0])
   let previous = ''
   for (const part of segmenter.segment(q)) {
     if (previous && ['さん', '様', '君', '氏', 'ちゃん', '先生'].includes(part.segment))
@@ -57,7 +58,7 @@ export function historyMatcher(question: string, terms: HistoryTerms) {
   const identifiers = (s: string) => s.match(/[a-z0-9]+(?:[-_][a-z0-9]+)*/gu) ?? []
   const codes = identifiers(q).filter((id) => /[a-z]/u.test(id) && /[0-9]/u.test(id))
   const related = expressions.map(normalized)
-  return (value: string, reply?: string) => {
+  return (value: string, reply?: string, direct = false) => {
     const text = normalized(value)
     if (!required.every((a) => text.includes(a))) return false
     if (codes.length) {
@@ -67,7 +68,7 @@ export function historyMatcher(question: string, terms: HistoryTerms) {
     const response = normalized(reply ?? '')
     return (
       required.every(boundaries(text)) &&
-      (!related.length || related.some((t) => text.includes(t) || response.includes(t)))
+      (direct || !related.length || related.some((t) => text.includes(t) || response.includes(t)))
     )
   }
 }
