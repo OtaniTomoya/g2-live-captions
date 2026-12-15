@@ -4634,6 +4634,25 @@ describe('follow-up draft', () => {
       vi.unstubAllGlobals()
     }
   })
+  it('keeps the last charged result through repeated preflight denials', async () => {
+    const env = setup()
+    await startPhone(env, 'nosave')
+    env.settings().caps.sessionCalls = 3
+    env.stt().final('木曜です')
+    await settle()
+    env.transport.replies.push(body, support)
+    await done(env.c.liveDraft())
+    for (let i = 0; i < 2; i++) {
+      await done(env.c.liveDraft(true))
+      expect(env.live()?.followup).toMatchObject({
+        spent: 0,
+        message: expect.stringContaining('足りません'),
+        previous: { spent: 2, message: expect.stringContaining('作成しました') },
+        draft: { body: expect.stringContaining('木曜') },
+      })
+    }
+    expect(env.transport.calls).toHaveLength(2)
+  })
   it('preflights the session cap and ignores late results after pause', async () => {
     const env = setup()
     await startPhone(env)
@@ -4653,6 +4672,8 @@ describe('follow-up draft', () => {
     })
     const job = env.c.liveDraft()
     await settle()
+    await done(env.c.liveDraft(false, true))
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.draftBusy)
     expect(env.transport.calls).toHaveLength(1)
     await done(env.c.pause())
     release()

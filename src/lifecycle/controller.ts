@@ -1895,14 +1895,12 @@ export class LifecycleController implements AppController {
       this.draftNotice = { text, timer }
       this.changed()
     }
-    const draft = run.followup?.draft
+    const prior = run.followup
+    if (prior?.busy) return
+    const draft = prior?.draft
+    const previous = prior?.previous ?? (prior?.spent ? { message: prior.message, spent: prior.spent } : undefined)
     const refuse = (message: string, notice: string = STATUS_TEXT.draftRefused) => {
-      if (!run.followup?.busy) {
-        const prior = run.followup
-        const previous = prior?.previous ?? (prior?.spent ? { message: prior.message, spent: prior.spent } : undefined)
-        run.followup = { busy: false, message, spent: 0, total: 0, draft, previous }
-        this.changed()
-      }
+      run.followup = { busy: false, message, spent: 0, total: 0, draft, previous }
       show(notice)
     }
     if (this.drafting || this.startHolds) return refuse('作成中の処理があります。')
@@ -1954,7 +1952,7 @@ export class LifecycleController implements AppController {
         progress,
       )
       if (this.run !== run || this.disposed) return
-      run.followup = { ...result, draft: result.draft ?? draft }
+      run.followup = { ...result, draft: result.draft ?? draft, previous: result.spent ? undefined : previous }
       if (run.phase === 'live')
         show(
           result.draft
