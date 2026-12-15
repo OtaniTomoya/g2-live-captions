@@ -954,3 +954,32 @@ it.each(['length', 'content_filter', null])('history rejects unfinished chat %s'
   ).rejects.toMatchObject({ reason: 'invalid' })
   expect(f.calls()).toBe(1)
 })
+
+it.each([
+  { output_text: '{"sources":[1]}' },
+  { status: 'incomplete', output_text: '{"sources":[1]}' },
+  {
+    status: 'completed',
+    output: [
+      {
+        type: 'message',
+        status: 'completed',
+        content: [{ type: 'refusal' }, { type: 'output_text', text: '{"sources":[1]}' }],
+      },
+    ],
+  },
+  {
+    status: 'completed',
+    output: [
+      { type: 'function_call' },
+      { type: 'message', status: 'completed', content: [{ type: 'output_text', text: '{"sources":[1]}' }] },
+    ],
+  },
+])('history rejects missing completion, incomplete, refusal and tool responses %#', async (body) => {
+  const f = fakeFetch(() => json(body))
+  const settings = settingsWith({ presetId: 'openai', apiStyle: 'responses' })
+  await expect(
+    createLlmTransport(() => settings, { fetch: f.fn }).complete({ ...textCall, singleAttempt: 'history' }, never()),
+  ).rejects.toMatchObject({ reason: 'invalid' })
+  expect(f.calls()).toBe(1)
+})
