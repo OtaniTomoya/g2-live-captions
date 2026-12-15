@@ -812,17 +812,45 @@ it.each(['ゆい', 'まい', 'ゆうこ', 'しずか', 'はな'])('retains a sur
   expect(match('田中' + given + 'さんの原稿')).toBe(true)
 })
 
-it.each(['gap', 'deferred', 'fourth'])('does not qualify an ambiguous multi-line request: %s', async (reason) => {
-  const h = await setup()
-  await h.db.sessions.add({ ...session('c'), gaps: reason === 'gap' ? [{ from: 3, to: 4 }] : [] })
-  const lines = ['秋祭りの資料作りを', 'お願いします。', '来週までにできますか。']
-  if (reason === 'fourth') lines.push('別件もあります。')
-  await h.db.segments.bulkAdd([
-    ...lines.map((text, i) => ({ sessionId: 'c', at: i + 1, text, speaker: 'other' as const })),
-    { sessionId: 'c', at: 5, text: reason === 'deferred' ? 'あとで考えます。' : 'やっときます。', speaker: 'self' },
-  ])
-  h.transport.replies.push(JSON.stringify({ anchors: ['秋祭り', '資料作り'], expressions: ['やっときます'] }))
-  await expanded(h, '秋祭りの資料作りを引き受けた？')
-  expect(h.transport.calls).toHaveLength(1)
-  expect(await h.count()).toBe(1)
+it.each(['gap', 'no matching expression', 'fourth'])(
+  'does not qualify an ambiguous multi-line request: %s',
+  async (reason) => {
+    const h = await setup()
+    await h.db.sessions.add({ ...session('c'), gaps: reason === 'gap' ? [{ from: 3, to: 4 }] : [] })
+    const lines = ['秋祭りの資料作りを', 'お願いします。', '来週までにできますか。']
+    if (reason === 'fourth') lines.push('別件もあります。')
+    await h.db.segments.bulkAdd([
+      ...lines.map((text, i) => ({ sessionId: 'c', at: i + 1, text, speaker: 'other' as const })),
+      {
+        sessionId: 'c',
+        at: 5,
+        text: reason === 'no matching expression' ? 'あとで考えます。' : 'やっときます。',
+        speaker: 'self',
+      },
+    ])
+    h.transport.replies.push(JSON.stringify({ anchors: ['秋祭り', '資料作り'], expressions: ['やっときます'] }))
+    await expanded(h, '秋祭りの資料作りを引き受けた？')
+    expect(h.transport.calls).toHaveLength(1)
+    expect(await h.count()).toBe(1)
+  },
+)
+
+it.each(['今朝', '来月'])('selects only the right surname after %s when the model omits it', (date) => {
+  const match = historyMatcher(date + '山田さんの原稿の納期は？', { anchors: ['原稿'], expressions: ['締め切り'] })
+  expect(match('山田さんの原稿の締め切りは金曜です')).toBe(true)
+  expect(match('鈴木さんの原稿の締め切りは金曜です')).toBe(false)
+})
+it.each([
+  ['原稿をゆうこさんに渡した？', 'ゆうこさんに原稿を渡します', '原稿'],
+  ['営業のゆいさんに何を頼んだ？', 'ゆいさんは営業です', '営業'],
+  ['部長はゆうこさん', 'ゆうこさんが部長です', '部長'],
+])('separates a particle before a kana name: %s', (query, text, topic) => {
+  const match = historyMatcher(query, { anchors: [topic], expressions: [] })
+  expect(match(text)).toBe(true)
+  expect(match('別の人の' + topic)).toBe(false)
+})
+it('keeps a calendar unit in a surname when it does not follow a number', () => {
+  const match = historyMatcher('大月さんの原稿', { anchors: ['原稿'], expressions: [] })
+  expect(match('小林さんの原稿')).toBe(false)
+  expect(match('大月さんの原稿')).toBe(true)
 })

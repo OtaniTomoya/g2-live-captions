@@ -27,7 +27,7 @@ export const normalizeHistory = (s: string) =>
     )
     .replace(/([a-z0-9]) (?=[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}])/gu, '$1')
 const dateWord =
-  /^(?:先日|本日|昨日|今日|明日|一昨日|明後日|今朝|今晩|今夜|昨夜|昨年|去年|今年|来年|先週|今週|来週|先月|今月|来月|[月火水木金土日]曜(?:日)?|年|月|日)$/u
+  /^(?:先日|本日|昨日|今日|明日|一昨日|明後日|今朝|今晩|今夜|昨夜|昨年|去年|今年|来年|先週|今週|来週|先月|今月|来月|[月火水木金土日]曜(?:日)?)$/u
 const generic = new Set(
   '明日 昨日 今日 会議 約束 件 予定 来週 今週 先週 か は を に の が と で て た だ 何 どれ これ それ こと ある いる い し な っ さん 様 いつ です ます どこ 誰 なに について 教え ください こと した する どう 何を 何が 何か'.split(
     ' ',
@@ -65,6 +65,12 @@ export function historyMatcher(question: string, terms: HistoryTerms) {
   let name = ''
   for (const part of segmenter.segment(raw)) {
     const word = part.segment
+    const calendarUnit = /^[年月日]$/u.test(word) && /\d$/u.test(raw.slice(0, part.index))
+    // A single remaining kana may itself be the tail of a name (田中 / は / な).
+    const particle =
+      /^[のをはがとにでへもや]$/u.test(word) &&
+      /[\p{sc=Han}々]$/u.test(name) &&
+      !/^\p{sc=Hiragana}(?:さん|様|君|氏|ちゃん|先生)/u.test(raw.slice(part.index + word.length))
     if (name && ['さん', '様', '君', '氏', 'ちゃん', '先生'].includes(word)) {
       if (prefix) required.push(prefix)
       required.push(name + word)
@@ -72,7 +78,7 @@ export function historyMatcher(question: string, terms: HistoryTerms) {
     } else if (/^[\s・]+$/u.test(word)) {
       if (name) prefix = name
       name = ''
-    } else if (!part.isWordLike || dateWord.test(word)) {
+    } else if (!part.isWordLike || dateWord.test(word) || calendarUnit || particle) {
       prefix = name = ''
     } else if (/^\p{sc=Hiragana}+$/u.test(word) && name && /^[\p{sc=Hiragana}\p{sc=Han}々]+$/u.test(name)) {
       name += word
