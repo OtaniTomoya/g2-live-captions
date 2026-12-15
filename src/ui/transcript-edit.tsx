@@ -62,12 +62,20 @@ export function TranscriptDraft({ session, segments, reload, unavailable, retry 
   }
   async function save(e: Event) {
     if (locked || !valid) return
-    const page = (e.currentTarget as HTMLElement).closest('.ion-page')
+    const page = (e.currentTarget as HTMLElement).closest<HTMLElement>('.ion-page')
+    const tab = env.nav.current()
     let committed = false
     function failure(text: string) {
       if (!env.store.active()) return
-      if (mounted.current) report(text)
-      env.overlays.toast(text, 'danger')
+      if (
+        mounted.current &&
+        env.nav.current() === tab &&
+        page?.isConnected &&
+        !page.hidden &&
+        !page.classList.contains('ion-page-hidden')
+      )
+        report(text)
+      else env.overlays.toast(text, 'danger')
     }
     busy(true)
     report('')
@@ -94,9 +102,14 @@ export function TranscriptDraft({ session, segments, reload, unavailable, retry 
       if (!committed && mounted.current) busy(false)
     }
   }
+  const footer = message ? (
+    <div class="ion-padding-horizontal" role="alert">
+      {message}
+    </div>
+  ) : null
   if (unavailable)
     return (
-      <Page title="参加者と発言" back={true}>
+      <Page title="参加者と発言" back={true} footer={footer}>
         <ion-list inset={true}>
           <ion-item>
             {unavailable === 'failed' ? '会話を読み込めませんでした。下書きを保持しています。' : '確認中…'}
@@ -113,6 +126,7 @@ export function TranscriptDraft({ session, segments, reload, unavailable, retry 
     <Page
       title="参加者と発言"
       back={true}
+      footer={footer}
       end={
         <ion-button data-testid="save-transcript" disabled={locked || !valid} onClick={save}>
           保存
@@ -127,7 +141,6 @@ export function TranscriptDraft({ session, segments, reload, unavailable, retry 
           </ion-button>
         </ion-list>
       )}
-      {message && <Hint>{message}</Hint>}
       <Hint>
         戻ると変更は破棄されます。割り当てた参加者名はテキスト・PDF・Wordの書き出しに含まれます。発言に入力した名前などは、履歴に質問するとAIに送られる場合があります。
       </Hint>

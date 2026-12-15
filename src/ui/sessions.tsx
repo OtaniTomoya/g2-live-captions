@@ -844,7 +844,9 @@ export function SessionDetailPage({ id }: { id: string }) {
         <SessionTitle session={s} read={read} />
         {segments.some((row) => row.participantId) && (
           <ion-item>
-            <ion-label>割り当てた参加者名はテキスト・PDF・Wordの書き出しに含まれます。</ion-label>
+            <ion-label class="ion-text-wrap" style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+              割り当てた参加者名はテキスト・PDF・Wordの書き出しに含まれます。
+            </ion-label>
           </ion-item>
         )}
         <ion-item
@@ -856,7 +858,9 @@ export function SessionDetailPage({ id }: { id: string }) {
         </ion-item>
         {s.transcriptRevision && (minutes.length || cues.length) ? (
           <ion-item>
-            <ion-label>{ORIGINAL_AI}</ion-label>
+            <ion-label class="ion-text-wrap" style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+              {ORIGINAL_AI}
+            </ion-label>
           </ion-item>
         ) : null}
         {recovery}
