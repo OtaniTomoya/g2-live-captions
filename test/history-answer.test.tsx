@@ -801,11 +801,14 @@ it.each([
 ])('separates a topic from a name in %s', (q, text, anchor) => {
   expect(historyMatcher(q, { anchors: [anchor], expressions: [] })(text)).toBe(true)
 })
-it.each(['先日', '先月', '来月', '今朝', '去年', '月曜', '月曜日'])('excludes %s before an honorific', (date) => {
-  expect(
-    historyMatcher(date + '田中さんに何を頼んだ？', { anchors: ['田中さん'], expressions: [] })('田中さんに頼んだ'),
-  ).toBe(true)
-})
+it.each(['月末', '来年度', '一月', '前回 ', '午後 ', '朝 ', '先日', '先月', '来月', '今朝', '去年', '月曜', '月曜日'])(
+  'excludes %s before an honorific',
+  (date) => {
+    expect(
+      historyMatcher(date + '田中さんに何を頼んだ？', { anchors: ['田中さん'], expressions: [] })('田中さんに頼んだ'),
+    ).toBe(true)
+  },
+)
 it.each(['ゆい', 'まい', 'ゆうこ', 'しずか', 'はな'])('retains a surname before %s even with split kana', (given) => {
   const match = historyMatcher('田中' + given + 'さんの原稿', { anchors: ['原稿'], expressions: [] })
   expect(match('鈴木' + given + 'さんの原稿')).toBe(false)
@@ -878,4 +881,30 @@ it.each(['after', 'before', 'gap'])('matches the same-speaker commitment with %s
     expect(JSON.parse(h.transport.calls[1]!.user).passages).toEqual([
       { id: 1, speaker: 'self', text: lines.join('\n') },
     ])
+})
+
+it.each([
+  ['原稿を送ってくれたのはゆうこさん？', 'ゆうこさんが原稿を送ります', '原稿'],
+  ['頼んだのはまいさん？', 'まいさんに頼んだ', '頼んだ'],
+  ['昨日話したゆいさんの原稿', 'ゆいさんの原稿', '原稿'],
+])('leaves a predicate out of the inferred name in %s', (q, text, topic) => {
+  const match = historyMatcher(q, { anchors: [topic], expressions: [] })
+  expect(match(text)).toBe(true)
+  expect(match('別の人に' + topic)).toBe(false)
+})
+it.each(['木村はるな', '中川とものり', '加藤ののか'])('keeps the initial kana after a possible surname: %s', (name) => {
+  const match = historyMatcher(name + 'さんの原稿', { anchors: ['原稿'], expressions: [] })
+  expect(match('鈴木' + name.slice(2) + 'さんの原稿')).toBe(false)
+  expect(match(name + 'さんの原稿')).toBe(true)
+})
+
+it('recognizes a particle when the generated anchor is the name alone', () => {
+  const match = historyMatcher('原稿をゆうこさんに渡した？', { anchors: ['ゆうこさん'], expressions: [] })
+  expect(match('ゆうこさんに原稿を渡します')).toBe(true)
+})
+
+it('accepts enumerated surnames separated by a middle dot', () => {
+  const match = historyMatcher('鈴木・山田さんの原稿は？', { anchors: ['原稿'], expressions: [] })
+  expect(match('鈴木さんと山田さんが原稿を出した')).toBe(true)
+  expect(match('山田さんが原稿を出した')).toBe(false)
 })

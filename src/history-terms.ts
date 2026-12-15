@@ -27,7 +27,7 @@ export const normalizeHistory = (s: string) =>
     )
     .replace(/([a-z0-9]) (?=[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}])/gu, '$1')
 const dateWord =
-  /^(?:先日|本日|昨日|今日|明日|一昨日|明後日|今朝|今晩|今夜|昨夜|昨年|去年|今年|来年|先週|今週|来週|先月|今月|来月|[月火水木金土日]曜(?:日)?)$/u
+  /^(?:月末|月初|年末|年始|前回|午前|午後|朝|[去今来]年度|[一二三四五六七八九十]{1,2}月|先日|本日|昨日|今日|明日|一昨日|明後日|今朝|今晩|今夜|昨夜|昨年|去年|今年|来年|先週|今週|来週|先月|今月|来月|[月火水木金土日]曜(?:日)?)$/u
 const generic = new Set(
   '明日 昨日 今日 会議 約束 件 予定 来週 今週 先週 か は を に の が と で て た だ 何 どれ これ それ こと ある いる い し な っ さん 様 いつ です ます どこ 誰 なに について 教え ください こと した する どう 何を 何が 何か'.split(
     ' ',
@@ -66,27 +66,36 @@ export function historyMatcher(question: string, terms: HistoryTerms) {
     .normalize('NFKC')
     .toLowerCase()
     .replace(/\s+(?=さん|様|君|氏|ちゃん|先生)/gu, '')
+  let enumerated = false
   let prefix = ''
   let name = ''
   for (const part of segmenter.segment(raw)) {
     const word = part.segment
     const calendarUnit = /^[年月日]$/u.test(word) && /\d$/u.test(raw.slice(0, part.index))
-    // A single remaining kana may itself be the tail of a name (田中 / は / な).
+    // A topic followed by a particle is not a surname. Without that
+    // evidence keep a possible initial kana (木村 / は / る / な).
+    const tail = raw.slice(part.index + word.length)
     const particle =
       /^[のをはがとにでへもや]$/u.test(word) &&
-      /[\p{sc=Han}々]$/u.test(name) &&
-      !/^\p{sc=Hiragana}(?:さん|様|君|氏|ちゃん|先生)/u.test(raw.slice(part.index + word.length))
+      (supplied.includes(name) ||
+        supplied.some((a) => titles.some((t) => a.endsWith(t)) && tail.startsWith(a)) ||
+        (word === 'は' && name.endsWith('の')))
+    const predicate = /^(?:した|する|された|だった)$/u.test(word) || (/^[ただ]$/u.test(word) && /^の[はが]/u.test(tail))
     if (name && titles.includes(word)) {
       if (prefix) {
-        separate.add(prefix)
+        if (!enumerated) separate.add(prefix)
         required.push(prefix)
       }
       required.push(name + word)
       prefix = name = ''
     } else if (/^[\s・]+$/u.test(word)) {
-      if (name) prefix = name
+      if (name) {
+        prefix = name
+        enumerated = false
+      }
+      if (word.includes('・')) enumerated = true
       name = ''
-    } else if (!part.isWordLike || dateWord.test(word) || calendarUnit || particle) {
+    } else if (!part.isWordLike || dateWord.test(word) || calendarUnit || particle || predicate) {
       prefix = name = ''
     } else if (/^\p{sc=Hiragana}+$/u.test(word) && name && /^[\p{sc=Hiragana}\p{sc=Han}々]+$/u.test(name)) {
       name += word
