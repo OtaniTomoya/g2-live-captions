@@ -1215,3 +1215,15 @@ describe('retention safeguards', () => {
     }
   })
 })
+it('reserves the retention extension after a minor clock reversal before the deadline', async () => {
+  const day = 86400000,
+    start = Date.now()
+  await db.sessions.add({ ...session('s', 1), endedAt: 2 })
+  await reconcile(db, { days: 30, revision: undefined, active: () => true }, () => start)
+  await reconcile(db, undefined, () => start + day)
+  await reconcile(db, undefined, () => start + day - 3600000)
+  expect((await readPolicy(db))?.pending[0]).toEqual({ id: 's', end: 2, since: start })
+  await reconcile(db, undefined, () => start + 10 * day)
+  expect((await readPolicy(db))?.pending[0]?.extended).toBe(true)
+  expect(await db.sessions.count()).toBe(1)
+})

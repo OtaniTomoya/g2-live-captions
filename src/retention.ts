@@ -25,6 +25,17 @@ export async function readPolicy(db: AppDB) {
   return row === undefined ? undefined : policy.parse(row)
 }
 
+export async function resetInvalidPolicy(db: AppDB, active: () => boolean) {
+  return db.transaction('rw', db.deletion, db.retention, async () => {
+    if (!active() || (await db.deletion.get('all'))) throw new Error('expired')
+    const current = await db.retention.get('local')
+    if (current === undefined || policy.safeParse(current).success) return false
+    await db.retention.delete('local')
+    if (!active()) throw new Error('expired')
+    return true
+  })
+}
+
 export async function eligible(db: AppDB, period: Retention['days'], now: number) {
   if (!period) return []
   const ended = await db.sessions
@@ -89,7 +100,8 @@ export async function reconcile(db: AppDB, change?: Change, clock = Date.now) {
         } else if (
           !item.extended &&
           old &&
-          (now < old.checked || (now - item.since >= grace && now - old.checked > day))
+          now - item.since >= grace &&
+          (now < old.checked || now - old.checked > day)
         ) {
           pending.push({ ...item, since: now, extended: true })
           added++

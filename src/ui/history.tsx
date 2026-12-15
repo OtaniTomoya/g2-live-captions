@@ -1,11 +1,11 @@
 import { liveQuery } from 'dexie'
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
-import { currentSources, lookup, type Passage } from '../history'
+import { currentSources, lookup, type Passage, RetentionCheckFailed } from '../history'
 import { excerpt, type HistoryAnswer } from '../history-answer'
 import { evValue, Hint, Page, useLocalZone, WarnCard } from './common'
 import { useEnv } from './env'
 
-type View = 'busy' | 'failed' | 'stale' | Passage[] | null
+type View = 'retention' | 'busy' | 'failed' | 'stale' | Passage[] | null
 export function HistoryPage({ open }: { open: (id: string) => void }) {
   const { store, nav, controller: api } = useEnv()
   const zone = useLocalZone()
@@ -110,8 +110,8 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
         error: () => stop('failed'),
       })
       signal.addEventListener('abort', () => sub.unsubscribe(), { once: true })
-    } catch {
-      stop('failed')
+    } catch (error) {
+      stop(error instanceof RetentionCheckFailed ? 'retention' : 'failed')
     }
   }
   return (
@@ -159,7 +159,7 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
         ) : (
           <>
             <ion-button expand="block" disabled={disabled} onClick={() => void submit()} data-testid="history-submit">
-              {view === 'failed' || view === 'stale' ? '再試行' : '検索'}
+              {view === 'retention' || view === 'failed' || view === 'stale' ? '再試行' : '検索'}
             </ion-button>
             {api.askHistory && (
               <ion-button
@@ -222,6 +222,11 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
         <div class="empty" role="status">
           履歴を検索しています…
         </div>
+      )}
+      {view === 'retention' && (
+        <WarnCard>
+          保存期間を確認できないため検索を中止しました。再試行するか、設定の「会話の保存期間」で自動削除を停止してください。
+        </WarnCard>
       )}
       {view === 'failed' && <WarnCard>履歴を読み込めませんでした。もう一度お試しください。</WarnCard>}
       {partial && Array.isArray(view) && <Hint>検索した会話には録音や保存、議事録に抜けがあるものが含まれます。</Hint>}

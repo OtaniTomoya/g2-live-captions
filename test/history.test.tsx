@@ -428,3 +428,15 @@ it('matches complete task states and calendar dates without confusing adjacent d
   }
   expect((await find('未完了')).filter((h) => h.kind === 'task').map((h) => h.source.id)).toEqual(['two'])
 })
+
+it('explains retention failures before exposing history and recovers on retry', async () => {
+  const { db } = await enter()
+  await db.retention.put({ id: 'local', days: 30, revision: crypto.randomUUID(), pending: [], checked: Date.now() })
+  vi.spyOn(db.retention, 'put').mockRejectedValueOnce(new Error('private'))
+  await click($('[data-testid=history-submit]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('「会話の保存期間」'))
+  expect(top().textContent).not.toContain('private')
+  expect(top().textContent).not.toContain('木曜')
+  await click($('[data-testid=history-submit]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('木曜'))
+})

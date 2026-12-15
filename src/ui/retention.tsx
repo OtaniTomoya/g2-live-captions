@@ -1,6 +1,6 @@
 import { liveQuery } from 'dexie'
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
-import { eligible, grace, periods, type Retention, readPolicy, reconcile } from '../retention'
+import { eligible, grace, periods, type Retention, readPolicy, reconcile, resetInvalidPolicy } from '../retention'
 import { Hint, Page, WarnCard } from './common'
 import { useEnv } from './env'
 import { inTransition } from './nav'
@@ -85,7 +85,7 @@ export function RetentionPage() {
     return () => sub.unsubscribe()
   }, [db, version])
   async function select(event: Event, days: Retention['days']) {
-    if (guard.current || policy === undefined) return
+    if (guard.current || (policy === undefined && !error)) return
     const page = (event.currentTarget as HTMLElement).closest<HTMLElement>('.ion-page')
     const active = () =>
       store.active() &&
@@ -97,6 +97,17 @@ export function RetentionPage() {
     guard.current = true
     lock(true)
     try {
+      if (error) {
+        if (days !== 0) return
+        const cleared = await resetInvalidPolicy(db, active)
+        if (active()) {
+          if (cleared) overlays.toast('保存期間を無期限に戻しました。')
+          fail(false)
+          set(undefined)
+          retry(version + 1)
+        }
+        return
+      }
       if (days) {
         const count = (await eligible(db, days, Date.now())).length
         if (
@@ -133,23 +144,29 @@ export function RetentionPage() {
         会話を終了した日時から数えます。未終了の会話、未完了のやることがある会話、ホームで直接追加したやることは削除しません。会話の詳細や関連するやることの編集画面を開いている間は削除を保留します。端末の時計を使い、アプリを開いたときや使用中に確認します。
       </Hint>
       <Hint>
-        削除予定になってから7日間は会話を利用できます。削除予定日を迎えた確認で前回から24時間を超えている場合や時計の逆行を検出した場合は、一度だけ7日間延長します。削除前に「無期限」に戻すとすべての予定を取り消せます。保存期間を変更すると猶予期間が始めからになります。
+        削除予定になってから7日間は会話を利用できます。削除予定日時以降の確認で、前回から24時間を超えているか時計が戻っている場合は、一度だけ7日間延長します。削除前に「無期限」に戻すとすべての予定を取り消せます。保存期間を変更すると猶予期間が始めからになります。
       </Hint>
       {error ? (
         <WarnCard
           action={
-            <ion-button
-              onClick={() => {
-                fail(false)
-                set(undefined)
-                retry(version + 1)
-              }}
-            >
-              再試行
-            </ion-button>
+            <>
+              <ion-button
+                disabled={busy}
+                onClick={() => {
+                  fail(false)
+                  set(undefined)
+                  retry(version + 1)
+                }}
+              >
+                再試行
+              </ion-button>
+              <ion-button disabled={busy} data-testid="retention-reset" onClick={(e: Event) => void select(e, 0)}>
+                壊れた設定を無期限に戻す
+              </ion-button>
+            </>
           }
         >
-          {failed}
+          保存期間を読み込めません。設定が壊れている場合は、会話を残して自動削除だけを停止できます。
         </WarnCard>
       ) : policy === undefined ? (
         <Hint>読み込んでいます…</Hint>

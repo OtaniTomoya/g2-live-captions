@@ -1629,3 +1629,26 @@ it('allows cancellation of retention even if reading scheduled conversations fai
     read.mockRestore()
   }
 })
+
+it('resets only an invalid retention policy and preserves a concurrent valid replacement', async () => {
+  const h = await harness()
+  await settle()
+  const corrupt = { id: 'local' as const, days: 30 as const, revision: 'bad', checked: 1, pending: [] }
+  await h.db.retention.put(corrupt)
+  await h.db.folders.add({ id: 'keep', name: '仕事', key: '仕事' })
+  h.env.nav.selectTab('settings')
+  await settle()
+  await click($('[data-testid=nav-retention]'))
+  await vi.waitFor(() => expect($('[data-testid=retention-reset]')).toBeTruthy())
+  await click($('[data-testid=retention-reset]'))
+  await vi.waitFor(() => expect($('[data-period="0"]').textContent).toContain('設定中'))
+  expect(await h.db.retention.count()).toBe(0)
+  expect(await h.db.folders.count()).toBe(1)
+  await h.db.retention.put(corrupt)
+  await vi.waitFor(() => expect($('[data-testid=retention-reset]')).toBeTruthy())
+  const valid = { ...corrupt, revision: crypto.randomUUID() }
+  await h.db.retention.put(valid)
+  await click($('[data-testid=retention-reset]'))
+  await vi.waitFor(() => expect($('[data-period="30"]').textContent).toContain('設定中'))
+  expect(await h.db.retention.get('local')).toEqual(valid)
+})
