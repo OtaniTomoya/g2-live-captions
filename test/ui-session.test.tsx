@@ -79,8 +79,11 @@ describe('format', () => {
       s,
       [{ sessionId: 'x', at: 0, speaker: 'self', text: 'はい' }],
       [{ sessionId: 'x', at: 1, kind: 'cue', label: '回答', text: '答え', trigger: '質問？', quiet: false }],
+      [],
+      true,
     )
     expect(txt).toContain('自分（')
+    expect(txt).toContain('重要な内容は確認してください。')
     expect(txt).toContain('［回答］答え')
     expect(txt).toContain('← 質問？')
     expect(txt).toContain('AI費用: $0.02')
@@ -1429,6 +1432,290 @@ describe('session export (SPEC §11, Q14)', () => {
     expect(h.overlays.toasts).toEqual([{ message: '会話の状態が変わったため、削除を中止しました。', tone: 'danger' }])
   })
 
+  it.each(['missing', 'copy', 'share', 'abort', 'reopen', 'retry'])(
+    'drops summary export opt-in after %s',
+    async (reason) => {
+      const h = await openDetail()
+      await h.db.cues.add({
+        sessionId: 's1',
+        at: 1234,
+        kind: 'summary',
+        label: '要約',
+        text: '要約例',
+        trigger: '引用例',
+        quiet: false,
+      })
+      const toggle = '[data-testid=export-cues]'
+      await vi.waitFor(() => expect($(toggle)).toBeTruthy())
+      await ion($(toggle), 'ionChange', { checked: true })
+      const send = () => click($('[data-testid=export]'))
+      setNav('share', undefined)
+      if (reason === 'reopen') {
+        h.env.nav.pop()
+        await settle()
+        await click($('[data-session]'))
+      } else if (reason === 'retry') {
+        vi.spyOn(h.db.sessions, 'get').mockRejectedValueOnce(new Error('private'))
+        await h.db.minutes.add({ sessionId: 's1', at: 1900, kind: 'topic', text: '追加', answer: '' })
+        await vi.waitFor(expectReadError)
+        await click($('[data-testid=detail-retry]'))
+      } else {
+        const fail = vi.fn(async () => {
+          throw new DOMException('private', reason === 'abort' ? 'AbortError' : 'NotAllowedError')
+        })
+        setNav('clipboard', reason === 'missing' ? undefined : { writeText: fail })
+        if (reason === 'share' || reason === 'abort') {
+          setNav('share', fail)
+          h.overlays.chooseAnswers.push('share')
+        }
+        await send()
+        if (reason !== 'missing') expect(fail).toHaveBeenCalledOnce()
+        setNav('share', undefined)
+      }
+      await vi.waitFor(() => expect($(toggle)).toBeTruthy())
+      const writeText = vi.fn()
+      setNav('clipboard', { writeText })
+      await send()
+      expect(writeText).toHaveBeenCalledWith(expect.not.stringContaining('要約例'))
+      await ion($(toggle), 'ionChange', { checked: true })
+      await send()
+      expect(writeText.mock.calls[1]?.[0]).toContain('要約例')
+    },
+  )
+  it.each(['failed', 'loading', 'missing', 'empty'])(
+    'allows confirmed release without a readable conversation: %s',
+    async (state) => {
+      const h = await openDetail()
+      const pending = pause()
+      const loading = pause()
+      setNav('share', undefined)
+      setNav('clipboard', { writeText: () => pending.wait })
+      await click($('[data-testid=export]'))
+      try {
+        if (state === 'failed' || state === 'loading') {
+          const get = vi.spyOn(h.db.sessions, 'get').mockRejectedValueOnce(new Error('private'))
+          await h.db.minutes.add({ sessionId: 's1', at: 1800, kind: 'topic', text: '図書館', answer: '' })
+          await vi.waitFor(expectReadError)
+          if (state === 'loading')
+            vi.spyOn(storage, 'sessionDetail').mockImplementationOnce(() => loading.wait.then(() => null))
+          else get.mockRejectedValueOnce(new Error('private'))
+          await click($('[data-testid=detail-retry]'))
+          if (state === 'failed') await vi.waitFor(expectReadError)
+          else expect(top().textContent).toContain('読み込んでいます')
+        } else {
+          await h.store.deleteSession('s1')
+          await vi.waitFor(() => expect(top().textContent).toContain('見つかりません'))
+          if (state === 'empty') {
+            h.env.nav.pop()
+            await vi.waitFor(() => expect($('[data-testid=sessions-empty]')).toBeTruthy())
+          }
+        }
+        expect(top().textContent).toContain('コピー中です')
+        const stop = () => click($('[data-testid=release-export]'))
+        h.overlays.confirmAnswers.push(false, true)
+        await stop()
+        expect(top().querySelectorAll('[data-testid=release-export]')).toHaveLength(1)
+        await stop()
+        expect(top().querySelector('[data-testid=release-export]')).toBeNull()
+      } finally {
+        loading.release()
+        pending.release()
+        await settle()
+      }
+      expect(h.overlays.toasts).toHaveLength(0)
+    },
+  )
+  it('guards repeated release taps, rejected confirmation and a newer export', async () => {
+    const h = await openDetail()
+    const first = pause(),
+      second = pause(),
+      dialog = pause()
+    const confirm = vi
+      .spyOn(h.overlays, 'confirm')
+      .mockRejectedValueOnce(new Error('private'))
+      .mockReturnValueOnce(dialog.wait.then(() => true))
+    setNav('share', undefined)
+    setNav('clipboard', { writeText: vi.fn().mockReturnValueOnce(first.wait).mockReturnValueOnce(second.wait) })
+    const send = () => click($('[data-testid=export]'))
+    const stop = () => click($('[data-testid=release-export]'))
+    try {
+      await send()
+      await stop()
+      expect(h.overlays.toasts.at(-1)?.message).toBe('待機の解除を確認できませんでした。もう一度お試しください。')
+      await stop()
+      await stop()
+      expect(confirm).toHaveBeenCalledTimes(2)
+      first.release()
+      await settle()
+      await send()
+      dialog.release()
+      await settle()
+      expect($('[data-testid=release-export]')).toBeTruthy()
+    } finally {
+      first.release()
+      second.release()
+      dialog.release()
+      await settle()
+    }
+  })
+  it('serializes clipboard writes across reopened pages and suppresses stale success', async () => {
+    const h = await openDetail()
+    const { wait, release } = pause()
+    const writeText = vi.fn().mockReturnValueOnce(wait)
+    setNav('share', undefined)
+    setNav('clipboard', { writeText })
+    const send = () => click($('[data-testid=export]'))
+    await send()
+    expect(top().textContent).toContain('端末から応答が戻らない場合')
+    h.env.nav.pop()
+    await settle()
+    await click($('[data-session]'))
+    await vi.waitFor(() => expect($('[data-testid=export]')).toBeTruthy())
+    await send()
+    expect(writeText).toHaveBeenCalledTimes(1)
+    expect(top().textContent).toContain('コピー中です')
+    expect($('[data-testid=export]').hasAttribute('disabled')).toBe(true)
+    release()
+    await settle()
+    expect(h.overlays.toasts).toHaveLength(0)
+    await send()
+    expect(writeText).toHaveBeenCalledTimes(2)
+    expect(h.overlays.toasts.at(-1)?.message).toBe('コピーしました')
+  })
+  it.each(['copy', 'share', 'choose'])(
+    'releases a stalled %s only on confirmation and ignores its late result',
+    async (kind) => {
+      const h = await openDetail()
+      const first = pause(),
+        second = pause()
+      const send = () => click($('[data-testid=export]'))
+      const stop = () => click($('[data-testid=release-export]'))
+      const platform = vi.fn(() => second.wait)
+      if (kind !== 'choose') platform.mockReturnValueOnce(first.wait)
+      setNav('clipboard', { writeText: platform })
+      setNav('share', kind === 'copy' ? undefined : platform)
+      if (kind === 'choose') vi.spyOn(h.overlays, 'choose').mockReturnValueOnce(first.wait.then(() => 'share'))
+      h.overlays.chooseAnswers.push('share', 'share')
+      h.overlays.confirmAnswers.push(false, true)
+      await send()
+      expect(top().textContent).toContain(
+        kind === 'choose' ? '書き出し方法を選択中' : kind === 'copy' ? 'コピー中' : '共有中',
+      )
+      await stop()
+      expect($('[data-testid=release-export]')).toBeTruthy()
+      await stop()
+      expect(top().querySelector('[data-testid=release-export]')).toBeNull()
+      const count = kind === 'choose' ? 0 : 1
+      expect(platform).toHaveBeenCalledTimes(count)
+      await send()
+      first.release()
+      await settle()
+      expect(h.overlays.toasts).toHaveLength(0)
+      expect($('[data-testid=release-export]')).toBeTruthy()
+      await send()
+      expect(platform).toHaveBeenCalledTimes(count + 1)
+      second.release()
+      await settle()
+      expect(top().querySelector('[data-testid=release-export]')).toBeNull()
+      setNav('share', undefined)
+    },
+  )
+  it.each(['tab', 'expired', 'back', 'read'])(
+    'checks the originating screen after platform settlement: %s',
+    async (reason) => {
+      const h = await openDetail()
+      const { wait, release } = pause()
+      const fail = () =>
+        wait.then(() => {
+          throw new Error('private')
+        })
+      setNav('share', reason === 'tab' ? fail : undefined)
+      h.overlays.chooseAnswers.push('share')
+      setNav('clipboard', { writeText: reason === 'read' ? () => wait : fail })
+      await click($('[data-testid=export]'))
+      if (reason === 'tab') h.env.nav.selectTab('home')
+      if (reason === 'expired') vi.spyOn(h.env.store, 'active').mockReturnValue(false)
+      if (reason === 'back') h.env.nav.pop()
+      if (reason === 'read') {
+        vi.spyOn(h.db.sessions, 'get').mockRejectedValueOnce(new Error('private'))
+        await h.db.minutes.add({ sessionId: 's1', at: 1900, kind: 'topic', text: '追加', answer: '' })
+        await vi.waitFor(expectReadError)
+      }
+      release()
+      await settle()
+      expect(h.overlays.toasts.map((t) => t.message)).toEqual(reason === 'read' ? ['コピーしました'] : [])
+      setNav('share', undefined)
+    },
+  )
+  it('exports nonblank cues and their triggers only once when explicitly selected', async () => {
+    const h = await openDetail([], [], true)
+    const toggle = '[data-testid=export-cues]'
+    expect(top().querySelector(toggle)).toBeNull()
+    const row = {
+      sessionId: 's1',
+      at: 1234,
+      kind: 'action' as const,
+      label: '回答',
+      text: '  ',
+      trigger: '不要な引用',
+      quiet: false,
+    }
+    await h.db.cues.add({ ...row })
+    await vi.waitFor(() => expect(top().textContent).toContain('キュー（1）'))
+    expect(top().querySelector(toggle)).toBeNull()
+    await h.db.cues.add({ ...row, text: '回答例', trigger: '引用例' })
+    await vi.waitFor(() => expect($(toggle)).toBeTruthy())
+    const writeText = vi.fn(async (_text: string) => {})
+    setNav('share', undefined)
+    setNav('clipboard', { writeText })
+    const send = () => click($('[data-testid=export]'))
+    await send()
+    await ion($(toggle), 'ionChange', { checked: true })
+    await send()
+    await send()
+    expect(writeText).toHaveBeenCalledTimes(3)
+    for (const [i, [text]] of writeText.mock.calls.entries()) {
+      expect(text).toContain('こんにちは')
+      expect(text).toContain('週末の予定')
+      expect(text.match(/誤りが含まれる場合があります/g)).toHaveLength(1)
+      expect(text).not.toContain('不要な引用')
+      if (i === 1) expect(text).toMatch(/■ キュー[\s\S]*回答例[\s\S]*引用例/)
+      else expect(text).not.toMatch(/■ キュー|回答例|引用例/)
+    }
+    expect(await h.db.usage.count()).toBe(0)
+  })
+  it('locks a pending share and clears the cue choice on cancellation', async () => {
+    const h = await openDetail()
+    await h.db.cues.add({
+      sessionId: 's1',
+      at: 1234,
+      kind: 'cue',
+      label: '回答',
+      text: '回答例',
+      trigger: '引用例',
+      quiet: false,
+    })
+    const toggle = '[data-testid=export-cues]'
+    await vi.waitFor(() => expect($(toggle)).toBeTruthy())
+    const { wait, release } = pause()
+    const share = vi.fn()
+    setNav('share', share)
+    const choose = vi.spyOn(h.overlays, 'choose').mockImplementationOnce(() => wait.then(() => null))
+    await ion($(toggle), 'ionChange', { checked: true })
+    const send = () => click($('[data-testid=export]'))
+    await send()
+    await send()
+    expect(choose).toHaveBeenCalledTimes(1)
+    release()
+    await settle()
+    h.overlays.chooseAnswers.push('share', 'share')
+    await send()
+    expect(share.mock.calls[0]?.[0].text).not.toContain('回答例')
+    await ion($(toggle), 'ionChange', { checked: true })
+    await send()
+    expect(share.mock.calls[1]?.[0].text).toContain('回答例')
+    setNav('share', undefined)
+  })
   it('export uses minutes that arrived while the choice was open', async () => {
     const h = await openDetail()
     const { wait, release } = pause()

@@ -1,4 +1,5 @@
 import { liveQuery } from 'dexie'
+import { useSyncExternalStore } from 'preact/compat'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
 import {
   type CueRow,
@@ -9,7 +10,7 @@ import {
   validCallCount,
   validSessionTitle,
 } from '../db'
-import { evValue, Page, StorageWarning, useLocalZone, WarnCard } from './common'
+import { evChecked, evValue, Page, StorageWarning, useLocalZone, WarnCard } from './common'
 import { useData, useEnv } from './env'
 import { useFolders } from './folders'
 import {
@@ -19,6 +20,7 @@ import {
   fmtDuration,
   fmtTime,
   gapText,
+  hasCueText,
   SAVE_INCOMPLETE_NOTICE,
   SPEAKER_LABEL,
   sessionText,
@@ -35,6 +37,7 @@ export function SessionsPage() {
   const { sessions } = useData()
   const filters = useSessionFilters()
   const folders = useFolders(sessions)
+  const { recovery } = useExportRecovery()
   useLayoutEffect(() => {
     if (sessions?.length === 0) filters.setFilter(null)
   }, [sessions])
@@ -44,6 +47,7 @@ export function SessionsPage() {
   return (
     <Page title="会話" large={true}>
       <StorageWarning />
+      {recovery}
       <ion-list inset={true}>
         <ion-item
           button={true}
@@ -414,6 +418,76 @@ export const EXPORT_ERROR = {
   share: '共有できませんでした',
 } as const
 
+// Clipboard and Web Share outlive a popped detail page.
+type ExportJob = { token: symbol; phase: 'choose' | 'copy' | 'share' }
+let exportJob: ExportJob | null = null
+const changes = new EventTarget()
+function publishExport(job: ExportJob | null) {
+  exportJob = job
+  changes.dispatchEvent(new Event('change'))
+}
+function subscribeExport(listener: () => void) {
+  changes.addEventListener('change', listener)
+  return () => changes.removeEventListener('change', listener)
+}
+const currentExport = () => exportJob
+const exportProgress = {
+  choose: '書き出し方法を選択中です。',
+  copy: 'コピー中です。端末から応答が戻らない場合は、結果を確認してから待機を解除してください。',
+  share: '共有中です。端末から応答が戻らない場合は、共有先を確認してから待機を解除してください。',
+}
+
+function useExportRecovery() {
+  const env = useEnv()
+  const job = useSyncExternalStore(subscribeExport, currentExport)
+  const confirming = useRef(false)
+  const mounted = useRef(true)
+  useLayoutEffect(
+    () => () => {
+      mounted.current = false
+    },
+    [],
+  )
+  const stopWaiting = async () => {
+    if (!job || job !== exportJob || confirming.current) return
+    confirming.current = true
+    try {
+      const ok = await env.overlays.confirm({
+        header: '書き出しの待機を解除しますか',
+        message:
+          job.phase === 'choose'
+            ? '選択中の書き出しを中止します。'
+            : '端末の処理は止まりません。再度書き出すと二重に共有されたり、遅れてコピー内容が上書きされたりする可能性があります。',
+        confirm: '待機を解除',
+        destructive: true,
+      })
+      if (ok && mounted.current && env.store.active() && exportJob === job) publishExport(null)
+    } catch {
+      if (mounted.current && env.store.active() && exportJob === job)
+        env.overlays.toast('待機の解除を確認できませんでした。もう一度お試しください。', 'danger')
+    } finally {
+      confirming.current = false
+    }
+  }
+  return {
+    exporting: !!job,
+    recovery: (
+      <>
+        <div role="status" aria-atomic="true">
+          {job && <div class="hint">{exportProgress[job.phase]}</div>}
+        </div>
+        {job && (
+          <ion-item>
+            <ion-button data-testid="release-export" fill="clear" onClick={stopWaiting}>
+              待機を解除
+            </ion-button>
+          </ion-item>
+        )}
+      </>
+    ),
+  }
+}
+
 export function SessionDetailPage({ id }: { id: string }) {
   const env = useEnv()
   const dates = useSessionDates()
@@ -425,11 +499,18 @@ export function SessionDetailPage({ id }: { id: string }) {
     }
   }, [page])
   const { view, retry } = useSessionDetail(id)
+  const [cueRead, setCueRead] = useState<Read | null>(null)
+  const { recovery, exporting } = useExportRecovery()
+  const available = typeof view !== 'string' && view.detail.cues.some(hasCueText) ? view.read : null
+  useLayoutEffect(() => {
+    if (!available) setCueRead(null)
+  }, [available])
   const [tab, setTab] = useState<'transcript' | 'cues' | 'minutes'>('transcript')
 
   if (typeof view === 'string' || view.detail.session.id !== id)
     return (
       <Page title="会話" back={true}>
+        {recovery}
         {view === 'failed' ? (
           <WarnCard
             action={
@@ -452,8 +533,22 @@ export function SessionDetailPage({ id }: { id: string }) {
   const support = s.state.ai?.showSupport !== false || cues.length > 0
   const minutesVisible = s.state.ai?.showMinutes !== false || minutes.length > 0
 
+  const canNotify = (token: symbol) =>
+    exportJob?.token === token && page.mounted && env.store.active() && env.nav.current() === 'sessions'
   const exportText = async () => {
-    if (!read.latest) return
+    if (!read.latest || exportJob) return
+    const token = Symbol()
+    publishExport({ token, phase: 'choose' })
+    setCueRead(null)
+    try {
+      await deliverText(token, cueRead === read && available === read)
+    } catch {
+      if (canNotify(token)) env.overlays.toast(EXPORT_ERROR.share, 'danger')
+    } finally {
+      if (currentExport()?.token === token) publishExport(null)
+    }
+  }
+  const deliverText = async (token: symbol, includeCues: boolean) => {
     const canShare = typeof navigator.share === 'function'
     const choice = canShare
       ? await env.overlays.choose({
@@ -465,13 +560,14 @@ export function SessionDetailPage({ id }: { id: string }) {
         })
       : 'copy'
     // The final minutes (§18.2) may have arrived while the share menu was open.
-    if (choice !== 'copy' && choice !== 'share') return
+    if (exportJob?.token !== token || (choice !== 'copy' && choice !== 'share')) return
+    publishExport({ token, phase: choice })
     const latest = read.latest
     if (!latest) {
       if (page.mounted) env.overlays.toast('会話の状態が変わったため、書き出しを中止しました。', 'danger')
       return
     }
-    const text = () => sessionText(latest.session, latest.segments, latest.cues, latest.minutes)
+    const text = () => sessionText(latest.session, latest.segments, latest.cues, latest.minutes, includeCues)
     if (choice === 'copy') {
       // The Even app WebView may lack the Clipboard API (SPEC §11, Q14): say so instead of a raw error.
       if (typeof navigator.clipboard?.writeText !== 'function') {
@@ -480,9 +576,9 @@ export function SessionDetailPage({ id }: { id: string }) {
       }
       try {
         await navigator.clipboard.writeText(text())
-        env.overlays.toast('コピーしました', 'success')
+        if (canNotify(token)) env.overlays.toast('コピーしました', 'success')
       } catch {
-        env.overlays.toast(EXPORT_ERROR.copy, 'danger')
+        if (canNotify(token)) env.overlays.toast(EXPORT_ERROR.copy, 'danger')
       }
     } else if (choice === 'share') {
       try {
@@ -490,7 +586,7 @@ export function SessionDetailPage({ id }: { id: string }) {
       } catch (e) {
         // The user closed the share sheet: not a failure.
         if (e instanceof Error && e.name === 'AbortError') return
-        env.overlays.toast(EXPORT_ERROR.share, 'danger')
+        if (canNotify(token)) env.overlays.toast(EXPORT_ERROR.share, 'danger')
       }
     }
   }
@@ -523,13 +619,28 @@ export function SessionDetailPage({ id }: { id: string }) {
       title={s.modeName}
       back={true}
       end={
-        <ion-button onClick={exportText} aria-label="テキストで書き出す" data-testid="export">
+        <ion-button disabled={exporting} onClick={exportText} aria-label="テキストで書き出す" data-testid="export">
           <ion-icon slot="icon-only" name="share-outline" />
         </ion-button>
       }
     >
       <ion-list inset={true}>
         <SessionTitle session={s} read={read} />
+        {recovery}
+        {available && (
+          <ion-item>
+            <ion-toggle
+              data-testid="export-cues"
+              disabled={exporting}
+              checked={cueRead === read}
+              onionChange={(e: Event) => {
+                if (!exportJob) setCueRead(evChecked(e) ? read : null)
+              }}
+            >
+              <span style={{ whiteSpace: 'normal' }}>キューと引用を書き出しに含める</span>
+            </ion-toggle>
+          </ion-item>
+        )}
         <ion-item>
           <ion-label>開始</ion-label>
           <ion-note slot="end">{dates.long.format(s.startedAt)}</ion-note>

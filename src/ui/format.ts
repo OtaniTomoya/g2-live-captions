@@ -142,13 +142,17 @@ export const MINUTE_LABEL: Readonly<Record<MinuteKind, string>> = { topic: '話�
 export const MINUTE_ANSWER_LABEL = 'A'
 export const MINUTE_UNANSWERED = '（未回答）'
 
+export const hasCueText = (cue: CueRow) => cue.text.trim().length > 0
+export const EXPORT_NOTICE = '文字起こしやAIの出力には誤りが含まれる場合があります。重要な内容は確認してください。'
+
 export function sessionText(
   s: SessionRow,
   segments: readonly SegmentRow[],
   cues: readonly CueRow[],
   minutes: readonly MinuteLike[] = [],
+  includeCues = false,
 ): string {
-  const lines: string[] = [`${s.modeName}　${fmtDateTime(s.startedAt)}`]
+  const lines: string[] = [`${s.modeName}　${fmtDateTime(s.startedAt)}`, EXPORT_NOTICE]
   if (s.saveIncomplete) lines.push(SAVE_INCOMPLETE_NOTICE)
   if (s.endedAt !== null) lines.push(`長さ: ${fmtDuration(s.endedAt - s.startedAt)}　AI費用: ${fmtCost(s.costUsd)}`)
   lines.push('', '■ 文字起こし')
@@ -163,10 +167,10 @@ export function sessionText(
     for (const p of t.paragraphs) lines.push(p)
     lines.push('')
   }
-  if (s.state?.ai?.showSupport !== false || cues.length) {
+  const included = includeCues ? cues.filter(hasCueText) : []
+  if (included.length) {
     lines.push('■ キュー')
-    if (cues.length === 0) lines.push('（なし）')
-    for (const c of cues) {
+    for (const c of included) {
       lines.push(`${fmtTime(c.at)} ${cueTag(c)}${c.text}`)
       if (c.trigger) lines.push(`　← ${c.trigger}`)
     }
