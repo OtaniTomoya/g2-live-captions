@@ -51,11 +51,13 @@ export async function answerHistory(
   let rejected = false
   try {
     if (!(await valid())) return changed
+    const receipt = {}
     const slot = await takeDailyCall(db, now, () => getSettings().caps.dailyCalls, signal, {
       validate: () => {
         if (cancelled()) throw new Error('cancelled')
       },
       historySources: valid,
+      receipt,
     })
     if (!slot.ok) return { message: LLM_FAILURE_MESSAGE.cap }
     reserved = true
@@ -63,6 +65,7 @@ export async function answerHistory(
     if (!(await valid())) return changed
     const raw = await transport.complete(
       {
+        receipt,
         kind: 'action',
         use: 'actions',
         singleAttempt: 'history',

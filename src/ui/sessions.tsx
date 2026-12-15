@@ -17,8 +17,8 @@ import { useFolders } from './folders'
 import {
   cueTag,
   endMinutesNotice,
-  fmtCost,
   fmtDuration,
+  fmtEstimate,
   fmtTime,
   gapText,
   hasCueText,
@@ -44,7 +44,11 @@ export function SessionsPage() {
     if (sessions?.length === 0) filters.setFilter(null)
   }, [sessions])
   useEffect(() => {
-    void env.store.refreshSessions()
+    const refresh = () => void env.store.refreshSessions()
+    refresh()
+    const changes = env.store.db.estimateChanges
+    changes.addEventListener('change', refresh)
+    return () => changes.removeEventListener('change', refresh)
   }, [])
   return (
     <Page title="会話" large={true}>
@@ -291,7 +295,7 @@ function SessionLibrary({
                   {date}
                   {s.saveIncomplete ? <p>一部を保存できませんでした</p> : null}
                   <p>
-                    {s.endedAt !== null ? fmtDuration(s.endedAt - s.startedAt) : ''}　AI費用 {fmtCost(s.costUsd)}
+                    {s.endedAt !== null ? fmtDuration(s.endedAt - s.startedAt) : ''}　AI費用 {fmtEstimate(s)}
                   </p>
                 </ion-label>,
               )}
@@ -870,7 +874,7 @@ export function SessionDetailPage({ id }: { id: string }) {
         <ion-item>
           <ion-label>AI費用</ion-label>
           <ion-note slot="end" data-testid="session-cost">
-            {fmtCost(s.costUsd)}（{validCallCount(s.llmCalls) ? `${s.llmCalls}回` : '回数不明'}）
+            {fmtEstimate(s)}（{validCallCount(s.llmCalls) ? `${s.llmCalls}回` : '回数不明'}）
           </ion-note>
         </ion-item>
       </ion-list>

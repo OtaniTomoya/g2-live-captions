@@ -195,6 +195,20 @@ describe('usage + delete all', () => {
   const live = (app: AppDB, now: () => number, cap = () => 1) =>
     takeDailyCall(app, now, () => 20, undefined, { session: { id: 's', calls: 0, cap } })
 
+  it('I-147 a stale unknown checkpoint cannot erase a completed estimate', async () => {
+    const old = { ...session('s', 0), costUsd: null }
+    await createSession(db, old)
+    const other = new AppDB(db.name)
+    try {
+      expect((await live(other, () => 0)).ok).toBe(true)
+      await other.sessions.update('s', { costUsd: 0.002 })
+      await checkpoint(db, 's', old, 123)
+      expect(await other.sessions.get('s')).toMatchObject({ llmCalls: 1, costUsd: 0.002, lastActiveAt: 123 })
+    } finally {
+      other.close()
+    }
+  })
+
   it('A11: two connections share a final session slot even across midnight and a stale checkpoint', async () => {
     const other = new AppDB(db.name)
     const old = { ...session('s', 0), costUsd: 0.23 }
@@ -454,5 +468,54 @@ describe('local folders', () => {
       await changeFolder(db, { ...move, destination: null, rows: [{ id: 'b', folderId: folder.id }] }, active),
     ).toBe('changed')
     expect((await db.sessions.get('b'))?.folderId).toBe(folder.id)
+  })
+})
+
+describe('I-147 cost coverage', () => {
+  const reserve = async (at: number, id: string | null = 's', end = false, app = db) => {
+    const receipt: import('../src/db').Receipt = {}
+    const check = end ? { endSessionId: 's' } : { session: { id, calls: 0, cap: () => 9 } }
+    const result = await takeDailyCall(
+      app,
+      () => at,
+      () => 9,
+      undefined,
+      { receipt, ...check },
+    )
+    expect(result.ok).toBe(true)
+    return receipt.settle!
+  }
+  it('credits the original days, merges connections and counts End only in the daily budget', async () => {
+    await createSession(db, session('s', 0))
+    await appendSegments(db, [{ sessionId: 's', at: 1, text: '練習', speaker: 'self' }], 1)
+    const other = new AppDB(db.name)
+    try {
+      const a = await reserve(0, 's', false, other)
+      const b = await reserve(86400000)
+      await b(2)
+      expect(await db.sessions.get('s')).toMatchObject({ costUsd: null, estimate: { priced: 1, subtotal: 2 } })
+      await finalizeSession(db, 's', 86400001, { limited: false, sessionCap: 9 })
+      const end = await reserve(86400002, null, true)
+      await Promise.all([end(3), a(1), a(10)])
+      expect(await db.sessions.get('s')).toMatchObject({ costUsd: 6, llmCalls: 2, estimate: { end: true, priced: 3 } })
+      expect((await db.usage.toArray()).map((r) => [r.llmCalls, r.costUsd])).toEqual([
+        [1, 1],
+        [2, 5],
+      ])
+    } finally {
+      other.close()
+    }
+  })
+  it('ignores late replies after erase and never adds a session for daily-only usage', async () => {
+    await createSession(db, session('s', 0))
+    const late = await reserve(0)
+    await deleteAllData(db, [])
+    await createSession(db, session('s', 0))
+    const current = await reserve(0)
+    await late(7)
+    await current(1)
+    await (await reserve(0, null))(2)
+    expect((await db.sessions.get('s'))?.costUsd).toBe(1)
+    expect((await usageOn(db, 0)).costUsd).toBe(3)
   })
 })

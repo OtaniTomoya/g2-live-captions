@@ -7,6 +7,7 @@ import {
   type CueState,
   localDay,
   type MinuteRow,
+  type Receipt,
   type Speaker,
   takeDailyCall,
   type UsageRow,
@@ -512,7 +513,11 @@ export class CueEngine {
     const pre = this.deps.transport.preflight('summary')
     if (pre !== null) throw new LlmError(pre)
     const t = this.now()
-    const usage = await takeDailyCall(this.deps.db, this.now, () => this.deps.caps().dailyCalls).catch(() => {
+    const receipt: Receipt = {}
+    const usage = await takeDailyCall(this.deps.db, this.now, () => this.deps.caps().dailyCalls, undefined, {
+      receipt,
+      endSessionId: job.sessionId,
+    }).catch(() => {
       throw new DailyUsageError()
     })
     if (!usage.ok) throw new LlmError('cap')
@@ -521,6 +526,7 @@ export class CueEngine {
     try {
       const raw = await this.deps.transport.complete(
         {
+          receipt,
           kind: 'summary',
           use: 'summary',
           singleAttempt: true,
@@ -769,10 +775,12 @@ export class CueEngine {
       while (this.questions.length > QUESTION_QUEUE_MAX) this.questions.pop()
     }
     const work = async () => {
-      if (await this.reserve('cue', 'cues', ac.signal)) return restore()
+      const receipt: Receipt = {}
+      if (await this.reserve('cue', 'cues', ac.signal, receipt)) return restore()
       if (g !== this.gen || ac.signal.aborted) return restore()
       recapThrough = this.ctx.lastSeq
       const call = {
+        receipt,
         kind: 'cue' as const,
         use: 'cues' as const,
         system: cueSystemPrompt(mode),
@@ -872,7 +880,12 @@ export class CueEngine {
    * Bound to the session that asked: once it ends (also during the usage-store awaits) the
    * reservation fails without touching the next session's counters or status.
    */
-  private reserve(kind: LlmKind, use: EngineUse, signal: AbortSignal): Promise<ReservationFailure | null> {
+  private reserve(
+    kind: LlmKind,
+    use: EngineUse,
+    signal: AbortSignal,
+    receipt: Receipt,
+  ): Promise<ReservationFailure | null> {
     const g = this.gen
     const cancelled = () => g !== this.gen || signal.aborted
     const result = (reason: 'cap' | 'usage' | null, row?: UsageRow): ReservationFailure | null => {
@@ -894,6 +907,7 @@ export class CueEngine {
       if (this.sessionCalls >= this.deps.caps().sessionCalls) return result('cap')
       const id = this.sessionId
       const taken = await takeDailyCall(this.deps.db, this.now, () => this.deps.caps().dailyCalls, signal, {
+        receipt,
         session: { id, calls: this.sessionCalls, cap: () => this.deps.caps().sessionCalls },
       }).catch(() => null)
       if (!taken) return cancelled() ? 'aborted' : result('usage')
@@ -1007,12 +1021,14 @@ export class CueEngine {
     const { ac } = pending
     let rev = this.settingsRev
     const work = async () => {
-      if (await this.reserve('summary', 'summary', ac.signal)) throw new FoldDenied()
+      const receipt: Receipt = {}
+      if (await this.reserve('summary', 'summary', ac.signal, receipt)) throw new FoldDenied()
       if (g !== this.gen || ac.signal.aborted) throw new LlmError('aborted')
       pending.sent = true
       rev = this.settingsRev
       const raw = await this.deps.transport.complete(
         {
+          receipt,
           kind: 'summary',
           use: 'summary',
           system: minutesSystemPrompt(mode.outputLanguage),
@@ -1089,7 +1105,8 @@ export class CueEngine {
     const { ac } = pending
     let rev = this.settingsRev
     const work = async () => {
-      if (await this.reserve('summary', 'summary', ac.signal)) throw new FoldDenied()
+      const receipt: Receipt = {}
+      if (await this.reserve('summary', 'summary', ac.signal, receipt)) throw new FoldDenied()
       if (g !== this.gen || ac.signal.aborted) throw new LlmError('aborted')
       pending.sent = true
       rev = this.settingsRev
@@ -1097,6 +1114,7 @@ export class CueEngine {
       const lines = typeof job.excerpt === 'string' || !this.mode ? null : job.excerpt
       const raw = await this.deps.transport.complete(
         {
+          receipt,
           kind: 'summary',
           use: 'summary',
           system: lines && this.mode ? foldSystemPrompt(this.mode.outputLanguage) : SUMMARY_SYSTEM,
@@ -1161,7 +1179,8 @@ export class CueEngine {
     let rev = this.settingsRev
     try {
       // Inside try: a rejected/cancelled replacement still clears action state in finally.
-      const denied = await this.reserve('action', use, ac.signal)
+      const receipt: Receipt = {}
+      const denied = await this.reserve('action', use, ac.signal, receipt)
       if (denied) return failed(denied)
       if (g !== this.gen || ac.signal.aborted) return failed('aborted')
       this.streaming = true
@@ -1171,6 +1190,7 @@ export class CueEngine {
       const text = (
         await this.deps.transport.stream(
           {
+            receipt,
             kind: 'action',
             use,
             system: actionSystemPrompt(mode),

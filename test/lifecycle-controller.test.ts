@@ -3,7 +3,7 @@ import { evenHubEventFromJson, OsEventTypeList } from '@evenrealities/even_hub_s
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PAGE_WAIT_MS } from '../src/audio/input'
 import { activeStt, deleteRecord, putRecord, type Settings } from '../src/config'
-import { AppDB, type CueRow, localDay, type MinuteRow, type SegmentRow } from '../src/db'
+import { AppDB, type CueRow, localDay, type MinuteRow, type SegmentRow, sessionDetail } from '../src/db'
 import { CONTAINER_ID } from '../src/glasses/layout'
 import { lookup } from '../src/history'
 import {
@@ -1815,7 +1815,11 @@ describe('checkpoints and restore', () => {
     await finish(b.c.end())
     await settle()
     expect(b.transport.calls.map((c) => c.kind)).toEqual(next === 'end' ? [] : [next === 'cue' ? 'cue' : 'summary'])
-    expect(await a.db.sessions.get(id)).toMatchObject({ llmCalls: next === 'cue' ? 4 : 3, costUsd: expected })
+    if (initial === 0) expect((await a.db.sessions.get(id))?.costUsd).toBe(0)
+    expect((await sessionDetail(a.db, id))?.session).toMatchObject({
+      llmCalls: next === 'cue' ? 4 : 3,
+      costUsd: expected,
+    })
   })
 
   it('segments reach Dexie within CHECKPOINT_MS, not per final', async () => {
@@ -3524,6 +3528,9 @@ describe('live minutes (SPEC §18)', () => {
     expect(calls.map((c) => c.kind)).toEqual(['summary'])
     expect.soft((await env.db.sessions.toArray())[0]).toMatchObject({ llmCalls: 0, costUsd: null })
     expect((await env.db.usage.toArray())[0]).toMatchObject({ llmCalls: 1, costUsd: null })
+    await done(calls[0]!.receipt!.settle!(0.01))
+    expect((await env.db.sessions.toArray())[0]).toMatchObject({ llmCalls: 0, costUsd: 0.01 })
+    expect((await env.db.usage.toArray())[0]).toMatchObject({ llmCalls: 1, costUsd: 0.01 })
   })
 
   it('M1/M3: fold items reach the live state, Dexie and the checkpoint; restore shows them and sends (old) lines', async () => {

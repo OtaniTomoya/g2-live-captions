@@ -19,7 +19,7 @@ import {
   validateSettings,
   validateSttRecord,
 } from '../config'
-import { type AppDB, takeDailyCall, watchDailyUsage } from '../db'
+import { type AppDB, type Receipt, takeDailyCall, watchDailyUsage } from '../db'
 import { type LensInput, toLensInput } from '../glasses/input'
 import { GlassesRenderer, type LensBridge } from '../glasses/renderer'
 import { testLlmConnection } from '../llm/check'
@@ -170,7 +170,7 @@ export class TranslateController implements AppController {
     this.transport = transport
     this.engine = new TranslationEngine({
       transport,
-      reserveCall: (signal) => this.reserveCall(signal, transport),
+      reserveCall: (signal, receipt) => this.reserveCall(signal, transport, receipt),
       takePending: () => {
         this.clearIdle()
         return this.units.flush()
@@ -630,7 +630,7 @@ export class TranslateController implements AppController {
 
   // ---- daily cap (SPEC §16.1) ----
 
-  private reserveCall(signal: AbortSignal, transport: LlmTransport): Promise<boolean> {
+  private reserveCall(signal: AbortSignal, transport: LlmTransport, receipt: Receipt): Promise<boolean> {
     const p = this.reserveChain.then(async () => {
       if (signal.aborted) return false
       const validate = () => {
@@ -639,7 +639,7 @@ export class TranslateController implements AppController {
       }
       const cap = () => this.d.getSettings().caps.dailyCalls
       try {
-        const r = await takeDailyCall(this.d.db, this.now, cap, signal, { validate })
+        const r = await takeDailyCall(this.d.db, this.now, cap, signal, { validate, receipt })
         this.usage.refreshIfNeeded()
         return r.ok
       } catch (e) {

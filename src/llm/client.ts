@@ -14,7 +14,9 @@ import {
   type Settings,
   validateLlmRecord,
 } from '../config'
+import type { Receipt } from '../db'
 import { CUSTOM_PRESET_ID, isAllowedOrigin } from '../providers'
+import { estimateUsd, officialBase, priceFor } from './pricing'
 
 /**
  * LLM transport (SPEC §3, §6, §8) on the official `openai` SDK. The active LLM record and its key
@@ -28,6 +30,7 @@ export const LLM_DEADLINE_MS = 30_000
 export type LlmKind = 'cue' | 'summary' | 'action'
 
 export interface LlmCall {
+  readonly receipt?: Receipt
   readonly kind: LlmKind
   /**
    * Which use's AI answers (SPEC §8.1): its record, model and 考える量. Absent = the default AI
@@ -279,7 +282,13 @@ function unfinishedChat(
 
 const unfinished = (status: unknown) => status != null && status !== 'completed'
 
-async function completionText(response: Response, style: LlmApiStyle, kind: LlmKind, history = false): Promise<string> {
+async function completionText(
+  response: Response,
+  style: LlmApiStyle,
+  kind: LlmKind,
+  report: (raw: unknown) => void,
+  history = false,
+): Promise<string> {
   // Read under send()'s deadline. A failed read is a transport error, not a bad reply.
   const body = await response.text()
   let json: unknown
@@ -288,6 +297,7 @@ async function completionText(response: Response, style: LlmApiStyle, kind: LlmK
   } catch {
     throw new LlmError('invalid')
   }
+  report(json)
   // A partial reply proves reachability, but must never retire speech from a summary or minutes job.
   const checked = (text: string, incomplete: boolean) => {
     if ((history && incomplete) || (kind === 'summary' && incomplete && text.trim())) throw new LlmError('invalid')
@@ -393,9 +403,15 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
   let effortMemory = newMemory()
 
   async function run(call: LlmCall, user: AbortSignal, onText: ((t: string) => void) | null): Promise<string> {
-    const res = resolveRecord(getSettings(), call.use)
+    const settings = getSettings()
+    const res = resolveRecord(settings, call.use)
     if (typeof res === 'string') throw new LlmError(res)
     const { r, origin, key } = res
+    const rate = priceFor(settings, r)
+    let amount: number | null = null
+    const report = (raw: unknown) => {
+      amount = estimateUsd(rate, r.apiStyle, raw)
+    }
     const dl = new AbortController()
     const timer = timers.setTimeout(() => dl.abort(new Error('timeout')), deadlineMs)
     const signal = AbortSignal.any([user, dl.signal])
@@ -468,7 +484,7 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
         if (onText === null) {
           return await send(async (x) => {
             const response = await client.responses.create({ ...body, ...x, stream: false }, reqOpts).asResponse()
-            return completionText(response, 'responses', call.kind, call.singleAttempt === 'history')
+            return completionText(response, 'responses', call.kind, report, call.singleAttempt === 'history')
           })
         }
         const stream = await send((x) => client.responses.create({ ...body, ...x, stream: true }, reqOpts))
@@ -489,6 +505,7 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
             )
               throw new LlmError('invalid')
             if (ev.type === 'response.completed') {
+              report(ev.response)
               const r = ev.response
               if (
                 unfinished(r?.status) ||
@@ -525,14 +542,27 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
       if (onText === null) {
         return await send(async (x) => {
           const response = await client.chat.completions.create({ ...body, ...x, stream: false }, reqOpts).asResponse()
-          return completionText(response, 'chat', call.kind, call.singleAttempt === 'history')
+          return completionText(response, 'chat', call.kind, report, call.singleAttempt === 'history')
         })
       }
-      const stream = await send((x) => client.chat.completions.create({ ...body, ...x, stream: true }, reqOpts))
+      const stream = await send((x) =>
+        client.chat.completions.create(
+          {
+            ...body,
+            ...x,
+            stream: true,
+            ...(rate &&
+              call.receipt &&
+              r.endpoint.baseUrl === officialBase && { stream_options: { include_usage: true } }),
+          },
+          reqOpts,
+        ),
+      )
       return await consume(
         stream,
         signal,
         (c) => {
+          if (c.usage != null) report(c)
           const choice = c.choices[0]
           if (
             choice &&
@@ -547,6 +577,8 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
       throw classify(e, user, dl.signal)
     } finally {
       timers.clearTimeout(timer)
+      // Accounting cannot fail or delay a reply. An unsettled reservation remains visibly unpriced.
+      if (amount !== null && call.receipt?.settle) void call.receipt.settle(amount).catch(() => {})
     }
   }
 
