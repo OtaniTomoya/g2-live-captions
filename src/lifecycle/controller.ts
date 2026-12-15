@@ -605,7 +605,7 @@ export class LifecycleController implements AppController {
       mode: run.mode,
       startedAt: run.startedAt,
       phase: run.phase,
-      mic: run.mic,
+      mic: this.audio.unclosedSource ?? run.mic,
       cueState: run.cueState,
       cuePausedUntil: run.cuePausedUntil,
       cues: run.cues,
@@ -1820,8 +1820,8 @@ export class LifecycleController implements AppController {
       stages = stages.map((x) =>
         x.id === id
           ? { ...x, state: 'fail', message, fix }
-          : x.state === 'pending' || x.state === 'running'
-            ? { ...x, state: 'skipped' }
+          : x.state === 'pending' || x.state === 'running' || x.state === 'stopping'
+            ? { ...x, state: 'skipped', message: '' }
             : x,
       )
       publish(true)
@@ -1943,7 +1943,9 @@ export class LifecycleController implements AppController {
       unsubscribe()
       if (this.checkStopProbe === stopProbe) this.checkStopProbe = null
       await stopProbe()
-      if (!token.cancelled && stopFailed) {
+      if (!token.cancelled && this.audio.current.kind === 'closeError') {
+        fail('mic', MIC_FAILURE.close, MIC_FAILURE.fixClose)
+      } else if (!token.cancelled && stopFailed) {
         fail(micOk ? 'stt' : 'mic', SELF_CHECK_TEXT.stopFailed)
       } else if (!token.cancelled && failure !== null) {
         const fix =

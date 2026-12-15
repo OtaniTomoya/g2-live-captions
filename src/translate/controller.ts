@@ -244,7 +244,7 @@ export class TranslateController implements AppController {
       busy: this.busy,
       closeError: this.closeFailed,
       bridge: this.d.bridge !== null,
-      mic: this.running || this.busy || this.closeFailed ? this.mic : this.d.getSettings().mic,
+      mic: this.audio?.unclosedSource ?? (this.running || this.busy ? this.mic : this.d.getSettings().mic),
       pairs: this.engine.pairs,
       partial: this.partial,
       pendingSource: this.units.pendingText,

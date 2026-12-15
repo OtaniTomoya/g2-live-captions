@@ -90,7 +90,8 @@ export function TranslatePage() {
           }
         >
           <span data-testid="tr-close-error">
-            マイクを閉じられませんでした。再試行でマイクだけを閉じ直します（閉じるまで翻訳もセッションも開始できません）。
+            {state.mic === 'glasses' ? 'グラス' : 'スマホ'}のマイクがオンのままの可能性があります。
+            「再試行」でマイクを閉じてから、翻訳や会話を始めてください。
           </span>
         </WarnCard>
       ) : null}
@@ -137,11 +138,11 @@ export function TranslatePage() {
       </div>
       <ion-list inset={true}>
         <ion-list-header>
-          <ion-label>マイク</ion-label>
+          <ion-label>{state.closeError ? '次回のマイク' : 'マイク'}</ion-label>
         </ion-list-header>
         <ion-item lines="none">
           <MicSegment
-            value={pendingMic ?? state.mic}
+            value={pendingMic ?? (state.closeError ? settings.mic : state.mic)}
             disabled={state.busy || !!pendingMic}
             onChange={(mic) => void switchMic(env, mic)}
           />

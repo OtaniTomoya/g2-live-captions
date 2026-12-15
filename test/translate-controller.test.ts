@@ -1112,6 +1112,65 @@ describe('TranslateController', () => {
     }
   })
 
+  it('a stop during a translation switch shows the unclosed source until the close succeeds', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const { c, fb } = setup({ settings: configured({ mic: 'phone' }) })
+    try {
+      const starting = c.start('glasses')
+      await vi.advanceTimersByTimeAsync(10)
+      await starting
+      fb.setFailClose(true)
+      const change = c.setMic('phone')
+      await vi.advanceTimersByTimeAsync(100)
+      const stop = c.stop()
+      await vi.advanceTimersByTimeAsync(3000)
+      await Promise.all([change, stop])
+      expect(fb.audio.filter((a) => a.open)).toEqual([{ open: true, source: 'glasses' }])
+      expect(c.getTranslateState()).toMatchObject({ running: false, closeError: true, mic: 'glasses' })
+      fb.setFailClose(false)
+      await c.stop()
+      expect(c.getTranslateState()).toMatchObject({ running: false, closeError: false, mic: 'phone' })
+      expect(fb.audio.at(-1)?.open).toBe(false)
+    } finally {
+      fb.setFailClose(false)
+      await c.stop()
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['false', 'throw'])('tracks a late new mic open after Stop if close returns %s', async (result) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const settings = configured({ mic: 'glasses' })
+    const { c, fb, setSettings, stt } = setup({ settings })
+    const control = vi.spyOn(fb.bridge, 'audioControl')
+    try {
+      const starting = c.start('phone')
+      await vi.advanceTimersByTimeAsync(10)
+      await starting
+      fb.holdMicOpen()
+      const change = c.setMic('phone')
+      await vi.advanceTimersByTimeAsync(10)
+      expect(fb.audio.at(-1)).toMatchObject({ open: true, source: 'phone' })
+      if (result === 'throw') control.mockRejectedValue(new Error('private close details'))
+      else fb.setFailClose(true)
+      const stop = c.stop()
+      fb.releaseMicOpen()
+      await vi.advanceTimersByTimeAsync(3000)
+      await Promise.all([change, stop])
+      setSettings({ ...settings, lensHintSeen: true })
+      expect(c.getTranslateState()).toMatchObject({ running: false, closeError: true, mic: 'phone' })
+      fb.audioFrame()
+      expect(stt().pushed).toHaveLength(0)
+    } finally {
+      control.mockRestore()
+      fb.releaseMicOpen()
+      fb.setFailClose(false)
+      await c.stop()
+      vi.useRealTimers()
+    }
+    expect(c.getTranslateState()).toMatchObject({ closeError: false, mic: 'glasses' })
+  })
+
   it('overlapping translation switches report the source actually opened before a failed close', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     const { c, fb } = setup({ settings: configured({ mic: 'glasses' }) })

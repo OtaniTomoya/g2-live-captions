@@ -242,7 +242,9 @@ Do not allow retries or long presses to bypass the wait.
 Every glasses mic open, including a source switch or recovery, requires native creation.
 Reserve a phone mic choice synchronously until its settings write settles. While saving, reject another mic choice, new capture starts (including on the glasses), resume and self-check. Allow stop, pause and End.
 If a choice is still saving when STT starts, stop that attempt before opening the mic. Leave a resumed session paused and require an explicit retry.
-Keep the effective source until the save succeeds. On failure, show the committed choice again and allow a retry. A stopped translation offers the saved source, except while its last close is unconfirmed.
+Keep the effective source until the save succeeds. On failure, show the committed choice again and allow a retry.
+If pause or stop interrupts a switch and the close fails, identify the source that may still be open until the close succeeds.
+Keep that warning separate from the saved choice for the next recording.
 On a switch, close the previous mic first (§10). If creation is still pending, show `micPageMissing` instead of issuing a glasses open command. A failed close still takes precedence.
 After a cancelled or failed attempt to resume a restored session, apply the restore mic rule again until the session goes live. Record the interruption once, up to the first resume request.
 Once created, later display failures do not block capture.
@@ -251,6 +253,7 @@ After that wait, validate the current settings again and use the current mic and
 If a mic save is pending or the source or STT record changes during the mic/STT probe, stop the probe and ask the user to retry.
 Report a failing probe as stopping until its shutdown finishes. Hide Cancel, Retry and the speech prompt during that wait.
 If shutdown rejects, wait for both resources and give a fixed Japanese error without advancing to AI.
+An unconfirmed mic close also fails the mic stage, even after successful recognition. Skip AI and its usage reservation. A close retry alone never sends the recognized phrase.
 Only give STT settings advice for a configuration change that left the active STT record unusable.
 - Startup waits for both the SDK wrapper and the WebView's native handler. After 6 s show connection guidance and a reload button, still accepting a late connection. Read settings, modes, sessions and restore detail before mounting the live UI or attaching session input. Seed built-in modes atomically.
 - If opening the database or loading the store fails or takes >10 s, show 再試行 on the phone and `startupFailed` on a connected lens. No raw errors, fake session or automatic settings write. A restore detail failure leaves the paused row open. Retry with a fresh store, reuse a pending database open and the same SDK page, attach listeners once. Through the first successful replacement of the warning, accept only DOUBLE_CLICK exit and discard all other input. If offering a restore, the first controller page must already show Paused. Offer reload after 6 s of waiting for the lens.
@@ -341,6 +344,7 @@ Owner: "build only this first, usable now" for an academic conference (12/14–1
 Disable the translation tab's mic selector while starting or stopping.
 Apply saved mic choices during page and STT startup as in §10. Ignore manual mic and STT retries until startup finishes.
 If a switch supersedes an open, wait for the latest switch and report the source that may still be open on a failed close.
+After Stop, name that source in the warning and keep the selector on the saved choice for the next start.
 Keep a display failure visible across translation retries until delivery recovers (§5.6).
 - Speech in any non-Japanese language → Japanese translation on the lens. Japanese speech (usually the owner) → the Japanese text + its English translation (owner reads the English aloud).
 - STT: Deepgram `model=<record model, default nova-3>`, `language=multi` forced for this mode whatever the record's language setting, `language_hint=ja&language_hint=en` (only for nova-3 models; hints bias, never restrict). Verified 2026-12-14 on developers.deepgram.com (Multilingual Codeswitching, Nova-3 language prompting, changelog 2026-10-23): nova-3 multi = 55 languages incl. `ja`, streaming, per-word `words[].language` + `alternatives[].languages` (by word count). Other params as §8/`connectArgs` (endpointing 300 kept: Deepgram suggests 100 for code-switching, but 100 fragments Japanese sentences; units are built from finals, not endpoints).
