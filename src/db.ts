@@ -675,6 +675,8 @@ const revisions = z.array(
 )
 export type TranscriptEdit = z.infer<typeof revisions>[number]
 
+export class TranscriptExpired extends Error {}
+
 export async function saveTranscript(
   db: AppDB,
   id: string,
@@ -723,7 +725,7 @@ export async function saveTranscript(
     if (updates.length || JSON.stringify(session.participants ?? []) !== JSON.stringify(names.data)) {
       if (updates.length) await db.segments.bulkUpdate(updates)
       await db.sessions.update(id, { participants: names.data, transcriptRevision: revision + 1 })
-      if (!active()) throw new Error('expired')
+      if (!active()) throw new TranscriptExpired('expired')
     }
     return 'saved'
   })

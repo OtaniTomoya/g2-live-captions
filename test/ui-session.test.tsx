@@ -1141,7 +1141,37 @@ describe('session export (SPEC §11, Q14)', () => {
     expect(top().textContent).not.toContain('別の画面で編集')
     expect(disabled($('[data-testid=save-transcript]'))).toBe(true)
   })
-  it.each(['back', 'during', 'cancel', 'tab'])(
+  it.each(['before', 'writing'])(
+    'rejects Back starting %s a correction and explains the rollback once',
+    async (when) => {
+      const h = await editor()
+      await input($('[data-text="0"]'), '取消対象')
+      const nav = top().closest('ion-nav')!
+      const leave = () => nav.dispatchEvent(new Event('ionNavWillChange'))
+      if (when === 'before') leave()
+      else {
+        const startBack = () => {
+          h.db.sessions.hook('updating').unsubscribe(startBack)
+          leave()
+        }
+        h.db.sessions.hook('updating', startBack)
+      }
+      await click($('[data-testid=save-transcript]'))
+      await vi.waitFor(() =>
+        expect(h.overlays.toasts.map((t) => t.message)).toEqual(['画面が切り替わったため保存できませんでした。']),
+      )
+      const detail = await storage.sessionDetail(h.db, 's1')
+      expect(detail?.session.transcriptRevision).toBeUndefined()
+      expect(detail?.segments[0]?.editedText).toBeUndefined()
+      nav.dispatchEvent(new Event('ionNavDidChange'))
+      expect(($('[data-text="0"]') as HTMLTextAreaElement).value).toBe('取消対象')
+      await click($('[data-testid=save-transcript]'))
+      await vi.waitFor(async () =>
+        expect((await storage.sessionDetail(h.db, 's1'))?.segments[0]?.editedText).toBe('取消対象'),
+      )
+    },
+  )
+  it.each(['back', 'during', 'cancel', 'failed-nav', 'tab'])(
     'checks editor lifetime before a queued correction (%s)',
     async (exit) => {
       const h = await editor()
@@ -1159,6 +1189,7 @@ describe('session export (SPEC §11, Q14)', () => {
       else {
         nav.dispatchEvent(new Event('ionNavWillChange'))
         if (exit === 'cancel') nav.dispatchEvent(new Event('ionNavDidChange'))
+        if (exit === 'failed-nav') Object.assign(nav, { isTransitioning: false })
       }
       await settle()
       release()

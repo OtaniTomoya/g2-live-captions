@@ -20,6 +20,14 @@ interface IonTabsLike extends HTMLElement {
   select?(tab: string): Promise<boolean>
 }
 
+const transitions = new WeakSet<HTMLElement>()
+export function inTransition(page: HTMLElement | null) {
+  const nav = page?.closest('ion-nav')
+  if (!nav || !transitions.has(nav)) return false
+  // Ionic 9 skips DidChange on an exception but resets its internal flag.
+  return (nav as HTMLElement & { isTransitioning?: boolean }).isTransitioning !== false
+}
+
 export interface TabNav extends Nav {
   reset(): void
   attach(tab: Tab, el: HTMLElement, root: VNode): void
@@ -66,7 +74,14 @@ export function createTabNav(getEnv: () => Env): TabNav {
       const page = mountPage(root, getEnv())
       const entry = { el: nav, pages: [page] }
       navs.set(t, entry)
-      nav.addEventListener('ionNavDidChange', () => sweep(entry))
+      nav.addEventListener('ionNavWillChange', (e) => {
+        if (e.target === nav) transitions.add(nav)
+      })
+      nav.addEventListener('ionNavDidChange', (e) => {
+        if (e.target !== nav) return
+        transitions.delete(nav)
+        sweep(entry)
+      })
       if (typeof nav.setRoot === 'function') void nav.setRoot(page)
       else nav.append(page)
     },

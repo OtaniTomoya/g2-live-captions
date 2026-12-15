@@ -7,11 +7,15 @@ import {
   type SessionRow,
   saveTranscript,
   type TranscriptEdit,
+  TranscriptExpired,
 } from '../db'
 import { evChecked, evValue, Hint, Page } from './common'
 import { useEnv } from './env'
 import { fmtTime, SPEAKER_LABEL } from './format'
 
+import { inTransition } from './nav'
+
+const EXPIRED = '画面が切り替わったため保存できませんでした。'
 const PAGE = 20
 type Props = {
   unavailable: string | null
@@ -64,23 +68,12 @@ export function TranscriptDraft({ session, segments, reload, unavailable, retry 
     if (locked || !valid) return
     const page = (e.currentTarget as HTMLElement).closest<HTMLElement>('.ion-page')
     const tab = env.nav.current()
-    // Ionic leaves the page visible during Back. A cancelled swipe also emits DidChange.
-    const nav = page?.closest('ion-nav')
-    let transitioning = page?.style.pointerEvents === 'none'
-    const willChange = () => {
-      transitioning = true
-    }
-    const didChange = () => {
-      transitioning = false
-    }
-    nav?.addEventListener('ionNavWillChange', willChange)
-    nav?.addEventListener('ionNavDidChange', didChange)
-    const active = () => env.store.active() && mounted.current && !!page?.isConnected && !transitioning
+    const active = () => env.store.active() && mounted.current && !!page?.isConnected && !inTransition(page)
     let committed = false
     function failure(text: string) {
       if (!env.store.active()) return
       if (
-        !transitioning &&
+        !inTransition(page) &&
         mounted.current &&
         env.nav.current() === tab &&
         page?.isConnected &&
@@ -103,21 +96,16 @@ export function TranscriptDraft({ session, segments, reload, unavailable, retry 
       )
       if (!env.store.active()) return
       if (result !== 'saved') {
-        failure(
-          result === 'expired'
-            ? '画面が切り替わったため保存できませんでした。'
-            : '保存できませんでした。会話が変更された可能性があります。',
-        )
+        failure(result === 'expired' ? EXPIRED : '保存できませんでした。会話が変更された可能性があります。')
         return
       }
       committed = true
       if (mounted.current) env.nav.pop(page)
       await env.store.refreshSessions()
-    } catch {
-      if (!committed) failure('保存できませんでした。もう一度お試しください。')
+    } catch (error) {
+      if (!committed)
+        failure(error instanceof TranscriptExpired ? EXPIRED : '保存できませんでした。もう一度お試しください。')
     } finally {
-      nav?.removeEventListener('ionNavWillChange', willChange)
-      nav?.removeEventListener('ionNavDidChange', didChange)
       if (!committed && mounted.current) busy(false)
     }
   }
