@@ -301,7 +301,7 @@ export const SettingsSchema = z.object({
   lastSeenVersion: z.string().max(32).catch(''),
   onboarded: z.boolean().catch(false),
   lensHintSeen: z.boolean().catch(false),
-  privateMode: z.boolean().default(false),
+  privateMode: z.boolean().default(false).catch(true),
   debugLog: z.boolean().catch(false),
 })
 export type Settings = z.infer<typeof SettingsSchema>

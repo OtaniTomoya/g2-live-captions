@@ -134,8 +134,8 @@ export const REFUSAL = {
   micSaving: 'マイク設定を保存中です（保存後にもう一度お試しください）',
   /** Main's mic close (after End / 動作チェック) never confirmed: capture may still be open. */
   micClose: 'マイクを閉じられていません（ホームの再試行で閉じてから開始してください）',
-  /** データ削除 in progress (SPEC §11): no start may create a row it would erase. */
   privacySaving: '保存設定を変更中です',
+  /** データ削除 in progress (SPEC §11): no start may create a row it would erase. */
   deleting: 'データを削除中は開始できません',
 } as const
 

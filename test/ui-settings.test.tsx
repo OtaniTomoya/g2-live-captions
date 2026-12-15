@@ -2,14 +2,7 @@
 import 'fake-indexeddb/auto'
 import { options } from 'preact'
 import { describe, expect, it, vi } from 'vitest'
-import {
-  activeLlm,
-  type LlmRecord,
-  loadSettings,
-  putRecord,
-  SETTINGS_STORAGE_KEY,
-  UnreadableSettings,
-} from '../src/config'
+import { activeLlm, type LlmRecord, loadSettings, putRecord, SETTINGS_STORAGE_KEY } from '../src/config'
 import {
   AppDB,
   appendCue,
@@ -1683,7 +1676,12 @@ describe('プライベートモード', () => {
     await expect(h.store.update((s) => ({ ...s, privateMode: false }))).rejects.toThrow()
     expect((await loadSettings(h.kv)).privateMode).toBe(true)
     await h.db.deletion.put({ scope: 'privacy', id: 'pending' })
-    await h.store.deleteAll()
+    h.env.nav.selectTab('settings')
+    await settle()
+    await click($('[data-testid=nav-data]'))
+    await click($('[data-testid=delete-all]'))
+    await vi.waitFor(() => $('[data-testid=ob-close]'))
+    expect(h.overlays.confirmMessages.at(-1)).toContain('プライベートモードもオフ')
     expect((await AppStore.open(h.kv, h.db)).get().settings.privateMode).toBe(false)
   })
 
@@ -1704,13 +1702,17 @@ describe('プライベートモード', () => {
     expect(top().textContent).toContain('復元できません')
     await click($('[data-testid=start-go]'))
     expect(top().textContent).toContain('この会話は保存されません')
+    await click($('[data-testid=end]'))
+    expect(h.overlays.confirmMessages.at(-1)).toContain('この会話は保存されません')
   })
 
-  it('keeps old installs off and refuses corrupt privacy flags without revealing settings', async () => {
+  it('keeps old installs off and recovers a corrupt privacy flag as on without losing credentials', async () => {
     const kv = memStore({ [SETTINGS_STORAGE_KEY]: '{}' })
     expect((await loadSettings(kv)).privateMode).toBe(false)
-    await kv.set(SETTINGS_STORAGE_KEY, JSON.stringify({ privateMode: 'secret' }))
-    await expect(loadSettings(kv)).rejects.toBeInstanceOf(UnreadableSettings)
+    await kv.set(SETTINGS_STORAGE_KEY, JSON.stringify({ ...configured(), privateMode: null }))
+    const recovered = await loadSettings(kv)
+    expect(recovered.privateMode).toBe(true)
+    expect(activeLlm(recovered)?.endpoint.apiKey).toBe(FAKE_LLM_KEY)
     await kv.set(SETTINGS_STORAGE_KEY, JSON.stringify({ privateMode: true, debugLog: true }))
     expect(await loadSettings(kv)).toMatchObject({ privateMode: true, debugLog: false })
   })

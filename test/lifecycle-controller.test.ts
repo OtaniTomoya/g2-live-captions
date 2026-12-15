@@ -2407,6 +2407,17 @@ describe('finalization', () => {
     expect(c.live()?.id).toBe(a.live()?.id)
   })
 
+  it('suppresses bridge diagnostics even with a stale debug preference', async () => {
+    const env = setup({ settings: configured({ privateMode: true, debugLog: true, lensHintSeen: true }) })
+    const exit = vi
+      .spyOn(env.fb.bridge, 'shutDownPageContainer')
+      .mockRejectedValueOnce(new Error('private bridge response'))
+    env.fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
+    await settle()
+    expect(exit).toHaveBeenCalled()
+    expect(env.c.getState().log).toEqual([])
+  })
+
   it('blocks starts and translation during privacy changes', async () => {
     const env = setup()
     const release = env.c.holdStarts('privacy')

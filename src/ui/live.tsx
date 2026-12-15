@@ -205,7 +205,7 @@ export function MinutesWarning() {
 }
 
 function endMessage(live: LiveSession): string {
-  if (!live.persisted) return 'このモードの内容は保存されません。'
+  if (!live.persisted) return 'この会話は保存されません。'
   if (live.saveIncomplete) {
     const minutes = live.minutesBlocked ? MINUTES_END_WARNING : live.endMinutesLimited ? endMinutesNotice(live) : ''
     return SAVE_INCOMPLETE_NOTICE + minutes
