@@ -37,10 +37,13 @@ export function useFolders(sessions: readonly SessionRow[] | null | undefined) {
     else
       select((old) => {
         if (!old) return null
-        const kept = old.filter((item) =>
-          rows.some((row) => row.id === item.id && row.folderId === item.folderId && row.title === item.title),
-        )
-        return kept.length === old.length ? old : kept
+        const byId = new Map(rows.map((row) => [row.id, row]))
+        const kept: SessionRow[] = []
+        for (const item of old) {
+          const row = byId.get(item.id)
+          if (row && row.folderId === item.folderId) kept.push(row.title === item.title ? item : row)
+        }
+        return kept.length === old.length && kept.every((item, i) => item === old[i]) ? old : kept
       })
   }, [sessions, filter, scope])
   async function run(get: () => Promise<FolderChange | null>) {

@@ -392,7 +392,17 @@ describe('local folders', () => {
     expect(await db.sessions.get('a')).toEqual(saved('a'))
     expect(await create('　ＡＢＣ ')).toBe('saved')
     expect(await create('abc')).toBe('duplicate')
-    for (const name of ['未分類', 'すべて', '\u200b', 'すべて\u200b', '  ', '空\n白', 'あ'.repeat(81)])
+    for (const name of [
+      '未分類',
+      'すべて',
+      '\u200b',
+      'すべて\u200b',
+      '\u2800',
+      '未分類\u2800',
+      '  ',
+      '空\n白',
+      'あ'.repeat(81),
+    ])
       expect(await create(name)).toBe('invalid')
     const [folder] = await db.folders.toArray()
     if (!folder) throw new Error()

@@ -925,6 +925,21 @@ describe('session export (SPEC §11, Q14)', () => {
     await click($('[data-testid=folder-save]'))
     await vi.waitFor(() => expect(h.store.get().folders).toHaveLength(1))
   })
+  it('keeps a visible renamed conversation checked and moves it with the updated title', async () => {
+    const h = await savedConversation()
+    await h.env.store.changeFolder({ type: 'save', before: null, name: '予定' })
+    const folder = h.store.get().folders[0]
+    if (!folder) throw new Error()
+    await settle()
+    await click($('[data-testid=folder-select]'))
+    await ion($('[data-pick=s1]'), 'ionChange', { checked: true })
+    await h.store.renameSession('s1', undefined, '港町')
+    await settle()
+    expect($('[data-testid=folder-move]').textContent).toContain('1件')
+    h.overlays.chooseAnswers.push(folder.id)
+    await click($('[data-testid=folder-move]'))
+    await vi.waitFor(() => expect(h.store.get().sessions?.[0]).toMatchObject({ folderId: folder.id, title: '港町' }))
+  })
   it('invalidates a selected conversation renamed while the move sheet is open', async () => {
     const h = await savedConversation()
     await h.env.store.changeFolder({ type: 'save', before: null, name: '予定' })

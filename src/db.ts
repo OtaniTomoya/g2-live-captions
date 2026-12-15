@@ -505,7 +505,7 @@ export type FolderChange =
 
 export function folderKey(name: string) {
   const key = name.normalize('NFKC').trim().toLowerCase()
-  const visible = key.replace(/\p{Default_Ignorable_Code_Point}/gu, '').trim()
+  const visible = key.replace(/[\p{Default_Ignorable_Code_Point}\u2800]/gu, '').trim()
   return validSessionTitle(name.trim()) && visible !== 'すべて' && visible !== '未分類' ? visible : ''
 }
 

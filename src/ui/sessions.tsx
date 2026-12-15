@@ -280,7 +280,7 @@ function SessionLibrary({
             >
               {folders.checkbox(
                 s,
-                <ion-label>
+                <ion-label class="ion-text-wrap">
                   {s.title ? <h2 class="ion-text-wrap session-title">{s.title}</h2> : null}
                   {date}
                   {s.saveIncomplete ? <p>一部を保存できませんでした</p> : null}
