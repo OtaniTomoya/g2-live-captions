@@ -1071,7 +1071,7 @@ describe('費用上限 / データ削除 / 外観', () => {
     expect(await h.db.modes.get('custom-before-reset')).toBeTruthy()
     expect((await h.db.deletion.get('all'))?.id).toBe(JSON.parse(h.kv.data[SETTINGS_STORAGE_KEY] ?? '{}').resetId)
     expect(await h.db.usage.count()).toBe(1)
-    await expect(h.store.saveSettings(configured())).rejects.toThrow()
+    await expect(h.store.update(() => configured())).rejects.toThrow()
     byText('再試行', 'ion-button', document).click()
     expect(document.body.textContent).not.toContain('削除はまだ始まっていません')
     await vi.waitFor(() => expect(document.querySelector('[data-testid=ob-close]')).toBeTruthy())
@@ -1152,7 +1152,7 @@ describe('費用上限 / データ削除 / 外観', () => {
     expect(document.body.textContent).not.toMatch(/再読み込み|private/)
     expect(write).toHaveBeenCalledTimes(1)
     expect(await h.db.usage.count()).toBe(1)
-    await expect(h.store.saveSettings(configured())).rejects.toThrow()
+    await expect(h.store.update(() => configured())).rejects.toThrow()
     await click(byText('再試行', 'ion-button', document))
     await vi.waitFor(() => expect(document.querySelector('[data-testid=ob-close]')).toBeTruthy())
     expect(await h.db.usage.count()).toBe(0)
@@ -1685,13 +1685,46 @@ describe('プライベートモード', () => {
     expect((await AppStore.open(h.kv, h.db)).get().settings.privateMode).toBe(false)
   })
 
+  it.each(['delete failure', 'replacement'])(
+    'keeps private mode after verified native write and marker %s',
+    async (reason) => {
+      const h = await harness(configured({ privateMode: true }))
+      const set = h.kv.set.bind(h.kv)
+      let expected = ''
+      vi.spyOn(h.kv, 'set').mockImplementationOnce(async (k, v) => {
+        const ok = await set(k, v)
+        if (reason === 'replacement') await h.db.deletion.put({ scope: 'privacy', id: 'other' })
+        else vi.spyOn(h.db.deletion, 'delete').mockRejectedValueOnce(new Error('storage'))
+        expected = (await h.db.deletion.get('privacy'))?.id ?? ''
+        return ok
+      })
+      await expect(h.store.update((s) => ({ ...s, privateMode: false }))).rejects.toThrow()
+      expect(expected).not.toBe('')
+      expect((await h.db.deletion.get('privacy'))?.id).toBe(expected)
+      expect((await loadSettings(h.kv)).privateMode).toBe(false)
+      expect(h.store.get().settings.privateMode).toBe(true)
+      expect((await AppStore.open(h.kv, h.db)).get().settings.privateMode).toBe(true)
+    },
+  )
+
+  it('identifies a pending mic selection when declining a privacy change', async () => {
+    const h = await harness()
+    h.env.nav.selectTab('settings')
+    await settle()
+    const save = h.env.store.saveMic('phone')
+    await ion($('[data-field="privateMode"]'), 'ionChange', { checked: true })
+    await save
+    expect(h.overlays.toasts.at(-1)?.message).toBe(REFUSAL.micSaving)
+    expect(h.store.get().settings.privateMode).toBe(false)
+  })
+
   it('explains how to recover a microphone before changing privacy', async () => {
     const h = await harness()
     h.controller.setState({ micCloseError: true })
     h.env.nav.selectTab('settings')
     await settle()
     await ion($('[data-field="privateMode"]'), 'ionChange', { checked: true })
-    expect(h.overlays.toasts.at(-1)?.message).toContain('マイクを閉じ直して')
+    expect(h.overlays.toasts.at(-1)?.message).toContain('ホームの「再試行」でマイクを閉じ直して')
   })
 
   it('shows the no-save notice before and during recording', async () => {

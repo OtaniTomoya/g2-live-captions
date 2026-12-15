@@ -155,11 +155,6 @@ export class AppStore {
     return p
   }
 
-  /** Validates + persists; throws (store untouched) when saveSettings refuses. */
-  saveSettings(next: Settings): Promise<void> {
-    return this.update(() => next)
-  }
-
   /** `fn` runs against the latest committed settings, after every earlier queued write settled. */
   update(fn: (s: Settings) => Settings): Promise<void> {
     return this.queueSettings(async () => {

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'preact/hooks'
 import { activeLlm, activeStt, recordChip, type Settings, SettingsSchema } from '../config'
 import { type UsageRow, watchDailyUsage } from '../db'
 import { WHITELIST } from '../providers'
+import { REFUSAL } from '../status'
 import { evChecked, evValue, Hint, invalid, Page, RecordChip } from './common'
 import { errorText, useController, useData, useEnv } from './env'
 import { fmtEstimate, fmtTime } from './format'
@@ -23,12 +24,18 @@ function PrivacySwitch() {
     const current = env.store.get()
     toggle.checked = current.settings.privateMode
     if (saving || value === current.settings.privateMode) return
-    const release = current.pendingMic ? null : env.controller.holdStarts?.('privacy')
+    if (current.pendingMic) {
+      env.overlays.toast(REFUSAL.micSaving, 'danger')
+      return
+    }
+    const release = env.controller.holdStarts?.('privacy')
     if (!release) {
       env.overlays.toast(
-        env.controller.getState().micCloseError || env.translate?.getTranslateState().closeError
-          ? 'マイクを閉じ直してから変更してください。'
-          : '会話や翻訳などの処理を終了してから変更してください。',
+        env.controller.getState().micCloseError
+          ? 'ホームの「再試行」でマイクを閉じ直してから変更してください。'
+          : env.translate?.getTranslateState().closeError
+            ? '翻訳画面の「再試行」でマイクを閉じ直してから変更してください。'
+            : '会話や翻訳などの処理を終了してから変更してください。',
         'danger',
       )
       return
