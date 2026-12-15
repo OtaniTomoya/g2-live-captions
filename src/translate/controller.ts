@@ -454,11 +454,17 @@ export class TranslateController implements AppController {
   private startStt(record: SttRecord): Promise<SttEngine | undefined> {
     this.sttRecordKey = sttKey(record)
     this.sttKind = 'idle'
-    return this.speech.start((emit) =>
+    const replacing = this.speech.current !== null
+    const opening = this.speech.start((emit) =>
       this.sttFactory(translationSttRecord(record), emit, {
         languageHints: TRANSLATE_HINTS,
       }),
     )
+    if (replacing) {
+      this.partial = ''
+      this.onStt({ type: 'status', status: { kind: 'connecting' } })
+    }
+    return opening
   }
 
   private onStt(e: SttEvent): void {
