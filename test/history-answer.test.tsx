@@ -919,3 +919,22 @@ it.each([
   expect(match(given + 'さんに風鈴展の原稿を渡します')).toBe(true)
   expect(match('鈴木さんに風鈴展の原稿を渡します')).toBe(false)
 })
+
+it.each(['ほんだ', 'かんだ', 'はんだ', 'ほった', 'はった', 'ひなた', 'ゆうた', 'わたなべ'])(
+  'retains %s before a kana honorific',
+  (name) => {
+    for (const title of ['さん', 'ちゃん']) {
+      const match = historyMatcher('風鈴展の' + name + title + 'の件', { anchors: ['風鈴展'], expressions: [] })
+      expect(match('鈴木さんに風鈴展の資料を渡す')).toBe(false)
+      expect(match(name + title + 'に風鈴展の資料を渡す')).toBe(true)
+    }
+  },
+)
+it.each(['会った ', '話した', '見た', '来た', '書いた', '決めた', '言われた'])(
+  'separates %s from a following given name',
+  (verb) => {
+    const match = historyMatcher('風鈴展で' + verb + 'ゆうこさん', { anchors: ['風鈴展'], expressions: [] })
+    expect(match('ゆうこさんと風鈴展へ行く')).toBe(true)
+    expect(match('太郎さんと風鈴展へ行く')).toBe(false)
+  },
+)

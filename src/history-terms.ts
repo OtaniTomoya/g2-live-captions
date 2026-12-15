@@ -81,10 +81,13 @@ export function historyMatcher(question: string, terms: HistoryTerms) {
         supplied.includes(name) ||
         supplied.some((a) => titles.some((t) => a.endsWith(t)) && tail.startsWith(a)) ||
         (word === 'は' && name.endsWith('の')))
+    const next = tail.trimStart()
     const predicate =
-      /^(?:した|する|された|だった)$/u.test(word) ||
-      (/^[ただ]$/u.test(word) && /^の[はが]/u.test(tail)) ||
-      (/^\p{sc=Hiragana}/u.test(tail) && /(?:った|んだ|くれた)$/u.test(name + word))
+      !titles.some((title) => next.startsWith(title)) &&
+      (/^(?:した|する|された|だった)$/u.test(word) ||
+        (/^[ただ]$/u.test(word) && /^の[はが]/u.test(tail)) ||
+        (/^\p{sc=Hiragana}/u.test(next) &&
+          /(?:った|んだ|くれた|話した|見た|来た|書いた|決めた|言われた)$/u.test(name + word)))
     if (name && titles.includes(word)) {
       if (prefix) {
         if (!enumerated) separate.add(prefix)
