@@ -31,6 +31,7 @@ import {
   UnitBuilder,
   weight,
 } from '../src/translate/units'
+import { interruptedStream } from './helpers/lifecycle'
 
 describe('units', () => {
   it('weights, sentence ends, script heuristic, direction', () => {
@@ -614,6 +615,36 @@ describe('TranslationEngine', () => {
     expect(statuses.at(-1)).toBeNull()
   })
 
+  it.each(['chat', 'responses'] as const)('a truncated %s trial does not reset the 429 stop rule', async (api) => {
+    let now = 0
+    const { e, t, statuses, used } = engine({ now: () => now })
+    const interrupted = interruptedStream(api)
+    const stream = t.stream.bind(t)
+    t.replies = [new LlmError('rateLimit'), new LlmError('rateLimit')]
+    try {
+      e.enqueue(unit(1, 'First.'))
+      await settle()
+      now += 30_001
+      t.stream = interrupted.stream
+      e.enqueue(unit(2, 'Trial.'))
+      await vi.waitFor(() => expect(e.inFlightCount).toBe(0))
+      expect(interrupted.calls()).toBe(1)
+      expect(e.pairs.at(-1)).toMatchObject({ state: 'failed', translation: '', note: PAIR_NOTE.failed })
+      expect(statuses.at(-1)?.text).toBe(STATUS_TEXT.llmError)
+      t.stream = stream
+      e.enqueue(unit(3, 'Next.'))
+      await settle()
+      expect(t.calls.at(-1)?.call.user).toBe(translationUser('Next.', []))
+      now += 30_001
+      e.enqueue(unit(4, 'Later.'))
+      await settle()
+      expect(statuses.at(-1)?.text).toBe(STATUS_TEXT.llmQuotaTranslate)
+      expect(used()).toBe(3)
+    } finally {
+      e.stop()
+    }
+  })
+
   it('stops on 402 or another 429 after the pause without spending any more calls', async () => {
     let now = 0
     const { e, t, statuses, used } = engine({ now: () => now })
@@ -746,6 +777,29 @@ describe('TranslationEngine', () => {
     expect(e.pairs[2]?.state).toBe('queued')
     e.stop()
     wait.resolve('完了')
+  })
+
+  it('stop drops only provisional translations, even when the stream ignores abort', async () => {
+    const { e, t, used } = engine()
+    t.replies = ['完了']
+    e.enqueue(unit(1, 'One.'))
+    await settle()
+    const late = deferred()
+    t.stream = async (_call, _signal, show) => {
+      show('途中')
+      await late.promise
+      show('遅い返答')
+      return '遅い返答'
+    }
+    e.enqueue(unit(2, 'Two.'))
+    await settle()
+    expect(e.pairs[1]?.translation).toBe('途中')
+    e.stop()
+    expect(e.pairs[1]).toMatchObject({ state: 'cancelled', source: 'Two.', translation: '' })
+    late.resolve('')
+    await settle()
+    expect(e.pairs.map((p) => p.translation)).toEqual(['完了', ''])
+    expect(used()).toBe(2)
   })
 
   it('stop aborts in-flight requests and cancels queued pairs; reset clears all', async () => {

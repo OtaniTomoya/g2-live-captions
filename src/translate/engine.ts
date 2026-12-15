@@ -165,7 +165,11 @@ export class TranslationEngine {
     this.clearRateTimer()
     for (const { ctl } of this.inFlight.values()) ctl.abort()
     this.inFlight.clear()
-    for (const p of this.list) if (p.state === 'queued' || p.state === 'streaming') p.state = 'cancelled'
+    for (const p of this.list) {
+      if (p.state !== 'queued' && p.state !== 'streaming') continue
+      p.state = 'cancelled'
+      p.translation = ''
+    }
     this.d.onChange()
   }
 
@@ -377,6 +381,7 @@ export class TranslationEngine {
     } catch (e) {
       if (gen !== this.gen || ctl.signal.aborted) return done()
       this.sent.delete(p)
+      p.translation = ''
       p.state = 'failed'
       p.note = PAIR_NOTE.failed
       this.failStreak++
