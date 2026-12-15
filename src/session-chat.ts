@@ -5,7 +5,8 @@ import { readJson, type Turn } from './recap'
 export type Exchange = { question: string; answer: string }
 export type Chat = { kind: 'ask' | 'edit'; question: string; context: Exchange[] }
 export type Change = { turn: number; count: number; edit: TranscriptEdit }
-export const messageSchema = z.string().trim().min(1).max(1000)
+const maxUnits = (n: number) => z.property('length', z.number().max(n))
+export const messageSchema = z.string().trim().min(1).check(maxUnits(1000))
 export function recentContext(messages: Exchange[]) {
   const result: Exchange[] = []
   let remaining = 4000
@@ -20,7 +21,7 @@ export function recentContext(messages: Exchange[]) {
 const literal = z
   .string()
   .min(1)
-  .max(500)
+  .check(maxUnits(500))
   .refine(hasVisibleText)
   .refine((value) => !/\p{Cs}/u.test(value))
 const replacement = z.strictObject({ turn: z.int().positive(), before: literal, after: literal })
@@ -38,10 +39,19 @@ export const verifyAnswer =
 
 function textChange(row: SegmentRow, turn: number, text: string, count: number): Change {
   const editedText = correction.parse(text)
-  if (!row.id || editedText === (row.editedText ?? row.text)) throw new Error('unchanged')
+  if (!row.id) throw new Error('missing id')
+  if (editedText === (row.editedText ?? row.text)) throw new ReplacementError(turn, 'unchanged')
   return { turn, count, edit: { id: row.id, participantId: row.participantId, editedText } }
 }
 
+export class ReplacementError extends Error {
+  constructor(
+    readonly turn: number,
+    readonly reason: 'overlap' | 'invalid' | 'unchanged',
+  ) {
+    super(reason)
+  }
+}
 export function replaceEvery(rows: SegmentRow[], before: string, after: string) {
   literal.parse(before)
   literal.parse(after)
@@ -51,12 +61,13 @@ export function replaceEvery(rows: SegmentRow[], before: string, after: string) 
     let count = 0,
       end = 0
     for (let at = text.indexOf(before); at >= 0; at = text.indexOf(before, at + 1)) {
-      if (at < end) throw new Error('overlap')
+      if (at < end) throw new ReplacementError(i + 1, 'overlap')
       end = at + before.length
       count++
     }
-    if (text.length + count * (after.length - before.length) > 4000 && count) throw new Error('too long')
-    if (count)
+    if (!count) continue
+    if (text.length + count * (after.length - before.length) > 4000) throw new ReplacementError(i + 1, 'invalid')
+    try {
       changes.push(
         textChange(
           row,
@@ -65,6 +76,10 @@ export function replaceEvery(rows: SegmentRow[], before: string, after: string) 
           count,
         ),
       )
+    } catch (error) {
+      if (error instanceof ReplacementError) throw error
+      throw new ReplacementError(i + 1, 'invalid')
+    }
   }
   return changes
 }

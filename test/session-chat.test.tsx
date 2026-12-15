@@ -5,7 +5,7 @@ import * as storage from '../src/db'
 import { type SegmentRow, saveTranscript } from '../src/db'
 import { makeDraft } from '../src/followup'
 import { planRecap } from '../src/recap'
-import { proposeEdits, recentContext, replaceEvery, swapAssignments } from '../src/session-chat'
+import { messageSchema, proposeEdits, recentContext, replaceEvery, swapAssignments } from '../src/session-chat'
 import { StubTransport, session } from './helpers/lifecycle'
 import { $, click, harness, input, ion, top } from './helpers/ui'
 
@@ -435,4 +435,32 @@ it('keeps anonymous roster order in saved drafts too', async () => {
     expect(JSON.parse(c.user).speech[0].speaker).toBe('P3')
     expect(c.user).not.toContain('同名')
   }
+})
+it.each(['が', '👩‍💻', '😀'])(
+  'enforces UTF-16 limits for literal, proposed and question text with %s',
+  async (word) => {
+    const full = word.repeat(500 / word.length)
+    expect(full.length).toBe(500)
+    const source = [row('a', 0)]
+    expect(replaceEvery(source, 'a', full)[0]?.edit.editedText).toBe(full)
+    expect(() => replaceEvery(source, 'a', full + 'a')).toThrow()
+    expect(() => replaceEvery(source, full + 'a', 'a')).toThrow()
+    await expect(
+      proposeEdits(source, planRecap(source).windows, async () => edits({ turn: 1, before: 'a', after: full + 'a' })),
+    ).rejects.toThrow()
+    expect(messageSchema.safeParse(full + full).success).toBe(true)
+    expect(messageSchema.safeParse(full + full + 'a').success).toBe(false)
+  },
+)
+it.each(['ask', 'edit'])('counts trimmed UTF-16 units in the %s form', async (mode) => {
+  const { open } = await setup()
+  await open()
+  await choose(mode)
+  expect(panel()).toContain(mode === 'ask' ? '質問は1,000文字' : '訂正依頼は1,000文字')
+  await input(el('input'), '　' + '😀'.repeat(500) + ' ')
+  expect(panel()).not.toContain('1,000文字以内で入力してください')
+  expect(el('send').hasAttribute('disabled')).toBe(false)
+  await input(el('input'), '😀'.repeat(501))
+  expect(panel()).toContain('1,000文字以内で入力してください')
+  expect(el('send').hasAttribute('disabled')).toBe(true)
 })

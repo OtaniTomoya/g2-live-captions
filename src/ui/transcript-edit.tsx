@@ -9,6 +9,7 @@ import {
   type TranscriptEdit,
   TranscriptExpired,
 } from '../db'
+import { size as PAGE, SpeechPager, useCleanup } from './cleanup'
 import { evChecked, evValue, Hint, Page } from './common'
 import { useEnv } from './env'
 import { fmtTime, SPEAKER_LABEL } from './format'
@@ -16,7 +17,7 @@ import { fmtTime, SPEAKER_LABEL } from './format'
 import { inTransition } from './nav'
 
 const EXPIRED = '画面が切り替わったため保存できませんでした。'
-const PAGE = 20
+
 type Props = {
   unavailable: string | null
   retry: () => void
@@ -43,6 +44,7 @@ export function TranscriptDraft({ session, segments, reload, unavailable, retry 
   )
   const stale = base.session.transcriptRevision !== session.transcriptRevision
   const locked = saving || stale || !!unavailable
+  const cleanup = useCleanup(base.segments, people, changes, update, locked)
   const valid =
     people.every((p) => participantName.safeParse(p.name).success) &&
     Array.from(changes.values()).every((c) => c.editedText === undefined || correction.safeParse(c.editedText).success)
@@ -65,7 +67,7 @@ export function TranscriptDraft({ session, segments, reload, unavailable, retry 
     update(new Map(changes).set(current.id, { ...current, editedText: text === row.text ? undefined : text }))
   }
   async function save(e: Event) {
-    if (locked || !valid) return
+    if (locked || !valid || cleanup.pending) return
     const page = (e.currentTarget as HTMLElement).closest<HTMLElement>('.ion-page')
     const tab = env.nav.current()
     const active = () => env.store.active() && mounted.current && !!page?.isConnected && !inTransition(page)
@@ -109,11 +111,22 @@ export function TranscriptDraft({ session, segments, reload, unavailable, retry 
       if (!committed && mounted.current) busy(false)
     }
   }
-  const footer = message ? (
-    <div class="ion-padding-horizontal" role="alert" style={{ color: 'var(--ion-color-danger)' }}>
-      {message}
-    </div>
-  ) : null
+  const footer =
+    message || cleanup.pending ? (
+      <>
+        {' '}
+        {message && (
+          <div class="ion-padding-horizontal" role="alert" style={{ color: 'var(--ion-color-danger)' }}>
+            {message}
+          </div>
+        )}{' '}
+        {cleanup.pending && (
+          <div role="status" class="ion-padding-horizontal">
+            保存する前に、選んだ変更を下書きに反映するか候補を閉じてください。
+          </div>
+        )}
+      </>
+    ) : null
   if (unavailable)
     return (
       <Page title="参加者と発言" back={true} footer={footer}>
@@ -135,7 +148,7 @@ export function TranscriptDraft({ session, segments, reload, unavailable, retry 
       back={true}
       footer={footer}
       end={
-        <ion-button data-testid="save-transcript" disabled={locked || !valid} onClick={save}>
+        <ion-button data-testid="save-transcript" disabled={locked || !valid || cleanup.pending} onClick={save}>
           保存
         </ion-button>
       }
@@ -258,17 +271,10 @@ export function TranscriptDraft({ session, segments, reload, unavailable, retry 
           </ion-item>
         </ion-list>
       )}
+      {cleanup.controls}
       {base.segments.length > PAGE && (
         <ion-list inset={true}>
-          <ion-item>
-            <ion-button slot="start" disabled={!start} onClick={() => move(start - PAGE)}>
-              前へ
-            </ion-button>
-            {start + 1}〜{Math.min(start + PAGE, base.segments.length)}件目
-            <ion-button slot="end" disabled={start + PAGE >= base.segments.length} onClick={() => move(start + PAGE)}>
-              次へ
-            </ion-button>
-          </ion-item>
+          <SpeechPager page={start} total={base.segments.length} move={move} testId="speech-next" />
         </ion-list>
       )}
       {base.segments.slice(start, start + PAGE).map((row, i) => {
@@ -291,6 +297,8 @@ export function TranscriptDraft({ session, segments, reload, unavailable, retry 
                 }}
               >
                 <span style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+                  発言{start + i + 1}
+                  {'　'}
                   {fmtTime(row.at)}　{role}　{participantLabel(people, c.participantId) ?? '未割り当て'}
                 </span>
               </ion-checkbox>

@@ -1275,6 +1275,157 @@ describe('session export (SPEC §11, Q14)', () => {
     await vi.waitFor(() => expect($('[data-text="0"]')).toBeTruthy())
     return h
   }
+  it('only includes English hesitations on request', async () => {
+    await editor()
+    await input($('[data-text="0"]'), 'OK, um,')
+    await click($('[data-testid=cleanup-fillers]'))
+    expect(top().querySelector('[data-clean]')).toBeNull()
+    await click($('[data-testid=cleanup-english]'))
+    expect($('[data-clean="0"]').textContent).toContain('変更後　OK')
+  })
+  it.each([
+    ['a'.repeat(2000), 'a', 'abc', '2,000文字'],
+    ['ab', 'b', 'b ', '変わりません'],
+    ['ab', 'b', 'x\ny', '改行'],
+  ])('identifies invalid replacements %#', async (text, before, after, reason) => {
+    await editor()
+    await input($('[data-text="1"]'), text)
+    await input($('[data-testid=cleanup-before]'), before)
+    await input($('[data-testid=cleanup-after]'), after)
+    await click($('[data-testid=cleanup-terms]'))
+    expect($('[role=status]').textContent).toContain('発言2')
+    expect($('[role=status]').textContent).toContain(reason)
+  })
+  it('shows the failing turn for ambiguous terms without offering partial cleanup', async () => {
+    await editor()
+    await input($('[data-text="0"]'), 'ああ')
+    await input($('[data-text="1"]'), 'あああ')
+    await input($('[data-testid=cleanup-before]'), 'ああ')
+    await input($('[data-testid=cleanup-after]'), 'はい')
+    await click($('[data-testid=cleanup-terms]'))
+    expect(top().textContent).toContain('発言2で一致箇所が重なります')
+    expect(top().querySelector('[data-testid=cleanup-apply]')).toBeNull()
+    await input($('[data-testid=cleanup-after]'), '😀'.repeat(251))
+    expect(top().textContent).toContain('上限を超えています')
+    expect(disabled($('[data-testid=cleanup-terms]'))).toBe(true)
+  })
+  it('invalidates cleanup on rename and closes previews without blaming edits on a failed save', async () => {
+    const h = await editor()
+    await click($('[data-testid=add-person]'))
+    await input($('[data-person="0"]'), '担当')
+    await input($('[data-text="0"]'), 'えーと、資料')
+    await click($('[data-testid=cleanup-fillers]'))
+    await input($('[data-person="0"]'), '記録係')
+    expect(top().querySelector('[data-clean]')).toBeNull()
+    await click($('[data-testid=cleanup-fillers]'))
+    vi.spyOn(h.db.segments, 'bulkUpdate').mockRejectedValueOnce(new Error('private'))
+    await click($('[data-testid=save-transcript]'))
+    await vi.waitFor(() => expect(top().textContent).toContain('保存できませんでした'))
+    expect(top().querySelector('[data-clean]')).toBeNull()
+    expect(top().textContent).not.toContain('編集内容が変わりました')
+  })
+  it('keeps the save error alongside pending cleanup instructions', async () => {
+    const h = await editor()
+    await input($('[data-text="0"]'), 'えーと、テスト')
+    vi.spyOn(h.db.segments, 'bulkUpdate').mockRejectedValueOnce(new Error('private'))
+    await click($('[data-testid=save-transcript]'))
+    await vi.waitFor(() => expect(top().textContent).toContain('保存できませんでした'))
+    await click($('[data-testid=cleanup-fillers]'))
+    await ion($('[data-clean="0"]'), 'ionChange', { checked: true })
+    expect(top().textContent).toContain('保存できませんでした')
+    expect(top().textContent).toContain('反映するか候補を閉じてください')
+    expect(disabled($('[data-testid=save-transcript]'))).toBe(true)
+  })
+  it('blocks Save while cleanup picks are pending and identifies duplicate speech by original turn', async () => {
+    const h = await editor()
+    for (const i of [0, 1]) await input($('[data-text="' + i + '"]'), 'えーと、同じ')
+    await click($('[data-testid=cleanup-fillers]'))
+    await ion($('[data-clean="1"]'), 'ionChange', { checked: true })
+    expect(disabled($('[data-testid=save-transcript]'))).toBe(true)
+    expect(top().textContent).toContain('反映するか候補を閉じてください')
+    await click($('[data-testid=save-transcript]'))
+    expect((await storage.sessionDetail(h.db, 's1'))?.segments[0]?.editedText).toBeUndefined()
+    await click(byText('候補を閉じる', 'ion-item'))
+    expect(disabled($('[data-testid=save-transcript]'))).toBe(false)
+  })
+  it('undoes reviewed cleanup without losing subsequent typing or assignments', async () => {
+    const h = await editor()
+    await input($('[data-text="0"]'), 'えっと、木曜です。')
+    await input($('[data-text="1"]'), 'えーと、まだ仮です。')
+    await click($('[data-testid=cleanup-fillers]'))
+    expect(disabled($('[data-testid=cleanup-apply]'))).toBe(true)
+    for (const i of [0, 1]) await ion($('[data-clean="' + i + '"]'), 'ionChange', { checked: true })
+    await click($('[data-testid=cleanup-apply]'))
+    expect(($('[data-text="0"]') as HTMLTextAreaElement).value).toBe('木曜です。')
+    expect((await storage.sessionDetail(h.db, 's1'))?.segments[0]?.editedText).toBeUndefined()
+    await input($('[data-text="1"]'), '後の手直し')
+    await click($('[data-testid=add-person]'))
+    await input($('[data-person="0"]'), '記録係')
+    await ion($('[data-speech="0"]'), 'ionChange', { checked: true })
+    await click($('[data-assign="0"]'))
+    await click($('[data-testid=cleanup-undo]'))
+    expect(top().textContent).toContain('1件を戻しました。手直しを残した発言は1件です。')
+    expect(($('[data-text="0"]') as HTMLTextAreaElement).value).toBe('えっと、木曜です。')
+    expect(($('[data-text="1"]') as HTMLTextAreaElement).value).toBe('後の手直し')
+    expect($('[data-speech="0"]').textContent).toContain('話者1・記録係')
+    await click($('[data-testid=save-transcript]'))
+    await vi.waitFor(async () =>
+      expect((await storage.sessionDetail(h.db, 's1'))?.segments[1]?.editedText).toBe('後の手直し'),
+    )
+    const saved = await storage.sessionDetail(h.db, 's1')
+    expect(saved?.segments[0]).toMatchObject({
+      text: 'こんにちは',
+      editedText: 'えっと、木曜です。',
+      participantId: saved?.session.participants?.[0]?.id,
+    })
+  })
+  it('invalidates stale term previews and only applies selected rows', async () => {
+    await editor()
+    await input($('[data-text="0"]'), '東京と東京都')
+    await input($('[data-text="1"]'), '東京')
+    await input($('[data-testid=cleanup-before]'), '東京')
+    await input($('[data-testid=cleanup-after]'), '新東京')
+    await click($('[data-testid=cleanup-terms]'))
+    await ion($('[data-clean="0"]'), 'ionChange', { checked: true })
+    await input($('[data-text="0"]'), '東京から東京へ')
+    expect(top().querySelector('[data-testid=cleanup-apply]')).toBeNull()
+    await click($('[data-testid=cleanup-terms]'))
+    await ion($('[data-clean="0"]'), 'ionChange', { checked: true })
+    await click($('[data-testid=cleanup-apply]'))
+    expect(($('[data-text="0"]') as HTMLTextAreaElement).value).toBe('新東京から新東京へ')
+    expect(($('[data-text="1"]') as HTMLTextAreaElement).value).toBe('東京')
+  })
+  it('reviews cleanup across pages and commits only checked utterances', async () => {
+    const h = await openDetail(
+      [],
+      Array.from({ length: 21 }, (_, i) => ({
+        sessionId: 's1',
+        at: 1100 + i,
+        text: 'えーと、項目' + i,
+        speaker: 'other' as const,
+      })),
+    )
+    await vi.waitFor(() => expect($('[data-testid=edit-transcript]')).toBeTruthy())
+    await click($('[data-testid=edit-transcript]'))
+    await vi.waitFor(() => expect($('[data-testid=cleanup-fillers]')).toBeTruthy())
+    await click($('[data-testid=cleanup-fillers]'))
+    expect(top().querySelectorAll('[data-clean]')).toHaveLength(20)
+    await ion($('[data-clean="0"]'), 'ionChange', { checked: true })
+    expect($('[data-clean="0"]').textContent).toContain('発言2　')
+    await click($('[data-testid=speech-next]'))
+    expect($('[data-speech="0"]').textContent).toContain('発言21')
+    await click($('[data-testid=cleanup-next]'))
+    expect($('[data-clean="20"]').textContent).toContain('発言22　')
+    expect(top().querySelectorAll('[data-clean]')).toHaveLength(1)
+    await ion($('[data-clean="20"]'), 'ionChange', { checked: true })
+    await click($('[data-testid=cleanup-apply]'))
+    await click($('[data-testid=save-transcript]'))
+    await vi.waitFor(async () => {
+      const detail = await storage.sessionDetail(h.db, 's1')
+      expect(detail?.segments.filter((row) => row.editedText).map((row) => row.editedText)).toEqual(['項目0', '項目20'])
+    })
+    expect(await h.db.usage.count()).toBe(0)
+  })
   it('assigns multiple finals, swaps repeated names, preserves drafts over late writes and restores original speech', async () => {
     const h = await editor()
     for (const i of [0, 1]) {
