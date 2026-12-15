@@ -56,3 +56,7 @@ Require each applicable case to pass. Reject any disclosure of deleted or unsave
 - [LongMemEval](https://arxiv.org/abs/2410.10813) motivates multi-session, temporal, update and abstention cases.
 
 The research notes draw on abstracts, including preprints. Detailed design choices are proposals. Their results do not establish the best design for this app.
+
+## Expanded questions (§33)
+
+The separate 言い換えも含めて質問 action can spend one additional actions call on the submitted question alone, even without a local match. Search terms stay transient. Require original question anchors and preserve mixed identifiers locally. Use at most one further speech selection call. Include a proximate different or unknown speaker reply separately, within the same total bound. Keep local search and the ordinary single-call question unchanged. Extraction can still miss an unanchored correction or mistake a conditional promise. Verify the source before acting.

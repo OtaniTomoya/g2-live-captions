@@ -2,6 +2,7 @@ import Dexie, { type EntityTable } from 'dexie'
 import { RECAP_MARK } from './cues/prompts'
 import type { AppDB, CueRow, MinuteRow, SegmentRow, SessionRow } from './db'
 import { participantLabel } from './db'
+import { type HistoryTerms, historyMatcher } from './history-terms'
 import { reconcile } from './retention'
 import { statusText, type TaskRow } from './tasks'
 
@@ -140,13 +141,16 @@ function nearby(a: SegmentRow, b: SegmentRow, s: SessionRow) {
 export const eligibleSpeech = (h: Passage) =>
   h.kind === 'speech' && !h.inferred && h.score >= 0.95 && !h.source.saveIncomplete
 export class RetentionCheckFailed extends Error {}
-export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
+export async function lookup(db: AppDB, query: string, signal: AbortSignal, terms?: HistoryTerms) {
   const hits: Passage[] = []
   const candidates: Passage[] = []
   let incomplete = false
   const trimmed = query.trim()
   if (!trimmed || Array.from(trimmed).length > 500) throw new RangeError()
-  const score = matcher(trimmed)
+  const ordinary = matcher(trimmed)
+  const matches = terms && historyMatcher(trimmed, terms)
+  const score = (text: string, speech = false) =>
+    matches && speech ? (matches(text) ? 1 : Math.min(0.9, ordinary(text))) : ordinary(text, speech)
   const check = async () => {
     signal.throwIfAborted()
     if (await db.deletion.get('all')) throw new Error('deleting')
@@ -265,7 +269,7 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
           kind !== 'metadata'
         )
           label += '（編集前）'
-        const inferred = kind === 'speech' && !score(text)
+        const inferred = kind === 'speech' && !matches && !score(text)
         const hit = { inferred, gaps: gapKey, source, kind, label, at, text, ids, score: rank, ...context }
         rankHit(hit)
         return hit
@@ -328,7 +332,7 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
         if (
           next &&
           combined &&
-          (score(pair)
+          (!matches && score(pair)
             ? combined > score(row.text) && combined > score(next.text)
             : combined > rank && combined > score(next.text, true))
         ) {
@@ -337,7 +341,7 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
             covered &&
             eligibleSpeech(covered) &&
             combined >= 0.95 &&
-            score(pair) &&
+            (matches || score(pair)) &&
             Array.from(covered.text).length <= 1200
           ) {
             covered.ids.push(next.id)

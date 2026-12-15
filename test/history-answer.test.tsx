@@ -36,7 +36,7 @@ async function setup() {
   const hits = await find(query)
   const ask = () => answerHistory(cfg, query, hits, abort.signal)
   const count = async () => (await usageOn(db, 1000)).llmCalls
-  h.env.controller.askHistory = (q, s, signal, reserved) => answerHistory(cfg, q, s, signal, reserved)
+  h.env.controller.askHistory = (q, s, signal, reserved, stage) => answerHistory(cfg, q, s, signal, reserved, stage)
   async function open() {
     h.env.nav.selectTab('sessions')
     await settle()
@@ -481,4 +481,126 @@ it('excludes task text, dates and labels even with a matching speech result', as
   expect(await count()).toBe(1)
   await answerHistory(cfg, '極秘', await find('極秘'), abort.signal)
   expect(await count()).toBe(1)
+})
+
+const expandTerms = JSON.stringify({ anchors: ['青空展'], expressions: ['納期', '締め切り'] })
+async function expanded(h: Awaited<ReturnType<typeof setup>>, q = '青空展の納期は？') {
+  await h.open()
+  await input($('[data-testid=history-query]'), q)
+  await click($('[data-testid=history-expand]'))
+  await vi.waitFor(() => expect($('[data-testid=history-answer]').textContent).not.toBe(''))
+}
+
+it('expands only the explicit question before sending dated evidence across modes', async () => {
+  const h = await setup()
+  h.transport.replies.push(expandTerms, '{"sources":[2]}')
+  await expanded(h)
+  expect(JSON.parse(h.transport.calls[0]!.user)).toEqual({ question: '青空展の納期は？' })
+  expect(JSON.parse(h.transport.calls[1]!.user).passages).toEqual([
+    { id: 1, text: '青空展の締め切りは火曜日' },
+    { id: 2, text: '青空展の締め切りは\n木曜日に変更です' },
+  ])
+  expect(h.transport.calls.every((c) => c.singleAttempt === 'history' && c.use === 'actions')).toBe(true)
+  expect(await h.count()).toBe(2)
+  expect($('[data-testid=history-answer]').textContent).toContain('木曜日')
+  await h.db.sessions.delete('b')
+  await vi.waitFor(() => expect(top().textContent).not.toContain('木曜日'))
+})
+
+it.each(['invented', 'generic', 'empty', 'malformed', 'long', 'partial'])(
+  'refuses unsafe expansion %s before sending history',
+  async (scenario) => {
+    const h = await setup()
+    const term = {
+      invented: '締め切り',
+      generic: 'いつ',
+      empty: '',
+      malformed: '青空展',
+      long: '青空展',
+      partial: '空展',
+    }[scenario]
+    h.transport.replies.push(
+      scenario === 'malformed'
+        ? '{}'
+        : JSON.stringify({ anchors: [term], expressions: scenario === 'long' ? ['あ'.repeat(65)] : [] }),
+    )
+    await expanded(h, '青空展の納期はいつ？')
+    expect(h.transport.calls).toHaveLength(1)
+    expect(await h.count()).toBe(1)
+    expect($('[data-testid=history-answer]').textContent).toContain('検索語')
+  },
+)
+
+it.each(['off', 'cap', 'missing'])('does not dispatch expanded evidence on %s', async (why) => {
+  const h = await setup()
+  if (why === 'off') await h.store.update((s) => ({ ...s, display: { ...s.display, showSupport: false } }))
+  if (why === 'cap') await h.store.update((s) => ({ ...s, caps: { ...s.caps, dailyCalls: 1 } }))
+  h.transport.replies.push(why === 'missing' ? JSON.stringify({ anchors: ['別件'], expressions: [] }) : expandTerms)
+  await expanded(h, why === 'missing' ? '別件の予定は？' : '青空展の納期は？')
+  expect(h.transport.calls).toHaveLength(why === 'off' ? 0 : 1)
+  expect(await h.count()).toBe(why === 'off' ? 0 : 1)
+})
+
+it('keeps the promise, deferral and exact identifier while excluding longer names and identifiers', async () => {
+  const h = await setup()
+  const texts = [
+    '森さん、A12は明日お送りします。',
+    '森さんのA12は保留。',
+    '大森さんのA12は保留。',
+    '森さんのA123は保留。',
+    '森さんは明日休みです。',
+  ]
+  for (const [i, text] of texts.entries()) {
+    const id = 'promise' + i
+    await h.db.sessions.add(session(id))
+    await h.db.segments.add({ sessionId: id, at: i + 1, text, speaker: 'self' })
+  }
+  h.transport.replies.push(
+    JSON.stringify({ anchors: ['森さん'], expressions: ['お送りします', '保留'] }),
+    '{"sources":[1,2]}',
+  )
+  await expanded(h, '森さんにA12の件で何を約束した？')
+  expect(JSON.parse(h.transport.calls[1]!.user).passages.map((p: { text: string }) => p.text)).toEqual(
+    texts.slice(0, 2),
+  )
+})
+
+it.each(['normal', 'gap', 'too long'])('bounds a separate response to an implicit request: %s', async (scenario) => {
+  const h = await setup()
+  const reply = scenario === 'too long' ? 'あ'.repeat(1200) : 'それ、やっときます。'
+  await h.db.sessions.add({ ...session('c'), gaps: scenario === 'gap' ? [{ from: 2, to: 3 }] : [] })
+  await h.db.segments.bulkAdd([
+    { sessionId: 'c', at: 1, text: '秋祭りの資料作りをお願いできますか？', speaker: 'other' },
+    { sessionId: 'c', at: 4, text: reply, speaker: 'self' },
+  ])
+  h.transport.replies.push(
+    JSON.stringify({ anchors: ['秋祭り', '資料作り'], expressions: ['お願い'] }),
+    '{"sources":[1]}',
+  )
+  await expanded(h, '秋祭りの資料作りを引き受けた？')
+  if (scenario === 'too long') expect(h.transport.calls).toHaveLength(1)
+  else {
+    const p = JSON.parse(h.transport.calls[1]!.user).passages[0]
+    expect(p.reply).toBe(scenario === 'gap' ? undefined : reply)
+    expect(p.text).not.toContain(reply)
+  }
+})
+
+it('does not continue after cancelling a delayed term request', async () => {
+  const h = await setup()
+  let release!: (r: string) => void
+  const call = vi.spyOn(h.transport, 'complete').mockReturnValueOnce(
+    new Promise<string>((r) => {
+      release = r
+    }),
+  )
+  await h.open()
+  await click($('[data-testid=history-expand]'))
+  await vi.waitFor(() => expect(call).toHaveBeenCalledOnce())
+  await click(byText('質問を中止', 'ion-button'))
+  release(expandTerms)
+  await settle()
+  expect(call).toHaveBeenCalledOnce()
+  expect(await h.count()).toBe(1)
+  expect(top().textContent).not.toContain('木曜日')
 })

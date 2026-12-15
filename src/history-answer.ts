@@ -3,10 +3,18 @@ import type { Settings } from './config'
 import { withoutFence } from './cues/prompts'
 import { type AppDB, takeDailyCall } from './db'
 import { currentSources, eligibleSpeech, type Passage } from './history'
+import {
+  type HistoryTerms,
+  historyMatcher,
+  historyTermsSchema,
+  historyTermsWire,
+  termsInstruction,
+} from './history-terms'
 import { LLM_FAILURE_MESSAGE } from './llm/check'
 import { LlmError, type LlmTransport } from './llm/client'
 
-export type HistoryAnswer = { message: string; sources?: Passage[]; stale?: boolean }
+export type HistoryStage = 'expand' | 'select'
+export type HistoryAnswer = { terms?: HistoryTerms; message: string; sources?: Passage[]; stale?: boolean }
 const unavailable = '回答の根拠を絞り込めませんでした。検索結果を確認するか、具体的な言葉で質問してください。'
 const changed = { message: '設定または記録が変わりました。もう一度質問してください。', stale: true }
 const unsupported =
@@ -28,17 +36,23 @@ export async function answerHistory(
   hits: Passage[],
   signal: AbortSignal,
   onReserved?: () => void,
+  stage?: HistoryStage,
 ): Promise<HistoryAnswer> {
   const initial = getSettings()
   const query = question.trim()
-  const evidence = hits.filter(eligibleSpeech).sort((a, b) => a.at - b.at)
-  const passages = evidence.map((h, i) => ({ id: i + 1, text: excerpt(h) }))
+  const expand = stage === 'expand'
+  const evidence = (expand ? [] : hits).filter(eligibleSpeech).sort((a, b) => a.at - b.at)
+  const passages = evidence.map((h, i) => ({
+    id: i + 1,
+    text: excerpt(h),
+    ...(stage === 'select' && h.following ? { reply: h.following.text } : {}),
+  }))
   if (
     !query ||
     Array.from(query).length > 500 ||
-    !passages.length ||
+    (!expand && !passages.length) ||
     passages.length > 3 ||
-    passages.reduce((n, p) => n + Array.from(p.text).length, 0) > 1200
+    passages.reduce((n, p) => n + Array.from(p.text).length + Array.from(p.reply ?? '').length, 0) > 1200
   )
     return { message: unavailable }
   if (!initial.display.showSupport || savingAI?.())
@@ -72,17 +86,28 @@ export async function answerHistory(
         onHistoryEffortRejected: () => {
           rejected = true
         },
-        system: instruction,
-        user: JSON.stringify({ question: query, passages }),
+        system: expand
+          ? termsInstruction
+          : instruction +
+            (stage === 'select'
+              ? ' replyは別の話者または話者不明の直後の発言です。依頼だけを約束とせず、返事、条件、保留や撤回を区別してください。'
+              : ''),
+        user: JSON.stringify(expand ? { question: query } : { question: query, passages }),
         maxTokens: initial.caps.actionMaxTokens,
-        schema: { name: 'history_sources', zod: schema },
+        schema: expand ? { name: 'history_terms', zod: historyTermsWire } : { name: 'history_sources', zod: schema },
       },
       signal,
     )
     if (!(await valid())) return changed
     const body = raw.trim()
     if (body.startsWith('```') !== body.endsWith('```')) throw new LlmError('invalid')
-    const parsed = schema.safeParse(JSON.parse(withoutFence(body)))
+    const data: unknown = JSON.parse(withoutFence(body))
+    if (expand) {
+      const terms = historyTermsSchema.parse(data)
+      historyMatcher(query, terms)
+      return { message: '検索語を確認しました。', terms }
+    }
+    const parsed = schema.safeParse(data)
     if (!parsed.success) throw new LlmError('invalid')
     const ids = parsed.data.sources
     if (!ids.length) return { message: '保存された発言からは回答を特定できませんでした。' }
@@ -90,6 +115,8 @@ export async function answerHistory(
     return { message: '回答に該当する発言', sources: evidence.filter((_, i) => ids.includes(i + 1)) }
   } catch (e) {
     if (cancelled()) return changed
+    if (expand && reserved && !(e instanceof LlmError))
+      return { message: '検索語を絞り込めませんでした。人名や話題を具体的に入力してください。' }
     if (!reserved) return { message: '記録やAIの利用回数を確認できないため、送信を中止しました。' }
     if (rejected) return { message: unsupported }
     return {

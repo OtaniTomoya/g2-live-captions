@@ -53,7 +53,7 @@ import { containerRef } from '../glasses/layout'
 import { GlassesRenderer, type LensBridge } from '../glasses/renderer'
 import { actionsMenu, type Effect } from '../glasses/screen'
 import type { Passage } from '../history'
-import { answerHistory, type HistoryAnswer } from '../history-answer'
+import { answerHistory, type HistoryAnswer, type HistoryStage } from '../history-answer'
 import { LLM_FAILURE_MESSAGE, reserveCheck, testLlmConnection } from '../llm/check'
 import { createLlmTransport, LlmError, type LlmTransport, llmDiagnostic } from '../llm/client'
 import {
@@ -2011,6 +2011,7 @@ export class LifecycleController implements AppController {
     hits: Passage[],
     signal: AbortSignal,
     onReserved?: () => void,
+    stage?: HistoryStage,
   ): Promise<HistoryAnswer> {
     if (this.startHolds) return { message: this.holdReason }
     if (this.askingHistory || this.disposed) return { message: '質問を開始できませんでした。' }
@@ -2028,6 +2029,7 @@ export class LifecycleController implements AppController {
         hits,
         AbortSignal.any([signal, this.startSignal]),
         onReserved,
+        stage,
       )
     } finally {
       this.askingHistory = false
