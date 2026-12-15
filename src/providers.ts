@@ -90,7 +90,7 @@ const originOfUrl = (u: string): string => new URL(u).origin
 
 /** Origins an LLM record may use. */
 export const LLM_ORIGINS: ReadonlySet<string> = new Set(LLM_PRESETS.map((p) => originOfUrl(p.baseUrl)))
-/** Origins an STT record may use (streaming wss + https for the connection test). */
+/** Allowed STT base URLs by origin. Both the connection test and live recognition use the SDK stream. */
 export const STT_ORIGINS: ReadonlySet<string> = new Set([
   ...STT_PRESETS.map((p) => originOfUrl(p.baseUrl)),
   'https://api.deepgram.com',
