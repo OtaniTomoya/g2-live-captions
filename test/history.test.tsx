@@ -312,3 +312,12 @@ it('finds a split alphanumeric reference without matching a substring in a diffe
   expect(hits.map((h) => h.source.id)).toEqual(['D'])
   expect(hits[0]?.ids).toHaveLength(2)
 })
+it('does not promote separate numeric statements into a date', async () => {
+  const { find, db } = await corpus()
+  await db.segments.bulkAdd([
+    { sessionId: 'D', at: 1001, speaker: 'self', text: '候補は1' },
+    { sessionId: 'D', at: 1002, speaker: 'self', text: '2日に決定です' },
+    { sessionId: 'A', at: 1000, speaker: 'self', text: '開催は12日' },
+  ])
+  expect((await find('12日')).map((h) => h.source.id)).toEqual(['A'])
+})

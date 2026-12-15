@@ -171,8 +171,12 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
         const pair = next ? `${row.text}\n${next.text}` : ''
         // Preserve ordinary word boundaries, but also consider an identifier split by STT.
         let combined = next ? score(pair) : 0
-        if (next && /[a-z0-9]$/iu.test(row.text.normalize('NFKC')) && /^[a-z0-9]/iu.test(next.text.normalize('NFKC'))) {
-          combined = Math.max(combined, score(row.text + next.text))
+        if (next) {
+          const left = /[a-z0-9]+$/iu.exec(row.text.normalize('NFKC'))?.[0]
+          const right = /^[a-z0-9]+/iu.exec(next.text.normalize('NFKC'))?.[0]
+          if (left && right && /[a-z]/iu.test(left + right) && /[0-9]/u.test(left + right)) {
+            combined = Math.max(combined, 0.9 * score(row.text + next.text))
+          }
         }
         if (next && combined > rank && combined > score(next.text)) {
           add('speech', speaker[row.speaker], row.at, pair, [row.id, next.id], combined)
