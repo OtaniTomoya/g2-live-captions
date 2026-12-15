@@ -134,11 +134,20 @@ describe('Actions menu (row Actions menu)', () => {
   const M = at({ kind: 'menu' })
   const names = ctx().actions.map(actionItemText)
   it('items: quick actions, 準備メモ (only with a session context), 議事録, 要約, 一時停止, セッション終了', () => {
-    expect(names).toEqual(['直前の質問に答える', '準備メモ', '議事録', '要約', '一時停止', 'セッション終了'])
+    expect(names).toEqual([
+      '直前の質問に答える',
+      '準備メモ',
+      '議事録',
+      '要約',
+      'フォローアップの下書き',
+      '一時停止',
+      'セッション終了',
+    ])
     expect(actionsMenu(conv, '  ').map(actionItemText)).toEqual([
       '直前の質問に答える',
       '議事録',
       '要約',
+      'フォローアップの下書き',
       '一時停止',
       'セッション終了',
     ])
@@ -190,11 +199,12 @@ describe('Actions menu (row Actions menu)', () => {
       screen: { kind: 'session' },
       effects: [{ kind: 'runSummary' }],
     })
-    expect(step(M, { kind: 'click', listIndex: 4 })).toMatchObject({
+    expect(step(M, { kind: 'click', listIndex: 4 }).effects).toEqual([{ kind: 'liveDraft' }])
+    expect(step(M, { kind: 'click', listIndex: 5 })).toMatchObject({
       screen: { kind: 'paused', live: 'session' },
       effects: [{ kind: 'pause' }],
     })
-    expect(step(M, { kind: 'click', listIndex: 5 }).screen).toMatchObject({
+    expect(step(M, { kind: 'click', listIndex: 6 }).screen).toMatchObject({
       kind: 'endConfirm',
       back: { kind: 'session' },
     })

@@ -47,6 +47,7 @@ import {
   sessionDetail,
   validCallCount,
 } from '../db'
+import { type DraftState, type MakeDraft, makeDraft, recentSpeech } from '../followup'
 import { type LensInput, toLensInput } from '../glasses/input'
 import { containerRef } from '../glasses/layout'
 import { GlassesRenderer, type LensBridge } from '../glasses/renderer'
@@ -213,6 +214,7 @@ function startUse(mode: Mode, ai: ConversationAI) {
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
 interface Run {
+  followup?: DraftState | undefined
   readonly id: string
   readonly mode: Mode
   /** SPEC §6.1; persisted in SessionState.prepNote (field name kept for stored rows). */
@@ -424,6 +426,7 @@ export class LifecycleController implements AppController {
       this.backgroundCalls ||
       this.askingHistory ||
       this.generatingRecap ||
+      this.drafting ||
       this.idleCloseError ||
       this.run ||
       this.finalizing ||
@@ -646,6 +649,7 @@ export class LifecycleController implements AppController {
       saveIncomplete: run.saveIncomplete,
       endMinutesLimited,
       transcript: this.transcriptLines(run),
+      followup: run.followup,
       statusLine: this.lens.statusLine,
       statusSeverity: severity,
       noAudio: mic.kind === 'noAudio',
@@ -769,7 +773,8 @@ export class LifecycleController implements AppController {
       support: run.ai.showSupport,
       actions: actionsMenu(run.mode, run.sessionContext).filter((item) => {
         if (item.kind === 'minutes') return run.ai.showMinutes
-        if (item.kind === 'summary' || item.kind === 'quickAction') return run.ai.showSupport
+        if (item.kind === 'followup' || item.kind === 'summary' || item.kind === 'quickAction')
+          return run.ai.showSupport
         return true
       }),
     }
@@ -954,6 +959,7 @@ export class LifecycleController implements AppController {
     ++this.runGen
     this.awaitingPage = false
     run.recordingDesired = false
+    this.cancelLiveDraft()
     run.phase = 'paused'
     run.interruptedAt = null
     this.engine.pause()
@@ -1062,6 +1068,8 @@ export class LifecycleController implements AppController {
   }
 
   private async finalizeRun(run: Run, reason: string): Promise<EndResult> {
+    this.cancelLiveDraft()
+    run.followup = undefined
     this.run = null
     if (run.heartbeatTimer !== null) clearTimeout(run.heartbeatTimer)
     run.heartbeatTimer = null
@@ -1153,6 +1161,7 @@ export class LifecycleController implements AppController {
     if (!run || (run.phase !== 'live' && run.phase !== 'starting')) return
     ++this.runGen
     this.awaitingPage = false
+    this.cancelLiveDraft()
     run.phase = 'interrupted'
     run.interruptedAt = this.now()
     this.engine.setRecording(false)
@@ -1708,7 +1717,10 @@ export class LifecycleController implements AppController {
   private async onLensInput(input: LensInput, list?: EvenHubEvent['listEvent']): Promise<void> {
     if (input.kind === 'lifecycle') {
       if (input.event === 'systemExit' || input.event === 'abnormalExit') {
-        if (input.event === 'systemExit') this.generatingRecap?.abort()
+        if (input.event === 'systemExit') {
+          this.generatingRecap?.abort()
+          this.drafting?.abort()
+        }
         this.cancelStarts()
       }
       if (input.event === 'systemExit') {
@@ -1771,6 +1783,7 @@ export class LifecycleController implements AppController {
         }
         case 'exitApp':
           this.generatingRecap?.abort()
+          this.drafting?.abort()
           this.cancelStarts()
           await this.stopSelfCheck()
           await this.finalize('exit')
@@ -1778,6 +1791,9 @@ export class LifecycleController implements AppController {
           return
         case 'runQuickAction':
           this.runQuickAction(e.id)
+          return
+        case 'liveDraft':
+          await this.liveDraft()
           return
         case 'runSummary':
           this.runSummary()
@@ -1822,6 +1838,92 @@ export class LifecycleController implements AppController {
 
   // ---- provider tests / 動作チェック -----------------------------------------------------
 
+  private drafting: AbortController | null = null
+  private liveJob: AbortController | null = null
+  cancelLiveDraft() {
+    this.liveJob?.abort()
+  }
+  private draftDeps() {
+    return {
+      db: this.d.db,
+      getSettings: this.d.getSettings,
+      savingAI: this.d.savingAI,
+      now: this.now,
+      transport: this.transport,
+    }
+  }
+  makeDraft: MakeDraft = async (source, signal, progress) => {
+    if (this.startHolds || this.disposed || this.drafting)
+      return { busy: false, message: '別の処理が終わってから作成してください。', spent: 0, total: 0 }
+    const job = new AbortController()
+    this.drafting = job
+    try {
+      return await makeDraft(this.draftDeps(), source, AbortSignal.any([signal, job.signal]), progress)
+    } finally {
+      this.drafting = null
+    }
+  }
+  async liveDraft(regenerate = false) {
+    const run = this.run
+    if (!run || run.phase !== 'live' || !run.ai.showSupport || isCaptionsOnly(run.mode) || this.disposed) return
+    const show = (text: string) =>
+      this.lens.action({
+        kind: 'action',
+        id: 'draft-' + crypto.randomUUID(),
+        label: '下書き',
+        text,
+        trigger: '',
+        streaming: false,
+      })
+    if (this.drafting || this.startHolds) {
+      show('作成中の処理があります')
+      return
+    }
+    const rows = recentSpeech(run.transcript, run.id)
+    const draft = run.followup?.draft
+    if (!regenerate && draft && draft.through === rows.at(-1)?.at) {
+      show('作成済みです。スマホで確認')
+      return
+    }
+    const job = new AbortController()
+    this.liveJob = job
+    this.drafting = job
+    const active = () => this.run === run && run.phase === 'live' && !this.disposed
+    const progress = (spent: number, total: number) => {
+      if (active()) {
+        run.followup = { busy: true, message: '下書きを作成中です。', spent, total, draft }
+        this.changed()
+      }
+    }
+    progress(0, 2)
+    const hide = () => {
+      if (document.hidden) job.abort()
+    }
+    const stop = () => job.abort()
+    globalThis.window?.addEventListener('pagehide', stop)
+    globalThis.document?.addEventListener('visibilitychange', hide)
+    try {
+      const result = await makeDraft(
+        this.draftDeps(),
+        {
+          rows,
+          active,
+          remaining: () => this.d.getSettings().caps.sessionCalls - run.llmCalls,
+          reserve: (signal, receipt) => this.engine.reserveDraft(signal, receipt),
+        },
+        job.signal,
+        progress,
+      )
+      if (this.run !== run || this.disposed) return
+      run.followup = { ...result, draft: result.draft ?? draft }
+      if (active()) show(result.draft ? '仮の下書きができました。スマホで確認' : result.message)
+      this.changed()
+    } finally {
+      globalThis.window?.removeEventListener('pagehide', stop)
+      globalThis.document?.removeEventListener('visibilitychange', hide)
+      this.liveJob = this.drafting = null
+    }
+  }
   private generatingRecap: AbortController | null = null
   generateRecap: GenerateRecap = async (request, signal, progress) => {
     if (this.startHolds || this.disposed || this.generatingRecap)
@@ -2157,6 +2259,7 @@ export class LifecycleController implements AppController {
   async dispose(): Promise<void> {
     this.disposed = true
     this.generatingRecap?.abort()
+    this.drafting?.abort()
     this.cancelStarts()
     for (const u of this.unsubs.splice(0)) u()
     if (this.check) this.cancelSelfCheck()

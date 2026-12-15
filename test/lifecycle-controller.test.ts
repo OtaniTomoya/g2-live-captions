@@ -310,7 +310,18 @@ describe('native menus (SPEC §5.1)', () => {
     env.fb.gesture(open)
     await settle()
     const pages = env.fb.pages.length
-    for (const index of [-1, -0.5, 0.5, 5, 999, false, null, '', 'abc', [0]]) {
+    for (const index of [
+      -1,
+      -0.5,
+      0.5,
+      open === OsEventTypeList.SCROLL_TOP_EVENT ? 6 : 5,
+      999,
+      false,
+      null,
+      '',
+      'abc',
+      [0],
+    ]) {
       env.fb.list({ currentSelectItemIndex: index })
       env.fb.list({ Event_Type: 0, CurrentSelect_ItemIndex: index, CurrentSelect_ItemName: name })
     }
@@ -4440,4 +4451,68 @@ it.each(['system', 'abnormal', 'exitApp'])('treats %s appropriately during a pho
   const reply = await done(result)
   if (exit === 'abnormal') expect(reply.ok).toBe(true)
   else expect(reply.message).toContain('中止')
+})
+
+describe('follow-up draft', () => {
+  const body = JSON.stringify({
+    points: [{ kind: 'decision', text: '木曜に伺います。', sources: [{ turn: 1, quote: '木曜' }] }],
+  })
+  const support = JSON.stringify({ verdicts: [{ point: 1, result: 'supported' }] })
+  it.each(['nosave', 'conversation'])(
+    'uses only final speech from glasses without saving a draft in %s',
+    async (mode) => {
+      const env = setup()
+      await startPhone(env, mode)
+      env.stt().final('木曜にします')
+      env.stt().partial('未確定')
+      await settle()
+      env.transport.replies.push(body, support)
+      env.fb.gesture(OsEventTypeList.SCROLL_TOP_EVENT)
+      await settle()
+      env.fb.list({ eventType: null, currentSelectItemName: 'フォローアップの下書き' })
+      await settle(200)
+      expect(env.live()?.followup).toMatchObject({
+        busy: false,
+        spent: 2,
+        draft: { body: expect.stringContaining('木曜に伺います。') },
+      })
+      expect(env.transport.calls.map((c) => c.use)).toEqual(['actions', 'actions'])
+      expect(env.transport.calls.some((c) => c.user.includes('未確定'))).toBe(false)
+      expect(env.live()?.llmCalls).toBe(2)
+      expect(env.live()?.cues).toEqual([])
+      await done(env.c.liveDraft())
+      expect(env.transport.calls).toHaveLength(2)
+      await finish(env.c.end())
+      expect(env.live()).toBeNull()
+      expect(await env.db.cues.count()).toBe(0)
+      expect(await env.db.sessions.count()).toBe(mode === 'nosave' ? 0 : 1)
+    },
+  )
+  it('preflights the session cap and ignores late results after pause', async () => {
+    const env = setup()
+    await startPhone(env)
+    env.stt().final('木曜です')
+    await settle()
+    env.settings().caps.sessionCalls = 1
+    await done(env.c.liveDraft())
+    expect(env.live()?.followup?.message).toContain('足りません')
+    expect(env.transport.calls).toHaveLength(0)
+    env.settings().caps.sessionCalls = 10
+    let release = () => {}
+    vi.spyOn(env.transport, 'complete').mockImplementationOnce((call) => {
+      env.transport.calls.push(call)
+      return new Promise<string>((resolve) => {
+        release = () => resolve(body)
+      })
+    })
+    const job = env.c.liveDraft()
+    await settle()
+    expect(env.transport.calls).toHaveLength(1)
+    await done(env.c.pause())
+    release()
+    await done(job)
+    expect(env.live()?.followup).toMatchObject({ busy: false, spent: 1 })
+    expect(env.live()?.followup?.draft).toBeUndefined()
+    expect(env.transport.calls).toHaveLength(1)
+  })
 })

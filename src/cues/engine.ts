@@ -595,6 +595,10 @@ export class CueEngine {
     return this.runStreamed('action', a.label, a.prompt)
   }
 
+  reserveDraft(signal: AbortSignal, receipt: Receipt) {
+    return this.reserve('action', 'actions', signal, receipt)
+  }
+
   runSummary(): Promise<void> {
     return this.runStreamed('summary', SUMMARY_ACTION.label, SUMMARY_ACTION.prompt)
   }

@@ -1,5 +1,4 @@
 import { liveQuery } from 'dexie'
-import { useSyncExternalStore } from 'preact/compat'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
 import {
   type CueRow,
@@ -14,7 +13,9 @@ import type { Format } from '../documents'
 import type { TaskRow } from '../tasks'
 import { evChecked, evValue, Page, StorageWarning, useLocalZone, WarnCard } from './common'
 import { useData, useEnv } from './env'
+import { currentExport, exportJob, publishExport, useExportRecovery } from './export-job'
 import { useFolders } from './folders'
+import { DraftPanel } from './followup'
 import {
   cueTag,
   earlierMinute,
@@ -456,81 +457,6 @@ export const EXPORT_ERROR = {
 } as const
 
 // Clipboard and Web Share outlive a popped detail page.
-type ExportJob = { token: symbol; phase: 'choose' | 'copy' | 'share' | 'prepare'; stop?: () => void }
-let exportJob: ExportJob | null = null
-const changes = new EventTarget()
-function publishExport(job: ExportJob | null) {
-  exportJob?.stop?.()
-  exportJob = job
-  changes.dispatchEvent(new Event('change'))
-}
-function subscribeExport(listener: () => void) {
-  changes.addEventListener('change', listener)
-  return () => changes.removeEventListener('change', listener)
-}
-const currentExport = () => exportJob
-const exportProgress = {
-  prepare: 'ファイルを作成中です。',
-  choose: '書き出し方法を選択中です。',
-  copy: 'コピー中です。端末から応答が戻らない場合は、結果を確認してから待機を解除してください。',
-  share: '共有中です。端末から応答が戻らない場合は、共有先を確認してから待機を解除してください。',
-}
-
-function useExportRecovery() {
-  const env = useEnv()
-  const job = useSyncExternalStore(subscribeExport, currentExport)
-  const confirming = useRef(false)
-  const mounted = useRef(true)
-  useLayoutEffect(
-    () => () => {
-      mounted.current = false
-    },
-    [],
-  )
-  const stopWaiting = async () => {
-    if (!job || job !== exportJob || confirming.current) return
-    confirming.current = true
-    try {
-      const ok = await env.overlays.confirm({
-        header: '書き出しの待機を解除しますか',
-        message:
-          job.phase === 'prepare'
-            ? 'ファイルの作成を中止します。'
-            : job.phase === 'choose'
-              ? '選択中の書き出しを中止します。'
-              : job.phase === 'share'
-                ? '端末の共有処理は止まりません。もう一度共有すると二重に共有される可能性があります。'
-                : '端末のコピー処理は止まりません。遅れてコピー内容が上書きされる可能性があります。',
-        confirm: '待機を解除',
-        destructive: true,
-      })
-      if (ok && mounted.current && env.store.active() && exportJob === job) publishExport(null)
-    } catch {
-      if (mounted.current && env.store.active() && exportJob === job)
-        env.overlays.toast('待機の解除を確認できませんでした。もう一度お試しください。', 'danger')
-    } finally {
-      confirming.current = false
-    }
-  }
-  return {
-    exporting: !!job,
-    recovery: (
-      <>
-        <div role="status" aria-atomic="true">
-          {job && <div class="hint">{exportProgress[job.phase]}</div>}
-        </div>
-        {job && (
-          <ion-item>
-            <ion-button data-testid="release-export" fill="clear" onClick={stopWaiting}>
-              待機を解除
-            </ion-button>
-          </ion-item>
-        )}
-      </>
-    ),
-  }
-}
-
 function DocumentExport({
   detail,
   read,
@@ -943,6 +869,13 @@ export function SessionDetailPage({ id }: { id: string }) {
       </ion-list>
       {s.saveIncomplete ? <WarnCard>{SAVE_INCOMPLETE_NOTICE}</WarnCard> : null}
       {s.endMinutesLimited ? <WarnCard>{endMinutesNotice(s)}</WarnCard> : null}
+      {s.endedAt !== null && segments.length > 0 && (
+        <DraftPanel
+          key={JSON.stringify([s.id, s.transcriptRevision ?? 0])}
+          saved={{ sessionId: s.id, revision: s.transcriptRevision ?? 0 }}
+          segments={segments}
+        />
+      )}
       <RecapPanel {...detail} />
       {support || minutesVisible ? (
         <div style={{ padding: '0 16px' }}>

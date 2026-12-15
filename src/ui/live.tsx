@@ -4,6 +4,7 @@ import { isCaptionsOnly } from '../modes'
 import { CLOSE_ONLY, evValue, MicCloseCard, micCloseWarning, Page, StorageWarning, WarnCard } from './common'
 import type { LiveCue, LiveSession, MicFailure, UiCueState } from './controller'
 import { type Env, errorText, useController, useEnv } from './env'
+import { DraftPanel } from './followup'
 import {
   cueTag,
   endMinutesNotice,
@@ -427,6 +428,7 @@ export function LivePage() {
           </div>
         </>
       ) : null}
+      {support && <DraftPanel key={live.id} live={live} />}
       {support || minutes ? (
         <div style={{ padding: '8px 16px 0' }}>
           <ion-segment

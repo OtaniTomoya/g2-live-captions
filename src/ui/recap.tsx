@@ -44,7 +44,7 @@ function usePreferences() {
   return { prefs, fallback }
 }
 
-function useOperation() {
+export function useOperation() {
   const env = useEnv()
   const { settings, pendingAI } = useData()
   const provider = llmForUse(settings, 'summary')
