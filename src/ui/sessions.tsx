@@ -9,7 +9,7 @@ import {
   validCallCount,
   validSessionTitle,
 } from '../db'
-import { evValue, Page, StorageWarning, useLocalZone, WarnCard } from './common'
+import { evChecked, evValue, Page, StorageWarning, useLocalZone, WarnCard } from './common'
 import { useData, useEnv } from './env'
 import { useFolders } from './folders'
 import {
@@ -19,6 +19,7 @@ import {
   fmtDuration,
   fmtTime,
   gapText,
+  hasCueText,
   SAVE_INCOMPLETE_NOTICE,
   SPEAKER_LABEL,
   sessionText,
@@ -425,6 +426,13 @@ export function SessionDetailPage({ id }: { id: string }) {
     }
   }, [page])
   const { view, retry } = useSessionDetail(id)
+  const [cueRead, setCueRead] = useState<Read | null>(null)
+  const [exporting, setExporting] = useState(false)
+  const exportLock = useRef(false)
+  const available = typeof view !== 'string' && view.detail.cues.some(hasCueText) ? view.read : null
+  useLayoutEffect(() => {
+    if (!available) setCueRead(null)
+  }, [available])
   const [tab, setTab] = useState<'transcript' | 'cues' | 'minutes'>('transcript')
 
   if (typeof view === 'string' || view.detail.session.id !== id)
@@ -453,7 +461,20 @@ export function SessionDetailPage({ id }: { id: string }) {
   const minutesVisible = s.state.ai?.showMinutes !== false || minutes.length > 0
 
   const exportText = async () => {
-    if (!read.latest) return
+    if (!read.latest || exportLock.current) return
+    exportLock.current = true
+    setExporting(true)
+    try {
+      await deliverText(cueRead === read && available === read)
+    } catch {
+      if (page.mounted) env.overlays.toast(EXPORT_ERROR.share, 'danger')
+    } finally {
+      setCueRead(null)
+      setExporting(false)
+      exportLock.current = false
+    }
+  }
+  const deliverText = async (includeCues: boolean) => {
     const canShare = typeof navigator.share === 'function'
     const choice = canShare
       ? await env.overlays.choose({
@@ -471,7 +492,7 @@ export function SessionDetailPage({ id }: { id: string }) {
       if (page.mounted) env.overlays.toast('会話の状態が変わったため、書き出しを中止しました。', 'danger')
       return
     }
-    const text = () => sessionText(latest.session, latest.segments, latest.cues, latest.minutes)
+    const text = () => sessionText(latest.session, latest.segments, latest.cues, latest.minutes, includeCues)
     if (choice === 'copy') {
       // The Even app WebView may lack the Clipboard API (SPEC §11, Q14): say so instead of a raw error.
       if (typeof navigator.clipboard?.writeText !== 'function') {
@@ -523,13 +544,27 @@ export function SessionDetailPage({ id }: { id: string }) {
       title={s.modeName}
       back={true}
       end={
-        <ion-button onClick={exportText} aria-label="テキストで書き出す" data-testid="export">
+        <ion-button disabled={exporting} onClick={exportText} aria-label="テキストで書き出す" data-testid="export">
           <ion-icon slot="icon-only" name="share-outline" />
         </ion-button>
       }
     >
       <ion-list inset={true}>
         <SessionTitle session={s} read={read} />
+        {available && (
+          <ion-item>
+            <ion-toggle
+              data-testid="export-cues"
+              disabled={exporting}
+              checked={cueRead === read}
+              onionChange={(e: Event) => {
+                if (!exportLock.current) setCueRead(evChecked(e) ? read : null)
+              }}
+            >
+              <span style={{ whiteSpace: 'normal' }}>キューと引用を書き出しに含める</span>
+            </ion-toggle>
+          </ion-item>
+        )}
         <ion-item>
           <ion-label>開始</ion-label>
           <ion-note slot="end">{dates.long.format(s.startedAt)}</ion-note>

@@ -79,6 +79,8 @@ describe('format', () => {
       s,
       [{ sessionId: 'x', at: 0, speaker: 'self', text: 'はい' }],
       [{ sessionId: 'x', at: 1, kind: 'cue', label: '回答', text: '答え', trigger: '質問？', quiet: false }],
+      [],
+      true,
     )
     expect(txt).toContain('自分（')
     expect(txt).toContain('［回答］答え')
@@ -1429,6 +1431,75 @@ describe('session export (SPEC §11, Q14)', () => {
     expect(h.overlays.toasts).toEqual([{ message: '会話の状態が変わったため、削除を中止しました。', tone: 'danger' }])
   })
 
+  it('exports nonblank cues and their triggers only once when explicitly selected', async () => {
+    const h = await openDetail([], [], true)
+    const toggle = '[data-testid=export-cues]'
+    expect(top().querySelector(toggle)).toBeNull()
+    const row = {
+      sessionId: 's1',
+      at: 1234,
+      kind: 'action' as const,
+      label: '回答',
+      text: '  ',
+      trigger: '不要な引用',
+      quiet: false,
+    }
+    await h.db.cues.add({ ...row })
+    await vi.waitFor(() => expect(top().textContent).toContain('キュー（1）'))
+    expect(top().querySelector(toggle)).toBeNull()
+    await h.db.cues.add({ ...row, text: '回答例', trigger: '引用例' })
+    await vi.waitFor(() => expect($(toggle)).toBeTruthy())
+    const writeText = vi.fn(async (_text: string) => {})
+    setNav('share', undefined)
+    setNav('clipboard', { writeText })
+    const send = () => click($('[data-testid=export]'))
+    await send()
+    await ion($(toggle), 'ionChange', { checked: true })
+    await send()
+    await send()
+    expect(writeText).toHaveBeenCalledTimes(3)
+    for (const [i, [text]] of writeText.mock.calls.entries()) {
+      expect(text).toContain('こんにちは')
+      expect(text).toContain('週末の予定')
+      expect(text.match(/誤りが含まれる場合があります/g)).toHaveLength(1)
+      expect(text).not.toContain('不要な引用')
+      if (i === 1) expect(text).toMatch(/■ キュー[\s\S]*回答例[\s\S]*引用例/)
+      else expect(text).not.toMatch(/■ キュー|回答例|引用例/)
+    }
+    expect(await h.db.usage.count()).toBe(0)
+  })
+  it('locks a pending share and clears the cue choice on cancellation', async () => {
+    const h = await openDetail()
+    await h.db.cues.add({
+      sessionId: 's1',
+      at: 1234,
+      kind: 'cue',
+      label: '回答',
+      text: '回答例',
+      trigger: '引用例',
+      quiet: false,
+    })
+    const toggle = '[data-testid=export-cues]'
+    await vi.waitFor(() => expect($(toggle)).toBeTruthy())
+    const { wait, release } = pause()
+    const share = vi.fn()
+    setNav('share', share)
+    const choose = vi.spyOn(h.overlays, 'choose').mockImplementationOnce(() => wait.then(() => null))
+    await ion($(toggle), 'ionChange', { checked: true })
+    const send = () => click($('[data-testid=export]'))
+    await send()
+    await send()
+    expect(choose).toHaveBeenCalledTimes(1)
+    release()
+    await settle()
+    h.overlays.chooseAnswers.push('share', 'share')
+    await send()
+    expect(share.mock.calls[0]?.[0].text).not.toContain('回答例')
+    await ion($(toggle), 'ionChange', { checked: true })
+    await send()
+    expect(share.mock.calls[1]?.[0].text).toContain('回答例')
+    setNav('share', undefined)
+  })
   it('export uses minutes that arrived while the choice was open', async () => {
     const h = await openDetail()
     const { wait, release } = pause()
