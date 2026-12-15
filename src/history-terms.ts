@@ -18,7 +18,9 @@ expressions は1つ以上一致すればよい表現を最大16個。元の表�
 
 const normalized = (s: string) => s.normalize('NFKC').toLowerCase()
 const generic = new Set(
-  'さん 様 いつ です ます どこ 誰 なに について 教え ください こと した する どう 何を 何が 何か'.split(' '),
+  'か は を に の が と で て た だ 何 どれ これ それ こと ある いる い し な っ さん 様 いつ です ます どこ 誰 なに について 教え ください こと した する どう 何を 何が 何か'.split(
+    ' ',
+  ),
 )
 
 /** An expansion can narrow a question, never authorize retrieval by generated text alone. */
@@ -38,13 +40,26 @@ export function historyMatcher(question: string, terms: HistoryTerms) {
   const original = boundaries(q)
   const { anchors, expressions } = historyTermsSchema.parse(terms)
   const required = anchors.map(normalized)
-  if (required.some((a) => !original(a) || generic.has(a)) || !required.some((a) => Array.from(a).length >= 2))
+  const specific = (a: string) => [...segmenter.segment(a)].some((p) => p.isWordLike && !generic.has(p.segment))
+  if (required.some((a) => !original(a) || !specific(a)) || !required.some((a) => Array.from(a).length >= 2))
     throw new RangeError()
-  for (const id of q.match(/[a-z0-9]+/gu) ?? []) if (/[a-z]/u.test(id) && /[0-9]/u.test(id)) required.push(id)
+  // Never rely on the model to repeat the question's name or product constraints.
+  let previous = ''
+  for (const part of segmenter.segment(q)) {
+    if (previous && ['さん', '様', '君', '氏', 'ちゃん', '先生'].includes(part.segment))
+      required.push(previous + part.segment)
+    previous = part.isWordLike ? part.segment : ''
+  }
+  for (const id of q.match(/[a-z0-9]+(?:[-_][a-z0-9]+)*/gu) ?? [])
+    if (/[a-z]/u.test(id) && /[0-9]/u.test(id)) required.push(id)
   const related = expressions.map(normalized)
-  return (value: string) => {
+  return (value: string, reply?: string) => {
     const text = normalized(value)
     if (!required.every((a) => text.includes(a))) return false
-    return required.every(boundaries(text)) && (!related.length || related.some((t) => text.includes(t)))
+    const response = normalized(reply ?? '')
+    return (
+      required.every(boundaries(text)) &&
+      (!related.length || related.some((t) => text.includes(t) || response.includes(t)))
+    )
   }
 }

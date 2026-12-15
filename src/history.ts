@@ -326,7 +326,7 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal, term
         }
         withAfter = undefined
         if (covered && following) covered.following = following
-        const rank = score(row.text, true)
+        const rank = following && matches?.(row.text, following.text) ? 1 : score(row.text, true)
         const pair = next ? `${row.text}\n${next.text}` : ''
         const combined = next ? score(pair, true) : 0
         if (

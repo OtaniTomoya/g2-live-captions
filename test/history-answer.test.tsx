@@ -604,3 +604,75 @@ it('does not continue after cancelling a delayed term request', async () => {
   expect(await h.count()).toBe(1)
   expect(top().textContent).not.toContain('木曜日')
 })
+
+it.each([
+  ['森さんの原稿の納期は？', '大森さんの原稿の締め切りは金曜です'],
+  ['X1-20の原稿の納期は？', 'X1-21の原稿の締め切りは金曜です'],
+  ['A-12の原稿の納期は？', 'A-123の原稿の締め切りは金曜です'],
+])('preserves explicit names and identifiers even if the model omitted them: %s', async (q, text) => {
+  const h = await setup()
+  await h.db.segments.add({ sessionId: 'b', at: 40000, text, speaker: 'other' })
+  h.transport.replies.push(JSON.stringify({ anchors: ['原稿'], expressions: ['締め切り'] }))
+  await expanded(h, q)
+  expect(h.transport.calls).toHaveLength(1)
+})
+
+it('does not accept a generic phrase as an anchor', async () => {
+  const h = await setup()
+  h.transport.replies.push(JSON.stringify({ anchors: ['ですか'], expressions: [] }))
+  await expanded(h, 'いつですか？')
+  expect($('[data-testid=history-answer]').textContent).toContain('検索語')
+})
+
+it.each([true, false])('uses a nearby reply to match implicit actions without crossing gaps: gap %s', async (gap) => {
+  const h = await setup()
+  await h.db.sessions.add({ ...session('c'), gaps: gap ? [{ from: 2, to: 3 }] : [] })
+  await h.db.segments.bulkAdd([
+    { sessionId: 'c', at: 1, text: '秋祭りの資料作りをお願いできますか？', speaker: 'other' },
+    { sessionId: 'c', at: 4, text: 'それ、やっときます。', speaker: 'self' },
+  ])
+  h.transport.replies.push(
+    JSON.stringify({ anchors: ['秋祭り', '資料作り'], expressions: ['やっときます'] }),
+    '{"sources":[1]}',
+  )
+  await expanded(h, '秋祭りの資料作りを引き受けた？')
+  expect(h.transport.calls).toHaveLength(gap ? 1 : 2)
+  if (!gap) expect(JSON.parse(h.transport.calls[1]!.user).passages[0].reply).toContain('やっときます')
+})
+
+it.each([1, 2])('reports the actual charge for expanded effort rejection at stage %i', async (stage) => {
+  const h = await setup()
+  let calls = 0
+  vi.spyOn(h.transport, 'complete').mockImplementation(async (req) => {
+    if (++calls < stage) return expandTerms
+    req.onHistoryEffortRejected?.()
+    throw new Error('private')
+  })
+  await expanded(h)
+  expect(await h.count()).toBe(stage)
+  expect($('[data-testid=history-answer]').textContent).toContain('今回は' + stage + '回分')
+  expect($('[data-testid=history-answer]').textContent).toContain('最大2回')
+})
+
+it('does not restart after a glasses exit between expansion and selection', async () => {
+  const h = await setup()
+  let starts = new AbortController()
+  Object.defineProperty(h.env.controller, 'startSignal', { get: () => starts.signal })
+  const ask = h.env.controller.askHistory!
+  h.env.controller.askHistory = async (...args) => {
+    const result = await ask(...args)
+    if (result.terms) {
+      starts.abort()
+      starts = new AbortController()
+    }
+    return result
+  }
+  h.transport.replies.push(expandTerms, '{"sources":[1]}')
+  await h.open()
+  await click($('[data-testid=history-expand]'))
+  await vi.waitFor(() => expect(h.transport.calls.length).toBeGreaterThan(0))
+  await settle()
+  expect(h.transport.calls).toHaveLength(1)
+  expect(await h.count()).toBe(1)
+  expect(top().textContent).not.toContain('木曜日')
+})

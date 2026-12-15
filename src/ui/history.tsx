@@ -61,6 +61,11 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
       setView(why)
     }
     if (ask) {
+      const lifetime = api.startSignal
+      if (lifetime?.aborted) return stop('stale')
+      const exit = () => stop('stale')
+      lifetime?.addEventListener('abort', exit, { once: true })
+      signal.addEventListener('abort', () => lifetime?.removeEventListener('abort', exit), { once: true })
       const initial = store.get().settings
       const offSettings = store.subscribe(() => {
         if (initial !== store.get().settings || store.get().pendingAI) stop('stale')
