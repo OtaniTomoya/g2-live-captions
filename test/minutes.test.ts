@@ -157,6 +157,19 @@ describe('fold reply parsing (SPEC §18.2)', () => {
     expect(parseMinutes('{"minutes":[]}\n{"minutes":[')).toBeUndefined()
     expect(parseMinutes('```json\n{"minutes":[]}\n```\n```json\n```')).toBeUndefined()
     expect(parseMinutes('[{"minutes":[]},')).toBeUndefined()
+    expect(parseMinutes('["title",{"minutes":[]},')).toBeUndefined()
+  })
+  it('accepts one complete fenced object surrounded by prose', () => {
+    const result = `Result:\n\`\`\`json\n${FOLD}\n\`\`\`\nDone.`
+    expect(parseFold(result)).toEqual(parseFold(FOLD))
+    expect(parseMinutes(result)).toEqual(parseMinutes(FOLD))
+  })
+  it('keeps bracketed labels around a complete object without extracting a broken nested array', () => {
+    const annotated = `[JSON]\n${FOLD}\n[1]`
+    expect(parseFold(annotated)).toEqual(parseFold(FOLD))
+    expect(parseMinutes(annotated)).toEqual(parseMinutes(FOLD))
+    expect(parseFold(`[[],${FOLD},`)).toBeUndefined()
+    expect(parseMinutes(`[[],${FOLD},`)).toBeUndefined()
   })
   it('M2: a leading placeholder is plain summary text', () => {
     const text = '{name} is the placeholder for the user display name.'
@@ -267,6 +280,10 @@ describe('engine (SPEC §18.2)', () => {
     '```json\n{"summary":"a","minutes":[]}\n```\n```json\n```',
     '[',
     '[{"summary":"test"},',
+    '[null,{"summary":"s","minutes":[]},',
+    '以下がJSONです：',
+    '以下が結果です：\n```',
+    'JSON：',
     'Here is the JSON:\n',
     'Here is the JSON:\n```',
     'Here is the result:\n```',

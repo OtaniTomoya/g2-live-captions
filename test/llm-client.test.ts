@@ -332,6 +332,14 @@ describe('LLM transport', () => {
     ['chat', { choices: [{ finish_reason: 'insufficient_system_resource', message: { content: 'private speech' } }] }],
     ['chat', { choices: [{ finish_reason: 'aborted', message: { content: 'private speech' } }] }],
     ['chat', { choices: [{ finish_reason: 'SAFETY', message: { content: 'private speech' } }] }],
+    ['chat', { choices: [{ finish_reason: 'recitation', message: { content: 'private speech' } }] }],
+    ['chat', { choices: [{ finish_reason: 'pause_turn', message: { content: 'private speech' } }] }],
+    ['chat', { choices: [{ finish_reason: 'refusal', message: { content: 'private speech' } }] }],
+    ['chat', { choices: [{ message: { content: 'private speech', refusal: { text: 'blocked' } } }] }],
+    ['chat', { choices: [{ message: { content: 'private speech', tool_calls: {} } }] }],
+    ['chat', { choices: [{ finish_reason: {}, message: { content: 'private speech' } }] }],
+    ['responses', { status: 0, output_text: 'private speech' }],
+    ['responses', { status: 'cancelled', output_text: 'private speech' }],
     ['chat', { choices: [{ finish_reason: 'model_context_window_exceeded', message: { content: 'private speech' } }] }],
     [
       'responses',
@@ -370,6 +378,7 @@ describe('LLM transport', () => {
     })
     expect(f.calls()).toBe(1)
     await expect(t.complete(textCall, never())).resolves.toBe('private speech')
+    await expect(t.complete(cueCall, never())).resolves.toBe('private speech')
   })
 
   it.each([

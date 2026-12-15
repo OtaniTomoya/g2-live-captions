@@ -320,19 +320,29 @@ function withoutFence(raw: string): string {
     .trimEnd()
 }
 
-function parseJsonObject(s: string): unknown {
+// A short label such as [JSON] is prose. An unmatched opening bracket can hide a cut-off array.
+function opensArray(s: string): boolean {
+  return s.replace(/\[[^[\]]*\]/g, '').includes('[')
+}
+
+function parseJsonObject(raw: string): unknown {
   try {
-    return JSON.parse(s)
+    return JSON.parse(withoutFence(raw))
   } catch {
-    const a = s.indexOf('{')
-    const b = s.lastIndexOf('}')
-    // Allow surrounding prose, never extract one object from a broken array or a second unfinished block.
-    if (a < 0 || b <= a || s.slice(0, a).trimEnd().endsWith('[')) return undefined
-    const tail = s.slice(b + 1)
-    if (tail.includes('{') || tail.includes('[') || tail.includes('```')) return undefined
-    s = s.slice(a, b + 1)
+    // Allow prose around one object, optionally fenced. Never pick one item out of a broken array.
+    const a = raw.indexOf('{')
+    const b = raw.lastIndexOf('}')
+    if (a < 0 || b <= a) return undefined
+    const before = raw.slice(0, a).trimEnd()
+    let after = raw.slice(b + 1).trimStart()
+    const fence = before.indexOf('```')
+    if (fence >= 0) {
+      if (!/^```(?:json)?$/i.test(before.slice(fence))) return undefined
+      if (after.startsWith('```')) after = after.slice(3)
+    }
+    if (opensArray(before) || opensArray(after) || after.includes('{') || after.includes('```')) return undefined
     try {
-      return JSON.parse(s)
+      return JSON.parse(raw.slice(a, b + 1))
     } catch {
       return undefined
     }
@@ -353,13 +363,12 @@ function minuteItems(v: unknown): ParsedMinute[] {
 
 /** Preserve plain summaries, but never treat an unreadable fold object as plain text. */
 export function parseFold(raw: string): { summary: string; minutes: ParsedMinute[] } | undefined {
-  const body = withoutFence(raw)
-  const json = parseJsonObject(body)
+  const json = parseJsonObject(raw)
   if (json === undefined) {
     // A preface may precede an empty fence, or the object may end just before the closing fence.
     const fence = raw.indexOf('```')
     if (fence >= 0 && (!withoutFence(raw.slice(fence)) || /```json\b/i.test(raw))) return undefined
-    if (/\bjson\s*[:：]$|\{\s*(?:"|$)|\[$/i.test(body)) return undefined
+    if (/\bjson(?:です)?\s*[:：]$|\{\s*(?:"|$)|\[$/i.test(withoutFence(raw))) return undefined
   }
   const r = z.object({ summary: z.string() }).passthrough().safeParse(json)
   if (!r.success) return { summary: raw.trim(), minutes: [] }
@@ -370,7 +379,7 @@ const MinutesReply = z.object({ minutes: z.array(z.unknown()) })
 
 /** Only a valid minutes envelope (including an empty array) can advance the replay cursor. */
 export function parseMinutes(raw: string): ParsedMinute[] | undefined {
-  const r = MinutesReply.safeParse(parseJsonObject(withoutFence(raw)))
+  const r = MinutesReply.safeParse(parseJsonObject(raw))
   return r.success ? minuteItems(r.data.minutes) : undefined
 }
 

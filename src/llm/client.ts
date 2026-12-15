@@ -216,23 +216,23 @@ const ChatReply = z.object({
   error: z.null().optional(),
   choices: z.array(
     z.object({
-      finish_reason: z.string().nullish(),
+      finish_reason: z.unknown().optional(),
       error: z.unknown().optional(),
       message: z.object({
         content: z.string().nullish(),
-        refusal: z.string().nullish(),
+        refusal: z.unknown().optional(),
         function_call: z.unknown().optional(),
-        tool_calls: z.array(z.unknown()).nullish(),
+        tool_calls: z.unknown().optional(),
       }),
     }),
   ),
 })
 const ResponseReply = z.object({
   error: z.null().optional(),
-  status: z.string().nullish(),
+  status: z.unknown().optional(),
   incomplete_details: z.unknown().optional(),
   output: z
-    .array(z.object({ type: z.string(), status: z.string().nullish(), content: z.unknown().optional() }))
+    .array(z.object({ type: z.string(), status: z.unknown().optional(), content: z.unknown().optional() }))
     .optional(),
   output_text: z.string().optional(),
 })
@@ -256,7 +256,7 @@ const UNFINISHED_CHAT = new Set([
   'function_call',
   'error',
 ])
-const unfinished = (status: string | null | undefined) => status != null && status !== 'completed'
+const unfinished = (status: unknown) => status != null && status !== 'completed'
 
 async function completionText(response: Response, style: LlmApiStyle, kind: LlmKind): Promise<string> {
   // Read under send()'s deadline. A failed read is a transport error, not a bad reply.
@@ -277,13 +277,14 @@ async function completionText(response: Response, style: LlmApiStyle, kind: LlmK
     if (!reply.success) throw new LlmError('invalid')
     const choice = reply.data.choices[0]
     if (!choice) return ''
-    const { message } = choice
+    const { message, finish_reason: finish } = choice
+    const calls = message.tool_calls
     const incomplete =
       choice.error != null ||
       !!message.refusal ||
       message.function_call != null ||
-      !!message.tool_calls?.length ||
-      UNFINISHED_CHAT.has(choice.finish_reason?.trim().toLowerCase() ?? '')
+      (calls != null && (!Array.isArray(calls) || calls.length > 0)) ||
+      (finish != null && (typeof finish !== 'string' || UNFINISHED_CHAT.has(finish.trim().toLowerCase())))
     return checked(message.content ?? '', incomplete)
   }
   const reply = ResponseReply.safeParse(json)
