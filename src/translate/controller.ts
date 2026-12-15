@@ -436,6 +436,7 @@ export class TranslateController implements AppController {
    */
   recover(): Promise<void> {
     this.usage.refreshIfNeeded()
+    if (this.running) this.engine.refreshPause()
     this.recovering ??= this.recoverMic().finally(() => {
       this.recovering = null
     })
@@ -497,9 +498,10 @@ export class TranslateController implements AppController {
       case 'final': {
         this.partial = ''
         const at = this.now()
-        const units = this.units.final(e.text, e.language, at)
-        if (this.engine.paused(at)) units.push(...this.units.flush())
-        for (const unit of units) this.engine.enqueue(unit, at)
+        const units = this.engine.skipReason(e.startMs, at)
+          ? this.units.isolatedFinal(e.text, e.language, at)
+          : this.units.final(e.text, e.language, at)
+        for (const unit of units) this.engine.enqueue(unit, at, e.startMs)
         this.armIdle()
         this.changed()
         return

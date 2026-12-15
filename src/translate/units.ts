@@ -94,6 +94,17 @@ export class UnitBuilder {
   private pending: Pending | null = null
   private nextId = 1
 
+  /** A late or paused final must neither extend nor flush eligible speech. */
+  isolatedFinal(text: string, language: string | undefined, at: number): Unit[] {
+    const pending = this.pending
+    this.pending = null
+    try {
+      return [...this.final(text, language, at), ...this.flush()]
+    } finally {
+      this.pending = pending
+    }
+  }
+
   /** Feeds one final; returns units that became complete. */
   final(text: string, language: string | undefined, at: number): Unit[] {
     const t = text.trim()

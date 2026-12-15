@@ -58,7 +58,7 @@ function setup(
     ...(o.now ? { now: o.now } : {}),
     ...(o.resumeCheckMs !== undefined ? { resumeCheckMs: o.resumeCheckMs } : {}),
     sttFactory: (record, emit, tuning) => {
-      const s = new FakeStt(record, emit, tuning)
+      const s = new FakeStt(record, emit, tuning, o.now)
       stts.push(s)
       return s
     },
@@ -399,6 +399,71 @@ describe('TranslateController', () => {
       await settle()
       expect(transport.calls[1]?.user).toBe(translationUser('After.', []))
       expect((await usageOn(db, now)).llmCalls).toBe(2)
+    } finally {
+      await c.dispose()
+    }
+  })
+
+  it.each(['rateLimit', 'changed'] as const)(
+    'keeps late speech that started before the %s boundary out of new speech and context',
+    async (reason) => {
+      let now = 50_000
+      const s = configured()
+      const { c, stt, setSettings, transport } = setup({ settings: s, now: () => now, resumeCheckMs: 1 })
+      try {
+        await c.start()
+        transport.reply = () => new LlmError(reason === 'changed' ? 'auth' : 'rateLimit')
+        stt().final('First.', 'en')
+        await settle()
+        now += 29_000
+        const old = { speaker: 'other', startMs: now, endMs: now + 500, language: 'en' } as const
+        stt().emit({ ...old, type: 'partial', text: 'Late' })
+        now += 1000
+        if (reason === 'changed') {
+          setSettings({ ...s, llmUse: { ...s.llmUse, translate: { ...s.llmUse.translate, model: 'new' } } })
+        }
+        const boundary = now
+        now += 2000
+        transport.reply = () => '新しい訳'
+        stt().emit({ ...old, type: 'final', text: 'Late.' })
+        stt().emit({ ...old, startMs: boundary, endMs: boundary + 400, type: 'final', text: 'New' })
+        stt().emit({ ...old, endMs: now, type: 'final', text: 'Spanning the change' })
+        expect(c.getTranslateState().pendingSource).toBe('New')
+        expect(
+          c
+            .getTranslateState()
+            .pairs.slice(1)
+            .map((p) => p.note),
+        ).toEqual([PAIR_NOTE[reason], PAIR_NOTE[reason]])
+        stt().emit({ ...old, startMs: now, endMs: now, type: 'final', text: 'speech.' })
+        await settle()
+        stt().emit({ ...old, startMs: now, endMs: now, type: 'final', text: 'Next.' })
+        await settle()
+        expect(transport.calls.slice(1).map((call) => call.user)).toEqual([
+          translationUser('New speech.', []),
+          translationUser('Next.', ['New speech.']),
+        ])
+        expect(c.getTranslateState().todayCalls).toBe(3)
+      } finally {
+        await c.dispose()
+      }
+    },
+  )
+
+  it('clears the expired 429 status on foreground without sending anything', async () => {
+    let now = 50_000
+    const { c, stt, transport } = setup({ now: () => now, resumeCheckMs: 1 })
+    try {
+      await c.start()
+      transport.reply = () => new LlmError('rateLimit')
+      stt().final('First.', 'en')
+      await settle()
+      expect(c.getTranslateState().statusLine).toBe(STATUS_TEXT.llmRateTranslate)
+      now += 60_000
+      await c.recover()
+      expect(c.getTranslateState().statusLine).not.toBe(STATUS_TEXT.llmRateTranslate)
+      expect(transport.calls).toHaveLength(1)
+      expect(c.getTranslateState().todayCalls).toBe(1)
     } finally {
       await c.dispose()
     }

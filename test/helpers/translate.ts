@@ -15,6 +15,7 @@ export class FakeStt implements SttEngine {
     readonly record: { languageMode: string; model?: string },
     readonly emit: (e: SttEvent) => void,
     readonly tuning: SttTuning,
+    private readonly now: () => number = Date.now,
   ) {}
   get droppedFrames() {
     return 0
@@ -32,7 +33,8 @@ export class FakeStt implements SttEngine {
     this.pushed.push(f)
   }
   final(text: string, language?: string) {
-    this.emit({ type: 'final', text, speaker: 'other', ...(language ? { language } : {}) } as SttEvent)
+    const at = this.now()
+    this.emit({ type: 'final', text, speaker: 'other', startMs: at, endMs: at, ...(language ? { language } : {}) })
   }
 }
 

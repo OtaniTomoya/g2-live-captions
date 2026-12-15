@@ -1,5 +1,5 @@
 import { validateEvenHubPageContainer } from '@evenrealities/even_hub_sdk'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { LlmUse } from '../src/config'
 import { createPayload, LIMITS, rebuildPayload, TR_LINES } from '../src/glasses/layout'
 import { LENS_TEXT } from '../src/glasses/strings'
@@ -455,6 +455,75 @@ describe('TranslationEngine', () => {
     e.enqueue(unit(1, 'One.'))
     await settle()
     expect(statuses.at(-1)).toEqual({ severity: 'error', text: STATUS_TEXT.keyNeeded })
+  })
+
+  it('keeps historic auth notes descriptive after the translation key is fixed', async () => {
+    const { e, t, statuses } = engine()
+    t.replies = [new LlmError('auth')]
+    e.enqueue(unit(1, 'One.'))
+    await settle()
+    e.targetChanged()
+    expect(statuses.at(-1)).toBeNull()
+    expect(e.pairs[0]?.note).toBe('認証エラーで翻訳を省略')
+  })
+
+  it('does not hide a usage write failure when an older call returns 429 and new speech arrives', async () => {
+    const { e, t, statuses } = engine({
+      cap: () => {
+        if (t.calls.length === 1) throw new Error('write failed')
+        return 100
+      },
+    })
+    const first = deferred()
+    t.replies = [
+      first.promise.then(() => {
+        throw new LlmError('rateLimit')
+      }),
+    ]
+    e.enqueue(unit(1, 'First.'))
+    await settle()
+    e.enqueue(unit(2, 'Failed write.'))
+    await settle()
+    first.resolve('')
+    await settle()
+    expect(statuses.at(-1)?.text).toBe(STATUS_TEXT.usageFailed)
+    e.enqueue(unit(3, 'Skip.'))
+    expect(statuses.at(-1)?.text).toBe(STATUS_TEXT.usageFailed)
+    e.targetChanged()
+    expect(statuses.at(-1)?.text).toBe(STATUS_TEXT.usageFailed)
+    expect(t.calls).toHaveLength(1)
+  })
+
+  it('expires a rate warning in silence, respecting a later 429 without replay or leaked timers', async () => {
+    vi.useFakeTimers()
+    const { e, t, statuses, used } = engine({ now: Date.now })
+    try {
+      const late = deferred()
+      t.replies = [
+        new LlmError('rateLimit'),
+        late.promise.then(() => {
+          throw new LlmError('rateLimit')
+        }),
+      ]
+      e.enqueue(unit(1, 'One.'))
+      e.enqueue(unit(2, 'Two.'))
+      await vi.advanceTimersByTimeAsync(1_000)
+      late.resolve('')
+      await vi.advanceTimersByTimeAsync(29_999)
+      expect(statuses.at(-1)?.text).toBe(STATUS_TEXT.llmRateTranslate)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(statuses.at(-1)).toBeNull()
+      expect(used()).toBe(2)
+      expect(t.calls).toHaveLength(2)
+      t.replies = [new LlmError('rateLimit')]
+      e.enqueue(unit(3, 'Three.'))
+      await vi.advanceTimersByTimeAsync(1)
+      expect(vi.getTimerCount()).toBe(1)
+      e.stop()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it.each(['auth', 'rateLimit', 'success'] as const)(

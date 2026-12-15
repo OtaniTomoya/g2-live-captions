@@ -42,7 +42,7 @@ export const PAIR_NOTE = {
   cap: '上限のため翻訳しません',
   usage: '利用回数を記録できません',
   skipped: '追いつかないため省略',
-  auth: '翻訳停止 キーを確認してください',
+  auth: '認証エラーで翻訳を省略',
   rateLimit: '利用制限のため翻訳を省略',
   changed: '翻訳先の変更により省略',
 } as const
@@ -77,9 +77,12 @@ export class TranslationEngine {
   private readonly inFlight = new Map<MutablePair, Request>()
   private completed = new WeakSet<Pair>()
   private rejection: Rejection | null = null
-  private retryAt = 0
+  private targetSince = -Infinity
+  private retryAt = -Infinity
+  private rateTimer: ReturnType<typeof setTimeout> | null = null
   private failStreak = 0
-  private blocked: LlmFailure | 'usage' | null = null
+  private blocked: LlmFailure | null = null
+  private limit: 'cap' | 'usage' | null = null
   private lastSkipAt: number | null = null
   private gen = 0
   private pumping = false
@@ -97,8 +100,30 @@ export class TranslationEngine {
     return this.inFlight.size
   }
 
-  paused(at: number): boolean {
-    return this.rejection === 'auth' || (this.rejection === 'rateLimit' && at < this.retryAt)
+  /** Keep the capture boundary after expiry, even if a newer final has already arrived. */
+  skipReason(startMs: number, at: number): Rejection | 'changed' | null {
+    if (startMs < this.targetSince) return 'changed'
+    if (this.rejection === 'auth') return 'auth'
+    if (at < this.retryAt || startMs < this.retryAt) return 'rateLimit'
+    return null
+  }
+
+  private clearRateTimer(): void {
+    if (this.rateTimer !== null) clearTimeout(this.rateTimer)
+    this.rateTimer = null
+  }
+
+  /** Status only: recovery never sends speech or spends a call. */
+  refreshPause(): void {
+    if (this.rejection !== 'rateLimit') return
+    this.clearRateTimer()
+    const remaining = this.retryAt - this.now()
+    if (remaining > 0) {
+      this.rateTimer = setTimeout(() => this.refreshPause(), remaining)
+      return
+    }
+    this.rejection = null
+    this.d.onStatus(this.okStatus())
   }
 
   private append(unit: Unit, at: number, note = ''): void {
@@ -113,17 +138,10 @@ export class TranslationEngine {
     })
   }
 
-  enqueue(unit: Unit, at = this.now()): void {
-    if (this.rejection && !this.paused(at)) {
-      this.rejection = null
-      this.d.onStatus(this.okStatus())
-    }
-    this.append(unit, at, this.rejection ? PAIR_NOTE[this.rejection] : '')
-    if (this.rejection && this.blocked) {
-      // A previous local failure has not been rechecked. Show what now prevents the next call.
-      this.blocked = null
-      this.d.onStatus(this.okStatus())
-    }
+  enqueue(unit: Unit, at = this.now(), startMs = at): void {
+    const reason = this.skipReason(startMs, at)
+    this.append(unit, at, reason ? PAIR_NOTE[reason] : '')
+    if (this.rejection === 'rateLimit' && at >= this.retryAt) this.refreshPause()
     this.dropOverflow()
     this.trim()
     this.d.onChange()
@@ -133,6 +151,7 @@ export class TranslationEngine {
   /** Aborts requests in flight; queued pairs are cancelled. Pairs stay for display. */
   stop(): void {
     this.gen++
+    this.clearRateTimer()
     for (const { ctl } of this.inFlight.values()) ctl.abort()
     this.inFlight.clear()
     for (const p of this.list) if (p.state === 'queued' || p.state === 'streaming') p.state = 'cancelled'
@@ -143,19 +162,23 @@ export class TranslationEngine {
   reset(): void {
     this.stop()
     this.list = []
+    this.limit = null
+    this.targetSince = -Infinity
     this.resetTarget(null)
   }
 
   /** Never forward earlier speech to a newly selected translation AI. */
   targetChanged(): void {
     this.gen++
+    this.targetSince = this.now()
     this.skipUnfinished('changed')
     this.inFlight.clear()
-    const limit = this.blocked === 'cap' || this.blocked === 'usage' ? this.blocked : null
-    this.resetTarget(this.d.transport.preflight('translate') ?? limit)
+    this.resetTarget(this.d.transport.preflight('translate'))
   }
 
-  private resetTarget(blocked: LlmFailure | 'usage' | null): void {
+  private resetTarget(blocked: LlmFailure | null): void {
+    this.clearRateTimer()
+    this.retryAt = -Infinity
     this.completed = new WeakSet()
     this.rejection = null
     this.failStreak = 0
@@ -190,14 +213,15 @@ export class TranslationEngine {
     }
     this.lastSkipAt = this.now()
     // A cap or failure status says more; the skip shows on the pairs (phone) either way.
-    if (!this.blocked && this.failStreak === 0) this.d.onStatus({ severity: 'warn', text: STATUS_TEXT.llmBehind })
+    if (!this.blocked && !this.limit && this.failStreak === 0)
+      this.d.onStatus({ severity: 'warn', text: STATUS_TEXT.llmBehind })
   }
 
   /** A pending local error or limit outlasts older streams. Otherwise show a recent skip or clear. */
   private okStatus(): Status | null {
-    if (this.blocked === 'usage') return { severity: 'error', text: STATUS_TEXT.usageFailed }
-    if (this.blocked === 'cap') return { severity: 'warn', text: STATUS_TEXT.llmCapTranslate }
     if (this.blocked) return statusFor(new LlmError(this.blocked), this.failStreak)
+    if (this.limit === 'usage') return { severity: 'error', text: STATUS_TEXT.usageFailed }
+    if (this.limit === 'cap') return { severity: 'warn', text: STATUS_TEXT.llmCapTranslate }
     if (this.rejection) return statusFor(new LlmError(this.rejection), this.failStreak)
     if (this.lastSkipAt !== null && this.now() - this.lastSkipAt < SKIP_WARN_MS)
       return { severity: 'warn', text: STATUS_TEXT.llmBehind }
@@ -282,7 +306,8 @@ export class TranslationEngine {
     }
     if (gen !== this.gen || ctl.signal.aborted) return done()
     if (denied) {
-      this.blocked = denied
+      this.blocked = null
+      this.limit = denied
       for (const q of this.list)
         if (q === p || q.state === 'queued') {
           q.state = 'failed'
@@ -292,8 +317,9 @@ export class TranslationEngine {
       this.d.onChange()
       return done()
     }
-    if (this.blocked) {
+    if (this.blocked || this.limit) {
       this.blocked = null
+      this.limit = null
       this.d.onStatus(this.okStatus())
     }
     if (gen !== this.gen || ctl.signal.aborted) return done()
@@ -326,13 +352,19 @@ export class TranslationEngine {
       this.failStreak++
       const reason = reasonOf(e)
       if (reason === 'auth' || reason === 'rateLimit') {
-        if (this.rejection !== 'auth') this.rejection = reason
-        if (reason === 'rateLimit') this.retryAt = this.now() + RATE_LIMIT_MS
+        if (reason === 'auth') {
+          this.clearRateTimer()
+          this.rejection = 'auth'
+        } else if (this.rejection !== 'auth') {
+          this.rejection = 'rateLimit'
+          this.retryAt = this.now() + RATE_LIMIT_MS
+          this.refreshPause()
+        }
         p.note = PAIR_NOTE[reason]
         this.skipUnfinished(this.rejection)
       }
       // A stream started before a newer reservation or configuration failure cannot hide it.
-      this.d.onStatus(this.blocked || this.rejection ? this.okStatus() : statusFor(e, this.failStreak))
+      this.d.onStatus(this.blocked || this.limit || this.rejection ? this.okStatus() : statusFor(e, this.failStreak))
       this.d.onChange()
     }
     done()
