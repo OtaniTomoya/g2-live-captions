@@ -584,23 +584,100 @@ describe('考える量 / reasoning effort (SPEC §8)', () => {
     expect(f.seen[2]?.body).not.toHaveProperty('reasoning')
   })
 
+  const summary = { ...textCall, kind: 'summary', use: 'summary' } as const
+  const end = { ...summary, singleAttempt: true }
+
   it.each(['chat', 'responses'] as const)(
-    'M9: %s End never resends speech on a rejected effort or follows redirects',
+    'M9: %s End uses effort only after a summary has returned text with it and never resends speech',
     async (apiStyle) => {
-      const f = fakeFetch(() => json({ error: { message: 'Unsupported reasoning effort' } }, 400))
-      const t = createLlmTransport(() => settingsWith({ presetId: 'openai', apiStyle, reasoningEffort: 'medium' }), {
-        fetch: f.fn,
+      const key = apiStyle === 'chat' ? 'reasoning_effort' : 'reasoning'
+      const settings = settingsWith({ presetId: 'openai', apiStyle })
+      let reject = true
+      const f = fakeFetch(({ body }) => {
+        if (reject && key in body) return json({ error: { message: 'Unsupported reasoning effort' } }, 400)
+        return apiStyle === 'chat' ? chatOk('ok') : json({ output_text: 'ok' })
       })
-      const end = { ...textCall, kind: 'summary' as const, singleAttempt: true }
-      await expect(t.complete(end, never())).rejects.toMatchObject({ reason: 'badRequest' })
+      const t = createLlmTransport(() => settings, { fetch: f.fn })
+      expect(await t.complete(end, never())).toBe('ok')
       expect(f.calls()).toBe(1)
       expect(f.fn).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ redirect: 'error' }))
-      const key = apiStyle === 'chat' ? 'reasoning_effort' : 'reasoning'
-      expect(f.seen[0]?.body).toHaveProperty(key)
+      expect(f.seen[0]?.body).not.toHaveProperty(key)
+      reject = false
+      await t.complete(summary, never())
+      await t.complete(end, never())
+      expect(f.seen[1]?.body[key]).toEqual(apiStyle === 'chat' ? 'medium' : { effort: 'medium' })
+      expect(f.seen[2]?.body[key]).toEqual(f.seen[1]?.body[key])
+      reject = true
       await expect(t.complete(end, never())).rejects.toMatchObject({ reason: 'badRequest' })
-      expect(f.seen[1]?.body).not.toHaveProperty(key)
+      expect(f.calls()).toBe(4)
+      expect(await t.complete(end, never())).toBe('ok')
+      expect(f.calls()).toBe(5)
+      expect(f.seen[4]?.body).not.toHaveProperty(key)
     },
   )
+
+  it('M9: empty text, an unconfirmed model, style or endpoint, and deletion leave End on automatic', async () => {
+    const base = settingsWith({ presetId: 'openai' })
+    const record = base.llmProviders[0]!
+    let s = base
+    let reply = '  '
+    const f = fakeFetch(({ url }) => (url.endsWith('/responses') ? json({ output_text: reply }) : chatOk(reply)))
+    const t = createLlmTransport(() => s, { fetch: f.fn })
+    const automatic = async () => {
+      await t.complete(end, never())
+      expect(f.seen.at(-1)?.body).not.toHaveProperty('reasoning_effort')
+      expect(f.seen.at(-1)?.body).not.toHaveProperty('reasoning')
+    }
+    await t.complete(summary, never())
+    reply = 'ok'
+    await automatic()
+    await t.complete(summary, never())
+    for (const patch of [
+      { model: 'other' },
+      { apiStyle: 'responses' as const },
+      { endpoint: { ...record.endpoint, baseUrl: `${record.endpoint.baseUrl}/other` } },
+    ]) {
+      s = { ...base, llmProviders: [{ ...record, ...patch }] }
+      await automatic()
+    }
+    s = { ...base, llmUse: { ...base.llmUse, summary: { ...base.llmUse.summary, effort: 'low' } } }
+    await automatic()
+    s = base
+    await t.complete(end, never())
+    expect(f.seen.at(-1)?.body.reasoning_effort).toBe('medium')
+    t.clearPrivateData?.()
+    await automatic()
+  })
+
+  it('M9: a late summary cannot re-enable effort after deletion or override a rejection', async () => {
+    const settings = settingsWith({ presetId: 'openai' })
+    for (const after of ['delete', 'reject']) {
+      let resolve!: (r: Response) => void
+      const promise = new Promise<Response>((done) => {
+        resolve = done
+      })
+      let first = true
+      const f = fakeFetch(({ body }) => {
+        if (first) {
+          first = false
+          return promise
+        }
+        return 'reasoning_effort' in body
+          ? json({ error: { message: 'Unsupported reasoning effort' } }, 400)
+          : chatOk('ok')
+      })
+      const t = createLlmTransport(() => settings, { fetch: f.fn })
+      const slow = t.complete(summary, never())
+      await vi.waitFor(() => expect(f.calls()).toBe(1))
+      if (after === 'delete') t.clearPrivateData?.()
+      else await t.complete(summary, never())
+      resolve(chatOk('ok'))
+      await slow
+      expect(await t.complete(end, never())).toBe('ok')
+      expect(f.seen.at(-1)?.body).not.toHaveProperty('reasoning_effort')
+      expect(f.calls()).toBe(after === 'delete' ? 2 : 4)
+    }
+  })
 
   it('a 400 naming the effort param → one retry without it, remembered for the record; other 400s are not retried', async () => {
     const reject = () =>

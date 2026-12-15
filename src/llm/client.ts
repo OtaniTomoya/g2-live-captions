@@ -4,6 +4,7 @@ import { type ZodType, z } from 'zod'
 import {
   activeLlm,
   credentialFor,
+  type Endpoint,
   type LlmApiStyle,
   type LlmUse,
   llmForUse,
@@ -347,8 +348,9 @@ async function consume<T>(
 export function createLlmTransport(getSettings: () => Settings, opts: TransportOptions = {}): LlmTransport {
   const timers = opts.timers ?? realTimers
   const deadlineMs = opts.deadlineMs ?? LLM_DEADLINE_MS
-  /** Records (id + origin + model + effort) whose model rejected the effort param: not sent again this run. */
-  const noEffort = new Set<string>()
+  // Keep proof of support only as long as the saved endpoint exists, without retaining credentials.
+  const newMemory = () => ({ rejected: new Set<string>(), confirmed: new WeakMap<Endpoint, Set<string>>() })
+  let effortMemory = newMemory()
 
   async function run(call: LlmCall, user: AbortSignal, onText: ((t: string) => void) | null): Promise<string> {
     const res = resolveRecord(getSettings(), call.use)
@@ -373,14 +375,30 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
       })
       const reqOpts = call.singleAttempt ? { signal, fetchOptions: { redirect: 'error' as const } } : { signal }
       const effortKey = JSON.stringify([r.id, origin, r.model, r.reasoningEffort])
-      const effort = noEffort.has(effortKey) ? {} : reasoningParams(origin, r.apiStyle, r.reasoningEffort)
-      /** Remember unsupported effort even for requests that cannot retry (SPEC §8). */
+      const memory = effortMemory
+      const summaryKey = r.apiStyle + effortKey
+      const unconfirmed = call.singleAttempt && !memory.confirmed.get(r.endpoint)?.has(summaryKey)
+      const effort =
+        unconfirmed || memory.rejected.has(effortKey) ? {} : reasoningParams(origin, r.apiStyle, r.reasoningEffort)
+      const sentEffort = Object.keys(effort).length > 0
       const send = async <T>(make: (extra: Record<string, unknown>) => Promise<T>): Promise<T> => {
         try {
-          return await abortable(make(effort), signal)
+          const reply = await abortable(make(effort), signal)
+          // Only a nonempty automatic summary with the parameter can qualify it for End (§8).
+          if (
+            sentEffort &&
+            !call.singleAttempt &&
+            call.kind === 'summary' &&
+            typeof reply === 'string' &&
+            reply.trim()
+          ) {
+            const confirmed = memory.confirmed.get(r.endpoint) ?? new Set<string>()
+            memory.confirmed.set(r.endpoint, confirmed.add(summaryKey))
+          }
+          return reply
         } catch (e) {
-          if (Object.keys(effort).length === 0 || !rejectsEffort(e) || signal.aborted) throw e
-          noEffort.add(effortKey)
+          if (!sentEffort || !rejectsEffort(e) || signal.aborted) throw e
+          memory.rejected.add(effortKey)
           opts.onEffortUnsupported?.()
           if (call.singleAttempt) throw e
           return await abortable(make({}), signal)
@@ -456,7 +474,10 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
   }
 
   return {
-    clearPrivateData: () => noEffort.clear(),
+    clearPrivateData() {
+      // A late result can only update the old memory.
+      effortMemory = newMemory()
+    },
     preflight(use) {
       const res = resolveRecord(getSettings(), use)
       return typeof res === 'string' ? res : null

@@ -27,7 +27,7 @@ export const USE_LABEL: Readonly<Record<LlmUse, string>> = {
 const USE_DETAIL: Readonly<Record<LlmUse, string>> = {
   cues: '会話中の自動ヒント、沈黙時の声かけ、定期まとめ',
   actions: 'グラスやスマホから呼び出す操作',
-  summary: '会話の要約と、長い会話の内部まとめ',
+  summary: '会話の要約と議事録の作成',
   translate: '翻訳モード',
 }
 
@@ -142,6 +142,11 @@ export function LlmUseSheet({ use, close }: { use: LlmUse; close: () => void }) 
       </ion-header>
       <ion-content color="light" data-testid="llm-use-sheet">
         <Hint>{USE_DETAIL[use]}に使うAIです。</Hint>
+        {use === 'summary' && effort !== 'auto' ? (
+          <Hint>
+            終了時の議事録は一度だけ依頼します。アプリを開いてから自動の要約や議事録でこの指定が使えると分かるまでは、終了時の「考える量」をAIに任せます。
+          </Hint>
+        ) : null}
         {recover ? (
           <Hint>
             設定に問題がなければ、変更せずに保存できます。前回の失敗から30秒以上たった後の発言で、議事録の作成を再試行します。

@@ -942,6 +942,30 @@ describe('engine (SPEC §18.2)', () => {
     expect((await usageOn(db, Date.now())).llmCalls).toBe(caps.dailyCalls)
   })
 
+  it.each(['short', 'restored'])(
+    'M9: first summary on %s End reaches a model rejecting effort in one request',
+    async (kind) => {
+      const send = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body))
+        if ('reasoning_effort' in body || 'reasoning' in body) {
+          return Response.json({ error: { message: 'Unsupported reasoning effort' } }, { status: 400 })
+        }
+        return Response.json({ choices: [{ message: { content: '{"minutes":[{"k":"topic","t":"次回の会議"}]}' } }] })
+      })
+      t.complete = createLlmTransport(() => configured(), { fetch: send }).complete
+      const final = { text: '次回の会議'.repeat(40), speaker: 'other' as const, at: T0 }
+      if (kind === 'short') {
+        start()
+        engine.onFinal(final)
+      } else start({ recording: false, minutesBacklog: [final] })
+      const job = engine.endMinutesJob()!
+      engine.stop()
+      expect(await engine.runEndMinutes(job)).toMatchObject([{ kind: 'topic', text: '次回の会議' }])
+      expect(send).toHaveBeenCalledTimes(1)
+      expect((await usageOn(db, Date.now())).llmCalls).toBe(1)
+    },
+  )
+
   it('M9: one huge final is clipped at a safe boundary without duplicating its context tail', () => {
     const last = '末'.repeat(2999)
     const huge = { text: `${'冒'.repeat(20_000)}😀${last}`, at: T0, speaker: 'self' as const }
