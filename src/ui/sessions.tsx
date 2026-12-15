@@ -15,7 +15,6 @@ import {
   cueTag,
   endMinutesNotice,
   fmtCost,
-  fmtDateTime,
   fmtDuration,
   fmtTime,
   gapText,
@@ -25,6 +24,7 @@ import {
   transcriptItems,
 } from './format'
 import { MinuteList } from './live'
+import { ExpiredScreen } from './store'
 
 /** 会話 tab (SPEC §11, I-147, I-152). */
 
@@ -72,6 +72,15 @@ export function SessionsPage() {
   )
 }
 
+const sessionDate = new Intl.DateTimeFormat('ja-JP', {
+  year: 'numeric',
+  month: 'long',
+  day: 'numeric',
+  weekday: 'short',
+  hour: '2-digit',
+  minute: '2-digit',
+})
+
 const searchKey = (text: string) => text.normalize('NFKC').trim().toLowerCase()
 
 function useSessionFilters() {
@@ -113,7 +122,7 @@ function SessionLibrary({
       modes.set(id, `${name}（${n}）`)
     }
     const entries = sessions.map((row) => {
-      const date = `${new Date(row.startedAt).getFullYear()}年${fmtDateTime(row.startedAt)}`
+      const date = sessionDate.format(row.startedAt)
       return { row, date, key: [row.title ?? '', row.modeName, modes.get(row.modeId) ?? '', date].map(searchKey) }
     })
     return { modes, entries }
@@ -225,7 +234,7 @@ function SessionTitle({ session, read }: { session: SessionRow; read: Read }) {
       </ion-item>
     )
   const valid = validSessionTitle(edit.draft.trim())
-  const changed = edit.before !== session.title
+  const changed = !saving && edit.before !== session.title
   const save = async () => {
     if (!read.latest || pending.current || !valid || changed) return
     pending.current = true
@@ -236,8 +245,14 @@ function SessionTitle({ session, read }: { session: SessionRow; read: Read }) {
       if (saved) {
         if (read.latest) setEdit(null)
       } else env.overlays.toast('会話が変更されました。開き直してください。', 'danger')
-    } catch {
-      if (env.store.active()) env.overlays.toast('会話名を保存できませんでした。もう一度お試しください。', 'danger')
+    } catch (error) {
+      if (env.store.active())
+        env.overlays.toast(
+          error instanceof ExpiredScreen
+            ? ExpiredScreen.text
+            : '会話名を保存できませんでした。もう一度お試しください。',
+          'danger',
+        )
     } finally {
       pending.current = false
       setSaving(false)
@@ -434,7 +449,7 @@ export function SessionDetailPage({ id }: { id: string }) {
         <SessionTitle session={s} read={read} />
         <ion-item>
           <ion-label>開始</ion-label>
-          <ion-note slot="end">{fmtDateTime(s.startedAt)}</ion-note>
+          <ion-note slot="end">{sessionDate.format(s.startedAt)}</ion-note>
         </ion-item>
         <ion-item>
           <ion-label>長さ</ion-label>

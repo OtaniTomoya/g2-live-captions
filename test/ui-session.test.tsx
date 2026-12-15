@@ -16,6 +16,7 @@ import { STATUS_TEXT } from '../src/status'
 import { fmtClock, fmtCost, PARAGRAPH_CHARS, sessionText, toTurns, transcriptItems } from '../src/ui/format'
 import { startFromPhone } from '../src/ui/home'
 import { EXPORT_ERROR } from '../src/ui/sessions'
+import { ExpiredScreen } from '../src/ui/store'
 import { $, byText, click, configured, disabled, harness, input, ion, settle, top } from './helpers/ui'
 
 describe('format', () => {
@@ -970,6 +971,46 @@ describe('session export (SPEC §11, Q14)', () => {
     } finally {
       list.mockRestore()
     }
+  })
+  it('shows and searches the same local year, month and day in the list and detail', async () => {
+    const h = await savedConversation()
+    const at = new Date(2025, 11, 15, 13, 20).getTime()
+    await h.db.sessions.update('s1', { startedAt: at, endedAt: at + 1000 })
+    await h.store.refreshSessions()
+    await input($('[data-testid=session-search]'), '１２月１５日')
+    expect($('[data-session=s1]').textContent).toContain('2025年12月15日')
+    await click($('[data-session=s1]'))
+    await vi.waitFor(() => expect(top().textContent).toContain('2025年12月15日'))
+  })
+  it('does not show a conflict during its own committed rename while refreshing', async () => {
+    const h = await openDetail()
+    await vi.waitFor(() => expect($('[data-testid=rename]')).toBeTruthy())
+    await click($('[data-testid=rename]'))
+    await input($('[data-testid=title-input]'), '書き込み')
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    vi.spyOn(h.store, 'refreshSessions').mockImplementationOnce(() => pending)
+    try {
+      await click($('[data-testid=save-title]'))
+      await vi.waitFor(async () => expect((await h.db.sessions.get('s1'))?.title).toBe('書き込み'))
+      await appendMinutesIfSaved(h.db, [{ sessionId: 's1', at: 1400, kind: 'topic', text: '追加', answer: '' }])
+      await vi.waitFor(() => expect(top().textContent).toContain('議事録（1）'))
+      expect(top().textContent).not.toContain('会話名が変更されました')
+    } finally {
+      release()
+    }
+    await vi.waitFor(() => expect($('[data-testid=rename]').textContent).toContain('書き込み'))
+  })
+  it('reports an expired rename without suggesting a retry', async () => {
+    const h = await openDetail()
+    await vi.waitFor(() => expect($('[data-testid=rename]')).toBeTruthy())
+    await click($('[data-testid=rename]'))
+    await input($('[data-testid=title-input]'), '変更')
+    vi.spyOn(h.store, 'renameSession').mockRejectedValueOnce(new ExpiredScreen())
+    await click($('[data-testid=save-title]'))
+    expect(h.overlays.toasts.at(-1)?.message).toBe(ExpiredScreen.text)
   })
   const setNav = (key: 'clipboard' | 'share', value: unknown) =>
     Object.defineProperty(navigator, key, { value, configurable: true, writable: true })
