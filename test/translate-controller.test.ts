@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto'
-import { List_ItemEvent, OsEventTypeList } from '@evenrealities/even_hub_sdk'
+import { evenHubEventFromJson, List_ItemEvent, OsEventTypeList } from '@evenrealities/even_hub_sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   deleteRecord,
@@ -281,6 +281,7 @@ describe('TranslateController', () => {
     const { c, fb, stts } = setup({ settings: configured({ mic: 'phone' }) })
     await settle()
     fb.emit({ listEvent: new List_ItemEvent({ currentSelectItemIndex: 0 }) })
+    fb.emit(evenHubEventFromJson(['sys_event', { eventType: 11 }]))
     await settle()
     expect(fb.audio).toEqual([])
     fb.gesture(OsEventTypeList.CLICK_EVENT)

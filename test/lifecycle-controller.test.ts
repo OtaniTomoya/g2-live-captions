@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto'
-import { OsEventTypeList } from '@evenrealities/even_hub_sdk'
+import { evenHubEventFromJson, OsEventTypeList } from '@evenrealities/even_hub_sdk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { activeStt, deleteRecord, putRecord, type Settings } from '../src/config'
 import { AppDB, localDay } from '../src/db'
@@ -173,7 +173,7 @@ describe('native menus (SPEC §5.1)', () => {
     expect(await env.db.usage.count()).toBe(0)
     expect(env.live()).toMatchObject({ cueState: 'on', cuePausedUntil: null, llmCalls: 0 })
     expect(env.fb.pages).toHaveLength(pages)
-    env.fb.list({ currentSelectItemName: name })
+    env.fb.list({ eventType: null, currentSelectItemName: name })
     await settle()
     if (open === OsEventTypeList.LONG_PRESS_EVENT) expect(env.live()?.cueState).toBe('quiet')
     else expect(env.live()?.cues).toMatchObject([{ kind: 'summary' }])
@@ -234,6 +234,23 @@ describe('native menus (SPEC §5.1)', () => {
 })
 
 describe('start', () => {
+  it('an unrecognized native type cannot start or resume recording even if the SDK drops it', async () => {
+    const env = setup()
+    await settle()
+    env.fb.emit(evenHubEventFromJson(['sys_event', { eventType: 11 }]))
+    await settle()
+    expect(env.fb.audio).toEqual([])
+    await startPhone(env)
+    await done(env.c.pause())
+    env.fb.emit(evenHubEventFromJson(['text_event', { Event_Type: '1' }]))
+    await settle()
+    expect(env.live()?.phase).toBe('paused')
+    expect(lastAudio(env)?.open).toBe(false)
+    env.fb.emit(evenHubEventFromJson(['text_event', { Event_Type: null }]))
+    await settle()
+    expect(env.live()?.phase).toBe('live')
+  })
+
   it('a Start tap never records under a mode whose label has not been delivered', async () => {
     const env = setup()
     await settle()

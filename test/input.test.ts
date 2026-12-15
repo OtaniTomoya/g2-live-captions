@@ -57,6 +57,20 @@ describe('toLensInput (SPEC §2, §5.4)', () => {
     expect(toLensInput({ textEvent: { eventType: 42 } as never })).toBeNull()
   })
 
+  it.each(['text_event', 'sys_event', 'list_event'])(
+    'distinguishes a default tap from an unknown type on %s',
+    (kind) => {
+      const parse = (fields: Record<string, unknown>) => toLensInput(evenHubEventFromJson([kind, fields]))
+      for (const value of [null, undefined, 0, '0', 'click', 'CLICK_EVENT']) {
+        expect(parse({ Event_Type: value })).toEqual({ kind: 'gesture', gesture: { kind: 'click' } })
+      }
+      for (const value of [-1, 11, '1', 'unknown', false, {}]) {
+        expect(parse({ eventType: value })).toBeNull()
+        expect(parse({ eventType: 0, Event_Type: value })).toBeNull()
+      }
+    },
+  )
+
   it('string event types from the host are accepted', () => {
     expect(toLensInput({ textEvent: { eventType: 'DOUBLE_CLICK_EVENT' } as never })).toEqual({
       kind: 'gesture',
@@ -106,7 +120,11 @@ describe('toLensInput (SPEC §2, §5.4)', () => {
     expect(parse({ Container_ID: '8', containerID: 15 })).toBeNull()
     expect(parse({ CurrentSelect_ItemName: null })).toBeNull()
     expect(parse({ currentSelectItemName: ['要約'] })).toBeNull()
-    for (const eventType of [42, 'unknown', '3', false]) expect(parse({ eventType })).toBeNull()
+    expect(parse({ eventType: null, currentSelectItemIndex: null })).toBeNull()
+    expect(parse({ eventType: null, currentSelectItemIndex: 2 })).toEqual({
+      kind: 'gesture',
+      gesture: { kind: 'click', listIndex: 2 },
+    })
     expect(parse({ currentSelectItemIndex: 0 })).toEqual({ kind: 'gesture', gesture: { kind: 'click', listIndex: 0 } })
     expect(parse({ CurrentSelect_ItemIndex: '02', Event_Type: 'CLICK_EVENT' })).toEqual({
       kind: 'gesture',
