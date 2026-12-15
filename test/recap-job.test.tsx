@@ -237,6 +237,8 @@ it('shows a previously accepted action in place and distinguishes the edited ver
     ])
       expect(rendered?.includes('編集前')).toBe(transcriptRevision === 2)
   }
+  await db.recaps.update('s', { revision: 2, generation: 'b' })
+  await vi.waitFor(() => expect($('[data-testid=saved-recap]').textContent).toContain('同じ内容の議事録（編集前）'))
 })
 
 import { editRecordEndpoint, putRecord } from '../src/config'
@@ -486,3 +488,32 @@ it('reports remembered effort omission and the cost of retrying', async () => {
   expect(result.message).toContain('利用回数')
   expect(transport.complete).toHaveBeenCalledOnce()
 })
+it.each(['unrelated', 'uncited', 'duplicate', 'missing', 'out-of-range'])(
+  'rejects incomplete verification: %s',
+  async (mode) => {
+    const { run, db, transport } = await setup(true)
+    const item = JSON.parse(response).points[0]
+    const combined = JSON.stringify({ points: [item, { ...item, text: '木曜の午後' }] })
+    const verdict = (point: number) => ({ point, result: 'supported' })
+    const first =
+      mode === 'duplicate' ? [verdict(1), verdict(1)] : mode === 'missing' ? [verdict(1)] : [verdict(1), verdict(3)]
+    if (mode === 'unrelated' || mode === 'uncited')
+      transport.replies.push(
+        response,
+        result(201, '次の話題'),
+        response,
+        unrelated,
+        mode === 'uncited' ? support : unrelated,
+      )
+    else
+      transport.replies.push(
+        response,
+        result(201, '次の話題'),
+        combined,
+        JSON.stringify({ verdicts: first }),
+        JSON.stringify({ verdicts: [verdict(1), verdict(2)] }),
+      )
+    expect((await run()).spent).toBe(mode === 'unrelated' || mode === 'uncited' ? 5 : 4)
+    expect(await db.recaps.count()).toBe(0)
+  },
+)

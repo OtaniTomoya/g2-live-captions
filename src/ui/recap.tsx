@@ -18,7 +18,7 @@ import { acceptAction, sameAction, savePreferences, validTemplate } from '../rec
 import type { TaskRow } from '../tasks'
 import { evValue, Hint, Page, WarnCard } from './common'
 import { useData, useEnv } from './env'
-import { fmtDateTime, fmtTime, recapLabels, SPEAKER_LABEL } from './format'
+import { earlierMinute, fmtDateTime, fmtTime, recapLabels, SPEAKER_LABEL } from './format'
 import { inTransition } from './nav'
 import { ActionControls } from './tasks'
 
@@ -487,7 +487,8 @@ export function RecapPanel({
                         .map((m) => (
                           <div key={m.id}>
                             <b>
-                              {sameAction(m, recap, point) ? '追加済み' : '同じ内容の議事録'}　{fmtTime(m.at)}
+                              {sameAction(m, recap, point) ? '追加済み' : '同じ内容の議事録'}
+                              {earlierMinute(session, m) ? '（編集前）' : ''}　{fmtTime(m.at)}
                             </b>
                             <ActionControls minute={m} task={tasks.find((t) => t.minuteId === m.id)} />
                           </div>
