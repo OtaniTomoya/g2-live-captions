@@ -6,6 +6,7 @@ import {
   anchorPoints,
   checkEvidence,
   designSchema,
+  EvidenceFailure,
   initialRecapSettings,
   planRecap,
   readJson,
@@ -84,7 +85,7 @@ export async function generateRecap(
       progress(++spent, total)
       await verify()
       failure = verifyPoints
-        ? '要約と発言の一致を確認できませんでした。'
+        ? 'AIの確認結果を読み取れませんでした。'
         : design
           ? 'テンプレートの案を読み取れませんでした。'
           : invalid
@@ -167,7 +168,10 @@ export async function generateRecap(
         style: request.style,
         incomplete,
         interrupted,
-        uncited,
+        uncited: uncited.map(({ from, to }) => ({
+          from: detail.segments[from - 1]!.at,
+          to: detail.segments[to - 1]!.at,
+        })),
         points: anchored,
         count: detail.segments.length,
         at: now(),
@@ -183,9 +187,11 @@ export async function generateRecap(
         : rejected
           ? LLM_EFFORT_UNSUPPORTED +
             '。再起動かデータの全削除までは、同じ設定なら指定を省きます。再度作成すると利用回数をさらに使います。'
-          : error instanceof LlmError && error.reason !== 'invalid'
-            ? LLM_FAILURE_MESSAGE[error.reason]
-            : failure
+          : error instanceof EvidenceFailure
+            ? error.message
+            : error instanceof LlmError && error.reason !== 'invalid'
+              ? LLM_FAILURE_MESSAGE[error.reason]
+              : failure
     return { message, spent }
   }
 }

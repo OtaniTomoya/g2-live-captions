@@ -18,7 +18,7 @@ import { acceptAction, sameAction, savePreferences, validTemplate } from '../rec
 import type { TaskRow } from '../tasks'
 import { evValue, Hint, Page, WarnCard } from './common'
 import { useData, useEnv } from './env'
-import { earlierMinute, fmtDateTime, fmtTime, recapLabels, SPEAKER_LABEL } from './format'
+import { earlierMinute, fmtDateTime, fmtTime, recapLabels, SPEAKER_LABEL, uncitedTimes } from './format'
 import { inTransition } from './nav'
 import { ActionControls } from './tasks'
 
@@ -456,9 +456,7 @@ export function RecapPanel({
             ）を使用。AIの解釈は引用元と照らし合わせてください。書き出しには要約と出典も含まれます。
           </Hint>
           {!!recap.uncited?.length && (
-            <WarnCard>
-              最終的な引用がない発言範囲（通し番号）　{recap.uncited.join('、')}。文字起こしも確認してください。
-            </WarnCard>
+            <WarnCard>最終的な引用がない時間帯　{uncitedTimes(recap.uncited)}。文字起こしも確認してください。</WarnCard>
           )}
           {(Object.keys(recapLabels) as (keyof typeof recapLabels)[]).map((kind) => {
             const items = recap.points.map((point, i) => ({ point, i })).filter(({ point }) => point.kind === kind)
@@ -488,7 +486,8 @@ export function RecapPanel({
                           <div key={m.id}>
                             <b>
                               {sameAction(m, recap, point) ? '追加済み' : '同じ内容の議事録'}
-                              {earlierMinute(session, m) ? '（編集前）' : ''}　{fmtTime(m.at)}
+                              {earlierMinute(session, m) ? '（編集前）' : ''}　{m.accepted ? '要約作成' : '記録'}{' '}
+                              {fmtTime(m.at)}
                             </b>
                             <ActionControls minute={m} task={tasks.find((t) => t.minuteId === m.id)} />
                           </div>

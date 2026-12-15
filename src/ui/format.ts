@@ -191,7 +191,10 @@ export const MINUTE_ANSWER_LABEL = 'A'
 export const MINUTE_UNANSWERED = '（未回答）'
 
 export const hasCueText = (cue: CueRow) => cue.text.trim().length > 0
-export const ORIGINAL_AI = '文字起こしの編集前に作成した項目があります。キューは編集前の内容です。'
+export const ORIGINAL_AI = '文字起こしの編集前に作成した項目があります。'
+export function uncitedTimes(ranges: NonNullable<Recap['uncited']>) {
+  return ranges.map((r) => fmtTime(r.from) + '〜' + fmtTime(r.to)).join('、')
+}
 export const earlierMinute = (s: SessionRow, m: MinuteLike) =>
   (m.accepted?.revision ?? 0) !== (s.transcriptRevision ?? 0)
 export const markedMinutes = <T extends MinuteLike>(s: SessionRow, minutes: readonly T[]) =>
@@ -311,7 +314,7 @@ function recapLines(recap: Recap, segments: readonly SegmentRow[]) {
     fmtDateTime(recap.at) + ' 作成',
     ...(recap.interrupted ? ['録音の中断があります。'] : []),
     ...(recap.incomplete ? [SAVE_INCOMPLETE_NOTICE] : []),
-    ...(recap.uncited?.length ? ['引用がない発言範囲（通し番号）　' + recap.uncited.join('、')] : []),
+    ...(recap.uncited?.length ? ['引用がない時間帯　' + uncitedTimes(recap.uncited)] : []),
     ...recap.points.flatMap((p) => [
       recapLabels[p.kind] + '　' + p.text,
       ...p.sources.map((s) => '　' + fmtTime(times.get(s.id)!) + ' 「' + s.quote + '」'),

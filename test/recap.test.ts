@@ -59,3 +59,23 @@ describe('saved recap', () => {
     expect(inputs.length).toBe(calls)
   })
 })
+it('accepts a single character only when the full turn consists of that character', () => {
+  expect(readPoints(result(1, '鍵'), { speech: [{ turn: 1, text: '鍵', speaker: 'self' }] })).toHaveLength(1)
+})
+it('keeps independent overview claims for separate source windows', async () => {
+  const windows = ['企画を相談', '会場を決定', '経費を確認'].map((text, i) => [{ text, speaker: 'self', turn: i + 1 }])
+  const points = await synthesize(windows, async (input) => {
+    if ('speech' in input) {
+      const t = input.speech[0]!
+      return JSON.stringify({
+        points: [{ kind: 'overview', text: t.text, sources: [{ turn: t.turn, quote: t.text }] }],
+      })
+    }
+    return JSON.stringify({
+      points: [
+        { kind: 'overview', text: '企画、会場と経費', sources: input.summaries.flatMap((group) => group[0]!.sources) },
+      ],
+    })
+  })
+  expect(points.map((p) => p.text)).toEqual(['企画を相談', '会場を決定', '経費を確認'])
+})

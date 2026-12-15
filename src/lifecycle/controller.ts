@@ -1708,7 +1708,7 @@ export class LifecycleController implements AppController {
   private async onLensInput(input: LensInput, list?: EvenHubEvent['listEvent']): Promise<void> {
     if (input.kind === 'lifecycle') {
       if (input.event === 'systemExit' || input.event === 'abnormalExit') {
-        this.generatingRecap?.abort()
+        if (input.event === 'systemExit') this.generatingRecap?.abort()
         this.cancelStarts()
       }
       if (input.event === 'systemExit') {

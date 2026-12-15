@@ -144,6 +144,7 @@ it('generates from the detail page, searches locally, exports, and invalidates e
   await click($('[data-testid=recap-generate]'))
   await vi.waitFor(() => expect(top().textContent).toContain('提出は木曜14時'))
   expect(top().textContent).toContain('「木曜の14時」')
+  expect(top().textContent).toContain('未編集')
   const recap = await db.recaps.get('s')
   const segments = await db.segments.toArray()
   expect(sessionText(saved, segments, [], [], false, recap)).toContain('提出は木曜14時')
@@ -225,7 +226,9 @@ it('shows a previously accepted action in place and distinguishes the edited ver
   await vi.waitFor(() => expect($('[data-testid=saved-recap]').textContent).toContain('完了'))
   expect($('[data-testid=saved-recap]').textContent).not.toContain('議事録のやることに追加')
   expect(top().textContent).not.toContain('編集前')
+  expect($('[data-testid=saved-recap]').textContent).toContain('要約作成')
   const minutes = await db.minutes.toArray()
+  expect(sessionText({ ...saved, transcriptRevision: 2 }, rows, [], minutes)).not.toContain('キューは編集前')
   for (const transcriptRevision of [1, 2]) {
     const s = { ...saved, transcriptRevision }
     await db.sessions.put(s)
@@ -435,7 +438,9 @@ it('keeps the published recap when a later verification fails', async () => {
   transport.replies.push(response, result(201, '次の話題'), response, support, unrelated)
   expect((await run()).ok).toBe(true)
   const prior = await db.recaps.get('s')
-  expect(prior?.uncited).toEqual(['200〜201'])
+  expect(prior?.uncited).toEqual([{ from: 11192, to: 11193 }])
+  const text = sessionText((await db.sessions.get('s'))!, await db.segments.toArray(), [], [], false, prior)
+  expect(text).toContain(fmtTime(11192) + '〜' + fmtTime(11193))
   transport.replies.push(
     response,
     result(201, '次の話題'),
@@ -517,3 +522,37 @@ it.each(['unrelated', 'uncited', 'duplicate', 'missing', 'out-of-range'])(
     expect(await db.recaps.count()).toBe(0)
   },
 )
+
+import { fmtTime } from '../src/ui/format'
+import { byText } from './helpers/ui'
+
+it('preserves a concurrent edit as a copy without overwriting the latest template', async () => {
+  const { db, env } = await harness()
+  const base = { id: 'x', version: 1, category: '自作', name: '講演会', guidance: '導入' }
+  await db.recapSettings.put({ id: 'preferences', version: 1, custom: [base], defaults: [] })
+  env.nav.push(<RecapPreferences />)
+  await vi.waitFor(() => expect(byText('編集', 'ion-button')).toBeTruthy())
+  await click(byText('編集', 'ion-button'))
+  await input($('[data-testid=template-guidance]'), '私の下書き')
+  await db.recapSettings.update('preferences', { version: 2, custom: [{ ...base, version: 2, guidance: '最新版' }] })
+  await vi.waitFor(() => expect(byText('別名で保存する準備')).toBeTruthy())
+  await click(byText('別名で保存する準備'))
+  await input($('[data-testid=template-name]'), '講演会の控え')
+  await click($('[data-testid=template-save]'))
+  await vi.waitFor(async () =>
+    expect((await db.recapSettings.get('preferences'))?.custom.map((t) => t.guidance)).toEqual([
+      '最新版',
+      '私の下書き',
+    ]),
+  )
+})
+it.each(['conflict', 'unrelated', 'malformed'])('distinguishes evidence failure %s', async (verdict) => {
+  const { transport, run } = await setup()
+  transport.replies.push(
+    response,
+    verdict === 'malformed' ? '{' : JSON.stringify({ verdicts: [{ point: 1, result: verdict }] }),
+  )
+  expect((await run()).message).toContain(
+    verdict === 'conflict' ? '食い違い' : verdict === 'unrelated' ? '根拠が不足' : '確認結果を読み取れません',
+  )
+})
