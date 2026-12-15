@@ -1,4 +1,5 @@
 import Dexie, { type EntityTable } from 'dexie'
+import { RECAP_MARK } from './cues/prompts'
 import type { AppDB, CueRow, MinuteRow, SegmentRow, SessionRow } from './db'
 
 type Source = Pick<
@@ -7,16 +8,28 @@ type Source = Pick<
 >
 export interface Passage {
   source: Source
+  gaps: number
   at: number
   label: string
   text: string
   kind: 'speech' | 'metadata' | 'summary' | 'minute' | 'hint'
   ids: number[]
   score: number
+  before?: string
+  after?: string
 }
 
-const normalize = (s: string) => s.normalize('NFKC').toLowerCase().replace(/\s+/gu, '')
-const skip = new Set('の は を で に て た が と いつ です ます か だっ 何 どこ 誰 について 教え ください'.split(' '))
+const normalize = (s: string) =>
+  s
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/\s+/gu, ' ')
+    .replace(/([ぁ-ヿ一-鿿]) (?=[ぁ-ヿ一-鿿])/gu, '$1')
+const summaryParts = (s: SessionRow) => s.state.summary.split(`\n${RECAP_MARK}\n`)
+
+const skip = new Set(
+  'の は を で に て た が と いつ です ます か だっ 何 どこ 誰 について 教え ください さん こと した する'.split(' '),
+)
 function matcher(query: string) {
   const q = query.normalize('NFKC').toLowerCase().trim()
   const phrase = normalize(q).replace(/[?。!]+$/u, '')
@@ -26,7 +39,7 @@ function matcher(query: string) {
     for (const part of new Intl.Segmenter('ja', { granularity: 'word' }).segment(q)) {
       if (part.isWordLike && !skip.has(part.segment)) {
         compound += part.segment
-        terms.add(part.segment)
+        if (part.segment.length > 1) terms.add(part.segment)
       } else {
         if (compound) terms.add(compound)
         compound = ''
@@ -34,12 +47,27 @@ function matcher(query: string) {
     }
     if (compound) terms.add(compound)
   }
-  const words = [...terms].filter((t) => t.length > 1 || /\d/u.test(t))
+  const words = [...terms]
+  function includes(text: string, term: string) {
+    if (!term) return false
+    let index = text.indexOf(term)
+    while (index >= 0) {
+      const before = text[index - 1] ?? ''
+      const after = text[index + term.length] ?? ''
+      if (
+        !(/[a-z0-9]/u.test(before) && /^[a-z0-9]/u.test(term)) &&
+        !(/[a-z0-9]/u.test(after) && /[a-z0-9]$/u.test(term))
+      )
+        return true
+      index = text.indexOf(term, index + 1)
+    }
+    return false
+  }
   return (value: string) => {
     const text = normalize(value)
-    if (phrase && text.includes(phrase)) return 1
+    if (includes(text, phrase)) return 1
     if (!words.length) return 0
-    const matches = words.filter((w) => text.includes(w)).length
+    const matches = words.filter((w) => includes(text, w)).length
     return (matches / words.length) * 0.95
   }
 }
@@ -64,6 +92,7 @@ async function* rows<T extends Entry>(table: EntityTable<T, 'id'>, sid: string, 
 const speaker = { self: '自分', other: '相手', unknown: '話者不明' }
 function adjacent(a: SegmentRow, b: SegmentRow, s: SessionRow) {
   return (
+    a.speaker !== 'unknown' &&
     a.speaker === b.speaker &&
     b.at - a.at <= 15000 &&
     !s.saveIncomplete &&
@@ -73,12 +102,14 @@ function adjacent(a: SegmentRow, b: SegmentRow, s: SessionRow) {
 
 export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
   const hits: Passage[] = []
+  let incomplete = false
   const trimmed = query.trim()
   if (!trimmed || Array.from(trimmed).length > 500) throw new RangeError()
   const score = matcher(trimmed)
   const check = async () => {
     signal.throwIfAborted()
     if (await db.deletion.get('all')) throw new Error('deleting')
+    signal.throwIfAborted()
   }
   await check()
   const last = await db.sessions.orderBy(':id').last()
@@ -94,6 +125,7 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
     for (const s of page) {
       signal.throwIfAborted()
       cursor = s.id
+      if (s.gaps.length || s.saveIncomplete || s.endMinutesLimited) incomplete = true
       const { id, modeId, modeName, title, endedAt, saveIncomplete, endMinutesLimited } = s
       const source: Source = {
         id,
@@ -104,9 +136,17 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
         ...(saveIncomplete ? { saveIncomplete } : {}),
         ...(endMinutesLimited ? { endMinutesLimited } : {}),
       }
-      function add(kind: Passage['kind'], label: string, at: number, text: string, ids: number[], rank = score(text)) {
+      function add(
+        kind: Passage['kind'],
+        label: string,
+        at: number,
+        text: string,
+        ids: number[],
+        rank = score(text),
+        context: Pick<Passage, 'before' | 'after'> = {},
+      ) {
         if (!rank) return
-        hits.push({ source, kind, label, at, text, ids, score: rank })
+        hits.push({ gaps: s.gaps.length, source, kind, label, at, text, ids, score: rank, ...context })
         hits.sort(
           (a, b) => b.score - a.score || Number(b.kind === 'speech') - Number(a.kind === 'speech') || b.at - a.at,
         )
@@ -120,28 +160,42 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
         [],
         Math.max(score(title ?? ''), score(modeName)),
       )
-      add('summary', 'AIの要約', s.startedAt, s.state.summary, [])
-      let previous: (SegmentRow & { id: number }) | undefined
-      let previousRank = 0
-      for await (const row of rows(db.segments, id, signal)) {
+      for (const [i, text] of summaryParts(s).entries())
+        add('summary', 'AIの要約（会話開始日時）', s.startedAt, text, [i])
+      type Final = SegmentRow & { id: number }
+      let before: Final | undefined
+      let previous: Final | undefined
+      let covered = false
+      function emit(row: Final, next?: Final) {
         const rank = score(row.text)
-        if (previous) {
-          const pair = previous.text + '\n' + row.text
-          const combined = adjacent(previous, row, s) ? score(pair) : 0
-          if (combined && combined >= Math.max(previousRank, rank) && (!rank || combined > rank)) {
-            add('speech', speaker[row.speaker], previous.at, pair, [previous.id, row.id], combined)
-          } else add('speech', speaker[previous.speaker], previous.at, previous.text, [previous.id], previousRank)
+        const pair = next ? `${row.text}\n${next.text}` : ''
+        const combined = next ? score(pair) : 0
+        if (next && combined > rank && combined > score(next.text)) {
+          add('speech', speaker[row.speaker], row.at, pair, [row.id, next.id], combined)
+          covered = true
+          return
         }
-        previous = row
-        previousRank = rank
+        if (rank && !covered) {
+          add('speech', speaker[row.speaker], row.at, row.text, [row.id], rank, {
+            ...(before ? { before: before.text } : {}),
+            ...(next ? { after: next.text } : {}),
+          })
+        }
+        covered = false
       }
-      if (previous) add('speech', speaker[previous.speaker], previous.at, previous.text, [previous.id], previousRank)
+      for await (const row of rows(db.segments, id, signal)) {
+        const linked = previous && adjacent(previous, row, s)
+        if (previous) emit(previous, linked ? row : undefined)
+        before = linked ? previous : undefined
+        previous = row
+      }
+      if (previous) emit(previous)
       for await (const m of rows(db.minutes, id, signal))
         add('minute', 'AIの議事録', m.at, [m.text, m.answer].filter(Boolean).join('\n'), [m.id])
       for await (const c of rows(db.cues, id, signal))
         add(
           'hint',
-          'AI生成 ・ ' + c.label,
+          `AI生成 ・ ${c.label}`,
           c.at,
           [c.trigger, c.text].filter(Boolean).join('\n'),
           [c.id],
@@ -150,24 +204,25 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
     }
   }
   await check()
-  return hits
+  return { hits, incomplete }
 }
 
 // Stored transcript, cue and minute rows are append-only until their session is deleted.
 // Watch just returned sessions, not another scan on every live checkpoint.
 export async function currentSources(db: AppDB, hits: Passage[]) {
-  if (await db.deletion.get('all')) return false
+  if (await db.deletion.get('all')) return null
   const ids = [...new Set(hits.map((h) => h.source.id))]
   const sessions = await db.sessions.bulkGet(ids)
-  return hits.every((h) => {
+  return hits.filter((h) => {
     const s = sessions[ids.indexOf(h.source.id)]
     return (
       s &&
+      s.gaps.length === h.gaps &&
       s.title === h.source.title &&
       s.endedAt === h.source.endedAt &&
       !!s.saveIncomplete === !!h.source.saveIncomplete &&
       !!s.endMinutesLimited === !!h.source.endMinutesLimited &&
-      (h.kind !== 'summary' || s.state.summary === h.text)
+      (h.kind !== 'summary' || summaryParts(s)[h.ids[0] ?? -1] === h.text)
     )
   })
 }

@@ -6,23 +6,31 @@ import { useEnv } from './env'
 
 type View = 'busy' | 'failed' | 'stale' | Passage[] | null
 export function HistoryPage({ open }: { open: (id: string) => void }) {
-  const { store } = useEnv()
+  const { store, nav } = useEnv()
   const zone = useLocalZone()
   const [query, setQuery] = useState('')
   const [view, setView] = useState<View>(null)
+  const [partial, setPartial] = useState(false)
+  const [changed, setChanged] = useState(false)
   const request = useRef<AbortController | null>(null)
   const cancel = () => {
     request.current?.abort()
     request.current = null
     setView(null)
+    setChanged(false)
+    setPartial(false)
   }
   useLayoutEffect(() => {
     function hide() {
       if (document.hidden) cancel()
     }
+    const off = nav.subscribe(() => {
+      if (nav.current() !== 'sessions') cancel()
+    })
     document.addEventListener('visibilitychange', hide)
     window.addEventListener('pagehide', cancel)
     return () => {
+      off()
       request.current?.abort()
       document.removeEventListener('visibilitychange', hide)
       window.removeEventListener('pagehide', cancel)
@@ -44,13 +52,17 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
     }
     setView('busy')
     try {
-      const hits = await lookup(store.db, query, signal)
+      const result = await lookup(store.db, query, signal)
+      let hits = result.hits
       if (!current()) return
       const sub = liveQuery(() => currentSources(store.db, hits)).subscribe({
-        next: (ok) => {
+        next: (valid) => {
           if (!current()) return
-          if (ok) setView(hits)
-          else stop('stale')
+          if (!valid || (!valid.length && hits.length)) return stop('stale')
+          if (valid.length !== hits.length) setChanged(true)
+          hits = valid
+          setPartial(result.incomplete)
+          setView(valid)
         },
         error: () => stop('failed'),
       })
@@ -77,7 +89,7 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
               setQuery(evValue(e))
             }}
             onKeyDown={(e: KeyboardEvent) => {
-              if (e.key === 'Enter' && !e.isComposing) void submit()
+              if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) void submit()
             }}
           />
         </ion-item>
@@ -101,7 +113,10 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
         </div>
       )}
       {view === 'failed' && <WarnCard>履歴を読み込めませんでした。もう一度お試しください。</WarnCard>}
-      {view === 'stale' && <WarnCard>記録が変更されました。もう一度検索してください。</WarnCard>}
+      {partial && Array.isArray(view) && <Hint>検索した会話には録音や保存、議事録に抜けがあるものが含まれます。</Hint>}
+      {(view === 'stale' || (changed && Array.isArray(view))) && (
+        <WarnCard>記録が変更されました。もう一度検索してください。</WarnCard>
+      )}
       {Array.isArray(view) &&
         (view.length === 0 ? (
           <div role="status" class="empty">
@@ -111,7 +126,7 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
           <>
             <Hint>関連度順に最大50件を表示します。日時は端末の時間帯です。新しい記録は再検索すると反映されます。</Hint>
             <ion-list inset={true} data-testid="history-results">
-              {view.map(({ source: s, label, at, text, kind, ids }) => (
+              {view.map(({ source: s, label, at, text, kind, ids, before, after, gaps }) => (
                 <ion-item
                   key={JSON.stringify([s.id, kind, ids])}
                   button={s.endedAt !== null}
@@ -126,8 +141,12 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
                       {new Date(at).toLocaleString('ja-JP', { timeZone: zone })} ・ {label}
                     </p>
                     {s.endedAt === null && <p>終了前の記録</p>}
-                    {(s.saveIncomplete || s.endMinutesLimited) && <p>記録に抜けがあります</p>}
+                    {s.saveIncomplete && <p>保存できなかった記録があります</p>}
+                    {s.endMinutesLimited && <p>議事録に抜けがあります</p>}
+                    {gaps > 0 && <p>録音の中断があります</p>}
+                    {before && <p>直前の発言 ・ {before}</p>}
                     <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{text}</div>
+                    {after && <p>直後の発言 ・ {after}</p>}
                   </ion-label>
                 </ion-item>
               ))}
