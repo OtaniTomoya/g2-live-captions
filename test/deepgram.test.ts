@@ -560,6 +560,25 @@ describe('language (translation build, SPEC §16.1)', () => {
     },
   )
 
+  it('accepts a word ending exactly at a fractional translation boundary but not beyond it or with mismatched formatting', async () => {
+    const sdk = fakeSdk()
+    const events: SttEvent[] = []
+    const engine = createDeepgramStt(rec(), (e) => events.push(e), sdk.factory, { preferWordStart: true })
+    await engine.start()
+    sdk.last.open()
+    engine.push(frame(16_000))
+    const start = Date.now() - 1000
+    const result = { final: true, start: 0.7, duration: 0.1 }
+    const word = { word: 'five', punctuated_word: '5', start: 0.75, end: 0.8 }
+    sdk.last.results('5', { ...result, words: [word] })
+    sdk.last.results('5', { ...result, words: [{ ...word, end: 0.8000004 }] })
+    sdk.last.results('5', { ...result, words: [{ ...word, end: 0.801 }] })
+    sdk.last.results('5', { ...result, words: [{ ...word, start: 0.8001, end: 0.8002 }] })
+    sdk.last.results('$5', { ...result, words: [word] })
+    expect(events.filter((e) => e.type === 'final').map((e) => e.startMs - start)).toEqual([750, 750, 700, 700, 700])
+    await engine.stop()
+  })
+
   it('language_hint only with multi on nova-3 and non-empty hints', () => {
     const multi = rec({ languageMode: 'multi' })
     expect(connectArgs(multi, { languageHints: ['ja', 'en'] }).language_hint).toEqual(['ja', 'en'])

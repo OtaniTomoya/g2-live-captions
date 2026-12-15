@@ -511,12 +511,14 @@ class DeepgramStt implements SttEngine {
     }
     if (groups.length <= 1) {
       const group = groups[0]
+      // The result end is start + duration, so allow half a millisecond of rounding at word ends.
+      const latestEnd = t1 + 0.0005
       const useWords =
         this.tuning.preferWordStart &&
         group &&
         group.t0 > t0 &&
         group.raw.length === words.length &&
-        words.every((w) => w.start >= group.t0 && w.end > w.start && w.end <= t1) &&
+        words.every((w) => w.start >= group.t0 && w.start < t1 && w.end > w.start && w.end <= latestEnd) &&
         joinWords(group.words) === text
       return [
         { text, speaker: group?.speaker ?? this.timeline.speakerOver(t0, t1), words, t0: useWords ? group.t0 : t0, t1 },
