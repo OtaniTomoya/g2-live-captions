@@ -8,7 +8,7 @@ import { AppDB, localDay, usageOn } from '../src/db'
 import { type LlmCall, LlmError, type LlmFailure, type LlmTransport } from '../src/llm/client'
 import { BUILTIN_MODES, CAPTIONS_ONLY, type Mode } from '../src/modes'
 import { STATUS_TEXT } from '../src/status'
-import { session } from './helpers/lifecycle'
+import { interruptedStream, session } from './helpers/lifecycle'
 
 type Reply = string | LlmError | Promise<string>
 
@@ -1103,6 +1103,21 @@ describe('quick actions (A4, A21)', () => {
     await settle()
     expect(of('action').at(-1)!.cue).toMatchObject({ label: '要約', streaming: false })
     expect((await db.cues.toArray())[0]).toMatchObject({ kind: 'summary', label: '要約' })
+  })
+
+  it.each(['chat', 'responses'] as const)('discards truncated %s actions and manual summaries', async (api) => {
+    const interrupted = interruptedStream(api)
+    t.stream = interrupted.stream
+    startEngine()
+    await engine.runAction({ label: '回答', prompt: '例' })
+    await engine.runSummary()
+    await settle()
+    expect(interrupted.calls()).toBe(2)
+    expect(of('action').filter((e) => e.cue.text === '途中')).toHaveLength(2)
+    expect(of('action').every((e) => e.cue.streaming)).toBe(true)
+    expect(of('actionFailed').map((e) => e.reason)).toEqual(['invalid', 'invalid'])
+    expect(await db.cues.count()).toBe(0)
+    expect(lastStatus()?.text).toBe(STATUS_TEXT.llmError)
   })
 
   it('failure → actionFailed + llmError warn, nothing saved', async () => {

@@ -161,6 +161,72 @@ describe('LLM transport', () => {
     expect(await t.stream(textCall, never(), () => {})).toBe('AB')
   })
 
+  it.each([
+    ...['length', ' MAX_TOKENS ', 'content_filter', 'tool_calls', 'error', 'insufficient_system_resource'].map(
+      (finish_reason) => ({ choices: [{ finish_reason, delta: {} }] }),
+    ),
+    { choices: [{ error: { message: 'private' } }] },
+    { choices: [{ delta: { refusal: 'private' }, finish_reason: 'stop' }] },
+    { choices: [{ delta: { function_call: {} } }] },
+    { choices: [{ delta: { tool_calls: [{}] } }] },
+    { type: 'response.incomplete' },
+    { type: 'response.content_part.added', part: { type: 'refusal' } },
+    { type: 'response.output_item.done', item: { type: 'function_call' } },
+    { type: 'response.completed', response: { output: [{ type: 'custom_tool_call' }] } },
+    { type: 'response.function_call_arguments.delta', delta: 'private' },
+    { type: 'response.custom_tool_call_input.done', input: 'private' },
+    { type: 'response.function_call_arguments.done', arguments: 'private' },
+    { type: 'response.custom_tool_call_input.delta', delta: 'private' },
+    { type: 'response.canceled' },
+    { choices: [{ finish_reason: 'cancelled' }] },
+    { choices: [{ finish_reason: 'canceled' }] },
+    { choices: [{ finish_reason: 'failed' }] },
+    { type: 'response.cancelled' },
+    { type: 'response.completed', response: { status: 'incomplete' } },
+    { type: 'response.completed', response: { incomplete_details: { reason: 'private' } } },
+    { type: 'response.completed', response: { error: { message: 'private' } } },
+    { type: 'response.completed', response: { output: [{ type: 'message', status: 'incomplete' }] } },
+    { type: 'response.completed', response: { output: [{ type: 'message', content: [{ type: 'refusal' }] }] } },
+    { type: 'response.output_item.done', item: { type: 'message', status: 'incomplete' } },
+    { type: 'response.output_item.done', item: { type: 'message', content: [{ type: 'refusal' }] } },
+    { type: 'response.content_part.done', part: { type: 'refusal' } },
+    { type: 'response.refusal.delta', delta: 'private' },
+    { type: 'response.refusal.done', refusal: 'private' },
+  ])('rejects explicit stream failures even after text (%j)', async (end) => {
+    const apiStyle = 'type' in end ? 'responses' : 'chat'
+    const part = apiStyle === 'chat' ? chunk('途中') : { type: 'response.output_text.delta', delta: '途中' }
+    const f = fakeFetch(() => sse([part, end, part]))
+    const t = createLlmTransport(() => settingsWith({ presetId: 'openai', apiStyle }), { fetch: f.fn })
+    const seen: string[] = []
+    const failure = await t.stream(textCall, never(), (x) => seen.push(x)).catch((e: unknown) => e)
+    expect(failure).toMatchObject({ reason: 'invalid' })
+    expect(JSON.stringify(failure)).not.toMatch(/途中|private/)
+    expect(seen).toEqual(['途中'])
+    expect(f.calls()).toBe(1)
+  })
+
+  it.each(['chat', 'responses'] as const)('accepts %s progress and valid terminal metadata', async (apiStyle) => {
+    const f = fakeFetch(() =>
+      sse(
+        apiStyle === 'chat'
+          ? [
+              chunk('A'),
+              { choices: [{ delta: { content: 'B', tool_calls: [] }, finish_reason: 'eos' }] },
+              { choices: [] },
+            ]
+          : [
+              { type: 'response.in_progress', response: { status: 'in_progress' } },
+              { type: 'response.output_item.added', item: { type: 'message', status: 'in_progress' } },
+              { type: 'response.output_text.delta', delta: 'AB' },
+              { type: 'response.output_item.done', item: { type: 'message', status: 'completed' } },
+              { type: 'response.completed', response: { status: 'completed', incomplete_details: null } },
+            ],
+      ),
+    )
+    const t = createLlmTransport(() => settingsWith({ presetId: 'openai', apiStyle }), { fetch: f.fn })
+    expect(await t.stream(textCall, never(), () => {})).toBe('AB')
+  })
+
   it('no key / non-whitelisted origin: nothing is sent', async () => {
     const f = fakeFetch(() => chatOk('x'))
     let s = settingsWith({ presetId: 'openai' }, '')

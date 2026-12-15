@@ -31,6 +31,7 @@ import {
   UnitBuilder,
   weight,
 } from '../src/translate/units'
+import { interruptedStream } from './helpers/lifecycle'
 
 describe('units', () => {
   it('weights, sentence ends, script heuristic, direction', () => {
@@ -612,6 +613,36 @@ describe('TranslationEngine', () => {
     expect(t.calls.map(({ call }) => call.user).at(-1)).toBe(translationUser('Next.', []))
     expect(used()).toBe(3)
     expect(statuses.at(-1)).toBeNull()
+  })
+
+  it.each(['chat', 'responses'] as const)('a truncated %s trial does not reset the 429 stop rule', async (api) => {
+    let now = 0
+    const { e, t, statuses, used } = engine({ now: () => now })
+    const interrupted = interruptedStream(api)
+    const stream = t.stream.bind(t)
+    t.replies = [new LlmError('rateLimit'), new LlmError('rateLimit')]
+    try {
+      e.enqueue(unit(1, 'First.'))
+      await settle()
+      now += 30_001
+      t.stream = interrupted.stream
+      e.enqueue(unit(2, 'Trial.'))
+      await vi.waitFor(() => expect(e.inFlightCount).toBe(0))
+      expect(interrupted.calls()).toBe(1)
+      expect(e.pairs.at(-1)).toMatchObject({ state: 'failed', translation: '', note: PAIR_NOTE.failed })
+      expect(statuses.at(-1)?.text).toBe(STATUS_TEXT.llmError)
+      t.stream = stream
+      e.enqueue(unit(3, 'Next.'))
+      await settle()
+      expect(t.calls.at(-1)?.call.user).toBe(translationUser('Next.', []))
+      now += 30_001
+      e.enqueue(unit(4, 'Later.'))
+      await settle()
+      expect(statuses.at(-1)?.text).toBe(STATUS_TEXT.llmQuotaTranslate)
+      expect(used()).toBe(3)
+    } finally {
+      e.stop()
+    }
   })
 
   it('stops on 402 or another 429 after the pause without spending any more calls', async () => {

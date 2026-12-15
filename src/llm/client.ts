@@ -248,6 +248,9 @@ const UNFINISHED_CHAT = new Set([
   'max_tokens',
   'max_output_tokens',
   'incomplete',
+  'cancelled',
+  'canceled',
+  'failed',
   'aborted',
   'insufficient_system_resource',
   'model_context_window_exceeded',
@@ -260,6 +263,19 @@ const UNFINISHED_CHAT = new Set([
   'function_call',
   'error',
 ])
+function unfinishedChat(
+  finish: unknown,
+  message?: { refusal?: unknown; function_call?: unknown; tool_calls?: unknown },
+) {
+  const calls = message?.tool_calls
+  return (
+    !!message?.refusal ||
+    message?.function_call != null ||
+    (calls != null && (!Array.isArray(calls) || calls.length > 0)) ||
+    (finish != null && (typeof finish !== 'string' || UNFINISHED_CHAT.has(finish.trim().toLowerCase())))
+  )
+}
+
 const unfinished = (status: unknown) => status != null && status !== 'completed'
 
 async function completionText(response: Response, style: LlmApiStyle, kind: LlmKind): Promise<string> {
@@ -282,13 +298,7 @@ async function completionText(response: Response, style: LlmApiStyle, kind: LlmK
     const choice = reply.data.choices[0]
     if (!choice) return ''
     const { message, finish_reason: finish } = choice
-    const calls = message.tool_calls
-    const incomplete =
-      choice.error != null ||
-      !!message.refusal ||
-      message.function_call != null ||
-      (calls != null && (!Array.isArray(calls) || calls.length > 0)) ||
-      (finish != null && (typeof finish !== 'string' || UNFINISHED_CHAT.has(finish.trim().toLowerCase())))
+    const incomplete = choice.error != null || unfinishedChat(finish, message)
     return checked(message.content ?? '', incomplete)
   }
   const reply = ResponseReply.safeParse(json)
@@ -313,6 +323,27 @@ async function completionText(response: Response, style: LlmApiStyle, kind: LlmK
     }
   }
   return checked(texts.join(''), incomplete)
+}
+
+// Include cancellation events from compatible endpoints outside the SDK's event union.
+const INTERRUPTED_EVENTS = new Set([
+  'response.incomplete',
+  'response.cancelled',
+  'response.canceled',
+  'response.refusal.delta',
+  'response.refusal.done',
+  'response.function_call_arguments.delta',
+  'response.function_call_arguments.done',
+  'response.custom_tool_call_input.delta',
+  'response.custom_tool_call_input.done',
+])
+
+function unfinishedOutput(item: OpenAI.Responses.ResponseOutputItem) {
+  return (
+    item?.type === 'function_call' ||
+    item?.type === 'custom_tool_call' ||
+    (item?.type === 'message' && (unfinished(item.status) || item.content?.some((part) => part.type === 'refusal')))
+  )
 }
 
 async function consume<T>(
@@ -436,6 +467,24 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
           (ev) => {
             if (ev.type === 'response.output_text.delta') return ev.delta
             if (ev.type === 'error' || ev.type === 'response.failed') throw new LlmError('server')
+            // Only terminal items have a final status. Added items can still be in progress.
+            if (
+              INTERRUPTED_EVENTS.has(ev.type) ||
+              ((ev.type === 'response.content_part.added' || ev.type === 'response.content_part.done') &&
+                ev.part?.type === 'refusal') ||
+              (ev.type === 'response.output_item.done' && unfinishedOutput(ev.item))
+            )
+              throw new LlmError('invalid')
+            if (ev.type === 'response.completed') {
+              const r = ev.response
+              if (
+                unfinished(r?.status) ||
+                r?.incomplete_details != null ||
+                r?.error != null ||
+                r?.output?.some(unfinishedOutput)
+              )
+                throw new LlmError('invalid')
+            }
             return ''
           },
           onText,
@@ -467,7 +516,20 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
         })
       }
       const stream = await send((x) => client.chat.completions.create({ ...body, ...x, stream: true }, reqOpts))
-      return await consume(stream, signal, (c) => c.choices[0]?.delta?.content ?? '', onText)
+      return await consume(
+        stream,
+        signal,
+        (c) => {
+          const choice = c.choices[0]
+          if (
+            choice &&
+            (('error' in choice && choice.error != null) || unfinishedChat(choice.finish_reason, choice.delta))
+          )
+            throw new LlmError('invalid')
+          return choice?.delta?.content ?? ''
+        },
+        onText,
+      )
     } catch (e) {
       throw classify(e, user, dl.signal)
     } finally {

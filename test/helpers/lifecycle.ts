@@ -5,13 +5,48 @@ import {
   type OsEventTypeList,
   StartUpPageCreateResult,
 } from '@evenrealities/even_hub_sdk'
-import type { SttRecord } from '../../src/config'
+import { newLlmRecord, parseSettings, type SttRecord } from '../../src/config'
 import type { SessionRow } from '../../src/db'
 import type { SessionBridge } from '../../src/lifecycle/controller'
-import { type LlmCall, LlmError, type LlmFailure, type LlmTransport } from '../../src/llm/client'
+import { createLlmTransport, type LlmCall, LlmError, type LlmFailure, type LlmTransport } from '../../src/llm/client'
 import type { PcmFrame, SttEngine, SttEvent, SttStatus } from '../../src/stt/types'
 
 /** Fakes for the lifecycle controller: bridge (lens + mic + events), STT engine, LLM transport. */
+
+/** Exercise the SDK and transport with a partial answer followed by explicit truncation. */
+export function interruptedStream(apiStyle: 'chat' | 'responses') {
+  const base = newLlmRecord('openai', 'test')
+  const record = {
+    ...base,
+    apiStyle,
+    model: 'test',
+    endpoint: { ...base.endpoint, apiKey: 'test-only', keyOrigin: new URL(base.endpoint.baseUrl).origin },
+  }
+  const settings = { ...parseSettings(''), activeLlmId: base.id, llmProviders: [record] }
+  const events =
+    apiStyle === 'chat'
+      ? [
+          { choices: [{ index: 0, delta: { content: '途中' }, finish_reason: null }] },
+          { choices: [{ index: 0, delta: {}, finish_reason: 'length' }] },
+        ]
+      : [
+          { type: 'response.output_text.delta', delta: '途中' },
+          {
+            type: 'response.incomplete',
+            response: { status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' } },
+          },
+        ]
+  let calls = 0
+  const { stream } = createLlmTransport(() => settings, {
+    fetch: async () => {
+      calls++
+      return new Response(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(''), {
+        headers: { 'content-type': 'text/event-stream' },
+      })
+    },
+  })
+  return { stream, calls: () => calls }
+}
 
 export const session = (id: string): SessionRow => ({
   id,

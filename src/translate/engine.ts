@@ -377,6 +377,7 @@ export class TranslationEngine {
     } catch (e) {
       if (gen !== this.gen || ctl.signal.aborted) return done()
       this.sent.delete(p)
+      p.translation = ''
       p.state = 'failed'
       p.note = PAIR_NOTE.failed
       this.failStreak++
