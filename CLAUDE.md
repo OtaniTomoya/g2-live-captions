@@ -63,6 +63,7 @@ module.
 - `test/` vitest (happy-dom per file for UI), `test/helpers/` fakes. `test/dependencies.test.ts` checks
   direct dependency pins against resolved versions. `app.json` Even Hub manifest
   (network whitelist).
+- `test/ui-session-filter.test.tsx` exercises the saved conversation filter with Ionic's real segment.
 - `test/ui-mode-nav.test.tsx` exercises mode editing with Ionic's real navigation stack.
 
 ## Commands

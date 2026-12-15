@@ -191,16 +191,27 @@ function SessionLibrary({
           />
         </ion-item>
       </ion-list>
-      <fieldset class="chips session-filters" aria-label="モードで絞り込み">
-        <button type="button" aria-pressed={active === null} data-testid="all-modes" onClick={() => setFilter(null)}>
+      <ion-segment
+        scrollable={true}
+        data-testid="mode-filter"
+        class="session-filters"
+        aria-label="モードで絞り込み"
+        value={active === null ? 'all' : `mode:${active}`}
+        onionChange={(e: Event) => {
+          const value = evValue(e)
+          if (value === 'all') setFilter(null)
+          else if (value.startsWith('mode:') && modes.has(value.slice(5))) setFilter(value.slice(5))
+        }}
+      >
+        <ion-segment-button value="all" data-testid="all-modes">
           すべて　{matches.length}件
-        </button>
+        </ion-segment-button>
         {Array.from(modes, ([id, label]) => (
-          <button type="button" key={id} data-filter={id} aria-pressed={active === id} onClick={() => setFilter(id)}>
+          <ion-segment-button key={id} value={`mode:${id}`} data-filter={id}>
             {label}　{counts.get(id) ?? 0}件
-          </button>
+          </ion-segment-button>
         ))}
-      </fieldset>
+      </ion-segment>
       {!visible.size ? (
         <div class="empty" role="status">
           条件に合う会話はありません。

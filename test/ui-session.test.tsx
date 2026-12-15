@@ -853,6 +853,15 @@ describe('session export (SPEC §11, Q14)', () => {
     }
   })
 
+  async function chooseMode(selector: string) {
+    const segment = $('ion-segment[data-testid=mode-filter]')
+    expect(segment.hasAttribute('scrollable')).toBe(true)
+    const value = $('ion-segment-button' + selector, segment).getAttribute('value')
+    segment.dispatchEvent(new CustomEvent('ionChange', { detail: { value } }))
+    await settle()
+    expect(segment.getAttribute('value')).toBe(value)
+  }
+
   it('groups by stable mode ID and searches the live and original labels, year and title', async () => {
     const h = await savedConversation()
     const [s] = await listSessions(h.db)
@@ -872,7 +881,7 @@ describe('session export (SPEC §11, Q14)', () => {
     expect($('[data-session=s1]')).toBeTruthy()
     expect($('[data-testid=all-modes]').textContent).toContain('1件')
     await search('会話')
-    await click($('[data-filter=conversation]'))
+    await chooseMode('[data-filter=conversation]')
     expect([...top().querySelectorAll('[data-session]')].map((el) => el.getAttribute('data-session'))).toEqual([
       's2',
       's1',
@@ -883,11 +892,14 @@ describe('session export (SPEC §11, Q14)', () => {
     await search('こんにちは')
     expect(top().querySelector('[data-session]')).toBeNull()
     await search(String(new Date(1000).getFullYear()))
-    await click($('[data-filter=gone]'))
+    await chooseMode('[data-testid=all-modes]')
+    expect(top().querySelectorAll('[data-session]')).toHaveLength(4)
+    await chooseMode('[data-filter=gone]')
+    expect(top().querySelectorAll('[data-session]')).toHaveLength(1)
     await h.store.deleteSession('s3')
     await settle()
     expect(top().querySelectorAll('[data-session]')).toHaveLength(3)
-    expect($('[data-testid=all-modes]').getAttribute('aria-pressed')).toBe('true')
+    expect($('ion-segment[data-testid=mode-filter]').getAttribute('value')).toBe('all')
   })
 
   it('does not overwrite a concurrent rename, a deleted or unfinished session, or pending erase', async () => {
@@ -987,12 +999,12 @@ describe('session export (SPEC §11, Q14)', () => {
     const h = await savedConversation()
     const [row] = await listSessions(h.db)
     if (!row) throw new Error('missing')
-    await click($('[data-filter=conversation]'))
+    await chooseMode('[data-filter=conversation]')
     await h.store.deleteSession(row.id)
     await vi.waitFor(() => expect($('[data-testid=sessions-empty]')).toBeTruthy())
     await h.db.sessions.add({ ...row, id: 'next' })
     await h.store.refreshSessions()
-    await vi.waitFor(() => expect($('[data-testid=all-modes]').getAttribute('aria-pressed')).toBe('true'))
+    await vi.waitFor(() => expect($('ion-segment[data-testid=mode-filter]').getAttribute('value')).toBe('all'))
   })
   it('rebuilds session dates and search on a time zone change', async () => {
     const original = Intl.DateTimeFormat().resolvedOptions()
@@ -1020,13 +1032,15 @@ describe('session export (SPEC §11, Q14)', () => {
   it('retains search and mode selection when a refresh needs a retry', async () => {
     const h = await savedConversation()
     await input($('[data-testid=session-search]'), '一致しない名前')
-    await click($('[data-filter=conversation]'))
+    await chooseMode('[data-filter=conversation]')
     const list = vi.spyOn(storage, 'listSessions').mockRejectedValueOnce(new Error('offline'))
     try {
       await h.store.refreshSessions()
       await settle()
       await click($('[data-testid=sessions-retry]'))
-      await vi.waitFor(() => expect($('[data-filter=conversation]').getAttribute('aria-pressed')).toBe('true'))
+      await vi.waitFor(() =>
+        expect($('ion-segment[data-testid=mode-filter]').getAttribute('value')).toBe('mode:conversation'),
+      )
       expect(top().textContent).toContain('条件に合う会話はありません')
     } finally {
       list.mockRestore()
