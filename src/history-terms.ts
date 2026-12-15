@@ -16,7 +16,11 @@ export const termsInstruction = `日本語の履歴検索のための語だけ�
 anchors は質問中の人名（敬称込み）、案件、識別子など、全て一致すべき具体的な語をそのまま1〜6個。助詞、一般的な動詞、疑問語だけを使わず、絞れない場合は空配列。
 expressions は1つ以上一致すればよい表現を最大16個。元の表現、言い換え、暗黙の引き受け、後日の訂正・保留・撤回の言い方も含めてください。必要なければ空配列。各語64文字以内。例「風鈴展の原稿の納期は？」なら {"anchors":["風鈴展","原稿"],"expressions":["納期","締め切り","締切","までに","変更","延期","保留"]}。「森さんに何を約束した？」なら森さんを必須にし、お送りします、担当します、見直し、取り消し等も探す。依頼への短い応答が必要な場合は依頼の言い方も探す。`
 
-const normalized = (s: string) => s.normalize('NFKC').toLowerCase()
+const normalized = (s: string) =>
+  s
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[ \t]+(?=さん|様|君|氏|ちゃん|先生)/gu, '')
 const generic = new Set(
   'か は を に の が と で て た だ 何 どれ これ それ こと ある いる い し な っ さん 様 いつ です ます どこ 誰 なに について 教え ください こと した する どう 何を 何が 何か'.split(
     ' ',
@@ -50,12 +54,16 @@ export function historyMatcher(question: string, terms: HistoryTerms) {
       required.push(previous + part.segment)
     previous = part.isWordLike ? part.segment : ''
   }
-  for (const id of q.match(/[a-z0-9]+(?:[-_][a-z0-9]+)*/gu) ?? [])
-    if (/[a-z]/u.test(id) && /[0-9]/u.test(id)) required.push(id)
+  const identifiers = (s: string) => s.match(/[a-z0-9]+(?:[-_][a-z0-9]+)*/gu) ?? []
+  const codes = identifiers(q).filter((id) => /[a-z]/u.test(id) && /[0-9]/u.test(id))
   const related = expressions.map(normalized)
   return (value: string, reply?: string) => {
     const text = normalized(value)
     if (!required.every((a) => text.includes(a))) return false
+    if (codes.length) {
+      const actual = new Set(identifiers(text))
+      if (!codes.every((id) => actual.has(id))) return false
+    }
     const response = normalized(reply ?? '')
     return (
       required.every(boundaries(text)) &&

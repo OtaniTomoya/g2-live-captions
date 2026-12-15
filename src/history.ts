@@ -325,8 +325,12 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal, term
           collect(withAfter, row.id)
         }
         withAfter = undefined
-        if (covered && following) covered.following = following
-        const rank = following && matches?.(row.text, following.text) ? 1 : score(row.text, true)
+        if (covered && following) {
+          covered.following = following
+          if (matches?.(covered.text, following.text)) covered.score = 1
+        }
+        const request = before ? before.text + '\n' + row.text : row.text
+        const rank = following && matches?.(request, following.text) ? 1 : score(row.text, true)
         const pair = next ? `${row.text}\n${next.text}` : ''
         const combined = next ? score(pair, true) : 0
         if (
