@@ -63,6 +63,7 @@ module.
 - `test/` vitest (happy-dom per file for UI), `test/helpers/` fakes. `test/dependencies.test.ts` checks
   direct dependency pins against resolved versions. `app.json` Even Hub manifest
   (network whitelist).
+- `test/ui-mode-nav.test.tsx` exercises mode editing with Ionic's real navigation stack.
 
 ## Commands
 - `npm ci` install. `npm run dev` Vite dev server. Phone-less demo only at `?demo=1` in dev (memory settings, no key entry).

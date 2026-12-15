@@ -10,6 +10,8 @@ import { type Env, mountPage, type Nav, type Tab, unmountPage } from './env'
 interface IonNavLike extends HTMLElement {
   push?(el: HTMLElement): Promise<boolean>
   pop?(): Promise<boolean>
+  getPrevious?(): ReturnType<HTMLIonNavElement['getPrevious']>
+  popTo?: HTMLIonNavElement['popTo']
   popToRoot?(): Promise<boolean>
   setRoot?(el: HTMLElement): Promise<boolean>
 }
@@ -93,10 +95,20 @@ export function createTabNav(getEnv: () => Env): TabNav {
         fallbackShow(entry)
       }
     },
-    pop() {
-      const entry = navs.get(tab)
+    pop(page) {
+      const entry = page === undefined ? navs.get(tab) : [...navs.values()].find((n) => n.pages.at(-1) === page)
       if (!entry || entry.pages.length <= 1) return
-      if (typeof entry.el.pop === 'function') void entry.el.pop()
+      const nav = entry.el
+      if (page && nav.getPrevious && nav.popTo) {
+        // Target the preceding view even if a Back gesture reaches it first.
+        void nav
+          .getPrevious()
+          .then((previous) => {
+            if (previous && previous.element === entry.pages.at(-2) && entry.pages.at(-1) === page && page.isConnected)
+              return nav.popTo?.(previous)
+          })
+          .catch(() => undefined)
+      } else if (typeof nav.pop === 'function') void nav.pop()
       else {
         const p = entry.pages.pop()
         if (p) {

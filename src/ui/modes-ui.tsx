@@ -1,4 +1,4 @@
-import { useState } from 'preact/hooks'
+import { useRef, useState } from 'preact/hooks'
 import {
   CUE_LABEL,
   CUE_TYPES,
@@ -10,8 +10,9 @@ import {
   QUICK_ACTION_MAX,
   type QuickAction,
 } from '../modes'
-import { evChecked, evValue, Hint, invalid, Page } from './common'
-import { errorText, useData, useEnv } from './env'
+import { evChecked, evValue, Hint, invalid, Page, WarnCard } from './common'
+import { useData, useEnv } from './env'
+import { ActionsChanged, actionsChanged, DeletedMode, ExpiredScreen, editedMode, type ModeEdits } from './store'
 
 /** 設定 > モード (SPEC §7, I-092). Built-ins: only 保存しない is editable; 複製 for more. */
 
@@ -39,6 +40,40 @@ const LANGS: readonly { value: string; label: string }[] = [
 const RECAP: readonly number[] = [0, 5, 10, 15, 20, 30, 60]
 
 const newId = (p: string) => `${p}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
+
+const MODE_FAILURE = {
+  save: 'モードを保存できませんでした。もう一度お試しください。',
+  delete: 'モードを削除できませんでした。もう一度お試しください。',
+  reorder: 'モードの並び順を保存できませんでした。もう一度並べ替えてください。',
+}
+
+function useModeChange() {
+  const { overlays } = useEnv()
+  const pending = useRef(false)
+  const [busy, setBusy] = useState(false)
+  const run = async (operation: keyof typeof MODE_FAILURE, task: () => Promise<void>) => {
+    if (pending.current) return
+    pending.current = true
+    setBusy(true)
+    try {
+      await task()
+    } catch (e) {
+      const message =
+        e instanceof ExpiredScreen
+          ? ExpiredScreen.text
+          : e instanceof DeletedMode
+            ? 'このモードは削除されました。'
+            : e instanceof ActionsChanged
+              ? 'クイック操作が変更されました。下書きは保存していません。'
+              : MODE_FAILURE[operation]
+      overlays.toast(message, 'danger')
+    } finally {
+      pending.current = false
+      setBusy(false)
+    }
+  }
+  return { busy, run }
+}
 
 /** zod issues → field path string ("name", "quickActions.0.label", …) → ja message. */
 export function modeIssues(m: Mode): Map<string, string> {
@@ -70,6 +105,8 @@ export function modeIssues(m: Mode): Map<string, string> {
 export function ModesPage() {
   const env = useEnv()
   const { modes } = useData()
+  const drag = useRef<string[] | null>(null)
+  const { busy, run } = useModeChange()
   const add = () => {
     const order = Math.max(-1, ...modes.map((m) => m.order)) + 1
     env.nav.push(<ModeEditorPage draft={newCustomMode(newId('mode'), order)} />)
@@ -86,22 +123,23 @@ export function ModesPage() {
     >
       <ion-list inset={true}>
         <ion-reorder-group
-          disabled={false}
+          disabled={busy}
           data-testid="mode-reorder"
-          onionReorderEnd={async (e: Event) => {
+          onionReorderStart={() => {
+            drag.current = modes.map((m) => m.id)
+          }}
+          onionReorderEnd={(e: Event) => {
             const detail = (e as CustomEvent<{ from: number; to: number; complete: (x?: unknown) => unknown }>).detail
+            const before = drag.current ?? modes.map((m) => m.id)
+            drag.current = null
             // Revert Ionic's DOM move; Preact re-renders the list in the stored order.
             detail.complete(false)
             if (detail.from === detail.to) return
-            const ids = modes.map((m) => m.id)
+            const ids = [...before]
             const [moved] = ids.splice(detail.from, 1)
             if (moved === undefined) return
             ids.splice(detail.to, 0, moved)
-            try {
-              await env.store.reorderModes(ids)
-            } catch (err) {
-              env.overlays.toast(errorText(err, env), 'danger')
-            }
+            void run('reorder', () => env.store.reorderModes(ids, before))
           }}
         >
           {modes.map((m) => (
@@ -135,54 +173,58 @@ export function ModesPage() {
 export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mode }) {
   const env = useEnv()
   const { modes } = useData()
-  const stored = modeId ? modes.find((m) => m.id === modeId) : undefined
-  const base = stored ?? draft
-  const [m, setM] = useState<Mode | null>(base ? structuredClone(base) : null)
-  const [saving, setSaving] = useState(false)
-  if (!m || !base)
+  const [savedId, setSavedId] = useState(modeId)
+  const stored = savedId ? modes.find((m) => m.id === savedId) : undefined
+  const base = savedId ? stored : draft
+  const [edits, setEdits] = useState<ModeEdits>({})
+  const { busy, run } = useModeChange()
+  if (!base)
     return (
       <Page title="モード" back={true}>
         <div class="empty">このモードは削除されました。</div>
       </Page>
     )
+  const m = editedMode(base, edits)
+  const conflict = actionsChanged(base, edits)
   const ro = m.builtin
   const issues = modeIssues(m)
   const dirty = !stored || JSON.stringify(m) !== JSON.stringify(stored)
-  const set = <K extends keyof Mode>(k: K, v: Mode[K]) => setM((x) => (x ? { ...x, [k]: v } : x))
+  const set = <K extends keyof ModeEdits>(k: K, v: ModeEdits[K]) => setEdits((x) => ({ ...x, [k]: v }))
+  const setActions = (after: QuickAction[]) =>
+    set('quickActions', { before: edits.quickActions?.before ?? base.quickActions, after })
   const setQa = (i: number, patch: Partial<QuickAction>) =>
-    set(
-      'quickActions',
-      m.quickActions.map((q, j) => (j === i ? { ...q, ...patch } : q)),
-    )
+    setActions(m.quickActions.map((q, j) => (j === i ? { ...q, ...patch } : q)))
 
-  const save = async () => {
-    setSaving(true)
-    try {
-      await env.store.saveMode(ModeSchema.parse(m))
+  const save = (e: Event) => {
+    const page = (e.currentTarget as HTMLElement).closest('.ion-page')
+    void run('save', async () => {
+      await env.store.saveMode(ModeSchema.parse(m), stored ? edits : undefined)
+      setSavedId(m.id)
+      setEdits({})
       env.overlays.toast('保存しました', 'success')
-      if (!stored) env.nav.pop()
-    } catch (e) {
-      env.overlays.toast(errorText(e, env), 'danger')
-    } finally {
-      setSaving(false)
-    }
+      if (!stored) env.nav.pop(page)
+    })
   }
 
-  const del = async () => {
-    const ok = await env.overlays.confirm({
-      header: 'このモードを削除しますか',
-      message: 'これまでの会話は残ります。',
-      confirm: '削除',
-      destructive: true,
+  const del = (e: Event) => {
+    const page = (e.currentTarget as HTMLElement).closest('.ion-page')
+    void run('delete', async () => {
+      const ok = await env.overlays.confirm({
+        header: 'このモードを削除しますか',
+        message: 'これまでの会話は残ります。',
+        confirm: '削除',
+        destructive: true,
+      })
+      if (!ok) return
+      const result = await env.store.deleteMode(m.id)
+      env.nav.pop(page)
+      if (result === 'selectionFailed') {
+        env.overlays.toast(
+          'モードは削除しました。開始時のモードを保存できませんでした。アプリを開き直してください。',
+          'danger',
+        )
+      } else env.overlays.toast('削除しました')
     })
-    if (!ok) return
-    try {
-      await env.store.deleteMode(m.id)
-      env.nav.pop()
-      env.overlays.toast('削除しました')
-    } catch (e) {
-      env.overlays.toast(errorText(e, env), 'danger')
-    }
   }
 
   const duplicate = () => {
@@ -209,12 +251,36 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
       title={stored ? m.name || 'モード' : '新しいモード'}
       back={true}
       end={
-        <ion-button strong={true} disabled={issues.size > 0 || !dirty || saving} onClick={save} data-testid="save-mode">
+        <ion-button
+          strong={true}
+          disabled={issues.size > 0 || !dirty || busy || conflict}
+          onClick={save}
+          data-testid="save-mode"
+        >
           保存
         </ion-button>
       }
     >
       {ro ? <Hint>標準のモードは「保存しない」だけ変更できます。ほかを変えるときは複製してください。</Hint> : null}
+      {conflict && !busy ? (
+        <WarnCard
+          action={
+            <ion-button
+              size="small"
+              fill="clear"
+              data-testid="reload-actions"
+              onClick={() => {
+                const { quickActions, ...rest } = edits
+                setEdits(rest)
+              }}
+            >
+              クイック操作の下書きを破棄
+            </ion-button>
+          }
+        >
+          編集中にクイック操作が更新されました。クイック操作の下書きだけを破棄すると、保存済みの内容から編集し直せます。
+        </WarnCard>
+      ) : null}
       <ion-list inset={true}>
         <ion-item>
           <ion-input
@@ -223,7 +289,7 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
             value={m.name}
             maxlength={MODE_NAME_MAX}
             counter={!ro}
-            disabled={ro}
+            disabled={ro || busy}
             ref={invalid(err('name'))}
             errorText={err('name')}
             data-field="name"
@@ -237,7 +303,7 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
             placeholder="例: 仕事"
             value={m.category}
             maxlength={MODE_NAME_MAX}
-            disabled={ro}
+            disabled={ro || busy}
             ref={invalid(err('category'))}
             errorText={err('category')}
             data-field="category"
@@ -252,7 +318,7 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
             autoGrow={true}
             value={m.purpose}
             maxlength={300}
-            disabled={ro}
+            disabled={ro || busy}
             ref={invalid(err('purpose'))}
             errorText={err('purpose')}
             data-field="purpose"
@@ -268,9 +334,9 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
           <ion-item key={t}>
             <ion-toggle
               checked={m.cueTypes[t]}
-              disabled={ro}
+              disabled={ro || busy}
               data-cue={t}
-              onionChange={(e: Event) => set('cueTypes', { ...m.cueTypes, [t]: evChecked(e) })}
+              onionChange={(e: Event) => set('cueTypes', { ...edits.cueTypes, [t]: evChecked(e) })}
             >
               <ion-label>
                 {CUE_LABEL[t]}
@@ -284,7 +350,7 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
         <ion-item>
           <ion-toggle
             checked={m.silencePrompt}
-            disabled={ro}
+            disabled={ro || busy}
             data-field="silencePrompt"
             onionChange={(e: Event) => set('silencePrompt', evChecked(e))}
           >
@@ -299,7 +365,7 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
             label="まとめの間隔"
             interface="popover"
             value={m.recapIntervalMin}
-            disabled={ro}
+            disabled={ro || busy}
             data-field="recapIntervalMin"
             onionChange={(e: Event) => set('recapIntervalMin', Number(evValue(e)))}
           >
@@ -315,7 +381,7 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
             label="ヒントの言語"
             interface="popover"
             value={m.outputLanguage}
-            disabled={ro}
+            disabled={ro || busy}
             data-field="outputLanguage"
             onionChange={(e: Event) => set('outputLanguage', evValue(e))}
           >
@@ -330,7 +396,12 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
           </ion-select>
         </ion-item>
         <ion-item>
-          <ion-toggle checked={m.noSave} data-field="noSave" onionChange={(e: Event) => set('noSave', evChecked(e))}>
+          <ion-toggle
+            disabled={busy}
+            checked={m.noSave}
+            data-field="noSave"
+            onionChange={(e: Event) => set('noSave', evChecked(e))}
+          >
             <ion-label>
               保存しない
               <p>ヒントは出しますが、会話は記録しません</p>
@@ -349,7 +420,7 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
                 label="ラベル"
                 value={q.label}
                 maxlength={8}
-                disabled={ro}
+                disabled={ro || busy}
                 ref={invalid(err(`quickActions.${i}.label`))}
                 errorText={err(`quickActions.${i}.label`)}
                 data-field={`qa-label-${i}`}
@@ -361,13 +432,9 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
                   fill="clear"
                   color="danger"
                   aria-label="削除"
+                  disabled={busy}
                   data-testid={`qa-remove-${i}`}
-                  onClick={() =>
-                    set(
-                      'quickActions',
-                      m.quickActions.filter((_, j) => j !== i),
-                    )
-                  }
+                  onClick={() => setActions(m.quickActions.filter((_, j) => j !== i))}
                 >
                   <ion-icon slot="icon-only" name="trash-outline" />
                 </ion-button>
@@ -380,7 +447,7 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
                 autoGrow={true}
                 value={q.prompt}
                 maxlength={500}
-                disabled={ro}
+                disabled={ro || busy}
                 ref={invalid(err(`quickActions.${i}.prompt`))}
                 errorText={err(`quickActions.${i}.prompt`)}
                 data-field={`qa-prompt-${i}`}
@@ -392,12 +459,12 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
         {ro ? null : (
           <ion-item
             button={m.quickActions.length < QUICK_ACTION_MAX}
-            disabled={m.quickActions.length >= QUICK_ACTION_MAX}
+            disabled={busy || m.quickActions.length >= QUICK_ACTION_MAX}
             detail={false}
             data-testid="qa-add"
             onClick={() =>
               m.quickActions.length < QUICK_ACTION_MAX &&
-              set('quickActions', [...m.quickActions, { id: newId('qa'), label: '', prompt: '' }])
+              setActions([...m.quickActions, { id: newId('qa'), label: '', prompt: '' }])
             }
           >
             <ion-icon slot="start" name="add-outline" color="primary" />
@@ -407,11 +474,11 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
       </ion-list>
       {stored ? (
         <ion-list inset={true}>
-          <ion-item button={true} detail={false} onClick={duplicate} data-testid="duplicate-mode">
+          <ion-item button={true} disabled={busy} detail={false} onClick={duplicate} data-testid="duplicate-mode">
             <ion-label color="primary">複製して新しいモードを作る</ion-label>
           </ion-item>
           {ro ? null : (
-            <ion-item button={true} detail={false} onClick={del} data-testid="delete-mode">
+            <ion-item button={true} disabled={busy} detail={false} onClick={del} data-testid="delete-mode">
               <ion-label color="danger">このモードを削除</ion-label>
             </ion-item>
           )}

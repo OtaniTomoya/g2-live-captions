@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import 'fake-indexeddb/auto'
+import { options } from 'preact'
 import { describe, expect, it, vi } from 'vitest'
 import { activeLlm, type LlmRecord, putRecord, SETTINGS_STORAGE_KEY } from '../src/config'
 import {
@@ -17,6 +18,7 @@ import { LLM_EFFORT_UNSUPPORTED } from '../src/llm/check'
 import { BUILTIN_MODES, newCustomMode } from '../src/modes'
 import { NOT_WHITELISTED_MESSAGE } from '../src/providers'
 import { REFUSAL } from '../src/status'
+import { openStartSheet } from '../src/ui/home'
 import { capError } from '../src/ui/settings'
 import { AppStore, finishDeletion } from '../src/ui/store'
 import {
@@ -323,6 +325,483 @@ describe('設定 > モード', () => {
     await click($('[data-testid="nav-modes"]'))
     return h
   }
+
+  const reordering = (complete: (apply: boolean) => void) =>
+    ion($('[data-testid="mode-reorder"]'), 'ionReorderEnd', { from: 0, to: 2, complete })
+
+  it.each(['write', 'refresh'] as const)('keeps the draft on a mode save %s failure and retries once', async (at) => {
+    const h = await openModes()
+    await click($('[data-testid="add-mode"]'))
+    await input($('[data-field="name"]'), '練習')
+    const error = new DOMException('private-example', 'QuotaExceededError')
+    if (at === 'write') vi.spyOn(h.db.modes, 'put').mockRejectedValueOnce(error)
+    else vi.spyOn(h.db.modes, 'count').mockRejectedValueOnce(error)
+    const save = () => click($('[data-testid="save-mode"]'))
+    await save()
+    await vi.waitFor(() => expect(h.overlays.toasts).toHaveLength(1))
+    expect.soft(h.overlays.toasts[0]).toEqual({
+      tone: 'danger',
+      message: 'モードを保存できませんでした。もう一度お試しください。',
+    })
+    expect(h.store.get().modes).toEqual(BUILTIN_MODES)
+    expect(await h.db.modes.count()).toBe(BUILTIN_MODES.length)
+    expect(disabled($('[data-testid="save-mode"]'))).toBe(false)
+    await save()
+    await vi.waitFor(() => expect($('[data-testid="add-mode"]')).toBeTruthy())
+    expect(h.store.get().modes.at(-1)?.name).toBe('練習')
+    expect(await h.db.modes.count()).toBe(BUILTIN_MODES.length + 1)
+  })
+
+  async function customEditor(active = false) {
+    const h = await openModes()
+    await h.store.saveMode(newCustomMode('custom', 10))
+    if (active) await h.store.update((s) => ({ ...s, activeModeId: 'custom' }))
+    await vi.waitFor(() => expect($('[data-mode="custom"]')).toBeTruthy())
+    await click($('[data-mode="custom"]'))
+    return h
+  }
+
+  it.each(['write', 'refresh'] as const)('keeps a mode on delete %s failure, then allows deletion', async (at) => {
+    const h = await customEditor(true)
+    const error = new Error('内部情報 private-example', { cause: 'internal' })
+    if (at === 'write') vi.spyOn(h.db.modes, 'delete').mockRejectedValueOnce(error)
+    else vi.spyOn(h.db.modes, 'count').mockRejectedValueOnce(error)
+    const del = () => click($('[data-testid="delete-mode"]'))
+    await del()
+    await vi.waitFor(() => expect(h.overlays.toasts).toHaveLength(1))
+    expect.soft(h.overlays.toasts[0]).toEqual({
+      tone: 'danger',
+      message: 'モードを削除できませんでした。もう一度お試しください。',
+    })
+    expect(h.store.get().settings.activeModeId).toBe('custom')
+    expect(h.store.get().modes.at(-1)?.id).toBe('custom')
+    expect(await h.db.modes.get('custom')).toBeDefined()
+    await del()
+    await vi.waitFor(() => expect($('[data-testid="add-mode"]')).toBeTruthy())
+    expect(await h.db.modes.get('custom')).toBeUndefined()
+    expect(h.store.get().settings.activeModeId).toBe(BUILTIN_MODES[0]!.id)
+    expect(h.overlays.toasts.at(-1)?.message).toBe('削除しました')
+  })
+
+  it.each(['write', 'refresh'] as const)('rolls back a mode reorder %s failure and retries', async (at) => {
+    const h = await openModes()
+    const complete = vi.fn()
+    const error = 'private reorder details'
+    if (at === 'write') {
+      const update = h.db.modes.update.bind(h.db.modes)
+      vi.spyOn(h.db.modes, 'update').mockImplementationOnce(update).mockRejectedValueOnce(error)
+    } else vi.spyOn(h.db.modes, 'count').mockRejectedValueOnce(error)
+    await reordering(complete)
+    await vi.waitFor(() => expect(h.overlays.toasts).toHaveLength(1))
+    expect(complete).toHaveBeenCalledWith(false)
+    expect.soft(h.overlays.toasts[0]).toEqual({
+      tone: 'danger',
+      message: 'モードの並び順を保存できませんでした。もう一度並べ替えてください。',
+    })
+    expect(h.store.get().modes).toEqual(BUILTIN_MODES)
+    expect(await h.db.modes.orderBy('order').toArray()).toEqual(BUILTIN_MODES)
+    await reordering(complete)
+    await vi.waitFor(() => expect(h.store.get().modes[2]?.id).toBe(BUILTIN_MODES[0]!.id))
+    expect(await h.db.modes.orderBy('order').toArray()).toEqual(h.store.get().modes)
+  })
+
+  it.each(['false', 'throw'] as const)(
+    'distinguishes a committed deletion from a failed selection save (%s)',
+    async (failure) => {
+      const h = await customEditor(true)
+      const write = vi.spyOn(h.kv, 'set')
+      if (failure === 'false') write.mockResolvedValueOnce(false)
+      else write.mockRejectedValueOnce(new Error('private bridge details'))
+      await click($('[data-testid="delete-mode"]'))
+      await vi.waitFor(() => expect(h.overlays.toasts).toHaveLength(1))
+      expect(h.overlays.toasts[0]).toEqual({
+        tone: 'danger',
+        message: 'モードは削除しました。開始時のモードを保存できませんでした。アプリを開き直してください。',
+      })
+      expect($('[data-testid="add-mode"]')).toBeTruthy()
+      expect(top().querySelector('[data-mode="custom"]')).toBeNull()
+      expect(await h.db.modes.get('custom')).toBeUndefined()
+      h.env.nav.selectTab('home')
+      await vi.waitFor(() => expect($('.lens-mode').textContent).toBe(BUILTIN_MODES[0]!.name))
+      expect(JSON.parse(h.kv.data[SETTINGS_STORAGE_KEY]!).activeModeId).toBe('custom')
+      const reopened = await AppStore.open(h.kv, h.db)
+      expect(reopened.get().modes).toEqual(BUILTIN_MODES)
+      expect(write).toHaveBeenCalledOnce()
+    },
+  )
+
+  it('uses the visible default at Start after reopening with a missing saved selection', async () => {
+    const h = await harness(configured({ activeModeId: 'removed' }))
+    expect($('.lens-mode').textContent).toBe(BUILTIN_MODES[0]!.name)
+    await click($('[data-testid="home-start"]'))
+    expect($('[data-testid="start-modes"]').getAttribute('value')).toBe(BUILTIN_MODES[0]!.id)
+    await click($('[data-testid="start-go"]'))
+    expect(h.controller.calls[0]?.args[0]).toMatchObject({ modeId: BUILTIN_MODES[0]!.id })
+    expect(h.store.get().settings.activeModeId).toBe(BUILTIN_MODES[0]!.id)
+  })
+
+  it('sees a deletion between mounting Start and the first paint even if saving the selection fails', async () => {
+    const h = await customEditor(true)
+    const afterPaint: Array<() => void> = []
+    const schedule = options.requestAnimationFrame
+    options.requestAnimationFrame = (fn) => afterPaint.push(fn)
+    try {
+      vi.spyOn(h.kv, 'set').mockResolvedValueOnce(false)
+      const pending = h.store.deleteMode('custom')
+      openStartSheet(h.env)
+      expect($('[data-mode="custom"]')).toBeTruthy()
+      expect(await pending).toBe('selectionFailed')
+    } finally {
+      if (schedule) options.requestAnimationFrame = schedule
+      else delete options.requestAnimationFrame
+      for (const fn of afterPaint) fn()
+    }
+    await settle()
+    expect(top().querySelector('[data-mode="custom"]') === null).toBe(true)
+    expect(disabled($('[data-testid="start-go"]'))).toBe(true)
+    expect(top().textContent).toContain('モードを選び直してください')
+  })
+
+  it('preserves noSave if the same editor is reopened behind another write', async () => {
+    const h = await customEditor()
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const set = h.kv.set.bind(h.kv)
+    vi.spyOn(h.kv, 'set').mockImplementationOnce(async (...args) => {
+      await gate
+      return set(...args)
+    })
+    const pending = h.store.update((s) => ({ ...s, appearance: 'dark' }))
+    try {
+      await ion($('[data-field="noSave"]'), 'ionChange', { checked: true })
+      await click($('[data-testid="save-mode"]'))
+      h.env.nav.pop()
+      await click($('[data-mode="custom"]'))
+      expect($('[data-field="name"]')).toBeTruthy()
+      await input($('[data-field="name"]'), '練習')
+      await click($('[data-testid="save-mode"]'))
+    } finally {
+      release()
+      await pending
+      await h.store.update((s) => s)
+    }
+    expect(await h.db.modes.get('custom')).toMatchObject({ name: '練習', noSave: true })
+    expect(h.overlays.toasts.map((t) => t.tone)).toEqual(['success', 'success'])
+    await vi.waitFor(() => expect(disabled($('[data-testid="save-mode"]'))).toBe(true))
+    expect($('[data-field="noSave"]').hasAttribute('checked')).toBe(true)
+  })
+
+  it('explains a rejected edit behind a deletion without asking to retry it', async () => {
+    const h = await customEditor()
+    await input($('[data-field="name"]'), '練習')
+    const deletion = h.store.deleteMode('custom')
+    $('[data-testid="save-mode"]').click()
+    await deletion
+    await vi.waitFor(() =>
+      expect(h.overlays.toasts[0]).toEqual({ tone: 'danger', message: 'このモードは削除されました。' }),
+    )
+    expect(await h.db.modes.get('custom')).toBeUndefined()
+  })
+
+  it('does not move another mode when a row above it is deleted during a drag', async () => {
+    const h = await customEditor()
+    h.env.nav.pop()
+    const order = BUILTIN_MODES.map((m) => m.id)
+    await h.store.reorderModes(['custom', ...order])
+    await settle()
+    const group = $('[data-testid="mode-reorder"]')
+    await ion(group, 'ionReorderStart', {})
+    await h.store.deleteMode('custom')
+    await settle()
+    const complete = vi.fn()
+    await ion(group, 'ionReorderEnd', { from: 1, to: 3, complete })
+    await h.store.update((s) => s)
+    expect(complete).toHaveBeenCalledWith(false)
+    expect((await h.db.modes.orderBy('order').toArray()).map((m) => m.id)).toEqual(order)
+    expect(h.overlays.toasts[0]?.message).toContain('もう一度並べ替えてください')
+  })
+
+  it('rejects a stale drag queued behind a reorder but accepts a rename during a drag', async () => {
+    const h = await openModes()
+    const group = $('[data-testid="mode-reorder"]')
+    const original = h.store.get().modes
+    const ids = original.map((m) => m.id)
+    const reversed = [...ids].reverse()
+    await ion(group, 'ionReorderStart', {})
+    const prior = h.store.reorderModes(reversed)
+    await reordering(vi.fn())
+    await prior
+    await vi.waitFor(() => expect(h.overlays.toasts[0]?.message).toContain('もう一度並べ替えてください'))
+    expect(h.store.get().modes.map((m) => m.id)).toEqual(reversed)
+    await ion(group, 'ionReorderStart', {})
+    await h.store.saveMode({ ...original[0]!, name: '変更' })
+    await settle()
+    await reordering(vi.fn())
+    await vi.waitFor(() => expect(h.store.get().modes[2]?.id).toBe(reversed[0]))
+    expect(h.store.get().modes.at(-1)?.name).toBe('変更')
+    expect(h.overlays.toasts).toHaveLength(1)
+  })
+
+  it.each(['cues', 'actions'])('keeps overlapping %s edits when an editor is reopened', async (caseName) => {
+    const h = await customEditor()
+    const row = h.store.get().modes.at(-1)!
+    const first = row.quickActions[0]!
+    const second = { ...first, id: 'second', label: '次' }
+    await h.store.saveMode({ ...row, quickActions: [first, second] })
+    await settle()
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const set = h.kv.set.bind(h.kv)
+    vi.spyOn(h.kv, 'set').mockImplementationOnce(async (...args) => {
+      await gate
+      return set(...args)
+    })
+    const pending = h.store.update((s) => ({ ...s, appearance: 'dark' }))
+    try {
+      if (caseName === 'cues') await ion($('[data-cue="answer"]'), 'ionChange', { checked: false })
+      else await click($('[data-testid="qa-remove-0"]'))
+      await click($('[data-testid="save-mode"]'))
+      h.env.nav.pop()
+      await click($('[data-mode="custom"]'))
+      if (caseName === 'cues') await ion($('[data-cue="followUp"]'), 'ionChange', { checked: false })
+      else {
+        await input($('[data-field="name"]'), '練習')
+        await input($('[data-field="qa-label-1"]'), '続き')
+      }
+      await click($('[data-testid="save-mode"]'))
+    } finally {
+      release()
+      await pending
+      await h.store.update((s) => s)
+    }
+    const saved = await h.db.modes.get('custom')
+    if (caseName === 'cues') expect(saved?.cueTypes).toMatchObject({ answer: false, followUp: false })
+    else {
+      expect(saved?.quickActions).toEqual([second])
+      expect(saved?.name).toBe(row.name)
+      expect(h.overlays.toasts.at(-1)?.message).toContain('クイック操作が変更されました')
+      expect(disabled($('[data-testid="save-mode"]'))).toBe(true)
+      expect($('[data-field="qa-label-1"]')).toHaveProperty('value', '続き')
+      await click($('[data-testid="reload-actions"]'))
+      expect(disabled($('[data-testid="save-mode"]'))).toBe(false)
+      await click($('[data-testid="save-mode"]'))
+      await vi.waitFor(async () =>
+        expect(await h.db.modes.get('custom')).toMatchObject({ name: '練習', quickActions: [second] }),
+      )
+    }
+  })
+
+  it('requires a new choice if deletion commits while the Start sheet is open', async () => {
+    const h = await customEditor(true)
+    h.env.nav.selectTab('home')
+    await settle()
+    await click($('[data-testid="home-start"]'))
+    const go = $('[data-testid="start-go"]')
+    const group = $('[data-testid="start-modes"]')
+    expect(group.getAttribute('value')).toBe('custom')
+    vi.spyOn(h.db.modes, 'count').mockRejectedValueOnce(new Error())
+    await expect(h.store.deleteMode('custom')).rejects.toThrow()
+    expect(disabled(go)).toBe(false)
+    expect(group.getAttribute('value')).toBe('custom')
+    await h.store.deleteMode('custom')
+    await vi.waitFor(() => expect(group.querySelector('[data-mode="custom"]')).toBeNull())
+    expect(disabled(go)).toBe(true)
+    expect(top().textContent).toContain('モードを選び直してください')
+    await click(go)
+    expect(h.controller.calls).toEqual([])
+    await ion(group, 'ionChange', { value: 'lecture' })
+    expect(disabled(go)).toBe(false)
+    expect(top().textContent).not.toContain('モードを選び直してください')
+    await click(go)
+    expect(h.controller.calls[0]?.args[0]).toMatchObject({ modeId: 'lecture' })
+  })
+
+  it('does not commit a deleted Start choice or change the mic behind a queued deletion', async () => {
+    const h = await customEditor(true)
+    const before = h.store.get().settings.mic
+    const deletion = h.store.deleteMode('custom')
+    const save = h.env.store.saveMic(before === 'phone' ? 'glasses' : 'phone', 'custom')
+    await expect(save).rejects.toThrow('モードを選び直してください')
+    expect(await deletion).toBe('deleted')
+    expect(h.store.get().pendingMic).toBeNull()
+    const saved = { mic: before, activeModeId: BUILTIN_MODES[0]!.id }
+    expect(h.store.get().settings).toMatchObject(saved)
+    expect(JSON.parse(h.kv.data[SETTINGS_STORAGE_KEY]!)).toMatchObject(saved)
+  })
+
+  it('rejects stale edits and order changes queued behind a deletion', async () => {
+    const h = await customEditor()
+    const modes = h.store.get().modes
+    const deletion = h.store.deleteMode('custom')
+    const edit = h.store.saveMode({ ...modes.at(-1)!, name: '変更' })
+    const move = h.store.reorderModes(modes.map((m) => m.id).reverse())
+    const results = await Promise.allSettled([deletion, edit, move])
+    expect(results.map((r) => r.status)).toEqual(['fulfilled', 'rejected', 'rejected'])
+    expect(await h.db.modes.orderBy('order').toArray()).toEqual(BUILTIN_MODES)
+    expect(h.store.get().modes).toEqual(BUILTIN_MODES)
+  })
+
+  it('finishes pending mode changes before a reset and rejects late ones', async () => {
+    const h = await customEditor()
+    const mode = newCustomMode('queued', 11)
+    const save = h.env.store.saveMode(mode)
+    const reset = h.store.deleteAll()
+    await expect(h.env.store.saveMode(mode)).rejects.toThrow('データ削除前の画面')
+    await Promise.all([save, reset])
+    expect(h.store.get().modes).toEqual(BUILTIN_MODES)
+    expect(await h.db.modes.orderBy('order').toArray()).toEqual(BUILTIN_MODES)
+  })
+
+  it('keeps an untouched editor clean when a reorder completes', async () => {
+    const h = await customEditor()
+    const save = $('[data-testid="save-mode"]')
+    expect(disabled(save)).toBe(true)
+    await h.store.reorderModes(
+      h.store
+        .get()
+        .modes.map((m) => m.id)
+        .reverse(),
+    )
+    await settle()
+    expect(disabled(save)).toBe(true)
+    await input($('[data-field="name"]'), '変更')
+    expect(disabled(save)).toBe(false)
+  })
+
+  it('keeps the new order when an earlier view submits a mode edit behind a reorder', async () => {
+    const h = await customEditor()
+    const modes = h.store.get().modes
+    const order = modes.map((m) => m.id).reverse()
+    const reorder = h.store.reorderModes(order)
+    const edit = h.store.saveMode({ ...modes.at(-1)!, name: '変更' })
+    await Promise.all([reorder, edit])
+    expect(h.store.get().modes.map((m) => m.id)).toEqual(order)
+    expect(await h.db.modes.get('custom')).toMatchObject({ name: '変更', order: 0 })
+  })
+
+  it.each(['delete', 'reorder'])('retains the expired screen refusal on %s', async (op) => {
+    const h = await customEditor()
+    const expired = h.store.forScreens(() => false)
+    if (op === 'delete') {
+      vi.spyOn(h.env.store, 'deleteMode').mockImplementationOnce(expired.deleteMode)
+      await click($('[data-testid="delete-mode"]'))
+    } else {
+      h.env.nav.pop()
+      vi.spyOn(h.env.store, 'reorderModes').mockImplementationOnce(expired.reorderModes)
+      await reordering(vi.fn())
+    }
+    expect(h.overlays.toasts).toEqual([{ tone: 'danger', message: 'データ削除前の画面からは変更できません。' }])
+    expect(await h.db.modes.orderBy('order').toArray()).toEqual(h.store.get().modes)
+  })
+
+  it('locks all edit actions during confirmation and releases them on cancel', async () => {
+    const h = await customEditor()
+    await input($('[data-field="name"]'), '練習')
+    let cancel!: () => void
+    vi.spyOn(h.overlays, 'confirm').mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          cancel = () => resolve(false)
+        }),
+    )
+    const buttons = ['delete-mode', 'duplicate-mode', 'save-mode'].map((id) => $(`[data-testid="${id}"]`))
+    const fields = [
+      ...top().querySelectorAll<HTMLElement>(
+        'ion-input,ion-textarea,ion-toggle,ion-select,[data-testid^="qa-remove-"],[data-testid="qa-add"]',
+      ),
+    ]
+    expect(fields.length).toBeGreaterThan(10)
+    await click(buttons[0]!)
+    expect(buttons.map(disabled)).toEqual([true, true, true])
+    expect(fields.every(disabled)).toBe(true)
+    cancel()
+    await vi.waitFor(() => expect(buttons.map(disabled)).toEqual([false, false, false]))
+    expect(fields.some(disabled)).toBe(false)
+  })
+
+  it('preserves the expired-screen message while suppressing arbitrary storage text', async () => {
+    const h = await openModes()
+    await click($('[data-testid="add-mode"]'))
+    const expired = h.store.forScreens(() => false)
+    vi.spyOn(h.env.store, 'saveMode').mockImplementationOnce(expired.saveMode)
+    await click($('[data-testid="save-mode"]'))
+    expect(h.overlays.toasts).toEqual([{ tone: 'danger', message: 'データ削除前の画面からは変更できません。' }])
+    expect(await h.db.modes.count()).toBe(BUILTIN_MODES.length)
+  })
+
+  it('submits a mode save once and never closes a later editor', async () => {
+    const h = await openModes()
+    await click($('[data-testid="add-mode"]'))
+    const original = h.env.store.saveMode
+    let release!: () => void
+    const waiting = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const save = vi.spyOn(h.env.store, 'saveMode').mockImplementation(async (m) => {
+      await waiting
+      return original(m)
+    })
+    const button = $('[data-testid="save-mode"]')
+    button.click()
+    button.click()
+    h.env.nav.pop()
+    await click($('[data-mode="lecture"]'))
+    const other = top()
+    release()
+    await vi.waitFor(() => expect(h.overlays.toasts.length).toBe(save.mock.calls.length))
+    expect.soft(save).toHaveBeenCalledOnce()
+    expect(top() === other).toBe(true)
+  })
+
+  it('confirms a mode deletion once, and closes only its own tab’s editor after a slow selection write', async () => {
+    const h = await customEditor(true)
+    let finish!: (ok: boolean) => void
+    const write = vi.spyOn(h.kv, 'set').mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve
+        }),
+    )
+    const button = $('[data-testid="delete-mode"]')
+    button.click()
+    button.click()
+    await vi.waitFor(() => expect(write).toHaveBeenCalledOnce())
+    h.env.nav.selectTab('home')
+    h.env.nav.push(<div>別の画面</div>)
+    await settle()
+    finish(false)
+    await vi.waitFor(() => expect(h.overlays.toasts.length).toBe(h.overlays.confirms.length))
+    expect.soft(h.overlays.confirms).toHaveLength(1)
+    expect.soft(top().textContent).toContain('別の画面')
+    h.env.nav.selectTab('settings')
+    await vi.waitFor(() => expect($('[data-testid="add-mode"]')).toBeTruthy())
+  })
+
+  it('accepts one mode reorder while waiting and always cancels the tentative Ionic moves', async () => {
+    const h = await openModes()
+    const complete = vi.fn()
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const move = vi.spyOn(h.env.store, 'reorderModes').mockImplementation(async (ids) => {
+      await gate
+      await h.store.reorderModes(ids)
+    })
+    const first = reordering(complete)
+    const second = reordering(complete)
+    await Promise.all([first, second])
+    expect(disabled($('[data-testid="mode-reorder"]'))).toBe(true)
+    release()
+    await vi.waitFor(() => expect(h.store.get().modes[2]?.id).toBe(BUILTIN_MODES[0]!.id))
+    await vi.waitFor(() => expect(disabled($('[data-testid="mode-reorder"]'))).toBe(false))
+    expect(complete.mock.calls).toEqual([[false], [false]])
+    expect(move).toHaveBeenCalledOnce()
+  })
 
   it('uses the first action edited on the phone in a new mode’s glasses menu', async () => {
     const h = await openModes()

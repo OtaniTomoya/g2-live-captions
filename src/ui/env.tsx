@@ -1,5 +1,5 @@
 import { type ComponentChildren, createContext, render, type VNode } from 'preact'
-import { useContext, useEffect, useReducer } from 'preact/hooks'
+import { useContext, useLayoutEffect, useReducer } from 'preact/hooks'
 import { type MicSource, redact } from '../config'
 import type { TranslateState } from '../translate/controller'
 import type { AppController, ControllerState } from './controller'
@@ -25,7 +25,8 @@ export type Tab = 'home' | 'translate' | 'sessions' | 'settings'
 
 export interface Nav {
   push(page: VNode): void
-  pop(): void
+  /** With a page, close only that page if it is still on top of its own tab. */
+  pop(page?: Element | null): void
   /** Defaults to the selected tab. */
   popToRoot(tab?: Tab): void
   selectTab(tab: Tab): void
@@ -67,7 +68,8 @@ export function useEnv(): Env {
 
 function useSubscription(source: { subscribe(fn: () => void): () => void }): void {
   const [, bump] = useReducer((n: number) => n + 1, 0)
-  useEffect(() => source.subscribe(() => bump(undefined)), [source])
+  // A pending deletion can finish before the new Start sheet's first paint.
+  useLayoutEffect(() => source.subscribe(() => bump(undefined)), [source])
 }
 
 export function useData(): AppData {

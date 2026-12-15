@@ -65,7 +65,33 @@ export async function finishDeletion(kv: KeyValueStore, db: AppDB, id: string): 
   }
 }
 
-const EXPIRED = 'データ削除前の画面からは変更できません。'
+export class ExpiredScreen extends Error {
+  static readonly text = 'データ削除前の画面からは変更できません。'
+  override readonly message = ExpiredScreen.text
+}
+
+export const MODE_REMOVED = '選んだモードが削除されました。モードを選び直してください。'
+export class DeletedMode extends Error {}
+export class ActionsChanged extends Error {}
+
+export type ModeEdits = Partial<Omit<Mode, 'cueTypes' | 'quickActions' | 'order' | 'id' | 'builtin'>> & {
+  cueTypes?: Partial<Mode['cueTypes']>
+  quickActions?: { before: Mode['quickActions']; after: Mode['quickActions'] }
+}
+
+export function actionsChanged(mode: Mode, edits: ModeEdits): boolean {
+  const actions = edits.quickActions
+  return !!actions && JSON.stringify(actions.before) !== JSON.stringify(mode.quickActions)
+}
+
+export function editedMode(mode: Mode, edits: ModeEdits): Mode {
+  return {
+    ...mode,
+    ...edits,
+    cueTypes: { ...mode.cueTypes, ...edits.cueTypes },
+    quickActions: edits.quickActions?.after ?? mode.quickActions,
+  }
+}
 
 export class AppStore {
   private data: AppData
@@ -106,8 +132,8 @@ export class AppStore {
   private prepared = false
   private deleting = false
 
-  private queueSettings(task: () => Promise<void>, erase = false): Promise<void> {
-    if (this.deletion && !erase) return Promise.reject(new Error(EXPIRED))
+  private queueSettings<T>(task: () => Promise<T>, erase = false): Promise<T> {
+    if (this.deletion && !erase) return Promise.reject(new ExpiredScreen())
     const p = this.settingsQueue.then(task)
     this.settingsQueue = p.catch(() => undefined)
     return p
@@ -135,36 +161,67 @@ export class AppStore {
     if (this.data.pendingMic) throw new Error(REFUSAL.micSaving)
     this.set({ pendingMic: mic })
     try {
-      await this.update((s) => ({ ...s, mic, activeModeId: modeId ?? s.activeModeId }))
+      await this.update((s) => {
+        if (modeId !== undefined && !this.data.modes.some((m) => m.id === modeId)) throw new Error(MODE_REMOVED)
+        return { ...s, mic, activeModeId: modeId ?? s.activeModeId }
+      })
     } finally {
       this.set({ pendingMic: null })
     }
   }
 
-  saveMode(m: Mode): Promise<void> {
-    return this.queueSettings(async () => {
-      await saveMode(this.db, m)
-      this.set({ modes: await loadModes(this.db) })
+  /** A failed list read must roll back the edit before we offer a retry. */
+  private async changeModes(write: () => Promise<void>): Promise<void> {
+    const modes = await this.db.transaction('rw', this.db.modes, async () => {
+      await write()
+      return loadModes(this.db)
     })
+    this.set({ modes })
   }
 
-  deleteMode(id: string): Promise<void> {
+  saveMode(m: Mode, edits?: ModeEdits): Promise<void> {
+    const editing = edits !== undefined || this.data.modes.some((x) => x.id === m.id)
+    return this.queueSettings(() =>
+      this.changeModes(async () => {
+        if (!editing) return saveMode(this.db, m)
+        const current = await this.db.modes.get(m.id)
+        if (!current) throw new DeletedMode()
+        // A second editor may have opened while an earlier 保存しない change was pending.
+        if (edits && actionsChanged(current, edits)) throw new ActionsChanged()
+        await saveMode(this.db, edits ? editedMode(current, edits) : { ...m, order: current.order })
+      }),
+    )
+  }
+
+  deleteMode(id: string): Promise<'deleted' | 'selectionFailed'> {
     return this.queueSettings(async () => {
-      await deleteMode(this.db, id)
-      const modes = await loadModes(this.db)
-      this.set({ modes })
+      await this.changeModes(() => deleteMode(this.db, id))
+      const { modes } = this.data
       if (this.data.settings.activeModeId === id && modes[0]) {
         const settings = { ...this.data.settings, activeModeId: modes[0].id }
-        await saveSettings(this.kv, settings)
+        // The deletion is committed even if the separate native settings write fails.
+        try {
+          await saveSettings(this.kv, settings)
+        } catch {
+          return 'selectionFailed'
+        }
         this.set({ settings })
       }
+      return 'deleted'
     })
   }
 
-  reorderModes(ids: readonly string[]): Promise<void> {
+  reorderModes(ids: readonly string[], before = this.data.modes.map((m) => m.id)): Promise<void> {
     return this.queueSettings(async () => {
-      await reorderModes(this.db, ids)
-      this.set({ modes: await loadModes(this.db) })
+      const requested = new Set(ids)
+      const { modes } = this.data
+      if (
+        requested.size !== ids.length ||
+        modes.length !== ids.length ||
+        modes.some((m, i) => before[i] !== m.id || !requested.has(m.id))
+      )
+        throw new Error('モードの一覧が変わりました。')
+      await this.changeModes(() => reorderModes(this.db, ids))
     })
   }
 
@@ -180,7 +237,7 @@ export class AppStore {
   }
 
   async deleteSession(id: string): Promise<void> {
-    if (this.deletion) throw new Error(EXPIRED)
+    if (this.deletion) throw new ExpiredScreen()
     await deleteSession(this.db, id)
     if (this.data.sessions) this.set({ sessions: this.data.sessions.filter((s) => s.id !== id) })
     await this.refreshSessions()
@@ -188,16 +245,16 @@ export class AppStore {
 
   /** An unmounted tab or a late modal callback must never save its draft after a reset. */
   forScreens(active: () => boolean) {
-    const edit = (fn: () => Promise<void>) => (active() ? fn() : Promise.reject(new Error(EXPIRED)))
+    const edit = <T>(fn: () => Promise<T>) => (active() ? fn() : Promise.reject(new ExpiredScreen()))
     return {
       db: this.db,
       get: () => this.get(),
       subscribe: (fn: () => void) => this.subscribe(fn),
       update: (fn: (s: Settings) => Settings) => edit(() => this.update(fn)),
       saveMic: (mic: MicSource, modeId?: string) => edit(() => this.saveMic(mic, modeId)),
-      saveMode: (m: Mode) => edit(() => this.saveMode(m)),
+      saveMode: (m: Mode, edits?: ModeEdits) => edit(() => this.saveMode(m, edits)),
       deleteMode: (id: string) => edit(() => this.deleteMode(id)),
-      reorderModes: (ids: readonly string[]) => edit(() => this.reorderModes(ids)),
+      reorderModes: (ids: readonly string[], before?: string[]) => edit(() => this.reorderModes(ids, before)),
       refreshSessions: () => (active() ? this.refreshSessions() : Promise.resolve()),
       deleteSession: (id: string) => edit(() => this.deleteSession(id)),
     }
@@ -205,7 +262,7 @@ export class AppStore {
 
   /** A failed erase stays exclusive until explicit retry. The two stores cannot commit together. */
   async deleteAll(onReady?: () => void): Promise<void> {
-    if (this.deleting) throw new Error(EXPIRED)
+    if (this.deleting) throw new ExpiredScreen()
     const id = this.deletion ?? newResetId()
     this.deleting = true
     this.deletion = id
