@@ -1124,6 +1124,45 @@ describe('session export (SPEC §11, Q14)', () => {
       hidden.mockRestore()
     }
   })
+  it('groups two pending task changes into one notice after foreground', async () => {
+    const h = await harness()
+    const row = {
+      createdAt: 1,
+      category: '個人' as const,
+      revision: 1,
+      status: 'open' as const,
+      due: null,
+      urgent: false,
+    }
+    await h.db.tasks.bulkAdd(['資料', '日程'].map((id) => ({ ...row, id, title: id })))
+    await click($('[data-testid=tasks]'))
+    await ion($('[data-testid=task-filter]'), 'ionChange', { value: 'all' })
+    await vi.waitFor(() => expect(top().querySelectorAll('[data-action=done]')).toHaveLength(2))
+    const { wait, release } = pause()
+    const change = tasks.changeTask
+    const pending = vi.spyOn(tasks, 'changeTask').mockImplementation(async (...args) => {
+      await wait
+      return change(...args)
+    })
+    try {
+      for (const button of top().querySelectorAll<HTMLElement>('[data-action=done]')) await click(button)
+      expect(pending).toHaveBeenCalledTimes(2)
+      window.dispatchEvent(new Event('pagehide'))
+      release()
+      await expect(Promise.all(pending.mock.results.map((r) => r.value))).resolves.toEqual(['expired', 'expired'])
+      await settle()
+      expect(h.overlays.toasts).toHaveLength(0)
+      window.dispatchEvent(new Event('pageshow'))
+      document.dispatchEvent(new Event('visibilitychange'))
+      expect(h.overlays.toasts.map((t) => t.message)).toEqual([
+        '画面が切り替わったため、やることの変更を2件保存できませんでした。',
+      ])
+      expect((await h.db.tasks.toArray()).map((t) => t.status)).toEqual(['open', 'open'])
+    } finally {
+      release()
+      pending.mockRestore()
+    }
+  })
   it('aborts a promotion across a tab round trip during its transaction', async () => {
     const h = await openDetail([], [], true)
     const id = await h.db.minutes.add({ sessionId: 's1', at: 1500, kind: 'todo', text: '資料確認', answer: '' })
