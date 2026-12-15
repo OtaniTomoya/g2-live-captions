@@ -10,7 +10,7 @@ import {
   validateSettings,
   validateSttRecord,
 } from '../config'
-import { FOLD_AT } from '../cues/context'
+import { FOLD_AT, type Speech, speechTail } from '../cues/context'
 import { CueEngine, type CueEvent, DailyUsageError, type LensCue, type MinuteItem } from '../cues/engine'
 import { clockContext, cueSystemPrompt, cueUserPrompt, cueWireSchema, enabledTypes, parseCue } from '../cues/prompts'
 import {
@@ -185,8 +185,6 @@ function sttKey(r: SttRecord | undefined): string {
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
-
-type Speech = Pick<Segment, 'text' | 'speaker' | 'at'>
 
 interface Run {
   readonly id: string
@@ -500,7 +498,7 @@ export class LifecycleController implements AppController {
   }
 
   private startEngine(run: Run, recording: boolean, segs: readonly Speech[] = run.transcript.all()): void {
-    const context = contextTail(segs)
+    const context = speechTail(FOLD_AT, segs).lines
     this.engine.start({
       sessionId: run.persisted ? run.id : null,
       mode: run.mode,
@@ -541,10 +539,12 @@ export class LifecycleController implements AppController {
       idleClose && mic ? { severity: mic.severity, text: STATUS_TEXT.micCloseRetry } : mic,
     )
     const picked = pickStatus(this.board)
-    this.lens.setStatus(picked?.status.text ?? null, this.run !== null && this.engine.minutesBlocked)
+    const limited = this.run !== null && this.engine.endMinutesLimited
+    const blocked = this.run !== null && this.engine.minutesBlocked
+    this.lens.setStatus(picked?.status.text ?? null, blocked ? 'blocked' : limited ? 'limited' : null)
     this.state = {
       ...this.state,
-      live: this.liveState(picked?.status.severity ?? null),
+      live: this.liveState(picked?.status.severity ?? null, limited),
       micCloseError: idleClose,
     }
     for (const fn of [...this.listeners]) fn()
@@ -560,7 +560,7 @@ export class LifecycleController implements AppController {
     this.changed()
   }
 
-  private liveState(severity: LiveSession['statusSeverity']): LiveSession | null {
+  private liveState(severity: LiveSession['statusSeverity'], endMinutesLimited: boolean): LiveSession | null {
     const run = this.run
     if (!run) return null
     const mic = this.audio.current
@@ -575,6 +575,7 @@ export class LifecycleController implements AppController {
       cues: run.cues,
       minutes: run.minutes,
       minutesBlocked: this.engine.minutesBlocked,
+      endMinutesLimited,
       transcript: this.transcriptLines(run),
       statusLine: this.lens.statusLine,
       statusSeverity: severity,
@@ -980,7 +981,14 @@ export class LifecycleController implements AppController {
       const r =
         hasPending(run) || run.dirty
           ? undefined
-          : await this.write(() => finalizeSession(this.d.db, run.id, this.now(), minutesJob !== null))
+          : await this.write(() =>
+              finalizeSession(
+                this.d.db,
+                run.id,
+                this.now(),
+                minutesJob ? (minutesJob.limited ? 'limited' : 'full') : undefined,
+              ),
+            )
       if (r === undefined) {
         this.board = report(this.board, 'db', { severity: 'error', text: STATUS_TEXT.saveFailed })
         if (!this.run && !this.disposed) {
@@ -997,7 +1005,7 @@ export class LifecycleController implements AppController {
       // A vanished row means nothing is saved: End must not report success.
       if (r === 'missing') saved = false
       this.d.onFinalized?.()
-      if (saved && minutesJob) void this.trackCall(() => this.endMinutes(minutesJob))
+      if (r === 'saved' && minutesJob) void this.trackCall(() => this.endMinutes(minutesJob))
     }
     this.engine.stop()
     this.board = report(report(this.board, 'stt', null), 'llm', null)
@@ -1288,7 +1296,8 @@ export class LifecycleController implements AppController {
         run.lastRecapAt = e.lastRecapAt
         run.minutesThroughAt = e.minutesThroughAt
         this.markDirty(run)
-        return
+        // Even an empty replay result can change the End warning.
+        break
       case 'minutes':
         run.minutes = [...run.minutes, ...e.items.map((m) => this.liveMinute(m))]
         this.lens.setMinutes(run.minutes)
@@ -1563,8 +1572,11 @@ export class LifecycleController implements AppController {
         case 'endSession':
           // An ordinary End still accepts consecutive gestures.
           return (
-            !(this.engine.minutesBlocked || (screen.kind === 'endConfirm' && screen.recheck === 'renewed')) ||
-            this.renderer.promptReady('endConfirm')
+            !(
+              this.engine.minutesBlocked ||
+              this.engine.endMinutesLimited ||
+              (screen.kind === 'endConfirm' && screen.recheck === 'renewed')
+            ) || this.renderer.promptReady('endConfirm')
           )
         default:
           return true
@@ -1916,24 +1928,6 @@ function durableMinutesCursor(run: Run): number {
 /** Lens history: newest first; quiet cues stay off the lens, streaming results wait until done. */
 function historyOf(run: Run): LiveCue[] {
   return run.cues.filter((c) => !c.quiet && !c.streaming).reverse()
-}
-
-/** Newest finals totalling ≤ FOLD_AT chars; the oldest one kept is cut to its newest chars (SPEC §10). */
-function contextTail(segs: readonly Speech[]): Speech[] {
-  const out: Speech[] = []
-  let n = 0
-  for (let i = segs.length - 1; i >= 0 && n < FOLD_AT; i--) {
-    const s = segs[i] as Speech
-    if (s.text.length <= FOLD_AT - n) {
-      n += s.text.length
-      out.unshift({ text: s.text, speaker: s.speaker, at: s.at })
-      continue
-    }
-    const text = s.text.slice(n - FOLD_AT).replace(/^[\uDC00-\uDFFF]/, '') // no split surrogate pair
-    if (text !== '') out.unshift({ text, speaker: s.speaker, at: s.at })
-    break
-  }
-  return out
 }
 
 /**

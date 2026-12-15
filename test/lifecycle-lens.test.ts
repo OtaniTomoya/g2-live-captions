@@ -180,10 +180,10 @@ describe('LensDriver', () => {
     'a minutes suspension change to %s requires a fresh End confirmation, never resumes the mic',
     (blocked) => {
       lens.paused(session)
-      lens.setStatus(null, !blocked)
+      lens.setStatus(null, blocked ? null : 'blocked')
       lens.input({ kind: 'doubleClick' })
       vi.advanceTimersByTime(4000)
-      lens.setStatus(null, blocked)
+      lens.setStatus(null, blocked ? 'blocked' : null)
       expect(text()).toContain('終了の確認へ')
       lens.input({ kind: 'doubleClick' })
       vi.advanceTimersByTime(2000)
@@ -193,7 +193,7 @@ describe('LensDriver', () => {
       lens.input({ kind: 'click' })
       expect(lens.screen).toEqual({ kind: 'paused', live: 'session' })
       lens.input({ kind: 'doubleClick' })
-      lens.setStatus(null, !blocked)
+      lens.setStatus(null, blocked ? null : 'blocked')
       vi.advanceTimersByTime(5000)
       expect(lens.screen).toEqual({ kind: 'paused', live: 'session' })
     },
@@ -209,8 +209,8 @@ describe('LensDriver', () => {
     })
     driver.live(session)
     driver.input({ kind: 'doubleClick' })
-    for (const blocked of [true, false, true]) {
-      driver.setStatus(null, blocked)
+    for (const warning of ['blocked', 'limited', null, 'limited', 'blocked'] as const) {
+      driver.setStatus(null, warning)
       expect(text()).toContain('終了の確認へ')
       driver.input({ kind: 'doubleClick' })
       expect(text()).toContain('終了しますか')

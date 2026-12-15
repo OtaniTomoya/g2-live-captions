@@ -584,6 +584,24 @@ describe('考える量 / reasoning effort (SPEC §8)', () => {
     expect(f.seen[2]?.body).not.toHaveProperty('reasoning')
   })
 
+  it.each(['chat', 'responses'] as const)(
+    'M9: %s End never resends speech on a rejected effort or follows redirects',
+    async (apiStyle) => {
+      const f = fakeFetch(() => json({ error: { message: 'Unsupported reasoning effort' } }, 400))
+      const t = createLlmTransport(() => settingsWith({ presetId: 'openai', apiStyle, reasoningEffort: 'medium' }), {
+        fetch: f.fn,
+      })
+      const end = { ...textCall, kind: 'summary' as const, singleAttempt: true }
+      await expect(t.complete(end, never())).rejects.toMatchObject({ reason: 'badRequest' })
+      expect(f.calls()).toBe(1)
+      expect(f.fn).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ redirect: 'error' }))
+      const key = apiStyle === 'chat' ? 'reasoning_effort' : 'reasoning'
+      expect(f.seen[0]?.body).toHaveProperty(key)
+      await expect(t.complete(end, never())).rejects.toMatchObject({ reason: 'badRequest' })
+      expect(f.seen[1]?.body).not.toHaveProperty(key)
+    },
+  )
+
   it('a 400 naming the effort param → one retry without it, remembered for the record; other 400s are not retried', async () => {
     const reject = () =>
       json({ error: { message: "Unsupported parameter: 'reasoning_effort' is not supported with this model." } }, 400)

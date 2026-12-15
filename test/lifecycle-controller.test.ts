@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto'
 import { OsEventTypeList } from '@evenrealities/even_hub_sdk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { activeStt, deleteRecord, putRecord, type Settings } from '../src/config'
-import { AppDB } from '../src/db'
+import { AppDB, localDay } from '../src/db'
 import { CONTAINER_ID } from '../src/glasses/layout'
 import {
   CHECKPOINT_MS,
@@ -2030,6 +2030,115 @@ describe('live minutes (SPEC §18)', () => {
     expect(calls.map((c) => c.user)).toEqual([`New excerpt:\nOther: ${long}\nOther: 次の発言`])
   })
 
+  it.each([2999, 3000, 3001])(
+    'M9: End after restoring %i pending characters includes only the newest speech',
+    async (n) => {
+      const older = '古'.repeat(n - 1500)
+      const newer = '新'.repeat(1500)
+      const { b, calls, id } = await restoreSpeech([older, newer])
+      expect(b.live()?.endMinutesLimited).toBe(n > 3000)
+      await finish(b.c.end())
+      await settle()
+      expect(calls.map((c) => c.user)).toEqual([`New excerpt:\nOther: ${older.slice(-1500)}\nOther: ${newer}`])
+      expect(calls[0]?.singleAttempt).toBe(true)
+      const row = await b.db.sessions.get(id)
+      expect(row?.endMinutesLimited ?? false).toBe(n > 3000)
+      expect(row?.state.minutesThroughAt).toBe(T0)
+      expect((await b.db.segments.toArray()).map((s) => s.text)).toEqual(['処理済み', older, newer])
+    },
+  )
+
+  it('M9: an interrupted save neither queues nor forgets the limited job, even beyond the display window', async () => {
+    const parts = [...Array<string>(50).fill('前'.repeat(2000)), '中'.repeat(2000), '末'.repeat(1800)]
+    const { b, calls, id } = await restoreSpeech(parts)
+    const fail = vi.spyOn(b.db.sessions, 'update').mockRejectedValueOnce(new Error('full'))
+    await expect(finish(b.c.end())).rejects.toThrow(SAVE_ERROR)
+    fail.mockRestore()
+    expect(calls).toHaveLength(0)
+    expect((await b.db.sessions.get(id))?.endMinutesLimited).toBeUndefined()
+    expect(b.live()?.endMinutesLimited).toBe(true)
+    await finish(b.c.end())
+    await settle()
+    expect(calls.map((c) => c.user)).toEqual([`New excerpt:\nOther: ${'中'.repeat(1200)}\nOther: ${'末'.repeat(1800)}`])
+    expect((await b.db.sessions.get(id))?.endMinutesLimited).toBe(true)
+    expect((await b.db.segments.toArray()).map((s) => s.text)).toEqual(['処理済み', ...parts])
+  })
+
+  it('M9: a second finalizer cannot send the same End request again', async () => {
+    const { b, calls, id } = await restoreSpeech(['前'.repeat(2000), '後'.repeat(2000)])
+    await b.db.sessions.update(id, { endedAt: Date.now() })
+    await finish(b.c.end())
+    await settle()
+    expect(calls).toHaveLength(0)
+    expect((await b.db.sessions.get(id))?.endMinutesLimited).toBeUndefined()
+  })
+
+  it('M9: a denied daily reservation keeps the omission notice without sending', async () => {
+    const { b, calls, id } = await restoreSpeech(['前'.repeat(2000), '後'.repeat(2000)])
+    b.setSettings({ ...b.settings(), caps: { ...b.settings().caps, dailyCalls: 1 } })
+    await b.db.usage.put({ day: localDay(Date.now()), llmCalls: 1, costUsd: null })
+    await finish(b.c.end())
+    await settle()
+    expect(calls).toHaveLength(0)
+    expect((await b.db.sessions.get(id))?.endMinutesLimited).toBe(true)
+  })
+
+  it.each([
+    [2, 6],
+    [6, 3],
+  ])(
+    'M9: resumed replay uses the full backlog in order within session %i and daily %i limits',
+    async (sessionCalls, dailyCalls) => {
+      const parts = ['甲', '乙', '丙', '丁', '戊', '己'].map((c) => c.repeat(1000))
+      const { b, calls } = await restoreSpeech(parts)
+      b.setSettings({ ...b.settings(), caps: { ...b.settings().caps, sessionCalls, dailyCalls } })
+      await done(b.c.resume())
+      expect(calls).toHaveLength(0)
+      b.stt().final('再開')
+      await settle(200)
+      expect(calls.map((c) => c.user)).toEqual(
+        parts.slice(0, Math.min(sessionCalls, dailyCalls)).map((s) => `New excerpt:\nOther: ${s}`),
+      )
+      expect(calls.some((c) => c.singleAttempt)).toBe(false)
+      await finish(b.c.end())
+      await settle()
+      expect(calls).toHaveLength(Math.min(sessionCalls, dailyCalls))
+    },
+  )
+
+  it('M9: the glasses wait for the size warning, then recheck when an empty replay clears it', async () => {
+    const { b } = await restoreSpeech(['前'.repeat(1000), '中'.repeat(1000), '末'.repeat(1200)])
+    let deliver!: (s: string) => void
+    route(b, {
+      end: () =>
+        new Promise<string>((r) => {
+          deliver = r
+        }),
+    })
+    await done(b.c.resume())
+    b.stt().final('続き')
+    await settle()
+    await done(b.c.pause())
+    const twice = () => b.fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
+    twice()
+    twice()
+    await settle()
+    expect(b.live()?.phase).toBe('paused')
+    expect(b.fb.lensText()).toContain('直近3,000字')
+    b.fb.texts.length = 0
+    deliver('{"minutes":[]}')
+    await advance(500)
+    expect(b.live()?.endMinutesLimited).toBe(false)
+    expect(b.fb.lensText()).toContain('終了の確認へ')
+    expect(b.fb.lensText()).not.toContain('直近3,000字')
+    twice()
+    await advance(500)
+    expect(b.live()?.phase).toBe('paused')
+    twice()
+    await settle()
+    expect(b.live()).toBeNull()
+  })
+
   it('M3: the first replay after interruption starts at the persisted cursor even beyond 100000 chars', async () => {
     const first = '未処理の冒頭'.padEnd(1000, 'あ')
     const { b, calls, id } = await restoreSpeech([first, ...Array<string>(50).fill('い'.repeat(2000))], false)
@@ -2234,7 +2343,7 @@ describe('live minutes (SPEC §18)', () => {
     b.setSettings({ ...b.settings() })
     await settle()
     expect(b.live()?.minutesBlocked).toBe(false)
-    expect(b.fb.lensText()).toContain('議事録の停止が解除されました')
+    expect(b.fb.lensText()).toContain('議事録の状態が変わりました')
     b.fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
     // Confirmation is being renewed. Ignore another gesture until the updated text arrives.
     b.fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)

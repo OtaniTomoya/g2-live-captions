@@ -35,6 +35,8 @@ export interface LlmCall {
   readonly system: string
   readonly user: string
   readonly maxTokens: number
+  /** End minutes must never resend the same speech (§18.2). */
+  readonly singleAttempt?: boolean
   /** Structured output (cue requests). Used as json_schema / json_object per the record's setting. */
   readonly schema?: { readonly name: string; readonly zod: ZodType } | undefined
 }
@@ -369,10 +371,10 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
         fetch: opts.fetch,
         defaultHeaders: key === null ? { Authorization: null } : undefined,
       })
-      const reqOpts = { signal }
+      const reqOpts = call.singleAttempt ? { signal, fetchOptions: { redirect: 'error' as const } } : { signal }
       const effortKey = JSON.stringify([r.id, origin, r.model, r.reasoningEffort])
       const effort = noEffort.has(effortKey) ? {} : reasoningParams(origin, r.apiStyle, r.reasoningEffort)
-      /** Sends with the effort fields; a 400 naming them → once more without, remembered (SPEC §8). */
+      /** Remember unsupported effort even for requests that cannot retry (SPEC §8). */
       const send = async <T>(make: (extra: Record<string, unknown>) => Promise<T>): Promise<T> => {
         try {
           return await abortable(make(effort), signal)
@@ -380,6 +382,7 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
           if (Object.keys(effort).length === 0 || !rejectsEffort(e) || signal.aborted) throw e
           noEffort.add(effortKey)
           opts.onEffortUnsupported?.()
+          if (call.singleAttempt) throw e
           return await abortable(make({}), signal)
         }
       }

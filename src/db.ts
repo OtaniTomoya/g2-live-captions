@@ -29,6 +29,8 @@ export interface SessionRow {
   readonly startedAt: number
   /** null = unfinished (live, paused or interrupted). */
   readonly endedAt: number | null
+  /** End omitted some older pending speech under the §18.2 limit. */
+  readonly endMinutesLimited?: boolean
   /** Last checkpoint time (any write of segments, cues or state). */
   readonly lastActiveAt: number
   /** Last heartbeat while recording (SPEC §10); absent on rows that never got one. Not indexed. */
@@ -224,7 +226,7 @@ export async function finalizeSession(
   db: AppDB,
   id: string,
   at: number,
-  pendingMinutes = false,
+  pendingMinutes?: 'full' | 'limited',
 ): Promise<FinalizeResult> {
   return db.transaction('rw', db.sessions, db.segments, db.cues, async () => {
     const s = await db.sessions.get(id)
@@ -237,7 +239,11 @@ export async function finalizeSession(
       return 'deleted'
     }
     // A restored estimate cannot include a pending final minutes request (§12).
-    await db.sessions.update(id, pendingMinutes ? { endedAt: at, costUsd: null } : { endedAt: at })
+    await db.sessions.update(id, {
+      endedAt: at,
+      ...(pendingMinutes ? { costUsd: null } : {}),
+      ...(pendingMinutes === 'limited' ? { endMinutesLimited: true } : {}),
+    })
     return 'saved'
   })
 }

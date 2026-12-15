@@ -12,7 +12,7 @@ import {
 import { LlmError, type LlmFailure, type LlmKind, type LlmTransport, realTimers, type Timers } from '../llm/client'
 import { CUE_LABEL, type CueType, hasEnabledCues, isCaptionsOnly, type Mode } from '../modes'
 import { STATUS_TEXT, type Status } from '../status'
-import { type BufferEntry, ContextWindow, FOLD_CHUNK, HARD_CAP } from './context'
+import { type BufferEntry, ContextWindow, FOLD_CHUNK, HARD_CAP, type Speech, speechTail } from './context'
 import {
   actionSystemPrompt,
   actionUserPrompt,
@@ -60,6 +60,7 @@ export const SUMMARY_MAX_TOKENS = 600
 export const MINUTES_MAX_TOKENS = 500
 /** End catch-up: unfolded new speech below this many chars is not worth a call. */
 export const END_MINUTES_MIN_CHARS = 100
+const END_MINUTES_MAX_CHARS = 3000
 export const END_MINUTES_TIMEOUT_MS = 20_000
 export const FAILS_FOR_ERROR = 3
 const REPLAY_BAD_REPLY_LIMIT = 2
@@ -86,6 +87,7 @@ export interface MinuteItem {
 
 /** End catch-up input, taken before the engine stops (SPEC §18.2). */
 export interface EndMinutesJob {
+  readonly limited: boolean
   readonly sessionId: string
   readonly outputLanguage: string
   readonly lines: readonly ContextEntry[]
@@ -162,12 +164,12 @@ export interface CueSessionStart {
    * Restore (SPEC §10): newest finals put back into the unsummarized buffer as context only; they
    * never count as unchecked text or trigger a check. The caller keeps them ≤ FOLD_AT chars.
    */
-  readonly context?: readonly { readonly text: string; readonly speaker: Speaker; readonly at: number }[]
+  readonly context?: readonly Speech[]
   /**
    * Restore (SPEC §18.3): finals after the minutes cursor that are older than `context` (whole, also a
    * final `context` holds only the tail of). Replayed as minutes-only requests before any fold.
    */
-  readonly minutesBacklog?: readonly { readonly text: string; readonly speaker: Speaker; readonly at: number }[]
+  readonly minutesBacklog?: readonly Speech[]
 }
 
 interface PendingFold {
@@ -227,7 +229,7 @@ export class CueEngine {
   private restoredThroughAt = 0
   private badReplayReplies = 0
   private recentMinutes: ParsedMinute[] = []
-  private backlog: { readonly text: string; readonly speaker: Speaker; readonly at: number }[] = []
+  private backlog: Speech[] = []
 
   private pendingChars = 0
   private utterance = ''
@@ -428,9 +430,31 @@ export class CueEngine {
   // ---- End minutes catch-up (SPEC §18.2) ---------------------------------------------------
 
   /** The context can start with the clipped tail of the last whole backlog final. */
-  speechAtEnd(): NonNullable<CueSessionStart['minutesBacklog']> {
+  private endParts(): (readonly Speech[])[] {
     const through = this.backlog.at(-1)?.at ?? this.minutesThroughAt
-    return this.backlog.concat(this.endOnly, this.folding?.evicted ?? [], this.ctx.entriesAfter(through))
+    return [this.backlog, this.endOnly, this.folding?.evicted ?? [], this.ctx.entriesAfter(through)]
+  }
+
+  speechAtEnd(): readonly Speech[] {
+    return this.endParts().flat()
+  }
+
+  private get canFinishMinutes(): boolean {
+    return (
+      this.started && this.sessionId !== null && this.foldAllowed && this.sessionCalls < this.deps.caps().sessionCalls
+    )
+  }
+
+  get endMinutesLimited(): boolean {
+    // Without retained excerpts, the bounded live window alone fits.
+    if (
+      !this.backlog.length &&
+      !this.endOnly.length &&
+      !this.folding?.evicted.length &&
+      HARD_CAP <= END_MINUTES_MAX_CHARS
+    )
+      return false
+    return this.canFinishMinutes && speechTail(END_MINUTES_MAX_CHARS, ...this.endParts()).limited
   }
 
   /**
@@ -438,14 +462,14 @@ export class CueEngine {
    * on, summary not blocked, cue state not off, session cap left, ≥ END_MINUTES_MIN_CHARS).
    */
   endMinutesJob(): EndMinutesJob | null {
-    if (!this.started || this.sessionId === null || !this.mode || !this.foldAllowed) return null
-    if (this.sessionCalls >= this.deps.caps().sessionCalls) return null
-    const speech = this.speechAtEnd()
-    if (speech.reduce((n, e) => n + e.text.length, 0) < END_MINUTES_MIN_CHARS) return null
+    if (this.sessionId === null || !this.mode || !this.canFinishMinutes) return null
+    const { lines, limited } = speechTail(END_MINUTES_MAX_CHARS, ...this.endParts())
+    if (!limited && lines.reduce((n, e) => n + e.text.length, 0) < END_MINUTES_MIN_CHARS) return null
     return {
       sessionId: this.sessionId,
       outputLanguage: this.mode.outputLanguage,
-      lines: this.backlogLines(speech),
+      limited,
+      lines: this.backlogLines(lines),
       recent: [...this.recentMinutes],
     }
   }
@@ -469,6 +493,7 @@ export class CueEngine {
         {
           kind: 'summary',
           use: 'summary',
+          singleAttempt: true,
           system: minutesSystemPrompt(job.outputLanguage),
           user: minutesUserPrompt(job.lines, job.recent),
           maxTokens: MINUTES_MAX_TOKENS,
@@ -920,7 +945,7 @@ export class CueEngine {
     this.hardCap()
   }
 
-  private backlogLines(b: readonly { text: string; speaker: Speaker; at: number }[]): ContextEntry[] {
+  private backlogLines(b: readonly Speech[]): ContextEntry[] {
     return b.map((e) => ({ text: e.text, speaker: e.speaker, afterRecap: false, at: e.at }))
   }
 

@@ -942,6 +942,31 @@ describe('engine (SPEC §18.2)', () => {
     expect((await usageOn(db, Date.now())).llmCalls).toBe(caps.dailyCalls)
   })
 
+  it('M9: one huge final is clipped at a safe boundary without duplicating its context tail', () => {
+    const last = '末'.repeat(2999)
+    const huge = { text: `${'冒'.repeat(20_000)}😀${last}`, at: T0, speaker: 'self' as const }
+    start({ minutesBacklog: [huge], context: [{ ...huge, text: last.slice(-1500) }] })
+    expect(engine.endMinutesJob()?.lines).toEqual([{ text: last, at: T0, speaker: 'self', afterRecap: false }])
+    expect(engine.endMinutesLimited).toBe(true)
+    expect(engine.speechAtEnd()[0]?.text).toBe(huge.text)
+    engine.setCueState('off')
+    expect(engine.endMinutesLimited).toBe(false)
+    expect(engine.endMinutesJob()).toBeNull()
+    start({ minutesBacklog: [huge], sessionCalls: caps.sessionCalls })
+    expect(engine.endMinutesLimited).toBe(false)
+    expect(engine.endMinutesJob()).toBeNull()
+  })
+
+  it('M9: the limit applies across an evicted in-flight excerpt and the live context', async () => {
+    start()
+    t.replies.push(new Promise<string>(() => {}))
+    engine.onFinal({ text: '前'.repeat(1400), speaker: 'other', at: T0 })
+    engine.onFinal({ text: '後'.repeat(1900), speaker: 'self', at: T0 + 1 })
+    await settle()
+    expect(engine.endMinutesLimited).toBe(true)
+    expect(engine.endMinutesJob()?.lines.map((l) => l.text)).toEqual(['前'.repeat(1100), '後'.repeat(1900)])
+  })
+
   it('End job: only for a persisted AI session with ≥ 100 new unfolded chars, cue state not off', () => {
     start()
     engine.onFinal({ text: '短い', speaker: 'other', at: Date.now() })

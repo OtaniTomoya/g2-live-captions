@@ -27,6 +27,28 @@ export interface BufferEntry {
   readonly at: number
 }
 
+export type Speech = Pick<BufferEntry, 'text' | 'speaker' | 'at'>
+
+/** Walk the newest finals first, stopping at the budget even for a very long restored session. */
+export function speechTail(max: number, ...groups: (readonly Speech[])[]): { lines: Speech[]; limited: boolean } {
+  const lines: Speech[] = []
+  let left = max
+  for (let i = groups.length - 1; i >= 0; i--) {
+    const group = groups[i] as readonly Speech[]
+    for (let j = group.length - 1; j >= 0; j--) {
+      const s = group[j] as Speech
+      if (s.text.length > left) {
+        const text = left === 0 ? '' : s.text.slice(-left).replace(/^[\uDC00-\uDFFF]/, '')
+        if (text) lines.push({ text, speaker: s.speaker, at: s.at })
+        return { lines: lines.reverse(), limited: true }
+      }
+      lines.push(s)
+      left -= s.text.length
+    }
+  }
+  return { lines: lines.reverse(), limited: false }
+}
+
 export interface FoldJob {
   /** Summary the excerpt is merged into. */
   readonly base: string
