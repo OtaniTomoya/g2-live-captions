@@ -1,15 +1,17 @@
 // @vitest-environment happy-dom
 import { createAnimation, initialize } from '@ionic/core/components'
 import { defineCustomElement } from '@ionic/core/components/ion-nav.js'
-import { expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { newCustomMode } from '../src/modes'
 import { disabled, harness, ion } from './helpers/ui'
 
-it.each(['none', 'complete', 'cancel'])(
-  'closes just the copy and preserves unsaved edits with Ionic Back (%s)',
-  async (back) => {
+describe.each(['save', 'delete'])('Ionic mode editor on %s', (action) => {
+  it.each(['none', 'complete', 'cancel', 'failed'])('closes only the intended editor with Back (%s)', async (back) => {
     initialize({ mode: 'ios', animated: false })
     defineCustomElement()
     const h = await harness()
+    const saving = action === 'save'
+    if (!saving) await h.store.saveMode(newCustomMode('custom', 10))
     h.env.nav.selectTab('settings')
     const nav = h.root.querySelector<HTMLIonNavElement>('ion-tab[data-tab="settings"] ion-nav')!
     const active = async () => (await nav.getActive())?.element
@@ -23,41 +25,60 @@ it.each(['none', 'complete', 'cancel'])(
     }
     await vi.waitFor(async () => expect((await active())?.querySelector('[data-testid="nav-modes"]')).toBeTruthy())
     await open('[data-testid="nav-modes"]')
-    await open('[data-mode="conversation"]')
+    if (saving) await open('[data-mode="conversation"]')
     const original = (await active())!
-    await ion(original.querySelector<HTMLElement>('[data-field="noSave"]')!, 'ionChange', { checked: true })
-    await open('[data-testid="duplicate-mode"]')
-    const copy = (await active())!
+    if (saving) await ion(original.querySelector<HTMLElement>('[data-field="noSave"]')!, 'ionChange', { checked: true })
+    await open(saving ? '[data-testid="duplicate-mode"]' : '[data-mode="custom"]')
+    const editor = (await active())!
     let release!: () => void
     const gate = new Promise<void>((resolve) => {
       release = resolve
     })
-    const save = h.env.store.saveMode
-    vi.spyOn(h.env.store, 'saveMode').mockImplementationOnce(async (m) => {
-      await gate
-      return save(m)
-    })
-    const finishSave = async () => {
-      release()
-      await vi.waitFor(() => expect(h.overlays.toasts[0]?.tone).toBe('success'))
+    if (saving) {
+      const save = h.env.store.saveMode
+      vi.spyOn(h.env.store, 'saveMode').mockImplementationOnce(async (...args) => {
+        await gate
+        return save(...args)
+      })
+    } else {
+      const del = h.env.store.deleteMode
+      vi.spyOn(h.env.store, 'deleteMode').mockImplementationOnce(async (id) => {
+        await gate
+        return del(id)
+      })
     }
-    copy.querySelector<HTMLElement>('[data-testid="save-mode"]')!.click()
-    if (back === 'none') await finishSave()
-    else if (back === 'complete') expect(await nav.pop({ viewIsReady: finishSave })).toBe(true)
+    const finishWrite = async () => {
+      release()
+      await vi.waitFor(() => expect(h.overlays.toasts[0]?.message).toBe(saving ? '保存しました' : '削除しました'))
+    }
+    editor.querySelector<HTMLElement>(`[data-testid="${action}-mode"]`)!.click()
+    await vi.waitFor(() => expect(disabled(editor.querySelector<HTMLElement>('[data-field="name"]')!)).toBe(true))
+    if (back === 'failed') {
+      await expect(
+        nav.pop({
+          viewIsReady: async () => {
+            throw new Error('failed')
+          },
+        }),
+      ).rejects.toThrow('failed')
+      await finishWrite()
+    } else if (back === 'none') await finishWrite()
+    else if (back === 'complete') expect(await nav.pop({ viewIsReady: finishWrite })).toBe(true)
     else {
       // A swipe released before Ionic receives its animation automatically cancels.
       expect(
         await nav.pop({
           animated: true,
           progressAnimation: true,
-          animationBuilder: () => createAnimation().addElement(copy).duration(1),
-          viewIsReady: finishSave,
+          animationBuilder: () => createAnimation().addElement(editor).duration(1),
+          viewIsReady: finishWrite,
         }),
       ).toBe(false)
     }
-    // Queue a page behind any navigation triggered by the save.
+    // Queue a page behind any navigation triggered by the operation.
     await nav.push(document.createElement('div'))
     expect((await nav.getPrevious())?.element === original).toBe(true)
-    expect(disabled(original.querySelector<HTMLElement>('[data-testid="save-mode"]')!)).toBe(false)
-  },
-)
+    if (!saving) expect(await h.db.modes.get('custom')).toBeUndefined()
+    else expect(disabled(original.querySelector<HTMLElement>('[data-testid="save-mode"]')!)).toBe(false)
+  })
+})

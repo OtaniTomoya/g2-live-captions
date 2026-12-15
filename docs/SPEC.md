@@ -323,15 +323,20 @@ Decisions (implementation, v2.8):
   Ignore repeat submissions while a change or deletion confirmation is pending.
   Lock editor fields during submission so later input cannot be lost on success.
   A completed creation or deletion closes only its own editor on the Settings tab.
-  If Back is in progress, wait for it to finish or cancel and recheck the editor.
+  Target the preceding view so a completed or cancelled Back gesture cannot close two pages.
   If the deleted mode was selected, save the first remaining mode separately (§8).
   If this fails, tell the user the mode was deleted but the selection was not saved, and advise reopening the app.
   A missing saved selection defaults to the first visible mode when opening Start, including after relaunch.
   If a selected mode disappears from an open Start sheet, ask the user to reselect and disable Start until then.
   Reject a queued Start selection if its mode has been deleted, leaving both mode and mic unchanged.
   An edit queued behind deletion must not recreate the deleted mode.
+  Tell the user it is gone instead of asking them to retry.
   Reject a reorder if the IDs no longer match the current published list.
+  Use the ordered IDs from drag start and check them again before writing.
+  Ignore unrelated edits that preserve the ordered IDs.
   An edit queued behind a reorder preserves the new order.
+  Keep only edited fields in the draft and apply them to the latest stored mode.
+  Renaming a mode must not undo an earlier 保存しない change.
 - グラス表示 saves on change; adds `display.quietCues` (控えめ表示で始める) = default cue state `quiet` (§5.4). 費用上限 uses SettingsSchema bounds and shows today's usage.
 - After confirmation, `holdStarts()` refuses deletion during a session, End save, final minutes catch-up, connection test, 動作チェック, translation or an unconfirmed mic close. A hold blocks starts and provider tests until successful deletion. Tear down all four tab stacks, including 翻訳 settings and unsaved drafts. Invalidate old page writes. Serialize settings and mode writes before deletion. Show the wait for a previous save on the phone only, before the first attempt. Each `update(fn)` reads the latest committed settings.
 - Reset in-memory settings, modes and session list. Record the confirmed request in Dexie v3 `deletion` (scope `all`, random ID) before removing anything from storage. Replace bridge settings with the §10 defaults marker for that ID. Recheck that the ID is still pending after native reads, before sending a write. Accept only an exact read-back on this request or a retry, including `設定とキーの削除結果を確認` after 10 s without an acknowledgment. Empty reads never prove success.

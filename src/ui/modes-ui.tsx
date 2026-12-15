@@ -12,7 +12,7 @@ import {
 } from '../modes'
 import { evChecked, evValue, Hint, invalid, Page } from './common'
 import { useData, useEnv } from './env'
-import { ExpiredScreen } from './store'
+import { DeletedMode, ExpiredScreen } from './store'
 
 /** 設定 > モード (SPEC §7, I-092). Built-ins: only 保存しない is editable; 複製 for more. */
 
@@ -58,7 +58,13 @@ function useModeChange() {
     try {
       await task()
     } catch (e) {
-      overlays.toast(e instanceof ExpiredScreen ? ExpiredScreen.text : MODE_FAILURE[operation], 'danger')
+      const message =
+        e instanceof ExpiredScreen
+          ? ExpiredScreen.text
+          : e instanceof DeletedMode
+            ? 'このモードは削除されました。'
+            : MODE_FAILURE[operation]
+      overlays.toast(message, 'danger')
     } finally {
       pending.current = false
       setBusy(false)
@@ -97,6 +103,7 @@ export function modeIssues(m: Mode): Map<string, string> {
 export function ModesPage() {
   const env = useEnv()
   const { modes } = useData()
+  const drag = useRef<string[] | null>(null)
   const { busy, run } = useModeChange()
   const add = () => {
     const order = Math.max(-1, ...modes.map((m) => m.order)) + 1
@@ -116,16 +123,21 @@ export function ModesPage() {
         <ion-reorder-group
           disabled={busy}
           data-testid="mode-reorder"
+          onionReorderStart={() => {
+            drag.current = modes.map((m) => m.id)
+          }}
           onionReorderEnd={(e: Event) => {
             const detail = (e as CustomEvent<{ from: number; to: number; complete: (x?: unknown) => unknown }>).detail
+            const before = drag.current ?? modes.map((m) => m.id)
+            drag.current = null
             // Revert Ionic's DOM move; Preact re-renders the list in the stored order.
             detail.complete(false)
             if (detail.from === detail.to) return
-            const ids = modes.map((m) => m.id)
+            const ids = [...before]
             const [moved] = ids.splice(detail.from, 1)
             if (moved === undefined) return
             ids.splice(detail.to, 0, moved)
-            void run('reorder', () => env.store.reorderModes(ids))
+            void run('reorder', () => env.store.reorderModes(ids, before))
           }}
         >
           {modes.map((m) => (
@@ -161,18 +173,19 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
   const { modes } = useData()
   const stored = modeId ? modes.find((m) => m.id === modeId) : undefined
   const base = stored ?? draft
-  const [m, setM] = useState<Mode | null>(base ? structuredClone(base) : null)
+  const [edits, setEdits] = useState<Partial<Mode>>({})
   const { busy, run } = useModeChange()
-  if (!m || !base)
+  if (!base)
     return (
       <Page title="モード" back={true}>
         <div class="empty">このモードは削除されました。</div>
       </Page>
     )
+  const m = { ...base, ...edits }
   const ro = m.builtin
   const issues = modeIssues(m)
-  const dirty = !stored || JSON.stringify({ ...m, order: stored.order }) !== JSON.stringify(stored)
-  const set = <K extends keyof Mode>(k: K, v: Mode[K]) => setM((x) => (x ? { ...x, [k]: v } : x))
+  const dirty = !stored || JSON.stringify(m) !== JSON.stringify(stored)
+  const set = <K extends keyof Mode>(k: K, v: Mode[K]) => setEdits((x) => ({ ...x, [k]: v }))
   const setQa = (i: number, patch: Partial<QuickAction>) =>
     set(
       'quickActions',
@@ -182,7 +195,8 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
   const save = (e: Event) => {
     const page = (e.currentTarget as HTMLElement).closest('.ion-page')
     void run('save', async () => {
-      await env.store.saveMode(ModeSchema.parse(m), !!stored)
+      await env.store.saveMode(ModeSchema.parse(m), stored ? edits : undefined)
+      if (stored) setEdits({})
       env.overlays.toast('保存しました', 'success')
       if (!stored) env.nav.pop(page)
     })

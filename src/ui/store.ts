@@ -71,6 +71,7 @@ export class ExpiredScreen extends Error {
 }
 
 export const MODE_REMOVED = '選んだモードが削除されました。モードを選び直してください。'
+export class DeletedMode extends Error {}
 
 export class AppStore {
   private data: AppData
@@ -158,12 +159,15 @@ export class AppStore {
     this.set({ modes })
   }
 
-  saveMode(m: Mode, editing = this.data.modes.some((x) => x.id === m.id)): Promise<void> {
+  saveMode(m: Mode, edits?: Partial<Mode>): Promise<void> {
+    const editing = edits !== undefined || this.data.modes.some((x) => x.id === m.id)
     return this.queueSettings(() =>
       this.changeModes(async () => {
-        const current = editing ? await this.db.modes.get(m.id) : undefined
-        if (editing && !current) throw new Error(MODE_REMOVED)
-        await saveMode(this.db, current ? { ...m, order: current.order } : m)
+        if (!editing) return saveMode(this.db, m)
+        const current = await this.db.modes.get(m.id)
+        if (!current) throw new DeletedMode()
+        // A second editor may have opened while an earlier 保存しない change was pending.
+        await saveMode(this.db, { ...current, ...(edits ?? m), id: current.id, order: current.order })
       }),
     )
   }
@@ -186,11 +190,15 @@ export class AppStore {
     })
   }
 
-  reorderModes(ids: readonly string[]): Promise<void> {
+  reorderModes(ids: readonly string[], before = this.data.modes.map((m) => m.id)): Promise<void> {
     return this.queueSettings(async () => {
       const requested = new Set(ids)
       const { modes } = this.data
-      if (requested.size !== ids.length || modes.length !== ids.length || modes.some((m) => !requested.has(m.id)))
+      if (
+        requested.size !== ids.length ||
+        modes.length !== ids.length ||
+        modes.some((m, i) => before[i] !== m.id || !requested.has(m.id))
+      )
         throw new Error('モードの一覧が変わりました。')
       await this.changeModes(() => reorderModes(this.db, ids))
     })
@@ -223,9 +231,9 @@ export class AppStore {
       subscribe: (fn: () => void) => this.subscribe(fn),
       update: (fn: (s: Settings) => Settings) => edit(() => this.update(fn)),
       saveMic: (mic: MicSource, modeId?: string) => edit(() => this.saveMic(mic, modeId)),
-      saveMode: (m: Mode, editing?: boolean) => edit(() => this.saveMode(m, editing)),
+      saveMode: (m: Mode, edits?: Partial<Mode>) => edit(() => this.saveMode(m, edits)),
       deleteMode: (id: string) => edit(() => this.deleteMode(id)),
-      reorderModes: (ids: readonly string[]) => edit(() => this.reorderModes(ids)),
+      reorderModes: (ids: readonly string[], before?: string[]) => edit(() => this.reorderModes(ids, before)),
       refreshSessions: () => (active() ? this.refreshSessions() : Promise.resolve()),
       deleteSession: (id: string) => edit(() => this.deleteSession(id)),
     }

@@ -10,19 +10,14 @@ import { type Env, mountPage, type Nav, type Tab, unmountPage } from './env'
 interface IonNavLike extends HTMLElement {
   push?(el: HTMLElement): Promise<boolean>
   pop?(): Promise<boolean>
+  getPrevious?(): ReturnType<HTMLIonNavElement['getPrevious']>
+  popTo?: HTMLIonNavElement['popTo']
   popToRoot?(): Promise<boolean>
   setRoot?(el: HTMLElement): Promise<boolean>
 }
 
 interface IonTabsLike extends HTMLElement {
   select?(tab: string): Promise<boolean>
-}
-
-interface Stack {
-  el: IonNavLike
-  pages: HTMLElement[]
-  transitioning: boolean
-  closeAfterTransition: Element | null
 }
 
 export interface TabNav extends Nav {
@@ -35,7 +30,7 @@ export interface TabNav extends Nav {
 }
 
 export function createTabNav(getEnv: () => Env): TabNav {
-  const navs = new Map<Tab, Stack>()
+  const navs = new Map<Tab, { el: IonNavLike; pages: HTMLElement[] }>()
   let tabsEl: IonTabsLike | null = null
   let tab: Tab = 'home'
   const listeners = new Set<() => void>()
@@ -43,7 +38,7 @@ export function createTabNav(getEnv: () => Env): TabNav {
     for (const fn of [...listeners]) fn()
   }
 
-  const sweep = (entry: Stack) => {
+  const sweep = (entry: { el: IonNavLike; pages: HTMLElement[] }) => {
     // Ionic removes popped pages from the DOM; unmount their Preact trees.
     entry.pages = entry.pages.filter((p) => {
       if (p.isConnected) return true
@@ -52,7 +47,7 @@ export function createTabNav(getEnv: () => Env): TabNav {
     })
   }
 
-  const fallbackShow = (entry: Stack) => {
+  const fallbackShow = (entry: { el: IonNavLike; pages: HTMLElement[] }) => {
     entry.pages.forEach((p, i) => {
       p.hidden = i !== entry.pages.length - 1
     })
@@ -71,18 +66,9 @@ export function createTabNav(getEnv: () => Env): TabNav {
     attach(t, el, root) {
       const nav = el as IonNavLike
       const page = mountPage(root, getEnv())
-      const entry: Stack = { el: nav, pages: [page], transitioning: false, closeAfterTransition: null }
+      const entry = { el: nav, pages: [page] }
       navs.set(t, entry)
-      nav.addEventListener('ionNavWillChange', () => {
-        entry.transitioning = true
-      })
-      nav.addEventListener('ionNavDidChange', () => {
-        entry.transitioning = false
-        sweep(entry)
-        const closing = entry.closeAfterTransition
-        entry.closeAfterTransition = null
-        if (closing) self.pop(closing)
-      })
+      nav.addEventListener('ionNavDidChange', () => sweep(entry))
       if (typeof nav.setRoot === 'function') void nav.setRoot(page)
       else nav.append(page)
     },
@@ -112,13 +98,17 @@ export function createTabNav(getEnv: () => Env): TabNav {
     pop(page) {
       const entry = page === undefined ? navs.get(tab) : [...navs.values()].find((n) => n.pages.at(-1) === page)
       if (!entry || entry.pages.length <= 1) return
-      // Ionic queues a relative pop behind Back, which can close the editor underneath.
-      // Recheck the page after a completed or cancelled swipe.
-      if (page && entry.transitioning) {
-        entry.closeAfterTransition = page
-        return
-      }
-      if (typeof entry.el.pop === 'function') void entry.el.pop()
+      const nav = entry.el
+      if (page && nav.getPrevious && nav.popTo) {
+        // Back may already be animating. Target the preceding view, even if Back reaches it first.
+        void nav
+          .getPrevious()
+          .then((previous) => {
+            if (previous && previous.element === entry.pages.at(-2) && entry.pages.at(-1) === page && page.isConnected)
+              return nav.popTo?.(previous)
+          })
+          .catch(() => undefined)
+      } else if (typeof nav.pop === 'function') void nav.pop()
       else {
         const p = entry.pages.pop()
         if (p) {
