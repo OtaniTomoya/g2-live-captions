@@ -39,6 +39,7 @@ function allLayouts(): PageLayout[] {
     pagedLayout('history'),
     pagedLayout('prepNote'),
     menuLayout(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j']),
+    menuLayout(['a', 'b', 'c', 'd', 'e'], 'lensMenu'),
     translateLayout(),
     translateStartLayout(),
   ]

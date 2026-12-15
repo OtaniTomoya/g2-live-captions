@@ -79,7 +79,7 @@ export type TextRole =
   | 'trText'
   | 'trPartial'
 export type ImageRole = 'aperture' | 'icon'
-export type ListRole = 'menu'
+export type ListRole = 'menu' | 'lensMenu'
 export type Role = TextRole | ImageRole | ListRole
 
 /** Stable id per role, the same on every page, so a role always maps to one container. */
@@ -98,6 +98,7 @@ export const CONTAINER_ID: Readonly<Record<Role, number>> = {
   trSource: 12,
   trText: 13,
   trPartial: 14,
+  lensMenu: 15,
 }
 
 interface BoxBase {
@@ -278,11 +279,11 @@ export function pagedLayout(screen: 'history' | 'prepNote' | 'minutes'): PageLay
 }
 
 /** Actions menu / lens menu: native list widget (SPEC §5.1), one item per scroll step. */
-export function menuLayout(items: readonly string[]): PageLayout {
+export function menuLayout(items: readonly string[], role: ListRole = 'menu'): PageLayout {
   return page('menu', [
     {
       kind: 'list',
-      role: 'menu',
+      role,
       x: 0,
       y: 0,
       w: SCREEN.width,

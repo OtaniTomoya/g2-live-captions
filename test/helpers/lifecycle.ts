@@ -1,5 +1,6 @@
 import {
   type EvenHubEvent,
+  evenHubEventFromJson,
   ImageRawDataUpdateResult,
   type OsEventTypeList,
   StartUpPageCreateResult,
@@ -168,6 +169,8 @@ export function fakeBridge(o: { holdPage?: boolean } = {}) {
     pages,
     texts,
     gesture,
+    emit,
+    list: (fields: Record<string, unknown>) => emit(evenHubEventFromJson(['list_event', fields])),
     sys,
     audioFrame,
     loudFrame,

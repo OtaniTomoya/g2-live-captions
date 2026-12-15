@@ -211,6 +211,9 @@ describe('Actions menu (row Actions menu)', () => {
     expect(resolveListIndex({ kind: 'click' }, names)).toBe(0)
     expect(resolveListIndex({ kind: 'click', listIndex: 99 }, names)).toBe(-1)
     expect(step(M, { kind: 'click', listIndex: 99 }).effects).toEqual([])
+    for (const listIndex of [-1, 0.5, names.length, NaN, Infinity]) {
+      expect(resolveListIndex({ kind: 'click', listIndex, listName: '要約' }, names)).toBe(-1)
+    }
   })
   it('name events match the displayed (sanitized) labels; unmatched or ambiguous name → nothing', () => {
     const mode = {

@@ -174,7 +174,8 @@ export const lensMenuLabels = (items: readonly LensMenuItem[]): string[] => list
  * equal to the name (unmatched or ambiguous name = -1); with neither, 0 (the host omits zero values).
  */
 export function resolveListIndex(g: Extract<Gesture, { kind: 'click' }>, labels: readonly string[]): number {
-  if (g.listIndex !== undefined) return g.listIndex >= 0 && g.listIndex < labels.length ? g.listIndex : -1
+  const index = g.listIndex
+  if (index !== undefined) return Number.isInteger(index) && index >= 0 && index < labels.length ? index : -1
   if (g.listName !== undefined) {
     const i = labels.indexOf(g.listName)
     return i >= 0 && labels.lastIndexOf(g.listName) === i ? i : -1

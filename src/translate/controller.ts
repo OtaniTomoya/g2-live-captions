@@ -176,6 +176,7 @@ export class TranslateController implements AppController {
       this.unsubs.push(
         b.onEvenHubEvent((e) => {
           const input = toLensInput(e)
+          if (e.listEvent && input?.kind === 'gesture' && input.gesture.kind === 'click') return
           if (input) void this.onLensInput(input)
         }),
       )

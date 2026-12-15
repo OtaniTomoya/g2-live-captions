@@ -110,7 +110,7 @@ export class GlassesRenderer {
   }
 
   /** Start also uses its status line for instructions (tap to retry mic close). */
-  promptReady(screen: 'start' | 'paused' | 'endConfirm'): boolean {
+  promptReady(screen: 'start' | 'paused' | 'endConfirm' | 'menu'): boolean {
     const frame = this.desired
     if (
       this.disposed ||
@@ -120,6 +120,8 @@ export class GlassesRenderer {
       this.shownKey !== frame.layout.key
     )
       return false
+    // Native list labels are part of the layout key and arrive with the page.
+    if (screen === 'menu') return true
     const delivered = (role: 'main' | 'status') =>
       this.text.get(role)?.isDelivered(role, clampContent(frame.text[role] ?? '', LIMITS.upgradeChars, KEEP[role])) ===
       true

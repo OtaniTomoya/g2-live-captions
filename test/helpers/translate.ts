@@ -120,6 +120,7 @@ export function fakeBridge(o: { holdPage?: boolean } = {}) {
     pages,
     texts,
     gesture,
+    emit,
     sys,
     audioFrame,
     holdMicOpen,

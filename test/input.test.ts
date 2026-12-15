@@ -1,6 +1,7 @@
 import {
   AudioEvent,
   type EvenHubEvent,
+  evenHubEventFromJson,
   List_ItemEvent,
   MenuItemClickEvent,
   OsEventTypeList,
@@ -56,6 +57,20 @@ describe('toLensInput (SPEC §2, §5.4)', () => {
     expect(toLensInput({ textEvent: { eventType: 42 } as never })).toBeNull()
   })
 
+  it.each(['text_event', 'sys_event', 'list_event'])(
+    'distinguishes a default tap from an unknown type on %s',
+    (kind) => {
+      const parse = (fields: Record<string, unknown>) => toLensInput(evenHubEventFromJson([kind, fields]))
+      for (const value of [null, undefined, 0, '0', 'click', 'CLICK_EVENT']) {
+        expect(parse({ Event_Type: value })).toEqual({ kind: 'gesture', gesture: { kind: 'click' } })
+      }
+      for (const value of [-1, 11, '1', 'unknown', false, {}]) {
+        expect(parse({ eventType: value })).toBeNull()
+        expect(parse({ eventType: 0, Event_Type: value })).toBeNull()
+      }
+    },
+  )
+
   it('string event types from the host are accepted', () => {
     expect(toLensInput({ textEvent: { eventType: 'DOUBLE_CLICK_EVENT' } as never })).toEqual({
       kind: 'gesture',
@@ -81,6 +96,54 @@ describe('toLensInput (SPEC §2, §5.4)', () => {
         listEvent: new List_ItemEvent({ eventType: OsEventTypeList.DOUBLE_CLICK_EVENT, currentSelectItemIndex: 1 }),
       }),
     ).toEqual({ kind: 'gesture', gesture: { kind: 'doubleClick' } })
+  })
+
+  it('drops explicit invalid indices even without raw data or with a matching name', () => {
+    for (const index of [-1, 0.5, NaN, Infinity, null, false, '0']) {
+      const listEvent = { currentSelectItemIndex: index, currentSelectItemName: '要約' }
+      expect(toLensInput({ listEvent } as EvenHubEvent)).toBeNull()
+    }
+    expect(toLensInput({ listEvent: new List_ItemEvent({ currentSelectItemIndex: -1 }) })).toBeNull()
+    expect(toLensInput({ listEvent: { currentSelectItemName: false } } as unknown as EvenHubEvent)).toBeNull()
+  })
+
+  it('checks values before SDK coercion for both spellings of native list fields', () => {
+    const parse = (fields: Record<string, unknown>) => toLensInput(evenHubEventFromJson(['list_event', fields]))
+    for (const value of [-1, '-1', 1.2, null, false, true, '', ' ', ' 2 ', '0x0', '1e0', 'x', {}, [], [1]]) {
+      expect(parse({ currentSelectItemIndex: value })).toBeNull()
+      expect(parse({ Event_Type: 0, CurrentSelect_ItemIndex: value, CurrentSelect_ItemName: '要約' })).toBeNull()
+    }
+    expect(parse({ currentSelectItemIndex: 0, CurrentSelect_ItemIndex: 1 })).toBeNull()
+    expect(parse({ CURRENT_SELECT_ITEM_INDEX: false })).toBeNull()
+    expect(parse({ containerID: 'garbled' })).toBeNull()
+    expect(parse({ Container_Name: ['g2lc-menu'] })).toBeNull()
+    expect(parse({ Container_ID: '8', containerID: 15 })).toBeNull()
+    expect(parse({ CurrentSelect_ItemName: null })).toBeNull()
+    expect(parse({ currentSelectItemName: ['要約'] })).toBeNull()
+    expect(parse({ eventType: null, currentSelectItemIndex: null })).toBeNull()
+    expect(parse({ eventType: null, currentSelectItemIndex: 2 })).toEqual({
+      kind: 'gesture',
+      gesture: { kind: 'click', listIndex: 2 },
+    })
+    expect(parse({ currentSelectItemIndex: 0 })).toEqual({ kind: 'gesture', gesture: { kind: 'click', listIndex: 0 } })
+    expect(parse({ CurrentSelect_ItemIndex: '02', Event_Type: 'CLICK_EVENT' })).toEqual({
+      kind: 'gesture',
+      gesture: { kind: 'click', listIndex: 2 },
+    })
+    expect(parse({ CurrentSelect_ItemName: '要約' })).toEqual({
+      kind: 'gesture',
+      gesture: { kind: 'click', listName: '要約' },
+    })
+    expect(parse({})).toEqual({ kind: 'gesture', gesture: { kind: 'click' } })
+    expect(parse({ Event_Type: undefined, currentSelectItemIndex: undefined })).toEqual(parse({}))
+    expect(parse({ eventType: '0', currentSelectItemIndex: '0' })).toEqual(parse({ currentSelectItemIndex: 0 }))
+  })
+
+  it('scroll, close and lifecycle events work even if the firmware reports no selected item', () => {
+    for (const eventType of [1, 2, 3, 4, 5, 6, 7, 9]) {
+      const event = evenHubEventFromJson({ type: 'listEvent', jsonData: { eventType, currentSelectItemIndex: -1 } })
+      expect(toLensInput(event)).toEqual(toLensInput(text(eventType)))
+    }
   })
 
   it('OS contextual menu clicks pass through with a valid id only', () => {
