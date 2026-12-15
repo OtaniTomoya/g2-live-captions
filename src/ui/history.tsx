@@ -68,7 +68,7 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
     setView('busy')
     try {
       const result = await lookup(store.db, query, signal)
-      let hits = result.hits
+      let hits = ask ? [...new Set([...result.hits, ...result.candidates])] : result.hits
       if (!current()) return
       let started = false
       const sub = liveQuery(() => currentSources(store.db, hits)).subscribe({
@@ -79,7 +79,7 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
           if (valid.length !== hits.length) setChanged(true)
           hits = valid
           setPartial(result.incomplete)
-          setView(valid)
+          setView(ask ? result.hits : valid)
           if (started) return
           started = true
           if (!ask || !api.askHistory) {
@@ -88,7 +88,7 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
           }
           setAnswer('waiting')
           void api
-            .askHistory(query, valid, signal)
+            .askHistory(query, result.candidates, signal)
             .then((reply) => {
               if (!current()) return
               if (reply.stale) return stop('stale')
@@ -216,7 +216,10 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
                   button={s.endedAt !== null}
                   detail={s.endedAt !== null}
                   onClick={() => {
-                    if (s.endedAt !== null) open(s.id)
+                    if (s.endedAt !== null) {
+                      if (busy.current) cancel()
+                      open(s.id)
+                    }
                   }}
                 >
                   <ion-label class="ion-text-wrap cue-item session-title">

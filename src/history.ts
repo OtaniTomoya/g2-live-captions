@@ -131,8 +131,11 @@ function adjacent(a: SegmentRow, b: SegmentRow, s: SessionRow) {
   )
 }
 
+export const eligibleSpeech = (h: Passage) =>
+  h.kind === 'speech' && !h.inferred && h.score >= 0.95 && !h.source.saveIncomplete
 export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
   const hits: Passage[] = []
+  const candidates: Passage[] = []
   let incomplete = false
   const trimmed = query.trim()
   if (!trimmed || Array.from(trimmed).length > 500) throw new RangeError()
@@ -179,7 +182,10 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
       ) {
         if (!rank) return
         const inferred = kind === 'speech' && !score(text)
-        hits.push({ inferred, gaps: gapKey, source, kind, label, at, text, ids, score: rank, ...context })
+        const hit = { inferred, gaps: gapKey, source, kind, label, at, text, ids, score: rank, ...context }
+        // The fourth qualifying passage means abstention, regardless of the display cutoff.
+        if (candidates.length < 4 && eligibleSpeech(hit)) candidates.push(hit)
+        hits.push(hit)
         hits.sort(
           (a, b) =>
             Number(a.inferred) - Number(b.inferred) ||
@@ -188,6 +194,7 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
             b.at - a.at,
         )
         if (hits.length > 50) hits.pop()
+        return hit
       }
       add(
         'metadata',
@@ -202,8 +209,9 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
       type Final = SegmentRow & { id: number }
       let before: Final | undefined
       let previous: Final | undefined
-      let covered = false
+      let covered: Passage | undefined
       function emit(row: Final, next?: Final) {
+        if (covered && next) covered.after = next.text
         const rank = score(row.text, true)
         const pair = next ? `${row.text}\n${next.text}` : ''
         const combined = next ? score(pair, true) : 0
@@ -214,8 +222,15 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
             ? combined > score(row.text) && combined > score(next.text)
             : combined > rank && combined > score(next.text, true))
         ) {
-          add('speech', speaker[row.speaker], row.at, pair, [row.id, next.id], combined)
-          covered = true
+          covered = add(
+            'speech',
+            speaker[row.speaker],
+            row.at,
+            pair,
+            [row.id, next.id],
+            combined,
+            before ? { before: before.text } : {},
+          )
           return
         }
         if (rank && !covered) {
@@ -224,7 +239,7 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
             ...(next ? { after: next.text } : {}),
           })
         }
-        covered = false
+        covered = undefined
       }
       for await (const row of rows(db.segments, id, signal)) {
         const linked = previous && adjacent(previous, row, s)
@@ -247,7 +262,7 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
     }
   }
   await check()
-  return { hits, incomplete }
+  return { hits, incomplete, candidates }
 }
 
 // Stored transcript, cue and minute rows are append-only until their session is deleted.

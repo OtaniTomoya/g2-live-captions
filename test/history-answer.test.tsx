@@ -177,3 +177,70 @@ it('keeps the local results on exhaustion of the daily budget', async () => {
   expect(await h.count()).toBe(1)
   expect(h.transport.calls).toHaveLength(1)
 })
+it('keeps both neighbouring finals around a split match including a correction', async () => {
+  const { db, cfg, abort, transport } = await setup()
+  await db.segments.bulkAdd(
+    ['前の予定を訂正します', '若葉展', 'の締切は', '火曜ではなく木曜です'].map((text, i) => ({
+      sessionId: 'a',
+      speaker: 'self' as const,
+      at: 10000 + i,
+      text,
+    })),
+  )
+  const q = '若葉展の締切は？'
+  const { candidates } = await lookup(db, q, abort.signal)
+  transport.replies.push('{"sources":[1]}')
+  const reply = await answerHistory(cfg, q, candidates, abort.signal)
+  expect(reply.sources?.[0]).toMatchObject({ before: '前の予定を訂正します', after: '火曜ではなく木曜です' })
+  expect(JSON.parse(transport.calls[0]?.user ?? '').passages[0].text).toBe(
+    '前の予定を訂正します\n若葉展\nの締切は\n火曜ではなく木曜です',
+  )
+})
+it('abstains on four original hits even if AI content fills the visible page', async () => {
+  const { db, open, count, transport } = await setup()
+  await db.segments.bulkAdd(
+    ['港町 納期', '港町の納期', '港町の納期', '港町の納期'].map((text, i) => ({
+      sessionId: 'b',
+      speaker: 'unknown' as const,
+      at: 40000 + i,
+      text,
+    })),
+  )
+  await db.cues.bulkAdd(
+    Array.from({ length: 49 }, (_, i) => ({
+      sessionId: 'a',
+      kind: 'cue' as const,
+      label: '回答',
+      quiet: false,
+      at: i,
+      text: '港町 納期',
+      trigger: '',
+    })),
+  )
+  await open()
+  await input($('[data-testid=history-query]'), '港町 納期')
+  await click($('[data-testid=history-ask]'))
+  await vi.waitFor(() => expect($('[data-testid=history-answer]').textContent).toContain('絞り込めません'))
+  expect(transport.calls).toHaveLength(0)
+  expect(await count()).toBe(0)
+})
+it('cancels an outstanding question before opening an original conversation', async () => {
+  const { open, transport } = await setup()
+  await open()
+  let release = () => {}
+  const call = vi.spyOn(transport, 'complete').mockImplementation(
+    () =>
+      new Promise<string>((resolve) => {
+        release = () => resolve('{"sources":[1]}')
+      }),
+  )
+  await click($('[data-testid=history-ask]'))
+  await vi.waitFor(() => expect(call).toHaveBeenCalledOnce())
+  const row = Array.from($('[data-testid=history-results]').querySelectorAll('ion-item')).find((el) =>
+    el.textContent?.includes('火曜日'),
+  )
+  if (!row) throw new Error('missing record')
+  await click(row)
+  expect(call.mock.calls[0]?.[1].aborted).toBe(true)
+  release()
+})
