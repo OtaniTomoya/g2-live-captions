@@ -267,7 +267,16 @@ export function HomePage() {
       ) : null}
       {micCloseError ? <MicCloseCard onRetry={() => retryMicClose(env)} /> : null}
       {live?.minutesBlocked ? <MinutesWarning /> : null}
-      {live && (live.phase === 'paused' || live.phase === 'interrupted') ? <ResumeCard live={live} /> : null}
+      {live && (live.phase === 'paused' || live.phase === 'interrupted') ? (
+        <>
+          {live.saveFailed ? (
+            <WarnCard>
+              会話の保存に失敗しました。アプリを閉じると、未保存の内容が失われることがあります。再開時や終了時にもう一度保存を試します。
+            </WarnCard>
+          ) : null}
+          <ResumeCard live={live} />
+        </>
+      ) : null}
       {live && (live.phase === 'live' || live.phase === 'starting') ? <LiveBanner live={live} /> : null}
       {busy ? null : (
         <>

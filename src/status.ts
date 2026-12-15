@@ -87,7 +87,7 @@ export const STATUS_TEXT = {
   usageFailed: '▲ AI利用回数を記録できません',
   /** Summary requests failed; oldest context dropped at the 3000-char hard cap (SPEC §6). */
   llmContextLost: '▲ AI 古い文脈を破棄',
-  /** A session write to Dexie failed (SPEC §10); cleared by the next successful checkpoint. */
+  /** A session write failed (SPEC §10). Keep the warning through any outstanding retry. */
   saveFailed: '▲ 会話の保存に失敗',
   /** Translation mode (SPEC §16): daily call cap reached; recognition continues, no translation. */
   llmCapTranslate: '▲ AI 上限到達 翻訳停止',

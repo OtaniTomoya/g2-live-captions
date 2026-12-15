@@ -957,6 +957,115 @@ describe('pause / resume / background', () => {
   })
 })
 
+describe('overlapping checkpoint failures', () => {
+  it('keeps a failed segment warning through a later pause that only saved the second batch', async () => {
+    const env = setup()
+    await startPhone(env)
+    const id = env.live()?.id ?? ''
+    vi.spyOn(env.db.segments, 'bulkAdd').mockRejectedValueOnce(new Error('full'))
+    env.stt().final('最初。')
+    env.c.setCueState('quiet')
+    env.stt().final('次。')
+    await done(env.c.pause())
+    expect((await env.db.segments.toArray()).map((r) => r.text)).toEqual(['次。'])
+    expect((await env.db.sessions.get(id))?.state.recordingDesired).toBe(false)
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.saveFailed)
+    await advance(HEARTBEAT_MS * 2)
+    expect(await env.db.segments.count()).toBe(1)
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.saveFailed)
+    expect(env.fb.texts.filter((t) => t.id === CONTAINER_ID.status).at(-1)?.content).toContain(STATUS_TEXT.saveFailed)
+    expect(env.live()?.saveFailed).toBe(true)
+    await done(env.c.resume())
+    expect(env.live()?.saveFailed).toBe(false)
+    expect((await env.db.segments.orderBy('[sessionId+at]').toArray()).map((r) => r.text)).toEqual(['最初。', '次。'])
+    expect(env.live()?.statusLine).not.toContain(STATUS_TEXT.saveFailed)
+  })
+
+  it.each(['checkpoint', 'heartbeat'])('a queued %s cannot hide an in-flight retry, even briefly', async (write) => {
+    const env = setup()
+    await startPhone(env)
+    const id = env.live()?.id ?? ''
+    let reject: (e: Error) => void = () => {}
+    const add = vi
+      .spyOn(env.db.segments, 'bulkAdd')
+      .mockImplementationOnce(() => new Promise<never>((_, fail) => (reject = fail)) as never)
+      .mockRejectedValueOnce(new Error('full again'))
+    env.stt().final('要保存。')
+    env.c.setCueState('quiet')
+    await settle()
+    expect(add).toHaveBeenCalledOnce()
+    if (write === 'heartbeat') await advance(HEARTBEAT_MS)
+    else env.c.setCueState('on')
+    const notices: boolean[] = []
+    const unsub = env.c.subscribe(() => {
+      const warned = !!env.live()?.statusLine.includes(STATUS_TEXT.saveFailed)
+      if (!warned && notices.length === 0) return
+      notices.push(warned)
+      // Capture the retry before the queued write runs. No pending rows remain in the buffer.
+      if (notices.length === 1) env.c.setCueState('off')
+    })
+    reject(new Error('full'))
+    await settle()
+    unsub()
+    expect(add).toHaveBeenCalledTimes(2)
+    expect(await env.db.segments.count()).toBe(0)
+    const row = await env.db.sessions.get(id)
+    if (write === 'heartbeat') expect(row?.aliveAt).toBe(T0 + HEARTBEAT_MS)
+    else expect(row?.state.cueState).toBe('on')
+    expect(notices).not.toContain(false)
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.saveFailed)
+    await advance(HEARTBEAT_MS)
+    expect(await env.db.segments.count()).toBe(1)
+    expect((await env.db.sessions.get(id))?.state.cueState).toBe('off')
+    expect(env.live()?.statusLine).not.toContain(STATUS_TEXT.saveFailed)
+  })
+
+  it('keeps the cue save error behind a mic error and retries the cue only once on End', async () => {
+    const env = setup()
+    await startPhone(env)
+    let reject: (e: Error) => void = () => {}
+    const add = vi
+      .spyOn(env.db.cues, 'add')
+      .mockImplementationOnce(() => new Promise<never>((_, fail) => (reject = fail)) as never)
+    env.transport.replies.push(cueJson('12時です', '何時ですか？'))
+    await say(env, '何時ですか？')
+    expect(add).toHaveBeenCalledOnce()
+    env.fb.setFailClose(true)
+    const pause = env.c.pause()
+    reject(new Error('full'))
+    await finish(pause)
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.micCloseError)
+    expect(env.live()?.saveFailed).toBe(true)
+    env.fb.setFailClose(false)
+    await done(env.c.retryMic())
+    expect(await env.db.cues.count()).toBe(0)
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.saveFailed)
+    await finish(env.c.end())
+    expect(add).toHaveBeenCalledTimes(2)
+    expect((await env.db.cues.toArray()).map((r) => r.text)).toEqual(['12時です'])
+    expect(await env.db.segments.count()).toBe(1)
+  })
+
+  it('clears the state failure once the retry lands even during new speech', async () => {
+    const env = setup()
+    await startPhone(env)
+    const id = env.live()?.id ?? ''
+    vi.spyOn(env.db.sessions, 'update').mockRejectedValueOnce(new Error('full'))
+    env.c.setCueState('quiet')
+    env.c.setCueState('on')
+    await settle()
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.saveFailed)
+    env.c.setCueState('quiet')
+    env.stt().final('次に保存。')
+    await settle()
+    expect((await env.db.sessions.get(id))?.state.cueState).toBe('quiet')
+    expect(await env.db.segments.count()).toBe(0)
+    expect(env.live()?.statusLine).not.toContain(STATUS_TEXT.saveFailed)
+    await advance(CHECKPOINT_MS)
+    expect(await env.db.segments.count()).toBe(1)
+  })
+})
+
 describe('checkpoints and restore', () => {
   it('I-147 keeps a real controller call unpriced on the live snapshot, checkpoint and saved session', async () => {
     const env = setup()
@@ -1086,7 +1195,7 @@ describe('checkpoints and restore', () => {
     env.stt().final('こんにちは')
     await advance(CHECKPOINT_MS)
     await expect(finish(env.c.end())).rejects.toThrow(SAVE_ERROR)
-    expect(env.live()).toMatchObject({ id, phase: 'paused' })
+    expect(env.live()).toMatchObject({ id, phase: 'paused', saveFailed: true })
     expect(env.live()?.statusLine).toContain(STATUS_TEXT.saveFailed)
     expect(lastAudio(env)).toMatchObject({ open: false })
     expect(env.fb.lensText()).toContain('再開')
@@ -2867,9 +2976,11 @@ describe('live minutes (SPEC §18)', () => {
     await advance(0)
     expect((await env.db.sessions.get(id))?.state.minutesThroughAt ?? 0).toBe(0)
     expect(await env.db.minutes.count()).toBe(0)
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.saveFailed)
     add.mockRestore()
     await advance(HEARTBEAT_MS)
     expect(await env.db.minutes.count()).toBe(2)
+    expect(env.live()?.statusLine).not.toContain(STATUS_TEXT.saveFailed)
     expect((await env.db.sessions.get(id))?.state.minutesThroughAt ?? 0).toBeGreaterThan(0)
   })
 

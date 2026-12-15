@@ -226,6 +226,8 @@ interface Run {
   /** Cue engine started for this run (an abnormal exit during the start's row write skips it). */
   engineStarted?: boolean
   dirty: boolean
+  /** Counts failed flushes whose rows or state had to be queued for another attempt. */
+  checkpointFailures: number
   flushTimer: ReturnType<typeof setTimeout> | null
   /** Time of the last write attempt to the session row (flush or heartbeat). */
   lastWriteAt: number
@@ -577,6 +579,7 @@ export class LifecycleController implements AppController {
       cues: run.cues,
       minutes: run.minutes,
       minutesBlocked: this.engine.minutesBlocked,
+      saveFailed: this.board.db !== undefined,
       endMinutesLimited,
       transcript: this.transcriptLines(run),
       statusLine: this.lens.statusLine,
@@ -682,6 +685,7 @@ export class LifecycleController implements AppController {
       pendingMinutes: [],
       minutesInFlight: [],
       dirty: false,
+      checkpointFailures: 0,
       flushTimer: null,
       lastWriteAt: this.now(),
       heartbeatTimer: null,
@@ -1411,11 +1415,17 @@ export class LifecycleController implements AppController {
     void this.flush(run)
   }
 
-  /** Pending segments and cues, then state (SPEC §10). Writes are serialized in call order. */
+  /** A write queued before a failure cannot include the work returned by that failure. */
+  private clearSaveWarning(run: Run, failuresAtQueue: number): void {
+    if (this.board.db && run.checkpointFailures === failuresAtQueue) this.setStatus('db', null)
+  }
+
+  /** Pending segments, cues and minutes, then state (SPEC §10). Writes are serialized in call order. */
   private flush(run: Run, immediate = false): Promise<unknown> {
     if (run.flushTimer !== null) clearTimeout(run.flushTimer)
     run.flushTimer = null
     if (!run.persisted) return Promise.resolve()
+    const { checkpointFailures } = run
     const rows = run.pendingRows.splice(0)
     const cues = run.pendingCues.splice(0)
     const minutes = run.pendingMinutes.splice(0)
@@ -1458,12 +1468,13 @@ export class LifecycleController implements AppController {
         if (!minutesAppended) run.pendingMinutes = [...minutes, ...run.pendingMinutes].slice(-PENDING_MAX)
         settled()
         run.dirty = true
+        run.checkpointFailures++
         this.log('db', 'checkpoint failed')
         this.setStatus('db', { severity: 'error', text: STATUS_TEXT.saveFailed })
         return
       }
       settled()
-      if (this.board.db) this.setStatus('db', null)
+      this.clearSaveWarning(run, checkpointFailures)
     })
   }
 
@@ -1481,6 +1492,7 @@ export class LifecycleController implements AppController {
       if (at - run.lastWriteAt >= HEARTBEAT_MS) {
         if (run.dirty || hasPending(run)) void this.flush(run)
         else {
+          const { checkpointFailures } = run
           run.lastWriteAt = at
           void this.write(async () => {
             try {
@@ -1490,7 +1502,7 @@ export class LifecycleController implements AppController {
               this.setStatus('db', { severity: 'error', text: STATUS_TEXT.saveFailed })
               return
             }
-            if (this.board.db && !run.dirty && !hasPending(run)) this.setStatus('db', null)
+            this.clearSaveWarning(run, checkpointFailures)
           })
         }
       }
