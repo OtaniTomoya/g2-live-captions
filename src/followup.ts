@@ -2,6 +2,7 @@ import type { Settings } from './config'
 import { type AppDB, type Receipt, type SegmentRow, sessionDetail, takeDailyCall, usageOn } from './db'
 import { LLM_FAILURE_MESSAGE } from './llm/check'
 import { LlmError, type LlmFailure, type LlmTransport } from './llm/client'
+import type { Point } from './recap'
 import {
   checkEvidence,
   EvidenceFailure,
@@ -12,6 +13,17 @@ import {
   verificationPrompt,
   verificationSchema,
 } from './recap'
+import {
+  answerPrompt,
+  type Change,
+  type Chat,
+  editPrompt,
+  editWire,
+  messageSchema,
+  proposeEdits,
+  recentContext,
+  verifyAnswer,
+} from './session-chat'
 import type { TranscriptStore } from './transcript/store'
 
 export type Followup = {
@@ -23,6 +35,8 @@ export type Followup = {
   sources: { at: number; quote: string; line: number }[]
 }
 export type DraftState = {
+  answer?: Point[]
+  changes?: Change[]
   previous?: { message: string; spent: number } | undefined
   busy: boolean
   message: string
@@ -30,7 +44,7 @@ export type DraftState = {
   total: number
   draft?: Followup | undefined
 }
-export type SavedSource = { sessionId: string; revision: number }
+export type SavedSource = { sessionId: string; revision: number; chat?: Chat }
 export type MakeDraft = (
   source: SavedSource,
   signal: AbortSignal,
@@ -84,6 +98,8 @@ export async function makeDraft(
 ): Promise<DraftState> {
   const { db, getSettings, now, transport } = deps
   const initial = getSettings()
+  const chat = 'rows' in source ? undefined : source.chat
+  const editing = chat?.kind === 'edit'
   let spent = 0,
     total = 0,
     rejected = false
@@ -113,6 +129,9 @@ export async function makeDraft(
   try {
     if (!initial.display.showSupport) return result('設定で会話サポートをオンにしてください。')
     if (deps.savingAI?.()) return result('AI設定の保存が終わってから作成してください。')
+    const query = chat
+      ? { question: messageSchema.parse(chat.question), context: recentContext(chat.context) }
+      : undefined
     const pre = transport.preflight('actions')
     if (pre) return result(LLM_FAILURE_MESSAGE[pre])
     const detail = 'rows' in source ? null : await sessionDetail(db, source.sessionId)
@@ -120,12 +139,12 @@ export async function makeDraft(
     const rows = 'rows' in source ? source.rows : (detail?.segments ?? [])
     const gaps = detail?.session.gaps ?? []
     const { windows, calls } = planRecap(rows, gaps)
-    total = calls
+    total = editing ? windows.length : calls
     if (!total) return result('確定した発言がありません。')
     failure = 'AIの利用回数を確認できませんでした。'
     if (
-      ('rows' in source && source.remaining() < calls) ||
-      (await usageOn(db, now())).llmCalls + calls > initial.caps.dailyCalls
+      ('rows' in source && source.remaining() < total) ||
+      (await usageOn(db, now())).llmCalls + total > initial.caps.dailyCalls
     )
       return result('AIの残り回数が足りません。')
     const call = async (data: object, verifyPoints = false) => {
@@ -149,7 +168,13 @@ export async function makeDraft(
       }
       progress(++spent, total)
       await verify()
-      failure = verifyPoints ? '下書きの確認結果を読み取れませんでした。' : '下書きの内容や出典を確認できませんでした。'
+      failure = editing
+        ? '訂正箇所を特定できませんでした。変更前後の言葉と対象の発言を具体的に指定してください。'
+        : chat
+          ? '回答の内容や出典を確認できませんでした。'
+          : verifyPoints
+            ? '下書きの確認結果を読み取れませんでした。'
+            : '下書きの内容や出典を確認できませんでした。'
       check()
       const sentAt = Date.now()
       const elapsedDeadline = performance.now() + 90000
@@ -163,11 +188,21 @@ export async function makeDraft(
           onHistoryEffortRejected: () => {
             rejected = true
           },
-          system: (verifyPoints ? verificationPrompt : recapPrompt) + instructionsFor(verifyPoints),
-          user: JSON.stringify({ ...data, incomplete: !!detail?.session.saveIncomplete, interrupted: !!gaps.length }),
-          schema: verifyPoints
-            ? { name: 'verify_followup', zod: verificationSchema }
-            : { name: 'followup', zod: recapWire.responseSchema },
+          system: editing
+            ? editPrompt
+            : (verifyPoints ? verificationPrompt : recapPrompt) +
+              (chat ? (verifyPoints ? verifyAnswer : answerPrompt) : instructionsFor(verifyPoints)),
+          user: JSON.stringify({
+            ...data,
+            ...query,
+            incomplete: !!detail?.session.saveIncomplete,
+            interrupted: !!gaps.length,
+          }),
+          schema: editing
+            ? { name: 'suggest_edits', zod: editWire }
+            : verifyPoints
+              ? { name: 'verify_followup', zod: verificationSchema }
+              : { name: 'followup', zod: recapWire.responseSchema },
         },
         signal,
       )
@@ -176,10 +211,21 @@ export async function makeDraft(
       await verify()
       return text
     }
+    if (editing) {
+      const changes = await proposeEdits(rows, windows, (speech) => call({ speech }))
+      await verify()
+      return changes.length
+        ? { ...result('訂正案を確認してください。まだ保存していません。'), changes }
+        : result('該当箇所がありません。変更前後の言葉と対象の発言を指定してください。')
+    }
     const points = await synthesize(windows, (input) => call(input), true)
-    if (!points.length) return result('下書きの材料になる発言が見つかりませんでした。')
+    if (!points.length)
+      return result(
+        chat ? 'この会話では答えを確認できませんでした。' : '下書きの材料になる発言が見つかりませんでした。',
+      )
     await checkEvidence(windows, points, (data) => call(data, true))
     await verify()
+    if (chat) return { ...result('発言と照合しました。'), answer: points }
     return result('下書きを作成しました。送信はしていません。', {
       id: crypto.randomUUID(),
       body: ['お世話になっております。', ...points.map((p) => p.text), 'よろしくお願いいたします。'].join('\n'),
@@ -192,13 +238,17 @@ export async function makeDraft(
   } catch (e) {
     return result(
       signal.aborted
-        ? '下書き作成を中止しました。'
+        ? chat
+          ? '処理を中止しました。'
+          : '下書き作成を中止しました。'
         : stale || !active()
           ? '設定または会話が変わったため中止しました。'
           : rejected
             ? '考える量の指定が拒否されました。再起動か全削除までは同じ設定で指定を省きます。再作成には利用回数がかかります。'
             : e instanceof EvidenceFailure
-              ? '下書きを発言で裏付けられませんでした。'
+              ? chat
+                ? '発言が食い違うか、回答を裏付ける根拠が不足しています。'
+                : '下書きを発言で裏付けられませんでした。'
               : e instanceof LlmError && e.reason !== 'invalid'
                 ? LLM_FAILURE_MESSAGE[e.reason]
                 : failure,
