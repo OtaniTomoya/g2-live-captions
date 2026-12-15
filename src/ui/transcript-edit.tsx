@@ -111,15 +111,22 @@ export function TranscriptDraft({ session, segments, reload, unavailable, retry 
       if (!committed && mounted.current) busy(false)
     }
   }
-  const footer = message ? (
-    <div class="ion-padding-horizontal" role="alert" style={{ color: 'var(--ion-color-danger)' }}>
-      {message}
-    </div>
-  ) : cleanup.pending ? (
-    <div role="status" class="ion-padding-horizontal">
-      保存する前に、選んだ変更を下書きに反映するか候補を閉じてください。
-    </div>
-  ) : null
+  const footer =
+    message || cleanup.pending ? (
+      <>
+        {' '}
+        {message && (
+          <div class="ion-padding-horizontal" role="alert" style={{ color: 'var(--ion-color-danger)' }}>
+            {message}
+          </div>
+        )}{' '}
+        {cleanup.pending && (
+          <div role="status" class="ion-padding-horizontal">
+            保存する前に、選んだ変更を下書きに反映するか候補を閉じてください。
+          </div>
+        )}
+      </>
+    ) : null
   if (unavailable)
     return (
       <Page title="参加者と発言" back={true} footer={footer}>

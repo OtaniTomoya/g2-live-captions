@@ -1275,6 +1275,18 @@ describe('session export (SPEC §11, Q14)', () => {
     await vi.waitFor(() => expect($('[data-text="0"]')).toBeTruthy())
     return h
   }
+  it('keeps the save error alongside pending cleanup instructions', async () => {
+    const h = await editor()
+    await input($('[data-text="0"]'), 'えーと、テスト')
+    vi.spyOn(h.db.segments, 'bulkUpdate').mockRejectedValueOnce(new Error('private'))
+    await click($('[data-testid=save-transcript]'))
+    await vi.waitFor(() => expect(top().textContent).toContain('保存できませんでした'))
+    await click($('[data-testid=cleanup-fillers]'))
+    await ion($('[data-clean="0"]'), 'ionChange', { checked: true })
+    expect(top().textContent).toContain('保存できませんでした')
+    expect(top().textContent).toContain('反映するか候補を閉じてください')
+    expect(disabled($('[data-testid=save-transcript]'))).toBe(true)
+  })
   it('blocks Save while cleanup picks are pending and identifies duplicate speech by original turn', async () => {
     const h = await editor()
     for (const i of [0, 1]) await input($('[data-text="' + i + '"]'), 'えーと、同じ')
