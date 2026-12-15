@@ -217,7 +217,7 @@ Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IR
 | I-155 | Follow-up draft | Actions > "Draft a follow-up message"; Copy / Open in email; never sends. | F/P | P1 |  |
 | I-156 | Session chat | Ask about session, request corrections → Apply. | F/P | P1 |  |
 | I-157 | Ask across history | Ask tab searches all past sessions (e.g. "what did I promise Dana?"). | F/P | P1 |  |
-| I-158 | Memory suggestions | Post-session proposals; dedup/merge with known people/places; edit before save; skipped kept as "Previously skipped". | F/P | P1 | §20 automatic recall, no approval queue. Keep dedup and corrections |
+| I-158 | Memory suggestions | Post-session proposals; dedup/merge with known people/places; edit before save; skipped kept as "Previously skipped". | F/P | P1 | §20 includes all saved records without approval. Search only on submission (§20.1). Keep dedup and corrections |
 | I-159 | People pages | Facts, conversations, open commitments, last spoken. | F/P | P1 |  |
 | I-160 | Weekly review | Themes, open action items, what slipped; banner on Home. | F/P | P2 |  |
 | I-161 | Folder overview | One synthesis per folder; Update. | P | P2 |  |
