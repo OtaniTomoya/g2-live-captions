@@ -77,7 +77,8 @@ export function historyMatcher(question: string, terms: HistoryTerms) {
     const tail = raw.slice(part.index + word.length)
     const particle =
       /^[のをはがとにでへもや]$/u.test(word) &&
-      (word === 'を' ||
+      ((/\s/u.test(raw[part.index - 1] ?? '') && /^\s/u.test(tail)) ||
+        word === 'を' ||
         supplied.includes(name) ||
         supplied.some((a) => titles.some((t) => a.endsWith(t)) && tail.startsWith(a)) ||
         (word === 'は' && name.endsWith('の')))
@@ -86,7 +87,7 @@ export function historyMatcher(question: string, terms: HistoryTerms) {
     const han = /\p{sc=Han}/u.test(stem)
     const addressed = titles.some((title) => next.startsWith(title))
     const predicate =
-      /^(?:した|する|された|だった)$/u.test(word) ||
+      (/^(?:した|する|された|だった)$/u.test(word) && (han || !name || (!addressed && tail === next))) ||
       (/^[ただ]$/u.test(word) && /^の[はが]/u.test(tail)) ||
       ((han ? addressed || /^\p{sc=Hiragana}/u.test(next) : !addressed && /^\p{sc=Hiragana}/u.test(tail)) &&
         /(?:った|んだ|くれた|話した|見た|来た|書いた|決めた|言われた)$/u.test(stem))

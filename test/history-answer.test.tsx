@@ -920,16 +920,25 @@ it.each([
   expect(match('鈴木さんに風鈴展の原稿を渡します')).toBe(false)
 })
 
-it.each(['ほんだ', 'かんだ', 'はんだ', 'ほった', 'はった', 'ひなた', 'ゆうた', 'わたなべ'])(
-  'retains %s before a kana honorific',
-  (name) => {
-    for (const title of ['さん', 'ちゃん', '先生', '様']) {
-      const match = historyMatcher('風鈴展の' + name + title + 'の件', { anchors: ['風鈴展'], expressions: [] })
-      expect(match('鈴木さんに風鈴展の資料を渡す')).toBe(false)
-      expect(match(name + title + 'に風鈴展の資料を渡す')).toBe(true)
-    }
-  },
-)
+it.each([
+  'まつした',
+  'きのした',
+  'もりした',
+  'ほんだ',
+  'かんだ',
+  'はんだ',
+  'ほった',
+  'はった',
+  'ひなた',
+  'ゆうた',
+  'わたなべ',
+])('retains %s before a kana honorific', (name) => {
+  for (const title of ['さん', 'ちゃん', '先生', '様']) {
+    const match = historyMatcher('風鈴展の' + name + title + 'の件', { anchors: ['風鈴展'], expressions: [] })
+    expect(match('鈴木さんに風鈴展の資料を渡す')).toBe(false)
+    expect(match(name + title + 'に風鈴展の資料を渡す')).toBe(true)
+  }
+})
 it.each(['会った ', '話した', '見た', '来た', '書いた', '決めた', '言われた'])(
   'separates %s from a following given name',
   (verb) => {
@@ -955,3 +964,11 @@ it.each([
   expect(match('風鈴展の鈴木' + given + 'さん')).toBe(false)
   expect(match('風鈴展の' + family + ' ' + given + 'さん')).toBe(true)
 })
+it.each(['山田 と 田中さんの風鈴展', '風鈴展 は 田中さん？', '風鈴展　が　田中さんの担当？'])(
+  'does not require isolated particles in %s',
+  (query) => {
+    const match = historyMatcher(query, { anchors: ['風鈴展'], expressions: [] })
+    expect(match('田中さんに風鈴展の資料を渡す')).toBe(true)
+    expect(match('鈴木さんに風鈴展の資料を渡す')).toBe(false)
+  },
+)
