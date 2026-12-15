@@ -82,12 +82,14 @@ export function historyMatcher(question: string, terms: HistoryTerms) {
         supplied.some((a) => titles.some((t) => a.endsWith(t)) && tail.startsWith(a)) ||
         (word === 'は' && name.endsWith('の')))
     const next = tail.trimStart()
+    const stem = name + word
+    const han = /\p{sc=Han}/u.test(stem)
+    const addressed = titles.some((title) => next.startsWith(title))
     const predicate =
-      !titles.some((title) => next.startsWith(title)) &&
-      (/^(?:した|する|された|だった)$/u.test(word) ||
-        (/^[ただ]$/u.test(word) && /^の[はが]/u.test(tail)) ||
-        (/^\p{sc=Hiragana}/u.test(next) &&
-          /(?:った|んだ|くれた|話した|見た|来た|書いた|決めた|言われた)$/u.test(name + word)))
+      /^(?:した|する|された|だった)$/u.test(word) ||
+      (/^[ただ]$/u.test(word) && /^の[はが]/u.test(tail)) ||
+      ((han ? addressed || /^\p{sc=Hiragana}/u.test(next) : !addressed && /^\p{sc=Hiragana}/u.test(tail)) &&
+        /(?:った|んだ|くれた|話した|見た|来た|書いた|決めた|言われた)$/u.test(stem))
     if (name && titles.includes(word)) {
       if (prefix) {
         if (!enumerated) separate.add(prefix)
@@ -106,7 +108,7 @@ export function historyMatcher(question: string, terms: HistoryTerms) {
       prefix = name = ''
     } else if (/^\p{sc=Hiragana}+$/u.test(word) && name && /^[\p{sc=Hiragana}\p{sc=Han}々]+$/u.test(name)) {
       name += word
-    } else if (generic.has(word)) {
+    } else if (generic.has(word) && !(prefix && /^\p{sc=Hiragana}$/u.test(word))) {
       prefix = name = ''
     } else if (/^[\p{sc=Han}\p{sc=Katakana}々ーa-z0-9]+$/u.test(name)) name += word
     else name = word

@@ -923,7 +923,7 @@ it.each([
 it.each(['ほんだ', 'かんだ', 'はんだ', 'ほった', 'はった', 'ひなた', 'ゆうた', 'わたなべ'])(
   'retains %s before a kana honorific',
   (name) => {
-    for (const title of ['さん', 'ちゃん']) {
+    for (const title of ['さん', 'ちゃん', '先生', '様']) {
       const match = historyMatcher('風鈴展の' + name + title + 'の件', { anchors: ['風鈴展'], expressions: [] })
       expect(match('鈴木さんに風鈴展の資料を渡す')).toBe(false)
       expect(match(name + title + 'に風鈴展の資料を渡す')).toBe(true)
@@ -938,3 +938,20 @@ it.each(['会った ', '話した', '見た', '来た', '書いた', '決めた'
     expect(match('太郎さんと風鈴展へ行く')).toBe(false)
   },
 )
+
+it.each(['担当する先生', '担当した先生', '会った先生', '言われた先生', 'お世話になった先生'])(
+  'does not require the predicate in %s as a name',
+  (phrase) => {
+    const match = historyMatcher('風鈴展を' + phrase + 'は？', { anchors: ['風鈴展'], expressions: [] })
+    expect(match('風鈴展の担当は山田先生です')).toBe(true)
+  },
+)
+it.each([
+  ['ほった', 'ゆうこ'],
+  ['ほんだ', 'みき'],
+  ['はんだ', 'はなこ'],
+])('preserves the kana surname %s before a space and %s', (family, given) => {
+  const match = historyMatcher('風鈴展の' + family + ' ' + given + 'さん', { anchors: ['風鈴展'], expressions: [] })
+  expect(match('風鈴展の鈴木' + given + 'さん')).toBe(false)
+  expect(match('風鈴展の' + family + ' ' + given + 'さん')).toBe(true)
+})
