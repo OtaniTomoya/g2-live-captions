@@ -1,4 +1,5 @@
 import { liveQuery } from 'dexie'
+import { useSyncExternalStore } from 'preact/compat'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
 import {
   type CueRow,
@@ -416,9 +417,23 @@ export const EXPORT_ERROR = {
 } as const
 
 // Clipboard and Web Share outlive a popped detail page.
-let exportOwner: Read | null = null
-const exportPending =
-  '前の書き出しが終わるまでお待ちください。端末から応答が戻らない場合は、書き出し結果を確認してからアプリを開き直してください。'
+type ExportJob = { token: symbol; phase: 'choose' | 'copy' | 'share' }
+let exportJob: ExportJob | null = null
+const changes = new EventTarget()
+function publishExport(job: ExportJob | null) {
+  exportJob = job
+  changes.dispatchEvent(new Event('change'))
+}
+function subscribeExport(listener: () => void) {
+  changes.addEventListener('change', listener)
+  return () => changes.removeEventListener('change', listener)
+}
+const currentExport = () => exportJob
+const exportProgress = {
+  choose: '書き出し方法を選択中です。',
+  copy: 'コピー中です。端末から応答が戻らない場合は、結果を確認してから待機を解除してください。',
+  share: '共有中です。端末から応答が戻らない場合は、共有先を確認してから待機を解除してください。',
+}
 
 export function SessionDetailPage({ id }: { id: string }) {
   const env = useEnv()
@@ -432,7 +447,8 @@ export function SessionDetailPage({ id }: { id: string }) {
   }, [page])
   const { view, retry } = useSessionDetail(id)
   const [cueRead, setCueRead] = useState<Read | null>(null)
-  const [exporting, setExporting] = useState(false)
+  const job = useSyncExternalStore(subscribeExport, currentExport)
+  const exporting = !!job
   const available = typeof view !== 'string' && view.detail.cues.some(hasCueText) ? view.read : null
   useLayoutEffect(() => {
     if (!available) setCueRead(null)
@@ -464,26 +480,35 @@ export function SessionDetailPage({ id }: { id: string }) {
   const support = s.state.ai?.showSupport !== false || cues.length > 0
   const minutesVisible = s.state.ai?.showMinutes !== false || minutes.length > 0
 
-  const canNotify = () => page.mounted && read.latest && env.store.active() && env.nav.current() === 'sessions'
+  const stopWaiting = async () => {
+    if (!job || job !== exportJob) return
+    const ok = await env.overlays.confirm({
+      header: '書き出しの待機を解除しますか',
+      message:
+        job.phase === 'choose'
+          ? '選択中の書き出しを中止します。'
+          : '端末の処理は止まりません。再度書き出すと二重に共有されたり、遅れてコピー内容が上書きされたりする可能性があります。',
+      confirm: '待機を解除',
+      destructive: true,
+    })
+    if (ok && page.mounted && env.store.active() && exportJob === job) publishExport(null)
+  }
+  const canNotify = (token: symbol) =>
+    exportJob?.token === token && page.mounted && env.store.active() && env.nav.current() === 'sessions'
   const exportText = async () => {
-    if (!read.latest) return
-    if (exportOwner) {
-      if (exportOwner !== read) env.overlays.toast(exportPending)
-      return
-    }
-    exportOwner = read
-    setExporting(true)
+    if (!read.latest || exportJob) return
+    const token = Symbol()
+    publishExport({ token, phase: 'choose' })
+    setCueRead(null)
     try {
-      await deliverText(cueRead === read && available === read)
+      await deliverText(token, cueRead === read && available === read)
     } catch {
-      if (canNotify()) env.overlays.toast(EXPORT_ERROR.share, 'danger')
+      if (canNotify(token)) env.overlays.toast(EXPORT_ERROR.share, 'danger')
     } finally {
-      setCueRead(null)
-      setExporting(false)
-      exportOwner = null
+      if (currentExport()?.token === token) publishExport(null)
     }
   }
-  const deliverText = async (includeCues: boolean) => {
+  const deliverText = async (token: symbol, includeCues: boolean) => {
     const canShare = typeof navigator.share === 'function'
     const choice = canShare
       ? await env.overlays.choose({
@@ -495,7 +520,8 @@ export function SessionDetailPage({ id }: { id: string }) {
         })
       : 'copy'
     // The final minutes (§18.2) may have arrived while the share menu was open.
-    if (choice !== 'copy' && choice !== 'share') return
+    if (exportJob?.token !== token || (choice !== 'copy' && choice !== 'share')) return
+    publishExport({ token, phase: choice })
     const latest = read.latest
     if (!latest) {
       if (page.mounted) env.overlays.toast('会話の状態が変わったため、書き出しを中止しました。', 'danger')
@@ -510,9 +536,9 @@ export function SessionDetailPage({ id }: { id: string }) {
       }
       try {
         await navigator.clipboard.writeText(text())
-        if (canNotify()) env.overlays.toast('コピーしました', 'success')
+        if (canNotify(token)) env.overlays.toast('コピーしました', 'success')
       } catch {
-        if (canNotify()) env.overlays.toast(EXPORT_ERROR.copy, 'danger')
+        if (canNotify(token)) env.overlays.toast(EXPORT_ERROR.copy, 'danger')
       }
     } else if (choice === 'share') {
       try {
@@ -520,7 +546,7 @@ export function SessionDetailPage({ id }: { id: string }) {
       } catch (e) {
         // The user closed the share sheet: not a failure.
         if (e instanceof Error && e.name === 'AbortError') return
-        if (canNotify()) env.overlays.toast(EXPORT_ERROR.share, 'danger')
+        if (canNotify(token)) env.overlays.toast(EXPORT_ERROR.share, 'danger')
       }
     }
   }
@@ -560,11 +586,14 @@ export function SessionDetailPage({ id }: { id: string }) {
     >
       <ion-list inset={true}>
         <SessionTitle session={s} read={read} />
-        {exporting && (
+        <div role="status" aria-atomic="true">
+          {job && <div class="hint">{exportProgress[job.phase]}</div>}
+        </div>
+        {job && (
           <ion-item>
-            <ion-label style={{ whiteSpace: 'normal' }} role="status">
-              {exportPending}
-            </ion-label>
+            <ion-button data-testid="release-export" fill="clear" onClick={stopWaiting}>
+              待機を解除
+            </ion-button>
           </ion-item>
         )}
         {available && (
@@ -574,7 +603,7 @@ export function SessionDetailPage({ id }: { id: string }) {
               disabled={exporting}
               checked={cueRead === read}
               onionChange={(e: Event) => {
-                if (exportOwner !== read) setCueRead(evChecked(e) ? read : null)
+                if (!exportJob) setCueRead(evChecked(e) ? read : null)
               }}
             >
               <span style={{ whiteSpace: 'normal' }}>キューと引用を書き出しに含める</span>

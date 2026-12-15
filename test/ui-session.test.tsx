@@ -1497,14 +1497,80 @@ describe('session export (SPEC §11, Q14)', () => {
     await vi.waitFor(() => expect($('[data-testid=export]')).toBeTruthy())
     await send()
     expect(writeText).toHaveBeenCalledTimes(1)
-    expect(h.overlays.toasts.at(-1)?.message).toContain('前の書き出し')
+    expect(top().textContent).toContain('コピー中です')
+    expect($('[data-testid=export]').hasAttribute('disabled')).toBe(true)
     release()
     await settle()
-    expect(h.overlays.toasts).toHaveLength(1)
+    expect(h.overlays.toasts).toHaveLength(0)
     await send()
     expect(writeText).toHaveBeenCalledTimes(2)
     expect(h.overlays.toasts.at(-1)?.message).toBe('コピーしました')
   })
+  it.each(['copy', 'share', 'choose'])(
+    'releases a stalled %s only on confirmation and ignores its late result',
+    async (kind) => {
+      const h = await openDetail()
+      const first = pause(),
+        second = pause()
+      const send = () => click($('[data-testid=export]'))
+      const stop = () => click($('[data-testid=release-export]'))
+      const platform = vi.fn(() => second.wait)
+      if (kind !== 'choose') platform.mockReturnValueOnce(first.wait)
+      setNav('clipboard', { writeText: platform })
+      setNav('share', kind === 'copy' ? undefined : platform)
+      if (kind === 'choose') vi.spyOn(h.overlays, 'choose').mockReturnValueOnce(first.wait.then(() => 'share'))
+      h.overlays.chooseAnswers.push('share', 'share')
+      h.overlays.confirmAnswers.push(false, true)
+      await send()
+      expect(top().textContent).toContain(
+        kind === 'choose' ? '書き出し方法を選択中' : kind === 'copy' ? 'コピー中' : '共有中',
+      )
+      await stop()
+      expect($('[data-testid=release-export]')).toBeTruthy()
+      await stop()
+      expect(top().querySelector('[data-testid=release-export]')).toBeNull()
+      const count = kind === 'choose' ? 0 : 1
+      expect(platform).toHaveBeenCalledTimes(count)
+      await send()
+      first.release()
+      await settle()
+      expect(h.overlays.toasts).toHaveLength(0)
+      expect($('[data-testid=release-export]')).toBeTruthy()
+      await send()
+      expect(platform).toHaveBeenCalledTimes(count + 1)
+      second.release()
+      await settle()
+      expect(top().querySelector('[data-testid=release-export]')).toBeNull()
+      setNav('share', undefined)
+    },
+  )
+  it.each(['tab', 'expired', 'back', 'read'])(
+    'checks the originating screen after platform settlement: %s',
+    async (reason) => {
+      const h = await openDetail()
+      const { wait, release } = pause()
+      const fail = () =>
+        wait.then(() => {
+          throw new Error('private')
+        })
+      setNav('share', reason === 'tab' ? fail : undefined)
+      h.overlays.chooseAnswers.push('share')
+      setNav('clipboard', { writeText: reason === 'read' ? () => wait : fail })
+      await click($('[data-testid=export]'))
+      if (reason === 'tab') h.env.nav.selectTab('home')
+      if (reason === 'expired') vi.spyOn(h.env.store, 'active').mockReturnValue(false)
+      if (reason === 'back') h.env.nav.pop()
+      if (reason === 'read') {
+        vi.spyOn(h.db.sessions, 'get').mockRejectedValueOnce(new Error('private'))
+        await h.db.minutes.add({ sessionId: 's1', at: 1900, kind: 'topic', text: '追加', answer: '' })
+        await vi.waitFor(expectReadError)
+      }
+      release()
+      await settle()
+      expect(h.overlays.toasts.map((t) => t.message)).toEqual(reason === 'read' ? ['コピーしました'] : [])
+      setNav('share', undefined)
+    },
+  )
   it('exports nonblank cues and their triggers only once when explicitly selected', async () => {
     const h = await openDetail([], [], true)
     const toggle = '[data-testid=export-cues]'
