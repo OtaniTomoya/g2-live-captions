@@ -198,6 +198,20 @@ export class LensDriver {
     this.render()
   }
 
+  /** Save the display window only for a failed End, never on the new Start screen. */
+  captionsForRetry(): () => void {
+    const now = this.d.now()
+    this.applyQuiet(now)
+    const captions = this.captions
+    const lastSpeechAt = this.lastSpeechAt
+    captions.setPartial('', 'unknown', now, now)
+    return () => {
+      this.captions = captions
+      this.lastSpeechAt = lastSpeechAt
+      this.render()
+    }
+  }
+
   /** Session gone: Start screen, empty cue area and captions. */
   idle(): void {
     this.session = null

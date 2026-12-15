@@ -378,6 +378,52 @@ describe('pause / resume / background', () => {
     expect(env.transport.calls[0]?.user).not.toMatch(/未確定分|再開後/)
   })
 
+  it.each([4900, 5100])('a failed End after %i ms preserves the quiet deadline and cleared lines', async (elapsed) => {
+    const env = setup()
+    const s = env.settings()
+    env.setSettings({ ...s, display: { ...s.display, clearAfterQuietSec: 5 } })
+    await startPhone(env)
+    const shown = () =>
+      env.fb.texts
+        .filter((t) => t.id === CONTAINER_ID.strip)
+        .at(-1)
+        ?.content.trim()
+    env.stt().final('前の話題。')
+    await advance(5001)
+    expect(shown()).toBe('')
+    env.stt().final('次の話題。')
+    await advance(500)
+    const before = shown()
+    expect(before).toBe('次の話題。')
+    const old = env.stt()
+    old.partial('仮の言葉')
+    await advance(4000)
+    const { release } = blockClose(env)
+    const fail = vi.spyOn(env.db.sessions, 'update').mockRejectedValue(new Error('full'))
+    const ending = expect(env.c.end()).rejects.toThrow(SAVE_ERROR)
+    try {
+      await advance(elapsed - 4000)
+      old.final('遅い発言')
+    } finally {
+      release()
+    }
+    await done(ending)
+    fail.mockRestore()
+    expect(env.live()?.phase).toBe('paused')
+    await done(env.c.resume())
+    expect.soft(shown()).toBe(elapsed < 5000 ? before : '')
+    if (elapsed < 5000) await advance(5001 - elapsed)
+    expect.soft(shown()).toBe('')
+    env.stt().partial('新しい発言')
+    await settle()
+    expect(shown()).toBe('新しい発言')
+    expect(env.live()?.transcript.map((l) => l.text)).toEqual(['前の話題。', '次の話題。', '新しい発言'])
+    expect(env.transport.calls).toHaveLength(0)
+    await done(env.c.end())
+    await startPhone(env)
+    expect(shown()).toBe('')
+  })
+
   it('pause stops mic and STT and persists recordingDesired=false; resume brings both back', async () => {
     const env = setup()
     await startPhone(env)

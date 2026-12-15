@@ -485,6 +485,7 @@ export class LifecycleController implements AppController {
     }))
     this.run = run
     this.startEngine(run, false, restored)
+    for (const s of run.transcript.all().slice(-20)) this.lens.final(s.text, s.speaker, s.startMs, s.endMs)
     this.showStopped(run)
     this.log('session', `restore offer (${run.phase})`)
     this.changed()
@@ -492,7 +493,6 @@ export class LifecycleController implements AppController {
 
   /** A persisted run that is not recording (restore offer, End that could not save): engine + paused screen. */
   private showStopped(run: Run): void {
-    for (const s of run.transcript.all().slice(-20)) this.lens.final(s.text, s.speaker, s.startMs, s.endMs)
     this.lens.setHistory(historyOf(run))
     this.lens.setMinutes(run.minutes)
     this.lens.paused(this.lensSession(run))
@@ -969,6 +969,7 @@ export class LifecycleController implements AppController {
       ? { limited: minutesJob.limited, sessionCap: this.d.getSettings().caps.sessionCalls }
       : undefined
     this.engine.beginEnd()
+    const restoreCaptions = run.persisted ? this.lens.captionsForRetry() : undefined
     this.lens.idle()
     this.log('session', `end (${reason})`)
     this.changed()
@@ -999,6 +1000,7 @@ export class LifecycleController implements AppController {
             this.engine.endFailed(run.cuePausedUntil)
           } else this.startEngine(run, false)
           this.showStopped(run)
+          restoreCaptions?.()
         }
         this.changed()
         return false
