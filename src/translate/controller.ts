@@ -80,6 +80,7 @@ export interface TranslateState {
   readonly statusLine: string
   readonly statusSeverity: Severity | null
   readonly sttError: boolean
+  readonly stoppedByProvider: 'auth' | 'quota' | null
   readonly todayCalls: number | null | undefined
 }
 
@@ -140,6 +141,8 @@ export class TranslateController implements AppController {
   private idleTimer: ReturnType<typeof setTimeout> | null = null
   private reserveChain: Promise<unknown> = Promise.resolve()
   private readonly units = new UnitBuilder()
+  /** Only a boundary for the latest eligible final can flush pending speech. */
+  private acceptEndFrom = Infinity
   private readonly transport: LlmTransport
   private readonly engine: TranslationEngine
   private target: LlmRecord | undefined
@@ -242,6 +245,7 @@ export class TranslateController implements AppController {
       statusLine: picked?.status.text ?? '',
       statusSeverity: picked?.status.severity ?? null,
       sttError: this.board.stt?.severity === 'error',
+      stoppedByProvider: this.running ? this.engine.stoppedByProvider : null,
       todayCalls: this.todayCalls,
     }
   }
@@ -498,7 +502,9 @@ export class TranslateController implements AppController {
       case 'final': {
         this.partial = ''
         const at = this.now()
-        const units = this.engine.skipReason(e.startMs, at)
+        const skipped = this.engine.skipReason(e.startMs, at)
+        this.acceptEndFrom = skipped ? Infinity : e.startMs
+        const units = skipped
           ? this.units.isolatedFinal(e.text, e.language, at)
           : this.units.final(e.text, e.language, at)
         for (const unit of units) this.engine.enqueue(unit, at, e.startMs)
@@ -507,6 +513,7 @@ export class TranslateController implements AppController {
         return
       }
       case 'utteranceEnd':
+        if (e.at < this.acceptEndFrom) return
         this.emitUnits(this.units.utteranceEnd())
         this.armIdle()
         this.changed()

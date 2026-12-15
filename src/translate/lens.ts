@@ -2,12 +2,14 @@ import type { Frame } from '../glasses/frame'
 import { roleInnerWidth, TR_LINES, translateLayout, translateStartLayout } from '../glasses/layout'
 import { LENS_TEXT } from '../glasses/strings'
 import { composeStatus, ELLIPSIS, fitLine, fits, prepareCueText, tailLines, wrapLines } from '../glasses/text'
-import type { Pair } from './engine'
+import { PAIR_NOTE, type Pair } from './engine'
 import { joinText } from './units'
 
 /** Lens frames for translation mode (SPEC §16.2). Pure. */
 
 export const MODE_LABEL = '翻訳'
+const SOURCE_NOTES = new Set<string>([PAIR_NOTE.auth, PAIR_NOTE.rateLimit, PAIR_NOTE.quota, PAIR_NOTE.changed])
+const sourceOnly = (p: Pair) => p.state === 'failed' && SOURCE_NOTES.has(p.note)
 
 export interface TranslateLensView {
   /** closeError: the run ended but its mic close never confirmed (SPEC §17.4). */
@@ -80,9 +82,14 @@ export function composeTranslateFrame(v: TranslateLensView): Frame {
   const newer = i >= 0 ? pairs.slice(i + 1) : pairs
   const historyLines = older
     .slice(-6)
-    .flatMap((p) => wrapLines(prepareCueText(pairText(p)), width))
+    .flatMap((p) =>
+      sourceOnly(p)
+        ? [fitLine(`原文　${prepareCueText(p.source).replaceAll('\n', ' ')}`, width)]
+        : wrapLines(prepareCueText(pairText(p)), width),
+    )
     .filter((l) => l !== '')
-  const textLines = shown ? wrapLines(prepareCueText(pairText(shown)), width) : []
+  const raw = shown && sourceOnly(shown)
+  const textLines = shown ? wrapLines(prepareCueText(raw ? shown.source : pairText(shown)), width) : []
   let live = ''
   for (const p of newer) live = joinText(live, p.source)
   live = joinText(live, v.pendingSource.trim())
@@ -91,7 +98,7 @@ export function composeTranslateFrame(v: TranslateLensView): Frame {
     layout,
     text: {
       trHistory: tailLines(historyLines, TR_LINES.history).join('\n'),
-      trSource: shown ? fitLine(prepareCueText(shown.source), width) : '',
+      trSource: shown ? fitLine(prepareCueText(raw ? shown.note : shown.source), width) : '',
       trText: tailLines(textLines, TR_LINES.text).join('\n'),
       trPartial: fitTail(prepareCueText(live), width),
       status: composeStatus(v.status, MODE_LABEL, roleInnerWidth(layout, 'status')),

@@ -253,6 +253,21 @@ describe('TranslationEngine', () => {
     expect(e.pairs.every((p) => p.state === 'done')).toBe(true)
   })
 
+  it('uses the preceding source while it is streaming but excludes a failed source', async () => {
+    const { e, t } = engine()
+    const first = deferred()
+    t.replies = [first.promise, new LlmError('network')]
+    e.enqueue(unit(1, 'Our new method'))
+    e.enqueue(unit(2, 'reduces errors.'))
+    await settle()
+    expect(t.calls[1]?.call.user).toBe(translationUser('reduces errors.', ['Our new method']))
+    e.enqueue(unit(3, 'By how much?'))
+    await settle()
+    expect(t.calls[2]?.call.user).toBe(translationUser('By how much?', ['Our new method']))
+    first.resolve('新しい手法')
+    await settle()
+  })
+
   it('a local config failure (LLM record deleted) reserves no daily call and sends nothing', async () => {
     const { e, t, statuses, used } = engine()
     t.pre = 'config'
@@ -454,7 +469,7 @@ describe('TranslationEngine', () => {
     t.replies = [new LlmError('auth')]
     e.enqueue(unit(1, 'One.'))
     await settle()
-    expect(statuses.at(-1)).toEqual({ severity: 'error', text: STATUS_TEXT.keyNeeded })
+    expect(statuses.at(-1)).toEqual({ severity: 'error', text: STATUS_TEXT.llmAuthTranslate })
   })
 
   it('keeps historic auth notes descriptive after the translation key is fixed', async () => {
@@ -518,6 +533,12 @@ describe('TranslationEngine', () => {
       t.replies = [new LlmError('rateLimit')]
       e.enqueue(unit(3, 'Three.'))
       await vi.advanceTimersByTimeAsync(1)
+      expect(statuses.at(-1)?.text).toBe(STATUS_TEXT.llmQuotaTranslate)
+      expect(vi.getTimerCount()).toBe(0)
+      e.reset()
+      t.replies = [new LlmError('rateLimit')]
+      e.enqueue(unit(4, 'Four.'))
+      await vi.advanceTimersByTimeAsync(1)
       expect(vi.getTimerCount()).toBe(1)
       e.stop()
       expect(vi.getTimerCount()).toBe(0)
@@ -553,7 +574,7 @@ describe('TranslationEngine', () => {
       expect(e.inFlightCount).toBe(0)
       expect(e.pairs[0]?.state).toBe(late === 'success' ? 'done' : 'failed')
       expect(e.pairs.at(-1)).toMatchObject({ source: 'New.', state: 'failed', note: PAIR_NOTE.auth })
-      expect(statuses.at(-1)?.text).toBe(STATUS_TEXT.keyNeeded)
+      expect(statuses.at(-1)?.text).toBe(STATUS_TEXT.llmAuthTranslate)
       e.reset()
       e.enqueue(unit(1, 'Again.'))
       await settle()
@@ -586,6 +607,67 @@ describe('TranslationEngine', () => {
     expect(statuses.at(-1)).toBeNull()
   })
 
+  it('stops on 402 or another 429 after the pause without spending any more calls', async () => {
+    let now = 0
+    const { e, t, statuses, used } = engine({ now: () => now })
+    const trial = deferred()
+    t.replies = [
+      new LlmError('rateLimit'),
+      new LlmError('rateLimit'),
+      trial.promise.then(() => {
+        throw new LlmError('rateLimit')
+      }),
+      new LlmError('badRequest', 402),
+    ]
+    e.enqueue(unit(1, 'First.'))
+    e.enqueue(unit(2, 'Second.'))
+    await settle()
+    expect(statuses.at(-1)?.text).toBe(STATUS_TEXT.llmRateTranslate)
+    now += 30_000
+    e.enqueue(unit(3, 'Trial.'))
+    e.enqueue(unit(4, 'Waiting.'))
+    await settle()
+    expect(used()).toBe(3)
+    trial.resolve('')
+    await settle()
+    expect(statuses.at(-1)?.text).toBe(STATUS_TEXT.llmQuotaTranslate)
+    now += 600_000
+    e.enqueue(unit(5, 'Later.'))
+    await settle()
+    expect(e.pairs.at(-1)?.note).toBe(PAIR_NOTE.quota)
+    expect(used()).toBe(3)
+    e.targetChanged()
+    e.enqueue(unit(6, 'New target.'))
+    await settle()
+    expect(statuses.at(-1)?.text).toBe(STATUS_TEXT.llmQuotaTranslate)
+    now += 600_000
+    e.enqueue(unit(7, 'Still stopped.'))
+    await settle()
+    expect(used()).toBe(4)
+    expect(t.calls).toHaveLength(4)
+  })
+
+  it('restores two concurrent calls after a successful trial and gives a fresh 429 one pause', async () => {
+    let now = 0
+    const { e, t, statuses } = engine({ now: () => now })
+    const slow = deferred()
+    t.replies = [new LlmError('rateLimit'), '訳', slow.promise, new LlmError('rateLimit')]
+    e.enqueue(unit(1, 'One.'))
+    await settle()
+    now += 30_000
+    e.enqueue(unit(2, 'Trial.'))
+    await settle()
+    e.enqueue(unit(3, 'Three.'))
+    e.enqueue(unit(4, 'Four.'))
+    await settle()
+    expect(t.calls).toHaveLength(4)
+    expect(statuses.at(-1)?.text).toBe(STATUS_TEXT.llmRateTranslate)
+    slow.resolve('成功')
+    await settle()
+    expect(statuses.at(-1)?.text).toBe(STATUS_TEXT.llmRateTranslate)
+    e.stop()
+  })
+
   it.each(['auth', 'rateLimit'] as const)('a %s response after a 429 controls the next pause', async (reason) => {
     let now = 0
     const { e, t, statuses } = engine({ now: () => now })
@@ -606,7 +688,7 @@ describe('TranslationEngine', () => {
     e.enqueue(unit(3, 'Still paused.'))
     await settle()
     expect(t.calls).toHaveLength(2)
-    expect(statuses.at(-1)?.text).toBe(reason === 'auth' ? STATUS_TEXT.keyNeeded : STATUS_TEXT.llmRateTranslate)
+    expect(statuses.at(-1)?.text).toBe(reason === 'auth' ? STATUS_TEXT.llmAuthTranslate : STATUS_TEXT.llmRateTranslate)
     now += 1000
     e.enqueue(unit(4, 'Next.'))
     await settle()
@@ -711,6 +793,34 @@ function checkFrame(f: ReturnType<typeof composeTranslateFrame>) {
 }
 
 describe('translation lens', () => {
+  it.each(['auth', 'rateLimit', 'quota', 'changed'] as const)(
+    'shows the source across four lines after %s',
+    (reason) => {
+      const pairs = Array.from({ length: 200 }, (_, i) =>
+        pair(i, {
+          state: 'failed',
+          translation: '',
+          note: PAIR_NOTE[reason],
+          source: i === 199 ? `${'A long sentence about this project. '.repeat(8)}Monday.` : 'Earlier.',
+        }),
+      )
+      const f = composeTranslateFrame({
+        screen: 'running',
+        pairs,
+        pendingSource: '',
+        partial: '',
+        status: STATUS_TEXT.llmRateTranslate,
+      })
+      checkFrame(f)
+      expect(f.text.trSource).toBe(PAIR_NOTE[reason])
+      expect(f.text.trText?.split('\n')).toHaveLength(TR_LINES.text)
+      expect(f.text.trText).toContain('Monday.')
+      expect(f.text.trHistory).toContain('Earlier.')
+      expect(f.text.trHistory).toContain('原文')
+      expect(f.text.trHistory).not.toContain('省略')
+    },
+  )
+
   it('start screen: title, directions and gestures; one capture container', () => {
     const f = composeTranslateFrame({ screen: 'start', pairs: [], pendingSource: '', partial: '', status: null })
     expect(f.layout.screen).toBe('translateStart')

@@ -6,7 +6,7 @@ import { type Direction, joinText, UNIT_CAP, type Unit, weight } from './units'
 /**
  * Translation requests (SPEC §16.1): one streamed LLM request per unit, ≤ MAX_IN_FLIGHT at a
  * time, queued units of the same direction merged when a slot frees, daily cap checked per
- * request, no retries. Pairs live in memory only.
+ * request, no unit replay (the transport handles the §8 effort fallback). Pairs live in memory only.
  */
 
 export type PairState = 'queued' | 'streaming' | 'done' | 'failed' | 'cancelled'
@@ -35,7 +35,7 @@ export const SKIP_WARN_MS = 10_000
 /** Consecutive failures before the status turns to error severity (SPEC §6 rule reused). */
 export const FAILS_FOR_ERROR = 3
 const RATE_LIMIT_MS = 30_000
-type Rejection = 'auth' | 'rateLimit'
+type Rejection = 'auth' | 'rateLimit' | 'quota'
 
 export const PAIR_NOTE = {
   failed: '翻訳できませんでした',
@@ -44,6 +44,7 @@ export const PAIR_NOTE = {
   skipped: '追いつかないため省略',
   auth: '認証エラーで翻訳を省略',
   rateLimit: '利用制限のため翻訳を省略',
+  quota: '利用枠のため翻訳を省略',
   changed: '翻訳先の変更により省略',
 } as const
 
@@ -75,8 +76,9 @@ export function cleanTranslation(t: string): string {
 export class TranslationEngine {
   private list: MutablePair[] = []
   private readonly inFlight = new Map<MutablePair, Request>()
-  private completed = new WeakSet<Pair>()
+  private sent = new WeakSet<Pair>()
   private rejection: Rejection | null = null
+  private trial = false
   private targetSince = -Infinity
   private retryAt = -Infinity
   private rateTimer: ReturnType<typeof setTimeout> | null = null
@@ -100,10 +102,14 @@ export class TranslationEngine {
     return this.inFlight.size
   }
 
+  get stoppedByProvider(): 'auth' | 'quota' | null {
+    return this.rejection === 'rateLimit' ? null : this.rejection
+  }
+
   /** Keep the capture boundary after expiry, even if a newer final has already arrived. */
   skipReason(startMs: number, at: number): Rejection | 'changed' | null {
     if (startMs < this.targetSince) return 'changed'
-    if (this.rejection === 'auth') return 'auth'
+    if (this.stoppedByProvider) return this.stoppedByProvider
     if (at < this.retryAt || startMs < this.retryAt) return 'rateLimit'
     return null
   }
@@ -123,11 +129,12 @@ export class TranslationEngine {
       return
     }
     this.rejection = null
+    this.trial = true
     this.d.onStatus(this.okStatus())
   }
 
-  private append(unit: Unit, at: number, note = ''): void {
-    this.list.push({
+  private append(unit: Unit, at: number, note = '', before?: number): void {
+    const p: MutablePair = {
       id: unit.id,
       direction: unit.direction,
       source: unit.text,
@@ -135,12 +142,17 @@ export class TranslationEngine {
       state: note ? 'failed' : 'queued',
       note,
       at,
-    })
+    }
+    // A delayed skipped final belongs in history, behind any resumed translations.
+    const i = before === undefined ? -1 : this.list.findIndex((x) => x.at >= before)
+    if (i < 0) this.list.push(p)
+    else this.list.splice(i, 0, p)
   }
 
   enqueue(unit: Unit, at = this.now(), startMs = at): void {
     const reason = this.skipReason(startMs, at)
-    this.append(unit, at, reason ? PAIR_NOTE[reason] : '')
+    const boundary = reason === 'changed' ? this.targetSince : reason === 'rateLimit' ? this.retryAt : undefined
+    this.append(unit, reason ? startMs : at, reason ? PAIR_NOTE[reason] : '', boundary)
     if (this.rejection === 'rateLimit' && at >= this.retryAt) this.refreshPause()
     this.dropOverflow()
     this.trim()
@@ -179,8 +191,9 @@ export class TranslationEngine {
   private resetTarget(blocked: LlmFailure | null): void {
     this.clearRateTimer()
     this.retryAt = -Infinity
-    this.completed = new WeakSet()
+    this.sent = new WeakSet()
     this.rejection = null
+    this.trial = false
     this.failStreak = 0
     this.blocked = blocked
     this.lastSkipAt = null
@@ -222,6 +235,7 @@ export class TranslationEngine {
     if (this.blocked) return statusFor(new LlmError(this.blocked), this.failStreak)
     if (this.limit === 'usage') return { severity: 'error', text: STATUS_TEXT.usageFailed }
     if (this.limit === 'cap') return { severity: 'warn', text: STATUS_TEXT.llmCapTranslate }
+    if (this.rejection === 'quota') return { severity: 'error', text: STATUS_TEXT.llmQuotaTranslate }
     if (this.rejection) return statusFor(new LlmError(this.rejection), this.failStreak)
     if (this.lastSkipAt !== null && this.now() - this.lastSkipAt < SKIP_WARN_MS)
       return { severity: 'warn', text: STATUS_TEXT.llmBehind }
@@ -253,7 +267,7 @@ export class TranslationEngine {
     if (this.pumping) return
     this.pumping = true
     try {
-      while (this.inFlight.size < MAX_IN_FLIGHT) {
+      while (this.inFlight.size < (this.trial ? 1 : MAX_IN_FLIGHT)) {
         const first = this.list.find((p) => p.state === 'queued')
         if (!first) break
         // Merge only when more than one unit waits for this slot (slow model / fast talk).
@@ -272,8 +286,22 @@ export class TranslationEngine {
     const i = this.list.indexOf(p)
     return this.list
       .slice(Math.max(0, i - CONTEXT_UNITS), i)
-      .filter((x) => this.completed.has(x))
+      .filter((x) => this.sent.has(x))
       .map((x) => x.source)
+  }
+
+  /** Concurrent rejections share a cooldown. Only a new call after it can be a trial. */
+  private reject(reason: Rejection): void {
+    if (reason === 'auth' || (reason === 'quota' && this.rejection !== 'auth')) {
+      this.clearRateTimer()
+      this.rejection = reason
+    } else if (!this.stoppedByProvider) {
+      this.rejection = 'rateLimit'
+      this.retryAt = this.now() + RATE_LIMIT_MS
+      this.refreshPause()
+    }
+    this.trial = false
+    this.skipUnfinished(this.rejection ?? reason)
   }
 
   private async run(p: MutablePair, request: Request, gen: number): Promise<void> {
@@ -330,8 +358,10 @@ export class TranslationEngine {
       user: translationUser(p.source, this.context(p)),
       maxTokens: this.d.maxTokens(),
     }
+    const trial = this.trial
     try {
       request.sent = true
+      this.sent.add(p)
       const text = await this.d.transport.stream(call, ctl.signal, (soFar) => {
         if (gen !== this.gen) return
         p.translation = cleanTranslation(soFar)
@@ -341,27 +371,22 @@ export class TranslationEngine {
       p.translation = cleanTranslation(text)
       if (p.translation === '') throw new LlmError('empty')
       p.state = 'done'
-      this.completed.add(p)
+      if (trial) this.trial = false
       this.d.onStatus(this.okStatus())
       this.failStreak = 0
       this.d.onChange()
     } catch (e) {
       if (gen !== this.gen || ctl.signal.aborted) return done()
+      this.sent.delete(p)
       p.state = 'failed'
       p.note = PAIR_NOTE.failed
       this.failStreak++
-      const reason = reasonOf(e)
-      if (reason === 'auth' || reason === 'rateLimit') {
-        if (reason === 'auth') {
-          this.clearRateTimer()
-          this.rejection = 'auth'
-        } else if (this.rejection !== 'auth') {
-          this.rejection = 'rateLimit'
-          this.retryAt = this.now() + RATE_LIMIT_MS
-          this.refreshPause()
-        }
+      const failure = reasonOf(e)
+      const reason =
+        (e instanceof LlmError && e.httpStatus === 402) || (trial && failure === 'rateLimit') ? 'quota' : failure
+      if (reason === 'auth' || reason === 'rateLimit' || reason === 'quota') {
         p.note = PAIR_NOTE[reason]
-        this.skipUnfinished(this.rejection)
+        this.reject(reason)
       }
       // A stream started before a newer reservation or configuration failure cannot hide it.
       this.d.onStatus(this.blocked || this.limit || this.rejection ? this.okStatus() : statusFor(e, this.failStreak))
@@ -379,7 +404,8 @@ function reasonOf(e: unknown): LlmFailure | null {
 export function statusFor(e: unknown, streak: number): Status {
   const r = reasonOf(e)
   if (r === 'config') return { severity: 'error', text: STATUS_TEXT.settingsMissing }
-  if (r === 'noKey' || r === 'auth') return { severity: 'error', text: STATUS_TEXT.keyNeeded }
+  if (r === 'noKey') return { severity: 'error', text: STATUS_TEXT.keyNeeded }
+  if (r === 'auth') return { severity: 'error', text: STATUS_TEXT.llmAuthTranslate }
   if (r === 'rateLimit') return { severity: 'warn', text: STATUS_TEXT.llmRateTranslate }
   return { severity: streak >= FAILS_FOR_ERROR ? 'error' : 'warn', text: STATUS_TEXT.llmError }
 }

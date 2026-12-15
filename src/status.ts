@@ -92,6 +92,8 @@ export const STATUS_TEXT = {
   /** Translation mode (SPEC §16): daily call cap reached; recognition continues, no translation. */
   llmCapTranslate: '▲ AI 上限到達 翻訳停止',
   llmRateTranslate: '▲ 利用制限 翻訳を30秒休止',
+  llmAuthTranslate: '▲ 認証失敗 スマホで確認',
+  llmQuotaTranslate: '▲ 利用制限 スマホで確認',
   /** Translation mode (SPEC §16.1): backlog over MAX_QUEUED, oldest waiting units skipped. */
   llmBehind: '▲ 翻訳が追いつかず一部省略',
   /** Translation mode (SPEC §16.3): no Even bridge (opened outside the Even app). */
