@@ -31,6 +31,7 @@ type PageCall = Omit<CreateStartUpPageContainer, 'widgetId' | 'toJson'>
 
 export class BridgeHost {
   private owner: Owner = 'main'
+  private ownership = 0
   private readonly nativePage = new PageCreation()
   private pages: Promise<unknown> = Promise.resolve()
   private readonly handlers: Record<Owner, Set<(e: EvenHubEvent) => void>> = { main: new Set(), translate: new Set() }
@@ -74,6 +75,7 @@ export class BridgeHost {
     if (o !== this.owner) {
       const old = this.owner
       this.owner = o
+      this.ownership++
       for (const cb of [...this.views[old]]) cb('released')
       for (const cb of [...this.views[o]]) cb('owned')
     }
@@ -134,14 +136,17 @@ export class BridgeHost {
       if (all || who === owner) for (const h of [...this.handlers[who]]) h(e)
   }
 
-  /** Page calls run one at a time; the owner is checked when the call's turn comes. */
+  /** A queued page belongs to a single period of ownership, including its acknowledgment. */
   private page(who: Owner, c: PageCall): Promise<boolean | 'dropped'> {
+    if (this.sync() !== who) return Promise.resolve('dropped')
+    const period = this.ownership
+    const current = () => this.sync() === who && period === this.ownership
     const run = async (): Promise<boolean | 'dropped'> => {
-      if (this.sync() !== who) return 'dropped'
+      if (!current()) return 'dropped'
       // No lens write in flight during a create/rebuild (SPEC §5.6), incl. the old owner's writes
       // sent before an owner change: otherwise they could land on the new page's containers.
       while (this.writes.size > 0) await Promise.allSettled([...this.writes])
-      if (this.sync() !== who) return 'dropped'
+      if (!current()) return 'dropped'
       const data: PageCall = {
         ...(c.containerTotalNum !== undefined ? { containerTotalNum: c.containerTotalNum } : {}),
         ...(c.listObject ? { listObject: c.listObject } : {}),
@@ -162,7 +167,7 @@ export class BridgeHost {
       .then((ok) => {
         // This native success precedes any later page, even if ownership changed during the call.
         if (ok === true) for (const cb of [...this.views[who === 'main' ? 'translate' : 'main']]) cb('replaced')
-        return this.sync() === who ? ok : ('dropped' as const)
+        return current() ? ok : ('dropped' as const)
       })
     this.pages = p
     return p

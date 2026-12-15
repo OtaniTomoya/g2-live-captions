@@ -2540,26 +2540,30 @@ describe('settings changes mid-session', () => {
     expect(shown()).toContain(STATUS_TEXT.listening)
   })
 
-  it('foreground refreshes a stale listening label even when capture is blocked', async () => {
-    const env = setup()
-    await startPhone(env, CAPTIONS_ONLY_ID)
-    await advance(350)
-    const shown = () => env.fb.texts.filter((t) => t.id === CONTAINER_ID.status).at(-1)?.content
-    const send = env.fb.bridge.textContainerUpgrade.bind(env.fb.bridge)
-    const writes = vi
-      .spyOn(env.fb.bridge, 'textContainerUpgrade')
-      .mockImplementation(async (p) => (p.containerID === CONTAINER_ID.status ? false : send(p)))
-    env.setSettings(deleteRecord(env.settings(), 'stt', env.settings().activeSttId ?? ''))
-    await advance(1000)
-    expect(shown()).toContain(STATUS_TEXT.listening)
-    expect(env.live()?.statusLine).toContain(STATUS_TEXT.settingsMissing)
-    writes.mockRestore()
-    env.fb.sys(OsEventTypeList.FOREGROUND_ENTER_EVENT)
-    await advance(350)
-    expect(shown()).toContain(STATUS_TEXT.settingsMissing)
-    expect(env.stts).toHaveLength(1)
-    expect(lastAudio(env)).toMatchObject({ open: false })
-  })
+  it.each([false, true])(
+    'foreground refreshes a stale listening label when blocked (mic check pending: %s)',
+    async (pending) => {
+      const env = setup({ deps: { resumeCheckMs: 1500 } })
+      await startPhone(env, CAPTIONS_ONLY_ID)
+      await advance(350)
+      if (pending) env.fb.sys(OsEventTypeList.FOREGROUND_ENTER_EVENT)
+      const shown = () => env.fb.texts.filter((t) => t.id === CONTAINER_ID.status).at(-1)?.content
+      const send = env.fb.bridge.textContainerUpgrade.bind(env.fb.bridge)
+      const writes = vi
+        .spyOn(env.fb.bridge, 'textContainerUpgrade')
+        .mockImplementation(async (p) => (p.containerID === CONTAINER_ID.status ? false : send(p)))
+      env.setSettings(deleteRecord(env.settings(), 'stt', env.settings().activeSttId ?? ''))
+      await advance(1000)
+      expect(shown()).toContain(STATUS_TEXT.listening)
+      expect(env.live()?.statusLine).toContain(STATUS_TEXT.settingsMissing)
+      writes.mockRestore()
+      env.fb.sys(OsEventTypeList.FOREGROUND_ENTER_EVENT)
+      await advance(650)
+      expect(shown()).toContain(STATUS_TEXT.settingsMissing)
+      expect(env.stts).toHaveLength(1)
+      expect(lastAudio(env)).toMatchObject({ open: false })
+    },
+  )
 
   it.each(['paused', 'interrupted'])('clears repaired STT settings while %s without resuming', async (phase) => {
     const env = setup()
@@ -2603,6 +2607,40 @@ describe('settings changes mid-session', () => {
     expect(shown()).not.toContain(STATUS_TEXT.settingsMissing)
     expect(env.fb.audio.filter((a) => a.open)).toHaveLength(step === 'start' ? 0 : 1)
   })
+
+  it.each(['start', 'resume', 'captions'])(
+    'rechecks the mode after STT disappears during the page wait (%s)',
+    async (step) => {
+      const before = setup()
+      if (step === 'resume') {
+        await startPhone(before)
+        await done(before.c.pause())
+        await done(before.c.dispose())
+      }
+      const env = setup({ holdPage: true, ...(step === 'resume' ? { db: before.db } : {}) })
+      if (step === 'resume') await done(env.c.init())
+      const valid = env.settings()
+      const modeId = step === 'captions' ? CAPTIONS_ONLY_ID : 'conversation'
+      const opening = (step === 'resume' ? env.c.resume() : env.c.startSession({ modeId, mic: 'phone' })).catch(
+        (e: Error) => e.message,
+      )
+      await settle()
+      env.setSettings(deleteRecord(valid, 'stt', valid.activeSttId ?? ''))
+      env.fb.releasePage()
+      expect(await done(opening)).toBe(START_ERROR.settings)
+      const shown = () => env.fb.texts.filter((t) => t.id === CONTAINER_ID.status).at(-1)?.content
+      await advance(350)
+      expect(shown()).toContain(STATUS_TEXT.settingsMissing)
+      env.setSettings({ ...valid, activeLlmId: null })
+      await advance(350)
+      expect(shown()?.includes(STATUS_TEXT.settingsMissing)).toBe(step !== 'captions')
+      env.setSettings(valid)
+      await advance(350)
+      expect(shown()).not.toContain(STATUS_TEXT.settingsMissing)
+      expect(env.stts).toHaveLength(0)
+      expect(env.fb.audio.some((a) => a.open)).toBe(false)
+    },
+  )
 
   it('reveals a still-failing captions write when the STT setting is repaired first', async () => {
     const env = setup()

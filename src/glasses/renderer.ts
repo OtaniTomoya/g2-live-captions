@@ -115,6 +115,7 @@ export class GlassesRenderer {
   private pageDirty = false
   private pageFailures = 0
   private pageFailedReported = false
+  private endBackoff: (() => void) | null = null
   private disposed = false
   /** Targets reported via onError and not yet recovered. */
   private readonly failedTargets = new Set<WriteTarget>()
@@ -152,6 +153,7 @@ export class GlassesRenderer {
       // The other view's native page replaced all our targets after the host drained writes.
       this.pageFailures = 0
       this.pageFailedReported = false
+      this.endBackoff?.()
       for (const l of this.lanes()) l.clearFailed()
       for (const t of [...this.failedTargets]) this.recovered(t)
     })
@@ -225,6 +227,7 @@ export class GlassesRenderer {
   dispose(): void {
     this.unsubLens?.()
     this.disposed = true
+    this.endBackoff?.()
     for (const l of this.text.values()) l.dispose()
     this.image.dispose()
     this.desired = null
@@ -278,8 +281,16 @@ export class GlassesRenderer {
     })
   }
 
-  private sleep(ms: number): Promise<void> {
-    return new Promise((r) => this.clock.setTimeout(r, ms))
+  private backoff(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const finish = () => {
+        this.clock.clearTimeout(timer)
+        this.endBackoff = null
+        resolve()
+      }
+      const timer = this.clock.setTimeout(finish, ms)
+      this.endBackoff = finish
+    })
   }
 
   private async sendPage(frame: Frame): Promise<boolean | 'dropped'> {
@@ -304,7 +315,7 @@ export class GlassesRenderer {
         continue
       }
       if (this.pageFailures >= 2) {
-        await this.sleep(Math.min(PAGE_BACKOFF_MAX_MS, PAGE_BACKOFF_MS * (this.pageFailures - 1)))
+        await this.backoff(Math.min(PAGE_BACKOFF_MAX_MS, PAGE_BACKOFF_MS * (this.pageFailures - 1)))
         if (this.disposed) return
         // Retry with whatever is wanted now: a stream of new frames must not keep restarting the wait.
         this.pageDirty = false
@@ -320,9 +331,8 @@ export class GlassesRenderer {
       for (const l of this.lanes()) l.pause()
       await Promise.all(this.lanes().map((l) => l.settled()))
       if (this.disposed) return
-      // Startup may synchronously replace a provisional Start frame with a restore offer.
-      // Never unlock input on that provisional frame, including after a failed create.
-      if (!this.firstPage.created && this.desired) frame = this.desired
+      // Startup, restore and translation handoffs can all supersede a provisional Start frame.
+      if (this.desired) frame = this.desired
       const epoch = this.epoch
       const ok = await this.sendPage(frame)
       if (this.disposed) return

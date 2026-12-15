@@ -377,6 +377,34 @@ describe('GlassesRenderer', () => {
     await vi.advanceTimersByTimeAsync(2000)
     expect(f.calls.length).toBe(n)
   })
+  it('only a real replacement cuts short the old page backoff on a quick return', async () => {
+    const f = fakeBridge({ rebuildOk: [false, false, true] })
+    let notify!: (change: LensChange) => void
+    const r = new GlassesRenderer({
+      ...f.bridge,
+      onLensChange: (cb) => {
+        notify = cb
+        return () => {}
+      },
+    })
+    r.show(session('a'))
+    await vi.advanceTimersByTimeAsync(100)
+    r.show({ layout: startLayout(), text: { main: '開始', status: '' }, images: {} })
+    await vi.advanceTimersByTimeAsync(100)
+    expect(r.hasFailedWrites).toBe(true)
+    notify('released')
+    notify('owned')
+    await vi.advanceTimersByTimeAsync(100)
+    expect(f.calls.filter((c) => c.t === 'rebuild')).toHaveLength(2)
+    expect(r.hasFailedWrites).toBe(true)
+    notify('replaced')
+    await vi.advanceTimersByTimeAsync(100)
+    expect(r.promptReady('start')).toBe(true)
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(f.calls.filter((c) => c.t === 'rebuild')).toHaveLength(3)
+    r.dispose()
+  })
+
   it('pauses old image retries and starts a new failure count after a real replacement', async () => {
     const f = fakeBridge()
     let notify!: (change: LensChange) => void

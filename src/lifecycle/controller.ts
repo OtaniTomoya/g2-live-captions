@@ -198,6 +198,10 @@ function sttKey(r: SttRecord | undefined): string {
   return r ? JSON.stringify([r.id, r.endpoint, r.model, r.languageMode, r.pinnedLanguage]) : ''
 }
 
+function startUse(mode: Mode): 'cues' | null {
+  return isCaptionsOnly(mode) ? null : 'cues'
+}
+
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
 interface Run {
@@ -780,7 +784,7 @@ export class LifecycleController implements AppController {
     if (this.check) throw new Error(START_ERROR.selfCheck)
     const mode = isCaptionsOnly({ id: modeId }) ? CAPTIONS_ONLY : this.d.getModes().find((m) => m.id === modeId)
     if (!mode) throw new Error(START_ERROR.mode)
-    const use = isCaptionsOnly(mode) ? null : 'cues'
+    const use = startUse(mode)
     if (validateSettings(this.d.getSettings(), use).length > 0) {
       this.settingsError(use)
       throw new Error(START_ERROR.settings)
@@ -886,7 +890,7 @@ export class LifecycleController implements AppController {
     // Settings may have changed during the wait: use the record active now.
     const record = activeStt(this.d.getSettings())
     if (!record || validateSttRecord(record).length > 0) {
-      this.settingsError(null)
+      this.settingsError(startUse(run.mode))
       throw new Error(START_ERROR.settings)
     }
     const stt = await this.startStt(record)
@@ -942,7 +946,7 @@ export class LifecycleController implements AppController {
         return
     }
     if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)
-    const use = isCaptionsOnly(run.mode) ? null : 'cues'
+    const use = startUse(run.mode)
     if (validateSettings(this.d.getSettings(), use).length > 0) {
       this.settingsError(use)
       this.lens.paused(this.lensSession(run))
@@ -1287,6 +1291,7 @@ export class LifecycleController implements AppController {
    * reads `on` without a frame within RESUME_CHECK_MS, and mark the silence as a recording gap.
    */
   recover(): Promise<void> {
+    if (this.renderer.hasFailedWrites) this.lens.render()
     this.recovering ??= this.recoverNow().finally(() => {
       this.recovering = null
     })
@@ -1294,7 +1299,6 @@ export class LifecycleController implements AppController {
   }
 
   private async recoverNow(): Promise<void> {
-    if (this.renderer.hasFailedWrites) this.lens.render()
     const run = this.run
     if (run?.phase !== 'live' || !run.recordingDesired || this.awaitingPage || this.sttBlocked) return
     const gen = this.runGen

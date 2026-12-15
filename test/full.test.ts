@@ -193,6 +193,22 @@ describe('full build: glasses Start and translation (T1)', () => {
     }
   })
 
+  it('restarting translation shows its running page first after ownership returns', async () => {
+    const env = setup()
+    await settle()
+    await env.translate.start()
+    await settle()
+    await env.translate.stop()
+    await settle()
+    const rebuild = vi.spyOn(env.fb.bridge, 'rebuildPageContainer')
+    await env.translate.start()
+    await settle()
+    const first = rebuild.mock.calls[0]?.[0].textObject
+    expect(first?.map((t) => t.containerID)).toContain(CONTAINER_ID.trHistory)
+    expect(first?.map((t) => t.content).join('')).not.toContain(LENS_TEXT.translateStartHint)
+    expect(env.running()).toBe(true)
+  })
+
   it('a dropped translation page cannot unlock capture while native creation is retrying', async () => {
     vi.useFakeTimers()
     try {
@@ -870,6 +886,39 @@ describe('BridgeHost (T3, T4)', () => {
       expect(await next).toBe('dropped')
       expect(await back).toBe(true)
       expect(log).toEqual(ok ? ['released', 'owned', 'replaced'] : ['released', 'owned'])
+    },
+  )
+
+  it.each(['waiting', 'away'])(
+    'never sends a stale page requested while %s even if ownership returns',
+    async (when) => {
+      const s = sdk()
+      let owner: Owner = 'main'
+      const host = new BridgeHost(s.b as never, () => owner)
+      const main = host.view('main')
+      const tr = host.view('translate')
+      await main.createStartUpPageContainer(payload())
+      let release!: () => void
+      const gate = new Promise<boolean>((resolve) => {
+        release = () => resolve(true)
+      })
+      const calls = vi.spyOn(s.b, 'rebuildPageContainer').mockReturnValueOnce(gate)
+      const busy = main.rebuildPageContainer(new RebuildPageContainer({}))
+      await tick()
+      expect(calls).toHaveBeenCalledOnce()
+      const stale = (when === 'away' ? tr : main).rebuildPageContainer(new RebuildPageContainer({}))
+      owner = 'translate'
+      host.sync()
+      if (when === 'waiting') {
+        owner = 'main'
+        host.sync()
+      }
+      const current = host.view(owner).rebuildPageContainer(new RebuildPageContainer({}))
+      release()
+      expect.soft(await busy).toBe('dropped')
+      expect.soft(await stale).toBe('dropped')
+      expect(await current).toBe(true)
+      expect(calls).toHaveBeenCalledTimes(2)
     },
   )
 
