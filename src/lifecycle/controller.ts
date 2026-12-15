@@ -299,6 +299,7 @@ export class LifecycleController implements AppController {
   private micStartGen = -1
   private micSwitch: { gen: number; done: Promise<void> } | null = null
   private runGen = 0
+  private historyLifetime = new AbortController()
   private starts = new AbortController()
   /** Covers the initial session write or resume checkpoint as well as the page wait. */
   private awaitingPage = false
@@ -804,6 +805,16 @@ export class LifecycleController implements AppController {
 
   get startSignal(): AbortSignal {
     return this.starts.signal
+  }
+
+  get historySignal(): AbortSignal {
+    return this.historyLifetime.signal
+  }
+
+  private cancelOnExit(): void {
+    this.historyLifetime.abort()
+    if (!this.disposed) this.historyLifetime = new AbortController()
+    this.cancelStarts()
   }
 
   private cancelStarts(): void {
@@ -1744,7 +1755,7 @@ export class LifecycleController implements AppController {
           this.generatingRecap?.abort()
           this.drafting?.abort()
         }
-        this.cancelStarts()
+        this.cancelOnExit()
       }
       if (input.event === 'systemExit') {
         await this.stopSelfCheck()
@@ -1807,7 +1818,7 @@ export class LifecycleController implements AppController {
         case 'exitApp':
           this.generatingRecap?.abort()
           this.drafting?.abort()
-          this.cancelStarts()
+          this.cancelOnExit()
           await this.stopSelfCheck()
           await this.finalize('exit')
           await this.d.bridge.shutDownPageContainer(1)
@@ -2027,7 +2038,7 @@ export class LifecycleController implements AppController {
         },
         query,
         hits,
-        AbortSignal.any([signal, this.startSignal]),
+        AbortSignal.any([signal, this.historySignal]),
         onReserved,
         stage,
       )
@@ -2322,7 +2333,7 @@ export class LifecycleController implements AppController {
     this.clearDraftNotice()
     this.generatingRecap?.abort()
     this.drafting?.abort()
-    this.cancelStarts()
+    this.cancelOnExit()
     for (const u of this.unsubs.splice(0)) u()
     if (this.check) this.cancelSelfCheck()
     const run = this.run

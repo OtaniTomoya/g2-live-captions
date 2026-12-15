@@ -148,6 +148,7 @@ export interface AppController {
   readonly demo?: boolean
   /** Aborted on exit, including while the phone saves the mic choice before Start. */
   readonly startSignal?: AbortSignal
+  readonly historySignal?: AbortSignal
   getState(): ControllerState
   /** Called after every state change; returns unsubscribe. */
   subscribe(fn: () => void): () => void

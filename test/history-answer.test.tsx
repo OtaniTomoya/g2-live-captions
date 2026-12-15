@@ -4,6 +4,7 @@ import { expect, it, vi } from 'vitest'
 import { usageOn } from '../src/db'
 import { lookup } from '../src/history'
 import { answerHistory } from '../src/history-answer'
+import { historyMatcher } from '../src/history-terms'
 import { StubTransport, session } from './helpers/lifecycle'
 import { $, byText, click, harness, input, settle, top } from './helpers/ui'
 
@@ -662,7 +663,7 @@ it.each([1, 2])('reports the actual charge for expanded effort rejection at stag
 it('does not restart after a glasses exit between expansion and selection', async () => {
   const h = await setup()
   let starts = new AbortController()
-  Object.defineProperty(h.env.controller, 'startSignal', { get: () => starts.signal })
+  Object.defineProperty(h.env.controller, 'historySignal', { get: () => starts.signal })
   const ask = h.env.controller.askHistory!
   h.env.controller.askHistory = async (...args) => {
     const result = await ask(...args)
@@ -747,4 +748,34 @@ it('does not infer a change of speaker when an assignment is incomplete', async 
   expect(call.user).not.toContain('テスト担当')
   expect(JSON.parse(call.user).passages[0]).toMatchObject({ speaker: 'unknown', replySpeaker: 'other' })
   expect(call.system).toContain('同一人物の可能性')
+})
+
+it.each([
+  ['昨日田中さんの原稿', '田中さんの原稿', ['原稿'], true],
+  ['明日森さんの原稿', '森さんの原稿', ['原稿'], true],
+  ['顧客氏名の変更', '顧客氏名の変更', ['変更'], true],
+  ['申請様式の締切', '申請様式の締切', ['締切'], true],
+  ['森さんとの会議', '森さんの原稿', ['森さん', '会議'], true],
+  ['山田 太郎さんの原稿', '鈴木 太郎さんの原稿', ['原稿'], false],
+  ['山田　太郎さんの原稿', '山田太郎さんの原稿', ['原稿'], true],
+  ['山田太郎さんの原稿', '山田 太郎さんの原稿', ['原稿'], true],
+] as const)('keeps specific constraints for %s and %s', (q, text, anchors, expected) => {
+  expect(historyMatcher(q, { anchors: [...anchors], expressions: [] })(text)).toBe(expected)
+})
+
+it('ranks a reply-qualified request ahead of newer partial matches', async () => {
+  const h = await setup()
+  await h.db.sessions.add(session('c'))
+  await h.db.segments.bulkAdd([
+    { sessionId: 'c', at: 1, speaker: 'other', text: '秋祭りの' },
+    { sessionId: 'c', at: 2, speaker: 'other', text: '資料作りをお願いします。' },
+    { sessionId: 'c', at: 3, speaker: 'self', text: 'それ、やっときます。' },
+    { sessionId: 'c', at: 40000, speaker: 'other', text: '秋祭りの資料作りをお願いします。' },
+  ])
+  const { hits } = await lookup(h.db, '秋祭りの資料作りを引き受けた？', h.abort.signal, {
+    anchors: ['秋祭り', '資料作り'],
+    expressions: ['やっときます'],
+  })
+  expect(hits[0]).toMatchObject({ at: 1, score: 1 })
+  expect(hits.some((h) => h.at === 40000 && h.score < 1)).toBe(true)
 })

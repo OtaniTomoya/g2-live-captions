@@ -61,7 +61,7 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
       setView(why)
     }
     if (ask) {
-      const lifetime = api.startSignal
+      const lifetime = api.historySignal
       if (lifetime?.aborted) return stop('stale')
       const exit = () => stop('stale')
       lifetime?.addEventListener('abort', exit, { once: true })

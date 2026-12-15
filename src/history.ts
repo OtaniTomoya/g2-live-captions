@@ -275,7 +275,7 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal, term
           label += '（編集前）'
         const inferred = kind === 'speech' && !matches && !score(text)
         const hit = { inferred, gaps: gapKey, source, kind, label, at, text, ids, score: rank, ...context }
-        rankHit(hit)
+        if (!matches || kind !== 'speech') rankHit(hit)
         return hit
       }
       add(
@@ -303,6 +303,7 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal, term
       let lastAfterId: number | undefined
       function collect(hit: Passage, afterId?: number) {
         if (hit.following && matches?.(hit.text, hit.following.text)) hit.score = 1
+        if (matches) rankHit(hit)
         if (candidates.length >= 4 || !eligibleSpeech(hit)) return
         const last = candidates.at(-1)
         if (
