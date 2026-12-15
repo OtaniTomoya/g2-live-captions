@@ -104,6 +104,9 @@ it('copies only edited text, handles denial and allows recovery from a stalled w
   expect($('[data-testid=release-export]')).toBeTruthy()
   release()
   await vi.waitFor(() => expect(top().textContent).toContain('コピーしました'))
+  transport.replies.push(reply(), verdict('supported'))
+  await click($('[data-testid=create-draft]'))
+  await vi.waitFor(() => expect(top().textContent).not.toContain('コピーしました'))
   copy.mockRestore()
 })
 it('never joins across a gap or truncates a turn to meet the live limit', () => {
@@ -144,4 +147,36 @@ it('guards mail handoff and transfers only the user-edited body on explicit clic
   } finally {
     assign.mockRestore()
   }
+})
+it.each(['supported', 'conflict'])('allows an empty window and still checks it for conflicts: %s', async (result) => {
+  const { db, run, transport } = await setup()
+  await db.segments.bulkAdd(
+    Array.from({ length: 200 }, (_, i) => ({
+      sessionId: 's',
+      at: 1100 + i,
+      text: i === 199 ? '木曜に決定' : '雑談',
+      speaker: 'other' as const,
+    })),
+  )
+  transport.replies.push(
+    '{"points":[]}',
+    reply(201),
+    reply(201),
+    verdict(result === 'conflict' ? 'conflict' : 'unrelated'),
+    verdict('supported'),
+  )
+  const r = await run()
+  expect(r.spent).toBe(result === 'conflict' ? 4 : 5)
+  expect(!!r.draft).toBe(result === 'supported')
+})
+it('does not create a greeting-only message', async () => {
+  const { run, transport } = await setup()
+  transport.replies.push('{"points":[]}')
+  expect(await run()).toMatchObject({ spent: 1, message: expect.stringContaining('材料') })
+})
+it('honors the last persisted gap after restoring a paused session and the 200-turn limit', () => {
+  const t = new TranscriptStore()
+  for (let i = 1; i <= 201; i++) t.addFinal('項目', 'self', i, i + 1, i)
+  expect(recentSpeech(t, 's', 200).map((s) => s.id)).toEqual([201])
+  expect(recentSpeech(t, 's')).toHaveLength(200)
 })

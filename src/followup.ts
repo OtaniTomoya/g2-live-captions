@@ -15,6 +15,7 @@ import {
 import type { TranscriptStore } from './transcript/store'
 
 export type Followup = {
+  id: string
   body: string
   from: number
   through: number
@@ -34,12 +35,12 @@ type LiveSource = {
   reserve: (signal: AbortSignal, receipt: Receipt) => Promise<LlmFailure | 'usage' | null>
 }
 
-export function recentSpeech(t: TranscriptStore, sessionId: string) {
+export function recentSpeech(t: TranscriptStore, sessionId: string, gapEnd = -Infinity) {
   const rows: SegmentRow[] = []
   const after = t.gapList.at(-1)?.afterId ?? 0
   let remaining = 3000
   for (const row of t.all().slice().reverse()) {
-    if (row.id <= after || row.text.length > remaining || rows.length >= 200) break
+    if (row.at <= gapEnd || row.id <= after || row.text.length > remaining || rows.length >= 200) break
     remaining -= row.text.length
     rows.push({ ...row, sessionId })
   }
@@ -160,10 +161,12 @@ export async function makeDraft(
       await verify()
       return text
     }
-    const points = await synthesize(windows, (input) => call(input))
+    const points = await synthesize(windows, (input) => call(input), true)
+    if (!points.length) return result('下書きの材料になる発言が見つかりませんでした。')
     await checkEvidence(windows, points, (data) => call(data, true))
     await verify()
     return result('下書きを作成しました。送信はしていません。', {
+      id: crypto.randomUUID(),
       body: ['お世話になっております。', ...points.map((p) => p.text), 'よろしくお願いいたします。'].join('\n'),
       from: rows[0]!.at,
       through: rows.at(-1)!.at,

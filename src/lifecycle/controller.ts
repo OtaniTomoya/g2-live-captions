@@ -1840,6 +1840,12 @@ export class LifecycleController implements AppController {
 
   private drafting: AbortController | null = null
   private liveJob: AbortController | null = null
+  editLiveDraft(id: string, body: string) {
+    const state = this.run?.followup
+    if (!this.run || !state?.draft || state.busy || id !== state.draft.id) return
+    this.run.followup = { ...state, draft: { ...state.draft, body } }
+    this.changed()
+  }
   cancelLiveDraft() {
     this.liveJob?.abort()
   }
@@ -1879,7 +1885,7 @@ export class LifecycleController implements AppController {
       show('作成中の処理があります')
       return
     }
-    const rows = recentSpeech(run.transcript, run.id)
+    const rows = recentSpeech(run.transcript, run.id, run.gaps.at(-1)?.to)
     const draft = run.followup?.draft
     if (!regenerate && draft && draft.through === rows.at(-1)?.at) {
       show('作成済みです。スマホで確認')

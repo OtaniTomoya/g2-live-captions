@@ -69,7 +69,7 @@ export function DraftPanel({
           ? 'AI設定を保存中です。'
           : !ready
             ? 'クイック操作用のAIとキーを設定してください。'
-            : (provider?.label || '既定のAI') + '　' + provider?.model + '　AIの利用回数 ' + count + '回'}
+            : (provider?.label || '既定のAI') + '　' + provider?.model + '　AIの利用回数 最大' + count + '回'}
       </Hint>
       <ion-button
         fill="clear"
@@ -91,7 +91,7 @@ export function DraftPanel({
       ) : (
         op.status
       )}
-      {draft && <DraftEditor draft={draft} live={!!live} busy={!!busy} />}
+      {draft && <DraftEditor key={draft.id} draft={draft} live={!!live} busy={!!busy} />}
     </ion-list>
   )
 }
@@ -155,7 +155,8 @@ function DraftEditor({ draft, live, busy }: { draft: Followup; live: boolean; bu
           value={text}
           disabled={busy || exporting}
           onionInput={(e: Event) => {
-            set({ draft, text: evValue(e) })
+            if (live) env.controller.editLiveDraft?.(draft.id, evValue(e))
+            else set({ draft, text: evValue(e) })
             report('')
           }}
         />

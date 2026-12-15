@@ -4480,7 +4480,11 @@ describe('follow-up draft', () => {
       expect(env.transport.calls.some((c) => c.user.includes('未確定'))).toBe(false)
       expect(env.live()?.llmCalls).toBe(2)
       expect(env.live()?.cues).toEqual([])
+      const original = env.live()!.followup!.draft!
+      env.c.editLiveDraft(original.id, '手直し')
+      env.c.editLiveDraft('stale', '古い入力')
       await done(env.c.liveDraft())
+      expect(env.live()?.followup?.draft?.body).toBe('手直し')
       expect(env.transport.calls).toHaveLength(2)
       await finish(env.c.end())
       expect(env.live()).toBeNull()

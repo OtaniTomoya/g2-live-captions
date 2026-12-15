@@ -376,6 +376,29 @@ describe('live session view', () => {
     return h
   }
 
+  it('preserves live draft edits on minimize and avoids following speech while editing', async () => {
+    const h = await live()
+    const draft = { id: 'one', body: '原文', from: 1, through: 2, sources: [] }
+    const followup = { draft, busy: false, message: '', spent: 2, total: 2 }
+    h.env.controller.liveDraft = async () => {}
+    h.env.controller.editLiveDraft = (id, body) =>
+      h.controller.patchLive({ followup: { ...followup, draft: { ...draft, id, body } } })
+    h.controller.patchLive({ followup })
+    await settle()
+    await ion($('[data-testid=live-tabs]'), 'ionChange', { value: 'transcript' })
+    const scroll = vi.fn()
+    Object.assign(top().querySelector('ion-content')!, { scrollToBottom: scroll })
+    const editor = $('[data-testid=draft-body]')
+    editor.tabIndex = 0
+    editor.focus()
+    await input(editor, '手直し')
+    h.controller.patchLive({ transcript: [{ id: 1, at: 10, speaker: 'self', text: '追記', final: true }] })
+    await settle()
+    expect(scroll).not.toHaveBeenCalled()
+    await click($('[data-testid=minimize]'))
+    await click($('[data-testid=live-banner]'))
+    expect($('[data-testid=draft-body]').getAttribute('value')).toBe('手直し')
+  })
   it.each([false, true])('shows the transcript without support, minutes=%s', async (showMinutes) => {
     const h = await harness(
       configured({ display: { ...configured().display, showSupport: false, showMinutes, transcriptStrip: false } }),

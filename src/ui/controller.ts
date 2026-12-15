@@ -170,6 +170,7 @@ export interface AppController {
   runQuickAction(actionId: string): void
   makeDraft?: import('../followup').MakeDraft
   liveDraft?(regenerate?: boolean): Promise<void>
+  editLiveDraft?(id: string, body: string): void
   cancelLiveDraft?(): void
   runSummary(): void
   /** Mid-session mic switch (restarts audio only). */

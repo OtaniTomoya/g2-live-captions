@@ -29,6 +29,7 @@ function schemas(wire: boolean) {
   }
 }
 export const { designSchema, responseSchema } = schemas(false)
+const draftResponse = responseSchema.extend({ points: responseSchema.shape.points.unwrap().array().max(32) })
 export const recapWire = schemas(true)
 export type Point = z.infer<typeof responseSchema>['points'][number]
 export type Turn = { gapBefore?: boolean; turn: number; speaker: string; text: string }
@@ -72,8 +73,8 @@ export function readJson(raw: string): unknown {
   if (body.startsWith('```') !== body.endsWith('```')) throw new Error('invalid fence')
   return JSON.parse(withoutFence(body))
 }
-export function readPoints(raw: string, input: Input): Point[] {
-  const { points } = responseSchema.parse(readJson(raw))
+export function readPoints(raw: string, input: Input, allowEmpty = false): Point[] {
+  const { points } = (allowEmpty ? draftResponse : responseSchema).parse(readJson(raw))
   const allowed =
     'summaries' in input ? input.summaries.flatMap((group) => group.flatMap((point) => point.sources)) : null
   for (const point of points) {
@@ -105,8 +106,8 @@ export function anchorPoints(points: Point[], rows: readonly SegmentRow[]): Save
   }))
 }
 
-export async function synthesize(windows: Turn[][], request: (input: Input) => Promise<string>) {
-  const step = async (input: Input) => readPoints(await request(input), input)
+export async function synthesize(windows: Turn[][], request: (input: Input) => Promise<string>, allowEmpty = false) {
+  const step = async (input: Input) => readPoints(await request(input), input, allowEmpty)
   let results: Point[][] = []
   for (const speech of windows) results.push(await step({ speech }))
   while (results.length > 1) {
@@ -117,7 +118,7 @@ export async function synthesize(windows: Turn[][], request: (input: Input) => P
         next.push(summaries[0]!)
         continue
       }
-      next.push(await step({ summaries }))
+      next.push(allowEmpty && summaries.every((group) => !group.length) ? [] : await step({ summaries }))
     }
     results = next
   }

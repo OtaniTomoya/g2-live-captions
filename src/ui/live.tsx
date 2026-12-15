@@ -277,7 +277,7 @@ export function LivePage() {
   const view = (tab === 'cues' && support) || (tab === 'minutes' && minutes) ? tab : 'transcript'
   const transcriptLen = live?.transcript.length ?? 0
   useEffect(() => {
-    if (view !== 'transcript') return
+    if (view !== 'transcript' || document.activeElement?.closest('[data-testid=draft-panel]')) return
     const c = content.current as (HTMLElement & { scrollToBottom?: (ms: number) => Promise<void> }) | null
     void c?.scrollToBottom?.(200)
   }, [transcriptLen, view])
