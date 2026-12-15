@@ -861,3 +861,21 @@ it.each(['さん', '様', '先生'])('does not borrow a surname from another per
   expect(match('鈴木太郎さんから山田' + title + 'の原稿を受け取った')).toBe(false)
   expect(match('山田' + title + 'から山田太郎さんの原稿を受け取った')).toBe(true)
 })
+
+it.each(['after', 'before', 'gap'])('matches the same-speaker commitment with %s context only once', async (place) => {
+  const h = await setup()
+  await h.db.sessions.add({ ...session('c'), gaps: place === 'gap' ? [{ from: 2, to: 3 }] : [] })
+  const lines =
+    place === 'before' ? ['引き受けます。', '秋祭りの', '資料作りを。'] : ['秋祭りの', '資料作りを', '引き受けます。']
+  await h.db.segments.bulkAdd(lines.map((text, i) => ({ sessionId: 'c', at: i + 1, text, speaker: 'self' as const })))
+  h.transport.replies.push(
+    JSON.stringify({ anchors: ['秋祭り', '資料作り'], expressions: ['引き受けます'] }),
+    '{"sources":[1]}',
+  )
+  await expanded(h, '秋祭りの資料作りを引き受けた？')
+  expect(h.transport.calls).toHaveLength(place === 'gap' ? 1 : 2)
+  if (place !== 'gap')
+    expect(JSON.parse(h.transport.calls[1]!.user).passages).toEqual([
+      { id: 1, speaker: 'self', text: lines.join('\n') },
+    ])
+})

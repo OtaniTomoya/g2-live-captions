@@ -129,6 +129,7 @@ function nearby(a: SegmentRow, b: SegmentRow, s: SessionRow) {
   )
 }
 
+export const excerpt = (h: Passage) => [h.before, h.text, h.after].filter(Boolean).join('\n')
 export const eligibleSpeech = (h: Passage) =>
   h.kind === 'speech' && !h.inferred && h.score >= 0.95 && !h.source.saveIncomplete
 export class RetentionCheckFailed extends Error {}
@@ -292,10 +293,18 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal, term
       // Finish context before counting sources, independently of the 50 visible hits.
       let lastAfterId: number | undefined
       function collect(hit: Passage, afterId?: number) {
-        if (hit.following && matches?.(hit.text, hit.following.text)) hit.score = 1
+        if (matches?.(excerpt(hit), hit.following?.text)) hit.score = 1
         if (matches) rankHit(hit)
         if (candidates.length >= 4 || !eligibleSpeech(hit)) return
         const last = candidates.at(-1)
+        // Overlapping pairs may cover the very same rows once context is attached.
+        if (
+          matches &&
+          last?.source === source &&
+          (last.beforeId ?? last.ids[0]) === (hit.beforeId ?? hit.ids[0]) &&
+          (lastAfterId ?? last.ids.at(-1)) === (afterId ?? hit.ids.at(-1))
+        )
+          return
         if (
           last &&
           last.source === source &&
