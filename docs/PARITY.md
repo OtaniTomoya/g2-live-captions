@@ -119,13 +119,13 @@ Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IR
 | I-090d | ↳ | Mode field: agent/model for cues | | P2 | with I-130 |
 | I-090e | ↳ | Mode field: messages inbox | | P3 | with I-176 |
 | I-090f | ↳ | Mode field: memory export auto-save | | P3 | with I-173 |
-| I-090g | ↳ | Mode field: privacy switches (keep separate) | | P1 | with I-094 |
+| I-090g | ↳ | Mode field: privacy switches (keep separate) | | P1 | Owner override §20, no mode isolation for personal memory |
 | I-091 | Generate mode | Describe in one sentence → full mode (Settings > Modes > describe > Generate, or via Ask). | P | P1 |  |
 | I-092 | Mode order & grouping | Drag handle reorder; categories group the Home list. | F/P | P0 | §7 reorder and §11 grouped Start sheet. 字幕のみ follows all user categories, before 翻訳 on the glasses (§17.2). |
 | I-093 | Mode selection | Before start via ring or phone (tap mode name); idle swipe switches; Home suggests a better mode after a meeting/lecture. | F/P | split ↓ |  |
 | I-093a | ↳ | Mode selection before start (glasses Start scroll, phone mode line); idle scroll switches | | P0 | §5.1 Start, §11 Start sheet |
 | I-093b | ↳ | Home suggests a better mode after a session | | P1 | needs post-session analysis |
-| I-094 | Keep separate (own memory) | Private/closed-context mode: memories, saved voices, sessions never surface elsewhere (other modes, Ask, weekly review); voices only auto-recognised there; memories labelled with "Make global"; optional switch lets He… | P | P1 |  |
+| I-094 | Keep separate (own memory) | Private/closed-context mode: memories, saved voices, sessions never surface elsewhere (other modes, Ask, weekly review); voices only auto-recognised there; memories labelled with "Make global"; optional switch lets He… | P | P1 | Owner override §20, retained records available across modes |
 | I-095 | Don't keep this conversation | Per mode: cues as usual, nothing auto-saved; explicitly requested memories/to-dos still saved. | P | P0 | §7 保存しない, A10 |
 | I-096 | Mode = folder | Sessions filed by mode; renaming mode renames folder. | F/P | P1 | §19 group by mode ID with current labels |
 | I-097 | Tab structure (current) | Home, Today, Ask, Memory, Conversations (+ Terminal, Present screens). v1.5: Home, Today, Library, Ask, Settings. | F/P | split ↓ |  |
@@ -217,7 +217,7 @@ Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IR
 | I-155 | Follow-up draft | Actions > "Draft a follow-up message"; Copy / Open in email; never sends. | F/P | P1 |  |
 | I-156 | Session chat | Ask about session, request corrections → Apply. | F/P | P1 |  |
 | I-157 | Ask across history | Ask tab searches all past sessions (e.g. "what did I promise Dana?"). | F/P | P1 |  |
-| I-158 | Memory suggestions | Post-session proposals; dedup/merge with known people/places; edit before save; skipped kept as "Previously skipped". | F/P | P1 |  |
+| I-158 | Memory suggestions | Post-session proposals; dedup/merge with known people/places; edit before save; skipped kept as "Previously skipped". | F/P | P1 | §20 automatic recall, no approval queue. Keep dedup and corrections |
 | I-159 | People pages | Facts, conversations, open commitments, last spoken. | F/P | P1 |  |
 | I-160 | Weekly review | Themes, open action items, what slipped; banner on Home. | F/P | P2 |  |
 | I-161 | Folder overview | One synthesis per folder; Update. | P | P2 |  |
@@ -270,12 +270,12 @@ Each ID below omits the I- prefix and has one primary workstream. These are scop
 | P1 | Saved conversations | 101 103 096 118 | Start with local title, search and mode filters (§19). Group by current mode (I-096). Then text body search, folders, batch moves and low-storage warnings. Track remaining detail actions with the features below. |
 | P1 | Live language and explanations | 029 033 046c 066d 066f 073 085 109b | Reuse §16 translation inside regular sessions. Keep Japanese unchanged, show the original and translation on the phone, Japanese on the lens. Short explanations, no suggested questions. External lookup requires opt-in. |
 | P1 | Transcript and recap | 102 141 151 153 090c 154 155 162 168 142c | Speaker corrections, text edits, templates, action state, exports and drafts. Preserve originals. Define regeneration costs before enabling it. Own the location header here (I-142c, requires consent). |
-| P1 | Privacy and memory | 090g 094 104 144 145 158 159 | Apply isolation before list, search and counts, invalidate visible results on changes, and enforce retention before cross-session retrieval. Review suggestions before keeping them. |
+| P1 | Privacy and memory | 090g 094 104 144 145 158 159 | Use all retained records across modes without review prompts (§20). Apply deletion and retention before retrieval and invalidate stale results. |
 | P1 | Questions and preparation | 047 057 080 081 083 088 090b 091 093b 097b 100b 106 134b 156 157 | Session and history questions, references, modes and voice controls. Respect §6.1 and memory boundaries. |
 | P1 | Glasses home and reading | 017 018 019 020 021 022 023 027 028 055 056b 136 | Local navigation and reading first. Use only available data for cards. Review microphone behavior separately. |
 | P1 | Daily planning | 025 026 034 035 051 105 163 169a | Local tasks first. Calendar requires §13a and a separate backend decision. External task sync belongs to P3. |
 | P1 | Optional providers | 072 124b 126b 128 | Search and speech providers require origin, key and budget review before integration. |
-| P2 | Local review and files | 098b 115 148 160 161 164 165 166 167 | Extend P1 isolation, import validation and deletion to files and reviews. |
+| P2 | Local review and files | 098b 115 148 160 161 164 165 166 167 | Extend P1 retention, import validation and deletion to files and reviews. |
 | P2 | Input and recognition | 031b 046b 050 061 062 084 124c 125 142b 149 | Check device and provider support first. Recording and speaker enrollment require explicit consent. |
 | P2 | Agent and approvals | 007 048 049 066c 090d 097c 098d 107 110 123b 129 130 131 132 169c 187 | Keep actions behind approvals. Calendar writes remain excluded under §13a. No LAN assumptions. |
 | P2 | Presentation | 052 054 108 109c 189 190 | Local script and controls first. Audience input depends on backend approval. |
