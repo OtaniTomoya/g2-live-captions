@@ -1037,16 +1037,33 @@ describe('session export (SPEC §11, Q14)', () => {
     const at = new Date(2025, 11, 15, 13, 20).getTime()
     await h.db.sessions.update('s1', { startedAt: at, endedAt: at + 1000 })
     await h.store.refreshSessions()
-    for (const query of ['2/1', '2月', '2月15日', '5日', '13/40']) {
+    for (const query of ['2/1', '2月', '2月15日', '2月15', '2月1', '12月1', '5日', '13/40']) {
       await input($('[data-testid=session-search]'), query)
       expect(top().textContent).toContain('条件に合う会話はありません')
     }
-    await input($('[data-testid=session-search]'), '１２／１５')
-    expect($('[data-session=s1]').textContent).toContain('2025年12月15日')
+    for (const query of ['１２／１５', '12月', '15日', '12月15']) {
+      await input($('[data-testid=session-search]'), query)
+      expect($('[data-session=s1]').textContent).toContain('2025年12月15日')
+    }
     await input($('[data-testid=session-search]'), '１２月１５日')
     expect($('[data-session=s1]').textContent).toContain('2025年12月15日')
     await click($('[data-session=s1]'))
     await vi.waitFor(() => expect(top().textContent).toContain('2025年12月15日'))
+  })
+  it('matches padded dates and keeps substring matching for names', async () => {
+    const h = await savedConversation()
+    const at = new Date(2025, 1, 5, 13, 20).getTime()
+    await h.db.sessions.update('s1', {
+      startedAt: at,
+      endedAt: at + 1000,
+      title: '11月定例',
+      modeName: '12月15日勉強会',
+    })
+    await h.store.refreshSessions()
+    for (const query of ['02月', '05日', '02月05', '０２月０５日', '02/05', '1月', '2月15']) {
+      await input($('[data-testid=session-search]'), query)
+      expect($('[data-session=s1]').textContent).toContain('2025年2月5日')
+    }
   })
   it('does not show a conflict during its own committed rename while refreshing', async () => {
     const h = await openDetail()

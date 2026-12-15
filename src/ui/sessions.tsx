@@ -148,7 +148,7 @@ function SessionLibrary({
     if (active !== filter) setFilter(null)
   }, [active, filter])
   const needle = searchKey(query)
-  const month = /^([0-9]{1,2})月(?:([0-9]{1,2})日)?$/.exec(needle)
+  const month = /^([0-9]{1,2})月(?:([0-9]{1,2})日?)?$/.exec(needle)
   const day = /^([0-9]{1,2})日$/.exec(needle)
   const dateNeedle = month
     ? `年${Number(month[1])}月${month[2] ? `${Number(month[2])}日` : ''}`
