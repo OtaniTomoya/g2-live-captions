@@ -5,7 +5,7 @@ import { evValue, MicCloseCard, Page, WarnCard } from './common'
 import type { LiveSession } from './controller'
 import { type Env, errorText, useController, useData, useEnv } from './env'
 import { fmtClock, fmtDateTime } from './format'
-import { endFromPhone, LivePage, MinutesWarning, switchMic } from './live'
+import { endFromPhone, LivePage, MinutesWarning, SaveWarning, switchMic } from './live'
 
 /** ホーム (SPEC §11, I-098a/c, I-099, I-134a). */
 
@@ -266,6 +266,7 @@ export function HomePage() {
         </div>
       ) : null}
       {micCloseError ? <MicCloseCard onRetry={() => retryMicClose(env)} /> : null}
+      {live?.saveFailed ? <SaveWarning /> : null}
       {live?.minutesBlocked ? <MinutesWarning /> : null}
       {live && (live.phase === 'paused' || live.phase === 'interrupted') ? <ResumeCard live={live} /> : null}
       {live && (live.phase === 'live' || live.phase === 'starting') ? <LiveBanner live={live} /> : null}

@@ -65,6 +65,8 @@ export interface LiveSession {
   readonly minutes: readonly LiveMinute[]
   /** §18.3: a suspended replay also disables End catch-up. */
   readonly minutesBlocked: boolean
+  /** §10: the current session's save warning, even when another error wins the status line. */
+  readonly saveFailed: boolean
   /** End would omit older speech under the §18.2 limit. */
   readonly endMinutesLimited: boolean
   /** Oldest first; the last line may be partial. */

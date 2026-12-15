@@ -148,6 +148,14 @@ export async function switchMic(env: Env, mic: MicSource): Promise<void> {
 
 const MINUTES_END_WARNING = 'このまま終了すると、残りの議事録は作成されません。'
 
+export function SaveWarning() {
+  return (
+    <WarnCard>
+      会話の保存に失敗しました。アプリを閉じると、未保存の内容が失われることがあります。再開時や終了時にも保存を試します。
+    </WarnCard>
+  )
+}
+
 export function MinutesWarning() {
   const env = useEnv()
   return (
@@ -299,6 +307,7 @@ export function LivePage() {
           <div class={`lens-status grow ${live.statusSeverity ?? ''}`}>{live.statusLine || '　'}</div>
         </div>
       </div>
+      {live.saveFailed ? <SaveWarning /> : null}
       {live.minutesBlocked ? <MinutesWarning /> : null}
       {live.noAudio ? (
         <WarnCard

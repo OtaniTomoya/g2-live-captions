@@ -195,6 +195,8 @@ interface Run {
   readonly sessionContext: string
   readonly startedAt: number
   readonly persisted: boolean
+  /** Set by successful creation or restore, before any queued checkpoint can run. */
+  rowCreated: boolean
   readonly transcript: TranscriptStore
   phase: LivePhase
   mic: MicSource
@@ -226,6 +228,10 @@ interface Run {
   /** Cue engine started for this run (an abnormal exit during the start's row write skips it). */
   engineStarted?: boolean
   dirty: boolean
+  /** New changes and failed state writes are independent until a full checkpoint succeeds. */
+  retryState: boolean
+  /** Every failed append puts rows back that previously queued writes cannot cover. */
+  appendFailures: number
   flushTimer: ReturnType<typeof setTimeout> | null
   /** Time of the last write attempt to the session row (flush or heartbeat). */
   lastWriteAt: number
@@ -259,6 +265,7 @@ export class LifecycleController implements AppController {
   private micSwitch: { run: Run; prev: MicSource; done: Promise<void> } | null = null
   private runGen = 0
   private starts = new AbortController()
+  /** Covers the initial session write or resume checkpoint as well as the page wait. */
   private awaitingPage = false
   /** Active STT record unusable mid-run: STT and mic are down until settings are fixed. */
   private sttBlocked = false
@@ -449,6 +456,7 @@ export class LifecycleController implements AppController {
       cueState: st.cueState,
       cuePausedUntil: st.cuePausedUntil,
     })
+    run.rowCreated = true
     run.restored = true
     run.recordingDesired = st.recordingDesired
     run.interruptedAt = st.recordingDesired ? lastAlive(row) : null
@@ -577,6 +585,7 @@ export class LifecycleController implements AppController {
       cues: run.cues,
       minutes: run.minutes,
       minutesBlocked: this.engine.minutesBlocked,
+      saveFailed: this.board.db !== undefined,
       endMinutesLimited,
       transcript: this.transcriptLines(run),
       statusLine: this.lens.statusLine,
@@ -664,6 +673,7 @@ export class LifecycleController implements AppController {
   }): Run {
     const run: Run = {
       ...o,
+      rowCreated: false,
       transcript: new TranscriptStore((seg) => this.onStoreFinal(run, seg)),
       recordingDesired: true,
       cues: [],
@@ -682,6 +692,8 @@ export class LifecycleController implements AppController {
       pendingMinutes: [],
       minutesInFlight: [],
       dirty: false,
+      retryState: false,
+      appendFailures: 0,
       flushTimer: null,
       lastWriteAt: this.now(),
       heartbeatTimer: null,
@@ -757,6 +769,7 @@ export class LifecycleController implements AppController {
       cuePausedUntil: null,
     })
     this.run = run
+    this.awaitingPage = true
     this.sttBlocked = false
     this.lastFrameAt = -1
     this.clearSettingsMissing()
@@ -775,10 +788,12 @@ export class LifecycleController implements AppController {
           llmCalls: 0,
           costUsd: null,
         })
+        run.rowCreated = true
         return true
       })
       // No row = nothing could be saved or restored: the start fails before anything opens.
       if (!created) {
+        this.board = report(this.board, 'db', { severity: 'error', text: STATUS_TEXT.saveFailed })
         if (this.run === run) {
           this.run = null
           ++this.runGen
@@ -786,8 +801,7 @@ export class LifecycleController implements AppController {
           this.engine.stop()
           this.lens.idle()
           await this.stopResources()
-        }
-        this.setStatus('db', { severity: 'error', text: STATUS_TEXT.saveFailed })
+        } else this.changed()
         throw new Error(START_ERROR.save)
       }
     }
@@ -814,7 +828,6 @@ export class LifecycleController implements AppController {
 
   /** Waits for the start-up page (glasses mic needs it), then STT, then the mic; then live. */
   private async bringUp(run: Run, gen: number): Promise<void> {
-    this.awaitingPage = true
     try {
       await Promise.race([this.renderer.whenCreated(), sleep(this.d.pageWaitMs ?? PAGE_WAIT_MS)])
     } finally {
@@ -884,6 +897,7 @@ export class LifecycleController implements AppController {
       throw new Error(START_ERROR.settings)
     }
     const gen = ++this.runGen
+    this.awaitingPage = true
     if (run.interruptedAt !== null) this.markGap(run, run.interruptedAt, this.now())
     if (run.restored) run.mic = from === 'glasses' ? 'glasses' : this.d.getSettings().mic
     run.restored = false
@@ -900,6 +914,7 @@ export class LifecycleController implements AppController {
     this.log('session', `resume (${from}, mic ${run.mic})`)
     this.changed()
     await this.flush(run, true)
+    if (gen !== this.runGen || this.run !== run) return
     try {
       await this.bringUp(run, gen)
     } catch (e) {
@@ -983,8 +998,9 @@ export class LifecycleController implements AppController {
       // undefined = finals or the state checkpoint (gaps, summary) unsaved, or the finalize
       // transaction failed: no endedAt, the row stays unfinished (restore offer after process loss)
       // and the run waits paused for the next End.
-      const r =
-        hasPending(run) || run.dirty
+      const r = !run.rowCreated
+        ? 'missing'
+        : needsFlush(run)
           ? undefined
           : await this.write(() => finalizeSession(this.d.db, run.id, this.now(), pendingMinutes))
       if (r === undefined) {
@@ -1411,21 +1427,26 @@ export class LifecycleController implements AppController {
     void this.flush(run)
   }
 
-  /** Pending segments and cues, then state (SPEC §10). Writes are serialized in call order. */
+  /** A heartbeat can replace a failed heartbeat, but cannot save a failed checkpoint. */
+  private clearSaveWarning(run: Run): void {
+    if (this.board.db && !run.retryState) this.setStatus('db', null)
+  }
+
+  /** Pending segments, cues and minutes, then state (SPEC §10). Writes are serialized in call order. */
   private flush(run: Run, immediate = false): Promise<unknown> {
     if (run.flushTimer !== null) clearTimeout(run.flushTimer)
     run.flushTimer = null
     if (!run.persisted) return Promise.resolve()
+    const { appendFailures } = run
     const rows = run.pendingRows.splice(0)
     const cues = run.pendingCues.splice(0)
     const minutes = run.pendingMinutes.splice(0)
     // An immediate flush (pause, resume, interruption, cue state, end) always writes the state.
-    const dirty = run.dirty || immediate
+    const dirty = run.dirty || run.retryState || immediate
     run.dirty = false
     if (rows.length === 0 && cues.length === 0 && minutes.length === 0 && !dirty) return this.writes
     const at = this.now()
     run.lastWriteAt = at
-    // Before this flush's minutes join the in-flight set: they are written before its checkpoint.
     const state = stateOf(run)
     run.minutesInFlight.push(...minutes)
     const gaps = [...run.gaps]
@@ -1434,6 +1455,11 @@ export class LifecycleController implements AppController {
       if (minutes.length > 0) run.minutesInFlight = run.minutesInFlight.filter((m) => !minutes.includes(m))
     }
     return this.write(async () => {
+      // A pause or interruption may queue this before the initial create fails.
+      if (!run.rowCreated) {
+        settled()
+        return
+      }
       let appended = rows.length === 0
       let cuesAppended = cues.length === 0
       let minutesAppended = minutes.length === 0
@@ -1449,21 +1475,29 @@ export class LifecycleController implements AppController {
         if (!minutesAppended) {
           await appendMinutes(this.d.db, minutes)
           minutesAppended = true
+          settled()
         }
-        if (dirty) await checkpoint(this.d.db, run.id, { state, gaps, costUsd }, at)
+        if (dirty) {
+          const minutesThroughAt = durableMinutesCursor(run, state.minutesThroughAt ?? 0)
+          await checkpoint(this.d.db, run.id, { state: { ...state, minutesThroughAt }, gaps, costUsd }, at)
+          // A later snapshot supersedes a failed state write, but cannot replace missing rows.
+          if (run.appendFailures === appendFailures) run.retryState = false
+        }
       } catch {
         // Retried by the next flush: each append transaction wrote none of its rows; order kept.
         if (!appended) run.pendingRows = [...rows, ...run.pendingRows].slice(-PENDING_MAX)
         if (!cuesAppended) run.pendingCues = [...cues, ...run.pendingCues].slice(-PENDING_MAX)
-        if (!minutesAppended) run.pendingMinutes = [...minutes, ...run.pendingMinutes].slice(-PENDING_MAX)
-        settled()
-        run.dirty = true
+        if (!minutesAppended) {
+          run.pendingMinutes = [...minutes, ...run.pendingMinutes].slice(-PENDING_MAX)
+          settled()
+        }
+        if (!appended || !cuesAppended || !minutesAppended) run.appendFailures++
+        run.retryState = true
         this.log('db', 'checkpoint failed')
         this.setStatus('db', { severity: 'error', text: STATUS_TEXT.saveFailed })
         return
       }
-      settled()
-      if (this.board.db) this.setStatus('db', null)
+      this.clearSaveWarning(run)
     })
   }
 
@@ -1479,7 +1513,7 @@ export class LifecycleController implements AppController {
       if (this.run !== run || this.disposed || run.phase !== 'live' || !run.recordingDesired) return
       const at = this.now()
       if (at - run.lastWriteAt >= HEARTBEAT_MS) {
-        if (run.dirty || hasPending(run)) void this.flush(run)
+        if (needsFlush(run)) void this.flush(run)
         else {
           run.lastWriteAt = at
           void this.write(async () => {
@@ -1490,7 +1524,7 @@ export class LifecycleController implements AppController {
               this.setStatus('db', { severity: 'error', text: STATUS_TEXT.saveFailed })
               return
             }
-            if (this.board.db && !run.dirty && !hasPending(run)) this.setStatus('db', null)
+            this.clearSaveWarning(run)
           })
         }
       }
@@ -1924,9 +1958,15 @@ export class LifecycleController implements AppController {
   }
 }
 
-/** Rows still waiting for a successful write (segments, cues or minutes). */
-function hasPending(run: Run): boolean {
-  return run.pendingRows.length > 0 || run.pendingCues.length > 0 || run.pendingMinutes.length > 0
+/** Changes waiting for a checkpoint, including an earlier failure still being retried. */
+function needsFlush(run: Run): boolean {
+  return (
+    run.dirty ||
+    run.retryState ||
+    run.pendingRows.length > 0 ||
+    run.pendingCues.length > 0 ||
+    run.pendingMinutes.length > 0
+  )
 }
 
 function stateOf(run: Run): SessionState {
@@ -1938,7 +1978,7 @@ function stateOf(run: Run): SessionState {
     recordingDesired: run.recordingDesired,
     lastRecapAt: run.lastRecapAt,
     prepNote: run.sessionContext,
-    minutesThroughAt: durableMinutesCursor(run),
+    minutesThroughAt: run.minutesThroughAt,
   }
 }
 
@@ -1949,8 +1989,7 @@ const minutesBefore = new WeakMap<MinuteRow, number>()
  * Minutes cursor safe to checkpoint: never past a minutes row that is not saved yet (queued, or in a
  * write that may still fail), so a crash cannot leave lines marked covered whose items were lost.
  */
-function durableMinutesCursor(run: Run): number {
-  let at = run.minutesThroughAt
+function durableMinutesCursor(run: Run, at: number): number {
   for (const m of [...run.minutesInFlight, ...run.pendingMinutes]) at = Math.min(at, minutesBefore.get(m) ?? at)
   return at
 }

@@ -404,6 +404,31 @@ describe('live session view', () => {
     expect(h.overlays.toasts.at(-1)).toEqual({ message: 'マイクを切り替えられません', tone: 'danger' })
   })
 
+  it.each(['live', 'paused', 'interrupted'] as const)(
+    'keeps the save warning in the %s view and on Home alongside other errors',
+    async (phase) => {
+      const h = await live()
+      h.controller.patchLive({
+        phase,
+        saveFailed: true,
+        minutesBlocked: true,
+        statusLine: phase === 'live' ? STATUS_TEXT.sttGaveUp : STATUS_TEXT.micCloseError,
+        statusSeverity: 'error',
+      })
+      await settle()
+      expect.soft(top().textContent).toContain('未保存の内容')
+      expect.soft(top().textContent).toContain('このまま終了すると')
+      await click($('[data-testid="minimize"]'))
+      expect(top().textContent).toContain('会話の保存に失敗')
+      expect(top().textContent).toContain('未保存の内容')
+      expect(top().textContent).toContain('このまま終了すると')
+      h.controller.patchLive({ saveFailed: false })
+      await settle()
+      expect(top().textContent).not.toContain('会話の保存に失敗')
+      expect(top().textContent).toContain('このまま終了すると')
+    },
+  )
+
   it('pause → Home shows the paused card; 再開 resumes; minimize shows a live banner', async () => {
     const h = await live()
     await click($('[data-testid="pause-toggle"]'))
