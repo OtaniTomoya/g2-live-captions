@@ -28,6 +28,7 @@ export interface SessionRow {
   readonly id: string
   readonly modeId: string
   readonly modeName: string
+  readonly title?: string
   readonly startedAt: number
   /** null = unfinished (live, paused or interrupted). */
   readonly endedAt: number | null
@@ -316,6 +317,27 @@ export async function listSessions(db: AppDB): Promise<SessionRow[]> {
   return (await db.sessions.orderBy('startedAt').reverse().toArray())
     .filter((s) => s.endedAt !== null)
     .map(withStoredEstimate)
+}
+
+export function validSessionTitle(title: string): boolean {
+  return Array.from(title).length <= 80 && !/[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]/u.test(title)
+}
+
+export async function renameSession(
+  db: AppDB,
+  id: string,
+  before: string | undefined,
+  draft: string,
+): Promise<boolean> {
+  const title = draft.trim()
+  if (!validSessionTitle(title)) throw new Error('Invalid session title')
+  return db.transaction('rw', [db.sessions, db.deletion], async () => {
+    if (await db.deletion.get('all')) return false
+    const row = await db.sessions.get(id)
+    if (!row || row.endedAt === null || row.title !== before) return false
+    await db.sessions.update(id, { title: title || undefined })
+    return true
+  })
 }
 
 export async function deleteSession(db: AppDB, id: string): Promise<void> {

@@ -794,6 +794,144 @@ describe('session export (SPEC §11, Q14)', () => {
     await settle()
     return h
   }
+  it('keeps a local name across late minutes and return navigation without sharing it', async () => {
+    const h = await openDetail()
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+    try {
+      await vi.waitFor(() => expect($('[data-testid=rename]')).toBeTruthy())
+      await click($('[data-testid=rename]'))
+      await input($('[data-testid=title-input]'), '  ＡＢＣ💬  ')
+      await appendMinutesIfSaved(h.db, [{ sessionId: 's1', at: 1250, kind: 'topic', text: '追加', answer: '' }])
+      await vi.waitFor(() => expect(top().textContent).toContain('議事録'))
+      await click($('[data-testid=save-title]'))
+      await vi.waitFor(() => expect($('[data-testid=rename]').textContent).toContain('ＡＢＣ💬'))
+      const detail = await storage.sessionDetail(h.db, 's1')
+      if (!detail) throw new Error('missing')
+      expect(detail.minutes[0]?.text).toBe('追加')
+      expect(sessionText(detail.session, detail.segments, detail.cues, detail.minutes)).not.toContain('ＡＢＣ')
+      h.env.nav.pop()
+      await settle()
+      await input($('[data-testid=session-search]'), ' abc ')
+      expect($('[data-session=s1]').textContent).toContain('ＡＢＣ💬')
+      await click($('[data-session=s1]'))
+      await vi.waitFor(() => expect($('[data-testid=rename]')).toBeTruthy())
+      await click($('[data-testid=rename]'))
+      await input($('[data-testid=title-input]'), '   ')
+      await click($('[data-testid=save-title]'))
+      await vi.waitFor(() => expect($('[data-testid=rename]').textContent).toContain('名前を付ける'))
+      h.env.nav.pop()
+      await settle()
+      expect(top().textContent).toContain('条件に合う会話はありません')
+      await click($('[data-testid=clear-search]'))
+      expect($('[data-session=s1]')).toBeTruthy()
+      expect(await h.db.usage.count()).toBe(0)
+      expect(fetchSpy).not.toHaveBeenCalled()
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
+
+  it('groups by stable mode ID and searches the live and original labels, year and title', async () => {
+    const h = await savedConversation()
+    const [s] = await listSessions(h.db)
+    if (!s) throw new Error('missing')
+    await h.db.sessions.update('s1', { modeName: '以前の名前' })
+    await h.db.sessions.bulkAdd([
+      { ...s, id: 's2', title: 'カフェ', startedAt: 1600 },
+      { ...s, id: 's3', modeId: 'gone', startedAt: 1800 },
+      { ...s, id: 's4', modeId: 'other', modeName: '会話（1）', startedAt: 1700 },
+    ])
+    await h.store.refreshSessions()
+    await settle()
+    const search = (value: string) => input($('[data-testid=session-search]'), value)
+    expect($('[data-filter=conversation]').textContent).toBe('会話（2）　2件')
+    expect($('[data-filter=gone]').textContent).toBe('会話（3）　1件')
+    await search('以前')
+    expect($('[data-session=s1]')).toBeTruthy()
+    expect($('[data-testid=all-modes]').textContent).toContain('1件')
+    await search('会話')
+    await click($('[data-filter=conversation]'))
+    expect([...top().querySelectorAll('[data-session]')].map((el) => el.getAttribute('data-session'))).toEqual([
+      's2',
+      's1',
+    ])
+    await search('ｶﾌｪ')
+    expect($('[data-session=s2]')).toBeTruthy()
+    expect($('[data-filter=gone]').textContent).toContain('0件')
+    await search('こんにちは')
+    expect(top().querySelector('[data-session]')).toBeNull()
+    await search(String(new Date(1000).getFullYear()))
+    await click($('[data-filter=gone]'))
+    await h.store.deleteSession('s3')
+    await settle()
+    expect(top().querySelectorAll('[data-session]')).toHaveLength(3)
+    expect($('[data-testid=all-modes]').getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('does not overwrite a concurrent rename, a deleted or unfinished session, or pending erase', async () => {
+    const h = await savedConversation()
+    const rename = (title: string) => h.store.renameSession('s1', undefined, title)
+    expect(await rename('先')).toBe(true)
+    expect(await rename('後')).toBe(false)
+    expect((await h.db.sessions.get('s1'))?.title).toBe('先')
+    await h.db.sessions.update('s1', { endedAt: null, title: undefined })
+    expect(await rename('未終了')).toBe(false)
+    await h.db.sessions.update('s1', { endedAt: 2000 })
+    await h.db.deletion.add({ scope: 'all', id: 'pending' })
+    expect(await rename('削除中')).toBe(false)
+    await h.db.deletion.clear()
+    await h.store.deleteSession('s1')
+    expect(await rename('削除後')).toBe(false)
+    expect(await h.db.sessions.count()).toBe(0)
+  })
+
+  it('retains the title draft on failed save and rejects overlong and directional control input', async () => {
+    const h = await openDetail()
+    await vi.waitFor(() => expect($('[data-testid=rename]')).toBeTruthy())
+    await click($('[data-testid=rename]'))
+    const type = (value: string) => input($('[data-testid=title-input]'), value)
+    for (const invalid of ['💬'.repeat(81), 'a\u202eb', 'a\nb']) {
+      await type(invalid)
+      expect(disabled($('[data-testid=save-title]'))).toBe(true)
+    }
+    const title = '💬'.repeat(80)
+    await type(title)
+    expect(disabled($('[data-testid=save-title]'))).toBe(false)
+    const save = vi.spyOn(h.store, 'renameSession').mockRejectedValueOnce(new Error('private detail'))
+    await click($('[data-testid=save-title]'))
+    expect(h.overlays.toasts.at(-1)?.message).toBe('会話名を保存できませんでした。もう一度お試しください。')
+    await click($('[data-testid=save-title]'))
+    await vi.waitFor(() => expect($('[data-testid=rename]').textContent).toContain(title))
+    expect(save).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps a committed rename when list refresh fails and rejects expired editors', async () => {
+    const h = await savedConversation()
+    const expired = h.store.forScreens(() => false)
+    await expect(expired.renameSession('s1', undefined, '古い画面')).rejects.toThrow()
+    const list = vi.spyOn(storage, 'listSessions').mockRejectedValueOnce(new Error('private'))
+    try {
+      expect(await h.store.renameSession('s1', undefined, '保存済み')).toBe(true)
+      expect(h.store.get().sessions).toBeNull()
+      await h.store.refreshSessions()
+      expect(h.store.get().sessions?.[0]?.title).toBe('保存済み')
+    } finally {
+      list.mockRestore()
+    }
+  })
+
+  it('protects the local draft if another editor changes the title', async () => {
+    const h = await openDetail()
+    await vi.waitFor(() => expect($('[data-testid=rename]')).toBeTruthy())
+    await click($('[data-testid=rename]'))
+    await input($('[data-testid=title-input]'), '手元の下書き')
+    await h.store.renameSession('s1', undefined, '先に保存')
+    await vi.waitFor(() => expect(disabled($('[data-testid=save-title]'))).toBe(true))
+    expect(top().textContent).toContain('会話名が変更されました')
+    await click(byText('キャンセル', 'ion-button'))
+    expect($('[data-testid=rename]').textContent).toContain('先に保存')
+  })
+
   const setNav = (key: 'clipboard' | 'share', value: unknown) =>
     Object.defineProperty(navigator, key, { value, configurable: true, writable: true })
 

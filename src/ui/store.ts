@@ -17,6 +17,7 @@ import {
   deleteSession,
   listSessions,
   loadModes,
+  renameSession,
   reorderModes,
   type SessionRow,
   saveMode,
@@ -247,6 +248,13 @@ export class AppStore {
     if (read === this.sessionsRead) this.set({ sessions })
   }
 
+  async renameSession(id: string, before: string | undefined, draft: string): Promise<boolean> {
+    if (this.deletion) throw new ExpiredScreen()
+    const saved = await renameSession(this.db, id, before, draft)
+    await this.refreshSessions()
+    return saved
+  }
+
   async deleteSession(id: string): Promise<void> {
     if (this.deletion) throw new ExpiredScreen()
     await deleteSession(this.db, id)
@@ -269,6 +277,8 @@ export class AppStore {
       deleteMode: (id: string) => edit(() => this.deleteMode(id)),
       reorderModes: (ids: readonly string[], before?: string[]) => edit(() => this.reorderModes(ids, before)),
       refreshSessions: () => (active() ? this.refreshSessions() : Promise.resolve()),
+      renameSession: (id: string, before: string | undefined, draft: string) =>
+        edit(() => this.renameSession(id, before, draft)),
       deleteSession: (id: string) => edit(() => this.deleteSession(id)),
     }
   }
