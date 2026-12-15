@@ -811,3 +811,18 @@ it.each(['ゆい', 'まい', 'ゆうこ', 'しずか', 'はな'])('retains a sur
   expect(match('鈴木' + given + 'さんの原稿')).toBe(false)
   expect(match('田中' + given + 'さんの原稿')).toBe(true)
 })
+
+it.each(['gap', 'deferred', 'fourth'])('does not qualify an ambiguous multi-line request: %s', async (reason) => {
+  const h = await setup()
+  await h.db.sessions.add({ ...session('c'), gaps: reason === 'gap' ? [{ from: 3, to: 4 }] : [] })
+  const lines = ['秋祭りの資料作りを', 'お願いします。', '来週までにできますか。']
+  if (reason === 'fourth') lines.push('別件もあります。')
+  await h.db.segments.bulkAdd([
+    ...lines.map((text, i) => ({ sessionId: 'c', at: i + 1, text, speaker: 'other' as const })),
+    { sessionId: 'c', at: 5, text: reason === 'deferred' ? 'あとで考えます。' : 'やっときます。', speaker: 'self' },
+  ])
+  h.transport.replies.push(JSON.stringify({ anchors: ['秋祭り', '資料作り'], expressions: ['やっときます'] }))
+  await expanded(h, '秋祭りの資料作りを引き受けた？')
+  expect(h.transport.calls).toHaveLength(1)
+  expect(await h.count()).toBe(1)
+})
