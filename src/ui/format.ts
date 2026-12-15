@@ -156,6 +156,20 @@ export function sessionText(
   if (s.saveIncomplete) lines.push(SAVE_INCOMPLETE_NOTICE)
   if (s.endedAt !== null) lines.push(`長さ: ${fmtDuration(s.endedAt - s.startedAt)}　AI費用: ${fmtCost(s.costUsd)}`)
   lines.push('', '■ 文字起こし')
+  for (const line of transcriptLines(s, segments)) lines.push(line)
+  const included = cueLines(cues, includeCues)
+  if (included.length) lines.push('■ キュー')
+  for (const line of included) lines.push(line)
+  if (s.state?.ai?.showMinutes !== false || minutes.length) {
+    lines.push('', '■ 議事録')
+    if (s.endMinutesLimited) lines.push(endMinutesNotice(s))
+    for (const line of minuteLines(minutes)) lines.push(line)
+  }
+  return `${lines.join('\n').trimEnd()}\n`
+}
+
+function transcriptLines(s: SessionRow, segments: readonly SegmentRow[]) {
+  const lines: string[] = []
   const items = transcriptItems(segments, s.gaps)
   if (items.length === 0) lines.push('（なし）')
   for (const t of items) {
@@ -167,22 +181,51 @@ export function sessionText(
     for (const p of t.paragraphs) lines.push(p)
     lines.push('')
   }
+  return lines
+}
+function cueLines(cues: readonly CueRow[], includeCues: boolean) {
+  const lines: string[] = []
   const included = includeCues ? cues.filter(hasCueText) : []
   if (included.length) {
-    lines.push('■ キュー')
     for (const c of included) {
       lines.push(`${fmtTime(c.at)} ${cueTag(c)}${c.text}`)
       if (c.trigger) lines.push(`　← ${c.trigger}`)
     }
   }
-  if (s.state?.ai?.showMinutes !== false || minutes.length) {
-    lines.push('', '■ 議事録')
-    if (s.endMinutesLimited) lines.push(endMinutesNotice(s))
-    if (minutes.length === 0) lines.push('（なし）')
-    for (const m of minutes) {
-      lines.push(`${fmtTime(m.at)} ${MINUTE_LABEL[m.kind]}: ${m.text}`)
-      if (m.kind === 'qa') lines.push(`　${MINUTE_ANSWER_LABEL}: ${m.answer || MINUTE_UNANSWERED}`)
-    }
+  return lines
+}
+function minuteLines(minutes: readonly MinuteLike[]) {
+  const lines: string[] = []
+  if (minutes.length === 0) lines.push('（なし）')
+  for (const m of minutes) {
+    lines.push(`${fmtTime(m.at)} ${MINUTE_LABEL[m.kind]}: ${m.text}`)
+    if (m.kind === 'qa') lines.push(`　${MINUTE_ANSWER_LABEL}: ${m.answer || MINUTE_UNANSWERED}`)
   }
-  return `${lines.join('\n').trimEnd()}\n`
+  return lines
+}
+
+export function sessionDocument(
+  s: SessionRow,
+  segments: readonly SegmentRow[],
+  cues: readonly CueRow[],
+  minutes: readonly MinuteLike[],
+  includeCues: boolean,
+) {
+  const title = s.modeName + '　' + fmtDateTime(s.startedAt)
+  const notes = [EXPORT_NOTICE]
+  if (s.saveIncomplete) notes.push(SAVE_INCOMPLETE_NOTICE)
+  if (s.endedAt !== null)
+    notes.push('長さ: ' + fmtDuration(s.endedAt - s.startedAt) + '　AI費用: ' + fmtCost(s.costUsd))
+  const sections = []
+  if (s.state?.ai?.showMinutes !== false || minutes.length) {
+    if (s.endMinutesLimited) notes.push(endMinutesNotice(s))
+    sections.push(
+      { id: 'points', label: '要点・質疑応答', lines: minuteLines(minutes.filter((m) => m.kind !== 'todo')) },
+      { id: 'tasks', label: '決定・やること', lines: minuteLines(minutes.filter((m) => m.kind === 'todo')) },
+    )
+  }
+  sections.push({ id: 'transcript', label: '文字起こし', lines: transcriptLines(s, segments) })
+  const included = cueLines(cues, includeCues)
+  if (included.length) sections.push({ id: 'cues', label: 'キュー', lines: included })
+  return { title, notes, sections }
 }

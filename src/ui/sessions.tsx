@@ -10,6 +10,7 @@ import {
   validCallCount,
   validSessionTitle,
 } from '../db'
+import type { Format } from '../documents'
 import { evChecked, evValue, Page, StorageWarning, useLocalZone, WarnCard } from './common'
 import { useData, useEnv } from './env'
 import { useFolders } from './folders'
@@ -23,6 +24,7 @@ import {
   hasCueText,
   SAVE_INCOMPLETE_NOTICE,
   SPEAKER_LABEL,
+  sessionDocument,
   sessionText,
   transcriptItems,
 } from './format'
@@ -419,10 +421,11 @@ export const EXPORT_ERROR = {
 } as const
 
 // Clipboard and Web Share outlive a popped detail page.
-type ExportJob = { token: symbol; phase: 'choose' | 'copy' | 'share' }
+type ExportJob = { token: symbol; phase: 'choose' | 'copy' | 'share' | 'prepare'; stop?: () => void }
 let exportJob: ExportJob | null = null
 const changes = new EventTarget()
 function publishExport(job: ExportJob | null) {
+  exportJob?.stop?.()
   exportJob = job
   changes.dispatchEvent(new Event('change'))
 }
@@ -432,6 +435,7 @@ function subscribeExport(listener: () => void) {
 }
 const currentExport = () => exportJob
 const exportProgress = {
+  prepare: 'ファイルを作成中です。',
   choose: '書き出し方法を選択中です。',
   copy: 'コピー中です。端末から応答が戻らない場合は、結果を確認してから待機を解除してください。',
   share: '共有中です。端末から応答が戻らない場合は、共有先を確認してから待機を解除してください。',
@@ -455,9 +459,11 @@ function useExportRecovery() {
       const ok = await env.overlays.confirm({
         header: '書き出しの待機を解除しますか',
         message:
-          job.phase === 'choose'
-            ? '選択中の書き出しを中止します。'
-            : '端末の処理は止まりません。再度書き出すと二重に共有されたり、遅れてコピー内容が上書きされたりする可能性があります。',
+          job.phase === 'prepare'
+            ? 'ファイルの作成を中止します。'
+            : job.phase === 'choose'
+              ? '選択中の書き出しを中止します。'
+              : '端末の処理は止まりません。再度書き出すと二重に共有されたり、遅れてコピー内容が上書きされたりする可能性があります。',
         confirm: '待機を解除',
         destructive: true,
       })
@@ -486,6 +492,153 @@ function useExportRecovery() {
       </>
     ),
   }
+}
+
+function DocumentExport({
+  detail,
+  read,
+  include,
+  consume,
+  disabled,
+}: {
+  detail: Detail
+  read: Read
+  include: boolean
+  consume: () => void
+  disabled: boolean
+}) {
+  const env = useEnv()
+  const [ready, setReady] = useState<{
+    file: File
+    url: string
+    share: boolean
+    included: boolean
+    source: Detail
+  } | null>(null)
+  const task = useRef<symbol | null>(null)
+  const mounted = useRef(true)
+  useLayoutEffect(() => {
+    const clear = () => {
+      if (exportJob?.phase === 'prepare' && exportJob.token === task.current) publishExport(null)
+      setReady(null)
+    }
+    const off = env.nav.subscribe(() => {
+      if (env.nav.current() !== 'sessions') clear()
+    })
+    return () => {
+      off()
+      clear()
+    }
+  }, [env, detail])
+  useLayoutEffect(
+    () => () => {
+      mounted.current = false
+    },
+    [],
+  )
+  useLayoutEffect(
+    () => () => {
+      if (ready) URL.revokeObjectURL(ready.url)
+    },
+    [ready],
+  )
+  const current = () =>
+    mounted.current && env.store.active() && env.nav.current() === 'sessions' && read.latest === detail
+  function prepare(format: Format) {
+    if (exportJob || !current()) return
+    consume()
+    setReady(null)
+    const token = Symbol()
+    task.current = token
+    const fail = () => {
+      if (exportJob?.token !== token) return
+      publishExport(null)
+      if (current())
+        env.overlays.toast('ファイルを作成できませんでした。テキストでの書き出しもお試しください。', 'danger')
+    }
+    let worker: Worker | undefined
+    publishExport({ token, phase: 'prepare', stop: () => worker?.terminate() })
+    try {
+      worker = new Worker(new URL('../document-worker.ts', import.meta.url), { type: 'module' })
+      worker.onerror = fail
+      worker.onmessageerror = fail
+      worker.onmessage = ({ data }) => {
+        if (exportJob?.token !== token) return
+        if (!(data instanceof Blob) || !data.size || !current()) return fail()
+        try {
+          const file = new File([data], 'conversation.' + format, { type: data.type })
+          let share = false
+          try {
+            share = typeof navigator.share === 'function' && navigator.canShare?.({ files: [file] }) === true
+          } catch {}
+          setReady({ file, url: URL.createObjectURL(file), share, included: include, source: detail })
+          publishExport(null)
+        } catch {
+          fail()
+        }
+      }
+      worker.postMessage({
+        format,
+        report: sessionDocument(detail.session, detail.segments, detail.cues, detail.minutes, include),
+      })
+    } catch {
+      fail()
+    }
+  }
+  async function shareFile() {
+    if (!ready || exportJob || !current() || ready.source !== detail) return
+    const token = Symbol()
+    publishExport({ token, phase: 'share' })
+    try {
+      await navigator.share({ files: [ready.file] })
+    } catch (e) {
+      if (current() && currentExport()?.token === token && !(e instanceof Error && e.name === 'AbortError'))
+        env.overlays.toast(EXPORT_ERROR.share, 'danger')
+    } finally {
+      if (currentExport()?.token === token) publishExport(null)
+    }
+  }
+  return (
+    <>
+      <ion-item>
+        <ion-button fill="clear" disabled={disabled} data-testid="make-pdf" onClick={() => prepare('pdf')}>
+          PDFを作成
+        </ion-button>
+        <ion-button fill="clear" disabled={disabled} data-testid="make-docx" onClick={() => prepare('docx')}>
+          Wordを作成
+        </ion-button>
+      </ion-item>
+      {ready?.source === detail && (
+        <>
+          <div class="hint" role="status">
+            {ready.file.name}（{ready.included ? 'キューと引用あり' : 'キューと引用なし'}
+            ）を作成しました。端末で保存できない場合はテキストで書き出してください。
+          </div>
+          <ion-item>
+            {!disabled && (
+              <a
+                href={ready.url}
+                download={ready.file.name}
+                onClick={(e) => {
+                  if (exportJob || !current()) e.preventDefault()
+                }}
+              >
+                保存
+              </a>
+            )}
+            {ready.share && (
+              <ion-button disabled={disabled} fill="clear" data-testid="share-file" onClick={shareFile}>
+                ファイルを共有
+              </ion-button>
+            )}
+            <ion-button disabled={disabled} fill="clear" onClick={() => setReady(null)}>
+              破棄
+            </ion-button>
+          </ion-item>
+        </>
+      )}
+    </>
+  )
 }
 
 export function SessionDetailPage({ id }: { id: string }) {
@@ -641,6 +794,13 @@ export function SessionDetailPage({ id }: { id: string }) {
             </ion-toggle>
           </ion-item>
         )}
+        <DocumentExport
+          detail={detail}
+          read={read}
+          include={cueRead === read && available === read}
+          consume={() => setCueRead(null)}
+          disabled={exporting}
+        />
         <ion-item>
           <ion-label>開始</ion-label>
           <ion-note slot="end">{dates.long.format(s.startedAt)}</ion-note>
