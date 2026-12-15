@@ -37,16 +37,21 @@ const generic = new Set(
 /** An expansion can narrow a question, never authorize retrieval by generated text alone. */
 export function historyMatcher(question: string, terms: HistoryTerms) {
   const segmenter = new Intl.Segmenter('ja', { granularity: 'word' })
-  function boundaries(text: string) {
+  function boundaries(text: string, separate?: Set<string>) {
     const indices = new Set<number>([text.length])
     for (const part of segmenter.segment(text)) indices.add(part.index)
     return (word: string) => {
       for (let i = text.indexOf(word); i >= 0; i = text.indexOf(word, i + 1)) {
-        if (indices.has(i) && indices.has(i + word.length)) return true
+        const end = i + word.length
+        if (!indices.has(i) || !indices.has(end)) continue
+        if (separate?.has(word) && titles.some((t) => text.startsWith(t, end) && indices.has(end + t.length))) continue
+        return true
       }
       return false
     }
   }
+  const titles = ['さん', '様', '君', '氏', 'ちゃん', '先生']
+  const separate = new Set<string>()
   const q = normalizeHistory(question)
   const original = boundaries(q)
   const { anchors, expressions } = historyTermsSchema.parse(terms)
@@ -71,8 +76,11 @@ export function historyMatcher(question: string, terms: HistoryTerms) {
       /^[のをはがとにでへもや]$/u.test(word) &&
       /[\p{sc=Han}々]$/u.test(name) &&
       !/^\p{sc=Hiragana}(?:さん|様|君|氏|ちゃん|先生)/u.test(raw.slice(part.index + word.length))
-    if (name && ['さん', '様', '君', '氏', 'ちゃん', '先生'].includes(word)) {
-      if (prefix) required.push(prefix)
+    if (name && titles.includes(word)) {
+      if (prefix) {
+        separate.add(prefix)
+        required.push(prefix)
+      }
       required.push(name + word)
       prefix = name = ''
     } else if (/^[\s・]+$/u.test(word)) {
@@ -99,7 +107,7 @@ export function historyMatcher(question: string, terms: HistoryTerms) {
     }
     const response = normalizeHistory(reply ?? '')
     return (
-      required.every(boundaries(text)) &&
+      required.every(boundaries(text, separate)) &&
       (direct || !related.length || related.some((t) => text.includes(t) || response.includes(t)))
     )
   }

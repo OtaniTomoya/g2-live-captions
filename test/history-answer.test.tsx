@@ -854,3 +854,10 @@ it('keeps a calendar unit in a surname when it does not follow a number', () => 
   expect(match('小林さんの原稿')).toBe(false)
   expect(match('大月さんの原稿')).toBe(true)
 })
+
+it.each(['さん', '様', '先生'])('does not borrow a surname from another person addressed with %s', (title) => {
+  const match = historyMatcher('山田 太郎さんの原稿は？', { anchors: ['原稿'], expressions: [] })
+  expect(match('山田' + title + 'から鈴木太郎さんの原稿を受け取った')).toBe(false)
+  expect(match('鈴木太郎さんから山田' + title + 'の原稿を受け取った')).toBe(false)
+  expect(match('山田' + title + 'から山田太郎さんの原稿を受け取った')).toBe(true)
+})
