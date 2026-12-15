@@ -18,7 +18,7 @@ export function PricesPage() {
   return (
     <Page title="AIの単価" back={true}>
       <Hint>
-        100万トークンあたりの米ドルを入力します。変更は次の送信から反映されます。標準単価は2026年12月16日に確認したOpenAIの通常料金です。実際の請求額とは異なる場合があります。
+        100万トークンあたりの米ドルを入力します。変更は次の送信から反映されます。標準単価は2026年12月16日に確認したOpenAIの通常料金です。指定した単価は料金区分や転送先のモデルにかかわらず適用します。互換サービスの翻訳などで利用量が返らない場合は金額不明です。実際の請求額とは異なる場合があります。
       </Hint>
       {!entries.size && <Hint>「設定」の「AI」でモデル名を指定してください。</Hint>}
       {[...entries].map(([id, r]) => (
@@ -95,8 +95,10 @@ function PriceEditor({ id, record: r }: { id: string; record: LlmRecord }) {
           />
         </ion-item>
       ))}
-      {!rate.success && (
-        <Hint>入力と出力は必須です。各単価には0〜100万の半角数字を入力してください。小数点も使えます。</Hint>
+      {!rate.success && Object.values(draft).some(Boolean) && (
+        <Hint>
+          入力と出力は0より大きく100万以下の半角数字で指定してください。小数も使えます。キャッシュ済み入力は0も指定できます。
+        </Hint>
       )}
       <ion-item>
         {current?.manual && (

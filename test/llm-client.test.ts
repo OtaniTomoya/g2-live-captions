@@ -1033,7 +1033,7 @@ describe('I-147 reported token usage', () => {
   })
 })
 
-it('keeps custom rates local to record, exact endpoint and model and excludes nonstandard tiers', () => {
+it('keeps custom rates local to record, exact endpoint and model and applies manual prices to compatible tiers', () => {
   const base = settingsWith({ presetId: 'groq', model: 'gpt-4.1-mini' })
   const r = base.llmProviders[0]!
   const s = {
@@ -1046,7 +1046,8 @@ it('keeps custom rates local to record, exact endpoint and model and excludes no
   const rate = priceFor(s, r)
   const usage = { prompt_tokens: 100, completion_tokens: 50 }
   expect(estimateUsd(rate, 'chat', { usage })).toBe(0.0002)
-  expect(estimateUsd(rate, 'chat', { usage, service_tier: 'priority' })).toBeNull()
+  expect(estimateUsd(rate, 'chat', { usage, service_tier: 'on_demand' })).toBe(0.0002)
+  expect(parseSettings(JSON.stringify({ ...s, rates: [null, ...s.rates, {}] })).rates).toEqual(s.rates)
   expect(estimateUsd(rate, 'chat', { usage: { ...usage, prompt_tokens_details: { cached_tokens: 50 } } })).toBeNull()
   expect(
     putRecord(s, 'llm', { ...r, endpoint: { ...r.endpoint, baseUrl: 'https://api.openai.com/v1' } }).rates,
@@ -1114,3 +1115,17 @@ it.each(['early', 'priority', 'aborted', 'unterminated', 'responses'] as const)(
     expect(settle).not.toHaveBeenCalled()
   },
 )
+
+it('never credits a terminal usage chunk followed by an SDK stream error', async () => {
+  const f = fakeFetch(() =>
+    sse([
+      chunk('文'),
+      { choices: [], usage: { prompt_tokens: 200, completion_tokens: 1 } },
+      { error: { message: 'interrupted' } },
+    ]),
+  )
+  const t = createLlmTransport(() => settingsWith({ presetId: 'openai', model: 'gpt-4.1-mini' }), { fetch: f.fn })
+  const settle = vi.fn(async () => {})
+  await expect(t.stream({ ...textCall, receipt: { settle } }, never(), () => {})).rejects.toBeInstanceOf(LlmError)
+  expect(settle).not.toHaveBeenCalled()
+})

@@ -135,11 +135,11 @@ export function fmtCost(usd: number | null): string {
   return `$${usd.toFixed(2)}`
 }
 
-export function fmtEstimate(row: SessionRow | UsageRow) {
+export function fmtEstimate(row: SessionRow | UsageRow, labeled = false) {
   const partial = partialEstimate(row)
-  if (partial) return `判明分 ${fmtCost(partial.usd)}（概算・不明${partial.missing}件）`
+  if (partial) return `判明分 ${fmtCost(partial.usd)}（${labeled ? '' : '概算・'}不明${partial.missing}件）`
   return row.costUsd !== null && Number.isFinite(row.costUsd) && row.costUsd > 0
-    ? fmtCost(row.costUsd) + '（概算）'
+    ? fmtCost(row.costUsd) + (labeled ? '' : '（概算）')
     : '確認できません'
 }
 

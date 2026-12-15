@@ -255,7 +255,11 @@ const D = DEFAULT_SETTINGS
  * Each field falls back independently. Storage and document errors are handled by loadSettings.
  */
 export const SettingsSchema = z.object({
-  rates: z.array(RateSchema).optional().catch(undefined),
+  rates: z
+    .array(RateSchema.nullable().catch(null))
+    .transform((rows) => rows.filter((r) => r !== null))
+    .optional()
+    .catch(undefined),
   version: z.literal(2).catch(2),
   llmProviders: recordList(LlmRecordSchema).catch(D.llmProviders),
   sttProviders: recordList(SttRecordSchema).catch(D.sttProviders),

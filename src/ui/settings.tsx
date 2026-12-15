@@ -389,7 +389,7 @@ export function CapsPage() {
         </ion-item>
         <ion-item>
           <ion-label>AI費用（概算）</ion-label>
-          <ion-note slot="end">{usage ? fmtEstimate(usage) : missing}</ion-note>
+          <ion-note slot="end">{usage ? fmtEstimate(usage, true) : missing}</ion-note>
         </ion-item>
       </ion-list>
       <ion-list inset={true}>

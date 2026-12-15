@@ -261,7 +261,7 @@ export async function finalizeSession(
     const schedule = pendingMinutes && validCallCount(s.llmCalls) && s.llmCalls < pendingMinutes.sessionCap
     await db.sessions.update(id, {
       endedAt: at,
-      ...(schedule ? { costUsd: null, estimate: { ...ledger(s), end: true } } : {}),
+
       ...(schedule && pendingMinutes.limited ? { endMinutesLimited: true } : {}),
     })
     return schedule ? 'savedWithMinutesJob' : 'saved'
@@ -478,7 +478,8 @@ export async function takeDailyCall(
       let estimate: Estimate | undefined
       if (endSessionId) {
         const stored = await db.sessions.get(endSessionId)
-        if (stored?.estimate?.end) estimate = stored.estimate
+        if (stored && stored.endedAt !== null && validCallCount(stored.llmCalls))
+          estimate = { ...ledger(stored), end: true }
       }
       if (session && !validCallCount(session.calls)) throw new Error('Invalid session usage')
       if (id !== null) {
@@ -502,6 +503,7 @@ export async function takeDailyCall(
         })
         if (updated !== 1) throw new Error('Missing session')
       }
+      if (endSessionId && estimate) await db.sessions.update(endSessionId, { costUsd: null, estimate })
       // Throw inside the transaction so a late cancellation, rollover or lower cap undoes both writes.
       check()
       if (localDay(now()) !== row.day || row.llmCalls > cap() || (session && calls >= session.cap()))
@@ -515,6 +517,7 @@ export async function takeDailyCall(
     throw e
   })
   if (result.ok && receipt && settle) receipt.settle = settle
+  if (result.ok && endSessionId) db.estimateChanges.dispatchEvent(new Event('change'))
   return result
 }
 

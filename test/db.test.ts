@@ -519,3 +519,17 @@ describe('I-147 cost coverage', () => {
     expect((await usageOn(db, 0)).costUsd).toBe(3)
   })
 })
+it('skipping End at the daily cap leaves the known total intact', async () => {
+  await createSession(db, { ...session('s', 0), llmCalls: 1, costUsd: 0.12 })
+  await appendSegments(db, [{ sessionId: 's', at: 1, text: '練習', speaker: 'other' }], 1)
+  await finalizeSession(db, 's', 10, { limited: false, sessionCap: 5 })
+  const slot = await takeDailyCall(
+    db,
+    () => 10,
+    () => 0,
+    undefined,
+    { endSessionId: 's', receipt: {} },
+  )
+  expect(slot.ok).toBe(false)
+  expect(await db.sessions.get('s')).toMatchObject({ llmCalls: 1, costUsd: 0.12 })
+})

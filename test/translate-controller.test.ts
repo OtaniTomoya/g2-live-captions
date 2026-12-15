@@ -1527,3 +1527,17 @@ describe('testLlmConnection', () => {
     expect(f).not.toHaveBeenCalled()
   })
 })
+
+it('accounts for translation in the day only', async () => {
+  const { c, db, stt, transport } = setup()
+  try {
+    await c.start()
+    stt().final('Good morning.', 'en')
+    await settle()
+    await transport.calls[0]!.receipt!.settle!(0.02)
+    expect(await db.usage.toArray()).toMatchObject([{ llmCalls: 1, costUsd: 0.02 }])
+    expect(await db.sessions.count()).toBe(0)
+  } finally {
+    await c.dispose()
+  }
+})

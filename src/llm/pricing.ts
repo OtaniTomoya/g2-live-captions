@@ -20,8 +20,8 @@ export const RateSchema = z.object({
   recordId: z.string().min(1),
   baseUrl: z.string().max(2048),
   model: z.string().min(1).max(200),
-  input: price,
-  output: price,
+  input: price.positive(),
+  output: price.positive(),
   cached: price.nullable(),
 })
 export type Rate = z.infer<typeof RateSchema>
@@ -60,7 +60,7 @@ export function estimateUsd(rate: ReturnType<typeof priceFor>, style: LlmRecord[
   const reply = envelope.safeParse(raw)
   if (!reply.success) return null
   const tier = reply.data.service_tier
-  if (tier != null && tier !== 'default' && tier !== 'standard') return null
+  if (!rate.manual && tier != null && tier !== 'default' && tier !== 'standard') return null
   const counts = (style === 'chat' ? chat : usage).safeParse(reply.data.usage)
   if (!counts.success) return null
   const { input_tokens: i, output_tokens: o, input_tokens_details: d, total_tokens: t } = counts.data

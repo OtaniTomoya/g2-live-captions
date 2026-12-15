@@ -872,9 +872,11 @@ export function SessionDetailPage({ id }: { id: string }) {
           <ion-note slot="end">{s.endedAt !== null ? fmtDuration(s.endedAt - s.startedAt) : '—'}</ion-note>
         </ion-item>
         <ion-item>
-          <ion-label>AI費用</ion-label>
+          <ion-label>AI費用（概算）</ion-label>
           <ion-note slot="end" data-testid="session-cost">
-            {fmtEstimate(s)}（{validCallCount(s.llmCalls) ? `${s.llmCalls}回` : '回数不明'}）
+            {fmtEstimate(s, true)}（{s.estimate?.end ? '会話中' : ''}
+            {validCallCount(s.llmCalls) ? `${s.llmCalls}回` : '回数不明'}
+            {s.estimate?.end ? '・終了後1回' : ''}）
           </ion-note>
         </ion-item>
       </ion-list>

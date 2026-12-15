@@ -59,6 +59,8 @@ it('answers using only numbered speech across modes and charges the day, never t
     ],
   })
   expect(await count()).toBe(1)
+  await transport.calls[0]!.receipt!.settle!(0.03)
+  expect((await usageOn(db, 1000)).costUsd).toBe(0.03)
   expect((await db.sessions.get('b'))?.llmCalls).toBe(0)
   expect(await db.cues.count()).toBe(1)
 })

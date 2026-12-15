@@ -590,7 +590,8 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
     } finally {
       timers.clearTimeout(timer)
       // Accounting cannot fail or delay a reply. An unsettled reservation remains visibly unpriced.
-      if (standardTier && amount !== null && call.receipt?.settle) void call.receipt.settle(amount).catch(() => {})
+      if ((standardTier || rate?.manual) && amount !== null && call.receipt?.settle)
+        void call.receipt.settle(amount).catch(() => {})
     }
   }
 

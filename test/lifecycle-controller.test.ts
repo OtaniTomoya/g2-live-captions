@@ -336,6 +336,8 @@ describe('native menus (SPEC §5.1)', () => {
     await settle()
     expect(env.transport.calls).toHaveLength(1)
     expect(env.live()).toMatchObject({ llmCalls: 1, cues: [{ kind: 'action' }] })
+    await done(env.transport.calls[0]!.receipt!.settle!(0.09))
+    expect((await env.db.sessions.get(env.live()!.id))?.costUsd).toBe(0.09)
     env.fb.gesture(OsEventTypeList.LONG_PRESS_EVENT)
     await settle()
     env.fb.list(selection)
