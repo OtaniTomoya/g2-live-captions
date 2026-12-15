@@ -3,7 +3,7 @@ import { useLayoutEffect, useState } from 'preact/hooks'
 import { type LlmRecord, type MicSource, recordChip, type SttRecord } from '../config'
 import type { ProviderKind } from '../providers'
 import type { ControllerState } from './controller'
-import { errorText, useController, useEnv } from './env'
+import { errorText, useController, useData, useEnv } from './env'
 
 /** Shared bits for the phone UI (Ionic iOS patterns). */
 
@@ -91,6 +91,15 @@ export function WarnCard({ children, action }: { children: ComponentChildren; ac
       </div>
     </div>
   )
+}
+
+export function StorageWarning() {
+  const { lowStorage } = useData()
+  return lowStorage ? (
+    <WarnCard>
+      アプリの保存領域が残りわずかです。会話を保存できない場合があります。「会話」で不要な記録を整理してください。
+    </WarnCard>
+  ) : null
 }
 
 export function micCloseWarning(source: MicSource | null | undefined): string {

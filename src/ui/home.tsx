@@ -2,7 +2,7 @@ import { useEffect, useState } from 'preact/hooks'
 import { conversationSetupMessages, conversationUse, type MicSource } from '../config'
 import { allModes, CAPTIONS_ONLY, CAPTIONS_ONLY_DETAIL, CAPTIONS_ONLY_ID, groupModes, isCaptionsOnly } from '../modes'
 import { REFUSAL } from '../status'
-import { canRetryClose, evValue, MicCloseCard, Page, useLocalZone, WarnCard } from './common'
+import { canRetryClose, evValue, MicCloseCard, Page, StorageWarning, useLocalZone, WarnCard } from './common'
 import type { LiveSession } from './controller'
 import { type Env, errorText, useController, useData, useEnv } from './env'
 import { fmtClock, fmtDateTime } from './format'
@@ -75,6 +75,9 @@ function setupMessages(messages: readonly string[]) {
 export function StartSheet({ close, initialModeId }: { close: () => void; initialModeId?: string }) {
   const env = useEnv()
   const { settings, modes, pendingMic, pendingAI } = useData()
+  useEffect(() => {
+    void env.store.refreshStorage()
+  }, [env])
   const list = allModes(modes)
   const [choice, setModeId] = useState(
     initialModeId ?? (list.some((m) => m.id === settings.activeModeId) ? settings.activeModeId : (list[0]?.id ?? '')),
@@ -96,6 +99,7 @@ export function StartSheet({ close, initialModeId }: { close: () => void; initia
         </ion-toolbar>
       </ion-header>
       <ion-content color="light">
+        <StorageWarning />
         <ion-radio-group
           value={modeId}
           onionChange={(e: Event) => {
@@ -290,6 +294,7 @@ export function HomePage() {
 
   return (
     <Page title="ホーム" large={true}>
+      <StorageWarning />
       {showUpdate ? (
         <div class="update-note" data-testid="update-note">
           <span>バージョン {env.version} に更新しました</span>

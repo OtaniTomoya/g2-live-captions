@@ -28,6 +28,7 @@ import { REFUSAL } from '../status'
 /** App data the phone UI reads and writes through config/db (SPEC §8, §10, §11). */
 export interface AppData {
   readonly settings: Settings
+  readonly lowStorage?: boolean
   readonly pendingAI?: boolean
   readonly pendingMic?: MicSource | null
   readonly modes: readonly Mode[]
@@ -262,11 +263,36 @@ export class AppStore {
     await this.refreshSessions()
   }
 
+  private estimateVersion = 0
+
   /** An unmounted tab or a late modal callback must never save its draft after a reset. */
   forScreens(active: () => boolean) {
     const edit = <T>(fn: () => Promise<T>) => (active() ? fn() : Promise.reject(new ExpiredScreen()))
     return {
       active,
+      refreshStorage: async () => {
+        if (!active() || document.hidden) return
+        const version = ++this.estimateVersion
+        try {
+          const { quota, usage } = await navigator.storage.estimate()
+          if (
+            !active() ||
+            version !== this.estimateVersion ||
+            quota === undefined ||
+            usage === undefined ||
+            !Number.isFinite(quota) ||
+            !Number.isFinite(usage) ||
+            quota <= 0 ||
+            usage < 0 ||
+            usage > quota
+          )
+            return
+          const lowStorage = quota - usage <= (this.data.lowStorage ? 12 : 10) * 1024 * 1024
+          if (lowStorage !== !!this.data.lowStorage) this.set({ lowStorage })
+        } catch {
+          // The WebView may not expose an estimate. Actual write errors are reported separately.
+        }
+      },
       db: this.db,
       get: () => this.get(),
       subscribe: (fn: () => void) => this.subscribe(fn),

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
 import type { MicSource } from '../config'
 import { isCaptionsOnly } from '../modes'
-import { CLOSE_ONLY, evValue, MicCloseCard, micCloseWarning, Page, WarnCard } from './common'
+import { CLOSE_ONLY, evValue, MicCloseCard, micCloseWarning, Page, StorageWarning, WarnCard } from './common'
 import type { LiveCue, LiveSession, MicFailure, UiCueState } from './controller'
 import { type Env, errorText, useController, useEnv } from './env'
 import {
@@ -334,6 +334,7 @@ export function LivePage() {
         </div>
       </div>
       <SaveWarning live={live} />
+      {live.persisted && <StorageWarning />}
       {live.minutesBlocked ? <MinutesWarning /> : null}
       {live.noAudio ? (
         <WarnCard

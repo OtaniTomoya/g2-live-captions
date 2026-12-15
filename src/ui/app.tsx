@@ -1,5 +1,5 @@
 import { render } from 'preact'
-import { useEffect, useReducer } from 'preact/hooks'
+import { useEffect, useLayoutEffect, useReducer } from 'preact/hooks'
 import type { AppController } from './controller'
 import {
   type Env,
@@ -84,7 +84,7 @@ const ROOTS = {
 
 function Shell({ nav, applyAppearance }: { nav: TabNav; applyAppearance?: AppDeps['applyAppearance'] }) {
   const env = useEnv()
-  const { settings } = useData()
+  const { settings, sessions } = useData()
   const { live } = useController()
   const [, bump] = useReducer((n: number) => n + 1, 0)
   useEffect(() => nav.subscribe(() => bump(undefined)), [nav])
@@ -101,6 +101,18 @@ function Shell({ nav, applyAppearance }: { nav: TabNav; applyAppearance?: AppDep
   }, [])
   const ionic = typeof customElements !== 'undefined' && customElements.get('ion-tabs') !== undefined
   const current = nav.current()
+  useLayoutEffect(() => {
+    const refresh = () => void env.store.refreshStorage()
+    refresh()
+    document.addEventListener('visibilitychange', refresh)
+    window.addEventListener('pageshow', refresh)
+    const timer = live?.persisted && live.phase === 'live' ? window.setInterval(refresh, 60000) : undefined
+    return () => {
+      document.removeEventListener('visibilitychange', refresh)
+      window.removeEventListener('pageshow', refresh)
+      window.clearInterval(timer)
+    }
+  }, [env, current, sessions, live?.phase, live?.persisted])
   const tabs = TABS.filter((t) => t.tab !== 'translate' || env.translate)
   return (
     <ion-tabs

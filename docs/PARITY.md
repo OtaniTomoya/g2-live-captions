@@ -162,7 +162,7 @@ Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IR
 | I-115 | Built-in manual | Ask IRIS about any setting/screen → exact menu path (phone, glasses, Hey Even). | F/P | P2 |  |
 | I-116 | Test IRIS | Settings > Help & support > Test IRIS: real round-trip health check naming failures + fixes. | F/P | P0 | 動作チェック end-to-end stages, SPEC §8, A26, DEVICE_TEST 2–2a |
 | I-117 | Diagnostics | Anonymous diagnostics switch (on by default outside EEA/UK/CH); debug log view/send. | F/P | P0 | local debug log only; no telemetry (§11 デバッグログ) |
-| I-118 | Storage warning | Warns when phone too full to save. | F/P | P1 |  |
+| I-118 | Storage warning | Warns when phone too full to save. | F/P | P1 | §21 warns on estimated app quota. Device free space may differ. |
 | I-119 | Dashboard widget | Next event, to-dos, recap widget. | P | P3 |  |
 | I-120 | Pro managed stack | STT: Soniox (live audio). LLM: OpenAI + Anthropic (cues, Ask, summaries, search text, session review). Voice mode live audio: OpenAI. TTS: ElevenLabs. Request classification: TypeSafe. Weather: Open-Meteo. Email: Rese… | P | N/A | replaced by BYO keys (R3/R4) |
 | I-121 | Own keys: direct path | Own STT/AI keys used phone → provider directly; keys stored on phone, excluded from backup. | F | P0 | core: keys on phone, direct to provider (R6, §8) |

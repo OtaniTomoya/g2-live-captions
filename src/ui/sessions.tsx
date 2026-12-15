@@ -9,7 +9,7 @@ import {
   validCallCount,
   validSessionTitle,
 } from '../db'
-import { evValue, Page, useLocalZone, WarnCard } from './common'
+import { evValue, Page, StorageWarning, useLocalZone, WarnCard } from './common'
 import { useData, useEnv } from './env'
 import {
   cueTag,
@@ -41,6 +41,7 @@ export function SessionsPage() {
   }, [])
   return (
     <Page title="会話" large={true}>
+      <StorageWarning />
       <ion-list inset={true}>
         <ion-item
           button={true}
