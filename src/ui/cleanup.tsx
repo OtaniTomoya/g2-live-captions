@@ -1,10 +1,34 @@
 import { useLayoutEffect, useState } from 'preact/hooks'
 import { participantLabel, type SegmentRow, type SessionRow, type TranscriptEdit } from '../db'
+import { ReplacementError } from '../session-chat'
 import { type Suggestion, suggestions } from '../transcript/cleanup'
 import { evChecked, evValue, Hint } from './common'
 import { fmtTime, SPEAKER_LABEL } from './format'
 
-const size = 20
+export const size = 20
+export function SpeechPager({
+  page,
+  total,
+  move,
+  testId,
+}: {
+  page: number
+  total: number
+  move: (n: number) => void
+  testId: string
+}) {
+  return (
+    <ion-item>
+      <ion-button slot="start" disabled={!page} onClick={() => move(page - size)}>
+        前へ
+      </ion-button>
+      {page + 1}〜{Math.min(page + size, total)}件目
+      <ion-button slot="end" data-testid={testId} disabled={page + size >= total} onClick={() => move(page + size)}>
+        次へ
+      </ion-button>
+    </ion-item>
+  )
+}
 type Draft = Map<number, TranscriptEdit>
 export function useCleanup(
   rows: SegmentRow[],
@@ -28,9 +52,10 @@ export function useCleanup(
   useLayoutEffect(() => {
     if (items.length) {
       reset()
-      report('編集内容が変わりました。もう一度候補を確認してください。')
+      report(locked ? '候補を閉じました。' : '編集内容が変わりました。もう一度候補を確認してください。')
     }
   }, [changes, people, locked])
+  const tooLong = before.length > 500 || after.length > 500
   function preview(terms: boolean) {
     if (locked) return
     reset()
@@ -42,8 +67,16 @@ export function useCleanup(
       const list = suggestions(source, terms ? { before, after } : undefined)
       show(list)
       report(list.length ? `${list.length}件の候補があります。変更する発言を選んでください。` : '候補はありません。')
-    } catch {
-      report('用語の重なりや文字数、変更後の発言を確認してください。')
+    } catch (error) {
+      report(
+        error instanceof ReplacementError
+          ? '発言' +
+              error.turn +
+              (error.reason === 'overlap'
+                ? 'で一致箇所が重なります。用語を変更してください。'
+                : 'の変更後の本文を確認してください。空欄や改行は使えず、上限は2,000文字です。')
+          : '変更前と変更後には、目に見える文字を入力してください。',
+      )
     }
   }
   function apply(reverse: boolean) {
@@ -112,15 +145,20 @@ export function useCleanup(
         <ion-item
           button={true}
           data-testid="cleanup-terms"
-          disabled={locked || !before.trim() || !after.trim() || before === after}
+          disabled={locked || tooLong || !before.trim() || !after.trim() || before === after}
           onClick={() => preview(true)}
         >
           用語の置換候補を探す
         </ion-item>
       </ion-list>
       <Hint>
-        端末内で全発言を調べます。用語は各500文字以内で、単語の一部でも完全に一致した箇所をすべて置き換えます。
+        端末内で全発言を調べます。用語は各500文字以内（絵文字などは複数文字分）で、単語の一部でも完全に一致した箇所をすべて置き換えます。
       </Hint>
+      {tooLong && (
+        <Hint>
+          用語の上限を超えています。変更前 {before.length} / 500、変更後 {after.length} / 500
+        </Hint>
+      )}
       <div role="status" class="hint">
         {notice}
       </div>
@@ -157,22 +195,7 @@ export function useCleanup(
               </ion-item>
             )
           })}
-          {items.length > size && (
-            <ion-item>
-              <ion-button slot="start" disabled={!page} onClick={() => move(page - size)}>
-                前へ
-              </ion-button>
-              {page + 1}〜{Math.min(page + size, items.length)}件目
-              <ion-button
-                slot="end"
-                data-testid="cleanup-next"
-                disabled={page + size >= items.length}
-                onClick={() => move(page + size)}
-              >
-                次へ
-              </ion-button>
-            </ion-item>
-          )}
+          {items.length > size && <SpeechPager page={page} total={items.length} move={move} testId="cleanup-next" />}
           <ion-item
             button={true}
             disabled={locked || !picked.size}

@@ -9,7 +9,7 @@ import {
   type TranscriptEdit,
   TranscriptExpired,
 } from '../db'
-import { useCleanup } from './cleanup'
+import { size as PAGE, SpeechPager, useCleanup } from './cleanup'
 import { evChecked, evValue, Hint, Page } from './common'
 import { useEnv } from './env'
 import { fmtTime, SPEAKER_LABEL } from './format'
@@ -17,7 +17,7 @@ import { fmtTime, SPEAKER_LABEL } from './format'
 import { inTransition } from './nav'
 
 const EXPIRED = '画面が切り替わったため保存できませんでした。'
-const PAGE = 20
+
 type Props = {
   unavailable: string | null
   retry: () => void
@@ -274,15 +274,7 @@ export function TranscriptDraft({ session, segments, reload, unavailable, retry 
       {cleanup.controls}
       {base.segments.length > PAGE && (
         <ion-list inset={true}>
-          <ion-item>
-            <ion-button slot="start" disabled={!start} onClick={() => move(start - PAGE)}>
-              前へ
-            </ion-button>
-            {start + 1}〜{Math.min(start + PAGE, base.segments.length)}件目
-            <ion-button slot="end" disabled={start + PAGE >= base.segments.length} onClick={() => move(start + PAGE)}>
-              次へ
-            </ion-button>
-          </ion-item>
+          <SpeechPager page={start} total={base.segments.length} move={move} testId="speech-next" />
         </ion-list>
       )}
       {base.segments.slice(start, start + PAGE).map((row, i) => {

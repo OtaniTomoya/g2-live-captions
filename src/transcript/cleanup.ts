@@ -1,13 +1,25 @@
 import { correction, type SegmentRow } from '../db'
 import { replaceEvery } from '../session-chat'
 
-const hesitation = /^(?:えーと|ええと|えっと|あのー|[Uu]hm?|[Uu]m)$/u
+const hesitation = /^(?:えーと|えーっと|ええと|えっと|あのー|あのう|[Uu]hm?)$/u
 
 export function removeFillers(source: string) {
   const parts = source.split(/([ 、,，　]+)/u)
   let count = 0
-  for (let i = 0; i + 1 < parts.length; i += 2) {
-    if (!hesitation.test(parts[i] ?? '')) continue
+  let end = parts.length - 1
+  const punctuation = parts[end]?.match(/[。.!?！？]$/u)?.[0] ?? ''
+  if (punctuation) parts[end] = (parts[end] ?? '').slice(0, -1)
+  if (!parts[end]) end -= 2
+  while (end > 0 && hesitation.test(parts[end] ?? '')) {
+    count++
+    end -= 2
+  }
+  if (end < 0 || (end === 0 && hesitation.test(parts[0] ?? ''))) return null
+  if (count) parts.length = end + 1
+  parts[parts.length - 1] += punctuation
+  for (let i = 0; i < end; i += 2) {
+    const word = parts[i] ?? ''
+    if (!hesitation.test(word) && !(/^[Uu]m$/u.test(word) && /^[,，、]/u.test(parts[i + 1] ?? ''))) continue
     parts[i] = ''
     parts[i + 1] = ''
     count++

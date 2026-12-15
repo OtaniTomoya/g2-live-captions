@@ -42,6 +42,14 @@ function textChange(row: SegmentRow, turn: number, text: string, count: number):
   return { turn, count, edit: { id: row.id, participantId: row.participantId, editedText } }
 }
 
+export class ReplacementError extends Error {
+  constructor(
+    readonly turn: number,
+    readonly reason: 'overlap' | 'invalid',
+  ) {
+    super(reason)
+  }
+}
 export function replaceEvery(rows: SegmentRow[], before: string, after: string) {
   literal.parse(before)
   literal.parse(after)
@@ -51,12 +59,13 @@ export function replaceEvery(rows: SegmentRow[], before: string, after: string) 
     let count = 0,
       end = 0
     for (let at = text.indexOf(before); at >= 0; at = text.indexOf(before, at + 1)) {
-      if (at < end) throw new Error('overlap')
+      if (at < end) throw new ReplacementError(i + 1, 'overlap')
       end = at + before.length
       count++
     }
-    if (text.length + count * (after.length - before.length) > 4000 && count) throw new Error('too long')
-    if (count)
+    if (!count) continue
+    if (text.length + count * (after.length - before.length) > 4000) throw new ReplacementError(i + 1, 'invalid')
+    try {
       changes.push(
         textChange(
           row,
@@ -65,6 +74,9 @@ export function replaceEvery(rows: SegmentRow[], before: string, after: string) 
           count,
         ),
       )
+    } catch {
+      throw new ReplacementError(i + 1, 'invalid')
+    }
   }
   return changes
 }
