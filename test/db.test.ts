@@ -3,7 +3,6 @@ import Dexie from 'dexie'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   AppDB,
-  addUsage,
   appendCue,
   appendSegments,
   createSession,
@@ -191,6 +190,46 @@ describe('usage + delete all', () => {
       signal,
     )
 
+  it('I-147 unpriced daily reservations leave the cost unknown without weakening the cap', async () => {
+    const day = localDay(0)
+    expect(await usageOn(db, 0)).toEqual({ day, llmCalls: 0, costUsd: null })
+    expect(await oneSlot(0)).toEqual({ ok: true, row: { day, llmCalls: 1, costUsd: null } })
+    expect(await db.usage.get(day)).toEqual({ day, llmCalls: 1, costUsd: null })
+    expect(await oneSlot(0)).toEqual({ ok: false, row: { day, llmCalls: 1, costUsd: null } })
+  })
+
+  it('I-147 an unpriced call cannot leave a partial daily total on display', async () => {
+    const day = localDay(0)
+    await db.usage.put({ day, llmCalls: 2, costUsd: 0.002 })
+    expect((await usageOn(db, 0)).costUsd).toBe(0.002)
+    const taken = await takeDailyCall(
+      db,
+      () => 0,
+      () => 3,
+    )
+    expect(taken).toEqual({ ok: true, row: { day, llmCalls: 3, costUsd: null } })
+    expect((await db.usage.get(day))?.costUsd).toBeNull()
+  })
+
+  it.each([0, -1, Number.NaN, Number.POSITIVE_INFINITY, undefined, '0.23'])(
+    'I-147 reads stale or invalid stored cost %s as unknown, preserving counts and old data',
+    async (costUsd) => {
+      const row = { ...session('s', 0), llmCalls: 5, costUsd: costUsd as number }
+      await db.sessions.add(row)
+      await appendSegments(db, [{ sessionId: 's', at: 1, text: '練習', speaker: 'self' }], 1)
+      await db.usage.put({ day: localDay(0), llmCalls: 5, costUsd: row.costUsd })
+      const expected = { llmCalls: 5, costUsd: null }
+      expect((await oneSlot(0)).ok).toBe(false)
+      expect(await usageOn(db, 0)).toMatchObject(expected)
+      expect(await recoverSessions(db, 1)).toMatchObject(expected)
+      await finalizeSession(db, 's', 2)
+      expect((await listSessions(db))[0]).toMatchObject(expected)
+      expect((await sessionDetail(db, 's'))?.session).toMatchObject(expected)
+      expect((await db.sessions.get('s'))?.costUsd).toBe(costUsd)
+      expect((await db.usage.get(localDay(0)))?.costUsd).toBe(costUsd)
+    },
+  )
+
   it('a cancelled reservation rolls back even if cancellation arrives while writing', async () => {
     const controller = new AbortController()
     db.usage.hook('creating', () => {
@@ -235,8 +274,17 @@ describe('usage + delete all', () => {
 
   it('accumulates per local day', async () => {
     const t = new Date(2026, 11, 14, 23, 0).getTime()
-    await addUsage(db, t, 1, 0.01)
-    await addUsage(db, t + 60_000, 2, 0.02)
+    for (const at of [t, t + 60_000, t + 60_000]) {
+      expect(
+        (
+          await takeDailyCall(
+            db,
+            () => at,
+            () => 3,
+          )
+        ).ok,
+      ).toBe(true)
+    }
     const u = await usageOn(db, t)
     expect(u.llmCalls).toBe(3)
     expect(localDay(t)).toBe('2026-12-14')
@@ -270,7 +318,7 @@ describe('usage + delete all', () => {
   it('deleteAllData clears everything', async () => {
     await loadModes(db)
     await createSession(db, session('x', 0))
-    await addUsage(db, 0, 1, 0)
+    await oneSlot(0)
     await deleteAllData(db)
     expect(await db.modes.count()).toBe(0)
     expect(await db.sessions.count()).toBe(0)

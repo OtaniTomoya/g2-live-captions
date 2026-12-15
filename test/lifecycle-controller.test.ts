@@ -725,6 +725,48 @@ describe('pause / resume / background', () => {
 })
 
 describe('checkpoints and restore', () => {
+  it('I-147 keeps a real controller call unpriced on the live snapshot, checkpoint and saved session', async () => {
+    const env = setup()
+    await startPhone(env)
+    const id = env.live()?.id ?? ''
+    expect.soft((await env.db.sessions.get(id))?.costUsd).toBeNull()
+    env.transport.replies.push(cueJson('明日です'))
+    await say(env, '開催日はいつですか？')
+    const expected = { llmCalls: 1, costUsd: null }
+    expect.soft(env.live()).toMatchObject(expected)
+    await advance(CHECKPOINT_MS)
+    expect.soft(await env.db.sessions.get(id)).toMatchObject(expected)
+    await finish(env.c.end())
+    expect(await env.db.sessions.get(id)).toMatchObject({ ...expected, endedAt: expect.any(Number) })
+  })
+
+  it.each([
+    { initial: 0, next: 'end', expected: null },
+    { initial: 0.23, next: 'end', expected: 0.23 },
+    { initial: 0.23, next: 'cue', expected: null },
+    { initial: 0.23, next: 'minutes', expected: null },
+  ])('I-147 restores cost $initial across $next, clearing incomplete totals', async ({ initial, next, expected }) => {
+    const a = setup()
+    await startPhone(a)
+    const id = a.live()?.id ?? ''
+    a.stt().final(next === 'minutes' ? '練習'.repeat(75) : '練習')
+    await done(a.c.pause())
+    await done(a.c.dispose())
+    await a.db.sessions.update(id, { llmCalls: 3, costUsd: initial })
+    const b = setup({ db: a.db })
+    await done(b.c.init())
+    expect.soft(b.live()).toMatchObject({ llmCalls: 3, costUsd: initial || null })
+    if (next === 'cue') {
+      await done(b.c.resume())
+      await say(b, '何時ですか？')
+      expect.soft(b.live()).toMatchObject({ llmCalls: 4, costUsd: null })
+    }
+    await finish(b.c.end())
+    await settle()
+    expect(b.transport.calls.map((c) => c.kind)).toEqual(next === 'end' ? [] : [next === 'cue' ? 'cue' : 'summary'])
+    expect(await a.db.sessions.get(id)).toMatchObject({ llmCalls: next === 'cue' ? 4 : 3, costUsd: expected })
+  })
+
   it('segments reach Dexie within CHECKPOINT_MS, not per final', async () => {
     const env = setup()
     await startPhone(env)
@@ -1846,6 +1888,18 @@ describe('live minutes (SPEC §18)', () => {
   async function talk(env: Env, tag: string, chunks = 4) {
     for (let i = 0; i < chunks; i++) await say(env, `${tag}${i}`.padEnd(400, 'ー'))
   }
+
+  it('I-147 a final minutes request can cost money even with zero live calls', async () => {
+    const env = setup()
+    const calls = route(env)
+    await startPhone(env)
+    env.stt().final('あ'.repeat(150))
+    await finish(env.c.end())
+    await settle()
+    expect(calls.map((c) => c.kind)).toEqual(['summary'])
+    expect.soft((await env.db.sessions.toArray())[0]).toMatchObject({ llmCalls: 0, costUsd: null })
+    expect((await env.db.usage.toArray())[0]).toMatchObject({ llmCalls: 1, costUsd: null })
+  })
 
   it('M1/M3: fold items reach the live state, Dexie and the checkpoint; restore shows them and sends (old) lines', async () => {
     const db = new AppDB(`lc-${dbN++}`)

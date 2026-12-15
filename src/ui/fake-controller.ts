@@ -158,7 +158,7 @@ export class FakeController implements AppController {
       noAudio: false,
       micError: null,
       llmCalls: 0,
-      costUsd: 0,
+      costUsd: null,
       persisted: persists(mode),
     }
     this.step = 0
@@ -189,7 +189,7 @@ export class FakeController implements AppController {
       { id: this.seq++, at: now, speaker: line.speaker, text: line.text, final: true },
     ]
     let cues = live.cues
-    let { llmCalls, costUsd } = live
+    let { llmCalls } = live
     if (line.cue && !isCaptionsOnly(live.mode) && (live.cueState === 'on' || live.cueState === 'quiet')) {
       const cue: LiveCue = {
         id: this.seq++,
@@ -203,9 +203,8 @@ export class FakeController implements AppController {
       }
       cues = [...cues, cue]
       llmCalls++
-      costUsd += 0.0004
     }
-    this.patchLive({ transcript, cues, llmCalls, costUsd })
+    this.patchLive({ transcript, cues, llmCalls })
   }
 
   async pause(): Promise<void> {

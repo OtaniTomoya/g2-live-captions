@@ -37,7 +37,7 @@ export interface SessionRow {
   /** Recording gaps (platform suspend), marked in the transcript. */
   readonly gaps: readonly { readonly from: number; readonly to: number }[]
   readonly llmCalls: number
-  readonly costUsd: number
+  readonly costUsd: number | null
 }
 
 export interface SegmentRow {
@@ -77,7 +77,14 @@ export interface UsageRow {
   /** Local day YYYY-MM-DD. */
   readonly day: string
   readonly llmCalls: number
-  readonly costUsd: number
+  readonly costUsd: number | null
+}
+
+/** Older builds wrote zero without pricing, even when a provider could charge (SPEC §12). */
+function withStoredEstimate<T extends SessionRow | UsageRow>(row: T) {
+  const usd = row.costUsd
+  if (usd === null || (Number.isFinite(usd) && usd > 0)) return row
+  return { ...row, costUsd: null }
 }
 
 export const RESTORE_WINDOW_MS = 15 * 60 * 1000
@@ -213,7 +220,12 @@ export type FinalizeResult = 'saved' | 'deleted' | 'already' | 'missing'
  * Idempotent by session id (SPEC §10): sets endedAt once; a session with no segments and no cues
  * is deleted instead of saved.
  */
-export async function finalizeSession(db: AppDB, id: string, at: number): Promise<FinalizeResult> {
+export async function finalizeSession(
+  db: AppDB,
+  id: string,
+  at: number,
+  pendingMinutes = false,
+): Promise<FinalizeResult> {
   return db.transaction('rw', db.sessions, db.segments, db.cues, async () => {
     const s = await db.sessions.get(id)
     if (!s) return 'missing'
@@ -224,7 +236,8 @@ export async function finalizeSession(db: AppDB, id: string, at: number): Promis
       await db.sessions.delete(id)
       return 'deleted'
     }
-    await db.sessions.update(id, { endedAt: at })
+    // A restored estimate cannot include a pending final minutes request (§12).
+    await db.sessions.update(id, pendingMinutes ? { endedAt: at, costUsd: null } : { endedAt: at })
     return 'saved'
   })
 }
@@ -246,7 +259,7 @@ export async function recoverSessions(db: AppDB, now: number): Promise<SessionRo
   }
   let offer: SessionRow | null = null
   for (const s of open) {
-    if (offer === null && eligible(s)) offer = s
+    if (offer === null && eligible(s)) offer = withStoredEstimate(s)
     else await finalizeSession(db, s.id, lastAlive(s))
   }
   return offer
@@ -276,12 +289,14 @@ export async function sessionDetail(
       .between(...range)
       .toArray(),
   ])
-  return { session, segments, cues, minutes }
+  return { session: withStoredEstimate(session), segments, cues, minutes }
 }
 
 /** Finished sessions, newest first. */
 export async function listSessions(db: AppDB): Promise<SessionRow[]> {
-  return (await db.sessions.orderBy('startedAt').reverse().toArray()).filter((s) => s.endedAt !== null)
+  return (await db.sessions.orderBy('startedAt').reverse().toArray())
+    .filter((s) => s.endedAt !== null)
+    .map(withStoredEstimate)
 }
 
 export async function deleteSession(db: AppDB, id: string): Promise<void> {
@@ -297,16 +312,6 @@ export function localDay(at: number): string {
   const d = new Date(at)
   const p = (n: number) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
-}
-
-export async function addUsage(db: AppDB, at: number, calls: number, costUsd: number): Promise<UsageRow> {
-  const day = localDay(at)
-  return db.transaction('rw', db.usage, async () => {
-    const cur = (await db.usage.get(day)) ?? { day, llmCalls: 0, costUsd: 0 }
-    const next = { day, llmCalls: cur.llmCalls + calls, costUsd: cur.costUsd + costUsd }
-    await db.usage.put(next)
-    return next
-  })
 }
 
 /** A day change or a lowered cap invalidates a pending write. Not a storage failure. */
@@ -331,7 +336,7 @@ export async function takeDailyCall(
       check()
       if (localDay(now()) !== cur.day) throw new AllowanceChanged()
       if (cur.llmCalls >= cap()) return { ok: false, row: cur }
-      const row = { ...cur, llmCalls: cur.llmCalls + 1 }
+      const row = { ...cur, llmCalls: cur.llmCalls + 1, costUsd: null }
       await db.usage.put(row)
       // Throw inside the transaction so changes observed while writing roll the put back.
       check()
@@ -350,9 +355,9 @@ export async function takeDailyCall(
 export async function usageOn(db: AppDB, at: number): Promise<UsageRow> {
   const day = localDay(at)
   const row = await db.usage.get(day)
-  if (row === undefined) return { day, llmCalls: 0, costUsd: 0 }
+  if (row === undefined) return { day, llmCalls: 0, costUsd: null }
   if (row.day !== day || !Number.isSafeInteger(row.llmCalls) || row.llmCalls < 0) throw new Error('Invalid daily usage')
-  return row
+  return withStoredEstimate(row)
 }
 
 /** Display only. Both phone tabs can remain mounted while other callers reserve a slot. */

@@ -208,6 +208,7 @@ interface Run {
   /** Engine cue/action id → phone cue id. */
   readonly cueIds: Map<string, number>
   llmCalls: number
+  costUsd: number | null
   summary: string
   lastRecapAt: number | null
   gaps: { from: number; to: number }[]
@@ -452,6 +453,7 @@ export class LifecycleController implements AppController {
     run.recordingDesired = st.recordingDesired
     run.interruptedAt = st.recordingDesired ? lastAlive(row) : null
     run.llmCalls = row.llmCalls
+    run.costUsd = row.costUsd
     run.summary = st.summary
     run.lastRecapAt = st.lastRecapAt
     run.minutesThroughAt = st.minutesThroughAt ?? 0
@@ -579,7 +581,7 @@ export class LifecycleController implements AppController {
       noAudio: mic.kind === 'noAudio',
       micError: this.micFailureOf(mic, run.mic),
       llmCalls: run.llmCalls,
-      costUsd: 0,
+      costUsd: run.costUsd,
       persisted: run.persisted,
     }
   }
@@ -666,6 +668,7 @@ export class LifecycleController implements AppController {
       minutesThroughAt: 0,
       cueIds: new Map(),
       llmCalls: 0,
+      costUsd: null,
       summary: '',
       lastRecapAt: null,
       gaps: [],
@@ -767,7 +770,7 @@ export class LifecycleController implements AppController {
           state: stateOf(run),
           gaps: [],
           llmCalls: 0,
-          costUsd: 0,
+          costUsd: null,
         })
         return true
       })
@@ -977,7 +980,7 @@ export class LifecycleController implements AppController {
       const r =
         hasPending(run) || run.dirty
           ? undefined
-          : await this.write(() => finalizeSession(this.d.db, run.id, this.now()))
+          : await this.write(() => finalizeSession(this.d.db, run.id, this.now(), minutesJob !== null))
       if (r === undefined) {
         this.board = report(this.board, 'db', { severity: 'error', text: STATUS_TEXT.saveFailed })
         if (!this.run && !this.disposed) {
@@ -1292,6 +1295,7 @@ export class LifecycleController implements AppController {
         break
       case 'usage':
         run.llmCalls = e.sessionCalls
+        run.costUsd = null
         this.markDirty(run)
         break
       case 'llmError':
@@ -1395,7 +1399,7 @@ export class LifecycleController implements AppController {
     const state = stateOf(run)
     run.minutesInFlight.push(...minutes)
     const gaps = [...run.gaps]
-    const llmCalls = run.llmCalls
+    const { llmCalls, costUsd } = run
     const settled = () => {
       if (minutes.length > 0) run.minutesInFlight = run.minutesInFlight.filter((m) => !minutes.includes(m))
     }
@@ -1416,7 +1420,7 @@ export class LifecycleController implements AppController {
           await appendMinutes(this.d.db, minutes)
           minutesAppended = true
         }
-        if (dirty) await checkpoint(this.d.db, run.id, { state, gaps, llmCalls, costUsd: 0 }, at)
+        if (dirty) await checkpoint(this.d.db, run.id, { state, gaps, llmCalls, costUsd }, at)
       } catch {
         // Retried by the next flush: each append transaction wrote none of its rows; order kept.
         if (!appended) run.pendingRows = [...rows, ...run.pendingRows].slice(-PENDING_MAX)
