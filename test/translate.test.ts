@@ -457,6 +457,121 @@ describe('TranslationEngine', () => {
     expect(statuses.at(-1)).toEqual({ severity: 'error', text: STATUS_TEXT.keyNeeded })
   })
 
+  it.each(['auth', 'rateLimit', 'success'] as const)(
+    'auth stops the backlog and new reservations even after a late %s',
+    async (late) => {
+      let now = 0
+      const { e, t, statuses, used } = engine({ now: () => now })
+      const slow = deferred()
+      t.replies = [
+        slow.promise.then(() => {
+          if (late !== 'success') throw new LlmError(late)
+          return '完了'
+        }),
+        new LlmError('auth', 403),
+      ]
+      for (let id = 1; id <= 8; id++) e.enqueue(unit(id, `Waiting ${id}.`))
+      await settle()
+      expect(e.pairs.slice(2)).toHaveLength(6)
+      expect(e.pairs.slice(2).every((p) => p.state === 'failed' && p.note === PAIR_NOTE.auth)).toBe(true)
+      slow.resolve('')
+      await settle()
+      now += 600_000
+      e.enqueue(unit(9, 'New.'))
+      await settle()
+      expect(used()).toBe(2)
+      expect(t.calls).toHaveLength(2)
+      expect(e.inFlightCount).toBe(0)
+      expect(e.pairs[0]?.state).toBe(late === 'success' ? 'done' : 'failed')
+      expect(e.pairs.at(-1)).toMatchObject({ source: 'New.', state: 'failed', note: PAIR_NOTE.auth })
+      expect(statuses.at(-1)?.text).toBe(STATUS_TEXT.keyNeeded)
+      e.reset()
+      e.enqueue(unit(1, 'Again.'))
+      await settle()
+      expect(t.calls[2]?.call.user).toBe(translationUser('Again.', []))
+    },
+  )
+
+  it('429 waits for new speech after 30 s and ignores late success and skipped context', async () => {
+    let now = 50
+    const { e, t, statuses, used } = engine({ now: () => now })
+    const slow = deferred()
+    t.replies = [slow.promise, new LlmError('rateLimit', 429)]
+    e.enqueue(unit(1, 'Earlier.'))
+    e.enqueue(unit(2, 'Rejected.'))
+    e.enqueue(unit(3, 'Queued.'))
+    await settle()
+    slow.resolve('前の訳')
+    await settle()
+    now += 29_999
+    e.enqueue(unit(4, 'Skipped.'))
+    await settle()
+    expect(used()).toBe(2)
+    expect(e.pairs[3]).toMatchObject({ state: 'failed', note: PAIR_NOTE.rateLimit })
+    expect(statuses.at(-1)).toEqual({ severity: 'warn', text: STATUS_TEXT.llmRateTranslate })
+    now++
+    e.enqueue(unit(5, 'Next.'))
+    await settle()
+    expect(t.calls.map(({ call }) => call.user).at(-1)).toBe(translationUser('Next.', []))
+    expect(used()).toBe(3)
+    expect(statuses.at(-1)).toBeNull()
+  })
+
+  it.each(['auth', 'rateLimit'] as const)('a %s response after a 429 controls the next pause', async (reason) => {
+    let now = 0
+    const { e, t, statuses } = engine({ now: () => now })
+    const late = deferred()
+    t.replies = [
+      late.promise.then(() => {
+        throw new LlmError(reason)
+      }),
+      new LlmError('rateLimit'),
+    ]
+    e.enqueue(unit(1, 'Earlier.'))
+    e.enqueue(unit(2, 'Next.'))
+    await settle()
+    now += 1000
+    late.resolve('')
+    await settle()
+    now = 30_000
+    e.enqueue(unit(3, 'Still paused.'))
+    await settle()
+    expect(t.calls).toHaveLength(2)
+    expect(statuses.at(-1)?.text).toBe(reason === 'auth' ? STATUS_TEXT.keyNeeded : STATUS_TEXT.llmRateTranslate)
+    now += 1000
+    e.enqueue(unit(4, 'Next.'))
+    await settle()
+    expect(t.calls).toHaveLength(reason === 'auth' ? 2 : 3)
+  })
+
+  it.each(['auth', 'rateLimit'] as const)('%s aborts the other pending reservation', async (reason) => {
+    const transport = new StubTransport()
+    transport.replies = [new LlmError(reason)]
+    const pending = deferred()
+    const reservations: AbortSignal[] = []
+    const e = new TranslationEngine({
+      transport,
+      reserveCall: async (signal) => {
+        if (reservations.push(signal) === 2) await pending.promise
+        return true
+      },
+      maxTokens: () => 400,
+      onChange: () => {},
+      onStatus: () => {},
+    })
+    e.enqueue(unit(1, 'First.'))
+    e.enqueue(unit(2, 'Second.'))
+    e.enqueue(unit(3, 'Waiting.'))
+    await settle()
+    pending.resolve('')
+    await settle()
+    expect(reservations[1]?.aborted).toBe(true)
+    expect(reservations).toHaveLength(2)
+    expect(transport.calls).toHaveLength(1)
+    expect(e.pairs[1]).toMatchObject({ state: 'failed', note: PAIR_NOTE[reason] })
+    expect(e.inFlightCount).toBe(0)
+  })
+
   it('a stopped reservation cannot release a slot in a new run with the same pair id', async () => {
     const { e, t } = engine()
     const wait = deferred()

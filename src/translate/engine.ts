@@ -1,6 +1,6 @@
 import { type LlmCall, LlmError, type LlmFailure, type LlmTransport } from '../llm/client'
 import { STATUS_TEXT, type Status } from '../status'
-import { translationSystem, translationUser } from './prompt'
+import { CONTEXT_UNITS, translationSystem, translationUser } from './prompt'
 import { type Direction, joinText, UNIT_CAP, type Unit, weight } from './units'
 
 /**
@@ -34,18 +34,25 @@ export const MAX_QUEUED = 6
 export const SKIP_WARN_MS = 10_000
 /** Consecutive failures before the status turns to error severity (SPEC §6 rule reused). */
 export const FAILS_FOR_ERROR = 3
+const RATE_LIMIT_MS = 30_000
+type Rejection = 'auth' | 'rateLimit'
 
 export const PAIR_NOTE = {
   failed: '翻訳できませんでした',
   cap: '上限のため翻訳しません',
   usage: '利用回数を記録できません',
   skipped: '追いつかないため省略',
+  auth: '翻訳停止 キーを確認してください',
+  rateLimit: '利用制限のため翻訳を省略',
+  changed: '翻訳先の変更により省略',
 } as const
 
 export interface EngineDeps {
   readonly transport: LlmTransport
   /** false = daily cap reached. LlmError = configuration changed. Other rejection = storage failure. */
   reserveCall(signal: AbortSignal): Promise<boolean>
+  /** Drain confirmed text that has not reached a sentence boundary yet. */
+  takePending?(): readonly Unit[]
   readonly maxTokens: () => number
   /** Any pair changed. */
   onChange(): void
@@ -55,6 +62,7 @@ export interface EngineDeps {
 }
 
 type MutablePair = { -readonly [K in keyof Pair]: Pair[K] }
+type Request = { ctl: AbortController; sent: boolean }
 
 /** Strips wrapping quotes some models add despite the prompt. */
 export function cleanTranslation(t: string): string {
@@ -66,7 +74,10 @@ export function cleanTranslation(t: string): string {
 
 export class TranslationEngine {
   private list: MutablePair[] = []
-  private readonly inFlight = new Map<number, AbortController>()
+  private readonly inFlight = new Map<MutablePair, Request>()
+  private completed = new WeakSet<Pair>()
+  private rejection: Rejection | null = null
+  private retryAt = 0
   private failStreak = 0
   private blocked: LlmFailure | 'usage' | null = null
   private lastSkipAt: number | null = null
@@ -86,19 +97,33 @@ export class TranslationEngine {
     return this.inFlight.size
   }
 
-  enqueue(unit: Unit): void {
-    const p: MutablePair = {
+  paused(at: number): boolean {
+    return this.rejection === 'auth' || (this.rejection === 'rateLimit' && at < this.retryAt)
+  }
+
+  private append(unit: Unit, at: number, note = ''): void {
+    this.list.push({
       id: unit.id,
       direction: unit.direction,
       source: unit.text,
       translation: '',
-      // Always queued, even while capped: reserveCall rechecks the allowance per unit, so a raised
-      // cap or a new day takes effect mid-run (SPEC §16.1).
-      state: 'queued',
-      note: '',
-      at: this.now(),
+      state: note ? 'failed' : 'queued',
+      note,
+      at,
+    })
+  }
+
+  enqueue(unit: Unit, at = this.now()): void {
+    if (this.rejection && !this.paused(at)) {
+      this.rejection = null
+      this.d.onStatus(this.okStatus())
     }
-    this.list.push(p)
+    this.append(unit, at, this.rejection ? PAIR_NOTE[this.rejection] : '')
+    if (this.rejection && this.blocked) {
+      // A previous local failure has not been rechecked. Show what now prevents the next call.
+      this.blocked = null
+      this.d.onStatus(this.okStatus())
+    }
     this.dropOverflow()
     this.trim()
     this.d.onChange()
@@ -108,7 +133,7 @@ export class TranslationEngine {
   /** Aborts requests in flight; queued pairs are cancelled. Pairs stay for display. */
   stop(): void {
     this.gen++
-    for (const c of this.inFlight.values()) c.abort()
+    for (const { ctl } of this.inFlight.values()) ctl.abort()
     this.inFlight.clear()
     for (const p of this.list) if (p.state === 'queued' || p.state === 'streaming') p.state = 'cancelled'
     this.d.onChange()
@@ -118,11 +143,41 @@ export class TranslationEngine {
   reset(): void {
     this.stop()
     this.list = []
+    this.resetTarget(null)
+  }
+
+  /** Never forward earlier speech to a newly selected translation AI. */
+  targetChanged(): void {
+    this.gen++
+    this.skipUnfinished('changed')
+    this.inFlight.clear()
+    const limit = this.blocked === 'cap' || this.blocked === 'usage' ? this.blocked : null
+    this.resetTarget(this.d.transport.preflight('translate') ?? limit)
+  }
+
+  private resetTarget(blocked: LlmFailure | 'usage' | null): void {
+    this.completed = new WeakSet()
+    this.rejection = null
     this.failStreak = 0
-    this.blocked = null
+    this.blocked = blocked
     this.lastSkipAt = null
-    this.d.onStatus(null)
+    this.d.onStatus(this.okStatus())
     this.d.onChange()
+  }
+
+  private skipUnfinished(reason: Rejection | 'changed'): void {
+    const note = PAIR_NOTE[reason]
+    for (const p of this.list) {
+      if (p.state !== 'queued' && p.state !== 'streaming') continue
+      const request = this.inFlight.get(p)
+      if (request?.sent && reason !== 'changed') continue
+      request?.ctl.abort()
+      p.state = 'failed'
+      p.translation = ''
+      p.note = note
+    }
+    for (const unit of this.d.takePending?.() ?? []) this.append(unit, this.now(), note)
+    this.trim()
   }
 
   /** Oldest waiting units beyond MAX_QUEUED are skipped (SPEC §16.1 overload). */
@@ -143,6 +198,7 @@ export class TranslationEngine {
     if (this.blocked === 'usage') return { severity: 'error', text: STATUS_TEXT.usageFailed }
     if (this.blocked === 'cap') return { severity: 'warn', text: STATUS_TEXT.llmCapTranslate }
     if (this.blocked) return statusFor(new LlmError(this.blocked), this.failStreak)
+    if (this.rejection) return statusFor(new LlmError(this.rejection), this.failStreak)
     if (this.lastSkipAt !== null && this.now() - this.lastSkipAt < SKIP_WARN_MS)
       return { severity: 'warn', text: STATUS_TEXT.llmBehind }
     return null
@@ -179,9 +235,9 @@ export class TranslationEngine {
         // Merge only when more than one unit waits for this slot (slow model / fast talk).
         this.mergeBacklog(first)
         first.state = 'streaming'
-        const ctl = new AbortController()
-        this.inFlight.set(first.id, ctl)
-        void this.run(first, ctl, this.gen)
+        const request = { ctl: new AbortController(), sent: false }
+        this.inFlight.set(first, request)
+        void this.run(first, request, this.gen)
       }
     } finally {
       this.pumping = false
@@ -190,13 +246,17 @@ export class TranslationEngine {
 
   private context(p: MutablePair): string[] {
     const i = this.list.indexOf(p)
-    return this.list.slice(Math.max(0, i - 3), i).map((x) => x.source)
+    return this.list
+      .slice(Math.max(0, i - CONTEXT_UNITS), i)
+      .filter((x) => this.completed.has(x))
+      .map((x) => x.source)
   }
 
-  private async run(p: MutablePair, ctl: AbortController, gen: number): Promise<void> {
+  private async run(p: MutablePair, request: Request, gen: number): Promise<void> {
+    const { ctl } = request
     const done = () => {
       if (gen !== this.gen) return
-      this.inFlight.delete(p.id)
+      this.inFlight.delete(p)
       this.pump()
     }
     // Local config failure (record deleted/invalid, no key): no request would be sent, so no
@@ -236,6 +296,7 @@ export class TranslationEngine {
       this.blocked = null
       this.d.onStatus(this.okStatus())
     }
+    if (gen !== this.gen || ctl.signal.aborted) return done()
     const call: LlmCall = {
       kind: 'action',
       use: 'translate',
@@ -244,6 +305,7 @@ export class TranslationEngine {
       maxTokens: this.d.maxTokens(),
     }
     try {
+      request.sent = true
       const text = await this.d.transport.stream(call, ctl.signal, (soFar) => {
         if (gen !== this.gen) return
         p.translation = cleanTranslation(soFar)
@@ -253,6 +315,7 @@ export class TranslationEngine {
       p.translation = cleanTranslation(text)
       if (p.translation === '') throw new LlmError('empty')
       p.state = 'done'
+      this.completed.add(p)
       this.d.onStatus(this.okStatus())
       this.failStreak = 0
       this.d.onChange()
@@ -261,8 +324,15 @@ export class TranslationEngine {
       p.state = 'failed'
       p.note = PAIR_NOTE.failed
       this.failStreak++
+      const reason = reasonOf(e)
+      if (reason === 'auth' || reason === 'rateLimit') {
+        if (this.rejection !== 'auth') this.rejection = reason
+        if (reason === 'rateLimit') this.retryAt = this.now() + RATE_LIMIT_MS
+        p.note = PAIR_NOTE[reason]
+        this.skipUnfinished(this.rejection)
+      }
       // A stream started before a newer reservation or configuration failure cannot hide it.
-      this.d.onStatus(this.blocked ? this.okStatus() : statusFor(e, this.failStreak))
+      this.d.onStatus(this.blocked || this.rejection ? this.okStatus() : statusFor(e, this.failStreak))
       this.d.onChange()
     }
     done()
@@ -278,5 +348,6 @@ export function statusFor(e: unknown, streak: number): Status {
   const r = reasonOf(e)
   if (r === 'config') return { severity: 'error', text: STATUS_TEXT.settingsMissing }
   if (r === 'noKey' || r === 'auth') return { severity: 'error', text: STATUS_TEXT.keyNeeded }
+  if (r === 'rateLimit') return { severity: 'warn', text: STATUS_TEXT.llmRateTranslate }
   return { severity: streak >= FAILS_FOR_ERROR ? 'error' : 'warn', text: STATUS_TEXT.llmError }
 }

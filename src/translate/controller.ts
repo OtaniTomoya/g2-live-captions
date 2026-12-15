@@ -2,7 +2,9 @@ import type { EvenHubEvent } from '@evenrealities/even_hub_sdk'
 import { AudioInput, bridgeMic, type MicBridge, type MicState, micStatusLine } from '../audio/input'
 import {
   activeStt,
+  credentialFor,
   type LlmRecord,
+  llmForUse,
   type MicSource,
   type Settings,
   type SttRecord,
@@ -105,6 +107,16 @@ function sttKey(r: SttRecord | undefined): string {
   return r ? JSON.stringify([r.id, r.endpoint, r.model]) : ''
 }
 
+function sameTarget(a: LlmRecord | undefined, b: LlmRecord | undefined): boolean {
+  if (!a || !b) return a === b
+  return (
+    a.model === b.model &&
+    a.apiStyle === b.apiStyle &&
+    a.endpoint.baseUrl === b.endpoint.baseUrl &&
+    credentialFor(a.endpoint) === credentialFor(b.endpoint)
+  )
+}
+
 export class TranslateController implements AppController {
   private readonly listeners = new Set<() => void>()
   private board: StatusBoard = {}
@@ -130,6 +142,7 @@ export class TranslateController implements AppController {
   private readonly units = new UnitBuilder()
   private readonly transport: LlmTransport
   private readonly engine: TranslationEngine
+  private target: LlmRecord | undefined
   private readonly renderer: GlassesRenderer | null
   private readonly audio: AudioInput | null
   private readonly unsubs: (() => void)[] = []
@@ -149,6 +162,10 @@ export class TranslateController implements AppController {
     this.engine = new TranslationEngine({
       transport,
       reserveCall: (signal) => this.reserveCall(signal, transport),
+      takePending: () => {
+        this.clearIdle()
+        return this.units.flush()
+      },
       maxTokens: () => d.getSettings().caps.actionMaxTokens,
       onChange: () => this.changed(),
       onStatus: (s) => this.setStatus('llm', s),
@@ -302,6 +319,7 @@ export class TranslateController implements AppController {
     this.engine.reset()
     this.units.reset()
     this.partial = ''
+    this.target = llmForUse(settings, 'translate')
     this.running = true
     this.mic = from === 'glasses' ? 'glasses' : settings.mic
     this.settingsMic = settings.mic
@@ -352,6 +370,7 @@ export class TranslateController implements AppController {
       return
     }
     this.running = false
+    this.target = undefined
     this.busy = true
     this.awaitingPage = false
     this.clearIdle()
@@ -475,12 +494,16 @@ export class TranslateController implements AppController {
         this.partial = e.text
         this.changed()
         return
-      case 'final':
+      case 'final': {
         this.partial = ''
-        this.emitUnits(this.units.final(e.text, e.language, this.now()))
+        const at = this.now()
+        const units = this.units.final(e.text, e.language, at)
+        if (this.engine.paused(at)) units.push(...this.units.flush())
+        for (const unit of units) this.engine.enqueue(unit, at)
         this.armIdle()
         this.changed()
         return
+      }
       case 'utteranceEnd':
         this.emitUnits(this.units.utteranceEnd())
         this.armIdle()
@@ -545,6 +568,10 @@ export class TranslateController implements AppController {
       await this.stop()
       return
     }
+    const target = llmForUse(s, 'translate')
+    const changed = !sameTarget(this.target, target)
+    this.target = target
+    if (changed) this.engine.targetChanged()
     await Promise.all([
       // Mic chosen on any screen (e.g. 設定 → 音声認識) moves the running capture (SPEC §16.1).
       micChanged && s.mic !== this.mic ? this.setMic(s.mic) : undefined,

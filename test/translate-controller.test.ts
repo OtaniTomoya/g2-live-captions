@@ -13,9 +13,12 @@ import { AppDB, localDay, usageOn } from '../src/db'
 import { CONTAINER_ID } from '../src/glasses/layout'
 import { LENS_TEXT } from '../src/glasses/strings'
 import { LLM_FAILURE_MESSAGE, LLM_TEST_OK, testLlmConnection } from '../src/llm/check'
+import { LlmError } from '../src/llm/client'
 import { STATUS_TEXT } from '../src/status'
 import type { testSttConnection } from '../src/stt/deepgram'
 import { START_ERROR, TRANSLATE_HINTS, TranslateController, translationSttRecord } from '../src/translate/controller'
+import { PAIR_NOTE } from '../src/translate/engine'
+import { translationUser } from '../src/translate/prompt'
 import { FakeStt, fakeBridge, StubTransport } from './helpers/translate'
 import { configured, FAKE_LLM_KEY, ownUseRecord } from './helpers/ui'
 
@@ -334,6 +337,158 @@ describe('TranslateController', () => {
     await settle()
     expect(c.getTranslateState().todayCalls).toBe(0)
     await c.dispose()
+  })
+
+  it('keeps recognizing after 401 without spending calls until the translation key changes', async () => {
+    const s = ownUseRecord(configured(), 'translate')
+    const { c, stt, db, setSettings, transport } = setup({ settings: s, resumeCheckMs: 1 })
+    const writes = vi.spyOn(db.usage, 'put')
+    try {
+      await c.start()
+      transport.reply = () => new LlmError('auth', 401)
+      stt().final('Rejected.', 'en')
+      stt().final('Also pending', 'en')
+      await settle()
+      expect(c.getTranslateState()).toMatchObject({
+        running: true,
+        statusLine: STATUS_TEXT.keyNeeded,
+        pendingSource: '',
+      })
+      transport.reply = () => '新しい訳'
+      const other = structuredClone(s)
+      other.llmProviders[0]!.model = 'unrelated'
+      other.sttProviders[0]!.model = 'nova-3-general'
+      setSettings(other)
+      await settle()
+      await c.recover()
+      stt().final('Private', 'en')
+      await settle()
+      expect(c.getTranslateState().pairs.at(-1)).toMatchObject({ source: 'Private', note: PAIR_NOTE.auth })
+      expect(c.getTranslateState().todayCalls).toBe(1)
+      expect(writes).toHaveBeenCalledTimes(1)
+      const llmProviders = other.llmProviders.map((r) =>
+        r.id === other.llmUse.translate.recordId ? editRecordEndpoint(r, r.endpoint.baseUrl, 'replacement-test') : r,
+      )
+      setSettings({ ...other, llmProviders })
+      stt().final('New speech.', 'en')
+      await settle()
+      expect(transport.calls).toHaveLength(2)
+      expect(transport.calls[1]?.user).toBe(translationUser('New speech.', []))
+      expect(c.getTranslateState().todayCalls).toBe(2)
+      expect(c.getTranslateState().pairs.at(-1)?.translation).toBe('新しい訳')
+    } finally {
+      await c.dispose()
+    }
+  })
+
+  it('does not flush words from a 429 pause across the deadline', async () => {
+    let now = 5_000
+    const { c, stt, db, transport } = setup({ now: () => now })
+    try {
+      await c.start()
+      transport.reply = () => new LlmError('rateLimit', 429)
+      stt().final('First.', 'en')
+      await settle()
+      now += 29_999
+      stt().final('Pending fragment', 'en')
+      expect(c.getTranslateState()).toMatchObject({ statusLine: STATUS_TEXT.llmRateTranslate, pendingSource: '' })
+      expect(c.getTranslateState().pairs.at(-1)?.source).toBe('Pending fragment')
+      now++
+      transport.reply = () => '新しい訳'
+      stt().final('After.', 'en')
+      await settle()
+      expect(transport.calls[1]?.user).toBe(translationUser('After.', []))
+      expect((await usageOn(db, now)).llmCalls).toBe(2)
+    } finally {
+      await c.dispose()
+    }
+  })
+
+  it('cancels the daily write on a late auth refusal and permits an explicit restart', async () => {
+    const { c, db, stt, transport } = setup()
+    try {
+      await c.start()
+      let refuse = () => {}
+      const first = new Promise<string>((_, reject) => {
+        refuse = () => reject(new LlmError('auth', 403))
+      })
+      const stream = vi.spyOn(transport, 'stream').mockReturnValueOnce(first)
+      stt().final('Earlier.', 'en')
+      await settle()
+      const duringWrite = vi.fn(() => refuse())
+      db.usage.hook('updating', duringWrite)
+      stt().final('Reserving.', 'en')
+      await settle()
+      db.usage.hook('updating').unsubscribe(duringWrite)
+      expect(duringWrite).toHaveBeenCalledTimes(1)
+      expect(stream).toHaveBeenCalledTimes(1)
+      expect((await usageOn(db, Date.now())).llmCalls).toBe(1)
+      expect(c.getTranslateState().pairs.at(-1)?.note).toBe(PAIR_NOTE.auth)
+      await c.stop()
+      await c.start()
+      stt().final('Fresh.', 'en')
+      await settle()
+      expect(stream.mock.calls[1]?.[0].user).toBe(translationUser('Fresh.', []))
+      expect(c.getTranslateState().todayCalls).toBe(2)
+    } finally {
+      await c.dispose()
+    }
+  })
+
+  it('shows a missing translation key immediately when a target edit interrupts a reservation', async () => {
+    const s = configured()
+    const { c, db, stt, transport, setSettings } = setup({ settings: s })
+    try {
+      await c.start()
+      db.usage.hook('creating', () => {
+        vi.spyOn(transport, 'preflight').mockReturnValue('noKey')
+        setSettings(ownUseRecord(s, 'translate', { keyless: true }))
+      })
+      stt().final('Pending.', 'en')
+      await settle()
+      expect(transport.calls).toHaveLength(0)
+      expect(c.getTranslateState()).toMatchObject({ todayCalls: 0, statusLine: STATUS_TEXT.keyNeeded })
+    } finally {
+      await c.dispose()
+    }
+  })
+
+  it('cancels queued and pending speech on a model change and ignores a late rejection', async () => {
+    const s = configured()
+    const { c, stt, setSettings, transport } = setup({ settings: s })
+    try {
+      await c.start()
+      stt().final('Translated.', 'en')
+      await settle()
+      let reject = () => {}
+      const late = new Promise<string>((_, fail) => {
+        reject = () => fail(new LlmError('auth'))
+      })
+      const stream = vi.spyOn(transport, 'stream').mockReturnValueOnce(late).mockReturnValueOnce(late)
+      stt().final('First.', 'en')
+      stt().final('Second.', 'en')
+      stt().final('Waiting.', 'en')
+      stt().final('Pending', 'en')
+      await settle()
+      expect(stream).toHaveBeenCalledTimes(2)
+      setSettings({ ...s, llmUse: { ...s.llmUse, translate: { ...s.llmUse.translate, model: 'other' } } })
+      reject()
+      await settle()
+      expect(stream.mock.calls[0]?.[1].aborted).toBe(true)
+      expect(
+        c
+          .getTranslateState()
+          .pairs.slice(1)
+          .map((p) => p.note),
+      ).toEqual(Array(4).fill(PAIR_NOTE.changed))
+      expect(c.getTranslateState().statusLine).not.toBe(STATUS_TEXT.keyNeeded)
+      stt().final('Now.', 'en')
+      await settle()
+      expect(stream.mock.calls[2]?.[0].user).toBe(translationUser('Now.', []))
+      expect(c.getTranslateState().todayCalls).toBe(4)
+    } finally {
+      await c.dispose()
+    }
   })
 
   it('a deleted translation AI blocks both the pending write and the next queued reservation', async () => {
