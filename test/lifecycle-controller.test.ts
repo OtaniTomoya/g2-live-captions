@@ -2394,6 +2394,19 @@ describe('finalization', () => {
     expect(env.fb.lensText()).not.toContain(STATUS_TEXT.privateIdle)
   })
 
+  it('leaves an older paused conversation untouched until private mode is off', async () => {
+    const a = setup()
+    await startPhone(a)
+    await say(a, '以前の会話')
+    await done(a.c.pause())
+    const b = setup({ db: a.db, settings: configured({ privateMode: true }) })
+    await done(b.c.init())
+    expect(b.live()).toBeNull()
+    const c = setup({ db: a.db })
+    await done(c.c.init())
+    expect(c.live()?.id).toBe(a.live()?.id)
+  })
+
   it('blocks starts and translation during privacy changes', async () => {
     const env = setup()
     const release = env.c.holdStarts('privacy')

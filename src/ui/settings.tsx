@@ -25,7 +25,12 @@ function PrivacySwitch() {
     if (saving || value === current.settings.privateMode) return
     const release = current.pendingMic ? null : env.controller.holdStarts?.('privacy')
     if (!release) {
-      env.overlays.toast('会話や翻訳などの処理を終了してから変更してください。', 'danger')
+      env.overlays.toast(
+        env.controller.getState().micCloseError || env.translate?.getTranslateState().closeError
+          ? 'マイクを閉じ直してから変更してください。'
+          : '会話や翻訳などの処理を終了してから変更してください。',
+        'danger',
+      )
       return
     }
     setSaving(true)
@@ -35,9 +40,9 @@ function PrivacySwitch() {
     } catch {
       if (env.store.active())
         env.overlays.toast(
-          '保存できませんでした。プライベートモードは' +
+          '保存を確認できませんでした。現在はプライベートモードが' +
             (env.store.get().settings.privateMode ? 'オン' : 'オフ') +
-            'のままです。',
+            'のままです。再起動後に設定を確認してください。',
           'danger',
         )
     } finally {

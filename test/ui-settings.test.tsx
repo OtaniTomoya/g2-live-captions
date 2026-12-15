@@ -1662,6 +1662,50 @@ it('resets only an invalid retention policy and preserves a concurrent valid rep
 })
 
 describe('プライベートモード', () => {
+  it('remains private after an unconfirmed native opt-out until successful retry', async () => {
+    const h = await harness(configured({ privateMode: true }))
+    const set = h.kv.set.bind(h.kv)
+    vi.spyOn(h.kv, 'set').mockImplementationOnce(async (k, v) => {
+      await set(k, v)
+      return false
+    })
+    await expect(h.store.update((s) => ({ ...s, privateMode: false }))).rejects.toThrow()
+    expect((await loadSettings(h.kv)).privateMode).toBe(false)
+    const b = await AppStore.open(h.kv, h.db)
+    expect(b.get().settings.privateMode).toBe(true)
+    await b.update((s) => ({ ...s, privateMode: false }))
+    expect((await AppStore.open(h.kv, h.db)).get().settings.privateMode).toBe(false)
+  })
+
+  it('writes no opt-out without a durable marker, and full erase clears private mode', async () => {
+    const h = await harness(configured({ privateMode: true }))
+    vi.spyOn(h.db.deletion, 'put').mockRejectedValueOnce(new Error('full'))
+    await expect(h.store.update((s) => ({ ...s, privateMode: false }))).rejects.toThrow()
+    expect((await loadSettings(h.kv)).privateMode).toBe(true)
+    await h.db.deletion.put({ scope: 'privacy', id: 'pending' })
+    await h.store.deleteAll()
+    expect((await AppStore.open(h.kv, h.db)).get().settings.privateMode).toBe(false)
+  })
+
+  it('explains how to recover a microphone before changing privacy', async () => {
+    const h = await harness()
+    h.controller.setState({ micCloseError: true })
+    h.env.nav.selectTab('settings')
+    await settle()
+    await ion($('[data-field="privateMode"]'), 'ionChange', { checked: true })
+    expect(h.overlays.toasts.at(-1)?.message).toContain('マイクを閉じ直して')
+  })
+
+  it('shows the no-save notice before and during recording', async () => {
+    const h = await harness(configured({ privateMode: true }))
+    expect(top().textContent).toContain('プライベートモード')
+    openStartSheet(h.env)
+    await settle()
+    expect(top().textContent).toContain('復元できません')
+    await click($('[data-testid=start-go]'))
+    expect(top().textContent).toContain('この会話は保存されません')
+  })
+
   it('keeps old installs off and refuses corrupt privacy flags without revealing settings', async () => {
     const kv = memStore({ [SETTINGS_STORAGE_KEY]: '{}' })
     expect((await loadSettings(kv)).privateMode).toBe(false)
