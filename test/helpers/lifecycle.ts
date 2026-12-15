@@ -5,11 +5,33 @@ import {
   StartUpPageCreateResult,
 } from '@evenrealities/even_hub_sdk'
 import type { SttRecord } from '../../src/config'
+import type { SessionRow } from '../../src/db'
 import type { SessionBridge } from '../../src/lifecycle/controller'
 import { type LlmCall, LlmError, type LlmFailure, type LlmTransport } from '../../src/llm/client'
 import type { PcmFrame, SttEngine, SttEvent, SttStatus } from '../../src/stt/types'
 
 /** Fakes for the lifecycle controller: bridge (lens + mic + events), STT engine, LLM transport. */
+
+export const session = (id: string): SessionRow => ({
+  id,
+  modeId: 'conversation',
+  modeName: '会話',
+  startedAt: 0,
+  endedAt: null,
+  lastActiveAt: 0,
+  state: {
+    cueState: 'on',
+    cuePausedUntil: null,
+    summary: '',
+    summarizedThrough: 0,
+    recordingDesired: true,
+    lastRecapAt: null,
+    prepNote: '',
+  },
+  gaps: [],
+  llmCalls: 0,
+  costUsd: 0,
+})
 
 export class FakeStt implements SttEngine {
   started = 0

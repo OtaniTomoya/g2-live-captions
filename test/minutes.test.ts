@@ -31,6 +31,7 @@ import { createLlmTransport, type LlmCall, LlmError, type LlmTransport } from '.
 import { BUILTIN_MODES, type Mode } from '../src/modes'
 import { TranscriptStore } from '../src/transcript/store'
 import { sessionText } from '../src/ui/format'
+import { session } from './helpers/lifecycle'
 import { configured } from './helpers/ui'
 
 /** Live minutes (SPEC §18): engine, prompts, storage and the glasses screen. */
@@ -92,7 +93,7 @@ let engine: CueEngine
 const caps = { ...DEFAULT_SETTINGS.caps }
 
 function start(p: Partial<CueSessionStart> = {}) {
-  engine.start({ sessionId: 's1', mode: conv, sessionContext: '', cueState: 'on', ...p })
+  engine.start({ sessionId: 's1', sessionCalls: 0, mode: conv, sessionContext: '', cueState: 'on', ...p })
 }
 const of = <K extends CueEvent['type']>(k: K) => events.filter((e): e is Extract<CueEvent, { type: K }> => e.type === k)
 /** ≥ FOLD_AT chars of finals: one fold, no utterance end (no cue check). */
@@ -101,9 +102,10 @@ async function foldSpeech(tag: string) {
   await settle()
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: T0 })
   db = new AppDB(`min${n++}`)
+  await db.sessions.bulkAdd([session('s1'), session('s2')])
   t = new Stub()
   events = []
   rows = []
@@ -1081,26 +1083,6 @@ describe('engine (SPEC §18.2)', () => {
   })
 })
 
-const session = (id: string): SessionRow => ({
-  id,
-  modeId: 'conversation',
-  modeName: '会話',
-  startedAt: 0,
-  endedAt: null,
-  lastActiveAt: 0,
-  state: {
-    cueState: 'on',
-    cuePausedUntil: null,
-    summary: '',
-    summarizedThrough: 0,
-    recordingDesired: true,
-    lastRecapAt: null,
-    prepNote: '',
-  },
-  gaps: [],
-  llmCalls: 0,
-  costUsd: 0,
-})
 const row = (sessionId: string, at: number, kind: MinuteRow['kind'], text: string, answer = ''): MinuteRow => ({
   sessionId,
   at,

@@ -5,9 +5,12 @@ import {
   appendMinutes,
   type CueRow,
   type CueState,
+  localDay,
   type MinuteRow,
   type Speaker,
   takeDailyCall,
+  type UsageRow,
+  validCallCount,
 } from '../db'
 import { LlmError, type LlmFailure, type LlmKind, type LlmTransport, realTimers, type Timers } from '../llm/client'
 import { CUE_LABEL, type CueType, hasEnabledCues, isCaptionsOnly, type Mode } from '../modes'
@@ -150,8 +153,8 @@ export interface CueSessionStart {
   readonly sessionContext: string
   readonly cueState: CueState
   readonly cuePausedUntil?: number | null
-  /** Calls already made in this session (resume). */
-  readonly sessionCalls?: number
+  /** Explicit zero for a new session. Never treat a missing stored count as zero. */
+  readonly sessionCalls: number
   readonly summary?: string
   readonly lastRecapAt?: number | null
   /** Minutes cursor (SPEC §18.2): finals at or before it never yield items again. */
@@ -267,7 +270,8 @@ export class CueEngine {
   private blocks: Record<EngineUse, BlockReason | null> = { ...NO_BLOCKS }
   /** Bumped on settingsChanged(); auth/config results of older requests neither block nor unblock. */
   private settingsRev = 0
-  private limit: 'cap' | 'usage' | null = null
+  /** A denied request's day and total are for the warning only, never permission to send. */
+  private limit: 'session' | 'usage' | UsageRow | null = null
   private contextDropped = false
   private streaming = false
   private lastStatus = ''
@@ -292,7 +296,8 @@ export class CueEngine {
     this.sessionContext = s.sessionContext
     this.recording = s.recording ?? true
     this.paused = false
-    this.sessionCalls = s.sessionCalls ?? 0
+    this.sessionCalls = s.sessionCalls
+    this.checkSessionLimit()
     this.lastRecapAt = s.lastRecapAt ?? null
     this.minutesThroughAt = s.minutesThroughAt ?? 0
     this.restoredThroughAt = s.context?.at(-1)?.at ?? 0
@@ -335,6 +340,7 @@ export class CueEngine {
   endFailed(cuePausedUntil: number | null): void {
     this.started = true
     this.recording = false
+    this.checkSessionLimit()
     this.setCueState(this.cueState, cuePausedUntil)
     this.pushStatus()
   }
@@ -406,7 +412,22 @@ export class CueEngine {
     this.settingsRev++
     this.blocks = { ...NO_BLOCKS }
     this.badReplayReplies = 0
+    this.checkSessionLimit()
     this.pushStatus()
+  }
+
+  private checkSessionLimit(): void {
+    const caps = this.deps.caps()
+    if (!validCallCount(this.sessionCalls)) this.limit = 'usage'
+    else if (
+      this.limit &&
+      typeof this.limit === 'object' &&
+      this.limit.day === localDay(this.now()) &&
+      this.limit.llmCalls >= caps.dailyCalls
+    )
+      return
+    else if (this.sessionCalls >= caps.sessionCalls) this.limit = 'session'
+    else if (this.limit !== 'usage') this.limit = null
   }
 
   /** Visible to the phone even if another status has priority on the glasses. */
@@ -441,7 +462,11 @@ export class CueEngine {
 
   private get canFinishMinutes(): boolean {
     return (
-      this.started && this.sessionId !== null && this.foldAllowed && this.sessionCalls < this.deps.caps().sessionCalls
+      this.started &&
+      this.sessionId !== null &&
+      this.foldAllowed &&
+      validCallCount(this.sessionCalls) &&
+      this.sessionCalls < this.deps.caps().sessionCalls
     )
   }
 
@@ -839,10 +864,13 @@ export class CueEngine {
   private reserve(kind: LlmKind, use: EngineUse, signal: AbortSignal): Promise<ReservationFailure | null> {
     const g = this.gen
     const cancelled = () => g !== this.gen || signal.aborted
-    const deny = (reason: 'cap' | 'usage') => {
-      this.limit = reason
+    const result = (reason: 'cap' | 'usage' | null, row?: UsageRow): ReservationFailure | null => {
+      if (reason === 'cap') {
+        if (row) this.limit = row
+        this.checkSessionLimit()
+      } else this.limit = reason
       this.pushStatus()
-      return reason
+      return cancelled() ? 'aborted' : reason
     }
     const run = async (): Promise<ReservationFailure | null> => {
       if (cancelled()) return 'aborted'
@@ -851,24 +879,27 @@ export class CueEngine {
         this.fail(kind, use, new LlmError(pre))
         return pre
       }
-      const available = () => {
-        const caps = this.deps.caps()
-        return this.sessionCalls >= caps.sessionCalls ? 0 : caps.dailyCalls
+      if (!validCallCount(this.sessionCalls)) return result('usage')
+      if (this.sessionCalls >= this.deps.caps().sessionCalls) return result('cap')
+      const id = this.sessionId
+      const taken = await takeDailyCall(this.deps.db, this.now, () => this.deps.caps().dailyCalls, signal, {
+        session: { id, calls: this.sessionCalls, cap: () => this.deps.caps().sessionCalls },
+      }).catch(() => null)
+      if (!taken) return cancelled() ? 'aborted' : result('usage')
+      if (g !== this.gen) {
+        // End can freeze this same session during commit. Keep the result only for a failed save.
+        if (!this.started && id !== null && id === this.sessionId && taken.sessionCalls !== undefined) {
+          this.sessionCalls = taken.sessionCalls
+          this.limit = taken.ok ? null : taken.row
+        }
+        return 'aborted'
       }
-      if (!available()) return deny('cap')
-      let taken: boolean
-      try {
-        taken = (await takeDailyCall(this.deps.db, this.now, available, signal)).ok
-      } catch {
-        return cancelled() ? 'aborted' : deny('usage')
+      // A committed reservation still counts if its caller was cancelled during commit.
+      if (taken.sessionCalls !== undefined && taken.sessionCalls !== this.sessionCalls) {
+        this.sessionCalls = taken.sessionCalls
+        this.deps.emit({ type: 'usage', sessionCalls: this.sessionCalls })
       }
-      if (cancelled()) return 'aborted'
-      if (!taken) return deny('cap')
-      this.limit = null
-      this.sessionCalls++
-      this.deps.emit({ type: 'usage', sessionCalls: this.sessionCalls })
-      this.pushStatus()
-      return null
+      return g !== this.gen ? 'aborted' : result(taken.ok ? null : 'cap', taken.row)
     }
     const p = this.chain.then(run, run)
     this.chain = p.catch(() => false)
@@ -899,13 +930,13 @@ export class CueEngine {
     }
     if (this.limit === 'usage') return { severity: 'error', text: STATUS_TEXT.usageFailed }
     if (this.minutesBlocked) {
-      if (this.limit === 'cap') return { severity: 'warn', text: STATUS_TEXT.llmCap }
+      if (this.limit) return { severity: 'warn', text: STATUS_TEXT.llmCap }
       if (this.contextDropped) return { severity: 'error', text: STATUS_TEXT.minutesContextLost }
       if (this.failures >= FAILS_FOR_ERROR) return { severity: 'error', text: STATUS_TEXT.minutesAiFailed }
       return { severity: 'error', text: STATUS_TEXT.minutesBlocked }
     }
     if (this.failures >= FAILS_FOR_ERROR) return { severity: 'error', text: STATUS_TEXT.llmError }
-    if (this.limit === 'cap') return { severity: 'warn', text: STATUS_TEXT.llmCap }
+    if (this.limit) return { severity: 'warn', text: STATUS_TEXT.llmCap }
     if (this.failures > 0) return { severity: 'warn', text: STATUS_TEXT.llmError }
     if (this.contextDropped) return { severity: 'warn', text: STATUS_TEXT.llmContextLost }
     if (this.streaming) return { severity: 'info', text: STATUS_TEXT.llmAnswering }

@@ -205,10 +205,12 @@ export async function appendMinutesIfSaved(db: AppDB, rows: readonly MinuteRow[]
 export async function checkpoint(
   db: AppDB,
   id: string,
-  patch: Partial<Pick<SessionRow, 'state' | 'gaps' | 'llmCalls' | 'costUsd'>>,
+  patch: Pick<SessionRow, 'state' | 'gaps' | 'costUsd'>,
   at: number,
 ): Promise<void> {
-  await db.sessions.update(id, { ...patch, lastActiveAt: at })
+  // A queued snapshot can predate a committed reservation. Never restore its count or estimate.
+  const { state, gaps, costUsd } = patch
+  await db.sessions.update(id, { state, gaps, lastActiveAt: at, ...(costUsd === null ? { costUsd } : {}) })
 }
 
 /** Heartbeat (SPEC §10): liveness only, no other field touched. */
@@ -216,7 +218,7 @@ export async function heartbeat(db: AppDB, id: string, at: number): Promise<void
   await db.sessions.update(id, { aliveAt: at })
 }
 
-export type FinalizeResult = 'saved' | 'deleted' | 'already' | 'missing'
+export type FinalizeResult = 'saved' | 'savedWithMinutesJob' | 'deleted' | 'already' | 'missing'
 
 /**
  * Idempotent by session id (SPEC §10): sets endedAt once; a session with no segments and no cues
@@ -226,7 +228,7 @@ export async function finalizeSession(
   db: AppDB,
   id: string,
   at: number,
-  pendingMinutes?: 'full' | 'limited',
+  pendingMinutes?: { limited: boolean; sessionCap: number },
 ): Promise<FinalizeResult> {
   return db.transaction('rw', db.sessions, db.segments, db.cues, async () => {
     const s = await db.sessions.get(id)
@@ -238,13 +240,14 @@ export async function finalizeSession(
       await db.sessions.delete(id)
       return 'deleted'
     }
-    // A restored estimate cannot include a pending final minutes request (§12).
+    // A live call may have taken the last slot after the snapshot used to plan End.
+    const schedule = pendingMinutes && validCallCount(s.llmCalls) && s.llmCalls < pendingMinutes.sessionCap
     await db.sessions.update(id, {
       endedAt: at,
-      ...(pendingMinutes ? { costUsd: null } : {}),
-      ...(pendingMinutes === 'limited' ? { endMinutesLimited: true } : {}),
+      ...(schedule ? { costUsd: null } : {}),
+      ...(schedule && pendingMinutes.limited ? { endMinutesLimited: true } : {}),
     })
-    return 'saved'
+    return schedule ? 'savedWithMinutesJob' : 'saved'
   })
 }
 
@@ -323,31 +326,57 @@ export function localDay(at: number): string {
 /** A day change or a lowered cap invalidates a pending write. Not a storage failure. */
 class AllowanceChanged extends Error {}
 
-/** Check and increment together, including callers sharing the last slot across controllers. */
+export function validCallCount(count: number): boolean {
+  return Number.isSafeInteger(count) && count >= 0
+}
+
+interface ReservationChecks {
+  readonly validate?: () => void
+  /** Only live AI requests have a session budget. A null id keeps its count in memory. */
+  readonly session?: { id: string | null; calls: number; cap: () => number }
+}
+
+/** Commit all applicable counters together before transport, including across controllers. */
 export async function takeDailyCall(
   db: AppDB,
   now: () => number,
   cap: () => number,
   signal?: AbortSignal,
-  validate?: () => void,
-): Promise<{ ok: boolean; row: UsageRow }> {
+  { validate, session }: ReservationChecks = {},
+): Promise<{ ok: boolean; row: UsageRow; sessionCalls?: number }> {
   const check = () => {
     signal?.throwIfAborted()
     validate?.()
   }
+  const id = session?.id ?? null
+  const tables = id === null ? [db.usage] : [db.usage, db.sessions]
   const attempt = () =>
-    db.transaction('rw', db.usage, async () => {
+    db.transaction('rw', tables, async () => {
       check()
       const cur = await usageOn(db, now())
+      let calls = session?.calls ?? 0
+      if (session && !validCallCount(session.calls)) throw new Error('Invalid session usage')
+      if (id !== null) {
+        const stored = await db.sessions.get(id)
+        if (!stored || stored.endedAt !== null || !validCallCount(stored.llmCalls))
+          throw new Error('Invalid session usage')
+        calls = Math.max(calls, stored.llmCalls)
+      }
       check()
       if (localDay(now()) !== cur.day) throw new AllowanceChanged()
-      if (cur.llmCalls >= cap()) return { ok: false, row: cur }
+      if (cur.llmCalls >= cap() || (session && calls >= session.cap()))
+        return { ok: false, row: cur, ...(session && { sessionCalls: calls }) }
       const row = { ...cur, llmCalls: cur.llmCalls + 1, costUsd: null }
       await db.usage.put(row)
-      // Throw inside the transaction so changes observed while writing roll the put back.
+      if (id !== null) {
+        const updated = await db.sessions.update(id, { llmCalls: calls + 1, costUsd: null })
+        if (updated !== 1) throw new Error('Missing session')
+      }
+      // Throw inside the transaction so a late cancellation, rollover or lower cap undoes both writes.
       check()
-      if (localDay(now()) !== row.day || row.llmCalls > cap()) throw new AllowanceChanged()
-      return { ok: true, row }
+      if (localDay(now()) !== row.day || row.llmCalls > cap() || (session && calls >= session.cap()))
+        throw new AllowanceChanged()
+      return { ok: true, row, ...(session && { sessionCalls: calls + 1 }) }
     })
   try {
     return await attempt()
@@ -362,7 +391,7 @@ export async function usageOn(db: AppDB, at: number): Promise<UsageRow> {
   const day = localDay(at)
   const row = await db.usage.get(day)
   if (row === undefined) return { day, llmCalls: 0, costUsd: null }
-  if (row.day !== day || !Number.isSafeInteger(row.llmCalls) || row.llmCalls < 0) throw new Error('Invalid daily usage')
+  if (row.day !== day || !validCallCount(row.llmCalls)) throw new Error('Invalid daily usage')
   return withStoredEstimate(row)
 }
 

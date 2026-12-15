@@ -5,6 +5,7 @@ import {
   AppDB,
   appendCue,
   appendSegments,
+  checkpoint,
   createSession,
   deleteAllData,
   deleteSession,
@@ -189,6 +190,58 @@ describe('usage + delete all', () => {
       () => 1,
       signal,
     )
+
+  const live = (app: AppDB, now: () => number, cap = () => 1) =>
+    takeDailyCall(app, now, () => 20, undefined, { session: { id: 's', calls: 0, cap } })
+
+  it('A11: two connections share a final session slot even across midnight and a stale checkpoint', async () => {
+    const other = new AppDB(db.name)
+    const old = { ...session('s', 0), costUsd: 0.23 }
+    await createSession(db, old)
+    try {
+      const slots = await Promise.all([live(db, () => 0), live(other, () => 0)])
+      expect(slots.filter((slot) => slot.ok)).toHaveLength(1)
+      expect(slots.map((slot) => slot.sessionCalls)).toEqual([1, 1])
+      const { state, gaps, llmCalls, costUsd } = old
+      const snapshot = { state, gaps, llmCalls, costUsd }
+      await checkpoint(other, 's', snapshot, 123)
+      expect(await db.sessions.get('s')).toMatchObject({ llmCalls: 1, costUsd: null, lastActiveAt: 123 })
+      expect((await live(other, () => 86_400_000)).ok).toBe(false)
+      expect((await db.usage.toArray()).map((r) => r.llmCalls)).toEqual([1])
+    } finally {
+      other.close()
+    }
+  })
+
+  it('A11: changing days during a session write retries locally with one debit in each budget', async () => {
+    await createSession(db, session('s', 0))
+    let time = 0
+    db.sessions.hook('updating', () => {
+      time = 86_400_000
+    })
+    expect(await live(db, () => time)).toMatchObject({ ok: true, sessionCalls: 1 })
+    expect(await db.usage.toArray()).toMatchObject([{ day: localDay(86_400_000), llmCalls: 1 }])
+    expect((await db.sessions.get('s'))?.llmCalls).toBe(1)
+  })
+
+  it('A11: lowering the cap during a session write restores both previous totals and estimates', async () => {
+    const used = { llmCalls: 1, costUsd: 0.12 }
+    await createSession(db, { ...session('s', 0), ...used })
+    await db.usage.put({ day: localDay(0), ...used })
+    let cap = 2
+    db.sessions.hook('updating', () => {
+      cap = 1
+    })
+    expect(
+      await live(
+        db,
+        () => 0,
+        () => cap,
+      ),
+    ).toMatchObject({ ok: false, sessionCalls: 1 })
+    expect(await db.sessions.get('s')).toMatchObject(used)
+    expect(await db.usage.get(localDay(0))).toMatchObject(used)
+  })
 
   it('I-147 unpriced daily reservations leave the cost unknown without weakening the cap', async () => {
     const day = localDay(0)

@@ -583,7 +583,7 @@ export class TranslateController implements AppController {
       }
       const cap = () => this.d.getSettings().caps.dailyCalls
       try {
-        const r = await takeDailyCall(this.d.db, this.now, cap, signal, validate)
+        const r = await takeDailyCall(this.d.db, this.now, cap, signal, { validate })
         this.usage.refreshIfNeeded()
         return r.ok
       } catch (e) {

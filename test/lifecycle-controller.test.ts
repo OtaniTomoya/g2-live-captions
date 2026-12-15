@@ -1991,6 +1991,111 @@ describe('live minutes (SPEC §18)', () => {
     return { b, calls, id }
   }
 
+  it('M3/A11: losing the app before the first checkpoint cannot buy another replay', async () => {
+    const { b, id } = await restoreSpeech(['前'.repeat(1000), '中'.repeat(1000), '末'.repeat(1200)])
+    b.setSettings({ ...b.settings(), caps: { ...b.settings().caps, sessionCalls: 1 } })
+    const sent = route(b, { end: () => new Promise(() => {}) })
+    await done(b.c.resume())
+    b.stt().final('続き')
+    await settle()
+    expect(sent).toHaveLength(1)
+    // Read what a fresh WebView sees without letting dispose or a timer flush the first one.
+    expect.soft(await b.db.sessions.get(id)).toMatchObject({ llmCalls: 1, state: { minutesThroughAt: T0 } })
+    const next = setup({ db: b.db, settings: b.settings() })
+    const calls = route(next)
+    await done(next.c.init())
+    expect.soft(next.live()).toMatchObject({ id, llmCalls: 1 })
+    expect.soft(next.live()?.statusLine).toContain(STATUS_TEXT.llmCap)
+    await done(next.c.resume())
+    next.stt().final('再開')
+    await settle()
+    expect.soft(next.live()?.statusLine).toContain(STATUS_TEXT.llmCap)
+    await finish(next.c.end())
+    await settle()
+    expect.soft(calls).toHaveLength(0)
+    expect(await b.db.usage.toArray()).toMatchObject([{ llmCalls: 1 }])
+  })
+
+  it.each([undefined, null, -1, 0.5])(
+    'A11: a restored count of %s cannot offer or attempt minutes',
+    async (invalid) => {
+      const { b, id } = await restoreSpeech(['例'.repeat(1600), '話'.repeat(1600)])
+      await done(b.c.dispose())
+      await b.db.sessions.update(id, { llmCalls: invalid as number })
+      const next = setup({ db: b.db })
+      const calls = route(next)
+      await done(next.c.init())
+      expect.soft(next.live()?.endMinutesLimited).toBe(false)
+      expect.soft(next.live()?.statusLine).toContain(STATUS_TEXT.usageFailed)
+      await done(next.c.resume())
+      next.stt().final('新しい発言')
+      await settle()
+      expect.soft(next.live()?.transcript.at(-1)?.text).toBe('新しい発言')
+      expect.soft(next.live()?.statusLine).toContain(STATUS_TEXT.usageFailed)
+      await finish(next.c.end())
+      await settle()
+      expect(calls).toHaveLength(0)
+      expect(await b.db.usage.count()).toBe(0)
+      expect((await b.db.sessions.get(id))?.endMinutesLimited).toBeUndefined()
+    },
+  )
+
+  it('A11: a failed End remembers a call committed just as End started', async () => {
+    const { b, calls, id } = await restoreSpeech(['前'.repeat(1600), '後'.repeat(1600)])
+    b.setSettings({ ...b.settings(), caps: { ...b.settings().caps, sessionCalls: 1 } })
+    await done(b.c.resume())
+    const fail = vi.spyOn(b.db.segments, 'bulkAdd').mockRejectedValueOnce(new Error('full'))
+    let result: Promise<unknown> | undefined
+    b.db.sessions.hook('updating', (changes, _key, _row, tx) => {
+      if ('llmCalls' in changes)
+        tx.on('complete', () => {
+          result = b.c.end().catch((err) => err)
+        })
+    })
+    b.stt().final('続き')
+    await settle()
+    expect(await result).toMatchObject({ message: SAVE_ERROR })
+    fail.mockRestore()
+    expect(await b.db.sessions.get(id)).toMatchObject({ llmCalls: 1, endedAt: null })
+    expect.soft(b.live()).toMatchObject({ llmCalls: 1, phase: 'paused', endMinutesLimited: false })
+    expect.soft(b.live()?.costUsd).toBeNull()
+    await finish(b.c.end())
+    await settle()
+    expect(calls).toHaveLength(0)
+  })
+
+  it('A11: a broken non-numeric count cannot trap a restored conversation after a failed End', async () => {
+    const { b, id } = await restoreSpeech(['例'.repeat(1600), '話'.repeat(1600)])
+    await done(b.c.dispose())
+    await b.db.sessions.update(id, { llmCalls: { toString: null } as unknown as number })
+    const next = setup({ db: b.db })
+    await done(next.c.init())
+    const fail = vi.spyOn(b.db.sessions, 'update').mockRejectedValueOnce(new Error('full'))
+    await expect(finish(next.c.end())).rejects.toThrow(SAVE_ERROR)
+    fail.mockRestore()
+    expect(next.live()).toMatchObject({ phase: 'paused', endMinutesLimited: false })
+    expect(next.fb.lensText()).toContain('再開')
+    await finish(next.c.end())
+    await settle()
+    expect(next.live()).toBeNull()
+    expect(next.transport.calls).toHaveLength(0)
+    expect(await next.db.usage.count()).toBe(0)
+  })
+
+  it('M3/A11: a stale paused view cannot rewind usage or spend the final slot again on End', async () => {
+    const { b, calls, id } = await restoreSpeech(['例'.repeat(1600), '話'.repeat(1600)])
+    b.setSettings({ ...b.settings(), caps: { ...b.settings().caps, sessionCalls: 1 } })
+    // A reservation committed after the restore snapshot but before the final checkpoint.
+    await b.db.sessions.update(id, { llmCalls: 1 })
+    await finish(b.c.end())
+    await settle()
+    expect.soft(calls).toHaveLength(0)
+    expect.soft(await b.db.usage.count()).toBe(0)
+    const saved = await b.db.sessions.get(id)
+    expect.soft(saved?.endMinutesLimited).toBeUndefined()
+    expect(saved).toMatchObject({ llmCalls: 1, endedAt: expect.any(Number) })
+  })
+
   it.each([false, true])(
     'M3/M5: restore >1000 finals then End includes all new speech once (failed save: %s)',
     async (retry) => {

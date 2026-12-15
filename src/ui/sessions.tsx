@@ -1,6 +1,6 @@
 import { liveQuery } from 'dexie'
 import { useEffect, useLayoutEffect, useMemo, useState } from 'preact/hooks'
-import { type CueRow, type MinuteRow, type SegmentRow, type SessionRow, sessionDetail } from '../db'
+import { type CueRow, type MinuteRow, type SegmentRow, type SessionRow, sessionDetail, validCallCount } from '../db'
 import { evValue, Page, WarnCard } from './common'
 import { useData, useEnv } from './env'
 import {
@@ -258,7 +258,7 @@ export function SessionDetailPage({ id }: { id: string }) {
         <ion-item>
           <ion-label>AI費用</ion-label>
           <ion-note slot="end" data-testid="session-cost">
-            {fmtCost(s.costUsd)}（{s.llmCalls}回）
+            {fmtCost(s.costUsd)}（{validCallCount(s.llmCalls) ? `${s.llmCalls}回` : '回数不明'}）
           </ion-note>
         </ion-item>
       </ion-list>
