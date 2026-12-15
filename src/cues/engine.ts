@@ -8,6 +8,7 @@ import {
   type MinuteRow,
   type Speaker,
   takeDailyCall,
+  validCallCount,
 } from '../db'
 import { LlmError, type LlmFailure, type LlmKind, type LlmTransport, realTimers, type Timers } from '../llm/client'
 import { CUE_LABEL, type CueType, hasEnabledCues, isCaptionsOnly, type Mode } from '../modes'
@@ -441,7 +442,11 @@ export class CueEngine {
 
   private get canFinishMinutes(): boolean {
     return (
-      this.started && this.sessionId !== null && this.foldAllowed && this.sessionCalls < this.deps.caps().sessionCalls
+      this.started &&
+      this.sessionId !== null &&
+      this.foldAllowed &&
+      validCallCount(this.sessionCalls) &&
+      this.sessionCalls < this.deps.caps().sessionCalls
     )
   }
 
@@ -851,22 +856,21 @@ export class CueEngine {
         this.fail(kind, use, new LlmError(pre))
         return pre
       }
-      const available = () => {
-        const caps = this.deps.caps()
-        return this.sessionCalls >= caps.sessionCalls ? 0 : caps.dailyCalls
-      }
-      if (!available()) return deny('cap')
-      let taken: boolean
-      try {
-        taken = (await takeDailyCall(this.deps.db, this.now, available, signal)).ok
-      } catch {
-        return cancelled() ? 'aborted' : deny('usage')
+      if (!validCallCount(this.sessionCalls)) return deny('usage')
+      if (this.sessionCalls >= this.deps.caps().sessionCalls) return deny('cap')
+      const taken = await takeDailyCall(this.deps.db, this.now, () => this.deps.caps().dailyCalls, signal, {
+        session: { id: this.sessionId, calls: this.sessionCalls, cap: () => this.deps.caps().sessionCalls },
+      }).catch(() => null)
+      if (!taken) return cancelled() ? 'aborted' : deny('usage')
+      if (g !== this.gen) return 'aborted'
+      // A committed reservation still counts if its caller was cancelled during commit.
+      if (taken.sessionCalls !== undefined && taken.sessionCalls !== this.sessionCalls) {
+        this.sessionCalls = taken.sessionCalls
+        this.deps.emit({ type: 'usage', sessionCalls: this.sessionCalls })
       }
       if (cancelled()) return 'aborted'
-      if (!taken) return deny('cap')
+      if (!taken.ok) return deny('cap')
       this.limit = null
-      this.sessionCalls++
-      this.deps.emit({ type: 'usage', sessionCalls: this.sessionCalls })
       this.pushStatus()
       return null
     }

@@ -965,6 +965,9 @@ export class LifecycleController implements AppController {
     this.awaitingPage = false
     // Freeze the engine for the save. Failed End keeps the same context, backlog and blocks.
     const minutesJob = run.persisted ? this.engine.endMinutesJob() : null
+    const pendingMinutes = minutesJob
+      ? { limited: minutesJob.limited, sessionCap: this.d.getSettings().caps.sessionCalls }
+      : undefined
     this.engine.beginEnd()
     this.lens.idle()
     this.log('session', `end (${reason})`)
@@ -975,20 +978,13 @@ export class LifecycleController implements AppController {
       run.recordingDesired = false
       run.dirty = true
       await this.flush(run, true)
-      // undefined = finals or the state checkpoint (gaps, summary, usage) unsaved, or the finalize
+      // undefined = finals or the state checkpoint (gaps, summary) unsaved, or the finalize
       // transaction failed: no endedAt, the row stays unfinished (restore offer after process loss)
       // and the run waits paused for the next End.
       const r =
         hasPending(run) || run.dirty
           ? undefined
-          : await this.write(() =>
-              finalizeSession(
-                this.d.db,
-                run.id,
-                this.now(),
-                minutesJob ? (minutesJob.limited ? 'limited' : 'full') : undefined,
-              ),
-            )
+          : await this.write(() => finalizeSession(this.d.db, run.id, this.now(), pendingMinutes))
       if (r === undefined) {
         this.board = report(this.board, 'db', { severity: 'error', text: STATUS_TEXT.saveFailed })
         if (!this.run && !this.disposed) {
@@ -1005,7 +1001,7 @@ export class LifecycleController implements AppController {
       // A vanished row means nothing is saved: End must not report success.
       if (r === 'missing') saved = false
       this.d.onFinalized?.()
-      if (r === 'saved' && minutesJob) void this.trackCall(() => this.endMinutes(minutesJob))
+      if (r === 'savedWithMinutesJob' && minutesJob) void this.trackCall(() => this.endMinutes(minutesJob))
     }
     this.engine.stop()
     this.board = report(report(this.board, 'stt', null), 'llm', null)
@@ -1305,7 +1301,6 @@ export class LifecycleController implements AppController {
       case 'usage':
         run.llmCalls = e.sessionCalls
         run.costUsd = null
-        this.markDirty(run)
         break
       case 'llmError':
         this.log('llm', `${e.kind}: ${llmDiagnostic(e.reason, e.httpStatus)}`)
@@ -1408,7 +1403,7 @@ export class LifecycleController implements AppController {
     const state = stateOf(run)
     run.minutesInFlight.push(...minutes)
     const gaps = [...run.gaps]
-    const { llmCalls, costUsd } = run
+    const { costUsd } = run
     const settled = () => {
       if (minutes.length > 0) run.minutesInFlight = run.minutesInFlight.filter((m) => !minutes.includes(m))
     }
@@ -1429,7 +1424,7 @@ export class LifecycleController implements AppController {
           await appendMinutes(this.d.db, minutes)
           minutesAppended = true
         }
-        if (dirty) await checkpoint(this.d.db, run.id, { state, gaps, llmCalls, costUsd }, at)
+        if (dirty) await checkpoint(this.d.db, run.id, { state, gaps, costUsd }, at)
       } catch {
         // Retried by the next flush: each append transaction wrote none of its rows; order kept.
         if (!appended) run.pendingRows = [...rows, ...run.pendingRows].slice(-PENDING_MAX)

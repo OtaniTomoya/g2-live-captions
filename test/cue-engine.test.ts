@@ -7,6 +7,7 @@ import { AppDB, localDay, usageOn } from '../src/db'
 import { type LlmCall, LlmError, type LlmFailure, type LlmTransport } from '../src/llm/client'
 import { BUILTIN_MODES, CAPTIONS_ONLY, type Mode } from '../src/modes'
 import { STATUS_TEXT } from '../src/status'
+import { session } from './helpers/lifecycle'
 
 type Reply = string | LlmError | Promise<string>
 
@@ -92,9 +93,10 @@ async function utter(text: string, speaker: 'self' | 'other' = 'other') {
   await settle()
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: T0 })
   db = new AppDB(`cue${n++}`)
+  await db.sessions.bulkAdd([session('s1'), session('s2')])
   t = new StubTransport()
   events = []
   caps = { ...DEFAULT_SETTINGS.caps }
@@ -423,6 +425,96 @@ describe('cue states', () => {
 })
 
 describe('caps (A11)', () => {
+  it('commits both counters before transport and clears a partial estimate even on failure', async () => {
+    startEngine()
+    await db.sessions.update('s1', { costUsd: 0.23 })
+    let recorded: unknown
+    t.complete = async () => {
+      recorded = [await db.sessions.get('s1'), await usageOn(db, Date.now())]
+      throw new LlmError('network')
+    }
+    await utter('いつですか？')
+    const used = { llmCalls: 1, costUsd: null }
+    expect(recorded).toMatchObject([used, used])
+    await engine.runAction({ label: '回答', prompt: '例' })
+    await engine.runSummary()
+    expect(await db.sessions.get('s1')).toMatchObject({ llmCalls: 3 })
+    expect((await usageOn(db, Date.now())).llmCalls).toBe(3)
+  })
+
+  it('fails closed on a session write failure and can still use the last slot once', async () => {
+    caps.dailyCalls = caps.sessionCalls = 1
+    startEngine()
+    const write = vi.spyOn(db.sessions, 'update').mockRejectedValueOnce(new Error('private write failure'))
+    await engine.runSummary()
+    expect(t.calls).toHaveLength(0)
+    expect(lastStatus()?.text).toBe(STATUS_TEXT.usageFailed)
+    expect(JSON.stringify(events)).not.toContain('private write failure')
+    expect(await db.usage.count()).toBe(0)
+    expect((await db.sessions.get('s1'))?.llmCalls).toBe(0)
+    write.mockRestore()
+    await engine.runSummary()
+    expect(t.calls).toHaveLength(1)
+    expect((await db.sessions.get('s1'))?.llmCalls).toBe(1)
+    expect(lastStatus()).toBeNull()
+  })
+
+  it.each(['gone', 'finished', 'bad', 'missing', 'fractional'] as const)(
+    'never sends or debits a day when the saved session is %s',
+    async (state) => {
+      startEngine()
+      if (state === 'gone') await db.sessions.delete('s1')
+      else if (state === 'finished') await db.sessions.update('s1', { endedAt: T0 })
+      else if (state === 'missing') await db.sessions.update('s1', { llmCalls: undefined })
+      else await db.sessions.update('s1', { llmCalls: state === 'bad' ? -1 : 0.5 })
+      await utter('明日は何日ですか？')
+      expect(t.calls).toHaveLength(0)
+      expect(lastStatus()?.text).toBe(STATUS_TEXT.usageFailed)
+      expect(await db.usage.count()).toBe(0)
+    },
+  )
+
+  it('respects another writer and reports the stored total even on a cap refusal', async () => {
+    caps.sessionCalls = 3
+    startEngine()
+    await db.sessions.update('s1', { llmCalls: 3 })
+    await engine.runSummary()
+    expect(t.calls).toHaveLength(0)
+    expect(engine.calls).toBe(3)
+    expect(lastStatus()?.text).toBe(STATUS_TEXT.llmCap)
+    expect(await db.usage.count()).toBe(0)
+    caps.sessionCalls = 4
+    await engine.runSummary()
+    expect(t.calls).toHaveLength(1)
+    expect(of('usage').at(-1)?.sessionCalls).toBe(4)
+    expect((await db.sessions.get('s1'))?.llmCalls).toBe(4)
+  })
+
+  it('rolls back both counters when cancelled during the session update', async () => {
+    startEngine()
+    db.sessions.hook('updating', () => {
+      engine.stop()
+    })
+    await engine.runSummary()
+    expect(t.calls).toHaveLength(0)
+    expect(await db.usage.count()).toBe(0)
+    expect((await db.sessions.get('s1'))?.llmCalls).toBe(0)
+    expect(of('usage')).toHaveLength(0)
+  })
+
+  it('counts an unsaved session in memory without touching the sessions store', async () => {
+    caps.sessionCalls = 1
+    startEngine({ sessionId: null })
+    const read = vi.spyOn(db.sessions, 'get')
+    const write = vi.spyOn(db.sessions, 'update')
+    await engine.runSummary()
+    await engine.runSummary()
+    expect(t.calls).toHaveLength(1)
+    expect(read).not.toHaveBeenCalled()
+    expect(write).not.toHaveBeenCalled()
+    expect((await usageOn(db, Date.now())).llmCalls).toBe(1)
+  })
+
   it('a failed usage read cannot bypass an exhausted day, even across sessions', async () => {
     caps.dailyCalls = 1
     await db.usage.put({ day: localDay(Date.now()), llmCalls: 1, costUsd: null })

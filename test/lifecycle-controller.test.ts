@@ -1991,6 +1991,44 @@ describe('live minutes (SPEC §18)', () => {
     return { b, calls, id }
   }
 
+  it('M3/A11: losing the app before the first checkpoint cannot buy another replay', async () => {
+    const { b, id } = await restoreSpeech(['前'.repeat(1000), '中'.repeat(1000), '末'.repeat(1200)])
+    b.setSettings({ ...b.settings(), caps: { ...b.settings().caps, sessionCalls: 1 } })
+    const sent = route(b, { end: () => new Promise(() => {}) })
+    await done(b.c.resume())
+    b.stt().final('続き')
+    await settle()
+    expect(sent).toHaveLength(1)
+    // Read what a fresh WebView sees without letting dispose or a timer flush the first one.
+    expect.soft(await b.db.sessions.get(id)).toMatchObject({ llmCalls: 1, state: { minutesThroughAt: T0 } })
+    const next = setup({ db: b.db, settings: b.settings() })
+    const calls = route(next)
+    await done(next.c.init())
+    expect.soft(next.live()).toMatchObject({ id, llmCalls: 1 })
+    await done(next.c.resume())
+    next.stt().final('再開')
+    await settle()
+    expect.soft(next.live()?.statusLine).toContain(STATUS_TEXT.llmCap)
+    await finish(next.c.end())
+    await settle()
+    expect.soft(calls).toHaveLength(0)
+    expect(await b.db.usage.toArray()).toMatchObject([{ llmCalls: 1 }])
+  })
+
+  it('M3/A11: a stale paused view cannot rewind usage or spend the final slot again on End', async () => {
+    const { b, calls, id } = await restoreSpeech(['例'.repeat(1600), '話'.repeat(1600)])
+    b.setSettings({ ...b.settings(), caps: { ...b.settings().caps, sessionCalls: 1 } })
+    // A reservation committed after the restore snapshot but before the final checkpoint.
+    await b.db.sessions.update(id, { llmCalls: 1 })
+    await finish(b.c.end())
+    await settle()
+    expect.soft(calls).toHaveLength(0)
+    expect.soft(await b.db.usage.count()).toBe(0)
+    const saved = await b.db.sessions.get(id)
+    expect.soft(saved?.endMinutesLimited).toBeUndefined()
+    expect(saved).toMatchObject({ llmCalls: 1, endedAt: expect.any(Number) })
+  })
+
   it.each([false, true])(
     'M3/M5: restore >1000 finals then End includes all new speech once (failed save: %s)',
     async (retry) => {

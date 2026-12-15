@@ -59,7 +59,7 @@ module.
 - `src/ui/` phone UI (Preact + Ionic ios mode): app, pages, store, controller interface, fake controller.
   `app.tsx` coordinates full data deletion with `store.ts` and resets all tabs via `nav.ts`.
 - `src/config.ts` settings schema (zod), storage, key-to-origin binding. `src/providers.ts` provider
-  presets; `WHITELIST` must equal app.json's network whitelist (tested). `src/modes.ts` modes. `src/db.ts` Dexie tables including pending deletion. `src/status.ts` status texts and refusals.
+  presets; `WHITELIST` must equal app.json's network whitelist (tested). `src/modes.ts` modes. `src/db.ts` Dexie tables, atomic session and daily call reservations, pending deletion. `src/status.ts` status texts and refusals.
 - `test/` vitest (happy-dom per file for UI), `test/helpers/` fakes. `test/dependencies.test.ts` checks
   direct dependency pins against resolved versions. `app.json` Even Hub manifest
   (network whitelist).
