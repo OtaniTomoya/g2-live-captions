@@ -153,7 +153,7 @@ export function composeFrame(v: LensView): Frame {
       return { layout, text: { main: LENS_TEXT.hintCard, status: statusFor(layout, v, true) }, images: {} }
     }
     case 'session': {
-      const r = renderCue(v.cue)
+      const r = renderCue(v.cue, d.transcriptStrip)
       const layout = sessionLayout({
         cueWidth: r.width,
         bodyLines: r.bodyLines,
@@ -217,7 +217,7 @@ export function composeFrame(v: LensView): Frame {
       return {
         layout,
         text: {
-          main: item ? historyText(item) : LENS_TEXT.historyEmpty,
+          main: item ? historyText(d.transcriptStrip ? item : { ...item, trigger: '' }) : LENS_TEXT.historyEmpty,
           footer: n === 0 ? `${LENS_TEXT.prepLast}` : `${pageMarker(i, n)}　${LENS_TEXT.historyHint}`,
           status: statusFor(layout, v, true),
         },

@@ -1256,6 +1256,30 @@ describe('費用上限 / データ削除 / 外観', () => {
     expect(h.store.get().settings.appearance).toBe('dark')
   })
 
+  it.each(['showSupport', 'showMinutes', 'transcriptStrip'])('rolls back a refused toggle for %s', async (field) => {
+    const h = await harness()
+    h.env.nav.selectTab('settings')
+    await settle()
+    await click($('[data-testid="nav-display"]'))
+    vi.spyOn(h.kv, 'set').mockRejectedValueOnce(new Error('write'))
+    const toggle = $(`[data-field="${field}"]`) as HTMLInputElement
+    toggle.checked = false
+    await ion(toggle, 'ionChange', { checked: false })
+    expect(toggle.checked).toBe(true)
+  })
+
+  it('acknowledges a completed self-check with support disabled', async () => {
+    const h = await harness(
+      configured({ display: { ...configured().display, showSupport: false, showMinutes: false } }),
+    )
+    h.env.nav.selectTab('settings')
+    await settle()
+    await click($('[data-testid="nav-selfcheck"]'))
+    await h.controller.runSelfCheck()
+    await settle()
+    expect(top().textContent).toContain('音声認識までの確認が終わりました')
+  })
+
   it('グラス表示 toggles save immediately', async () => {
     const h = await harness()
     h.env.nav.selectTab('settings')

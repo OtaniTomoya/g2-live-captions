@@ -302,7 +302,7 @@ Mic source: setting default グラス. Phone-started sessions use the setting; g
 ## 11. Phone UI (P0, Ionic, ja, dark mode auto)
 
 ### Conversation visibility (owner choice, overrides defaults in §§5–8 and 18)
-- 設定 → グラス表示. In ordinary conversations transcriptStrip controls the glasses transcript live. The phone always offers the transcript. Recording, STT costs and mode storage rules remain. Keep status and controls even when everything is hidden. Dedicated 字幕のみ and translation are unchanged.
+- 設定 → グラス表示. In ordinary conversations transcriptStrip controls the glasses transcript live, including trigger quotes in cues and history. Keep paging indicators, AI replies and enabled minutes. The phone always offers the transcript. Recording, STT costs and mode storage rules remain. Keep status and controls even when everything is hidden. Dedicated 字幕のみ and translation are unchanged.
 - showSupport and showMinutes default on. Choose before starting. Block starts while saving. Hold both choices for the session including pause, restoration and End, storing them in SessionState. Older rows without choices use current defaults on restore. Existing history remains accessible. Omit disabled tabs and empty disabled export sections.
 - Support off removes live cues, history gestures, cue controls, quick actions and manual summary on both devices. Skip the cue probe in 動作チェック. Minutes off removes the minutes tab/menu and stops folding, replay and End catch-up. Support then uses bounded recent speech. Both off means no conversation LLM validation, reservations or calls. Mode and cue-state restrictions still apply.
 

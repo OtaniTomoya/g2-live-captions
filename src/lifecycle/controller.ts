@@ -598,6 +598,7 @@ export class LifecycleController implements AppController {
     )
     this.state = {
       ...this.state,
+      aiLocked: !!this.run || !!this.finalizing,
       live: this.liveState(status?.severity ?? null, limited),
       micCloseError: idleClose,
       micCloseSource: this.audio.unclosedSource,
@@ -845,7 +846,7 @@ export class LifecycleController implements AppController {
     this.clearSettingsMissing()
     this.board = report(report(this.board, 'llm', null), 'db', null)
     if (run.persisted) {
-      const created = await this.write(async () => {
+      const creating = this.write(async () => {
         await createSession(this.d.db, {
           id: run.id,
           modeId: mode.id,
@@ -861,6 +862,9 @@ export class LifecycleController implements AppController {
         run.rowCreated = true
         return true
       })
+      // Publish the AI lock before a slow insert lets the phone accept another selection.
+      this.changed()
+      const created = await creating
       // No row = nothing could be saved or restored: the start fails before anything opens.
       if (!created) {
         this.board = report(this.board, 'db', { severity: 'error', text: STATUS_TEXT.saveFailed })

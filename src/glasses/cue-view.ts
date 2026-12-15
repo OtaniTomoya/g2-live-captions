@@ -189,7 +189,7 @@ export function composeTriggerLine(marker: string, dropped: number, trigger: str
   return cut.length > prefix.length + 1 ? cut : fixed
 }
 
-export function renderCue(s: CueViewState): CueRender {
+export function renderCue(s: CueViewState, showTrigger = true): CueRender {
   const c = s.current
   if (!c) {
     return {
@@ -205,7 +205,7 @@ export function renderCue(s: CueViewState): CueRender {
   const marker = c.pages.length > 1 ? pageMarker(c.page, c.pages.length) : ''
   return {
     body: lines.join('\n'),
-    trigger: composeTriggerLine(marker, c.dropped, c.cue.trigger, cueInnerWidth(c.width)),
+    trigger: composeTriggerLine(marker, c.dropped, showTrigger ? c.cue.trigger : '', cueInnerWidth(c.width)),
     icon: c.cue.kind === 'action' ? 'action' : (c.cue.type ?? 'answer'),
     width: c.width,
     bodyLines: s.geometry.bodyLines,

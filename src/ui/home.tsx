@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'preact/hooks'
-import { type MicSource, validateSettings } from '../config'
+import { conversationUse, type MicSource, validateSettings } from '../config'
 import { allModes, CAPTIONS_ONLY, CAPTIONS_ONLY_DETAIL, CAPTIONS_ONLY_ID, groupModes, isCaptionsOnly } from '../modes'
 import { REFUSAL } from '../status'
 import { canRetryClose, evValue, MicCloseCard, Page, WarnCard } from './common'
@@ -131,6 +131,12 @@ export function StartSheet({ close, initialModeId }: { close: () => void; initia
             <MicSegment value={mic} onChange={setMic} disabled={busy} />
           </ion-item>
         </ion-list>
+        {modeId && !captions ? (
+          <div class="ion-padding-horizontal">
+            会話サポート {settings.display.showSupport ? 'オン' : 'オフ'}　議事録{' '}
+            {settings.display.showMinutes ? 'オン' : 'オフ'}
+          </div>
+        ) : null}
         {!modeId ? (
           <WarnCard>{MODE_REMOVED}</WarnCard>
         ) : issues.length > 0 ? (
@@ -233,6 +239,11 @@ export function ResumeCard({ live }: { live: LiveSession }) {
         {fmtDateTime(live.startedAt)} に開始
         {interrupted ? '。アプリが閉じられたため止まっています' : ''}
       </div>
+      {!isCaptionsOnly(live.mode) ? (
+        <div class="lens-sub">
+          会話サポート {live.ai.showSupport ? 'オン' : 'オフ'}　議事録 {live.ai.showMinutes ? 'オン' : 'オフ'}
+        </div>
+      ) : null}
       <div style={{ display: 'flex', gap: '10px', marginTop: '14px' }}>
         <ion-button
           style={{ flex: 1 }}
@@ -264,7 +275,10 @@ export function HomePage() {
   const { live } = state
   const mode = modes.find((m) => m.id === settings.activeModeId) ?? modes[0] ?? CAPTIONS_ONLY
   const showUpdate = settings.onboarded && settings.lastSeenVersion !== env.version
-  const issues = validateSettings(settings)
+  const issues = validateSettings(
+    settings,
+    live && isCaptionsOnly(live.mode) ? null : conversationUse(live?.ai ?? settings.display),
+  )
   const busy = live !== null
 
   return (
@@ -347,7 +361,7 @@ export function HomePage() {
             </ion-button>
           }
         >
-          AIのヒントを使うには設定が必要です：{issues[0]?.message}
+          {issues[0]?.message}
         </WarnCard>
       ) : null}
     </Page>

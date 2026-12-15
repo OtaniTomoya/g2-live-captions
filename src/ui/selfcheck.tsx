@@ -66,6 +66,9 @@ export function SelfCheckBody() {
           </ion-item>
         ))}
       </ion-list>
+      {selfCheck?.done && !failed && selfCheck.stages.some((s) => s.id === 'llm' && s.state === 'skipped') ? (
+        <Hint>音声認識までの確認が終わりました。AIへの送信は省きました。</Hint>
+      ) : null}
       {allOk ? <Hint>すべて問題ありません。グラスでモードを選んでタップすると始まります。</Hint> : null}
       {failed ? <Hint>{SELF_CHECK_LABEL[failed.id]}で止まりました。対処のあと、もう一度実行してください。</Hint> : null}
       {micCloseError ? <MicCloseCard /> : null}

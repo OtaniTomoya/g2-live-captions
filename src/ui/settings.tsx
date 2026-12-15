@@ -130,9 +130,10 @@ const HOLD = [10, 20, 30, 60] as const
 export function DisplayPage() {
   const env = useEnv()
   const { settings, pendingAI } = useData()
-  const { live, selfCheck } = useController()
-  const locked = !!live || !!(selfCheck && !selfCheck.done)
+  const { live, selfCheck, aiLocked } = useController()
+  const locked = !!aiLocked || !!live || !!(selfCheck && !selfCheck.done)
   const ai = live?.ai ?? settings.display
+  const [savingStrip, setSavingStrip] = useState(false)
   const save = useAutoSave()
   const d = settings.display
   const setD = (patch: Partial<Settings['display']>) => save((s) => ({ ...s, display: { ...s.display, ...patch } }))
@@ -146,10 +147,23 @@ export function DisplayPage() {
           <ion-toggle
             checked={d.transcriptStrip}
             data-field="transcriptStrip"
-            onionChange={(e: Event) => setD({ transcriptStrip: evChecked(e) })}
+            disabled={savingStrip}
+            onionChange={async (e: Event) => {
+              const toggle = e.target as HTMLElement & { checked: boolean }
+              const transcriptStrip = evChecked(e)
+              setSavingStrip(true)
+              try {
+                await env.store.update((s) => ({ ...s, display: { ...s.display, transcriptStrip } }))
+              } catch (err) {
+                toggle.checked = env.store.get().settings.display.transcriptStrip
+                env.overlays.toast(errorText(err, env), 'danger')
+              } finally {
+                setSavingStrip(false)
+              }
+            }}
           >
             <ion-label>
-              文字起こし（グラス）<p>オフでもスマホに表示します。音声認識の利用料はかかる場合があります。</p>
+              文字起こし（グラス）<p>オフでもスマホに表示します。音声認識の利用料がかかる場合があります。</p>
             </ion-label>
           </ion-toggle>
         </ion-item>
@@ -163,6 +177,7 @@ export function DisplayPage() {
                 const toggle = e.target as HTMLElement & { checked: boolean }
                 const current = env.controller.getState()
                 if (
+                  current.aiLocked ||
                   current.live ||
                   (current.selfCheck && !current.selfCheck.done) ||
                   env.store.get().pendingAI ||
@@ -195,7 +210,7 @@ export function DisplayPage() {
         {pendingAI
           ? '保存中です。'
           : locked
-            ? '会話サポートと議事録は、会話や動作チェックの終了後に変更できます。'
+            ? '会話中のAI利用は開始時の設定で固定します。会話や動作チェックの終了後に変更できます。'
             : '会話サポートと議事録は、オフにするとスマホとグラスで非表示になり、その機能のAI送信も止まります。'}
       </Hint>
       <ion-list inset={true}>

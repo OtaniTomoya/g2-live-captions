@@ -201,6 +201,21 @@ describe('ホーム and Start sheet', () => {
     expect(h.controller.calls[0]?.args[0]).toMatchObject({ modeId: 'custom' })
   })
 
+  it('uses restored AI choices for the home setup warning', async () => {
+    const h = await harness()
+    await click($('[data-testid="home-start"]'))
+    await click($('[data-testid="start-go"]'))
+    h.controller.patchLive({ phase: 'paused', ai: { showSupport: false, showMinutes: false } })
+    await click($('[data-testid="minimize"]'))
+    await h.store.update((s) => ({ ...s, activeLlmId: null }))
+    await settle()
+    expect(top().textContent).not.toContain('AIの接続先を選んでください')
+    h.controller.patchLive({ ai: { showSupport: false, showMinutes: true } })
+    await settle()
+    expect(top().textContent).toContain('AIの接続先を選んでください')
+    expect(top().textContent).not.toContain('AIのヒントを使うには')
+  })
+
   it('Start sheet blocks start with incomplete settings and points to 設定', async () => {
     const h = await harness(configured({ activeLlmId: null }))
     await click($('[data-testid="home-start"]'))

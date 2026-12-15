@@ -1504,6 +1504,20 @@ describe('checkpoints during session creation', () => {
     return { release, fail: () => reject(new Error('write failed')) }
   }
 
+  it('locks the conversation settings before the first session write settles', async () => {
+    const env = setup()
+    const gate = holdCreate(env)
+    const start = env.c.startSession({ modeId: 'conversation', mic: 'phone' }, 'glasses')
+    await settle()
+    expect.soft(env.c.getState().aiLocked).toBe(true)
+    gate.release()
+    await done(start)
+    const end = env.c.end()
+    expect.soft(env.c.getState().aiLocked).toBe(true)
+    await done(end)
+    expect(env.c.getState().aiLocked).toBe(false)
+  })
+
   it.each(['create', 'resume'])(
     'counts a slow %s write against the page deadline even if the timer was suspended',
     async (step) => {

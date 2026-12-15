@@ -112,6 +112,7 @@ export interface LogLine {
 }
 
 export interface ControllerState {
+  readonly aiLocked?: boolean
   /** null = no session (idle). */
   readonly live: LiveSession | null
   readonly selfCheck: SelfCheckRun | null
