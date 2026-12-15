@@ -1129,3 +1129,25 @@ it('never credits a terminal usage chunk followed by an SDK stream error', async
   await expect(t.stream({ ...textCall, receipt: { settle } }, never(), () => {})).rejects.toBeInstanceOf(LlmError)
   expect(settle).not.toHaveBeenCalled()
 })
+
+it('distinguishes free cache from unknown cache and falls back only for exact standard models', () => {
+  const base = settingsWith({ presetId: 'openai', model: 'gpt-4.1-mini' })
+  const model = base.llmProviders[0]!
+  const custom = {
+    recordId: model.id,
+    baseUrl: model.endpoint.baseUrl,
+    model: model.model,
+    input: 5,
+    output: 4,
+    cached: 0,
+  }
+  const resolve = (cached: unknown) =>
+    priceFor(parseSettings(JSON.stringify({ ...base, rates: [{ ...custom, cached }] })), model)
+  const reply = {
+    usage: { prompt_tokens: 1000, prompt_tokens_details: { cached_tokens: 1000 }, completion_tokens: 1000 },
+  }
+  expect(estimateUsd(resolve(null), 'chat', reply)).toBeNull()
+  expect(estimateUsd(resolve(0), 'chat', reply)).toBe(0.004)
+  expect(resolve(-1)).toMatchObject({ manual: false, input: 0.4 })
+  expect(priceFor(base, { ...model, model: model.model + '-proxy' })).toBeNull()
+})
