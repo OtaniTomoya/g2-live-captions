@@ -247,6 +247,7 @@ export const DEFAULT_SETTINGS = {
   onboarded: false,
   /** First-session hint card on the lens was dismissed (SPEC §5.1, I-037). */
   lensHintSeen: false,
+  privateMode: false,
   debugLog: false,
 }
 
@@ -300,6 +301,7 @@ export const SettingsSchema = z.object({
   lastSeenVersion: z.string().max(32).catch(''),
   onboarded: z.boolean().catch(false),
   lensHintSeen: z.boolean().catch(false),
+  privateMode: z.boolean().default(false),
   debugLog: z.boolean().catch(false),
 })
 export type Settings = z.infer<typeof SettingsSchema>
@@ -502,7 +504,10 @@ function decodeSettings(raw: string): Settings {
     throw new UnreadableSettings()
   }
   if (!json || typeof json !== 'object' || Array.isArray(json)) throw new UnreadableSettings()
-  return SettingsSchema.parse(json)
+  const parsed = SettingsSchema.safeParse(json)
+  if (!parsed.success) throw new UnreadableSettings()
+  if (parsed.data.privateMode) parsed.data.debugLog = false
+  return parsed.data
 }
 
 /** Tolerant parser for defaults and imports. Never used to recover a failed storage read. */
@@ -529,6 +534,7 @@ export function canAddRecord(s: Settings, kind: ProviderKind): boolean {
  */
 export async function saveSettings(store: KeyValueStore, s: Settings): Promise<void> {
   const parsed = SettingsSchema.parse(s)
+  if (parsed.privateMode) parsed.debugLog = false
   const same = <X>(a: readonly X[], b: readonly X[]) => JSON.stringify(a) === JSON.stringify(b)
   const norm = (xs: readonly { id: string }[], schema: z.ZodType) => xs.map((x) => schema.parse(x))
   if (

@@ -157,7 +157,7 @@ export interface AppController {
    * データ削除 (SPEC §11) requires an exclusive hold through completion.
    * Refuse if absent, busy, checking a provider or still closing a microphone.
    */
-  holdStarts?(): (() => void) | null
+  holdStarts?(reason?: 'privacy'): (() => void) | null
   /** Only under the exclusive deletion hold. */
   clearPrivateData(): void
   pause(): Promise<void>

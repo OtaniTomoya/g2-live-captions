@@ -89,6 +89,7 @@ export class FakeController implements AppController {
   private seq = 1
   private selfCheckCancelled = false
   private holds = 0
+  private holdReason: string = REFUSAL.deleting
 
   constructor(private readonly deps: FakeDeps) {}
 
@@ -118,7 +119,7 @@ export class FakeController implements AppController {
 
   private record(name: string, ...args: unknown[]): void {
     this.calls.push({ name, args })
-    if (this.deps.getSettings().debugLog)
+    if (this.deps.getSettings().debugLog && !this.deps.getSettings().privateMode)
       this.setState({ log: [...this.state.log, { at: Date.now(), source: 'ui', text: name }].slice(-200) })
   }
 
@@ -126,8 +127,9 @@ export class FakeController implements AppController {
     return isCaptionsOnly({ id }) ? CAPTIONS_ONLY : this.deps.getModes().find((m) => m.id === id)
   }
 
-  holdStarts(): (() => void) | null {
+  holdStarts(reason?: 'privacy'): (() => void) | null {
     if (this.holds || this.state.live || this.state.micCloseError || this.state.selfCheck?.done === false) return null
+    this.holdReason = reason === 'privacy' ? REFUSAL.privacySaving : REFUSAL.deleting
     this.holds++
     let held = true
     return () => {
@@ -139,7 +141,7 @@ export class FakeController implements AppController {
   async startSession(opts: StartOptions): Promise<void> {
     if (opts.saveSelection) await opts.saveSelection(opts.mic)
     this.record('startSession', { modeId: opts.modeId, mic: opts.mic })
-    if (this.holds > 0) throw new Error(REFUSAL.deleting)
+    if (this.holds > 0) throw new Error(this.holdReason)
     const mode = this.mode(opts.modeId)
     if (!mode) throw new Error('モードが見つかりません')
     const issues = validateSettings(this.deps.getSettings(), isCaptionsOnly(mode) ? null : undefined)
@@ -166,7 +168,7 @@ export class FakeController implements AppController {
       micError: null,
       llmCalls: 0,
       costUsd: null,
-      persisted: persists(mode),
+      persisted: !this.deps.getSettings().privateMode && persists(mode),
     }
     this.step = 0
     this.setState({ live, lastSavedId: null })
@@ -343,19 +345,19 @@ export class FakeController implements AppController {
   }
 
   async testLlm(record: LlmRecord): Promise<TestResult> {
-    if (this.holds) return { ok: false, message: REFUSAL.deleting }
+    if (this.holds) return { ok: false, message: this.holdReason }
     this.record('testLlm', record.id)
     return this.keyTest(record)
   }
 
   async testStt(record: SttRecord): Promise<TestResult> {
-    if (this.holds) return { ok: false, message: REFUSAL.deleting }
+    if (this.holds) return { ok: false, message: this.holdReason }
     this.record('testStt', record.id)
     return this.keyTest(record)
   }
 
   async runSelfCheck(): Promise<void> {
-    if (this.holds) throw new Error(REFUSAL.deleting)
+    if (this.holds) throw new Error(this.holdReason)
     if (this.demo) throw new Error('デモでは動作チェックを実行できません')
     this.record('runSelfCheck')
     this.selfCheckCancelled = false

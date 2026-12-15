@@ -325,7 +325,11 @@ export function LivePage() {
       }}
       footer={
         <>
-          {live.persisted && <StorageWarning compact={true} />}
+          {live.persisted ? (
+            <StorageWarning compact={true} />
+          ) : (
+            <div class="ion-text-center">この会話は保存されません。</div>
+          )}
           <div class="control-bar">
             <ion-button fill="outline" onClick={pauseOrResume} data-testid="pause-toggle">
               <ion-icon slot="start" name={paused ? 'play-outline' : 'pause-outline'} />

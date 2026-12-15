@@ -13,6 +13,55 @@ import { SelfCheckPage } from './selfcheck'
 
 /** 設定 tab (SPEC §11). */
 
+function PrivacySwitch() {
+  const env = useEnv()
+  const { settings } = useData()
+  const [saving, setSaving] = useState(false)
+  async function change(e: Event) {
+    const toggle = e.currentTarget as HTMLIonToggleElement
+    const value = evChecked(e)
+    const current = env.store.get()
+    toggle.checked = current.settings.privateMode
+    if (saving || value === current.settings.privateMode) return
+    const release = current.pendingMic ? null : env.controller.holdStarts?.('privacy')
+    if (!release) {
+      env.overlays.toast('会話や翻訳などの処理を終了してから変更してください。', 'danger')
+      return
+    }
+    setSaving(true)
+    try {
+      await env.store.update((s) => ({ ...s, privateMode: value, debugLog: value ? false : s.debugLog }))
+      if (value) env.controller.clearLog()
+    } catch {
+      if (env.store.active())
+        env.overlays.toast(
+          '保存できませんでした。プライベートモードは' +
+            (env.store.get().settings.privateMode ? 'オン' : 'オフ') +
+            'のままです。',
+          'danger',
+        )
+    } finally {
+      release()
+      setSaving(false)
+    }
+  }
+  return (
+    <>
+      <ion-list inset={true}>
+        <ion-item>
+          <ion-toggle data-field="privateMode" checked={settings.privateMode} disabled={saving} onionChange={change}>
+            プライベートモード
+          </ion-toggle>
+        </ion-item>
+      </ion-list>
+      <Hint>
+        {saving ? '保存設定を変更中です。' : ''}
+        オンにすると、どのモードでも新しい会話は保存・復元できません。デバッグログを消去し、記録を停止します。音声認識やAIへの送信、利用回数と概算費用の記録は続きます。以前の会話と保存期間は変わりません。
+      </Hint>
+    </>
+  )
+}
+
 export function SettingsPage() {
   const env = useEnv()
   const { settings, modes } = useData()
@@ -80,6 +129,7 @@ export function SettingsPage() {
           <ion-label>このアプリについて</ion-label>
         </ion-item>
       </ion-list>
+      <PrivacySwitch />
       <ion-list inset={true}>
         <ion-item button={true} detail={true} onClick={go(<RetentionPage />)} data-testid="nav-retention">
           <ion-label>会話の保存期間</ion-label>
@@ -529,13 +579,16 @@ export function DebugPage() {
       <ion-list inset={true}>
         <ion-item>
           <ion-toggle
+            disabled={settings.privateMode}
             checked={settings.debugLog}
             data-field="debugLog"
-            onionChange={(e: Event) => save((s) => ({ ...s, debugLog: evChecked(e) }))}
+            onionChange={(e: Event) => save((s) => ({ ...s, debugLog: !s.privateMode && evChecked(e) }))}
           >
             <ion-label>
               ログを記録する
-              <p>不具合を調べるときだけオンにします</p>
+              <p>
+                {settings.privateMode ? 'プライベートモード中は記録できません' : '不具合を調べるときだけオンにします'}
+              </p>
             </ion-label>
           </ion-toggle>
         </ion-item>

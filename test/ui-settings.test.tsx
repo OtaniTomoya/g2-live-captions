@@ -2,7 +2,14 @@
 import 'fake-indexeddb/auto'
 import { options } from 'preact'
 import { describe, expect, it, vi } from 'vitest'
-import { activeLlm, type LlmRecord, putRecord, SETTINGS_STORAGE_KEY } from '../src/config'
+import {
+  activeLlm,
+  type LlmRecord,
+  loadSettings,
+  putRecord,
+  SETTINGS_STORAGE_KEY,
+  UnreadableSettings,
+} from '../src/config'
 import {
   AppDB,
   appendCue,
@@ -1652,4 +1659,67 @@ it('resets only an invalid retention policy and preserves a concurrent valid rep
   await vi.waitFor(() => expect($('[data-period="30"]').textContent).toContain('設定中'))
   expect(await h.db.retention.get('local')).toEqual(valid)
   expect(h.overlays.toasts.at(-1)?.message).toContain('設定は変更していません')
+})
+
+describe('プライベートモード', () => {
+  it('keeps old installs off and refuses corrupt privacy flags without revealing settings', async () => {
+    const kv = memStore({ [SETTINGS_STORAGE_KEY]: '{}' })
+    expect((await loadSettings(kv)).privateMode).toBe(false)
+    await kv.set(SETTINGS_STORAGE_KEY, JSON.stringify({ privateMode: 'secret' }))
+    await expect(loadSettings(kv)).rejects.toBeInstanceOf(UnreadableSettings)
+    await kv.set(SETTINGS_STORAGE_KEY, JSON.stringify({ privateMode: true, debugLog: true }))
+    expect(await loadSettings(kv)).toMatchObject({ privateMode: true, debugLog: false })
+  })
+
+  it('serializes changes, clears diagnostics and holds starts until durable', async () => {
+    const h = await harness(configured({ debugLog: true }))
+    h.env.nav.selectTab('settings')
+    await settle()
+    const clear = vi.spyOn(h.controller, 'clearLog')
+    const set = h.kv.set.bind(h.kv)
+    let release!: () => void
+    vi.spyOn(h.kv, 'set').mockImplementationOnce(async (k, v) => {
+      await new Promise<void>((r) => {
+        release = r
+      })
+      return set(k, v)
+    })
+    const toggle = $('[data-field="privateMode"]')
+    await ion(toggle, 'ionChange', { checked: true })
+    expect(h.store.get().settings.privateMode).toBe(false)
+    expect(disabled(toggle)).toBe(true)
+    const other = h.env.store.update((s) => ({ ...s, appearance: 'dark' }))
+    await expect(h.controller.startSession({ modeId: 'conversation', mic: 'phone' })).rejects.toThrow(
+      REFUSAL.privacySaving,
+    )
+    release()
+    await other
+    await settle()
+    expect(clear).toHaveBeenCalledOnce()
+    expect(await loadSettings(h.kv)).toMatchObject({ privateMode: true, debugLog: false, appearance: 'dark' })
+    await h.controller.startSession({ modeId: 'conversation', mic: 'phone' })
+    expect(h.controller.getState().live?.persisted).toBe(false)
+    await ion(toggle, 'ionChange', { checked: false })
+    expect(h.store.get().settings.privateMode).toBe(true)
+    await h.controller.end()
+    await click($('[data-testid="nav-debug"]'))
+    expect(disabled($('[data-field="debugLog"]'))).toBe(true)
+    await ion($('[data-field="debugLog"]'), 'ionChange', { checked: true })
+    expect(h.store.get().settings.debugLog).toBe(false)
+  })
+
+  it.each([true, false])('rolls back a failed change from %s and allows retry', async (privateMode) => {
+    const h = await harness(configured({ privateMode }))
+    h.env.nav.selectTab('settings')
+    await settle()
+    vi.spyOn(h.kv, 'set').mockResolvedValueOnce(false)
+    const toggle = $('[data-field="privateMode"]') as HTMLIonToggleElement
+    toggle.checked = !privateMode
+    await ion(toggle, 'ionChange', { checked: !privateMode })
+    expect(toggle.checked).toBe(privateMode)
+    expect(h.overlays.toasts.at(-1)?.message).toContain(privateMode ? 'オンのまま' : 'オフのまま')
+    expect((await loadSettings(h.kv)).privateMode).toBe(privateMode)
+    await ion(toggle, 'ionChange', { checked: !privateMode })
+    expect(await loadSettings(h.kv)).toMatchObject({ privateMode: !privateMode, debugLog: false })
+  })
 })

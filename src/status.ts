@@ -71,6 +71,8 @@ export const STATUS_TEXT = {
   draftRefused: '下書き作成不可 スマホで確認',
   draftEdited: '編集済み スマホで作り直し',
   draftReady: '仮の下書き スマホで確認',
+  privateIdle: 'プライベート　保存しません',
+  privateLive: '● 認識中　保存しません',
   listening: '● 認識中',
   connecting: '… 認識に接続中',
   reconnecting: '… 認識 再接続中',
@@ -133,6 +135,7 @@ export const REFUSAL = {
   /** Main's mic close (after End / 動作チェック) never confirmed: capture may still be open. */
   micClose: 'マイクを閉じられていません（ホームの再試行で閉じてから開始してください）',
   /** データ削除 in progress (SPEC §11): no start may create a row it would erase. */
+  privacySaving: '保存設定を変更中です',
   deleting: 'データを削除中は開始できません',
 } as const
 
