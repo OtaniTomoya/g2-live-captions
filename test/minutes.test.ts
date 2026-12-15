@@ -160,11 +160,14 @@ describe('fold reply parsing (SPEC §18.2)', () => {
     expect(parseMinutes('["title",{"minutes":[]},')).toBeUndefined()
     expect(parseMinutes('["Use ] to close",{"minutes":[]},')).toBeUndefined()
   })
-  it.each(['json', ' json', '\tJSON'])('accepts one complete fenced object surrounded by prose (%s)', (tag) => {
-    const result = `Result:\n\`\`\`${tag}\n${FOLD}\n\`\`\`\nDone.`
-    expect(parseFold(result)).toEqual(parseFold(FOLD))
-    expect(parseMinutes(result)).toEqual(parseMinutes(FOLD))
-  })
+  it.each(['json', ' json', '\tJSON', 'jsonc', 'javascript'])(
+    'accepts one complete fenced object surrounded by prose (%s)',
+    (tag) => {
+      const result = `Result:\n\`\`\`${tag}\n${FOLD}\n\`\`\`\nDone.`
+      expect(parseFold(result)).toEqual(parseFold(FOLD))
+      expect(parseMinutes(result)).toEqual(parseMinutes(FOLD))
+    },
+  )
   it('keeps bracketed labels around a complete object without extracting a broken nested array', () => {
     const annotated = `[JSON]\n${FOLD}\n[1]`
     expect(parseFold(annotated)).toEqual(parseFold(FOLD))
@@ -284,6 +287,8 @@ describe('engine (SPEC §18.2)', () => {
     '[null,{"summary":"s","minutes":[]},',
     '["Use ] to close",{"summary":"s","minutes":[]},',
     '``` json\nplain unfinished',
+    '```jsonc\n{"summary":"unfinished',
+    '```jsonc\n// missing object\n```',
     '以下がJSONです：',
     '以下が結果です：\n```',
     'JSON：',

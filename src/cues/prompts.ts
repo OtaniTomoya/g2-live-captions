@@ -315,7 +315,7 @@ const MinuteWire = z.object({
 function withoutFence(raw: string): string {
   return raw
     .trim()
-    .replace(/^```(?:[ \t]*json)?\s*/i, '')
+    .replace(/^```(?:[ \t]*jsonc?)?\s*/i, '')
     .replace(/```$/, '')
     .trimEnd()
 }
@@ -337,7 +337,7 @@ function parseJsonObject(raw: string): unknown {
     let after = raw.slice(b + 1).trimStart()
     const fence = before.indexOf('```')
     if (fence >= 0) {
-      if (!/^```(?:[ \t]*json)?$/i.test(before.slice(fence))) return undefined
+      if (!/^```[ \t]*[\w.+-]*$/.test(before.slice(fence))) return undefined
       if (after.startsWith('```')) after = after.slice(3)
     }
     if (opensArray(before) || opensArray(after) || after.includes('{') || after.includes('```')) return undefined
@@ -367,7 +367,7 @@ export function parseFold(raw: string): { summary: string; minutes: ParsedMinute
   if (json === undefined) {
     // A preface may precede an empty fence, or the object may end just before the closing fence.
     const fence = raw.indexOf('```')
-    if (fence >= 0 && (!withoutFence(raw.slice(fence)) || /```[ \t]*json\b/i.test(raw))) return undefined
+    if (fence >= 0 && (!withoutFence(raw.slice(fence)) || /```[ \t]*jsonc?\b/i.test(raw))) return undefined
     if (/\bjson(?:です)?\s*[:：]$|\{\s*(?:"|$)|\[$/i.test(withoutFence(raw))) return undefined
   }
   const r = z.object({ summary: z.string() }).passthrough().safeParse(json)
