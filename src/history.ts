@@ -1,0 +1,271 @@
+import Dexie, { type EntityTable } from 'dexie'
+import { RECAP_MARK } from './cues/prompts'
+import type { AppDB, CueRow, MinuteRow, SegmentRow, SessionRow } from './db'
+
+type Source = Pick<
+  SessionRow,
+  'id' | 'modeId' | 'modeName' | 'title' | 'endedAt' | 'saveIncomplete' | 'endMinutesLimited'
+>
+export interface Passage {
+  source: Source
+  gaps: string
+  at: number
+  label: string
+  text: string
+  kind: 'speech' | 'metadata' | 'summary' | 'minute' | 'hint'
+  ids: number[]
+  inferred: boolean
+  score: number
+  before?: string
+  after?: string
+}
+
+const normalize = (s: string) =>
+  s
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/\s+/gu, ' ')
+    .replace(
+      /([\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}]) (?=[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}a-z0-9])/gu,
+      '$1',
+    )
+    .replace(/([a-z0-9]) (?=[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}])/gu, '$1')
+const summaryParts = (s: SessionRow) => s.state.summary.split(`\n${RECAP_MARK}\n`)
+
+const skip = new Set(
+  'の は を で に て た が と いつ です ます か だっ 何 どこ 誰 について 教え ください さん こと した する'.split(' '),
+)
+function matcher(query: string) {
+  const q = query.normalize('NFKC').toLowerCase().trim()
+  const phrase = normalize(q).replace(/[?。!]+$/u, '')
+  const identifiers = new Set((q.match(/[a-z0-9]+/gu) ?? []).filter((id) => /[a-z]/u.test(id) && /[0-9]/u.test(id)))
+  const terms = new Set<string>()
+  if (typeof Intl.Segmenter === 'function') {
+    let compound = ''
+    for (const part of new Intl.Segmenter('ja', { granularity: 'word' }).segment(q)) {
+      if (part.isWordLike && !skip.has(part.segment)) {
+        compound += part.segment
+        if (part.segment.length > 1) terms.add(part.segment)
+      } else {
+        if (compound) terms.add(compound)
+        compound = ''
+      }
+    }
+    if (compound) terms.add(compound)
+  }
+  const words = [...terms]
+  function includes(text: string, term: string) {
+    if (!term) return false
+    let index = text.indexOf(term)
+    while (index >= 0) {
+      const before = text[index - 1] ?? ''
+      const after = text[index + term.length] ?? ''
+      if (
+        !(/[a-z0-9]/u.test(before) && /^[a-z0-9]/u.test(term)) &&
+        !(/[a-z0-9]/u.test(after) && /[a-z0-9]$/u.test(term))
+      )
+        return true
+      index = text.indexOf(term, index + 1)
+    }
+    return false
+  }
+  function rank(text: string) {
+    if (includes(text, phrase)) return 1
+    if (!words.length) return 0
+    const matches = words.filter((w) => includes(text, w)).length
+    return (matches / words.length) * 0.95
+  }
+  return (value: string, speech = false) => {
+    const text = normalize(value)
+    const direct = rank(text)
+    if (!speech || !identifiers.size || direct > 0) return direct
+    // Preserve word boundaries. Only bridge two entire runs named by this query.
+    const raw = value.normalize('NFKC').toLowerCase()
+    let previous: RegExpExecArray | undefined
+    let joined = ''
+    let cursor = 0
+    for (const run of raw.matchAll(/[a-z0-9]+/gu)) {
+      if (previous && previous[0].length + run[0].length >= 3 && identifiers.has(previous[0] + run[0])) {
+        const end = previous.index + previous[0].length
+        if (/^(?:[ \t]+|[.,。、!?]?[ \t]*\n[ \t]*)$/u.test(raw.slice(end, run.index))) {
+          joined += raw.slice(cursor, end)
+          cursor = run.index
+          previous = undefined
+          continue
+        }
+      }
+      previous = run
+    }
+    if (!cursor) return direct
+    joined += raw.slice(cursor)
+    return rank(normalize(joined))
+  }
+}
+
+const batch = 128
+type Entry = SegmentRow | MinuteRow | CueRow
+async function* rows<T extends Entry>(table: EntityTable<T, 'id'>, sid: string, signal: AbortSignal) {
+  const range = () => table.where('[sessionId+at]').between([sid, Dexie.minKey], [sid, Dexie.maxKey])
+  const count = await range().count()
+  for (let i = 0; i < count; i += batch) {
+    signal.throwIfAborted()
+    const page = await range()
+      .offset(i)
+      .limit(Math.min(batch, count - i))
+      .toArray()
+    for (const row of page) {
+      if (row.id === undefined) throw new Error('missing source')
+      yield { ...row, id: row.id }
+    }
+  }
+}
+const speaker = { self: '自分', other: '相手', unknown: '話者不明' }
+function adjacent(a: SegmentRow, b: SegmentRow, s: SessionRow) {
+  return (
+    a.speaker !== 'unknown' &&
+    a.speaker === b.speaker &&
+    b.at - a.at <= 15000 &&
+    !s.saveIncomplete &&
+    (s.gaps.length < 100 || a.at > (s.gaps[0]?.to ?? Infinity)) &&
+    !s.gaps.some((g) => g.from <= b.at && g.to >= a.at)
+  )
+}
+
+export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
+  const hits: Passage[] = []
+  let incomplete = false
+  const trimmed = query.trim()
+  if (!trimmed || Array.from(trimmed).length > 500) throw new RangeError()
+  const score = matcher(trimmed)
+  const check = async () => {
+    signal.throwIfAborted()
+    if (await db.deletion.get('all')) throw new Error('deleting')
+    signal.throwIfAborted()
+  }
+  await check()
+  const last = await db.sessions.orderBy(':id').last()
+  let cursor: string | undefined
+  while (last && cursor !== last.id) {
+    await check()
+    const page: SessionRow[] = await db.sessions
+      .where(':id')
+      .between(cursor ?? '', last.id, cursor === undefined, true)
+      .limit(32)
+      .toArray()
+    if (!page.length) break
+    for (const s of page) {
+      signal.throwIfAborted()
+      cursor = s.id
+      if (s.gaps.length || s.saveIncomplete || s.endMinutesLimited) incomplete = true
+      const { id, modeId, modeName, title, endedAt, saveIncomplete, endMinutesLimited } = s
+      const source: Source = {
+        id,
+        modeId,
+        modeName,
+        endedAt,
+        ...(title ? { title } : {}),
+        ...(saveIncomplete ? { saveIncomplete } : {}),
+        ...(endMinutesLimited ? { endMinutesLimited } : {}),
+      }
+      const gapKey = s.gaps.length ? JSON.stringify(s.gaps) : ''
+      function add(
+        kind: Passage['kind'],
+        label: string,
+        at: number,
+        text: string,
+        ids: number[],
+        rank = score(text),
+        context: Pick<Passage, 'before' | 'after'> = {},
+      ) {
+        if (!rank) return
+        const inferred = kind === 'speech' && !score(text)
+        hits.push({ inferred, gaps: gapKey, source, kind, label, at, text, ids, score: rank, ...context })
+        hits.sort(
+          (a, b) =>
+            Number(a.inferred) - Number(b.inferred) ||
+            b.score - a.score ||
+            Number(b.kind === 'speech') - Number(a.kind === 'speech') ||
+            b.at - a.at,
+        )
+        if (hits.length > 50) hits.pop()
+      }
+      add(
+        'metadata',
+        '会話名・モード名',
+        s.startedAt,
+        [title, modeName].filter(Boolean).join(' ・ '),
+        [],
+        Math.max(score(title ?? ''), score(modeName)),
+      )
+      for (const [i, text] of summaryParts(s).entries())
+        add('summary', 'AIの要約（会話開始日時）', s.startedAt, text, [i])
+      type Final = SegmentRow & { id: number }
+      let before: Final | undefined
+      let previous: Final | undefined
+      let covered = false
+      function emit(row: Final, next?: Final) {
+        const rank = score(row.text, true)
+        const pair = next ? `${row.text}\n${next.text}` : ''
+        const combined = next ? score(pair, true) : 0
+        if (
+          next &&
+          combined &&
+          (score(pair)
+            ? combined > score(row.text) && combined > score(next.text)
+            : combined > rank && combined > score(next.text, true))
+        ) {
+          add('speech', speaker[row.speaker], row.at, pair, [row.id, next.id], combined)
+          covered = true
+          return
+        }
+        if (rank && !covered) {
+          add('speech', speaker[row.speaker], row.at, row.text, [row.id], rank, {
+            ...(before ? { before: before.text } : {}),
+            ...(next ? { after: next.text } : {}),
+          })
+        }
+        covered = false
+      }
+      for await (const row of rows(db.segments, id, signal)) {
+        const linked = previous && adjacent(previous, row, s)
+        if (previous) emit(previous, linked ? row : undefined)
+        before = linked ? previous : undefined
+        previous = row
+      }
+      if (previous) emit(previous)
+      for await (const m of rows(db.minutes, id, signal))
+        add('minute', 'AIの議事録', m.at, [m.text, m.answer].filter(Boolean).join('\n'), [m.id])
+      for await (const c of rows(db.cues, id, signal))
+        add(
+          'hint',
+          `AI生成 ・ ${c.label}`,
+          c.at,
+          [c.trigger, c.text].filter(Boolean).join('\n'),
+          [c.id],
+          Math.max(score(c.label), score(c.trigger), score(c.text)),
+        )
+    }
+  }
+  await check()
+  return { hits, incomplete }
+}
+
+// Stored transcript, cue and minute rows are append-only until their session is deleted.
+// Watch just returned sessions, not another scan on every live checkpoint.
+export async function currentSources(db: AppDB, hits: Passage[]) {
+  if (await db.deletion.get('all')) return null
+  const ids = [...new Set(hits.map((h) => h.source.id))]
+  const sessions = await db.sessions.bulkGet(ids)
+  return hits.filter((h) => {
+    const s = sessions[ids.indexOf(h.source.id)]
+    return (
+      s &&
+      (s.gaps.length ? JSON.stringify(s.gaps) : '') === h.gaps &&
+      s.title === h.source.title &&
+      s.endedAt === h.source.endedAt &&
+      !!s.saveIncomplete === !!h.source.saveIncomplete &&
+      !!s.endMinutesLimited === !!h.source.endMinutesLimited &&
+      (h.kind !== 'summary' || summaryParts(s)[h.ids[0] ?? -1] === h.text)
+    )
+  })
+}

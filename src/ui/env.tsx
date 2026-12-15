@@ -24,6 +24,8 @@ export interface Overlays {
 export type Tab = 'home' | 'translate' | 'sessions' | 'settings'
 
 export interface Nav {
+  current(): Tab
+  subscribe(fn: () => void): () => void
   push(page: VNode): void
   /** With a page, close only that page if it is still on top of its own tab. */
   pop(page?: Element | null): void

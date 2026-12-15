@@ -1,0 +1,384 @@
+// @vitest-environment happy-dom
+import 'fake-indexeddb/auto'
+import Dexie from 'dexie'
+import { describe, expect, it, vi } from 'vitest'
+import { currentSources, lookup } from '../src/history'
+import { session } from './helpers/lifecycle'
+import { $, click, harness, input, settle, top } from './helpers/ui'
+
+async function corpus() {
+  const h = await harness()
+  const { db } = h
+  const b = session('B')
+  await db.sessions.bulkAdd([
+    { ...session('A'), endedAt: 5000 },
+    { ...b, modeId: 'removed', modeName: '雑談', state: { ...b.state, prepNote: '準備専用', summary: '天体観測' } },
+    session('C'),
+    { ...session('D'), title: '白雲展の原稿' },
+  ])
+  await db.segments.bulkAdd([
+    { sessionId: 'A', at: 100, text: '青空展の原稿は火曜日までです', speaker: 'other' },
+    { sessionId: 'B', at: 200, text: '青 空 展の原稿の締め切りは', speaker: 'other' },
+    { sessionId: 'B', at: 210, text: '火曜から木曜に変更です', speaker: 'other' },
+    { sessionId: 'C', at: 300, text: '星空展の原稿は火曜のままです', speaker: 'unknown' },
+    { sessionId: 'missing', at: 345, text: '孤立行', speaker: 'self' },
+  ])
+  await db.cues.add({
+    sessionId: 'C',
+    at: 400,
+    label: '回答',
+    kind: 'action',
+    text: '青空展は金曜かもしれません',
+    trigger: '展示日',
+    quiet: true,
+  })
+  await db.minutes.add({ sessionId: 'A', at: 155, kind: 'qa', text: '会場は？', answer: 'ＡＢＣホール' })
+  return { ...h, find: (q: string) => lookup(db, q, new AbortController().signal).then((r) => r.hits) }
+}
+describe('retained sources', () => {
+  it('finds a correction across modes and split finals ahead of a similarly named project and AI', async () => {
+    const { find, db } = await corpus()
+    const hits = await find('青空展の原稿の締め切りは？')
+    expect(hits[0]).toMatchObject({ source: { id: 'B' }, label: '相手', after: expect.stringContaining('木曜') })
+    expect((await find('青空展')).map((h) => h.source.id)).toEqual(['B', 'A', 'C'])
+    expect((await find('星空展')).map((h) => h.source.id)).toEqual(['C'])
+    expect((await find('白雲展'))[0]?.kind).toBe('metadata')
+    expect((await find('天体観測'))[0]?.kind).toBe('summary')
+    expect((await find('abcホール'))[0]?.kind).toBe('minute')
+    expect((await find('展示日'))[0]?.kind).toBe('hint')
+    expect(await find('準備専用')).toEqual([])
+    expect(await find('孤立行')).toEqual([])
+    await db.sessions.delete('B')
+    expect((await currentSources(db, hits))?.length ?? 0).toBeLessThan(hits.length)
+    expect((await find('青空展'))[0]?.source.id).toBe('A')
+    expect(await db.usage.count()).toBe(0)
+  })
+  it('never joins across gaps or speakers and invalidates on pending deletion', async () => {
+    const { find, db } = await corpus()
+    await db.sessions.update('B', { gaps: [{ from: 202, to: 209 }] })
+    expect((await find('青空展'))[0]?.ids).toHaveLength(1)
+    expect((await find('青空展'))[0]?.after).toBeUndefined()
+    await db.sessions.update('B', { gaps: [] })
+    await db.segments.update(3, { speaker: 'self' })
+    const hits = await find('青空展')
+    expect(hits[0]?.ids).toHaveLength(1)
+    expect(hits[0]?.after).toBeUndefined()
+    await db.deletion.add({ scope: 'all', id: 'pending' })
+    expect((await currentSources(db, hits))?.length ?? 0).toBeLessThan(hits.length)
+    await expect(find('青空展')).rejects.toThrow()
+  })
+  it('searches beyond the first page and limits displayed matches', async () => {
+    const { find, db } = await corpus()
+    await db.segments.bulkAdd(
+      Array.from({ length: 260 }, (_, i) => ({
+        sessionId: 'C',
+        speaker: 'self' as const,
+        at: 500 + i,
+        text: i === 259 ? '固有語' : '共通文',
+      })),
+    )
+    expect((await find('固有語'))[0]?.at).toBe(759)
+    expect(await find('共通文')).toHaveLength(50)
+    await expect(lookup(db, '共通文', AbortSignal.abort())).rejects.toThrow()
+  })
+})
+async function enter() {
+  const h = await corpus()
+  h.env.nav.selectTab('sessions')
+  await settle()
+  await click($('[data-testid=history-open]'))
+  await input($('[data-testid=history-query]'), '青空展')
+  return h
+}
+it('searches only on submit, marks AI, and discards visible results when the source is removed', async () => {
+  const { db } = await enter()
+  expect(top().textContent).not.toContain('木曜')
+  await click($('[data-testid=history-submit]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('木曜'))
+  expect(top().textContent).toContain('AI生成')
+  expect(top().textContent).toContain('直後の発言')
+  await db.sessions.delete('B')
+  await vi.waitFor(() => expect(top().textContent).toContain('記録が変更'))
+  expect(top().textContent).not.toContain('木曜')
+  await click($('[data-testid=history-submit]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('火曜日'))
+  expect(top().textContent).not.toContain('木曜')
+  await input($('[data-testid=history-query]'), '別の語')
+  expect(top().textContent).not.toContain('火曜日')
+})
+it('reports failed reads and recovers on explicit retry', async () => {
+  const { db } = await enter()
+  vi.spyOn(db.deletion, 'get').mockRejectedValueOnce(new Error('internal'))
+  await click($('[data-testid=history-submit]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('読み込めません'))
+  expect(top().textContent).not.toContain('internal')
+  await click($('[data-testid=history-submit]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('木曜'))
+  window.dispatchEvent(new Event('pagehide'))
+  await settle()
+  expect(top().textContent).not.toContain('木曜')
+})
+
+it('compares first-source retrieval against normalized literal search on separate fictional records', async () => {
+  const { db } = await harness()
+  const records = [
+    '梅の里の予約は六月です',
+    '桜の里の予約は七月です',
+    '海風祭の会場は北館です',
+    '山風祭の会場は南館です',
+    '新緑工房の納品は金曜です',
+    '新緑工房の納品は月曜に延期します',
+  ]
+  const examples = [
+    ['梅の里の予約はいつ？', 0],
+    ['桜の里', 1],
+    ['海風祭 会場', 2],
+    ['山風祭の会場はどこ？', 3],
+    ['新緑工房の納品', 5],
+    ['新緑工房 延期', 5],
+  ] as const
+  await db.sessions.bulkAdd(records.map((_, i) => session(String(i))))
+  await db.segments.bulkAdd(records.map((text, i) => ({ text, sessionId: String(i), at: i, speaker: 'self' as const })))
+  const normalize = (s: string) => s.normalize('NFKC').replace(/\s+/gu, '')
+  const literal = examples.filter(
+    ([q, expected]) =>
+      records
+        .slice()
+        .reverse()
+        .find((text) => normalize(text).includes(normalize(q))) === records[expected],
+  )
+  expect(literal).toHaveLength(2)
+  for (const [q, expected] of examples) {
+    const { hits } = await lookup(db, q, new AbortController().signal)
+    expect(hits[0]?.source.id, q).toBe(String(expected))
+  }
+})
+
+it('ranks previously unseen fictional sources first across independent topics', async () => {
+  const { db } = await harness()
+  const examples = [
+    ['北町図書館 返却', '北町図書館の返却期限は明日です', '南町図書館の返却期限です'],
+    ['虹色バスの発車はいつ？', '虹色バスは八時に発車します', '青色バスの発車は九時です'],
+    ['みかん農園', 'みかん農園の発送日', 'りんご農園の発送日'],
+    ['研究会の資料は誰？', '研究会で使う資料は佐藤さん担当', '読書会の資料は山田さん担当'],
+    ['春の音楽会 会場', '春の音楽会の会場は講堂', '秋の音楽会の会場は体育館'],
+    ['ＡＢ１２の納入先', 'AB12の納入先は本社', 'AB13の納入先は支社'],
+    ['カモメ便 集荷', 'カモメ便は午後に集荷', 'ツバメ便は午前に集荷'],
+    ['森田さん 出張', '森田さんの出張は今週', '森本さんの出張は来週'],
+  ] as const
+  const records = examples.flatMap(([, yes, no]) => [yes, no])
+  await db.sessions.bulkAdd(records.map((_, i) => session(String(i))))
+  await db.segments.bulkAdd(
+    records.map((text, i) => ({ text, sessionId: String(i), at: i, speaker: 'other' as const })),
+  )
+  const failures = []
+  for (const [q, expected] of examples) {
+    const { hits } = await lookup(db, q, new AbortController().signal)
+    if (hits[0]?.text !== expected) failures.push([q, hits[0]?.text])
+  }
+  expect(failures).toEqual([])
+})
+
+it('keeps single-letter names and separates Latin identifiers and internal summary boundaries', async () => {
+  const { find, db } = await corpus()
+  await db.segments.bulkAdd([
+    { sessionId: 'A', at: 300, speaker: 'self', text: '森さん、A 案の納期は12日' },
+    { sessionId: 'C', at: 500, speaker: 'self', text: '林さん、BA 案の納期は22日' },
+  ])
+  for (const q of ['森 納期', 'A 納期']) expect((await find(q))[0]?.source.id).toBe('A')
+  expect(await find('2日')).toEqual([])
+  await db.sessions.update('B', { 'state.summary': '灯台\n-- last recap --\n風車' })
+  expect(await find('recap')).toEqual([])
+  const hits = await find('風車')
+  expect(hits[0]?.text).toBe('風車')
+  expect(await currentSources(db, hits)).toEqual(hits)
+  await db.sessions.update('B', { 'state.summary': '新しい文' })
+  expect((await currentSources(db, hits))?.length ?? 0).toBeLessThan(hits.length)
+})
+it('keeps preceding context, respects unknown speakers and matches across a batch boundary', async () => {
+  const { db, find } = await corpus()
+  expect((await find('木曜'))[0]?.before).toContain('原稿')
+  await db.segments.bulkAdd(
+    Array.from({ length: 129 }, (_, i) => ({
+      sessionId: 'D',
+      speaker: 'self' as const,
+      at: i,
+      text: i === 127 ? '銀河' : i === 128 ? '劇場' : 'その他',
+    })),
+  )
+  expect((await find('銀河劇場'))[0]?.ids).toHaveLength(2)
+  await db.segments.add({ sessionId: 'C', at: 310, speaker: 'unknown', text: '隣の発言' })
+  expect((await find('星空展'))[0]).toMatchObject({ label: '話者不明' })
+  expect((await find('星空展'))[0]?.after).toBeUndefined()
+})
+it.each(['tab', 'edit', 'hidden'])('aborts an outstanding read on %s and ignores its late completion', async (why) => {
+  const { env, db } = await enter()
+  let finish = () => {}
+  vi.spyOn(db.deletion, 'get').mockImplementationOnce(
+    () =>
+      new Dexie.Promise<undefined>((resolve) => {
+        finish = () => resolve(undefined)
+      }),
+  )
+  const scan = vi.spyOn(db.sessions, 'orderBy')
+  await click($('[data-testid=history-submit]'))
+  expect(top().textContent).toContain('検索しています')
+  if (why === 'tab') {
+    env.nav.selectTab('home')
+    env.nav.selectTab('sessions')
+  } else if (why === 'edit') await input($('[data-testid=history-query]'), '新しい検索')
+  else {
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+    document.dispatchEvent(new Event('visibilitychange'))
+    hidden.mockRestore()
+  }
+  finish()
+  await settle()
+  expect(scan).not.toHaveBeenCalled()
+  expect(top().textContent).not.toContain('検索しています')
+  expect(top().textContent).not.toContain('木曜')
+})
+it('invalidates results on a pending reset, never presents an empty hit list on failure', async () => {
+  const { db } = await enter()
+  await click($('[data-testid=history-submit]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('木曜'))
+  await db.deletion.put({ scope: 'all', id: 'reset' })
+  await vi.waitFor(() => expect(top().textContent).not.toContain('木曜'))
+  await click($('[data-testid=history-submit]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('読み込めません'))
+  expect(top().textContent).not.toContain('一致する記録はありません')
+})
+it('finds individual nouns, discriminates promises and avoids English false matches', async () => {
+  const { find, db } = await corpus()
+  await db.segments.bulkAdd(
+    ['鍵は玄関の棚に置いた', '田中さんに送ると約束した', '田中さんと話したことがある', 'great eagle'].map(
+      (text, i) => ({ sessionId: 'A', at: 30000 * i, speaker: 'self' as const, text }),
+    ),
+  )
+  expect((await find('鍵はどこ？'))[0]?.text).toContain('玄関')
+  expect((await find('田中さんに約束したこと'))[0]?.text).toContain('送る')
+  expect(await find('tea')).toEqual([])
+  await db.modes.update('conversation', { noSave: true })
+  const spy = vi.spyOn(Intl, 'Segmenter', 'get').mockReturnValue(undefined as never)
+  try {
+    expect((await find('玄関'))[0]?.source.id).toBe('A')
+  } finally {
+    spy.mockRestore()
+  }
+})
+it('keeps an original visible when a running summary changes and opens its finished session', async () => {
+  const { db } = await enter()
+  await db.sessions.update('C', {
+    'state.summary': '青空展の要約',
+    gaps: [{ from: 301, to: 320 }],
+    endMinutesLimited: true,
+  })
+  const field = $('[data-testid=history-query]')
+  field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true }))
+  await settle()
+  expect(top().textContent).not.toContain('木曜')
+  await click($('[data-testid=history-submit]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('青空展の要約'))
+  expect(top().textContent).toContain('録音の中断')
+  expect(top().textContent).toContain('議事録に抜け')
+  await db.sessions.update('C', { 'state.summary': '更新済み' })
+  await vi.waitFor(() => expect(top().textContent).not.toContain('青空展の要約'))
+  expect(top().textContent).toContain('火曜日')
+  const hit = Array.from($('[data-testid=history-results]').querySelectorAll('ion-item')).find((item) =>
+    item.textContent?.includes('火曜日'),
+  )
+  if (!hit) throw new Error('missing source')
+  await click(hit)
+  await vi.waitFor(() => expect($('[data-testid=detail-transcript]').textContent).toContain('火曜日'))
+})
+it('keeps a joined match only once when both halves scored separately', async () => {
+  const { find, db } = await corpus()
+  await db.segments.bulkAdd([
+    { sessionId: 'D', at: 1, speaker: 'self', text: '海辺の町で' },
+    { sessionId: 'D', at: 2, speaker: 'self', text: '陶芸教室を開く' },
+  ])
+  const hits = await find('海辺 陶芸教室')
+  expect(hits).toHaveLength(1)
+  expect(hits[0]?.ids).toHaveLength(2)
+})
+it('finds a split alphanumeric reference without matching a substring in a different reference', async () => {
+  const { find, db } = await corpus()
+  await db.segments.bulkAdd([
+    { sessionId: 'D', at: 1, speaker: 'self', text: '案件番号はＡＢ' },
+    { sessionId: 'D', at: 2, speaker: 'self', text: '12です' },
+    { sessionId: 'A', at: 1000, speaker: 'self', text: '案件番号はAB123です' },
+  ])
+  const hits = await find('AB12')
+  expect(hits.map((h) => h.source.id)).toEqual(['D'])
+  expect(hits[0]?.ids).toHaveLength(2)
+})
+it('does not promote separate numeric statements into a date', async () => {
+  const { find, db } = await corpus()
+  await db.segments.bulkAdd([
+    { sessionId: 'D', at: 1001, speaker: 'self', text: '候補は1' },
+    { sessionId: 'D', at: 1002, speaker: 'self', text: '2日に決定です' },
+    { sessionId: 'A', at: 1000, speaker: 'self', text: '開催は12日' },
+  ])
+  expect((await find('12日')).map((h) => h.source.id)).toEqual(['A'])
+})
+it('normalizes mixed-script spaces and invalidates when gap history rolls over', async () => {
+  const { find, db } = await corpus()
+  const gaps = Array.from({ length: 100 }, (_, from) => ({ from, to: from + 1 }))
+  await db.sessions.update('D', { gaps })
+  await db.segments.add({ sessionId: 'D', speaker: 'self', at: 900, text: 'Ａ 案、会議 Ｂ、時々 会う、〇 〇、㐀 町' })
+  for (const q of ['A案', '会議B', '時々会う', '〇〇', '㐀町']) expect((await find(q))[0]?.source.id, q).toBe('D')
+  const hits = await find('Ａ案')
+  await db.sessions.update('D', { gaps: [...gaps.slice(1), { from: 910, to: 920 }] })
+  expect(await currentSources(db, hits)).toEqual([])
+})
+it('returns the unchanged source even when normalization changes its length', async () => {
+  const { find, db } = await corpus()
+  const text = 'ｶﾞｲﾄﾞ ABC123'
+  await db.segments.add({ sessionId: 'D', speaker: 'self', at: 1, text })
+  for (const q of ['abc123', 'ＡＢＣ１２３']) expect((await find(q))[0]?.text).toBe(text)
+})
+it('ranks literal IDs ahead of punctuated finals and spaced IDs, retaining exact source text', async () => {
+  const { db, find } = await corpus()
+  await db.segments.bulkAdd([
+    { sessionId: 'A', at: 1, speaker: 'self', text: 'AB12' },
+    { sessionId: 'D', at: 500, speaker: 'self', text: '案件番号はＡＢ。' },
+    { sessionId: 'D', at: 501, speaker: 'self', text: ' 12です' },
+    { sessionId: 'B', at: 800, speaker: 'self', text: '案件番号はAB 12です' },
+    { sessionId: 'C', at: 900, speaker: 'self', text: 'AB 123、XAB 12、3 4日' },
+  ])
+  const hits = await find('AB12')
+  expect(hits.map((h) => h.source.id)).toEqual(['A', 'B', 'D'])
+  expect(hits[2]?.text).toBe('案件番号はＡＢ。\n 12です')
+  expect((await find('34日')).map((h) => h.source.id)).not.toContain('C')
+})
+it('avoids linking finals before a full gap log but still searches both sides', async () => {
+  const { db, find } = await corpus()
+  await db.sessions.update('D', { gaps: Array.from({ length: 100 }, (_, i) => ({ from: 100 + i, to: 101 + i })) })
+  await db.segments.bulkAdd(
+    ['AB、', '12です', 'AB、', '12です'].map((text, i) => ({
+      sessionId: 'D',
+      at: [1, 2, 300, 301][i] ?? 0,
+      speaker: 'self' as const,
+      text,
+    })),
+  )
+  expect((await find('AB12')).map((h) => h.at)).toEqual([300])
+  expect((await find('AB')).map((h) => h.at)).toContain(1)
+})
+it('puts inferred identifiers below direct partial matches and labels the inference', async () => {
+  const { db, find } = await enter()
+  await db.segments.bulkAdd([
+    { sessionId: 'A', at: 100000, speaker: 'self', text: '納期を出しました' },
+    { sessionId: 'D', at: 200000, speaker: 'self', text: 'ビタミンB 2回分、AB1 2人' },
+    { sessionId: 'C', at: 300000, speaker: 'self', text: 'B2の資料、AB12' },
+  ])
+  expect((await find('B2')).map((h) => h.source.id)).toEqual(['C'])
+  const hits = await find('AB12 納期')
+  expect(hits.map((h) => h.source.id)).toEqual(['C', 'A', 'D'])
+  await input($('[data-testid=history-query]'), 'AB12')
+  await click($('[data-testid=history-submit]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('ビタミンB'))
+  const items = Array.from($('[data-testid=history-results]').querySelectorAll('ion-item'))
+  expect(items[0]?.textContent).not.toContain('推定')
+  expect(items[1]?.textContent).toContain('推定')
+})

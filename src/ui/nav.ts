@@ -24,9 +24,7 @@ export interface TabNav extends Nav {
   reset(): void
   attach(tab: Tab, el: HTMLElement, root: VNode): void
   attachTabs(el: HTMLElement): void
-  current(): Tab
   onTabChange(tab: Tab): void
-  subscribe(fn: () => void): () => void
 }
 
 export function createTabNav(getEnv: () => Env): TabNav {
