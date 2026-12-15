@@ -65,6 +65,16 @@ export function TranslatePage() {
           </div>
         ) : null}
       </div>
+      {state.stoppedByProvider ? (
+        <WarnCard>
+          <span data-testid="tr-blocked">
+            {state.stoppedByProvider === 'auth'
+              ? '翻訳用AIのキーとモデルの利用権限を確認してください。'
+              : '翻訳用AIのサービスで利用枠や残高を確認してください。'}
+            原文の表示は続きます。設定を変えずに試すには「翻訳を停止」を押して、もう一度開始してください。
+          </span>
+        </WarnCard>
+      ) : null}
       {state.closeError ? (
         <WarnCard
           action={

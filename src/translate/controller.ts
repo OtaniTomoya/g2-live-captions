@@ -2,7 +2,9 @@ import type { EvenHubEvent } from '@evenrealities/even_hub_sdk'
 import { AudioInput, bridgeMic, type MicBridge, type MicState, micStatusLine } from '../audio/input'
 import {
   activeStt,
+  credentialFor,
   type LlmRecord,
+  llmForUse,
   type MicSource,
   type Settings,
   type SttRecord,
@@ -78,6 +80,7 @@ export interface TranslateState {
   readonly statusLine: string
   readonly statusSeverity: Severity | null
   readonly sttError: boolean
+  readonly stoppedByProvider: 'auth' | 'quota' | null
   readonly todayCalls: number | null | undefined
 }
 
@@ -105,6 +108,16 @@ function sttKey(r: SttRecord | undefined): string {
   return r ? JSON.stringify([r.id, r.endpoint, r.model]) : ''
 }
 
+function sameTarget(a: LlmRecord | undefined, b: LlmRecord | undefined): boolean {
+  if (!a || !b) return a === b
+  return (
+    a.model === b.model &&
+    a.apiStyle === b.apiStyle &&
+    a.endpoint.baseUrl === b.endpoint.baseUrl &&
+    credentialFor(a.endpoint) === credentialFor(b.endpoint)
+  )
+}
+
 export class TranslateController implements AppController {
   private readonly listeners = new Set<() => void>()
   private board: StatusBoard = {}
@@ -128,8 +141,11 @@ export class TranslateController implements AppController {
   private idleTimer: ReturnType<typeof setTimeout> | null = null
   private reserveChain: Promise<unknown> = Promise.resolve()
   private readonly units = new UnitBuilder()
+  /** Only a boundary for the latest eligible final can flush pending speech. */
+  private acceptEndAfter = Infinity
   private readonly transport: LlmTransport
   private readonly engine: TranslationEngine
+  private target: LlmRecord | undefined
   private readonly renderer: GlassesRenderer | null
   private readonly audio: AudioInput | null
   private readonly unsubs: (() => void)[] = []
@@ -149,6 +165,10 @@ export class TranslateController implements AppController {
     this.engine = new TranslationEngine({
       transport,
       reserveCall: (signal) => this.reserveCall(signal, transport),
+      takePending: () => {
+        this.clearIdle()
+        return this.units.flush()
+      },
       maxTokens: () => d.getSettings().caps.actionMaxTokens,
       onChange: () => this.changed(),
       onStatus: (s) => this.setStatus('llm', s),
@@ -225,6 +245,7 @@ export class TranslateController implements AppController {
       statusLine: picked?.status.text ?? '',
       statusSeverity: picked?.status.severity ?? null,
       sttError: this.board.stt?.severity === 'error',
+      stoppedByProvider: this.running ? this.engine.stoppedByProvider : null,
       todayCalls: this.todayCalls,
     }
   }
@@ -302,6 +323,7 @@ export class TranslateController implements AppController {
     this.engine.reset()
     this.units.reset()
     this.partial = ''
+    this.target = llmForUse(settings, 'translate')
     this.running = true
     this.mic = from === 'glasses' ? 'glasses' : settings.mic
     this.settingsMic = settings.mic
@@ -352,6 +374,7 @@ export class TranslateController implements AppController {
       return
     }
     this.running = false
+    this.target = undefined
     this.busy = true
     this.awaitingPage = false
     this.clearIdle()
@@ -417,6 +440,7 @@ export class TranslateController implements AppController {
    */
   recover(): Promise<void> {
     this.usage.refreshIfNeeded()
+    if (this.running) this.engine.refreshPause()
     this.recovering ??= this.recoverMic().finally(() => {
       this.recovering = null
     })
@@ -459,6 +483,7 @@ export class TranslateController implements AppController {
     const opening = this.speech.start((emit) =>
       this.sttFactory(translationSttRecord(record), emit, {
         languageHints: TRANSLATE_HINTS,
+        preferWordStart: true,
       }),
     )
     if (replacing) {
@@ -475,13 +500,21 @@ export class TranslateController implements AppController {
         this.partial = e.text
         this.changed()
         return
-      case 'final':
+      case 'final': {
         this.partial = ''
-        this.emitUnits(this.units.final(e.text, e.language, this.now()))
+        const at = this.now()
+        const skipped = this.engine.skipReason(e.startMs, at)
+        this.acceptEndAfter = skipped ? Infinity : e.startMs
+        const units = skipped
+          ? this.units.isolatedFinal(e.text, e.language, at, e.startMs)
+          : this.units.final(e.text, e.language, at, e.startMs)
+        for (const unit of units) this.engine.enqueue(unit, at)
         this.armIdle()
         this.changed()
         return
+      }
       case 'utteranceEnd':
+        if (e.at <= this.acceptEndAfter) return
         this.emitUnits(this.units.utteranceEnd())
         this.armIdle()
         this.changed()
@@ -545,6 +578,10 @@ export class TranslateController implements AppController {
       await this.stop()
       return
     }
+    const target = llmForUse(s, 'translate')
+    const changed = !sameTarget(this.target, target)
+    this.target = target
+    if (changed) this.engine.targetChanged()
     await Promise.all([
       // Mic chosen on any screen (e.g. 設定 → 音声認識) moves the running capture (SPEC §16.1).
       micChanged && s.mic !== this.mic ? this.setMic(s.mic) : undefined,

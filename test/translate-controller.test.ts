@@ -13,9 +13,12 @@ import { AppDB, localDay, usageOn } from '../src/db'
 import { CONTAINER_ID } from '../src/glasses/layout'
 import { LENS_TEXT } from '../src/glasses/strings'
 import { LLM_FAILURE_MESSAGE, LLM_TEST_OK, testLlmConnection } from '../src/llm/check'
+import { LlmError } from '../src/llm/client'
 import { STATUS_TEXT } from '../src/status'
 import type { testSttConnection } from '../src/stt/deepgram'
 import { START_ERROR, TRANSLATE_HINTS, TranslateController, translationSttRecord } from '../src/translate/controller'
+import { PAIR_NOTE } from '../src/translate/engine'
+import { translationUser } from '../src/translate/prompt'
 import { FakeStt, fakeBridge, StubTransport } from './helpers/translate'
 import { configured, FAKE_LLM_KEY, ownUseRecord } from './helpers/ui'
 
@@ -55,7 +58,7 @@ function setup(
     ...(o.now ? { now: o.now } : {}),
     ...(o.resumeCheckMs !== undefined ? { resumeCheckMs: o.resumeCheckMs } : {}),
     sttFactory: (record, emit, tuning) => {
-      const s = new FakeStt(record, emit, tuning)
+      const s = new FakeStt(record, emit, tuning, o.now)
       stts.push(s)
       return s
     },
@@ -74,6 +77,7 @@ describe('TranslateController', () => {
     expect(fb.pages[0]).toBe('create')
     expect(stt().record.languageMode).toBe('multi')
     expect(stt().tuning.languageHints).toEqual(TRANSLATE_HINTS)
+    expect(stt().tuning.preferWordStart).toBe(true)
     expect(stt().started).toBe(1)
     expect(fb.audio.at(-1)).toMatchObject({ open: true })
     expect(c.getTranslateState()).toMatchObject({ running: true, busy: false, mic: 'phone' })
@@ -334,6 +338,385 @@ describe('TranslateController', () => {
     await settle()
     expect(c.getTranslateState().todayCalls).toBe(0)
     await c.dispose()
+  })
+
+  it('keeps recognizing after 401 without spending calls until the translation key changes', async () => {
+    const s = ownUseRecord(configured(), 'translate')
+    const { c, stt, db, setSettings, transport } = setup({ settings: s, resumeCheckMs: 1 })
+    const writes = vi.spyOn(db.usage, 'put')
+    try {
+      await c.start()
+      transport.reply = () => new LlmError('auth', 401)
+      stt().final('Rejected.', 'en')
+      stt().final('Also pending', 'en')
+      await settle()
+      expect(c.getTranslateState()).toMatchObject({
+        running: true,
+        statusLine: STATUS_TEXT.llmAuthTranslate,
+        pendingSource: '',
+      })
+      transport.reply = () => '新しい訳'
+      const other = structuredClone(s)
+      other.llmProviders[0]!.model = 'unrelated'
+      other.sttProviders[0]!.model = 'nova-3-general'
+      setSettings(other)
+      await settle()
+      await c.recover()
+      stt().final('Private', 'en')
+      await settle()
+      expect(c.getTranslateState().pairs.at(-1)).toMatchObject({ source: 'Private', note: PAIR_NOTE.auth })
+      expect(c.getTranslateState().todayCalls).toBe(1)
+      expect(writes).toHaveBeenCalledTimes(1)
+      const llmProviders = other.llmProviders.map((r) =>
+        r.id === other.llmUse.translate.recordId ? editRecordEndpoint(r, r.endpoint.baseUrl, 'replacement-test') : r,
+      )
+      setSettings({ ...other, llmProviders })
+      stt().final('New speech.', 'en')
+      await settle()
+      expect(transport.calls).toHaveLength(2)
+      expect(transport.calls[1]?.user).toBe(translationUser('New speech.', []))
+      expect(c.getTranslateState().todayCalls).toBe(2)
+      expect(c.getTranslateState().pairs.at(-1)?.translation).toBe('新しい訳')
+    } finally {
+      await c.dispose()
+    }
+  })
+
+  it('does not flush words from a 429 pause across the deadline', async () => {
+    let now = 5_000
+    const { c, stt, db, transport } = setup({ now: () => now })
+    try {
+      await c.start()
+      transport.reply = () => new LlmError('rateLimit', 429)
+      stt().final('First.', 'en')
+      await settle()
+      now += 29_999
+      stt().final('Pending fragment', 'en')
+      expect(c.getTranslateState()).toMatchObject({ statusLine: STATUS_TEXT.llmRateTranslate, pendingSource: '' })
+      expect(c.getTranslateState().pairs.at(-1)?.source).toBe('Pending fragment')
+      now++
+      transport.reply = () => '新しい訳'
+      stt().final('After.', 'en')
+      await settle()
+      expect(transport.calls[1]?.user).toBe(translationUser('After.', []))
+      expect((await usageOn(db, now)).llmCalls).toBe(2)
+    } finally {
+      await c.dispose()
+    }
+  })
+
+  it.each(['rateLimit', 'changed'] as const)(
+    'keeps late speech that started before the %s boundary out of new speech and context',
+    async (reason) => {
+      let now = 50_000
+      const s = configured()
+      const { c, stt, setSettings, transport } = setup({ settings: s, now: () => now, resumeCheckMs: 1 })
+      try {
+        await c.start()
+        transport.reply = () => new LlmError(reason === 'changed' ? 'auth' : 'rateLimit')
+        stt().final('First.', 'en')
+        await settle()
+        now += 29_000
+        const old = { speaker: 'other', startMs: now, endMs: now + 500, language: 'en' } as const
+        stt().emit({ ...old, type: 'partial', text: 'Late' })
+        now += 1000
+        if (reason === 'changed') {
+          setSettings({ ...s, llmUse: { ...s.llmUse, translate: { ...s.llmUse.translate, model: 'new' } } })
+        }
+        const boundary = now
+        now += 2000
+        transport.reply = () => '新しい訳'
+        stt().emit({ ...old, type: 'final', text: 'Late.' })
+        stt().emit({ ...old, startMs: boundary, endMs: boundary + 400, type: 'final', text: 'New' })
+        stt().emit({ ...old, endMs: now, type: 'final', text: 'Spanning the change' })
+        expect(c.getTranslateState().pendingSource).toBe('New')
+        expect(
+          c
+            .getTranslateState()
+            .pairs.slice(1)
+            .map((p) => p.note),
+        ).toEqual([PAIR_NOTE[reason], PAIR_NOTE[reason]])
+        stt().emit({ ...old, startMs: now, endMs: now, type: 'final', text: 'speech.' })
+        await settle()
+        stt().emit({ ...old, startMs: now, endMs: now, type: 'final', text: 'Next.' })
+        await settle()
+        expect(transport.calls.slice(1).map((call) => call.user)).toEqual([
+          translationUser('New speech.', []),
+          translationUser('Next.', ['New speech.']),
+        ])
+        expect(c.getTranslateState().todayCalls).toBe(3)
+      } finally {
+        await c.dispose()
+      }
+    },
+  )
+
+  it('clears the expired 429 status on foreground without sending anything', async () => {
+    let now = 50_000
+    const { c, stt, transport } = setup({ now: () => now, resumeCheckMs: 1 })
+    try {
+      await c.start()
+      transport.reply = () => new LlmError('rateLimit')
+      stt().final('First.', 'en')
+      await settle()
+      expect(c.getTranslateState().statusLine).toBe(STATUS_TEXT.llmRateTranslate)
+      now += 60_000
+      await c.recover()
+      expect(c.getTranslateState().statusLine).not.toBe(STATUS_TEXT.llmRateTranslate)
+      expect(transport.calls).toHaveLength(1)
+      expect(c.getTranslateState().todayCalls).toBe(1)
+    } finally {
+      await c.dispose()
+    }
+  })
+
+  it.each(['end only', 'end at next start', 'late final and end'] as const)(
+    'a stale %s cannot split resumed speech into two paid requests',
+    async (notice) => {
+      let now = 50_000
+      const { c, stt, transport } = setup({ now: () => now })
+      try {
+        await c.start()
+        transport.reply = () => new LlmError('rateLimit')
+        stt().final('Rejected.', 'en')
+        await settle()
+        now += 29_000
+        const late = {
+          type: 'final',
+          text: 'Old',
+          speaker: 'other',
+          startMs: now,
+          endMs: now + (notice === 'end at next start' ? 1000 : 500),
+          language: 'en',
+        } as const
+        if (notice !== 'late final and end') stt().emit(late)
+        now += 2000
+        transport.reply = () => '新しい訳'
+        stt().emit({ ...late, startMs: now - 1000, endMs: now - 200, text: 'The next speaker will' })
+        if (notice !== 'late final and end') stt().emit({ type: 'utteranceEnd', at: late.endMs })
+        else {
+          stt().emit({ ...late, endMs: now + 100 })
+          stt().emit({ type: 'utteranceEnd', at: now + 100 })
+        }
+        expect(c.getTranslateState().pendingSource).toBe('The next speaker will')
+        now += 500
+        stt().final('present', 'en')
+        stt().emit({ type: 'utteranceEnd', at: now + 100 })
+        await settle()
+        expect(transport.calls.slice(1).map((call) => call.user)).toEqual([
+          translationUser('The next speaker will present', []),
+        ])
+        expect(c.getTranslateState().todayCalls).toBe(2)
+      } finally {
+        await c.dispose()
+      }
+    },
+  )
+
+  it('ignores a zero-duration boundary but accepts the current last-word end before the result ends', async () => {
+    const now = 50_000
+    const { c, stt, transport } = setup({ now: () => now })
+    try {
+      await c.start()
+      const startMs = now - 800
+      const final = { type: 'final', speaker: 'other', startMs, endMs: startMs, language: 'en' } as const
+      stt().emit({ ...final, text: 'The next speaker will' })
+      stt().emit({ type: 'utteranceEnd', at: startMs })
+      expect(c.getTranslateState().pendingSource).toBe('The next speaker will')
+      stt().emit({ ...final, text: 'present', endMs: now })
+      stt().emit({ type: 'utteranceEnd', at: now - 100 })
+      expect(c.getTranslateState().pendingSource).toBe('')
+      await settle()
+      expect(transport.calls.map((call) => call.user)).toEqual([translationUser('The next speaker will present', [])])
+    } finally {
+      await c.dispose()
+    }
+  })
+
+  it('keeps earlier buffered speech before a late final even when drained at the change time', async () => {
+    let now = 50_000
+    const s = configured()
+    const { c, stt, setSettings, transport } = setup({ settings: s, now: () => now })
+    try {
+      await c.start()
+      stt().final('Earlier', 'en')
+      now += 1000
+      setSettings({ ...s, llmUse: { ...s.llmUse, translate: { ...s.llmUse.translate, model: 'new' } } })
+      stt().final('Newest.', 'en')
+      stt().emit({
+        type: 'final',
+        text: 'Later.',
+        speaker: 'other',
+        startMs: now - 600,
+        endMs: now - 200,
+        language: 'en',
+      })
+      await settle()
+      expect(c.getTranslateState().pairs.map((p) => p.source)).toEqual(['Earlier', 'Later.', 'Newest.'])
+      expect(transport.calls.map((call) => call.user)).toEqual([translationUser('Newest.', [])])
+    } finally {
+      await c.dispose()
+    }
+  })
+
+  it('keeps the new translation foremost when a prior target final arrives late', async () => {
+    let now = 50_000
+    const s = configured()
+    const { c, fb, stt, setSettings } = setup({ settings: s, now: () => now })
+    try {
+      await c.start()
+      now += 5000
+      setSettings({ ...s, llmUse: { ...s.llmUse, translate: { ...s.llmUse.translate, model: 'new' } } })
+      now += 1000
+      stt().final('Newest.', 'en')
+      stt().emit({
+        type: 'final',
+        text: 'Older.',
+        speaker: 'other',
+        startMs: now - 2000,
+        endMs: now - 1200,
+        language: 'en',
+      })
+      await settle()
+      const state = c.getTranslateState()
+      expect(state.pairs.map((p) => p.source)).toEqual(['Older.', 'Newest.'])
+      expect(state.pairs[0]?.note).toBe(PAIR_NOTE.changed)
+      expect(state.pairs[1]?.translation).toBe('訳')
+      expect(fb.texts.filter((t) => t.id === CONTAINER_ID.trText).at(-1)?.content).toBe('訳')
+      expect(state.todayCalls).toBe(1)
+    } finally {
+      await c.dispose()
+    }
+  })
+
+  it('orders delayed originals by capture across two target changes without sending them to either new target', async () => {
+    let now = 50_000
+    const s = configured()
+    const { c, stt, setSettings, transport } = setup({ settings: s, now: () => now })
+    const change = (model: string) =>
+      setSettings({ ...s, llmUse: { ...s.llmUse, translate: { ...s.llmUse.translate, model } } })
+    try {
+      await c.start()
+      stt().final('Earlier', 'en')
+      now += 1000
+      change('second')
+      stt().final('Second.', 'en')
+      await settle()
+      now += 1000
+      change('third')
+      stt().final('Third.', 'en')
+      for (const startMs of [now - 500, now - 1500]) {
+        stt().emit({
+          type: 'final',
+          text: `At ${startMs}`,
+          speaker: 'other',
+          startMs,
+          endMs: startMs + 200,
+          language: 'en',
+        })
+      }
+      await settle()
+      expect(c.getTranslateState().pairs.map((p) => p.source)).toEqual([
+        'Earlier',
+        'At 50500',
+        'Second.',
+        'At 51500',
+        'Third.',
+      ])
+      expect(transport.calls.map((call) => call.user)).toEqual([
+        translationUser('Second.', []),
+        translationUser('Third.', []),
+      ])
+    } finally {
+      await c.dispose()
+    }
+  })
+
+  it('cancels the daily write on a late auth refusal and permits an explicit restart', async () => {
+    const { c, db, stt, transport } = setup()
+    try {
+      await c.start()
+      let refuse = () => {}
+      const first = new Promise<string>((_, reject) => {
+        refuse = () => reject(new LlmError('auth', 403))
+      })
+      const stream = vi.spyOn(transport, 'stream').mockReturnValueOnce(first)
+      stt().final('Earlier.', 'en')
+      await settle()
+      const duringWrite = vi.fn(() => refuse())
+      db.usage.hook('updating', duringWrite)
+      stt().final('Reserving.', 'en')
+      await settle()
+      db.usage.hook('updating').unsubscribe(duringWrite)
+      expect(duringWrite).toHaveBeenCalledTimes(1)
+      expect(stream).toHaveBeenCalledTimes(1)
+      expect((await usageOn(db, Date.now())).llmCalls).toBe(1)
+      expect(c.getTranslateState().pairs.at(-1)?.note).toBe(PAIR_NOTE.auth)
+      await c.stop()
+      await c.start()
+      stt().final('Fresh.', 'en')
+      await settle()
+      expect(stream.mock.calls[1]?.[0].user).toBe(translationUser('Fresh.', []))
+      expect(c.getTranslateState().todayCalls).toBe(2)
+    } finally {
+      await c.dispose()
+    }
+  })
+
+  it('shows a missing translation key immediately when a target edit interrupts a reservation', async () => {
+    const s = configured()
+    const { c, db, stt, transport, setSettings } = setup({ settings: s })
+    try {
+      await c.start()
+      db.usage.hook('creating', () => {
+        vi.spyOn(transport, 'preflight').mockReturnValue('noKey')
+        setSettings(ownUseRecord(s, 'translate', { keyless: true }))
+      })
+      stt().final('Pending.', 'en')
+      await settle()
+      expect(transport.calls).toHaveLength(0)
+      expect(c.getTranslateState()).toMatchObject({ todayCalls: 0, statusLine: STATUS_TEXT.keyNeeded })
+    } finally {
+      await c.dispose()
+    }
+  })
+
+  it('cancels queued and pending speech on a model change and ignores a late rejection', async () => {
+    const s = configured()
+    const { c, stt, setSettings, transport } = setup({ settings: s })
+    try {
+      await c.start()
+      stt().final('Translated.', 'en')
+      await settle()
+      let reject = () => {}
+      const late = new Promise<string>((_, fail) => {
+        reject = () => fail(new LlmError('auth'))
+      })
+      const stream = vi.spyOn(transport, 'stream').mockReturnValueOnce(late).mockReturnValueOnce(late)
+      stt().final('First.', 'en')
+      stt().final('Second.', 'en')
+      stt().final('Waiting.', 'en')
+      stt().final('Pending', 'en')
+      await settle()
+      expect(stream).toHaveBeenCalledTimes(2)
+      setSettings({ ...s, llmUse: { ...s.llmUse, translate: { ...s.llmUse.translate, model: 'other' } } })
+      reject()
+      await settle()
+      expect(stream.mock.calls[0]?.[1].aborted).toBe(true)
+      expect(
+        c
+          .getTranslateState()
+          .pairs.slice(1)
+          .map((p) => p.note),
+      ).toEqual(Array(4).fill(PAIR_NOTE.changed))
+      expect(c.getTranslateState().statusLine).not.toBe(STATUS_TEXT.llmAuthTranslate)
+      stt().final('Now.', 'en')
+      await settle()
+      expect(stream.mock.calls[2]?.[0].user).toBe(translationUser('Now.', []))
+      expect(c.getTranslateState().todayCalls).toBe(4)
+    } finally {
+      await c.dispose()
+    }
   })
 
   it('a deleted translation AI blocks both the pending write and the next queued reservation', async () => {

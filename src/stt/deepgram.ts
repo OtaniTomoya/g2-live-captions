@@ -61,6 +61,8 @@ export function sdkTarget(record: SttSettings): SdkTarget | null {
 export interface SttTuning {
   /** `language_hint` values; sent only with language=multi on nova-3 models (SPEC §16.1). */
   readonly languageHints?: readonly string[]
+  /** Translation boundaries use the first spoken word when the result includes leading silence. */
+  readonly preferWordStart?: boolean
 }
 
 /** Connect options (§11 language: ja / pinned code / multi). Audio: 16 kHz s16le mono. */
@@ -507,8 +509,21 @@ class DeepgramStt implements SttEngine {
         last.t1 = w.end
       } else groups.push({ speaker: sp, words: [token], raw: [w], t0: w.start, t1: w.end })
     }
-    if (groups.length <= 1)
-      return [{ text, speaker: groups[0]?.speaker ?? this.timeline.speakerOver(t0, t1), words, t0, t1 }]
+    if (groups.length <= 1) {
+      const group = groups[0]
+      // The result end is start + duration, so allow half a millisecond of rounding at word ends.
+      const latestEnd = t1 + 0.0005
+      const useWords =
+        this.tuning.preferWordStart &&
+        group &&
+        group.t0 > t0 &&
+        group.raw.length === words.length &&
+        words.every((w) => w.start >= group.t0 && w.start < t1 && w.end > w.start && w.end <= latestEnd) &&
+        joinWords(group.words) === text
+      return [
+        { text, speaker: group?.speaker ?? this.timeline.speakerOver(t0, t1), words, t0: useWords ? group.t0 : t0, t1 },
+      ]
+    }
     return groups
       .map((gr) => ({ text: joinWords(gr.words), speaker: gr.speaker, words: gr.raw, t0: gr.t0, t1: gr.t1 }))
       .filter((p) => p.text !== '')

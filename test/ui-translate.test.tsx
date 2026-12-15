@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { parseSettings, SETTINGS_STORAGE_KEY, type Settings } from '../src/config'
 import { AppDB, takeDailyCall } from '../src/db'
 import { testLlmConnection } from '../src/llm/check'
+import { LlmError } from '../src/llm/client'
 import { REFUSAL, STATUS_TEXT } from '../src/status'
 import { STT_REASON } from '../src/stt/types'
 import { TranslateController } from '../src/translate/controller'
@@ -76,6 +77,30 @@ async function translateHarness(settings: Settings = configured(), o: { bridge?:
 }
 
 describe('full app phone UI: 翻訳 tab', () => {
+  it.each([401, 402, 403])(
+    'explains a %i translation stop even while STT has a higher priority error',
+    async (code) => {
+      const h = await translateHarness()
+      try {
+        h.transport.reply = () => new LlmError(code === 402 ? 'badRequest' : 'auth', code)
+        await click($('[data-testid=tr-toggle]'))
+        h.stts.at(-1)?.final('Original sentence.', 'en')
+        await vi.waitFor(() =>
+          expect($('[data-testid=tr-blocked]').textContent).toContain(code === 402 ? '残高' : '利用権限'),
+        )
+        h.stts.at(-1)?.emit({ type: 'status', status: { kind: 'gaveUp', reason: STT_REASON.gaveUp } })
+        await settle()
+        expect($('[data-testid=tr-status]').textContent).toBe(STATUS_TEXT.sttGaveUp)
+        expect($('[data-testid=tr-blocked]').textContent).toContain('翻訳を停止')
+        expect($('[data-testid=tr-shown]').textContent).toContain('Original sentence.')
+        await click($('[data-testid=tr-toggle]'))
+        expect(document.querySelector('[data-testid=tr-blocked]')).toBeNull()
+      } finally {
+        await h.translate.dispose()
+      }
+    },
+  )
+
   it('T6: tabs ホーム / 翻訳 / 会話 / 設定; start works; pairs shown and never written to Dexie', async () => {
     const h = await translateHarness()
     const tabs = [...document.querySelectorAll('[data-tab-button]')].map((e) => e.getAttribute('data-tab-button'))

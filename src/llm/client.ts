@@ -19,7 +19,7 @@ import { CUSTOM_PRESET_ID, isAllowedOrigin } from '../providers'
 /**
  * LLM transport (SPEC §3, §6, §8) on the official `openai` SDK. The active LLM record and its key
  * are read from settings at call time; the key goes only to the record's own whitelisted origin
- * (credentialFor + isAllowedOrigin). No retries. Every request has a 30 s deadline that also
+ * (credentialFor + isAllowedOrigin). No SDK retries. The §8 effort fallback shares the 30 s deadline that also
  * covers body/stream consumption. Discard all provider text on errors, including echoed prompts.
  */
 
