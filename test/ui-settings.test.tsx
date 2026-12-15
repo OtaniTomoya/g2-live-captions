@@ -1581,7 +1581,7 @@ it('confirms retention, keeps conversations during grace and cancels scheduled r
   expect(await h.db.sessions.get('old')).toBeDefined()
   await click($('[data-period="0"]'))
   await vi.waitFor(() => expect(top().textContent).toContain('削除予定　0件'))
-  expect((await h.db.retention.get('local'))?.days).toBe(0)
+  expect(await h.db.retention.get('local')).toBeUndefined()
 })
 it('refreshes retention on returning to the foreground and reports a storage failure without details', async () => {
   const h = await harness()
@@ -1607,9 +1607,9 @@ it('lets the owner disable retention after a failed sweep without retrying it on
   await click($('[data-testid=nav-retention]'))
   await vi.waitFor(() => expect($('[data-period="30"]').textContent).toContain('設定中'))
   expect(write).toHaveBeenCalledTimes(1)
-  write.mockRestore()
   await click($('[data-period="0"]'))
   await vi.waitFor(() => expect($('[data-period="0"]').textContent).toContain('設定中'))
+  write.mockRestore()
 })
 it('allows cancellation of retention even if reading scheduled conversations fails', async () => {
   const h = await harness()

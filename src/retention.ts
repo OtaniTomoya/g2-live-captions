@@ -8,7 +8,14 @@ const policy = z.object({
   days,
   revision: z.uuid(),
   checked: z.int().nonnegative(),
-  pending: z.array(z.object({ id: z.string(), end: z.int().nonnegative(), since: z.int().nonnegative() })),
+  pending: z.array(
+    z.object({
+      id: z.string(),
+      end: z.int().nonnegative(),
+      since: z.int().nonnegative(),
+      extended: z.literal(true).optional(),
+    }),
+  ),
 })
 export type Retention = z.infer<typeof policy>
 const day = 86400000
@@ -54,9 +61,14 @@ export async function reconcile(db: AppDB, change?: Change, clock = Date.now) {
       const old = await readPolicy(db)
       if (change && (change.revision !== old?.revision || !change.active())) throw new Error('expired')
       if (!change && !old?.days) return
+      if (change?.days === 0) {
+        await db.retention.delete('local')
+        if (!change.active()) throw new Error('expired')
+        return { added: 0, removed: 0 }
+      }
       const now = z.int().nonnegative().parse(clock())
       const period = days.parse(change?.days ?? old?.days)
-      const reset = !!change || !old || now < old.checked || now - old.checked > grace
+      const reset = !!change || !old
       const previous = new Map((reset ? [] : old.pending).map((p) => [p.id, p]))
       const pending: Retention['pending'] = []
       let added = 0,
@@ -73,6 +85,13 @@ export async function reconcile(db: AppDB, change?: Change, clock = Date.now) {
           item.since < Math.max(item.end, row.startedAt) + period * day
         ) {
           pending.push({ id: row.id, end: row.endedAt, since: now })
+          added++
+        } else if (
+          !item.extended &&
+          old &&
+          (now < old.checked || (now - item.since >= grace && now - old.checked > day))
+        ) {
+          pending.push({ ...item, since: now, extended: true })
           added++
         } else if (now - item.since >= grace && !held(row.id)) {
           deleting.push(row.id)

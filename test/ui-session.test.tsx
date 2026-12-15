@@ -1365,6 +1365,7 @@ describe('session export (SPEC §11, Q14)', () => {
     })
     const at = Date.now() - grace
     await reconcile(h.db, { days: 30, revision: undefined, active: () => true }, () => at)
+    await reconcile(h.db, undefined, () => at + grace - 1)
     h.env.nav.selectTab('home')
     await settle()
     await click($('[data-testid=tasks]'))
@@ -1384,11 +1385,13 @@ describe('session export (SPEC §11, Q14)', () => {
     const h = await editor()
     const at = Date.now() - grace
     await reconcile(h.db, { days: 30, revision: undefined, active: () => true }, () => at)
+    await reconcile(h.db, undefined, () => at + grace - 1)
     const check = () => reconcile(h.db, undefined, () => at + grace)
     await check()
     expect(await h.db.sessions.get('s1')).toBeDefined()
     h.env.nav.pop()
     await settle()
+    await vi.waitFor(() => expect(top().textContent).toContain('自動削除を保留'))
     await check()
     expect(await h.db.sessions.get('s1')).toBeDefined()
     h.env.nav.pop()

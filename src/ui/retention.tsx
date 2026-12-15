@@ -133,7 +133,7 @@ export function RetentionPage() {
         会話を終了した日時から数えます。未終了の会話、未完了のやることがある会話、ホームで直接追加したやることは削除しません。会話の詳細や関連するやることの編集画面を開いている間は削除を保留します。端末の時計を使い、アプリを開いたときや使用中に確認します。
       </Hint>
       <Hint>
-        削除予定になってから7日間は会話を利用できます。時計が戻った場合や確認間隔が7日を超えた場合は、再び7日間待ちます。削除前に「無期限」に戻すとすべての予定を取り消せます。保存期間を変更すると猶予期間が始めからになります。
+        削除予定になってから7日間は会話を利用できます。削除予定日を迎えた確認で前回から24時間を超えている場合や時計の逆行を検出した場合は、一度だけ7日間延長します。削除前に「無期限」に戻すとすべての予定を取り消せます。保存期間を変更すると猶予期間が始めからになります。
       </Hint>
       {error ? (
         <WarnCard
@@ -193,4 +193,26 @@ export function RetentionPage() {
       )}
     </Page>
   )
+}
+
+export function RetentionNotice({ id }: { id: string }) {
+  const { db } = useEnv().store
+  const [notice, show] = useState('')
+  useLayoutEffect(() => {
+    const sub = liveQuery(async () => (await readPolicy(db))?.pending.find((row) => row.id === id)).subscribe({
+      next: (item) =>
+        show(
+          item
+            ? `${new Date(item.since + grace).toLocaleString('ja-JP')} 以降に削除予定です。詳細画面を開いている間は自動削除を保留します。取り消すには設定の「会話の保存期間」を「無期限」に戻してください。`
+            : '',
+        ),
+      error: () => show('削除予定を確認できません。設定の「会話の保存期間」を確認してください。'),
+    })
+    return () => sub.unsubscribe()
+  }, [db, id])
+  return notice ? (
+    <ion-item>
+      <ion-label style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{notice}</ion-label>
+    </ion-item>
+  ) : null
 }

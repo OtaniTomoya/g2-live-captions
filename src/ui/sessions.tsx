@@ -36,7 +36,7 @@ import {
 import { HistoryPage } from './history'
 import { MinuteList } from './live'
 import { RecapPanel } from './recap'
-import { useRetentionHold } from './retention'
+import { RetentionNotice, useRetentionHold } from './retention'
 import { SessionChat } from './session-chat'
 import { ExpiredScreen } from './store'
 import { ActionControls } from './tasks'
@@ -803,6 +803,7 @@ export function SessionDetailPage({ id }: { id: string }) {
     >
       <ion-list inset={true}>
         <SessionTitle session={s} read={read} />
+        <RetentionNotice id={id} />
         {segments.some((row) => row.participantId) && (
           <ion-item>
             <ion-label class="ion-text-wrap" style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
