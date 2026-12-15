@@ -169,7 +169,7 @@ export class FakeController implements AppController {
       persisted: persists(mode),
     }
     this.step = 0
-    this.setState({ live })
+    this.setState({ live, lastSavedId: null })
     if (this.deps.autoplay) this.play()
   }
 
@@ -277,7 +277,8 @@ export class FakeController implements AppController {
         trigger: c.trigger,
         quiet: c.quiet,
       })
-    await finalizeSession(db, live.id, Date.now())
+    const result = await finalizeSession(db, live.id, Date.now())
+    if (!live.saveIncomplete && result === 'saved') this.setState({ lastSavedId: live.id })
     if (live.saveIncomplete) return 'incomplete'
     return undefined
   }
@@ -401,7 +402,7 @@ export class FakeController implements AppController {
   clearPrivateData(): void {
     this.selfCheckCancelled = true
     this.calls.length = 0
-    this.setState({ selfCheck: null, log: [] })
+    this.setState({ selfCheck: null, log: [], lastSavedId: null })
   }
 
   dispose(): void {

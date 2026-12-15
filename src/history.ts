@@ -1,10 +1,11 @@
 import Dexie, { type EntityTable } from 'dexie'
 import { RECAP_MARK } from './cues/prompts'
 import type { AppDB, CueRow, MinuteRow, SegmentRow, SessionRow } from './db'
+import { participantLabel } from './db'
 
 type Source = Pick<
   SessionRow,
-  'id' | 'modeId' | 'modeName' | 'title' | 'endedAt' | 'saveIncomplete' | 'endMinutesLimited'
+  'transcriptRevision' | 'id' | 'modeId' | 'modeName' | 'title' | 'endedAt' | 'saveIncomplete' | 'endMinutesLimited'
 >
 export interface Passage {
   source: Source
@@ -162,7 +163,9 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
       cursor = s.id
       if (s.gaps.length || s.saveIncomplete || s.endMinutesLimited) incomplete = true
       const { id, modeId, modeName, title, endedAt, saveIncomplete, endMinutesLimited } = s
+      const labelOf = (row: SegmentRow) => participantLabel(s.participants, row.participantId) ?? speaker[row.speaker]
       const source: Source = {
+        ...(s.transcriptRevision ? { transcriptRevision: s.transcriptRevision } : {}),
         id,
         modeId,
         modeName,
@@ -182,6 +185,7 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
         context: Pick<Passage, 'beforeId' | 'before' | 'after' | 'following'> = {},
       ) {
         if (!rank) return
+        if (s.transcriptRevision && kind !== 'speech' && kind !== 'metadata') label += '（編集前）'
         const inferred = kind === 'speech' && !score(text)
         const hit = { inferred, gaps: gapKey, source, kind, label, at, text, ids, score: rank, ...context }
         hits.push(hit)
@@ -203,6 +207,8 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
         [],
         Math.max(score(title ?? ''), score(modeName)),
       )
+      for (const p of s.participants ?? [])
+        add('metadata', '参加者', s.startedAt, participantLabel(s.participants, p.id)!, [], score(p.name))
       for (const [i, text] of summaryParts(s).entries())
         add('summary', 'AIの要約（会話開始日時）', s.startedAt, text, [i])
       type Final = SegmentRow & { id: number }
@@ -234,7 +240,7 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
         lastAfterId = afterId
       }
       function emit(row: Final, next?: Final, separate?: Final) {
-        const following = separate && { text: separate.text, at: separate.at, label: speaker[separate.speaker] }
+        const following = separate && { text: separate.text, at: separate.at, label: labelOf(separate) }
         if (withAfter) {
           if (following) withAfter.following = following
           collect(withAfter, row.id)
@@ -269,7 +275,7 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
           }
           covered = add(
             'speech',
-            speaker[row.speaker],
+            labelOf(row),
             row.at,
             pair,
             [row.id, next.id],
@@ -284,7 +290,7 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
         }
         if (covered && !next) collect(covered)
         if (rank && !covered) {
-          const hit = add('speech', speaker[row.speaker], row.at, row.text, [row.id], rank, {
+          const hit = add('speech', labelOf(row), row.at, row.text, [row.id], rank, {
             ...(before ? { beforeId: before.id, before: before.text } : {}),
             ...(next ? { after: next.text } : {}),
             ...(following ? { following } : {}),
@@ -294,9 +300,15 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
         }
         covered = undefined
       }
-      for await (const row of rows(db.segments, id, signal)) {
+      for await (const stored of rows(db.segments, id, signal)) {
+        const row = { ...stored, text: stored.editedText ?? stored.text }
         const close = previous && nearby(previous, row, s)
-        const linked = previous && close && previous.speaker !== 'unknown' && previous.speaker === row.speaker
+        const linked =
+          previous &&
+          close &&
+          (previous.participantId
+            ? previous.participantId === row.participantId
+            : !row.participantId && previous.speaker !== 'unknown' && previous.speaker === row.speaker)
         if (previous) emit(previous, linked ? row : undefined, close && !linked ? row : undefined)
         before = linked ? previous : undefined
         previous = row
@@ -319,7 +331,7 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
   return { hits, incomplete, candidates }
 }
 
-// Stored transcript, cue and minute rows are append-only until their session is deleted.
+// Transcript edits increment the session revision atomically.
 // Watch just returned sessions, not another scan on every live checkpoint.
 export async function currentSources(db: AppDB, hits: Passage[]) {
   if (await db.deletion.get('all')) return null
@@ -330,6 +342,7 @@ export async function currentSources(db: AppDB, hits: Passage[]) {
     return (
       s &&
       (s.gaps.length ? JSON.stringify(s.gaps) : '') === h.gaps &&
+      (s.transcriptRevision ?? 0) === (h.source.transcriptRevision ?? 0) &&
       s.title === h.source.title &&
       s.endedAt === h.source.endedAt &&
       !!s.saveIncomplete === !!h.source.saveIncomplete &&

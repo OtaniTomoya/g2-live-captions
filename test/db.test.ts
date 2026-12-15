@@ -1,9 +1,10 @@
 import 'fake-indexeddb/auto'
 import Dexie from 'dexie'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   AppDB,
   appendCue,
+  appendMinutesIfSaved,
   appendSegments,
   changeFolder,
   checkpoint,
@@ -22,6 +23,7 @@ import {
   reorderModes,
   type SessionRow,
   saveMode,
+  saveTranscript,
   sessionDetail,
   takeDailyCall,
   usageOn,
@@ -532,4 +534,114 @@ it('skipping End at the daily cap leaves the known total intact', async () => {
   )
   expect(slot.ok).toBe(false)
   expect(await db.sessions.get('s')).toMatchObject({ llmCalls: 1, costUsd: 0.12 })
+})
+
+it('reads a saved name and its assigned speech from the same transcript revision', async () => {
+  await db.sessions.add({ ...session('s', 0), endedAt: 10 })
+  const key = await db.segments.add({ sessionId: 's', at: 2, speaker: 'other', text: '原文' })
+  const other = new AppDB(db.name)
+  await other.open()
+  const original = db.sessions.get.bind(db.sessions)
+  let write: Promise<unknown> | undefined
+  try {
+    const spy = vi.spyOn(db.sessions, 'get').mockImplementationOnce(() =>
+      original('s').then((row) => {
+        write = other.transaction('rw!', other.sessions, other.segments, async () => {
+          await other.sessions.update('s', { transcriptRevision: 1, participants: [{ id: 'p', name: '記録係' }] })
+          await other.segments.update(key, { participantId: 'p', editedText: '訂正後' })
+        })
+        return row
+      }),
+    )
+    const old = await sessionDetail(db, 's')
+    spy.mockRestore()
+    await write
+    expect(old?.session.transcriptRevision).toBeUndefined()
+    expect(old?.segments[0]?.participantId).toBeUndefined()
+    expect(old?.segments[0]?.editedText).toBeUndefined()
+    const current = await sessionDetail(db, 's')
+    expect(current?.session.transcriptRevision).toBe(1)
+    expect(current?.segments[0]).toMatchObject({ participantId: 'p', editedText: '訂正後', text: '原文' })
+  } finally {
+    other.close()
+  }
+})
+
+describe('saved transcript transactions', () => {
+  async function seed() {
+    await db.sessions.bulkAdd([
+      { ...session('s', 1), endedAt: 3 },
+      { ...session('other', 1), endedAt: 3 },
+    ])
+    const [first, second, foreign] = await db.segments.bulkAdd(
+      ['s', 's', 'other'].map((sessionId) => ({ sessionId, at: 2, speaker: 'other' as const, text: '保存した元の文' })),
+      { allKeys: true },
+    )
+    return { first: first!, second: second!, foreign: foreign! }
+  }
+  const people = [
+    { id: crypto.randomUUID(), name: '同名' },
+    { id: crypto.randomUUID(), name: '同名' },
+  ]
+  const edit = (id: number) => ({ id, participantId: people[0]!.id, editedText: '訂正文' })
+  it('serializes competing revisions across connections without losing late minutes or unrelated changes', async () => {
+    const { first } = await seed()
+    const other = new AppDB(db.name)
+    try {
+      await other.open()
+      await db.sessions.update('s', { title: '変更後', costUsd: 0.15 })
+      const [a, b] = await Promise.all(
+        [db, other].map((app, i) =>
+          saveTranscript(app, 's', 0, people, [{ ...edit(first), editedText: '修正' + i }], () => true),
+        ),
+      )
+      expect([a, b].sort()).toEqual(['changed', 'saved'])
+      await appendMinutesIfSaved(db, [{ sessionId: 's', kind: 'topic', at: 3, text: '話題', answer: '' }])
+      const result = await sessionDetail(db, 's')
+      expect(result?.session).toMatchObject({
+        title: '変更後',
+        costUsd: 0.15,
+        transcriptRevision: 1,
+        participants: people,
+      })
+      expect(result?.segments[0]).toMatchObject({
+        text: '保存した元の文',
+        editedText: a === 'saved' ? '修正0' : '修正1',
+        speaker: 'other',
+        participantId: people[0]!.id,
+      })
+      expect(result?.minutes).toHaveLength(1)
+      expect(await saveTranscript(db, 's', 1, people.slice(1), [], () => true)).toBe('saved')
+      expect((await db.segments.get(first))?.participantId).toBeUndefined()
+      expect((await db.segments.get(first))?.editedText).toBeTruthy()
+    } finally {
+      other.close()
+    }
+  })
+  it.each(['foreign', 'duplicate', 'deleted', 'live', 'erase', 'expired', 'empty', 'control', 'long', 'dangling'])(
+    'rejects %s without partially changing the transcript',
+    async (kind) => {
+      const { first, second, foreign } = await seed()
+      if (kind === 'deleted') await deleteSession(db, 's')
+      if (kind === 'live') await db.sessions.update('s', { endedAt: null })
+      if (kind === 'erase') await db.deletion.put({ scope: 'all', id: 'erase' })
+      const names = people.map((p) => ({
+        ...p,
+        name:
+          kind === 'empty'
+            ? '\u2800\u200B'
+            : kind === 'control'
+              ? '\u202e文'
+              : kind === 'long'
+                ? '名'.repeat(81)
+                : p.name,
+      }))
+      const edits = [edit(first), edit(kind === 'foreign' ? foreign : kind === 'duplicate' ? first : second)]
+      if (kind === 'dangling') edits[1]!.participantId = crypto.randomUUID()
+      const before = await db.segments.toArray()
+      expect(await saveTranscript(db, 's', 0, names, edits, () => kind !== 'expired')).not.toBe('saved')
+      expect(await db.segments.toArray()).toEqual(before)
+      expect((await db.sessions.get('s'))?.transcriptRevision).toBeUndefined()
+    },
+  )
 })

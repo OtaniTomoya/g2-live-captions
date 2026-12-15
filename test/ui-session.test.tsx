@@ -991,6 +991,66 @@ describe('session export (SPEC §11, Q14)', () => {
     await settle()
     return h
   }
+  async function editor() {
+    const h = await openDetail([], [{ sessionId: 's1', at: 1100, text: '返事', speaker: 'unknown' }])
+    await vi.waitFor(() => expect($('[data-testid=edit-transcript]')).toBeTruthy())
+    await click($('[data-testid=edit-transcript]'))
+    await vi.waitFor(() => expect($('[data-text="0"]')).toBeTruthy())
+    return h
+  }
+  it('assigns multiple finals, swaps repeated names, preserves drafts over late writes and restores original speech', async () => {
+    const h = await editor()
+    for (const i of [0, 1]) {
+      await click($('[data-testid=add-person]'))
+      expect(disabled($('[data-testid=save-transcript]'))).toBe(true)
+      await input($(`[data-person="${i}"]`), '記録係')
+      await ion($(`[data-speech="${i}"]`), 'ionChange', { checked: true })
+    }
+    await click($('[data-assign="0"]'))
+    expect($('[data-speech="1"]').textContent).toContain('話者1・記録係')
+    await ion($('[data-speech="1"]'), 'ionChange', { checked: true })
+    await click($('[data-assign="1"]'))
+    const first = $('ion-select-option').getAttribute('value')
+    await ion($('ion-select'), 'ionChange', { value: first })
+    await click($('[data-swap="1"]'))
+    expect($('[data-speech="1"]').textContent).toContain('話者1・記録係')
+    expect($('[data-speech="0"]').textContent).toContain('話者2・記録係')
+    await input($('[data-text="0"]'), '訂正   後')
+    await click(byText('空白を整理して確認', 'ion-item'))
+    await appendMinutesIfSaved(h.db, [{ sessionId: 's1', at: 1250, kind: 'topic', text: '追加', answer: '' }])
+    await settle()
+    expect(($('[data-text="0"]') as HTMLTextAreaElement).value).toBe('訂正 後')
+    await click($('[data-testid=save-transcript]'))
+    await vi.waitFor(() => expect(top().textContent).toContain('編集前'))
+    const saved = await storage.sessionDetail(h.db, 's1')
+    expect(saved?.segments[0]).toMatchObject({
+      participantId: saved?.session.participants?.[1]?.id,
+      editedText: '訂正 後',
+      text: 'こんにちは',
+    })
+    await click($('[data-testid=edit-transcript]'))
+    await vi.waitFor(() => expect($('[data-restore="0"]')).toBeTruthy())
+    await click($('[data-restore="0"]'))
+    await click($('[data-testid=save-transcript]'))
+    await vi.waitFor(async () =>
+      expect((await storage.sessionDetail(h.db, 's1'))?.segments[0]?.editedText).toBeUndefined(),
+    )
+  })
+  it('keeps unsaved text on a failed save or conflict and reloads only when requested', async () => {
+    const h = await editor()
+    await input($('[data-text="0"]'), '下書き')
+    const fail = vi.spyOn(h.db.segments, 'bulkUpdate').mockRejectedValueOnce(new Error('private'))
+    await click($('[data-testid=save-transcript]'))
+    await vi.waitFor(() => expect(top().textContent).toContain('保存できませんでした'))
+    fail.mockRestore()
+    expect(top().textContent).not.toContain('private')
+    await h.db.sessions.update('s1', { transcriptRevision: 1 })
+    await vi.waitFor(() => expect(top().textContent).toContain('別の画面で編集'))
+    expect(disabled($('[data-testid=save-transcript]'))).toBe(true)
+    expect(($('[data-text="0"]') as HTMLTextAreaElement).value).toBe('下書き')
+    await click(byText('読み直す', 'ion-button'))
+    await vi.waitFor(() => expect($('[data-text="0"]').getAttribute('value')).toBe('こんにちは'))
+  })
   it('keeps a local name across late minutes and return navigation without sharing it', async () => {
     const h = await openDetail()
     const fetchSpy = vi.spyOn(globalThis, 'fetch')
@@ -2349,3 +2409,31 @@ describe('phone storage warning', () => {
     }
   })
 })
+
+it.each(['saved', 'empty', 'captions', 'noSave'] as const)(
+  'offers participant editing only for a newly saved session (%s)',
+  async (kind) => {
+    const h = await harness()
+    const mode = h.store.get().modes[0]!
+    await h.controller.startSession({ modeId: kind === 'captions' ? CAPTIONS_ONLY_ID : mode.id, mic: 'phone' })
+    if (kind !== 'empty') h.controller.tick()
+    if (kind === 'noSave') h.controller.patchLive({ persisted: false })
+    const id = h.controller.getState().live!.id
+    await h.controller.end()
+    await h.store.refreshSessions()
+    await settle()
+    const prompt = () => h.root.querySelector('[data-testid=participant-prompt]')
+    if (kind !== 'saved') {
+      expect(prompt()).toBeNull()
+      expect(await h.db.sessions.count()).toBe(0)
+      return
+    }
+    expect(prompt()?.textContent).toContain('参加')
+    expect((await listSessions(h.db))[0]?.id).toBe(id)
+    await click($('[data-testid=dismiss-participants]'))
+    await h.store.refreshSessions()
+    await settle()
+    expect(prompt()).toBeNull()
+    expect((await listSessions(h.db))[0]?.id).toBe(id)
+  },
+)

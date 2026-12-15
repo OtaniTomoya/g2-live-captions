@@ -1,0 +1,276 @@
+import { useLayoutEffect, useRef, useState } from 'preact/hooks'
+import {
+  correction,
+  participantLabel,
+  participantName,
+  type SegmentRow,
+  type SessionRow,
+  saveTranscript,
+  type TranscriptEdit,
+} from '../db'
+import { evChecked, evValue, Hint, Page } from './common'
+import { useEnv } from './env'
+import { fmtTime, SPEAKER_LABEL } from './format'
+
+const PAGE = 20
+type Props = { session: SessionRow; segments: SegmentRow[]; reload: () => void }
+export function TranscriptDraft({ session, segments, reload }: Props) {
+  const env = useEnv()
+  const [base] = useState({ session, segments })
+  const [people, setPeople] = useState(base.session.participants ?? [])
+  const [changes, update] = useState(new Map<number, TranscriptEdit>())
+  const [selected, select] = useState(new Set<number>())
+  const [start, move] = useState(0)
+  const [swap, setSwap] = useState('')
+  const [saving, busy] = useState(false)
+  const [message, report] = useState('')
+  const mounted = useRef(true)
+  useLayoutEffect(
+    () => () => {
+      mounted.current = false
+    },
+    [],
+  )
+  const stale = base.session.transcriptRevision !== session.transcriptRevision
+  const locked = saving || stale
+  const valid =
+    people.every((p) => participantName.safeParse(p.name).success) &&
+    Array.from(changes.values()).every((c) => c.editedText === undefined || correction.safeParse(c.editedText).success)
+  function value(row: SegmentRow): TranscriptEdit {
+    const id = row.id!
+    return changes.get(id) ?? { id, participantId: row.participantId, editedText: row.editedText }
+  }
+  function assign(change: (current: TranscriptEdit) => string | undefined) {
+    const next = new Map(changes)
+    for (const row of base.segments) {
+      const current = value(row)
+      const participantId = change(current)
+      if (current.participantId !== participantId) next.set(current.id, { ...current, participantId })
+    }
+    update(next)
+    select(new Set())
+  }
+  function edit(row: SegmentRow, text: string) {
+    const current = value(row)
+    update(new Map(changes).set(current.id, { ...current, editedText: text === row.text ? undefined : text }))
+  }
+  async function save(e: Event) {
+    if (locked || !valid) return
+    const page = (e.currentTarget as HTMLElement).closest('.ion-page')
+    busy(true)
+    report('')
+    try {
+      const result = await saveTranscript(
+        env.store.db,
+        session.id,
+        base.session.transcriptRevision ?? 0,
+        people,
+        Array.from(changes.values()),
+        env.store.active,
+      )
+      if (!env.store.active()) return
+      if (result !== 'saved') {
+        report('保存できませんでした。会話が変更された可能性があります。')
+        return
+      }
+      if (mounted.current) env.nav.pop(page)
+      await env.store.refreshSessions()
+    } catch {
+      if (mounted.current) report('保存できませんでした。もう一度お試しください。')
+    } finally {
+      if (mounted.current) busy(false)
+    }
+  }
+  return (
+    <Page
+      title="参加者と発言"
+      back={true}
+      end={
+        <ion-button data-testid="save-transcript" disabled={locked || !valid} onClick={save}>
+          保存
+        </ion-button>
+      }
+    >
+      {stale && !saving && (
+        <ion-list inset={true}>
+          <ion-item>別の画面で編集されました。読み直すと下書きは消えます。</ion-item>
+          <ion-button fill="clear" onClick={reload}>
+            読み直す
+          </ion-button>
+        </ion-list>
+      )}
+      {message && <Hint>{message}</Hint>}
+      <Hint>
+        戻ると変更は破棄されます。参加者名は端末内だけで使います。発言に入力した名前などは、履歴に質問するとAIに送られる場合があります。
+      </Hint>
+      <ion-list inset={true}>
+        {people.map((p, i) => (
+          <ion-item key={p.id}>
+            <ion-input
+              data-person={i}
+              label={'話者' + (i + 1)}
+              labelPlacement="stacked"
+              value={p.name}
+              placeholder="名前（80文字以内）"
+              disabled={locked}
+              onionInput={(e: Event) =>
+                setPeople(people.map((person) => (person === p ? { ...p, name: evValue(e) } : person)))
+              }
+            />
+            <ion-button
+              slot="end"
+              fill="clear"
+              disabled={locked}
+              onClick={() => {
+                setPeople(people.filter((person) => person !== p))
+                if (swap === p.id) setSwap('')
+                assign((c) => (c.participantId === p.id ? undefined : c.participantId))
+              }}
+            >
+              外す
+            </ion-button>
+          </ion-item>
+        ))}
+        <ion-item
+          button={true}
+          data-testid="add-person"
+          disabled={locked}
+          onClick={() => setPeople([...people, { id: crypto.randomUUID(), name: '' }])}
+        >
+          参加者を追加
+        </ion-item>
+      </ion-list>
+      {people.length > 0 && <Hint>参加者を外すと、その人の発言は未割り当てに戻ります。</Hint>}
+      {!valid && (
+        <Hint>名前は80文字以内、訂正文は2,000文字以内で入力してください。空欄・改行・制御文字は使えません。</Hint>
+      )}
+      {people.length >= 2 && (
+        <ion-list inset={true}>
+          <ion-item>
+            <ion-select
+              interface="popover"
+              label="話者を入れ替え"
+              disabled={locked}
+              value={swap}
+              placeholder="1人目"
+              onionChange={(e: Event) => setSwap(evValue(e))}
+            >
+              {people.map((p) => (
+                <ion-select-option key={p.id} value={p.id}>
+                  {participantLabel(people, p.id)}
+                </ion-select-option>
+              ))}
+            </ion-select>
+          </ion-item>
+          {swap &&
+            people.map(
+              (p, i) =>
+                p.id !== swap && (
+                  <ion-item
+                    button={true}
+                    disabled={locked}
+                    data-swap={i}
+                    key={p.id}
+                    onClick={() => {
+                      assign((c) =>
+                        c.participantId === swap ? p.id : c.participantId === p.id ? swap : c.participantId,
+                      )
+                      setSwap('')
+                    }}
+                  >
+                    {participantLabel(people, p.id)}と入れ替える
+                  </ion-item>
+                ),
+            )}
+        </ion-list>
+      )}
+      <Hint>
+        発言にチェックを付けると、まとめて話者を指定できます。編集しても元の発言は残り、議事録やキューは更新されません。
+      </Hint>
+      {selected.size > 0 && (
+        <ion-list inset={true}>
+          <ion-item-divider>{selected.size}件の発言に割り当てる話者</ion-item-divider>
+          {people.map((p, i) => (
+            <ion-item
+              key={p.id}
+              button={true}
+              data-assign={i}
+              disabled={locked}
+              onClick={() => assign((c) => (selected.has(c.id) ? p.id : c.participantId))}
+            >
+              {participantLabel(people, p.id)}
+            </ion-item>
+          ))}
+          <ion-item
+            button={true}
+            disabled={locked}
+            onClick={() => assign((c) => (selected.has(c.id) ? undefined : c.participantId))}
+          >
+            割り当てを解除
+          </ion-item>
+        </ion-list>
+      )}
+      {base.segments.length > PAGE && (
+        <ion-list inset={true}>
+          <ion-item>
+            <ion-button slot="start" disabled={!start} onClick={() => move(start - PAGE)}>
+              前へ
+            </ion-button>
+            {start + 1}〜{Math.min(start + PAGE, base.segments.length)}件目
+            <ion-button slot="end" disabled={start + PAGE >= base.segments.length} onClick={() => move(start + PAGE)}>
+              次へ
+            </ion-button>
+          </ion-item>
+        </ion-list>
+      )}
+      {base.segments.slice(start, start + PAGE).map((row, i) => {
+        const c = value(row)
+        const text = c.editedText ?? row.text
+        const clean = text.replace(/\s+/gu, ' ').trim()
+        const role = row.speaker === 'unknown' ? '話者不明' : SPEAKER_LABEL[row.speaker]
+        return (
+          <ion-list inset={true} key={c.id}>
+            <ion-item>
+              <ion-checkbox
+                data-speech={i}
+                checked={selected.has(c.id)}
+                disabled={locked}
+                onionChange={(e: Event) => {
+                  const next = new Set(selected)
+                  if (evChecked(e)) next.add(c.id)
+                  else next.delete(c.id)
+                  select(next)
+                }}
+              >
+                <span style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+                  {fmtTime(row.at)}　{role}　{participantLabel(people, c.participantId) ?? '未割り当て'}
+                </span>
+              </ion-checkbox>
+            </ion-item>
+            <ion-item>
+              <ion-textarea
+                data-text={i}
+                label="発言"
+                labelPlacement="stacked"
+                autoGrow={true}
+                disabled={locked}
+                value={text}
+                onionInput={(e: Event) => edit(row, evValue(e))}
+              />
+            </ion-item>
+            {clean !== text && (
+              <ion-item button={true} disabled={locked} onClick={() => edit(row, clean)}>
+                空白を整理して確認
+              </ion-item>
+            )}
+            {c.editedText !== undefined && (
+              <ion-item button={true} data-restore={i} disabled={locked} onClick={() => edit(row, row.text)}>
+                元に戻す　{row.text}
+              </ion-item>
+            )}
+          </ion-list>
+        )
+      })}
+    </Page>
+  )
+}

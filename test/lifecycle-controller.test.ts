@@ -705,6 +705,8 @@ describe('pause / resume / background', () => {
     old.partial('未確定分')
     const fail = vi.spyOn(env.db.segments, 'bulkAdd').mockRejectedValueOnce(new Error('full'))
     await expect(finish(env.c.end())).rejects.toThrow(SAVE_ERROR)
+    expect(env.c.getState().lastSavedId).toBeNull()
+    const savedId = env.live()?.id
     fail.mockRestore()
     expect(env.live()?.phase).toBe('paused')
     expect(env.live()?.transcript.map((l) => l.text)).toEqual([confirmed])
@@ -713,6 +715,7 @@ describe('pause / resume / background', () => {
     old.partial('')
     expect(env.live()?.transcript.at(-1)).toMatchObject({ text: '再開後', final: false })
     await done(env.c.end())
+    expect(env.c.getState().lastSavedId).toBe(savedId)
     await settle()
     expect((await env.db.segments.toArray()).map((s) => s.text)).toEqual([confirmed])
     expect(env.transport.calls[0]?.user).toContain(confirmed)

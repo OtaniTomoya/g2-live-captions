@@ -70,6 +70,7 @@ module.
 - `test/ui-session-filter.test.tsx` exercises the real Ionic segment, folder select and batch checkboxes.
 - `test/ui-mode-nav.test.tsx` exercises mode editing with Ionic's real navigation stack.
 - `src/documents.ts`, `src/document-worker.ts` render §24 exports, `src/document-modules.d.ts` and `vite.config.ts` provide lazy font coverage. `public/NotoSansJP-LICENSE.txt` ships with the app. `test/documents.test.ts` checks generation.
+- `src/ui/transcript-edit.tsx` saved participant and speech drafts (§25), persisted atomically in `src/db.ts`.
 
 ## Commands
 - `npm ci` install. `npm run dev` Vite dev server. Phone-less demo only at `?demo=1` in dev (memory settings, no key entry).

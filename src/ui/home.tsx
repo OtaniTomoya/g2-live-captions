@@ -7,6 +7,7 @@ import type { LiveSession } from './controller'
 import { type Env, errorText, useController, useData, useEnv } from './env'
 import { fmtClock, fmtDateTime } from './format'
 import { endFromPhone, LivePage, MinutesWarning, SaveWarning, switchMic } from './live'
+import { TranscriptEditor } from './sessions'
 import { MODE_REMOVED } from './store'
 
 /** ホーム (SPEC §11, I-098a/c, I-099, I-134a). */
@@ -280,6 +281,8 @@ export function ResumeCard({ live }: { live: LiveSession }) {
 }
 
 export function HomePage() {
+  const [dismissed, dismiss] = useState<string>()
+  const { sessions } = useData()
   const env = useEnv()
   const { settings, modes, pendingMic, pendingAI } = useData()
   const state = useController()
@@ -291,10 +294,28 @@ export function HomePage() {
     live && isCaptionsOnly(live.mode) ? null : conversationUse(live?.ai ?? settings.display),
   )
   const busy = live !== null
+  const saved = state.lastSavedId
 
   return (
     <Page title="ホーム" large={true}>
       <StorageWarning />
+      {!busy && saved && dismissed !== saved && sessions?.some((s) => s.id === saved) && (
+        <ion-list inset={true} data-testid="participant-prompt">
+          <ion-item>保存した会話には誰が参加しましたか？　後から「会話」でも編集できます。</ion-item>
+          <ion-button
+            fill="clear"
+            onClick={() => {
+              dismiss(saved)
+              env.nav.push(<TranscriptEditor id={saved} />)
+            }}
+          >
+            参加者を入力
+          </ion-button>
+          <ion-button fill="clear" data-testid="dismiss-participants" onClick={() => dismiss(saved)}>
+            閉じる
+          </ion-button>
+        </ion-list>
+      )}
       {showUpdate ? (
         <div class="update-note" data-testid="update-note">
           <span>バージョン {env.version} に更新しました</span>

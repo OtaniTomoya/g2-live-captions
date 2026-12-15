@@ -404,3 +404,45 @@ it('labels the next turn after same-role context separately in local results', a
     expect($('[data-testid=history-results]').textContent).toMatch(/直後の発言.*木曜日.*その次の発言.*訂正します/),
   )
 })
+
+it('rejects a stale transcript revision before charging a history question', async () => {
+  const { db, ask, count, transport } = await setup()
+  await db.sessions.update('a', { transcriptRevision: 1 })
+  expect((await ask()).stale).toBe(true)
+  expect(transport.calls).toHaveLength(0)
+  expect(await count()).toBe(0)
+})
+it('discards a history answer if a participant was corrected during the request', async () => {
+  const { db, ask, count, transport } = await setup()
+  transport.complete = async () => {
+    await db.sessions.update('a', { transcriptRevision: 1 })
+    return '{"sources":[1]}'
+  }
+  const result = await ask()
+  expect(result.stale).toBe(true)
+  expect(result.sources).toBeUndefined()
+  expect(await count()).toBe(1)
+})
+it('uses corrected speech, preserving speaker boundaries and keeping participant metadata local', async () => {
+  const { db, find, transport, cfg, abort } = await setup()
+  await db.sessions.update('a', {
+    transcriptRevision: 1,
+    participants: [
+      { id: 'one', name: '一人目' },
+      { id: 'two', name: '二人目' },
+    ],
+  })
+  await db.segments.where('sessionId').equals('a').modify({ participantId: 'one', editedText: '校正会の期限は水曜' })
+  await db.segments.add({ sessionId: 'a', at: 1, speaker: 'other', text: '確認します', participantId: 'two' })
+  const hits = await find('校正会')
+  const hit = hits.find((h) => h.kind === 'speech')
+  expect(hit?.text).toBe('校正会の期限は水曜')
+  expect(hit?.label).toContain('一人目')
+  expect(hit?.after).toBeUndefined()
+  expect(hit?.following?.label).toContain('二人目')
+  expect((await find('火曜日')).some((h) => h.kind === 'speech' && h.source.id === 'a')).toBe(false)
+  transport.replies.push('{"sources":[1]}')
+  const reply = await answerHistory(cfg, '校正会', hits, abort.signal)
+  expect(reply.sources?.[0]?.label).toContain('一人目')
+  expect(JSON.parse(transport.calls[0]!.user).passages).toEqual([{ id: 1, text: '校正会の期限は水曜' }])
+})

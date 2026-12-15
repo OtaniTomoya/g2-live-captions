@@ -22,6 +22,7 @@ import {
   fmtTime,
   gapText,
   hasCueText,
+  ORIGINAL_AI,
   SAVE_INCOMPLETE_NOTICE,
   SPEAKER_LABEL,
   sessionDocument,
@@ -31,6 +32,7 @@ import {
 import { HistoryPage } from './history'
 import { MinuteList } from './live'
 import { ExpiredScreen } from './store'
+import { TranscriptDraft } from './transcript-edit'
 
 /** 会話 tab (SPEC §11, I-147, I-152). */
 
@@ -827,7 +829,7 @@ export function SessionDetailPage({ id }: { id: string }) {
     }
   }
 
-  const items = transcriptItems(segments, s.gaps)
+  const items = transcriptItems(segments, s.gaps, s.participants)
   return (
     <Page
       title={s.modeName}
@@ -840,6 +842,18 @@ export function SessionDetailPage({ id }: { id: string }) {
     >
       <ion-list inset={true}>
         <SessionTitle session={s} read={read} />
+        <ion-item
+          button={true}
+          data-testid="edit-transcript"
+          onClick={() => env.nav.push(<TranscriptEditor id={id} />)}
+        >
+          参加者と文字起こしを編集
+        </ion-item>
+        {s.transcriptRevision && (minutes.length || cues.length) ? (
+          <ion-item>
+            <ion-label>{ORIGINAL_AI}</ion-label>
+          </ion-item>
+        ) : null}
         {recovery}
         {available && (
           <ion-item>
@@ -927,7 +941,7 @@ export function SessionDetailPage({ id }: { id: string }) {
               ) : (
                 <div class={`turn ${t.speaker}`} key={`${t.at}-${t.speaker}`}>
                   <div class="turn-head">
-                    {SPEAKER_LABEL[t.speaker]}　{fmtTime(t.at)}
+                    {t.label ?? SPEAKER_LABEL[t.speaker]}　{fmtTime(t.at)}
                   </div>
                   {t.paragraphs.map((p) => (
                     <p key={p}>{p}</p>
@@ -967,4 +981,28 @@ export function SessionDetailPage({ id }: { id: string }) {
       </ion-list>
     </Page>
   )
+}
+
+export function TranscriptEditor({ id }: { id: string }) {
+  const { view, retry } = useSessionDetail(id)
+  if (typeof view === 'string')
+    return (
+      <Page title="参加者と発言" back={true}>
+        <ion-list inset={true}>
+          <ion-item>
+            {view === 'loading'
+              ? '読み込み中…'
+              : view === 'missing'
+                ? '会話がありません。'
+                : '会話を読み込めませんでした。'}
+          </ion-item>
+          {view === 'failed' && (
+            <ion-button fill="clear" onClick={retry}>
+              再試行
+            </ion-button>
+          )}
+        </ion-list>
+      </Page>
+    )
+  return <TranscriptDraft key={id} session={view.detail.session} segments={view.detail.segments} reload={retry} />
 }
