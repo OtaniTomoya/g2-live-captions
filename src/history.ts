@@ -2,6 +2,7 @@ import Dexie, { type EntityTable } from 'dexie'
 import { RECAP_MARK } from './cues/prompts'
 import type { AppDB, CueRow, MinuteRow, SegmentRow, SessionRow } from './db'
 import { participantLabel } from './db'
+import { reconcile } from './retention'
 import { statusText, type TaskRow } from './tasks'
 
 type Source = Pick<
@@ -150,6 +151,8 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
     if (await db.deletion.get('all')) throw new Error('deleting')
     signal.throwIfAborted()
   }
+  await check()
+  await reconcile(db)
   await check()
   function rankHit(hit: Passage) {
     hits.push(hit)

@@ -1,0 +1,177 @@
+import { liveQuery } from 'dexie'
+import { useLayoutEffect, useRef, useState } from 'preact/hooks'
+import { eligible, grace, periods, type Retention, readPolicy, reconcile } from '../retention'
+import { Hint, Page, WarnCard } from './common'
+import { useEnv } from './env'
+import { inTransition } from './nav'
+
+const failed = '保存期間を確認できませんでした。設定の「会話の保存期間」で再試行してください。'
+export function useRetention() {
+  const { store, overlays } = useEnv()
+  useLayoutEffect(() => {
+    let timer: number | undefined
+    let mounted = true
+    const changes = (event: Event) => {
+      if (!mounted || !store.active()) return
+      const { added, removed } = (event as CustomEvent<{ added: number; removed: number }>).detail
+      if (removed) void store.refreshSessions()
+      overlays.toast(
+        [
+          added ? `会話${added}件を7日後に削除予定です。設定で取り消せます。` : '',
+          removed ? `保存期間を過ぎた会話${removed}件を削除しました。` : '',
+        ].join(''),
+      )
+    }
+    const stop = () => window.clearInterval(timer)
+    const check = () => {
+      if (store.active() && !document.hidden)
+        void reconcile(store.db).catch(() => {
+          if (mounted && store.active()) overlays.toast(failed, 'danger')
+        })
+    }
+    const start = () => {
+      stop()
+      if (document.hidden) return
+      check()
+      timer = window.setInterval(check, 3600000)
+    }
+    store.db.retentionChanges.addEventListener('change', changes)
+    document.addEventListener('visibilitychange', start)
+    window.addEventListener('pageshow', start)
+    window.addEventListener('pagehide', stop)
+    start()
+    return () => {
+      mounted = false
+      stop()
+      store.db.retentionChanges.removeEventListener('change', changes)
+      document.removeEventListener('visibilitychange', start)
+      window.removeEventListener('pageshow', start)
+      window.removeEventListener('pagehide', stop)
+    }
+  }, [store, overlays])
+}
+const label = (days: number) => (days ? `${days}日` : '無期限')
+export function RetentionPage() {
+  const { store, nav, overlays } = useEnv()
+  const { db } = store
+  const [version, retry] = useState(0)
+  const [policy, set] = useState<(Retention & { titles: Map<string, string | undefined> }) | null>()
+  const [error, fail] = useState(false)
+  const [busy, lock] = useState(false)
+  const guard = useRef(false)
+  useLayoutEffect(() => {
+    let mounted = true
+    const sub = liveQuery(async () => {
+      const saved = await readPolicy(db)
+      if (!saved) return null
+      const titles = new Map((await eligible(db, saved.days, Date.now())).map((row) => [row.id, row.title]))
+      return { ...saved, titles, pending: saved.pending.filter((p) => titles.has(p.id)) }
+    }).subscribe({
+      next: (value) => set(value),
+      error: () => fail(true),
+    })
+    void reconcile(db).catch(() => {
+      if (mounted) fail(true)
+    })
+    return () => {
+      mounted = false
+      sub.unsubscribe()
+    }
+  }, [db, version])
+  async function select(event: Event, days: Retention['days']) {
+    if (guard.current || policy === undefined) return
+    const page = (event.currentTarget as HTMLElement).closest<HTMLElement>('.ion-page')
+    const active = () =>
+      store.active() &&
+      nav.current() === 'settings' &&
+      !!page?.isConnected &&
+      !inTransition(page) &&
+      !page.closest('[hidden],.ion-page-hidden,.tab-hidden') &&
+      !document.hidden
+    guard.current = true
+    lock(true)
+    try {
+      if (days) {
+        const count = (await eligible(db, days, Date.now())).length
+        if (
+          !active() ||
+          !(await overlays.confirm({
+            header: `会話の保存期間を${label(days)}にしますか`,
+            message: `現在の対象は${count}件です。今後も全モードで、期限を過ぎた会話を検出してから7日後に、文字起こし・ヒント・議事録・要約・関連するやることを自動削除します。削除後は元に戻せません。`,
+            confirm: '自動削除を設定',
+            destructive: true,
+          }))
+        )
+          return
+      }
+      if (!active()) return
+      await reconcile(db, { days, revision: policy?.revision, active })
+      if (store.active()) overlays.toast(days ? '保存期間を設定しました。' : '自動削除を停止しました。')
+    } catch {
+      if (store.active()) overlays.toast('保存期間を変更できませんでした。現在の設定を確認してください。', 'danger')
+    } finally {
+      guard.current = false
+      lock(false)
+    }
+  }
+  return (
+    <Page title="会話の保存期間" back={true}>
+      <Hint>
+        会話を終了した日時から数えます。未終了の会話、未完了のやることがある会話、ホームで直接追加したやることは削除しません。端末の時計を使い、アプリを開いたときや使用中に確認します。
+      </Hint>
+      <Hint>
+        削除予定になってから7日間は会話を利用できます。時計が戻った場合や確認間隔が7日を超えた場合は、再び7日間待ちます。削除前に「無期限」に戻すとすべての予定を取り消せます。保存期間を変更すると猶予期間が始めからになります。
+      </Hint>
+      {error ? (
+        <WarnCard
+          action={
+            <ion-button
+              onClick={() => {
+                fail(false)
+                set(undefined)
+                retry(version + 1)
+              }}
+            >
+              再試行
+            </ion-button>
+          }
+        >
+          {failed}
+        </WarnCard>
+      ) : policy === undefined ? (
+        <Hint>読み込んでいます…</Hint>
+      ) : (
+        <>
+          <ion-list inset={true}>
+            {periods.map((days) => {
+              const selected = days === (policy?.days ?? 0)
+              return (
+                <ion-item
+                  key={days}
+                  button={true}
+                  disabled={busy || selected}
+                  data-period={days}
+                  onClick={(e: Event) => void select(e, days)}
+                >
+                  <ion-label>{label(days)}</ion-label>
+                  {selected && <ion-note slot="end">設定中</ion-note>}
+                </ion-item>
+              )
+            })}
+          </ion-list>
+          <ion-list inset={true}>
+            <ion-item-divider>削除予定　{policy?.pending.length ?? 0}件</ion-item-divider>
+            {policy?.pending.map((p) => (
+              <ion-item key={p.id}>
+                <ion-label style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+                  {policy.titles.get(p.id) || `${new Date(p.end).toLocaleString('ja-JP')} 終了`}
+                  <p>{new Date(p.since + grace).toLocaleString('ja-JP')} 以降に削除</p>
+                </ion-label>
+              </ion-item>
+            ))}
+          </ion-list>
+        </>
+      )}
+    </Page>
+  )
+}

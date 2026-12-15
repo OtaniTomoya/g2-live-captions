@@ -14,6 +14,7 @@ import {
 import { HomePage } from './home'
 import { createTabNav, type TabNav } from './nav'
 import { openOnboarding } from './onboarding'
+import { useRetention } from './retention'
 import { SessionsPage } from './sessions'
 import { SettingsPage } from './settings'
 import { type AppStore, DELETE_FAILURE, deletionMessage } from './store'
@@ -86,6 +87,7 @@ const ROOTS = {
 function Shell({ nav, applyAppearance }: { nav: TabNav; applyAppearance?: AppDeps['applyAppearance'] }) {
   const env = useEnv()
   useTaskVisibility()
+  useRetention()
   const { settings, sessions } = useData()
   const { live } = useController()
   const [, bump] = useReducer((n: number) => n + 1, 0)

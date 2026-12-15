@@ -3,6 +3,7 @@ import { z } from 'zod'
 import type { ConversationAI } from './config'
 import { BUILTIN_MODES, isCaptionsOnly, type Mode, ModeSchema } from './modes'
 import type { Recap, RecapSettings, SavedPoint } from './recap'
+import type { Retention } from './retention'
 import type { Status, TaskRow } from './tasks'
 
 /** Local DB (SPEC §3, §10): modes, sessions with checkpoints, transcript, cues, daily usage. */
@@ -119,6 +120,8 @@ export function lastAlive(s: Pick<SessionRow, 'lastActiveAt' | 'aliveAt'>): numb
 }
 
 export class AppDB extends Dexie {
+  readonly retentionChanges = new EventTarget()
+  retention!: EntityTable<Retention, 'id'>
   readonly estimateChanges = new EventTarget()
   recaps!: EntityTable<Recap, 'sessionId'>
   recapSettings!: EntityTable<RecapSettings, 'id'>
@@ -146,6 +149,7 @@ export class AppDB extends Dexie {
     this.version(4).stores({ folders: 'id, &key', sessions: 'id, startedAt, endedAt, modeId, folderId' })
     this.version(5).stores({ tasks: 'id,sessionId,&minuteId' })
     this.version(6).stores({ recaps: 'sessionId', recapSettings: 'id' })
+    this.version(7).stores({ retention: 'id' })
   }
 }
 
@@ -624,6 +628,7 @@ export async function deleteAllData(db: AppDB, seed: readonly Mode[] = [], id?: 
       db.tasks.clear(),
       db.recaps.clear(),
       db.recapSettings.clear(),
+      db.retention.clear(),
     ])
     if (seed.length > 0) await db.modes.bulkPut([...seed])
   })

@@ -8,6 +8,7 @@ import { fmtEstimate, fmtTime } from './format'
 import { ModesPage } from './modes-ui'
 import { PricesPage } from './prices'
 import { ProviderListPage } from './providers-ui'
+import { RetentionPage } from './retention'
 import { SelfCheckPage } from './selfcheck'
 
 /** 設定 tab (SPEC §11). */
@@ -80,6 +81,9 @@ export function SettingsPage() {
         </ion-item>
       </ion-list>
       <ion-list inset={true}>
+        <ion-item button={true} detail={true} onClick={go(<RetentionPage />)} data-testid="nav-retention">
+          <ion-label>会話の保存期間</ion-label>
+        </ion-item>
         <ion-item button={true} detail={true} onClick={go(<DataPage />)} data-testid="nav-data">
           <ion-label color="danger">データを削除</ion-label>
         </ion-item>
