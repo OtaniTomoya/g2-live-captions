@@ -11,6 +11,10 @@ import {
 } from '../audio/input'
 import {
   activeStt,
+  type ConversationAI,
+  conversationAI,
+  conversationSetupMessages,
+  conversationUse,
   type LlmRecord,
   type MicSource,
   redact,
@@ -111,6 +115,7 @@ export interface LifecycleDeps {
   readonly db: AppDB
   readonly getSettings: () => Settings
   readonly updateSettings: (fn: (s: Settings) => Settings) => Promise<void>
+  readonly savingAI?: () => boolean
   readonly savingMic?: () => boolean
   readonly getModes: () => readonly Mode[]
   /** Store change notifications (settings, modes, sessions). */
@@ -198,8 +203,8 @@ function sttKey(r: SttRecord | undefined): string {
   return r ? JSON.stringify([r.id, r.endpoint, r.model, r.languageMode, r.pinnedLanguage]) : ''
 }
 
-function startUse(mode: Mode): 'cues' | null {
-  return isCaptionsOnly(mode) ? null : 'cues'
+function startUse(mode: Mode, ai: ConversationAI) {
+  return isCaptionsOnly(mode) ? null : conversationUse(ai)
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
@@ -216,6 +221,7 @@ interface Run {
   readonly transcript: TranscriptStore
   phase: LivePhase
   mic: MicSource
+  ai: ConversationAI
   cueState: CueState
   cuePausedUntil: number | null
   recordingDesired: boolean
@@ -274,7 +280,7 @@ export class LifecycleController implements AppController {
   private state: ControllerState = { live: null, selfCheck: null, log: [] }
   private board: StatusBoard = {}
   /** Which start requirement failed, or null for STT alone (§8.1). */
-  private missingUse: 'cues' | 'translate' | null = null
+  private missingUse: 'cues' | 'summary' | 'translate' | null = null
   private run: Run | null = null
   /** End in progress (SPEC §10): Start waits and repeated Ends share its result until saving settles. */
   private finalizing: Promise<EndResult> | null = null
@@ -376,7 +382,7 @@ export class LifecycleController implements AppController {
       }),
       d.subscribe(() => void this.onStoreChanged()),
     )
-    this.lens.setFlags({ hintPending: !this.lastSettings.lensHintSeen })
+    this.lens.setFlags({ hintPending: this.lastSettings.display.showSupport && !this.lastSettings.lensHintSeen })
     this.lens.setModes(this.startList(this.lastModes), this.lastSettings.activeModeId)
     this.changed()
   }
@@ -441,7 +447,7 @@ export class LifecycleController implements AppController {
     if (!this.run) this.settingsError('translate')
   }
 
-  private settingsError(use: 'cues' | 'translate' | null): void {
+  private settingsError(use: 'cues' | 'summary' | 'translate' | null): void {
     this.missingUse = use
     this.setStatus('settings', { severity: 'error', text: STATUS_TEXT.settingsMissing })
   }
@@ -475,6 +481,7 @@ export class LifecycleController implements AppController {
     if (!offer || this.run || this.disposed || this.d.translation?.active()) return
     const { row, mode, detail } = offer
     const st = row.state
+    const ai = st.ai ?? conversationAI(this.d.getSettings().display)
     const run = this.newRun({
       id: row.id,
       mode,
@@ -483,6 +490,7 @@ export class LifecycleController implements AppController {
       persisted: true,
       mic: this.d.getSettings().mic,
       phase: st.recordingDesired ? 'interrupted' : 'paused',
+      ai: !st.ai && !ai.showSupport && st.cueState === 'off' ? { ...ai, showMinutes: false } : ai,
       cueState: st.cueState,
       cuePausedUntil: st.cuePausedUntil,
     })
@@ -545,6 +553,7 @@ export class LifecycleController implements AppController {
       sessionId: run.persisted ? run.id : null,
       mode: run.mode,
       sessionContext: run.sessionContext,
+      ai: run.ai,
       cueState: run.cueState,
       cuePausedUntil: run.cuePausedUntil,
       sessionCalls: run.llmCalls,
@@ -554,7 +563,7 @@ export class LifecycleController implements AppController {
       minutes: run.minutes,
       recording,
       context,
-      minutesBacklog: minutesBacklog(segs, context, run.minutesThroughAt),
+      minutesBacklog: run.ai.showMinutes ? minutesBacklog(segs, context, run.minutesThroughAt) : [],
     })
     run.engineStarted = true
   }
@@ -591,6 +600,7 @@ export class LifecycleController implements AppController {
     )
     this.state = {
       ...this.state,
+      aiLocked: !!this.run || !!this.finalizing,
       live: this.liveState(status?.severity ?? null, limited),
       micCloseError: idleClose,
       micCloseSource: this.audio.unclosedSource,
@@ -618,6 +628,7 @@ export class LifecycleController implements AppController {
       startedAt: run.startedAt,
       phase: run.phase,
       mic: this.audio.unclosedSource ?? run.mic,
+      ai: run.ai,
       cueState: run.cueState,
       cuePausedUntil: run.cuePausedUntil,
       cues: run.cues,
@@ -706,6 +717,7 @@ export class LifecycleController implements AppController {
     persisted: boolean
     mic: MicSource
     phase: LivePhase
+    ai: ConversationAI
     cueState: CueState
     cuePausedUntil: number | null
   }): Run {
@@ -745,7 +757,12 @@ export class LifecycleController implements AppController {
       kind: isCaptionsOnly(run.mode) ? 'captions' : 'session',
       modeName: run.mode.name,
       sessionContext: run.sessionContext,
-      actions: actionsMenu(run.mode, run.sessionContext),
+      support: run.ai.showSupport,
+      actions: actionsMenu(run.mode, run.sessionContext).filter((item) => {
+        if (item.kind === 'minutes') return run.ai.showMinutes
+        if (item.kind === 'summary' || item.kind === 'quickAction') return run.ai.showSupport
+        return true
+      }),
     }
   }
 
@@ -778,13 +795,14 @@ export class LifecycleController implements AppController {
     signal.throwIfAborted()
     if (this.idleCloseError) throw new Error(REFUSAL.micClose)
     if (this.startHolds > 0) throw new Error(REFUSAL.deleting)
+    if (this.d.savingAI?.()) throw new Error(REFUSAL.aiSaving)
     if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)
     if (this.d.translation?.active()) throw new Error(REFUSAL.translating)
     if (this.run || this.finalizing) throw new Error(START_ERROR.busy)
     if (this.check) throw new Error(START_ERROR.selfCheck)
     const mode = isCaptionsOnly({ id: modeId }) ? CAPTIONS_ONLY : this.d.getModes().find((m) => m.id === modeId)
     if (!mode) throw new Error(START_ERROR.mode)
-    const use = startUse(mode)
+    const use = startUse(mode, this.d.getSettings().display)
     if (validateSettings(this.d.getSettings(), use).length > 0) {
       this.settingsError(use)
       throw new Error(START_ERROR.settings)
@@ -819,6 +837,7 @@ export class LifecycleController implements AppController {
       persisted: persists(mode),
       mic: from === 'glasses' ? 'glasses' : mic,
       phase: 'starting',
+      ai: conversationAI(settings.display),
       cueState: settings.display.quietCues ? 'quiet' : 'on',
       cuePausedUntil: null,
     })
@@ -829,7 +848,7 @@ export class LifecycleController implements AppController {
     this.clearSettingsMissing()
     this.board = report(report(this.board, 'llm', null), 'db', null)
     if (run.persisted) {
-      const created = await this.write(async () => {
+      const creating = this.write(async () => {
         await createSession(this.d.db, {
           id: run.id,
           modeId: mode.id,
@@ -845,6 +864,9 @@ export class LifecycleController implements AppController {
         run.rowCreated = true
         return true
       })
+      // Publish the AI lock before a slow insert lets the phone accept another selection.
+      this.changed()
+      const created = await creating
       // No row = nothing could be saved or restored: the start fails before anything opens.
       if (!created) {
         this.board = report(this.board, 'db', { severity: 'error', text: STATUS_TEXT.saveFailed })
@@ -890,7 +912,7 @@ export class LifecycleController implements AppController {
     // Settings may have changed during the wait: use the record active now.
     const record = activeStt(this.d.getSettings())
     if (!record || validateSttRecord(record).length > 0) {
-      this.settingsError(startUse(run.mode))
+      this.settingsError(startUse(run.mode, run.ai))
       throw new Error(START_ERROR.settings)
     }
     const stt = await this.startStt(record)
@@ -946,7 +968,7 @@ export class LifecycleController implements AppController {
         return
     }
     if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)
-    const use = startUse(run.mode)
+    const use = startUse(run.mode, run.ai)
     if (validateSettings(this.d.getSettings(), use).length > 0) {
       this.settingsError(use)
       this.lens.paused(this.lensSession(run))
@@ -1339,7 +1361,7 @@ export class LifecycleController implements AppController {
 
   setCueState(state: UiCueState): void {
     const run = this.run
-    if (!run || isCaptionsOnly(run.mode)) return
+    if (!run?.ai.showSupport || isCaptionsOnly(run.mode)) return
     const until = state === 'paused' ? this.now() + CUE_PAUSE_MS : null
     run.cueState = state
     run.cuePausedUntil = until
@@ -1604,7 +1626,7 @@ export class LifecycleController implements AppController {
     }
     if (s === this.lastSettings) return this.changed()
     this.lastSettings = s
-    this.lens.setFlags({ hintPending: !s.lensHintSeen })
+    this.lens.setFlags({ hintPending: s.display.showSupport && !s.lensHintSeen })
     const micChanged = s.mic !== this.settingsMic
     if (micChanged) this.micRevision++
     this.settingsMic = s.mic
@@ -1612,7 +1634,12 @@ export class LifecycleController implements AppController {
     const error = this.board.settings
     if (error?.text === STATUS_TEXT.settingsMissing) {
       // A timed warning on Start comes from a refused translation attempt.
-      const use = error.severity === 'warn' ? 'translate' : this.missingUse
+      const use =
+        error.severity === 'warn'
+          ? 'translate'
+          : this.missingUse === 'cues' || this.missingUse === 'summary'
+            ? conversationUse(this.run?.ai ?? s.display)
+            : this.missingUse
       if (validateSettings(s, use).length === 0) this.clearSettingsMissing()
     }
     if (!run) {
@@ -1799,6 +1826,7 @@ export class LifecycleController implements AppController {
 
   /** 動作チェック (SPEC §8): settings → glasses → mic → STT → LLM, stops at the first failure. */
   async runSelfCheck(): Promise<void> {
+    if (this.d.savingAI?.()) throw new Error(REFUSAL.aiSaving)
     if (this.startHolds > 0) throw new Error(REFUSAL.deleting)
     if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)
     // End may still be closing/saving; if its save fails the session comes back paused (busy).
@@ -1809,6 +1837,7 @@ export class LifecycleController implements AppController {
     if (this.idleCloseError) throw new Error(REFUSAL.micClose)
     if (this.startHolds > 0) throw new Error(REFUSAL.deleting)
     if (this.run) throw new Error(SELF_CHECK_TEXT.busy)
+    if (this.d.savingAI?.()) throw new Error(REFUSAL.aiSaving)
     if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)
     if (this.d.translation?.active()) throw new Error(REFUSAL.translating)
     if (this.check) return
@@ -1847,8 +1876,8 @@ export class LifecycleController implements AppController {
     }
     try {
       set('settings', { state: 'running' })
-      const issue = validateSettings(this.d.getSettings())[0]
-      if (issue) return fail('settings', issue.message, SELF_CHECK_TEXT.settingsFix)
+      const issue = conversationSetupMessages(this.d.getSettings()).join('　')
+      if (issue) return fail('settings', issue, SELF_CHECK_TEXT.settingsFix)
       set('settings', { state: 'ok' })
 
       set('glasses', { state: 'running' })
@@ -1862,11 +1891,16 @@ export class LifecycleController implements AppController {
       if (token.cancelled) return
       if (this.d.savingMic?.()) return fail('mic', REFUSAL.micSaving)
       const settings = this.d.getSettings()
-      const currentIssue = validateSettings(settings)[0]
-      if (currentIssue) return fail('settings', currentIssue.message, SELF_CHECK_TEXT.settingsFix)
+      const currentIssue = conversationSetupMessages(settings).join('　')
+      if (currentIssue) return fail('settings', currentIssue, SELF_CHECK_TEXT.settingsFix)
       const heard = await this.checkMicAndStt(settings, token, set, fail)
       if (heard === null || token.cancelled || stages.some((s) => s.state === 'fail')) return
 
+      if (!settings.display.showSupport || !this.d.getSettings().display.showSupport) {
+        set('llm', { state: 'skipped', message: '会話サポートがオフのため、AIへの送信を省きました。' })
+        publish(true)
+        return
+      }
       set('llm', { state: 'running' })
       const llm = await this.checkLlm(settings, heard, token.abort.signal)
       if (token.cancelled) return
@@ -1969,7 +2003,7 @@ export class LifecycleController implements AppController {
       } else if (!token.cancelled && failure !== null) {
         const fix =
           failure === SELF_CHECK_TEXT.settingsChanged
-            ? validateSettings(this.d.getSettings(), null)[0]?.message
+            ? conversationSetupMessages(this.d.getSettings(), null)[0]
             : undefined
         fail(micOk ? 'stt' : 'mic', failure, fix)
       } else if (!micOk && !token.cancelled) fail('mic', MIC_CHECK_MESSAGE.noFrames)
@@ -1978,11 +2012,25 @@ export class LifecycleController implements AppController {
 
   /** Stage 5: one cue request with the recognized text; null = schema-valid JSON came back. */
   private async checkLlm(settings: Settings, heard: string, signal: AbortSignal): Promise<string | null> {
+    if (this.d.savingAI?.()) return REFUSAL.aiSaving
     const pre = this.transport.preflight('cues')
     if (pre !== null) return LLM_FAILURE_MESSAGE[pre]
     const now = this.now()
-    const denied = await reserveCheck(this.d.db, this.now, () => this.d.getSettings().caps.dailyCalls, signal)
-    if (denied) return denied
+    const unavailable = () =>
+      this.d.savingAI?.()
+        ? REFUSAL.aiSaving
+        : !this.d.getSettings().display.showSupport
+          ? '会話サポートがオフのため、AIに送信しませんでした。'
+          : null
+    const denied = await reserveCheck(
+      this.d.db,
+      this.now,
+      () => this.d.getSettings().caps.dailyCalls,
+      signal,
+      unavailable,
+    )
+    const reason = unavailable() ?? denied
+    if (reason) return reason
     const active = this.d.getModes().find((m) => m.id === settings.activeModeId)
     const mode = active && hasEnabledCues(active) ? active : (BUILTIN_MODES[0] as Mode)
     const types = enabledTypes(mode)
@@ -2080,6 +2128,7 @@ function needsFlush(run: Run): boolean {
 
 function stateOf(run: Run): SessionState {
   return {
+    ai: run.ai,
     cueState: run.cueState,
     cuePausedUntil: run.cuePausedUntil,
     summary: run.summary,

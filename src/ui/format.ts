@@ -162,18 +162,22 @@ export function sessionText(
     for (const p of t.paragraphs) lines.push(p)
     lines.push('')
   }
-  lines.push('■ キュー')
-  if (cues.length === 0) lines.push('（なし）')
-  for (const c of cues) {
-    lines.push(`${fmtTime(c.at)} ${cueTag(c)}${c.text}`)
-    if (c.trigger) lines.push(`　← ${c.trigger}`)
+  if (s.state?.ai?.showSupport !== false || cues.length) {
+    lines.push('■ キュー')
+    if (cues.length === 0) lines.push('（なし）')
+    for (const c of cues) {
+      lines.push(`${fmtTime(c.at)} ${cueTag(c)}${c.text}`)
+      if (c.trigger) lines.push(`　← ${c.trigger}`)
+    }
   }
-  lines.push('', '■ 議事録')
-  if (s.endMinutesLimited) lines.push(endMinutesNotice(s))
-  if (minutes.length === 0) lines.push('（なし）')
-  for (const m of minutes) {
-    lines.push(`${fmtTime(m.at)} ${MINUTE_LABEL[m.kind]}: ${m.text}`)
-    if (m.kind === 'qa') lines.push(`　${MINUTE_ANSWER_LABEL}: ${m.answer || MINUTE_UNANSWERED}`)
+  if (s.state?.ai?.showMinutes !== false || minutes.length) {
+    lines.push('', '■ 議事録')
+    if (s.endMinutesLimited) lines.push(endMinutesNotice(s))
+    if (minutes.length === 0) lines.push('（なし）')
+    for (const m of minutes) {
+      lines.push(`${fmtTime(m.at)} ${MINUTE_LABEL[m.kind]}: ${m.text}`)
+      if (m.kind === 'qa') lines.push(`　${MINUTE_ANSWER_LABEL}: ${m.answer || MINUTE_UNANSWERED}`)
+    }
   }
   return `${lines.join('\n').trimEnd()}\n`
 }

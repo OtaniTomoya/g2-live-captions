@@ -223,6 +223,8 @@ export const DEFAULT_SETTINGS = {
   mic: 'glasses' as MicSource,
   display: {
     cueWidth: 'wide' as Width,
+    showSupport: true,
+    showMinutes: true,
     transcriptStrip: true,
     cueHoldSec: 20,
     captionWidth: 'wide' as Width,
@@ -261,6 +263,8 @@ export const SettingsSchema = z.object({
   display: z
     .object({
       cueWidth: W.catch(D.display.cueWidth),
+      showSupport: z.boolean().catch(true),
+      showMinutes: z.boolean().catch(true),
       transcriptStrip: z.boolean().catch(D.display.transcriptStrip),
       cueHoldSec: z.number().int().min(5).max(120).catch(D.display.cueHoldSec),
       captionWidth: W.catch(D.display.captionWidth),
@@ -293,6 +297,16 @@ export const SettingsSchema = z.object({
   debugLog: z.boolean().catch(false),
 })
 export type Settings = z.infer<typeof SettingsSchema>
+
+export type ConversationAI = Pick<Settings['display'], 'showSupport' | 'showMinutes'>
+
+export function conversationAI({ showSupport, showMinutes }: ConversationAI): ConversationAI {
+  return { showSupport, showMinutes }
+}
+
+export function conversationUse(ai: ConversationAI) {
+  return ai.showSupport ? 'cues' : ai.showMinutes ? 'summary' : null
+}
 
 export type ValidationIssue = { readonly field: string; readonly message: string }
 
@@ -361,10 +375,9 @@ export function llmForUse(s: Settings, use: LlmUse): LlmRecord | undefined {
 /**
  * Pure. Every problem that stops a start (SPEC §8.1): the active STT record plus, unless `use` is
  * null, the effective record of the use the start needs (`llmForUse`: its own record, else the
- * default). Sessions and 動作チェック need `cues`, translation `translate`, 字幕のみ null. Other
- * uses (summary, actions) are not checked at start; they fail at call time only.
+ * default). Ordinary sessions use conversationUse, translation uses translate and 字幕のみ needs STT only.
  */
-export function validateSettings(s: Settings, use: LlmUse | null = 'cues'): ValidationIssue[] {
+export function validateSettings(s: Settings, use: LlmUse | null = conversationUse(s.display)): ValidationIssue[] {
   const out: ValidationIssue[] = []
   const stt = activeStt(s)
   if (!stt) out.push({ field: 'stt', message: '音声認識の接続先を選んでください' })
@@ -375,6 +388,20 @@ export function validateSettings(s: Settings, use: LlmUse | null = 'cues'): Vali
     else out.push(...validateLlmRecord(llm))
   }
   return out
+}
+
+export function conversationSetupMessages(
+  s: Settings,
+  use: 'cues' | 'summary' | null = conversationUse(s.display),
+): string[] {
+  const ai = use === 'summary' ? '議事録用AI' : '会話サポート用AI'
+  const messages = validateSettings(s, use).map(({ field, message }) => {
+    if (field === 'llm') return `${ai}の接続先を選んでください`
+    const label = field.startsWith('stt.') ? '音声認識' : field.startsWith('llm.') ? ai : ''
+    if (!label) return message
+    return label + (field.endsWith('.apiKey') || field.endsWith('.model') ? 'の' : '　') + message
+  })
+  return [...new Set(messages)]
 }
 
 /** Edits one record's base URL / key with key↔origin binding (applyEndpointEdit). */

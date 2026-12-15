@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'preact/hooks'
-import { type MicSource, validateSettings } from '../config'
+import { conversationSetupMessages, conversationUse, type MicSource } from '../config'
 import { allModes, CAPTIONS_ONLY, CAPTIONS_ONLY_DETAIL, CAPTIONS_ONLY_ID, groupModes, isCaptionsOnly } from '../modes'
 import { REFUSAL } from '../status'
 import { canRetryClose, evValue, MicCloseCard, Page, WarnCard } from './common'
@@ -68,9 +68,13 @@ export async function startFromPhone(env: Env, modeId: string, mic: MicSource): 
   return true
 }
 
+function setupMessages(messages: readonly string[]) {
+  return messages.map((message) => <div key={message}>{message}</div>)
+}
+
 export function StartSheet({ close, initialModeId }: { close: () => void; initialModeId?: string }) {
   const env = useEnv()
-  const { settings, modes, pendingMic } = useData()
+  const { settings, modes, pendingMic, pendingAI } = useData()
   const list = allModes(modes)
   const [choice, setModeId] = useState(
     initialModeId ?? (list.some((m) => m.id === settings.activeModeId) ? settings.activeModeId : (list[0]?.id ?? '')),
@@ -79,7 +83,7 @@ export function StartSheet({ close, initialModeId }: { close: () => void; initia
   const [mic, setMic] = useState<MicSource>(settings.mic)
   const [busy, setBusy] = useState(false)
   const captions = isCaptionsOnly({ id: modeId })
-  const issues = validateSettings(settings, captions ? null : 'cues')
+  const issues = conversationSetupMessages(settings, captions ? null : undefined)
 
   return (
     <>
@@ -131,6 +135,12 @@ export function StartSheet({ close, initialModeId }: { close: () => void; initia
             <MicSegment value={mic} onChange={setMic} disabled={busy} />
           </ion-item>
         </ion-list>
+        {modeId && !captions ? (
+          <div class="ion-padding-horizontal">
+            会話サポート {settings.display.showSupport ? 'オン' : 'オフ'}　議事録{' '}
+            {settings.display.showMinutes ? 'オン' : 'オフ'}
+          </div>
+        ) : null}
         {!modeId ? (
           <WarnCard>{MODE_REMOVED}</WarnCard>
         ) : issues.length > 0 ? (
@@ -148,16 +158,16 @@ export function StartSheet({ close, initialModeId }: { close: () => void; initia
               </ion-button>
             }
           >
-            {issues[0]?.message}
+            {setupMessages(issues)}
           </WarnCard>
         ) : null}
         <div class="ion-padding">
           <ion-button
             expand="block"
             data-testid="start-go"
-            disabled={busy || !!pendingMic || issues.length > 0 || !modeId}
+            disabled={busy || !!pendingAI || !!pendingMic || issues.length > 0 || !modeId}
             onClick={async () => {
-              if (busy || pendingMic || !modeId || issues.length > 0) return
+              if (busy || pendingAI || pendingMic || !modeId || issues.length > 0) return
               setBusy(true)
               const ok = await startFromPhone(env, modeId, mic)
               setBusy(false)
@@ -202,7 +212,9 @@ export function LiveBanner({ live }: { live: LiveSession }) {
       <span class="live-dot" />
       <div class="lens-row grow">
         <div class="grow">
-          <div style={{ fontWeight: 600 }}>{live.mode.name}　記録中</div>
+          <div style={{ fontWeight: 600 }}>
+            {live.mode.name}　{live.phase === 'starting' ? '開始中' : '記録中'}
+          </div>
           <div class="lens-status" style={{ fontSize: '13px' }}>
             {live.statusLine}
           </div>
@@ -233,6 +245,11 @@ export function ResumeCard({ live }: { live: LiveSession }) {
         {fmtDateTime(live.startedAt)} に開始
         {interrupted ? '。アプリが閉じられたため止まっています' : ''}
       </div>
+      {!isCaptionsOnly(live.mode) ? (
+        <div class="lens-sub">
+          会話サポート {live.ai.showSupport ? 'オン' : 'オフ'}　議事録 {live.ai.showMinutes ? 'オン' : 'オフ'}
+        </div>
+      ) : null}
       <div style={{ display: 'flex', gap: '10px', marginTop: '14px' }}>
         <ion-button
           style={{ flex: 1 }}
@@ -259,12 +276,15 @@ export function ResumeCard({ live }: { live: LiveSession }) {
 
 export function HomePage() {
   const env = useEnv()
-  const { settings, modes, pendingMic } = useData()
+  const { settings, modes, pendingMic, pendingAI } = useData()
   const state = useController()
   const { live } = state
   const mode = modes.find((m) => m.id === settings.activeModeId) ?? modes[0] ?? CAPTIONS_ONLY
   const showUpdate = settings.onboarded && settings.lastSeenVersion !== env.version
-  const issues = validateSettings(settings)
+  const issues = conversationSetupMessages(
+    settings,
+    live && isCaptionsOnly(live.mode) ? null : conversationUse(live?.ai ?? settings.display),
+  )
   const busy = live !== null
 
   return (
@@ -293,7 +313,7 @@ export function HomePage() {
             type="button"
             class="lens lens-button"
             data-testid="mode-lens"
-            disabled={!!pendingMic}
+            disabled={!!pendingAI || !!pendingMic}
             onClick={() => openStartSheet(env, mode.id)}
           >
             <div class="lens-sub" style={{ marginTop: 0 }}>
@@ -305,7 +325,7 @@ export function HomePage() {
           <div class="start-wrap">
             <ion-button
               expand="block"
-              disabled={!!pendingMic}
+              disabled={!!pendingAI || !!pendingMic}
               data-testid="home-start"
               onClick={() => openStartSheet(env)}
             >
@@ -320,7 +340,7 @@ export function HomePage() {
           <div slot="end" style={{ width: '150px' }}>
             <MicSegment
               value={pendingMic ?? settings.mic}
-              disabled={!!pendingMic}
+              disabled={!!pendingAI || !!pendingMic}
               onChange={(mic) => void switchMic(env, mic)}
             />
           </div>
@@ -328,7 +348,7 @@ export function HomePage() {
         <ion-item
           button={!busy}
           detail={false}
-          disabled={busy || !!pendingMic}
+          disabled={busy || !!pendingAI || !!pendingMic}
           data-testid="captions-shortcut"
           onClick={() => void startFromPhone(env, CAPTIONS_ONLY_ID, settings.mic)}
         >
@@ -347,7 +367,7 @@ export function HomePage() {
             </ion-button>
           }
         >
-          AIのヒントを使うには設定が必要です：{issues[0]?.message}
+          {setupMessages(issues)}
         </WarnCard>
       ) : null}
     </Page>

@@ -60,6 +60,7 @@ const ACTION_IDS_MAX = 200
 type HistoryCue = HistoryItem & { readonly id: number }
 
 export interface LensSession {
+  readonly support?: boolean
   readonly kind: LiveKind
   readonly modeName: string
   /** Shown by the 準備メモ view (SPEC §5.1, §6.1); empty in this build. */
@@ -321,7 +322,7 @@ export class LensDriver {
       minutesCount: this.minutes.length,
       prepPages: prepNotePages(this.session?.sessionContext ?? '').length,
       actions: this.session?.actions ?? [],
-      lensMenu: LENS_MENU,
+      lensMenu: this.session?.support === false ? LENS_MENU.filter((item) => item.kind === 'retryStt') : LENS_MENU,
       hintPending: this.hintPending,
       now: this.d.now(),
     }
@@ -371,7 +372,7 @@ export class LensDriver {
       minutes: this.minutes,
       prepNote: this.session?.sessionContext ?? '',
       actions: this.session?.actions ?? [],
-      lensMenu: LENS_MENU,
+      lensMenu: this.session?.support === false ? LENS_MENU.filter((item) => item.kind === 'retryStt') : LENS_MENU,
     })
     this.lastFrame = frame
     this.d.show(frame)

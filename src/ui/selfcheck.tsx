@@ -1,6 +1,6 @@
 import { Hint, MicCloseCard, Page } from './common'
 import { SELF_CHECK_LABEL, type SelfCheckStage } from './controller'
-import { errorText, useController, useEnv } from './env'
+import { errorText, useController, useData, useEnv } from './env'
 
 /** 動作チェック (SPEC §8, I-116): end-to-end check that stops at the first failing stage. */
 
@@ -19,6 +19,9 @@ function StageIcon({ s }: { s: SelfCheckStage }) {
 
 export function SelfCheckBody() {
   const env = useEnv()
+  const {
+    settings: { display },
+  } = useData()
   const { selfCheck, live, micCloseError } = useController()
   const running = selfCheck !== null && !selfCheck.done
   const stopping = selfCheck?.stages.some((s) => s.state === 'stopping')
@@ -37,7 +40,7 @@ export function SelfCheckBody() {
   return (
     <div data-testid="self-check">
       <Hint>
-        設定、グラス、マイク、音声認識、AIを順に確かめます。途中で止まったら、表示される対処を試してください。AIへのリクエストは小さなもの1回だけです。
+        設定、グラス、マイク、音声認識、AIを順に確かめます。途中で止まったら、表示される対処を試してください。会話サポートがオンならAIに1回だけ送信します。オフならAIへの送信を省きます。
       </Hint>
       {listening && selfCheck ? (
         <>
@@ -66,6 +69,14 @@ export function SelfCheckBody() {
           </ion-item>
         ))}
       </ion-list>
+      {selfCheck?.done && !failed && selfCheck.stages.some((s) => s.id === 'llm' && s.state === 'skipped') ? (
+        <Hint>
+          音声認識までの確認が終わりました。AIへの送信は省きました。
+          {!display.showSupport && display.showMinutes
+            ? '議事録用AIは「設定」→「AI」→「用途ごとのAI」→「要約」→「接続テスト」で確認できます。テストはAIの利用回数に1回分加わります。'
+            : null}
+        </Hint>
+      ) : null}
       {allOk ? <Hint>すべて問題ありません。グラスでモードを選んでタップすると始まります。</Hint> : null}
       {failed ? <Hint>{SELF_CHECK_LABEL[failed.id]}で止まりました。対処のあと、もう一度実行してください。</Hint> : null}
       {micCloseError ? <MicCloseCard /> : null}

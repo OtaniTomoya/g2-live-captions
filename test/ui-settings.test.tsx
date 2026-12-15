@@ -1256,6 +1256,32 @@ describe('費用上限 / データ削除 / 外観', () => {
     expect(h.store.get().settings.appearance).toBe('dark')
   })
 
+  it.each(['showSupport', 'showMinutes', 'transcriptStrip'])('rolls back a refused toggle for %s', async (field) => {
+    const h = await harness()
+    h.env.nav.selectTab('settings')
+    await settle()
+    await click($('[data-testid="nav-display"]'))
+    vi.spyOn(h.kv, 'set').mockRejectedValueOnce(new Error('write'))
+    const toggle = $(`[data-field="${field}"]`) as HTMLInputElement
+    toggle.checked = false
+    await ion(toggle, 'ionChange', { checked: false })
+    expect(toggle.checked).toBe(true)
+  })
+
+  it.each([true, false])(
+    'acknowledges a completed self-check with support disabled and minutes=%s',
+    async (showMinutes) => {
+      const h = await harness(configured({ display: { ...configured().display, showSupport: false, showMinutes } }))
+      h.env.nav.selectTab('settings')
+      await settle()
+      await click($('[data-testid="nav-selfcheck"]'))
+      await h.controller.runSelfCheck()
+      await settle()
+      expect(top().textContent).toContain('音声認識までの確認が終わりました')
+      expect(top().textContent?.includes('「要約」→「接続テスト」')).toBe(showMinutes)
+    },
+  )
+
   it('グラス表示 toggles save immediately', async () => {
     const h = await harness()
     h.env.nav.selectTab('settings')
@@ -1264,7 +1290,11 @@ describe('費用上限 / データ削除 / 外観', () => {
     await ion($('[data-field="hideOwnWords"]'), 'ionChange', { checked: true })
     await ion($('[data-testid="caption-width"]'), 'ionChange', { value: 'narrow' })
     await ion($('[data-field="clearAfterQuietSec"]'), 'ionChange', { value: 5 })
+    for (const field of ['showSupport', 'showMinutes', 'transcriptStrip']) {
+      await ion($(`[data-field="${field}"]`), 'ionChange', { checked: false })
+    }
     const d = h.store.get().settings.display
+    expect(d).toMatchObject({ showSupport: false, showMinutes: false, transcriptStrip: false })
     expect(d).toMatchObject({ hideOwnWords: true, captionWidth: 'narrow', clearAfterQuietSec: 5, cueWidth: 'wide' })
   })
 
@@ -1286,6 +1316,28 @@ describe('費用上限 / データ削除 / 外観', () => {
     expect(top().textContent).not.toContain('テストです')
     expect(top().querySelector('[data-testid=run-self-check]')).toBeNull()
     expect(top().textContent).not.toContain('中止')
+  })
+
+  it('identifies two problems with one AI address on Home and in the probe', async () => {
+    const s = configured()
+    const h = await harness({
+      ...s,
+      llmProviders: s.llmProviders.map((r) => ({
+        ...r,
+        endpoint: { ...r.endpoint, baseUrl: 'wss://example.invalid' },
+      })),
+    })
+    const check = () => {
+      expect(top().textContent).toContain('会話サポート用AI　この接続先はアプリに登録されていません')
+      expect(top().textContent).toContain('会話サポート用AI　https://')
+    }
+    check()
+    h.env.nav.selectTab('settings')
+    await settle()
+    await click($('[data-testid="nav-selfcheck"]'))
+    await h.controller.runSelfCheck()
+    await settle()
+    check()
   })
 
   it('動作チェック: stops at the first failing stage with a fix', async () => {

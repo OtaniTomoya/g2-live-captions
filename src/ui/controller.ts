@@ -1,4 +1,4 @@
-import type { LlmRecord, MicSource, SttRecord } from '../config'
+import type { ConversationAI, LlmRecord, MicSource, SttRecord } from '../config'
 import type { CueRow, CueState, MinuteKind, Speaker } from '../db'
 import type { Mode } from '../modes'
 import type { Severity } from '../status'
@@ -52,6 +52,7 @@ export interface MicFailure {
 }
 
 export interface LiveSession {
+  readonly ai: ConversationAI
   readonly id: string
   readonly mode: Mode
   readonly startedAt: number
@@ -111,6 +112,7 @@ export interface LogLine {
 }
 
 export interface ControllerState {
+  readonly aiLocked?: boolean
   /** null = no session (idle). */
   readonly live: LiveSession | null
   readonly selfCheck: SelfCheckRun | null

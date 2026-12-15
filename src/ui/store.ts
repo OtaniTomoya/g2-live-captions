@@ -27,6 +27,7 @@ import { REFUSAL } from '../status'
 /** App data the phone UI reads and writes through config/db (SPEC §8, §10, §11). */
 export interface AppData {
   readonly settings: Settings
+  readonly pendingAI?: boolean
   readonly pendingMic?: MicSource | null
   readonly modes: readonly Mode[]
   /** null on read failure, undefined while retrying. */
@@ -156,6 +157,16 @@ export class AppStore {
     })
   }
 
+  async saveConversationAI(field: 'showSupport' | 'showMinutes', value: boolean): Promise<void> {
+    if (this.data.pendingAI) throw new Error(REFUSAL.aiSaving)
+    this.set({ pendingAI: true })
+    try {
+      await this.update((s) => ({ ...s, display: { ...s.display, [field]: value } }))
+    } finally {
+      this.set({ pendingAI: false })
+    }
+  }
+
   /** Reserve the selection before the queued write, including across tabs and glasses starts. */
   private async saveMic(mic: MicSource, modeId?: string): Promise<void> {
     if (this.data.pendingMic) throw new Error(REFUSAL.micSaving)
@@ -251,6 +262,8 @@ export class AppStore {
       get: () => this.get(),
       subscribe: (fn: () => void) => this.subscribe(fn),
       update: (fn: (s: Settings) => Settings) => edit(() => this.update(fn)),
+      saveConversationAI: (field: 'showSupport' | 'showMinutes', value: boolean) =>
+        edit(() => this.saveConversationAI(field, value)),
       saveMic: (mic: MicSource, modeId?: string) => edit(() => this.saveMic(mic, modeId)),
       saveMode: (m: Mode, edits?: ModeEdits) => edit(() => this.saveMode(m, edits)),
       deleteMode: (id: string) => edit(() => this.deleteMode(id)),

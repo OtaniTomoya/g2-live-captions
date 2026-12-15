@@ -1,4 +1,6 @@
 import {
+  conversationAI,
+  conversationSetupMessages,
   credentialFor,
   editRecordEndpoint,
   type KeyValueStore,
@@ -140,7 +142,7 @@ export class FakeController implements AppController {
     if (this.holds > 0) throw new Error(REFUSAL.deleting)
     const mode = this.mode(opts.modeId)
     if (!mode) throw new Error('モードが見つかりません')
-    const issues = validateSettings(this.deps.getSettings(), isCaptionsOnly(mode) ? null : 'cues')
+    const issues = validateSettings(this.deps.getSettings(), isCaptionsOnly(mode) ? null : undefined)
     if (issues.length > 0) throw new Error('設定が未完了です。設定タブで接続先とキーを確認してください')
     const live: LiveSession = {
       id: `s-${Date.now().toString(36)}`,
@@ -148,6 +150,7 @@ export class FakeController implements AppController {
       startedAt: Date.now(),
       phase: 'live',
       mic: opts.mic,
+      ai: conversationAI(this.deps.getSettings().display),
       cueState: 'on',
       cuePausedUntil: null,
       cues: [],
@@ -194,7 +197,12 @@ export class FakeController implements AppController {
     ]
     let cues = live.cues
     let { llmCalls } = live
-    if (line.cue && !isCaptionsOnly(live.mode) && (live.cueState === 'on' || live.cueState === 'quiet')) {
+    if (
+      live.ai.showSupport &&
+      line.cue &&
+      !isCaptionsOnly(live.mode) &&
+      (live.cueState === 'on' || live.cueState === 'quiet')
+    ) {
       const cue: LiveCue = {
         id: this.seq++,
         at: now,
@@ -239,6 +247,7 @@ export class FakeController implements AppController {
       endedAt: null,
       lastActiveAt: Date.now(),
       state: {
+        ai: live.ai,
         cueState: live.cueState,
         cuePausedUntil: null,
         summary: '',
@@ -282,7 +291,7 @@ export class FakeController implements AppController {
     this.record('runQuickAction', actionId)
     const live = this.state.live
     const qa = live?.mode.quickActions.find((q) => q.id === actionId)
-    if (!live || !qa) return
+    if (!live?.ai.showSupport || !qa) return
     const cue: LiveCue = {
       id: this.seq++,
       at: Date.now(),
@@ -297,6 +306,7 @@ export class FakeController implements AppController {
   }
 
   runSummary(): void {
+    if (!this.state.live?.ai.showSupport) return
     this.record('runSummary')
     const live = this.state.live
     if (!live) return
@@ -354,15 +364,19 @@ export class FakeController implements AppController {
       stages = stages.map((x, j) => (j === i ? { ...x, ...s } : x))
       this.setState({ selfCheck: { stages, phrase: PHRASE, done } })
     }
-    const issues = validateSettings(this.deps.getSettings())
+    const issues = conversationSetupMessages(this.deps.getSettings())
     for (const [i] of ids.entries()) {
       if (this.selfCheckCancelled) return
+      if (i === 4 && !this.deps.getSettings().display.showSupport) {
+        set(i, { state: 'skipped', message: '会話サポートがオフです。' })
+        continue
+      }
       set(i, { state: 'running' })
       await new Promise((res) => setTimeout(res, this.deps.autoplay ? 900 : 0))
       if (i === 0 && issues.length > 0) {
         set(0, {
           state: 'fail',
-          message: issues[0]?.message ?? '設定が未完了です',
+          message: issues.join('　'),
           fix: '設定タブで接続先とキーを入力してください',
         })
         stages = stages.map((x, j) => (j > 0 ? { ...x, state: 'skipped' } : x))

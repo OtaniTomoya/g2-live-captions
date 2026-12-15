@@ -83,6 +83,8 @@ describe('format', () => {
     expect(txt).toContain('［回答］答え')
     expect(txt).toContain('← 質問？')
     expect(txt).toContain('AI費用: $0.02')
+    const off = { ...s, state: { ...s.state, ai: { showSupport: false, showMinutes: false } } }
+    expect(sessionText(off, [], [])).not.toMatch(/■ (キュー|議事録)/)
   })
 })
 
@@ -199,11 +201,58 @@ describe('ホーム and Start sheet', () => {
     expect(h.controller.calls[0]?.args[0]).toMatchObject({ modeId: 'custom' })
   })
 
+  it('shows both missing keys and a missing model together', async () => {
+    const s = configured()
+    await harness({
+      ...s,
+      sttProviders: s.sttProviders.map((r) => ({ ...r, endpoint: { ...r.endpoint, apiKey: '' } })),
+      llmProviders: s.llmProviders.map((r) => ({ ...r, model: '', endpoint: { ...r.endpoint, apiKey: '' } })),
+    })
+    expect(top().textContent).toContain('音声認識のAPIキーを入力してください')
+    expect(top().textContent).toContain('会話サポート用AIのAPIキーを入力してください')
+    expect(top().textContent).toContain('会話サポート用AIのモデル名を入力してください')
+  })
+
+  it('uses restored AI choices for the home setup warning', async () => {
+    const h = await harness()
+    await click($('[data-testid="home-start"]'))
+    await click($('[data-testid="start-go"]'))
+    h.controller.patchLive({ phase: 'paused', ai: { showSupport: false, showMinutes: false } })
+    await click($('[data-testid="minimize"]'))
+    await h.store.update((s) => ({ ...s, activeLlmId: null }))
+    await settle()
+    expect(top().textContent).not.toContain('AIの接続先を選んでください')
+    h.controller.patchLive({ ai: { showSupport: false, showMinutes: true } })
+    await settle()
+    expect(top().textContent).toContain('議事録用AIの接続先を選んでください')
+    expect(top().textContent).not.toContain('AIのヒントを使うには')
+  })
+
+  it.each(['音声認識', '会話サポート用AI', '議事録用AI'])(
+    'identifies the missing key for %s on Home and Start',
+    async (label) => {
+      const s = configured()
+      const h = await harness({
+        ...s,
+        display: { ...s.display, showSupport: label === '会話サポート用AI', showMinutes: label === '議事録用AI' },
+        sttProviders: s.sttProviders.map((r) =>
+          label === '音声認識' ? { ...r, endpoint: { ...r.endpoint, apiKey: '' } } : r,
+        ),
+        llmProviders: s.llmProviders.map((r) => ({ ...r, endpoint: { ...r.endpoint, apiKey: '' } })),
+      })
+      const msg = `${label}のAPIキーを入力してください`
+      expect(top().textContent).toContain(msg)
+      await click($('[data-testid="home-start"]'))
+      expect(top().textContent).toContain(msg)
+      expect(h.controller.calls).toHaveLength(0)
+    },
+  )
+
   it('Start sheet blocks start with incomplete settings and points to 設定', async () => {
     const h = await harness(configured({ activeLlmId: null }))
     await click($('[data-testid="home-start"]'))
     expect(disabled($('[data-testid="start-go"]'))).toBe(true)
-    expect(top().textContent).toContain('AIの接続先を選んでください')
+    expect(top().textContent).toContain('会話サポート用AIの接続先を選んでください')
     // 字幕のみ needs no LLM
     await ion($('[data-testid="start-modes"]'), 'ionChange', { value: CAPTIONS_ONLY_ID })
     expect(disabled($('[data-testid="start-go"]'))).toBe(false)
@@ -276,6 +325,37 @@ describe('live session view', () => {
     await settle()
     return h
   }
+
+  it.each([false, true])('shows the transcript without support, minutes=%s', async (showMinutes) => {
+    const h = await harness(
+      configured({ display: { ...configured().display, showSupport: false, showMinutes, transcriptStrip: false } }),
+    )
+    await click($('[data-testid="home-start"]'))
+    await click($('[data-testid="start-go"]'))
+    await settle()
+    h.controller.tick()
+    await settle()
+    expect($('[data-testid="live-transcript"]').textContent).toBeTruthy()
+    expect(
+      top().querySelector('[data-testid="quick-actions"],[data-testid="cue-state"],ion-segment-button[value="cues"]'),
+    ).toBeNull()
+    expect(!!top().querySelector('[data-testid="live-tabs"]')).toBe(showMinutes)
+  })
+
+  it('marks a slow start and keeps support actions disabled until live', async () => {
+    const h = await live()
+    h.controller.patchLive({ phase: 'starting', statusLine: '会話' })
+    await settle()
+    expect($('[data-testid="lens-status"]').textContent).toContain('開始中')
+    expect($('[data-testid="lens-status"]').textContent).toContain('会話')
+    expect(disabled($('[data-action="summary"]'))).toBe(true)
+    expect(disabled($('[data-testid="quick-actions"] ion-chip'))).toBe(true)
+    await click($('[data-testid="minimize"]'))
+    expect($('[data-testid="live-banner"]').textContent).toContain('開始中')
+    h.controller.patchLive({ phase: 'live' })
+    await settle()
+    expect($('[data-testid="live-banner"]').textContent).toContain('記録中')
+  })
 
   it('reflects controller state: status line, cues, quiet marker, transcript with partial', async () => {
     const h = await live()

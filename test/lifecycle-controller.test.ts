@@ -17,7 +17,7 @@ import {
 } from '../src/lifecycle/controller'
 import { createLlmTransport, type LlmCall, LlmError } from '../src/llm/client'
 import { BUILTIN_MODES, CAPTIONS_ONLY_ID, type Mode } from '../src/modes'
-import { STATUS_TEXT } from '../src/status'
+import { REFUSAL, STATUS_TEXT } from '../src/status'
 import { createDeepgramStt, KEEPALIVE_MS } from '../src/stt/deepgram'
 import { fakeSdk } from './helpers/fakeDeepgram'
 import { FakeStt, fakeBridge, StubTransport, session } from './helpers/lifecycle'
@@ -153,6 +153,151 @@ function delayNextPage(env: Env) {
     return rebuild(p)
   })
 }
+
+describe('conversation visibility', () => {
+  it('skips the cue probe and daily reservation with support off', async () => {
+    const env = setup({
+      settings: configured({
+        llmProviders: [],
+        display: { ...configured().display, showSupport: false, showMinutes: false },
+      }),
+    })
+    await settle()
+    const check = env.c.runSelfCheck()
+    await settle()
+    env.fb.loudFrame()
+    await advance(200)
+    env.stt().final(SELF_CHECK_TEXT.phrase, 'self')
+    await finish(check)
+    expect(env.c.getState().selfCheck?.stages.map((s) => s.state)).toEqual(['ok', 'ok', 'ok', 'ok', 'skipped'])
+    expect(env.transport.calls).toEqual([])
+    expect(await env.db.usage.count()).toBe(0)
+  })
+
+  it('keeps pause and End on the glasses without exposing hidden AI actions', async () => {
+    const env = setup({
+      settings: configured({
+        display: { ...configured().display, showMinutes: false, showSupport: false, transcriptStrip: false },
+      }),
+    })
+    await startPhone(env)
+    env.fb.gesture(OsEventTypeList.SCROLL_BOTTOM_EVENT)
+    await settle()
+    env.fb.gesture(OsEventTypeList.SCROLL_TOP_EVENT)
+    await settle()
+    env.fb.list({ currentSelectItemIndex: 0 })
+    await settle()
+    expect(env.live()?.phase).toBe('paused')
+    expect(env.transport.calls).toEqual([])
+  })
+
+  it('honours an old AI-off choice when restoring without support controls', async () => {
+    const a = setup()
+    await startPhone(a)
+    a.c.setCueState('off')
+    await say(a, '予定の確認です。'.repeat(20))
+    await done(a.c.pause())
+    const row = (await a.db.sessions.toArray())[0]
+    if (!row) throw new Error('missing session')
+    const { ai: _ai, ...legacy } = row.state
+    await a.db.sessions.update(row.id, { state: legacy })
+    const b = setup({
+      db: a.db,
+      settings: configured({
+        llmProviders: [],
+        display: { ...configured().display, showSupport: false, showMinutes: true },
+      }),
+    })
+    await done(b.c.init())
+    expect(b.live()?.ai).toEqual({ showMinutes: false, showSupport: false })
+    await done(b.c.resume())
+    await done(b.c.end())
+    await settle()
+    expect(b.transport.calls).toEqual([])
+    expect(await b.db.usage.count()).toBe(0)
+  })
+
+  it('rolls back a cue probe reservation when support turns off during the write', async () => {
+    const env = setup()
+    const put = env.db.usage.put.bind(env.db.usage)
+    vi.spyOn(env.db.usage, 'put').mockImplementationOnce((row) => {
+      env.setSettings({ ...env.settings(), display: { ...env.settings().display, showSupport: false } })
+      return put(row)
+    })
+    await settle()
+    const check = env.c.runSelfCheck()
+    await settle()
+    env.fb.loudFrame()
+    await advance(200)
+    env.stt().final(SELF_CHECK_TEXT.phrase, 'self')
+    await finish(check)
+    expect(env.c.getState().selfCheck?.stages.at(-1)?.message).toContain('会話サポート')
+    expect(env.transport.calls).toEqual([])
+    expect(await env.db.usage.count()).toBe(0)
+  })
+
+  it.each([true, false])('names both setup problems during the probe, delayed=%s', async (delayed) => {
+    const s = configured({ display: { ...configured().display, showSupport: false, showMinutes: true } })
+    const invalid = ownUseRecord({ ...s, activeSttId: null }, 'summary', { keyless: true })
+    const env = setup({ holdPage: delayed, settings: delayed ? s : invalid })
+    const check = env.c.runSelfCheck()
+    await settle()
+    if (delayed) {
+      env.setSettings(invalid)
+      env.fb.releasePage()
+    }
+    await done(check)
+    const stage = env.c.getState().selfCheck?.stages[0]
+    expect(stage?.message).toContain('音声認識の接続先を選んでください')
+    expect(stage?.message).toContain('議事録用AIのAPIキーを入力してください')
+    expect(env.transport.calls).toEqual([])
+    expect(await env.db.usage.count()).toBe(0)
+  })
+
+  it('refuses to start during a queued feature save', async () => {
+    const env = setup({ deps: { savingAI: () => true } })
+    await expect(env.c.startSession({ modeId: 'conversation', mic: 'phone' })).rejects.toThrow(REFUSAL.aiSaving)
+    expect(env.stts).toEqual([])
+  })
+
+  it('keeps a phone transcript without a key or reservations through restoration and End', async () => {
+    const a = setup({
+      settings: configured({
+        llmProviders: [],
+        display: { ...configured().display, showSupport: false, showMinutes: false, transcriptStrip: false },
+      }),
+    })
+    await startPhone(a)
+    await say(a, '何時ですか？'.repeat(300))
+    expect(a.live()?.transcript[0]?.text).toContain('何時')
+    await done(a.c.pause())
+    const b = setup({ db: a.db, settings: configured({ llmProviders: [] }) })
+    await done(b.c.init())
+    expect(b.live()?.ai).toEqual({ showSupport: false, showMinutes: false })
+    await done(b.c.resume())
+    await say(b, '質問ですか？')
+    b.c.runSummary()
+    b.c.runQuickAction(b.live()?.mode.quickActions[0]?.id ?? '')
+    await settle()
+    await done(b.c.end())
+    expect([...a.transport.calls, ...b.transport.calls]).toEqual([])
+    expect(await b.db.usage.count()).toBe(0)
+  })
+
+  it.each([true, false])('sends only the selected use with support=%s', async (showSupport) => {
+    const settings = ownUseRecord(configured(), showSupport ? 'cues' : 'summary', { dropDefault: true })
+    const env = setup({
+      settings: { ...settings, display: { ...settings.display, showSupport, showMinutes: !showSupport } },
+    })
+    await startPhone(env)
+    await say(env, `${'予定を確認します。'.repeat(14)}今は何時ですか？`)
+    await advance(2000)
+    await done(env.c.end())
+    await settle()
+    expect(env.transport.calls.map((x) => x.use)).toEqual([showSupport ? 'cues' : 'summary'])
+    expect((await env.db.usage.toArray())[0]?.llmCalls).toBe(1)
+  })
+})
 
 describe('native menus (SPEC §5.1)', () => {
   it.each([
@@ -1421,6 +1566,21 @@ describe('checkpoints during session creation', () => {
     vi.spyOn(env.db.sessions, 'add').mockImplementationOnce(((row: never) => pending.then(() => add(row))) as never)
     return { release, fail: () => reject(new Error('write failed')) }
   }
+
+  it('locks the conversation settings before the first session write settles', async () => {
+    const env = setup()
+    const gate = holdCreate(env)
+    const start = env.c.startSession({ modeId: 'conversation', mic: 'phone' }, 'glasses')
+    await settle()
+    expect.soft(env.c.getState().aiLocked).toBe(true)
+    expect.soft(env.live()?.phase).toBe('starting')
+    gate.release()
+    await done(start)
+    const end = env.c.end()
+    expect.soft(env.c.getState().aiLocked).toBe(true)
+    await done(end)
+    expect(env.c.getState().aiLocked).toBe(false)
+  })
 
   it.each(['create', 'resume'])(
     'counts a slow %s write against the page deadline even if the timer was suspended',
