@@ -643,7 +643,9 @@ function DocumentExport({
         </ion-button>
       </ion-item>
       {interrupted && (
-        <div class="hint">画面を離れたため、ファイルの作成を中止しました。もう一度作成してください。</div>
+        <div role="status" class="hint">
+          画面を離れたため、ファイルの作成を中止しました。もう一度作成してください。
+        </div>
       )}
       {ready?.source === detail && (
         <>
@@ -669,7 +671,11 @@ function DocumentExport({
                 const release = env.controller.holdStarts?.()
                 if (!release) {
                   e.preventDefault()
-                  env.overlays.toast('会話・翻訳・動作チェックや議事録の作成などが終わってから保存してください。')
+                  env.overlays.toast(
+                    env.controller.getState().micCloseError || env.translate?.getTranslateState().closeError
+                      ? 'マイクを閉じ直してから保存してください。'
+                      : '会話・翻訳・議事録の作成・動作チェック・接続テスト・履歴への質問などが終わってから保存してください。',
+                  )
                   return
                 }
                 release()

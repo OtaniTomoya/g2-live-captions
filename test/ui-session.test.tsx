@@ -1485,7 +1485,7 @@ describe('session export (SPEC §11, Q14)', () => {
       revoke.mockRestore()
     }
   })
-  it.each(['release', 'error', 'background'])('stops a document worker on %s', async (reason) => {
+  it.each(['release', 'error', 'background', 'hidden'])('stops a document worker on %s', async (reason) => {
     const h = await openDetail()
     const terminate = vi.fn()
     let error = () => {}
@@ -1501,10 +1501,20 @@ describe('session export (SPEC §11, Q14)', () => {
     )
     try {
       await click($('[data-testid=make-pdf]'))
-      if (reason === 'background') {
-        window.dispatchEvent(new Event('pagehide'))
+      if (reason === 'background' || reason === 'hidden') {
+        if (reason === 'hidden') {
+          const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+          try {
+            document.dispatchEvent(new Event('visibilitychange'))
+            expect(terminate).not.toHaveBeenCalled()
+            hidden.mockReturnValue(true)
+            document.dispatchEvent(new Event('visibilitychange'))
+          } finally {
+            hidden.mockRestore()
+          }
+        } else window.dispatchEvent(new Event('pagehide'))
         await settle()
-        expect(top().textContent).toContain('画面を離れたため')
+        expect(top().querySelector('.hint[role=status]')?.textContent).toContain('画面を離れたため')
       } else if (reason === 'release') {
         h.overlays.confirmAnswers.push(true)
         await click($('[data-testid=release-export]'))
@@ -1572,6 +1582,14 @@ describe('session export (SPEC §11, Q14)', () => {
       const save = () => link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
       const busy = h.controller.holdStarts()
       expect(save()).toBe(false)
+      const state = h.controller.getState()
+      const getState = vi.spyOn(h.controller, 'getState').mockReturnValue({ ...state, micCloseError: true })
+      try {
+        expect(save()).toBe(false)
+        expect(h.overlays.toasts.at(-1)?.message).toContain('マイクを閉じ直して')
+      } finally {
+        getState.mockRestore()
+      }
       busy?.()
       expect(save()).toBe(true)
       expect(save()).toBe(true)
