@@ -6,6 +6,7 @@ import {
   StartUpPageCreateResult,
 } from '@evenrealities/even_hub_sdk'
 import { toLensInput } from './glasses/input'
+import { PageCreation } from './glasses/renderer'
 import { LifecycleController, type LifecycleDeps, type SessionBridge } from './lifecycle/controller'
 import { TranslateController, type TranslateDeps } from './translate/controller'
 
@@ -14,7 +15,7 @@ import { TranslateController, type TranslateDeps } from './translate/controller'
  * LifecycleController, or translate while its run is active) gets input and audio events and its
  * lens writes reach the SDK; a non-owner's lens writes are dropped (reported as done, so its
  * renderer never backs off). System events go to both, audioControl passes from both. The first
- * page call creates the start-up page; every later one becomes a rebuild. A new owner is told
+ * successful native create unlocks the glasses mic and turns later page calls into rebuilds. A new owner is told
  * (`onOwned`) and its renderer redraws its whole page. Page calls wait until every SDK lens write
  * in flight (from either view) has settled, so an old owner's write never lands after the rebuild.
  */
@@ -30,7 +31,7 @@ type PageCall = Omit<CreateStartUpPageContainer, 'widgetId' | 'toJson'>
 
 export class BridgeHost {
   private owner: Owner = 'main'
-  private pageUp = false
+  private readonly nativePage = new PageCreation()
   private pages: Promise<unknown> = Promise.resolve()
   private readonly handlers: Record<Owner, Set<(e: EvenHubEvent) => void>> = { main: new Set(), translate: new Set() }
   private readonly owned: Record<Owner, Set<() => void>> = { main: new Set(), translate: new Set() }
@@ -80,6 +81,7 @@ export class BridgeHost {
   view(who: Owner): HostView {
     const mine = () => this.sync() === who
     return {
+      nativePage: this.nativePage,
       createStartUpPageContainer: async (c) =>
         (await this.page(who, c)) ? StartUpPageCreateResult.success : StartUpPageCreateResult.invalid,
       rebuildPageContainer: (c) => this.page(who, c),
@@ -142,11 +144,11 @@ export class BridgeHost {
         ...(c.imageObject ? { imageObject: c.imageObject } : {}),
         ...(c.menuObject ? { menuObject: c.menuObject } : {}),
       }
-      if (this.pageUp) return await this.sdk.rebuildPageContainer(new RebuildPageContainer(data))
+      if (this.nativePage.created) return await this.sdk.rebuildPageContainer(new RebuildPageContainer(data))
       const ok =
         (await this.sdk.createStartUpPageContainer(new CreateStartUpPageContainer(data))) ===
         StartUpPageCreateResult.success
-      if (ok) this.pageUp = true
+      if (ok) this.nativePage.confirm()
       return ok
     }
     const p = this.pages.then(run).catch(() => false)

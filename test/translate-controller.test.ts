@@ -71,6 +71,62 @@ function setup(
 }
 
 describe('TranslateController', () => {
+  it('a long press and retry cannot bypass the page wait, and stop cancels capture', async () => {
+    const { c, fb, stts } = setup({ holdPage: true, settings: configured({ mic: 'glasses' }) })
+    try {
+      const p = c.start('phone')
+      await settle(5)
+      fb.gesture(OsEventTypeList.LONG_PRESS_EVENT)
+      await c.retryMic()
+      await settle(5)
+      expect(c.getTranslateState()).toMatchObject({ running: true, busy: true })
+      expect(fb.audio).toEqual([])
+      expect(stts).toHaveLength(0)
+      await c.stop()
+      fb.releasePage()
+      await p
+      expect(stts).toHaveLength(0)
+      expect(fb.audio).toEqual([])
+    } finally {
+      await c.dispose()
+    }
+  })
+
+  it.each(['glasses', 'phone'] as const)('uses the latest mic (%s) at the page deadline', async (mic) => {
+    const { c, fb, stts } = setup({
+      holdPage: true,
+      settings: configured({ mic: mic === 'phone' ? 'glasses' : 'phone' }),
+    })
+    vi.useFakeTimers()
+    try {
+      const start = c.start('phone').catch((e: Error) => e.message)
+      await c.setMic(mic)
+      await vi.advanceTimersByTimeAsync(4999)
+      expect(fb.audio).toEqual([])
+      expect(stts).toHaveLength(0)
+      await vi.advanceTimersByTimeAsync(1)
+      const result = await start
+      if (mic === 'glasses') {
+        expect(result).toMatch(/グラス.*再試行.*スマホ/)
+        expect(c.active).toBe(false)
+        fb.releasePage()
+        await vi.advanceTimersByTimeAsync(5)
+        expect(fb.audio).toEqual([])
+        expect(stts).toHaveLength(0)
+        await c.setMic('glasses')
+        await c.start('glasses')
+      } else {
+        expect(result).toBeUndefined()
+      }
+      expect(fb.audio).toEqual([{ open: true, source: mic }])
+      expect(stts).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+      fb.releasePage()
+      await c.dispose()
+    }
+  })
+
   it('start from the phone: page created, STT multi with ja/en hints, phone mic opened', async () => {
     const { c, fb, stt } = setup({ settings: configured({ mic: 'phone' }) })
     await c.start('phone')

@@ -1,5 +1,13 @@
 import type { EvenHubEvent } from '@evenrealities/even_hub_sdk'
-import { AudioInput, bridgeMic, type MicBridge, type MicState, micStatusLine } from '../audio/input'
+import {
+  AudioInput,
+  bridgeMic,
+  MIC_PAGE_ERROR,
+  type MicBridge,
+  type MicState,
+  micStatusLine,
+  PAGE_WAIT_MS,
+} from '../audio/input'
 import {
   activeStt,
   credentialFor,
@@ -84,8 +92,6 @@ export interface TranslateState {
   readonly todayCalls: number | null | undefined
 }
 
-/** Longest wait for the start-up page before opening the mic anyway (mic error shows then). */
-export const PAGE_WAIT_MS = 5000
 /** On foreground, an `on` mic with no frame within this window is treated as stalled (SPEC §16.1). */
 export const RESUME_CHECK_MS = 1500
 
@@ -184,7 +190,7 @@ export class TranslateController implements AppController {
           if (this.board.settings?.text === STATUS_TEXT.lensWriteFailed) this.setStatus('settings', null)
         },
       })
-      const micBridge: MicBridge = bridgeMic(b)
+      const micBridge: MicBridge = bridgeMic(b, this.renderer)
       this.audio = new AudioInput(
         micBridge,
         {
@@ -331,9 +337,10 @@ export class TranslateController implements AppController {
     this.changed()
     try {
       // The glasses mic needs the start-up page (SPEC §2); never wait forever for it.
-      await Promise.race([this.renderer.whenCreated(), new Promise((r) => setTimeout(r, PAGE_WAIT_MS))])
+      await this.renderer.whenCreated(PAGE_WAIT_MS)
       if (gen !== this.runGen) return
       this.awaitingPage = false
+      if (this.mic === 'glasses' && !this.renderer.isCreated) throw new Error(MIC_PAGE_ERROR)
       // Settings may have changed during the wait (SPEC §16.1): use the record active now.
       const record = activeStt(this.d.getSettings())
       if (!record || validateSttRecord(translationSttRecord(record)).length > 0) {
@@ -425,7 +432,7 @@ export class TranslateController implements AppController {
 
   /** LONG_PRESS / phone: fresh STT connection (also leaves sttGaveUp). */
   async retryStt(): Promise<void> {
-    if (!this.running) return
+    if (!this.running || this.awaitingPage) return
     if (this.speech.current) await this.speech.current.restart()
     else {
       const r = activeStt(this.d.getSettings())
@@ -673,6 +680,7 @@ export class TranslateController implements AppController {
   runQuickAction(_actionId: string): void {}
   runSummary(): void {}
   async retryMic(): Promise<void> {
+    if (this.awaitingPage) return
     if (this.running && this.audio) await this.audio.start(this.mic)
     else await this.stop()
   }

@@ -139,6 +139,36 @@ async function startFromGlasses(env: Env) {
 }
 
 describe('full build: glasses Start and translation (T1)', () => {
+  it('a dropped translation page cannot unlock capture while native creation is retrying', async () => {
+    const env = setup({ settings: configured({ mic: 'glasses', lensHintSeen: true }) })
+    vi.useFakeTimers()
+    try {
+      const create = vi
+        .spyOn(env.fb.bridge, 'createStartUpPageContainer')
+        .mockRejectedValueOnce(new Error('offline'))
+        .mockResolvedValueOnce(StartUpPageCreateResult.invalid)
+        .mockResolvedValueOnce(StartUpPageCreateResult.invalid)
+        .mockResolvedValueOnce(StartUpPageCreateResult.invalid)
+      await vi.advanceTimersByTimeAsync(10)
+      expect(create).toHaveBeenCalledTimes(2)
+      const start = env.translate.start('phone')
+      await vi.advanceTimersByTimeAsync(999)
+      expect(create).toHaveBeenCalledTimes(4)
+      expect(env.trStts).toHaveLength(0)
+      expect(env.fb.audio).toEqual([])
+      await vi.advanceTimersByTimeAsync(1)
+      await start
+      expect(env.trStts).toHaveLength(1)
+      expect(env.fb.audio).toEqual([{ open: true, source: 'glasses' }])
+      await env.translate.stop()
+      await vi.advanceTimersByTimeAsync(10)
+      expect(create).toHaveBeenCalledTimes(5)
+      expect(env.fb.pages).toEqual(['create', 'rebuild'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('puts 字幕のみ directly before translation even with a custom 字幕 group, in both directions', async () => {
     const env = setup({
       modes: [

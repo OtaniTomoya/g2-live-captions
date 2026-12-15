@@ -10,6 +10,9 @@ import type { PcmFrame } from '../stt/types'
  */
 
 export const SAMPLE_RATE = 16_000
+export const PAGE_WAIT_MS = 5000
+export const MIC_PAGE_ERROR =
+  'グラスの画面を準備できません。接続を確認して再試行するか、スマホのマイクを選んでください。'
 /** No frames for this long while recording → noAudio (§5.7). */
 export const NO_INPUT_MS = 3_000
 /** Mic open: first try + 2 retries, 1 s apart (§10, I-135). */
@@ -183,13 +186,22 @@ export interface MicBridge {
 }
 
 /** Adapter for EvenAppBridge (`audioControl`, `onEvenHubEvent` → `audioEvent`). */
-export function bridgeMic(bridge: {
-  audioControl(open: boolean, source?: never): Promise<boolean>
-  onEvenHubEvent(cb: (e: { audioEvent?: { audioPcm: unknown; speakerRole?: unknown } | undefined }) => void): () => void
-}): MicBridge {
+export function bridgeMic(
+  bridge: {
+    audioControl(open: boolean, source?: never): Promise<boolean>
+    onEvenHubEvent(
+      cb: (e: { audioEvent?: { audioPcm: unknown; speakerRole?: unknown } | undefined }) => void,
+    ): () => void
+  },
+  page: { readonly isCreated: boolean },
+): MicBridge {
   return {
     // The SDK's AudioInputSource values are exactly 'glasses' | 'phone'.
-    audioControl: (open, source) => bridge.audioControl(open, source as never),
+    // Also guard switches, retries and foreground recovery after a phone-only start.
+    audioControl: (open, source) =>
+      open && source === 'glasses' && !page.isCreated
+        ? Promise.resolve(false)
+        : bridge.audioControl(open, source as never),
     onAudio: (cb) =>
       bridge.onEvenHubEvent((e) => {
         const a = e.audioEvent

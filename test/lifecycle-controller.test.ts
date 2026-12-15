@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto'
 import { evenHubEventFromJson, OsEventTypeList } from '@evenrealities/even_hub_sdk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { PAGE_WAIT_MS } from '../src/audio/input'
 import { activeStt, deleteRecord, putRecord, type Settings } from '../src/config'
 import { AppDB, type CueRow, localDay, type MinuteRow, type SegmentRow } from '../src/db'
 import { CONTAINER_ID } from '../src/glasses/layout'
@@ -9,7 +10,6 @@ import {
   HEARTBEAT_MS,
   LifecycleController,
   type LifecycleDeps,
-  PAGE_WAIT_MS,
   SAVE_ERROR,
   SELF_CHECK_TEXT,
   START_ERROR,
@@ -375,7 +375,7 @@ describe('start', () => {
     expect(check.c.getState().selfCheck?.stages[0]?.state).toBe('fail')
   })
 
-  it('waits for the start-up page before opening the mic; after PAGE_WAIT_MS it opens anyway', async () => {
+  it('opens the glasses mic once page creation succeeds within the wait', async () => {
     const env = setup({ holdPage: true })
     const p = env.c.startSession({ modeId: 'conversation', mic: 'glasses' })
     await settle()
@@ -384,14 +384,52 @@ describe('start', () => {
     env.fb.releasePage()
     await done(p)
     expect(lastAudio(env)).toEqual({ open: true, source: 'glasses' })
+  })
 
-    const env2 = setup({ holdPage: true })
-    const p2 = env2.c.startSession({ modeId: 'conversation', mic: 'glasses' })
+  it('refuses glasses capture at the page deadline and waits for an explicit retry', async () => {
+    const env = setup({ holdPage: true })
+    const p = env.c.startSession({ modeId: 'conversation', mic: 'glasses' }).catch((e: Error) => e.message)
     await settle()
-    expect(env2.fb.audio).toHaveLength(0)
+    await advance(PAGE_WAIT_MS - 1)
+    expect(env.live()?.phase).toBe('starting')
+    await advance(1)
+    expect(await finish(p)).toMatch(/グラス.*再試行.*スマホ/)
+    expect(env.live()).toBeNull()
+    expect(await env.db.sessions.count()).toBe(0)
+    env.fb.releasePage()
+    await settle()
+    expect(env.stts).toHaveLength(0)
+    expect(env.fb.audio).toEqual([])
+    await done(env.c.startSession({ modeId: 'conversation', mic: 'glasses' }))
+    expect(env.stts).toHaveLength(1)
+    expect(env.fb.audio).toEqual([{ open: true, source: 'glasses' }])
+  })
+
+  it('allows the phone mic at the deadline but gates a switch, retries and resume on the glasses page', async () => {
+    const env = setup({ holdPage: true })
+    const p = env.c.startSession({ modeId: 'conversation', mic: 'phone' })
+    await settle()
+    expect(env.fb.audio).toHaveLength(0)
     await advance(PAGE_WAIT_MS)
-    await done(p2)
-    expect(lastAudio(env2)).toEqual({ open: true, source: 'glasses' })
+    await done(p)
+    expect(lastAudio(env)).toEqual({ open: true, source: 'phone' })
+    await say(env, '最初の文。')
+    await finish(env.c.setMic('glasses'))
+    await finish(env.c.retryMic())
+    await finish(env.c.recover())
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.micError)
+    expect(env.fb.audio.filter((a) => a.open)).toEqual([{ open: true, source: 'phone' }])
+    await done(env.c.pause())
+    const retry = env.c.resume().catch((e: Error) => e.message)
+    expect(await finish(retry)).toMatch(/グラス.*再試行.*スマホ/)
+    env.fb.releasePage()
+    await settle()
+    expect(env.live()?.phase).toBe('paused')
+    expect(env.stts).toHaveLength(1)
+    expect(lastAudio(env)?.open).toBe(false)
+    await done(env.c.resume())
+    expect(env.stts).toHaveLength(2)
+    expect(lastAudio(env)).toEqual({ open: true, source: 'glasses' })
   })
 
   it('a run ended during the page wait never opens STT or the mic (stale generation)', async () => {

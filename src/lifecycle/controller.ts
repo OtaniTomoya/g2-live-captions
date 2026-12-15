@@ -1,5 +1,14 @@
 import type { EvenHubEvent } from '@evenrealities/even_hub_sdk'
-import { AudioInput, bridgeMic, MIC_CHECK_MESSAGE, MicCheck, type MicState, micStatusLine } from '../audio/input'
+import {
+  AudioInput,
+  bridgeMic,
+  MIC_CHECK_MESSAGE,
+  MIC_PAGE_ERROR,
+  MicCheck,
+  type MicState,
+  micStatusLine,
+  PAGE_WAIT_MS,
+} from '../audio/input'
 import {
   activeStt,
   type LlmRecord,
@@ -132,8 +141,6 @@ export interface LifecycleDeps {
   }
 }
 
-/** Longest wait for the start-up page before opening the mic anyway (mic error shows then). */
-export const PAGE_WAIT_MS = 5000
 /** On foreground, an `on` mic with no frame within this window is treated as stalled. */
 export const RESUME_CHECK_MS = 1500
 /** Checkpoint debounce: segments/state reach Dexie at most this long after they change (SPEC §10). */
@@ -324,7 +331,7 @@ export class LifecycleController implements AppController {
       now: this.now,
     })
     this.audio = new AudioInput(
-      bridgeMic(d.bridge),
+      bridgeMic(d.bridge, this.renderer),
       {
         onFrame: (f) => {
           const prev = this.lastFrameAt
@@ -363,7 +370,7 @@ export class LifecycleController implements AppController {
 
   /** Recovery must not accept a start gesture while the previous storage warning is visible. */
   whenLensReady(): Promise<void> {
-    return this.renderer.whenCreated()
+    return this.renderer.whenFirstPageSent()
   }
 
   /** Glasses Start entries: modes in start order (incl. 字幕のみ), then 翻訳 in the full build. */
@@ -835,11 +842,12 @@ export class LifecycleController implements AppController {
   /** Waits for the start-up page (glasses mic needs it), then STT, then the mic; then live. */
   private async bringUp(run: Run, gen: number): Promise<void> {
     try {
-      await Promise.race([this.renderer.whenCreated(), sleep(this.d.pageWaitMs ?? PAGE_WAIT_MS)])
+      await this.renderer.whenCreated(this.d.pageWaitMs ?? PAGE_WAIT_MS)
     } finally {
       if (gen === this.runGen) this.awaitingPage = false
     }
     if (gen !== this.runGen) return
+    if (run.mic === 'glasses' && !this.renderer.isCreated) throw new Error(MIC_PAGE_ERROR)
     // Settings may have changed during the wait: use the record active now.
     const record = activeStt(this.d.getSettings())
     if (!record || validateSttRecord(record).length > 0) {
@@ -1792,7 +1800,7 @@ export class LifecycleController implements AppController {
       set('settings', { state: 'ok' })
 
       set('glasses', { state: 'running' })
-      await Promise.race([this.renderer.whenCreated(), sleep(this.d.pageWaitMs ?? PAGE_WAIT_MS)])
+      await this.renderer.whenCreated(this.d.pageWaitMs ?? PAGE_WAIT_MS)
       if (token.cancelled) return
       if (!this.renderer.isCreated || this.board.settings?.text === STATUS_TEXT.lensWriteFailed)
         return fail('glasses', SELF_CHECK_TEXT.glasses, SELF_CHECK_TEXT.glassesFix)
