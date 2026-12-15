@@ -220,7 +220,12 @@ export type FinalizeResult = 'saved' | 'deleted' | 'already' | 'missing'
  * Idempotent by session id (SPEC §10): sets endedAt once; a session with no segments and no cues
  * is deleted instead of saved.
  */
-export async function finalizeSession(db: AppDB, id: string, at: number): Promise<FinalizeResult> {
+export async function finalizeSession(
+  db: AppDB,
+  id: string,
+  at: number,
+  pendingMinutes = false,
+): Promise<FinalizeResult> {
   return db.transaction('rw', db.sessions, db.segments, db.cues, async () => {
     const s = await db.sessions.get(id)
     if (!s) return 'missing'
@@ -231,7 +236,8 @@ export async function finalizeSession(db: AppDB, id: string, at: number): Promis
       await db.sessions.delete(id)
       return 'deleted'
     }
-    await db.sessions.update(id, { endedAt: at })
+    // A restored estimate cannot include a pending final minutes request (§12).
+    await db.sessions.update(id, pendingMinutes ? { endedAt: at, costUsd: null } : { endedAt: at })
     return 'saved'
   })
 }

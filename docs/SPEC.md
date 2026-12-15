@@ -266,8 +266,9 @@ Decisions (implementation, v2.8):
 - Onboarding: modal; every step skippable (AI/音声認識 steps show an unsaved preset draft when no record exists); 閉じる or finishing sets `onboarded`. Export: clipboard, plus `navigator.share` when present (owner 2026-12-14: keep; device check in docs/DEVICE_TEST.md). Missing `navigator.clipboard.writeText` → toast `この端末ではコピーできません`; a rejected copy → `コピーできませんでした`; a rejected share → `共有できませんでした` (a share the user cancels, AbortError, is silent). If it fails on device, a fallback is chosen later (Q14).
 
 ## 12. AI cost and usage
-- P0 has no price feed. Live sessions, new rows, checkpoints and daily reservations have unknown cost (`null`), including failed requests and days with no recorded calls. A new unpriced call invalidates a partial estimate.
-- Old rows used zero as a placeholder. Read only finite positive stored estimates as amounts. Treat zero, missing and malformed values as unavailable without rewriting old data. This also applies after restore. Do not infer a free session from the count. The final minutes request counts only toward daily usage (§18.2).
+- P0 has no price feed. New sessions, daily reservations and days with no recorded calls have unknown cost (`null`). Each new unpriced reservation invalidates any earlier estimate, even if the request fails.
+- Old rows used zero as a placeholder. On read, accept only finite positive estimates. Treat zero, missing and malformed values as unavailable. Reading does not migrate rows. A restored session keeps its normalized amount on subsequent checkpoints until new usage.
+- Do not infer a free session from the count. The final minutes request counts only toward daily usage (§18.2). When scheduling it, save the session with unknown cost at finalization because the earlier estimate cannot cover that pending request. This applies even if that job later fails to send.
 - Show `確認できません` for unavailable AI cost in the conversation list, detail, text export and 設定 → 費用上限. Keep counts visible when readable. Display positive estimates below one cent as `$0.01未満`.
 - Limits apply to local counts (§6) and output tokens. Clearing all data also clears local usage (§11). The app cannot enforce a spending limit or determine provider charges. Direct users to the AI and speech services for those charges. Omit fixed hourly estimates.
 

@@ -740,20 +740,31 @@ describe('checkpoints and restore', () => {
     expect(await env.db.sessions.get(id)).toMatchObject({ ...expected, endedAt: expect.any(Number) })
   })
 
-  it('I-147 restores an old zero placeholder as unknown and persists that on End', async () => {
+  it.each([
+    { initial: 0, next: 'end', expected: null },
+    { initial: 0.23, next: 'end', expected: 0.23 },
+    { initial: 0.23, next: 'cue', expected: null },
+    { initial: 0.23, next: 'minutes', expected: null },
+  ])('I-147 restores cost $initial across $next, clearing incomplete totals', async ({ initial, next, expected }) => {
     const a = setup()
     await startPhone(a)
     const id = a.live()?.id ?? ''
-    a.stt().final('練習')
+    a.stt().final(next === 'minutes' ? '練習'.repeat(75) : '練習')
     await done(a.c.pause())
     await done(a.c.dispose())
-    await a.db.sessions.update(id, { llmCalls: 3, costUsd: 0 })
+    await a.db.sessions.update(id, { llmCalls: 3, costUsd: initial })
     const b = setup({ db: a.db })
     await done(b.c.init())
-    const expected = { llmCalls: 3, costUsd: null }
-    expect.soft(b.live()).toMatchObject(expected)
+    expect.soft(b.live()).toMatchObject({ llmCalls: 3, costUsd: initial || null })
+    if (next === 'cue') {
+      await done(b.c.resume())
+      await say(b, '何時ですか？')
+      expect.soft(b.live()).toMatchObject({ llmCalls: 4, costUsd: null })
+    }
     await finish(b.c.end())
-    expect(await a.db.sessions.get(id)).toMatchObject(expected)
+    await settle()
+    expect(b.transport.calls.map((c) => c.kind)).toEqual(next === 'end' ? [] : [next === 'cue' ? 'cue' : 'summary'])
+    expect(await a.db.sessions.get(id)).toMatchObject({ llmCalls: next === 'cue' ? 4 : 3, costUsd: expected })
   })
 
   it('segments reach Dexie within CHECKPOINT_MS, not per final', async () => {
