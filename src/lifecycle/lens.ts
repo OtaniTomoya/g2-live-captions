@@ -14,7 +14,14 @@ import {
   tickCue,
   updateCue,
 } from '../glasses/cue-view'
-import { composeFrame, type Frame, type HistoryItem, type LensMinute, prepNotePages } from '../glasses/frame'
+import {
+  composeFrame,
+  type EndWarning,
+  type Frame,
+  type HistoryItem,
+  type LensMinute,
+  prepNotePages,
+} from '../glasses/frame'
 import type { Gesture } from '../glasses/input'
 import { CAPTION_LINES } from '../glasses/layout'
 import {
@@ -73,7 +80,7 @@ export class LensDriver {
   private modes: readonly Mode[] = []
   private session: LensSession | null = null
   private status: string | null = null
-  private minutesBlocked = false
+  private endWarning: EndWarning = null
   private cue: CueViewState
   private captions = new TranscriptStore(null, DISPLAY_LIMITS)
   private history: readonly HistoryCue[] = []
@@ -117,13 +124,13 @@ export class LensDriver {
     this.render()
   }
 
-  setStatus(text: string | null, minutesBlocked = false): void {
+  setStatus(text: string | null, endWarning: EndWarning = null): void {
     this.status = text
     // Preserve CLICK as cancel even from Pause. A changed warning voids the previous confirmation.
     const screen = this.lens.screen
-    if (screen.kind === 'endConfirm' && minutesBlocked !== this.minutesBlocked)
+    if (screen.kind === 'endConfirm' && endWarning !== this.endWarning)
       this.lens = { ...this.lens, screen: { ...screen, recheck: 'required' } }
-    this.minutesBlocked = minutesBlocked
+    this.endWarning = endWarning
     this.render()
   }
 
@@ -199,7 +206,7 @@ export class LensDriver {
     this.captions = new TranscriptStore(null, DISPLAY_LIMITS)
     this.history = []
     this.minutes = []
-    this.minutesBlocked = false
+    this.endWarning = null
     this.actionIds = new Set()
     this.sttGaveUp = false
     this.noInput = false
@@ -333,7 +340,7 @@ export class LensDriver {
       modes: this.modes,
       activeModeName: this.session?.modeName ?? '',
       status: this.status,
-      minutesBlocked: this.minutesBlocked,
+      endWarning: this.endWarning,
       display,
       cue: this.cue,
       transcript: {

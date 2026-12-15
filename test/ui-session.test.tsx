@@ -334,6 +334,22 @@ describe('live session view', () => {
     expect(h.controller.getState().live).toBeNull()
   })
 
+  it('M9: End on the phone rechecks a newly limited job and lets the user cancel', async () => {
+    const h = await live()
+    const prompts: string[] = []
+    h.overlays.confirm = async ({ message }) => {
+      prompts.push(message)
+      if (prompts.length > 1) return false
+      h.controller.patchLive({ endMinutesLimited: true })
+      return true
+    }
+    await click($('[data-testid="end"]'))
+    expect(prompts).toHaveLength(2)
+    expect(prompts[1]).toContain('直近3,000字')
+    expect(prompts[1]).toContain('文字起こし')
+    expect(h.controller.getState().live).not.toBeNull()
+  })
+
   it('a confirmation left open on the phone never ends a replacement session', async () => {
     const h = await live()
     h.overlays.confirm = async () => {
@@ -886,6 +902,21 @@ describe('session export (SPEC §11, Q14)', () => {
     expect(copied).toContain('■ 議事録')
     expect(copied).toContain('Q: 何時に集合？')
     expect(h.overlays.toasts.at(-1)?.message).toBe('コピーしました')
+  })
+
+  it('M9: the size notice stays in saved detail and the export even with no minutes', async () => {
+    const h = await openDetail()
+    expect(top().textContent).not.toContain('直近3,000字')
+    await h.db.sessions.update('s1', { endMinutesLimited: true })
+    await settle(30)
+    expect(top().textContent).toContain('直近3,000字')
+    await ion($('[data-testid="detail-tabs"]'), 'ionChange', { value: 'minutes' })
+    expect(top().textContent).toContain('直近3,000字')
+    const writeText = vi.fn(async (_: string) => {})
+    setNav('share', undefined)
+    setNav('clipboard', { writeText })
+    await click($('[data-testid="export"]'))
+    expect(writeText).toHaveBeenCalledWith(expect.stringMatching(/こんにちは[\s\S]*■ 議事録[\s\S]*直近3,000字/))
   })
 
   it('detail open while the End catch-up runs: minutes saved later appear and reach the export', async () => {

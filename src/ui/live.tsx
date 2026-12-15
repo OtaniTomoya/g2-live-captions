@@ -6,6 +6,7 @@ import type { LiveCue, LiveSession, MicFailure, UiCueState } from './controller'
 import { type Env, errorText, useController, useEnv } from './env'
 import {
   cueTag,
+  END_MINUTES_NOTICE,
   fmtClock,
   fmtTime,
   MINUTE_ANSWER_LABEL,
@@ -174,9 +175,11 @@ export async function endFromPhone(env: Env, id: string): Promise<void> {
     if (!live || live.id !== id) return
     const message = live.minutesBlocked
       ? `${MINUTES_END_WARNING}文字起こしと作成済みの議事録は会話タブに保存されます。`
-      : live.persisted
-        ? 'ここまでの内容は会話タブに保存されます。'
-        : 'このモードの内容は保存されません。'
+      : live.endMinutesLimited
+        ? END_MINUTES_NOTICE
+        : live.persisted
+          ? 'ここまでの内容は会話タブに保存されます。'
+          : 'このモードの内容は保存されません。'
     const ok = await env.overlays.confirm({
       header: 'セッションを終了しますか',
       message,
@@ -186,7 +189,7 @@ export async function endFromPhone(env: Env, id: string): Promise<void> {
     if (!ok) return
     const current = env.controller.getState().live
     if (!current || current.id !== id) return
-    if (live.minutesBlocked !== current.minutesBlocked) continue
+    if (live.minutesBlocked !== current.minutesBlocked || live.endMinutesLimited !== current.endMinutesLimited) continue
     try {
       await env.controller.end()
       await env.store.refreshSessions()

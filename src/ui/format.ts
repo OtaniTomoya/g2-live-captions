@@ -2,6 +2,9 @@ import type { CueRow, MinuteKind, SegmentRow, SessionRow, Speaker } from '../db'
 
 /** Pure formatting for the phone UI (session detail, export, live view). */
 
+export const END_MINUTES_NOTICE =
+  '終了時に議事録に追加できるのは、直近3,000字までです。対象から外れた発言は文字起こしで確認できます。'
+
 export const SPEAKER_LABEL: Readonly<Record<Speaker, string>> = { self: '自分', other: '相手', unknown: '相手' }
 
 /** unknown is shown as other (SPEC §5.5). */
@@ -161,6 +164,7 @@ export function sessionText(
     if (c.trigger) lines.push(`　← ${c.trigger}`)
   }
   lines.push('', '■ 議事録')
+  if (s.endMinutesLimited) lines.push(END_MINUTES_NOTICE)
   if (minutes.length === 0) lines.push('（なし）')
   for (const m of minutes) {
     lines.push(`${fmtTime(m.at)} ${MINUTE_LABEL[m.kind]}: ${m.text}`)

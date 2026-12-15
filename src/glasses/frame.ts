@@ -60,6 +60,8 @@ export interface LensMinute {
   readonly answer: string
 }
 
+export type EndWarning = 'blocked' | 'limited' | null
+
 export interface LensView {
   readonly lens: LensState
   /** Same order as LensContext.modes. */
@@ -68,8 +70,8 @@ export interface LensView {
   readonly activeModeName: string
   /** pickStatus() text, or null. */
   readonly status: string | null
-  /** §18.3: show the missing-minutes warning even if the status row has a higher priority error. */
-  readonly minutesBlocked?: boolean
+  /** End warnings are independent of the status row (§18.2–3). */
+  readonly endWarning?: EndWarning
   readonly display: Settings['display']
   readonly cue: CueViewState
   readonly transcript: CaptionSource
@@ -263,7 +265,14 @@ export function composeFrame(v: LensView): Frame {
     case 'endConfirm': {
       const layout = endConfirmLayout()
       const recheck = s.recheck === 'required'
-      const note = v.minutesBlocked ? LENS_TEXT.endMinutesWarning : recheck ? LENS_TEXT.endMinutesUnblocked : ''
+      const note =
+        v.endWarning === 'blocked'
+          ? LENS_TEXT.endMinutesWarning
+          : v.endWarning === 'limited'
+            ? LENS_TEXT.endMinutesLimited
+            : recheck
+              ? LENS_TEXT.endMinutesChanged
+              : ''
       const prompt = [note, recheck ? LENS_TEXT.endRecheck : LENS_TEXT.endConfirm].filter(Boolean).join('\n')
       return {
         layout,

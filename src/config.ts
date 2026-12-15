@@ -108,6 +108,9 @@ export const REASONING_EFFORTS = ['auto', 'minimal', 'low', 'medium', 'high'] as
 export type ReasoningEffort = (typeof REASONING_EFFORTS)[number]
 export const DEFAULT_REASONING_EFFORT: ReasoningEffort = 'minimal'
 
+/** Do not replace a lower effort with an untested provider default at End (§8). */
+export const isReducedEffort = (effort: ReasoningEffort): boolean => effort === 'minimal' || effort === 'low'
+
 /**
  * AI per use (SPEC §8.1, owner decision 2026-12-14): cues = live hints (incl. silence prompt and
  * recaps), actions = quick actions, summary = summary folds + 要約, translate = translation mode.

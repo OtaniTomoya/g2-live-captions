@@ -942,6 +942,82 @@ describe('engine (SPEC §18.2)', () => {
     expect((await usageOn(db, Date.now())).llmCalls).toBe(caps.dailyCalls)
   })
 
+  it.each(['short', 'restored'])(
+    'M9: first summary on %s End reaches a model rejecting effort in one request',
+    async (kind) => {
+      const send = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body))
+        if ('reasoning_effort' in body || 'reasoning' in body) {
+          return Response.json({ error: { message: 'Unsupported reasoning effort' } }, { status: 400 })
+        }
+        return Response.json({ choices: [{ message: { content: '{"minutes":[{"k":"topic","t":"次回の会議"}]}' } }] })
+      })
+      t.complete = createLlmTransport(() => configured(), { fetch: send }).complete
+      const final = { text: '次回の会議'.repeat(40), speaker: 'other' as const, at: T0 }
+      if (kind === 'short') {
+        start()
+        engine.onFinal(final)
+      } else start({ recording: false, minutesBacklog: [final] })
+      const job = engine.endMinutesJob()!
+      engine.stop()
+      expect(await engine.runEndMinutes(job)).toMatchObject([{ kind: 'topic', text: '次回の会議' }])
+      expect(send).toHaveBeenCalledTimes(1)
+      expect((await usageOn(db, Date.now())).llmCalls).toBe(1)
+    },
+  )
+
+  it.each(['minimal', 'low'] as const)(
+    'M9: retain %s effort on the first End without raising the output cap',
+    async (effort) => {
+      const base = configured()
+      const settings = { ...base, llmUse: { ...base.llmUse, summary: { ...base.llmUse.summary, effort } } }
+      const send = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body))
+        if (body.reasoning_effort !== effort)
+          return Response.json({ choices: [{ finish_reason: 'length', message: { content: '' } }] })
+        return Response.json({ choices: [{ message: { content: '{"minutes":[{"k":"topic","t":"発表日"}]}' } }] })
+      })
+      t.complete = createLlmTransport(() => settings, { fetch: send }).complete
+      const final = { text: '発表日'.repeat(70), speaker: 'self' as const, at: T0 }
+      if (effort === 'minimal') {
+        start()
+        engine.onFinal(final)
+      } else start({ recording: false, minutesBacklog: [final] })
+      const job = engine.endMinutesJob()!
+      engine.stop()
+      expect(await engine.runEndMinutes(job)).toMatchObject([{ kind: 'topic', text: '発表日' }])
+      expect(send).toHaveBeenCalledTimes(1)
+      const body = JSON.parse(String(send.mock.calls[0]?.[1]?.body))
+      expect(body.max_completion_tokens).toBe(500)
+      expect((await usageOn(db, Date.now())).llmCalls).toBe(1)
+    },
+  )
+
+  it('M9: one huge final is clipped at a safe boundary without duplicating its context tail', () => {
+    const last = '末'.repeat(2999)
+    const huge = { text: `${'冒'.repeat(20_000)}😀${last}`, at: T0, speaker: 'self' as const }
+    start({ minutesBacklog: [huge], context: [{ ...huge, text: last.slice(-1500) }] })
+    expect(engine.endMinutesJob()?.lines).toEqual([{ text: last, at: T0, speaker: 'self', afterRecap: false }])
+    expect(engine.endMinutesLimited).toBe(true)
+    expect(engine.speechAtEnd()[0]?.text).toBe(huge.text)
+    engine.setCueState('off')
+    expect(engine.endMinutesLimited).toBe(false)
+    expect(engine.endMinutesJob()).toBeNull()
+    start({ minutesBacklog: [huge], sessionCalls: caps.sessionCalls })
+    expect(engine.endMinutesLimited).toBe(false)
+    expect(engine.endMinutesJob()).toBeNull()
+  })
+
+  it('M9: the limit applies across an evicted in-flight excerpt and the live context', async () => {
+    start()
+    t.replies.push(new Promise<string>(() => {}))
+    engine.onFinal({ text: '前'.repeat(1400), speaker: 'other', at: T0 })
+    engine.onFinal({ text: '後'.repeat(1900), speaker: 'self', at: T0 + 1 })
+    await settle()
+    expect(engine.endMinutesLimited).toBe(true)
+    expect(engine.endMinutesJob()?.lines.map((l) => l.text)).toEqual(['前'.repeat(1100), '後'.repeat(1900)])
+  })
+
   it('End job: only for a persisted AI session with ≥ 100 new unfolded chars, cue state not off', () => {
     start()
     engine.onFinal({ text: '短い', speaker: 'other', at: Date.now() })

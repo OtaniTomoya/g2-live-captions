@@ -231,13 +231,28 @@ describe('composeFrame', () => {
     const f = composeFrame(
       view(
         { kind: 'endConfirm', back: { kind: 'session' }, until: 0 },
-        { minutesBlocked: true, status: STATUS_TEXT.usageFailed },
+        { endWarning: 'blocked', status: STATUS_TEXT.usageFailed },
       ),
     )
     expect(f.text.main).toContain('残りの議事録は作成されません')
     expect(f.text.main).toContain(LENS_TEXT.endConfirm)
     expect(f.text.status).toContain(STATUS_TEXT.usageFailed)
     expectFrameFits(f)
+  })
+
+  it('M9: glasses size warnings and controls fit, independently of the status', () => {
+    for (const change of [{}, { recheck: 'required' as const }]) {
+      const f = composeFrame(
+        view(
+          { kind: 'endConfirm', back: { kind: 'session' }, until: 0, ...change },
+          { endWarning: 'limited', status: STATUS_TEXT.usageFailed },
+        ),
+      )
+      expect(f.text.main).toContain('直近3,000字')
+      expect(f.text.main).toContain(change.recheck ? LENS_TEXT.endRecheck : LENS_TEXT.endConfirm)
+      expect(f.text.status).toContain(STATUS_TEXT.usageFailed)
+      expectFrameFits(f)
+    }
   })
 
   it('A37: end confirm shows the confirm text; paused shows the closed aperture', () => {

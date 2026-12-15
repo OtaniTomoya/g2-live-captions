@@ -5,6 +5,7 @@ import { evValue, Page, WarnCard } from './common'
 import { useData, useEnv } from './env'
 import {
   cueTag,
+  END_MINUTES_NOTICE,
   fmtCost,
   fmtDateTime,
   fmtDuration,
@@ -261,6 +262,7 @@ export function SessionDetailPage({ id }: { id: string }) {
           </ion-note>
         </ion-item>
       </ion-list>
+      {s.endMinutesLimited ? <WarnCard>{END_MINUTES_NOTICE}</WarnCard> : null}
       <div style={{ padding: '0 16px' }}>
         <ion-segment
           value={tab}
