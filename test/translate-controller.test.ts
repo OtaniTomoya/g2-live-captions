@@ -10,6 +10,7 @@ import {
   type Settings,
 } from '../src/config'
 import { AppDB, localDay, usageOn } from '../src/db'
+import { CONTAINER_ID } from '../src/glasses/layout'
 import { LENS_TEXT } from '../src/glasses/strings'
 import { LLM_FAILURE_MESSAGE, LLM_TEST_OK, testLlmConnection } from '../src/llm/check'
 import { STATUS_TEXT } from '../src/status'
@@ -487,6 +488,50 @@ describe('TranslateController', () => {
     expect(stts[0]?.stopped).toBe(1)
     await c.setMic('phone')
     expect(fb.audio.at(-1)).toMatchObject({ open: true })
+  })
+
+  it('replacing translation STT drops only unfinished speech before the old stream closes', async () => {
+    const s = configured({ mic: 'glasses' })
+    const { c, fb, setSettings, stt, transport } = setup({ settings: s })
+    const r = s.sttProviders[0]
+    if (!r) throw new Error('missing STT')
+    const shown = () => fb.texts.filter((t) => t.id === CONTAINER_ID.trPartial).at(-1)?.content
+    let release = () => {}
+    const closing = new Promise<void>((resolve) => (release = resolve))
+    try {
+      await c.start()
+      const old = stt()
+      const part = { type: 'partial', speaker: 'other', startMs: 1, endMs: 2 } as const
+      old.emit({ type: 'status', status: { kind: 'listening' } })
+      old.final('First.', 'en')
+      await settle()
+      old.final('Friday', 'en')
+      old.emit({ ...part, text: 'tentative' })
+      await c.setMic('phone')
+      await settle(5)
+      expect(shown()).toContain('tentative')
+      vi.spyOn(old, 'stop').mockReturnValueOnce(closing)
+      setSettings({ ...s, sttProviders: [{ ...r, model: 'nova-3-general' }] })
+      old.emit({ ...part, text: 'stale' })
+      expect.soft(c.getTranslateState()).toMatchObject({ partial: '', pendingSource: 'Friday' })
+      expect.soft(c.getTranslateState().statusLine).toBe(STATUS_TEXT.connecting)
+      await settle(5)
+      expect.soft(shown()).toBe('Friday')
+      expect(c.getTranslateState().pairs).toHaveLength(1)
+      expect(transport.calls).toHaveLength(1)
+      release()
+      await settle(5)
+      stt().emit({ ...part, text: 'new' })
+      old.emit({ ...part, text: '' })
+      expect(c.getTranslateState().partial).toBe('new')
+      stt().final('morning.', 'en')
+      await settle()
+      expect(transport.calls[1]?.user).toContain('Friday morning.')
+      expect(transport.calls[1]?.user).not.toMatch(/tentative|stale/)
+    } finally {
+      release()
+      await c.dispose()
+    }
   })
 
   it('STT record edited while start waits for the glasses page: the run uses the edited record', async () => {

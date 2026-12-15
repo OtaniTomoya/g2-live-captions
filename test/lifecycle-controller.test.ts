@@ -312,6 +312,118 @@ describe('start', () => {
 })
 
 describe('pause / resume / background', () => {
+  it.each([
+    ['conversation', CONTAINER_ID.strip],
+    [CAPTIONS_ONLY_ID, CONTAINER_ID.captions],
+  ] as const)('%s drops an abandoned partial on pause and never replays it on resume', async (mode, role) => {
+    const sdk = fakeSdk()
+    const env = setup({ deps: { sttFactory: (record, emit) => createDeepgramStt(record, emit, sdk.factory) } })
+    await startPhone(env, mode)
+    const original = sdk.last
+    original.open()
+    original.results('金曜に集合。', { final: true })
+    original.results('駅の東口')
+    const shown = () => env.fb.texts.filter((t) => t.id === role).at(-1)?.content
+    await settle()
+    expect(shown()).toContain('駅の東口')
+    const stale: string[] = []
+    const off = env.c.subscribe(() => {
+      const live = env.live()
+      if (live?.phase === 'paused' && live.transcript.some((line) => !line.final)) stale.push(live.phase)
+    })
+    await done(env.c.pause())
+    off()
+    expect.soft(stale).toEqual([])
+    expect.soft(env.live()?.transcript.map((line) => line.text)).toEqual(['金曜に集合。'])
+    await done(env.c.resume())
+    sdk.last.open()
+    original.results('遅れた確定', { final: true })
+    await settle()
+    expect(shown()).toContain('金曜に集合。')
+    expect.soft(shown()).not.toContain('駅の東口')
+    expect(env.transport.calls).toHaveLength(0)
+    if (mode === 'conversation') {
+      env.c.runQuickAction('qa-answer')
+      await settle()
+      expect(env.transport.calls[0]?.user).toContain('金曜に集合。')
+      expect.soft(env.transport.calls[0]?.user).not.toContain('駅の東口')
+    }
+    sdk.last.results('集合時刻は')
+    original.results('')
+    await settle()
+    expect(shown()).toContain('集合時刻は')
+    expect(env.live()?.transcript.map((line) => line.text)).toEqual(['金曜に集合。', '集合時刻は'])
+  })
+
+  it('a failed End restores only confirmed speech, even when recording is resumed again', async () => {
+    const env = setup()
+    await startPhone(env)
+    const old = env.stt()
+    const confirmed = '金曜日に公園で集合します。'.repeat(10)
+    old.final(confirmed)
+    old.partial('未確定分')
+    const fail = vi.spyOn(env.db.segments, 'bulkAdd').mockRejectedValueOnce(new Error('full'))
+    await expect(finish(env.c.end())).rejects.toThrow(SAVE_ERROR)
+    fail.mockRestore()
+    expect(env.live()?.phase).toBe('paused')
+    expect(env.live()?.transcript.map((l) => l.text)).toEqual([confirmed])
+    await done(env.c.resume())
+    env.stt().partial('再開後')
+    old.partial('')
+    expect(env.live()?.transcript.at(-1)).toMatchObject({ text: '再開後', final: false })
+    await done(env.c.end())
+    await settle()
+    expect((await env.db.segments.toArray()).map((s) => s.text)).toEqual([confirmed])
+    expect(env.transport.calls[0]?.user).toContain(confirmed)
+    expect(env.transport.calls[0]?.user).not.toMatch(/未確定分|再開後/)
+  })
+
+  it.each([4900, 5100])('a failed End after %i ms preserves the quiet deadline and cleared lines', async (elapsed) => {
+    const env = setup()
+    const s = env.settings()
+    env.setSettings({ ...s, display: { ...s.display, clearAfterQuietSec: 5 } })
+    await startPhone(env)
+    const shown = () =>
+      env.fb.texts
+        .filter((t) => t.id === CONTAINER_ID.strip)
+        .at(-1)
+        ?.content.trim()
+    env.stt().final('前の話題。')
+    await advance(5001)
+    expect(shown()).toBe('')
+    env.stt().final('次の話題。')
+    await advance(500)
+    const before = shown()
+    expect(before).toBe('次の話題。')
+    const old = env.stt()
+    old.partial('仮の言葉')
+    await advance(4000)
+    const { release } = blockClose(env)
+    const fail = vi.spyOn(env.db.sessions, 'update').mockRejectedValue(new Error('full'))
+    const ending = expect(env.c.end()).rejects.toThrow(SAVE_ERROR)
+    try {
+      await advance(elapsed - 4000)
+      old.final('遅い発言')
+    } finally {
+      release()
+    }
+    await done(ending)
+    fail.mockRestore()
+    expect(env.live()?.phase).toBe('paused')
+    await done(env.c.resume())
+    expect.soft(shown()).toBe(elapsed < 5000 ? before : '')
+    if (elapsed < 5000) await advance(5001 - elapsed)
+    expect.soft(shown()).toBe('')
+    env.stt().partial('新しい発言')
+    await settle()
+    expect(shown()).toBe('新しい発言')
+    expect(env.live()?.transcript.map((l) => l.text)).toEqual(['前の話題。', '次の話題。', '新しい発言'])
+    expect(env.transport.calls).toHaveLength(0)
+    await done(env.c.end())
+    await startPhone(env)
+    expect(shown()).toBe('')
+  })
+
   it('pause stops mic and STT and persists recordingDesired=false; resume brings both back', async () => {
     const env = setup()
     await startPhone(env)
@@ -339,6 +451,8 @@ describe('pause / resume / background', () => {
       const socket = sdk.last
       socket.open()
       socket.results('確定分', { final: true })
+      socket.results('途中の発言')
+      expect(env.live()?.transcript.at(-1)?.final).toBe(false)
       const { release, control: close } = blockClose(env)
       let stop: Promise<void> | undefined
       if (action === 'pause') stop = env.c.pause()
@@ -353,6 +467,9 @@ describe('pause / resume / background', () => {
         expect(close.mock.calls.map(([open]) => open)).toEqual([false])
         expect(socket.aborted).toBe(true)
         expect(socket.closed).toBe(true)
+        if (action === 'pause' || action === 'settings' || action === 'abnormal exit')
+          expect(env.live()?.transcript.map((l) => l.text)).toEqual(['確定分'])
+        else expect(env.live()).toBeNull()
         socket.results('遅れた通知', { final: true })
         env.fb.audioFrame()
         await advance(KEEPALIVE_MS * 3)
@@ -706,6 +823,25 @@ describe('pause / resume / background', () => {
     await advance(CHECKPOINT_MS)
     const row = await env.db.sessions.get(env.live()?.id ?? '')
     expect(row?.gaps).toEqual([{ from: lastFrame, to: back }])
+  })
+
+  it('a recording gap clears unfinished speech from the phone and the next AI request', async () => {
+    const env = setup()
+    await startPhone(env)
+    env.fb.audioFrame()
+    env.stt().final('金曜に集合。')
+    env.stt().partial('駅の東口')
+    vi.setSystemTime(Date.now() + 4000)
+    env.fb.audioFrame()
+    expect.soft(env.live()?.transcript.map((l) => l.text)).toEqual(['金曜に集合。'])
+    env.c.runSummary()
+    await settle()
+    expect(env.transport.calls[0]?.user).toContain('金曜に集合。')
+    expect(env.transport.calls[0]?.user).not.toContain('駅の東口')
+    env.stt().partial('新しい話')
+    env.c.runSummary()
+    await settle()
+    expect(env.transport.calls[1]?.user).toContain('新しい話')
   })
 
   it('foreground enter restarts an STT stream that gave up', async () => {
@@ -1390,6 +1526,49 @@ describe('mic', () => {
 })
 
 describe('settings changes mid-session', () => {
+  it('keeps the partial on mic switch but drops it before STT replacement finishes without extending quiet time', async () => {
+    const env = setup()
+    const settings = env.settings()
+    env.setSettings({ ...settings, display: { ...settings.display, clearAfterQuietSec: 5 } })
+    await startPhone(env)
+    const old = env.stt()
+    const shown = () => env.fb.texts.filter((t) => t.id === CONTAINER_ID.strip).at(-1)?.content
+    old.final('集合は来週。')
+    old.partial('未確定')
+    await done(env.c.setMic('glasses'))
+    await advance(2000)
+    expect(shown()).toContain('未確定')
+    const r = activeStt(env.settings())
+    if (!r) throw new Error('missing STT')
+    let release = () => {}
+    const closing = new Promise<void>((resolve) => (release = resolve))
+    vi.spyOn(old, 'stop').mockReturnValueOnce(closing)
+    try {
+      env.setSettings(putRecord(env.settings(), 'stt', { ...r, model: 'nova-2' }))
+      old.partial('遅れた通知')
+      expect.soft(env.live()?.transcript.map((l) => l.text)).toEqual(['集合は来週。'])
+      expect.soft(env.live()?.statusLine).toContain(STATUS_TEXT.connecting)
+      await settle()
+      expect(env.stts).toHaveLength(1)
+      expect.soft(shown()).toBe('集合は来週。')
+      env.c.runSummary()
+      await settle()
+      expect(env.transport.calls[0]?.user).toContain('集合は来週。')
+      expect.soft(env.transport.calls[0]?.user).not.toMatch(/未確定|遅れた通知/)
+    } finally {
+      release()
+      await settle()
+    }
+    await advance(2999)
+    expect(shown()).toContain('集合は来週。')
+    await advance(2)
+    expect(shown()?.trim()).toBe('')
+    env.stt().partial('次の発言')
+    old.partial('')
+    await settle()
+    expect(shown()).toContain('次の発言')
+  })
+
   it('editing the active STT record restarts STT; the mic is kept', async () => {
     const env = setup()
     await startPhone(env)

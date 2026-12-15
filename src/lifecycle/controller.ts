@@ -61,7 +61,7 @@ import {
 import { STT_CHECK_MS, SttCheck, sttStatusLine } from '../stt/check'
 import { createDeepgramStt, testSttConnection } from '../stt/deepgram'
 import { SttSession } from '../stt/session'
-import type { PcmFrame, SttEngine, SttEvent, SttStatus } from '../stt/types'
+import type { PcmFrame, SttEngine, SttEvent, SttStatus, SttText } from '../stt/types'
 import { type Segment, TranscriptStore, toSegmentRow } from '../transcript/store'
 import { START_ERROR as TRANSLATE_START_ERROR } from '../translate/controller'
 import type {
@@ -485,6 +485,7 @@ export class LifecycleController implements AppController {
     }))
     this.run = run
     this.startEngine(run, false, restored)
+    for (const s of run.transcript.all().slice(-20)) this.lens.final(s.text, s.speaker, s.startMs, s.endMs)
     this.showStopped(run)
     this.log('session', `restore offer (${run.phase})`)
     this.changed()
@@ -492,7 +493,6 @@ export class LifecycleController implements AppController {
 
   /** A persisted run that is not recording (restore offer, End that could not save): engine + paused screen. */
   private showStopped(run: Run): void {
-    for (const s of run.transcript.all().slice(-20)) this.lens.final(s.text, s.speaker, s.startMs, s.endMs)
     this.lens.setHistory(historyOf(run))
     this.lens.setMinutes(run.minutes)
     this.lens.paused(this.lensSession(run))
@@ -861,7 +861,6 @@ export class LifecycleController implements AppController {
     this.engine.pause()
     this.lens.paused(this.lensSession(run))
     this.log('session', 'pause')
-    this.changed()
     // Teardown starts first (STT detached, mic unsubscribed at once): nothing is captured during the checkpoint.
     await Promise.all([this.stopResources(), this.flush(run, true)])
     this.changed()
@@ -970,10 +969,11 @@ export class LifecycleController implements AppController {
       ? { limited: minutesJob.limited, sessionCap: this.d.getSettings().caps.sessionCalls }
       : undefined
     this.engine.beginEnd()
+    const restoreCaptions = run.persisted ? this.lens.captionsForRetry() : undefined
     this.lens.idle()
     this.log('session', `end (${reason})`)
     this.changed()
-    await this.stopResources()
+    await this.stopResources(run)
     let saved = true
     if (run.persisted) {
       run.recordingDesired = false
@@ -1000,6 +1000,7 @@ export class LifecycleController implements AppController {
             this.engine.endFailed(run.cuePausedUntil)
           } else this.startEngine(run, false)
           this.showStopped(run)
+          restoreCaptions?.()
         }
         this.changed()
         return false
@@ -1047,13 +1048,14 @@ export class LifecycleController implements AppController {
     this.engine.setRecording(false)
     this.lens.paused(this.lensSession(run))
     this.log('session', 'abnormal exit: interrupted')
-    this.changed()
     await Promise.all([this.stopResources(), this.flush(run, true)])
     this.changed()
   }
 
-  private stopResources(): Promise<void> {
+  private stopResources(run = this.run): Promise<void> {
     const closing = this.speech.stop(this.audio)
+    // A failed End can bring back the run after it left this.run.
+    if (run) this.setPartial(run, null)
     this.sttKind = 'idle'
     this.board = report(this.board, 'stt', null)
     this.lens.setFlags({ sttGaveUp: false, noInput: false })
@@ -1066,7 +1068,13 @@ export class LifecycleController implements AppController {
   private startStt(record: SttRecord): Promise<SttEngine | undefined> {
     this.sttRecordKey = sttKey(record)
     this.sttKind = 'idle'
-    return this.speech.start((emit) => this.sttFactory(record, emit))
+    const replacing = this.speech.current !== null
+    const opening = this.speech.start((emit) => this.sttFactory(record, emit))
+    if (replacing && this.run) {
+      this.setPartial(this.run, null)
+      this.onStt({ type: 'status', status: { kind: 'connecting' } })
+    }
+    return opening
   }
 
   /** LONG_PRESS (sttGaveUp) / lens 再接続: fresh connection with a full budget (SPEC §9). */
@@ -1080,14 +1088,22 @@ export class LifecycleController implements AppController {
     }
   }
 
+  /** Detaching invalidates even the old engine's clear event. Drop its partial synchronously. */
+  private setPartial(run: Run, partial: SttText | null): void {
+    if (!partial && !run.transcript.partial) return
+    const now = this.now()
+    const { text, speaker, startMs } = partial ?? { text: '', speaker: 'unknown', startMs: now }
+    run.transcript.setPartial(text, speaker, startMs, now)
+    this.lens.partial(text, speaker, startMs)
+    this.engine.onPartial(text)
+  }
+
   private onStt(e: SttEvent): void {
     const run = this.run
     if (!run) return
     switch (e.type) {
       case 'partial':
-        run.transcript.setPartial(e.text, e.speaker, e.startMs, this.now())
-        this.lens.partial(e.text, e.speaker, e.startMs)
-        this.engine.onPartial(e.text)
+        this.setPartial(run, e)
         this.changed()
         return
       case 'final':
@@ -1236,10 +1252,13 @@ export class LifecycleController implements AppController {
 
   private markGap(run: Run, from: number, to: number): void {
     if (to <= from) return
+    const hadPartial = run.transcript.partial !== null
     run.transcript.markGap(from, to)
     run.gaps = [...run.gaps, { from, to }].slice(-100)
     this.lens.gap(from, to)
+    this.engine.onPartial('')
     this.markDirty(run)
+    if (hadPartial) this.changed()
   }
 
   // ---- cues ---------------------------------------------------------------------------
@@ -1881,13 +1900,14 @@ export class LifecycleController implements AppController {
     if (this.check) this.cancelSelfCheck()
     const run = this.run
     this.run = null
+    this.state = { ...this.state, live: null }
     ++this.runGen
     if (run?.heartbeatTimer) {
       clearTimeout(run.heartbeatTimer)
       run.heartbeatTimer = null
     }
     this.engine.stop()
-    await Promise.all([this.stopResources(), run ? this.flush(run, true) : undefined])
+    await Promise.all([this.stopResources(run), run ? this.flush(run, true) : undefined])
     if (this.audio.current.kind === 'closeError') await this.audio.stop()
     await this.writes
     this.lens.dispose()
