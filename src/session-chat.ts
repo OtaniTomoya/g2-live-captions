@@ -5,7 +5,8 @@ import { readJson, type Turn } from './recap'
 export type Exchange = { question: string; answer: string }
 export type Chat = { kind: 'ask' | 'edit'; question: string; context: Exchange[] }
 export type Change = { turn: number; count: number; edit: TranscriptEdit }
-export const messageSchema = z.string().trim().min(1).max(1000)
+const maxUnits = (n: number) => z.property('length', z.number().max(n))
+export const messageSchema = z.string().trim().min(1).check(maxUnits(1000))
 export function recentContext(messages: Exchange[]) {
   const result: Exchange[] = []
   let remaining = 4000
@@ -20,7 +21,7 @@ export function recentContext(messages: Exchange[]) {
 const literal = z
   .string()
   .min(1)
-  .max(500)
+  .check(maxUnits(500))
   .refine(hasVisibleText)
   .refine((value) => !/\p{Cs}/u.test(value))
 const replacement = z.strictObject({ turn: z.int().positive(), before: literal, after: literal })

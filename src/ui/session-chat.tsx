@@ -237,7 +237,8 @@ function Panel({ session, segments }: Props) {
                         : (provider?.label || '既定のAI') + '　' + provider?.model + '　最大' + counts[mode] + '回'}
               </Hint>
               <Hint>
-                入力した内容、直近{context.length}件のやり取り、発言をAIに送ります。
+                質問は1,000文字以内です。絵文字などは複数文字分になります。入力した内容、直近{context.length}
+                件のやり取り、発言をAIに送ります。
                 {mode === 'edit'
                   ? 'AIは個別の訂正案を出します。すべての一致を直すには「一括置換」を選んでください。'
                   : '回答が誤っている場合があります。'}
@@ -254,13 +255,13 @@ function Panel({ session, segments }: Props) {
                   onionInput={(e: Event) => type(evValue(e))}
                 />
               </ion-item>
-              {input.length > 1000 && <Hint>1,000文字以内で入力してください。</Hint>}
+              {input.trim().length > 1000 && <Hint>1,000文字以内で入力してください。</Hint>}
             </>
           ) : (
             <>
               <Hint>
                 {mode === 'literal'
-                  ? '端末内で文字が完全に一致する箇所をすべて置換します。各500文字以内です。'
+                  ? '端末内で文字が完全に一致する箇所をすべて置換します。各500文字以内です。絵文字などは複数文字分になります。'
                   : assigned.length < 2
                     ? '先に文字起こしの編集で2人以上に発言を割り当ててください。'
                     : '端末内で2人の発言の割り当てを入れ替えます。'}
