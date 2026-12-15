@@ -2,6 +2,7 @@ import Dexie, { type EntityTable, liveQuery } from 'dexie'
 import { z } from 'zod'
 import type { ConversationAI } from './config'
 import { BUILTIN_MODES, isCaptionsOnly, type Mode, ModeSchema } from './modes'
+import type { Status, TaskRow } from './tasks'
 
 /** Local DB (SPEC §3, §10): modes, sessions with checkpoints, transcript, cues, daily usage. */
 
@@ -83,6 +84,8 @@ export type MinuteKind = 'topic' | 'qa' | 'todo'
 
 /** Live minutes item (SPEC §18): `answer` only for qa ('' = 未回答). */
 export interface MinuteRow {
+  revision?: number
+  status?: Status | undefined
   id?: number
   readonly sessionId: string
   readonly at: number
@@ -121,6 +124,7 @@ export class AppDB extends Dexie {
   segments!: EntityTable<SegmentRow, 'id'>
   cues!: EntityTable<CueRow, 'id'>
   usage!: EntityTable<UsageRow, 'day'>
+  tasks!: EntityTable<TaskRow, 'id'>
   minutes!: EntityTable<MinuteRow, 'id'>
   deletion!: EntityTable<{ scope: 'all'; id: string }, 'scope'>
 
@@ -136,6 +140,7 @@ export class AppDB extends Dexie {
     this.version(2).stores({ minutes: '++id, sessionId, [sessionId+at]' })
     this.version(3).stores({ deletion: 'scope' })
     this.version(4).stores({ folders: 'id, &key', sessions: 'id, startedAt, endedAt, modeId, folderId' })
+    this.version(5).stores({ tasks: 'id,sessionId,&minuteId' })
   }
 }
 
@@ -301,15 +306,21 @@ export async function recoverSessions(db: AppDB, now: number): Promise<SessionRo
 export async function sessionDetail(
   db: AppDB,
   id: string,
-): Promise<{ session: SessionRow; segments: SegmentRow[]; cues: CueRow[]; minutes: MinuteRow[] } | null> {
-  return db.transaction('r', db.sessions, db.segments, db.cues, db.minutes, async () => {
+): Promise<{
+  session: SessionRow
+  segments: SegmentRow[]
+  cues: CueRow[]
+  minutes: MinuteRow[]
+  tasks: TaskRow[]
+} | null> {
+  return db.transaction('r', [db.sessions, db.segments, db.cues, db.minutes, db.tasks], async () => {
     const session = await db.sessions.get(id)
     if (!session) return null
     const range = [
       [id, Dexie.minKey],
       [id, Dexie.maxKey],
     ] as const
-    const [segments, cues, minutes] = await Promise.all([
+    const [segments, cues, minutes, tasks] = await Promise.all([
       db.segments
         .where('[sessionId+at]')
         .between(...range)
@@ -322,8 +333,9 @@ export async function sessionDetail(
         .where('[sessionId+at]')
         .between(...range)
         .toArray(),
+      db.tasks.where('sessionId').equals(id).toArray(),
     ])
-    return { session: withStoredEstimate(session), segments, cues, minutes }
+    return { session: withStoredEstimate(session), segments, cues, minutes, tasks }
   })
 }
 
@@ -356,7 +368,8 @@ export async function renameSession(
 }
 
 export async function deleteSession(db: AppDB, id: string): Promise<void> {
-  await db.transaction('rw', [db.sessions, db.segments, db.cues, db.minutes], async () => {
+  await db.transaction('rw', [db.sessions, db.segments, db.cues, db.minutes, db.tasks], async () => {
+    await db.tasks.where('sessionId').equals(id).delete()
     await db.segments.where('sessionId').equals(id).delete()
     await db.cues.where('sessionId').equals(id).delete()
     await db.minutes.where('sessionId').equals(id).delete()
@@ -539,9 +552,15 @@ export async function usageOn(db: AppDB, at: number): Promise<UsageRow> {
 }
 
 /** Display only. Both phone tabs can remain mounted while other callers reserve a slot. */
+export function nextMidnight(at: number) {
+  const d = new Date(at)
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime()
+}
+
 export function watchDailyUsage(db: AppDB, now: () => number, update: (row: UsageRow | null | undefined) => void) {
   let sub: { unsubscribe(): void } | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
+  let midnight = 0
   let day = ''
   let stopped = false
   let unavailable = false
@@ -550,7 +569,6 @@ export function watchDailyUsage(db: AppDB, now: () => number, update: (row: Usag
     sub?.unsubscribe()
     clearTimeout(timer)
     const at = now()
-    const date = new Date(at)
     day = localDay(at)
     update(undefined)
     sub = liveQuery(() => usageOn(db, at).catch(() => null)).subscribe((row) => {
@@ -559,14 +577,15 @@ export function watchDailyUsage(db: AppDB, now: () => number, update: (row: Usag
       update(row)
     })
     // Calendar midnight (including 23/25-hour days). A suspended WebView can miss this timer.
-    const midnight = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1)
-    timer = setTimeout(restart, midnight.getTime() - at)
+    midnight = nextMidnight(at)
+    timer = setTimeout(restart, midnight - at)
   }
   restart()
   return {
     refresh: restart,
     refreshIfNeeded() {
-      if (unavailable || day !== localDay(now())) restart()
+      const at = now()
+      if (unavailable || day !== localDay(at) || midnight !== nextMidnight(at)) restart()
     },
     dispose() {
       stopped = true
@@ -590,6 +609,7 @@ export async function deleteAllData(db: AppDB, seed: readonly Mode[] = [], id?: 
       db.modes.clear(),
       db.usage.clear(),
       db.minutes.clear(),
+      db.tasks.clear(),
     ])
     if (seed.length > 0) await db.modes.bulkPut([...seed])
   })

@@ -13,6 +13,7 @@ import {
 } from '../src/db'
 import { CAPTIONS_ONLY_ID, newCustomMode } from '../src/modes'
 import { STATUS_TEXT } from '../src/status'
+import * as tasks from '../src/tasks'
 import { fmtClock, fmtCost, fmtTime, PARAGRAPH_CHARS, sessionText, toTurns, transcriptItems } from '../src/ui/format'
 import { startFromPhone } from '../src/ui/home'
 import { EXPORT_ERROR } from '../src/ui/sessions'
@@ -1016,6 +1017,226 @@ describe('session export (SPEC §11, Q14)', () => {
     await settle()
     return h
   }
+  it('creates and edits standalone tasks, separates overdue and drops a removed draft', async () => {
+    const h = await harness()
+    await click($('[data-testid=tasks]'))
+    await click($('[data-testid=add-task]'))
+    expect(disabled($('[data-testid=save-task]'))).toBe(true)
+    await input($('[data-testid=task-title]'), '図書館に返す')
+    await ion($('ion-select'), 'ionChange', { value: '勉強' })
+    await ion($('ion-toggle'), 'ionChange', { checked: true })
+    const date = $('input[type=date]') as HTMLInputElement
+    date.value = '2020-02-29'
+    date.dispatchEvent(new Event('input', { bubbles: true }))
+    await settle()
+    await click($('[data-testid=save-task]'))
+    await vi.waitFor(() => expect(top().textContent).toContain('図書館に返す'))
+    const [row] = await h.db.tasks.toArray()
+    expect(row).toMatchObject({ category: '勉強', urgent: true, due: '2020-02-29' })
+    await ion($('[data-testid=task-filter]'), 'ionChange', { value: 'today' })
+    expect(top().textContent).toContain('期限切れ（1）')
+    await click($('[data-testid=edit-task]'))
+    await input($('[data-testid=task-title]'), '返却日を確認')
+    await click($('[data-testid=save-task]'))
+    await vi.waitFor(() => expect(top().textContent).toContain('返却日を確認'))
+    await click($('[data-testid=edit-task]'))
+    await h.db.tasks.delete(row!.id)
+    await vi.waitFor(() => expect(top().querySelector('[data-testid=task-title]')).toBeNull())
+    expect(await h.db.tasks.count()).toBe(0)
+  })
+  it.each([
+    'tab',
+    'return',
+    'will',
+    'hidden',
+    'covered',
+    'tab-hidden',
+    'aria-hidden',
+    'roundtrip',
+    'background',
+    'hide',
+    'both',
+    'erase-hidden',
+    'same',
+  ])('validates task screen while queued (%s)', async (reason) => {
+    const h = await harness()
+    await click($('[data-testid=tasks]'))
+    await click($('[data-testid=add-task]'))
+    await input($('[data-testid=task-title]'), '資料確認')
+    const page = top()
+    const { wait, release } = pause()
+    const create = tasks.createTask
+    const pending = vi.spyOn(tasks, 'createTask').mockImplementationOnce(async (...args) => {
+      await wait
+      return create(...args)
+    })
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    try {
+      await click($('[data-testid=save-task]'))
+      if (reason === 'tab' || reason === 'return') h.env.nav.selectTab('settings')
+      if (reason === 'return' || reason === 'same') h.env.nav.selectTab('home')
+      if (reason === 'will')
+        page.closest('ion-tabs')!.dispatchEvent(new CustomEvent('ionTabsWillChange', { detail: { tab: 'settings' } }))
+      if (reason === 'tab-hidden') page.closest('ion-tab')!.classList.add('tab-hidden')
+      if (reason === 'aria-hidden') page.closest('ion-tab')!.setAttribute('aria-hidden', 'true')
+      if (reason === 'roundtrip') {
+        window.dispatchEvent(new Event('pagehide'))
+        window.dispatchEvent(new Event('pageshow'))
+      }
+      if (reason === 'hidden') page.hidden = true
+      if (reason === 'covered') page.classList.add('ion-page-hidden')
+      if (reason === 'background' || reason === 'both' || reason === 'erase-hidden') {
+        hidden.mockReturnValue(true)
+        document.dispatchEvent(new Event('visibilitychange'))
+      }
+      if (reason === 'hide' || reason === 'both') window.dispatchEvent(new Event('pagehide'))
+      if (reason === 'both') hidden.mockReturnValue(false)
+      release()
+      await expect(pending.mock.results[0]!.value).resolves.toBe(reason === 'same' ? 'saved' : 'expired')
+      await settle()
+      expect(await h.db.tasks.count()).toBe(reason === 'same' ? 1 : 0)
+      if (['background', 'hide', 'both', 'erase-hidden'].includes(reason)) {
+        expect(h.overlays.toasts).toHaveLength(0)
+        if (reason === 'erase-hidden') {
+          await h.env.deleteAll()
+          await vi.waitFor(() => $('[data-testid=ob-close]'))
+          expect(h.overlays.toasts.map((t) => t.message)).toEqual(['スマホ内のデータを削除しました'])
+          h.overlays.toasts.length = 0
+        }
+        hidden.mockReturnValue(false)
+        if (reason === 'hide') window.dispatchEvent(new Event('pageshow'))
+        else document.dispatchEvent(new Event('visibilitychange'))
+        expect(h.overlays.toasts).toHaveLength(reason === 'erase-hidden' ? 0 : 1)
+        window.dispatchEvent(new Event('pageshow'))
+        document.dispatchEvent(new Event('visibilitychange'))
+      }
+      expect(h.overlays.toasts.map((t) => t.message)).toEqual(
+        reason === 'same' || reason === 'erase-hidden' ? [] : ['画面が切り替わったため保存できませんでした。'],
+      )
+      if (reason === 'return') {
+        expect(($('[data-testid=task-title]') as HTMLIonInputElement).value).toBe('資料確認')
+        await click($('[data-testid=save-task]'))
+        await vi.waitFor(async () => expect((await h.db.tasks.toArray())[0]?.title).toBe('資料確認'))
+      }
+    } finally {
+      release()
+      pending.mockRestore()
+      hidden.mockRestore()
+    }
+  })
+  it('groups two pending task changes into one notice after foreground', async () => {
+    const h = await harness()
+    const row = {
+      createdAt: 1,
+      category: '個人' as const,
+      revision: 1,
+      status: 'open' as const,
+      due: null,
+      urgent: false,
+    }
+    await h.db.tasks.bulkAdd(['資料', '日程'].map((id) => ({ ...row, id, title: id })))
+    await click($('[data-testid=tasks]'))
+    await ion($('[data-testid=task-filter]'), 'ionChange', { value: 'all' })
+    await vi.waitFor(() => expect(top().querySelectorAll('[data-action=done]')).toHaveLength(2))
+    const { wait, release } = pause()
+    const change = tasks.changeTask
+    const pending = vi.spyOn(tasks, 'changeTask').mockImplementation(async (...args) => {
+      await wait
+      return change(...args)
+    })
+    try {
+      for (const button of top().querySelectorAll<HTMLElement>('[data-action=done]')) await click(button)
+      expect(pending).toHaveBeenCalledTimes(2)
+      window.dispatchEvent(new Event('pagehide'))
+      release()
+      await expect(Promise.all(pending.mock.results.map((r) => r.value))).resolves.toEqual(['expired', 'expired'])
+      await settle()
+      expect(h.overlays.toasts).toHaveLength(0)
+      window.dispatchEvent(new Event('pageshow'))
+      document.dispatchEvent(new Event('visibilitychange'))
+      expect(h.overlays.toasts.map((t) => t.message)).toEqual([
+        '画面が切り替わったため、やることの変更を2件保存できませんでした。',
+      ])
+      expect((await h.db.tasks.toArray()).map((t) => t.status)).toEqual(['open', 'open'])
+    } finally {
+      release()
+      pending.mockRestore()
+    }
+  })
+  it('aborts a promotion across a tab round trip during its transaction', async () => {
+    const h = await openDetail([], [], true)
+    const id = await h.db.minutes.add({ sessionId: 's1', at: 1500, kind: 'todo', text: '資料確認', answer: '' })
+    await ion($('[data-testid=detail-tabs]'), 'ionChange', { value: 'minutes' })
+    await vi.waitFor(() => expect($('[data-action=promote]')).toBeTruthy())
+    const leave = () => {
+      h.db.tasks.hook('creating').unsubscribe(leave)
+      h.env.nav.selectTab('settings')
+      h.env.nav.selectTab('sessions')
+    }
+    h.db.tasks.hook('creating', leave)
+    await click($('[data-action=promote]'))
+    await vi.waitFor(() =>
+      expect(h.overlays.toasts.map((t) => t.message)).toEqual(['画面が切り替わったため保存できませんでした。']),
+    )
+    expect(await h.db.tasks.count()).toBe(0)
+    expect((await h.db.minutes.get(id))?.revision).toBeUndefined()
+  })
+  it('explains how to recover from an unusable suggestion', async () => {
+    const h = await openDetail([], [], true)
+    await h.db.minutes.add({ sessionId: 's1', at: 1500, kind: 'todo', text: '\u200b\u0085\u200e', answer: '' })
+    await ion($('[data-testid=detail-tabs]'), 'ionChange', { value: 'minutes' })
+    await vi.waitFor(() => expect($('[data-action=promote]')).toBeTruthy())
+    await click($('[data-action=promote]'))
+    await vi.waitFor(() => expect(h.overlays.toasts.at(-1)?.message).toContain('ホームの「やること」'))
+    expect(await h.db.tasks.count()).toBe(0)
+  })
+  it('shares one action between saved minutes and Home and returns its state on removal', async () => {
+    const h = await openDetail([], [], true)
+    const id = await h.db.minutes.add({ sessionId: 's1', at: 1500, kind: 'todo', text: '資料を送る', answer: '' })
+    await ion($('[data-testid=detail-tabs]'), 'ionChange', { value: 'minutes' })
+    const action = async (name: string) => {
+      const selector = '[data-action="' + name + '"]'
+      await vi.waitFor(() => expect($(selector)).toBeTruthy())
+      await click($(selector))
+    }
+    await action('done')
+    await vi.waitFor(async () => expect((await h.db.minutes.get(id))?.status).toBe('done'))
+    await action('promote')
+    await vi.waitFor(async () => expect(await h.db.tasks.count()).toBe(1))
+    h.env.nav.selectTab('home')
+    await settle()
+    await click($('[data-testid=tasks]'))
+    await ion($('[data-testid=task-filter]'), 'ionChange', { value: 'all' })
+    await vi.waitFor(() => expect(top().textContent).toContain('資料を送る'))
+    await action('dismiss')
+    await action('restore')
+    await action('reopen')
+    await vi.waitFor(async () => expect((await h.db.tasks.toArray())[0]?.status).toBe('open'))
+    h.env.nav.selectTab('sessions')
+    await settle()
+    await action('done')
+    await vi.waitFor(async () => expect((await h.db.tasks.toArray())[0]?.status).toBe('done'))
+    h.env.nav.selectTab('home')
+    await settle()
+    const dialog = pause()
+    const confirm = vi.spyOn(h.overlays, 'confirm').mockImplementationOnce(async () => {
+      await dialog.wait
+      return true
+    })
+    await action('remove')
+    expect(confirm).toHaveBeenCalledTimes(1)
+    h.env.nav.selectTab('sessions')
+    h.env.nav.selectTab('home')
+    dialog.release()
+    await vi.waitFor(() =>
+      expect(h.overlays.toasts.at(-1)?.message).toBe('画面が切り替わったため保存できませんでした。'),
+    )
+    expect(await h.db.tasks.count()).toBe(1)
+    confirm.mockResolvedValueOnce(true)
+    await action('remove')
+    await vi.waitFor(async () => expect(await h.db.tasks.count()).toBe(0))
+    expect(await h.db.minutes.get(id)).toMatchObject({ status: 'done', text: '資料を送る' })
+  })
   async function editor() {
     const h = await openDetail([], [{ sessionId: 's1', at: 1100, text: '返事', speaker: 'unknown' }])
     await vi.waitFor(() => expect($('[data-testid=edit-transcript]')).toBeTruthy())
@@ -1716,6 +1937,47 @@ describe('session export (SPEC §11, Q14)', () => {
       revoke.mockRestore()
     }
   })
+  it.each(['pdf', 'docx'])(
+    'retains %s during action updates but invalidates it on speech correction',
+    async (format) => {
+      const h = await openDetail([], [], true)
+      await h.db.minutes.add({ sessionId: 's1', at: 1800, kind: 'todo', text: '提出', answer: '' })
+      await ion($('[data-testid=detail-tabs]'), 'ionChange', { value: 'minutes' })
+      await vi.waitFor(() => expect($('[data-action=done]')).toBeTruthy())
+      const terminate = vi.fn()
+      let finish!: () => void
+      vi.stubGlobal(
+        'Worker',
+        class {
+          terminate = terminate
+          onmessage?: (e: { data: Blob }) => void
+          postMessage() {
+            finish = () => this.onmessage?.({ data: new Blob(['document']) })
+          }
+        },
+      )
+      const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:temp')
+      const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+      try {
+        await click($('[data-testid=make-' + format + ']'))
+        await click($('[data-action=done]'))
+        await vi.waitFor(() => expect($('[data-action=reopen]')).toBeTruthy())
+        expect(terminate).not.toHaveBeenCalled()
+        finish()
+        await settle()
+        await click($('[data-action=promote]'))
+        await vi.waitFor(() => expect(top().textContent).toContain('追加済み'))
+        expect(revoke).not.toHaveBeenCalled()
+        expect($('ion-button[download]')).toBeTruthy()
+        await h.db.sessions.update('s1', { transcriptRevision: 1 })
+        await vi.waitFor(() => expect(revoke).toHaveBeenCalled())
+      } finally {
+        vi.unstubAllGlobals()
+        create.mockRestore()
+        revoke.mockRestore()
+      }
+    },
+  )
   it.each(['release', 'error', 'background', 'hidden'])('stops a document worker on %s', async (reason) => {
     const h = await openDetail()
     const terminate = vi.fn()
@@ -2608,3 +2870,146 @@ it.each(['saved', 'empty', 'captions', 'noSave'] as const)(
     expect((await listSessions(h.db))[0]?.id).toBe(id)
   },
 )
+it('refreshes the task day on foreground after missing midnight, keeping completed items out of Today', async () => {
+  const h = await harness()
+  const now = vi.spyOn(Date, 'now').mockReturnValue(new Date(2026, 11, 31, 23, 59).getTime())
+  try {
+    const draft = {
+      title: '翌年の予定',
+      category: '家庭' as const,
+      urgent: false,
+      due: '2027-01-01',
+      status: 'open' as const,
+      createdAt: 10,
+      revision: 1,
+    }
+    await h.db.tasks.bulkAdd([
+      { ...draft, id: 'a' },
+      { ...draft, id: 'b', title: '処理済み', status: 'done' },
+    ])
+    await click($('[data-testid=tasks]'))
+    await vi.waitFor(() => expect(top().textContent).toContain('今日までに期限'))
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+    document.dispatchEvent(new Event('visibilitychange'))
+    now.mockReturnValue(new Date(2027, 0, 1, 1).getTime())
+    hidden.mockReturnValue(false)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.waitFor(() => expect(top().textContent).toContain('翌年の予定'))
+    expect(top().textContent).not.toContain('処理済み')
+    hidden.mockRestore()
+  } finally {
+    now.mockRestore()
+  }
+})
+it.each(['AbortError', 'DatabaseClosedError'])(
+  'hides the draft on %s, retries and reconciles status-only changes',
+  async (name) => {
+    const h = await harness()
+    const task = {
+      id: 'saved',
+      title: '提出',
+      category: '仕事' as const,
+      urgent: false,
+      due: null,
+      status: 'open' as const,
+      createdAt: 10,
+      revision: 1,
+    }
+    await h.db.tasks.add(task)
+    await click($('[data-testid=tasks]'))
+    await ion($('[data-testid=task-filter]'), 'ionChange', { value: 'all' })
+    await vi.waitFor(() => expect($('[data-testid=edit-task]')).toBeTruthy())
+    await click($('[data-testid=edit-task]'))
+    await input($('[data-testid=task-title]'), '提出先の確認')
+    const read = vi.spyOn(h.db.tasks, 'toArray').mockRejectedValue(Object.assign(new Error('private'), { name }))
+    await h.db.tasks.update('saved', { status: 'done', revision: 2 })
+    await vi.waitFor(() => expect(top().textContent).toContain('やることを読み込めませんでした'))
+    expect(top().textContent).not.toContain('private')
+    expect(top().querySelector('[data-testid=save-task]')).toBeNull()
+    read.mockRestore()
+    await click(byText('再試行', 'ion-button'))
+    await vi.waitFor(() => expect($('[data-testid=task-title]').getAttribute('value')).toBe('提出先の確認'))
+    await click($('[data-testid=save-task]'))
+    await vi.waitFor(async () =>
+      expect(await h.db.tasks.get('saved')).toMatchObject({ status: 'done', title: '提出先の確認', revision: 3 }),
+    )
+    await vi.waitFor(() => expect($('[data-testid=edit-task]')).toBeTruthy())
+    await click($('[data-testid=edit-task]'))
+    await h.db.tasks.update('saved', { title: '競合', revision: 4 })
+    await vi.waitFor(() => expect(disabled($('[data-testid=save-task]'))).toBe(true))
+    await click(byText('読み直す', 'ion-button'))
+    expect($('[data-testid=task-title]').getAttribute('value')).toBe('競合')
+  },
+)
+it.each(['before', 'writing'])(
+  'cancels a task write on Back (%s) and lets a cancelled swipe save again',
+  async (when) => {
+    const h = await harness()
+    await click($('[data-testid=tasks]'))
+    await click($('[data-testid=add-task]'))
+    await input($('[data-testid=task-title]'), '来週の予定')
+    const nav = top().closest('ion-nav')!
+    const leave = () => nav.dispatchEvent(new Event('ionNavWillChange'))
+    if (when === 'before') leave()
+    else {
+      const startBack = () => {
+        h.db.tasks.hook('creating').unsubscribe(startBack)
+        leave()
+      }
+      h.db.tasks.hook('creating', startBack)
+    }
+    await click($('[data-testid=save-task]'))
+    await vi.waitFor(() =>
+      expect(h.overlays.toasts.map((t) => t.message)).toEqual(['画面が切り替わったため保存できませんでした。']),
+    )
+    expect(await h.db.tasks.count()).toBe(0)
+    nav.dispatchEvent(new Event('ionNavDidChange'))
+    await click($('[data-testid=save-task]'))
+    await vi.waitFor(async () => expect(await h.db.tasks.count()).toBe(1))
+  },
+)
+it('does not warn before typing or leave Today on cancel', async () => {
+  await harness()
+  await click($('[data-testid=tasks]'))
+  await click($('[data-testid=add-task]'))
+  expect(top().textContent).not.toContain('2,000文字')
+  await input($('[data-testid=task-title]'), '   ')
+  expect(top().textContent).toContain('2,000文字')
+  await click(byText('キャンセル', 'ion-button'))
+  expect($('[data-testid=task-filter]').getAttribute('value')).toBe('today')
+})
+it('rolls Today at the new local midnight after returning in another zone on the same date', async () => {
+  const h = await harness()
+  const original = process.env.TZ
+  const at = Date.parse('2026-11-01T09:15:00Z')
+  const now = vi.spyOn(Date, 'now').mockReturnValue(at)
+  try {
+    process.env.TZ = 'America/Los_Angeles'
+    await h.db.tasks.add({
+      id: 'due',
+      title: '新しい日',
+      category: '家庭',
+      urgent: false,
+      due: '2026-11-02',
+      status: 'open',
+      createdAt: 1,
+      revision: 1,
+    })
+    await click($('[data-testid=tasks]'))
+    await vi.waitFor(() => expect(top().textContent).toContain('今日までに期限'))
+    window.dispatchEvent(new Event('pagehide'))
+    process.env.TZ = 'Asia/Tokyo'
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    window.dispatchEvent(new Event('pageshow'))
+    now.mockReturnValue(at + 5.75 * 3600000)
+    await vi.advanceTimersByTimeAsync(5.75 * 3600000)
+    vi.useRealTimers()
+    await vi.waitFor(() => expect(top().textContent).toContain('今日が期限（1）'))
+    expect(top().textContent).toContain('新しい日')
+  } finally {
+    vi.useRealTimers()
+    now.mockRestore()
+    if (original === undefined) delete process.env.TZ
+    else process.env.TZ = original
+  }
+})

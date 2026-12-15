@@ -455,6 +455,7 @@ export function AppearancePage() {
 }
 
 export function DataPage() {
+  const savedItems = 'フォルダ、やること（議事録から追加したものと自分で追加したもの）'
   const env = useEnv()
   const { live } = useController()
   const confirming = useRef(false)
@@ -468,8 +469,7 @@ export function DataPage() {
     try {
       const ok = await env.overlays.confirm({
         header: 'すべてのデータを削除しますか',
-        message:
-          '会話、議事録、翻訳、モード、設定、保存したキー、利用回数、動作チェックの結果とログが消えます。元に戻せません。',
+        message: `会話、議事録、${savedItems}、翻訳、モード、設定、保存したキー、利用回数、動作チェックの結果とログが消えます。元に戻せません。`,
         confirm: 'すべて削除',
         destructive: true,
       })
@@ -486,6 +486,11 @@ export function DataPage() {
       <ion-list inset={true}>
         <ion-item>
           <ion-label class="ion-text-wrap">会話の記録（文字起こし、ヒント、議事録、費用）</ion-label>
+        </ion-item>
+        <ion-item>
+          <ion-label class="ion-text-wrap" style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+            {savedItems}
+          </ion-label>
         </ion-item>
         <ion-item>
           <ion-label class="ion-text-wrap">画面に残った翻訳、動作チェックの結果、デバッグログ</ion-label>

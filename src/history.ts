@@ -2,6 +2,7 @@ import Dexie, { type EntityTable } from 'dexie'
 import { RECAP_MARK } from './cues/prompts'
 import type { AppDB, CueRow, MinuteRow, SegmentRow, SessionRow } from './db'
 import { participantLabel } from './db'
+import { statusText, type TaskRow } from './tasks'
 
 type Source = Pick<
   SessionRow,
@@ -13,7 +14,8 @@ export interface Passage {
   at: number
   label: string
   text: string
-  kind: 'speech' | 'metadata' | 'summary' | 'minute' | 'hint'
+  taskRevision?: number
+  kind: 'task' | 'speech' | 'metadata' | 'summary' | 'minute' | 'hint'
   ids: number[]
   inferred: boolean
   score: number
@@ -148,6 +150,66 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
     signal.throwIfAborted()
   }
   await check()
+  function rankHit(hit: Passage) {
+    hits.push(hit)
+    hits.sort(
+      (a, b) =>
+        Number(a.inferred) - Number(b.inferred) ||
+        b.score - a.score ||
+        Number(b.kind === 'speech') - Number(a.kind === 'speech') ||
+        b.at - a.at,
+    )
+    if (hits.length > 50) hits.pop()
+  }
+  const term = trimmed.normalize('NFKC')
+  const monthDay = /^(\d{1,2})(?:月(\d{1,2})日?|\/(\d{1,2}))$/u.exec(term)
+  const iso = /^\d{4}-\d{2}-\d{2}$/u.test(term)
+  const state = ['完了', '完了済み', '未完了', '対象外'].includes(term)
+  function matchMetadata(task: TaskRow, label: string) {
+    if (state)
+      return Number(
+        term === '対象外' ? task.status.startsWith('dismissed') : task.status === (term === '未完了' ? 'open' : 'done'),
+      )
+    if (iso) return Number(task.due === term)
+    if (monthDay)
+      return Number(
+        !!task.due &&
+          Number(task.due.slice(5, 7)) === Number(monthDay[1]) &&
+          Number(task.due.slice(8)) === Number(monthDay[2] ?? monthDay[3]),
+      )
+    return score(label)
+  }
+  let taskCursor: string | undefined
+  const lastTask = await db.tasks.orderBy(':id').last()
+  while (lastTask && taskCursor !== lastTask.id) {
+    await check()
+    const batch: TaskRow[] = await db.tasks
+      .where(':id')
+      .between(taskCursor ?? '', lastTask.id, taskCursor === undefined, true)
+      .limit(64)
+      .toArray()
+    if (!batch.length) break
+    for (const task of batch) {
+      taskCursor = task.id
+      const label = [task.category, statusText[task.status], task.urgent ? '急ぎ' : '', task.due]
+        .filter(Boolean)
+        .join(' ・ ')
+      const rank = Math.max(score(task.title), matchMetadata(task, label))
+      if (rank)
+        rankHit({
+          kind: 'task',
+          taskRevision: task.revision,
+          source: { id: task.id, modeId: '', modeName: 'やること', endedAt: null },
+          at: task.createdAt,
+          text: task.title,
+          label,
+          ids: [],
+          score: rank,
+          inferred: false,
+          gaps: '',
+        })
+    }
+  }
   const last = await db.sessions.orderBy(':id').last()
   let cursor: string | undefined
   while (last && cursor !== last.id) {
@@ -188,15 +250,7 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
         if (s.transcriptRevision && kind !== 'speech' && kind !== 'metadata') label += '（編集前）'
         const inferred = kind === 'speech' && !score(text)
         const hit = { inferred, gaps: gapKey, source, kind, label, at, text, ids, score: rank, ...context }
-        hits.push(hit)
-        hits.sort(
-          (a, b) =>
-            Number(a.inferred) - Number(b.inferred) ||
-            b.score - a.score ||
-            Number(b.kind === 'speech') - Number(a.kind === 'speech') ||
-            b.at - a.at,
-        )
-        if (hits.length > 50) hits.pop()
+        rankHit(hit)
         return hit
       }
       add(
@@ -335,9 +389,15 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
 // Watch just returned sessions, not another scan on every live checkpoint.
 export async function currentSources(db: AppDB, hits: Passage[]) {
   if (await db.deletion.get('all')) return null
-  const ids = [...new Set(hits.map((h) => h.source.id))]
+  const tasks = hits.filter((h) => h.kind === 'task')
+  const taskRows = tasks.length ? await db.tasks.bulkGet(tasks.map((h) => h.source.id)) : []
+  const ids = [...new Set(hits.filter((h) => h.kind !== 'task').map((h) => h.source.id))]
   const sessions = await db.sessions.bulkGet(ids)
   return hits.filter((h) => {
+    if (h.kind === 'task') {
+      const row = taskRows[tasks.indexOf(h)]
+      return row && row.revision === h.taskRevision
+    }
     const s = sessions[ids.indexOf(h.source.id)]
     return (
       s &&

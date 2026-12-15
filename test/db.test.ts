@@ -27,8 +27,10 @@ import {
   sessionDetail,
   takeDailyCall,
   usageOn,
+  watchDailyUsage,
 } from '../src/db'
 import { BUILTIN_MODES, CAPTIONS_ONLY, newCustomMode } from '../src/modes'
+import { changeAction, changeTask, createTask } from '../src/tasks'
 
 let db: AppDB
 let n = 0
@@ -661,4 +663,237 @@ describe('saved transcript transactions', () => {
     expect(await db.sessions.get('s')).toBeUndefined()
     expect(await db.segments.where('sessionId').equals('s').count()).toBe(0)
   })
+})
+describe('actions and tasks', () => {
+  const active = () => true
+  async function seedAction() {
+    await db.sessions.add({ ...session('source', 0), endedAt: 900 })
+    const minuteId = (await db.minutes.add({
+      sessionId: 'source',
+      kind: 'todo',
+      text: '資料を整理',
+      at: 300,
+      answer: '',
+    }))!
+    return { minuteId, sessionId: 'source', revision: 0 }
+  }
+  it('promotes a decision exactly once and cannot duplicate it from another view', async () => {
+    const source = await seedAction()
+    const other = new AppDB(db.name)
+    try {
+      await other.open()
+      const results = await Promise.all([db, other].map((app) => changeAction(app, source, 'promote', active)))
+      expect(results.sort()).toEqual(['changed', 'saved'])
+      expect(await db.tasks.count()).toBe(1)
+      const row = await db.tasks.where('minuteId').equals(source.minuteId).first()
+      expect(row).toMatchObject({ title: '資料を整理', sessionId: 'source', status: 'open' })
+    } finally {
+      other.close()
+    }
+  })
+  it('keeps a completed action through dismissal, restore, promotion and removal from the list', async () => {
+    const source = await seedAction()
+    for (const [revision, op] of (['done', 'dismiss', 'restore', 'promote'] as const).entries()) {
+      expect(await changeAction(db, { ...source, revision }, op, active)).toBe('saved')
+    }
+    const task = await db.tasks.where('minuteId').equals(source.minuteId).first()
+    expect(task?.status).toBe('done')
+    expect((await db.minutes.get(source.minuteId))?.status).toBeUndefined()
+    expect(await changeTask(db, task!, 'remove', active)).toBe('saved')
+    expect((await db.minutes.get(source.minuteId))?.status).toBe('done')
+    expect(await db.tasks.count()).toBe(0)
+    expect(await changeTask(db, task!, 'reopen', active)).toBe('changed')
+    expect(await db.tasks.count()).toBe(0)
+  })
+  it('rolls back both records on departure during promotion', async () => {
+    const source = await seedAction()
+    const original = await db.minutes.get(source.minuteId)
+    await expect(
+      changeAction(db, source, 'promote', vi.fn().mockReturnValueOnce(true).mockReturnValue(false)),
+    ).rejects.toThrow('expired')
+    expect(await db.tasks.count()).toBe(0)
+    expect(await db.minutes.get(source.minuteId)).toEqual(original)
+  })
+  it.each(['erase', 'expired', 'removed', 'wrong', 'qa', 'unfinished'])('rejects %s promotions', async (kind) => {
+    const source = await seedAction()
+    if (kind === 'erase') await db.deletion.put({ scope: 'all', id: 'retry' })
+    if (kind === 'removed') await deleteSession(db, 'source')
+    if (kind === 'qa') await db.minutes.update(source.minuteId, { kind: 'qa' })
+    if (kind === 'unfinished') await db.sessions.update('source', { endedAt: null })
+    if (kind === 'wrong') source.sessionId = 'another'
+    expect(await changeAction(db, source, 'promote', () => kind !== 'expired')).not.toBe('saved')
+    expect(await db.tasks.count()).toBe(0)
+  })
+})
+it.each(['delete', 'erase', 'recovery'] as const)(
+  'removes linked tasks with their source and respects standalone tasks on %s',
+  async (action) => {
+    const source = { ...session('saved', 0), endedAt: 1200 }
+    await db.sessions.add(source)
+    const minuteId = (await db.minutes.add({ sessionId: 'saved', at: 200, kind: 'todo', text: '作業', answer: '' }))!
+    const draft = {
+      createdAt: 0,
+      title: '日程を確認',
+      category: '個人' as const,
+      urgent: false,
+      due: null,
+      status: 'open' as const,
+      revision: 1,
+    }
+    await db.tasks.bulkAdd([
+      { ...draft, id: 'linked', sessionId: 'saved', minuteId },
+      { ...draft, id: 'independent' },
+    ])
+    if (action === 'delete') await deleteSession(db, 'saved')
+    else if (action === 'erase') await deleteAllData(db)
+    else {
+      await db.deletion.put({ scope: 'all', id: 'retry' })
+      db.close()
+      await db.open()
+      await deleteAllData(db, [], 'retry')
+    }
+    expect(await db.tasks.toCollection().primaryKeys()).toEqual(action === 'delete' ? ['independent'] : [])
+    expect(await db.minutes.count()).toBe(0)
+    expect(await db.sessions.count()).toBe(0)
+  },
+)
+it('upgrades v4 without changing existing minutes and allows multiple independent tasks but only one link', async () => {
+  const old = new Dexie(db.name)
+  old.version(4).stores({
+    sessions: 'id, startedAt, endedAt, modeId, folderId',
+    folders: 'id, &key',
+    minutes: '++id, sessionId, [sessionId+at]',
+    deletion: 'scope',
+  })
+  const minute = { id: 92, sessionId: 'saved', at: 1200, kind: 'todo', text: '資料を送る', answer: '' }
+  try {
+    await old.table('sessions').add({ ...session('saved', 0), endedAt: 2000, folderId: 'f' })
+    await old.table('folders').add({ id: 'f', name: '仕事', key: '仕事' })
+    await old.table('minutes').add(minute)
+  } finally {
+    old.close()
+  }
+  const interrupted = new AppDB(db.name)
+  interrupted.version(5).upgrade((tx) => tx.abort())
+  try {
+    await expect(interrupted.open()).rejects.toThrow()
+  } finally {
+    interrupted.close()
+  }
+  await db.open()
+  expect(await db.minutes.get(92)).toEqual(minute)
+  expect((await db.sessions.get('saved'))?.folderId).toBe('f')
+  expect((await db.folders.get('f'))?.name).toBe('仕事')
+  const draft = {
+    createdAt: 0,
+    title: '日程を確認',
+    category: '個人' as const,
+    urgent: false,
+    due: null,
+    status: 'open' as const,
+    revision: 1,
+  }
+  await db.tasks.bulkAdd([
+    { ...draft, id: 'one' },
+    { ...draft, id: 'two' },
+  ])
+  const linked = { ...draft, sessionId: 'saved', minuteId: 92 }
+  await db.tasks.add({ ...linked, id: 'first' })
+  await expect(db.tasks.add({ ...linked, id: 'second' })).rejects.toMatchObject({ name: 'ConstraintError' })
+  expect(await db.tasks.count()).toBe(3)
+})
+it('rejects stale task changes after completion and reopening, including removal', async () => {
+  const task = {
+    id: 'task1',
+    title: '資料確認',
+    category: '仕事' as const,
+    urgent: false,
+    due: null,
+    createdAt: 10,
+    status: 'open' as const,
+    revision: 1,
+  }
+  const active = () => true
+  await db.tasks.add(task)
+  expect(await changeTask(db, task, 'done', active)).toBe('saved')
+  const done = await db.tasks.get(task.id)
+  expect(await changeTask(db, done!, 'reopen', active)).toBe('saved')
+  expect(await changeTask(db, task, 'remove', active)).toBe('changed')
+  expect(await db.tasks.get(task.id)).toMatchObject({ status: 'open', revision: 3 })
+})
+it('keeps the source identity through identical late minutes and prevents stale re-promotion', async () => {
+  const active = () => true
+  await db.sessions.add({ ...session('saved', 0), endedAt: 2000 })
+  const minute = { sessionId: 'saved', at: 1000, kind: 'todo' as const, text: '提出', answer: '' }
+  const minuteId = (await db.minutes.add({ ...minute }))!
+  const original = { minuteId, sessionId: 'saved', revision: 0 }
+  expect(await changeAction(db, original, 'promote', active)).toBe('saved')
+  const task = (await db.tasks.toArray())[0]!
+  expect(await appendMinutesIfSaved(db, [minute])).toBe(true)
+  const sources = await db.minutes.toArray()
+  expect(sources).toHaveLength(2)
+  expect(await db.tasks.toArray()).toEqual([task])
+  expect(await changeTask(db, task, 'remove', active)).toBe('saved')
+  expect(await changeAction(db, original, 'promote', active)).toBe('changed')
+  const revision = (await db.minutes.get(minuteId))!.revision!
+  expect(revision).toBeGreaterThan(0)
+  expect(await changeAction(db, { ...original, revision }, 'promote', active)).toBe('saved')
+  expect(await changeTask(db, task, 'done', active)).toBe('changed')
+  const replacement = (await db.tasks.toArray())[0]!
+  expect(replacement.id).not.toBe(task.id)
+  expect(replacement).toMatchObject({ minuteId, status: 'open' })
+  expect(await db.minutes.get(sources[1]!.id!)).toEqual(sources[1])
+})
+it.each([
+  ['Asia/Tokyo', 'America/Los_Angeles', 22.75],
+  ['America/Los_Angeles', 'Asia/Tokyo', 5.75],
+] as const)('recalculates midnight moving from %s to %s on the same date', (from, to, hours) => {
+  const original = process.env.TZ
+  const at = Date.parse('2026-11-01T09:15:00Z')
+  vi.useFakeTimers({ now: at, toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+  const update = vi.fn()
+  let watch: ReturnType<typeof watchDailyUsage> | undefined
+  try {
+    process.env.TZ = from
+    watch = watchDailyUsage(db, Date.now, update)
+    process.env.TZ = to
+    watch.refreshIfNeeded()
+    update.mockClear()
+    vi.advanceTimersByTime(hours * 3600000 - 1)
+    expect(update).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
+    expect(update).toHaveBeenCalledExactlyOnceWith(undefined)
+    watch.dispose()
+    update.mockClear()
+    vi.advanceTimersByTime(48 * 3600000)
+    expect(update).not.toHaveBeenCalled()
+  } finally {
+    watch?.dispose()
+    vi.useRealTimers()
+    if (original === undefined) delete process.env.TZ
+    else process.env.TZ = original
+  }
+})
+it('validates task text, dates and category and rejects expired writes atomically', async () => {
+  const draft = { title: '整理', category: '仕事' as const, urgent: true, due: '2028-02-29' }
+  for (const invalid of [{ due: '2026-02-29' }, { title: '\u200b' }, { title: '\n' }, { title: 'あ'.repeat(2001) }]) {
+    expect(await createTask(db, { ...draft, ...invalid }, () => true)).toBe('invalid')
+  }
+  await expect(createTask(db, draft, vi.fn().mockReturnValueOnce(true).mockReturnValue(false))).rejects.toThrow(
+    'expired',
+  )
+  expect(await db.tasks.count()).toBe(0)
+  expect(await createTask(db, draft, () => true)).toBe('saved')
+  const row = (await db.tasks.toArray())[0]!
+  await db.deletion.put({ scope: 'all', id: 'pending' })
+  expect(await changeTask(db, row, 'remove', () => true)).toBe('changed')
+  expect(await db.tasks.get(row.id)).toEqual(row)
+})
+it('cleans controls on promotion without changing the original or splitting emoji', async () => {
+  await db.sessions.add({ ...session('a', 0), endedAt: 10 })
+  const text = '確認\u200e\n👩‍💻 \u0001 A\u0085B'
+  const minuteId = (await db.minutes.add({ sessionId: 'a', text, answer: '', at: 5, kind: 'todo' }))!
+  expect(await changeAction(db, { sessionId: 'a', minuteId, revision: 0 }, 'promote', () => true)).toBe('saved')
+  expect((await db.tasks.toArray())[0]?.title).toBe('確認 👩‍💻 A B')
+  expect((await db.minutes.get(minuteId))?.text).toBe(text)
 })

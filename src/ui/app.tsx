@@ -17,6 +17,7 @@ import { openOnboarding } from './onboarding'
 import { SessionsPage } from './sessions'
 import { SettingsPage } from './settings'
 import { type AppStore, DELETE_FAILURE, deletionMessage } from './store'
+import { useTaskVisibility } from './tasks'
 import { TranslatePage } from './translate'
 
 /** A usable phone screen even before a store, controller or overlay service exists. */
@@ -84,6 +85,7 @@ const ROOTS = {
 
 function Shell({ nav, applyAppearance }: { nav: TabNav; applyAppearance?: AppDeps['applyAppearance'] }) {
   const env = useEnv()
+  useTaskVisibility()
   const { settings, sessions } = useData()
   const { live } = useController()
   const [, bump] = useReducer((n: number) => n + 1, 0)
@@ -164,6 +166,7 @@ export function mountApp(root: HTMLElement, deps: AppDeps): Env {
 
   function mount(): Env {
     const screens: Env = {
+      taskScreen: { generation: 0, hidden: document.hidden, missed: 0 },
       store: deps.store.forScreens(() => env === screens),
       controller: deps.controller,
       overlays,
