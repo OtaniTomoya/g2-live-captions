@@ -415,6 +415,9 @@ export const EXPORT_ERROR = {
   share: '共有できませんでした',
 } as const
 
+// Clipboard and Web Share outlive a popped detail page.
+let exportOwner: Read | null = null
+
 export function SessionDetailPage({ id }: { id: string }) {
   const env = useEnv()
   const dates = useSessionDates()
@@ -428,7 +431,6 @@ export function SessionDetailPage({ id }: { id: string }) {
   const { view, retry } = useSessionDetail(id)
   const [cueRead, setCueRead] = useState<Read | null>(null)
   const [exporting, setExporting] = useState(false)
-  const exportLock = useRef(false)
   const available = typeof view !== 'string' && view.detail.cues.some(hasCueText) ? view.read : null
   useLayoutEffect(() => {
     if (!available) setCueRead(null)
@@ -460,18 +462,23 @@ export function SessionDetailPage({ id }: { id: string }) {
   const support = s.state.ai?.showSupport !== false || cues.length > 0
   const minutesVisible = s.state.ai?.showMinutes !== false || minutes.length > 0
 
+  const canNotify = () => page.mounted && read.latest && env.store.active() && env.nav.current() === 'sessions'
   const exportText = async () => {
-    if (!read.latest || exportLock.current) return
-    exportLock.current = true
+    if (!read.latest) return
+    if (exportOwner) {
+      if (exportOwner !== read) env.overlays.toast('前の書き出しが終わるまでお待ちください。')
+      return
+    }
+    exportOwner = read
     setExporting(true)
     try {
       await deliverText(cueRead === read && available === read)
     } catch {
-      if (page.mounted) env.overlays.toast(EXPORT_ERROR.share, 'danger')
+      if (canNotify()) env.overlays.toast(EXPORT_ERROR.share, 'danger')
     } finally {
       setCueRead(null)
       setExporting(false)
-      exportLock.current = false
+      exportOwner = null
     }
   }
   const deliverText = async (includeCues: boolean) => {
@@ -501,9 +508,9 @@ export function SessionDetailPage({ id }: { id: string }) {
       }
       try {
         await navigator.clipboard.writeText(text())
-        env.overlays.toast('コピーしました', 'success')
+        if (canNotify()) env.overlays.toast('コピーしました', 'success')
       } catch {
-        env.overlays.toast(EXPORT_ERROR.copy, 'danger')
+        if (canNotify()) env.overlays.toast(EXPORT_ERROR.copy, 'danger')
       }
     } else if (choice === 'share') {
       try {
@@ -511,7 +518,7 @@ export function SessionDetailPage({ id }: { id: string }) {
       } catch (e) {
         // The user closed the share sheet: not a failure.
         if (e instanceof Error && e.name === 'AbortError') return
-        env.overlays.toast(EXPORT_ERROR.share, 'danger')
+        if (canNotify()) env.overlays.toast(EXPORT_ERROR.share, 'danger')
       }
     }
   }
@@ -558,7 +565,7 @@ export function SessionDetailPage({ id }: { id: string }) {
               disabled={exporting}
               checked={cueRead === read}
               onionChange={(e: Event) => {
-                if (!exportLock.current) setCueRead(evChecked(e) ? read : null)
+                if (exportOwner !== read) setCueRead(evChecked(e) ? read : null)
               }}
             >
               <span style={{ whiteSpace: 'normal' }}>キューと引用を書き出しに含める</span>

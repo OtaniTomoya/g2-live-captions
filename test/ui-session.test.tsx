@@ -1431,6 +1431,28 @@ describe('session export (SPEC §11, Q14)', () => {
     expect(h.overlays.toasts).toEqual([{ message: '会話の状態が変わったため、削除を中止しました。', tone: 'danger' }])
   })
 
+  it('serializes clipboard writes across reopened pages and suppresses stale success', async () => {
+    const h = await openDetail()
+    const { wait, release } = pause()
+    const writeText = vi.fn().mockReturnValueOnce(wait)
+    setNav('share', undefined)
+    setNav('clipboard', { writeText })
+    const send = () => click($('[data-testid=export]'))
+    await send()
+    h.env.nav.pop()
+    await settle()
+    await click($('[data-session]'))
+    await vi.waitFor(() => expect($('[data-testid=export]')).toBeTruthy())
+    await send()
+    expect(writeText).toHaveBeenCalledTimes(1)
+    expect(h.overlays.toasts.at(-1)?.message).toContain('前の書き出し')
+    release()
+    await settle()
+    expect(h.overlays.toasts).toHaveLength(1)
+    await send()
+    expect(writeText).toHaveBeenCalledTimes(2)
+    expect(h.overlays.toasts.at(-1)?.message).toBe('コピーしました')
+  })
   it('exports nonblank cues and their triggers only once when explicitly selected', async () => {
     const h = await openDetail([], [], true)
     const toggle = '[data-testid=export-cues]'
