@@ -2769,9 +2769,14 @@ export class LifecycleController implements AppController {
     }
     if (input.kind !== 'gesture' || this.run?.lensOff) return
     const previousScreen = this.lens.screen.kind
+    const previousCue = this.lens.visibleCueId
     if (this.expireMeeting()) {
       this.changed()
-      if (this.lens.screen.kind !== previousScreen) return
+      if (
+        this.lens.screen.kind !== previousScreen ||
+        (input.gesture.kind === 'click' && previousCue !== this.lens.visibleCueId)
+      )
+        return
     }
     const screen = this.lens.screen
     if (this.askTile) {

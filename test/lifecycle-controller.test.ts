@@ -10884,3 +10884,43 @@ it('§94 keeps the first resume click when paused across midnight without timers
   await settle()
   expect(a.live()?.phase).toBe('live')
 })
+it('§94 retries startup cleanup after a transaction abort even without restore', async () => {
+  const a = setup({ deps: { sessionContext: () => '合成の予定' } })
+  await startPhone(a)
+  await done(a.c.pause())
+  await done(a.c.dispose())
+  expect(await a.db.meetings.count()).toBe(1)
+  let attempts = 0
+  const fail = () => {
+    if (++attempts === 1) throw new Error('temporary')
+  }
+  a.db.meetings.hook('deleting', fail)
+  try {
+    const b = setup({ db: a.db, deps: { meetingGeneration: () => undefined } })
+    await done(b.c.init())
+    expect(attempts).toBeGreaterThan(0)
+    expect(await b.db.meetings.count()).toBe(0)
+  } finally {
+    a.db.meetings.hook('deleting').unsubscribe(fail)
+  }
+})
+it('§94 a click meant for the expired hint cannot dismiss the queued summary', async () => {
+  let generation = 'first'
+  const a = setup({ deps: { sessionContext: () => '合成の予定', meetingGeneration: () => generation } })
+  await startPhone(a)
+  a.transport.replies.push(cueJson('自動回答'))
+  await say(a, '何時ですか？')
+  a.transport.replies.push('手動の要約')
+  a.fb.gesture(OsEventTypeList.SCROLL_TOP_EVENT)
+  await settle()
+  a.fb.list({ currentSelectItemName: '要約' })
+  await settle()
+  expect(a.live()?.cues.map((c) => c.text)).toEqual(['自動回答', '手動の要約'])
+  expect(a.fb.lensText()).not.toContain('手動の要約')
+  generation = 'second'
+  a.fb.gesture(OsEventTypeList.CLICK_EVENT)
+  await settle()
+  const body = a.fb.texts.findLast((t) => t.content.includes('手動の要約'))
+  expect(body).toBeDefined()
+  expect(a.fb.texts.findLast((t) => t.id === body?.id)?.content).toContain('手動の要約')
+})

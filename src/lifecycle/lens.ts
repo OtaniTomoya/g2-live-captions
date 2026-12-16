@@ -116,6 +116,10 @@ export class LensDriver {
     return this.lastFrame?.text.status ?? ''
   }
 
+  get visibleCueId() {
+    return this.lens.screen.kind === 'session' ? this.cue.current?.cue.id : undefined
+  }
+
   get screen(): LensState['screen'] {
     return this.lens.screen
   }

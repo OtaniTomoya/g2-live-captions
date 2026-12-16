@@ -56,28 +56,25 @@ export async function restoreMeeting(
   now: number,
   generation: () => string | undefined,
 ) {
-  return db
-    .transaction('rw', db.meetings, async () => {
-      let found: Meeting | undefined
-      await db.meetings
-        .toCollection()
-        .filter((row) => {
-          const parsed = snapshot.safeParse(row)
-          if (
-            !parsed.success ||
-            row.sessionId !== sessionId ||
-            row.startedAt !== startedAt ||
-            row.day !== localDay(row.startedAt) ||
-            !currentMeeting(row, now, generation)
-          )
-            return true
-          found = parsed.data
-          return false
-        })
-        .delete()
-      return found
-    })
-    .catch(() => undefined)
+  let found: Meeting | undefined
+  const rows = await db.meetings.toArray().catch(() => undefined)
+  if (!rows) {
+    if (sessionId) await discardMeeting(db, sessionId)
+    return
+  }
+  for (const row of rows) {
+    const parsed = snapshot.safeParse(row)
+    if (
+      parsed.success &&
+      row.sessionId === sessionId &&
+      row.startedAt === startedAt &&
+      row.day === localDay(row.startedAt) &&
+      currentMeeting(row, now, generation)
+    ) {
+      found = parsed.data
+    } else await discardMeeting(db, row.sessionId)
+  }
+  return found
 }
 
 // Do not let a failed delete leave a readable snapshot. Use separate transactions so
