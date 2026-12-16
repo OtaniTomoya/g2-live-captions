@@ -111,6 +111,7 @@ export function MergedPage({ id, open }: { id: string; open: (id: string) => voi
   const [busy, setBusy] = useState(false)
   const alive = useRef(true)
   const version = useRef(0)
+  const failRead = useRef<() => void>(() => {})
   const { exporting, recovery } = useExportRecovery()
   const active = () => alive.current && store.active() && nav.current() === stackTab && !document.hidden
   useLayoutEffect(() => {
@@ -127,6 +128,7 @@ export function MergedPage({ id, open }: { id: string; open: (id: string) => voi
         stop?.()
         setData('error')
       }
+      failRead.current = error
       void reconcile(store.db)
         .then(() => {
           if (v !== version.current || !active()) return
@@ -214,15 +216,9 @@ export function MergedPage({ id, open }: { id: string; open: (id: string) => voi
         if (valid()) overlays.toast('コピーしました', 'success')
       }
     } catch (e) {
+      if (valid() && currentExport()?.phase === 'prepare') return failRead.current()
       if (valid() && !(currentExport()?.phase === 'share' && e instanceof Error && e.name === 'AbortError'))
-        overlays.toast(
-          currentExport()?.phase === 'prepare'
-            ? '書き出しを準備できませんでした。'
-            : choice === 'share'
-              ? '共有できませんでした'
-              : 'コピーできませんでした',
-          'danger',
-        )
+        overlays.toast(choice === 'share' ? '共有できませんでした' : 'コピーできませんでした', 'danger')
     } finally {
       screen.close()
       if (currentExport()?.token === token) publishExport(null)
