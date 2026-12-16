@@ -7,6 +7,7 @@ import { hubTaskLayout } from '../glasses/layout'
 import { pageMarker, webAnswerText } from '../glasses/text'
 import { LLM_FAILURE_MESSAGE } from '../llm/check'
 import { abortable, LlmError, type LlmTransport } from '../llm/client'
+import { lensGuide, manualQuestion } from '../manual'
 import { type Correction, previewCorrection, saveCorrection, watchCorrection } from '../memory-correction'
 import type { PcmFrame } from '../stt/types'
 import type { SttFactory } from './controller'
@@ -89,11 +90,13 @@ export class AskTile {
         status:
           this.phase === 'confirm' && next
             ? 'タップ 次へ　上 取消'
-            : this.phase === 'review' && !next && !this.d.settings.privateMode
-              ? 'タップ 送信　上 再入力　下 記憶'
-              : next
-                ? 'タップ 次へ　上 再入力'
-                : hints[this.phase],
+            : this.phase === 'review' && !next && manualQuestion(this.question) !== null
+              ? 'タップ 使い方　上 再入力'
+              : this.phase === 'review' && !next && !this.d.settings.privateMode
+                ? 'タップ 送信　上 再入力　下 記憶'
+                : next
+                  ? 'タップ 次へ　上 再入力'
+                  : hints[this.phase],
       },
     })
   }
@@ -113,7 +116,13 @@ export class AskTile {
       return
     }
     if (this.phase === 'review') {
-      if (g.kind === 'scrollDown' && this.index + 1 === this.pages.length && !this.d.settings.privateMode)
+      const local = manualQuestion(this.question)
+      if (
+        local === null &&
+        g.kind === 'scrollDown' &&
+        this.index + 1 === this.pages.length &&
+        !this.d.settings.privateMode
+      )
         return void this.preview()
       if (g.kind === 'scrollUp') return void this.listen()
       if (g.kind !== 'click') return
@@ -121,6 +130,7 @@ export class AskTile {
         this.index++
         return this.draw()
       }
+      if (local !== null) return this.display('answer', lensGuide(local))
       void this.send()
     } else if (this.phase === 'answer' && (g.kind === 'scrollDown' || g.kind === 'scrollUp')) {
       this.index = Math.max(0, Math.min(this.pages.length - 1, this.index + (g.kind === 'scrollDown' ? 1 : -1)))
@@ -138,7 +148,10 @@ export class AskTile {
       return this.display('error', 'スマホで音声認識とAIの設定を確認してください。')
     const problem = d.transport.preflight('actions')
     if (problem) return this.display('error', LLM_FAILURE_MESSAGE[problem])
-    this.display('listening', 'グラスのマイクで質問してください。最大20秒です。')
+    this.display(
+      'listening',
+      'グラスのマイクで質問してください。最大20秒です。操作の質問は「使い方」に続けて項目名を話します。',
+    )
     const job = new Dictation(d.settings, () => {
       this.job = undefined
       this.closing = d.stopMic().catch(() => false)
@@ -156,7 +169,10 @@ export class AskTile {
     if (!(await this.closing)) return this.close()
     if (this.lifetime.signal.aborted) return
     if ('error' in result) return this.display('error', result.error)
-    const text = result.text.normalize('NFC').replace(/\s+/g, ' ').trim()
+    const text = result.text
+      .normalize(manualQuestion(result.text) === null ? 'NFC' : 'NFKC')
+      .replace(/\s+/g, ' ')
+      .trim()
     if (readerText(text) !== text || containsCredential(text, d.settings) || link.test(text))
       return this.display('error', '表示できない文字やリンクを含む質問は送信できません。')
     this.question = text

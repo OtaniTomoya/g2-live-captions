@@ -1154,6 +1154,24 @@ describe('§73 photo attachment', () => {
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
   })
+  it('§91 never carries a photo through a local guide request into a later AI question', async () => {
+    const { ask } = await openPhoto()
+    const { file } = fakeImage()
+    pick(picker(), file)
+    await vi.waitFor(() => expect(preview()).toBeTruthy())
+    preview()?.dispatchEvent(new Event('load'))
+    await settle()
+    await input($('[data-testid=chat-input]'), '使い方 字幕の幅')
+    expect(top().textContent).not.toContain('この写真への説明')
+    await click(send())
+    expect(ask).not.toHaveBeenCalled()
+    expect(top().textContent).toContain('設定 → グラス表示 → 字幕の幅')
+    await input($('[data-testid=chat-input]'), '次の質問')
+    expect(preview()).toBeNull()
+    await click(send())
+    expect(ask).toHaveBeenCalledTimes(1)
+    expect(ask.mock.calls[0]?.[0].photo).toBeUndefined()
+  })
   it('previews the outgoing JPEG and sends it only for the confirmed question', async () => {
     const { ask } = await openPhoto()
     const { file } = fakeImage()
@@ -1344,4 +1362,38 @@ it('§88 removes confirmation on pagehide without saving', async () => {
   window.dispatchEvent(new Event('pagehide'))
   await vi.waitFor(() => expect(top().textContent).not.toContain('保存する内容'))
   expect(await db.notes.count()).toBe(0)
+})
+it.each([
+  ['ツカイカタ 字幕の幅', '設定 → グラス表示 → 字幕の幅'],
+  ['ﾂｶｲｶﾀ 字幕の幅', '設定 → グラス表示 → 字幕の幅'],
+  ['使い方、字幕の幅。', '設定 → グラス表示 → 字幕の幅'],
+  ['使い方 未登録の架空機能', '見つかりません'],
+])('§91 answers %s locally and excludes it from the next AI call', async (question, expected) => {
+  const { env } = await enter('ask')
+  const ask = vi.fn<NonNullable<typeof env.controller.askPhone>>()
+  env.controller.askPhone = ask
+  await click($('[data-testid=chat-open]'))
+  await input($('[data-testid=chat-input]'), question)
+  expect($('[data-testid=chat-send]').textContent).toContain('使い方')
+  await click($('[data-testid=chat-send]'))
+  expect(ask).not.toHaveBeenCalled()
+  expect(top().textContent).toContain(expected)
+  ask.mockResolvedValueOnce({ turn: { question: '例', answer: { text: '説明' } } })
+  await input($('[data-testid=chat-input]'), '例')
+  await click($('[data-testid=chat-send]'))
+  expect(ask).toHaveBeenCalledTimes(1)
+  expect(ask.mock.calls[0]?.[0]).toMatchObject({ question: '例', previous: [] })
+})
+
+it('§91 browses controls without AI and shows conditional steps and misses', async () => {
+  const { env } = await enter('ask')
+  await click($('[data-testid=guide-open]'))
+  const guide = () => $('[data-testid=guide-results]').textContent
+  expect(guide()).toContain('設定 → グラス表示 → 字幕の幅')
+  await input($('[data-testid=guide-input]'), '話す言語')
+  expect(guide()).toContain('Sonioxの言語で「自動（多言語）」を選択')
+  expect(guide()).not.toContain('字幕の幅')
+  await input($('[data-testid=guide-input]'), '未登録の架空機能')
+  expect(guide()).toContain('見つかりません')
+  expect(env.nav.current()).toBe('ask')
 })
