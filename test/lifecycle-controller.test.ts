@@ -6865,7 +6865,7 @@ describe('regular live translation §39', () => {
     expect(env.live()?.translationClockWarning).toBe(false)
     expect(env.transport.calls.map((c) => c.user)).toEqual(['Translate:\nNew.'])
   })
-  it.each(['enable', 'switch', 'mixed', 'incomplete'] as const)(
+  it.each(['enable', 'switch', 'mixed', 'incomplete', 'straddling'] as const)(
     'checks first spoken audio across a silent translation boundary (%s)',
     async (scenario) => {
       const sdk = fakeSdk()
@@ -6885,12 +6885,12 @@ describe('regular live translation §39', () => {
           ? { ...settings, display: { ...settings.display, liveLanguage: 'en' } }
           : { ...settings, llmProviders: settings.llmProviders.map((r) => ({ ...r, model: 'next' })) },
       )
-      await advance(10)
+      await advance(scenario === 'straddling' ? 5 : 10)
       env.fb.audioFrame()
       const fresh = { word: 'speech.', language: 'en', start: 0.012, end: 0.019 }
       const old = { word: 'Earlier', language: 'en', start: 0.002, end: 0.009 }
       const eligible = scenario === 'enable' || scenario === 'switch'
-      sdk.last.results(eligible ? 'speech.' : 'Earlier speech.', {
+      sdk.last.results(eligible || scenario === 'straddling' ? 'speech.' : 'Earlier speech.', {
         final: true,
         start: 0,
         duration: 0.02,
@@ -6899,7 +6899,15 @@ describe('regular live translation §39', () => {
       await settle()
       expect(env.transport.calls.map((c) => c.user)).toEqual(eligible ? ['Translate:\nspeech.'] : [])
       expect(env.live()?.translations?.[0]?.state).toBe(eligible ? 'done' : 'failed')
-      if (eligible) expect(env.live()?.translations?.[0]?.at).toBe(T0 + 12)
+      if (eligible) {
+        expect(env.live()?.translations?.[0]?.at).toBe(T0 + 12)
+        sdk.last.results('Earlier.', { final: true, start: 0, duration: 0.01, words: [{ ...old, word: 'Earlier.' }] })
+        await settle()
+        expect(env.live()?.translations?.map((p) => p.source)).toEqual(['Earlier.', 'speech.'])
+        expect(env.transport.calls).toHaveLength(1)
+      }
+      await done(env.c.pause())
+      expect(JSON.stringify(await env.db.segments.toArray())).not.toContain('translationStartMs')
     },
   )
   it('rejects future and same-time old audio after a rollback and target change', async () => {

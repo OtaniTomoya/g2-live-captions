@@ -120,19 +120,19 @@ interface Run {
 /** Maps Deepgram stream time (s since the connection's first sample) → speaker and wall time. */
 export class AudioTimeline {
   private runs: Run[] = []
-  private cursor = 0
+  private sampleCount = 0
 
   add(samples: number, speaker: Speaker, at: number, epoch = 0): void {
     const dur = samples / SAMPLE_RATE
-    const t0 = this.cursor
-    this.cursor += dur
+    const t0 = this.sampleCount / SAMPLE_RATE
+    this.sampleCount += samples
+    const t1 = this.sampleCount / SAMPLE_RATE
     const wall0 = at - dur * 1000
     const last = this.runs[this.runs.length - 1]
     const expectedWall = last ? last.wall0 + (t0 - last.t0) * 1000 : 0
-    if (last && last.epoch === epoch && last.speaker === speaker && Math.abs(expectedWall - wall0) < 250)
-      last.t1 = this.cursor
-    else this.runs.push({ t0, t1: this.cursor, speaker, wall0, epoch })
-    const keepFrom = this.cursor - TIMELINE_KEEP_S
+    if (last && last.epoch === epoch && last.speaker === speaker && Math.abs(expectedWall - wall0) < 250) last.t1 = t1
+    else this.runs.push({ t0, t1, speaker, wall0, epoch })
+    const keepFrom = t1 - TIMELINE_KEEP_S
     while (this.runs.length > 1 && (this.runs[0]?.t1 ?? 0) < keepFrom) this.runs.shift()
   }
 
@@ -172,7 +172,7 @@ export class AudioTimeline {
 
   reset(): void {
     this.runs = []
-    this.cursor = 0
+    this.sampleCount = 0
   }
 }
 

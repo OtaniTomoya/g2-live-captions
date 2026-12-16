@@ -411,6 +411,26 @@ describe('results mapping', () => {
     sdk.last.results('Next.', { final: true, start: 1.5, duration: 0.5 })
     expect(events.filter((e) => e.type === 'final').map((e) => e.translationEpoch)).toEqual([2, 3])
   })
+  it('keeps a 200 ms generation boundary exact across twenty 10 ms frames', () => {
+    const t = new AudioTimeline()
+    for (let i = 1; i <= 20; i++) t.add(160, 'other', 10 * i, 1)
+    t.add(160, 'other', 210, 2)
+    expect(t.translationEpoch(3199 / 16000)).toBe(1)
+    expect(t.translationEpoch(0.2)).toBe(2)
+  })
+  it('uses the new generation at the first sample but not one sample earlier, even across speakers', async () => {
+    const { sdk, engine, events } = await opened()
+    engine.push({ ...frame(16000, 'self'), translationEpoch: 1 })
+    vi.advanceTimersByTime(1000)
+    engine.push({ ...frame(16000, 'other'), translationEpoch: 2 })
+    const first = { word: 'Before', start: 1 - 1 / 16000, end: 1 }
+    const next = { word: 'After', start: 1, end: 1.25 }
+    const result = { final: true, start: 0, duration: 1.5 }
+    sdk.last.results('Before', { ...result, words: [first] })
+    sdk.last.results('After', { ...result, words: [next] })
+    sdk.last.results('Before After', { ...result, words: [{ ...first, start: 0.75 }, next] })
+    expect(events.filter((e) => e.type === 'final').map((e) => e.translationEpoch)).toEqual([1, 2, 1, 2])
+  })
   it('speaker comes from the bridge speakerRole of the frames the result covers', async () => {
     const { sdk, engine, events } = await opened()
     engine.push(frame(16000, 'self'))
