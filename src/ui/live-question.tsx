@@ -85,7 +85,7 @@ export function LiveQuestion({ live }: { live: LiveSession }) {
           {point.sources.map((s, n) => (
             <div key={n}>
               <div class="turn-head">
-                {fmtTime(s.at)}　{SPEAKER_LABEL[s.speaker]}
+                {fmtTime(s.at)}　{s.speaker === 'unknown' ? '話者不明' : SPEAKER_LABEL[s.speaker]}
               </div>
               <p>「{s.quote}」</p>
             </div>

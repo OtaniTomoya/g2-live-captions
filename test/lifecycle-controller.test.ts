@@ -7848,6 +7848,52 @@ describe('§56 live questions', () => {
   const support = JSON.stringify({ verdicts: [{ point: 1, result: 'supported' }] })
   const ask = (env: Env, signal = new AbortController().signal, q = question) =>
     env.c.askLive(env.live()!.id, q, signal, () => {})
+  it.each(['speech', 'answer'])(
+    'blocks credentials in live question %s before the next reservation',
+    async (source) => {
+      const env = setup()
+      await startPhone(env, 'nosave')
+      env.c.setCueState('off')
+      const secret = env.settings().sttProviders[0]!.endpoint.apiKey
+      env.stt().final('木曜です。' + (source === 'speech' ? secret : ''))
+      env.transport.replies.push(body.replace('木曜です。', secret), support)
+      const result = await done(ask(env))
+      expect(result.answer).toBeUndefined()
+      expect(result.spent).toBe(source === 'speech' ? 0 : 1)
+      expect(JSON.stringify(env.transport.calls)).not.toContain(secret)
+    },
+  )
+  it.each(['same', 'speaker', 'gap', 'distant', 'unknown'])(
+    'ranks split identifiers only for nearby uninterrupted speech: %s',
+    async (reason) => {
+      const env = setup()
+      const { questionSpeech } = await import('../src/live-question')
+      const tail = Array.from({ length: 1000 }, (_, i) => ({
+        id: i + 1,
+        text: i === 5 ? 'AX' : i === 6 ? '21の納期は木曜' : '雑談',
+        at: T0 + i + (reason === 'distant' && i > 5 ? 16000 : 0),
+        startMs: T0 + i,
+        endMs: T0 + i,
+        speaker:
+          reason === 'unknown'
+            ? ('unknown' as const)
+            : i === 5 && reason === 'speaker'
+              ? ('self' as const)
+              : ('other' as const),
+      }))
+      const { rows } = await questionSpeech(
+        env.db,
+        'private',
+        'AX21？',
+        tail,
+        false,
+        new AbortController().signal,
+        reason === 'gap' ? [{ from: T0 + 5, to: T0 + 6 }] : [],
+      )
+      expect(rows.some((r) => r.text === 'AX')).toBe(reason === 'same')
+      expect(rows.some((r) => r.text === '21の納期は木曜')).toBe(reason === 'same')
+    },
+  )
   it('cancels before older pages are read and never looks up private speech', async () => {
     const env = setup()
     const { questionSpeech } = await import('../src/live-question')
@@ -7987,4 +8033,22 @@ describe('§56 live questions', () => {
       expect(env.transport.calls).toHaveLength(1)
     },
   )
+})
+
+it('samples the middle as well as the edges when no words of a live question match', async () => {
+  const env = setup()
+  const { questionSpeech } = await import('../src/live-question')
+  const tail = Array.from({ length: 50 }, (_, i) => ({
+    id: i + 1,
+    text: '例'.repeat(1900),
+    at: T0 + i,
+    startMs: T0 + i,
+    endMs: T0 + i,
+    speaker: 'other' as const,
+  }))
+  const result = await questionSpeech(env.db, 'private', '誰が引き受けた？', tail, false, new AbortController().signal)
+  expect(result.rows.some((r) => r.at >= T0 + 15 && r.at <= T0 + 35)).toBe(true)
+  expect(result.rows[0]?.at).toBe(T0)
+  expect(result.rows.at(-1)?.at).toBe(T0 + 49)
+  expect(result.rows.reduce((n, r) => n + r.text.length, 0)).toBeLessThanOrEqual(12000)
 })

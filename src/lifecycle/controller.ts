@@ -2509,8 +2509,13 @@ export class LifecycleController implements AppController {
       if (!active()) return fail('質問を中止しました。')
       const older = run.persisted && first.id > 1
       if (older) await abortable(this.flush(run, true), signal)
-      const selection = await abortable(questionSpeech(this.d.db, id, question, tail, older, signal), signal)
+      const selection = await abortable(
+        questionSpeech(this.d.db, id, question, tail, older, signal, gaps, run.saveIncomplete),
+        signal,
+      )
       if (!active()) return fail('質問を中止しました。')
+      if (selection.rows.some((row) => containsCredential(row.text, settings)))
+        return fail('発言に認証情報の可能性があるため送信しませんでした。')
       const incomplete = selection.incomplete || run.saveIncomplete || gaps.length > 0
       const result = await makeDraft(
         this.draftDeps(),

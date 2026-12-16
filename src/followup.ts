@@ -1,4 +1,4 @@
-import type { Settings } from './config'
+import { containsCredential, type Settings } from './config'
 import { type AppDB, type Receipt, type SegmentRow, sessionDetail, takeDailyCall, usageOn } from './db'
 import { LLM_FAILURE_MESSAGE } from './llm/check'
 import { LlmError, type LlmFailure, type LlmTransport } from './llm/client'
@@ -241,6 +241,8 @@ export async function makeDraft(
       return result(
         chat ? 'この会話では答えを確認できませんでした。' : '下書きの材料になる発言が見つかりませんでした。',
       )
+    if ('rows' in source && chat && points.some((p) => containsCredential(p.text, initial)))
+      return result('回答に認証情報の可能性があるため確認を中止しました。')
     await checkEvidence(windows, points, (data) => call(data, true))
     await verify()
     if (chat) return { ...result('発言と照合しました。'), answer: points }

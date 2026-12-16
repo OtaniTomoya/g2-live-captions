@@ -27,6 +27,8 @@ export async function questionSpeech(
   tail: readonly Segment[],
   readOlder: boolean,
   signal: AbortSignal,
+  gaps: readonly { from: number; to: number }[] = [],
+  missing = false,
 ) {
   const score = matcher(question)
   const first = tail[0]
@@ -35,8 +37,17 @@ export async function questionSpeech(
     db.segments.where('[sessionId+at]').between([id, after], [id, first.at], false, false)
   signal.throwIfAborted()
   const count = readOlder ? await older(Dexie.minKey).count() : 0
+  const partial = missing || count < first.id - 1
   const total = count + tail.length
-  const interval = Math.max(1, Math.ceil(total / 100))
+  // Prioritize the midpoint, then quarters, eighths, etc. Long turns may leave
+  // room for only a few samples, even when there are fewer than 200 turns.
+  const samples = new Map<number, number>()
+  for (let parts = 2; parts <= 256; parts *= 2) {
+    for (let n = 1; n < parts; n += 2) {
+      const i = Math.floor((total * n) / parts)
+      if (!samples.has(i)) samples.set(i, 0.001 / parts)
+    }
+  }
   let index = 0,
     previous: Candidate | undefined,
     previousScore = 0
@@ -44,9 +55,24 @@ export async function questionSpeech(
   const add = (row: SegmentRow) => {
     signal.throwIfAborted()
     const hit = score(row.text, true)
-    if (previous) previous.rank = Math.max(previous.rank, hit * 0.8)
+    const prior = previous?.row
+    let pair = 0
+    if (
+      prior &&
+      !partial &&
+      prior.speaker !== 'unknown' &&
+      prior.speaker === row.speaker &&
+      row.at >= prior.at &&
+      row.at - prior.at <= 15000 &&
+      (gaps.length < 100 || prior.at > (gaps[0]?.to ?? Infinity)) &&
+      !gaps.some((g) => g.from <= row.at && g.to >= prior.at)
+    ) {
+      const joined = score(prior.text + '\n' + row.text, true)
+      if (joined > Math.max(previousScore, hit)) pair = joined
+    }
+    if (previous) previous.rank = Math.max(previous.rank, pair, hit * 0.8)
     const edge = index === 0 || index === total - 1
-    const rank = Math.max(edge ? 2 : 0, hit, previousScore * 0.85, index % interval === 0 ? 0.001 : 0)
+    const rank = Math.max(edge ? 2 : 0, hit, pair, previousScore * 0.85, samples.get(index) ?? 0)
     previous = { row, index: index++, rank }
     previousScore = hit
     best.push(previous)
@@ -84,5 +110,5 @@ export async function questionSpeech(
       if (prev && prev.index + 1 !== index) breaks.add(n + 1)
       return { ...row, id: n + 1 }
     })
-  return { rows, breaks, incomplete: rows.length < total || count < first.id - 1 }
+  return { rows, breaks, incomplete: rows.length < total || partial }
 }

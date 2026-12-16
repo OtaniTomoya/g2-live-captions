@@ -476,7 +476,7 @@ describe('live session view', () => {
       spent: 2,
       message: '確認済み',
       incomplete: true,
-      answer: [{ text: '木曜です。', sources: [{ quote: '木曜にします', at: 100, speaker: 'other' as const }] }],
+      answer: [{ text: '木曜です。', sources: [{ quote: '木曜にします', at: 100, speaker: 'unknown' as const }] }],
     }))
     h.env.controller.askLive = ask
     const tab = (value: string) => ion($('[data-testid=live-tabs]'), 'ionChange', { value })
@@ -488,6 +488,7 @@ describe('live session view', () => {
     expect(ask).toHaveBeenCalledOnce()
     expect($('[data-testid=live-answer]').textContent).toContain('木曜です。')
     expect($('[data-testid=live-answer]').textContent).toContain('「木曜にします」')
+    expect($('[data-testid=live-answer]').textContent).toContain('話者不明')
     expect(top().textContent).toContain('今回のAI利用 2回')
     expect(top().textContent).toContain('後からの訂正')
     await tab('transcript')
