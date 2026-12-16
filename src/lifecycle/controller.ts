@@ -979,9 +979,9 @@ export class LifecycleController implements AppController {
   }
 
   private resumeJobs() {
-    if (this.run) this.syncTranslation(this.run)
-    if (!this.d.postprocess || this.disposed) return
+    if (this.disposed) return
     if (this.processingLifetime.signal.aborted) this.processingLifetime = new AbortController()
+    if (this.run) this.syncTranslation(this.run)
     this.retryProcessing()
   }
 
@@ -1534,10 +1534,10 @@ export class LifecycleController implements AppController {
     }
   }
 
-  /** Detaching invalidates even the old engine's clear event. Drop its partial synchronously. */
   private syncTranslation(run: Run) {
     run.translation.configure(
       !this.disposed &&
+        !this.processingLifetime.signal.aborted &&
         run.phase === 'live' &&
         run.ai.showSupport &&
         !isCaptionsOnly(run.mode) &&
@@ -1546,6 +1546,7 @@ export class LifecycleController implements AppController {
     )
   }
 
+  /** Detaching invalidates even the old engine's clear event. Drop its partial synchronously. */
   private setPartial(run: Run, partial: SttText | null): void {
     if (!partial && !run.transcript.partial) return
     const now = this.now()
@@ -1571,7 +1572,7 @@ export class LifecycleController implements AppController {
         this.changed()
         return
       case 'utteranceEnd':
-        run.translation.utteranceEnd()
+        run.translation.utteranceEnd(e.at)
         run.transcript.markUtteranceEnd()
         this.engine.onUtteranceEnd(e.at)
         return

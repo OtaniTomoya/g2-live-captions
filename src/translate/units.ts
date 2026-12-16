@@ -94,6 +94,7 @@ interface Pending {
 }
 
 export class UnitBuilder {
+  constructor(private readonly forceForeign = false) {}
   private pending: Pending | null = null
   private nextId = 1
 
@@ -113,7 +114,7 @@ export class UnitBuilder {
     const t = text.trim()
     if (t === '') return []
     const out: Unit[] = []
-    const lang = langClass(language, t)
+    const lang = this.forceForeign ? 'other' : langClass(language, t)
     if (this.pending && this.currentLang() !== lang) out.push(...this.flush())
     const p = this.pending ?? { text: '', votes: { ja: 0, other: 0 }, lastAt: at, startMs }
     this.pending = p

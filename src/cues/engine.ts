@@ -915,9 +915,18 @@ export class CueEngine {
       if (this.sessionCalls >= this.deps.caps().sessionCalls) return result('cap')
       const id = this.sessionId
       const taken = await takeDailyCall(this.deps.db, this.now, () => this.deps.caps().dailyCalls, signal, {
+        ...(use === 'translate'
+          ? {
+              validate: () => {
+                const reason = this.deps.transport.preflight(use)
+                if (reason) throw new LlmError(reason)
+              },
+            }
+          : {}),
         receipt,
         session: { id, calls: this.sessionCalls, cap: () => this.deps.caps().sessionCalls },
-      }).catch(() => null)
+      }).catch((e: unknown) => (e instanceof LlmError ? e : null))
+      if (taken instanceof LlmError) return cancelled() ? 'aborted' : taken.reason
       if (!taken) return cancelled() ? 'aborted' : result('usage')
       if (g !== this.gen) {
         // End can freeze this same session during commit. Keep the result only for a failed save.

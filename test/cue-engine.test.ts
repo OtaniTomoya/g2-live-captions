@@ -1232,3 +1232,10 @@ describe('regular-session translation budget', () => {
     expect((await usageOn(db, Date.now())).llmCalls).toBe(0)
   })
 })
+it('rolls back translation when the credential fails inside the usage transaction', async () => {
+  startEngine()
+  vi.spyOn(t, 'preflight').mockReturnValueOnce(null).mockReturnValue('noKey')
+  expect(await engine.reserveTranslation(new AbortController().signal, {})).toBe('noKey')
+  expect(engine.calls).toBe(0)
+  expect((await usageOn(db, Date.now())).llmCalls).toBe(0)
+})

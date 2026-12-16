@@ -1,3 +1,4 @@
+import { credentialFor, type LlmRecord } from '../config'
 import type { Receipt } from '../db'
 import { type LlmCall, LlmError, type LlmFailure, type LlmTransport } from '../llm/client'
 import { STATUS_TEXT, type Status } from '../status'
@@ -73,6 +74,16 @@ export function cleanTranslation(t: string): string {
   const m = /^(["“「『])([\s\S]*)(["”」』])$/u.exec(s)
   if (m && !(m[2] ?? '').includes(m[1] as string)) return (m[2] ?? '').trim()
   return s
+}
+
+export function sameTarget(a: LlmRecord | undefined, b: LlmRecord | undefined): boolean {
+  if (!a || !b) return a === b
+  return (
+    a.model === b.model &&
+    a.apiStyle === b.apiStyle &&
+    a.endpoint.baseUrl === b.endpoint.baseUrl &&
+    credentialFor(a.endpoint) === credentialFor(b.endpoint)
+  )
 }
 
 export class TranslationEngine {
@@ -185,12 +196,20 @@ export class TranslationEngine {
   }
 
   /** Never forward earlier speech to a newly selected translation AI. */
-  targetChanged(): void {
+  targetChanged(resetProvider = true): void {
     this.gen++
     this.targetSince = this.now()
     this.skipUnfinished('changed')
     this.inFlight.clear()
-    this.resetTarget(this.d.transport.preflight('translate'))
+    const blocked = this.d.transport.preflight('translate')
+    if (resetProvider) this.resetTarget(blocked)
+    else {
+      this.sent = new WeakSet()
+      this.blocked = blocked
+      this.refreshPause()
+      this.d.onStatus(this.okStatus())
+      this.d.onChange()
+    }
   }
 
   private resetTarget(blocked: LlmFailure | null): void {

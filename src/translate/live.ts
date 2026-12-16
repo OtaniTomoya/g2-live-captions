@@ -1,10 +1,11 @@
-import { activeStt, llmForUse, type Settings } from '../config'
+import { activeStt, type LlmRecord, llmForUse, type Settings } from '../config'
 import type { CueEngine } from '../cues/engine'
+import { prepareCueText } from '../glasses/text'
 import { LlmError } from '../llm/client'
 import type { Status } from '../status'
 import { baseLanguage } from '../stt/deepgram'
 import type { SttText } from '../stt/types'
-import { type EngineDeps, TranslationEngine } from './engine'
+import { type EngineDeps, sameTarget, TranslationEngine } from './engine'
 import { type Unit, UnitBuilder } from './units'
 
 export function foreignLanguage(e: Pick<SttText, 'text' | 'language'>, selection: string, pinned?: string) {
@@ -17,11 +18,12 @@ export function foreignLanguage(e: Pick<SttText, 'text' | 'language'>, selection
 
 /** One conversation. Keep translations separate from the persisted transcript and cue context. */
 export class LiveTranslation {
-  private readonly units = new UnitBuilder()
+  private readonly units = new UnitBuilder(true)
   readonly engine: TranslationEngine
   private timer: ReturnType<typeof setTimeout> | undefined
   private boundary = ''
-  private since = Infinity
+  private target: LlmRecord | undefined
+  private acceptEndAfter = Infinity
   private speaker: SttText['speaker'] = 'unknown'
   private language: string | null = null
   private latest: number | undefined
@@ -43,9 +45,13 @@ export class LiveTranslation {
       onChange: changed,
       onStatus: (s) => {
         this.status = s
+        changed()
       },
       maxTokens: () => settings().caps.actionMaxTokens,
-      takePending: () => this.units.flush(),
+      takePending: () => {
+        clearTimeout(this.timer)
+        return this.units.flush()
+      },
       reserveCall: async (signal, receipt) => {
         const reason = await cues.reserveTranslation(signal, receipt)
         if (reason === 'cap') return false
@@ -60,20 +66,33 @@ export class LiveTranslation {
   }
   configure(enabled: boolean) {
     const s = this.settings()
+    const stt = activeStt(s)
     const key =
       enabled && s.display.liveLanguage !== 'off'
-        ? JSON.stringify([s.display.liveLanguage, activeStt(s), llmForUse(s, 'translate')])
+        ? JSON.stringify([
+            s.display.liveLanguage,
+            stt?.id,
+            stt?.endpoint,
+            stt?.model,
+            stt?.languageMode,
+            stt?.pinnedLanguage,
+          ])
         : ''
-    if (key === this.boundary) return
+    const target = llmForUse(s, 'translate')
+    const changed = !sameTarget(target, this.target)
+    if (key === this.boundary && (!key || !changed)) return
     this.boundary = key
-    this.since = key ? this.now() : Infinity
-    this.resetPending()
+    this.latest = undefined
     this.status = null
-    if (key) this.engine.targetChanged()
-    else this.engine.stop()
+    if (key) {
+      this.target = target
+      this.engine.targetChanged(changed)
+    } else this.engine.stop()
+    this.resetPending()
   }
   private resetPending() {
     clearTimeout(this.timer)
+    this.acceptEndAfter = Infinity
     this.units.reset()
     this.latest = undefined
     this.language = null
@@ -88,8 +107,6 @@ export class LiveTranslation {
   }
   final(e: SttText) {
     if (!this.active) return
-    this.latest = undefined
-    this.partial = false
     const s = this.settings()
     const stt = activeStt(s)
     const lang = foreignLanguage(
@@ -98,20 +115,26 @@ export class LiveTranslation {
       stt?.languageMode === 'pinned' ? stt.pinnedLanguage : undefined,
     )
     const at = this.now()
-    if (!lang || e.startMs < this.since) {
+    // Treat approved foreign tags as one-way x-ja even for ISO codes beginning in ja.
+    if (this.engine.skipReason(e.startMs, at)) {
+      this.acceptEndAfter = Infinity
+      if (lang) for (const unit of this.units.isolatedFinal(e.text, lang, at, e.startMs)) this.engine.enqueue(unit, at)
+      return
+    }
+    this.latest = undefined
+    this.partial = false
+    if (!lang) {
       this.gap()
       return
     }
     if (this.language !== lang || this.speaker !== e.speaker) this.gap()
+    this.acceptEndAfter = e.startMs
     this.speaker = e.speaker
     this.language = lang
-    const units = this.engine.skipReason(e.startMs, at)
-      ? this.units.isolatedFinal(e.text, lang, at, e.startMs)
-      : this.units.final(e.text, lang, at, e.startMs)
-    this.emit(units)
+    this.emit(this.units.final(e.text, lang, at, e.startMs))
   }
-  utteranceEnd() {
-    if (this.active) this.emit(this.units.utteranceEnd())
+  utteranceEnd(at: number) {
+    if (this.active && at > this.acceptEndAfter) this.emit(this.units.utteranceEnd())
   }
   private emit(units: readonly Unit[]) {
     clearTimeout(this.timer)
@@ -131,8 +154,7 @@ export class LiveTranslation {
     )
       return null
     const pair = this.engine.pairs.at(-1)
-    return pair?.id === this.latest && pair.state === 'done'
-      ? { text: pair.translation, speaker: this.speaker === 'self' ? ('self' as const) : ('other' as const) }
-      : null
+    const text = pair?.id === this.latest && pair.state === 'done' ? prepareCueText(pair.translation) : ''
+    return text ? { text, speaker: this.speaker === 'self' ? ('self' as const) : ('other' as const) } : null
   }
 }
