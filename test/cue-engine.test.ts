@@ -1966,6 +1966,14 @@ describe('mode reference excerpts', () => {
     await engine.runAction(ANSWER_LAST)
     expect(t.calls[0]?.call.user).toContain('翌月。first')
   })
+  it.each(['Compare AX 2 1?', 'Compare A X 2 1?', 'Compare AX2 1?'])(
+    'prefers the full reference identifier over earlier numeric prefixes %s',
+    (spaced) => {
+      const body = (' AX2 X21 ' + 'あ'.repeat(900)).repeat(3) + ' AX21 正解'
+      const hits = rankReferences({ query: 'CompareAX21?', spaced, files: [{ title: '品番', body }] })
+      expect(hits[0]?.text).toContain('AX21 正解')
+    },
+  )
   it('prioritizes the latest reference question and joins split product codes', async () => {
     const { posted } = await enableFiles()
     startEngine({ mode: refMode, cueState: 'off' })

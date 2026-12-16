@@ -8,15 +8,16 @@ function splitCodes(speech: string) {
     ...speech
       .normalize('NFKC')
       .toLowerCase()
+      .replace(/(\d)\s+(?=\d)/gu, '$1')
       .matchAll(/[a-z0-9]+|[^a-z0-9\s]+/gu),
   ]
-  for (const [i, token] of tokens.entries()) {
+  for (const i of tokens.keys()) {
     let code = ''
     for (const part of tokens.slice(i)) {
       if (!/^[a-z0-9]/.test(part[0])) break
       code += part[0]
       if (code.length > 64) break
-      if (part !== token && /[a-z]/.test(code) && /[0-9]/.test(code)) codes.add(code)
+      if (/[a-z]/.test(code) && /[0-9]/.test(code)) codes.add(code)
     }
   }
   return codes
@@ -33,15 +34,14 @@ export function rankReferences({ query, spaced, files }: ReferenceInput) {
       const left = chars[start - 1]
       const right = chars[start + 480]
       let value = Math.max(score(text, false, left, right), words?.(text, false, left, right) ?? 0)
-      if (codes.size && value < 0.98) {
+      if (codes.size && value < 1) {
         const source = text.normalize('NFKC').toLowerCase()
         for (const match of source.matchAll(/[a-z0-9]+/gu)) {
           if (!codes.has(match[0])) continue
           if (match.index === 0 && /[a-z0-9]/i.test(left?.normalize('NFKC') ?? '')) continue
           if (match.index + match[0].length === source.length && /[a-z0-9]/i.test(right?.normalize('NFKC') ?? ''))
             continue
-          value = 0.98
-          break
+          value = Math.max(value, 0.96 + match[0].length / 2000)
         }
       }
       if (value > 0) hits.push({ index, start, score: value, text })
