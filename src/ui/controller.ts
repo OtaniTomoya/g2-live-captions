@@ -193,6 +193,7 @@ export interface AppController {
   setMic(source: MicSource): Promise<void>
   retryStt?(): Promise<void>
   retryMic(): Promise<void>
+  generateMode?: import('../generate-mode').GenerateMode
   generateRecap?: import('../recap-job').GenerateRecap
   askHistory?(
     query: string,
