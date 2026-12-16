@@ -24,12 +24,12 @@ function WeeklyActions({ day }: { day: string }) {
     store: { db },
     nav,
   } = useEnv()
-  const { start, end } = weekDates(day)
   const { value, notice } = useRecords(() =>
     db.transaction('r', [db.sessions, db.minutes, db.tasks, db.deletion], async () => {
       if (await db.deletion.get('all')) return null
       const tasks = await db.tasks.toArray()
       const linked = new Set(tasks.map((t) => t.minuteId))
+      const { start, end } = weekDates(day)
       const rows = (await db.sessions.where('startedAt').between(start, end).reverse().toArray()).filter(
         (s) => s.endedAt !== null,
       )
@@ -101,7 +101,8 @@ function WeeklyActions({ day }: { day: string }) {
   return (
     <>
       <Hint>
-        {localDay(start)} 〜 {day} に開始した保存済みの会話を振り返ります。やることは以前からの持ち越しも含みます。
+        {localDay(weekDates(day).start)} 〜 {day}{' '}
+        に開始した保存済みの会話を振り返ります。やることは以前からの持ち越しも含みます。
       </Hint>
       {notice}
       {value && (

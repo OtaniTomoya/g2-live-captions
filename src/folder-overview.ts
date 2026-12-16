@@ -34,11 +34,9 @@ export type OverviewRequest = FolderRequest | (Pick<FolderRequest, 'settingsVers
 export type Scope = { day: string } | { folderId: string }
 
 export function weekDates(day: string) {
-  const end = new Date(day + 'T00:00:00')
-  const start = new Date(end)
-  start.setDate(start.getDate() - 6)
-  end.setDate(end.getDate() + 1)
-  return { start: start.getTime(), end: end.getTime() }
+  const date = new Date(day + 'T12:00:00')
+  const midnight = (offset: number) => new Date(date.getFullYear(), date.getMonth(), date.getDate() + offset).getTime()
+  return { start: midnight(-6), end: midnight(1) }
 }
 
 async function membership(db: AppDB, scope: Scope) {
@@ -98,13 +96,13 @@ export function overviewData(db: AppDB, scope: Scope) {
     const segments: SegmentRow[] = []
     const windows: Turn[][] = []
     const invalid: SegmentRow[] = []
-    let missing = 0
+    const missing: typeof rows = []
     for (const [index, row] of rows.entries()) {
       const speech = await db.segments
         .where('[sessionId+at]')
         .between([row.id, Dexie.minKey], [row.id, Dexie.maxKey])
         .toArray()
-      if (!speech.length) missing++
+      if (!speech.length) missing.push(row)
       const problem = speech.find((s) => !usableSpeech(s))
       if (problem) invalid.push(problem)
       else
@@ -146,7 +144,8 @@ export async function buildOverview(
   if (!data || !(await overviewCurrent(db, request, now)) || !active()) return '対象の会話または期間が変更されました。'
   const { segments, windows, calls, incomplete, interrupted } = data
   if (data.invalid.length) return '長すぎる発言や空の発言を訂正してください。'
-  if (!calls || ('folderId' in request && data.missing)) return '発言のない会話があります。内容を確認してください。'
+  if (!calls || ('folderId' in request && data.missing.length))
+    return '発言のない会話があります。内容を確認してください。'
   if (segments.some((s) => containsCredential(s.editedText ?? s.text, settings)))
     return 'キーを含む可能性があるため送信できません。'
   if (!(await budget(calls))) return '必要な回数が今日の残り回数を超えています。'

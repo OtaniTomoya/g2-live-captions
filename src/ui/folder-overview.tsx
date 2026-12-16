@@ -74,8 +74,10 @@ export function OverviewPage({
                 </ion-item>
               ))}
             </>
-          ) : data.missing && !weekly ? (
-            <WarnCard>発言のない会話が{data.missing}件あります。別のフォルダに移してからお試しください。</WarnCard>
+          ) : data.missing.length > 0 && !weekly ? (
+            <WarnCard>
+              発言のない会話が{data.missing.length}件あります。別のフォルダに移してからお試しください。
+            </WarnCard>
           ) : (
             <>
               <Hint>
@@ -109,7 +111,16 @@ export function OverviewPage({
               </ion-button>
             </>
           )}
-          {weekly && data.missing > 0 && <Hint>発言のない会話が{data.missing}件あります。</Hint>}
+          {data.missing.length > 0 && (
+            <Hint>
+              発言のない会話
+              {data.missing.map((row) => (
+                <div key={row.id} style={{ overflowWrap: 'anywhere' }}>
+                  {fmtDateTime(row.startedAt)}　{row.title || row.modeName}
+                </div>
+              ))}
+            </Hint>
+          )}
           {op.status}
           {(data.interrupted || data.incomplete) && (
             <WarnCard>

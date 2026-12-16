@@ -1,5 +1,5 @@
 import type { Settings } from './config'
-import { type AppDB, sessionDetail, takeDailyCall, usageOn } from './db'
+import { type AppDB, localDay, sessionDetail, takeDailyCall, usageOn } from './db'
 import { buildOverview, type OverviewRequest, overviewCurrent, type Weekly } from './folder-overview'
 import { LLM_EFFORT_UNSUPPORTED, LLM_FAILURE_MESSAGE } from './llm/check'
 import { LlmError, type LlmTransport } from './llm/client'
@@ -65,7 +65,10 @@ export async function generateRecap(
   let total = 1
   let rejected = false
   let failure = '会話や利用回数を読み込めませんでした。'
-  const active = () => !signal.aborted && (automatic ? automatic.valid() : !savingAI?.() && initial === getSettings())
+  const active = () =>
+    !signal.aborted &&
+    (!('day' in request) || localDay(now()) === request.day) &&
+    (automatic ? automatic.valid() : !savingAI?.() && initial === getSettings())
   const current = () =>
     'members' in request ? overviewCurrent(db, request, now) : stillCurrent(db, request.settingsVersion, snapshot)
   const check = () => {

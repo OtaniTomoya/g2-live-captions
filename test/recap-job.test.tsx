@@ -742,6 +742,10 @@ it.each(['ok', 'midnight', 'delete', 'new', 'edit', 'cap'] as const)(
       due: null,
     })
     const request = { day: storage.localDay(time), settingsVersion: 0, members: [{ id: 's', revision: 0 }] }
+    if (scenario === 'ok') {
+      await db.sessions.add({ ...session('silent'), startedAt: time - 10, endedAt: time })
+      request.members.push({ id: 'silent', revision: 0 })
+    }
     if (scenario === 'cap') cfg.getSettings().caps.dailyCalls = 1
     const complete = vi.spyOn(transport, 'complete').mockImplementationOnce(async () => {
       if (scenario === 'delete') await deleteSession(db, 's')
@@ -764,3 +768,46 @@ it.each(['ok', 'midnight', 'delete', 'new', 'edit', 'cap'] as const)(
     expect(await db.recaps.count()).toBe(0)
   },
 )
+it('§76 keeps calendar boundaries independent across a skipped midnight', async () => {
+  const { weekDates } = await import('../src/folder-overview')
+  const original = process.env.TZ
+  try {
+    process.env.TZ = 'America/Santiago'
+    expect(weekDates('2026-09-06')).toEqual({
+      start: new Date(2026, 7, 31).getTime(),
+      end: new Date(2026, 8, 7).getTime(),
+    })
+  } finally {
+    if (original === undefined) delete process.env.TZ
+    else process.env.TZ = original
+  }
+})
+it('§76 never spends tomorrow’s allowance when midnight falls just after the source check', async () => {
+  const { db, cfg, transport, abort } = await setup()
+  const { default: Dexie } = await import('dexie')
+  const module = await import('../src/folder-overview')
+  const original = module.overviewCurrent
+  let time = new Date(2027, 0, 1, 23, 59, 59, 999).getTime()
+  const day = storage.localDay(time)
+  cfg.now = () => time
+  await db.sessions.update('s', { startedAt: time - 20000, endedAt: time })
+  const spy = vi.spyOn(module, 'overviewCurrent').mockImplementation(async (...args) => {
+    const valid = await original(...args)
+    if (Dexie.currentTransaction?.mode === 'readwrite') time++
+    return valid
+  })
+  try {
+    const result = await generateRecap(
+      cfg,
+      { day, members: [{ id: 's', revision: 0 }], settingsVersion: 0 },
+      abort.signal,
+      () => {},
+    )
+    expect(storage.localDay(time)).not.toBe(day)
+    expect((await usageOn(db, time)).llmCalls).toBe(0)
+    expect(result.spent).toBe(0)
+    expect(transport.calls).toHaveLength(0)
+  } finally {
+    spy.mockRestore()
+  }
+})

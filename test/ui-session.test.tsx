@@ -1341,6 +1341,32 @@ describe('session export (SPEC §11, Q14)', () => {
     await settle()
     return h
   }
+  it('§76 refreshes candidate dates on return in a different zone on the same day', async () => {
+    const h = await savedConversation([], [], true)
+    const original = process.env.TZ
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-07T09:00:00Z'))
+    try {
+      process.env.TZ = 'Asia/Tokyo'
+      const at = Date.parse('2026-10-31T16:00:00Z')
+      await h.db.sessions.update('s1', { startedAt: at, endedAt: at + 2000 })
+      h.env.nav.selectTab('home')
+      await settle()
+      await click($('[data-testid=weekly-review]'))
+      await vi.waitFor(() => expect(top().textContent).toContain('週末の予定'))
+      window.dispatchEvent(new Event('pagehide'))
+      process.env.TZ = 'UTC'
+      window.dispatchEvent(new Event('pageshow'))
+      await vi.waitFor(() => {
+        expect(top().textContent).toContain('会話0件')
+        expect(top().textContent).toContain('その他の未完了')
+        expect(top().textContent).not.toContain('週末の予定')
+      })
+    } finally {
+      now.mockRestore()
+      if (original === undefined) delete process.env.TZ
+      else process.env.TZ = original
+    }
+  })
   it('§76 shows current overdue tasks separately and never duplicates a promoted weekly suggestion', async () => {
     const h = await savedConversation()
     const now = Date.now()
@@ -1361,6 +1387,8 @@ describe('session export (SPEC §11, Q14)', () => {
       { ...base, id: 'today', title: '会場を予約', due: storage.localDay(now) },
       { ...base, id: 'done', title: '対応済みの用件', due: '2000-01-01', status: 'done' },
     ])
+    const row = await h.db.sessions.get('s1')
+    await h.db.sessions.add({ ...row!, id: 'empty', title: '録音できなかった会議' })
     const generate = vi.fn(async () => ({ message: '確認', spent: 0 }))
     h.env.controller.generateRecap = generate
     h.env.nav.selectTab('home')
@@ -1368,6 +1396,7 @@ describe('session export (SPEC §11, Q14)', () => {
     await click($('[data-testid=weekly-review]'))
     await vi.waitFor(() => expect($('[data-testid=weekly-overdue]').textContent).toContain('見積書を確認'))
     expect($('[data-testid=weekly-overdue]').textContent).not.toContain('会場を予約')
+    await vi.waitFor(() => expect(top().textContent).toContain('録音できなかった会議'))
     expect(top().textContent).toContain('今月の展示会')
     expect(top().textContent).not.toContain('除外済みの候補')
     expect(top().textContent).not.toContain('対応済みの用件')
