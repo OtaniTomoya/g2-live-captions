@@ -1249,6 +1249,12 @@ describe('post-session processing (§34)', () => {
     expect(post?.phase).toBe('queued')
     expect(post?.destination).toBeUndefined()
   })
+  it('explains disabled minutes even when the live cap is exhausted', async () => {
+    await db.sessions.add({ ...session('s', 0), llmCalls: 3 })
+    await db.segments.add({ sessionId: 's', at: 1, text: '発言', speaker: 'self' })
+    await finalizeSession(db, 's', 2, undefined, { id: 'job', sessionCap: 3, localReason: '議事録がオフ' })
+    expect((await db.sessions.get('s'))?.post).toMatchObject({ message: '議事録がオフ', destination: undefined })
+  })
   it('never schedules cue-only or recovered historical rows', async () => {
     await db.sessions.add(session('s', 0))
     await db.cues.add({

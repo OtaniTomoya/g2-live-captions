@@ -9,7 +9,7 @@ export interface Destination {
 type Options = RecapDependencies & { destination: Destination; refresh: () => void; online?: () => boolean }
 const interrupted = '自動整理が中断されました。要約を作成すると、改めて利用回数を使います。'
 const disabled =
-  '終了時に要約用AIを利用できなかったため、端末内で整理しました。議事録と接続先の設定を確認してください。'
+  '終了時に要約用AIを利用できなかったため、端末内で整理しました。必要ならモードとAI設定を確認し、「要約を作成」を押してください。'
 const changed =
   '終了時と同じ設定を確認できないため停止しました。自動では再開しません。議事録と接続先、利用上限を確認し、必要なら「要約を作成」を押してください。'
 const pending = (post?: PostJob) => post?.phase === 'queued' || post?.phase === 'sending'
@@ -162,5 +162,7 @@ async function processOwned(opts: Options, id: string, signal: AbortSignal) {
       if (attempt < 2) await delay(1000 * (attempt + 1), signal)
     }
   }
-  await stop('自動整理を開始できませんでした。接続を確認して要約を作成してください。')
+  await stop(
+    '自動整理を開始できませんでした。アプリを開き直し、議事録の設定と端末の保存状態を確認してから、必要なら「要約を作成」を押してください。',
+  )
 }

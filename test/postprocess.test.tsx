@@ -78,6 +78,7 @@ it.each(['local', 'provider', 'unverified', 'manual'] as const)('uses no slot fo
   if (reason === 'unverified') destination.verifyDestination.mockResolvedValue(false)
   if (reason === 'manual') await stopAutomatic(db, 's')
   await run()
+  if (reason === 'local') expect((await post())?.message).toContain('モード')
   expect(await post()).toMatchObject({ phase: reason === 'local' ? 'local' : 'stopped', spent: 0 })
   expect(await count()).toBe(0)
   expect(transport.calls).toHaveLength(0)
@@ -120,6 +121,20 @@ it('rejects a destination change after charging but before dispatch', async () =
   destination.verifyDestination.mockResolvedValueOnce(true).mockResolvedValueOnce(true).mockResolvedValue(false)
   await run()
   expect(await count()).toBe(1)
+  expect(transport.calls).toHaveLength(0)
+})
+it('guides recovery after repeated settings read failures without sending', async () => {
+  const { run, db, post, count, destination, transport } = await setup()
+  await db.sessions.update('s', { 'post.attempts': 2 })
+  destination.verifyDestination.mockRejectedValueOnce(new Error('native'))
+  await run()
+  expect(await post()).toMatchObject({
+    phase: 'stopped',
+    attempts: 3,
+    spent: 0,
+    message: expect.stringMatching(/開き直し.*設定.*保存状態.*要約を作成/),
+  })
+  expect(await count()).toBe(0)
   expect(transport.calls).toHaveLength(0)
 })
 it('waits offline without using an attempt and finishes after reconnection', async () => {
