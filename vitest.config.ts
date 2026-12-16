@@ -8,7 +8,29 @@ export default defineConfig({
       { ...app, test: { name: 'phone', exclude: [...configDefaults.exclude, 'test/worker/**'] } },
       {
         plugins: [cloudflareTest({ wrangler: { configPath: './worker/wrangler.jsonc' }, remoteBindings: false })],
-        test: { name: 'calendar-worker', include: ['test/worker/**/*.test.ts'] },
+        test: {
+          name: 'calendar-worker',
+          include: ['test/worker/**/*.test.ts'],
+          exclude: ['test/worker/reminder-*.test.ts'],
+        },
+      },
+      {
+        plugins: [
+          cloudflareTest({
+            wrangler: { configPath: './worker/reminder/wrangler.jsonc' },
+            remoteBindings: false,
+            miniflare: {
+              bindings: {
+                MAIL_FROM: 'sender@example.invalid',
+                MAIL_TO: 'owner@example.invalid',
+                APP_ORIGIN: 'https://app.invalid',
+                SERVICE_ORIGIN: 'https://notice.invalid',
+                MAIL_KEY: 'g2rm_' + 'a'.repeat(43),
+              },
+            },
+          }),
+        ],
+        test: { name: 'reminder-worker', include: ['test/worker/reminder-*.test.ts'] },
       },
     ],
   },
