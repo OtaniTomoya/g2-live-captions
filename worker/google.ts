@@ -82,8 +82,15 @@ export async function requestGoogle(env: Config, op: Operation) {
   const auth = oauth.ClientSecretPost(env.GOOGLE_CLIENT_SECRET)
   const options = {
     signal: AbortSignal.timeout(10000),
-    [oauth.customFetch]: (url: string, init: RequestInit) =>
-      fetch(url, { ...init, redirect: 'error', credentials: 'omit' }),
+    [oauth.customFetch]: async (url: string, init: RequestInit) => {
+      const res = await fetch(url, { ...init, redirect: 'manual', credentials: 'omit' })
+      if (res.status !== 200) throw new Error()
+      if (url !== google.token_endpoint) return res
+      // oauth4webapi normalizes string lifetimes via parseFloat. Require a JSON integer first.
+      const raw = await res.text()
+      z.object({ expires_in: tokens.shape.expires_in }).parse(JSON.parse(raw))
+      return new Response(raw, { headers: { 'Content-Type': res.headers.get('Content-Type') ?? '' } })
+    },
   }
   let result: unknown
   let previous: string | undefined

@@ -112,7 +112,7 @@ async function ready() {
   expect(result.headers.get('location')).toBe('/confirm')
   expect(result.headers.get('referrer-policy')).toBe('no-referrer')
   expect(result.headers.get('set-cookie')).not.toContain('synthetic-grant')
-  expect((await callback()).status).toBe(400)
+  expect((await callback()).headers.get('location')).toBe('/failed')
   const page = await send('/confirm', { headers: { Cookie: cookie(result) } })
   const confirmation = (await page.text()).match(/<strong>(.*?)<\/strong>/)?.[1]
   if (!confirmation) throw new Error()
@@ -141,7 +141,7 @@ it('exchanges only once, rotates and revokes through fixed Google endpoints', as
   expect(network).toHaveBeenCalledTimes(4)
   for (const [index, [url, init]] of network.mock.calls.entries()) {
     expect(url).toBe('https://oauth2.googleapis.com/' + (index === 3 ? 'revoke' : 'token'))
-    expect(init).toMatchObject({ method: 'POST', redirect: 'error', credentials: 'omit' })
+    expect(init).toMatchObject({ method: 'POST', redirect: 'manual', credentials: 'omit' })
     const body = new URLSearchParams(String(init?.body))
     expect(body.get('client_secret')).toBe(env.GOOGLE_CLIENT_SECRET)
     if (index === 0)
@@ -161,11 +161,12 @@ it('binds browser, issuer and state and rejects repeated fields and reflected er
     await a.callback('code=a&code=b'),
     await a.callback('code=a&iss=https://wrong.invalid'),
     await a.callback('error=access_denied&error_description=synthetic'),
-    await post('/authorize', { code: a.code }, host),
   ]) {
-    expect(response.ok).toBe(false)
+    expect(response.status).toBe(303)
+    expect(['/failed', '/denied']).toContain(response.headers.get('location'))
     expect(await response.text()).not.toContain('synthetic')
   }
+  expect((await post('/authorize', { code: a.code }, host)).status).toBe(400)
   expect(network).not.toHaveBeenCalled()
 })
 it.each(['cancel', 'timeout', 'guesses'])('prevents exchange after %s', async (kind) => {
@@ -257,4 +258,25 @@ it('never forwards failures or allows replay after a failed exchange', async () 
   expect(await (await post('/finish', data)).json()).toEqual({ error: 'failed' })
   expect((await post('/finish', data)).ok).toBe(false)
   expect(network).toHaveBeenCalledTimes(1)
+})
+it('allows an Origin on same-origin form posts and strips callback query even on errors', async () => {
+  expect((await send('/connect')).headers.get('referrer-policy')).toBe('same-origin')
+  const { callback } = await initiate()
+  const denied = await callback('error=access_denied')
+  expect(denied.headers.get('location')).toBe('/denied')
+  expect(await (await send('/denied')).text()).toContain('管理者')
+  const limited = await worker.fetch(
+    new Request(host + '/callback?code=fixture', { headers: { 'CF-Connecting-IP': '192.0.2.1' } }),
+    { ...env, RATE: { limit: async () => ({ success: false }) } },
+  )
+  expect(limited.headers.get('location')).toBe('/failed')
+  expect(limited.headers.get('referrer-policy')).toBe('no-referrer')
+})
+it.each(['exchange', 'refresh'])('rejects partial numeric lifetime before normalization on %s', async (kind) => {
+  network.mockResolvedValueOnce(Response.json({ ...token, expires_in: '3600oops' }))
+  const op =
+    kind === 'exchange'
+      ? { grant: 'fixture', state: 's', verifier: generateRandomCodeVerifier() }
+      : { envelope: await seal(env, 'refresh', token.refresh_token), revoke: false }
+  await expect(requestGoogle(env, op)).rejects.toThrow()
 })

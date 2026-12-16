@@ -20,7 +20,7 @@ const transfer = z.strictObject({ code, verifier })
 const complete = transfer.extend({ confirmation: z.string().regex(/^[A-HJ-NP-Z2-9]{8}$/) })
 const challenge = z.strictObject({ challenge: verifier })
 const renewal = z.strictObject({ envelope: z.string().min(1).max(6000) })
-const pages = ['/connect', '/authorize', '/callback', '/confirm']
+const pages = ['/connect', '/authorize', '/callback', '/confirm', '/denied', '/failed']
 const form =
   '<form action="/authorize" method="post" autocomplete="off"><label>アプリの連携コード<input name="code" maxlength="12" minlength="12" required autocapitalize="characters" spellcheck="false"></label><button>Googleで許可する</button></form>'
 const warning = '自分のスマホで連携を始めた場合だけ進んでください。連携コードと確認コードは誰にも教えないでください。'
@@ -99,6 +99,8 @@ async function browserFlow(req: Request, env: Env, url: URL) {
     return redirect(consent(env, state, bound.challenge), value)
   }
   if (req.method !== 'GET') throw new Error()
+  if (path === '/failed') return page(failure, 400)
+  if (path === '/denied') return page('許可されませんでした。職場のアカウントでは管理者の制限も確認してください。', 400)
   if (path === '/confirm') {
     const { confirmation, expires } = JSON.parse(await open(env, 'result', cookie(req)))
     if (expires <= Date.now()) throw new Error()
@@ -108,8 +110,7 @@ async function browserFlow(req: Request, env: Env, url: URL) {
   const { id, browser, state } = JSON.parse(await open(env, 'browser', cookie(req)))
   const params = unique(url.searchParams)
   if (params.state !== state) throw new Error()
-  if (params.error && !url.searchParams.has('code'))
-    return page('許可されませんでした。職場のアカウントでは管理者の制限も確認してください。', 400)
+  if (params.error && !url.searchParams.has('code')) return redirect('/denied', '')
   const grant = validated(env, url.searchParams, state).get('code')
   if (!grant || grant.length > 4096) throw new Error()
   const confirmation = random(8)
@@ -193,10 +194,11 @@ export default {
     } catch {
       res = browser ? page(failure, 400) : Response.json({ error: 'failed' }, { status: 400 })
     }
+    if (url.pathname === '/callback' && res.status !== 303) res = redirect('/failed', '')
     if (cors) res.headers.set('Access-Control-Allow-Origin', env.APP_ORIGIN)
     res.headers.set('Vary', 'Origin')
     res.headers.set('Cache-Control', 'no-store')
-    res.headers.set('Referrer-Policy', 'no-referrer')
+    res.headers.set('Referrer-Policy', url.pathname === '/connect' ? 'same-origin' : 'no-referrer')
     res.headers.set('X-Content-Type-Options', 'nosniff')
     res.headers.set(
       'Content-Security-Policy',
