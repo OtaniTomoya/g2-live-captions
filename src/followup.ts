@@ -47,7 +47,7 @@ export type DraftState = {
   total: number
   draft?: Followup | undefined
 }
-export type SavedSource = { sessionId: string; revision: number; chat?: Chat }
+export type SavedSource = { attached?: boolean; sessionId: string; revision: number; chat?: Chat }
 export type MakeDraft = (
   source: SavedSource,
   signal: AbortSignal,
@@ -157,6 +157,17 @@ export async function makeDraft(
     if (chat && !messageSchema.safeParse(chat.question).success)
       return result('質問や訂正の内容を1,000文字以内で入力してください。')
     const query = chat ? { question: chat.question.trim(), context: recentContext(chat.context) } : undefined
+    const attached = !('rows' in source) && source.attached
+    if (
+      attached &&
+      (!query ||
+        editing ||
+        containsCredential(query.question, initial) ||
+        query.context.some(
+          (pair) => containsCredential(pair.question, initial) || containsCredential(pair.answer, initial),
+        ))
+    )
+      return result('質問にキーを含む可能性があるため送信できません。')
     const pre = transport.preflight('actions')
     if (pre) return result(LLM_FAILURE_MESSAGE[pre])
     const detail = 'rows' in source ? null : await sessionDetail(db, source.sessionId)
@@ -198,6 +209,8 @@ export async function makeDraft(
       for (const text of web) turns.push({ turn: turns.length + 1, speaker: 'web', text })
     }
     total = web || documents || memory ? 2 : editing ? windows.length : calls
+    if (attached && windows.some((w) => w.some((t) => containsCredential(t.text, initial))))
+      return result('発言にキーを含む可能性があるため送信できません。')
     if (!total) return result('確定した発言がありません。')
     failure = 'AIの利用回数を確認できませんでした。'
     if (
@@ -301,7 +314,7 @@ export async function makeDraft(
               ? 'この会話では答えを確認できませんでした。'
               : '下書きの材料になる発言が見つかりませんでした。',
       )
-    if ('rows' in source && chat && points.some((p) => containsCredential(p.text, initial)))
+    if (('rows' in source || attached) && chat && points.some((p) => containsCredential(p.text, initial)))
       return result('回答に認証情報の可能性があるため確認を中止しました。')
     await checkEvidence(windows, points, (data) => call(data, true))
     await verify()

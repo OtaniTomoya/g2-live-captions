@@ -1,8 +1,10 @@
 import { useLayoutEffect, useState } from 'preact/hooks'
 import { containsCredential, llmForUse, originOf, unsafeModelLabel, validateLlmRecord } from '../config'
+import type { SessionRow } from '../db'
 import { contextFor, type Turn } from '../phone-chat'
 import { AnswerMarkdown } from './answer-markdown'
 import { ChatHistory } from './chat-history'
+import { AttachedSession, SessionPicker } from './chat-session'
 import { CodeAnswer } from './code-answer'
 import { evChecked, evValue, Hint, Page } from './common'
 import { useData } from './env'
@@ -12,6 +14,7 @@ export function PhoneChat() {
   const { settings, pendingAI } = useData()
   const op = useOperation()
   const { controller, store } = op.env
+  const [attachment, attach] = useState<SessionRow | 'pick'>()
   const [save, keep] = useState(false)
   const [draft, set] = useState('')
   const [turns, update] = useState<(Turn & { id: string })[]>([])
@@ -29,6 +32,7 @@ export function PhoneChat() {
           : ''
   const reset = () => {
     op.stop()
+    attach(undefined)
     keep(false)
     update([])
     set('')
@@ -40,6 +44,12 @@ export function PhoneChat() {
     bind(settings)
     op.report('設定が変わったためチャットをリセットしました。')
   }, [settings])
+  useLayoutEffect(() => {
+    if (!attachment) return
+    return op.env.nav.subscribe(() => {
+      if (op.env.nav.current() !== op.env.stackTab) reset()
+    })
+  }, [attachment])
   const question = draft.trim()
   const invalid =
     question.length > 2000
@@ -61,9 +71,41 @@ export function PhoneChat() {
       update([...turns, { ...result.turn, id: crypto.randomUUID() }].slice(-20))
       set('')
     })
+  if (attachment && owner === settings)
+    return (
+      <Page title="会話を添付" back={true}>
+        {attachment === 'pick' ? (
+          <SessionPicker
+            cancel={() => attach(undefined)}
+            pick={(row) => {
+              reset()
+              set(draft)
+              attach(row)
+            }}
+          />
+        ) : (
+          <>
+            <ion-button fill="clear" data-testid="chat-detach" onClick={reset}>
+              添付を外して新しいチャットへ
+            </ion-button>
+            <AttachedSession row={attachment} initial={draft} />
+          </>
+        )}
+      </Page>
+    )
   return (
     <Page title="AIとチャット" back={true}>
       <ion-list inset={true}>
+        <ion-item
+          button={true}
+          disabled={op.busy}
+          data-testid="chat-attach"
+          onClick={() => {
+            if (!op.busy) attach('pick')
+          }}
+        >
+          会話を添付
+        </ion-item>
         <ion-item button={true} data-testid="chat-new" onClick={reset}>
           新しいチャット
         </ion-item>
@@ -93,7 +135,7 @@ export function PhoneChat() {
           : 'オンの間に送った質問と回答（コードを含む）だけをこの端末に保存します。新しいチャットではオフに戻ります。'}
       </Hint>
       <Hint>
-        戻ると画面の内容は消えます。保存した履歴は別に残ります。直近20件を表示します。保存した会話やウェブは検索しません。回答に確認済みの出典はありません。
+        戻ると画面の内容は消えます。保存した履歴は別に残ります。直近20件を表示します。会話を添付しない場合は、保存した会話やウェブを検索しません。回答に確認済みの出典はありません。
       </Hint>
       <Hint>
         {issue || (

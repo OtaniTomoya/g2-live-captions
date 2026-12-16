@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
-import { llmForUse, validateLlmRecord } from '../config'
+import { containsCredential, llmForUse, originOf, unsafeModelLabel, validateLlmRecord } from '../config'
 import { participantLabel, type SegmentRow, type SessionRow, saveTranscript, TranscriptExpired } from '../db'
 import { type Point, planRecap } from '../recap'
 import {
@@ -43,11 +43,12 @@ export function SessionChat(props: Props) {
       <ion-item button={true} data-testid="open-chat" onClick={() => set(!open)}>
         <ion-label>{open ? '質問を閉じてやり取りを消す' : '会話に質問・訂正'}</ion-label>
       </ion-item>
-      {open && <Panel {...props} />}
+      {open && <SessionQuestions {...props} />}
     </ion-list>
   )
 }
-function Panel({ session, segments }: Props) {
+export function SessionQuestions({ session, segments, initial }: Props & { initial?: string }) {
+  const attached = initial !== undefined
   const { settings, pendingAI } = useData()
   const op = useOperation()
   const { env } = op
@@ -65,7 +66,7 @@ function Panel({ session, segments }: Props) {
   }
   const [messages, setMessages] = useState<Message[]>([])
   const [mode, select] = useState<Mode>('ask')
-  const [input, type] = useState('')
+  const [input, type] = useState(initial ?? '')
   const [before, first] = useState('')
   const [after, second] = useState('')
   const [changes, preview] = useState<Change[]>([])
@@ -86,7 +87,10 @@ function Panel({ session, segments }: Props) {
   const ai = mode === 'ask' || mode === 'edit'
   const context = recentContext(messages)
   const provider = llmForUse(settings, 'actions')
+  const target = provider ? originOf(provider.endpoint.baseUrl) + '　' + provider.model : ''
+  const sensitive = attached && containsCredential(input, settings)
   const ready =
+    (!attached || !unsafeModelLabel(target, settings)) &&
     !!env.controller.makeDraft &&
     settings.display.showSupport &&
     !!provider &&
@@ -121,11 +125,14 @@ function Panel({ session, segments }: Props) {
     if (mode !== 'ask' && mode !== 'edit') return local()
     const question = messageSchema.safeParse(input)
     const request = env.controller.makeDraft
-    if (!ready || !question.success || !request || !counts[mode]) return
+    if (sensitive || env.store.get().settings !== settings || !ready || !question.success || !request || !counts[mode])
+      return
     const chat = { kind: mode, question: question.data, context } as const
     void op.run(e, async (signal, active) => {
-      const result = await request({ sessionId: session.id, revision, chat }, signal, (spent, total) =>
-        op.report('確認中です。AIの利用回数 ' + spent + ' / ' + total + '回'),
+      const result = await request(
+        { sessionId: session.id, revision, chat, ...(attached ? { attached: true } : {}) },
+        signal,
+        (spent, total) => op.report('確認中です。AIの利用回数 ' + spent + ' / ' + total + '回'),
       )
       const valid = active()
       const message =
@@ -174,13 +181,16 @@ function Panel({ session, segments }: Props) {
     })
   }
   const unavailable = ai
-    ? !ready || !counts[mode] || !messageSchema.safeParse(input).success
+    ? sensitive || !ready || !counts[mode] || !messageSchema.safeParse(input).success
     : !before.trim() || !after.trim() || before === after || before.length > 500 || after.length > 500
   return (
     <>
-      <Hint>この会話の発言だけを根拠にします。質問と回答は保存されません。閉じると訂正案も消えます。</Hint>
+      <Hint>
+        この会話の発言だけを根拠にします。質問と回答は保存されません。
+        {attached ? '添付を外すとやりとりが消えます。' : '閉じると訂正案も消えます。'}
+      </Hint>
       {(session.saveIncomplete || session.gaps.length > 0) && (
-        <Hint>記録に抜けがあります。回答や訂正案を発言と照らし合わせてください。</Hint>
+        <Hint>記録に抜けがあります。回答内容を発言と照らし合わせてください。</Hint>
       )}
       {messages.map((m) => (
         <ion-item>
@@ -203,26 +213,28 @@ function Panel({ session, segments }: Props) {
       ))}
       {changes.length === 0 && (
         <>
-          <ion-item>
-            <ion-select
-              label="操作"
-              interface="popover"
-              data-testid="chat-mode"
-              disabled={locked}
-              value={mode}
-              onionChange={(e: Event) => {
-                if (locked) return
-                select(evValue(e) as Mode)
-                first('')
-                second('')
-                op.report('')
-              }}
-            >
-              {Object.entries(labels).map(([value, label]) => (
-                <ion-select-option value={value}>{label}</ion-select-option>
-              ))}
-            </ion-select>
-          </ion-item>
+          {!attached && (
+            <ion-item>
+              <ion-select
+                label="操作"
+                interface="popover"
+                data-testid="chat-mode"
+                disabled={locked}
+                value={mode}
+                onionChange={(e: Event) => {
+                  if (locked) return
+                  select(evValue(e) as Mode)
+                  first('')
+                  second('')
+                  op.report('')
+                }}
+              >
+                {Object.entries(labels).map(([value, label]) => (
+                  <ion-select-option value={value}>{label}</ion-select-option>
+                ))}
+              </ion-select>
+            </ion-item>
+          )}
           {ai ? (
             <>
               <Hint>
@@ -234,12 +246,14 @@ function Panel({ session, segments }: Props) {
                       ? 'クイック操作用のAIとキーを設定してください。'
                       : !counts[mode]
                         ? '質問や訂正に使える確定発言がありません。'
-                        : (provider?.label || '既定のAI') + '　' + provider?.model + '　最大' + counts[mode] + '回'}
+                        : attached
+                          ? '送信先　' + target + '　最大' + counts.ask + '回。料金がかかる場合があります。'
+                          : (provider?.label || '既定のAI') + '　' + provider?.model + '　最大' + counts[mode] + '回'}
               </Hint>
               <Hint>
                 {mode === 'edit' ? '訂正依頼' : '質問'}
                 は1,000文字以内です。絵文字などは複数文字分になります。入力した内容、直近{context.length}
-                件のやり取り、発言をAIに送ります。
+                件のやり取り、{attached ? '訂正を反映した全発言' : '発言'}をAIに送ります。
                 {mode === 'edit'
                   ? 'AIは個別の訂正案を出します。すべての一致を直すには「一括置換」を選んでください。'
                   : '回答が誤っている場合があります。'}
@@ -256,6 +270,7 @@ function Panel({ session, segments }: Props) {
                   onionInput={(e: Event) => type(evValue(e))}
                 />
               </ion-item>
+              {sensitive && <Hint>キーを含む可能性があるため送信できません。</Hint>}
               {input.trim().length > 1000 && <Hint>1,000文字以内で入力してください。</Hint>}
             </>
           ) : (
