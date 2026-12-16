@@ -76,12 +76,14 @@ export function historyMatcher(question: string, terms: HistoryTerms) {
     // evidence keep a possible initial kana (木村 / は / る / な).
     const tail = raw.slice(part.index + word.length)
     const particle =
-      /^[のをはがとにでへもや]$/u.test(word) &&
-      ((/\s/u.test(raw[part.index - 1] ?? '') && /^\s/u.test(tail)) ||
-        word === 'を' ||
-        supplied.includes(name) ||
-        supplied.some((a) => titles.some((t) => a.endsWith(t)) && tail.startsWith(a)) ||
-        (word === 'は' && name.endsWith('の')))
+      /^(?:について|に関して|に対して|によって|にとって|として)$/u.test(word) ||
+      (/^(?:から|まで|より)$/u.test(word) && supplied.includes(name)) ||
+      (/^[のをはがとにでへもや]$/u.test(word) &&
+        ((/\s/u.test(raw[part.index - 1] ?? '') && /^\s/u.test(tail)) ||
+          word === 'を' ||
+          supplied.includes(name) ||
+          supplied.some((a) => titles.some((t) => a.endsWith(t)) && tail.startsWith(a)) ||
+          (word === 'は' && name.endsWith('の'))))
     const next = tail.trimStart()
     const stem = name + word
     const han = /\p{sc=Han}/u.test(stem)

@@ -972,3 +972,21 @@ it.each(['山田 と 田中さんの風鈴展', '風鈴展 は 田中さん？',
     expect(match('鈴木さんに風鈴展の資料を渡す')).toBe(false)
   },
 )
+
+it.each(['について', 'に関して', 'に対して', 'によって', 'にとって', 'として', 'から', 'まで', 'より'])(
+  'separates %s before a kana name',
+  (particle) => {
+    const match = historyMatcher('風鈴展' + particle + 'ゆうこさんに何を頼んだ？', {
+      anchors: ['風鈴展'],
+      expressions: ['お願い'],
+    })
+    expect(match('ゆうこさんに風鈴展の資料作りをお願いしました。')).toBe(true)
+    expect(match('まいさんに風鈴展の資料作りをお願いしました。')).toBe(false)
+  },
+)
+
+it('retains より inside a given name after a surname', () => {
+  const match = historyMatcher('風鈴展の山田よりこさんの件', { anchors: ['風鈴展'], expressions: [] })
+  expect(match('山田よりこさんの風鈴展')).toBe(true)
+  expect(match('鈴木よりこさんの風鈴展')).toBe(false)
+})
