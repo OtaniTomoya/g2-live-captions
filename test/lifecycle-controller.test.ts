@@ -5537,3 +5537,60 @@ describe('phone recorder (§37)', () => {
     expect(a.transport.calls).toHaveLength(0)
   })
 })
+
+it.each(['conversation', CAPTIONS_ONLY_ID])(
+  'offers phone recognition retry without requiring hidden gestures in %s',
+  async (mode) => {
+    const a = setup({ settings: configured({ lensOff: true }) })
+    await startPhone(a, mode)
+    a.stt().status({ kind: 'gaveUp', reason: '音声認識に接続できません' })
+    await advance(50)
+    expect(a.live()?.statusLine).not.toContain('長押し')
+    expect(a.live()?.canRetryStt).toBe(true)
+    a.fb.gesture(OsEventTypeList.LONG_PRESS_EVENT)
+    expect(a.stt().restarted).toBe(0)
+    await done(a.c.retryStt())
+    expect(a.stt().restarted).toBe(1)
+    expect(a.live()?.canRetryStt).toBe(false)
+  },
+)
+it('warns and retries a failed blank page without sending intervening speech or exposing text at End', async () => {
+  const a = setup()
+  await startPhone(a)
+  await advance(50)
+  const rebuild = vi
+    .spyOn(a.fb.bridge, 'rebuildPageContainer')
+    .mockResolvedValueOnce(false)
+    .mockResolvedValueOnce(false)
+  await done(a.c.setLensOff(true))
+  await advance(100)
+  expect(a.c.getState().displayFailed).toBe(true)
+  const first = a.fb.texts.length
+  await say(a, '表示しない会話')
+  await advance(1100)
+  expect(rebuild.mock.calls.at(-1)?.[0]).toMatchObject({ textObject: [{ content: '' }] })
+  expect(a.c.getState().displayFailed).toBe(false)
+  await finish(a.c.end())
+  await advance(50)
+  expect(
+    a.fb.texts
+      .slice(first)
+      .map((t) => t.content)
+      .join(''),
+  ).not.toContain('表示しない会話')
+})
+it('reports a refused phone mic after restoring a hidden session', async () => {
+  const a = setup({ settings: configured({ lensOff: true }) })
+  await startPhone(a)
+  await say(a, '表示しない発言')
+  await done(a.c.pause())
+  await done(a.c.dispose())
+  const b = setup({ db: a.db })
+  await done(b.c.init())
+  b.fb.setFailOpen(true)
+  await finish(b.c.resume())
+  await advance(100)
+  expect(b.live()?.micError).toBeTruthy()
+  expect(b.fb.lensText()).toContain('スマホで確認')
+  expect(b.fb.lensText()).not.toContain('表示しない発言')
+})

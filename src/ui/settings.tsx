@@ -198,11 +198,10 @@ const HOLD = [10, 20, 30, 60] as const
 
 export function DisplayPage() {
   const env = useEnv()
-  const { settings, pendingAI } = useData()
+  const { settings, pendingAI, pendingLens } = useData()
   const { live, selfCheck, aiLocked } = useController()
   const locked = !!aiLocked || !!live || !!(selfCheck && !selfCheck.done)
   const ai = live?.ai ?? settings.display
-  const [savingLens, setSavingLens] = useState(false)
   const [savingStrip, setSavingStrip] = useState(false)
   const save = useAutoSave()
   const d = settings.display
@@ -214,18 +213,15 @@ export function DisplayPage() {
           <ion-toggle
             data-field="lensOff"
             checked={settings.lensOff}
-            disabled={savingLens}
+            disabled={!!pendingLens}
             onionChange={async (e: Event) => {
               const toggle = e.target as HTMLIonToggleElement
               const lensOff = evChecked(e)
-              setSavingLens(true)
               try {
-                await env.store.update((s) => ({ ...s, lensOff }))
+                await env.store.saveLensOff(lensOff)
               } catch (err) {
                 toggle.checked = env.store.get().settings.lensOff
                 env.overlays.toast(errorText(err, env), 'danger')
-              } finally {
-                setSavingLens(false)
               }
             }}
           >

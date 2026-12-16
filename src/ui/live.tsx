@@ -384,6 +384,23 @@ export function LivePage() {
           </ion-button>
         </ion-list>
       )}
+      {live.canRetryStt && env.controller.retryStt && (
+        <ion-button
+          data-testid="retry-recognition"
+          expand="block"
+          onClick={async () => {
+            const current = env.controller.getState().live
+            if (current?.id !== live.id || !current.canRetryStt) return
+            try {
+              await env.controller.retryStt?.()
+            } catch (err) {
+              env.overlays.toast(errorText(err, env), 'danger')
+            }
+          }}
+        >
+          音声認識を再試行
+        </ion-button>
+      )}
       <SaveWarning live={live} />
       {live.minutesBlocked ? <MinutesWarning /> : null}
       {live.noAudio ? (

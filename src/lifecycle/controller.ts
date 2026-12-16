@@ -710,7 +710,7 @@ export class LifecycleController implements AppController {
       displayFailed: this.renderer.hasFailedWrites,
       lastSavedId: this.lastSavedId,
       aiLocked: !!this.run || !!this.finalizing,
-      live: this.liveState(status?.severity ?? null, limited),
+      live: this.liveState(status, limited),
       micCloseError: idleClose,
       micCloseSource: this.audio.unclosedSource,
     }
@@ -727,7 +727,7 @@ export class LifecycleController implements AppController {
     this.changed()
   }
 
-  private liveState(severity: LiveSession['statusSeverity'], endMinutesLimited: boolean): LiveSession | null {
+  private liveState(status: Status | undefined, endMinutesLimited: boolean): LiveSession | null {
     const run = this.run
     if (!run) return null
     const mic = this.audio.current
@@ -749,8 +749,12 @@ export class LifecycleController implements AppController {
       endMinutesLimited,
       transcript: this.transcriptLines(run),
       followup: run.followup,
-      statusLine: this.lens.statusLine,
-      statusSeverity: severity,
+      canRetryStt: run.phase === 'live' && !this.sttBlocked && this.sttKind === 'gaveUp',
+      statusLine:
+        run.lensOff && status?.text === STATUS_TEXT.sttGaveUp
+          ? '音声認識が停止しました。会話画面で再試行してください。'
+          : this.lens.statusLine,
+      statusSeverity: status?.severity ?? null,
       noAudio: mic.kind === 'noAudio',
       micError: this.micFailureOf(mic, run.mic),
       llmCalls: run.llmCalls,

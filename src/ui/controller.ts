@@ -60,6 +60,7 @@ export interface LiveSession {
   readonly mode: Mode
   readonly startedAt: number
   readonly phase: LivePhase
+  readonly canRetryStt?: boolean
   readonly lensOff?: boolean
   readonly mic: MicSource
   readonly cueState: CueState
@@ -184,6 +185,7 @@ export interface AppController {
   /** Mid-session mic switch (restarts audio only). */
   setLensOff?(off: boolean): Promise<void>
   setMic(source: MicSource): Promise<void>
+  retryStt?(): Promise<void>
   retryMic(): Promise<void>
   generateRecap?: import('../recap-job').GenerateRecap
   askHistory?(
