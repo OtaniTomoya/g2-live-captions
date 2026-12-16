@@ -55,7 +55,7 @@ export interface SessionRow {
   readonly hideAutoTitle?: boolean
   readonly postCalls?: number
   readonly post?: PostJob | undefined
-  readonly marks?: Partial<Record<'出来事' | 'アイデア', number[]>>
+  readonly marks?: Partial<Record<'出来事' | 'アイデア' | 'ブックマーク' | 'cue', number[]>>
   readonly peopleLinks?: Readonly<Record<string, string>>
   readonly participants?: readonly Participant[]
   readonly transcriptRevision?: number

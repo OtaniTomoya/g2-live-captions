@@ -48,7 +48,7 @@ agents.
 
 ## Repo map
 - `src/notes.ts` local profile and notes, `src/ui/notes.tsx` editor and search (§49), `test/notes.test.tsx`.
-- `src/people.ts` identity links and source queries, `src/ui/people.tsx` phone directory, profiles and category search (§46–48), `test/people.test.tsx`.
+- `src/people.ts` identity links and source queries, `src/ui/people.tsx` phone directory, profiles and category search (§46–48, §50), `test/people.test.tsx`.
 - `src/cues/portrait.ts` optional Wikimedia evidence, attribution and bounded Gray8 decoding for named cues (§43), `test/portrait.test.ts`.
 Keep this map current: update it in the same PR whenever you add, remove, move or repurpose a file or
 module.

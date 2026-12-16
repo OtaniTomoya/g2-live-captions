@@ -1,6 +1,6 @@
 import { liveQuery } from 'dexie'
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
-import { hasVisibleText, participantLabel, type SegmentRow, type SessionRow } from '../db'
+import { type CueRow, hasVisibleText, participantLabel, type SegmentRow, type SessionRow } from '../db'
 import {
   changePerson,
   duplicateNames,
@@ -16,10 +16,10 @@ import { statusText } from '../tasks'
 import { SpeechPager, size } from './cleanup'
 import { evValue, Hint, Page, WarnCard } from './common'
 import { useEnv } from './env'
-import { fmtTime, SPEAKER_LABEL } from './format'
+import { cueTag, fmtTime, SPEAKER_LABEL } from './format'
 import { useWrite } from './tasks'
 
-type Open = { open: (id: string, focus?: number) => void }
+type Open = { open: (id: string, focus?: number, cueId?: number) => void }
 const date = (at: number) => new Date(at).toLocaleString('ja-JP', { dateStyle: 'medium', timeStyle: 'short' })
 const label = (m: Member) => m.name + '（話者' + m.position + '）'
 const source = (m: Member) => [date(m.at) + '（' + m.sequence + '）', m.mode, m.title].filter(Boolean).join('　')
@@ -243,7 +243,8 @@ export function PeoplePage({ open }: Open) {
             <ion-segment-button value="やること">やること（{v.tasks.length}）</ion-segment-button>
             {kinds.map((kind) => (
               <ion-segment-button key={kind} value={kind}>
-                {kind}（{v.marks.filter((m) => m.kind === kind).length}）
+                {kind}（
+                {v.marks.filter((m) => m.kind === kind).length + (kind === 'ブックマーク' ? v.keptCues.length : 0)}）
               </ion-segment-button>
             ))}
             <ion-segment-button value="場所">場所（{v.places.length}）</ion-segment-button>
@@ -275,21 +276,38 @@ export function PeoplePage({ open }: Open) {
                 choose={(m) => nav.push(<PersonPage anchor={m} open={open} />)}
               />
             </>
-          ) : tab === '出来事' || tab === 'アイデア' ? (
+          ) : tab === '出来事' || tab === 'アイデア' || tab === 'ブックマーク' ? (
             <>
-              <Hint>会話の「発言を分類」で追加できます。日時は発言した時刻です。</Hint>
+              <Hint>
+                {tab === 'ブックマーク'
+                  ? '「発言を分類」やキューから追加できます。元の会話が消えるとブックマークも消えます。'
+                  : '会話の「発言を分類」で追加できます。日時は発言した時刻です。'}
+              </Hint>
               <Results
                 filter={filter}
                 category={tab}
-                entries={v.marks
-                  .filter((m) => m.kind === tab)
-                  .map(({ row, session, id }) => ({
-                    id: String(id),
-                    title: row.editedText ?? row.text,
-                    detail: speechLabel(session, row),
-                    source: [session.modeName, session.title].filter(Boolean).join('　'),
-                    choose: () => open(session.id, id),
-                  }))}
+                entries={[
+                  ...v.marks
+                    .filter((m) => m.kind === tab)
+                    .map(({ row, session, id }) => ({
+                      at: row.at,
+                      id: 'speech-' + id,
+                      title: row.editedText ?? row.text,
+                      detail: speechLabel(session, row),
+                      source: [session.modeName, session.title].filter(Boolean).join('　'),
+                      choose: () => open(session.id, id),
+                    })),
+                  ...(tab === 'ブックマーク'
+                    ? v.keptCues.map(({ session, cue, id }) => ({
+                        at: cue.at,
+                        id: 'cue-' + id,
+                        title: cue.text,
+                        detail: cueLabel(session, cue),
+                        source: [session.modeName, session.title].filter(Boolean).join('　'),
+                        choose: () => open(session.id, undefined, id),
+                      }))
+                    : []),
+                ].sort((a, b) => b.at - a.at)}
               />
             </>
           ) : tab === '場所' ? (
@@ -604,5 +622,27 @@ export function SpeechMarks({
         </>
       )}
     </>
+  )
+}
+
+export function cueLabel(session: SessionRow, cue: CueRow) {
+  return 'AIキュー' + cueTag(cue) + '　' + date(cue.at) + (session.transcriptRevision ? '（文字起こしの編集前）' : '')
+}
+export function CueBookmark({ session, cue }: { session: SessionRow; cue: CueRow }) {
+  const { store } = useEnv()
+  const { run, busy } = useWrite('ブックマークを保存できませんでした。')
+  const id = cue.id
+  if (!id || session.endedAt === null || !hasVisibleText(cue.text)) return null
+  const marked = session.marks?.cue?.includes(id)
+  return (
+    <ion-button
+      size="small"
+      fill={marked ? 'solid' : 'outline'}
+      data-testid="cue-bookmark"
+      disabled={busy}
+      onClick={(e: Event) => void run(e, (active) => toggleMark(store.db, session, id, 'cue', active))}
+    >
+      {marked ? 'ブックマークから外す' : 'ブックマークに追加'}
+    </ion-button>
   )
 }

@@ -616,3 +616,72 @@ it('never attributes unknown speech to the other party and follows assignment an
   await saveTranscript(db, 'b', 1, [], [], () => true)
   await vi.waitFor(() => expect($('[data-testid=mark-row]').textContent).toContain('話者不明'))
 })
+
+it('keeps cue and speech IDs independent, rejects stale cue edits and follows source deletion', async () => {
+  const { db, first } = await fixture()
+  const source = (await db.sessions.get('a'))!
+  const cue = {
+    id: first,
+    sessionId: 'a',
+    at: 100,
+    text: 'ヒント',
+    kind: 'cue' as const,
+    label: '情報',
+    quiet: false,
+    trigger: '',
+  }
+  await db.cues.add(cue)
+  expect(await toggleMark(db, (await db.sessions.get('b'))!, first, 'cue', () => true)).toBe('changed')
+  expect(await toggleMark(db, source, first, 'cue', () => true)).toBe('saved')
+  expect(await toggleMark(db, source, first, 'cue', () => true)).toBe('changed')
+  expect(await toggleMark(db, source, first, 'ブックマーク', () => true)).toBe('saved')
+  const v = await readMemory(db)
+  expect(v.keptCues.map((c) => c.cue.text)).toEqual(['ヒント'])
+  expect(v.marks.map((m) => m.row.editedText)).toEqual(['木曜'])
+  const latest = (await db.sessions.get('a'))!
+  let n = 0
+  await expect(toggleMark(db, latest, first, 'cue', () => ++n === 1)).rejects.toThrow()
+  expect((await readMemory(db)).keptCues).toHaveLength(1)
+  await deleteSession(db, 'a')
+  expect(await readMemory(db)).toMatchObject({ keptCues: [], marks: [] })
+})
+it('bookmarks from the cue list, distinguishes AI from speech and opens the matching cue', async () => {
+  const { h, db, first } = await fixture()
+  await db.sessions.update('a', { transcriptRevision: 1 })
+  await db.cues.add({
+    id: first,
+    sessionId: 'a',
+    at: 120,
+    text: '追加のヒント',
+    kind: 'cue',
+    label: '補足',
+    quiet: false,
+    trigger: '語句',
+  })
+  await toggleMark(db, (await db.sessions.get('a'))!, first, 'ブックマーク', () => true)
+  h.env.nav.selectTab('sessions')
+  await settle()
+  await click($('[data-testid=people-open]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('ブックマーク（1）'))
+  await ion($('[data-testid=memory-tabs]'), 'ionChange', { value: 'ブックマーク' })
+  await click($('[data-testid=memory-row]'))
+  await vi.waitFor(() => expect($('[data-testid=mark-ブックマーク]').textContent).toContain('から外す'))
+  await ion($('[data-testid=detail-tabs]'), 'ionChange', { value: 'cues' })
+  await click($('[data-testid=cue-bookmark]'))
+  await vi.waitFor(() => expect($('[data-testid=cue-bookmark]').textContent).toContain('から外す'))
+  h.env.nav.pop()
+  await settle()
+  await vi.waitFor(() => expect(top().textContent).toContain('ブックマーク（2）'))
+  const rows = top().querySelectorAll('[data-testid=memory-row]')
+  expect(rows[0]?.textContent).toContain('AIキュー［補足］')
+  expect(rows[0]?.textContent).toContain('文字起こしの編集前')
+  expect(rows[1]?.textContent).toContain('木曜')
+  await input($('[data-testid=memory-input]'), 'ヒント')
+  expect(top().querySelectorAll('[data-testid=memory-row]')).toHaveLength(1)
+  await click($('[data-testid=memory-row]'))
+  await vi.waitFor(() => expect($('[data-testid=kept-cue]').textContent).toContain('追加のヒント'))
+  await click($('[data-testid=cue-bookmark]'))
+  await vi.waitFor(() => expect($('[data-testid=cue-bookmark]').textContent).toContain('に追加'))
+  expect((await readMemory(db)).marks).toHaveLength(1)
+  expect((await readMemory(db)).keptCues).toHaveLength(0)
+})
