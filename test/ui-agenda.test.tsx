@@ -799,3 +799,23 @@ it('shows failed dismissal, retries, and clears the preference on full deletion'
   await h.env.deleteAll()
   expect(await h.db.briefPreferences.count()).toBe(0)
 })
+it('releases Home task and calendar subscriptions after dismissal', async () => {
+  const subscribe = agenda.subscribe
+  const off = vi.fn()
+  vi.spyOn(agenda, 'subscribe').mockImplementation((fn) => {
+    const unsub = subscribe(fn)
+    return () => {
+      off()
+      unsub()
+    }
+  })
+  h = await harness(configured(), '9.9.9', agenda)
+  await click($('[data-testid="brief-dismiss"]'))
+  await settle()
+  expect(top().querySelector('[data-testid="brief-home"]')).toBeNull()
+  const reads = vi.spyOn(h.db.tasks, 'toArray')
+  await createTask(h.db, { title: '更新確認', urgent: false, due: '2026-12-31', category: '仕事' }, () => true)
+  await settle(16)
+  expect(reads).not.toHaveBeenCalled()
+  expect(off).toHaveBeenCalled()
+})

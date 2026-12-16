@@ -373,8 +373,44 @@ function useBriefTasks() {
   return { items, attempt, retry }
 }
 export function HomeBrief({ today }: { today: string }) {
+  const { store } = useEnv()
+  const [failed, setFailed] = useState(false)
+  const [hidden, hide] = useState(true)
+  useLayoutEffect(() => {
+    let active = true
+    void store.db.briefPreferences.get('home').then(
+      (row) => {
+        if (active) hide(row?.day === today)
+      },
+      () => {
+        if (active) {
+          hide(false)
+          setFailed(true)
+        }
+      },
+    )
+    return () => {
+      active = false
+    }
+  }, [store, today])
+  async function dismiss() {
+    const db = store.db
+    try {
+      await db.transaction('rw', db.briefPreferences, db.deletion, async () => {
+        if (!store.active() || (await db.deletion.get('all'))) throw new Error()
+        await db.briefPreferences.put({ id: 'home', day: today })
+      })
+      hide(true)
+    } catch {
+      setFailed(true)
+    }
+  }
+  if (hidden) return null
+  return <VisibleBrief today={today} dismiss={dismiss} failed={failed} />
+}
+function VisibleBrief({ today, dismiss, failed }: { today: string; dismiss: () => void; failed: boolean }) {
   const { items } = useBriefTasks()
-  return <DailyBrief home items={items} today={today} />
+  return <DailyBrief home={{ dismiss, failed }} items={items} today={today} />
 }
 export function TasksPage({ root = false }: { root?: boolean } = {}) {
   const { agenda } = useEnv()

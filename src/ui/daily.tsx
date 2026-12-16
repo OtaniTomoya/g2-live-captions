@@ -20,43 +20,18 @@ const topics = {
 type Topic = keyof typeof topics
 type Rows = TaskRow[] | null | undefined
 
-export function DailyBrief({ items, today, home = false }: { items: Rows; today: string; home?: boolean }) {
-  const { agenda, store } = useEnv()
+export function DailyBrief({
+  items,
+  today,
+  home,
+}: {
+  items: Rows
+  today: string
+  home?: { dismiss: () => void; failed: boolean }
+}) {
+  const { agenda } = useEnv()
   const snapshot = useSyncExternalStore(agenda?.subscribe ?? noop, agenda?.snapshot ?? empty)
   const [, refresh] = useState(0)
-  const [failed, setFailed] = useState(false)
-  const [hidden, hide] = useState(home)
-  useLayoutEffect(() => {
-    if (!home) return
-    let active = true
-    void store.db.briefPreferences.get('home').then(
-      (row) => {
-        if (active) hide(row?.day === today)
-      },
-      () => {
-        if (active) {
-          hide(false)
-          setFailed(true)
-        }
-      },
-    )
-    return () => {
-      active = false
-    }
-  }, [home, store, today])
-  async function dismiss() {
-    const db = store.db
-    try {
-      await db.transaction('rw', db.briefPreferences, db.deletion, async () => {
-        if (!store.active() || (await db.deletion.get('all'))) throw new Error()
-        await db.briefPreferences.put({ id: 'home', day: today })
-      })
-      hide(true)
-    } catch {
-      setFailed(true)
-    }
-  }
-  if (hidden) return null
   const now = Date.now()
   const clock = dayClock(now)
   const day = snapshot.phase === 'ready' ? remainingDay(snapshot.events, now) : null
@@ -97,10 +72,10 @@ export function DailyBrief({ items, today, home = false }: { items: Rows; today:
         )}
         {home ? (
           <>
-            <ion-button fill="clear" data-testid="brief-dismiss" onClick={dismiss}>
+            <ion-button fill="clear" data-testid="brief-dismiss" onClick={home.dismiss}>
               今日は閉じる
             </ion-button>
-            {failed && <p role="alert">閉じた日付を読み書きできません。もう一度お試しください。</p>}
+            {home.failed && <p role="alert">閉じた日付を読み書きできません。もう一度お試しください。</p>}
           </>
         ) : (
           <Questions refresh={() => refresh((n) => n + 1)} choices={choices} day={day} clock={clock} tasks={tasks} />
