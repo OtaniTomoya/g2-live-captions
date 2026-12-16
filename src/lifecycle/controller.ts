@@ -955,7 +955,7 @@ export class LifecycleController implements AppController {
     if (!this.lastSavedId || !s.hub.briefs || s.privateMode || !s.display.showSupport || this.d.savingAI?.())
       return null
     const provider = llmForUse(s, 'actions')
-    return provider && !validateLlmRecord(provider).length ? this.lastSavedId : null
+    return provider && !validateLlmRecord(provider).length ? { id: this.lastSavedId, settings: s } : null
   }
   private changed(): void {
     if (this.disposed) return
@@ -2855,7 +2855,15 @@ export class LifecycleController implements AppController {
         }
         this.tapGuard = null
       }
-      if (this.hub.briefs.guard && input.gesture.kind === 'click' && !this.renderer.promptReady('start', 700)) return
+      if (
+        !this.idleCloseError &&
+        this.hub.briefs.guard &&
+        input.gesture.kind === 'click' &&
+        !this.renderer.promptReady('start', 700)
+      ) {
+        this.lens.render()
+        return
+      }
       if (input.gesture.kind === 'click') this.hub.briefs.acknowledge()
       if (this.hub.active) {
         if (list) return

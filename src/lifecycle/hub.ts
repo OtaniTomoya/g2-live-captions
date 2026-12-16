@@ -10,7 +10,7 @@ import { HUB, LENS_TEXT, toolLabels } from '../glasses/strings'
 import { fitLine, pageMarker, sanitizeGlyphs } from '../glasses/text'
 import { compareTasks, type TaskRow } from '../tasks'
 import { Weather } from '../weather'
-import { Briefs } from './briefs'
+import { Briefs, type SavedBrief } from './briefs'
 import { LensCalendar, nextLine } from './calendar'
 import { readerPages, readerText } from './reader'
 
@@ -110,7 +110,7 @@ export class IdleHub {
       (await this.db.tasks.toArray()).filter((r) => r.status === 'open').sort(compareTasks),
     ).subscribe({ next: update, error: () => update(null) })
   }
-  frame(base: Frame, h: Options, region: Settings['weather'] = null, savedId: string | null = null): Frame {
+  frame(base: Frame, h: Options, region: Settings['weather'] = null, savedId: SavedBrief | null = null): Frame {
     this.weather.configure(region)
     if (base.layout.screen !== 'start' || h.style === 'modes') {
       if (this.visible) this.leave()

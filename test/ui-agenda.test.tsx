@@ -863,19 +863,17 @@ it('§100 separates a timed meeting from all-day recording context and drops it 
 })
 it('§100 shows a phone meeting at exactly three hours and removes it at start', async () => {
   const start = base + 10800001
-  send
-    .mockResolvedValueOnce(response(token))
-    .mockResolvedValueOnce(
-      response({
-        items: [
-          {
-            ...event,
-            start: { dateTime: new Date(start).toISOString() },
-            end: { dateTime: new Date(start + 600000).toISOString() },
-          },
-        ],
-      }),
-    )
+  send.mockResolvedValueOnce(response(token)).mockResolvedValueOnce(
+    response({
+      items: [
+        {
+          ...event,
+          start: { dateTime: new Date(start).toISOString() },
+          end: { dateTime: new Date(start + 600000).toISOString() },
+        },
+      ],
+    }),
+  )
   await open()
   const brief = () => top().querySelector('[data-testid=meeting-brief]')
   expect(brief()).toBeNull()
@@ -923,3 +921,27 @@ it.each(['text', 'cards'] as const)(
     }
   },
 )
+it('§100 remembers both dismissed starts after a newly inserted earlier event', async () => {
+  send.mockResolvedValueOnce(response(token)).mockResolvedValueOnce(response({ items: [event] }))
+  await open()
+  const { hub } = tools()
+  const opts = { ...h.store.get().settings.hub, style: 'cards' as const, briefs: true }
+  const show = () => hub.frame({ layout: startLayout(), images: {}, text: { main: '会話' } }, opts)
+  try {
+    expect(show().text.trigger).toBe('会議まで10分')
+    hub.input({ kind: 'click' })
+    send.mockResolvedValueOnce(
+      response({
+        items: [event, { ...event, summary: '追加', start: { dateTime: new Date(base + 540000).toISOString() } }],
+      }),
+    )
+    await refresh()
+    await settle(16)
+    expect(show().text.trigger).toBe('会議まで9分')
+    hub.input({ kind: 'click' })
+    now += 540000
+    expect(show().text.trigger).not.toContain('会議まで')
+  } finally {
+    hub.leave()
+  }
+})
