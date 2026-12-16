@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
 import type { MicSource } from '../config'
 import { isCaptionsOnly } from '../modes'
-import { STATUS_TEXT } from '../status'
 import { CLOSE_ONLY, evValue, MicCloseCard, micCloseWarning, Page, StorageWarning, WarnCard } from './common'
 import type { LiveCue, LiveSession, MicFailure, UiCueState } from './controller'
 import { type Env, errorText, useController, useEnv } from './env'
@@ -356,7 +355,7 @@ export function LivePage() {
           <div class={`lens-status grow ${live.statusSeverity ?? ''}`}>{live.statusLine || '　'}</div>
         </div>
       </div>
-      {live.statusLine === STATUS_TEXT.liveTranslationClock && (
+      {live.translationClockWarning && (
         <p class="hint">端末の時計を確認し、会話を一時停止してから再開すると、新しい発言から翻訳を再開します。</p>
       )}
       {env.controller.setLensOff && (

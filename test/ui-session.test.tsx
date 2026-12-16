@@ -11,6 +11,7 @@ import {
   type SegmentRow,
   type SessionRow,
 } from '../src/db'
+import { composeStatus } from '../src/glasses/text'
 import { CAPTIONS_ONLY_ID, newCustomMode } from '../src/modes'
 import { STATUS_TEXT } from '../src/status'
 import * as tasks from '../src/tasks'
@@ -449,10 +450,12 @@ describe('live session view', () => {
 
   it('explains how to resume translation after correcting the device clock', async () => {
     const h = await live()
-    h.controller.patchLive({ statusLine: STATUS_TEXT.liveTranslationClock })
+    const statusLine = composeStatus(STATUS_TEXT.liveTranslationClock, '会話', 568)
+    expect(statusLine).toContain('会話')
+    h.controller.patchLive({ statusLine, translationClockWarning: true })
     await settle()
     expect(top().textContent).toContain('会話を一時停止してから再開')
-    h.controller.patchLive({ statusLine: STATUS_TEXT.listening })
+    h.controller.patchLive({ statusLine, translationClockWarning: false })
     await settle()
     expect(top().textContent).not.toContain('会話を一時停止してから再開')
   })

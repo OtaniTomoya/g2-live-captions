@@ -800,6 +800,7 @@ export class LifecycleController implements AppController {
       saveIncomplete: run.saveIncomplete,
       endMinutesLimited,
       translating: run.translation.active,
+      translationClockWarning: run.translation.clockWarning,
       translations: run.translation.engine.pairs.slice(),
       transcript: this.transcriptLines(run),
       followup: run.followup,

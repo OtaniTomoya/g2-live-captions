@@ -43,9 +43,11 @@ export class LiveTranslation {
   private language: string | null = null
   hidden = false
   private engineStatus: Status | null = null
+  get clockWarning(): boolean {
+    return this.active && this.engine.clockBehind && this.engineStatus?.severity !== 'error'
+  }
   get status(): Status | null {
-    if (this.active && this.engine.clockBehind && this.engineStatus?.severity !== 'error')
-      return { severity: 'warn', text: STATUS_TEXT.liveTranslationClock }
+    if (this.clockWarning) return { severity: 'warn', text: STATUS_TEXT.liveTranslationClock }
     return this.engineStatus
   }
 
