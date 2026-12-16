@@ -1715,6 +1715,35 @@ describe('web answer boundaries', () => {
     expect((await db.usage.get(localDay(T0)))?.searchCalls).toBeUndefined()
     expect(of('cue').at(-1)?.cue.label).toBe('名前・ウェブ未確認')
   })
+  it('uses the still eligible mention when a later arriving one expires before dispatch', async () => {
+    const s = web.snapshot(T0)!.settings
+    web.configure(s, T0, true)
+    startEngine({ mode: mode('conversation', { namedLookup: true }) })
+    const say = (text: string) =>
+      web.observe({ searchEpoch: web.epoch, text, startMs: T0, endMs: T0, speaker: 'other' }, true)
+    const text = '青空工業の展示会が来月開かれると発表がありました。'
+    vi.setSystemTime(T0 + 60000)
+    web.observe({ searchEpoch: web.epoch, text, startMs: Date.now(), endMs: Date.now(), speaker: 'other' }, true)
+    say('青空工業の古い発言')
+    const put = db.usage.put.bind(db.usage)
+    vi.spyOn(db.usage, 'put').mockImplementation((row) => {
+      if (row.autoSearchCalls) vi.setSystemTime(T0 + 60001)
+      return put(row)
+    })
+    t.replies.push(
+      JSON.stringify({
+        cue: { type: 'named', trigger: '青空工業', text: '展示企業', lookup: { kind: 'company', first: '', last: '' } },
+      }),
+      '{"description":"青空工業の説明"}',
+    )
+    send.mockImplementationOnce(async () => {
+      say('音'.repeat(400))
+      return Response.json({ results: [{ title: '資料', content: '展示企業', url: host }] })
+    })
+    await utter(text)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(t.calls[1]!.call.user).speech).toBe(text)
+  })
   it('keeps a dispatched lookup when ordinary speech fills the window', async () => {
     const s = web.snapshot(T0)!.settings
     web.configure(s, T0, true)

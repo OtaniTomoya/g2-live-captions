@@ -193,3 +193,24 @@ it('counts the separator of a delayed old final in the 400-character lookup wind
   web.observe({ text: '語'.repeat(380), speaker: 'other', startMs: 100, endMs: 100, searchEpoch: old }, true)
   expect(web.candidates(100)).toBeUndefined()
 })
+it('uses a preceding contact marker from before opt-in only as a local veto', () => {
+  const { web, say, settings } = context()
+  web.configure(settings, 100, false)
+  say('連絡先は')
+  web.configure(settings, 100, true)
+  say('山田太郎が来ます')
+  const w = web.candidates(100)!
+  expect(w.lines).toHaveLength(1)
+  expect(
+    eligibleName({ ...company, trigger: '山田太郎', lookup: { kind: 'person', first: '太郎', last: '山田' } }, w, 100),
+  ).toBeUndefined()
+})
+it('keeps the name at exactly 400 characters including a delayed final and separator', () => {
+  const { web, settings, say } = context()
+  const old = web.epoch
+  web.configure(settings, 100, false)
+  web.configure(settings, 100, true)
+  say('青空工業')
+  web.observe({ text: '語'.repeat(379), speaker: 'other', startMs: 100, endMs: 100, searchEpoch: old }, true)
+  expect(web.candidates(100)?.lines.map((line) => line.text)).toEqual(['青空工業'])
+})

@@ -93,8 +93,8 @@ export class WebSpeech {
       room -= line.role.length + line.text.length
       if (room < 0) break
       room--
+      context.push(line) // Local veto only, even across an automatic opt-in boundary.
       if (line.epoch !== this.epoch || line.at < this.nameBoundary) continue
-      context.push(line)
       if (line.role !== 'self: ') lines.push(line)
     }
     if (lines.length) return { settings: this.settings, lines, context, signal: this.generation.signal }

@@ -121,11 +121,8 @@ export class NameChecks {
     const current = () => {
       const at = now()
       const latest = deps.web?.candidates(at)
-      return latest &&
-        latest.lines.some((l) => w.lines.includes(l) && literal(l.text, q)) &&
-        eligibleName(c, latest, at) === q
-        ? latest.settings.search
-        : undefined
+      if (!latest || eligibleName(c, latest, at) !== q) return
+      return latest.lines.find((l) => w.lines.includes(l) && literal(l.text, q))
     }
     if (!current()) return { mark: unchecked }
     const job = new AbortController()
@@ -153,6 +150,7 @@ export class NameChecks {
       if (!current() || signal.aborted) return { mark: unchecked }
       this.last = now()
       this.tried.add(key(q))
+      let speech: string | undefined
       const result = await abortable(
         searchOnce(
           {
@@ -160,7 +158,10 @@ export class NameChecks {
             signal,
             current: () => (active.aborted ? undefined : w.settings.search),
             automatic: true,
-            eligible: () => !!current(),
+            eligible: () => {
+              speech = current()?.text
+              return !!speech
+            },
           },
           w.settings.search.primary,
           q,
@@ -192,7 +193,7 @@ export class NameChecks {
             user: JSON.stringify({
               name: q,
               kind: c.lookup?.kind,
-              speech: w.lines.find((l) => literal(l.text, q))?.text,
+              speech,
               snippets: result.hits.map(({ title, content }) => ({ title, content })),
             }),
             schema: { name: 'background', zod: wire },
