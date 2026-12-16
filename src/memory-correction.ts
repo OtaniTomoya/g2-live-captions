@@ -7,16 +7,19 @@ import { TaskExpired } from './tasks'
 class Conflict extends Error {}
 const key = (s: string) => s.normalize('NFKC').toLowerCase().replace(/’/gu, "'").replace(/\s+/gu, ' ').trim()
 export function correctionQuestion(question: string) {
-  const q = key(question).replace(/[?。!]+$/u, '')
-  return (
+  const whole = key(question)
+  const q = whole.replace(/[?。!]+$/u, '').trim()
+  const subject = (
     /^(?:who|what|when|where) is (.+)$/u.exec(q)?.[1] ??
     /^(.+)は(?:誰|だれ|いつ|どこ|何|なに|何時|いくら)?(?:ですか|でしたか)?$/u.exec(q)?.[1] ??
     q
   ).trim()
+  return (note: Note) => {
+    if (!note.correction || note.kind !== 'note') return 0
+    const title = key(note.title)
+    return title === whole ? 3 : title === q ? 2 : title === subject ? 1 : 0
+  }
 }
-export const matchesCorrection = (note: Note, subject: string) =>
-  !!subject && note.correction === true && note.kind === 'note' && key(note.title) === subject
-
 function fact(settings: Settings, input: string) {
   const body = input.trim()
   if (

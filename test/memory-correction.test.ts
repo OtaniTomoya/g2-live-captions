@@ -85,3 +85,9 @@ it('keeps time values intact when updating with an explicit separator', async ()
   await save(changed)
   expect(await db.notes.count()).toBe(1)
 })
+
+it('prefers the whole subject even if it ends in a particle', async () => {
+  for (const body of ['いろは：花子', 'いろ：太郎']) await save(await preview(body))
+  expect((await read('いろは'))?.hits.map((h) => h.text)).toEqual(['いろは：花子'])
+  expect((await read('いろは誰？'))?.hits.map((h) => h.text)).toEqual(['いろ：太郎'])
+})
