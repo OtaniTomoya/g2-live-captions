@@ -10,6 +10,7 @@ import {
   type SavedPoint,
   synthesize,
   type Turn,
+  usableSpeech,
   verificationPrompt,
 } from './recap'
 
@@ -25,7 +26,7 @@ export interface Overview {
   generation: string
   at: number
   points: SavedPoint[]
-  uncited: number
+  uncited: { sessionId: string; from: number; to: number }[]
 }
 
 async function membership(db: AppDB, folderId: string) {
@@ -70,6 +71,7 @@ export function folderData(db: AppDB, folderId: string) {
     }
     const segments: SegmentRow[] = []
     const windows: Turn[][] = []
+    const invalid: SegmentRow[] = []
     let missing = 0
     for (const [index, row] of rows.entries()) {
       const speech = await db.segments
@@ -77,11 +79,14 @@ export function folderData(db: AppDB, folderId: string) {
         .between([row.id, Dexie.minKey], [row.id, Dexie.maxKey])
         .toArray()
       if (!speech.length) missing++
-      for (const window of planRecap(speech, row.gaps, row.participants ?? []).windows) {
-        windows.push(
-          window.map((t) => ({ ...t, turn: t.turn + segments.length, speaker: `会話${index + 1}/${t.speaker}` })),
-        )
-      }
+      const problem = speech.find((s) => !usableSpeech(s))
+      if (problem) invalid.push(problem)
+      else
+        for (const window of planRecap(speech, row.gaps, row.participants ?? []).windows) {
+          windows.push(
+            window.map((t) => ({ ...t, turn: t.turn + segments.length, speaker: `会話${index + 1}/${t.speaker}` })),
+          )
+        }
       for (const segment of speech) segments.push(segment)
     }
     return {
@@ -92,6 +97,7 @@ export function folderData(db: AppDB, folderId: string) {
       segments,
       windows,
       missing,
+      invalid,
       calls: recapCalls(windows.length),
       interrupted: rows.some((r) => r.gaps.length > 0),
       incomplete: rows.some((r) => r.saveIncomplete),
@@ -113,6 +119,7 @@ export async function buildOverview(
   const data = await folderData(db, request.folderId)
   if (!data || !(await folderCurrent(db, request)) || !active()) return 'フォルダが変更されました。'
   const { segments, windows, calls, incomplete, interrupted } = data
+  if (data.invalid.length) return '長すぎる発言や空の発言を訂正してください。'
   if (!calls || data.missing) return '発言のない会話があります。内容を確認してください。'
   if (segments.some((s) => containsCredential(s.editedText ?? s.text, settings)))
     return 'キーを含む可能性があるため送信できません。'
@@ -132,29 +139,39 @@ export async function buildOverview(
   )
   const uncited = await checkEvidence(windows, points, (input) => send(verificationPrompt, input, true))
   const anchored = anchorPoints(points, segments)
-  const saved = await db.transaction('rw', tables(db), async () => {
-    if (!active() || !(await folderCurrent(db, request))) return false
-    const sources = anchored.flatMap((p) => p.sources)
-    const rows = await db.segments.bulkGet(sources.map((s) => s.id))
-    const ids = new Set(request.members.map((m) => m.id))
-    if (
-      !sources.every(({ start, quote }, i) => {
-        const row = rows[i]
-        return (
-          row && ids.has(row.sessionId) && (row.editedText ?? row.text).slice(start, start + quote.length) === quote
-        )
+  const saved = await db
+    .transaction('rw', tables(db), async () => {
+      if (!active() || !(await folderCurrent(db, request))) return false
+      const sources = anchored.flatMap((p) => p.sources)
+      const rows = await db.segments.bulkGet(sources.map((s) => s.id))
+      const ids = new Set(request.members.map((m) => m.id))
+      if (
+        !sources.every(({ start, quote }, i) => {
+          const row = rows[i]
+          return (
+            row && ids.has(row.sessionId) && (row.editedText ?? row.text).slice(start, start + quote.length) === quote
+          )
+        })
+      )
+        return false
+      await db.overviews.put({
+        folderId: request.folderId,
+        generation: crypto.randomUUID(),
+        points: anchored,
+        uncited: uncited.map(({ from, to }) => ({
+          sessionId: segments[from - 1]!.sessionId,
+          from: segments[from - 1]!.at,
+          to: segments[to - 1]!.at,
+        })),
+        at: now(),
       })
-    )
-      return false
-    await db.overviews.put({
-      folderId: request.folderId,
-      generation: crypto.randomUUID(),
-      points: anchored,
-      uncited: uncited.length,
-      at: now(),
+      if (!active()) throw new Error('cancelled')
+      return true
     })
-    if (!active()) throw new Error('cancelled')
-    return true
-  })
+    .catch((error) => {
+      if (!active()) throw error
+      return '概要を保存できませんでした。端末の空き容量を確認してください。再作成には追加料金がかかる場合があります。'
+    })
+  if (typeof saved === 'string') return saved
   return saved ? null : 'フォルダが変更されたため保存しませんでした。'
 }

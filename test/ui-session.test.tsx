@@ -1509,7 +1509,7 @@ describe('session export (SPEC §11, Q14)', () => {
       { ...row, folderId: 'f', id: 's2', startedAt: 3000, endedAt: 4000, title: '予定Ｂ' },
       { ...row, id: 'outside', title: '対象外' },
     ])
-    await h.db.segments.add({ sessionId: 's2', at: 3100, text: '来週の予定', speaker: 'self' })
+    const sourceId = await h.db.segments.add({ sessionId: 's2', at: 3100, text: '来週の予定', speaker: 'self' })
     await h.store.refreshSessions()
     await settle()
     expect(top().querySelector('[data-testid=folder-overview]')).toBeNull()
@@ -1521,6 +1521,11 @@ describe('session export (SPEC §11, Q14)', () => {
     expect(top().textContent).toContain('会話2件')
     expect(top().textContent).not.toContain('対象外')
     expect(generate).not.toHaveBeenCalled()
+    await h.db.segments.update(sourceId!, { text: 'あ'.repeat(6001) })
+    await vi.waitFor(() => expect($('[data-testid=overview-invalid]').textContent).toContain('予定Ｂ'))
+    expect(top().querySelector('[data-testid=overview-update]')).toBeNull()
+    await h.db.segments.update(sourceId!, { text: '来週の予定' })
+    await vi.waitFor(() => expect(top().textContent).toContain('最大5回'))
     await click($('[data-testid=overview-update]'))
     expect(generate).toHaveBeenCalledOnce()
     expect(generate).toHaveBeenCalledWith(
@@ -1534,6 +1539,17 @@ describe('session export (SPEC §11, Q14)', () => {
       expect.anything(),
       expect.any(Function),
     )
+    await h.db.overviews.add({
+      folderId: 'f',
+      generation: 'new',
+      at: 5000,
+      uncited: [{ sessionId: 's1', from: 1000, to: 2000 }],
+      points: [{ kind: 'decision', text: '次回', sources: [{ id: sourceId!, start: 0, quote: '来週' }] }],
+    })
+    await vi.waitFor(() => expect(top().textContent).toContain('引用がない区間'))
+    expect(top().textContent).toContain('予定Ａ')
+    await click($('[data-testid=overview-source]'))
+    await vi.waitFor(() => expect($('[data-testid=mark-row]').textContent).toContain('来週の予定'))
   })
   it('derives deleted mode labels and suffixes before filtering by folder', async () => {
     const h = await savedConversation()

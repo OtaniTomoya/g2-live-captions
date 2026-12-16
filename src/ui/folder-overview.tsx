@@ -2,7 +2,7 @@ import { containsCredential, llmForUse, originOf, unsafeModelLabel } from '../co
 import { folderData } from '../folder-overview'
 import { Hint, Page, WarnCard } from './common'
 import { useData } from './env'
-import { fmtDateTime, recapLabels } from './format'
+import { fmtDateTime, recapLabels, uncitedTimes } from './format'
 import { useRecords } from './people'
 import { useOperation } from './recap'
 
@@ -34,6 +34,22 @@ export function FolderOverview({ id, open }: { id: string; open: (id: string, fo
           </ion-list>
           {data.rows.length === 0 ? (
             <Hint>会話をフォルダに移すと概要を作成できます。</Hint>
+          ) : data.invalid.length ? (
+            <>
+              <WarnCard>長すぎる発言や空の発言があります。会話を開いて発言を訂正してください。</WarnCard>
+              {data.invalid.map((segment) => (
+                <ion-item
+                  button={true}
+                  data-testid="overview-invalid"
+                  onClick={() => open(segment.sessionId, segment.id!)}
+                >
+                  <ion-label class="ion-text-wrap">
+                    {fmtDateTime(segment.at)}　
+                    {sessions.get(segment.sessionId)?.title || sessions.get(segment.sessionId)?.modeName}
+                  </ion-label>
+                </ion-item>
+              ))}
+            </>
           ) : data.missing ? (
             <WarnCard>発言のない会話が{data.missing}件あります。別のフォルダに移してからお試しください。</WarnCard>
           ) : (
@@ -82,7 +98,19 @@ export function FolderOverview({ id, open }: { id: string; open: (id: string, fo
                   {fmtDateTime(saved.at)}{' '}
                   作成。AIの出力には誤りが含まれる場合があります。引用を押すと元の会話を開けます。
                 </Hint>
-                {saved.uncited > 0 && <Hint>引用に含まれない発言の区間が{saved.uncited}件あります。</Hint>}
+                {saved.uncited.length > 0 && (
+                  <Hint>
+                    引用がない区間（最初と最後の発言開始日時）
+                    {saved.uncited.map((range) => {
+                      const row = sessions.get(range.sessionId)
+                      return (
+                        <div>
+                          {row?.title || row?.modeName}　{uncitedTimes([range])}
+                        </div>
+                      )
+                    })}
+                  </Hint>
+                )}
                 {saved.points.map((point) => (
                   <ion-list inset={true}>
                     <ion-item>

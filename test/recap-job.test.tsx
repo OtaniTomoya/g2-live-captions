@@ -639,6 +639,7 @@ it('§75 synthesizes only the selected folder, using global citations and one da
   expect(await count()).toBe(5)
   expect(await db.recaps.count()).toBe(0)
   const saved = await db.table('overviews').get(request.folderId)
+  expect(saved.uncited).toEqual([{ sessionId: 's', from: cases.short[0]!.at, to: cases.short[6]!.at }])
   expect(saved.points[0].sources).toEqual([{ id: 101, start: 0, quote: '変更は金曜です' }])
   const data = transport.calls.map((c) => c.user).join(' ')
   for (const text of [
@@ -682,4 +683,34 @@ it('§75 rejects credentials even in a later source before sending anything', as
   await db.segments.update(101, { editedText: cfg.getSettings().llmProviders[0]!.endpoint.apiKey })
   expect((await update()).spent).toBe(0)
   expect(transport.calls).toHaveLength(0)
+})
+
+it('§75 preserves the old overview and reports a publication failure after verification', async () => {
+  const { db, request, update } = await folderFixture()
+  const prior = { folderId: request.folderId, generation: 'prior', at: 1, points: [], uncited: [] }
+  await db.overviews.add(prior)
+  vi.spyOn(db.overviews, 'put').mockRejectedValueOnce(new Error('quota'))
+  Object.assign(request, { generation: prior.generation })
+  expect(await update()).toMatchObject({ spent: 5, message: expect.stringContaining('保存できません') })
+  expect(await db.overviews.get(request.folderId)).toEqual(prior)
+})
+it('§75 rejects oversized speech without charging', async () => {
+  const { db, update } = await folderFixture()
+  await db.segments.update(101, { editedText: '文'.repeat(6001) })
+  expect(await update()).toMatchObject({ spent: 0, message: expect.stringContaining('発言を訂正') })
+})
+it('§75 refuses to overwrite a newer publication after the final verification', async () => {
+  const { db, request, update } = await folderFixture()
+  const winner = { folderId: request.folderId, generation: 'winner', at: 2, points: [], uncited: [] }
+  const transact = db.transaction.bind(db)
+  const spy = vi.spyOn(db, 'transaction')
+  spy.mockImplementation(((...args: Parameters<typeof transact>) => {
+    if (args[0] === 'rw' && Array.isArray(args[1]) && args[1].includes(db.segments)) {
+      spy.mockRestore()
+      return db.overviews.put(winner).then(() => transact(...args))
+    }
+    return transact(...args)
+  }) as typeof transact)
+  expect(await update()).toMatchObject({ spent: 5, ok: false })
+  expect(await db.overviews.get(request.folderId)).toEqual(winner)
 })

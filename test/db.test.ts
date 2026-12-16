@@ -1516,3 +1516,18 @@ describe('§75 folder overview invalidation', () => {
     expect(await db.table('overviews').count()).toBe(2)
   })
 })
+
+it('§75 opens a v12 folder and chat without creating an overview', async () => {
+  const old = new Dexie(db.name)
+  old.version(12).stores({ folders: 'id,&key', chats: 'id,at', sessions: 'id,startedAt,endedAt,modeId,folderId' })
+  const folder = { id: 'f', name: '予定', key: '予定' }
+  const chat = { id: 'c', at: 123, messages: [] }
+  await old.table('folders').add(folder)
+  await old.table('chats').add(chat)
+  await old.table('sessions').add({ ...session('s', 100), endedAt: 200, folderId: 'f' })
+  old.close()
+  expect(await db.overviews.count()).toBe(0)
+  expect(await db.folders.get('f')).toEqual(folder)
+  expect(await db.chats.get('c')).toEqual(chat)
+  expect(await db.sessions.where('folderId').equals('f').primaryKeys()).toEqual(['s'])
+})
