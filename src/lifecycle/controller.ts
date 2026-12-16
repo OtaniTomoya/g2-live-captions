@@ -972,7 +972,7 @@ export class LifecycleController implements AppController {
     }
     const permission = request
       ? consent(this.d.db).catch(() => {
-          reportPlaceError()
+          if (!request.signal.aborted) this.d.db.placeErrors.dispatchEvent(new Event('consent'))
           return undefined
         })
       : undefined

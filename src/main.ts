@@ -245,7 +245,7 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
       ready = await withTimeout(prepare(db, kv, !bridge))
       break
     } catch (error) {
-      db?.close()
+      if (!(error instanceof UnreadableSettings)) db?.close()
       releaseInput ??= host?.holdStartupInput()
       warning?.show({ layout: startLayout(), text: { main: STATUS_TEXT.startupFailed }, images: {} })
       const reset = await recovery(root, error instanceof UnreadableSettings)
@@ -255,15 +255,24 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
         (await confirmAction({
           header: '設定を初期化しますか？',
           message:
-            '設定と保存したキーをすべて削除します。会話の記録は残ります。次の会話を始める前にプライベートモードの設定を確認してください。',
+            '先に場所の自動記録をオフにし、設定と保存したキーを削除します。会話と保存した場所は残ります。次の会話を始める前にプライベートモードの設定を確認してください。',
           confirm: '初期化する',
           destructive: true,
         }).catch(() => false))
       ) {
         showStartup(root, '設定を初期化しています…')
+        try {
+          if (!db) throw new Error('missing database')
+          await withTimeout(db.placeConsent.clear())
+        } catch {
+          db?.close()
+          await recovery(root, false)
+          continue
+        }
+        db.close()
         if (!(await native.set(SETTINGS_STORAGE_KEY, resetDocument(newResetId()), { reset: true })))
           await recovery(root, false)
-      }
+      } else db?.close()
     }
   }
   warning?.dispose()

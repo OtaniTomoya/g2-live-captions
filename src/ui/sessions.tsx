@@ -808,7 +808,7 @@ export function SessionDetailPage({ id }: { id: string }) {
     >
       <ion-list inset={true}>
         <SessionTitle session={s} read={read} />
-        <SessionPlace key={id} id={id} />
+        {s.endedAt !== null && <SessionPlace key={id} id={id} />}
         <RetentionNotice id={id} />
         {(s.post || !!s.postCalls) && (
           <ion-item>

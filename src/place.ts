@@ -62,9 +62,10 @@ async function area(locate: Locate, signal: AbortSignal) {
     signal.addEventListener('abort', finish, { once: true })
   })
   const start = Date.now()
+  const monotonic = performance.now()
   try {
     const value = await Promise.race([expired, locate()])
-    const elapsed = Date.now() - start
+    const elapsed = Math.max(Date.now() - start, performance.now() - monotonic)
     const fix = coordinates.safeParse(value).data
     if (fix && elapsed >= 0 && elapsed < placeTimeout)
       return { kind: 'area' as const, latitude: rounded(fix.latitude), longitude: rounded(fix.longitude) }

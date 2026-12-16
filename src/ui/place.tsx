@@ -2,7 +2,7 @@ import { liveQuery } from 'dexie'
 import { useLayoutEffect, useState } from 'preact/hooks'
 import { type AppDB, participantName } from '../db'
 import { configurePlaces, consent, editPlace, type Place } from '../place'
-import { evValue, Hint, WarnCard } from './common'
+import { evChecked, evValue, Hint, WarnCard } from './common'
 import { useEnv } from './env'
 
 function usePlaceData<T>(read: (db: AppDB) => Promise<T>, key: string) {
@@ -63,7 +63,7 @@ export function PlaceSettings() {
           clear
             ? '会話の場所を削除しました。'
             : action === 'enable'
-              ? '次の保存する会話から場所を記録します。'
+              ? '次に保存する会話から場所を記録します。'
               : '場所の自動記録を停止しました。',
         )
     } catch {
@@ -77,17 +77,29 @@ export function PlaceSettings() {
       {result === 'failed' && <Failed reload={reload} />}
       <ion-list inset={true}>
         <ion-item>
-          <ion-label class="ion-text-wrap">
-            会話の場所を自動記録<p>{result === 'failed' ? '状態不明' : enabled ? 'オン' : 'オフ'}</p>
-          </ion-label>
-          <ion-button
-            data-testid="place-switch"
-            slot="end"
-            disabled={busy}
-            onClick={() => change(enabled ? 'disable' : 'enable')}
-          >
-            {enabled ? 'オフにする' : 'オンにする'}
-          </ion-button>
+          {result === 'failed' ? (
+            <>
+              <ion-label class="ion-text-wrap">
+                会話の場所を自動記録<p>状態不明</p>
+              </ion-label>
+              <ion-button data-testid="place-stop" slot="end" disabled={busy} onClick={() => change('disable')}>
+                オフにする
+              </ion-button>
+            </>
+          ) : (
+            <ion-toggle
+              data-testid="place-switch"
+              checked={enabled}
+              disabled={busy}
+              onionChange={(e: Event) => {
+                const value = evChecked(e)
+                ;(e.currentTarget as HTMLIonToggleElement).checked = enabled
+                if (value !== enabled) void change(value ? 'enable' : 'disable')
+              }}
+            >
+              会話の場所を自動記録
+            </ion-toggle>
+          )}
         </ion-item>
         <ion-item button={true} disabled={busy} data-testid="clear-places" onClick={() => change('clear')}>
           <ion-label color="danger">すべての会話の場所を削除</ion-label>
@@ -128,7 +140,7 @@ export function SessionPlace({ id }: { id: string }) {
                 ? place.label
                 : place?.kind === 'unavailable'
                   ? '取得できませんでした。位置情報の許可を確認するか、場所を入力してください。'
-                  : '場所を入力'}
+                  : '記録なし（取得中に中断した場合を含む）・場所を入力'}
           </p>
         </ion-label>
       </ion-item>

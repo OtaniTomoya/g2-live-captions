@@ -1721,6 +1721,13 @@ describe('session export (SPEC §11, Q14)', () => {
       exit === 'erase' ? 0 : 1,
     )
   })
+  it('explains an unavailable fix and hides place editing on an unfinished row', async () => {
+    const h = await openDetail()
+    await h.db.places.add({ sessionId: 's1', version: 'v', kind: 'unavailable' })
+    await vi.waitFor(() => expect($('[data-testid=place-edit]').textContent).toContain('位置情報の許可'))
+    await h.db.sessions.update('s1', { endedAt: null })
+    await vi.waitFor(() => expect(top().querySelector('[data-testid=place-edit]')).toBeNull())
+  })
   it('discards an open place draft after bulk deletion', async () => {
     const h = await openDetail()
     await h.db.places.add({ sessionId: 's1', version: 'v', kind: 'label', label: '消す場所' })

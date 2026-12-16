@@ -1865,7 +1865,9 @@ describe('checkpoints and restore', () => {
   })
 
   it('a failed session row create fails the start: nothing opened, saveFailed shown, no unsaved recording', async () => {
-    const env = setup()
+    const locate = vi.fn(async () => null)
+    const env = setup({ deps: { locate } })
+    await configurePlaces(env.db, 'enable', () => true)
     vi.spyOn(env.db.sessions, 'add').mockRejectedValueOnce(new Error('QuotaExceededError'))
     const err = await done(env.c.startSession({ modeId: 'conversation', mic: 'phone' }).catch((e) => e))
     expect((err as Error).message).toBe(START_ERROR.save)
@@ -1874,6 +1876,7 @@ describe('checkpoints and restore', () => {
     expect(env.fb.audio.filter((a) => a.open)).toHaveLength(0)
     expect(env.fb.lensText()).toContain(STATUS_TEXT.saveFailed)
     expect(await env.db.sessions.count()).toBe(0)
+    expect(locate).not.toHaveBeenCalled()
     await startPhone(env) // the next start clears it and records normally
     expect(env.live()?.phase).toBe('live')
     expect(env.live()?.statusLine).not.toContain(STATUS_TEXT.saveFailed)
@@ -5029,7 +5032,7 @@ describe('session places (§35)', () => {
     ])
     expect(JSON.stringify(env.transport.calls)).not.toContain('-12.4')
   })
-  it.each(['pause', 'end', 'exit', 'disable', 'clear', 'timeout'] as const)(
+  it.each(['pause', 'end', 'exit', 'abnormal', 'disable', 'clear', 'timeout'] as const)(
     'ignores late fixes after %s',
     async (action) => {
       let release = () => {}
@@ -5047,6 +5050,7 @@ describe('session places (§35)', () => {
       expect(env.live()?.phase).toBe('live')
       if (action === 'pause') await done(env.c.pause())
       if (action === 'end') await done(env.c.end())
+      if (action === 'abnormal') env.fb.sys(OsEventTypeList.ABNORMAL_EXIT_EVENT)
       if (action === 'exit') env.c.suspendProcessing()
       if (action === 'clear' || action === 'disable') {
         await configurePlaces(env.db, action, () => true)
@@ -5086,4 +5090,15 @@ it('locates only after the first successful mic retry, even from glasses', async
   expect(locate).toHaveBeenCalledOnce()
   await done(env.c.setMic('phone'))
   expect(locate).toHaveBeenCalledOnce()
+})
+it('does not attempt location on unreadable consent and distinguishes that error', async () => {
+  const locate = vi.fn(async () => null)
+  const env = setup({ deps: { locate } })
+  vi.spyOn(env.db.placeConsent, 'get').mockRejectedValueOnce(new Error('storage'))
+  const error = vi.fn()
+  env.db.placeErrors.addEventListener('consent', error)
+  await startPhone(env)
+  await settle()
+  expect(locate).not.toHaveBeenCalled()
+  expect(error).toHaveBeenCalledOnce()
 })

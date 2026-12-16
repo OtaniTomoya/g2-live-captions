@@ -1363,3 +1363,51 @@ describe('places (§35)', () => {
     expect(await db.places.get('s')).toEqual({ sessionId: 's', kind: 'unavailable', version: expect.any(String) })
   })
 })
+it.each([-90, 90])('accepts latitude %s despite a wall clock reversal within the deadline', async (latitude) => {
+  await db.sessions.add(session('s', 0))
+  await configurePlaces(db, 'enable', () => true)
+  const generation = await consent(db)
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(50000)
+  try {
+    await capturePlace(
+      db,
+      's',
+      generation ?? '',
+      async () => {
+        clock.mockReturnValue(1000)
+        return { latitude, longitude: 0 }
+      },
+      new AbortController().signal,
+      () => true,
+    )
+    expect(await db.places.get('s')).toMatchObject({ latitude, longitude: 0 })
+  } finally {
+    clock.mockRestore()
+  }
+})
+
+it.each(['elapsed', 'sleep'])('discards expired locations before delayed timers run (%s)', async (kind) => {
+  await db.sessions.add(session('s', 0))
+  await configurePlaces(db, 'enable', () => true)
+  const generation = await consent(db)
+  const wall = vi.spyOn(Date, 'now').mockReturnValue(10000)
+  const elapsed = vi.spyOn(performance, 'now').mockReturnValue(10)
+  try {
+    await capturePlace(
+      db,
+      's',
+      generation ?? '',
+      async () => {
+        wall.mockReturnValue(kind === 'elapsed' ? 1 : 18000)
+        elapsed.mockReturnValue(kind === 'elapsed' ? 8010 : 10)
+        return { latitude: 0, longitude: 0 }
+      },
+      new AbortController().signal,
+      () => true,
+    )
+    expect((await db.places.get('s'))?.kind).toBe('unavailable')
+  } finally {
+    wall.mockRestore()
+    elapsed.mockRestore()
+  }
+})
