@@ -6482,10 +6482,11 @@ describe('regular live translation §39', () => {
     env.stt().emit({ type: 'final', text, language, speaker, startMs, endMs: Date.now() })
   }
   const shown = (env: Env) => env.fb.texts.filter((t) => t.id === CONTAINER_ID.strip).at(-1)?.content
-  it('translates held stable speech before a retry', async () => {
+  it.each(['retry', 'model change'])('translates held stable speech before a %s', async (action) => {
     const env = conversation()
     await startPhone(env)
-    Object.assign(env.stt(), {
+    const original = env.stt()
+    Object.assign(original, {
       takeFinal: vi.fn().mockReturnValueOnce({
         text: 'Good morning.',
         speaker: 'other',
@@ -6494,8 +6495,13 @@ describe('regular live translation §39', () => {
         endMs: Date.now(),
       }),
     })
-    await env.c.retryStt()
+    if (action === 'retry') await env.c.retryStt()
+    else {
+      const s = env.settings()
+      env.setSettings({ ...s, sttProviders: s.sttProviders.map((r) => ({ ...r, model: 'nova-3-general' })) })
+    }
     await settle()
+    if (action === 'model change') expect(env.stt()).not.toBe(original)
     expect(env.transport.calls.map((x) => x.use)).toEqual(['translate'])
   })
   it('translates only finals; long press controls the lens independently of calls and storage', async () => {
