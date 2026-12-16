@@ -291,7 +291,9 @@ export function mountApp(root: HTMLElement, deps: AppDeps): Env {
       overlays.toast(message, 'danger')
       return
     }
-    calendarClient(screens.store).stop()
+    const client = calendarClient(screens.store)
+    client.stop()
+    const removing = client.revocation
     let revocation: Promise<boolean> | undefined
     env = null
     nav.reset()
@@ -323,6 +325,7 @@ export function mountApp(root: HTMLElement, deps: AppDeps): Env {
       }
       c.clearPrivateData()
       deps.translate?.clearPrivateData()
+      revocation ??= removing
       if (revocation) showStartup(root, 'スマホ内のデータを削除しました。カレンダーの許可を解除しています…')
       const manual = revocation && !(await revocation)
       mount()

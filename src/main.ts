@@ -163,7 +163,8 @@ async function waitForLens(root: HTMLElement, ready: Promise<void>) {
 
 /** Never restore old data or resume a destructive operation silently after WebView eviction. */
 async function retryDeletion(root: HTMLElement, kv: KeyValueStore, db: AppDB): Promise<void> {
-  const prompt = 'すべてのデータの削除が途中で止まりました。削除を再試行すると会話や設定が消えます。元には戻せません。'
+  const prompt =
+    'すべてのデータの削除が途中で止まりました。削除を再試行すると会話や設定が消えます。元には戻せません。カレンダーを連携していた場合はGoogleアカウントで許可を取り消してください。'
   let message = prompt
   for (;;) {
     const pending = await withTimeout(db.deletion.get('all'))

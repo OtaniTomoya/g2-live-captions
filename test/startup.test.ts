@@ -719,6 +719,7 @@ it.each([true, false])(
     const task = boot(root)
     try {
       await shows('削除を再試行')
+      expect(root.textContent).toContain('Googleアカウントで許可を取り消し')
       await vi.waitFor(() => expect(fb.lensText()).toContain('削除未完了'))
       fb.gesture(OsEventTypeList.CLICK_EVENT)
       expect(fb.audio).toEqual([])

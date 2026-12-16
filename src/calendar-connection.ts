@@ -130,14 +130,14 @@ export class CalendarConnection {
     this.pending = undefined
     if (p && currentPair(p)) void post(p.origin, 'cancel', { code: p.code, verifier: p.verifier }).catch(() => {})
   }
-  async finish(value: string, signal: AbortSignal) {
+  async finish(value: string, signal: AbortSignal, committing: () => void) {
     this.check()
     const p = this.pending
     if (!p || !currentPair(p) || this.store.get().settings.calendar) throw new Error()
     const fields = { code: p.code, verifier: p.verifier, confirmation: confirmation.parse(value) }
     this.busy = true
     try {
-      await this.exchange(p.origin, null, fields, signal, p)
+      await this.exchange(p.origin, null, fields, signal, p, committing)
     } catch {
       this.cancel()
       throw new Error()
@@ -152,6 +152,7 @@ export class CalendarConnection {
     fields: Record<string, string>,
     signal: AbortSignal,
     pair?: Pairing,
+    committing?: () => void,
   ) {
     const started = clock()
     const active = AbortSignal.any([this.lifetime.signal, signal])
@@ -162,6 +163,7 @@ export class CalendarConnection {
     await this.store.update((s) => {
       if ((pair && (this.pending !== pair || !currentPair(pair))) || !current() || s.calendar !== previous || !fresh())
         throw new Error()
+      committing?.()
       return { ...s, calendar: record }
     })
     if (!current() || this.store.get().settings.calendar !== record || !fresh()) throw new Error()
@@ -189,7 +191,24 @@ export class CalendarConnection {
     this.access = undefined
     this.cancel()
   }
+  private removing: Promise<boolean> | undefined
+  get revocation() {
+    return this.removing
+  }
   async disconnect() {
+    this.check()
+    const operation = this.remove()
+    this.removing = operation.then(
+      (result) => result.revoked,
+      () => false,
+    )
+    try {
+      return await operation
+    } finally {
+      this.removing = undefined
+    }
+  }
+  private async remove() {
     this.check()
     let record = this.store.get().settings.calendar
     if (!record) throw new Error()

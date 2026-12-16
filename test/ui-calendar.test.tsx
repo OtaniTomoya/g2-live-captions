@@ -248,3 +248,61 @@ it('cancels a late exchange before erasing and refuses its old screen', async ()
   await expect(client.token()).rejects.toThrow()
   expect(send.mock.calls.at(-1)?.[0]).toBe(origin + '/cancel')
 })
+it.each([23, 25])('refuses a noncanonical %i character ciphertext', (size) => {
+  expect(
+    parseSettings(JSON.stringify({ ...configured(), calendar: { ...record, envelope: envelope.slice(0, 17 + size) } }))
+      .calendar,
+  ).toBeNull()
+})
+it('reports a committed pairing when navigation follows the start of the native write', async () => {
+  const h = await begin()
+  const gate = defer<boolean>()
+  const set = h.kv.set
+  const write = vi.spyOn(h.kv, 'set').mockImplementationOnce(async (k, v) => {
+    await gate.promise
+    return set(k, v)
+  })
+  send.mockResolvedValueOnce(response(token))
+  await input(field(), 'BBBBBBBB')
+  await click(submit())
+  await vi.waitFor(() => expect(write).toHaveBeenCalled())
+  h.env.nav.selectTab('home')
+  await settle()
+  gate.resolve(true)
+  await vi.waitFor(() => expect(h.overlays.toasts.at(-1)?.message).toContain('連携しました'))
+  h.env.nav.selectTab('settings')
+  await settle()
+  expect(top().textContent).not.toContain('連携を中止')
+  expect((await loadSettings(h.kv)).calendar).toMatchObject({ envelope })
+})
+it('uses the current exit lifetime for every new pairing', async () => {
+  const h = await page()
+  let exit = new AbortController()
+  Object.defineProperty(h.controller, 'historySignal', { get: () => exit.signal })
+  for (let i = 0; i < 2; i++) {
+    send.mockResolvedValueOnce(response(start())).mockResolvedValueOnce(response({ cancelled: true }))
+    await click(submit())
+    await vi.waitFor(() => expect(top().textContent).toContain(start().code))
+    exit.abort()
+    exit = new AbortController()
+    await settle()
+    expect(top().textContent).not.toContain(start().code)
+  }
+  expect(send.mock.calls.filter(([url]) => url === origin + '/cancel')).toHaveLength(2)
+})
+it('carries pending revocation failure through full deletion', async () => {
+  const h = await page(true)
+  const pending = defer<Response>()
+  send.mockReturnValueOnce(pending.promise)
+  await click($('[data-testid="calendar-remove"]'))
+  await vi.waitFor(() => expect(send).toHaveBeenCalledOnce())
+  h.env.nav.selectTab('home')
+  await settle()
+  const erased = h.env.deleteAll()
+  await settle()
+  pending.resolve(new Response('', { status: 400 }))
+  await erased
+  await settle()
+  expect(h.overlays.toasts.at(-1)?.message).toContain('許可を取り消し')
+  expect(send).toHaveBeenCalledOnce()
+})

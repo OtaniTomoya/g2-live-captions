@@ -17,6 +17,8 @@ export function CalendarPage() {
   const [busy, setBusy] = useState(false)
   const job = useRef<AbortController | null>(null)
   const submitting = useRef(false)
+  const committing = useRef(false)
+  const mounted = useRef(true)
   function cancel(message: string) {
     job.current?.abort()
     submitting.current = false
@@ -35,15 +37,16 @@ export function CalendarPage() {
     return false
   }
   useLayoutEffect(() => {
-    const exit = controller.historySignal
-    const stop = () => cancel('連携を中止しました。')
+    mounted.current = true
+    const stop = () => {
+      if (!committing.current) cancel('連携を中止しました。')
+    }
     const off = nav.subscribe(() => {
       if (nav.current() !== 'settings' && job.current) stop()
     })
-    exit?.addEventListener('abort', stop)
     return () => {
+      mounted.current = false
       off()
-      exit?.removeEventListener('abort', stop)
       if (job.current) stop()
     }
   }, [])
@@ -71,6 +74,14 @@ export function CalendarPage() {
       return
     if (job.current && (!pair || job.current.signal.aborted)) return
     const task = job.current ?? new AbortController()
+    if (!job.current) {
+      const stop = () => {
+        if (job.current === task && !committing.current) cancel('連携を中止しました。')
+      }
+      const exit = controller.historySignal
+      if (exit?.aborted) return
+      exit?.addEventListener('abort', stop, { once: true, signal: task.signal })
+    }
     submitting.current = true
     job.current = task
     setBusy(true)
@@ -89,20 +100,26 @@ export function CalendarPage() {
           return
         }
         if (task.signal.aborted || calendar.generation !== store.get().settings.calendar?.generation) return
+        committing.current = true
         say('解除しています…')
         const { revoked, cleared } = await client.disconnect()
         const result =
           '連携を解除しました。' +
           (revoked ? '' : manual) +
           (cleared ? '' : '端末の予定を消せませんでした。データを削除してください。')
-        if (task.signal.aborted && store.active()) overlays.toast(result)
+        if ((!mounted.current || nav.current() !== 'settings') && store.active()) overlays.toast(result)
         else say(result)
       } else if (pair) {
-        await client.finish(code, task.signal)
+        await client.finish(code, task.signal, () => {
+          committing.current = true
+          say('連携情報を保存しています。保存中は中止できません。')
+        })
         if (!task.signal.aborted) {
           setPair(undefined)
           type('')
           say('連携しました。')
+          if (store.active() && (!mounted.current || nav.current() !== 'settings'))
+            overlays.toast('カレンダーを連携しました。')
         }
       } else {
         const next = await client.begin(task.signal)
@@ -112,6 +129,8 @@ export function CalendarPage() {
         }
       }
     } catch {
+      if (committing.current && store.active())
+        overlays.toast((calendar ? '解除できませんでした。' : '連携情報を保存できませんでした。') + manual, 'danger')
       if (!task.signal.aborted)
         cancel(
           calendar
@@ -121,10 +140,14 @@ export function CalendarPage() {
               : '連携を開始できませんでした。通信環境と端末の時計を確認してください。',
         )
     } finally {
+      committing.current = false
       if (job.current === task) {
         submitting.current = false
         setBusy(false)
-        if (calendar || pair) job.current = null
+        if (calendar || pair) {
+          job.current = null
+          task.abort()
+        }
       }
     }
   }

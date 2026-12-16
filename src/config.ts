@@ -295,6 +295,16 @@ export const calendarEnvelope = z
   .string()
   .max(6000)
   .regex(/^[A-Za-z0-9+/]{16}\.[A-Za-z0-9+/]{23,}={0,2}$/)
+  .refine((value) => {
+    if (value.length > 6000) return false
+    try {
+      const ciphertext = value.slice(17)
+      const bytes = atob(ciphertext)
+      return bytes.length >= 17 && btoa(bytes) === ciphertext
+    } catch {
+      return false
+    }
+  })
 const calendarRecord = z
   .strictObject({
     origin: z
