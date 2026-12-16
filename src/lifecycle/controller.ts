@@ -895,6 +895,7 @@ export class LifecycleController implements AppController {
       readingId: this.reader?.sessionId ?? null,
       weatherRequest: this.weatherRequest,
       displayFailed: this.renderer.hasFailedWrites,
+      selfCheckStopping: !!this.check?.cancelled,
       lastSavedId: this.lastSavedId,
       aiLocked: !!this.run || !!this.finalizing,
       live: this.liveState(status, limited),
@@ -3408,7 +3409,7 @@ export class LifecycleController implements AppController {
       // Probe mic/STT close now, not after an open retry finishes (no audioControl(true) after 中止).
       this.checkStopProbe?.().catch(() => {})
     }
-    this.state = { ...this.state, selfCheck: null }
+    this.state = { ...this.state, selfCheck: null, selfCheckStopping: !!this.check }
     for (const fn of [...this.listeners]) fn()
   }
 

@@ -1,5 +1,7 @@
-import { useEffect, useState } from 'preact/hooks'
+import { liveQuery } from 'dexie'
+import { useEffect, useLayoutEffect, useState } from 'preact/hooks'
 import { conversationSetupMessages, conversationUse, type MicSource } from '../config'
+import { suggestedMode, suggestedPreset } from '../mode-suggestion'
 import {
   allModes,
   CAPTIONS_ONLY,
@@ -333,7 +335,53 @@ export function ResumeCard({ live }: { live: LiveSession }) {
   )
 }
 
+function ModeSuggestion({ id, close }: { id: string; close: () => void }) {
+  const env = useEnv()
+  const { modes, settings } = useData()
+  const { translate } = env
+  const [translating, setTranslating] = useState(false)
+  useLayoutEffect(() => {
+    if (!translate) return
+    const sync = () => {
+      const state = translate.getTranslateState()
+      setTranslating(state.running || state.busy || state.closeError)
+    }
+    sync()
+    return translate.subscribe(sync)
+  }, [translate])
+  const [candidate, setCandidate] = useState<string>()
+  const db = env.store.db
+  useEffect(() => {
+    const sub = liveQuery(() => suggestedMode(db, id)).subscribe({
+      next: (value) => setCandidate(value),
+      error: () => setCandidate(undefined),
+    })
+    return () => sub.unsubscribe()
+  }, [db, id])
+  const fit = suggestedPreset(candidate, modes)
+  if (translating || !fit || fit.id === settings.activeModeId) return null
+  const mode = modes.find((m) => m.id === fit.id)
+  if (!mode) return null
+  return (
+    <ion-list inset={true} data-testid="mode-suggestion">
+      <ion-item>
+        <ion-label class="ion-text-wrap">
+          <h2>次回は「{mode.name}」がおすすめです</h2>
+          <p>{fit.reason}</p>
+        </ion-label>
+      </ion-item>
+      <ion-button fill="clear" data-testid="preview-mode" onClick={() => openStartSheet(env, mode.id)}>
+        「{mode.name}」の開始画面を開く
+      </ion-button>
+      <ion-button fill="clear" onClick={close}>
+        提案を閉じる
+      </ion-button>
+    </ion-list>
+  )
+}
+
 export function HomePage() {
+  const [dismissedMode, dismissMode] = useState<string>()
   const [dismissed, dismiss] = useState<string>()
   const { sessions } = useData()
   const env = useEnv()
@@ -383,6 +431,17 @@ export function HomePage() {
           </ion-button>
         </ion-list>
       )}
+      {!busy &&
+        saved &&
+        dismissedMode !== saved &&
+        state.selfCheck?.done !== false &&
+        !state.selfCheckStopping &&
+        !state.micCloseError &&
+        !settings.privateMode &&
+        settings.display.showSupport &&
+        sessions?.some((s) => s.id === saved) && (
+          <ModeSuggestion key={saved} id={saved} close={() => dismissMode(saved)} />
+        )}
       {showUpdate ? (
         <div class="update-note" data-testid="update-note">
           <span>バージョン {env.version} に更新しました</span>
