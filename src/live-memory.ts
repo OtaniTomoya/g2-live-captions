@@ -64,6 +64,8 @@ export async function liveMemory(
 ) {
   const score = relevant(question)
   const best: { turns: RecordHit[]; rank: number; at: number; nextId: number | undefined }[] = []
+  const unsafe = (text: string) =>
+    containsCredential(text, settings) || containsCredential(text.replace(/\s*[\r\n\u2028\u2029]\s*/gu, ''), settings)
   let omitted = false
   function add(hit: RecordHit) {
     if (!hit.rank) return
@@ -91,16 +93,17 @@ export async function liveMemory(
           passage: p,
         })
       if (
-        turns.length === 1 &&
-        best.some((group) =>
-          group.turns.some(
-            (h) =>
-              h.passage?.kind === 'speech' &&
-              h.passage.source.id === p.source.id &&
-              h.passage.ids.some((id) => p.ids.includes(id) || p.beforeId === id) &&
-              h.text === hit.text &&
-              h.kind === hit.kind,
-          ),
+        best.some(
+          (group) =>
+            group.nextId === f?.speechId &&
+            group.turns.some(
+              (h) =>
+                h.passage?.kind === 'speech' &&
+                h.passage.source.id === p.source.id &&
+                h.passage.ids.some((id) => p.ids.includes(id) || p.beforeId === id) &&
+                h.text === hit.text &&
+                h.kind === hit.kind,
+            ),
         )
       )
         return
@@ -109,8 +112,16 @@ export async function liveMemory(
     if (
       turns.length > 3 ||
       Array.from(text).length > 1200 ||
-      turns.some((t) => containsCredential(t.text, settings)) ||
-      containsCredential(text.replace(/\s*[\r\n\u2028\u2029]\s*/gu, ''), settings)
+      turns.some(
+        (t, i) =>
+          unsafe(t.text) ||
+          unsafe(
+            turns
+              .slice(i)
+              .map((turn) => turn.text)
+              .join(''),
+          ),
+      )
     ) {
       omitted = true
       return

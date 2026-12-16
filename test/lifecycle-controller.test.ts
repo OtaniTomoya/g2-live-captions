@@ -8383,6 +8383,26 @@ describe('§59 retained records', () => {
       expect(await result.valid?.()).toBe(false)
     },
   )
+  it.each(['split', 'overlap'])('§59 protects each reply and retains the first speaker: %s', async (why) => {
+    const env = setup()
+    await startPhone(env, 'nosave')
+    await env.db.sessions.add({ ...session('mixed'), endedAt: 10 })
+    const put = (at: number, text: string, speaker: 'other' | 'self') =>
+      env.db.segments.add({ sessionId: 'mixed', at, text, speaker })
+    await put(1, '青葉の納期は木曜X', 'self')
+    await put(2, why === 'split' ? ['sk', '1234'].join('-') : '青葉の納期は火曜', 'other')
+    await put(3, why === 'split' ? '56789abc 青葉の納期は火曜' : '青葉の納期は水曜', 'other')
+    await put(4, 'いいえ、金曜です', 'self')
+    env.transport.replies.push('{"points":[]}')
+    await done(ask(env))
+    if (why === 'split') expect(env.transport.calls).toHaveLength(0)
+    else
+      expect(JSON.parse(env.transport.calls[0]!.user).speech).toMatchObject([
+        { turn: 1, text: '青葉の納期は木曜X' },
+        { turn: 2, replyTo: 1, text: '青葉の納期は火曜\n青葉の納期は水曜' },
+        { turn: 3, replyTo: 2, text: 'いいえ、金曜です' },
+      ])
+  })
   it.each(['safe', 'long', 'secret', 'slots'])(
     'keeps related corrections together across overlapping matches: %s',
     async (why) => {
