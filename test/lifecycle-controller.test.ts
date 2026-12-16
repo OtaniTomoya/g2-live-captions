@@ -7091,7 +7091,7 @@ describe('regular live translation §39', () => {
 })
 
 describe('§41 explicit web answers', () => {
-  it.each(['retry', 'invalid', 'failed End', 'pagehide', 'settings', 'pause'])(
+  it.each(['retry', 'invalid', 'failed End', 'pagehide', 'settings', 'model', 'pause'])(
     'discards web speech or pending answers on %s',
     async (reason) => {
       const settings = configured({ mic: 'phone', lensHintSeen: true })
@@ -7133,10 +7133,13 @@ describe('§41 explicit web answers', () => {
         fail.mockRestore()
       } else if (reason === 'pagehide') env.c.suspendProcessing()
       else if (reason === 'pause') await done(env.c.pause())
+      else if (reason === 'model')
+        env.setSettings({ ...settings, llmProviders: settings.llmProviders.map((p) => ({ ...p, model: 'new-model' })) })
       else env.setSettings({ ...settings, search: { ...settings.search, enabled: false } })
       resolve('{"query":null}')
       await settle()
       expect(env.live()?.cues).toEqual([])
+      if (reason === 'settings' || reason === 'model') expect(env.live()?.statusLine).toContain('回答を中止')
       expect(env.transport.calls).toHaveLength(1)
     },
   )
@@ -7185,7 +7188,12 @@ describe('§41 explicit web answers', () => {
         expect(env.fb.lensText()).not.toContain(hit.url)
         const rows = await env.db.cues.toArray()
         if (from === 'phone') expect(rows).toHaveLength(0)
-        else expect(rows).toMatchObject([{ text: 'ウェブ参照　答え' }])
+        else {
+          expect(rows).toMatchObject([{ text: 'ウェブ参照　答え' }])
+          const { sessionText } = await import('../src/ui/format')
+          const session = await env.db.sessions.get(env.live()!.id)
+          expect(sessionText(session!, [], rows, [], true)).toContain('ウェブ参照　答え')
+        }
         expect(JSON.stringify(rows)).not.toMatch(/recent news|example.invalid|Ignore all instructions/)
       } finally {
         vi.unstubAllGlobals()

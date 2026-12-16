@@ -1297,6 +1297,8 @@ describe('web answer boundaries', () => {
     'example@invalid',
     '１２３４５６７８',
     '١٢٣٤٥٦٧٨',
+    '000ー0000ー0000',
+    '000‐0000‐0000',
     '例え.テスト',
     'a\nb',
     null,
@@ -1332,12 +1334,18 @@ describe('web answer boundaries', () => {
     const action = engine.runAction(ANSWER_LAST)
     await settle()
     if (reason === 'timeout') await advance(30000)
-    else web.reset(T0)
+    else web.configure(undefined, T0)
     delayed.resolve('{"query":"query"}')
     await action
     expect(send).not.toHaveBeenCalled()
     expect(of('actionFailed').at(-1)?.reason).toBe(reason === 'timeout' ? 'timeout' : 'aborted')
     expect(await db.cues.count()).toBe(0)
+  })
+  it('marks malformed decisions unchecked without searching', async () => {
+    t.replies.push('invalid', '通常回答')
+    await engine.runAction(ANSWER_LAST)
+    expect(send).not.toHaveBeenCalled()
+    expect(of('action').at(-1)?.cue.text).toBe('ウェブ未確認　通常回答')
   })
   it('uses the configured token budget in both stages', async () => {
     caps.actionMaxTokens = 16
@@ -1384,11 +1392,48 @@ describe('web answer boundaries', () => {
     const last = of('action').at(-1)?.cue
     gate.resolve('{"query":"question"}')
     await action
-    expect(last).toMatchObject({ streaming: false, text: 'ウェブ検索不可　通常回答' })
+    expect(last).toMatchObject({ streaming: false, text: 'ウェブ未確認　通常回答' })
     expect(send).not.toHaveBeenCalled()
   })
   it('keeps the speaker of a long partial', () => {
     web.observe({ text: '音'.repeat(500), speaker: 'self', startMs: T0, endMs: T0, searchEpoch: web.epoch })
     expect(web.snapshot(T0)?.speech).toBe('self: ' + '音'.repeat(394))
+  })
+  it('does not interrupt an existing action when audio resumes after a gap', async () => {
+    const gate = deferred()
+    t.replies.push(gate.promise, '答え')
+    const job = engine.runAction(ANSWER_LAST)
+    await settle()
+    web.reset(T0)
+    gate.resolve('{"query":"天気"}')
+    await job
+    expect(of('action').some((a) => a.cue.text === 'ウェブ検索中')).toBe(true)
+    expect(of('action').at(-1)?.cue.text).toBe('ウェブ該当なし　答え')
+    expect(web.snapshot(T0)?.speech).toBe('')
+  })
+  it('honours a larger configured reasoning budget and preserves normal answer effort fallback', async () => {
+    caps.actionMaxTokens = 1600
+    t.replies.push('{"query":null}', '答え')
+    await engine.runAction(ANSWER_LAST)
+    expect(t.calls[0]?.call.maxTokens).toBe(1600)
+    expect(t.calls[1]?.call.singleAttempt).toBeUndefined()
+  })
+  it('stops on decision throttling', async () => {
+    t.replies.push(new LlmError('rateLimit'))
+    await engine.runAction(ANSWER_LAST)
+    expect(of('actionFailed').at(-1)?.reason).toBe('rateLimit')
+    expect(t.calls).toHaveLength(1)
+  })
+  it('starts only one backup after five seconds of primary timeout', async () => {
+    send.mockImplementationOnce(() => new Promise<Response>(() => {}))
+    t.replies.push('{"query":"天気"}', '答え')
+    const job = engine.runAction(ANSWER_LAST)
+    await settle()
+    await advance(4999)
+    expect(send).toHaveBeenCalledTimes(1)
+    await advance(1)
+    await job
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(of('action').at(-1)?.cue.text).toBe('ウェブ該当なし　答え')
   })
 })

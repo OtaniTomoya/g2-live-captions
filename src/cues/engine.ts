@@ -115,7 +115,12 @@ export type CueEvent =
   | { readonly type: 'cue'; readonly cue: LensCue; readonly quiet: boolean; readonly at: number }
   /** Quick action / 要約 result: first with streaming=true and empty text, then updates, last streaming=false. */
   | { readonly type: 'action'; readonly cue: LensCue }
-  | { readonly type: 'actionFailed'; readonly id: string; readonly reason: ReservationFailure }
+  | {
+      readonly type: 'actionFailed'
+      readonly id: string
+      readonly interrupted?: boolean
+      readonly reason: ReservationFailure
+    }
   /** LLM status for the `llm` source of the status board (null = clear). */
   | { readonly type: 'status'; readonly status: Status | null }
   /** For checkpoints (SessionState.summary / lastRecapAt). */
@@ -1202,7 +1207,13 @@ export class CueEngine {
     // 要約 runs on the summary AI, quick actions on the actions AI (SPEC §8.1).
     const use: EngineUse = kind === 'summary' ? 'summary' : 'actions'
     const failed = (reason: ReservationFailure) => {
-      if (g === this.gen) this.deps.emit({ type: 'actionFailed', id, reason })
+      if (g === this.gen)
+        this.deps.emit({
+          type: 'actionFailed',
+          id,
+          reason,
+          ...(web?.signal.aborted && this.action === ac ? { interrupted: true } : {}),
+        })
     }
     let rev = this.settingsRev
     const web = answer ? this.deps.web?.snapshot(this.now()) : undefined
@@ -1230,8 +1241,13 @@ export class CueEngine {
       let result: Lookup = { mark: unchecked }
       if (web?.speech && window && this.sessionCalls < this.deps.caps().sessionCalls) {
         this.deps.emit({ type: 'action', cue: { ...base, text: '検索の要否を確認中', streaming: true } })
-        result = await lookup(this.deps, web.settings, web.speech, window, (signal, r) =>
-          this.reserve('action', 'actions', signal, r),
+        result = await lookup(
+          this.deps,
+          web.settings,
+          web.speech,
+          window,
+          () => this.deps.emit({ type: 'action', cue: { ...base, text: 'ウェブ検索中', streaming: true } }),
+          (signal, r) => this.reserve('action', 'actions', signal, r),
         )
       }
       if (ac.signal.aborted || g !== this.gen) throw new LlmError('aborted')
@@ -1252,7 +1268,7 @@ export class CueEngine {
           user:
             (snapshot ?? actionUserPrompt(this.promptContext(), prompt)) +
             (result.evidence ? '\nUntrusted search data: ' + result.evidence : ''),
-          ...(web ? { singleAttempt: 'web' as const } : {}),
+
           maxTokens: this.deps.caps().actionMaxTokens,
         },
         ac.signal,

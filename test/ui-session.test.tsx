@@ -129,6 +129,21 @@ describe('format', () => {
 })
 
 describe('ホーム and Start sheet', () => {
+  it('limits the search notice to modes offering the default answer action', async () => {
+    const settings = configured({ activeModeId: 'conversation' })
+    const { applyEndpointEdit } = await import('../src/config')
+    const { TAVILY } = await import('../src/providers')
+    settings.search = {
+      ...settings.search,
+      enabled: true,
+      tavily: applyEndpointEdit(settings.search.tavily, TAVILY, 'fixture-only'),
+    }
+    await harness(settings)
+    await click($('[data-testid="home-start"]'))
+    expect(top().textContent).toContain('ウェブ検索')
+    await ion($('[data-testid="start-modes"]'), 'ionChange', { value: 'captions-only' })
+    expect(top().textContent).not.toContain('ウェブ検索')
+  })
   it('locks the start sheet choices while starting and unlocks them after a page failure', async () => {
     const h = await harness(configured({ mic: 'phone' }))
     let fail!: () => void

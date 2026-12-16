@@ -1830,6 +1830,8 @@ export class LifecycleController implements AppController {
         const id = run.cueIds.get(e.id)
         if (id !== undefined) run.cues = run.cues.filter((x) => x.id !== id)
         this.lens.actionFailed(e.id)
+        if (e.interrupted && run.phase === 'live' && !this.processingLifetime.signal.aborted)
+          this.showBriefStatus('settings', '回答を中止 設定変更')
         break
       }
       case 'status':
