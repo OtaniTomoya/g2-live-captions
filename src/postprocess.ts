@@ -97,11 +97,16 @@ async function processOwned(opts: Options, id: string, signal: AbortSignal) {
     return
   }
   const valid = () => !signal.aborted && destination.summaryDestination() === target
+  let reserved = false
   let mismatch = false
   const verify = async () => {
-    const ok = valid() && (await destination.verifyDestination(target)) && valid()
-    if (!ok && !signal.aborted) mismatch = true
-    return ok
+    try {
+      if (valid() && (await destination.verifyDestination(target)) && valid()) return true
+    } catch (error) {
+      if (!reserved) throw error
+    }
+    mismatch = true
+    return false
   }
   for (let attempt = job.attempts; attempt < 3; attempt++) {
     if (signal.aborted) return
@@ -141,7 +146,10 @@ async function processOwned(opts: Options, id: string, signal: AbortSignal) {
           style: choice.style,
         },
         signal,
-        refresh,
+        () => {
+          reserved = true
+          refresh()
+        },
       )
       if (!result.ok) await stop(!signal.aborted && (mismatch || !valid()) ? changed : result.message)
       else refresh()
