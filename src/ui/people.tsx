@@ -74,6 +74,7 @@ function usePeople<T>(load: () => Promise<T>, limits?: ReadonlyMap<string, numbe
     document.addEventListener('visibilitychange', refresh)
     window.addEventListener('pagehide', stop)
     window.addEventListener('pageshow', refresh)
+    store.db.retentionChanges.addEventListener('released', refresh)
     store.db.retentionChanges.addEventListener('failed', fail)
     start(!!limits?.size)
     return () => {
@@ -82,6 +83,7 @@ function usePeople<T>(load: () => Promise<T>, limits?: ReadonlyMap<string, numbe
       document.removeEventListener('visibilitychange', refresh)
       window.removeEventListener('pagehide', stop)
       window.removeEventListener('pageshow', refresh)
+      store.db.retentionChanges.removeEventListener('released', refresh)
       store.db.retentionChanges.removeEventListener('failed', fail)
     }
   }, [store, attempt, limits])
@@ -101,12 +103,19 @@ function usePeople<T>(load: () => Promise<T>, limits?: ReadonlyMap<string, numbe
     ) : null
   return { notice, ...(data && data !== 'error' ? data : { value: undefined, signal: undefined }) }
 }
-type Entry = { id: string; title: string; detail: string; source?: string; choose?: (event: Event) => void }
+type Entry = {
+  aliases?: string[]
+  id: string
+  title: string
+  detail: string
+  source?: string
+  choose?: (event: Event) => void
+}
 function Results({ entries, category }: { entries: Entry[]; category: string }) {
   const [query, search] = useState('')
   const [count, show] = useState(30)
   const key = memoryKey(query)
-  const found = entries.filter((row) => memoryKey(row.title).includes(key))
+  const found = entries.filter((row) => (row.aliases ?? [row.title]).some((name) => memoryKey(name).includes(key)))
   return (
     <>
       <ion-list inset={true}>
@@ -169,6 +178,7 @@ function Names({
         const m = g[0]!
         return {
           id: JSON.stringify([m.sessionId, m.id]),
+          aliases: g.map((p) => p.name),
           title: [...new Set(g.map((p) => p.name))].join('・'),
           detail:
             (names.length ? '一致した名前　' + names.join('・') + '　' : '') + g.length + '件の会話　話者' + m.position,

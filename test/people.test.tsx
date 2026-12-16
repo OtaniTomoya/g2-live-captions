@@ -417,3 +417,40 @@ it('limits the first task page to 30 and lets the wearer search past it', async 
   expect(top().querySelectorAll('[data-testid=memory-row]')).toHaveLength(1)
   expect(top().textContent).toContain('資料0')
 })
+it.each(['expired', 'failure'])('rechecks memory after closing a held source: %s', async (kind) => {
+  const { db, h } = await fixture()
+  await db.places.put({ sessionId: 'a', kind: 'label', label: '保留中の場所', version: 'v' })
+  h.env.nav.selectTab('sessions')
+  await settle()
+  await click($('[data-testid=people-open]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('場所（1）'))
+  await ion($('[data-testid=memory-tabs]'), 'ionChange', { value: '場所' })
+  await click($('[data-testid=memory-row]'))
+  await vi.waitFor(() => expect([...db.retentionHolds.values()]).toContain('a'))
+  const now = Date.now()
+  if (kind === 'failure') vi.spyOn(db.retention, 'get').mockRejectedValue(new Error('unreadable'))
+  else
+    await db.retention.put({
+      id: 'local',
+      days: 30,
+      revision: crypto.randomUUID(),
+      checked: now,
+      pending: [{ id: 'a', end: 500, since: now - 8 * 86400000 }],
+    })
+  h.env.nav.pop()
+  await vi.waitFor(() => expect(top().textContent).toContain(kind === 'failure' ? '記録を読み込めません' : '場所（0）'))
+  expect(top().textContent).not.toContain('保留中の場所')
+})
+it('matches each alias separately without joining across the display separator', async () => {
+  const { h, db, a, b } = await fixture()
+  await changePerson(db, a, b[0]!, true, () => true)
+  await db.sessions.update('b', { participants: [{ id: b[0]!.id, name: '別名' }] })
+  h.env.nav.selectTab('sessions')
+  await settle()
+  await click($('[data-testid=people-open]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('別名・同名'))
+  await input($('[data-testid=memory-input]'), '別名・同名')
+  expect(top().querySelectorAll('[data-testid=person-row]')).toHaveLength(0)
+  await input($('[data-testid=memory-input]'), '別名')
+  expect(top().querySelectorAll('[data-testid=person-row]')).toHaveLength(1)
+})
