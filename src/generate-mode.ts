@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { containsCredential, type Settings } from './config'
+import { containsCredential, documentCredential, type Settings } from './config'
 import { type AppDB, hasVisibleText, type Receipt, takeDailyCall } from './db'
 import { LENS_TEXT } from './glasses/strings'
 import { sanitizeGlyphs } from './glasses/text'
@@ -76,7 +76,22 @@ function draft(raw: string, order: number, settings: Settings) {
 }
 type Result = { message: string; draft?: Mode }
 export type GenerateMode = (description: string, signal: AbortSignal) => Promise<Result>
-export async function generateMode(
+export const modeRecipe = {
+  schema: { name: 'mode_design', zod: wire },
+  system: instruction,
+  failure: 'モード案を読み取れませんでした。説明を変えてもう一度お試しください。',
+  parse: (raw: string, initial: Settings, modes: () => readonly Mode[]) =>
+    draft(raw, Math.max(-1, ...modes().map((m) => m.order)) + 1, initial),
+}
+export type Recipe<T> = {
+  unavailable?: (input: string) => boolean
+  schema: { name: string; zod: z.ZodType }
+  system: string
+  failure: string
+  parse: (raw: string, initial: Settings, modes: () => readonly Mode[]) => T
+}
+export async function generateDraft<T>(
+  recipe: Recipe<T>,
   d: {
     db: AppDB
     getSettings: () => Settings
@@ -87,12 +102,14 @@ export async function generateMode(
   },
   description: string,
   parent: AbortSignal,
-): Promise<Result> {
+): Promise<{ message: string; draft?: T }> {
   const initial = d.getSettings()
   if (!initial.display.showSupport) return { message: '設定で会話サポートをオンにしてください。' }
   const parsed = shortInstruction.safeParse(description)
   if (!parsed.success) return { message: '説明は改行や制御文字を含めず、1〜500文字で入力してください。' }
-  if (containsCredential(description, initial)) return { message: 'キーや認証情報と思われる部分を取り除いてください。' }
+  if (documentCredential(description, initial)) return { message: 'キーや認証情報と思われる部分を取り除いてください。' }
+  if (recipe.unavailable?.(parsed.data))
+    return { message: '専用画面で変更する項目や複数の候補が含まれています。希望する変更を絞ってください。' }
   const timeout = AbortSignal.timeout(90000)
   const signal = AbortSignal.any([parent, timeout])
   const valid = () => !signal.aborted && !d.savingAI?.() && d.getSettings() === initial
@@ -116,7 +133,7 @@ export async function generateMode(
     )
     if (!slot.ok) return { message: LLM_FAILURE_MESSAGE.cap }
     check()
-    failure = 'モード案を読み取れませんでした。説明を変えてもう一度お試しください。'
+    failure = recipe.failure
     const raw = await abortable(
       d.transport.complete(
         {
@@ -125,9 +142,9 @@ export async function generateMode(
           singleAttempt: 'recap',
           maxTokens: 4096,
           receipt,
-          system: instruction,
+          system: recipe.system,
           user: JSON.stringify({ description: parsed.data }),
-          schema: { name: 'mode_design', zod: wire },
+          schema: recipe.schema,
           onHistoryEffortRejected: () => {
             rejected = true
           },
@@ -139,7 +156,7 @@ export async function generateMode(
     check()
     return {
       message: '案を確認してから保存してください。',
-      draft: draft(raw, Math.max(-1, ...d.getModes().map((m) => m.order)) + 1, initial),
+      draft: recipe.parse(raw, initial, d.getModes),
     }
   } catch (error) {
     return {

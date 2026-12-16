@@ -47,6 +47,7 @@ agents.
 - When a chunk is done (a usable build), open `dev` → `main`, get it reviewed the same way, merge.
 
 ## Repo map
+- §89 settings by sentence in src/settings-draft.ts and src/ui/settings-sentence.tsx. Shared §54 request in src/generate-mode.ts. Tests in test/settings-draft.test.ts, ui-settings and lifecycle-controller.
 - §88 chat correction in src/memory-correction.ts, src/ui/phone-chat.tsx and src/lifecycle/ask-tile.ts. Tests in test/memory-correction.test.ts, history and lifecycle-controller.
 - §87 memory import in src/memory-{extract,worker,merge,store,job}.ts and src/ui/memory-import.tsx, shared worker lifecycle in src/worker-job.ts. Tests in test/memory-*.test.ts(x).
 - §86 saved document questions in src/ui/library-question.tsx and src/library-{search,worker,rank,proof,call,sections}.ts. Tests in test/library-*.test.ts(x).
