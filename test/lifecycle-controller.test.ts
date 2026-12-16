@@ -5775,7 +5775,7 @@ describe('idle tools', () => {
       expect(a.c.getState().asking).toBe(false)
       expect(lastAudio(a)?.open).toBe(false)
     })
-    it.each(['https://example.invalid', 'これは⚠です', 'mailto:foo@localhost', 'tel:123456'])(
+    it.each(['https://example.invalid', 'これは⚠です', 'mailto:foo@localhost', 'tel:123456', 'https:127.0.0.1/path'])(
       '§63 refuses hidden question text %s',
       async (text) => {
         const a = await ask(text)
@@ -5819,24 +5819,27 @@ describe('idle tools', () => {
         vi.unstubAllGlobals()
       }
     })
-    it.each(['credential', 'length', 'url'])('rejects an unsafe answer (%s)', async (kind) => {
-      const a = await ask()
-      const key = a.settings().llmProviders[0]!.endpoint.apiKey
-      a.transport.replies.push(
-        kind === 'length'
-          ? '答'.repeat(4097)
-          : kind === 'url'
-            ? 'ftp://localhost/path'
-            : key.slice(0, 3) + '\u200B' + key.slice(3),
-      )
-      a.fb.gesture(tap)
-      await advance(800)
-      a.fb.gesture(tap)
-      await advance(800)
-      expect(a.transport.calls).toHaveLength(1)
-      expect(main(a)).toContain('表示できません')
-      expect(a.fb.texts.some((t) => t.content.includes(key))).toBe(false)
-    })
+    it.each(['credential', 'length', 'ftp://localhost/path', 'https:127.0.0.1/path'])(
+      'rejects an unsafe answer (%s)',
+      async (kind) => {
+        const a = await ask()
+        const key = a.settings().llmProviders[0]!.endpoint.apiKey
+        a.transport.replies.push(
+          kind === 'length'
+            ? '答'.repeat(4097)
+            : kind !== 'credential'
+              ? kind
+              : key.slice(0, 3) + '\u200B' + key.slice(3),
+        )
+        a.fb.gesture(tap)
+        await advance(800)
+        a.fb.gesture(tap)
+        await advance(800)
+        expect(a.transport.calls).toHaveLength(1)
+        expect(main(a)).toContain('表示できません')
+        expect(a.fb.texts.some((t) => t.content.includes(key))).toBe(false)
+      },
+    )
     it('refuses to send before instructions arrive but allows closing', async () => {
       const a = await ask()
       vi.spyOn(a.fb.bridge, 'rebuildPageContainer').mockResolvedValue(false)

@@ -24,7 +24,8 @@ interface Options {
   closed: () => void
 }
 
-const link = /[a-z][\w+.-]*:\/\/|(?:mailto|tel|sms|data|javascript|file):|www\.|\b[\w-]+\.(?!js\b)[a-z]{2,}\b/i
+const link =
+  /[a-z][\w+.-]*:\/\/|\b(?:https?|wss?|ftp|mailto|tel|sms|data|javascript|file|blob):|www\.|\b[\w-]+\.(?!js\b)[a-z]{2,}\b/i
 
 const hints = {
   listening: 'タップ 停止',
