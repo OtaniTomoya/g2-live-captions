@@ -434,6 +434,11 @@ ion-tab-button > .recording-dot {
 .answer-markdown :is(ul, ol) {
   padding-inline-start: 1.7em;
 }
+.answer-markdown hr {
+  height: 1px;
+  background: currentColor;
+  opacity: 0.5;
+}
 .answer-markdown blockquote {
   border-inline-start: 3px solid var(--ion-color-primary);
   padding-inline-start: 0.75em;

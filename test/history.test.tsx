@@ -738,3 +738,32 @@ it('§69 rechecks old history for formatted keys and shows large answers intact 
   expect(top().textContent).toContain(large)
   expect(top().querySelector('table,blockquote')).toBeNull()
 })
+
+it('§69 separates visible blocks and hides destinations even for empty labels', async () => {
+  const { db } = await enter('ask')
+  const rows = [
+    '- JavaScript\n- TypeScript\n- PostgreSQL\n- Python',
+    '| JavaScript | TypeScript |\n|---|---|\n| PostgreSQL | Python |',
+    '![](https://example.invalid/private)',
+    '[](https://example.invalid/path)',
+    '前\n\n---\n\n後',
+    '---',
+  ]
+  await db.chats.bulkAdd(
+    rows.map((text, i) => ({
+      question: '確認',
+      answer: { text },
+      at: Date.now() - i,
+      id: String(i),
+    })),
+  )
+  await click($('[data-testid=chat-open]'))
+  await click($('[data-testid=chat-history]'))
+  await vi.waitFor(() => expect(top().querySelectorAll('.answer-markdown')).toHaveLength(rows.length))
+  expect(top().querySelectorAll('.answer-markdown li')).toHaveLength(4)
+  expect(top().querySelector('.answer-markdown td')?.textContent).toBe('PostgreSQL')
+  expect(top().textContent).not.toContain('example.invalid')
+  expect(top().textContent).toContain('画像の説明なし')
+  expect(top().textContent).toContain('リンクの説明なし')
+  expect(top().querySelectorAll('.answer-markdown hr')).toHaveLength(2)
+})

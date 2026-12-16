@@ -71,7 +71,10 @@ function parse(source: string) {
           return t.checked ? '☑ ' : '☐ '
         case 'link':
         case 'image':
-          return element('span', sub(t.tokens))
+          return element(
+            'span',
+            t.text.trim() ? sub(t.tokens) : [t.type === 'link' ? '（リンクの説明なし）' : '（画像の説明なし）'],
+          )
         case 'strong':
         case 'em':
         case 'del':
@@ -104,7 +107,13 @@ function parse(source: string) {
   return walk(parser.lexer(source))
 }
 function plain(parts: Part[]): string {
-  return parts.map((p) => (typeof p === 'string' ? p : plain(p.children))).join('')
+  return parts
+    .map((p) => {
+      if (typeof p === 'string') return p
+      const content = plain(p.children)
+      return ['span', 'strong', 'em', 'del', 'code'].includes(p.tag) ? content : `\n${content}\n`
+    })
+    .join('')
 }
 export function answerParts(source: string, settings: Settings): Part[] | null {
   if (containsCredential(source, settings)) return null
@@ -116,5 +125,7 @@ export function answerParts(source: string, settings: Settings): Part[] | null {
   }
   const text = plain(parts)
   if (containsCredential(text, settings) || containsCredential(text.replace(/\p{Cf}/gu, ''), settings)) return null
-  return text.trim() ? parts : [source]
+  return text.trim() || parts.some((p) => typeof p !== 'string' && p.tag === 'hr')
+    ? parts
+    : ['（表示できる本文がありません）']
 }
