@@ -106,12 +106,20 @@ it('accepts ASCII lower case without folding unrelated letters into valid column
   expect(csv(body, 's1:ss1').count).toBe(495)
   for (const range of ['ſ1', 'ß1', 'ı1', 'ﬀ1']) expect(() => csv(body, range)).toThrow()
 })
-it.each(['NaN', 'INF', 'infinity', '∞', '\u200b=NOW()', '\u2800＃REF!', '\u200d＠SUM(A:A)'])(
-  'refuses a partial result for a non-finite value or hidden formula marker %#',
-  (value) => {
-    expect(() => csv('10\n' + value, 'A1:A2')).toThrow()
-  },
-)
+it.each([
+  '\u200b+NOW()',
+  '\u2800−SUM(A:A)',
+  '\u200b-Infinity',
+  'NaN',
+  'INF',
+  'infinity',
+  '∞',
+  '\u200b=NOW()',
+  '\u2800＃REF!',
+  '\u200d＠SUM(A:A)',
+])('refuses a partial result for a non-finite value or hidden formula marker %#', (value) => {
+  expect(() => csv('10\n' + value, 'A1:A2')).toThrow()
+})
 it('does not change numeric values by stripping interior invisible characters', () => {
   expect(() => csv('10\n1\u200b2', 'A1:A2')).toThrow()
   expect(csv('金額\n10\n備考\nInfinity Systems', 'A1:A4')).toMatchObject({ total: '10', count: 1, ignored: 3 })

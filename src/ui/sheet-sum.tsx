@@ -60,13 +60,16 @@ function SumForm({ body, title, excel, signal }: Props) {
     current.current = job
     show(undefined)
     setBusy(true)
-    const active = AbortSignal.any([signal, job.signal])
+    const active = job.signal
+    const stop = () => job.abort()
+    signal.addEventListener('abort', stop, { once: true })
     try {
       const reply = await calculate({ body, range, ...(sheet !== undefined && { sheet }) }, active)
       if (!active.aborted) show(reply)
     } catch {
       if (!active.aborted) show('failure')
     } finally {
+      signal.removeEventListener('abort', stop)
       if (current.current === job) {
         current.current = null
         setBusy(false)

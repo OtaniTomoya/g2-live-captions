@@ -77,7 +77,7 @@ export function sumRange({ body, range, sheet }: SumInput) {
             const visible = text.replace(/[\p{Default_Ignorable_Code_Point}\u2800]/gu, '').trim()
             if (/^[=＝@＠#＃]/.test(visible)) fail('formula')
             if (/^(?:NaN|Inf(?:inity)?|∞)$/i.test(visible)) fail('number')
-            if (/[\p{N}\p{Sc}%％]/u.test(text) || /^[+.-]/.test(text)) add(text)
+            if (/[\p{N}\p{Sc}%％]/u.test(text) || /^[+.-]/.test(visible)) add(text)
             else ignored++
           }
         }

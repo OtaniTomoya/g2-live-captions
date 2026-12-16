@@ -43,6 +43,7 @@ it.each(['edit', 'delete', 'pagehide', 'switch', 'sheet', 'late', 'stop', 'error
         ])
       await input(el('range'), 'B2:B3')
       expect(postMessage).not.toHaveBeenCalled()
+      if (why === 'csv') vi.stubGlobal('AbortSignal', { any: undefined })
       await click(el('run'))
       await vi.waitFor(() => expect(postMessage).toHaveBeenCalledOnce())
       expect(postMessage.mock.calls[0]?.[0]).toEqual({ body, range: 'B2:B3', ...(xlsx ? { sheet: '明細' } : {}) })
