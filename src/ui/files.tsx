@@ -3,8 +3,8 @@ import { type Folder, participantName } from '../db'
 import {
   changeFile,
   fileBody,
+  importOffice,
   importText,
-  importWord,
   type LocalFile,
   library,
   modeLibrary,
@@ -51,6 +51,7 @@ function Library({
     body: string
     pasted: boolean
     word?: boolean
+    kind?: 'xlsx'
     pdf?: boolean
     folder: Folder | null
   }>()
@@ -71,6 +72,7 @@ function Library({
     if (!signal || signal.aborted || pending.current || busy || draft) return
     pending.current = signal
     const pdf = /[.]pdf$/i.test(file.name)
+    const excel = /[.]xlsx$/i.test(file.name)
     const word = /[.]docx$/i.test(file.name)
     read(true)
     report('')
@@ -78,20 +80,23 @@ function Library({
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(15000)])
       const incoming = pdf
         ? { title: participantName.safeParse(file.name).data ?? '', body: await pdfText(file.slice(), deadline) }
-        : await (word ? importWord : importText)(file, deadline)
+        : await (word || excel ? importOffice : importText)(file, deadline)
       deadline.throwIfAborted()
       if (signal.aborted || !store.active()) return
       const message = textProblem(incoming.body)
       if (message) report(message)
-      else set({ ...incoming, word, pdf, pasted: pdf, folder: current ?? null })
+      else
+        set({ ...incoming, ...(excel && { kind: 'xlsx' as const }), word, pdf, pasted: pdf, folder: current ?? null })
     } catch {
       if (!signal.aborted)
         report(
           pdf
             ? 'PDFを読み込めません。文字を含むパスワードなしのPDF（16 MiB、300ページ以内）を選んでください。本文は1 MiBまでです。時間がかかる場合は分割してください。'
-            : word
-              ? 'Word資料を読み込めません。パスワードやマクロのない16 MiB以下の.docxを選んでください。本文は1 MiBまでです。'
-              : '読み込めません。UTF-8のテキスト、Markdown、CSVで1 MiB以下のファイルを選んでください。',
+            : excel
+              ? 'Excel資料を読み込めません。パスワードやマクロのない16 MiB以下の.xlsxを選んでください。シートは64枚、セルは5万件、本文は1 MiBまでです。大きな表は分割してください。'
+              : word
+                ? 'Word資料を読み込めません。パスワードやマクロのない16 MiB以下の.docxを選んでください。本文は1 MiBまでです。'
+                : '読み込めません。UTF-8のテキスト、Markdown、CSVで1 MiB以下のファイルを選んでください。',
         )
     } finally {
       pending.current = undefined
@@ -104,7 +109,7 @@ function Library({
     signal,
     !!pending.current || !!draft,
     pick,
-    '.txt,.md,.markdown,.csv,.docx,.pdf',
+    '.txt,.md,.markdown,.csv,.docx,.pdf,.xlsx',
   )
   if (!data || !signal) return <>{control}</>
   const { items, folders } = data
@@ -140,6 +145,11 @@ function Library({
         {draft.pdf && (
           <Hint>
             PDFの非表示の文字も含まれる場合があり、読み順が原本と異なることがあります。画像の文字は認識しません。保存前に本文を確認し、不要な箇所を削除してください。
+          </Hint>
+        )}
+        {draft.kind === 'xlsx' && (
+          <Hint>
+            非表示のシート・行・列を除き、セル番地と保存値を取り込みます。数式は計算せず「数式」と表示します。日付や割合が数値になり、書式で隠した値が含まれることがあります。保存前に本文を確認してください。
           </Hint>
         )}
         {draft.word && (
@@ -202,8 +212,8 @@ function Library({
     <>
       {control}
       <Hint>
-        UTF-8のテキスト（.txt）、Markdown（.md、.markdown）、CSVは1件1 MiBまで、Word（.docx）とPDF（300ページ以内）は16
-        MiBまで取り込めます。取り出した本文は1
+        UTF-8のテキスト（.txt）、Markdown（.md、.markdown）、CSVは1件1
+        MiBまで、Word（.docx）、Excel（.xlsx）、PDF（300ページ以内）は16 MiBまで取り込めます。取り出した本文は1
         MiBまでです。本文は文字のまま端末に保存します。モードで利用を許可すると、会話中に資料名と抜粋をAIに送ります。プライベートモードや会話の保存期間とは別に残り、全データ削除で消えます。
       </Hint>
       <ion-list inset={true}>

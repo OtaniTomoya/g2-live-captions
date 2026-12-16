@@ -33,13 +33,13 @@ export function fileBody(db: AppDB, id: string) {
     if (!file) return null
     const data = await db.fileBodies.get(id)
     if (!data) throw new Error()
-    return { file, body: data.body }
+    return { file, body: data.body, ...(data.kind === 'xlsx' && { kind: data.kind }) }
   })
 }
 export function changeFile(
   db: AppDB,
   generation: string,
-  change: LocalFile | { title: string; body: string; folder?: Folder | null },
+  change: LocalFile | { title: string; body: string; kind?: 'xlsx'; folder?: Folder | null },
   active: () => boolean,
 ): Promise<Result> {
   return db.transaction(
@@ -66,7 +66,7 @@ export function changeFile(
           createdAt: Date.now(),
           bytes: new TextEncoder().encode(change.body).length,
         })
-        await db.fileBodies.add({ id, body: change.body })
+        await db.fileBodies.add({ id, body: change.body, ...(change.kind === 'xlsx' && { kind: change.kind }) })
       }
       if (!active()) throw new TaskExpired()
       return 'saved'
@@ -185,10 +185,13 @@ export function changeFileFolder(
   )
 }
 
-export async function importWord(file: File, signal: AbortSignal) {
+export async function importOffice(file: File, signal: AbortSignal) {
   signal.throwIfAborted()
-  if (!file.size || file.size > 16 * fileLimit || !/[.]docx$/i.test(file.name)) throw new Error()
-  const worker = new Worker(new URL('./word-worker.ts', import.meta.url), { type: 'module' })
+  const excel = /[.]xlsx$/i.test(file.name)
+  if (!file.size || file.size > 16 * fileLimit || (!excel && !/[.]docx$/i.test(file.name))) throw new Error()
+  const worker = excel
+    ? new Worker(new URL('./excel-worker.ts', import.meta.url), { type: 'module' })
+    : new Worker(new URL('./word-worker.ts', import.meta.url), { type: 'module' })
   try {
     const body = await abortable(
       new Promise<string>((resolve, reject) => {

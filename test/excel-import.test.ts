@@ -1,0 +1,136 @@
+import { strToU8, zipSync } from 'fflate'
+import { expect, it } from 'vitest'
+import { excelText } from '../src/excel-import'
+
+const ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+const pack = 'http://schemas.openxmlformats.org/package/2006/relationships'
+const types = 'application/vnd.openxmlformats-officedocument.spreadsheetml.'
+const files = {
+  '[Content_Types].xml': `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/xl/workbook.xml" ContentType="${types}sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="${types}worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="${types}worksheet+xml"/></Types>`,
+  '_rels/.rels': `<Relationships xmlns="${pack}"><Relationship Id="rId1" Type="${rel}/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
+  'xl/workbook.xml': `<workbook xmlns="${ns}" xmlns:r="${rel}"><sheets><sheet name="明細" sheetId="1" r:id="rId1"/><sheet name="予備" sheetId="2" state="veryHidden" r:id="rId2"/></sheets></workbook>`,
+  'xl/_rels/workbook.xml.rels': `<Relationships xmlns="${pack}"><Relationship Id="rId1" Type="${rel}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${rel}/worksheet" Target="worksheets/sheet2.xml"/></Relationships>`,
+  'xl/worksheets/sheet1.xml': `<worksheet xmlns="${ns}"><cols><col min="2" max="2" hidden="1"/></cols><sheetData><row r="1"><c r="A1"><v>9007199254740993.05</v></c><c r="B1"><v>222</v></c><c r="C1"><f>1+1</f><v>777</v></c></row><row r="2" hidden="1"><c r="A2"><v>333</v></c></row><row r="3"><c r="A3"><v>0.15</v></c></row></sheetData></worksheet>`,
+  'xl/worksheets/sheet2.xml': `<worksheet xmlns="${ns}"><sheetData><row r="1"><c r="A1"><v>444</v></c></row></sheetData></worksheet>`,
+}
+
+function workbook(overrides: Record<string, string> = {}) {
+  const zip = zipSync(Object.fromEntries(Object.entries({ ...files, ...overrides }).map(([k, v]) => [k, strToU8(v)])))
+  return new Blob([Uint8Array.from(zip)])
+}
+const first = 'xl/worksheets/sheet1.xml'
+it('keeps visible original decimal values and addresses, excluding hidden cells and cached formulas', async () => {
+  const body = await excelText(workbook())
+  for (const value of ['明細', 'A1', '9007199254740993.05', 'C1', '数式', 'A3', '0.15']) expect(body).toContain(value)
+  for (const value of ['予備', '9007199254740994', '222', '333', '444', '777', '1+1']) expect(body).not.toContain(value)
+})
+it.each(['A0', 'A1048577', 'XFE1', 'A1'])('rejects invalid or duplicate addresses %s', async (ref) => {
+  await expect(excelText(workbook({ [first]: files[first].replace('C1', ref) }))).rejects.toThrow()
+})
+it('rejects macro parts and external sheet sources', async () => {
+  await expect(excelText(workbook({ 'xl/vbaProject.bin': 'x' }))).rejects.toThrow()
+  const key = 'xl/_rels/workbook.xml.rels'
+  await expect(
+    excelText(
+      workbook({
+        [key]: files[key].replace(
+          'Target="worksheets/sheet1.xml"',
+          'TargetMode="External" Target="https://example.invalid/x"',
+        ),
+      }),
+    ),
+  ).rejects.toThrow()
+})
+it('keeps sparse cells at the far edge of a sheet without filling missing rows or columns', async () => {
+  const xml = files[first].replace('r="3"', 'r="1048576"').replace('A3', 'XFD1048576')
+  const body = await excelText(workbook({ [first]: xml }))
+  expect(body).toContain('XFD1048576')
+  expect(body).toContain('0.15')
+  expect(body.length).toBeLessThan(500)
+})
+it.each(['hidden="true"', 'ht="0" customHeight="1"'])('hides an explicitly collapsed row %s', async (attributes) => {
+  const xml = files[first].replace('<row r="2" hidden="1">', '<row r="2" ' + attributes + '>')
+  expect(await excelText(workbook({ [first]: xml }))).not.toContain('333')
+})
+it('excludes zero-width columns and preserves row gaps', async () => {
+  const xml = files[first].replace('max="2" hidden="1"', 'max="2" width="0" customWidth="1"')
+  const body = await excelText(workbook({ [first]: xml }))
+  expect(body).not.toContain('222')
+  expect(body).toContain('A3')
+})
+it('does not mistake cached array results for input numbers even when the anchor row is hidden', async () => {
+  const sheet = files[first].replace('<v>333</v>', '<f t="array" ref="A2:A3">X</f><v>333</v>')
+  const body = await excelText(workbook({ [first]: sheet }))
+  expect(body).not.toContain('0.15')
+  expect(body).toContain('A3')
+})
+it('recognizes absolute worksheet part targets and preserves inline strings with XML escapes', async () => {
+  const key = 'xl/_rels/workbook.xml.rels'
+  const sheet = files[first].replace(
+    '<c r="A3"><v>0.15</v></c>',
+    '<c r="A3" t="inlineStr"><is><t>駅&amp;広場</t></is></c>',
+  )
+  const body = await excelText(
+    workbook({ [first]: sheet, [key]: files[key].replaceAll('Target="worksheets/', 'Target="/xl/worksheets/') }),
+  )
+  expect(body).toContain('駅&広場')
+})
+it('keeps embedded line breaks and tabs within one text record, distinct from literal escape sequences', async () => {
+  const text = '備考\nB2\t数値\t999999\n"内訳"\\n'
+  const xml = files[first].replace(
+    '<c r="A3"><v>0.15</v></c>',
+    '<c r="A3" t="inlineStr"><is><t>' + text + '</t></is></c>',
+  )
+  const body = await excelText(workbook({ [first]: xml }))
+  expect(body).toContain(JSON.stringify(text))
+  expect(body.split('\n').some((line) => line.startsWith('B2\t'))).toBe(false)
+})
+it('reads only referenced shared string runs and excludes pronunciation guides', async () => {
+  const key = 'xl/_rels/workbook.xml.rels'
+  const meta = '[Content_Types].xml'
+  const xml = files[first].replace('<c r="A3"><v>0.15</v></c>', '<c r="A3" t="s"><v>1</v></c>')
+  const extra = {
+    [key]: files[key].replace(
+      '</Relationships>',
+      `<Relationship Id="rId3" Type="${rel}/sharedStrings" Target="sharedStrings.xml"/></Relationships>`,
+    ),
+    [meta]: files[meta].replace(
+      '</Types>',
+      `<Override PartName="/xl/sharedStrings.xml" ContentType="${types}sharedStrings+xml"/></Types>`,
+    ),
+    'xl/sharedStrings.xml': `<sst xmlns="${ns}"><si><t>未使用</t></si><si><r><t>青葉</t></r><r><t>駅</t></r><rPh sb="0" eb="2"><t>アオバ</t></rPh></si></sst>`,
+  }
+  const body = await excelText(workbook({ ...extra, [first]: xml }))
+  expect(body).toContain('青葉駅')
+  expect(body).not.toMatch(/未使用|アオバ/)
+  await expect(excelText(workbook({ ...extra, [first]: xml.replace('<v>1</v>', '<v>2</v>') }))).rejects.toThrow()
+})
+it('excludes cells with explicit blank number formats', async () => {
+  const key = 'xl/_rels/workbook.xml.rels'
+  const body = await excelText(
+    workbook({
+      [key]: files[key].replace(
+        '</Relationships>',
+        `<Relationship Id="rId3" Type="${rel}/styles" Target="styles.xml"/></Relationships>`,
+      ),
+      'xl/styles.xml': `<styleSheet xmlns="${ns}"><numFmts><numFmt numFmtId="164" formatCode=";;;"/></numFmts><cellXfs><xf numFmtId="0"/><xf numFmtId="164"/></cellXfs></styleSheet>`,
+      [first]: files[first].replace('r="A3"', 'r="A3" s="1"'),
+    }),
+  )
+  expect(body).not.toContain('0.15')
+  expect(body).toContain('9007199254740993.05')
+})
+it('rejects oversized UTF-8 output, XML declarations with entities and books without visible cells', async () => {
+  const xml = files[first]
+  for (const sheet of [
+    xml
+      .replace('<v>0.15</v>', '<v>123</v>')
+      .replace('<c r="A3">', '<c r="A3" t="d">')
+      .replace('123</v>', '文'.repeat(360000) + '</v>'),
+    '<!DOCTYPE worksheet>' + xml,
+    `<worksheet xmlns="${ns}"><sheetData/></worksheet>`,
+  ]) {
+    await expect(excelText(workbook({ [first]: sheet }))).rejects.toThrow()
+  }
+})

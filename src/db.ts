@@ -158,7 +158,7 @@ export class AppDB extends Dexie {
   modeFiles!: Table<{ modeId: string; fileId: string }, [string, string]>
   fileFolders!: EntityTable<Folder, 'id'>
   files!: EntityTable<import('./files').LocalFile, 'id'>
-  fileBodies!: EntityTable<{ id: string; body: string }, 'id'>
+  fileBodies!: EntityTable<{ id: string; body: string; kind?: 'xlsx' }, 'id'>
   notes!: EntityTable<import('./notes').Note, 'id'>
   places!: import('dexie').Table<import('./place').Place, string>
   placeConsent!: EntityTable<{ id: 'location'; generation: string }, 'id'>

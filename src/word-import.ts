@@ -1,15 +1,11 @@
-import { BlobReader, type FileEntry, Uint8ArrayWriter, ZipReader } from '@zip.js/zip.js/index-native.js'
-import sax, { type QualifiedAttribute, type QualifiedTag } from 'sax'
+import type { QualifiedTag } from 'sax'
 import { fileLimit, textProblem } from './file-text'
+import { invalid, parseOffice, types, withOffice } from './office'
 
-const types = 'http://schemas.openxmlformats.org/package/2006/content-types'
 const word = new Set([
   'http://schemas.openxmlformats.org/wordprocessingml/2006/main',
   'http://purl.oclc.org/ooxml/wordprocessingml/main',
 ])
-function invalid(): never {
-  throw new Error()
-}
 function attr(t: QualifiedTag, key: string) {
   return (
     Object.values(t.attributes).find((a) => a.local === key && a.uri === (t.uri === types ? '' : t.uri))?.value ?? ''
@@ -23,36 +19,9 @@ function parse(
   close?: (name: string) => void,
   text?: (s: string) => void,
 ) {
-  const options = { xmlns: true, strictEntities: true }
-  const p = sax.parser(true, options)
-  const stack: string[] = []
-  let count = 0
-  p.onerror = p.ondoctype = p.onsgmldeclaration = invalid
-  const attrs = new Set<string>()
-  p.onopentagstart = () => attrs.clear()
-  p.onattribute = (a) => {
-    const { uri, local } = a as QualifiedAttribute
-    const key = JSON.stringify([uri, local])
-    if (attrs.has(key) || attrs.size >= 256) invalid()
-    attrs.add(key)
-  }
-  p.onopentag = (t) => {
-    if (!('uri' in t) || stack.length >= 128 || ++count > 250000) invalid()
-    const name = (root === 'Types' ? t.uri === types : word.has(t.uri)) ? t.local : ''
-    if (!stack.length && (count !== 1 || name !== root)) invalid()
-    open(name, t, stack.at(-1) ?? '', stack.at(-2) ?? '')
-    stack.push(name)
-  }
-  p.onclosetag = () => {
-    const name = stack.pop()
-    close?.(name ?? '')
-  }
-  p.ontext = p.oncdata = (s) => {
-    if (stack.at(-1) === 't') text?.(s)
-  }
-  for (let i = 0; i < xml.length; i += 8192) p.write(xml.slice(i, i + 8192))
-  p.close()
-  if (!count || stack.length) invalid()
+  parseOffice(word, xml, root, open, close, (s, tag) => {
+    if (tag === 't') text?.(s)
+  })
 }
 
 const hides = (t: QualifiedTag) => !['false', '0', 'off'].includes(attr(t, 'val'))
@@ -221,28 +190,7 @@ function bodyText(xml: string, hidden: ReturnType<typeof visibility>) {
 }
 
 export async function wordText(blob: Blob) {
-  if (!blob.size || blob.size > 16 * fileLimit) invalid()
-  const zip = new ZipReader(new BlobReader(blob), {
-    useWebWorkers: false,
-    checkSignature: true,
-    checkOverlappingEntry: true,
-  })
-  try {
-    const files = new Map<string, FileEntry>()
-    let count = 0
-    for await (const item of zip.getEntriesGenerator()) {
-      if (++count > 2048 || item.encrypted || /vbaProject\.bin$/i.test(item.filename)) invalid()
-      if (item.directory) continue
-      const key = item.filename.toLowerCase()
-      if (files.has(key)) invalid()
-      files.set(key, item)
-    }
-    async function read(path: string, max: number) {
-      const f = files.get(path)
-      if (!f?.uncompressedSize || f.uncompressedSize > max) invalid()
-      const bytes = await f.getData(new Uint8ArrayWriter())
-      return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
-    }
+  return withOffice(blob, async (files, read) => {
     const overrides = new Set<string>()
     let found = false,
       stylesDeclared = false
@@ -267,7 +215,5 @@ export async function wordText(blob: Blob) {
     if (!found || stylesDeclared !== files.has('word/styles.xml')) invalid()
     const hidden = visibility(files.has('word/styles.xml') ? await read('word/styles.xml', 2 * fileLimit) : undefined)
     return bodyText(await read('word/document.xml', 8 * fileLimit), hidden)
-  } finally {
-    await zip.close()
-  }
+  })
 }
