@@ -2419,7 +2419,7 @@ describe('session export (SPEC §11, Q14)', () => {
     }
   })
   it.each(['pdf', 'docx'])(
-    'retains %s during action updates but invalidates it on speech correction',
+    'retains %s during speech mark and action updates but invalidates it on speech correction',
     async (format) => {
       const h = await openDetail([], [], true)
       await h.db.minutes.add({ sessionId: 's1', at: 1800, kind: 'todo', text: '提出', answer: '' })
@@ -2440,12 +2440,17 @@ describe('session export (SPEC §11, Q14)', () => {
       const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:temp')
       const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
       try {
+        await click($('[data-testid=speech-marks]'))
         await click($('[data-testid=make-' + format + ']'))
+        await click($('[data-testid=mark-出来事]'))
+        await vi.waitFor(() => expect($('[data-testid=mark-出来事]').textContent).toContain('から外す'))
         await click($('[data-action=done]'))
         await vi.waitFor(() => expect($('[data-action=reopen]')).toBeTruthy())
         expect(terminate).not.toHaveBeenCalled()
         finish()
         await settle()
+        await click($('[data-testid=mark-出来事]'))
+        await vi.waitFor(() => expect($('[data-testid=mark-出来事]').textContent).toContain('に追加'))
         await click($('[data-action=promote]'))
         await vi.waitFor(() => expect(top().textContent).toContain('追加済み'))
         expect(revoke).not.toHaveBeenCalled()
