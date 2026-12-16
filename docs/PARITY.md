@@ -91,7 +91,7 @@ Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IR
 | I-066f | ↳ | Language-switch translation cue | | P1 | §39 automatic Japanese translation in conversations |
 | I-067 | Speak-only-when-useful | No output for statements/small talk; factual question from anyone → answer a few seconds after the question finishes (waits for full question). | F/P | P0 | §6 silence rule, A3 |
 | I-068 | Question queue | Buffered question detection so questions aren't dropped while answering. | F/P | P0 | §6 question queue |
-| I-069 | Cue cadence | Checks for cues every few seconds while listening; paces itself in fast conversation. | F/P | P0 | §6 cadence, one request in flight |
+| I-069 | Cue cadence | Checks for cues every few seconds while listening; paces itself in fast conversation. | F/P | P0 | §6 cadence, one check in flight plus independent §42 follow-up |
 | I-070 | Running context | Running account of everything said so far feeds every cue (late "why?" still lands). | F/P | P0 | §6 running summary + buffer, A22 |
 | I-071 | Fact-check rule | Only high-confidence false claims; opinions excluded; correction shown with checked words under it. | F/P | P0 | §6 fact-check rule + silence-rule exception; trigger line under correction, A36 |
 | I-072 | Live web search | Model decides if lookup needed (any language); sources listed; every answer states checked/unverifiable; backup search source on outage; says when search unavailable. Free: own Tavily key or SearXNG address. | P (F w/ key) | P1 | §40–41 explicit Answer that, decision and fallback, live phone sources, lookup state on answers |

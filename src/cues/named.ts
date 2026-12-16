@@ -30,7 +30,7 @@ export function eligibleName(c: ParsedCue, w: Window, now: number) {
     q.split(' ').length > 4 ||
     (q.match(/\p{N}/gu)?.length ?? 0) > 4 ||
     /\p{N}\s*-\s*\p{N}/u.test(q) ||
-    /(?:携帯|電話番号|住所|パスワード|暗証番号|メールアドレス)/u.test(q) ||
+    /(?:携帯|電話番号|住所|丁目|番地|号室|パスワード|暗証番号|メールアドレス)/u.test(q) ||
     !safeQuery(q, w.settings) ||
     !/^\p{L}[\p{L}\p{M}\p{N} &・’'-]*$/u.test(q) ||
     /(?:さん|様|氏|先生|くん|ちゃん)$/.test(q)
@@ -60,8 +60,11 @@ export function eligibleName(c: ParsedCue, w: Window, now: number) {
     !matches.length ||
     matches.some((l) => {
       const text = normalize(l.text)
+      const following = normalize(w.lines[w.lines.indexOf(l) - 1]?.text ?? '')
       return (
         intro.test(text) ||
+        /^(?:と申します|といいます|と言います|です(?:$|[\s。、！!？?,.]))/u.test(following) ||
+        /(?:住所|電話番号|連絡先|携帯番号|暗証番号|パスワード)/u.test(text) ||
         intro.test(w.lines[w.lines.indexOf(l) + 1]?.text ?? '') ||
         /[@:/]|www\.|[a-z0-9]\.[a-z]/iu.test(text) ||
         text
@@ -99,7 +102,7 @@ export class NameChecks {
     deps: CueEngineDeps,
     sessionId: string | null,
     language: string,
-    fail: (error: unknown) => void,
+    outcome: (error?: unknown) => void,
     reserve: (s: AbortSignal, r: Receipt) => Promise<string | null>,
   ): Promise<Explanation | undefined> {
     const now = deps.now ?? Date.now
@@ -151,8 +154,8 @@ export class NameChecks {
       sources = result.hits.map(({ title, url }) => ({ title, url }))
       const limit = AbortSignal.any([active, AbortSignal.timeout(6000)])
       const receipt: Receipt = {}
-      if (await abortable(reserve(limit, receipt), limit)) return { mark: '説明不可', sources }
       aiSignal = limit
+      if (await abortable(reserve(limit, receipt), limit)) return { mark: '説明不可', sources }
       limit.throwIfAborted()
       const raw = await abortable(
         deps.transport.complete(
@@ -182,12 +185,15 @@ export class NameChecks {
       const { description } = wire.parse(JSON.parse(raw))
 
       const text = description && brief(description, sources)
+      outcome()
       return text ? { mark: 'ウェブ参照', text, sources } : { mark: 'ウェブ特定不可', sources }
     } catch (error) {
       if (active.aborted) return
       if (!sources) return unavailable
       if (aiSignal)
-        fail(aiSignal.aborted ? new LlmError('timeout') : error instanceof LlmError ? error : new LlmError('invalid'))
+        outcome(
+          aiSignal.aborted ? new LlmError('timeout') : error instanceof LlmError ? error : new LlmError('invalid'),
+        )
       return { mark: '説明不可', sources }
     } finally {
       if (this.pending === job) this.pending = undefined

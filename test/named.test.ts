@@ -117,3 +117,20 @@ it('rejects a split introduction and contradictory structured fields', () => {
     eligibleName({ ...company, lookup: { kind: 'company', first: '太郎', last: '山田' } }, web.candidates(100)!, 100),
   ).toBeUndefined()
 })
+it.each(['と申します', 'です。'])('rechecks a following introduction fragment %s', (rest) => {
+  const { web, say } = context()
+  say('山田太郎')
+  say(rest)
+  expect(
+    eligibleName(
+      { ...company, trigger: '山田太郎', lookup: { kind: 'person', first: '太郎', last: '山田' } },
+      web.candidates(100)!,
+      100,
+    ),
+  ).toBeUndefined()
+})
+it('rejects address suffixes without hyphens', () => {
+  const { web, say } = context()
+  say('住所は青葉台3丁目12番地')
+  expect(eligibleName({ ...company, trigger: '青葉台3丁目12番地' }, web.candidates(100)!, 100)).toBeUndefined()
+})

@@ -873,7 +873,12 @@ export class CueEngine {
           this.deps,
           this.sessionId,
           mode.outputLanguage,
-          (error) => this.fail('cue', 'cues', error, rev),
+          (error) => {
+            if (error !== undefined) return this.fail('cue', 'cues', error, rev)
+            this.failures = 0
+            this.unblock('cues', rev)
+            this.pushStatus()
+          },
           async (signal, r) => {
             if (!this.cueAllowed) return 'aborted'
             const denied = await this.reserve('cue', 'cues', signal, r)
