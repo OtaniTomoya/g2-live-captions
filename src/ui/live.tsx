@@ -91,6 +91,20 @@ export function CueList({ cues }: { cues: readonly LiveCue[] }) {
               {c.text}
               {c.streaming ? <ion-spinner name="dots" style={{ height: '14px' }} /> : null}
             </div>
+            {c.sources && (
+              <div class="cue-trigger" style={{ overflowWrap: 'anywhere' }}>
+                検索結果
+                <ol>
+                  {c.sources.map(({ title, url }) => (
+                    <li>
+                      {title}
+                      <br />
+                      {url}
+                    </li>
+                  ))}
+                </ol>
+              </div>
+            )}
             {c.trigger ? <div class="cue-trigger">「{c.trigger}」</div> : null}
           </ion-label>
         </ion-item>

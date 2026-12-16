@@ -138,13 +138,15 @@ describe('triggers', () => {
     expect(c.cue).toMatchObject({
       kind: 'cue',
       type: 'answer',
-      label: '回答',
+      label: '回答・ウェブ未確認',
       text: '12時です',
       trigger: '何時ですか？',
     })
     expect(c.quiet).toBe(false)
     const rows = await db.cues.toArray()
-    expect(rows).toMatchObject([{ sessionId: 's1', kind: 'cue', label: '回答', text: '12時です', quiet: false }])
+    expect(rows).toMatchObject([
+      { sessionId: 's1', kind: 'cue', label: '回答・ウェブ未確認', text: '12時です', quiet: false },
+    ])
     expect((await usageOn(db, Date.now())).llmCalls).toBe(1)
     expect(of('usage').at(-1)?.sessionCalls).toBe(1)
     const u = t.calls[0]!.call
@@ -1238,4 +1240,316 @@ it('rolls back translation when the credential fails inside the usage transactio
   expect(await engine.reserveTranslation(new AbortController().signal, {})).toBe('noKey')
   expect(engine.calls).toBe(0)
   expect((await usageOn(db, Date.now())).llmCalls).toBe(0)
+})
+
+import { applyEndpointEdit, parseSettings } from '../src/config'
+import { WebSpeech } from '../src/cues/web-answer'
+import { ANSWER_LAST } from '../src/modes'
+import { SEARXNG_ORIGINS, TAVILY } from '../src/providers'
+
+describe('web answer boundaries', () => {
+  const host = 'https://lookup.example.invalid'
+  const send = vi.fn<typeof fetch>()
+  let web: WebSpeech
+  beforeEach(() => {
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+      const ac = new AbortController()
+      setTimeout(() => ac.abort(), ms)
+      return ac.signal
+    })
+    const settings = parseSettings('')
+    ;(SEARXNG_ORIGINS as Set<string>).add(host)
+    settings.search = {
+      ...settings.search,
+      enabled: true,
+      backup: true,
+      searxng: host,
+      tavily: applyEndpointEdit(settings.search.tavily, TAVILY, 'fixture-only'),
+    }
+    web = new WebSpeech()
+    web.configure(settings, T0)
+    web.observe({ searchEpoch: web.epoch, text: 'question', startMs: T0, endMs: T0, speaker: 'other' }, true)
+    engine = new CueEngine({ web, db, transport: t, caps: () => caps, emit: (e) => events.push(e) })
+    startEngine({ sessionContext: 'secret note' })
+    vi.stubGlobal(
+      'fetch',
+      send.mockReset().mockImplementation(async () => Response.json({ results: [] })),
+    )
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+    ;(SEARXNG_ORIGINS as Set<string>).delete(host)
+  })
+  it.each([503, 429, 403, 400])('backs up only on outage %i', async (status) => {
+    send.mockResolvedValueOnce(new Response(null, { status }))
+    t.replies.push('{"query":"東京都"}', '回答例')
+    await engine.runAction(ANSWER_LAST)
+    expect(send).toHaveBeenCalledTimes(status === 503 ? 2 : 1)
+    expect((await db.usage.get(localDay(T0)))?.searchCalls).toBe(status === 503 ? 2 : 1)
+    expect(t.calls[0]?.call.user).not.toContain('secret note')
+    expect(t.calls[1]?.call.receipt).not.toBe(t.calls[0]?.call.receipt)
+    expect(of('action').at(-1)?.cue.text).toBe((status === 503 ? 'ウェブ該当なし' : 'ウェブ検索不可') + '　回答例')
+  })
+  it.each([
+    'fixture-only',
+    'https://example.invalid',
+    'example@invalid',
+    '１２３４５６７８',
+    '١٢٣٤٥٦٧٨',
+    '000ー0000ー0000',
+    '000‐0000‐0000',
+    '例え.テスト',
+    '例え。テスト',
+    '例え．テスト',
+    'example .com',
+    'example dot com',
+    'a\nb',
+    null,
+  ])('rejects unsafe or absent queries %s', async (query) => {
+    t.replies.push(JSON.stringify({ query }), '回答例')
+    await engine.runAction(ANSWER_LAST)
+    expect(send).not.toHaveBeenCalled()
+    expect(t.calls).toHaveLength(2)
+  })
+  it.each(['session', 'daily', 'search', 'expired', 'edited', 'copy', 'gap'])(
+    'uses one call for %s',
+    async (reason) => {
+      if (reason === 'session') caps.sessionCalls = 1
+      if (reason === 'daily') caps.dailyCalls = 1
+      if (reason === 'search') await db.usage.put({ day: localDay(T0), llmCalls: 0, costUsd: null, searchCalls: 1000 })
+      if (reason === 'expired') vi.setSystemTime(T0 + 60001)
+      if (reason === 'gap') web.reset(T0)
+      t.replies.push('回答例')
+      await engine.runAction({
+        ...ANSWER_LAST,
+        ...(reason === 'edited' ? { prompt: 'other' } : reason === 'copy' ? { id: 'copy' } : {}),
+      })
+      expect(t.calls).toHaveLength(1)
+      expect(of('action').at(-1)?.cue.text).toBe(
+        ['edited', 'copy'].includes(reason) ? '回答例' : 'ウェブ未確認　回答例',
+      )
+    },
+  )
+  it.each(['reset', 'timeout'])('ignores stale decisions on %s', async (reason) => {
+    const delayed = deferred()
+    if (reason === 'timeout') t.replies.push('{"query":null}')
+    t.replies.push(delayed.promise)
+    const action = engine.runAction(ANSWER_LAST)
+    await settle()
+    if (reason === 'timeout') await advance(30000)
+    else web.configure(undefined, T0)
+    delayed.resolve('{"query":"query"}')
+    await action
+    expect(send).not.toHaveBeenCalled()
+    expect(of('actionFailed').at(-1)?.reason).toBe(reason === 'timeout' ? 'timeout' : 'aborted')
+    expect(await db.cues.count()).toBe(0)
+  })
+  it('marks malformed decisions unchecked without searching', async () => {
+    t.replies.push('invalid', '通常回答')
+    await engine.runAction(ANSWER_LAST)
+    expect(send).not.toHaveBeenCalled()
+    expect(of('action').at(-1)?.cue.text).toBe('ウェブ未確認　通常回答')
+  })
+  it('uses the configured token budget in both stages', async () => {
+    caps.actionMaxTokens = 16
+    t.replies.push('{"query":null}', '答え')
+    await engine.runAction(ANSWER_LAST)
+    expect(t.calls.map((c) => c.call.maxTokens)).toEqual([16, 16])
+  })
+  it('answers even when checking the search balance hangs', async () => {
+    const get = db.usage.get.bind(db.usage)
+    const gate = deferred()
+    vi.spyOn(db.usage, 'get')
+      .mockImplementationOnce(get)
+      .mockImplementationOnce(((k: string) => gate.promise.then(() => get(k))) as typeof db.usage.get)
+    t.replies.push('答え')
+    const action = engine.runAction(ANSWER_LAST)
+    await settle()
+    await advance(20000)
+    const last = of('action').at(-1)?.cue
+    gate.resolve('')
+    await action
+    expect(last).toMatchObject({ streaming: false, text: 'ウェブ検索不可　答え' })
+    expect(t.calls).toHaveLength(1)
+  })
+  it('leaves a stalled first reservation after 30 seconds', async () => {
+    const gate = deferred()
+    const get = db.usage.get.bind(db.usage)
+    vi.spyOn(db.usage, 'get').mockImplementationOnce(((k: string) =>
+      gate.promise.then(() => get(k))) as typeof db.usage.get)
+    const action = engine.runAction(ANSWER_LAST)
+    await settle()
+    await advance(30000)
+    const failure = of('actionFailed').at(-1)
+    gate.resolve('')
+    await action
+    expect(failure?.reason).toBe('timeout')
+    expect(t.calls).toHaveLength(0)
+  })
+  it('falls back after six seconds of decision time and ignores the late reply', async () => {
+    const gate = deferred()
+    t.replies.push(gate.promise, '通常回答')
+    const action = engine.runAction(ANSWER_LAST)
+    await settle()
+    await advance(6000)
+    const last = of('action').at(-1)?.cue
+    gate.resolve('{"query":"question"}')
+    await action
+    expect(last).toMatchObject({ streaming: false, text: 'ウェブ未確認　通常回答' })
+    expect(send).not.toHaveBeenCalled()
+  })
+  it('keeps the speaker of a long partial', () => {
+    web.observe({ text: '音'.repeat(500), speaker: 'self', startMs: T0, endMs: T0, searchEpoch: web.epoch })
+    expect(web.snapshot(T0)?.speech).toBe('self: ' + '音'.repeat(394))
+  })
+  it('does not interrupt an existing action when audio resumes after a gap', async () => {
+    const gate = deferred()
+    t.replies.push(gate.promise, '答え')
+    const job = engine.runAction(ANSWER_LAST)
+    await settle()
+    web.reset(T0)
+    gate.resolve('{"query":"天気"}')
+    await job
+    expect(of('action').some((a) => a.cue.text === 'ウェブ検索中')).toBe(true)
+    expect(of('action').at(-1)?.cue.text).toBe('ウェブ該当なし　答え')
+    expect(web.snapshot(T0)?.speech).toBe('')
+  })
+  it('honours a larger configured reasoning budget and preserves normal answer effort fallback', async () => {
+    caps.actionMaxTokens = 1600
+    t.replies.push('{"query":null}', '答え')
+    await engine.runAction(ANSWER_LAST)
+    expect(t.calls[0]?.call.maxTokens).toBe(1600)
+    expect(t.calls[1]?.call.singleAttempt).toBeUndefined()
+    expect(t.calls[1]?.call.rejectRedirects).toBe(true)
+  })
+  it('stops on decision throttling', async () => {
+    t.replies.push(new LlmError('rateLimit'))
+    await engine.runAction(ANSWER_LAST)
+    expect(of('actionFailed').at(-1)?.reason).toBe('rateLimit')
+    expect(t.calls).toHaveLength(1)
+  })
+  it('starts only one backup after five seconds of primary timeout', async () => {
+    send.mockImplementationOnce(() => new Promise<Response>(() => {}))
+    t.replies.push('{"query":"天気"}', '答え')
+    const job = engine.runAction(ANSWER_LAST)
+    await settle()
+    await advance(4999)
+    expect(send).toHaveBeenCalledTimes(1)
+    await advance(1)
+    await job
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(of('action').at(-1)?.cue.text).toBe('ウェブ該当なし　答え')
+  })
+  it('marks a timed out decision booking unchecked', async () => {
+    const get = db.usage.get.bind(db.usage)
+    const gate = deferred()
+    vi.spyOn(db.usage, 'get')
+      .mockImplementationOnce(get)
+      .mockImplementationOnce(get)
+      .mockImplementationOnce(((k: string) => gate.promise.then(() => get(k))) as typeof db.usage.get)
+    t.replies.push('通常回答')
+    const action = engine.runAction(ANSWER_LAST)
+    await settle()
+    await advance(6000)
+    gate.resolve('')
+    await action
+    expect(of('action').at(-1)?.cue.text).toBe('ウェブ未確認　通常回答')
+    expect(t.calls).toHaveLength(1)
+    expect(send).not.toHaveBeenCalled()
+  })
+  it('retains the roles of multiple lines in 400 characters', () => {
+    web.observe({ text: '前'.repeat(400), speaker: 'other', startMs: T0, endMs: T0, searchEpoch: web.epoch }, true)
+    web.observe({ text: '後'.repeat(20), speaker: 'self', startMs: T0, endMs: T0, searchEpoch: web.epoch })
+    expect(web.snapshot(T0)?.speech).toBe('other: ' + '前'.repeat(366) + '\nself: ' + '後'.repeat(20))
+  })
+  it('reserves the final ten seconds when the backup search stalls', async () => {
+    const get = db.usage.get.bind(db.usage)
+    const gate = deferred()
+    vi.spyOn(db.usage, 'get')
+      .mockImplementationOnce(get)
+      .mockImplementationOnce(((k: string) => gate.promise.then(() => get(k))) as typeof db.usage.get)
+    send.mockImplementation(() => new Promise<Response>(() => {}))
+    t.replies.push('{"query":"天気"}', '通常回答')
+    const job = engine.runAction(ANSWER_LAST)
+    await settle()
+    await advance(12000)
+    gate.resolve('')
+    await settle()
+    await advance(5000)
+    expect(send).toHaveBeenCalledTimes(2)
+    await advance(2999)
+    expect(t.calls).toHaveLength(1)
+    await advance(1)
+    await job
+    expect(t.calls).toHaveLength(2)
+    expect(of('action').at(-1)?.cue.text).toBe('ウェブ検索不可　通常回答')
+  })
+  it.each([
+    ['晴れ https://example.invalid/info', '晴れ'],
+    ['Node.js/Denoの比較', 'Node.js/Denoの比較'],
+    ['Vue.js/React', 'Vue.js/React'],
+    ['Is it Node.js?', 'Is it Node.js?'],
+    ['答え ws://other.invalid/aを参照', '答え を参照'],
+    ['答え other.invalid:8080/x', '答え'],
+    ['答え example.invalid', '答え'],
+    ['詳細はhttps://example.invalid/infoを参照', '詳細はを参照'],
+    ['資料 example.invalid/info。明日', '資料 。明日'],
+    ['[資料](https://example.invalid/info)を見る', '資料を見る'],
+    ['詳細はhttps://x.jp/aを参照', '詳細はを参照'],
+    ['URLhttps://example.invalid/info。締切は明日です', 'URL。締切は明日です'],
+    ['https://example.invalid/info。締切は明日です', '。締切は明日です'],
+  ])('omits result URLs echoed by the model from saved web answers %s', async (answer, expected) => {
+    const url = 'https://www.example.invalid/info'
+    send.mockResolvedValueOnce(Response.json({ results: [{ title: '情報', content: '内容 ' + url, url }] }))
+    t.replies.push('{"query":"天気"}', answer)
+    await engine.runAction(ANSWER_LAST)
+    await settle()
+    expect(of('action').at(-1)?.cue.text).toBe('ウェブ参照　' + expected)
+    for (const { cue } of of('action')) expect(cue.text).not.toMatch(/example\.|other\.|x\.jp|https:\/\//)
+    expect(JSON.stringify(await db.cues.toArray())).not.toContain(url)
+  })
+  it('cleans up when action setup throws', async () => {
+    vi.spyOn(web, 'snapshot').mockImplementationOnce(() => {
+      throw new Error('unavailable')
+    })
+    await engine.runAction(ANSWER_LAST)
+    expect(engine).toMatchObject({ action: null })
+    expect(of('actionFailed')).toHaveLength(1)
+    expect(of('llmError')).toHaveLength(0)
+  })
+  it('never retries an authentication failure as the answer', async () => {
+    t.replies.push(new LlmError('auth'))
+    await engine.runAction(ANSWER_LAST)
+    expect(t.calls).toHaveLength(1)
+    expect(of('actionFailed').at(-1)?.reason).toBe('auth')
+  })
+  it('keeps a replacement when the earlier decision arrives late', async () => {
+    const gate = deferred()
+    const current = deferred()
+    t.replies.push(gate.promise, current.promise, '最新')
+    const old = engine.runAction(ANSWER_LAST)
+    await settle()
+    const newer = engine.runAction(ANSWER_LAST)
+    await settle()
+    gate.resolve('{"query":"天気"}')
+    await old
+    await settle()
+    expect(of('action').at(-1)?.cue.streaming).toBe(true)
+    current.resolve('{"query":null}')
+    await newer
+    expect(send).not.toHaveBeenCalled()
+    expect(of('action').at(-1)?.cue.text).toBe('ウェブ未確認　最新')
+    expect(of('actionFailed')[0]?.id).not.toBe(of('action').at(-1)?.cue.id)
+  })
+  it('clears the web timer on preparation failure after snapshot', async () => {
+    const count = vi.getTimerCount()
+    vi.spyOn(Intl, 'DateTimeFormat').mockImplementationOnce(() => {
+      throw new Error('clock unavailable')
+    })
+    await engine.runAction(ANSWER_LAST)
+    expect(of('actionFailed').at(-1)?.reason).toBe('preparation')
+    expect(vi.getTimerCount()).toBe(count)
+    expect(of('llmError')).toHaveLength(0)
+  })
 })

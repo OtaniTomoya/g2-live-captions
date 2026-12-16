@@ -1,5 +1,5 @@
 import type { CueState } from '../db'
-import { ANSWER_LAST, CAPTIONS_ONLY_ID, type Mode, TRANSLATE_ID } from '../modes'
+import { CAPTIONS_ONLY_ID, isAnswerLast, type Mode, TRANSLATE_ID } from '../modes'
 import type { Gesture } from './input'
 import { clampListItem, LIMITS } from './layout'
 import { LENS_TEXT } from './strings'
@@ -68,10 +68,7 @@ export function actionsMenu(mode: Pick<Mode, 'quickActions'>, sessionContext: st
       ({ id, label, prompt }): ActionItem => ({
         kind: 'quickAction',
         id,
-        label:
-          id === ANSWER_LAST.id && label === ANSWER_LAST.label && prompt === ANSWER_LAST.prompt
-            ? LENS_TEXT.menuAnswerLast
-            : label,
+        label: isAnswerLast({ id, label, prompt }) ? LENS_TEXT.menuAnswerLast : label,
       }),
     ),
     ...(sessionContext.trim() !== '' ? [{ kind: 'prepNote' } as const] : []),

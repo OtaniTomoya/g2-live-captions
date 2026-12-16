@@ -1,6 +1,14 @@
 import { useEffect, useState } from 'preact/hooks'
 import { conversationSetupMessages, conversationUse, type MicSource } from '../config'
-import { allModes, CAPTIONS_ONLY, CAPTIONS_ONLY_DETAIL, CAPTIONS_ONLY_ID, groupModes, isCaptionsOnly } from '../modes'
+import {
+  allModes,
+  CAPTIONS_ONLY,
+  CAPTIONS_ONLY_DETAIL,
+  CAPTIONS_ONLY_ID,
+  groupModes,
+  isAnswerLast,
+  isCaptionsOnly,
+} from '../modes'
 import { REFUSAL } from '../status'
 import { canRetryClose, evChecked, evValue, MicCloseCard, Page, StorageWarning, useLocalZone, WarnCard } from './common'
 import type { LiveSession } from './controller'
@@ -111,6 +119,11 @@ export function StartSheet({ close, initialModeId }: { close: () => void; initia
         </ion-toolbar>
       </ion-header>
       <ion-content color="light">
+        {list.find((m) => m.id === modeId)?.quickActions.some(isAnswerLast) &&
+          settings.search.enabled &&
+          settings.display.showSupport && (
+            <WarnCard>「回答」でウェブ検索を使う場合があります。プライベート・保存しない会話も対象です。</WarnCard>
+          )}
         {settings.privateMode ? (
           <WarnCard>プライベートモード　新しい会話は保存されず、復元できません。</WarnCard>
         ) : (
@@ -331,6 +344,9 @@ export function HomePage() {
 
   return (
     <Page title="ホーム" large={true}>
+      {!busy && mode.quickActions.some(isAnswerLast) && settings.search.enabled && settings.display.showSupport && (
+        <WarnCard>「回答」でウェブ検索を使う場合があります。プライベート・保存しない会話も対象です。</WarnCard>
+      )}
       {settings.privateMode ? (
         <WarnCard>プライベートモード　新しい会話は保存されず、復元できません。</WarnCard>
       ) : (

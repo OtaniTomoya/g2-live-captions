@@ -67,6 +67,10 @@ export const ANSWER_LAST: Readonly<QuickAction> = {
   prompt: '直前に出た質問に、会話の内容と一般知識をもとに短く答えてください。',
 }
 
+export function isAnswerLast({ id, label, prompt }: { id?: string; label: string; prompt: string }) {
+  return id === ANSWER_LAST.id && label === ANSWER_LAST.label && prompt === ANSWER_LAST.prompt
+}
+
 /** Id of the built-in captions-only mode. Never stored in the DB, never persisted (SPEC §7). */
 export const CAPTIONS_ONLY_ID = 'captions-only'
 export const CAPTIONS_ONLY_DETAIL = 'AI回答なし　アプリに保存しません'

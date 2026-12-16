@@ -115,6 +115,7 @@ interface Run {
   readonly speaker: Speaker
   readonly wall0: number
   readonly epoch: number
+  readonly searchEpoch: number
 }
 
 /** Maps Deepgram stream time (s since the connection's first sample) → speaker and wall time. */
@@ -122,7 +123,7 @@ export class AudioTimeline {
   private runs: Run[] = []
   private sampleCount = 0
 
-  add(samples: number, speaker: Speaker, at: number, epoch = 0): void {
+  add(samples: number, speaker: Speaker, at: number, epoch = 0, searchEpoch = 0): void {
     const dur = samples / SAMPLE_RATE
     const t0 = this.sampleCount / SAMPLE_RATE
     this.sampleCount += samples
@@ -130,8 +131,15 @@ export class AudioTimeline {
     const wall0 = at - dur * 1000
     const last = this.runs[this.runs.length - 1]
     const expectedWall = last ? last.wall0 + (t0 - last.t0) * 1000 : 0
-    if (last && last.epoch === epoch && last.speaker === speaker && Math.abs(expectedWall - wall0) < 250) last.t1 = t1
-    else this.runs.push({ t0, t1, speaker, wall0, epoch })
+    if (
+      last &&
+      last.searchEpoch === searchEpoch &&
+      last.epoch === epoch &&
+      last.speaker === speaker &&
+      Math.abs(expectedWall - wall0) < 250
+    )
+      last.t1 = t1
+    else this.runs.push({ t0, t1, speaker, wall0, epoch, searchEpoch })
     const keepFrom = t1 - TIMELINE_KEEP_S
     while (this.runs.length > 1 && (this.runs[0]?.t1 ?? 0) < keepFrom) this.runs.shift()
   }
@@ -149,6 +157,11 @@ export class AudioTimeline {
     if (!any) return this.at(t0)?.speaker ?? 'unknown'
     const order: Speaker[] = ['other', 'self', 'unknown']
     return order.reduce((best, s) => (acc[s] > acc[best] ? s : best), order[0] as Speaker)
+  }
+
+  searchEpoch(t: number) {
+    const run = this.at(t)
+    return run && run.t0 <= t && t < run.t1 ? run.searchEpoch : -1
   }
 
   translationEpoch(t: number): number {
@@ -475,6 +488,7 @@ class DeepgramStt implements SttEngine {
       const speechStart = parts.length === 1 && parts[0]?.text === text ? parts[0].speechStart : t0
       this.emit({
         type: 'partial',
+        searchEpoch: this.timeline.searchEpoch(speechStart),
         translationStartMs: this.timeline.wallAt(speechStart, now),
         text,
         speaker: this.timeline.speakerOver(t0, t1),
@@ -494,6 +508,7 @@ class DeepgramStt implements SttEngine {
           type: 'final',
           text: part.text,
           speaker: part.speaker,
+          searchEpoch: this.timeline.searchEpoch(part.speechStart),
           translationEpoch: this.timeline.translationEpoch(part.speechStart),
           translationStartMs: this.timeline.wallAt(part.speechStart, now),
           startMs: this.timeline.wallAt(part.t0, now),
@@ -591,7 +606,7 @@ class DeepgramStt implements SttEngine {
   private send(f: PcmFrame): void {
     try {
       this.socket?.sendMedia(toLeBytes(f.samples))
-      this.timeline.add(f.samples.length, f.speaker, f.at, f.translationEpoch)
+      this.timeline.add(f.samples.length, f.speaker, f.at, f.translationEpoch, f.searchEpoch)
       this.lastSentAt = Date.now()
     } catch {
       // Socket left OPEN between the check and the send; keep the frame for the next connection.

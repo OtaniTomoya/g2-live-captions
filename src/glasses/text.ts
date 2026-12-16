@@ -35,14 +35,15 @@ export function sanitizeGlyphs(text: string): string {
   return out
 }
 
+export const DISPLAY_URL = /(?:https?:\/\/|wss?:\/\/|www\.)[^\s。、！？「」『』【】（）〈〉《》]+/gi
+
 /** Removes markdown markers and URLs so the lens shows plain essentials (SPEC §5.3). */
 export function stripMarkdown(text: string): string {
   return text
     .replace(/```[^\n]*\n?/g, '')
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/\b(?:https?|wss?):\/\/\S+/gi, '')
-    .replace(/\bwww\.\S+/gi, '')
+    .replace(DISPLAY_URL, '')
     .replace(/`([^`]*)`/g, '$1')
     .replace(/(\*\*|__)(.+?)\1/g, '$2')
     .replace(/(^|[^*\w])\*(?!\s)([^*\n]+?)\*(?!\w)/g, '$1$2')
@@ -54,6 +55,26 @@ export function stripMarkdown(text: string): string {
     .replace(/[ 　]{2,}/g, ' ')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
+}
+
+/** Keep Japanese prose attached to ASCII links. Only treat bare hosts as links
+ * when they are supplied sources or include a path (Node.js is also a name). */
+export function webAnswerText(text: string, sources: readonly { url: string }[], streaming = false) {
+  const hosts = new Set(sources.map((s) => new URL(s.url).hostname.replace(/^www\./, '')))
+  // An unfinished ASCII token may still grow into a host or path.
+  const complete = streaming ? text.replace(/(^|[^\x21-\x7e])[\x21-\x7e]+$/, '$1') : text
+  const plain = complete.replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+  return stripMarkdown(
+    plain.replace(
+      /(?:https?:\/\/|wss?:\/\/|www\.)(?:[\x21-\x7e]+|[^\s。、！？「」『』【】（）〈〉《》]*)|\b((?:[a-z0-9-]{1,63}\.)+[a-z]{2,63})\b(?::\d{1,5})?(?:[/?#][\x21-\x7e]*)?/gi,
+      (link, host: string | undefined) => {
+        if (!host || hosts.has(host.toLowerCase())) return ''
+        const suffix = link.slice(host.length)
+        if (!suffix || suffix === '?' || /\.js$/i.test(host)) return link
+        return ''
+      },
+    ),
+  )
 }
 
 /** Cue / quick-action text for the lens: markdown out, glyphs safe. */

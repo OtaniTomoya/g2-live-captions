@@ -26,6 +26,7 @@ import {
 import { FOLD_AT, type Speech, speechTail } from '../cues/context'
 import { CueEngine, type CueEvent, DailyUsageError, type LensCue, type MinuteItem } from '../cues/engine'
 import { clockContext, cueSystemPrompt, cueUserPrompt, cueWireSchema, enabledTypes, parseCue } from '../cues/prompts'
+import { WebSpeech } from '../cues/web-answer'
 import {
   type AppDB,
   appendCues,
@@ -317,6 +318,7 @@ export class LifecycleController implements AppController {
   private awaitingPage = false
   /** Active STT record unusable mid-run: STT and mic are down until settings are fixed. */
   private sttBlocked = false
+  private readonly web = new WebSpeech()
   private readonly speech = new SttSession((event) => this.onStt(event))
   private sttRecordKey = ''
   private sttKind: SttStatus['kind'] = 'idle'
@@ -431,7 +433,9 @@ export class LifecycleController implements AppController {
           const prev = this.lastFrameAt
           this.lastFrameAt = f.at
           this.checkSink?.(f)
-          this.speech.current?.push(this.run ? { ...f, translationEpoch: this.run.translation.epoch } : f)
+          this.speech.current?.push(
+            this.run ? { ...f, searchEpoch: this.web.epoch, translationEpoch: this.run.translation.epoch } : f,
+          )
           // Capture that stopped and came back by itself is a gap too, reopen or not (SPEC §10).
           const run = this.run
           if (run?.phase === 'live' && prev > 0 && f.at - prev >= GAP_MIN_MS) this.markGap(run, prev, f.at)
@@ -441,6 +445,7 @@ export class LifecycleController implements AppController {
       this.now,
     )
     this.engine = new CueEngine({
+      web: this.web,
       transport: this.transport,
       db: d.db,
       caps: () => this.d.getSettings().caps,
@@ -970,6 +975,7 @@ export class LifecycleController implements AppController {
     this.hub.leave()
     this.closeReader()
     this.locationRequest?.abort()
+    this.web.configure(undefined, this.now())
     this.run?.translation.configure(false)
     this.processingLifetime.abort()
     if (!this.disposed && !this.run) this.lens.render()
@@ -1267,6 +1273,7 @@ export class LifecycleController implements AppController {
     this.cancelLiveDraft()
     run.phase = 'paused'
     run.interruptedAt = null
+    this.web.configure(undefined, this.now())
     run.translation.configure(false)
     this.engine.pause()
     this.lens.paused(this.lensSession(run))
@@ -1321,6 +1328,7 @@ export class LifecycleController implements AppController {
       if (gen === this.runGen && this.run === run) {
         run.recordingDesired = false
         run.phase = 'paused'
+        this.web.configure(undefined, this.now())
         run.translation.configure(false)
         this.engine.pause()
         this.lens.paused(this.lensSession(run))
@@ -1378,6 +1386,7 @@ export class LifecycleController implements AppController {
   private async finalizeRun(run: Run, reason: string): Promise<EndResult> {
     this.cancelLiveDraft()
     run.followup = undefined
+    this.web.configure(undefined, this.now())
     run.translation.configure(false)
     this.run = null
     if (run.heartbeatTimer !== null) clearTimeout(run.heartbeatTimer)
@@ -1404,6 +1413,7 @@ export class LifecycleController implements AppController {
     const pendingMinutes = minutesJob
       ? { limited: minutesJob.limited, sessionCap: this.d.getSettings().caps.sessionCalls }
       : undefined
+    run.cues = run.cues.filter((c) => !c.streaming)
     this.engine.beginEnd()
     const restoreCaptions = run.persisted ? this.lens.captionsForRetry() : undefined
     this.lens.idle()
@@ -1497,6 +1507,7 @@ export class LifecycleController implements AppController {
     this.awaitingPage = false
     this.cancelLiveDraft()
     run.phase = 'interrupted'
+    this.web.configure(undefined, this.now())
     run.translation.configure(false)
     run.interruptedAt = this.now()
     this.engine.setRecording(false)
@@ -1507,6 +1518,7 @@ export class LifecycleController implements AppController {
   }
 
   private stopResources(run = this.run): Promise<void> {
+    this.web.reset(this.now())
     const closing = this.speech.stop(this.audio)
     // A failed End can bring back the run after it left this.run.
     if (run) this.setPartial(run, null)
@@ -1520,6 +1532,7 @@ export class LifecycleController implements AppController {
   // ---- STT ----------------------------------------------------------------------------
 
   private startStt(record: SttRecord): Promise<SttEngine | undefined> {
+    this.web.reset(this.now())
     this.sttRecordKey = sttKey(record)
     this.sttKind = 'idle'
     const replacing = this.speech.current !== null
@@ -1535,14 +1548,26 @@ export class LifecycleController implements AppController {
   async retryStt(): Promise<void> {
     const run = this.run
     if (run?.phase !== 'live' || this.sttBlocked) return
-    if (this.speech.current) await this.speech.current.restart()
-    else {
+    if (this.speech.current) {
+      this.web.reset(this.now())
+      await this.speech.current.restart()
+    } else {
       const r = activeStt(this.d.getSettings())
       if (r && validateSttRecord(r).length === 0) await this.startStt(r)
     }
   }
 
   private syncTranslation(run: Run) {
+    this.web.configure(
+      !this.disposed &&
+        !this.processingLifetime.signal.aborted &&
+        run.phase === 'live' &&
+        run.ai.showSupport &&
+        !isCaptionsOnly(run.mode)
+        ? this.d.getSettings()
+        : undefined,
+      this.now(),
+    )
     run.translation.configure(
       !this.disposed &&
         !this.processingLifetime.signal.aborted &&
@@ -1556,6 +1581,7 @@ export class LifecycleController implements AppController {
 
   /** Detaching invalidates even the old engine's clear event. Drop its partial synchronously. */
   private setPartial(run: Run, partial: SttText | null): void {
+    this.web.observe(partial)
     if (!partial && !run.transcript.partial) return
     const now = this.now()
     const { text, speaker, startMs } = partial ?? { text: '', speaker: 'unknown', startMs: now }
@@ -1573,6 +1599,7 @@ export class LifecycleController implements AppController {
         this.changed()
         return
       case 'final': {
+        this.web.observe(e, true)
         run.transcript.addFinal(e.text, e.speaker, e.startMs, e.endMs, this.now())
         const speech =
           run.translation.active && e.translationStartMs !== undefined ? { ...e, startMs: e.translationStartMs } : e
@@ -1746,6 +1773,7 @@ export class LifecycleController implements AppController {
   private markGap(run: Run, from: number, to: number): void {
     if (to <= from) return
     const hadPartial = run.transcript.partial !== null
+    this.web.reset(to)
     run.translation.gap()
     run.transcript.markGap(from, to)
     run.gaps = [...run.gaps, { from, to }].slice(-100)
@@ -1802,6 +1830,9 @@ export class LifecycleController implements AppController {
         const id = run.cueIds.get(e.id)
         if (id !== undefined) run.cues = run.cues.filter((x) => x.id !== id)
         this.lens.actionFailed(e.id)
+        if (e.reason === 'preparation') this.showBriefStatus('settings', '回答を準備できません')
+        if (e.interrupted && run.phase === 'live' && !this.processingLifetime.signal.aborted)
+          this.showBriefStatus('settings', '回答を中止 設定変更')
         break
       }
       case 'status':
@@ -1859,6 +1890,7 @@ export class LifecycleController implements AppController {
       trigger: cue.trigger,
       quiet,
       streaming: cue.streaming,
+      ...(cue.sources ? { sources: cue.sources } : {}),
     }
   }
 

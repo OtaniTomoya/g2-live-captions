@@ -402,6 +402,19 @@ describe('results mapping', () => {
     expect(t.translationEpoch(0.1)).toBe(-1)
     expect(t.translationEpoch(2)).toBe(2)
   })
+  it('keeps search epochs independent of translation, including partials and unknown positions', async () => {
+    const { sdk, engine, events } = await opened()
+    engine.push({ ...frame(16000), translationEpoch: 2, searchEpoch: 3 })
+    vi.advanceTimersByTime(1000)
+    engine.push({ ...frame(16000), translationEpoch: 2, searchEpoch: 4 })
+    sdk.last.results('Mixed.', { final: true, start: 0.5, duration: 1 })
+    const words = [{ word: 'Next', start: 1, end: 1.25 }]
+    sdk.last.results('Next', { final: false, start: 0.5, duration: 1, words })
+    sdk.last.results('Next', { final: true, start: 0.5, duration: 1, words })
+    sdk.last.results('Unknown', { final: true, start: 2.5, duration: 1 })
+    expect(events.filter((e) => e.type === 'final').map((e) => e.searchEpoch)).toEqual([3, 4, -1])
+    expect(events.find((e) => e.type === 'partial' && e.text === 'Next')).toMatchObject({ searchEpoch: 4 })
+  })
   it('uses the first captured frame generation across a translation setting change', async () => {
     const { sdk, engine, events } = await opened()
     engine.push({ ...frame(16000), translationEpoch: 2 })

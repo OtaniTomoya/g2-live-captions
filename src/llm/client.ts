@@ -41,7 +41,8 @@ export interface LlmCall {
   readonly user: string
   readonly maxTokens: number
   /** End minutes must never resend the same speech (§18.2). */
-  readonly singleAttempt?: boolean | 'history' | 'recap'
+  readonly singleAttempt?: boolean | 'history' | 'recap' | 'web'
+  readonly rejectRedirects?: boolean
   readonly onHistoryEffortRejected?: () => void
   /** Structured output (cue requests). Used as json_schema / json_object per the record's setting. */
   readonly schema?: { readonly name: string; readonly zod: ZodType } | undefined
@@ -153,7 +154,7 @@ function rejectsEffort(e: unknown): boolean {
 const MAX_COMPLETION_TOKENS_ORIGINS: ReadonlySet<string> = new Set(['https://api.openai.com'])
 
 /** Rejects as soon as `signal` aborts, even if `p` never settles (stalled body/stream). */
-function abortable<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
+export function abortable<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
   if (signal.aborted) {
     p.catch(() => {})
     return Promise.reject(signal.reason)
@@ -441,7 +442,10 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
         fetch: opts.fetch,
         defaultHeaders: key === null ? { Authorization: null } : undefined,
       })
-      const reqOpts = call.singleAttempt ? { signal, fetchOptions: { redirect: 'error' as const } } : { signal }
+      const reqOpts =
+        call.singleAttempt || call.rejectRedirects
+          ? { signal, fetchOptions: { redirect: 'error' as const } }
+          : { signal }
       const effortKey = JSON.stringify([r.id, origin, r.model, r.reasoningEffort])
       const memory = effortMemory
       const summaryKey = r.apiStyle + effortKey
