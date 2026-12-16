@@ -162,3 +162,22 @@ it('does not expose nested field values in an outer instruction spanning paragra
   expect(await wordText(fixture(body))).toBe('結果')
   await expect(wordText(fixture(para('冒頭') + '<w:p>' + field('begin') + run('内部値') + '</w:p>'))).rejects.toThrow()
 })
+it('ignores prior run properties in a tracked change to a derived style', async () => {
+  const history = strToU8(
+    `<w:styles xmlns:w="${ns}"><w:style w:type="character" w:styleId="A"><w:rPr><w:vanish/></w:rPr></w:style><w:style w:type="character" w:styleId="B"><w:basedOn w:val="A"/><w:rPr><w:rPrChange w:id="1"><w:rPr><w:vanish/></w:rPr></w:rPrChange></w:rPr></w:style></w:styles>`,
+  )
+  expect(
+    await wordText(
+      fixture('<w:p>' + run('表示') + styled('B') + '</w:p>', stylesMeta('styles.xml'), '', {
+        'word/styles.xml': history,
+      }),
+    ),
+  ).toBe('表示')
+})
+it('rejects conflicting content types for a single style part', async () => {
+  const meta = stylesMeta('styles.xml').replace(
+    '</Types>',
+    '<Override PartName="/word/styles.xml" ContentType="application/xml"/></Types>',
+  )
+  await expect(wordText(fixture(para('例'), meta, '', { 'word/styles.xml': stylesXml }))).rejects.toThrow()
+})

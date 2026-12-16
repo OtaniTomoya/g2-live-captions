@@ -64,7 +64,7 @@ function visibility(xml?: string) {
     parse(
       xml,
       'styles',
-      (n, t, parent) => {
+      (n, t, parent, grandparent) => {
         if (n === 'style') {
           const id = attr(t, 'styleId')
           if (!id || styles.has(id)) invalid()
@@ -72,8 +72,9 @@ function visibility(xml?: string) {
           styles.set(id, style)
           if (['true', '1', 'on'].includes(attr(t, 'default'))) defaults.set(attr(t, 'type'), id)
         }
+        if (n === 'vanish' && grandparent === 'rPrDefault' && hides(t)) invalid()
         if (n === 'basedOn' && style && parent === 'style') style.base = attr(t, 'val')
-        if (n === 'vanish' && hides(t)) {
+        if (n === 'vanish' && parent === 'rPr' && grandparent === 'style' && hides(t)) {
           if (!style) invalid()
           style.hidden = true
         }
@@ -242,22 +243,22 @@ export async function wordText(blob: Blob) {
       const bytes = await f.getData(new Uint8ArrayWriter())
       return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
     }
+    const overrides = new Set<string>()
     let found = false,
       stylesDeclared = false
     parse(await read('[content_types].xml', fileLimit / 2), 'Types', (name, t, parent) => {
       const kind = attr(t, 'ContentType')
+      const path = attr(t, 'PartName').toLowerCase()
+      if (name === 'Override') {
+        if (parent !== 'Types' || !path || overrides.has(path)) invalid()
+        overrides.add(path)
+      }
       if (/wordprocessingml[.]styles[+]xml/i.test(kind)) {
-        if (
-          stylesDeclared ||
-          name !== 'Override' ||
-          parent !== 'Types' ||
-          attr(t, 'PartName').toLowerCase() !== '/word/styles.xml'
-        )
-          invalid()
+        if (stylesDeclared || name !== 'Override' || parent !== 'Types' || path !== '/word/styles.xml') invalid()
         stylesDeclared = true
       }
       if (/macroenabled|vbaproject/i.test(kind)) invalid()
-      if (name === 'Override' && parent === 'Types' && attr(t, 'PartName').toLowerCase() === '/word/document.xml') {
+      if (name === 'Override' && parent === 'Types' && path === '/word/document.xml') {
         if (found || kind !== 'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml')
           invalid()
         found = true
