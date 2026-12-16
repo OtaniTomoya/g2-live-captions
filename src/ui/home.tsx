@@ -494,7 +494,11 @@ export function HomePage() {
               {mode.category ? `${mode.category}のモード` : 'モード'}
             </div>
             <div class="lens-mode">{mode.name}</div>
-            <div class="lens-sub">グラスをタップしても、このモードで始まります</div>
+            <div class="lens-sub">
+              {settings.hub.style === 'modes'
+                ? 'グラスをタップしても、このモードで始まります'
+                : 'ここをタップしてモードを選択'}
+            </div>
           </button>
           <div class="start-wrap">
             <ion-button

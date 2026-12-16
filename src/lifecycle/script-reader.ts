@@ -13,6 +13,7 @@ export class ScriptReader {
   readonly sessionId = undefined
   private sub?: { unsubscribe(): void }
   private timeout?: ReturnType<typeof setTimeout>
+  private delivery?: ReturnType<typeof setInterval>
   private disposed = false
   private job = new AbortController()
   private pages: string[] = []
@@ -25,6 +26,7 @@ export class ScriptReader {
     private show: (frame: Frame) => void,
     private exit: () => void,
     private settings: () => Settings,
+    private delivered: () => boolean,
   ) {}
   open(revision?: string) {
     this.timeout = setTimeout(() => this.fail(), 15000)
@@ -84,12 +86,24 @@ export class ScriptReader {
     this.job.abort()
     this.body = ''
     this.pages = []
-    this.timeout = setTimeout(this.exit, 3000)
     this.message = message
     this.draw()
+    // Wait only for the empty-script instructions. Release even if the bridge stops acknowledging.
+    if (message !== S.empty || this.delivered()) {
+      this.timeout = setTimeout(this.exit, 3000)
+      return
+    }
+    this.timeout = setTimeout(this.exit, 15000)
+    this.delivery = setInterval(() => {
+      if (this.disposed || !this.delivered()) return
+      clearInterval(this.delivery)
+      clearTimeout(this.timeout)
+      this.timeout = setTimeout(this.exit, 3000)
+    }, 100)
   }
   dispose() {
     this.disposed = true
+    clearInterval(this.delivery)
     clearTimeout(this.timeout)
     this.job.abort()
     this.sub?.unsubscribe()

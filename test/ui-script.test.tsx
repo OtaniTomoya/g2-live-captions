@@ -141,3 +141,14 @@ it('§106 Home opens the editor without revealing the saved text, starting captu
   expect(openScript).not.toHaveBeenCalled()
   expect(start).not.toHaveBeenCalled()
 })
+
+it('§106 only offers tap-to-start advice on the mode picker', async () => {
+  const h = await harness()
+  const hint = 'グラスをタップしても、このモードで始まります'
+  expect(top().textContent).toContain(hint)
+  for (const style of ['cards', 'text', 'plain'] as const) {
+    await h.store.update((s) => ({ ...s, hub: { ...s.hub, style, tools: ['present'] } }))
+    await settle()
+    expect(top().textContent).not.toContain(hint)
+  }
+})

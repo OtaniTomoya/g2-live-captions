@@ -652,6 +652,7 @@ export class LifecycleController implements AppController {
       (f) => this.renderer.show(f),
       () => this.closeReader(),
       this.d.getSettings,
+      () => this.renderer.promptReady('reader'),
     )
     this.reader.open(revision)
     this.changed()
