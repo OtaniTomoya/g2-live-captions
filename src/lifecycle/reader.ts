@@ -1,11 +1,11 @@
 import { liveQuery } from 'dexie'
-import { containsCredential, type Settings } from '../config'
+import type { Settings } from '../config'
 import { type AppDB, listSessions, participantLabel, type SessionRow, sessionDetail } from '../db'
 import type { Frame } from '../glasses/frame'
 import type { Gesture } from '../glasses/input'
 import { PAGE_LINES, pagedLayout, roleInnerWidth } from '../glasses/layout'
 import { READER as R } from '../glasses/strings'
-import { DISPLAY_URL, fitLine, pageMarker, sanitizeGlyphs, wrapLines } from '../glasses/text'
+import { fitLine, pageMarker, readerBody, unsafeTranscript, wrapLines } from '../glasses/text'
 import { sameAction } from '../recap-store'
 import { statusText } from '../tasks'
 import { earlierMinute, fmtDateTime, gapText, MINUTE_UNANSWERED, recapLabels, SPEAKER_LABEL } from '../ui/format'
@@ -14,7 +14,7 @@ type Detail = NonNullable<Awaited<ReturnType<typeof sessionDetail>>>
 const layout = pagedLayout('reader')
 const width = roleInnerWidth(layout, 'main')
 export function readerText(s: string) {
-  return sanitizeGlyphs(s.normalize('NFC')).replace(DISPLAY_URL, '').trim() || R.omitted
+  return readerBody(s) || R.omitted
 }
 function line(s: string) {
   return fitLine(readerText(s).replace(/\s+/g, ' '), width)
@@ -212,7 +212,7 @@ export class LensReader {
     if (!main) {
       const s = this.detail?.session ?? this.sessions[this.selected]!
       const settings = this.settings()
-      const safeLine = (text: string) => (containsCredential(text, settings) ? R.omitted : line(text))
+      const safeLine = (text: string) => (unsafeTranscript(text, settings) ? R.omitted : line(text))
       const title = safeLine(s.title || (!s.hideAutoTitle && s.post?.title ? R.ai + s.post.title : s.modeName))
       if (!this.detail) {
         main = [
@@ -238,7 +238,7 @@ export class LensReader {
         ].join('\n')
         footer = R.choose
       } else {
-        main = containsCredential(this.items[this.item] ?? '', settings) ? R.omitted : (this.pages[this.page] ?? R.none)
+        main = unsafeTranscript(this.items[this.item] ?? '', settings) ? R.omitted : (this.pages[this.page] ?? R.none)
         footer = [
           R.parts[this.part],
           this.items.length ? pageMarker(this.item, this.items.length) : '',

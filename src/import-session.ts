@@ -1,14 +1,12 @@
-import { containsCredential, containsStoredKey, type Settings } from './config'
+import type { Settings } from './config'
 import { type AppDB, correction, type SessionRow } from './db'
 import { textProblem } from './files'
+import { unsafeTranscript } from './glasses/text'
 import { isCaptionsOnly, type Mode } from './modes'
 import { epoch } from './notes'
 import { type Result, TaskExpired } from './tasks'
 
 export const keyWarning = 'キーを含む可能性があります。秘密情報を取り除いてください。'
-export function unsafeTranscript(body: string, s: Settings) {
-  return containsCredential(body, s) || containsStoredKey(body.replace(/[\s\p{Cf}]/gu, ''), s)
-}
 export function transcriptInput(body: string, settings: Settings) {
   if (body.length > 200000 || Array.from(body).length > 100000)
     return { error: '本文は10万文字以内にしてください。' } as const

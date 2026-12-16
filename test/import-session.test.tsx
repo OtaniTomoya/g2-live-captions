@@ -193,9 +193,9 @@ it('rolls back both tables if the editor expires during the write', async () => 
   expect(await db.segments.count()).toBe(0)
 })
 
-it('§79 rejects a credential in saved input from file or clipboard', async () => {
+it.each(['', '\uFE0F'])('§79 rejects a credential in saved input from file or clipboard %#', async (separator) => {
   const h = await open()
-  const text = '合成案件 ' + FAKE_STT_KEY
+  const text = '合成案件 ' + FAKE_STT_KEY.slice(0, 2) + separator + FAKE_STT_KEY.slice(2)
   pick(new File([text], 'sample.txt'))
   await vi.waitFor(() => expect(top().textContent).toContain('キー'))
   expect(el('body').getAttribute('value')).not.toContain(FAKE_STT_KEY)

@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from 'preact/hooks'
 import { importText } from '../files'
-import { importTranscript, keyWarning, transcriptInput, unsafeTranscript } from '../import-session'
+import { unsafeTranscript } from '../glasses/text'
+import { importTranscript, keyWarning, transcriptInput } from '../import-session'
 import { isCaptionsOnly, type Mode } from '../modes'
 import { epoch } from '../notes'
 import { evValue, Hint, Page, WarnCard } from './common'
@@ -59,6 +60,7 @@ function ImportForm({ generation, signal }: { generation: string; signal: AbortS
       const data = await importText(file, AbortSignal.any([signal, AbortSignal.timeout(15000)]))
       if (valid()) {
         if (!data.body) report('本文が空です。')
+        else if (data.body.length > 200000) report('本文は10万文字以内にしてください。')
         else if (unsafeTranscript(data.body, store.get().settings)) report(keyWarning)
         else set(data.body)
       }

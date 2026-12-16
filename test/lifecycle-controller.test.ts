@@ -5278,10 +5278,15 @@ describe('reader races', () => {
     await advance(50)
     await advance(50)
   }
-  it('omits a credential in saved speech before showing reader pages', async () => {
+  it.each(['', '\uFE0F'])('omits a credential in saved speech before showing reader pages %#', async (separator) => {
     const { db, fb, c } = setup()
     await db.sessions.add({ ...session('s'), endedAt: 3 })
-    await db.segments.add({ sessionId: 's', at: 1, speaker: 'other', text: '案件 ' + FAKE_STT_KEY })
+    await db.segments.add({
+      sessionId: 's',
+      at: 1,
+      speaker: 'other',
+      text: '案件 ' + FAKE_STT_KEY.slice(0, 2) + separator + FAKE_STT_KEY.slice(2),
+    })
     await deliver()
     c.openReader('s')
     await deliver()
