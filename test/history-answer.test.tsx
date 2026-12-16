@@ -1130,3 +1130,26 @@ it.each(['first', 'last'])('finds a paraphrase-only %s line across neutral speec
   expect(h.transport.calls).toHaveLength(2)
   expect(JSON.parse(h.transport.calls[1]!.user).passages).toEqual([{ id: 1, speaker: 'self', text: lines.join('\n') }])
 })
+
+it.each(
+  'まだ もう また いつも さっき どの ほかの おととい こんど それから うちの みんなの わたしの きょうの でんわした しょうかいした'.split(
+    ' ',
+  ),
+)('separates common kana modifier %s from a named person', (prefix) => {
+  const match = historyMatcher(prefix + '田中さんに資料を送ってない？', { anchors: ['資料'], expressions: [] })
+  expect(match('田中さんに資料を送ります')).toBe(true)
+  expect(match('鈴木さんに資料を送ります')).toBe(false)
+})
+it('keeps an independent keyword after a kana modifier', () => {
+  const match = historyMatcher('もう原稿 田中さん', { anchors: ['原稿'], expressions: [] })
+  expect(match('田中さんの原稿')).toBe(true)
+  expect(match('鈴木さんの原稿')).toBe(false)
+})
+it.each(['は', 'も'])('uses a bare name after a separately segmented %s', (particle) => {
+  const match = historyMatcher('風鈴展で ' + particle + 'ゆうこさん', {
+    anchors: ['風鈴展', 'ゆうこ'],
+    expressions: [],
+  })
+  expect(match('ゆうこさんの風鈴展')).toBe(true)
+  expect(match('ゆうこ様の風鈴展')).toBe(false)
+})
