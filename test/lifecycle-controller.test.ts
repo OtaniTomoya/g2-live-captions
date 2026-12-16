@@ -5657,3 +5657,783 @@ it('hides content and keeps phone input for malformed display checkpoints', asyn
   await done(b.c.init())
   expect(b.live()).toMatchObject({ lensOff: true, mic: 'phone' })
 })
+
+describe('idle tools', () => {
+  const make = (hub: Partial<Settings['hub']> = {}) =>
+    setup({ settings: configured({ lensHintSeen: true, hub: { ...configured().hub, style: 'cards', ...hub } }) })
+  const main = (a: Env) => a.fb.texts.filter((t) => t.id === CONTAINER_ID.main).at(-1)?.content
+  const tap = OsEventTypeList.CLICK_EVENT
+  const back = OsEventTypeList.DOUBLE_CLICK_EVENT
+  const next = OsEventTypeList.SCROLL_BOTTOM_EVENT
+  const prev = OsEventTypeList.SCROLL_TOP_EVENT
+
+  it.each(['modes', 'text'] as const)(
+    'resumes queued work without replaying reserved work on dismissal in %s',
+    async (style) => {
+      const a = setup({
+        settings: configured({ lensHintSeen: true, hub: { ...configured().hub, style } }),
+        deps: { postprocess: { summaryDestination: () => 'target', verifyDestination: async () => true } },
+      })
+      await advance(100)
+      vi.spyOn(a.fb.bridge, 'shutDownPageContainer').mockResolvedValueOnce(true)
+      a.fb.gesture(back)
+      await advance(100)
+      for (const phase of ['queued', 'sending'] as const) {
+        await done(
+          a.db.sessions.add({
+            ...session(phase),
+            endedAt: 2,
+            post: {
+              id: phase,
+              phase,
+              revision: 0,
+              attempts: phase === 'sending' ? 1 : 0,
+              spent: phase === 'sending' ? 1 : 0,
+            },
+          }),
+        )
+      }
+      a.fb.gesture(tap)
+      await advance(300)
+      expect((await a.db.sessions.get('queued'))?.post?.phase).toBe('local')
+      expect((await a.db.sessions.get('sending'))?.post).toMatchObject({ phase: 'stopped', spent: 1 })
+      expect(a.transport.calls).toHaveLength(0)
+      expect(a.fb.audio).toHaveLength(0)
+    },
+  )
+  it.each([
+    ['modes', false],
+    ['text', false],
+    ['modes', true],
+    ['text', true],
+  ] as const)(
+    'resumes processing on phone capture without dismissing the glasses guard in %s (concurrent wake %s)',
+    async (style, concurrent) => {
+      const a = setup({
+        settings: configured({ lensHintSeen: true, hub: { ...configured().hub, style } }),
+        deps: { postprocess: { summaryDestination: () => 'target', verifyDestination: async () => true } },
+      })
+      await advance(100)
+      a.fb.gesture(back)
+      await advance(100)
+      expect(main(a)).toBe('タップで表示')
+      await done(
+        a.db.sessions.add({
+          ...session('waiting'),
+          endedAt: 2,
+          post: { id: 'waiting', phase: 'queued', revision: 0, attempts: 0, spent: 0 },
+        }),
+      )
+      await expect(
+        a.c.startSession({
+          modeId: 'conversation',
+          mic: 'phone',
+          saveSelection: async () => {
+            throw new Error('save failed')
+          },
+        }),
+      ).rejects.toThrow('save failed')
+      await advance(100)
+      expect((await a.db.sessions.get('waiting'))?.post?.phase).toBe('queued')
+      await startPhone(a)
+      const id = a.live()!.id
+      await say(a, '提出は木曜です')
+      const calls = vi.spyOn(a.transport, 'complete').mockImplementation(async (call) => {
+        if (call.schema?.name === 'saved_recap')
+          return JSON.stringify({
+            points: [{ kind: 'decision', text: '提出は木曜', sources: [{ turn: 1, quote: '木曜' }] }],
+            edits: [],
+          })
+        if (call.schema?.name === 'verify_recap') return '{"verdicts":[{"point":1,"result":"supported"}]}'
+        return '{"minutes":[]}'
+      })
+      await done(a.c.end())
+      expect(main(a)).toBe('タップで表示')
+      if (concurrent) a.fb.gesture(tap)
+      await advance(300)
+      expect((await a.db.sessions.get('waiting'))?.post?.phase).toBe('local')
+      expect(calls.mock.calls.filter(([call]) => call.schema?.name === 'saved_recap')).toHaveLength(1)
+      expect(calls.mock.calls.filter(([call]) => call.schema?.name === 'verify_recap')).toHaveLength(1)
+      expect((await a.db.sessions.get(id))?.post).toMatchObject({ phase: 'done', spent: 2 })
+      if (!concurrent) {
+        expect(main(a)).toBe('タップで表示')
+        a.fb.gesture(tap)
+        await advance(100)
+      }
+      expect(a.live()).toBeNull()
+    },
+  )
+  it.each(['pending', 'accepted'] as const)(
+    'resumes jobs from phone visibility but not connectivity while exit is %s',
+    async (timing) => {
+      const a = setup({
+        settings: configured({ lensHintSeen: true, hub: { ...configured().hub, style: 'cards', tools: ['captions'] } }),
+        deps: { postprocess: { summaryDestination: () => 'target', verifyDestination: async () => true } },
+      })
+      await advance(100)
+      let release!: () => void
+      vi.spyOn(a.fb.bridge, 'shutDownPageContainer').mockImplementationOnce(
+        () =>
+          new Promise((r) => {
+            release = () => r(true)
+          }),
+      )
+      a.fb.gesture(back)
+      await advance(100)
+      if (timing === 'accepted') release()
+      await advance(100)
+      await done(
+        a.db.sessions.add({
+          ...session('waiting'),
+          endedAt: 2,
+          post: { id: 'waiting', phase: 'queued', revision: 0, attempts: 0, spent: 0 },
+        }),
+      )
+      a.c.retryProcessing()
+      await advance(100)
+      expect((await a.db.sessions.get('waiting'))?.post?.phase).toBe('queued')
+      a.c.resumeProcessing()
+      await advance(100)
+      if (timing === 'pending') release()
+      await advance(100)
+      expect((await a.db.sessions.get('waiting'))?.post?.phase).toBe('local')
+      expect(main(a)).toBe('タップで表示')
+      a.fb.gesture(tap)
+      await advance(100)
+      expect(a.fb.audio).toHaveLength(0)
+    },
+  )
+  it('honours glasses foreground entry before an outstanding exit is refused', async () => {
+    const a = make()
+    await advance(100)
+    let release!: () => void
+    vi.spyOn(a.fb.bridge, 'shutDownPageContainer').mockImplementationOnce(
+      () =>
+        new Promise((r) => {
+          release = () => r(false)
+        }),
+    )
+    a.fb.gesture(back)
+    await advance(100)
+    a.fb.sys(OsEventTypeList.FOREGROUND_EXIT_EVENT)
+    a.fb.sys(OsEventTypeList.FOREGROUND_ENTER_EVENT)
+    await advance(100)
+    release()
+    await advance(100)
+    expect(main(a)).toContain('● 会話を選ぶ')
+  })
+  it('keeps tools asleep when only the phone returns to the foreground', async () => {
+    const a = make()
+    await advance(100)
+    a.fb.sys(OsEventTypeList.FOREGROUND_EXIT_EVENT)
+    await advance(100)
+    a.c.resumeProcessing()
+    await advance(100)
+    const n = a.fb.texts.length
+    await advance(61000)
+    expect(a.fb.texts).toHaveLength(n)
+    expect(main(a)).toBe('タップで表示')
+  })
+  it.each(['modes', 'text'] as const)('wakes %s on glasses after pagehide without starting capture', async (style) => {
+    const a = make({ style, tools: ['captions'] })
+    await advance(100)
+    a.c.suspendProcessing('page')
+    await advance(100)
+    expect(main(a)).toBe('タップで表示')
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(main(a)).not.toBe('タップで表示')
+    expect(a.fb.audio).toHaveLength(0)
+  })
+  it.each(['pending', 'accepted'] as const)(
+    'does not let phone visibility consume the %s exit guard',
+    async (timing) => {
+      const a = make({ tools: ['captions'] })
+      await advance(100)
+      let release!: () => void
+      vi.spyOn(a.fb.bridge, 'shutDownPageContainer').mockImplementationOnce(
+        () =>
+          new Promise((r) => {
+            release = () => r(true)
+          }),
+      )
+      a.fb.gesture(back)
+      await advance(100)
+      expect(main(a)).toBe('終了を確認中')
+      if (timing === 'pending') a.c.resumeProcessing()
+      release()
+      await advance(100)
+      if (timing === 'accepted') a.c.resumeProcessing()
+      await advance(100)
+      expect(main(a)).toBe('タップで表示')
+      a.fb.gesture(tap)
+      await advance(100)
+      expect(a.fb.audio).toHaveLength(0)
+      expect(main(a)).toContain('● 字幕のみ')
+    },
+  )
+  it('does not strand input after preparation of the exit fails', async () => {
+    const a = make()
+    await advance(100)
+    vi.spyOn(a.c, 'suspendProcessing').mockImplementationOnce(() => {
+      throw new Error('private')
+    })
+    a.fb.gesture(back)
+    await advance(100)
+    a.fb.gesture(next)
+    await advance(100)
+    expect(main(a)).toContain('● 字幕のみ')
+  })
+  it.each(['modes', 'text'] as const)('blocks taps during a pending OS shutdown in %s', async (style) => {
+    const a = make({ style, tools: ['captions'] })
+    await advance(100)
+    let release!: () => void
+    const shutdown = vi.spyOn(a.fb.bridge, 'shutDownPageContainer').mockImplementationOnce(
+      () =>
+        new Promise((r) => {
+          release = () => r(true)
+        }),
+    )
+    a.fb.gesture(back)
+    await advance(100)
+    expect(shutdown).toHaveBeenCalledOnce()
+    a.fb.gesture(tap)
+    await advance(100)
+    release()
+    await advance(100)
+    expect(a.fb.audio).toHaveLength(0)
+    expect(a.live()).toBeNull()
+  })
+  it('requires a wake gesture if the OS never acknowledges an exit request', async () => {
+    const a = make({ style: 'modes' })
+    await advance(100)
+    let release!: () => void
+    vi.spyOn(a.fb.bridge, 'shutDownPageContainer').mockImplementationOnce(
+      () =>
+        new Promise((r) => {
+          release = () => r(false)
+        }),
+    )
+    a.fb.gesture(back)
+    await advance(PAGE_WAIT_MS + 100)
+    expect(main(a)).toBe('タップで表示')
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+    try {
+      a.fb.gesture(tap)
+      await advance(100)
+      expect(a.fb.audio).toHaveLength(0)
+      expect(main(a)).toContain('開始')
+      clock.mockReturnValue(800)
+      a.fb.gesture(tap)
+      await advance(100)
+      expect(a.live()?.phase).toBe('live')
+      const id = a.live()?.id
+      release()
+      await advance(100)
+      expect(a.live()).toMatchObject({ id, phase: 'live' })
+    } finally {
+      clock.mockRestore()
+    }
+  })
+  it.each([false, true])(
+    'requires delivery when returning to cards from saved reading (background %s)',
+    async (background) => {
+      const a = make()
+      await advance(100)
+      expect(a.c.openReader()).toBe(true)
+      await advance(100)
+      const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+      const rebuild = vi.spyOn(a.fb.bridge, 'rebuildPageContainer').mockResolvedValue(false)
+      try {
+        a.c.closeReader()
+        await advance(100)
+        expect(a.c.getState().displayFailed).toBe(true)
+        if (background) {
+          a.fb.sys(OsEventTypeList.FOREGROUND_EXIT_EVENT)
+          await advance(50)
+          a.fb.gesture(tap)
+          await advance(50)
+        }
+        clock.mockReturnValue(800)
+        a.fb.gesture(back)
+        await advance(100)
+        expect(a.fb.shutdowns()).toBe(0)
+        rebuild.mockRestore()
+        a.fb.gesture(back)
+        await advance(1000)
+        expect(a.fb.shutdowns()).toBe(0)
+        expect(main(a)).toContain('● 会話を選ぶ')
+        a.fb.gesture(back)
+        await advance(100)
+        expect(a.fb.shutdowns()).toBe(1)
+      } finally {
+        clock.mockRestore()
+      }
+    },
+  )
+  it('allows mode picker exit if redrawing after confirmation repeatedly fails', async () => {
+    const a = make({ style: 'modes' })
+    await advance(100)
+    a.fb.gesture(back)
+    await advance(100)
+    expect(main(a)).toBe('タップで表示')
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+    try {
+      vi.spyOn(a.fb.bridge, 'textContainerUpgrade').mockResolvedValue(false)
+      a.fb.gesture(tap)
+      await advance(100)
+      expect(a.c.getState().displayFailed).toBe(true)
+      clock.mockReturnValue(800)
+      a.fb.gesture(tap)
+      await advance(100)
+      expect(a.live()).toBeNull()
+      a.fb.gesture(back)
+      await advance(100)
+      expect(a.fb.shutdowns()).toBe(2)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+  it('wakes tools safely after an accepted exit prompt without a foreground callback', async () => {
+    const a = make({ tools: ['captions', 'tasks'] })
+    await advance(100)
+    vi.spyOn(a.fb.bridge, 'shutDownPageContainer').mockResolvedValueOnce(true)
+    a.fb.gesture(back)
+    await advance(100)
+    expect(main(a)).toBe('タップで表示')
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(main(a)).toContain('● 字幕のみ')
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(a.live()).toBeNull()
+    clock.mockReturnValue(800)
+    a.fb.gesture(next)
+    await advance(100)
+    clock.mockRestore()
+    expect(main(a)).toContain('● やること')
+  })
+  it('stops idle clock writes in the background and resumes with fresh task state', async () => {
+    const a = make({ tools: ['tasks'] })
+    await advance(100)
+    a.fb.sys(OsEventTypeList.FOREGROUND_EXIT_EVENT)
+    await advance(100)
+    const n = a.fb.texts.length
+    await advance(61000)
+    expect(a.fb.texts).toHaveLength(n)
+    vi.spyOn(a.db.tasks, 'toArray').mockRejectedValueOnce(new Error('private'))
+    a.fb.sys(OsEventTypeList.FOREGROUND_ENTER_EVENT)
+    await advance(200)
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(main(a)).toContain('再試行')
+    expect(a.fb.audio).toHaveLength(0)
+  })
+  it('releases the idle task subscription on dispose', async () => {
+    const a = make()
+    await advance(100)
+    const read = vi.spyOn(a.db.tasks, 'toArray')
+    await done(a.c.dispose())
+    await done(a.db.tasks.clear())
+    await advance(61000)
+    expect(read).not.toHaveBeenCalled()
+  })
+  it('returns from saved reading to the tools after leaving task detail', async () => {
+    const a = make({ tools: ['tasks'] })
+    await done(
+      a.db.tasks.put({
+        id: 't',
+        title: '確認する',
+        category: '仕事',
+        status: 'open',
+        revision: 0,
+        urgent: false,
+        createdAt: 1,
+        due: null,
+      }),
+    )
+    await advance(100)
+    a.fb.gesture(tap)
+    await advance(100)
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(main(a)).toContain('確認する')
+    a.fb.gesture(OsEventTypeList.LONG_PRESS_EVENT)
+    await advance(100)
+    expect(a.c.getState().reading).toBe(true)
+    a.c.closeReader()
+    await advance(100)
+    expect(main(a)).toContain('● やること')
+  })
+  it('wraps, rejects stale taps, opens the picker and starts captions directly', async () => {
+    const a = make()
+    await advance(100)
+    expect(main(a)).toContain('● 会話を選ぶ')
+    a.fb.gesture(prev)
+    await advance(100)
+    expect(main(a)).toContain('● 保存した会話')
+    a.fb.gesture(next)
+    await advance(100)
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(main(a)).not.toContain('● 会話を選ぶ')
+    expect(main(a)).toContain('‥ 戻る')
+    expect(a.live()).toBeNull()
+    a.fb.gesture(back)
+    await advance(100)
+    a.fb.gesture(next)
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(a.live()).toBeNull()
+    expect(main(a)).toContain('● 字幕のみ')
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(a.live()).toMatchObject({ mic: 'glasses', persisted: false })
+    await finish(a.c.end())
+    await advance(100)
+    expect(main(a)).toContain('● 字幕のみ')
+  })
+  it('blanks the idle list and uses the first tap only to wake', async () => {
+    const a = make({ blank: true, tools: ['captions'] })
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+    await advance(29999)
+    expect(main(a)).toContain('字幕のみ')
+    await advance(1)
+    expect(main(a)).toBe('')
+    const writes = a.fb.texts.length
+    await advance(60000)
+    expect(a.fb.texts).toHaveLength(writes)
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(main(a)).toContain('字幕のみ')
+    expect(a.live()).toBeNull()
+    clock.mockReturnValue(799)
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(a.live()).toBeNull()
+    clock.mockReturnValue(800)
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(a.live()?.phase).toBe('live')
+    clock.mockRestore()
+  })
+  it('pages open tasks, preserves selection on insertion and drops deleted detail', async () => {
+    const a = make({ tools: ['tasks'] })
+    const row = {
+      id: 'a',
+      status: 'open',
+      revision: 0,
+      title: '本文'.repeat(800) + '最後',
+      urgent: false,
+      createdAt: 1,
+      due: null,
+      category: '仕事',
+    } as const
+    await done(a.db.tasks.bulkPut([row, { ...row, id: 'done', status: 'done', title: '完了済み' }]))
+    await advance(100)
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(main(a)).toContain('● 本文')
+    expect(main(a)).not.toContain('完了済み')
+    await done(a.db.tasks.put({ ...row, id: 'b', urgent: true, title: '急ぎ' }))
+    await advance(100)
+    expect(main(a)).toContain('● 本文')
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(main(a)).toContain('仕事')
+    for (let i = 0; i < 25 && !main(a)?.includes('最後'); i++) {
+      a.fb.gesture(next)
+      await advance(50)
+    }
+    expect(main(a)).toContain('最後')
+    await done(a.db.tasks.delete('a'))
+    await advance(100)
+    expect(main(a)).toContain('● 急ぎ')
+    expect(a.fb.audio).toHaveLength(0)
+    expect(a.transport.calls).toHaveLength(0)
+  })
+  it('restores the tools after a hold, closes task details on host exit and opens the reader without audio', async () => {
+    const a = make({ style: 'plain', tools: ['tasks', 'reader'] })
+    await advance(100)
+    const release = a.c.holdStarts('privacy')
+    expect(release).not.toBeNull()
+    release?.()
+    await advance(100)
+    expect(main(a)).toContain('● やること')
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(main(a)).toContain('未完了のやることはありません')
+    a.c.suspendProcessing()
+    await advance(100)
+    a.fb.gesture(tap)
+    a.c.resumeProcessing()
+    await advance(100)
+    expect(main(a)).toContain('● やること')
+    a.fb.gesture(next)
+    await advance(100)
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(a.c.getState().reading).toBe(true)
+    a.c.closeReader()
+    await advance(100)
+    expect(main(a)).toContain('● 保存した会話')
+    expect(a.fb.audio).toHaveLength(0)
+  })
+  it('refreshes only the clock at a minute boundary and shows task read errors with retry', async () => {
+    const a = make({ style: 'text', tools: ['tasks'] })
+    await advance(100)
+    const n = a.fb.texts.length
+    await advance(60000)
+    expect(a.fb.texts.slice(n).map((t) => t.id)).toEqual([CONTAINER_ID.footer])
+    a.setSettings({ ...a.settings(), hub: { ...a.settings().hub, style: 'plain' } })
+    await advance(100)
+    vi.spyOn(a.db.tasks, 'toArray').mockRejectedValueOnce(new Error('private'))
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(main(a)).toContain('再試行')
+    expect(a.fb.lensText()).not.toContain('private')
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(main(a)).toContain('未完了のやることはありません')
+  })
+  it('wakes with a fresh task count and opens only the edited title', async () => {
+    const a = make({ blank: true, tools: ['tasks'] })
+    const row = {
+      id: 'a',
+      status: 'open',
+      revision: 0,
+      title: '変更前',
+      urgent: false,
+      createdAt: 1,
+      due: null,
+      category: '仕事',
+    } as const
+    await done(a.db.tasks.put(row))
+    await advance(30100)
+    const n = a.fb.texts.length
+    await done(
+      a.db.tasks.bulkPut([
+        { ...row, title: '更新後', revision: 1 },
+        { ...row, id: 'b', title: '追加' },
+      ]),
+    )
+    await advance(60000)
+    expect(a.fb.texts).toHaveLength(n)
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+    a.fb.gesture(next)
+    await advance(100)
+    expect(a.fb.texts.filter((t) => t.id === CONTAINER_ID.trigger).at(-1)?.content).toContain('未完了 2')
+    clock.mockReturnValue(801)
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(main(a)).toContain('更新後')
+    expect(main(a)).not.toContain('変更前')
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(main(a)).toContain('仕事')
+    await done(a.db.tasks.update('a', { title: '再編集', revision: 2 }))
+    await advance(100)
+    expect(main(a)).toContain('● 再編集')
+    expect(main(a)).not.toContain('更新後')
+    clock.mockRestore()
+  })
+  it.each(['false', 'throw'])('resumes the tools after refused exit (%s)', async (failure) => {
+    const a = make()
+    await advance(100)
+    const exit = vi.spyOn(a.fb.bridge, 'shutDownPageContainer')
+    if (failure === 'false') exit.mockResolvedValueOnce(false)
+    else exit.mockRejectedValueOnce(new Error('private'))
+    a.fb.gesture(back)
+    await advance(100)
+    expect(exit).toHaveBeenCalledOnce()
+    a.fb.gesture(next)
+    await advance(100)
+    expect(main(a)).toContain('● 字幕のみ')
+    expect(a.fb.lensText()).not.toContain('private')
+  })
+  it('waits for task position when visible title prefixes are identical', async () => {
+    const a = make({ tools: ['tasks'] })
+    await done(
+      a.db.tasks.bulkPut(
+        Array.from({ length: 8 }, (_, i) => ({
+          id: String(i),
+          revision: 0,
+          title: '長'.repeat(40) + i,
+          category: '仕事' as const,
+          createdAt: 8 - i,
+          status: 'open' as const,
+          urgent: false,
+          due: null,
+        })),
+      ),
+    )
+    await advance(100)
+    for (const g of [tap, next, next, next]) {
+      a.fb.gesture(g)
+      await advance(50)
+    }
+    const orig = a.fb.bridge.textContainerUpgrade.bind(a.fb.bridge)
+    const slow = vi.spyOn(a.fb.bridge, 'textContainerUpgrade').mockImplementation(async (p) => {
+      if (p.containerID === CONTAINER_ID.footer) await new Promise((r) => setTimeout(r, 500))
+      return orig(p)
+    })
+    a.fb.gesture(next)
+    await advance(50)
+    expect(slow).toHaveBeenCalled()
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(main(a)).not.toContain('仕事')
+    await advance(500)
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(main(a)).toContain('仕事')
+  })
+  it('marks a URL-only title as omitted in task detail', async () => {
+    const a = make({ tools: ['tasks'] })
+    await done(
+      a.db.tasks.put({
+        id: 'x',
+        revision: 0,
+        title: 'https://example.invalid/secret',
+        category: '仕事',
+        createdAt: 1,
+        status: 'open',
+        urgent: false,
+        due: null,
+      }),
+    )
+    await advance(100)
+    for (const g of [tap, tap]) {
+      a.fb.gesture(g)
+      await advance(50)
+    }
+    expect(main(a)).toContain('仕事')
+    expect(main(a)).toContain('リンクなどを省略しました')
+    expect(a.fb.lensText()).not.toContain('secret')
+  })
+  it('allows exit when the idle tool selection repeatedly fails to arrive', async () => {
+    const a = make()
+    await advance(100)
+    vi.spyOn(a.fb.bridge, 'textContainerUpgrade').mockResolvedValue(false)
+    a.fb.gesture(next)
+    await advance(1500)
+    expect(a.c.getState().displayFailed).toBe(true)
+    a.fb.gesture(back)
+    await advance(100)
+    expect(a.fb.shutdowns()).toBe(1)
+  })
+  it('keeps privacy visible even with idle sleep enabled', async () => {
+    const a = make({ blank: true })
+    a.setSettings({ ...a.settings(), privateMode: true })
+    await advance(31000)
+    expect(main(a)).toContain('会話を選ぶ')
+    expect(a.fb.texts.filter((t) => t.id === CONTAINER_ID.status).at(-1)?.content).toContain(STATUS_TEXT.privateIdle)
+  })
+  it('preserves foreground exit during a refused OS prompt', async () => {
+    const a = make()
+    await advance(100)
+    vi.spyOn(a.fb.bridge, 'shutDownPageContainer').mockImplementationOnce(async () => {
+      a.fb.sys(OsEventTypeList.FOREGROUND_EXIT_EVENT)
+      return false
+    })
+    a.fb.gesture(back)
+    await advance(5000)
+    const n = a.fb.texts.length
+    await advance(61000)
+    expect(a.fb.texts.slice(n).filter((t) => t.id === CONTAINER_ID.footer)).toHaveLength(0)
+    a.fb.sys(OsEventTypeList.FOREGROUND_ENTER_EVENT)
+    await advance(200)
+    expect(main(a)).toContain('● 会話を選ぶ')
+  })
+  it('keeps a real host restart ahead of a late shutdown response', async () => {
+    const a = make()
+    await advance(100)
+    let release!: () => void
+    vi.spyOn(a.fb.bridge, 'shutDownPageContainer').mockImplementationOnce(
+      () =>
+        new Promise((r) => {
+          release = () => r(true)
+        }),
+    )
+    a.fb.gesture(back)
+    await advance(100)
+    a.fb.sys(OsEventTypeList.SYSTEM_EXIT_EVENT)
+    await advance(100)
+    expect(main(a)).toBe('アプリを開いてください')
+    a.fb.sys(OsEventTypeList.FOREGROUND_ENTER_EVENT)
+    await advance(100)
+    release()
+    await advance(100)
+    expect(main(a)).toContain('● 会話を選ぶ')
+    a.fb.gesture(next)
+    await advance(100)
+    expect(main(a)).toContain('● 字幕のみ')
+  })
+  it('does not revive tools if the host exits during a refused shutdown', async () => {
+    const a = make({ tools: ['captions'] })
+    await advance(100)
+    let release!: () => void
+    vi.spyOn(a.fb.bridge, 'shutDownPageContainer').mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve(false)
+        }),
+    )
+    a.fb.gesture(back)
+    await advance(100)
+    a.c.suspendProcessing()
+    release()
+    await advance(100)
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(a.fb.audio).toHaveLength(0)
+  })
+  it('enables tools after the host refuses exit from the original mode picker', async () => {
+    const a = make({ style: 'modes' })
+    await advance(100)
+    vi.spyOn(a.fb.bridge, 'shutDownPageContainer').mockResolvedValueOnce(false)
+    a.fb.gesture(back)
+    await advance(100)
+    a.setSettings({ ...a.settings(), hub: { ...a.settings().hub, style: 'text' } })
+    await advance(100)
+    a.fb.gesture(next)
+    await advance(100)
+    expect(main(a)).toContain('● 字幕のみ')
+  })
+  it('allows exit after repeated wake delivery failure but never starts capture', async () => {
+    const a = make({ blank: true, tools: ['captions'] })
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+    await advance(30100)
+    vi.spyOn(a.fb.bridge, 'rebuildPageContainer').mockResolvedValue(false)
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(a.c.getState().displayFailed).toBe(true)
+    clock.mockReturnValue(799)
+    a.fb.gesture(back)
+    await advance(100)
+    expect(a.fb.shutdowns()).toBe(0)
+    clock.mockReturnValue(800)
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(a.live()).toBeNull()
+    a.fb.gesture(back)
+    await advance(100)
+    expect(a.fb.shutdowns()).toBe(1)
+    clock.mockRestore()
+  })
+  it('does not open captions at 700ms when the wake page is still in flight', async () => {
+    const a = make({ blank: true, tools: ['captions'] })
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+    await advance(30100)
+    delayNextPage(a)
+    a.fb.gesture(tap)
+    await advance(700)
+    clock.mockReturnValue(800)
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(a.live()).toBeNull()
+    expect(main(a)).toContain('字幕のみ')
+    clock.mockRestore()
+  })
+})

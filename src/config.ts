@@ -215,7 +215,23 @@ export function newSttRecord(presetId: string, recordId: string): SttRecord {
   }
 }
 
+export const hubTools = ['record', 'captions', 'tasks', 'reader', 'translate'] as const
+export type HubTool = (typeof hubTools)[number]
+const hubSchema = z.object({
+  style: z.enum(['modes', 'text', 'cards', 'plain']).catch('modes'),
+  blank: z.boolean().catch(false),
+  hour12: z.boolean().catch(false),
+  dayFirst: z.boolean().catch(false),
+  tools: z
+    .array(z.string())
+    .catch([])
+    .transform((ids) => {
+      const valid = [...new Set(ids.filter((x): x is HubTool => hubTools.some((id) => id === x)))]
+      return valid.length ? valid : [...hubTools]
+    }),
+})
 export const DEFAULT_SETTINGS = {
+  hub: hubSchema.parse({}),
   version: 2 as const,
   llmProviders: [newLlmRecord('openai', DEFAULT_LLM_ID)],
   sttProviders: [newSttRecord('deepgram', DEFAULT_STT_ID)],
@@ -257,6 +273,7 @@ const D = DEFAULT_SETTINGS
  * Each field falls back independently. Storage and document errors are handled by loadSettings.
  */
 export const SettingsSchema = z.object({
+  hub: hubSchema.catch(D.hub),
   rates: z
     .array(RateSchema.nullable().catch(null))
     .transform((rows) => rows.filter((r) => r !== null))
@@ -547,7 +564,9 @@ export async function saveSettings(store: KeyValueStore, s: Settings): Promise<v
     !same(parsed.sttProviders, norm(s.sttProviders, SttRecordSchema))
   )
     throw new Error('settings rejected: provider records invalid')
-  const ok = await store.set(SETTINGS_STORAGE_KEY, JSON.stringify(parsed))
+  // Leave the default order open to tools introduced in a future release.
+  const hub = same(parsed.hub.tools, hubTools) ? { ...parsed.hub, tools: undefined } : parsed.hub
+  const ok = await store.set(SETTINGS_STORAGE_KEY, JSON.stringify({ ...parsed, hub }))
   if (!ok) throw new Error('設定を保存できませんでした。アプリを開き直してください。')
 }
 

@@ -1,4 +1,5 @@
 import { getAdvW } from '@evenrealities/pretext'
+import type { HubTool } from '../config'
 import { CAPTIONS_ONLY_DETAIL } from '../modes'
 
 /**
@@ -101,4 +102,26 @@ export const READER = {
   uncited: '一部引用なし',
   old: '（編集前）',
   ai: 'AI案　',
+} as const
+
+export const toolLabels: Record<HubTool, string> = {
+  record: '会話を選ぶ',
+  captions: '字幕のみ',
+  reader: '保存した会話',
+  tasks: 'やること',
+  translate: '翻訳',
+}
+export const HUB = {
+  wake: 'タップで表示',
+  exiting: '終了を確認中',
+  suspended: 'アプリを開いてください',
+  backHint: `${G.tap} 開始　${G.up}${G.down} モード　長押し 保存会話　${G.doubleTap} 戻る`,
+  failed: '読込失敗',
+  count: '未完了 ',
+  retry: '読み込めません。タップで再試行',
+  empty: '未完了のやることはありません',
+  loading: '読み込み中',
+  urgent: '緊急　',
+  undated: '期限なし',
+  tasks: toolLabels.tasks,
 } as const

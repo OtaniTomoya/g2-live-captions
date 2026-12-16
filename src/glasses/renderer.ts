@@ -185,7 +185,9 @@ export class GlassesRenderer {
       this.text.get(role)?.isDelivered(role, clampContent(frame.text[role] ?? '', LIMITS.upgradeChars, KEEP[role])) ===
       true
     return (
-      delivered('main') && (screen !== 'reader' || delivered('footer')) && (screen !== 'start' || delivered('status'))
+      delivered('main') &&
+      ((screen !== 'reader' && !frame.positionRequired) || delivered('footer')) &&
+      (screen !== 'start' || delivered('status'))
     )
   }
 

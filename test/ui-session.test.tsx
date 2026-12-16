@@ -1238,11 +1238,16 @@ describe('session export (SPEC §11, Q14)', () => {
     await ion($('[data-testid=detail-tabs]'), 'ionChange', { value: 'minutes' })
     const action = async (name: string) => {
       const selector = '[data-action="' + name + '"]'
-      await vi.waitFor(() => expect($(selector)).toBeTruthy())
+      await vi.waitFor(() => {
+        expect($(selector)).toBeTruthy()
+        expect(disabled($(selector))).toBe(false)
+      })
       await click($(selector))
     }
     await action('done')
     await vi.waitFor(async () => expect((await h.db.minutes.get(id))?.status).toBe('done'))
+    // The write can commit before the minutes view receives its new revision.
+    await vi.waitFor(() => expect($('[data-action=reopen]')).toBeTruthy())
     await action('promote')
     await vi.waitFor(async () => expect(await h.db.tasks.count()).toBe(1))
     h.env.nav.selectTab('home')
@@ -1260,6 +1265,7 @@ describe('session export (SPEC §11, Q14)', () => {
     await vi.waitFor(async () => expect((await h.db.tasks.toArray())[0]?.status).toBe('done'))
     h.env.nav.selectTab('home')
     await settle()
+    await vi.waitFor(() => expect($('[data-action=reopen]')).toBeTruthy())
     const dialog = pause()
     const confirm = vi.spyOn(h.overlays, 'confirm').mockImplementationOnce(async () => {
       await dialog.wait

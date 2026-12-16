@@ -1,0 +1,131 @@
+import { useState } from 'preact/hooks'
+import { hubTools, type Settings } from '../config'
+import { toolLabels } from '../glasses/strings'
+import { evChecked, evValue, Hint, Page } from './common'
+import { errorText, useData, useEnv } from './env'
+
+type Options = Settings['hub']
+export function HubLink() {
+  const env = useEnv()
+  return (
+    <ion-item button={true} detail={true} data-testid="hub-link" onClick={() => env.nav.push(<HubSettings />)}>
+      <ion-label>グラスの待機画面とツール</ion-label>
+    </ion-item>
+  )
+}
+const styles = { modes: 'モード選択', text: '文字と時計', cards: 'カードと時計', plain: '一覧のみ' }
+export function HubSettings() {
+  const env = useEnv()
+  const h = useData().settings.hub
+  const [saving, setSaving] = useState(false)
+  async function change(patch: Partial<Options>) {
+    if (saving) return
+    setSaving(true)
+    try {
+      await env.store.update((s) => ({ ...s, hub: { ...s.hub, ...patch } }))
+    } catch (e) {
+      env.overlays.toast(errorText(e, env), 'danger')
+    } finally {
+      setSaving(false)
+    }
+  }
+  return (
+    <Page title="グラスの待機画面" back={true}>
+      <ion-list inset={true}>
+        <ion-item>
+          <ion-select
+            label="待機画面"
+            interface="popover"
+            value={h.style}
+            disabled={saving}
+            data-testid="hub-style"
+            onionChange={(e: Event) => {
+              const value = evValue(e)
+              ;(e.target as HTMLIonSelectElement).value = h.style
+              if (value === 'modes' || value === 'text' || value === 'cards' || value === 'plain')
+                void change({ style: value })
+            }}
+          >
+            {Object.entries(styles).map(([id, label]) => (
+              <ion-select-option key={id} value={id}>
+                {label}
+              </ion-select-option>
+            ))}
+          </ion-select>
+        </ion-item>
+        {h.style !== 'modes' &&
+          (['blank', 'hour12', 'dayFirst'] as const).map((field) =>
+            field !== 'blank' && h.style === 'plain' ? null : (
+              <ion-item key={field}>
+                <ion-toggle
+                  checked={h[field]}
+                  disabled={saving}
+                  data-testid={'hub-' + field}
+                  onionChange={(e: Event) => {
+                    const value = evChecked(e)
+                    ;(e.target as HTMLIonToggleElement).checked = h[field]
+                    void change({ [field]: value })
+                  }}
+                >
+                  {field === 'blank' ? '一覧で30秒後に消灯' : field === 'hour12' ? '12時間表示' : '日・月の順に表示'}
+                </ion-toggle>
+              </ion-item>
+            ),
+          )}
+      </ion-list>
+      {h.style === 'modes' ? (
+        <Hint>グラスから会話のモードを直接選びます。ツールを並べるには別の待機画面を選んでください。</Hint>
+      ) : (
+        <>
+          <Hint>上下で選び、タップで開きます。消灯後の最初の操作では表示だけが戻ります。</Hint>
+          <ion-list inset={true}>
+            <ion-list-header>
+              <ion-label>ツールと順番</ion-label>
+            </ion-list-header>
+            {[...h.tools, ...hubTools.filter((t) => !h.tools.includes(t))].map((id, i) => {
+              const enabled = h.tools.includes(id)
+              return (
+                <ion-item key={id}>
+                  <ion-toggle
+                    disabled={saving || (enabled && h.tools.length === 1)}
+                    checked={enabled}
+                    data-testid={'hub-tool-' + id}
+                    onionChange={(e: Event) => {
+                      const on = evChecked(e)
+                      ;(e.target as HTMLIonToggleElement).checked = enabled
+                      if (on === enabled || (!on && h.tools.length === 1)) return
+                      void change({ tools: on ? [...h.tools, id] : h.tools.filter((t) => t !== id) })
+                    }}
+                  >
+                    {toolLabels[id]}
+                  </ion-toggle>
+                  {enabled && (
+                    <ion-button
+                      slot="end"
+                      fill="clear"
+                      aria-label={toolLabels[id] + 'を上へ'}
+                      disabled={saving || !i}
+                      data-testid={'hub-up-' + id}
+                      onClick={() => {
+                        if (!i) return
+                        const tools = [...h.tools]
+                        tools.splice(i, 1)
+                        tools.splice(i - 1, 0, id)
+                        void change({ tools })
+                      }}
+                    >
+                      上へ
+                    </ion-button>
+                  )}
+                </ion-item>
+              )
+            })}
+          </ion-list>
+          <Hint>
+            少なくとも1つ選んでください。「会話を選ぶ」からはモード選択に進みます。「字幕のみ」と「翻訳」はタップですぐにマイクを使います。
+          </Hint>
+        </>
+      )}
+    </Page>
+  )
+}

@@ -12,7 +12,7 @@ import { earlierMinute, fmtDateTime, gapText, MINUTE_UNANSWERED, recapLabels, SP
 type Detail = NonNullable<Awaited<ReturnType<typeof sessionDetail>>>
 const layout = pagedLayout('reader')
 const width = roleInnerWidth(layout, 'main')
-function plain(s: string) {
+export function readerText(s: string) {
   return (
     sanitizeGlyphs(s.normalize('NFC'))
       .replace(/(?:https?:\/\/|wss?:\/\/|www\.)[^\s。、！？「」『』【】（）〈〉《》]+/gi, '')
@@ -20,12 +20,12 @@ function plain(s: string) {
   )
 }
 function line(s: string) {
-  return fitLine(plain(s).replace(/\s+/g, ' '), width)
+  return fitLine(readerText(s).replace(/\s+/g, ' '), width)
 }
 export function readerPages(s: string) {
   const pages: string[] = []
   let current: string[] = []
-  for (const row of wrapLines(plain(s).replace(/\n\s*\n/g, '\n'), width)) {
+  for (const row of wrapLines(readerText(s).replace(/\n\s*\n/g, '\n'), width)) {
     if (current.length === PAGE_LINES || [...current, row].join('\n').length > 900) {
       pages.push(current.join('\n'))
       current = []

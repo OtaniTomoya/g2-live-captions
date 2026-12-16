@@ -42,6 +42,8 @@ import { type CaptionSource, captionLines, type QuietState } from './transcript-
 /** Composes what the lens should show for the current state (pure). The renderer diffs it. */
 
 export interface Frame {
+  /** The footer distinguishes selectable rows whose clipped titles can be identical. */
+  readonly positionRequired?: boolean
   readonly layout: PageLayout
   readonly text: TextContents
   readonly images: Readonly<Partial<Record<ImageRole, Bitmap>>>

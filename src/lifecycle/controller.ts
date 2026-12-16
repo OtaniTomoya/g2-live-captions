@@ -52,7 +52,7 @@ import { type LensInput, toLensInput } from '../glasses/input'
 import { containerRef, recorderLayout } from '../glasses/layout'
 import { GlassesRenderer, type LensBridge } from '../glasses/renderer'
 import { actionsMenu, type Effect } from '../glasses/screen'
-import { READER } from '../glasses/strings'
+import { HUB, READER } from '../glasses/strings'
 import type { Passage } from '../history'
 import { answerHistory, type HistoryAnswer, type HistoryStage } from '../history-answer'
 import { LLM_FAILURE_MESSAGE, reserveCheck, testLlmConnection } from '../llm/check'
@@ -101,6 +101,7 @@ import type {
   TestResult,
   UiCueState,
 } from '../ui/controller'
+import { IdleHub } from './hub'
 import { LensDriver, type LensSession } from './lens'
 import { LensReader } from './reader'
 
@@ -342,9 +343,14 @@ export class LifecycleController implements AppController {
   private readonly renderer: GlassesRenderer
   private readonly audio: AudioInput
   private readonly engine: CueEngine
+  private readonly hub: IdleHub
+  private hubSuspended: 'page' | 'host' | 'request' | 'prompt' | null = null
+  private hubBackground = false
+  private suspension = 0
+  private away = false
   private reader: LensReader | null = null
   private pendingSelections = 0
-  private ignoreTapUntil = 0
+  private tapGuard: { until: number; source: 'reader' | 'wake' } | null = null
   private readonly lens: LensDriver
   private readonly unsubs: (() => void)[] = []
 
@@ -356,6 +362,13 @@ export class LifecycleController implements AppController {
     this.lastModes = d.getModes()
     this.lastActiveModeId = d.getSettings().activeModeId
     this.settingsMic = this.lastSettings.mic
+    const unsubscribe = d.bridge.onLensChange?.((change) => {
+      if (change === 'replaced' || this.disposed) return
+      this.away = change === 'released'
+      if (this.away) this.hub.leave()
+      else if (this.d.getSettings().hub.style !== 'modes') this.lens.render()
+    })
+    if (unsubscribe) this.unsubs.push(unsubscribe)
     this.renderer = new GlassesRenderer(d.bridge, {
       ...(d.textIntervalMs !== undefined ? { textIntervalMs: d.textIntervalMs } : {}),
       ...(d.imageIntervalMs !== undefined ? { imageIntervalMs: d.imageIntervalMs } : {}),
@@ -367,10 +380,31 @@ export class LifecycleController implements AppController {
         if (!this.renderer.hasFailedWrites) this.setStatus('display', null)
       },
     })
+    this.hub = new IdleHub(d.db, this.now, () => this.lens.render(), !!d.translation)
     this.lens = new LensDriver({
       show: (f) => {
         // End detaches the run before engine and audio callbacks finish.
         if (this.disposed || this.reader || (this.finalizing && !this.run && f.layout.screen !== 'start')) return
+        if (
+          !this.run &&
+          !this.hubSuspended &&
+          !this.hubBackground &&
+          !this.away &&
+          !this.idleCloseError &&
+          !this.check &&
+          !this.startHolds
+        )
+          return this.renderer.show(this.hub.frame(f, this.d.getSettings().hub))
+        if (this.hub.active) this.hub.leave()
+        if (
+          !this.run &&
+          f.layout.screen === 'start' &&
+          (this.hubSuspended || (this.hubBackground && this.d.getSettings().hub.style !== 'modes'))
+        ) {
+          const main =
+            this.hubSuspended === 'request' ? HUB.exiting : this.hubSuspended === 'host' ? HUB.suspended : HUB.wake
+          return this.renderer.show({ ...f, text: { ...f.text, main } })
+        }
         if (!this.run?.lensOff) return this.renderer.show(f)
         const mic = this.audio.current.kind
         const problem =
@@ -452,6 +486,7 @@ export class LifecycleController implements AppController {
     )
       return false
     this.reader?.dispose()
+    this.hub.leave()
     this.reader = new LensReader(
       this.d.db,
       (f) => this.renderer.show(f),
@@ -465,7 +500,7 @@ export class LifecycleController implements AppController {
     if (!this.reader) return
     this.reader.dispose()
     this.reader = null
-    this.ignoreTapUntil = performance.now() + 700
+    this.tapGuard = { until: performance.now() + 700, source: 'reader' }
     if (!this.disposed) {
       this.lens.render()
       this.changed()
@@ -506,12 +541,14 @@ export class LifecycleController implements AppController {
     this.holdReason =
       reason === 'privacy' ? REFUSAL.privacySaving : reason === 'handoff' ? REFUSAL.handoff : REFUSAL.deleting
     this.startHolds++
+    if (this.hub.active) this.lens.render()
     if (reason !== 'handoff') this.processing?.job.abort()
     let held = true
     return () => {
       if (!held) return
       held = false
       this.startHolds--
+      if (!this.disposed && this.d.getSettings().hub.style !== 'modes') this.lens.render()
       this.retryProcessing()
     }
   }
@@ -626,6 +663,7 @@ export class LifecycleController implements AppController {
       answer: m.answer,
     }))
     this.lastSavedId = null
+    this.hub.leave()
     this.run = run
     this.board = report(this.board, 'db', null)
     this.startEngine(run, false, restored)
@@ -899,15 +937,31 @@ export class LifecycleController implements AppController {
   private processingLifetime = new AbortController()
   private queue = Promise.resolve()
 
-  suspendProcessing() {
+  suspendProcessing(reason: 'page' | 'host' | 'request' = 'host') {
+    if (reason !== 'page') {
+      this.suspension++
+      this.hubSuspended = reason
+    } else if (!this.hubSuspended) this.hubSuspended = 'page'
+    this.hub.leave()
     this.closeReader()
     this.locationRequest?.abort()
     this.processingLifetime.abort()
+    if (!this.disposed && !this.run) this.lens.render()
   }
 
-  resumeProcessing() {
-    const destination = this.d.postprocess
-    if (!destination || this.disposed) return
+  resumeProcessing(lensForeground = false) {
+    const restore = this.hubSuspended || this.hubBackground
+    if (lensForeground) this.hubBackground = false
+    if (this.hubSuspended === 'request' || (!lensForeground && this.hubSuspended === 'prompt')) return this.resumeJobs()
+    if (restore && !this.disposed) {
+      this.hubSuspended = null
+      this.lens.render()
+    }
+    this.resumeJobs()
+  }
+
+  private resumeJobs() {
+    if (!this.d.postprocess || this.disposed) return
     if (this.processingLifetime.signal.aborted) this.processingLifetime = new AbortController()
     this.retryProcessing()
   }
@@ -952,8 +1006,8 @@ export class LifecycleController implements AppController {
       .catch(() => this.log('db', 'post-session processing failed'))
   }
 
-  private cancelOnExit(): void {
-    this.suspendProcessing()
+  private cancelOnExit(reason: 'host' | 'request' = 'host'): void {
+    this.suspendProcessing(reason)
     this.historyLifetime.abort()
     if (!this.disposed) this.historyLifetime = new AbortController()
     this.cancelStarts()
@@ -1039,6 +1093,7 @@ export class LifecycleController implements AppController {
       cuePausedUntil: null,
     })
     this.lastSavedId = null
+    this.hub.leave()
     this.run = run
     this.awaitingPage = true
     this.sttBlocked = false
@@ -2002,8 +2057,14 @@ export class LifecycleController implements AppController {
         // A running 動作チェック has no session run, so suspend() alone would leave its probe open.
         await this.stopSelfCheck()
         await this.suspend()
+      } else if (input.event === 'foregroundExit') {
+        this.hubBackground = true
+        if (this.hub.active) {
+          this.hub.leave()
+          this.lens.render()
+        }
       } else if (input.event === 'foregroundEnter') {
-        this.resumeProcessing()
+        this.resumeProcessing(true)
         await this.recover()
       }
       return
@@ -2022,12 +2083,44 @@ export class LifecycleController implements AppController {
       return
     }
     if (screen.kind === 'start') {
-      if (this.ignoreTapUntil) {
-        if (performance.now() < this.ignoreTapUntil || !this.renderer.promptReady('start')) {
+      const tools = this.d.getSettings().hub.style !== 'modes'
+      if (this.hubSuspended === 'request' || this.hubSuspended === 'host') return
+      // Dismissing an OS prompt may return control without a foreground event.
+      if (this.hubSuspended || (tools && this.hubBackground)) {
+        this.tapGuard = { until: performance.now() + 700, source: this.tapGuard?.source ?? 'wake' }
+        this.resumeProcessing(true)
+        return
+      }
+      const failedBack =
+        (this.tapGuard ? this.tapGuard.source === 'wake' : this.hub.active) &&
+        !list &&
+        input.gesture.kind === 'doubleClick' &&
+        this.renderer.hasFailedWrites
+      if (this.tapGuard) {
+        if (performance.now() < this.tapGuard.until || (!failedBack && !this.renderer.promptReady('start'))) {
           this.lens.render()
           return
         }
-        this.ignoreTapUntil = 0
+        this.tapGuard = null
+      }
+      if (this.hub.active) {
+        if (list) return
+        if (!failedBack && !this.renderer.promptReady('start')) {
+          this.lens.render()
+          return
+        }
+        const action = this.hub.input(input.gesture)
+        if (action === 'woke') {
+          this.tapGuard = { until: performance.now() + 700, source: 'wake' }
+          return
+        }
+        if (action === 'handled') return
+        if (action === 'captions') return this.onEffect({ kind: 'startSession', modeId: CAPTIONS_ONLY.id })
+        if (action === 'translate') return this.onEffect({ kind: 'startTranslation' })
+        if (action === 'reader') {
+          if (!this.openReader()) this.showBriefStatus('settings', READER.busy)
+          return
+        }
       }
       if (input.gesture.kind === 'longPress' && !list) {
         if (!this.renderer.promptReady('start')) {
@@ -2094,14 +2187,39 @@ export class LifecycleController implements AppController {
           }
           return
         }
-        case 'exitApp':
-          this.generatingRecap?.abort()
-          this.drafting?.abort()
-          this.cancelOnExit()
-          await this.stopSelfCheck()
-          await this.finalize('exit')
-          await this.d.bridge.shutDownPageContainer(1)
+        case 'exitApp': {
+          const suspension = this.suspension + 1
+          let timer: ReturnType<typeof setTimeout> | undefined
+          let prompt = false
+          try {
+            this.generatingRecap?.abort()
+            this.drafting?.abort()
+            this.cancelOnExit('request')
+            await this.stopSelfCheck()
+            await this.finalize('exit')
+            // No reply may mean the native dialog is still open. Require a wake, never retry exit.
+            const accepted = await Promise.race([
+              this.d.bridge.shutDownPageContainer(1),
+              new Promise<undefined>((resolve) => {
+                timer = setTimeout(() => resolve(undefined), PAGE_WAIT_MS)
+              }),
+            ])
+            if (accepted === false) throw new Error()
+            prompt = true
+          } finally {
+            clearTimeout(timer)
+            if (!this.disposed && suspension === this.suspension) {
+              if (prompt) {
+                this.hubSuspended = 'prompt'
+                this.lens.render()
+              } else {
+                this.hubSuspended = 'host'
+                this.resumeProcessing()
+              }
+            }
+          }
           return
+        }
         case 'runQuickAction':
           this.runQuickAction(e.id)
           return
