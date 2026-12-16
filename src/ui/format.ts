@@ -192,7 +192,7 @@ export const MINUTE_UNANSWERED = '（未回答）'
 
 export const hasCueText = (cue: CueRow) => cue.text.trim().length > 0
 export const ORIGINAL_AI = '文字起こしの編集前に作成した項目があります。'
-export function uncitedTimes(ranges: NonNullable<Recap['uncited']>) {
+export function uncitedTimes(ranges: Readonly<NonNullable<Recap['uncited']>>) {
   return ranges
     .map((r) => new Date(r.from).toLocaleString('ja-JP') + '〜' + new Date(r.to).toLocaleString('ja-JP'))
     .join('、')
