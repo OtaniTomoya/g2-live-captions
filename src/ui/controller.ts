@@ -54,6 +54,8 @@ export interface MicFailure {
 }
 
 export interface LiveSession {
+  readonly translations?: readonly import('../translate/engine').Pair[]
+  readonly translating?: boolean
   readonly followup?: import('../followup').DraftState | undefined
   readonly ai: ConversationAI
   readonly id: string

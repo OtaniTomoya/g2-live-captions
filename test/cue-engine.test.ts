@@ -1195,3 +1195,40 @@ describe('restore context (SPEC §10)', () => {
     expect(user).toContain('earlier summary')
   })
 })
+describe('regular-session translation budget', () => {
+  it('checks translation credentials even when actions are available', async () => {
+    startEngine()
+    t.preByUse.translate = 'noKey'
+    expect(await engine.reserveTranslation(new AbortController().signal, {})).toBe('noKey')
+    expect((await usageOn(db, Date.now())).llmCalls).toBe(0)
+    expect(engine.calls).toBe(0)
+  })
+  it.each([null, 's1'])('shares the last slot with actions (%s)', async (sessionId) => {
+    caps.sessionCalls = 1
+    startEngine({ sessionId })
+    const signal = new AbortController().signal
+    expect(await Promise.all([engine.reserveTranslation(signal, {}), engine.reserveDraft(signal, {})])).toEqual([
+      null,
+      'cap',
+    ])
+    expect(engine.calls).toBe(1)
+    expect((await usageOn(db, Date.now())).llmCalls).toBe(1)
+    if (sessionId) expect((await db.sessions.get(sessionId))?.llmCalls).toBe(1)
+  })
+  it('never consumes an action key for translation', async () => {
+    startEngine()
+    t.preByUse.actions = 'noKey'
+    expect(await engine.reserveTranslation(new AbortController().signal, {})).toBeNull()
+    expect(t.preUses).toContain('translate')
+    expect(engine.calls).toBe(1)
+  })
+  it('does not spend a new session slot for an old queued translation', async () => {
+    startEngine()
+    const result = engine.reserveTranslation(new AbortController().signal, {})
+    engine.stop()
+    startEngine({ sessionId: 's2' })
+    expect(await result).toBe('aborted')
+    expect(engine.calls).toBe(0)
+    expect((await usageOn(db, Date.now())).llmCalls).toBe(0)
+  })
+})

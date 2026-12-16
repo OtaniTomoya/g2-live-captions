@@ -247,7 +247,7 @@ export function LivePage() {
   const env = useEnv()
   const { live, micCloseSource } = useController()
   const [switchingLens, setSwitchingLens] = useState(false)
-  const [tab, setTab] = useState<'cues' | 'transcript' | 'minutes'>('cues')
+  const [tab, setTab] = useState<'cues' | 'transcript' | 'minutes' | 'pairs'>('cues')
   const [now, setNow] = useState(Date.now())
   const content = useRef<HTMLElement | null>(null)
   const retrying = useRef(false)
@@ -277,7 +277,9 @@ export function LivePage() {
   const captions = live ? isCaptionsOnly(live.mode) : false
   const support = !captions && live?.ai.showSupport
   const minutes = !captions && live?.ai.showMinutes
-  const view = (tab === 'cues' && support) || (tab === 'minutes' && minutes) ? tab : 'transcript'
+  const pairs = !!(live?.translating || live?.translations?.length)
+  const view =
+    (tab === 'pairs' && pairs) || (tab === 'cues' && support) || (tab === 'minutes' && minutes) ? tab : 'transcript'
   const transcriptLen = live?.transcript.length ?? 0
   useEffect(() => {
     if (view !== 'transcript' || document.activeElement?.closest('[data-testid=draft-panel]')) return
@@ -496,7 +498,7 @@ export function LivePage() {
             data-testid="live-tabs"
             onionChange={(e: Event) => {
               const v = evValue(e)
-              if (v === 'cues' || v === 'transcript' || v === 'minutes') setTab(v)
+              if (v === 'cues' || v === 'transcript' || v === 'minutes' || v === 'pairs') setTab(v)
             }}
           >
             {support ? (
@@ -507,6 +509,11 @@ export function LivePage() {
             <ion-segment-button value="transcript">
               <ion-label>文字起こし</ion-label>
             </ion-segment-button>
+            {pairs ? (
+              <ion-segment-button value="pairs">
+                <ion-label>対訳</ion-label>
+              </ion-segment-button>
+            ) : null}
             {minutes ? (
               <ion-segment-button value="minutes">
                 <ion-label>議事録</ion-label>
@@ -522,6 +529,26 @@ export function LivePage() {
           items={live.minutes}
           empty={live.minutesBlocked ? '議事録の作成を停止中です。' : MINUTES_EMPTY_LIVE}
         />
+      ) : view === 'pairs' ? (
+        <section data-testid="live-translations">
+          <h3>自動翻訳{live.translating ? '' : '（停止中）'}</h3>
+          {!live.translations?.length ? <p>対象の言語の発言を待っています。</p> : null}
+          {live.translations
+            ?.slice()
+            .reverse()
+            .map((p) => (
+              <div class="turn other" key={p.id}>
+                <div class="turn-head">{fmtTime(p.at)}　原文</div>
+                <p>{p.source}</p>
+                <p>
+                  <strong>日本語　</strong>
+                  {p.note ||
+                    p.translation ||
+                    (p.state === 'cancelled' ? '中止しました' : p.state === 'queued' ? '順番待ち' : '翻訳中…')}
+                </p>
+              </div>
+            ))}
+        </section>
       ) : (
         <LiveTranscript live={live} />
       )}

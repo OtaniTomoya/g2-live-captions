@@ -56,7 +56,10 @@ export type ActionItem =
   | { readonly kind: 'pause' }
   | { readonly kind: 'end' }
 
-export type LensMenuItem = { readonly kind: 'cueState'; readonly state: CueState } | { readonly kind: 'retryStt' }
+export type LensMenuItem =
+  | { readonly kind: 'toggleTranslation'; readonly hidden: boolean }
+  | { readonly kind: 'cueState'; readonly state: CueState }
+  | { readonly kind: 'retryStt' }
 
 /** Actions menu (SPEC §5.4): quick actions, 準備メモ (only with a session context, §6.1), 議事録 (§18.5), 要約, 一時停止, セッション終了. */
 export function actionsMenu(mode: Pick<Mode, 'quickActions'>, sessionContext: string): ActionItem[] {
@@ -109,6 +112,7 @@ export function actionItemText(item: ActionItem): string {
 }
 
 export function lensMenuText(item: LensMenuItem): string {
+  if (item.kind === 'toggleTranslation') return item.hidden ? LENS_TEXT.showTranslation : LENS_TEXT.hideTranslation
   if (item.kind === 'retryStt') return LENS_TEXT.lensSttRetry
   switch (item.state) {
     case 'paused':
@@ -152,6 +156,7 @@ export type Effect =
   | { readonly kind: 'resume' }
   | { readonly kind: 'endSession' }
   | { readonly kind: 'retryStt' }
+  | { readonly kind: 'toggleTranslation' }
   | { readonly kind: 'setCueState'; readonly state: CueState }
   | { readonly kind: 'hintSeen' }
   /** Start CLICK on 翻訳 (SPEC §17.2): the lens stays on Start until translation owns it. */
@@ -293,11 +298,7 @@ export function reduce(state: LensState, ev: LensEvent, ctx: LensContext): Step 
         case 'click': {
           const item = ctx.lensMenu[resolveListIndex(ev, lensMenuLabels(ctx.lensMenu))]
           if (!item) return stay(state)
-          return go(
-            state,
-            SESSION,
-            item.kind === 'retryStt' ? { kind: 'retryStt' } : { kind: 'setCueState', state: item.state },
-          )
+          return go(state, SESSION, item.kind !== 'cueState' ? item : { kind: 'setCueState', state: item.state })
         }
         case 'doubleClick':
           return go(state, SESSION)

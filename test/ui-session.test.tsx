@@ -447,6 +447,29 @@ describe('live session view', () => {
     expect($('[data-testid="live-banner"]').textContent).toContain('記録中')
   })
 
+  it('shows both sides and skipped speech on the translation tab', async () => {
+    const h = await live()
+    const pair = {
+      id: 1,
+      direction: 'x-ja' as const,
+      source: 'Good morning.',
+      translation: 'おはようございます。',
+      at: Date.now(),
+      note: '',
+      state: 'done' as const,
+    }
+    h.controller.patchLive({
+      translating: true,
+      translations: [
+        pair,
+        { ...pair, id: 2, source: 'Next', translation: '', state: 'failed', note: '上限のため翻訳しません' },
+      ],
+    })
+    await settle()
+    await ion($('[data-testid=live-tabs]'), 'ionChange', { value: 'pairs' })
+    const text = $('[data-testid=live-translations]').textContent
+    for (const part of [pair.source, pair.translation, '上限のため翻訳しません']) expect(text).toContain(part)
+  })
   it('reflects controller state: status line, cues, quiet marker, transcript with partial', async () => {
     const h = await live()
     h.controller.patchLive({

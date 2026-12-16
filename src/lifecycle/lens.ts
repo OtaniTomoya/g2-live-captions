@@ -69,6 +69,7 @@ export interface LensSession {
 }
 
 export interface LensDriverDeps {
+  readonly translation?: () => import('../translate/live').LiveTranslation | undefined
   readonly show: (frame: Frame) => void
   readonly display: () => Settings['display']
   readonly onEffect: (e: Effect) => void
@@ -311,6 +312,11 @@ export class LensDriver {
 
   // ---- rendering ----------------------------------------------------------------------
 
+  private menu(): typeof LENS_MENU {
+    if (this.session?.support === false) return LENS_MENU.filter((item) => item.kind === 'retryStt')
+    const t = this.d.translation?.()
+    return t?.active ? [...LENS_MENU, { kind: 'toggleTranslation', hidden: t.hidden }] : LENS_MENU
+  }
   private context() {
     const r = renderCue(this.cue)
     return {
@@ -322,7 +328,7 @@ export class LensDriver {
       minutesCount: this.minutes.length,
       prepPages: prepNotePages(this.session?.sessionContext ?? '').length,
       actions: this.session?.actions ?? [],
-      lensMenu: this.session?.support === false ? LENS_MENU.filter((item) => item.kind === 'retryStt') : LENS_MENU,
+      lensMenu: this.menu(),
       hintPending: this.hintPending,
       now: this.d.now(),
     }
@@ -350,6 +356,7 @@ export class LensDriver {
     this.cue = tickCue(this.cue, now, display.cueHoldSec, display.cueWidth)
     this.applyQuiet(now)
     const lines = this.captions.captionLines({ hideSelf: display.hideOwnWords, maxLines: CAPTION_LINES })
+    const translated = lines.length ? this.d.translation?.()?.caption() : null
     const frame = composeFrame({
       lens: this.lens,
       modes: this.modes,
@@ -359,9 +366,9 @@ export class LensDriver {
       display,
       cue: this.cue,
       transcript: {
-        segments: lines
-          .map((l) => ({ text: l.text + l.partial, speaker: l.speaker }))
-          .filter((l) => l.text.trim() !== ''),
+        segments: translated
+          ? [translated]
+          : lines.map((l) => ({ text: l.text + l.partial, speaker: l.speaker })).filter((l) => l.text.trim() !== ''),
         partial: null,
       },
       quiet: INITIAL_QUIET,
@@ -372,7 +379,7 @@ export class LensDriver {
       minutes: this.minutes,
       prepNote: this.session?.sessionContext ?? '',
       actions: this.session?.actions ?? [],
-      lensMenu: this.session?.support === false ? LENS_MENU.filter((item) => item.kind === 'retryStt') : LENS_MENU,
+      lensMenu: this.menu(),
     })
     this.lastFrame = frame
     this.d.show(frame)

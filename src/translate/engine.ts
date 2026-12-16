@@ -50,6 +50,7 @@ export const PAIR_NOTE = {
 } as const
 
 export interface EngineDeps {
+  readonly separateUnits?: boolean
   readonly transport: LlmTransport
   /** false = daily cap reached. LlmError = configuration changed. Other rejection = storage failure. */
   reserveCall(signal: AbortSignal, receipt: Receipt): Promise<boolean>
@@ -275,7 +276,7 @@ export class TranslationEngine {
         const first = this.list.find((p) => p.state === 'queued')
         if (!first) break
         // Merge only when more than one unit waits for this slot (slow model / fast talk).
-        this.mergeBacklog(first)
+        if (!this.d.separateUnits) this.mergeBacklog(first)
         first.state = 'streaming'
         const request = { ctl: new AbortController(), sent: false }
         this.inFlight.set(first, request)

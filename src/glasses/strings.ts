@@ -61,6 +61,8 @@ export const LENS_TEXT = {
   lensCueQuiet: 'キューを控えめ表示にする',
   lensCueOff: 'キューをオフにする',
   lensCueOn: 'キューを再開する',
+  hideTranslation: '翻訳を隠す',
+  showTranslation: '翻訳を表示',
   lensSttRetry: '音声認識に再接続',
   categorySeparator: '／',
   captionsOnlyDetail: CAPTIONS_ONLY_DETAIL,

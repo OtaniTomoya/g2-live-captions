@@ -61,7 +61,7 @@ module.
 - `src/lifecycle/` session controller (start/pause/end, flush, checkpoints, recovery) and lens state.
 - `src/stt/` Deepgram streaming, budget, self-check. `src/stt/session.ts` controls STT replacement and shutdown for conversation and translation (`test/stt-session.test.ts`). `src/audio/` mic input.
 - `src/llm/` OpenAI-compatible client, check and token pricing (pricing.ts). `src/ui/prices.tsx` per-model rate settings. `src/cues/` cue engine, context, prompts.
-- `src/translate/` translation mode. `src/transcript/` transcript window store.
+- `src/translate/` translation mode and live conversation translation (`live.ts`). `src/transcript/` transcript window store.
 - `src/glasses/` layout, text measurement (pretext), paging, screens, renderer/writer to the SDK.
 - `src/ui/` phone UI (Preact + Ionic ios mode): app, pages, store, controller interface, fake controller.
   `app.tsx` coordinates full data deletion with `store.ts` and resets all tabs via `nav.ts`, which tracks each tab’s transitions for §25.

@@ -595,6 +595,10 @@ export class CueEngine {
     return this.runStreamed('action', a.label, a.prompt)
   }
 
+  reserveTranslation(signal: AbortSignal, receipt: Receipt) {
+    return this.reserve('action', 'translate', signal, receipt)
+  }
+
   reserveDraft(signal: AbortSignal, receipt: Receipt) {
     return this.reserve('action', 'actions', signal, receipt)
   }
@@ -886,7 +890,7 @@ export class CueEngine {
    */
   private reserve(
     kind: LlmKind,
-    use: EngineUse,
+    use: LlmUse,
     signal: AbortSignal,
     receipt: Receipt,
   ): Promise<ReservationFailure | null> {
@@ -904,7 +908,7 @@ export class CueEngine {
       if (cancelled()) return 'aborted'
       const pre = this.deps.transport.preflight(use)
       if (pre !== null) {
-        this.fail(kind, use, new LlmError(pre))
+        if (use !== 'translate') this.fail(kind, use, new LlmError(pre))
         return pre
       }
       if (!validCallCount(this.sessionCalls)) return result('usage')

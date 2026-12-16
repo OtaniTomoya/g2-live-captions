@@ -6437,3 +6437,109 @@ describe('idle tools', () => {
     clock.mockRestore()
   })
 })
+
+describe('regular live translation §39', () => {
+  function conversation() {
+    const settings = configured({ mic: 'phone', lensHintSeen: true })
+    settings.display.liveLanguage = 'all'
+    settings.display.showMinutes = false
+    settings.sttProviders[0]!.languageMode = 'multi'
+    const env = setup({ settings })
+    env.transport.fallback = 'おはようございます。'
+    return env
+  }
+  function speak(env: Env, text: string, language = 'en', speaker: 'other' | 'self' = 'other', startMs = Date.now()) {
+    env.stt().emit({ type: 'final', text, language, speaker, startMs, endMs: Date.now() })
+  }
+  const shown = (env: Env) => env.fb.texts.filter((t) => t.id === CONTAINER_ID.strip).at(-1)?.content
+  it('translates only finals; long press controls the lens independently of calls and storage', async () => {
+    const env = conversation()
+    await startPhone(env)
+    env.stt().partial('Hello')
+    await settle()
+    expect(env.transport.calls).toHaveLength(0)
+    speak(env, 'Good morning.')
+    await settle()
+    expect(env.transport.calls.map((x) => x.use)).toEqual(['translate'])
+    expect(env.live()?.translations).toMatchObject([
+      { source: 'Good morning.', translation: 'おはようございます。', state: 'done' },
+    ])
+    expect(shown(env)).toContain('おはよう')
+    for (const [label, text] of [
+      ['翻訳を隠す', 'Good'],
+      ['翻訳を表示', 'おはよう'],
+    ] as const) {
+      env.fb.gesture(OsEventTypeList.LONG_PRESS_EVENT)
+      await settle()
+      env.fb.list({ currentSelectItemName: label })
+      await settle()
+      expect(shown(env)).toContain(text)
+    }
+    expect(env.transport.calls).toHaveLength(1)
+    const id = env.live()!.id
+    await finish(env.c.end())
+    const detail = await sessionDetail(env.db, id)
+    expect(JSON.stringify(detail)).toContain('Good morning.')
+    expect(JSON.stringify(detail)).not.toContain('おはよう')
+  })
+  it('keeps languages, speakers and excluded turns separate and flushes short tails', async () => {
+    const env = conversation()
+    await startPhone(env)
+    speak(env, 'Good')
+    speak(env, 'Salut', 'fr')
+    speak(env, 'Bonjour', 'fr', 'self')
+    speak(env, '日本語です。', 'ja')
+    speak(env, 'Late')
+    expect(env.live()?.translations?.map((x) => x.source)).toEqual(['Good', 'Salut', 'Bonjour'])
+    await advance(1501)
+    expect(env.live()?.translations?.map((x) => x.source)).toEqual(['Good', 'Salut', 'Bonjour', 'Late'])
+  })
+  it.each(['pause', 'off', 'settings', 'end', 'page'] as const)(
+    'cancels on %s with no late publication',
+    async (reason) => {
+      const env = conversation()
+      await startPhone(env)
+      let resolve!: (s: string) => void
+      const pending = new Promise<string>((done) => {
+        resolve = done
+      })
+      const stream = vi.spyOn(env.transport, 'stream').mockReturnValueOnce(pending)
+      speak(env, 'One.')
+      await settle()
+      const signal = stream.mock.calls[0]![1]
+      speak(env, 'Two')
+      if (reason === 'pause') await done(env.c.pause())
+      if (reason === 'off') env.c.setCueState('off')
+      if (reason === 'page') env.c.suspendProcessing('page')
+      if (reason === 'settings') {
+        const s = env.settings()
+        env.setSettings({ ...s, llmProviders: s.llmProviders.map((x) => ({ ...x, model: 'next' })) })
+      }
+      if (reason === 'end') await finish(env.c.end())
+      expect(signal.aborted).toBe(true)
+      resolve('遅い訳')
+      await advance(1600)
+      expect(stream).toHaveBeenCalledTimes(1)
+      expect(JSON.stringify(env.live())).not.toContain('遅い訳')
+    },
+  )
+  it('does not replace newer Japanese with an older translation', async () => {
+    const env = conversation()
+    await startPhone(env)
+    speak(env, 'Good morning.')
+    speak(env, '明日です。', 'ja')
+    await settle()
+    expect(shown(env)).toContain('明日')
+    expect(env.live()?.translations?.[0]?.state).toBe('done')
+  })
+  it.each(['disabled', 'support', 'captions'])('no translation for %s', async (reason) => {
+    const env = conversation()
+    const s = env.settings()
+    if (reason === 'disabled') s.display.liveLanguage = 'off'
+    if (reason === 'support') s.display.showSupport = false
+    await startPhone(env, reason === 'captions' ? CAPTIONS_ONLY_ID : 'conversation')
+    speak(env, 'Good morning.')
+    await settle()
+    expect(env.transport.calls).toHaveLength(0)
+  })
+})
