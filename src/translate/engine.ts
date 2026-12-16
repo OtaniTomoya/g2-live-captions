@@ -49,6 +49,7 @@ export const PAIR_NOTE = {
   quota: '利用枠のため翻訳を省略',
   changed: '翻訳先の変更により省略',
   interrupted: '中断により省略',
+  uncertain: '録音時点を確認できず省略',
   sourceChanged: '翻訳対象または音声認識の変更により省略',
 } as const
 
@@ -123,8 +124,9 @@ export class TranslationEngine {
   }
 
   /** Keep the capture boundary after expiry, even if a newer final has already arrived. */
-  skipReason(startMs: number, at: number): Rejection | 'changed' | null {
-    if ((this.d.separateUnits && startMs > at) || startMs < this.targetSince) return 'changed'
+  skipReason(startMs: number, at: number): Rejection | 'changed' | 'uncertain' | null {
+    if (this.d.separateUnits && (!Number.isFinite(startMs) || startMs > at)) return 'uncertain'
+    if (startMs < this.targetSince) return 'changed'
     if (this.stoppedByProvider) return this.stoppedByProvider
     if (at < this.retryAt || startMs < this.retryAt) return 'rateLimit'
     return null

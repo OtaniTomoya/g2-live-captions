@@ -395,6 +395,13 @@ describe('results mapping', () => {
     expect(events.filter((e) => e.type === 'utteranceEnd')).toHaveLength(2)
   })
 
+  it('refuses an expired sample position rather than borrowing the current epoch', () => {
+    const t = new AudioTimeline()
+    t.add(16000, 'other', 1000, 1)
+    t.add(16000 * 302, 'other', 303000, 2)
+    expect(t.translationEpoch(0.1)).toBe(-1)
+    expect(t.translationEpoch(2)).toBe(2)
+  })
   it('uses the first captured frame generation across a translation setting change', async () => {
     const { sdk, engine, events } = await opened()
     engine.push({ ...frame(16000), translationEpoch: 2 })

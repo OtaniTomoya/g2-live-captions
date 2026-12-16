@@ -128,7 +128,9 @@ export class LiveTranslation {
     const at = this.now()
     if (e.translationEpoch !== undefined && e.translationEpoch !== this.epoch) {
       this.acceptEndAfter = Infinity
-      if (lang) for (const unit of this.units.isolatedFinal(e.text, lang, at, e.startMs)) this.engine.omit(unit)
+      if (lang)
+        for (const unit of this.units.isolatedFinal(e.text, lang, at, e.startMs))
+          this.engine.omit(unit, e.translationEpoch < 0 || e.startMs > at ? PAIR_NOTE.uncertain : undefined)
       return
     }
     if (this.engine.skipReason(e.startMs, at)) {

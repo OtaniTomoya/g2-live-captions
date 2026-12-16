@@ -6850,6 +6850,43 @@ describe('regular live translation §39', () => {
     expect(env.live()?.statusLine).toContain('記録')
     expect(env.transport.calls).toHaveLength(0)
   })
+  it('keeps the spent translation slot across a restored session', async () => {
+    const env = conversation()
+    env.settings().caps.sessionCalls = 1
+    await startPhone(env)
+    speak(env, 'Only.')
+    await settle()
+    await done(env.c.pause())
+    await done(env.c.dispose())
+    const b = setup({ db: env.db, settings: env.settings() })
+    await done(b.c.init())
+    await finish(b.c.resume())
+    speak(b, 'No slot.')
+    await settle()
+    expect(b.live()?.llmCalls).toBe(1)
+    expect(b.live()?.translations?.at(-1)?.note).toContain('上限')
+    expect(b.transport.calls).toHaveLength(0)
+  })
+  it('distinguishes unknown capture times from a provider change', async () => {
+    const env = conversation()
+    await startPhone(env)
+    speak(env, 'Future.', 'en', 'other', T0 + 10)
+    env.stt().emit({
+      type: 'final',
+      language: 'en',
+      speaker: 'other',
+      text: 'Unknown.',
+      startMs: T0,
+      endMs: T0,
+      translationEpoch: -1,
+    })
+    await settle()
+    expect(env.transport.calls).toHaveLength(0)
+    expect(env.live()?.translations?.map((p) => p.note)).toEqual([
+      '録音時点を確認できず省略',
+      '録音時点を確認できず省略',
+    ])
+  })
   it.each(['disabled', 'support', 'captions'])('no translation for %s', async (reason) => {
     const env = conversation()
     const s = env.settings()
