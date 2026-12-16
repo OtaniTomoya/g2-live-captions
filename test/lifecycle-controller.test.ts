@@ -20,6 +20,7 @@ import { createLlmTransport, type LlmCall, LlmError } from '../src/llm/client'
 import { BUILTIN_MODES, CAPTIONS_ONLY_ID, type Mode } from '../src/modes'
 import { REFUSAL, STATUS_TEXT } from '../src/status'
 import { createDeepgramStt, KEEPALIVE_MS } from '../src/stt/deepgram'
+import { TranscriptStore } from '../src/transcript/store'
 import { fakeSdk } from './helpers/fakeDeepgram'
 import { FakeStt, fakeBridge, StubTransport, session } from './helpers/lifecycle'
 import { configured, ownUseRecord } from './helpers/ui'
@@ -6908,6 +6909,33 @@ describe('regular live translation §39', () => {
       }
       await done(env.c.pause())
       expect(JSON.stringify(await env.db.segments.toArray())).not.toContain('translationStartMs')
+    },
+  )
+  it.each(['en', 'off'] as const)(
+    'keeps the conversation timestamp independent of lens ordering (%s)',
+    async (language) => {
+      const env = conversation()
+      env.settings().display.liveLanguage = language
+      await startPhone(env)
+      await advance(20)
+      const add = vi.spyOn(TranscriptStore.prototype, 'addFinal')
+      try {
+        env
+          .stt()
+          .emit({
+            type: 'final',
+            speaker: 'other',
+            language: 'en',
+            text: 'Words.',
+            startMs: T0,
+            translationStartMs: T0 + 12,
+            endMs: T0 + 20,
+          })
+        // The transcript receives the original result, then the display store receives the lens time.
+        expect(add.mock.calls.map((args) => args[2])).toEqual([T0, language === 'off' ? T0 : T0 + 12])
+      } finally {
+        add.mockRestore()
+      }
     },
   )
   it('rejects future and same-time old audio after a rollback and target change', async () => {
