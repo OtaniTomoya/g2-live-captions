@@ -3468,7 +3468,7 @@ it('edits the saved microphone separately while recording with the lens off', as
   await click($('[data-testid=nav-stt]'))
   expect(top().textContent).toContain('次回のマイク')
   expect(top().textContent).toContain('グラス表示オンで会話を始めるとき')
-  expect(top().textContent).toContain('表示オンで復元した会話をスマホから初めて再開するとき')
+  expect(top().textContent).toContain('表示オンで復元した会話の最初の再開をスマホから行うとき')
   expect(top().textContent).toContain('スマホから翻訳を始めるとき')
   expect(top().textContent).toContain('動作チェック')
   expect(top().textContent).toContain('この会話のマイクはスマホです')
