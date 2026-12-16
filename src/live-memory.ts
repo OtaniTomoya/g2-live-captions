@@ -11,9 +11,12 @@ type RecordHit = {
   kind: string
   label: string
   rank: number
+  replyTo?: number
   passage?: Passage
   note?: Pick<Note, 'id' | 'version'>
 }
+const roleLabel = (role: Passage['role']) =>
+  '過去の発言・' + (role === 'self' ? '自分' : role === 'other' ? '相手' : '話者不明')
 const generated = { summary: 'AI要約', recap: '保存したAI要約', minute: 'AI議事録', hint: 'AIヒント' }
 const notes = { self: '自己紹介', topic: 'プロフィール', note: 'ノート' }
 const ids = (text: string) => normalizeHistory(text).match(/[a-z0-9]+(?:[-_][a-z0-9]+)*/gu) ?? []
@@ -64,10 +67,12 @@ export async function liveMemory(
   let omitted = false
   function add(hit: RecordHit) {
     if (!hit.rank) return
+    const reply = hit.passage?.following
+    const texts = reply ? [hit.text, reply.text] : [hit.text]
     if (
-      Array.from(hit.text).length > 1200 ||
-      containsCredential(hit.text, settings) ||
-      containsCredential(hit.text.replace(/\s*[\r\n\u2028\u2029]\s*/gu, ''), settings)
+      texts.some((t) => containsCredential(t, settings)) ||
+      Array.from(texts.join('')).length > 1200 ||
+      containsCredential(texts.join('').replace(/\s*[\r\n\u2028\u2029]\s*/gu, ''), settings)
     ) {
       omitted = true
       return
@@ -101,7 +106,7 @@ export async function liveMemory(
     const rank = score(text)
     if (!rank) return
     const kind = speech
-      ? '過去の発言・' + (p.role === 'self' ? '自分' : p.role === 'other' ? '相手' : '話者不明')
+      ? roleLabel(p.role)
       : task
         ? 'やること・' + p.label
         : p.kind === 'minute'
@@ -142,18 +147,45 @@ export async function liveMemory(
     }
   }
   signal.throwIfAborted()
+  // A reply can also rank independently. Charge the same source turn only once.
+  const hits: RecordHit[] = []
+  const parents = new Map<RecordHit, RecordHit>()
+  const existing = (h: RecordHit) =>
+    h.passage?.kind === 'speech'
+      ? hits.find(
+          (other) =>
+            other.passage?.kind === 'speech' &&
+            other.passage.source.id === h.passage?.source.id &&
+            other.at === h.at &&
+            other.text === h.text,
+        )
+      : undefined
   let room = 1200
-  const hits = best
-    .filter((h) => {
-      const n = Array.from(h.text).length
-      if (n > room) {
-        omitted = true
-        return false
-      }
-      room -= n
-      return true
-    })
-    .sort((a, b) => a.at - b.at)
+  for (const h of best) {
+    const p = h.passage
+    const f = p?.following
+    const pair: RecordHit[] = [h]
+    if (p && f)
+      pair.push({
+        kind: roleLabel(f.role),
+        at: f.at,
+        text: f.text,
+        rank: h.rank,
+        label: (p.source.title || p.source.modeName) + '　' + f.label,
+        passage: p,
+      })
+    const fresh = pair.filter((item) => !existing(item))
+    const n = fresh.reduce((sum, item) => sum + Array.from(item.text).length, 0)
+    if (hits.length + fresh.length > 3 || n > room) {
+      omitted = true
+      continue
+    }
+    room -= n
+    hits.push(...fresh)
+    if (pair[1]) parents.set(existing(pair[1])!, existing(h)!)
+  }
+  hits.sort((a, b) => a.at - b.at)
+  for (const [child, parent] of parents) child.replyTo = hits.indexOf(parent)
   if (!hits.length) return { omitted }
   if (
     containsCredential(
@@ -165,7 +197,7 @@ export async function liveMemory(
     )
   )
     return { omitted: true }
-  const passages = hits.flatMap((h) => (h.passage ? [h.passage] : []))
+  const passages = [...new Set(hits.flatMap((h) => (h.passage ? [h.passage] : [])))]
   const refs = hits.flatMap((h) => (h.note ? [h.note] : []))
   const minutes = passages.filter((p) => p.kind === 'minute')
   const valid = () =>

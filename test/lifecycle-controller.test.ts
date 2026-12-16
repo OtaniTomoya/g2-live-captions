@@ -8383,6 +8383,104 @@ describe('§59 retained records', () => {
       expect(await result.valid?.()).toBe(false)
     },
   )
+  it.each(['direct', 'context', 'unknown', 'gap', 'oversize', 'secret', 'full', 'both'])(
+    '§59 retains adjacent correction with separate provenance: %s',
+    async (why) => {
+      const env = setup()
+      await startPhone(env, 'nosave')
+      await env.db.sessions.add({
+        ...session('local-source'),
+        title: 'ローカル名',
+        endedAt: 20000,
+        gaps: why === 'gap' ? [{ from: 5, to: 7 }] : [],
+      })
+      const put = (at: number, text: string, speaker: 'self' | 'other' | 'unknown') =>
+        env.db.segments.add({ sessionId: 'local-source', at, text, speaker })
+      await put(1, '青葉の納期は木曜です。', 'other')
+      if (why === 'context') await put(2, 'いかがですか。', 'other')
+      const correction = (why === 'both' ? '青葉の納期は' : 'いいえ、') + '金曜に延期です。'
+      await env.db.segments.add({
+        sessionId: 'local-source',
+        at: 8,
+        text: '元の土曜日',
+        editedText:
+          why === 'oversize'
+            ? '長'.repeat(1199)
+            : why === 'secret'
+              ? env.settings().sttProviders[0]!.endpoint.apiKey
+              : correction,
+        speaker: why === 'unknown' ? 'unknown' : 'self',
+      })
+      if (why === 'full')
+        for (const id of ['a', 'b'])
+          await env.db.notes.add({
+            id,
+            kind: 'note',
+            title: '案',
+            body: '青葉の納期は水曜',
+            updatedAt: 100,
+            version: 'v',
+          })
+      const paired = !['gap', 'oversize', 'secret', 'full'].includes(why)
+      env.transport.replies.push(
+        paired
+          ? JSON.stringify({
+              points: [
+                {
+                  kind: 'key',
+                  text: '金曜に延期',
+                  sources: [
+                    { turn: 1, quote: '木曜' },
+                    { turn: 2, quote: '金曜' },
+                  ],
+                },
+              ],
+            })
+          : body,
+        support,
+      )
+      const result = await done(ask(env))
+      if (why === 'oversize' || why === 'secret') {
+        expect(env.transport.calls).toHaveLength(0)
+        return
+      }
+      if (why === 'full') {
+        expect(result.incomplete).toBe(true)
+        expect(env.transport.calls[0]!.user).not.toContain('木曜')
+        return
+      }
+      if (why === 'gap') {
+        expect(result.memoryCount).toBe(1)
+        expect(env.transport.calls[0]!.user).not.toContain('金曜')
+        return
+      }
+      const role = why === 'unknown' ? '話者不明' : '自分'
+      expect(result).toMatchObject({
+        spent: 2,
+        memoryCount: 2,
+        answer: [
+          {
+            sources: [
+              { at: 1, quote: '木曜' },
+              { at: 8, memory: '過去の発言・' + role, quote: '金曜' },
+            ],
+          },
+        ],
+      })
+      for (const c of env.transport.calls) {
+        expect(c.user).not.toMatch(/ローカル名|local-source|元の土曜日/)
+        expect(JSON.parse(c.user).speech).toEqual([
+          expect.objectContaining({ recordKind: '過去の発言・相手' }),
+          expect.objectContaining({
+            recordKind: '過去の発言・' + role,
+            recordedAt: new Date(8).toISOString(),
+            replyTo: 1,
+            text: correction,
+          }),
+        ])
+      }
+    },
+  )
   it.each(['expiry', 'cap', 'storage', 'cancel'])('§59 does not dispatch on %s', async (why) => {
     const settings = configured({ mic: 'phone', lensHintSeen: true })
     if (why === 'cap') settings.caps.dailyCalls = 1

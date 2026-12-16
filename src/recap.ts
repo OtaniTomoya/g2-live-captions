@@ -33,6 +33,7 @@ const draftResponse = responseSchema.extend({ points: responseSchema.shape.point
 export const recapWire = schemas(true)
 export type Point = z.infer<typeof responseSchema>['points'][number]
 export type Turn = {
+  replyTo?: number
   recordKind?: string
   recordedAt?: string
   title?: string
