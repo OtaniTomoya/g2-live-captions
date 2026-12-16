@@ -108,7 +108,14 @@ beforeEach(async () => {
   t = new StubTransport()
   events = []
   caps = { ...DEFAULT_SETTINGS.caps }
-  engine = new CueEngine({ transport: t, db, caps: () => caps, emit: (e) => events.push(e), timeZone: 'Asia/Tokyo' })
+  engine = new CueEngine({
+    getSettings: () => parseSettings(''),
+    transport: t,
+    db,
+    caps: () => caps,
+    emit: (e) => events.push(e),
+    timeZone: 'Asia/Tokyo',
+  })
 })
 afterEach(async () => {
   engine.stop()
@@ -1269,7 +1276,14 @@ describe('web answer boundaries', () => {
     web = new WebSpeech()
     web.configure(settings, T0)
     web.observe({ searchEpoch: web.epoch, text: 'question', startMs: T0, endMs: T0, speaker: 'other' }, true)
-    engine = new CueEngine({ web, db, transport: t, caps: () => caps, emit: (e) => events.push(e) })
+    engine = new CueEngine({
+      getSettings: () => settings,
+      web,
+      db,
+      transport: t,
+      caps: () => caps,
+      emit: (e) => events.push(e),
+    })
     startEngine({ sessionContext: 'secret note' })
     vi.stubGlobal(
       'fetch',

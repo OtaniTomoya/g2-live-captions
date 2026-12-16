@@ -32,7 +32,7 @@ export const { designSchema, responseSchema } = schemas(false)
 const draftResponse = responseSchema.extend({ points: responseSchema.shape.points.unwrap().array().max(32) })
 export const recapWire = schemas(true)
 export type Point = z.infer<typeof responseSchema>['points'][number]
-export type Turn = { gapBefore?: boolean; turn: number; speaker: string; text: string }
+export type Turn = { title?: string; gapBefore?: boolean; turn: number; speaker: string; text: string }
 export type Input = { speech: Turn[] } | { summaries: Point[][] }
 export type SavedPoint = Omit<Point, 'sources'> & { sources: { id: number; start: number; quote: string }[] }
 

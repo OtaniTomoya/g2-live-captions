@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { DEFAULT_SETTINGS } from '../src/config'
+import { DEFAULT_SETTINGS, parseSettings } from '../src/config'
 import {
   CueEngine,
   type CueEvent,
@@ -110,6 +110,7 @@ beforeEach(async () => {
   events = []
   rows = []
   engine = new CueEngine({
+    getSettings: () => parseSettings(''),
     transport: t,
     db,
     caps: () => caps,
