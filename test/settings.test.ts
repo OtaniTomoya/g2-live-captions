@@ -247,6 +247,14 @@ describe('redaction', () => {
     for (const r of [...s.sttProviders, ...s.llmProviders]) r.endpoint.apiKey = '*'
     expect(redact('確認*', s)).toBe('確認***')
   })
+  it('detects every sensitive range before masking short or overlapping keys', () => {
+    const s = withOpenAi()
+    s.sttProviders[0]!.endpoint.apiKey = 'Be'
+    s.llmProviders[0]!.endpoint.apiKey = 'aba'
+    expect(redact('Bearer exampleFakeValue 空 ababa', s)).toBe('*** 空 ***')
+    expect(redact('?token=abcBe末尾', s)).toBe('***')
+    expect(redact('Basic testaba-123', s)).toBe('***')
+  })
   it('withoutKeys hides every key', () => {
     expect(JSON.stringify(withoutKeys(withOpenAi()))).not.toMatch(/test-key/)
   })
