@@ -343,6 +343,7 @@ export function ModeFilesPage({ modeId }: { modeId: string }) {
   const { store, nav } = useEnv()
   const { value, notice, signal } = useRecords(() => modeLibrary(store.db, modeId), undefined, true)
   const { busy, run } = useWrite('参考資料を変更できませんでした。もう一度お試しください。')
+  const [lastOpened, mark] = useState<string>()
   const [query, search] = useState('')
   const [limit, more] = useState(30)
   const key = memoryKey(query)
@@ -383,6 +384,11 @@ export function ModeFilesPage({ modeId }: { modeId: string }) {
                 return (
                   <ion-item key={f.id}>
                     <ion-label class="ion-text-wrap session-title">
+                      {lastOpened === f.id && (
+                        <p>
+                          <ion-text color="primary">直前に開いた資料</ion-text>
+                        </p>
+                      )}
                       {f.title}
                       <p>
                         {fmtDateTime(f.createdAt)}　{f.bytes.toLocaleString('ja-JP')} バイト
@@ -391,7 +397,10 @@ export function ModeFilesPage({ modeId }: { modeId: string }) {
                         fill="clear"
                         size="small"
                         data-testid="reference-view"
-                        onClick={() => nav.push(<FilePage id={f.id} generation={value.generation} />)}
+                        onClick={() => {
+                          mark(f.id)
+                          nav.push(<FilePage id={f.id} generation={value.generation} />)
+                        }}
                       >
                         本文を見る
                       </ion-button>
