@@ -51,11 +51,20 @@ function delay(ms: number, signal: AbortSignal) {
 
 /** One owner per session. A committed dispatch can never be claimed again. */
 export async function processSession(opts: Options, id: string, signal: AbortSignal) {
-  const locks = globalThis.navigator?.locks
-  if (locks?.request)
-    return locks.request('g2lc-post-' + opts.db.name + '-' + id, { ifAvailable: true }, async (lock) => {
-      if (lock) await processOwned(opts, id, signal)
-    })
+  let acquired = false
+  try {
+    const locks = globalThis.navigator?.locks
+    if (locks?.request) {
+      await locks.request('g2lc-post-' + opts.db.name + '-' + id, { ifAvailable: true }, async (lock) => {
+        if (!lock) return
+        acquired = true
+        await processOwned(opts, id, signal)
+      })
+      return
+    }
+  } catch (error) {
+    if (acquired) throw error
+  }
   return processOwned(opts, id, signal)
 }
 
@@ -76,7 +85,7 @@ async function processOwned(opts: Options, id: string, signal: AbortSignal) {
   if (!job) return
   const update = (fn: (p: PostJob) => PostJob) => change(db, id, token, fn)
   const stop = async (message: string) => {
-    await update((p) => ({ ...p, phase: 'stopped', message }))
+    await update((p) => (signal.aborted && !p.spent ? p : { ...p, phase: 'stopped', message }))
     refresh()
   }
   const target = job.destination

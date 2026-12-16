@@ -127,6 +127,7 @@ export class AppStore {
     return (
       this.summaryDestination() === id &&
       (saved.summaryGeneration ?? this.launchGeneration) === id &&
+      saved.caps.dailyCalls === this.data.settings.caps.dailyCalls &&
       sameSummary(saved, this.data.settings)
     )
   }

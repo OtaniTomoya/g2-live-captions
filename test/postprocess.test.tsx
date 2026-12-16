@@ -250,3 +250,39 @@ it.each(['full erase', 'correction', 'clear title', 'lower cap'] as const)(
     }
   },
 )
+
+it.each([1, 2])('preserves an uncharged job suspended during verification %i', async (n) => {
+  const { run, abort, destination, post, count } = await setup()
+  if (n === 2) destination.verifyDestination.mockResolvedValueOnce(true)
+  destination.verifyDestination.mockImplementationOnce(async () => {
+    abort.abort()
+    return true
+  })
+  await run()
+  expect(await post()).toMatchObject({ phase: 'queued', spent: 0 })
+  expect(await count()).toBe(0)
+})
+it('treats rejected Web Lock acquisition as unavailable and uses the database guard', async () => {
+  const { run, post } = await setup()
+  const old = Object.getOwnPropertyDescriptor(navigator, 'locks')
+  Object.defineProperty(navigator, 'locks', {
+    configurable: true,
+    value: { request: vi.fn().mockRejectedValue(new Error('unsupported')) },
+  })
+  try {
+    await run()
+    expect(await post()).toMatchObject({ phase: 'done', spent: 2 })
+  } finally {
+    if (old) Object.defineProperty(navigator, 'locks', old)
+    else Reflect.deleteProperty(navigator, 'locks')
+  }
+})
+it('rejects a different daily allowance in persisted settings', async () => {
+  const { store, kv, db } = await harness()
+  const { AppStore } = await import('../src/ui/store')
+  await store.update((s) => ({ ...s, appearance: 'dark' }))
+  const other = await AppStore.open(kv, db)
+  const id = store.summaryDestination()!
+  await other.update((s) => ({ ...s, caps: { ...s.caps, dailyCalls: 1 } }))
+  expect(await store.verifyDestination(id)).toBe(false)
+})
