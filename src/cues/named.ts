@@ -10,8 +10,10 @@ import { type Sources, safeQuery, unchecked, type WebSpeech } from './web-answer
 type Window = NonNullable<ReturnType<WebSpeech['candidates']>>
 const normalize = (s: string) => s.normalize('NFKC').replace(/\s+/gu, ' ').trim()
 const key = (s: string) => normalize(s).toLowerCase().replaceAll(' ', '')
-const segmenter = new Intl.Segmenter('ja', { granularity: 'word' })
+let segmenter: Intl.Segmenter | undefined
 function literal(line: string, name: string) {
+  if (typeof Intl.Segmenter !== 'function') return false
+  segmenter ??= new Intl.Segmenter('ja', { granularity: 'word' })
   const text = normalize(line)
   const words = [...segmenter.segment(text)].filter((w) => w.isWordLike)
   const ends = new Set(words.map((w) => w.index + w.segment.length))
@@ -145,7 +147,17 @@ export class NameChecks {
       this.last = now()
       this.tried.add(key(q))
       const result = await abortable(
-        searchOnce({ db: deps.db, signal, current, automatic: true }, w.settings.search.primary, q),
+        searchOnce(
+          {
+            db: deps.db,
+            signal,
+            current: () => (active.aborted ? undefined : w.settings.search),
+            automatic: true,
+            eligible: () => !!current(),
+          },
+          w.settings.search.primary,
+          q,
+        ),
         signal,
       )
       if (active.aborted) return

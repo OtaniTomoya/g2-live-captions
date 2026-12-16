@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { parseSettings } from '../src/config'
 import { brief, eligibleName } from '../src/cues/named'
 import type { ParsedCue } from '../src/cues/prompts'
@@ -133,4 +133,18 @@ it('rejects address suffixes without hyphens', () => {
   const { web, say } = context()
   say('住所は青葉台3丁目12番地')
   expect(eligibleName({ ...company, trigger: '青葉台3丁目12番地' }, web.candidates(100)!, 100)).toBeUndefined()
+})
+it('boots without Intl.Segmenter and leaves automatic lookup off', async () => {
+  const original = Object.getOwnPropertyDescriptor(Intl, 'Segmenter')!
+  try {
+    vi.resetModules()
+    Reflect.deleteProperty(Intl, 'Segmenter')
+    const mod = await import('../src/cues/named')
+    const { web, say } = context()
+    say('青空工業の発表')
+    expect(mod.eligibleName(company, web.candidates(100)!, 100)).toBeUndefined()
+  } finally {
+    Object.defineProperty(Intl, 'Segmenter', original)
+    vi.resetModules()
+  }
 })

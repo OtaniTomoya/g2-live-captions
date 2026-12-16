@@ -34,6 +34,7 @@ export interface SearchContext {
   db: AppDB
   signal: AbortSignal
   automatic?: boolean
+  eligible?: () => boolean
   current: () => SearchConfig | undefined
 }
 export function searchCount(row: { searchCalls?: number }) {
@@ -45,7 +46,8 @@ export function searchCount(row: { searchCalls?: number }) {
 async function reserve(ctx: SearchContext, config: SearchConfig, day: string) {
   const { db, signal, current } = ctx
   function check() {
-    if (signal.aborted || current() !== config || localDay(Date.now()) !== day) throw new Error()
+    if (signal.aborted || current() !== config || ctx.eligible?.() === false || localDay(Date.now()) !== day)
+      throw new Error()
   }
   return db.transaction('rw', db.usage, db.deletion, async () => {
     check()
@@ -117,6 +119,7 @@ export async function searchOnce(ctx: SearchContext, service: SearchService, que
   try {
     const reserved = await reserve({ ...ctx, signal }, config, day)
     if (signal.aborted || ctx.current() !== config) throw new Error()
+    if (ctx.eligible?.() === false) return { ok: false, reason: 'cancelled' }
     if (!reserved) return { ok: false, reason: 'limit' }
     if (day !== localDay(Date.now())) throw new Error()
     failure = 'network'

@@ -7235,6 +7235,8 @@ describe('§42 automatic name lookup', () => {
     'pagehide',
     'revoke',
     'model',
+    'off',
+    'paused',
     'gap',
     'action',
   ])('checks speech, consent and supersession (%s)', async (reason) => {
@@ -7301,6 +7303,7 @@ describe('§42 automatic name lookup', () => {
       const signal = send.mock.calls[0]?.[1]?.signal
       if (reason === 'pause') await done(env.c.pause())
       if (reason === 'pagehide') env.c.suspendProcessing()
+      if (reason === 'off' || reason === 'paused') env.c.setCueState(reason)
       if (reason === 'revoke') {
         modes = []
         env.setSettings(env.settings())
