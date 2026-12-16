@@ -1956,6 +1956,16 @@ describe('mode reference excerpts', () => {
     } else await engine.runAction(ANSWER_LAST)
     expect(t.calls[0]?.call.user).toContain('翌月。first')
   })
+  it.each([
+    ['Compare', 'AX', '21?'],
+    ['Compare', 'A', 'X', '2', '1?'],
+    ['Compare', 'AX', '21', 'please'],
+  ])('finds reference codes within English fragments %s %s %s', async (...parts) => {
+    await enableFiles()
+    for (const part of parts) final(part)
+    await engine.runAction(ANSWER_LAST)
+    expect(t.calls[0]?.call.user).toContain('翌月。first')
+  })
   it('prioritizes the latest reference question and joins split product codes', async () => {
     const { posted } = await enableFiles()
     startEngine({ mode: refMode, cueState: 'off' })
