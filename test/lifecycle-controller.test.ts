@@ -5377,6 +5377,7 @@ it.each([true, false])('redraws a failed Start before accepting gestures (after 
     setSettings({ ...settings(), activeModeId: NO_SAVE.id })
     await advance(50)
     expect(writes.mock.calls.filter(([p]) => p.containerID === CONTAINER_ID.main).length).toBeGreaterThanOrEqual(2)
+    if (afterReader) expect(c.getState().readerFailed).toBe(true)
     failing = false
     clock.mockReturnValue(900)
     const gesture = afterReader ? OsEventTypeList.DOUBLE_CLICK_EVENT : OsEventTypeList.LONG_PRESS_EVENT
@@ -5387,6 +5388,7 @@ it.each([true, false])('redraws a failed Start before accepting gestures (after 
     expect(fb.texts.filter((t) => t.id === CONTAINER_ID.main).at(-1)?.content).toContain(NO_SAVE.name)
     fb.gesture(gesture)
     await advance(50)
+    expect(c.getState().readerFailed).toBe(false)
     if (afterReader) expect(fb.shutdowns()).toBe(1)
     else expect(c.getState().reading).toBe(true)
   } finally {
@@ -5402,4 +5404,25 @@ it('does not flag a zero-duration recording gap in the part picker', async () =>
   await advance(50)
   expect(fb.lensText()).toContain('文字起こし')
   expect(fb.lensText()).not.toContain('中断あり')
+})
+it('discards a fresh Start tap at 699ms and accepts it at 700ms after reader close', async () => {
+  const { c, fb, live } = setup()
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+  try {
+    await advance(50)
+    expect(c.openReader()).toBe(true)
+    await advance(50)
+    c.closeReader()
+    await advance(50)
+    clock.mockReturnValue(799)
+    fb.gesture(OsEventTypeList.CLICK_EVENT)
+    await advance(50)
+    expect(live()).toBeNull()
+    clock.mockReturnValue(800)
+    fb.gesture(OsEventTypeList.CLICK_EVENT)
+    await advance(50)
+    expect(live()).not.toBeNull()
+  } finally {
+    clock.mockRestore()
+  }
 })
