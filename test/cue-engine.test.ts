@@ -1300,6 +1300,10 @@ describe('web answer boundaries', () => {
     '000ー0000ー0000',
     '000‐0000‐0000',
     '例え.テスト',
+    '例え。テスト',
+    '例え．テスト',
+    'example .com',
+    'example dot com',
     'a\nb',
     null,
   ])('rejects unsafe or absent queries %s', async (query) => {
@@ -1453,5 +1457,32 @@ describe('web answer boundaries', () => {
     expect(of('action').at(-1)?.cue.text).toBe('ウェブ未確認　通常回答')
     expect(t.calls).toHaveLength(1)
     expect(send).not.toHaveBeenCalled()
+  })
+  it('retains the roles of multiple lines in 400 characters', () => {
+    web.observe({ text: '前'.repeat(400), speaker: 'other', startMs: T0, endMs: T0, searchEpoch: web.epoch }, true)
+    web.observe({ text: '後'.repeat(20), speaker: 'self', startMs: T0, endMs: T0, searchEpoch: web.epoch })
+    expect(web.snapshot(T0)?.speech).toBe('other: ' + '前'.repeat(366) + '\nself: ' + '後'.repeat(20))
+  })
+  it('reserves the final ten seconds when the backup search stalls', async () => {
+    const get = db.usage.get.bind(db.usage)
+    const gate = deferred()
+    vi.spyOn(db.usage, 'get')
+      .mockImplementationOnce(get)
+      .mockImplementationOnce(((k: string) => gate.promise.then(() => get(k))) as typeof db.usage.get)
+    send.mockImplementation(() => new Promise<Response>(() => {}))
+    t.replies.push('{"query":"天気"}', '通常回答')
+    const job = engine.runAction(ANSWER_LAST)
+    await settle()
+    await advance(12000)
+    gate.resolve('')
+    await settle()
+    await advance(5000)
+    expect(send).toHaveBeenCalledTimes(2)
+    await advance(2999)
+    expect(t.calls).toHaveLength(1)
+    await advance(1)
+    await job
+    expect(t.calls).toHaveLength(2)
+    expect(of('action').at(-1)?.cue.text).toBe('ウェブ検索不可　通常回答')
   })
 })

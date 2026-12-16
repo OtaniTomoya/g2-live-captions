@@ -88,7 +88,9 @@ function safeQuery(q: string, s: Settings) {
   return (
     text.trim() &&
     text.length <= 120 &&
-    !/[\p{C}\p{Zl}\p{Zp}@:/\\]|[\p{L}\p{N}][.。]\p{L}|(?:\p{Nd}[\s().\p{Pd}ー−]*){7}|[\w-]{32}/u.test(text) &&
+    !/[\p{C}\p{Zl}\p{Zp}@:/\\]|[\p{L}\p{N}](?:\s*[.。]\s*|\s+[Dd][Oo][Tt]\s+)\p{L}|(?:\p{Nd}[\s().\p{Pd}ー−]*){7}|[\w-]{32}/u.test(
+      text,
+    ) &&
     redact(q, s) === q &&
     redact(text, s) === text &&
     ![...s.sttProviders, ...s.llmProviders].some(({ endpoint: e }) => e.apiKey && text.includes(e.apiKey))
