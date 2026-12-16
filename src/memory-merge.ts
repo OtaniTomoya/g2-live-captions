@@ -22,17 +22,21 @@ export function combine(a: Candidate, b: Item): Item | undefined {
     return { ...value, due: value.due ?? b.due, urgent: value.urgent || b.urgent }
   }
   const lines = new Set(value.body.split('\n'))
-  const additions = b.body
-    .split('\n')
-    .filter((line) => {
-      if (line && !lines.has(line)) {
-        lines.add(line)
-        return true
-      }
-      return !line
-    })
-    .join('\n')
-    .trim()
+  const added: string[] = []
+  let blanks: string[] = []
+  for (const line of b.body.split('\n')) {
+    if (!line.trim()) {
+      blanks.push(line)
+      continue
+    }
+    if (!lines.has(line)) {
+      lines.add(line)
+      if (added.length) added.push(...blanks)
+      added.push(line)
+    }
+    blanks = []
+  }
+  const additions = added.join('\n')
   const body = [value.body, additions].filter(Boolean).join('\n')
   if (Array.from(body).length > 4000) return
   return { ...value, body }

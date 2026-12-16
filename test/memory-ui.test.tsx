@@ -110,7 +110,7 @@ it('hides import matches after retention failure', async () => {
   await settle()
   expect(top().textContent).toContain('記録を読み込めません')
 })
-it.each(['lock', 'version'])('keeps unsaved card edits after %s', async (reason) => {
+it.each(['lock', 'version', 'delete', 'erase'])('keeps unsaved card edits after %s', async (reason) => {
   const { db, env } = await harness()
   await db.cards.add({ id: 'a', kind: '人物', title: '青葉', body: '旧', version: 'v', updatedAt: 10 })
   env.nav.selectTab('memory')
@@ -122,11 +122,16 @@ it.each(['lock', 'version'])('keeps unsaved card edits after %s', async (reason)
     window.dispatchEvent(new Event('pagehide'))
     await settle()
     window.dispatchEvent(new Event('pageshow'))
+  } else if (reason === 'delete') await db.cards.delete('a')
+  else if (reason === 'erase') {
+    await deleteAllData(db)
+    await vi.waitFor(() => expect(top().querySelector('ion-textarea')).toBeNull())
+    return
   } else await db.cards.update('a', { version: 'v2', body: '別編集' })
   await settle()
   await vi.waitFor(() => expect($('ion-textarea')).toBeTruthy())
   expect(($('ion-textarea') as HTMLElement & { value?: string }).value ?? $('ion-textarea').getAttribute('value')).toBe(
     '下書き',
   )
-  if (reason === 'version') expect(top().textContent).toContain('変更されています')
+  if (reason !== 'lock') expect(top().textContent).toContain('変更されています')
 })

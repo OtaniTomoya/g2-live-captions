@@ -54,3 +54,9 @@ it('appends only distinct lines across a partial overlap', () => {
     body: '営業\n技術\n海外',
   })
 })
+it('preserves indentation and remains stable across repeated imports', () => {
+  const more = { ...other, body: '営業\n\n　海外' }
+  const merged = combine({ key: '1', item: card }, more)!
+  expect(merged).toMatchObject({ body: '営業\n　海外' })
+  expect(combine({ key: '1', item: merged }, more)).toEqual(merged)
+})

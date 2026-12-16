@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { readImport } from '../memory-job'
 import { type Choice, combine, type Item, plan } from '../memory-merge'
 import { editCard, type MemoryCard, preview, safeItem, save } from '../memory-store'
+import { epoch } from '../notes'
 import { evValue, Hint, Page } from './common'
 import { useData, useEnv } from './env'
 import { useTextPicker } from './files'
@@ -279,16 +280,24 @@ function Import({ data, signal }: { data: Snapshot | undefined; signal: AbortSig
 
 export function CardPage({ id }: { id: string }) {
   const { store } = useEnv()
-  const { value, signal, notice } = useRecords(async () => (await store.db.cards.get(id)) ?? null, undefined, true)
-  const original = useRef<MemoryCard | undefined>(undefined)
-  if (value === null) original.current = undefined
-  if (value && !original.current) original.current = value
+  const { value, signal, notice } = useRecords(
+    () =>
+      store.db.transaction('r', [store.db.cards, store.db.deletion, store.db.noteEpoch], async () => {
+        if (await store.db.deletion.get('all')) throw Error()
+        return { generation: await epoch(store.db), row: (await store.db.cards.get(id)) ?? null }
+      }),
+    undefined,
+    true,
+  )
+  const original = useRef<{ generation: string; row: MemoryCard } | undefined>(undefined)
+  if (value && original.current?.generation !== value.generation)
+    original.current = value.row ? { generation: value.generation, row: value.row } : undefined
   return (
     <Page title="取り込んだ記録" back={true}>
       {notice}
-      {value === null && <Hint>この記録は削除されました。</Hint>}
+      {value?.row === null && <Hint>この記録は削除されました。</Hint>}
       {original.current && (
-        <Editor key={original.current.version} card={original.current} current={value} signal={signal} />
+        <Editor key={original.current.row.version} card={original.current.row} current={value?.row} signal={signal} />
       )}
     </Page>
   )
@@ -307,8 +316,8 @@ function Editor({
   const [title, name] = useState(card.title)
   const [body, describe] = useState(card.body)
   const { busy, run } = useWrite('変更できません。記録の状態と空き容量を確認してください。')
-  if (!signal || !current) return null
-  const stale = current.version !== card.version
+  if (!signal || current === undefined || (!current && title === card.title && body === card.body)) return null
+  const stale = current?.version !== card.version
   const fields = { kind: card.kind, title, body }
   let issue = ''
   try {
