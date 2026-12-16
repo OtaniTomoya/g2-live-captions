@@ -1,5 +1,5 @@
 import type { Speaker } from '../db'
-import { sanitizeGlyphs, tailLines, wrapLines } from './text'
+import { ellipsize, sanitizeGlyphs, tailLines, wrapLines } from './text'
 
 /**
  * Transcript strip and captions-only text (SPEC §5.3 clear after quiet, §5.5). Pure.
@@ -13,6 +13,8 @@ import { sanitizeGlyphs, tailLines, wrapLines } from './text'
  */
 
 export interface CaptionSegment {
+  readonly onVisible?: () => void
+  readonly translated?: boolean
   readonly text: string
   readonly speaker: Speaker
 }
@@ -107,6 +109,12 @@ export function captionLines(src: CaptionSource, q: QuietState, o: CaptionOption
     const seg = src.segments[i] as CaptionSegment
     if (!visible(seg)) continue
     const lines = segmentLines(seg, o.width)
+    if (lines.length) seg.onVisible?.()
+    const remaining = o.maxLines - count
+    if (seg.translated && lines.length > remaining) {
+      lines.length = remaining
+      lines[remaining - 1] = ellipsize(lines[remaining - 1] ?? '', o.width)
+    }
     blocks.unshift(lines)
     count += lines.length
   }

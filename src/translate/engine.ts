@@ -1,3 +1,4 @@
+import { credentialFor, type LlmRecord } from '../config'
 import type { Receipt } from '../db'
 import { type LlmCall, LlmError, type LlmFailure, type LlmTransport } from '../llm/client'
 import { STATUS_TEXT, type Status } from '../status'
@@ -47,9 +48,14 @@ export const PAIR_NOTE = {
   rateLimit: '利用制限のため翻訳を省略',
   quota: '利用枠のため翻訳を省略',
   changed: '翻訳先の変更により省略',
+  interrupted: '中断により省略',
+  beforeStart: '翻訳の開始前のため省略',
+  uncertain: '録音時点を確認できず省略',
+  sourceChanged: '翻訳対象または音声認識の変更により省略',
 } as const
 
 export interface EngineDeps {
+  readonly separateUnits?: boolean
   readonly transport: LlmTransport
   /** false = daily cap reached. LlmError = configuration changed. Other rejection = storage failure. */
   reserveCall(signal: AbortSignal, receipt: Receipt): Promise<boolean>
@@ -74,12 +80,23 @@ export function cleanTranslation(t: string): string {
   return s
 }
 
+export function sameTarget(a: LlmRecord | undefined, b: LlmRecord | undefined): boolean {
+  if (!a || !b) return a === b
+  return (
+    a.model === b.model &&
+    a.apiStyle === b.apiStyle &&
+    a.endpoint.baseUrl === b.endpoint.baseUrl &&
+    credentialFor(a.endpoint) === credentialFor(b.endpoint)
+  )
+}
+
 export class TranslationEngine {
   private list: MutablePair[] = []
   private readonly inFlight = new Map<MutablePair, Request>()
   private sent = new WeakSet<Pair>()
   private rejection: Rejection | null = null
   private trial = false
+  private boundaryNote: string = PAIR_NOTE.changed
   private targetSince = -Infinity
   private retryAt = -Infinity
   private rateTimer: ReturnType<typeof setTimeout> | null = null
@@ -107,8 +124,13 @@ export class TranslationEngine {
     return this.rejection === 'rateLimit' ? null : this.rejection
   }
 
+  get clockBehind() {
+    return this.now() < this.targetSince
+  }
+
   /** Keep the capture boundary after expiry, even if a newer final has already arrived. */
-  skipReason(startMs: number, at: number): Rejection | 'changed' | null {
+  skipReason(startMs: number, at: number): Rejection | 'changed' | 'uncertain' | null {
+    if (this.d.separateUnits && (!Number.isFinite(startMs) || startMs > at || at < this.targetSince)) return 'uncertain'
     if (startMs < this.targetSince) return 'changed'
     if (this.stoppedByProvider) return this.stoppedByProvider
     if (at < this.retryAt || startMs < this.retryAt) return 'rateLimit'
@@ -150,9 +172,14 @@ export class TranslationEngine {
     else this.list.splice(i, 0, p)
   }
 
+  omit(unit: Unit, note = this.boundaryNote) {
+    this.append(unit, this.now(), note)
+    this.trim()
+    this.d.onChange()
+  }
   enqueue(unit: Unit, at = this.now()): void {
     const reason = this.skipReason(unit.startMs ?? at, at)
-    this.append(unit, at, reason ? PAIR_NOTE[reason] : '')
+    this.append(unit, at, reason === 'changed' ? this.boundaryNote : reason ? PAIR_NOTE[reason] : '')
     if (this.rejection === 'rateLimit' && at >= this.retryAt) this.refreshPause()
     this.dropOverflow()
     this.trim()
@@ -184,12 +211,21 @@ export class TranslationEngine {
   }
 
   /** Never forward earlier speech to a newly selected translation AI. */
-  targetChanged(): void {
+  targetChanged(resetProvider = true, note: string = PAIR_NOTE.changed): void {
+    this.boundaryNote = note
     this.gen++
     this.targetSince = this.now()
     this.skipUnfinished('changed')
     this.inFlight.clear()
-    this.resetTarget(this.d.transport.preflight('translate'))
+    const blocked = this.d.transport.preflight('translate')
+    if (resetProvider) this.resetTarget(blocked)
+    else {
+      this.sent = new WeakSet()
+      this.blocked = blocked
+      this.refreshPause()
+      this.d.onStatus(this.okStatus())
+      this.d.onChange()
+    }
   }
 
   private resetTarget(blocked: LlmFailure | null): void {
@@ -206,7 +242,7 @@ export class TranslationEngine {
   }
 
   private skipUnfinished(reason: Rejection | 'changed'): void {
-    const note = PAIR_NOTE[reason]
+    const note = reason === 'changed' ? this.boundaryNote : PAIR_NOTE[reason]
     for (const p of this.list) {
       if (p.state !== 'queued' && p.state !== 'streaming') continue
       const request = this.inFlight.get(p)
@@ -275,7 +311,7 @@ export class TranslationEngine {
         const first = this.list.find((p) => p.state === 'queued')
         if (!first) break
         // Merge only when more than one unit waits for this slot (slow model / fast talk).
-        this.mergeBacklog(first)
+        if (!this.d.separateUnits) this.mergeBacklog(first)
         first.state = 'streaming'
         const request = { ctl: new AbortController(), sent: false }
         this.inFlight.set(first, request)

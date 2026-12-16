@@ -6,7 +6,7 @@
  * error stays until that same source reports something else, so a streaming AI answer can
  * never hide a recognition or permission failure.
  */
-export type StatusSource = 'mic' | 'stt' | 'settings' | 'display' | 'db' | 'llm'
+export type StatusSource = 'mic' | 'stt' | 'settings' | 'display' | 'db' | 'llm' | 'translation'
 export type Severity = 'info' | 'warn' | 'error'
 
 export interface Status {
@@ -18,7 +18,15 @@ export interface Status {
 export type StatusBoard = Readonly<Partial<Record<StatusSource, Status>>>
 
 const SEVERITY_RANK: Record<Severity, number> = { error: 3, warn: 2, info: 1 }
-const SOURCE_RANK: Record<StatusSource, number> = { mic: 6, stt: 5, settings: 4, display: 3, db: 2, llm: 1 }
+const SOURCE_RANK: Record<StatusSource, number> = {
+  mic: 6,
+  stt: 5,
+  settings: 4,
+  display: 3,
+  db: 2,
+  llm: 1,
+  translation: 0,
+}
 
 /** Pure: returns a new board with `source` set (or cleared when status is null). */
 export function report(board: StatusBoard, source: StatusSource, status: Status | null): StatusBoard {
@@ -115,6 +123,13 @@ export const STATUS_TEXT = {
   saveFailedIncomplete: '▲ 保存失敗 一部は残りません',
   saveIncomplete: '▲ 会話の一部を保存できず',
   lastSaveIncomplete: '▲ 前の会話 一部を保存できず',
+  liveTranslationClock: '▲ 翻訳停止 時計を確認',
+  liveTranslationUsage: '▲ 翻訳 回数を記録できません',
+  liveTranslationAuth: '▲ 翻訳 認証失敗 スマホで確認',
+  liveTranslationQuota: '▲ 翻訳 利用枠を確認',
+  liveTranslationConfig: '▲ 翻訳の設定を確認',
+  liveTranslationKey: '▲ 翻訳のキーを再設定',
+  liveTranslationFailure: '▲ 翻訳失敗 次の発言で再試行',
   /** Translation mode (SPEC §16): daily call cap reached; recognition continues, no translation. */
   llmCapTranslate: '▲ AI 上限到達 翻訳停止',
   llmRateTranslate: '▲ 利用制限 翻訳を30秒休止',

@@ -230,6 +230,25 @@ const hubSchema = z.object({
       return valid.length ? valid : [...hubTools]
     }),
 })
+export const liveLanguages = {
+  off: 'オフ',
+  all: 'すべての外国語',
+  en: '英語',
+  zh: '中国語',
+  ko: '韓国語',
+  fr: 'フランス語',
+  es: 'スペイン語',
+  de: 'ドイツ語',
+  it: 'イタリア語',
+  pt: 'ポルトガル語',
+  nl: 'オランダ語',
+  hi: 'ヒンディー語',
+  ru: 'ロシア語',
+  vi: 'ベトナム語',
+  th: 'タイ語',
+  id: 'インドネシア語',
+  ar: 'アラビア語',
+} as const
 export const DEFAULT_SETTINGS = {
   hub: hubSchema.parse({}),
   version: 2 as const,
@@ -240,6 +259,7 @@ export const DEFAULT_SETTINGS = {
   mic: 'glasses' as MicSource,
   display: {
     cueWidth: 'wide' as Width,
+    liveLanguage: 'off' as keyof typeof liveLanguages,
     showSupport: true,
     showMinutes: true,
     transcriptStrip: true,
@@ -288,6 +308,7 @@ export const SettingsSchema = z.object({
   display: z
     .object({
       cueWidth: W.catch(D.display.cueWidth),
+      liveLanguage: z.enum(Object.keys(liveLanguages) as (keyof typeof liveLanguages)[]).catch('off'),
       showSupport: z.boolean().catch(true),
       showMinutes: z.boolean().catch(true),
       transcriptStrip: z.boolean().catch(D.display.transcriptStrip),

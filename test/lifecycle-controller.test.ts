@@ -20,6 +20,7 @@ import { createLlmTransport, type LlmCall, LlmError } from '../src/llm/client'
 import { BUILTIN_MODES, CAPTIONS_ONLY_ID, type Mode } from '../src/modes'
 import { REFUSAL, STATUS_TEXT } from '../src/status'
 import { createDeepgramStt, KEEPALIVE_MS } from '../src/stt/deepgram'
+import { TranscriptStore } from '../src/transcript/store'
 import { fakeSdk } from './helpers/fakeDeepgram'
 import { FakeStt, fakeBridge, StubTransport, session } from './helpers/lifecycle'
 import { configured, ownUseRecord } from './helpers/ui'
@@ -6435,5 +6436,656 @@ describe('idle tools', () => {
     expect(a.live()).toBeNull()
     expect(main(a)).toContain('字幕のみ')
     clock.mockRestore()
+  })
+})
+
+describe('regular live translation §39', () => {
+  function conversation() {
+    const settings = configured({ mic: 'phone', lensHintSeen: true })
+    settings.display.liveLanguage = 'all'
+    settings.display.showMinutes = false
+    settings.sttProviders[0]!.languageMode = 'multi'
+    const env = setup({ settings })
+    env.transport.fallback = 'おはようございます。'
+    return env
+  }
+  function speak(env: Env, text: string, language = 'en', speaker: 'other' | 'self' = 'other', startMs = Date.now()) {
+    env.stt().emit({ type: 'final', text, language, speaker, startMs, endMs: Date.now() })
+  }
+  const shown = (env: Env) => env.fb.texts.filter((t) => t.id === CONTAINER_ID.strip).at(-1)?.content
+  it('translates only finals; long press controls the lens independently of calls and storage', async () => {
+    const env = conversation()
+    await startPhone(env)
+    env.stt().partial('Hello')
+    await settle()
+    expect(env.transport.calls).toHaveLength(0)
+    speak(env, 'Good morning.')
+    await settle()
+    expect(env.transport.calls.map((x) => x.use)).toEqual(['translate'])
+    expect(env.live()?.translations).toMatchObject([
+      { source: 'Good morning.', translation: 'おはようございます。', state: 'done' },
+    ])
+    expect(shown(env)).toContain('おはよう')
+    for (const [label, text] of [
+      ['翻訳を隠す', 'Good'],
+      ['翻訳を表示', 'おはよう'],
+    ] as const) {
+      env.fb.gesture(OsEventTypeList.LONG_PRESS_EVENT)
+      await settle()
+      env.fb.list({ currentSelectItemName: label })
+      await settle()
+      expect(shown(env)).toContain(text)
+    }
+    expect(env.transport.calls).toHaveLength(1)
+    const id = env.live()!.id
+    await finish(env.c.end())
+    const detail = await sessionDetail(env.db, id)
+    expect(JSON.stringify(detail)).toContain('Good morning.')
+    expect(JSON.stringify(detail)).not.toContain('おはよう')
+  })
+  it('keeps languages, speakers and excluded turns separate and flushes short tails', async () => {
+    const env = conversation()
+    await startPhone(env)
+    speak(env, 'Good')
+    speak(env, 'Salut', 'fr')
+    speak(env, 'Bonjour', 'fr', 'self')
+    speak(env, '日本語です。', 'ja')
+    speak(env, 'Late')
+    expect(env.live()?.translations?.map((x) => x.source)).toEqual(['Good', 'Salut', 'Bonjour'])
+    await advance(1501)
+    expect(env.live()?.translations?.map((x) => x.source)).toEqual(['Good', 'Salut', 'Bonjour', 'Late'])
+  })
+  it.each(['pause', 'off', 'settings', 'end', 'page'] as const)(
+    'cancels on %s with no late publication',
+    async (reason) => {
+      const env = conversation()
+      await startPhone(env)
+      let resolve!: (s: string) => void
+      const pending = new Promise<string>((done) => {
+        resolve = done
+      })
+      const stream = vi.spyOn(env.transport, 'stream').mockReturnValueOnce(pending)
+      speak(env, 'One.')
+      await settle()
+      const signal = stream.mock.calls[0]![1]
+      speak(env, 'Two')
+      if (reason === 'pause') await done(env.c.pause())
+      if (reason === 'off') env.c.setCueState('off')
+      if (reason === 'page') env.c.suspendProcessing('page')
+      if (reason === 'settings') {
+        const s = env.settings()
+        env.setSettings({ ...s, llmProviders: s.llmProviders.map((x) => ({ ...x, model: 'next' })) })
+      }
+      if (reason === 'end') await finish(env.c.end())
+      expect(signal.aborted).toBe(true)
+      resolve('遅い訳')
+      await advance(1600)
+      expect(stream).toHaveBeenCalledTimes(1)
+      expect(JSON.stringify(env.live())).not.toContain('遅い訳')
+    },
+  )
+  it('does not replace newer Japanese with an older translation', async () => {
+    const env = conversation()
+    await startPhone(env)
+    speak(env, 'Good morning.')
+    speak(env, '明日です。', 'ja')
+    await settle()
+    expect(shown(env)).toContain('明日')
+    expect(env.live()?.translations?.[0]?.state).toBe('done')
+  })
+  it('cannot rearm via settings during page suspension; resumed calls exclude old context', async () => {
+    const env = conversation()
+    await startPhone(env)
+    speak(env, 'Before.')
+    await settle()
+    env.c.suspendProcessing('page')
+    env.setSettings({ ...env.settings(), lastSeenVersion: 'x' })
+    speak(env, 'Hidden.')
+    await settle()
+    expect(env.live()?.translating).toBe(false)
+    expect(env.transport.calls).toHaveLength(1)
+    await advance(1)
+    env.c.resumeProcessing()
+    speak(env, 'Delayed.', 'en', 'other', T0)
+    speak(env, 'After.')
+    await settle()
+    expect(env.transport.calls.map((x) => x.user)).toEqual(['Translate:\nBefore.', 'Translate:\nAfter.'])
+  })
+  it('clears the translation rate warning after cooldown without new speech or API calls', async () => {
+    const env = conversation()
+    await startPhone(env)
+    env.transport.replies.push(new LlmError('rateLimit'))
+    speak(env, 'First.')
+    await settle()
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.llmRateTranslate)
+    await advance(30001)
+    expect(env.live()?.statusLine).not.toContain(STATUS_TEXT.llmRateTranslate)
+    expect(env.transport.calls.filter((x) => x.use === 'translate')).toHaveLength(1)
+  })
+  it('keeps own words off the lens and restricts new requests after language changes', async () => {
+    const env = conversation()
+    env.settings().display.hideOwnWords = true
+    await startPhone(env)
+    speak(env, 'Hi.', 'en', 'self')
+    await settle()
+    expect(shown(env) ?? '').not.toContain('おはよう')
+    expect(env.live()?.translations?.[0]?.state).toBe('done')
+    const s = env.settings()
+    env.setSettings({ ...s, display: { ...s.display, liveLanguage: 'fr' } })
+    speak(env, 'Bye.')
+    speak(env, 'Bonjour.', 'fr')
+    await settle()
+    expect(env.transport.calls.map((x) => x.user)).toEqual(['Translate:\nHi.', 'Translate:\nBonjour.'])
+  })
+  it('keeps provider blocks across language changes but clears them for another model', async () => {
+    const env = conversation()
+    await startPhone(env)
+    env.transport.replies.push(new LlmError('auth'))
+    speak(env, 'First.')
+    await settle()
+    const s = env.settings()
+    env.setSettings({ ...s, display: { ...s.display, liveLanguage: 'en' } })
+    speak(env, 'Second.')
+    await settle()
+    expect(env.transport.calls).toHaveLength(1)
+    expect(env.live()?.translations?.at(-1)?.note).toContain('認証')
+    env.setSettings({ ...s, llmProviders: s.llmProviders.map((r) => ({ ...r, model: 'other' })) })
+    speak(env, 'Third.')
+    await settle()
+    expect(env.transport.calls.at(-1)?.user).toBe('Translate:\nThird.')
+  })
+  it('preserves pending speech across label edits and isolates old finals after a model change', async () => {
+    const env = conversation()
+    await startPhone(env)
+    speak(env, 'Hello')
+    const s = env.settings()
+    env.setSettings({ ...s, llmProviders: s.llmProviders.map((r) => ({ ...r, label: 'different' })) })
+    speak(env, 'there.')
+    await settle()
+    expect(env.transport.calls.at(-1)?.user).toContain('Hello there.')
+    speak(env, 'old pending')
+    await advance(10)
+    env.setSettings({ ...s, llmProviders: s.llmProviders.map((r) => ({ ...r, model: 'other' })) })
+    speak(env, 'New pending fragment')
+    speak(env, 'Delayed.', 'en', 'other', T0)
+    env.stt().emit({ type: 'utteranceEnd', at: T0 })
+    await settle()
+    expect(env.transport.calls.filter((x) => x.use === 'translate')).toHaveLength(1)
+    expect(
+      env
+        .live()
+        ?.translations?.filter((p) => p.note.includes('変更'))
+        .map((p) => p.source),
+    ).toEqual(['old pending', 'Delayed.'])
+    await advance(1501)
+    expect(env.transport.calls.at(-1)?.user).toBe('Translate:\nNew pending fragment')
+  })
+  it('always targets Japanese, including three-letter tags, with plain lens text', async () => {
+    const env = conversation()
+    await startPhone(env)
+    env.transport.replies.push('**日本語** https://example.invalid', 'https://example.invalid')
+    speak(env, 'One.', 'jav')
+    await settle()
+    expect(env.live()?.translations?.[0]?.direction).toBe('x-ja')
+    expect(shown(env)).toContain('日本語')
+    expect(shown(env)).not.toMatch(/https|\*/)
+    speak(env, 'Two.')
+    await settle()
+    expect(shown(env)).toContain('Two')
+  })
+  it('lets a newer Japanese final replace a concurrent success during a provider block', async () => {
+    const env = conversation()
+    await startPhone(env)
+    let reject!: (e: Error) => void
+    let resolve!: (text: string) => void
+    const stream = vi
+      .spyOn(env.transport, 'stream')
+      .mockReturnValueOnce(
+        new Promise<string>((_, no) => {
+          reject = no
+        }),
+      )
+      .mockReturnValueOnce(
+        new Promise<string>((yes) => {
+          resolve = yes
+        }),
+      )
+    speak(env, 'First.')
+    speak(env, 'Second.')
+    await settle()
+    expect(stream).toHaveBeenCalledTimes(2)
+    reject(new LlmError('rateLimit'))
+    await settle()
+    resolve('二番目の訳')
+    await settle()
+    expect(shown(env)).toContain('二番目')
+    speak(env, '次は日本語です。', 'ja')
+    await settle()
+    expect(shown(env)).toContain('日本語')
+    expect(stream).toHaveBeenCalledTimes(2)
+  })
+  it('keeps the newest translation when an older final arrives under the lens menu', async () => {
+    const env = conversation()
+    await startPhone(env)
+    speak(env, 'New.')
+    await settle()
+    env.fb.gesture(OsEventTypeList.LONG_PRESS_EVENT)
+    await settle()
+    speak(env, 'Old. Second. Third.', 'en', 'other', T0 - 100)
+    await settle()
+    env.fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
+    await settle()
+    expect(shown(env)).toContain('おはよう')
+    expect(shown(env)).not.toContain('Old')
+    expect(env.live()?.translations?.some((x) => x.source === 'Old. Second. Third.')).toBe(true)
+  })
+  it('keeps the newest translation when a skipped final from the old target arrives', async () => {
+    const env = conversation()
+    await startPhone(env)
+    await advance(10)
+    const s = env.settings()
+    env.setSettings({ ...s, llmProviders: s.llmProviders.map((r) => ({ ...r, model: 'other' })) })
+    speak(env, 'New.')
+    await settle()
+    expect(shown(env)).toContain('おはよう')
+    env.stt().emit({ type: 'partial', speaker: 'other', startMs: T0, endMs: T0, language: 'en', text: 'Old partial' })
+    await settle()
+    expect(shown(env)).not.toContain('Old')
+    speak(env, 'Old. Second. Third.', 'en', 'other', T0)
+    await settle()
+    expect(shown(env)).toContain('おはよう')
+    expect(shown(env)).not.toContain('Old.')
+    expect(env.live()?.translations?.some((x) => x.source === 'Old. Second. Third.')).toBe(true)
+    expect(env.transport.calls).toHaveLength(1)
+  })
+  it.each([false, true])('keeps a translated turn above the next visible words; hide self %s', async (hide) => {
+    const env = conversation()
+    env.settings().display.hideOwnWords = hide
+    await startPhone(env)
+    speak(env, 'Good')
+    speak(env, 'morning.')
+    await settle()
+    env.stt().partial('返事', 'self')
+    await settle()
+    expect(shown(env)).toContain('おはよう')
+    speak(env, '返事。', 'ja', 'self')
+    await settle()
+    expect(shown(env)).toContain('おはよう')
+    expect(shown(env)).not.toContain('Good')
+    expect(shown(env)?.includes('返事')).toBe(!hide)
+    env.stt().partial('Next')
+    await settle()
+    expect(shown(env)).toContain('おはよう')
+    expect(shown(env)).toContain('Next')
+  })
+  it('does not replay saved originals after restore', async () => {
+    const env = conversation()
+    await startPhone(env)
+    speak(env, 'Before.')
+    await settle()
+    await done(env.c.pause())
+    await done(env.c.dispose())
+    const b = setup({ db: env.db, settings: env.settings() })
+    await done(b.c.init())
+    await finish(b.c.resume())
+    expect(b.live()?.translations).toEqual([])
+    speak(b, 'After.')
+    await settle()
+    expect(b.transport.calls.filter((x) => x.use === 'translate').map((x) => x.user)).toEqual(['Translate:\nAfter.'])
+  })
+  it('respects strip and quiet clearing and never revives a cleared translation', async () => {
+    const env = conversation()
+    env.settings().display.transcriptStrip = false
+    env.settings().display.clearAfterQuietSec = 5
+    await startPhone(env)
+    speak(env, 'Before.')
+    await settle()
+    expect(shown(env) ?? '').not.toContain('おはよう')
+    const s = env.settings()
+    env.setSettings({ ...s, display: { ...s.display, transcriptStrip: true } })
+    await settle()
+    expect(shown(env)).toContain('おはよう')
+    await advance(5100)
+    expect(shown(env)?.trim()).toBe('')
+    speak(env, '新しい発言。', 'ja')
+    await settle()
+    expect(shown(env)).not.toContain('おはよう')
+  })
+  it('labels translation failures and skipped speech even with working hints', async () => {
+    const env = conversation()
+    await startPhone(env)
+    env.transport.replies.push(new LlmError('auth'))
+    speak(env, 'Before.')
+    await settle()
+    speak(env, 'No retry')
+    await settle()
+    expect(env.live()?.statusLine).toContain('翻訳')
+    expect(env.fb.lensText()).toContain('翻訳')
+    expect(env.live()?.translations?.at(-1)?.note).toContain('認証')
+    expect(env.transport.calls).toHaveLength(1)
+  })
+  it('marks a long translation and shows its opening on the lens', async () => {
+    const env = conversation()
+    await startPhone(env)
+    env.transport.fallback = '冒頭。' + 'とても長い説明です。'.repeat(12)
+    speak(env, 'Long.')
+    await settle()
+    expect(shown(env)).toContain('冒頭')
+    expect(shown(env)).toContain('…')
+    expect(env.live()?.translations?.at(-1)?.translation).toBe(env.transport.fallback)
+  })
+  it.each([true, false])('only offers a translation visibility action when active (%s)', async (enabled) => {
+    const env = conversation()
+    if (!enabled) env.settings().display.liveLanguage = 'off'
+    await startPhone(env)
+    const rebuild = vi.spyOn(env.fb.bridge, 'rebuildPageContainer')
+    env.fb.gesture(OsEventTypeList.LONG_PRESS_EVENT)
+    await settle()
+    expect(JSON.stringify(rebuild.mock.calls.at(-1)?.[0].listObject).includes('翻訳を隠す')).toBe(enabled)
+  })
+  it('uses the remaining line for the opening of a delayed translation', async () => {
+    const env = conversation()
+    await startPhone(env)
+    env.transport.fallback = '冒頭。二行目。三行目。四行目。'
+    speak(env, 'Long.')
+    speak(env, '次の発言。続き。', 'ja')
+    await settle()
+    expect(shown(env)).toBe('冒頭。…\n次の発言。\n続き。')
+  })
+  it('keeps original captions visible after clock rollback without relaxing target checks', async () => {
+    const env = conversation()
+    await startPhone(env)
+    speak(env, 'New.')
+    await settle()
+    vi.setSystemTime(T0 - 3600000)
+    env.stt().partial('確認中')
+    await settle()
+    expect(shown(env)).toContain('確認中')
+    speak(env, '確定字幕。', 'ja')
+    await settle()
+    expect(shown(env)).toContain('確定字幕')
+    speak(env, 'Original.')
+    await settle()
+    expect(shown(env)).toContain('Original')
+    expect(env.live()?.translations?.find((p) => p.source === 'Original.')?.note).toContain('録音時点')
+    expect(env.transport.calls).toHaveLength(1)
+  })
+  it('uses only visible nonfuture lines during clock rollback and warns until recovery', async () => {
+    const env = conversation()
+    await startPhone(env)
+    speak(env, '先。', 'ja')
+    vi.setSystemTime(T0 - 3600000)
+    speak(env, '後。', 'ja')
+    speak(env, 'Late.', 'en', 'other', Date.now() - 100)
+    await settle()
+    expect(shown(env)).toContain('後')
+    expect(shown(env)).not.toContain('Late')
+    expect(env.live()?.statusLine).toContain('時計')
+    expect(env.fb.lensText()).toContain('時計')
+    vi.setSystemTime(T0 + 1000)
+    speak(env, 'Ready.')
+    await settle()
+    expect(env.live()?.statusLine).not.toContain('時計')
+    expect(env.transport.calls.map((c) => c.user)).toEqual(['Translate:\nReady.'])
+  })
+  it.each(['self', 'scrolled', 'hidden'] as const)(
+    'ignores %s speech when suppressing old translation candidates',
+    async (reason) => {
+      const env = conversation()
+      env.settings().display.hideOwnWords = true
+      await startPhone(env)
+      speak(env, '新。', 'ja', reason === 'self' ? 'self' : 'other')
+      if (reason === 'scrolled') speak(env, '甲。乙。丙。', 'ja', 'other', T0 - 200)
+      if (reason === 'hidden') {
+        env.fb.gesture(OsEventTypeList.LONG_PRESS_EVENT)
+        await settle()
+        env.fb.list({ currentSelectItemName: '翻訳を隠す' })
+        await settle()
+      }
+      speak(env, 'Late.', 'en', 'other', T0 - 100)
+      await settle()
+      expect(shown(env)).toContain('Late')
+      expect(env.transport.calls).toHaveLength(0)
+    },
+  )
+  it('restarts translation only for new speech after pausing with a clock warning', async () => {
+    const env = conversation()
+    await startPhone(env)
+    vi.setSystemTime(T0 - 60000)
+    speak(env, 'Skipped.')
+    await settle()
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.liveTranslationClock)
+    expect(env.live()?.statusLine).toContain(env.live()!.mode.name)
+    expect(env.live()?.translationClockWarning).toBe(true)
+    await done(env.c.pause())
+    expect(env.live()?.translationClockWarning).toBe(false)
+    await finish(env.c.resume())
+    speak(env, 'New.')
+    await settle()
+    expect(env.live()?.statusLine).not.toContain('時計')
+    expect(env.live()?.translationClockWarning).toBe(false)
+    expect(env.transport.calls.map((c) => c.user)).toEqual(['Translate:\nNew.'])
+  })
+  it.each(['enable', 'switch', 'mixed', 'incomplete', 'straddling'] as const)(
+    'checks first spoken audio across a silent translation boundary (%s)',
+    async (scenario) => {
+      const sdk = fakeSdk()
+      const settings = configured({ mic: 'phone', lensHintSeen: true })
+      settings.display.liveLanguage = scenario === 'enable' ? 'off' : 'en'
+      settings.sttProviders[0]!.languageMode = 'multi'
+      const env = setup({
+        settings,
+        deps: { sttFactory: (record, emit) => createDeepgramStt(record, emit, sdk.factory) },
+      })
+      await startPhone(env)
+      sdk.last.open()
+      await advance(10)
+      env.fb.audioFrame()
+      env.setSettings(
+        scenario === 'enable'
+          ? { ...settings, display: { ...settings.display, liveLanguage: 'en' } }
+          : { ...settings, llmProviders: settings.llmProviders.map((r) => ({ ...r, model: 'next' })) },
+      )
+      await advance(scenario === 'straddling' ? 5 : 10)
+      env.fb.audioFrame()
+      const fresh = { word: 'speech.', language: 'en', start: 0.012, end: 0.019 }
+      const old = { word: 'Earlier', language: 'en', start: 0.002, end: 0.009 }
+      const eligible = scenario === 'enable' || scenario === 'switch'
+      if (eligible) {
+        sdk.last.results('先。', { final: true, start: 0.002, duration: 0.007 })
+        sdk.last.results('speech.', { start: 0, duration: 0.02, words: [fresh] })
+        await settle()
+        expect(shown(env)).toContain('speech')
+        expect(env.transport.calls).toHaveLength(0)
+      }
+      sdk.last.results(eligible || scenario === 'straddling' ? 'speech.' : 'Earlier speech.', {
+        final: true,
+        start: 0,
+        duration: 0.02,
+        words: scenario === 'mixed' ? [old, fresh] : [fresh],
+      })
+      await settle()
+      expect(env.transport.calls.map((c) => c.user)).toEqual(eligible ? ['Translate:\nspeech.'] : [])
+      expect(env.live()?.translations?.[0]?.state).toBe(eligible ? 'done' : 'failed')
+      if (eligible) {
+        expect(env.live()?.translations?.[0]?.at).toBe(T0 + 12)
+        sdk.last.results('Earlier.', { final: true, start: 0, duration: 0.01, words: [{ ...old, word: 'Earlier.' }] })
+        await settle()
+        expect(env.live()?.translations?.map((p) => p.source)).toEqual(['Earlier.', 'speech.'])
+        expect(env.transport.calls).toHaveLength(1)
+      }
+      await done(env.c.pause())
+      expect((await env.db.segments.toArray()).map((s) => s.text)).toContain(
+        eligible || scenario === 'straddling' ? 'speech.' : 'Earlier speech.',
+      )
+    },
+  )
+  it.each(['en', 'off'] as const)(
+    'keeps the conversation timestamp independent of lens ordering (%s)',
+    async (language) => {
+      const env = conversation()
+      env.settings().display.liveLanguage = language
+      await startPhone(env)
+      await advance(20)
+      const add = vi.spyOn(TranscriptStore.prototype, 'addFinal')
+      try {
+        env.stt().emit({
+          type: 'final',
+          speaker: 'other',
+          language: 'en',
+          text: 'Words.',
+          startMs: T0,
+          translationStartMs: T0 + 12,
+          endMs: T0 + 20,
+        })
+        // The transcript receives the original result, then the display store receives the lens time.
+        expect(add.mock.calls.map((args) => args[2])).toEqual([T0, language === 'off' ? T0 : T0 + 12])
+      } finally {
+        add.mockRestore()
+      }
+    },
+  )
+  it('uses first speech when the cooldown ends during silence', async () => {
+    const env = conversation()
+    await startPhone(env)
+    env.transport.replies.push(new LlmError('rateLimit'))
+    speak(env, 'First.')
+    await settle()
+    await advance(30001)
+    env.stt().emit({
+      type: 'final',
+      speaker: 'other',
+      language: 'en',
+      text: 'After.',
+      startMs: T0 + 29000,
+      translationStartMs: Date.now(),
+      endMs: Date.now(),
+    })
+    await settle()
+    expect(env.transport.calls.map((c) => c.user)).toEqual(['Translate:\nFirst.', 'Translate:\nAfter.'])
+  })
+  it('rejects future and same-time old audio after a rollback and target change', async () => {
+    const env = conversation()
+    await startPhone(env)
+    vi.setSystemTime(T0 - 3600000)
+    const s = env.settings()
+    env.setSettings({ ...s, llmProviders: s.llmProviders.map((r) => ({ ...r, model: 'other' })) })
+    speak(env, 'Future.', 'en', 'other', T0)
+    env.stt().emit({
+      type: 'final',
+      language: 'en',
+      speaker: 'other',
+      text: 'Old.',
+      startMs: Date.now(),
+      endMs: Date.now(),
+      translationEpoch: 1,
+    })
+    await settle()
+    expect(env.transport.calls).toHaveLength(0)
+    expect(env.live()?.translations?.map((x) => x.state)).toEqual(['failed', 'failed'])
+    env.stt().emit({
+      type: 'final',
+      language: 'en',
+      speaker: 'other',
+      text: 'Fresh.',
+      startMs: Date.now(),
+      endMs: Date.now(),
+      translationEpoch: 2,
+    })
+    await settle()
+    expect(env.transport.calls.map((x) => x.user)).toEqual(['Translate:\nFresh.'])
+  })
+  it('keeps unsent pending speech and identifies a pause rather than a target switch', async () => {
+    const env = conversation()
+    await startPhone(env)
+    speak(env, 'Still pending')
+    env.c.suspendProcessing('page')
+    expect(env.live()?.translations?.at(-1)).toMatchObject({
+      source: 'Still pending',
+      state: 'failed',
+      note: '中断により省略',
+    })
+    await advance(10)
+    env.c.resumeProcessing()
+    speak(env, 'Late.', 'en', 'other', T0)
+    expect(env.live()?.translations?.at(-1)?.note).toContain('中断')
+    expect(env.transport.calls).toHaveLength(0)
+  })
+  it('names translation on reservation storage failure', async () => {
+    const env = conversation()
+    await startPhone(env)
+    vi.spyOn(env.db.usage, 'put').mockRejectedValueOnce(new Error('write'))
+    speak(env, 'Hi.')
+    await settle()
+    expect(env.live()?.statusLine).toContain('翻訳')
+    expect(env.live()?.statusLine).toContain('記録')
+    expect(env.transport.calls).toHaveLength(0)
+  })
+  it('keeps the spent translation slot across a restored session', async () => {
+    const env = conversation()
+    env.settings().caps.sessionCalls = 1
+    await startPhone(env)
+    speak(env, 'Only.')
+    await settle()
+    await done(env.c.pause())
+    await done(env.c.dispose())
+    const b = setup({ db: env.db, settings: env.settings() })
+    await done(b.c.init())
+    await finish(b.c.resume())
+    speak(b, 'No slot.')
+    await settle()
+    expect(b.live()?.llmCalls).toBe(1)
+    expect(b.live()?.translations?.at(-1)?.note).toContain('上限')
+    expect(b.transport.calls).toHaveLength(0)
+  })
+  it('keeps late original captions outside the selected language across a source change', async () => {
+    const env = conversation()
+    await startPhone(env)
+    speak(env, 'Early.', 'en', 'other', T0 - 50)
+    expect(env.live()?.translations?.at(-1)?.note).toContain('翻訳の開始前')
+    await advance(100)
+    const s = env.settings()
+    env.setSettings({ ...s, display: { ...s.display, liveLanguage: 'en' } })
+    speak(env, '今。', 'ja')
+    env.stt().emit({ type: 'partial', text: '遅延', language: 'ja', speaker: 'other', startMs: T0, endMs: Date.now() })
+    await settle()
+    expect(shown(env)).toContain('遅延')
+    speak(env, 'Salut.', 'fr', 'other', T0)
+    speak(env, 'Late.', 'en', 'other', T0)
+    await settle()
+    expect(shown(env)).toContain('Salut')
+    expect(shown(env)).not.toContain('Late')
+    expect(env.live()?.translations?.at(-1)?.note).toContain('翻訳対象または音声認識')
+    expect(env.transport.calls).toHaveLength(0)
+  })
+  it('distinguishes unknown capture times from a provider change', async () => {
+    const env = conversation()
+    await startPhone(env)
+    speak(env, 'Future.', 'en', 'other', T0 + 10)
+    env.stt().emit({
+      type: 'final',
+      language: 'en',
+      speaker: 'other',
+      text: 'Unknown.',
+      startMs: T0,
+      endMs: T0,
+      translationEpoch: -1,
+    })
+    await settle()
+    expect(env.transport.calls).toHaveLength(0)
+    expect(env.live()?.translations?.map((p) => p.note)).toEqual([
+      '録音時点を確認できず省略',
+      '録音時点を確認できず省略',
+    ])
+  })
+  it.each(['disabled', 'support', 'captions'])('no translation for %s', async (reason) => {
+    const env = conversation()
+    const s = env.settings()
+    if (reason === 'disabled') s.display.liveLanguage = 'off'
+    if (reason === 'support') s.display.showSupport = false
+    await startPhone(env, reason === 'captions' ? CAPTIONS_ONLY_ID : 'conversation')
+    speak(env, 'Good morning.')
+    await settle()
+    expect(env.transport.calls).toHaveLength(0)
   })
 })

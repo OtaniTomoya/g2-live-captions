@@ -10,7 +10,6 @@ import {
 } from '../audio/input'
 import {
   activeStt,
-  credentialFor,
   type LlmRecord,
   llmForUse,
   type MicSource,
@@ -30,7 +29,7 @@ import { createDeepgramStt, type SttTuning, testSttConnection } from '../stt/dee
 import { SttSession } from '../stt/session'
 import type { SttEngine, SttEvent, SttStatus } from '../stt/types'
 import type { AppController, ControllerState, StartOptions, TestResult, UiCueState } from '../ui/controller'
-import { type Pair, TranslationEngine } from './engine'
+import { type Pair, sameTarget, TranslationEngine } from './engine'
 import { composeTranslateFrame } from './lens'
 import { type Unit, UnitBuilder } from './units'
 
@@ -112,16 +111,6 @@ export function translationSttRecord(r: SttRecord): SttRecord {
 
 function sttKey(r: SttRecord | undefined): string {
   return r ? JSON.stringify([r.id, r.endpoint, r.model]) : ''
-}
-
-function sameTarget(a: LlmRecord | undefined, b: LlmRecord | undefined): boolean {
-  if (!a || !b) return a === b
-  return (
-    a.model === b.model &&
-    a.apiStyle === b.apiStyle &&
-    a.endpoint.baseUrl === b.endpoint.baseUrl &&
-    credentialFor(a.endpoint) === credentialFor(b.endpoint)
-  )
 }
 
 export class TranslateController implements AppController {

@@ -4,7 +4,7 @@ Every IRIS feature found in public sources (inventory 2026-12-14, 195 items) map
 Phase: P0 = MVP (in-conversation core), P1 = after-session & daily, P2 = advanced input/presentation/agent, P3 = integrations/desktop/backend, N/A = commercial or superseded.
 Mixed rows are split (suffix a/b/…); each sub-row has its own phase. Every P0 row names the SPEC section(s) that define it.
 Rule: reproduce behaviour, never IRIS code, names, wording, icons or images. Labels are our own Japanese.
-Status (2026-12-15): 0.3.0 merged to `main` at `f975c48` (2026-12-15). No distribution or device acceptance yet. App 0.3.0 includes the P0 rows except for price estimates in I-147 (with SPEC §16 translation, §17 full build, §18 live minutes); device acceptance (including I-137a) pending until P1–P3 are complete. P1 started (§19, parts of I-101 and I-103). §20.1 local lookup and extractive phone answers (I-157, expanded in §33). §23–24 add text, PDF and Word exports with optional cues (I-154). §29 adds cited session chat, previewed corrections and local speaker swaps (I-156, part of I-151). §28 adds follow-up drafts (I-155, I-042, host mail handoff pending device verification). §27 adds cited saved recaps and templates (I-090c, I-153, part of I-101). §26 adds saved action states and local tasks (I-162, parts of I-105 and I-163). §30 adds local filler and terminology review (I-168, manual part of I-141). §25 adds participants, named exports and saved transcript corrections (I-102, parts of I-168, I-101 and I-151). Device file handoff and iOS memory limits remain unverified. §22 adds local folders and batch moves (I-103 partial). §21 adds an app storage estimate warning (I-118 partial, device free space unavailable). P2/P3 implementation pending. Mark progress here when a phase ships. Development after 0.3.0 adds I-147 token cost estimates (§12), local conversation retention (§31), private mode (§32), expanded history questions (§33) post-session processing (§34), optional session locations (§35), a saved conversation reader (§36), phone recording with lens off (§37) and optional idle tools with local tasks (§38), pending device acceptance.
+Status (2026-12-15): 0.3.0 merged to `main` at `f975c48` (2026-12-15). No distribution or device acceptance yet. App 0.3.0 includes the P0 rows except for price estimates in I-147 (with SPEC §16 translation, §17 full build, §18 live minutes); device acceptance (including I-137a) pending until P1–P3 are complete. P1 started (§19, parts of I-101 and I-103). §20.1 local lookup and extractive phone answers (I-157, expanded in §33). §23–24 add text, PDF and Word exports with optional cues (I-154). §29 adds cited session chat, previewed corrections and local speaker swaps (I-156, part of I-151). §28 adds follow-up drafts (I-155, I-042, host mail handoff pending device verification). §27 adds cited saved recaps and templates (I-090c, I-153, part of I-101). §26 adds saved action states and local tasks (I-162, parts of I-105 and I-163). §30 adds local filler and terminology review (I-168, manual part of I-141). §25 adds participants, named exports and saved transcript corrections (I-102, parts of I-168, I-101 and I-151). Device file handoff and iOS memory limits remain unverified. §22 adds local folders and batch moves (I-103 partial). §21 adds an app storage estimate warning (I-118 partial, device free space unavailable). P2/P3 implementation pending. Mark progress here when a phase ships. Development after 0.3.0 adds I-147 token cost estimates (§12), local conversation retention (§31), private mode (§32), expanded history questions (§33), post-session processing (§34), optional session locations (§35), a saved conversation reader (§36), phone recording with lens off (§37), optional idle tools with local tasks (§38) and live Japanese translation (§39), pending device acceptance.
 Owner option (SPEC §11): ordinary conversations can hide the glasses transcript and independently disable support and minutes, including their AI calls.
 Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IRIS tier (F free, P Pro, B beta).
 
@@ -44,7 +44,7 @@ Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IR
 | I-031a | ↳ | CJK/Latin/Cyrillic/Greek rendered directly; unsupported glyph → fallback char (P0 policy SPEC §5.3) | | P0 | ja/en first; fallback, no blank glyphs |
 | I-031b | ↳ | Transliteration of Arabic/Hebrew/Hindi/Bengali/Urdu/Thai | | P2 | needs maintained transliteration lib; evaluate at P2 |
 | I-032 | Lens formatting of answers | Answers formatted for lens: short lines, essentials only; markdown markers stripped. | F/P | P0 | §5.3 markdown stripped, ≤2 lines |
-| I-033 | Translation display | Translation shown under the original speech line; "Hide / Show translation" in glasses menu. | P,B | P1 |  |
+| I-033 | Translation display | Translation shown under the original speech line; "Hide / Show translation" in glasses menu. | P,B | P1 | §39 per owner override: original + translation on phone, Japanese replaces source in limited lens strip |
 | I-034 | Reminder on lens | Timed reminder appears on lens when due if IRIS open; emailed otherwise. | P | P1 |  |
 | I-035 | Briefing/brief cards | Daily briefing card (tap dismisses); pre-meeting brief 10 min before event; "Follow-up ready" after session. | P | P1 |  |
 | I-036 | Start screen | Shows mode; scroll flips modes, tap starts, double-tap cancels. (v1: "Start [Mode]?" confirm.) | F/P | P0 | §5.1 Start |
@@ -60,7 +60,7 @@ Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IR
 | I-046 | Lens menu | Tap then long-press (hold): cue controls, quick actions, Type, Hide/Show translation. | F/P | split ↓ |  |
 | I-046a | ↳ | Lens menu: cue pause/off/quiet, STT retry | | P0 | SPEC §5.4 |
 | I-046b | ↳ | Lens menu: Type (ring input) | | P2 | with I-050 |
-| I-046c | ↳ | Lens menu: hide/show translation | | P1 | with I-033 |
+| I-046c | ↳ | Lens menu: hide/show translation | | P1 | §39 automatic Japanese translation in conversations |
 | I-047 | Ask tile flow | Tap → speak; listens ≤20 s, auto-stops ~2 s after speech ends (or tap when done); shows heard text first: tap sends, swipe up redoes; answer on lens; tap asks another; double-tap closes. | P | P1 |  |
 | I-048 | Terminal flow | Speak command; shows heard command; tap sends (two taps), swipe up redoes; result streamed on lens. | P | P2 |  |
 | I-049 | Agent approvals | One-line summary; tap approves; swipe or double-tap refuses; timeout/app closed = refuse; final. | P | P2 |  |
@@ -88,7 +88,7 @@ Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IR
 | I-066c | ↳ | Agent cue | | P2 | with I-130 |
 | I-066d | ↳ | Who/what named cue | | P1 | with I-029/073 |
 | I-066e | ↳ | Debate fallacy cue | | P0 | debate mode prompt |
-| I-066f | ↳ | Language-switch translation cue | | P1 | with I-085 |
+| I-066f | ↳ | Language-switch translation cue | | P1 | §39 automatic Japanese translation in conversations |
 | I-067 | Speak-only-when-useful | No output for statements/small talk; factual question from anyone → answer a few seconds after the question finishes (waits for full question). | F/P | P0 | §6 silence rule, A3 |
 | I-068 | Question queue | Buffered question detection so questions aren't dropped while answering. | F/P | P0 | §6 question queue |
 | I-069 | Cue cadence | Checks for cues every few seconds while listening; paces itself in fast conversation. | F/P | P0 | §6 cadence, one request in flight |
@@ -107,7 +107,7 @@ Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IR
 | I-082 | Answer that | Default quick action: answer from what was just heard; web search only if needed. | F/P | P0 | §6 Answer that; search when I-072 |
 | I-083 | Mid-session Ask | Full assistant: conversation, memory, documents, web; can act (pause cues, fewer, pause session); can ask about anything earlier even with cues off. | F/P | P1 |  |
 | I-084 | Photo / screenshot mid-session | Photo from Ask during session → answer on glasses; extension "Screenshot/Send this screen" → answer on lens. | P | P2 |  |
-| I-085 | Language-switch cue | Name a language you don't follow; when spoken, IRIS cues what was said in your language unasked. | F/P | P1 |  |
+| I-085 | Language-switch cue | Name a language you don't follow; when spoken, IRIS cues what was said in your language unasked. | F/P | P1 | §39 automatic Japanese translation in conversations |
 | I-086 | Debate mode | Names logical fallacies, fact-checks confident claims, flags weak arguments on all sides. | F/P | P0 | §7 討論 |
 | I-087 | Output language | Transcribes in original language; cues/summaries in chosen language. | F/P | P0 | §6 output language |
 | I-088 | Code answers | Code shown as copyable block on phone; lens gets condensed version. | F/P | P1 |  |
@@ -151,7 +151,7 @@ Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IR
 | I-108 | Present | Slides, Teleprompter (Load latest script), Q&A. | P | P2 |  |
 | I-109 | Settings panels (current) | Modes (Quick actions, Add action, Fine-tune cues, summary template); Presentation; You (Voice ID, Import and smart merge); Listening & language (mic source, Heads-up display off, Translate, Session audio recordings, l… | F/P | split ↓ |  |
 | I-109a | ↳ | Settings: AI, STT, modes, lens display, cost caps, appearance, data delete, debug log, about, mic source | | P0 | SPEC §11 |
-| I-109b | ↳ | Settings: translate, connections (calendar/search) | | P1 | with I-033/128/169 |
+| I-109b | ↳ | Settings: translate, connections (calendar/search) | | P1 | §39 translation settings; calendar/search pending |
 | I-109c | ↳ | Settings: presentation, voice ID, recordings | | P2 | with I-189/149/142b |
 | I-109d | ↳ | Settings: backup, integrations | | P3 | with I-143b/170+ |
 | I-110 | Settings by sentence | Free-text box at top of Settings: describe the change, IRIS applies it. | F/P | P2 |  |
@@ -263,7 +263,7 @@ Counts: N/A 12, P0 84, P0 (verify) 1, P1 66, P2 41, P3 26
 
 ## Delivery plan after 0.3.0
 
-Each ID below omits the I- prefix and has one primary workstream. These are scope rows, not remaining feature counts. Some have partial implementations (e.g. I-033 in §16) or owner overrides. A workstream may require several independent PRs. Specify each increment in SPEC and get owner approval before coding. Continue independent local work while external decisions are pending. Run device acceptance once P1–P3 are complete.
+Each ID below omits the I- prefix and has one primary workstream. These are scope rows, not remaining feature counts. Some have partial implementations (e.g. I-109b in §39) or owner overrides. A workstream may require several independent PRs. Specify each increment in SPEC and get owner approval before coding. Continue independent local work while external decisions are pending. Run device acceptance once P1–P3 are complete.
 
 | Phase | Workstream | IDs | Sequence and dependencies |
 |---|---|---|---|

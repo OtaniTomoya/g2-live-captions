@@ -85,6 +85,7 @@ import { SttSession } from '../stt/session'
 import type { PcmFrame, SttEngine, SttEvent, SttStatus, SttText } from '../stt/types'
 import { type Segment, TranscriptStore, toSegmentRow } from '../transcript/store'
 import { START_ERROR as TRANSLATE_START_ERROR } from '../translate/controller'
+import { LiveTranslation } from '../translate/live'
 import type {
   AppController,
   ControllerState,
@@ -231,6 +232,7 @@ interface Run {
   readonly persisted: boolean
   /** Set by successful creation or restore, before any queued checkpoint can run. */
   rowCreated: boolean
+  readonly translation: LiveTranslation
   readonly transcript: TranscriptStore
   phase: LivePhase
   mic: MicSource
@@ -417,6 +419,7 @@ export class LifecycleController implements AppController {
               this.sttKind === 'error'))
         this.renderer.show({ layout: recorderLayout, text: { main: problem ? '▲ スマホで確認' : '' }, images: {} })
       },
+      translation: () => (this.run?.lensOff ? undefined : this.run?.translation),
       display: () => this.d.getSettings().display,
       onEffect: (e) => void this.onEffect(e),
       now: this.now,
@@ -428,7 +431,7 @@ export class LifecycleController implements AppController {
           const prev = this.lastFrameAt
           this.lastFrameAt = f.at
           this.checkSink?.(f)
-          this.speech.current?.push(f)
+          this.speech.current?.push(this.run ? { ...f, translationEpoch: this.run.translation.epoch } : f)
           // Capture that stopped and came back by itself is a gap too, reopen or not (SPEC §10).
           const run = this.run
           if (run?.phase === 'live' && prev > 0 && f.at - prev >= GAP_MIN_MS) this.markGap(run, prev, f.at)
@@ -722,7 +725,17 @@ export class LifecycleController implements AppController {
       'mic',
       idleClose && mic ? { severity: mic.severity, text: STATUS_TEXT.micCloseRetry } : mic,
     )
-    const status = pickStatus(this.board, this.run?.saveIncomplete)?.status
+    const status = pickStatus(
+      report(
+        this.board,
+        this.board.llm?.text === STATUS_TEXT.usageFailed &&
+          this.run?.translation.status?.text === STATUS_TEXT.liveTranslationUsage
+          ? 'llm'
+          : 'translation',
+        this.run?.translation.status ?? null,
+      ),
+      this.run?.saveIncomplete,
+    )?.status
     const limited = this.run !== null && this.engine.endMinutesLimited
     const blocked = this.run !== null && this.engine.minutesBlocked
     const saving =
@@ -786,6 +799,9 @@ export class LifecycleController implements AppController {
       saveFailed: this.board.db?.severity === 'error',
       saveIncomplete: run.saveIncomplete,
       endMinutesLimited,
+      translating: run.translation.active,
+      translationClockWarning: run.translation.clockWarning,
+      translations: run.translation.engine.pairs.slice(),
       transcript: this.transcriptLines(run),
       followup: run.followup,
       canRetryStt: run.phase === 'live' && !this.sttBlocked && (this.sttKind === 'gaveUp' || this.sttKind === 'error'),
@@ -880,6 +896,15 @@ export class LifecycleController implements AppController {
     const run: Run = {
       ...o,
       rowCreated: false,
+      translation: new LiveTranslation(
+        () => this.d.getSettings(),
+        this.now,
+        this.transport,
+        this.engine,
+        () => {
+          if (this.run === run) this.changed()
+        },
+      ),
       transcript: new TranscriptStore((seg) => this.onStoreFinal(run, seg)),
       recordingDesired: true,
       cues: [],
@@ -945,6 +970,7 @@ export class LifecycleController implements AppController {
     this.hub.leave()
     this.closeReader()
     this.locationRequest?.abort()
+    this.run?.translation.configure(false)
     this.processingLifetime.abort()
     if (!this.disposed && !this.run) this.lens.render()
   }
@@ -961,8 +987,9 @@ export class LifecycleController implements AppController {
   }
 
   private resumeJobs() {
-    if (!this.d.postprocess || this.disposed) return
+    if (this.disposed) return
     if (this.processingLifetime.signal.aborted) this.processingLifetime = new AbortController()
+    if (this.run) this.syncTranslation(this.run)
     this.retryProcessing()
   }
 
@@ -1223,6 +1250,7 @@ export class LifecycleController implements AppController {
     }
     if (gen !== this.runGen || this.run !== run) return
     run.phase = 'live'
+    this.syncTranslation(run)
     if (this.processingLifetime.signal.aborted) this.resumeProcessing()
     run.restored = false
     this.armHeartbeat(run)
@@ -1239,6 +1267,7 @@ export class LifecycleController implements AppController {
     this.cancelLiveDraft()
     run.phase = 'paused'
     run.interruptedAt = null
+    run.translation.configure(false)
     this.engine.pause()
     this.lens.paused(this.lensSession(run))
     this.log('session', 'pause')
@@ -1292,6 +1321,7 @@ export class LifecycleController implements AppController {
       if (gen === this.runGen && this.run === run) {
         run.recordingDesired = false
         run.phase = 'paused'
+        run.translation.configure(false)
         this.engine.pause()
         this.lens.paused(this.lensSession(run))
         await Promise.all([this.stopResources(), this.flush(run, true)])
@@ -1348,6 +1378,7 @@ export class LifecycleController implements AppController {
   private async finalizeRun(run: Run, reason: string): Promise<EndResult> {
     this.cancelLiveDraft()
     run.followup = undefined
+    run.translation.configure(false)
     this.run = null
     if (run.heartbeatTimer !== null) clearTimeout(run.heartbeatTimer)
     run.heartbeatTimer = null
@@ -1466,6 +1497,7 @@ export class LifecycleController implements AppController {
     this.awaitingPage = false
     this.cancelLiveDraft()
     run.phase = 'interrupted'
+    run.translation.configure(false)
     run.interruptedAt = this.now()
     this.engine.setRecording(false)
     this.lens.paused(this.lensSession(run))
@@ -1510,13 +1542,25 @@ export class LifecycleController implements AppController {
     }
   }
 
+  private syncTranslation(run: Run) {
+    run.translation.configure(
+      !this.disposed &&
+        !this.processingLifetime.signal.aborted &&
+        run.phase === 'live' &&
+        run.ai.showSupport &&
+        !isCaptionsOnly(run.mode) &&
+        run.cueState !== 'off' &&
+        run.cueState !== 'paused',
+    )
+  }
+
   /** Detaching invalidates even the old engine's clear event. Drop its partial synchronously. */
   private setPartial(run: Run, partial: SttText | null): void {
     if (!partial && !run.transcript.partial) return
     const now = this.now()
     const { text, speaker, startMs } = partial ?? { text: '', speaker: 'unknown', startMs: now }
     run.transcript.setPartial(text, speaker, startMs, now)
-    this.lens.partial(text, speaker, startMs)
+    this.lens.partial(text, speaker, startMs, partial?.language, partial?.translationStartMs)
     this.engine.onPartial(text)
   }
 
@@ -1528,12 +1572,16 @@ export class LifecycleController implements AppController {
         this.setPartial(run, e)
         this.changed()
         return
-      case 'final':
+      case 'final': {
         run.transcript.addFinal(e.text, e.speaker, e.startMs, e.endMs, this.now())
-        this.lens.final(e.text, e.speaker, e.startMs, e.endMs)
+        const speech =
+          run.translation.active && e.translationStartMs !== undefined ? { ...e, startMs: e.translationStartMs } : e
+        run.translation.final(speech, this.lens.final(e.text, e.speaker, speech.startMs, e.endMs, e.language))
         this.changed()
         return
+      }
       case 'utteranceEnd':
+        run.translation.utteranceEnd(e.at)
         run.transcript.markUtteranceEnd()
         this.engine.onUtteranceEnd(e.at)
         return
@@ -1698,6 +1746,7 @@ export class LifecycleController implements AppController {
   private markGap(run: Run, from: number, to: number): void {
     if (to <= from) return
     const hadPartial = run.transcript.partial !== null
+    run.translation.gap()
     run.transcript.markGap(from, to)
     run.gaps = [...run.gaps, { from, to }].slice(-100)
     this.lens.gap(from, to)
@@ -1713,6 +1762,7 @@ export class LifecycleController implements AppController {
     if (!run?.ai.showSupport || isCaptionsOnly(run.mode)) return
     const until = state === 'paused' ? this.now() + CUE_PAUSE_MS : null
     run.cueState = state
+    this.syncTranslation(run)
     run.cuePausedUntil = until
     this.engine.setCueState(state, until)
     if (state !== 'on') this.lens.clearCues()
@@ -1777,6 +1827,7 @@ export class LifecycleController implements AppController {
         return
       case 'cueState':
         run.cueState = e.state
+        this.syncTranslation(run)
         run.cuePausedUntil = null
         this.markDirty(run, true)
         break
@@ -1996,6 +2047,7 @@ export class LifecycleController implements AppController {
       this.changed()
       return
     }
+    this.syncTranslation(run)
     // A save lifts a key/config block of the cue engine (SPEC §6).
     this.engine.settingsChanged()
     if (run.phase !== 'live' && run.phase !== 'starting') {
@@ -2238,6 +2290,12 @@ export class LifecycleController implements AppController {
           return
         case 'endSession':
           await this.finalize('end')
+          return
+        case 'toggleTranslation':
+          if (this.run) {
+            this.run.translation.hidden = !this.run.translation.hidden
+            this.changed()
+          }
           return
         case 'retryStt':
           await this.retryStt()

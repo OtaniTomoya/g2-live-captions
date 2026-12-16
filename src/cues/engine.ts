@@ -595,6 +595,10 @@ export class CueEngine {
     return this.runStreamed('action', a.label, a.prompt)
   }
 
+  reserveTranslation(signal: AbortSignal, receipt: Receipt) {
+    return this.reserve('action', 'translate', signal, receipt)
+  }
+
   reserveDraft(signal: AbortSignal, receipt: Receipt) {
     return this.reserve('action', 'actions', signal, receipt)
   }
@@ -886,7 +890,7 @@ export class CueEngine {
    */
   private reserve(
     kind: LlmKind,
-    use: EngineUse,
+    use: LlmUse,
     signal: AbortSignal,
     receipt: Receipt,
   ): Promise<ReservationFailure | null> {
@@ -904,16 +908,25 @@ export class CueEngine {
       if (cancelled()) return 'aborted'
       const pre = this.deps.transport.preflight(use)
       if (pre !== null) {
-        this.fail(kind, use, new LlmError(pre))
+        if (use !== 'translate') this.fail(kind, use, new LlmError(pre))
         return pre
       }
       if (!validCallCount(this.sessionCalls)) return result('usage')
       if (this.sessionCalls >= this.deps.caps().sessionCalls) return result('cap')
       const id = this.sessionId
       const taken = await takeDailyCall(this.deps.db, this.now, () => this.deps.caps().dailyCalls, signal, {
+        ...(use === 'translate'
+          ? {
+              validate: () => {
+                const reason = this.deps.transport.preflight(use)
+                if (reason) throw new LlmError(reason)
+              },
+            }
+          : {}),
         receipt,
         session: { id, calls: this.sessionCalls, cap: () => this.deps.caps().sessionCalls },
-      }).catch(() => null)
+      }).catch((e: unknown) => (e instanceof LlmError ? e : null))
+      if (taken instanceof LlmError) return cancelled() ? 'aborted' : taken.reason
       if (!taken) return cancelled() ? 'aborted' : result('usage')
       if (g !== this.gen) {
         // End can freeze this same session during commit. Keep the result only for a failed save.

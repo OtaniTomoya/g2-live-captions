@@ -23,7 +23,7 @@ import {
   prepNotePages,
 } from '../glasses/frame'
 import type { Gesture } from '../glasses/input'
-import { CAPTION_LINES } from '../glasses/layout'
+import { CAPTION_LINES, captionInnerWidth, STRIP_LINES } from '../glasses/layout'
 import {
   type ActionItem,
   type Effect,
@@ -38,7 +38,7 @@ import {
   reduce,
   toStart,
 } from '../glasses/screen'
-import { INITIAL_QUIET } from '../glasses/transcript-view'
+import { captionLines, INITIAL_QUIET } from '../glasses/transcript-view'
 import { realTimers, type Timers } from '../llm/client'
 import type { Mode } from '../modes'
 import { TranscriptStore } from '../transcript/store'
@@ -69,6 +69,7 @@ export interface LensSession {
 }
 
 export interface LensDriverDeps {
+  readonly translation?: () => import('../translate/live').LiveTranslation | undefined
   readonly show: (frame: Frame) => void
   readonly display: () => Settings['display']
   readonly onEffect: (e: Effect) => void
@@ -231,17 +232,55 @@ export class LensDriver {
 
   // ---- transcript ---------------------------------------------------------------------
 
-  partial(text: string, speaker: Speaker, startMs: number): void {
+  private staleTranslation(startMs: number, text: string, language?: string) {
+    const t = this.d.translation?.()
+    if (!t?.active || t.hidden) return false
+    const now = this.d.now()
+    if (!t.engine.skipReason(startMs, now) || !t.languageFor(language ? { text, language } : { text })) return false
+    // Late untranslated captions can arrive out of order. Ignore future times after clock rollback.
+    const display = this.d.display()
+    if (!display.transcriptStrip) return false
+    this.applyQuiet(now)
+    // Project the session strip even while a menu temporarily covers it.
+    let newer = false
+    captionLines(
+      {
+        segments: this.captionSegments((starts) => {
+          if (starts.some((time) => startMs < time && time <= now)) newer = true
+        }),
+        partial: null,
+      },
+      INITIAL_QUIET,
+      {
+        width: captionInnerWidth(display.captionWidth),
+        maxLines: STRIP_LINES,
+        hideOwnWords: display.hideOwnWords,
+        clearAfterQuietSec: display.clearAfterQuietSec,
+        now,
+      },
+    )
+    return newer
+  }
+
+  partial(text: string, speaker: Speaker, startMs: number, language?: string, speechStart = startMs): void {
+    // Keep the result start for clearing a partial even if the final has less reliable word timing.
+    if (text && this.staleTranslation(speechStart, text, language)) return
     const now = this.d.now()
     this.captions.setPartial(text, speaker, startMs, now)
     if (text.trim() !== '') this.lastSpeechAt = now
     this.render()
   }
 
-  final(text: string, speaker: Speaker, startMs: number, endMs: number): void {
+  final(text: string, speaker: Speaker, startMs: number, endMs: number, language?: string) {
+    if (this.staleTranslation(startMs, text, language)) {
+      if (this.captions.partial && this.captions.partial.startMs <= startMs) this.partial('', speaker, startMs)
+      return []
+    }
+    const previous = this.captions.lastId
     const now = this.d.now()
     if (this.captions.addFinal(text, speaker, startMs, endMs, now)) this.lastSpeechAt = now
     this.render()
+    return this.captions.finalsSince(previous).segments
   }
 
   gap(from: number, to: number): void {
@@ -311,6 +350,11 @@ export class LensDriver {
 
   // ---- rendering ----------------------------------------------------------------------
 
+  private menu(): typeof LENS_MENU {
+    if (this.session?.support === false) return LENS_MENU.filter((item) => item.kind === 'retryStt')
+    const t = this.d.translation?.()
+    return t?.active ? [...LENS_MENU, { kind: 'toggleTranslation', hidden: t.hidden }] : LENS_MENU
+  }
   private context() {
     const r = renderCue(this.cue)
     return {
@@ -322,7 +366,7 @@ export class LensDriver {
       minutesCount: this.minutes.length,
       prepPages: prepNotePages(this.session?.sessionContext ?? '').length,
       actions: this.session?.actions ?? [],
-      lensMenu: this.session?.support === false ? LENS_MENU.filter((item) => item.kind === 'retryStt') : LENS_MENU,
+      lensMenu: this.menu(),
       hintPending: this.hintPending,
       now: this.d.now(),
     }
@@ -341,6 +385,27 @@ export class LensDriver {
       this.captions = new TranscriptStore(null, DISPLAY_LIMITS)
   }
 
+  private captionSegments(visible?: (starts: readonly number[]) => void) {
+    const t = this.d.translation?.()
+    const lines = this.captions.captionLines({
+      hideSelf: this.d.display().hideOwnWords,
+      maxLines: CAPTION_LINES,
+      ...(t?.active && !t.hidden
+        ? { translation: (seg: import('../transcript/store').Segment) => t.caption(seg) }
+        : {}),
+    })
+    return lines
+      .map((l) => ({
+        translated: !!l.translated,
+        text: l.text + l.partial,
+        speaker: l.speaker,
+        onVisible: () => {
+          if (l.starts) visible?.(l.starts)
+        },
+      }))
+      .filter((l) => l.text.trim() !== '')
+  }
+
   render(): void {
     if (this.disposed) return
     const now = this.d.now()
@@ -349,7 +414,6 @@ export class LensDriver {
     this.lens = step.state
     this.cue = tickCue(this.cue, now, display.cueHoldSec, display.cueWidth)
     this.applyQuiet(now)
-    const lines = this.captions.captionLines({ hideSelf: display.hideOwnWords, maxLines: CAPTION_LINES })
     const frame = composeFrame({
       lens: this.lens,
       modes: this.modes,
@@ -359,9 +423,7 @@ export class LensDriver {
       display,
       cue: this.cue,
       transcript: {
-        segments: lines
-          .map((l) => ({ text: l.text + l.partial, speaker: l.speaker }))
-          .filter((l) => l.text.trim() !== ''),
+        segments: this.captionSegments(),
         partial: null,
       },
       quiet: INITIAL_QUIET,
@@ -372,7 +434,7 @@ export class LensDriver {
       minutes: this.minutes,
       prepNote: this.session?.sessionContext ?? '',
       actions: this.session?.actions ?? [],
-      lensMenu: this.session?.support === false ? LENS_MENU.filter((item) => item.kind === 'retryStt') : LENS_MENU,
+      lensMenu: this.menu(),
     })
     this.lastFrame = frame
     this.d.show(frame)

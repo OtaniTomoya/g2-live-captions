@@ -36,6 +36,8 @@ export interface Gap {
 }
 
 export interface CaptionLine {
+  readonly starts?: readonly number[]
+  readonly translated?: boolean
   /** Display speaker: unknown is shown as other (§5.5). */
   readonly speaker: 'self' | 'other'
   readonly text: string
@@ -265,20 +267,39 @@ export class TranscriptStore {
    * until it yields more than `maxLines` visible lines (so the first kept line starts at a
    * boundary inside the window) or reaches the oldest final.
    */
-  captionLines(opts: { hideSelf?: boolean; maxLines?: number } = {}): CaptionLine[] {
+  captionLines(
+    opts: { hideSelf?: boolean; maxLines?: number; translation?: (seg: Segment) => string | undefined } = {},
+  ): CaptionLine[] {
     const maxLines = Math.max(1, opts.maxLines ?? 50)
     const hideSelf = opts.hideSelf === true
     for (let n = maxLines * 2; ; n *= 2) {
       const start = Math.max(0, this.segments.length - n)
-      const lines = this.buildLines(start, hideSelf)
+      const lines = this.buildLines(start, hideSelf, opts.translation)
       if (start === 0 || lines.length > maxLines) return lines.slice(-maxLines)
     }
   }
 
   /** Caption lines built from segments[start..] plus the partial (see captionLines). */
-  private buildLines(start: number, hideSelf: boolean): CaptionLine[] {
-    type L = { speaker: 'self' | 'other'; text: string; partial: string; gapBefore: boolean; closed: boolean }
+  private buildLines(
+    start: number,
+    hideSelf: boolean,
+    translation?: (seg: Segment) => string | undefined,
+  ): CaptionLine[] {
+    type L = {
+      starts?: number[]
+      translated?: boolean
+      speaker: 'self' | 'other'
+      text: string
+      partial: string
+      gapBefore: boolean
+      closed: boolean
+    }
     const lines: L[] = []
+    const recordStart = (line: L | undefined, at: number) => {
+      if (!line || !translation) return
+      line.starts ??= []
+      line.starts.push(at)
+    }
     let gi = 0
     const gaps = this.gaps
     let pendingGap = false
@@ -300,6 +321,22 @@ export class TranscriptStore {
         continue
       }
       const sp = displaySpeaker(seg.speaker)
+      const translated = translation?.(seg)
+      if (translated !== undefined) {
+        if (translated) {
+          lines.push({
+            speaker: sp,
+            text: translated,
+            partial: '',
+            gapBefore: pendingGap,
+            closed: true,
+            translated: true,
+            starts: [seg.startMs],
+          })
+          pendingGap = false
+        }
+        continue
+      }
       for (const sentence of splitSentences(seg.text)) {
         const last = lines[lines.length - 1]
         if (last && !last.closed && last.speaker === sp && !pendingGap)
@@ -307,6 +344,7 @@ export class TranscriptStore {
         else lines.push({ speaker: sp, text: sentence, partial: '', gapBefore: pendingGap, closed: false })
         pendingGap = false
         const cur = lines[lines.length - 1] as L
+        recordStart(cur, seg.startMs)
         cur.closed = SENTENCE_END.test(cur.text)
       }
     }
@@ -317,11 +355,12 @@ export class TranscriptStore {
       const last = lines[lines.length - 1]
       if (last && !last.closed && last.speaker === sp && !pendingGap) last.partial = joiner(last.text, p.text) + p.text
       else lines.push({ speaker: sp, text: '', partial: p.text, gapBefore: pendingGap, closed: false })
+      recordStart(lines.at(-1), p.startMs)
     } else if (pendingGap && lines.length > 0) {
       // Trailing gap with nothing after it yet: shown before the next line.
       lines.push({ speaker: 'other', text: '', partial: '', gapBefore: true, closed: true })
     }
-    return lines.map(({ speaker, text, partial, gapBefore }) => ({ speaker, text, partial, gapBefore }))
+    return lines.map(({ closed, ...line }) => line)
   }
 
   toJSON(): TranscriptSnapshot {

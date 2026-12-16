@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
-import { activeLlm, activeStt, recordChip, type Settings, SettingsSchema } from '../config'
+import { activeLlm, activeStt, liveLanguages, llmForUse, recordChip, type Settings, SettingsSchema } from '../config'
 import { type UsageRow, watchDailyUsage } from '../db'
 import { WHITELIST } from '../providers'
 import { REFUSAL } from '../status'
@@ -116,7 +116,7 @@ export function SettingsPage() {
           {stt ? <RecordChip record={stt} kind="stt" /> : null}
         </ion-item>
       </ion-list>
-      <Hint>翻訳では、音声認識の言語設定にかかわらず常に「自動（多言語）」で認識します。</Hint>
+      <Hint>専用の翻訳モードでは、音声認識の言語設定にかかわらず常に「自動（多言語）」で認識します。</Hint>
       <ion-list inset={true}>
         <ion-item button={true} detail={true} onClick={go(<ModesPage />)} data-testid="nav-modes">
           <ion-label>モード</ion-label>
@@ -203,6 +203,7 @@ export function DisplayPage() {
   const { live, selfCheck, aiLocked } = useController()
   const locked = !!aiLocked || !!live || !!(selfCheck && !selfCheck.done)
   const ai = live?.ai ?? settings.display
+  const [savingLanguage, setSavingLanguage] = useState(false)
   const [savingStrip, setSavingStrip] = useState(false)
   const save = useAutoSave()
   const d = settings.display
@@ -305,6 +306,53 @@ export function DisplayPage() {
           : locked
             ? '会話中のAI利用は開始時の設定で固定します。会話や動作チェックの終了後に変更できます。'
             : '会話サポートと議事録は、オフにするとスマホとグラスで非表示になり、その機能のAI送信も止まります。'}
+      </Hint>
+      <ion-list inset={true}>
+        <ion-list-header>
+          <ion-label>会話中の自動翻訳</ion-label>
+        </ion-list-header>
+        <ion-item>
+          <ion-select
+            label="日本語に訳す言語"
+            interface="popover"
+            data-field="liveLanguage"
+            disabled={savingLanguage || (!ai.showSupport && d.liveLanguage === 'off')}
+            value={d.liveLanguage}
+            onionChange={async (e: Event) => {
+              const el = e.currentTarget as HTMLIonSelectElement
+              const value = evValue(e)
+              if (!Object.hasOwn(liveLanguages, value)) return
+              setSavingLanguage(true)
+              try {
+                await env.store.update((s) => ({
+                  ...s,
+                  display: { ...s.display, liveLanguage: value as keyof typeof liveLanguages },
+                }))
+              } catch (err) {
+                el.value = env.store.get().settings.display.liveLanguage
+                env.overlays.toast(errorText(err, env), 'danger')
+              } finally {
+                setSavingLanguage(false)
+              }
+            }}
+          >
+            {Object.entries(liveLanguages).map(([value, label]) => (
+              <ion-select-option key={value} value={value}>
+                {label}
+              </ion-select-option>
+            ))}
+          </ion-select>
+        </ion-item>
+      </ion-list>
+      <Hint>
+        会話サポートがオンのとき、対象の発言を翻訳用AI（{llmForUse(settings, 'translate')?.label || '未設定'}
+        ）に送ります。翻訳ごとに会話と1日のAI利用回数を使います。字幕のみでは動作しません。
+      </Hint>
+      <Hint>
+        「設定 →
+        音声認識」で使用中の接続先を開き、言語を「自動（多言語）」にしてください。対応言語はモデルによって異なります。外国語に固定すると、日本語を誤認識して翻訳料がかかることがあります。
+        {activeStt(settings)?.languageMode === 'ja' ? '現在の言語は「日本語」です。' : ''}
+        スマホの「対訳」に原文と訳を表示します。グラスの長押しで訳を隠しても翻訳と課金は続きます。
       </Hint>
       <ion-list inset={true}>
         <ion-list-header>
