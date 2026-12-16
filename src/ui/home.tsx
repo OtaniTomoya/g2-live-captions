@@ -532,7 +532,7 @@ export function HomePage() {
           </ion-label>
         </ion-item>
       </ion-list>
-      {!busy && settings.briefDismissed !== today && <HomeBrief key={today} today={today} />}
+      {!busy && <HomeBrief key={today} today={today} />}
       <ion-list inset={true}>
         {!busy && (
           <ion-item

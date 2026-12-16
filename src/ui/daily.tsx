@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'preact/compat'
-import { useState } from 'preact/hooks'
+import { useLayoutEffect, useState } from 'preact/hooks'
 import type { Snapshot } from '../agenda'
 import { dayClock, remainingDay } from '../daily'
 import type { TaskRow } from '../tasks'
@@ -25,6 +25,38 @@ export function DailyBrief({ items, today, home = false }: { items: Rows; today:
   const snapshot = useSyncExternalStore(agenda?.subscribe ?? noop, agenda?.snapshot ?? empty)
   const [, refresh] = useState(0)
   const [failed, setFailed] = useState(false)
+  const [hidden, hide] = useState(home)
+  useLayoutEffect(() => {
+    if (!home) return
+    let active = true
+    void store.db.briefPreferences.get('home').then(
+      (row) => {
+        if (active) hide(row?.day === today)
+      },
+      () => {
+        if (active) {
+          hide(false)
+          setFailed(true)
+        }
+      },
+    )
+    return () => {
+      active = false
+    }
+  }, [home, store, today])
+  async function dismiss() {
+    const db = store.db
+    try {
+      await db.transaction('rw', db.briefPreferences, db.deletion, async () => {
+        if (!store.active() || (await db.deletion.get('all'))) throw new Error()
+        await db.briefPreferences.put({ id: 'home', day: today })
+      })
+      hide(true)
+    } catch {
+      setFailed(true)
+    }
+  }
+  if (hidden) return null
   const now = Date.now()
   const clock = dayClock(now)
   const day = snapshot.phase === 'ready' ? remainingDay(snapshot.events, now) : null
@@ -41,9 +73,10 @@ export function DailyBrief({ items, today, home = false }: { items: Rows; today:
     <ion-list inset={true} data-testid={home ? 'brief-home' : 'brief-today'}>
       <ion-list-header>今日の見通し</ion-list-header>
       <div class="ion-padding">
+        <p>{clock(now)}現在</p>
         {day ? (
           <p>
-            {clock(now)}現在　残りの予定　時間指定 {day.timed}件・終日 {day.allDay}件・重複 {day.clashes.length}区間
+            残りの予定　時間指定 {day.timed}件・終日 {day.allDay}件・重複 {day.clashes.length}区間
           </p>
         ) : (
           <p>
@@ -64,24 +97,13 @@ export function DailyBrief({ items, today, home = false }: { items: Rows; today:
         )}
         {home ? (
           <>
-            <ion-button
-              fill="clear"
-              data-testid="brief-dismiss"
-              onClick={() => void store.update((s) => ({ ...s, briefDismissed: today })).catch(() => setFailed(true))}
-            >
+            <ion-button fill="clear" data-testid="brief-dismiss" onClick={dismiss}>
               今日は閉じる
             </ion-button>
-            {failed && <p role="alert">保存できませんでした。もう一度お試しください。</p>}
+            {failed && <p role="alert">閉じた日付を読み書きできません。もう一度お試しください。</p>}
           </>
         ) : (
-          <Questions
-            refresh={() => refresh((n) => n + 1)}
-            key={choices.join()}
-            choices={choices}
-            day={day}
-            clock={clock}
-            tasks={tasks}
-          />
+          <Questions refresh={() => refresh((n) => n + 1)} choices={choices} day={day} clock={clock} tasks={tasks} />
         )}
       </div>
     </ion-list>
@@ -105,6 +127,13 @@ function Questions({
   const [title, filter] = useState('')
   const [minutes, setMinutes] = useState('')
   const [limit, more] = useState(20)
+  useLayoutEffect(() => {
+    if (topic && !choices.includes(topic)) {
+      choose(undefined)
+      filter('')
+      setMinutes('')
+    }
+  }, [topic, choices])
   const intervals = topic === 'gaps' || topic === 'clashes'
   const valid = !minutes || /^\d{1,4}$/.test(minutes)
   const match = (s: string) => s.normalize('NFKC').toLowerCase().includes(title.trim().normalize('NFKC').toLowerCase())

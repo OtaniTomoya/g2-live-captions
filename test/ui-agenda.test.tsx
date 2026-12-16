@@ -740,3 +740,62 @@ it('does not turn a failed read into a free day', async () => {
   expect(card.textContent).toContain('今日期限 0件')
   expect(card.textContent).not.toContain('空き時間')
 })
+it('keeps an unsent chat across Home dismissal', async () => {
+  await open(false)
+  const tab = async (t: 'ask' | 'home') => {
+    h.env.nav.selectTab(t)
+    await settle()
+  }
+  await tab('ask')
+  await click($('[data-testid=chat-open]'))
+  await input($('[data-testid="chat-input"]'), '編集中の質問')
+  await tab('home')
+  await click($('[data-testid="brief-dismiss"]'))
+  await tab('ask')
+  expect($('[data-testid="chat-input"]')).toHaveProperty('value', '編集中の質問')
+})
+it('keeps task narrowing when calendar becomes available', async () => {
+  let resolve!: (v: Response) => void
+  send.mockResolvedValueOnce(response(token)).mockReturnValueOnce(
+    new Promise((r) => {
+      resolve = r
+    }),
+  )
+  await open()
+  await click($('[data-testid="brief-urgent"]'))
+  await input($('[data-testid="brief-title"]'), '年末')
+  resolve(response({ items: [event] }))
+  await settle(16)
+  expect($('[data-testid="brief-title"]')).toHaveProperty('value', '年末')
+})
+it('keeps gap narrowing when task storage recovers', async () => {
+  send.mockResolvedValueOnce(response(token)).mockResolvedValueOnce(response({ items: [event] }))
+  await open()
+  const deny = vi.spyOn(h.db.tasks, 'toArray').mockRejectedValue(new Error())
+  await createTask(h.db, { title: '確認', urgent: true, due: '2026-12-31', category: '仕事' }, () => true)
+  await settle(16)
+  expect(top().textContent).toContain('やることを読み込めませんでした')
+  await click($('[data-testid="brief-gaps"]'))
+  await input($('[data-testid="brief-minutes"]'), '30')
+  const button = [...top().querySelectorAll<HTMLElement>('ion-button')].find((b) => b.textContent === '再試行')
+  if (!button) throw new Error('no retry button')
+  deny.mockRestore()
+  await click(button)
+  await settle(16)
+  expect($('[data-testid="brief-today"]').textContent).toContain('今日期限 1件')
+  expect($('[data-testid="brief-minutes"]')).toHaveProperty('value', '30')
+})
+it('shows the calculation time without a calendar', async () => {
+  await open(false)
+  expect($('[data-testid="brief-today"]').textContent).toContain('10:00現在')
+})
+it('shows failed dismissal, retries, and clears the preference on full deletion', async () => {
+  h = await harness(configured(), '9.9.9', agenda)
+  vi.spyOn(h.db.briefPreferences, 'put').mockRejectedValueOnce(new Error())
+  await click($('[data-testid="brief-dismiss"]'))
+  expect(top().textContent).toContain('閉じた日付を読み書きできません')
+  await click($('[data-testid="brief-dismiss"]'))
+  expect(await h.db.briefPreferences.toArray()).toEqual([{ id: 'home', day: '2026-12-31' }])
+  await h.env.deleteAll()
+  expect(await h.db.briefPreferences.count()).toBe(0)
+})
