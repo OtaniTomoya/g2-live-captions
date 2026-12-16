@@ -6,7 +6,7 @@ import { lookup } from '../src/history'
 import { answerHistory } from '../src/history-answer'
 import { historyMatcher } from '../src/history-terms'
 import { StubTransport, session } from './helpers/lifecycle'
-import { $, byText, click, harness, input, settle, top } from './helpers/ui'
+import { $, byText, click, FAKE_STT_KEY, harness, input, settle, top } from './helpers/ui'
 
 async function setup() {
   const h = await harness()
@@ -1152,4 +1152,13 @@ it.each(['は', 'も'])('uses a bare name after a separately segmented %s', (par
   })
   expect(match('ゆうこさんの風鈴展')).toBe(true)
   expect(match('ゆうこ様の風鈴展')).toBe(false)
+})
+
+it('rejects a credential in saved speech before reservation', async () => {
+  const { db, transport, find, cfg, abort } = await setup()
+  await db.segments.add({ sessionId: 'a', at: 23, speaker: 'other', text: '合成案件 ' + FAKE_STT_KEY })
+  const result = await answerHistory(cfg, '合成案件', await find('合成案件'), abort.signal)
+  expect(result.message).toContain('キー')
+  expect(transport.calls).toHaveLength(0)
+  expect(await db.usage.count()).toBe(0)
 })

@@ -25,7 +25,7 @@ import { createTask } from '../src/tasks'
 import { TranscriptStore } from '../src/transcript/store'
 import { fakeSdk } from './helpers/fakeDeepgram'
 import { FakeStt, fakeBridge, StubTransport, session } from './helpers/lifecycle'
-import { configured, ownUseRecord } from './helpers/ui'
+import { configured, FAKE_STT_KEY, ownUseRecord } from './helpers/ui'
 
 const T0 = Date.UTC(2026, 11, 14, 3, 0, 0)
 const setImmediateReal = (globalThis as unknown as { setImmediate: (f: () => void) => void }).setImmediate
@@ -5278,6 +5278,22 @@ describe('reader races', () => {
     await advance(50)
     await advance(50)
   }
+  it('omits a credential in saved speech before showing reader pages', async () => {
+    const { db, fb, c } = setup()
+    await db.sessions.add({ ...session('s'), endedAt: 3 })
+    await db.segments.add({ sessionId: 's', at: 1, speaker: 'other', text: '案件 ' + FAKE_STT_KEY })
+    await deliver()
+    c.openReader('s')
+    await deliver()
+    for (let i = 0; i < 4; i++) {
+      fb.gesture(OsEventTypeList.SCROLL_BOTTOM_EVENT)
+      await deliver()
+    }
+    fb.gesture(OsEventTypeList.CLICK_EVENT)
+    await deliver()
+    expect(fb.texts.map((t) => t.content).join('')).toContain('省略')
+    expect(fb.texts.map((t) => t.content).join('')).not.toContain(FAKE_STT_KEY)
+  })
   it('replaces in-flight content on deletion and rejects taps while selection is not delivered', async () => {
     const { db, fb, c } = setup()
     await db.sessions.add({ ...session('s'), endedAt: 3, title: '選択した会話' })

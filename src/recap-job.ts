@@ -1,4 +1,4 @@
-import type { Settings } from './config'
+import { containsCredential, type Settings } from './config'
 import { type AppDB, localDay, sessionDetail, takeDailyCall, usageOn } from './db'
 import { buildOverview, type OverviewRequest, overviewCurrent, type Weekly } from './folder-overview'
 import { LLM_EFFORT_UNSUPPORTED, LLM_FAILURE_MESSAGE } from './llm/check'
@@ -170,6 +170,8 @@ export async function generateRecap(
     const template = [...templates, ...prefs.custom].find((t) => t.id === request.templateId)
     if (!detail || detail.session.endedAt === null || !template) return { message: changed, spent }
     failure = '要約できる発言がありません。'
+    if (detail.segments.some((row) => containsCredential(row.editedText ?? row.text, initial)))
+      return { message: '発言にキーを含む可能性があるため送信できません。', spent }
     const plan = planRecap(detail.segments, detail.session.gaps, detail.session.participants ?? [])
     total = plan.calls
     if (!total) return { message: failure, spent }

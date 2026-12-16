@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from 'preact/hooks'
 import { importText } from '../files'
-import { importTranscript, transcriptInput } from '../import-session'
+import { importTranscript, keyWarning, transcriptInput, unsafeTranscript } from '../import-session'
 import { isCaptionsOnly, type Mode } from '../modes'
 import { epoch } from '../notes'
 import { evValue, Hint, Page, WarnCard } from './common'
@@ -16,7 +16,7 @@ export function ImportPage() {
   const last = useRef<string | undefined>(undefined)
   if (value !== undefined) last.current = value
   return (
-    <Page title="文字起こしを取り込む" back={true}>
+    <Page title="会話の取り込み" back={true}>
       {settings.privateMode ? (
         <WarnCard>プライベートモード中は取り込めません。</WarnCard>
       ) : (
@@ -31,7 +31,7 @@ export function ImportPage() {
 
 function ImportForm({ generation, signal }: { generation: string; signal: AbortSignal | undefined }) {
   const { store, nav, stackTab } = useEnv()
-  const { modes } = useData()
+  const { modes, settings } = useData()
   const options = modes.filter((m) => !m.noSave && !isCaptionsOnly(m))
   const [mode, choose] = useState<Mode>()
   const selected = options.find((m) => m.id === mode?.id && m.name === mode.name)
@@ -41,7 +41,7 @@ function ImportForm({ generation, signal }: { generation: string; signal: AbortS
   const [saved, finish] = useState(false)
   const pending = useRef(false)
   const { busy, run } = useWrite('取り込みに失敗しました。空き容量を確認して、もう一度保存してください。')
-  const parsed = useMemo(() => transcriptInput(body), [body])
+  const parsed = useMemo(() => transcriptInput(body, settings), [body, settings])
   const locked = reading || busy || !signal || signal.aborted
   const valid = () =>
     !!signal &&
@@ -59,6 +59,7 @@ function ImportForm({ generation, signal }: { generation: string; signal: AbortS
       const data = await importText(file, AbortSignal.any([signal, AbortSignal.timeout(15000)]))
       if (valid()) {
         if (!data.body) report('本文が空です。')
+        else if (unsafeTranscript(data.body, store.get().settings)) report(keyWarning)
         else set(data.body)
       }
     } catch {
@@ -73,7 +74,7 @@ function ImportForm({ generation, signal }: { generation: string; signal: AbortS
     return (
       <>
         <Hint>取り込みが完了しました。会話一覧から内容を確認できます。</Hint>
-        <ion-button expand="block" onClick={() => nav.pop()}>
+        <ion-button key="return" expand="block" onClick={() => nav.pop()}>
           会話一覧に戻る
         </ion-button>
       </>
@@ -88,8 +89,8 @@ function ImportForm({ generation, signal }: { generation: string; signal: AbortS
       <ion-list inset={true}>
         <ion-item>
           <ion-select
-            label="保存するモード"
-            placeholder="選択してください"
+            label="モード"
+            placeholder="未選択"
             data-testid="import-mode"
             value={selected?.id ?? ''}
             disabled={locked}
@@ -109,7 +110,7 @@ function ImportForm({ generation, signal }: { generation: string; signal: AbortS
           <ion-textarea
             label="文字起こし"
             labelPlacement="stacked"
-            rows={8}
+            rows={6}
             placeholder="ここに本文を貼り付け"
             data-testid="import-body"
             disabled={locked}
@@ -128,7 +129,7 @@ function ImportForm({ generation, signal }: { generation: string; signal: AbortS
       {body && parsed.error && <WarnCard>{parsed.error}</WarnCard>}
       {mode && !selected && <WarnCard>モードが変更されました。選び直してください。</WarnCard>}
       <Hint>
-        保存できるモードだけを表示します。本文は10万文字、5,000行まで。1行は2,000文字以内です。ファイルを選び直すには本文を空にしてください。
+        保存可能なモードだけを表示します。本文は10万文字、5,000行、各行2,000文字まで。ファイルを選び直すには本文を空にしてください。
       </Hint>
       <Hint>
         話者は不明、日時は取り込み時刻になります。保存時にAIへ送信しません。保存後は通常の会話と同じく、履歴の検索やAIへの質問、会話中の記憶の参照、保存期間の対象になります。
@@ -141,7 +142,15 @@ function ImportForm({ generation, signal }: { generation: string; signal: AbortS
           if (!selected || !valid() || locked || pending.current || !parsed.lines?.length) return
           void run(
             e,
-            (active) => importTranscript(store.db, generation, selected, body, () => valid() && active()),
+            (active) =>
+              importTranscript(
+                store.db,
+                generation,
+                selected,
+                body,
+                () => store.get().settings,
+                () => valid() && active(),
+              ),
             () => {
               finish(true)
               set('')

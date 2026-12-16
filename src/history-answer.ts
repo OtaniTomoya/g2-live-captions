@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { Settings } from './config'
+import { containsCredential, type Settings } from './config'
 import { withoutFence } from './cues/prompts'
 import { type AppDB, takeDailyCall } from './db'
 import { currentSources, eligibleSpeech, excerpt, type Passage } from './history'
@@ -59,6 +59,12 @@ export async function answerHistory(
     passages.reduce((n, p) => n + Array.from(p.text).length + Array.from(p.reply ?? '').length, 0) > 1200
   )
     return { message: unavailable }
+  if (
+    containsCredential(query, initial) ||
+    evidence.some((h) => containsCredential(h.text, initial)) ||
+    passages.some((p) => containsCredential(p.text, initial) || containsCredential(p.reply ?? '', initial))
+  )
+    return { message: '質問または発言にキーを含む可能性があるため送信できません。' }
   if (!initial.display.showSupport || savingAI?.())
     return { message: '会話サポートがオフまたは設定の保存中のため、端末内の検索結果だけを表示します。' }
   if (expand && typeof Intl.Segmenter !== 'function')

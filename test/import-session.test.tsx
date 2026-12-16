@@ -3,11 +3,11 @@ import 'fake-indexeddb/auto'
 import { expect, it, vi } from 'vitest'
 import { deleteAllData, saveTranscript, sessionDetail } from '../src/db'
 import { lookup } from '../src/history'
-import { importTranscript, transcriptInput } from '../src/import-session'
+import { importTranscript, transcriptInput as parseInput } from '../src/import-session'
 import { BUILTIN_MODES, CAPTIONS_ONLY_ID } from '../src/modes'
 import { epoch } from '../src/notes'
 import { sessionDocument, sessionText } from '../src/ui/format'
-import { $, click, configured, disabled, harness, input, ion, settle, top } from './helpers/ui'
+import { $, click, configured, disabled, FAKE_STT_KEY, harness, input, ion, settle, top } from './helpers/ui'
 
 const el = (name: string) => $('[data-testid=import-' + name + ']')
 async function open() {
@@ -34,9 +34,14 @@ it('§79 saves reviewed text in order as an ended conversation, without AI or in
     const button = el('save')
     await Promise.all([click(button), click(button)])
     await vi.waitFor(() => expect(top().textContent).toContain('取り込みが完了しました'))
+    expect($('ion-button[expand=block]')).not.toBe(button)
     await vi.waitFor(async () => expect(await h.db.sessions.count()).toBe(1))
     const [row] = await h.db.sessions.toArray()
-    expect(row).toMatchObject({ modeId: 'lecture', llmCalls: 0, state: { recordingDesired: false } })
+    expect(row).toMatchObject({
+      modeId: 'lecture',
+      llmCalls: 0,
+      state: { recordingDesired: false, ai: { showSupport: false, showMinutes: false } },
+    })
     expect(row!.post).toBeUndefined()
     expect(row!.endedAt).toBe(row!.startedAt)
     const detail = await sessionDetail(h.db, row!.id)
@@ -168,6 +173,7 @@ it('rolls back the session after a segment write fails and permits manual recove
   expect(await h.db.sessions.count()).toBe(1)
 })
 it('validates whole lines and exact Unicode bounds before writing', () => {
+  const transcriptInput = (body: string) => parseInput(body, configured())
   expect(transcriptInput(' あ\tい\rう\u2028え\n\n')).toEqual({ lines: ['あ い', 'う', 'え'] })
   expect(transcriptInput(('😀'.repeat(1999) + '\n').repeat(50)).lines).toHaveLength(50)
   expect(transcriptInput(('😀'.repeat(1999) + '\n').repeat(50) + 'x').error).toContain('10万')
@@ -176,9 +182,26 @@ it('validates whole lines and exact Unicode bounds before writing', () => {
 })
 it('rolls back both tables if the editor expires during the write', async () => {
   const { db } = await harness()
+  const settings = configured()
+  const configuredGetter = () => settings
   let checks = 0
-  await expect(importTranscript(db, await epoch(db), BUILTIN_MODES[0]!, '試験', () => ++checks === 1)).rejects.toThrow()
+  await expect(
+    importTranscript(db, await epoch(db), BUILTIN_MODES[0]!, '試験', configuredGetter, () => ++checks === 1),
+  ).rejects.toThrow()
   expect(checks).toBe(2)
   expect(await db.sessions.count()).toBe(0)
   expect(await db.segments.count()).toBe(0)
+})
+
+it('§79 rejects a credential in saved input from file or clipboard', async () => {
+  const h = await open()
+  const text = '合成案件 ' + FAKE_STT_KEY
+  pick(new File([text], 'sample.txt'))
+  await vi.waitFor(() => expect(top().textContent).toContain('キー'))
+  expect(el('body').getAttribute('value')).not.toContain(FAKE_STT_KEY)
+  await stage()
+  await input(el('body'), text)
+  expect(disabled(el('save'))).toBe(true)
+  await click(el('save'))
+  expect(await h.db.sessions.count()).toBe(0)
 })

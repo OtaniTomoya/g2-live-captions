@@ -1,4 +1,5 @@
 import { liveQuery } from 'dexie'
+import { containsCredential, type Settings } from '../config'
 import { type AppDB, listSessions, participantLabel, type SessionRow, sessionDetail } from '../db'
 import type { Frame } from '../glasses/frame'
 import type { Gesture } from '../glasses/input'
@@ -103,6 +104,7 @@ export class LensReader {
     private show: (frame: Frame) => void,
     private exit: () => void,
     private notify: () => void,
+    private settings: () => Settings,
   ) {}
   get sessionId() {
     return this.id
@@ -209,13 +211,15 @@ export class LensReader {
       footer: string = R.back
     if (!main) {
       const s = this.detail?.session ?? this.sessions[this.selected]!
-      const title = line(s.title || (!s.hideAutoTitle && s.post?.title ? R.ai + s.post.title : s.modeName))
+      const settings = this.settings()
+      const safeLine = (text: string) => (containsCredential(text, settings) ? R.omitted : line(text))
+      const title = safeLine(s.title || (!s.hideAutoTitle && s.post?.title ? R.ai + s.post.title : s.modeName))
       if (!this.detail) {
         main = [
           R.list + ' ' + pageMarker(this.selected, this.sessions.length),
           fmtDateTime(s.startedAt),
-          line(s.modeName),
-          ...(title === line(s.modeName) ? [] : [title]),
+          safeLine(s.modeName),
+          ...(title === safeLine(s.modeName) ? [] : [title]),
         ].join('\n')
         footer = R.choose
       } else if (!this.items) {
@@ -234,7 +238,7 @@ export class LensReader {
         ].join('\n')
         footer = R.choose
       } else {
-        main = this.pages[this.page] ?? R.none
+        main = containsCredential(this.items[this.item] ?? '', settings) ? R.omitted : (this.pages[this.page] ?? R.none)
         footer = [
           R.parts[this.part],
           this.items.length ? pageMarker(this.item, this.items.length) : '',
