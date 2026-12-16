@@ -693,9 +693,7 @@ export class LifecycleController implements AppController {
       ...this.state,
       reading: !!this.reader,
       readingId: this.reader?.sessionId ?? null,
-      readerFailed:
-        (!!this.reader || (!!this.ignoreTapUntil && !this.run && this.lens.screen.kind === 'start')) &&
-        this.renderer.hasFailedWrites,
+      displayFailed: this.renderer.hasFailedWrites,
       lastSavedId: this.lastSavedId,
       aiLocked: !!this.run || !!this.finalizing,
       live: this.liveState(status?.severity ?? null, limited),

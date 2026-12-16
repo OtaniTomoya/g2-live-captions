@@ -117,7 +117,7 @@ export interface LogLine {
 export interface ControllerState {
   readonly reading?: boolean
   readonly readingId?: string | null
-  readonly readerFailed?: boolean
+  readonly displayFailed?: boolean
   readonly lastSavedId?: string | null
   readonly aiLocked?: boolean
   /** null = no session (idle). */

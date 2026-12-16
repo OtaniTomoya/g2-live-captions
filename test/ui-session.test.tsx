@@ -1732,8 +1732,16 @@ describe('session export (SPEC §11, Q14)', () => {
   })
   it('warns on the phone when reader content may be stale', async () => {
     const h = await harness()
-    h.controller.setState({ reading: true, readerFailed: true })
-    await vi.waitFor(() => expect(h.overlays.toasts.at(-1)?.message).toContain('古い内容'))
+    h.controller.setState({ reading: true, displayFailed: true })
+    const warnings = () => h.overlays.toasts.filter((t) => t.message.includes('古い内容'))
+    await vi.waitFor(() => expect(warnings()).toHaveLength(1))
+    h.controller.setState({ reading: false, displayFailed: true })
+    await settle()
+    expect(warnings()).toHaveLength(1)
+    h.controller.setState({ displayFailed: false })
+    await settle()
+    h.controller.setState({ displayFailed: true })
+    await vi.waitFor(() => expect(warnings()).toHaveLength(2))
   })
   it('opens the selected finished conversation on the glasses, reports refusal and offers close', async () => {
     const h = await savedConversation()

@@ -5256,7 +5256,7 @@ it('automatically rebuilds deleted content after two failed reader writes and re
   })
   await advance(50)
   const failed: boolean[] = []
-  c.subscribe(() => failed.push(!!c.getState().readerFailed))
+  c.subscribe(() => failed.push(!!c.getState().displayFailed))
   c.openReader('s')
   await advance(50)
   await advance(50)
@@ -5358,8 +5358,10 @@ describe('reader transitions', () => {
   })
 })
 
-it.each([true, false])('redraws a failed Start before accepting gestures (after reader %s)', async (afterReader) => {
-  const { c, fb, setSettings, settings } = setup()
+it.each(['idle', 'reader', 'phone'])('redraws a failed Start before accepting gestures (%s)', async (path) => {
+  const env = setup()
+  const { c, fb, setSettings, settings } = env
+  const afterReader = path !== 'idle'
   const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
   try {
     await advance(50)
@@ -5367,6 +5369,11 @@ it.each([true, false])('redraws a failed Start before accepting gestures (after 
       expect(c.openReader()).toBe(true)
       await advance(50)
       c.closeReader()
+      await advance(50)
+    }
+    if (path === 'phone') {
+      await startPhone(env)
+      await finish(c.end())
       await advance(50)
     }
     let failing = true
@@ -5377,7 +5384,7 @@ it.each([true, false])('redraws a failed Start before accepting gestures (after 
     setSettings({ ...settings(), activeModeId: NO_SAVE.id })
     await advance(50)
     expect(writes.mock.calls.filter(([p]) => p.containerID === CONTAINER_ID.main).length).toBeGreaterThanOrEqual(2)
-    if (afterReader) expect(c.getState().readerFailed).toBe(true)
+    expect(c.getState().displayFailed).toBe(true)
     failing = false
     clock.mockReturnValue(900)
     const gesture = afterReader ? OsEventTypeList.DOUBLE_CLICK_EVENT : OsEventTypeList.LONG_PRESS_EVENT
@@ -5388,7 +5395,7 @@ it.each([true, false])('redraws a failed Start before accepting gestures (after 
     expect(fb.texts.filter((t) => t.id === CONTAINER_ID.main).at(-1)?.content).toContain(NO_SAVE.name)
     fb.gesture(gesture)
     await advance(50)
-    expect(c.getState().readerFailed).toBe(false)
+    expect(c.getState().displayFailed).toBe(false)
     if (afterReader) expect(fb.shutdowns()).toBe(1)
     else expect(c.getState().reading).toBe(true)
   } finally {
