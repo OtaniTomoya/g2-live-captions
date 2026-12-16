@@ -37,36 +37,42 @@ export function PlaceSettings() {
     setBusy(true)
     try {
       const clear = action === 'clear'
+      const stop = clear && result === 'failed'
       if (
         action !== 'disable' &&
         !(await overlays.confirm(
           clear
             ? {
                 header: 'すべての会話の場所を削除しますか',
-                message: '入力した場所も削除します。会話と自動記録の設定は残ります。元に戻せません。',
-                confirm: '場所を削除',
+                message: stop
+                  ? '設定を確認できないため、自動記録をオフにして、入力した場所も含めてすべて削除します。会話は残ります。元に戻せません。'
+                  : '入力した場所も削除します。会話と自動記録の設定は残ります。元に戻せません。',
+                confirm: stop ? 'オフにして場所を削除' : '場所を削除',
                 destructive: true,
               }
             : {
                 header: '会話の場所を記録しますか',
                 message:
-                  '保存する会話の開始時にスマホの位置を一度取得します。グラスからの開始も対象です。端末の位置情報の許可が必要です。',
+                  '保存する会話でマイクが初めて使えるようになったときに、スマホの位置を一度取得します。グラスからの開始も対象です。端末の位置情報の許可が必要です。',
                 confirm: '記録する',
               },
         ))
       )
         return
-      await configurePlaces(store.db, action, () => store.active())
+      await configurePlaces(store.db, stop ? 'clearAndStop' : action, () => store.active())
       if (result === 'failed') reload()
       if (store.active())
         overlays.toast(
           clear
-            ? '会話の場所を削除しました。'
+            ? stop
+              ? '自動記録をオフにし、会話の場所を削除しました。'
+              : '会話の場所を削除しました。'
             : action === 'enable'
               ? '次に保存する会話から場所を記録します。'
               : '場所の自動記録を停止しました。',
         )
     } catch {
+      if (store.active()) reload()
       if (store.active()) overlays.toast('場所の変更を保存できませんでした。設定を確認してください。', 'danger')
     } finally {
       setBusy(false)
@@ -106,7 +112,7 @@ export function PlaceSettings() {
         </ion-item>
       </ion-list>
       <Hint>
-        保存する会話の開始時に一度だけ取得します。緯度・経度は0.1度単位（緯度で約11km）に丸めます。場所はこの端末だけに残り、AI送信や書き出しには含めません。オフにしても記録済みの場所は残ります。会話を削除すると場所も消えます。
+        保存する会話でマイクが初めて使えるようになったときに一度だけ取得します。マイクの再試行で成功した場合も対象です。取得中に一時停止や終了をすると記録されません。緯度・経度は0.1度単位（緯度で約11km）に丸めます。場所はこの端末だけに残り、AI送信や書き出しには含めません。オフにしても記録済みの場所は残ります。会話を削除すると場所も消えます。
       </Hint>
     </>
   )
@@ -140,7 +146,7 @@ export function SessionPlace({ id }: { id: string }) {
                 ? place.label
                 : place?.kind === 'unavailable'
                   ? '取得できませんでした。位置情報の許可を確認するか、場所を入力してください。'
-                  : '記録なし（取得中に中断した場合を含む）・場所を入力'}
+                  : '場所を入力'}
           </p>
         </ion-label>
       </ion-item>

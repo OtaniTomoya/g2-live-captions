@@ -15,10 +15,14 @@ export async function consent(db: AppDB) {
   return z.uuid().safeParse(id).data
 }
 
-export async function configurePlaces(db: AppDB, action: 'enable' | 'disable' | 'clear', active: () => boolean) {
+export async function configurePlaces(
+  db: AppDB,
+  action: 'enable' | 'disable' | 'clear' | 'clearAndStop',
+  active: () => boolean,
+) {
   await db.transaction('rw', db.placeConsent, db.places, db.deletion, async () => {
     if (!active() || (await db.deletion.get('all'))) throw new Error('expired')
-    if (action === 'clear') await db.places.clear()
+    if (action === 'clear' || action === 'clearAndStop') await db.places.clear()
     if (action === 'enable' || (action === 'clear' && (await consent(db)))) {
       await db.placeConsent.put({ id: 'location', generation: crypto.randomUUID() })
     } else await db.placeConsent.clear()

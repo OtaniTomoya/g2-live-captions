@@ -1737,6 +1737,7 @@ describe('session export (SPEC §11, Q14)', () => {
     await h.db.places.clear()
     await vi.waitFor(() => expect(top().querySelector('[data-testid=place-label]')).toBeNull())
     expect($('[data-testid=place-edit]').textContent).toContain('場所を入力')
+    expect($('[data-testid=place-edit]').textContent).not.toContain('中断')
   })
   it('edits a local place in the header without adding it to detail payloads or exports', async () => {
     const h = await openDetail()
