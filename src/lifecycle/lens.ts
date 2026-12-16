@@ -98,6 +98,7 @@ export class LensDriver {
   private timer: unknown = null
   private timerAt = 0
   private disposed = false
+  private visibleStarts: number[] = []
   private lastFrame: Frame | null = null
   private readonly timers: Timers
 
@@ -234,12 +235,11 @@ export class LensDriver {
 
   private staleTranslation(startMs: number, text: string, language?: string) {
     const t = this.d.translation?.()
-    if (!t?.active) return false
+    if (!t?.active || t.hidden) return false
     const now = this.d.now()
     if (!t.engine.skipReason(startMs, now) || !t.languageFor(language ? { text, language } : { text })) return false
     // Late untranslated captions can arrive out of order. Ignore future times after clock rollback.
-    const newer = (s: { startMs: number }) => startMs < s.startMs && s.startMs <= now
-    return (this.captions.partial && newer(this.captions.partial)) || this.captions.all().some(newer)
+    return this.visibleStarts.some((time) => startMs < time && time <= now)
   }
 
   partial(text: string, speaker: Speaker, startMs: number, language?: string): void {
@@ -372,10 +372,14 @@ export class LensDriver {
     this.lens = step.state
     this.cue = tickCue(this.cue, now, display.cueHoldSec, display.cueWidth)
     this.applyQuiet(now)
+    const t = this.d.translation?.()
+    this.visibleStarts = []
     const lines = this.captions.captionLines({
       hideSelf: display.hideOwnWords,
       maxLines: CAPTION_LINES,
-      translation: (seg) => this.d.translation?.()?.caption(seg),
+      ...(t?.active && !t.hidden
+        ? { translation: (seg: import('../transcript/store').Segment) => t.caption(seg) }
+        : {}),
     })
     const frame = composeFrame({
       lens: this.lens,
@@ -387,7 +391,14 @@ export class LensDriver {
       cue: this.cue,
       transcript: {
         segments: lines
-          .map((l) => ({ translated: !!l.translated, text: l.text + l.partial, speaker: l.speaker }))
+          .map((l) => ({
+            translated: !!l.translated,
+            text: l.text + l.partial,
+            speaker: l.speaker,
+            onVisible: () => {
+              if (l.starts) this.visibleStarts.push(...l.starts)
+            },
+          }))
           .filter((l) => l.text.trim() !== ''),
         partial: null,
       },

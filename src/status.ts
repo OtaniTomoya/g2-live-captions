@@ -123,6 +123,7 @@ export const STATUS_TEXT = {
   saveFailedIncomplete: '▲ 保存失敗 一部は残りません',
   saveIncomplete: '▲ 会話の一部を保存できず',
   lastSaveIncomplete: '▲ 前の会話 一部を保存できず',
+  liveTranslationClock: '▲ 翻訳停止 時計を確認',
   liveTranslationUsage: '▲ 翻訳 回数を記録できません',
   liveTranslationAuth: '▲ 翻訳 認証失敗 スマホで確認',
   liveTranslationQuota: '▲ 翻訳 利用枠を確認',

@@ -6794,6 +6794,44 @@ describe('regular live translation §39', () => {
     expect(env.live()?.translations?.find((p) => p.source === 'Original.')?.note).toContain('録音時点')
     expect(env.transport.calls).toHaveLength(1)
   })
+  it('uses only visible nonfuture lines during clock rollback and warns until recovery', async () => {
+    const env = conversation()
+    await startPhone(env)
+    speak(env, '先。', 'ja')
+    vi.setSystemTime(T0 - 3600000)
+    speak(env, '後。', 'ja')
+    speak(env, 'Late.', 'en', 'other', Date.now() - 100)
+    await settle()
+    expect(shown(env)).toContain('後')
+    expect(shown(env)).not.toContain('Late')
+    expect(env.live()?.statusLine).toContain('時計')
+    expect(env.fb.lensText()).toContain('時計')
+    vi.setSystemTime(T0 + 1000)
+    speak(env, 'Ready.')
+    await settle()
+    expect(env.live()?.statusLine).not.toContain('時計')
+    expect(env.transport.calls.map((c) => c.user)).toEqual(['Translate:\nReady.'])
+  })
+  it.each(['self', 'scrolled', 'hidden'] as const)(
+    'ignores %s speech when suppressing old translation candidates',
+    async (reason) => {
+      const env = conversation()
+      env.settings().display.hideOwnWords = true
+      await startPhone(env)
+      speak(env, '新。', 'ja', reason === 'self' ? 'self' : 'other')
+      if (reason === 'scrolled') speak(env, '甲。乙。丙。', 'ja', 'other', T0 - 200)
+      if (reason === 'hidden') {
+        env.fb.gesture(OsEventTypeList.LONG_PRESS_EVENT)
+        await settle()
+        env.fb.list({ currentSelectItemName: '翻訳を隠す' })
+        await settle()
+      }
+      speak(env, 'Late.', 'en', 'other', T0 - 100)
+      await settle()
+      expect(shown(env)).toContain('Late')
+      expect(env.transport.calls).toHaveLength(0)
+    },
+  )
   it('rejects future and same-time old audio after a rollback and target change', async () => {
     const env = conversation()
     await startPhone(env)
@@ -6872,7 +6910,7 @@ describe('regular live translation §39', () => {
     const env = conversation()
     await startPhone(env)
     speak(env, 'Early.', 'en', 'other', T0 - 50)
-    expect(env.live()?.translations?.at(-1)?.note).toContain('録音時点')
+    expect(env.live()?.translations?.at(-1)?.note).toContain('翻訳の開始前')
     await advance(100)
     const s = env.settings()
     env.setSettings({ ...s, display: { ...s.display, liveLanguage: 'en' } })

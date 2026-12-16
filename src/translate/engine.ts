@@ -49,6 +49,7 @@ export const PAIR_NOTE = {
   quota: '利用枠のため翻訳を省略',
   changed: '翻訳先の変更により省略',
   interrupted: '中断により省略',
+  beforeStart: '翻訳の開始前のため省略',
   uncertain: '録音時点を確認できず省略',
   sourceChanged: '翻訳対象または音声認識の変更により省略',
 } as const
@@ -121,6 +122,10 @@ export class TranslationEngine {
 
   get stoppedByProvider(): 'auth' | 'quota' | null {
     return this.rejection === 'rateLimit' ? null : this.rejection
+  }
+
+  get clockBehind() {
+    return this.now() < this.targetSince
   }
 
   /** Keep the capture boundary after expiry, even if a newer final has already arrived. */

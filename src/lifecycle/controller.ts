@@ -419,7 +419,7 @@ export class LifecycleController implements AppController {
               this.sttKind === 'error'))
         this.renderer.show({ layout: recorderLayout, text: { main: problem ? '▲ スマホで確認' : '' }, images: {} })
       },
-      translation: () => this.run?.translation,
+      translation: () => (this.run?.lensOff ? undefined : this.run?.translation),
       display: () => this.d.getSettings().display,
       onEffect: (e) => void this.onEffect(e),
       now: this.now,

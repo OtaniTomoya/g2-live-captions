@@ -42,7 +42,12 @@ export class LiveTranslation {
   private speaker: SttText['speaker'] = 'unknown'
   private language: string | null = null
   hidden = false
-  status: Status | null = null
+  private engineStatus: Status | null = null
+  get status(): Status | null {
+    if (this.active && this.engine.clockBehind && this.engineStatus?.severity !== 'error')
+      return { severity: 'warn', text: STATUS_TEXT.liveTranslationClock }
+    return this.engineStatus
+  }
 
   constructor(
     private readonly settings: () => Settings,
@@ -57,7 +62,7 @@ export class LiveTranslation {
       separateUnits: true,
       onChange: changed,
       onStatus: (s) => {
-        this.status = s ? { ...s, text: translationWarnings.get(s.text) ?? s.text } : null
+        this.engineStatus = s ? { ...s, text: translationWarnings.get(s.text) ?? s.text } : null
         changed()
       },
       maxTokens: () => settings().caps.actionMaxTokens,
@@ -96,7 +101,7 @@ export class LiveTranslation {
     const changed = !sameTarget(target, this.target)
     if (key === this.boundary && (!key || !changed)) return
     const note = !this.epoch
-      ? PAIR_NOTE.uncertain
+      ? PAIR_NOTE.beforeStart
       : changed
         ? PAIR_NOTE.changed
         : this.active
@@ -104,7 +109,7 @@ export class LiveTranslation {
           : PAIR_NOTE.interrupted
     this.generation++
     this.boundary = key
-    this.status = null
+    this.engineStatus = null
     if (key) {
       this.target = target
       this.engine.targetChanged(changed, note)

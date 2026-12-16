@@ -13,6 +13,7 @@ import { ellipsize, sanitizeGlyphs, tailLines, wrapLines } from './text'
  */
 
 export interface CaptionSegment {
+  readonly onVisible?: () => void
   readonly translated?: boolean
   readonly text: string
   readonly speaker: Speaker
@@ -108,6 +109,7 @@ export function captionLines(src: CaptionSource, q: QuietState, o: CaptionOption
     const seg = src.segments[i] as CaptionSegment
     if (!visible(seg)) continue
     const lines = segmentLines(seg, o.width)
+    if (lines.length) seg.onVisible?.()
     const remaining = o.maxLines - count
     if (seg.translated && lines.length > remaining) {
       lines.length = remaining
