@@ -49,6 +49,7 @@ import {
   validCallCount,
 } from '../db'
 import { type DraftState, type MakeDraft, makeDraft, recentSpeech } from '../followup'
+import { type GenerateMode, generateMode } from '../generate-mode'
 import { type LensInput, toLensInput } from '../glasses/input'
 import { containerRef, recorderLayout } from '../glasses/layout'
 import { GlassesRenderer, type LensBridge } from '../glasses/renderer'
@@ -569,6 +570,7 @@ export class LifecycleController implements AppController {
       this.startHolds ||
       this.backgroundCalls ||
       this.askingHistory ||
+      this.modeGeneration ||
       this.generatingRecap ||
       this.drafting ||
       this.idleCloseError ||
@@ -1074,6 +1076,7 @@ export class LifecycleController implements AppController {
   }
 
   private cancelOnExit(reason: 'host' | 'request' = 'host'): void {
+    this.modeGeneration?.abort()
     this.suspendProcessing(reason)
     this.historyLifetime.abort()
     if (!this.disposed) this.historyLifetime = new AbortController()
@@ -2110,6 +2113,7 @@ export class LifecycleController implements AppController {
       this.lens.setModes(this.startList(modes), s.activeModeId, followActive)
     }
     if (s === this.lastSettings) return this.changed()
+    this.modeGeneration?.abort()
     this.lastSettings = s
     this.lens.setFlags({ hintPending: s.display.showSupport && !s.lensHintSeen })
     const micChanged = !this.run?.lensOff && s.mic !== this.settingsMic
@@ -2537,6 +2541,21 @@ export class LifecycleController implements AppController {
       globalThis.window?.removeEventListener('pagehide', stop)
       globalThis.document?.removeEventListener('visibilitychange', hide)
       this.liveJob = this.drafting = null
+    }
+  }
+  private modeGeneration: AbortController | null = null
+  generateMode: GenerateMode = async (description, signal) => {
+    if (this.startHolds || this.disposed || this.modeGeneration)
+      return { message: '別の処理が終わってから作成してください。' }
+    this.modeGeneration = new AbortController()
+    try {
+      return await generateMode(
+        { ...this.d, transport: this.transport, now: this.now },
+        description,
+        AbortSignal.any([signal, this.modeGeneration.signal]),
+      )
+    } finally {
+      this.modeGeneration = null
     }
   }
   private generatingRecap: AbortController | null = null

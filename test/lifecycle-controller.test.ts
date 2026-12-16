@@ -7553,3 +7553,117 @@ it.each([true, false, undefined])('keeps initial reference permission %s through
   await done(b.c.init())
   expect(b.live()?.mode.useReferences).toBe(initial === true)
 })
+
+describe('mode design', () => {
+  const idea = {
+    name: '価格交渉',
+    category: '仕事',
+    purpose: '条件を確認する',
+    cues: ['answer', 'recap'],
+    silencePrompt: true,
+    recapIntervalMin: 10,
+    outputLanguage: 'ja',
+    actions: [{ label: '条件', prompt: '条件を整理する' }],
+  }
+  const description = '商談の確認'
+  const create = (env: Env, signal = new AbortController().signal) => env.c.generateMode(description, signal)
+  it('only sends the description to actions and returns an unsaved custom draft', async () => {
+    const env = setup()
+    env.transport.replies.push(JSON.stringify(idea))
+    const result = await create(env)
+    expect(result.draft, result.message).toMatchObject({
+      name: idea.name,
+      category: idea.category,
+      purpose: idea.purpose,
+      builtin: false,
+      noSave: false,
+      prepNote: '',
+      cueTypes: { answer: true, recap: true, named: false },
+      recapIntervalMin: 10,
+    })
+    expect(result.draft?.namedLookup).toBeFalsy()
+    expect(result.draft?.useReferences).toBeFalsy()
+    expect(result.draft?.quickActions.map((a) => a.label)).toEqual(['回答', '条件'])
+    expect(env.transport.calls).toHaveLength(1)
+    expect(env.transport.calls[0]).toMatchObject({
+      use: 'actions',
+      singleAttempt: 'recap',
+      user: JSON.stringify({ description }),
+      maxTokens: 4096,
+    })
+    expect((await env.db.usage.get(localDay(T0)))?.llmCalls).toBe(1)
+    expect(await env.db.modes.count()).toBe(0)
+    expect(JSON.stringify(env.c.getState())).not.toContain(description)
+  })
+  it.each([
+    { id: 'conversation' },
+    { useReferences: true },
+    { namedLookup: true },
+    { noSave: true },
+    { name: 'a'.repeat(17) },
+    { purpose: '\u202e' },
+    { actions: [{ label: '回答', prompt: '置換' }] },
+    { actions: [{ label: '一時停止', prompt: '置換' }] },
+    { actions: Array(6).fill(idea.actions[0]) },
+    { recapIntervalMin: 0 },
+  ])('rejects unsafe or inconsistent mode fields %#', async (patch) => {
+    const env = setup()
+    env.transport.replies.push(JSON.stringify({ ...idea, ...patch }))
+    expect((await create(env)).message).toContain('読み取れません')
+    expect(env.transport.calls).toHaveLength(1)
+  })
+  it('rejects credential-bearing descriptions and suggestions without echoing them', async () => {
+    const env = setup()
+    const key = env.settings().sttProviders[0]!.endpoint.apiKey
+    expect((await env.c.generateMode(key, new AbortController().signal)).message).toContain('認証情報')
+    expect(env.transport.calls).toHaveLength(0)
+    env.transport.replies.push(JSON.stringify({ ...idea, purpose: key }))
+    const result = await create(env)
+    expect(result.draft).toBeUndefined()
+    expect(result.message).not.toContain(key)
+  })
+  it.each(['support', 'saving', 'cap', 'deletion', 'bad key', 'empty', 'long'])(
+    'prevents sending on %s',
+    async (reason) => {
+      const settings = configured()
+      if (reason === 'support') settings.display.showSupport = false
+      if (reason === 'cap') settings.caps.dailyCalls = 0
+      const env = setup({ settings, deps: { savingAI: () => reason === 'saving' } })
+      if (reason === 'deletion') await env.db.deletion.put({ scope: 'all', id: 'erase' })
+      if (reason === 'bad key') env.transport.pre = 'noKey'
+      const result = await env.c.generateMode(
+        reason === 'long' ? 'あ'.repeat(501) : reason === 'empty' ? '   ' : description,
+        new AbortController().signal,
+      )
+      expect(result.message).toBeTruthy()
+      expect(env.transport.calls).toHaveLength(0)
+      expect(await env.db.usage.count()).toBe(0)
+    },
+  )
+  it.each(['cancel', 'settings', 'dispose'])(
+    'drops late replies after %s and rejects concurrent generation',
+    async (reason) => {
+      const env = setup()
+      const ac = new AbortController()
+      let release!: (raw: string) => void
+      env.transport.replies.push(
+        new Promise((r) => {
+          release = r
+        }),
+      )
+      const result = create(env, ac.signal)
+      await settle()
+      expect(env.transport.calls).toHaveLength(1)
+      expect((await create(env)).message).toContain('別の処理')
+      expect(env.c.holdStarts()).toBeNull()
+      if (reason === 'cancel') ac.abort()
+      if (reason === 'settings') env.setSettings({ ...env.settings() })
+      if (reason === 'dispose') await done(env.c.dispose())
+      expect((await result).draft).toBeUndefined()
+      release(JSON.stringify(idea))
+      await settle()
+      expect(env.transport.calls).toHaveLength(1)
+      expect(await env.db.modes.count()).toBe(0)
+    },
+  )
+})

@@ -357,6 +357,49 @@ describe('設定 > モード', () => {
     return h
   }
 
+  it('reviews a generated mode before saving changes', async () => {
+    const h = await openModes()
+    const create = vi.fn(async () => ({ draft: { ...newCustomMode('proposal', 10), name: '商談' }, message: '確認' }))
+    h.env.controller.generateMode = create
+    await click($('[data-testid=mode-generate-open]'))
+    expect(disabled($('[data-testid=mode-generate]'))).toBe(true)
+    await input($('[data-testid=mode-description]'), '提案をまとめる')
+    await click($('[data-testid=mode-generate]'))
+    expect(create).toHaveBeenCalledOnce()
+    expect(top().textContent).toContain('AIが作成した案')
+    expect(await h.db.modes.get('proposal')).toBeUndefined()
+    await input($('[data-field="name"]'), '提案')
+    await click($('[data-testid=save-mode]'))
+    expect((await h.db.modes.get('proposal'))?.name).toBe('提案')
+    expect(h.store.get().settings.activeModeId).not.toBe('proposal')
+  })
+  it('cancels mode generation on tab departure and ignores double taps', async () => {
+    const h = await openModes()
+    let finish!: () => void
+    const create = vi.fn(
+      (_text: string, _signal: AbortSignal) =>
+        new Promise<{ draft: ReturnType<typeof newCustomMode>; message: string }>((resolve) => {
+          finish = () => resolve({ draft: newCustomMode('proposal', 10), message: '確認' })
+        }),
+    )
+    h.env.controller.generateMode = create
+    await click($('[data-testid=mode-generate-open]'))
+    await input($('[data-testid=mode-description]'), '商談')
+    const button = $('[data-testid=mode-generate]')
+    button.click()
+    button.click()
+    await settle()
+    expect(create).toHaveBeenCalledOnce()
+    h.env.nav.selectTab('home')
+    await settle()
+    expect(create.mock.calls[0]?.[1].aborted).toBe(true)
+    finish()
+    await settle()
+    h.env.nav.selectTab('settings')
+    await settle()
+    expect(top().textContent).not.toContain('AIが作成した案')
+    expect(await h.db.modes.get('proposal')).toBeUndefined()
+  })
   const reordering = (complete: (apply: boolean) => void) =>
     ion($('[data-testid="mode-reorder"]'), 'ionReorderEnd', { from: 0, to: 2, complete })
 
