@@ -1487,6 +1487,12 @@ describe('web answer boundaries', () => {
   })
   it.each([
     ['晴れ https://example.invalid/info', '晴れ'],
+    ['Node.js/Denoの比較', 'Node.js/Denoの比較'],
+    ['Vue.js/React', 'Vue.js/React'],
+    ['Is it Node.js?', 'Is it Node.js?'],
+    ['答え ws://other.invalid/aを参照', '答え を参照'],
+    ['答え other.invalid:8080/x', '答え'],
+    ['答え example.invalid', '答え'],
     ['詳細はhttps://example.invalid/infoを参照', '詳細はを参照'],
     ['資料 example.invalid/info。明日', '資料 。明日'],
     ['[資料](https://example.invalid/info)を見る', '資料を見る'],
@@ -1494,13 +1500,13 @@ describe('web answer boundaries', () => {
     ['URLhttps://example.invalid/info。締切は明日です', 'URL。締切は明日です'],
     ['https://example.invalid/info。締切は明日です', '。締切は明日です'],
   ])('omits result URLs echoed by the model from saved web answers %s', async (answer, expected) => {
-    const url = 'https://example.invalid/info'
+    const url = 'https://www.example.invalid/info'
     send.mockResolvedValueOnce(Response.json({ results: [{ title: '情報', content: '内容 ' + url, url }] }))
     t.replies.push('{"query":"天気"}', answer)
     await engine.runAction(ANSWER_LAST)
     await settle()
     expect(of('action').at(-1)?.cue.text).toBe('ウェブ参照　' + expected)
-    for (const { cue } of of('action')) expect(cue.text).not.toMatch(/example\.invalid|x\.jp|https:\/\//)
+    for (const { cue } of of('action')) expect(cue.text).not.toMatch(/example\.|other\.|x\.jp|https:\/\//)
     expect(JSON.stringify(await db.cues.toArray())).not.toContain(url)
   })
   it('cleans up when action setup throws', async () => {

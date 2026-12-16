@@ -7091,6 +7091,26 @@ describe('regular live translation §39', () => {
 })
 
 describe('§41 explicit web answers', () => {
+  it('reports local web answer preparation failures without reserving AI', async () => {
+    const settings = configured({ mic: 'phone', lensHintSeen: true })
+    settings.search = { ...settings.search, enabled: true }
+    const env = setup({ settings })
+    await startPhone(env)
+    const { WebSpeech } = await import('../src/cues/web-answer')
+    const fail = vi.spyOn(WebSpeech.prototype, 'snapshot').mockImplementationOnce(() => {
+      throw new Error('unavailable')
+    })
+    try {
+      env.c.runQuickAction('qa-answer')
+      await settle()
+      expect(env.live()?.statusLine).toContain('回答を準備できません')
+      expect(env.live()?.llmCalls).toBe(0)
+      expect(env.transport.calls).toHaveLength(0)
+    } finally {
+      fail.mockRestore()
+    }
+  })
+
   it.each(['retry', 'invalid', 'failed End', 'pagehide', 'settings', 'model', 'pause'])(
     'discards web speech or pending answers on %s',
     async (reason) => {

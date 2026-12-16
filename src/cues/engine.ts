@@ -1260,7 +1260,8 @@ export class CueEngine {
       const view = { ...base, ...(result.sources ? { sources: result.sources } : {}) }
       this.deps.emit({ type: 'action', cue: { ...view, text: prefix, streaming: true } })
       rev = this.settingsRev
-      const display = (text: string) => (result.sources ? webAnswerText(text, result.sources) : text)
+      const display = (text: string, streaming = false) =>
+        result.sources ? webAnswerText(text, result.sources, streaming) : text
       const stream = this.deps.transport.stream(
         {
           receipt,
@@ -1281,7 +1282,7 @@ export class CueEngine {
         ac.signal,
         (t) => {
           if (!ac.signal.aborted && g === this.gen && this.action === ac)
-            this.deps.emit({ type: 'action', cue: { ...view, text: prefix + display(t), streaming: true } })
+            this.deps.emit({ type: 'action', cue: { ...view, text: prefix + display(t, true), streaming: true } })
         },
       )
       const text = display(await (web ? abortable(stream, ac.signal) : stream)).trim()
