@@ -18,8 +18,10 @@ import {
 } from '../src/lifecycle/controller'
 import { createLlmTransport, type LlmCall, LlmError } from '../src/llm/client'
 import { BUILTIN_MODES, CAPTIONS_ONLY_ID, type Mode } from '../src/modes'
+import { writeNote } from '../src/notes'
 import { REFUSAL, STATUS_TEXT } from '../src/status'
 import { createDeepgramStt, KEEPALIVE_MS } from '../src/stt/deepgram'
+import { createTask } from '../src/tasks'
 import { TranscriptStore } from '../src/transcript/store'
 import { fakeSdk } from './helpers/fakeDeepgram'
 import { FakeStt, fakeBridge, StubTransport, session } from './helpers/lifecycle'
@@ -10422,4 +10424,37 @@ it.each([
   const reply = await done(e.c.askPhone(request, new AbortController().signal))
   expect(reply).toHaveProperty('turn')
   expect(reply).toHaveProperty('lensNotice', expect.stringContaining('スマホ'))
+})
+
+it('§77 I-095 explicit dictated saves survive without speech or a session', async () => {
+  const env = setup()
+  await startPhone(env, 'nosave')
+  expect(env.live()?.persisted).toBe(false)
+  await say(env, '録音限定のテスト発言')
+  const job = env.c.dictate(env.live()!.id, env.live()!.mic)!
+  await settle()
+  env.stt().partial('音声で追加', 'self')
+  job.finish()
+  const preview = await job.result
+  if (!('text' in preview)) throw new Error('missing preview')
+  expect(preview.text).toBe('音声で追加')
+  expect(await env.db.tasks.count()).toBe(0)
+  const active = () => env.live()?.phase === 'live'
+  expect(
+    await done(createTask(env.db, { title: preview.text, urgent: false, category: '家庭', due: null }, active)),
+  ).toBe('saved')
+  expect(await done(writeNote(env.db, 'note', undefined, { title: 'ノート', body: '手入力' }, active, ''))).toBe(
+    'saved',
+  )
+  await advance(CHECKPOINT_MS)
+  await done(env.c.end())
+  expect(await env.db.tasks.toArray()).toMatchObject([{ title: '音声で追加' }])
+  expect((await env.db.tasks.toArray())[0]?.sessionId).toBeUndefined()
+  expect(await env.db.notes.toArray()).toMatchObject([{ body: '手入力' }])
+  for (const t of env.db.tables) {
+    const rows = await t.toArray()
+    expect(JSON.stringify(rows), t.name).not.toContain('録音限定のテスト発言')
+    if (t.name !== 'tasks') expect(JSON.stringify(rows), t.name).not.toContain('音声で追加')
+    if (['sessions', 'segments', 'cues', 'minutes'].includes(t.name)) expect(rows).toEqual([])
+  }
 })

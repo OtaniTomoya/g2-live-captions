@@ -4317,3 +4317,219 @@ describe('§65 local suggestions', () => {
     expect(await suggestedMode(h.db, id)).toBeUndefined()
   })
 })
+
+it.each(['today', 'home'])('§77 reviews dictation before replacing the title and saving from %s', async (tab) => {
+  const { env, db } = await harness()
+  let finish!: () => void
+  const result = new Promise<{ text: string }>((resolve) => {
+    finish = () => resolve({ text: '資料を提出' })
+  })
+  const voice = vi.fn(() => ({ finish, cancel: vi.fn(), result }))
+  env.controller.dictatePhone = voice
+  if (tab === 'today') env.nav.selectTab('today')
+  else await click($('[data-testid=tasks]'))
+  await settle()
+  await click($('[data-testid=add-task]'))
+  const title = () => $('[data-testid=task-title]') as HTMLInputElement
+  const save = () => $('[data-testid=save-task]')
+  await input(title(), '手入力の案')
+  await ion($('ion-select'), 'ionChange', { value: '仕事' })
+  await ion($('ion-toggle'), 'ionChange', { checked: true })
+  const date = $('input[type=date]') as HTMLInputElement
+  date.value = '2027-01-02'
+  date.dispatchEvent(new Event('input', { bubbles: true }))
+  await settle()
+  expect(voice).not.toHaveBeenCalled()
+  expect($('[data-testid=voice-task]').textContent).toContain('スマホのマイク')
+  await click($('[data-testid=begin-voice]'))
+  expect(voice).toHaveBeenCalledOnce()
+  expect(disabled(save())).toBe(true)
+  await click(save())
+  finish()
+  await settle()
+  expect(title().value).toBe('手入力の案')
+  expect(disabled(save())).toBe(true)
+  await click(save())
+  expect(await db.tasks.count()).toBe(0)
+  await click($('[data-testid=use-voice]'))
+  expect(title().value).toBe('資料を提出')
+  expect(await db.tasks.count()).toBe(0)
+  await click(save())
+  await vi.waitFor(async () =>
+    expect(await db.tasks.toArray()).toMatchObject([
+      { title: '資料を提出', urgent: true, due: '2027-01-02', category: '仕事' },
+    ]),
+  )
+  expect(await db.chats.count()).toBe(0)
+})
+it.each(['hide', 'tab', 'cancel'])('§77 drops recognition arriving after %s', async (why) => {
+  const { env, db } = await harness()
+  const cancel = vi.fn()
+  let finish!: () => void
+  const result = new Promise<{ text: string }>((resolve) => {
+    finish = () => resolve({ text: '古い結果' })
+  })
+  env.controller.dictatePhone = () => ({ finish, cancel, result })
+  env.nav.selectTab('today')
+  await settle()
+  await click($('[data-testid=add-task]'))
+  await input($('[data-testid=task-title]'), '手入力')
+  await click($('[data-testid=begin-voice]'))
+  if (why === 'tab') env.nav.selectTab('home')
+  else if (why === 'hide') window.dispatchEvent(new Event('pagehide'))
+  else await click(byText('キャンセル', 'ion-button'))
+  await settle()
+  expect(cancel).toHaveBeenCalledOnce()
+  finish()
+  if (why === 'tab') env.nav.selectTab('today')
+  if (why === 'hide') window.dispatchEvent(new Event('pageshow'))
+  await settle()
+  expect(top().textContent).not.toContain('古い結果')
+  expect(top().querySelector('[data-testid=use-voice]')).toBeNull()
+  if (why !== 'cancel') expect(($('[data-testid=task-title]') as HTMLIonInputElement).value).toBe('手入力')
+  expect(await db.tasks.count()).toBe(0)
+})
+it.each(['conflict', 'remove', 'success'])('§77 edits an existing task safely on %s', async (why) => {
+  const { env, db } = await harness()
+  await db.tasks.add({
+    id: 'a',
+    title: '元の内容',
+    category: '家庭',
+    urgent: true,
+    due: null,
+    status: 'open',
+    createdAt: 1,
+    revision: 1,
+  })
+  let finish!: () => void
+  const cancel = vi.fn()
+  const result = new Promise<{ text: string }>((resolve) => {
+    finish = () => resolve({ text: '認識した内容' })
+  })
+  env.controller.dictatePhone = () => ({ finish, cancel, result })
+  await click($('[data-testid=tasks]'))
+  await ion($('[data-testid=task-filter]'), 'ionChange', { value: 'all' })
+  await vi.waitFor(() => expect($('[data-testid=edit-task]')).toBeTruthy())
+  await click($('[data-testid=edit-task]'))
+  await click($('[data-testid=begin-voice]'))
+  if (why === 'success') {
+    finish()
+    await settle()
+    await click($('[data-testid=use-voice]'))
+    expect((await db.tasks.get('a'))?.title).toBe('元の内容')
+    await click($('[data-testid=save-task]'))
+    await vi.waitFor(async () =>
+      expect(await db.tasks.get('a')).toMatchObject({
+        title: '認識した内容',
+        category: '家庭',
+        urgent: true,
+        revision: 2,
+      }),
+    )
+    return
+  }
+  if (why === 'remove') await db.tasks.delete('a')
+  else await db.tasks.update('a', { title: '別画面から更新', revision: 2 })
+  await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce())
+  finish()
+  await settle()
+  expect(top().textContent).not.toContain('認識した内容')
+  if (why === 'remove') {
+    expect(await db.tasks.count()).toBe(0)
+    return
+  }
+  await click($('[data-testid=save-task]'))
+  expect((await db.tasks.get('a'))?.title).toBe('別画面から更新')
+  await click(byText('読み直す', 'ion-button'))
+  expect($('[data-testid=task-title]').getAttribute('value')).toBe('別画面から更新')
+})
+it('§77 cancels live task input on a mic change and never falls back to the idle mic', async () => {
+  const h = await harness()
+  await h.controller.startSession({ modeId: 'conversation', mic: 'phone' })
+  const live = h.controller.getState().live!
+  h.controller.patchLive({ persisted: false, mode: { ...live.mode, noSave: true } })
+  const cancel = vi.fn()
+  let finish!: () => void
+  const result = new Promise<{ text: string }>((resolve) => {
+    finish = () => resolve({ text: '前のマイクの結果' })
+  })
+  const dictate = vi.fn(() => ({ finish, cancel, result }))
+  h.env.controller.dictate = dictate
+  h.env.controller.dictatePhone = vi.fn()
+  h.env.nav.selectTab('today')
+  await settle()
+  await click($('[data-testid=add-task]'))
+  await vi.waitFor(() => expect($('[data-testid=voice-task]').textContent).toContain('字幕が途切れます'))
+  await click($('[data-testid=begin-voice]'))
+  expect(dictate).toHaveBeenCalledWith(live.id, 'phone')
+  h.controller.patchLive({ mic: 'glasses' })
+  await settle()
+  expect(cancel).toHaveBeenCalledOnce()
+  finish()
+  await settle()
+  expect(top().textContent).not.toContain('前のマイクの結果')
+  expect($('[data-testid=voice-task]').textContent).toContain('グラスのマイク')
+  h.controller.patchLive({ phase: 'paused' })
+  await settle()
+  expect(disabled($('[data-testid=begin-voice]'))).toBe(true)
+  expect(h.env.controller.dictatePhone).not.toHaveBeenCalled()
+  expect(await h.db.tasks.count()).toBe(0)
+})
+
+it('I-095 manual task and note remain accessible during a non-persisting conversation', async () => {
+  const h = await harness()
+  const el = (s: string) => $('[data-testid=' + s + ']')
+  const press = (s: string) => click(el(s))
+  await h.controller.startSession({ modeId: 'conversation', mic: 'phone' })
+  h.controller.patchLive({ persisted: false, mode: { ...h.controller.getState().live!.mode, noSave: true } })
+  await settle()
+  await press('tasks')
+  await press('add-task')
+  await input(el('task-title'), '明日図書館へ')
+  await press('save-task')
+  await vi.waitFor(async () => expect(await h.db.tasks.count()).toBe(1))
+  h.env.nav.selectTab('sessions')
+  await settle()
+  await press('notes-open')
+  await vi.waitFor(() => expect(el('note-add')).toBeTruthy())
+  await ion(el('notes-tab'), 'ionChange', { value: 'note' })
+  await press('note-add')
+  await input(el('note-title'), 'メモ')
+  await input(el('note-body'), '手入力の内容')
+  await press('note-save')
+  await vi.waitFor(async () => expect(await h.db.notes.count()).toBe(1))
+  expect(h.controller.getState().live?.persisted).toBe(false)
+  await h.controller.end()
+  await settle()
+  expect((await h.db.tasks.toArray())[0]?.sessionId).toBeUndefined()
+  expect((await h.db.tasks.toArray())[0]?.title).toBe('明日図書館へ')
+  expect((await h.db.notes.toArray())[0]?.body).toBe('手入力の内容')
+})
+
+it('§77 preserves typing after failed recognition and a refused retry, unlocking save on discard', async () => {
+  const { env, db } = await harness()
+  const job = (value: { error: string } | { text: string }) => ({
+    finish: vi.fn(),
+    cancel: vi.fn(),
+    result: Promise.resolve(value),
+  })
+  env.controller.dictatePhone = vi
+    .fn()
+    .mockReturnValueOnce(job({ error: '聞き取れませんでした' }))
+    .mockReturnValueOnce(job({ text: '別の案' }))
+  await click($('[data-testid=tasks]'))
+  await click($('[data-testid=add-task]'))
+  await input($('[data-testid=task-title]'), '元の案')
+  const begin = () => click($('[data-testid=begin-voice]'))
+  await begin()
+  expect(top().textContent).toContain('聞き取れませんでした')
+  expect(disabled($('[data-testid=save-task]'))).toBe(false)
+  await begin()
+  await begin()
+  expect(top().textContent).toContain('音声入力を開始できません')
+  expect(top().textContent).toContain('別の案')
+  expect(disabled($('[data-testid=save-task]'))).toBe(true)
+  await click(byText('破棄', 'ion-button'))
+  await click($('[data-testid=save-task]'))
+  await vi.waitFor(async () => expect(await db.tasks.toArray()).toMatchObject([{ title: '元の案' }]))
+})
