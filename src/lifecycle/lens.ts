@@ -262,8 +262,9 @@ export class LensDriver {
     return newer
   }
 
-  partial(text: string, speaker: Speaker, startMs: number, language?: string): void {
-    if (text && this.staleTranslation(startMs, text, language)) return
+  partial(text: string, speaker: Speaker, startMs: number, language?: string, speechStart = startMs): void {
+    // Keep the result start for clearing a partial even if the final has less reliable word timing.
+    if (text && this.staleTranslation(speechStart, text, language)) return
     const now = this.d.now()
     this.captions.setPartial(text, speaker, startMs, now)
     if (text.trim() !== '') this.lastSpeechAt = now

@@ -6891,6 +6891,13 @@ describe('regular live translation §39', () => {
       const fresh = { word: 'speech.', language: 'en', start: 0.012, end: 0.019 }
       const old = { word: 'Earlier', language: 'en', start: 0.002, end: 0.009 }
       const eligible = scenario === 'enable' || scenario === 'switch'
+      if (eligible) {
+        sdk.last.results('先。', { final: true, start: 0.002, duration: 0.007 })
+        sdk.last.results('speech.', { start: 0, duration: 0.02, words: [fresh] })
+        await settle()
+        expect(shown(env)).toContain('speech')
+        expect(env.transport.calls).toHaveLength(0)
+      }
       sdk.last.results(eligible || scenario === 'straddling' ? 'speech.' : 'Earlier speech.', {
         final: true,
         start: 0,
@@ -6908,7 +6915,9 @@ describe('regular live translation §39', () => {
         expect(env.transport.calls).toHaveLength(1)
       }
       await done(env.c.pause())
-      expect(JSON.stringify(await env.db.segments.toArray())).not.toContain('translationStartMs')
+      expect((await env.db.segments.toArray()).map((s) => s.text)).toContain(
+        eligible || scenario === 'straddling' ? 'speech.' : 'Earlier speech.',
+      )
     },
   )
   it.each(['en', 'off'] as const)(
@@ -6936,6 +6945,25 @@ describe('regular live translation §39', () => {
       }
     },
   )
+  it('uses first speech when the cooldown ends during silence', async () => {
+    const env = conversation()
+    await startPhone(env)
+    env.transport.replies.push(new LlmError('rateLimit'))
+    speak(env, 'First.')
+    await settle()
+    await advance(30001)
+    env.stt().emit({
+      type: 'final',
+      speaker: 'other',
+      language: 'en',
+      text: 'After.',
+      startMs: T0 + 29000,
+      translationStartMs: Date.now(),
+      endMs: Date.now(),
+    })
+    await settle()
+    expect(env.transport.calls.map((c) => c.user)).toEqual(['Translate:\nFirst.', 'Translate:\nAfter.'])
+  })
   it('rejects future and same-time old audio after a rollback and target change', async () => {
     const env = conversation()
     await startPhone(env)

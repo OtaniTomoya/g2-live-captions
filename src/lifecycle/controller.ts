@@ -1560,7 +1560,7 @@ export class LifecycleController implements AppController {
     const now = this.now()
     const { text, speaker, startMs } = partial ?? { text: '', speaker: 'unknown', startMs: now }
     run.transcript.setPartial(text, speaker, startMs, now)
-    this.lens.partial(text, speaker, startMs, partial?.language)
+    this.lens.partial(text, speaker, startMs, partial?.language, partial?.translationStartMs)
     this.engine.onPartial(text)
   }
 

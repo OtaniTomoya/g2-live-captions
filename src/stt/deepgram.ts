@@ -471,8 +471,11 @@ class DeepgramStt implements SttEngine {
       if (text === '') return
       this.partialShown = true
       const language = dominantLanguage(words) ?? altLang
+      const parts = this.splitBySpeaker(text, words, t0, t1)
+      const speechStart = parts.length === 1 && parts[0]?.text === text ? parts[0].speechStart : t0
       this.emit({
         type: 'partial',
+        translationStartMs: this.timeline.wallAt(speechStart, now),
         text,
         speaker: this.timeline.speakerOver(t0, t1),
         startMs: this.timeline.wallAt(t0, now),
