@@ -317,6 +317,16 @@ export class LensDriver {
     this.render()
   }
 
+  expireMeeting(session: LensSession, history: readonly HistoryCue[]): void {
+    this.session = session
+    const screen = this.lens.screen
+    if (screen.kind === 'menu' || screen.kind === 'prepNote' || screen.kind === 'history')
+      this.lens = enterLive(this.lens, session.kind)
+    this.cue = { ...this.cue, queue: this.cue.queue.filter((c) => c.kind !== 'cue') }
+    if (this.cue.current?.cue.kind === 'cue') this.cue = dismissCue(this.cue, this.d.now(), this.d.display().cueWidth)
+    this.setHistory(history)
+  }
+
   withdrawPhotos(): void {
     const queue = this.cue.queue.filter((cue) => !cue.id.startsWith('photo:'))
     this.cue = { ...this.cue, queue }

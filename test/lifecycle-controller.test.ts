@@ -112,6 +112,7 @@ function setup(
       stts.push(s)
       return s
     },
+    meetingGeneration: () => 'fixture',
     ...o.deps,
   })
   controllers.push(c)
@@ -2090,7 +2091,7 @@ describe('checkpoints and restore', () => {
     expect(sent).not.toContain('【頭】')
   })
 
-  it("session context (SPEC §6.1): a mode's stored prepNote never reaches the LLM; the context seam does and is saved", async () => {
+  it("session context (SPEC §6.1): a mode's stored prepNote never reaches the LLM; the context seam does without writing the session note", async () => {
     const conv = { ...(BUILTIN_MODES[0] as Mode), prepNote: '古い準備メモ' }
     const a = setup({ modes: [conv] })
     await startPhone(a, conv.id)
@@ -2108,7 +2109,7 @@ describe('checkpoints and restore', () => {
     expect(sent).toContain('定例会議 予算')
     expect(sent).not.toContain('古い準備メモ')
     await advance(CHECKPOINT_MS)
-    expect((await b.db.sessions.get(b.live()?.id ?? ''))?.state.prepNote).toBe('定例会議 予算')
+    expect((await b.db.sessions.get(b.live()?.id ?? ''))?.state.prepNote).toBe('')
   })
 
   it('a paused session comes back paused at any age (owner 2026-12-14); resume continues it without a gap', async () => {
@@ -10675,3 +10676,132 @@ it.each(['ダークにしてマイクもスマホに', '外観をダークにし
     expect(env.transport.calls).toHaveLength(0)
   },
 )
+
+it.each(['paused', 'restored', 'active'])('§94 next day %s must not send the preceding meeting', async (state) => {
+  const marker = '合成前日会議XYZ'
+  const a = setup({ deps: { sessionContext: () => marker } })
+  await startPhone(a)
+  a.transport.replies.push(cueJson('前日'))
+  await say(a, '何時ですか？')
+  expect(JSON.stringify(a.transport.calls)).toContain(marker)
+  await advance(CHECKPOINT_MS)
+  if (state !== 'active') await done(a.c.pause())
+  if (state === 'restored') await done(a.c.dispose())
+  vi.setSystemTime(T0 + 86400000)
+  const b = state === 'restored' ? setup({ db: a.db }) : a
+  if (state === 'restored') await done(b.c.init())
+  if (state !== 'active') await done(b.c.resume())
+  const before = b.transport.calls.length
+  b.transport.replies.push(cueJson('翌日'))
+  await say(b, '明日の天気はどうですか？')
+  const next = JSON.stringify(b.transport.calls.slice(before))
+  expect(next).toContain('明日の天気')
+  expect(next).not.toContain(marker)
+})
+
+it('§94 discards a meeting-derived answer arriving after midnight even when timers did not fire', async () => {
+  const marker = '合成前日会議XYZ'
+  const a = setup({ deps: { sessionContext: () => marker } })
+  await startPhone(a)
+  let release!: (v: string) => void
+  a.transport.replies.push(
+    new Promise<string>((r) => {
+      release = r
+    }),
+  )
+  await say(a, '何時ですか？')
+  expect(JSON.stringify(a.transport.calls)).toContain(marker)
+  vi.setSystemTime(T0 + 86400000)
+  release(cueJson('合成前日会議の復唱'))
+  await settle()
+  expect(a.live()?.cues).toBeDefined()
+  expect(JSON.stringify(a.live()?.cues)).not.toContain('合成前日会議の復唱')
+})
+
+it.each(['same', 'legacy', 'rollback'])('§94 restored meeting uses only a valid snapshot %s', async (kind) => {
+  const a = setup({ deps: { sessionContext: () => (kind === 'legacy' ? '' : '開始時の合成予定') } })
+  await startPhone(a)
+  await say(a, 'これから会議を始めます。')
+  await done(a.c.pause())
+  const id = a.live()!.id!
+  await done(a.c.dispose())
+  if (kind === 'legacy') await a.db.sessions.update(id, { 'state.prepNote': '過去の手入力メモ' })
+  vi.setSystemTime(T0 + (kind === 'rollback' ? -60000 : 60000))
+  const b = setup({ db: a.db, deps: { sessionContext: () => '別の合成予定' } })
+  await done(b.c.init())
+  await done(b.c.resume())
+  b.transport.replies.push(cueJson('回答'))
+  await say(b, '明日は何時ですか？')
+  const sent = JSON.stringify(b.transport.calls)
+  expect(sent).toContain('明日は何時')
+  expect(sent).not.toContain('別の合成予定')
+  expect(sent).not.toContain('過去の手入力メモ')
+  expect(sent.includes('開始時の合成予定')).toBe(kind === 'same')
+})
+it('§94 closes a displayed note and removes the snapshot at local midnight without input', async () => {
+  const now = new Date(2026, 11, 14, 23, 59, 58).getTime()
+  vi.setSystemTime(now)
+  const a = setup({ deps: { sessionContext: () => '合成予定メモ' } })
+  await startPhone(a)
+  a.fb.gesture(OsEventTypeList.SCROLL_TOP_EVENT)
+  await settle()
+  a.fb.list({ currentSelectItemName: '準備メモ' })
+  await settle()
+  expect(a.fb.lensText()).toContain('合成予定メモ')
+  expect(await a.db.meetings.count()).toBe(1)
+  const pages = a.fb.pages.length
+  await advance(2100)
+  expect(await a.db.meetings.count()).toBe(0)
+  expect(a.fb.pages.length).toBeGreaterThan(pages)
+  expect(a.live()).not.toBeNull()
+})
+it('§94 removes derived hints on disconnect while manual actions and speech survive', async () => {
+  let connection: string | undefined = 'first'
+  const a = setup({ deps: { sessionContext: () => '合成予定メモ', meetingGeneration: () => connection } })
+  await startPhone(a)
+  a.transport.replies.push(cueJson('合成由来の回答'))
+  await say(a, '何時ですか？')
+  expect(a.live()?.cues.map((c) => c.text)).toContain('合成由来の回答')
+  a.transport.replies.push('手動の要約')
+  a.fb.gesture(OsEventTypeList.SCROLL_TOP_EVENT)
+  await settle()
+  a.fb.list({ currentSelectItemName: '要約' })
+  await settle()
+  expect(a.live()?.cues.map((c) => c.text)).toContain('手動の要約')
+  connection = undefined
+  a.setSettings(a.settings())
+  await settle()
+  expect(a.live()?.cues.map((c) => c.text)).toEqual(['手動の要約'])
+  expect(await a.db.meetings.count()).toBe(0)
+  await advance(5000)
+  a.transport.replies.push(cueJson('通常の回答'))
+  await say(a, '明日の開催時刻は？')
+  expect(a.transport.calls.at(-1)?.user).not.toContain('合成予定メモ')
+  expect(a.live()?.cues.at(-1)?.text).toBe('通常の回答')
+  expect((await a.db.cues.toArray()).map((c) => c.text)).toContain('通常の回答')
+})
+it.each(['end', 'private', 'changed', 'failed'])('§94 bounds recovery data on %s', async (reason) => {
+  const a = setup({
+    deps: {
+      sessionContext: () => {
+        if (reason === 'failed') throw new Error()
+        return '合成の予定'
+      },
+    },
+  })
+  await startPhone(a, reason === 'private' ? 'nosave' : 'conversation')
+  await say(a, '会議の記録')
+  await settle()
+  if (reason === 'end') await done(a.c.end())
+  if (reason === 'changed') {
+    await done(a.c.pause())
+    await done(a.c.dispose())
+    const b = setup({ db: a.db, deps: { meetingGeneration: () => 'second' } })
+    await done(b.c.init())
+    await done(b.c.resume())
+    await say(b, '今日の予定ですか？')
+    expect(b.transport.calls[0]?.user).toContain('今日の予定')
+    expect(b.transport.calls[0]?.user).not.toContain('合成の予定')
+  }
+  expect(await a.db.meetings.count()).toBe(0)
+})

@@ -1314,3 +1314,19 @@ it.each(['chat', 'responses'] as const)(
     }
   },
 )
+it.each([
+  ['chat', 0],
+  ['chat', 1],
+  ['responses', 0],
+  ['responses', 1],
+] as const)('§94 %s checks meeting validity before dispatch after %i requests', async (apiStyle, allowed) => {
+  let valid = allowed > 0
+  const f = fakeFetch(() => {
+    valid = false
+    return json({ error: { message: 'Unsupported reasoning effort' } }, 400)
+  })
+  const t = createLlmTransport(() => settingsWith({ presetId: 'openai', apiStyle }), { fetch: f.fn })
+  const call = { ...cueCall, user: '合成の会議', rejectRedirects: true, meetingValid: () => valid }
+  await expect(t.complete(call, never())).rejects.toBeInstanceOf(LlmError)
+  expect(f.calls()).toBe(allowed)
+})
