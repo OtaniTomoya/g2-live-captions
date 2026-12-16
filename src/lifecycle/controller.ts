@@ -1022,22 +1022,24 @@ export class LifecycleController implements AppController {
     if (this.run?.phase !== 'live' || (status && status.severity !== 'info')) this.clearDraftNotice()
     const privacy = this.d.getSettings().privateMode && !saving && (!status || status.text === STATUS_TEXT.listening)
     this.lens.setStatus(
-      (!status || status.text === STATUS_TEXT.listening
-        ? this.phoneCapture
-          ? this.holdReason
-          : this.dictation
-            ? STATUS_TEXT.dictating
-            : this.draftNotice?.text
-        : undefined) ??
-        (this.run?.followup?.busy && this.run.phase === 'live' && (!status || status.text === STATUS_TEXT.listening)
-          ? status
-            ? STATUS_TEXT.draftListening
-            : STATUS_TEXT.draftBusy
-          : privacy
-            ? status
-              ? STATUS_TEXT.privateLive
-              : STATUS_TEXT.privateIdle
-            : (status?.text ?? (saving ? glassesRefusal(REFUSAL.micSaving) : null))),
+      this.run?.presentation && status?.text === STATUS_TEXT.sttGaveUp
+        ? STATUS_TEXT.scriptRetry
+        : ((!status || status.text === STATUS_TEXT.listening
+            ? this.phoneCapture
+              ? this.holdReason
+              : this.dictation
+                ? STATUS_TEXT.dictating
+                : this.draftNotice?.text
+            : undefined) ??
+            (this.run?.followup?.busy && this.run.phase === 'live' && (!status || status.text === STATUS_TEXT.listening)
+              ? status
+                ? STATUS_TEXT.draftListening
+                : STATUS_TEXT.draftBusy
+              : privacy
+                ? status
+                  ? STATUS_TEXT.privateLive
+                  : STATUS_TEXT.privateIdle
+                : (status?.text ?? (saving ? glassesRefusal(REFUSAL.micSaving) : null)))),
       blocked ? 'blocked' : limited ? 'limited' : null,
     )
     this.state = {
@@ -1678,8 +1680,15 @@ export class LifecycleController implements AppController {
     if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)
     if (run.presentation) {
       const before = this.runGen
-      await run.presentation.verify(this.d.db)
-      if (before !== this.runGen || this.run !== run) return
+      const signal = this.startSignal
+      try {
+        await this.waitForStart(signal, run.presentation.verify(this.d.db))
+      } catch {
+        if (signal.aborted || before !== this.runGen || this.run !== run) return
+        this.invalidateScript(run)
+        throw new Error(unavailable)
+      }
+      if (signal.aborted || before !== this.runGen || this.run !== run) return
       if (run.presentation.invalid || this.d.savingMic?.()) throw new Error(unavailable)
     }
     const use = startUse(run.mode, run.ai)
@@ -2010,7 +2019,7 @@ export class LifecycleController implements AppController {
         this.changed()
         return
       case 'final': {
-        if (run.phase === 'live') run.presentation?.hear(e.text, e.speaker, e.endMs)
+        if (run.phase === 'live') run.presentation?.hear(e.text, e.speaker, e.endMs, e.startMs)
         this.web.observe(e, true)
         run.transcript.addFinal(e.text, e.speaker, e.startMs, e.endMs, this.now())
         const speech =

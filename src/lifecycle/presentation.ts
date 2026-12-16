@@ -81,8 +81,8 @@ export class Presentation {
     this.peek = undefined
     this.cursor.interrupt()
   }
-  hear(text: string, speaker: string, at: number) {
-    if (!this.invalid) this.cursor.hear(text, speaker, at)
+  hear(text: string, speaker: string, at: number, start = at) {
+    if (!this.invalid) this.cursor.hear(text, speaker, at, start)
   }
   get state() {
     return {

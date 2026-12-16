@@ -89,6 +89,7 @@ export const STATUS_TEXT = {
   sttService: '▲ 音声認識サービス障害',
   sttQuota: '▲ 音声認識の利用上限',
   sttStartFailed: '▲ 音声認識を開始できません',
+  scriptRetry: '▲ 認識できず スマホで再試行',
   sttGaveUp: '▲ 認識できず 長押しで再試行',
   /** Paused session; the paused lens screen resumes by CLICK (SPEC §5.4, §5.8). */
   micOff: '■ マイク停止中 タップで再開',

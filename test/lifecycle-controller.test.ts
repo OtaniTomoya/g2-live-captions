@@ -11482,3 +11482,64 @@ it.each([false, true])(
     }
   },
 )
+
+it('§107 cancels resume on abnormal exit while verifying the script', async () => {
+  const e = setup()
+  const body = '明日の説明をします'
+  await e.db.script.put({ id: 'latest', revision: 'r', body })
+  const worker = await import('../src/worker-job')
+  const job = vi.spyOn(worker, 'workerJob').mockResolvedValue({ rows: [body], text: body, starts: [0] })
+  try {
+    await finish(e.c.startPresentation('r', new AbortController().signal))
+    await done(e.c.pause())
+    const count = e.stts.length
+    const resuming = e.c.resume()
+    e.fb.sys(OsEventTypeList.ABNORMAL_EXIT_EVENT)
+    await finish(resuming)
+    expect(e.stts).toHaveLength(count)
+    expect(e.live()?.phase).toBe('paused')
+  } finally {
+    job.mockRestore()
+  }
+})
+
+it('§107 directs recognition retry to the phone because long press ends the presentation', async () => {
+  const e = setup()
+  const body = '明日の説明をします'
+  await e.db.script.put({ id: 'latest', revision: 'r', body })
+  const worker = await import('../src/worker-job')
+  const job = vi.spyOn(worker, 'workerJob').mockResolvedValue({ rows: [body], text: body, starts: [0] })
+  try {
+    await finish(e.c.startPresentation('r', new AbortController().signal))
+    e.stt().status({ kind: 'gaveUp', reason: '音声認識に接続できません' })
+    await advance(150)
+    expect(e.live()?.statusLine).toContain('スマホで再試行')
+    expect(e.fb.texts.filter((t) => t.id === CONTAINER_ID.status).at(-1)?.content).toContain('スマホで再試行')
+    expect(e.live()?.canRetryStt).toBe(true)
+  } finally {
+    job.mockRestore()
+  }
+})
+it('§107 clears the script and disables resume after a failed verification on glasses', async () => {
+  const e = setup()
+  const body = '明日の説明をします'
+  await e.db.script.put({ id: 'latest', revision: 'r', body })
+  const worker = await import('../src/worker-job')
+  const job = vi.spyOn(worker, 'workerJob').mockResolvedValue({ rows: [body], text: body, starts: [0] })
+  try {
+    await finish(e.c.startPresentation('r', new AbortController().signal))
+    await done(e.c.pause())
+    await advance(300)
+    const fail = vi.spyOn(e.db.script, 'get').mockRejectedValueOnce(new DOMException('hidden', 'AbortError'))
+    e.fb.gesture(OsEventTypeList.CLICK_EVENT)
+    await advance(200)
+    await advance(200)
+    expect(fail).toHaveBeenCalled()
+    fail.mockRestore()
+    expect(e.live()?.presentation?.invalid).toBe(true)
+    expect(e.fb.texts.filter((t) => t.id === CONTAINER_ID.main).at(-1)?.content).toContain('台本を確認できません')
+    await expect(finish(e.c.resume())).rejects.toThrow('台本')
+  } finally {
+    job.mockRestore()
+  }
+})

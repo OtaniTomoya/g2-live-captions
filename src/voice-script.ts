@@ -56,9 +56,9 @@ export class ReadingPosition {
     this.position = this.script.starts[line]!
     this.anchored = true
   }
-  hear(text: string, speaker: string, at: number) {
+  hear(text: string, speaker: string, at: number, start = at) {
     if (at < this.last) return
-    if (speaker !== this.speaker || at - this.last > 2200) this.interrupt()
+    if (speaker !== this.speaker || start - this.last > 2200) this.interrupt()
     this.speaker = speaker
     this.last = at
     if (speaker === 'other') return

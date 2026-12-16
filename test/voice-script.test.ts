@@ -52,3 +52,9 @@ it('§107 rejects distant matches and resumes after realignment', () => {
   cursor.hear(line, 'unknown', 2)
   expect(cursor.line).toBe(cursor.script.rows.length - 1)
 })
+it('§107 measures silence before a long second fragment, not the duration of that fragment', () => {
+  const cursor = new ReadingPosition(indexScript('年度末に報告します。\n次の予定です。'))
+  cursor.hear('年度末に', 'self', 1000, 0)
+  cursor.hear('報告します', 'self', 3500, 1000)
+  expect(cursor.line).toBe(1)
+})
