@@ -6662,6 +6662,26 @@ describe('idle tools', () => {
     expect(main(a)).not.toContain('更新後')
     clock.mockRestore()
   })
+  it.each(['refused', 'abnormal'])('§97 resumes the agenda after %s exit', async (reason) => {
+    const resumeAgenda = vi.fn()
+    const a = setup({
+      deps: { resumeAgenda },
+      settings: configured({ lensHintSeen: true, hub: { ...configured().hub, style: 'cards' } }),
+    })
+    await advance(100)
+    resumeAgenda.mockClear()
+    if (reason === 'refused') {
+      vi.spyOn(a.fb.bridge, 'shutDownPageContainer').mockResolvedValueOnce(false)
+      a.fb.gesture(back)
+    } else {
+      a.fb.sys(OsEventTypeList.ABNORMAL_EXIT_EVENT)
+      await advance(100)
+      expect(resumeAgenda).not.toHaveBeenCalled()
+      a.fb.sys(OsEventTypeList.FOREGROUND_ENTER_EVENT)
+    }
+    await advance(100)
+    expect(resumeAgenda).toHaveBeenCalledOnce()
+  })
   it.each(['false', 'throw'])('resumes the tools after refused exit (%s)', async (failure) => {
     const a = make()
     await advance(100)
@@ -10994,4 +11014,13 @@ it('§94 waits for each page of a promoted summary before another click', async 
   click()
   await settle()
   expect(shown()).not.toContain('結論')
+})
+it('§97 excludes a stored key in meeting context from automatic hints and recovery', async () => {
+  const a = setup({ deps: { sessionContext: () => '合成会議 ' + FAKE_STT_KEY } })
+  await startPhone(a)
+  a.transport.replies.push(cueJson('合成回答'))
+  await say(a, '会議は何時からですか？')
+  expect(a.transport.calls.length).toBeGreaterThan(0)
+  expect(JSON.stringify(a.transport.calls.map((c) => c.user))).not.toContain(FAKE_STT_KEY)
+  expect(await a.db.meetings.count()).toBe(0)
 })

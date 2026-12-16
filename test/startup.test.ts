@@ -3,11 +3,12 @@ import 'fake-indexeddb/auto'
 import { EvenAppBridge, EvenAppMethod, OsEventTypeList } from '@evenrealities/even_hub_sdk'
 import { render } from 'preact'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { SETTINGS_STORAGE_KEY } from '../src/config'
-import { AppDB } from '../src/db'
+import { newResetId, SETTINGS_STORAGE_KEY } from '../src/config'
+import { AppDB, localDay } from '../src/db'
 import { BridgeHost } from '../src/host'
 import { LifecycleController } from '../src/lifecycle/controller'
 import { boot, bridgeKeyValueStore } from '../src/main'
+import { CALENDAR_WORKERS } from '../src/providers'
 import { STATUS_TEXT } from '../src/status'
 import type { AppDeps } from '../src/ui/app'
 import { AppStore, finishDeletion } from '../src/ui/store'
@@ -937,3 +938,65 @@ it('keeps automatic work alive when hidden, suspending only on pagehide', async 
     visibility.mockRestore()
   }
 })
+
+it.each(['same', 'changed', 'removed', 'wrongWorker', 'zone', 'previousDay'])(
+  '§97 boot validates the original paired meeting %s',
+  async (kind) => {
+    const { bridge } = fixture()
+    const origin = 'https://calendar.invalid'
+    const now = Date.now() - (kind === 'previousDay' ? 86400000 : 0)
+    const generation = newResetId()
+    vi.stubGlobal('origin', 'https://app.invalid')
+    const workers = CALENDAR_WORKERS as Set<string>
+    workers.add(kind === 'wrongWorker' ? 'https://replacement.invalid' : origin)
+    const calendar =
+      kind === 'removed'
+        ? null
+        : {
+            origin,
+            generation: kind === 'changed' ? newResetId() : generation,
+            envelope: 'a'.repeat(16) + '.' + 'b'.repeat(32),
+          }
+    bridge.callEvenApp.mockResolvedValue(JSON.stringify({ calendar }))
+    const db = new AppDB()
+    await db.sessions.add({
+      id: 'previous',
+      modeId: 'conversation',
+      modeName: '会話',
+      startedAt: now,
+      endedAt: null,
+      lastActiveAt: now,
+      state: {
+        cueState: 'on',
+        cuePausedUntil: null,
+        summary: '',
+        summarizedThrough: 0,
+        recordingDesired: false,
+        lastRecapAt: null,
+        prepNote: '',
+      },
+      gaps: [],
+      llmCalls: 0,
+      costUsd: 0,
+    })
+
+    await db.meetings.put({
+      sessionId: 'previous',
+      startedAt: now,
+      generation,
+      day: localDay(now),
+      zone: kind === 'zone' ? 'wrong' : Intl.DateTimeFormat().resolvedOptions().timeZone,
+      text: '合成の会議',
+    })
+    db.close()
+    try {
+      await boot(root)
+      expect(data().store.get().settings.calendar).toEqual(calendar)
+      expect(data().controller.getState().live?.id).toBe('previous')
+      expect(await data().store.db.meetings.count()).toBe(kind === 'same' ? 1 : 0)
+    } finally {
+      workers.delete(origin)
+      workers.delete('https://replacement.invalid')
+    }
+  },
+)

@@ -152,6 +152,11 @@ describe('Actions menu (row Actions menu)', () => {
       'セッション終了',
     ])
   })
+  it('§97 only offers a readable prep note', () => {
+    for (const note of ['https://example.invalid/a', '** **'])
+      expect(actionsMenu(conv, note).map(actionItemText)).not.toContain('準備メモ')
+    expect(actionsMenu(conv, '会議 https://example.invalid/a').map(actionItemText)).toContain('準備メモ')
+  })
   it('uses the saved quick-action label for both the display and name-only taps, including prompt-only edits', () => {
     const mode = newCustomMode('custom', 4)
     const menu = (patch: Partial<QuickAction>) => {

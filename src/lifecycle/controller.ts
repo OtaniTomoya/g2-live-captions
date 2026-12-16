@@ -64,6 +64,7 @@ import { containerRef, recorderLayout } from '../glasses/layout'
 import { GlassesRenderer, type LensBridge } from '../glasses/renderer'
 import { actionsMenu, type Effect } from '../glasses/screen'
 import { HUB, READER } from '../glasses/strings'
+import { prepareCueText, unsafeTranscript } from '../glasses/text'
 import type { Passage } from '../history'
 import { answerHistory, type HistoryAnswer, type HistoryStage } from '../history-answer'
 import { askLibrary, type LibraryReply, type LibraryRequest } from '../library-call'
@@ -167,6 +168,7 @@ export interface LifecycleDeps {
   /** After a finalization reached Dexie (session list refresh for glasses / system exits). */
   readonly onFinalized?: () => void
   /** §94 source and opaque connection generation. No generation means disconnected. */
+  readonly resumeAgenda?: () => void
   readonly meetingGeneration?: () => string | undefined
   readonly sessionContext?: (mode: Mode) => string
   /** Full build (SPEC §17): 翻訳 is the last glasses Start entry; exclusive use with translation. */
@@ -259,6 +261,7 @@ interface Run {
   readonly mode: Mode
   meeting: Meeting | undefined
   meetingCheckedAt: number
+  meetingSettings?: Settings
   promotedCue?: string
   readonly startedAt: number
   readonly persisted: boolean
@@ -893,12 +896,22 @@ export class LifecycleController implements AppController {
     clearTimeout(this.meetingTimer)
     this.meetingTimer = undefined
   }
+  recheckMeeting() {
+    if (this.expireMeeting()) this.changed()
+  }
   private expireMeeting(): boolean {
     const run = this.run
     const meeting = run?.meeting
     if (!meeting || !run) return false
     const now = this.now()
-    if (now >= run.meetingCheckedAt && currentMeeting(meeting, now, this.generation)) {
+    const settings = this.d.getSettings()
+    if (
+      now >= run.meetingCheckedAt &&
+      currentMeeting(meeting, now, this.generation) &&
+      (run.meetingSettings === settings ||
+        (!unsafeTranscript(meeting.text, settings) && !unsafeTranscript(prepareCueText(meeting.text), settings)))
+    ) {
+      run.meetingSettings = settings
       run.meetingCheckedAt = now
       if (this.meetingTimer === undefined) {
         const midnight = new Date(now)
@@ -913,6 +926,7 @@ export class LifecycleController implements AppController {
       }
       return false
     }
+    delete run.meetingSettings
     run.meeting = undefined
     this.clearMeetingTimer()
     if (run.persisted) void discardMeeting(this.d.db, run.id)
@@ -1220,6 +1234,7 @@ export class LifecycleController implements AppController {
     if (lensForeground) this.hubBackground = false
     if (this.hubSuspended === 'request' || (!lensForeground && this.hubSuspended === 'prompt')) return this.resumeJobs()
     if (restore && !this.disposed) {
+      this.d.resumeAgenda?.()
       this.hubSuspended = null
       this.lens.render()
     }

@@ -2243,3 +2243,28 @@ it('§93 keeps meeting-derived replies and triggers out of storage and later pro
   expect(t.calls[1]?.call.user).toContain('どこですか？')
   expect(t.calls[1]?.call.user).not.toContain('参加者の復唱')
 })
+it.each(['action', 'summary', 'next', 'expired'])(
+  '§97 meeting content and its echoed trigger stay isolated in %s',
+  async (kind) => {
+    const marker = '合成予定専用'
+    startEngine({ sessionContext: marker })
+    t.replies.push(cueJson('answer', '合成返答本文', '合成応答契機'))
+    await utter('何時ですか？')
+    expect(t.calls[0]?.call.user).toContain(marker)
+    expect(of('cue')[0]?.cue).toMatchObject({ text: '合成返答本文', trigger: '合成応答契機' })
+    await advance(5000)
+    if (kind === 'expired') engine.expireMeeting()
+    if (kind === 'action' || kind === 'summary') {
+      t.replies.push('通常回答')
+      if (kind === 'action') await engine.runAction({ label: '回答', prompt: '例' })
+      else await engine.runSummary()
+    } else await utter('何曜日ですか？')
+    await settle()
+    expect(t.calls).toHaveLength(2)
+    const sent = JSON.stringify(t.calls[1]?.call)
+    expect(sent).not.toMatch(/合成返答本文|合成応答契機/)
+    expect(sent.includes(marker)).toBe(kind === 'next')
+    for (const table of db.tables)
+      expect(JSON.stringify(await table.toArray())).not.toMatch(/合成予定専用|合成返答本文|合成応答契機/)
+  },
+)

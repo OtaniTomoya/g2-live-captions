@@ -214,7 +214,7 @@ it('rejects renewal queued behind a replacement and keeps the new connection', a
   })
   const write = h.store.update((s) => ({ ...s, calendar: updated }))
   send.mockResolvedValueOnce(response(token))
-  const queued = vi.spyOn(h.env.store, 'update')
+  const queued = vi.spyOn(h.env.store, 'rotateCalendar')
   const pending = expect(calendarClient(h.env.store).token()).rejects.toThrow()
   await vi.waitFor(() => expect(queued).toHaveBeenCalled())
   gate.resolve(true)

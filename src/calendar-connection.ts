@@ -1,6 +1,6 @@
 import { calculatePKCECodeChallenge, generateRandomCodeVerifier } from 'oauth4webapi'
 import { z } from 'zod'
-import { CALENDAR_SCOPE } from './calendar'
+import { CALENDAR_SCOPE, containsAccess } from './calendar'
 import { calendarEnvelope, newResetId, type Settings } from './config'
 import { abortable } from './llm/client'
 import { calendarOrigin } from './providers'
@@ -91,6 +91,9 @@ export class CalendarConnection {
   private refreshing: Promise<void> | undefined
   private lifetime = new AbortController()
   constructor(private store: Store) {}
+  get signal() {
+    return this.lifetime.signal
+  }
   private active() {
     return this.store.active() && !this.lifetime.signal.aborted
   }
@@ -160,31 +163,43 @@ export class CalendarConnection {
     const record = { origin, generation: previous?.generation ?? newResetId(), envelope: token.envelope }
     const fresh = () => valid(started, token.expiresIn * 1000)
     const current = () => this.active() && !active.aborted && origin === availableCalendar()
-    await this.store.update((s) => {
-      if ((pair && (this.pending !== pair || !currentPair(pair))) || !current() || s.calendar !== previous)
-        throw new Error()
-      committing?.()
-      return { ...s, calendar: record }
-    })
+    if (previous) await this.store.rotateCalendar(previous, record, current)
+    else
+      await this.store.update((s) => {
+        if ((pair && (this.pending !== pair || !currentPair(pair))) || !current() || s.calendar !== previous)
+          throw new Error()
+        committing?.()
+        return { ...s, calendar: record }
+      })
     if (!current() || this.store.get().settings.calendar !== record) throw new Error()
     if (fresh()) this.access = { record, value: token.access, fresh }
   }
   private cached(record: Connection) {
     if (this.access?.record === record && this.access.fresh()) return this.access.value
   }
-  async token() {
+  async settleRenewal() {
+    // The old caller may have stopped after a native write became irrevocable.
+    // Only the next caller's own storage check can establish which record is usable.
+    await this.refreshing?.catch(() => {})
+  }
+  validAccess(token: string) {
+    const record = this.store.get().settings.calendar
+    return !!record && this.active() && this.cached(record) === token
+  }
+  containsAccess(value: string) {
+    return !!this.access && containsAccess(value, this.access.value)
+  }
+  rejectAccess() {
+    this.access = undefined
+  }
+  async token(signal = this.lifetime.signal) {
     this.check()
     const record = this.store.get().settings.calendar
     if (!record || record.origin !== availableCalendar()) throw new Error()
     const value = this.cached(record)
     if (value) return value
     this.access = undefined
-    this.refreshing ??= this.exchange(
-      record.origin,
-      record,
-      { envelope: record.envelope },
-      this.lifetime.signal,
-    ).finally(() => {
+    this.refreshing ??= this.exchange(record.origin, record, { envelope: record.envelope }, signal).finally(() => {
       this.refreshing = undefined
     })
     await this.refreshing
@@ -195,7 +210,9 @@ export class CalendarConnection {
     if (!renewed) throw new Error()
     return renewed
   }
+  readonly stopping = new EventTarget()
   stop() {
+    this.stopping.dispatchEvent(new Event('stop'))
     this.lifetime.abort()
     this.access = undefined
     this.cancel()
