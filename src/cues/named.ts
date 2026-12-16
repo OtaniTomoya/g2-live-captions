@@ -4,13 +4,13 @@ import { webAnswerText } from '../glasses/text'
 import { abortable, LlmError } from '../llm/client'
 import { searchOnce } from '../search'
 import type { CueEngineDeps } from './engine'
-import { article, type PortraitRequest } from './portrait'
+import { article, nameSeparators, type PortraitRequest } from './portrait'
 import { CUE_TEXT_MAX, languageName, type ParsedCue } from './prompts'
 import { phoneNumber, type Sources, safeQuery, unchecked, type WebSpeech } from './web-answer'
 
 type Window = NonNullable<ReturnType<WebSpeech['candidates']>>
 const normalize = (s: string) => s.normalize('NFKC').replace(/\s+/gu, ' ').trim()
-const key = (s: string) => normalize(s).toLowerCase().replaceAll(' ', '')
+const key = (s: string) => nameSeparators(normalize(s)).toLowerCase().replaceAll(' ', '')
 let segmenter: Intl.Segmenter | undefined
 function literal(line: string, name: string) {
   if (typeof Intl.Segmenter !== 'function') return false
@@ -47,7 +47,7 @@ export function eligibleName(c: ParsedCue, w: Window, now: number) {
       !a ||
       !b ||
       a === b ||
-      ![a + b, b + a, a + ' ' + b, b + ' ' + a].includes(q) ||
+      ![a + b, b + a, a + ' ' + b, b + ' ' + a].some((full) => nameSeparators(full) === nameSeparators(q)) ||
       !literal(q, a) ||
       !literal(q, b)
     )

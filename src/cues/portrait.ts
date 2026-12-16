@@ -26,10 +26,10 @@ export interface Portrait {
   credit: Credit
 }
 
+export const nameSeparators = (s: string) =>
+  s.replace(/([\p{Script=Katakana}ー])・(?=[\p{Script=Katakana}ー])/gu, '$1 ')
 const key = (s: string) =>
-  s
-    .normalize('NFKC')
-    .replace(/([\p{Script=Katakana}ー])・(?=[\p{Script=Katakana}ー])/gu, '$1 ')
+  nameSeparators(s.normalize('NFKC'))
     .replace(/[\s_]+/gu, ' ')
     .trim()
     .replace(

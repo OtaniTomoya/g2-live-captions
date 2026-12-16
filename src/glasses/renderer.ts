@@ -326,6 +326,7 @@ export class GlassesRenderer {
   }
 
   private async runPage(): Promise<void> {
+    let failedPortrait: Bitmap | undefined
     do {
       this.pageDirty = false
       let frame = this.desired
@@ -367,6 +368,7 @@ export class GlassesRenderer {
         continue
       }
       if (ok) {
+        failedPortrait = undefined
         // Invalidated while sending: the page may have been replaced again, so send it once more.
         this.shownKey = epoch === this.epoch ? frame.layout.key : null
         this.pageFailures = 0
@@ -411,7 +413,9 @@ export class GlassesRenderer {
       } else {
         this.pageFailures++
         this.shownKey = null
-        if (this.pageFailures >= 2 && frame.images.portrait) this.o.onPortraitFailure?.(frame.images.portrait)
+        if (frame.images.portrait && failedPortrait === frame.images.portrait)
+          this.o.onPortraitFailure?.(frame.images.portrait)
+        failedPortrait = frame.images.portrait
         if (this.pageFailures >= 2 && !this.pageFailedReported) {
           this.pageFailedReported = true
           this.failed('page')

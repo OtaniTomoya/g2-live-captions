@@ -543,3 +543,33 @@ it('reports a failed replacement portrait even if the previous failure arrived t
     renderer.dispose()
   }
 })
+
+it('gives a new portrait its own page retry after an unrelated rebuild failure', async () => {
+  const { bridge, calls } = fakeBridge({ rebuildOk: [false, false, true] })
+  const fallback = vi.fn()
+  const renderer = new GlassesRenderer(bridge, { onPortraitFailure: fallback })
+  try {
+    renderer.show(session('先'))
+    await vi.advanceTimersByTimeAsync(600)
+    renderer.show({ layout: pausedLayout(), text: { main: '一時停止' }, images: {} })
+    await vi.advanceTimersByTimeAsync(1)
+    expect(calls.at(-1)?.t).toBe('rebuild')
+    renderer.show({
+      layout: sessionLayout({
+        cueWidth: 'wide',
+        bodyLines: 3,
+        statusWidth: 'wide',
+        strip: true,
+        captionWidth: 'wide',
+        portraitId: 'next',
+      }),
+      images: { portrait: { w: 80, h: 100, px: new Uint8Array(8000) } },
+      text: { cue: '説明' },
+    })
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(fallback).not.toHaveBeenCalled()
+    expect(calls.some((c) => c.t === 'image' && c.p.containerID === CONTAINER_ID.portrait)).toBe(true)
+  } finally {
+    renderer.dispose()
+  }
+})

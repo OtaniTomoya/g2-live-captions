@@ -1571,18 +1571,22 @@ describe('web answer boundaries', () => {
     expect(of('cue').at(-1)?.cue.label).toContain('未確認')
     expect((await db.usage.get(localDay(T0)))?.autoSearchCalls).toBe(5)
   })
-  it.each(['participant', 'surname', 'late', 'excluded', 'cap', 'timeout', 'ambiguous', 'intro', 'auth'])(
+  it.each(['participant', 'katakana', 'surname', 'late', 'excluded', 'cap', 'timeout', 'ambiguous', 'intro', 'auth'])(
     'handles name lookup %s without guessing',
     async (reason) => {
       const s = web.snapshot(T0)!.settings
       web.configure(s, T0, true)
       startEngine({ mode: mode('conversation', { namedLookup: true }) })
-      if (reason === 'participant' || reason === 'surname')
+      const kana = reason === 'katakana'
+      if (reason === 'participant' || reason === 'surname' || kana)
         await db.sessions.update('s1', {
-          participants: [{ id: crypto.randomUUID(), name: reason === 'surname' ? '山田' : '山田 太郎' }],
+          participants: [
+            { id: crypto.randomUUID(), name: kana ? 'ジェーン スミス' : reason === 'surname' ? '山田' : '山田 太郎' },
+          ],
         })
       if (reason === 'cap') caps.sessionCalls = 1
-      const text = '山田太郎さんの新しい本についてお知らせがあります。'
+      const trigger = kana ? 'ジェーン・スミス' : '山田太郎'
+      const text = trigger + 'さんの新しい本についてお知らせがあります。'
       const observe = () =>
         web.observe({ searchEpoch: web.epoch, text, startMs: Date.now(), endMs: Date.now(), speaker: 'other' }, true)
       observe()
@@ -1611,9 +1615,9 @@ describe('web answer boundaries', () => {
         JSON.stringify({
           cue: {
             type: 'named',
-            trigger: '山田太郎',
+            trigger,
             text: '話題の著者',
-            lookup: { kind: 'person', first: '太郎', last: '山田' },
+            lookup: { kind: 'person', first: kana ? 'ジェーン' : '太郎', last: kana ? 'スミス' : '山田' },
           },
         }),
       )
