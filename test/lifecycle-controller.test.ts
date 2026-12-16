@@ -11024,3 +11024,63 @@ it('§97 excludes a stored key in meeting context from automatic hints and recov
   expect(JSON.stringify(a.transport.calls.map((c) => c.user))).not.toContain(FAKE_STT_KEY)
   expect(await a.db.meetings.count()).toBe(0)
 })
+
+describe('§100 idle notices', () => {
+  const make = () =>
+    setup({
+      settings: configured({
+        lensHintSeen: true,
+        hub: { ...configured().hub, style: 'cards', briefs: true, tools: ['captions', 'tasks'] },
+      }),
+    })
+  const main = (a: Env) => a.fb.texts.filter((t) => t.id === CONTAINER_ID.main).at(-1)?.content
+  const tap = OsEventTypeList.CLICK_EVENT
+  beforeEach(() => {
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => Date.now() - T0)
+    return () => {
+      clock.mockRestore()
+    }
+  })
+  it('consumes dismissal and repeated taps before opening audio', async () => {
+    const a = make()
+    await settle()
+    await advance(1000)
+    expect(main(a)).toContain('タップで閉じる')
+    a.fb.gesture(tap)
+    await advance(300)
+    expect(main(a)).not.toContain('タップで閉じる')
+    a.fb.gesture(tap)
+    await advance(800)
+    expect(a.fb.audio).toHaveLength(0)
+    a.fb.gesture(tap)
+    await advance(1000)
+    expect(lastAudio(a)?.open).toBe(true)
+  })
+  it('does not let a private mode transition turn dismissal into capture', async () => {
+    const a = make()
+    await settle()
+    await advance(1000)
+    expect(main(a)).toContain('タップで閉じる')
+    a.setSettings({ ...a.settings(), privateMode: true })
+    await advance(200)
+    expect(main(a)).not.toContain('タップで閉じる')
+    a.fb.gesture(tap)
+    await advance(900)
+    expect(a.fb.audio).toHaveLength(0)
+  })
+  it('offers preparation only after an eligible save, and withdraws after deletion', async () => {
+    const a = make()
+    await startPhone(a)
+    await say(a, '確認事項があります。')
+    const id = a.live()!.id
+    await done(a.c.end())
+    await settle(30)
+    await advance(1000)
+    expect(main(a)).toContain('下書き作成')
+    await done(a.db.sessions.delete(id))
+    await settle(30)
+    await advance(1000)
+    expect(main(a)).not.toContain('下書き作成')
+    expect(a.transport.calls).toHaveLength(0)
+  })
+})

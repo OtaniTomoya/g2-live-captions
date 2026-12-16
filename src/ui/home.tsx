@@ -12,6 +12,7 @@ import {
   isCaptionsOnly,
 } from '../modes'
 import { REFUSAL } from '../status'
+import { MeetingBrief } from './agenda'
 import { canRetryClose, evChecked, evValue, MicCloseCard, Page, StorageWarning, useLocalZone, WarnCard } from './common'
 import type { LiveSession } from './controller'
 import { FirstDay } from './discovery'
@@ -532,6 +533,7 @@ export function HomePage() {
           </ion-label>
         </ion-item>
       </ion-list>
+      {!busy && env.agenda && <MeetingBrief agenda={env.agenda} />}
       {!busy && <HomeBrief key={today} today={today} />}
       <ion-list inset={true}>
         {!busy && (

@@ -62,7 +62,7 @@ export function HubSettings() {
           </ion-select>
         </ion-item>
         {h.style !== 'modes' &&
-          (['blank', 'hour12', 'dayFirst'] as const).map((field) =>
+          (['blank', 'hour12', 'dayFirst', 'briefs'] as const).map((field) =>
             field !== 'blank' && h.style === 'plain' ? null : (
               <ion-item key={field}>
                 <ion-toggle
@@ -75,7 +75,13 @@ export function HubSettings() {
                     void change({ [field]: value })
                   }}
                 >
-                  {field === 'blank' ? '一覧で30秒後に消灯' : field === 'hour12' ? '12時間表示' : '日・月の順に表示'}
+                  {field === 'briefs'
+                    ? '今日・会議前・会話後の案内'
+                    : field === 'blank'
+                      ? '一覧で30秒後に消灯'
+                      : field === 'hour12'
+                        ? '12時間表示'
+                        : '日・月の順に表示'}
                 </ion-toggle>
               </ion-item>
             ),
@@ -93,6 +99,11 @@ export function HubSettings() {
             字幕の幅」のように「使い方」で始めると、音声認識後に端末内で操作手順を表示します。その他の質問は確認後にタップするとクイック操作用AIに質問を送ります。どちらも料金がかかる場合があります。使い方の質問を除き、プライベートモード以外では、確認の最後で下にスワイプすると端末の記憶を更新できます。
           </Hint>
           <Hint>上下で選び、タップで開きます。消灯後の最初の操作では表示だけが戻ります。</Hint>
+          {h.briefs && h.style !== 'plain' && (
+            <Hint>
+              案内が出ている間はタップで閉じます。上下で閉じて移動できます。「予定」を表示すると会議の10分前から件名がグラスに出ます。プライベートモードでは案内を出しません。
+            </Hint>
+          )}
           <ion-list inset={true}>
             <ion-list-header>
               <ion-label>ツールと順番</ion-label>

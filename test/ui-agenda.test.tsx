@@ -819,3 +819,107 @@ it('releases Home task and calendar subscriptions after dismissal', async () => 
   expect(reads).not.toHaveBeenCalled()
   expect(off).toHaveBeenCalled()
 })
+
+it.each([10, 180])('publishes at the %i minute threshold across New Year', async (minutes) => {
+  const start = +new Date(2027, 0, 1, 0, 5)
+  now = start - minutes * 60000 - 12345
+  const meeting = {
+    ...event,
+    start: { dateTime: new Date(start).toISOString() },
+    end: { dateTime: new Date(start + 600000).toISOString() },
+  }
+  send.mockResolvedValueOnce(response(token)).mockResolvedValueOnce(response({ items: [meeting] }))
+  await open()
+  expect(agenda.snapshot().phase).toBe('ready')
+  expect(agenda.snapshot().events[0]?.start).toBe(start)
+  expect(send).toHaveBeenCalledTimes(2)
+  const spy = vi.spyOn(globalThis, 'setTimeout')
+  wake()
+  const delays = spy.mock.calls.map((c) => c[1])
+  expect(delays).toContain(12345)
+})
+it('§100 separates a timed meeting from all-day recording context and drops it on disconnect', async () => {
+  const allDay = { summary: '休日', start: { date: '2026-12-31' }, end: { date: '2027-01-01' } }
+  const overlap = { ...event, summary: '同時刻の予定', start: { dateTime: new Date(base + 660000).toISOString() } }
+  send.mockResolvedValueOnce(response(token)).mockResolvedValueOnce(response({ items: [allDay, event, overlap] }))
+  await open()
+  expect(agenda.context()).toBe('休日')
+  const brief = () => $('[data-testid=meeting-brief]').textContent
+  expect(brief()).toContain('企画会議')
+  expect(brief()).toContain('会議室')
+  expect(brief()).toContain('時間が重なる予定 1件')
+  expect(brief()).not.toMatch(/参加者例|非表示の説明/)
+  now += 600000
+  wake()
+  await settle()
+  expect(brief()).toContain('同時刻の予定')
+  h.env.nav.selectTab('home')
+  await settle()
+  expect(brief()).toContain('同時刻の予定')
+  await h.store.update((s) => ({ ...s, calendar: null }))
+  await settle()
+  expect(top().querySelector('[data-testid=meeting-brief]')).toBeNull()
+  expect(send).toHaveBeenCalledTimes(2)
+})
+it('§100 shows a phone meeting at exactly three hours and removes it at start', async () => {
+  const start = base + 10800001
+  send
+    .mockResolvedValueOnce(response(token))
+    .mockResolvedValueOnce(
+      response({
+        items: [
+          {
+            ...event,
+            start: { dateTime: new Date(start).toISOString() },
+            end: { dateTime: new Date(start + 600000).toISOString() },
+          },
+        ],
+      }),
+    )
+  await open()
+  const brief = () => top().querySelector('[data-testid=meeting-brief]')
+  expect(brief()).toBeNull()
+  now++
+  wake()
+  await settle()
+  expect(brief()?.textContent).toContain('企画会議')
+  now = start
+  wake()
+  await settle()
+  expect(brief()).toBeNull()
+})
+it.each(['text', 'cards'] as const)(
+  '§100 protects selection, notice and status in %s with long titles',
+  async (style) => {
+    send
+      .mockResolvedValueOnce(response(token))
+      .mockResolvedValueOnce(response({ items: [{ ...event, summary: '会議'.repeat(200) }] }))
+    now--
+    await open()
+    const { hub } = tools(style)
+    const opts = { ...h.store.get().settings.hub, style, briefs: true }
+    const show = () =>
+      hub.frame(
+        { layout: startLayout(), images: {}, text: { main: '会話\n名前を自動検索 Wikimedia写真', status: '保存失敗' } },
+        opts,
+      )
+    try {
+      expect(show().text.trigger).not.toContain('会議まで')
+      now++
+      const f = show()
+      expect(f.text.trigger).toBe('会議まで10分')
+      expect(f.text.main).toContain('タップで閉じる')
+      expect(f.text.main).toContain('名前を自動検索 Wikimedia写真')
+      expect(f.text.main).toContain('● 会話を選ぶ')
+      expect(f.text.status).toBe('保存失敗')
+      expect(f.text.main?.split('\n').length).toBeLessThanOrEqual(7)
+      expect(hub.input({ kind: 'click' })).toBe('handled')
+      expect(show().text.trigger).toBe('今日の概要')
+      expect(hub.input({ kind: 'scrollUp' })).toBe('handled')
+      expect(show().text.main).toContain('● 予定')
+      expect(show().text.main).not.toContain('タップで閉じる')
+    } finally {
+      hub.leave()
+    }
+  },
+)

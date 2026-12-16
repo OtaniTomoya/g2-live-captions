@@ -15,7 +15,7 @@ import {
   type TaskRow,
   taskFields,
 } from '../tasks'
-import { TodayAgenda } from './agenda'
+import { MeetingBrief, TodayAgenda } from './agenda'
 import { evChecked, evValue, Hint, Page, WarnCard } from './common'
 import { DailyBrief } from './daily'
 import { EditorVoice } from './dictation'
@@ -479,6 +479,7 @@ export function TasksPage({ root = false }: { root?: boolean } = {}) {
       ) : (
         <>
           {root && <DailyBrief key={today} today={today} items={items} />}
+          {root && agenda && <MeetingBrief agenda={agenda} />}
           {root && agenda && <TodayAgenda agenda={agenda} />}
           <ion-list inset={true}>
             <ion-item button={true} detail={false} data-testid="add-task" onClick={() => edit('new')}>

@@ -19,6 +19,13 @@ type Phase = 'off' | 'loading' | 'ready' | 'renewal' | 'permission' | 'network' 
 export type Snapshot = { phase: Phase; events: readonly CalendarEvent[]; now: number }
 const empty: Snapshot = { phase: 'off', events: [], now: 0 }
 
+export const phoneLead = 180 * 60000
+export const lensLead = 10 * 60000
+export function upcoming(snapshot: Snapshot, now: number, lead: number) {
+  if (snapshot.phase === 'ready')
+    return snapshot.events.find((e) => !e.allDay && e.start > now && e.start - now <= lead)
+}
+
 // §97. One source shared by Today and the synchronous recording-start path.
 export class Agenda {
   private env?: Env | undefined
@@ -149,10 +156,12 @@ export class Agenda {
     clearTimeout(this.timer)
     const now = Date.now()
     const events = this.state.events
-    const boundary = events.reduce(
-      (end, e) => Math.min(end, e.start > now ? e.start : Infinity, e.end > now ? e.end : Infinity),
-      nextMidnight(now),
-    )
+    const boundary = events.reduce((end, e) => {
+      const next = Math.min(end, e.start > now ? e.start : Infinity, e.end > now ? e.end : Infinity)
+      if (e.allDay) return next
+      const lead = e.start - now
+      return Math.min(next, lead > phoneLead ? e.start - phoneLead : lead > lensLead ? e.start - lensLead : Infinity)
+    }, nextMidnight(now))
     this.timer = setTimeout(
       () => {
         if (this.match(Date.now())) {
