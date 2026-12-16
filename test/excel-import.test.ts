@@ -99,10 +99,10 @@ it('reads only referenced shared string runs and excludes pronunciation guides',
       '</Types>',
       `<Override PartName="/xl/sharedStrings.xml" ContentType="${types}sharedStrings+xml"/></Types>`,
     ),
-    'xl/sharedStrings.xml': `<sst xmlns="${ns}"><si><t>未使用</t></si><si><r><t>青葉</t></r><r><t>駅</t></r><rPh sb="0" eb="2"><t>アオバ</t></rPh></si></sst>`,
+    'xl/sharedStrings.xml': `<sst xmlns="${ns}"><si><t>未使用</t></si><si><r><t>青葉</t></r><r><t>駅_x00</t></r><r><t>41_</t></r><rPh sb="0" eb="2"><t>アオバ</t></rPh></si></sst>`,
   }
   const body = await excelText(workbook({ ...extra, [first]: xml }))
-  expect(body).toContain('青葉駅')
+  expect(body).toContain('青葉駅_x0041_')
   expect(body).not.toMatch(/未使用|アオバ/)
   await expect(excelText(workbook({ ...extra, [first]: xml.replace('<v>1</v>', '<v>2</v>') }))).rejects.toThrow()
 })
@@ -114,7 +114,7 @@ it('excludes cells with explicit blank number formats', async () => {
         '</Relationships>',
         `<Relationship Id="rId3" Type="${rel}/styles" Target="styles.xml"/></Relationships>`,
       ),
-      'xl/styles.xml': `<styleSheet xmlns="${ns}"><numFmts><numFmt numFmtId="164" formatCode=";;;"/></numFmts><cellXfs><xf numFmtId="0"/><xf numFmtId="0164"/></cellXfs></styleSheet>`,
+      'xl/styles.xml': `<styleSheet xmlns="${ns}"><numFmts><numFmt numFmtId="164" formatCode="_x003B__x003B__x003B_"/></numFmts><cellXfs><xf numFmtId="0"/><xf numFmtId="0164"/></cellXfs></styleSheet>`,
       [first]: files[first].replace('r="A3"', 'r="A3" s="1"'),
     }),
   )
@@ -160,4 +160,12 @@ it('decodes OOXML strings exactly once and retains ISO dates', async () => {
   const result = await excelText(workbook({ [first]: sheet }))
   expect(result).toContain('_x0041_B')
   expect(result).toContain('2026-02-28')
+})
+
+it('decodes each inline run exactly once even with separate CDATA chunks', async () => {
+  const sheet = files[first].replace(
+    '<c r="A3"><v>0.15</v>',
+    '<c r="A3" t="inlineStr"><is><r><t>_x00</t></r><r><t>41__x00<![CDATA[42_]]></t></r></is>',
+  )
+  expect(await excelText(workbook({ [first]: sheet }))).toContain('_x0041_B')
 })

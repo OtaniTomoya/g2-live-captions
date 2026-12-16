@@ -111,7 +111,8 @@ function sheets(xml: string, parts: Map<string, string>) {
 }
 function strings(xml: string) {
   const result: string[] = []
-  let value = ''
+  let value = '',
+    run = ''
   parseOffice(
     ns,
     xml,
@@ -120,13 +121,17 @@ function strings(xml: string) {
       if (n === 'si' && parent !== 'sst') invalid()
     },
     (n) => {
+      if (n === 't') {
+        value += decoded(run)
+        run = ''
+      }
       if (n === 'si') {
-        result.push(decoded(value))
+        result.push(value)
         value = ''
       }
     },
     (s, n, parent, grand) => {
-      if (n === 't' && (parent === 'si' || (parent === 'r' && grand === 'si'))) value += s
+      if (n === 't' && (parent === 'si' || (parent === 'r' && grand === 'si'))) run += s
     },
   )
   return result
@@ -138,7 +143,7 @@ function styles(xml: string) {
     if (name === 'numFmt' && parent === 'numFmts') {
       const id = index(attr(t, 'numFmtId'), 4294967295)
       if (formats.has(id)) invalid()
-      formats.set(id, attr(t, 'formatCode'))
+      formats.set(id, decoded(attr(t, 'formatCode')))
     }
     if (name === 'xf' && parent === 'cellXfs') ids.push(index(attr(t, 'numFmtId', '0'), 4294967295))
   })
@@ -173,7 +178,7 @@ function record(c: Cell, shared: string[]) {
       return '数式'
     case 's':
     case 'inlineStr': {
-      const text = c.type === 's' ? (shared[index(v)] ?? invalid()) : decoded(v)
+      const text = c.type === 's' ? (shared[index(v)] ?? invalid()) : v
       return hasVisibleText(text) ? '文字\t' + JSON.stringify(text) : ''
     }
     default:
@@ -187,7 +192,8 @@ function worksheet(
   budget: { cells: number },
   emit: (s: string) => void,
 ) {
-  let row = 0,
+  let run = '',
+    row = 0,
     col = 0,
     lastCol = 0,
     omit = false,
@@ -274,17 +280,19 @@ function worksheet(
       }
     },
     (n) => {
+      if (n === 't' && cell) {
+        cell.value += decoded(run)
+        run = ''
+      }
       if (n === 'c' && cell) {
         if (!cell.omit) cells.push(cell)
         cell = undefined
       }
     },
     (s, n, parent, grand) => {
-      if (
-        cell &&
-        ((n === 'v' && parent === 'c') || (n === 't' && (parent === 'is' || (parent === 'r' && grand === 'is'))))
-      )
-        cell.value += s
+      if (!cell) return
+      if (n === 'v' && parent === 'c') cell.value += s
+      if (n === 't' && (parent === 'is' || (parent === 'r' && grand === 'is'))) run += s
     },
   )
   for (const c of cells) {
