@@ -39,7 +39,7 @@ function Library({
   items: LocalFile[] | undefined
   signal: AbortSignal | undefined
 }) {
-  const { store, nav } = useEnv()
+  const { store, nav, stackTab } = useEnv()
   const { busy, run } = useWrite('資料を保存できません。端末の空き容量を確認してください。')
   const [query, search] = useState('')
   const [limit, more] = useState(30)
@@ -77,7 +77,7 @@ function Library({
       invalidate((n) => n + 1)
     }
     const off = nav.subscribe(() => {
-      if (nav.current() !== 'sessions') cancel()
+      if (nav.current() !== stackTab) cancel()
     })
     window.addEventListener('pagehide', cancel)
     return () => {
@@ -102,7 +102,7 @@ function Library({
         const input = e.currentTarget
         const file = input.files?.[0]
         input.value = ''
-        if (file && input === picker.current && input.isConnected && nav.current() === 'sessions' && !pending.current)
+        if (file && input === picker.current && input.isConnected && nav.current() === stackTab && !pending.current)
           queue(file)
       }}
     />

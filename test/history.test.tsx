@@ -83,11 +83,11 @@ describe('retained sources', () => {
     await expect(lookup(db, '共通文', AbortSignal.abort())).rejects.toThrow()
   })
 })
-async function enter() {
+async function enter(origin: 'sessions' | 'ask' = 'sessions') {
   const h = await corpus()
-  h.env.nav.selectTab('sessions')
+  h.env.nav.selectTab(origin)
   await settle()
-  await click($('[data-testid=history-open]'))
+  if (origin === 'sessions') await click($('[data-testid=history-open]'))
   await input($('[data-testid=history-query]'), '青空展')
   return h
 }
@@ -212,33 +212,39 @@ it('keeps preceding context, respects unknown speakers and matches across a batc
   expect((await find('星空展'))[0]).toMatchObject({ label: '話者不明' })
   expect((await find('星空展'))[0]?.after).toBeUndefined()
 })
-it.each(['tab', 'edit', 'hidden'])('aborts an outstanding read on %s and ignores its late completion', async (why) => {
-  const { env, db } = await enter()
-  let finish = () => {}
-  vi.spyOn(db.deletion, 'get').mockImplementationOnce(
-    () =>
-      new Dexie.Promise<undefined>((resolve) => {
-        finish = () => resolve(undefined)
-      }),
-  )
-  const scan = vi.spyOn(db.sessions, 'orderBy')
-  await click($('[data-testid=history-submit]'))
-  expect(top().textContent).toContain('検索しています')
-  if (why === 'tab') {
-    env.nav.selectTab('home')
-    env.nav.selectTab('sessions')
-  } else if (why === 'edit') await input($('[data-testid=history-query]'), '新しい検索')
-  else {
-    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
-    document.dispatchEvent(new Event('visibilitychange'))
-    hidden.mockRestore()
-  }
-  finish()
-  await settle()
-  expect(scan).not.toHaveBeenCalled()
-  expect(top().textContent).not.toContain('検索しています')
-  expect(top().textContent).not.toContain('木曜')
-})
+it.each(['tab', 'ask', 'edit', 'hidden'])(
+  'aborts an outstanding read on %s and ignores its late completion',
+  async (why) => {
+    const { env, db } = await enter(why === 'ask' ? 'ask' : 'sessions')
+    let finish = () => {}
+    vi.spyOn(db.deletion, 'get').mockImplementationOnce(
+      () =>
+        new Dexie.Promise<undefined>((resolve) => {
+          finish = () => resolve(undefined)
+        }),
+    )
+    const scan = vi.spyOn(db.sessions, 'orderBy')
+    await click($('[data-testid=history-submit]'))
+    expect(top().textContent).toContain('検索しています')
+    if (why === 'ask') {
+      env.nav.selectTab('sessions')
+      env.nav.selectTab('ask')
+    } else if (why === 'tab') {
+      env.nav.selectTab('home')
+      env.nav.selectTab('sessions')
+    } else if (why === 'edit') await input($('[data-testid=history-query]'), '新しい検索')
+    else {
+      const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+      document.dispatchEvent(new Event('visibilitychange'))
+      hidden.mockRestore()
+    }
+    finish()
+    await settle()
+    expect(scan).not.toHaveBeenCalled()
+    expect(top().textContent).not.toContain('検索しています')
+    expect(top().textContent).not.toContain('木曜')
+  },
+)
 it('invalidates results on a pending reset, never presents an empty hit list on failure', async () => {
   const { db } = await enter()
   await click($('[data-testid=history-submit]'))
@@ -449,4 +455,95 @@ it('keeps the deletion guard when erase starts during the retention check', asyn
   await vi.waitFor(() => expect(top().textContent).toContain('履歴を読み込めません'))
   expect(top().textContent).not.toContain('保存期間を確認できない')
   expect(top().textContent).not.toContain('木曜')
+})
+it('§66 opens the source in Ask and returns only its stack to root after deletion', async () => {
+  const { env, store, overlays } = await enter('ask')
+  await click($('[data-testid=history-submit]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('火曜日'))
+  await click(
+    [...top().querySelectorAll<HTMLElement>('[data-testid=history-results] ion-item')].find((el) =>
+      el.textContent?.includes('火曜日'),
+    )!,
+  )
+  await vi.waitFor(() => expect($('[data-testid=delete-session]')).toBeTruthy())
+  const remove = store.deleteSession.bind(store)
+  let resume = () => {}
+  const gate = new Promise<void>((resolve) => {
+    resume = resolve
+  })
+  vi.spyOn(store, 'deleteSession').mockImplementationOnce(async (id) => {
+    await gate
+    await remove(id)
+  })
+  await click($('[data-testid=delete-session]'))
+  env.nav.selectTab('sessions')
+  await settle()
+  await click($('[data-testid=history-open]'))
+  const page = top()
+  resume()
+  await vi.waitFor(() => expect(overlays.toasts.at(-1)?.message).toBe('削除しました'))
+  expect(top()).toBe(page)
+  env.nav.selectTab('ask')
+  await settle()
+  expect($('[data-testid=history-query]')).toBeTruthy()
+  expect(top().querySelector('ion-back-button')).toBeNull()
+})
+
+it('§66 cancels preparation and chat on leaving an Ask source even for Conversations', async () => {
+  const { env } = await enter('ask')
+  await click($('[data-testid=history-submit]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('火曜日'))
+  await click(
+    [...top().querySelectorAll<HTMLElement>('[data-testid=history-results] ion-item')].find((el) =>
+      el.textContent?.includes('火曜日'),
+    )!,
+  )
+  await vi.waitFor(() => expect($('[data-testid=make-pdf]')).toBeTruthy())
+  const terminate = vi.fn()
+  const postMessage = vi.fn()
+  vi.stubGlobal(
+    'Worker',
+    class {
+      terminate = terminate
+      postMessage = postMessage
+    },
+  )
+  try {
+    await click($('[data-testid=open-chat]'))
+    await click($('[data-testid=make-pdf]'))
+    expect(postMessage).toHaveBeenCalledOnce()
+    expect(top().textContent).toContain('質問を閉じて')
+    env.nav.selectTab('sessions')
+    await settle()
+    expect(terminate).toHaveBeenCalledOnce()
+    env.nav.selectTab('ask')
+    await settle()
+    expect(top().textContent).not.toContain('質問を閉じて')
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+it('§66 starts with lazy roots and clears all tab stacks on reset without translation', async () => {
+  const { root, env } = await harness()
+  expect([...root.querySelectorAll('[data-tab-button]')].map((b) => b.textContent)).toEqual([
+    'ホーム',
+    '今日',
+    '質問',
+    '記憶',
+    '会話',
+    '設定',
+  ])
+  expect(root.querySelector('[data-testid=history-query],[data-testid=memory-tabs]')).toBeNull()
+  for (const tab of ['today', 'ask', 'memory'] as const) {
+    env.nav.selectTab(tab)
+    await settle()
+    expect(top().querySelector('ion-back-button')).toBeNull()
+    env.nav.push(<div data-test-old={tab}>以前の画面</div>)
+  }
+  expect(root.querySelectorAll('[data-test-old]')).toHaveLength(3)
+  await env.deleteAll()
+  await settle()
+  expect(root.querySelectorAll('[data-test-old]')).toHaveLength(0)
+  expect(env.nav.current()).toBe('home')
 })

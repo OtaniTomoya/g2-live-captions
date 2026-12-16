@@ -60,12 +60,14 @@ import { addIcons } from 'ionicons'
 import { defineCustomElement as d12 } from 'ionicons/components/ion-icon.js'
 import {
   addOutline,
+  albumsOutline,
   chatbubblesOutline,
   checkmarkCircle,
   closeCircle,
   copyOutline,
   ellipseOutline,
   glassesOutline,
+  helpCircleOutline,
   homeOutline,
   languageOutline,
   micOutline,
@@ -78,6 +80,7 @@ import {
   sparklesOutline,
   stopOutline,
   textOutline,
+  todayOutline,
   trashOutline,
   warningOutline,
 } from 'ionicons/icons'
@@ -141,6 +144,9 @@ export function setupIonic(): void {
 export function registerIcons(): void {
   addIcons({
     addOutline,
+    albumsOutline,
+    todayOutline,
+    helpCircleOutline,
     checkmarkCircle,
     chatbubblesOutline,
     closeCircle,

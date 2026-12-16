@@ -539,7 +539,7 @@ function DocumentExport({
     window.addEventListener('pagehide', background)
     document.addEventListener('visibilitychange', visibility)
     const off = env.nav.subscribe(() => {
-      if (env.nav.current() !== 'sessions') clear()
+      if (env.nav.current() !== env.stackTab) clear()
     })
     return () => {
       window.removeEventListener('pagehide', background)
@@ -563,7 +563,7 @@ function DocumentExport({
           read.document !== ready.source &&
           mounted.current &&
           env.store.active() &&
-          env.nav.current() === 'sessions' &&
+          env.nav.current() === env.stackTab &&
           exportJob?.phase !== 'share'
         )
           env.overlays.toast('会話が更新されたため、作成済みのファイルを破棄しました。')
@@ -572,7 +572,7 @@ function DocumentExport({
     [ready],
   )
   const current = () =>
-    mounted.current && env.store.active() && env.nav.current() === 'sessions' && read.document === detail
+    mounted.current && env.store.active() && env.nav.current() === env.stackTab && read.document === detail
   function prepare(format: Format) {
     if (exportJob || !current()) return
     consume()
@@ -751,7 +751,7 @@ export function SessionDetailPage({
   const minutesVisible = s.state.ai?.showMinutes !== false || minutes.length > 0
 
   const canNotify = (token: symbol) =>
-    exportJob?.token === token && page.mounted && env.store.active() && env.nav.current() === 'sessions'
+    exportJob?.token === token && page.mounted && env.store.active() && env.nav.current() === env.stackTab
   const exportText = async () => {
     if (!read.latest || exportJob) return
     const token = Symbol()
@@ -825,7 +825,7 @@ export function SessionDetailPage({
     }
     try {
       await env.store.deleteSession(page.id)
-      if (page.mounted) env.nav.popToRoot('sessions')
+      if (page.mounted) env.nav.popToRoot(env.stackTab)
       env.overlays.toast('削除しました')
     } catch {
       env.overlays.toast('会話を削除できませんでした。', 'danger')
