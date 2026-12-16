@@ -7364,3 +7364,89 @@ it.each(['modes', 'cards', 'text', 'plain'] as const)(
     expect(latest()).not.toContain('名前を自動検索')
   },
 )
+
+it.each(['mode', 'search', 'pause', 'gap'])(
+  'keeps portrait credit live-only and cancels the image on %s',
+  async (reason) => {
+    const { applyEndpointEdit } = await import('../src/config')
+    const { TAVILY } = await import('../src/providers')
+    const portrait = await import('../src/cues/portrait')
+    const settings = configured({ mic: 'phone', lensHintSeen: true })
+    settings.search = {
+      ...settings.search,
+      enabled: true,
+      portraits: true,
+      tavily: applyEndpointEdit(settings.search.tavily, TAVILY, 'fixture-only'),
+    }
+    let modes = [{ ...BUILTIN_MODES[0]!, namedLookup: true }]
+    const env = setup({ settings, deps: { getModes: () => modes } })
+    const file = 'FixturePortrait.png'
+    const photo = vi.spyOn(portrait, 'fetchPortrait').mockResolvedValue({
+      bitmap: { w: 80, h: 100, px: new Uint8Array(8000) },
+      credit: {
+        file,
+        author: 'Example',
+        attribution: '',
+        license: 'CC0',
+        terms: '',
+        source: 'https://example.invalid/' + file,
+      },
+    })
+    vi.stubGlobal('fetch', async () =>
+      Response.json({
+        results: [{ title: '著者', content: '山田太郎は作家', url: 'https://ja.wikipedia.org/wiki/山田太郎' }],
+      }),
+    )
+    try {
+      await startPhone(env)
+      await advance(30)
+      env.fb.audioFrame()
+      const id = env.live()!.id
+      env.transport.replies.push(
+        JSON.stringify({
+          cue: {
+            type: 'named',
+            trigger: '山田太郎',
+            text: '話題の著者',
+            lookup: { kind: 'person', first: '太郎', last: '山田' },
+          },
+        }),
+        JSON.stringify({ description: '山田太郎は作家です。', evidence: 1 }),
+      )
+      env.stt().emit({
+        type: 'final',
+        speaker: 'other',
+        text: '山田太郎さんの新しい本について作家の経歴を教えてください。',
+        startMs: Date.now(),
+        endMs: Date.now(),
+        searchEpoch: env.stt().pushed.at(-1)!.searchEpoch!,
+      })
+      env.stt().utteranceEnd()
+      await settle(200)
+      expect(env.live()?.cues.at(-1)?.photoCredit?.file).toBe(file)
+      const signal = photo.mock.calls[0]![1]
+      env.setSettings({ ...settings, display: { ...settings.display, transcriptStrip: false } })
+      await advance(100)
+      expect(signal.aborted).toBe(false)
+      if (reason === 'mode') {
+        modes = []
+        env.setSettings(env.settings())
+      }
+      if (reason === 'search') env.setSettings({ ...settings, search: { ...settings.search, enabled: false } })
+      if (reason === 'pause') await done(env.c.pause())
+      if (reason === 'gap') await done(env.c.retryStt())
+      await settle()
+      expect(signal.aborted).toBe(true)
+      await done(env.c.end())
+      const { sessionDetail } = await import('../src/db')
+      const { sessionText } = await import('../src/ui/format')
+      const d = (await sessionDetail(env.db, id))!
+      const output = sessionText(d.session, d.segments, d.cues, [], true)
+      expect(output).toContain('作家')
+      expect(JSON.stringify([d, output, env.transport.calls])).not.toContain(file)
+    } finally {
+      photo.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  },
+)

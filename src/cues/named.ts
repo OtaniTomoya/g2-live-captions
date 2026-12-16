@@ -11,6 +11,8 @@ import { phoneNumber, type Sources, safeQuery, unchecked, type WebSpeech } from 
 type Window = NonNullable<ReturnType<WebSpeech['candidates']>>
 const normalize = (s: string) => s.normalize('NFKC').replace(/\s+/gu, ' ').trim()
 const key = (s: string) => nameSeparators(normalize(s)).toLowerCase().replaceAll(' ', '')
+// Only for exclusion: punctuation variants of a participant must never enable a match.
+const participantKey = (s: string) => key(s).replace(/[^\p{L}\p{M}\p{N}]/gu, '')
 let segmenter: Intl.Segmenter | undefined
 function literal(line: string, name: string) {
   if (typeof Intl.Segmenter !== 'function') return false
@@ -143,7 +145,9 @@ export class NameChecks {
         if (
           !row ||
           row.participants?.some((p) =>
-            [q, c.lookup?.first, c.lookup?.last].some((name) => name && key(p.name) === key(name)),
+            [q, c.lookup?.first, c.lookup?.last].some(
+              (name) => name && participantKey(p.name) === participantKey(name),
+            ),
           )
         )
           return { mark: unchecked }

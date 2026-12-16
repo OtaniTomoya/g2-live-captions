@@ -73,7 +73,7 @@ it.each([
 ])('rejects ambiguous or unrelated articles %s', (u) => {
   expect(article(title, u, new AbortController().signal)).toBeUndefined()
 })
-it('uses only three isolated hosts and returns Gray8 with plain credit', async () => {
+it('uses only the expected origins for an upload-host thumbnail and returns Gray8 with plain credit', async () => {
   const { q, send, close, drawImage } = make()
   const result = await fetchPortrait(q, q.signal)
   expect(result.credit).toMatchObject({
@@ -109,6 +109,9 @@ it('uses only three isolated hosts and returns Gray8 with plain credit', async (
 it.each([
   'label',
   'site',
+  'missing',
+  'multiple types',
+  'original',
   'nonhuman',
   'duplicate',
   'file',
@@ -129,6 +132,15 @@ it.each([
       break
     case 'site':
       person.sitelinks.enwiki.title += ' (author)'
+      break
+    case 'missing':
+      send.mockResolvedValueOnce(Response.json({ entities: { '-1': { missing: true } } }))
+      break
+    case 'multiple types':
+      person.claims.P31.push(claim({ id: 'Q1' }))
+      break
+    case 'original':
+      image.thumburl = UPLOAD + '/wikipedia/commons/a/ab/Example.png'
       break
     case 'nonhuman':
       person.claims.P31 = [claim({ id: 'Q1' })]
@@ -174,9 +186,9 @@ it.each([
       ? 0
       : reason === 'header'
         ? 5
-        : ['label', 'site', 'huge'].includes(reason)
+        : ['label', 'site', 'huge', 'missing'].includes(reason)
           ? 1
-          : reason === 'nonhuman'
+          : ['nonhuman', 'multiple types'].includes(reason)
             ? 2
             : reason === 'duplicate'
               ? 3
@@ -367,5 +379,23 @@ it('rejects image payloads over 256 KiB before decoding', async () => {
   )
   await expect(fetchPortrait(q, q.signal)).rejects.toBeDefined()
   expect(send).toHaveBeenCalledTimes(5)
+  expect(decode).not.toHaveBeenCalled()
+})
+
+it('uses the single preferred file over other normal claims', async () => {
+  const { q, person } = make()
+  person.claims.P18[0]!.rank = 'preferred'
+  person.claims.P18.push(claim('Other.png'))
+  expect((await fetchPortrait(q, q.signal)).credit.file).toBe(file)
+})
+it('rejects a thumbnail response whose MIME differs from Commons metadata', async () => {
+  const { q, send, bytes, decode } = make()
+  const original = send.getMockImplementation()!
+  send.mockImplementation((url, opts) =>
+    url.startsWith(UPLOAD)
+      ? Promise.resolve(new Response(bytes, { headers: { 'Content-Type': 'image/jpeg' } }))
+      : original(url, opts),
+  )
+  await expect(fetchPortrait(q, q.signal)).rejects.toBeDefined()
   expect(decode).not.toHaveBeenCalled()
 })
