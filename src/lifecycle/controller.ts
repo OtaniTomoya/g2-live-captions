@@ -1349,6 +1349,7 @@ export class LifecycleController implements AppController {
     const run = this.run
     if (run?.phase === 'paused' || run?.phase === 'interrupted') this.cancelStarts()
     if (!run || (run.phase !== 'live' && run.phase !== 'starting')) return
+    this.dictation?.cancel()
     this.locationRequest?.abort()
     ++this.runGen
     this.awaitingPage = false
@@ -1992,6 +1993,7 @@ export class LifecycleController implements AppController {
       !run.ai.showSupport ||
       isCaptionsOnly(run.mode) ||
       this.dictation ||
+      this.hubBackground ||
       this.disposed ||
       this.processingLifetime.signal.aborted ||
       globalThis.document?.hidden ||
@@ -2407,6 +2409,7 @@ export class LifecycleController implements AppController {
         await this.suspend()
       } else if (input.event === 'foregroundExit') {
         this.hubBackground = true
+        this.dictation?.cancel()
         if (this.hub.active) {
           this.hub.leave()
           this.lens.render()

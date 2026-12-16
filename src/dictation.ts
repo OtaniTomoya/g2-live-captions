@@ -43,6 +43,7 @@ export class Dictation {
     }
     if (e.type !== 'partial' && e.type !== 'final') return
     const text = e.text.trim()
+    if (e.type === 'partial' && text === this.partial) return
     if (e.type === 'final') {
       this.stable = joinText(this.stable, text).trim()
       this.partial = ''

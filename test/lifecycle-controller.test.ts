@@ -9283,6 +9283,49 @@ describe('§62 live dictation', () => {
     await settle()
     return { e, id, normal, job, voice: e.stt() }
   }
+  it('returns the last preview once on manual finish and discards empty speech', async () => {
+    const { e, id, voice, job } = await begin()
+    voice.partial('話者2は', 'self')
+    voice.partial('話者2は山田', 'self')
+    job.finish()
+    job.finish()
+    expect(await job.result).toEqual({ text: '話者2は山田' })
+    expect(voice.stopped).toBe(1)
+    const next = e.c.dictate(id)!
+    await settle()
+    next.finish()
+    expect(await next.result).toHaveProperty('error')
+    expect(e.live()?.participants ?? []).toHaveLength(0)
+  })
+  it('persists the missing interval even when pause stops dictation', async () => {
+    const { e, id } = await begin()
+    const from = Date.now()
+    await advance(800)
+    await done(e.c.pause())
+    expect((await e.db.sessions.get(id))?.gaps).toEqual([{ from, to: from + 800 }])
+  })
+  it('returns routing on glasses background and rejects capture until foreground', async () => {
+    const { e, id, normal, voice } = await begin()
+    e.fb.sys(OsEventTypeList.FOREGROUND_EXIT_EVENT)
+    await settle()
+    expect(voice.stopped).toBe(1)
+    expect(e.c.dictate(id)).toBeUndefined()
+    e.fb.audioFrame()
+    expect(normal.pushed).toHaveLength(1)
+    e.fb.sys(OsEventTypeList.FOREGROUND_ENTER_EVENT)
+    await settle()
+    expect(e.c.dictate(id)).toBeDefined()
+  })
+  it('does not prolong an unchanged preview on duplicate notifications', async () => {
+    const { job, voice } = await begin()
+    const event = { type: 'partial', text: '同じ', speaker: 'self', startMs: T0, endMs: T0 + 1 } as const
+    voice.emit(event)
+    await advance(1000)
+    voice.emit(event)
+    await advance(1000)
+    expect(voice.stopped).toBe(1)
+    expect(await job.result).toEqual({ text: '同じ' })
+  })
   it('routes only the chosen interval, returns editable text without storing, invoking AI or executing it', async () => {
     const { e, id, normal, job, voice } = await begin()
     expect(e.c.dictate(id)).toBeUndefined()

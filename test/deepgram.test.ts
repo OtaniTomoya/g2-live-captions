@@ -685,3 +685,20 @@ describe('language (translation build, SPEC §16.1)', () => {
     expect(data[1]).toMatchObject({ type: 'partial', language: 'ja' })
   })
 })
+
+it('leaves no recovery timer when dictation stops synchronously on reconnect', async () => {
+  const sdk = fakeSdk()
+  const before = vi.getTimerCount()
+  const engine = createDeepgramStt(
+    rec(),
+    (e) => {
+      if (e.type === 'status' && e.status.kind === 'reconnecting') void engine.stop()
+    },
+    sdk.factory,
+  )
+  await engine.start()
+  sdk.last.open()
+  expect(sdk.last.serverClose(1006)).toBe(false)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(vi.getTimerCount()).toBe(before)
+})

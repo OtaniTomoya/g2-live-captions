@@ -535,6 +535,25 @@ describe('live session view', () => {
     expect(turns[0]?.textContent).toContain('話者1・例示名')
     expect(turns[1]?.textContent).not.toContain('例示名')
   })
+  it('§62 cancels on leaving Ask and ignores the old result after returning', async () => {
+    const h = await live()
+    let finish!: (v: { text: string }) => void
+    const result = new Promise<{ text: string }>((resolve) => {
+      finish = resolve
+    })
+    const cancel = vi.fn()
+    h.env.controller.dictate = () => ({ finish: vi.fn(), cancel, result })
+    const tab = (value: string) => ion($('[data-testid=live-tabs]'), 'ionChange', { value })
+    await tab('ask')
+    await click($('[data-testid=voice-question] [data-testid=begin-voice]'))
+    await tab('transcript')
+    expect(cancel).toHaveBeenCalledOnce()
+    await tab('ask')
+    finish({ text: '古い指示' })
+    await settle()
+    expect(top().textContent).not.toContain('古い指示')
+    expect(top().querySelector('[data-testid=use-voice]')).toBeNull()
+  })
   it.each(['question', 'guidance'])(
     '§62 reviews %s speech before replacing text and confirming a command',
     async (field) => {
