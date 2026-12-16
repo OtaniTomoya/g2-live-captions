@@ -4018,8 +4018,15 @@ describe('§65 local suggestions', () => {
   ] as const)('detects %s from %s', (expected, ...lines) => {
     expect(classifyMode(lines.map(String))).toBe(expected ?? undefined)
   })
-  async function saved() {
+  async function saved(check?: 'ok' | 'fail') {
     const h = await harness()
+    if (check) {
+      const settings = h.store.get().settings
+      if (check === 'fail') await h.store.update((s) => ({ ...s, activeSttId: null }))
+      await h.controller.runSelfCheck()
+      expect(h.controller.getState().selfCheck?.stages[0]?.state).toBe(check)
+      if (check === 'fail') await h.store.update(() => settings)
+    }
     await h.controller.startSession({ modeId: 'conversation', mic: 'phone' })
     const id = h.controller.getState().live!.id
     h.controller.patchLive({
@@ -4033,6 +4040,10 @@ describe('§65 local suggestions', () => {
     return { h, id }
   }
   const card = () => document.querySelector('[data-testid=mode-suggestion]')
+  it.each(['ok', 'fail'] as const)('offers a suggestion after a completed self-check (%s)', async (check) => {
+    await saved(check)
+    expect(card()?.textContent).toContain('講義')
+  })
   it('previews without changing defaults or starting and dismisses independently', async () => {
     const { h } = await saved()
     expect(card()?.textContent).toContain('講義')

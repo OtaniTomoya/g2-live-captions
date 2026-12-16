@@ -1,5 +1,5 @@
 import { liveQuery } from 'dexie'
-import { useEffect, useState } from 'preact/hooks'
+import { useEffect, useLayoutEffect, useState } from 'preact/hooks'
 import { conversationSetupMessages, conversationUse, type MicSource } from '../config'
 import { suggestedMode, suggestedPreset } from '../mode-suggestion'
 import {
@@ -338,6 +338,17 @@ export function ResumeCard({ live }: { live: LiveSession }) {
 function ModeSuggestion({ id, close }: { id: string; close: () => void }) {
   const env = useEnv()
   const { modes, settings } = useData()
+  const { translate } = env
+  const [translating, setTranslating] = useState(false)
+  useLayoutEffect(() => {
+    if (!translate) return
+    const sync = () => {
+      const state = translate.getTranslateState()
+      setTranslating(state.running || state.busy || state.closeError)
+    }
+    sync()
+    return translate.subscribe(sync)
+  }, [translate])
   const [candidate, setCandidate] = useState<string>()
   const db = env.store.db
   useEffect(() => {
@@ -348,7 +359,7 @@ function ModeSuggestion({ id, close }: { id: string; close: () => void }) {
     return () => sub.unsubscribe()
   }, [db, id])
   const fit = suggestedPreset(candidate, modes)
-  if (!fit || fit.id === settings.activeModeId) return null
+  if (translating || !fit || fit.id === settings.activeModeId) return null
   const mode = modes.find((m) => m.id === fit.id)
   if (!mode) return null
   return (
@@ -423,7 +434,7 @@ export function HomePage() {
       {!busy &&
         saved &&
         dismissedMode !== saved &&
-        !state.selfCheck &&
+        state.selfCheck?.done !== false &&
         !state.micCloseError &&
         !settings.privateMode &&
         settings.display.showSupport &&
