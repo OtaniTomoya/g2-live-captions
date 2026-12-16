@@ -6503,6 +6503,7 @@ describe('regular live translation §39', () => {
     await settle()
     if (action === 'model change') expect(env.stt()).not.toBe(original)
     expect(env.transport.calls.map((x) => x.use)).toEqual(['translate'])
+    expect(env.transport.calls[0]?.user).toBe('Translate:\nGood morning.')
   })
   it('translates only finals; long press controls the lens independently of calls and storage', async () => {
     const env = conversation()
