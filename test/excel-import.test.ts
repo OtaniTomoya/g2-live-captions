@@ -219,7 +219,7 @@ it.each(['1', 'true'])('keeps stored rows when zeroHeight=%s hides unused rows',
   expect(body).not.toContain('333')
   expect(body).not.toContain('0.15')
 })
-function withChart(state: string, mode = 'Internal') {
+function withChart(state: string, mode = 'Internal', target = 'chartsheets/sheet2.xml') {
   const key = 'xl/_rels/workbook.xml.rels'
   const book = 'xl/workbook.xml'
   const meta = '[Content_Types].xml'
@@ -227,7 +227,7 @@ function withChart(state: string, mode = 'Internal') {
     [book]: files[book].replace('veryHidden', state),
     [key]: files[key].replace(
       'Type="' + rel + '/worksheet" Target="worksheets/sheet2.xml"',
-      `Type="${rel}/chartsheet" TargetMode="${mode}" Target="chartsheets/sheet2.xml"`,
+      `Type="${rel}/chartsheet" TargetMode="${mode}" Target="${target}"`,
     ),
     [meta]: files[meta]
       .replace('worksheets/sheet2.xml', 'chartsheets/sheet2.xml')
@@ -285,4 +285,8 @@ it('checks content type and uniqueness after URI resolution', async () => {
       workbook({ [workbookRels]: files[workbookRels].replace('worksheets/sheet2.xml', './worksheets/sheet1.xml') }),
     ),
   ).rejects.toThrow()
+})
+
+it('rejects a chart relationship that reuses the package root target', async () => {
+  await expect(excelText(withChart('visible', 'Internal', './workbook.xml'))).rejects.toThrow()
 })

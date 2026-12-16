@@ -80,7 +80,7 @@ function hidden(t: QualifiedTag, size: string, defaultSize = '1') {
 }
 function relationships(xml: string) {
   const parts = new Map<string, { kind: string; path: string }>()
-  const used = new Set<string>()
+  const used = new Set(['xl/workbook.xml'])
   const auxiliary = new Map<string, string>()
   parseOffice(pkg, xml, 'Relationships', (name, t, parent) => {
     if (name !== 'Relationship') return
