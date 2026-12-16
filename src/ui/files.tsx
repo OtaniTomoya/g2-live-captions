@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
-import { participantName } from '../db'
+import { type Folder, participantName } from '../db'
 import {
   changeFile,
   fileBody,
@@ -14,6 +14,7 @@ import {
 import { memoryKey } from '../people'
 import { evValue, Hint, Page, WarnCard } from './common'
 import { useEnv } from './env'
+import { FolderFilter, FolderTools, MoveFiles } from './file-folders'
 import { fmtDateTime } from './format'
 import { useRecords } from './people'
 import { useWrite } from './tasks'
@@ -26,28 +27,37 @@ export function FilesPage() {
   return (
     <Page title="資料" back={true}>
       {notice}
-      <Library key={last.current} generation={last.current} items={value?.items} signal={signal} />
+      <Library key={last.current} generation={last.current} data={value} signal={signal} />
     </Page>
   )
 }
 function Library({
   generation,
-  items,
+  data,
   signal,
 }: {
   generation: string
-  items: LocalFile[] | undefined
+  data: Awaited<ReturnType<typeof library>> | undefined
   signal: AbortSignal | undefined
 }) {
   const { store, nav } = useEnv()
   const { busy, run } = useWrite('資料を保存できません。端末の空き容量を確認してください。')
   const [query, search] = useState('')
   const [limit, more] = useState(30)
-  const [draft, set] = useState<{ title: string; body: string; pasted: boolean }>()
+  const [draft, set] = useState<{ title: string; body: string; pasted: boolean; folder: Folder | null }>()
   const [reading, read] = useState(false)
   const [error, report] = useState('')
   const pending = useRef<AbortSignal | undefined>(undefined)
   const problem = useMemo(() => (draft ? textProblem(draft.body) : ''), [draft?.body])
+  const [filter, select] = useState('all')
+  const [selection, choose] = useState<LocalFile[]>()
+  const current = data?.folders.find((f) => f.id === filter)
+  const scope = current?.id ?? (filter === 'none' ? 'none' : 'all')
+  function reset(id: string) {
+    select(id)
+    choose(undefined)
+    more(30)
+  }
   async function pick(file: File) {
     if (!signal || signal.aborted || pending.current || busy || draft) return
     pending.current = signal
@@ -58,7 +68,7 @@ function Library({
       if (signal.aborted || !store.active()) return
       const message = textProblem(incoming.body)
       if (message) report(message)
-      else set({ ...incoming, pasted: false })
+      else set({ ...incoming, pasted: false, folder: current ?? null })
     } catch {
       if (!signal.aborted)
         report('読み込めません。UTF-8のテキスト、Markdown、CSVで1 MiB以下のファイルを選んでください。')
@@ -69,11 +79,15 @@ function Library({
     }
   }
   const { control, picker } = useTextPicker('file-input', signal, !!pending.current || !!draft, pick)
-  if (!items || !signal) return <>{control}</>
+  if (!data || !signal) return <>{control}</>
+  const { items, folders } = data
+  const names = new Map(folders.map((f) => [f.id, f.name]))
   if (draft) {
+    const stale =
+      draft.folder && !folders.some((f) => f.id === draft.folder?.id && f.revision === draft.folder.revision)
     const valid = participantName.safeParse(draft.title).success
     return (
-      <ion-list inset={true}>
+      <ion-list key="preview" inset={true}>
         <ion-item>
           <ion-input
             label="資料名（80文字以内）"
@@ -84,6 +98,17 @@ function Library({
             onionInput={(e: Event) => set({ ...draft, title: evValue(e) })}
           />
         </ion-item>
+        <FolderFilter
+          data={data}
+          importing
+          disabled={busy}
+          value={stale ? '' : (draft.folder?.id ?? 'none')}
+          change={(id) => {
+            const folder = folders.find((f) => f.id === id)
+            if (folder || id === 'none') set({ ...draft, folder: folder ?? null })
+          }}
+        />
+        {stale && <Hint>保存先が変更されました。フォルダを選び直してください。</Hint>}
         {!valid && <Hint>空白だけの名前や制御文字は使えません。資料名を入力してください。</Hint>}
         {draft.pasted ? (
           <ion-item>
@@ -107,7 +132,7 @@ function Library({
           </ion-button>
           <ion-button
             slot="end"
-            disabled={busy || !valid || !!problem}
+            disabled={busy || !!stale || !valid || !!problem}
             data-testid="file-save"
             onClick={(e: Event) =>
               void run(
@@ -116,7 +141,7 @@ function Library({
                 () => {
                   set(undefined)
                   search('')
-                  more(30)
+                  reset(draft.folder?.id ?? (scope === 'all' ? 'all' : 'none'))
                 },
               )
             }
@@ -128,7 +153,14 @@ function Library({
     )
   }
   const key = memoryKey(query)
-  const found = items.filter((f) => memoryKey(f.title).includes(key))
+  const found = items.filter(
+    (f) => (scope === 'all' || scope === (f.folderId ?? 'none')) && memoryKey(f.title).includes(key),
+  )
+  const selected = new Set(selection?.map((f) => f.id))
+  const visible = new Map(found.slice(0, limit).map((f) => [f.id, f]))
+  const stale = selection?.some(
+    (row) => visible.get(row.id)?.title !== row.title || visible.get(row.id)?.folderId !== row.folderId,
+  )
   return (
     <>
       {control}
@@ -137,17 +169,17 @@ function Library({
         MiBまで取り込めます。本文は文字のまま端末に保存します。モードで利用を許可すると、会話中に資料名と抜粋をAIに送ります。プライベートモードや会話の保存期間とは別に残り、全データ削除で消えます。
       </Hint>
       <ion-list inset={true}>
-        <ion-item button={true} disabled={reading} onClick={() => picker.current?.click()}>
+        <ion-item button={true} disabled={reading || !!selection} onClick={() => picker.current?.click()}>
           ファイルを選択
         </ion-item>
         <ion-item
           button={true}
-          disabled={reading}
+          disabled={reading || !!selection}
           data-testid="file-paste"
           onClick={() => {
             if (!pending.current) {
               report('')
-              set({ title: '', body: '', pasted: true })
+              set({ title: '', body: '', pasted: true, folder: current ?? null })
             }
           }}
         >
@@ -157,6 +189,37 @@ function Library({
       {reading && <Hint>資料を読み込み中…</Hint>}
       {error && <WarnCard>{error}</WarnCard>}
       <ion-list inset={true}>
+        <FolderFilter data={data} value={scope} disabled={reading} change={reset} />
+        {selection ? (
+          <>
+            <ion-item>
+              <ion-button fill="clear" onClick={() => choose(undefined)}>
+                キャンセル
+              </ion-button>
+              {!stale && (
+                <MoveFiles
+                  rows={selection}
+                  folders={folders}
+                  signal={signal}
+                  generation={generation}
+                  done={() => choose(undefined)}
+                />
+              )}
+            </ion-item>
+            {stale && <Hint>一覧が変わりました。選択をキャンセルして選び直してください。</Hint>}
+          </>
+        ) : (
+          !reading && (
+            <FolderTools
+              key={scope}
+              data={data}
+              current={current}
+              signal={signal}
+              clear={() => reset('all')}
+              begin={() => choose([])}
+            />
+          )
+        )}
         <ion-item>
           <ion-input
             label={`資料名で絞り込む（全${items.length}件）`}
@@ -165,6 +228,7 @@ function Library({
             clearInput={true}
             value={query}
             onionInput={(e: Event) => {
+              choose(undefined)
               search(evValue(e))
               more(30)
             }}
@@ -173,16 +237,22 @@ function Library({
         {found.slice(0, limit).map((f) => (
           <ion-item
             button={true}
-            detail={true}
+            detail={!selection}
             key={f.id}
             data-testid="file-row"
             disabled={reading}
             onClick={() => {
+              if (selection) {
+                choose(selected.has(f.id) ? selection.filter((r) => r.id !== f.id) : [...selection, f])
+                return
+              }
               if (!pending.current) nav.push(<FilePage id={f.id} generation={generation} />)
             }}
           >
             <ion-label class="ion-text-wrap session-title">
+              {selection && (selected.has(f.id) ? '選択中　' : '未選択　')}
               {f.title}
+              <p>{names.get(f.folderId ?? '') ?? '未分類'}</p>
               <p>
                 {fmtDateTime(f.createdAt)}　{f.bytes.toLocaleString('ja-JP')} バイト
               </p>
@@ -201,7 +271,19 @@ function Library({
 }
 function FilePage({ id, generation }: { id: string; generation: string }) {
   const { store, nav, overlays } = useEnv()
-  const { value, notice, signal } = useRecords(() => fileBody(store.db, id), undefined, true)
+  const { value, notice, signal } = useRecords(
+    () =>
+      store.db.transaction(
+        'r',
+        [store.db.files, store.db.fileBodies, store.db.fileFolders, store.db.deletion],
+        async () => {
+          const doc = await fileBody(store.db, id)
+          return doc && { ...doc, folders: await store.db.fileFolders.orderBy('key').toArray() }
+        },
+      ),
+    undefined,
+    true,
+  )
   const [page, move] = useState(0)
   const { busy, run } = useWrite('資料を削除できませんでした。')
   return (
@@ -213,6 +295,14 @@ function FilePage({ id, generation }: { id: string; generation: string }) {
           <ion-item>
             <ion-label class="ion-text-wrap session-title">{value.file.title}</ion-label>
           </ion-item>
+          {!!value.folders.length && (
+            <ion-item>
+              <ion-label class="ion-text-wrap session-title">
+                {value.folders.find((f) => f.id === value.file.folderId)?.name ?? '未分類'}
+              </ion-label>
+              <MoveFiles folders={value.folders} rows={[value.file]} signal={signal} generation={generation} />
+            </ion-item>
+          )}
           <Preview body={value.body} saved={{ page, move }} />
           <ion-item
             button={true}
@@ -233,7 +323,7 @@ function FilePage({ id, generation }: { id: string; generation: string }) {
                     }))
                   )
                     return null
-                  return changeFile(store.db, generation, { id }, () => !signal.aborted && active())
+                  return changeFile(store.db, generation, value.file, () => !signal.aborted && active())
                 },
                 () => {
                   if (page) nav.pop(page)
@@ -309,9 +399,12 @@ export function ModeFilesPage({ modeId }: { modeId: string }) {
   const [query, search] = useState('')
   const [limit, more] = useState(30)
   const key = memoryKey(query)
+  const [filter, select] = useState('all')
+  const names = new Map(value?.folders.map((f) => [f.id, f.name]))
+  const scope = filter === 'none' || names.has(filter) ? filter : 'all'
   const found =
     value?.items
-      .filter((f) => memoryKey(f.title).includes(key))
+      .filter((f) => (scope === 'all' || scope === (f.folderId ?? 'none')) && memoryKey(f.title).includes(key))
       .sort((a, b) => Number(value.selected.has(b.id)) - Number(value.selected.has(a.id))) ?? []
   return (
     <Page title="参考資料" back={true}>
@@ -328,6 +421,15 @@ export function ModeFilesPage({ modeId }: { modeId: string }) {
             <Hint>「会話」→「資料」でファイルやテキストを追加してください。</Hint>
           ) : (
             <ion-list inset={true}>
+              <FolderFilter
+                data={value}
+                value={scope}
+                disabled={busy}
+                change={(id) => {
+                  select(id)
+                  more(30)
+                }}
+              />
               <ion-item>
                 <ion-input
                   label="資料名で絞り込む"
@@ -352,6 +454,7 @@ export function ModeFilesPage({ modeId }: { modeId: string }) {
                         </p>
                       )}
                       {f.title}
+                      <p>{names.get(f.folderId ?? '') ?? '未分類'}</p>
                       <p>
                         {fmtDateTime(f.createdAt)}　{f.bytes.toLocaleString('ja-JP')} バイト
                       </p>

@@ -155,6 +155,7 @@ export class AppDB extends Dexie {
   chats!: EntityTable<import('./chat-history').SavedChat, 'id'>
   noteEpoch!: EntityTable<{ id: 'current'; token: string }, 'id'>
   modeFiles!: Table<{ modeId: string; fileId: string }, [string, string]>
+  fileFolders!: EntityTable<Folder, 'id'>
   files!: EntityTable<import('./files').LocalFile, 'id'>
   fileBodies!: EntityTable<{ id: string; body: string }, 'id'>
   notes!: EntityTable<import('./notes').Note, 'id'>
@@ -199,6 +200,7 @@ export class AppDB extends Dexie {
     this.version(11).stores({ modeFiles: '[modeId+fileId],modeId,fileId' })
     this.version(12).stores({ chats: 'id,at' })
     this.version(13).stores({ overviews: 'folderId' })
+    this.version(14).stores({ fileFolders: 'id,&key', files: 'id,folderId' })
   }
 }
 
@@ -707,6 +709,7 @@ export async function deleteAllData(db: AppDB, seed: readonly Mode[] = [], id?: 
       db.chats.clear(),
       db.modeFiles.clear(),
       db.files.clear(),
+      db.fileFolders.clear(),
       db.fileBodies.clear(),
       db.noteEpoch.put({ id: 'current', token: crypto.randomUUID() }),
       db.placeConsent.clear(),
