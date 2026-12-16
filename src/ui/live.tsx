@@ -5,6 +5,7 @@ import { labelCommand } from '../live-speakers'
 import { isCaptionsOnly } from '../modes'
 import { CLOSE_ONLY, evValue, Hint, MicCloseCard, micCloseWarning, Page, StorageWarning, WarnCard } from './common'
 import type { LiveCue, LiveSession, MicFailure, UiCueState } from './controller'
+import { VoiceInput } from './dictation'
 import { type Env, errorText, useController, useData, useEnv } from './env'
 import { DraftPanel } from './followup'
 import {
@@ -314,6 +315,16 @@ function Guidance({ live }: { live: LiveSession }) {
           />
         </ion-item>
       </ion-list>
+      {live.phase === 'live' && (
+        <VoiceInput
+          id={live.id}
+          field="guidance"
+          useText={(value) => {
+            set(value)
+            report('')
+          }}
+        />
+      )}
       {live.guidance && <Hint>適用中　{live.guidance}</Hint>}
       <Hint>
         適用後のヒント（{host('cues')}）とクイック操作（{host('actions')}

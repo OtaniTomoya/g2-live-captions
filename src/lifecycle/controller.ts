@@ -54,6 +54,7 @@ import {
   sessionDetail,
   validCallCount,
 } from '../db'
+import { Dictation } from '../dictation'
 import { type DraftState, type MakeDraft, makeDraft, recentSpeech } from '../followup'
 import { type GenerateMode, generateMode, shortInstruction } from '../generate-mode'
 import { type LensInput, toLensInput } from '../glasses/input'
@@ -343,6 +344,7 @@ export class LifecycleController implements AppController {
   /** Active STT record unusable mid-run: STT and mic are down until settings are fixed. */
   private sttBlocked = false
   private readonly web = new WebSpeech()
+  private dictation: Dictation | undefined
   private readonly speech = new SttSession((event) => this.onStt(event))
   private sttRecordKey = ''
   private sttKind: SttStatus['kind'] = 'idle'
@@ -478,6 +480,10 @@ export class LifecycleController implements AppController {
         onFrame: (f) => {
           const prev = this.lastFrameAt
           this.lastFrameAt = f.at
+          if (this.dictation) {
+            this.dictation.push(f)
+            return
+          }
           this.checkSink?.(f)
           this.speech.current?.push(
             this.run ? { ...f, searchEpoch: this.web.epoch, translationEpoch: this.run.translation.epoch } : f,
@@ -803,7 +809,11 @@ export class LifecycleController implements AppController {
     if (this.run?.phase !== 'live' || (status && status.severity !== 'info')) this.clearDraftNotice()
     const privacy = this.d.getSettings().privateMode && !saving && (!status || status.text === STATUS_TEXT.listening)
     this.lens.setStatus(
-      (!status || status.text === STATUS_TEXT.listening ? this.draftNotice?.text : undefined) ??
+      (!status || status.text === STATUS_TEXT.listening
+        ? this.dictation
+          ? STATUS_TEXT.dictating
+          : this.draftNotice?.text
+        : undefined) ??
         (this.run?.followup?.busy && this.run.phase === 'live' && (!status || status.text === STATUS_TEXT.listening)
           ? status
             ? STATUS_TEXT.draftListening
@@ -1037,6 +1047,7 @@ export class LifecycleController implements AppController {
   private queue = Promise.resolve()
 
   suspendProcessing(reason: 'page' | 'host' | 'request' = 'host') {
+    this.dictation?.cancel()
     this.questionJob?.abort()
     if (reason !== 'page') {
       this.suspension++
@@ -1338,6 +1349,7 @@ export class LifecycleController implements AppController {
     const run = this.run
     if (run?.phase === 'paused' || run?.phase === 'interrupted') this.cancelStarts()
     if (!run || (run.phase !== 'live' && run.phase !== 'starting')) return
+    this.dictation?.cancel()
     this.locationRequest?.abort()
     ++this.runGen
     this.awaitingPage = false
@@ -1457,6 +1469,7 @@ export class LifecycleController implements AppController {
   }
 
   private async finalizeRun(run: Run, reason: string): Promise<EndResult> {
+    this.dictation?.cancel()
     this.questionJob?.abort()
     this.cancelLiveDraft()
     this.saveStableSpeech(run)
@@ -1601,6 +1614,7 @@ export class LifecycleController implements AppController {
   }
 
   private stopResources(run = this.run): Promise<void> {
+    this.dictation?.cancel()
     if (run) this.saveStableSpeech(run)
     this.web.reset(this.now())
     const closing = this.speech.stop(this.audio)
@@ -1631,6 +1645,7 @@ export class LifecycleController implements AppController {
 
   /** LONG_PRESS (sttGaveUp) / lens 再接続: fresh connection with a full budget (SPEC §9). */
   async retryStt(): Promise<void> {
+    this.dictation?.cancel()
     const run = this.run
     if (run?.phase !== 'live' || this.sttBlocked) return
     if (this.speech.current) {
@@ -1705,6 +1720,7 @@ export class LifecycleController implements AppController {
         return
       case 'status':
         if (e.status.kind !== this.sttKind) this.log('stt', e.status.kind)
+        if (e.status.kind !== 'listening') this.dictation?.cancel()
         this.sttKind = e.status.kind
         this.lens.setFlags({ sttGaveUp: e.status.kind === 'gaveUp' })
         this.setStatus('stt', sttStatusLine(e.status))
@@ -1731,6 +1747,7 @@ export class LifecycleController implements AppController {
   // ---- mic ----------------------------------------------------------------------------
 
   private onMicState(s: MicState): void {
+    if (s.kind !== 'on') this.dictation?.cancel()
     if (s.kind === 'on') this.onFirstMic?.()
     this.lens.setFlags({ noInput: s.kind === 'noAudio' })
     if (s.kind !== 'opening') this.log('mic', s.kind)
@@ -1767,6 +1784,7 @@ export class LifecycleController implements AppController {
     const inflight = this.micSwitch?.gen === gen ? this.micSwitch : null
     // Same target (settings save + explicit UI call): join, never restart capture.
     if (source === run.mic) return inflight?.done
+    this.dictation?.cancel()
     run.mic = source
     this.changed()
     if (gen !== this.runGen || this.micStartGen !== gen || !run.recordingDesired || this.sttBlocked) return
@@ -1962,6 +1980,41 @@ export class LifecycleController implements AppController {
       default:
         return false
     }
+  }
+
+  dictate(id: string) {
+    const run = this.run
+    const settings = this.d.getSettings()
+    const record = activeStt(settings)
+    if (
+      !run ||
+      run.id !== id ||
+      run.phase !== 'live' ||
+      !run.ai.showSupport ||
+      isCaptionsOnly(run.mode) ||
+      this.dictation ||
+      this.hubBackground ||
+      this.disposed ||
+      this.processingLifetime.signal.aborted ||
+      globalThis.document?.hidden ||
+      this.audio.current.kind !== 'on' ||
+      this.sttKind !== 'listening' ||
+      this.sttBlocked ||
+      !record ||
+      validateSttRecord(record).length ||
+      this.sttRecordKey !== sttKey(record)
+    )
+      return
+    const from = this.now()
+    const job = new Dictation(settings, () => {
+      this.dictation = undefined
+      if (this.run === run && run.phase === 'live') this.markGap(run, from, Math.max(from + 1, this.now()))
+      this.changed()
+    })
+    this.dictation = job
+    job.start((emit) => this.sttFactory(record, emit))
+    this.changed()
+    return job
   }
 
   setGuidance(id: string, text: string): boolean {
@@ -2257,6 +2310,7 @@ export class LifecycleController implements AppController {
       this.lens.setModes(this.startList(modes), s.activeModeId, followActive)
     }
     if (s === this.lastSettings) return this.changed()
+    this.dictation?.cancel()
     this.modeGeneration?.abort()
     this.questionJob?.abort()
     const clearGuidance =
@@ -2355,6 +2409,7 @@ export class LifecycleController implements AppController {
         await this.suspend()
       } else if (input.event === 'foregroundExit') {
         this.hubBackground = true
+        this.dictation?.cancel()
         if (this.hub.active) {
           this.hub.leave()
           this.lens.render()

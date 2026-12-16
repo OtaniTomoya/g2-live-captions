@@ -47,6 +47,7 @@ agents.
 - When a chunk is done (a usable build), open `dev` → `main`, get it reviewed the same way, merge.
 
 ## Repo map
+- `src/dictation.ts` and `src/ui/dictation.tsx` isolate live spoken input (§62), tested in `test/lifecycle-controller.test.ts` and `test/ui-session.test.tsx`.
 - `src/ui/live-controls.tsx` recognizes typed session controls (§57) for the live controller and cue engine. Tests in `test/ui-session.test.tsx`, `test/lifecycle-controller.test.ts` and `test/cue-engine.test.ts`.
 - `src/generate-mode.ts` validates one-call mode suggestions for `src/ui/modes-ui.tsx` (§54), covered by `test/lifecycle-controller.test.ts` and `test/ui-settings.test.tsx`.
 - `src/ui/live.tsx` edits temporary guidance (§55) for `src/lifecycle/controller.ts` and `src/cues/engine.ts`. Tests in `test/ui-session.test.tsx` and `test/lifecycle-controller.test.ts`.

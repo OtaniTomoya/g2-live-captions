@@ -9271,3 +9271,127 @@ describe('§61 live speaker labels', () => {
     expect(e.transport.calls).toEqual([])
   })
 })
+
+describe('§62 live dictation', () => {
+  async function begin() {
+    const e = setup()
+    await startPhone(e)
+    const id = e.live()!.id
+    const normal = e.stt()
+    const job = e.c.dictate(id)!
+    expect(job).toBeDefined()
+    await settle()
+    return { e, id, normal, job, voice: e.stt() }
+  }
+  it('returns the last preview once on manual finish and discards empty speech', async () => {
+    const { e, id, voice, job } = await begin()
+    voice.partial('話者2は', 'self')
+    voice.partial('話者2は山田', 'self')
+    job.finish()
+    job.finish()
+    expect(await job.result).toEqual({ text: '話者2は山田' })
+    expect(voice.stopped).toBe(1)
+    const next = e.c.dictate(id)!
+    await settle()
+    next.finish()
+    expect(await next.result).toHaveProperty('error')
+    expect(e.live()?.participants ?? []).toHaveLength(0)
+  })
+  it('persists the missing interval even when pause stops dictation', async () => {
+    const { e, id } = await begin()
+    const from = Date.now()
+    await advance(800)
+    await done(e.c.pause())
+    expect((await e.db.sessions.get(id))?.gaps).toEqual([{ from, to: from + 800 }])
+  })
+  it('returns routing on glasses background and rejects capture until foreground', async () => {
+    const { e, id, normal, voice } = await begin()
+    e.fb.sys(OsEventTypeList.FOREGROUND_EXIT_EVENT)
+    await settle()
+    expect(voice.stopped).toBe(1)
+    expect(e.c.dictate(id)).toBeUndefined()
+    e.fb.audioFrame()
+    expect(normal.pushed).toHaveLength(1)
+    e.fb.sys(OsEventTypeList.FOREGROUND_ENTER_EVENT)
+    await settle()
+    expect(e.c.dictate(id)).toBeDefined()
+  })
+  it('does not prolong an unchanged preview on duplicate notifications', async () => {
+    const { job, voice } = await begin()
+    const event = { type: 'partial', text: '同じ', speaker: 'self', startMs: T0, endMs: T0 + 1 } as const
+    voice.emit(event)
+    await advance(1000)
+    voice.emit(event)
+    await advance(1000)
+    expect(voice.stopped).toBe(1)
+    expect(await job.result).toEqual({ text: '同じ' })
+  })
+  it('routes only the chosen interval, returns editable text without storing, invoking AI or executing it', async () => {
+    const { e, id, normal, job, voice } = await begin()
+    expect(e.c.dictate(id)).toBeUndefined()
+    expect(e.live()?.statusLine).toContain('音声入力')
+    e.fb.audioFrame()
+    expect(voice.pushed).toHaveLength(1)
+    expect(normal.pushed).toHaveLength(0)
+    e.fb.emit(evenHubEventFromJson({ audioEvent: { audioPcm: Array(320).fill(0), speakerRole: 'other' } }))
+    expect(voice.pushed).toHaveLength(1)
+    voice.partial('録音', 'self')
+    voice.final('録音を', 'self')
+    await advance(1500)
+    e.fb.audioFrame()
+    voice.partial('一時停止', 'self')
+    await advance(1999)
+    expect(voice.stopped).toBe(0)
+    await advance(1)
+    expect(await job.result).toEqual({ text: '録音を一時停止' })
+    expect(voice.stopped).toBe(1)
+    expect(e.live()?.phase).toBe('live')
+    e.fb.audioFrame()
+    expect(normal.pushed).toHaveLength(1)
+    voice.final('遅い結果', 'self')
+    normal.final('通常の発言')
+    await done(e.c.pause())
+    expect((await sessionDetail(e.db, id))?.segments.map((s) => s.text)).toEqual(['通常の発言'])
+    expect(e.transport.calls).toHaveLength(0)
+  })
+  it.each(['cancel', 'pause', 'page', 'retry', 'settings', 'error', 'timeout', 'lost', 'mic', 'end'])(
+    'releases capture on %s',
+    async (reason) => {
+      const { e, job, voice } = await begin()
+      if (reason === 'pause') await done(e.c.pause())
+      if (reason === 'cancel') job.cancel()
+      if (reason === 'page') e.c.suspendProcessing('page')
+      if (reason === 'retry') await done(e.c.retryStt())
+      if (reason === 'settings') e.setSettings({ ...e.settings() })
+      if (reason === 'error') voice.status({ kind: 'reconnecting', failedCycles: 1 })
+      if (reason === 'lost') await advance(3100)
+      if (reason === 'timeout') {
+        for (let i = 0; i < 10; i++) {
+          e.fb.audioFrame()
+          await advance(1999)
+          expect(voice.stopped).toBe(0)
+        }
+        await advance(10)
+      }
+      if (reason === 'mic') await done(e.c.setMic('glasses'))
+      if (reason === 'end') await done(e.c.end())
+      expect(voice.stopped).toBe(1)
+      voice.partial('旧', 'self')
+      voice.final('旧', 'self')
+      voice.utteranceEnd()
+      expect(await job.result).toHaveProperty('error')
+      expect(e.live()?.transcript ?? []).toHaveLength(0)
+    },
+  )
+  it('rejects overlong input and credentials, and allows explicit replacement after stop', async () => {
+    const { e, id, voice, job } = await begin()
+    voice.final('字'.repeat(501), 'self')
+    expect(await job.result).toHaveProperty('error')
+    const next = e.c.dictate(id)!
+    await settle()
+    voice.final('旧', 'self')
+    e.stt().partial(e.settings().sttProviders[0]!.endpoint.apiKey, 'self')
+    next.finish()
+    expect(await next.result).toHaveProperty('error')
+  })
+})
