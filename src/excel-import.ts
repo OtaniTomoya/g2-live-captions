@@ -21,6 +21,16 @@ function index(s: string, max = 1048576) {
   if (!/^[0-9]{1,10}$/.test(s) || Number(s) > max) invalid()
   return Number(s)
 }
+function nextAddress(col: number, row: number) {
+  if (col > 16384) invalid()
+  let letters = ''
+  while (col > 0) {
+    col--
+    letters = String.fromCharCode(65 + (col % 26)) + letters
+    col = Math.floor(col / 26)
+  }
+  return letters + row
+}
 function point(ref: string) {
   const match = /^([A-Z]{1,3})([1-9]\d{0,6})$/.exec(ref)
   if (!match?.[1] || !match[2]) invalid()
@@ -227,14 +237,14 @@ function worksheet(
         excluded.fill(hidden(t, 'width', width) ? 1 : 0, lo, hi + 1)
       }
       if (n === 'row') {
-        const next = index(attr(t, 'r'))
+        const next = index(attr(t, 'r', String(row + 1)))
         if (parent !== 'sheetData' || grand !== 'worksheet' || next <= row) invalid()
         row = next
         col = 0
         omit = hidden(t, 'ht', height, zero)
       }
       if (n === 'c') {
-        const ref = attr(t, 'r'),
+        const ref = t.attributes.r === undefined ? nextAddress(col + 1, row) : attr(t, 'r'),
           p = point(ref)
         if (cell || parent !== 'row' || grand !== 'sheetData' || p.row !== row || p.col <= col || --budget.cells < 0)
           invalid()

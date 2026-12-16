@@ -169,3 +169,38 @@ it('decodes each inline run exactly once even with separate CDATA chunks', async
   )
   expect(await excelText(workbook({ [first]: sheet }))).toContain('_x0041_B')
 })
+
+function rows(content: string) {
+  return workbook({
+    [first]: files[first].replace(/<sheetData>.*<\/sheetData>/, '<sheetData>' + content + '</sheetData>'),
+  })
+}
+it('infers omitted addresses across empty, sparse and hidden cells and rows', async () => {
+  const body = await excelText(
+    rows(
+      '<row><c><v>42</v></c><c><v>999</v></c><c/><c><v>4</v></c></row>' +
+        '<row/><row r="8" hidden="1"><c><f t="array" ref="A8:A9">X</f></c></row>' +
+        '<row><c><v>777</v></c><c r="Z9"/><c><v>27</v></c></row>' +
+        '<row r="1048576"><c r="XFC1048576"/><c><v>5</v></c></row>',
+    ),
+  )
+  expect(body.split('\n')).toEqual([
+    'シート\t"明細"',
+    'A1\t数値\t42',
+    'D1\t数値\t4',
+    'A9\t数式',
+    'AA9\t数値\t27',
+    'XFD1048576\t数値\t5',
+  ])
+})
+it.each([
+  '<row r=""/>',
+  '<row><c r=""/></row>',
+  '<row><c r="A3"/></row>',
+  '<row><c/><c r="A2"/></row>',
+  '<row/><row r="2"/>',
+  '<row r="1048576"/><row/>',
+  '<row><c r="XFD2"/><c/></row>',
+])('rejects invalid references mixed with inferred positions %s', async (tail) => {
+  await expect(excelText(rows('<row r="1"><c r="A1"><v>1</v></c></row>' + tail))).rejects.toThrow()
+})
