@@ -44,7 +44,7 @@ Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IR
 | I-031a | ↳ | CJK/Latin/Cyrillic/Greek rendered directly; unsupported glyph → fallback char (P0 policy SPEC §5.3) | | P0 | ja/en first; fallback, no blank glyphs |
 | I-031b | ↳ | Transliteration of Arabic/Hebrew/Hindi/Bengali/Urdu/Thai | | P2 | needs maintained transliteration lib; evaluate at P2 |
 | I-032 | Lens formatting of answers | Answers formatted for lens: short lines, essentials only; markdown markers stripped. | F/P | P0 | §5.3 markdown stripped, ≤2 lines |
-| I-033 | Translation display | Translation shown under the original speech line; "Hide / Show translation" in glasses menu. | P,B | P1 | §39 automatic Japanese translation in conversations |
+| I-033 | Translation display | Translation shown under the original speech line; "Hide / Show translation" in glasses menu. | P,B | P1 | §39 per owner override: original + translation on phone, Japanese replaces source in limited lens strip |
 | I-034 | Reminder on lens | Timed reminder appears on lens when due if IRIS open; emailed otherwise. | P | P1 |  |
 | I-035 | Briefing/brief cards | Daily briefing card (tap dismisses); pre-meeting brief 10 min before event; "Follow-up ready" after session. | P | P1 |  |
 | I-036 | Start screen | Shows mode; scroll flips modes, tap starts, double-tap cancels. (v1: "Start [Mode]?" confirm.) | F/P | P0 | §5.1 Start |

@@ -239,10 +239,12 @@ export class LensDriver {
     this.render()
   }
 
-  final(text: string, speaker: Speaker, startMs: number, endMs: number): void {
+  final(text: string, speaker: Speaker, startMs: number, endMs: number) {
+    const previous = this.captions.lastId
     const now = this.d.now()
     if (this.captions.addFinal(text, speaker, startMs, endMs, now)) this.lastSpeechAt = now
     this.render()
+    return this.captions.finalsSince(previous).segments
   }
 
   gap(from: number, to: number): void {
@@ -355,8 +357,11 @@ export class LensDriver {
     this.lens = step.state
     this.cue = tickCue(this.cue, now, display.cueHoldSec, display.cueWidth)
     this.applyQuiet(now)
-    const lines = this.captions.captionLines({ hideSelf: display.hideOwnWords, maxLines: CAPTION_LINES })
-    const translated = lines.length ? this.d.translation?.()?.caption() : null
+    const lines = this.captions.captionLines({
+      hideSelf: display.hideOwnWords,
+      maxLines: CAPTION_LINES,
+      translation: (seg) => this.d.translation?.()?.caption(seg),
+    })
     const frame = composeFrame({
       lens: this.lens,
       modes: this.modes,
@@ -366,9 +371,9 @@ export class LensDriver {
       display,
       cue: this.cue,
       transcript: {
-        segments: translated
-          ? [translated]
-          : lines.map((l) => ({ text: l.text + l.partial, speaker: l.speaker })).filter((l) => l.text.trim() !== ''),
+        segments: lines
+          .map((l) => ({ translated: !!l.translated, text: l.text + l.partial, speaker: l.speaker }))
+          .filter((l) => l.text.trim() !== ''),
         partial: null,
       },
       quiet: INITIAL_QUIET,

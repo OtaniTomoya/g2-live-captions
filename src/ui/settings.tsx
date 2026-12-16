@@ -116,7 +116,7 @@ export function SettingsPage() {
           {stt ? <RecordChip record={stt} kind="stt" /> : null}
         </ion-item>
       </ion-list>
-      <Hint>翻訳では、音声認識の言語設定にかかわらず常に「自動（多言語）」で認識します。</Hint>
+      <Hint>専用の翻訳モードでは、音声認識の言語設定にかかわらず常に「自動（多言語）」で認識します。</Hint>
       <ion-list inset={true}>
         <ion-item button={true} detail={true} onClick={go(<ModesPage />)} data-testid="nav-modes">
           <ion-label>モード</ion-label>
@@ -349,8 +349,9 @@ export function DisplayPage() {
         ）に送ります。翻訳ごとに会話と1日のAI利用回数を使います。字幕のみでは動作しません。
       </Hint>
       <Hint>
-        音声認識の言語を「自動（多言語）」か対象の言語に設定してください。
-        {activeStt(settings)?.languageMode === 'ja' ? '現在は日本語固定です。' : ''}
+        「設定 →
+        音声認識」で使用中の接続先を開き、言語を「自動（多言語）」にしてください。対応言語はモデルによって異なります。外国語に固定すると、日本語を誤認識して翻訳料がかかることがあります。
+        {activeStt(settings)?.languageMode === 'ja' ? '現在の言語は「日本語」です。' : ''}
         スマホの「対訳」に原文と訳を表示します。グラスの長押しで訳を隠しても翻訳と課金は続きます。
       </Hint>
       <ion-list inset={true}>

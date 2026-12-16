@@ -2,12 +2,20 @@ import { activeStt, type LlmRecord, llmForUse, type Settings } from '../config'
 import type { CueEngine } from '../cues/engine'
 import { prepareCueText } from '../glasses/text'
 import { LlmError } from '../llm/client'
-import type { Status } from '../status'
+import { STATUS_TEXT, type Status } from '../status'
 import { baseLanguage } from '../stt/deepgram'
 import type { SttText } from '../stt/types'
+import type { Segment } from '../transcript/store'
 import { type EngineDeps, sameTarget, TranslationEngine } from './engine'
-import { type Unit, UnitBuilder } from './units'
+import { joinText, UNIT_CAP, type Unit, UnitBuilder, weight } from './units'
 
+const translationWarnings = new Map<string, string>([
+  [STATUS_TEXT.llmAuthTranslate, STATUS_TEXT.liveTranslationAuth],
+  [STATUS_TEXT.llmQuotaTranslate, STATUS_TEXT.liveTranslationQuota],
+  [STATUS_TEXT.settingsMissing, STATUS_TEXT.liveTranslationConfig],
+  [STATUS_TEXT.keyNeeded, STATUS_TEXT.liveTranslationKey],
+  [STATUS_TEXT.llmError, STATUS_TEXT.liveTranslationFailure],
+])
 export function foreignLanguage(e: Pick<SttText, 'text' | 'language'>, selection: string, pinned?: string) {
   const lang = baseLanguage(e.language ?? pinned)
   if (!lang || ['ja', 'jpn', 'und', 'mul', 'zxx'].includes(lang) || (selection !== 'all' && selection !== lang))
@@ -23,12 +31,11 @@ export class LiveTranslation {
   private timer: ReturnType<typeof setTimeout> | undefined
   private boundary = ''
   private target: LlmRecord | undefined
-  private latestStart = -Infinity
+  private pending: Segment[] = []
+  private readonly spans = new WeakMap<Segment, { ids: number[]; last: Segment }>()
   private acceptEndAfter = Infinity
   private speaker: SttText['speaker'] = 'unknown'
   private language: string | null = null
-  private latest: number | undefined
-  private partial = false
   hidden = false
   status: Status | null = null
 
@@ -45,11 +52,12 @@ export class LiveTranslation {
       separateUnits: true,
       onChange: changed,
       onStatus: (s) => {
-        this.status = s
+        this.status = s ? { ...s, text: translationWarnings.get(s.text) ?? s.text } : null
         changed()
       },
       maxTokens: () => settings().caps.actionMaxTokens,
       takePending: () => {
+        this.pending = []
         clearTimeout(this.timer)
         return this.units.flush()
       },
@@ -83,31 +91,25 @@ export class LiveTranslation {
     const changed = !sameTarget(target, this.target)
     if (key === this.boundary && (!key || !changed)) return
     this.boundary = key
-    this.latest = undefined
     this.status = null
     if (key) {
       this.target = target
       this.engine.targetChanged(changed)
     } else this.engine.stop()
     this.resetPending()
-    this.latestStart = -Infinity
   }
   private resetPending() {
     clearTimeout(this.timer)
     this.acceptEndAfter = Infinity
     this.units.reset()
-    this.latest = undefined
     this.language = null
-    this.partial = false
+    this.pending = []
   }
   gap() {
     if (this.active) this.emit(this.units.flush())
     this.resetPending()
   }
-  setPartial(value: boolean) {
-    this.partial = value
-  }
-  final(e: SttText) {
+  final(e: SttText, segments: readonly Segment[]) {
     if (!this.active) return
     const s = this.settings()
     const stt = activeStt(s)
@@ -117,11 +119,6 @@ export class LiveTranslation {
       stt?.languageMode === 'pinned' ? stt.pinnedLanguage : undefined,
     )
     const at = this.now()
-    this.partial = false
-    if (e.startMs >= this.latestStart) {
-      this.latestStart = e.startMs
-      this.latest = undefined
-    }
     if (this.engine.skipReason(e.startMs, at)) {
       this.acceptEndAfter = Infinity
       if (lang) for (const unit of this.units.isolatedFinal(e.text, lang, at, e.startMs)) this.engine.enqueue(unit, at)
@@ -135,30 +132,43 @@ export class LiveTranslation {
     this.acceptEndAfter = e.startMs
     this.speaker = e.speaker
     this.language = lang
-    this.emit(this.units.final(e.text, lang, at, e.startMs))
+    // Keep a complete mapping between the display finals and their translation units.
+    if (this.pending.length && weight(joinText(this.units.pendingText, e.text)) >= UNIT_CAP.other)
+      this.emit(this.units.flush())
+    this.pending.push(...segments)
+    const units = this.units.final(e.text, lang, at, e.startMs)
+    this.emit(units.length ? [...units, ...this.units.flush()] : units)
   }
   utteranceEnd(at: number) {
     if (this.active && at > this.acceptEndAfter) this.emit(this.units.utteranceEnd())
   }
   private emit(units: readonly Unit[]) {
     clearTimeout(this.timer)
+    if (units.length) {
+      const last = this.pending.at(-1)
+      if (last) {
+        const span = { last, ids: units.map((u) => u.id) }
+        for (const seg of this.pending) this.spans.set(seg, span)
+      }
+      this.pending = []
+    }
     for (const unit of units) this.engine.enqueue(unit)
     const deadline = this.units.deadline()
     if (deadline !== null)
       this.timer = setTimeout(() => this.emit(this.units.tick(this.now())), Math.max(0, deadline - this.now()))
-    else if (units.length) this.latest = units.at(-1)?.id
   }
-  caption() {
-    if (
-      !this.active ||
-      this.hidden ||
-      this.partial ||
-      this.latest === undefined ||
-      (this.settings().display.hideOwnWords && this.speaker === 'self')
-    )
-      return null
-    const pair = this.engine.pairs.at(-1)
-    const text = pair?.id === this.latest && pair.state === 'done' ? prepareCueText(pair.translation) : ''
-    return text ? { text, speaker: this.speaker === 'self' ? ('self' as const) : ('other' as const) } : null
+  caption(segment: Segment): string | undefined {
+    if (!this.active || this.hidden) return
+    const span = this.spans.get(segment)
+    if (!span) return
+    const translated = []
+    for (const id of span.ids) {
+      const pair = this.engine.pairs.find((p) => p.id === id)
+      if (pair?.state !== 'done') return
+      const text = prepareCueText(pair.translation)
+      if (!text) return
+      translated.push(text)
+    }
+    return segment === span.last ? translated.join(' ') : ''
   }
 }

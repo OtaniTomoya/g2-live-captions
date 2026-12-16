@@ -1915,7 +1915,7 @@ it('explains the shared cost and rolls back a rejected translation preference', 
   await click($('[data-testid=nav-display]'))
   const el = $('[data-field=liveLanguage]') as HTMLIonSelectElement
   expect(h.store.get().settings.display.liveLanguage).toBe('off')
-  expect(document.body.textContent).toContain('現在は日本語固定')
+  expect(document.body.textContent).toContain('現在の言語は「日本語」')
   expect(document.body.textContent).toContain('会話と1日のAI利用回数')
   await ion(el, 'ionChange', { value: 'en' })
   expect(h.store.get().settings.display.liveLanguage).toBe('en')

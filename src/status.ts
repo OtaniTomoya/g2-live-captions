@@ -124,6 +124,11 @@ export const STATUS_TEXT = {
   saveIncomplete: '▲ 会話の一部を保存できず',
   lastSaveIncomplete: '▲ 前の会話 一部を保存できず',
   /** Translation mode (SPEC §16): daily call cap reached; recognition continues, no translation. */
+  liveTranslationAuth: '▲ 翻訳 認証失敗 スマホで確認',
+  liveTranslationQuota: '▲ 翻訳 利用枠を確認',
+  liveTranslationConfig: '▲ 翻訳の設定を確認',
+  liveTranslationKey: '▲ 翻訳のキーを再設定',
+  liveTranslationFailure: '▲ 翻訳失敗 次の発言で再試行',
   llmCapTranslate: '▲ AI 上限到達 翻訳停止',
   llmRateTranslate: '▲ 利用制限 翻訳を30秒休止',
   llmAuthTranslate: '▲ 認証失敗 スマホで確認',
