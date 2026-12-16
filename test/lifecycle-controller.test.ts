@@ -10284,7 +10284,7 @@ describe('§74 photo answers on the live lens', () => {
   it.each(['other session', 'no photo', 'no opt-in', 'only code'])('keeps %s on the phone', async (why) => {
     const e = setup()
     await startPhone(e)
-    e.transport.replies.push(why === 'only code' ? '\x60\x60\x60js\nconst x=1\n\x60\x60\x60' : '非表示の回答')
+    e.transport.replies.push(why === 'only code' ? '```js\nconst x=1\n```' : '非表示の回答')
     const request = {
       settings: e.settings(),
       question: '質問',
@@ -10297,7 +10297,7 @@ describe('§74 photo answers on the live lens', () => {
     await advance(250)
     expect(e.fb.lensText()).not.toMatch(/写真|非表示の回答|const x/)
   })
-  it('keeps the current card visible until dismissal', async () => {
+  it.each(['normal', 'withdraw'])('keeps the current card visible until dismissal (%s)', async (why) => {
     const e = setup()
     await startPhone(e)
     e.transport.replies.push('先の回答', '次の回答')
@@ -10308,9 +10308,15 @@ describe('§74 photo answers on the live lens', () => {
     await advance(250)
     expect(e.fb.texts.filter((t) => t.id === CONTAINER_ID.cue).at(-1)?.content).toContain('先の回答')
     expect(e.fb.lensText()).not.toContain('次の回答')
+    if (why === 'withdraw') {
+      await done(e.c.setLensOff(true))
+      await done(e.c.setLensOff(false))
+      await advance(250)
+      expect(e.fb.texts.filter((t) => t.id === CONTAINER_ID.cue).at(-1)?.content).toContain('先の回答')
+    }
     e.fb.gesture(OsEventTypeList.CLICK_EVENT)
     await advance(250)
-    expect(e.fb.lensText()).toContain('次の回答')
+    expect(e.fb.lensText().includes('次の回答')).toBe(why === 'normal')
   })
 })
 
@@ -10372,3 +10378,44 @@ it('§74 bounds the lens text and excludes code and links without changing the p
   expect(card.text.endsWith('…')).toBe(true)
   expect(card.trigger).toBe('')
 })
+
+it('§74 starts the hold only when leaving the first-use hint', async () => {
+  const e = setup({ settings: configured({ mic: 'phone', lensHintSeen: false }) })
+  await startPhone(e)
+  e.transport.replies.push('写真の答え')
+  const request = {
+    settings: e.settings(),
+    question: '質問',
+    previous: [],
+    photo: 'data:image/jpeg;base64,/9j/2Q==',
+    lensSession: e.live()!.id,
+  }
+  await done(e.c.askPhone(request, new AbortController().signal))
+  const hold = e.settings().display.cueHoldSec * 1000
+  await advance(hold + 1000)
+  expect(e.fb.lensText()).not.toContain('写真の答え')
+  e.fb.gesture(OsEventTypeList.CLICK_EVENT)
+  await advance(500)
+  const last = () => e.fb.texts.filter((t) => t.id === CONTAINER_ID.cue).at(-1)?.content
+  expect(last()).toContain('写真の答え')
+  await advance(hold)
+  expect(last()).not.toContain('写真の答え')
+})
+it.each(['<pre><code>const x=1</code></pre>', '<ftp://localhost/path>', '[ref]: https://example.org'])(
+  '§74 skips non-prose %s',
+  async (text) => {
+    const e = setup()
+    await startPhone(e)
+    e.transport.replies.push(text)
+    const request = {
+      settings: e.settings(),
+      question: '質問',
+      previous: [],
+      photo: 'data:image/jpeg;base64,/9j/2Q==',
+      lensSession: e.live()!.id,
+    }
+    const reply = await done(e.c.askPhone(request, new AbortController().signal))
+    expect(reply).toHaveProperty('turn')
+    expect(reply).toHaveProperty('lensNotice', expect.stringContaining('スマホ'))
+  },
+)

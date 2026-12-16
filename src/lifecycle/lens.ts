@@ -466,7 +466,7 @@ export class LensDriver {
     const display = this.d.display()
     const step = reduce(this.lens, { kind: 'tick' }, this.context())
     this.lens = step.state
-    this.cue = tickCue(this.cue, now, display.cueHoldSec, display.cueWidth)
+    this.cue = tickCue(this.cue, now, display.cueHoldSec, display.cueWidth, this.lens.screen.kind === 'session')
     this.applyQuiet(now)
     this.syncPhoto()
     const frame = composeFrame({

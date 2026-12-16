@@ -157,9 +157,19 @@ export function cueDeadline(s: CueViewState, holdSec: number): number | null {
 }
 
 /** Timer tick: dismisses the shown cue once its hold time is over. */
-export function tickCue(s: CueViewState, now: number, holdSec: number, selected: Width): CueViewState {
+export function tickCue(s: CueViewState, now: number, holdSec: number, selected: Width, visible = true): CueViewState {
   const d = cueDeadline(s, holdSec)
-  return d !== null && now >= d ? dismissCue(s, now, selected) : s
+  // A photo may arrive behind a hint or become current when a different card expires.
+  const hiddenPhoto = !visible && s.current?.cue.id.startsWith('photo:')
+  const next = !hiddenPhoto && d !== null && now >= d ? dismissCue(s, now, selected) : s
+  const current = next.current
+  if (!current?.cue.id.startsWith('photo:')) return next
+  const shown = visible
+    ? withHold(current, now)
+    : current.lastPageAt === null
+      ? current
+      : { ...current, lastPageAt: null }
+  return shown === current ? next : { ...next, current: shown }
 }
 
 /** Cue state left `on` (quiet / paused / off): nothing more on the lens. */

@@ -31,7 +31,7 @@ const parser = new Marked()
 const element = (tag: Tag, children: Part[] = []): Part => ({ tag, children })
 
 // Only text and fixed elements cross into the view. Never hand HTML to a browser parser.
-function parse(source: string) {
+function parse(source: string, lens = false) {
   const lines = source.split(/\r\n?|\n/)
   // Bound padding of sparse GFM tables and pathological nesting before lexing.
   if (
@@ -58,6 +58,7 @@ function parse(source: string) {
         case 'hr':
           return element(t.type)
         case 'html':
+          if (lens) throw new Error()
           return t.raw
         case 'escape':
           return t.text
@@ -71,6 +72,7 @@ function parse(source: string) {
           return t.checked ? '☑ ' : '☐ '
         case 'link':
         case 'image':
+          if (lens) return ' '
           return element(
             'span',
             t.text.trim() ? sub(t.tokens) : [t.type === 'link' ? '（リンクの説明なし）' : '（画像の説明なし）'],
@@ -118,8 +120,12 @@ function plain(parts: Part[], omitCode = false): string {
     .join('')
 }
 export function explanation(source: string, settings: Settings): string {
-  const parts = answerParts(source, settings, false)
-  return parts && source.trim() ? plain(parts, true).trim() : ''
+  try {
+    const text = plain(parse(source, true), true).trim()
+    return containsCredential(text, settings) || /[a-z][a-z0-9+.-]{0,31}:\/\//i.test(text) ? '' : text
+  } catch {
+    return ''
+  }
 }
 export function answerParts(source: string, settings: Settings, allowPlain = true): Part[] | null {
   if (containsCredential(source, settings)) return null
