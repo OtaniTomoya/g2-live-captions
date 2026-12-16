@@ -10238,6 +10238,14 @@ describe('§73 photos in chat', () => {
     expect(JSON.stringify(e.transport.calls[1])).not.toContain(photo)
     expect(JSON.stringify(e.c.getState().log)).not.toContain(photo)
   })
+  it('keeps line-wrapped image echoes out of answers and saved history', async () => {
+    const e = setup()
+    e.transport.replies.push('画像\n/9j/\r\n2Q==')
+    const request = { settings: e.settings(), question: '何色ですか', previous: [], save: true, photo }
+    await expect(done(e.c.askPhone(request, new AbortController().signal))).resolves.toHaveProperty('message')
+    expect(e.transport.calls).toHaveLength(1)
+    expect(await e.db.chats.count()).toBe(0)
+  })
   it('refuses a nonlocal photo before reserving a call', async () => {
     const e = setup()
     const request = { settings: e.settings(), question: '質問', photo: 'https://example.invalid/image', previous: [] }

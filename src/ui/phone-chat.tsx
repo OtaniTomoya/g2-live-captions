@@ -89,7 +89,8 @@ export function PhoneChat() {
         signal,
       )
       if (!active() || store.get().settings !== owner) return
-      if ('message' in result) return op.report(result.message)
+      if ('message' in result)
+        return op.report(result.message + (photo ? '写真を外しました。写真も送る場合はもう一度添付してください。' : ''))
       if (result.storage) op.report(result.storage)
       update([...turns, { ...result.turn, id: crypto.randomUUID() }].slice(-20))
       set('')

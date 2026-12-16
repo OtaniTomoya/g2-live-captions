@@ -5,7 +5,7 @@ import { Hint, WarnCard } from './common'
 import { useData, useEnv } from './env'
 import { inTransition } from './nav'
 
-type Selection = { photo: string; ready: boolean } | { error: string } | { loading: true }
+type Selection = { photo: string; ready: boolean } | { error: string } | { loading: true } | { replacing: true }
 
 export function useChatPhoto(disabled: boolean, attached: boolean) {
   const env = useEnv()
@@ -26,11 +26,17 @@ export function useChatPhoto(disabled: boolean, attached: boolean) {
     renew((n) => n + 1)
   }
   useLayoutEffect(() => {
+    const host = env.controller.historySignal
+    host?.addEventListener('abort', clear, { once: true })
+    return () => host?.removeEventListener('abort', clear)
+  }, [env, generation])
+  useLayoutEffect(() => {
     const off = env.nav.subscribe(() => {
       if (env.nav.current() !== env.stackTab) clear()
     })
     const hide = () => {
-      if (document.hidden && current.current) clear()
+      // The native chooser may hide this page before it returns the replacement.
+      if (document.hidden && current.current && !('replacing' in current.current)) clear()
     }
     window.addEventListener('pagehide', clear)
     document.addEventListener('visibilitychange', hide)
@@ -44,6 +50,7 @@ export function useChatPhoto(disabled: boolean, attached: boolean) {
   const active = (input: HTMLInputElement) =>
     input === picker.current &&
     input.isConnected &&
+    !env.controller.historySignal?.aborted &&
     env.store.active() &&
     env.store.get().settings === settings &&
     env.nav.current() === env.stackTab &&
@@ -95,7 +102,9 @@ export function useChatPhoto(disabled: boolean, attached: boolean) {
         data-testid="photo-pick"
         disabled={disabled || loading}
         onClick={() => {
-          if (!disabled && !loading && picker.current && active(picker.current)) picker.current.click()
+          if (disabled || loading || !picker.current || !active(picker.current)) return
+          if (current.current) change({ replacing: true })
+          picker.current.click()
         }}
       >
         {selected ? '写真を選び直す' : '写真を添付'}
@@ -106,6 +115,7 @@ export function useChatPhoto(disabled: boolean, attached: boolean) {
         </ion-button>
       )}
       <Hint>JPEG・PNG 1枚、10 MiB・2400万画素まで。画像対応のAIが必要です。</Hint>
+      {selected && 'replacing' in selected && <Hint>写真を選び直すか、写真を外してください。</Hint>}
       {loading && <Hint>写真を準備しています。</Hint>}
       {selected && 'error' in selected && <WarnCard>{selected.error}</WarnCard>}
       {photo && (

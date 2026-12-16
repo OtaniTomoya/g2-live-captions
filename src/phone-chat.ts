@@ -99,8 +99,12 @@ export async function phoneChat(
     )
     check()
     const receivedAt = now()
-    if (photo !== undefined && (/data:image\//i.test(raw) || raw.includes(photo.slice(23)))) return { message }
     if (!raw.trim() || raw.length > 16000 || containsCredential(raw, settings)) return { message }
+    if (photo !== undefined) {
+      const compact = raw.replace(/\s/g, '')
+      if (/data:image\//i.test(compact) || compact.includes(photo.slice(photo.indexOf(',') + 1).replace(/=+$/, '')))
+        return { message }
+    }
     const answer = codeAnswer(raw, settings)
     if (!answerParts(answer.text, settings)) return { message }
     if (!answer.text.trim() && !answer.code) return { message: answer.notice ?? message }
