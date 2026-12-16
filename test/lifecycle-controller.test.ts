@@ -10033,3 +10033,107 @@ it.each(['cancel', 'background', 'settings'])('§71 invalidates preview during p
   expect(await job.result).toHaveProperty('error')
   expect(e.c.translationRefusal()).toBeNull()
 })
+
+describe('§72 local voice playback', () => {
+  function playback() {
+    const local = { localService: true, lang: 'ja-JP', name: 'テスト' }
+    const spoken: SpeechSynthesisUtterance[] = []
+    const cancel = vi.fn()
+    vi.stubGlobal(
+      'SpeechSynthesisUtterance',
+      class {
+        constructor(readonly text: string) {}
+      },
+    )
+    vi.stubGlobal('speechSynthesis', {
+      speaking: false,
+      pending: false,
+      paused: false,
+      getVoices: () => [{ localService: false, lang: 'ja-JP' }, local],
+      speak: (u: SpeechSynthesisUtterance) => {
+        spoken.push(u)
+        u.onstart?.call(u, {} as SpeechSynthesisEvent)
+      },
+      cancel,
+    })
+    const e = setup()
+    const stop = new AbortController()
+    const read = () => e.c.speakPhone('**回答**です。', e.settings(), stop.signal)
+    return { e, local, spoken, cancel, stop, read }
+  }
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('interrupts locally and holds starts until the mic has actually closed', async () => {
+    const { e, local, spoken, cancel, read } = playback()
+    await settle()
+    const reading = read()
+    await settle()
+    expect(lastAudio(e)).toMatchObject({ open: true, source: 'phone' })
+    expect(spoken).toHaveLength(1)
+    expect(spoken[0]?.voice).toBe(local)
+    expect(spoken[0]?.text).toBe('回答です。')
+    expect(e.c.dictatePhone()).toBeUndefined()
+    expect(e.c.translationRefusal()).toContain('読み上げ')
+    e.fb.loudFrame()
+    e.fb.audioFrame()
+    expect(cancel).not.toHaveBeenCalled()
+    const closing = blockClose(e)
+    try {
+      for (let i = 0; i < 30; i++) e.fb.loudFrame()
+      await settle()
+      expect(cancel).toHaveBeenCalledOnce()
+      expect(e.c.holdStarts()).toBeNull()
+      await expect(e.c.startSession({ modeId: 'conversation', mic: 'phone' })).rejects.toThrow('読み上げ')
+    } finally {
+      closing.release()
+    }
+    await settle()
+    expect(await reading).toContain('中断')
+    expect(e.c.translationRefusal()).toBeNull()
+    expect(e.stts).toHaveLength(0)
+    expect(e.transport.calls).toHaveLength(0)
+    expect(await e.db.usage.count()).toBe(0)
+    expect(await e.db.sessions.count()).toBe(0)
+  })
+
+  it.each(['cancel', 'settings', 'background', 'pagehide'])(
+    'does not speak after a late permission grant on %s',
+    async (why) => {
+      const { e, stop, spoken, read } = playback()
+      await settle()
+      e.fb.holdMicOpen()
+      const reading = read()
+      await settle()
+      expect(lastAudio(e)).toMatchObject({ open: true, source: 'phone' })
+      if (why === 'cancel') stop.abort()
+      if (why === 'settings') e.setSettings({ ...e.settings() })
+      if (why === 'background') e.fb.sys(OsEventTypeList.FOREGROUND_EXIT_EVENT)
+      if (why === 'pagehide') e.c.suspendProcessing('page')
+      await settle()
+      expect(e.c.holdStarts()).toBeNull()
+      e.fb.releaseMicOpen()
+      await settle()
+      await reading
+      expect(lastAudio(e)?.open).toBe(false)
+      expect(spoken).toHaveLength(0)
+      expect(e.c.translationRefusal()).toBeNull()
+      expect(e.stts).toHaveLength(0)
+    },
+  )
+
+  it('keeps the retry gate when a close is not confirmed', async () => {
+    const { e, read, stop } = playback()
+    await settle()
+    const reading = read()
+    await settle()
+    e.fb.setFailClose(true)
+    stop.abort()
+    await advance(6000)
+    expect(await reading).toContain('マイク')
+    expect(e.c.getState().micCloseError).toBe(true)
+    expect(e.c.dictatePhone()).toBeUndefined()
+    e.fb.setFailClose(false)
+    await done(e.c.retryMic())
+    expect(e.c.translationRefusal()).toBeNull()
+  })
+})
