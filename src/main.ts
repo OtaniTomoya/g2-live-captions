@@ -318,7 +318,7 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
     return
   }
   const options = { signal: main.pageLifetime.signal }
-  window.addEventListener('pagehide', () => main.suspendProcessing(), options)
+  window.addEventListener('pagehide', () => main.suspendProcessing('page'), options)
   window.addEventListener('online', () => main.retryProcessing(), options)
   window.addEventListener('pageshow', () => main.resumeProcessing(), options)
   document.addEventListener(

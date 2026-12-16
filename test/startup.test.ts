@@ -923,6 +923,7 @@ it('keeps automatic work alive when hidden, suspending only on pagehide', async 
     expect(retry).toHaveBeenCalled()
     window.dispatchEvent(new Event('pagehide'))
     expect(stop).toHaveBeenCalledOnce()
+    expect(stop).toHaveBeenCalledWith('page')
     expect(c.getState().reading).toBe(false)
     await c.dispose()
     retry.mockClear()

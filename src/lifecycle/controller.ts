@@ -344,10 +344,8 @@ export class LifecycleController implements AppController {
   private readonly audio: AudioInput
   private readonly engine: CueEngine
   private readonly hub: IdleHub
-  private hubSuspended = false
+  private hubSuspended: 'page' | 'host' | 'request' | 'prompt' | null = null
   private hubBackground = false
-  private exitPrompt = false
-  private requestingExit = false
   private suspension = 0
   private away = false
   private reader: LensReader | null = null
@@ -401,9 +399,12 @@ export class LifecycleController implements AppController {
         if (
           !this.run &&
           f.layout.screen === 'start' &&
-          (this.exitPrompt || ((this.hubSuspended || this.hubBackground) && this.d.getSettings().hub.style !== 'modes'))
-        )
-          return this.renderer.show({ ...f, text: { ...f.text, main: HUB.wake } })
+          (this.hubSuspended || (this.hubBackground && this.d.getSettings().hub.style !== 'modes'))
+        ) {
+          const main =
+            this.hubSuspended === 'request' ? HUB.exiting : this.hubSuspended === 'host' ? HUB.suspended : HUB.wake
+          return this.renderer.show({ ...f, text: { ...f.text, main } })
+        }
         if (!this.run?.lensOff) return this.renderer.show(f)
         const mic = this.audio.current.kind
         const problem =
@@ -936,24 +937,23 @@ export class LifecycleController implements AppController {
   private processingLifetime = new AbortController()
   private queue = Promise.resolve()
 
-  suspendProcessing() {
-    this.exitPrompt = false
-    this.suspension++
-    this.hubSuspended = true
-    if (this.hub.active) {
-      this.hub.leave()
-      if (!this.disposed) this.lens.render()
-    }
+  suspendProcessing(reason: 'page' | 'host' | 'request' = 'host') {
+    if (reason !== 'page') {
+      this.suspension++
+      this.hubSuspended = reason
+    } else if (!this.hubSuspended) this.hubSuspended = 'page'
+    this.hub.leave()
     this.closeReader()
     this.locationRequest?.abort()
     this.processingLifetime.abort()
+    if (!this.disposed && !this.run) this.lens.render()
   }
 
   resumeProcessing(lensForeground = false) {
+    if (this.hubSuspended === 'request' || (!lensForeground && this.hubSuspended === 'prompt')) return
     if ((this.hubSuspended || this.hubBackground) && !this.disposed) {
       if (lensForeground) this.hubBackground = false
-      this.exitPrompt = false
-      this.hubSuspended = false
+      this.hubSuspended = null
       this.lens.render()
     }
     const destination = this.d.postprocess
@@ -1002,8 +1002,8 @@ export class LifecycleController implements AppController {
       .catch(() => this.log('db', 'post-session processing failed'))
   }
 
-  private cancelOnExit(): void {
-    this.suspendProcessing()
+  private cancelOnExit(reason: 'host' | 'request' = 'host'): void {
+    this.suspendProcessing(reason)
     this.historyLifetime.abort()
     if (!this.disposed) this.historyLifetime = new AbortController()
     this.cancelStarts()
@@ -2080,10 +2080,10 @@ export class LifecycleController implements AppController {
     }
     if (screen.kind === 'start') {
       const tools = this.d.getSettings().hub.style !== 'modes'
-      if (this.requestingExit || (this.hubSuspended && !this.exitPrompt)) return
+      if (this.hubSuspended === 'request' || this.hubSuspended === 'host') return
       // Dismissing an OS prompt may return control without a foreground event.
-      if (this.exitPrompt || (tools && this.hubBackground)) {
-        this.tapGuard = { until: performance.now() + 700, source: 'wake' }
+      if (this.hubSuspended || (tools && this.hubBackground)) {
+        this.tapGuard = { until: performance.now() + 700, source: this.tapGuard?.source ?? 'wake' }
         this.resumeProcessing(true)
         return
       }
@@ -2184,13 +2184,13 @@ export class LifecycleController implements AppController {
           return
         }
         case 'exitApp': {
-          this.requestingExit = true
-          this.generatingRecap?.abort()
-          this.drafting?.abort()
-          this.cancelOnExit()
-          const suspension = this.suspension
+          const suspension = this.suspension + 1
           let timer: ReturnType<typeof setTimeout> | undefined
+          let prompt = false
           try {
+            this.generatingRecap?.abort()
+            this.drafting?.abort()
+            this.cancelOnExit('request')
             await this.stopSelfCheck()
             await this.finalize('exit')
             // No reply may mean the native dialog is still open. Require a wake, never retry exit.
@@ -2201,16 +2201,18 @@ export class LifecycleController implements AppController {
               }),
             ])
             if (accepted === false) throw new Error()
-            if (!this.disposed && this.hubSuspended && suspension === this.suspension) {
-              this.exitPrompt = true
-              this.lens.render()
-            }
-          } catch (err) {
-            if (!this.disposed && suspension === this.suspension) this.resumeProcessing()
-            throw err
+            prompt = true
           } finally {
             clearTimeout(timer)
-            this.requestingExit = false
+            if (!this.disposed && suspension === this.suspension) {
+              if (prompt) {
+                this.hubSuspended = 'prompt'
+                this.lens.render()
+              } else {
+                this.hubSuspended = 'host'
+                this.resumeProcessing()
+              }
+            }
           }
           return
         }

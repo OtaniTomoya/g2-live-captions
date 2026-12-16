@@ -5713,6 +5713,56 @@ describe('idle tools', () => {
     expect(a.fb.texts).toHaveLength(n)
     expect(main(a)).toBe('タップで表示')
   })
+  it.each(['modes', 'text'] as const)('wakes %s on glasses after pagehide without starting capture', async (style) => {
+    const a = make({ style, tools: ['captions'] })
+    await advance(100)
+    a.c.suspendProcessing('page')
+    await advance(100)
+    expect(main(a)).toBe('タップで表示')
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(main(a)).not.toBe('タップで表示')
+    expect(a.fb.audio).toHaveLength(0)
+  })
+  it.each(['pending', 'accepted'] as const)(
+    'does not let phone visibility consume the %s exit guard',
+    async (timing) => {
+      const a = make({ tools: ['captions'] })
+      await advance(100)
+      let release!: () => void
+      vi.spyOn(a.fb.bridge, 'shutDownPageContainer').mockImplementationOnce(
+        () =>
+          new Promise((r) => {
+            release = () => r(true)
+          }),
+      )
+      a.fb.gesture(back)
+      await advance(100)
+      expect(main(a)).toBe('終了を確認中')
+      if (timing === 'pending') a.c.resumeProcessing()
+      release()
+      await advance(100)
+      if (timing === 'accepted') a.c.resumeProcessing()
+      await advance(100)
+      expect(main(a)).toBe('タップで表示')
+      a.fb.gesture(tap)
+      await advance(100)
+      expect(a.fb.audio).toHaveLength(0)
+      expect(main(a)).toContain('● 字幕のみ')
+    },
+  )
+  it('does not strand input after preparation of the exit fails', async () => {
+    const a = make()
+    await advance(100)
+    vi.spyOn(a.c, 'suspendProcessing').mockImplementationOnce(() => {
+      throw new Error('private')
+    })
+    a.fb.gesture(back)
+    await advance(100)
+    a.fb.gesture(next)
+    await advance(100)
+    expect(main(a)).toContain('● 字幕のみ')
+  })
   it.each(['modes', 'text'] as const)('blocks taps during a pending OS shutdown in %s', async (style) => {
     const a = make({ style, tools: ['captions'] })
     await advance(100)
@@ -5762,33 +5812,42 @@ describe('idle tools', () => {
       clock.mockRestore()
     }
   })
-  it('requires delivery when returning to cards from saved reading even after a failed rebuild', async () => {
-    const a = make()
-    await advance(100)
-    expect(a.c.openReader()).toBe(true)
-    await advance(100)
-    const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
-    const rebuild = vi.spyOn(a.fb.bridge, 'rebuildPageContainer').mockResolvedValue(false)
-    try {
-      a.c.closeReader()
+  it.each([false, true])(
+    'requires delivery when returning to cards from saved reading (background %s)',
+    async (background) => {
+      const a = make()
       await advance(100)
-      expect(a.c.getState().displayFailed).toBe(true)
-      clock.mockReturnValue(800)
-      a.fb.gesture(back)
+      expect(a.c.openReader()).toBe(true)
       await advance(100)
-      expect(a.fb.shutdowns()).toBe(0)
-      rebuild.mockRestore()
-      a.fb.gesture(back)
-      await advance(1000)
-      expect(a.fb.shutdowns()).toBe(0)
-      expect(main(a)).toContain('● 会話を選ぶ')
-      a.fb.gesture(back)
-      await advance(100)
-      expect(a.fb.shutdowns()).toBe(1)
-    } finally {
-      clock.mockRestore()
-    }
-  })
+      const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+      const rebuild = vi.spyOn(a.fb.bridge, 'rebuildPageContainer').mockResolvedValue(false)
+      try {
+        a.c.closeReader()
+        await advance(100)
+        expect(a.c.getState().displayFailed).toBe(true)
+        if (background) {
+          a.fb.sys(OsEventTypeList.FOREGROUND_EXIT_EVENT)
+          await advance(50)
+          a.fb.gesture(tap)
+          await advance(50)
+        }
+        clock.mockReturnValue(800)
+        a.fb.gesture(back)
+        await advance(100)
+        expect(a.fb.shutdowns()).toBe(0)
+        rebuild.mockRestore()
+        a.fb.gesture(back)
+        await advance(1000)
+        expect(a.fb.shutdowns()).toBe(0)
+        expect(main(a)).toContain('● 会話を選ぶ')
+        a.fb.gesture(back)
+        await advance(100)
+        expect(a.fb.shutdowns()).toBe(1)
+      } finally {
+        clock.mockRestore()
+      }
+    },
+  )
   it('allows mode picker exit if redrawing after confirmation repeatedly fails', async () => {
     const a = make({ style: 'modes' })
     await advance(100)
@@ -6163,6 +6222,29 @@ describe('idle tools', () => {
     a.fb.sys(OsEventTypeList.FOREGROUND_ENTER_EVENT)
     await advance(200)
     expect(main(a)).toContain('● 会話を選ぶ')
+  })
+  it('keeps a real host restart ahead of a late shutdown response', async () => {
+    const a = make()
+    await advance(100)
+    let release!: () => void
+    vi.spyOn(a.fb.bridge, 'shutDownPageContainer').mockImplementationOnce(
+      () =>
+        new Promise((r) => {
+          release = () => r(true)
+        }),
+    )
+    a.fb.gesture(back)
+    await advance(100)
+    a.fb.sys(OsEventTypeList.SYSTEM_EXIT_EVENT)
+    await advance(100)
+    a.fb.sys(OsEventTypeList.FOREGROUND_ENTER_EVENT)
+    await advance(100)
+    release()
+    await advance(100)
+    expect(main(a)).toContain('● 会話を選ぶ')
+    a.fb.gesture(next)
+    await advance(100)
+    expect(main(a)).toContain('● 字幕のみ')
   })
   it('does not revive tools if the host exits during a refused shutdown', async () => {
     const a = make({ tools: ['captions'] })
