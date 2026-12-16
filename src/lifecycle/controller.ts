@@ -1411,6 +1411,7 @@ export class LifecycleController implements AppController {
 
   private async finalizeRun(run: Run, reason: string): Promise<EndResult> {
     this.cancelLiveDraft()
+    this.saveStableSpeech(run)
     run.followup = undefined
     this.web.configure(undefined, this.now())
     run.translation.configure(false)
@@ -1543,7 +1544,15 @@ export class LifecycleController implements AppController {
     this.changed()
   }
 
+  private saveStableSpeech(run: Run) {
+    const f = this.speech.current?.takeFinal?.()
+    if (!f) return
+    run.transcript.addFinal(f.text, f.speaker, f.startMs, f.endMs, this.now())
+    this.lens.final(f.text, f.speaker, f.startMs, f.endMs, f.language)
+  }
+
   private stopResources(run = this.run): Promise<void> {
+    if (run) this.saveStableSpeech(run)
     this.web.reset(this.now())
     const closing = this.speech.stop(this.audio)
     // A failed End can bring back the run after it left this.run.
@@ -1561,6 +1570,7 @@ export class LifecycleController implements AppController {
     this.web.reset(this.now())
     this.sttRecordKey = sttKey(record)
     this.sttKind = 'idle'
+    if (this.run) this.saveStableSpeech(this.run)
     const replacing = this.speech.current !== null
     const opening = this.speech.start((emit) => this.sttFactory(record, emit))
     if (replacing && this.run) {
@@ -1576,6 +1586,7 @@ export class LifecycleController implements AppController {
     if (run?.phase !== 'live' || this.sttBlocked) return
     if (this.speech.current) {
       this.web.reset(this.now())
+      this.saveStableSpeech(run)
       await this.speech.current.restart()
     } else {
       const r = activeStt(this.d.getSettings())

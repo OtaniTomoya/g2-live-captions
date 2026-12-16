@@ -277,3 +277,67 @@ it('ignores token language drift in Japanese and counts lost audio on disconnect
   expect(events.find((x) => x.type === 'final')?.language).toBeUndefined()
   await e.stop()
 })
+
+it.each([true, false])('keeps unsent PCM across finished (with speech %s)', async (speech) => {
+  const e = engine()
+  await e.start()
+  const ws = sockets[0]!
+  await ws.open()
+  for (let i = 0; i < 51; i++) e.push(frame)
+  ws.message({ finished: true, total_audio_proc_ms: 5000, tokens: speech ? [token] : [] })
+  expect(e.droppedFrames).toBe(0)
+  expect(ws.sent.length).toBe(51)
+  await vi.advanceTimersByTimeAsync(1100)
+  await sockets[1]!.open()
+  expect(sockets[1]!.sent.length).toBe(2)
+  await e.stop()
+})
+it('joins word fragments until endpoint and bounds the wait without one', async () => {
+  const e = engine()
+  await e.start()
+  const ws = sockets[0]!
+  await ws.open()
+  e.push(frame)
+  ws.message({
+    tokens: [
+      { ...token, text: 'Beau' },
+      { ...token, text: 'ty', is_final: false },
+    ],
+  })
+  expect(events.at(-1)).toMatchObject({ type: 'partial', text: 'Beauty' })
+  ws.message({ tokens: [{ ...token, text: 'tiful' }, { text: '<end>' }] })
+  expect(events.filter((x) => x.type === 'final')).toMatchObject([{ text: 'Beautiful' }])
+  ws.message({ tokens: [token] })
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(events.at(-1)).toMatchObject({ type: 'final', text: '例' })
+  await e.stop()
+})
+it('explains an opaque online handshake failure', async () => {
+  const p = testSttConnection(record, { online: () => true })
+  sockets[0]!.dispatchEvent(new Event('error'))
+  expect((await p).message).toMatch(/キー.*通信/)
+})
+it('accepts a sub-millisecond rounded acknowledgement without replaying audio', async () => {
+  const e = engine()
+  await e.start()
+  const ws = sockets[0]!
+  await ws.open()
+  e.push({ ...frame, samples: new Int16Array(1599) })
+  ws.message({ tokens: [], total_audio_proc_ms: 100 })
+  ws.message({ error_code: 503 })
+  expect(e.droppedFrames).toBe(0)
+  await e.stop()
+})
+it('drains only confirmed local text once and cancels its timer', async () => {
+  const e = engine()
+  await e.start()
+  const ws = sockets[0]!
+  await ws.open()
+  e.push(frame)
+  ws.message({ tokens: [token, { ...token, text: '仮', is_final: false }] })
+  expect(e.takeFinal?.()?.text).toBe('例')
+  expect(e.takeFinal?.()).toBeUndefined()
+  await e.stop()
+  await vi.advanceTimersByTimeAsync(2000)
+  expect(events.filter((x) => x.type === 'final')).toHaveLength(0)
+})

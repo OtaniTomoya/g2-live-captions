@@ -61,8 +61,8 @@ export class SttCheck {
   }
 
   result(now: number): SttCheckResult | null {
-    if (this.speech !== null) return { ok: true, text: this.speech }
     if (this.rejection) return { ok: false, cause: 'notConnected', message: this.rejection }
+    if (this.speech !== null) return { ok: true, text: this.speech }
     if (this.failed && !this.opened) return fail('notConnected')
     if (now - this.startedAt < STT_CHECK_MS) return null
     if (!this.opened) return fail('notConnected')

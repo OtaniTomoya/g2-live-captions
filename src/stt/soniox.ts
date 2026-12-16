@@ -1,6 +1,7 @@
 import {
   AuthError,
   BadRequestError,
+  ConnectionError,
   QuotaError,
   type RealtimeResult,
   RealtimeSttSession,
@@ -60,9 +61,22 @@ export function createStt(r: SttRecord, emit: Emit, tuning: SttTuning = {}): Stt
 }
 
 // The SDK strips endpoint markers and reports the remaining tokens in transcript order.
-// Keep unstable text local to the display. Only finalized tokens advance the utterance.
+function compatible(a: SttText, b: SttText) {
+  return (
+    a.speaker === b.speaker &&
+    a.language === b.language &&
+    a.translationEpoch === b.translationEpoch &&
+    a.searchEpoch === b.searchEpoch
+  )
+}
+function combine(a: SttText, b: SttText): SttText {
+  return { ...a, text: a.text + b.text, endMs: b.endMs }
+}
 class Tokens {
   private partial = false
+  private stable: SttText | undefined
+  private provisional: SttText | undefined
+  private timer: ReturnType<typeof setTimeout> | undefined
   private lastFinal: number | undefined
   readonly timeline = new AudioTimeline()
   constructor(
@@ -98,30 +112,53 @@ class Tokens {
         ...(language ? { language } : {}),
       }
       const prev = token.is_final ? finals.at(-1) : partial
-      const sameGroup =
-        prev &&
-        prev.speaker === part.speaker &&
-        prev.language === part.language &&
-        prev.translationEpoch === part.translationEpoch &&
-        prev.searchEpoch === part.searchEpoch
-      const group: SttText = prev && sameGroup ? { ...prev, text: prev.text + part.text, endMs: part.endMs } : part
-      if (!token.is_final) partial = group
-      else if (sameGroup) finals[finals.length - 1] = group
-      else finals.push(group)
+      if (!token.is_final) partial = prev && compatible(prev, part) ? combine(prev, part) : part
+      else if (prev && compatible(prev, part)) finals[finals.length - 1] = combine(prev, part)
+      else finals.push(part)
     }
     this.emit({ type: 'results', isFinal: finals.length > 0, hasSpeech: result.tokens.some((t) => !!t.text.trim()) })
+    this.provisional = partial
     for (const f of finals) {
-      const text = normalizeText(f.text)
-      if (!text) continue
-      this.lastFinal = f.endMs
-      this.partial = false
-      this.emit({ ...f, type: 'final', text })
+      if (this.stable && !compatible(this.stable, f)) this.flush()
+      this.stable = this.stable ? combine(this.stable, f) : f
+      if (
+        f.searchEpoch === -1 ||
+        f.translationEpoch === -1 ||
+        this.stable.text.length >= 160 ||
+        /[。！？.!?]\s*$/u.test(this.stable.text)
+      )
+        this.flush()
+      else
+        this.timer ??= setTimeout(() => {
+          this.flush()
+          this.preview()
+        }, 1000)
     }
-    if (partial) {
-      const text = normalizeText(partial.text)
-      this.partial = !!text
-      this.emit({ ...partial, text, type: 'partial' })
-    } else this.clear()
+    if (this.stable && partial && !compatible(this.stable, partial)) this.flush()
+    this.preview()
+  }
+  private preview() {
+    const p =
+      this.stable && this.provisional ? combine(this.stable, this.provisional) : (this.stable ?? this.provisional)
+    if (!p) return this.clear()
+    const text = normalizeText(p.text)
+    this.partial = !!text
+    this.emit({ ...p, text, type: 'partial' })
+  }
+  takeFinal() {
+    clearTimeout(this.timer)
+    this.timer = undefined
+    const f = this.stable
+    this.stable = undefined
+    const text = f && normalizeText(f.text)
+    return f && text ? { ...f, text } : undefined
+  }
+  flush() {
+    const f = this.takeFinal()
+    if (!f) return
+    this.lastFinal = f.endMs
+    this.partial = false
+    this.emit({ ...f, type: 'final' })
   }
   clear() {
     if (!this.partial) return
@@ -138,6 +175,7 @@ class Tokens {
     })
   }
   end() {
+    this.flush()
     if (this.lastFinal === undefined) return
     const at = this.lastFinal
     this.lastFinal = undefined
@@ -160,6 +198,9 @@ class Soniox implements SttEngine {
     private emit: Emit,
     private tuning: SttTuning,
   ) {}
+  takeFinal() {
+    return this.tokens?.takeFinal()
+  }
   get droppedFrames() {
     return this.queue.dropped
   }
@@ -189,6 +230,7 @@ class Soniox implements SttEngine {
     this.stalled = undefined
     this.send = undefined
     cycle?.abort()
+    this.tokens?.takeFinal()
     this.tokens?.clear()
     this.tokens = undefined
   }
@@ -218,6 +260,7 @@ class Soniox implements SttEngine {
     const unprocessed: number[] = []
     const fail = (e?: unknown) => {
       if (!current()) return
+      this.tokens?.flush()
       this.queue.dropped += unprocessed.length
       if (denied(e) || e instanceof BadRequestError || e instanceof QuotaError) {
         this.shutdown()
@@ -270,17 +313,17 @@ class Soniox implements SttEngine {
     })
     sdk.on('result', (result) => {
       if (!current()) return
-      if (terminalOnly(result)) return
-      this.budget = onResults(this.budget)
       const ack = Math.floor((result.total_audio_proc_ms * SAMPLE_RATE) / 1000)
-      if (Number.isFinite(ack) && ack > processed && ack <= sent) {
-        processed = ack
+      if (Number.isFinite(ack) && ack > processed && ack < sent + SAMPLE_RATE / 1000) {
+        processed = Math.min(ack, sent)
         while (unprocessed.length && unprocessed[0]! <= ack) unprocessed.shift()
         clearTimeout(this.stalled)
         this.stalled = undefined
       }
+      if (terminalOnly(result)) return
+      this.budget = onResults(this.budget)
       tokens.result(result, sent)
-      if (current()) this.drain()
+      if (current() && !result.finished) this.drain()
     })
     void sdk.connect().then(() => {
       if (!current()) return
@@ -335,7 +378,13 @@ export async function testSttConnection(
         clearTimeout(timer)
         resolve(result(kind))
       }
+      let opened = false
       const fail = (e: unknown) => {
+        if (!opened && e instanceof ConnectionError && (opts.online?.() ?? globalThis.navigator?.onLine)) {
+          clearTimeout(timer)
+          resolve({ result: 'network', message: '接続できません。APIキーと通信状態を確認してください' })
+          return
+        }
         if (e instanceof BadRequestError) {
           clearTimeout(timer)
           resolve({ result: 'config', message: '音声認識のモデルと言語の設定を確認してください' })
@@ -354,6 +403,7 @@ export async function testSttConnection(
         .connect()
         .then(() => {
           if (ctrl.signal.aborted) return
+          opened = true
           sdk.sendAudio(new Uint8Array(SAMPLE_RATE))
           return sdk.finish()
         })

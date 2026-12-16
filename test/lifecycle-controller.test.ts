@@ -708,6 +708,18 @@ describe('pause / resume / background', () => {
     expect(env.live()?.transcript.map((line) => line.text)).toEqual(['金曜に集合。', '集合時刻は'])
   })
 
+  it.each(['pause', 'end'])('saves locally confirmed Soniox fragments on %s', async (action) => {
+    const env = setup()
+    await startPhone(env)
+    const id = env.live()!.id
+    const stable = { text: '確定済みの本文', speaker: 'other', startMs: 1, endMs: 2 }
+    Object.assign(env.stt(), { takeFinal: vi.fn().mockReturnValueOnce(stable) })
+    env.stt().partial('確定済みの本文と暫定文')
+    if (action === 'pause') await done(env.c.pause())
+    await done(env.c.end())
+    expect((await env.db.segments.where('sessionId').equals(id).toArray()).map((x) => x.text)).toEqual([stable.text])
+  })
+
   it('a failed End restores only confirmed speech, even when recording is resumed again', async () => {
     const env = setup()
     await startPhone(env)

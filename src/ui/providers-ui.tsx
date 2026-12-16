@@ -498,10 +498,12 @@ export function ProviderForm<T extends LlmRecord | SttRecord>({
       {soniox ? (
         <Hint>
           Soniox
-          の米国接続先を使います。接続テストは無音を送り、音声認識の料金がかかる場合があります。言語を優先しても別の言語で認識されることがあります。翻訳モードでは日本語と英語を手がかりに自動判定します。
+          の米国接続先を使います。接続中は無音の間も料金がかかります。接続テストは無音を送り、音声認識の料金がかかる場合があります。言語を優先しても別の言語で認識されることがあります。翻訳モードでは日本語と英語を手がかりに自動判定します。
         </Hint>
       ) : null}
-      {kind === 'stt' && d.languageMode === 'multi' ? <Hint>1回の会話で2つの言語が混ざるときに使います。</Hint> : null}
+      {kind === 'stt' && !soniox && d.languageMode === 'multi' ? (
+        <Hint>1回の会話で2つの言語が混ざるときに使います。</Hint>
+      ) : null}
       {kind === 'llm' ? <Hint>接続テストも1日のAI呼び出しに1回分として数えます。</Hint> : null}
       <div class="ion-padding" style={{ display: 'flex', gap: '10px' }}>
         <ion-button

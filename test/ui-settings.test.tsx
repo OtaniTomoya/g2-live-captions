@@ -311,6 +311,8 @@ describe('設定 > AI provider records', () => {
     expect($('[data-field="baseUrl"]').hasAttribute('readonly')).toBe(true)
     await input($('[data-field="apiKey"]'), 'fixture')
     await ion($('[data-field="languageMode"]'), 'ionChange', { value: 'multi' })
+    expect(top().textContent).not.toContain('2つの言語')
+    expect(top().textContent).toContain('無音の間')
     await ion($('[data-field="restrictLanguages"]'), 'ionChange', { checked: true })
     expect(disabled($('[data-testid="save-provider"]'))).toBe(true)
     expect(top().textContent).toContain('話す言語を選んでください')

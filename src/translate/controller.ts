@@ -35,7 +35,7 @@ import { composeTranslateFrame } from './lens'
 import { type Unit, UnitBuilder } from './units'
 
 /**
- * Translation-mode controller (SPEC §16): wires mic → Deepgram (multi) → units → LLM → lens and
+ * Translation-mode controller (SPEC §16): wires mic → multilingual STT → units → LLM → lens and
  * phone. Implements AppController so the reused settings screens (provider tests, about) work;
  * the session/cue methods are unavailable in this build.
  */
