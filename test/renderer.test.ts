@@ -480,3 +480,96 @@ describe('GlassesRenderer', () => {
     r.dispose()
   })
 })
+it.each(['page', 'image'])('falls back to live captions when portrait %s writes fail', async (reason) => {
+  const { bridge, calls } = fakeBridge({ rebuildOk: reason === 'page' ? [false, false, true] : [] })
+  const bitmap = { w: 80, h: 100, px: new Uint8Array(8000) }
+  const fallback = vi.fn(() => renderer.show({ ...session('説明'), text: { cue: '説明', strip: '字幕を継続' } }))
+  const renderer = new GlassesRenderer(bridge, { onPortraitFailure: fallback })
+  if (reason === 'image')
+    bridge.updateImageRawData = async (p) =>
+      p.containerID === CONTAINER_ID.portrait ? ImageRawDataUpdateResult.sendFailed : ImageRawDataUpdateResult.success
+  try {
+    renderer.show(session('先'))
+    await vi.advanceTimersByTimeAsync(600)
+    renderer.show({
+      layout: sessionLayout({
+        cueWidth: 'wide',
+        bodyLines: 3,
+        statusWidth: 'wide',
+        strip: true,
+        captionWidth: 'wide',
+        portraitId: 'one',
+      }),
+      images: { portrait: bitmap },
+      text: { cue: '説明' },
+    })
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(fallback).toHaveBeenCalledWith(bitmap)
+    const pages = calls.filter((c) => c.t === 'rebuild')
+    expect(JSON.stringify(pages.at(-1))).toContain('字幕を継続')
+    expect(renderer.hasFailedWrites).toBe(false)
+  } finally {
+    renderer.dispose()
+  }
+})
+
+it('reports a failed replacement portrait even if the previous failure arrived too late for fallback', async () => {
+  const { bridge } = fakeBridge()
+  const fallback = vi.fn()
+  const renderer = new GlassesRenderer(bridge, { onPortraitFailure: fallback })
+  bridge.updateImageRawData = async (p) =>
+    p.containerID === CONTAINER_ID.portrait ? ImageRawDataUpdateResult.sendFailed : ImageRawDataUpdateResult.success
+  try {
+    for (const portraitId of ['one', 'two']) {
+      const bitmap = { w: 80, h: 100, px: new Uint8Array(8000) }
+      renderer.show({
+        layout: sessionLayout({
+          cueWidth: 'wide',
+          bodyLines: 3,
+          statusWidth: 'wide',
+          strip: true,
+          captionWidth: 'wide',
+          portraitId,
+        }),
+        images: { portrait: bitmap },
+        text: { cue: '説明' },
+      })
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(fallback).toHaveBeenCalledOnce()
+      expect(fallback.mock.calls[0]?.[0]).toBe(bitmap)
+      fallback.mockClear()
+    }
+  } finally {
+    renderer.dispose()
+  }
+})
+
+it('gives a new portrait its own page retry after an unrelated rebuild failure', async () => {
+  const { bridge, calls } = fakeBridge({ rebuildOk: [false, false, true] })
+  const fallback = vi.fn()
+  const renderer = new GlassesRenderer(bridge, { onPortraitFailure: fallback })
+  try {
+    renderer.show(session('先'))
+    await vi.advanceTimersByTimeAsync(600)
+    renderer.show({ layout: pausedLayout(), text: { main: '一時停止' }, images: {} })
+    await vi.advanceTimersByTimeAsync(1)
+    expect(calls.at(-1)?.t).toBe('rebuild')
+    renderer.show({
+      layout: sessionLayout({
+        cueWidth: 'wide',
+        bodyLines: 3,
+        statusWidth: 'wide',
+        strip: true,
+        captionWidth: 'wide',
+        portraitId: 'next',
+      }),
+      images: { portrait: { w: 80, h: 100, px: new Uint8Array(8000) } },
+      text: { cue: '説明' },
+    })
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(fallback).not.toHaveBeenCalled()
+    expect(calls.some((c) => c.t === 'image' && c.p.containerID === CONTAINER_ID.portrait)).toBe(true)
+  } finally {
+    renderer.dispose()
+  }
+})

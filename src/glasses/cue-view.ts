@@ -31,6 +31,7 @@ import {
 export const QUEUE_MAX = 3
 
 export interface LensCue {
+  readonly portrait?: import('../cues/portrait').PortraitRequest
   readonly id: string
   /** `action` = quick-action result (label shown as `［ラベル］`), `cue` = automatic cue. */
   readonly kind: 'cue' | 'action'
@@ -80,7 +81,7 @@ function layoutCue(cue: LensCue, selected: Width): { width: Width; pages: string
   if (cue.streaming) {
     return { width: 'wide', pages: paginate(wrapLines(body, cueInnerWidth('wide')), CUE_BODY_LINES) }
   }
-  const fit = chooseCueWidth(body, selected)
+  const fit = chooseCueWidth(body, selected, !!cue.portrait)
   return { width: fit.width, pages: paginate(fit.lines, CUE_BODY_LINES) }
 }
 
@@ -207,7 +208,12 @@ export function renderCue(s: CueViewState, showTrigger = true): CueRender {
   const marker = c.pages.length > 1 ? pageMarker(c.page, c.pages.length) : ''
   return {
     body: lines.join('\n'),
-    trigger: composeTriggerLine(marker, c.dropped, showTrigger ? c.cue.trigger : '', cueInnerWidth(c.width)),
+    trigger: composeTriggerLine(
+      marker,
+      c.dropped,
+      showTrigger ? c.cue.trigger : '',
+      cueInnerWidth(c.width, !!c.cue.portrait),
+    ),
     icon: c.cue.kind === 'action' ? 'action' : (c.cue.type ?? 'answer'),
     width: c.width,
     bodyLines: s.geometry.bodyLines,

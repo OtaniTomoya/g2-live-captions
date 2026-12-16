@@ -1571,74 +1571,93 @@ describe('web answer boundaries', () => {
     expect(of('cue').at(-1)?.cue.label).toContain('未確認')
     expect((await db.usage.get(localDay(T0)))?.autoSearchCalls).toBe(5)
   })
-  it.each(['participant', 'surname', 'late', 'excluded', 'cap', 'timeout', 'ambiguous', 'intro', 'auth'])(
-    'handles name lookup %s without guessing',
-    async (reason) => {
-      const s = web.snapshot(T0)!.settings
-      web.configure(s, T0, true)
-      startEngine({ mode: mode('conversation', { namedLookup: true }) })
-      if (reason === 'participant' || reason === 'surname')
-        await db.sessions.update('s1', {
-          participants: [{ id: crypto.randomUUID(), name: reason === 'surname' ? '山田' : '山田 太郎' }],
-        })
-      if (reason === 'cap') caps.sessionCalls = 1
-      const text = '山田太郎さんの新しい本についてお知らせがあります。'
-      const observe = () =>
-        web.observe({ searchEpoch: web.epoch, text, startMs: Date.now(), endMs: Date.now(), speaker: 'other' }, true)
-      observe()
-      const gate = deferred()
-      t.replies.push(gate.promise, reason === 'auth' ? new LlmError('auth', 401) : '{"description":null}')
-      if (reason === 'timeout') send.mockImplementationOnce(() => new Promise(() => {}))
-      else
-        send.mockImplementationOnce(async () =>
-          Response.json({ results: [{ title: '資料', content: '不明', url: host }] }),
-        )
-      await utter(text)
-      if (reason === 'late') await advance(60001)
-      if (reason === 'excluded') web.reset(Date.now())
-      if (reason === 'intro')
-        web.observe(
-          {
-            searchEpoch: web.epoch,
-            text: '山田太郎と申します',
-            startMs: Date.now(),
-            endMs: Date.now(),
-            speaker: 'unknown',
-          },
-          true,
-        )
-      gate.resolve(
-        JSON.stringify({
-          cue: {
-            type: 'named',
-            trigger: '山田太郎',
-            text: '話題の著者',
-            lookup: { kind: 'person', first: '太郎', last: '山田' },
-          },
-        }),
+  it.each([
+    'participant',
+    'katakana',
+    'separator',
+    'heart',
+    'trademark',
+    'surname',
+    'late',
+    'excluded',
+    'cap',
+    'timeout',
+    'ambiguous',
+    'intro',
+    'auth',
+  ])('handles name lookup %s without guessing', async (reason) => {
+    const s = web.snapshot(T0)!.settings
+    web.configure(s, T0, true)
+    startEngine({ mode: mode('conversation', { namedLookup: true }) })
+    const kana = reason === 'katakana' || reason === 'separator'
+    const names: Record<string, string> = {
+      participant: '山田 太郎',
+      surname: '山田',
+      katakana: 'ジェーン スミス',
+      separator: 'ジェーン＝スミス',
+      heart: '山田太郎❤️',
+      trademark: '山田太郎™',
+    }
+    const name = names[reason]
+    if (name) await db.sessions.update('s1', { participants: [{ id: crypto.randomUUID(), name }] })
+    if (reason === 'cap') caps.sessionCalls = 1
+    const trigger = kana ? 'ジェーン・スミス' : '山田太郎'
+    const text = trigger + 'さんの新しい本についてお知らせがあります。'
+    const observe = () =>
+      web.observe({ searchEpoch: web.epoch, text, startMs: Date.now(), endMs: Date.now(), speaker: 'other' }, true)
+    observe()
+    const gate = deferred()
+    t.replies.push(gate.promise, reason === 'auth' ? new LlmError('auth', 401) : '{"description":null}')
+    if (reason === 'timeout') send.mockImplementationOnce(() => new Promise(() => {}))
+    else
+      send.mockImplementationOnce(async () =>
+        Response.json({ results: [{ title: '資料', content: '不明', url: host }] }),
       )
-      await settle(120)
-      if (reason === 'timeout') await advance(5000)
-      expect(send).toHaveBeenCalledTimes(['timeout', 'ambiguous', 'auth'].includes(reason) ? 1 : 0)
-      if (reason === 'auth') {
-        expect(of('llmError')).toMatchObject([{ kind: 'cue', reason: 'auth', httpStatus: 401 }])
-        expect(of('cue').at(-1)?.cue.sources).toEqual([{ title: '資料', url: host + '/' }])
-        await advance(4000)
-        await utter('次の質問ですか？')
-        expect(t.calls).toHaveLength(2)
-        return
-      }
-      if (reason === 'ambiguous') expect(of('cue').at(-1)?.cue.sources).toEqual([{ title: '資料', url: host + '/' }])
-      if (reason === 'excluded') expect(of('cue')).toHaveLength(0)
-      else
-        expect(of('cue').at(-1)?.cue).toMatchObject({
+    await utter(text)
+    if (reason === 'late') await advance(60001)
+    if (reason === 'excluded') web.reset(Date.now())
+    if (reason === 'intro')
+      web.observe(
+        {
+          searchEpoch: web.epoch,
+          text: '山田太郎と申します',
+          startMs: Date.now(),
+          endMs: Date.now(),
+          speaker: 'unknown',
+        },
+        true,
+      )
+    gate.resolve(
+      JSON.stringify({
+        cue: {
+          type: 'named',
+          trigger,
           text: '話題の著者',
-          label:
-            '名前・' +
-            (reason === 'timeout' ? 'ウェブ検索不可' : reason === 'ambiguous' ? 'ウェブ特定不可' : 'ウェブ未確認'),
-        })
-    },
-  )
+          lookup: { kind: 'person', first: kana ? 'ジェーン' : '太郎', last: kana ? 'スミス' : '山田' },
+        },
+      }),
+    )
+    await settle(120)
+    if (reason === 'timeout') await advance(5000)
+    expect(send).toHaveBeenCalledTimes(['timeout', 'ambiguous', 'auth'].includes(reason) ? 1 : 0)
+    if (reason === 'auth') {
+      expect(of('llmError')).toMatchObject([{ kind: 'cue', reason: 'auth', httpStatus: 401 }])
+      expect(of('cue').at(-1)?.cue.sources).toEqual([{ title: '資料', url: host + '/' }])
+      await advance(4000)
+      await utter('次の質問ですか？')
+      expect(t.calls).toHaveLength(2)
+      return
+    }
+    if (reason === 'ambiguous') expect(of('cue').at(-1)?.cue.sources).toEqual([{ title: '資料', url: host + '/' }])
+    if (reason === 'excluded') expect(of('cue')).toHaveLength(0)
+    else
+      expect(of('cue').at(-1)?.cue).toMatchObject({
+        text: '話題の著者',
+        label:
+          '名前・' +
+          (reason === 'timeout' ? 'ウェブ検索不可' : reason === 'ambiguous' ? 'ウェブ特定不可' : 'ウェブ未確認'),
+      })
+  })
   it.each(['booking', 'late success', 'late auth'])(
     'reports name AI %s with the ordinary cue status',
     async (reason) => {
@@ -1715,6 +1734,50 @@ describe('web answer boundaries', () => {
     expect((await db.usage.get(localDay(T0)))?.searchCalls).toBeUndefined()
     expect(of('cue').at(-1)?.cue.label).toBe('名前・ウェブ未確認')
   })
+  it.each(['match', 'disabled', 'ambiguous', 'wrong', 'quiet', 'malformed'])(
+    'attaches only a corroborated person photo request: %s',
+    async (reason) => {
+      const s = web.snapshot(T0)!.settings
+      s.search.portraits = reason !== 'disabled'
+      web.configure(s, T0, true)
+      startEngine({ mode: mode('conversation', { namedLookup: true }), cueState: reason === 'quiet' ? 'quiet' : 'on' })
+      const text = '山田太郎さんの新しい本について作家の経歴を教えてください。'
+      web.observe({ searchEpoch: web.epoch, text, startMs: T0, endMs: T0, speaker: 'other' }, true)
+      t.replies.push(
+        JSON.stringify({
+          cue: {
+            type: 'named',
+            trigger: '山田太郎',
+            text: '話題の著者',
+            lookup: { kind: 'person', first: '太郎', last: '山田' },
+          },
+        }),
+        JSON.stringify({
+          description: '山田太郎は作家です。',
+          ...(s.search.portraits
+            ? { evidence: reason === 'malformed' ? '1' : reason === 'ambiguous' ? null : reason === 'wrong' ? 2 : 1 }
+            : {}),
+        }),
+      )
+      send.mockImplementationOnce(async () =>
+        Response.json({
+          results: [
+            { title: '著者', content: '山田太郎は作家', url: 'https://ja.wikipedia.org/wiki/山田太郎' },
+            { title: '別人', content: '別人', url: 'https://ja.wikipedia.org/wiki/山田次郎' },
+          ],
+        }),
+      )
+      await utter(text)
+      const cue = of('cue').at(-1)!.cue
+      expect(cue.text).toContain('作家')
+      expect(cue.portrait?.title).toBe(reason === 'match' ? '山田太郎' : undefined)
+      expect(t.calls).toHaveLength(2)
+      expect(send).toHaveBeenCalledOnce()
+      expect(JSON.stringify(await db.cues.toArray())).not.toMatch(/wikipedia|portrait|signal/)
+      web.reset(T0)
+      if (reason === 'match') expect(cue.portrait?.signal.aborted).toBe(true)
+    },
+  )
   it('uses the still eligible mention when a later arriving one expires before dispatch', async () => {
     const s = web.snapshot(T0)!.settings
     web.configure(s, T0, true)

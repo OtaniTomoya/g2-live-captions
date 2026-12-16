@@ -83,6 +83,7 @@ const RECENT_CUES = 3
 
 /** Same shape as the glasses cue view's LensCue (src/glasses/cue-view.ts). */
 export interface LensCue {
+  readonly portrait?: import('../cues/portrait').PortraitRequest
   readonly sources?: Sources
   readonly id: string
   readonly kind: 'cue' | 'action'
@@ -902,7 +903,13 @@ export class CueEngine {
             !this.action &&
             this.active
           )
-            this.deliver({ ...parsed, trigger, text: result.text ?? text }, reason, result.mark, result.sources)
+            this.deliver(
+              { ...parsed, trigger, text: result.text ?? text },
+              reason,
+              result.mark,
+              result.sources,
+              result.portrait,
+            )
         })
     }
     void work().finally(() => {
@@ -924,6 +931,7 @@ export class CueEngine {
     reason: CheckReason,
     mark?: string,
     sources?: Sources,
+    portrait?: LensCue['portrait'],
   ): void {
     if (this.cueState !== 'on' && this.cueState !== 'quiet') return
     const at = this.now()
@@ -934,6 +942,7 @@ export class CueEngine {
       kind: 'cue',
       type: c.type,
       ...(sources ? { sources } : {}),
+      ...(portrait && !quiet ? { portrait } : {}),
       label: CUE_LABEL[c.type] + (mark ? '・' + mark : c.type === 'answer' ? '・' + unchecked : ''),
       text: c.text,
       trigger,

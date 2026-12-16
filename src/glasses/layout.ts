@@ -78,7 +78,10 @@ export type TextRole =
   | 'trSource'
   | 'trText'
   | 'trPartial'
-export type ImageRole = 'aperture' | 'icon'
+export const PORTRAIT_W = 80,
+  PORTRAIT_H = 100,
+  PORTRAIT_SLOT = PORTRAIT_W + 4
+export type ImageRole = 'aperture' | 'icon' | 'portrait'
 export type ListRole = 'menu' | 'lensMenu'
 export type Role = TextRole | ImageRole | ListRole
 
@@ -99,6 +102,7 @@ export const CONTAINER_ID: Readonly<Record<Role, number>> = {
   trText: 13,
   trPartial: 14,
   lensMenu: 15,
+  portrait: 16,
 }
 
 interface BoxBase {
@@ -163,9 +167,9 @@ export function cueColumn(width: Width): { readonly x: number; readonly right: n
   return { x: c.x, right: Math.min(c.x + c.w, APERTURE_X - APERTURE_GAP) }
 }
 /** Inner text width of the cue body at a cue width (column minus icon slot and padding). */
-export function cueInnerWidth(width: Width): number {
+export function cueInnerWidth(width: Width, portrait = false): number {
   const c = cueColumn(width)
-  return c.right - (c.x + ICON_SLOT) - 2 * TEXT_PAD
+  return c.right - (c.x + ICON_SLOT) - 2 * TEXT_PAD - (portrait ? PORTRAIT_SLOT : 0)
 }
 /** Inner text width of the transcript strip / captions-only text at a caption width. */
 export function captionInnerWidth(width: Width): number {
@@ -204,6 +208,7 @@ function bottomStatus(w: number = SCREEN.width): Omit<TextBox, 'z'> {
 }
 
 export interface SessionLayoutOptions {
+  readonly portraitId?: string
   /** Width chosen for the cue on the lens (or the last one, so dismissing never rebuilds). */
   readonly cueWidth: Width
   /** Body lines of that cue's first page (1–3); the trigger line sits right below. */
@@ -217,7 +222,8 @@ export interface SessionLayoutOptions {
 export function sessionLayout(o: SessionLayoutOptions): PageLayout {
   const body = Math.min(CUE_BODY_LINES, Math.max(1, Math.trunc(o.bodyLines)))
   const col = cueColumn(o.cueWidth)
-  const tx = col.x + ICON_SLOT
+  const left = col.x + (o.portraitId ? PORTRAIT_SLOT : 0)
+  const tx = left + ICON_SLOT
   const tw = col.right - tx
   const status = COLUMN[o.statusWidth]
   const strip = COLUMN[o.captionWidth]
@@ -228,11 +234,12 @@ export function sessionLayout(o: SessionLayoutOptions): PageLayout {
     text('status', status.x, SESSION_STATUS_Y, status.w, 1),
   ]
   if (o.strip) specs.push(text('strip', strip.x, STRIP_Y, strip.w, STRIP_LINES))
-  specs.push(
-    { kind: 'image', role: 'icon', x: col.x + 2, y: iconY, w: ICON_SIZE, h: ICON_SIZE },
-    { kind: 'image', role: 'aperture', x: APERTURE_X, y: 0, w: APERTURE_SIZE, h: APERTURE_SIZE },
-  )
-  return page('session', specs)
+  if (o.portraitId) specs.push({ kind: 'image', role: 'portrait', x: col.x, y: 0, w: PORTRAIT_W, h: PORTRAIT_H })
+  specs.push({ kind: 'image', role: 'icon', x: left + 2, y: iconY, w: ICON_SIZE, h: ICON_SIZE })
+  if (!o.portraitId)
+    specs.push({ kind: 'image', role: 'aperture', x: APERTURE_X, y: 0, w: APERTURE_SIZE, h: APERTURE_SIZE })
+  const result = page('session', specs)
+  return o.portraitId ? { ...result, key: result.key + ':' + o.portraitId } : result
 }
 
 /** Captions-only: up to 9 lines from the top, status + aperture on the bottom line. */

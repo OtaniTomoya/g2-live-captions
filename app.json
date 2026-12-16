@@ -20,7 +20,7 @@
     },
     {
       "name": "network",
-      "desc": "Sends audio to the speech-to-text service the user configured, and recognized text to the AI model the user configured for cues, quick actions and translation. Optional web search sends search terms to the selected service.",
+      "desc": "Sends audio to the speech-to-text service the user configured, and recognized text to the AI model the user configured for cues, quick actions and translation. Optional web search sends search terms to the selected service. Optional portraits request article and image titles from Wikimedia.",
       "whitelist": [
         "https://api.anthropic.com",
         "https://api.deepgram.com",
@@ -33,6 +33,10 @@
         "https://api.x.ai",
         "https://generativelanguage.googleapis.com",
         "https://openrouter.ai",
+        "https://www.wikidata.org",
+        "https://commons.wikimedia.org",
+        "https://upload.wikimedia.org",
+        "https://thumb.wikimedia.org",
         "wss://api.deepgram.com"
       ]
     }

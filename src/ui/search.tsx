@@ -10,6 +10,7 @@ export function SearchPage() {
   const [saved, setSaved] = useState(() => store.get().settings.search)
   const [enabled, enable] = useState(saved.enabled)
   const [primary, choose] = useState(saved.primary)
+  const [portraits, setPortraits] = useState(saved.portraits)
   const [backup, setBackup] = useState(saved.backup)
   const [key, setKey] = useState('')
   const [remove, setRemove] = useState(false)
@@ -24,7 +25,7 @@ export function SearchPage() {
   const secondary = primary === 'tavily' ? 'searxng' : 'tavily'
   const searxng = origin.trim().replace(/\/$/, '')
   const tavily = remove ? { baseUrl: TAVILY, keyOrigin: '', apiKey: '' } : applyEndpointEdit(saved.tavily, TAVILY, key)
-  const draft = { enabled, primary, backup, daily: Number(limit), tavily, searxng }
+  const draft = { enabled, portraits: enabled && portraits, primary, backup, daily: Number(limit), tavily, searxng }
   const origins = [...SEARXNG_ORIGINS].filter(allowedSearx)
   function validationError() {
     if (!/^\d+$/.test(limit) || draft.daily < 1 || draft.daily > 1000)
@@ -45,6 +46,7 @@ export function SearchPage() {
     enabled !== saved.enabled ||
     primary !== saved.primary ||
     backup !== saved.backup ||
+    draft.portraits !== saved.portraits ||
     !!key ||
     remove ||
     origin !== saved.searxng ||
@@ -80,6 +82,7 @@ export function SearchPage() {
       })
       if (!mounted.current) return
       setSaved(draft)
+      setPortraits(draft.portraits)
       setLimit(String(draft.daily))
       setOrigin(searxng)
       setKey('')
@@ -182,6 +185,21 @@ export function SearchPage() {
           </ion-toggle>
         </ion-item>
       </ion-list>
+      <ion-list inset={true}>
+        <ion-item>
+          <ion-toggle
+            data-field="searchPortraits"
+            checked={enabled && portraits}
+            disabled={saving || !enabled}
+            onionChange={(e: Event) => setPortraits(evChecked(e))}
+          >
+            公人の写真をグラスに表示
+          </ion-toggle>
+        </ion-item>
+      </ion-list>
+      <Hint>
+        人名の自動検索を許可したモードで、人物の記事名と画像名をWikimediaに送ります。保存しない会話・プライベートモードでも送ります。同名の別人の写真が出ることがあります。ウェブ検索をオフにして保存すると写真もオフになります。
+      </Hint>
       <Hint>
         保存だけでは送信しません。標準の「回答」を押すと、直近の発言からAIが検索の要否を判断します。検索しない場合も回答と合わせてAIを最大2回使います。プライベート・保存しない会話も対象です。検索語に会話中の人名や話題が含まれることがあります。検索先に送信し、予備を選ぶと障害時に同じ語を予備にも送信します。モードで企業名・人名の自動検索も許可した場合、プライベート・保存しない会話も含めて名前を自動で検索先に送ります。
       </Hint>

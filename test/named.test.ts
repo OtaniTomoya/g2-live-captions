@@ -21,6 +21,8 @@ const company: ParsedCue = {
   lookup: { kind: 'company', first: '', last: '' },
 }
 it.each([
+  ['ジェーン・スミスが登壇', 'ジェーン・スミス', 'ジェーン', 'スミス', true],
+  ['Jane・Smith', 'Jane・Smith', 'Jane', 'Smith', false],
   ['山田太郎さんが登壇', '山田太郎', '太郎', '山田', true],
   ['山田さんが登壇', '山田', '山', '田', false],
   ['山田太郎と申します', '山田太郎', '太郎', '山田', false],

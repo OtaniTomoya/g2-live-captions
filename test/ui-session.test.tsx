@@ -138,8 +138,13 @@ describe('ホーム and Start sheet', () => {
       enabled: true,
       tavily: applyEndpointEdit(settings.search.tavily, TAVILY, 'fixture-only'),
     }
-    await harness(settings)
+    settings.search.portraits = true
+    const h = await harness(settings)
+    await h.store.saveMode({ ...h.store.get().modes.find((m) => m.id === 'conversation')!, namedLookup: true })
+    await settle()
+    expect(top().textContent).toContain('Wikimedia')
     await click($('[data-testid="home-start"]'))
+    expect(top().textContent).toContain('Wikimedia')
     expect(top().textContent).toContain('ウェブ検索')
     await ion($('[data-testid="start-modes"]'), 'ionChange', { value: 'captions-only' })
     expect(top().textContent).not.toContain('ウェブ検索')
@@ -496,6 +501,36 @@ describe('live session view', () => {
     await ion($('[data-testid=live-tabs]'), 'ionChange', { value: 'pairs' })
     const text = $('[data-testid=live-translations]').textContent
     for (const part of [pair.source, pair.translation, '上限のため翻訳しません']) expect(text).toContain(part)
+  })
+  it('shows live-only plain portrait attribution or a failure note', async () => {
+    const h = await live()
+    const photoCredit = {
+      file: 'Example.png',
+      author: 'Example Studio',
+      attribution: 'Credit',
+      license: 'CC BY 4.0',
+      terms: 'https://creativecommons.org/licenses/by/4.0/',
+      source: 'https://commons.wikimedia.org/wiki/File:Example.png',
+    }
+    const base = {
+      at: 0,
+      kind: 'cue' as const,
+      label: '名前',
+      text: '著者',
+      trigger: '例',
+      quiet: false,
+      streaming: false,
+    }
+    h.controller.patchLive({
+      cues: [
+        { ...base, id: 1, photoCredit },
+        { ...base, id: 2, photoCredit: null },
+      ],
+    })
+    await settle()
+    const text = $('[data-testid="cue-list"]').textContent
+    for (const part of [...Object.values(photoCredit), '縮小・白黒変換', '人物写真を取得できませんでした'])
+      expect(text).toContain(part)
   })
   it('reflects controller state: status line, cues, quiet marker, transcript with partial', async () => {
     const h = await live()

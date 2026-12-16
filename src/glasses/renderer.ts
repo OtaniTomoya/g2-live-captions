@@ -88,6 +88,7 @@ export type WriteTarget = TextRole | ImageRole | 'page'
 export interface RendererOptions {
   readonly textIntervalMs?: number
   readonly imageIntervalMs?: number
+  readonly onPortraitFailure?: (bitmap: Bitmap) => void
   /** A write failed twice (status warn, SPEC §5.6). */
   readonly onError?: (target: WriteTarget) => void
   /** A target that had failed was written successfully again, or left the page (its stale
@@ -141,7 +142,10 @@ export class GlassesRenderer {
         )
         return r === ImageRawDataUpdateResult.success
       },
-      onError: (k) => this.failed(k as ImageRole),
+      onError: (k, bmp) => {
+        if (k === 'portrait') this.o.onPortraitFailure?.(bmp)
+        this.failed(k as ImageRole)
+      },
       onRecover: (k) => this.recovered(k as ImageRole),
       clock: this.clock,
     })
@@ -322,6 +326,7 @@ export class GlassesRenderer {
   }
 
   private async runPage(): Promise<void> {
+    let failedPortrait: Bitmap | undefined
     do {
       this.pageDirty = false
       let frame = this.desired
@@ -363,6 +368,7 @@ export class GlassesRenderer {
         continue
       }
       if (ok) {
+        failedPortrait = undefined
         // Invalidated while sending: the page may have been replaced again, so send it once more.
         this.shownKey = epoch === this.epoch ? frame.layout.key : null
         this.pageFailures = 0
@@ -386,6 +392,12 @@ export class GlassesRenderer {
         // Images are never part of a rebuild payload: every image must be sent again.
         this.image.forget()
         this.image.dropPending((k) => imageRoles.has(k as ImageRole))
+        // Each portrait page owns a new bitmap. A late failure for its predecessor
+        // must not suppress the fallback if this image also fails.
+        if (imageRoles.has('portrait')) {
+          this.image.clearFailed('portrait')
+          if (this.failedTargets.has('portrait')) this.recovered('portrait')
+        }
         // A failed container that is not on the new page shows nothing stale any more.
         for (const t of [...this.failedTargets]) {
           if (t === 'page' || textRoles.has(t as TextRole) || imageRoles.has(t as ImageRole)) continue
@@ -401,6 +413,9 @@ export class GlassesRenderer {
       } else {
         this.pageFailures++
         this.shownKey = null
+        if (frame.images.portrait && failedPortrait === frame.images.portrait)
+          this.o.onPortraitFailure?.(frame.images.portrait)
+        failedPortrait = frame.images.portrait
         if (this.pageFailures >= 2 && !this.pageFailedReported) {
           this.pageFailedReported = true
           this.failed('page')

@@ -66,6 +66,7 @@ export const LENS_TEXT = {
   lensSttRetry: '音声認識に再接続',
   categorySeparator: '／',
   namedSearch: '名前を自動検索',
+  namedPhoto: '名前を自動検索 Wikimedia写真',
   captionsOnlyDetail: CAPTIONS_ONLY_DETAIL,
   translateTitle: '翻訳',
   translateDesc: '外国語→日本語　日本語→英語',
