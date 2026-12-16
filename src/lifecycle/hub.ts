@@ -158,7 +158,7 @@ export class IdleHub {
   }
   private tasks(status: string): Frame {
     const rows = this.rows
-    let main = rows === null ? HUB.retry : rows ? HUB.empty : HUB.loading
+    let main: string = rows === null ? HUB.retry : rows ? HUB.empty : HUB.loading
     let footer = HUB.tasks
     if (rows?.length) {
       footer += '　' + pageMarker(this.index, rows.length)
