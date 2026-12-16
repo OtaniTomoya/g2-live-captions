@@ -6832,6 +6832,20 @@ describe('regular live translation §39', () => {
       expect(env.transport.calls).toHaveLength(0)
     },
   )
+  it('restarts translation only for new speech after pausing with a clock warning', async () => {
+    const env = conversation()
+    await startPhone(env)
+    vi.setSystemTime(T0 - 60000)
+    speak(env, 'Skipped.')
+    await settle()
+    expect(env.live()?.statusLine).toContain('時計')
+    await done(env.c.pause())
+    await finish(env.c.resume())
+    speak(env, 'New.')
+    await settle()
+    expect(env.live()?.statusLine).not.toContain('時計')
+    expect(env.transport.calls.map((c) => c.user)).toEqual(['Translate:\nNew.'])
+  })
   it('rejects future and same-time old audio after a rollback and target change', async () => {
     const env = conversation()
     await startPhone(env)
