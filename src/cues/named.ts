@@ -5,7 +5,7 @@ import { abortable, LlmError } from '../llm/client'
 import { searchOnce } from '../search'
 import type { CueEngineDeps } from './engine'
 import { CUE_TEXT_MAX, languageName, type ParsedCue } from './prompts'
-import { type Sources, safeQuery, unchecked, type WebSpeech } from './web-answer'
+import { phoneNumber, type Sources, safeQuery, unchecked, type WebSpeech } from './web-answer'
 
 type Window = NonNullable<ReturnType<WebSpeech['candidates']>>
 const normalize = (s: string) => s.normalize('NFKC').replace(/\s+/gu, ' ').trim()
@@ -62,12 +62,18 @@ export function eligibleName(c: ParsedCue, w: Window, now: number) {
     !matches.length ||
     matches.some((l) => {
       const text = normalize(l.text)
-      const following = normalize(w.lines[w.lines.indexOf(l) - 1]?.text ?? '')
+      const index = w.context.indexOf(l)
+      const following = normalize(w.context[index - 1]?.text ?? '')
+      const previous = normalize(w.context[index + 1]?.text ?? '')
+      const nearby = [previous, text, following].join(' ')
       return (
         intro.test(text) ||
         /^(?:と申します|といいます|と言います|です(?:$|[\s。、！!？?,.]))/u.test(following) ||
-        /(?:住所|電話番号|連絡先|携帯番号|暗証番号|パスワード)/u.test(text) ||
-        intro.test(w.lines[w.lines.indexOf(l) + 1]?.text ?? '') ||
+        /(?:住所|電話|連絡先|携帯|メール|暗証番号|パスワード|\b(?:line|mobile|phone|tel|e-?mail|contact)\b)/iu.test(
+          nearby,
+        ) ||
+        phoneNumber.test(nearby.replaceAll('の', ' ')) ||
+        intro.test(previous) ||
         /[@:/]|www\.|[a-z0-9]\.[a-z]/iu.test(text) ||
         text
           .split(q)
@@ -104,6 +110,7 @@ export class NameChecks {
     deps: CueEngineDeps,
     sessionId: string | null,
     language: string,
+    onSend: () => void,
     outcome: (error?: unknown) => void,
     reserve: (s: AbortSignal, r: Receipt) => Promise<string | null>,
   ): Promise<Explanation | undefined> {
@@ -161,14 +168,15 @@ export class NameChecks {
         signal,
       )
       if (active.aborted) return
-      if (!result.ok) return unavailable
+      if (!result.ok) return result.reason === 'cancelled' ? { mark: unchecked } : unavailable
       if (!result.hits.length) return { mark: 'ウェブ該当なし' }
       sources = result.hits.map(({ title, url }) => ({ title, url }))
       const limit = AbortSignal.any([active, AbortSignal.timeout(6000)])
       const receipt: Receipt = {}
       aiSignal = limit
-      if (await abortable(reserve(limit, receipt), limit)) return { mark: '説明不可', sources }
+      if (await abortable(reserve(limit, receipt), limit)) return { mark: 'ウェブ要約不可', sources }
       limit.throwIfAborted()
+      onSend()
       const raw = await abortable(
         deps.transport.complete(
           {
@@ -206,7 +214,7 @@ export class NameChecks {
         outcome(
           aiSignal.aborted ? new LlmError('timeout') : error instanceof LlmError ? error : new LlmError('invalid'),
         )
-      return { mark: '説明不可', sources }
+      return { mark: 'ウェブ要約不可', sources }
     } finally {
       if (this.pending === job) this.pending = undefined
     }

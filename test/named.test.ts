@@ -148,3 +148,38 @@ it('boots without Intl.Segmenter and leaves automatic lookup off', async () => {
     vi.resetModules()
   }
 })
+
+it.each([
+  ['山田太郎の携帯は０００ー００００ー００００'],
+  ['山田太郎に 000 0000 0000'],
+  ['電話は山田太郎まで'],
+  ['山田太郎のメールはこちら'],
+  ['山田太郎のLINEを教えて'],
+  ['山田太郎', '連絡先はこちら'],
+  ['携帯の番号は', '山田太郎まで'],
+  ['山田太郎の番号は000-', '0000-0000'],
+  ['call John Smith at 000 0000'],
+  ['John Smith mobile number'],
+])('does not search a name in contact details %s', (...lines) => {
+  const { web, say } = context()
+  for (const line of lines) say(line)
+  const [first, last, trigger] = lines.join('').includes('Smith')
+    ? ['John', 'Smith', 'John Smith']
+    : ['太郎', '山田', '山田太郎']
+  expect(
+    eligibleName({ ...company, trigger, lookup: { kind: 'person', first, last } }, web.candidates(100)!, 100),
+  ).toBeUndefined()
+})
+it('uses adjacent self speech only to veto a lookup', () => {
+  const { web, say } = context()
+  say('山田太郎さんに連絡して')
+  web.observe(
+    { text: '番号は000の0000の0000', speaker: 'self', startMs: 100, endMs: 100, searchEpoch: web.epoch },
+    true,
+  )
+  const w = web.candidates(100)!
+  expect(w.lines).toHaveLength(1)
+  expect(
+    eligibleName({ ...company, trigger: '山田太郎', lookup: { kind: 'person', first: '太郎', last: '山田' } }, w, 100),
+  ).toBeUndefined()
+})

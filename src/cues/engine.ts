@@ -293,6 +293,8 @@ export class CueEngine {
   private blocks: Record<EngineUse, BlockReason | null> = { ...NO_BLOCKS }
   /** Bumped on settingsChanged(); auth/config results of older requests neither block nor unblock. */
   private settingsRev = 0
+  private cueOrder = 0
+  private latestCueAuth = 0
   /** A denied request's day and total are for the warning only, never permission to send. */
   private limit: 'session' | 'usage' | UsageRow | null = null
   private contextDropped = false
@@ -824,6 +826,7 @@ export class CueEngine {
       }
       if (reason.kind === 'recap') this.ctx.beginRecap(recapThrough)
       let raw: string
+      let order = ++this.cueOrder
       try {
         rev = this.settingsRev
         // Pacing counts from the transport start, not the (possibly slow) reservation (I-069).
@@ -832,7 +835,7 @@ export class CueEngine {
       } catch (e) {
         if (g !== this.gen) return
         restore()
-        this.fail('cue', 'cues', e, rev)
+        this.fail('cue', 'cues', e, rev, order)
         return
       }
       if (g !== this.gen) return
@@ -843,7 +846,7 @@ export class CueEngine {
         return
       }
       this.failures = 0
-      this.unblock('cues', rev)
+      this.unblock('cues', rev, order)
       this.pushStatus()
       if (reason.kind === 'recap') {
         // Only what the request saw; finals that arrived meanwhile stay "since last recap".
@@ -873,16 +876,19 @@ export class CueEngine {
           this.deps,
           this.sessionId,
           mode.outputLanguage,
+          () => {
+            rev = this.settingsRev
+            order = ++this.cueOrder
+          },
           (error) => {
-            if (error !== undefined) return this.fail('cue', 'cues', error, rev)
+            if (error !== undefined) return this.fail('cue', 'cues', error, rev, order)
             this.failures = 0
-            this.unblock('cues', rev)
+            this.unblock('cues', rev, order)
             this.pushStatus()
           },
           async (signal, r) => {
             if (!this.cueAllowed) return 'aborted'
             const denied = await this.reserve('cue', 'cues', signal, r)
-            rev = this.settingsRev
             return this.cueAllowed ? denied : 'aborted'
           },
         )
@@ -1027,18 +1033,27 @@ export class CueEngine {
   }
 
   /** `rev` = settingsRev when the request was sent; a block from obsolete settings is ignored. */
-  private fail(kind: LlmKind, use: EngineUse, e: unknown, rev = this.settingsRev): void {
+  private fail(kind: LlmKind, use: EngineUse, e: unknown, rev = this.settingsRev, order?: number): void {
     const err = e instanceof LlmError ? e : new LlmError('network')
     if (err.reason === 'aborted') return
     this.deps.emit({ type: 'llmError', kind, reason: err.reason, httpStatus: err.httpStatus })
     if (err.reason === 'noKey' || err.reason === 'config' || err.reason === 'auth') {
-      if (rev === this.settingsRev) this.blocks[use] = err.reason
+      if (this.acceptAuth(use, rev, order)) this.blocks[use] = err.reason
     } else this.failures++
     this.pushStatus()
   }
 
-  private unblock(use: EngineUse, rev: number): void {
-    if (rev === this.settingsRev) this.blocks[use] = null
+  // A §42 follow-up and a §6 check may complete in either order.
+  private acceptAuth(use: EngineUse, rev: number, order?: number) {
+    if (rev !== this.settingsRev) return false
+    if (use !== 'cues') return true
+    const seq = order ?? ++this.cueOrder
+    if (seq < this.latestCueAuth) return false
+    this.latestCueAuth = seq
+    return true
+  }
+  private unblock(use: EngineUse, rev: number, order?: number): void {
+    if (this.acceptAuth(use, rev, order)) this.blocks[use] = null
   }
 
   private computeStatus(): Status | null {

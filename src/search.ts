@@ -42,12 +42,13 @@ export function searchCount(row: { searchCalls?: number }) {
   return validCallCount(count) ? count : null
 }
 
+class Ineligible extends Error {}
 // Count attempts independently of LLM receipts. Abort a stale write before commit.
 async function reserve(ctx: SearchContext, config: SearchConfig, day: string) {
   const { db, signal, current } = ctx
   function check() {
-    if (signal.aborted || current() !== config || ctx.eligible?.() === false || localDay(Date.now()) !== day)
-      throw new Error()
+    if (ctx.eligible?.() === false) throw new Ineligible()
+    if (signal.aborted || current() !== config || localDay(Date.now()) !== day) throw new Error()
   }
   return db.transaction('rw', db.usage, db.deletion, async () => {
     check()
@@ -150,11 +151,11 @@ export async function searchOnce(ctx: SearchContext, service: SearchService, que
     const hits = await readHits(res, signal)
     if (signal.aborted || ctx.current() !== config) throw new Error()
     return { ok: true, hits }
-  } catch {
+  } catch (error) {
     return {
       ok: false,
       reason:
-        ctx.signal.aborted || ctx.current() !== config
+        error instanceof Ineligible || ctx.signal.aborted || ctx.current() !== config
           ? 'cancelled'
           : timeout.aborted
             ? 'timeout'

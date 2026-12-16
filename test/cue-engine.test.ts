@@ -1639,38 +1639,81 @@ describe('web answer boundaries', () => {
         })
     },
   )
-  it.each(['booking', 'recovery'])('reports name AI %s with the ordinary cue status', async (reason) => {
+  it.each(['booking', 'late success', 'late auth'])(
+    'reports name AI %s with the ordinary cue status',
+    async (reason) => {
+      const s = web.snapshot(T0)!.settings
+      web.configure(s, T0, true)
+      startEngine({ mode: mode('conversation', { namedLookup: true }) })
+      const text = '青空工業の展示会が来月開かれると発表がありました。'
+      web.observe({ searchEpoch: web.epoch, text, startMs: T0, endMs: T0, speaker: 'other' }, true)
+      const result = deferred()
+      t.replies.push(
+        JSON.stringify({
+          cue: {
+            type: 'named',
+            trigger: '青空工業',
+            text: '展示企業',
+            lookup: { kind: 'company', first: '', last: '' },
+          },
+        }),
+        result.promise,
+        reason === 'late auth' ? '{"cue":null}' : new LlmError('auth', 401),
+      )
+      send.mockImplementationOnce(async () => {
+        if (reason === 'booking') vi.spyOn(db.usage, 'get').mockImplementationOnce(() => new Dexie.Promise(() => {}))
+        return Response.json({ results: [{ title: '資料', content: '展示企業', url: host }] })
+      })
+      await utter(text)
+      if (reason === 'booking') {
+        await advance(6000)
+        expect(of('llmError')).toMatchObject([{ kind: 'cue', reason: 'timeout' }])
+        expect(of('cue').at(-1)?.cue.label).toBe('名前・ウェブ要約不可')
+        expect(t.calls).toHaveLength(1)
+      } else {
+        expect(t.calls).toHaveLength(2)
+        await advance(4000)
+        await utter('次の質問ですか？')
+        if (reason === 'late auth') {
+          expect(t.calls).toHaveLength(3)
+          result.reject(new LlmError('auth', 401))
+          await settle()
+          expect(of('llmError').at(-1)?.reason).toBe('auth')
+          expect(lastStatus()).toBeNull()
+          return
+        }
+        expect(lastStatus()?.text).toBe(STATUS_TEXT.keyNeeded)
+        result.resolve('{"description":"展示会を開催する企業"}')
+        await settle()
+        expect(lastStatus()?.text).toBe(STATUS_TEXT.keyNeeded)
+        await advance(4000)
+        await utter('もう一度お願いしますか？')
+        expect(t.calls).toHaveLength(3)
+      }
+    },
+  )
+  it('marks an introduction arriving in the search transaction unchecked and rolls back the attempt', async () => {
     const s = web.snapshot(T0)!.settings
     web.configure(s, T0, true)
     startEngine({ mode: mode('conversation', { namedLookup: true }) })
+    const say = (text: string) =>
+      web.observe({ searchEpoch: web.epoch, text, startMs: T0, endMs: T0, speaker: 'other' }, true)
     const text = '青空工業の展示会が来月開かれると発表がありました。'
-    web.observe({ searchEpoch: web.epoch, text, startMs: T0, endMs: T0, speaker: 'other' }, true)
-    const result = deferred()
+    say(text)
     t.replies.push(
       JSON.stringify({
         cue: { type: 'named', trigger: '青空工業', text: '展示企業', lookup: { kind: 'company', first: '', last: '' } },
       }),
-      result.promise,
-      new LlmError('auth', 401),
     )
-    send.mockImplementationOnce(async () => {
-      if (reason === 'booking') vi.spyOn(db.usage, 'get').mockImplementationOnce(() => new Dexie.Promise(() => {}))
-      return Response.json({ results: [{ title: '資料', content: '展示企業', url: host }] })
+    const put = db.usage.put.bind(db.usage)
+    vi.spyOn(db.usage, 'put').mockImplementation((row) => {
+      if (row.autoSearchCalls) say('青空工業の担当です')
+      return put(row)
     })
     await utter(text)
-    if (reason === 'booking') {
-      await advance(6000)
-      expect(of('llmError')).toMatchObject([{ kind: 'cue', reason: 'timeout' }])
-      expect(t.calls).toHaveLength(1)
-    } else {
-      expect(t.calls).toHaveLength(2)
-      await advance(4000)
-      await utter('次の質問ですか？')
-      expect(lastStatus()?.text).toBe(STATUS_TEXT.keyNeeded)
-      result.resolve('{"description":"展示会を開催する企業"}')
-      await settle()
-      expect(lastStatus()).toBeNull()
-    }
+    expect(send).not.toHaveBeenCalled()
+    expect((await db.usage.get(localDay(T0)))?.searchCalls).toBeUndefined()
+    expect(of('cue').at(-1)?.cue.label).toBe('名前・ウェブ未確認')
   })
   it('keeps a dispatched lookup when ordinary speech fills the window', async () => {
     const s = web.snapshot(T0)!.settings

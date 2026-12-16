@@ -86,15 +86,18 @@ export class WebSpeech {
   candidates(now: number) {
     if (!this.names || !this.settings) return
     let room = 400
-    const lines: Line[] = []
+    const lines: Line[] = [],
+      context: Line[] = []
     for (const line of [...this.lines].reverse()) {
       if (line.at > now || line.at < now - 60000) continue
       room -= line.role.length + line.text.length
       if (room < 0) break
-      if (line.epoch === this.epoch && line.at >= this.nameBoundary && line.role !== 'self: ') lines.push(line)
+      if (line.epoch !== this.epoch || line.at < this.nameBoundary) continue
+      context.push(line)
+      if (line.role !== 'self: ') lines.push(line)
       room--
     }
-    if (lines.length) return { settings: this.settings, lines, signal: this.generation.signal }
+    if (lines.length) return { settings: this.settings, lines, context, signal: this.generation.signal }
   }
 
   snapshot(now: number) {
@@ -122,14 +125,14 @@ export interface Lookup {
   sources?: Sources
   evidence?: string
 }
+export const phoneNumber = /(?:\p{Nd}[\s().\p{Pd}ー−]*){7}/u
 export function safeQuery(q: string, s: Settings) {
   const text = q.normalize('NFKC')
   return (
     text.trim() &&
     text.length <= 120 &&
-    !/[\p{C}\p{Zl}\p{Zp}@:/\\]|[\p{L}\p{N}](?:\s*[.。]\s*|\s+[Dd][Oo][Tt]\s+)\p{L}|(?:\p{Nd}[\s().\p{Pd}ー−]*){7}|[\w-]{32}/u.test(
-      text,
-    ) &&
+    !phoneNumber.test(text) &&
+    !/[\p{C}\p{Zl}\p{Zp}@:/\\]|[\p{L}\p{N}](?:\s*[.。]\s*|\s+[Dd][Oo][Tt]\s+)\p{L}|[\w-]{32}/u.test(text) &&
     redact(q, s) === q &&
     redact(text, s) === text &&
     ![...s.sttProviders, ...s.llmProviders].some(({ endpoint: e }) => e.apiKey && text.includes(e.apiKey))
