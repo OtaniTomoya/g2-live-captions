@@ -10904,24 +10904,51 @@ it('§94 retries startup cleanup after a transaction abort even without restore'
     a.db.meetings.hook('deleting').unsubscribe(fail)
   }
 })
-it('§94 a click meant for the expired hint cannot dismiss the queued summary', async () => {
-  let generation = 'first'
-  const a = setup({ deps: { sessionContext: () => '合成の予定', meetingGeneration: () => generation } })
-  await startPhone(a)
-  a.transport.replies.push(cueJson('自動回答'))
-  await say(a, '何時ですか？')
-  a.transport.replies.push('手動の要約')
-  a.fb.gesture(OsEventTypeList.SCROLL_TOP_EVENT)
-  await settle()
-  a.fb.list({ currentSelectItemName: '要約' })
-  await settle()
-  expect(a.live()?.cues.map((c) => c.text)).toEqual(['自動回答', '手動の要約'])
-  expect(a.fb.lensText()).not.toContain('手動の要約')
-  generation = 'second'
-  a.fb.gesture(OsEventTypeList.CLICK_EVENT)
-  await settle()
-  const newest = a.fb.texts.slice().reverse()
-  const body = newest.find((t) => t.content.includes('手動の要約'))
-  expect(body).toBeDefined()
-  expect(newest.find((t) => t.id === body?.id)?.content).toContain('手動の要約')
-})
+it.each(['tap', 'settings'])(
+  '§94 a click meant for the expired hint cannot dismiss the queued summary on %s',
+  async (why) => {
+    let generation = 'first'
+    const a = setup({ deps: { sessionContext: () => '合成の予定', meetingGeneration: () => generation } })
+    await startPhone(a)
+    a.transport.replies.push(cueJson('自動回答'))
+    await say(a, '何時ですか？')
+    a.transport.replies.push('手動の要約')
+    a.fb.gesture(OsEventTypeList.SCROLL_TOP_EVENT)
+    await settle()
+    a.fb.list({ currentSelectItemName: '要約' })
+    await settle()
+    expect(a.live()?.cues.map((c) => c.text)).toEqual(['自動回答', '手動の要約'])
+    expect(a.fb.lensText()).not.toContain('手動の要約')
+    let release!: () => void
+    const hold = new Promise<void>((r) => {
+      release = r
+    })
+    const send = a.fb.bridge.textContainerUpgrade.bind(a.fb.bridge)
+    const update = vi.spyOn(a.fb.bridge, 'textContainerUpgrade').mockImplementation(async (p) => {
+      await hold
+      return send(p)
+    })
+    generation = 'second'
+    if (why === 'settings') {
+      a.setSettings(a.settings())
+      await settle()
+      expect(update).toHaveBeenCalled()
+    }
+    a.fb.gesture(OsEventTypeList.CLICK_EVENT)
+    release()
+    await settle()
+    update.mockRestore()
+    const newest = a.fb.texts.slice().reverse()
+    const body = newest.find((t) => t.content.includes('手動の要約'))
+    expect(body).toBeDefined()
+    expect(newest.find((t) => t.id === body?.id)?.content).toContain('手動の要約')
+    a.fb.gesture(OsEventTypeList.CLICK_EVENT)
+    await settle()
+    expect(
+      a.fb.texts
+        .slice()
+        .reverse()
+        .find((t) => t.id === body?.id)?.content,
+    ).not.toContain('手動の要約')
+  },
+)

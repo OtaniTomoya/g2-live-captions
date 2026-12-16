@@ -258,6 +258,7 @@ interface Run {
   readonly mode: Mode
   meeting: Meeting | undefined
   meetingCheckedAt: number
+  promotedCue?: string
   readonly startedAt: number
   readonly persisted: boolean
   /** Set by successful creation or restore, before any queued checkpoint can run. */
@@ -916,7 +917,10 @@ export class LifecycleController implements AppController {
     if (run.persisted) void discardMeeting(this.d.db, run.id)
     if (run.engineStarted) this.engine.expireMeeting()
     run.cues = run.cues.filter((c) => c.kind !== 'cue')
+    const before = this.lens.currentCueId
     this.lens.expireMeeting(this.lensSession(run), historyOf(run))
+    const after = this.lens.currentCueId
+    if (after && before !== after) run.promotedCue = after
     return true
   }
 
@@ -2769,12 +2773,12 @@ export class LifecycleController implements AppController {
     }
     if (input.kind !== 'gesture' || this.run?.lensOff) return
     const previousScreen = this.lens.screen.kind
-    const previousCue = this.lens.visibleCueId
+    const previousCue = this.lens.currentCueId
     if (this.expireMeeting()) {
       this.changed()
       if (
         this.lens.screen.kind !== previousScreen ||
-        (input.gesture.kind === 'click' && previousCue !== this.lens.visibleCueId)
+        (previousScreen === 'session' && input.gesture.kind === 'click' && previousCue !== this.lens.currentCueId)
       )
         return
     }
@@ -2873,6 +2877,13 @@ export class LifecycleController implements AppController {
     // A tap on an old "Back" prompt must never start or resume recording.
     this.lens.input(input.gesture, (e) => {
       switch (e.kind) {
+        case 'cueNextPage':
+        case 'cueDismiss':
+          if (this.run?.promotedCue && this.run.promotedCue === this.lens.currentCueId) {
+            if (!this.renderer.promptReady('session')) return false
+            delete this.run.promotedCue
+          }
+          return true
         case 'startSession':
         case 'startTranslation':
           return this.idleCloseError || this.renderer.promptReady('start')
