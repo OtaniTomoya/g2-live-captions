@@ -1,6 +1,16 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { participantName } from '../db'
-import { changeFile, fileBody, importText, type LocalFile, library, textProblem } from '../files'
+import {
+  changeFile,
+  fileBody,
+  importText,
+  type LocalFile,
+  library,
+  modeLibrary,
+  referenceLimit,
+  setReference,
+  textProblem,
+} from '../files'
 import { memoryKey } from '../people'
 import { evValue, Hint, Page, WarnCard } from './common'
 import { useEnv } from './env'
@@ -254,7 +264,7 @@ function FilePage({ id, generation }: { id: string; generation: string }) {
                   if (
                     !(await overlays.confirm({
                       header: 'この資料を削除しますか',
-                      message: '端末に保存した資料を削除します。元のファイルは残ります。',
+                      message: '端末から資料を削除し、すべてのモードから外します。元のファイルは残ります。',
                       destructive: true,
                       confirm: '削除',
                       signal,
@@ -326,5 +336,108 @@ function Preview({ body, saved }: { body: string; saved?: { page: number; move: 
         </ion-label>
       </ion-item>
     </>
+  )
+}
+
+export function ModeFilesPage({ modeId }: { modeId: string }) {
+  const { store, nav } = useEnv()
+  const { value, notice, signal } = useRecords(() => modeLibrary(store.db, modeId), undefined, true)
+  const { busy, run } = useWrite('参考資料を変更できませんでした。もう一度お試しください。')
+  const [lastOpened, mark] = useState<string>()
+  const [query, search] = useState('')
+  const [limit, more] = useState(30)
+  const key = memoryKey(query)
+  const found =
+    value?.items
+      .filter((f) => memoryKey(f.title).includes(key))
+      .sort((a, b) => Number(value.selected.has(b.id)) - Number(value.selected.has(a.id))) ?? []
+  return (
+    <Page title="参考資料" back={true}>
+      {notice}
+      {value === null && <Hint>このモードは削除されました。</Hint>}
+      {value && signal && (
+        <>
+          <Hint>
+            選択中 {value.selected.size} / {referenceLimit}
+            件。変更はすぐに保存されます。外しても資料は残ります。現在は端末内での整理のみで、AIには送りません。
+          </Hint>
+          {value.selected.size >= referenceLimit && <Hint>別の資料を追加するには、選択中の資料を外してください。</Hint>}
+          {!value.items.length ? (
+            <Hint>「会話」→「資料」でファイルやテキストを追加してください。</Hint>
+          ) : (
+            <ion-list inset={true}>
+              <ion-item>
+                <ion-input
+                  label="資料名で絞り込む"
+                  labelPlacement="stacked"
+                  clearInput={true}
+                  data-testid="reference-query"
+                  value={query}
+                  onionInput={(e: Event) => {
+                    search(evValue(e))
+                    more(30)
+                  }}
+                />
+              </ion-item>
+              {found.slice(0, limit).map((f) => {
+                const selected = value.selected.has(f.id)
+                return (
+                  <ion-item key={f.id}>
+                    <ion-label class="ion-text-wrap session-title">
+                      {lastOpened === f.id && (
+                        <p>
+                          <ion-text color="primary">直前に開いた資料</ion-text>
+                        </p>
+                      )}
+                      {f.title}
+                      <p>
+                        {fmtDateTime(f.createdAt)}　{f.bytes.toLocaleString('ja-JP')} バイト
+                      </p>
+                      <ion-button
+                        fill="clear"
+                        size="small"
+                        data-testid="reference-view"
+                        onClick={() => {
+                          mark(f.id)
+                          nav.push(<FilePage id={f.id} generation={value.generation} />)
+                        }}
+                      >
+                        本文を見る
+                      </ion-button>
+                    </ion-label>
+                    <ion-button
+                      slot="end"
+                      fill={selected ? 'outline' : 'solid'}
+                      data-reference={f.id}
+                      disabled={busy || (!selected && value.selected.size >= referenceLimit)}
+                      onClick={(e: Event) =>
+                        void run(e, (active) =>
+                          setReference(
+                            store.db,
+                            value.generation,
+                            modeId,
+                            f.id,
+                            !selected,
+                            () => !signal.aborted && active(),
+                          ),
+                        )
+                      }
+                    >
+                      {selected ? '外す' : '追加'}
+                    </ion-button>
+                  </ion-item>
+                )
+              })}
+              {!found.length && <ion-item>該当する資料がありません。</ion-item>}
+            </ion-list>
+          )}
+          {found.length > limit && (
+            <ion-button fill="clear" onClick={() => more(limit + 30)}>
+              さらに表示
+            </ion-button>
+          )}
+        </>
+      )}
+    </Page>
   )
 }

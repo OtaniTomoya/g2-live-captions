@@ -12,6 +12,7 @@ import {
 } from '../modes'
 import { evChecked, evValue, Hint, invalid, Page, WarnCard } from './common'
 import { useData, useEnv } from './env'
+import { ModeFilesPage } from './files'
 import { RecapPreferences } from './recap'
 import { ActionsChanged, actionsChanged, DeletedMode, ExpiredScreen, editedMode, type ModeEdits } from './store'
 
@@ -269,9 +270,22 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
     >
       {ro ? (
         <Hint>
-          標準のモードでは「保存しない」と、名前のヒントがある場合は自動検索を変更できます。ほかを変えるときは複製してください。
+          標準のモードでは「参考資料」「保存しない」と、名前のヒントがある場合は自動検索を変更できます。ほかを変えるときは複製してください。
         </Hint>
       ) : null}
+      {stored ? (
+        <ion-list inset={true}>
+          <ion-item
+            button={true}
+            data-testid="mode-files"
+            onClick={() => env.nav.push(<ModeFilesPage modeId={stored.id} />)}
+          >
+            参考資料
+          </ion-item>
+        </ion-list>
+      ) : (
+        <Hint>参考資料はモードを保存してから選べます。複製元の資料は引き継ぎません。</Hint>
+      )}
       {conflict && !busy ? (
         <WarnCard
           action={
