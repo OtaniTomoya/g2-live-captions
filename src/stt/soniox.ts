@@ -125,14 +125,16 @@ class Tokens {
         f.searchEpoch === -1 ||
         f.translationEpoch === -1 ||
         this.stable.text.length >= 160 ||
-        /[。！？.!?]\s*$/u.test(this.stable.text)
+        /[。！？!?]\s*$/u.test(this.stable.text)
       )
         this.flush()
-      else
-        this.timer ??= setTimeout(() => {
+      else {
+        clearTimeout(this.timer)
+        this.timer = setTimeout(() => {
           this.flush()
           this.preview()
         }, 1000)
+      }
     }
     if (this.stable && partial && !compatible(this.stable, partial)) this.flush()
     this.preview()
@@ -398,7 +400,10 @@ export async function testSttConnection(
         }
         finish(denied(e) ? 'auth' : e instanceof SonioxError && (e.statusCode ?? 0) >= 500 ? 'service' : 'network')
       }
-      sdk.on('result', (r) => finish(terminalOnly(r) ? 'network' : 'ok'))
+      sdk.on('result', (r) => {
+        const confirmed = opened && r.total_audio_proc_ms > 0 && r.total_audio_proc_ms <= 500
+        finish(terminalOnly(r) && !confirmed ? 'network' : 'ok')
+      })
       sdk.on('error', fail)
       void sdk
         .connect()

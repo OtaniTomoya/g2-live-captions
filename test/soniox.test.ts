@@ -352,3 +352,24 @@ it('keeps the next provisional phrase across an endpoint', async () => {
   expect(events.at(-1)).toMatchObject({ type: 'partial', text: '次' })
   await e.stop()
 })
+it('accepts a terminal probe response that confirms the submitted silence', async () => {
+  const p = testSttConnection(record)
+  const ws = sockets[0]!
+  await ws.open()
+  ws.message({ tokens: [], finished: true, total_audio_proc_ms: 500 })
+  expect((await p).result).toBe('ok')
+})
+it('uses an idle timeout across fragments and keeps decimal digits together', async () => {
+  const e = engine()
+  await e.start()
+  const ws = sockets[0]!
+  await ws.open()
+  e.push(frame)
+  for (const text of ['Beau', 'tiful 3.', '14']) {
+    ws.message({ tokens: [{ ...token, text }] })
+    await vi.advanceTimersByTimeAsync(600)
+  }
+  await vi.advanceTimersByTimeAsync(400)
+  expect(events.filter((x) => x.type === 'final')).toMatchObject([{ text: 'Beautiful 3.14' }])
+  await e.stop()
+})
