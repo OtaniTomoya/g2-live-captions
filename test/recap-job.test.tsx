@@ -791,11 +791,12 @@ it('§76 never spends tomorrow’s allowance when midnight falls just after the 
   const day = storage.localDay(time)
   cfg.now = () => time
   await db.sessions.update('s', { startedAt: time - 20000, endedAt: time })
-  const spy = vi.spyOn(module, 'overviewCurrent').mockImplementation(async (...args) => {
-    const valid = await original(...args)
-    if (Dexie.currentTransaction?.mode === 'readwrite') time++
-    return valid
-  })
+  const spy = vi.spyOn(module, 'overviewCurrent').mockImplementation((...args) =>
+    original(...args).then((valid) => {
+      if (Dexie.currentTransaction?.mode === 'readwrite') time++
+      return valid
+    }),
+  )
   try {
     const result = await generateRecap(
       cfg,
