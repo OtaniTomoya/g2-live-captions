@@ -447,6 +447,15 @@ describe('live session view', () => {
     expect($('[data-testid="live-banner"]').textContent).toContain('記録中')
   })
 
+  it('explains how to resume translation after correcting the device clock', async () => {
+    const h = await live()
+    h.controller.patchLive({ statusLine: STATUS_TEXT.liveTranslationClock })
+    await settle()
+    expect(top().textContent).toContain('会話を一時停止してから再開')
+    h.controller.patchLive({ statusLine: STATUS_TEXT.listening })
+    await settle()
+    expect(top().textContent).not.toContain('会話を一時停止してから再開')
+  })
   it('shows both sides and skipped speech on the translation tab', async () => {
     const h = await live()
     const pair = {

@@ -23,7 +23,7 @@ import {
   prepNotePages,
 } from '../glasses/frame'
 import type { Gesture } from '../glasses/input'
-import { CAPTION_LINES } from '../glasses/layout'
+import { CAPTION_LINES, captionInnerWidth, STRIP_LINES } from '../glasses/layout'
 import {
   type ActionItem,
   type Effect,
@@ -38,7 +38,7 @@ import {
   reduce,
   toStart,
 } from '../glasses/screen'
-import { INITIAL_QUIET } from '../glasses/transcript-view'
+import { captionLines, INITIAL_QUIET } from '../glasses/transcript-view'
 import { realTimers, type Timers } from '../llm/client'
 import type { Mode } from '../modes'
 import { TranscriptStore } from '../transcript/store'
@@ -98,7 +98,6 @@ export class LensDriver {
   private timer: unknown = null
   private timerAt = 0
   private disposed = false
-  private visibleStarts: number[] = []
   private lastFrame: Frame | null = null
   private readonly timers: Timers
 
@@ -239,7 +238,28 @@ export class LensDriver {
     const now = this.d.now()
     if (!t.engine.skipReason(startMs, now) || !t.languageFor(language ? { text, language } : { text })) return false
     // Late untranslated captions can arrive out of order. Ignore future times after clock rollback.
-    return this.visibleStarts.some((time) => startMs < time && time <= now)
+    const display = this.d.display()
+    if (!display.transcriptStrip) return false
+    this.applyQuiet(now)
+    // Project the session strip even while a menu temporarily covers it.
+    let newer = false
+    captionLines(
+      {
+        segments: this.captionSegments((starts) => {
+          if (starts.some((time) => startMs < time && time <= now)) newer = true
+        }),
+        partial: null,
+      },
+      INITIAL_QUIET,
+      {
+        width: captionInnerWidth(display.captionWidth),
+        maxLines: STRIP_LINES,
+        hideOwnWords: display.hideOwnWords,
+        clearAfterQuietSec: display.clearAfterQuietSec,
+        now,
+      },
+    )
+    return newer
   }
 
   partial(text: string, speaker: Speaker, startMs: number, language?: string): void {
@@ -364,6 +384,27 @@ export class LensDriver {
       this.captions = new TranscriptStore(null, DISPLAY_LIMITS)
   }
 
+  private captionSegments(visible?: (starts: readonly number[]) => void) {
+    const t = this.d.translation?.()
+    const lines = this.captions.captionLines({
+      hideSelf: this.d.display().hideOwnWords,
+      maxLines: CAPTION_LINES,
+      ...(t?.active && !t.hidden
+        ? { translation: (seg: import('../transcript/store').Segment) => t.caption(seg) }
+        : {}),
+    })
+    return lines
+      .map((l) => ({
+        translated: !!l.translated,
+        text: l.text + l.partial,
+        speaker: l.speaker,
+        onVisible: () => {
+          if (l.starts) visible?.(l.starts)
+        },
+      }))
+      .filter((l) => l.text.trim() !== '')
+  }
+
   render(): void {
     if (this.disposed) return
     const now = this.d.now()
@@ -372,15 +413,6 @@ export class LensDriver {
     this.lens = step.state
     this.cue = tickCue(this.cue, now, display.cueHoldSec, display.cueWidth)
     this.applyQuiet(now)
-    const t = this.d.translation?.()
-    this.visibleStarts = []
-    const lines = this.captions.captionLines({
-      hideSelf: display.hideOwnWords,
-      maxLines: CAPTION_LINES,
-      ...(t?.active && !t.hidden
-        ? { translation: (seg: import('../transcript/store').Segment) => t.caption(seg) }
-        : {}),
-    })
     const frame = composeFrame({
       lens: this.lens,
       modes: this.modes,
@@ -390,16 +422,7 @@ export class LensDriver {
       display,
       cue: this.cue,
       transcript: {
-        segments: lines
-          .map((l) => ({
-            translated: !!l.translated,
-            text: l.text + l.partial,
-            speaker: l.speaker,
-            onVisible: () => {
-              if (l.starts) this.visibleStarts.push(...l.starts)
-            },
-          }))
-          .filter((l) => l.text.trim() !== ''),
+        segments: this.captionSegments(),
         partial: null,
       },
       quiet: INITIAL_QUIET,
