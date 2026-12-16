@@ -6662,6 +6662,26 @@ describe('idle tools', () => {
     expect(main(a)).not.toContain('更新後')
     clock.mockRestore()
   })
+  it.each(['refused', 'abnormal'])('§97 resumes the agenda after %s exit', async (reason) => {
+    const resumeAgenda = vi.fn()
+    const a = setup({
+      deps: { resumeAgenda },
+      settings: configured({ lensHintSeen: true, hub: { ...configured().hub, style: 'cards' } }),
+    })
+    await advance(100)
+    resumeAgenda.mockClear()
+    if (reason === 'refused') {
+      vi.spyOn(a.fb.bridge, 'shutDownPageContainer').mockResolvedValueOnce(false)
+      a.fb.gesture(back)
+    } else {
+      a.fb.sys(OsEventTypeList.ABNORMAL_EXIT_EVENT)
+      await advance(100)
+      expect(resumeAgenda).not.toHaveBeenCalled()
+      a.fb.sys(OsEventTypeList.FOREGROUND_ENTER_EVENT)
+    }
+    await advance(100)
+    expect(resumeAgenda).toHaveBeenCalledOnce()
+  })
   it.each(['false', 'throw'])('resumes the tools after refused exit (%s)', async (failure) => {
     const a = make()
     await advance(100)

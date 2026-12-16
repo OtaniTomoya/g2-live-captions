@@ -199,3 +199,70 @@ it('does not send a request for an unavailable worker', async () => {
   expect(send).not.toHaveBeenCalled()
   expect(agenda.snapshot().phase).toBe('off')
 })
+it('aborts a renewal on pagehide before it can rotate storage or read events', async () => {
+  let finish!: (r: Response) => void
+  send.mockReturnValueOnce(
+    new Promise<Response>((r) => {
+      finish = r
+    }),
+  )
+  await open()
+  expect(send).toHaveBeenCalledOnce()
+  window.dispatchEvent(new Event('pagehide'))
+  finish(response({ ...token, envelope: 'B'.repeat(16) + '.' + 'c'.repeat(32) }))
+  await settle()
+  expect(send.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
+  expect(h.env.store.get().settings.calendar?.envelope).toBe(envelope)
+  expect(send).toHaveBeenCalledOnce()
+})
+it('does not diagnose a failed credential refresh as a known authorization denial', async () => {
+  send.mockRejectedValueOnce(new TypeError())
+  await open()
+  expect(top().textContent).toContain('通信環境')
+})
+it('renews a rejected access token only on explicit retry', async () => {
+  send
+    .mockResolvedValueOnce(response(token))
+    .mockResolvedValueOnce(new Response('', { status: 401 }))
+    .mockResolvedValueOnce(response(token))
+    .mockResolvedValueOnce(response({ items: [] }))
+  await open()
+  expect(send).toHaveBeenCalledTimes(2)
+  await refresh()
+  expect(send.mock.calls[2]?.[0]).toBe(origin + '/refresh')
+  expect(agenda.snapshot().phase).toBe('ready')
+})
+it('keeps a pairing committed during host exit without starting a read afterwards', async () => {
+  await open(false)
+  let exit = new AbortController()
+  Object.defineProperty(h.controller, 'historySignal', { get: () => exit.signal })
+  const c = calendarClient(h.env.store)
+  send
+    .mockResolvedValueOnce(response({ code: 'A'.repeat(12), expires: now + 300000 }))
+    .mockResolvedValueOnce(response(token))
+  const signal = new AbortController().signal
+  await c.begin(signal)
+  const save = h.kv.set
+  h.kv.set = async (k, v) => {
+    exit.abort()
+    exit = new AbortController()
+    return save(k, v)
+  }
+  window.dispatchEvent(new Event('pagehide'))
+  wake()
+  await c.finish('BBBBBBBB', signal, () => {})
+  await settle()
+  expect(h.env.store.get().settings.calendar).toBeTruthy()
+  expect(send).toHaveBeenCalledTimes(2)
+  expect(agenda.snapshot().phase).toBe('stopped')
+})
+it.each([true, false])('rejects a response at token expiry before applying or paging (more %s)', async (more) => {
+  send.mockResolvedValueOnce(response({ ...token, expiresIn: 1 })).mockImplementationOnce(async () => {
+    now += 1000
+    return response({ items: [event], ...(more ? { nextPageToken: 'late' } : {}) })
+  })
+  await open()
+  expect(send).toHaveBeenCalledTimes(2)
+  expect(agenda.snapshot().phase).toBe('renewal')
+  expect(agenda.context()).toBe('')
+})

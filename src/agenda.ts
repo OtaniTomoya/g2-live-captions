@@ -11,7 +11,7 @@ export function calendarGeneration(settings: Settings) {
 }
 const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone
 type Scope = { generation: string; day: string; zone: string; checked: number }
-type Phase = 'off' | 'loading' | 'ready' | 'permission' | 'network' | 'storage' | 'stopped'
+type Phase = 'off' | 'loading' | 'ready' | 'renewal' | 'permission' | 'network' | 'storage' | 'stopped'
 type Snapshot = { phase: Phase; events: readonly CalendarEvent[]; now: number }
 const empty: Snapshot = { phase: 'off', events: [], now: 0 }
 
@@ -38,7 +38,6 @@ export class Agenda {
   }
   private clear() {
     clearTimeout(this.timer)
-    this.binding?.abort()
     this.job?.abort()
     this.job = undefined
     this.scope = undefined
@@ -90,9 +89,13 @@ export class Agenda {
     this.suspended = true
     this.exit()
   }
+  resume = () => {
+    if (!this.suspended && this.env) this.wake()
+  }
   private wake = () => {
     this.exited = false
     this.suspended = false
+    if (this.env) this.bindExit(this.env)
     this.sync()
   }
   private sync = () => {
@@ -104,7 +107,11 @@ export class Agenda {
       if (this.state.phase !== 'off') this.stop('off')
       return
     }
-    if (this.blocked || this.suspended || this.exited) return
+    if (this.blocked || this.suspended) return
+    if (this.exited) {
+      if (this.state.phase === 'off') this.publish('stopped')
+      return
+    }
     const now = Date.now()
     if (this.match(now)) {
       if (this.state.phase === 'ready') {
@@ -118,7 +125,6 @@ export class Agenda {
       this.publish('stopped')
       return
     }
-    this.bindExit(env)
     this.publish('loading')
     // AppStore notifies inside the pairing write, before finish releases its lock.
     this.timer = setTimeout(this.refresh, 0)
@@ -147,6 +153,7 @@ export class Agenda {
     this.blocked = false
     this.exited = false
     this.suspended = false
+    this.bindExit(env)
     const off = env.store.subscribe(this.sync)
     const lifetime = new AbortController()
     const options = { signal: lifetime.signal }
@@ -156,6 +163,7 @@ export class Agenda {
     document.addEventListener('visibilitychange', this.sync, options)
     this.sync()
     return () => {
+      this.binding?.abort()
       lifetime.abort()
       off()
       this.env = undefined
@@ -163,6 +171,7 @@ export class Agenda {
     }
   }
   private bindExit(env: Env) {
+    this.binding?.abort()
     const binding = new AbortController()
     this.binding = binding
     env.controller.historySignal?.addEventListener('abort', this.exit, { signal: binding.signal })
@@ -192,16 +201,23 @@ export class Agenda {
     try {
       if (!(await abortable(env.store.verifyCalendar(record), signal)) || !current()) throw new Error()
       this.blocked = false
-      failure = 'permission'
-      const token = await abortable(client.token(), signal)
+      failure = 'renewal'
+      const token = await abortable(client.token(signal), signal)
       if (!current()) throw new Error()
       failure = 'network'
-      const events = await readPrimary(token, midnight(0), midnight(15), signal, current)
-      if (!current()) throw new Error()
+      const authorized = () => {
+        if (!current()) return false
+        if (client.validAccess(token)) return true
+        failure = 'renewal'
+        return false
+      }
+      const events = await readPrimary(token, midnight(0), midnight(15), signal, authorized)
+      if (!authorized()) throw new Error()
       this.publish('ready', events)
       this.schedule()
     } catch (error) {
       if (this.job !== job) return
+      if (error instanceof CalendarError && error.status === 401) client.rejectAccess()
       if (error instanceof CalendarError && (error.status === 401 || error.status === 403)) failure = 'permission'
       this.publish(failure)
     } finally {

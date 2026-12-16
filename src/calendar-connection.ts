@@ -175,19 +175,21 @@ export class CalendarConnection {
   private cached(record: Connection) {
     if (this.access?.record === record && this.access.fresh()) return this.access.value
   }
-  async token() {
+  validAccess(token: string) {
+    const record = this.store.get().settings.calendar
+    return !!record && this.active() && this.cached(record) === token
+  }
+  rejectAccess() {
+    this.access = undefined
+  }
+  async token(signal = this.lifetime.signal) {
     this.check()
     const record = this.store.get().settings.calendar
     if (!record || record.origin !== availableCalendar()) throw new Error()
     const value = this.cached(record)
     if (value) return value
     this.access = undefined
-    this.refreshing ??= this.exchange(
-      record.origin,
-      record,
-      { envelope: record.envelope },
-      this.lifetime.signal,
-    ).finally(() => {
+    this.refreshing ??= this.exchange(record.origin, record, { envelope: record.envelope }, signal).finally(() => {
       this.refreshing = undefined
     })
     await this.refreshing

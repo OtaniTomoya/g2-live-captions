@@ -302,6 +302,7 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
       getSettings,
       meetingGeneration: () => (agenda.permitsMeeting() ? calendarGeneration(getSettings()) : undefined),
       sessionContext: () => agenda.context(),
+      resumeAgenda: agenda.resume,
       updateSettings: (fn) => store.update(fn),
       postprocess: store,
       locate: () => bridge.getAppLocation({ accuracy: AppLocationAccuracy.Low, timeoutMs: placeTimeout }),

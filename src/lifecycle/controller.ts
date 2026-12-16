@@ -167,6 +167,7 @@ export interface LifecycleDeps {
   /** After a finalization reached Dexie (session list refresh for glasses / system exits). */
   readonly onFinalized?: () => void
   /** §94 source and opaque connection generation. No generation means disconnected. */
+  readonly resumeAgenda?: () => void
   readonly meetingGeneration?: () => string | undefined
   readonly sessionContext?: (mode: Mode) => string
   /** Full build (SPEC §17): 翻訳 is the last glasses Start entry; exclusive use with translation. */
@@ -1223,6 +1224,7 @@ export class LifecycleController implements AppController {
     if (lensForeground) this.hubBackground = false
     if (this.hubSuspended === 'request' || (!lensForeground && this.hubSuspended === 'prompt')) return this.resumeJobs()
     if (restore && !this.disposed) {
+      this.d.resumeAgenda?.()
       this.hubSuspended = null
       this.lens.render()
     }
