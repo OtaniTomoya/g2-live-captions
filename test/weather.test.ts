@@ -159,3 +159,28 @@ it('fits weather, time, count and attribution in bordered header and tools', () 
     expect(b.px.some(Boolean)).toBe(true)
   }
 })
+
+it('refuses even a short pasted credential before city lookup', async () => {
+  const s = parseSettings('')
+  const send = vi.fn()
+  vi.stubGlobal('fetch', send)
+  s.sttProviders[0]!.endpoint.apiKey = 'abc'
+  for (const value of ['abc', 'abc市', 'ａｂｃ'])
+    await expect(findCities(value, s, new AbortController().signal)).rejects.toThrow()
+  expect(send).not.toHaveBeenCalled()
+})
+it('expires the displayed estimate without shortening the request cooldown', async () => {
+  let t = 0
+  vi.spyOn(performance, 'now').mockImplementation(() => t)
+  const send = vi.fn().mockResolvedValueOnce(response(start - 60 * minute))
+  vi.stubGlobal('fetch', send)
+  const w = new Weather(
+    () => {},
+    () => start + t,
+  )
+  w.show(region)
+  await vi.waitFor(() => expect(w.show(region).text).toBe('*10°C'))
+  t = minute
+  expect(w.show(region).text).toBe('天気失敗')
+  expect(send).toHaveBeenCalledOnce()
+})

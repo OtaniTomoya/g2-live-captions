@@ -76,7 +76,13 @@ export function validPlace(term: string, s: Settings) {
     term.length >= 2 &&
     term.length <= 60 &&
     /^[\p{L}\p{M} '’ー・-]+$/u.test(term) &&
-    redact(term, s) === term
+    [term, term.normalize('NFKC')].every(
+      (text) =>
+        redact(text, s) === text &&
+        ![...s.llmProviders, ...s.sttProviders].some(
+          ({ endpoint }) => endpoint.apiKey && text.includes(endpoint.apiKey),
+        ),
+    )
   )
 }
 export async function findCities(term: string, s: Settings, signal: AbortSignal): Promise<City[]> {
@@ -136,7 +142,6 @@ export class Weather {
     this.configure(region)
     if (this.reading && age(this.reading, this.now()) > 60 * minute) {
       this.reading = undefined
-      this.next = 0
     }
     if (!this.job && performance.now() >= Math.max(this.next, this.limited)) {
       this.job = new AbortController()
