@@ -85,13 +85,20 @@ export function PhoneChat() {
       const photo = image.photo
       image.clear()
       const result = await controller.askPhone(
-        { settings, question, previous: turns, ...(photo ? { photo } : {}), save: save && !settings.privateMode },
+        {
+          settings,
+          question,
+          previous: turns,
+          ...(photo ? { photo } : {}),
+          ...(photo && image.lensSession ? { lensSession: image.lensSession } : {}),
+          save: save && !settings.privateMode,
+        },
         signal,
       )
       if (!active() || store.get().settings !== owner) return
       if ('message' in result)
         return op.report(result.message + (photo ? '写真を外しました。写真も送る場合はもう一度添付してください。' : ''))
-      if (result.storage) op.report(result.storage)
+      if (result.storage || result.lensNotice) op.report([result.storage, result.lensNotice].filter(Boolean).join(' '))
       update([...turns, { ...result.turn, id: crypto.randomUUID() }].slice(-20))
       set('')
       void voice.play(result.turn.answer.text, mode)

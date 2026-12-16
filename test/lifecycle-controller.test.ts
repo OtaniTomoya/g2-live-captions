@@ -10254,3 +10254,172 @@ describe('§73 photos in chat', () => {
     expect(await e.db.usage.count()).toBe(0)
   })
 })
+
+describe('§74 photo answers on the live lens', () => {
+  const photo = 'data:image/jpeg;base64,/9j/2Q=='
+  it.each(['pause', 'hide'])('shows only the answer and withdraws it on %s', async (why) => {
+    const e = setup()
+    await startPhone(e)
+    e.transport.replies.push('赤い花です。')
+    const request = { settings: e.settings(), question: '何色ですか', previous: [], photo, lensSession: e.live()!.id }
+    const result = await done(e.c.askPhone(request, new AbortController().signal))
+    expect(result).toHaveProperty('turn')
+    await advance(250)
+    expect(e.fb.lensText()).toContain('赤い花です')
+    expect(e.fb.lensText()).not.toContain('何色')
+    expect(e.transport.calls).toHaveLength(1)
+    expect(e.live()?.cues).toEqual([])
+    expect(await e.db.cues.count()).toBe(0)
+    expect(await e.db.chats.count()).toBe(0)
+    if (why === 'pause') {
+      await done(e.c.pause())
+      await done(e.c.resume())
+    } else {
+      await done(e.c.setLensOff(true))
+      await done(e.c.setLensOff(false))
+    }
+    await advance(250)
+    expect(e.fb.texts.filter((t) => t.id === CONTAINER_ID.cue).at(-1)?.content).not.toContain('赤い花です')
+  })
+  it.each(['other session', 'no photo', 'no opt-in', 'only code'])('keeps %s on the phone', async (why) => {
+    const e = setup()
+    await startPhone(e)
+    e.transport.replies.push(why === 'only code' ? '```js\nconst x=1\n```' : '非表示の回答')
+    const request = {
+      settings: e.settings(),
+      question: '質問',
+      previous: [],
+      ...(why === 'no photo' ? {} : { photo }),
+      ...(why === 'no opt-in' ? {} : { lensSession: why === 'other session' ? 'another' : e.live()!.id }),
+    }
+    const result = await done(e.c.askPhone(request, new AbortController().signal))
+    expect(result).toHaveProperty('turn')
+    await advance(250)
+    expect(e.fb.lensText()).not.toMatch(/写真|非表示の回答|const x/)
+  })
+  it.each(['normal', 'withdraw'])('keeps the current card visible until dismissal (%s)', async (why) => {
+    const e = setup()
+    await startPhone(e)
+    e.transport.replies.push('先の回答', '次の回答')
+    e.c.runQuickAction('qa-answer')
+    await settle()
+    const request = { settings: e.settings(), question: '何色ですか', previous: [], photo, lensSession: e.live()!.id }
+    await done(e.c.askPhone(request, new AbortController().signal))
+    await advance(250)
+    expect(e.fb.texts.filter((t) => t.id === CONTAINER_ID.cue).at(-1)?.content).toContain('先の回答')
+    expect(e.fb.lensText()).not.toContain('次の回答')
+    if (why === 'withdraw') {
+      await done(e.c.setLensOff(true))
+      await done(e.c.setLensOff(false))
+      await advance(250)
+      expect(e.fb.texts.filter((t) => t.id === CONTAINER_ID.cue).at(-1)?.content).toContain('先の回答')
+    }
+    e.fb.gesture(OsEventTypeList.CLICK_EVENT)
+    await advance(250)
+    expect(e.fb.lensText().includes('次の回答')).toBe(why === 'normal')
+  })
+})
+
+it.each(['pause', 'hide'])('§74 suppresses late lens delivery even after %s is reversed', async (why) => {
+  const e = setup()
+  await startPhone(e)
+  let release = () => {}
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const call = vi.spyOn(e.transport, 'complete').mockImplementationOnce(async () => {
+    await gate
+    return '遅い答え'
+  })
+  const request = {
+    settings: e.settings(),
+    question: '質問',
+    previous: [],
+    photo: 'data:image/jpeg;base64,/9j/2Q==',
+    lensSession: e.live()!.id,
+  }
+  const job = e.c.askPhone(request, new AbortController().signal)
+  await settle()
+  expect(call).toHaveBeenCalledOnce()
+  if (why === 'pause') {
+    await done(e.c.pause())
+    await done(e.c.resume())
+  } else {
+    await done(e.c.setLensOff(true))
+    await done(e.c.setLensOff(false))
+  }
+  release()
+  const result = await done(job)
+  expect(result).toHaveProperty('turn.answer.text', '遅い答え')
+  await advance(250)
+  expect(e.fb.lensText()).not.toContain('遅い答え')
+  expect(result).toHaveProperty('lensNotice', expect.stringContaining('スマホ'))
+})
+
+it('§74 bounds the lens text and excludes code and links without changing the phone answer', async () => {
+  const e = setup()
+  await startPhone(e)
+  const text = '説明 `hidden` [参照](https://example.invalid/path) ' + '冬'.repeat(500)
+  e.transport.replies.push(text)
+  const action = vi.spyOn(e.c['lens'], 'action')
+  const request = {
+    settings: e.settings(),
+    question: '質問',
+    previous: [],
+    photo: 'data:image/jpeg;base64,/9j/2Q==',
+    lensSession: e.live()!.id,
+  }
+  const reply = await done(e.c.askPhone(request, new AbortController().signal))
+  expect(reply).toHaveProperty('turn.answer.text', text)
+  expect(action).toHaveBeenCalledOnce()
+  const card = action.mock.calls[0]![0]
+  expect(card.text).toHaveLength(400)
+  expect(card.text).not.toMatch(/hidden|example/)
+  expect(card.text.endsWith('…')).toBe(true)
+  expect(card.trigger).toBe('')
+})
+
+it('§74 starts the hold only when leaving the first-use hint', async () => {
+  const e = setup({ settings: configured({ mic: 'phone', lensHintSeen: false }) })
+  await startPhone(e)
+  e.transport.replies.push('写真の答え')
+  const request = {
+    settings: e.settings(),
+    question: '質問',
+    previous: [],
+    photo: 'data:image/jpeg;base64,/9j/2Q==',
+    lensSession: e.live()!.id,
+  }
+  await done(e.c.askPhone(request, new AbortController().signal))
+  const hold = e.settings().display.cueHoldSec * 1000
+  await advance(hold + 1000)
+  expect(e.fb.lensText()).not.toContain('写真の答え')
+  e.fb.gesture(OsEventTypeList.CLICK_EVENT)
+  await advance(500)
+  const last = () => e.fb.texts.filter((t) => t.id === CONTAINER_ID.cue).at(-1)?.content
+  expect(last()).toContain('写真の答え')
+  await advance(hold)
+  expect(last()).not.toContain('写真の答え')
+})
+it.each([
+  '<pre><code>const x=1</code></pre>',
+  '<ftp://localhost/path>',
+  'ftp:\u200B//localhost/path',
+  'example.or\u200Bg/path',
+  '🫠',
+  '[ref]: https://example.org',
+])('§74 skips non-prose %s', async (text) => {
+  const e = setup()
+  await startPhone(e)
+  e.transport.replies.push(text)
+  const request = {
+    settings: e.settings(),
+    question: '質問',
+    previous: [],
+    photo: 'data:image/jpeg;base64,/9j/2Q==',
+    lensSession: e.live()!.id,
+  }
+  const reply = await done(e.c.askPhone(request, new AbortController().signal))
+  expect(reply).toHaveProperty('turn')
+  expect(reply).toHaveProperty('lensNotice', expect.stringContaining('スマホ'))
+})
