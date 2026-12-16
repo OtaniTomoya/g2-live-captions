@@ -1,4 +1,9 @@
-import { type EvenAppBridge, EvenAppMethod, waitForEvenAppBridge } from '@evenrealities/even_hub_sdk'
+import {
+  AppLocationAccuracy,
+  type EvenAppBridge,
+  EvenAppMethod,
+  waitForEvenAppBridge,
+} from '@evenrealities/even_hub_sdk'
 import appJson from '../app.json'
 import {
   type KeyValueStore,
@@ -13,6 +18,7 @@ import { startLayout } from './glasses/layout'
 import { GlassesRenderer } from './glasses/renderer'
 import { BridgeHost, wireFull } from './host'
 import { loadRestore, type SessionBridge } from './lifecycle/controller'
+import { placeTimeout } from './place'
 import { STATUS_TEXT } from './status'
 import { TranslateController } from './translate/controller'
 import { mountApp, showStartup } from './ui/app'
@@ -274,7 +280,7 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
     mountApp(root, { ...ui, controller, translate })
     return
   }
-  if (!host) return
+  if (!host || !bridge) return
   const { main, translate } = wireFull(
     host,
     {
@@ -282,6 +288,7 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
       getSettings,
       updateSettings: (fn) => store.update(fn),
       postprocess: store,
+      locate: () => bridge.getAppLocation({ accuracy: AppLocationAccuracy.Low, timeoutMs: placeTimeout }),
       savingAI: () => Boolean(store.get().pendingAI),
       savingMic: () => Boolean(store.get().pendingMic),
       getModes,

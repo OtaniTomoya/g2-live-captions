@@ -14,7 +14,16 @@ import {
 import { CAPTIONS_ONLY_ID, newCustomMode } from '../src/modes'
 import { STATUS_TEXT } from '../src/status'
 import * as tasks from '../src/tasks'
-import { fmtClock, fmtCost, fmtTime, PARAGRAPH_CHARS, sessionText, toTurns, transcriptItems } from '../src/ui/format'
+import {
+  fmtClock,
+  fmtCost,
+  fmtTime,
+  PARAGRAPH_CHARS,
+  sessionDocument,
+  sessionText,
+  toTurns,
+  transcriptItems,
+} from '../src/ui/format'
 import { startFromPhone } from '../src/ui/home'
 import { EXPORT_ERROR } from '../src/ui/sessions'
 import { ExpiredScreen } from '../src/ui/store'
@@ -1711,6 +1720,32 @@ describe('session export (SPEC §11, Q14)', () => {
     expect(h.overlays.toasts.filter((t) => t.message.includes('保存できませんでした'))).toHaveLength(
       exit === 'erase' ? 0 : 1,
     )
+  })
+  it('edits a local place in the header without adding it to detail payloads or exports', async () => {
+    const h = await openDetail()
+    await h.db.places.add({ sessionId: 's1', version: 'v', kind: 'area', latitude: 12.3, longitude: -45.6 })
+    const place = () => $('[data-testid=place-edit]')
+    await vi.waitFor(() => expect(place().textContent).toContain('-45.6'))
+    await click(place())
+    await input($('[data-testid=place-label]'), 'あ'.repeat(81))
+    expect(disabled($('[data-testid=place-save]'))).toBe(true)
+    await input($('[data-testid=place-label]'), '地点テスト限定')
+    await click($('[data-testid=place-save]'))
+    await vi.waitFor(() => expect(place().textContent).toContain('地点テスト限定'))
+    expect(await h.db.places.get('s1')).not.toHaveProperty('latitude')
+    const d = await storage.sessionDetail(h.db, 's1')
+    if (!d) throw new Error('detail')
+    expect(
+      JSON.stringify([
+        d,
+        sessionText(d.session, d.segments, d.cues, d.minutes, true),
+        sessionDocument(d.session, d.segments, d.cues, d.minutes, true),
+      ]),
+    ).not.toContain('地点テスト限定')
+    await click(place())
+    await click($('[data-testid=place-remove]'))
+    await vi.waitFor(() => expect(place().textContent).toContain('場所を入力'))
+    expect(await h.db.places.count()).toBe(0)
   })
   it('keeps a local name across late minutes and return navigation without sharing it', async () => {
     const h = await openDetail()

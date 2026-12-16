@@ -7,6 +7,7 @@ import { evChecked, evValue, Hint, invalid, Page, RecordChip } from './common'
 import { errorText, useController, useData, useEnv } from './env'
 import { fmtEstimate, fmtTime } from './format'
 import { ModesPage } from './modes-ui'
+import { PlaceSettings } from './place'
 import { PricesPage } from './prices'
 import { ProviderListPage } from './providers-ui'
 import { RetentionPage } from './retention'
@@ -142,6 +143,7 @@ export function SettingsPage() {
         </ion-item>
       </ion-list>
       <PrivacySwitch />
+      <PlaceSettings />
       <ion-list inset={true}>
         <ion-item button={true} detail={true} onClick={go(<RetentionPage />)} data-testid="nav-retention">
           <ion-label>会話の保存期間</ion-label>

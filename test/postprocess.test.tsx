@@ -64,7 +64,9 @@ async function setup(enabled = true) {
 }
 it('publishes exactly once with a separately labelled title and atomic reservations', async () => {
   const { run, db, post, count, transport } = await setup()
+  await db.places.add({ sessionId: 's', version: 'v', kind: 'label', label: '地点テスト限定' })
   await Promise.all([run(), run()])
+  expect(JSON.stringify(transport.calls)).not.toContain('地点テスト限定')
   await run()
   expect(await post()).toMatchObject({ phase: 'done', spent: 2, total: 2, title: '提出は木曜' })
   expect((await db.sessions.get('s'))?.title).toBe('所有者の題名')

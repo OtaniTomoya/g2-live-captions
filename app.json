@@ -7,6 +7,10 @@
   "entrypoint": "index.html",
   "permissions": [
     {
+      "name": "location",
+      "desc": "Optional approximate location at the start of a saved conversation, kept on this device only."
+    },
+    {
       "name": "g2-microphone",
       "desc": "Captures speech from the glasses microphones for live captions, AI cues and live translation on the lens."
     },

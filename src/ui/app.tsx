@@ -88,6 +88,15 @@ function Shell({ nav, applyAppearance }: { nav: TabNav; applyAppearance?: AppDep
   const env = useEnv()
   useTaskVisibility()
   useRetention()
+  useEffect(() => {
+    const target = env.store.db.placeErrors
+    const error = () => {
+      if (env.store.active())
+        env.overlays.toast('会話の場所を記録できませんでした。設定と保存状態を確認してください。', 'danger')
+    }
+    target.addEventListener('error', error)
+    return () => target.removeEventListener('error', error)
+  }, [env])
   const { settings, sessions } = useData()
   const { live } = useController()
   const [, bump] = useReducer((n: number) => n + 1, 0)
