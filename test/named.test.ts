@@ -56,3 +56,64 @@ it('bounds explanations after removing links and line breaks', () => {
   expect(brief('例\nです https://example.invalid')).toBe('例 です')
   expect(brief('語'.repeat(60))).toBe('語'.repeat(49) + '…')
 })
+it('keeps §41 manual speech including delayed finals across automatic opt-out and opt-in', () => {
+  const { web, settings, say } = context()
+  say('質問')
+  const old = { searchEpoch: web.epoch, speaker: 'other' as const, startMs: 100, endMs: 100, text: '続き' }
+  web.observe(old)
+  web.configure(settings, 101, false)
+  expect(web.snapshot(101)?.speech).toContain('質問')
+  expect(web.snapshot(101)?.speech).toContain('続き')
+  web.configure(settings, 102, true)
+  web.observe(old, true)
+  expect(web.snapshot(102)?.speech).toContain('続き')
+  expect(web.candidates(102)).toBeUndefined()
+  web.reset(103)
+  web.observe(old, true)
+  expect(web.snapshot(103)?.speech).toBe('')
+})
+it.each(['青空工業@example.invalid', 'https://example.invalid/青空工業', '連絡先は example＠青空工業.jp'])(
+  'never extracts names from contacts %s',
+  (text) => {
+    const { web, say } = context()
+    say(text)
+    expect(eligibleName(company, web.candidates(100)!, 100)).toBeUndefined()
+  },
+)
+it.each([
+  ['青空工業 です', false],
+  ['青空工業ですが、新製品を発表', true],
+] as const)('distinguishes introductions %s', (text, ok) => {
+  const { web, say } = context()
+  say(text)
+  expect(!!eligibleName(company, web.candidates(100)!, 100)).toBe(ok)
+})
+it.each([
+  ['山田', '山田が遅れています'],
+  ['山田太郎', '山田太郎部長です'],
+  ['山田太郎', '山田太郎さんと相談'],
+  ['John Smith of Acme lives in Springfield', 'John Smith of Acme lives in Springfield'],
+  ['山田太郎の携帯は090の1234の5678', '山田太郎の携帯は090の1234の5678'],
+  ['青葉台 3-12', '青葉台 3-12'],
+  ['青空工業', '青空工業の田中です'],
+])('rejects sensitive guesses classified as company %s %s', (trigger, text) => {
+  const { say, web } = context()
+  say(text)
+  expect(eligibleName({ ...company, trigger }, web.candidates(100)!, 100)).toBeUndefined()
+})
+it('rejects a split introduction and contradictory structured fields', () => {
+  const { say, web } = context()
+  say('私の名前は')
+  say('山田太郎')
+  expect(
+    eligibleName(
+      { ...company, trigger: '山田太郎', lookup: { kind: 'person', first: '太郎', last: '山田' } },
+      web.candidates(100)!,
+      100,
+    ),
+  ).toBeUndefined()
+  say('青空工業の展示会')
+  expect(
+    eligibleName({ ...company, lookup: { kind: 'company', first: '太郎', last: '山田' } }, web.candidates(100)!, 100),
+  ).toBeUndefined()
+})

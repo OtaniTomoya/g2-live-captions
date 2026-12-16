@@ -140,7 +140,8 @@ export class IdleHub {
     if (this.screen !== 'tools') return this.tasks(status)
     const layout = hubLayout(h.style)
     const idx = tools.indexOf(this.selected)
-    const mode = base.text.main?.split('\n')[0]
+    const [title, detail] = base.text.main?.split('\n') ?? []
+    const mode = detail === LENS_TEXT.namedSearch ? detail + '　' + title : title
     const lines = tools.map(
       (id, i) => (i === idx ? '● ' : '　') + toolLabels[id] + (id === 'record' && mode ? '　' + readerText(mode) : ''),
     )

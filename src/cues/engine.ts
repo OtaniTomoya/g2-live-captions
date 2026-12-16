@@ -867,8 +867,19 @@ export class CueEngine {
         return
       }
       void this.names
-        .check(parsed, candidates, this.deps, this.sessionId, mode.outputLanguage, (signal, r) =>
-          this.reserve('cue', 'cues', signal, r),
+        .check(
+          parsed,
+          candidates,
+          this.deps,
+          this.sessionId,
+          mode.outputLanguage,
+          (error) => this.fail('cue', 'cues', error, rev),
+          async (signal, r) => {
+            if (!this.cueAllowed) return 'aborted'
+            const denied = await this.reserve('cue', 'cues', signal, r)
+            rev = this.settingsRev
+            return this.cueAllowed ? denied : 'aborted'
+          },
         )
         .then((result) => {
           if (
@@ -878,7 +889,7 @@ export class CueEngine {
             epoch === this.cueEpoch &&
             this.seq === seq &&
             !this.action &&
-            this.cueAllowed
+            this.active
           )
             this.deliver({ ...parsed, trigger, text: result.text ?? text }, reason, result.mark, result.sources)
         })

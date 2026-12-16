@@ -7341,3 +7341,19 @@ describe('§42 automatic name lookup', () => {
     }
   })
 })
+
+it.each(['modes', 'cards', 'text', 'plain'] as const)(
+  'warns about automatic name search before glasses recording in %s',
+  async (style) => {
+    const settings = configured({ lensHintSeen: true, hub: { ...configured().hub, style, tools: ['record'] } })
+    settings.search.enabled = true
+    const env = setup({ settings, modes: [{ ...BUILTIN_MODES[0]!, namedLookup: true }] })
+    await advance(150)
+    const latest = () => env.fb.texts.filter((t) => t.id === CONTAINER_ID.main).at(-1)?.content
+    expect(latest()).toContain('名前を自動検索')
+    env.setSettings({ ...settings, search: { ...settings.search, enabled: false } })
+    await advance(150)
+    expect(latest()).toContain('会話')
+    expect(latest()).not.toContain('名前を自動検索')
+  },
+)

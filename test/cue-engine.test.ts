@@ -1571,21 +1571,23 @@ describe('web answer boundaries', () => {
     expect(of('cue').at(-1)?.cue.label).toContain('未確認')
     expect((await db.usage.get(localDay(T0)))?.autoSearchCalls).toBe(5)
   })
-  it.each(['participant', 'late', 'excluded', 'cap', 'timeout', 'ambiguous'])(
+  it.each(['participant', 'surname', 'late', 'excluded', 'cap', 'timeout', 'ambiguous', 'intro', 'auth'])(
     'handles name lookup %s without guessing',
     async (reason) => {
       const s = web.snapshot(T0)!.settings
       web.configure(s, T0, true)
       startEngine({ mode: mode('conversation', { namedLookup: true }) })
-      if (reason === 'participant')
-        await db.sessions.update('s1', { participants: [{ id: crypto.randomUUID(), name: '山田 太郎' }] })
+      if (reason === 'participant' || reason === 'surname')
+        await db.sessions.update('s1', {
+          participants: [{ id: crypto.randomUUID(), name: reason === 'surname' ? '山田' : '山田 太郎' }],
+        })
       if (reason === 'cap') caps.sessionCalls = 1
       const text = '山田太郎さんの新しい本についてお知らせがあります。'
       const observe = () =>
         web.observe({ searchEpoch: web.epoch, text, startMs: Date.now(), endMs: Date.now(), speaker: 'other' }, true)
       observe()
       const gate = deferred()
-      t.replies.push(gate.promise, '{"description":null}')
+      t.replies.push(gate.promise, reason === 'auth' ? new LlmError('auth', 401) : '{"description":null}')
       if (reason === 'timeout') send.mockImplementationOnce(() => new Promise(() => {}))
       else
         send.mockImplementationOnce(async () =>
@@ -1594,6 +1596,17 @@ describe('web answer boundaries', () => {
       await utter(text)
       if (reason === 'late') await advance(60001)
       if (reason === 'excluded') web.reset(Date.now())
+      if (reason === 'intro')
+        web.observe(
+          {
+            searchEpoch: web.epoch,
+            text: '山田太郎と申します',
+            startMs: Date.now(),
+            endMs: Date.now(),
+            speaker: 'unknown',
+          },
+          true,
+        )
       gate.resolve(
         JSON.stringify({
           cue: {
@@ -1606,7 +1619,16 @@ describe('web answer boundaries', () => {
       )
       await settle(120)
       if (reason === 'timeout') await advance(5000)
-      expect(send).toHaveBeenCalledTimes(['timeout', 'ambiguous'].includes(reason) ? 1 : 0)
+      expect(send).toHaveBeenCalledTimes(['timeout', 'ambiguous', 'auth'].includes(reason) ? 1 : 0)
+      if (reason === 'auth') {
+        expect(of('llmError')).toMatchObject([{ kind: 'cue', reason: 'auth', httpStatus: 401 }])
+        expect(of('cue').at(-1)?.cue.sources).toEqual([{ title: '資料', url: host + '/' }])
+        await advance(4000)
+        await utter('次の質問ですか？')
+        expect(t.calls).toHaveLength(2)
+        return
+      }
+      if (reason === 'ambiguous') expect(of('cue').at(-1)?.cue.sources).toEqual([{ title: '資料', url: host + '/' }])
       if (reason === 'excluded') expect(of('cue')).toHaveLength(0)
       else
         expect(of('cue').at(-1)?.cue).toMatchObject({

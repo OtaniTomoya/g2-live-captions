@@ -65,6 +65,7 @@ export const LENS_TEXT = {
   showTranslation: '翻訳を表示',
   lensSttRetry: '音声認識に再接続',
   categorySeparator: '／',
+  namedSearch: '名前を自動検索',
   captionsOnlyDetail: CAPTIONS_ONLY_DETAIL,
   translateTitle: '翻訳',
   translateDesc: '外国語→日本語　日本語→英語',
