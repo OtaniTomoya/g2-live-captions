@@ -5357,3 +5357,49 @@ describe('reader transitions', () => {
     expect(db.retentionHolds.size).toBe(0)
   })
 })
+
+it.each([true, false])('redraws a failed Start before accepting gestures (after reader %s)', async (afterReader) => {
+  const { c, fb, setSettings, settings } = setup()
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+  try {
+    await advance(50)
+    if (afterReader) {
+      expect(c.openReader()).toBe(true)
+      await advance(50)
+      c.closeReader()
+      await advance(50)
+    }
+    let failing = true
+    const send = fb.bridge.textContainerUpgrade.bind(fb.bridge)
+    const writes = vi
+      .spyOn(fb.bridge, 'textContainerUpgrade')
+      .mockImplementation(async (p) => (failing && p.containerID === CONTAINER_ID.main ? false : send(p)))
+    setSettings({ ...settings(), activeModeId: NO_SAVE.id })
+    await advance(50)
+    expect(writes.mock.calls.filter(([p]) => p.containerID === CONTAINER_ID.main).length).toBeGreaterThanOrEqual(2)
+    failing = false
+    clock.mockReturnValue(900)
+    const gesture = afterReader ? OsEventTypeList.DOUBLE_CLICK_EVENT : OsEventTypeList.LONG_PRESS_EVENT
+    fb.gesture(gesture)
+    await advance(50)
+    expect(fb.shutdowns()).toBe(0)
+    expect(c.getState().reading).toBe(false)
+    expect(fb.texts.filter((t) => t.id === CONTAINER_ID.main).at(-1)?.content).toContain(NO_SAVE.name)
+    fb.gesture(gesture)
+    await advance(50)
+    if (afterReader) expect(fb.shutdowns()).toBe(1)
+    else expect(c.getState().reading).toBe(true)
+  } finally {
+    clock.mockRestore()
+  }
+})
+it('does not flag a zero-duration recording gap in the part picker', async () => {
+  const { db, fb, c } = setup()
+  await db.sessions.add({ ...session('emptygap'), endedAt: 3, gaps: [{ from: 2, to: 2 }] })
+  await advance(50)
+  expect(c.openReader('emptygap')).toBe(true)
+  await advance(50)
+  await advance(50)
+  expect(fb.lensText()).toContain('文字起こし')
+  expect(fb.lensText()).not.toContain('中断あり')
+})

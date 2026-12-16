@@ -1978,12 +1978,16 @@ export class LifecycleController implements AppController {
     }
     if (screen.kind === 'start') {
       if (this.ignoreTapUntil) {
-        if (performance.now() < this.ignoreTapUntil || !this.renderer.promptReady('start')) return
+        if (performance.now() < this.ignoreTapUntil || !this.renderer.promptReady('start')) {
+          this.lens.render()
+          return
+        }
         this.ignoreTapUntil = 0
       }
       if (input.gesture.kind === 'longPress' && !list) {
         if (!this.renderer.promptReady('start')) {
           if (!this.renderer.isCreated) this.showBriefStatus('settings', READER.connecting)
+          else this.lens.render()
           return
         }
         if (!this.openReader() && !this.idleCloseError) {

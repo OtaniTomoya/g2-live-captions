@@ -226,7 +226,7 @@ export class LensReader {
         const notes = [
           s.saveIncomplete && R.partial,
           s.endMinutesLimited && R.limited,
-          s.gaps.length && R.gap,
+          s.gaps.some((g) => g.to > g.from) && R.gap,
           this.detail.recap?.uncited?.length && R.uncited,
         ]
           .filter(Boolean)
