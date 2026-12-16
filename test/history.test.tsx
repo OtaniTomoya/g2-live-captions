@@ -1314,3 +1314,23 @@ describe('§73 photo attachment', () => {
     expect(ask.mock.calls[0]?.[0].photo).toBeUndefined()
   })
 })
+
+it('§88 confirms corrections independently of sending and permits cancelling', async () => {
+  const { env, db } = await enter('ask')
+  const ask = vi.fn()
+  env.controller.askPhone = ask
+  await click($('[data-testid=chat-open]'))
+  await input($('[data-testid=chat-input]'), 'サラの妹はエイミー')
+  const preview = async () => {
+    await click($('[data-testid=fact-review]'))
+    await vi.waitFor(() => expect(top().textContent).toContain('保存する内容'))
+  }
+  await preview()
+  await click($('[data-testid=fact-cancel]'))
+  expect(await db.notes.count()).toBe(0)
+  await preview()
+  await click($('[data-testid=fact-save]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('記憶を更新しました'))
+  expect(await db.notes.toArray()).toMatchObject([{ title: 'サラの妹', body: 'サラの妹はエイミー' }])
+  expect(ask).not.toHaveBeenCalled()
+})

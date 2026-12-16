@@ -2,6 +2,7 @@ import { containsCredential, type Settings } from './config'
 import type { AppDB } from './db'
 import { currentSources, excerpt, lookup, type Passage } from './history'
 import { matcher, normalizeHistory } from './history-terms'
+import { correctionQuestion, matchesCorrection } from './memory-correction'
 import type { Note } from './notes'
 import { sameAction } from './recap-store'
 
@@ -159,6 +160,7 @@ export async function liveMemory(
   }
   await lookup(db, question, signal, undefined, { exclude, consider })
   let cursor: string | undefined
+  const subject = correctionQuestion(question)
   const last = await db.notes.orderBy(':id').last()
   while (last && cursor !== last.id) {
     signal.throwIfAborted()
@@ -170,7 +172,7 @@ export async function liveMemory(
     if (!batch.length) break
     for (const row of batch) {
       cursor = row.id
-      const rank = score(row.body)
+      const rank = matchesCorrection(row, subject) ? 1 : score(row.body)
       if (rank)
         add({
           rank: rank + 1,

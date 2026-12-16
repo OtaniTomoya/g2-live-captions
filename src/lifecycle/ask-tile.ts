@@ -7,6 +7,7 @@ import { hubTaskLayout } from '../glasses/layout'
 import { pageMarker, webAnswerText } from '../glasses/text'
 import { LLM_FAILURE_MESSAGE } from '../llm/check'
 import { abortable, LlmError, type LlmTransport } from '../llm/client'
+import { type Correction, previewCorrection, saveCorrection, watchCorrection } from '../memory-correction'
 import type { PcmFrame } from '../stt/types'
 import type { SttFactory } from './controller'
 import { readerPages, readerText } from './reader'
@@ -28,6 +29,9 @@ const link =
   /[a-z][\w+.-]*:\/\/|\b(?:https?|wss?|ftp|mailto|tel|sms|data|javascript|file|blob):|www\.|\b[\w-]+\.(?!js\b)[a-z]{2,}\b/i
 
 const hints = {
+  working: '処理中',
+  confirm: 'タップ 保存　上 取消',
+  saved: 'タップ 次の質問',
   listening: 'タップ 停止',
   closing: 'マイクを停止中',
   review: 'タップ 送信　上 再入力',
@@ -43,6 +47,8 @@ export class AskTile {
   private pages = ['']
   private index = 0
   private readyAt = 0
+  private plan?: Correction
+  private unwatch?: () => void
   private question = ''
   private closing = Promise.resolve(true)
 
@@ -55,6 +61,7 @@ export class AskTile {
   }
   close() {
     if (this.lifetime.signal.aborted) return
+    this.unwatch?.()
     this.lifetime.abort()
     this.job?.cancel()
     void this.closing.then(this.d.closed)
@@ -69,8 +76,9 @@ export class AskTile {
   draw() {
     if (this.lifetime.signal.aborted) return
     this.readyAt = performance.now() + 700
-    const next = this.phase === 'review' && this.index + 1 < this.pages.length
-    const title = this.phase === 'answer' ? '回答' : '質問'
+    const next = (this.phase === 'review' || this.phase === 'confirm') && this.index + 1 < this.pages.length
+    const title =
+      this.phase === 'confirm' || this.phase === 'saved' ? '記憶' : this.phase === 'answer' ? '回答' : '質問'
     this.d.show({
       layout: hubTaskLayout(),
       positionRequired: true,
@@ -78,14 +86,35 @@ export class AskTile {
       text: {
         main: this.pages[this.index]!,
         footer: title + '　' + pageMarker(this.index, this.pages.length) + '　2回タップ 閉じる',
-        status: next ? 'タップ 次へ　上 再入力' : hints[this.phase],
+        status:
+          this.phase === 'confirm' && next
+            ? 'タップ 次へ　上 取消'
+            : this.phase === 'review' && !next && !this.d.settings.privateMode
+              ? 'タップ 送信　上 再入力　下 記憶'
+              : next
+                ? 'タップ 次へ　上 再入力'
+                : hints[this.phase],
       },
     })
   }
   input(g: Gesture) {
     if (g.kind === 'doubleClick') return this.close()
     if (this.lifetime.signal.aborted || performance.now() < this.readyAt) return
+    if (this.phase === 'confirm' && this.plan) {
+      if (g.kind === 'scrollUp') {
+        this.unwatch?.()
+        this.display('review', this.question)
+      } else if (g.kind === 'click') {
+        if (this.index + 1 < this.pages.length) {
+          this.index++
+          this.draw()
+        } else void this.save(this.plan)
+      }
+      return
+    }
     if (this.phase === 'review') {
+      if (g.kind === 'scrollDown' && this.index + 1 === this.pages.length && !this.d.settings.privateMode)
+        return void this.preview()
       if (g.kind === 'scrollUp') return void this.listen()
       if (g.kind !== 'click') return
       if (this.index + 1 < this.pages.length) {
@@ -98,7 +127,7 @@ export class AskTile {
       this.draw()
     } else if (g.kind === 'click') {
       if (this.phase === 'listening') this.job?.finish()
-      else if (this.phase === 'answer' || this.phase === 'error') void this.listen()
+      else if (this.phase === 'answer' || this.phase === 'saved' || this.phase === 'error') void this.listen()
     }
   }
   async listen() {
@@ -132,6 +161,45 @@ export class AskTile {
       return this.display('error', '表示できない文字やリンクを含む質問は送信できません。')
     this.question = text
     this.display('review', text)
+  }
+  private async preview() {
+    const d = this.d
+    this.display('working', '記憶を確認しています。')
+    try {
+      const plan = await previewCorrection(d.db, d.settings, this.question)
+      if (this.lifetime.signal.aborted) return
+      const old = plan.before?.body ?? '新規'
+      if (!d.valid() || readerText(old) !== old || link.test(old) || readerText(plan.title) !== plan.title)
+        throw Error()
+      this.plan = plan
+      this.unwatch = watchCorrection(d.db, d.settings, plan, () => {
+        this.unwatch?.()
+        this.display('error', '記録が変わりました。もう一度確認してください。')
+      })
+      this.display(
+        'confirm',
+        [
+          '項目　' + plan.title,
+          '変更前　' + old,
+          '保存内容　' + plan.body,
+          '端末のノートに保存します。後で記憶を使うと関連する内容をAIに送る場合があります。',
+        ].join('\n'),
+      )
+    } catch {
+      this.display('error', '記憶を更新できません。スマホで内容と同名のノートを確認してください。')
+    }
+  }
+  private async save(plan: Correction) {
+    this.unwatch?.()
+    this.display('working', '保存中です。')
+    const d = this.d
+    try {
+      if ((await saveCorrection(d.db, d.settings, plan, () => !this.lifetime.signal.aborted && d.valid())) !== 'saved')
+        throw Error()
+      this.display('saved', '記憶を更新しました。')
+    } catch {
+      this.display('error', '保存できませんでした。スマホで記録を確認してください。')
+    }
   }
   private async send() {
     const d = this.d

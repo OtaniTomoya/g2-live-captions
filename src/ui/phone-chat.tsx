@@ -1,6 +1,7 @@
 import { useLayoutEffect, useState } from 'preact/hooks'
 import { containsCredential, llmForUse, originOf, unsafeModelLabel, validateLlmRecord } from '../config'
 import type { SessionRow } from '../db'
+import { type Correction, previewCorrection, saveCorrection, watchCorrection } from '../memory-correction'
 import { contextFor, type Turn } from '../phone-chat'
 import { AnswerMarkdown } from './answer-markdown'
 import { ChatHistory } from './chat-history'
@@ -37,7 +38,28 @@ export function PhoneChat() {
   const voice = usePhoneVoice(!!(op.busy || listening || issue || attachment))
   const image = useChatPhoto(op.busy || listening || voice.busy, !!attachment)
   const [generation, renew] = useState(0)
+  const [plan, review] = useState<Correction>()
+  useLayoutEffect(() => {
+    if (!plan) return
+    const expire = () => {
+      review(undefined)
+      op.report('確認を中止しました。もう一度内容を確認してください。')
+    }
+    const unsub = op.env.nav.subscribe(() => {
+      if (op.env.nav.current() !== op.env.stackTab) expire()
+    })
+    const off = watchCorrection(store.db, settings, plan, expire)
+    window.addEventListener('pagehide', expire)
+    document.addEventListener('visibilitychange', expire)
+    return () => {
+      off()
+      unsub()
+      window.removeEventListener('pagehide', expire)
+      document.removeEventListener('visibilitychange', expire)
+    }
+  }, [plan])
   const reset = () => {
+    review(undefined)
     voice.reset()
     image.clear()
     renew((n) => n + 1)
@@ -103,6 +125,47 @@ export function PhoneChat() {
       set('')
       void voice.play(result.turn.answer.text, mode)
     })
+  if (plan && owner === settings)
+    return (
+      <Page title="記憶を更新" back={true}>
+        <Hint>この端末のノートに保存します。後で会話中に記憶を使うと、関連する内容がAIに送られる場合があります。</Hint>
+        <ion-list inset={true}>
+          {[
+            ['項目', plan.title],
+            ['変更前', plan.before?.body ?? '新規'],
+            ['保存する内容', plan.body],
+          ].map(([label, value]) => (
+            <ion-item key={label}>
+              <ion-label class="ion-text-wrap" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                <h2>{label}</h2>
+                {value}
+              </ion-label>
+            </ion-item>
+          ))}
+        </ion-list>
+        <ion-button
+          expand="block"
+          data-testid="fact-save"
+          disabled={op.busy}
+          onClick={(e: Event) =>
+            op.run(e, async (_, active) => {
+              review(undefined)
+              const current = () => active() && store.get().settings === owner
+              const result = await saveCorrection(store.db, settings, plan, current)
+              if (!current()) return
+              if (result === 'saved') set('')
+              op.report(result === 'saved' ? '記憶を更新しました。' : '記録が変わりました。もう一度確認してください。')
+            })
+          }
+        >
+          この内容で保存
+        </ion-button>
+        <ion-button expand="block" fill="outline" data-testid="fact-cancel" onClick={() => review(undefined)}>
+          取り消す
+        </ion-button>
+        {op.status}
+      </Page>
+    )
   if (attachment && owner === settings)
     return (
       <Page title="会話を添付" back={true}>
@@ -210,6 +273,32 @@ export function PhoneChat() {
       <ion-button expand="block" data-testid="chat-send" disabled={disabled} onClick={send}>
         {op.busy ? '回答を待っています' : image.photo ? '写真と質問を送信' : '送信'}
       </ion-button>
+      {!settings.privateMode && !image.photo && !image.blocked && (
+        <>
+          <ion-button
+            expand="block"
+            fill="outline"
+            data-testid="fact-review"
+            disabled={!!(op.busy || listening || voice.busy || invalid || !question || owner !== settings)}
+            onClick={(e: Event) =>
+              op.run(e, async (_, active) => {
+                try {
+                  const proposed = await previewCorrection(store.db, settings, question)
+                  if (active() && image.unchanged() && store.get().settings === owner) review(proposed)
+                } catch {
+                  if (active())
+                    op.report(
+                      '記憶を更新できません。項目と内容を「：」で区切り、同名のノートやキーがないか確認してください。',
+                    )
+                }
+              })
+            }
+          >
+            記憶を更新
+          </ion-button>
+          <Hint>「サラの妹はエイミー」などの一文を、AIに送信せず確認してノートに保存します。</Hint>
+        </>
+      )}
       {op.status}
       <ion-list inset={true}>
         {owner === settings &&
