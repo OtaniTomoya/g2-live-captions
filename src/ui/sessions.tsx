@@ -322,30 +322,46 @@ function SessionLibrary({
             <ion-label>{modes.get(id)}</ion-label>
           </ion-list-header>
           {rows.map(({ row: s, date }) => (
-            <ion-item
-              key={s.id}
-              button={!folders.selection}
-              detail={!folders.selection}
-              data-session={s.id}
-              onClick={() => {
-                if (!folders.selection) env.nav.push(<SessionDetailPage id={s.id} />)
-              }}
-            >
-              {folders.checkbox(
-                s,
-                <ion-label style={folders.selection ? { whiteSpace: 'normal', overflowWrap: 'anywhere' } : undefined}>
-                  {s.title || automaticTitle(s) ? (
-                    <h2 class="ion-text-wrap session-title">{s.title ?? 'AI案　' + automaticTitle(s)}</h2>
-                  ) : null}
-                  {(s.post || !!s.postCalls) && <p class="ion-text-wrap">{postStatus(s)}</p>}
-                  {date}
-                  {s.saveIncomplete ? <p>一部を保存できませんでした</p> : null}
-                  <p>
-                    {s.endedAt !== null ? fmtDuration(s.endedAt - s.startedAt) : ''}　AI費用 {fmtEstimate(s)}
-                  </p>
-                </ion-label>,
+            <div class="session-row" key={s.id}>
+              <ion-item
+                button={!folders.selection}
+                detail={!folders.selection}
+                data-session={s.id}
+                onClick={() => {
+                  if (!folders.selection) env.nav.push(<SessionDetailPage id={s.id} />)
+                }}
+              >
+                {folders.checkbox(
+                  s,
+                  <ion-label style={folders.selection ? { whiteSpace: 'normal', overflowWrap: 'anywhere' } : undefined}>
+                    {s.title || automaticTitle(s) ? (
+                      <h2 class="ion-text-wrap session-title">{s.title ?? 'AI案　' + automaticTitle(s)}</h2>
+                    ) : null}
+                    {(s.post || !!s.postCalls) && (
+                      <p class="ion-text-wrap">
+                        {s.post && <span aria-hidden="true" data-post-phase={s.post.phase} />}
+                        {postStatus(s)}
+                      </p>
+                    )}
+                    {date}
+                    {s.saveIncomplete ? <p>一部を保存できませんでした</p> : null}
+                    <p>
+                      {s.endedAt !== null ? fmtDuration(s.endedAt - s.startedAt) : ''}　AI費用 {fmtEstimate(s)}
+                    </p>
+                  </ion-label>,
+                )}
+              </ion-item>
+              {!folders.selection && (
+                <ion-button
+                  fill="clear"
+                  data-export-session={s.id}
+                  aria-label={`${s.title || automaticTitle(s) || s.modeName} ${date}を書き出す`}
+                  onClick={() => env.nav.push(<SessionDetailPage id={s.id} exportOnly />)}
+                >
+                  <ion-icon slot="icon-only" name="share-outline" />
+                </ion-button>
               )}
-            </ion-item>
+            </div>
           ))}
         </ion-list>
       ))}
@@ -703,7 +719,9 @@ export function SessionDetailPage({
   id,
   focus,
   cueId,
+  exportOnly = false,
 }: {
+  exportOnly?: boolean
   id: string
   focus?: number | undefined
   cueId?: number | undefined
@@ -837,6 +855,69 @@ export function SessionDetailPage({
     }
   }
 
+  const exportControls = (
+    <>
+      {segments.some((row) => row.participantId) && (
+        <ion-item>
+          <ion-label class="ion-text-wrap" style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+            割り当てた参加者名はテキスト・PDF・Wordの書き出しに含まれます。
+          </ion-label>
+        </ion-item>
+      )}
+      {s.transcriptRevision && (minutes.some((m) => earlierMinute(s, m)) || cues.length) ? (
+        <ion-item>
+          <ion-label class="ion-text-wrap" style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+            {ORIGINAL_AI}
+          </ion-label>
+        </ion-item>
+      ) : null}
+      {recovery}
+      {available && (
+        <ion-item>
+          <ion-toggle
+            data-testid="export-cues"
+            disabled={exporting}
+            checked={cueRead === read}
+            onionChange={(e: Event) => {
+              if (!exportJob) setCueRead(evChecked(e) ? read : null)
+            }}
+          >
+            <span style={{ whiteSpace: 'normal' }}>キューと引用を書き出しに含める</span>
+          </ion-toggle>
+        </ion-item>
+      )}
+      <DocumentExport
+        detail={view.document}
+        read={read}
+        include={cueRead === read && available === read}
+        consume={() => setCueRead(null)}
+        canNotify={canNotify}
+        disabled={exporting}
+      />
+    </>
+  )
+  if (exportOnly)
+    return (
+      <Page title="会話を書き出す" back={true}>
+        <ion-list inset={true}>
+          <ion-item>
+            <ion-label class="ion-text-wrap session-title export-identity">
+              <h2>{s.title ?? (automaticTitle(s) ? 'AI案　' + automaticTitle(s) : s.modeName)}</h2>
+              <p>
+                {s.modeName}　{dates.long.format(s.startedAt)}
+              </p>
+            </ion-label>
+          </ion-item>
+          <RetentionNotice id={id} />
+          {s.saveIncomplete && <WarnCard>{SAVE_INCOMPLETE_NOTICE}</WarnCard>}
+          {s.endMinutesLimited && <WarnCard>{endMinutesNotice(s)}</WarnCard>}
+          {exportControls}
+          <ion-item button={true} disabled={exporting} onClick={exportText} data-testid="export">
+            テキストで書き出す
+          </ion-item>
+        </ion-list>
+      </Page>
+    )
   const selectedCue = cueId === undefined ? undefined : cues.find((c) => c.id === cueId)
   const items = transcriptItems(segments, s.gaps, s.participants)
   return (
@@ -892,13 +973,6 @@ export function SessionDetailPage({
             </ion-label>
           </ion-item>
         )}
-        {segments.some((row) => row.participantId) && (
-          <ion-item>
-            <ion-label class="ion-text-wrap" style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
-              割り当てた参加者名はテキスト・PDF・Wordの書き出しに含まれます。
-            </ion-label>
-          </ion-item>
-        )}
         <ion-item
           button={true}
           data-testid="edit-transcript"
@@ -906,36 +980,7 @@ export function SessionDetailPage({
         >
           参加者と文字起こしを編集
         </ion-item>
-        {s.transcriptRevision && (minutes.some((m) => earlierMinute(s, m)) || cues.length) ? (
-          <ion-item>
-            <ion-label class="ion-text-wrap" style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
-              {ORIGINAL_AI}
-            </ion-label>
-          </ion-item>
-        ) : null}
-        {recovery}
-        {available && (
-          <ion-item>
-            <ion-toggle
-              data-testid="export-cues"
-              disabled={exporting}
-              checked={cueRead === read}
-              onionChange={(e: Event) => {
-                if (!exportJob) setCueRead(evChecked(e) ? read : null)
-              }}
-            >
-              <span style={{ whiteSpace: 'normal' }}>キューと引用を書き出しに含める</span>
-            </ion-toggle>
-          </ion-item>
-        )}
-        <DocumentExport
-          detail={view.document}
-          read={read}
-          include={cueRead === read && available === read}
-          consume={() => setCueRead(null)}
-          canNotify={canNotify}
-          disabled={exporting}
-        />
+        {exportControls}
         <ion-item>
           <ion-label>開始</ion-label>
           <ion-note slot="end">{dates.long.format(s.startedAt)}</ion-note>

@@ -2778,6 +2778,95 @@ describe('session export (SPEC §11, Q14)', () => {
   const setNav = (key: 'clipboard' | 'share', value: unknown) =>
     Object.defineProperty(navigator, key, { value, configurable: true, writable: true })
 
+  it('§78 shows processing phases with text and clears the marker when edited', async () => {
+    const h = await savedConversation()
+    const marker = () => top().querySelector('[data-session=s1] [data-post-phase]')
+    expect(marker()).toBeNull()
+    for (const phase of ['queued', 'sending', 'done', 'local', 'stopped'] as const) {
+      await h.db.sessions.update('s1', { post: { phase, id: 'p', attempts: 1, revision: 0, spent: 1 } })
+      await h.store.refreshSessions()
+      await vi.waitFor(() => expect(marker()?.getAttribute('data-post-phase')).toBe(phase))
+      expect(marker()?.getAttribute('aria-hidden')).toBe('true')
+      expect($('[data-session=s1]').textContent).toContain('AI利用 1回')
+    }
+    await h.db.sessions.update('s1', { post: undefined, postCalls: 1 })
+    await h.store.refreshSessions()
+    await vi.waitFor(() => expect(marker()).toBeNull())
+    expect($('[data-session=s1]').textContent).toContain('編集前')
+  })
+
+  it('§78 opens a scoped export from the list with no automatic handoff or cue opt-in', async () => {
+    const h = await savedConversation()
+    await h.db.cues.add({
+      sessionId: 's1',
+      kind: 'action',
+      at: 1200,
+      text: '伏せる回答',
+      label: '回答',
+      trigger: '',
+      quiet: false,
+    })
+    const writeText = vi.fn(async (_text: string) => {})
+    setNav('clipboard', { writeText })
+    setNav('share', undefined)
+    await click($('[data-export-session=s1]'))
+    await vi.waitFor(() => expect($('[data-testid=export-cues]')).toBeTruthy())
+    expect(writeText).not.toHaveBeenCalled()
+    expect(top().querySelector('[data-testid=detail-tabs]')).toBeNull()
+    expect($('[data-testid=make-pdf]')).toBeTruthy()
+    expect($('[data-testid=make-docx]')).toBeTruthy()
+    await click($('[data-testid=export]'))
+    expect(writeText).toHaveBeenCalledOnce()
+    expect(writeText.mock.calls[0]?.[0]).toContain('こんにちは')
+    expect(writeText.mock.calls[0]?.[0]).not.toContain('伏せる回答')
+    h.env.nav.pop()
+    await settle()
+    expect($('[data-session=s1]')).toBeTruthy()
+  })
+
+  it('§78 separates export from folder selection and only exports the chosen conversation', async () => {
+    const h = await savedConversation()
+    const original = (await h.db.sessions.get('s1'))!
+    await h.db.sessions.add({ ...original, id: 's2', title: '別の会話' })
+    await h.db.segments.add({ sessionId: 's2', at: 1150, speaker: 'self', text: '選んだ本文' })
+    await h.env.store.changeFolder({ type: 'save', before: null, name: '予定' })
+    await h.store.refreshSessions()
+    await settle()
+    expect(top().querySelectorAll('[data-export-session]')).toHaveLength(2)
+    await click($('[data-testid=folder-select]'))
+    expect(top().querySelector('[data-export-session]')).toBeNull()
+    await click(byText('キャンセル', 'ion-button'))
+    const writeText = vi.fn(async (_text: string) => {})
+    setNav('clipboard', { writeText })
+    setNav('share', undefined)
+    await click($('[data-export-session=s2]'))
+    await vi.waitFor(() => expect(top().textContent).toContain('別の会話'))
+    await click($('[data-testid=export]'))
+    expect(writeText.mock.calls[0]?.[0]).toContain('選んだ本文')
+    expect(writeText.mock.calls[0]?.[0]).not.toContain('こんにちは')
+    expect(writeText.mock.calls[0]?.[0]).not.toContain('別の会話')
+  })
+
+  it('§78 refuses a pending handoff after the selected session disappears', async () => {
+    const h = await savedConversation()
+    await click($('[data-export-session=s1]'))
+    await vi.waitFor(() => expect($('[data-testid=export]')).toBeTruthy())
+    const send = vi.fn()
+    setNav('share', send)
+    const gate = pause()
+    const choose = vi.spyOn(h.overlays, 'choose').mockReturnValueOnce(gate.wait.then(() => 'share'))
+    try {
+      await click($('[data-testid=export]'))
+      expect(choose).toHaveBeenCalledOnce()
+      await h.store.deleteSession('s1')
+      await vi.waitFor(() => expect(top().textContent).toContain('見つかりません'))
+    } finally {
+      gate.release()
+      await settle()
+    }
+    expect(send).not.toHaveBeenCalled()
+  })
+
   it.each([true, false])('§64 copies only the saved code with feedback (success %s)', async (ok) => {
     const h = await savedConversation()
     const code = 'if x:\n    y = a | b'
