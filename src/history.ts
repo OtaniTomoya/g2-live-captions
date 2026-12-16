@@ -63,7 +63,13 @@ export const excerpt = (h: Passage) => [h.before, h.text, h.after].filter(Boolea
 export const eligibleSpeech = (h: Passage) =>
   h.kind === 'speech' && !h.inferred && h.score >= 0.95 && !h.source.saveIncomplete
 export class RetentionCheckFailed extends Error {}
-export async function lookup(db: AppDB, query: string, signal: AbortSignal, terms?: HistoryTerms) {
+export async function lookup(
+  db: AppDB,
+  query: string,
+  signal: AbortSignal,
+  terms?: HistoryTerms,
+  live?: { exclude: string; consider: (hit: Passage) => void },
+) {
   const hits: Passage[] = []
   const candidates: Passage[] = []
   let incomplete = false
@@ -88,6 +94,10 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal, term
   })
   await check()
   function rankHit(hit: Passage) {
+    if (live) {
+      if (hit.kind !== 'speech') live.consider(hit)
+      return
+    }
     hits.push(hit)
     hits.sort(
       (a, b) =>
@@ -128,6 +138,7 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal, term
     if (!batch.length) break
     for (const task of batch) {
       taskCursor = task.id
+      if (live && task.sessionId === live.exclude) continue
       const label = [task.category, statusText[task.status], task.urgent ? '急ぎ' : '', task.due]
         .filter(Boolean)
         .join(' ・ ')
@@ -161,6 +172,7 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal, term
     for (const [pageIndex, s] of page.entries()) {
       signal.throwIfAborted()
       cursor = s.id
+      if (s.id === live?.exclude) continue
       if (s.gaps.length || s.saveIncomplete || s.endMinutesLimited) incomplete = true
       const { id, modeId, modeName, title, endedAt, saveIncomplete, endMinutesLimited } = s
       const labelOf = (row: SegmentRow) => participantLabel(s.participants, row.participantId) ?? speaker[row.speaker]
@@ -223,6 +235,10 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal, term
       // Finish context before counting sources, independently of the 50 visible hits.
       let lastAfterId: number | undefined
       function collect(hit: Passage, afterId?: number) {
+        if (live) {
+          live.consider(hit)
+          return
+        }
         if (matches?.(excerpt(hit), hit.following?.text)) hit.score = 1
         if (matches) rankHit(hit)
         if (candidates.length >= 4 || !eligibleSpeech(hit)) return
@@ -259,7 +275,7 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal, term
           text: separate.text,
           at: separate.at,
           label: labelOf(separate),
-          ...(matches ? { role: roleOf(separate) } : {}),
+          ...(matches || live ? { role: roleOf(separate) } : {}),
         }
         if (withAfter) {
           if (following) withAfter.following = following
@@ -306,7 +322,7 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal, term
             withAfter = covered
           }
           covered = add('speech', labelOf(row), row.at, pair, [row.id, next.id], combined, {
-            ...(matches ? { role: roleOf(row) } : {}),
+            ...(matches || live ? { role: roleOf(row) } : {}),
             ...(before ? { beforeId: before.id, before: before.text } : {}),
           })
           return
@@ -329,7 +345,7 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal, term
           score(request, true) < 0.95
         if ((rank || bridge) && !covered) {
           const hit = add('speech', labelOf(row), row.at, row.text, [row.id], bridge ? 1 : rank, {
-            ...(matches ? { role: roleOf(row) } : {}),
+            ...(matches || live ? { role: roleOf(row) } : {}),
             ...(before ? { beforeId: before.id, before: before.text } : {}),
             ...(next ? { after: next.text } : {}),
             ...(following ? { following } : {}),

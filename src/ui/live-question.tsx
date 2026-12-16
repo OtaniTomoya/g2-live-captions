@@ -1,4 +1,5 @@
-import { useState } from 'preact/hooks'
+import { liveQuery } from 'dexie'
+import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { containsCredential, llmForUse, originOf, validateLlmRecord } from '../config'
 import { shortInstruction } from '../generate-mode'
 import type { LiveAnswer } from '../live-question'
@@ -16,6 +17,53 @@ export function LiveQuestion({ live }: { live: LiveSession }) {
   const provider = llmForUse(settings, 'actions')
   const [question, set] = useState('')
   const [reply, show] = useState<LiveAnswer>()
+  const root = useRef<HTMLElement>(null)
+  const submitted = useRef(settings)
+  const { env, report } = op
+  useLayoutEffect(() => {
+    if (!reply?.valid) return
+    let active = true
+    const invalidate = () => {
+      if (!active) return
+      active = false
+      show(undefined)
+      report(
+        '記録や画面の状態が変わったか、引用元を確認できなくなったため回答を消しました。今回のAI利用 ' +
+          reply.spent +
+          '回',
+      )
+    }
+    const lifetime = env.controller.historySignal
+    if (submitted.current !== settings || lifetime?.aborted || document.hidden || live.phase !== 'live')
+      return invalidate()
+    const nav = root.current?.closest('ion-nav')
+    const hide = () => {
+      if (document.hidden) invalidate()
+    }
+    const origin = env.nav.current()
+    const off = env.nav.subscribe(() => {
+      if (env.nav.current() !== origin) invalidate()
+    })
+    nav?.addEventListener('ionNavWillChange', invalidate)
+    lifetime?.addEventListener('abort', invalidate)
+    window.addEventListener('pagehide', invalidate)
+    document.addEventListener('visibilitychange', hide)
+    const sub = liveQuery(reply.valid).subscribe({
+      next: (ok) => {
+        if (!ok) invalidate()
+      },
+      error: invalidate,
+    })
+    return () => {
+      active = false
+      sub.unsubscribe()
+      off()
+      nav?.removeEventListener('ionNavWillChange', invalidate)
+      lifetime?.removeEventListener('abort', invalidate)
+      window.removeEventListener('pagehide', invalidate)
+      document.removeEventListener('visibilitychange', hide)
+    }
+  }, [reply, settings, env, report, live.phase])
   const command = liveControl(question)
   const bad = question && (!shortInstruction.safeParse(question).success || containsCredential(question, settings))
   const problem = !ask
@@ -28,7 +76,7 @@ export function LiveQuestion({ live }: { live: LiveSession }) {
           ? '会話サポートをオンにしてください。'
           : ''
   return (
-    <section>
+    <section ref={root}>
       <ion-list inset={true}>
         <ion-item>
           <ion-textarea
@@ -61,6 +109,9 @@ export function LiveQuestion({ live }: { live: LiveSession }) {
               ）に送り、回答と根拠確認に最大2回分を使います。質問と回答は保存しません。
             </Hint>
           )}
+          <Hint>
+            プライベートモードや保存しない会話でも、全モードの過去の発言・AI要約・議事録・ヒント、プロフィール、ノート、やることから質問に関連する最大3件（合計1,200文字まで）を同じAIに送ります。
+          </Hint>
           {live.mode.useReferences && (
             <Hint>
               モードで許可した参考資料も検索します。資料名と一致した抜粋を最大3か所、回答と根拠確認のため同じAIに送ります。
@@ -77,6 +128,7 @@ export function LiveQuestion({ live }: { live: LiveSession }) {
               if (!ask || bad || problem || command) return
               void op.run(e, async (signal, active) => {
                 show(undefined)
+                submitted.current = settings
                 const progress = (spent: number) => op.report('根拠を確認中　AI利用 ' + spent + ' / 2回')
                 progress(0)
                 const result = await ask(live.id, question, signal, progress)
@@ -93,14 +145,22 @@ export function LiveQuestion({ live }: { live: LiveSession }) {
       )}
       {op.status}
       {reply?.documents === 'unavailable' && (
-        <WarnCard>資料を検索できなかったため、発言だけを対象にしました。</WarnCard>
+        <WarnCard>資料を検索できなかったため、資料を除いて回答しました。</WarnCard>
       )}
       {reply?.documents === 'none' && <Hint>今回の質問には資料の抜粋を使っていません。</Hint>}
       {reply?.documents === 'matched' && (
         <Hint>資料は一致した一部だけが対象です。ほかの箇所に訂正や例外があるかもしれません。</Hint>
       )}
+      {reply?.memoryCount && (
+        <Hint>
+          過去の記録を{reply.memoryCount}
+          件参照しました。AIが作成した内容や古い情報が含まれる場合があります。日付と引用を確認してください。
+        </Hint>
+      )}
       {reply?.incomplete && (
-        <WarnCard>一部の発言を省略したか、記録に中断があります。後からの訂正などが抜けている場合があります。</WarnCard>
+        <WarnCard>
+          一部の発言や記録を省略したか、記録に中断があります。後からの訂正などが抜けている場合があります。
+        </WarnCard>
       )}
       {reply?.answer?.map((point, i) => (
         <div key={i} class="turn other" data-testid="live-answer">
@@ -108,7 +168,11 @@ export function LiveQuestion({ live }: { live: LiveSession }) {
           {point.sources.map((s, n) => (
             <div key={n}>
               <div class="turn-head">
-                {'title' in s ? (
+                {'memory' in s ? (
+                  <>
+                    {s.memory}　{s.label}　{new Date(s.at).toLocaleString('ja-JP')}
+                  </>
+                ) : 'title' in s ? (
                   <>
                     資料「{s.title}」　抜粋は{s.position}文字目から
                   </>

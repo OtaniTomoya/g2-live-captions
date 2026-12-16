@@ -8170,6 +8170,27 @@ describe('§58 live document citations', () => {
     env.c.setCueState('off')
     return { env, mode, terminate, posted }
   }
+  it('§59 offsets memory citations after speech and mode documents', async () => {
+    const { env } = await prepare()
+    env.stt().final('発言は木曜。')
+    await env.db.notes.add({
+      kind: 'self',
+      id: 'myself',
+      title: '自己紹介',
+      body: 'AX21は金曜',
+      updatedAt: 4,
+      version: 'v',
+    })
+    env.transport.replies.push(answer(3, '金曜').replace('資料では水曜', '自己紹介では金曜'), verified)
+    const result = await done(ask(env))
+    expect(result).toMatchObject({ spent: 2, answer: [{ sources: [{ memory: '自己紹介', quote: '金曜', at: 4 }] }] })
+    for (const call of env.transport.calls)
+      expect(JSON.parse(call.user).speech.map((t: { text: string }) => t.text)).toEqual([
+        '発言は木曜。',
+        expect.stringContaining('水曜'),
+        'AX21は金曜',
+      ])
+  })
   it.each([false, true])('grounds both calls in late mode excerpts, with speech=%s', async (speech) => {
     const { env, terminate, posted } = await prepare()
     if (speech) env.stt().final('木曜を提案します。')
@@ -8298,5 +8319,204 @@ describe('§58 live document citations', () => {
     expect(result.documents).toBe('unavailable')
     expect(result.answer?.[0]?.text).toBe('木曜です。')
     expect(JSON.stringify(env.transport.calls)).not.toContain('同名の資料')
+  })
+})
+
+describe('§59 retained records', () => {
+  const ask = (env: Env, q = '青葉の納期は？') =>
+    env.c.askLive(env.live()!.id, q, new AbortController().signal, () => {})
+  const body = JSON.stringify({ points: [{ kind: 'key', text: '木曜です。', sources: [{ turn: 1, quote: '木曜' }] }] })
+  const support = JSON.stringify({ verdicts: [{ point: 1, result: 'supported' }] })
+  async function past(env: Env) {
+    const old = session('past-private-id')
+    await env.db.sessions.add({
+      ...old,
+      modeId: 'other-mode',
+      title: '端末だけ',
+      endedAt: 8,
+      transcriptRevision: 1,
+      state: { ...old.state, summary: '青葉の納期は日曜' },
+    })
+    await env.db.segments.add({
+      sessionId: old.id,
+      at: 3,
+      text: '青葉の納期は月曜',
+      editedText: '青葉は木曜に延期しました',
+      speaker: 'unknown',
+    })
+  }
+  it.each([true, false])(
+    'uses corrected speech across modes, excluding current session before ranking, private=%s',
+    async (privateMode) => {
+      const env = setup({ settings: configured({ mic: 'phone', privateMode, lensHintSeen: true }) })
+      await startPhone(env)
+      env.c.setCueState('off')
+      await past(env)
+      if (!privateMode)
+        await env.db.segments.bulkAdd(
+          Array.from({ length: 55 }, (_, i) => ({
+            sessionId: env.live()!.id,
+            at: T0 + i,
+            speaker: 'other' as const,
+            text: '青葉の納期は火曜',
+          })),
+        )
+      env.transport.replies.push(body, support)
+      const result = await done(ask(env))
+      expect(result).toMatchObject({
+        spent: 2,
+        memoryCount: 1,
+        answer: [{ sources: [{ quote: '木曜', memory: '過去の発言・話者不明', at: 3 }] }],
+      })
+      for (const c of env.transport.calls) {
+        expect(c.user).toContain('青葉は木曜に延期')
+        expect(c.user).not.toMatch(/other-mode|past-private-id|端末だけ|日曜|月曜|火曜/)
+        expect(c.system).toContain('過去の発言')
+      }
+      if (privateMode) expect(await env.db.sessions.count()).toBe(1)
+      await env.db.sessions.delete('past-private-id')
+      expect(await result.valid?.()).toBe(false)
+    },
+  )
+  it.each(['expiry', 'cap', 'storage', 'cancel'])('§59 does not dispatch on %s', async (why) => {
+    const settings = configured({ mic: 'phone', lensHintSeen: true })
+    if (why === 'cap') settings.caps.dailyCalls = 1
+    const env = setup({ settings })
+    await startPhone(env, 'nosave')
+    await past(env)
+    const ac = new AbortController()
+    if (why === 'expiry')
+      await env.db.retention.put({
+        id: 'local',
+        days: 30,
+        revision: crypto.randomUUID(),
+        checked: T0,
+        pending: [{ id: 'past-private-id', end: 8, since: T0 - 7 * 86400000 }],
+      })
+    if (why === 'storage')
+      vi.spyOn(env.db.notes, 'orderBy').mockImplementationOnce(() => {
+        throw new Error()
+      })
+    const pending = env.c.askLive(env.live()!.id, '青葉の納期は？', ac.signal, () => {})
+    if (why === 'cancel') ac.abort()
+    const result = await done(pending)
+    expect(result.spent).toBe(0)
+    expect(env.transport.calls).toHaveLength(0)
+    if (why === 'storage') expect(result.message).toContain('読み込めません')
+    if (why === 'expiry') expect(await env.db.sessions.get('past-private-id')).toBeUndefined()
+    if (why === 'cap') expect(result.message).toContain('残り回数')
+  })
+  it('§59 distinguishes a dated correction from a generated record and flags unfinished speech', async () => {
+    const env = setup()
+    await startPhone(env, 'nosave')
+    await past(env)
+    const s = session('earlier')
+    await env.db.sessions.add({ ...s, state: { ...s.state, summary: '青葉の納期は火曜' } })
+    await env.db.segments.add({ sessionId: s.id, at: 1, speaker: 'self', text: '青葉の納期は火曜' })
+    env.transport.replies.push(
+      JSON.stringify({
+        points: [
+          {
+            kind: 'key',
+            text: '木曜に変更。',
+            sources: [
+              { turn: 2, quote: '火曜' },
+              { turn: 3, quote: '木曜' },
+            ],
+          },
+        ],
+      }),
+      support,
+    )
+    const result = await done(ask(env))
+    expect(result).toMatchObject({
+      spent: 2,
+      incomplete: true,
+      memoryCount: 3,
+      answer: [{ sources: [{ memory: '過去の発言・自分' }, { memory: '過去の発言・話者不明' }] }],
+    })
+    for (const c of env.transport.calls)
+      expect(JSON.parse(c.user).speech[0]).toMatchObject({
+        speaker: 'memory',
+        recordKind: 'AI要約',
+        recordedAt: new Date(0).toISOString(),
+      })
+  })
+  it.each([1, 2])('discards changed records during call %i', async (n) => {
+    const env = setup()
+    await startPhone(env, 'nosave')
+    await past(env)
+    let release!: (s: string) => void
+    const gate = new Promise<string>((r) => {
+      release = r
+    })
+    env.transport.replies.push(...(n === 2 ? [body] : []), gate)
+    const pending = ask(env)
+    await settle(180)
+    expect(env.transport.calls).toHaveLength(n)
+    if (n === 1) await env.db.sessions.update('past-private-id', { transcriptRevision: 2 })
+    else await env.db.sessions.delete('past-private-id')
+    release(n === 1 ? body : support)
+    expect(await done(pending)).toMatchObject({ spent: n, message: expect.stringContaining('中止') })
+    expect(env.transport.calls).toHaveLength(n)
+  })
+  it('keeps exact identifiers, task state and distinct notes, omits secrets and oversized bodies', async () => {
+    const env = setup()
+    await startPhone(env, 'nosave')
+    const secret = env.settings().sttProviders[0]!.endpoint.apiKey
+    for (const [id, text] of [
+      'AX21の納期は木曜',
+      'AX21は担当です',
+      'AX210の納期は金曜',
+      'AX21の納期は' + secret,
+      'AX21の納期は' + '長'.repeat(1200),
+    ].entries()) {
+      await env.db.notes.add({
+        kind: id === 1 ? 'topic' : 'note',
+        body: text,
+        title: '共通の見出し',
+        id: String(id),
+        version: 'v',
+        updatedAt: 1 + id,
+      })
+    }
+    await env.db.tasks.add({
+      id: 'hidden-task-id',
+      category: '仕事',
+      title: 'AX21を発注',
+      status: 'open',
+      due: null,
+      urgent: false,
+      createdAt: 20,
+      revision: 0,
+    })
+    env.transport.replies.push(body, support)
+    const result = await done(ask(env, 'AX21の納期は？'))
+    expect(result).toMatchObject({ memoryCount: 3, incomplete: true, spent: 2 })
+    for (const c of env.transport.calls) {
+      expect(c.user).not.toContain(secret)
+      expect(c.user).not.toMatch(/AX210|共通の見出し|hidden-task-id|長/)
+      expect(JSON.parse(c.user).speech.map((x: { recordKind: string }) => x.recordKind)).toEqual([
+        'ノート',
+        'プロフィール',
+        'やること・仕事 ・ 未完了',
+      ])
+    }
+    await env.db.tasks.update('hidden-task-id', { revision: 1 })
+    expect(await result.valid?.()).toBe(false)
+  })
+  it('does not send a longer compound, a title-only match or an unrelated due date', async () => {
+    const env = setup()
+    await startPhone(env, 'nosave')
+    await env.db.notes.add({
+      kind: 'self',
+      body: '青葉祭の納期は金曜。別の企画の納期は木曜。',
+      title: '青葉の納期',
+      id: 'self',
+      version: '1',
+      updatedAt: 5,
+    })
+    expect((await done(ask(env))).spent).toBe(0)
+    expect(env.transport.calls).toHaveLength(0)
   })
 })
