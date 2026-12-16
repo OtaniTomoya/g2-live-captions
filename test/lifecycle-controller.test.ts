@@ -9797,3 +9797,30 @@ describe('§67 phone chat', () => {
     expect(JSON.parse(e.transport.calls[0]!.user).previousTurns).toHaveLength(2 - extra)
   })
 })
+
+it.each(['off', 'on', 'private', 'failed', 'invalid'])('§68 chat history %s', async (mode) => {
+  const e = setup({ settings: configured({ privateMode: mode === 'private' }) })
+  if (mode === 'failed') vi.spyOn(e.db.chats, 'add').mockRejectedValueOnce(new Error('hidden error'))
+  e.transport.replies.push(mode === 'invalid' ? '' : '答えです。\n```js\nconst a=0\n```')
+  const response = await done(
+    e.c.askPhone(
+      {
+        settings: e.settings(),
+        save: mode !== 'off',
+        question: '質問',
+        previous: [{ question: '古い', answer: { text: '前' } }],
+      },
+      new AbortController().signal,
+    ),
+  )
+  expect(e.transport.calls).toHaveLength(1)
+  if (mode === 'invalid') expect(response).toHaveProperty('message')
+  else expect(response).toMatchObject({ turn: { answer: { text: '答えです。', code: 'const a=0' } } })
+  if (mode === 'failed') expect(response).toMatchObject({ storage: expect.stringContaining('確認できません') })
+  const rows = await e.db.chats.toArray()
+  if (mode === 'on')
+    expect(rows).toEqual([
+      { id: expect.any(String), at: T0, question: '質問', answer: { text: '答えです。', code: 'const a=0' } },
+    ])
+  else expect(rows).toEqual([])
+})

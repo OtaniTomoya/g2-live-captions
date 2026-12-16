@@ -1,5 +1,6 @@
 import { render } from 'preact'
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'preact/hooks'
+import { useChatExpiry } from './chat-history'
 import type { AppController } from './controller'
 import {
   type Env,
@@ -131,6 +132,7 @@ function Shell({ nav, applyAppearance }: { nav: TabNav; applyAppearance?: AppDep
   const env = useEnv()
   useTaskVisibility()
   useRetention()
+  useChatExpiry()
   useEffect(() => {
     const target = env.store.db.placeErrors
     const error = () => {

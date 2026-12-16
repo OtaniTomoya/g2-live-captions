@@ -149,6 +149,7 @@ export function lastAlive(s: Pick<SessionRow, 'lastActiveAt' | 'aliveAt'>): numb
 }
 
 export class AppDB extends Dexie {
+  chats!: EntityTable<import('./chat-history').SavedChat, 'id'>
   noteEpoch!: EntityTable<{ id: 'current'; token: string }, 'id'>
   modeFiles!: Table<{ modeId: string; fileId: string }, [string, string]>
   files!: EntityTable<import('./files').LocalFile, 'id'>
@@ -192,6 +193,7 @@ export class AppDB extends Dexie {
     this.version(9).stores({ notes: 'id', noteEpoch: 'id' })
     this.version(10).stores({ files: 'id', fileBodies: 'id' })
     this.version(11).stores({ modeFiles: '[modeId+fileId],modeId,fileId' })
+    this.version(12).stores({ chats: 'id,at' })
   }
 }
 
@@ -696,6 +698,7 @@ export async function deleteAllData(db: AppDB, seed: readonly Mode[] = [], id?: 
       db.sessions.clear(),
       db.places.clear(),
       db.notes.clear(),
+      db.chats.clear(),
       db.modeFiles.clear(),
       db.files.clear(),
       db.fileBodies.clear(),

@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { AppDB } from '../src/db'
 import { currentSources, eligibleSpeech, lookup } from '../src/history'
 import { session } from './helpers/lifecycle'
-import { $, click, harness, input, settle, top } from './helpers/ui'
+import { $, click, harness, input, ion, settle, top } from './helpers/ui'
 
 async function corpus() {
   const h = await harness()
@@ -617,4 +617,63 @@ it('keeps copy feedback with its own response at the display limit and resets on
   expect(top().textContent).toContain('next-model')
   await send()
   expect(ask.mock.calls.at(-1)?.[0].previous).toEqual([])
+})
+
+it('§68 chat history is opt-in, resets on new chat and is unavailable for new private exchanges', async () => {
+  const { env, store } = await enter('ask')
+  const ask = vi
+    .fn<NonNullable<typeof env.controller.askPhone>>()
+    .mockResolvedValue({ turn: { question: '例', answer: { text: '説明' } } })
+  env.controller.askPhone = ask
+  await click($('[data-testid=chat-open]'))
+  const send = async () => {
+    await input($('[data-testid=chat-input]'), '例')
+    await click($('[data-testid=chat-send]'))
+  }
+  await send()
+  await ion($('[data-testid=chat-save]'), 'ionChange', { checked: true })
+  await send()
+  await click($('[data-testid=chat-new]'))
+  await send()
+  await store.update((s) => ({ ...s, privateMode: true }))
+  await settle()
+  await send()
+  expect(ask.mock.calls.map((c) => c[0].save)).toEqual([false, true, false, false])
+})
+it('§68 chat history groups by day, deletes only after confirmation and drops expired rows after suspension', async () => {
+  const { env, db, overlays } = await enter('ask')
+  const t = new Date(2026, 11, 16, 0, 0, 1).getTime()
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(t)
+  try {
+    const ask = vi.fn()
+    env.controller.askPhone = ask
+    await db.chats.bulkAdd([
+      { id: '1', at: t - 2000, question: '昨日の文', answer: { text: '前日' } },
+      { id: '2', at: t, question: '今日の文', answer: { text: '本日', code: 'const n=1' } },
+    ])
+    await click($('[data-testid=chat-open]'))
+    await click($('[data-testid=chat-history]'))
+    await vi.waitFor(() => expect(top().textContent).toContain('昨日の文'))
+    expect(top().textContent).toMatch(/2026-12-16.*今日の文.*2026-12-15.*昨日の文/s)
+    const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+    try {
+      await click($('[data-testid=copy-code]'))
+      expect(copy).toHaveBeenCalledWith('const n=1')
+    } finally {
+      copy.mockRestore()
+    }
+    overlays.confirmAnswers.push(false, true)
+    await click($('[data-testid=chat-delete]'))
+    expect(await db.chats.count()).toBe(2)
+    await click($('[data-testid=chat-delete]'))
+    await vi.waitFor(async () => expect(await db.chats.count()).toBe(1))
+    window.dispatchEvent(new Event('pagehide'))
+    clock.mockReturnValue(t + 48 * 3600000)
+    window.dispatchEvent(new Event('pageshow'))
+    await vi.waitFor(async () => expect(await db.chats.count()).toBe(0))
+    await vi.waitFor(() => expect(top().textContent).toContain('保存した履歴はありません'))
+    expect(ask).not.toHaveBeenCalled()
+  } finally {
+    clock.mockRestore()
+  }
 })

@@ -1411,3 +1411,44 @@ it.each(['elapsed', 'sleep'])('discards expired locations before delayed timers 
     elapsed.mockRestore()
   }
 })
+
+import { chatPage, lifetimeMs, purgeChats, saveChat } from '../src/chat-history'
+
+describe('§68 chat history', () => {
+  const turn = { question: '朝', answer: { text: '昼', code: 'const n=1' } }
+  const ok = () => {}
+  it('upgrades v11, reopens and expires individual answers exactly after 48 hours', async () => {
+    const old = new Dexie(db.name)
+    old.version(11).stores({ sessions: 'id, startedAt, endedAt, modeId, folderId', deletion: 'scope', noteEpoch: 'id' })
+    await old.table('sessions').add(session('prior', 1))
+    old.close()
+    expect(await db.sessions.count()).toBe(1)
+    const at = new Date(2026, 11, 15, 23, 59, 59).getTime()
+    await saveChat(db, turn, at, '', ok)
+    await saveChat(db, { ...turn, question: '次' }, at + 1000, '', ok)
+    db.close()
+    await db.open()
+    expect(await chatPage(db, at + lifetimeMs - 1, 0)).toMatchObject([{ question: '次' }, turn])
+    expect(await chatPage(db, at + lifetimeMs, 0)).toMatchObject([{ question: '次' }])
+    expect(await purgeChats(db, at + lifetimeMs)).toBe(1)
+    await deleteAllData(db)
+    expect(await db.chats.count()).toBe(0)
+    await expect(saveChat(db, turn, at, '', ok)).rejects.toThrow()
+    expect(await db.chats.count()).toBe(0)
+  })
+  it('rolls back cancellation after insert and rejects pending erase and privacy changes', async () => {
+    let n = 0
+    await expect(
+      saveChat(db, turn, 1, '', () => {
+        if (++n === 3) throw new Error()
+      }),
+    ).rejects.toThrow()
+    expect(n).toBe(3)
+    for (const scope of ['privacy', 'all'] as const) {
+      await db.deletion.put({ scope, id: 'pending' })
+      await expect(saveChat(db, turn, 2, '', ok)).rejects.toThrow()
+      await db.deletion.delete(scope)
+    }
+    expect(await db.chats.count()).toBe(0)
+  })
+})
