@@ -160,7 +160,8 @@ export async function switchMic(env: Env, mic: MicSource): Promise<void> {
     const tr = env.translate?.getTranslateState()
     const same = env.store.get().settings.mic === mic
     await env.store.saveMic(mic)
-    if (session && env.controller.getState().live?.id === session.id) await env.controller.setMic(mic)
+    const current = env.controller.getState().live
+    if (session && current?.id === session.id && !session.lensOff && !current.lensOff) await env.controller.setMic(mic)
     // A glasses start may override the saved source, so a save with the same value sends no switch.
     if (same && tr?.running && tr.mic !== mic && env.translate?.getTranslateState().running)
       await env.translate.setMic(mic)

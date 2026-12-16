@@ -74,11 +74,11 @@ export function ProviderListPage({ kind }: { kind: ProviderKind }) {
       {kind === 'stt' ? (
         <ion-list inset={true}>
           <ion-list-header>
-            <ion-label>マイク</ion-label>
+            <ion-label>{live?.lensOff ? '次回のマイク' : 'マイク'}</ion-label>
           </ion-list-header>
           <ion-item lines="none">
             <MicSegment
-              value={pendingMic ?? live?.mic ?? settings.mic}
+              value={pendingMic ?? (live?.lensOff ? settings.mic : (live?.mic ?? settings.mic))}
               disabled={!!pendingMic}
               onChange={(mic) => void switchMic(env, mic)}
             />

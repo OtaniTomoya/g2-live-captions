@@ -249,7 +249,7 @@ interface Run {
   summary: string
   lastRecapAt: number | null
   gaps: { from: number; to: number }[]
-  /** Restored after process loss and not resumed yet: first resume re-picks the mic. */
+  /** Re-pick the mic on first resume after process loss, except for a restored phone recording. */
   restored: boolean
   /** When recording stopped without the user's pause (abnormal exit / process loss): gap start. */
   interruptedAt: number | null
@@ -588,7 +588,7 @@ export class LifecycleController implements AppController {
       cuePausedUntil: st.cuePausedUntil,
     })
     run.rowCreated = true
-    run.restored = true
+    run.restored = !run.lensOff
     run.saveIncomplete = row.saveIncomplete === true
     run.recordingDesired = st.recordingDesired
     run.interruptedAt = st.recordingDesired ? lastAlive(row) : null
@@ -1520,6 +1520,8 @@ export class LifecycleController implements AppController {
     if (off) {
       if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)
       if (run.phase !== 'live') return
+      if (this.sttBlocked || this.micStartGen !== this.runGen || !run.recordingDesired)
+        throw new Error('音声認識の設定を確認してから切り替えてください。')
       const gen = this.runGen
       await this.setMic('phone')
       if (this.run !== run || this.runGen !== gen || run.phase !== 'live') return

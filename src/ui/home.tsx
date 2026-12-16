@@ -24,8 +24,6 @@ export function MicSegment({
   onChange: (v: MicSource) => void
   disabled?: boolean
 }) {
-  const { live } = useController()
-  if (live?.lensOff) return <ion-note>スマホ（グラス表示オフ）</ion-note>
   return (
     <ion-segment
       value={value}
@@ -406,10 +404,10 @@ export function HomePage() {
       )}
       <ion-list inset={true}>
         <ion-item>
-          <ion-label>マイク</ion-label>
+          <ion-label>{live?.lensOff ? '次回のマイク' : 'マイク'}</ion-label>
           <div slot="end" style={{ width: '150px' }}>
             <MicSegment
-              value={pendingMic ?? live?.mic ?? settings.mic}
+              value={pendingMic ?? (live?.lensOff ? settings.mic : (live?.mic ?? settings.mic))}
               disabled={!!pendingLens || !!pendingAI || !!pendingMic}
               onChange={(mic) => void switchMic(env, mic)}
             />

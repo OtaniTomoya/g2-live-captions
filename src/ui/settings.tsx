@@ -109,7 +109,7 @@ export function SettingsPage() {
           <ion-label>
             音声認識
             <p>
-              {stt ? stt.label : '未選択'}　マイク: {settings.mic === 'glasses' ? 'グラス' : 'スマホ'}
+              {stt ? stt.label : '未選択'}　既定のマイク: {settings.mic === 'glasses' ? 'グラス' : 'スマホ'}
             </p>
           </ion-label>
           {stt ? <RecordChip record={stt} kind="stt" /> : null}
