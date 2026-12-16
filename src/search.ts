@@ -33,6 +33,7 @@ type Result = { ok: true; hits: Hit[] } | { ok: false; reason: Failure }
 export interface SearchContext {
   db: AppDB
   signal: AbortSignal
+  automatic?: boolean
   current: () => SearchConfig | undefined
 }
 export function searchCount(row: { searchCalls?: number }) {
@@ -54,7 +55,12 @@ async function reserve(ctx: SearchContext, config: SearchConfig, day: string) {
     if (count === null) throw new Error()
     check()
     if (count >= config.daily) return null
-    await db.usage.put({ ...row, searchCalls: count + 1 })
+    const auto = row.autoSearchCalls === undefined ? 0 : row.autoSearchCalls
+    if (ctx.automatic) {
+      if (!validCallCount(auto) || auto > count) throw new Error()
+      if (count + 1 >= config.daily || auto >= 10) return null
+    }
+    await db.usage.put({ ...row, searchCalls: count + 1, ...(ctx.automatic ? { autoSearchCalls: auto + 1 } : {}) })
     check()
     return true
   })

@@ -1567,6 +1567,11 @@ export class LifecycleController implements AppController {
         ? this.d.getSettings()
         : undefined,
       this.now(),
+      !!run.mode.namedLookup &&
+        run.mode.cueTypes.named &&
+        run.cueState !== 'off' &&
+        run.cueState !== 'paused' &&
+        this.d.getModes().some((m) => m.id === run.mode.id && m.namedLookup && m.cueTypes.named),
     )
     run.translation.configure(
       !this.disposed &&
@@ -2053,6 +2058,7 @@ export class LifecycleController implements AppController {
     if (modes !== this.lastModes || s.activeModeId !== this.lastActiveModeId) {
       const followActive = s.activeModeId !== this.lastActiveModeId
       this.lastModes = modes
+      if (this.run) this.syncTranslation(this.run)
       this.lastActiveModeId = s.activeModeId
       this.lens.setModes(this.startList(modes), s.activeModeId, followActive)
     }

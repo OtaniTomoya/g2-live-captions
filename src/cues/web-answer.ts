@@ -15,20 +15,29 @@ export class WebSpeech {
   private lifetime = new AbortController()
   private lines: Line[] = []
   private partial: Line | undefined
+  private names = false
+  private generation = new AbortController()
   epoch = 0
 
-  configure(settings: Settings | undefined, now: number) {
+  configure(settings: Settings | undefined, now: number, names = false) {
     const next = settings?.search.enabled ? settings : undefined
     const old = this.settings
+    const enabled = !!next && names
+    const changed =
+      enabled !== this.names || (enabled && next && old && !sameTarget(llmForUse(next, 'cues'), llmForUse(old, 'cues')))
+    this.names = enabled
     this.settings = next
     if (
       next?.search !== old?.search ||
       (next && old && !sameTarget(llmForUse(next, 'actions'), llmForUse(old, 'actions')))
     )
       this.reset(now, true)
+    else if (changed) this.reset(now)
   }
 
   reset(now: number, cancel = false) {
+    this.generation.abort()
+    this.generation = new AbortController()
     this.epoch++
     this.boundary = now
     this.lines = []
@@ -58,6 +67,20 @@ export class WebSpeech {
     }
   }
 
+  candidates(now: number) {
+    if (!this.names || !this.settings) return
+    let room = 400
+    const lines: Line[] = []
+    for (const line of [...this.lines].reverse()) {
+      if (line.at > now || line.at < now - 60000) continue
+      room -= line.role.length + line.text.length
+      if (room < 0) break
+      if (line.role !== 'self: ') lines.push(line)
+      room--
+    }
+    if (lines.length) return { settings: this.settings, lines, signal: this.generation.signal }
+  }
+
   snapshot(now: number) {
     if (!this.settings) return
     const lines = this.partial ? [...this.lines, this.partial] : this.lines
@@ -83,7 +106,7 @@ export interface Lookup {
   sources?: Sources
   evidence?: string
 }
-function safeQuery(q: string, s: Settings) {
+export function safeQuery(q: string, s: Settings) {
   const text = q.normalize('NFKC')
   return (
     text.trim() &&

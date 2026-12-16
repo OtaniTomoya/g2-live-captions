@@ -131,6 +131,7 @@ export const ICON_KINDS: readonly IconKind[] = [
   'answer',
   'followUp',
   'explain',
+  'named',
   'factCheck',
   'share',
   'advice',
@@ -159,6 +160,12 @@ export function iconBitmap(kind: IconKind): Bitmap {
       arc(b, c, 8, 5, 2.4, Math.PI, 2.6 * Math.PI)
       line(b, c + 1.5, 12.5, c, 15, 2.4)
       disk(b, c, 20, 1.8)
+      break
+    case 'named':
+      ring(b, c, 7, 4, 2)
+      line(b, 4, 21, 6, 15, 2)
+      line(b, 6, 15, 18, 15, 2)
+      line(b, 18, 15, 20, 21, 2)
       break
     case 'explain': // i in a circle
       ring(b, c, c, 10.5, 1.8)

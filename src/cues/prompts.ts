@@ -39,21 +39,24 @@ export function isQuestion(text: string): boolean {
 }
 
 /** Wire schema sent as json_schema (no length limits: not all strict modes accept them). */
-export function cueWireSchema(types: readonly CueType[]) {
+const candidate = z.object({ kind: z.enum(['company', 'person']), first: z.string(), last: z.string() }).nullable()
+export function cueWireSchema(types: readonly CueType[], lookup = false) {
   const [first, ...rest] = types.length > 0 ? types : CUE_TYPES
+  const item = z.object({ type: z.enum([first as CueType, ...rest]), text: z.string(), trigger: z.string() })
   return z.object({
-    cue: z.object({ type: z.enum([first as CueType, ...rest]), text: z.string(), trigger: z.string() }).nullable(),
+    cue: (lookup ? item.extend({ lookup: candidate }) : item).nullable(),
   })
 }
 
 export interface ParsedCue {
+  readonly lookup?: z.infer<typeof candidate> | undefined
   readonly type: CueType
   readonly text: string
   readonly trigger: string
 }
 
 /** Validates model output; null result = valid "no cue"; undefined = invalid (SPEC §6). */
-export function parseCue(raw: string, enabled: readonly CueType[]): ParsedCue | null | undefined {
+export function parseCue(raw: string, enabled: readonly CueType[], lookup = false): ParsedCue | null | undefined {
   let s = raw
     .trim()
     .replace(/^```(?:json)?\s*/i, '')
@@ -77,6 +80,7 @@ export function parseCue(raw: string, enabled: readonly CueType[]): ParsedCue | 
   const schema = z.object({
     cue: z
       .object({
+        lookup: candidate.optional().catch(null),
         type: z.enum([first as CueType, ...rest]),
         text: z.string().trim().min(1).max(400),
         trigger: z
@@ -87,7 +91,10 @@ export function parseCue(raw: string, enabled: readonly CueType[]): ParsedCue | 
       .nullable(),
   })
   const r = schema.safeParse(json)
-  return r.success ? r.data.cue : undefined
+  if (!r.success) return undefined
+  const value = r.data.cue
+  if (value && !lookup) delete value.lookup
+  return value
 }
 
 export function enabledTypes(m: Mode): CueType[] {
@@ -98,6 +105,8 @@ const TYPE_RULE: Readonly<Record<CueType, string>> = {
   answer: 'answer: answer a question someone asked (from transcript + your knowledge)',
   followUp: 'followUp: one question the wearer could ask next',
   explain: 'explain: define a term, name or reference the wearer may not know',
+  named:
+    'named: explain a just-mentioned person, company, place or term in one short line, no suggested questions. Exact literal name as trigger. No guessing. Prioritize answer and factCheck.',
   factCheck: 'factCheck: correct a high-confidence false factual claim; never opinions',
   share: 'share: one relevant fact or topic the wearer could bring up',
   advice: 'advice: one short tactful suggestion for the wearer',
@@ -120,14 +129,19 @@ function modeLine(m: Mode): string {
   return `Mode: ${m.name}.${m.purpose ? ` Purpose: ${m.purpose}` : ''}`
 }
 
-export function cueSystemPrompt(m: Mode): string {
+export function cueSystemPrompt(m: Mode, lookup = false): string {
   const types = enabledTypes(m)
   const lang = languageName(m.outputLanguage)
   return [
     'You give silent cues on smart glasses during a live conversation. Default: no cue.',
     modeLine(m),
-    'Reply with JSON only: {"cue":null} or {"cue":{"type":"...","text":"...","trigger":"..."}}.',
+    lookup
+      ? 'Reply with JSON only: {"cue":null} or {"cue":{"type":"...","text":"...","trigger":"...","lookup":null}}. Only for named, if unknown but clearly a public company or public figure mentioned by another speaker, set lookup to {"kind":"company" or "person","first":"given name","last":"family name"} (both names empty for company). Copy full name verbatim as trigger. Never search private names, participants, contacts or introductions. Give only safe context in text when uncertain.'
+      : 'Reply with JSON only: {"cue":null} or {"cue":{"type":"...","text":"...","trigger":"..."}}.',
     `Allowed types:\n- ${types.map((t) => TYPE_RULE[t]).join('\n- ')}`,
+    types.includes('named')
+      ? 'Use explain only for general background. A useful new name may warrant a cue even in a statement.'
+      : '',
     'cue must be null unless an allowed type clearly helps now. Plain statements and small talk get null.',
     'Answer a question only once it is complete.',
     types.includes('factCheck') ? 'A high-confidence false factual claim gets factCheck even without a question.' : '',

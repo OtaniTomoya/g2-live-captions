@@ -262,3 +262,18 @@ it('bounds time waiting for a search body to ten seconds', async () => {
   timer.abort()
   expect(await result).toEqual({ ok: false, reason: 'timeout' })
 })
+it('reserves manual headroom atomically even with two simultaneous name searches', async () => {
+  const { settings, ctx, run } = context()
+  settings.daily = 2
+  const auto = () => searchOnce({ ...ctx, automatic: true }, 'tavily', '例示社')
+  expect((await Promise.all([auto(), auto()])).filter((r) => r.ok)).toHaveLength(1)
+  expect((await run()).ok).toBe(true)
+  expect(send).toHaveBeenCalledTimes(2)
+  expect(await db.usage.get(localDay(Date.now()))).toMatchObject({ searchCalls: 2, autoSearchCalls: 1 })
+})
+it.each([10, -1, 0.5, 11])('rejects exhausted or corrupt automatic counter %s', async (autoSearchCalls) => {
+  const { ctx } = context()
+  await db.usage.put({ day: localDay(Date.now()), llmCalls: 0, costUsd: null, searchCalls: 10, autoSearchCalls })
+  expect((await searchOnce({ ...ctx, automatic: true }, 'tavily', '例示社')).ok).toBe(false)
+  expect(send).not.toHaveBeenCalled()
+})

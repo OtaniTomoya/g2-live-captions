@@ -1542,6 +1542,81 @@ describe('web answer boundaries', () => {
     expect(of('action').at(-1)?.cue.text).toBe('ウェブ未確認　最新')
     expect(of('actionFailed')[0]?.id).not.toBe(of('action').at(-1)?.cue.id)
   })
+  it('limits autonomous lookups by repeated name, interval and running session', async () => {
+    const s = web.snapshot(T0)!.settings
+    web.configure(s, T0, true)
+    startEngine({ mode: mode('conversation', { namedLookup: true }), sessionId: null })
+    const mention = async (name: string) => {
+      const text = name + 'の展示会が来月開かれると発表がありました。'
+      web.observe({ searchEpoch: web.epoch, text, startMs: Date.now(), endMs: Date.now(), speaker: 'unknown' }, true)
+      t.replies.push(
+        JSON.stringify({
+          cue: { type: 'named', trigger: name, text: '展示企業', lookup: { kind: 'company', first: '', last: '' } },
+        }),
+      )
+      await utter(text)
+    }
+    await mention('青空工業')
+    await advance(5000)
+    await mention('朝日工業')
+    expect(send).toHaveBeenCalledTimes(1)
+    await advance(25000)
+    await mention('青空工業')
+    expect(send).toHaveBeenCalledTimes(1)
+    for (const name of ['朝日工業', '海岸工業', '森林工業', '白雲工業', '黄昏工業']) {
+      await advance(30000)
+      await mention(name)
+    }
+    expect(send).toHaveBeenCalledTimes(5)
+    expect(of('cue').at(-1)?.cue.label).toContain('未確認')
+    expect((await db.usage.get(localDay(T0)))?.autoSearchCalls).toBe(5)
+  })
+  it.each(['participant', 'late', 'excluded', 'cap', 'timeout', 'ambiguous'])(
+    'handles name lookup %s without guessing',
+    async (reason) => {
+      const s = web.snapshot(T0)!.settings
+      web.configure(s, T0, true)
+      startEngine({ mode: mode('conversation', { namedLookup: true }) })
+      if (reason === 'participant')
+        await db.sessions.update('s1', { participants: [{ id: crypto.randomUUID(), name: '山田 太郎' }] })
+      if (reason === 'cap') caps.sessionCalls = 1
+      const text = '山田太郎さんの新しい本についてお知らせがあります。'
+      const observe = () =>
+        web.observe({ searchEpoch: web.epoch, text, startMs: Date.now(), endMs: Date.now(), speaker: 'other' }, true)
+      observe()
+      const gate = deferred()
+      t.replies.push(gate.promise, '{"description":null}')
+      if (reason === 'timeout') send.mockImplementationOnce(() => new Promise(() => {}))
+      else
+        send.mockImplementationOnce(async () =>
+          Response.json({ results: [{ title: '資料', content: '不明', url: host }] }),
+        )
+      await utter(text)
+      if (reason === 'late') await advance(60001)
+      if (reason === 'excluded') web.reset(Date.now())
+      gate.resolve(
+        JSON.stringify({
+          cue: {
+            type: 'named',
+            trigger: '山田太郎',
+            text: '話題の著者',
+            lookup: { kind: 'person', first: '太郎', last: '山田' },
+          },
+        }),
+      )
+      await settle(120)
+      if (reason === 'timeout') await advance(5000)
+      expect(send).toHaveBeenCalledTimes(['timeout', 'ambiguous'].includes(reason) ? 1 : 0)
+      if (reason === 'excluded') expect(of('cue')).toHaveLength(0)
+      else
+        expect(of('cue').at(-1)?.cue).toMatchObject({
+          text: '話題の著者',
+          label:
+            '名前・' +
+            (reason === 'timeout' ? 'ウェブ検索不可' : reason === 'ambiguous' ? 'ウェブ特定不可' : 'ウェブ未確認'),
+        })
+    },
+  )
   it('clears the web timer on preparation failure after snapshot', async () => {
     const count = vi.getTimerCount()
     vi.spyOn(Intl, 'DateTimeFormat').mockImplementationOnce(() => {

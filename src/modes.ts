@@ -2,7 +2,17 @@ import { z } from 'zod'
 
 /** Modes (SPEC §7). Own wording; nothing copied from IRIS. */
 
-export const CUE_TYPES = ['answer', 'followUp', 'explain', 'factCheck', 'share', 'advice', 'recap', 'fallacy'] as const
+export const CUE_TYPES = [
+  'answer',
+  'followUp',
+  'explain',
+  'named',
+  'factCheck',
+  'share',
+  'advice',
+  'recap',
+  'fallacy',
+] as const
 export type CueType = (typeof CUE_TYPES)[number]
 
 /** History/lens label per cue type, shown as `［ラベル］` (SPEC §6 history labels). */
@@ -10,6 +20,7 @@ export const CUE_LABEL: Readonly<Record<CueType, string>> = {
   answer: '回答',
   followUp: '質問案',
   explain: '補足',
+  named: '名前',
   factCheck: '訂正',
   share: '話題',
   advice: '助言',
@@ -32,26 +43,32 @@ export const QuickActionSchema = z.object({
 })
 export type QuickAction = z.infer<typeof QuickActionSchema>
 
-export const ModeSchema = z.object({
-  id: z.string().min(1).max(64),
-  name: z.string().trim().min(1).max(MODE_NAME_MAX),
-  /** Groups the mode list on Home and Start (I-092). */
-  category: z.string().trim().max(MODE_NAME_MAX),
-  /** One-line purpose; goes into the cue system prompt. */
-  purpose: z.string().trim().max(300),
-  cueTypes: cueTypesSchema,
-  silencePrompt: z.boolean(),
-  /** 0 = off. */
-  recapIntervalMin: z.number().int().min(0).max(120),
-  /** Legacy manual prep note (SPEC §7): kept so stored modes stay valid; never shown or sent. */
-  prepNote: z.string().max(4000),
-  quickActions: z.array(QuickActionSchema).max(QUICK_ACTION_MAX),
-  outputLanguage: z.string().regex(/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/),
-  /** 保存しない: cues as usual, nothing persisted. */
-  noSave: z.boolean(),
-  builtin: z.boolean(),
-  order: z.number().int(),
-})
+export const ModeSchema = z
+  .object({
+    id: z.string().min(1).max(64),
+    name: z.string().trim().min(1).max(MODE_NAME_MAX),
+    /** Groups the mode list on Home and Start (I-092). */
+    category: z.string().trim().max(MODE_NAME_MAX),
+    /** One-line purpose; goes into the cue system prompt. */
+    purpose: z.string().trim().max(300),
+    cueTypes: cueTypesSchema.extend({ named: z.boolean().optional() }),
+    namedLookup: z.boolean().optional().catch(false),
+    silencePrompt: z.boolean(),
+    /** 0 = off. */
+    recapIntervalMin: z.number().int().min(0).max(120),
+    /** Legacy manual prep note (SPEC §7): kept so stored modes stay valid; never shown or sent. */
+    prepNote: z.string().max(4000),
+    quickActions: z.array(QuickActionSchema).max(QUICK_ACTION_MAX),
+    outputLanguage: z.string().regex(/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/),
+    /** 保存しない: cues as usual, nothing persisted. */
+    noSave: z.boolean(),
+    builtin: z.boolean(),
+    order: z.number().int(),
+  })
+  .transform((m) => {
+    const named = m.cueTypes.named ?? (m.builtin && ['conversation', 'lecture'].includes(m.id) && m.cueTypes.explain)
+    return { ...m, cueTypes: { ...m.cueTypes, named }, ...(!named && m.namedLookup ? { namedLookup: false } : {}) }
+  })
 export type Mode = z.infer<typeof ModeSchema>
 
 const all = (on: boolean): Record<CueType, boolean> =>
@@ -102,7 +119,7 @@ export const BUILTIN_MODES: readonly Mode[] = [
     name: '会話',
     category: '基本',
     purpose: '打ち合わせや雑談で、聞かれたことへの答え、言い間違いの訂正、話を深める質問を控えめに出す。',
-    cueTypes: only('answer', 'followUp', 'explain', 'factCheck', 'advice'),
+    cueTypes: only('answer', 'followUp', 'explain', 'named', 'factCheck', 'advice'),
     silencePrompt: false,
     recapIntervalMin: 0,
     prepNote: '',
@@ -133,7 +150,7 @@ export const BUILTIN_MODES: readonly Mode[] = [
     category: '学習',
     purpose:
       '授業や講演を聞くとき。専門用語や人名を短く説明し、話し手の問いに答え、定期的に要点をまとめる。発言は促さない。',
-    cueTypes: only('answer', 'explain', 'factCheck', 'recap'),
+    cueTypes: only('answer', 'explain', 'named', 'factCheck', 'recap'),
     silencePrompt: false,
     recapIntervalMin: 10,
     prepNote: '',

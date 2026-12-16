@@ -119,6 +119,9 @@ export function StartSheet({ close, initialModeId }: { close: () => void; initia
         </ion-toolbar>
       </ion-header>
       <ion-content color="light">
+        {list.find((m) => m.id === modeId)?.namedLookup && settings.search.enabled && settings.display.showSupport && (
+          <WarnCard>企業名・人名を自動で検索先に送ります。プライベート・保存しない会話も対象です。</WarnCard>
+        )}
         {list.find((m) => m.id === modeId)?.quickActions.some(isAnswerLast) &&
           settings.search.enabled &&
           settings.display.showSupport && (
@@ -344,6 +347,9 @@ export function HomePage() {
 
   return (
     <Page title="ホーム" large={true}>
+      {!busy && mode.namedLookup && settings.search.enabled && settings.display.showSupport && (
+        <WarnCard>企業名・人名を自動で検索先に送ります。プライベート・保存しない会話も対象です。</WarnCard>
+      )}
       {!busy && mode.quickActions.some(isAnswerLast) && settings.search.enabled && settings.display.showSupport && (
         <WarnCard>「回答」でウェブ検索を使う場合があります。プライベート・保存しない会話も対象です。</WarnCard>
       )}
