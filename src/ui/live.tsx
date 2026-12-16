@@ -91,6 +91,22 @@ export function CueList({ cues }: { cues: readonly LiveCue[] }) {
               {c.text}
               {c.streaming ? <ion-spinner name="dots" style={{ height: '14px' }} /> : null}
             </div>
+            {c.photoCredit === null && <div class="cue-trigger">人物写真を取得できませんでした。</div>}
+            {c.photoCredit && (
+              <div class="cue-trigger" style={{ overflowWrap: 'anywhere' }}>
+                写真の候補（同名の別人の場合があります）
+                <br />
+                {c.photoCredit.file}
+                <br />
+                {c.photoCredit.author} {c.photoCredit.attribution}
+                <br />
+                出典　{c.photoCredit.source}
+                <br />
+                {c.photoCredit.license}　{c.photoCredit.terms}
+                <br />
+                縮小・白黒変換後も同じライセンスを適用します。
+              </div>
+            )}
             {c.sources && (
               <div class="cue-trigger" style={{ overflowWrap: 'anywhere' }}>
                 検索結果

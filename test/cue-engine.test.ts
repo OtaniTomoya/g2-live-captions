@@ -1715,6 +1715,48 @@ describe('web answer boundaries', () => {
     expect((await db.usage.get(localDay(T0)))?.searchCalls).toBeUndefined()
     expect(of('cue').at(-1)?.cue.label).toBe('名前・ウェブ未確認')
   })
+  it.each(['match', 'disabled', 'ambiguous', 'wrong', 'quiet'])(
+    'attaches only a corroborated person photo request: %s',
+    async (reason) => {
+      const s = web.snapshot(T0)!.settings
+      s.search.portraits = reason !== 'disabled'
+      web.configure(s, T0, true)
+      startEngine({ mode: mode('conversation', { namedLookup: true }), cueState: reason === 'quiet' ? 'quiet' : 'on' })
+      const text = '山田太郎さんの新しい本について作家の経歴を教えてください。'
+      web.observe({ searchEpoch: web.epoch, text, startMs: T0, endMs: T0, speaker: 'other' }, true)
+      t.replies.push(
+        JSON.stringify({
+          cue: {
+            type: 'named',
+            trigger: '山田太郎',
+            text: '話題の著者',
+            lookup: { kind: 'person', first: '太郎', last: '山田' },
+          },
+        }),
+        JSON.stringify({
+          description: '山田太郎は作家です。',
+          ...(s.search.portraits ? { evidence: reason === 'ambiguous' ? null : reason === 'wrong' ? 2 : 1 } : {}),
+        }),
+      )
+      send.mockImplementationOnce(async () =>
+        Response.json({
+          results: [
+            { title: '著者', content: '山田太郎は作家', url: 'https://ja.wikipedia.org/wiki/山田太郎' },
+            { title: '別人', content: '別人', url: 'https://ja.wikipedia.org/wiki/山田次郎' },
+          ],
+        }),
+      )
+      await utter(text)
+      const cue = of('cue').at(-1)!.cue
+      expect(cue.text).toContain('作家')
+      expect(cue.portrait?.title).toBe(reason === 'match' ? '山田太郎' : undefined)
+      expect(t.calls).toHaveLength(2)
+      expect(send).toHaveBeenCalledOnce()
+      expect(JSON.stringify(await db.cues.toArray())).not.toMatch(/wikipedia|portrait|signal/)
+      web.reset(T0)
+      if (reason === 'match') expect(cue.portrait?.signal.aborted).toBe(true)
+    },
+  )
   it('uses the still eligible mention when a later arriving one expires before dispatch', async () => {
     const s = web.snapshot(T0)!.settings
     web.configure(s, T0, true)

@@ -377,6 +377,7 @@ export class LifecycleController implements AppController {
       ...(d.textIntervalMs !== undefined ? { textIntervalMs: d.textIntervalMs } : {}),
       ...(d.imageIntervalMs !== undefined ? { imageIntervalMs: d.imageIntervalMs } : {}),
       onError: (target) => {
+        if (target === 'portrait') this.lens.photoWriteFailed()
         this.setStatus('display', { severity: 'warn', text: STATUS_TEXT.lensWriteFailed })
         if (this.reader && target !== 'page') this.renderer.invalidate()
       },
@@ -386,6 +387,18 @@ export class LifecycleController implements AppController {
     })
     this.hub = new IdleHub(d.db, this.now, () => this.lens.render(), !!d.translation)
     this.lens = new LensDriver({
+      photosEnabled: () =>
+        this.run?.phase === 'live' &&
+        !this.run.lensOff &&
+        this.run.cueState === 'on' &&
+        this.d.getSettings().search.portraits,
+      photoResult: (cueId, photoCredit) => {
+        const run = this.run
+        const id = run?.cueIds.get(cueId)
+        if (!run || id === undefined) return
+        run.cues = run.cues.map((c) => (c.id === id ? { ...c, photoCredit } : c))
+        this.changed()
+      },
       show: (f) => {
         // End detaches the run before engine and audio callbacks finish.
         if (this.disposed || this.reader || (this.finalizing && !this.run && f.layout.screen !== 'start')) return

@@ -1,4 +1,5 @@
 import type { Settings } from '../config'
+import { type Credit, fetchPortrait, type Portrait, type PortraitRequest } from '../cues/portrait'
 import type { CueState, Speaker } from '../db'
 import type { ApertureState } from '../glasses/aperture'
 import {
@@ -39,7 +40,7 @@ import {
   toStart,
 } from '../glasses/screen'
 import { captionLines, INITIAL_QUIET } from '../glasses/transcript-view'
-import { realTimers, type Timers } from '../llm/client'
+import { abortable, realTimers, type Timers } from '../llm/client'
 import type { Mode } from '../modes'
 import { TranscriptStore } from '../transcript/store'
 
@@ -69,6 +70,8 @@ export interface LensSession {
 }
 
 export interface LensDriverDeps {
+  readonly photosEnabled?: () => boolean
+  readonly photoResult?: (id: string, credit: Credit | null) => void
   readonly translation?: () => import('../translate/live').LiveTranslation | undefined
   readonly show: (frame: Frame) => void
   readonly searchEnabled?: () => boolean
@@ -344,7 +347,46 @@ export class LensDriver {
     this.render()
   }
 
+  private photo: { request: PortraitRequest; job: AbortController; value?: Portrait } | undefined
+  private readonly attempted = new WeakSet<PortraitRequest>()
+  private syncPhoto() {
+    const cue = this.cue.current?.cue
+    const request = cue?.portrait
+    if (this.photo && (this.photo.request !== request || request?.signal.aborted || !this.d.photosEnabled?.())) {
+      this.photo.job.abort()
+      this.photo = undefined
+    }
+    if (
+      !request ||
+      request.signal.aborted ||
+      this.photo ||
+      this.attempted.has(request) ||
+      this.lens.screen.kind !== 'session' ||
+      !this.d.photosEnabled?.()
+    )
+      return
+    this.attempted.add(request)
+    const job = new AbortController()
+    this.photo = { request, job }
+    request.signal.addEventListener('abort', () => this.render(), { once: true, signal: job.signal })
+    const signal = AbortSignal.any([request.signal, job.signal, AbortSignal.timeout(6000)])
+    void abortable(fetchPortrait(request, signal), signal)
+      .catch(() => null)
+      .then((result) => {
+        if (this.photo?.job !== job || request.signal.aborted || !this.d.photosEnabled?.()) return
+        if (result) this.photo.value = result
+        this.d.photoResult?.(cue.id, result?.credit ?? null)
+        this.render()
+      })
+  }
+  photoWriteFailed() {
+    if (!this.photo?.value) return
+    delete this.photo.value
+    this.render()
+  }
   dispose(): void {
+    this.photo?.job.abort()
+    this.photo = undefined
     this.disposed = true
     this.clearTimer()
   }
@@ -415,7 +457,9 @@ export class LensDriver {
     this.lens = step.state
     this.cue = tickCue(this.cue, now, display.cueHoldSec, display.cueWidth)
     this.applyQuiet(now)
+    this.syncPhoto()
     const frame = composeFrame({
+      ...(this.photo?.value ? { portrait: this.photo.value.bitmap } : {}),
       lens: this.lens,
       modes: this.modes,
       searchEnabled: !!this.d.searchEnabled?.(),

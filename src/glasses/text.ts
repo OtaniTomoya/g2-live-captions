@@ -264,13 +264,13 @@ export interface CueFit {
  * Cue width (SPEC §5.2, I-012, A38): the smallest width ≥ the selected one at which the wrapped
  * body fits one page (3 lines); wide (paged) when it fits at none.
  */
-export function chooseCueWidth(body: string, selected: Width): CueFit {
+export function chooseCueWidth(body: string, selected: Width, portrait = false): CueFit {
   const start = WIDTHS.indexOf(selected)
   for (const w of WIDTHS.slice(start)) {
-    const lines = wrapLines(body, cueInnerWidth(w))
+    const lines = wrapLines(body, cueInnerWidth(w, portrait))
     if (lines.length <= CUE_BODY_LINES) return { width: w, lines }
   }
-  return { width: 'wide', lines: wrapLines(body, cueInnerWidth('wide')) }
+  return { width: 'wide', lines: wrapLines(body, cueInnerWidth('wide', portrait)) }
 }
 
 /** Width in px of a single line (for tests / diagnostics). */

@@ -69,20 +69,24 @@ async function reserve(ctx: SearchContext, config: SearchConfig, day: string) {
   })
 }
 
-async function readHits(res: Response, signal: AbortSignal): Promise<Hit[]> {
+export function limitedBody(res: Response, signal: AbortSignal, limit = 512 * 1024) {
   if (!res.body) throw new Error()
   let bytes = 0
-  const limited = res.body.pipeThrough(
-    new TransformStream<Uint8Array, Uint8Array>({
-      transform(chunk, controller) {
-        bytes += chunk.byteLength
-        if (bytes > 512 * 1024) throw new Error()
-        controller.enqueue(chunk)
-      },
-    }),
-    { signal },
+  return new Response(
+    res.body.pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, controller) {
+          bytes += chunk.byteLength
+          if (bytes > limit) throw new Error()
+          controller.enqueue(chunk)
+        },
+      }),
+      { signal },
+    ),
   )
-  const parsed = response.parse(await new Response(limited).json())
+}
+async function readHits(res: Response, signal: AbortSignal): Promise<Hit[]> {
+  const parsed = response.parse(await limitedBody(res, signal).json())
   const hits: Hit[] = []
   for (const raw of parsed.results.slice(0, 100)) {
     const result = resultSchema.safeParse(raw)

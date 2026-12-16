@@ -65,6 +65,7 @@ export interface LensMinute {
 export type EndWarning = 'blocked' | 'limited' | null
 
 export interface LensView {
+  readonly portrait?: Bitmap
   readonly lens: LensState
   /** Same order as LensContext.modes. */
   readonly modes: readonly Pick<Mode, 'id' | 'name' | 'category' | 'namedLookup'>[]
@@ -163,6 +164,7 @@ export function composeFrame(v: LensView): Frame {
       const r = renderCue(v.cue, d.transcriptStrip)
       const layout = sessionLayout({
         cueWidth: r.width,
+        ...(v.portrait && v.cue.current?.cue.portrait ? { portraitId: v.cue.current.cue.id } : {}),
         bodyLines: r.bodyLines,
         statusWidth: d.cueWidth,
         strip: d.transcriptStrip,
@@ -187,6 +189,7 @@ export function composeFrame(v: LensView): Frame {
         layout,
         text,
         images: {
+          ...(v.portrait ? { portrait: v.portrait } : {}),
           icon: r.icon === null ? emptyBitmap(ICON_SIZE, ICON_SIZE) : iconBitmap(r.icon),
           aperture:
             r.icon === null ? apertureBitmap(v.aperture, v.apertureFrame) : emptyBitmap(APERTURE_SIZE, APERTURE_SIZE),

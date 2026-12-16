@@ -49,7 +49,10 @@ function allLayouts(): PageLayout[] {
       for (const statusWidth of WIDTHS)
         for (const strip of [true, false])
           for (const captionWidth of WIDTHS)
-            out.push(sessionLayout({ cueWidth, bodyLines, statusWidth, strip, captionWidth }))
+            out.push(
+              sessionLayout({ cueWidth, bodyLines, statusWidth, strip, captionWidth }),
+              sessionLayout({ cueWidth, bodyLines, statusWidth, strip, captionWidth, portraitId: '1' }),
+            )
   return out
 }
 

@@ -257,6 +257,7 @@ const searchFields = z.object({
   enabled: z.boolean(),
   primary: service,
   backup: z.boolean(),
+  portraits: z.boolean().default(false),
   daily: z.number().int().min(1).max(1000),
   tavily: endpointSchema.refine(
     (e) =>
@@ -279,6 +280,7 @@ const noSearch: SearchConfig = {
   enabled: false,
   primary: 'tavily',
   backup: false,
+  portraits: false,
   daily: 20,
   tavily: { baseUrl: TAVILY, apiKey: '', keyOrigin: '' },
   searxng: '',

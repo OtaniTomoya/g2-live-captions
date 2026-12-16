@@ -47,6 +47,7 @@ agents.
 - When a chunk is done (a usable build), open `dev` → `main`, get it reviewed the same way, merge.
 
 ## Repo map
+- `src/cues/portrait.ts` optional Wikimedia evidence, attribution and bounded Gray8 decoding for named cues (§43), `test/portrait.test.ts`.
 Keep this map current: update it in the same PR whenever you add, remove, move or repurpose a file or
 module.
 - `docs/PERSONAL_AGENT.md` personal memory scope (§20), retrieval proposal and evaluation cases.
