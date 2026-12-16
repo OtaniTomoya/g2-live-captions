@@ -17,6 +17,7 @@ import { SpeechPager, size } from './cleanup'
 import { evValue, Hint, Page, WarnCard } from './common'
 import { useEnv } from './env'
 import { cueTag, fmtTime, SPEAKER_LABEL } from './format'
+import { CardPage, MemoryImport } from './memory-import'
 import { useWrite } from './tasks'
 
 type Open = { open: (id: string, focus?: number, cueId?: number) => void }
@@ -193,19 +194,26 @@ function Names({
   choose,
   filter,
   duplicates = false,
+  extra = [],
 }: {
   groups: Member[][]
   choose: (m: Member, event: Event) => void
   filter: Filter
   duplicates?: boolean
+  extra?: Entry[]
 }) {
-  const list = duplicates ? duplicateNames(groups) : groups.map((group) => ({ group, names: [] }))
+  const combined: (Member | { name: string; row: Entry })[][] = [
+    ...groups,
+    ...extra.map((row) => [{ name: row.title, row }]),
+  ]
+  const list = duplicates ? duplicateNames(combined) : combined.map((group) => ({ group, names: [] as string[] }))
   return (
     <Results
       category="人物"
       filter={filter}
       entries={list.map(({ group: g, names }) => {
         const m = g[0]!
+        if ('row' in m) return m.row
         return {
           id: JSON.stringify([m.sessionId, m.id]),
           aliases: g.map((p) => p.name),
@@ -225,9 +233,26 @@ export function PeoplePage({ open, links }: Open & { links?: import('preact').VN
   const filter = useFilter()
   const [tab, select] = useState('人物')
   const [duplicates, toggle] = useState(false)
+  const imported = (kind: string) =>
+    (v?.cards ?? [])
+      .filter((c) => c.kind === kind)
+      .map((c) => ({
+        id: 'import-' + c.id,
+        title: c.title,
+        aliases: [c.title, c.body],
+        detail: '取り込み　' + date(c.updatedAt),
+        source: c.body,
+        at: c.updatedAt,
+        choose: () => nav.push(<CardPage id={c.id} />),
+      }))
   return (
     <Page title={links ? '記憶' : '会話の記録'} large={!!links} back={!links}>
       {links}
+      <ion-list inset={true}>
+        <ion-item button={true} data-testid="memory-import" onClick={() => nav.push(<MemoryImport />)}>
+          記憶を取り込む
+        </ion-item>
+      </ion-list>
       {notice}
       {v && (
         <>
@@ -240,20 +265,23 @@ export function PeoplePage({ open, links }: Open & { links?: import('preact').VN
               select(evValue(e))
             }}
           >
-            <ion-segment-button value="人物">人物（{v.groups.length}）</ion-segment-button>
+            <ion-segment-button value="人物">人物（{v.groups.length + imported('人物').length}）</ion-segment-button>
             <ion-segment-button value="やること">やること（{v.tasks.length}）</ion-segment-button>
             {kinds.map((kind) => (
               <ion-segment-button key={kind} value={kind}>
                 {kind}（
-                {v.marks.filter((m) => m.kind === kind).length + (kind === 'ブックマーク' ? v.keptCues.length : 0)}）
+                {imported(kind).length +
+                  v.marks.filter((m) => m.kind === kind).length +
+                  (kind === 'ブックマーク' ? v.keptCues.length : 0)}
+                ）
               </ion-segment-button>
             ))}
-            <ion-segment-button value="場所">場所（{v.places.length}）</ion-segment-button>
+            <ion-segment-button value="場所">場所（{v.places.length + imported('場所').length}）</ion-segment-button>
           </ion-segment>
           {tab === '人物' ? (
             <>
               <Hint>
-                文字起こしに登録した参加者を表示します。同じ名前でも別人の場合があります。会話を確認してから、人物の詳細でまとめてください。
+                会話の参加者と取り込んだ人物を表示します。取り込んだ人物は会話とは別に管理します。同じ名前でも別人の場合があります。会話を確認してから、人物の詳細でまとめてください。
               </Hint>
               <ion-button
                 fill="clear"
@@ -273,6 +301,7 @@ export function PeoplePage({ open, links }: Open & { links?: import('preact').VN
               <Names
                 filter={filter}
                 groups={v.groups}
+                extra={imported('人物')}
                 duplicates={duplicates}
                 choose={(m) => nav.push(<PersonPage anchor={m} open={open} />)}
               />
@@ -282,12 +311,13 @@ export function PeoplePage({ open, links }: Open & { links?: import('preact').VN
               <Hint>
                 {tab === 'ブックマーク'
                   ? '「発言を分類」やキューから追加できます。元の会話が消えるとブックマークも消えます。'
-                  : '会話の「発言を分類」で追加できます。日時は発言した時刻です。'}
+                  : '会話の「発言を分類」で追加できます。会話の日時は発言時刻、取り込みの日時は最終更新時刻です。'}
               </Hint>
               <Results
                 filter={filter}
                 category={tab}
                 entries={[
+                  ...imported(tab),
                   ...v.marks
                     .filter((m) => m.kind === tab)
                     .map(({ row, session, id }) => ({
@@ -313,16 +343,19 @@ export function PeoplePage({ open, links }: Open & { links?: import('preact').VN
             </>
           ) : tab === '場所' ? (
             <>
-              <Hint>場所を記録した会話を新しい順に表示します。会話を開いて場所を変更できます。</Hint>
+              <Hint>取り込んだ場所は項目から、会話に記録した場所は会話を開いて変更できます。</Hint>
               <Results
                 filter={filter}
                 category="場所"
-                entries={v.places.map((p) => ({
-                  id: p.id,
-                  title: p.name,
-                  detail: [date(p.at), p.mode, p.title].filter(Boolean).join('　'),
-                  choose: () => open(p.id),
-                }))}
+                entries={[
+                  ...imported(tab),
+                  ...v.places.map((p) => ({
+                    id: p.id,
+                    title: p.name,
+                    detail: [date(p.at), p.mode, p.title].filter(Boolean).join('　'),
+                    choose: () => open(p.id),
+                  })),
+                ]}
               />
             </>
           ) : (
@@ -334,7 +367,13 @@ export function PeoplePage({ open, links }: Open & { links?: import('preact').VN
                 entries={v.tasks.map((t) => ({
                   id: t.id,
                   title: t.title,
-                  detail: [statusText[t.status], t.category, t.urgent ? '急ぎ' : '', t.due ?? '期限なし']
+                  detail: [
+                    statusText[t.status],
+                    t.category,
+                    t.imported ? '取り込み' : '',
+                    t.urgent ? '急ぎ' : '',
+                    t.due ?? '期限なし',
+                  ]
                     .filter(Boolean)
                     .join(' ・ '),
                   ...(t.sessionId && v.ids.has(t.sessionId) ? { choose: () => open(t.sessionId!) } : {}),

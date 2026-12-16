@@ -159,6 +159,7 @@ export class AppDB extends Dexie {
   fileFolders!: EntityTable<Folder, 'id'>
   files!: EntityTable<import('./files').LocalFile, 'id'>
   fileBodies!: EntityTable<{ id: string; body: string; kind?: 'xlsx' }, 'id'>
+  cards!: EntityTable<import('./memory-store').MemoryCard, 'id'>
   notes!: EntityTable<import('./notes').Note, 'id'>
   places!: import('dexie').Table<import('./place').Place, string>
   placeConsent!: EntityTable<{ id: 'location'; generation: string }, 'id'>
@@ -202,6 +203,7 @@ export class AppDB extends Dexie {
     this.version(12).stores({ chats: 'id,at' })
     this.version(13).stores({ overviews: 'folderId' })
     this.version(14).stores({ fileFolders: 'id,&key', files: 'id,folderId' })
+    this.version(15).stores({ cards: 'id' })
   }
 }
 
@@ -707,6 +709,7 @@ export async function deleteAllData(db: AppDB, seed: readonly Mode[] = [], id?: 
       db.sessions.clear(),
       db.places.clear(),
       db.notes.clear(),
+      db.cards.clear(),
       db.chats.clear(),
       db.modeFiles.clear(),
       db.files.clear(),

@@ -389,6 +389,7 @@ export function TasksPage({ root = false }: { root?: boolean } = {}) {
                 {[
                   task.urgent ? '急ぎ' : '',
                   task.category,
+                  task.imported ? '取り込み' : '',
                   task.due ?? '期限なし',
                   task.minuteId !== undefined ? '議事録から追加' : '',
                 ]
