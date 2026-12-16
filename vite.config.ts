@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { defineConfig, type Plugin } from 'vite'
 
@@ -36,7 +37,21 @@ function fontIndex(): Plugin {
 }
 export default defineConfig({
   base: './',
-  plugins: [fontIndex()],
+  plugins: [
+    fontIndex(),
+    {
+      name: 'pdf-licenses',
+      generateBundle() {
+        for (const file of ['LICENSE', 'cmaps/LICENSE']) {
+          this.emitFile({
+            type: 'asset',
+            fileName: 'pdfjs-dist/' + file + '.txt',
+            source: readFileSync(createRequire(import.meta.url).resolve('pdfjs-dist/' + file)),
+          })
+        }
+      },
+    },
+  ],
   worker: { format: 'es', plugins: () => [fontIndex()] },
   build: { target: 'es2022', chunkSizeWarningLimit: 1500 },
 })
