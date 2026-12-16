@@ -113,6 +113,7 @@ export interface TextBox extends BoxBase {
   readonly role: TextRole
   readonly lines: number
   readonly capture: boolean
+  readonly border?: boolean
   readonly brightness: number
 }
 export interface ImageBox extends BoxBase {
@@ -253,6 +254,20 @@ export function captionsLayout(captionWidth: Width): PageLayout {
 
 export const recorderLayout = page('recorder', [text('main', 0, BOTTOM_STATUS_Y, SCREEN.width, 1, true)])
 
+export function hubLayout(style: 'plain' | 'text' | 'cards'): PageLayout {
+  const cards = style === 'cards'
+  if (style === 'plain') return page('start', [text('main', 0, 36, 576, 6, true), bottomStatus()])
+  return page('start', [
+    { ...text('footer', 0, 0, 300, 1), border: cards },
+    { ...text('trigger', 304, 0, 236, 1), border: cards },
+    { ...text('main', 0, 44, 576, 7, true), border: cards },
+    bottomStatus(),
+    { kind: 'image', role: 'aperture', x: APERTURE_X, y: 0, w: APERTURE_SIZE, h: APERTURE_SIZE },
+  ])
+}
+export function hubTaskLayout(): PageLayout {
+  return page('start', [text('main', 0, 0, 576, 7, true), text('footer', 0, 207, 576, 1), bottomStatus()])
+}
 export function startLayout(): PageLayout {
   return page('start', [text('main', 0, 81, SCREEN.width, 3, true), bottomStatus()])
 }
@@ -436,7 +451,7 @@ export function pagePayload(layout: PageLayout, contents: TextContents): PagePay
       textObject.push(
         new TextContainerProperty({
           ...common,
-          borderWidth: 0,
+          borderWidth: b.border ? 1 : 0,
           paddingLength: TEXT_PAD,
           isEventCapture: b.capture ? 1 : 0,
           content: fitted[b.role],

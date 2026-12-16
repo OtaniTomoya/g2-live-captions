@@ -1040,3 +1040,21 @@ describe('BridgeHost (T3, T4)', () => {
     expect(got.translate).toEqual(['input', 'audio', 'sys'])
   })
 })
+
+it('hands the idle tools to translation and restores their selection on return', async () => {
+  const env = setup({
+    settings: configured({ hub: { ...configured().hub, style: 'text', tools: ['translate', 'tasks'] } }),
+  })
+  await settle()
+  const current = () => env.fb.texts.filter((t) => t.id === CONTAINER_ID.main).at(-1)?.content
+  expect(current()).toContain('● 翻訳')
+  env.fb.gesture(OsEventTypeList.CLICK_EVENT)
+  await settle()
+  expect(env.running()).toBe(true)
+  expect(env.lastAudio()).toEqual({ open: true, source: 'glasses' })
+  env.fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
+  await settle()
+  expect(env.running()).toBe(false)
+  expect(current()).toContain('● 翻訳')
+  expect(env.lastAudio()?.open).toBe(false)
+})

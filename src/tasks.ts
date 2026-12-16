@@ -123,3 +123,7 @@ export function changeTask(db: AppDB, expected: TaskRow, op: Operation | 'remove
     return 'saved'
   })
 }
+
+export function compareTasks(a: TaskRow, b: TaskRow) {
+  return Number(b.urgent) - Number(a.urgent) || (a.due ?? 'z').localeCompare(b.due ?? 'z') || b.createdAt - a.createdAt
+}

@@ -1,0 +1,234 @@
+import { liveQuery } from 'dexie'
+import type { HubTool, Settings } from '../config'
+import type { AppDB } from '../db'
+import { apertureBitmap } from '../glasses/aperture'
+import type { Frame } from '../glasses/frame'
+import type { Gesture } from '../glasses/input'
+import { hubLayout, hubTaskLayout, roleInnerWidth, startLayout } from '../glasses/layout'
+import { fitLine, pageMarker, sanitizeGlyphs } from '../glasses/text'
+import { compareTasks, type TaskRow } from '../tasks'
+import { readerPages, readerText } from './reader'
+
+type Options = Settings['hub']
+export const toolLabels: Record<HubTool, string> = {
+  record: '会話を選ぶ',
+  captions: '字幕のみ',
+  reader: '保存した会話',
+  tasks: 'やること',
+  translate: '翻訳',
+}
+export function visibleTools(h: Options, translate: boolean): HubTool[] {
+  const tools = h.tools.filter((t) => translate || t !== 'translate')
+  return tools.length ? tools : ['record']
+}
+export function hubClock(date: Date, h: Options) {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const parts = [pad(date.getMonth() + 1), pad(date.getDate())]
+  if (h.dayFirst) parts.reverse()
+  const hour = date.getHours()
+  return (
+    parts.join('/') +
+    '　' +
+    (h.hour12 ? (hour < 12 ? '午前' : '午後') + (hour % 12 || 12) : pad(hour)) +
+    ':' +
+    pad(date.getMinutes())
+  )
+}
+const taskLayout = hubTaskLayout()
+const width = roleInnerWidth(taskLayout, 'main')
+const blank: Frame = { layout: startLayout(), text: { main: '', status: '' }, images: {} }
+
+/** Only owns Start. Never forwards a wake or a page transition to a recording action. */
+export class IdleHub {
+  private screen: 'tools' | 'modes' | 'tasks' | 'detail' = 'tools'
+  private selected: HubTool = 'record'
+  private tools: HubTool[] = []
+  private visible = false
+  private asleep = false
+  private clock?: ReturnType<typeof setTimeout> | undefined
+  private sleep?: ReturnType<typeof setTimeout> | undefined
+  private sub: { unsubscribe(): void } | undefined
+  private rows: TaskRow[] | null | undefined
+  private index = 0
+  private page = 0
+  private pages: string[] = []
+  private style: Options['style'] = 'modes'
+  constructor(
+    private db: AppDB,
+    private now: () => number,
+    private redraw: () => void,
+    private translate: boolean,
+  ) {}
+  private unsubscribe() {
+    this.sub?.unsubscribe()
+    this.sub = undefined
+    this.rows = undefined
+  }
+  leave() {
+    this.visible = false
+    this.asleep = false
+    this.screen = 'tools'
+    this.unsubscribe()
+    clearTimeout(this.clock)
+    this.clock = undefined
+    this.cancelSleep()
+    this.pages = []
+  }
+  private cancelSleep() {
+    clearTimeout(this.sleep)
+    this.sleep = undefined
+  }
+  private observe() {
+    if (this.sub) return
+    const update = (rows: TaskRow[] | null) => {
+      const prior = this.rows?.[this.index]
+      this.rows = rows
+      const pos = rows?.findIndex((r) => r.id === prior?.id) ?? -1
+      this.index = pos < 0 ? Math.max(0, Math.min(this.index, (rows?.length ?? 0) - 1)) : pos
+      if (this.screen === 'detail' && (pos < 0 || rows?.[pos]?.revision !== prior?.revision)) {
+        this.screen = 'tasks'
+        this.pages = []
+      }
+      this.redraw()
+    }
+    this.sub = liveQuery(async () =>
+      (await this.db.tasks.toArray()).filter((r) => r.status === 'open').sort(compareTasks),
+    ).subscribe({ next: update, error: () => update(null) })
+  }
+  frame(base: Frame, h: Options): Frame {
+    if (base.layout.screen !== 'start' || h.style === 'modes') {
+      if (this.visible) this.leave()
+      this.style = h.style
+      return base
+    }
+    const tools = visibleTools(h, this.translate)
+    if (this.style !== h.style || this.tools.join() !== tools.join()) {
+      this.leave()
+      this.style = h.style
+      this.tools = tools
+      this.selected = tools[0]!
+    }
+    this.visible = true
+    const status = base.text.status ?? ''
+    if (this.screen !== 'tools' || !h.blank || status) {
+      this.cancelSleep()
+      this.asleep = false
+    } else if (!this.asleep && !this.sleep) {
+      this.sleep = setTimeout(() => {
+        this.asleep = true
+        this.redraw()
+      }, 30000)
+    }
+    if (this.screen !== 'tools' || this.asleep || h.style === 'plain') {
+      clearTimeout(this.clock)
+      this.clock = undefined
+    } else if (!this.clock) {
+      this.clock = setTimeout(
+        () => {
+          this.clock = undefined
+          this.redraw()
+        },
+        60000 - (this.now() % 60000),
+      )
+    }
+    if (this.asleep || this.screen === 'modes') {
+      this.unsubscribe()
+      return this.asleep ? blank : base
+    }
+    if (h.style !== 'plain' || this.screen !== 'tools') this.observe()
+    else this.unsubscribe()
+    if (this.screen !== 'tools') return this.tasks(status)
+    const layout = hubLayout(h.style)
+    const idx = tools.indexOf(this.selected)
+    const mode = base.text.main?.split('\n')[0]
+    const lines = tools.map(
+      (id, i) => (i === idx ? '● ' : '　') + toolLabels[id] + (id === 'record' && mode ? '　' + readerText(mode) : ''),
+    )
+    const main = [pageMarker(idx, tools.length), ...lines]
+      .map((l) => fitLine(sanitizeGlyphs(l), roleInnerWidth(layout, 'main') - 4))
+      .join('\n')
+    if (h.style === 'plain') return { layout, text: { main, status }, images: {} }
+    const count = this.rows === null ? '読込失敗' : this.rows === undefined ? '…' : String(this.rows.length)
+    return {
+      layout,
+      text: {
+        main,
+        status,
+        footer: fitLine(hubClock(new Date(this.now()), h), roleInnerWidth(layout, 'footer') - 4),
+        trigger: fitLine('未完了 ' + count, roleInnerWidth(layout, 'trigger') - 4),
+      },
+      images: { aperture: apertureBitmap('paused') },
+    }
+  }
+  private tasks(status: string): Frame {
+    const rows = this.rows
+    let main = rows === null ? '読み込めません。タップで再試行' : rows ? '未完了のやることはありません' : '読み込み中'
+    let footer = 'やること'
+    if (rows?.length) {
+      footer += '　' + pageMarker(this.index, rows.length)
+      if (this.screen === 'detail') {
+        main = this.pages[this.page]!
+        footer += '　' + pageMarker(this.page, this.pages.length)
+      } else {
+        const start = Math.max(0, Math.min(this.index - 3, rows.length - 7))
+        main = rows
+          .slice(start, start + 7)
+          .map((r, i) =>
+            fitLine((start + i === this.index ? '● ' : '　') + readerText(r.title).replace(/\s+/g, ' '), width),
+          )
+          .join('\n')
+      }
+    }
+    return { layout: taskLayout, text: { main: fitBody(main), footer: fitLine(footer, width), status }, images: {} }
+  }
+  input(g: Gesture): HubTool | 'handled' | 'woke' | undefined {
+    if (!this.visible) return
+    this.cancelSleep()
+    if (this.asleep) {
+      this.asleep = false
+      this.redraw()
+      return 'woke'
+    }
+    const delta = g.kind === 'scrollDown' ? 1 : g.kind === 'scrollUp' ? -1 : 0
+    if (g.kind === 'longPress') return
+    if (g.kind === 'doubleClick') {
+      if (this.screen === 'tools') return
+      this.screen = this.screen === 'detail' ? 'tasks' : 'tools'
+      this.pages = []
+    } else if (this.screen === 'modes') return
+    else if (this.screen === 'tools') {
+      if (g.kind === 'click') {
+        if (this.selected === 'record') this.screen = 'modes'
+        else if (this.selected === 'tasks') {
+          this.index = 0
+          this.screen = 'tasks'
+        } else {
+          this.redraw()
+          return this.selected
+        }
+      } else
+        this.selected = this.tools[(this.tools.indexOf(this.selected) + delta + this.tools.length) % this.tools.length]!
+    } else if (this.screen === 'detail') {
+      this.page = Math.max(0, Math.min(this.page + delta, this.pages.length - 1))
+    } else if (this.rows === null && g.kind === 'click') this.unsubscribe()
+    else if (this.rows?.length) {
+      this.index = Math.max(0, Math.min(this.index + delta, this.rows.length - 1))
+      if (g.kind === 'click') {
+        const row = this.rows[this.index]!
+        this.pages = readerPages(
+          (row.urgent ? '緊急　' : '') + row.category + '　' + (row.due ?? '期限なし') + '\n' + row.title,
+        )
+        this.page = 0
+        this.screen = 'detail'
+      }
+    }
+    this.redraw()
+    return 'handled'
+  }
+  get active() {
+    return this.visible
+  }
+}
+function fitBody(s: string) {
+  return s.includes('\n') ? s : fitLine(s, width)
+}

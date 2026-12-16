@@ -101,6 +101,7 @@ import type {
   TestResult,
   UiCueState,
 } from '../ui/controller'
+import { IdleHub } from './hub'
 import { LensDriver, type LensSession } from './lens'
 import { LensReader } from './reader'
 
@@ -342,6 +343,9 @@ export class LifecycleController implements AppController {
   private readonly renderer: GlassesRenderer
   private readonly audio: AudioInput
   private readonly engine: CueEngine
+  private readonly hub: IdleHub
+  private hubSuspended = false
+  private away = false
   private reader: LensReader | null = null
   private pendingSelections = 0
   private ignoreTapUntil = 0
@@ -356,6 +360,13 @@ export class LifecycleController implements AppController {
     this.lastModes = d.getModes()
     this.lastActiveModeId = d.getSettings().activeModeId
     this.settingsMic = this.lastSettings.mic
+    const unsubscribe = d.bridge.onLensChange?.((change) => {
+      if (change === 'replaced' || this.disposed) return
+      this.away = change === 'released'
+      if (this.away) this.hub.leave()
+      else if (this.d.getSettings().hub.style !== 'modes') this.lens.render()
+    })
+    if (unsubscribe) this.unsubs.push(unsubscribe)
     this.renderer = new GlassesRenderer(d.bridge, {
       ...(d.textIntervalMs !== undefined ? { textIntervalMs: d.textIntervalMs } : {}),
       ...(d.imageIntervalMs !== undefined ? { imageIntervalMs: d.imageIntervalMs } : {}),
@@ -367,10 +378,14 @@ export class LifecycleController implements AppController {
         if (!this.renderer.hasFailedWrites) this.setStatus('display', null)
       },
     })
+    this.hub = new IdleHub(d.db, this.now, () => this.lens.render(), !!d.translation)
     this.lens = new LensDriver({
       show: (f) => {
         // End detaches the run before engine and audio callbacks finish.
         if (this.disposed || this.reader || (this.finalizing && !this.run && f.layout.screen !== 'start')) return
+        if (!this.run && !this.hubSuspended && !this.away && !this.idleCloseError && !this.check && !this.startHolds)
+          return this.renderer.show(this.hub.frame(f, this.d.getSettings().hub))
+        if (this.hub.active) this.hub.leave()
         if (!this.run?.lensOff) return this.renderer.show(f)
         const mic = this.audio.current.kind
         const problem =
@@ -452,6 +467,7 @@ export class LifecycleController implements AppController {
     )
       return false
     this.reader?.dispose()
+    this.hub.leave()
     this.reader = new LensReader(
       this.d.db,
       (f) => this.renderer.show(f),
@@ -506,12 +522,14 @@ export class LifecycleController implements AppController {
     this.holdReason =
       reason === 'privacy' ? REFUSAL.privacySaving : reason === 'handoff' ? REFUSAL.handoff : REFUSAL.deleting
     this.startHolds++
+    if (this.hub.active) this.lens.render()
     if (reason !== 'handoff') this.processing?.job.abort()
     let held = true
     return () => {
       if (!held) return
       held = false
       this.startHolds--
+      if (!this.disposed && this.d.getSettings().hub.style !== 'modes') this.lens.render()
       this.retryProcessing()
     }
   }
@@ -626,6 +644,7 @@ export class LifecycleController implements AppController {
       answer: m.answer,
     }))
     this.lastSavedId = null
+    this.hub.leave()
     this.run = run
     this.board = report(this.board, 'db', null)
     this.startEngine(run, false, restored)
@@ -900,12 +919,21 @@ export class LifecycleController implements AppController {
   private queue = Promise.resolve()
 
   suspendProcessing() {
+    this.hubSuspended = true
+    if (this.hub.active) {
+      this.hub.leave()
+      if (!this.disposed) this.lens.render()
+    }
     this.closeReader()
     this.locationRequest?.abort()
     this.processingLifetime.abort()
   }
 
   resumeProcessing() {
+    if (this.hubSuspended && !this.disposed) {
+      this.hubSuspended = false
+      this.lens.render()
+    }
     const destination = this.d.postprocess
     if (!destination || this.disposed) return
     if (this.processingLifetime.signal.aborted) this.processingLifetime = new AbortController()
@@ -1039,6 +1067,7 @@ export class LifecycleController implements AppController {
       cuePausedUntil: null,
     })
     this.lastSavedId = null
+    this.hub.leave()
     this.run = run
     this.awaitingPage = true
     this.sttBlocked = false
@@ -2022,12 +2051,32 @@ export class LifecycleController implements AppController {
       return
     }
     if (screen.kind === 'start') {
+      if (this.hubSuspended && this.d.getSettings().hub.style !== 'modes') return
       if (this.ignoreTapUntil) {
         if (performance.now() < this.ignoreTapUntil || !this.renderer.promptReady('start')) {
           this.lens.render()
           return
         }
         this.ignoreTapUntil = 0
+      }
+      if (this.hub.active) {
+        if (list) return
+        if (!this.renderer.promptReady('start')) {
+          this.lens.render()
+          return
+        }
+        const action = this.hub.input(input.gesture)
+        if (action === 'woke') {
+          this.ignoreTapUntil = performance.now() + 700
+          return
+        }
+        if (action === 'handled') return
+        if (action === 'captions') return this.onEffect({ kind: 'startSession', modeId: CAPTIONS_ONLY.id })
+        if (action === 'translate') return this.onEffect({ kind: 'startTranslation' })
+        if (action === 'reader') {
+          if (!this.openReader()) this.showBriefStatus('settings', READER.busy)
+          return
+        }
       }
       if (input.gesture.kind === 'longPress' && !list) {
         if (!this.renderer.promptReady('start')) {

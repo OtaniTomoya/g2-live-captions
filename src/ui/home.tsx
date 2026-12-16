@@ -6,6 +6,7 @@ import { canRetryClose, evChecked, evValue, MicCloseCard, Page, StorageWarning, 
 import type { LiveSession } from './controller'
 import { type Env, errorText, useController, useData, useEnv } from './env'
 import { fmtClock, fmtDateTime } from './format'
+import { HubLink } from './hub'
 import { endFromPhone, LivePage, MinutesWarning, SaveWarning, switchMic } from './live'
 import { TranscriptEditor } from './sessions'
 import { MODE_REMOVED } from './store'
@@ -429,6 +430,7 @@ export function HomePage() {
         </ion-item>
       </ion-list>
       <ion-list inset={true}>
+        <HubLink />
         <ion-item button={true} detail={true} data-testid="tasks" onClick={() => env.nav.push(<TasksPage />)}>
           やること
         </ion-item>

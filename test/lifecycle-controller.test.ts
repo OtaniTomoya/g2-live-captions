@@ -5657,3 +5657,143 @@ it('hides content and keeps phone input for malformed display checkpoints', asyn
   await done(b.c.init())
   expect(b.live()).toMatchObject({ lensOff: true, mic: 'phone' })
 })
+
+describe('idle tools', () => {
+  const make = (hub: Partial<Settings['hub']> = {}) =>
+    setup({ settings: configured({ lensHintSeen: true, hub: { ...configured().hub, style: 'cards', ...hub } }) })
+  const main = (a: Env) => a.fb.texts.filter((t) => t.id === CONTAINER_ID.main).at(-1)?.content
+  const tap = OsEventTypeList.CLICK_EVENT
+  const back = OsEventTypeList.DOUBLE_CLICK_EVENT
+  const next = OsEventTypeList.SCROLL_BOTTOM_EVENT
+  const prev = OsEventTypeList.SCROLL_TOP_EVENT
+  it('wraps, rejects stale taps, opens the picker and starts captions directly', async () => {
+    const a = make()
+    await advance(100)
+    expect(main(a)).toContain('● 会話を選ぶ')
+    a.fb.gesture(prev)
+    await advance(100)
+    expect(main(a)).toContain('● 保存した会話')
+    a.fb.gesture(next)
+    await advance(100)
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(main(a)).not.toContain('● 会話を選ぶ')
+    expect(a.live()).toBeNull()
+    a.fb.gesture(back)
+    await advance(100)
+    a.fb.gesture(next)
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(a.live()).toBeNull()
+    expect(main(a)).toContain('● 字幕のみ')
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(a.live()).toMatchObject({ mic: 'glasses', persisted: false })
+    await finish(a.c.end())
+    await advance(100)
+    expect(main(a)).toContain('● 字幕のみ')
+  })
+  it('blanks the idle list and uses the first tap only to wake', async () => {
+    const a = make({ blank: true, tools: ['captions'] })
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+    await advance(29999)
+    expect(main(a)).toContain('字幕のみ')
+    await advance(1)
+    expect(main(a)).toBe('')
+    const writes = a.fb.texts.length
+    await advance(60000)
+    expect(a.fb.texts).toHaveLength(writes)
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(main(a)).toContain('字幕のみ')
+    expect(a.live()).toBeNull()
+    clock.mockReturnValue(799)
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(a.live()).toBeNull()
+    clock.mockReturnValue(800)
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(a.live()?.phase).toBe('live')
+    clock.mockRestore()
+  })
+  it('pages open tasks, preserves selection on insertion and drops deleted detail', async () => {
+    const a = make({ tools: ['tasks'] })
+    const row = {
+      id: 'a',
+      status: 'open',
+      revision: 0,
+      title: '本文'.repeat(800) + '最後',
+      urgent: false,
+      createdAt: 1,
+      due: null,
+      category: '仕事',
+    } as const
+    await done(a.db.tasks.bulkPut([row, { ...row, id: 'done', status: 'done', title: '完了済み' }]))
+    await advance(100)
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(main(a)).toContain('● 本文')
+    expect(main(a)).not.toContain('完了済み')
+    await done(a.db.tasks.put({ ...row, id: 'b', urgent: true, title: '急ぎ' }))
+    await advance(100)
+    expect(main(a)).toContain('● 本文')
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(main(a)).toContain('仕事')
+    for (let i = 0; i < 25 && !main(a)?.includes('最後'); i++) {
+      a.fb.gesture(next)
+      await advance(50)
+    }
+    expect(main(a)).toContain('最後')
+    await done(a.db.tasks.delete('a'))
+    await advance(100)
+    expect(main(a)).toContain('● 急ぎ')
+    expect(a.fb.audio).toHaveLength(0)
+    expect(a.transport.calls).toHaveLength(0)
+  })
+  it('restores the tools after a hold, closes task details on host exit and opens the reader without audio', async () => {
+    const a = make({ style: 'plain', tools: ['tasks', 'reader'] })
+    await advance(100)
+    const release = a.c.holdStarts('privacy')
+    expect(release).not.toBeNull()
+    release?.()
+    await advance(100)
+    expect(main(a)).toContain('● やること')
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(main(a)).toContain('未完了のやることはありません')
+    a.c.suspendProcessing()
+    await advance(100)
+    a.fb.gesture(tap)
+    a.c.resumeProcessing()
+    await advance(100)
+    expect(main(a)).toContain('● やること')
+    a.fb.gesture(next)
+    await advance(100)
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(a.c.getState().reading).toBe(true)
+    a.c.closeReader()
+    await advance(100)
+    expect(main(a)).toContain('● 保存した会話')
+    expect(a.fb.audio).toHaveLength(0)
+  })
+  it('refreshes only the clock at a minute boundary and shows task read errors with retry', async () => {
+    const a = make({ style: 'text', tools: ['tasks'] })
+    await advance(100)
+    const n = a.fb.texts.length
+    await advance(60000)
+    expect(a.fb.texts.slice(n).map((t) => t.id)).toEqual([CONTAINER_ID.footer])
+    a.setSettings({ ...a.settings(), hub: { ...a.settings().hub, style: 'plain' } })
+    await advance(100)
+    vi.spyOn(a.db.tasks, 'toArray').mockRejectedValueOnce(new Error('private'))
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(main(a)).toContain('再試行')
+    expect(a.fb.lensText()).not.toContain('private')
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(main(a)).toContain('未完了のやることはありません')
+  })
+})

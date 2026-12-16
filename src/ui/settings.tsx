@@ -6,6 +6,7 @@ import { REFUSAL } from '../status'
 import { evChecked, evValue, Hint, invalid, Page, RecordChip } from './common'
 import { errorText, useController, useData, useEnv } from './env'
 import { fmtEstimate, fmtTime } from './format'
+import { HubLink } from './hub'
 import { ModesPage } from './modes-ui'
 import { PlaceSettings } from './place'
 import { PricesPage } from './prices'
@@ -209,6 +210,7 @@ export function DisplayPage() {
   return (
     <Page title="グラス表示" back={true}>
       <ion-list inset={true}>
+        <HubLink />
         <ion-item>
           <ion-toggle
             data-field="lensOff"

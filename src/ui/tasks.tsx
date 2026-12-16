@@ -5,6 +5,7 @@ import {
   categories,
   changeAction,
   changeTask,
+  compareTasks,
   createTask,
   type Operation,
   type Result,
@@ -349,15 +350,7 @@ export function TasksPage() {
   useLayoutEffect(() => {
     setItems(undefined)
     const sub = liveQuery(() => store.db.tasks.toArray().catch(() => null)).subscribe({
-      next: (rows) =>
-        setItems(
-          rows?.sort(
-            (a, b) =>
-              Number(b.urgent) - Number(a.urgent) ||
-              (a.due ?? 'z').localeCompare(b.due ?? 'z') ||
-              b.createdAt - a.createdAt,
-          ) ?? null,
-        ),
+      next: (rows) => setItems(rows?.sort(compareTasks) ?? null),
       error: () => setItems(null),
     })
     return () => sub.unsubscribe()
