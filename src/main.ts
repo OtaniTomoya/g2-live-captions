@@ -302,6 +302,7 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
       getSettings,
       meetingGeneration: () => (agenda.permitsMeeting() ? calendarGeneration(getSettings()) : undefined),
       sessionContext: () => agenda.context(),
+      agenda,
       resumeAgenda: agenda.resume,
       updateSettings: (fn) => store.update(fn),
       postprocess: store,

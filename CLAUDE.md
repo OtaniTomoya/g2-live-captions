@@ -47,6 +47,7 @@ agents.
 - When a chunk is done (a usable build), open `dev` → `main`, get it reviewed the same way, merge.
 
 ## Repo map
+- §98 lens calendar in src/lifecycle/calendar.ts and hub.ts, temporary ranges in src/agenda.ts, Dexie v17 lensPreferences. Tests in test/ui-agenda.test.tsx and test/renderer.test.ts.
 - §97 agenda in src/agenda.ts and src/ui/agenda.tsx, wired in src/main.ts. Tests in test/ui-agenda.test.tsx, startup, screen and cue-engine.
 - §96 phone calendar connection in src/calendar-connection.ts and src/ui/calendar.tsx. Tests in test/ui-calendar.test.tsx. Private build only.
 - §95 calendar auth in worker/index.ts, google.ts and pair.ts. Separate worker/wrangler.jsonc, test/worker/calendar-auth.test.ts via the Cloudflare project in vitest.config.ts. No phone imports or deployment.

@@ -403,3 +403,251 @@ it('checks the note again if a key change removes an intervening field', async (
   await settle()
   expect(agenda.context()).toBe('')
 })
+
+import type { Gesture } from '../src/glasses/input'
+import { calendarColumns, startLayout } from '../src/glasses/layout'
+import { fits } from '../src/glasses/text'
+import { calendarRange, hours, shiftDay } from '../src/lifecycle/calendar'
+import { IdleHub } from '../src/lifecycle/hub'
+
+function tools(style: 'plain' | 'text' | 'cards' = 'text') {
+  const hub = new IdleHub(
+    h.db,
+    () => now,
+    () => {},
+    true,
+    agenda,
+  )
+  const options = { ...h.store.get().settings.hub, style, tools: ['calendar', 'record'] as const }
+  const show = () =>
+    hub.frame(
+      { layout: startLayout(), images: {}, text: { status: '警告', main: '会話' } },
+      { ...options, tools: [...options.tools] },
+    )
+  const press = (kind: Gesture['kind']) => {
+    expect(hub.input({ kind })).toBe('handled')
+    return show()
+  }
+  return { show, press, hub }
+}
+it.each(['plain', 'cards', 'text'] as const)(
+  '§98 navigates %s from NEXT through day, week, month, picker and back',
+  async (style) => {
+    send.mockResolvedValueOnce(response(token)).mockResolvedValueOnce(response({ items: [event] }))
+    await open()
+    const { show, press, hub } = tools(style)
+    try {
+      expect(show().text.main).toContain('次 10:10　企画会議')
+      press('click')
+      await settle()
+      expect(show().text.main).toContain('日表示')
+      expect(show().text.main).toContain('企画会議')
+      expect(press('scrollDown').text.main).toContain('2027年 1/1')
+      expect(press('scrollUp').text.main).toContain('2026年 12/31')
+      expect(send).toHaveBeenCalledTimes(2)
+      send.mockResolvedValueOnce(response({ items: [{ ...event, summary: '週の予定' }] }))
+      press('click')
+      await vi.waitFor(() => expect(show().text.main).toContain('週の予定'))
+      expect(show().text.dow4).toContain('10:10')
+      expect(show().text.main).toContain('警告')
+      expect(show().layout.boxes).toHaveLength(8)
+      expect(show().layout.boxes.filter((b) => b.kind === 'text' && b.capture)).toHaveLength(1)
+      for (const role of calendarColumns) for (const l of show().text[role]!.split('\n')) expect(fits(l, 70)).toBe(true)
+      const url = new URL(String(send.mock.calls[2]![0]))
+      expect(url.pathname).toBe('/calendar/v3/calendars/primary/events')
+      expect(url.searchParams.get('fields')).toBe(
+        'nextPageToken,items(status,summary,start(date,dateTime),end(date,dateTime))',
+      )
+      expect(agenda.context()).toBe('企画会議\n非表示の説明\n参加者例')
+      send.mockResolvedValueOnce(response({ items: [event] }))
+      press('click')
+      await vi.waitFor(() => expect(show().text.dow4).toContain('●31・'))
+      expect(show().text.dow4!.split('\n')).toHaveLength(7)
+      expect(press('longPress').text.main).toContain('表示を選択')
+      expect(press('scrollDown').text.main).toContain('● 日表示')
+      expect(press('click').text.main).toContain('日表示')
+      expect(press('doubleClick').text.main).toContain('次 10:10')
+    } finally {
+      hub.leave()
+    }
+  },
+)
+it('§98 reopens the stored view at today and erases it with the other data', async () => {
+  send.mockResolvedValueOnce(response(token)).mockResolvedValueOnce(response({ items: [event] }))
+  await open()
+  const { show, press, hub } = tools()
+  try {
+    show()
+    press('click')
+    await settle()
+    press('scrollDown')
+    press('click')
+    press('doubleClick')
+    await settle()
+    expect(await h.db.lensPreferences.toArray()).toEqual([{ id: 'calendar', view: 'week' }])
+    press('click')
+    await settle()
+    expect(show().text.main).toContain('12/31(木)　週表示')
+    press('doubleClick')
+    await h.env.deleteAll()
+    expect(await h.db.lensPreferences.count()).toBe(0)
+  } finally {
+    hub.leave()
+  }
+})
+it.each(['close', 'disconnect', 'refresh', 'hide'])('§98 cancels an obsolete lens period on %s', async (reason) => {
+  send.mockResolvedValueOnce(response(token)).mockResolvedValueOnce(response({ items: [event] }))
+  await open()
+  let finish!: (v: Response) => void
+  send.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve
+    }),
+  )
+  const period = calendarRange('month', shiftDay(base, 0))
+  expect(agenda.lens(...period).phase).toBe('loading')
+  await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(3))
+  const signal = send.mock.calls[2]![1]!.signal!
+  if (reason === 'close') agenda.closeLens()
+  if (reason === 'disconnect')
+    void calendarClient(h.env.store)
+      .disconnect()
+      .catch(() => {})
+  if (reason === 'refresh') {
+    send.mockResolvedValueOnce(response({ items: [event] }))
+    await agenda.refresh()
+  }
+  if (reason === 'hide') window.dispatchEvent(new Event('pagehide'))
+  expect(signal.aborted).toBe(true)
+  finish(response({ items: [{ ...event, summary: '古い月' }] }))
+  await settle()
+  expect(agenda.context()).toBe(reason === 'close' || reason === 'refresh' ? '企画会議\n非表示の説明\n参加者例' : '')
+})
+it('§98 excludes all-day and adjacent events from the hourly strip', async () => {
+  send.mockResolvedValueOnce(response(token)).mockResolvedValueOnce(response({ items: [event] }))
+  await open()
+  const e = agenda.snapshot().events[0]!
+  const start = shiftDay(base, 0)
+  const strip = hours(start, [
+    e,
+    { ...e, allDay: true, start, end: shiftDay(start, 1) },
+    { ...e, start: base - 3600000, end: base },
+  ])
+  expect(strip.replace(/[0-9]/g, '')).toBe('□'.repeat(9) + '■■' + '□'.repeat(13))
+  expect(fits(strip, 564)).toBe(true)
+  expect(agenda.lens(start, shiftDay(start, 15)).phase).toBe('ready')
+  expect(agenda.lens(start, shiftDay(start, 16)).phase).toBe('loading')
+  agenda.closeLens()
+})
+it('§98 shows a manual retry after a failed extra read and keeps the phone usable', async () => {
+  send
+    .mockResolvedValueOnce(response(token))
+    .mockResolvedValueOnce(response({ items: [event] }))
+    .mockResolvedValueOnce(new Response(null, { status: 403 }))
+  await open()
+  const { show, press, hub } = tools()
+  try {
+    show()
+    press('click')
+    await settle()
+    press('click')
+    await vi.waitFor(() => expect(show().text.main).toContain('認証を確認'))
+    expect(agenda.context()).toContain('企画会議')
+    expect(send).toHaveBeenCalledTimes(3)
+    send.mockResolvedValueOnce(response({ items: [] }))
+    press('click')
+    await vi.waitFor(() => expect(show().text.main).toContain('予定なし'))
+    expect(send).toHaveBeenCalledTimes(4)
+  } finally {
+    hub.leave()
+  }
+})
+it.each([1, 2])('§98 indicates future dates on the hub and filters links in titles on day %s', async (offset) => {
+  const at = shiftDay(base, offset)
+  send.mockResolvedValueOnce(response(token)).mockResolvedValueOnce(
+    response({
+      items: [
+        {
+          summary: '合成 https://example.invalid',
+          start: { dateTime: new Date(at).toISOString() },
+          end: { dateTime: new Date(at + 60000).toISOString() },
+        },
+      ],
+    }),
+  )
+  await open()
+  const { show, hub } = tools()
+  try {
+    expect(show().text.main).toContain(offset === 1 ? '明日' : '1/2(土)')
+    expect(show().text.main).not.toContain('example')
+  } finally {
+    hub.leave()
+  }
+})
+it.each(['ht\u200btps', 'ht**tp**s'])('§98 strips a URL after rendering %s', async (scheme) => {
+  send
+    .mockResolvedValueOnce(response(token))
+    .mockResolvedValueOnce(response({ items: [{ ...event, summary: '予定 ' + scheme + '://example.invalid' }] }))
+  await open()
+  const { show, hub } = tools()
+  try {
+    expect(show().text.main).not.toContain('example.invalid')
+  } finally {
+    hub.leave()
+  }
+})
+it('§98 realigns the selected day on a zone change', async () => {
+  const previous = process.env.TZ
+  process.env.TZ = 'UTC'
+  send.mockResolvedValueOnce(response(token)).mockResolvedValueOnce(response({ items: [event] }))
+  await open()
+  const { show, press, hub } = tools()
+  try {
+    show()
+    press('click')
+    await settle()
+    expect(show().text.main).toContain('日表示')
+    process.env.TZ = 'Asia/Tokyo'
+    const at = +new Date(2026, 11, 31, 8)
+    send.mockResolvedValueOnce(
+      response({
+        items: [
+          {
+            summary: '朝の予定',
+            start: { dateTime: new Date(at).toISOString() },
+            end: { dateTime: new Date(at + 60000).toISOString() },
+          },
+        ],
+      }),
+    )
+    wake()
+    await settle(16)
+    expect(agenda.snapshot().phase).toBe('ready')
+    expect(show().text.main).toContain('朝の予定')
+    expect(show().text.main).not.toContain('時差変更')
+  } finally {
+    hub.leave()
+    if (previous === undefined) delete process.env.TZ
+    else process.env.TZ = previous
+  }
+})
+it.each(['get', 'put'] as const)('§98 keeps preference %s errors visible beside priority status', async (method) => {
+  send.mockResolvedValueOnce(response(token)).mockResolvedValueOnce(response({ items: [event] }))
+  await open()
+  const { show, press, hub } = tools()
+  try {
+    if (method === 'get') vi.spyOn(h.db.lensPreferences, 'get').mockRejectedValueOnce(new Error())
+    else vi.spyOn(h.db.lensPreferences, 'put').mockRejectedValueOnce(new Error())
+    show()
+    press('click')
+    await settle()
+    if (method === 'put') {
+      press('click')
+      await settle()
+    }
+    expect(show().text.status).toBe('警告')
+    expect(show().text.main).toContain(method === 'get' ? '表示設定を読めません' : '表示設定を保存できません')
+  } finally {
+    hub.leave()
+  }
+})

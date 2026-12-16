@@ -185,10 +185,12 @@ export class GlassesRenderer {
       return false
     // Native list labels are part of the layout key and arrive with the page.
     if (screen === 'menu') return true
-    const delivered = (role: 'footer' | 'main' | 'status' | 'cue') =>
+    const delivered = (role: TextRole) =>
       this.text
         .get(role)
         ?.isDelivered(role, clampContent(frame.text[role] ?? '', LIMITS.upgradeChars, KEEP[role]), stableMs) === true
+    if (screen === 'start' && frame.text.dow0 !== undefined)
+      return frame.layout.boxes.every((b) => b.kind !== 'text' || delivered(b.role))
     if (screen === 'session') return delivered('cue')
     return (
       delivered('main') &&

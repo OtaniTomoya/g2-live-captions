@@ -123,6 +123,7 @@ export async function readPrimary(
   caller: AbortSignal,
   valid: () => boolean = () => true,
   sensitive: Sensitive = () => false,
+  purpose: 'agenda' | 'lens' = 'agenda',
 ): Promise<readonly CalendarEvent[]> {
   const signal = AbortSignal.any([caller, AbortSignal.timeout(10000)])
   const wall = Date.now()
@@ -141,7 +142,8 @@ export async function readPrimary(
     )
       throw new Error()
     const params = new URLSearchParams({
-      fields,
+      fields:
+        purpose === 'lens' ? 'nextPageToken,items(status,summary,start(date,dateTime),end(date,dateTime))' : fields,
       singleEvents: 'true',
       orderBy: 'startTime',
       maxResults: '250',
@@ -172,7 +174,10 @@ export async function readPrimary(
       check()
       for (const item of data.items) {
         if (item.status === 'cancelled') continue
-        const entry = project(item, (value) => containsAccess(value, token) || sensitive(value))
+        const entry = project(
+          purpose === 'lens' ? { start: item.start, end: item.end, summary: item.summary, attendees: [] } : item,
+          (value) => containsAccess(value, token) || sensitive(value),
+        )
         if (entry.start < to && entry.end > from) events.push(entry)
       }
       if (!data.nextPageToken) {

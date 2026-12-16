@@ -109,6 +109,7 @@ export const READER = {
 } as const
 
 export const toolLabels: Record<HubTool, string> = {
+  calendar: '予定',
   record: '会話を選ぶ',
   captions: '字幕のみ',
   reader: '保存した会話',
