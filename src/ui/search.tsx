@@ -54,6 +54,8 @@ export function SearchPage() {
   async function save() {
     if (writing.current || !valid || !dirty) return
     stop()
+    pending.current = null
+    test(false)
     writing.current = true
     saveBusy(true)
     say('')
@@ -77,15 +79,11 @@ export function SearchPage() {
     }
   }
   async function check(service: SearchService) {
-    if (
-      pending.current ||
-      writing.current ||
-      dirty ||
-      !store.active() ||
-      saved !== store.get().settings.search ||
-      nav.current() !== 'settings'
-    )
+    if (pending.current || writing.current || dirty || !store.active() || nav.current() !== 'settings') return
+    if (saved !== store.get().settings.search) {
+      say('検索設定が変更されました。画面を開き直してください。')
       return
+    }
     const job = new AbortController()
     pending.current = job
     const exit = controller.historySignal
@@ -98,7 +96,7 @@ export function SearchPage() {
     say(searchNames[service] + ' に接続しています…')
     try {
       const result = await searchOnce({ db: store.db, signal, current }, service, testQuery)
-      if (mounted.current && !writing.current)
+      if (mounted.current && pending.current === job)
         say(
           signal.aborted
             ? searchMessages.cancelled
@@ -107,11 +105,13 @@ export function SearchPage() {
               : searchMessages[result.reason],
         )
     } catch {
-      if (mounted.current) say(searchMessages.network)
+      if (mounted.current && pending.current === job) say(searchMessages.network)
     } finally {
       off()
-      pending.current = null
-      if (mounted.current) test(false)
+      if (pending.current === job) {
+        pending.current = null
+        if (mounted.current) test(false)
+      }
     }
   }
   if (controller.demo)

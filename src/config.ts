@@ -253,28 +253,27 @@ export const liveLanguages = {
 } as const
 const service = z.enum(['tavily', 'searxng'])
 export type SearchService = z.infer<typeof service>
-export const searchSchema = z
-  .object({
-    enabled: z.boolean(),
-    primary: service,
-    backup: z.boolean(),
-    daily: z.number().int().min(1).max(1000),
-    tavily: endpointSchema.refine(
-      (e) =>
-        e.baseUrl === TAVILY &&
-        (e.apiKey === '' ? e.keyOrigin === '' : credentialFor(e) !== null && /^[!-~]+$/.test(e.apiKey)),
-    ),
-    searxng: z
-      .string()
-      .max(2048)
-      .refine((s) => !s || allowedSearx(s)),
-  })
-  .refine(
-    (s) =>
-      !s.enabled ||
-      (((s.primary === 'searxng' && !s.backup) || !!s.tavily.apiKey) &&
-        ((s.primary === 'tavily' && !s.backup) || !!s.searxng)),
-  )
+const searchFields = z.object({
+  enabled: z.boolean(),
+  primary: service,
+  backup: z.boolean(),
+  daily: z.number().int().min(1).max(1000),
+  tavily: endpointSchema.refine(
+    (e) =>
+      e.baseUrl === TAVILY &&
+      (e.apiKey === '' ? e.keyOrigin === '' : credentialFor(e) !== null && /^[!-~]+$/.test(e.apiKey)),
+  ),
+  searxng: z
+    .string()
+    .max(2048)
+    .refine((s) => !s || allowedSearx(s)),
+})
+export const searchSchema = searchFields.refine(
+  (s) =>
+    !s.enabled ||
+    (((s.primary === 'searxng' && !s.backup) || !!s.tavily.apiKey) &&
+      ((s.primary === 'tavily' && !s.backup) || !!s.searxng)),
+)
 export type SearchConfig = z.infer<typeof searchSchema>
 const noSearch: SearchConfig = {
   enabled: false,
@@ -329,7 +328,19 @@ const D = DEFAULT_SETTINGS
  * Each field falls back independently. Storage and document errors are handled by loadSettings.
  */
 export const SettingsSchema = z.object({
-  search: searchSchema.catch(() => structuredClone(noSearch)),
+  search: searchSchema.catch(({ input }) => {
+    // A private origin can disappear on upgrade. Revoke consent, retain independent valid entries.
+    const recovered = searchFields.shape
+    const fields = z
+      .object({
+        tavily: recovered.tavily.catch(noSearch.tavily),
+        searxng: recovered.searxng.catch(''),
+        daily: recovered.daily.catch(noSearch.daily),
+        primary: recovered.primary.catch(noSearch.primary),
+      })
+      .safeParse(input)
+    return structuredClone({ ...noSearch, ...(fields.success ? fields.data : {}) })
+  }),
   hub: hubSchema.catch(D.hub),
   rates: z
     .array(RateSchema.nullable().catch(null))

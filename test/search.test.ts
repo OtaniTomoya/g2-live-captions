@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { applyEndpointEdit, parseSettings, redact, searchSchema, withoutKeys } from '../src/config'
-import { AppDB, localDay, takeDailyCall } from '../src/db'
+import { applyEndpointEdit, parseSettings, redact, saveSettings, searchSchema, withoutKeys } from '../src/config'
+import { AppDB, localDay, type Receipt, takeDailyCall } from '../src/db'
 import { allowedSearx, isAllowedOrigin, SEARXNG_ORIGINS, TAVILY } from '../src/providers'
 import { searchOnce } from '../src/search'
 
@@ -183,4 +183,45 @@ it('blocks on corrupt counts, pending deletion or failed storage', async () => {
   })
   expect(await run()).toMatchObject({ reason: 'usage' })
   expect(send).not.toHaveBeenCalled()
+})
+it('disables search without losing valid credentials on a change of private build', async () => {
+  const before = parseSettings('')
+  before.search = { ...context().settings, searxng: host, backup: true }
+  let raw = JSON.stringify(before)
+  const s = parseSettings(raw)
+  expect(s.search.enabled).toBe(false)
+  await saveSettings(
+    {
+      get: async () => raw,
+      set: async (_, value) => {
+        raw = value
+        return true
+      },
+    },
+    { ...s, onboarded: true },
+  )
+  expect(parseSettings(raw).search.tavily.apiKey).toBe(sample)
+  approved.add(host)
+  try {
+    before.search.tavily.keyOrigin = host
+    expect(parseSettings(JSON.stringify(before)).search).toMatchObject({
+      enabled: false,
+      searxng: host,
+      tavily: { apiKey: '' },
+    })
+  } finally {
+    approved.delete(host)
+  }
+})
+it('retains search calls through interleaved AI reservations and delayed settlement', async () => {
+  const { run } = context()
+  const receipts: Receipt[] = [{}, {}]
+  await Promise.all(receipts.map((receipt) => takeDailyCall(db, Date.now, () => 10, undefined, { receipt })))
+  await Promise.all([run(), run(), ...receipts.reverse().map((r) => r.settle!(1))])
+  expect(await db.usage.get(localDay(Date.now()))).toMatchObject({
+    llmCalls: 2,
+    searchCalls: 2,
+    costUsd: 2,
+    estimate: { priced: 2, subtotal: 2 },
+  })
 })
