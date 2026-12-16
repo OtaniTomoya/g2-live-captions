@@ -93,7 +93,7 @@ export class ScriptReader {
       this.timeout = setTimeout(this.exit, 3000)
       return
     }
-    this.timeout = setTimeout(this.exit, 15000)
+    this.timeout = setTimeout(this.exit, 12000)
     this.delivery = setInterval(() => {
       if (this.disposed || !this.delivered()) return
       clearInterval(this.delivery)
