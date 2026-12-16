@@ -90,6 +90,7 @@ export async function phoneChat(
       signal,
     )
     check()
+    const receivedAt = now()
     if (!raw.trim() || raw.length > 16000 || containsCredential(raw, settings)) return { message }
     const answer = codeAnswer(raw, settings)
     if (!answer.text.trim() && !answer.code) return { message: answer.notice ?? message }
@@ -98,7 +99,7 @@ export async function phoneChat(
     const turn = { question, answer }
     if (generation === undefined) return { turn }
     try {
-      await abortable(saveChat(db, turn, now(), generation, check), signal)
+      await saveChat(db, turn, receivedAt, generation, check, signal)
       check()
       return { turn, storage: '履歴に保存しました。' }
     } catch {

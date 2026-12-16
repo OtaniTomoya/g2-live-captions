@@ -1452,3 +1452,22 @@ describe('§68 chat history', () => {
     expect(await db.chats.count()).toBe(0)
   })
 })
+
+it('§68 aborts a pending insert even after the final validation', async () => {
+  const signal = new AbortController()
+  let count = 0
+  await expect(
+    saveChat(
+      db,
+      { question: '質問', answer: { text: '例' } },
+      1,
+      '',
+      () => {
+        if (++count === 3) signal.abort()
+      },
+      signal.signal,
+    ),
+  ).rejects.toThrow()
+  expect(count).toBe(3)
+  expect(await db.chats.count()).toBe(0)
+})

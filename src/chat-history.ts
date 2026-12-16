@@ -16,20 +16,38 @@ const stored = z.object({
 export type SavedChat = z.infer<typeof stored>
 export const lifetimeMs = 48 * 3600000
 
-export function saveChat(db: AppDB, turn: Turn, at: number, generation: string, check: () => void) {
-  return db.transaction('rw', db.chats, db.noteEpoch, db.deletion, async () => {
-    check()
-    if ((await db.deletion.count()) || generation !== (await epoch(db))) throw new Error()
-    check()
-    const { text, code, notice } = turn.answer
-    await db.chats.add({
-      id: crypto.randomUUID(),
-      at,
-      question: turn.question,
-      answer: { text, ...(code && { code }), ...(!code && notice && { notice }) },
+export function saveChat(
+  db: AppDB,
+  turn: Turn,
+  at: number,
+  generation: string,
+  check: () => void,
+  signal?: AbortSignal,
+) {
+  let pending: IDBTransaction | undefined
+  const abort = () => {
+    // Once the native commit has started it may already be irreversible.
+    try {
+      pending?.abort()
+    } catch {}
+  }
+  return db
+    .transaction('rw', db.chats, db.noteEpoch, db.deletion, async (tx) => {
+      pending = tx.idbtrans
+      signal?.addEventListener('abort', abort, { once: true })
+      check()
+      if ((await db.deletion.count()) || generation !== (await epoch(db))) throw new Error()
+      check()
+      const { text, code, notice } = turn.answer
+      await db.chats.add({
+        id: crypto.randomUUID(),
+        at,
+        question: turn.question,
+        answer: { text, ...(code && { code }), ...(!code && notice && { notice }) },
+      })
+      check()
     })
-    check()
-  })
+    .finally(() => signal?.removeEventListener('abort', abort))
 }
 
 export function purgeChats(db: AppDB, now: number) {
