@@ -108,9 +108,10 @@ export function captionLines(src: CaptionSource, q: QuietState, o: CaptionOption
     const seg = src.segments[i] as CaptionSegment
     if (!visible(seg)) continue
     const lines = segmentLines(seg, o.width)
-    if (seg.translated && lines.length > o.maxLines) {
-      lines.length = o.maxLines
-      lines[o.maxLines - 1] = ellipsize(lines[o.maxLines - 1] ?? '', o.width)
+    const remaining = o.maxLines - count
+    if (seg.translated && lines.length > remaining) {
+      lines.length = remaining
+      lines[remaining - 1] = ellipsize(lines[remaining - 1] ?? '', o.width)
     }
     blocks.unshift(lines)
     count += lines.length

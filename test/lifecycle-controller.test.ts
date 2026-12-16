@@ -6672,9 +6672,14 @@ describe('regular live translation §39', () => {
     speak(env, 'New.')
     await settle()
     expect(shown(env)).toContain('おはよう')
-    speak(env, 'Old.', 'en', 'other', T0)
+    env.stt().emit({ type: 'partial', speaker: 'other', startMs: T0, endMs: T0, text: 'Old partial' })
+    await settle()
+    expect(shown(env)).not.toContain('Old')
+    speak(env, 'Old. Second. Third.', 'en', 'other', T0)
     await settle()
     expect(shown(env)).toContain('おはよう')
+    expect(shown(env)).not.toContain('Old.')
+    expect(env.live()?.translations?.some((x) => x.source === 'Old. Second. Third.')).toBe(true)
     expect(env.transport.calls).toHaveLength(1)
   })
   it.each([false, true])('keeps a translated turn above the next visible words; hide self %s', async (hide) => {
@@ -6761,6 +6766,15 @@ describe('regular live translation §39', () => {
     env.fb.gesture(OsEventTypeList.LONG_PRESS_EVENT)
     await settle()
     expect(JSON.stringify(rebuild.mock.calls.at(-1)?.[0].listObject).includes('翻訳を隠す')).toBe(enabled)
+  })
+  it('uses the remaining line for the opening of a delayed translation', async () => {
+    const env = conversation()
+    await startPhone(env)
+    env.transport.fallback = '冒頭。二行目。三行目。四行目。'
+    speak(env, 'Long.')
+    speak(env, '次の発言。続き。', 'ja')
+    await settle()
+    expect(shown(env)).toBe('冒頭。…\n次の発言。\n続き。')
   })
   it.each(['disabled', 'support', 'captions'])('no translation for %s', async (reason) => {
     const env = conversation()

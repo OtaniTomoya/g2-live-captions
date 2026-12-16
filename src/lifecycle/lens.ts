@@ -232,7 +232,18 @@ export class LensDriver {
 
   // ---- transcript ---------------------------------------------------------------------
 
+  private staleTranslation(startMs: number) {
+    const t = this.d.translation?.()
+    return (
+      t?.active &&
+      startMs <
+        Math.max(this.captions.all().at(-1)?.startMs ?? -Infinity, this.captions.partial?.startMs ?? -Infinity) &&
+      t.engine.skipReason(startMs, this.d.now()) !== null
+    )
+  }
+
   partial(text: string, speaker: Speaker, startMs: number): void {
+    if (text && this.staleTranslation(startMs)) return
     const now = this.d.now()
     this.captions.setPartial(text, speaker, startMs, now)
     if (text.trim() !== '') this.lastSpeechAt = now
@@ -240,6 +251,10 @@ export class LensDriver {
   }
 
   final(text: string, speaker: Speaker, startMs: number, endMs: number) {
+    if (this.staleTranslation(startMs)) {
+      if (this.captions.partial && this.captions.partial.startMs <= startMs) this.partial('', speaker, startMs)
+      return []
+    }
     const previous = this.captions.lastId
     const now = this.d.now()
     if (this.captions.addFinal(text, speaker, startMs, endMs, now)) this.lastSpeechAt = now
