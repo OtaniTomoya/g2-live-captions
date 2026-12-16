@@ -507,7 +507,11 @@ function PersonPage({ anchor, open }: { anchor: Member } & Open) {
 
 function speechLabel(s: SessionRow, row: SegmentRow) {
   return (
-    '発言　' + date(row.at) + '　' + (participantLabel(s.participants, row.participantId) ?? SPEAKER_LABEL[row.speaker])
+    '発言　' +
+    date(row.at) +
+    '　' +
+    (participantLabel(s.participants, row.participantId) ??
+      (row.speaker === 'unknown' ? '話者不明' : SPEAKER_LABEL[row.speaker]))
   )
 }
 export function SpeechMarks({

@@ -596,3 +596,23 @@ it('pages through retained speech and removes marked speech on expiry', async ()
   await vi.waitFor(() => expect(top().textContent).toContain('アイデア（0）'))
   expect(await db.segments.get(first)).toBeUndefined()
 })
+
+it('never attributes unknown speech to the other party and follows assignment and removal', async () => {
+  const { h, db, id } = await fixture()
+  const row = await db.segments.where('sessionId').equals('b').last()
+  const key = row!.id!
+  const s = (await db.sessions.get('b'))!
+  await toggleMark(db, s, key, 'アイデア', () => true)
+  h.env.nav.selectTab('sessions')
+  await settle()
+  await click($('[data-testid=people-open]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('アイデア（1）'))
+  await ion($('[data-testid=memory-tabs]'), 'ionChange', { value: 'アイデア' })
+  expect($('[data-testid=memory-row]').textContent).toContain('話者不明')
+  await saveTranscript(db, 'b', 0, [{ id, name: '担当者' }], [{ id: key, participantId: id }], () => true)
+  await vi.waitFor(() => expect($('[data-testid=memory-row]').textContent).toContain('担当者'))
+  await click($('[data-testid=memory-row]'))
+  await vi.waitFor(() => expect($('[data-testid=mark-row]').textContent).toContain('担当者'))
+  await saveTranscript(db, 'b', 1, [], [], () => true)
+  await vi.waitFor(() => expect($('[data-testid=mark-row]').textContent).toContain('話者不明'))
+})

@@ -419,10 +419,11 @@ type Detail = {
 }
 type Read = { latest: Detail | null; document: Detail | null }
 function sameDocument(a: Detail, b: Detail) {
-  // Only task fields and action status/revision can change without invalidating the file.
+  // Classification is local metadata and has no effect on document contents.
+  const documentSession = (s: SessionRow) => JSON.stringify({ ...s, marks: undefined })
   return (
     a.recap?.generation === b.recap?.generation &&
-    JSON.stringify(a.session) === JSON.stringify(b.session) &&
+    documentSession(a.session) === documentSession(b.session) &&
     a.segments.length === b.segments.length &&
     a.segments.every((v, i) => JSON.stringify(v) === JSON.stringify(b.segments[i])) &&
     a.cues.length === b.cues.length &&
