@@ -114,7 +114,7 @@ it('excludes cells with explicit blank number formats', async () => {
         '</Relationships>',
         `<Relationship Id="rId3" Type="${rel}/styles" Target="styles.xml"/></Relationships>`,
       ),
-      'xl/styles.xml': `<styleSheet xmlns="${ns}"><numFmts><numFmt numFmtId="164" formatCode=";;;"/></numFmts><cellXfs><xf numFmtId="0"/><xf numFmtId="164"/></cellXfs></styleSheet>`,
+      'xl/styles.xml': `<styleSheet xmlns="${ns}"><numFmts><numFmt numFmtId="164" formatCode=";;;"/></numFmts><cellXfs><xf numFmtId="0"/><xf numFmtId="0164"/></cellXfs></styleSheet>`,
       [first]: files[first].replace('r="A3"', 'r="A3" s="1"'),
     }),
   )
@@ -124,13 +124,40 @@ it('excludes cells with explicit blank number formats', async () => {
 it('rejects oversized UTF-8 output, XML declarations with entities and books without visible cells', async () => {
   const xml = files[first]
   for (const sheet of [
-    xml
-      .replace('<v>0.15</v>', '<v>123</v>')
-      .replace('<c r="A3">', '<c r="A3" t="d">')
-      .replace('123</v>', '文'.repeat(360000) + '</v>'),
+    xml.replace('<c r="A3"><v>0.15</v>', '<c r="A3" t="inlineStr"><is><t>' + '文'.repeat(360000) + '</t></is>'),
     '<!DOCTYPE worksheet>' + xml,
     `<worksheet xmlns="${ns}"><sheetData/></worksheet>`,
   ]) {
     await expect(excelText(workbook({ [first]: sheet }))).rejects.toThrow()
   }
+})
+it.each(['defaultRowHeight="0"', 'zeroHeight="1"', 'defaultColWidth="0"'])(
+  'honors %s and explicit dimensions',
+  async (prop) => {
+    const col = prop.includes('Col')
+    const sheet = files[first]
+      .replace('<cols>', `<sheetFormatPr ${prop}/><cols>`)
+      .replace('</cols>', col ? '<col min="3" max="3" width="9"/></cols>' : '</cols>')
+      .replace('<row r="3">', '<row r="3" ht="12" hidden="0">')
+    const result = await excelText(workbook({ [first]: sheet }))
+    expect(result).not.toContain('9007199254740993')
+    expect(result).toContain(col ? 'C1' : 'A3')
+  },
+)
+it('rejects inconsistent formula ranges, wrong workbook targets and invalid ISO dates', async () => {
+  const root = '_rels/.rels'
+  for (const part of [
+    { [first]: files[first].replace('<f>', '<f t="array" ref="D1:D3">') },
+    { [root]: files[root].replace('xl/workbook.xml', 'xl/other.xml') },
+    { [first]: files[first].replace('<c r="A3"><v>0.15', '<c r="A3" t="d"><v>2026-02-30') },
+  ])
+    await expect(excelText(workbook(part))).rejects.toThrow()
+})
+it('decodes OOXML strings exactly once and retains ISO dates', async () => {
+  const sheet = files[first]
+    .replace('<c r="A1"><v>9007199254740993.05</v>', '<c r="A1" t="inlineStr"><is><t>_x005F_x0041__x0042_</t></is>')
+    .replace('<c r="A3"><v>0.15', '<c r="A3" t="d"><v>2026-02-28')
+  const result = await excelText(workbook({ [first]: sheet }))
+  expect(result).toContain('_x0041_B')
+  expect(result).toContain('2026-02-28')
 })

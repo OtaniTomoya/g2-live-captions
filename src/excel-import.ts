@@ -1,4 +1,5 @@
 import type { QualifiedTag } from 'sax'
+import { z } from 'zod'
 import { fileLimit, hasVisibleText, textProblem } from './file-text'
 import { invalid, parseOffice, withOffice } from './office'
 
@@ -28,9 +29,29 @@ function point(ref: string) {
   if (col > 16384) invalid()
   return { col, row: index(match[2]) }
 }
-function hidden(t: QualifiedTag, size: string) {
-  const flag = attr(t, 'hidden', '0')
-  const value = attr(t, size, '1')
+const iso = z.union([z.iso.date(), z.iso.datetime({ local: true, offset: true }), z.iso.time()])
+function decoded(text: string) {
+  return text.replace(/_x([0-9a-fA-F]{4})_/g, (_, hex) => String.fromCharCode(Number.parseInt(hex, 16)))
+}
+function checkRoot(xml: string) {
+  let found = false
+  parseOffice(pkg, xml, 'Relationships', (n, t, parent) => {
+    if (n !== 'Relationship' || !attr(t, 'Type').endsWith('/officeDocument')) return
+    if (
+      found ||
+      parent !== 'Relationships' ||
+      !rel.has(attr(t, 'Type').slice(0, -'/officeDocument'.length)) ||
+      attr(t, 'TargetMode', 'Internal') !== 'Internal' ||
+      !/^\/?xl\/workbook\.xml$/.test(attr(t, 'Target'))
+    )
+      invalid()
+    found = true
+  })
+  if (!found) invalid()
+}
+function hidden(t: QualifiedTag, size: string, defaultSize = '1', defaultHidden = '0') {
+  const flag = attr(t, 'hidden', defaultHidden)
+  const value = attr(t, size, defaultSize)
   if (!['1', '0', 'true', 'false'].includes(flag) || !Number.isFinite(Number(value))) invalid()
   return flag === '1' || flag === 'true' || Number(value) <= 0
 }
@@ -67,7 +88,7 @@ function sheets(xml: string, parts: Map<string, string>) {
     const matches = Object.values(t.attributes).filter((a) => a.local === 'id' && rel.has(a.uri))
     const id = matches[0]?.value ?? '',
       path = parts.get(id),
-      name = attr(t, 'name'),
+      name = decoded(attr(t, 'name')),
       state = attr(t, 'state', 'visible')
     if (
       parent !== 'sheets' ||
@@ -100,7 +121,7 @@ function strings(xml: string) {
     },
     (n) => {
       if (n === 'si') {
-        result.push(value)
+        result.push(decoded(value))
         value = ''
       }
     },
@@ -111,15 +132,15 @@ function strings(xml: string) {
   return result
 }
 function styles(xml: string) {
-  const formats = new Map<string, string>(),
-    ids: string[] = []
+  const formats = new Map<number, string>(),
+    ids: number[] = []
   parseOffice(ns, xml, 'styleSheet', (name, t, parent) => {
     if (name === 'numFmt' && parent === 'numFmts') {
-      const id = attr(t, 'numFmtId')
-      if (!id || formats.has(id)) invalid()
+      const id = index(attr(t, 'numFmtId'), 4294967295)
+      if (formats.has(id)) invalid()
       formats.set(id, attr(t, 'formatCode'))
     }
-    if (name === 'xf' && parent === 'cellXfs') ids.push(attr(t, 'numFmtId', '0'))
+    if (name === 'xf' && parent === 'cellXfs') ids.push(index(attr(t, 'numFmtId', '0'), 4294967295))
   })
   return ids.map((id) => formats.get(id) === ';;;')
 }
@@ -146,12 +167,13 @@ function record(c: Cell, shared: string[]) {
     case 'e':
       return 'エラー'
     case 'd':
+      if (!iso.safeParse(v).success) invalid()
       return '日付\t' + JSON.stringify(v)
     case 'str':
       return '数式'
     case 's':
     case 'inlineStr': {
-      const text = c.type === 's' ? (shared[index(v)] ?? invalid()) : v
+      const text = c.type === 's' ? (shared[index(v)] ?? invalid()) : decoded(v)
       return hasVisibleText(text) ? '文字\t' + JSON.stringify(text) : ''
     }
     default:
@@ -170,6 +192,10 @@ function worksheet(
     lastCol = 0,
     omit = false,
     cell: Cell | undefined
+  let width = '1',
+    height = '1',
+    zero = '0',
+    defaults = false
   const excluded = new Uint8Array(16385)
   const cells: Cell[] = []
   const ranges: { start: ReturnType<typeof point>; end: ReturnType<typeof point> }[] = []
@@ -178,20 +204,28 @@ function worksheet(
     xml,
     'worksheet',
     (n, t, parent, grand) => {
-      if (n === 'sheetFormatPr' && ['true', '1'].includes(attr(t, 'zeroHeight'))) invalid()
+      if (n === 'sheetFormatPr') {
+        if (defaults || lastCol || row || parent !== 'worksheet') invalid()
+        defaults = true
+        width = attr(t, 'defaultColWidth', '1')
+        height = attr(t, 'defaultRowHeight', '1')
+        zero = attr(t, 'zeroHeight', '0')
+        if (!Number.isFinite(Number(width))) invalid()
+        if (Number(width) <= 0) excluded.fill(1)
+      }
       if (n === 'col') {
         const lo = index(attr(t, 'min'), 16384),
           hi = index(attr(t, 'max'), 16384)
         if (parent !== 'cols' || lo <= lastCol || hi < lo || row) invalid()
         lastCol = hi
-        if (hidden(t, 'width')) excluded.fill(1, lo, hi + 1)
+        excluded.fill(hidden(t, 'width', width) ? 1 : 0, lo, hi + 1)
       }
       if (n === 'row') {
         const next = index(attr(t, 'r'))
         if (parent !== 'sheetData' || grand !== 'worksheet' || next <= row) invalid()
         row = next
         col = 0
-        omit = hidden(t, 'ht')
+        omit = hidden(t, 'ht', height, zero)
       }
       if (n === 'c') {
         const ref = attr(t, 'r'),
@@ -222,7 +256,15 @@ function worksheet(
           if (!parts[0]) invalid()
           const start = point(parts[0]),
             end = point(parts[1] ?? parts[0])
-          if (parts.length > 2 || start.row > end.row || start.col > end.col || ranges.length >= 2048) invalid()
+          if (
+            start.row !== row ||
+            start.col !== col ||
+            parts.length > 2 ||
+            start.row > end.row ||
+            start.col > end.col ||
+            ranges.length >= 2048
+          )
+            invalid()
           ranges.push({ start, end })
         } else if (['array', 'dataTable'].includes(attr(t, 't'))) invalid()
       }
@@ -268,6 +310,7 @@ export function excelText(blob: Blob) {
       }
     })
     if (declared.get('/xl/workbook.xml') !== mime + 'sheet.main+xml') invalid()
+    checkRoot(await read('_rels/.rels', fileLimit))
     const { parts, used } = relationships(await read('xl/_rels/workbook.xml.rels', fileLimit))
     const visible = sheets(await read('xl/workbook.xml', fileLimit), parts)
     for (const path of ['styles.xml', 'sharedstrings.xml']) {
