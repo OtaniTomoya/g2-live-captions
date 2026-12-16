@@ -81,8 +81,8 @@ import {
   type StatusSource,
 } from '../status'
 import { STT_CHECK_MS, SttCheck, sttStatusLine } from '../stt/check'
-import { createDeepgramStt, testSttConnection } from '../stt/deepgram'
 import { SttSession } from '../stt/session'
+import { createStt, testSttConnection } from '../stt/soniox'
 import type { PcmFrame, SttEngine, SttEvent, SttStatus, SttText } from '../stt/types'
 import { type Segment, TranscriptStore, toSegmentRow } from '../transcript/store'
 import { START_ERROR as TRANSLATE_START_ERROR } from '../translate/controller'
@@ -210,10 +210,21 @@ export const MIC_FAILURE = {
   fixClose: 'もう一度お試しください',
 } as const
 
-const defaultSttFactory: SttFactory = (record, emit) => createDeepgramStt(record, emit)
+const defaultSttFactory: SttFactory = (record, emit) => createStt(record, emit)
 
 function sttKey(r: SttRecord | undefined): string {
-  return r ? JSON.stringify([r.id, r.endpoint, r.model, r.languageMode, r.pinnedLanguage]) : ''
+  return r
+    ? JSON.stringify([
+        r.id,
+        r.presetId,
+        r.endpoint,
+        r.model,
+        r.languageMode,
+        r.pinnedLanguage,
+        r.spokenLanguages,
+        r.restrictLanguages,
+      ])
+    : ''
 }
 
 function startUse(mode: Mode, ai: ConversationAI) {

@@ -18,11 +18,17 @@ export function Onboarding({ close }: { close: () => void }) {
   const llm = settings.llmProviders.find((r) => r.presetId === presetId)
   const fresh = useMemo(() => newLlmRecord(presetId, `llm-${presetId}-${Date.now().toString(36)}`), [presetId])
   const llmDraft: LlmRecord = llm ?? fresh
-  const stt = activeStt(settings) ?? settings.sttProviders[0]
-  const freshStt = useMemo(() => newSttRecord(STT_PRESETS[0]?.id ?? '', `stt-${Date.now().toString(36)}`), [])
+  const [speechPreset, setSpeechPreset] = useState(activeStt(settings)?.presetId ?? 'deepgram')
+  const selected = activeStt(settings)
+  const stt =
+    selected?.presetId === speechPreset ? selected : settings.sttProviders.find((r) => r.presetId === speechPreset)
+  const freshStt = useMemo(
+    () => newSttRecord(speechPreset, `stt-${speechPreset}-${Date.now().toString(36)}`),
+    [speechPreset],
+  )
   const sttDraft: SttRecord = stt ?? freshStt
   const llmOk = llm !== undefined && recordChip(llm, 'llm') === '接続済み'
-  const sttOk = stt !== undefined && recordChip(stt, 'stt') === '接続済み'
+  const sttOk = stt !== undefined && stt.id === settings.activeSttId && recordChip(stt, 'stt') === '接続済み'
 
   const finish = async () => {
     try {
@@ -116,7 +122,27 @@ export function Onboarding({ close }: { close: () => void }) {
         ) : null}
         {step === 2 ? (
           <>
-            <Hint>音声認識（Deepgram）のキーを入力して保存します。</Hint>
+            <ion-list inset={true}>
+              <ion-item>
+                <ion-select
+                  label="音声認識サービス"
+                  data-testid="ob-stt"
+                  interface="popover"
+                  value={speechPreset}
+                  onionChange={(e: Event) => setSpeechPreset(evValue(e))}
+                >
+                  {STT_PRESETS.map((p) => (
+                    <ion-select-option key={p.id} value={p.id}>
+                      {p.name}
+                    </ion-select-option>
+                  ))}
+                </ion-select>
+              </ion-item>
+            </ion-list>
+            <Hint>
+              音声認識（{sttDraft.presetId === 'soniox' ? 'Soniox' : 'Deepgram'}
+              ）のキーを入力して保存すると、このサービスを使います。
+            </Hint>
             <ProviderForm key={sttDraft.id} kind="stt" record={sttDraft} existing={stt !== undefined} compact={true} />
             {footer(sttOk)}
           </>

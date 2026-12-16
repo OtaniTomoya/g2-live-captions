@@ -375,6 +375,21 @@ describe('ホーム and Start sheet', () => {
     expect(document.querySelector('[data-modal]')).toBeNull()
   })
 
+  it('can select Soniox on first run without carrying over the Deepgram key', async () => {
+    const h = await harness(configured({ onboarded: false }))
+    await click($('[data-testid="ob-start"]'))
+    await click($('[data-testid="ob-skip"]'))
+    await ion($('[data-testid="ob-stt"]'), 'ionChange', { value: 'soniox' })
+    expect(disabled($('[data-testid="save-provider"]'))).toBe(true)
+    await input($('[data-field="apiKey"]'), 'fixture')
+    await click($('[data-testid="save-provider"]'))
+    const s = h.store.get().settings
+    expect(s.sttProviders.find((r) => r.id === s.activeSttId)).toMatchObject({
+      presetId: 'soniox',
+      endpoint: { apiKey: 'fixture' },
+    })
+    expect(disabled($('[data-testid="ob-next"]'))).toBe(false)
+  })
   it('onboarding STT step with no STT records offers an unsaved draft and stays skippable (§11)', async () => {
     const h = await harness(configured({ onboarded: false, sttProviders: [], activeSttId: null }))
     await click($('[data-testid="ob-start"]'))

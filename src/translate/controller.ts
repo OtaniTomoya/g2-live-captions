@@ -25,8 +25,9 @@ import { testLlmConnection } from '../llm/check'
 import { createLlmTransport, LlmError, type LlmTransport } from '../llm/client'
 import { pickStatus, report, type Severity, STATUS_TEXT, type StatusBoard } from '../status'
 import { sttStatusLine } from '../stt/check'
-import { createDeepgramStt, type SttTuning, testSttConnection } from '../stt/deepgram'
+import type { SttTuning } from '../stt/deepgram'
 import { SttSession } from '../stt/session'
+import { createStt, testSttConnection } from '../stt/soniox'
 import type { SttEngine, SttEvent, SttStatus } from '../stt/types'
 import type { AppController, ControllerState, StartOptions, TestResult, UiCueState } from '../ui/controller'
 import { type Pair, sameTarget, TranslationEngine } from './engine'
@@ -102,15 +103,17 @@ export const START_ERROR = {
   notInBuild: 'この版では翻訳だけが使えます',
 } as const
 
-const defaultSttFactory: SttFactory = (record, emit, tuning) => createDeepgramStt(record, emit, undefined, tuning)
+const defaultSttFactory: SttFactory = (record, emit, tuning) => createStt(record, emit, tuning)
 
 /** STT record used by translation: forced language=multi (SPEC §16.1). */
 export function translationSttRecord(r: SttRecord): SttRecord {
-  return { ...r, languageMode: 'multi' }
+  return r.presetId === 'soniox'
+    ? { ...r, languageMode: 'multi', spokenLanguages: [...TRANSLATE_HINTS], restrictLanguages: false }
+    : { ...r, languageMode: 'multi' }
 }
 
 function sttKey(r: SttRecord | undefined): string {
-  return r ? JSON.stringify([r.id, r.endpoint, r.model]) : ''
+  return r ? JSON.stringify([r.id, r.presetId, r.endpoint, r.model]) : ''
 }
 
 export class TranslateController implements AppController {

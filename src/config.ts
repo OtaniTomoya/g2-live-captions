@@ -8,6 +8,9 @@ import {
   type LlmApiStyle,
   NOT_WHITELISTED_MESSAGE,
   type ProviderKind,
+  SONIOX_LANGUAGES,
+  SONIOX_ORIGIN,
+  SONIOX_URL,
   STT_PRESETS,
   type StructuredOutput,
   TAVILY,
@@ -165,6 +168,8 @@ export const SttRecordSchema = z.object({
   languageMode: z.enum(['ja', 'pinned', 'multi']),
   /** BCP-47 code used when languageMode = 'pinned'. */
   pinnedLanguage: z.string().max(16),
+  spokenLanguages: z.array(z.string().max(3)).max(80).optional().catch(undefined),
+  restrictLanguages: z.boolean().optional().catch(undefined),
 })
 export type SttRecord = z.infer<typeof SttRecordSchema>
 
@@ -211,7 +216,8 @@ export function newSttRecord(presetId: string, recordId: string): SttRecord {
     presetId: p.id,
     label: p.name,
     endpoint: { baseUrl: p.baseUrl, apiKey: '', keyOrigin: '' },
-    model: 'nova-3',
+    ...(p.id === 'soniox' ? { spokenLanguages: [], restrictLanguages: false } : {}),
+    model: p.id === 'soniox' ? 'stt-rt-v6' : 'nova-3',
     languageMode: 'ja',
     pinnedLanguage: 'en',
   }
@@ -441,6 +447,19 @@ export function validateLlmRecord(r: LlmRecord, prefix = 'llm'): ValidationIssue
 /** Pure. Problems in one STT record. */
 export function validateSttRecord(r: SttRecord, prefix = 'stt'): ValidationIssue[] {
   const out = endpointIssues(r.endpoint, 'stt', true, prefix)
+  if (r.presetId === 'soniox') {
+    if (r.endpoint.baseUrl !== SONIOX_URL)
+      out.push({ field: prefix + '.baseUrl', message: 'Soniox の接続先を確認してください' })
+    if (r.languageMode === 'pinned' && !SONIOX_LANGUAGES.includes(r.pinnedLanguage))
+      out.push({ field: prefix + '.pinnedLanguage', message: '対応する言語を選んでください' })
+    if (
+      r.languageMode === 'multi' &&
+      ((r.restrictLanguages && !r.spokenLanguages?.length) ||
+        r.spokenLanguages?.some((l) => !SONIOX_LANGUAGES.includes(l)))
+    )
+      out.push({ field: prefix + '.spokenLanguages', message: '話す言語を選んでください' })
+  } else if (r.presetId !== 'deepgram' || originOf(r.endpoint.baseUrl) === SONIOX_ORIGIN)
+    out.push({ field: prefix + '.baseUrl', message: NOT_WHITELISTED_MESSAGE })
   if (r.model.trim() === '') out.push({ field: `${prefix}.model`, message: 'モデル名を入力してください' })
   if (r.languageMode === 'pinned' && !/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(r.pinnedLanguage))
     out.push({ field: `${prefix}.pinnedLanguage`, message: '言語コードを入力してください（例: en）' })

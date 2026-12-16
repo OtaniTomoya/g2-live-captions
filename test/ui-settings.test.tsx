@@ -299,6 +299,35 @@ describe('設定 > AI provider records', () => {
     expect(h.store.get().settings.llmUse.summary).toEqual({ recordId: null, model: null, effort: null })
   })
 
+  it('adds Soniox without silently changing the active STT and validates a strict list', async () => {
+    const h = await harness()
+    h.env.nav.selectTab('settings')
+    await settle()
+    await click($('[data-testid="nav-stt"]'))
+    const old = h.store.get().settings.activeSttId
+    h.overlays.chooseAnswers.push('soniox')
+    await click($('[data-testid="add-provider"]'))
+    expect(top().textContent).toContain('米国')
+    expect($('[data-field="baseUrl"]').hasAttribute('readonly')).toBe(true)
+    await input($('[data-field="apiKey"]'), 'fixture')
+    await ion($('[data-field="languageMode"]'), 'ionChange', { value: 'multi' })
+    await ion($('[data-field="restrictLanguages"]'), 'ionChange', { checked: true })
+    expect(disabled($('[data-testid="save-provider"]'))).toBe(true)
+    expect(top().textContent).toContain('話す言語を選んでください')
+    await ion($('[data-field="spokenLanguages"]'), 'ionChange', { value: ['ja', 'ko'] })
+    await click($('[data-testid="save-provider"]'))
+    expect(h.store.get().settings.sttProviders.at(-1)).toMatchObject({
+      presetId: 'soniox',
+      languageMode: 'multi',
+      spokenLanguages: ['ja', 'ko'],
+      restrictLanguages: true,
+    })
+    expect(h.store.get().settings.activeSttId).toBe(old)
+    expect(JSON.parse(h.kv.data[SETTINGS_STORAGE_KEY] ?? '{}').sttProviders.at(-1).spokenLanguages).toEqual([
+      'ja',
+      'ko',
+    ])
+  })
   it('STT page: language pinned needs a code; mic toggle writes settings', async () => {
     const h = await harness()
     h.env.nav.selectTab('settings')

@@ -3,7 +3,7 @@ import type { CueEngine } from '../cues/engine'
 import { prepareCueText } from '../glasses/text'
 import { LlmError } from '../llm/client'
 import { STATUS_TEXT, type Status } from '../status'
-import { baseLanguage } from '../stt/deepgram'
+import { baseLanguage } from '../stt/timeline'
 import type { SttText } from '../stt/types'
 import type { Segment } from '../transcript/store'
 import { type EngineDeps, PAIR_NOTE, sameTarget, TranslationEngine } from './engine'
@@ -97,6 +97,8 @@ export class LiveTranslation {
             stt?.model,
             stt?.languageMode,
             stt?.pinnedLanguage,
+            stt?.spokenLanguages,
+            stt?.restrictLanguages,
           ])
         : ''
     const target = llmForUse(s, 'translate')

@@ -11,6 +11,7 @@ export const STT_REASON = {
   badEndpoint: '接続先の設定を確認してください',
   gaveUp: '音声認識に接続できません',
   failed: '音声認識を開始できません',
+  quota: '音声認識の利用上限です',
 } as const
 export type SttReason = (typeof STT_REASON)[keyof typeof STT_REASON]
 
