@@ -251,6 +251,7 @@ function cueLines(cues: readonly CueRow[], includeCues: boolean) {
   if (included.length) {
     for (const c of included) {
       lines.push(`${fmtTime(c.at)} ${cueTag(c)}${c.text}`)
+      if (c.code) lines.push(c.code)
       if (c.trigger) lines.push(`　← ${c.trigger}`)
     }
   }

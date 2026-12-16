@@ -17,6 +17,7 @@ import {
 import type { RecapRequest } from '../recap-job'
 import { acceptAction, sameAction, savePreferences, validTemplate } from '../recap-store'
 import type { TaskRow } from '../tasks'
+import { CodeAnswer } from './code-answer'
 import { evValue, Hint, Page, WarnCard } from './common'
 import { useData, useEnv } from './env'
 import { earlierMinute, fmtDateTime, fmtTime, recapLabels, SPEAKER_LABEL, uncitedTimes } from './format'
@@ -511,9 +512,12 @@ export function RecapPanel({
             <details class="recap-group">
               <summary>キュー（{cues.length}）</summary>
               {cues.map((c) => (
-                <p key={c.id}>
-                  {fmtTime(c.at)}　{c.label}　{c.text}
-                </p>
+                <div key={c.id}>
+                  <p>
+                    {fmtTime(c.at)}　{c.label}　{c.text}
+                  </p>
+                  {c.code && <CodeAnswer code={c.code} />}
+                </div>
               ))}
             </details>
           )}

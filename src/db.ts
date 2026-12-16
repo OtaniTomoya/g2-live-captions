@@ -96,6 +96,7 @@ export interface SegmentRow {
 }
 
 export interface CueRow {
+  readonly code?: string
   id?: number
   readonly sessionId: string
   readonly at: number

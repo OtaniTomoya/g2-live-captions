@@ -3059,6 +3059,38 @@ describe('settings changes mid-session', () => {
 })
 
 describe('cues, actions, status', () => {
+  it('§64 restores phone code, exports it only on request and keeps it off the glasses', async () => {
+    const a = setup()
+    await startPhone(a)
+    const code = 'def fallback(a, b):\n    return a | b'
+    a.transport.replies.push('論理和です。\n```python\n' + code + '\n```')
+    a.c.runQuickAction('qa-answer')
+    await advance(300)
+    expect(a.live()?.cues.at(-1)).toMatchObject({ code })
+    expect(a.fb.lensText()).toContain('論理和')
+    expect(a.fb.texts.some((t) => t.content.includes('fallback'))).toBe(false)
+    await done(a.c.pause())
+    await done(a.c.dispose())
+    const b = setup({ db: a.db })
+    await done(b.c.init())
+    expect(b.live()?.cues[0]?.code).toBe(code)
+    const { sessionText, sessionDocument } = await import('../src/ui/format')
+    const s = await done(b.db.sessions.toCollection().first())
+    const cues = await done(b.db.cues.toArray())
+    for (const include of [false, true]) {
+      expect(sessionText(s!, [], cues, [], include).includes(code)).toBe(include)
+      expect(
+        sessionDocument(s!, [], cues, [], include)
+          .sections.flatMap((x) => x.lines)
+          .includes(code),
+      ).toBe(include)
+    }
+    await done(b.c.resume())
+    b.fb.gesture(OsEventTypeList.SCROLL_BOTTOM_EVENT)
+    await advance(300)
+    expect(b.fb.lensText()).toContain('論理和')
+    expect(b.fb.lensText()).not.toContain('fallback')
+  })
   it('history keeps a restored entry through a quiet cue, an automatic reply and a late summary', async () => {
     const a = setup()
     await startPhone(a)

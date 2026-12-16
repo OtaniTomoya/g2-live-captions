@@ -842,6 +842,29 @@ describe('live session view', () => {
     const text = $('[data-testid=live-translations]').textContent
     for (const part of [pair.source, pair.translation, '上限のため翻訳しません']) expect(text).toContain(part)
   })
+  it('§64 displays code as inert text and never offers an incomplete copy', async () => {
+    const h = await live()
+    const code = '<img src="x">\n    x | y'
+    const item = {
+      id: 1,
+      at: 0,
+      kind: 'action' as const,
+      label: '回答',
+      text: '説明',
+      code,
+      quiet: false,
+      trigger: '',
+      streaming: true,
+    }
+    h.controller.patchLive({ cues: [item] })
+    await settle()
+    expect(document.querySelector('[data-testid=copy-code]')).toBeNull()
+    h.controller.patchLive({ cues: [{ ...item, streaming: false }] })
+    await settle()
+    const block = $('[data-testid=cue-list] pre code')
+    expect(block.textContent).toBe(code)
+    expect(block.children).toHaveLength(0)
+  })
   it('shows live-only plain portrait attribution or a failure note', async () => {
     const h = await live()
     const photoCredit = {
@@ -2555,6 +2578,31 @@ describe('session export (SPEC §11, Q14)', () => {
   const setNav = (key: 'clipboard' | 'share', value: unknown) =>
     Object.defineProperty(navigator, key, { value, configurable: true, writable: true })
 
+  it.each([true, false])('§64 copies only the saved code with feedback (success %s)', async (ok) => {
+    const h = await savedConversation()
+    const code = 'if x:\n    y = a | b'
+    await h.db.cues.add({
+      sessionId: 's1',
+      kind: 'action',
+      at: 1200,
+      text: '説明',
+      code,
+      label: '回答',
+      trigger: '',
+      quiet: false,
+    })
+    await click($('[data-session]'))
+    await vi.waitFor(() => expect($('[data-testid=detail-tabs]')).toBeTruthy())
+    await ion($('[data-testid=detail-tabs]'), 'ionChange', { value: 'cues' })
+    const writeText = vi.fn(async () => {
+      if (!ok) throw new Error('private detail')
+    })
+    setNav('clipboard', { writeText })
+    await click($('[data-testid=copy-code]'))
+    expect(writeText).toHaveBeenCalledWith(code)
+    expect($('[data-testid=detail-cues]').textContent).toContain(ok ? 'コピーしました' : 'コードを選択')
+    expect(document.body.textContent).not.toContain('private detail')
+  })
   it.each([undefined, null, -1, 'bad'])('I-147: never renders a broken saved count of %s', async (invalid) => {
     const h = await savedConversation()
     await h.db.sessions.update('s1', { llmCalls: invalid as number })
