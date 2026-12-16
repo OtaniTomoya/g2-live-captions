@@ -36,7 +36,7 @@ import {
 import { HistoryPage } from './history'
 import { MinuteList } from './live'
 import { NotesPage } from './notes'
-import { PeoplePage, SpeechMarks } from './people'
+import { CueBookmark, cueLabel, PeoplePage, SpeechMarks } from './people'
 import { SessionPlace } from './place'
 import { automaticTitle, postStatus } from './postprocess'
 import { RecapPanel } from './recap'
@@ -82,11 +82,15 @@ export function SessionsPage() {
           detail={true}
           data-testid="people-open"
           onClick={() =>
-            env.nav.push(<PeoplePage open={(id, focus) => env.nav.push(<SessionDetailPage id={id} focus={focus} />)} />)
+            env.nav.push(
+              <PeoplePage
+                open={(id, focus, cueId) => env.nav.push(<SessionDetailPage id={id} cueId={cueId} focus={focus} />)}
+              />,
+            )
           }
         >
           <ion-label class="ion-text-wrap">
-            人物・やること・場所<p>出来事・アイデア</p>
+            人物・やること・場所<p>出来事・アイデア・ブックマーク</p>
           </ion-label>
         </ion-item>
         <ion-item button={true} detail={true} data-testid="notes-open" onClick={() => env.nav.push(<NotesPage />)}>
@@ -685,7 +689,15 @@ function DocumentExport({
   )
 }
 
-export function SessionDetailPage({ id, focus }: { id: string; focus?: number | undefined }) {
+export function SessionDetailPage({
+  id,
+  focus,
+  cueId,
+}: {
+  id: string
+  focus?: number | undefined
+  cueId?: number | undefined
+}) {
   const env = useEnv()
   const { readingId } = useController()
   const reading = readingId === id
@@ -815,6 +827,7 @@ export function SessionDetailPage({ id, focus }: { id: string; focus?: number | 
     }
   }
 
+  const selectedCue = cueId === undefined ? undefined : cues.find((c) => c.id === cueId)
   const items = transcriptItems(segments, s.gaps, s.participants)
   return (
     <Page
@@ -828,6 +841,15 @@ export function SessionDetailPage({ id, focus }: { id: string; focus?: number | 
     >
       <ion-list inset={true}>
         <SessionTitle session={s} read={read} />
+        {selectedCue && (
+          <ion-item data-testid="kept-cue">
+            <ion-label class="ion-text-wrap cue-item session-title">
+              <p>{cueLabel(s, selectedCue)}</p>
+              <div class="cue-text">{selectedCue.text}</div>
+              <CueBookmark session={s} cue={selectedCue} />
+            </ion-label>
+          </ion-item>
+        )}
         {s.endedAt !== null && segments.length > 0 && (
           <SpeechMarks key={s.id} session={s} rows={segments} focus={focus} />
         )}
@@ -1001,7 +1023,7 @@ export function SessionDetailPage({ id, focus }: { id: string; focus?: number | 
         <ion-list inset={true} data-testid="detail-cues">
           {cues.map((c) => (
             <ion-item key={c.id ?? c.at} lines="full">
-              <ion-label class="ion-text-wrap cue-item">
+              <ion-label class="ion-text-wrap cue-item session-title">
                 <div>
                   <span class="cue-label">{cueTag(c)}</span>
                   <span class="cue-quiet">
@@ -1010,6 +1032,7 @@ export function SessionDetailPage({ id, focus }: { id: string; focus?: number | 
                   </span>
                 </div>
                 <div class="cue-text">{c.text}</div>
+                <CueBookmark session={s} cue={c} />
                 {c.trigger ? <div class="cue-trigger">「{c.trigger}」</div> : null}
               </ion-label>
             </ion-item>

@@ -156,7 +156,7 @@ export function duplicateNames(groups: Member[][]) {
 }
 
 export function readMemory(db: AppDB) {
-  return db.transaction('r', [db.sessions, db.tasks, db.places, db.deletion, db.segments], async () => {
+  return db.transaction('r', [db.sessions, db.tasks, db.places, db.deletion, db.segments, db.cues], async () => {
     if (await db.deletion.get('all')) throw new Error()
     const rows = await db.sessions.orderBy('endedAt').toArray()
     const sources = new Map(rows.map((s) => [s.id, s]))
@@ -196,16 +196,26 @@ export function readMemory(db: AppDB) {
         return [{ session, row, kind, id }]
       })
       .sort((a, b) => b.row.at - a.row.at || b.id - a.id)
-    return { marks, groups: directory(rows), tasks, places, ids: new Set(sources.keys()) }
+    const cueMarks = new Map(rows.filter((s) => s.marks?.cue?.length).map((s) => [s.id, new Set(s.marks?.cue)]))
+    const cueIds = [...new Set(rows.flatMap((s) => s.marks?.cue ?? []))]
+    const keptCues = []
+    for (let i = 0; i < cueIds.length; i += 200) {
+      for (const cue of await db.cues.bulkGet(cueIds.slice(i, i + 200))) {
+        if (!cue?.id || !hasVisibleText(cue.text)) continue
+        const session = sources.get(cue.sessionId)
+        if (session && cueMarks.get(session.id)?.has(cue.id)) keptCues.push({ session, cue, id: cue.id })
+      }
+    }
+    return { keptCues, marks, groups: directory(rows), tasks, places, ids: new Set(sources.keys()) }
   })
 }
 
-export const kinds = ['出来事', 'アイデア'] as const
+export const kinds = ['出来事', 'アイデア', 'ブックマーク'] as const
 export type MarkKind = (typeof kinds)[number]
-export function toggleMark(db: AppDB, source: SessionRow, id: number, kind: MarkKind, active: () => boolean) {
-  return db.transaction('rw', db.sessions, db.segments, db.deletion, async () => {
+export function toggleMark(db: AppDB, source: SessionRow, id: number, kind: MarkKind | 'cue', active: () => boolean) {
+  return db.transaction('rw', db.sessions, kind === 'cue' ? db.cues : db.segments, db.deletion, async () => {
     const current = await db.sessions.get(source.id)
-    const row = await db.segments.get(id)
+    const row = kind === 'cue' ? await db.cues.get(id) : await db.segments.get(id)
     const marked = !!source.marks?.[kind]?.includes(id)
     if (
       !current ||
@@ -213,7 +223,7 @@ export function toggleMark(db: AppDB, source: SessionRow, id: number, kind: Mark
       source.endedAt == null ||
       !row ||
       row.sessionId !== source.id ||
-      !hasVisibleText(row.editedText ?? row.text) ||
+      !hasVisibleText(('editedText' in row ? row.editedText : undefined) ?? row.text) ||
       (current.transcriptRevision ?? 0) !== (source.transcriptRevision ?? 0) ||
       !!current.marks?.[kind]?.includes(id) !== marked ||
       (await db.deletion.get('all'))
