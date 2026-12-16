@@ -125,6 +125,7 @@ export interface MinuteRow {
 }
 
 export interface UsageRow {
+  readonly greeted?: boolean
   readonly searchCalls?: number
   readonly autoSearchCalls?: number
   /** Local day YYYY-MM-DD. */

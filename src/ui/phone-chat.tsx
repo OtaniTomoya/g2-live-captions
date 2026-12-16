@@ -9,6 +9,7 @@ import { CodeAnswer } from './code-answer'
 import { evChecked, evValue, Hint, Page } from './common'
 import { ChatVoice } from './dictation'
 import { useData } from './env'
+import { usePhoneVoice } from './phone-voice'
 import { useOperation } from './recap'
 
 export function PhoneChat() {
@@ -32,8 +33,10 @@ export function PhoneChat() {
         : !provider || validateLlmRecord(provider).length || unsafeModelLabel(target, settings)
           ? 'クイック操作のAIを設定してください。'
           : ''
+  const voice = usePhoneVoice(!!(op.busy || listening || issue || attachment))
   const [generation, renew] = useState(0)
   const reset = () => {
+    voice.reset()
     renew((n) => n + 1)
     op.stop()
     attach(undefined)
@@ -61,11 +64,12 @@ export function PhoneChat() {
       : containsCredential(question, settings)
         ? 'キーを含む可能性があるため送信できません。'
         : ''
-  const disabled = !!(listening || op.busy || issue || invalid || !question || owner !== settings)
+  const disabled = !!(voice.busy || listening || op.busy || issue || invalid || !question || owner !== settings)
   const send = (e: Event) =>
     !disabled &&
     op.run(e, async (signal, active) => {
       if (disabled || !controller.askPhone || store.get().settings !== owner) return
+      const mode = voice.current.current
       const result = await controller.askPhone(
         { settings, question, previous: turns, save: save && !settings.privateMode },
         signal,
@@ -75,6 +79,7 @@ export function PhoneChat() {
       if (result.storage) op.report(result.storage)
       update([...turns, { ...result.turn, id: crypto.randomUUID() }].slice(-20))
       set('')
+      void voice.play(result.turn.answer.text, mode)
     })
   if (attachment && owner === settings)
     return (
@@ -106,7 +111,10 @@ export function PhoneChat() {
           disabled={op.busy}
           data-testid="chat-attach"
           onClick={() => {
-            if (!op.busy) attach('pick')
+            if (!op.busy) {
+              voice.reset()
+              attach('pick')
+            }
           }}
         >
           会話を添付
@@ -119,7 +127,10 @@ export function PhoneChat() {
           detail={true}
           data-testid="chat-history"
           disabled={op.busy}
-          onClick={() => op.env.nav.push(<ChatHistory />)}
+          onClick={() => {
+            voice.reset()
+            op.env.nav.push(<ChatHistory />)
+          }}
         >
           チャット履歴
         </ion-item>
@@ -169,7 +180,8 @@ export function PhoneChat() {
         </ion-item>
       </ion-list>
       {invalid && <Hint>{invalid}</Hint>}
-      <ChatVoice key={generation} listening={listen} disabled={op.busy} useText={set} />
+      <ChatVoice key={generation} listening={listen} playing={voice.busy} disabled={op.busy} useText={set} />
+      {voice.controls}
       <ion-button expand="block" data-testid="chat-send" disabled={disabled} onClick={send}>
         {op.busy ? '回答を待っています' : '送信'}
       </ion-button>

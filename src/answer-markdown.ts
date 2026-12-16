@@ -116,12 +116,13 @@ function plain(parts: Part[]): string {
     })
     .join('')
 }
-export function answerParts(source: string, settings: Settings): Part[] | null {
+export function answerParts(source: string, settings: Settings, allowPlain = true): Part[] | null {
   if (containsCredential(source, settings)) return null
   let parts: Part[]
   try {
     parts = parse(source)
   } catch {
+    if (!allowPlain) return null
     parts = [source]
   }
   const text = plain(parts)

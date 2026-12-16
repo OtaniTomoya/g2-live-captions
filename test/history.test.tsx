@@ -985,3 +985,132 @@ it.each(['new', 'tab', 'hide'])('§71 ignores a late voice preview after %s', as
   expect(top().querySelector('[data-testid=use-voice]')).toBeNull()
   expect(env.controller.askPhone).not.toHaveBeenCalled()
 })
+
+describe('§72 phone voice mode', () => {
+  async function chat() {
+    const h = await enter('ask')
+    const ask = vi.fn<NonNullable<typeof h.env.controller.askPhone>>()
+    const speak = vi.fn<NonNullable<typeof h.env.controller.speakPhone>>().mockResolvedValue('')
+    h.env.controller.askPhone = ask
+    h.env.controller.speakPhone = speak
+    await click($('[data-testid=chat-open]'))
+    async function send() {
+      await input($('[data-testid=chat-input]'), '質問です')
+      await click($('[data-testid=chat-send]'))
+    }
+    return { ...h, ask, speak, send }
+  }
+  const enable = () => click($('[data-testid=voice-enable]'))
+  const response = { turn: { question: '質問です', answer: { text: '新しい回答', code: 'const example = 1' } } }
+  it('reads only new requested answers, never code or previous turns', async () => {
+    const { ask, speak, send, store } = await chat()
+    ask.mockResolvedValue(response)
+    await send()
+    expect(speak).not.toHaveBeenCalled()
+    await enable()
+    expect(speak.mock.calls.map(([text]) => text)).toEqual([null])
+    await send()
+    expect(speak.mock.calls.map(([text]) => text)).toEqual([null, response.turn.answer.text])
+    expect(speak.mock.calls[1]?.[1]).toBe(store.get().settings)
+    expect(top().textContent).toContain('新しい回答')
+    expect(top().textContent).toContain('コードをコピー')
+    expect(ask).toHaveBeenCalledTimes(2)
+  })
+  it.each(['tab', 'pagehide', 'new', 'session', 'off', 'settings'])(
+    'never reads a delayed reply after %s',
+    async (why) => {
+      const { ask, speak, send, env, controller, store } = await chat()
+      let finish = () => {}
+      ask.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = () => resolve(response)
+          }),
+      )
+      await enable()
+      await send()
+      expect(ask).toHaveBeenCalledOnce()
+      if (why === 'tab') env.nav.selectTab('home')
+      if (why === 'pagehide') window.dispatchEvent(new Event('pagehide'))
+      if (why === 'new') await click($('[data-testid=chat-new]'))
+      if (why === 'session') await controller.startSession({ modeId: 'conversation', mic: 'phone' })
+      if (why === 'settings') await store.update((s) => ({ ...s, mic: s.mic === 'phone' ? 'glasses' : 'phone' }))
+      if (why === 'off') await click($('[data-testid=voice-disable]'))
+      await settle()
+      env.nav.selectTab('ask')
+      finish()
+      await settle()
+      expect(speak.mock.calls.map(([text]) => text)).toEqual([null])
+    },
+  )
+  it('stops playback on tab departure without losing the displayed reply', async () => {
+    const { ask, speak, send, env } = await chat()
+    ask.mockResolvedValue(response)
+    await enable()
+    speak.mockImplementationOnce(
+      (_text, _settings, signal) =>
+        new Promise((resolve) => {
+          signal.addEventListener('abort', () => resolve('中断'), { once: true })
+        }),
+    )
+    await send()
+    expect(top().textContent).toContain('新しい回答')
+    const signal = speak.mock.calls[1]?.[2]
+    expect(signal?.aborted).toBe(false)
+    env.nav.selectTab('home')
+    await settle()
+    expect(signal?.aborted).toBe(true)
+    env.nav.selectTab('ask')
+    await settle()
+    expect(top().textContent).toContain('新しい回答')
+    expect(speak).toHaveBeenCalledTimes(2)
+  })
+
+  it('permits voice after device check completion but not while stopping', async () => {
+    const { controller, speak } = await chat()
+    controller.setState({ selfCheck: { phrase: '確認', stages: [], done: true }, selfCheckStopping: true })
+    await settle()
+    expect(top().querySelector('[data-testid=voice-enable]')).toBeNull()
+    controller.setState({ selfCheckStopping: false })
+    await settle()
+    await enable()
+    expect(speak).toHaveBeenCalledOnce()
+  })
+  it('offers mic retry when a manual stop leaves capture unconfirmed', async () => {
+    const { controller } = await chat()
+    await enable()
+    await click($('[data-testid=voice-disable]'))
+    controller.setState({ micCloseError: true, micCloseSource: 'phone' })
+    await settle()
+    expect(top().textContent).toContain('スマホのマイクがオンのまま')
+    expect($('[data-testid=mic-close-retry]')).toBeTruthy()
+  })
+  it.each(['ionNavWillChange', 'ionTabsWillChange'])('aborts before first %s completes', async (event) => {
+    const { speak } = await chat()
+    await enable()
+    const el = $('[data-testid=voice-disable]')
+    el.closest(event === 'ionNavWillChange' ? 'ion-nav' : 'ion-tabs')!.dispatchEvent(new Event(event))
+    expect(speak.mock.calls[0]?.[2].aborted).toBe(true)
+  })
+  it('keeps an unaccepted dictation preview during greeting', async () => {
+    const { env, speak } = await chat()
+    env.controller.dictatePhone = () => ({
+      finish: vi.fn(),
+      cancel: vi.fn(),
+      result: Promise.resolve({ text: '下書きの候補' }),
+    })
+    await click($('[data-testid=begin-voice]'))
+    expect(top().textContent).toContain('下書きの候補')
+    let finish = () => {}
+    speak.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve('')
+        }),
+    )
+    await enable()
+    finish()
+    await settle()
+    expect(top().textContent).toContain('下書きの候補')
+  })
+})
