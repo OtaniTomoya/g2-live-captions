@@ -47,6 +47,7 @@ agents.
 - When a chunk is done (a usable build), open `dev` → `main`, get it reviewed the same way, merge.
 
 ## Repo map
+- §84 Excel in `src/excel-import.ts` and `src/excel-worker.ts`, shared §82 ZIP and XML in `src/office.ts`. Tests in `test/excel-import.test.ts`, `test/excel-import-ui.test.tsx`.
 - §83 local PDF text and worker lifetime in `src/pdf-import.ts` and `src/pdf-reader.ts`, `src/pdf-worker.ts` decoder limits and packaged licenses in `vite.config.ts`. Tests in `test/pdf-import.test.ts` and `test/pdf-import-ui.test.tsx`, real decoder regression in `test/pdf-decoder.test.ts`.
 - §82 DOCX extraction in `src/word-import.ts` and `src/word-worker.ts`, shared validation in `src/file-text.ts`, picker in `src/ui/files.tsx`. Tests in `test/word-import.test.ts`, `test/word-import-ui.test.tsx`.
 - §80 recording import uses `src/ui/recording.tsx`, `src/recording.ts`, `src/recording-worker.ts` and `src/audio/recording.ts`. Tests in `test/recording.test.tsx` and `test/recording-audio.test.ts`.
