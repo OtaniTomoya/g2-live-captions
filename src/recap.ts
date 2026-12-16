@@ -77,9 +77,12 @@ export function planRecap(
     size += text.length
   }
   if (window.length) windows.push(window)
-  let calls = windows.length
+  return { windows, calls: recapCalls(windows.length) }
+}
+export function recapCalls(count: number) {
+  let calls = count
   for (let n = calls; n > 1; n = Math.ceil(n / 4)) calls += Math.floor(n / 4) + (n % 4 > 1 ? 1 : 0)
-  return { windows, calls: calls + windows.length }
+  return calls + count
 }
 
 export function readJson(raw: string): unknown {

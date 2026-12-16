@@ -9,7 +9,7 @@ const messages = {
   duplicate: '同じ名前のフォルダがあります。',
   changed: '会話またはフォルダが変更されました。一覧を確認してください。',
 }
-export function useFolders(sessions: readonly SessionRow[] | null | undefined) {
+export function useFolders(sessions: readonly SessionRow[] | null | undefined, openOverview: (id: string) => void) {
   const { store, overlays } = useEnv()
   const { folders } = useData()
   const [filter, setFilter] = useState('all')
@@ -195,6 +195,17 @@ export function useFolders(sessions: readonly SessionRow[] | null | undefined) {
             )}
           </ion-item>
           {current && (
+            <ion-item
+              button={true}
+              detail={true}
+              disabled={busy}
+              data-testid="folder-overview"
+              onClick={() => openOverview(current.id)}
+            >
+              フォルダの概要
+            </ion-item>
+          )}
+          {current && (
             <ion-item>
               <ion-button
                 fill="clear"
@@ -214,7 +225,7 @@ export function useFolders(sessions: readonly SessionRow[] | null | undefined) {
                   void run(async () =>
                     (await overlays.confirm({
                       header: 'フォルダを削除しますか',
-                      message: '中の会話は削除されず、「未分類」に戻ります。',
+                      message: 'フォルダの概要は削除されます。中の会話は削除されず、「未分類」に戻ります。',
                       confirm: '削除',
                       destructive: true,
                     }))

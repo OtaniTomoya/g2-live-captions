@@ -165,6 +165,7 @@ export class AppDB extends Dexie {
   readonly estimateChanges = new EventTarget()
   recaps!: EntityTable<Recap, 'sessionId'>
   recapSettings!: EntityTable<RecapSettings, 'id'>
+  overviews!: EntityTable<import('./folder-overview').Overview, 'folderId'>
   folders!: EntityTable<Folder, 'id'>
   modes!: EntityTable<Mode, 'id'>
   sessions!: EntityTable<SessionRow, 'id'>
@@ -195,6 +196,7 @@ export class AppDB extends Dexie {
     this.version(10).stores({ files: 'id', fileBodies: 'id' })
     this.version(11).stores({ modeFiles: '[modeId+fileId],modeId,fileId' })
     this.version(12).stores({ chats: 'id,at' })
+    this.version(13).stores({ overviews: 'folderId' })
   }
 }
 
@@ -452,8 +454,9 @@ export async function renameSession(
 export async function deleteSession(db: AppDB, id: string): Promise<void> {
   await db.transaction(
     'rw',
-    [db.sessions, db.segments, db.cues, db.minutes, db.tasks, db.recaps, db.places],
+    [db.sessions, db.segments, db.cues, db.minutes, db.tasks, db.recaps, db.places, db.overviews, db.folders],
     async () => {
+      await invalidateFolder(db, (await db.sessions.get(id))?.folderId)
       await db.places.delete(id)
       await db.recaps.delete(id)
       await db.tasks.where('sessionId').equals(id).delete()
@@ -576,7 +579,7 @@ export async function takeDailyCall(
   }
   const id = session?.id ?? null
   const tables = recapSources
-    ? [db.usage, db.sessions, db.deletion, db.recaps, db.recapSettings, db.modes]
+    ? [db.usage, db.sessions, db.deletion, db.recaps, db.recapSettings, db.modes, db.folders, db.overviews]
     : historySources
       ? [db.usage, db.sessions, db.deletion]
       : id === null && !endSessionId
@@ -706,6 +709,7 @@ export async function deleteAllData(db: AppDB, seed: readonly Mode[] = [], id?: 
       db.noteEpoch.put({ id: 'current', token: crypto.randomUUID() }),
       db.placeConsent.clear(),
       db.folders.clear(),
+      db.overviews.clear(),
       db.segments.clear(),
       db.cues.clear(),
       db.modes.clear(),
@@ -720,7 +724,13 @@ export async function deleteAllData(db: AppDB, seed: readonly Mode[] = [], id?: 
   })
 }
 
+async function invalidateFolder(db: AppDB, id: string | undefined) {
+  if (!id) return
+  await db.overviews.delete(id)
+  await db.folders.update(id, { revision: crypto.randomUUID() })
+}
 export interface Folder {
+  readonly revision?: string
   readonly id: string
   readonly name: string
   readonly key: string
@@ -741,7 +751,7 @@ export async function changeFolder(
   change: FolderChange,
   active: () => boolean,
 ): Promise<'invalid' | 'duplicate' | 'changed' | 'saved'> {
-  return db.transaction('rw', [db.folders, db.sessions, db.deletion], async () => {
+  return db.transaction('rw', [db.folders, db.sessions, db.deletion, db.overviews], async () => {
     const folder = change.type === 'move' ? change.destination : change.before
     if ((await db.deletion.get('all')) || !active()) return 'changed'
     if (folder && (await db.folders.get(folder.id))?.name !== folder.name) return 'changed'
@@ -757,6 +767,7 @@ export async function changeFolder(
     } else if (change.type === 'delete') {
       if (!active()) return 'changed'
       await db.sessions.where('folderId').equals(change.before.id).modify({ folderId: undefined })
+      await db.overviews.delete(change.before.id)
       await db.folders.delete(change.before.id)
     } else {
       const ids = change.rows.map((row) => row.id)
@@ -773,6 +784,9 @@ export async function changeFolder(
         )
       )
         return 'changed'
+      const affected = new Set(rows.map((r) => r?.folderId).filter((id) => id !== folder?.id))
+      if (affected.size) affected.add(folder?.id)
+      for (const id of affected) await invalidateFolder(db, id)
       await db.sessions.bulkUpdate(ids.map((key) => ({ key, changes: { folderId: folder?.id } })))
     }
     return 'saved'
@@ -832,50 +846,56 @@ export async function saveTranscript(
     input.data.some((e) => e.participantId && !ids.has(e.participantId))
   )
     return 'invalid'
-  return db.transaction('rw', db.sessions, db.segments, db.deletion, db.recaps, async () => {
-    const session = await db.sessions.get(id)
-    if (
-      !session ||
-      session.endedAt === null ||
-      (session.transcriptRevision ?? 0) !== revision ||
-      (await db.deletion.get('all'))
-    )
-      return 'changed'
-    const rows = await db.segments.where('sessionId').equals(id).toArray()
-    const updates = []
-    let reassigned = false
-    for (const row of rows) {
-      const key = row.id!
-      const edit = changes.get(key)
-      changes.delete(key)
-      const participantId = edit
-        ? edit.participantId
-        : row.participantId && ids.has(row.participantId)
-          ? row.participantId
-          : undefined
-      const editedText = edit ? (edit.editedText === row.text ? undefined : edit.editedText) : row.editedText
-      if (participantId !== row.participantId) reassigned = true
-      if (participantId !== row.participantId || editedText !== row.editedText)
-        updates.push({ key, changes: { participantId, editedText } })
-    }
-    if (changes.size) return 'changed'
-    if (!active()) return 'expired'
-    if (updates.length || JSON.stringify(session.participants ?? []) !== JSON.stringify(names.data)) {
-      await db.recaps.delete(id)
-      if (updates.length) await db.segments.bulkUpdate(updates)
-      const attributionChanged = JSON.stringify(session.participants ?? []) !== JSON.stringify(names.data) || reassigned
-      await db.sessions.update(id, {
-        participants: names.data,
-        ...(session.peopleLinks && {
-          peopleLinks: Object.fromEntries(Object.entries(session.peopleLinks).filter(([id]) => ids.has(id))),
-        }),
-        transcriptRevision: revision + 1,
-        post: undefined,
-        ...(session.post?.spent && { postCalls: session.post.spent }),
-        ...(attributionChanged && { speakersReviewed: undefined }),
-      })
-      if (!active()) throw new TranscriptExpired('expired')
-    }
-    return 'saved'
-  })
+  return db.transaction(
+    'rw',
+    [db.sessions, db.segments, db.deletion, db.recaps, db.folders, db.overviews],
+    async () => {
+      const session = await db.sessions.get(id)
+      if (
+        !session ||
+        session.endedAt === null ||
+        (session.transcriptRevision ?? 0) !== revision ||
+        (await db.deletion.get('all'))
+      )
+        return 'changed'
+      const rows = await db.segments.where('sessionId').equals(id).toArray()
+      const updates = []
+      let reassigned = false
+      for (const row of rows) {
+        const key = row.id!
+        const edit = changes.get(key)
+        changes.delete(key)
+        const participantId = edit
+          ? edit.participantId
+          : row.participantId && ids.has(row.participantId)
+            ? row.participantId
+            : undefined
+        const editedText = edit ? (edit.editedText === row.text ? undefined : edit.editedText) : row.editedText
+        if (participantId !== row.participantId) reassigned = true
+        if (participantId !== row.participantId || editedText !== row.editedText)
+          updates.push({ key, changes: { participantId, editedText } })
+      }
+      if (changes.size) return 'changed'
+      if (!active()) return 'expired'
+      if (updates.length || JSON.stringify(session.participants ?? []) !== JSON.stringify(names.data)) {
+        await invalidateFolder(db, session.folderId)
+        await db.recaps.delete(id)
+        if (updates.length) await db.segments.bulkUpdate(updates)
+        const attributionChanged =
+          JSON.stringify(session.participants ?? []) !== JSON.stringify(names.data) || reassigned
+        await db.sessions.update(id, {
+          participants: names.data,
+          ...(session.peopleLinks && {
+            peopleLinks: Object.fromEntries(Object.entries(session.peopleLinks).filter(([id]) => ids.has(id))),
+          }),
+          transcriptRevision: revision + 1,
+          post: undefined,
+          ...(session.post?.spent && { postCalls: session.post.spent }),
+          ...(attributionChanged && { speakersReviewed: undefined }),
+        })
+        if (!active()) throw new TranscriptExpired('expired')
+      }
+      return 'saved'
+    },
+  )
 }

@@ -594,3 +594,92 @@ it('binds automatic requests to the configured summary account across changes an
   await store.update((s) => ({ ...s, privateMode: true }))
   expect(store.summaryDestination()).toBeUndefined()
 })
+
+async function folderFixture() {
+  const h = await setup()
+  const { db, cfg, abort, transport } = h
+  const folderId = 'fixture-folder'
+  await db.folders.add({ id: folderId, name: '非公開フォルダ', key: '非公開フォルダ' })
+  await db.sessions.update('s', { folderId, startedAt: 100 })
+  await db.sessions.add({ ...session('other-session'), folderId, startedAt: 30000, endedAt: 40000 })
+  await db.segments.add({
+    sessionId: 'other-session',
+    id: 101,
+    at: 31000,
+    speaker: 'other',
+    text: '古い予定',
+    editedText: '変更は金曜です',
+  })
+  await db.sessions.add({ ...session('outside'), endedAt: 40000 })
+  await db.segments.add({ sessionId: 'outside', at: 31000, speaker: 'other', text: '対象外の発言' })
+  const request = {
+    folderId,
+    settingsVersion: 0,
+    generation: undefined,
+    revision: undefined,
+    members: [
+      { id: 's', revision: 0 },
+      { id: 'other-session', revision: 0 },
+    ],
+  }
+  const update = () => generateRecap(cfg, request, abort.signal, () => {})
+  const latest = JSON.stringify({
+    points: [{ kind: 'decision', text: '変更は金曜です', sources: [{ turn: 8, quote: '変更は金曜です' }] }],
+  })
+  transport.replies.push(response, latest, latest, unrelated, support)
+  return { ...h, request, update }
+}
+it('§75 synthesizes only the selected folder, using global citations and one daily reservation per call', async () => {
+  const { request, update, db, transport, count, cfg } = await folderFixture()
+  cfg.getSettings().caps.dailyCalls = 4
+  expect((await update()).spent).toBe(0)
+  expect(transport.calls).toHaveLength(0)
+  cfg.getSettings().caps.dailyCalls = 5
+  expect(await update()).toMatchObject({ ok: true, spent: 5 })
+  expect(await count()).toBe(5)
+  expect(await db.recaps.count()).toBe(0)
+  const saved = await db.table('overviews').get(request.folderId)
+  expect(saved.points[0].sources).toEqual([{ id: 101, start: 0, quote: '変更は金曜です' }])
+  const data = transport.calls.map((c) => c.user).join(' ')
+  for (const text of [
+    '古い予定',
+    '対象外の発言',
+    '非公開フォルダ',
+    'other-session',
+    'private-title',
+    ...cases.expected.neverInPrompt,
+  ])
+    expect(data).not.toContain(text)
+  expect(JSON.parse(transport.calls[1]!.user).speech[0].turn).toBe(8)
+})
+it.each(['delete', 'edit', 'cancel'])('§75 stops a multi-session update after %s', async (why) => {
+  const { update, db, transport, abort } = await folderFixture()
+  vi.spyOn(transport, 'complete').mockImplementationOnce(async () => {
+    if (why === 'cancel') abort.abort()
+    if (why === 'delete') await deleteSession(db, 'other-session')
+    if (why === 'edit')
+      await saveTranscript(db, 'other-session', 0, [], [{ id: 101, editedText: '再変更' }], () => true)
+    return response
+  })
+  expect((await update()).spent).toBe(1)
+  expect(transport.complete).toHaveBeenCalledOnce()
+  expect(await db.table('overviews').count()).toBe(0)
+})
+
+it('§75 preserves the published result on failure and rejects obsolete updates before charging', async () => {
+  const { request, update, db, transport, cfg, abort, count } = await folderFixture()
+  expect((await update()).ok).toBe(true)
+  const prior = await db.overviews.get(request.folderId)
+  expect((await update()).spent).toBe(0)
+  expect(await count()).toBe(5)
+  transport.replies.push('invalid')
+  const refresh = { ...request, generation: prior!.generation }
+  expect((await generateRecap(cfg, refresh, abort.signal, () => {})).spent).toBe(1)
+  expect(await db.overviews.get(request.folderId)).toEqual(prior)
+})
+it('§75 rejects credentials even in a later source before sending anything', async () => {
+  const { db, update, cfg, transport } = await folderFixture()
+  await db.segments.update(101, { editedText: cfg.getSettings().llmProviders[0]!.endpoint.apiKey })
+  expect((await update()).spent).toBe(0)
+  expect(transport.calls).toHaveLength(0)
+})

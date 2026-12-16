@@ -1471,3 +1471,48 @@ it('§68 aborts a pending insert even after the final validation', async () => {
   expect(count).toBe(3)
   expect(await db.chats.count()).toBe(0)
 })
+
+describe('§75 folder overview invalidation', () => {
+  const active = () => true
+  const source = { id: 'source', name: '朱', key: '朱' }
+  const destination = { id: 'destination', name: '青', key: '青' }
+  const row = { ...session('S', 1), endedAt: 2, folderId: source.id }
+  beforeEach(async () => {
+    await db.folders.bulkAdd([source, destination])
+    await db.sessions.add(row)
+    await db.segments.add({ id: 1, at: 1, sessionId: row.id, speaker: 'other', text: '元の発言' })
+    for (const folder of [source, destination])
+      await db
+        .table('overviews')
+        .add({ folderId: folder.id, generation: crypto.randomUUID(), points: [{ text: '古い概要' }] })
+  })
+  it.each(['edit', 'move', 'delete', 'remove folder', 'retention', 'erase'])(
+    'clears affected overviews on %s',
+    async (why) => {
+      if (why === 'edit')
+        expect(await saveTranscript(db, row.id, 0, [], [{ id: 1, editedText: '訂正後' }], active)).toBe('saved')
+      if (why === 'move')
+        expect(await changeFolder(db, { type: 'move', destination, rows: [row] }, active)).toBe('saved')
+      if (why === 'delete') await deleteSession(db, row.id)
+      if (why === 'remove folder')
+        expect(await changeFolder(db, { type: 'delete', before: source }, active)).toBe('saved')
+      if (why === 'erase') await deleteAllData(db)
+      if (why === 'retention') {
+        const now = 86400000 * 40
+        await reconcile(db, { days: 30, revision: undefined, active }, () => now)
+        await reconcile(db, undefined, () => now + grace - 1)
+        await reconcile(db, undefined, () => now + grace)
+        expect(await db.sessions.get(row.id)).toBeUndefined()
+      }
+      expect(await db.table('overviews').toCollection().primaryKeys()).toEqual(
+        ['erase', 'move'].includes(why) ? [] : [destination.id],
+      )
+    },
+  )
+  it('keeps both overviews on a stale move', async () => {
+    expect(await changeFolder(db, { type: 'move', destination, rows: [{ ...row, title: '古い題名' }] }, active)).toBe(
+      'changed',
+    )
+    expect(await db.table('overviews').count()).toBe(2)
+  })
+})

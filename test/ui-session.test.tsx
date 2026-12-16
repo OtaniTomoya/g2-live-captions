@@ -1497,6 +1497,44 @@ describe('session export (SPEC §11, Q14)', () => {
     expect((await h.db.sessions.get('s1'))?.folderId).toBeUndefined()
     expect(h.overlays.toasts.at(-1)?.message).toContain('変更されました')
   })
+  it('§75 previews all folder members despite text filtering and generates only on explicit update', async () => {
+    const h = await savedConversation()
+    const generate = vi.fn(async () => ({ message: '概要を更新しました。', spent: 5, ok: true }))
+    h.env.controller.generateRecap = generate
+    const row = await h.db.sessions.get('s1')
+    if (!row) throw new Error()
+    await h.db.folders.add({ id: 'f', name: '予定', key: '予定' })
+    await h.db.sessions.bulkPut([
+      { ...row, folderId: 'f', title: '予定Ａ' },
+      { ...row, folderId: 'f', id: 's2', startedAt: 3000, endedAt: 4000, title: '予定Ｂ' },
+      { ...row, id: 'outside', title: '対象外' },
+    ])
+    await h.db.segments.add({ sessionId: 's2', at: 3100, text: '来週の予定', speaker: 'self' })
+    await h.store.refreshSessions()
+    await settle()
+    expect(top().querySelector('[data-testid=folder-overview]')).toBeNull()
+    await ion($('[data-testid=folder-filter]'), 'ionChange', { value: 'f' })
+    await input($('[data-testid=session-search]'), '予定Ａ')
+    expect(top().querySelectorAll('[data-session]')).toHaveLength(1)
+    await click($('[data-testid=folder-overview]'))
+    await vi.waitFor(() => expect(top().textContent).toContain('最大5回'))
+    expect(top().textContent).toContain('会話2件')
+    expect(top().textContent).not.toContain('対象外')
+    expect(generate).not.toHaveBeenCalled()
+    await click($('[data-testid=overview-update]'))
+    expect(generate).toHaveBeenCalledOnce()
+    expect(generate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        folderId: 'f',
+        members: [
+          { id: 's1', revision: 0 },
+          { id: 's2', revision: 0 },
+        ],
+      }),
+      expect.anything(),
+      expect.any(Function),
+    )
+  })
   it('derives deleted mode labels and suffixes before filtering by folder', async () => {
     const h = await savedConversation()
     const row = await h.db.sessions.get('s1')

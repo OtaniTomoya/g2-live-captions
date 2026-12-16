@@ -16,6 +16,7 @@ import { evChecked, evValue, Page, StorageWarning, useLocalZone, WarnCard } from
 import { useController, useData, useEnv } from './env'
 import { currentExport, exportJob, publishExport, useExportRecovery } from './export-job'
 import { FilesPage } from './files'
+import { FolderOverview } from './folder-overview'
 import { useFolders } from './folders'
 import { DraftPanel } from './followup'
 import {
@@ -54,7 +55,11 @@ export function SessionsPage() {
   const env = useEnv()
   const { sessions } = useData()
   const filters = useSessionFilters()
-  const folders = useFolders(sessions)
+  const folders = useFolders(sessions, (id) =>
+    env.nav.push(
+      <FolderOverview id={id} open={(id, focus) => env.nav.push(<SessionDetailPage id={id} focus={focus} />)} />,
+    ),
+  )
   const { recovery } = useExportRecovery()
   useLayoutEffect(() => {
     if (sessions?.length === 0) filters.setFilter(null)
@@ -814,7 +819,7 @@ export function SessionDetailPage({
     const ok = await env.overlays.confirm({
       header: 'この会話を削除しますか',
       message:
-        '場所・文字起こし・キュー・議事録・保存した要約と、この会話から追加したやることが削除されます。元に戻せません。',
+        '場所・文字起こし・キュー・議事録・保存した要約と、この会話から追加したやることが削除されます。所属フォルダの概要も消えます。元に戻せません。',
       confirm: '削除',
       destructive: true,
     })

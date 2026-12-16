@@ -1,5 +1,6 @@
 import type { Settings } from './config'
 import { type AppDB, sessionDetail, takeDailyCall, usageOn } from './db'
+import { buildOverview, type FolderRequest, folderCurrent } from './folder-overview'
 import { LLM_EFFORT_UNSUPPORTED, LLM_FAILURE_MESSAGE } from './llm/check'
 import { LlmError, type LlmTransport } from './llm/client'
 import {
@@ -25,7 +26,7 @@ import { editWire } from './session-chat'
 import { extractTerms, type Term, termPrompt } from './transcript/review'
 
 export type RecapRequest =
-  { description: string; settingsVersion: number } | (Snapshot & { templateId: string; style: Style })
+  FolderRequest | { description: string; settingsVersion: number } | (Snapshot & { templateId: string; style: Style })
 export type RecapResult = { message: string; spent: number; draft?: Pick<Template, 'name' | 'guidance'>; ok?: boolean }
 export type GenerateRecap = (
   request: RecapRequest,
@@ -59,7 +60,8 @@ export async function generateRecap(
   let rejected = false
   let failure = '会話や利用回数を読み込めませんでした。'
   const active = () => !signal.aborted && (automatic ? automatic.valid() : !savingAI?.() && initial === getSettings())
-  const current = () => stillCurrent(db, request.settingsVersion, snapshot)
+  const current = () =>
+    'folderId' in request ? folderCurrent(db, request) : stillCurrent(db, request.settingsVersion, snapshot)
   const check = () => {
     if (!active()) throw new Error('cancelled')
   }
@@ -132,6 +134,13 @@ export async function generateRecap(
       )
       await verify()
       return text
+    }
+    if ('folderId' in request) {
+      const error = await buildOverview(db, request, initial, now, active, call, async (calls) => {
+        total = calls
+        return (await usageOn(db, now())).llmCalls + calls <= initial.caps.dailyCalls
+      })
+      return { ok: !error, message: error ?? '概要を更新しました。', spent }
     }
     if ('description' in request) {
       const description = request.description.trim()
