@@ -925,7 +925,7 @@ Extends §6, §10, §18, §20, §25, §27, §30–32. No work is scheduled retro
 
 ## §65 Home mode suggestion (I-093b)
 
-After a successful End, offer one better mode on Home for the most recently saved conversation in this run. Use §11's lastSavedId. Do not suggest during a conversation, glasses reading or Ask, translation, an active self-check or an unresolved microphone close in either controller, in private mode, with conversation support off, for incomplete or deleted sessions, or after dismissal. Do not persist an inference or send speech to any service.
+After a successful End, offer one better mode on Home for the most recently saved conversation in this run. Use §11's lastSavedId. Do not suggest during a conversation, glasses reading or Ask, translation, an active self-check (including cleanup after cancellation) or an unresolved microphone close in either controller, in private mode, with conversation support off, for incomplete or deleted sessions, or after dismissal. Do not persist an inference or send speech to any service.
 
 - Analyze at most the last 100 saved segments locally, using corrected text when present and the first 512 UTF-16 units per segment. Recompute on edits and deletion. Return only a mode ID to the view.
 - Use Japanese and English phrase groups. Require independent signals of a class or presentation (講義), business meeting (会話), debate (討論) or one-to-one consultation (傾聴). Skip weak or conflicting evidence, the previous or already selected mode, and missing or repurposed presets.

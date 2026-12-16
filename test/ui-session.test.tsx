@@ -4044,6 +4044,15 @@ describe('§65 local suggestions', () => {
     await saved(check)
     expect(card()?.textContent).toContain('講義')
   })
+  it('hides suggestions through self-check cancellation cleanup', async () => {
+    const { h } = await saved()
+    h.controller.setState({ selfCheck: null, selfCheckStopping: true })
+    await settle()
+    expect(card()).toBeNull()
+    h.controller.setState({ selfCheckStopping: false })
+    await settle()
+    expect(card()).toBeTruthy()
+  })
   it('previews without changing defaults or starting and dismisses independently', async () => {
     const { h } = await saved()
     expect(card()?.textContent).toContain('講義')

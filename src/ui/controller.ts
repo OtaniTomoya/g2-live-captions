@@ -138,6 +138,7 @@ export interface ControllerState {
   readonly aiLocked?: boolean
   /** null = no session (idle). */
   readonly live: LiveSession | null
+  readonly selfCheckStopping?: boolean
   readonly selfCheck: SelfCheckRun | null
   /**
    * No session and no 動作チェック, but the last mic close never confirmed (after End / 動作チェック):

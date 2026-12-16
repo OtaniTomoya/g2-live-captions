@@ -435,6 +435,7 @@ export function HomePage() {
         saved &&
         dismissedMode !== saved &&
         state.selfCheck?.done !== false &&
+        !state.selfCheckStopping &&
         !state.micCloseError &&
         !settings.privateMode &&
         settings.display.showSupport &&

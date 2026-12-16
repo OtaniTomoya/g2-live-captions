@@ -3372,6 +3372,23 @@ describe('provider tests and self-check', () => {
     await finish(retry)
   })
 
+  it('§65 keeps a cancelled self-check busy through delayed microphone shutdown', async () => {
+    const env = setup()
+    const check = env.c.runSelfCheck()
+    await settle()
+    const { release } = blockClose(env)
+    try {
+      env.c.cancelSelfCheck()
+      await advance(150)
+      expect(env.c.getState().selfCheck).toBeNull()
+      expect(env.c.getState().selfCheckStopping).toBe(true)
+    } finally {
+      release()
+      await finish(check)
+    }
+    expect(env.c.getState().selfCheckStopping).toBe(false)
+  })
+
   it('self-check does not attribute a mic timeout to an unrelated AI setting', async () => {
     const env = setup()
     const check = env.c.runSelfCheck()
