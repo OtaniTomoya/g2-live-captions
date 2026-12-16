@@ -548,6 +548,10 @@ export class LifecycleController implements AppController {
     this.askTile?.close()
   }
   private openAsk() {
+    if (globalThis.document?.hidden) {
+      this.showBriefStatus('settings', HUB.suspended)
+      return
+    }
     if (
       this.translationRefusal() ||
       this.pendingSelections ||
@@ -567,7 +571,8 @@ export class LifecycleController implements AppController {
       now: this.now,
       transport: this.transport,
       create: this.sttFactory,
-      valid: () => !this.disposed && !this.d.savingAI?.() && settings === this.d.getSettings(),
+      valid: () =>
+        !this.disposed && !globalThis.document?.hidden && !this.d.savingAI?.() && settings === this.d.getSettings(),
       openMic: () => this.audio.start('glasses'),
       stopMic: async () => {
         await this.speech.stop(this.audio)
@@ -2486,7 +2491,7 @@ export class LifecycleController implements AppController {
     if (input.kind !== 'gesture' || this.run?.lensOff) return
     const screen = this.lens.screen
     if (this.askTile) {
-      if (!list && (input.gesture.kind === 'doubleClick' || this.renderer.promptReady('start')))
+      if (!list && (input.gesture.kind === 'doubleClick' || this.renderer.promptReady('start', 700)))
         this.askTile.input(input.gesture)
       else if (this.renderer.hasFailedWrites) this.askTile.draw()
       return

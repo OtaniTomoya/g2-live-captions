@@ -45,6 +45,7 @@ export class WriteLane<V> {
   private readonly failed = new Set<string>()
   private readonly fails = new Map<string, number>()
   private inFlight: { key: string; value: V } | null = null
+  private acknowledgedAt = Number.NEGATIVE_INFINITY
   private lastSendAt = Number.NEGATIVE_INFINITY
   private timer: unknown = null
   private paused = false
@@ -72,6 +73,7 @@ export class WriteLane<V> {
 
   /** The device now shows `value` for `key` (e.g. sent inside a rebuild payload). */
   markKnown(key: string, value: V): void {
+    this.acknowledgedAt = this.clock.now()
     this.known.set(key, value)
     // Delivered successfully by other means: counts as a successful write for this key.
     this.fails.delete(key)
@@ -123,7 +125,8 @@ export class WriteLane<V> {
   }
 
   /** The last acknowledged value still matches and no later write for the key can replace it. */
-  isDelivered(key: string, value: V): boolean {
+  isDelivered(key: string, value: V, stableMs = 0): boolean {
+    if (stableMs > 0 && this.clock.now() - this.acknowledgedAt < stableMs) return false
     const known = this.known.get(key)
     return (
       !this.disposed &&
@@ -196,6 +199,7 @@ export class WriteLane<V> {
       return
     }
     if (ok) {
+      this.acknowledgedAt = this.clock.now()
       this.known.set(key, entry.value)
       this.fails.delete(key)
       if (this.failed.delete(key)) this.o.onRecover?.(key)

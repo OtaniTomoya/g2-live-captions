@@ -24,6 +24,8 @@ interface Options {
   closed: () => void
 }
 
+const link = /[a-z][\w+.-]*:\/\/|(?:mailto|tel|sms|data|javascript|file):|www\.|\b[\w-]+\.(?!js\b)[a-z]{2,}\b/i
+
 const hints = {
   listening: 'タップ 停止',
   closing: 'マイクを停止中',
@@ -125,11 +127,7 @@ export class AskTile {
     if (this.lifetime.signal.aborted) return
     if ('error' in result) return this.display('error', result.error)
     const text = result.text.normalize('NFC').replace(/\s+/g, ' ').trim()
-    if (
-      readerText(text) !== text ||
-      containsCredential(text, d.settings) ||
-      /\w+:\/\/|www\.|\b[\w-]+\.[a-z]{2,}\b/i.test(text)
-    )
+    if (readerText(text) !== text || containsCredential(text, d.settings) || link.test(text))
       return this.display('error', '表示できない文字やリンクを含む質問は送信できません。')
     this.question = text
     this.display('review', text)
@@ -176,9 +174,12 @@ export class AskTile {
         signal,
       )
       check()
+      if (raw.length > 4096) throw new Error()
       const answer = webAnswerText(raw, []).trim()
+      const visible = readerText(answer)
+      if (link.test(visible) || containsCredential(visible, d.settings)) throw new Error()
       if (!answer || containsCredential(raw, d.settings) || containsCredential(answer, d.settings)) throw new Error()
-      this.display('answer', answer)
+      this.display('answer', visible)
     } catch (e) {
       this.display(
         'error',

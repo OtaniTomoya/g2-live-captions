@@ -173,7 +173,7 @@ export class GlassesRenderer {
   }
 
   /** Start also uses its status line for instructions (tap to retry mic close). */
-  promptReady(screen: 'reader' | 'start' | 'paused' | 'endConfirm' | 'menu'): boolean {
+  promptReady(screen: 'reader' | 'start' | 'paused' | 'endConfirm' | 'menu', stableMs = 0): boolean {
     const frame = this.desired
     if (
       this.disposed ||
@@ -186,8 +186,9 @@ export class GlassesRenderer {
     // Native list labels are part of the layout key and arrive with the page.
     if (screen === 'menu') return true
     const delivered = (role: 'footer' | 'main' | 'status') =>
-      this.text.get(role)?.isDelivered(role, clampContent(frame.text[role] ?? '', LIMITS.upgradeChars, KEEP[role])) ===
-      true
+      this.text
+        .get(role)
+        ?.isDelivered(role, clampContent(frame.text[role] ?? '', LIMITS.upgradeChars, KEEP[role]), stableMs) === true
     return (
       delivered('main') &&
       ((screen !== 'reader' && !frame.positionRequired) || delivered('footer')) &&

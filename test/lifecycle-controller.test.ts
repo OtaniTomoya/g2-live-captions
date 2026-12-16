@@ -5775,14 +5775,67 @@ describe('idle tools', () => {
       expect(a.c.getState().asking).toBe(false)
       expect(lastAudio(a)?.open).toBe(false)
     })
-    it.each(['https://example.invalid', 'これは⚠です'])('§63 refuses hidden question text %s', async (text) => {
-      const a = await ask(text)
+    it.each(['https://example.invalid', 'これは⚠です', 'mailto:foo@localhost', 'tel:123456'])(
+      '§63 refuses hidden question text %s',
+      async (text) => {
+        const a = await ask(text)
+        a.fb.gesture(tap)
+        await advance(800)
+        expect(main(a)).toContain('送信できません')
+        a.fb.gesture(tap)
+        await advance(100)
+        expect(a.transport.calls).toHaveLength(0)
+      },
+    )
+    it.each(['Node.jsについて教えて', '明日の予定は？'])(
+      'does not turn a stop tap delivered just after slow confirmation into send (%s)',
+      async (question) => {
+        const a = await ask(question)
+        const send = a.fb.bridge.textContainerUpgrade.bind(a.fb.bridge)
+        vi.spyOn(a.fb.bridge, 'textContainerUpgrade').mockImplementation(async (p) => {
+          if (p.containerID === CONTAINER_ID.status) await new Promise<void>((r) => setTimeout(r, 1000))
+          return send(p)
+        })
+        await advance(3100)
+        expect(main(a)).toContain(question)
+        a.fb.gesture(tap)
+        await advance(700)
+        expect(a.transport.calls).toHaveLength(0)
+        a.fb.gesture(tap)
+        await advance(800)
+        expect(a.transport.calls).toHaveLength(1)
+      },
+    )
+    it('does not start voice input while the phone is hidden', async () => {
+      const a = make({ tools: ['ask'] })
+      await advance(100)
+      vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: true }))
+      try {
+        a.fb.gesture(tap)
+        await advance(100)
+        expect(a.fb.audio).toHaveLength(0)
+        expect(a.stts).toHaveLength(0)
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    })
+    it.each(['credential', 'length', 'url'])('rejects an unsafe answer (%s)', async (kind) => {
+      const a = await ask()
+      const key = a.settings().llmProviders[0]!.endpoint.apiKey
+      a.transport.replies.push(
+        kind === 'length'
+          ? '答'.repeat(4097)
+          : kind === 'url'
+            ? 'ftp://localhost/path'
+            : key.slice(0, 3) + '\u200B' + key.slice(3),
+      )
       a.fb.gesture(tap)
       await advance(800)
-      expect(main(a)).toContain('送信できません')
       a.fb.gesture(tap)
-      await advance(100)
-      expect(a.transport.calls).toHaveLength(0)
+      await advance(800)
+      expect(a.transport.calls).toHaveLength(1)
+      expect(main(a)).toContain('表示できません')
+      expect(a.fb.texts.some((t) => t.content.includes(key))).toBe(false)
     })
     it('refuses to send before instructions arrive but allows closing', async () => {
       const a = await ask()
