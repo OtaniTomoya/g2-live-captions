@@ -102,6 +102,8 @@ it.each([
   [401, 'auth'],
   [403, 'auth'],
   [429, 'rate'],
+  [432, 'quota'],
+  [433, 'quota'],
   [503, 'network'],
 ] as const)('does not retry or expose a %i response', async (status, reason) => {
   send.mockResolvedValueOnce(new Response(sample, { status }))
@@ -224,4 +226,24 @@ it('retains search calls through interleaved AI reservations and delayed settlem
     costUsd: 2,
     estimate: { priced: 2, subtotal: 2 },
   })
+})
+it('skips non-web and credential-bearing results without losing valid sources', async () => {
+  approved.add(host)
+  const { ctx, settings } = context()
+  settings.primary = 'searxng'
+  settings.searxng = host
+  send.mockResolvedValueOnce(
+    Response.json({
+      results: [
+        { ...hit, url: 'magnet:?topic' },
+        { ...hit, url: 'https://name@example.invalid' },
+        ...Array(7).fill(hit),
+      ],
+    }),
+  )
+  expect(await searchOnce(ctx, 'searxng', '資料')).toEqual({ ok: true, hits: Array(5).fill(hit) })
+})
+it('bounds validation work even for a dense malformed list', async () => {
+  send.mockResolvedValueOnce(Response.json({ results: [...Array(100).fill(null), hit] }))
+  expect(await context().run()).toEqual({ ok: false, reason: 'invalid' })
 })

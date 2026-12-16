@@ -11,20 +11,18 @@ export const searchMessages = {
   limit: '今日のウェブ検索の上限に達しました。',
   usage: '検索回数を記録できません。日付と端末の保存状態を確認してください。',
   auth: '検索先の認証に失敗しました。キーやアクセス権を確認してください。',
+  quota: 'Tavily の利用上限に達しました。契約と課金上限を確認してください。',
   rate: '検索先の利用制限中です。時間をおいてください。',
   invalid: '検索結果を読み取れません。接続先のJSON対応を確認してください。',
   network: '検索先に接続できません。通信環境と接続先の設定を確認してください。',
   timeout: '検索が時間内に終わりませんでした。',
 }
 type Failure = keyof typeof searchMessages
-const response = z.object({
-  results: z.array(
-    z.object({
-      title: z.string(),
-      url: z.url({ protocol: /^https?$/ }),
-      content: z.string().nullish(),
-    }),
-  ),
+const response = z.object({ results: z.array(z.unknown()) })
+const resultSchema = z.object({
+  title: z.string(),
+  url: z.url({ protocol: /^https?$/ }).max(2048),
+  content: z.string().nullish(),
 })
 type Hit = { title: string; url: string; content: string }
 type Result = { ok: true; hits: Hit[] } | { ok: false; reason: Failure }
@@ -73,11 +71,18 @@ async function readHits(res: Response, signal: AbortSignal): Promise<Hit[]> {
     { signal },
   )
   const parsed = response.parse(await new Response(limited).json())
-  return parsed.results.slice(0, 5).map(({ title, url, content }) => {
+  const hits: Hit[] = []
+  for (const raw of parsed.results.slice(0, 100)) {
+    const result = resultSchema.safeParse(raw)
+    if (!result.success) continue
+    const { title, url, content } = result.data
     const link = new URL(url)
-    if (link.username || link.password || url.length > 2048) throw new Error()
-    return { title: title.slice(0, 200), url: link.href, content: (content ?? '').slice(0, 1000) }
-  })
+    if (link.username || link.password || link.href.length > 2048) continue
+    hits.push({ title: title.slice(0, 200), url: link.href, content: (content ?? '').slice(0, 1000) })
+    if (hits.length === 5) break
+  }
+  if (parsed.results.length && !hits.length) throw new Error()
+  return hits
 }
 
 /** Exactly one request, with no redirects, cookies or retries. */
@@ -122,6 +127,7 @@ export async function searchOnce(ctx: SearchContext, service: SearchService, que
     if (!res.ok || res.redirected || signal.aborted || ctx.current() !== config) {
       void res.body?.cancel().catch(() => {})
       if (res.status === 401 || res.status === 403) failure = 'auth'
+      else if (tavily && (res.status === 432 || res.status === 433)) failure = 'quota'
       else if (res.status === 429) failure = 'rate'
       throw new Error()
     }
