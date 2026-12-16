@@ -1233,3 +1233,63 @@ it('extends only explicit recap requests to 90 seconds', async () => {
   expect(timers.setTimeout.mock.calls.map((args) => args[1])).toEqual([90000, 30000])
   expect(recapPrompt).toContain('1800文字')
 })
+
+describe('§73 photo transport', () => {
+  const photo = 'data:image/jpeg;base64,/9j/2Q=='
+  const request = { ...textCall, use: 'actions', singleAttempt: 'history', photo } as const
+  it.each(['chat', 'responses'] as const)('sends just one inline JPEG and no redirect via %s', async (apiStyle) => {
+    const settings = settingsWith({ presetId: 'openai', apiStyle })
+    const f = fakeFetch(() =>
+      apiStyle === 'chat' ? chatOk('回答') : json({ status: 'completed', output_text: '回答' }),
+    )
+    const t = createLlmTransport(() => settings, { fetch: f.fn })
+    expect(await t.complete(request, never())).toBe('回答')
+    expect(f.calls()).toBe(1)
+    expect(f.fn).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ redirect: 'error' }))
+    const { body, url, headers } = f.seen[0]!
+    expect(url).toBe('https://api.openai.com/v1/' + (apiStyle === 'chat' ? 'chat/completions' : 'responses'))
+    expect(headers.get('authorization')).toBe('Bearer ' + KEY)
+    expect(JSON.stringify(body).split(photo)).toHaveLength(2)
+    if (apiStyle === 'chat')
+      expect(body.messages).toEqual([
+        { role: 'system', content: 'sys' },
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'usr' },
+            { type: 'image_url', image_url: { url: photo, detail: 'auto' } },
+          ],
+        },
+      ])
+    else
+      expect(body).toMatchObject({
+        store: false,
+        instructions: 'sys',
+        input: [
+          {
+            role: 'user',
+            content: [
+              { type: 'input_text', text: 'usr' },
+              { type: 'input_image', image_url: photo, detail: 'auto' },
+            ],
+          },
+        ],
+      })
+  })
+  it.each(['https://example.invalid/', 'data:image/svg+xml;base64,QQ==', 'data:image/jpeg;base64,not a jpeg', ''])(
+    'rejects unsafe image %s before network',
+    async (photo) => {
+      const f = fakeFetch(() => chatOk('回答'))
+      const t = createLlmTransport(() => settingsWith({ presetId: 'openai' }), { fetch: f.fn })
+      await expect(t.complete({ ...request, photo }, never())).rejects.toBeDefined()
+      expect(f.calls()).toBe(0)
+    },
+  )
+  it('never falls back to sending the text after image rejection', async () => {
+    const f = fakeFetch(() => json({ error: { message: 'unsupported image' } }, 400))
+    const t = createLlmTransport(() => settingsWith({ presetId: 'openai' }), { fetch: f.fn })
+    await expect(t.complete(request, never())).rejects.toMatchObject({ reason: 'badRequest' })
+    expect(f.calls()).toBe(1)
+    expect(JSON.stringify(f.seen[0]?.body)).toContain(photo)
+  })
+})
