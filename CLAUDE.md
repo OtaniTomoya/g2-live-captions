@@ -47,6 +47,7 @@ agents.
 - When a chunk is done (a usable build), open `dev` → `main`, get it reviewed the same way, merge.
 
 ## Repo map
+- §102 private email fallback in worker/reminder/ with shared worker/form.ts and test/worker/reminder-mail.test.ts in its own Cloudflare pool.
 - §101 local timed reminders in src/reminders.ts, Dexie v19 in src/db.ts, Today editor in src/ui/tasks.tsx, lifetime in src/ui/app.tsx, delivery via both controllers and src/glasses/renderer.ts. Tests in test/reminders.test.tsx and test/renderer.test.ts.
 - §100 timed briefs in src/agenda.ts and src/ui/agenda.tsx. Lens eligibility in src/lifecycle/briefs.ts, gestures in hub.ts and controller.ts. Tests in test/ui-agenda.test.tsx, test/lifecycle-controller.test.ts and test/ui-settings.test.tsx.
 - §99 Dexie v18 briefPreferences in src/db.ts, local briefing in src/daily.ts, src/ui/daily.tsx, home.tsx and tasks.tsx. Interval and UI tests in test/daily.test.ts and test/ui-agenda.test.tsx.
