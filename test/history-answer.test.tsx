@@ -1011,3 +1011,35 @@ it.each(['山田よりこ', '山田より子'])('ignores a later unrelated ancho
   expect(match(full + 'さんと鈴木さん')).toBe(true)
   expect(match('山田さんと佐藤' + full.slice(2) + 'さんと鈴木さん')).toBe(false)
 })
+
+it.each([
+  'では',
+  'でも',
+  'って',
+  'とか',
+  'など',
+  'なら',
+  'だけ',
+  'しか',
+  'についても',
+  'に関する',
+  'に対する',
+  'をめぐって',
+  '経由で',
+  '向けに',
+  'にかんして',
+  'にたいして',
+])('separates topic marker %s even across tokens', (marker) => {
+  const match = historyMatcher('風鈴展' + marker + 'ゆうこさんに何を頼んだ？', {
+    anchors: ['風鈴展'],
+    expressions: ['お願い'],
+  })
+  expect(match('ゆうこさんに風鈴展の資料作りをお願いしました。')).toBe(true)
+  expect(match('まいさんに風鈴展の資料作りをお願いしました。')).toBe(false)
+})
+
+it('keeps a short marker before a title as a possible name', () => {
+  const match = historyMatcher('風鈴展ならさん', { anchors: ['風鈴展'], expressions: [] })
+  expect(match('風鈴展ならさん')).toBe(true)
+  expect(match('風鈴展の別人さん')).toBe(false)
+})

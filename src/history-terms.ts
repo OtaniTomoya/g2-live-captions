@@ -69,15 +69,41 @@ export function historyMatcher(question: string, terms: HistoryTerms) {
   let enumerated = false
   let prefix = ''
   let name = ''
-  for (const part of segmenter.segment(raw)) {
+  const parts = segmenter.segment(raw)
+  let skipUntil = 0
+  for (const part of parts) {
+    if (part.index < skipUntil) continue
     const word = part.segment
     const calendarUnit = /^[年月日]$/u.test(word) && /\d$/u.test(raw.slice(0, part.index))
     // A topic followed by a particle is not a surname. Without that
     // evidence keep a possible initial kana (木村 / は / る / な).
     const tail = raw.slice(part.index + word.length)
     const namedNext = supplied.some((a) => titles.some((t) => a.endsWith(t)) && tail.startsWith(a))
+    // Some WebViews split a compound particle into several words.
+    const phrase =
+      /^(?:について|に(?:関|かん|対|たい)(?:して|する)|によって|にとって|として|をめぐって|経由で|向けに)/u.exec(
+        raw.slice(part.index),
+      )?.[0]
+    if (
+      phrase &&
+      parts.containing(part.index + phrase.length)?.index === part.index + phrase.length &&
+      !titles.some((t) => raw.startsWith(t, part.index + phrase.length))
+    ) {
+      skipUntil = part.index + phrase.length
+      const suffix = parts.containing(skipUntil)?.segment
+      if (
+        (suffix === 'も' || suffix === 'は') &&
+        !titles.some((t) => raw.startsWith(t, skipUntil + 1)) &&
+        !supplied.some((a) => raw.startsWith(a, skipUntil))
+      )
+        skipUntil++
+      prefix = name = ''
+      continue
+    }
     const particle =
-      /^(?:について|に関して|に対して|によって|にとって|として)$/u.test(word) ||
+      (/^(?:では|でも|って|とか|など|なら|だけ|しか)$/u.test(word) &&
+        (supplied.includes(name) || namedNext) &&
+        !titles.some((t) => tail.startsWith(t))) ||
       (/^(?:から|まで|より)$/u.test(word) && namedNext) ||
       (/^[のをはがとにでへもや]$/u.test(word) &&
         ((/\s/u.test(raw[part.index - 1] ?? '') && /^\s/u.test(tail)) ||
