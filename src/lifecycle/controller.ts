@@ -2510,8 +2510,21 @@ export class LifecycleController implements AppController {
     const run = this.run
     const settings = this.d.getSettings()
     let spent = 0
+    let decisionCalls = 0
+    let pending: Promise<number> | undefined
+    const usage = () => {
+      const answerCalls = spent
+      return {
+        spent: answerCalls + decisionCalls,
+        ...(pending ? { pendingSpent: pending.then((count) => count + answerCalls) } : {}),
+      }
+    }
     let web: LiveAnswer['web']
-    const fail = (message: string) => ({ message, spent, ...(web ? { web: { mark: web.mark } } : {}) })
+    const fail = (message: string) => ({
+      message,
+      ...usage(),
+      ...(web ? { web: { mark: web.mark }, valid: async () => true } : {}),
+    })
     if (
       !run ||
       run.id !== id ||
@@ -2608,18 +2621,25 @@ export class LifecycleController implements AppController {
             settings,
             question,
             limit,
-            () => progress(spent, 3, 'ウェブ検索中'),
-            async (s, r) => {
-              const denied = await this.engine.reserveDraft(s, r, 2)
-              if (!denied || r.settle) {
-                spent++
-                if (!s.aborted) progress(spent, 3, '検索の要否を確認中')
-              }
-              return denied
+            () => progress(decisionCalls, 3, 'ウェブ検索中'),
+            (s, r) => {
+              // The lookup deadline may win after commit but before Dexie reports it.
+              const reservation = this.engine.reserveDraft(s, r, 2)
+              pending = reservation.then(
+                (denied) => {
+                  pending = undefined
+                  decisionCalls = !denied || r.settle ? 1 : 0
+                  if (!s.aborted) progress(decisionCalls, 3, '検索の要否を確認中')
+                  return decisionCalls
+                },
+                () => 0,
+              )
+              return reservation
             },
             {
               active,
               rejectHit: ({ title, url, content }) =>
+                !(title.slice(0, 200) + content.slice(0, 1000)).trim() ||
                 [title, url, content].some((value) => containsCredential(value, settings)),
             },
           )
@@ -2636,7 +2656,6 @@ export class LifecycleController implements AppController {
         }
         if (!excerpts && !first && !documents && !memory) return fail('回答の根拠が見つかりませんでした。')
       }
-      const decisionCalls = spent
       const incomplete = omitted || selection.incomplete || run.saveIncomplete || gaps.length > 0
       const result = await makeDraft(
         this.draftDeps(),
@@ -2655,8 +2674,12 @@ export class LifecycleController implements AppController {
         },
         signal,
         (used, total) => {
-          spent = decisionCalls + used
-          progress(spent, total + decisionCalls)
+          spent = used
+          progress(
+            spent + decisionCalls,
+            total + decisionCalls,
+            pending ? '検索判定分は集計中　根拠を確認中' : undefined,
+          )
         },
       )
       if (!active()) return fail('質問を中止しました。')
@@ -2683,14 +2706,14 @@ export class LifecycleController implements AppController {
         ...(run.mode.useReferences ? { documents: status } : {}),
         ...(answer && memory ? { memoryCount: memory.hits.length } : {}),
         ...(web ? { web } : {}),
-        ...((answer && (memory || documents)) || web?.sources
+        ...((answer && (memory || documents)) || web
           ? {
               valid: async () =>
                 (await Promise.all([memory?.valid() ?? true, documents?.valid() ?? true])).every(Boolean),
             }
           : {}),
         message: result.message,
-        spent,
+        ...usage(),
         incomplete,
         ...(answer ? { answer } : {}),
       }

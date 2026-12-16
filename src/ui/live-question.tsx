@@ -18,6 +18,14 @@ export function LiveQuestion({ live }: { live: LiveSession }) {
   const provider = llmForUse(settings, 'actions')
   const [question, set] = useState('')
   const [reply, show] = useState<LiveAnswer>()
+  const [usage, setUsage] = useState('')
+  const receipt = useRef<Promise<number> | undefined>(undefined)
+  useLayoutEffect(
+    () => () => {
+      receipt.current = undefined
+    },
+    [],
+  )
   const root = useRef<HTMLElement>(null)
   const submitted = useRef(settings)
   const { env, report } = op
@@ -28,11 +36,7 @@ export function LiveQuestion({ live }: { live: LiveSession }) {
       if (!active) return
       active = false
       show(undefined)
-      report(
-        '記録や画面の状態が変わったか、引用元を確認できなくなったため回答を消しました。今回のAI利用 ' +
-          reply.spent +
-          '回',
-      )
+      report('記録や画面の状態が変わったか、引用元を確認できなくなったため回答を消しました。')
     }
     const lifetime = env.controller.historySignal
     if (submitted.current !== settings || lifetime?.aborted || document.hidden || live.phase !== 'live')
@@ -92,6 +96,8 @@ export function LiveQuestion({ live }: { live: LiveSession }) {
             onionInput={(e: Event) => {
               set(evValue(e))
               show(undefined)
+              receipt.current = undefined
+              setUsage('')
               op.report('')
             }}
           />
@@ -139,15 +145,24 @@ export function LiveQuestion({ live }: { live: LiveSession }) {
               if (!ask || bad || problem || command) return
               void op.run(e, async (signal, active) => {
                 show(undefined)
+                receipt.current = undefined
+                setUsage('')
                 submitted.current = settings
                 const progress = (spent: number, total = settings.search.enabled ? 3 : 2, stage = '根拠を確認中') =>
                   op.report(stage + '　AI利用 ' + spent + ' / ' + total + '回')
                 progress(0)
                 const result = await ask(live.id, question, signal, progress)
                 if (active()) show(result)
-                op.report(
-                  (active() ? result.message : '質問を中止しました。') + '　今回のAI利用 ' + result.spent + '回',
-                )
+                op.report(active() ? result.message : '質問を中止しました。')
+                const count = (n: number) => setUsage('今回のAI利用 ' + n + '回')
+                if (result.pendingSpent) {
+                  const pending = result.pendingSpent
+                  receipt.current = pending
+                  setUsage('今回のAI利用回数を集計中です。')
+                  void pending.then((n) => {
+                    if (receipt.current === pending) count(n)
+                  })
+                } else count(result.spent)
               })
             }}
           >
@@ -156,6 +171,7 @@ export function LiveQuestion({ live }: { live: LiveSession }) {
         </>
       )}
       {op.status}
+      {usage && <Hint>{usage}</Hint>}
       {reply?.documents === 'unavailable' && (
         <WarnCard>資料を検索できなかったため、資料を除いて回答しました。</WarnCard>
       )}

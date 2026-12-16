@@ -542,6 +542,24 @@ describe('live session view', () => {
     expect(h.controller.getState().live).toMatchObject({ cueState: 'quiet', fewerHints: false })
     expect(top().querySelector('[data-testid=undo-fewer]')).toBeNull()
   })
+  it.each([false, true])('§60 shows settled usage unless the question changed=%s', async (changed) => {
+    const h = await live()
+    let release = (_n: number) => {}
+    const pendingSpent = new Promise<number>((r) => {
+      release = r
+    })
+    h.env.controller.askLive = async () => ({ spent: 0, pendingSpent, message: '質問を中止しました。' })
+    await ion($('[data-testid=live-tabs]'), 'ionChange', { value: 'ask' })
+    await input($('[data-testid=live-question]'), '日程は？')
+    await click($('[data-testid=ask-live]'))
+    await settle()
+    expect(top().textContent).toContain('集計中')
+    expect(top().textContent).not.toContain('今回のAI利用 0回')
+    if (changed) await input($('[data-testid=live-question]'), '別の質問')
+    release(1)
+    await settle()
+    expect(top().textContent?.includes('今回のAI利用 1回')).toBe(!changed)
+  })
   it('§60 discloses paid search and clears plain text links on pagehide', async () => {
     const h = await live()
     const { applyEndpointEdit } = await import('../src/config')

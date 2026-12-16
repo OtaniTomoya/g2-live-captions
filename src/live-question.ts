@@ -6,6 +6,7 @@ import type { Segment } from './transcript/store'
 export type LiveAnswer = {
   message: string
   spent: number
+  pendingSpent?: Promise<number>
   valid?: () => Promise<boolean>
   web?: { mark: string; sources?: import('./cues/web-answer').Sources }
   memoryCount?: number

@@ -8896,6 +8896,8 @@ describe('§60 typed web evidence', () => {
       tavily: applyEndpointEdit(settings.search.tavily, TAVILY, 'fixture-only'),
     }
     if (reason === 'session' || reason === 'daily') settings.caps = { ...settings.caps, [reason + 'Calls']: 2 }
+    if (reason === 'backup')
+      settings.search = { ...settings.search, backup: true, searxng: 'https://lookup.example.invalid' }
     const env = setup({ settings })
     await startPhone(env)
     env.c.setCueState('off')
@@ -8966,8 +8968,37 @@ describe('§60 typed web evidence', () => {
     const result = await done(e.ask())
     expect(result.spent).toBe(2)
     expect(result.answer).toHaveLength(1)
+    if (reason !== 'off') expect(await result.valid?.()).toBe(true)
     expect(result.web?.mark).toBe(reason === 'off' ? undefined : 'ウェブ未確認')
     expect(e.fetch).not.toHaveBeenCalled()
+  })
+  it.each(['', ' '.repeat(200) + 'title'])(
+    'does not buy an answer for URL-only or blank clipped evidence',
+    async (title) => {
+      const e = await prepare()
+      e.fetch.mockResolvedValue(Response.json({ results: [{ title, url: hit.url, content: null }] }))
+      e.transport.replies.push(query)
+      expect(await done(e.ask())).toMatchObject({ spent: 1, web: { mark: 'ウェブ検索不可' } })
+      expect(e.transport.calls).toHaveLength(1)
+    },
+  )
+  it('only sends the public query to the configured backup on outage', async () => {
+    const { SEARXNG_ORIGINS } = await import('../src/providers')
+    const origins = SEARXNG_ORIGINS as Set<string>
+    const origin = 'https://lookup.example.invalid'
+    origins.add(origin)
+    try {
+      const e = await prepare('backup')
+      e.fetch.mockResolvedValueOnce(new Response(null, { status: 503 }))
+      e.transport.replies.push(query, point(), verified)
+      expect(await done(e.ask())).toMatchObject({ spent: 3, web: { mark: 'ウェブ参照' } })
+      expect(e.fetch.mock.calls[1]?.[0]).toBe(origin + '/search')
+      expect(String(e.fetch.mock.calls[1]?.[1].body)).toBe('q=public+schedule&format=json')
+      expect(e.fetch.mock.calls[1]?.[1].headers).toBeUndefined()
+      expect(await e.db.usage.get(localDay(Date.now()))).toMatchObject({ searchCalls: 2 })
+    } finally {
+      origins.delete(origin)
+    }
   })
   it.each(['unsafe', 'empty', 'key', 'invalid', 'auth', 'rateLimit', 'server'])(
     'fails closed without local evidence on %s',
@@ -8993,6 +9024,41 @@ describe('§60 typed web evidence', () => {
       if (why === 'server' || why === 'key') expect(result.web?.mark).toBe('ウェブ検索不可')
     },
   )
+  it.each(['abort', 'empty', 'local'])('accounts for a late decision receipt after %s', async (reason) => {
+    const e = await prepare()
+    const { CueEngine } = await import('../src/cues/engine')
+    const reserve = CueEngine.prototype.reserveDraft
+    let release = () => {}
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    vi.spyOn(CueEngine.prototype, 'reserveDraft').mockImplementationOnce(async function (
+      this: InstanceType<typeof CueEngine>,
+      ...args
+    ) {
+      const result = await reserve.apply(this, args)
+      await gate
+      return result
+    })
+    const deadline = new AbortController()
+    const original = AbortSignal.timeout.bind(AbortSignal)
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((n) => (n === 6000 ? deadline.signal : original(n)))
+    if (reason === 'local') {
+      e.stt().final('水曜です。')
+      e.transport.replies.push(point(), verified)
+    }
+    const job = e.ask()
+    await settle(100)
+    expect((await e.db.usage.get(localDay(Date.now())))?.llmCalls).toBe(1)
+    if (reason === 'abort') e.abort.abort()
+    else deadline.abort()
+    const result = await done(job)
+    expect(e.fetch).not.toHaveBeenCalled()
+    release()
+    const actual = reason === 'local' ? 3 : 1
+    expect(await (result.pendingSpent ?? result.spent)).toBe(actual)
+    expect((await e.db.usage.get(localDay(Date.now())))?.llmCalls).toBe(actual)
+  })
   it.each(['decision', 'search', 'answer', 'verify'])('cancels during %s without publishing links', async (stage) => {
     const e = await prepare()
     const pending = new Promise<string>(() => {})
@@ -9009,7 +9075,7 @@ describe('§60 typed web evidence', () => {
     expect(result.answer).toBeUndefined()
     expect(result.web?.sources).toBeUndefined()
   })
-  it.each([6000, 5000])('uses only local evidence after the %i ms deadline', async (ms) => {
+  it.each([6000, 5000, 20000])('uses only local evidence after the %i ms deadline', async (ms) => {
     const e = await prepare()
     const limit = new AbortController()
     const original = AbortSignal.timeout.bind(AbortSignal)
