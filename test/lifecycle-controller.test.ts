@@ -5733,6 +5733,62 @@ describe('idle tools', () => {
     expect(a.fb.audio).toHaveLength(0)
     expect(a.live()).toBeNull()
   })
+  it('requires a wake gesture if the OS never acknowledges an exit request', async () => {
+    const a = make({ style: 'modes' })
+    await advance(100)
+    let release!: () => void
+    vi.spyOn(a.fb.bridge, 'shutDownPageContainer').mockImplementationOnce(
+      () =>
+        new Promise((r) => {
+          release = () => r(false)
+        }),
+    )
+    a.fb.gesture(back)
+    await advance(PAGE_WAIT_MS + 100)
+    expect(main(a)).toBe('タップで表示')
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+    try {
+      a.fb.gesture(tap)
+      await advance(100)
+      expect(a.fb.audio).toHaveLength(0)
+      expect(main(a)).toContain('開始')
+      release()
+      await advance(100)
+      clock.mockReturnValue(800)
+      a.fb.gesture(tap)
+      await advance(100)
+      expect(a.live()?.phase).toBe('live')
+    } finally {
+      clock.mockRestore()
+    }
+  })
+  it('requires delivery when returning to cards from saved reading even after a failed rebuild', async () => {
+    const a = make()
+    await advance(100)
+    expect(a.c.openReader()).toBe(true)
+    await advance(100)
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+    const rebuild = vi.spyOn(a.fb.bridge, 'rebuildPageContainer').mockResolvedValue(false)
+    try {
+      a.c.closeReader()
+      await advance(100)
+      expect(a.c.getState().displayFailed).toBe(true)
+      clock.mockReturnValue(800)
+      a.fb.gesture(back)
+      await advance(100)
+      expect(a.fb.shutdowns()).toBe(0)
+      rebuild.mockRestore()
+      a.fb.gesture(back)
+      await advance(1000)
+      expect(a.fb.shutdowns()).toBe(0)
+      expect(main(a)).toContain('● 会話を選ぶ')
+      a.fb.gesture(back)
+      await advance(100)
+      expect(a.fb.shutdowns()).toBe(1)
+    } finally {
+      clock.mockRestore()
+    }
+  })
   it('allows mode picker exit if redrawing after confirmation repeatedly fails', async () => {
     const a = make({ style: 'modes' })
     await advance(100)

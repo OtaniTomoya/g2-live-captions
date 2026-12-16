@@ -2088,7 +2088,7 @@ export class LifecycleController implements AppController {
         return
       }
       const failedBack =
-        (this.hub.active || this.tapGuard?.source === 'wake') &&
+        (this.tapGuard ? this.tapGuard.source === 'wake' : this.hub.active) &&
         !list &&
         input.gesture.kind === 'doubleClick' &&
         this.renderer.hasFailedWrites
@@ -2189,10 +2189,18 @@ export class LifecycleController implements AppController {
           this.drafting?.abort()
           this.cancelOnExit()
           const suspension = this.suspension
+          let timer: ReturnType<typeof setTimeout> | undefined
           try {
             await this.stopSelfCheck()
             await this.finalize('exit')
-            if (!(await this.d.bridge.shutDownPageContainer(1))) throw new Error()
+            // No reply may mean the native dialog is still open. Require a wake, never retry exit.
+            const accepted = await Promise.race([
+              this.d.bridge.shutDownPageContainer(1),
+              new Promise<undefined>((resolve) => {
+                timer = setTimeout(() => resolve(undefined), PAGE_WAIT_MS)
+              }),
+            ])
+            if (accepted === false) throw new Error()
             if (!this.disposed && this.hubSuspended && suspension === this.suspension) {
               this.exitPrompt = true
               this.lens.render()
@@ -2201,6 +2209,7 @@ export class LifecycleController implements AppController {
             if (!this.disposed && suspension === this.suspension) this.resumeProcessing()
             throw err
           } finally {
+            clearTimeout(timer)
             this.requestingExit = false
           }
           return
