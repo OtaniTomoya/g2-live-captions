@@ -3,6 +3,7 @@ import { RECAP_MARK } from './cues/prompts'
 import type { AppDB, CueRow, MinuteRow, SegmentRow, SessionRow } from './db'
 import { participantLabel } from './db'
 import { type HistoryTerms, historyMatcher, matcher } from './history-terms'
+import { sameAction } from './recap-store'
 import { reconcile } from './retention'
 import { statusText, type TaskRow } from './tasks'
 
@@ -228,9 +229,16 @@ export async function lookup(
       for (const [i, text] of summaryParts(s).entries())
         add('summary', 'AIの要約（会話開始日時）', s.startedAt, text, [i])
       const recap = recaps[pageIndex]
-      if (recap && recap.revision === (s.transcriptRevision ?? 0))
-        for (const [i, point] of recap.points.entries())
-          add('recap', '保存したAI要約', recap.at, point.text, [i], score(point.text), { generation: recap.generation })
+      const accepted = new Set<number>()
+      function addRecap() {
+        if (recap && recap.revision === (s.transcriptRevision ?? 0))
+          for (const [i, point] of recap.points.entries())
+            if (!accepted.has(i))
+              add('recap', '保存したAI要約', recap.at, point.text, [i], score(point.text), {
+                generation: recap.generation,
+              })
+      }
+      if (!live) addRecap()
       type Final = SegmentRow & { id: number }
       let before: Final | undefined
       let previous: Final | undefined
@@ -374,6 +382,10 @@ export async function lookup(
       }
       if (previous) emit(previous)
       for await (const m of rows(db.minutes, id, signal)) {
+        if (live && m.accepted && recap)
+          for (const [i, point] of recap.points.entries()) {
+            if (point.kind === 'action' && sameAction(m, recap, point)) accepted.add(i)
+          }
         const todo = live && m.kind === 'todo'
         if (todo && (m.status?.startsWith('dismissed') || (await db.tasks.where('minuteId').equals(m.id).count())))
           continue
@@ -388,6 +400,7 @@ export async function lookup(
           m.accepted?.revision,
         )
       }
+      if (live) addRecap()
       for await (const c of rows(db.cues, id, signal))
         add(
           'hint',

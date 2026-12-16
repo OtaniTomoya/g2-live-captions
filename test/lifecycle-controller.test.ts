@@ -8464,27 +8464,46 @@ describe('§59 retained records', () => {
       [1, 50001].map((n) => new Date(n).toISOString()),
     )
   })
-  it('omits unregistered credential patterns split across lines', async () => {
-    const env = setup()
-    await startPhone(env, 'nosave')
-    await env.db.notes.add({
-      id: 'note',
-      kind: 'note',
-      version: 'v',
-      title: 'メモ',
-      body: '青葉の納期は木曜。' + ['sk', '1234'].join('-') + '\n' + '56789abc',
-      updatedAt: 2,
-    })
-    expect((await done(ask(env))).spent).toBe(0)
-    expect(env.transport.calls).toHaveLength(0)
-  })
+  it.each(['\n', '\n　', '　\n\u00a0'])(
+    'omits unregistered credential patterns split across lines %j',
+    async (separator) => {
+      const env = setup()
+      await startPhone(env, 'nosave')
+      await env.db.notes.add({
+        id: 'note',
+        kind: 'note',
+        version: 'v',
+        title: 'メモ',
+        body: '青葉の納期は木曜。' + ['sk', '1234'].join('-') + separator + '56789abc',
+        updatedAt: 2,
+      })
+      expect((await done(ask(env))).spent).toBe(0)
+      expect(env.transport.calls).toHaveLength(0)
+    },
+  )
   it.each(['dismissed', 'promoted', 'open'])(
     'uses the current task in place of a %s minute and observes changes',
     async (state) => {
       const env = setup()
       await startPhone(env, 'nosave')
       await env.db.sessions.add({ ...session('saved'), endedAt: 10 })
+      const sources = [{ id: 7, start: 0, quote: '火曜' }]
+      await env.db.recaps.add({
+        sessionId: 'saved',
+        generation: 'first',
+        revision: 0,
+        at: 4,
+        style: '標準',
+        template: { id: 'test', name: '標準', version: 1 },
+        count: 1,
+        points: [{ kind: 'action', text: '青葉の納期は火曜', sources }],
+      })
+      env.transport.replies.push(body.replaceAll('木曜', '火曜'), support)
+      const earlier = await done(ask(env))
+      expect(await earlier.valid?.()).toBe(true)
+      env.transport.calls.length = 0
       const minuteId = await env.db.minutes.add({
+        accepted: { revision: 0, sources },
         sessionId: 'saved',
         at: 4,
         kind: 'todo',
@@ -8492,6 +8511,7 @@ describe('§59 retained records', () => {
         answer: '',
         ...(state === 'dismissed' ? { status: 'dismissed' as const } : {}),
       })
+      expect(await earlier.valid?.()).toBe(false)
       if (minuteId === undefined) throw new Error('missing minute')
       if (state === 'promoted')
         await env.db.tasks.add({

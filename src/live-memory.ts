@@ -3,6 +3,7 @@ import type { AppDB } from './db'
 import { currentSources, excerpt, lookup, type Passage } from './history'
 import { matcher, normalizeHistory } from './history-terms'
 import type { Note } from './notes'
+import { sameAction } from './recap-store'
 
 type RecordHit = {
   text: string
@@ -66,7 +67,7 @@ export async function liveMemory(
     if (
       Array.from(hit.text).length > 1200 ||
       containsCredential(hit.text, settings) ||
-      containsCredential(hit.text.replace(/[ \t]*[\r\n][ \t]*/gu, ''), settings)
+      containsCredential(hit.text.replace(/\s*[\r\n\u2028\u2029]\s*/gu, ''), settings)
     ) {
       omitted = true
       return
@@ -159,7 +160,7 @@ export async function liveMemory(
       hits
         .map((h) => h.text)
         .join('')
-        .replace(/[ \t]*[\r\n][ \t]*/gu, ''),
+        .replace(/\s*[\r\n\u2028\u2029]\s*/gu, ''),
       settings,
     )
   )
@@ -169,6 +170,21 @@ export async function liveMemory(
   const minutes = passages.filter((p) => p.kind === 'minute')
   const valid = () =>
     db.transaction('r', [db.deletion, db.sessions, db.notes, db.recaps, db.tasks, db.minutes], async () => {
+      for (const p of passages) {
+        if (p.kind !== 'recap') continue
+        const recap = await db.recaps.get(p.source.id)
+        const point = recap?.points[p.ids[0]!]
+        if (!recap || !point) return false
+        if (
+          point.kind === 'action' &&
+          (await db.minutes
+            .where('sessionId')
+            .equals(p.source.id)
+            .filter((m) => sameAction(m, recap, point))
+            .first())
+        )
+          return false
+      }
       const current = await db.minutes.bulkGet(minutes.map((p) => p.ids[0]!))
       if (!current.every((row, i) => row && (row.revision ?? 0) === minutes[i]?.minuteRevision)) return false
       const rows = await db.notes.bulkGet(refs.map((r) => r.id))
