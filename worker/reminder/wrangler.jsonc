@@ -5,7 +5,13 @@
   "workers_dev": false,
   "preview_urls": false,
   "observability": { "enabled": false },
-  "send_email": [{ "name": "MAIL", "destination_address": "owner@example.invalid", "allowed_sender_addresses": ["sender@example.invalid"] }],
+  "send_email": [
+    {
+      "name": "MAIL",
+      "destination_address": "owner@example.invalid",
+      "allowed_sender_addresses": ["sender@example.invalid"]
+    }
+  ],
   "durable_objects": { "bindings": [{ "name": "QUEUE", "class_name": "ReminderQueue" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ReminderQueue"] }],
   "ratelimits": [{ "name": "RATE", "namespace_id": "1021", "simple": { "limit": 60, "period": 60 } }]
