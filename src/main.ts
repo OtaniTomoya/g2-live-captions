@@ -5,7 +5,7 @@ import {
   waitForEvenAppBridge,
 } from '@evenrealities/even_hub_sdk'
 import appJson from '../app.json'
-import { availableCalendar } from './calendar-connection'
+import { Agenda, calendarGeneration } from './agenda'
 import {
   type KeyValueStore,
   newResetId,
@@ -140,7 +140,9 @@ function recovery(root: HTMLElement, broken: boolean): Promise<boolean> {
 /** No live resources until all reads succeed. A late result from a timed-out attempt cannot mount. */
 async function prepare(db: AppDB, kv: KeyValueStore, demo: boolean) {
   const store = await AppStore.open(kv, db)
-  const restore = demo ? null : await loadRestore(db, store.get().modes, Date.now())
+  const restore = demo
+    ? null
+    : await loadRestore(db, store.get().modes, Date.now(), () => calendarGeneration(store.get().settings))
   return { store, restore }
 }
 
@@ -292,15 +294,14 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
     return
   }
   if (!host || !bridge) return
+  const agenda = new Agenda()
   const { main, translate } = wireFull(
     host,
     {
       db,
       getSettings,
-      meetingGeneration: () => {
-        const c = getSettings().calendar
-        return c && c.origin === availableCalendar() ? c.generation : undefined
-      },
+      meetingGeneration: () => (agenda.permitsMeeting() ? calendarGeneration(getSettings()) : undefined),
+      sessionContext: () => agenda.context(),
       updateSettings: (fn) => store.update(fn),
       postprocess: store,
       locate: () => bridge.getAppLocation({ accuracy: AppLocationAccuracy.Low, timeoutMs: placeTimeout }),
@@ -315,7 +316,7 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
   try {
     await main.init(restore)
     if (releaseInput) await waitForLens(root, main.whenLensReady())
-    mountApp(root, { ...ui, controller: main, translate })
+    mountApp(root, { ...ui, controller: main, translate, agenda })
     releaseInput?.()
   } catch {
     showStartup(root, STORAGE_ERROR, () => location.reload())

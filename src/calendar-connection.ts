@@ -91,6 +91,9 @@ export class CalendarConnection {
   private refreshing: Promise<void> | undefined
   private lifetime = new AbortController()
   constructor(private store: Store) {}
+  get signal() {
+    return this.lifetime.signal
+  }
   private active() {
     return this.store.active() && !this.lifetime.signal.aborted
   }
@@ -195,7 +198,9 @@ export class CalendarConnection {
     if (!renewed) throw new Error()
     return renewed
   }
+  readonly stopping = new EventTarget()
   stop() {
+    this.stopping.dispatchEvent(new Event('stop'))
     this.lifetime.abort()
     this.access = undefined
     this.cancel()

@@ -365,6 +365,17 @@ export class AppStore {
       },
       db: this.db,
       get: () => this.get(),
+      verifyCalendar: async (record: NonNullable<Settings['calendar']>) => {
+        if (!active() || this.data.settings.calendar !== record) return false
+        const saved = (await loadSettings(this.kv, { verifyOnly: true })).calendar
+        return (
+          active() &&
+          this.data.settings.calendar === record &&
+          saved?.origin === record.origin &&
+          saved.generation === record.generation &&
+          saved.envelope === record.envelope
+        )
+      },
       subscribe: (fn: () => void) => this.subscribe(fn),
       update: (fn: (s: Settings) => Settings) => edit(() => this.update(fn)),
       saveConversationAI: (field: 'showSupport' | 'showMinutes', value: boolean) =>

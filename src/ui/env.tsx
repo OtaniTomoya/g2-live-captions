@@ -1,5 +1,6 @@
 import { type ComponentChildren, createContext, render, type VNode } from 'preact'
 import { useContext, useLayoutEffect, useReducer } from 'preact/hooks'
+import type { Agenda } from '../agenda'
 import { type MicSource, redact } from '../config'
 import type { TranslateState } from '../translate/controller'
 import type { AppController, ControllerState } from './controller'
@@ -52,6 +53,7 @@ export interface TranslateApi {
 }
 
 export interface Env {
+  readonly agenda?: Agenda
   readonly stackTab?: Tab
   readonly taskScreen: { generation: number; hidden: boolean; missed: number }
   readonly store: ReturnType<AppStore['forScreens']>

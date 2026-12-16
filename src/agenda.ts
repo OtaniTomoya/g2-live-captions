@@ -1,0 +1,211 @@
+import { CalendarError, type CalendarEvent, meetingContext, readPrimary } from './calendar'
+import { availableCalendar, calendarClient } from './calendar-connection'
+import type { Settings } from './config'
+import { localDay, nextMidnight } from './db'
+import { abortable } from './llm/client'
+import type { Env } from './ui/env'
+
+export function calendarGeneration(settings: Settings) {
+  const record = settings.calendar
+  return record && record.origin === availableCalendar() ? record.generation : undefined
+}
+const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone
+type Scope = { generation: string; day: string; zone: string; checked: number }
+type Phase = 'off' | 'loading' | 'ready' | 'permission' | 'network' | 'storage' | 'stopped'
+type Snapshot = { phase: Phase; events: readonly CalendarEvent[]; now: number }
+const empty: Snapshot = { phase: 'off', events: [], now: 0 }
+
+// §97. One source shared by Today and the synchronous recording-start path.
+export class Agenda {
+  private env?: Env | undefined
+  private scope: Scope | undefined
+  private job: AbortController | undefined
+  private binding: AbortController | undefined
+  private timer: ReturnType<typeof setTimeout> | undefined
+  private state = empty
+  private listeners = new Set<() => void>()
+  private suspended = false
+  private exited = false
+  private blocked = false
+  subscribe = (fn: () => void) => {
+    this.listeners.add(fn)
+    return () => this.listeners.delete(fn)
+  }
+  snapshot = () => (this.state.phase === 'ready' && !this.match(Date.now()) ? empty : this.state)
+  private publish(phase: Phase, events: readonly CalendarEvent[] = []) {
+    this.state = { phase, events, now: Date.now() }
+    for (const fn of this.listeners) fn()
+  }
+  private clear() {
+    clearTimeout(this.timer)
+    this.binding?.abort()
+    this.job?.abort()
+    this.job = undefined
+    this.scope = undefined
+  }
+  private stop = (phase: Phase) => {
+    this.clear()
+    this.publish(phase)
+  }
+  private removing = () => {
+    this.blocked = true
+    this.stop('storage')
+    this.env?.controller.recheckMeeting?.()
+  }
+  permitsMeeting() {
+    return !this.blocked
+  }
+  private match(now: number) {
+    const env = this.env
+    const s = this.scope
+    if (
+      !env ||
+      !s ||
+      !env.store.active() ||
+      s.generation !== calendarGeneration(env.store.get().settings) ||
+      now < s.checked ||
+      localDay(now) !== s.day ||
+      zone() !== s.zone
+    ) {
+      this.scope = undefined
+      return false
+    }
+    s.checked = now
+    return true
+  }
+  context() {
+    const now = Date.now()
+    if (this.state.phase !== 'ready') return ''
+    if (!this.match(now)) {
+      this.sync()
+      return ''
+    }
+    return meetingContext(this.state.events, now)
+  }
+  private exit = () => {
+    this.exited = true
+    if (this.state.phase !== 'off') this.stop('stopped')
+  }
+  private hide = () => {
+    this.suspended = true
+    this.exit()
+  }
+  private wake = () => {
+    this.exited = false
+    this.suspended = false
+    this.sync()
+  }
+  private sync = () => {
+    const env = this.env
+    if (!env || !env.store.active()) return
+    const generation = calendarGeneration(env.store.get().settings)
+    if (!generation) {
+      this.blocked = false
+      if (this.state.phase !== 'off') this.stop('off')
+      return
+    }
+    if (this.blocked || this.suspended || this.exited) return
+    const now = Date.now()
+    if (this.match(now)) {
+      if (this.state.phase === 'ready') {
+        if (this.state.now !== now) this.publish('ready', this.state.events)
+        this.schedule()
+      }
+      return
+    }
+    this.clear()
+    if (document.hidden) {
+      this.publish('stopped')
+      return
+    }
+    this.bindExit(env)
+    this.publish('loading')
+    // AppStore notifies inside the pairing write, before finish releases its lock.
+    this.timer = setTimeout(this.refresh, 0)
+  }
+  private schedule() {
+    clearTimeout(this.timer)
+    const now = Date.now()
+    const events = this.state.events
+    const boundary = events.reduce(
+      (end, e) => Math.min(end, e.start > now ? e.start : Infinity, e.end > now ? e.end : Infinity),
+      nextMidnight(now),
+    )
+    this.timer = setTimeout(
+      () => {
+        if (this.match(Date.now())) {
+          this.publish('ready', events)
+          this.schedule()
+        } else this.sync()
+      },
+      Math.max(1, Math.min(boundary - now, 60000)),
+    )
+  }
+  bind(env: Env) {
+    if (env.controller.demo) return
+    this.env = env
+    this.blocked = false
+    this.exited = false
+    this.suspended = false
+    const off = env.store.subscribe(this.sync)
+    const lifetime = new AbortController()
+    const options = { signal: lifetime.signal }
+    calendarClient(env.store).stopping.addEventListener('stop', this.removing, options)
+    window.addEventListener('pageshow', this.wake, options)
+    window.addEventListener('pagehide', this.hide, options)
+    document.addEventListener('visibilitychange', this.sync, options)
+    this.sync()
+    return () => {
+      lifetime.abort()
+      off()
+      this.env = undefined
+      this.stop('off')
+    }
+  }
+  private bindExit(env: Env) {
+    const binding = new AbortController()
+    this.binding = binding
+    env.controller.historySignal?.addEventListener('abort', this.exit, { signal: binding.signal })
+  }
+  refresh = async () => {
+    const env = this.env
+    if (!env || !env.store.active() || this.job || this.suspended || document.hidden) return
+    const client = calendarClient(env.store)
+    const exit = env.controller.historySignal
+    if (client.signal.aborted || exit?.aborted) return this.exit()
+    const record = env.store.get().settings.calendar
+    if (!record || record.origin !== availableCalendar()) return
+    this.clear()
+    const now = Date.now()
+    const date = new Date(now)
+    const midnight = (offset: number) =>
+      new Date(date.getFullYear(), date.getMonth(), date.getDate() + offset).getTime()
+    this.scope = { generation: record.generation, day: localDay(now), zone: zone(), checked: now }
+    this.exited = false
+    this.bindExit(env)
+    const job = new AbortController()
+    this.job = job
+    const signal = AbortSignal.any([job.signal, client.signal, AbortSignal.timeout(30000)])
+    this.publish('loading')
+    const current = () => this.job === job && this.match(Date.now()) && !signal.aborted
+    let failure: Phase = 'storage'
+    try {
+      if (!(await abortable(env.store.verifyCalendar(record), signal)) || !current()) throw new Error()
+      this.blocked = false
+      failure = 'permission'
+      const token = await abortable(client.token(), signal)
+      if (!current()) throw new Error()
+      failure = 'network'
+      const events = await readPrimary(token, midnight(0), midnight(15), signal, current)
+      if (!current()) throw new Error()
+      this.publish('ready', events)
+      this.schedule()
+    } catch (error) {
+      if (this.job !== job) return
+      if (error instanceof CalendarError && (error.status === 401 || error.status === 403)) failure = 'permission'
+      this.publish(failure)
+    } finally {
+      if (this.job === job) this.job = undefined
+    }
+  }
+}

@@ -47,10 +47,11 @@ agents.
 - When a chunk is done (a usable build), open `dev` → `main`, get it reviewed the same way, merge.
 
 ## Repo map
+- §97 agenda in src/agenda.ts and src/ui/agenda.tsx, wired in src/main.ts. Tests in test/ui-agenda.test.tsx, startup, screen and cue-engine.
 - §96 phone calendar connection in src/calendar-connection.ts and src/ui/calendar.tsx. Tests in test/ui-calendar.test.tsx. Private build only.
 - §95 calendar auth in worker/index.ts, google.ts and pair.ts. Separate worker/wrangler.jsonc, test/worker/calendar-auth.test.ts via the Cloudflare project in vitest.config.ts. No phone imports or deployment.
 - §94 meeting snapshots in src/meeting.ts, Dexie v16 in src/db.ts. Lifetime in lifecycle/controller and lens, dispatch checks in cues/engine and llm/client. Synthetic lifecycle-controller and llm-client tests.
-- §93 primary event reader in src/calendar.ts, prompt boundaries in src/cues/engine.ts and prompts.ts. Tests in test/calendar.test.ts, cue-engine and llm-client. No agenda yet.
+- §93 primary event reader in src/calendar.ts, prompt boundaries in src/cues/engine.ts and prompts.ts. Tests in test/calendar.test.ts, cue-engine and llm-client.
 - §92 reversible merging in src/db.ts, src/ui/folders.tsx, src/ui/sessions.tsx and src/ui/merged.tsx. Tests in test/db.test.ts and test/ui-session.test.tsx.
 - §91 local menu guide in src/manual.ts and src/ui/manual.tsx, integrated into history, phone-chat and ask-tile. Tests in manual, history and lifecycle-controller.
 - §90 first-day guides in src/ui/discovery.tsx, onboarding and home. Tests in test/ui-session.test.tsx.

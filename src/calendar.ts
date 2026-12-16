@@ -99,13 +99,14 @@ export async function readPrimary(
   from: number,
   to: number,
   caller: AbortSignal,
+  valid: () => boolean = () => true,
 ): Promise<readonly CalendarEvent[]> {
   const signal = AbortSignal.any([caller, AbortSignal.timeout(10000)])
   const wall = Date.now()
   const tick = performance.now()
   const expired = () => signal.aborted || Date.now() - wall >= 10000 || performance.now() - tick >= 10000
   function check() {
-    if (expired()) throw new Error()
+    if (expired() || !valid()) throw new Error()
   }
   try {
     if (

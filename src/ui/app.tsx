@@ -1,5 +1,6 @@
 import { render } from 'preact'
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'preact/hooks'
+import type { Agenda } from '../agenda'
 import { calendarClient, revokeCalendar } from '../calendar-connection'
 import { useChatExpiry } from './chat-history'
 import type { AppController } from './controller'
@@ -67,6 +68,7 @@ export function showStartup(
 /** Phone UI shell: tabs (§66), each with its own navigation stack (SPEC §11, §17.5). */
 
 export interface AppDeps {
+  agenda?: Agenda
   store: AppStore
   controller: AppController
   /** 翻訳 tab (SPEC §17.5); without it the tab is left out. */
@@ -131,6 +133,7 @@ const ROOTS = {
 
 function Shell({ nav, applyAppearance }: { nav: TabNav; applyAppearance?: AppDeps['applyAppearance'] }) {
   const env = useEnv()
+  useLayoutEffect(() => env.agenda?.bind(env), [env])
   useTaskVisibility()
   useRetention()
   useChatExpiry()
@@ -255,6 +258,7 @@ export function mountApp(root: HTMLElement, deps: AppDeps): Env {
 
   function mount(): Env {
     const screens: Env = {
+      ...(deps.agenda ? { agenda: deps.agenda } : {}),
       taskScreen: { generation: 0, hidden: document.hidden, missed: 0 },
       store: deps.store.forScreens(() => env === screens),
       controller: deps.controller,

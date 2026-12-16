@@ -3,7 +3,7 @@ import { CAPTIONS_ONLY_ID, isAnswerLast, type Mode, TRANSLATE_ID } from '../mode
 import type { Gesture } from './input'
 import { clampListItem, LIMITS } from './layout'
 import { LENS_TEXT } from './strings'
-import { sanitizeGlyphs } from './text'
+import { prepareCueText, sanitizeGlyphs } from './text'
 
 /**
  * Lens screen state machine (SPEC §5.1, §5.4). Pure reducer: (state, input, context) →
@@ -71,7 +71,7 @@ export function actionsMenu(mode: Pick<Mode, 'quickActions'>, sessionContext: st
         label: isAnswerLast({ id, label, prompt }) ? LENS_TEXT.menuAnswerLast : label,
       }),
     ),
-    ...(sessionContext.trim() !== '' ? [{ kind: 'prepNote' } as const] : []),
+    ...(prepareCueText(sessionContext).trim() !== '' ? [{ kind: 'prepNote' } as const] : []),
     { kind: 'minutes' },
     { kind: 'summary' },
     { kind: 'followup' },

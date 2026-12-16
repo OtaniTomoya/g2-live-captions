@@ -893,6 +893,9 @@ export class LifecycleController implements AppController {
     clearTimeout(this.meetingTimer)
     this.meetingTimer = undefined
   }
+  recheckMeeting() {
+    if (this.expireMeeting()) this.changed()
+  }
   private expireMeeting(): boolean {
     const run = this.run
     const meeting = run?.meeting

@@ -1,3 +1,4 @@
+import type { Agenda } from '../../src/agenda'
 import 'fake-indexeddb/auto'
 import type { VNode } from 'preact'
 import {
@@ -129,7 +130,7 @@ export interface Harness {
 }
 
 let n = 0
-export async function harness(settings: Settings = configured(), version = '9.9.9'): Promise<Harness> {
+export async function harness(settings: Settings = configured(), version = '9.9.9', agenda?: Agenda): Promise<Harness> {
   document.body.innerHTML = ''
   const kv = memStore({ [SETTINGS_STORAGE_KEY]: JSON.stringify(settings) })
   const db = new AppDB(`ui-${n++}-${Date.now()}`)
@@ -143,6 +144,7 @@ export async function harness(settings: Settings = configured(), version = '9.9.
   document.body.append(root)
   let overlays: FakeOverlays | null = null
   const env = mountApp(root, {
+    ...(agenda ? { agenda } : {}),
     store,
     controller,
     overlays: (getEnv) => {

@@ -169,6 +169,7 @@ export interface AppController {
   readonly demo?: boolean
   /** Aborted on exit, including while the phone saves the mic choice before Start. */
   readonly startSignal?: AbortSignal
+  recheckMeeting?(): void
   readonly historySignal?: AbortSignal
   openReader?(id: string): boolean
   closeAsk?(): void
