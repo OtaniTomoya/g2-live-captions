@@ -71,7 +71,7 @@ import { type AskLive, type LiveAnswer, questionSpeech } from '../live-question'
 import { type LabelEdit, LiveSpeakers, labelCommand } from '../live-speakers'
 import { LLM_FAILURE_MESSAGE, reserveCheck, testLlmConnection } from '../llm/check'
 import { abortable, createLlmTransport, LlmError, type LlmTransport, llmDiagnostic } from '../llm/client'
-import { currentMeeting, type Meeting, restoreMeeting, selectMeeting } from '../meeting'
+import { currentMeeting, discardMeeting, type Meeting, restoreMeeting, selectMeeting } from '../meeting'
 import {
   BUILTIN_MODES,
   CAPTIONS_ONLY,
@@ -310,9 +310,14 @@ interface Run {
 }
 
 /** Read before attaching the live controllers. A failed read must never finalize a paused row. */
-export async function loadRestore(db: AppDB, modes: readonly Mode[], now: number) {
+export async function loadRestore(
+  db: AppDB,
+  modes: readonly Mode[],
+  now: number,
+  generation: () => string | undefined = () => undefined,
+) {
   const row = await recoverSessions(db, now)
-  const meeting = await restoreMeeting(db, row?.id, row?.startedAt, now)
+  const meeting = await restoreMeeting(db, row?.id, row?.startedAt, now, generation)
   if (!row) return null
   const mode = modes.find((m) => m.id === row.modeId)
   if (!mode) {
@@ -740,7 +745,12 @@ export class LifecycleController implements AppController {
   async init(ready?: Awaited<ReturnType<typeof loadRestore>>): Promise<void> {
     if (this.run || this.disposed || this.d.translation?.active()) return
     this.resumeProcessing()
-    const offer = ready === undefined ? await loadRestore(this.d.db, this.d.getModes(), this.now()) : ready
+    const offer =
+      ready === undefined ? await loadRestore(this.d.db, this.d.getModes(), this.now(), this.generation) : ready
+    if (offer?.meeting && this.d.getSettings().privateMode) {
+      await discardMeeting(this.d.db, offer.row.id)
+      return
+    }
     // A start during the read wins (SPEC §17.3). Leave the row for the next launch.
     if (
       !offer ||
@@ -903,7 +913,7 @@ export class LifecycleController implements AppController {
     }
     run.meeting = undefined
     this.clearMeetingTimer()
-    if (run.persisted) void this.d.db.meetings.delete(run.id).catch(() => {})
+    if (run.persisted) void discardMeeting(this.d.db, run.id)
     if (run.engineStarted) this.engine.expireMeeting()
     run.cues = run.cues.filter((c) => c.kind !== 'cue')
     this.lens.expireMeeting(this.lensSession(run), historyOf(run))
@@ -2758,9 +2768,10 @@ export class LifecycleController implements AppController {
       return
     }
     if (input.kind !== 'gesture' || this.run?.lensOff) return
+    const previousScreen = this.lens.screen.kind
     if (this.expireMeeting()) {
       this.changed()
-      return
+      if (this.lens.screen.kind !== previousScreen) return
     }
     const screen = this.lens.screen
     if (this.askTile) {

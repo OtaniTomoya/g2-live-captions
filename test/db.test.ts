@@ -1600,3 +1600,19 @@ describe('§92 reversible session merging', () => {
     expect((await db.sessions.get('b'))?.mergeId).toBeTruthy()
   })
 })
+
+it.each(['one', 'all', 'empty'])('§94 clears temporary meeting text on deletion %s', async (kind) => {
+  await createSession(db, session('a', 1000))
+  await db.meetings.add({
+    sessionId: 'a',
+    startedAt: 1000,
+    generation: 'fixture',
+    day: localDay(1000),
+    zone: 'UTC',
+    text: '合成の予定',
+  })
+  if (kind === 'one') await deleteSession(db, 'a')
+  if (kind === 'all') await deleteAllData(db)
+  if (kind === 'empty') expect(await finalizeSession(db, 'a', 2000)).toBe('deleted')
+  expect(await db.meetings.count()).toBe(0)
+})

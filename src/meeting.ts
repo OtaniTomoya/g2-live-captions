@@ -54,6 +54,7 @@ export async function restoreMeeting(
   sessionId: string | undefined,
   startedAt: number | undefined,
   now: number,
+  generation: () => string | undefined,
 ) {
   return db
     .transaction('rw', db.meetings, async () => {
@@ -67,7 +68,7 @@ export async function restoreMeeting(
             row.sessionId !== sessionId ||
             row.startedAt !== startedAt ||
             row.day !== localDay(row.startedAt) ||
-            !currentMeeting(row, now, () => row.generation)
+            !currentMeeting(row, now, generation)
           )
             return true
           found = parsed.data
@@ -77,4 +78,15 @@ export async function restoreMeeting(
       return found
     })
     .catch(() => undefined)
+}
+
+// Do not let a failed delete leave a readable snapshot. Use separate transactions so
+// a rolled-back cleanup cannot undo the redaction. A concurrent deletion always wins.
+export async function discardMeeting(db: AppDB, id: string) {
+  try {
+    await db.meetings.delete(id)
+  } catch {
+    await db.meetings.update(id, { text: '' }).catch(() => {})
+    await db.meetings.delete(id).catch(() => {})
+  }
 }
