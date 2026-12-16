@@ -5697,6 +5697,228 @@ describe('idle tools', () => {
   const next = OsEventTypeList.SCROLL_BOTTOM_EVENT
   const prev = OsEventTypeList.SCROLL_TOP_EVENT
 
+  describe('§63', () => {
+    beforeEach(() => {
+      const clock = vi.spyOn(performance, 'now').mockImplementation(() => Date.now() - T0)
+      return () => {
+        clock.mockRestore()
+      }
+    })
+    const ask = async (text = '明日は何曜日ですか？') => {
+      const a = make({ tools: ['ask'] })
+      await advance(100)
+      a.fb.gesture(tap)
+      await advance(800)
+      expect(lastAudio(a)).toEqual({ open: true, source: 'glasses' })
+      a.fb.audioFrame()
+      a.stt().final(text, 'self')
+      return a
+    }
+    it.each(['cards', 'plain', 'text'] as const)('§63 exposes the last tool in %s before recording', async (style) => {
+      const a = make({ style })
+      await advance(100)
+      a.fb.gesture(prev)
+      await advance(100)
+      expect(main(a)).toContain('● 質問')
+      expect(main(a)!.split('\n').length).toBeLessThanOrEqual(style === 'plain' ? 6 : 7)
+      expect(a.fb.audio).toHaveLength(0)
+    })
+    it('§63 stops before confirmation and sends only one reviewed question', async () => {
+      const a = await ask()
+      expect(a.c.openReader()).toBe(false)
+      expect(a.c.holdStarts()).toBeNull()
+      expect(a.c.translationRefusal()).toContain('質問')
+      await expect(a.c.startSession({ modeId: 'conversation', mic: 'glasses' })).rejects.toThrow('質問')
+      const closing = blockClose(a)
+      a.fb.gesture(tap)
+      await advance(900)
+      a.fb.gesture(tap)
+      expect(main(a)).not.toContain('何曜日')
+      closing.release()
+      await advance(100)
+      expect(main(a)).toContain('何曜日')
+      a.fb.gesture(tap)
+      await advance(800)
+      expect(a.transport.calls).toHaveLength(0)
+      a.transport.replies.push('金曜日です。https://example.invalid/path')
+      a.fb.gesture(tap)
+      a.fb.gesture(tap)
+      await advance(800)
+      expect(a.transport.calls).toMatchObject([
+        { use: 'actions', user: '明日は何曜日ですか？', singleAttempt: 'recap' },
+      ])
+      expect(main(a)).toBe('金曜日です。')
+      expect(await done(a.db.sessions.count())).toBe(0)
+      await advance(700)
+      a.fb.gesture(tap)
+      await advance(800)
+      expect(a.stts).toHaveLength(2)
+      a.fb.gesture(back)
+      await advance(100)
+      expect(lastAudio(a)?.open).toBe(false)
+      expect(a.c.getState().asking).toBe(false)
+    })
+    it('§63 waits for each page, allows redo and cancels on settings changes', async () => {
+      const a = await ask('質問です。'.repeat(80))
+      await advance(2100)
+      expect(lastAudio(a)?.open).toBe(false)
+      await advance(750)
+      a.fb.gesture(tap)
+      a.fb.gesture(tap)
+      await advance(800)
+      expect(a.transport.calls).toHaveLength(0)
+      a.fb.gesture(prev)
+      await advance(800)
+      expect(a.stts).toHaveLength(2)
+      a.setSettings({ ...a.settings() })
+      await advance(100)
+      expect(a.c.getState().asking).toBe(false)
+      expect(lastAudio(a)?.open).toBe(false)
+    })
+    it.each(['https://example.invalid', 'これは⚠です', 'mailto:foo@localhost', 'tel:123456', 'https:127.0.0.1/path'])(
+      '§63 refuses hidden question text %s',
+      async (text) => {
+        const a = await ask(text)
+        a.fb.gesture(tap)
+        await advance(800)
+        expect(main(a)).toContain('送信できません')
+        a.fb.gesture(tap)
+        await advance(100)
+        expect(a.transport.calls).toHaveLength(0)
+      },
+    )
+    it.each(['Node.jsについて教えて', '明日の予定は？'])(
+      'does not turn a stop tap delivered just after slow confirmation into send (%s)',
+      async (question) => {
+        const a = await ask(question)
+        const send = a.fb.bridge.textContainerUpgrade.bind(a.fb.bridge)
+        vi.spyOn(a.fb.bridge, 'textContainerUpgrade').mockImplementation(async (p) => {
+          if (p.containerID === CONTAINER_ID.status) await new Promise<void>((r) => setTimeout(r, 1000))
+          return send(p)
+        })
+        await advance(3100)
+        expect(main(a)).toContain(question)
+        a.fb.gesture(tap)
+        await advance(700)
+        expect(a.transport.calls).toHaveLength(0)
+        a.fb.gesture(tap)
+        await advance(800)
+        expect(a.transport.calls).toHaveLength(1)
+      },
+    )
+    it('does not start voice input while the phone is hidden', async () => {
+      const a = make({ tools: ['ask'] })
+      await advance(100)
+      vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: true }))
+      try {
+        a.fb.gesture(tap)
+        await advance(100)
+        expect(a.fb.audio).toHaveLength(0)
+        expect(a.stts).toHaveLength(0)
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    })
+    it.each(['credential', 'length', 'ftp://localhost/path', 'https:127.0.0.1/path'])(
+      'rejects an unsafe answer (%s)',
+      async (kind) => {
+        const a = await ask()
+        const key = a.settings().llmProviders[0]!.endpoint.apiKey
+        a.transport.replies.push(
+          kind === 'length'
+            ? '答'.repeat(4097)
+            : kind !== 'credential'
+              ? kind
+              : key.slice(0, 3) + '\u200B' + key.slice(3),
+        )
+        a.fb.gesture(tap)
+        await advance(800)
+        a.fb.gesture(tap)
+        await advance(800)
+        expect(a.transport.calls).toHaveLength(1)
+        expect(main(a)).toContain('表示できません')
+        expect(a.fb.texts.some((t) => t.content.includes(key))).toBe(false)
+      },
+    )
+    it('refuses to send before instructions arrive but allows closing', async () => {
+      const a = await ask()
+      vi.spyOn(a.fb.bridge, 'rebuildPageContainer').mockResolvedValue(false)
+      const send = a.fb.bridge.textContainerUpgrade.bind(a.fb.bridge)
+      vi.spyOn(a.fb.bridge, 'textContainerUpgrade').mockImplementation(async (p) =>
+        p.containerID === CONTAINER_ID.status ? false : send(p),
+      )
+      a.fb.gesture(tap)
+      await advance(1800)
+      a.fb.gesture(tap)
+      await advance(200)
+      expect(a.transport.calls).toHaveLength(0)
+      a.fb.gesture(back)
+      await advance(100)
+      expect(a.c.getState().asking).toBe(false)
+    })
+    it('respects the daily limit', async () => {
+      const a = await ask()
+      await done(a.db.usage.put({ day: localDay(Date.now()), llmCalls: a.settings().caps.dailyCalls, costUsd: null }))
+      a.fb.gesture(tap)
+      await advance(800)
+      a.fb.gesture(tap)
+      await advance(800)
+      expect(main(a)).toContain('上限')
+      expect(a.transport.calls).toHaveLength(0)
+    })
+    it('aborts an answer on phone close and ignores its late arrival', async () => {
+      const a = await ask()
+      const call = vi.spyOn(a.transport, 'complete')
+      let resolve!: (s: string) => void
+      a.transport.replies.push(
+        new Promise<string>((r) => {
+          resolve = r
+        }),
+      )
+      a.fb.gesture(tap)
+      await advance(800)
+      a.fb.gesture(tap)
+      await advance(800)
+      a.c.closeAsk()
+      expect(call.mock.calls[0]![1].aborted).toBe(true)
+      resolve('遅い答え')
+      await advance(100)
+      expect(main(a)).toContain('● 質問')
+      expect(main(a)).not.toContain('遅い答え')
+    })
+    it('keeps other capture blocked and discards the question on an unconfirmed close', async () => {
+      const a = await ask()
+      a.fb.setFailClose(true)
+      a.fb.gesture(tap)
+      await advance(10000)
+      expect(a.c.getState().asking).toBe(false)
+      expect(a.c.translationRefusal()).toBeTruthy()
+      expect(a.c.holdStarts()).toBeNull()
+      expect(a.transport.calls).toHaveLength(0)
+      a.fb.setFailClose(false)
+      await finish(a.c.retryMic())
+      expect(a.c.translationRefusal()).toBeNull()
+    })
+    it('cuts off continuous recognition at 20 seconds and never auto-sends', async () => {
+      const a = await ask()
+      for (let i = 0; i < 20; i++) {
+        a.fb.audioFrame()
+        a.stt().final('続き', 'self')
+        await advance(1000)
+      }
+      expect(lastAudio(a)?.open).toBe(false)
+      expect(main(a)).toContain('続き')
+      expect(a.transport.calls).toHaveLength(0)
+    })
+    it('§63 closes on background without sending', async () => {
+      const a = await ask()
+      a.c.suspendProcessing('page')
+      await advance(3000)
+      expect(a.c.getState().asking).toBe(false)
+      expect(lastAudio(a)?.open).toBe(false)
+      expect(a.transport.calls).toHaveLength(0)
+    })
+  })
   it.each(['modes', 'text'] as const)(
     'resumes queued work without replaying reserved work on dismissal in %s',
     async (style) => {
@@ -6102,7 +6324,7 @@ describe('idle tools', () => {
     expect(main(a)).toContain('● 会話を選ぶ')
     a.fb.gesture(prev)
     await advance(100)
-    expect(main(a)).toContain('● 保存した会話')
+    expect(main(a)).toContain('● 質問')
     a.fb.gesture(next)
     await advance(100)
     a.fb.gesture(tap)

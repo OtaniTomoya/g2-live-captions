@@ -163,7 +163,9 @@ export class IdleHub {
         (id === 'weather' ? HUB.weather : toolLabels[id]) +
         (id === 'record' && title ? '　' + readerText(title) : ''),
     )
-    const main = [pageMarker(idx, tools.length) + warning, ...lines]
+    const capacity = h.style === 'plain' ? 5 : 6
+    const first = Math.max(0, idx + 1 - capacity)
+    const main = [pageMarker(idx, tools.length) + warning, ...lines.slice(first, first + capacity)]
       .map((l) => fitLine(sanitizeGlyphs(l), roleInnerWidth(layout, 'main') - 4))
       .join('\n')
     if (h.style === 'plain') return { layout, text: { main, status }, images: {} }

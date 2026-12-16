@@ -2164,6 +2164,15 @@ describe('session export (SPEC §11, Q14)', () => {
       exit === 'erase' ? 0 : 1,
     )
   })
+  it('closes the glasses question from Home', async () => {
+    const h = await harness()
+    const closeAsk = vi.fn()
+    Object.assign(h.controller, { closeAsk })
+    h.controller.setState({ asking: true })
+    await settle()
+    await click($('[data-testid=ask-close]'))
+    expect(closeAsk).toHaveBeenCalledOnce()
+  })
   it('closes the reader from Home', async () => {
     const h = await harness()
     const closeReader = vi.fn()

@@ -128,6 +128,7 @@ export interface LogLine {
 }
 
 export interface ControllerState {
+  readonly asking?: boolean
   readonly reading?: boolean
   readonly readingId?: string | null
   readonly weatherRequest?: number
@@ -168,6 +169,7 @@ export interface AppController {
   readonly startSignal?: AbortSignal
   readonly historySignal?: AbortSignal
   openReader?(id: string): boolean
+  closeAsk?(): void
   closeReader?(): void
   getState(): ControllerState
   /** Called after every state change; returns unsubscribe. */
