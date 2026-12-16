@@ -97,8 +97,9 @@ export const STT_ORIGINS: ReadonlySet<string> = new Set([
 ])
 export const WIKIDATA = 'https://www.wikidata.org'
 export const COMMONS = 'https://commons.wikimedia.org'
+export const THUMB = 'https://thumb.wikimedia.org'
 export const UPLOAD = 'https://upload.wikimedia.org'
-export const PORTRAIT_ORIGINS: ReadonlySet<string> = new Set([WIKIDATA, COMMONS, UPLOAD])
+export const PORTRAIT_ORIGINS: ReadonlySet<string> = new Set([WIKIDATA, COMMONS, UPLOAD, THUMB])
 export const TAVILY = 'https://api.tavily.com'
 /** Private builds only. Add the same HTTPS origins to app.json. */
 export const SEARXNG_ORIGINS: ReadonlySet<string> = new Set<string>()

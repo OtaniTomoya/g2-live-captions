@@ -4,7 +4,7 @@ import { View } from 'image-size/types/view'
 import { z } from 'zod'
 import type { Bitmap } from '../glasses/aperture'
 import { PORTRAIT_H, PORTRAIT_W } from '../glasses/layout'
-import { COMMONS, UPLOAD, WIKIDATA } from '../providers'
+import { COMMONS, THUMB, UPLOAD, WIKIDATA } from '../providers'
 import { limitedBody } from '../search'
 
 export interface PortraitRequest {
@@ -25,7 +25,16 @@ export interface Portrait {
   credit: Credit
 }
 
-const key = (s: string) => s.normalize('NFKC').replace(/[\s_]/gu, '').toLowerCase()
+const key = (s: string) =>
+  s
+    .normalize('NFKC')
+    .replace(/[\s_]+/gu, ' ')
+    .trim()
+    .replace(
+      /([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]) (?=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}])/gu,
+      '$1',
+    )
+    .toLowerCase()
 export function article(name: string, link: string, signal: AbortSignal): PortraitRequest | undefined {
   try {
     const u = new URL(link)
@@ -85,6 +94,7 @@ function fileFor(q: PortraitRequest, raw: unknown) {
   return file
 }
 
+const field = z.object({ value: z.string().max(4096) })
 const info = z.object({
   query: z.object({
     pages: z
@@ -99,7 +109,14 @@ const info = z.object({
                 thumbwidth: z.number().int().min(20).max(160),
                 thumbheight: z.number().int().min(20).max(480),
                 thumbmime: z.enum(['image/jpeg', 'image/png']),
-                extmetadata: z.record(z.string(), z.object({ value: z.string().max(4096) })),
+                extmetadata: z.object({
+                  LicenseShortName: field,
+                  LicenseUrl: field.optional(),
+                  Artist: field.optional(),
+                  Attribution: field.optional(),
+                  Credit: field.optional(),
+                  Restrictions: z.object({ value: z.union([z.literal(''), z.array(z.string()).length(0)]) }).optional(),
+                }),
               }),
             )
             .length(1),
@@ -134,19 +151,26 @@ function commons(file: string, raw: unknown) {
     : license === 'CC0'
       ? 'https://creativecommons.org/publicdomain/zero/1.0/'
       : ''
-  requireValid(terms && meta.LicenseUrl?.value.replace(/^http:/, 'https:') === terms && !meta.Restrictions?.value)
-  const author = creditText(meta.Artist?.value ?? '')
-  const attribution = creditText(meta.Attribution?.value ?? '')
-  requireValid(author || attribution)
+  const publicDomain = license === 'Public domain' && !meta.LicenseUrl
+  const canonical = meta.LicenseUrl?.value
+    .replace(/^http:/, 'https:')
+    .replace(/\/deed\.[a-z_-]+$/i, '')
+    .replace(/\/$/, '')
+  requireValid(publicDomain || (terms && canonical === terms.slice(0, -1)))
+  const custom = creditText(meta.Attribution?.value ?? '')
+  const author = custom ? '' : creditText(meta.Artist?.value ?? '')
+  requireValid(author || custom)
+  const attribution = custom || creditText(meta.Credit?.value ?? '')
   const slug = file.replaceAll(' ', '_')
   const url = new URL(image.thumburl)
   const path = decodeURIComponent(url.pathname)
   const match = /^\/wikipedia\/commons\/thumb\/([a-f0-9])\/([a-f0-9]{2})\/([^/]+)\/(\d+)px-([^/]+)$/i.exec(path)
   requireValid(
-    url.origin === UPLOAD &&
+    (url.origin === UPLOAD || url.origin === THUMB) &&
       !url.username &&
       !url.password &&
-      !url.search &&
+      (!url.search ||
+        url.search === '?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail') &&
       !url.hash &&
       match &&
       match[2]?.startsWith(match[1]!) &&
@@ -155,8 +179,15 @@ function commons(file: string, raw: unknown) {
       Number(match[4]) === image.thumbwidth,
   )
   return {
-    image,
-    credit: { file, author, attribution, license, terms, source: COMMONS + '/wiki/File:' + encodeURIComponent(slug) },
+    image: { ...image, thumburl: url.origin + url.pathname },
+    credit: {
+      file,
+      author,
+      attribution,
+      license,
+      terms: publicDomain ? '' : terms,
+      source: COMMONS + '/wiki/File:' + encodeURIComponent(slug),
+    },
   }
 }
 async function get(url: string, signal: AbortSignal, api: boolean) {
@@ -236,7 +267,7 @@ export async function fetchPortrait(q: PortraitRequest, signal: AbortSignal): Pr
       prop: 'imageinfo',
       iiprop: 'url|thumbmime|extmetadata',
       iiurlwidth: '120',
-      iiextmetadatafilter: 'Artist|Attribution|LicenseShortName|LicenseUrl|Restrictions',
+      iiextmetadatafilter: 'Artist|Credit|Attribution|LicenseShortName|LicenseUrl|Restrictions',
     },
     signal,
   )

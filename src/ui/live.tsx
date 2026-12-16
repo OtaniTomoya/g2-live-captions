@@ -104,7 +104,7 @@ export function CueList({ cues }: { cues: readonly LiveCue[] }) {
                 <br />
                 {c.photoCredit.license}　{c.photoCredit.terms}
                 <br />
-                縮小・白黒変換後も同じライセンスを適用します。
+                縮小・白黒変換{c.photoCredit.terms ? '後も同じライセンスを適用します。' : '済みです。'}
               </div>
             )}
             {c.sources && (

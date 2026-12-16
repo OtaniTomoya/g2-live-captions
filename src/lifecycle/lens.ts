@@ -379,9 +379,11 @@ export class LensDriver {
         this.render()
       })
   }
-  photoWriteFailed() {
-    if (!this.photo?.value) return
+  photoWriteFailed(bitmap: Portrait['bitmap']) {
+    const id = this.cue.current?.cue.id
+    if (!id || this.photo?.value?.bitmap !== bitmap) return
     delete this.photo.value
+    this.d.photoResult?.(id, null)
     this.render()
   }
   dispose(): void {

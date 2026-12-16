@@ -27,7 +27,7 @@ export interface LaneOptions<V> {
   readonly minIntervalMs: number
   send(key: string, value: V): Promise<boolean>
   equals(a: V, b: V): boolean
-  onError?(key: string): void
+  onError?(key: string, value: V): void
   onRecover?(key: string): void
   readonly clock?: Clock
 }
@@ -205,7 +205,7 @@ export class WriteLane<V> {
       this.fails.set(key, n)
       if (n >= FAILS_BEFORE_ERROR && !this.failed.has(key)) {
         this.failed.add(key)
-        this.o.onError?.(key)
+        this.o.onError?.(key, entry.value)
       }
       // A newer pending value supersedes the failed one; otherwise retry it once.
       if (!this.pending.has(key) && n < FAILS_BEFORE_ERROR) this.pending.set(key, { value: entry.value })

@@ -215,7 +215,9 @@ export class NameChecks {
       if (active.aborted) return
       const parsed = JSON.parse(raw)
       const proof = photo ? withEvidence.safeParse(parsed) : undefined
-      const { description } = proof?.success ? proof.data : wire.parse(parsed)
+      const { description } = photo
+        ? wire.extend({ evidence: z.unknown().optional() }).parse(parsed)
+        : wire.parse(parsed)
       const index = proof?.success ? proof.data.evidence : null
       const hit = index && index > 0 ? result.hits[index - 1] : undefined
       const portrait = hit?.content.trim() ? article(q, hit.url, w.signal) : undefined

@@ -1715,7 +1715,7 @@ describe('web answer boundaries', () => {
     expect((await db.usage.get(localDay(T0)))?.searchCalls).toBeUndefined()
     expect(of('cue').at(-1)?.cue.label).toBe('名前・ウェブ未確認')
   })
-  it.each(['match', 'disabled', 'ambiguous', 'wrong', 'quiet'])(
+  it.each(['match', 'disabled', 'ambiguous', 'wrong', 'quiet', 'malformed'])(
     'attaches only a corroborated person photo request: %s',
     async (reason) => {
       const s = web.snapshot(T0)!.settings
@@ -1735,7 +1735,9 @@ describe('web answer boundaries', () => {
         }),
         JSON.stringify({
           description: '山田太郎は作家です。',
-          ...(s.search.portraits ? { evidence: reason === 'ambiguous' ? null : reason === 'wrong' ? 2 : 1 } : {}),
+          ...(s.search.portraits
+            ? { evidence: reason === 'malformed' ? '1' : reason === 'ambiguous' ? null : reason === 'wrong' ? 2 : 1 }
+            : {}),
         }),
       )
       send.mockImplementationOnce(async () =>

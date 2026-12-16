@@ -228,3 +228,66 @@ it('drops delayed photos on dismissal and does not issue the next request', asyn
     lens.dispose()
   }
 })
+it('accepts empty restrictions and retains the original Commons credit', async () => {
+  const { image, q } = make()
+  Object.assign(image.extmetadata, { Restrictions: { value: [] }, Credit: value('Example archive') })
+  const { credit } = await fetchPortrait(q, q.signal)
+  expect(credit.attribution).toBe('Example archive')
+})
+it('honors the requested attribution in place of Artist and Credit', async () => {
+  const { image, q } = make()
+  Object.assign(image.extmetadata, { Attribution: value('Example Foundation'), Credit: value('Example archive') })
+  const { credit } = await fetchPortrait(q, q.signal)
+  expect(credit.attribution).toBe('Example Foundation')
+  expect(credit.author).toBe('')
+})
+it('skips files with nonempty reuse restrictions', async () => {
+  const { image, q, send } = make()
+  Object.assign(image.extmetadata, { Restrictions: { value: ['trademark'] } })
+  await expect(fetchPortrait(q, q.signal)).rejects.toBeDefined()
+  expect(send).toHaveBeenCalledTimes(2)
+})
+it('preserves word boundaries except between Japanese characters', () => {
+  const s = new AbortController().signal
+  expect(article('Ann Able', 'https://en.wikipedia.org/wiki/Anna_Ble', s)).toBeUndefined()
+  expect(article('山田 太郎', 'https://ja.wikipedia.org/wiki/山田太郎', s)?.title).toBe('山田太郎')
+})
+it('only removes the affected image and warns the phone after a write failure', async () => {
+  const { q } = make()
+  const { lens, frames, photoResult } = display(q)
+  try {
+    await vi.waitFor(() => expect(photoResult).toHaveBeenCalledOnce())
+    const bmp = frames.at(-1)!.images.portrait!
+    lens.photoWriteFailed({ ...bmp })
+    expect(frames.at(-1)!.images.portrait).toBe(bmp)
+    lens.photoWriteFailed(bmp)
+    expect(frames.at(-1)!.images.portrait).toBeUndefined()
+    expect(frames.at(-1)!.text.cue).toContain('名前')
+    expect(photoResult).toHaveBeenLastCalledWith('1', null)
+  } finally {
+    lens.dispose()
+  }
+})
+it.each(['', '/deed.en', '/'])(
+  'supports live thumbnail metadata without forwarding tracking parameters, license suffix %s',
+  async (suffix) => {
+    const { q, image, send } = make()
+    image.thumburl =
+      thumburl.replace(UPLOAD, 'https://thumb.wikimedia.org') +
+      '?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail'
+    image.extmetadata.LicenseUrl.value = 'https://creativecommons.org/licenses/by-sa/4.0' + suffix
+    Object.assign(image.extmetadata, { Restrictions: value('') })
+    await fetchPortrait(q, q.signal)
+    expect(send.mock.calls[2]?.[0]).toBe(thumburl.replace(UPLOAD, 'https://thumb.wikimedia.org'))
+  },
+)
+it('credits public domain files without inventing a license URL', async () => {
+  const { q, image } = make()
+  image.extmetadata.LicenseShortName.value = 'Public domain'
+  Reflect.deleteProperty(image.extmetadata, 'LicenseUrl')
+  expect((await fetchPortrait(q, q.signal)).credit).toMatchObject({
+    license: 'Public domain',
+    terms: '',
+    author: 'Example & Co Studio',
+  })
+})

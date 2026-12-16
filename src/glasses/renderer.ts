@@ -89,6 +89,7 @@ export interface RendererOptions {
   readonly textIntervalMs?: number
   readonly imageIntervalMs?: number
   /** A write failed twice (status warn, SPEC §5.6). */
+  readonly onPortraitFailure?: (bitmap: Bitmap) => void
   readonly onError?: (target: WriteTarget) => void
   /** A target that had failed was written successfully again, or left the page (its stale
    *  content is gone). Check `hasFailedWrites` before clearing a shared warning. */
@@ -141,7 +142,10 @@ export class GlassesRenderer {
         )
         return r === ImageRawDataUpdateResult.success
       },
-      onError: (k) => this.failed(k as ImageRole),
+      onError: (k, bmp) => {
+        if (k === 'portrait') this.o.onPortraitFailure?.(bmp)
+        this.failed(k as ImageRole)
+      },
       onRecover: (k) => this.recovered(k as ImageRole),
       clock: this.clock,
     })
@@ -401,6 +405,7 @@ export class GlassesRenderer {
       } else {
         this.pageFailures++
         this.shownKey = null
+        if (this.pageFailures >= 2 && frame.images.portrait) this.o.onPortraitFailure?.(frame.images.portrait)
         if (this.pageFailures >= 2 && !this.pageFailedReported) {
           this.pageFailedReported = true
           this.failed('page')
