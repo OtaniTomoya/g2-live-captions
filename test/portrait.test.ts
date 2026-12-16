@@ -308,6 +308,9 @@ it('matches a Japanese katakana delimiter in a foreign name', () => {
   expect(
     article('ジェーン スミス', 'https://ja.wikipedia.org/wiki/ジェーン・スミス', new AbortController().signal)?.title,
   ).toBe('ジェーン・スミス')
+  expect(
+    article('トニーサンプル', 'https://ja.wikipedia.org/wiki/トニー・サンプル', new AbortController().signal)?.title,
+  ).toBe('トニー・サンプル')
 })
 it('stops when the session pauses before the next stage', async () => {
   const { q, send } = make()

@@ -33,7 +33,7 @@ const key = (s: string) =>
     .replace(/[\s_]+/gu, ' ')
     .trim()
     .replace(
-      /([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]) (?=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}])/gu,
+      /([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー]) (?=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー])/gu,
       '$1',
     )
     .toLowerCase()

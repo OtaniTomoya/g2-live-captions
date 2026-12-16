@@ -88,8 +88,8 @@ export type WriteTarget = TextRole | ImageRole | 'page'
 export interface RendererOptions {
   readonly textIntervalMs?: number
   readonly imageIntervalMs?: number
-  /** A write failed twice (status warn, SPEC §5.6). */
   readonly onPortraitFailure?: (bitmap: Bitmap) => void
+  /** A write failed twice (status warn, SPEC §5.6). */
   readonly onError?: (target: WriteTarget) => void
   /** A target that had failed was written successfully again, or left the page (its stale
    *  content is gone). Check `hasFailedWrites` before clearing a shared warning. */

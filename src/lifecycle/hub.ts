@@ -141,11 +141,15 @@ export class IdleHub {
     const layout = hubLayout(h.style)
     const idx = tools.indexOf(this.selected)
     const [title, detail] = base.text.main?.split('\n') ?? []
-    const mode = detail === LENS_TEXT.namedSearch || detail === LENS_TEXT.namedPhoto ? detail + '　' + title : title
+    const warning =
+      tools.includes('record') && (detail === LENS_TEXT.namedSearch || detail === LENS_TEXT.namedPhoto)
+        ? '　' + detail
+        : ''
     const lines = tools.map(
-      (id, i) => (i === idx ? '● ' : '　') + toolLabels[id] + (id === 'record' && mode ? '　' + readerText(mode) : ''),
+      (id, i) =>
+        (i === idx ? '● ' : '　') + toolLabels[id] + (id === 'record' && title ? '　' + readerText(title) : ''),
     )
-    const main = [pageMarker(idx, tools.length), ...lines]
+    const main = [pageMarker(idx, tools.length) + warning, ...lines]
       .map((l) => fitLine(sanitizeGlyphs(l), roleInnerWidth(layout, 'main') - 4))
       .join('\n')
     if (h.style === 'plain') return { layout, text: { main, status }, images: {} }
