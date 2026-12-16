@@ -39,3 +39,12 @@ it('§91 keeps guide paths readable and bounds broad lens queries', () => {
   expect(lensGuide('AI')).toContain('ほかの候補')
   expect(lensGuide('')).toContain('見つかりません')
 })
+
+it('§91 qualifies conditional controls by their screen', () => {
+  expect(guide('企業名・人名を自動検索')[0]).toContain('「名前」')
+  expect(guide('質問する')[0]).toContain('会話サポート')
+  expect(guide('音声認識に再接続')[0]).toContain('エラー')
+  expect(guide('質問')[0]).toBe('質問')
+  expect(guide('写真を添付')[0]).toBe('質問 → AIとチャット → 写真を添付')
+  expect(guide('回答をグラスにも表示')[0]).toContain('写真を添付')
+})

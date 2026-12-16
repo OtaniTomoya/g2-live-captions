@@ -96,7 +96,7 @@ export function PhoneChat() {
         ? 'キーを含む可能性があるため送信できません。'
         : ''
   const disabled = !!(
-    image.blocked ||
+    (local === null && image.blocked) ||
     voice.busy ||
     listening ||
     op.busy ||
@@ -105,37 +105,43 @@ export function PhoneChat() {
     !question ||
     owner !== settings
   )
-  const send = (e: Event) =>
-    local !== null
-      ? !disabled && show(local)
-      : !disabled &&
-        op.run(e, async (signal, active) => {
-          if (!image.unchanged() || disabled || !controller.askPhone || store.get().settings !== owner) return
-          const mode = voice.current.current
-          const photo = image.photo
-          image.clear()
-          const result = await controller.askPhone(
-            {
-              settings,
-              question,
-              previous: turns,
-              ...(photo ? { photo } : {}),
-              ...(photo && image.lensSession ? { lensSession: image.lensSession } : {}),
-              save: save && !settings.privateMode,
-            },
-            signal,
+  const send = (e: Event) => {
+    if (local !== null) {
+      if (disabled) return
+      image.clear()
+      return show(local)
+    }
+    return (
+      !disabled &&
+      op.run(e, async (signal, active) => {
+        if (!image.unchanged() || disabled || !controller.askPhone || store.get().settings !== owner) return
+        const mode = voice.current.current
+        const photo = image.photo
+        image.clear()
+        const result = await controller.askPhone(
+          {
+            settings,
+            question,
+            previous: turns,
+            ...(photo ? { photo } : {}),
+            ...(photo && image.lensSession ? { lensSession: image.lensSession } : {}),
+            save: save && !settings.privateMode,
+          },
+          signal,
+        )
+        if (!active() || store.get().settings !== owner) return
+        if ('message' in result)
+          return op.report(
+            result.message + (photo ? '写真を外しました。写真も送る場合はもう一度添付してください。' : ''),
           )
-          if (!active() || store.get().settings !== owner) return
-          if ('message' in result)
-            return op.report(
-              result.message + (photo ? '写真を外しました。写真も送る場合はもう一度添付してください。' : ''),
-            )
-          if (result.storage || result.lensNotice)
-            op.report([result.storage, result.lensNotice].filter(Boolean).join(' '))
-          update([...turns, { ...result.turn, id: crypto.randomUUID() }].slice(-20))
-          set('')
-          void voice.play(result.turn.answer.text, mode)
-        })
+        if (result.storage || result.lensNotice)
+          op.report([result.storage, result.lensNotice].filter(Boolean).join(' '))
+        update([...turns, { ...result.turn, id: crypto.randomUUID() }].slice(-20))
+        set('')
+        void voice.play(result.turn.answer.text, mode)
+      })
+    )
+  }
   if (plan && owner === settings)
     return (
       <Page title="記憶を更新" back={true}>
@@ -281,7 +287,9 @@ export function PhoneChat() {
       </ion-list>
       {invalid && <Hint>{invalid}</Hint>}
       <Hint>「使い方 字幕の幅」のように「使い方」で始めると、端末内で手順を探せます。</Hint>
-      {image.controls}
+      {local === null
+        ? image.controls
+        : (image.photo || image.blocked) && <Hint>使い方を表示すると、選んだ写真は送信せずに外します。</Hint>}
       <EditorVoice key={generation} listening={listen} playing={voice.busy} disabled={op.busy} useText={set} />
       {voice.controls}
       <ion-button expand="block" data-testid="chat-send" disabled={disabled} onClick={send}>

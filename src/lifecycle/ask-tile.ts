@@ -169,7 +169,10 @@ export class AskTile {
     if (!(await this.closing)) return this.close()
     if (this.lifetime.signal.aborted) return
     if ('error' in result) return this.display('error', result.error)
-    const text = result.text.normalize('NFC').replace(/\s+/g, ' ').trim()
+    const text = result.text
+      .normalize(manualQuestion(result.text) === null ? 'NFC' : 'NFKC')
+      .replace(/\s+/g, ' ')
+      .trim()
     if (readerText(text) !== text || containsCredential(text, d.settings) || link.test(text))
       return this.display('error', '表示できない文字やリンクを含む質問は送信できません。')
     this.question = text

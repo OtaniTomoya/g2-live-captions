@@ -1154,6 +1154,24 @@ describe('§73 photo attachment', () => {
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
   })
+  it('§91 never carries a photo through a local guide request into a later AI question', async () => {
+    const { ask } = await openPhoto()
+    const { file } = fakeImage()
+    pick(picker(), file)
+    await vi.waitFor(() => expect(preview()).toBeTruthy())
+    preview()?.dispatchEvent(new Event('load'))
+    await settle()
+    await input($('[data-testid=chat-input]'), '使い方 字幕の幅')
+    expect(top().textContent).not.toContain('この写真への説明')
+    await click(send())
+    expect(ask).not.toHaveBeenCalled()
+    expect(top().textContent).toContain('設定 → グラス表示 → 字幕の幅')
+    await input($('[data-testid=chat-input]'), '次の質問')
+    expect(preview()).toBeNull()
+    await click(send())
+    expect(ask).toHaveBeenCalledTimes(1)
+    expect(ask.mock.calls[0]?.[0].photo).toBeUndefined()
+  })
   it('previews the outgoing JPEG and sends it only for the confirmed question', async () => {
     const { ask } = await openPhoto()
     const { file } = fakeImage()
@@ -1346,6 +1364,8 @@ it('§88 removes confirmation on pagehide without saving', async () => {
   expect(await db.notes.count()).toBe(0)
 })
 it.each([
+  ['ツカイカタ 字幕の幅', '設定 → グラス表示 → 字幕の幅'],
+  ['ﾂｶｲｶﾀ 字幕の幅', '設定 → グラス表示 → 字幕の幅'],
   ['使い方、字幕の幅。', '設定 → グラス表示 → 字幕の幅'],
   ['使い方 未登録の架空機能', '見つかりません'],
 ])('§91 answers %s locally and excludes it from the next AI call', async (question, expected) => {

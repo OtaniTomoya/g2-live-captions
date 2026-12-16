@@ -5816,6 +5816,8 @@ describe('idle tools', () => {
       expect(a.fb.audio).toHaveLength(0)
     })
     it.each([
+      ['ツカイカタ 字幕の幅', '設定 → グラス表示 → 字幕の幅'],
+      ['ﾂｶｲｶﾀ 字幕の幅', '設定 → グラス表示 → 字幕の幅'],
       ['使い方、字幕の幅。', '設定 → グラス表示 → 字幕の幅'],
       ['使い方、未知の項目。', '見つかりません'],
     ])('§91 routes %s locally after review without saving', async (question, expected) => {
@@ -5823,10 +5825,10 @@ describe('idle tools', () => {
       a.fb.gesture(tap)
       await advance(900)
       expect(lastAudio(a)?.open).toBe(false)
-      expect(main(a)).toContain(question)
+      expect(main(a)).toContain(question.normalize('NFKC'))
       a.fb.gesture(next)
       await advance(900)
-      expect(main(a)).toContain(question)
+      expect(main(a)).toContain(question.normalize('NFKC'))
       a.fb.gesture(tap)
       await advance(900)
       expect(main(a)).toContain(expected)
