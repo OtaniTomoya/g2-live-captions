@@ -1,18 +1,11 @@
-import { type AppDB, type Folder, type FolderChange, folderKey, hasVisibleText, participantName } from './db'
+import { type AppDB, type Folder, type FolderChange, folderKey, participantName } from './db'
+import { fileLimit, textProblem } from './file-text'
 import { abortable } from './llm/client'
 import { epoch } from './notes'
 import { type Result, TaskExpired } from './tasks'
 
-export const fileLimit = 1024 * 1024
+export { fileLimit, textProblem }
 export type LocalFile = { id: string; title: string; createdAt: number; bytes: number; folderId?: string }
-export function textProblem(text: string) {
-  if (text.length > fileLimit || new TextEncoder().encode(text).byteLength > fileLimit)
-    return '1 MiB以下の資料を選んでください。'
-  if (!hasVisibleText(text)) return '本文が空です。'
-  if (/[\p{Cc}\p{Cs}\p{Bidi_Control}]/u.test(text.replace(/[\r\n\t]/g, '')))
-    return '本文に使用できない制御文字が含まれています。'
-  return ''
-}
 export async function importText(file: File, signal: AbortSignal) {
   if (!/\.(?:txt|md|markdown|csv)$/i.test(file.name)) throw new Error()
   if (file.size > fileLimit) throw new Error()
@@ -190,4 +183,27 @@ export function changeFileFolder(
       return 'saved'
     },
   )
+}
+
+export async function importWord(file: File, signal: AbortSignal) {
+  signal.throwIfAborted()
+  if (!file.size || file.size > 16 * fileLimit || !/[.]docx$/i.test(file.name)) throw new Error()
+  const worker = new Worker(new URL('./word-worker.ts', import.meta.url), { type: 'module' })
+  try {
+    const body = await abortable(
+      new Promise<string>((resolve, reject) => {
+        worker.onmessage = ({ data }) => (typeof data === 'string' ? resolve(data) : reject(new Error()))
+        worker.onmessageerror = () => reject(new Error())
+        worker.onerror = (e) => {
+          e.preventDefault()
+          reject(new Error())
+        }
+        worker.postMessage(file.slice())
+      }),
+      signal,
+    )
+    return { title: participantName.safeParse(file.name).data ?? '', body }
+  } finally {
+    worker.terminate()
+  }
 }

@@ -1,6 +1,7 @@
 import Dexie, { type EntityTable, liveQuery, type Table } from 'dexie'
 import { z } from 'zod'
 import type { ConversationAI } from './config'
+import { hasVisibleText } from './file-text'
 import { BUILTIN_MODES, isCaptionsOnly, type Mode, ModeSchema } from './modes'
 import type { Recap, RecapSettings, SavedPoint } from './recap'
 import type { Retention } from './retention'
@@ -804,9 +805,7 @@ export function participantLabel(people: readonly Participant[] = [], id?: strin
   return person ? `話者${index + 1}・${person.name}` : undefined
 }
 
-export function hasVisibleText(value: string) {
-  return value.replace(/[\p{Default_Ignorable_Code_Point}\u2800]/gu, '').trim().length > 0
-}
+export { hasVisibleText }
 export const participantName = z.string().refine(validSessionTitle).trim().refine(hasVisibleText)
 export const correction = z
   .string()
