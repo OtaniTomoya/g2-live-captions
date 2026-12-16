@@ -35,6 +35,7 @@ import {
 } from './format'
 import { HistoryPage } from './history'
 import { MinuteList } from './live'
+import { NotesPage } from './notes'
 import { PeoplePage, SpeechMarks } from './people'
 import { SessionPlace } from './place'
 import { automaticTitle, postStatus } from './postprocess'
@@ -87,6 +88,9 @@ export function SessionsPage() {
           <ion-label class="ion-text-wrap">
             人物・やること・場所<p>出来事・アイデア</p>
           </ion-label>
+        </ion-item>
+        <ion-item button={true} detail={true} data-testid="notes-open" onClick={() => env.nav.push(<NotesPage />)}>
+          <ion-label>プロフィール・ノート</ion-label>
         </ion-item>
       </ion-list>
       {sessions && folders.controls}

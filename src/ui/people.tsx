@@ -23,7 +23,7 @@ type Open = { open: (id: string, focus?: number) => void }
 const date = (at: number) => new Date(at).toLocaleString('ja-JP', { dateStyle: 'medium', timeStyle: 'short' })
 const label = (m: Member) => m.name + '（話者' + m.position + '）'
 const source = (m: Member) => [date(m.at) + '（' + m.sequence + '）', m.mode, m.title].filter(Boolean).join('　')
-function usePeople<T>(load: () => Promise<T>, limits?: ReadonlyMap<string, number>) {
+export function useRecords<T>(load: () => Promise<T>, limits?: ReadonlyMap<string, number>, independent = false) {
   const { store, nav } = useEnv()
   const [attempt, retry] = useState(0)
   const [data, set] = useState<{ value: T; signal: AbortSignal } | 'error'>()
@@ -53,7 +53,7 @@ function usePeople<T>(load: () => Promise<T>, limits?: ReadonlyMap<string, numbe
       if (document.hidden || nav.current() !== tab || !store.active()) return
       const ticket = version
       const current = () => version === ticket && store.active()
-      void reconcile(store.db).then(
+      void (independent ? Promise.resolve() : reconcile(store.db)).then(
         () => {
           if (!current()) return
           sub = liveQuery(async () => {
@@ -85,8 +85,8 @@ function usePeople<T>(load: () => Promise<T>, limits?: ReadonlyMap<string, numbe
     document.addEventListener('visibilitychange', refresh)
     window.addEventListener('pagehide', stop)
     window.addEventListener('pageshow', refresh)
-    store.db.retentionChanges.addEventListener('released', refresh)
-    store.db.retentionChanges.addEventListener('failed', fail)
+    if (!independent) store.db.retentionChanges.addEventListener('released', refresh)
+    if (!independent) store.db.retentionChanges.addEventListener('failed', fail)
     start(!!limits?.size)
     return () => {
       clear()
@@ -97,7 +97,7 @@ function usePeople<T>(load: () => Promise<T>, limits?: ReadonlyMap<string, numbe
       store.db.retentionChanges.removeEventListener('released', refresh)
       store.db.retentionChanges.removeEventListener('failed', fail)
     }
-  }, [store, attempt, limits])
+  }, [store, attempt, limits, independent])
   const notice =
     data === 'error' ? (
       <WarnCard
@@ -107,7 +107,9 @@ function usePeople<T>(load: () => Promise<T>, limits?: ReadonlyMap<string, numbe
           </ion-button>
         }
       >
-        記録を読み込めません。保存期間と端末の空き容量を確認してください。
+        {independent
+          ? '記録を読み込めません。端末の空き容量を確認してください。'
+          : '記録を読み込めません。保存期間と端末の空き容量を確認してください。'}
       </WarnCard>
     ) : !data ? (
       <Hint>読み込み中…</Hint>
@@ -219,7 +221,7 @@ function Names({
 }
 export function PeoplePage({ open }: Open) {
   const { store, nav } = useEnv()
-  const { value: v, notice } = usePeople(() => readMemory(store.db))
+  const { value: v, notice } = useRecords(() => readMemory(store.db))
   const filter = useFilter()
   const [tab, select] = useState('人物')
   const [duplicates, toggle] = useState(false)
@@ -382,7 +384,7 @@ function Conversation({ item, open, more }: { item: Details['sources'][number]; 
 function PersonPage({ anchor, open }: { anchor: Member } & Open) {
   const { store, overlays } = useEnv()
   const [limits, expand] = useState(new Map<string, number>())
-  const { value: v, notice, signal } = usePeople(() => personDetails(store.db, anchor, limits), limits)
+  const { value: v, notice, signal } = useRecords(() => personDetails(store.db, anchor, limits), limits)
   const filter = useFilter()
   const [editing, edit] = useState(false)
   const { busy, run } = useWrite('人物の変更を保存できませんでした。')
