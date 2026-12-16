@@ -69,6 +69,7 @@ export function historyMatcher(question: string, terms: HistoryTerms) {
   let enumerated = false
   let prefix = ''
   let name = ''
+  const named = supplied.filter((a) => titles.some((t) => a.endsWith(t)))
   const parts = segmenter.segment(raw)
   let skipUntil = 0
   for (const part of parts) {
@@ -78,7 +79,7 @@ export function historyMatcher(question: string, terms: HistoryTerms) {
     // A topic followed by a particle is not a surname. Without that
     // evidence keep a possible initial kana (木村 / は / る / な).
     const tail = raw.slice(part.index + word.length)
-    const namedNext = supplied.some((a) => titles.some((t) => a.endsWith(t)) && tail.startsWith(a))
+    const namedNext = named.some((a) => tail.startsWith(a))
     // Some WebViews split a compound particle into several words.
     const phrase =
       /^(?:について|に(?:関|かん|対|たい)(?:して|する)|によって|にとって|として|をめぐって|経由で|向けに)/u.exec(
@@ -90,21 +91,34 @@ export function historyMatcher(question: string, terms: HistoryTerms) {
       !titles.some((t) => raw.startsWith(t, part.index + phrase.length))
     ) {
       skipUntil = part.index + phrase.length
-      const suffix = parts.containing(skipUntil)?.segment
-      if (
-        (suffix === 'も' || suffix === 'は') &&
-        !titles.some((t) => raw.startsWith(t, skipUntil + 1)) &&
-        !supplied.some((a) => raw.startsWith(a, skipUntil))
-      )
-        skipUntil++
       prefix = name = ''
+      const suffix = parts.containing(skipUntil)?.segment
+      if (suffix === 'も' || suffix === 'は') {
+        skipUntil++
+        if (
+          !named.some((a) => raw.startsWith(a, skipUntil)) &&
+          (/^\p{sc=Hiragana}/u.test(raw.slice(skipUntil)) || titles.some((t) => raw.startsWith(t, skipUntil)))
+        )
+          name = suffix
+      }
+      continue
+    }
+    if (
+      (word === 'では' || word === 'でも') &&
+      supplied.includes(name) &&
+      !namedNext &&
+      !titles.some((t) => tail.startsWith(t)) &&
+      /^\p{sc=Hiragana}/u.test(tail)
+    ) {
+      prefix = ''
+      name = word.slice(1)
       continue
     }
     const particle =
       (/^(?:では|でも|って|とか|など|なら|だけ|しか)$/u.test(word) &&
         (supplied.includes(name) || namedNext) &&
         !titles.some((t) => tail.startsWith(t))) ||
-      (/^(?:から|まで|より)$/u.test(word) && namedNext) ||
+      (/^(?:から|まで|より)$/u.test(word) && (namedNext || (supplied.includes(name) && /^\s/u.test(tail)))) ||
       (/^[のをはがとにでへもや]$/u.test(word) &&
         ((/\s/u.test(raw[part.index - 1] ?? '') && /^\s/u.test(tail)) ||
           word === 'を' ||

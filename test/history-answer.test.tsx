@@ -1031,7 +1031,7 @@ it.each([
   'にたいして',
 ])('separates topic marker %s even across tokens', (marker) => {
   const match = historyMatcher('風鈴展' + marker + 'ゆうこさんに何を頼んだ？', {
-    anchors: ['風鈴展'],
+    anchors: ['では', 'でも', 'についても'].includes(marker) ? ['風鈴展', 'ゆうこさん'] : ['風鈴展'],
     expressions: ['お願い'],
   })
   expect(match('ゆうこさんに風鈴展の資料作りをお願いしました。')).toBe(true)
@@ -1042,4 +1042,33 @@ it('keeps a short marker before a title as a possible name', () => {
   const match = historyMatcher('風鈴展ならさん', { anchors: ['風鈴展'], expressions: [] })
   expect(match('風鈴展ならさん')).toBe(true)
   expect(match('風鈴展の別人さん')).toBe(false)
+})
+
+it.each([
+  ['について', 'もり'],
+  ['にとって', 'はるな'],
+  ['向けに', 'はなこ'],
+  ['で', 'はなこ'],
+  ['で', 'もえ'],
+])('keeps the ambiguous initial after %s in %s', (marker, person) => {
+  const match = historyMatcher('風鈴展' + marker + person + 'さん', { anchors: ['風鈴展'], expressions: [] })
+  expect(match(person + 'さんと風鈴展')).toBe(true)
+  expect(match(person.slice(1) + 'さんと風鈴展')).toBe(false)
+})
+it.each(['から', 'まで', 'より'])('splits %s before whitespace after a topic', (marker) => {
+  const match = historyMatcher('風鈴展' + marker + ' ゆうこさん', { anchors: ['風鈴展'], expressions: [] })
+  expect(match('ゆうこさんと風鈴展')).toBe(true)
+  expect(match('太郎さんと風鈴展')).toBe(false)
+})
+it.each(['もりさん', 'はるなさん', 'もさん'])('protects %s after a compound marker', (person) => {
+  const match = historyMatcher('風鈴展について' + person, { anchors: ['風鈴展', person], expressions: [] })
+  expect(match(person + 'と風鈴展')).toBe(true)
+  expect(match('りさんと風鈴展')).toBe(false)
+})
+
+it.each(['について', 'についても', 'では', 'でも'])('protects a title immediately following %s', (marker) => {
+  const question = '風鈴展' + marker + 'さん'
+  const match = historyMatcher(question, { anchors: ['風鈴展'], expressions: [] })
+  expect(match(question)).toBe(true)
+  expect(match('風鈴展の田中さん')).toBe(false)
 })
