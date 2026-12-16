@@ -2054,8 +2054,10 @@ export class LifecycleController implements AppController {
     }
     if (screen.kind === 'start') {
       if (this.hubSuspended && this.d.getSettings().hub.style !== 'modes') return
+      const failedBack =
+        this.hub.active && !list && input.gesture.kind === 'doubleClick' && this.renderer.hasFailedWrites
       if (this.ignoreTapUntil) {
-        if (performance.now() < this.ignoreTapUntil || !this.renderer.promptReady('start')) {
+        if (performance.now() < this.ignoreTapUntil || (!failedBack && !this.renderer.promptReady('start'))) {
           this.lens.render()
           return
         }
@@ -2063,7 +2065,6 @@ export class LifecycleController implements AppController {
       }
       if (this.hub.active) {
         if (list) return
-        const failedBack = input.gesture.kind === 'doubleClick' && this.renderer.hasFailedWrites
         if (!failedBack && !this.renderer.promptReady('start')) {
           this.lens.render()
           return
@@ -2156,8 +2157,7 @@ export class LifecycleController implements AppController {
             await this.finalize('exit')
             if (!(await this.d.bridge.shutDownPageContainer(1))) throw new Error()
           } catch (err) {
-            if (!this.disposed && suspension === this.suspension && this.d.getSettings().hub.style !== 'modes')
-              this.resumeProcessing()
+            if (!this.disposed && suspension === this.suspension) this.resumeProcessing()
             throw err
           }
           return
