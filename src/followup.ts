@@ -47,7 +47,7 @@ export type DraftState = {
   total: number
   draft?: Followup | undefined
 }
-export type SavedSource = { sessionId: string; revision: number; chat?: Chat }
+export type SavedSource = { attached?: boolean; sessionId: string; revision: number; chat?: Chat }
 export type MakeDraft = (
   source: SavedSource,
   signal: AbortSignal,
@@ -157,6 +157,17 @@ export async function makeDraft(
     if (chat && !messageSchema.safeParse(chat.question).success)
       return result('質問や訂正の内容を1,000文字以内で入力してください。')
     const query = chat ? { question: chat.question.trim(), context: recentContext(chat.context) } : undefined
+    const attached = !('rows' in source) && source.attached
+    if (
+      attached &&
+      (!query ||
+        editing ||
+        containsCredential(query.question, initial) ||
+        query.context.some(
+          (pair) => containsCredential(pair.question, initial) || containsCredential(pair.answer, initial),
+        ))
+    )
+      return result('質問にキーを含む可能性があるため送信できません。')
     const pre = transport.preflight('actions')
     if (pre) return result(LLM_FAILURE_MESSAGE[pre])
     const detail = 'rows' in source ? null : await sessionDetail(db, source.sessionId)
@@ -198,6 +209,8 @@ export async function makeDraft(
       for (const text of web) turns.push({ turn: turns.length + 1, speaker: 'web', text })
     }
     total = web || documents || memory ? 2 : editing ? windows.length : calls
+    if (attached && windows.some((w) => w.some((t) => containsCredential(t.text, initial))))
+      return result('発言にキーを含む可能性があるため送信できません。')
     if (!total) return result('確定した発言がありません。')
     failure = 'AIの利用回数を確認できませんでした。'
     if (
@@ -290,7 +303,19 @@ export async function makeDraft(
         ? { ...result('訂正案を確認してください。まだ保存していません。'), changes }
         : result('該当箇所がありません。変更前後の言葉と対象の発言を指定してください。')
     }
-    const points = await synthesize(windows, (input) => call(input), true)
+    const points = await synthesize(
+      windows,
+      (input) => call(input),
+      true,
+      attached
+        ? (part) => {
+            if (part.some((p) => containsCredential(p.text, initial))) {
+              failure = '回答に認証情報の可能性があるため確認を中止しました。'
+              throw new Error('credential')
+            }
+          }
+        : undefined,
+    )
     if (!points.length)
       return result(
         web || memory

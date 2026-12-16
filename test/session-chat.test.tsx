@@ -464,3 +464,111 @@ it.each(['ask', 'edit'])('counts trimmed UTF-16 units in the %s form', async (mo
   expect(panel()).toContain('1,000文字以内で入力してください')
   expect(el('send').hasAttribute('disabled')).toBe(true)
 })
+
+it('§70 verifies corrected speech from only the selected session and refuses invented sources', async () => {
+  const { env, transport, db, store } = await setup()
+  await db.sessions.add({ ...session('other'), endedAt: 43000 })
+  await db.segments.add({ sessionId: 'other', at: 5000, text: '別件の秘密', speaker: 'self' })
+  await store.refreshSessions()
+  env.nav.selectTab('ask')
+  await vi.waitFor(() => expect(el('open')).toBeTruthy())
+  await click(el('open'))
+  await click(el('attach'))
+  await vi.waitFor(() => expect($('[data-chat-session=s]')).toBeTruthy())
+  await click($('[data-chat-session=s]'))
+  await vi.waitFor(() => expect(el('input')).toBeTruthy())
+  await input(el('input'), '納品日は？')
+  expect(transport.calls).toHaveLength(0)
+  transport.replies.push(reply(), verdict(), reply('架空の日付'))
+  await click(el('send'))
+  await vi.waitFor(() => expect(top().textContent).toContain('話者1・同名「木曜」'))
+  expect(top().textContent).toContain('今回の利用回数 2回')
+  await input(el('input'), '確かですか？')
+  await click(el('send'))
+  await vi.waitFor(() => expect(top().textContent).toContain('出典を確認できませんでした'))
+  expect(top().textContent).not.toContain('架空の日付')
+  expect(transport.calls).toHaveLength(3)
+  for (const call of transport.calls) {
+    expect(call).toMatchObject({ use: 'actions', singleAttempt: 'recap' })
+    expect(call.user).not.toMatch(/田中と田中|同名|非公開の題名|別件の秘密/)
+  }
+  expect(transport.calls[0]!.user).toContain('木曜に決定')
+  expect(JSON.parse(transport.calls[2]!.user).context).toEqual([
+    { question: '納品日は？', answer: '決定事項　木曜です。' },
+  ])
+  expect((await db.usage.toArray())[0]?.llmCalls).toBe(3)
+  expect(await db.chats.count()).toBe(0)
+})
+
+it.each(['question', 'speech', 'answer'])('§70 refuses a credential in %s before the next paid step', async (where) => {
+  const { db, transport, deps } = await setup()
+  const token = 'sk-test-xxxx-llm-0000'
+  if (where === 'speech') await db.segments.update(100, { editedText: token })
+  if (where === 'answer') transport.replies.push(reply().replace('木曜です。', token))
+  const result = await makeDraft(
+    deps,
+    {
+      attached: true,
+      sessionId: 's',
+      revision: 1,
+      chat: { kind: 'ask', question: where === 'question' ? token : '納品日は？', context: [] },
+    },
+    new AbortController().signal,
+    () => {},
+  )
+  expect(result.answer).toBeUndefined()
+  expect(result.message).toMatch(/キー|認証情報/)
+  expect(transport.calls).toHaveLength(where === 'answer' ? 1 : 0)
+  expect(JSON.stringify(transport.calls)).not.toContain(token)
+})
+
+it('§70 rejects a credential in a window before sending another window or a merge', async () => {
+  const { db, deps, transport } = await setup()
+  await db.segments.bulkAdd(Array.from({ length: 198 }, (_, i) => row('続き', i + 4)))
+  transport.replies.push(
+    reply().replace('木曜です。', 'sk-test-xxxx-llm-0000'),
+    JSON.stringify({ points: [] }),
+    reply(),
+  )
+  const result = await makeDraft(
+    deps,
+    { attached: true, sessionId: 's', revision: 1, chat: { kind: 'ask', question: '納品日は？', context: [] } },
+    new AbortController().signal,
+    () => {},
+  )
+  expect(result.message).toContain('認証情報')
+  expect(result.spent).toBe(1)
+  expect(transport.calls).toHaveLength(1)
+})
+
+it.each(['sk-test-xxxx-llm-0000', 'Z9x'])(
+  '§70 masks keys in speaker and title, wraps the model and clears on settings change %#',
+  async (token) => {
+    const { env, db, store, transport } = await setup()
+    const model = 'meta-llama/llama-4-maverick-17b-128e-instruct'
+    await store.update((s) => ({
+      ...s,
+      llmProviders: s.llmProviders.map((r) => ({ ...r, model, endpoint: { ...r.endpoint, apiKey: token } })),
+    }))
+    await db.sessions.update('s', { title: '確認' + token, participants: people.map((p) => ({ ...p, name: token })) })
+    env.nav.selectTab('ask')
+    await vi.waitFor(() => expect(el('open')).toBeTruthy())
+    await click(el('open'))
+    await click(el('attach'))
+    await vi.waitFor(() => expect($('[data-chat-session=s]')).toBeTruthy())
+    expect($('[data-chat-session=s]').textContent).toContain('確認***')
+    await click($('[data-chat-session=s]'))
+    await vi.waitFor(() => expect(el('input')).toBeTruthy())
+    expect([...top().querySelectorAll('span')].find((s) => s.textContent?.includes(model))?.style.overflowWrap).toBe(
+      'anywhere',
+    )
+    transport.replies.push(reply(), verdict())
+    await input(el('input'), '納品日は？')
+    await click(el('send'))
+    await vi.waitFor(() => expect(top().textContent).toContain('話者1・***「木曜」'))
+    expect(top().textContent).not.toContain(token)
+    await store.update((s) => ({ ...s, privateMode: true }))
+    await vi.waitFor(() => expect(top().textContent).not.toContain('木曜です。'))
+    expect(top().querySelector('[data-testid=chat-detach]')).toBeNull()
+  },
+)

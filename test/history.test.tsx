@@ -784,3 +784,135 @@ it('§69 omits the explanation when the entire reply is code', async () => {
     expect(top().querySelector('.answer-markdown')).toBeNull()
   }
 })
+
+it.each(['revision', 'delete', 'detach'])(
+  '§70 confines questions and quotes to the attachment on %s',
+  async (change) => {
+    const { env, db } = await enter('ask')
+    await db.sessions.update('B', { endedAt: 5500 })
+    await db.sessions.update('D', { endedAt: 6000 })
+    const general = vi.fn<NonNullable<typeof env.controller.askPhone>>()
+    const attached = vi.fn<NonNullable<typeof env.controller.makeDraft>>()
+    env.controller.askPhone = general
+    env.controller.makeDraft = attached
+    await click($('[data-testid=chat-open]'))
+    await ion($('[data-testid=chat-save]'), 'ionChange', { checked: true })
+    await input($('[data-testid=chat-input]'), 'いつに変更？')
+    await click($('[data-testid=chat-attach]'))
+    await vi.waitFor(() => expect(top().querySelector('[data-chat-session=B]')).toBeTruthy())
+    expect(top().querySelector('[data-chat-session=D]')).toBeNull()
+    expect(top().querySelector('[data-chat-session=C]')).toBeNull()
+    await click($('[data-chat-session=B]'))
+    await vi.waitFor(() => expect(top().querySelector('[data-testid=chat-send]')).toBeTruthy())
+    expect(top().querySelector('[data-testid=chat-mode]')).toBeNull()
+    expect(top().querySelector('[data-testid=chat-save]')).toBeNull()
+    expect(attached).not.toHaveBeenCalled()
+    const reply = {
+      busy: false,
+      spent: 2,
+      total: 2,
+      message: '発言と照合しました。',
+      answer: [
+        {
+          kind: 'decision' as const,
+          text: '木曜になりました。',
+          sources: [{ turn: 2, quote: '火曜から木曜に変更です' }],
+        },
+      ],
+    }
+    attached.mockResolvedValueOnce(reply)
+    await click($('[data-testid=chat-send]'))
+    expect(attached.mock.calls[0]?.[0]).toMatchObject({
+      sessionId: 'B',
+      revision: 0,
+      chat: { kind: 'ask', question: 'いつに変更？', context: [] },
+    })
+    expect(top().textContent).toContain('木曜になりました。')
+    expect(top().textContent).toContain('相手「火曜から木曜に変更です」')
+    expect(top().textContent).toContain('発言2')
+    let finish = () => {}
+    attached.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ ...reply, answer: [{ ...reply.answer[0]!, text: '古い結果' }] })
+        }),
+    )
+    await input($('[data-testid=chat-input]'), '誰の発言？')
+    await click($('[data-testid=chat-send]'))
+    expect(attached.mock.calls[1]?.[0].chat?.context).toHaveLength(1)
+    if (change === 'revision') await db.sessions.update('B', { transcriptRevision: 1 })
+    else if (change === 'delete') await db.sessions.delete('B')
+    else await click($('[data-testid=chat-detach]'))
+    await vi.waitFor(() => expect(attached.mock.calls[1]?.[1].aborted).toBe(true))
+    finish()
+    await settle()
+    expect(top().textContent).not.toContain('古い結果')
+    expect(top().textContent).not.toContain('木曜になりました。')
+    expect(top().textContent).not.toContain('火曜から木曜に変更です')
+    expect(general).not.toHaveBeenCalled()
+    expect(await db.chats.count()).toBe(0)
+    if (change === 'detach') {
+      general.mockResolvedValueOnce({ turn: { question: '別件', answer: { text: '一般回答' } } })
+      await input($('[data-testid=chat-input]'), '別件')
+      await click($('[data-testid=chat-send]'))
+      expect(general.mock.calls[0]?.[0]).toMatchObject({ previous: [], save: false })
+    }
+  },
+)
+
+it('§70 pages older eligible sessions locally, cancels selection, and clears attachments on tab exit', async () => {
+  const { env, db } = await enter('ask')
+  const attached = vi.fn<NonNullable<typeof env.controller.makeDraft>>()
+  env.controller.makeDraft = attached
+  for (let n = 1; n <= 10; n++) {
+    const id = 'entry' + n
+    await db.sessions.add({ ...session(id), startedAt: n, endedAt: n + 100, title: '会話' + n })
+    await db.segments.add({ sessionId: id, at: n, speaker: 'self', text: '保存した発言' })
+  }
+  await click($('[data-testid=chat-open]'))
+  await input($('[data-testid=chat-input]'), '入力中の質問')
+  await click($('[data-testid=chat-attach]'))
+  await vi.waitFor(() => expect(top().querySelectorAll('[data-chat-session]')).toHaveLength(10))
+  expect(top().querySelector('[data-chat-session=A]')).toBeNull()
+  await click($('[data-testid=attach-older]'))
+  await vi.waitFor(() => expect(top().querySelector('[data-chat-session=A]')).toBeTruthy())
+  await click($('[data-testid=attach-cancel]'))
+  expect($('[data-testid=chat-input]').getAttribute('value')).toBe('入力中の質問')
+  await click($('[data-testid=chat-attach]'))
+  await vi.waitFor(() => expect(top().querySelector('[data-chat-session=entry10]')).toBeTruthy())
+  await click($('[data-chat-session=entry10]'))
+  await vi.waitFor(() => expect(top().querySelector('[data-testid=chat-send]')).toBeTruthy())
+  await input($('[data-testid=chat-input]'), 'あ'.repeat(1001))
+  expect($('[data-testid=chat-send]').hasAttribute('disabled')).toBe(true)
+  env.nav.selectTab('home')
+  await settle()
+  env.nav.selectTab('ask')
+  await settle()
+  expect(top().querySelector('[data-testid=chat-detach]')).toBeNull()
+  expect(db.retentionHolds.size).toBe(0)
+  expect(attached).not.toHaveBeenCalled()
+})
+
+it.each(['list', 'pick', 'open'])('§70 stops attachments when retention fails at %s', async (stage) => {
+  const { env, db } = await enter('ask')
+  await db.sessions.update('A', { title: '確認が必要な会話' })
+  env.controller.makeDraft = vi.fn()
+  await click($('[data-testid=chat-open]'))
+  const fail = () => vi.spyOn(db.retention, 'get').mockRejectedValue(new Error('private'))
+  if (stage === 'list') fail()
+  await click($('[data-testid=chat-attach]'))
+  if (stage !== 'list') {
+    await vi.waitFor(() => expect(top().querySelector('[data-chat-session=A]')).toBeTruthy())
+    if (stage === 'pick') fail()
+    await click($('[data-chat-session=A]'))
+    if (stage === 'open') {
+      await vi.waitFor(() => expect(top().querySelector('[data-testid=chat-send]')).toBeTruthy())
+      db.retentionChanges.dispatchEvent(new Event('failed'))
+    }
+  }
+  await vi.waitFor(() => expect(top().textContent).toContain('保存期間'))
+  expect(top().textContent).not.toContain('確認が必要な会話')
+  expect(top().querySelector('[data-testid=chat-send]')).toBeNull()
+  expect(db.retentionHolds.size).toBe(0)
+  expect(env.controller.makeDraft).not.toHaveBeenCalled()
+})

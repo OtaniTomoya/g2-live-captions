@@ -706,15 +706,30 @@ const KEY_SHAPED = [...SECRET_FORMATS, /\b[A-Za-z0-9_-]{32,}\b/g]
 
 /** Replace every configured key in `text`, and anything key-shaped, with "***". */
 export function redact(text: string, s: Settings): string {
-  let out = text
-  const keys = [...s.llmProviders, ...s.sttProviders]
-    .map((r) => r.endpoint.apiKey)
-    .filter((k) => k.length >= 4)
-    .sort((a, b) => b.length - a.length)
-  for (const k of keys) out = out.split(k).join('***')
-  if (s.search.tavily.apiKey) out = out.split(s.search.tavily.apiKey).join('***')
-  for (const re of KEY_SHAPED) out = out.replace(re, '***')
-  return out
+  // Detect against the original. A stored key can overlap another key or a Bearer prefix.
+  let mask: Uint8Array | undefined
+  function hide(start: number, length: number) {
+    mask ??= new Uint8Array(text.length)
+    mask.fill(1, start, start + length)
+  }
+  const keys = new Set([...s.llmProviders, ...s.sttProviders].map((r) => r.endpoint.apiKey))
+  keys.add(s.search.tavily.apiKey)
+  for (const key of keys) {
+    if (!key) continue
+    for (let i = text.indexOf(key); i !== -1; i = text.indexOf(key, i + 1)) hide(i, key.length)
+  }
+  for (const re of KEY_SHAPED) {
+    for (const match of text.matchAll(re)) hide(match.index, match[0].length)
+  }
+  if (!mask) return text
+  let out = '',
+    from = 0
+  for (let i = mask.indexOf(1); i !== -1; i = mask.indexOf(1, from)) {
+    out += text.slice(from, i) + '***'
+    from = mask.indexOf(0, i)
+    if (from === -1) return out
+  }
+  return out + text.slice(from)
 }
 
 export function containsCredential(value: string, settings: Settings) {
