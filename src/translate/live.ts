@@ -23,6 +23,7 @@ export class LiveTranslation {
   private timer: ReturnType<typeof setTimeout> | undefined
   private boundary = ''
   private target: LlmRecord | undefined
+  private latestStart = -Infinity
   private acceptEndAfter = Infinity
   private speaker: SttText['speaker'] = 'unknown'
   private language: string | null = null
@@ -89,6 +90,7 @@ export class LiveTranslation {
       this.engine.targetChanged(changed)
     } else this.engine.stop()
     this.resetPending()
+    this.latestStart = -Infinity
   }
   private resetPending() {
     clearTimeout(this.timer)
@@ -115,14 +117,16 @@ export class LiveTranslation {
       stt?.languageMode === 'pinned' ? stt.pinnedLanguage : undefined,
     )
     const at = this.now()
-    // Treat approved foreign tags as one-way x-ja even for ISO codes beginning in ja.
+    this.partial = false
+    if (e.startMs >= this.latestStart) {
+      this.latestStart = e.startMs
+      this.latest = undefined
+    }
     if (this.engine.skipReason(e.startMs, at)) {
       this.acceptEndAfter = Infinity
       if (lang) for (const unit of this.units.isolatedFinal(e.text, lang, at, e.startMs)) this.engine.enqueue(unit, at)
       return
     }
-    this.latest = undefined
-    this.partial = false
     if (!lang) {
       this.gap()
       return

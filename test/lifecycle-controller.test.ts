@@ -6632,6 +6632,51 @@ describe('regular live translation §39', () => {
     await settle()
     expect(shown(env)).toContain('Two')
   })
+  it('lets a newer Japanese final replace a concurrent success during a provider block', async () => {
+    const env = conversation()
+    await startPhone(env)
+    let reject!: (e: Error) => void
+    let resolve!: (text: string) => void
+    const stream = vi
+      .spyOn(env.transport, 'stream')
+      .mockReturnValueOnce(
+        new Promise<string>((_, no) => {
+          reject = no
+        }),
+      )
+      .mockReturnValueOnce(
+        new Promise<string>((yes) => {
+          resolve = yes
+        }),
+      )
+    speak(env, 'First.')
+    speak(env, 'Second.')
+    await settle()
+    expect(stream).toHaveBeenCalledTimes(2)
+    reject(new LlmError('rateLimit'))
+    await settle()
+    resolve('二番目の訳')
+    await settle()
+    expect(shown(env)).toContain('二番目')
+    speak(env, '次は日本語です。', 'ja')
+    await settle()
+    expect(shown(env)).toContain('日本語')
+    expect(stream).toHaveBeenCalledTimes(2)
+  })
+  it('keeps the newest translation when a skipped final from the old target arrives', async () => {
+    const env = conversation()
+    await startPhone(env)
+    await advance(10)
+    const s = env.settings()
+    env.setSettings({ ...s, llmProviders: s.llmProviders.map((r) => ({ ...r, model: 'other' })) })
+    speak(env, 'New.')
+    await settle()
+    expect(shown(env)).toContain('おはよう')
+    speak(env, 'Old.', 'en', 'other', T0)
+    await settle()
+    expect(shown(env)).toContain('おはよう')
+    expect(env.transport.calls).toHaveLength(1)
+  })
   it.each(['disabled', 'support', 'captions'])('no translation for %s', async (reason) => {
     const env = conversation()
     const s = env.settings()
