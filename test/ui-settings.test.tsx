@@ -363,6 +363,10 @@ describe('設定 > モード', () => {
     h.env.controller.generateMode = create
     await click($('[data-testid=mode-generate-open]'))
     expect(disabled($('[data-testid=mode-generate]'))).toBe(true)
+    expect(top().textContent).toContain(new URL(activeLlm(h.store.get().settings)!.endpoint.baseUrl).origin)
+    await input($('[data-testid=mode-description]'), '提案\u202e例')
+    expect(top().textContent).toContain('制御文字')
+    expect(disabled($('[data-testid=mode-generate]'))).toBe(true)
     await input($('[data-testid=mode-description]'), '提案をまとめる')
     await click($('[data-testid=mode-generate]'))
     expect(create).toHaveBeenCalledOnce()
@@ -372,6 +376,21 @@ describe('設定 > モード', () => {
     await click($('[data-testid=save-mode]'))
     expect((await h.db.modes.get('proposal'))?.name).toBe('提案')
     expect(h.store.get().settings.activeModeId).not.toBe('proposal')
+  })
+  it('requires a distinct generated mode and checks again at save time', async () => {
+    const h = await openModes()
+    const draft = { ...newCustomMode('proposal', 10), name: '会話', category: '基本' }
+    h.env.controller.generateMode = async () => ({ draft, message: '確認' })
+    await click($('[data-testid=mode-generate-open]'))
+    await input($('[data-testid=mode-description]'), '提案')
+    await click($('[data-testid=mode-generate]'))
+    expect(top().textContent).toContain('同じ分類')
+    expect(disabled($('[data-testid=save-mode]'))).toBe(true)
+    await input($('[data-field="name"]'), '商談')
+    await click($('[data-testid=save-mode]'))
+    expect((await h.db.modes.get('proposal'))?.name).toBe('商談')
+    await expect(h.store.saveMode({ ...draft, id: 'other', name: '商談' }, undefined, true)).rejects.toThrow()
+    expect(await h.db.modes.get('other')).toBeUndefined()
   })
   it('cancels mode generation on tab departure and ignores double taps', async () => {
     const h = await openModes()

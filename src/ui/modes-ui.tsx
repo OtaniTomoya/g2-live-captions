@@ -1,5 +1,5 @@
 import { useRef, useState } from 'preact/hooks'
-import { llmForUse, validateLlmRecord } from '../config'
+import { llmForUse, originOf, validateLlmRecord } from '../config'
 import { modeDescription } from '../generate-mode'
 import {
   CUE_LABEL,
@@ -11,12 +11,21 @@ import {
   newCustomMode,
   QUICK_ACTION_MAX,
   type QuickAction,
+  sameModeLabel,
 } from '../modes'
 import { evChecked, evValue, Hint, invalid, Page, WarnCard } from './common'
 import { useData, useEnv } from './env'
 import { ModeFilesPage } from './files'
 import { RecapPreferences, useOperation } from './recap'
-import { ActionsChanged, actionsChanged, DeletedMode, ExpiredScreen, editedMode, type ModeEdits } from './store'
+import {
+  ActionsChanged,
+  actionsChanged,
+  DeletedMode,
+  DuplicateMode,
+  ExpiredScreen,
+  editedMode,
+  type ModeEdits,
+} from './store'
 
 /** 設定 > モード (SPEC §7, I-092). Built-ins: 保存しない and automatic name search is editable; 複製 for more. */
 
@@ -68,9 +77,11 @@ function useModeChange() {
           ? ExpiredScreen.text
           : e instanceof DeletedMode
             ? 'このモードは削除されました。'
-            : e instanceof ActionsChanged
-              ? 'クイック操作が変更されました。下書きは保存していません。'
-              : MODE_FAILURE[operation]
+            : e instanceof DuplicateMode
+              ? DuplicateMode.text
+              : e instanceof ActionsChanged
+                ? 'クイック操作が変更されました。下書きは保存していません。'
+                : MODE_FAILURE[operation]
       overlays.toast(message, 'danger')
     } finally {
       pending.current = false
@@ -113,6 +124,7 @@ function ModeGenerator() {
   const [open, expand] = useState(false)
   const [description, set] = useState('')
   const provider = llmForUse(settings, 'actions')
+  const valid = modeDescription.safeParse(description).success
   const create = op.env.controller.generateMode
   const problem = !settings.display.showSupport
     ? '設定で会話サポートをオンにしてください。'
@@ -153,17 +165,19 @@ function ModeGenerator() {
                 }}
               />
             </ion-item>
+            {description && !valid && <WarnCard>説明は改行や制御文字を含めず、1〜500文字で入力してください。</WarnCard>}
             {problem ? (
               <WarnCard>{problem}</WarnCard>
             ) : (
               <Hint>
-                入力した説明だけをクイック操作用のAI（{provider?.label || '既定のAI'}　{provider?.model}
+                入力した説明だけをクイック操作用のAI（{provider?.label || '既定のAI'}　{provider?.model}　
+                {provider && originOf(provider.endpoint.baseUrl)}
                 ）に送ります。作成ごとに1回分を使います。案は確認してから保存できます。
               </Hint>
             )}
             <ion-button
               fill="clear"
-              disabled={!!problem || op.busy || !modeDescription.safeParse(description).success}
+              disabled={!!problem || op.busy || !valid}
               data-testid="mode-generate"
               onClick={(e: Event) =>
                 void op.run(e, async (signal, active) => {
@@ -281,6 +295,7 @@ export function ModeEditorPage({ modeId, draft, generated }: { modeId?: string; 
       </Page>
     )
   const m = editedMode(base, edits)
+  const labelTaken = generated && !stored && modes.some((x) => sameModeLabel(x, m))
   const conflict = actionsChanged(base, edits)
   const ro = m.builtin
   const issues = modeIssues(m)
@@ -294,7 +309,7 @@ export function ModeEditorPage({ modeId, draft, generated }: { modeId?: string; 
   const save = (e: Event) => {
     const page = (e.currentTarget as HTMLElement).closest('.ion-page')
     void run('save', async () => {
-      await env.store.saveMode(ModeSchema.parse(m), stored ? edits : undefined)
+      await env.store.saveMode(ModeSchema.parse(m), stored ? edits : undefined, generated && !stored)
       setSavedId(m.id)
       setEdits({})
       env.overlays.toast('保存しました', 'success')
@@ -351,7 +366,7 @@ export function ModeEditorPage({ modeId, draft, generated }: { modeId?: string; 
       end={
         <ion-button
           strong={true}
-          disabled={issues.size > 0 || !dirty || busy || conflict}
+          disabled={issues.size > 0 || !dirty || busy || conflict || !!labelTaken}
           onClick={save}
           data-testid="save-mode"
         >
@@ -359,6 +374,7 @@ export function ModeEditorPage({ modeId, draft, generated }: { modeId?: string; 
         </ion-button>
       }
     >
+      {labelTaken && <WarnCard>{DuplicateMode.text}</WarnCard>}
       {generated && !stored && (
         <Hint>AIが作成した案です。目的とクイック操作の指示を確認し、必要に応じて編集してから保存してください。</Hint>
       )}

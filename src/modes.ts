@@ -239,3 +239,8 @@ export function newCustomMode(id: string, order: number): Mode {
     order,
   }
 }
+
+export function sameModeLabel(a: Mode, b: Mode) {
+  const key = (s: string) => s.normalize('NFKC').trim().toLowerCase()
+  return key(a.name) === key(b.name) && (key(a.category) || 'その他') === (key(b.category) || 'その他')
+}

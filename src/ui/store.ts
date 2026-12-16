@@ -27,7 +27,7 @@ import {
   type SessionRow,
   saveMode,
 } from '../db'
-import { BUILTIN_MODES, type Mode } from '../modes'
+import { BUILTIN_MODES, type Mode, sameModeLabel } from '../modes'
 import { REFUSAL } from '../status'
 
 const storageEstimate = z.object({ quota: z.number().positive(), usage: z.number().nonnegative() })
@@ -84,6 +84,9 @@ export class ExpiredScreen extends Error {
 
 export const MODE_REMOVED = '選んだモードが削除されました。モードを選び直してください。'
 export class DeletedMode extends Error {}
+export class DuplicateMode extends Error {
+  static text = '同じ分類に同名のモードがあります。名前か分類を変更してください。'
+}
 export class ActionsChanged extends Error {}
 
 export type ModeEdits = Partial<Omit<Mode, 'cueTypes' | 'quickActions' | 'order' | 'id' | 'builtin'>> & {
@@ -263,10 +266,12 @@ export class AppStore {
     this.set({ modes })
   }
 
-  saveMode(m: Mode, edits?: ModeEdits): Promise<void> {
+  saveMode(m: Mode, edits?: ModeEdits, generated = false): Promise<void> {
     const editing = edits !== undefined || this.data.modes.some((x) => x.id === m.id)
     return this.queueSettings(() =>
       this.changeModes(async () => {
+        if (generated && (await loadModes(this.db)).some((x) => x.id === m.id || sameModeLabel(x, m)))
+          throw new DuplicateMode()
         if (!editing) return saveMode(this.db, m)
         const current = await this.db.modes.get(m.id)
         if (!current) throw new DeletedMode()
@@ -366,7 +371,7 @@ export class AppStore {
         edit(() => this.saveConversationAI(field, value)),
       saveLensOff: (value: boolean) => edit(() => this.saveLensOff(value)),
       saveMic: (mic: MicSource, modeId?: string) => edit(() => this.saveMic(mic, modeId)),
-      saveMode: (m: Mode, edits?: ModeEdits) => edit(() => this.saveMode(m, edits)),
+      saveMode: (m: Mode, edits?: ModeEdits, generated = false) => edit(() => this.saveMode(m, edits, generated)),
       deleteMode: (id: string) => edit(() => this.deleteMode(id)),
       reorderModes: (ids: readonly string[], before?: string[]) => edit(() => this.reorderModes(ids, before)),
       refreshSessions: () => (active() ? this.refreshSessions() : Promise.resolve()),

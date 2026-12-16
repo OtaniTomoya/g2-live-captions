@@ -7600,7 +7600,10 @@ describe('mode design', () => {
     { useReferences: true },
     { namedLookup: true },
     { noSave: true },
-    { name: 'a'.repeat(17) },
+    { name: 'あ'.repeat(17) },
+    { name: 'Sales' },
+    { category: 'Work' },
+    { actions: [{ label: 'Ask', prompt: '質問' }] },
     { purpose: '\u202e' },
     { actions: [{ label: '回答', prompt: '置換' }] },
     { actions: [{ label: '一時停止', prompt: '置換' }] },
@@ -7611,6 +7614,18 @@ describe('mode design', () => {
     env.transport.replies.push(JSON.stringify({ ...idea, ...patch }))
     expect((await create(env)).message).toContain('読み取れません')
     expect(env.transport.calls).toHaveLength(1)
+  })
+  it('blocks short stored keys and control characters before charging, and rejects keys in replies', async () => {
+    const settings = configured()
+    settings.sttProviders[0]!.endpoint.apiKey = 'k9X'
+    const env = setup({ settings })
+    for (const input of ['提案k9X', '提案\u202e例', '提案\n例']) {
+      expect((await env.c.generateMode(input, new AbortController().signal)).draft).toBeUndefined()
+    }
+    expect(env.transport.calls).toHaveLength(0)
+    expect(await env.db.usage.count()).toBe(0)
+    env.transport.replies.push(JSON.stringify({ ...idea, purpose: '条件k9X' }))
+    expect((await create(env)).draft).toBeUndefined()
   })
   it('rejects credential-bearing descriptions and suggestions without echoing them', async () => {
     const env = setup()

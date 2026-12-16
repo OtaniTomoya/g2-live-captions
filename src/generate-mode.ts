@@ -20,8 +20,19 @@ const wire = z.strictObject({
 })
 const clean = (value: string) => hasVisibleText(value) && !/[\p{C}\p{Zl}\p{Zp}]/u.test(value)
 const label = (value: string) =>
-  clean(value) && sanitizeGlyphs(value) === value && !/(?:https?:\/\/|www\.)/i.test(value)
-export const modeDescription = z.string().trim().min(1).max(500).refine(hasVisibleText)
+  clean(value) &&
+  /[\p{sc=Han}\p{sc=Katakana}\p{sc=Hiragana}]/u.test(value) &&
+  sanitizeGlyphs(value) === value &&
+  !/(?:https?:\/\/|www\.)/i.test(value)
+export const modeDescription = z.string().refine(clean).trim().min(1).max(500)
+function containsCredential(value: string, settings: Settings) {
+  return (
+    redact(value, settings) !== value ||
+    [...settings.llmProviders, ...settings.sttProviders].some(
+      ({ endpoint: { apiKey } }) => apiKey.length > 0 && value.includes(apiKey),
+    )
+  )
+}
 const reserved = [
   ANSWER_LAST.label,
   LENS_TEXT.menuAnswerLast,
@@ -39,7 +50,11 @@ function draft(raw: string, order: number, settings: Settings) {
   const { name, category, purpose, cues, silencePrompt, recapIntervalMin, outputLanguage, actions } = wire.parse(
     readJson(raw),
   )
-  if ([name, category, purpose, ...actions.flatMap((a) => [a.label, a.prompt])].some((v) => redact(v, settings) !== v))
+  if (
+    [name, category, purpose, ...actions.flatMap((a) => [a.label, a.prompt])].some((v) =>
+      containsCredential(v, settings),
+    )
+  )
     throw new Error()
   const labels = [...reserved, ...actions.map((a) => a.label)].map((l) => l.trim().normalize('NFKC').toLowerCase())
   if (
@@ -84,9 +99,8 @@ export async function generateMode(
   const initial = d.getSettings()
   if (!initial.display.showSupport) return { message: '設定で会話サポートをオンにしてください。' }
   const parsed = modeDescription.safeParse(description)
-  if (!parsed.success) return { message: '説明を1〜500文字で入力してください。' }
-  if (redact(parsed.data, initial) !== parsed.data)
-    return { message: 'キーや認証情報と思われる部分を取り除いてください。' }
+  if (!parsed.success) return { message: '説明は改行や制御文字を含めず、1〜500文字で入力してください。' }
+  if (containsCredential(description, initial)) return { message: 'キーや認証情報と思われる部分を取り除いてください。' }
   const timeout = AbortSignal.timeout(90000)
   const signal = AbortSignal.any([parent, timeout])
   const valid = () => !signal.aborted && !d.savingAI?.() && d.getSettings() === initial
