@@ -1,8 +1,9 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { preparePhoto } from '../chat-photo'
 import { abortable } from '../llm/client'
-import { Hint, WarnCard } from './common'
-import { useData, useEnv } from './env'
+import { isCaptionsOnly } from '../modes'
+import { evChecked, Hint, WarnCard } from './common'
+import { useController, useData, useEnv } from './env'
 import { inTransition } from './nav'
 
 type Selection = { photo: string; ready: boolean } | { error: string } | { loading: true } | { replacing: true }
@@ -10,12 +11,24 @@ type Selection = { photo: string; ready: boolean } | { error: string } | { loadi
 export function useChatPhoto(disabled: boolean, attached: boolean) {
   const env = useEnv()
   const { settings } = useData()
+  const { live } = useController()
+  const session =
+    live?.phase === 'live' &&
+    !live.lensOff &&
+    live.ai.showSupport &&
+    settings.display.showSupport &&
+    !isCaptionsOnly(live.mode)
+      ? live.id
+      : undefined
+  const [lens, choose] = useState<string>()
+  useLayoutEffect(() => choose(undefined), [session])
   const picker = useRef<HTMLInputElement>(null)
   const current = useRef<Selection | undefined>(undefined)
   const pending = useRef<AbortController | undefined>(undefined)
   const [selected, set] = useState<Selection>()
   const [generation, renew] = useState(0)
   function change(value?: Selection) {
+    choose(undefined)
     current.current = value
     set(value)
   }
@@ -133,6 +146,21 @@ export function useChatPhoto(disabled: boolean, attached: boolean) {
             alt="送信する写真"
             style={{ display: 'block', margin: 'auto', maxWidth: '90%', maxHeight: '40vh', objectFit: 'contain' }}
           />
+          {session && selected && 'ready' in selected && selected.ready && (
+            <ion-list inset={true}>
+              <ion-item>
+                <ion-toggle
+                  data-testid="photo-lens"
+                  checked={lens === session}
+                  disabled={disabled}
+                  onionChange={(e: Event) => choose(evChecked(e) ? session : undefined)}
+                >
+                  回答をグラスにも表示
+                </ion-toggle>
+              </ion-item>
+              <Hint>この写真への説明を先頭から最大400文字表示します。会話記録には追加しません。</Hint>
+            </ion-list>
+          )}
           <Hint>
             写真を上記のAIに送ります。追加料金がかかる場合があります。写り込んだ個人情報やキーは自動で隠せません。写真はこの質問だけに使います。質問と回答は次の質問にも使われ、履歴保存がオンなら端末に残ります。
           </Hint>
@@ -142,6 +170,7 @@ export function useChatPhoto(disabled: boolean, attached: boolean) {
   )
   return {
     controls,
+    lensSession: lens === session ? session : undefined,
     clear,
     photo,
     blocked: !!selected && !('ready' in selected && selected.ready),

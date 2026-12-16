@@ -1252,6 +1252,41 @@ describe('§73 photo attachment', () => {
       expect(preview()).toBeNull()
     }
   })
+  it.each(['send', 'replace', 'pause', 'hide', 'default'])(
+    '§74 binds the lens choice to one photo and live session: %s',
+    async (why) => {
+      const { controller, ask } = await openPhoto()
+      await controller.startSession({ modeId: 'conversation', mic: 'phone' })
+      await settle()
+      const { file } = fakeImage()
+      async function attach() {
+        pick(picker(), file)
+        await vi.waitFor(() => expect(preview()).toBeTruthy())
+        preview()?.dispatchEvent(new Event('load'))
+        await settle()
+      }
+      await attach()
+      const toggle = $('[data-testid=photo-lens]')
+      expect(toggle.hasAttribute('checked')).toBe(false)
+      if (why !== 'default') await ion(toggle, 'ionChange', { checked: true })
+      if (why === 'replace') {
+        await click($('[data-testid=photo-pick]'))
+        await attach()
+      }
+      if (why === 'pause' || why === 'hide') {
+        controller.patchLive(why === 'pause' ? { phase: 'paused' } : { lensOff: true })
+        await settle()
+        expect(top().querySelector('[data-testid=photo-lens]')).toBeNull()
+        controller.patchLive({ phase: 'live', lensOff: false })
+        await settle()
+      }
+      await click(send())
+      expect(ask).toHaveBeenCalledOnce()
+      const request = ask.mock.calls[0]![0]
+      expect(request.photo).toBeTruthy()
+      expect(Reflect.get(request, 'lensSession')).toBe(why === 'send' ? controller.getState().live!.id : undefined)
+    },
+  )
   it('ignores the old picker after New even if the user reopens chat', async () => {
     const { ask } = await openPhoto()
     const { file, decode } = fakeImage()

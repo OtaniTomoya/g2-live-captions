@@ -1,16 +1,32 @@
-import { answerParts } from './answer-markdown'
+import { answerParts, explanation } from './answer-markdown'
 import { saveChat } from './chat-history'
 import { validPhoto } from './chat-photo'
 import { containsCredential, type Settings } from './config'
 import { codeAnswer, codeInstruction } from './cues/code-answer'
 import { type AppDB, localDay, type Receipt, takeDailyCall } from './db'
+import { prepareCueText, webAnswerText } from './glasses/text'
 import { LLM_FAILURE_MESSAGE } from './llm/check'
 import { abortable, LlmError, type LlmTransport } from './llm/client'
 import { epoch } from './notes'
 
 export type Turn = { question: string; answer: ReturnType<typeof codeAnswer> }
-export type ChatRequest = { settings: Settings; question: string; previous: Turn[]; photo?: string; save?: boolean }
-export type ChatReply = { turn: Turn; storage?: string } | { message: string }
+export type ChatRequest = {
+  settings: Settings
+  question: string
+  previous: Turn[]
+  photo?: string
+  lensSession?: string
+  save?: boolean
+}
+export type ChatReply = { turn: Turn; storage?: string; lensNotice?: string } | { message: string }
+
+export function photoExplanation(turn: Turn, settings: Settings) {
+  const text = prepareCueText(webAnswerText(explanation(turn.answer.text, settings), []))
+  if (!text || containsCredential(text, settings)) return ''
+  const chars = Array.from(text)
+  const preview = chars.length > 400 ? chars.slice(0, 399).join('') + '…' : text
+  return containsCredential(prepareCueText(preview), settings) ? '' : preview
+}
 
 export function contextFor(previous: Turn[]) {
   const context = []

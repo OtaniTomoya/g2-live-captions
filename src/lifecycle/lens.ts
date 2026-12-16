@@ -197,6 +197,7 @@ export class LensDriver {
    * confirm stays, but its cancel/timeout now returns to the paused screen.
    */
   paused(session: LensSession): void {
+    this.withdrawPhotos()
     this.session = session
     const cur = this.lens.screen
     if (cur.kind === 'endConfirm')
@@ -314,6 +315,13 @@ export class LensDriver {
       this.cue = pushCue(this.cue, cue, now, this.d.display().cueWidth, 'on')
     }
     this.render()
+  }
+
+  withdrawPhotos(): void {
+    const queue = this.cue.queue.filter((cue) => !cue.id.startsWith('photo:'))
+    this.cue = { ...this.cue, queue }
+    if (this.cue.current?.cue.id.startsWith('photo:'))
+      this.cue = dismissCue(this.cue, this.d.now(), this.d.display().cueWidth)
   }
 
   /** A failed quick action leaves the lens (the status line says why). */

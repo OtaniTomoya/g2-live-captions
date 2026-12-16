@@ -93,7 +93,7 @@ module.
 - `src/history-answer.ts` evidence and single-attempt phone question stages, `src/history-terms.ts` bounded search terms and local word matching, `test/history-answer.test.tsx` coverage.
 - `src/answer-markdown.ts` projects §69 chat answers into inert elements for `src/ui/answer-markdown.tsx`. Tests in `test/history.test.tsx` and `test/lifecycle-controller.test.ts`.
 - `src/chat-history.ts` and `src/ui/chat-history.tsx` opt-in phone history and expiry (§68), tested in `test/db.test.ts`, `test/history.test.tsx` and `test/lifecycle-controller.test.ts`.
-- `src/phone-chat.ts` and `src/ui/phone-chat.tsx` typed chat (§67), tests in `test/history.test.tsx` and `test/lifecycle-controller.test.ts`.
+- `src/phone-chat.ts` and `src/ui/phone-chat.tsx` typed chat (§67) and optional photo answer delivery through `src/lifecycle/lens.ts` (§74), tests in `test/history.test.tsx` and `test/lifecycle-controller.test.ts`.
 - `src/history.ts` local retained-source lookup, `src/ui/history.tsx` phone results, `test/history.test.tsx` coverage.
 - `src/ui/folders.tsx` manages local conversation folders and batch moves (§22), tested in `test/ui-session.test.tsx` and `test/db.test.ts`.
 - `test/ui-session-filter.test.tsx` exercises the real Ionic segment, folder select and batch checkboxes.

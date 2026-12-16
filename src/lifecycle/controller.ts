@@ -79,7 +79,7 @@ import {
   startOrder,
   TRANSLATE_ENTRY,
 } from '../modes'
-import { type ChatReply, type ChatRequest, phoneChat } from '../phone-chat'
+import { type ChatReply, type ChatRequest, phoneChat, photoExplanation } from '../phone-chat'
 import { greetOnce, INTERRUPTED, morning, playVoice, sentences, VOICE_ERROR, voiceReady } from '../phone-voice'
 import { capturePlace, consent, type Locate } from '../place'
 import { type Destination, processSession, stopAutomatic } from '../postprocess'
@@ -1861,6 +1861,10 @@ export class LifecycleController implements AppController {
       if (run.mic !== 'phone' || mic.kind !== 'on' || mic.source !== 'phone' || this.d.savingMic?.())
         throw new Error('グラス表示はオンのままです。スマホのマイクを確認してください。')
     }
+    if (off) {
+      if (this.chat) this.chat.toLens = false
+      this.lens.withdrawPhotos()
+    }
     run.lensOff = off
     this.changed()
     await this.flush(run, true)
@@ -3294,15 +3298,29 @@ export class LifecycleController implements AppController {
     }
   }
   private askingHistory = false
-  private chat?: { settings: Settings; job: AbortController } | undefined
+  private chat?: { settings: Settings; job: AbortController; toLens: boolean } | undefined
   async askPhone(request: ChatRequest, signal: AbortSignal): Promise<ChatReply> {
     if (this.startHolds) return { message: this.holdReason }
     if (this.askingHistory || this.disposed) return { message: '質問を開始できませんでした。' }
     const job = new AbortController()
-    this.chat = { settings: request.settings, job }
+    const run = this.run
+    const generation = this.runGen
+    const eligible = () =>
+      !!run &&
+      this.run === run &&
+      run.id === request.lensSession &&
+      generation === this.runGen &&
+      run.phase === 'live' &&
+      !run.lensOff &&
+      run.ai.showSupport &&
+      !isCaptionsOnly(run.mode) &&
+      !this.finalizing &&
+      !this.processingLifetime.signal.aborted
+    const chat = { settings: request.settings, job, toLens: eligible() }
+    this.chat = chat
     this.askingHistory = true
     try {
-      return await phoneChat(
+      const reply = await phoneChat(
         request,
         this.d.db,
         this.transport,
@@ -3311,6 +3329,28 @@ export class LifecycleController implements AppController {
         AbortSignal.any([signal, this.historySignal, job.signal]),
         (work) => this.trackCall(work),
       )
+      if (!request.photo || !request.lensSession || !('turn' in reply)) return reply
+      const text = photoExplanation(reply.turn, request.settings)
+      if (
+        !text ||
+        !chat.toLens ||
+        !eligible() ||
+        job.signal.aborted ||
+        signal.aborted ||
+        this.disposed ||
+        globalThis.document?.hidden ||
+        request.settings !== this.d.getSettings()
+      )
+        return { ...reply, lensNotice: 'グラス表示を見送りました。回答はスマホで確認してください。' }
+      this.lens.action({
+        id: 'photo:' + crypto.randomUUID(),
+        kind: 'action',
+        label: '写真',
+        text,
+        trigger: '',
+        streaming: false,
+      })
+      return { ...reply, lensNotice: 'グラスの表示待ちに追加しました。' }
     } finally {
       this.chat = undefined
       this.askingHistory = false

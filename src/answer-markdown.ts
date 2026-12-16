@@ -106,15 +106,20 @@ function parse(source: string) {
   }
   return walk(parser.lexer(source))
 }
-function plain(parts: Part[]): string {
+function plain(parts: Part[], omitCode = false): string {
   return parts
     .map((p) => {
       if (typeof p === 'string') return p
       if (p.tag === 'hr') return '\n---\n'
-      const content = plain(p.children)
+      if (omitCode && (p.tag === 'pre' || p.tag === 'code')) return ' '
+      const content = plain(p.children, omitCode)
       return ['span', 'strong', 'em', 'del', 'code'].includes(p.tag) ? content : `\n${content}\n`
     })
     .join('')
+}
+export function explanation(source: string, settings: Settings): string {
+  const parts = answerParts(source, settings, false)
+  return parts && source.trim() ? plain(parts, true).trim() : ''
 }
 export function answerParts(source: string, settings: Settings, allowPlain = true): Part[] | null {
   if (containsCredential(source, settings)) return null
