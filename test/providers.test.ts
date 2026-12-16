@@ -29,3 +29,7 @@ describe('whitelist', () => {
     expect(WHITELIST).not.toContain('https://www.googleapis.com')
   })
 })
+
+it('keeps permission descriptions within the Even Hub packaging limit', () => {
+  for (const permission of appJson.permissions) expect(permission.desc.length).toBeLessThanOrEqual(300)
+})

@@ -29,6 +29,7 @@ export function inTransition(page: HTMLElement | null) {
 }
 
 export interface TabNav extends Nav {
+  topPage(): HTMLElement | undefined
   reset(): void
   attach(tab: Tab, el: HTMLElement, root: VNode): void
   attachTabs(el: HTMLElement): void
@@ -60,6 +61,7 @@ export function createTabNav(getEnv: () => Env): TabNav {
   }
 
   const self: TabNav = {
+    topPage: () => navs.get(tab)?.pages.at(-1),
     reset() {
       // Each page is an independent Preact root, including pages behind the current one.
       for (const entry of navs.values()) {

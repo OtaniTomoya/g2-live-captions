@@ -108,6 +108,8 @@ export const COMMONS = 'https://commons.wikimedia.org'
 export const THUMB = 'https://thumb.wikimedia.org'
 export const UPLOAD = 'https://upload.wikimedia.org'
 export const PORTRAIT_ORIGINS: ReadonlySet<string> = new Set([WIKIDATA, COMMONS, UPLOAD, THUMB])
+export const GEOCODING = 'https://geocoding-api.open-meteo.com'
+export const FORECAST = 'https://api.open-meteo.com'
 export const TAVILY = 'https://api.tavily.com'
 /** Private builds only. Add the same HTTPS origins to app.json. */
 export const SEARXNG_ORIGINS: ReadonlySet<string> = new Set<string>()
@@ -118,6 +120,8 @@ export function allowedSearx(origin: string): boolean {
     URL.canParse(origin) &&
     new URL(origin).origin === origin &&
     origin !== TAVILY &&
+    origin !== GEOCODING &&
+    origin !== FORECAST &&
     !PORTRAIT_ORIGINS.has(origin) &&
     !LLM_ORIGINS.has(origin) &&
     !STT_ORIGINS.has(origin) &&
@@ -126,7 +130,7 @@ export function allowedSearx(origin: string): boolean {
 }
 /** Exactly the origins packaged in app.json. */
 export const WHITELIST: readonly string[] = [
-  ...new Set([...STT_ORIGINS, ...LLM_ORIGINS, TAVILY, ...PORTRAIT_ORIGINS, ...SEARXNG_ORIGINS]),
+  ...new Set([...STT_ORIGINS, ...LLM_ORIGINS, TAVILY, GEOCODING, FORECAST, ...PORTRAIT_ORIGINS, ...SEARXNG_ORIGINS]),
 ].sort()
 
 export type ProviderKind = 'llm' | 'stt'

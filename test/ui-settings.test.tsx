@@ -1968,3 +1968,64 @@ it('explains the shared cost and rolls back a rejected translation preference', 
   expect(el.value).toBe('en')
   expect(h.store.get().settings.display.liveLanguage).toBe('en')
 })
+
+it('searches on request only and requires separate consent to show weather', async () => {
+  const h = await harness()
+  h.env.nav.selectTab('settings')
+  await settle()
+  await click($('[data-testid=nav-display]'))
+  await click($('[data-testid=hub-link]'))
+  await click($('[data-testid=weather-link]'))
+  const send = vi
+    .fn()
+    .mockResolvedValue(
+      Response.json({ generationtime_ms: 1, results: [{ name: '試験市', latitude: 35.664, longitude: 139.827 }] }),
+    )
+  vi.stubGlobal('fetch', send)
+  try {
+    await input($('[data-testid=weather-term]'), '試験市')
+    expect(send).not.toHaveBeenCalled()
+    await click($('[data-testid=weather-search]'))
+    await vi.waitFor(() => expect(document.querySelector('[data-testid=weather-city]')).toBeTruthy())
+    h.overlays.confirmAnswers.push(false)
+    await click($('[data-testid=weather-city]'))
+    expect(h.store.get().settings.weather).toBeNull()
+    await click($('[data-testid=weather-city]'))
+    expect(h.store.get().settings.weather).toMatchObject({ consent: true, latitude: 35.66, longitude: 139.83 })
+    await ion($('[data-testid=weather-unit]'), 'ionChange', { checked: true })
+    expect(h.store.get().settings.weather?.fahrenheit).toBe(true)
+    await click($('[data-testid=weather-off]'))
+    expect(h.store.get().settings.weather).toBeNull()
+    expect(send).toHaveBeenCalledTimes(1)
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+it('opens weather credits once on a lens tap and cancels geocoding when hidden', async () => {
+  const h = await harness()
+  await h.store.update((s) => ({
+    ...s,
+    weather: { label: '試験市', consent: true, fahrenheit: false, latitude: 10, longitude: 15 },
+  }))
+  h.controller.setState({ weatherRequest: 1 })
+  await settle()
+  const page = top()
+  expect(page.querySelector('a[href="https://open-meteo.com/"]')).toBeTruthy()
+  h.controller.setState({ weatherRequest: 2 })
+  await settle()
+  expect(top()).toBe(page)
+  const send = vi.fn().mockReturnValue(new Promise(() => {}))
+  vi.stubGlobal('fetch', send)
+  try {
+    await input($('[data-testid=weather-term]'), '試験市')
+    await click($('[data-testid=weather-search]'))
+    const signal = send.mock.calls[0]?.[1].signal
+    expect(signal.aborted).toBe(false)
+    h.env.nav.selectTab('settings')
+    await settle()
+    expect(signal.aborted).toBe(true)
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})

@@ -57,6 +57,7 @@ module.
 - `src/recap.ts`, `src/recap-catalog.json` windowing, evidence and templates, `src/recap-job.ts` daily-only requests, `src/recap-store.ts` publication and actions, `src/ui/recap.tsx` saved recap and mode preferences (§27). `test/recap*` synthetic examples and job tests.
 - `src/main.ts` entry, bridge/storage startup, pending deletion recovery and retry (`test/startup.test.ts`). `src/host.ts` single SDK bridge shared by the main and
   translate controllers (ownership, start-up page vs rebuild).
+- `src/weather.ts` optional idle weather (§45), `src/ui/weather.tsx` consent and attribution, `test/weather.test.ts` timing and data boundaries.
 - `src/lifecycle/hub.ts` idle tools, clock, sleep and task pages (§38), `src/ui/hub.tsx` settings, `test/hub.test.ts` layout and preference checks.
 - `src/lifecycle/reader.ts` saved session picker and paged local lens reader (§36).
 - `src/lifecycle/` session controller (start/pause/end, flush, checkpoints, recovery) and lens state.

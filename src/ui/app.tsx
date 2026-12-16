@@ -1,5 +1,5 @@
 import { render } from 'preact'
-import { useEffect, useLayoutEffect, useReducer } from 'preact/hooks'
+import { useEffect, useLayoutEffect, useReducer, useRef } from 'preact/hooks'
 import type { AppController } from './controller'
 import {
   type Env,
@@ -20,6 +20,7 @@ import { SettingsPage } from './settings'
 import { type AppStore, DELETE_FAILURE, deletionMessage } from './store'
 import { useTaskVisibility } from './tasks'
 import { TranslatePage } from './translate'
+import { WeatherPage } from './weather'
 
 /** A usable phone screen even before a store, controller or overlay service exists. */
 export function showStartup(
@@ -106,7 +107,20 @@ function Shell({ nav, applyAppearance }: { nav: TabNav; applyAppearance?: AppDep
     }
   }, [env])
   const { settings, sessions } = useData()
-  const { live, displayFailed } = useController()
+  const { live, displayFailed, weatherRequest } = useController()
+  const lastWeather = useRef(weatherRequest)
+  useEffect(() => {
+    if (lastWeather.current === weatherRequest) return
+    lastWeather.current = weatherRequest
+    if (
+      weatherRequest &&
+      settings.weather &&
+      !settings.privateMode &&
+      env.store.active() &&
+      !nav.topPage()?.querySelector('[data-weather]')
+    )
+      nav.push(<WeatherPage />)
+  }, [weatherRequest, settings, env, nav])
   useEffect(() => {
     if (displayFailed)
       env.overlays.toast('グラスの表示を更新できません。古い内容が残っている可能性があります。', 'danger')

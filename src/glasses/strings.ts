@@ -116,6 +116,7 @@ export const toolLabels: Record<HubTool, string> = {
   translate: '翻訳',
 }
 export const HUB = {
+  weather: '天気・出典 Open-Meteo ↗',
   wake: 'タップで表示',
   exiting: '終了を確認中',
   suspended: 'アプリを開いてください',
