@@ -32,15 +32,11 @@ function page(content: string, status = 200) {
   )
 }
 const cookieName = '__Host-g2-calendar'
-function redirect(location: string, value: string) {
-  return new Response(null, {
-    status: 303,
-    headers: {
-      Location: location,
-      'Set-Cookie':
-        cookieName + '=' + value + '; Max-Age=' + (value ? 300 : 0) + '; Secure; HttpOnly; SameSite=Lax; Path=/',
-    },
-  })
+function redirect(location: string, value?: string) {
+  const headers = new Headers({ Location: location })
+  if (value)
+    headers.set('Set-Cookie', cookieName + '=' + value + '; Max-Age=300; Secure; HttpOnly; SameSite=Lax; Path=/')
+  return new Response(null, { status: 303, headers })
 }
 function cookie(req: Request) {
   const values = req.headers
@@ -110,7 +106,7 @@ async function browserFlow(req: Request, env: Env, url: URL) {
   const { id, browser, state } = JSON.parse(await open(env, 'browser', cookie(req)))
   const params = unique(url.searchParams)
   if (params.state !== state) throw new Error()
-  if (params.error && !url.searchParams.has('code')) return redirect('/denied', '')
+  if (params.error && !url.searchParams.has('code')) return redirect('/denied')
   const grant = validated(env, url.searchParams, state).get('code')
   if (!grant || grant.length > 4096) throw new Error()
   const confirmation = random(8)
@@ -194,7 +190,7 @@ export default {
     } catch {
       res = browser ? page(failure, 400) : Response.json({ error: 'failed' }, { status: 400 })
     }
-    if (url.pathname === '/callback' && res.status !== 303) res = redirect('/failed', '')
+    if (url.pathname === '/callback' && res.status !== 303) res = redirect('/failed')
     if (cors) res.headers.set('Access-Control-Allow-Origin', env.APP_ORIGIN)
     res.headers.set('Vary', 'Origin')
     res.headers.set('Cache-Control', 'no-store')

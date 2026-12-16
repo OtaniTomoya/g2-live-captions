@@ -280,3 +280,12 @@ it.each(['exchange', 'refresh'])('rejects partial numeric lifetime before normal
       : { envelope: await seal(env, 'refresh', token.refresh_token), revoke: false }
   await expect(requestGoogle(env, op)).rejects.toThrow()
 })
+it('does not clear the active browser cookie on an obsolete callback from another tab', async () => {
+  const first = await initiate()
+  const second = await initiate()
+  const active = cookie(second.res)
+  const outdated = await first.callback('code=old', active)
+  expect(outdated.headers.get('location')).toBe('/failed')
+  expect(outdated.headers.has('set-cookie')).toBe(false)
+  expect((await second.callback('code=current', active)).headers.get('location')).toBe('/confirm')
+})
