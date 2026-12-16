@@ -4,6 +4,7 @@ import {
   changeFile,
   fileBody,
   importText,
+  importWord,
   type LocalFile,
   library,
   modeLibrary,
@@ -44,7 +45,13 @@ function Library({
   const { busy, run } = useWrite('資料を保存できません。端末の空き容量を確認してください。')
   const [query, search] = useState('')
   const [limit, more] = useState(30)
-  const [draft, set] = useState<{ title: string; body: string; pasted: boolean; folder: Folder | null }>()
+  const [draft, set] = useState<{
+    title: string
+    body: string
+    pasted: boolean
+    word?: boolean
+    folder: Folder | null
+  }>()
   const [reading, read] = useState(false)
   const [error, report] = useState('')
   const pending = useRef<AbortSignal | undefined>(undefined)
@@ -61,24 +68,38 @@ function Library({
   async function pick(file: File) {
     if (!signal || signal.aborted || pending.current || busy || draft) return
     pending.current = signal
+    const word = /[.]docx$/i.test(file.name)
     read(true)
     report('')
     try {
-      const incoming = await importText(file, AbortSignal.any([signal, AbortSignal.timeout(15000)]))
+      const incoming = await (word ? importWord : importText)(
+        file,
+        AbortSignal.any([signal, AbortSignal.timeout(15000)]),
+      )
       if (signal.aborted || !store.active()) return
       const message = textProblem(incoming.body)
       if (message) report(message)
-      else set({ ...incoming, pasted: false, folder: current ?? null })
+      else set({ ...incoming, word, pasted: false, folder: current ?? null })
     } catch {
       if (!signal.aborted)
-        report('読み込めません。UTF-8のテキスト、Markdown、CSVで1 MiB以下のファイルを選んでください。')
+        report(
+          word
+            ? 'Word資料を読み込めません。パスワードやマクロのない16 MiB以下の.docxを選んでください。本文は1 MiBまでです。'
+            : '読み込めません。UTF-8のテキスト、Markdown、CSVで1 MiB以下のファイルを選んでください。',
+        )
     } finally {
       pending.current = undefined
       read(false)
       if (signal.aborted) report('読み込みを中止しました。資料を選び直してください。')
     }
   }
-  const { control, picker } = useTextPicker('file-input', signal, !!pending.current || !!draft, pick)
+  const { control, picker } = useTextPicker(
+    'file-input',
+    signal,
+    !!pending.current || !!draft,
+    pick,
+    '.txt,.md,.markdown,.csv,.docx',
+  )
   if (!data || !signal) return <>{control}</>
   const { items, folders } = data
   const names = new Map(folders.map((f) => [f.id, f.name]))
@@ -110,6 +131,11 @@ function Library({
         />
         {stale && <Hint>保存先が変更されました。フォルダを選び直してください。</Hint>}
         {!valid && <Hint>空白だけの名前や制御文字は使えません。資料名を入力してください。</Hint>}
+        {draft.word && (
+          <Hint>
+            Wordの本文を文字として保存します。画像やコメントは含みません。書式や変更履歴によってWordの表示と異なる場合があります。保存前に本文を確認してください。
+          </Hint>
+        )}
         {draft.pasted ? (
           <ion-item>
             <ion-textarea
@@ -165,8 +191,9 @@ function Library({
     <>
       {control}
       <Hint>
-        UTF-8のテキスト（.txt）、Markdown（.md、.markdown）、CSVを1件1
-        MiBまで取り込めます。本文は文字のまま端末に保存します。モードで利用を許可すると、会話中に資料名と抜粋をAIに送ります。プライベートモードや会話の保存期間とは別に残り、全データ削除で消えます。
+        UTF-8のテキスト（.txt）、Markdown（.md、.markdown）、CSVは1件1 MiBまで、Word（.docx）は16
+        MiBまで取り込めます。Wordの本文は1
+        MiBまでです。本文は文字のまま端末に保存します。モードで利用を許可すると、会話中に資料名と抜粋をAIに送ります。プライベートモードや会話の保存期間とは別に残り、全データ削除で消えます。
       </Hint>
       <ion-list inset={true}>
         <ion-item button={true} disabled={reading || !!selection} onClick={() => picker.current?.click()}>

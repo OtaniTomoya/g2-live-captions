@@ -47,6 +47,7 @@ agents.
 - When a chunk is done (a usable build), open `dev` → `main`, get it reviewed the same way, merge.
 
 ## Repo map
+- §82 DOCX extraction in `src/word-import.ts` and `src/word-worker.ts`, shared validation in `src/file-text.ts`, picker in `src/ui/files.tsx`. Tests in `test/word-import.test.ts`, `test/word-import-ui.test.tsx`.
 - §80 recording import uses `src/ui/recording.tsx`, `src/recording.ts`, `src/recording-worker.ts` and `src/audio/recording.ts`. Tests in `test/recording.test.tsx` and `test/recording-audio.test.ts`.
 - `src/import-session.ts` and `src/ui/import-session.tsx` import reviewed transcripts (§79), sharing the picker in `src/ui/files.tsx`. Tests in `test/import-session.test.tsx`.
 - `src/ui/sessions.tsx` and `src/ui/theme.css` show §78 list progress and reuse §23–24 exports. Tests in `test/ui-session.test.tsx`.
