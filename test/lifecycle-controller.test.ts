@@ -6486,15 +6486,13 @@ describe('regular live translation §39', () => {
     const env = conversation()
     await startPhone(env)
     Object.assign(env.stt(), {
-      takeFinal: vi
-        .fn()
-        .mockReturnValueOnce({
-          text: 'Good morning.',
-          speaker: 'other',
-          language: 'en',
-          startMs: Date.now(),
-          endMs: Date.now(),
-        }),
+      takeFinal: vi.fn().mockReturnValueOnce({
+        text: 'Good morning.',
+        speaker: 'other',
+        language: 'en',
+        startMs: Date.now(),
+        endMs: Date.now(),
+      }),
     })
     await env.c.retryStt()
     await settle()

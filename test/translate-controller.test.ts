@@ -778,15 +778,13 @@ describe('TranslateController', () => {
     try {
       await c.start()
       Object.assign(stt(), {
-        takeFinal: vi
-          .fn()
-          .mockReturnValueOnce({
-            text: 'I disagree',
-            language: 'en',
-            speaker: 'other',
-            startMs: Date.now(),
-            endMs: Date.now(),
-          }),
+        takeFinal: vi.fn().mockReturnValueOnce({
+          text: 'I disagree',
+          language: 'en',
+          speaker: 'other',
+          startMs: Date.now(),
+          endMs: Date.now(),
+        }),
       })
       if (action === 'retry') await c.retryStt()
       else setSettings({ ...s, sttProviders: [{ ...s.sttProviders[0]!, model: 'different' }] })
