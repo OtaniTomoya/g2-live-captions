@@ -154,6 +154,7 @@ export function lastAlive(s: Pick<SessionRow, 'lastActiveAt' | 'aliveAt'>): numb
 }
 
 export class AppDB extends Dexie {
+  script!: EntityTable<import('./script').ScriptRow, 'id'>
   reminders!: EntityTable<import('./reminders').Reminder, 'id'>
   briefPreferences!: EntityTable<{ id: 'home'; day: string }, 'id'>
   lensPreferences!: EntityTable<{ id: 'calendar'; view: 'day' | 'week' | 'month' }, 'id'>
@@ -210,6 +211,7 @@ export class AppDB extends Dexie {
     this.version(14).stores({ fileFolders: 'id,&key', files: 'id,folderId' })
     this.version(15).stores({ cards: 'id' })
     this.version(19).stores({ reminders: 'id,at' })
+    this.version(20).stores({ script: 'id' })
     this.version(18).stores({ briefPreferences: 'id' })
     this.version(17).stores({ lensPreferences: 'id' })
     this.version(16).stores({ meetings: 'sessionId' })
@@ -745,6 +747,7 @@ export async function deleteAllData(db: AppDB, seed: readonly Mode[] = [], id?: 
       db.meetings.clear(),
       db.lensPreferences.clear(),
       db.reminders.clear(),
+      db.script.clear(),
       db.briefPreferences.clear(),
       db.places.clear(),
       db.notes.clear(),

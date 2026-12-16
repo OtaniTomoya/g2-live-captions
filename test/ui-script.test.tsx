@@ -1,0 +1,90 @@
+// @vitest-environment happy-dom
+import 'fake-indexeddb/auto'
+import { expect, it, vi } from 'vitest'
+import { $, click, disabled, harness, input, settle, top } from './helpers/ui'
+
+const control = (id: string) => $(`[data-testid="script-${id}"]`)
+async function page() {
+  const h = await harness()
+  h.env.nav.selectTab('settings')
+  await settle()
+  await click($('[data-testid="nav-presentation"]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('台本を保存'))
+  return h
+}
+it('keeps the original script until replacement or deletion is confirmed', async () => {
+  const h = await page()
+  const send = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error())
+  try {
+    const first = '# 開会\n第一部\n# 結び\nまとめ'
+    await input(control('body'), first)
+    await click(control('save'))
+    await vi.waitFor(() => expect(top().textContent).toContain('最新の台本を読み込む'))
+    await input(control('body'), '𠮷'.repeat(60001))
+    expect(disabled(control('save'))).toBe(true)
+    await input(control('body'), '第二稿')
+    h.overlays.confirmAnswers.push(false)
+    await click(control('save'))
+    expect(h.overlays.confirms.length).toBeGreaterThan(0)
+    await click(control('load'))
+    await vi.waitFor(() => expect((control('body') as HTMLTextAreaElement).value).toBe(first))
+    h.overlays.confirmAnswers.push(false)
+    await click(control('delete'))
+    expect(top().textContent).toContain('最新の台本を読み込む')
+    await click(control('delete'))
+    await vi.waitFor(() => expect(top().textContent).not.toContain('最新の台本を読み込む'))
+    expect(send).not.toHaveBeenCalled()
+  } finally {
+    send.mockRestore()
+  }
+})
+function select(file: File) {
+  const picker = control('input')
+  Object.defineProperty(picker, 'files', { value: [file], configurable: true })
+  picker.dispatchEvent(new Event('change', { bubbles: true }))
+}
+it('shows one section at a time as plain text and retains edits on failed import', async () => {
+  const h = await page()
+  const body = '# 序\n<img src="https://example.invalid/photo">\n\n# 完\n最後'
+  select(new File([body], 'sample.md'))
+  await vi.waitFor(() => expect(control('body').getAttribute('value')).toBe(body))
+  expect(await h.db.script.count()).toBe(0)
+  await click(control('sections'))
+  expect(control('section').textContent).toContain('<img')
+  expect(control('section').querySelector('img')).toBeNull()
+  expect(control('section').textContent).not.toContain('最後')
+  await click(control('next'))
+  expect(control('section').textContent).toContain('最後')
+  select(new File(['あ'.repeat(60001)], 'sample.txt'))
+  await vi.waitFor(() => expect(top().textContent).toContain('6万文字以内'))
+  expect(control('body').getAttribute('value')).toBe(body)
+  h.overlays.confirmAnswers.push(false)
+  select(new File(['新しい原稿'], 'sample.txt'))
+  await vi.waitFor(() => expect(h.overlays.confirms).toContain('編集中の台本を置き換えますか'))
+  expect(control('body').getAttribute('value')).toBe(body)
+})
+it('does not overwrite another draft or import after tab departure', async () => {
+  const h = await page()
+  await input(control('body'), '作業中')
+  const file = new File(['新稿'], 'sample.md')
+  let release!: () => void
+  const bytes = file.arrayBuffer()
+  const read = vi.spyOn(file, 'arrayBuffer').mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        release = () => resolve(bytes)
+      }),
+  )
+  select(file)
+  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce())
+  h.env.nav.selectTab('home')
+  await settle()
+  release()
+  await settle()
+  h.env.nav.selectTab('settings')
+  await vi.waitFor(() => expect((control('body') as HTMLTextAreaElement).value).toBe('作業中'))
+  await h.db.script.put({ id: 'latest', revision: crypto.randomUUID(), body: '別の画面' })
+  await vi.waitFor(() => expect(top().textContent).toContain('保存済みの台本が変わりました'))
+  expect(disabled(control('save'))).toBe(true)
+  expect((control('body') as HTMLTextAreaElement).value).toBe('作業中')
+})

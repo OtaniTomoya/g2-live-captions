@@ -2,7 +2,7 @@ import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { fileLimit, hasVisibleText, textProblem } from './file-text'
 import { abortable } from './llm/client'
 
-export async function pdfText(file: Blob, signal: AbortSignal) {
+export async function pdfText(file: Blob, signal: AbortSignal, labels = true) {
   signal.throwIfAborted()
   if (!file.size || file.size > 16 * fileLimit) throw new Error()
   const { readPdf } = await abortable(import('./pdf-reader'), signal)
@@ -10,10 +10,10 @@ export async function pdfText(file: Blob, signal: AbortSignal) {
   const bytes = await abortable(file.arrayBuffer(), signal)
   signal.throwIfAborted()
   if (bytes.byteLength !== file.size) throw new Error()
-  return readPdf(bytes, signal)
+  return readPdf(bytes, signal, labels)
 }
 
-export async function pagesText(doc: PDFDocumentProxy, signal: AbortSignal) {
+export async function pagesText(doc: PDFDocumentProxy, signal: AbortSignal, labels = true) {
   if (!Number.isInteger(doc.numPages) || doc.numPages < 1 || doc.numPages > 300) throw new Error()
   let remaining = fileLimit
   const encoder = new TextEncoder()
@@ -31,7 +31,7 @@ export async function pagesText(doc: PDFDocumentProxy, signal: AbortSignal) {
     const reader = page.streamTextContent().getReader()
     let complete = false
     try {
-      append((i === 1 ? '' : '\n\n') + i + 'ページ\n')
+      append((i === 1 ? '' : '\n\n') + (labels ? i + 'ページ\n' : ''))
       let visible = false
       for (;;) {
         signal.throwIfAborted()
@@ -49,7 +49,7 @@ export async function pagesText(doc: PDFDocumentProxy, signal: AbortSignal) {
           if (item.hasEOL) append('\n')
         }
       }
-      if (!visible) append('（文字なし）')
+      if (labels && !visible) append('（文字なし）')
       anyText ||= visible
     } finally {
       if (!complete) void reader.cancel(new Error()).catch(() => {})
