@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'preact/compat'
 import { useState } from 'preact/hooks'
-import type { Agenda } from '../agenda'
+import { type Agenda, phoneLead, upcoming } from '../agenda'
 import type { CalendarEvent } from '../calendar'
 import { localDay, nextMidnight } from '../db'
 
@@ -32,6 +32,29 @@ const messages = {
     '連携情報を確認できません。アプリを開き直してください。解除に失敗した場合はGoogleアカウントで許可を取り消してください。',
   network: '予定を取得できませんでした。通信環境を確認して更新してください。',
   stopped: '予定の読み込みを停止しました。更新してください。',
+}
+export function MeetingBrief({ agenda }: { agenda: Agenda }) {
+  const snapshot = useSyncExternalStore(agenda.subscribe, agenda.snapshot)
+  const now = Date.now()
+  const event = upcoming(snapshot, now, phoneLead)
+  if (!event) return null
+  const overlaps = snapshot.events.filter(
+    (e) => !e.allDay && e !== event && e.start < event.end && event.start < e.end,
+  ).length
+  return (
+    <ion-list inset={true} data-testid="meeting-brief">
+      <ion-list-header>まもなく始まる予定</ion-list-header>
+      <ion-item>
+        <ion-label class="ion-text-wrap" style={{ overflowWrap: 'anywhere' }}>
+          <p>{labels(now)(event)}</p>
+          <h2>{event.summary || '件名なし'}</h2>
+          {event.location && <p>{event.location}</p>}
+          {event.attendeeCount > 0 && <p>参加者 {event.attendeeCount}人</p>}
+          {overlaps > 0 && <p>時間が重なる予定 {overlaps}件</p>}
+        </ion-label>
+      </ion-item>
+    </ion-list>
+  )
 }
 export function TodayAgenda({ agenda }: { agenda: Agenda }) {
   const { phase, events, now } = useSyncExternalStore(agenda.subscribe, agenda.snapshot)

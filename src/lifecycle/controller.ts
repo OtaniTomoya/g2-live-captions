@@ -24,6 +24,7 @@ import {
   redact,
   type Settings,
   type SttRecord,
+  validateLlmRecord,
   validateSettings,
   validateSttRecord,
 } from '../config'
@@ -475,8 +476,11 @@ export class LifecycleController implements AppController {
           return this.renderer.show(
             this.hub.frame(
               f,
-              this.d.getSettings().hub,
+              this.d.getSettings().privateMode
+                ? { ...this.d.getSettings().hub, briefs: false }
+                : this.d.getSettings().hub,
               this.d.getSettings().privateMode ? null : this.d.getSettings().weather,
+              this.briefSession(),
             ),
           )
         if (this.hub.active) this.hub.leave()
@@ -946,6 +950,13 @@ export class LifecycleController implements AppController {
     return true
   }
 
+  private briefSession() {
+    const s = this.d.getSettings()
+    if (!this.lastSavedId || !s.hub.briefs || s.privateMode || !s.display.showSupport || this.d.savingAI?.())
+      return null
+    const provider = llmForUse(s, 'actions')
+    return provider && !validateLlmRecord(provider).length ? { id: this.lastSavedId, settings: s } : null
+  }
   private changed(): void {
     if (this.disposed) return
     this.expireMeeting()
@@ -2844,6 +2855,16 @@ export class LifecycleController implements AppController {
         }
         this.tapGuard = null
       }
+      if (
+        !this.idleCloseError &&
+        this.hub.briefs.guard &&
+        input.gesture.kind === 'click' &&
+        !this.renderer.promptReady('start', 700)
+      ) {
+        this.lens.render()
+        return
+      }
+      if (input.gesture.kind === 'click') this.hub.briefs.acknowledge()
       if (this.hub.active) {
         if (list) return
         if (!failedBack && !this.renderer.promptReady('start')) {

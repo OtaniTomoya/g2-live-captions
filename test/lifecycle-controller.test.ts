@@ -11024,3 +11024,132 @@ it('§97 excludes a stored key in meeting context from automatic hints and recov
   expect(JSON.stringify(a.transport.calls.map((c) => c.user))).not.toContain(FAKE_STT_KEY)
   expect(await a.db.meetings.count()).toBe(0)
 })
+
+describe('§100 idle notices', () => {
+  const make = () =>
+    setup({
+      settings: configured({
+        lensHintSeen: true,
+        hub: { ...configured().hub, style: 'cards', briefs: true, tools: ['captions', 'tasks'] },
+      }),
+    })
+  const main = (a: Env) => a.fb.texts.filter((t) => t.id === CONTAINER_ID.main).at(-1)?.content
+  const tap = OsEventTypeList.CLICK_EVENT
+  beforeEach(() => {
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => Date.now() - T0)
+    return () => {
+      clock.mockRestore()
+    }
+  })
+  it('consumes dismissal and repeated taps before opening audio', async () => {
+    const a = make()
+    await settle()
+    await advance(1000)
+    expect(main(a)).toContain('タップで閉じる')
+    a.fb.gesture(tap)
+    await advance(300)
+    expect(main(a)).not.toContain('タップで閉じる')
+    a.fb.gesture(tap)
+    await advance(800)
+    expect(a.fb.audio).toHaveLength(0)
+    a.fb.gesture(tap)
+    await advance(1000)
+    expect(lastAudio(a)?.open).toBe(true)
+  })
+  it('does not let a private mode transition turn dismissal into capture', async () => {
+    const a = make()
+    await settle()
+    await advance(1000)
+    expect(main(a)).toContain('タップで閉じる')
+    a.setSettings({ ...a.settings(), privateMode: true })
+    await advance(200)
+    expect(main(a)).not.toContain('タップで閉じる')
+    a.fb.gesture(tap)
+    await advance(900)
+    expect(a.fb.audio).toHaveLength(0)
+  })
+  it('retries a failed dismissal write instead of opening audio', async () => {
+    const a = make()
+    await advance(1000)
+    expect(main(a)).toContain('タップで閉じる')
+    const update = vi.spyOn(a.fb.bridge, 'textContainerUpgrade').mockResolvedValue(false)
+    a.fb.gesture(tap)
+    await advance(2000)
+    expect(a.c.getState().displayFailed).toBe(true)
+    update.mockRestore()
+    a.fb.gesture(tap)
+    await advance(1000)
+    expect(main(a)).not.toContain('タップで閉じる')
+    expect(a.fb.audio).toHaveLength(0)
+  })
+  it('allows retry of a failed microphone close even if the tools page cannot be delivered', async () => {
+    const a = make()
+    await advance(1000)
+    expect(main(a)).toContain('タップで閉じる')
+    await startPhone(a)
+    await advance(1000)
+    a.fb.setFailClose(true)
+    vi.spyOn(a.fb.bridge, 'rebuildPageContainer').mockResolvedValue(false)
+    vi.spyOn(a.fb.bridge, 'textContainerUpgrade').mockResolvedValue(false)
+    await finish(a.c.end())
+    await advance(1000)
+    expect(a.c.getState().micCloseError).toBe(true)
+    a.fb.setFailClose(false)
+    a.fb.gesture(tap)
+    await advance(1000)
+    expect(a.c.getState().micCloseError).toBe(false)
+    expect(a.live()).toBeNull()
+  })
+  it('rechecks the local end date and remaining calls for a saved follow-up', async () => {
+    const before = process.env.TZ
+    try {
+      process.env.TZ = 'America/New_York'
+      const a = make()
+      await startPhone(a)
+      await say(a, '合成の発言。')
+      await done(a.c.end())
+      await settle(30)
+      await advance(1000)
+      expect(main(a)).toContain('下書き作成')
+      process.env.TZ = 'Asia/Tokyo'
+      await advance(61000)
+      expect(main(a)).toContain('下書き作成')
+      await done(a.db.usage.put({ day: localDay(Date.now()), llmCalls: a.settings().caps.dailyCalls, costUsd: null }))
+      await settle(30)
+      await advance(1000)
+      expect(main(a)).not.toContain('下書き作成')
+    } finally {
+      if (before === undefined) delete process.env.TZ
+      else process.env.TZ = before
+    }
+  })
+  it('removes the draft notice after a correction includes a credential', async () => {
+    const a = make()
+    await startPhone(a)
+    await say(a, '確認します。')
+    await done(a.c.end())
+    await settle(30)
+    await advance(1000)
+    expect(main(a)).toContain('下書き作成')
+    await done(a.db.segments.toCollection().modify({ editedText: FAKE_STT_KEY }))
+    await settle(30)
+    await advance(1000)
+    expect(main(a)).not.toContain('下書き作成')
+    expect(a.transport.calls).toHaveLength(0)
+  })
+  it('offers preparation only after an eligible save, and withdraws after deletion', async () => {
+    const a = make()
+    await startPhone(a)
+    await say(a, '確認事項があります。')
+    const id = a.live()!.id
+    await done(a.c.end())
+    await settle(30)
+    await advance(1000)
+    expect(main(a)).toContain('下書き作成')
+    await done(a.db.sessions.delete(id))
+    await settle(30)
+    await advance(1000)
+    expect(main(a)).not.toContain('下書き作成')
+    expect(a.transport.calls).toHaveLength(0)
+  })
+})

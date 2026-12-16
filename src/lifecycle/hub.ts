@@ -10,6 +10,7 @@ import { HUB, LENS_TEXT, toolLabels } from '../glasses/strings'
 import { fitLine, pageMarker, sanitizeGlyphs } from '../glasses/text'
 import { compareTasks, type TaskRow } from '../tasks'
 import { Weather } from '../weather'
+import { Briefs, type SavedBrief } from './briefs'
 import { LensCalendar, nextLine } from './calendar'
 import { readerPages, readerText } from './reader'
 
@@ -58,6 +59,7 @@ export class IdleHub {
   private pages: string[] = []
   private style: Options['style'] = 'modes'
   readonly weather: Weather
+  readonly briefs: Briefs
   constructor(
     private db: AppDB,
     private now: () => number,
@@ -65,6 +67,7 @@ export class IdleHub {
     private translate: boolean,
     private agenda?: Agenda,
   ) {
+    this.briefs = new Briefs(db, redraw)
     this.weather = new Weather(redraw, now)
   }
   private unsubscribe() {
@@ -73,6 +76,7 @@ export class IdleHub {
     this.rows = undefined
   }
   leave() {
+    this.briefs.clear()
     this.calendar?.close()
     this.calendar = undefined
     this.weather.stop()
@@ -106,7 +110,7 @@ export class IdleHub {
       (await this.db.tasks.toArray()).filter((r) => r.status === 'open').sort(compareTasks),
     ).subscribe({ next: update, error: () => update(null) })
   }
-  frame(base: Frame, h: Options, region: Settings['weather'] = null): Frame {
+  frame(base: Frame, h: Options, region: Settings['weather'] = null, savedId: SavedBrief | null = null): Frame {
     this.weather.configure(region)
     if (base.layout.screen !== 'start' || h.style === 'modes') {
       if (this.visible) this.leave()
@@ -130,6 +134,7 @@ export class IdleHub {
     if (!tools.includes(this.selected)) this.selected = tools[0]!
     this.visible = true
     const status = base.text.status ?? ''
+    if (!h.briefs || this.calendar || this.screen !== 'tools' || this.asleep || h.style === 'plain') this.briefs.clear()
     if (this.calendar) {
       this.cancelSleep()
       this.weather.stop()
@@ -190,13 +195,23 @@ export class IdleHub {
         (id === 'record' && title ? '　' + readerText(title) : ''),
     )
     const next = this.agenda && tools.includes('calendar') ? [nextLine(this.agenda, this.now())] : []
-    const capacity = (h.style === 'plain' ? 5 : 6) - next.length
+    const card =
+      h.briefs && h.style !== 'plain'
+        ? this.briefs.card(
+            this.now(),
+            tools.includes('calendar') ? this.agenda : undefined,
+            tools.includes('tasks') ? this.rows : undefined,
+            savedId,
+          )
+        : undefined
+    const count = this.rows === null ? HUB.failed : this.rows === undefined ? '…' : String(this.rows.length)
+    const notice = card ? ['タップで閉じる　' + card.line, HUB.count + count] : []
+    const capacity = (h.style === 'plain' ? 5 : 6) - next.length - notice.length
     const first = Math.max(0, idx + 1 - capacity)
-    const main = [...next, pageMarker(idx, tools.length) + warning, ...lines.slice(first, first + capacity)]
+    const main = [...notice, ...next, pageMarker(idx, tools.length) + warning, ...lines.slice(first, first + capacity)]
       .map((l) => fitLine(sanitizeGlyphs(l), roleInnerWidth(layout, 'main') - 4))
       .join('\n')
     if (h.style === 'plain') return { layout, text: { main, status }, images: {} }
-    const count = this.rows === null ? HUB.failed : this.rows === undefined ? '…' : String(this.rows.length)
     return {
       layout,
       text: {
@@ -208,7 +223,7 @@ export class IdleHub {
           roleInnerWidth(layout, 'footer') - 4,
         ),
         trigger: fitLine(
-          reading && this.rows === null ? '件数失敗' : HUB.count + count,
+          card?.title ?? (reading && this.rows === null ? '件数失敗' : HUB.count + count),
           roleInnerWidth(layout, 'trigger') - 4,
         ),
       },
@@ -265,6 +280,10 @@ export class IdleHub {
       this.pages = []
     } else if (this.screen === 'modes') return
     else if (this.screen === 'tools') {
+      if (this.briefs.dismiss() && g.kind === 'click') {
+        this.redraw()
+        return 'handled'
+      }
       if (g.kind === 'click') {
         if (this.selected === 'calendar' && this.agenda)
           this.calendar = new LensCalendar(this.agenda, this.db, this.now(), this.redraw)
