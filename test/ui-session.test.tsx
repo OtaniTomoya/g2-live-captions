@@ -542,6 +542,28 @@ describe('live session view', () => {
     expect(h.controller.getState().live).toMatchObject({ cueState: 'quiet', fewerHints: false })
     expect(top().querySelector('[data-testid=undo-fewer]')).toBeNull()
   })
+  it.each(['delete', 'hide'])('§59 removes the historical citation and answer on %s', async (why) => {
+    const h = await live()
+    await h.db.notes.add({ kind: 'note', id: 'sample', version: 'v', body: '木曜', title: '納期メモ', updatedAt: 1 })
+    h.env.controller.askLive = async () => ({
+      spent: 2,
+      message: '確認済み',
+      memoryCount: 1,
+      valid: async () => !!(await h.db.notes.get('sample')),
+      answer: [{ text: '木曜です。', sources: [{ quote: '木曜', memory: 'ノート', label: '納期メモ', at: 1 }] }],
+    })
+    await ion($('[data-testid=live-tabs]'), 'ionChange', { value: 'ask' })
+    expect(top().textContent).toContain('全モード')
+    await input($('[data-testid=live-question]'), '納期は？')
+    await click($('[data-testid=ask-live]'))
+    await settle()
+    expect($('[data-testid=live-answer]').textContent).toContain('納期メモ')
+    if (why === 'delete') await h.db.notes.delete('sample')
+    else window.dispatchEvent(new Event('pagehide'))
+    await vi.waitFor(() => expect(top().textContent).toContain('回答を消しました'))
+    expect(top().textContent).not.toContain('木曜')
+    expect(top().textContent).toContain('今回のAI利用 2回')
+  })
   it('§58 distinguishes the excerpt title and position from a live speech citation', async () => {
     const h = await live()
     h.controller.patchLive({ mode: { ...h.controller.getState().live!.mode, useReferences: true } })

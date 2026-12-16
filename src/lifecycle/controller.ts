@@ -61,6 +61,7 @@ import { actionsMenu, type Effect } from '../glasses/screen'
 import { HUB, READER } from '../glasses/strings'
 import type { Passage } from '../history'
 import { answerHistory, type HistoryAnswer, type HistoryStage } from '../history-answer'
+import { liveMemory } from '../live-memory'
 import { type AskLive, questionSpeech } from '../live-question'
 import { LLM_FAILURE_MESSAGE, reserveCheck, testLlmConnection } from '../llm/check'
 import { abortable, createLlmTransport, LlmError, type LlmTransport, llmDiagnostic } from '../llm/client'
@@ -2528,7 +2529,6 @@ export class LifecycleController implements AppController {
       return fail('キーや改行を含めず、質問を1〜500文字で入力してください。')
     const tail = run.transcript.all().slice()
     const first = tail[0]
-    if (!first && !run.mode.useReferences) return fail('確定した発言がありません。')
     const gaps = run.gaps.slice()
     const job = new AbortController()
     this.questionJob = this.drafting = job
@@ -2553,11 +2553,13 @@ export class LifecycleController implements AppController {
         : undefined
       if (!active()) return fail('質問を中止しました。')
       if (documents === 'credential') return fail('資料に認証情報の可能性があるため送信しませんでした。')
-      if (!first && !documents)
+      const { memory, omitted } = await abortable(liveMemory(this.d.db, id, question, settings, signal), signal)
+      if (!active()) return fail('質問を中止しました。')
+      if (!first && !documents && !memory)
         return fail(
           documents === null
             ? '資料を検索できず、確定した発言もありません。'
-            : '一致する資料の抜粋や確定した発言がありません。',
+            : '一致する記録や資料がなく、確定した発言がありません。',
         )
       const older = !!first && run.persisted && first.id > 1
       if (older) await abortable(this.flush(run, true), signal)
@@ -2579,11 +2581,24 @@ export class LifecycleController implements AppController {
         containsStoredKey(selection.rows.map((row) => row.text).join(''), settings)
       )
         return fail('発言に認証情報の可能性があるため送信しませんでした。')
-      const incomplete = selection.incomplete || run.saveIncomplete || gaps.length > 0
+      if (
+        containsStoredKey(
+          [
+            question,
+            ...selection.rows.map((row) => row.text),
+            ...material,
+            ...(memory?.hits.map((hit) => hit.text) ?? []),
+          ].join(''),
+          settings,
+        )
+      )
+        return fail('認証情報の可能性があるため送信しませんでした。')
+      const incomplete = omitted || selection.incomplete || run.saveIncomplete || gaps.length > 0
       const result = await makeDraft(
         this.draftDeps(),
         {
           ...(documents ? { documents } : {}),
+          ...(memory ? { memory } : {}),
           rows: selection.rows,
           question,
           gaps,
@@ -2603,6 +2618,8 @@ export class LifecycleController implements AppController {
       const answer = result.answer?.map((point) => ({
         text: point.text,
         sources: point.sources.map(({ turn, quote }) => {
+          const record = memory?.hits[turn - selection.rows.length - (documents?.hits.length ?? 0) - 1]
+          if (record) return { memory: record.kind, label: record.label, at: record.at, quote }
           const hit = documents?.hits[turn - selection.rows.length - 1]
           if (hit) return { title: hit.title ?? '', position: hit.position, quote }
           const row = selection.rows[turn - 1]
@@ -2617,13 +2634,20 @@ export class LifecycleController implements AppController {
           : ('none' as const)
       return {
         ...(run.mode.useReferences ? { documents: status } : {}),
+        ...(answer && memory ? { memoryCount: memory.hits.length } : {}),
+        ...(answer && (memory || documents)
+          ? {
+              valid: async () =>
+                (await Promise.all([memory?.valid() ?? true, documents?.valid() ?? true])).every(Boolean),
+            }
+          : {}),
         message: result.message,
         spent: result.spent,
         incomplete,
         ...(answer ? { answer } : {}),
       }
     } catch {
-      return fail(signal.aborted ? '質問を中止しました。' : '発言を読み込めませんでした。')
+      return fail(signal.aborted ? '質問を中止しました。' : '発言や過去の記録を読み込めませんでした。')
     } finally {
       globalThis.document?.removeEventListener('visibilitychange', hide)
       globalThis.window?.removeEventListener('pagehide', stop)

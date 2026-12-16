@@ -6,11 +6,17 @@ import type { Segment } from './transcript/store'
 export type LiveAnswer = {
   message: string
   spent: number
+  valid?: () => Promise<boolean>
+  memoryCount?: number
   incomplete?: boolean
   documents?: 'matched' | 'none' | 'unavailable'
   answer?: {
     text: string
-    sources: ({ quote: string; at: number; speaker: Speaker } | { quote: string; title: string; position: number })[]
+    sources: (
+      | { memory: string; label: string; quote: string; at: number }
+      | { quote: string; at: number; speaker: Speaker }
+      | { quote: string; title: string; position: number }
+    )[]
   }[]
 }
 export type AskLive = (

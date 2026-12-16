@@ -3,6 +3,7 @@ import { RECAP_MARK } from './cues/prompts'
 import type { AppDB, CueRow, MinuteRow, SegmentRow, SessionRow } from './db'
 import { participantLabel } from './db'
 import { type HistoryTerms, historyMatcher, matcher } from './history-terms'
+import { sameAction } from './recap-store'
 import { reconcile } from './retention'
 import { statusText, type TaskRow } from './tasks'
 
@@ -17,6 +18,7 @@ export interface Passage {
   label: string
   text: string
   generation?: string
+  minuteRevision?: number
   taskRevision?: number
   kind: 'recap' | 'task' | 'speech' | 'metadata' | 'summary' | 'minute' | 'hint'
   ids: number[]
@@ -26,7 +28,7 @@ export interface Passage {
   before?: string
   after?: string
   role?: SegmentRow['speaker']
-  following?: Pick<Passage, 'text' | 'at' | 'label' | 'role'>
+  following?: Pick<Passage, 'text' | 'at' | 'label' | 'role'> & { speechId?: number }
 }
 
 const summaryParts = (s: SessionRow) => s.state.summary.split(`\n${RECAP_MARK}\n`)
@@ -63,7 +65,13 @@ export const excerpt = (h: Passage) => [h.before, h.text, h.after].filter(Boolea
 export const eligibleSpeech = (h: Passage) =>
   h.kind === 'speech' && !h.inferred && h.score >= 0.95 && !h.source.saveIncomplete
 export class RetentionCheckFailed extends Error {}
-export async function lookup(db: AppDB, query: string, signal: AbortSignal, terms?: HistoryTerms) {
+export async function lookup(
+  db: AppDB,
+  query: string,
+  signal: AbortSignal,
+  terms?: HistoryTerms,
+  live?: { exclude: string; consider: (hit: Passage) => void },
+) {
   const hits: Passage[] = []
   const candidates: Passage[] = []
   let incomplete = false
@@ -88,6 +96,10 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal, term
   })
   await check()
   function rankHit(hit: Passage) {
+    if (live) {
+      if (hit.kind !== 'speech') live.consider(hit)
+      return
+    }
     hits.push(hit)
     hits.sort(
       (a, b) =>
@@ -128,6 +140,7 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal, term
     if (!batch.length) break
     for (const task of batch) {
       taskCursor = task.id
+      if (live && task.sessionId === live.exclude) continue
       const label = [task.category, statusText[task.status], task.urgent ? '急ぎ' : '', task.due]
         .filter(Boolean)
         .join(' ・ ')
@@ -161,6 +174,7 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal, term
     for (const [pageIndex, s] of page.entries()) {
       signal.throwIfAborted()
       cursor = s.id
+      if (s.id === live?.exclude) continue
       if (s.gaps.length || s.saveIncomplete || s.endMinutesLimited) incomplete = true
       const { id, modeId, modeName, title, endedAt, saveIncomplete, endMinutesLimited } = s
       const labelOf = (row: SegmentRow) => participantLabel(s.participants, row.participantId) ?? speaker[row.speaker]
@@ -182,7 +196,10 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal, term
         text: string,
         ids: number[],
         rank = score(text),
-        context: Pick<Passage, 'generation' | 'beforeId' | 'before' | 'after' | 'following' | 'role'> = {},
+        context: Pick<
+          Passage,
+          'minuteRevision' | 'generation' | 'beforeId' | 'before' | 'after' | 'following' | 'role'
+        > = {},
         revision = 0,
       ) {
         if (!rank) return
@@ -212,9 +229,16 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal, term
       for (const [i, text] of summaryParts(s).entries())
         add('summary', 'AIの要約（会話開始日時）', s.startedAt, text, [i])
       const recap = recaps[pageIndex]
-      if (recap && recap.revision === (s.transcriptRevision ?? 0))
-        for (const [i, point] of recap.points.entries())
-          add('recap', '保存したAI要約', recap.at, point.text, [i], score(point.text), { generation: recap.generation })
+      const accepted = new Set<number>()
+      function addRecap() {
+        if (recap && recap.revision === (s.transcriptRevision ?? 0))
+          for (const [i, point] of recap.points.entries())
+            if (!accepted.has(i))
+              add('recap', '保存したAI要約', recap.at, point.text, [i], score(point.text), {
+                generation: recap.generation,
+              })
+      }
+      if (!live) addRecap()
       type Final = SegmentRow & { id: number }
       let before: Final | undefined
       let previous: Final | undefined
@@ -223,6 +247,10 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal, term
       // Finish context before counting sources, independently of the 50 visible hits.
       let lastAfterId: number | undefined
       function collect(hit: Passage, afterId?: number) {
+        if (live) {
+          live.consider(hit)
+          return
+        }
         if (matches?.(excerpt(hit), hit.following?.text)) hit.score = 1
         if (matches) rankHit(hit)
         if (candidates.length >= 4 || !eligibleSpeech(hit)) return
@@ -256,10 +284,11 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal, term
       const roleOf = (row: Final) => (row.participantId ? ('unknown' as const) : row.speaker)
       function emit(row: Final, next?: Final, separate?: Final) {
         const following = separate && {
+          ...(live ? { speechId: separate.id } : {}),
           text: separate.text,
           at: separate.at,
           label: labelOf(separate),
-          ...(matches ? { role: roleOf(separate) } : {}),
+          ...(matches || live ? { role: roleOf(separate) } : {}),
         }
         if (withAfter) {
           if (following) withAfter.following = following
@@ -306,7 +335,7 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal, term
             withAfter = covered
           }
           covered = add('speech', labelOf(row), row.at, pair, [row.id, next.id], combined, {
-            ...(matches ? { role: roleOf(row) } : {}),
+            ...(matches || live ? { role: roleOf(row) } : {}),
             ...(before ? { beforeId: before.id, before: before.text } : {}),
           })
           return
@@ -329,7 +358,7 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal, term
           score(request, true) < 0.95
         if ((rank || bridge) && !covered) {
           const hit = add('speech', labelOf(row), row.at, row.text, [row.id], bridge ? 1 : rank, {
-            ...(matches ? { role: roleOf(row) } : {}),
+            ...(matches || live ? { role: roleOf(row) } : {}),
             ...(before ? { beforeId: before.id, before: before.text } : {}),
             ...(next ? { after: next.text } : {}),
             ...(following ? { following } : {}),
@@ -339,31 +368,62 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal, term
         }
         covered = undefined
       }
+      // Live evidence uses one turn for an entire nearby reply. Delay emitting
+      // its parent until the reply closes, including across Dexie batch boundaries.
+      let parent: Final | undefined
+      let last: Final | undefined
       for await (const stored of rows(db.segments, id, signal)) {
         const row = { ...stored, text: stored.editedText ?? stored.text }
-        const close = previous && nearby(previous, row, s)
+        const close = previous && nearby(last ?? previous, row, s)
         const linked =
           previous &&
           close &&
           (previous.participantId
             ? previous.participantId === row.participantId
             : !row.participantId && previous.speaker !== 'unknown' && previous.speaker === row.speaker)
+        if (live) {
+          last = row
+          if (previous && linked && row.at - previous.at <= 15000) {
+            // 2,401 UTF-16 units cannot fit 1,200 code points. Keep an
+            // over-budget value for rejection and stop buffering this turn.
+            if (previous.text.length <= 2400) previous = { ...previous, text: previous.text + '\n' + row.text }
+            continue
+          }
+          if (parent) emit(parent, undefined, previous)
+          parent = undefined
+          if (previous) {
+            if (close && !linked) parent = previous
+            else emit(previous)
+          }
+          previous = row
+          continue
+        }
         if (previous) emit(previous, linked ? row : undefined, close && !linked ? row : undefined)
         before = linked ? previous : undefined
         previous = row
       }
+      if (parent) emit(parent, undefined, previous)
       if (previous) emit(previous)
-      for await (const m of rows(db.minutes, id, signal))
+      for await (const m of rows(db.minutes, id, signal)) {
+        if (live && m.accepted && recap)
+          for (const [i, point] of recap.points.entries()) {
+            if (point.kind === 'action' && sameAction(m, recap, point)) accepted.add(i)
+          }
+        const todo = live && m.kind === 'todo'
+        if (todo && (m.status?.startsWith('dismissed') || (await db.tasks.where('minuteId').equals(m.id).count())))
+          continue
         add(
           'minute',
-          'AIの議事録',
+          todo ? 'AIの議事録・' + statusText[m.status ?? 'open'] : 'AIの議事録',
           m.at,
           [m.text, m.answer].filter(Boolean).join('\n'),
           [m.id],
           undefined,
-          {},
+          live ? { minuteRevision: m.revision ?? 0 } : {},
           m.accepted?.revision,
         )
+      }
+      if (live) addRecap()
       for await (const c of rows(db.cues, id, signal))
         add(
           'hint',

@@ -8170,6 +8170,30 @@ describe('§58 live document citations', () => {
     env.c.setCueState('off')
     return { env, mode, terminate, posted }
   }
+  it('§59 offsets memory citations after speech and mode documents', async () => {
+    const { env } = await prepare()
+    env.stt().final('発言は木曜。')
+    await env.db.notes.add({
+      kind: 'self',
+      id: 'myself',
+      title: '自己紹介',
+      body: 'AX21は金曜',
+      updatedAt: 4,
+      version: 'v',
+    })
+    env.transport.replies.push(answer(3, '金曜').replace('資料では水曜', '自己紹介では金曜'), verified)
+    const result = await done(ask(env))
+    expect(result).toMatchObject({ spent: 2, answer: [{ sources: [{ memory: '自己紹介', quote: '金曜', at: 4 }] }] })
+    for (const call of env.transport.calls)
+      expect(JSON.parse(call.user).speech.map((t: { text: string }) => t.text)).toEqual([
+        '発言は木曜。',
+        expect.stringContaining('水曜'),
+        'AX21は金曜',
+      ])
+    expect(await result.valid?.()).toBe(true)
+    await env.db.modeFiles.delete([NO_SAVE.id, 'file-alpha'])
+    expect(await result.valid?.()).toBe(false)
+  })
   it.each([false, true])('grounds both calls in late mode excerpts, with speech=%s', async (speech) => {
     const { env, terminate, posted } = await prepare()
     if (speech) env.stt().final('木曜を提案します。')
@@ -8298,5 +8322,555 @@ describe('§58 live document citations', () => {
     expect(result.documents).toBe('unavailable')
     expect(result.answer?.[0]?.text).toBe('木曜です。')
     expect(JSON.stringify(env.transport.calls)).not.toContain('同名の資料')
+  })
+})
+
+describe('§59 retained records', () => {
+  const ask = (env: Env, q = '青葉の納期は？') =>
+    env.c.askLive(env.live()!.id, q, new AbortController().signal, () => {})
+  const body = JSON.stringify({ points: [{ kind: 'key', text: '木曜です。', sources: [{ turn: 1, quote: '木曜' }] }] })
+  const support = JSON.stringify({ verdicts: [{ point: 1, result: 'supported' }] })
+  async function past(env: Env) {
+    const old = session('past-private-id')
+    await env.db.sessions.add({
+      ...old,
+      modeId: 'other-mode',
+      title: '端末だけ',
+      endedAt: 8,
+      transcriptRevision: 1,
+      state: { ...old.state, summary: '青葉の納期は日曜' },
+    })
+    await env.db.segments.add({
+      sessionId: old.id,
+      at: 3,
+      text: '青葉の納期は月曜',
+      editedText: '青葉は木曜に延期しました',
+      speaker: 'unknown',
+    })
+  }
+  it.each([true, false])(
+    'uses corrected speech across modes, excluding current session before ranking, private=%s',
+    async (privateMode) => {
+      const env = setup({ settings: configured({ mic: 'phone', privateMode, lensHintSeen: true }) })
+      await startPhone(env)
+      env.c.setCueState('off')
+      await past(env)
+      if (!privateMode)
+        await env.db.segments.bulkAdd(
+          Array.from({ length: 55 }, (_, i) => ({
+            sessionId: env.live()!.id,
+            at: T0 + i,
+            speaker: 'other' as const,
+            text: '青葉の納期は火曜',
+          })),
+        )
+      env.transport.replies.push(body, support)
+      const result = await done(ask(env))
+      expect(result).toMatchObject({
+        spent: 2,
+        memoryCount: 1,
+        answer: [{ sources: [{ quote: '木曜', memory: '過去の発言・話者不明', at: 3 }] }],
+      })
+      for (const c of env.transport.calls) {
+        expect(c.user).toContain('青葉は木曜に延期')
+        expect(c.user).not.toMatch(/other-mode|past-private-id|端末だけ|日曜|月曜|火曜/)
+        expect(c.system).toContain('過去の発言')
+        expect(c.system).not.toMatch(/入力は時系列順|。時系列はturn順/)
+        expect(c.system).toContain('今回の発言同士')
+      }
+      if (privateMode) expect(await env.db.sessions.count()).toBe(1)
+      await env.db.sessions.delete('past-private-id')
+      expect(await result.valid?.()).toBe(false)
+    },
+  )
+  it.each(['split', 'three', 'secret', 'size', 'gap', 'late', 'unknown', 'third', 'boundary'])(
+    '§59 retains the full adjacent reply: %s',
+    async (why) => {
+      const env = setup()
+      await startPhone(env, 'nosave')
+      await env.db.sessions.add({
+        ...session('earlier'),
+        endedAt: 50000,
+        gaps: why === 'gap' ? [{ from: 15001, to: 15002 }] : [],
+      })
+      await env.db.segments.add({ sessionId: 'earlier', at: 1, text: '青葉の納期は木曜です。', speaker: 'other' })
+      const speaker = why === 'unknown' ? 'unknown' : 'self'
+      const firstReply = why === 'boundary' ? 'いいえ、青葉の納期は変更になりました。' : 'いいえ、変更になりました。'
+      await env.db.segments.add({ sessionId: 'earlier', at: 15000, text: firstReply, speaker })
+      if (why === 'three')
+        await env.db.segments.add({ sessionId: 'earlier', at: 17000, text: '確認しました。', speaker })
+      const at = why === 'late' ? 30001 : 30000
+      await env.db.segments.add({
+        sessionId: 'earlier',
+        at,
+        text: '元の値',
+        editedText:
+          '金曜に延期です。' +
+          (why === 'secret'
+            ? env.settings().sttProviders[0]!.endpoint.apiKey
+            : why === 'size'
+              ? '文'.repeat(1190)
+              : ''),
+        speaker: why === 'third' ? 'other' : speaker,
+      })
+      if (why === 'boundary')
+        await env.db.segments.add({
+          sessionId: 'earlier',
+          at: 44999,
+          text: '月曜に再変更です。',
+          speaker: 'other',
+        })
+      const include = !['late', 'unknown', 'gap', 'third'].includes(why)
+      env.transport.replies.push(
+        include
+          ? JSON.stringify({
+              points: [{ kind: 'key', text: '金曜です。', sources: [{ turn: 2, quote: '金曜に延期です。' }] }],
+            })
+          : body,
+        support,
+      )
+      const result = await done(ask(env))
+      if (why === 'secret' || why === 'size') {
+        expect(env.transport.calls).toHaveLength(0)
+        return
+      }
+      if (include)
+        expect(result.answer?.[0]?.sources).toMatchObject([
+          { memory: '過去の発言・自分', at: 15000, quote: '金曜に延期です。' },
+        ])
+      expect(env.transport.calls).toHaveLength(2)
+      for (const c of env.transport.calls) {
+        const turns = JSON.parse(c.user).speech
+        expect(turns[1].text).toBe(
+          firstReply + (why === 'three' ? '\n確認しました。' : '') + (include ? '\n金曜に延期です。' : ''),
+        )
+        expect(c.user).not.toContain('元の値')
+        if (why === 'boundary') expect(turns[2]).toMatchObject({ replyTo: 2 })
+      }
+    },
+  )
+  it.each(['speech', 'note', 'reply'])(
+    '§59 rejects split keys after a Latin character in a grouped %s',
+    async (why) => {
+      const env = setup()
+      await startPhone(env, 'nosave')
+      const lines = ['青葉の納期は木曜X', ['sk', '1234'].join('-'), '56789abc']
+      if (why === 'note')
+        await env.db.notes.add({
+          id: 'n',
+          kind: 'note',
+          title: '案',
+          body: lines.join('\n'),
+          updatedAt: 1,
+          version: 'v',
+        })
+      else {
+        await env.db.sessions.add({ ...session('mixed'), endedAt: 10 })
+        if (why === 'reply')
+          await env.db.segments.add({ sessionId: 'mixed', at: 1, text: '青葉の納期は？', speaker: 'self' })
+        for (const [i, text] of lines.entries())
+          await env.db.segments.add({ sessionId: 'mixed', at: i + 2, text, speaker: 'other' })
+      }
+      const result = await done(ask(env))
+      expect(result.spent).toBe(0)
+      expect(env.transport.calls).toHaveLength(0)
+    },
+  )
+  it.each(['split', 'overlap'])('§59 protects each reply and retains the first speaker: %s', async (why) => {
+    const env = setup()
+    await startPhone(env, 'nosave')
+    await env.db.sessions.add({ ...session('mixed'), endedAt: 10 })
+    const put = (at: number, text: string, speaker: 'other' | 'self') =>
+      env.db.segments.add({ sessionId: 'mixed', at, text, speaker })
+    await put(1, '青葉の納期は木曜X', 'self')
+    await put(2, why === 'split' ? ['sk', '1234'].join('-') : '青葉の納期は火曜', 'other')
+    await put(3, why === 'split' ? '56789abc 青葉の納期は火曜' : '青葉の納期は水曜', 'other')
+    await put(4, 'いいえ、金曜です', 'self')
+    env.transport.replies.push('{"points":[]}')
+    await done(ask(env))
+    if (why === 'split') expect(env.transport.calls).toHaveLength(0)
+    else
+      expect(JSON.parse(env.transport.calls[0]!.user).speech).toMatchObject([
+        { turn: 1, text: '青葉の納期は木曜X' },
+        { turn: 2, replyTo: 1, text: '青葉の納期は火曜\n青葉の納期は水曜' },
+        { turn: 3, replyTo: 2, text: 'いいえ、金曜です' },
+      ])
+  })
+  it.each(['safe', 'long', 'secret', 'slots'])(
+    'keeps related corrections together across overlapping matches: %s',
+    async (why) => {
+      const env = setup()
+      await startPhone(env, 'nosave')
+      await env.db.sessions.add({ ...session('exchange'), endedAt: 10 })
+      const put = (at: number, text: string, speaker: 'other' | 'self') =>
+        env.db.segments.add({ sessionId: 'exchange', at, text, speaker })
+      await put(1, '青葉の納期は木曜', 'self')
+      await put(2, '青葉の納期は火曜', 'other')
+      await put(
+        3,
+        'いいえ、金曜に延期です。' +
+          (why === 'long'
+            ? '文'.repeat(1199)
+            : why === 'secret'
+              ? env.settings().sttProviders[0]!.endpoint.apiKey
+              : ''),
+        'self',
+      )
+      if (why === 'slots')
+        await env.db.notes.add({
+          id: 'n',
+          kind: 'note',
+          title: '予定',
+          body: '青葉の納期は未定',
+          updatedAt: 500,
+          version: 'v',
+        })
+      env.transport.replies.push('{"points":[]}')
+      await done(ask(env))
+      if (why === 'safe') {
+        const turns = JSON.parse(env.transport.calls[0]!.user).speech
+        expect(turns).toMatchObject([
+          { turn: 1, text: '青葉の納期は木曜' },
+          { turn: 2, replyTo: 1, text: '青葉の納期は火曜' },
+          { turn: 3, replyTo: 2, text: 'いいえ、金曜に延期です。' },
+        ])
+      } else if (why === 'slots') {
+        expect(env.transport.calls[0]!.user).toContain('未定')
+        expect(env.transport.calls[0]!.user).not.toMatch(/火曜|木曜/)
+      } else expect(env.transport.calls).toHaveLength(0)
+    },
+  )
+  it.each(['direct', 'context', 'unknown', 'gap', 'oversize', 'secret', 'full', 'both'])(
+    '§59 retains adjacent correction with separate provenance: %s',
+    async (why) => {
+      const env = setup()
+      await startPhone(env, 'nosave')
+      await env.db.sessions.add({
+        ...session('local-source'),
+        title: 'ローカル名',
+        endedAt: 20000,
+        gaps: why === 'gap' ? [{ from: 5, to: 7 }] : [],
+      })
+      const put = (at: number, text: string, speaker: 'self' | 'other' | 'unknown') =>
+        env.db.segments.add({ sessionId: 'local-source', at, text, speaker })
+      await put(1, '青葉の納期は木曜です。', 'other')
+      if (why === 'context') await put(2, 'いかがですか。', 'other')
+      const correction = (why === 'both' ? '青葉の納期は' : 'いいえ、') + '金曜に延期です。'
+      await env.db.segments.add({
+        sessionId: 'local-source',
+        at: 8,
+        text: '元の土曜日',
+        editedText:
+          why === 'oversize'
+            ? '長'.repeat(1199)
+            : why === 'secret'
+              ? env.settings().sttProviders[0]!.endpoint.apiKey
+              : correction,
+        speaker: why === 'unknown' ? 'unknown' : 'self',
+      })
+      if (why === 'full')
+        for (const id of ['a', 'b'])
+          await env.db.notes.add({
+            id,
+            kind: 'note',
+            title: '案',
+            body: '青葉の納期は水曜',
+            updatedAt: 100,
+            version: 'v',
+          })
+      const paired = !['gap', 'oversize', 'secret', 'full'].includes(why)
+      env.transport.replies.push(
+        paired
+          ? JSON.stringify({
+              points: [
+                {
+                  kind: 'key',
+                  text: '金曜に延期',
+                  sources: [
+                    { turn: 1, quote: '木曜' },
+                    { turn: 2, quote: '金曜' },
+                  ],
+                },
+              ],
+            })
+          : body,
+        support,
+      )
+      const result = await done(ask(env))
+      if (why === 'oversize' || why === 'secret') {
+        expect(env.transport.calls).toHaveLength(0)
+        return
+      }
+      if (why === 'full') {
+        expect(result.incomplete).toBe(true)
+        expect(env.transport.calls[0]!.user).not.toContain('木曜')
+        return
+      }
+      if (why === 'gap') {
+        expect(result.memoryCount).toBe(1)
+        expect(env.transport.calls[0]!.user).not.toContain('金曜')
+        return
+      }
+      const role = why === 'unknown' ? '話者不明' : '自分'
+      expect(result).toMatchObject({
+        spent: 2,
+        memoryCount: 2,
+        answer: [
+          {
+            sources: [
+              { at: 1, quote: '木曜' },
+              { at: 8, memory: '過去の発言・' + role, quote: '金曜' },
+            ],
+          },
+        ],
+      })
+      for (const c of env.transport.calls) {
+        expect(c.user).not.toMatch(/ローカル名|local-source|元の土曜日/)
+        expect(JSON.parse(c.user).speech).toEqual([
+          expect.objectContaining({ recordKind: '過去の発言・相手' }),
+          expect.objectContaining({
+            recordKind: '過去の発言・' + role,
+            recordedAt: new Date(8).toISOString(),
+            replyTo: 1,
+            text: correction,
+          }),
+        ])
+      }
+    },
+  )
+  it.each(['expiry', 'cap', 'storage', 'cancel'])('§59 does not dispatch on %s', async (why) => {
+    const settings = configured({ mic: 'phone', lensHintSeen: true })
+    if (why === 'cap') settings.caps.dailyCalls = 1
+    const env = setup({ settings })
+    await startPhone(env, 'nosave')
+    await past(env)
+    const ac = new AbortController()
+    if (why === 'expiry')
+      await env.db.retention.put({
+        id: 'local',
+        days: 30,
+        revision: crypto.randomUUID(),
+        checked: T0,
+        pending: [{ id: 'past-private-id', end: 8, since: T0 - 7 * 86400000 }],
+      })
+    if (why === 'storage')
+      vi.spyOn(env.db.notes, 'orderBy').mockImplementationOnce(() => {
+        throw new Error()
+      })
+    const pending = env.c.askLive(env.live()!.id, '青葉の納期は？', ac.signal, () => {})
+    if (why === 'cancel') ac.abort()
+    const result = await done(pending)
+    expect(result.spent).toBe(0)
+    expect(env.transport.calls).toHaveLength(0)
+    if (why === 'storage') expect(result.message).toContain('読み込めません')
+    if (why === 'expiry') expect(await env.db.sessions.get('past-private-id')).toBeUndefined()
+    if (why === 'cap') expect(result.message).toContain('残り回数')
+  })
+  it('§59 distinguishes a dated correction from a generated record and flags unfinished speech', async () => {
+    const env = setup()
+    await startPhone(env, 'nosave')
+    await past(env)
+    const s = session('earlier')
+    await env.db.sessions.add({ ...s, state: { ...s.state, summary: '青葉の納期は火曜' } })
+    await env.db.segments.add({ sessionId: s.id, at: 1, speaker: 'self', text: '青葉の納期は火曜' })
+    env.transport.replies.push(
+      JSON.stringify({
+        points: [
+          {
+            kind: 'key',
+            text: '木曜に変更。',
+            sources: [
+              { turn: 2, quote: '火曜' },
+              { turn: 3, quote: '木曜' },
+            ],
+          },
+        ],
+      }),
+      support,
+    )
+    const result = await done(ask(env))
+    expect(result).toMatchObject({
+      spent: 2,
+      incomplete: true,
+      memoryCount: 3,
+      answer: [{ sources: [{ memory: '過去の発言・自分' }, { memory: '過去の発言・話者不明' }] }],
+    })
+    for (const c of env.transport.calls)
+      expect(JSON.parse(c.user).speech[0]).toMatchObject({
+        speaker: 'memory',
+        recordKind: 'AI要約',
+        recordedAt: new Date(0).toISOString(),
+      })
+  })
+  it('retains repeated speech at distinct times but counts the same adjacent context once', async () => {
+    const env = setup()
+    await startPhone(env, 'nosave')
+    await env.db.sessions.add({ ...session('twice'), endedAt: 90000 })
+    for (const at of [1, 2, 50001, 50002])
+      await env.db.segments.add({
+        sessionId: 'twice',
+        speaker: 'other',
+        at,
+        text: at % 2 ? '青葉の納期は木曜' : '青葉は木曜',
+      })
+    env.transport.replies.push(body, support)
+    expect(await done(ask(env))).toMatchObject({ memoryCount: 2, spent: 2 })
+    expect(JSON.parse(env.transport.calls[0]!.user).speech.map((x: { recordedAt: string }) => x.recordedAt)).toEqual(
+      [1, 50001].map((n) => new Date(n).toISOString()),
+    )
+  })
+  it.each(['\n', '\n　', '　\n\u00a0'])(
+    'omits unregistered credential patterns split across lines %j',
+    async (separator) => {
+      const env = setup()
+      await startPhone(env, 'nosave')
+      await env.db.notes.add({
+        id: 'note',
+        kind: 'note',
+        version: 'v',
+        title: 'メモ',
+        body: '青葉の納期は木曜。' + ['sk', '1234'].join('-') + separator + '56789abc',
+        updatedAt: 2,
+      })
+      expect((await done(ask(env))).spent).toBe(0)
+      expect(env.transport.calls).toHaveLength(0)
+    },
+  )
+  it.each(['dismissed', 'promoted', 'open'])(
+    'uses the current task in place of a %s minute and observes changes',
+    async (state) => {
+      const env = setup()
+      await startPhone(env, 'nosave')
+      await env.db.sessions.add({ ...session('saved'), endedAt: 10 })
+      const sources = [{ id: 7, start: 0, quote: '火曜' }]
+      await env.db.recaps.add({
+        sessionId: 'saved',
+        generation: 'first',
+        revision: 0,
+        at: 4,
+        style: '標準',
+        template: { id: 'test', name: '標準', version: 1 },
+        count: 1,
+        points: [{ kind: 'action', text: '青葉の納期は火曜', sources }],
+      })
+      env.transport.replies.push(body.replaceAll('木曜', '火曜'), support)
+      const earlier = await done(ask(env))
+      expect(await earlier.valid?.()).toBe(true)
+      env.transport.calls.length = 0
+      const minuteId = await env.db.minutes.add({
+        accepted: { revision: 0, sources },
+        sessionId: 'saved',
+        at: 4,
+        kind: 'todo',
+        text: '青葉の納期は火曜',
+        answer: '',
+        ...(state === 'dismissed' ? { status: 'dismissed' as const } : {}),
+      })
+      expect(await earlier.valid?.()).toBe(false)
+      if (minuteId === undefined) throw new Error('missing minute')
+      if (state === 'promoted')
+        await env.db.tasks.add({
+          id: 'task',
+          sessionId: 'saved',
+          minuteId,
+          revision: 1,
+          createdAt: 5,
+          title: '青葉の納期は木曜',
+          status: 'open',
+          category: '仕事',
+          urgent: false,
+          due: null,
+        })
+      env.transport.replies.push(state === 'open' ? body.replaceAll('木曜', '火曜') : body, support)
+      const result = await done(ask(env))
+      if (state === 'dismissed') {
+        expect(env.transport.calls).toHaveLength(0)
+        return
+      }
+      expect(result).toMatchObject({ memoryCount: 1, spent: 2 })
+      expect(await result.valid?.()).toBe(true)
+      if (state === 'promoted') for (const call of env.transport.calls) expect(call.user).not.toContain('火曜')
+      else {
+        await env.db.minutes.update(minuteId, { revision: 1, status: 'dismissed' })
+        expect(await result.valid?.()).toBe(false)
+      }
+    },
+  )
+  it.each([1, 2])('discards changed records during call %i', async (n) => {
+    const env = setup()
+    await startPhone(env, 'nosave')
+    await past(env)
+    let release!: (s: string) => void
+    const gate = new Promise<string>((r) => {
+      release = r
+    })
+    env.transport.replies.push(...(n === 2 ? [body] : []), gate)
+    const pending = ask(env)
+    await settle(180)
+    expect(env.transport.calls).toHaveLength(n)
+    if (n === 1) await env.db.sessions.update('past-private-id', { transcriptRevision: 2 })
+    else await env.db.sessions.delete('past-private-id')
+    release(n === 1 ? body : support)
+    expect(await done(pending)).toMatchObject({ spent: n, message: expect.stringContaining('中止') })
+    expect(env.transport.calls).toHaveLength(n)
+  })
+  it('keeps exact identifiers, task state and distinct notes, omits secrets and oversized bodies', async () => {
+    const env = setup()
+    await startPhone(env, 'nosave')
+    const secret = env.settings().sttProviders[0]!.endpoint.apiKey
+    for (const [id, text] of [
+      'AX21の納期は木曜',
+      'AX21は担当です',
+      'AX210の納期は金曜',
+      'AX21の納期は' + secret,
+      'AX21の納期は' + '長'.repeat(1200),
+    ].entries()) {
+      await env.db.notes.add({
+        kind: id === 1 ? 'topic' : 'note',
+        body: text,
+        title: '共通の見出し',
+        id: String(id),
+        version: 'v',
+        updatedAt: 1 + id,
+      })
+    }
+    await env.db.tasks.add({
+      id: 'hidden-task-id',
+      category: '仕事',
+      title: 'AX21を発注',
+      status: 'open',
+      due: null,
+      urgent: false,
+      createdAt: 20,
+      revision: 0,
+    })
+    env.transport.replies.push(body, support)
+    const result = await done(ask(env, 'AX21の納期は？'))
+    expect(result).toMatchObject({ memoryCount: 3, incomplete: true, spent: 2 })
+    for (const c of env.transport.calls) {
+      expect(c.user).not.toContain(secret)
+      expect(c.user).not.toMatch(/AX210|共通の見出し|hidden-task-id|長/)
+      expect(JSON.parse(c.user).speech.map((x: { recordKind: string }) => x.recordKind)).toEqual([
+        'ノート',
+        'プロフィール',
+        'やること・仕事 ・ 未完了',
+      ])
+    }
+    await env.db.tasks.update('hidden-task-id', { revision: 1 })
+    expect(await result.valid?.()).toBe(false)
+  })
+  it('does not send a longer compound, a title-only match or an unrelated due date', async () => {
+    const env = setup()
+    await startPhone(env, 'nosave')
+    await env.db.notes.add({
+      kind: 'self',
+      body: '青葉祭の納期は金曜。別の企画の納期は木曜。',
+      title: '青葉の納期',
+      id: 'self',
+      version: '1',
+      updatedAt: 5,
+    })
+    expect((await done(ask(env))).spent).toBe(0)
+    expect(env.transport.calls).toHaveLength(0)
   })
 })
