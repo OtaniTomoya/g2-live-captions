@@ -18,6 +18,7 @@ import { evValue, Hint, Page, WarnCard } from './common'
 import { useEnv } from './env'
 import { FolderFilter, FolderTools, MoveFiles } from './file-folders'
 import { fmtDateTime } from './format'
+import { LibraryQuestion } from './library-question'
 import { useRecords } from './people'
 import { SheetSum } from './sheet-sum'
 import { useWrite } from './tasks'
@@ -283,6 +284,24 @@ function Library({
             }}
           />
         </ion-item>
+        <ion-item
+          button={true}
+          data-testid="library-ask"
+          disabled={reading || !!selection || !found.length}
+          onClick={() =>
+            nav.push(
+              <LibraryQuestion
+                files={found}
+                label={
+                  (current?.name ?? (scope === 'none' ? '未分類' : 'すべての資料')) +
+                  (query ? '　資料名に「' + query + '」を含む' : '')
+                }
+              />,
+            )
+          }
+        >
+          資料に質問（{found.length}件）
+        </ion-item>
         {found.slice(0, limit).map((f) => (
           <ion-item
             button={true}
@@ -352,6 +371,13 @@ function FilePage({ id, generation }: { id: string; generation: string }) {
               <MoveFiles folders={value.folders} rows={[value.file]} signal={signal} generation={generation} />
             </ion-item>
           )}
+          <ion-item
+            button={true}
+            data-testid="file-ask"
+            onClick={() => nav.push(<LibraryQuestion files={[value.file]} label={value.file.title} />)}
+          >
+            この資料に質問
+          </ion-item>
           <SheetSum body={value.body} title={value.file.title} excel={value.kind === 'xlsx'} signal={signal} />
           <Preview body={value.body} saved={{ page, move }} />
           <ion-item

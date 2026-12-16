@@ -47,6 +47,7 @@ agents.
 - When a chunk is done (a usable build), open `dev` → `main`, get it reviewed the same way, merge.
 
 ## Repo map
+- §86 saved document questions in src/ui/library-question.tsx and src/library-{search,worker,rank,proof,call,sections}.ts. Tests in test/library-*.test.ts(x).
 - §85 local Excel and CSV totals in src/sheet-range.ts, src/sheet-sum.ts, src/sheet-sum-worker.ts, src/sheet-sum-job.ts and src/ui/sheet-sum.tsx. Tests in test/sheet-sum*.test.ts(x) and test/excel-import.test.ts.
 - §84 Excel in `src/excel-import.ts` and `src/excel-worker.ts`, shared §82 ZIP and XML in `src/office.ts`. Tests in `test/excel-import.test.ts`, `test/excel-import-ui.test.tsx`.
 - §83 local PDF text and worker lifetime in `src/pdf-import.ts` and `src/pdf-reader.ts`, `src/pdf-worker.ts` decoder limits and packaged licenses in `vite.config.ts`. Tests in `test/pdf-import.test.ts` and `test/pdf-import-ui.test.tsx`, real decoder regression in `test/pdf-decoder.test.ts`.
