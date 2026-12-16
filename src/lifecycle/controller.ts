@@ -13,6 +13,7 @@ import {
   activeStt,
   type ConversationAI,
   containsCredential,
+  containsStoredKey,
   conversationAI,
   conversationSetupMessages,
   conversationUse,
@@ -2514,7 +2515,10 @@ export class LifecycleController implements AppController {
         signal,
       )
       if (!active()) return fail('質問を中止しました。')
-      if (selection.rows.some((row) => containsCredential(row.text, settings)))
+      if (
+        selection.rows.some((row) => containsCredential(row.text, settings)) ||
+        containsStoredKey(selection.rows.map((row) => row.text).join(''), settings)
+      )
         return fail('発言に認証情報の可能性があるため送信しませんでした。')
       const incomplete = selection.incomplete || run.saveIncomplete || gaps.length > 0
       const result = await makeDraft(

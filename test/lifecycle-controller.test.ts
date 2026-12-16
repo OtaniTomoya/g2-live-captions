@@ -7848,6 +7848,21 @@ describe('§56 live questions', () => {
   const support = JSON.stringify({ verdicts: [{ point: 1, result: 'supported' }] })
   const ask = (env: Env, signal = new AbortController().signal, q = question) =>
     env.c.askLive(env.live()!.id, q, signal, () => {})
+  it('blocks a stored key split across two transcript segments before reserving a call', async () => {
+    const settings = configured({ mic: 'phone', lensHintSeen: true })
+    settings.sttProviders[0]!.endpoint.apiKey = 'ab12'.repeat(10)
+    const env = setup({ settings })
+    await startPhone(env, 'nosave')
+    env.c.setCueState('off')
+    const transcript = (env.c as unknown as { run: { transcript: import('../src/transcript/store').TranscriptStore } })
+      .run.transcript
+    transcript.addFinal('例'.repeat(1980) + settings.sttProviders[0]!.endpoint.apiKey, 'other', T0, T0)
+    expect(transcript.all().map((s) => s.text.length)).toEqual([2000, 20])
+    const result = await done(ask(env))
+    expect(result.spent).toBe(0)
+    expect(result.message).toContain('認証情報')
+    expect(env.transport.calls).toHaveLength(0)
+  })
   it.each(['speech', 'answer'])(
     'blocks credentials in live question %s before the next reservation',
     async (source) => {
