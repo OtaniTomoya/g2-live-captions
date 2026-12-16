@@ -15,5 +15,6 @@
     "jsx": "react-jsx",
     "jsxImportSource": "preact"
   },
-  "include": ["src", "test"]
+  "include": ["src", "test", "worker", "vitest.config.ts"],
+  "exclude": ["test/worker"]
 }

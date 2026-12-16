@@ -20,3 +20,6 @@ local.settings.*
 !.vscode/extensions.json
 .idea/
 *.log
+
+.dev.vars*
+.wrangler/
