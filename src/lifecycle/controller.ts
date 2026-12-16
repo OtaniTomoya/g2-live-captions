@@ -1016,7 +1016,7 @@ export class LifecycleController implements AppController {
     this.changed()
   }
 
-  /** A provider test or final minutes request can outlive the screen that started it. */
+  /** A chat write, provider test or final minutes request can outlive the screen that started it. */
   private async trackCall<T>(work: () => Promise<T>): Promise<T> {
     this.backgroundCalls++
     try {
@@ -3123,6 +3123,7 @@ export class LifecycleController implements AppController {
         this.now,
         () => this.d.getSettings() === request.settings && !this.d.savingAI?.() && !this.disposed,
         AbortSignal.any([signal, this.historySignal, job.signal]),
+        (work) => this.trackCall(work),
       )
     } finally {
       this.chat = undefined

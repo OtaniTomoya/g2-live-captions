@@ -9797,3 +9797,89 @@ describe('§67 phone chat', () => {
     expect(JSON.parse(e.transport.calls[0]!.user).previousTurns).toHaveLength(2 - extra)
   })
 })
+
+it.each(['off', 'on', 'private', 'failed', 'invalid'])('§68 chat history %s', async (mode) => {
+  const e = setup({ settings: configured({ privateMode: mode === 'private' }) })
+  if (mode === 'failed') vi.spyOn(e.db.chats, 'add').mockRejectedValueOnce(new Error('hidden error'))
+  e.transport.replies.push(mode === 'invalid' ? '' : '答えです。\n```js\nconst a=0\n```')
+  const response = await done(
+    e.c.askPhone(
+      {
+        settings: e.settings(),
+        save: mode !== 'off',
+        question: '質問',
+        previous: [{ question: '古い', answer: { text: '前' } }],
+      },
+      new AbortController().signal,
+    ),
+  )
+  expect(e.transport.calls).toHaveLength(1)
+  if (mode === 'invalid') expect(response).toHaveProperty('message')
+  else expect(response).toMatchObject({ turn: { answer: { text: '答えです。', code: 'const a=0' } } })
+  if (mode === 'failed') expect(response).toMatchObject({ storage: expect.stringContaining('確認できません') })
+  const rows = await e.db.chats.toArray()
+  if (mode === 'on')
+    expect(rows).toEqual([
+      { id: expect.any(String), at: T0, question: '質問', answer: { text: '答えです。', code: 'const a=0' } },
+    ])
+  else expect(rows).toEqual([])
+})
+
+it('§68 timestamps the reply before delayed deletion checks', async () => {
+  const e = setup()
+  vi.spyOn(e.transport, 'complete').mockImplementationOnce(async () => {
+    vi.spyOn(e.db.deletion, 'get').mockImplementationOnce(() => {
+      vi.setSystemTime(T0 + 20000)
+      return Promise.resolve(undefined) as never
+    })
+    return '回答'
+  })
+  await done(
+    e.c.askPhone({ settings: e.settings(), question: '質問', save: true, previous: [] }, new AbortController().signal),
+  )
+  expect(Date.now()).toBe(T0 + 20000)
+  expect((await e.db.chats.toArray())[0]?.at).toBe(T0)
+})
+it.each(['cancel', 'deadline'])(
+  '§68 holds deletion and privacy through a delayed save acknowledgement after %s',
+  async (why) => {
+    const e = setup()
+    const real = e.db.transaction.bind(e.db)
+    let release = () => {}
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    vi.spyOn(e.transport, 'complete').mockImplementationOnce(async () => {
+      vi.spyOn(e.db, 'transaction').mockImplementationOnce(((...a: unknown[]) =>
+        (real as (...x: unknown[]) => Promise<unknown>)(...a).then(async (value) => {
+          await gate
+          return value
+        })) as never)
+      return '回答'
+    })
+    const abort = new AbortController()
+    const deadline = new AbortController()
+    const spy = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal)
+    const job = e.c.askPhone({ settings: e.settings(), question: '質問', save: true, previous: [] }, abort.signal)
+    spy.mockRestore()
+    await settle()
+    expect(await e.db.chats.count()).toBe(1)
+    if (why === 'cancel') abort.abort()
+    else deadline.abort()
+    const reply = await done(job)
+    if (why === 'cancel') expect(reply).toHaveProperty('message')
+    else
+      expect(reply).toMatchObject({
+        turn: { answer: { text: '回答' } },
+        storage: expect.stringContaining('確認できません'),
+      })
+    await settle()
+    expect(e.c.holdStarts('privacy')).toBeNull()
+    expect(e.c.holdStarts()).toBeNull()
+    release()
+    await settle()
+    const unlock = e.c.holdStarts()
+    expect(unlock).toBeTypeOf('function')
+    unlock?.()
+  },
+)

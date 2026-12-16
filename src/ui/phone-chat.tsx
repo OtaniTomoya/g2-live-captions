@@ -1,8 +1,9 @@
 import { useLayoutEffect, useState } from 'preact/hooks'
 import { containsCredential, llmForUse, originOf, unsafeModelLabel, validateLlmRecord } from '../config'
 import { contextFor, type Turn } from '../phone-chat'
+import { ChatHistory } from './chat-history'
 import { CodeAnswer } from './code-answer'
-import { evValue, Hint, Page } from './common'
+import { evChecked, evValue, Hint, Page } from './common'
 import { useData } from './env'
 import { useOperation } from './recap'
 
@@ -10,6 +11,7 @@ export function PhoneChat() {
   const { settings, pendingAI } = useData()
   const op = useOperation()
   const { controller, store } = op.env
+  const [save, keep] = useState(false)
   const [draft, set] = useState('')
   const [turns, update] = useState<(Turn & { id: string })[]>([])
   const [owner, bind] = useState(settings)
@@ -26,6 +28,7 @@ export function PhoneChat() {
           : ''
   const reset = () => {
     op.stop()
+    keep(false)
     update([])
     set('')
     op.report('')
@@ -47,9 +50,13 @@ export function PhoneChat() {
   const send = (e: Event) =>
     op.run(e, async (signal, active) => {
       if (disabled || !controller.askPhone || store.get().settings !== owner) return
-      const result = await controller.askPhone({ settings, question, previous: turns }, signal)
+      const result = await controller.askPhone(
+        { settings, question, previous: turns, save: save && !settings.privateMode },
+        signal,
+      )
       if (!active() || store.get().settings !== owner) return
       if ('message' in result) return op.report(result.message)
+      if (result.storage) op.report(result.storage)
       update([...turns, { ...result.turn, id: crypto.randomUUID() }].slice(-20))
       set('')
     })
@@ -59,9 +66,33 @@ export function PhoneChat() {
         <ion-item button={true} data-testid="chat-new" onClick={reset}>
           新しいチャット
         </ion-item>
+        <ion-item
+          button={true}
+          detail={true}
+          data-testid="chat-history"
+          disabled={op.busy}
+          onClick={() => op.env.nav.push(<ChatHistory />)}
+        >
+          チャット履歴
+        </ion-item>
+        <ion-item>
+          <ion-toggle
+            data-testid="chat-save"
+            disabled={op.busy || settings.privateMode}
+            checked={save && !settings.privateMode}
+            onionChange={(e: Event) => keep(evChecked(e))}
+          >
+            履歴に48時間保存
+          </ion-toggle>
+        </ion-item>
       </ion-list>
       <Hint>
-        この画面を閉じると内容は消えます。直近20件を表示します。保存した会話やウェブは検索しません。回答に確認済みの出典はありません。
+        {settings.privateMode
+          ? 'プライベートモード中は保存しません。'
+          : 'オンの間に送った質問と回答（コードを含む）だけをこの端末に保存します。新しいチャットではオフに戻ります。'}
+      </Hint>
+      <Hint>
+        戻ると画面の内容は消えます。保存した履歴は別に残ります。直近20件を表示します。保存した会話やウェブは検索しません。回答に確認済みの出典はありません。
       </Hint>
       <Hint>
         {issue || (

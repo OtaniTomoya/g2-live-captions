@@ -1,12 +1,14 @@
+import { saveChat } from './chat-history'
 import { containsCredential, type Settings } from './config'
 import { codeAnswer, codeInstruction } from './cues/code-answer'
 import { type AppDB, localDay, type Receipt, takeDailyCall } from './db'
 import { LLM_FAILURE_MESSAGE } from './llm/check'
 import { abortable, LlmError, type LlmTransport } from './llm/client'
+import { epoch } from './notes'
 
 export type Turn = { question: string; answer: ReturnType<typeof codeAnswer> }
-export type ChatRequest = { settings: Settings; question: string; previous: Turn[] }
-export type ChatReply = { turn: Turn } | { message: string }
+export type ChatRequest = { settings: Settings; question: string; previous: Turn[]; save?: boolean }
+export type ChatReply = { turn: Turn; storage?: string } | { message: string }
 
 export function contextFor(previous: Turn[]) {
   const context = []
@@ -21,12 +23,13 @@ export function contextFor(previous: Turn[]) {
 }
 
 export async function phoneChat(
-  { settings, question, previous }: ChatRequest,
+  { settings, question, previous, save }: ChatRequest,
   db: AppDB,
   transport: LlmTransport,
   now: () => number,
   valid: () => boolean,
   lifetime: AbortSignal,
+  trackSave: (work: () => Promise<void>) => Promise<void>,
 ): Promise<ChatReply> {
   const signal = AbortSignal.any([lifetime, AbortSignal.timeout(30000)])
   const check = () => {
@@ -50,6 +53,8 @@ export async function phoneChat(
       return { message: 'キーを含む可能性があるため送信できません。' }
     const problem = transport.preflight('actions')
     if (problem) return { message: LLM_FAILURE_MESSAGE[problem] }
+    const generation = save === true && !settings.privateMode ? await abortable(epoch(db), signal) : undefined
+    check()
     const receipt: Receipt = {}
     const slot = await abortable(
       takeDailyCall(db, now, () => settings.caps.dailyCalls, signal, {
@@ -86,12 +91,25 @@ export async function phoneChat(
       signal,
     )
     check()
+    const receivedAt = now()
     if (!raw.trim() || raw.length > 16000 || containsCredential(raw, settings)) return { message }
     const answer = codeAnswer(raw, settings)
     if (!answer.text.trim() && !answer.code) return { message: answer.notice ?? message }
     if (await abortable(db.deletion.get('all'), signal)) return { message }
     check()
-    return { turn: { question, answer } }
+    const turn = { question, answer }
+    if (generation === undefined) return { turn }
+    try {
+      await abortable(
+        trackSave(() => saveChat(db, turn, receivedAt, generation, check, signal)),
+        signal,
+      )
+      check()
+      return { turn, storage: '履歴に保存しました。' }
+    } catch {
+      if (lifetime.aborted || !valid()) throw new Error()
+      return { turn, storage: '履歴への保存を確認できませんでした。履歴を開いて確認してください。' }
+    }
   } catch (e) {
     if (lifetime.aborted || !valid()) return { message: '設定や画面の状態が変わったため中止しました。' }
     if (rejected)
