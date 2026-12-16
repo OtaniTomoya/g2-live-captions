@@ -9,6 +9,10 @@ export const searchMessages = {
   config: '検索先とキーを確認して保存してください。',
   cancelled: '検索を中止しました。',
   limit: '今日のウェブ検索の上限に達しました。',
+  day: '日付が変わりました。今日の利用回数を確認してください。',
+  forbidden: 'SearXNG のアクセス権とJSON形式の許可を確認してください。',
+  server: '検索先で問題が発生しました。時間をおいてください。',
+  request: '検索先がリクエストを受け付けませんでした。接続設定を確認してください。',
   usage: '検索回数を記録できません。日付と端末の保存状態を確認してください。',
   auth: '検索先の認証に失敗しました。キーやアクセス権を確認してください。',
   quota: 'Tavily の利用上限に達しました。契約と課金上限を確認してください。',
@@ -37,9 +41,8 @@ export function searchCount(row: { searchCalls?: number }) {
 }
 
 // Count attempts independently of LLM receipts. Abort a stale write before commit.
-async function reserve(ctx: SearchContext, config: SearchConfig) {
+async function reserve(ctx: SearchContext, config: SearchConfig, day: string) {
   const { db, signal, current } = ctx
-  const day = localDay(Date.now())
   function check() {
     if (signal.aborted || current() !== config || localDay(Date.now()) !== day) throw new Error()
   }
@@ -53,7 +56,7 @@ async function reserve(ctx: SearchContext, config: SearchConfig) {
     if (count >= config.daily) return null
     await db.usage.put({ ...row, searchCalls: count + 1 })
     check()
-    return day
+    return true
   })
 }
 
@@ -102,12 +105,13 @@ export async function searchOnce(ctx: SearchContext, service: SearchService, que
   const origin = tavily ? TAVILY : config.searxng
   if (!origin || (tavily && !key)) return { ok: false, reason: 'config' }
   let failure: Failure = 'usage'
+  const day = localDay(Date.now())
   const timeout = AbortSignal.timeout(10000)
   const signal = AbortSignal.any([ctx.signal, timeout])
   try {
-    const day = await reserve({ ...ctx, signal }, config)
+    const reserved = await reserve({ ...ctx, signal }, config, day)
     if (signal.aborted || ctx.current() !== config) throw new Error()
-    if (!day) return { ok: false, reason: 'limit' }
+    if (!reserved) return { ok: false, reason: 'limit' }
     if (day !== localDay(Date.now())) throw new Error()
     failure = 'network'
     const res = await fetch(origin + '/search', {
@@ -126,9 +130,11 @@ export async function searchOnce(ctx: SearchContext, service: SearchService, que
     })
     if (!res.ok || res.redirected || signal.aborted || ctx.current() !== config) {
       void res.body?.cancel().catch(() => {})
-      if (res.status === 401 || res.status === 403) failure = 'auth'
+      if (res.status === 401 || res.status === 403) failure = tavily ? 'auth' : 'forbidden'
       else if (tavily && (res.status === 432 || res.status === 433)) failure = 'quota'
       else if (res.status === 429) failure = 'rate'
+      else if (res.status >= 500) failure = 'server'
+      else if (res.status >= 400) failure = 'request'
       throw new Error()
     }
     failure = 'invalid'
@@ -138,7 +144,14 @@ export async function searchOnce(ctx: SearchContext, service: SearchService, que
   } catch {
     return {
       ok: false,
-      reason: ctx.signal.aborted || ctx.current() !== config ? 'cancelled' : timeout.aborted ? 'timeout' : failure,
+      reason:
+        ctx.signal.aborted || ctx.current() !== config
+          ? 'cancelled'
+          : timeout.aborted
+            ? 'timeout'
+            : failure === 'usage' && day !== localDay(Date.now())
+              ? 'day'
+              : failure,
     }
   }
 }

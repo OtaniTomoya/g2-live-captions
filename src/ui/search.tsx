@@ -1,8 +1,8 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { applyEndpointEdit, type SearchService, searchSchema } from '../config'
-import { allowedSearx, TAVILY } from '../providers'
+import { allowedSearx, SEARXNG_ORIGINS, TAVILY } from '../providers'
 import { searchMessages, searchNames, searchOnce, testQuery } from '../search'
-import { evChecked, evValue, Hint, invalid, Page } from './common'
+import { evChecked, evValue, Hint, Page } from './common'
 import { useEnv } from './env'
 
 export function SearchPage() {
@@ -25,8 +25,16 @@ export function SearchPage() {
   const searxng = origin.trim().replace(/\/$/, '')
   const tavily = remove ? { baseUrl: TAVILY, keyOrigin: '', apiKey: '' } : applyEndpointEdit(saved.tavily, TAVILY, key)
   const draft = { enabled, primary, backup, daily: Number(limit), tavily, searxng }
-  const hostError = searxng && !allowedSearx(searxng) ? '登録済みのHTTPSアドレスを入力してください。' : undefined
-  const valid = searchSchema.safeParse(draft).success && /^\d+$/.test(limit) && (!origin.trim() || !!searxng)
+  const origins = [...SEARXNG_ORIGINS].filter(allowedSearx)
+  const error =
+    !/^\d+$/.test(limit) || draft.daily < 1 || draft.daily > 1000
+      ? '1日の検索上限を1〜1,000の整数で入力してください。'
+      : (searxng && !allowedSearx(searxng)) || (enabled && (primary === 'searxng' || backup) && !searxng)
+        ? '登録済みのSearXNGのアドレスを選んでください。'
+        : !searchSchema.safeParse(draft).success
+          ? 'Tavily のAPIキーを確認してください。削除するには利用をオフにするか検索先を変更してください。'
+          : undefined
+  const valid = !error
   const dirty =
     enabled !== saved.enabled ||
     primary !== saved.primary ||
@@ -101,7 +109,8 @@ export function SearchPage() {
           signal.aborted
             ? searchMessages.cancelled
             : result.ok
-              ? searchNames[service] + ' に接続できました。'
+              ? searchNames[service] +
+                (result.hits.length ? ' に接続できました。' : ' から応答がありましたが、検索結果は0件です。')
               : searchMessages[result.reason],
         )
     } catch {
@@ -151,13 +160,15 @@ export function SearchPage() {
             onionChange={(e: Event) => choose(evValue(e) as SearchService)}
           >
             <ion-select-option value="tavily">Tavily</ion-select-option>
-            <ion-select-option value="searxng">SearXNG</ion-select-option>
+            <ion-select-option disabled={!origins.length} value="searxng">
+              SearXNG
+            </ion-select-option>
           </ion-select>
         </ion-item>
         <ion-item>
           <ion-toggle
             checked={backup}
-            disabled={saving}
+            disabled={saving || (!origins.length && !backup)}
             data-field="searchBackup"
             onionChange={(e: Event) => setBackup(evChecked(e))}
           >
@@ -200,24 +211,29 @@ export function SearchPage() {
             </ion-toggle>
           </ion-item>
         )}
-        <ion-item>
-          <ion-input
-            label="SearXNG のアドレス"
-            labelPlacement="stacked"
-            type="url"
-            autocapitalize="off"
-            autocomplete="off"
-            value={origin}
-            data-field="searchOrigin"
-            disabled={saving}
-            ref={invalid(hostError)}
-            errorText={hostError}
-            onionInput={(e: Event) => setOrigin(evValue(e))}
-          />
-        </ion-item>
+        {origins.length > 0 && (
+          <ion-item>
+            <ion-select
+              interface="popover"
+              label="SearXNG のアドレス"
+              labelPlacement="stacked"
+              value={origin}
+              disabled={saving}
+              data-field="searchOrigin"
+              onionChange={(e: Event) => setOrigin(evValue(e))}
+            >
+              <ion-select-option value="">未設定</ion-select-option>
+              {origins.map((o) => (
+                <ion-select-option value={o} key={o}>
+                  {o}
+                </ion-select-option>
+              ))}
+            </ion-select>
+          </ion-item>
+        )}
       </ion-list>
       <Hint>
-        Tavily は api.tavily.com に接続します。SearXNG
+        {!origins.length && 'このビルドでは SearXNG は使えません。'}Tavily は api.tavily.com に接続します。SearXNG
         は個人用ビルドへの接続先の登録と、サーバー側のJSON・CORS対応が必要です。
       </Hint>
       <ion-list inset={true}>
@@ -235,9 +251,7 @@ export function SearchPage() {
       <Hint>
         検索先によっては料金がかかります。AIの概算費用には含みません。接続テストや予備への送信も各1回です。回数を確保した後は失敗や中止でも消費します。
       </Hint>
-      {!valid && (
-        <Hint>上限と接続情報を確認してください。オンにするには、選んだ検索先と予備の接続情報が必要です。</Hint>
-      )}
+      {error && <Hint>{error}</Hint>}
       {saved.enabled && (
         <>
           <Hint>接続テストでは、選んだ1か所だけに「{testQuery}」を送ります。会話は送りません。</Hint>

@@ -104,7 +104,8 @@ it.each([
   [429, 'rate'],
   [432, 'quota'],
   [433, 'quota'],
-  [503, 'network'],
+  [400, 'request'],
+  [503, 'server'],
 ] as const)('does not retry or expose a %i response', async (status, reason) => {
   send.mockResolvedValueOnce(new Response(sample, { status }))
   expect(await context().run()).toEqual({ ok: false, reason })
@@ -162,7 +163,8 @@ it('rolls back on cancellation, configuration change or midnight before commit',
       change()
       return put(row)
     })
-    expect(await run()).toMatchObject({ ok: false })
+    const result = await run()
+    expect(result).toMatchObject(Date.now() !== now ? { reason: 'day' } : { ok: false })
     expect(await db.usage.count()).toBe(0)
     clock.mockReturnValue(now)
     current = settings
@@ -246,4 +248,14 @@ it('skips non-web and credential-bearing results without losing valid sources', 
 it('bounds validation work even for a dense malformed list', async () => {
   send.mockResolvedValueOnce(Response.json({ results: [...Array(100).fill(null), hit] }))
   expect(await context().run()).toEqual({ ok: false, reason: 'invalid' })
+})
+it('bounds time waiting for a search body to ten seconds', async () => {
+  const timer = new AbortController()
+  const limit = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(timer.signal)
+  send.mockResolvedValueOnce(new Response(new ReadableStream({ start() {} })))
+  const result = context().run()
+  await vi.waitFor(() => expect(send).toHaveBeenCalledOnce())
+  expect(limit).toHaveBeenCalledWith(10000)
+  timer.abort()
+  expect(await result).toEqual({ ok: false, reason: 'timeout' })
 })
