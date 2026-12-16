@@ -411,3 +411,56 @@ ion-tab-button > .recording-dot {
   min-width: 9px;
   height: 9px;
 }
+
+.answer-markdown {
+  white-space: pre-wrap;
+  line-height: 1.55;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.answer-markdown :is(p, h3, h4, h5, h6, blockquote, ul, ol, pre) {
+  margin: 0.5em 0;
+  white-space: normal;
+  color: inherit;
+  font-size: inherit;
+  line-height: inherit;
+}
+.answer-markdown :is(h3, h4, h5, h6) {
+  font-weight: 700;
+}
+.answer-markdown h3 {
+  font-size: 1.12em;
+}
+.answer-markdown :is(ul, ol) {
+  padding-inline-start: 1.7em;
+}
+.answer-markdown hr {
+  height: 1px;
+  background: currentColor;
+  opacity: 0.5;
+}
+.answer-markdown blockquote {
+  border-inline-start: 3px solid var(--ion-color-primary);
+  padding-inline-start: 0.75em;
+}
+.answer-markdown :is(div, pre) {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.answer-markdown code {
+  white-space: pre-wrap;
+  border-radius: 4px;
+  background: var(--ion-color-step-100, rgba(128, 128, 128, 0.14));
+}
+.answer-markdown pre code {
+  white-space: pre;
+}
+.answer-markdown table {
+  border-collapse: collapse;
+  text-align: start;
+}
+.answer-markdown :is(th, td) {
+  min-width: 5em;
+  border: 1px solid var(--ion-color-step-300, rgba(128, 128, 128, 0.5));
+  padding: 0.3em 0.5em;
+}

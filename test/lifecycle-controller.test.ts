@@ -9883,3 +9883,18 @@ it.each(['cancel', 'deadline'])(
     unlock?.()
   },
 )
+
+it.each([
+  'sk-**test**-xxxx-llm-0000',
+  'sk-[test](https://example.invalid)-xxxx-llm-0000',
+  'sk-te\u200bst-xxxx-llm-0000',
+])('§69 refuses a reconstructed credential before saving %#', async (text) => {
+  const e = setup()
+  e.transport.replies.push(text)
+  const r = await done(
+    e.c.askPhone({ settings: e.settings(), question: '例', save: true, previous: [] }, new AbortController().signal),
+  )
+  expect(r).toHaveProperty('message')
+  expect(await e.db.chats.count()).toBe(0)
+  expect(e.transport.calls).toHaveLength(1)
+})

@@ -3,6 +3,7 @@ import { useLayoutEffect, useState } from 'preact/hooks'
 import { chatPage, lifetimeMs, purgeChats, type SavedChat } from '../chat-history'
 import { containsCredential } from '../config'
 import { localDay } from '../db'
+import { AnswerMarkdown } from './answer-markdown'
 import { CodeAnswer } from './code-answer'
 import { Hint, Page } from './common'
 import { useData, useEnv } from './env'
@@ -161,7 +162,7 @@ export function ChatHistory() {
                     {safe ? (
                       <>
                         <h2>{r.question}</h2>
-                        <div>{r.answer.text}</div>
+                        <AnswerMarkdown text={r.answer.text} settings={settings} />
                         {r.answer.code ? (
                           <CodeAnswer code={r.answer.code} />
                         ) : (

@@ -1,6 +1,7 @@
 import { useLayoutEffect, useState } from 'preact/hooks'
 import { containsCredential, llmForUse, originOf, unsafeModelLabel, validateLlmRecord } from '../config'
 import { contextFor, type Turn } from '../phone-chat'
+import { AnswerMarkdown } from './answer-markdown'
 import { ChatHistory } from './chat-history'
 import { CodeAnswer } from './code-answer'
 import { evChecked, evValue, Hint, Page } from './common'
@@ -134,7 +135,7 @@ export function PhoneChat() {
               <ion-item key={id}>
                 <ion-label class="ion-text-wrap" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
                   <h2>{question}</h2>
-                  <div>{answer.text}</div>
+                  <AnswerMarkdown text={answer.text} settings={settings} />
                   {answer.code ? <CodeAnswer code={answer.code} /> : answer.notice && <p>{answer.notice}</p>}
                 </ion-label>
               </ion-item>
