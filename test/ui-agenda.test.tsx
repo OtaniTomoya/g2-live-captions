@@ -342,7 +342,11 @@ it.each(['summary', 'location', 'description', 'attendee'])(
 )
 it('rechecks the agenda after a key change without waiting for a clock tick', async () => {
   const key = 'synthetic-rotation'
-  send.mockResolvedValueOnce(response(token)).mockResolvedValueOnce(response({ items: [{ ...event, summary: key }] }))
+  send
+    .mockResolvedValueOnce(response(token))
+    .mockResolvedValueOnce(
+      response({ items: [{ ...event, summary: key, attendees: [...event.attendees, { displayName: key }] }] }),
+    )
   await open()
   expect(agenda.context()).toContain(key)
   await h.store.update((s) => ({
@@ -356,21 +360,46 @@ it('rechecks the agenda after a key change without waiting for a clock tick', as
   expect(send).toHaveBeenCalledTimes(2)
 })
 it('checks decoded and unclipped fields for access credentials and keeps safe names', async () => {
-  send
-    .mockResolvedValueOnce(response(token))
-    .mockResolvedValueOnce(
-      response({
-        items: [
-          {
-            ...event,
-            summary: 'access&#45;fixture',
-            location: '会'.repeat(497) + token.access,
-            description: 'access-\u200bfixture',
-          },
-        ],
-      }),
-    )
+  send.mockResolvedValueOnce(response(token)).mockResolvedValueOnce(
+    response({
+      items: [
+        {
+          ...event,
+          summary: 'access&#45;fixture',
+          location: '会'.repeat(497) + token.access,
+          description: 'access-\u200bfixture',
+        },
+      ],
+    }),
+  )
   await open()
   expect(agenda.snapshot().events[0]).toMatchObject({ summary: '', location: '', description: '', attendeeCount: 1 })
   expect(agenda.context()).toBe('参加者例')
+})
+it.each([
+  ['access-**fixture**', '説明'],
+  ['access-', 'fixture'],
+])('rejects access material reconstructed in the note from %s', async (summary, description) => {
+  send
+    .mockResolvedValueOnce(response(token))
+    .mockResolvedValueOnce(response({ items: [{ ...event, summary, description }] }))
+  await open()
+  expect(agenda.snapshot().phase).toBe('ready')
+  expect(agenda.context()).toBe('')
+})
+it('checks the note again if a key change removes an intervening field', async () => {
+  const key = 'synthetic-rotation'
+  send.mockResolvedValueOnce(response(token)).mockResolvedValueOnce(
+    response({
+      items: [{ ...event, summary: 'access-', description: key, attendees: [{ displayName: 'fixture' }] }],
+    }),
+  )
+  await open()
+  expect(agenda.context()).toContain(key)
+  await h.store.update((s) => ({
+    ...s,
+    sttProviders: s.sttProviders.map((r) => ({ ...r, endpoint: { ...r.endpoint, apiKey: key } })),
+  }))
+  await settle()
+  expect(agenda.context()).toBe('')
 })

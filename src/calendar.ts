@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { prepareCueText } from './glasses/text'
 import { abortable } from './llm/client'
 import { limitedBody } from './search'
 
@@ -34,7 +35,8 @@ export interface CalendarEvent {
   readonly attendeeCount: number
 }
 // Attendee names are not part of the serializable agenda, even when an item is cloned.
-const names = new WeakMap<CalendarEvent, string>()
+const names = new WeakMap<CalendarEvent, string[]>()
+const blockedNotes = new WeakSet<CalendarEvent>()
 type Sensitive = (text: string) => boolean
 function field(raw: string | undefined, max: number, sensitive: Sensitive) {
   if (!raw) return ''
@@ -66,18 +68,14 @@ function project(item: z.infer<typeof event>, sensitive: Sensitive): CalendarEve
     location: field(item.location, 500, sensitive),
     attendeeCount: item.attendees.length,
   }
-  names.set(
-    entry,
-    field(
-      item.attendees
-        .map((a) => field(a.displayName, 200, sensitive))
-        .filter(Boolean)
-        .join('、'),
-      1000,
-      sensitive,
-    ),
-  )
+  const people = item.attendees.map((a) => field(a.displayName, 200, sensitive)).filter(Boolean)
+  names.set(entry, people)
+  const note = noteText(entry)
+  if (sensitive(note) || sensitive(prepareCueText(note))) blockedNotes.add(entry)
   return Object.freeze(entry)
+}
+export function containsAccess(value: string, token: string) {
+  return value.includes(token) || value.replace(/[\s\p{Cf}\p{Variation_Selector}]/gu, '').includes(token)
 }
 export function protectEvents(events: readonly CalendarEvent[], sensitive: Sensitive) {
   const safe = (value: string) => (value && sensitive(value) ? '' : value)
@@ -88,14 +86,22 @@ export function protectEvents(events: readonly CalendarEvent[], sensitive: Sensi
       location: safe(e.location),
       description: safe(e.description),
     })
-    names.set(entry, safe(names.get(e) ?? ''))
+    names.set(
+      entry,
+      (names.get(e) ?? []).filter((name) => !sensitive(name)),
+    )
+    if (blockedNotes.has(e)) blockedNotes.add(entry)
     return entry
   })
 }
 export function meetingContext(events: readonly CalendarEvent[], now: number) {
   const selected = events.find((e) => e.end > now && e.start <= now + 600000)
-  if (!selected) return ''
-  return Array.from([selected.summary, selected.description, names.get(selected)].filter(Boolean).join('\n'))
+  return selected && !blockedNotes.has(selected) ? noteText(selected) : ''
+}
+function noteText(selected: CalendarEvent) {
+  return Array.from(
+    [selected.summary, selected.description, names.get(selected)?.join('、')].filter(Boolean).join('\n'),
+  )
     .slice(0, 1000)
     .join('')
 }
@@ -166,13 +172,7 @@ export async function readPrimary(
       check()
       for (const item of data.items) {
         if (item.status === 'cancelled') continue
-        const entry = project(
-          item,
-          (value) =>
-            value.includes(token) ||
-            value.replace(/[\s\p{Cf}\p{Variation_Selector}]/gu, '').includes(token) ||
-            sensitive(value),
-        )
+        const entry = project(item, (value) => containsAccess(value, token) || sensitive(value))
         if (entry.start < to && entry.end > from) events.push(entry)
       }
       if (!data.nextPageToken) {

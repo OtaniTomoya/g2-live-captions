@@ -1,6 +1,6 @@
 import { calculatePKCECodeChallenge, generateRandomCodeVerifier } from 'oauth4webapi'
 import { z } from 'zod'
-import { CALENDAR_SCOPE } from './calendar'
+import { CALENDAR_SCOPE, containsAccess } from './calendar'
 import { calendarEnvelope, newResetId, type Settings } from './config'
 import { abortable } from './llm/client'
 import { calendarOrigin } from './providers'
@@ -185,6 +185,9 @@ export class CalendarConnection {
   validAccess(token: string) {
     const record = this.store.get().settings.calendar
     return !!record && this.active() && this.cached(record) === token
+  }
+  containsAccess(value: string) {
+    return !!this.access && containsAccess(value, this.access.value)
   }
   rejectAccess() {
     this.access = undefined

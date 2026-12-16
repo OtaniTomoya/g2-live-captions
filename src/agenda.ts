@@ -2,6 +2,7 @@ import { CalendarError, type CalendarEvent, meetingContext, protectEvents, readP
 import { availableCalendar, calendarClient } from './calendar-connection'
 import { containsCredential, containsStoredKey, type Settings } from './config'
 import { localDay, nextMidnight } from './db'
+import { prepareCueText } from './glasses/text'
 import { abortable } from './llm/client'
 import type { Env } from './ui/env'
 
@@ -88,7 +89,11 @@ export class Agenda {
       this.sync()
       return ''
     }
-    return meetingContext(this.state.events, now)
+    if (!this.env) return ''
+    const text = meetingContext(this.state.events, now)
+    const client = calendarClient(this.env.store)
+    const unsafe = sensitive(this.env.store.get().settings)
+    return [text, prepareCueText(text)].some((value) => client.containsAccess(value) || unsafe(value)) ? '' : text
   }
   private exit = () => {
     this.exited = true
