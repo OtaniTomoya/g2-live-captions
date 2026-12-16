@@ -3,9 +3,10 @@ import 'fake-indexeddb/auto'
 import Dexie from 'dexie'
 import { expect, it, vi } from 'vitest'
 import { AppDB, deleteAllData } from '../src/db'
-import { noteFields, readNotes, writeNote } from '../src/notes'
+import { noteFields, noteSnapshot, writeNote } from '../src/notes'
 import { $, click, disabled, harness, input, ion, settle, top } from './helpers/ui'
 
+const readNotes = async (db: AppDB) => (await noteSnapshot(db)).rows
 const fields = { title: '関心事', body: '文章\n二行目' }
 const active = () => true
 const el = (name: string) => $('[data-testid=' + name + ']')
@@ -29,11 +30,11 @@ it('preserves v8 records and clears all notes during full erase', async () => {
     expect(await readNotes(db)).toEqual([])
     expect((await db.places.get('s'))?.kind).toBe('label')
     for (const kind of ['self', 'topic', 'note'] as const)
-      expect(await writeNote(db, kind, undefined, fields, active)).toBe('saved')
+      expect(await writeNote(db, kind, undefined, fields, active, '')).toBe('saved')
     expect(await readNotes(db)).toHaveLength(3)
     await db.deletion.put({ scope: 'all', id: 'wipe' })
     await expect(readNotes(db)).rejects.toThrow()
-    expect(await writeNote(db, 'topic', undefined, fields, active)).toBe('changed')
+    expect(await writeNote(db, 'topic', undefined, fields, active, '')).toBe('changed')
     await deleteAllData(db, [], 'wipe')
     expect(await readNotes(db)).toEqual([])
   } finally {
@@ -50,17 +51,17 @@ it('handles title and body boundaries, line endings, invisible and directional c
 })
 it('rejects duplicate profiles, stale writes, re-creation and expired screens', async () => {
   const { db } = await harness()
-  const create = () => writeNote(db, 'self', undefined, fields, active)
+  const create = () => writeNote(db, 'self', undefined, fields, active, '')
   expect(await Promise.all([create(), create()])).toEqual(['saved', 'changed'])
   const [base] = await readNotes(db)
   expect(base?.title).toBe('自己紹介')
   let count = 0
-  await expect(writeNote(db, 'self', base, null, () => ++count === 1)).rejects.toThrow()
-  expect(await writeNote(db, 'self', base, null, () => false)).toBe('expired')
-  expect(await writeNote(db, 'self', base, null, active)).toBe('saved')
+  await expect(writeNote(db, 'self', base, null, () => ++count === 1, '')).rejects.toThrow()
+  expect(await writeNote(db, 'self', base, null, () => false, '')).toBe('expired')
+  expect(await writeNote(db, 'self', base, null, active, '')).toBe('saved')
   await create()
-  expect(await writeNote(db, 'self', base, fields, active)).toBe('changed')
-  expect(await writeNote(db, 'self', base, null, active)).toBe('changed')
+  expect(await writeNote(db, 'self', base, fields, active, '')).toBe('changed')
+  expect(await writeNote(db, 'self', base, null, active, '')).toBe('changed')
   expect(await readNotes(db)).toHaveLength(1)
 })
 it('edits the profile by topic and searches separate multiline notes, confirms removal', async () => {
@@ -101,7 +102,7 @@ it('edits the profile by topic and searches separate multiline notes, confirms r
 })
 it('blocks late delete after a tab round trip and reports a conflicting edit', async () => {
   const { db, env, overlays } = await open()
-  await writeNote(db, 'topic', undefined, fields, active)
+  await writeNote(db, 'topic', undefined, fields, active, '')
   await vi.waitFor(() => expect(el('note-row')).toBeTruthy())
   await press('note-row')
   vi.spyOn(overlays, 'confirm').mockImplementationOnce(async () => {
@@ -114,7 +115,7 @@ it('blocks late delete after a tab round trip and reports a conflicting edit', a
   await press('note-delete')
   expect(await readNotes(db)).toHaveLength(1)
   const [before] = await readNotes(db)
-  await writeNote(db, 'topic', before, { ...fields, body: '変更後' }, active)
+  await writeNote(db, 'topic', before, { ...fields, body: '変更後' }, active, '')
   await vi.waitFor(() => expect(top().textContent).toContain('別の画面'))
   expect(disabled(el('note-save'))).toBe(true)
   await press('note-cancel')
@@ -122,7 +123,7 @@ it('blocks late delete after a tab round trip and reports a conflicting edit', a
 })
 it('hides stale results on read failure, retries and handles page return', async () => {
   const { db } = await open()
-  await writeNote(db, 'topic', undefined, fields, active)
+  await writeNote(db, 'topic', undefined, fields, active, '')
   await vi.waitFor(() => expect(top().textContent).toContain('関心事'))
   window.dispatchEvent(new Event('pagehide'))
   await settle()
@@ -133,4 +134,49 @@ it('hides stale results on read failure, retries and handles page return', async
   expect(top().textContent).not.toContain('private')
   await click([...top().querySelectorAll<HTMLElement>('ion-button')].find((e) => e.textContent === '再試行')!)
   await vi.waitFor(() => expect(top().textContent).toContain('関心事'))
+})
+it.each(['new', 'edit', 'query'])('forgets %s after a background full erase', async (mode) => {
+  const { db } = await open()
+  await writeNote(db, 'topic', undefined, fields, active, '')
+  await vi.waitFor(() => expect(el('note-row')).toBeTruthy())
+  await input(el('notes-query'), '関心')
+  if (mode === 'query') {
+    await input(el('notes-query'), '非該当')
+    expect(top().textContent).toContain('該当する記録はありません')
+  }
+  if (mode !== 'query') {
+    await press(mode === 'edit' ? 'note-row' : 'note-add')
+    await input(el('note-body'), '未保存の内容')
+  }
+  window.dispatchEvent(new Event('pagehide'))
+  await settle()
+  await deleteAllData(db)
+  window.dispatchEvent(new Event('pageshow'))
+  await vi.waitFor(() => expect(el('notes-query')).toBeTruthy())
+  expect(top().textContent).toContain('まだ記録がありません。')
+  expect(top().querySelector('[data-testid=note-body]')).toBeNull()
+})
+it('distinguishes a topic titled 自己紹介 from the profile', async () => {
+  const { db } = await open()
+  for (const kind of ['self', 'topic'] as const)
+    await writeNote(db, kind, undefined, { title: '自己紹介', body: '同文' }, active, '')
+  await vi.waitFor(() => expect(top().textContent).toContain('話題：自己紹介'))
+})
+it('matches a Greek capital sigma even at a query boundary', async () => {
+  const { db } = await open()
+  await writeNote(db, 'topic', undefined, { ...fields, body: 'ΟΣΑ' }, active, '')
+  await vi.waitFor(() => expect(el('note-row')).toBeTruthy())
+  await input(el('notes-query'), 'ΟΣ')
+  expect(top().textContent).toContain('ΟΣΑ')
+})
+it('rejects an unsaved pre-erase draft and accepts fresh writes after each wipe', async () => {
+  const { db } = await harness()
+  for (let i = 0; i < 2; i++) {
+    const before = await noteSnapshot(db)
+    await deleteAllData(db)
+    const after = await noteSnapshot(db)
+    expect(after.generation).not.toBe(before.generation)
+    expect(await writeNote(db, 'topic', undefined, fields, active, before.generation)).toBe('changed')
+    expect(await writeNote(db, 'topic', undefined, fields, active, after.generation)).toBe('saved')
+  }
 })

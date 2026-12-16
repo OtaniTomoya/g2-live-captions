@@ -141,7 +141,7 @@ export async function personDetails(db: AppDB, anchor: Member, limits: ReadonlyM
   })
 }
 
-export const memoryKey = (s: string) => s.normalize('NFKC').toLowerCase().trim()
+export const memoryKey = (s: string) => s.normalize('NFKC').toLowerCase().replaceAll('ς', 'σ').trim()
 
 export function duplicateNames(groups: Member[][]) {
   const key = (name: string) => memoryKey(name).replace(/\s+/gu, '')

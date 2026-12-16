@@ -1,5 +1,5 @@
-import { useState } from 'preact/hooks'
-import { heading, type Kind, type Note, noteFields, readNotes, writeNote } from '../notes'
+import { useRef, useState } from 'preact/hooks'
+import { heading, type Kind, type Note, noteFields, noteSnapshot, writeNote } from '../notes'
 import { memoryKey } from '../people'
 import { evValue, Hint, Page, WarnCard } from './common'
 import { useEnv } from './env'
@@ -10,8 +10,27 @@ import { useWrite } from './tasks'
 const names = { self: heading, topic: '話題', note: 'ノート' }
 type Draft = { kind: Kind; before: Note | undefined; title: string; body: string }
 export function NotesPage() {
+  const { store } = useEnv()
+  const { value, signal, notice } = useRecords(() => noteSnapshot(store.db), undefined, true)
+  const last = useRef('')
+  if (value) last.current = value.generation
+  return (
+    <Page title="プロフィール・ノート" back={true}>
+      {notice}
+      <Entries key={last.current} generation={last.current} rows={value?.rows} signal={signal} />
+    </Page>
+  )
+}
+function Entries({
+  generation,
+  rows,
+  signal,
+}: {
+  generation: string
+  rows: Note[] | undefined
+  signal: AbortSignal | undefined
+}) {
   const { store, overlays } = useEnv()
-  const { value: rows, signal, notice } = useRecords(() => readNotes(store.db), undefined, true)
   const [tab, select] = useState<'topic' | 'note'>('topic')
   const [query, search] = useState('')
   const [limit, more] = useState(30)
@@ -40,7 +59,14 @@ export function NotesPage() {
           }))
         )
           return null
-        return writeNote(store.db, kind, before, remove ? null : { title, body }, () => !signal.aborted && active())
+        return writeNote(
+          store.db,
+          kind,
+          before,
+          remove ? null : { title, body },
+          () => !signal.aborted && active(),
+          generation,
+        )
       },
       () => {
         set(undefined)
@@ -66,15 +92,17 @@ export function NotesPage() {
   const item = (n: Note) => (
     <ion-item key={n.id} button={true} detail={true} data-testid="note-row" onClick={() => start(n.kind, n)}>
       <ion-label class="ion-text-wrap" style={{ overflowWrap: 'anywhere' }}>
-        <h2>{n.title}</h2>
+        <h2>
+          {n.kind === 'topic' ? '話題：' : ''}
+          {n.title}
+        </h2>
         <p style={{ whiteSpace: 'pre-wrap' }}>{n.body}</p>
         <p>更新　{fmtDateTime(n.updatedAt)}</p>
       </ion-label>
     </ion-item>
   )
   return (
-    <Page title="プロフィール・ノート" back={true}>
-      {notice}
+    <>
       {rows &&
         (draft ? (
           <ion-list inset={true}>
@@ -191,6 +219,6 @@ export function NotesPage() {
             )}
           </>
         ))}
-    </Page>
+    </>
   )
 }

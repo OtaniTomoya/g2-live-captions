@@ -15,10 +15,11 @@ export type Fields = z.infer<typeof noteFields>
 export type Kind = 'self' | 'topic' | 'note'
 export type Note = Fields & { id: string; kind: Kind; version: string; updatedAt: number }
 export const heading = '自己紹介'
-export function readNotes(db: AppDB) {
-  return db.transaction('r', db.notes, db.deletion, async () => {
+const epoch = async (db: AppDB) => (await db.noteEpoch.get('current'))?.token ?? ''
+export function noteSnapshot(db: AppDB) {
+  return db.transaction('r', db.notes, db.noteEpoch, db.deletion, async () => {
     if (await db.deletion.get('all')) throw new Error()
-    return (await db.notes.toArray()).sort((a, b) => b.updatedAt - a.updatedAt)
+    return { generation: await epoch(db), rows: (await db.notes.toArray()).sort((a, b) => b.updatedAt - a.updatedAt) }
   })
 }
 export function writeNote(
@@ -27,12 +28,14 @@ export function writeNote(
   before: Note | undefined,
   fields: Fields | null,
   active: () => boolean,
+  generation: string,
 ): Promise<Result> {
-  return db.transaction('rw', db.notes, db.deletion, async (): Promise<Result> => {
+  return db.transaction('rw', db.notes, db.noteEpoch, db.deletion, async (): Promise<Result> => {
     const id = kind === 'self' ? 'self' : (before?.id ?? crypto.randomUUID())
     const current = await db.notes.get(id)
     if (
       (await db.deletion.get('all')) ||
+      (await epoch(db)) !== generation ||
       current?.version !== before?.version ||
       (before && (before.kind !== kind || before.id !== id || current?.kind !== kind))
     )
