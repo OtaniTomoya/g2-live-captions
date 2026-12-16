@@ -13,7 +13,7 @@ export const noteFields = z.object({
 })
 export type Fields = z.infer<typeof noteFields>
 export type Kind = 'self' | 'topic' | 'note'
-export type Note = Fields & { id: string; kind: Kind; version: string; updatedAt: number }
+export type Note = Fields & { correction?: true; id: string; kind: Kind; version: string; updatedAt: number }
 export const heading = '自己紹介'
 export const epoch = async (db: AppDB) => (await db.noteEpoch.get('current'))?.token ?? ''
 export function noteSnapshot(db: AppDB) {

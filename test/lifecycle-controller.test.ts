@@ -5815,6 +5815,23 @@ describe('idle tools', () => {
       expect(main(a)!.split('\n').length).toBeLessThanOrEqual(style === 'plain' ? 6 : 7)
       expect(a.fb.audio).toHaveLength(0)
     })
+    it('§88 reviews the fact separately, cancels and saves without AI', async () => {
+      const a = await ask('サラの妹はエイミー')
+      const press = async (g: typeof tap | typeof next | typeof prev) => {
+        a.fb.gesture(g)
+        await advance(900)
+      }
+      await press(tap)
+      await press(next)
+      expect(main(a)).toContain('保存内容')
+      await press(prev)
+      expect(await done(a.db.notes.count())).toBe(0)
+      await press(next)
+      await press(tap)
+      expect(main(a)).toContain('記憶を更新しました')
+      expect(await done(a.db.notes.toArray())).toMatchObject([{ title: 'サラの妹', body: 'サラの妹はエイミー' }])
+      expect(a.transport.calls).toHaveLength(0)
+    })
     it('§63 stops before confirmation and sends only one reviewed question', async () => {
       const a = await ask()
       expect(a.c.openReader()).toBe(false)

@@ -2,6 +2,7 @@ import { containsCredential, type Settings } from './config'
 import type { AppDB } from './db'
 import { currentSources, excerpt, lookup, type Passage } from './history'
 import { matcher, normalizeHistory } from './history-terms'
+import { correctionQuestion } from './memory-correction'
 import type { Note } from './notes'
 import { sameAction } from './recap-store'
 
@@ -159,6 +160,9 @@ export async function liveMemory(
   }
   await lookup(db, question, signal, undefined, { exclude, consider })
   let cursor: string | undefined
+  const match = correctionQuestion(question)
+  let priority = 0
+  let correction: RecordHit | undefined
   const last = await db.notes.orderBy(':id').last()
   while (last && cursor !== last.id) {
     signal.throwIfAborted()
@@ -170,18 +174,25 @@ export async function liveMemory(
     if (!batch.length) break
     for (const row of batch) {
       cursor = row.id
-      const rank = score(row.body)
-      if (rank)
-        add({
+      const level = match(row)
+      const rank = row.correction ? Number(level > priority) : score(row.body)
+      if (rank) {
+        const hit: RecordHit = {
           rank: rank + 1,
           kind: notes[row.kind],
           text: row.body,
           at: row.updatedAt,
           label: row.title,
           note: { id: row.id, version: row.version },
-        })
+        }
+        if (level) {
+          priority = level
+          correction = hit
+        } else add(hit)
+      }
     }
   }
+  if (correction) add(correction)
   signal.throwIfAborted()
   let room = 1200
   const hits: RecordHit[] = []
