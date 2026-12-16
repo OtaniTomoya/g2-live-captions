@@ -4,7 +4,7 @@ import type { Frame } from '../glasses/frame'
 import type { Gesture } from '../glasses/input'
 import { PAGE_LINES, pagedLayout, roleInnerWidth } from '../glasses/layout'
 import { READER as R } from '../glasses/strings'
-import { fitLine, pageMarker, sanitizeGlyphs, wrapLines } from '../glasses/text'
+import { DISPLAY_URL, fitLine, pageMarker, sanitizeGlyphs, wrapLines } from '../glasses/text'
 import { sameAction } from '../recap-store'
 import { statusText } from '../tasks'
 import { earlierMinute, fmtDateTime, gapText, MINUTE_UNANSWERED, recapLabels, SPEAKER_LABEL } from '../ui/format'
@@ -13,11 +13,7 @@ type Detail = NonNullable<Awaited<ReturnType<typeof sessionDetail>>>
 const layout = pagedLayout('reader')
 const width = roleInnerWidth(layout, 'main')
 export function readerText(s: string) {
-  return (
-    sanitizeGlyphs(s.normalize('NFC'))
-      .replace(/(?:https?:\/\/|wss?:\/\/|www\.)[^\s。、！？「」『』【】（）〈〉《》]+/gi, '')
-      .trim() || R.omitted
-  )
+  return sanitizeGlyphs(s.normalize('NFC')).replace(DISPLAY_URL, '').trim() || R.omitted
 }
 function line(s: string) {
   return fitLine(readerText(s).replace(/\s+/g, ' '), width)

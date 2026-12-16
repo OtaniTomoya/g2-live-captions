@@ -35,14 +35,15 @@ export function sanitizeGlyphs(text: string): string {
   return out
 }
 
+export const DISPLAY_URL = /(?:https?:\/\/|wss?:\/\/|www\.)[^\s。、！？「」『』【】（）〈〉《》]+/gi
+
 /** Removes markdown markers and URLs so the lens shows plain essentials (SPEC §5.3). */
 export function stripMarkdown(text: string): string {
   return text
     .replace(/```[^\n]*\n?/g, '')
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/\b(?:https?|wss?):\/\/\S+/gi, '')
-    .replace(/\bwww\.\S+/gi, '')
+    .replace(DISPLAY_URL, '')
     .replace(/`([^`]*)`/g, '$1')
     .replace(/(\*\*|__)(.+?)\1/g, '$2')
     .replace(/(^|[^*\w])\*(?!\s)([^*\n]+?)\*(?!\w)/g, '$1$2')

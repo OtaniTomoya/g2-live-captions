@@ -1485,13 +1485,17 @@ describe('web answer boundaries', () => {
     expect(t.calls).toHaveLength(2)
     expect(of('action').at(-1)?.cue.text).toBe('ウェブ検索不可　通常回答')
   })
-  it('omits result URLs echoed by the model from saved web answers', async () => {
+  it.each([
+    ['晴れ https://example.invalid/info', '晴れ'],
+    ['URLhttps://example.invalid/info。締切は明日です', 'URL。締切は明日です'],
+    ['https://example.invalid/info。締切は明日です', '。締切は明日です'],
+  ])('omits result URLs echoed by the model from saved web answers %s', async (answer, expected) => {
     const url = 'https://example.invalid/info'
     send.mockResolvedValueOnce(Response.json({ results: [{ title: '情報', content: '内容 ' + url, url }] }))
-    t.replies.push('{"query":"天気"}', '晴れ ' + url)
+    t.replies.push('{"query":"天気"}', answer)
     await engine.runAction(ANSWER_LAST)
     await settle()
-    expect(of('action').at(-1)?.cue.text).toBe('ウェブ参照　晴れ')
+    expect(of('action').at(-1)?.cue.text).toBe('ウェブ参照　' + expected)
     expect(JSON.stringify(await db.cues.toArray())).not.toContain(url)
   })
   it('cleans up when action setup throws', async () => {
