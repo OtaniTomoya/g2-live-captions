@@ -219,3 +219,39 @@ export function iconBitmap(kind: IconKind): Bitmap {
 export function encodeImage(b: Bitmap): number[] {
   return Array.from(b.px)
 }
+
+const conditions = new Map<string, Bitmap>()
+export function weatherBitmap(icon?: import('../weather').Condition): Bitmap {
+  const k = icon ?? 'empty'
+  const cached = conditions.get(k)
+  if (cached) return cached
+  const b = blank(24, 24)
+  if (icon === 'sun') {
+    ring(b, 12, 12, 5, 2)
+    for (let i = 0; i < 8; i++) {
+      const x = Math.cos((i * Math.PI) / 4),
+        y = Math.sin((i * Math.PI) / 4)
+      line(b, 12 + 8 * x, 12 + 8 * y, 12 + 10 * x, 12 + 10 * y, 2)
+    }
+  } else if (icon === 'moon') {
+    paint(b, (x, y) => dist(x, y, 12, 12) < 10 && dist(x, y, 16, 8) > 8)
+  } else if (icon === 'fog') {
+    for (const y of [6, 12, 18]) line(b, 3, y, 21, y, 2)
+  } else if (icon) {
+    if (icon === 'partly') ring(b, 17, 7, 5, 2)
+    const y = icon === 'cloud' || icon === 'partly' ? 15 : 10
+    disk(b, 6, y, 4.5)
+    disk(b, 12, y - 3, 6)
+    disk(b, 18, y, 4.5)
+    rect(b, 6, y, 18, y + 4)
+    if (icon === 'rain') for (const x of [6, 13, 20]) line(b, x, 17, x - 2, 21, 2)
+    if (icon === 'snow') for (const x of [5, 12, 19]) disk(b, x, 19, 2)
+    if (icon === 'storm') {
+      line(b, 13, 16, 9, 19, 2)
+      line(b, 9, 19, 15, 19, 2)
+      line(b, 15, 19, 11, 22, 2)
+    }
+  }
+  conditions.set(k, b)
+  return b
+}

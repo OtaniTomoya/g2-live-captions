@@ -292,6 +292,7 @@ const noSearch: SearchConfig = {
   searxng: '',
 }
 export const DEFAULT_SETTINGS = {
+  weather: null,
   search: noSearch,
   hub: hubSchema.parse({}),
   version: 2 as const,
@@ -349,6 +350,21 @@ export const SettingsSchema = z.object({
       .safeParse(input)
     return structuredClone({ ...noSearch, ...(fields.success ? fields.data : {}) })
   }),
+  weather: z
+    .object({
+      consent: z.literal(true),
+      label: z
+        .string()
+        .trim()
+        .min(1)
+        .max(180)
+        .regex(/^[^\p{C}]+$/u),
+      latitude: z.number().min(-90).max(90),
+      longitude: z.number().min(-180).max(180),
+      fahrenheit: z.boolean(),
+    })
+    .nullable()
+    .catch(null),
   hub: hubSchema.catch(D.hub),
   rates: z
     .array(RateSchema.nullable().catch(null))
@@ -669,6 +685,7 @@ export function withoutKeys(s: Settings): Settings {
   })
   return {
     ...s,
+    weather: null,
     search: { ...s.search, tavily: strip({ endpoint: s.search.tavily }).endpoint },
     llmProviders: s.llmProviders.map(strip),
     sttProviders: s.sttProviders.map(strip),

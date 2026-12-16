@@ -359,6 +359,7 @@ export class LifecycleController implements AppController {
   private readonly audio: AudioInput
   private readonly engine: CueEngine
   private readonly hub: IdleHub
+  private weatherRequest = 0
   private hubSuspended: 'page' | 'host' | 'request' | 'prompt' | null = null
   private hubBackground = false
   private suspension = 0
@@ -422,7 +423,13 @@ export class LifecycleController implements AppController {
           !this.check &&
           !this.startHolds
         )
-          return this.renderer.show(this.hub.frame(f, this.d.getSettings().hub))
+          return this.renderer.show(
+            this.hub.frame(
+              f,
+              this.d.getSettings().hub,
+              this.d.getSettings().privateMode ? null : this.d.getSettings().weather,
+            ),
+          )
         if (this.hub.active) this.hub.leave()
         if (
           !this.run &&
@@ -790,6 +797,7 @@ export class LifecycleController implements AppController {
       ...this.state,
       reading: !!this.reader,
       readingId: this.reader?.sessionId ?? null,
+      weatherRequest: this.weatherRequest,
       displayFailed: this.renderer.hasFailedWrites,
       lastSavedId: this.lastSavedId,
       aiLocked: !!this.run || !!this.finalizing,
@@ -2091,6 +2099,7 @@ export class LifecycleController implements AppController {
 
   private async onStoreChanged(): Promise<void> {
     const s = this.d.getSettings()
+    this.hub.weather.configure(s.privateMode ? null : s.weather)
     const modes = this.d.getModes()
     if (modes !== this.lastModes || s.activeModeId !== this.lastActiveModeId) {
       const followActive = s.activeModeId !== this.lastActiveModeId
@@ -2242,6 +2251,11 @@ export class LifecycleController implements AppController {
           return
         }
         if (action === 'handled') return
+        if (action === 'weather') {
+          this.weatherRequest++
+          this.changed()
+          return
+        }
         if (action === 'captions') return this.onEffect({ kind: 'startSession', modeId: CAPTIONS_ONLY.id })
         if (action === 'translate') return this.onEffect({ kind: 'startTranslation' })
         if (action === 'reader') {

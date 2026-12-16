@@ -81,7 +81,7 @@ export type TextRole =
 export const PORTRAIT_W = 80,
   PORTRAIT_H = 100,
   PORTRAIT_SLOT = PORTRAIT_W + 4
-export type ImageRole = 'aperture' | 'icon' | 'portrait'
+export type ImageRole = 'aperture' | 'icon' | 'portrait' | 'weather'
 export type ListRole = 'menu' | 'lensMenu'
 export type Role = TextRole | ImageRole | ListRole
 
@@ -103,6 +103,7 @@ export const CONTAINER_ID: Readonly<Record<Role, number>> = {
   trPartial: 14,
   lensMenu: 15,
   portrait: 16,
+  weather: 17,
 }
 
 interface BoxBase {
@@ -261,12 +262,13 @@ export function captionsLayout(captionWidth: Width): PageLayout {
 
 export const recorderLayout = page('recorder', [text('main', 0, BOTTOM_STATUS_Y, SCREEN.width, 1, true)])
 
-export function hubLayout(style: 'plain' | 'text' | 'cards'): PageLayout {
+export function hubLayout(style: 'plain' | 'text' | 'cards', weather = false): PageLayout {
   const cards = style === 'cards'
   if (style === 'plain') return page('start', [text('main', 0, 36, 576, 6, true), bottomStatus()])
   return page('start', [
-    { ...text('footer', 0, 0, 300, 1), border: cards },
-    { ...text('trigger', 304, 0, 236, 1), border: cards },
+    ...(weather ? [{ kind: 'image' as const, role: 'weather' as const, x: 0, y: 4, w: 24, h: 24 }] : []),
+    { ...text('footer', weather ? 28 : 0, 0, weather ? 364 : 300, 1), border: cards },
+    { ...text('trigger', weather ? 396 : 304, 0, weather ? 144 : 236, 1), border: cards },
     { ...text('main', 0, 44, 576, 7, true), border: cards },
     bottomStatus(),
     { kind: 'image', role: 'aperture', x: APERTURE_X, y: 0, w: APERTURE_SIZE, h: APERTURE_SIZE },

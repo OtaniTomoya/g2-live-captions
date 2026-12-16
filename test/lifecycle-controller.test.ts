@@ -6210,6 +6210,45 @@ describe('idle tools', () => {
     expect(main(a)).toContain('● 保存した会話')
     expect(a.fb.audio).toHaveLength(0)
   })
+  it.each(['sleep', 'private', 'leave', 'suspend', 'revoke', 'dispose'] as const)(
+    'stops idle weather on %s and never records on attribution',
+    async (reason) => {
+      const send = vi.fn(() => new Promise<Response>(() => {}))
+      const original = globalThis.fetch
+      globalThis.fetch = send
+      try {
+        const a = make({ tools: ['captions'], blank: true })
+        await advance(100)
+        expect(send).not.toHaveBeenCalled()
+        a.setSettings({
+          ...a.settings(),
+          weather: { label: '試験市', consent: true, latitude: 12, longitude: 15, fahrenheit: false },
+        })
+        await advance(300)
+        expect(send).toHaveBeenCalledTimes(1)
+        a.fb.gesture(next)
+        await advance(200)
+        expect(main(a)).toContain('● 天気・出典')
+        a.fb.gesture(tap)
+        await advance(200)
+        expect(a.c.getState().weatherRequest).toBe(1)
+        expect(a.fb.audio).toHaveLength(0)
+        const signal = vi.mocked(globalThis.fetch).mock.calls[0]?.[1]?.signal
+        expect(signal?.aborted).toBe(false)
+        if (reason === 'sleep') await advance(30100)
+        if (reason === 'private') a.setSettings({ ...a.settings(), privateMode: true })
+        if (reason === 'leave') a.setSettings({ ...a.settings(), hub: { ...a.settings().hub, style: 'plain' } })
+        if (reason === 'revoke') a.setSettings({ ...a.settings(), weather: null })
+        if (reason === 'suspend') a.c.suspendProcessing()
+        if (reason === 'dispose') await done(a.c.dispose())
+        await advance(300)
+        expect(signal?.aborted).toBe(true)
+        expect(send).toHaveBeenCalledTimes(1)
+      } finally {
+        globalThis.fetch = original
+      }
+    },
+  )
   it('refreshes only the clock at a minute boundary and shows task read errors with retry', async () => {
     const a = make({ style: 'text', tools: ['tasks'] })
     await advance(100)

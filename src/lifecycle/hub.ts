@@ -1,15 +1,17 @@
 import { liveQuery } from 'dexie'
 import type { HubTool, Settings } from '../config'
 import type { AppDB } from '../db'
-import { apertureBitmap } from '../glasses/aperture'
+import { apertureBitmap, weatherBitmap } from '../glasses/aperture'
 import type { Frame } from '../glasses/frame'
 import type { Gesture } from '../glasses/input'
 import { hubLayout, hubTaskLayout, roleInnerWidth, startLayout } from '../glasses/layout'
 import { HUB, LENS_TEXT, toolLabels } from '../glasses/strings'
 import { fitLine, pageMarker, sanitizeGlyphs } from '../glasses/text'
 import { compareTasks, type TaskRow } from '../tasks'
+import { Weather } from '../weather'
 import { readerPages, readerText } from './reader'
 
+type Choice = HubTool | 'weather'
 type Options = Settings['hub']
 export function visibleTools(h: Options, translate: boolean): HubTool[] {
   const tools = h.tools.filter((t) => translate || t !== 'translate')
@@ -39,8 +41,8 @@ const blank: Frame = { layout: startLayout(), text: { main: '', status: '' }, im
 /** Only owns Start. Never forwards a wake or a page transition to a recording action. */
 export class IdleHub {
   private screen: 'tools' | 'modes' | 'tasks' | 'detail' = 'tools'
-  private selected: HubTool = 'record'
-  private tools: HubTool[] = []
+  private selected: Choice = 'record'
+  private tools: Choice[] = []
   private visible = false
   private asleep = false
   private clock?: ReturnType<typeof setTimeout> | undefined
@@ -51,18 +53,22 @@ export class IdleHub {
   private page = 0
   private pages: string[] = []
   private style: Options['style'] = 'modes'
+  readonly weather: Weather
   constructor(
     private db: AppDB,
     private now: () => number,
     private redraw: () => void,
     private translate: boolean,
-  ) {}
+  ) {
+    this.weather = new Weather(redraw, now)
+  }
   private unsubscribe() {
     this.sub?.unsubscribe()
     this.sub = undefined
     this.rows = undefined
   }
   leave() {
+    this.weather.stop()
     this.visible = false
     this.asleep = false
     this.screen = 'tools'
@@ -93,19 +99,23 @@ export class IdleHub {
       (await this.db.tasks.toArray()).filter((r) => r.status === 'open').sort(compareTasks),
     ).subscribe({ next: update, error: () => update(null) })
   }
-  frame(base: Frame, h: Options): Frame {
+  frame(base: Frame, h: Options, region: Settings['weather'] = null): Frame {
+    this.weather.configure(region)
     if (base.layout.screen !== 'start' || h.style === 'modes') {
       if (this.visible) this.leave()
       this.style = h.style
       return base
     }
-    const tools = visibleTools(h, this.translate)
-    if (this.style !== h.style || this.tools.join() !== tools.join()) {
+    const tools: Choice[] = visibleTools(h, this.translate)
+    const changed = this.style !== h.style || this.tools.filter((t) => t !== 'weather').join() !== tools.join()
+    if (region && h.style !== 'plain') tools.push('weather')
+    if (changed) {
       this.leave()
       this.style = h.style
-      this.tools = tools
       this.selected = tools[0]!
     }
+    this.tools = tools
+    if (!tools.includes(this.selected)) this.selected = tools[0]!
     this.visible = true
     const status = base.text.status ?? ''
     if (this.screen !== 'tools' || !h.blank || status) {
@@ -118,6 +128,7 @@ export class IdleHub {
       }, 30000)
     }
     if (this.screen !== 'tools' || this.asleep || h.style === 'plain') {
+      this.weather.stop()
       clearTimeout(this.clock)
       this.clock = undefined
     } else if (!this.clock) {
@@ -138,7 +149,8 @@ export class IdleHub {
     if (h.style !== 'plain' || this.screen !== 'tools') this.observe()
     else this.unsubscribe()
     if (this.screen !== 'tools') return this.tasks(status)
-    const layout = hubLayout(h.style)
+    const reading = region && h.style !== 'plain' ? this.weather.show(region) : null
+    const layout = hubLayout(h.style, !!reading)
     const idx = tools.indexOf(this.selected)
     const [title, detail] = base.text.main?.split('\n') ?? []
     const warning =
@@ -147,7 +159,9 @@ export class IdleHub {
         : ''
     const lines = tools.map(
       (id, i) =>
-        (i === idx ? '● ' : '　') + toolLabels[id] + (id === 'record' && title ? '　' + readerText(title) : ''),
+        (i === idx ? '● ' : '　') +
+        (id === 'weather' ? HUB.weather : toolLabels[id]) +
+        (id === 'record' && title ? '　' + readerText(title) : ''),
     )
     const main = [pageMarker(idx, tools.length) + warning, ...lines]
       .map((l) => fitLine(sanitizeGlyphs(l), roleInnerWidth(layout, 'main') - 4))
@@ -159,10 +173,17 @@ export class IdleHub {
       text: {
         main,
         status,
-        footer: fitLine(hubClock(new Date(this.now()), h), roleInnerWidth(layout, 'footer') - 4),
-        trigger: fitLine(HUB.count + count, roleInnerWidth(layout, 'trigger') - 4),
+        footer: fitLine(
+          hubClock(new Date(this.now()), h).replace('　', reading ? ' ' : '　') +
+            (reading ? ' ' + reading.text + (reading.icon ? ' Open-Meteo' : '') : ''),
+          roleInnerWidth(layout, 'footer') - 4,
+        ),
+        trigger: fitLine(
+          reading && this.rows === null ? '件数失敗' : HUB.count + count,
+          roleInnerWidth(layout, 'trigger') - 4,
+        ),
       },
-      images: { aperture: apertureBitmap('paused') },
+      images: { aperture: apertureBitmap('paused'), ...(reading ? { weather: weatherBitmap(reading.icon) } : {}) },
     }
   }
   private tasks(status: string): Frame {
@@ -191,7 +212,7 @@ export class IdleHub {
       images: {},
     }
   }
-  input(g: Gesture): HubTool | 'handled' | 'woke' | undefined {
+  input(g: Gesture): Choice | 'handled' | 'woke' | undefined {
     if (!this.visible) return
     this.cancelSleep()
     if (this.asleep) {

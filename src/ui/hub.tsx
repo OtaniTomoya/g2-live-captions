@@ -4,6 +4,8 @@ import { toolLabels } from '../glasses/strings'
 import { evChecked, evValue, Hint, Page } from './common'
 import { errorText, useData, useEnv } from './env'
 
+import { WeatherPage } from './weather'
+
 type Options = Settings['hub']
 export function HubLink() {
   const env = useEnv()
@@ -72,6 +74,9 @@ export function HubSettings() {
               </ion-item>
             ),
           )}
+        <ion-item button={true} detail={true} data-testid="weather-link" onClick={() => env.nav.push(<WeatherPage />)}>
+          <ion-label>天気と地域</ion-label>
+        </ion-item>
       </ion-list>
       {h.style === 'modes' ? (
         <Hint>グラスから会話のモードを直接選びます。ツールを並べるには別の待機画面を選んでください。</Hint>
