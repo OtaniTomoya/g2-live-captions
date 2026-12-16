@@ -86,7 +86,7 @@ export async function voiceReady(signal: AbortSignal) {
   return !!japanese(s) && !s.speaking && !s.pending && !s.paused
 }
 
-export async function playVoice(chunks: string[], signal: AbortSignal) {
+export async function playVoice(chunks: string[], signal: AbortSignal, speaking?: (on: boolean) => void) {
   const s = globalThis.speechSynthesis
   for (const text of chunks) {
     signal.throwIfAborted()
@@ -102,6 +102,8 @@ export async function playVoice(chunks: string[], signal: AbortSignal) {
         new Promise<void>((resolve, reject) => {
           timer = setTimeout(() => reject(new Error()), 5000)
           u.onstart = () => {
+            if (!owned || signal.aborted) return
+            speaking?.(true)
             clearTimeout(timer)
             timer = setTimeout(() => reject(new Error()), 60000)
           }
@@ -121,7 +123,11 @@ export async function playVoice(chunks: string[], signal: AbortSignal) {
     } finally {
       clearTimeout(timer)
       u.onstart = u.onend = u.onerror = null
-      if (owned) s.cancel()
+      speaking?.(false)
+      if (owned) {
+        owned = false
+        s.cancel()
+      }
     }
   }
 }

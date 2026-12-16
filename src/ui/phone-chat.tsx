@@ -180,7 +180,7 @@ export function PhoneChat() {
         </ion-item>
       </ion-list>
       {invalid && <Hint>{invalid}</Hint>}
-      <ChatVoice key={generation} listening={listen} disabled={op.busy || voice.busy} useText={set} />
+      <ChatVoice key={generation} listening={listen} playing={voice.busy} disabled={op.busy} useText={set} />
       {voice.controls}
       <ion-button expand="block" data-testid="chat-send" disabled={disabled} onClick={send}>
         {op.busy ? '回答を待っています' : '送信'}

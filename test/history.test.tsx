@@ -1016,29 +1016,33 @@ describe('§72 phone voice mode', () => {
     expect(top().textContent).toContain('コードをコピー')
     expect(ask).toHaveBeenCalledTimes(2)
   })
-  it.each(['tab', 'pagehide', 'new', 'session', 'off'])('never reads a delayed reply after %s', async (why) => {
-    const { ask, speak, send, env, controller } = await chat()
-    let finish = () => {}
-    ask.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          finish = () => resolve(response)
-        }),
-    )
-    await enable()
-    await send()
-    expect(ask).toHaveBeenCalledOnce()
-    if (why === 'tab') env.nav.selectTab('home')
-    if (why === 'pagehide') window.dispatchEvent(new Event('pagehide'))
-    if (why === 'new') await click($('[data-testid=chat-new]'))
-    if (why === 'session') await controller.startSession({ modeId: 'conversation', mic: 'phone' })
-    if (why === 'off') await click($('[data-testid=voice-disable]'))
-    await settle()
-    env.nav.selectTab('ask')
-    finish()
-    await settle()
-    expect(speak.mock.calls.map(([text]) => text)).toEqual([null])
-  })
+  it.each(['tab', 'pagehide', 'new', 'session', 'off', 'settings'])(
+    'never reads a delayed reply after %s',
+    async (why) => {
+      const { ask, speak, send, env, controller, store } = await chat()
+      let finish = () => {}
+      ask.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = () => resolve(response)
+          }),
+      )
+      await enable()
+      await send()
+      expect(ask).toHaveBeenCalledOnce()
+      if (why === 'tab') env.nav.selectTab('home')
+      if (why === 'pagehide') window.dispatchEvent(new Event('pagehide'))
+      if (why === 'new') await click($('[data-testid=chat-new]'))
+      if (why === 'session') await controller.startSession({ modeId: 'conversation', mic: 'phone' })
+      if (why === 'settings') await store.update((s) => ({ ...s, mic: s.mic === 'phone' ? 'glasses' : 'phone' }))
+      if (why === 'off') await click($('[data-testid=voice-disable]'))
+      await settle()
+      env.nav.selectTab('ask')
+      finish()
+      await settle()
+      expect(speak.mock.calls.map(([text]) => text)).toEqual([null])
+    },
+  )
   it('stops playback on tab departure without losing the displayed reply', async () => {
     const { ask, speak, send, env } = await chat()
     ask.mockResolvedValue(response)
@@ -1060,5 +1064,53 @@ describe('§72 phone voice mode', () => {
     await settle()
     expect(top().textContent).toContain('新しい回答')
     expect(speak).toHaveBeenCalledTimes(2)
+  })
+
+  it('permits voice after device check completion but not while stopping', async () => {
+    const { controller, speak } = await chat()
+    controller.setState({ selfCheck: { phrase: '確認', stages: [], done: true }, selfCheckStopping: true })
+    await settle()
+    expect(top().querySelector('[data-testid=voice-enable]')).toBeNull()
+    controller.setState({ selfCheckStopping: false })
+    await settle()
+    await enable()
+    expect(speak).toHaveBeenCalledOnce()
+  })
+  it('offers mic retry when a manual stop leaves capture unconfirmed', async () => {
+    const { controller } = await chat()
+    await enable()
+    await click($('[data-testid=voice-disable]'))
+    controller.setState({ micCloseError: true, micCloseSource: 'phone' })
+    await settle()
+    expect(top().textContent).toContain('スマホのマイクがオンのまま')
+    expect($('[data-testid=mic-close-retry]')).toBeTruthy()
+  })
+  it.each(['ionNavWillChange', 'ionTabsWillChange'])('aborts before first %s completes', async (event) => {
+    const { speak } = await chat()
+    await enable()
+    const el = $('[data-testid=voice-disable]')
+    el.closest(event === 'ionNavWillChange' ? 'ion-nav' : 'ion-tabs')!.dispatchEvent(new Event(event))
+    expect(speak.mock.calls[0]?.[2].aborted).toBe(true)
+  })
+  it('keeps an unaccepted dictation preview during greeting', async () => {
+    const { env, speak } = await chat()
+    env.controller.dictatePhone = () => ({
+      finish: vi.fn(),
+      cancel: vi.fn(),
+      result: Promise.resolve({ text: '下書きの候補' }),
+    })
+    await click($('[data-testid=begin-voice]'))
+    expect(top().textContent).toContain('下書きの候補')
+    let finish = () => {}
+    speak.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve('')
+        }),
+    )
+    await enable()
+    finish()
+    await settle()
+    expect(top().textContent).toContain('下書きの候補')
   })
 })

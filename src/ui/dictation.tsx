@@ -7,10 +7,12 @@ import { useController, useData, useEnv } from './env'
 import { inTransition } from './nav'
 
 export function ChatVoice({
+  playing = false,
   disabled,
   useText,
   listening,
 }: {
+  playing?: boolean
   disabled: boolean
   useText: (text: string) => void
   listening: (busy: boolean) => void
@@ -21,6 +23,7 @@ export function ChatVoice({
   return (
     <VoiceInput
       key={JSON.stringify([live?.id, mic])}
+      playing={playing}
       id={live?.id}
       mic={mic}
       field="question"
@@ -37,6 +40,7 @@ export function ChatVoice({
 }
 
 export function VoiceInput({
+  playing = false,
   mic,
   listening,
   id,
@@ -44,6 +48,7 @@ export function VoiceInput({
   disabled,
   useText,
 }: {
+  playing?: boolean
   mic?: 'glasses' | 'phone'
   listening?: (busy: boolean) => void
   id?: string | undefined
@@ -97,7 +102,7 @@ export function VoiceInput({
     }
   }, [id, env, settings, disabled])
   const begin = async () => {
-    if (pending.current || disabled || !ready()) return
+    if (pending.current || playing || disabled || !ready()) return
     report('')
     set('')
     if (env.store.get().settings !== settings) return
@@ -157,7 +162,7 @@ export function VoiceInput({
               </ion-button>
             </>
           )}
-          <ion-button data-testid="begin-voice" fill="outline" disabled={disabled} onClick={begin}>
+          <ion-button data-testid="begin-voice" fill="outline" disabled={disabled || playing} onClick={begin}>
             {draft ? '話し直す' : field === 'question' ? '質問を音声入力' : '指示を音声入力'}
           </ion-button>
         </>

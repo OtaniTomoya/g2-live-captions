@@ -95,3 +95,21 @@ it.each([true, false])('bounds missing playback callbacks after start=%s', async
   expect(synth.cancel).toHaveBeenCalledOnce()
   expect(synth.speak).toHaveBeenCalledOnce()
 })
+
+it('leaves an existing speech queue intact between chunks', async () => {
+  vi.useFakeTimers()
+  const synth = {
+    pending: false,
+    getVoices: () => [{ lang: 'ja', localService: true }],
+    speak: vi.fn((u: SpeechSynthesisUtterance) => {
+      synth.pending = true
+      u.onend?.call(u, {} as SpeechSynthesisEvent)
+    }),
+    cancel: vi.fn(),
+  }
+  vi.stubGlobal('speechSynthesis', synth)
+  vi.stubGlobal('SpeechSynthesisUtterance', class {})
+  await expect(playVoice(['例', '続き'], signal)).rejects.toThrow()
+  expect(synth.speak).toHaveBeenCalledOnce()
+  expect(synth.cancel).not.toHaveBeenCalled()
+})

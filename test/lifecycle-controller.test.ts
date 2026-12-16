@@ -10136,4 +10136,79 @@ describe('§72 local voice playback', () => {
     await done(e.c.retryMic())
     expect(e.c.translationRefusal()).toBeNull()
   })
+
+  it('does not greet or open the mic in private mode', async () => {
+    const { e, spoken, stop } = playback()
+    vi.setSystemTime(new Date(2026, 11, 17, 8))
+    e.setSettings({ ...e.settings(), privateMode: true })
+    await settle()
+    expect(await e.c.speakPhone(null, e.settings(), stop.signal)).toBe('')
+    expect(spoken).toHaveLength(0)
+    expect(e.fb.audio).toHaveLength(0)
+    expect(await e.db.usage.count()).toBe(0)
+  })
+  it('ignores noise before speech starts and stale events after interruption', async () => {
+    const { e, spoken, cancel, read, stop } = playback()
+    speechSynthesis.speak = (u) => {
+      spoken.push(u)
+    }
+    await settle()
+    const reading = read()
+    await settle()
+    for (let i = 0; i < 30; i++) e.fb.loudFrame()
+    await settle()
+    expect(cancel).not.toHaveBeenCalled()
+    const first = spoken[0]!
+    const late = first.onstart!
+    stop.abort()
+    await done(reading)
+    const next = e.c.speakPhone('次の回答', e.settings(), new AbortController().signal)
+    await settle()
+    late.call(first, {} as SpeechSynthesisEvent)
+    for (let i = 0; i < 30; i++) e.fb.loudFrame()
+    await settle()
+    expect(cancel).toHaveBeenCalledOnce()
+    const last = spoken[1]!
+    last.onend!.call(last, {} as SpeechSynthesisEvent)
+    expect(await done(next)).toBe('')
+  })
+  it('counts the wait for the voice list against the 10 second opening budget', async () => {
+    const { e, read, local, spoken } = playback()
+    await settle()
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => Date.now() - T0)
+    try {
+      const synth = Object.assign(new EventTarget(), { getVoices: () => (Date.now() === T0 ? [] : [local]) })
+      vi.stubGlobal('speechSynthesis', synth)
+      e.fb.holdMicOpen()
+      const reading = read()
+      await advance(1500)
+      expect(lastAudio(e)?.open).toBe(true)
+      await advance(8500)
+      e.fb.releaseMicOpen()
+      expect(await done(reading)).toContain('時間切れ')
+      expect(spoken).toHaveLength(0)
+      expect(lastAudio(e)?.open).toBe(false)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+  it('bounds total playback even across many successful chunks', async () => {
+    const { e, stop, cancel } = playback()
+    await settle()
+    speechSynthesis.speak = (u) => {
+      u.onstart!.call(u, {} as SpeechSynthesisEvent)
+      setTimeout(() => u.onend?.call(u, {} as SpeechSynthesisEvent), 50000)
+    }
+    const frames = setInterval(() => e.fb.audioFrame(), 500)
+    try {
+      const reading = e.c.speakPhone('長い文です。'.repeat(8), e.settings(), stop.signal)
+      await settle()
+      await advance(180000)
+      expect(await reading).toContain('3分')
+      expect(cancel).toHaveBeenCalledOnce()
+      expect(lastAudio(e)?.open).toBe(false)
+    } finally {
+      clearInterval(frames)
+    }
+  })
 })

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
-import { Hint } from './common'
+import { Hint, MicCloseCard } from './common'
 import { useController, useData, useEnv } from './env'
 import { inTransition } from './nav'
 
@@ -7,8 +7,8 @@ export function usePhoneVoice(disabled: boolean) {
   const env = useEnv()
   const { controller, nav } = env
   const { settings } = useData()
-  const { live, selfCheck, asking, reading, micCloseError } = useController()
-  const unavailable = !!(live || selfCheck || asking || reading || micCloseError)
+  const { live, selfCheck, selfCheckStopping, asking, reading, micCloseError } = useController()
+  const unavailable = !!(live || selfCheck?.done === false || selfCheckStopping || asking || reading || micCloseError)
   const root = useRef<HTMLElement>(null)
   const current = useRef<AbortController | null>(null)
   const [enabled, set] = useState(false)
@@ -28,13 +28,10 @@ export function usePhoneVoice(disabled: boolean) {
     const off = nav.subscribe(() => {
       if (nav.current() !== env.stackTab) reset()
     })
-    const ion = root.current?.closest('ion-nav')
-    ion?.addEventListener('ionNavWillChange', reset)
     window.addEventListener('pagehide', reset)
     document.addEventListener('visibilitychange', hide)
     return () => {
       off()
-      ion?.removeEventListener('ionNavWillChange', reset)
       window.removeEventListener('pagehide', reset)
       document.removeEventListener('visibilitychange', hide)
       reset()
@@ -74,6 +71,9 @@ export function usePhoneVoice(disabled: boolean) {
     if (current.current || disabled || !active()) return
     const mode = new AbortController()
     current.current = mode
+    const el = root.current
+    el?.closest('ion-nav')?.addEventListener('ionNavWillChange', reset, { signal: mode.signal })
+    el?.closest('ion-tabs')?.addEventListener('ionTabsWillChange', reset, { signal: mode.signal })
     controller.voiceSignal?.addEventListener('abort', reset, { once: true, signal: mode.signal })
     set(true)
     void play(null, mode)
@@ -83,7 +83,9 @@ export function usePhoneVoice(disabled: boolean) {
       <Hint>
         音声モードでは新しい回答をスマホで読み上げます。周囲にも聞こえます。朝は1日1回挨拶します。再生中はスマホのマイクで音量だけを端末内で確認し、話しかけると止まります。周囲の音や読み上げの声で止まる場合はイヤホンをお使いください。
       </Hint>
-      {unavailable ? (
+      {micCloseError ? (
+        <MicCloseCard />
+      ) : unavailable ? (
         <Hint>録音やグラスでの操作を終了すると使えます。</Hint>
       ) : enabled ? (
         <>

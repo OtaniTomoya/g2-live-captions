@@ -2116,6 +2116,7 @@ export class LifecycleController implements AppController {
     if (!this.phoneAvailable(settings) || caller.aborted) return busy
     const local = new AbortController()
     const signal = AbortSignal.any([caller, this.voiceSignal, local.signal])
+    const setupAt = performance.now()
     const day = new Date(this.now()).toDateString()
     const greeting = text === null
     let chunks: string[]
@@ -2134,10 +2135,13 @@ export class LifecycleController implements AppController {
       loud = 0,
       issue = '',
       playing = false
-    let timeout = setTimeout(() => {
-      issue = '読み上げの準備が時間切れになりました。'
-      local.abort()
-    }, 10000)
+    let timeout = setTimeout(
+      () => {
+        issue = '読み上げの準備が時間切れになりました。'
+        local.abort()
+      },
+      Math.max(0, 10000 - (performance.now() - setupAt)),
+    )
     this.phoneCapture = {
       cancel: (message) => {
         issue = message ?? INTERRUPTED
@@ -2163,8 +2167,10 @@ export class LifecycleController implements AppController {
           issue = '読み上げを3分で終了しました。続きは画面で確認してください。'
           local.abort()
         }, 180000)
-        playing = true
-        await playVoice(chunks, signal)
+        await playVoice(chunks, signal, (on) => {
+          playing = on
+          loud = 0
+        })
       }
     } catch {
       issue = issue || (signal.aborted ? INTERRUPTED : VOICE_ERROR)
