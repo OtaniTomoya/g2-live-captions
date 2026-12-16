@@ -4,13 +4,13 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { loadSettings } from '../src/config'
 import { SEARXNG_ORIGINS } from '../src/providers'
 import { testQuery } from '../src/search'
-import { $, click, disabled, harness, input, ion, settle, top } from './helpers/ui'
+import { $, click, configured, disabled, harness, input, ion, settle, top } from './helpers/ui'
 
 const field = (name: string) => $(`[data-field="search${name}"]`)
 const save = () => $('[data-testid="search-save"]')
 const check = () => $('[data-test-search="tavily"]')
-async function page() {
-  const h = await harness()
+async function page(settings = configured()) {
+  const h = await harness(settings)
   h.env.nav.selectTab('settings')
   await settle()
   await click($('[data-testid="nav-search"]'))
@@ -124,4 +124,17 @@ it('selects a packaged SearXNG origin and points to JSON permissions on refusal'
   } finally {
     allowed.delete(host)
   }
+})
+it('guides a user whose old private build selected a now unavailable server', async () => {
+  const settings = configured()
+  settings.search = { ...settings.search, primary: 'searxng', enabled: true, searxng: 'https://removed.invalid' }
+  const h = await page(settings)
+  expect(h.store.get().settings.search.enabled).toBe(false)
+  await ion(field('Enabled'), 'ionChange', { checked: true })
+  expect(top().textContent).toContain('検索先を Tavily に変更')
+  await ion(field('Primary'), 'ionChange', { value: 'tavily' })
+  expect(top().textContent).toContain('APIキーを入力')
+  expect(top().textContent).not.toContain('削除するには')
+  await input(field('Key'), 'search-fixture')
+  expect(disabled(save())).toBe(false)
 })

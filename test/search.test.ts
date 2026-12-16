@@ -152,19 +152,22 @@ it('rolls back on cancellation, configuration change or midnight before commit',
   const now = Date.now()
   const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
   const put = db.usage.put.bind(db.usage)
-  for (const change of [
-    () => clock.mockReturnValue(now + 86400000),
-    () => {
-      current = { ...settings }
-    },
-    () => controller.abort(),
-  ]) {
+  for (const [reason, change] of [
+    ['day', () => clock.mockReturnValue(now + 86400000)],
+    [
+      'cancelled',
+      () => {
+        current = { ...settings }
+      },
+    ],
+    ['cancelled', () => controller.abort()],
+  ] as const) {
     vi.spyOn(db.usage, 'put').mockImplementationOnce((row) => {
       change()
       return put(row)
     })
     const result = await run()
-    expect(result).toMatchObject(Date.now() !== now ? { reason: 'day' } : { ok: false })
+    expect(result).toEqual({ ok: false, reason })
     expect(await db.usage.count()).toBe(0)
     clock.mockReturnValue(now)
     current = settings

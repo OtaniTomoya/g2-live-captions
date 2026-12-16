@@ -26,14 +26,19 @@ export function SearchPage() {
   const tavily = remove ? { baseUrl: TAVILY, keyOrigin: '', apiKey: '' } : applyEndpointEdit(saved.tavily, TAVILY, key)
   const draft = { enabled, primary, backup, daily: Number(limit), tavily, searxng }
   const origins = [...SEARXNG_ORIGINS].filter(allowedSearx)
-  const error =
-    !/^\d+$/.test(limit) || draft.daily < 1 || draft.daily > 1000
-      ? '1日の検索上限を1〜1,000の整数で入力してください。'
-      : (searxng && !allowedSearx(searxng)) || (enabled && (primary === 'searxng' || backup) && !searxng)
-        ? '登録済みのSearXNGのアドレスを選んでください。'
-        : !searchSchema.safeParse(draft).success
-          ? 'Tavily のAPIキーを確認してください。削除するには利用をオフにするか検索先を変更してください。'
-          : undefined
+  function validationError() {
+    if (!/^\d+$/.test(limit) || draft.daily < 1 || draft.daily > 1000)
+      return '1日の検索上限を1〜1,000の整数で入力してください。'
+    if (enabled && !origins.length && primary === 'searxng')
+      return '検索先を Tavily に変更するか、SearXNG を登録したビルドを使ってください。'
+    if (enabled && !origins.length && backup) return '予備の検索先をオフにしてください。'
+    if ((searxng && !allowedSearx(searxng)) || (enabled && (primary === 'searxng' || backup) && !searxng))
+      return '登録済みのSearXNGのアドレスを選んでください。'
+    if (searchSchema.safeParse(draft).success) return
+    if (remove) return 'キーを削除するには、ウェブ検索をオフにするか、検索先と予備から Tavily を外してください。'
+    return tavily.apiKey ? 'Tavily のAPIキーの形式を確認してください。' : 'Tavily のAPIキーを入力してください。'
+  }
+  const error = validationError()
   const valid = !error
   const dirty =
     enabled !== saved.enabled ||
