@@ -287,6 +287,12 @@ export class FakeController implements AppController {
     return undefined
   }
 
+  setGuidance(id: string, text: string) {
+    if (this.state.live?.id !== id) return false
+    this.patchLive({ guidance: text.trim() })
+    return true
+  }
+
   setCueState(state: UiCueState): void {
     this.record('setCueState', state)
     this.patchLive({ cueState: state, cuePausedUntil: state === 'paused' ? Date.now() + 10 * 60_000 : null })

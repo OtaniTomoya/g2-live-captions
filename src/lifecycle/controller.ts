@@ -12,10 +12,12 @@ import {
 import {
   activeStt,
   type ConversationAI,
+  containsCredential,
   conversationAI,
   conversationSetupMessages,
   conversationUse,
   type LlmRecord,
+  llmForUse,
   type MicSource,
   redact,
   type Settings,
@@ -49,7 +51,7 @@ import {
   validCallCount,
 } from '../db'
 import { type DraftState, type MakeDraft, makeDraft, recentSpeech } from '../followup'
-import { type GenerateMode, generateMode } from '../generate-mode'
+import { type GenerateMode, generateMode, shortInstruction } from '../generate-mode'
 import { type LensInput, toLensInput } from '../glasses/input'
 import { containerRef, recorderLayout } from '../glasses/layout'
 import { GlassesRenderer, type LensBridge } from '../glasses/renderer'
@@ -251,6 +253,7 @@ interface Run {
   mic: MicSource
   lensOff: boolean
   ai: ConversationAI
+  guidance?: string
   cueState: CueState
   cuePausedUntil: number | null
   recordingDesired: boolean
@@ -479,6 +482,7 @@ export class LifecycleController implements AppController {
       this.now,
     )
     this.engine = new CueEngine({
+      guidance: () => (this.lastSettings === this.d.getSettings() ? this.run?.guidance : undefined),
       web: this.web,
       transport: this.transport,
       db: d.db,
@@ -832,6 +836,7 @@ export class LifecycleController implements AppController {
       lensOff: run.lensOff,
       mic: this.audio.unclosedSource ?? run.mic,
       ai: run.ai,
+      guidance: run.guidance ?? '',
       cueState: run.cueState,
       cuePausedUntil: run.cuePausedUntil,
       cues: run.cues,
@@ -1839,6 +1844,21 @@ export class LifecycleController implements AppController {
 
   // ---- cues ---------------------------------------------------------------------------
 
+  setGuidance(id: string, text: string): boolean {
+    const run = this.run
+    if (!run || run.id !== id || !run.ai.showSupport || isCaptionsOnly(run.mode) || this.finalizing) return false
+    if (
+      text &&
+      (this.d.savingAI?.() ||
+        !shortInstruction.safeParse(text).success ||
+        containsCredential(text, this.d.getSettings()))
+    )
+      return false
+    run.guidance = text.trim()
+    this.changed()
+    return true
+  }
+
   setCueState(state: UiCueState): void {
     const run = this.run
     if (!run?.ai.showSupport || isCaptionsOnly(run.mode)) return
@@ -2114,7 +2134,17 @@ export class LifecycleController implements AppController {
     }
     if (s === this.lastSettings) return this.changed()
     this.modeGeneration?.abort()
+    const clearGuidance =
+      this.run?.guidance &&
+      (containsCredential(this.run.guidance, s) ||
+        (['cues', 'actions'] as const).some(
+          (use) => JSON.stringify(llmForUse(this.lastSettings, use)) !== JSON.stringify(llmForUse(s, use)),
+        ))
     this.lastSettings = s
+    if (this.run && clearGuidance) {
+      this.run.guidance = ''
+      this.changed()
+    }
     this.lens.setFlags({ hintPending: s.display.showSupport && !s.lensHintSeen })
     const micChanged = !this.run?.lensOff && s.mic !== this.settingsMic
     if (micChanged) this.micRevision++

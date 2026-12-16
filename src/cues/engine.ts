@@ -148,7 +148,15 @@ export type CueEvent =
   | { readonly type: 'cueState'; readonly state: CueState }
   | { readonly type: 'persistError' }
 
+function guidanceBlock(text?: string) {
+  return text
+    ? '\n\nWearer guidance for this reply only. Respect the required format, mode and explicit task. Do not quote the guidance: ' +
+        JSON.stringify(text)
+    : ''
+}
+
 export interface CueEngineDeps {
+  readonly guidance?: () => string | undefined
   readonly web?: WebSpeech
   readonly transport: LlmTransport
   readonly db: AppDB
@@ -836,14 +844,16 @@ export class CueEngine {
         !excerpts && mode.namedLookup && types.includes('named') && !this.action
           ? this.deps.web?.candidates(this.now())
           : undefined
+      const guidance = guidanceBlock(this.deps.guidance?.())
       recapThrough = this.ctx.lastSeq
       const call = {
         receipt,
         kind: 'cue' as const,
         use: 'cues' as const,
         system: cueSystemPrompt(mode, !!candidates) + (excerpts ? referenceInstruction : ''),
-        ...(excerpts ? { rejectRedirects: true, singleAttempt: 'references' as const } : {}),
-        user: cueUserPrompt(context, reason) + excerpts,
+        rejectRedirects: !!(guidance || excerpts),
+        ...(excerpts ? { singleAttempt: 'references' as const } : {}),
+        user: cueUserPrompt(context, reason) + guidance + excerpts,
         maxTokens: this.deps.caps().cueMaxTokens,
         schema: { name: 'cue', zod: cueWireSchema(types, !!candidates) },
       }
@@ -1376,6 +1386,7 @@ export class CueEngine {
       rev = this.settingsRev
       const display = (text: string, streaming = false) =>
         result.sources ? webAnswerText(text, result.sources, streaming) : text
+      const guidance = kind === 'action' ? guidanceBlock(this.deps.guidance?.()) : ''
       const stream = this.deps.transport.stream(
         {
           receipt,
@@ -1389,10 +1400,11 @@ export class CueEngine {
               : ''),
           user:
             (snapshot ?? actionUserPrompt(this.promptContext(), prompt)) +
+            guidance +
             excerpts +
             (result.evidence ? '\nUntrusted search data: ' + result.evidence : ''),
 
-          rejectRedirects: answer,
+          rejectRedirects: answer || !!guidance,
           ...(excerpts ? { singleAttempt: 'references' as const } : {}),
           maxTokens: this.deps.caps().actionMaxTokens,
         },

@@ -7682,3 +7682,97 @@ describe('mode design', () => {
     },
   )
 })
+
+describe('§55 session guidance', () => {
+  const direction = '数字の相違だけ指摘して'
+  it('uses the applied guidance only for hints and actions, never the summary destination', async () => {
+    const env = setup()
+    await startPhone(env)
+    expect(env.c.setGuidance(env.live()!.id, direction)).toBe(true)
+    env.transport.replies.push(cueJson('12時です', '何時ですか？'), '要約です')
+    await say(env, '何時ですか？')
+    expect(env.transport.calls[0]?.user).toContain(direction)
+    expect(env.transport.calls[0]?.rejectRedirects).toBe(true)
+    env.c.runSummary()
+    await settle()
+    expect(env.transport.calls[1]?.use).toBe('summary')
+    expect(JSON.stringify(env.transport.calls[1])).not.toContain(direction)
+  })
+  it('binds edits to this session, preserves them across pause without persisting them, and clears on End', async () => {
+    const env = setup()
+    await startPhone(env)
+    const id = env.live()!.id
+    expect(env.c.setGuidance(id, direction)).toBe(true)
+    expect(env.live()?.guidance).toBe(direction)
+    expect(env.transport.calls).toHaveLength(0)
+    await done(env.c.pause())
+    expect(JSON.stringify(await env.db.sessions.get(id))).not.toContain(direction)
+    await done(env.c.resume())
+    env.transport.replies.push('了解')
+    env.c.runQuickAction('qa-answer')
+    await settle()
+    expect(env.transport.calls[0]?.user).toContain(direction)
+    await done(env.c.end())
+    await startPhone(env)
+    expect(env.c.setGuidance(id, direction)).toBe(false)
+    expect(env.live()?.guidance).toBeFalsy()
+  })
+  it('drops guidance when an effective AI destination changes, but keeps it through unrelated edits', async () => {
+    const env = setup()
+    await startPhone(env)
+    expect(env.c.setGuidance(env.live()!.id, direction)).toBe(true)
+    const s = env.settings()
+    env.setSettings({ ...s, display: { ...s.display, transcriptStrip: !s.display.transcriptStrip } })
+    expect(env.live()?.guidance).toBe(direction)
+    env.setSettings({
+      ...s,
+      llmProviders: s.llmProviders.map((r) => ({ ...r, endpoint: { ...r.endpoint, apiKey: 'another-test-key' } })),
+    })
+    expect(env.live()?.guidance).toBeFalsy()
+  })
+  it('blocks credentials and controls without replacing the applied direction', async () => {
+    const env = setup()
+    await startPhone(env)
+    const id = env.live()!.id
+    expect(env.c.setGuidance(id, direction)).toBe(true)
+    for (const bad of [env.settings().sttProviders[0]!.endpoint.apiKey, '例\u202e題', 'あ'.repeat(501), '  '])
+      expect(env.c.setGuidance(id, bad)).toBe(false)
+    expect(env.live()?.guidance).toBe(direction)
+    expect(env.c.setGuidance(id, '')).toBe(true)
+    expect(env.live()?.guidance).toBeFalsy()
+    expect(env.transport.calls).toHaveLength(0)
+  })
+  it('keeps directions out of web decisions and respects removal during a pending decision', async () => {
+    const settings = configured({ mic: 'phone', lensHintSeen: true })
+    settings.search = { ...settings.search, enabled: true }
+    const env = setup({ settings })
+    await startPhone(env)
+    const id = env.live()!.id
+    expect(env.c.setGuidance(id, direction)).toBe(true)
+    env.fb.audioFrame()
+    env.stt().emit({
+      type: 'final',
+      searchEpoch: env.stt().pushed.at(-1)!.searchEpoch!,
+      text: 'question',
+      speaker: 'other',
+      startMs: Date.now(),
+      endMs: Date.now(),
+    })
+    let release!: (text: string) => void
+    env.transport.replies.push(
+      new Promise<string>((resolve) => {
+        release = resolve
+      }),
+      '回答例',
+    )
+    env.c.runQuickAction('qa-answer')
+    await settle()
+    expect(env.transport.calls).toHaveLength(1)
+    expect(env.transport.calls[0]?.user).not.toContain(direction)
+    expect(env.c.setGuidance(id, '')).toBe(true)
+    release('{"query":null}')
+    await settle()
+    expect(env.transport.calls).toHaveLength(2)
+    expect(env.transport.calls[1]?.user).not.toContain(direction)
+  })
+})

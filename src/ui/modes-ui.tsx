@@ -1,6 +1,6 @@
 import { useRef, useState } from 'preact/hooks'
 import { llmForUse, originOf, validateLlmRecord } from '../config'
-import { modeDescription } from '../generate-mode'
+import { shortInstruction } from '../generate-mode'
 import {
   CUE_LABEL,
   CUE_TYPES,
@@ -124,7 +124,7 @@ function ModeGenerator() {
   const [open, expand] = useState(false)
   const [description, set] = useState('')
   const provider = llmForUse(settings, 'actions')
-  const valid = modeDescription.safeParse(description).success
+  const valid = shortInstruction.safeParse(description).success
   const create = op.env.controller.generateMode
   const problem = !settings.display.showSupport
     ? '設定で会話サポートをオンにしてください。'
