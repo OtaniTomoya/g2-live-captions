@@ -5619,3 +5619,40 @@ it('refuses to switch to the recorder before changing the source when recognitio
   await settle()
   expect(lastAudio(a)).toEqual({ open: true, source: 'glasses' })
 })
+
+it('keeps the lens hidden until a future microphone write has settled', async () => {
+  let saving = false
+  const a = setup({ settings: configured({ mic: 'phone', lensOff: true }), deps: { savingMic: () => saving } })
+  await startPhone(a)
+  saving = true
+  await expect(a.c.setLensOff(false)).rejects.toThrow(REFUSAL.micSaving)
+  a.setSettings({ ...a.settings(), mic: 'glasses' })
+  await settle()
+  saving = false
+  expect(a.live()).toMatchObject({ lensOff: true, mic: 'phone' })
+  await done(a.c.setLensOff(false))
+  expect(a.live()).toMatchObject({ lensOff: false, mic: 'phone' })
+  expect(a.fb.audio.filter((x) => x.open)).toEqual([{ open: true, source: 'phone' }])
+})
+it('allows phone retry after recognition fails to start with a hidden display', async () => {
+  const a = setup({ settings: configured({ lensOff: true }) })
+  await startPhone(a)
+  a.stt().status({ kind: 'error', reason: '音声認識を開始できません' })
+  await advance(50)
+  expect(a.live()?.canRetryStt).toBe(true)
+  await done(a.c.retryStt())
+  expect(a.stt().restarted).toBe(1)
+  expect(a.live()?.canRetryStt).toBe(false)
+})
+it('hides content and keeps phone input for malformed display checkpoints', async () => {
+  const a = setup()
+  await startPhone(a)
+  await say(a, '復元する会話')
+  await done(a.c.pause())
+  await done(a.c.dispose())
+  const row = await a.db.sessions.toCollection().first()
+  await a.db.sessions.update(row!.id, { 'state.lensOff': null as unknown as boolean })
+  const b = setup({ db: a.db, settings: configured({ mic: 'glasses' }) })
+  await done(b.c.init())
+  expect(b.live()).toMatchObject({ lensOff: true, mic: 'phone' })
+})

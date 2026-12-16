@@ -85,6 +85,9 @@ export function ProviderListPage({ kind }: { kind: ProviderKind }) {
           </ion-item>
         </ion-list>
       ) : null}
+      {kind === 'stt' && live?.lensOff && (
+        <Hint>現在はスマホのマイクを使用する設定です。ここでの変更は次回のスマホからの開始時に反映されます。</Hint>
+      )}
       {kind === 'stt' ? <Hint>グラスから始めたセッションは、常にグラスのマイクを使います。</Hint> : null}
       <ion-list inset={true} data-testid="provider-list">
         <ion-list-header>

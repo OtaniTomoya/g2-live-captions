@@ -250,6 +250,7 @@ export function LivePage() {
   const [tab, setTab] = useState<'cues' | 'transcript' | 'minutes'>('cues')
   const [now, setNow] = useState(Date.now())
   const content = useRef<HTMLElement | null>(null)
+  const retrying = useRef(false)
   const alerted = useRef<MicFailure | null>(null)
 
   useEffect(() => {
@@ -391,11 +392,14 @@ export function LivePage() {
           expand="block"
           onClick={async () => {
             const current = env.controller.getState().live
-            if (current?.id !== live.id || !current.canRetryStt) return
+            if (retrying.current || current?.id !== live.id || !current.canRetryStt) return
+            retrying.current = true
             try {
               await env.controller.retryStt?.()
             } catch (err) {
               env.overlays.toast(errorText(err, env), 'danger')
+            } finally {
+              retrying.current = false
             }
           }}
         >

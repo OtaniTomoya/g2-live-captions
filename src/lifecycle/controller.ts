@@ -573,6 +573,7 @@ export class LifecycleController implements AppController {
       return
     const { row, mode, detail } = offer
     const st = row.state
+    const lensOff = st.lensOff !== undefined && st.lensOff !== false
     const ai = st.ai ?? conversationAI(this.d.getSettings().display)
     const run = this.newRun({
       id: row.id,
@@ -580,8 +581,8 @@ export class LifecycleController implements AppController {
       sessionContext: st.prepNote,
       startedAt: row.startedAt,
       persisted: true,
-      lensOff: st.lensOff === true,
-      mic: st.lensOff ? 'phone' : this.d.getSettings().mic,
+      lensOff,
+      mic: lensOff ? 'phone' : this.d.getSettings().mic,
       phase: st.recordingDesired ? 'interrupted' : 'paused',
       ai: !st.ai && !ai.showSupport && st.cueState === 'off' ? { ...ai, showMinutes: false } : ai,
       cueState: st.cueState,
@@ -749,7 +750,7 @@ export class LifecycleController implements AppController {
       endMinutesLimited,
       transcript: this.transcriptLines(run),
       followup: run.followup,
-      canRetryStt: run.phase === 'live' && !this.sttBlocked && this.sttKind === 'gaveUp',
+      canRetryStt: run.phase === 'live' && !this.sttBlocked && (this.sttKind === 'gaveUp' || this.sttKind === 'error'),
       statusLine:
         run.lensOff && status?.text === STATUS_TEXT.sttGaveUp
           ? '音声認識が停止しました。会話画面で再試行してください。'
@@ -1517,8 +1518,8 @@ export class LifecycleController implements AppController {
   async setLensOff(off: boolean): Promise<void> {
     const run = this.run
     if (!run || run.lensOff === off || run.phase === 'starting') return
+    if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)
     if (off) {
-      if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)
       if (run.phase !== 'live') return
       if (this.sttBlocked || this.micStartGen !== this.runGen || !run.recordingDesired)
         throw new Error('音声認識の設定を確認してから切り替えてください。')

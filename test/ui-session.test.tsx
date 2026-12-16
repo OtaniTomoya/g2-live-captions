@@ -3436,12 +3436,21 @@ it('holds phone starts while the lens default is being saved and refreshes an op
 })
 it('retries recognition on the phone and shows the effective mic after restoring the display', async () => {
   const h = await harness(configured({ lensOff: true, mic: 'glasses' }))
-  const retryStt = vi.fn()
+  let finish!: () => void
+  const retryStt = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        finish = resolve
+      }),
+  )
   Object.assign(h.controller, { retryStt })
   await click($('[data-testid=captions-shortcut]'))
   h.controller.patchLive({ canRetryStt: true })
   await settle()
   await click($('[data-testid=retry-recognition]'))
+  await click($('[data-testid=retry-recognition]'))
+  finish()
+  await settle()
   expect(retryStt).toHaveBeenCalledOnce()
   await click($('[data-testid=live-lens-toggle]'))
   h.env.nav.selectTab('settings')
@@ -3458,6 +3467,7 @@ it('edits the saved microphone separately while recording with the lens off', as
   await settle()
   await click($('[data-testid=nav-stt]'))
   expect(top().textContent).toContain('次回のマイク')
+  expect(top().textContent).toContain('現在はスマホのマイクを使用')
   await ion($('[data-testid=mic-segment]'), 'ionChange', { value: 'glasses' })
   expect(h.store.get().settings.mic).toBe('glasses')
   expect(h.controller.getState().live).toMatchObject({ mic: 'phone', lensOff: true })
