@@ -45,7 +45,7 @@ it('omits default tool IDs but persists custom selections', async () => {
 })
 it('sets a visible border on each card', () => {
   const cards = pagePayload(hubLayout('cards'), {}).textObject.filter((b) => b.borderWidth)
-  expect(cards.map((b) => b.borderColor)).toEqual([2, 2, 4])
+  expect(cards.map((b) => b.borderColor)).toEqual([15, 15, 15])
 })
 
 it('takes the current device time zone on each clock refresh', () => {

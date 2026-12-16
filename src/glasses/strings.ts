@@ -112,6 +112,7 @@ export const toolLabels: Record<HubTool, string> = {
   translate: '翻訳',
 }
 export const HUB = {
+  wake: 'タップで表示',
   backHint: `${G.tap} 開始　${G.up}${G.down} モード　長押し 保存会話　${G.doubleTap} 戻る`,
   failed: '読込失敗',
   count: '未完了 ',

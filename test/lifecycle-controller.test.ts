@@ -5667,13 +5667,59 @@ describe('idle tools', () => {
   const next = OsEventTypeList.SCROLL_BOTTOM_EVENT
   const prev = OsEventTypeList.SCROLL_TOP_EVENT
 
+  it.each(['modes', 'text'] as const)(
+    'resumes queued work without replaying reserved work on dismissal in %s',
+    async (style) => {
+      const a = setup({
+        settings: configured({ lensHintSeen: true, hub: { ...configured().hub, style } }),
+        deps: { postprocess: { summaryDestination: () => 'target', verifyDestination: async () => true } },
+      })
+      await advance(100)
+      vi.spyOn(a.fb.bridge, 'shutDownPageContainer').mockResolvedValueOnce(true)
+      a.fb.gesture(back)
+      await advance(100)
+      for (const phase of ['queued', 'sending'] as const) {
+        await done(
+          a.db.sessions.add({
+            ...session(phase),
+            endedAt: 2,
+            post: {
+              id: phase,
+              phase,
+              revision: 0,
+              attempts: phase === 'sending' ? 1 : 0,
+              spent: phase === 'sending' ? 1 : 0,
+            },
+          }),
+        )
+      }
+      a.fb.gesture(tap)
+      await advance(300)
+      expect((await a.db.sessions.get('queued'))?.post?.phase).toBe('local')
+      expect((await a.db.sessions.get('sending'))?.post).toMatchObject({ phase: 'stopped', spent: 1 })
+      expect(a.transport.calls).toHaveLength(0)
+      expect(a.fb.audio).toHaveLength(0)
+    },
+  )
+  it('keeps tools asleep when only the phone returns to the foreground', async () => {
+    const a = make()
+    await advance(100)
+    a.fb.sys(OsEventTypeList.FOREGROUND_EXIT_EVENT)
+    await advance(100)
+    a.c.resumeProcessing()
+    await advance(100)
+    const n = a.fb.texts.length
+    await advance(61000)
+    expect(a.fb.texts).toHaveLength(n)
+    expect(main(a)).toBe('タップで表示')
+  })
   it('wakes tools safely after an accepted exit prompt without a foreground callback', async () => {
     const a = make({ tools: ['captions', 'tasks'] })
     await advance(100)
     vi.spyOn(a.fb.bridge, 'shutDownPageContainer').mockResolvedValueOnce(true)
     a.fb.gesture(back)
     await advance(100)
-    expect(main(a)).toBe('')
+    expect(main(a)).toBe('タップで表示')
     const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
     a.fb.gesture(tap)
     await advance(100)

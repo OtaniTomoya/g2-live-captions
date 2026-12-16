@@ -452,7 +452,7 @@ export function pagePayload(layout: PageLayout, contents: TextContents): PagePay
         new TextContainerProperty({
           ...common,
           borderWidth: b.border ? 1 : 0,
-          ...(b.border ? { borderColor: b.brightness } : {}),
+          ...(b.border ? { borderColor: 15 } : {}),
           paddingLength: TEXT_PAD,
           isEventCapture: b.capture ? 1 : 0,
           content: fitted[b.role],

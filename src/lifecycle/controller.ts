@@ -52,7 +52,7 @@ import { type LensInput, toLensInput } from '../glasses/input'
 import { containerRef, recorderLayout } from '../glasses/layout'
 import { GlassesRenderer, type LensBridge } from '../glasses/renderer'
 import { actionsMenu, type Effect } from '../glasses/screen'
-import { READER } from '../glasses/strings'
+import { HUB, READER } from '../glasses/strings'
 import type { Passage } from '../history'
 import { answerHistory, type HistoryAnswer, type HistoryStage } from '../history-answer'
 import { LLM_FAILURE_MESSAGE, reserveCheck, testLlmConnection } from '../llm/check'
@@ -400,10 +400,9 @@ export class LifecycleController implements AppController {
         if (
           !this.run &&
           f.layout.screen === 'start' &&
-          (this.hubSuspended || this.hubBackground) &&
-          this.d.getSettings().hub.style !== 'modes'
+          (this.exitPrompt || ((this.hubSuspended || this.hubBackground) && this.d.getSettings().hub.style !== 'modes'))
         )
-          return this.renderer.show({ ...f, text: { ...f.text, main: '' } })
+          return this.renderer.show({ ...f, text: { ...f.text, main: HUB.wake } })
         if (!this.run?.lensOff) return this.renderer.show(f)
         const mic = this.audio.current.kind
         const problem =
@@ -594,7 +593,7 @@ export class LifecycleController implements AppController {
    */
   async init(ready?: Awaited<ReturnType<typeof loadRestore>>): Promise<void> {
     if (this.run || this.disposed || this.d.translation?.active()) return
-    this.resumeProcessing(false)
+    this.resumeProcessing()
     const offer = ready === undefined ? await loadRestore(this.d.db, this.d.getModes(), this.now()) : ready
     // A start during the read wins (SPEC §17.3). Leave the row for the next launch.
     if (
@@ -949,9 +948,9 @@ export class LifecycleController implements AppController {
     this.processingLifetime.abort()
   }
 
-  resumeProcessing(foreground = true) {
+  resumeProcessing(lensForeground = false) {
     if ((this.hubSuspended || this.hubBackground) && !this.disposed) {
-      if (foreground) this.hubBackground = false
+      if (lensForeground) this.hubBackground = false
       this.exitPrompt = false
       this.hubSuspended = false
       this.lens.render()
@@ -1219,7 +1218,7 @@ export class LifecycleController implements AppController {
     }
     if (gen !== this.runGen || this.run !== run) return
     run.phase = 'live'
-    if (this.processingLifetime.signal.aborted) this.resumeProcessing(false)
+    if (this.processingLifetime.signal.aborted) this.resumeProcessing()
     run.restored = false
     this.armHeartbeat(run)
   }
@@ -2055,9 +2054,12 @@ export class LifecycleController implements AppController {
         await this.suspend()
       } else if (input.event === 'foregroundExit') {
         this.hubBackground = true
-        this.hub.leave()
+        if (this.hub.active) {
+          this.hub.leave()
+          this.lens.render()
+        }
       } else if (input.event === 'foregroundEnter') {
-        this.resumeProcessing()
+        this.resumeProcessing(true)
         await this.recover()
       }
       return
@@ -2076,15 +2078,13 @@ export class LifecycleController implements AppController {
       return
     }
     if (screen.kind === 'start') {
-      if (this.d.getSettings().hub.style !== 'modes') {
-        if (this.hubSuspended && !this.exitPrompt) return
-        // A dismissed OS confirmation can return control without a foreground event.
-        if (this.exitPrompt || this.hubBackground) {
-          this.hubSuspended = this.exitPrompt = this.hubBackground = false
-          this.ignoreTapUntil = performance.now() + 700
-          this.lens.render()
-          return
-        }
+      const tools = this.d.getSettings().hub.style !== 'modes'
+      if (tools && this.hubSuspended && !this.exitPrompt) return
+      // Dismissing an OS prompt may return control without a foreground event.
+      if (this.exitPrompt || (tools && this.hubBackground)) {
+        this.ignoreTapUntil = performance.now() + 700
+        this.resumeProcessing(true)
+        return
       }
       const failedBack =
         this.hub.active && !list && input.gesture.kind === 'doubleClick' && this.renderer.hasFailedWrites
@@ -2188,9 +2188,12 @@ export class LifecycleController implements AppController {
             await this.stopSelfCheck()
             await this.finalize('exit')
             if (!(await this.d.bridge.shutDownPageContainer(1))) throw new Error()
-            if (!this.disposed && this.hubSuspended && suspension === this.suspension) this.exitPrompt = true
+            if (!this.disposed && this.hubSuspended && suspension === this.suspension) {
+              this.exitPrompt = true
+              this.lens.render()
+            }
           } catch (err) {
-            if (!this.disposed && suspension === this.suspension) this.resumeProcessing(false)
+            if (!this.disposed && suspension === this.suspension) this.resumeProcessing()
             throw err
           }
           return
