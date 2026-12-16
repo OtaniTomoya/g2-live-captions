@@ -4880,3 +4880,120 @@ it.each(['pause', 'double'])(
     expect(lifetime.aborted).toBe(true)
   },
 )
+
+it.each([true, false])('runs detached post-processing only when minutes are enabled (%s)', async (enabled) => {
+  const settings = configured({ mic: 'phone', lensHintSeen: true })
+  const postprocess = { summaryDestination: vi.fn(() => 'target'), verifyDestination: vi.fn(async () => true) }
+  const env = setup({
+    settings: { ...settings, display: { ...settings.display, showMinutes: enabled } },
+    deps: { postprocess },
+  })
+  await startPhone(env)
+  await say(env, '提出は木曜です')
+  const id = env.live()!.id
+  vi.spyOn(env.transport, 'complete').mockImplementation(async (call) => {
+    if (call.schema?.name === 'saved_recap')
+      return JSON.stringify({
+        points: [{ kind: 'decision', text: '提出は木曜', sources: [{ turn: 1, quote: '木曜' }] }],
+        edits: [],
+      })
+    if (call.schema?.name === 'verify_recap') return '{"verdicts":[{"point":1,"result":"supported"}]}'
+    return '{"minutes":[]}'
+  })
+  await done(env.c.end())
+  await settle(300)
+  expect((await env.db.sessions.get(id))?.post).toMatchObject(
+    enabled ? { phase: 'done', spent: 2 } : { phase: 'local', spent: 0 },
+  )
+  if (!enabled) expect((await env.db.sessions.get(id))?.post?.message).toContain('議事録がオフ')
+  expect(!!(await env.db.recaps.get(id))).toBe(enabled)
+})
+
+it('resumes after foregrounding during end minutes', async () => {
+  const env = setup({
+    deps: { postprocess: { summaryDestination: () => 'target', verifyDestination: async () => true } },
+  })
+  await startPhone(env)
+  const id = env.live()!.id
+  await say(env, 'あ'.repeat(150))
+  let release!: (value: string) => void
+  vi.spyOn(env.transport, 'complete')
+    .mockImplementationOnce(
+      () =>
+        new Promise<string>((r) => {
+          release = r
+        }),
+    )
+    .mockResolvedValue('{}')
+  await finish(env.c.end())
+  await settle()
+  env.c.suspendProcessing()
+  env.c.resumeProcessing()
+  await settle()
+  expect((await env.db.sessions.get(id))?.post?.phase).toBe('queued')
+  release('{"minutes":[]}')
+  await settle(300)
+  expect((await env.db.sessions.get(id))?.post?.spent).toBe(1)
+})
+
+it.each(['privacy', 'handoff', undefined] as const)(
+  'allows %s while a detached extraction is running',
+  async (reason) => {
+    const env = setup({
+      deps: { postprocess: { summaryDestination: () => 'target', verifyDestination: async () => true } },
+    })
+    await startPhone(env)
+    const id = env.live()!.id
+    await say(env, '今日は木曜日')
+    let request: AbortSignal | undefined
+    let release!: (value: string) => void
+    vi.spyOn(env.transport, 'complete').mockImplementationOnce(
+      (_, signal) =>
+        new Promise<string>((r) => {
+          request = signal
+          release = r
+        }),
+    )
+    await finish(env.c.end())
+    await settle(300)
+    expect(request?.aborted).toBe(false)
+    const done = env.c.holdStarts(reason)
+    const aborted = request?.aborted
+    const hold = env.c.translationRefusal()
+    release('{}')
+    done?.()
+    await settle(200)
+    expect(done).toBeTypeOf('function')
+    if (reason === 'handoff') expect(hold).toContain('引き渡し')
+    expect(aborted).toBe(reason !== 'handoff')
+    expect((await env.db.sessions.get(id))?.post?.spent).toBe(1)
+  },
+)
+it('records no post-processing job for a private conversation', async () => {
+  const destination = { summaryDestination: vi.fn(() => 'target'), verifyDestination: vi.fn(async () => true) }
+  const env = setup({ settings: configured({ privateMode: true, mic: 'phone' }), deps: { postprocess: destination } })
+  await startPhone(env)
+  await say(env, '木曜に会議')
+  await finish(env.c.end())
+  expect(await env.db.sessions.count()).toBe(0)
+  expect(destination.summaryDestination).not.toHaveBeenCalled()
+})
+it('does not reopen automatic processing on a hold release or connectivity change after exit', async () => {
+  const env = setup({
+    deps: { postprocess: { summaryDestination: () => 'target', verifyDestination: async () => true } },
+  })
+  await env.db.sessions.add({
+    ...session('queued'),
+    endedAt: 2,
+    post: { id: 'job', phase: 'queued', revision: 0, attempts: 0, spent: 0 },
+  })
+  const release = env.c.holdStarts()
+  env.fb.sys(OsEventTypeList.SYSTEM_EXIT_EVENT)
+  release?.()
+  env.c.retryProcessing()
+  await settle()
+  expect((await env.db.sessions.get('queued'))?.post?.phase).toBe('queued')
+  env.fb.sys(OsEventTypeList.FOREGROUND_ENTER_EVENT)
+  await settle()
+  expect((await env.db.sessions.get('queued'))?.post?.phase).toBe('local')
+})

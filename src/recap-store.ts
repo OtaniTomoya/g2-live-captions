@@ -1,4 +1,4 @@
-import type { AppDB, MinuteRow } from './db'
+import { type AppDB, type MinuteRow, validSessionTitle } from './db'
 import { type Recap, type RecapSettings, type Template, templates } from './recap'
 
 const key = (name: string) =>
@@ -35,7 +35,13 @@ export async function savePreferences(db: AppDB, next: RecapSettings, active: ()
     return true
   })
 }
-export type Snapshot = { sessionId: string; revision: number; generation: string | undefined; settingsVersion: number }
+export type Snapshot = {
+  postId?: string
+  sessionId: string
+  revision: number
+  generation: string | undefined
+  settingsVersion: number
+}
 export async function stillCurrent(db: AppDB, version: number, snapshot?: Snapshot) {
   if ((await db.deletion.get('all')) || ((await db.recapSettings.get('preferences'))?.version ?? 0) !== version)
     return false
@@ -44,6 +50,8 @@ export async function stillCurrent(db: AppDB, version: number, snapshot?: Snapsh
   return (
     !!row &&
     row.endedAt !== null &&
+    (!snapshot.postId ||
+      (row.post?.id === snapshot.postId && (row.post.phase === 'queued' || row.post.phase === 'sending'))) &&
     (row.transcriptRevision ?? 0) === snapshot.revision &&
     (await db.recaps.get(row.id))?.generation === snapshot.generation
   )
@@ -71,6 +79,18 @@ export async function publishRecap(db: AppDB, snapshot: Snapshot, recap: Recap, 
     )
       return false
     await db.recaps.put(recap)
+    if (snapshot.postId) {
+      const first =
+        recap.points.find((p) => p.kind === 'overview') ??
+        recap.points.find((p) => p.kind === 'key') ??
+        recap.points.find((p) => p.kind !== 'uncertain')
+      const chars = Array.from(first?.text.split(/[。！？\n]/u)[0]?.trim() ?? '')
+      const title = chars.length > 60 ? chars.slice(0, 59).join('') + '…' : chars.join('')
+      await db.sessions.update(snapshot.sessionId, {
+        'post.phase': 'done',
+        ...(title && validSessionTitle(title) && { 'post.title': title }),
+      })
+    }
     if (!active()) throw new Error('expired')
     return true
   })

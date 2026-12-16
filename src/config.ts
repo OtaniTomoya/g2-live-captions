@@ -301,6 +301,7 @@ export const SettingsSchema = z.object({
   lastSeenVersion: z.string().max(32).catch(''),
   onboarded: z.boolean().catch(false),
   lensHintSeen: z.boolean().catch(false),
+  summaryGeneration: z.string().refine(validResetId).optional().catch(undefined),
   privateMode: z.boolean().default(false).catch(true),
   debugLog: z.boolean().catch(false),
 })
@@ -473,7 +474,7 @@ export function recordChip(r: LlmRecord | SttRecord, kind: ProviderKind): '接�
 
 /** Storage abstraction so tests do not need the bridge (bridge.getLocalStorage/setLocalStorage). */
 export interface KeyValueStore {
-  get(key: string): Promise<string>
+  get(key: string, options?: { verifyOnly: true }): Promise<string>
   /** A full reset must still be pending at the instant the bridge write starts. */
   set(key: string, value: string, options?: { reset: true; stillPending?: () => Promise<boolean> }): Promise<boolean>
 }
@@ -519,8 +520,8 @@ export function parseSettings(raw: string): Settings {
   }
 }
 
-export async function loadSettings(store: KeyValueStore): Promise<Settings> {
-  return decodeSettings(await store.get(SETTINGS_STORAGE_KEY))
+export async function loadSettings(store: KeyValueStore, options?: { verifyOnly: true }): Promise<Settings> {
+  return decodeSettings(await store.get(SETTINGS_STORAGE_KEY, options))
 }
 
 /** Whether another record can be added to this list (UI disables 追加 otherwise). */

@@ -52,6 +52,7 @@ module.
 - `docs/PERSONAL_AGENT.md` personal memory scope (§20), retrieval proposal and evaluation cases.
 - `src/session-chat.ts` and `src/ui/session-chat.tsx` saved conversation Q&A, corrections and Apply (§29), `test/session-chat.test.tsx` synthetic cases. Uses the guarded actions requests in `src/followup.ts`.
 - `src/followup.ts` and `src/ui/followup.tsx` follow-up generation and phone handoff (§28), `src/ui/export-job.tsx` shared export lock and recovery (§23), `test/followup.test.tsx` draft checks.
+- `src/postprocess.ts` detached End jobs, `src/transcript/review.ts` terminology and attribution checks, `src/ui/postprocess.tsx` review and progress, `test/postprocess.test.tsx` lifecycle and evidence (§34).
 - `src/recap.ts`, `src/recap-catalog.json` windowing, evidence and templates, `src/recap-job.ts` daily-only requests, `src/recap-store.ts` publication and actions, `src/ui/recap.tsx` saved recap and mode preferences (§27). `test/recap*` synthetic examples and job tests.
 - `src/main.ts` entry, bridge/storage startup, pending deletion recovery and retry (`test/startup.test.ts`). `src/host.ts` single SDK bridge shared by the main and
   translate controllers (ownership, start-up page vs rebuild).

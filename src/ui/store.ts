@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import {
   type KeyValueStore,
+  llmForUse,
   loadSettings,
   type MicSource,
   newResetId,
@@ -103,7 +104,40 @@ export function editedMode(mode: Mode, edits: ModeEdits): Mode {
   }
 }
 
+function sameSummary(a: Settings, b: Settings) {
+  return (
+    a.privateMode === b.privateMode &&
+    a.display.showMinutes === b.display.showMinutes &&
+    JSON.stringify(llmForUse(a, 'summary')) === JSON.stringify(llmForUse(b, 'summary'))
+  )
+}
+
 export class AppStore {
+  private readonly launchGeneration = newResetId()
+  private writingSummary = false
+  private savingMinutes = false
+  summaryDestination() {
+    const s = this.data.settings
+    return !this.savingMinutes &&
+      !this.writingSummary &&
+      !this.deletion &&
+      !s.privateMode &&
+      s.display.showMinutes &&
+      llmForUse(s, 'summary')
+      ? (s.summaryGeneration ?? this.launchGeneration)
+      : undefined
+  }
+  async verifyDestination(id: string) {
+    if (this.summaryDestination() !== id) return false
+    const saved = await loadSettings(this.kv, { verifyOnly: true })
+    return (
+      this.summaryDestination() === id &&
+      (saved.summaryGeneration ?? this.launchGeneration) === id &&
+      saved.caps.dailyCalls === this.data.settings.caps.dailyCalls &&
+      sameSummary(saved, this.data.settings)
+    )
+  }
+
   private data: AppData
   private readonly listeners = new Set<() => void>()
 
@@ -159,26 +193,38 @@ export class AppStore {
   update(fn: (s: Settings) => Settings): Promise<void> {
     return this.queueSettings(async () => {
       const proposed = fn(this.data.settings)
-      const next = proposed.privateMode && proposed.debugLog ? { ...proposed, debugLog: false } : proposed
-      const optOut = this.data.settings.privateMode && !next.privateMode
-      const id = optOut ? newResetId() : null
-      if (id) await this.db.deletion.put({ scope: 'privacy', id })
-      await saveSettings(this.kv, next)
-      if (id)
-        await this.db.transaction('rw', this.db.deletion, async () => {
-          if ((await this.db.deletion.get('privacy'))?.id !== id) throw new ExpiredScreen()
-          await this.db.deletion.delete('privacy')
-        })
-      this.set({ settings: next })
+      const changed = !sameSummary(this.data.settings, proposed)
+      const next = {
+        ...proposed,
+        ...(proposed.privateMode && { debugLog: false }),
+        summaryGeneration: changed ? newResetId() : (this.data.settings.summaryGeneration ?? this.launchGeneration),
+      }
+      this.writingSummary = changed
+      try {
+        const optOut = this.data.settings.privateMode && !next.privateMode
+        const id = optOut ? newResetId() : null
+        if (id) await this.db.deletion.put({ scope: 'privacy', id })
+        await saveSettings(this.kv, next)
+        if (id)
+          await this.db.transaction('rw', this.db.deletion, async () => {
+            if ((await this.db.deletion.get('privacy'))?.id !== id) throw new ExpiredScreen()
+            await this.db.deletion.delete('privacy')
+          })
+        this.set({ settings: next })
+      } finally {
+        this.writingSummary = false
+      }
     })
   }
 
   async saveConversationAI(field: 'showSupport' | 'showMinutes', value: boolean): Promise<void> {
     if (this.data.pendingAI) throw new Error(REFUSAL.aiSaving)
+    this.savingMinutes = field === 'showMinutes'
     this.set({ pendingAI: true })
     try {
       await this.update((s) => ({ ...s, display: { ...s.display, [field]: value } }))
     } finally {
+      this.savingMinutes = false
       this.set({ pendingAI: false })
     }
   }

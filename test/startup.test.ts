@@ -856,3 +856,68 @@ it('uses an isolated in-memory demo only when explicitly requested during develo
   await data().store.update((s) => ({ ...s, lensHintSeen: true }))
   expect(localWrite).not.toHaveBeenCalled()
 })
+
+it.each(['external', 'delayed'])(
+  'keeps the native settings write guard intact across %s summary verification',
+  async (reason) => {
+    const { configured } = await import('./helpers/ui')
+    const { bridge } = fixture()
+    let raw = JSON.stringify(configured())
+    bridge.callEvenApp.mockImplementation(async () => raw)
+    bridge.setLocalStorage.mockImplementation(async (_: string, next: string) => {
+      raw = next
+      return true
+    })
+    const db = new AppDB('verify-summary-' + reason)
+    try {
+      const store = await AppStore.open(bridgeKeyValueStore(bridge), db)
+      const generation = store.summaryDestination()!
+      expect(generation).toBeTruthy()
+      if (reason === 'external') {
+        raw = JSON.stringify({ ...JSON.parse(raw), privateMode: true })
+        expect(await store.verifyDestination(generation)).toBe(false)
+        await expect(store.update((s) => ({ ...s, debugLog: true }))).rejects.toThrow()
+        expect(bridge.setLocalStorage).not.toHaveBeenCalled()
+      } else {
+        const old = raw
+        let release!: (value: string) => void
+        const delayed = new Promise<string>((resolve) => {
+          release = resolve
+        })
+        bridge.callEvenApp.mockReturnValueOnce(delayed)
+        const verification = store.verifyDestination(generation)
+        await store.update((s) => ({ ...s, privateMode: true }))
+        release(old)
+        expect(await verification).toBe(false)
+        await store.update((s) => ({ ...s, appearance: 'dark' }))
+        expect(JSON.parse(raw).appearance).toBe('dark')
+      }
+      expect(JSON.parse(raw).privateMode).toBe(true)
+    } finally {
+      await db.delete()
+    }
+  },
+)
+
+it('keeps automatic work alive when hidden, suspending only on pagehide', async () => {
+  fixture()
+  await boot(root)
+  const c = data().controller as LifecycleController
+  const stop = vi.spyOn(c, 'suspendProcessing')
+  const retry = vi.spyOn(c, 'retryProcessing')
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  try {
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(stop).not.toHaveBeenCalled()
+    window.dispatchEvent(new Event('online'))
+    expect(retry).toHaveBeenCalled()
+    window.dispatchEvent(new Event('pagehide'))
+    expect(stop).toHaveBeenCalledOnce()
+    await c.dispose()
+    retry.mockClear()
+    window.dispatchEvent(new Event('online'))
+    expect(retry).not.toHaveBeenCalled()
+  } finally {
+    visibility.mockRestore()
+  }
+})

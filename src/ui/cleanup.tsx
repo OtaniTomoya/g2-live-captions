@@ -229,5 +229,5 @@ export function useCleanup(
       )}
     </>
   )
-  return { controls, pending: picked.size > 0 }
+  return { controls, preview: items.length > 0, pending: picked.size > 0 }
 }

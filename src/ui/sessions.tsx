@@ -35,6 +35,7 @@ import {
 } from './format'
 import { HistoryPage } from './history'
 import { MinuteList } from './live'
+import { automaticTitle, postStatus } from './postprocess'
 import { RecapPanel } from './recap'
 import { RetentionNotice, useRetentionHold } from './retention'
 import { SessionChat } from './session-chat'
@@ -175,7 +176,7 @@ function SessionLibrary({
         row,
         date,
         md: dates.md.format(row.startedAt),
-        key: [row.title ?? '', row.modeName, modes.get(row.modeId) ?? ''].map(searchKey),
+        key: [row.title ?? automaticTitle(row) ?? '', row.modeName, modes.get(row.modeId) ?? ''].map(searchKey),
       }
     })
     const included = new Set(folders.rows.map((row) => row.modeId))
@@ -301,7 +302,10 @@ function SessionLibrary({
               {folders.checkbox(
                 s,
                 <ion-label style={folders.selection ? { whiteSpace: 'normal', overflowWrap: 'anywhere' } : undefined}>
-                  {s.title ? <h2 class="ion-text-wrap session-title">{s.title}</h2> : null}
+                  {s.title || automaticTitle(s) ? (
+                    <h2 class="ion-text-wrap session-title">{s.title ?? 'AI案　' + automaticTitle(s)}</h2>
+                  ) : null}
+                  {(s.post || !!s.postCalls) && <p class="ion-text-wrap">{postStatus(s)}</p>}
                   {date}
                   {s.saveIncomplete ? <p>一部を保存できませんでした</p> : null}
                   <p>
@@ -327,11 +331,11 @@ function SessionTitle({ session, read }: { session: SessionRow; read: Read }) {
       <ion-item
         button={true}
         data-testid="rename"
-        onClick={() => setEdit({ before: session.title, draft: session.title ?? '' })}
+        onClick={() => setEdit({ before: session.title, draft: session.title ?? automaticTitle(session) ?? '' })}
       >
         <ion-label class="ion-text-wrap session-title">
           <p>会話名</p>
-          {session.title ?? '名前を付ける'}
+          {session.title ?? (automaticTitle(session) ? 'AI案　' + automaticTitle(session) : '名前を付ける')}
         </ion-label>
       </ion-item>
     )
@@ -632,7 +636,7 @@ function DocumentExport({
                   return
                 }
                 // Probe the controller's exclusive idle check, including final writes and background minutes.
-                const release = env.controller.holdStarts?.()
+                const release = env.controller.holdStarts?.('handoff')
                 if (!release) {
                   e.preventDefault()
                   env.overlays.toast(
@@ -804,6 +808,19 @@ export function SessionDetailPage({ id }: { id: string }) {
       <ion-list inset={true}>
         <SessionTitle session={s} read={read} />
         <RetentionNotice id={id} />
+        {(s.post || !!s.postCalls) && (
+          <ion-item>
+            <ion-label class="ion-text-wrap">
+              {postStatus(s)}
+              {s.post && (
+                <p>
+                  整理案は「参加者と文字起こしを編集」で確認できます。手動で要約を作成すると新たに利用回数を使います。
+                  {(s.post.phase === 'queued' || s.post.phase === 'sending') && '進行中の自動整理は停止します。'}
+                </p>
+              )}
+            </ion-label>
+          </ion-item>
+        )}
         {segments.some((row) => row.participantId) && (
           <ion-item>
             <ion-label class="ion-text-wrap" style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
@@ -983,6 +1000,7 @@ export function TranscriptEditor({ id }: { id: string }) {
         key={generation}
         session={detail.session}
         segments={detail.segments}
+        terms={detail.recap?.terms ?? []}
         unavailable={typeof view === 'string' ? view : null}
         retry={retry}
         reload={() => reset(generation + 1)}

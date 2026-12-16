@@ -97,9 +97,10 @@ export function bridgeKeyValueStore(
     }
   }
   return {
-    get: async (key) => {
-      previous = await read(key)
-      return previous
+    get: async (key, options) => {
+      const value = await read(key)
+      if (!options?.verifyOnly) previous = value
+      return value
     },
     set,
   }
@@ -280,6 +281,7 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
       db,
       getSettings,
       updateSettings: (fn) => store.update(fn),
+      postprocess: store,
       savingAI: () => Boolean(store.get().pendingAI),
       savingMic: () => Boolean(store.get().pendingMic),
       getModes,
@@ -299,11 +301,20 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
     db.close()
     return
   }
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState !== 'visible') return
-    void main.recover()
-    void translate.recover()
-  })
+  const options = { signal: main.pageLifetime.signal }
+  window.addEventListener('pagehide', () => main.suspendProcessing(), options)
+  window.addEventListener('online', () => main.retryProcessing(), options)
+  window.addEventListener('pageshow', () => main.resumeProcessing(), options)
+  document.addEventListener(
+    'visibilitychange',
+    () => {
+      if (document.visibilityState !== 'visible') return
+      main.resumeProcessing()
+      void main.recover()
+      void translate.recover()
+    },
+    options,
+  )
 }
 
 export async function boot(root: HTMLElement) {

@@ -466,7 +466,7 @@ export class CueEngine {
     return this.endParts().flat()
   }
 
-  private get canFinishMinutes(): boolean {
+  get canFinishMinutes(): boolean {
     return (
       this.started &&
       this.sessionId !== null &&

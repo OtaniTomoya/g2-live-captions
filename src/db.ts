@@ -32,7 +32,28 @@ export interface Participant {
   readonly id: string
   readonly name: string
 }
+export interface PostRequest {
+  localReason?: string
+  id: string
+  destination?: string | undefined
+  sessionCap: number
+}
+export interface PostJob {
+  id: string
+  revision: number
+  destination?: string | undefined
+  phase: 'queued' | 'sending' | 'local' | 'done' | 'stopped'
+  spent: number
+  total?: number
+  message?: string
+  title?: string
+  attempts: number
+}
 export interface SessionRow {
+  readonly speakersReviewed?: boolean | undefined
+  readonly hideAutoTitle?: boolean
+  readonly postCalls?: number
+  readonly post?: PostJob | undefined
   readonly participants?: readonly Participant[]
   readonly transcriptRevision?: number
   readonly id: string
@@ -269,21 +290,39 @@ export async function finalizeSession(
   id: string,
   at: number,
   pendingMinutes?: { limited: boolean; sessionCap: number },
+  processing?: PostRequest,
 ): Promise<FinalizeResult> {
   return db.transaction('rw', db.sessions, db.segments, db.cues, async () => {
     const s = await db.sessions.get(id)
     if (!s) return 'missing'
     if (s.endedAt !== null) return 'already'
-    const n =
-      (await db.segments.where('sessionId').equals(id).count()) + (await db.cues.where('sessionId').equals(id).count())
-    if (n === 0) {
+    const speech = await db.segments.where('sessionId').equals(id).count()
+    if (!speech && !(await db.cues.where('sessionId').equals(id).count())) {
       await db.sessions.delete(id)
       return 'deleted'
     }
     // A live call may have taken the last slot after the snapshot used to plan End.
     const schedule = pendingMinutes && validCallCount(s.llmCalls) && s.llmCalls < pendingMinutes.sessionCap
+    const post: PostJob | undefined =
+      processing && speech
+        ? {
+            id: processing.id,
+            revision: s.transcriptRevision ?? 0,
+            phase: 'queued',
+            spent: 0,
+            attempts: 0,
+            ...(processing.localReason
+              ? { message: processing.localReason }
+              : !validCallCount(s.llmCalls) || s.llmCalls >= processing.sessionCap
+                ? { message: '会話のAI利用上限を確認してください。端末内でのみ整理しました。' }
+                : {}),
+            destination:
+              validCallCount(s.llmCalls) && s.llmCalls < processing.sessionCap ? processing.destination : undefined,
+          }
+        : undefined
     await db.sessions.update(id, {
       endedAt: at,
+      ...(post && { post }),
       ...(schedule && pendingMinutes.limited ? { endMinutesLimited: true } : {}),
     })
     return schedule ? 'savedWithMinutesJob' : 'saved'
@@ -374,7 +413,7 @@ export async function renameSession(
     if (await db.deletion.get('all')) return false
     const row = await db.sessions.get(id)
     if (!row || row.endedAt === null || row.title !== before) return false
-    await db.sessions.update(id, { title: title || undefined })
+    await db.sessions.update(id, { title: title || undefined, hideAutoTitle: true })
     return true
   })
 }
@@ -479,6 +518,7 @@ function settlement(db: AppDB, day: string, dayEpoch: string, id: string | null,
 interface ReservationChecks {
   readonly receipt?: Receipt | undefined
   readonly endSessionId?: string
+  readonly markDispatch?: () => Promise<void>
   readonly recapSources?: () => Promise<boolean>
   readonly historySources?: () => Promise<boolean>
   readonly validate?: () => void
@@ -492,7 +532,7 @@ export async function takeDailyCall(
   now: () => number,
   cap: () => number,
   signal?: AbortSignal,
-  { validate, session, historySources, recapSources, receipt, endSessionId }: ReservationChecks = {},
+  { validate, session, historySources, recapSources, receipt, endSessionId, markDispatch }: ReservationChecks = {},
 ): Promise<{ ok: boolean; row: UsageRow; sessionCalls?: number }> {
   const check = () => {
     signal?.throwIfAborted()
@@ -534,6 +574,7 @@ export async function takeDailyCall(
         return { ok: false, row: cur, ...(session && { sessionCalls: calls }) }
       const row = { ...cur, llmCalls: cur.llmCalls + 1, costUsd: null, ...(receipt && { estimate: ledger(cur) }) }
       await db.usage.put(row)
+      await markDispatch?.()
       if (id !== null) {
         const updated = await db.sessions.update(id, {
           llmCalls: calls + 1,
@@ -717,6 +758,17 @@ export type TranscriptEdit = z.infer<typeof revisions>[number]
 
 export class TranscriptExpired extends Error {}
 
+export async function acknowledgeSpeakers(db: AppDB, id: string, revision: number, active: () => boolean) {
+  return db.transaction('rw', db.sessions, db.deletion, async () => {
+    const row = await db.sessions.get(id)
+    if (!row || row.endedAt === null || (row.transcriptRevision ?? 0) !== revision || (await db.deletion.get('all')))
+      return false
+    await db.sessions.update(id, { speakersReviewed: true })
+    if (!active()) throw new TranscriptExpired('expired')
+    return true
+  })
+}
+
 export async function saveTranscript(
   db: AppDB,
   id: string,
@@ -747,6 +799,7 @@ export async function saveTranscript(
       return 'changed'
     const rows = await db.segments.where('sessionId').equals(id).toArray()
     const updates = []
+    let reassigned = false
     for (const row of rows) {
       const key = row.id!
       const edit = changes.get(key)
@@ -757,6 +810,7 @@ export async function saveTranscript(
           ? row.participantId
           : undefined
       const editedText = edit ? (edit.editedText === row.text ? undefined : edit.editedText) : row.editedText
+      if (participantId !== row.participantId) reassigned = true
       if (participantId !== row.participantId || editedText !== row.editedText)
         updates.push({ key, changes: { participantId, editedText } })
     }
@@ -765,7 +819,14 @@ export async function saveTranscript(
     if (updates.length || JSON.stringify(session.participants ?? []) !== JSON.stringify(names.data)) {
       await db.recaps.delete(id)
       if (updates.length) await db.segments.bulkUpdate(updates)
-      await db.sessions.update(id, { participants: names.data, transcriptRevision: revision + 1 })
+      const attributionChanged = JSON.stringify(session.participants ?? []) !== JSON.stringify(names.data) || reassigned
+      await db.sessions.update(id, {
+        participants: names.data,
+        transcriptRevision: revision + 1,
+        post: undefined,
+        ...(session.post?.spent && { postCalls: session.post.spent }),
+        ...(attributionChanged && { speakersReviewed: undefined }),
+      })
       if (!active()) throw new TranscriptExpired('expired')
     }
     return 'saved'

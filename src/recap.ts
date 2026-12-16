@@ -144,6 +144,7 @@ export type RecapSettings = {
 }
 export const initialRecapSettings: RecapSettings = { id: 'preferences', version: 0, custom: [], defaults: [] }
 export type Recap = {
+  terms?: import('./transcript/review').Term[]
   sessionId: string
   generation: string
   revision: number
@@ -196,4 +197,9 @@ export async function checkEvidence(
   if (supported.size !== claims.length)
     throw new EvidenceFailure('根拠が不足している項目があるため要約を保存しませんでした。')
   return uncited
+}
+
+export function selectedRecap(prefs: RecapSettings, modeId: string | undefined) {
+  const d = prefs.defaults.find((d) => d.modeId === modeId)
+  return { id: d?.templateId ?? 'general', style: d?.style ?? '標準' }
 }

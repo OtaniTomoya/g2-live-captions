@@ -65,6 +65,7 @@ import {
   startOrder,
   TRANSLATE_ENTRY,
 } from '../modes'
+import { type Destination, processSession, stopAutomatic } from '../postprocess'
 import { type GenerateRecap, generateRecap } from '../recap-job'
 import {
   glassesRefusal,
@@ -119,6 +120,7 @@ export interface LifecycleDeps {
   readonly db: AppDB
   readonly getSettings: () => Settings
   readonly updateSettings: (fn: (s: Settings) => Settings) => Promise<void>
+  readonly postprocess?: Destination
   readonly savingAI?: () => boolean
   readonly savingMic?: () => boolean
   readonly getModes: () => readonly Mode[]
@@ -423,7 +425,7 @@ export class LifecycleController implements AppController {
    * Take the exclusive データ削除 hold synchronously (SPEC §11).
    * Block all starts and provider tests until the idempotent release.
    */
-  holdStarts(reason?: 'privacy'): (() => void) | null {
+  holdStarts(reason?: 'privacy' | 'handoff'): (() => void) | null {
     if (
       this.startHolds ||
       this.backgroundCalls ||
@@ -437,13 +439,16 @@ export class LifecycleController implements AppController {
       this.d.translation?.active()
     )
       return null
-    this.holdReason = reason === 'privacy' ? REFUSAL.privacySaving : REFUSAL.deleting
+    this.holdReason =
+      reason === 'privacy' ? REFUSAL.privacySaving : reason === 'handoff' ? REFUSAL.handoff : REFUSAL.deleting
     this.startHolds++
+    if (reason !== 'handoff') this.processing?.job.abort()
     let held = true
     return () => {
       if (!held) return
       held = false
       this.startHolds--
+      this.retryProcessing()
     }
   }
 
@@ -489,6 +494,7 @@ export class LifecycleController implements AppController {
    */
   async init(ready?: Awaited<ReturnType<typeof loadRestore>>): Promise<void> {
     if (this.run || this.disposed || this.d.translation?.active()) return
+    this.resumeProcessing()
     const offer = ready === undefined ? await loadRestore(this.d.db, this.d.getModes(), this.now()) : ready
     // A start during the read wins (SPEC §17.3). Leave the row for the next launch.
     if (
@@ -811,7 +817,65 @@ export class LifecycleController implements AppController {
     return this.historyLifetime.signal
   }
 
+  readonly pageLifetime = new AbortController()
+  private readonly finishing = new Set<string>()
+  private processing: { id: string; job: AbortController } | undefined
+  private processingLifetime = new AbortController()
+  private queue = Promise.resolve()
+
+  suspendProcessing() {
+    this.processingLifetime.abort()
+  }
+
+  resumeProcessing() {
+    const destination = this.d.postprocess
+    if (!destination || this.disposed) return
+    if (this.processingLifetime.signal.aborted) this.processingLifetime = new AbortController()
+    this.retryProcessing()
+  }
+
+  retryProcessing() {
+    const destination = this.d.postprocess
+    if (!destination || this.disposed || this.processingLifetime.signal.aborted) return
+    const { signal } = this.processingLifetime
+    const active = () => !signal.aborted && !this.disposed && !this.startHolds
+    const refresh = () => this.d.onFinalized?.()
+    this.queue = this.queue
+      .then(async () => {
+        if (!active()) return
+        const ids = await this.d.db.sessions
+          .filter((s) => s.post?.phase === 'queued' || s.post?.phase === 'sending')
+          .primaryKeys()
+        for (const id of ids) {
+          if (!active()) return
+          if (this.finishing.has(id)) continue
+          const job = new AbortController()
+          this.processing = { id, job }
+          try {
+            await processSession(
+              {
+                destination,
+                db: this.d.db,
+                now: this.now,
+                transport: this.transport,
+                getSettings: this.d.getSettings,
+                savingAI: this.d.savingAI,
+                refresh,
+                online: () => globalThis.navigator?.onLine !== false,
+              },
+              id,
+              AbortSignal.any([signal, job.signal]),
+            )
+          } finally {
+            this.processing = undefined
+          }
+        }
+      })
+      .catch(() => this.log('db', 'post-session processing failed'))
+  }
+
   private cancelOnExit(): void {
+    this.suspendProcessing()
     this.historyLifetime.abort()
     if (!this.disposed) this.historyLifetime = new AbortController()
     this.cancelStarts()
@@ -981,6 +1045,7 @@ export class LifecycleController implements AppController {
     }
     if (gen !== this.runGen || this.run !== run) return
     run.phase = 'live'
+    if (this.processingLifetime.signal.aborted) this.resumeProcessing()
     run.restored = false
     this.armHeartbeat(run)
   }
@@ -1110,6 +1175,20 @@ export class LifecycleController implements AppController {
     ++this.runGen
     this.awaitingPage = false
     // Freeze the engine for the save. Failed End keeps the same context, backlog and blocks.
+    const processing =
+      run.persisted && this.d.postprocess
+        ? {
+            id: crypto.randomUUID(),
+            sessionCap: this.d.getSettings().caps.sessionCalls,
+            ...(!run.ai.showMinutes
+              ? { localReason: '議事録がオフのため、端末内でのみ整理しました。' }
+              : this.engine.calls >= this.d.getSettings().caps.sessionCalls
+                ? { localReason: '会話のAI利用上限に達したため、端末内でのみ整理しました。' }
+                : {}),
+            destination:
+              this.engine.canFinishMinutes && run.ai.showMinutes ? this.d.postprocess.summaryDestination() : undefined,
+          }
+        : undefined
     const minutesJob = run.persisted ? this.engine.endMinutesJob() : null
     const pendingMinutes = minutesJob
       ? { limited: minutesJob.limited, sessionCap: this.d.getSettings().caps.sessionCalls }
@@ -1128,11 +1207,13 @@ export class LifecycleController implements AppController {
       // undefined = finals or the state checkpoint (gaps, summary) unsaved, or the finalize
       // transaction failed: no endedAt, the row stays unfinished (restore offer after process loss)
       // and the run waits paused for the next End.
+      if (processing) this.finishing.add(run.id)
       const r = !run.rowCreated
         ? 'missing'
         : needsFlush(run)
           ? undefined
-          : await this.write(() => finalizeSession(this.d.db, run.id, this.now(), pendingMinutes))
+          : await this.write(() => finalizeSession(this.d.db, run.id, this.now(), pendingMinutes, processing))
+      this.finishing.delete(run.id)
       if (r === undefined) {
         this.board = report(this.board, 'db', { severity: 'error', text: STATUS_TEXT.saveFailed })
         if (!this.run && !this.disposed) {
@@ -1159,7 +1240,14 @@ export class LifecycleController implements AppController {
       if (reason === 'end' && !run.saveIncomplete && (r === 'saved' || r === 'savedWithMinutesJob'))
         this.lastSavedId = run.id
       this.d.onFinalized?.()
-      if (r === 'savedWithMinutesJob' && minutesJob) void this.trackCall(() => this.endMinutes(minutesJob))
+      const schedule = () => {
+        this.finishing.delete(run.id)
+        if (processing) this.retryProcessing()
+      }
+      if (r === 'savedWithMinutesJob' && minutesJob) {
+        this.finishing.add(run.id)
+        void this.trackCall(() => this.endMinutes(minutesJob)).finally(schedule)
+      } else if (r === 'saved') schedule()
     }
     this.engine.stop()
     this.board = report(report(this.board, 'stt', null), 'llm', null)
@@ -1764,7 +1852,10 @@ export class LifecycleController implements AppController {
         // A running 動作チェック has no session run, so suspend() alone would leave its probe open.
         await this.stopSelfCheck()
         await this.suspend()
-      } else if (input.event === 'foregroundEnter') await this.recover()
+      } else if (input.event === 'foregroundEnter') {
+        this.resumeProcessing()
+        await this.recover()
+      }
       return
     }
     if (input.kind !== 'gesture') return
@@ -2000,6 +2091,15 @@ export class LifecycleController implements AppController {
       return { message: '別の処理が終わってから作成してください。', spent: 0 }
     this.generatingRecap = new AbortController()
     try {
+      if ('sessionId' in request && this.d.postprocess) {
+        if (this.processing?.id === request.sessionId) this.processing.job.abort()
+        try {
+          await stopAutomatic(this.d.db, request.sessionId, '手動で要約を作成するため自動整理を止めました。')
+          this.d.onFinalized?.()
+        } catch {
+          return { message: '自動整理の状態を確認できませんでした。もう一度お試しください。', spent: 0 }
+        }
+      }
       return await generateRecap(
         {
           db: this.d.db,
@@ -2330,6 +2430,7 @@ export class LifecycleController implements AppController {
   /** Closes everything (tests, page unload); does not finalize (same as process loss). */
   async dispose(): Promise<void> {
     this.disposed = true
+    this.pageLifetime.abort()
     this.clearDraftNotice()
     this.generatingRecap?.abort()
     this.drafting?.abort()

@@ -571,3 +571,26 @@ it('uses displayed speaker numbers in recap creation and verification without na
     expect(call.user).not.toContain('非公開')
   }
 })
+
+it('binds automatic requests to the configured summary account across changes and restart', async () => {
+  const { store, kv, db } = await harness()
+  const { AppStore } = await import('../src/ui/store')
+  const legacy = store.summaryDestination()!
+  expect(await store.verifyDestination(legacy)).toBe(true)
+  expect(await (await AppStore.open(kv, db)).verifyDestination(legacy)).toBe(false)
+  await store.update((s) => ({ ...s, debugLog: true }))
+  expect(await (await AppStore.open(kv, db)).verifyDestination(legacy)).toBe(true)
+  await store.update((s) => ({
+    ...s,
+    llmProviders: s.llmProviders.map((r) => ({ ...r, endpoint: { ...r.endpoint, apiKey: 'sk-test-replaced' } })),
+  }))
+  expect(await store.verifyDestination(legacy)).toBe(false)
+  const changed = store.summaryDestination()!
+  expect(await store.verifyDestination(changed)).toBe(true)
+  await store.saveConversationAI('showMinutes', false)
+  expect(store.summaryDestination()).toBeUndefined()
+  await store.saveConversationAI('showMinutes', true)
+  expect(await store.verifyDestination(changed)).toBe(false)
+  await store.update((s) => ({ ...s, privateMode: true }))
+  expect(store.summaryDestination()).toBeUndefined()
+})
