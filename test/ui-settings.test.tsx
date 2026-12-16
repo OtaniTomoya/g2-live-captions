@@ -2172,3 +2172,12 @@ describe('§89 settings by sentence', () => {
     expect(h.store.get().settings.display.cueHoldSec).toBe(before.display.cueHoldSec)
   })
 })
+
+it('§89 points to dedicated controls for keys and privacy', async () => {
+  const h = await harness()
+  h.env.nav.selectTab('settings')
+  await settle()
+  await input($('[data-testid=settings-text]'), 'プライベートモードをオン')
+  expect(top().textContent).toContain('この画面の「プライベートモード」')
+  expect(top().textContent).toContain('キーは「接続」')
+})

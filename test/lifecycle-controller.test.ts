@@ -10642,3 +10642,13 @@ describe('§89 settings instructions', () => {
     },
   )
 })
+
+it.each(['ダークにしてマイクもスマホに', '外観をダークにして翻訳をオン', 'ライトとダークの両方にして'])(
+  '§89 refuses a partial answer to %s',
+  async (description) => {
+    const env = setup()
+    env.transport.replies.push('{"changes":[{"field":"appearance","value":"dark"}]}')
+    expect((await env.c.generateSettings(description, new AbortController().signal)).draft).toBeUndefined()
+    expect(env.transport.calls).toHaveLength(0)
+  },
+)

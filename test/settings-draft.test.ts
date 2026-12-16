@@ -51,3 +51,11 @@ it('rejects duplicates, mutually incompatible options and unexpected fields', ()
     settingsDraft(JSON.stringify({ changes: [{ field: 'appearance', value: 'dark', debugLog: true }] }), configured()),
   ).toThrow()
 })
+
+it('rejects duplicate JSON members before accepting a value', () => {
+  for (const raw of [
+    '{"changes":[{"field":"appearance","value":"light","value":"dark"}]}',
+    '{"changes":[],"changes":[{"field":"appearance","value":"dark"}]}',
+  ])
+    expect(() => settingsDraft(raw, configured())).toThrow()
+})

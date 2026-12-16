@@ -84,6 +84,7 @@ export const modeRecipe = {
     draft(raw, Math.max(-1, ...modes().map((m) => m.order)) + 1, initial),
 }
 export type Recipe<T> = {
+  unavailable?: (input: string) => boolean
   schema: { name: string; zod: z.ZodType }
   system: string
   failure: string
@@ -107,6 +108,8 @@ export async function generateDraft<T>(
   const parsed = shortInstruction.safeParse(description)
   if (!parsed.success) return { message: '説明は改行や制御文字を含めず、1〜500文字で入力してください。' }
   if (documentCredential(description, initial)) return { message: 'キーや認証情報と思われる部分を取り除いてください。' }
+  if (recipe.unavailable?.(parsed.data))
+    return { message: '専用画面で変更する項目や複数の候補が含まれています。希望する変更を絞ってください。' }
   const timeout = AbortSignal.timeout(90000)
   const signal = AbortSignal.any([parent, timeout])
   const valid = () => !signal.aborted && !d.savingAI?.() && d.getSettings() === initial

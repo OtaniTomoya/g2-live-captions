@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { documentCredential, llmForUse, originOf, unsafeModelLabel, validateLlmRecord } from '../config'
 import { shortInstruction } from '../generate-mode'
-import type { SettingsDraft } from '../settings-draft'
+import { dedicatedSetting, type SettingsDraft } from '../settings-draft'
 import { evValue, Hint } from './common'
 import { useData } from './env'
 import { useOperation } from './recap'
@@ -30,7 +30,9 @@ export function SettingsSentence() {
       ? '改行や制御文字を含めず500文字以内で入力してください。'
       : documentCredential(text, settings)
         ? 'キーや認証情報を取り除いてください。'
-        : ''
+        : dedicatedSetting(text)
+          ? '専用画面で変更する項目や複数の候補があります。希望する変更を絞ってください。'
+          : ''
   useLayoutEffect(() => {
     const reset = () => {
       op.stop()
@@ -64,7 +66,7 @@ export function SettingsSentence() {
       const result = await generate(text, signal)
       if (!active() || settings !== store.get().settings) return
       if (!result.draft) return op.report(result.message)
-      if (!result.draft.lines.length) return op.report('すでにその設定です。')
+      if (!result.draft.lines.length) return op.report('AIが提案した項目はすべて現在の設定と同じです。')
       review(result.draft)
     })
   const save = async () => {
@@ -110,7 +112,7 @@ export function SettingsSentence() {
       {text && (
         <>
           <Hint>
-            外観、字幕、ヒントの表示、待機画面の種類・消灯・時計・日付に対応します。マイクは「音声認識」、会話サポートや翻訳は「グラス表示」、費用は「費用上限」で直接変更してください。
+            外観、字幕、ヒントの表示、待機画面の種類・消灯・時計・日付に対応します。マイクは「音声認識」、会話サポートや翻訳は「グラス表示」、費用は「費用上限」で直接変更してください。キーは「接続」の各サービスで、プライバシーはこの画面の「プライベートモード」で設定します。
           </Hint>
           <Hint>
             {problem ||
@@ -125,7 +127,7 @@ export function SettingsSentence() {
           </Hint>
           {draft ? (
             <>
-              <Hint>AIの案です。希望と異なる場合は取り消してください。</Hint>
+              <Hint>表示された項目だけを変更します。AIの見落としや誤りがあれば取り消してください。</Hint>
               <ion-button data-testid="settings-apply" expand="block" disabled={saving} onClick={save}>
                 この内容で保存
               </ion-button>
