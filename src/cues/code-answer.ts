@@ -14,7 +14,7 @@ export const codeNotice = {
 }
 
 // A malformed opener must not let its contents escape through the prose channel.
-const boundary = /```|~~~|^[ \t]*`{1,2}[ \t]*[\w.+#-]*[ \t]*$/m
+const boundary = /^[ \t]*```|```|~~~|^[ \t]*`{1,2}[ \t]*[\w.+#-]*[ \t]*$/m
 export function explanation(raw: string) {
   const i = raw.search(boundary)
   return (i < 0 ? raw : raw.slice(0, i)).trimEnd()

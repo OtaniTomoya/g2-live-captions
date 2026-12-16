@@ -1610,6 +1610,15 @@ describe('web answer boundaries', () => {
     await engine.runAction(ANSWER_LAST)
     expect(of('action').at(-1)?.cue.text).toBe('ウェブ未確認　使うのは `map`')
   })
+  it('§64 accepts a separate indented opening line without trimming the code', async () => {
+    const code = '  const a = b | c'
+    t.replies.push('{"query":null}', '説明です。\r\n  ```js\r\n' + code + '\r\n  ```')
+    await engine.runAction(ANSWER_LAST)
+    await settle()
+    expect(of('action').at(-1)?.cue.code).toBe(code)
+    expect((await db.cues.toArray()).at(-1)?.code).toBe(code)
+    for (const { cue } of of('action')) expect(cue.text).not.toContain('const')
+  })
   it('preserves indentation and operators on the phone without streaming code to the glasses', async () => {
     const url = 'https://example.invalid/info'
     send.mockResolvedValueOnce(Response.json({ results: [{ title: '例', content: '論理和の例', url }] }))
