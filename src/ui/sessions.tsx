@@ -305,7 +305,7 @@ function SessionLibrary({
                   {s.title || automaticTitle(s) ? (
                     <h2 class="ion-text-wrap session-title">{s.title ?? 'AI案　' + automaticTitle(s)}</h2>
                   ) : null}
-                  {s.post && <p class="ion-text-wrap">{postStatus(s)}</p>}
+                  {(s.post || !!s.postCalls) && <p class="ion-text-wrap">{postStatus(s)}</p>}
                   {date}
                   {s.saveIncomplete ? <p>一部を保存できませんでした</p> : null}
                   <p>
@@ -808,13 +808,15 @@ export function SessionDetailPage({ id }: { id: string }) {
       <ion-list inset={true}>
         <SessionTitle session={s} read={read} />
         <RetentionNotice id={id} />
-        {s.post && (
+        {(s.post || !!s.postCalls) && (
           <ion-item>
             <ion-label class="ion-text-wrap">
               {postStatus(s)}
-              <p>
-                整理案は「参加者と文字起こしを編集」で確認できます。手動で要約を作成すると進行中の自動整理は停止し、新たに利用回数を使います。
-              </p>
+              {s.post && (
+                <p>
+                  整理案は「参加者と文字起こしを編集」で確認できます。手動で要約を作成すると進行中の自動整理は停止し、新たに利用回数を使います。
+                </p>
+              )}
             </ion-label>
           </ion-item>
         )}

@@ -51,6 +51,7 @@ export interface PostJob {
 export interface SessionRow {
   readonly speakersReviewed?: boolean | undefined
   readonly hideAutoTitle?: boolean
+  readonly postCalls?: number
   readonly post?: PostJob | undefined
   readonly participants?: readonly Participant[]
   readonly transcriptRevision?: number
@@ -817,6 +818,7 @@ export async function saveTranscript(
         participants: names.data,
         transcriptRevision: revision + 1,
         post: undefined,
+        ...(session.post?.spent && { postCalls: session.post.spent }),
         ...(attributionChanged && { speakersReviewed: undefined }),
       })
       if (!active()) throw new TranscriptExpired('expired')

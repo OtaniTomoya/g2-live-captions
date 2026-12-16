@@ -1,7 +1,15 @@
 // @vitest-environment happy-dom
 import 'fake-indexeddb/auto'
 import { expect, it, vi } from 'vitest'
-import { acknowledgeSpeakers, deleteSession, finalizeSession, saveTranscript, usageOn } from '../src/db'
+import {
+  acknowledgeSpeakers,
+  deleteAllData,
+  deleteSession,
+  finalizeSession,
+  renameSession,
+  saveTranscript,
+  usageOn,
+} from '../src/db'
 import { processSession, stopAutomatic } from '../src/postprocess'
 import { speakerWarnings } from '../src/transcript/review'
 import { StubTransport, session } from './helpers/lifecycle'
@@ -39,6 +47,7 @@ async function setup(enabled = true) {
     )
   return {
     run,
+    store,
     db,
     transport,
     destination,
@@ -165,3 +174,79 @@ it('uses role evidence, not names, and invalidates acknowledgment only for attri
   expect((await db.segments.get(id))?.participantId).toBeUndefined()
   expect(await acknowledgeSpeakers(db, 's', 1, () => true)).toBe(false)
 })
+it('keeps processing across unrelated microphone changes', async () => {
+  const { run, transport, post, store } = await setup()
+  vi.spyOn(transport, 'complete')
+    .mockImplementationOnce(async () => {
+      await store.update((s) => ({ ...s, mic: s.mic === 'phone' ? 'glasses' : 'phone' }))
+      return result
+    })
+    .mockResolvedValueOnce(support)
+  await run()
+  expect(await post()).toMatchObject({ phase: 'done', spent: 2 })
+})
+it('retries a transient read failure just before reserving a slot', async () => {
+  const { run, destination, post, count } = await setup()
+  destination.verifyDestination.mockResolvedValueOnce(true).mockRejectedValueOnce(new Error('read'))
+  await run()
+  expect(await post()).toMatchObject({ phase: 'done', attempts: 2, spent: 2 })
+  expect(await count()).toBe(2)
+})
+it('preserves automatic usage but no generated content after an edit', async () => {
+  const { run, db, post } = await setup()
+  await run()
+  const [row] = await db.segments.toArray()
+  await saveTranscript(db, 's', 0, [], [{ id: row!.id!, editedText: '金曜' }], () => true)
+  expect(await post()).toBeUndefined()
+  expect((await db.sessions.get('s'))?.postCalls).toBe(2)
+})
+
+it('does not take over another active WebView dispatch when Web Locks are available', async () => {
+  const { run, db, post } = await setup()
+  await db.sessions.update('s', { 'post.phase': 'sending', 'post.spent': 1 })
+  const old = Object.getOwnPropertyDescriptor(navigator, 'locks')
+  const request = vi.fn(async (_key: string, _options: unknown, fn: (value: null) => Promise<void>) => fn(null))
+  Object.defineProperty(navigator, 'locks', { configurable: true, value: { request } })
+  try {
+    await run()
+    expect(request).toHaveBeenCalledWith(expect.stringContaining(db.name), { ifAvailable: true }, expect.any(Function))
+    expect(await post()).toMatchObject({ phase: 'sending', spent: 1 })
+  } finally {
+    if (old) Object.defineProperty(navigator, 'locks', old)
+    else Reflect.deleteProperty(navigator, 'locks')
+  }
+})
+it.each(['full erase', 'correction', 'clear title', 'lower cap'] as const)(
+  'checks %s while extracting',
+  async (change) => {
+    const { run, transport, db, post, store } = await setup()
+    vi.spyOn(transport, 'complete')
+      .mockImplementationOnce(async () => {
+        if (change === 'full erase') await deleteAllData(db)
+        if (change === 'correction')
+          await saveTranscript(
+            db,
+            's',
+            0,
+            [],
+            [{ id: (await db.segments.toArray())[0]!.id!, editedText: '金曜' }],
+            () => true,
+          )
+        if (change === 'clear title') await renameSession(db, 's', '所有者の題名', '')
+        if (change === 'lower cap') await store.update((s) => ({ ...s, caps: { ...s.caps, dailyCalls: 1 } }))
+        return result
+      })
+      .mockResolvedValueOnce(support)
+    await run()
+    if (change === 'clear title') {
+      expect((await db.sessions.get('s'))?.hideAutoTitle).toBe(true)
+      expect(await post()).toMatchObject({ phase: 'done' })
+    } else {
+      expect(transport.complete).toHaveBeenCalledTimes(1)
+      expect(await db.recaps.get('s')).toBeUndefined()
+      if (change === 'full erase') expect(await db.sessions.count()).toBe(0)
+      if (change === 'correction') expect((await db.sessions.get('s'))?.postCalls).toBe(1)
+      if (change === 'lower cap') expect(await post()).toMatchObject({ phase: 'stopped', spent: 1 })
+    }
+  },
+)

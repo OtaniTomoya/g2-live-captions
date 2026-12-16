@@ -58,8 +58,7 @@ export async function generateRecap(
   let total = 1
   let rejected = false
   let failure = '会話や利用回数を読み込めませんでした。'
-  const active = () =>
-    !signal.aborted && initial === getSettings() && !savingAI?.() && (!automatic || automatic.valid())
+  const active = () => !signal.aborted && !savingAI?.() && (automatic ? automatic.valid() : initial === getSettings())
   const current = () => stillCurrent(db, request.settingsVersion, snapshot)
   const check = () => {
     if (!active()) throw new Error('cancelled')
@@ -80,9 +79,12 @@ export async function generateRecap(
     const prefs = (await db.recapSettings.get('preferences')) ?? initialRecapSettings
     async function call(system: string, data: unknown, design = false, verifyPoints = false, terms = false) {
       failure = '利用回数を記録できませんでした。'
-      if (automatic && !(await automatic.verify())) throw new Error('destination')
+      if (automatic && !(await automatic.verify())) {
+        failure = changed
+        throw new Error('destination')
+      }
       const receipt = {}
-      const slot = await takeDailyCall(db, now, () => initial.caps.dailyCalls, signal, {
+      const slot = await takeDailyCall(db, now, () => getSettings().caps.dailyCalls, signal, {
         receipt,
         ...(automatic && { markDispatch: () => automatic.dispatch(spent + 1, total) }),
         validate: check,
@@ -94,7 +96,10 @@ export async function generateRecap(
       })
       if (!slot.ok) throw new LlmError('cap')
       progress(++spent, total)
-      if (automatic && !(await automatic.verify())) throw new Error('destination')
+      if (automatic && !(await automatic.verify())) {
+        failure = changed
+        throw new Error('destination')
+      }
       await verify()
       failure = verifyPoints
         ? 'AIの確認結果を読み取れませんでした。'
@@ -150,7 +155,7 @@ export async function generateRecap(
     total = plan.calls
     if (!total) return { message: failure, spent }
     failure = '利用回数を確認できませんでした。'
-    if ((await usageOn(db, now())).llmCalls + total > initial.caps.dailyCalls)
+    if ((await usageOn(db, now())).llmCalls + total > getSettings().caps.dailyCalls)
       return { message: '必要な回数が今日の残り回数を超えています。', spent }
     const interrupted = detail.session.gaps.length > 0
     const incomplete = !!detail.session.saveIncomplete
@@ -204,6 +209,7 @@ export async function generateRecap(
     )
     return { message: saved ? '要約を保存しました。' : changed, ok: saved, spent }
   } catch (error) {
+    if (automatic && !spent && active() && failure !== changed && !(error instanceof LlmError)) throw error
     const message = signal.aborted
       ? '作成を中止しました。'
       : !active()

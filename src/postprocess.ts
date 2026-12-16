@@ -51,6 +51,15 @@ function delay(ms: number, signal: AbortSignal) {
 
 /** One owner per session. A committed dispatch can never be claimed again. */
 export async function processSession(opts: Options, id: string, signal: AbortSignal) {
+  const locks = globalThis.navigator?.locks
+  if (locks?.request)
+    return locks.request('g2lc-post-' + opts.db.name + '-' + id, { ifAvailable: true }, async (lock) => {
+      if (lock) await processOwned(opts, id, signal)
+    })
+  return processOwned(opts, id, signal)
+}
+
+async function processOwned(opts: Options, id: string, signal: AbortSignal) {
   const { db, destination, refresh } = opts
   const session = await db.sessions.get(id)
   const original = session?.post

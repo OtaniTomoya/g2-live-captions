@@ -821,12 +821,12 @@ export class LifecycleController implements AppController {
 
   suspendProcessing() {
     this.processingLifetime.abort()
-    this.processingLifetime = new AbortController()
   }
 
   resumeProcessing() {
     const destination = this.d.postprocess
     if (!destination || this.disposed) return
+    if (this.processingLifetime.signal.aborted) this.processingLifetime = new AbortController()
     const { signal } = this.processingLifetime
     const active = () =>
       !signal.aborted && !this.disposed && !this.startHolds && globalThis.document?.visibilityState !== 'hidden'
@@ -1167,7 +1167,6 @@ export class LifecycleController implements AppController {
     ++this.runGen
     this.awaitingPage = false
     // Freeze the engine for the save. Failed End keeps the same context, backlog and blocks.
-    const lifetime = this.processingLifetime.signal
     const processing =
       run.persisted && this.d.postprocess
         ? {
@@ -1232,7 +1231,7 @@ export class LifecycleController implements AppController {
       this.d.onFinalized?.()
       const schedule = () => {
         this.finishing.delete(run.id)
-        if (processing && !lifetime.aborted && reason === 'end') this.resumeProcessing()
+        if (processing && !this.processingLifetime.signal.aborted && reason === 'end') this.resumeProcessing()
       }
       if (r === 'savedWithMinutesJob' && minutesJob) {
         this.finishing.add(run.id)
@@ -1842,7 +1841,10 @@ export class LifecycleController implements AppController {
         // A running 動作チェック has no session run, so suspend() alone would leave its probe open.
         await this.stopSelfCheck()
         await this.suspend()
-      } else if (input.event === 'foregroundEnter') await this.recover()
+      } else if (input.event === 'foregroundEnter') {
+        this.resumeProcessing()
+        await this.recover()
+      }
       return
     }
     if (input.kind !== 'gesture') return

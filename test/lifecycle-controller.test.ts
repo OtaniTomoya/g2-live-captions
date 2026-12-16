@@ -4907,3 +4907,30 @@ it.each([true, false])('runs detached post-processing only when minutes are enab
   )
   expect(!!(await env.db.recaps.get(id))).toBe(enabled)
 })
+
+it('resumes after foregrounding during end minutes', async () => {
+  const env = setup({
+    deps: { postprocess: { summaryDestination: () => 'target', verifyDestination: async () => true } },
+  })
+  await startPhone(env)
+  const id = env.live()!.id
+  await say(env, 'あ'.repeat(150))
+  let release!: (value: string) => void
+  vi.spyOn(env.transport, 'complete')
+    .mockImplementationOnce(
+      () =>
+        new Promise<string>((r) => {
+          release = r
+        }),
+    )
+    .mockResolvedValue('{}')
+  await finish(env.c.end())
+  await settle()
+  env.c.suspendProcessing()
+  env.c.resumeProcessing()
+  await settle()
+  expect((await env.db.sessions.get(id))?.post?.phase).toBe('queued')
+  release('{"minutes":[]}')
+  await settle(300)
+  expect((await env.db.sessions.get(id))?.post?.spent).toBe(1)
+})

@@ -123,7 +123,7 @@ export class AppStore {
   }
   async verifyDestination(id: string) {
     if (this.summaryDestination() !== id) return false
-    const saved = await loadSettings(this.kv)
+    const saved = await loadSettings(this.kv, { verifyOnly: true })
     return (
       this.summaryDestination() === id &&
       (saved.summaryGeneration ?? this.launchGeneration) === id &&

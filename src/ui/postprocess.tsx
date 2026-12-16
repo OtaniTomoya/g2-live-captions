@@ -12,7 +12,7 @@ export function automaticTitle(s: SessionRow) {
 }
 export function postStatus(s: SessionRow) {
   const p = s.post
-  if (!p) return ''
+  if (!p) return s.postCalls ? '編集前の自動整理　AI利用 ' + s.postCalls + '回' : ''
   const label =
     p.phase === 'queued'
       ? '自動整理の準備中'
@@ -37,7 +37,7 @@ type ReviewProps = {
 export function PreparedReview({ session, rows, terms, locked, dirty, current, edit, jump }: ReviewProps) {
   const env = useEnv()
   const [page, move] = useState(0)
-  const [warningPage, next] = useState(0)
+  const [pages, next] = useState<Record<string, number>>({})
   const [message, report] = useState('')
   const warnings = useMemo(() => speakerWarnings(session.participants ?? [], rows), [session.participants, rows])
   const prepared = useMemo(() => suggestions(rows), [rows])
@@ -122,20 +122,35 @@ export function PreparedReview({ session, rows, terms, locked, dirty, current, e
           <ion-list inset={true}>
             <ion-list-header>話者の確認（{warnings.length}件）</ion-list-header>
             <Hint>保存時点の割り当てです。録音時の話者は目安です。自動で変更されることはありません。</Hint>
-            {warnings.slice(warningPage, warningPage + size).map(({ turn, row, reason }) => (
-              <ion-item key={row.id} button={true} onClick={() => jump(Math.floor((turn - 1) / size) * size)}>
-                <ion-label class="ion-text-wrap" style={{ overflowWrap: 'anywhere' }}>
-                  {reason}
-                  <p>
-                    発言{turn}　{fmtTime(row.at)}　{participantLabel(session.participants, row.participantId)}　
-                    {row.editedText ?? row.text}
-                  </p>
-                </ion-label>
-              </ion-item>
-            ))}
-            {warnings.length > size && (
-              <SpeechPager page={warningPage} total={warnings.length} move={next} testId="warnings-next" />
-            )}
+            {[...new Set(warnings.map((w) => w.reason))].map((reason) => {
+              const group = warnings.filter((w) => w.reason === reason)
+              const warningPage = pages[reason] ?? 0
+              return (
+                <details class="recap-group" key={reason}>
+                  <summary>
+                    {reason}（{group.length}件）
+                  </summary>
+                  {group.slice(warningPage, warningPage + size).map(({ turn, row }) => (
+                    <ion-item key={row.id} button={true} onClick={() => jump(Math.floor((turn - 1) / size) * size)}>
+                      <ion-label class="ion-text-wrap" style={{ overflowWrap: 'anywhere' }}>
+                        <p>
+                          発言{turn}　{fmtTime(row.at)}　{participantLabel(session.participants, row.participantId)}　
+                          {row.editedText ?? row.text}
+                        </p>
+                      </ion-label>
+                    </ion-item>
+                  ))}
+                  {group.length > size && (
+                    <SpeechPager
+                      page={warningPage}
+                      total={group.length}
+                      move={(n) => next({ ...pages, [reason]: n })}
+                      testId="warnings-next"
+                    />
+                  )}
+                </details>
+              )
+            })}
             <ion-button fill="clear" disabled={locked || dirty} onClick={acknowledge}>
               すべて確認済みにする
             </ion-button>

@@ -97,9 +97,10 @@ export function bridgeKeyValueStore(
     }
   }
   return {
-    get: async (key) => {
-      previous = await read(key)
-      return previous
+    get: async (key, options) => {
+      const value = await read(key)
+      if (!options?.verifyOnly) previous = value
+      return value
     },
     set,
   }

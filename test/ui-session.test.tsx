@@ -1448,6 +1448,25 @@ describe('session export (SPEC §11, Q14)', () => {
     expect(($('[data-text="0"]') as HTMLTextAreaElement).value).toBe('新東京から新東京へ')
     expect(($('[data-text="1"]') as HTMLTextAreaElement).value).toBe('東京')
   })
+  it('groups speaker evidence by reason and pages each group', async () => {
+    const h = await openDetail(
+      [],
+      Array.from({ length: 21 }, (_, i) => ({
+        sessionId: 's1',
+        at: 1500 + i,
+        text: '未割り当て' + i,
+        speaker: 'unknown' as const,
+      })),
+    )
+    await h.db.sessions.update('s1', {
+      participants: Array.from({ length: 3 }, () => ({ id: crypto.randomUUID(), name: '同名' })),
+    })
+    await vi.waitFor(() => expect($('[data-testid=edit-transcript]')).toBeTruthy())
+    await click($('[data-testid=edit-transcript]'))
+    await vi.waitFor(() => expect(top().textContent).toContain('参加者が未割り当てです（22件）'))
+    await click($('[data-testid=warnings-next]'))
+    expect($('details').textContent).toContain('発言22')
+  })
   it('labels the automatic title and stages a prepared correction only in the editor', async () => {
     const h = await openDetail([], [{ sessionId: 's1', at: 1500, text: 'えーと、締め切り', speaker: 'other' }])
     await h.db.sessions.update('s1', {
