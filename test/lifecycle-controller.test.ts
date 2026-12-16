@@ -5763,6 +5763,65 @@ describe('idle tools', () => {
       expect(a.live()).toBeNull()
     },
   )
+  it.each(['pending', 'accepted'] as const)(
+    'resumes jobs from phone visibility but not connectivity while exit is %s',
+    async (timing) => {
+      const a = setup({
+        settings: configured({ lensHintSeen: true, hub: { ...configured().hub, style: 'cards', tools: ['captions'] } }),
+        deps: { postprocess: { summaryDestination: () => 'target', verifyDestination: async () => true } },
+      })
+      await advance(100)
+      let release!: () => void
+      vi.spyOn(a.fb.bridge, 'shutDownPageContainer').mockImplementationOnce(
+        () =>
+          new Promise((r) => {
+            release = () => r(true)
+          }),
+      )
+      a.fb.gesture(back)
+      await advance(100)
+      if (timing === 'accepted') release()
+      await advance(100)
+      await done(
+        a.db.sessions.add({
+          ...session('waiting'),
+          endedAt: 2,
+          post: { id: 'waiting', phase: 'queued', revision: 0, attempts: 0, spent: 0 },
+        }),
+      )
+      a.c.retryProcessing()
+      await advance(100)
+      expect((await a.db.sessions.get('waiting'))?.post?.phase).toBe('queued')
+      a.c.resumeProcessing()
+      await advance(100)
+      if (timing === 'pending') release()
+      await advance(100)
+      expect((await a.db.sessions.get('waiting'))?.post?.phase).toBe('local')
+      expect(main(a)).toBe('タップで表示')
+      a.fb.gesture(tap)
+      await advance(100)
+      expect(a.fb.audio).toHaveLength(0)
+    },
+  )
+  it('honours glasses foreground entry before an outstanding exit is refused', async () => {
+    const a = make()
+    await advance(100)
+    let release!: () => void
+    vi.spyOn(a.fb.bridge, 'shutDownPageContainer').mockImplementationOnce(
+      () =>
+        new Promise((r) => {
+          release = () => r(false)
+        }),
+    )
+    a.fb.gesture(back)
+    await advance(100)
+    a.fb.sys(OsEventTypeList.FOREGROUND_EXIT_EVENT)
+    a.fb.sys(OsEventTypeList.FOREGROUND_ENTER_EVENT)
+    await advance(100)
+    release()
+    await advance(100)
+    expect(main(a)).toContain('● 会話を選ぶ')
+  })
   it('keeps tools asleep when only the phone returns to the foreground', async () => {
     const a = make()
     await advance(100)
@@ -6301,6 +6360,7 @@ describe('idle tools', () => {
     await advance(100)
     a.fb.sys(OsEventTypeList.SYSTEM_EXIT_EVENT)
     await advance(100)
+    expect(main(a)).toBe('アプリを開いてください')
     a.fb.sys(OsEventTypeList.FOREGROUND_ENTER_EVENT)
     await advance(100)
     release()
