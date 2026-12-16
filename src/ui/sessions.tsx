@@ -843,7 +843,7 @@ export function SessionDetailPage({
         <SessionTitle session={s} read={read} />
         {selectedCue && (
           <ion-item data-testid="kept-cue">
-            <ion-label class="ion-text-wrap cue-item">
+            <ion-label class="ion-text-wrap cue-item session-title">
               <p>{cueLabel(s, selectedCue)}</p>
               <div class="cue-text">{selectedCue.text}</div>
               <CueBookmark session={s} cue={selectedCue} />
@@ -1023,7 +1023,7 @@ export function SessionDetailPage({
         <ion-list inset={true} data-testid="detail-cues">
           {cues.map((c) => (
             <ion-item key={c.id ?? c.at} lines="full">
-              <ion-label class="ion-text-wrap cue-item">
+              <ion-label class="ion-text-wrap cue-item session-title">
                 <div>
                   <span class="cue-label">{cueTag(c)}</span>
                   <span class="cue-quiet">

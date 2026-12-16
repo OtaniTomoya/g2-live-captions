@@ -652,7 +652,7 @@ it('bookmarks from the cue list, distinguishes AI from speech and opens the matc
     id: first,
     sessionId: 'a',
     at: 120,
-    text: '追加のヒント',
+    text: '追加のヒント' + 'AB12'.repeat(25) + '末尾',
     kind: 'cue',
     label: '補足',
     quiet: false,
@@ -667,6 +667,9 @@ it('bookmarks from the cue list, distinguishes AI from speech and opens the matc
   await click($('[data-testid=memory-row]'))
   await vi.waitFor(() => expect($('[data-testid=mark-ブックマーク]').textContent).toContain('から外す'))
   await ion($('[data-testid=detail-tabs]'), 'ionChange', { value: 'cues' })
+  const cueText = $('.cue-item .cue-text')
+  expect(cueText.textContent).toContain('末尾')
+  expect(cueText.closest('.session-title')).toBeTruthy()
   await click($('[data-testid=cue-bookmark]'))
   await vi.waitFor(() => expect($('[data-testid=cue-bookmark]').textContent).toContain('から外す'))
   h.env.nav.pop()
@@ -680,6 +683,7 @@ it('bookmarks from the cue list, distinguishes AI from speech and opens the matc
   expect(top().querySelectorAll('[data-testid=memory-row]')).toHaveLength(1)
   await click($('[data-testid=memory-row]'))
   await vi.waitFor(() => expect($('[data-testid=kept-cue]').textContent).toContain('追加のヒント'))
+  expect($('[data-testid=kept-cue] .session-title .cue-text').textContent).toContain('末尾')
   await click($('[data-testid=cue-bookmark]'))
   await vi.waitFor(() => expect($('[data-testid=cue-bookmark]').textContent).toContain('に追加'))
   expect((await readMemory(db)).marks).toHaveLength(1)
