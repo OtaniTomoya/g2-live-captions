@@ -12,7 +12,7 @@ import {
 import type { Format } from '../documents'
 import type { TaskRow } from '../tasks'
 import { evChecked, evValue, Page, StorageWarning, useLocalZone, WarnCard } from './common'
-import { useData, useEnv } from './env'
+import { useController, useData, useEnv } from './env'
 import { currentExport, exportJob, publishExport, useExportRecovery } from './export-job'
 import { useFolders } from './folders'
 import { DraftPanel } from './followup'
@@ -669,6 +669,8 @@ function DocumentExport({
 
 export function SessionDetailPage({ id }: { id: string }) {
   const env = useEnv()
+  const { readingId } = useController()
+  const reading = readingId === id
   const dates = useSessionDates()
   // A confirmed deletion belongs to this page, even if its live read is retried.
   const page = useMemo(() => ({ id, mounted: true }), [id])
@@ -808,6 +810,19 @@ export function SessionDetailPage({ id }: { id: string }) {
     >
       <ion-list inset={true}>
         <SessionTitle session={s} read={read} />
+        {s.endedAt !== null && env.controller.openReader && (
+          <ion-item
+            button
+            data-testid="read-glasses"
+            onClick={() => {
+              if (reading) env.controller.closeReader?.()
+              else if (!read.latest || !env.controller.openReader?.(id))
+                env.overlays.toast('グラスの接続を確認し、会話や翻訳などを終了してからお試しください。', 'danger')
+            }}
+          >
+            <ion-label>{reading ? 'グラスの閲覧を終了' : 'グラスで読む'}</ion-label>
+          </ion-item>
+        )}
         {s.endedAt !== null && <SessionPlace key={id} id={id} />}
         <RetentionNotice id={id} />
         {(s.post || !!s.postCalls) && (

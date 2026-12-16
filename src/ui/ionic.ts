@@ -135,6 +135,10 @@ export function setupIonic(): void {
     d45,
   ])
     d()
+  registerIcons()
+}
+
+export function registerIcons(): void {
   addIcons({
     addOutline,
     checkmarkCircle,

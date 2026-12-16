@@ -23,7 +23,7 @@ export const GLYPH = {
 const G = GLYPH
 
 export const LENS_TEXT = {
-  startHint: `${G.tap} 開始　${G.up}${G.down} モード切替　${G.doubleTap} 終了`,
+  startHint: `${G.tap} 開始　${G.up}${G.down} モード　長押し 保存会話　${G.doubleTap} 終了`,
   hintCard: [
     '標準の「会話」でAIに聞く3つの方法',
     '1　質問を声に出して、少し待つ',
@@ -81,3 +81,24 @@ export function bracketLabel(label: string): string {
 export function droppedText(count: number): string {
   return `${count}件省略`
 }
+
+export const READER = {
+  busy: '会話の開始準備中です',
+  connecting: 'グラス接続中です',
+  parts: ['要約', '要点', 'やること', 'キュー', '文字起こし'],
+  list: '保存した会話',
+  choose: '上下で選択　タップで開く　2回で戻る',
+  back: '2回で戻る',
+  empty: '保存した会話がありません',
+  missing: '会話が見つかりません',
+  failed: '読込失敗　タップで再試行',
+  loading: '読込中',
+  none: '記録なし',
+  omitted: 'リンクなどを省略しました',
+  partial: '保存一部欠落',
+  limited: '議事録一部欠落',
+  gap: '中断あり',
+  uncited: '一部引用なし',
+  old: '（編集前）',
+  ai: 'AI案　',
+} as const

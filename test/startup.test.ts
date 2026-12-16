@@ -911,6 +911,8 @@ it('keeps automatic work alive when hidden, suspending only on pagehide', async 
   fixture()
   await boot(root)
   const c = data().controller as LifecycleController
+  await c.whenLensReady()
+  expect(c.openReader()).toBe(true)
   const stop = vi.spyOn(c, 'suspendProcessing')
   const retry = vi.spyOn(c, 'retryProcessing')
   const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
@@ -921,6 +923,7 @@ it('keeps automatic work alive when hidden, suspending only on pagehide', async 
     expect(retry).toHaveBeenCalled()
     window.dispatchEvent(new Event('pagehide'))
     expect(stop).toHaveBeenCalledOnce()
+    expect(c.getState().reading).toBe(false)
     await c.dispose()
     retry.mockClear()
     window.dispatchEvent(new Event('online'))

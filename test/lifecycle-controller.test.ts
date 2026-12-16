@@ -5102,3 +5102,334 @@ it('does not attempt location on unreadable consent and distinguishes that error
   expect(locate).not.toHaveBeenCalled()
   expect(error).toHaveBeenCalledOnce()
 })
+
+describe('saved glasses reader', () => {
+  it('opens newest first, navigates corrected speech and never starts capture on back or immediate tap', async () => {
+    const { c, db, fb, stts, transport } = setup()
+    await db.sessions.bulkAdd([
+      { ...session('a'), title: '古い', endedAt: 4 },
+      { ...session('b'), title: '新しい', startedAt: 5, endedAt: 10 },
+      session('unfinished'),
+    ])
+    await db.segments.add({ sessionId: 'b', at: 6, text: '元原稿', editedText: '訂正済み', speaker: 'self' })
+    await advance(50)
+    await advance(50)
+    async function press(event: OsEventTypeList) {
+      fb.gesture(event)
+      await advance(50)
+      await advance(50)
+    }
+    const tap = () => press(OsEventTypeList.CLICK_EVENT)
+    const back = () => press(OsEventTypeList.DOUBLE_CLICK_EVENT)
+    const down = () => press(OsEventTypeList.SCROLL_BOTTOM_EVENT)
+    await press(OsEventTypeList.LONG_PRESS_EVENT)
+    expect(fb.lensText()).toContain('新しい')
+    expect(fb.lensText()).not.toContain('古い')
+    await down()
+    expect(fb.lensText()).toContain('古い')
+    await press(OsEventTypeList.SCROLL_TOP_EVENT)
+    await tap()
+    expect([...db.retentionHolds.values()]).toEqual(['b'])
+    await tap()
+    expect(fb.lensText()).toContain('記録なし')
+    await back()
+    for (let i = 0; i < 4; i++) await down()
+    await tap()
+    expect(fb.lensText()).toContain('訂正済み')
+    expect(fb.lensText()).not.toContain('元原稿')
+    await back()
+    await back()
+    await back()
+    await tap()
+    expect(db.retentionHolds.size).toBe(0)
+    expect(c.getState().reading).toBe(false)
+    expect(stts).toHaveLength(0)
+    expect(fb.audio).toEqual([])
+    expect(transport.calls).toEqual([])
+  })
+  it('blocks competing starts and drops the deleted record, releases on exit', async () => {
+    const { c, db, fb } = setup()
+    await db.sessions.add({ ...session('s'), endedAt: 10, title: '対象' })
+    await advance(50)
+    await advance(50)
+    expect(c.openReader('s')).toBe(true)
+    await advance(50)
+    await advance(50)
+    expect(c.translationRefusal()).toContain('閲覧')
+    await expect(c.runSelfCheck()).rejects.toThrow('閲覧')
+    await expect(c.startSession({ modeId: 'conversation', mic: 'phone' })).rejects.toThrow('閲覧')
+    await db.sessions.delete('s')
+    await advance(50)
+    await advance(50)
+    expect(fb.lensText()).toContain('見つかりません')
+    expect(db.retentionHolds.size).toBe(0)
+    c.suspendProcessing()
+    expect(c.getState().reading).toBe(false)
+  })
+  it('retries failed reads, rejects unfinished records and ignores late results on close', async () => {
+    const { c, db, fb } = setup()
+    await db.sessions.add(session('s'))
+    await advance(50)
+    await advance(50)
+    vi.spyOn(db.sessions, 'get').mockRejectedValueOnce(new Error('hidden-internal'))
+    expect(c.openReader('s')).toBe(true)
+    await advance(50)
+    await advance(50)
+    expect(fb.lensText()).toContain('再試行')
+    expect(fb.lensText()).not.toContain('hidden-internal')
+    fb.gesture(OsEventTypeList.CLICK_EVENT)
+    await advance(50)
+    await advance(50)
+    expect(fb.lensText()).toContain('見つかりません')
+    c.closeReader()
+    c.openReader('s')
+    c.closeReader()
+    fb.texts.length = 0
+    await advance(50)
+    await advance(50)
+    expect(fb.lensText()).not.toContain('見つかりません')
+    expect(db.retentionHolds.size).toBe(0)
+  })
+})
+
+describe('reader races', () => {
+  async function deliver() {
+    await advance(50)
+    await advance(50)
+  }
+  it('replaces in-flight content on deletion and rejects taps while selection is not delivered', async () => {
+    const { db, fb, c } = setup()
+    await db.sessions.add({ ...session('s'), endedAt: 3, title: '選択した会話' })
+    await db.minutes.add({ sessionId: 's', at: 1, kind: 'topic', text: '更新前の要点', answer: '' })
+    await deliver()
+    c.openReader('s')
+    await deliver()
+    fb.gesture(OsEventTypeList.SCROLL_BOTTOM_EVENT)
+    await deliver()
+    let release = () => {}
+    const pending = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const send = fb.bridge.textContainerUpgrade.bind(fb.bridge)
+    vi.spyOn(fb.bridge, 'textContainerUpgrade').mockImplementationOnce(async (p) => {
+      await pending
+      return send(p)
+    })
+    fb.gesture(OsEventTypeList.CLICK_EVENT)
+    await deliver()
+    await db.sessions.delete('s')
+    await deliver()
+    fb.gesture(OsEventTypeList.CLICK_EVENT)
+    release()
+    await deliver()
+    const shown = fb.texts.filter((t) => t.id === CONTAINER_ID.main).map((t) => t.content)
+    expect(shown.at(-1)).toContain('見つかりません')
+    expect(shown).toContain('更新前の要点')
+    expect(db.retentionHolds.size).toBe(0)
+    expect(fb.audio).toEqual([])
+  })
+  it('releases a detail on all-data deletion and returns to Start', async () => {
+    const { db, fb, c } = setup()
+    await db.sessions.add({ ...session('s'), endedAt: 3 })
+    await deliver()
+    c.openReader('s')
+    await deliver()
+    expect(db.retentionHolds.size).toBe(1)
+    const release = c.holdStarts()
+    expect(release).not.toBeNull()
+    await deliver()
+    expect(db.retentionHolds.size).toBe(0)
+    expect(c.getState().reading).toBe(false)
+    expect(fb.texts.filter((t) => t.id === CONTAINER_ID.main).at(-1)?.content).toContain('開始')
+    release?.()
+  })
+})
+it('automatically rebuilds deleted content after two failed reader writes and reports the failure', async () => {
+  const { db, c, fb } = setup()
+  await db.sessions.add({
+    ...session('s'),
+    endedAt: 10,
+    title: '秘密の仮題',
+    endMinutesLimited: true,
+    saveIncomplete: true,
+    gaps: [{ from: 2, to: 4 }],
+  })
+  await advance(50)
+  const failed: boolean[] = []
+  c.subscribe(() => failed.push(!!c.getState().displayFailed))
+  c.openReader('s')
+  await advance(50)
+  await advance(50)
+  expect(fb.lensText()).toContain('議事録一部欠落')
+  const send = fb.bridge.textContainerUpgrade.bind(fb.bridge)
+  vi.spyOn(fb.bridge, 'textContainerUpgrade').mockImplementation(async (p) =>
+    p.containerID === CONTAINER_ID.main ? false : send(p),
+  )
+  await db.sessions.delete('s')
+  await advance(50)
+  await advance(1000)
+  expect(failed).toContain(true)
+  expect(failed.at(-1)).toBe(false)
+  expect(fb.texts.filter((t) => t.id === CONTAINER_ID.main).at(-1)?.content).toContain('見つかりません')
+})
+
+describe('reader transitions', () => {
+  async function deliver() {
+    await advance(50)
+    await advance(50)
+  }
+  it('requires an acknowledged Start even after the post-reader grace expires', async () => {
+    const { fb, c } = setup()
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+    try {
+      await deliver()
+      c.openReader()
+      await deliver()
+      expect(fb.lensText()).toContain('保存した会話がありません')
+      let release = () => {}
+      vi.spyOn(fb.bridge, 'rebuildPageContainer').mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            release = () => resolve(true)
+          }),
+      )
+      c.closeReader()
+      await deliver()
+      clock.mockReturnValue(900)
+      fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
+      await deliver()
+      expect(fb.shutdowns()).toBe(0)
+      release()
+      await deliver()
+      fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
+      await deliver()
+      expect(fb.shutdowns()).toBe(1)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+  it('explains holds and lets a phone start finish saving instead of aborting it', async () => {
+    const { fb, c } = setup()
+    await deliver()
+    const release = c.holdStarts('handoff')
+    fb.gesture(OsEventTypeList.LONG_PRESS_EVENT)
+    await deliver()
+    expect(fb.lensText()).toContain('引き渡し中')
+    release?.()
+    let finishSave = () => {}
+    const saving = new Promise<void>((resolve) => {
+      finishSave = resolve
+    })
+    const start = c.startSession({ modeId: 'conversation', mic: 'phone', saveSelection: () => saving })
+    fb.gesture(OsEventTypeList.LONG_PRESS_EVENT)
+    await deliver()
+    expect(fb.lensText()).toContain('開始準備中')
+    expect(c.getState().reading).toBe(false)
+    finishSave()
+    await done(start)
+    expect(c.getState().live).not.toBeNull()
+  })
+  it('keeps the nearest selection after deletion, avoids duplicate mode text and can switch from the phone', async () => {
+    const { fb, c, db } = setup()
+    await db.sessions.bulkAdd(
+      ['a', 'b', 'c'].map((id, i) => ({ ...session(id), startedAt: 3 - i, endedAt: 5, modeName: 'モード' + id })),
+    )
+    await deliver()
+    c.openReader()
+    await deliver()
+    fb.gesture(OsEventTypeList.SCROLL_BOTTOM_EVENT)
+    await deliver()
+    await db.sessions.delete('b')
+    await deliver()
+    const main = fb.texts.filter((t) => t.id === CONTAINER_ID.main).at(-1)?.content
+    expect(main?.match(/モードc/g)).toHaveLength(1)
+    expect(c.openReader('a')).toBe(true)
+    await deliver()
+    expect(c.openReader('c')).toBe(true)
+    await deliver()
+    expect([...db.retentionHolds.values()]).toEqual(['c'])
+    const pages = fb.pages.length
+    await c.recover()
+    await deliver()
+    expect(fb.pages.length).toBeGreaterThan(pages)
+    expect(fb.texts.filter((t) => t.id === CONTAINER_ID.main).at(-1)?.content).toContain('モードc')
+    c.suspendProcessing()
+    expect(db.retentionHolds.size).toBe(0)
+  })
+})
+
+it.each(['idle', 'reader', 'phone'])('redraws a failed Start before accepting gestures (%s)', async (path) => {
+  const env = setup()
+  const { c, fb, setSettings, settings } = env
+  const afterReader = path !== 'idle'
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+  try {
+    await advance(50)
+    if (afterReader) {
+      expect(c.openReader()).toBe(true)
+      await advance(50)
+      c.closeReader()
+      await advance(50)
+    }
+    if (path === 'phone') {
+      await startPhone(env)
+      await finish(c.end())
+      await advance(50)
+    }
+    let failing = true
+    const send = fb.bridge.textContainerUpgrade.bind(fb.bridge)
+    const writes = vi
+      .spyOn(fb.bridge, 'textContainerUpgrade')
+      .mockImplementation(async (p) => (failing && p.containerID === CONTAINER_ID.main ? false : send(p)))
+    setSettings({ ...settings(), activeModeId: NO_SAVE.id })
+    await advance(50)
+    expect(writes.mock.calls.filter(([p]) => p.containerID === CONTAINER_ID.main).length).toBeGreaterThanOrEqual(2)
+    expect(c.getState().displayFailed).toBe(true)
+    failing = false
+    clock.mockReturnValue(900)
+    const gesture = afterReader ? OsEventTypeList.DOUBLE_CLICK_EVENT : OsEventTypeList.LONG_PRESS_EVENT
+    fb.gesture(gesture)
+    await advance(50)
+    expect(fb.shutdowns()).toBe(0)
+    expect(c.getState().reading).toBe(false)
+    expect(fb.texts.filter((t) => t.id === CONTAINER_ID.main).at(-1)?.content).toContain(NO_SAVE.name)
+    fb.gesture(gesture)
+    await advance(50)
+    expect(c.getState().displayFailed).toBe(false)
+    if (afterReader) expect(fb.shutdowns()).toBe(1)
+    else expect(c.getState().reading).toBe(true)
+  } finally {
+    clock.mockRestore()
+  }
+})
+it('does not flag a zero-duration recording gap in the part picker', async () => {
+  const { db, fb, c } = setup()
+  await db.sessions.add({ ...session('emptygap'), endedAt: 3, gaps: [{ from: 2, to: 2 }] })
+  await advance(50)
+  expect(c.openReader('emptygap')).toBe(true)
+  await advance(50)
+  await advance(50)
+  expect(fb.lensText()).toContain('文字起こし')
+  expect(fb.lensText()).not.toContain('中断あり')
+})
+it('discards a fresh Start tap at 699ms and accepts it at 700ms after reader close', async () => {
+  const { c, fb, live } = setup()
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+  try {
+    await advance(50)
+    expect(c.openReader()).toBe(true)
+    await advance(50)
+    c.closeReader()
+    await advance(50)
+    clock.mockReturnValue(799)
+    fb.gesture(OsEventTypeList.CLICK_EVENT)
+    await advance(50)
+    expect(live()).toBeNull()
+    clock.mockReturnValue(800)
+    fb.gesture(OsEventTypeList.CLICK_EVENT)
+    await advance(50)
+    expect(live()).not.toBeNull()
+  } finally {
+    clock.mockRestore()
+  }
+})

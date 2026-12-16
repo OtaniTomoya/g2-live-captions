@@ -208,7 +208,7 @@ function cycle(state: LensState, ctx: LensContext, d: number): Step {
   return stay({ ...state, modeIndex: (((state.modeIndex + d) % n) + n) % n })
 }
 
-/** One gesture or timer tick. Every row of SPEC §5.4 is handled here. */
+/** One gesture or timer tick. The controller handles §36 before this reducer. */
 export function reduce(state: LensState, ev: LensEvent, ctx: LensContext): Step {
   const s = state.screen
   const SESSION: Screen = { kind: 'session' }
