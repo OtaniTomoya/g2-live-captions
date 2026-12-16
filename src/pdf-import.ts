@@ -52,7 +52,7 @@ export async function pagesText(doc: PDFDocumentProxy, signal: AbortSignal) {
       if (!visible) append('（文字なし）')
       anyText ||= visible
     } finally {
-      if (!complete) void reader.cancel().catch(() => {})
+      if (!complete) void reader.cancel(new Error()).catch(() => {})
       page.cleanup()
     }
   }

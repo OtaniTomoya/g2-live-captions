@@ -4,7 +4,7 @@ import { fileLimit } from '../src/file-text'
 import { pagesText, pdfText } from '../src/pdf-import'
 
 const mock = vi.hoisted(() => ({ getDocument: vi.fn(), destroy: vi.fn() }))
-vi.mock('pdfjs-dist', () => ({
+vi.mock('pdfjs-dist/legacy/build/pdf.mjs', () => ({
   getDocument: mock.getDocument,
   PDFWorker: { create: () => ({ destroy: mock.destroy }) },
 }))
@@ -49,7 +49,7 @@ it('counts UTF-8 including headers and cancels on overflow', async () => {
   expect(cancel).toHaveBeenCalledOnce()
   expect(cleanup).toHaveBeenCalledOnce()
 })
-it.each(['timeout', 'failure', 'error', 'success', 'missing map'])(
+it.each(['timeout', 'failure', 'error', 'success', 'missing map', 'decode limit'])(
   'terminates PDF worker on %s even if destroy hangs',
   async (why) => {
     const controller = new AbortController()
@@ -88,6 +88,7 @@ it.each(['timeout', 'failure', 'error', 'success', 'missing map'])(
         disableFontFace: true,
         useSystemFonts: false,
       })
+      if (why === 'decode limit') port.onmessage?.(new MessageEvent('message', { data: 'pdf-decode-limit' }))
       if (why === 'timeout') controller.abort(new DOMException('', 'TimeoutError'))
       if (why === 'error') port.onerror?.(new Event('error') as ErrorEvent)
       if (why === 'missing map')

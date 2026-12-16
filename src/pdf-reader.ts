@@ -1,5 +1,4 @@
-import { getDocument, PDFWorker } from 'pdfjs-dist'
-import portUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?worker&url'
+import { getDocument, PDFWorker } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { abortable } from './llm/client'
 import { pagesText } from './pdf-import'
 
@@ -24,7 +23,10 @@ export async function readPdf(data: ArrayBuffer, signal: AbortSignal) {
       return Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0))
     }
   }
-  const port = new Worker(portUrl, { type: 'module' })
+  const port = new Worker(new URL('./pdf-worker.ts', import.meta.url), { type: 'module' })
+  port.onmessage = ({ data }) => {
+    if (data === 'pdf-decode-limit') failure.abort()
+  }
   port.onerror = (e) => {
     e.preventDefault()
     failure.abort()
