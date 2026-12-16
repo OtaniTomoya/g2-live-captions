@@ -4,10 +4,11 @@ import { calendarClient } from './calendar-connection'
 import { newResetId } from './config'
 import type { AppDB } from './db'
 import { sanitizeGlyphs, unsafeTranscript, withoutWebLinks } from './glasses/text'
+import { type Booking, booking, pendingMail } from './reminder-mail'
 import { type Result, TaskExpired } from './tasks'
 import type { Env } from './ui/env'
 
-export type Reminder = { id: string; at: number; title: string; shown?: boolean }
+export type Reminder = { id: string; at: number; title: string; shown?: boolean; mail?: Booking }
 const local = z.iso.datetime({ local: true, precision: -1 })
 export function reminderTime(v: string) {
   if (v.length !== 16 || !local.safeParse(v).success) return
@@ -30,14 +31,16 @@ export function reminderTitle(env: Env, raw: string) {
 }
 export async function changeReminder(
   env: Env,
-  change: { remove: string } | { title: string; at: number },
+  change: { remove: string; revision?: string } | { title: string; at: number },
   active: () => boolean,
 ): Promise<Result> {
   const db = env.store.db
   return db.transaction('rw', db.reminders, db.deletion, async () => {
     if (await db.deletion.get('all')) return 'changed'
-    if ('remove' in change) await db.reminders.delete(change.remove)
-    else {
+    if ('remove' in change) {
+      if ((await db.reminders.get(change.remove))?.mail?.revision !== change.revision) return 'changed'
+      await db.reminders.delete(change.remove)
+    } else {
       if (
         (await db.reminders.count()) >= 50 ||
         !Number.isSafeInteger(change.at) ||
@@ -123,6 +126,26 @@ export function watchReminders(env: Env) {
     }
     timer = setTimeout(tick, failures.has('write') ? 5000 : 500)
   }
+  const tried = new Set<string>()
+  function suppress(row: Reminder) {
+    const m = row.mail
+    if (
+      !row.shown ||
+      !m ||
+      !pendingMail(m) ||
+      m.state === 'cancelling' ||
+      tried.has(m.id) ||
+      m.generation !== store.get().settings.mail?.generation
+    )
+      return
+    tried.add(m.id)
+    void booking(env, row, 'cancel', () => store.active())
+      .catch(() => undefined)
+      .then((result) => {
+        if (!result && store.active())
+          overlays.toast('通知メールの取消を確認できません。「今日」で確認してください。', 'danger')
+      })
+  }
   function read() {
     sub?.unsubscribe()
     if (hidden || !store.active()) return
@@ -139,6 +162,8 @@ export function watchReminders(env: Env) {
         if (!value) return retry()
         failures.delete('read')
         for (const id of warned) if (!value.some((r) => r.id === id)) warned.delete(id)
+        for (const id of tried) if (!value.some((r) => r.mail?.id === id)) tried.delete(id)
+        for (const row of value) suppress(row)
         rows = value
         tick()
       },

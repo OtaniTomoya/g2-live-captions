@@ -1,6 +1,9 @@
 import { liveQuery } from 'dexie'
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
+import { mailRecord } from '../config'
 import { localDay, type MinuteRow, nextMidnight } from '../db'
+import { reminderOrigin } from '../providers'
+import { booking, eraseMail, mailId, mailLabels, pendingMail, stopMail } from '../reminder-mail'
 import { changeReminder, type Reminder, reminderRows, reminderTime, reminderTitle } from '../reminders'
 import {
   categories,
@@ -528,6 +531,10 @@ function Reminders() {
   const env = useEnv()
   const { store } = env
   const { settings } = useData()
+  const [secret, key] = useState('')
+  const origin = reminderOrigin()
+  const connection = settings.mail
+  const available = connection && origin === connection.origin
   const [rows, setRows] = useState<Reminder[] | null>()
   const [attempt, retry] = useState(0)
   const [open, edit] = useState(false)
@@ -557,41 +564,208 @@ function Reminders() {
       minute: '2-digit',
       timeZoneName: 'longOffset',
     })
+  function operate(row: Reminder, action: 'register' | 'cancel' | 'status') {
+    return (e: Event) =>
+      void run(e, async (active) => {
+        if (
+          action === 'register' &&
+          !(await env.overlays.confirm({
+            header: '本人宛メールも予約しますか',
+            message:
+              format(row.at) +
+              '「' +
+              row.title +
+              '」の時刻と内容を ' +
+              origin +
+              ' に送ります。グラスへの表示を確認して取り消せないと、指定時刻の1分後から本人宛に送信されます。通信切断時やプライベート中も届く場合があります。料金がかかる場合があります。',
+            confirm: '予約する',
+          }))
+        )
+          return null
+        if (
+          !active() ||
+          store.get().settings.mail !== connection ||
+          (action === 'register' && reminderTitle(env, row.title) !== row.title)
+        )
+          return 'changed'
+        const state = await booking(
+          env,
+          row,
+          action,
+          () => active() && (action !== 'register' || reminderTitle(env, row.title) === row.title),
+        )
+        if (active())
+          env.overlays.toast(
+            state ? mailLabels[state] : 'メールの操作を確認できません。接続とキーを確認してください。',
+            state ? 'medium' : 'danger',
+          )
+        return null
+      })
+  }
   return (
     <>
-      <ion-list inset={true}>
-        <ion-list-header>時刻指定の通知（{rows.length}/50）</ion-list-header>
-        {rows.map((r) => (
-          <ion-item key={r.id}>
+      {(origin || connection) && (
+        <ion-list inset={true}>
+          <ion-list-header>本人宛の通知メール</ion-list-header>
+          <ion-item>
             <ion-label style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
-              <h2>{reminderTitle(env, r.title) || '内容を表示できません'}</h2>
+              {connection?.origin ?? origin}
               <p>
-                {format(r.at)} ・ {r.shown ? 'グラスに表示済み' : '表示待ち'}
+                {connection
+                  ? available
+                    ? '通知ごとに予約します。プライベート中も予約済みのメールは届く場合があります。'
+                    : 'この接続先は使えません。' + stopMail
+                  : '専用キーを端末に保存します。保存だけでは通信しません。'}
               </p>
             </ion-label>
+          </ion-item>
+          {!connection && (
+            <ion-item>
+              <ion-input
+                type="password"
+                autocomplete="off"
+                autocapitalize="off"
+                autocorrect="off"
+                spellcheck={false}
+                label="通知専用キー"
+                labelPlacement="stacked"
+                data-testid="mail-key"
+                value={secret}
+                disabled={busy}
+                onionInput={(e: Event) => key(evValue(e))}
+              />
+            </ion-item>
+          )}
+          <ion-item>
             <ion-button
-              fill="clear"
-              color="danger"
+              data-testid="mail-connect"
               disabled={busy}
-              data-testid="remove-reminder"
               onClick={(e: Event) =>
                 void run(e, async (active) => {
                   if (
+                    connection &&
                     !(await env.overlays.confirm({
-                      header: '通知を削除',
-                      message: 'この通知を削除しますか？',
-                      confirm: '削除',
+                      header: '予約を消去して接続を解除',
+                      message: '端末の専用キーを削除します。取消に失敗すると' + stopMail,
+                      confirm: '解除する',
                       destructive: true,
                     }))
                   )
                     return null
-                  return changeReminder(env, { remove: r.id }, active)
+                  const next = connection ? null : { origin, generation: mailId(), apiKey: secret.trim() }
+                  const parsed = mailRecord.nullable().safeParse(next)
+                  if (!parsed.success) {
+                    env.overlays.toast('通知専用キーの形式を確認してください。', 'danger')
+                    return null
+                  }
+                  await store.update((s) => {
+                    if (!active() || s.mail !== connection) throw new TaskExpired()
+                    return { ...s, mail: parsed.data }
+                  })
+                  key('')
+                  const notice = connection ? await eraseMail(connection) : '通知専用キーを保存しました。'
+                  if (store.active()) env.overlays.toast(notice, 'medium')
+                  return null
                 })
               }
             >
-              削除
+              {connection ? '予約を消去して解除' : '専用キーを保存'}
             </ion-button>
           </ion-item>
+        </ion-list>
+      )}
+      <ion-list inset={true}>
+        <ion-list-header>時刻指定の通知（{rows.length}/50）</ion-list-header>
+        {rows.map((r) => (
+          <div key={r.id}>
+            <ion-item>
+              <ion-label style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+                <h2>{reminderTitle(env, r.title) || '内容を表示できません'}</h2>
+                <p>
+                  {format(r.at)} ・ {r.shown ? 'グラスに表示済み' : '表示待ち'}
+                </p>
+              </ion-label>
+              <ion-button
+                fill="clear"
+                color="danger"
+                disabled={busy}
+                data-testid="remove-reminder"
+                onClick={(e: Event) =>
+                  void run(e, async (active) => {
+                    if (
+                      !(await env.overlays.confirm({
+                        header: '通知を削除',
+                        message: pendingMail(r.mail)
+                          ? 'メールの取消を試みて通知を削除します。送信開始後は取り消せません。'
+                          : 'この通知を削除しますか？',
+                        confirm: '削除',
+                        destructive: true,
+                      }))
+                    )
+                      return null
+                    if (!active()) return 'expired'
+                    if (pendingMail(r.mail) && available && connection.generation === r.mail?.generation)
+                      await booking(env, r, 'cancel', active).catch(() => undefined)
+                    const fresh = await store.db.reminders.get(r.id)
+                    if (!fresh || !active() || fresh.mail?.id !== r.mail?.id) return 'changed'
+                    if (
+                      pendingMail(fresh.mail) &&
+                      !(await env.overlays.confirm({
+                        header: '端末からだけ削除しますか',
+                        message: '予約の取消を確認できません。' + stopMail,
+                        confirm: '端末から削除',
+                        destructive: true,
+                      }))
+                    )
+                      return null
+                    return changeReminder(
+                      env,
+                      { remove: r.id, ...(fresh.mail && { revision: fresh.mail.revision }) },
+                      active,
+                    )
+                  })
+                }
+              >
+                削除
+              </ion-button>
+            </ion-item>
+            {r.mail ? (
+              <ion-item>
+                <ion-label style={{ whiteSpace: 'normal' }}>
+                  メール　{mailLabels[r.mail.state]}
+                  {pendingMail(r.mail) &&
+                    (available && connection.generation === r.mail.generation ? (
+                      <div>
+                        <ion-button disabled={busy} data-testid="mail-status" onClick={operate(r, 'status')}>
+                          状態確認
+                        </ion-button>
+                        <ion-button disabled={busy} data-testid="mail-cancel" onClick={operate(r, 'cancel')}>
+                          メール取消
+                        </ion-button>
+                      </div>
+                    ) : (
+                      <p>以前の接続です。予約が残っている場合は配信元で停止してください。</p>
+                    ))}
+                </ion-label>
+              </ion-item>
+            ) : (
+              available &&
+              !r.shown &&
+              r.at > Date.now() && (
+                <ion-item>
+                  {r.at - Date.now() > 365 * 86400000
+                    ? 'メール予約は365日先までです。'
+                    : settings.privateMode
+                      ? 'プライベート中はメール予約できません。'
+                      : reminderTitle(env, r.title) === r.title && (
+                          <ion-button disabled={busy} data-testid="mail-register" onClick={operate(r, 'register')}>
+                            メールも予約
+                          </ion-button>
+                        )}
+                </ion-item>
+              )
+            )}
+          </div>
         ))}
         {!open ? (
           <ion-item button={true} disabled={rows.length >= 50} data-testid="add-reminder" onClick={() => edit(true)}>

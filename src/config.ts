@@ -68,7 +68,7 @@ export function originOf(url: string): string | null {
  * origin is exactly the origin the key was entered for.
  */
 export function credentialFor(e: Endpoint): string | null {
-  if (e.apiKey === '') return null
+  if (e.apiKey === '' || /g2rm_[A-Za-z0-9_-]{43}/.test(e.apiKey)) return null
   // The stored baseUrl must already be canonical, so what is sent is exactly what was checked.
   if (canonicalBaseUrl(e.baseUrl) !== e.baseUrl) return null
   const origin = originOf(e.baseUrl)
@@ -306,6 +306,14 @@ export const calendarEnvelope = z
       return false
     }
   })
+export const mailRecord = z.strictObject({
+  origin: z
+    .string()
+    .max(255)
+    .refine((v) => v.startsWith('https://') && URL.canParse(v) && new URL(v).origin === v),
+  generation: z.string().regex(/^[a-f0-9]{32}$/),
+  apiKey: z.string().regex(/^g2rm_[A-Za-z0-9_-]{43}$/),
+})
 const calendarRecord = z
   .strictObject({
     origin: z
@@ -317,6 +325,7 @@ const calendarRecord = z
   })
   .nullable()
 export const DEFAULT_SETTINGS = {
+  mail: null,
   calendar: null,
   weather: null,
   search: noSearch,
@@ -363,6 +372,7 @@ const D = DEFAULT_SETTINGS
  * Each field falls back independently. Storage and document errors are handled by loadSettings.
  */
 export const SettingsSchema = z.object({
+  mail: mailRecord.nullable().catch(null),
   calendar: calendarRecord.catch(null),
   search: searchSchema.catch(({ input }) => {
     // A private origin can disappear on upgrade. Revoke consent, retain independent valid entries.
@@ -688,6 +698,7 @@ export function canAddRecord(s: Settings, kind: ProviderKind): boolean {
  */
 export async function saveSettings(store: KeyValueStore, s: Settings): Promise<void> {
   if (!searchSchema.safeParse(s.search).success) throw new Error('ウェブ検索の設定を確認してください。')
+  if (!mailRecord.nullable().safeParse(s.mail)) throw new Error('通知メールの設定を確認してください。')
   if (!calendarRecord.safeParse(s.calendar).success) throw new Error('カレンダーの連携情報を確認してください。')
   const parsed = SettingsSchema.parse(s)
   if (parsed.privateMode) parsed.debugLog = false
@@ -714,6 +725,7 @@ export function withoutKeys(s: Settings): Settings {
   })
   return {
     ...s,
+    mail: null,
     calendar: null,
     weather: null,
     search: { ...s.search, tavily: strip({ endpoint: s.search.tavily }).endpoint },
@@ -723,6 +735,7 @@ export function withoutKeys(s: Settings): Settings {
 }
 
 const SECRET_FORMATS: readonly RegExp[] = [
+  /g2rm_[A-Za-z0-9_-]{43}/g,
   /\b(?:Bearer|Token|Basic)\s+[^\s"',;]+/gi,
   /\b(?:tvly|sk|pk|rk|gsk|xai|key|api[-_]?key)[-_][A-Za-z0-9_-]{8,}/gi,
   /\bAIza[0-9A-Za-z_-]{20,}/g,
@@ -744,6 +757,7 @@ export function redact(text: string, s: Settings): string {
   }
   const keys = new Set([...s.llmProviders, ...s.sttProviders].map((r) => r.endpoint.apiKey))
   keys.add(s.search.tavily.apiKey)
+  if (s.mail) keys.add(s.mail.apiKey)
   if (s.calendar) keys.add(s.calendar.envelope)
   for (const key of keys) {
     if (!key) continue
@@ -770,6 +784,7 @@ export function containsCredential(value: string, settings: Settings) {
 function matchesStoredKey(settings: Settings, matches: (key: string) => boolean) {
   const tavily = settings.search.tavily.apiKey
   return (
+    (!!settings.mail && matches(settings.mail.apiKey)) ||
     (!!settings.calendar && matches(settings.calendar.envelope)) ||
     (tavily.length > 0 && matches(tavily)) ||
     [...settings.llmProviders, ...settings.sttProviders].some(

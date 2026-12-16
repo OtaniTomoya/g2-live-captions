@@ -47,6 +47,7 @@ agents.
 - When a chunk is done (a usable build), open `dev` → `main`, get it reviewed the same way, merge.
 
 ## Repo map
+- §103 private mail booking and cancellation in src/reminder-mail.ts, Today controls in src/ui/tasks.tsx. Tests in test/reminder-mail.test.ts and test/ui-reminder-mail.test.tsx.
 - §102 private email fallback in worker/reminder/ with shared worker/form.ts and test/worker/reminder-mail.test.ts in its own Cloudflare pool.
 - §101 local timed reminders in src/reminders.ts, Dexie v19 in src/db.ts, Today editor in src/ui/tasks.tsx, lifetime in src/ui/app.tsx, delivery via both controllers and src/glasses/renderer.ts. Tests in test/reminders.test.tsx and test/renderer.test.ts.
 - §100 timed briefs in src/agenda.ts and src/ui/agenda.tsx. Lens eligibility in src/lifecycle/briefs.ts, gestures in hub.ts and controller.ts. Tests in test/ui-agenda.test.tsx, test/lifecycle-controller.test.ts and test/ui-settings.test.tsx.
