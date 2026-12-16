@@ -257,7 +257,7 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
         (await confirmAction({
           header: '設定を初期化しますか？',
           message:
-            '先に場所の自動記録をオフにし、設定と保存したキーを削除します。会話と保存した場所は残ります。次の会話を始める前にプライベートモードの設定を確認してください。',
+            '先に場所の自動記録をオフにし、設定と保存したキー、カレンダーの連携情報を削除します。連携していた場合はGoogleアカウントで許可を取り消してください。会話と保存した場所は残ります。次の会話を始める前にプライベートモードの設定を確認してください。',
           confirm: '初期化する',
           destructive: true,
         }).catch(() => false))

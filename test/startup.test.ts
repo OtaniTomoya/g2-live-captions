@@ -393,6 +393,9 @@ it('requires explicit confirmation to reset broken settings, and handles a faile
   await shows('設定を初期化')
   button('設定を初期化').click()
   await vi.waitFor(() => expect(bridge.callEvenApp).toHaveBeenCalledTimes(2))
+  expect(confirmAction).toHaveBeenCalledWith(
+    expect.objectContaining({ message: expect.stringContaining('Googleアカウントで許可を取り消し') }),
+  )
   expect(bridge.setLocalStorage).not.toHaveBeenCalled()
   button('設定を初期化').click()
   await shows('空き容量')
