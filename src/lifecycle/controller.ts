@@ -2634,7 +2634,13 @@ export class LifecycleController implements AppController {
           : ('none' as const)
       return {
         ...(run.mode.useReferences ? { documents: status } : {}),
-        ...(answer && memory ? { valid: memory.valid, memoryCount: memory.hits.length } : {}),
+        ...(answer && memory ? { memoryCount: memory.hits.length } : {}),
+        ...(answer && (memory || documents)
+          ? {
+              valid: async () =>
+                (await Promise.all([memory?.valid() ?? true, documents?.valid() ?? true])).every(Boolean),
+            }
+          : {}),
         message: result.message,
         spent: result.spent,
         incomplete,

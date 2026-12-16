@@ -1,4 +1,4 @@
-import { containsCredential, containsStoredKey, type Settings } from './config'
+import { containsCredential, type Settings } from './config'
 import type { AppDB } from './db'
 import { currentSources, excerpt, lookup, type Passage } from './history'
 import { matcher, normalizeHistory } from './history-terms'
@@ -66,7 +66,7 @@ export async function liveMemory(
     if (
       Array.from(hit.text).length > 1200 ||
       containsCredential(hit.text, settings) ||
-      containsStoredKey(hit.text.replaceAll('\n', ''), settings)
+      containsCredential(hit.text.replace(/[ \t]*[\r\n][ \t]*/gu, ''), settings)
     ) {
       omitted = true
       return
@@ -77,6 +77,7 @@ export async function liveMemory(
         (h) =>
           h.passage?.kind === 'speech' &&
           h.passage.source.id === hit.passage?.source.id &&
+          h.passage.ids.some((id) => hit.passage?.ids.includes(id) || id === hit.passage?.beforeId) &&
           h.text === hit.text &&
           h.kind === hit.kind,
       )
@@ -102,7 +103,9 @@ export async function liveMemory(
       ? '過去の発言・' + (p.role === 'self' ? '自分' : p.role === 'other' ? '相手' : '話者不明')
       : task
         ? 'やること・' + p.label
-        : generated[p.kind as keyof typeof generated]
+        : p.kind === 'minute'
+          ? p.label
+          : generated[p.kind as keyof typeof generated]
     add({
       rank: rank + (speech || task ? 1 : 0),
       kind,
@@ -151,11 +154,23 @@ export async function liveMemory(
     })
     .sort((a, b) => a.at - b.at)
   if (!hits.length) return { omitted }
-  if (containsStoredKey(hits.map((h) => h.text).join(''), settings)) return { omitted: true }
+  if (
+    containsCredential(
+      hits
+        .map((h) => h.text)
+        .join('')
+        .replace(/[ \t]*[\r\n][ \t]*/gu, ''),
+      settings,
+    )
+  )
+    return { omitted: true }
   const passages = hits.flatMap((h) => (h.passage ? [h.passage] : []))
   const refs = hits.flatMap((h) => (h.note ? [h.note] : []))
+  const minutes = passages.filter((p) => p.kind === 'minute')
   const valid = () =>
-    db.transaction('r', [db.deletion, db.sessions, db.notes, db.recaps, db.tasks], async () => {
+    db.transaction('r', [db.deletion, db.sessions, db.notes, db.recaps, db.tasks, db.minutes], async () => {
+      const current = await db.minutes.bulkGet(minutes.map((p) => p.ids[0]!))
+      if (!current.every((row, i) => row && (row.revision ?? 0) === minutes[i]?.minuteRevision)) return false
       const rows = await db.notes.bulkGet(refs.map((r) => r.id))
       return (
         refs.every((r, i) => rows[i]?.version === r.version) &&

@@ -8190,6 +8190,9 @@ describe('§58 live document citations', () => {
         expect.stringContaining('水曜'),
         'AX21は金曜',
       ])
+    expect(await result.valid?.()).toBe(true)
+    await env.db.modeFiles.delete([NO_SAVE.id, 'file-alpha'])
+    expect(await result.valid?.()).toBe(false)
   })
   it.each([false, true])('grounds both calls in late mode excerpts, with speech=%s', async (speech) => {
     const { env, terminate, posted } = await prepare()
@@ -8372,6 +8375,8 @@ describe('§59 retained records', () => {
         expect(c.user).toContain('青葉は木曜に延期')
         expect(c.user).not.toMatch(/other-mode|past-private-id|端末だけ|日曜|月曜|火曜/)
         expect(c.system).toContain('過去の発言')
+        expect(c.system).not.toMatch(/入力は時系列順|。時系列はturn順/)
+        expect(c.system).toContain('今回の発言同士')
       }
       if (privateMode) expect(await env.db.sessions.count()).toBe(1)
       await env.db.sessions.delete('past-private-id')
@@ -8442,6 +8447,80 @@ describe('§59 retained records', () => {
         recordedAt: new Date(0).toISOString(),
       })
   })
+  it('retains repeated speech at distinct times but counts the same adjacent context once', async () => {
+    const env = setup()
+    await startPhone(env, 'nosave')
+    await env.db.sessions.add({ ...session('twice'), endedAt: 90000 })
+    for (const at of [1, 2, 50001, 50002])
+      await env.db.segments.add({
+        sessionId: 'twice',
+        speaker: 'other',
+        at,
+        text: at % 2 ? '青葉の納期は木曜' : '青葉は木曜',
+      })
+    env.transport.replies.push(body, support)
+    expect(await done(ask(env))).toMatchObject({ memoryCount: 2, spent: 2 })
+    expect(JSON.parse(env.transport.calls[0]!.user).speech.map((x: { recordedAt: string }) => x.recordedAt)).toEqual(
+      [1, 50001].map((n) => new Date(n).toISOString()),
+    )
+  })
+  it('omits unregistered credential patterns split across lines', async () => {
+    const env = setup()
+    await startPhone(env, 'nosave')
+    await env.db.notes.add({
+      id: 'note',
+      kind: 'note',
+      version: 'v',
+      title: 'メモ',
+      body: '青葉の納期は木曜。' + ['sk', '1234'].join('-') + '\n' + '56789abc',
+      updatedAt: 2,
+    })
+    expect((await done(ask(env))).spent).toBe(0)
+    expect(env.transport.calls).toHaveLength(0)
+  })
+  it.each(['dismissed', 'promoted', 'open'])(
+    'uses the current task in place of a %s minute and observes changes',
+    async (state) => {
+      const env = setup()
+      await startPhone(env, 'nosave')
+      await env.db.sessions.add({ ...session('saved'), endedAt: 10 })
+      const minuteId = await env.db.minutes.add({
+        sessionId: 'saved',
+        at: 4,
+        kind: 'todo',
+        text: '青葉の納期は火曜',
+        answer: '',
+        ...(state === 'dismissed' ? { status: 'dismissed' as const } : {}),
+      })
+      if (minuteId === undefined) throw new Error('missing minute')
+      if (state === 'promoted')
+        await env.db.tasks.add({
+          id: 'task',
+          sessionId: 'saved',
+          minuteId,
+          revision: 1,
+          createdAt: 5,
+          title: '青葉の納期は木曜',
+          status: 'open',
+          category: '仕事',
+          urgent: false,
+          due: null,
+        })
+      env.transport.replies.push(state === 'open' ? body.replaceAll('木曜', '火曜') : body, support)
+      const result = await done(ask(env))
+      if (state === 'dismissed') {
+        expect(env.transport.calls).toHaveLength(0)
+        return
+      }
+      expect(result).toMatchObject({ memoryCount: 1, spent: 2 })
+      expect(await result.valid?.()).toBe(true)
+      if (state === 'promoted') for (const call of env.transport.calls) expect(call.user).not.toContain('火曜')
+      else {
+        await env.db.minutes.update(minuteId, { revision: 1, status: 'dismissed' })
+        expect(await result.valid?.()).toBe(false)
+      }
+    },
+  )
   it.each([1, 2])('discards changed records during call %i', async (n) => {
     const env = setup()
     await startPhone(env, 'nosave')

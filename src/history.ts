@@ -17,6 +17,7 @@ export interface Passage {
   label: string
   text: string
   generation?: string
+  minuteRevision?: number
   taskRevision?: number
   kind: 'recap' | 'task' | 'speech' | 'metadata' | 'summary' | 'minute' | 'hint'
   ids: number[]
@@ -194,7 +195,10 @@ export async function lookup(
         text: string,
         ids: number[],
         rank = score(text),
-        context: Pick<Passage, 'generation' | 'beforeId' | 'before' | 'after' | 'following' | 'role'> = {},
+        context: Pick<
+          Passage,
+          'minuteRevision' | 'generation' | 'beforeId' | 'before' | 'after' | 'following' | 'role'
+        > = {},
         revision = 0,
       ) {
         if (!rank) return
@@ -369,17 +373,21 @@ export async function lookup(
         previous = row
       }
       if (previous) emit(previous)
-      for await (const m of rows(db.minutes, id, signal))
+      for await (const m of rows(db.minutes, id, signal)) {
+        const todo = live && m.kind === 'todo'
+        if (todo && (m.status?.startsWith('dismissed') || (await db.tasks.where('minuteId').equals(m.id).count())))
+          continue
         add(
           'minute',
-          'AIの議事録',
+          todo ? 'AIの議事録・' + statusText[m.status ?? 'open'] : 'AIの議事録',
           m.at,
           [m.text, m.answer].filter(Boolean).join('\n'),
           [m.id],
           undefined,
-          {},
+          live ? { minuteRevision: m.revision ?? 0 } : {},
           m.accepted?.revision,
         )
+      }
       for await (const c of rows(db.cues, id, signal))
         add(
           'hint',
