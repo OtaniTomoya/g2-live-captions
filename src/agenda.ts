@@ -231,7 +231,9 @@ export class Agenda {
   title(event: CalendarEvent) {
     const env = this.env
     if (!env || !this.generation) return ''
-    const title = sanitizeGlyphs(webAnswerText(event.summary, [])).replace(/\s+/g, ' ').trim()
+    const title = sanitizeGlyphs(webAnswerText(sanitizeGlyphs(event.summary), []))
+      .replace(/\s+/g, ' ')
+      .trim()
     if (!title || unsafeTranscript(title, env.store.get().settings) || calendarClient(env.store).containsAccess(title))
       return '件名なし'
     return title

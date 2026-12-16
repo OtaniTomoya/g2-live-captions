@@ -86,7 +86,8 @@ export class LensCalendar {
   private day: number
   private chooser: number | undefined
   private loading = true
-  private failed = false
+  private failure = ''
+  private zone = Intl.DateTimeFormat().resolvedOptions().timeZone
   private closed = false
   private revision = 0
   private generation
@@ -106,7 +107,7 @@ export class LensCalendar {
           if (row && views.includes(row.view)) this.view = row.view
         },
         () => {
-          this.failed = true
+          this.failure = '表示設定を読めません'
         },
       )
       .finally(() => {
@@ -121,7 +122,7 @@ export class LensCalendar {
   private select(view: View) {
     this.view = view
     this.chooser = undefined
-    this.failed = false
+    this.failure = ''
     const revision = ++this.revision
     const db = this.db
     void db
@@ -137,7 +138,7 @@ export class LensCalendar {
       })
       .catch(() => {
         if (!this.closed && revision === this.revision) {
-          this.failed = true
+          this.failure = '表示設定を保存できません'
           this.redraw()
         }
       })
@@ -165,11 +166,21 @@ export class LensCalendar {
         '上下で選択　タップで決定',
         status,
       )
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
+    if (zone !== this.zone) {
+      this.zone = zone
+      this.day = shiftDay(now, 0)
+    }
     const day = this.day,
       view = this.view
     const [from, to] = calendarRange(view, day)
     const data: Snapshot = this.agenda.lens(from, to)
-    const head = new Date(day).getFullYear() + '年 ' + date(day) + '　' + label[view] + '表示'
+    const head =
+      (this.failure ? this.failure + '　' : new Date(day).getFullYear() + '年 ') +
+      date(day) +
+      '　' +
+      label[view] +
+      '表示'
     this.retry = data.phase !== 'ready' && data.phase !== 'loading'
     if (data.phase !== 'ready')
       return page([head, messages[data.phase]], this.retry ? 'タップで再試行' : '上下で日を移動', status)
@@ -181,7 +192,7 @@ export class LensCalendar {
     const cutoff = day === shiftDay(now, 0) ? now : day
     const next = rows.find((e) => e.end > cutoff && !e.allDay) ?? rows.find((e) => e.end > cutoff) ?? rows[0]
     const summary = (e: CalendarEvent) => timeOf(e, day) + '　' + this.agenda.title(e)
-    const notice = status || (this.failed ? '表示設定を保存できません' : '')
+    const notice = status
     const help = '上下で日移動　タップで切替　長押しで選択'
     if (view === 'day') {
       const ordered = next ? [next, ...rows.filter((e) => e !== next)] : []

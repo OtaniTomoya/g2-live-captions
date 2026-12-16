@@ -142,7 +142,8 @@ export async function readPrimary(
     )
       throw new Error()
     const params = new URLSearchParams({
-      fields: purpose === 'lens' ? 'nextPageToken,items(status,summary,start,end)' : fields,
+      fields:
+        purpose === 'lens' ? 'nextPageToken,items(status,summary,start(date,dateTime),end(date,dateTime))' : fields,
       singleEvents: 'true',
       orderBy: 'startTime',
       maxResults: '250',

@@ -20,8 +20,10 @@ const styles = { modes: 'モード選択', text: '文字と時計', cards: 'カ�
 export function HubSettings() {
   const env = useEnv()
   const settings = useData().settings
-  const h = settings.hub
   const offered = (id: string) => id !== 'calendar' || !!calendarGeneration(settings)
+  const h: Options = settings.hub.tools.some(offered)
+    ? settings.hub
+    : { ...settings.hub, tools: [...settings.hub.tools, 'record'] }
   const only = h.tools.filter(offered).length === 1
   const [saving, setSaving] = useState(false)
   async function change(patch: Partial<Options>) {
@@ -98,6 +100,8 @@ export function HubSettings() {
             {[...h.tools, ...hubTools.filter((t) => !h.tools.includes(t))].map((id, i) => {
               if (!offered(id)) return null
               const enabled = h.tools.includes(id)
+              const above = h.tools.slice(0, i).filter(offered).at(-1)
+              const previous = above ? h.tools.indexOf(above) : -1
               return (
                 <ion-item key={id}>
                   <ion-toggle
@@ -118,13 +122,13 @@ export function HubSettings() {
                       slot="end"
                       fill="clear"
                       aria-label={toolLabels[id] + 'を上へ'}
-                      disabled={saving || !i}
+                      disabled={saving || previous < 0}
                       data-testid={'hub-up-' + id}
                       onClick={() => {
-                        if (!i) return
+                        if (previous < 0) return
                         const tools = [...h.tools]
                         tools.splice(i, 1)
-                        tools.splice(i - 1, 0, id)
+                        tools.splice(previous, 0, id)
                         void change({ tools })
                       }}
                     >

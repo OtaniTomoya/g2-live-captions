@@ -455,7 +455,9 @@ it.each(['plain', 'cards', 'text'] as const)(
       for (const role of calendarColumns) for (const l of show().text[role]!.split('\n')) expect(fits(l, 70)).toBe(true)
       const url = new URL(String(send.mock.calls[2]![0]))
       expect(url.pathname).toBe('/calendar/v3/calendars/primary/events')
-      expect(url.searchParams.get('fields')).toBe('nextPageToken,items(status,summary,start,end)')
+      expect(url.searchParams.get('fields')).toBe(
+        'nextPageToken,items(status,summary,start(date,dateTime),end(date,dateTime))',
+      )
       expect(agenda.context()).toBe('企画会議\n非表示の説明\n参加者例')
       send.mockResolvedValueOnce(response({ items: [event] }))
       press('click')
@@ -578,6 +580,73 @@ it.each([1, 2])('§98 indicates future dates on the hub and filters links in tit
   try {
     expect(show().text.main).toContain(offset === 1 ? '明日' : '1/2(土)')
     expect(show().text.main).not.toContain('example')
+  } finally {
+    hub.leave()
+  }
+})
+it('§98 strips a URL after dropping invisible characters', async () => {
+  send
+    .mockResolvedValueOnce(response(token))
+    .mockResolvedValueOnce(response({ items: [{ ...event, summary: '予定 ht\u200btps://example.invalid' }] }))
+  await open()
+  const { show, hub } = tools()
+  try {
+    expect(show().text.main).not.toContain('example.invalid')
+  } finally {
+    hub.leave()
+  }
+})
+it('§98 realigns the selected day on a zone change', async () => {
+  const previous = process.env.TZ
+  process.env.TZ = 'UTC'
+  send.mockResolvedValueOnce(response(token)).mockResolvedValueOnce(response({ items: [event] }))
+  await open()
+  const { show, press, hub } = tools()
+  try {
+    show()
+    press('click')
+    await settle()
+    expect(show().text.main).toContain('日表示')
+    process.env.TZ = 'Asia/Tokyo'
+    const at = +new Date(2026, 11, 31, 8)
+    send.mockResolvedValueOnce(
+      response({
+        items: [
+          {
+            summary: '朝の予定',
+            start: { dateTime: new Date(at).toISOString() },
+            end: { dateTime: new Date(at + 60000).toISOString() },
+          },
+        ],
+      }),
+    )
+    wake()
+    await settle(16)
+    expect(agenda.snapshot().phase).toBe('ready')
+    expect(show().text.main).toContain('朝の予定')
+    expect(show().text.main).not.toContain('時差変更')
+  } finally {
+    hub.leave()
+    if (previous === undefined) delete process.env.TZ
+    else process.env.TZ = previous
+  }
+})
+it.each(['get', 'put'] as const)('§98 keeps preference %s errors visible beside priority status', async (method) => {
+  send.mockResolvedValueOnce(response(token)).mockResolvedValueOnce(response({ items: [event] }))
+  await open()
+  const { show, press, hub } = tools()
+  try {
+    if (method === 'get') vi.spyOn(h.db.lensPreferences, 'get').mockRejectedValueOnce(new Error())
+    else vi.spyOn(h.db.lensPreferences, 'put').mockRejectedValueOnce(new Error())
+    show()
+    press('click')
+    await settle()
+    if (method === 'put') {
+      press('click')
+      await settle()
+    }
+    expect(show().text.status).toBe('警告')
+    expect(show().text.main).toContain(method === 'get' ? '表示設定を読めません' : '表示設定を保存できません')
   } finally {
     hub.leave()
   }
