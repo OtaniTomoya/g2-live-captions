@@ -78,7 +78,7 @@ export default {
         req.headers.has('Cookie')
       )
         return fail(403)
-      await fingerprint(env)
+      const config = await fingerprint(env)
       headers.set('Access-Control-Allow-Origin', env.APP_ORIGIN)
       if (req.method === 'OPTIONS') {
         headers.set('Access-Control-Allow-Methods', 'POST')
@@ -96,7 +96,10 @@ export default {
         return fail(403)
       const cmd = commands.parse(await fields(req))
       const queue = env.QUEUE.getByName('owner')
-      const result = await queue.fetch('https://internal.invalid/', { method: 'POST', body: JSON.stringify(cmd) })
+      const result = await queue.fetch('https://internal.invalid/', {
+        method: 'POST',
+        body: JSON.stringify({ cmd, config }),
+      })
       if (!result.ok) return fail(503)
       return Response.json(await result.json(), { headers })
     } catch {
@@ -117,7 +120,7 @@ export class ReminderQueue {
     sql.exec(
       'CREATE TABLE IF NOT EXISTS jobs(generation TEXT,id TEXT,due INTEGER,state TEXT,title TEXT,config TEXT,PRIMARY KEY(generation,id))',
     )
-    sql.exec('CREATE TABLE IF NOT EXISTS blocked(generation TEXT PRIMARY KEY,expires INTEGER)')
+    sql.exec('CREATE TABLE IF NOT EXISTS blocked(generation TEXT PRIMARY KEY,expires INTEGER,result TEXT)')
     sql.exec('CREATE TABLE IF NOT EXISTS usage(accepted INTEGER)')
   }
   private clean(now: number) {
@@ -139,24 +142,32 @@ export class ReminderQueue {
     const sql = this.ctx.storage.sql
     const now = Date.now()
     this.clean(now)
+    sql.exec(
+      "UPDATE jobs SET state='disabled',title=NULL,config=NULL,due=? WHERE state='waiting' AND config<>?",
+      now + day,
+      config,
+    )
     const g = cmd.generation
+    const blocked = sql.exec<{ result: string }>('SELECT result FROM blocked WHERE generation=?', g).toArray()[0]
+    if (blocked) return blocked.result
     if (cmd.action === 'erase') {
       const claimed = sql
         .exec("SELECT 1 FROM jobs WHERE generation=? AND state IN ('unknown','accepted') LIMIT 1", g)
         .toArray().length
       sql.exec('DELETE FROM jobs WHERE generation=?', g)
-      sql.exec('INSERT OR REPLACE INTO blocked VALUES(?,?)', g, now + 121000)
-      return claimed ? 'late' : 'erased'
+      const result = claimed ? 'late' : 'erased'
+      sql.exec('INSERT INTO blocked VALUES(?,?,?)', g, now + (claimed ? day : 121000), result)
+      return result
     }
-    if (sql.exec('SELECT 1 FROM blocked WHERE generation=?', g).toArray().length) return 'erased'
     const old = sql
       .exec<{ state: string }>('SELECT state FROM jobs WHERE generation=? AND id=?', g, cmd.id)
       .toArray()[0]?.state
     if (cmd.action === 'status') return old ?? 'missing'
     if (cmd.action === 'cancel') {
       if (old && old !== 'waiting') return old
-      sql.exec("INSERT OR REPLACE INTO jobs VALUES(?,?,?,'cancelled',NULL,NULL)", g, cmd.id, now + 121000)
-      return 'cancelled'
+      const result = old ? 'cancelled' : 'missing'
+      sql.exec('INSERT OR REPLACE INTO jobs VALUES(?,?,?,?,NULL,NULL)', g, cmd.id, now + 121000, result)
+      return result
     }
     if (old) return old
     if (Math.abs(cmd.issued - now) > grace || cmd.at <= now || cmd.at > now + 365 * day) return 'invalid'
@@ -170,8 +181,8 @@ export class ReminderQueue {
     return 'waiting'
   }
   async fetch(req: Request) {
-    const cmd = (await req.json()) as Command
-    const config = await fingerprint(this.env)
+    const { cmd, config } = (await req.json()) as { cmd: Command; config: string }
+    if (!cmd || config !== (await fingerprint(this.env))) return new Response(null, { status: 409 })
     const state = this.ctx.storage.transactionSync(() => this.apply(cmd, config))
     await this.arm()
     return Response.json({ state })

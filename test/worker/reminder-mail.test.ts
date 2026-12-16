@@ -103,7 +103,7 @@ it.each(['accepted', 'unknown'])('claims once across duplicate requests and retr
 })
 it.each(['cancel', 'erase'])('prevents resurrection after %s in either order', async (action) => {
   const revoke = action === 'cancel' ? { action, ...base } : { action, generation: base.generation }
-  const status = action === 'cancel' ? 'cancelled' : 'erased'
+  const status = action === 'cancel' ? 'missing' : 'erased'
   expect(await state(revoke)).toBe(status)
   const late = { ...registration, at: String(start + 300000), issued: String(start + 60000) }
   vi.setSystemTime(start + 120000)
@@ -111,7 +111,7 @@ it.each(['cancel', 'erase'])('prevents resurrection after %s in either order', a
   vi.setSystemTime(start + 121000)
   expect(await state(late)).toBe('invalid')
   expect(await state({ ...late, issued: String(Date.now()) })).toBe('waiting')
-  expect(await state(revoke)).toBe(status)
+  expect(await state(revoke)).toBe(action === 'cancel' ? 'cancelled' : status)
   expect(JSON.stringify(await rows())).not.toContain(registration.title)
   vi.setSystemTime(start + 360000)
   await alarm()
@@ -121,7 +121,7 @@ it('does not send after configuration changes or late wake', async () => {
   await state(registration)
   await state({ ...registration, id: 'd'.repeat(32) })
   await runInDurableObject(queue(), (_, ctx) => {
-    ctx.storage.sql.exec("UPDATE jobs SET config='stale'")
+    ctx.storage.sql.exec("UPDATE jobs SET config='stale' WHERE id LIKE 'c%'")
   })
   vi.setSystemTime(start + 150000)
   await alarm()
@@ -165,4 +165,59 @@ it('rejects stale and overly distant schedules without spending quota', async ()
     expect(await state({ ...registration, at: String(at) })).toBe('invalid')
   expect(await state({ ...registration, issued: String(start + 60001) })).toBe('invalid')
   expect(await rows()).toEqual([])
+})
+it.each([{ MAIL_TO: 'second@example.invalid' }, { MAIL_KEY: 'g2rm_' + 'z'.repeat(43) }])(
+  'rejects version skew between authentication and queue',
+  async (patch) => {
+    const previous = { ...env, ...patch }
+    const response = await worker.fetch(
+      new Request(url, {
+        method: 'POST',
+        headers: {
+          Origin: env.APP_ORIGIN,
+          'CF-Connecting-IP': '192.0.2.252',
+          Authorization: 'Bearer ' + previous.MAIL_KEY,
+        },
+        body: new URLSearchParams(registration),
+      }),
+      previous,
+    )
+    expect(response.status).toBe(503)
+    expect(await rows()).toEqual([])
+  },
+)
+it('preserves late erase on retries', async () => {
+  await state(registration)
+  vi.setSystemTime(start + 150000)
+  const erase = { action: 'erase', generation: base.generation }
+  const results: string[] = []
+  sent.mockImplementationOnce(async () => {
+    results.push(await state(erase), await state(erase))
+  })
+  await alarm()
+  expect(results).toEqual(['late', 'late'])
+  expect(sent).toHaveBeenCalledOnce()
+  expect(await state(erase)).toBe('late')
+  expect(await rows()).toEqual([])
+})
+it('cannot confirm cancellation of a forgotten handoff', async () => {
+  await state(registration)
+  vi.setSystemTime(start + 150000)
+  await alarm()
+  vi.setSystemTime(start + 150000 + 86400000)
+  for (let n = 0; n < 2; n++) expect(await state({ ...base, action: 'cancel' })).toBe('missing')
+})
+it('reclaims capacity after rotation without waiting for the original due date', async () => {
+  for (let i = 0; i < 50; i++)
+    expect(
+      await state({ ...registration, at: String(start + 10 * 86400000), id: i.toString(16).padStart(32, '0') }),
+    ).toBe('waiting')
+  await runInDurableObject(queue(), (_, ctx) => {
+    ctx.storage.sql.exec("UPDATE jobs SET config='old'")
+  })
+  vi.setSystemTime(start + 86400000)
+  expect(
+    await state({ ...registration, issued: String(Date.now()), at: String(Date.now() + 90000), title: '別件' }),
+  ).toBe('waiting')
+  expect(JSON.stringify(await rows())).not.toContain(registration.title)
 })
