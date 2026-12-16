@@ -4,6 +4,7 @@ import Dexie from 'dexie'
 import { expect, it, vi } from 'vitest'
 import { AppDB, deleteAllData } from '../src/db'
 import { changeFile, fileBody, fileLimit, importText, library, textProblem } from '../src/files'
+import { pagesOf } from '../src/ui/files'
 import { $, click, disabled, harness, input, settle, top } from './helpers/ui'
 
 const active = () => true
@@ -119,4 +120,89 @@ it('ignores a late file read after pagehide', async () => {
   await vi.waitFor(() => expect(el('paste')).toBeTruthy())
   expect(top().querySelector('[data-testid=file-save]')).toBeNull()
   expect(await db.files.count()).toBe(0)
+})
+
+it.each(['before', 'after'])('keeps the same picker when OS sends change %s visibility returns', async (order) => {
+  const { db } = await open()
+  const picker = el('input')
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  const file = new File(['資料の内容'], '資料.txt')
+  const read = vi.spyOn(file, 'arrayBuffer')
+  const deliver = () => {
+    Object.defineProperty(picker, 'files', { configurable: true, value: [file] })
+    picker.dispatchEvent(new Event('change', { bubbles: true }))
+  }
+  try {
+    document.dispatchEvent(new Event('visibilitychange'))
+    await settle()
+    if (order === 'before') deliver()
+    await settle()
+    expect(read).not.toHaveBeenCalled()
+    hidden.mockReturnValue(false)
+    document.dispatchEvent(new Event('visibilitychange'))
+    if (order === 'after') {
+      await vi.waitFor(() => expect(el('paste')).toBeTruthy())
+      deliver()
+    }
+    await vi.waitFor(() => expect(el('text').textContent).toBe('資料の内容'))
+    expect(read).toHaveBeenCalledOnce()
+    expect(await db.files.count()).toBe(0)
+  } finally {
+    hidden.mockRestore()
+  }
+})
+it('restores the page across tabs, with no stale content on deletion', async () => {
+  const { env, db } = await open()
+  await changeFile(db, '', { ...sample, body: 'あ'.repeat(2000) + '次ページ' }, active)
+  await vi.waitFor(() => expect(el('row')).toBeTruthy())
+  await press('row')
+  await vi.waitFor(() => expect(el('next')).toBeTruthy())
+  await press('next')
+  expect(el('text').textContent).toBe('次ページ')
+  env.nav.selectTab('home')
+  await settle()
+  env.nav.selectTab('sessions')
+  await vi.waitFor(() => expect(el('text').textContent).toBe('次ページ'))
+  await deleteAllData(db)
+  await vi.waitFor(() => expect(top().textContent).toContain('削除されました'))
+  expect(top().textContent).not.toContain('次ページ')
+})
+it.each(['か\u3099', '👩‍💻'])('keeps %s together at page boundaries', async (cluster) => {
+  await open()
+  pick(new File(['あ'.repeat(1999) + cluster + '終'], 'test.txt'))
+  await vi.waitFor(() => expect(el('next')).toBeTruthy())
+  expect(el('text').textContent?.endsWith('あ')).toBe(true)
+  await press('next')
+  expect(el('text').textContent).toBe(cluster + '終')
+})
+it('bounds a pathological grapheme without losing text', () => {
+  const text = 'か' + '\u3099'.repeat(5000) + '終'
+  const pages = pagesOf(text)
+  expect(pages.join('')).toBe(text)
+  expect(pages.every((p) => Array.from(p).length <= 2000)).toBe(true)
+})
+it.each(['wipe', 'switch', 'pagehide'])('does not read a queued file after %s', async (reason) => {
+  const { env, db } = await open()
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  const file = new File(['消去'], 'old.txt')
+  const read = vi.spyOn(file, 'arrayBuffer')
+  try {
+    document.dispatchEvent(new Event('visibilitychange'))
+    await settle()
+    pick(file)
+    await settle()
+    if (reason === 'wipe') await deleteAllData(db)
+    if (reason === 'switch') {
+      env.nav.selectTab('home')
+      await settle()
+      env.nav.selectTab('sessions')
+    }
+    if (reason === 'pagehide') window.dispatchEvent(new Event('pagehide'))
+    hidden.mockReturnValue(false)
+    window.dispatchEvent(new Event('pageshow'))
+    await vi.waitFor(() => expect(el('paste')).toBeTruthy())
+    expect(read).not.toHaveBeenCalled()
+  } finally {
+    hidden.mockRestore()
+  }
 })

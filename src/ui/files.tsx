@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'preact/hooks'
+import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { participantName } from '../db'
 import { changeFile, fileBody, importText, type LocalFile, library, textProblem } from '../files'
 import { memoryKey } from '../people'
@@ -59,7 +59,45 @@ function Library({
       if (signal.aborted) report('読み込みを中止しました。資料を選び直してください。')
     }
   }
-  if (!items || !signal) return null
+  const [waiting, queue] = useState<File>()
+  const [pickerId, invalidate] = useState(0)
+  useLayoutEffect(() => {
+    const cancel = () => {
+      queue(undefined)
+      invalidate((n) => n + 1)
+    }
+    const off = nav.subscribe(() => {
+      if (nav.current() !== 'sessions') cancel()
+    })
+    window.addEventListener('pagehide', cancel)
+    return () => {
+      off()
+      window.removeEventListener('pagehide', cancel)
+    }
+  }, [nav])
+  useLayoutEffect(() => {
+    if (!waiting || !signal || signal.aborted || document.hidden || !items) return
+    queue(undefined)
+    void pick(waiting)
+  }, [waiting, signal])
+  const control = (
+    <input
+      key={pickerId}
+      type="file"
+      hidden={true}
+      ref={picker}
+      data-testid="file-input"
+      accept=".txt,.md,.markdown,.csv"
+      onChange={(e) => {
+        const input = e.currentTarget
+        const file = input.files?.[0]
+        input.value = ''
+        if (file && input === picker.current && input.isConnected && nav.current() === 'sessions' && !pending.current)
+          queue(file)
+      }}
+    />
+  )
+  if (!items || !signal) return <>{control}</>
   if (draft) {
     const valid = participantName.safeParse(draft.title).success
     return (
@@ -121,22 +159,11 @@ function Library({
   const found = items.filter((f) => memoryKey(f.title).includes(key))
   return (
     <>
+      {control}
       <Hint>
         UTF-8のテキスト（.txt）、Markdown（.md、.markdown）、CSVを1件1
         MiBまで取り込めます。本文は文字のまま端末に保存します。AIには送りません。プライベートモードや会話の保存期間とは別に残り、全データ削除で消えます。
       </Hint>
-      <input
-        type="file"
-        hidden={true}
-        ref={picker}
-        data-testid="file-input"
-        accept=".txt,.md,.markdown,.csv"
-        onChange={(e) => {
-          const file = e.currentTarget.files?.[0]
-          e.currentTarget.value = ''
-          if (file) void pick(file)
-        }}
-      />
       <ion-list inset={true}>
         <ion-item button={true} disabled={reading} onClick={() => picker.current?.click()}>
           ファイルを選択
@@ -203,6 +230,7 @@ function Library({
 function FilePage({ id, generation }: { id: string; generation: string }) {
   const { store, nav, overlays } = useEnv()
   const { value, notice, signal } = useRecords(() => fileBody(store.db, id), undefined, true)
+  const [page, move] = useState(0)
   const { busy, run } = useWrite('資料を削除できませんでした。')
   return (
     <Page title="資料の詳細" back={true}>
@@ -213,7 +241,7 @@ function FilePage({ id, generation }: { id: string; generation: string }) {
           <ion-item>
             <ion-label class="ion-text-wrap session-title">{value.file.title}</ion-label>
           </ion-item>
-          <Preview body={value.body} />
+          <Preview body={value.body} saved={{ page, move }} />
           <ion-item
             button={true}
             disabled={busy}
@@ -248,9 +276,30 @@ function FilePage({ id, generation }: { id: string; generation: string }) {
     </Page>
   )
 }
-function Preview({ body }: { body: string }) {
-  const [page, move] = useState(0)
-  const pages = useMemo(() => body.match(/[\s\S]{1,2000}/gu) ?? [], [body])
+export function pagesOf(body: string) {
+  const chunks = /[\s\S]{1,2000}/uy
+  const parts =
+    typeof Intl.Segmenter === 'function'
+      ? new Intl.Segmenter('ja', { granularity: 'grapheme' }).segment(body)
+      : undefined
+  const pages: string[] = []
+  let start = 0
+  while (start < body.length) {
+    chunks.lastIndex = start
+    const limit = start + chunks.exec(body)![0].length
+    const boundary = parts?.containing(limit)?.index ?? limit
+    // Split a single oversized cluster at a code point to bound page size.
+    const end = boundary > start ? boundary : limit
+    pages.push(body.slice(start, end))
+    start = end
+  }
+  return pages
+}
+function Preview({ body, saved }: { body: string; saved?: { page: number; move: (page: number) => void } }) {
+  const [index, set] = useState(0)
+  const page = saved?.page ?? index
+  const move = saved?.move ?? set
+  const pages = useMemo(() => pagesOf(body), [body])
   return (
     <>
       {pages.length > 1 && (
