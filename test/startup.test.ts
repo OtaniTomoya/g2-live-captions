@@ -406,6 +406,10 @@ it('requires explicit confirmation to reset broken settings, and handles a faile
 
 it('can reset a confirmed broken document without resetting unrelated storage', async () => {
   const { bridge } = fixture()
+  const previous = new AppDB()
+  await previous.placeConsent.put({ id: 'location', generation: crypto.randomUUID() })
+  await previous.places.put({ sessionId: 's', version: 'v', kind: 'label', label: '場所' })
+  previous.close()
   let value = '[]'
   bridge.callEvenApp.mockImplementation(async () => value)
   bridge.setLocalStorage.mockImplementation(async (_: string, next: string) => {
@@ -418,6 +422,8 @@ it('can reset a confirmed broken document without resetting unrelated storage', 
   button('設定を初期化').click()
   await task
   expect(bridge.setLocalStorage).toHaveBeenCalledExactlyOnceWith(SETTINGS_STORAGE_KEY, value)
+  expect(await data().store.db.placeConsent.count()).toBe(0)
+  expect(await data().store.db.places.count()).toBe(1)
   expect(JSON.parse(value)).toEqual({ version: 2, resetId: expect.any(String) })
   expect(data().store.get().settings.onboarded).toBe(false)
 })
@@ -449,6 +455,7 @@ it('does not reopen settings while a confirmed reset is still pending', async ()
   await shows('設定を初期化')
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   button('設定を初期化').click()
+  await vi.waitFor(() => expect(bridge.setLocalStorage).toHaveBeenCalledTimes(1))
   await vi.advanceTimersByTimeAsync(20100)
   vi.useRealTimers()
   expect(mounted).not.toHaveBeenCalled()
@@ -476,6 +483,7 @@ it('can independently verify an applied reset with a lost acknowledgment, never 
   await shows('設定を初期化')
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   button('設定を初期化').click()
+  await vi.waitFor(() => expect(bridge.setLocalStorage).toHaveBeenCalledTimes(1))
   await vi.advanceTimersByTimeAsync(11000)
   vi.useRealTimers()
   const marker = bridge.setLocalStorage.mock.calls[0]?.[1]

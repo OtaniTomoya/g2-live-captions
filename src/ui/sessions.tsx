@@ -35,6 +35,7 @@ import {
 } from './format'
 import { HistoryPage } from './history'
 import { MinuteList } from './live'
+import { SessionPlace } from './place'
 import { automaticTitle, postStatus } from './postprocess'
 import { RecapPanel } from './recap'
 import { RetentionNotice, useRetentionHold } from './retention'
@@ -776,7 +777,7 @@ export function SessionDetailPage({ id }: { id: string }) {
     const ok = await env.overlays.confirm({
       header: 'この会話を削除しますか',
       message:
-        '文字起こし・キュー・議事録・保存した要約と、この会話から追加したやることが削除されます。元に戻せません。',
+        '場所・文字起こし・キュー・議事録・保存した要約と、この会話から追加したやることが削除されます。元に戻せません。',
       confirm: '削除',
       destructive: true,
     })
@@ -807,6 +808,7 @@ export function SessionDetailPage({ id }: { id: string }) {
     >
       <ion-list inset={true}>
         <SessionTitle session={s} read={read} />
+        {s.endedAt !== null && <SessionPlace key={id} id={id} />}
         <RetentionNotice id={id} />
         {(s.post || !!s.postCalls) && (
           <ion-item>

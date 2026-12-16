@@ -66,7 +66,7 @@ export async function reconcile(db: AppDB, change?: Change, clock = Date.now) {
   if (!change && !(await readPolicy(db))?.days) return
   const result = await db.transaction(
     'rw',
-    [db.retention, db.deletion, db.sessions, db.tasks, db.segments, db.cues, db.minutes, db.recaps],
+    [db.retention, db.deletion, db.sessions, db.tasks, db.segments, db.cues, db.minutes, db.recaps, db.places],
     async () => {
       if (await db.deletion.get('all')) throw new Error('deleting')
       const old = await readPolicy(db)

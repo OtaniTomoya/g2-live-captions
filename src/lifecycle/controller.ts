@@ -65,6 +65,7 @@ import {
   startOrder,
   TRANSLATE_ENTRY,
 } from '../modes'
+import { capturePlace, consent, type Locate } from '../place'
 import { type Destination, processSession, stopAutomatic } from '../postprocess'
 import { type GenerateRecap, generateRecap } from '../recap-job'
 import {
@@ -120,6 +121,7 @@ export interface LifecycleDeps {
   readonly db: AppDB
   readonly getSettings: () => Settings
   readonly updateSettings: (fn: (s: Settings) => Settings) => Promise<void>
+  readonly locate?: Locate
   readonly postprocess?: Destination
   readonly savingAI?: () => boolean
   readonly savingMic?: () => boolean
@@ -300,6 +302,8 @@ export class LifecycleController implements AppController {
   /** Only retarget a startup once it has reached the initial open, after the page and STT. */
   private micStartGen = -1
   private micSwitch: { gen: number; done: Promise<void> } | null = null
+  private onFirstMic: (() => void) | undefined
+  private locationRequest: AbortController | undefined
   private runGen = 0
   private historyLifetime = new AbortController()
   private starts = new AbortController()
@@ -824,6 +828,7 @@ export class LifecycleController implements AppController {
   private queue = Promise.resolve()
 
   suspendProcessing() {
+    this.locationRequest?.abort()
     this.processingLifetime.abort()
   }
 
@@ -959,6 +964,18 @@ export class LifecycleController implements AppController {
     this.lastFrameAt = -1
     this.clearSettingsMissing()
     this.board = report(report(this.board, 'llm', null), 'db', null)
+    const locate = this.d.locate
+    const request = run.persisted && locate ? new AbortController() : undefined
+    this.locationRequest = request
+    const reportPlaceError = () => {
+      if (request && !request.signal.aborted) this.d.db.placeErrors.dispatchEvent(new Event('error'))
+    }
+    const permission = request
+      ? consent(this.d.db).catch(() => {
+          if (!request.signal.aborted) this.d.db.placeErrors.dispatchEvent(new Event('consent'))
+          return undefined
+        })
+      : undefined
     if (run.persisted) {
       const creating = this.write(async () => {
         await createSession(this.d.db, {
@@ -984,6 +1001,7 @@ export class LifecycleController implements AppController {
         this.board = report(this.board, 'db', { severity: 'error', text: STATUS_TEXT.saveFailed })
         if (this.run === run) {
           this.run = null
+          this.locationRequest?.abort()
           ++this.runGen
           this.awaitingPage = false
           this.engine.stop()
@@ -1005,6 +1023,30 @@ export class LifecycleController implements AppController {
     this.changed()
     try {
       await this.bringUp(run, gen, page)
+      if (permission && locate && request && !request.signal.aborted && gen === this.runGen) {
+        this.onFirstMic = () => {
+          this.onFirstMic = undefined
+          const current = () =>
+            this.run === run &&
+            gen === this.runGen &&
+            run.phase === 'live' &&
+            !this.disposed &&
+            !this.d.getSettings().privateMode
+          void permission
+            .then((id) =>
+              id && current() ? capturePlace(this.d.db, run.id, id, locate, request.signal, current) : undefined,
+            )
+            .catch(reportPlaceError)
+        }
+        request.signal.addEventListener(
+          'abort',
+          () => {
+            this.onFirstMic = undefined
+          },
+          { once: true },
+        )
+        if (this.audio.current.kind === 'on') this.onFirstMic()
+      }
     } catch (e) {
       // Nothing is left running after a failed start; an empty row is deleted by finalization.
       if (gen === this.runGen) await this.finalize('start failed')
@@ -1054,6 +1096,7 @@ export class LifecycleController implements AppController {
     const run = this.run
     if (run?.phase === 'paused' || run?.phase === 'interrupted') this.cancelStarts()
     if (!run || (run.phase !== 'live' && run.phase !== 'starting')) return
+    this.locationRequest?.abort()
     ++this.runGen
     this.awaitingPage = false
     run.recordingDesired = false
@@ -1172,6 +1215,7 @@ export class LifecycleController implements AppController {
     this.run = null
     if (run.heartbeatTimer !== null) clearTimeout(run.heartbeatTimer)
     run.heartbeatTimer = null
+    this.locationRequest?.abort()
     ++this.runGen
     this.awaitingPage = false
     // Freeze the engine for the save. Failed End keeps the same context, backlog and blocks.
@@ -1281,6 +1325,7 @@ export class LifecycleController implements AppController {
   private async suspend(): Promise<void> {
     const run = this.run
     if (!run || (run.phase !== 'live' && run.phase !== 'starting')) return
+    this.locationRequest?.abort()
     ++this.runGen
     this.awaitingPage = false
     this.cancelLiveDraft()
@@ -1382,6 +1427,7 @@ export class LifecycleController implements AppController {
   // ---- mic ----------------------------------------------------------------------------
 
   private onMicState(s: MicState): void {
+    if (s.kind === 'on') this.onFirstMic?.()
     this.lens.setFlags({ noInput: s.kind === 'noAudio' })
     if (s.kind !== 'opening') this.log('mic', s.kind)
     this.changed()
@@ -2440,6 +2486,7 @@ export class LifecycleController implements AppController {
     const run = this.run
     this.run = null
     this.state = { ...this.state, live: null }
+    this.locationRequest?.abort()
     ++this.runGen
     if (run?.heartbeatTimer) {
       clearTimeout(run.heartbeatTimer)

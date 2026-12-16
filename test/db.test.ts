@@ -1084,11 +1084,13 @@ describe('retention', () => {
     await reconcile(db, enable, () => now)
     expect((await readPolicy(db))?.pending.map((p) => p.id)).toEqual(['old'])
     await tick(now + grace - 1)
+    await db.places.put({ sessionId: 'old', version: 'old', kind: 'label', label: '試験用' })
     expect(await db.sessions.count()).toBe(3)
     db.close()
     await db.open()
     await Promise.all([tick(now + grace), tick(now + grace)])
     expect(await db.sessions.toCollection().primaryKeys()).toEqual(['live', 'new'])
+    expect(await db.places.count()).toBe(0)
     expect(await db.segments.count()).toBe(0)
     expect(await db.tasks.toCollection().primaryKeys()).toEqual(['independent'])
   })
@@ -1293,4 +1295,119 @@ describe('post-session processing (§34)', () => {
     expect((await usageOn(db, 5)).llmCalls).toBe(0)
     expect((await db.sessions.get('s'))?.post?.spent).toBe(0)
   })
+})
+
+import { capturePlace, configurePlaces, consent, editPlace } from '../src/place'
+
+describe('places (§35)', () => {
+  const active = () => true
+  it('upgrades v7 without opting in or losing conversations', async () => {
+    const old = new Dexie(db.name)
+    old.version(7).stores({ sessions: 'id,startedAt,endedAt,modeId,folderId', retention: 'id' })
+    await old.table('sessions').add(session('s', 0))
+    old.close()
+    await db.open()
+    expect(await consent(db)).toBeUndefined()
+    expect(await db.sessions.count()).toBe(1)
+    expect(await db.places.count()).toBe(0)
+  })
+  it('rejects stale edits and invalid labels and clears the consent only on full erase', async () => {
+    await db.sessions.add({ ...session('s', 0), endedAt: 1 })
+    await configurePlaces(db, 'enable', active)
+    expect(await editPlace(db, 's', undefined, '会議室', active)).toBe(true)
+    expect(await editPlace(db, 's', undefined, '上書き', active)).toBe(false)
+    const version = (await db.places.get('s'))?.version
+    await expect(editPlace(db, 's', version, 'あ'.repeat(81), active)).rejects.toThrow()
+    await configurePlaces(db, 'disable', active)
+    expect((await db.places.get('s'))?.kind).toBe('label')
+    await configurePlaces(db, 'enable', active)
+    await configurePlaces(db, 'clear', active)
+    expect(await db.places.count()).toBe(0)
+    expect(await consent(db)).toBeTruthy()
+    expect(await editPlace(db, 's', version, '旧版', active)).toBe(false)
+    await editPlace(db, 's', undefined, '試験場', active)
+    await deleteAllData(db)
+    expect(await consent(db)).toBeUndefined()
+    expect(await db.places.count()).toBe(0)
+  })
+  it.each(['empty', 'delete'] as const)('clears places on %s', async (kind) => {
+    await db.sessions.add(session('s', 0))
+    await configurePlaces(db, 'enable', active)
+    await capturePlace(
+      db,
+      's',
+      (await consent(db)) ?? '',
+      async () => ({ latitude: 0, longitude: -180 }),
+      new AbortController().signal,
+      active,
+    )
+    expect(await db.places.get('s')).toMatchObject({ latitude: 0, longitude: -180 })
+    if (kind === 'empty') await finalizeSession(db, 's', 1)
+    else await deleteSession(db, 's')
+    expect(await db.places.count()).toBe(0)
+  })
+  it.each(['denied', 'invalid', 'missing'])('stores no raw response for %s', async (reason) => {
+    await db.sessions.add(session('s', 0))
+    await configurePlaces(db, 'enable', active)
+    await capturePlace(
+      db,
+      's',
+      (await consent(db)) ?? '',
+      async () => {
+        if (reason === 'denied') throw new Error('sensitive')
+        return reason === 'invalid' ? { latitude: 91, longitude: 0 } : null
+      },
+      new AbortController().signal,
+      active,
+    )
+    expect(await db.places.get('s')).toEqual({ sessionId: 's', kind: 'unavailable', version: expect.any(String) })
+  })
+})
+it.each([-90, 90])('accepts latitude %s despite a wall clock reversal within the deadline', async (latitude) => {
+  await db.sessions.add(session('s', 0))
+  await configurePlaces(db, 'enable', () => true)
+  const generation = await consent(db)
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(50000)
+  try {
+    await capturePlace(
+      db,
+      's',
+      generation ?? '',
+      async () => {
+        clock.mockReturnValue(1000)
+        return { latitude, longitude: 0 }
+      },
+      new AbortController().signal,
+      () => true,
+    )
+    expect(await db.places.get('s')).toMatchObject({ latitude, longitude: 0 })
+  } finally {
+    clock.mockRestore()
+  }
+})
+
+it.each(['elapsed', 'sleep'])('discards expired locations before delayed timers run (%s)', async (kind) => {
+  await db.sessions.add(session('s', 0))
+  await configurePlaces(db, 'enable', () => true)
+  const generation = await consent(db)
+  const wall = vi.spyOn(Date, 'now').mockReturnValue(10000)
+  const elapsed = vi.spyOn(performance, 'now').mockReturnValue(10)
+  try {
+    await capturePlace(
+      db,
+      's',
+      generation ?? '',
+      async () => {
+        wall.mockReturnValue(kind === 'elapsed' ? 1 : 18000)
+        elapsed.mockReturnValue(kind === 'elapsed' ? 8010 : 10)
+        return { latitude: 0, longitude: 0 }
+      },
+      new AbortController().signal,
+      () => true,
+    )
+    expect((await db.places.get('s'))?.kind).toBe('unavailable')
+  } finally {
+    wall.mockRestore()
+    elapsed.mockRestore()
+  }
 })

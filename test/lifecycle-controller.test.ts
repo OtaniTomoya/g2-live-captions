@@ -1865,7 +1865,9 @@ describe('checkpoints and restore', () => {
   })
 
   it('a failed session row create fails the start: nothing opened, saveFailed shown, no unsaved recording', async () => {
-    const env = setup()
+    const locate = vi.fn(async () => null)
+    const env = setup({ deps: { locate } })
+    await configurePlaces(env.db, 'enable', () => true)
     vi.spyOn(env.db.sessions, 'add').mockRejectedValueOnce(new Error('QuotaExceededError'))
     const err = await done(env.c.startSession({ modeId: 'conversation', mic: 'phone' }).catch((e) => e))
     expect((err as Error).message).toBe(START_ERROR.save)
@@ -1874,6 +1876,7 @@ describe('checkpoints and restore', () => {
     expect(env.fb.audio.filter((a) => a.open)).toHaveLength(0)
     expect(env.fb.lensText()).toContain(STATUS_TEXT.saveFailed)
     expect(await env.db.sessions.count()).toBe(0)
+    expect(locate).not.toHaveBeenCalled()
     await startPhone(env) // the next start clears it and records normally
     expect(env.live()?.phase).toBe('live')
     expect(env.live()?.statusLine).not.toContain(STATUS_TEXT.saveFailed)
@@ -4996,4 +4999,106 @@ it('does not reopen automatic processing on a hold release or connectivity chang
   env.fb.sys(OsEventTypeList.FOREGROUND_ENTER_EVENT)
   await settle()
   expect((await env.db.sessions.get('queued'))?.post?.phase).toBe('local')
+})
+
+import { configurePlaces, placeTimeout } from '../src/place'
+
+describe('session places (§35)', () => {
+  const fix = { latitude: -12.3789, longitude: 179.991, accuracy: 42, altitude: 43 }
+  it.each(['private', 'off', 'nosave'] as const)('never asks for a location with %s', async (kind) => {
+    const locate = vi.fn(async () => fix)
+    const env = setup({ deps: { locate }, settings: configured({ privateMode: kind === 'private' }) })
+    if (kind !== 'off') await configurePlaces(env.db, 'enable', () => true)
+    await startPhone(env, kind === 'nosave' ? 'nosave' : 'conversation')
+    await settle()
+    expect(locate).not.toHaveBeenCalled()
+  })
+  it('rounds once, discards extra data and does not locate on resume or restore', async () => {
+    const locate = vi.fn(async () => fix)
+    const env = setup({ deps: { locate } })
+    await configurePlaces(env.db, 'enable', () => true)
+    await startPhone(env)
+    await say(env, '確認')
+    await done(env.c.pause())
+    await done(env.c.resume())
+    await done(env.c.pause())
+    const restored = setup({ db: env.db, deps: { locate } })
+    await done(restored.c.init())
+    await done(restored.c.resume())
+    await done(restored.c.end())
+    expect(locate).toHaveBeenCalledTimes(1)
+    expect(await env.db.places.toArray()).toEqual([
+      { sessionId: expect.any(String), version: expect.any(String), kind: 'area', latitude: -12.4, longitude: 180 },
+    ])
+    expect(JSON.stringify(env.transport.calls)).not.toContain('-12.4')
+  })
+  it.each(['pause', 'end', 'exit', 'abnormal', 'disable', 'clear', 'timeout'] as const)(
+    'ignores late fixes after %s',
+    async (action) => {
+      let release = () => {}
+      const locate = vi.fn(
+        () =>
+          new Promise<typeof fix>((resolve) => {
+            release = () => resolve(fix)
+          }),
+      )
+      const env = setup({ deps: { locate } })
+      await configurePlaces(env.db, 'enable', () => true)
+      await startPhone(env)
+      await say(env, '録音継続')
+      expect(locate).toHaveBeenCalledOnce()
+      expect(env.live()?.phase).toBe('live')
+      if (action === 'pause') await done(env.c.pause())
+      if (action === 'end') await done(env.c.end())
+      if (action === 'abnormal') env.fb.sys(OsEventTypeList.ABNORMAL_EXIT_EVENT)
+      if (action === 'exit') env.c.suspendProcessing()
+      if (action === 'clear' || action === 'disable') {
+        await configurePlaces(env.db, action, () => true)
+        if (action === 'disable') await configurePlaces(env.db, 'enable', () => true)
+      }
+      if (action === 'timeout') await advance(placeTimeout)
+      release()
+      await settle()
+      expect((await env.db.places.toArray()).map((p) => p.kind)).toEqual(action === 'timeout' ? ['unavailable'] : [])
+    },
+  )
+})
+it('reports location storage failure separately without marking speech unsaved', async () => {
+  const env = setup({ deps: { locate: async () => ({ latitude: 0, longitude: 0 }) } })
+  await configurePlaces(env.db, 'enable', () => true)
+  const error = vi.fn()
+  env.db.placeErrors.addEventListener('error', error)
+  vi.spyOn(env.db.places, 'add').mockRejectedValueOnce(new Error('secret'))
+  await startPhone(env)
+  await settle()
+  expect(error).toHaveBeenCalledOnce()
+  expect(env.live()?.phase).toBe('live')
+  expect(env.live()?.saveFailed).toBeFalsy()
+})
+it('locates only after the first successful mic retry, even from glasses', async () => {
+  const locate = vi.fn(async () => ({ latitude: 0, longitude: 0 }))
+  const env = setup({ deps: { locate } })
+  await configurePlaces(env.db, 'enable', () => true)
+  env.fb.setFailOpen(true)
+  await finish(env.c.startSession({ modeId: 'conversation', mic: 'glasses' }, 'glasses'))
+  await settle()
+  expect(env.live()?.micError).toBeTruthy()
+  expect(locate).not.toHaveBeenCalled()
+  env.fb.setFailOpen(false)
+  await finish(env.c.retryMic())
+  await settle()
+  expect(locate).toHaveBeenCalledOnce()
+  await done(env.c.setMic('phone'))
+  expect(locate).toHaveBeenCalledOnce()
+})
+it('does not attempt location on unreadable consent and distinguishes that error', async () => {
+  const locate = vi.fn(async () => null)
+  const env = setup({ deps: { locate } })
+  vi.spyOn(env.db.placeConsent, 'get').mockRejectedValueOnce(new Error('storage'))
+  const error = vi.fn()
+  env.db.placeErrors.addEventListener('consent', error)
+  await startPhone(env)
+  await settle()
+  expect(locate).not.toHaveBeenCalled()
+  expect(error).toHaveBeenCalledOnce()
 })

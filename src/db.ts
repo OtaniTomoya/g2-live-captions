@@ -141,7 +141,10 @@ export function lastAlive(s: Pick<SessionRow, 'lastActiveAt' | 'aliveAt'>): numb
 }
 
 export class AppDB extends Dexie {
+  places!: import('dexie').Table<import('./place').Place, string>
+  placeConsent!: EntityTable<{ id: 'location'; generation: string }, 'id'>
   readonly retentionHolds = new Map<symbol, string>()
+  readonly placeErrors = new EventTarget()
   readonly retentionChanges = new EventTarget()
   retention!: EntityTable<Retention, 'id'>
   readonly estimateChanges = new EventTarget()
@@ -172,6 +175,7 @@ export class AppDB extends Dexie {
     this.version(5).stores({ tasks: 'id,sessionId,&minuteId' })
     this.version(6).stores({ recaps: 'sessionId', recapSettings: 'id' })
     this.version(7).stores({ retention: 'id' })
+    this.version(8).stores({ places: 'sessionId', placeConsent: 'id' })
   }
 }
 
@@ -292,12 +296,13 @@ export async function finalizeSession(
   pendingMinutes?: { limited: boolean; sessionCap: number },
   processing?: PostRequest,
 ): Promise<FinalizeResult> {
-  return db.transaction('rw', db.sessions, db.segments, db.cues, async () => {
+  return db.transaction('rw', db.sessions, db.segments, db.cues, db.places, async () => {
     const s = await db.sessions.get(id)
     if (!s) return 'missing'
     if (s.endedAt !== null) return 'already'
     const speech = await db.segments.where('sessionId').equals(id).count()
     if (!speech && !(await db.cues.where('sessionId').equals(id).count())) {
+      await db.places.delete(id)
       await db.sessions.delete(id)
       return 'deleted'
     }
@@ -419,14 +424,19 @@ export async function renameSession(
 }
 
 export async function deleteSession(db: AppDB, id: string): Promise<void> {
-  await db.transaction('rw', [db.sessions, db.segments, db.cues, db.minutes, db.tasks, db.recaps], async () => {
-    await db.recaps.delete(id)
-    await db.tasks.where('sessionId').equals(id).delete()
-    await db.segments.where('sessionId').equals(id).delete()
-    await db.cues.where('sessionId').equals(id).delete()
-    await db.minutes.where('sessionId').equals(id).delete()
-    await db.sessions.delete(id)
-  })
+  await db.transaction(
+    'rw',
+    [db.sessions, db.segments, db.cues, db.minutes, db.tasks, db.recaps, db.places],
+    async () => {
+      await db.places.delete(id)
+      await db.recaps.delete(id)
+      await db.tasks.where('sessionId').equals(id).delete()
+      await db.segments.where('sessionId').equals(id).delete()
+      await db.cues.where('sessionId').equals(id).delete()
+      await db.minutes.where('sessionId').equals(id).delete()
+      await db.sessions.delete(id)
+    },
+  )
 }
 
 export function localDay(at: number): string {
@@ -661,6 +671,8 @@ export async function deleteAllData(db: AppDB, seed: readonly Mode[] = [], id?: 
     await Promise.all([
       db.deletion.clear(),
       db.sessions.clear(),
+      db.places.clear(),
+      db.placeConsent.clear(),
       db.folders.clear(),
       db.segments.clear(),
       db.cues.clear(),
