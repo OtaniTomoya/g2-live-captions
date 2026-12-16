@@ -2,8 +2,10 @@ import { liveQuery } from 'dexie'
 import { useLayoutEffect, useState } from 'preact/hooks'
 import { redact } from '../config'
 import { listSessions, type SessionRow, sessionDetail } from '../db'
+import { readPolicy, reconcile } from '../retention'
 import { Hint } from './common'
 import { useData, useEnv } from './env'
+import { useRecords } from './people'
 import { useRetentionHold } from './retention'
 import { SessionQuestions } from './session-chat'
 
@@ -19,21 +21,15 @@ function Title({ row }: { row: SessionRow }) {
 
 export function SessionPicker({ pick, cancel }: { pick: (s: SessionRow) => void; cancel: () => void }) {
   const { db } = useEnv().store
-  const [rows, set] = useState<SessionRow[] | 'failed'>()
   const [page, move] = useState(0)
-  useLayoutEffect(() => {
-    const read = () =>
-      db.transaction('r', db.sessions, db.segments, db.deletion, async () => {
-        if (await db.deletion.get('all')) throw new Error()
-        const ids = new Set(await db.segments.orderBy('sessionId').uniqueKeys())
-        return (await listSessions(db)).filter((s) => ids.has(s.id))
-      })
-    const sub = liveQuery(() => read().catch(() => 'failed' as const)).subscribe({
-      next: set,
-      error: () => set('failed'),
-    })
-    return () => sub.unsubscribe()
-  }, [db])
+  const { value: rows, notice } = useRecords(() =>
+    db.transaction('r', db.sessions, db.segments, db.deletion, db.retention, async () => {
+      if (await db.deletion.get('all')) throw new Error()
+      await readPolicy(db)
+      const ids = new Set(await db.segments.orderBy('sessionId').uniqueKeys())
+      return (await listSessions(db)).filter((s) => ids.has(s.id))
+    }),
+  )
   const size = 10
   const start = Array.isArray(rows) ? Math.min(page, Math.max(0, Math.ceil(rows.length / size) - 1)) * size : 0
   return (
@@ -45,9 +41,7 @@ export function SessionPicker({ pick, cancel }: { pick: (s: SessionRow) => void;
         選択を取り消す
       </ion-button>
       {!rows ? (
-        <Hint>会話を読み込んでいます。</Hint>
-      ) : rows === 'failed' ? (
-        <Hint>読み込めませんでした。選択を取り消してもう一度お試しください。</Hint>
+        notice
       ) : !rows.length ? (
         <Hint>添付できる会話がありません。</Hint>
       ) : (
@@ -77,32 +71,60 @@ export function SessionPicker({ pick, cancel }: { pick: (s: SessionRow) => void;
 
 export function AttachedSession({ row, initial }: { row: SessionRow; initial: string }) {
   const { db } = useEnv().store
-  useRetentionHold(row.id)
+
   const [detail, set] = useState<Awaited<ReturnType<typeof sessionDetail>> | 'failed'>()
   useLayoutEffect(() => {
-    const read = async () => ((await db.deletion.get('all')) ? null : sessionDetail(db, row.id))
-    const sub = liveQuery(() => read().catch(() => 'failed' as const)).subscribe({
-      next: (d) => {
-        if (
-          !d ||
-          d === 'failed' ||
-          d.session.endedAt === null ||
-          !d.segments.length ||
-          (d.session.transcriptRevision ?? 0) !== (row.transcriptRevision ?? 0)
-        ) {
-          sub.unsubscribe()
-          set(d === 'failed' ? 'failed' : null)
-        } else set(d)
+    let active = true
+    let sub: { unsubscribe(): void } | undefined
+    const stop = () => {
+      active = false
+      sub?.unsubscribe()
+    }
+    const fail = () => {
+      stop()
+      set('failed')
+    }
+    db.retentionChanges.addEventListener('failed', fail)
+    const read = async () => {
+      await readPolicy(db)
+      return (await db.deletion.get('all')) ? null : sessionDetail(db, row.id)
+    }
+    void reconcile(db).then(
+      () => {
+        if (!active) return
+        sub = liveQuery(() => read().catch(() => 'failed' as const)).subscribe({
+          next: (d) => {
+            if (
+              !d ||
+              d === 'failed' ||
+              d.session.endedAt === null ||
+              !d.segments.length ||
+              (d.session.transcriptRevision ?? 0) !== (row.transcriptRevision ?? 0)
+            ) {
+              stop()
+              set(d === 'failed' ? 'failed' : null)
+            } else set(d)
+          },
+          error: fail,
+        })
       },
-      error: () => set('failed'),
-    })
-    return () => sub.unsubscribe()
+      () => {
+        if (active) fail()
+      },
+    )
+    return () => {
+      stop()
+      db.retentionChanges.removeEventListener('failed', fail)
+    }
   }, [db, row])
+  useRetentionHold(detail && detail !== 'failed' ? row.id : undefined)
   if (detail === undefined) return <Hint>会話を確認しています。</Hint>
   if (!detail || detail === 'failed')
     return (
       <Hint>
-        {detail === 'failed' ? '会話を読み込めませんでした。' : '会話が変更または削除されました。'}
+        {detail === 'failed'
+          ? '会話を読み込めませんでした。保存期間と空き容量を確認してください。'
+          : '会話が変更または削除されました。'}
         添付を外して選び直してください。
       </Hint>
     )

@@ -892,3 +892,27 @@ it('§70 pages older eligible sessions locally, cancels selection, and clears at
   expect(db.retentionHolds.size).toBe(0)
   expect(attached).not.toHaveBeenCalled()
 })
+
+it.each(['list', 'pick', 'open'])('§70 stops attachments when retention fails at %s', async (stage) => {
+  const { env, db } = await enter('ask')
+  await db.sessions.update('A', { title: '確認が必要な会話' })
+  env.controller.makeDraft = vi.fn()
+  await click($('[data-testid=chat-open]'))
+  const fail = () => vi.spyOn(db.retention, 'get').mockRejectedValue(new Error('private'))
+  if (stage === 'list') fail()
+  await click($('[data-testid=chat-attach]'))
+  if (stage !== 'list') {
+    await vi.waitFor(() => expect(top().querySelector('[data-chat-session=A]')).toBeTruthy())
+    if (stage === 'pick') fail()
+    await click($('[data-chat-session=A]'))
+    if (stage === 'open') {
+      await vi.waitFor(() => expect(top().querySelector('[data-testid=chat-send]')).toBeTruthy())
+      db.retentionChanges.dispatchEvent(new Event('failed'))
+    }
+  }
+  await vi.waitFor(() => expect(top().textContent).toContain('保存期間'))
+  expect(top().textContent).not.toContain('確認が必要な会話')
+  expect(top().querySelector('[data-testid=chat-send]')).toBeNull()
+  expect(db.retentionHolds.size).toBe(0)
+  expect(env.controller.makeDraft).not.toHaveBeenCalled()
+})

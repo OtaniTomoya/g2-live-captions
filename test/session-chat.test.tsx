@@ -521,3 +521,48 @@ it.each(['question', 'speech', 'answer'])('§70 refuses a credential in %s befor
   expect(transport.calls).toHaveLength(where === 'answer' ? 1 : 0)
   expect(JSON.stringify(transport.calls)).not.toContain(token)
 })
+
+it('§70 rejects a credential in a window before sending another window or a merge', async () => {
+  const { db, deps, transport } = await setup()
+  await db.segments.bulkAdd(Array.from({ length: 198 }, (_, i) => row('続き', i + 4)))
+  transport.replies.push(
+    reply().replace('木曜です。', 'sk-test-xxxx-llm-0000'),
+    JSON.stringify({ points: [] }),
+    reply(),
+  )
+  const result = await makeDraft(
+    deps,
+    { attached: true, sessionId: 's', revision: 1, chat: { kind: 'ask', question: '納品日は？', context: [] } },
+    new AbortController().signal,
+    () => {},
+  )
+  expect(result.message).toContain('認証情報')
+  expect(result.spent).toBe(1)
+  expect(transport.calls).toHaveLength(1)
+})
+
+it('§70 masks a credential in the speaker name, wraps the full model and clears on settings change', async () => {
+  const { env, db, store, transport } = await setup()
+  const model = 'meta-llama/llama-4-maverick-17b-128e-instruct'
+  const token = 'sk-test-xxxx-llm-0000'
+  await store.update((s) => ({ ...s, llmProviders: s.llmProviders.map((r) => ({ ...r, model })) }))
+  await db.sessions.update('s', { participants: people.map((p) => ({ ...p, name: token })) })
+  env.nav.selectTab('ask')
+  await vi.waitFor(() => expect(el('open')).toBeTruthy())
+  await click(el('open'))
+  await click(el('attach'))
+  await vi.waitFor(() => expect($('[data-chat-session=s]')).toBeTruthy())
+  await click($('[data-chat-session=s]'))
+  await vi.waitFor(() => expect(el('input')).toBeTruthy())
+  expect([...top().querySelectorAll('span')].find((s) => s.textContent?.includes(model))?.style.overflowWrap).toBe(
+    'anywhere',
+  )
+  transport.replies.push(reply(), verdict())
+  await input(el('input'), '納品日は？')
+  await click(el('send'))
+  await vi.waitFor(() => expect(top().textContent).toContain('話者1・***「木曜」'))
+  expect(top().textContent).not.toContain(token)
+  await store.update((s) => ({ ...s, privateMode: true }))
+  await vi.waitFor(() => expect(top().textContent).not.toContain('木曜です。'))
+  expect(top().querySelector('[data-testid=chat-detach]')).toBeNull()
+})

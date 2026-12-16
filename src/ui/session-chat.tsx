@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
-import { containsCredential, llmForUse, originOf, unsafeModelLabel, validateLlmRecord } from '../config'
+import { containsCredential, llmForUse, originOf, redact, unsafeModelLabel, validateLlmRecord } from '../config'
 import { participantLabel, type SegmentRow, type SessionRow, saveTranscript, TranscriptExpired } from '../db'
 import { type Point, planRecap } from '../recap'
 import {
@@ -105,8 +105,11 @@ export function SessionQuestions({ session, segments, initial }: Props & { initi
       '　' +
       new Date(row.at).toLocaleString('ja-JP') +
       '　' +
-      (participantLabel(roster, row.participantId) ??
-        (row.speaker === 'unknown' ? '話者不明' : SPEAKER_LABEL[row.speaker]))
+      redact(
+        participantLabel(roster, row.participantId) ??
+          (row.speaker === 'unknown' ? '話者不明' : SPEAKER_LABEL[row.speaker]),
+        settings,
+      )
     )
   }
   function local() {
@@ -238,17 +241,21 @@ export function SessionQuestions({ session, segments, initial }: Props & { initi
           {ai ? (
             <>
               <Hint>
-                {!settings.display.showSupport
-                  ? 'AIを使うには会話サポートをオンにしてください。'
-                  : pendingAI
-                    ? 'AI設定を保存中です。'
-                    : !ready
-                      ? 'クイック操作用のAIとキーを設定してください。'
-                      : !counts[mode]
-                        ? '質問や訂正に使える確定発言がありません。'
-                        : attached
-                          ? '送信先　' + target + '　最大' + counts.ask + '回。料金がかかる場合があります。'
-                          : (provider?.label || '既定のAI') + '　' + provider?.model + '　最大' + counts[mode] + '回'}
+                {!settings.display.showSupport ? (
+                  'AIを使うには会話サポートをオンにしてください。'
+                ) : pendingAI ? (
+                  'AI設定を保存中です。'
+                ) : !ready ? (
+                  'クイック操作用のAIとキーを設定してください。'
+                ) : !counts[mode] ? (
+                  '質問や訂正に使える確定発言がありません。'
+                ) : attached ? (
+                  <span style={{ overflowWrap: 'anywhere' }}>
+                    送信先　{target}　最大{counts.ask}回。料金がかかる場合があります。
+                  </span>
+                ) : (
+                  (provider?.label || '既定のAI') + '　' + provider?.model + '　最大' + counts[mode] + '回'
+                )}
               </Hint>
               <Hint>
                 {mode === 'edit' ? '訂正依頼' : '質問'}

@@ -303,7 +303,19 @@ export async function makeDraft(
         ? { ...result('訂正案を確認してください。まだ保存していません。'), changes }
         : result('該当箇所がありません。変更前後の言葉と対象の発言を指定してください。')
     }
-    const points = await synthesize(windows, (input) => call(input), true)
+    const points = await synthesize(
+      windows,
+      (input) => call(input),
+      true,
+      attached
+        ? (part) => {
+            if (part.some((p) => containsCredential(p.text, initial))) {
+              failure = '回答に認証情報の可能性があるため確認を中止しました。'
+              throw new Error('credential')
+            }
+          }
+        : undefined,
+    )
     if (!points.length)
       return result(
         web || memory
@@ -314,7 +326,7 @@ export async function makeDraft(
               ? 'この会話では答えを確認できませんでした。'
               : '下書きの材料になる発言が見つかりませんでした。',
       )
-    if (('rows' in source || attached) && chat && points.some((p) => containsCredential(p.text, initial)))
+    if ('rows' in source && chat && points.some((p) => containsCredential(p.text, initial)))
       return result('回答に認証情報の可能性があるため確認を中止しました。')
     await checkEvidence(windows, points, (data) => call(data, true))
     await verify()

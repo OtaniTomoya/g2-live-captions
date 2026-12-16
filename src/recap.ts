@@ -120,8 +120,17 @@ export function anchorPoints(points: Point[], rows: readonly SegmentRow[]): Save
   }))
 }
 
-export async function synthesize(windows: Turn[][], request: (input: Input) => Promise<string>, allowEmpty = false) {
-  const step = async (input: Input) => readPoints(await request(input), input, allowEmpty)
+export async function synthesize(
+  windows: Turn[][],
+  request: (input: Input) => Promise<string>,
+  allowEmpty = false,
+  validate?: (points: Point[]) => void,
+) {
+  const step = async (input: Input) => {
+    const points = readPoints(await request(input), input, allowEmpty)
+    validate?.(points)
+    return points
+  }
   let results: Point[][] = []
   for (const speech of windows) results.push(await step({ speech }))
   while (results.length > 1) {
