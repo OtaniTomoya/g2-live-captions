@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
-import { parseSettings } from '../src/config'
-import { hubLayout } from '../src/glasses/layout'
+import { parseSettings, saveSettings } from '../src/config'
+import { hubLayout, pagePayload } from '../src/glasses/layout'
 import { hubClock, visibleTools } from '../src/lifecycle/hub'
 
 it('keeps a usable, stable tool order after a settings migration', () => {
@@ -13,8 +13,8 @@ it('keeps a usable, stable tool order after a settings migration', () => {
 it('formats midnight, noon and both date orders', () => {
   const h = parseSettings('').hub
   expect(hubClock(new Date(2026, 11, 7, 0, 5), h)).toContain('12/07　00:05')
-  expect(hubClock(new Date(2026, 11, 7, 12, 5), { ...h, hour12: true, dayFirst: true })).toContain('07/12　午後12:05')
-  expect(hubClock(new Date(2026, 11, 7, 0, 5), { ...h, hour12: true })).toContain('午前12:05')
+  expect(hubClock(new Date(2026, 11, 7, 12, 5), { ...h, hour12: true, dayFirst: true })).toContain('07/12　午後0:05')
+  expect(hubClock(new Date(2026, 11, 7, 0, 5), { ...h, hour12: true })).toContain('午前0:05')
 })
 it.each(['plain', 'text', 'cards'] as const)('keeps %s controls within the lens', (style) => {
   const boxes = hubLayout(style).boxes
@@ -24,4 +24,26 @@ it.each(['plain', 'text', 'cards'] as const)('keeps %s controls within the lens'
     expect(b.x + b.w).toBeLessThanOrEqual(576)
     expect(b.y + b.h).toBeLessThanOrEqual(288)
   }
+})
+
+it('omits default tool IDs but persists custom selections', async () => {
+  let raw = ''
+  const store = {
+    get: async () => raw,
+    set: async (_: string, value: string) => {
+      raw = value
+      return true
+    },
+  }
+  const settings = parseSettings('')
+  await saveSettings(store, settings)
+  expect(JSON.parse(raw).hub.tools).toBeUndefined()
+  expect(parseSettings(raw).hub).toEqual(settings.hub)
+  settings.hub.tools = ['tasks']
+  await saveSettings(store, settings)
+  expect(parseSettings(raw).hub.tools).toEqual(['tasks'])
+})
+it('sets a visible border on each card', () => {
+  const cards = pagePayload(hubLayout('cards'), {}).textObject.filter((b) => b.borderWidth)
+  expect(cards.map((b) => b.borderColor)).toEqual([2, 2, 4])
 })

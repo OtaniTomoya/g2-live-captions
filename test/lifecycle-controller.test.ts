@@ -5666,6 +5666,79 @@ describe('idle tools', () => {
   const back = OsEventTypeList.DOUBLE_CLICK_EVENT
   const next = OsEventTypeList.SCROLL_BOTTOM_EVENT
   const prev = OsEventTypeList.SCROLL_TOP_EVENT
+
+  it('wakes tools safely after an accepted exit prompt without a foreground callback', async () => {
+    const a = make({ tools: ['captions', 'tasks'] })
+    await advance(100)
+    vi.spyOn(a.fb.bridge, 'shutDownPageContainer').mockResolvedValueOnce(true)
+    a.fb.gesture(back)
+    await advance(100)
+    expect(main(a)).toBe('')
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(main(a)).toContain('● 字幕のみ')
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(a.live()).toBeNull()
+    clock.mockReturnValue(800)
+    a.fb.gesture(next)
+    await advance(100)
+    clock.mockRestore()
+    expect(main(a)).toContain('● やること')
+  })
+  it('stops idle clock writes in the background and resumes with fresh task state', async () => {
+    const a = make({ tools: ['tasks'] })
+    await advance(100)
+    a.fb.sys(OsEventTypeList.FOREGROUND_EXIT_EVENT)
+    await advance(100)
+    const n = a.fb.texts.length
+    await advance(61000)
+    expect(a.fb.texts).toHaveLength(n)
+    vi.spyOn(a.db.tasks, 'toArray').mockRejectedValueOnce(new Error('private'))
+    a.fb.sys(OsEventTypeList.FOREGROUND_ENTER_EVENT)
+    await advance(200)
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(main(a)).toContain('再試行')
+    expect(a.fb.audio).toHaveLength(0)
+  })
+  it('releases the idle task subscription on dispose', async () => {
+    const a = make()
+    await advance(100)
+    const read = vi.spyOn(a.db.tasks, 'toArray')
+    await done(a.c.dispose())
+    await done(a.db.tasks.clear())
+    await advance(61000)
+    expect(read).not.toHaveBeenCalled()
+  })
+  it('returns from saved reading to the tools after leaving task detail', async () => {
+    const a = make({ tools: ['tasks'] })
+    await done(
+      a.db.tasks.put({
+        id: 't',
+        title: '確認する',
+        category: '仕事',
+        status: 'open',
+        revision: 0,
+        urgent: false,
+        createdAt: 1,
+        due: null,
+      }),
+    )
+    await advance(100)
+    a.fb.gesture(tap)
+    await advance(100)
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(main(a)).toContain('確認する')
+    a.fb.gesture(OsEventTypeList.LONG_PRESS_EVENT)
+    await advance(100)
+    expect(a.c.getState().reading).toBe(true)
+    a.c.closeReader()
+    await advance(100)
+    expect(main(a)).toContain('● やること')
+  })
   it('wraps, rejects stale taps, opens the picker and starts captions directly', async () => {
     const a = make()
     await advance(100)

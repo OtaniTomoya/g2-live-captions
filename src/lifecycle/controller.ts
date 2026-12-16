@@ -345,6 +345,8 @@ export class LifecycleController implements AppController {
   private readonly engine: CueEngine
   private readonly hub: IdleHub
   private hubSuspended = false
+  private hubBackground = false
+  private exitPrompt = false
   private suspension = 0
   private away = false
   private reader: LensReader | null = null
@@ -384,9 +386,24 @@ export class LifecycleController implements AppController {
       show: (f) => {
         // End detaches the run before engine and audio callbacks finish.
         if (this.disposed || this.reader || (this.finalizing && !this.run && f.layout.screen !== 'start')) return
-        if (!this.run && !this.hubSuspended && !this.away && !this.idleCloseError && !this.check && !this.startHolds)
+        if (
+          !this.run &&
+          !this.hubSuspended &&
+          !this.hubBackground &&
+          !this.away &&
+          !this.idleCloseError &&
+          !this.check &&
+          !this.startHolds
+        )
           return this.renderer.show(this.hub.frame(f, this.d.getSettings().hub))
         if (this.hub.active) this.hub.leave()
+        if (
+          !this.run &&
+          f.layout.screen === 'start' &&
+          (this.hubSuspended || this.hubBackground) &&
+          this.d.getSettings().hub.style !== 'modes'
+        )
+          return this.renderer.show({ ...f, text: { ...f.text, main: '' } })
         if (!this.run?.lensOff) return this.renderer.show(f)
         const mic = this.audio.current.kind
         const problem =
@@ -920,6 +937,7 @@ export class LifecycleController implements AppController {
   private queue = Promise.resolve()
 
   suspendProcessing() {
+    this.exitPrompt = false
     this.suspension++
     this.hubSuspended = true
     if (this.hub.active) {
@@ -932,7 +950,9 @@ export class LifecycleController implements AppController {
   }
 
   resumeProcessing() {
-    if (this.hubSuspended && !this.disposed) {
+    if ((this.hubSuspended || this.hubBackground) && !this.disposed) {
+      this.hubBackground = false
+      this.exitPrompt = false
       this.hubSuspended = false
       this.lens.render()
     }
@@ -2033,6 +2053,9 @@ export class LifecycleController implements AppController {
         // A running 動作チェック has no session run, so suspend() alone would leave its probe open.
         await this.stopSelfCheck()
         await this.suspend()
+      } else if (input.event === 'foregroundExit') {
+        this.hubBackground = true
+        this.hub.leave()
       } else if (input.event === 'foregroundEnter') {
         this.resumeProcessing()
         await this.recover()
@@ -2053,7 +2076,16 @@ export class LifecycleController implements AppController {
       return
     }
     if (screen.kind === 'start') {
-      if (this.hubSuspended && this.d.getSettings().hub.style !== 'modes') return
+      if (this.d.getSettings().hub.style !== 'modes') {
+        if (this.hubSuspended && !this.exitPrompt) return
+        // A dismissed OS confirmation can return control without a foreground event.
+        if (this.exitPrompt || this.hubBackground) {
+          this.hubSuspended = this.exitPrompt = this.hubBackground = false
+          this.ignoreTapUntil = performance.now() + 700
+          this.lens.render()
+          return
+        }
+      }
       const failedBack =
         this.hub.active && !list && input.gesture.kind === 'doubleClick' && this.renderer.hasFailedWrites
       if (this.ignoreTapUntil) {
@@ -2156,6 +2188,7 @@ export class LifecycleController implements AppController {
             await this.stopSelfCheck()
             await this.finalize('exit')
             if (!(await this.d.bridge.shutDownPageContainer(1))) throw new Error()
+            if (!this.disposed && this.hubSuspended && suspension === this.suspension) this.exitPrompt = true
           } catch (err) {
             if (!this.disposed && suspension === this.suspension) this.resumeProcessing()
             throw err

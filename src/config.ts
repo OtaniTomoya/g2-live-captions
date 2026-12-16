@@ -564,7 +564,9 @@ export async function saveSettings(store: KeyValueStore, s: Settings): Promise<v
     !same(parsed.sttProviders, norm(s.sttProviders, SttRecordSchema))
   )
     throw new Error('settings rejected: provider records invalid')
-  const ok = await store.set(SETTINGS_STORAGE_KEY, JSON.stringify(parsed))
+  // Leave the default order open to tools introduced in a future release.
+  const hub = same(parsed.hub.tools, hubTools) ? { ...parsed.hub, tools: undefined } : parsed.hub
+  const ok = await store.set(SETTINGS_STORAGE_KEY, JSON.stringify({ ...parsed, hub }))
   if (!ok) throw new Error('設定を保存できませんでした。アプリを開き直してください。')
 }
 

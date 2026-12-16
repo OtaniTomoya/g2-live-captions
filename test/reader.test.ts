@@ -8,6 +8,7 @@ import { session } from './helpers/lifecycle'
 
 describe('saved reading pages', () => {
   it.each([
+    ...[999, 1000, 1001, 1999, 2000].map((n) => '😀'.repeat(Math.floor((n - 1) / 2)) + '末'.repeat(n % 2 ? 1 : 2)),
     '!'.repeat(2000),
     '字'.repeat(2000),
     '😀'.repeat(1000),

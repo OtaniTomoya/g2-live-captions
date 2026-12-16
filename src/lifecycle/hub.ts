@@ -15,18 +15,22 @@ export function visibleTools(h: Options, translate: boolean): HubTool[] {
   const tools = h.tools.filter((t) => translate || t !== 'translate')
   return tools.length ? tools : ['record']
 }
+const clockFormat = (hourCycle: 'h11' | 'h23') =>
+  new Intl.DateTimeFormat('ja-JP', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: hourCycle === 'h11' ? 'numeric' : '2-digit',
+    minute: '2-digit',
+    hourCycle,
+  })
+const shortClock = clockFormat('h11')
+const fullClock = clockFormat('h23')
 export function hubClock(date: Date, h: Options) {
-  const pad = (n: number) => String(n).padStart(2, '0')
-  const parts = [pad(date.getMonth() + 1), pad(date.getDate())]
-  if (h.dayFirst) parts.reverse()
-  const hour = date.getHours()
-  return (
-    parts.join('/') +
-    '　' +
-    (h.hour12 ? (hour < 12 ? '午前' : '午後') + (hour % 12 || 12) : pad(hour)) +
-    ':' +
-    pad(date.getMinutes())
+  const p = Object.fromEntries(
+    (h.hour12 ? shortClock : fullClock).formatToParts(date).map(({ type, value }) => [type, value]),
   )
+  const day = h.dayFirst ? [p.day, p.month] : [p.month, p.day]
+  return day.join('/') + '　' + (p.dayPeriod ?? '') + p.hour + ':' + p.minute
 }
 const taskLayout = hubTaskLayout()
 const width = roleInnerWidth(taskLayout, 'main')
