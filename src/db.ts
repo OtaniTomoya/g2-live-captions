@@ -55,6 +55,7 @@ export interface SessionRow {
   readonly hideAutoTitle?: boolean
   readonly postCalls?: number
   readonly post?: PostJob | undefined
+  readonly peopleLinks?: Readonly<Record<string, string>>
   readonly participants?: readonly Participant[]
   readonly transcriptRevision?: number
   readonly id: string
@@ -837,6 +838,9 @@ export async function saveTranscript(
       const attributionChanged = JSON.stringify(session.participants ?? []) !== JSON.stringify(names.data) || reassigned
       await db.sessions.update(id, {
         participants: names.data,
+        ...(session.peopleLinks && {
+          peopleLinks: Object.fromEntries(Object.entries(session.peopleLinks).filter(([id]) => ids.has(id))),
+        }),
         transcriptRevision: revision + 1,
         post: undefined,
         ...(session.post?.spent && { postCalls: session.post.spent }),
