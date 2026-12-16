@@ -1,5 +1,5 @@
 import { BlobReader, type FileEntry, Uint8ArrayWriter, ZipReader } from '@zip.js/zip.js/index-native.js'
-import sax, { type QualifiedTag } from 'sax'
+import sax, { type QualifiedAttribute, type QualifiedTag } from 'sax'
 import { fileLimit, textProblem } from './file-text'
 
 const types = 'http://schemas.openxmlformats.org/package/2006/content-types'
@@ -19,7 +19,7 @@ function attr(t: QualifiedTag, key: string) {
 function parse(
   xml: string,
   root: string,
-  open: (name: string, t: QualifiedTag, parent: string) => void,
+  open: (name: string, t: QualifiedTag, parent: string, grandparent: string) => void,
   close?: (name: string) => void,
   text?: (s: string) => void,
 ) {
@@ -28,11 +28,19 @@ function parse(
   const stack: string[] = []
   let count = 0
   p.onerror = p.ondoctype = p.onsgmldeclaration = invalid
+  const attrs = new Set<string>()
+  p.onopentagstart = () => attrs.clear()
+  p.onattribute = (a) => {
+    const { uri, local } = a as QualifiedAttribute
+    const key = JSON.stringify([uri, local])
+    if (attrs.has(key) || attrs.size >= 256) invalid()
+    attrs.add(key)
+  }
   p.onopentag = (t) => {
     if (!('uri' in t) || stack.length >= 128 || ++count > 250000) invalid()
     const name = (root === 'Types' ? t.uri === types : word.has(t.uri)) ? t.local : ''
     if (!stack.length && (count !== 1 || name !== root)) invalid()
-    open(name, t, stack.at(-1) ?? '')
+    open(name, t, stack.at(-1) ?? '', stack.at(-2) ?? '')
     stack.push(name)
   }
   p.onclosetag = () => {
@@ -76,13 +84,17 @@ function visibility(xml?: string) {
     )
   return (id: string, type: string) => {
     let key = id || defaults.get(type)
+    let hidden = false
     for (let i = 0; key; i++) {
       if (i >= 64) invalid()
       const value = styles.get(key)
-      if (value?.hidden) return true
-      key = value?.base
+      // §24 exports use this implicit Word character base for hyperlinks.
+      if (!value && key === 'DefaultParagraphFont') break
+      if (!value) invalid()
+      if (value.hidden) hidden = !hidden
+      key = value.base
     }
-    return false
+    return hidden
   }
 }
 
@@ -96,8 +108,9 @@ function bodyText(xml: string, hidden: ReturnType<typeof visibility>) {
     run = false,
     reading = false
   let paragraphStyle = '',
-    runStyle = '',
-    vanish = false
+    runStyle = ''
+  let vanish: boolean | undefined
+  const fields: boolean[] = []
   function add(s: string) {
     length += s.length
     if (length > fileLimit + 1) invalid()
@@ -106,7 +119,7 @@ function bodyText(xml: string, hidden: ReturnType<typeof visibility>) {
   parse(
     xml,
     'document',
-    (n, t, parent) => {
+    (n, t, parent, grandparent) => {
       if (skip) {
         skip++
         return
@@ -116,6 +129,14 @@ function bodyText(xml: string, hidden: ReturnType<typeof visibility>) {
         body = seen = true
       }
       if (!body) return
+      // Revision metadata on the container precedes the actual cells or text.
+      if (
+        (n === 'del' && parent === 'trPr' && grandparent === 'tr') ||
+        (n === 'cellDel' && parent === 'tcPr' && grandparent === 'tc')
+      ) {
+        skip = 3
+        return
+      }
       if (
         !n ||
         [
@@ -145,12 +166,23 @@ function bodyText(xml: string, hidden: ReturnType<typeof visibility>) {
         if (run) invalid()
         run = true
         runStyle = ''
-        vanish = false
+        vanish = undefined
       }
       if (!run) return
       if (n === 'rStyle' && parent === 'rPr') runStyle = attr(t, 'val')
-      if (n === 'vanish' && parent === 'rPr' && hides(t)) vanish = true
-      if (parent !== 'r' || vanish || hidden(paragraphStyle, 'paragraph') || hidden(runStyle, 'character')) return
+      if (n === 'vanish' && parent === 'rPr') vanish = hides(t)
+      if (parent !== 'r') return
+      if (n === 'fldChar') {
+        const kind = attr(t, 'fldCharType')
+        if (kind === 'begin' && fields.length < 64) fields.push(false)
+        else if (kind === 'separate' && fields.at(-1) === false) fields[fields.length - 1] = true
+        else if (kind === 'end' && fields.length) fields.pop()
+        else invalid()
+        return
+      }
+      if (fields.includes(false)) return
+      const inherited = hidden(paragraphStyle, 'paragraph') !== hidden(runStyle, 'character')
+      if (vanish ?? inherited) return
       if (n === 't') reading = true
       if (n === 'br' || n === 'cr') add('\n')
       if (n === 'tab') add('\t')
@@ -167,7 +199,7 @@ function bodyText(xml: string, hidden: ReturnType<typeof visibility>) {
       if (n === 'r') run = false
       if (n === 'p') {
         paragraph = false
-        add('\n')
+        if (!fields.includes(false)) add('\n')
       }
       if (n === 'tc' || n === 'tr') {
         const last = chunks.at(-1)
@@ -183,7 +215,7 @@ function bodyText(xml: string, hidden: ReturnType<typeof visibility>) {
     },
   )
   const result = chunks.join('').replace(/\n$/, '')
-  if (!seen || textProblem(result)) invalid()
+  if (fields.length || !seen || textProblem(result)) invalid()
   return result
 }
 
@@ -210,9 +242,20 @@ export async function wordText(blob: Blob) {
       const bytes = await f.getData(new Uint8ArrayWriter())
       return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
     }
-    let found = false
+    let found = false,
+      stylesDeclared = false
     parse(await read('[content_types].xml', fileLimit / 2), 'Types', (name, t, parent) => {
       const kind = attr(t, 'ContentType')
+      if (/wordprocessingml[.]styles[+]xml/i.test(kind)) {
+        if (
+          stylesDeclared ||
+          name !== 'Override' ||
+          parent !== 'Types' ||
+          attr(t, 'PartName').toLowerCase() !== '/word/styles.xml'
+        )
+          invalid()
+        stylesDeclared = true
+      }
       if (/macroenabled|vbaproject/i.test(kind)) invalid()
       if (name === 'Override' && parent === 'Types' && attr(t, 'PartName').toLowerCase() === '/word/document.xml') {
         if (found || kind !== 'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml')
@@ -220,7 +263,7 @@ export async function wordText(blob: Blob) {
         found = true
       }
     })
-    if (!found) invalid()
+    if (!found || stylesDeclared !== files.has('word/styles.xml')) invalid()
     const hidden = visibility(files.has('word/styles.xml') ? await read('word/styles.xml', 2 * fileLimit) : undefined)
     return bodyText(await read('word/document.xml', 8 * fileLimit), hidden)
   } finally {

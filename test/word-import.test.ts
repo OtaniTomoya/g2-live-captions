@@ -7,13 +7,14 @@ const types =
   '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'
 const run = (text: string) => '<w:r><w:t>' + text + '</w:t></w:r>'
 const para = (text: string) => '<w:p>' + run(text) + '</w:p>'
-function fixture(content: string, meta = types, prolog = '') {
+function fixture(content: string, meta = types, prolog = '', extra: Record<string, Uint8Array> = {}) {
   return new Blob([
     zipSync({
       '[Content_Types].xml': strToU8(meta),
       'word/document.xml': strToU8(
         prolog + '<w:document xmlns:w="' + ns + '"><w:body>' + content + '</w:body></w:document>',
       ),
+      ...extra,
       'word/comments.xml': strToU8(para('コメント')),
     }).slice().buffer,
   ])
@@ -99,4 +100,65 @@ it.each(['crc', 'short', 'large'])('rejects a changed ZIP declaration %s', async
   b.setUint32(kind === 'crc' ? 16 : 22, value, true)
   b.setUint32(cd + (kind === 'crc' ? 16 : 24), value, true)
   await expect(wordText(new Blob([data.slice().buffer]))).rejects.toThrow()
+})
+it('omits tracked deletions of entire table rows and cells even when they contain ordinary text runs', async () => {
+  const row = (metadata: string, text: string) => '<w:tr>' + metadata + '<w:tc>' + para(text) + '</w:tc></w:tr>'
+  const table =
+    '<w:tbl>' +
+    row('<w:trPr><w:del w:id="1"/></w:trPr>', '取り消した行') +
+    row('', '残す行') +
+    '<w:tr><w:tc><w:tcPr><w:cellDel w:id="2"/></w:tcPr>' +
+    para('取り消したセル') +
+    '</w:tc><w:tc>' +
+    para('残すセル') +
+    '</w:tc></w:tr></w:tbl>'
+  expect(await wordText(fixture(table))).toBe('残す行\n残すセル')
+})
+const stylesMeta = (path: string) =>
+  types.replace(
+    '</Types>',
+    `<Override PartName="/word/${path}" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>`,
+  )
+const stylesXml = strToU8(
+  `<w:styles xmlns:w="${ns}"><w:style w:type="character" w:styleId="A"><w:rPr><w:vanish/></w:rPr></w:style><w:style w:type="character" w:styleId="B"><w:basedOn w:val="A"/><w:rPr><w:vanish/></w:rPr></w:style></w:styles>`,
+)
+const styled = (key: string, more = '') =>
+  `<w:r><w:rPr><w:rStyle w:val="${key}"/>${more}</w:rPr><w:t>${key}</w:t></w:r>`
+it('honors direct visibility and inherited toggles', async () => {
+  const doc = '<w:p>' + run('冒頭') + styled('A') + styled('A', '<w:vanish w:val="0"/>') + styled('B') + '</w:p>'
+  expect(await wordText(fixture(doc, stylesMeta('styles.xml'), '', { 'word/styles.xml': stylesXml }))).toBe('冒頭AB')
+})
+it.each(['missing', 'alternate', 'unresolved', 'duplicate'])('rejects ambiguous visibility %s', async (why) => {
+  const path = why === 'alternate' ? 'styles2.xml' : 'styles.xml'
+  const note =
+    why === 'duplicate'
+      ? '<w:r><w:rPr><w:vanish w:val="1" w:val="0"/></w:rPr><w:t>隠す</w:t></w:r>'
+      : styled(why === 'unresolved' ? 'C' : 'A')
+  await expect(
+    wordText(
+      fixture(
+        '<w:p>' + run('例') + note + '</w:p>',
+        stylesMeta(path),
+        '',
+        why === 'missing' ? {} : { ['word/' + path]: stylesXml },
+      ),
+    ),
+  ).rejects.toThrow()
+})
+it('does not expose nested field values in an outer instruction spanning paragraphs', async () => {
+  const field = (k: string) => `<w:r><w:fldChar w:fldCharType="${k}"/></w:r>`
+  const body =
+    '<w:p>' +
+    field('begin') +
+    field('begin') +
+    field('separate') +
+    run('内部値') +
+    field('end') +
+    '</w:p><w:p>' +
+    field('separate') +
+    run('結果') +
+    field('end') +
+    '</w:p>'
+  expect(await wordText(fixture(body))).toBe('結果')
+  await expect(wordText(fixture(para('冒頭') + '<w:p>' + field('begin') + run('内部値') + '</w:p>'))).rejects.toThrow()
 })
