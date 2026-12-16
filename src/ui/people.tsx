@@ -1,5 +1,5 @@
 import { liveQuery } from 'dexie'
-import { useLayoutEffect, useState } from 'preact/hooks'
+import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { changePerson, type Member, personDetails, readDirectory } from '../people'
 import { reconcile } from '../retention'
 import { evValue, Hint, Page, WarnCard } from './common'
@@ -54,8 +54,6 @@ function usePeople<T>(load: () => Promise<T>, limits?: ReadonlyMap<string, numbe
             next: (v) => {
               if (current()) {
                 if (v) {
-                  lifetime.abort()
-                  lifetime = new AbortController()
                   set({ ...v, signal: lifetime.signal })
                 } else fail()
               }
@@ -224,27 +222,43 @@ function PersonPage({ anchor, open }: { anchor: Member } & Open) {
   const { value: v, notice, signal } = usePeople(() => personDetails(store.db, anchor, limits), limits)
   const [editing, edit] = useState(false)
   const { busy, run } = useWrite('人物の変更を保存できませんでした。')
+  const pending = useRef<((latest: Details | null | undefined) => void) | null>(null)
+  useLayoutEffect(() => {
+    pending.current?.(v)
+  }, [v])
   function change(m: Member, join: boolean, event: Event) {
     if (!v || !signal || signal.aborted) return
     void run(
       event,
       async (active) => {
         const first = v.group[0]!
-        if (
-          !(await overlays.confirm({
-            signal,
-            header: join ? '同じ人物としてまとめますか' : 'この会話の参加者を分けますか',
-            message:
-              (join ? label(first) + '　' + source(first) + ' と ' : '') +
-              label(m) +
-              '　' +
-              source(m) +
-              '。会話の内容や参加者名は変わりません。',
-            confirm: join ? 'まとめる' : '分ける',
-          }))
-        )
-          return null
-        if (signal.aborted || !active()) return 'expired'
+        const stale = new AbortController()
+        pending.current = (latest) => {
+          if (
+            JSON.stringify(latest?.group) !== JSON.stringify(v.group) ||
+            (join && !latest?.candidates.some((candidate) => JSON.stringify(m) === JSON.stringify(candidate)))
+          )
+            stale.abort()
+        }
+        try {
+          if (
+            !(await overlays.confirm({
+              signal: AbortSignal.any([signal, stale.signal]),
+              header: join ? '同じ人物としてまとめますか' : 'この会話の参加者を分けますか',
+              message:
+                (join ? label(first) + '　' + source(first) + ' と ' : '') +
+                label(m) +
+                '　' +
+                source(m) +
+                '。会話の内容や参加者名は変わりません。',
+              confirm: join ? 'まとめる' : '分ける',
+            }))
+          )
+            return null
+          if (signal.aborted || stale.signal.aborted || !active()) return 'expired'
+        } finally {
+          pending.current = null
+        }
         return (await changePerson(store.db, v.group, m, join, () => !signal.aborted && active())) ? 'saved' : 'changed'
       },
       () => edit(false),

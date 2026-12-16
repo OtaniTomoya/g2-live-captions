@@ -297,8 +297,27 @@ it('withdraws a confirmation if a source disappears while it is shown', async ()
   vi.spyOn(h.overlays, 'confirm').mockImplementationOnce(async (options) => {
     signal = options.signal
     await deleteSession(db, 'a')
+    await settle(20)
     return false
   })
   await click($('[data-testid=person-row]'))
   await vi.waitFor(() => expect(signal?.aborted).toBe(true))
+})
+it('keeps confirmation valid across unrelated session updates', async () => {
+  const { db, h } = await fixture()
+  await db.sessions.add({ ...session('unrelated'), endedAt: 1000, startedAt: 900 })
+  h.env.nav.selectTab('sessions')
+  await settle()
+  await click($('[data-testid=people-open]'))
+  await vi.waitFor(() => expect(top().querySelectorAll('[data-testid=person-row]')).toHaveLength(3))
+  await click($('[data-testid=person-row]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('次回'))
+  await click($('[data-testid=person-edit]'))
+  vi.spyOn(h.overlays, 'confirm').mockImplementationOnce(async (options) => {
+    await db.sessions.update('unrelated', { title: '別の会議' })
+    await settle(15)
+    return !options.signal?.aborted
+  })
+  await click($('[data-testid=person-row]'))
+  await vi.waitFor(async () => expect(await readDirectory(db)).toHaveLength(2))
 })
