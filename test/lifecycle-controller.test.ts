@@ -10920,7 +10920,8 @@ it('§94 a click meant for the expired hint cannot dismiss the queued summary', 
   generation = 'second'
   a.fb.gesture(OsEventTypeList.CLICK_EVENT)
   await settle()
-  const body = a.fb.texts.findLast((t) => t.content.includes('手動の要約'))
+  const newest = a.fb.texts.slice().reverse()
+  const body = newest.find((t) => t.content.includes('手動の要約'))
   expect(body).toBeDefined()
-  expect(a.fb.texts.findLast((t) => t.id === body?.id)?.content).toContain('手動の要約')
+  expect(newest.find((t) => t.id === body?.id)?.content).toContain('手動の要約')
 })
