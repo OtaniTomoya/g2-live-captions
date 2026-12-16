@@ -202,12 +202,38 @@ export function DisplayPage() {
   const { live, selfCheck, aiLocked } = useController()
   const locked = !!aiLocked || !!live || !!(selfCheck && !selfCheck.done)
   const ai = live?.ai ?? settings.display
+  const [savingLens, setSavingLens] = useState(false)
   const [savingStrip, setSavingStrip] = useState(false)
   const save = useAutoSave()
   const d = settings.display
   const setD = (patch: Partial<Settings['display']>) => save((s) => ({ ...s, display: { ...s.display, ...patch } }))
   return (
     <Page title="グラス表示" back={true}>
+      <ion-list inset={true}>
+        <ion-item>
+          <ion-toggle
+            data-field="lensOff"
+            checked={settings.lensOff}
+            disabled={savingLens}
+            onionChange={async (e: Event) => {
+              const toggle = e.target as HTMLIonToggleElement
+              const lensOff = evChecked(e)
+              setSavingLens(true)
+              try {
+                await env.store.update((s) => ({ ...s, lensOff }))
+              } catch (err) {
+                toggle.checked = env.store.get().settings.lensOff
+                env.overlays.toast(errorText(err, env), 'danger')
+              } finally {
+                setSavingLens(false)
+              }
+            }}
+          >
+            スマホから開始時にグラス表示をオフ
+          </ion-toggle>
+        </ion-item>
+      </ion-list>
+      <Hint>字幕のみを含め、スマホのマイクを使います。グラスから開始する場合と翻訳には影響しません。</Hint>
       <ion-list inset={true}>
         <ion-list-header>
           <ion-label>通常の会話</ion-label>

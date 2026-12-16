@@ -49,7 +49,7 @@ import {
 } from '../db'
 import { type DraftState, type MakeDraft, makeDraft, recentSpeech } from '../followup'
 import { type LensInput, toLensInput } from '../glasses/input'
-import { containerRef } from '../glasses/layout'
+import { containerRef, recorderLayout } from '../glasses/layout'
 import { GlassesRenderer, type LensBridge } from '../glasses/renderer'
 import { actionsMenu, type Effect } from '../glasses/screen'
 import { READER } from '../glasses/strings'
@@ -233,6 +233,7 @@ interface Run {
   readonly transcript: TranscriptStore
   phase: LivePhase
   mic: MicSource
+  lensOff: boolean
   ai: ConversationAI
   cueState: CueState
   cuePausedUntil: number | null
@@ -368,7 +369,19 @@ export class LifecycleController implements AppController {
     })
     this.lens = new LensDriver({
       show: (f) => {
-        if (!this.reader) this.renderer.show(f)
+        // End detaches the run before engine and audio callbacks finish.
+        if (this.disposed || this.reader || (this.finalizing && !this.run && f.layout.screen !== 'start')) return
+        if (!this.run?.lensOff) return this.renderer.show(f)
+        const mic = this.audio.current.kind
+        const problem =
+          mic === 'closeError' ||
+          (this.run.phase === 'live' &&
+            (mic === 'noAudio' ||
+              mic === 'error' ||
+              this.sttBlocked ||
+              this.sttKind === 'gaveUp' ||
+              this.sttKind === 'error'))
+        this.renderer.show({ layout: recorderLayout, text: { main: problem ? '▲ スマホで確認' : '' }, images: {} })
       },
       display: () => this.d.getSettings().display,
       onEffect: (e) => void this.onEffect(e),
@@ -567,7 +580,8 @@ export class LifecycleController implements AppController {
       sessionContext: st.prepNote,
       startedAt: row.startedAt,
       persisted: true,
-      mic: this.d.getSettings().mic,
+      lensOff: st.lensOff === true,
+      mic: st.lensOff ? 'phone' : this.d.getSettings().mic,
       phase: st.recordingDesired ? 'interrupted' : 'paused',
       ai: !st.ai && !ai.showSupport && st.cueState === 'off' ? { ...ai, showMinutes: false } : ai,
       cueState: st.cueState,
@@ -722,6 +736,7 @@ export class LifecycleController implements AppController {
       mode: run.mode,
       startedAt: run.startedAt,
       phase: run.phase,
+      lensOff: run.lensOff,
       mic: this.audio.unclosedSource ?? run.mic,
       ai: run.ai,
       cueState: run.cueState,
@@ -813,6 +828,7 @@ export class LifecycleController implements AppController {
     startedAt: number
     persisted: boolean
     mic: MicSource
+    lensOff: boolean
     phase: LivePhase
     ai: ConversationAI
     cueState: CueState
@@ -1000,6 +1016,7 @@ export class LifecycleController implements AppController {
       mode = this.checkStart(signal, opts.modeId)
     }
     const settings = this.d.getSettings()
+    const lensOff = from === 'phone' && (opts.lensOff ?? settings.lensOff)
     const mic = opts.saveSelection ? settings.mic : selected
     const gen = ++this.runGen
     const now = this.now()
@@ -1009,7 +1026,8 @@ export class LifecycleController implements AppController {
       sessionContext: isCaptionsOnly(mode) ? '' : (this.d.sessionContext?.(mode) ?? ''),
       startedAt: now,
       persisted: !settings.privateMode && persists(mode),
-      mic: from === 'glasses' ? 'glasses' : mic,
+      lensOff,
+      mic: lensOff ? 'phone' : from === 'glasses' ? 'glasses' : mic,
       phase: 'starting',
       ai: conversationAI(settings.display),
       cueState: settings.display.quietCues ? 'quiet' : 'on',
@@ -1193,7 +1211,7 @@ export class LifecycleController implements AppController {
     this.awaitingPage = true
     if (run.interruptedAt !== null) this.markGap(run, run.interruptedAt, this.now())
     run.draftAfter = run.transcript.lastId
-    if (run.restored) run.mic = from === 'glasses' ? 'glasses' : this.d.getSettings().mic
+    if (run.restored && !run.lensOff) run.mic = from === 'glasses' ? 'glasses' : this.d.getSettings().mic
     run.interruptedAt = null
     run.recordingDesired = true
     run.phase = 'starting'
@@ -1491,10 +1509,30 @@ export class LifecycleController implements AppController {
     this.changed()
   }
 
+  /** Leaving the lens is a per-session choice, independent of the saved mic. */
+  async setLensOff(off: boolean): Promise<void> {
+    const run = this.run
+    if (!run || run.lensOff === off || run.phase === 'starting') return
+    if (off) {
+      if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)
+      if (run.phase !== 'live') return
+      const gen = this.runGen
+      await this.setMic('phone')
+      if (this.run !== run || this.runGen !== gen || run.phase !== 'live') return
+      const mic = this.audio.current
+      if (run.mic !== 'phone' || mic.kind !== 'on' || mic.source !== 'phone' || this.d.savingMic?.())
+        throw new Error('グラス表示はオンのままです。スマホのマイクを確認してください。')
+    }
+    run.lensOff = off
+    this.changed()
+    await this.flush(run, true)
+  }
+
   /** Mid-session mic switch: audio only, STT stream kept (SPEC §10). */
   async setMic(source: MicSource): Promise<void> {
     const run = this.run
     if (!run) return
+    if (run.lensOff && source === 'glasses') throw new Error('会話画面でグラス表示をオンにしてください。')
     const gen = this.runGen
     const inflight = this.micSwitch?.gen === gen ? this.micSwitch : null
     // Same target (settings save + explicit UI call): join, never restart capture.
@@ -1876,7 +1914,7 @@ export class LifecycleController implements AppController {
     if (s === this.lastSettings) return this.changed()
     this.lastSettings = s
     this.lens.setFlags({ hintPending: s.display.showSupport && !s.lensHintSeen })
-    const micChanged = s.mic !== this.settingsMic
+    const micChanged = !this.run?.lensOff && s.mic !== this.settingsMic
     if (micChanged) this.micRevision++
     this.settingsMic = s.mic
     const run = this.run
@@ -1963,7 +2001,7 @@ export class LifecycleController implements AppController {
       }
       return
     }
-    if (input.kind !== 'gesture') return
+    if (input.kind !== 'gesture' || this.run?.lensOff) return
     const screen = this.lens.screen
     if (this.reader) {
       if (
@@ -2627,6 +2665,7 @@ function stateOf(run: Run): SessionState {
     cuePausedUntil: run.cuePausedUntil,
     summary: run.summary,
     summarizedThrough: 0,
+    lensOff: run.lensOff,
     recordingDesired: run.recordingDesired,
     lastRecapAt: run.lastRecapAt,
     prepNote: run.sessionContext,

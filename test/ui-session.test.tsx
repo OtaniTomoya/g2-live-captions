@@ -3376,3 +3376,33 @@ it('rolls Today at the new local midnight after returning in another zone on the
     else process.env.TZ = original
   }
 })
+
+it('keeps the preferred mic when starting phone recording and restores the lens separately', async () => {
+  const h = await harness(configured({ mic: 'glasses' }))
+  await click($('[data-testid=home-start]'))
+  await ion($('[data-testid=start-modes]'), 'ionChange', { value: 'lecture' })
+  await ion($('[data-testid=start-lens-off]'), 'ionChange', { checked: true })
+  expect(top().textContent).toContain('スマホのマイクを使います')
+  await click($('[data-testid=start-go]'))
+  await settle()
+  expect(h.store.get().settings).toMatchObject({ mic: 'glasses', lensOff: false, activeModeId: 'lecture' })
+  expect(h.controller.getState().live).toMatchObject({ lensOff: true, mic: 'phone' })
+  await click($('[data-testid=live-lens-toggle]'))
+  expect(h.controller.getState().live).toMatchObject({ lensOff: false, mic: 'phone' })
+  await click($('[data-testid=live-lens-toggle]'))
+  await click($('[data-testid=minimize]'))
+  expect($('[data-testid=live-banner]').textContent).toContain('グラス表示オフ')
+})
+it('uses the recorder default for the shortcut and permits a visible Start override', async () => {
+  const h = await harness(configured({ lensOff: true, mic: 'glasses' }))
+  expect($('[data-testid=captions-shortcut]').textContent).toContain('スマホマイク')
+  await click($('[data-testid=captions-shortcut]'))
+  expect(h.controller.getState().live).toMatchObject({ lensOff: true, mic: 'phone' })
+  await h.controller.end()
+  await settle()
+  await click($('[data-testid=home-start]'))
+  await ion($('[data-testid=start-lens-off]'), 'ionChange', { checked: false })
+  await click($('[data-testid=start-go]'))
+  expect(h.controller.getState().live).toMatchObject({ lensOff: false, mic: 'glasses' })
+  expect(h.store.get().settings.lensOff).toBe(true)
+})

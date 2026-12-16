@@ -135,6 +135,7 @@ export type ScreenKind =
   | 'menu'
   | 'history'
   | 'reader'
+  | 'recorder'
   | 'prepNote'
   | 'minutes'
   | 'paused'
@@ -249,6 +250,8 @@ export function captionsLayout(captionWidth: Width): PageLayout {
     },
   ])
 }
+
+export const recorderLayout = page('recorder', [text('main', 0, BOTTOM_STATUS_Y, SCREEN.width, 1, true)])
 
 export function startLayout(): PageLayout {
   return page('start', [text('main', 0, 81, SCREEN.width, 3, true), bottomStatus()])

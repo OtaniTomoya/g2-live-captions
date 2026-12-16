@@ -152,7 +152,8 @@ export class FakeController implements AppController {
       mode,
       startedAt: Date.now(),
       phase: 'live',
-      mic: opts.mic,
+      lensOff: !!opts.lensOff,
+      mic: opts.lensOff ? 'phone' : opts.mic,
       ai: conversationAI(this.deps.getSettings().display),
       cueState: 'on',
       cuePausedUntil: null,
@@ -325,6 +326,10 @@ export class FakeController implements AppController {
       streaming: false,
     }
     this.patchLive({ cues: [...live.cues, cue], llmCalls: live.llmCalls + 1 })
+  }
+
+  async setLensOff(off: boolean): Promise<void> {
+    this.patchLive({ lensOff: off, ...(off ? { mic: 'phone' as const } : {}) })
   }
 
   async setMic(source: 'glasses' | 'phone'): Promise<void> {
