@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import type { AppDB } from './db'
-import { localDay } from './db'
+import { discardMeeting, localDay } from './db'
 
 const snapshot = z.strictObject({
   sessionId: z.string().min(1),
@@ -75,15 +75,4 @@ export async function restoreMeeting(
     } else await discardMeeting(db, row.sessionId)
   }
   return found
-}
-
-// Do not let a failed delete leave a readable snapshot. Use separate transactions so
-// a rolled-back cleanup cannot undo the redaction. A concurrent deletion always wins.
-export async function discardMeeting(db: AppDB, id: string) {
-  try {
-    await db.meetings.delete(id)
-  } catch {
-    await db.meetings.update(id, { text: '' }).catch(() => {})
-    await db.meetings.delete(id).catch(() => {})
-  }
 }

@@ -42,6 +42,7 @@ import {
   type CueState,
   checkpoint,
   createSession,
+  discardMeeting,
   finalizeSession,
   hasVisibleText,
   heartbeat,
@@ -71,7 +72,7 @@ import { type AskLive, type LiveAnswer, questionSpeech } from '../live-question'
 import { type LabelEdit, LiveSpeakers, labelCommand } from '../live-speakers'
 import { LLM_FAILURE_MESSAGE, reserveCheck, testLlmConnection } from '../llm/check'
 import { abortable, createLlmTransport, LlmError, type LlmTransport, llmDiagnostic } from '../llm/client'
-import { currentMeeting, discardMeeting, type Meeting, restoreMeeting, selectMeeting } from '../meeting'
+import { currentMeeting, type Meeting, restoreMeeting, selectMeeting } from '../meeting'
 import {
   BUILTIN_MODES,
   CAPTIONS_ONLY,
