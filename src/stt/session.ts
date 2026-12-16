@@ -26,6 +26,11 @@ export class SttSession {
     return this.captureStop
   }
 
+  flushStable() {
+    const f = this.engine?.takeFinal?.()
+    if (f) this.emit({ ...f, type: 'final' })
+  }
+
   async start(create: (emit: Emit) => SttEngine): Promise<SttEngine | undefined> {
     const gen = ++this.generation
     await this.disconnect(null)

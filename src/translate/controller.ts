@@ -430,6 +430,7 @@ export class TranslateController implements AppController {
   /** LONG_PRESS / phone: fresh STT connection (also leaves sttGaveUp). */
   async retryStt(): Promise<void> {
     if (!this.running || this.busy) return
+    this.speech.flushStable()
     if (this.speech.current) await this.speech.current.restart()
     else {
       const r = activeStt(this.d.getSettings())
@@ -482,6 +483,7 @@ export class TranslateController implements AppController {
   }
 
   private startStt(record: SttRecord): Promise<SttEngine | undefined> {
+    this.speech.flushStable()
     this.sttRecordKey = sttKey(record)
     this.sttKind = 'idle'
     const replacing = this.speech.current !== null

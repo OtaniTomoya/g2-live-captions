@@ -772,6 +772,29 @@ describe('TranslateController', () => {
     }
   })
 
+  it.each(['retry', 'model'])('retains confirmed speech across STT %s', async (action) => {
+    const s = configured()
+    const { c, setSettings, stt } = setup({ settings: s })
+    try {
+      await c.start()
+      Object.assign(stt(), {
+        takeFinal: vi
+          .fn()
+          .mockReturnValueOnce({
+            text: 'I disagree',
+            language: 'en',
+            speaker: 'other',
+            startMs: Date.now(),
+            endMs: Date.now(),
+          }),
+      })
+      if (action === 'retry') await c.retryStt()
+      else setSettings({ ...s, sttProviders: [{ ...s.sttProviders[0]!, model: 'different' }] })
+      expect(c.getTranslateState().pendingSource).toBe('I disagree')
+    } finally {
+      await c.dispose()
+    }
+  })
   it('keeps the new translation foremost when a prior target final arrives late', async () => {
     let now = 50_000
     const s = configured()

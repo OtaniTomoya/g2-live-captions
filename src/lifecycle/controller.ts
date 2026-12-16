@@ -1570,7 +1570,7 @@ export class LifecycleController implements AppController {
     this.web.reset(this.now())
     this.sttRecordKey = sttKey(record)
     this.sttKind = 'idle'
-    if (this.run) this.saveStableSpeech(this.run)
+    this.speech.flushStable()
     const replacing = this.speech.current !== null
     const opening = this.speech.start((emit) => this.sttFactory(record, emit))
     if (replacing && this.run) {
@@ -1586,7 +1586,7 @@ export class LifecycleController implements AppController {
     if (run?.phase !== 'live' || this.sttBlocked) return
     if (this.speech.current) {
       this.web.reset(this.now())
-      this.saveStableSpeech(run)
+      this.speech.flushStable()
       await this.speech.current.restart()
     } else {
       const r = activeStt(this.d.getSettings())
@@ -2765,6 +2765,8 @@ export class LifecycleController implements AppController {
           }
         }
         if (micOk) {
+          const stable = stt.takeFinal?.()
+          if (stable) sttCheck.feed({ ...stable, type: 'final' })
           const r = sttCheck.result(now)
           if (r?.ok) {
             set('stt', { state: 'ok', message: SELF_CHECK_TEXT.sttOk(r.text) })

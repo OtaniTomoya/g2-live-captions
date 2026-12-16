@@ -341,3 +341,14 @@ it('drains only confirmed local text once and cancels its timer', async () => {
   await vi.advanceTimersByTimeAsync(2000)
   expect(events.filter((x) => x.type === 'final')).toHaveLength(0)
 })
+
+it('keeps the next provisional phrase across an endpoint', async () => {
+  const e = engine()
+  await e.start()
+  const ws = sockets[0]!
+  await ws.open()
+  e.push(frame)
+  ws.message({ tokens: [token, { text: '<end>' }, { ...token, text: '次', is_final: false }] })
+  expect(events.at(-1)).toMatchObject({ type: 'partial', text: '次' })
+  await e.stop()
+})

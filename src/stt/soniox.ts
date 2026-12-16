@@ -180,6 +180,7 @@ class Tokens {
     const at = this.lastFinal
     this.lastFinal = undefined
     this.emit({ type: 'utteranceEnd', at })
+    if (this.provisional) this.preview()
   }
 }
 
