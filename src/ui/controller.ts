@@ -115,6 +115,7 @@ export interface LogLine {
 }
 
 export interface ControllerState {
+  readonly reading?: boolean
   readonly lastSavedId?: string | null
   readonly aiLocked?: boolean
   /** null = no session (idle). */
@@ -149,6 +150,8 @@ export interface AppController {
   /** Aborted on exit, including while the phone saves the mic choice before Start. */
   readonly startSignal?: AbortSignal
   readonly historySignal?: AbortSignal
+  openReader?(id: string): boolean
+  closeReader?(): void
   getState(): ControllerState
   /** Called after every state change; returns unsubscribe. */
   subscribe(fn: () => void): () => void

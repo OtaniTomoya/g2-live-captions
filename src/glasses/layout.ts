@@ -134,6 +134,7 @@ export type ScreenKind =
   | 'captions'
   | 'menu'
   | 'history'
+  | 'reader'
   | 'prepNote'
   | 'minutes'
   | 'paused'
@@ -270,7 +271,7 @@ export function endConfirmLayout(): PageLayout {
 }
 
 /** History, prep note and minutes: a paged text view + a dim footer line. */
-export function pagedLayout(screen: 'history' | 'prepNote' | 'minutes'): PageLayout {
+export function pagedLayout(screen: 'reader' | 'history' | 'prepNote' | 'minutes'): PageLayout {
   return page(screen, [
     text('main', 0, 0, SCREEN.width, PAGE_LINES, true),
     text('footer', 0, textHeight(PAGE_LINES), SCREEN.width, 1),

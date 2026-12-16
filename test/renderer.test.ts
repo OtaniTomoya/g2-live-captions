@@ -16,6 +16,7 @@ import {
   containerRef,
   endConfirmLayout,
   LIMITS,
+  pagedLayout,
   pausedLayout,
   sessionLayout,
   startLayout,
@@ -145,6 +146,22 @@ describe('GlassesRenderer', () => {
     expect(r.promptReady('paused')).toBe(false)
   })
 
+  it('blocks reader selection until the footer retry succeeds', async () => {
+    const f = fakeBridge({ textOk: [false, false, true] })
+    const r = new GlassesRenderer(f.bridge, { textIntervalMs: 0 })
+    const show = (footer: string) =>
+      r.show({ layout: pagedLayout('reader'), text: { main: '同名', footer }, images: {} })
+    show('1/2')
+    await vi.advanceTimersByTimeAsync(6)
+    expect(r.promptReady('reader')).toBe(true)
+    show('2/2')
+    await vi.advanceTimersByTimeAsync(14)
+    expect(r.promptReady('reader')).toBe(false)
+    show('2/2')
+    await vi.advanceTimersByTimeAsync(7)
+    expect(r.promptReady('reader')).toBe(true)
+    r.dispose()
+  })
   it('recognizes only an acknowledged End prompt and ignores unrelated status writes', async () => {
     const f = fakeBridge({ textOk: [false, false, true] })
     const r = new GlassesRenderer(f.bridge, { textIntervalMs: 0 })

@@ -101,6 +101,7 @@ import type {
   UiCueState,
 } from '../ui/controller'
 import { LensDriver, type LensSession } from './lens'
+import { LensReader } from './reader'
 
 /**
  * Real AppController (SPEC §4, §10, §11): wires mic → STT → TranscriptStore → cue engine → lens
@@ -339,6 +340,8 @@ export class LifecycleController implements AppController {
   private readonly renderer: GlassesRenderer
   private readonly audio: AudioInput
   private readonly engine: CueEngine
+  private reader: LensReader | null = null
+  private ignoreTapUntil = 0
   private readonly lens: LensDriver
   private readonly unsubs: (() => void)[] = []
 
@@ -359,7 +362,9 @@ export class LifecycleController implements AppController {
       },
     })
     this.lens = new LensDriver({
-      show: (f) => this.renderer.show(f),
+      show: (f) => {
+        if (!this.reader) this.renderer.show(f)
+      },
       display: () => this.d.getSettings().display,
       onEffect: (e) => void this.onEffect(e),
       now: this.now,
@@ -413,8 +418,43 @@ export class LifecycleController implements AppController {
     return this.d.translation ? [...list, TRANSLATE_ENTRY] : list
   }
 
+  openReader(id?: string): boolean {
+    if (
+      this.reader ||
+      this.disposed ||
+      this.run ||
+      this.finalizing ||
+      this.check ||
+      this.startHolds ||
+      this.idleCloseError ||
+      this.d.translation?.active() ||
+      this.lens.screen.kind !== 'start' ||
+      !this.renderer.isCreated
+    )
+      return false
+    this.cancelStarts()
+    this.reader = new LensReader(
+      this.d.db,
+      (f) => this.renderer.show(f),
+      () => this.closeReader(),
+    )
+    this.reader.open(id)
+    this.changed()
+    return true
+  }
+  closeReader() {
+    if (!this.reader) return
+    this.reader.dispose()
+    this.reader = null
+    this.ignoreTapUntil = performance.now() + 700
+    if (!this.disposed) {
+      this.lens.render()
+      this.changed()
+    }
+  }
   /** Exclusive use (SPEC §17.3): why translation may not start now, or null. */
   translationRefusal(): string | null {
+    if (this.reader) return 'グラスの閲覧を終了してください。'
     if (this.startHolds > 0) return this.holdReason
     if (this.d.savingMic?.()) return REFUSAL.micSaving
     if (this.run || this.finalizing) return REFUSAL.session
@@ -443,6 +483,7 @@ export class LifecycleController implements AppController {
       this.d.translation?.active()
     )
       return null
+    if (!reason) this.closeReader()
     this.holdReason =
       reason === 'privacy' ? REFUSAL.privacySaving : reason === 'handoff' ? REFUSAL.handoff : REFUSAL.deleting
     this.startHolds++
@@ -503,6 +544,7 @@ export class LifecycleController implements AppController {
     // A start during the read wins (SPEC §17.3). Leave the row for the next launch.
     if (
       !offer ||
+      this.reader ||
       this.startHolds ||
       this.d.getSettings().privateMode ||
       this.run ||
@@ -643,6 +685,7 @@ export class LifecycleController implements AppController {
     )
     this.state = {
       ...this.state,
+      reading: !!this.reader,
       lastSavedId: this.lastSavedId,
       aiLocked: !!this.run || !!this.finalizing,
       live: this.liveState(status?.severity ?? null, limited),
@@ -828,6 +871,7 @@ export class LifecycleController implements AppController {
   private queue = Promise.resolve()
 
   suspendProcessing() {
+    this.closeReader()
     this.locationRequest?.abort()
     this.processingLifetime.abort()
   }
@@ -914,6 +958,7 @@ export class LifecycleController implements AppController {
     if (this.d.savingAI?.()) throw new Error(REFUSAL.aiSaving)
     if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)
     if (this.d.translation?.active()) throw new Error(REFUSAL.translating)
+    if (this.reader) throw new Error('グラスの閲覧を終了してください。')
     if (this.run || this.finalizing) throw new Error(START_ERROR.busy)
     if (this.check) throw new Error(START_ERROR.selfCheck)
     const mode = isCaptionsOnly({ id: modeId }) ? CAPTIONS_ONLY : this.d.getModes().find((m) => m.id === modeId)
@@ -1503,7 +1548,10 @@ export class LifecycleController implements AppController {
    * reads `on` without a frame within RESUME_CHECK_MS, and mark the silence as a recording gap.
    */
   recover(): Promise<void> {
-    if (this.renderer.hasFailedWrites) this.lens.render()
+    if (this.renderer.hasFailedWrites) {
+      if (this.reader) this.reader.draw()
+      else this.lens.render()
+    }
     this.recovering ??= this.recoverNow().finally(() => {
       this.recovering = null
     })
@@ -1906,6 +1954,24 @@ export class LifecycleController implements AppController {
     }
     if (input.kind !== 'gesture') return
     const screen = this.lens.screen
+    if (this.reader) {
+      if (
+        !list &&
+        (input.gesture.kind === 'doubleClick' ||
+          input.gesture.kind === 'longPress' ||
+          this.renderer.promptReady('reader'))
+      )
+        this.reader.input(input.gesture)
+      else if (this.renderer.hasFailedWrites) this.reader.draw()
+      return
+    }
+    if (screen.kind === 'start') {
+      if (performance.now() < this.ignoreTapUntil) return
+      if (input.gesture.kind === 'longPress' && !list && this.renderer.promptReady('start')) {
+        this.openReader()
+        return
+      }
+    }
     if (input.gesture.kind === 'click') {
       if (screen.kind === 'menu' || screen.kind === 'lensMenu') {
         if (!list || !this.renderer.promptReady('menu')) return
@@ -2224,6 +2290,7 @@ export class LifecycleController implements AppController {
     signal.throwIfAborted()
     if (this.idleCloseError) throw new Error(REFUSAL.micClose)
     if (this.startHolds > 0) throw new Error(this.holdReason)
+    if (this.reader) throw new Error('グラスの閲覧を終了してください。')
     if (this.run) throw new Error(SELF_CHECK_TEXT.busy)
     if (this.d.savingAI?.()) throw new Error(REFUSAL.aiSaving)
     if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)

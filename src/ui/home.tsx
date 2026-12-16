@@ -298,7 +298,7 @@ export function HomePage() {
     settings,
     live && isCaptionsOnly(live.mode) ? null : conversationUse(live?.ai ?? settings.display),
   )
-  const busy = live !== null
+  const busy = live !== null || !!state.reading
   const saved = state.lastSavedId
 
   return (
@@ -338,6 +338,11 @@ export function HomePage() {
           </ion-button>
         </div>
       ) : null}
+      {state.reading && (
+        <ion-button expand="block" onClick={() => env.controller.closeReader?.()}>
+          グラスの閲覧を終了
+        </ion-button>
+      )}
       {canRetryClose(state) ? <MicCloseCard /> : null}
       {live ? <SaveWarning live={live} /> : null}
       {live?.minutesBlocked ? <MinutesWarning /> : null}

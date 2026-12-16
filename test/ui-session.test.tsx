@@ -1721,6 +1721,21 @@ describe('session export (SPEC §11, Q14)', () => {
       exit === 'erase' ? 0 : 1,
     )
   })
+  it('opens the selected finished conversation on the glasses, reports refusal and offers close', async () => {
+    const h = await savedConversation()
+    const openReader = vi.fn(() => false),
+      closeReader = vi.fn()
+    Object.assign(h.controller, { openReader, closeReader })
+    await click($('[data-session]'))
+    await settle()
+    await click($('[data-testid=read-glasses]'))
+    expect(openReader).toHaveBeenCalledWith('s1')
+    expect(h.overlays.toasts.at(-1)?.message).toContain('グラスの接続')
+    h.controller.setState({ reading: true })
+    await settle()
+    await click($('[data-testid=read-glasses]'))
+    expect(closeReader).toHaveBeenCalledOnce()
+  })
   it('explains an unavailable fix and hides place editing on an unfinished row', async () => {
     const h = await openDetail()
     await h.db.places.add({ sessionId: 's1', version: 'v', kind: 'unavailable' })
