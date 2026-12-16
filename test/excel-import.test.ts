@@ -1,6 +1,7 @@
 import { strToU8, zipSync } from 'fflate'
 import { expect, it } from 'vitest'
 import { excelText } from '../src/excel-import'
+import { sumRange } from '../src/sheet-sum'
 
 const ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
 const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
@@ -289,4 +290,51 @@ it('checks content type and uniqueness after URI resolution', async () => {
 
 it('rejects a chart relationship that reuses the package root target', async () => {
   await expect(excelText(withChart('visible', 'Internal', './workbook.xml'))).rejects.toThrow()
+})
+
+it('sums saved positions after sequential address inference, hidden cells and a hidden array anchor', async () => {
+  const body = await excelText(
+    rows(
+      '<row><c><v>0.1</v></c><c><v>999</v></c><c/><c><v>0.2</v></c></row>' +
+        '<row r="4" hidden="1"><c><f t="array" ref="A4:A5">X</f></c></row>' +
+        '<row><c><v>777</v></c><c r="Z5"/><c><v>42</v></c></row>' +
+        '<row><c r="AA6" t="inlineStr"><is><t>0004</t></is></c><c><v>9007199254740993</v></c></row>',
+    ),
+  )
+  const sum = (range: string) => sumRange({ body, sheet: '明細', range })
+  expect(sum('A1:D1')).toEqual({ total: '0.3', count: 2, ignored: 0 })
+  expect(sum('AA5:AB6')).toEqual({ total: '9007199254741035', count: 2, ignored: 1 })
+  expect(() => sum('A1:AB6')).toThrow('formula')
+  expect(() => sum('B1')).toThrow('empty')
+})
+
+it('sums visible rows when zeroHeight only hides unused rows', async () => {
+  const xml = files[first].replace('<cols>', '<sheetFormatPr defaultRowHeight="15" zeroHeight="1"/><cols>')
+  const body = await excelText(workbook({ [first]: xml }))
+  expect(sumRange({ body, range: 'A1:B3', sheet: '明細' })).toEqual({
+    total: '9007199254740993.2',
+    count: 2,
+    ignored: 0,
+  })
+  expect(() => sumRange({ body, range: 'A2:B2', sheet: '明細' })).toThrow('empty')
+})
+it.each(['visible', 'veryHidden'])('does not offer a total for a %s chart sheet', async (state) => {
+  const body = await excelText(withChart(state))
+  expect(sumRange({ body, range: 'A3', sheet: '明細' }).total).toBe('0.15')
+  expect(() => sumRange({ body, range: 'A1', sheet: '予備' })).toThrow('format')
+})
+
+it('never merges sheet names that differ by whitespace, punctuation or normalization', async () => {
+  const book = 'xl/workbook.xml'
+  for (const [left, right] of [
+    ['明細', '明細 '],
+    ['Ａ', 'A'],
+    ['明細 (東)', '明細（東）'],
+    ['交通費', '交通費&quot;'],
+  ] as const) {
+    const xml = files[book].replace('明細', left).replace('予備', right).replace('veryHidden', 'visible')
+    const body = await excelText(workbook({ [book]: xml }))
+    expect(sumRange({ body, range: 'A1', sheet: left }).total).toBe('9007199254740993.05')
+    expect(sumRange({ body, range: 'A1', sheet: right.replace('&quot;', '"') }).total).toBe('444')
+  }
 })
