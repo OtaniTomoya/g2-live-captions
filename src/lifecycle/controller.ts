@@ -30,7 +30,7 @@ import { FOLD_AT, type Speech, speechTail } from '../cues/context'
 import { CueEngine, type CueEvent, DailyUsageError, type LensCue, type MinuteItem } from '../cues/engine'
 import { clockContext, cueSystemPrompt, cueUserPrompt, cueWireSchema, enabledTypes, parseCue } from '../cues/prompts'
 import { lookupReferences } from '../cues/references'
-import { WebSpeech } from '../cues/web-answer'
+import { lookup, unchecked, WebSpeech } from '../cues/web-answer'
 import {
   type AppDB,
   appendCues,
@@ -42,6 +42,7 @@ import {
   checkpoint,
   createSession,
   finalizeSession,
+  hasVisibleText,
   heartbeat,
   lastAlive,
   type MinuteRow,
@@ -62,7 +63,7 @@ import { HUB, READER } from '../glasses/strings'
 import type { Passage } from '../history'
 import { answerHistory, type HistoryAnswer, type HistoryStage } from '../history-answer'
 import { liveMemory } from '../live-memory'
-import { type AskLive, questionSpeech } from '../live-question'
+import { type AskLive, type LiveAnswer, questionSpeech } from '../live-question'
 import { LLM_FAILURE_MESSAGE, reserveCheck, testLlmConnection } from '../llm/check'
 import { abortable, createLlmTransport, LlmError, type LlmTransport, llmDiagnostic } from '../llm/client'
 import {
@@ -2510,7 +2511,21 @@ export class LifecycleController implements AppController {
     const run = this.run
     const settings = this.d.getSettings()
     let spent = 0
-    const fail = (message: string) => ({ message, spent })
+    let decisionCalls = 0
+    let pending: Promise<number> | undefined
+    const usage = () => {
+      const answerCalls = spent
+      return {
+        spent: answerCalls + decisionCalls,
+        ...(pending ? { pendingSpent: pending.then((count) => count + answerCalls) } : {}),
+      }
+    }
+    let web: LiveAnswer['web']
+    const fail = (message: string) => ({
+      message,
+      ...usage(),
+      ...(web ? { web: { mark: web.mark }, valid: async () => true } : {}),
+    })
     if (
       !run ||
       run.id !== id ||
@@ -2536,6 +2551,7 @@ export class LifecycleController implements AppController {
     const active = () =>
       !signal.aborted &&
       !this.disposed &&
+      !this.d.savingAI?.() &&
       this.run === run &&
       run.phase === 'live' &&
       settings === this.d.getSettings() &&
@@ -2555,7 +2571,7 @@ export class LifecycleController implements AppController {
       if (documents === 'credential') return fail('資料に認証情報の可能性があるため送信しませんでした。')
       const { memory, omitted } = await abortable(liveMemory(this.d.db, id, question, settings, signal), signal)
       if (!active()) return fail('質問を中止しました。')
-      if (!first && !documents && !memory)
+      if (!first && !documents && !memory && !settings.search.enabled)
         return fail(
           documents === null
             ? '資料を検索できず、確定した発言もありません。'
@@ -2593,10 +2609,59 @@ export class LifecycleController implements AppController {
         )
       )
         return fail('認証情報の可能性があるため送信しませんでした。')
+      let excerpts: string[] | undefined
+      if (settings.search.enabled) {
+        web = { mark: unchecked }
+        const pre = this.transport.preflight('actions')
+        if (pre) return fail(LLM_FAILURE_MESSAGE[pre])
+        if (settings.caps.sessionCalls - run.llmCalls >= 3) {
+          progress(0, 3, '検索の要否を確認中')
+          const limit = AbortSignal.any([signal, AbortSignal.timeout(20000)])
+          const result = await lookup(
+            { db: this.d.db, transport: this.transport, caps: () => settings.caps },
+            settings,
+            question,
+            limit,
+            () => progress(decisionCalls, 3, 'ウェブ検索中'),
+            (s, r) => {
+              // The lookup deadline may win after commit but before Dexie reports it.
+              const reservation = this.engine.reserveDraft(s, r, 2)
+              pending = reservation.then(
+                (denied) => {
+                  pending = undefined
+                  decisionCalls = !denied || r.settle ? 1 : 0
+                  if (!s.aborted) progress(decisionCalls, 3, '検索の要否を確認中')
+                  return decisionCalls
+                },
+                () => 0,
+              )
+              return reservation
+            },
+            {
+              active,
+              rejectHit: ({ title, url, content }) =>
+                !hasVisibleText((title.slice(0, 200) + content.slice(0, 1000)).replace(/[\p{C}\p{M}]/gu, '')) ||
+                [title, url, content].some((value) => containsCredential(value, settings)),
+            },
+          )
+          if (!active()) return fail('質問を中止しました。')
+          web = { mark: result.mark }
+          if (result.hits) {
+            const texts = result.hits.map((h) => h.title + '\n' + h.content)
+            if (containsStoredKey(texts.join('').replace(/\s/gu, ''), settings)) web.mark = 'ウェブ検索不可'
+            else {
+              excerpts = texts
+              web.sources = result.hits.map(({ title, url }) => ({ title, url }))
+            }
+          }
+        }
+        if (!excerpts && !first && !documents && !memory) return fail('回答の根拠が見つかりませんでした。')
+      }
       const incomplete = omitted || selection.incomplete || run.saveIncomplete || gaps.length > 0
       const result = await makeDraft(
         this.draftDeps(),
         {
+          ...(excerpts ? { web: excerpts } : {}),
           ...(documents ? { documents } : {}),
           ...(memory ? { memory } : {}),
           rows: selection.rows,
@@ -2611,13 +2676,19 @@ export class LifecycleController implements AppController {
         signal,
         (used, total) => {
           spent = used
-          progress(used, total)
+          progress(
+            spent + decisionCalls,
+            total + decisionCalls,
+            pending ? '検索判定分は集計中　根拠を確認中' : undefined,
+          )
         },
       )
       if (!active()) return fail('質問を中止しました。')
       const answer = result.answer?.map((point) => ({
         text: point.text,
         sources: point.sources.map(({ turn, quote }) => {
+          const index = turn - selection.rows.length - (documents?.hits.length ?? 0) - (memory?.hits.length ?? 0) - 1
+          if (excerpts?.[index] !== undefined) return { web: index + 1, quote }
           const record = memory?.hits[turn - selection.rows.length - (documents?.hits.length ?? 0) - 1]
           if (record) return { memory: record.kind, label: record.label, at: record.at, quote }
           const hit = documents?.hits[turn - selection.rows.length - 1]
@@ -2635,18 +2706,20 @@ export class LifecycleController implements AppController {
       return {
         ...(run.mode.useReferences ? { documents: status } : {}),
         ...(answer && memory ? { memoryCount: memory.hits.length } : {}),
-        ...(answer && (memory || documents)
+        ...(web ? { web } : {}),
+        ...((answer && (memory || documents)) || web
           ? {
               valid: async () =>
                 (await Promise.all([memory?.valid() ?? true, documents?.valid() ?? true])).every(Boolean),
             }
           : {}),
         message: result.message,
-        spent: result.spent,
+        ...usage(),
         incomplete,
         ...(answer ? { answer } : {}),
       }
-    } catch {
+    } catch (error) {
+      if (!signal.aborted && error instanceof LlmError) return fail(LLM_FAILURE_MESSAGE[error.reason])
       return fail(signal.aborted ? '質問を中止しました。' : '発言や過去の記録を読み込めませんでした。')
     } finally {
       globalThis.document?.removeEventListener('visibilitychange', hide)

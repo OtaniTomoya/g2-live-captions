@@ -6,13 +6,16 @@ import type { Segment } from './transcript/store'
 export type LiveAnswer = {
   message: string
   spent: number
+  pendingSpent?: Promise<number>
   valid?: () => Promise<boolean>
+  web?: { mark: string; sources?: import('./cues/web-answer').Sources }
   memoryCount?: number
   incomplete?: boolean
   documents?: 'matched' | 'none' | 'unavailable'
   answer?: {
     text: string
     sources: (
+      | { web: number; quote: string }
       | { memory: string; label: string; quote: string; at: number }
       | { quote: string; at: number; speaker: Speaker }
       | { quote: string; title: string; position: number }
@@ -23,7 +26,7 @@ export type AskLive = (
   id: string,
   question: string,
   signal: AbortSignal,
-  progress: (spent: number, total: number) => void,
+  progress: (spent: number, total: number, stage?: string) => void,
 ) => Promise<LiveAnswer>
 
 type Candidate = { row: SegmentRow; index: number; rank: number }

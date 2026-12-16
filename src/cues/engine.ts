@@ -657,8 +657,8 @@ export class CueEngine {
     return this.reserve('action', 'translate', signal, receipt)
   }
 
-  reserveDraft(signal: AbortSignal, receipt: Receipt) {
-    return this.reserve('action', 'actions', signal, receipt)
+  reserveDraft(signal: AbortSignal, receipt: Receipt, leave = 0) {
+    return this.reserve('action', 'actions', signal, receipt, leave)
   }
 
   runSummary(): Promise<void> {
@@ -1044,6 +1044,7 @@ export class CueEngine {
     use: LlmUse,
     signal: AbortSignal,
     receipt: Receipt,
+    leave = 0,
   ): Promise<ReservationFailure | null> {
     const g = this.gen
     const cancelled = () => g !== this.gen || signal.aborted
@@ -1063,9 +1064,9 @@ export class CueEngine {
         return pre
       }
       if (!validCallCount(this.sessionCalls)) return result('usage')
-      if (this.sessionCalls >= this.deps.caps().sessionCalls) return result('cap')
+      if (this.sessionCalls >= this.deps.caps().sessionCalls - leave) return result('cap')
       const id = this.sessionId
-      const taken = await takeDailyCall(this.deps.db, this.now, () => this.deps.caps().dailyCalls, signal, {
+      const taken = await takeDailyCall(this.deps.db, this.now, () => this.deps.caps().dailyCalls - leave, signal, {
         ...(use === 'translate'
           ? {
               validate: () => {
@@ -1075,7 +1076,7 @@ export class CueEngine {
             }
           : {}),
         receipt,
-        session: { id, calls: this.sessionCalls, cap: () => this.deps.caps().sessionCalls },
+        session: { id, calls: this.sessionCalls, cap: () => this.deps.caps().sessionCalls - leave },
       }).catch((e: unknown) => (e instanceof LlmError ? e : null))
       if (taken instanceof LlmError) return cancelled() ? 'aborted' : taken.reason
       if (!taken) return cancelled() ? 'aborted' : result('usage')

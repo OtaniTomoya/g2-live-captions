@@ -542,6 +542,53 @@ describe('live session view', () => {
     expect(h.controller.getState().live).toMatchObject({ cueState: 'quiet', fewerHints: false })
     expect(top().querySelector('[data-testid=undo-fewer]')).toBeNull()
   })
+  it.each([false, true])('§60 shows settled usage unless the question changed=%s', async (changed) => {
+    const h = await live()
+    let release = (_n: number) => {}
+    const pendingSpent = new Promise<number>((r) => {
+      release = r
+    })
+    h.env.controller.askLive = async () => ({ spent: 0, pendingSpent, message: '質問を中止しました。' })
+    await ion($('[data-testid=live-tabs]'), 'ionChange', { value: 'ask' })
+    await input($('[data-testid=live-question]'), '日程は？')
+    await click($('[data-testid=ask-live]'))
+    await settle()
+    expect(top().textContent).toContain('集計中')
+    expect(top().textContent).not.toContain('今回のAI利用 0回')
+    if (changed) await input($('[data-testid=live-question]'), '別の質問')
+    release(1)
+    await settle()
+    expect(top().textContent?.includes('今回のAI利用 1回')).toBe(!changed)
+  })
+  it('§60 discloses paid search and clears plain text links on pagehide', async () => {
+    const h = await live()
+    const { applyEndpointEdit } = await import('../src/config')
+    const { TAVILY } = await import('../src/providers')
+    await h.store.update((s) => ({
+      ...s,
+      search: { ...s.search, enabled: true, tavily: applyEndpointEdit(s.search.tavily, TAVILY, 'fixture-only') },
+    }))
+    h.env.controller.askLive = async () => ({
+      message: '引用元と照合しました。',
+      spent: 3,
+      valid: async () => true,
+      web: { mark: 'ウェブ参照', sources: [{ title: '開催案内', url: 'https://example.invalid/page' }] },
+      answer: [{ text: 'ウェブでは水曜です。', sources: [{ quote: '水曜', web: 1 }] }],
+    })
+    await ion($('[data-testid=live-tabs]'), 'ionChange', { value: 'ask' })
+    expect(top().textContent).toContain('合計最大3回')
+    expect(top().textContent).toContain('Tavily')
+    await input($('[data-testid=live-question]'), '日程は？')
+    await click($('[data-testid=ask-live]'))
+    await settle()
+    expect(top().textContent).toContain('ウェブ参照')
+    expect(top().textContent).toContain('https://example.invalid/page')
+    expect(top().querySelector('a[href*="example.invalid"]')).toBeNull()
+    expect($('[data-testid=live-answer]').textContent).toContain('ウェブ出典 1')
+    window.dispatchEvent(new Event('pagehide'))
+    await vi.waitFor(() => expect(top().textContent).toContain('回答を消しました'))
+    expect(top().textContent).not.toContain('example.invalid')
+  })
   it.each(['delete', 'hide'])('§59 removes the historical citation and answer on %s', async (why) => {
     const h = await live()
     await h.db.notes.add({ kind: 'note', id: 'sample', version: 'v', body: '木曜', title: '納期メモ', updatedAt: 1 })

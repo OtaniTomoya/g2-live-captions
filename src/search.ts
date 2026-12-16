@@ -28,9 +28,10 @@ const resultSchema = z.object({
   url: z.url({ protocol: /^https?$/ }).max(2048),
   content: z.string().nullish(),
 })
-type Hit = { title: string; url: string; content: string }
+export type Hit = { title: string; url: string; content: string }
 type Result = { ok: true; hits: Hit[] } | { ok: false; reason: Failure }
 export interface SearchContext {
+  rejectHit?: (hit: Hit) => boolean
   db: AppDB
   signal: AbortSignal
   automatic?: boolean
@@ -85,7 +86,7 @@ export function limitedBody(res: Response, signal: AbortSignal, limit = 512 * 10
     ),
   )
 }
-async function readHits(res: Response, signal: AbortSignal): Promise<Hit[]> {
+async function readHits(res: Response, signal: AbortSignal, reject?: SearchContext['rejectHit']): Promise<Hit[]> {
   const parsed = response.parse(await limitedBody(res, signal).json())
   const hits: Hit[] = []
   for (const raw of parsed.results.slice(0, 100)) {
@@ -94,6 +95,7 @@ async function readHits(res: Response, signal: AbortSignal): Promise<Hit[]> {
     const { title, url, content } = result.data
     const link = new URL(url)
     if (link.username || link.password || link.href.length > 2048) continue
+    if (reject?.({ title, url: link.href, content: content ?? '' })) continue
     hits.push({ title: title.slice(0, 200), url: link.href, content: (content ?? '').slice(0, 1000) })
     if (hits.length === 5) break
   }
@@ -152,7 +154,7 @@ export async function searchOnce(ctx: SearchContext, service: SearchService, que
       throw new Error()
     }
     failure = 'invalid'
-    const hits = await readHits(res, signal)
+    const hits = await readHits(res, signal, ctx.rejectHit)
     if (signal.aborted || ctx.current() !== config) throw new Error()
     return { ok: true, hits }
   } catch (error) {
