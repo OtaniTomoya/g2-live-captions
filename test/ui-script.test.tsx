@@ -88,3 +88,20 @@ it('does not overwrite another draft or import after tab departure', async () =>
   expect(disabled(control('save'))).toBe(true)
   expect((control('body') as HTMLTextAreaElement).value).toBe('作業中')
 })
+it.each(['hidden', 'return'])('retains a file selected during picker visibility changes (%s)', async (moment) => {
+  await page()
+  await vi.waitFor(() => expect(disabled(control('pick'))).toBe(false))
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  try {
+    document.dispatchEvent(new Event('visibilitychange'))
+    await settle()
+    const file = new File(['発表原稿'], 'draft.txt')
+    if (moment === 'hidden') select(file)
+    hidden.mockReturnValue(false)
+    document.dispatchEvent(new Event('visibilitychange'))
+    if (moment === 'return') select(file)
+    await vi.waitFor(() => expect(control('body').getAttribute('value')).toBe('発表原稿'))
+  } finally {
+    hidden.mockRestore()
+  }
+})

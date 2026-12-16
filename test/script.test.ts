@@ -70,3 +70,7 @@ it('restricts the picker even when the OS ignores accept and preserves UTF-8', a
   await expect(readScript(new File([new Uint8Array([255])], 'draft.txt'), signal)).rejects.toThrow()
   await expect(readScript(new File(['本文'], 'draft.txt'), AbortSignal.abort())).rejects.toThrow()
 })
+it('does not misread a Setext heading starting with a hashtag as ATX', () => {
+  const body = '#タグ\n===\n本文\n\n####### 長い\n---\n\n# 章\n本文\n######\t続き'
+  expect(scriptSections(body).map((h) => h.offset)).toEqual([body.indexOf('# 章'), body.indexOf('######\t')])
+})

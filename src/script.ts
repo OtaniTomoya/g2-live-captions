@@ -25,7 +25,7 @@ export function scriptSections(text: string) {
   const headings: { offset: number; title: string }[] = []
   let offset = 0
   for (const token of marked.lexer(text)) {
-    if (token.type === 'heading' && /^ {0,3}#/.test(token.raw) && text.startsWith(token.raw, offset))
+    if (token.type === 'heading' && /^ {0,3}#{1,6}(?=[ \t\n]|$)/.test(token.raw) && text.startsWith(token.raw, offset))
       headings.push({ offset, title: token.text })
     offset += token.raw.length
   }

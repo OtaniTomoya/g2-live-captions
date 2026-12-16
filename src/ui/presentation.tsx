@@ -65,7 +65,14 @@ export function PresentationPage() {
       read(false)
     }
   }
-  const { control, picker } = useTextPicker('script-input', signal, disabled, pick, '.txt,.md,.markdown,.docx,.pdf')
+  // Native file pickers may return a selection before the foreground DB snapshot.
+  const { control, picker } = useTextPicker(
+    'script-input',
+    signal,
+    reading || busy,
+    pick,
+    '.txt,.md,.markdown,.docx,.pdf',
+  )
   function commit(remove: boolean) {
     return (e: Event) =>
       void run(
