@@ -1,6 +1,6 @@
 import Dexie from 'dexie'
 import { containsCredential, type Settings } from './config'
-import type { AppDB, SegmentRow } from './db'
+import { type AppDB, localDay, type SegmentRow } from './db'
 import {
   anchorPoints,
   checkEvidence,
@@ -29,25 +29,45 @@ export interface Overview {
   uncited: { sessionId: string; from: number; to: number }[]
 }
 
-async function membership(db: AppDB, folderId: string) {
-  const rows = (await db.sessions.where('folderId').equals(folderId).toArray()).filter((s) => s.endedAt !== null)
+export type Weekly = Pick<Overview, 'at' | 'points' | 'uncited'>
+export type OverviewRequest = FolderRequest | (Pick<FolderRequest, 'settingsVersion' | 'members'> & { day: string })
+export type Scope = { day: string } | { folderId: string }
+
+export function weekDates(day: string) {
+  const date = new Date(day + 'T12:00:00')
+  const midnight = (offset: number) => new Date(date.getFullYear(), date.getMonth(), date.getDate() + offset).getTime()
+  return { start: midnight(-6), end: midnight(1) }
+}
+
+async function membership(db: AppDB, scope: Scope) {
+  const query =
+    'day' in scope
+      ? db.sessions.where('startedAt').between(weekDates(scope.day).start, weekDates(scope.day).end)
+      : db.sessions.where('folderId').equals(scope.folderId)
+  const rows = (await query.toArray()).filter((s) => s.endedAt !== null)
   rows.sort((a, b) => a.startedAt - b.startedAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
   return { rows, members: rows.map((row) => ({ id: row.id, revision: row.transcriptRevision ?? 0 })) }
 }
 
 // Called inside both the daily reservation and publication transactions.
-export function folderCurrent(db: AppDB, r: FolderRequest) {
+export function overviewCurrent(db: AppDB, r: OverviewRequest, now: () => number) {
   return db.transaction('r', [db.folders, db.sessions, db.overviews, db.deletion, db.recapSettings], async () => {
-    const folder = await db.folders.get(r.folderId)
+    if ('folderId' in r) {
+      const folder = await db.folders.get(r.folderId)
+      if (
+        !folder ||
+        folder.revision !== r.revision ||
+        (await db.overviews.get(r.folderId))?.generation !== r.generation
+      )
+        return false
+    }
     if (
-      !folder ||
-      folder.revision !== r.revision ||
       (await db.deletion.get('all')) ||
-      ((await db.recapSettings.get('preferences'))?.version ?? 0) !== r.settingsVersion ||
-      (await db.overviews.get(r.folderId))?.generation !== r.generation
+      ((await db.recapSettings.get('preferences'))?.version ?? 0) !== r.settingsVersion
     )
       return false
-    const { members } = await membership(db, r.folderId)
+    const { members } = await membership(db, r)
+    if ('day' in r && r.day !== localDay(now())) return false
     return (
       members.length === r.members.length &&
       members.every((m, i) => m.id === r.members[i]?.id && m.revision === r.members[i]?.revision)
@@ -56,29 +76,33 @@ export function folderCurrent(db: AppDB, r: FolderRequest) {
 }
 
 const tables = (db: AppDB) => [db.sessions, db.folders, db.overviews, db.segments, db.recapSettings, db.deletion]
-export function folderData(db: AppDB, folderId: string) {
+export function overviewData(db: AppDB, scope: Scope) {
   return db.transaction('r', tables(db), async () => {
-    const folder = await db.folders.get(folderId)
-    if (!folder || (await db.deletion.get('all'))) return null
-    const { rows, members } = await membership(db, folderId)
-    const overview = await db.overviews.get(folderId)
-    const request: FolderRequest = {
-      folderId,
-      revision: folder.revision,
-      members,
-      generation: overview?.generation,
-      settingsVersion: (await db.recapSettings.get('preferences'))?.version ?? 0,
-    }
+    const folder = 'folderId' in scope ? await db.folders.get(scope.folderId) : undefined
+    if (('folderId' in scope && !folder) || (await db.deletion.get('all'))) return null
+    const { rows, members } = await membership(db, scope)
+    const overview = folder && (await db.overviews.get(folder.id))
+    const settingsVersion = (await db.recapSettings.get('preferences'))?.version ?? 0
+    const request: OverviewRequest =
+      'day' in scope
+        ? { day: scope.day, members, settingsVersion }
+        : {
+            folderId: scope.folderId,
+            revision: folder?.revision,
+            members,
+            generation: overview?.generation,
+            settingsVersion,
+          }
     const segments: SegmentRow[] = []
     const windows: Turn[][] = []
     const invalid: SegmentRow[] = []
-    let missing = 0
+    const missing: typeof rows = []
     for (const [index, row] of rows.entries()) {
       const speech = await db.segments
         .where('[sessionId+at]')
         .between([row.id, Dexie.minKey], [row.id, Dexie.maxKey])
         .toArray()
-      if (!speech.length) missing++
+      if (!speech.length) missing.push(row)
       const problem = speech.find((s) => !usableSpeech(s))
       if (problem) invalid.push(problem)
       else
@@ -109,23 +133,31 @@ const context =
   '会話番号は時系列順。話者記号は会話ごとに独立し、同一人物とは推測しない。各話題の進展、訂正、決定、未解決事項を会話横断で整理。gapBeforeや記録の欠落を推測で補わない。'
 export async function buildOverview(
   db: AppDB,
-  request: FolderRequest,
+  request: OverviewRequest,
   settings: Settings,
   now: () => number,
   active: () => boolean,
   call: (system: string, data: unknown, design?: boolean, verify?: boolean) => Promise<string>,
   budget: (total: number) => Promise<boolean>,
 ) {
-  const data = await folderData(db, request.folderId)
-  if (!data || !(await folderCurrent(db, request)) || !active()) return 'フォルダが変更されました。'
+  const data = await overviewData(db, request)
+  if (!data || !(await overviewCurrent(db, request, now)) || !active()) return '対象の会話または期間が変更されました。'
   const { segments, windows, calls, incomplete, interrupted } = data
   if (data.invalid.length) return '長すぎる発言や空の発言を訂正してください。'
-  if (!calls || data.missing) return '発言のない会話があります。内容を確認してください。'
+  if (!calls || ('folderId' in request && data.missing.length))
+    return '発言のない会話があります。内容を確認してください。'
   if (segments.some((s) => containsCredential(s.editedText ?? s.text, settings)))
     return 'キーを含む可能性があるため送信できません。'
   if (!(await budget(calls))) return '必要な回数が今日の残り回数を超えています。'
   const send = async (system: string, input: object, verify = false) => {
-    const raw = await call(context + system, { ...input, incomplete, interrupted }, false, verify)
+    const raw = await call(
+      ('day' in request ? '直近7日間の主な話題と未解決事項を根拠に沿ってまとめる。期限超過や完了は推測しない。' : '') +
+        context +
+        system,
+      { ...input, incomplete, interrupted },
+      false,
+      verify,
+    )
     if (containsCredential(raw, settings)) throw new Error('invalid')
     return raw
   }
@@ -139,9 +171,22 @@ export async function buildOverview(
   )
   const uncited = await checkEvidence(windows, points, (input) => send(verificationPrompt, input, true))
   const anchored = anchorPoints(points, segments)
+  const result: Weekly = {
+    points: anchored,
+    uncited: uncited.map(({ from, to }) => ({
+      sessionId: segments[from - 1]!.sessionId,
+      from: segments[from - 1]!.at,
+      to: segments[to - 1]!.at,
+    })),
+    at: now(),
+  }
+  if ('day' in request) {
+    if (!(await overviewCurrent(db, request, now)) || !active()) return '会話または期間が変更されました。'
+    return result
+  }
   const saved = await db
     .transaction('rw', tables(db), async () => {
-      if (!active() || !(await folderCurrent(db, request))) return false
+      if (!active() || !(await overviewCurrent(db, request, now))) return false
       const sources = anchored.flatMap((p) => p.sources)
       const rows = await db.segments.bulkGet(sources.map((s) => s.id))
       const ids = new Set(request.members.map((m) => m.id))
@@ -157,13 +202,7 @@ export async function buildOverview(
       await db.overviews.put({
         folderId: request.folderId,
         generation: crypto.randomUUID(),
-        points: anchored,
-        uncited: uncited.map(({ from, to }) => ({
-          sessionId: segments[from - 1]!.sessionId,
-          from: segments[from - 1]!.at,
-          to: segments[to - 1]!.at,
-        })),
-        at: now(),
+        ...result,
       })
       if (!active()) throw new Error('cancelled')
       return true
