@@ -41,12 +41,12 @@ it('cites only the matching cell even for duplicate labels with emoji', () => {
   const body = 'シート\t"📄"\nA1\t数値\t44\nシート\t"📄 "\nB12\t数値\t44'
   const text = '12\t数値\t44'
   expect(section(body, true, { position: Array.from(body).length - text.length + 1, text }, '44')).toMatchObject({
-    first: '2　📄 　B12',
-    last: '2　📄 　B12',
+    first: '4行目　2　📄 　B12',
+    last: '4行目　2　📄 　B12',
   })
   expect(section(body, true, { position: 1, text: body }, '44')).toMatchObject({
-    first: '1　📄　見出し',
-    last: '2　📄 　B12',
+    first: '1行目　1　📄　見出し',
+    last: '4行目　2　📄 　B12',
     repeated: true,
   })
 })

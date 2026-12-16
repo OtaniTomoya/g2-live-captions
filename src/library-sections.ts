@@ -48,7 +48,7 @@ export function sections(body: string, excel: boolean, requests: Request[]) {
   function label() {
     if (!excel) return line + '行目'
     const tab = body.indexOf('\t', begin)
-    return sheet + '　' + (body.startsWith('シート\t', begin) ? '見出し' : body.slice(begin, tab))
+    return line + '行目　' + sheet + '　' + (body.startsWith('シート\t', begin) ? '見出し' : body.slice(begin, tab))
   }
   for (const c of body) {
     if (i === begin && excel && body.startsWith('シート\t', begin)) {

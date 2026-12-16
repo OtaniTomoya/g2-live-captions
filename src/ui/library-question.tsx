@@ -98,6 +98,7 @@ function Questions({ files, label, signal }: Scope & { signal: AbortSignal }) {
         display(result)
         select(initialSelection(result.passages))
       } catch {
+        lifetime.throwIfAborted()
         if (valid()) op.report('検索を完了できませんでした。対象の資料を絞ってもう一度お試しください。')
       }
     })
@@ -112,6 +113,7 @@ function Questions({ files, label, signal }: Scope & { signal: AbortSignal }) {
         { files, question, settings, passages: selected },
         AbortSignal.any([signal, lifetime]),
       )
+      lifetime.throwIfAborted()
       if (!active() || signal.aborted || store.get().settings !== settings) return
       op.report(reply.message)
       show(reply.answer)
