@@ -4517,6 +4517,7 @@ it('§77 preserves typing after failed recognition and a refused retry, unlockin
     .fn()
     .mockReturnValueOnce(job({ error: '聞き取れませんでした' }))
     .mockReturnValueOnce(job({ text: '別の案' }))
+    .mockReturnValueOnce(job({ error: 'マイク拒否' }))
   await click($('[data-testid=tasks]'))
   await click($('[data-testid=add-task]'))
   await input($('[data-testid=task-title]'), '元の案')
@@ -4526,10 +4527,55 @@ it('§77 preserves typing after failed recognition and a refused retry, unlockin
   expect(disabled($('[data-testid=save-task]'))).toBe(false)
   await begin()
   await begin()
+  expect(top().textContent).toContain('マイク拒否')
+  expect(top().textContent).toContain('別の案')
+  expect(disabled($('[data-testid=save-task]'))).toBe(true)
+  await begin()
   expect(top().textContent).toContain('音声入力を開始できません')
   expect(top().textContent).toContain('別の案')
   expect(disabled($('[data-testid=save-task]'))).toBe(true)
   await click(byText('破棄', 'ion-button'))
   await click($('[data-testid=save-task]'))
   await vi.waitFor(async () => expect(await db.tasks.toArray()).toMatchObject([{ title: '元の案' }]))
+})
+
+it('§77 cancels when leaving an editor remounted on an inactive tab', async () => {
+  const h = await harness()
+  h.env.nav.selectTab('today')
+  await settle()
+  await click($('[data-testid=add-task]'))
+  h.env.nav.selectTab('home')
+  await settle()
+  await h.controller.startSession({ modeId: 'conversation', mic: 'phone' })
+  await settle()
+  const cancel = vi.fn()
+  h.env.controller.dictate = () => ({ cancel, finish: vi.fn(), result: new Promise(() => {}) })
+  h.env.nav.selectTab('today')
+  await settle()
+  await click($('[data-testid=begin-voice]'))
+  expect(top().textContent).toContain('音声入力中です')
+  h.env.nav.selectTab('home')
+  await settle()
+  expect(cancel).toHaveBeenCalledOnce()
+})
+
+it('§77 invalidates each review on glasses background even with phone visible', async () => {
+  const { env } = await harness()
+  let lifetime = new AbortController()
+  Object.defineProperty(env.controller, 'voiceSignal', { get: () => lifetime.signal })
+  env.controller.dictatePhone = () => ({
+    cancel: vi.fn(),
+    finish: vi.fn(),
+    result: Promise.resolve({ text: '試験案' }),
+  })
+  await click($('[data-testid=tasks]'))
+  await click($('[data-testid=add-task]'))
+  for (let i = 0; i < 2; i++) {
+    await click($('[data-testid=begin-voice]'))
+    expect(top().textContent).toContain('試験案')
+    lifetime.abort()
+    lifetime = new AbortController()
+    await settle()
+    expect(top().textContent).not.toContain('試験案')
+  }
 })

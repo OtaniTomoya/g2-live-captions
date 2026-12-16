@@ -70,14 +70,18 @@ export function VoiceInput({
   }
   const [draft, set] = useState('')
   const [error, report] = useState('')
+  const watchExit = useRef<() => void>(() => {})
   const ready = () =>
+    (!env.stackTab || env.nav.current() === env.stackTab) &&
     env.store.active() &&
     !document.hidden &&
     root.current?.isConnected &&
     !root.current.closest('[hidden],.ion-page-hidden,.tab-hidden') &&
     !inTransition(root.current)
   useLayoutEffect(() => {
+    let lifetime: AbortSignal | undefined
     const reset = () => {
+      lifetime?.removeEventListener('abort', reset)
       pending.current?.cancel()
       pending.current = undefined
       lock(false)
@@ -87,7 +91,12 @@ export function VoiceInput({
     const hide = () => {
       if (document.hidden) reset()
     }
-    const origin = env.nav.current()
+    watchExit.current = () => {
+      lifetime?.removeEventListener('abort', reset)
+      lifetime = env.controller.voiceSignal
+      lifetime?.addEventListener('abort', reset, { once: true })
+    }
+    const origin = env.stackTab ?? env.nav.current()
     const off = env.nav.subscribe(() => {
       if (env.nav.current() !== origin) reset()
     })
@@ -119,7 +128,7 @@ export function VoiceInput({
           ? env.controller.dictate?.(id, mic)
           : env.controller.dictate?.(id)
     if (!job) return report('音声入力を開始できません。ほかの音声入力を終了し、録音と認識の状態を確認してください。')
-    if (field === 'task') set('')
+    watchExit.current()
     pending.current = job
     lock(true)
     const result = await job.result
@@ -127,7 +136,7 @@ export function VoiceInput({
     pending.current = undefined
     const visible = !!ready()
     setBusy(false)
-    listening?.(field === 'task' && visible && 'text' in result)
+    listening?.(field === 'task' && visible && ('text' in result || !!draft))
     if (!visible) return
     if ('text' in result) set(result.text)
     else report(result.error)
