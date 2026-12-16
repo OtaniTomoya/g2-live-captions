@@ -8383,6 +8383,50 @@ describe('§59 retained records', () => {
       expect(await result.valid?.()).toBe(false)
     },
   )
+  it.each(['safe', 'long', 'secret', 'slots'])(
+    'keeps related corrections together across overlapping matches: %s',
+    async (why) => {
+      const env = setup()
+      await startPhone(env, 'nosave')
+      await env.db.sessions.add({ ...session('exchange'), endedAt: 10 })
+      const put = (at: number, text: string, speaker: 'other' | 'self') =>
+        env.db.segments.add({ sessionId: 'exchange', at, text, speaker })
+      await put(1, '青葉の納期は木曜', 'self')
+      await put(2, '青葉の納期は火曜', 'other')
+      await put(
+        3,
+        'いいえ、金曜に延期です。' +
+          (why === 'long'
+            ? '文'.repeat(1199)
+            : why === 'secret'
+              ? env.settings().sttProviders[0]!.endpoint.apiKey
+              : ''),
+        'self',
+      )
+      if (why === 'slots')
+        await env.db.notes.add({
+          id: 'n',
+          kind: 'note',
+          title: '予定',
+          body: '青葉の納期は未定',
+          updatedAt: 500,
+          version: 'v',
+        })
+      env.transport.replies.push('{"points":[]}')
+      await done(ask(env))
+      if (why === 'safe') {
+        const turns = JSON.parse(env.transport.calls[0]!.user).speech
+        expect(turns).toMatchObject([
+          { turn: 1, text: '青葉の納期は木曜' },
+          { turn: 2, replyTo: 1, text: '青葉の納期は火曜' },
+          { turn: 3, replyTo: 2, text: 'いいえ、金曜に延期です。' },
+        ])
+      } else if (why === 'slots') {
+        expect(env.transport.calls[0]!.user).toContain('未定')
+        expect(env.transport.calls[0]!.user).not.toMatch(/火曜|木曜/)
+      } else expect(env.transport.calls).toHaveLength(0)
+    },
+  )
   it.each(['direct', 'context', 'unknown', 'gap', 'oversize', 'secret', 'full', 'both'])(
     '§59 retains adjacent correction with separate provenance: %s',
     async (why) => {

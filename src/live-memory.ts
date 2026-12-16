@@ -63,33 +63,59 @@ export async function liveMemory(
   signal: AbortSignal,
 ) {
   const score = relevant(question)
-  const best: RecordHit[] = []
+  const best: { turns: RecordHit[]; rank: number; at: number; nextId: number | undefined }[] = []
   let omitted = false
   function add(hit: RecordHit) {
     if (!hit.rank) return
-    const reply = hit.passage?.following
-    const texts = reply ? [hit.text, reply.text] : [hit.text]
+    const p = hit.passage
+    const f = p?.following
+    const turns: RecordHit[] = [hit]
+    let rank = hit.rank
+    if (p?.kind === 'speech') {
+      // lookup emits in source order. Extend the earlier exchange before testing
+      // limits so dropping a correction cannot leave its parent in a prior pair.
+      for (const group of best) {
+        if (group.nextId === undefined || (!p.ids.includes(group.nextId) && p.beforeId !== group.nextId)) continue
+        best.splice(best.indexOf(group), 1)
+        turns.unshift(...group.turns.slice(0, -1))
+        rank = Math.max(rank, group.rank)
+        break
+      }
+      if (f)
+        turns.push({
+          kind: roleLabel(f.role),
+          at: f.at,
+          text: f.text,
+          rank,
+          label: (p.source.title || p.source.modeName) + '　' + f.label,
+          passage: p,
+        })
+      if (
+        turns.length === 1 &&
+        best.some((group) =>
+          group.turns.some(
+            (h) =>
+              h.passage?.kind === 'speech' &&
+              h.passage.source.id === p.source.id &&
+              h.passage.ids.some((id) => p.ids.includes(id) || p.beforeId === id) &&
+              h.text === hit.text &&
+              h.kind === hit.kind,
+          ),
+        )
+      )
+        return
+    }
+    const text = turns.map((t) => t.text).join('')
     if (
-      texts.some((t) => containsCredential(t, settings)) ||
-      Array.from(texts.join('')).length > 1200 ||
-      containsCredential(texts.join('').replace(/\s*[\r\n\u2028\u2029]\s*/gu, ''), settings)
+      turns.length > 3 ||
+      Array.from(text).length > 1200 ||
+      turns.some((t) => containsCredential(t.text, settings)) ||
+      containsCredential(text.replace(/\s*[\r\n\u2028\u2029]\s*/gu, ''), settings)
     ) {
       omitted = true
       return
     }
-    if (
-      hit.passage?.kind === 'speech' &&
-      best.some(
-        (h) =>
-          h.passage?.kind === 'speech' &&
-          h.passage.source.id === hit.passage?.source.id &&
-          h.passage.ids.some((id) => hit.passage?.ids.includes(id) || id === hit.passage?.beforeId) &&
-          h.text === hit.text &&
-          h.kind === hit.kind,
-      )
-    )
-      return
-    best.push(hit)
+    best.push({ turns, rank, at: hit.at, nextId: f?.speechId })
     best.sort((a, b) => b.rank - a.rank || b.at - a.at)
     if (best.length > 3) {
       best.pop()
@@ -147,42 +173,18 @@ export async function liveMemory(
     }
   }
   signal.throwIfAborted()
-  // A reply can also rank independently. Charge the same source turn only once.
+  let room = 1200
   const hits: RecordHit[] = []
   const parents = new Map<RecordHit, RecordHit>()
-  const existing = (h: RecordHit) =>
-    h.passage?.kind === 'speech'
-      ? hits.find(
-          (other) =>
-            other.passage?.kind === 'speech' &&
-            other.passage.source.id === h.passage?.source.id &&
-            other.at === h.at &&
-            other.text === h.text,
-        )
-      : undefined
-  let room = 1200
-  for (const h of best) {
-    const p = h.passage
-    const f = p?.following
-    const pair: RecordHit[] = [h]
-    if (p && f)
-      pair.push({
-        kind: roleLabel(f.role),
-        at: f.at,
-        text: f.text,
-        rank: h.rank,
-        label: (p.source.title || p.source.modeName) + '　' + f.label,
-        passage: p,
-      })
-    const fresh = pair.filter((item) => !existing(item))
-    const n = fresh.reduce((sum, item) => sum + Array.from(item.text).length, 0)
-    if (hits.length + fresh.length > 3 || n > room) {
+  for (const { turns } of best) {
+    const n = turns.reduce((sum, t) => sum + Array.from(t.text).length, 0)
+    if (hits.length + turns.length > 3 || n > room) {
       omitted = true
       continue
     }
     room -= n
-    hits.push(...fresh)
-    if (pair[1]) parents.set(existing(pair[1])!, existing(h)!)
+    hits.push(...turns)
+    for (let i = 1; i < turns.length; i++) parents.set(turns[i]!, turns[i - 1]!)
   }
   hits.sort((a, b) => a.at - b.at)
   for (const [child, parent] of parents) child.replyTo = hits.indexOf(parent)

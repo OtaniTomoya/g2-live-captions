@@ -28,7 +28,7 @@ export interface Passage {
   before?: string
   after?: string
   role?: SegmentRow['speaker']
-  following?: Pick<Passage, 'text' | 'at' | 'label' | 'role'>
+  following?: Pick<Passage, 'text' | 'at' | 'label' | 'role'> & { speechId?: number }
 }
 
 const summaryParts = (s: SessionRow) => s.state.summary.split(`\n${RECAP_MARK}\n`)
@@ -284,6 +284,7 @@ export async function lookup(
       const roleOf = (row: Final) => (row.participantId ? ('unknown' as const) : row.speaker)
       function emit(row: Final, next?: Final, separate?: Final) {
         const following = separate && {
+          ...(live ? { speechId: separate.id } : {}),
           text: separate.text,
           at: separate.at,
           label: labelOf(separate),
