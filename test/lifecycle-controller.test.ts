@@ -5701,9 +5701,14 @@ describe('idle tools', () => {
       expect(a.fb.audio).toHaveLength(0)
     },
   )
-  it.each(['modes', 'text'] as const)(
-    'resumes processing on phone capture without dismissing the glasses guard in %s',
-    async (style) => {
+  it.each([
+    ['modes', false],
+    ['text', false],
+    ['modes', true],
+    ['text', true],
+  ] as const)(
+    'resumes processing on phone capture without dismissing the glasses guard in %s (concurrent wake %s)',
+    async (style, concurrent) => {
       const a = setup({
         settings: configured({ lensHintSeen: true, hub: { ...configured().hub, style } }),
         deps: { postprocess: { summaryDestination: () => 'target', verifyDestination: async () => true } },
@@ -5712,10 +5717,28 @@ describe('idle tools', () => {
       a.fb.gesture(back)
       await advance(100)
       expect(main(a)).toBe('タップで表示')
+      await done(
+        a.db.sessions.add({
+          ...session('waiting'),
+          endedAt: 2,
+          post: { id: 'waiting', phase: 'queued', revision: 0, attempts: 0, spent: 0 },
+        }),
+      )
+      await expect(
+        a.c.startSession({
+          modeId: 'conversation',
+          mic: 'phone',
+          saveSelection: async () => {
+            throw new Error('save failed')
+          },
+        }),
+      ).rejects.toThrow('save failed')
+      await advance(100)
+      expect((await a.db.sessions.get('waiting'))?.post?.phase).toBe('queued')
       await startPhone(a)
       const id = a.live()!.id
       await say(a, '提出は木曜です')
-      vi.spyOn(a.transport, 'complete').mockImplementation(async (call) => {
+      const calls = vi.spyOn(a.transport, 'complete').mockImplementation(async (call) => {
         if (call.schema?.name === 'saved_recap')
           return JSON.stringify({
             points: [{ kind: 'decision', text: '提出は木曜', sources: [{ turn: 1, quote: '木曜' }] }],
@@ -5725,11 +5748,18 @@ describe('idle tools', () => {
         return '{"minutes":[]}'
       })
       await done(a.c.end())
-      await advance(300)
-      expect((await a.db.sessions.get(id))?.post).toMatchObject({ phase: 'done', spent: 2 })
       expect(main(a)).toBe('タップで表示')
-      a.fb.gesture(tap)
-      await advance(100)
+      if (concurrent) a.fb.gesture(tap)
+      await advance(300)
+      expect((await a.db.sessions.get('waiting'))?.post?.phase).toBe('local')
+      expect(calls.mock.calls.filter(([call]) => call.schema?.name === 'saved_recap')).toHaveLength(1)
+      expect(calls.mock.calls.filter(([call]) => call.schema?.name === 'verify_recap')).toHaveLength(1)
+      expect((await a.db.sessions.get(id))?.post).toMatchObject({ phase: 'done', spent: 2 })
+      if (!concurrent) {
+        expect(main(a)).toBe('タップで表示')
+        a.fb.gesture(tap)
+        await advance(100)
+      }
       expect(a.live()).toBeNull()
     },
   )
@@ -5834,12 +5864,14 @@ describe('idle tools', () => {
       await advance(100)
       expect(a.fb.audio).toHaveLength(0)
       expect(main(a)).toContain('開始')
-      release()
-      await advance(100)
       clock.mockReturnValue(800)
       a.fb.gesture(tap)
       await advance(100)
       expect(a.live()?.phase).toBe('live')
+      const id = a.live()?.id
+      release()
+      await advance(100)
+      expect(a.live()).toMatchObject({ id, phase: 'live' })
     } finally {
       clock.mockRestore()
     }
