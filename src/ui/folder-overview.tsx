@@ -84,7 +84,18 @@ export function FolderOverview({ id, open }: { id: string; open: (id: string, fo
           )}
           {op.status}
           {(data.interrupted || data.incomplete) && (
-            <WarnCard>録音の中断や記録の欠落があるため、内容を確認してください。</WarnCard>
+            <WarnCard>
+              記録に抜けがあるため、内容を確認してください。
+              {data.rows
+                .filter((row) => row.gaps.length || row.saveIncomplete)
+                .map((row) => (
+                  <div key={row.id} data-testid="overview-gap" style={{ overflowWrap: 'anywhere' }}>
+                    {fmtDateTime(row.startedAt)}　{row.title || row.modeName}
+                    {row.saveIncomplete && <div>保存に欠落があります。</div>}
+                    {row.gaps.length > 0 && <div>録音の中断　{uncitedTimes(row.gaps)}</div>}
+                  </div>
+                ))}
+            </WarnCard>
           )}
           {saved &&
             (saved.points.some(
