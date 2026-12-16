@@ -25,7 +25,9 @@ export function photoExplanation(turn: Turn, settings: Settings) {
   if (!text || containsCredential(text, settings)) return ''
   const chars = Array.from(text)
   const preview = chars.length > 400 ? chars.slice(0, 399).join('') + '…' : text
-  return containsCredential(prepareCueText(preview), settings) ? '' : preview
+  const rendered = prepareCueText(preview)
+  if (!/[\p{L}\p{N}]/u.test(rendered) || rendered.normalize('NFKC').includes('://')) return ''
+  return containsCredential(rendered, settings) ? '' : preview
 }
 
 export function contextFor(previous: Turn[]) {

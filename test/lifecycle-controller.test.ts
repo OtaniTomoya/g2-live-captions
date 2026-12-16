@@ -10401,21 +10401,24 @@ it('§74 starts the hold only when leaving the first-use hint', async () => {
   await advance(hold)
   expect(last()).not.toContain('写真の答え')
 })
-it.each(['<pre><code>const x=1</code></pre>', '<ftp://localhost/path>', '[ref]: https://example.org'])(
-  '§74 skips non-prose %s',
-  async (text) => {
-    const e = setup()
-    await startPhone(e)
-    e.transport.replies.push(text)
-    const request = {
-      settings: e.settings(),
-      question: '質問',
-      previous: [],
-      photo: 'data:image/jpeg;base64,/9j/2Q==',
-      lensSession: e.live()!.id,
-    }
-    const reply = await done(e.c.askPhone(request, new AbortController().signal))
-    expect(reply).toHaveProperty('turn')
-    expect(reply).toHaveProperty('lensNotice', expect.stringContaining('スマホ'))
-  },
-)
+it.each([
+  '<pre><code>const x=1</code></pre>',
+  '<ftp://localhost/path>',
+  'ftp:\u200B//localhost/path',
+  '🫠',
+  '[ref]: https://example.org',
+])('§74 skips non-prose %s', async (text) => {
+  const e = setup()
+  await startPhone(e)
+  e.transport.replies.push(text)
+  const request = {
+    settings: e.settings(),
+    question: '質問',
+    previous: [],
+    photo: 'data:image/jpeg;base64,/9j/2Q==',
+    lensSession: e.live()!.id,
+  }
+  const reply = await done(e.c.askPhone(request, new AbortController().signal))
+  expect(reply).toHaveProperty('turn')
+  expect(reply).toHaveProperty('lensNotice', expect.stringContaining('スマホ'))
+})
