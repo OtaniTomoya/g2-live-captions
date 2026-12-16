@@ -183,3 +183,13 @@ it('uses adjacent self speech only to veto a lookup', () => {
     eligibleName({ ...company, trigger: '山田太郎', lookup: { kind: 'person', first: '太郎', last: '山田' } }, w, 100),
   ).toBeUndefined()
 })
+it('counts the separator of a delayed old final in the 400-character lookup window', () => {
+  const { web, settings, say } = context()
+  const old = web.epoch
+  web.configure(settings, 100, false)
+  web.configure(settings, 100, true)
+  say('青空工業')
+  // 9 role characters + 4 name + newline + 7 role characters + 380 = 401.
+  web.observe({ text: '語'.repeat(380), speaker: 'other', startMs: 100, endMs: 100, searchEpoch: old }, true)
+  expect(web.candidates(100)).toBeUndefined()
+})

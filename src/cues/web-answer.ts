@@ -92,10 +92,10 @@ export class WebSpeech {
       if (line.at > now || line.at < now - 60000) continue
       room -= line.role.length + line.text.length
       if (room < 0) break
+      room--
       if (line.epoch !== this.epoch || line.at < this.nameBoundary) continue
       context.push(line)
       if (line.role !== 'self: ') lines.push(line)
-      room--
     }
     if (lines.length) return { settings: this.settings, lines, context, signal: this.generation.signal }
   }
