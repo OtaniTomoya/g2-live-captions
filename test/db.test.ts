@@ -7,6 +7,7 @@ import {
   appendMinutesIfSaved,
   appendSegments,
   changeFolder,
+  changeMerge,
   checkpoint,
   createSession,
   deleteAllData,
@@ -1078,6 +1079,23 @@ describe('retention', () => {
       })),
     )
   })
+  it('§92 expires only the due source in a joined conversation, even after reopen', async () => {
+    await db.segments.add({ sessionId: 'new', at: 3, speaker: 'other', text: '残す発言' })
+    const rows = await listSessions(db)
+    expect(await changeMerge(db, rows, 'join', () => true)).toBe('saved')
+    const merged = await listSessions(db)
+    expect(merged[0]?.mergeId).toBeTruthy()
+    expect(merged[0]?.mergeId).toBe(merged[1]?.mergeId)
+    await reconcile(db, enable, () => now)
+    await tick(now + grace - 1)
+    db.close()
+    await db.open()
+    await tick(now + grace)
+    expect(await db.sessions.toCollection().primaryKeys()).toEqual(['live', 'new'])
+    expect(await db.tasks.toCollection().primaryKeys()).toEqual(['independent'])
+    expect((await db.segments.toArray()).map((row) => row.text)).toEqual(['残す発言'])
+    expect(await changeMerge(db, merged, 'split', () => true)).toBe('changed')
+  })
   it('is off by default, protects live sessions and atomically expires at the boundary across reopen', async () => {
     await tick(now + grace)
     expect(await readPolicy(db)).toBeUndefined()
@@ -1530,4 +1548,55 @@ it('§75 opens a v12 folder and chat without creating an overview', async () => 
   expect(await db.folders.get('f')).toEqual(folder)
   expect(await db.chats.get('c')).toEqual(chat)
   expect(await db.sessions.where('folderId').equals('f').primaryKeys()).toEqual(['s'])
+})
+describe('§92 reversible session merging', () => {
+  const makeRows = async () => {
+    const rows = ['a', 'b', 'c'].map((id, i) => ({
+      ...session(id, 100 * i),
+      endedAt: 100 * i + 90,
+      title: '会話' + id,
+    }))
+    await db.sessions.bulkAdd(rows)
+    return rows
+  }
+  const active = () => true
+  it.each(['missing', 'renamed', 'live', 'wipe', 'closed', 'revision'] as const)(
+    'rejects stale choices on %s without partial changes',
+    async (why) => {
+      const rows = await makeRows()
+      if (why === 'missing') await deleteSession(db, 'b')
+      if (why === 'renamed') await db.sessions.update('b', { title: '別の名前' })
+      if (why === 'live') await db.sessions.update('b', { endedAt: null })
+      if (why === 'wipe') await db.deletion.put({ scope: 'all', id: 'wipe' })
+      if (why === 'revision') await db.sessions.update('b', { transcriptRevision: 1 })
+      expect(await changeMerge(db, rows, 'join', () => why !== 'closed')).toBe('changed')
+      expect((await db.sessions.toArray()).every((row) => !row.mergeId)).toBe(true)
+    },
+  )
+  it('serializes competing merges and preserves all source rows', async () => {
+    const rows = await makeRows()
+    const outcomes = await Promise.all([
+      changeMerge(db, rows.slice(0, 2), 'join', active),
+      changeMerge(db, rows.slice(1), 'join', active),
+    ])
+    expect(outcomes.sort()).toEqual(['changed', 'saved'])
+    const linked = (await db.sessions.toArray()).filter((row) => row.mergeId)
+    expect(linked).toHaveLength(2)
+    expect(linked[0]?.mergeId).toBe(linked[1]?.mergeId)
+    expect(await changeMerge(db, linked, 'split', active)).toBe('saved')
+    expect(await db.sessions.toArray()).toEqual(rows)
+  })
+  it('keeps the original dates, corrections and independent deletion', async () => {
+    const rows = await makeRows()
+    await db.segments.add({ sessionId: 'a', at: 10, speaker: 'self', text: '旧', editedText: '訂正' })
+    await db.segments.add({ sessionId: 'b', at: 120, speaker: 'other', text: '次' })
+    expect(await changeMerge(db, rows, 'join', active)).toBe('saved')
+    expect((await db.sessions.toArray()).map((r) => r.endedAt)).toEqual([90, 190, 290])
+    expect(await db.segments.count()).toBe(2)
+    expect((await sessionDetail(db, 'a'))?.segments[0]?.editedText).toBe('訂正')
+    await deleteSession(db, 'a')
+    expect(await db.segments.count()).toBe(1)
+    expect((await sessionDetail(db, 'b'))?.segments[0]?.text).toBe('次')
+    expect((await db.sessions.get('b'))?.mergeId).toBeTruthy()
+  })
 })

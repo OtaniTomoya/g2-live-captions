@@ -52,6 +52,7 @@ export interface PostJob {
   attempts: number
 }
 export interface SessionRow {
+  readonly mergeId?: string
   /** §79 uses import time for ordering and retention. */
   readonly imported?: 'text'
   readonly referencesAllowed?: boolean | undefined
@@ -905,4 +906,48 @@ export async function saveTranscript(
       return 'saved'
     },
   )
+}
+
+export async function changeMerge(
+  db: AppDB,
+  rows: readonly SessionRow[],
+  action: 'join' | 'split',
+  active: () => boolean,
+): Promise<'changed' | 'saved'> {
+  const ids = new Set(rows.map((row) => row.id))
+  const groups = new Set(rows.map((row) => row.mergeId))
+  if (ids.size < 2 || ids.size !== rows.length || (action === 'split' && (groups.size !== 1 || groups.has(undefined))))
+    return 'changed'
+  groups.delete(undefined)
+  return db.transaction('rw', [db.sessions, db.deletion], async () => {
+    if ((await db.deletion.get('all')) || !active()) return 'changed'
+    const current = await db.sessions.bulkGet([...ids])
+    if (
+      current.some(
+        (row, i) =>
+          !row ||
+          row.endedAt === null ||
+          (
+            [
+              'startedAt',
+              'endedAt',
+              'modeId',
+              'modeName',
+              'title',
+              'folderId',
+              'mergeId',
+              'transcriptRevision',
+            ] as const
+          ).some((k) => row[k] !== rows[i]?.[k]),
+      )
+    )
+      return 'changed'
+    if (groups.size && (await db.sessions.filter((row) => groups.has(row.mergeId) && !ids.has(row.id)).first()))
+      return 'changed'
+    if (!active()) return 'changed'
+    const mergeId = action === 'join' ? crypto.randomUUID() : undefined
+    await db.sessions.bulkUpdate([...ids].map((key) => ({ key, changes: { mergeId } })))
+    if (!active()) throw new Error()
+    return 'saved'
+  })
 }

@@ -40,6 +40,7 @@ import {
 import { HistoryPage } from './history'
 import { ImportPage } from './import-session'
 import { MinuteList } from './live'
+import { MergedPage, mergeGroups, searchKey } from './merged'
 import { NotesPage } from './notes'
 import { CueBookmark, cueLabel, PeoplePage, SpeechMarks } from './people'
 import { SessionPlace } from './place'
@@ -57,10 +58,16 @@ export function SessionsPage() {
   const env = useEnv()
   const { sessions, settings } = useData()
   const filters = useSessionFilters()
-  const folders = useFolders(sessions, (id) =>
-    env.nav.push(
-      <FolderOverview id={id} open={(id, focus) => env.nav.push(<SessionDetailPage id={id} focus={focus} />)} />,
-    ),
+  const folders = useFolders(
+    sessions,
+    (id) =>
+      env.nav.push(
+        <FolderOverview id={id} open={(id, focus) => env.nav.push(<SessionDetailPage id={id} focus={focus} />)} />,
+      ),
+    () => {
+      filters.setQuery('')
+      filters.setFilter(null)
+    },
   )
   const { recovery } = useExportRecovery()
   useLayoutEffect(() => {
@@ -175,8 +182,6 @@ function useSessionDates() {
   )
 }
 
-const searchKey = (text: string) => text.normalize('NFKC').trim().toLowerCase()
-
 const sessionLength = (s: SessionRow) =>
   s.imported === 'text' ? '取り込み・長さ不明' : s.endedAt === null ? '' : '長さ ' + fmtClock(s.endedAt - s.startedAt)
 
@@ -256,11 +261,14 @@ function SessionLibrary({
       searchKey(date).includes(dateNeedle) ||
       key.some((value) => value.includes(needle)),
   )
+  const groups = useMemo(() => mergeGroups(sessions), [sessions])
+  const collapse = !needle && active === null && folders.scope === 'all' && !folders.selection
   const visible = new Map<string, typeof entries>()
   for (const entry of matches) {
     const { row } = entry
     counts.set(row.modeId, (counts.get(row.modeId) ?? 0) + 1)
     if (active !== null && active !== row.modeId) continue
+    if (collapse && row.mergeId && groups.has(row.mergeId)) continue
     const group = visible.get(row.modeId)
     if (group) group.push(entry)
     else visible.set(row.modeId, [entry])
@@ -318,7 +326,45 @@ function SessionLibrary({
           </ion-segment-button>
         ))}
       </ion-segment>
-      {!visible.size ? (
+      {collapse && groups.size > 0 && (
+        <ion-list inset={true}>
+          <ion-list-header>
+            <ion-label>結合した会話（件数は元の会話で集計）</ion-label>
+          </ion-list-header>
+          {Array.from(groups, ([id, rows]) => (
+            <ion-item
+              key={id}
+              data-merge={id}
+              button={true}
+              detail={true}
+              onClick={() =>
+                env.nav.push(<MergedPage id={id} open={(id) => env.nav.push(<SessionDetailPage id={id} />)} />)
+              }
+            >
+              <ion-label class="ion-text-wrap">
+                <h2>
+                  {rows.length}件　
+                  {rows
+                    .slice(0, 2)
+                    .map((s) => s.title ?? automaticTitle(s) ?? s.modeName)
+                    .join('・')}
+                  {rows.length > 2 ? '…' : ''}
+                </h2>
+                <p>{dates.long.format(rows[0]!.startedAt)}</p>
+                {rows.some((s) => s.saveIncomplete) && <p>一部を保存できませんでした</p>}
+                {rows
+                  .filter((s) => s.post || s.postCalls)
+                  .map((s) => (
+                    <p key={s.id}>
+                      {s.title ?? s.modeName}　{postStatus(s)}
+                    </p>
+                  ))}
+              </ion-label>
+            </ion-item>
+          ))}
+        </ion-list>
+      )}
+      {!visible.size && !(collapse && groups.size) ? (
         <div class="empty" role="status">
           条件に合う会話はありません。
           <br />
@@ -362,6 +408,7 @@ function SessionLibrary({
                         {postStatus(s)}
                       </p>
                     )}
+                    {s.mergeId && groups.has(s.mergeId) && <p>結合済み</p>}
                     {date}
                     {s.saveIncomplete ? <p>一部を保存できませんでした</p> : null}
                     <p>

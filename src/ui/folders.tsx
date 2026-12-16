@@ -1,6 +1,7 @@
 import type { ComponentChildren } from 'preact'
 import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
-import { type Folder, type FolderChange, folderKey, type SessionRow } from '../db'
+import { changeMerge, type Folder, type FolderChange, folderKey, type SessionRow } from '../db'
+import { reconcile } from '../retention'
 import { evValue, Hint } from './common'
 import { useData, useEnv } from './env'
 
@@ -9,8 +10,12 @@ const messages = {
   duplicate: '同じ名前のフォルダがあります。',
   changed: '会話またはフォルダが変更されました。一覧を確認してください。',
 }
-export function useFolders(sessions: readonly SessionRow[] | null | undefined, openOverview: (id: string) => void) {
-  const { store, overlays } = useEnv()
+export function useFolders(
+  sessions: readonly SessionRow[] | null | undefined,
+  openOverview: (id: string) => void,
+  onJoined: () => void,
+) {
+  const { store, overlays, nav, stackTab } = useEnv()
   const { folders } = useData()
   const [filter, setFilter] = useState('all')
   const [draft, setDraft] = useState<{ before: Folder | null; name: string; touched?: boolean } | null>(null)
@@ -69,6 +74,51 @@ export function useFolders(sessions: readonly SessionRow[] | null | undefined, o
       }
     } catch {
       if (store.active()) overlays.toast('フォルダの変更を保存できませんでした。もう一度お試しください。', 'danger')
+    } finally {
+      lock.current = false
+      setBusy(false)
+    }
+  }
+  const mounted = useRef(true)
+  useLayoutEffect(
+    () => () => {
+      mounted.current = false
+    },
+    [],
+  )
+  async function join() {
+    if (!selection || selection.length < 2 || lock.current) return
+    const active = () => mounted.current && store.active() && nav.current() === stackTab
+    lock.current = true
+    setBusy(true)
+    try {
+      if (
+        !(await overlays.confirm({
+          header: selection.length + '件を結合しますか',
+          message:
+            '元の会話と保存期限は変わりません。あとから解除できます。' +
+            selection
+              .map((s) => '　' + new Date(s.startedAt).toLocaleString('ja-JP') + ' ' + (s.title ?? s.modeName))
+              .join(''),
+          confirm: '結合',
+        })) ||
+        !active()
+      )
+        return
+      await reconcile(store.db)
+      const result = selection === selected.current ? await changeMerge(store.db, selection, 'join', active) : 'changed'
+      await store.refreshSessions()
+      if (!active()) return
+      select(null)
+      if (result === 'changed')
+        overlays.toast('会話が変更されたか、結合済みの一部だけを選択しています。一覧から選び直してください。', 'danger')
+      else {
+        setFilter('all')
+        onJoined()
+        overlays.toast('会話を結合しました')
+      }
+    } catch {
+      if (active()) overlays.toast('結合できませんでした。一覧を確認してください。', 'danger')
     } finally {
       lock.current = false
       setBusy(false)
@@ -158,19 +208,32 @@ export function useFolders(sessions: readonly SessionRow[] | null | undefined, o
           </ion-item>
         </>
       ) : selection ? (
-        <ion-item>
-          <ion-button fill="clear" disabled={busy} onClick={() => select(null)}>
-            キャンセル
-          </ion-button>
-          <ion-button
-            slot="end"
-            disabled={busy || !selection.length}
-            data-testid="folder-move"
-            onClick={() => void move()}
+        <>
+          <ion-item>
+            <ion-button fill="clear" disabled={busy} onClick={() => select(null)}>
+              キャンセル
+            </ion-button>
+            {folders.length > 0 && (
+              <ion-button
+                slot="end"
+                disabled={busy || !selection.length}
+                data-testid="folder-move"
+                onClick={() => void move()}
+              >
+                {selection.length}件を移動
+              </ion-button>
+            )}
+          </ion-item>
+          <ion-item
+            button={true}
+            disabled={busy || selection.length < 2}
+            data-testid="merge-join"
+            onClick={() => void join()}
           >
-            {selection.length}件を移動
-          </ion-button>
-        </ion-item>
+            選択した{selection.length}件を結合
+          </ion-item>
+          <Hint>2件以上を選びます。結合済みの会話は全件を選んでください。</Hint>
+        </>
       ) : (
         <>
           <ion-item>
@@ -182,7 +245,7 @@ export function useFolders(sessions: readonly SessionRow[] | null | undefined, o
             >
               フォルダを作成
             </ion-button>
-            {rows.length > 0 && folders.length > 0 && (
+            {(rows.length >= 2 || (rows.length > 0 && folders.length > 0)) && (
               <ion-button
                 slot="end"
                 fill="clear"

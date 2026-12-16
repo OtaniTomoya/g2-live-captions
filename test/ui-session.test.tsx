@@ -2779,6 +2779,61 @@ describe('session export (SPEC §11, Q14)', () => {
   const setNav = (key: 'clipboard' | 'share', value: unknown) =>
     Object.defineProperty(navigator, key, { value, configurable: true, writable: true })
 
+  async function selectedPair() {
+    const h = await savedConversation([{ from: 1150, to: 1160 }], [], true)
+    const original = (await h.db.sessions.get('s1'))!
+    await h.db.sessions.add({
+      ...original,
+      id: 's2',
+      title: '港町',
+      startedAt: 2001,
+      endedAt: 3000,
+      gaps: [],
+      saveIncomplete: true,
+    })
+    await h.db.segments.add({ sessionId: 's2', at: 2200, text: '訂正前', editedText: '訂正後ABC', speaker: 'self' })
+    await h.store.refreshSessions()
+    await settle()
+    await click($('[data-testid=folder-select]'))
+    for (const id of ['s1', 's2']) await ion($(`[data-pick=${id}]`), 'ionChange', { checked: true })
+    h.overlays.confirm = async () => true
+    return h
+  }
+  it('§92 joins originals, searches corrected text, copies all speech and separates', async () => {
+    const h = await selectedPair()
+    const writeText = vi.fn(async (_: string) => {})
+    setNav('clipboard', { writeText })
+    await click($('[data-testid=merge-join]'))
+    await vi.waitFor(() => expect($('[data-merge]')).toBeTruthy())
+    expect(top().querySelector('[data-session]')).toBeNull()
+    await input($('[data-testid=session-search]'), '港町')
+    expect($('[data-session=s2]').textContent).toContain('結合済み')
+    await input($('[data-testid=session-search]'), '')
+    await click($('[data-merge]'))
+    await vi.waitFor(() => expect(top().textContent).toContain('訂正後ABC'))
+    await input($('[data-testid=merge-search]'), 'ａｂｃ')
+    expect(top().textContent).not.toContain('こんにちは')
+    expect(top().textContent).toContain('訂正後ABC')
+    await click($('[data-testid=merge-copy]'))
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledOnce())
+    const body = writeText.mock.calls[0]?.[0]
+    expect(body).toMatch(/こんにちは[\s\S]*録音が途切れました[\s\S]*自分　訂正後ABC/)
+    expect(body).toContain('一部を保存できません')
+    expect(body).not.toMatch(/訂正前|週末の予定/)
+    await click($('[data-testid=merge-split]'))
+    await vi.waitFor(() => expect($('[data-session=s1]')).toBeTruthy())
+    expect((await h.db.sessions.toArray()).every((s) => !s.mergeId)).toBe(true)
+  })
+  it('§92 rejects a changed source while confirming', async () => {
+    const h = await selectedPair()
+    h.overlays.confirm = async () => {
+      await h.db.sessions.update('s2', { title: '変更' })
+      return true
+    }
+    await click($('[data-testid=merge-join]'))
+    await vi.waitFor(() => expect($('[data-session=s2]').textContent).toContain('変更'))
+    expect((await h.db.sessions.toArray()).every((s) => !s.mergeId)).toBe(true)
+  })
   it('§78 distinguishes untitled conversations in the same minute before exporting', async () => {
     const h = await savedConversation()
     const original = (await h.db.sessions.get('s1'))!
