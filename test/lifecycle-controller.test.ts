@@ -10952,3 +10952,46 @@ it.each(['tap', 'settings'])(
     ).not.toContain('手動の要約')
   },
 )
+it('§94 waits for each page of a promoted summary before another click', async () => {
+  let generation = 'first'
+  const a = setup({ deps: { sessionContext: () => '合成の予定', meetingGeneration: () => generation } })
+  await startPhone(a)
+  a.transport.replies.push(cueJson('自動回答'))
+  await say(a, '何時ですか？')
+  a.transport.replies.push('手動の要約' + '例'.repeat(74) + '結論')
+  a.fb.gesture(OsEventTypeList.SCROLL_TOP_EVENT)
+  await settle()
+  a.fb.list({ currentSelectItemName: '要約' })
+  await settle()
+  generation = 'second'
+  a.setSettings(a.settings())
+  await settle()
+  const body = a.fb.texts.find((t) => t.content.includes('手動の要約'))!
+  const shown = () =>
+    a.fb.texts
+      .slice()
+      .reverse()
+      .find((t) => t.id === body.id)?.content
+  expect(shown()).not.toContain('結論')
+  let release!: () => void
+  const hold = new Promise<void>((r) => {
+    release = r
+  })
+  const send = a.fb.bridge.textContainerUpgrade.bind(a.fb.bridge)
+  const update = vi.spyOn(a.fb.bridge, 'textContainerUpgrade').mockImplementation(async (p) => {
+    await hold
+    return send(p)
+  })
+  const click = () => a.fb.gesture(OsEventTypeList.CLICK_EVENT)
+  click()
+  await settle()
+  expect(update).toHaveBeenCalled()
+  click()
+  release()
+  await settle()
+  update.mockRestore()
+  expect(shown()).toContain('結論')
+  click()
+  await settle()
+  expect(shown()).not.toContain('結論')
+})

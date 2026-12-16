@@ -2881,7 +2881,6 @@ export class LifecycleController implements AppController {
         case 'cueDismiss':
           if (this.run?.promotedCue && this.run.promotedCue === this.lens.currentCueId) {
             if (!this.renderer.promptReady('session')) return false
-            delete this.run.promotedCue
           }
           return true
         case 'startSession':
