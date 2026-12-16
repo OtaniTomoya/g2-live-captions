@@ -1721,6 +1721,16 @@ describe('session export (SPEC §11, Q14)', () => {
       exit === 'erase' ? 0 : 1,
     )
   })
+  it('discards an open place draft after bulk deletion', async () => {
+    const h = await openDetail()
+    await h.db.places.add({ sessionId: 's1', version: 'v', kind: 'label', label: '消す場所' })
+    await vi.waitFor(() => expect($('[data-testid=place-edit]').textContent).toContain('消す場所'))
+    await click($('[data-testid=place-edit]'))
+    await input($('[data-testid=place-label]'), '消す場所の編集')
+    await h.db.places.clear()
+    await vi.waitFor(() => expect(top().querySelector('[data-testid=place-label]')).toBeNull())
+    expect($('[data-testid=place-edit]').textContent).toContain('場所を入力')
+  })
   it('edits a local place in the header without adding it to detail payloads or exports', async () => {
     const h = await openDetail()
     await h.db.places.add({ sessionId: 's1', version: 'v', kind: 'area', latitude: 12.3, longitude: -45.6 })

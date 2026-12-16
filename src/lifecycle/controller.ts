@@ -302,6 +302,7 @@ export class LifecycleController implements AppController {
   /** Only retarget a startup once it has reached the initial open, after the page and STT. */
   private micStartGen = -1
   private micSwitch: { gen: number; done: Promise<void> } | null = null
+  private onFirstMic: (() => void) | undefined
   private locationRequest: AbortController | undefined
   private runGen = 0
   private historyLifetime = new AbortController()
@@ -1022,18 +1023,29 @@ export class LifecycleController implements AppController {
     this.changed()
     try {
       await this.bringUp(run, gen, page)
-      if (permission && locate && request) {
-        const current = () =>
-          this.run === run &&
-          gen === this.runGen &&
-          run.phase === 'live' &&
-          !this.disposed &&
-          !this.d.getSettings().privateMode
-        void permission
-          .then((id) =>
-            id && current() ? capturePlace(this.d.db, run.id, id, locate, request.signal, current) : undefined,
-          )
-          .catch(reportPlaceError)
+      if (permission && locate && request && !request.signal.aborted && gen === this.runGen) {
+        this.onFirstMic = () => {
+          this.onFirstMic = undefined
+          const current = () =>
+            this.run === run &&
+            gen === this.runGen &&
+            run.phase === 'live' &&
+            !this.disposed &&
+            !this.d.getSettings().privateMode
+          void permission
+            .then((id) =>
+              id && current() ? capturePlace(this.d.db, run.id, id, locate, request.signal, current) : undefined,
+            )
+            .catch(reportPlaceError)
+        }
+        request.signal.addEventListener(
+          'abort',
+          () => {
+            this.onFirstMic = undefined
+          },
+          { once: true },
+        )
+        if (this.audio.current.kind === 'on') this.onFirstMic()
       }
     } catch (e) {
       // Nothing is left running after a failed start; an empty row is deleted by finalization.
@@ -1415,6 +1427,7 @@ export class LifecycleController implements AppController {
   // ---- mic ----------------------------------------------------------------------------
 
   private onMicState(s: MicState): void {
+    if (s.kind === 'on') this.onFirstMic?.()
     this.lens.setFlags({ noInput: s.kind === 'noAudio' })
     if (s.kind !== 'opening') this.log('mic', s.kind)
     this.changed()

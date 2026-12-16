@@ -28,14 +28,10 @@ function Failed({ reload }: { reload: () => void }) {
 
 export function PlaceSettings() {
   const { store, overlays } = useEnv()
-  const { result, reload } = usePlaceData(
-    async (db) => ({ enabled: !!(await consent(db)), count: await db.places.count() }),
-    'settings',
-  )
+  const { result, reload } = usePlaceData(async (db) => !!(await consent(db)), 'settings')
   const [busy, setBusy] = useState(false)
   if (!result) return null
-  if (result === 'failed') return <Failed reload={reload} />
-  const { enabled, count } = result.value
+  const enabled = result === 'failed' || result.value
   async function change(action: 'enable' | 'disable' | 'clear') {
     if (busy) return
     setBusy(true)
@@ -61,6 +57,7 @@ export function PlaceSettings() {
       )
         return
       await configurePlaces(store.db, action, () => store.active())
+      if (result === 'failed') reload()
       if (store.active())
         overlays.toast(
           clear
@@ -77,10 +74,11 @@ export function PlaceSettings() {
   }
   return (
     <>
+      {result === 'failed' && <Failed reload={reload} />}
       <ion-list inset={true}>
         <ion-item>
           <ion-label class="ion-text-wrap">
-            会話の場所を自動記録<p>{enabled ? 'オン' : 'オフ'}</p>
+            会話の場所を自動記録<p>{result === 'failed' ? '状態不明' : enabled ? 'オン' : 'オフ'}</p>
           </ion-label>
           <ion-button
             data-testid="place-switch"
@@ -91,7 +89,7 @@ export function PlaceSettings() {
             {enabled ? 'オフにする' : 'オンにする'}
           </ion-button>
         </ion-item>
-        <ion-item button={true} disabled={busy || !count} data-testid="clear-places" onClick={() => change('clear')}>
+        <ion-item button={true} disabled={busy} data-testid="clear-places" onClick={() => change('clear')}>
           <ion-label color="danger">すべての会話の場所を削除</ion-label>
         </ion-item>
       </ion-list>
@@ -107,6 +105,9 @@ export function SessionPlace({ id }: { id: string }) {
   const { result, reload } = usePlaceData((db) => db.places.get(id), id)
   const [draft, set] = useState<{ before: Place | undefined; text: string }>()
   const [busy, save] = useState(false)
+  useLayoutEffect(() => {
+    if (draft?.before && result && result !== 'failed' && !result.value) set(undefined)
+  }, [result, draft])
   if (!result) return null
   if (result === 'failed') return <Failed reload={reload} />
   const place = result.value

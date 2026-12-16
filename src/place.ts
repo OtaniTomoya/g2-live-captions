@@ -1,4 +1,4 @@
-import { type AppLocation, appLocationFromJson } from '@evenrealities/even_hub_sdk'
+import type { AppLocation } from '@evenrealities/even_hub_sdk'
 import { z } from 'zod'
 import { type AppDB, participantName } from './db'
 
@@ -51,6 +51,7 @@ export async function editPlace(
   })
 }
 
+const coordinates = z.object({ latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180) })
 const rounded = (n: number) => Number(n.toFixed(1))
 async function area(locate: Locate, signal: AbortSignal) {
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -64,7 +65,7 @@ async function area(locate: Locate, signal: AbortSignal) {
   try {
     const value = await Promise.race([expired, locate()])
     const elapsed = Date.now() - start
-    const fix = value && appLocationFromJson(value)
+    const fix = coordinates.safeParse(value).data
     if (fix && elapsed >= 0 && elapsed < placeTimeout)
       return { kind: 'area' as const, latitude: rounded(fix.latitude), longitude: rounded(fix.longitude) }
   } catch {
