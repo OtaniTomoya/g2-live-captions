@@ -5790,6 +5790,105 @@ describe('idle tools', () => {
   const next = OsEventTypeList.SCROLL_BOTTOM_EVENT
   const prev = OsEventTypeList.SCROLL_TOP_EVENT
 
+  it.each(['cards', 'text', 'plain'] as const)(
+    '§106 opens only the current script by explicit tap in %s',
+    async (style) => {
+      const worker = await import('../src/worker-job')
+      const job = vi.spyOn(worker, 'workerJob').mockResolvedValue(['本日の議題'])
+      try {
+        const a = make({ style, tools: ['captions', 'present'] })
+        await a.db.script.put({ id: 'latest', revision: 'r', body: '本日の議題' })
+        await advance(100)
+        a.fb.gesture(next)
+        a.fb.gesture(tap)
+        await advance(100)
+        expect(main(a)).toContain('● 発表（台本）')
+        expect(job).not.toHaveBeenCalled()
+        expect(a.c.getState().reading).toBe(false)
+        a.fb.gesture(tap)
+        await advance(100)
+        await advance(100)
+        await advance(100)
+        expect(job).toHaveBeenCalledWith(expect.any(Function), '本日の議題', expect.anything())
+        expect(main(a)).toBe('本日の議題')
+        await a.db.script.put({ id: 'latest', revision: 'r2', body: '別の原稿' })
+        await advance(100)
+        await advance(100)
+        expect(a.c.getState().reading).toBe(false)
+        expect(a.fb.lensText()).not.toContain('別の原稿')
+        expect(a.fb.audio).toHaveLength(0)
+        expect(a.transport.calls).toHaveLength(0)
+      } finally {
+        job.mockRestore()
+      }
+    },
+  )
+  it('§106 shows how to save a script when the last script was deleted, without recording', async () => {
+    const a = make({ tools: ['present'] })
+    await a.db.script.put({ id: 'latest', revision: 'empty' })
+    await advance(100)
+    a.fb.gesture(tap)
+    await advance(100)
+    await advance(100)
+    expect(main(a)).toContain('スマホの「発表」で台本を保存してください')
+    await advance(4000)
+    expect(a.c.getState().reading).toBe(false)
+    expect(a.fb.audio).toHaveLength(0)
+  })
+
+  it('blocks tap-through to captions when a script is closed after the hub order changes', async () => {
+    const a = make({ tools: ['reader', 'captions'] })
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+    try {
+      await a.db.script.put({ id: 'latest', revision: 'r', body: '開会' })
+      await advance(100)
+      expect(a.c.openScript('r')).toBe(true)
+      const s = a.settings()
+      a.setSettings({ ...s, hub: { ...s.hub, tools: ['captions'] } })
+      a.c.closeReader()
+      await advance(100)
+      expect(main(a)).toContain('● 字幕のみ')
+      clock.mockReturnValue(799)
+      a.fb.gesture(tap)
+      await advance(100)
+      expect(a.live()).toBeNull()
+      expect(a.fb.audio).toHaveLength(0)
+      clock.mockReturnValue(800)
+      a.fb.gesture(tap)
+      await advance(100)
+      expect(a.live()).toMatchObject({ mic: 'glasses', persisted: false })
+    } finally {
+      clock.mockRestore()
+    }
+  })
+  it('§106 wakes before opening the presentation tool and keeps the mic off', async () => {
+    const a = make({ blank: true })
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+    try {
+      await advance(100)
+      a.fb.gesture(prev)
+      await advance(100)
+      a.fb.gesture(prev)
+      await advance(100)
+      expect(main(a)).toContain('● 発表（台本）')
+      await advance(30100)
+      expect(main(a)).toBe('')
+      a.fb.gesture(tap)
+      await advance(100)
+      clock.mockReturnValue(799)
+      a.fb.gesture(tap)
+      await advance(100)
+      expect(a.c.getState().reading).toBe(false)
+      clock.mockReturnValue(800)
+      a.fb.gesture(tap)
+      await advance(100)
+      await advance(100)
+      expect(main(a)).toContain('スマホの「発表」で台本を保存してください')
+      expect(a.fb.audio).toHaveLength(0)
+    } finally {
+      clock.mockRestore()
+    }
+  })
   describe('§63', () => {
     beforeEach(() => {
       const clock = vi.spyOn(performance, 'now').mockImplementation(() => Date.now() - T0)

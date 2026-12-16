@@ -26,13 +26,18 @@ export class ScriptReader {
     private exit: () => void,
     private settings: () => Settings,
   ) {}
-  open(revision: string) {
+  open(revision?: string) {
     this.timeout = setTimeout(() => this.fail(), 15000)
     this.draw()
     this.sub = liveQuery(() => scriptSnapshot(this.db).catch(() => null)).subscribe({
       next: (s) => {
         if (this.disposed) return
         if (!s) return this.fail()
+        if (revision === undefined) {
+          if (!s.body) return this.fail(S.empty)
+          if (!s.revision) return this.fail()
+          revision = s.revision
+        }
         if (s.revision !== revision || !s.body) return this.exit()
         if (this.job.signal.aborted) return
         if (this.body === s.body) return
@@ -73,14 +78,14 @@ export class ScriptReader {
       return this.fail()
     this.draw()
   }
-  private fail() {
+  private fail(message = S.error) {
     if (this.job.signal.aborted) return
     clearTimeout(this.timeout)
     this.job.abort()
     this.body = ''
     this.pages = []
     this.timeout = setTimeout(this.exit, 3000)
-    this.message = S.error
+    this.message = message
     this.draw()
   }
   dispose() {

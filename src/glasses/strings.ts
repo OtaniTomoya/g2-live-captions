@@ -112,6 +112,7 @@ export const toolLabels: Record<HubTool, string> = {
   calendar: '予定',
   record: '会話を選ぶ',
   captions: '字幕のみ',
+  present: '発表（台本）',
   reader: '保存した会話',
   tasks: 'やること',
   ask: '質問（音声）',
@@ -134,6 +135,7 @@ export const HUB = {
 } as const
 
 export const SCRIPT = {
+  empty: 'スマホの「発表」で台本を保存してください',
   loading: '台本を準備中',
   error: '台本を表示できません',
   exit: '長押しで終了',
