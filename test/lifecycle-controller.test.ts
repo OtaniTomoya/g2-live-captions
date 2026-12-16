@@ -7091,6 +7091,56 @@ describe('regular live translation §39', () => {
 })
 
 describe('§41 explicit web answers', () => {
+  it.each(['retry', 'invalid', 'failed End', 'pagehide', 'settings', 'pause'])(
+    'discards web speech or pending answers on %s',
+    async (reason) => {
+      const settings = configured({ mic: 'phone', lensHintSeen: true })
+      settings.search = { ...settings.search, enabled: true }
+      const env = setup({ settings })
+      await startPhone(env)
+      env.fb.audioFrame()
+      const searchEpoch = env.stt().pushed.at(-1)!.searchEpoch!
+      env.stt().emit({
+        type: 'final',
+        searchEpoch,
+        text: 'question',
+        speaker: 'other',
+        startMs: Date.now(),
+        endMs: Date.now(),
+      })
+      if (reason === 'retry' || reason === 'invalid') {
+        if (reason === 'retry') await done(env.c.retryStt())
+        else env.setSettings({ ...settings, sttProviders: [] })
+        await settle()
+        env.transport.replies.push('answer')
+        env.c.runQuickAction('qa-answer')
+        await settle()
+        expect(env.transport.calls.map((c) => c.schema?.name)).toEqual([undefined])
+        return
+      }
+      let resolve!: (v: string) => void
+      env.transport.replies.push(
+        new Promise<string>((r) => {
+          resolve = r
+        }),
+      )
+      env.c.runQuickAction('qa-answer')
+      await settle()
+      expect(env.live()?.cues.at(-1)?.streaming).toBe(true)
+      if (reason === 'failed End') {
+        const fail = vi.spyOn(env.db.segments, 'bulkAdd').mockRejectedValueOnce(new Error('full'))
+        await expect(finish(env.c.end())).rejects.toThrow(SAVE_ERROR)
+        fail.mockRestore()
+      } else if (reason === 'pagehide') env.c.suspendProcessing()
+      else if (reason === 'pause') await done(env.c.pause())
+      else env.setSettings({ ...settings, search: { ...settings.search, enabled: false } })
+      resolve('{"query":null}')
+      await settle()
+      expect(env.live()?.cues).toEqual([])
+      expect(env.transport.calls).toHaveLength(1)
+    },
+  )
+
   it.each(['phone', 'glasses'])(
     'uses only current speech from %s and keeps sources off glasses and disk',
     async (from) => {

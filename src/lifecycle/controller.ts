@@ -1413,6 +1413,7 @@ export class LifecycleController implements AppController {
     const pendingMinutes = minutesJob
       ? { limited: minutesJob.limited, sessionCap: this.d.getSettings().caps.sessionCalls }
       : undefined
+    run.cues = run.cues.filter((c) => !c.streaming)
     this.engine.beginEnd()
     const restoreCaptions = run.persisted ? this.lens.captionsForRetry() : undefined
     this.lens.idle()
@@ -1517,6 +1518,7 @@ export class LifecycleController implements AppController {
   }
 
   private stopResources(run = this.run): Promise<void> {
+    this.web.reset(this.now())
     const closing = this.speech.stop(this.audio)
     // A failed End can bring back the run after it left this.run.
     if (run) this.setPartial(run, null)
@@ -1546,8 +1548,10 @@ export class LifecycleController implements AppController {
   async retryStt(): Promise<void> {
     const run = this.run
     if (run?.phase !== 'live' || this.sttBlocked) return
-    if (this.speech.current) await this.speech.current.restart()
-    else {
+    if (this.speech.current) {
+      this.web.reset(this.now())
+      await this.speech.current.restart()
+    } else {
       const r = activeStt(this.d.getSettings())
       if (r && validateSttRecord(r).length === 0) await this.startStt(r)
     }

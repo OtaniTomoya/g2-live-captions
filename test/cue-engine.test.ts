@@ -1252,6 +1252,11 @@ describe('web answer boundaries', () => {
   const send = vi.fn<typeof fetch>()
   let web: WebSpeech
   beforeEach(() => {
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+      const ac = new AbortController()
+      setTimeout(() => ac.abort(), ms)
+      return ac.signal
+    })
     const settings = parseSettings('')
     ;(SEARXNG_ORIGINS as Set<string>).add(host)
     settings.search = {
@@ -1273,6 +1278,7 @@ describe('web answer boundaries', () => {
   })
   afterEach(() => {
     vi.unstubAllGlobals()
+    vi.restoreAllMocks()
     ;(SEARXNG_ORIGINS as Set<string>).delete(host)
   })
   it.each([503, 429, 403, 400])('backs up only on outage %i', async (status) => {
@@ -1285,15 +1291,21 @@ describe('web answer boundaries', () => {
     expect(t.calls[1]?.call.receipt).not.toBe(t.calls[0]?.call.receipt)
     expect(of('action').at(-1)?.cue.text).toBe((status === 503 ? 'ウェブ該当なし' : 'ウェブ検索不可') + '　回答例')
   })
-  it.each(['fixture-only', 'https://example.invalid', 'example@invalid', '１２３４５６７８', 'a\nb', null])(
-    'rejects unsafe or absent queries %s',
-    async (query) => {
-      t.replies.push(JSON.stringify({ query }), '回答例')
-      await engine.runAction(ANSWER_LAST)
-      expect(send).not.toHaveBeenCalled()
-      expect(t.calls).toHaveLength(2)
-    },
-  )
+  it.each([
+    'fixture-only',
+    'https://example.invalid',
+    'example@invalid',
+    '１２３４５６７８',
+    '١٢٣٤٥٦٧٨',
+    '例え.テスト',
+    'a\nb',
+    null,
+  ])('rejects unsafe or absent queries %s', async (query) => {
+    t.replies.push(JSON.stringify({ query }), '回答例')
+    await engine.runAction(ANSWER_LAST)
+    expect(send).not.toHaveBeenCalled()
+    expect(t.calls).toHaveLength(2)
+  })
   it.each(['session', 'daily', 'search', 'expired', 'edited', 'copy', 'gap'])(
     'uses one call for %s',
     async (reason) => {
@@ -1315,6 +1327,7 @@ describe('web answer boundaries', () => {
   )
   it.each(['reset', 'timeout'])('ignores stale decisions on %s', async (reason) => {
     const delayed = deferred()
+    if (reason === 'timeout') t.replies.push('{"query":null}')
     t.replies.push(delayed.promise)
     const action = engine.runAction(ANSWER_LAST)
     await settle()
@@ -1325,5 +1338,57 @@ describe('web answer boundaries', () => {
     expect(send).not.toHaveBeenCalled()
     expect(of('actionFailed').at(-1)?.reason).toBe(reason === 'timeout' ? 'timeout' : 'aborted')
     expect(await db.cues.count()).toBe(0)
+  })
+  it('uses the configured token budget in both stages', async () => {
+    caps.actionMaxTokens = 16
+    t.replies.push('{"query":null}', '答え')
+    await engine.runAction(ANSWER_LAST)
+    expect(t.calls.map((c) => c.call.maxTokens)).toEqual([16, 16])
+  })
+  it('answers even when checking the search balance hangs', async () => {
+    const get = db.usage.get.bind(db.usage)
+    const gate = deferred()
+    vi.spyOn(db.usage, 'get')
+      .mockImplementationOnce(get)
+      .mockImplementationOnce(((k: string) => gate.promise.then(() => get(k))) as typeof db.usage.get)
+    t.replies.push('答え')
+    const action = engine.runAction(ANSWER_LAST)
+    await settle()
+    await advance(20000)
+    const last = of('action').at(-1)?.cue
+    gate.resolve('')
+    await action
+    expect(last).toMatchObject({ streaming: false, text: 'ウェブ検索不可　答え' })
+    expect(t.calls).toHaveLength(1)
+  })
+  it('leaves a stalled first reservation after 30 seconds', async () => {
+    const gate = deferred()
+    const get = db.usage.get.bind(db.usage)
+    vi.spyOn(db.usage, 'get').mockImplementationOnce(((k: string) =>
+      gate.promise.then(() => get(k))) as typeof db.usage.get)
+    const action = engine.runAction(ANSWER_LAST)
+    await settle()
+    await advance(30000)
+    const failure = of('actionFailed').at(-1)
+    gate.resolve('')
+    await action
+    expect(failure?.reason).toBe('timeout')
+    expect(t.calls).toHaveLength(0)
+  })
+  it('falls back after six seconds of decision time and ignores the late reply', async () => {
+    const gate = deferred()
+    t.replies.push(gate.promise, '通常回答')
+    const action = engine.runAction(ANSWER_LAST)
+    await settle()
+    await advance(6000)
+    const last = of('action').at(-1)?.cue
+    gate.resolve('{"query":"question"}')
+    await action
+    expect(last).toMatchObject({ streaming: false, text: 'ウェブ検索不可　通常回答' })
+    expect(send).not.toHaveBeenCalled()
+  })
+  it('keeps the speaker of a long partial', () => {
+    web.observe({ text: '音'.repeat(500), speaker: 'self', startMs: T0, endMs: T0, searchEpoch: web.epoch })
+    expect(web.snapshot(T0)?.speech).toBe('self: ' + '音'.repeat(394))
   })
 })

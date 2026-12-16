@@ -153,7 +153,7 @@ function rejectsEffort(e: unknown): boolean {
 const MAX_COMPLETION_TOKENS_ORIGINS: ReadonlySet<string> = new Set(['https://api.openai.com'])
 
 /** Rejects as soon as `signal` aborts, even if `p` never settles (stalled body/stream). */
-function abortable<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
+export function abortable<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
   if (signal.aborted) {
     p.catch(() => {})
     return Promise.reject(signal.reason)

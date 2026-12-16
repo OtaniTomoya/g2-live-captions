@@ -109,7 +109,7 @@ export class FakeStt implements SttEngine {
   }
 }
 
-type Reply = string | LlmError
+type Reply = string | LlmError | Promise<string>
 
 export class StubTransport implements LlmTransport {
   calls: LlmCall[] = []
