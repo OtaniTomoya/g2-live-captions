@@ -3,6 +3,7 @@ import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { containsCredential, llmForUse, originOf, validateLlmRecord } from '../config'
 import { shortInstruction } from '../generate-mode'
 import type { LiveAnswer } from '../live-question'
+import { searchNames } from '../search'
 import { evValue, Hint, WarnCard } from './common'
 import type { LiveSession } from './controller'
 import { useData } from './env'
@@ -112,6 +113,16 @@ export function LiveQuestion({ live }: { live: LiveSession }) {
           <Hint>
             プライベートモードや保存しない会話でも、全モードの過去の発言・AI要約・議事録・ヒント、プロフィール、ノート、やることから質問に関連する最大3件（合計1,200文字まで）を同じAIに送ります。
           </Hint>
+          {settings.search.enabled && (
+            <Hint>
+              ウェブ検索はオンです。保存しない会話やプライベートモードでも質問だけで検索の要否を判断し、AIを合計最大3回使います。人名などを含む検索語を
+              {searchNames[settings.search.primary]}
+              {settings.search.backup
+                ? '、障害時には予備の' + searchNames[settings.search.primary === 'tavily' ? 'searxng' : 'tavily']
+                : ''}
+              に送ります。検索は別料金の場合があります。検索結果の見出しと抜粋を同じAIに送ります。
+            </Hint>
+          )}
           {live.mode.useReferences && (
             <Hint>
               モードで許可した参考資料も検索します。資料名と一致した抜粋を最大3か所、回答と根拠確認のため同じAIに送ります。
@@ -129,7 +140,8 @@ export function LiveQuestion({ live }: { live: LiveSession }) {
               void op.run(e, async (signal, active) => {
                 show(undefined)
                 submitted.current = settings
-                const progress = (spent: number) => op.report('根拠を確認中　AI利用 ' + spent + ' / 2回')
+                const progress = (spent: number, total = settings.search.enabled ? 3 : 2, stage = '根拠を確認中') =>
+                  op.report(stage + '　AI利用 ' + spent + ' / ' + total + '回')
                 progress(0)
                 const result = await ask(live.id, question, signal, progress)
                 if (active()) show(result)
@@ -151,6 +163,19 @@ export function LiveQuestion({ live }: { live: LiveSession }) {
       {reply?.documents === 'matched' && (
         <Hint>資料は一致した一部だけが対象です。ほかの箇所に訂正や例外があるかもしれません。</Hint>
       )}
+      {reply?.web && (
+        <Hint>
+          {reply.web.mark}
+          {reply.web.sources && '　検索結果の抜粋だけを使います。引用の照合は情報の正確さを保証しません。'}
+        </Hint>
+      )}
+      {reply?.web?.sources?.map((source, i) => (
+        <div key={i} class="turn other" style={{ overflowWrap: 'anywhere' }}>
+          ウェブ出典 {i + 1}　{source.title}
+          <br />
+          {source.url}
+        </div>
+      ))}
       {reply?.memoryCount && (
         <Hint>
           過去の記録を{reply.memoryCount}
@@ -168,7 +193,9 @@ export function LiveQuestion({ live }: { live: LiveSession }) {
           {point.sources.map((s, n) => (
             <div key={n}>
               <div class="turn-head">
-                {'memory' in s ? (
+                {'web' in s ? (
+                  'ウェブ出典 ' + s.web
+                ) : 'memory' in s ? (
                   <>
                     {s.memory}　{s.label}　{new Date(s.at).toLocaleString('ja-JP')}
                   </>
