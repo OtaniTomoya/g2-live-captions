@@ -25,6 +25,7 @@
     "docx": "9.16.2",
     "image-size": "2.3.0",
     "ionicons": "8.1.1",
+    "marked": "18.4.2",
     "openai": "7.74.0",
     "pdfmake": "0.3.16",
     "preact": "11.3.0",

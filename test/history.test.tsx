@@ -677,3 +677,64 @@ it('§68 chat history groups by day, deletes only after confirmation and drops e
     clock.mockRestore()
   }
 })
+
+it('§69 renders only inert Markdown in chat and saved history', async () => {
+  const { env, db } = await enter('ask')
+  const text = [
+    '# 資料',
+    '**重要**、*強調*、~~変更~~、`a < b`  \n次の行',
+    '> 引用',
+    '3. 三\n4. 四',
+    '- [x] 確認',
+    '|担当|日付|\n|---|---|\n|例|月曜|',
+    '[参照](https://example.invalid/) ![画像](https://example.invalid/test)',
+    '<img src="https://example.invalid/raw">',
+  ].join('\n\n')
+  const turn = { question: '**質問**', answer: { text, code: '  const n = 1' } }
+  const ask = vi.fn().mockResolvedValue({ turn })
+  env.controller.askPhone = ask
+  await db.chats.add({ ...turn, at: Date.now(), id: 'saved' })
+  await click($('[data-testid=chat-open]'))
+  await input($('[data-testid=chat-input]'), turn.question)
+  await click($('[data-testid=chat-send]'))
+  for (const history of [false, true]) {
+    if (history) await click($('[data-testid=chat-history]'))
+    await vi.waitFor(() => expect(top().querySelector('.answer-markdown table')).toBeTruthy())
+    const el = $('.answer-markdown')
+    expect(el.querySelector('h3')?.textContent).toBe('資料')
+    expect(el.querySelector('strong')?.textContent).toBe('重要')
+    expect(el.querySelector('em')?.textContent).toBe('強調')
+    expect(el.querySelector('del')?.textContent).toBe('変更')
+    expect(el.querySelector('code')?.textContent).toBe('a < b')
+    expect(el.querySelector('br')).toBeTruthy()
+    expect(el.querySelector('ol')?.start).toBe(3)
+    expect(el.querySelector('ul')?.textContent).toContain('確認')
+    expect(el.querySelector('blockquote')?.textContent).toContain('引用')
+    expect(el.querySelector('td')?.textContent).toBe('例')
+    expect(el.querySelector('img,a,iframe,script,[src],[href],input')).toBeNull()
+    expect(el.textContent).toContain('参照 画像')
+    expect(el.textContent).toContain('<img src=')
+    expect(top().textContent).toContain('**質問**')
+    expect($('.answer-code code').textContent).toBe('  const n = 1')
+  }
+  expect(ask).toHaveBeenCalledTimes(1)
+})
+it('§69 rechecks old history for formatted keys and shows large answers intact as plain text', async () => {
+  const { db } = await enter('ask')
+  const large = '| 左 | 右 |\n|---|---|\n' + '| **記録** | 例 |\n'.repeat(128)
+  await db.chats.bulkAdd(
+    ['sk-**test**-xxxx-llm-0000', large, '> '.repeat(25) + '深い'].map((text, i) => ({
+      question: '確認',
+      answer: { text },
+      at: Date.now() - i,
+      id: String(i),
+    })),
+  )
+  await click($('[data-testid=chat-open]'))
+  await click($('[data-testid=chat-history]'))
+  await vi.waitFor(() => expect(top().querySelectorAll('.answer-markdown')).toHaveLength(3))
+  expect(top().textContent).toContain('キーを含む可能性')
+  expect(top().textContent).not.toContain('xxxx-llm')
+  expect(top().textContent).toContain(large)
+  expect(top().querySelector('table,blockquote')).toBeNull()
+})
