@@ -76,6 +76,7 @@ export async function reconcile(db: AppDB, change?: Change, clock = Date.now) {
       db.minutes,
       db.recaps,
       db.places,
+      db.meetings,
       db.folders,
       db.overviews,
     ],

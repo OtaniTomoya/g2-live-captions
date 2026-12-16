@@ -42,6 +42,7 @@ import {
   type CueState,
   checkpoint,
   createSession,
+  discardMeeting,
   finalizeSession,
   hasVisibleText,
   heartbeat,
@@ -71,6 +72,7 @@ import { type AskLive, type LiveAnswer, questionSpeech } from '../live-question'
 import { type LabelEdit, LiveSpeakers, labelCommand } from '../live-speakers'
 import { LLM_FAILURE_MESSAGE, reserveCheck, testLlmConnection } from '../llm/check'
 import { abortable, createLlmTransport, LlmError, type LlmTransport, llmDiagnostic } from '../llm/client'
+import { currentMeeting, type Meeting, restoreMeeting, selectMeeting } from '../meeting'
 import {
   BUILTIN_MODES,
   CAPTIONS_ONLY,
@@ -164,10 +166,8 @@ export interface LifecycleDeps {
   readonly timeZone?: string
   /** After a finalization reached Dexie (session list refresh for glasses / system exits). */
   readonly onFinalized?: () => void
-  /**
-   * Session context for a new non-captions session (SPEC §6.1): read once at start, saved with the
-   * session. Stage 2 = calendar event (P1, not built); absent = empty (this build).
-   */
+  /** §94 source and opaque connection generation. No generation means disconnected. */
+  readonly meetingGeneration?: () => string | undefined
   readonly sessionContext?: (mode: Mode) => string
   /** Full build (SPEC §17): 翻訳 is the last glasses Start entry; exclusive use with translation. */
   readonly translation?: {
@@ -257,8 +257,9 @@ interface Run {
   followup?: DraftState | undefined
   readonly id: string
   readonly mode: Mode
-  /** SPEC §6.1; persisted in SessionState.prepNote (field name kept for stored rows). */
-  readonly sessionContext: string
+  meeting: Meeting | undefined
+  meetingCheckedAt: number
+  promotedCue?: string
   readonly startedAt: number
   readonly persisted: boolean
   /** Set by successful creation or restore, before any queued checkpoint can run. */
@@ -311,8 +312,14 @@ interface Run {
 }
 
 /** Read before attaching the live controllers. A failed read must never finalize a paused row. */
-export async function loadRestore(db: AppDB, modes: readonly Mode[], now: number) {
+export async function loadRestore(
+  db: AppDB,
+  modes: readonly Mode[],
+  now: number,
+  generation: () => string | undefined = () => undefined,
+) {
   const row = await recoverSessions(db, now)
+  const meeting = await restoreMeeting(db, row?.id, row?.startedAt, now, generation)
   if (!row) return null
   const mode = modes.find((m) => m.id === row.modeId)
   if (!mode) {
@@ -320,7 +327,7 @@ export async function loadRestore(db: AppDB, modes: readonly Mode[], now: number
     return null
   }
   const detail = await sessionDetail(db, row.id)
-  return detail && detail.session.endedAt === null ? { row: detail.session, mode, detail } : null
+  return detail && detail.session.endedAt === null ? { row: detail.session, mode, detail, meeting } : null
 }
 
 export class LifecycleController implements AppController {
@@ -740,7 +747,12 @@ export class LifecycleController implements AppController {
   async init(ready?: Awaited<ReturnType<typeof loadRestore>>): Promise<void> {
     if (this.run || this.disposed || this.d.translation?.active()) return
     this.resumeProcessing()
-    const offer = ready === undefined ? await loadRestore(this.d.db, this.d.getModes(), this.now()) : ready
+    const offer =
+      ready === undefined ? await loadRestore(this.d.db, this.d.getModes(), this.now(), this.generation) : ready
+    if (offer?.meeting && this.d.getSettings().privateMode) {
+      await discardMeeting(this.d.db, offer.row.id)
+      return
+    }
     // A start during the read wins (SPEC §17.3). Leave the row for the next launch.
     if (
       !offer ||
@@ -760,7 +772,7 @@ export class LifecycleController implements AppController {
     const run = this.newRun({
       id: row.id,
       mode: { ...mode, useReferences: row.referencesAllowed === true && mode.useReferences === true },
-      sessionContext: st.prepNote,
+      meeting: isCaptionsOnly(mode) ? undefined : offer.meeting,
       startedAt: row.startedAt,
       persisted: true,
       lensOff,
@@ -770,6 +782,7 @@ export class LifecycleController implements AppController {
       cueState: st.cueState,
       cuePausedUntil: st.cuePausedUntil,
     })
+    run.meetingCheckedAt = Math.max(row.startedAt, lastAlive(row))
     run.rowCreated = true
     run.restored = !run.lensOff
     run.saveIncomplete = row.saveIncomplete === true
@@ -817,6 +830,7 @@ export class LifecycleController implements AppController {
     this.hub.leave()
     this.leaveVoice()
     this.run = run
+    this.expireMeeting()
     this.board = report(this.board, 'db', null)
     this.startEngine(run, false, restored)
     for (const s of run.transcript.all().slice(-20)) this.lens.final(s.text, s.speaker, s.startMs, s.endMs)
@@ -837,7 +851,16 @@ export class LifecycleController implements AppController {
     this.engine.start({
       sessionId: run.persisted ? run.id : null,
       mode: run.mode,
-      sessionContext: run.sessionContext,
+      sessionContext: run.meeting?.text ?? '',
+      ...(run.meeting
+        ? {
+            meetingValid: () => {
+              if (this.run !== run) return false
+              if (this.expireMeeting()) this.changed()
+              return !!run.meeting
+            },
+          }
+        : {}),
       ai: run.ai,
       cueState: run.cueState,
       cuePausedUntil: run.cuePausedUntil,
@@ -864,8 +887,47 @@ export class LifecycleController implements AppController {
     return () => this.listeners.delete(fn)
   }
 
+  private readonly generation = () => this.d.meetingGeneration?.()
+  private meetingTimer: ReturnType<typeof setTimeout> | undefined
+  private clearMeetingTimer() {
+    clearTimeout(this.meetingTimer)
+    this.meetingTimer = undefined
+  }
+  private expireMeeting(): boolean {
+    const run = this.run
+    const meeting = run?.meeting
+    if (!meeting || !run) return false
+    const now = this.now()
+    if (now >= run.meetingCheckedAt && currentMeeting(meeting, now, this.generation)) {
+      run.meetingCheckedAt = now
+      if (this.meetingTimer === undefined) {
+        const midnight = new Date(now)
+        midnight.setHours(24, 0, 0, 0)
+        this.meetingTimer = setTimeout(
+          () => {
+            this.meetingTimer = undefined
+            if (this.expireMeeting()) this.changed()
+          },
+          Math.min(60000, midnight.getTime() - now),
+        )
+      }
+      return false
+    }
+    run.meeting = undefined
+    this.clearMeetingTimer()
+    if (run.persisted) void discardMeeting(this.d.db, run.id)
+    if (run.engineStarted) this.engine.expireMeeting()
+    run.cues = run.cues.filter((c) => c.kind !== 'cue')
+    const before = this.lens.currentCueId
+    this.lens.expireMeeting(this.lensSession(run), historyOf(run))
+    const after = this.lens.currentCueId
+    if (after && before !== after) run.promotedCue = after
+    return true
+  }
+
   private changed(): void {
     if (this.disposed) return
+    this.expireMeeting()
     // Mic status follows the capture state; idle with an unconfirmed close names the retry gesture.
     const mic = micStatusLine(this.audio.current)
     const idleClose = this.idleCloseError
@@ -1052,7 +1114,7 @@ export class LifecycleController implements AppController {
   private newRun(o: {
     id: string
     mode: Mode
-    sessionContext: string
+    meeting: Meeting | undefined
     startedAt: number
     persisted: boolean
     mic: MicSource
@@ -1066,6 +1128,7 @@ export class LifecycleController implements AppController {
     const run: Run = {
       speakers: new LiveSpeakers(),
       ...o,
+      meetingCheckedAt: o.startedAt,
       rowCreated: false,
       translation: new LiveTranslation(
         () => this.d.getSettings(),
@@ -1108,9 +1171,9 @@ export class LifecycleController implements AppController {
     return {
       kind: isCaptionsOnly(run.mode) ? 'captions' : 'session',
       modeName: run.mode.name,
-      sessionContext: run.sessionContext,
+      sessionContext: run.meeting?.text ?? '',
       support: run.ai.showSupport,
-      actions: actionsMenu(run.mode, run.sessionContext).filter((item) => {
+      actions: actionsMenu(run.mode, run.meeting?.text ?? '').filter((item) => {
         if (item.kind === 'minutes') return run.ai.showMinutes
         if (item.kind === 'followup' || item.kind === 'summary' || item.kind === 'quickAction')
           return run.ai.showSupport
@@ -1152,6 +1215,7 @@ export class LifecycleController implements AppController {
   }
 
   resumeProcessing(lensForeground = false) {
+    if (this.expireMeeting()) this.changed()
     const restore = this.hubSuspended || this.hubBackground
     if (lensForeground) this.hubBackground = false
     if (this.hubSuspended === 'request' || (!lensForeground && this.hubSuspended === 'prompt')) return this.resumeJobs()
@@ -1284,10 +1348,13 @@ export class LifecycleController implements AppController {
     const mic = opts.saveSelection ? settings.mic : selected
     const gen = ++this.runGen
     const now = this.now()
+    const id = crypto.randomUUID()
     const run = this.newRun({
-      id: crypto.randomUUID(),
+      id,
       mode,
-      sessionContext: isCaptionsOnly(mode) ? '' : (this.d.sessionContext?.(mode) ?? ''),
+      meeting: isCaptionsOnly(mode)
+        ? undefined
+        : selectMeeting(id, now, this.generation, () => this.d.sessionContext?.(mode) ?? ''),
       startedAt: now,
       persisted: !settings.privateMode && persists(mode),
       lensOff,
@@ -1301,6 +1368,7 @@ export class LifecycleController implements AppController {
     this.hub.leave()
     this.leaveVoice()
     this.run = run
+    this.expireMeeting()
     this.awaitingPage = true
     this.sttBlocked = false
     this.lastFrameAt = -1
@@ -1334,6 +1402,18 @@ export class LifecycleController implements AppController {
           costUsd: null,
         })
         run.rowCreated = true
+        const meeting = run.meeting
+        if (meeting)
+          void this.d.db
+            .transaction('rw', this.d.db.meetings, this.d.db.sessions, async () => {
+              if (
+                (await this.d.db.sessions.get(id))?.endedAt === null &&
+                run.meeting === meeting &&
+                currentMeeting(meeting, this.now(), this.generation)
+              )
+                await this.d.db.meetings.put(meeting)
+            })
+            .catch(() => {})
         return true
       })
       // Publish the AI lock before a slow insert lets the phone accept another selection.
@@ -1343,6 +1423,7 @@ export class LifecycleController implements AppController {
       if (!created) {
         this.board = report(this.board, 'db', { severity: 'error', text: STATUS_TEXT.saveFailed })
         if (this.run === run) {
+          this.clearMeetingTimer()
           this.run = null
           this.locationRequest?.abort()
           ++this.runGen
@@ -1461,6 +1542,7 @@ export class LifecycleController implements AppController {
 
   /** Resumes a paused or interrupted session (phone, or glasses CLICK on the paused screen). */
   async resume(from: 'phone' | 'glasses' = 'phone'): Promise<void> {
+    if (this.expireMeeting()) this.changed()
     const run = this.run
     if (!run || (run.phase !== 'paused' && run.phase !== 'interrupted')) return
     if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)
@@ -1567,6 +1649,7 @@ export class LifecycleController implements AppController {
     run.followup = undefined
     this.web.configure(undefined, this.now())
     run.translation.configure(false)
+    this.clearMeetingTimer()
     this.run = null
     if (run.heartbeatTimer !== null) clearTimeout(run.heartbeatTimer)
     run.heartbeatTimer = null
@@ -1622,6 +1705,7 @@ export class LifecycleController implements AppController {
           this.lastSavedId = null
           this.leaveVoice()
           this.run = run
+          this.expireMeeting()
           if (run.engineStarted) {
             if (validCallCount(this.engine.calls) && validCallCount(run.llmCalls) && this.engine.calls > run.llmCalls) {
               run.llmCalls = this.engine.calls
@@ -2560,6 +2644,7 @@ export class LifecycleController implements AppController {
   // ---- settings / store ---------------------------------------------------------------
 
   private async onStoreChanged(): Promise<void> {
+    this.expireMeeting()
     const s = this.d.getSettings()
     if (this.chat && this.chat.settings !== s) this.chat.job.abort()
     this.hub.weather.configure(s.privateMode ? null : s.weather)
@@ -2688,6 +2773,16 @@ export class LifecycleController implements AppController {
       return
     }
     if (input.kind !== 'gesture' || this.run?.lensOff) return
+    const previousScreen = this.lens.screen.kind
+    const previousCue = this.lens.currentCueId
+    if (this.expireMeeting()) {
+      this.changed()
+      if (
+        this.lens.screen.kind !== previousScreen ||
+        (previousScreen === 'session' && input.gesture.kind === 'click' && previousCue !== this.lens.currentCueId)
+      )
+        return
+    }
     const screen = this.lens.screen
     if (this.askTile) {
       if (!list && (input.gesture.kind === 'doubleClick' || this.renderer.promptReady('start', 700)))
@@ -2783,6 +2878,12 @@ export class LifecycleController implements AppController {
     // A tap on an old "Back" prompt must never start or resume recording.
     this.lens.input(input.gesture, (e) => {
       switch (e.kind) {
+        case 'cueNextPage':
+        case 'cueDismiss':
+          if (this.run?.promotedCue && this.run.promotedCue === this.lens.currentCueId) {
+            if (!this.renderer.promptReady('session')) return false
+          }
+          return true
         case 'startSession':
         case 'startTranslation':
           return this.idleCloseError || this.renderer.promptReady('start')
@@ -3721,6 +3822,7 @@ export class LifecycleController implements AppController {
     for (const u of this.unsubs.splice(0)) u()
     if (this.check) this.cancelSelfCheck()
     const run = this.run
+    this.clearMeetingTimer()
     this.run = null
     this.state = { ...this.state, live: null }
     this.locationRequest?.abort()
@@ -3769,7 +3871,7 @@ function stateOf(run: Run): SessionState {
     lensOff: run.lensOff,
     recordingDesired: run.recordingDesired,
     lastRecapAt: run.lastRecapAt,
-    prepNote: run.sessionContext,
+    prepNote: '',
     minutesThroughAt: run.minutesThroughAt,
   }
 }

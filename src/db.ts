@@ -154,6 +154,7 @@ export function lastAlive(s: Pick<SessionRow, 'lastActiveAt' | 'aliveAt'>): numb
 }
 
 export class AppDB extends Dexie {
+  meetings!: EntityTable<import('./meeting').Meeting, 'sessionId'>
   chats!: EntityTable<import('./chat-history').SavedChat, 'id'>
   noteEpoch!: EntityTable<{ id: 'current'; token: string }, 'id'>
   modeFiles!: Table<{ modeId: string; fileId: string }, [string, string]>
@@ -205,6 +206,7 @@ export class AppDB extends Dexie {
     this.version(13).stores({ overviews: 'folderId' })
     this.version(14).stores({ fileFolders: 'id,&key', files: 'id,folderId' })
     this.version(15).stores({ cards: 'id' })
+    this.version(16).stores({ meetings: 'sessionId' })
   }
 }
 
@@ -321,6 +323,17 @@ export async function heartbeat(db: AppDB, id: string, at: number): Promise<void
 
 export type FinalizeResult = 'saved' | 'savedWithMinutesJob' | 'deleted' | 'already' | 'missing'
 
+// Do not let a failed delete leave a readable snapshot. Use separate transactions so
+// a rolled-back cleanup cannot undo the redaction. A concurrent deletion always wins.
+export async function discardMeeting(db: AppDB, id: string) {
+  try {
+    await db.meetings.delete(id)
+  } catch {
+    await db.meetings.update(id, { text: '' }).catch(() => {})
+    await db.meetings.delete(id).catch(() => {})
+  }
+}
+
 /**
  * Idempotent by session id (SPEC §10): sets endedAt once; a session with no segments and no cues
  * is deleted instead of saved.
@@ -332,7 +345,7 @@ export async function finalizeSession(
   pendingMinutes?: { limited: boolean; sessionCap: number },
   processing?: PostRequest,
 ): Promise<FinalizeResult> {
-  return db.transaction('rw', db.sessions, db.segments, db.cues, db.places, async () => {
+  const result = await db.transaction<FinalizeResult>('rw', db.sessions, db.segments, db.cues, db.places, async () => {
     const s = await db.sessions.get(id)
     if (!s) return 'missing'
     if (s.endedAt !== null) return 'already'
@@ -368,6 +381,9 @@ export async function finalizeSession(
     })
     return schedule ? 'savedWithMinutesJob' : 'saved'
   })
+  // Session recovery must not depend on temporary calendar storage.
+  await discardMeeting(db, id)
+  return result
 }
 
 /**
@@ -462,10 +478,22 @@ export async function renameSession(
 export async function deleteSession(db: AppDB, id: string): Promise<void> {
   await db.transaction(
     'rw',
-    [db.sessions, db.segments, db.cues, db.minutes, db.tasks, db.recaps, db.places, db.overviews, db.folders],
+    [
+      db.sessions,
+      db.segments,
+      db.cues,
+      db.minutes,
+      db.tasks,
+      db.recaps,
+      db.places,
+      db.overviews,
+      db.folders,
+      db.meetings,
+    ],
     async () => {
       await invalidateFolder(db, (await db.sessions.get(id))?.folderId)
       await db.places.delete(id)
+      await db.meetings.delete(id)
       await db.recaps.delete(id)
       await db.tasks.where('sessionId').equals(id).delete()
       await db.segments.where('sessionId').equals(id).delete()
@@ -708,6 +736,7 @@ export async function deleteAllData(db: AppDB, seed: readonly Mode[] = [], id?: 
     await Promise.all([
       db.deletion.clear(),
       db.sessions.clear(),
+      db.meetings.clear(),
       db.places.clear(),
       db.notes.clear(),
       db.cards.clear(),

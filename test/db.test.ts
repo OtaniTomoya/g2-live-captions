@@ -1600,3 +1600,68 @@ describe('§92 reversible session merging', () => {
     expect((await db.sessions.get('b'))?.mergeId).toBeTruthy()
   })
 })
+
+it.each(['one', 'all', 'empty'])('§94 clears temporary meeting text on deletion %s', async (kind) => {
+  await createSession(db, session('a', 1000))
+  await db.meetings.add({
+    sessionId: 'a',
+    startedAt: 1000,
+    generation: 'fixture',
+    day: localDay(1000),
+    zone: 'UTC',
+    text: '合成の予定',
+  })
+  if (kind === 'one') await deleteSession(db, 'a')
+  if (kind === 'all') await deleteAllData(db)
+  if (kind === 'empty') expect(await finalizeSession(db, 'a', 2000)).toBe('deleted')
+  expect(await db.meetings.count()).toBe(0)
+})
+
+it.each(['saved', 'empty', 'recover', 'persistent', 'abort end'])(
+  '§94 isolates failed meeting cleanup from finalization %s',
+  async (kind) => {
+    await createSession(db, session('old', 1000))
+    if (kind !== 'empty')
+      await appendSegments(db, [{ sessionId: 'old', at: 1100, text: '会話記録', speaker: 'other' }], 1100)
+    await db.meetings.add({
+      sessionId: 'old',
+      startedAt: 1000,
+      generation: 'fixture',
+      day: localDay(1000),
+      zone: 'UTC',
+      text: '合成の予定',
+    })
+    let attempts = 0
+    const fail = () => {
+      if (++attempts === 1 || kind === 'persistent') throw new Error('cleanup')
+    }
+    const end = () => {
+      throw new Error('end')
+    }
+    db.meetings.hook('deleting', fail)
+    try {
+      if (kind === 'abort end') {
+        db.sessions.hook('updating', end)
+        try {
+          await expect(finalizeSession(db, 'old', 2000)).rejects.toThrow('end')
+        } finally {
+          db.sessions.hook('updating').unsubscribe(end)
+        }
+        expect(attempts).toBe(0)
+        expect((await db.meetings.get('old'))?.text).toBe('合成の予定')
+        return
+      }
+      if (kind === 'recover') {
+        await createSession(db, session('new', 2000))
+        expect((await recoverSessions(db, 2001))?.id).toBe('new')
+      } else expect(await finalizeSession(db, 'old', 2000)).toBe(kind === 'empty' ? 'deleted' : 'saved')
+      if (kind === 'empty') expect(await db.sessions.get('old')).toBeUndefined()
+      else expect((await db.sessions.get('old'))?.endedAt).toBe(kind === 'recover' ? 1100 : 2000)
+      expect(attempts).toBe(2)
+      if (kind === 'persistent') expect((await db.meetings.get('old'))?.text).toBe('')
+      else expect(await db.meetings.get('old')).toBeUndefined()
+    } finally {
+      db.meetings.hook('deleting').unsubscribe(fail)
+    }
+  },
+)
