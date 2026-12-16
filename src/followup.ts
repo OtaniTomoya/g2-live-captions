@@ -54,6 +54,7 @@ export type MakeDraft = (
   progress: (spent: number, total: number) => void,
 ) => Promise<DraftState>
 type LiveSource = {
+  roster?: readonly { id: string }[]
   web?: string[]
   memory?: LiveMemory
   documents?: DocumentLookup
@@ -162,7 +163,11 @@ export async function makeDraft(
     await verify()
     const rows = 'rows' in source ? source.rows : (detail?.segments ?? [])
     const gaps = 'rows' in source ? (source.gaps ?? []) : (detail?.session.gaps ?? [])
-    const { windows, calls } = planRecap(rows, gaps, detail ? (detail.session.participants ?? []) : undefined)
+    const { windows, calls } = planRecap(
+      rows,
+      gaps,
+      'rows' in source ? source.roster : (detail?.session.participants ?? []),
+    )
     if ('rows' in source && source.question) {
       if (windows.length > 1) return result('発言が多すぎるため質問できませんでした。')
       for (const turn of windows[0] ?? []) if (source.breaks?.has(turn.turn)) turn.gapBefore = true

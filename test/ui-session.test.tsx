@@ -471,6 +471,71 @@ describe('live session view', () => {
   })
 
   it.each([
+    ['live-question', '話者２は例示名。'],
+    ['guidance', 'speaker 2 is 例示名'],
+  ])('§61 confirms a roster rename from %s locally', async (field, text) => {
+    const h = await live()
+    h.controller.patchLive({
+      participants: [
+        { id: 'a', name: '一人目' },
+        { id: 'b', name: '二人目' },
+      ],
+      speakerRevision: 3,
+    })
+    const edit = vi.fn(async () => true)
+    h.env.controller.editSpeakers = edit
+    await ion($('[data-testid=live-tabs]'), 'ionChange', { value: 'ask' })
+    const box = $('[data-testid=' + field + ']')
+    await input(box, '話者2は何を決めた？')
+    expect(top().querySelector('[data-testid=speaker-editor]')).toBeNull()
+    await input(box, text!)
+    expect(edit).not.toHaveBeenCalled()
+    expect($('[data-testid=speaker-editor]').textContent).toContain('話者2・二人目')
+    expect(
+      top().querySelector(field === 'guidance' ? '[data-testid=apply-guidance]' : '[data-testid=ask-live]'),
+    ).toBeNull()
+    await click($('[data-testid=confirm-speakers]'))
+    await settle()
+    expect(edit).toHaveBeenCalledWith(
+      h.controller.getState().live!.id,
+      { revision: 3, lines: [], target: 2, name: '例示名' },
+      expect.any(Function),
+    )
+  })
+  it('§61 holds the selected final across incoming speech and separates labels in the transcript', async () => {
+    const h = await live()
+    const initial = { id: 1, at: 20, speaker: 'other' as const, text: '最初', final: true }
+    const second = { ...initial, id: 2, at: 21, text: '未確定', final: false }
+    h.controller.patchLive({ transcript: [initial, second] })
+    const edit = vi.fn(async () => false)
+    h.env.controller.editSpeakers = edit
+    await ion($('[data-testid=live-tabs]'), 'ionChange', { value: 'ask' })
+    await click($('[data-testid=edit-speakers]'))
+    expect($('[data-testid=speaker-editor]').textContent).not.toContain('未確定')
+    await input($('[data-testid=speaker-name]'), '例示名')
+    await ion($('[data-line="1"]'), 'ionChange', { checked: true })
+    const final = { ...second, text: '次の発言', final: true }
+    h.controller.patchLive({ transcript: [initial, final] })
+    await settle()
+    await click($('[data-testid=confirm-speakers]'))
+    await settle()
+    expect(edit).toHaveBeenCalledWith(
+      h.controller.getState().live!.id,
+      { revision: 0, lines: [1], target: 1, name: '例示名' },
+      expect.any(Function),
+    )
+    expect(top().textContent).toContain('変更できません')
+    h.controller.patchLive({
+      participants: [{ id: 'p', name: '例示名' }],
+      transcript: [{ ...initial, participantId: 'p' }, final],
+    })
+    await ion($('[data-testid=live-tabs]'), 'ionChange', { value: 'transcript' })
+    const turns = $('[data-testid=live-transcript]').querySelectorAll('.turn')
+    expect(turns).toHaveLength(2)
+    expect(turns[0]?.textContent).toContain('話者1・例示名')
+    expect(turns[1]?.textContent).not.toContain('例示名')
+  })
+  it.each([
     ['live-question', 'ヒントを１０分止めて。', 'pauseHints'],
     ['guidance', 'ヒントを減らして', 'fewer'],
     ['live-question', 'pause the session', 'pauseRecording'],

@@ -7316,6 +7316,8 @@ describe('§41 explicit web answers', () => {
 describe('§42 automatic name lookup', () => {
   it.each([
     'private',
+    'live edit',
+    'live participant',
     'saved',
     'no consent',
     'disabled',
@@ -7333,7 +7335,11 @@ describe('§42 automatic name lookup', () => {
   ])('checks speech, consent and supersession (%s)', async (reason) => {
     const { applyEndpointEdit } = await import('../src/config')
     const { TAVILY } = await import('../src/providers')
-    const settings = configured({ mic: 'phone', lensHintSeen: true, privateMode: reason === 'private' })
+    const settings = configured({
+      mic: 'phone',
+      lensHintSeen: true,
+      privateMode: reason === 'private' || reason === 'live participant',
+    })
     settings.search = {
       ...settings.search,
       enabled: reason !== 'disabled',
@@ -7353,6 +7359,14 @@ describe('§42 automatic name lookup', () => {
     vi.stubGlobal('fetch', send)
     try {
       await startPhone(env)
+      if (reason === 'live participant') {
+        env.stt().final('先ほどの発言。')
+        expect(
+          await done(
+            env.c.editSpeakers(env.live()!.id, { revision: 0, target: 1, name: '青空工業', lines: [1] }, () => true),
+          ),
+        ).toBe(true)
+      }
       await advance(30)
       env.fb.audioFrame()
       const epoch = env.stt().pushed.at(-1)!.searchEpoch!
@@ -7382,9 +7396,10 @@ describe('§42 automatic name lookup', () => {
       if (reason === 'partial') env.stt().emit({ ...speech, type: 'partial', text: '青空工業' })
       env.stt().utteranceEnd()
       await settle(130)
-      if (['no consent', 'disabled', 'previous', 'self', 'partial'].includes(reason)) {
+      if (['no consent', 'disabled', 'previous', 'self', 'partial', 'live participant'].includes(reason)) {
         expect(send).not.toHaveBeenCalled()
-        if (reason === 'partial') expect(env.transport.calls[0]?.system).toContain('"lookup"')
+        if (reason === 'partial' || reason === 'live participant')
+          expect(env.transport.calls[0]?.system).toContain('"lookup"')
         else expect(env.transport.calls[0]?.system).not.toContain('"lookup"')
         expect(env.live()?.cues.at(-1)?.label).toContain('未確認')
         return
@@ -7392,6 +7407,12 @@ describe('§42 automatic name lookup', () => {
       expect(send).toHaveBeenCalledTimes(1)
       expect(JSON.parse(String(send.mock.calls[0]?.[1]?.body)).query).toBe('青空工業')
       const signal = send.mock.calls[0]?.[1]?.signal
+      if (reason === 'live edit')
+        expect(
+          await done(
+            env.c.editSpeakers(env.live()!.id, { revision: 0, target: 1, name: '青空工業', lines: [1] }, () => true),
+          ),
+        ).toBe(true)
       if (reason === 'pause') await done(env.c.pause())
       if (reason === 'pagehide') env.c.suspendProcessing()
       if (reason === 'off' || reason === 'paused') env.c.setCueState(reason)
@@ -9092,5 +9113,161 @@ describe('§60 typed web evidence', () => {
       web: { mark: ms === 6000 ? 'ウェブ未確認' : 'ウェブ検索不可' },
       answer: [{ sources: [{ quote: '水曜' }] }],
     })
+  })
+})
+
+describe('§61 live speaker labels', () => {
+  const edit = (e: Env, target: number, lines: number[], name?: string) =>
+    e.c.editSpeakers(
+      e.live()!.id,
+      { revision: e.live()!.speakerRevision!, target, lines, ...(name !== undefined ? { name } : {}) },
+      () => true,
+    )
+  it.each(['saved', 'private', 'noSave'])(
+    'assigns only selected finals with anonymous question evidence (%s)',
+    async (kind) => {
+      const e = setup({ settings: configured({ privateMode: kind === 'private', mic: 'phone' }) })
+      await startPhone(e, kind === 'noSave' ? NO_SAVE.id : 'conversation')
+      e.c.setCueState('off')
+      e.stt().final('初めの発言。')
+      e.stt().final('金曜です。')
+      e.stt().final('ほかの人です。')
+      e.stt().partial('未確定')
+      expect(await done(edit(e, 1, [4], '仮名'))).toBe(false)
+      expect(await done(edit(e, 1, [1], '同名'))).toBe(true)
+      expect(await done(edit(e, 2, [2], '同名'))).toBe(true)
+      const [first, second] = e.live()!.participants!
+      expect(first!.id).not.toEqual(second!.id)
+      expect(await done(edit(e, 2, [], '例示名'))).toBe(true)
+      e.stt().final('新しい発言。')
+      expect(e.live()?.transcript.map((l) => l.participantId)).toEqual([first!.id, second!.id, undefined, undefined])
+      expect(e.transport.calls).toHaveLength(0)
+      e.transport.replies.push(
+        JSON.stringify({
+          points: [{ kind: 'key', text: '話者2によると金曜です。', sources: [{ turn: 2, quote: '金曜' }] }],
+        }),
+        JSON.stringify({ verdicts: [{ point: 1, result: 'supported' }] }),
+      )
+      const result = await done(
+        e.c.askLive(e.live()!.id, '話者2の発言内容は？', new AbortController().signal, () => {}),
+      )
+      expect(result.answer?.[0]?.sources[0]).toMatchObject({ label: '話者2・例示名', quote: '金曜' })
+      for (const call of e.transport.calls) {
+        expect(JSON.parse(call.user).speech.map((t: { speaker: string }) => t.speaker)).toEqual([
+          'P1',
+          'P2',
+          'other',
+          'other',
+        ])
+        expect(call.user).not.toMatch(/例示名|同名/)
+        expect(call.user).not.toContain(second!.id)
+      }
+      expect(await done(edit(e, 2, [1, 3]))).toBe(true)
+      expect(await done(edit(e, 0, [3]))).toBe(true)
+      const id = e.live()!.id
+      await done(e.c.end())
+      const detail = await sessionDetail(e.db, id)
+      if (kind === 'saved') {
+        expect(detail?.segments.map((s) => s.participantId)).toEqual([second!.id, second!.id, undefined, undefined])
+        expect(detail?.session.participants?.[1]?.name).toBe('例示名')
+        expect(detail?.session.transcriptRevision ?? 0).toBe(0)
+        expect(detail?.session.liveSpeakerRevision).toBe(5)
+      } else {
+        expect(detail).toBeNull()
+        expect(await e.db.segments.count()).toBe(0)
+      }
+    },
+  )
+  it('does not mark cues stale or change revision on redundant edits', async () => {
+    const e = setup()
+    await startPhone(e)
+    e.stt().final('発言')
+    const id = e.live()!.id
+    expect(await done(edit(e, 0, [1]))).toBe(false)
+    expect(await done(edit(e, 1, [1], '登録名'))).toBe(true)
+    expect(await done(edit(e, 1, [1]))).toBe(false)
+    expect(await done(edit(e, 1, [], '登録名'))).toBe(false)
+    expect(e.live()?.speakerRevision).toBe(1)
+    await done(e.c.end())
+    expect((await e.db.sessions.get(id))?.transcriptRevision ?? 0).toBe(0)
+  })
+  it('rolls back when the oldest selected final leaves the ring during commit', async () => {
+    const e = setup()
+    await startPhone(e)
+    e.c.setCueState('off')
+    e.stt().final('最初')
+    const id = e.live()!.id
+    let fired = false
+    e.db.segments.hook('updating', () => {
+      if (fired) return
+      fired = true
+      const transcript = (e.c as unknown as { run: { transcript: TranscriptStore } }).run.transcript
+      transcript.addFinal('次'.repeat(100_000), 'other', T0, T0)
+    })
+    expect(await done(edit(e, 1, [1], '仮名'))).toBe(false)
+    expect(fired).toBe(true)
+    expect((await e.db.sessions.get(id))?.participants).toBeUndefined()
+    expect((await e.db.segments.orderBy('id').first())?.participantId).toBeUndefined()
+  })
+  it('restores speaker IDs and updates original rows even with unrelated preceding keys', async () => {
+    const e = setup()
+    await e.db.segments.add({ sessionId: 'unrelated', at: T0, speaker: 'other', text: '別件' })
+    await startPhone(e)
+    e.stt().final('元の発言')
+    expect(await done(edit(e, 1, [1], '話者名'))).toBe(true)
+    const id = e.live()!.id
+    const person = e.live()!.participants![0]!
+    await done(e.c.pause())
+    await done(e.c.dispose())
+    const r = setup({ db: e.db })
+    await done(r.c.init())
+    expect(r.live()?.participants).toEqual([person])
+    expect(r.live()?.transcript[0]?.participantId).toBe(person.id)
+    await done(r.c.resume())
+    expect(await done(edit(r, 0, [1]))).toBe(true)
+    expect((await sessionDetail(e.db, id))?.segments[0]?.participantId).toBeUndefined()
+    expect(await e.db.segments.get(1)).toEqual({
+      id: 1,
+      sessionId: 'unrelated',
+      at: T0,
+      speaker: 'other',
+      text: '別件',
+    })
+  })
+  it.each(['write', 'end', 'revision', 'detached', 'deleted', 'append'])(
+    'rejects stale or failed edits atomically on %s',
+    async (why) => {
+      const e = setup()
+      await startPhone(e)
+      e.stt().final('発言。')
+      const id = e.live()!.id
+      if (why === 'write') vi.spyOn(e.db.segments, 'update').mockRejectedValueOnce(new Error('write failed'))
+      if (why === 'append') vi.spyOn(e.db.segments, 'bulkAdd').mockRejectedValueOnce(new Error('append failed'))
+      if (why === 'revision') await e.db.sessions.update(id, { transcriptRevision: 4 })
+      if (why === 'deleted') await e.db.sessions.delete(id)
+      let active = true
+      const pending = e.c.editSpeakers(id, { revision: 0, target: 1, name: '仮名', lines: [1] }, () => active)
+      if (why === 'detached') active = false
+      if (why === 'end') await done(e.c.end())
+      expect(await done(pending)).toBe(false)
+      expect((await e.db.sessions.get(id))?.participants).toBeUndefined()
+      expect((await e.db.segments.toArray()).some((s) => s.participantId)).toBe(false)
+      expect(e.live()?.participants ?? []).toEqual([])
+    },
+  )
+  it('rejects stale revisions, repeated submissions, credentials and commands routed through AI', async () => {
+    const e = setup()
+    await startPhone(e)
+    e.stt().final('発言')
+    for (const name of ['　', '\u200B', 'a\nb', '名'.repeat(81), e.settings().sttProviders[0]!.endpoint.apiKey])
+      expect(await done(edit(e, 1, [1], name))).toBe(false)
+    expect(await done(Promise.all([edit(e, 1, [1], '最初'), edit(e, 1, [1], '次')]))).toEqual([true, false])
+    const id = e.live()!.id
+    expect(await done(e.c.editSpeakers(id, { revision: 0, target: 1, name: '古い', lines: [] }, () => true))).toBe(
+      false,
+    )
+    expect(e.c.setGuidance(id, 'speaker 1 is Dana')).toBe(false)
+    expect((await e.c.askLive(id, '話者１は山田', new AbortController().signal, () => {})).spent).toBe(0)
+    expect(e.transport.calls).toEqual([])
   })
 })

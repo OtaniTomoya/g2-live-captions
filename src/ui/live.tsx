@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
 import { containsCredential, llmForUse, type MicSource, originOf } from '../config'
 import { shortInstruction } from '../generate-mode'
+import { labelCommand } from '../live-speakers'
 import { isCaptionsOnly } from '../modes'
 import { CLOSE_ONLY, evValue, Hint, MicCloseCard, micCloseWarning, Page, StorageWarning, WarnCard } from './common'
 import type { LiveCue, LiveSession, MicFailure, UiCueState } from './controller'
@@ -17,10 +18,11 @@ import {
   type MinuteLike,
   SAVE_INCOMPLETE_NOTICE,
   SPEAKER_LABEL,
-  toTurns,
+  transcriptItems,
 } from './format'
 import { ConfirmControl, liveControl } from './live-controls'
 import { LiveQuestion } from './live-question'
+import { SpeakerEditor, SpeakerPanel } from './live-speakers'
 import { openUseSheet } from './llm-use-ui'
 
 /** Live session view (SPEC §11, I-056a, I-100a, §5.7). */
@@ -135,14 +137,14 @@ export function CueList({ cues }: { cues: readonly LiveCue[] }) {
 export function LiveTranscript({ live }: { live: LiveSession }) {
   const finals = live.transcript.filter((l) => l.final)
   const partial = live.transcript.at(-1)?.final === false ? live.transcript.at(-1) : undefined
-  const turns = toTurns(finals)
+  const turns = transcriptItems(finals, [], live.participants).filter((t) => t.kind === 'turn')
   if (turns.length === 0 && !partial) return <div class="empty">話し始めると、ここに文字起こしが出ます。</div>
   return (
     <div data-testid="live-transcript">
       {turns.map((t) => (
         <div class={`turn ${t.speaker}`} key={`${t.at}-${t.speaker}`}>
           <div class="turn-head">
-            {SPEAKER_LABEL[t.speaker]}　{fmtTime(t.at)}
+            {t.label ?? SPEAKER_LABEL[t.speaker]}　{fmtTime(t.at)}
           </div>
           {t.paragraphs.map((p) => (
             <p key={p}>{p}</p>
@@ -281,11 +283,12 @@ function Guidance({ live }: { live: LiveSession }) {
   const { controller } = useEnv()
   const [text, set] = useState(live.guidance ?? '')
   const [failure, report] = useState('')
+  const label = labelCommand(text)
   const command = liveControl(text)
   const invalid = text && (!shortInstruction.safeParse(text).success || containsCredential(text, settings))
   const host = (use: 'cues' | 'actions') => originOf(llmForUse(settings, use)?.endpoint.baseUrl ?? '') || '未設定'
   const apply = (value: string) => {
-    if (value && command) return
+    if (value && (command || label)) return
     if (!controller.setGuidance?.(live.id, value))
       return report('指示を変更できませんでした。会話とAIの設定を確認してください。')
     set(value.trim())
@@ -322,7 +325,9 @@ function Guidance({ live }: { live: LiveSession }) {
       {invalid && <WarnCard>キーや改行、制御文字を含めず、1〜500文字で入力してください。</WarnCard>}
       {failure && <WarnCard>{failure}</WarnCard>}
       <div style={{ padding: '0 16px' }}>
-        {command ? (
+        {label ? (
+          <SpeakerEditor live={live} command={label} clear={() => set(live.guidance ?? '')} />
+        ) : command ? (
           <ConfirmControl live={live} command={command} clear={() => set(live.guidance ?? '')} />
         ) : (
           <ion-button
@@ -645,7 +650,10 @@ export function LivePage() {
       {view === 'ask' ? (
         <>
           {live.phase === 'live' ? (
-            <LiveQuestion key={live.id} live={live} />
+            <>
+              <LiveQuestion key={live.id} live={live} />
+              <SpeakerPanel key={live.id} live={live} />
+            </>
           ) : (
             <Hint>会話を再開すると質問できます。</Hint>
           )}

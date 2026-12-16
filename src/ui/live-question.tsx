@@ -3,12 +3,14 @@ import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { containsCredential, llmForUse, originOf, validateLlmRecord } from '../config'
 import { shortInstruction } from '../generate-mode'
 import type { LiveAnswer } from '../live-question'
+import { labelCommand } from '../live-speakers'
 import { searchNames } from '../search'
 import { evValue, Hint, WarnCard } from './common'
 import type { LiveSession } from './controller'
 import { useData } from './env'
 import { fmtTime, SPEAKER_LABEL } from './format'
 import { ConfirmControl, liveControl } from './live-controls'
+import { SpeakerEditor } from './live-speakers'
 import { useOperation } from './recap'
 
 export function LiveQuestion({ live }: { live: LiveSession }) {
@@ -28,8 +30,14 @@ export function LiveQuestion({ live }: { live: LiveSession }) {
   )
   const root = useRef<HTMLElement>(null)
   const submitted = useRef(settings)
+  const revision = useRef(live.speakerRevision)
   const { env, report } = op
   useLayoutEffect(() => {
+    if (reply && revision.current !== live.speakerRevision) {
+      show(undefined)
+      report('話者が変わったため回答を消しました。')
+      return
+    }
     if (!reply?.valid) return
     let active = true
     const invalidate = () => {
@@ -68,7 +76,8 @@ export function LiveQuestion({ live }: { live: LiveSession }) {
       window.removeEventListener('pagehide', invalidate)
       document.removeEventListener('visibilitychange', hide)
     }
-  }, [reply, settings, env, report, live.phase])
+  }, [reply, settings, env, report, live.phase, live.speakerRevision])
+  const label = labelCommand(question)
   const command = liveControl(question)
   const bad = question && (!shortInstruction.safeParse(question).success || containsCredential(question, settings))
   const problem = !ask
@@ -103,7 +112,9 @@ export function LiveQuestion({ live }: { live: LiveSession }) {
           />
         </ion-item>
       </ion-list>
-      {command ? (
+      {label ? (
+        <SpeakerEditor live={live} command={label} clear={() => set('')} />
+      ) : command ? (
         <ConfirmControl live={live} command={command} clear={() => set('')} />
       ) : (
         <>
@@ -142,12 +153,13 @@ export function LiveQuestion({ live }: { live: LiveSession }) {
             data-testid="ask-live"
             disabled={!question.trim() || !!bad || !!problem || op.busy}
             onClick={(e: Event) => {
-              if (!ask || bad || problem || command) return
+              if (!ask || bad || problem || command || label) return
               void op.run(e, async (signal, active) => {
                 show(undefined)
                 receipt.current = undefined
                 setUsage('')
                 submitted.current = settings
+                revision.current = live.speakerRevision
                 const progress = (spent: number, total = settings.search.enabled ? 3 : 2, stage = '根拠を確認中') =>
                   op.report(stage + '　AI利用 ' + spent + ' / ' + total + '回')
                 progress(0)
@@ -221,7 +233,7 @@ export function LiveQuestion({ live }: { live: LiveSession }) {
                   </>
                 ) : (
                   <>
-                    {fmtTime(s.at)}　{s.speaker === 'unknown' ? '話者不明' : SPEAKER_LABEL[s.speaker]}
+                    {fmtTime(s.at)}　{s.label ?? (s.speaker === 'unknown' ? '話者不明' : SPEAKER_LABEL[s.speaker])}
                   </>
                 )}
               </div>

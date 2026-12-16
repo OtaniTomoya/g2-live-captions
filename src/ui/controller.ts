@@ -17,6 +17,7 @@ export type LiveControl = 'pauseRecording' | 'pauseHints' | 'fewer' | 'normal'
 export type LivePhase = 'starting' | 'live' | 'paused' | 'interrupted'
 
 export interface LiveLine {
+  readonly participantId?: string | undefined
   readonly id: number
   readonly at: number
   readonly speaker: Speaker
@@ -57,6 +58,8 @@ export interface MicFailure {
 }
 
 export interface LiveSession {
+  readonly participants?: readonly import('../db').Participant[]
+  readonly speakerRevision?: number
   readonly translations?: readonly import('../translate/engine').Pair[]
   readonly translating?: boolean
   readonly translationClockWarning?: boolean
@@ -184,6 +187,7 @@ export interface AppController {
   /** Reports known omissions after the last write, including failures during End (§10). */
   end(): Promise<undefined | 'incomplete'>
   /** 'paused' = 10 min. */
+  editSpeakers?(id: string, edit: import('../live-speakers').LabelEdit, active: () => boolean): Promise<boolean>
   controlLive?(id: string, command: LiveControl): Promise<boolean>
   setGuidance?(id: string, text: string): boolean
   setCueState(state: UiCueState): void

@@ -59,6 +59,7 @@ export interface SessionRow {
   readonly marks?: Partial<Record<'出来事' | 'アイデア' | 'ブックマーク' | 'cue', number[]>>
   readonly peopleLinks?: Readonly<Record<string, string>>
   readonly participants?: readonly Participant[]
+  readonly liveSpeakerRevision?: number
   readonly transcriptRevision?: number
   readonly id: string
   readonly modeId: string
@@ -234,12 +235,16 @@ export async function createSession(db: AppDB, row: SessionRow): Promise<void> {
   await db.sessions.add(row)
 }
 
-export async function appendSegments(db: AppDB, rows: readonly SegmentRow[], at: number): Promise<void> {
+export async function appendSegments(db: AppDB, rows: readonly SegmentRow[], at: number) {
   const sid = rows[0]?.sessionId
-  if (!sid) return
-  await db.transaction('rw', db.segments, db.sessions, async () => {
-    await db.segments.bulkAdd(rows.map((r) => ({ ...r })))
+  if (!sid) return []
+  return db.transaction('rw', db.segments, db.sessions, async () => {
+    const keys = await db.segments.bulkAdd(
+      rows.map((r) => ({ ...r })),
+      { allKeys: true },
+    )
     await db.sessions.update(sid, { lastActiveAt: at })
+    return keys
   })
 }
 

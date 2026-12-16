@@ -1624,6 +1624,7 @@ describe('web answer boundaries', () => {
   })
   it.each([
     'participant',
+    'reversed',
     'katakana',
     'separator',
     'heart',
@@ -1643,6 +1644,7 @@ describe('web answer boundaries', () => {
     const kana = reason === 'katakana' || reason === 'separator'
     const names: Record<string, string> = {
       participant: '山田 太郎',
+      reversed: '太郎 山田',
       surname: '山田',
       katakana: 'ジェーン スミス',
       separator: 'ジェーン＝スミス',

@@ -37,7 +37,7 @@ export class WebSpeech {
     else if (changed) this.resetNames(now)
   }
 
-  private resetNames(now: number) {
+  resetNames(now: number) {
     this.nameBoundary = now
     this.generation.abort()
     this.generation = new AbortController()
