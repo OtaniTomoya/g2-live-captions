@@ -348,6 +348,7 @@ export const DEFAULT_SETTINGS = {
     translate: USE_UNSET,
   } as Record<LlmUse, LlmUseSetting>,
   activeModeId: 'conversation',
+  briefDismissed: '',
   lastSeenVersion: '',
   onboarded: false,
   /** First-session hint card on the lens was dismissed (SPEC §5.1, I-037). */
@@ -435,6 +436,7 @@ export const SettingsSchema = z.object({
     })
     .catch(D.llmUse),
   activeModeId: id.catch(D.activeModeId),
+  briefDismissed: z.string().max(10).catch(''),
   lastSeenVersion: z.string().max(32).catch(''),
   firstDay: z.iso.date().optional().catch(undefined),
   onboarded: z.boolean().catch(false),

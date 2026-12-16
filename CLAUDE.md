@@ -47,6 +47,7 @@ agents.
 - When a chunk is done (a usable build), open `dev` → `main`, get it reviewed the same way, merge.
 
 ## Repo map
+- §99 local briefing in src/daily.ts, src/ui/daily.tsx, home.tsx and tasks.tsx. Interval and UI tests in test/daily.test.ts and test/ui-agenda.test.tsx.
 - §98 lens calendar in src/lifecycle/calendar.ts and hub.ts, temporary ranges in src/agenda.ts, Dexie v17 lensPreferences. Tests in test/ui-agenda.test.tsx and test/renderer.test.ts.
 - §97 agenda in src/agenda.ts and src/ui/agenda.tsx, wired in src/main.ts. Tests in test/ui-agenda.test.tsx, startup, screen and cue-engine.
 - §96 phone calendar connection in src/calendar-connection.ts and src/ui/calendar.tsx. Tests in test/ui-calendar.test.tsx. Private build only.

@@ -17,6 +17,7 @@ import {
 } from '../tasks'
 import { TodayAgenda } from './agenda'
 import { evChecked, evValue, Hint, Page, WarnCard } from './common'
+import { DailyBrief } from './daily'
 import { EditorVoice } from './dictation'
 import { useEnv } from './env'
 import { inTransition } from './nav'
@@ -357,13 +358,10 @@ function Editor({
     </ion-list>
   )
 }
-export function TasksPage({ root = false }: { root?: boolean } = {}) {
-  const { store, agenda } = useEnv()
-  const today = useToday()
-  const [all, showAll] = useState(false)
+function useBriefTasks() {
+  const { store } = useEnv()
   const [items, setItems] = useState<TaskRow[] | null>()
   const [attempt, retry] = useState(0)
-  const [editing, edit] = useState<TaskRow | 'new' | null>(null)
   useLayoutEffect(() => {
     setItems(undefined)
     const sub = liveQuery(() => store.db.tasks.toArray().catch(() => null)).subscribe({
@@ -372,6 +370,18 @@ export function TasksPage({ root = false }: { root?: boolean } = {}) {
     })
     return () => sub.unsubscribe()
   }, [store, attempt])
+  return { items, attempt, retry }
+}
+export function HomeBrief({ today }: { today: string }) {
+  const { items } = useBriefTasks()
+  return <DailyBrief home items={items} today={today} />
+}
+export function TasksPage({ root = false }: { root?: boolean } = {}) {
+  const { agenda } = useEnv()
+  const today = useToday()
+  const [all, showAll] = useState(false)
+  const { items, attempt, retry } = useBriefTasks()
+  const [editing, edit] = useState<TaskRow | 'new' | null>(null)
   useLayoutEffect(() => {
     if (editing && editing !== 'new' && items && !items.some((t) => t.id === editing.id)) edit(null)
   }, [items, editing])
@@ -432,6 +442,7 @@ export function TasksPage({ root = false }: { root?: boolean } = {}) {
         />
       ) : (
         <>
+          {root && <DailyBrief key={today} today={today} items={items} />}
           {root && agenda && <TodayAgenda agenda={agenda} />}
           <ion-list inset={true}>
             <ion-item button={true} detail={false} data-testid="add-task" onClick={() => edit('new')}>

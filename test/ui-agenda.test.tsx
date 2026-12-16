@@ -7,6 +7,7 @@ import { CALENDAR_SCOPE } from '../src/calendar'
 import { calendarClient } from '../src/calendar-connection'
 import { newResetId, SETTINGS_STORAGE_KEY } from '../src/config'
 import { CALENDAR_WORKERS } from '../src/providers'
+import { createTask } from '../src/tasks'
 import { $, click, configured, harness, input, settle, top } from './helpers/ui'
 
 const origin = 'https://service.invalid'
@@ -650,4 +651,92 @@ it.each(['get', 'put'] as const)('§98 keeps preference %s errors visible beside
   } finally {
     hub.leave()
   }
+})
+it('dismisses Home for one local day without hiding Today or persisting content', async () => {
+  send.mockResolvedValueOnce(response(token)).mockResolvedValueOnce(response({ items: [event] }))
+  h = await harness(configured({ calendar: record }), '9.9.9', agenda)
+  const home = () => top().querySelector('[data-testid="brief-home"]')
+  expect(home()?.textContent).toContain('時間指定 1件')
+  expect(home()?.textContent).not.toContain('企画会議')
+  await click($('[data-testid="brief-dismiss"]'))
+  await settle()
+  expect(home()).toBeNull()
+  h.env.nav.selectTab('today')
+  await settle()
+  expect($('[data-testid="brief-today"]').textContent).toContain('時間指定 1件')
+  h.env.nav.selectTab('home')
+  await settle()
+  expect(home()).toBeNull()
+  expect(JSON.stringify(h.kv.data)).not.toContain('企画会議')
+  expect(send).toHaveBeenCalledTimes(2)
+  window.dispatchEvent(new Event('pagehide'))
+  now = +new Date(2027, 0, 1, 8)
+  send.mockResolvedValueOnce(response(token)).mockResolvedValueOnce(response({ items: [] }))
+  wake()
+  await settle(16)
+  expect(home()?.textContent).toContain('時間指定 0件')
+})
+it('keeps task questions local and does not infer availability from a missing calendar', async () => {
+  await open(false)
+  const summary = () => $('[data-testid="brief-today"]').textContent
+  expect(summary()).toContain('未連携')
+  expect(summary()).not.toContain('空き時間')
+  await createTask(h.db, { title: '年内に確認', urgent: true, due: '2026-12-31', category: '仕事' }, () => true)
+  await settle()
+  expect(summary()).toContain('今日期限 1件')
+  await click($('[data-testid="brief-urgent"]'))
+  await settle()
+  expect(summary()).toContain('年内に確認')
+  await h.db.tasks.clear()
+  await settle()
+  expect(summary()).not.toContain('年内に確認')
+  expect(send).not.toHaveBeenCalled()
+})
+it('answers questions about overlaps and gaps in place and forgets them on unlink', async () => {
+  const second = {
+    ...event,
+    start: { dateTime: new Date(base + 900000).toISOString() },
+    end: { dateTime: new Date(base + 1800000).toISOString() },
+  }
+  send.mockResolvedValueOnce(response(token)).mockResolvedValueOnce(response({ items: [event, second] }))
+  await open()
+  const summary = () => $('[data-testid="brief-today"]').textContent
+  await click($('[data-testid="brief-clashes"]'))
+  await settle()
+  expect(summary()).toContain('10:15〜10:20')
+  await click($('[data-testid="brief-gaps"]'))
+  await settle()
+  expect(summary()).toContain('10:30〜24:00')
+  expect(send).toHaveBeenCalledTimes(2)
+  await h.store.update((s) => ({ ...s, calendar: null }))
+  await settle()
+  expect(summary()).toContain('未連携')
+  expect(summary()).not.toContain('10:30')
+})
+it('measures gaps from the input time and narrows appointments without sending the filter', async () => {
+  send.mockResolvedValueOnce(response(token)).mockResolvedValueOnce(response({ items: [event] }))
+  await open()
+  const summary = () => $('[data-testid="brief-today"]').textContent
+  await click($('[data-testid="brief-gaps"]'))
+  expect(summary()).toContain('10:00〜10:10')
+  now += 1000
+  await input($('[data-testid="brief-minutes"]'), '１０')
+  expect(summary()).not.toContain('〜10:10')
+  expect(summary()).toContain('10:20〜24:00')
+  await input($('[data-testid="brief-minutes"]'), '-1')
+  expect(summary()).toContain('整数')
+  await click($('[data-testid="brief-events"]'))
+  expect(summary()).toContain('企画会議')
+  await input($('[data-testid="brief-title"]'), '別の予定')
+  expect(summary()).not.toContain('企画会議')
+  expect(send).toHaveBeenCalledTimes(2)
+  expect(JSON.stringify(h.kv.data)).not.toContain('別の予定')
+})
+it('does not turn a failed read into a free day', async () => {
+  send.mockResolvedValueOnce(response(token)).mockResolvedValueOnce(new Response(null, { status: 503 }))
+  await open()
+  const card = $('[data-testid="brief-today"]')
+  expect(card.textContent).toContain('予定を確認できません')
+  expect(card.textContent).toContain('今日期限 0件')
+  expect(card.textContent).not.toContain('空き時間')
 })

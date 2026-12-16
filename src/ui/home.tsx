@@ -21,7 +21,7 @@ import { HubLink } from './hub'
 import { endFromPhone, LivePage, MinutesWarning, SaveWarning, switchMic } from './live'
 import { TranscriptEditor } from './sessions'
 import { MODE_REMOVED } from './store'
-import { TasksPage } from './tasks'
+import { HomeBrief, TasksPage, useToday } from './tasks'
 import { WeeklyReview } from './weekly'
 
 /** ホーム (SPEC §11, I-098a/c, I-099, I-134a). */
@@ -388,6 +388,7 @@ function ModeSuggestion({ id, close }: { id: string; close: () => void }) {
 }
 
 export function HomePage() {
+  const today = useToday()
   const translating = useTranslating()
   const [dismissedMode, dismissMode] = useState<string>()
   const [dismissed, dismiss] = useState<string>()
@@ -531,6 +532,7 @@ export function HomePage() {
           </ion-label>
         </ion-item>
       </ion-list>
+      {!busy && settings.briefDismissed !== today && <HomeBrief key={today} today={today} />}
       <ion-list inset={true}>
         {!busy && (
           <ion-item
