@@ -151,3 +151,28 @@ it.each(['ds64', 'duplicate-format', 'partial-frame'] as const)('refuses a confl
   const file = new Blob([buffer.slice(0, pos), insert, buffer.slice(pos)]).slice(0, length)
   await expect(convertRecording(file)).rejects.toThrow()
 })
+it.each([6, 7])('requires 8-bit companded WAV for format %i including extensible headers', async (format) => {
+  for (const extended of [false, true]) {
+    const bytes = await (await wav()).arrayBuffer()
+    const view = new DataView(bytes)
+    view.setUint16(20, extended ? 65534 : format, true)
+    if (extended) {
+      view.setUint32(16, 40, true)
+      view.setUint32(4, bytes.byteLength + 16, true)
+    }
+    const extension = new DataView(new ArrayBuffer(extended ? 24 : 0))
+    if (extended) {
+      extension.setUint16(0, 22, true)
+      extension.setUint16(8, format, true)
+      new Uint8Array(extension.buffer).set([16, 0, 128, 0, 0, 170, 0, 56, 155, 113], 14)
+    }
+    for (const bits of [8, 4, 16]) {
+      view.setUint16(34, bits, true)
+      view.setUint16(32, bits / 4, true)
+      view.setUint32(28, (48000 * bits) / 4, true)
+      const file = new Blob([bytes.slice(0, 36), extension.buffer, bytes.slice(36)])
+      if (bits === 8) await expect(convertRecording(file)).resolves.toBeTruthy()
+      else await expect(convertRecording(file)).rejects.toThrow()
+    }
+  }
+})

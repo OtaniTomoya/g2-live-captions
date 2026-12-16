@@ -51,23 +51,25 @@ async function checkWave(file: Blob) {
     offset += 8 + size + (size % 2)
   }
   if (!data || offset !== file.size) throw new Error()
+  return block
 }
 export async function convertRecording(file: Blob) {
   if (!file.size || file.size > 64 * 1024 * 1024) throw new Error()
   const input = new Input({ formats: [MP4, WAVE, MP3, WEBM, OGG, FLAC, ADTS], source: new BlobSource(file) })
   try {
-    if ((await input.getFormat()) === WAVE) await checkWave(file)
+    const block = (await input.getFormat()) === WAVE ? await checkWave(file) : undefined
     const audio = await input.getAudioTracks()
     const track = audio[0]
     if (!track || audio.length !== 1 || (await input.getVideoTracks()).length) throw new Error()
+    const channels = await track.getNumberOfChannels()
+    if (block !== undefined) {
+      const codec = await track.getCodec()
+      if ((codec === 'alaw' || codec === 'ulaw') && block !== channels) throw new Error()
+    }
     const inputRate = await track.getSampleRate()
     if (!Number.isInteger(inputRate) || inputRate < 8000 || inputRate > 192000) throw new Error()
     const duration = await input.computeDuration(undefined, { skipLiveWait: true })
-    if (
-      !(duration > 0 && duration <= seconds) ||
-      ![1, 2].includes(await track.getNumberOfChannels()) ||
-      !(await track.canDecode())
-    )
+    if (!(duration > 0 && duration <= seconds) || ![1, 2].includes(channels) || !(await track.canDecode()))
       throw new Error()
     const target = new BufferTarget()
     let count = 0
