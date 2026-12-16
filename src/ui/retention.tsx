@@ -14,6 +14,7 @@ export function useRetentionHold(id: string | undefined) {
     db.retentionHolds.set(token, id)
     return () => {
       db.retentionHolds.delete(token)
+      if (![...db.retentionHolds.values()].includes(id)) db.retentionChanges.dispatchEvent(new Event('released'))
     }
   }, [db, id])
 }
