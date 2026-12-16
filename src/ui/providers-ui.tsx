@@ -87,7 +87,8 @@ export function ProviderListPage({ kind }: { kind: ProviderKind }) {
       ) : null}
       {kind === 'stt' && live?.lensOff && (
         <Hint>
-          現在はスマホのマイクを使用する設定です。ここで選ぶマイクは、スマホからグラス表示オンで始めるときの既定になります。
+          この会話のマイクは{live.mic === 'phone' ? 'スマホ' : 'グラス'}
+          です。ここで選ぶマイクは、スマホからグラス表示オンで始めるときの既定になります。
         </Hint>
       )}
       {kind === 'stt' ? <Hint>グラスから始めたセッションは、常にグラスのマイクを使います。</Hint> : null}

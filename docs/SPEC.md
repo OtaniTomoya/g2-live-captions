@@ -150,6 +150,7 @@ A valid new session uses its own requirements. Translation keeps its own setup e
 | `reconnecting` | `… 認識 再接続中` | stt warn | STT recovery after a network-side cycle end (§9) |
 | `sttService` | `▲ 音声認識サービス障害` | stt warn | STT recovery whose last cycle ended by a server error (owner 2026-12-14): handshake HTTP 5xx (SDK error `statusCode` ≥ 500, Node only; browsers hide it) or WS close 1011/1012/1013/1014, except a 1011 whose reason names `NET-0001`, `NET-0002` or `no_audio_timeout` (Deepgram: client-side no-data timeouts). Retry/backoff exactly as network (§9). |
 | `usageFailed` | `▲ AI利用回数を記録できません` | llm error | Unable to record session or daily usage (§6, §16.1). Recognition continues. |
+| `sttStartFailed` | `▲ 音声認識を開始できません` | stt error | Connection startup failed without a confirmed configuration error. |
 | `sttGaveUp` | `▲ 認識できず 長押しで再試行` | stt error | §9 budget exhausted, whatever the cause (the retry gesture matters more than the cause) |
 | `micOff` | `■ マイク停止中 タップで再開` | mic info | paused session (phone demo controller); the paused lens screen resumes by CLICK (タップ), owner 2026-12-14 |
 | `micPageMissing` | `▲ 画面が出ず マイク停止` | mic error | Capture did not start because the glasses page was missing. A later page alone does not open the mic. |

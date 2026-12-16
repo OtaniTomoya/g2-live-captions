@@ -5640,6 +5640,7 @@ it('allows phone retry after recognition fails to start with a hidden display', 
   a.stt().status({ kind: 'error', reason: '音声認識を開始できません' })
   await advance(50)
   expect(a.live()?.canRetryStt).toBe(true)
+  expect(a.live()?.statusLine).toContain('音声認識を開始できません')
   await done(a.c.retryStt())
   expect(a.stt().restarted).toBe(1)
   expect(a.live()?.canRetryStt).toBe(false)
