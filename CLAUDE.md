@@ -47,6 +47,7 @@ agents.
 - When a chunk is done (a usable build), open `dev` → `main`, get it reviewed the same way, merge.
 
 ## Repo map
+- `src/cues/references.ts` mode reference checks and worker lifetime, `src/reference-worker.ts` and `src/reference-rank.ts` rank local passages via `src/history-terms.ts` (§53).
 - `src/files.ts` local text storage and validation, `src/ui/files.tsx` import, browse and mode references (§51–52), `test/files.test.tsx`.
 - `src/notes.ts` local profile and notes, `src/ui/notes.tsx` editor and search (§49), `test/notes.test.tsx`.
 - `src/people.ts` identity links and source queries, `src/ui/people.tsx` phone directory, profiles and category search (§46–48, §50), `test/people.test.tsx`.

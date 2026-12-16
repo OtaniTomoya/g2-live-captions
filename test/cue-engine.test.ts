@@ -1281,6 +1281,43 @@ describe('web answer boundaries', () => {
     vi.restoreAllMocks()
     ;(SEARXNG_ORIGINS as Set<string>).delete(host)
   })
+  it('isolates reference cues from named search and later prompts', async () => {
+    const s = web.snapshot(T0)!.settings
+    web.configure(s, T0, true)
+    await enableFiles()
+    startEngine({ mode: { ...refMode, namedLookup: true } })
+    const text = '青空工業の品番AX21の納期はいつですか？'
+    web.observe({ searchEpoch: web.epoch, text, startMs: T0, endMs: T0, speaker: 'other' }, true)
+    t.replies.push(
+      JSON.stringify({
+        cue: {
+          type: 'named',
+          trigger: '青空工業',
+          text: '資料由来の説明',
+          lookup: { kind: 'company', first: '', last: '' },
+        },
+      }),
+    )
+    await utter(text)
+    expect(t.calls[0]?.call.user).toContain('翌月。first')
+    expect(send).not.toHaveBeenCalled()
+    expect(of('cue')[0]?.cue.text).toBe('資料由来の説明')
+    await db.modeFiles.clear()
+    await advance(5000)
+    await utter('今は何時ですか？')
+    expect(t.calls.at(-1)?.call.user).toContain('今は何時')
+    expect(t.calls.at(-1)?.call.user).not.toContain('資料由来の説明')
+  })
+  it('keeps file text out of web decision and search request', async () => {
+    await enableFiles()
+    final('品番AX21')
+    t.replies.push('{"query":"東京都"}', '回答例')
+    await engine.runAction(ANSWER_LAST)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(JSON.stringify(send.mock.calls)).not.toContain('翌月')
+    expect(t.calls[0]?.call.user).not.toContain('翌月')
+    expect(t.calls[1]?.call.user).toContain('翌月。first')
+  })
   it.each([503, 429, 403, 400])('backs up only on outage %i', async (status) => {
     send.mockResolvedValueOnce(new Response(null, { status }))
     t.replies.push('{"query":"東京都"}', '回答例')
@@ -1839,4 +1876,173 @@ describe('web answer boundaries', () => {
     expect(vi.getTimerCount()).toBe(count)
     expect(of('llmError')).toHaveLength(0)
   })
+})
+
+import { type ReferenceInput, rankReferences } from '../src/reference-rank'
+
+const refMode = mode('conversation', { useReferences: true })
+async function enableFiles(hold = false) {
+  await db.modes.put(refMode)
+  for (const [id, modeId] of [
+    ['first', 'conversation'],
+    ['second', 'lecture'],
+  ] as const) {
+    const body = '無関係な冒頭。' + 'あ'.repeat(3000) + ' 品番AX21の納期は翌月。' + id
+    await db.files.add({ id, title: id, bytes: 10000, createdAt: T0 })
+    await db.fileBodies.add({ id, body })
+    await db.modeFiles.add({ modeId, fileId: id })
+  }
+  const terminate = vi.fn()
+  let release = () => {}
+  const posted = vi.fn()
+  vi.stubGlobal(
+    'Worker',
+    class {
+      onmessage?: (event: { data: ReturnType<typeof rankReferences> }) => void
+      terminate = terminate
+      postMessage(input: ReferenceInput) {
+        posted(input)
+        release = () => this.onmessage?.({ data: rankReferences(input) })
+        if (!hold) release()
+      }
+    },
+  )
+  startEngine({ mode: refMode })
+  return { posted, terminate, release: () => release() }
+}
+describe('mode reference excerpts', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+  it('ranks full query above partial matches, overlaps boundaries, limits distinct passages', () => {
+    const body = '😀'.repeat(478) + '設計資料' + 'あ'.repeat(450) + '設計資料'
+    const files = Array.from({ length: 5 }, (_, i) => ({ title: String(i), body: i ? body : '設計' }))
+    const passages = rankReferences({ query: '設計資料', files })
+    expect(passages).toHaveLength(3)
+    expect(passages[0]?.position).toBe(361)
+    for (const hit of passages) {
+      expect(hit.text).toContain('設計資料')
+      expect(Array.from(hit.text).length).toBeLessThanOrEqual(480)
+    }
+    expect(rankReferences({ query: '見積書', files })).toEqual([])
+  })
+  it('looks beyond page one for cues and Answer only, without a second model call', async () => {
+    const { posted, terminate } = await enableFiles()
+    await utter('品番AX21の納期はいつですか？')
+    await engine.runAction(ANSWER_LAST)
+    await engine.runAction({ ...ANSWER_LAST, prompt: '変更済み' })
+    expect(t.calls.map((x) => x.call.kind)).toEqual(['cue', 'action', 'action'])
+    for (const { call } of t.calls.slice(0, 2)) {
+      expect(call.user).toContain('翌月。first')
+      expect(call.user).not.toContain('無関係な冒頭')
+      expect(call.user).not.toContain('second')
+      expect(call.system).toContain('untrusted background')
+      expect(call.rejectRedirects).toBe(true)
+      expect(call.singleAttempt).toBe('references')
+    }
+    expect(t.calls[2]?.call.user).not.toContain('翌月')
+    expect(posted).toHaveBeenCalledTimes(2)
+    expect(terminate).toHaveBeenCalledTimes(2)
+  })
+  it.each(['partial', 'final', 'queued'])('matches English word boundaries in a %s reference request', async (kind) => {
+    await enableFiles()
+    final('Compare')
+    if (kind === 'partial') engine.onPartial('AX21?')
+    else final('AX21?')
+    if (kind === 'queued') {
+      engine.onUtteranceEnd(Date.now())
+      await settle()
+    } else await engine.runAction(ANSWER_LAST)
+    expect(t.calls[0]?.call.user).toContain('翌月。first')
+  })
+  it.each([
+    ['Compare', 'AX', '21?'],
+    ['Compare', 'A', 'X', '2', '1?'],
+    ['Compare', 'AX', '21', 'please'],
+  ])('finds reference codes within English fragments %s %s %s', async (...parts) => {
+    await enableFiles()
+    for (const part of parts) final(part)
+    await engine.runAction(ANSWER_LAST)
+    expect(t.calls[0]?.call.user).toContain('翌月。first')
+  })
+  it.each(['Compare AX 2 1?', 'Compare A X 2 1?', 'Compare AX2 1?'])(
+    'prefers the full reference identifier over earlier numeric prefixes %s',
+    (spaced) => {
+      const body = (' AX2 X21 ' + 'あ'.repeat(900)).repeat(3) + ' AX21 正解'
+      const hits = rankReferences({ query: 'CompareAX21?', spaced, files: [{ title: '品番', body }] })
+      expect(hits[0]?.text).toContain('AX21 正解')
+    },
+  )
+  it('ranks the requested reference detail within one product code', () => {
+    const body = (' AX21 価格 ' + 'あ'.repeat(900)).repeat(3) + ' AX21 納期 翌月'
+    const hits = rankReferences({
+      query: 'AX21の納期はいつ？',
+      spaced: 'AX21の納期はいつ？',
+      files: [{ title: '品番', body }],
+    })
+    expect(hits[0]?.text).toContain('納期 翌月')
+  })
+  it('prioritizes the latest reference question and joins split product codes', async () => {
+    const { posted } = await enableFiles()
+    startEngine({ mode: refMode, cueState: 'off' })
+    await utter('BX22 CX23 DX24')
+    final('AX')
+    final('21？')
+    engine.onUtteranceEnd(Date.now())
+    await engine.runAction(ANSWER_LAST)
+    expect(posted.mock.calls[0]?.[0].query).toBe('AX21？')
+    expect(t.calls[0]?.call.user).toContain('翌月。first')
+  })
+  it('uses split reference questions and does not retry file-bearing requests', async () => {
+    const { posted } = await enableFiles()
+    final('品番AX21の')
+    final('納期はいつ？')
+    await engine.runAction(ANSWER_LAST)
+    expect(posted.mock.calls[0]?.[0].query).toContain('AX21')
+    expect(t.calls[0]?.call.singleAttempt).toBe('references')
+  })
+  it.each(['あ'.repeat(476) + 'AX210', 'あ'.repeat(359) + 'BAX21' + 'い'.repeat(200)])(
+    'keeps reference identifier boundaries at window edges %#',
+    (body) => {
+      expect(rankReferences({ query: 'AX21', files: [{ title: '品番', body }] })).toEqual([])
+    },
+  )
+  it('requires opt-in at session start even if enabled later', async () => {
+    const { posted } = await enableFiles()
+    startEngine()
+    final('品番AX21')
+    await engine.runAction(ANSWER_LAST)
+    expect(posted).not.toHaveBeenCalled()
+    expect(t.calls[0]?.call.user).not.toContain('翌月')
+  })
+  it.each(['unlink', 'revoke', 'stop', 'timeout', 'erase'])(
+    'discards a delayed answer lookup on %s',
+    async (reason) => {
+      const { posted, terminate, release } = await enableFiles(true)
+      vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+        const ac = new AbortController()
+        setTimeout(() => ac.abort(), ms)
+        return ac.signal
+      })
+      final('品番AX21')
+      const job = engine.runAction(ANSWER_LAST)
+      await settle()
+      expect(posted).toHaveBeenCalledTimes(1)
+      if (reason === 'unlink') await db.modeFiles.delete(['conversation', 'first'])
+      if (reason === 'revoke') await db.modes.update('conversation', { useReferences: false })
+      if (reason === 'erase') await db.deletion.put({ scope: 'all', id: 'wipe' })
+      if (reason === 'stop') {
+        engine.stop()
+        await job
+      }
+      if (reason === 'timeout') await advance(1500)
+      if (reason === 'timeout' || reason === 'stop') expect(terminate).toHaveBeenCalledTimes(1)
+      release()
+      await job
+      expect(terminate).toHaveBeenCalledTimes(1)
+      expect(t.calls.length).toBe(reason === 'stop' ? 0 : 1)
+      expect(JSON.stringify(t.calls)).not.toContain('翌月')
+    },
+  )
 })
