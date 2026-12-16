@@ -283,6 +283,20 @@ export class CueEngine {
   private cueEpoch = 0
 
   private inFlight: AbortController | null = null
+  private reduced = false
+  get fewerHints() {
+    return this.reduced
+  }
+
+  setFewerHints(reduced: boolean): void {
+    if (this.reduced === reduced) return
+    this.reduced = reduced
+    if (this.followTimer !== null) {
+      this.clear('followTimer')
+      this.request()
+    }
+  }
+
   private lastStartAt = Number.NEGATIVE_INFINITY
   private folding: PendingFold | null = null
   /** At most the evicted part of one cancelled live fold. Never starts a replay. */
@@ -328,6 +342,7 @@ export class CueEngine {
 
   start(s: CueSessionStart): void {
     this.stop()
+    this.reduced = false
     this.started = true
     this.sessionId = s.sessionId
     this.support = s.ai?.showSupport ?? true
@@ -760,7 +775,7 @@ export class CueEngine {
       this.triggeredInFlight = true
       return
     }
-    const wait = this.lastStartAt + MIN_INTERVAL_MS - this.now()
+    const wait = this.lastStartAt + MIN_INTERVAL_MS * (this.reduced ? 3 : 1) - this.now()
     if (wait > 0) {
       if (this.followTimer === null) this.after('followTimer', wait, () => this.request())
       return

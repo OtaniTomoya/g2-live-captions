@@ -6,6 +6,7 @@ import { evValue, Hint, WarnCard } from './common'
 import type { LiveSession } from './controller'
 import { useData } from './env'
 import { fmtTime, SPEAKER_LABEL } from './format'
+import { ConfirmControl, liveControl } from './live-controls'
 import { useOperation } from './recap'
 
 export function LiveQuestion({ live }: { live: LiveSession }) {
@@ -15,6 +16,7 @@ export function LiveQuestion({ live }: { live: LiveSession }) {
   const provider = llmForUse(settings, 'actions')
   const [question, set] = useState('')
   const [reply, show] = useState<LiveAnswer>()
+  const command = liveControl(question)
   const bad = question && (!shortInstruction.safeParse(question).success || containsCredential(question, settings))
   const problem = !ask
     ? 'この環境では質問できません。'
@@ -30,7 +32,7 @@ export function LiveQuestion({ live }: { live: LiveSession }) {
       <ion-list inset={true}>
         <ion-item>
           <ion-textarea
-            label="ここまでの会話に質問"
+            label="ここまでの会話に質問・操作"
             labelPlacement="stacked"
             placeholder="例　納期はいつに決まりましたか"
             maxlength={500}
@@ -46,35 +48,44 @@ export function LiveQuestion({ live }: { live: LiveSession }) {
           />
         </ion-item>
       </ion-list>
-      {problem ? (
-        <WarnCard>{problem}</WarnCard>
+      {command ? (
+        <ConfirmControl live={live} command={command} clear={() => set('')} />
       ) : (
-        <Hint>
-          質問とこの会話の確定発言から選んだ部分をクイック操作のAI（{provider && originOf(provider.endpoint.baseUrl)}
-          ）に送り、回答と根拠確認に最大2回分を使います。質問と回答は保存しません。
-        </Hint>
+        <>
+          {problem ? (
+            <WarnCard>{problem}</WarnCard>
+          ) : (
+            <Hint>
+              質問とこの会話の確定発言から選んだ部分をクイック操作のAI（
+              {provider && originOf(provider.endpoint.baseUrl)}
+              ）に送り、回答と根拠確認に最大2回分を使います。質問と回答は保存しません。
+            </Hint>
+          )}
+          {!live.persisted && <Hint>保存しない会話では直近の最大1,000件・10万文字が対象です。</Hint>}
+          {bad && <WarnCard>キーや改行、制御文字を含めず、1〜500文字で入力してください。</WarnCard>}
+          <ion-button
+            expand="block"
+            class="ion-margin-horizontal"
+            data-testid="ask-live"
+            disabled={!question.trim() || !!bad || !!problem || op.busy}
+            onClick={(e: Event) => {
+              if (!ask || bad || problem || command) return
+              void op.run(e, async (signal, active) => {
+                show(undefined)
+                const progress = (spent: number) => op.report('発言を確認中　AI利用 ' + spent + ' / 2回')
+                progress(0)
+                const result = await ask(live.id, question, signal, progress)
+                if (active()) show(result)
+                op.report(
+                  (active() ? result.message : '質問を中止しました。') + '　今回のAI利用 ' + result.spent + '回',
+                )
+              })
+            }}
+          >
+            質問する
+          </ion-button>
+        </>
       )}
-      {!live.persisted && <Hint>保存しない会話では直近の最大1,000件・10万文字が対象です。</Hint>}
-      {bad && <WarnCard>キーや改行、制御文字を含めず、1〜500文字で入力してください。</WarnCard>}
-      <ion-button
-        expand="block"
-        class="ion-margin-horizontal"
-        data-testid="ask-live"
-        disabled={!question.trim() || !!bad || !!problem || op.busy}
-        onClick={(e: Event) => {
-          if (!ask || bad || problem) return
-          void op.run(e, async (signal, active) => {
-            show(undefined)
-            const progress = (spent: number) => op.report('発言を確認中　AI利用 ' + spent + ' / 2回')
-            progress(0)
-            const result = await ask(live.id, question, signal, progress)
-            if (active()) show(result)
-            op.report((active() ? result.message : '質問を中止しました。') + '　今回のAI利用 ' + result.spent + '回')
-          })
-        }}
-      >
-        質問する
-      </ion-button>
       {op.status}
       {reply?.incomplete && (
         <WarnCard>一部の発言を省略したか、記録に中断があります。後からの訂正などが抜けている場合があります。</WarnCard>

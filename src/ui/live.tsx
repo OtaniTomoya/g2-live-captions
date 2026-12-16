@@ -19,6 +19,7 @@ import {
   SPEAKER_LABEL,
   toTurns,
 } from './format'
+import { ConfirmControl, liveControl } from './live-controls'
 import { LiveQuestion } from './live-question'
 import { openUseSheet } from './llm-use-ui'
 
@@ -280,9 +281,11 @@ function Guidance({ live }: { live: LiveSession }) {
   const { controller } = useEnv()
   const [text, set] = useState(live.guidance ?? '')
   const [failure, report] = useState('')
+  const command = liveControl(text)
   const invalid = text && (!shortInstruction.safeParse(text).success || containsCredential(text, settings))
   const host = (use: 'cues' | 'actions') => originOf(llmForUse(settings, use)?.endpoint.baseUrl ?? '') || '未設定'
   const apply = (value: string) => {
+    if (value && command) return
     if (!controller.setGuidance?.(live.id, value))
       return report('指示を変更できませんでした。会話とAIの設定を確認してください。')
     set(value.trim())
@@ -311,7 +314,7 @@ function Guidance({ live }: { live: LiveSession }) {
       {live.guidance && <Hint>適用中　{live.guidance}</Hint>}
       <Hint>
         適用後のヒント（{host('cues')}）とクイック操作（{host('actions')}
-        ）の送信時に指示を添えます。適用だけでは送信しません。録音の停止などは画面上のボタンで操作してください。
+        ）の送信時に指示を添えます。適用だけでは送信しません。「ヒントを減らして」「ヒントを10分止めて」「録音を一時停止」と入力すると、確認ボタンが出ます。
       </Hint>
       <Hint>
         指示は会話の終了やアプリの再起動、AIの接続先変更で消えます。回答には内容が反映され、保存されることがあります。
@@ -319,13 +322,17 @@ function Guidance({ live }: { live: LiveSession }) {
       {invalid && <WarnCard>キーや改行、制御文字を含めず、1〜500文字で入力してください。</WarnCard>}
       {failure && <WarnCard>{failure}</WarnCard>}
       <div style={{ padding: '0 16px' }}>
-        <ion-button
-          data-testid="apply-guidance"
-          disabled={!!invalid || pendingAI || !text.trim() || text.trim() === live.guidance}
-          onClick={() => apply(text)}
-        >
-          指示を適用
-        </ion-button>
+        {command ? (
+          <ConfirmControl live={live} command={command} clear={() => set(live.guidance ?? '')} />
+        ) : (
+          <ion-button
+            data-testid="apply-guidance"
+            disabled={!!invalid || pendingAI || !text.trim() || text.trim() === live.guidance}
+            onClick={() => apply(text)}
+          >
+            指示を適用
+          </ion-button>
+        )}
         <ion-button
           data-testid="clear-guidance"
           fill="clear"
@@ -567,6 +574,12 @@ export function LivePage() {
               </ion-segment>
             </ion-item>
           </ion-list>
+          {live.fewerHints && (
+            <>
+              <Hint>自動ヒントの確認は最短12秒間隔です。</Hint>
+              <ConfirmControl live={live} command="normal" clear={() => {}} undo />
+            </>
+          )}
           <div class="chips" data-testid="quick-actions">
             {live.mode.quickActions.map((q) => (
               <ion-chip
