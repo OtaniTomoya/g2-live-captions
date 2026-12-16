@@ -10405,6 +10405,7 @@ it.each([
   '<pre><code>const x=1</code></pre>',
   '<ftp://localhost/path>',
   'ftp:\u200B//localhost/path',
+  'example.or\u200Bg/path',
   '🫠',
   '[ref]: https://example.org',
 ])('§74 skips non-prose %s', async (text) => {
