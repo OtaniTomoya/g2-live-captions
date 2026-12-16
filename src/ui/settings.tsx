@@ -607,7 +607,8 @@ export function AppearancePage() {
 }
 
 export function DataPage() {
-  const savedItems = '保存した要約とテンプレート、フォルダ、やること（議事録から追加したものと自分で追加したもの）'
+  const savedItems =
+    '保存した要約とテンプレート、フォルダとその概要、やること（議事録から追加したものと自分で追加したもの）'
   const env = useEnv()
   const { live } = useController()
   const confirming = useRef(false)

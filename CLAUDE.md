@@ -95,6 +95,7 @@ module.
 - `src/chat-history.ts` and `src/ui/chat-history.tsx` opt-in phone history and expiry (§68), tested in `test/db.test.ts`, `test/history.test.tsx` and `test/lifecycle-controller.test.ts`.
 - `src/phone-chat.ts` and `src/ui/phone-chat.tsx` typed chat (§67) and optional photo answer delivery through `src/lifecycle/lens.ts` (§74), tests in `test/history.test.tsx` and `test/lifecycle-controller.test.ts`.
 - `src/history.ts` local retained-source lookup, `src/ui/history.tsx` phone results, `test/history.test.tsx` coverage.
+- `src/folder-overview.ts` and `src/ui/folder-overview.tsx` provide cited folder synthesis (§75) via recap-job. Tests in `test/recap-job.test.tsx`, `test/db.test.ts`, and `test/ui-session.test.tsx`.
 - `src/ui/folders.tsx` manages local conversation folders and batch moves (§22), tested in `test/ui-session.test.tsx` and `test/db.test.ts`.
 - `test/ui-session-filter.test.tsx` exercises the real Ionic segment, folder select and batch checkboxes.
 - `test/ui-mode-nav.test.tsx` exercises mode and transcript editing with Ionic's real navigation stack.

@@ -1497,6 +1497,74 @@ describe('session export (SPEC §11, Q14)', () => {
     expect((await h.db.sessions.get('s1'))?.folderId).toBeUndefined()
     expect(h.overlays.toasts.at(-1)?.message).toContain('変更されました')
   })
+  it('§75 previews all folder members despite text filtering and generates only on explicit update', async () => {
+    const h = await savedConversation()
+    const generate = vi.fn(async () => ({ message: '概要を更新しました。', spent: 5, ok: true }))
+    h.env.controller.generateRecap = generate
+    const row = await h.db.sessions.get('s1')
+    if (!row) throw new Error()
+    await h.db.folders.add({ id: 'f', name: '予定', key: '予定' })
+    await h.db.sessions.bulkPut([
+      { ...row, folderId: 'f', title: '予定Ａ' },
+      {
+        ...row,
+        folderId: 'f',
+        id: 's2',
+        startedAt: 3000,
+        endedAt: 4000,
+        title: '予定Ｂ',
+        gaps: [{ from: 3200, to: 3700 }],
+        saveIncomplete: true,
+      },
+      { ...row, id: 'outside', title: '対象外' },
+    ])
+    const sourceId = await h.db.segments.add({ sessionId: 's2', at: 3100, text: '来週の予定', speaker: 'self' })
+    await h.store.refreshSessions()
+    await settle()
+    expect(top().querySelector('[data-testid=folder-overview]')).toBeNull()
+    await ion($('[data-testid=folder-filter]'), 'ionChange', { value: 'f' })
+    await input($('[data-testid=session-search]'), '予定Ａ')
+    expect(top().querySelectorAll('[data-session]')).toHaveLength(1)
+    await click($('[data-testid=folder-overview]'))
+    await vi.waitFor(() => expect(top().textContent).toContain('最大5回'))
+    expect(top().textContent).toContain('会話2件')
+    expect(top().textContent).not.toContain('対象外')
+    const warning = $('[data-testid=overview-gap]').textContent
+    expect(warning).toContain('予定Ｂ')
+    expect(warning).not.toContain('予定Ａ')
+    expect(warning).toContain('保存に欠落')
+    expect(warning).toContain(new Date(3200).toLocaleString('ja-JP'))
+    expect(generate).not.toHaveBeenCalled()
+    await h.db.segments.update(sourceId!, { text: 'あ'.repeat(6001) })
+    await vi.waitFor(() => expect($('[data-testid=overview-invalid]').textContent).toContain('予定Ｂ'))
+    expect(top().querySelector('[data-testid=overview-update]')).toBeNull()
+    await h.db.segments.update(sourceId!, { text: '来週の予定' })
+    await vi.waitFor(() => expect(top().textContent).toContain('最大5回'))
+    await click($('[data-testid=overview-update]'))
+    expect(generate).toHaveBeenCalledOnce()
+    expect(generate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        folderId: 'f',
+        members: [
+          { id: 's1', revision: 0 },
+          { id: 's2', revision: 0 },
+        ],
+      }),
+      expect.anything(),
+      expect.any(Function),
+    )
+    await h.db.overviews.add({
+      folderId: 'f',
+      generation: 'new',
+      at: 5000,
+      uncited: [{ sessionId: 's1', from: 1000, to: 2000 }],
+      points: [{ kind: 'decision', text: '次回', sources: [{ id: sourceId!, start: 0, quote: '来週' }] }],
+    })
+    await vi.waitFor(() => expect(top().textContent).toContain('引用がない区間'))
+    expect(top().textContent).toContain('予定Ａ')
+    await click($('[data-testid=overview-source]'))
+    await vi.waitFor(() => expect($('[data-testid=mark-row]').textContent).toContain('来週の予定'))
+  })
   it('derives deleted mode labels and suffixes before filtering by folder', async () => {
     const h = await savedConversation()
     const row = await h.db.sessions.get('s1')

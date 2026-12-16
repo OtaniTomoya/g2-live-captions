@@ -45,6 +45,11 @@ export type Turn = {
 export type Input = { speech: Turn[] } | { summaries: Point[][] }
 export type SavedPoint = Omit<Point, 'sources'> & { sources: { id: number; start: number; quote: string }[] }
 
+export function usableSpeech(row: SegmentRow) {
+  const text = row.editedText ?? row.text
+  return !!row.id && !!text.trim() && text.length <= 6000
+}
+
 export function planRecap(
   rows: readonly SegmentRow[],
   gaps: readonly { from: number; to: number }[] = [],
@@ -56,7 +61,7 @@ export function planRecap(
   let size = 0
   for (const [index, row] of rows.entries()) {
     const text = row.editedText ?? row.text
-    if (!text.trim() || text.length > 6000 || !row.id) throw new Error('invalid speech')
+    if (!usableSpeech(row)) throw new Error('invalid speech')
     if (window.length >= 200 || size + text.length > 12000) {
       windows.push(window)
       const previous = window[window.length - 1]!
@@ -77,9 +82,12 @@ export function planRecap(
     size += text.length
   }
   if (window.length) windows.push(window)
-  let calls = windows.length
+  return { windows, calls: recapCalls(windows.length) }
+}
+export function recapCalls(count: number) {
+  let calls = count
   for (let n = calls; n > 1; n = Math.ceil(n / 4)) calls += Math.floor(n / 4) + (n % 4 > 1 ? 1 : 0)
-  return { windows, calls: calls + windows.length }
+  return calls + count
 }
 
 export function readJson(raw: string): unknown {
