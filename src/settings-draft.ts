@@ -24,11 +24,14 @@ const wire = z.strictObject({ changes: z.array(z.strictObject({ field: z.enum(na
 // Free prose can still be misinterpreted. Only the reviewed diff can be committed.
 export function dedicatedSetting(text: string) {
   const value = text.normalize('NFKC').toLowerCase().replace(/\s+/gu, '')
+  const requested = value
+    .replace(/(?:ライト|ダーク|自動|light|dark|auto)(?:モード)?から|from(?:light|dark|auto)to/gu, '')
+    .replace(/自動(?:的に|で|消去|消灯|非表示)/gu, '')
+  const choices = [/ライト|light/u, /ダーク|dark/u, /自動|auto/u].filter((pattern) => pattern.test(requested))
   return (
     /マイク|音声認識|翻訳|通訳|プライベート|プライバシー|接続先|認証|キー|パスワード|費用|上限|課金|料金|削除|保存期間|デバッグ|ウェブ検索|会話サポート|議事録|位置情報|天気|mic(?:rophone)?|private|privacy|api|credential|password|translation|billing|budget/u.test(
       value,
-    ) ||
-    (/ダーク|dark/u.test(value) && /ライト|light/u.test(value))
+    ) || choices.length > 1
   )
 }
 export const settingsRecipe = {

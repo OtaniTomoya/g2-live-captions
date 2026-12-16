@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { settingsDraft } from '../src/settings-draft'
+import { dedicatedSetting, settingsDraft } from '../src/settings-draft'
 import { configured } from './helpers/ui'
 
 const draft = (...changes: string[][]) =>
@@ -58,4 +58,22 @@ it('rejects duplicate JSON members before accepting a value', () => {
     '{"changes":[],"changes":[{"field":"appearance","value":"dark"}]}',
   ])
     expect(() => settingsDraft(raw, configured())).toThrow()
+})
+
+it('distinguishes appearance transitions from conflicting choices', () => {
+  for (const input of [
+    'ライトからダークに変更',
+    '外観を自動からライトに',
+    'ダークにして字幕を自動で消して',
+    'from dark to light',
+  ])
+    expect(dedicatedSetting(input), input).toBe(false)
+  for (const input of [
+    'ライトとダークの両方にして',
+    '外観をダークと自動の両方にして',
+    '自動とライトにして',
+    'light or auto',
+    '自動からライトとダークにして',
+  ])
+    expect(dedicatedSetting(input), input).toBe(true)
 })
