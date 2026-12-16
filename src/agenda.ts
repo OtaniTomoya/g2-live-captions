@@ -199,7 +199,10 @@ export class Agenda {
     const current = () => this.job === job && this.match(Date.now()) && !signal.aborted
     let failure: Phase = 'storage'
     try {
-      if (!(await abortable(env.store.verifyCalendar(record), signal)) || !current()) throw new Error()
+      await abortable(client.settleRenewal(), signal)
+      const saved = env.store.get().settings.calendar
+      if (!current() || !saved || !(await abortable(env.store.verifyCalendar(saved), signal)) || !current())
+        throw new Error()
       this.blocked = false
       failure = 'renewal'
       const token = await abortable(client.token(signal), signal)

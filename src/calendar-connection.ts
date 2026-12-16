@@ -175,6 +175,11 @@ export class CalendarConnection {
   private cached(record: Connection) {
     if (this.access?.record === record && this.access.fresh()) return this.access.value
   }
+  async settleRenewal() {
+    // The old caller may have stopped after a native write became irrevocable.
+    // Only the next caller's own storage check can establish which record is usable.
+    await this.refreshing?.catch(() => {})
+  }
   validAccess(token: string) {
     const record = this.store.get().settings.calendar
     return !!record && this.active() && this.cached(record) === token

@@ -266,3 +266,38 @@ it.each([true, false])('rejects a response at token expiry before applying or pa
   expect(agenda.snapshot().phase).toBe('renewal')
   expect(agenda.context()).toBe('')
 })
+it.each([false, true])('waits for an interrupted renewal save on return (already written %s)', async (written) => {
+  const rotated = 'B'.repeat(16) + '.' + 'c'.repeat(32)
+  let release!: () => void
+  const gate = new Promise<void>((r) => {
+    release = r
+  })
+  let started = false
+  send
+    .mockImplementationOnce(async () => {
+      const save = h.kv.set
+      h.kv.set = async (k, v) => {
+        h.kv.set = save
+        if (written) await save(k, v)
+        started = true
+        await gate
+        return written || save(k, v)
+      }
+      return response({ ...token, envelope: rotated })
+    })
+    .mockResolvedValueOnce(response(token))
+    .mockResolvedValueOnce(response({ items: [event] }))
+  await open(false)
+  await h.store.update((s) => ({ ...s, calendar: record }))
+  await settle()
+  expect(started).toBe(true)
+  window.dispatchEvent(new Event('pagehide'))
+  wake()
+  await settle()
+  expect(send).toHaveBeenCalledTimes(1)
+  release()
+  await settle(16)
+  expect(agenda.snapshot().phase).toBe('ready')
+  expect(String(send.mock.calls[1]?.[1]?.body)).toContain(rotated)
+  expect(agenda.context()).toContain('企画会議')
+})
