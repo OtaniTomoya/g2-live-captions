@@ -38,6 +38,7 @@ import {
   transcriptItems,
 } from './format'
 import { HistoryPage } from './history'
+import { ImportPage } from './import-session'
 import { MinuteList } from './live'
 import { NotesPage } from './notes'
 import { CueBookmark, cueLabel, PeoplePage, SpeechMarks } from './people'
@@ -54,7 +55,7 @@ import { TranscriptDraft } from './transcript-edit'
 
 export function SessionsPage() {
   const env = useEnv()
-  const { sessions } = useData()
+  const { sessions, settings } = useData()
   const filters = useSessionFilters()
   const folders = useFolders(sessions, (id) =>
     env.nav.push(
@@ -106,6 +107,19 @@ export function SessionsPage() {
         </ion-item>
         <ion-item button={true} detail={true} data-testid="files-open" onClick={() => env.nav.push(<FilesPage />)}>
           <ion-label>資料</ion-label>
+        </ion-item>
+        <ion-item
+          button={true}
+          detail={true}
+          data-testid="import-open"
+          disabled={settings.privateMode}
+          onClick={() => {
+            if (!env.store.get().settings.privateMode) env.nav.push(<ImportPage />)
+          }}
+        >
+          <ion-label class="ion-text-wrap">
+            文字起こしを取り込む{settings.privateMode && <p>プライベートモード中は使えません</p>}
+          </ion-label>
         </ion-item>
       </ion-list>
       {sessions && folders.controls}
@@ -163,7 +177,8 @@ function useSessionDates() {
 
 const searchKey = (text: string) => text.normalize('NFKC').trim().toLowerCase()
 
-const sessionLength = (s: SessionRow) => (s.endedAt === null ? '' : '長さ ' + fmtClock(s.endedAt - s.startedAt))
+const sessionLength = (s: SessionRow) =>
+  s.imported === 'text' ? '取り込み・長さ不明' : s.endedAt === null ? '' : '長さ ' + fmtClock(s.endedAt - s.startedAt)
 
 function useSessionFilters() {
   const [query, setQuery] = useState('')
@@ -936,6 +951,11 @@ export function SessionDetailPage({
     >
       <ion-list inset={true}>
         <SessionTitle session={s} read={read} />
+        {s.imported === 'text' && (
+          <ion-item>
+            <ion-label class="ion-text-wrap">文字起こしから取り込みました。発言の日時は取り込み時刻です。</ion-label>
+          </ion-item>
+        )}
         {selectedCue && (
           <ion-item data-testid="kept-cue">
             <ion-label class="ion-text-wrap cue-item session-title">
@@ -986,12 +1006,14 @@ export function SessionDetailPage({
         </ion-item>
         {exportControls}
         <ion-item>
-          <ion-label>開始</ion-label>
+          <ion-label>{s.imported ? '取り込み日時' : '開始'}</ion-label>
           <ion-note slot="end">{dates.long.format(s.startedAt)}</ion-note>
         </ion-item>
         <ion-item>
           <ion-label>長さ</ion-label>
-          <ion-note slot="end">{s.endedAt !== null ? fmtDuration(s.endedAt - s.startedAt) : '—'}</ion-note>
+          <ion-note slot="end">
+            {s.imported === 'text' ? '不明' : s.endedAt !== null ? fmtDuration(s.endedAt - s.startedAt) : '—'}
+          </ion-note>
         </ion-item>
         <ion-item>
           <ion-label>AI費用（概算）</ion-label>

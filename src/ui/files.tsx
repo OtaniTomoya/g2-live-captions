@@ -39,14 +39,13 @@ function Library({
   items: LocalFile[] | undefined
   signal: AbortSignal | undefined
 }) {
-  const { store, nav, stackTab } = useEnv()
+  const { store, nav } = useEnv()
   const { busy, run } = useWrite('資料を保存できません。端末の空き容量を確認してください。')
   const [query, search] = useState('')
   const [limit, more] = useState(30)
   const [draft, set] = useState<{ title: string; body: string; pasted: boolean }>()
   const [reading, read] = useState(false)
   const [error, report] = useState('')
-  const picker = useRef<HTMLInputElement>(null)
   const pending = useRef<AbortSignal | undefined>(undefined)
   const problem = useMemo(() => (draft ? textProblem(draft.body) : ''), [draft?.body])
   async function pick(file: File) {
@@ -69,44 +68,7 @@ function Library({
       if (signal.aborted) report('読み込みを中止しました。資料を選び直してください。')
     }
   }
-  const [waiting, queue] = useState<File>()
-  const [pickerId, invalidate] = useState(0)
-  useLayoutEffect(() => {
-    const cancel = () => {
-      queue(undefined)
-      invalidate((n) => n + 1)
-    }
-    const off = nav.subscribe(() => {
-      if (nav.current() !== stackTab) cancel()
-    })
-    window.addEventListener('pagehide', cancel)
-    return () => {
-      off()
-      window.removeEventListener('pagehide', cancel)
-    }
-  }, [nav])
-  useLayoutEffect(() => {
-    if (!waiting || !signal || signal.aborted || document.hidden || !items) return
-    queue(undefined)
-    void pick(waiting)
-  }, [waiting, signal])
-  const control = (
-    <input
-      key={pickerId}
-      type="file"
-      hidden={true}
-      ref={picker}
-      data-testid="file-input"
-      accept=".txt,.md,.markdown,.csv"
-      onChange={(e) => {
-        const input = e.currentTarget
-        const file = input.files?.[0]
-        input.value = ''
-        if (file && input === picker.current && input.isConnected && nav.current() === stackTab && !pending.current)
-          queue(file)
-      }}
-    />
-  )
+  const { control, picker } = useTextPicker('file-input', signal, !!pending.current || !!draft, pick)
   if (!items || !signal) return <>{control}</>
   if (draft) {
     const valid = participantName.safeParse(draft.title).success
@@ -440,4 +402,52 @@ export function ModeFilesPage({ modeId }: { modeId: string }) {
       )}
     </Page>
   )
+}
+
+export function useTextPicker(
+  testId: string,
+  signal: AbortSignal | undefined,
+  blocked: boolean,
+  pick: (file: File) => Promise<void>,
+) {
+  const { nav, stackTab } = useEnv()
+  const picker = useRef<HTMLInputElement>(null)
+  const [waiting, queue] = useState<File>()
+  const [pickerId, invalidate] = useState(0)
+  useLayoutEffect(() => {
+    const cancel = () => {
+      queue(undefined)
+      invalidate((n) => n + 1)
+    }
+    const off = nav.subscribe(() => {
+      if (nav.current() !== stackTab) cancel()
+    })
+    window.addEventListener('pagehide', cancel)
+    return () => {
+      off()
+      window.removeEventListener('pagehide', cancel)
+    }
+  }, [nav])
+  useLayoutEffect(() => {
+    if (!waiting || !signal || signal.aborted || document.hidden || blocked) return
+    queue(undefined)
+    void pick(waiting)
+  }, [waiting, signal])
+  const control = (
+    <input
+      key={pickerId}
+      type="file"
+      hidden={true}
+      ref={picker}
+      data-testid={testId}
+      accept=".txt,.md,.markdown,.csv"
+      onChange={(e) => {
+        const input = e.currentTarget
+        const file = input.files?.[0]
+        input.value = ''
+        if (file && input === picker.current && input.isConnected && nav.current() === stackTab && !blocked) queue(file)
+      }}
+    />
+  )
+  return { control, picker }
 }
