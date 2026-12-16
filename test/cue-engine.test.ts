@@ -1945,6 +1945,17 @@ describe('mode reference excerpts', () => {
     expect(posted).toHaveBeenCalledTimes(2)
     expect(terminate).toHaveBeenCalledTimes(2)
   })
+  it.each(['partial', 'final', 'queued'])('matches English word boundaries in a %s reference request', async (kind) => {
+    await enableFiles()
+    final('Compare')
+    if (kind === 'partial') engine.onPartial('AX21?')
+    else final('AX21?')
+    if (kind === 'queued') {
+      engine.onUtteranceEnd(Date.now())
+      await settle()
+    } else await engine.runAction(ANSWER_LAST)
+    expect(t.calls[0]?.call.user).toContain('翌月。first')
+  })
   it('prioritizes the latest reference question and joins split product codes', async () => {
     const { posted } = await enableFiles()
     startEngine({ mode: refMode, cueState: 'off' })

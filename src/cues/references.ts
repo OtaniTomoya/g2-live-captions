@@ -38,7 +38,10 @@ export async function references(db: AppDB, mode: Mode, speech: string, signal: 
       new Promise<ReturnType<typeof rankReferences>>((resolve, reject) => {
         current.onmessage = (e) => resolve(e.data)
         current.onerror = current.onmessageerror = () => reject(new Error())
-        current.postMessage({ query: Array.from(speech).slice(-240).join(''), files } satisfies ReferenceInput)
+        const tail = (s: string) => Array.from(s).slice(-240).join('')
+        const query = tail(speech.replaceAll('\n', ''))
+        const spaced = tail(speech.replaceAll('\n', ' '))
+        current.postMessage({ query, spaced, files } satisfies ReferenceInput)
       }),
       limit,
     )

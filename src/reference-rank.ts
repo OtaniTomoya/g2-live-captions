@@ -1,13 +1,16 @@
 import { matcher } from './history-terms'
-export type ReferenceInput = { query: string; files: { title: string; body: string }[] }
-export function rankReferences({ query, files }: ReferenceInput) {
+export type ReferenceInput = { query: string; spaced?: string; files: { title: string; body: string }[] }
+export function rankReferences({ query, spaced, files }: ReferenceInput) {
   const score = matcher(query)
+  const words = spaced && spaced !== query ? matcher(spaced) : undefined
   const hits: { index: number; start: number; score: number; text: string }[] = []
   for (const [index, file] of files.entries()) {
     const chars = Array.from(file.body)
     for (let start = 0; start < chars.length; start += 360) {
       const text = chars.slice(start, start + 480).join('')
-      const value = score(text, false, chars[start - 1], chars[start + 480])
+      const left = chars[start - 1]
+      const right = chars[start + 480]
+      const value = Math.max(score(text, false, left, right), words?.(text, false, left, right) ?? 0)
       if (value > 0) hits.push({ index, start, score: value, text })
       if (start + 480 >= chars.length) break
     }

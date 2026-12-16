@@ -206,6 +206,7 @@ interface PendingFold {
 }
 
 interface Question {
+  readonly fragments: string
   readonly text: string
   readonly attempts: number
 }
@@ -260,6 +261,7 @@ export class CueEngine {
 
   private pendingChars = 0
   private utterance = ''
+  private fragments = ''
   private lastUtterance = ''
   private questions: Question[] = []
   private pendingUtterance = false
@@ -356,6 +358,7 @@ export class CueEngine {
     this.followTimer = this.flushTimer = this.silenceTimer = this.recapTimer = this.cuePauseTimer = null
     this.pendingChars = 0
     this.utterance = ''
+    this.fragments = ''
     this.lastUtterance = ''
     this.ctx.partial = ''
     this.ctx.endRecap()
@@ -588,6 +591,7 @@ export class CueEngine {
     // cancelled live excerpt. Restored finals use the independent backlog.
     this.endOnly = []
     this.pendingChars += e.text.length
+    if (this.mode?.useReferences) this.fragments = (this.fragments + '\n' + e.text).slice(-720)
     this.utterance = (this.utterance + e.text).slice(-2000)
     this.heardSpeech = true
     this.speech()
@@ -600,13 +604,14 @@ export class CueEngine {
     const u = this.utterance.trim()
     this.utterance = ''
     if (u === '') return
-    this.lastUtterance = u.slice(-480)
+    this.lastUtterance = this.fragments.trim()
+    this.fragments = ''
     if (!this.support || this.cueState === 'off' || this.cueState === 'paused') {
       this.pendingChars = 0
       return
     }
     if (isQuestion(u)) {
-      this.questions.push({ text: u.slice(-200), attempts: 0 })
+      this.questions.push({ fragments: this.lastUtterance, text: u.slice(-200), attempts: 0 })
       while (this.questions.length > QUESTION_QUEUE_MAX) this.questions.shift()
       this.request()
     } else if (this.pendingChars >= NEW_CHARS || this.questions.length > 0) {
@@ -773,7 +778,7 @@ export class CueEngine {
   }
 
   private referenceQuery(): string {
-    return (this.utterance + this.ctx.partial).trim() || this.lastUtterance || this.ctx.view().at(-1)?.text || ''
+    return (this.fragments + '\n' + this.ctx.partial).trim() || this.lastUtterance || this.ctx.view().at(-1)?.text || ''
   }
 
   private promptContext(): PromptContext {
@@ -813,7 +818,7 @@ export class CueEngine {
       if (g !== this.gen || epoch !== this.cueEpoch) return
       this.pendingChars += restoreChars
       if (question && question.attempts + 1 < QUESTION_ATTEMPTS)
-        this.questions.unshift({ text: question.text, attempts: question.attempts + 1 })
+        this.questions.unshift({ ...question, attempts: question.attempts + 1 })
       while (this.questions.length > QUESTION_QUEUE_MAX) this.questions.pop()
     }
     const work = async () => {
@@ -823,12 +828,7 @@ export class CueEngine {
       const context = this.promptContext()
       const excerpts =
         mode.useReferences && reason.kind !== 'opener' && reason.kind !== 'recap'
-          ? await references(
-              this.deps.db,
-              mode,
-              reason.kind === 'question' ? reason.question : this.referenceQuery(),
-              ac.signal,
-            )
+          ? await references(this.deps.db, mode, question?.fragments || this.referenceQuery(), ac.signal)
           : ''
       if (g !== this.gen || ac.signal.aborted || epoch !== this.cueEpoch) return restore()
       const seq = this.seq
