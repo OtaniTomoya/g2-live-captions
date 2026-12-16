@@ -4,6 +4,7 @@ import { type UsageRow, watchDailyUsage } from '../db'
 import { WHITELIST } from '../providers'
 import { searchCount, searchNames } from '../search'
 import { REFUSAL } from '../status'
+import { CalendarPage } from './calendar'
 import { evChecked, evValue, Hint, invalid, Page, RecordChip } from './common'
 import { errorText, useController, useData, useEnv } from './env'
 import { fmtEstimate, fmtTime } from './format'
@@ -122,6 +123,10 @@ export function SettingsPage() {
         </ion-item>
         <ion-item button={true} detail={true} data-testid="nav-memory-import" onClick={go(<MemoryImport />)}>
           記憶を取り込む
+        </ion-item>
+        <ion-item button={true} detail={true} onClick={go(<CalendarPage />)} data-testid="nav-calendar">
+          <ion-label>Google カレンダー</ion-label>
+          <ion-note slot="end">{settings.calendar ? '連携情報あり' : '未連携'}</ion-note>
         </ion-item>
         <ion-item button={true} detail={true} onClick={go(<SearchPage />)} data-testid="nav-search">
           <ion-label>ウェブ検索</ion-label>
@@ -628,7 +633,7 @@ export function DataPage() {
     try {
       const ok = await env.overlays.confirm({
         header: 'すべてのデータを削除しますか',
-        message: `会話、議事録、${savedItems}、プロフィール、ノート、資料、チャット履歴、翻訳、モード、設定、保存したキー、利用回数、動作チェックの結果とログが消えます。プライベートモードもオフになります。元に戻せません。`,
+        message: `会話、議事録、${savedItems}、プロフィール、ノート、資料、チャット履歴、翻訳、モード、設定、カレンダーの連携情報と予定、保存したキー、利用回数、動作チェックの結果とログが消えます。プライベートモードもオフになります。元に戻せません。`,
         confirm: 'すべて削除',
         destructive: true,
       })
@@ -640,7 +645,7 @@ export function DataPage() {
   return (
     <Page title="データを削除" back={true}>
       <Hint>
-        スマホ内のデータを削除します。共有した文章や接続先に送ったデータは消せません。グラスの接続が切れていると、再接続まで前の表示が残ることがあります。
+        スマホ内のデータを削除します。カレンダー連携中はGoogleの許可の解除も試みます。解除できない場合はGoogleアカウントで許可を取り消してください。共有した文章や接続先に送ったデータは消せません。グラスの接続が切れていると、再接続まで前の表示が残ることがあります。
       </Hint>
       <ion-list inset={true}>
         <ion-item>

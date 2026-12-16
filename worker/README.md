@@ -1,6 +1,6 @@
 # Calendar authorization (§95)
 
-Separate, undeployed Worker. No phone connection in this stage. To validate packaging offline with Wrangler installed, run `wrangler deploy --dry-run --config worker/wrangler.jsonc` from the root. Run `npm run check` for the synthetic tests.
+Separate, undeployed Worker. Private phone builds (§96) must add exactly SERVICE_ORIGIN to CALENDAR_WORKERS in src/providers.ts and the network allowlist in app.json. Keep the standard set empty. To validate packaging offline with Wrangler installed, run `wrangler deploy --dry-run --config worker/wrangler.jsonc` from the root. Run `npm run check` for the synthetic tests.
 
 Before any deployment:
 

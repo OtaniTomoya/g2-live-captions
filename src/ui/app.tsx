@@ -1,5 +1,6 @@
 import { render } from 'preact'
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'preact/hooks'
+import { calendarClient, revokeCalendar } from '../calendar-connection'
 import { useChatExpiry } from './chat-history'
 import type { AppController } from './controller'
 import {
@@ -290,6 +291,8 @@ export function mountApp(root: HTMLElement, deps: AppDeps): Env {
       overlays.toast(message, 'danger')
       return
     }
+    calendarClient(screens.store).stop()
+    let revocation: Promise<boolean> | undefined
     env = null
     nav.reset()
     showStartup(
@@ -303,7 +306,11 @@ export function mountApp(root: HTMLElement, deps: AppDeps): Env {
       c.clearPrivateData()
       deps.translate?.clearPrivateData()
       try {
-        await deps.store.deleteAll(() => showStartup(root, 'データを削除しています…'))
+        await deps.store.deleteAll(() => {
+          const record = deps.store.get().settings.calendar
+          if (record) revocation ??= revokeCalendar(record)
+          showStartup(root, 'データを削除しています…')
+        })
       } catch (e) {
         const message = deletionMessage(e)
         if (message === DELETE_FAILURE.changed) {
@@ -316,8 +323,17 @@ export function mountApp(root: HTMLElement, deps: AppDeps): Env {
       }
       c.clearPrivateData()
       deps.translate?.clearPrivateData()
+      if (revocation) showStartup(root, 'スマホ内のデータを削除しました。カレンダーの許可を解除しています…')
+      const manual = revocation && !(await revocation)
       mount()
       release?.()
+      if (manual) {
+        overlays.toast(
+          'スマホ内のデータを削除しました。Googleアカウントでカレンダーの許可を取り消してください。',
+          'danger',
+        )
+        return
+      }
       overlays.toast('スマホ内のデータを削除しました')
     }
     await attempt()

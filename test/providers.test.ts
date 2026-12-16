@@ -25,8 +25,12 @@ describe('whitelist', () => {
     expect(isAllowedOrigin('wss://api.deepgram.com', 'llm')).toBe(false)
     expect(isAllowedOrigin('https://api.openai.com', 'stt')).toBe(false)
   })
-  it('has no googleapis calendar origins yet (P1, SPEC §13a)', () => {
-    expect(WHITELIST).not.toContain('https://www.googleapis.com')
+  it('reserves calendar origins outside the AI and speech lists',()=>{
+    for(const value of ['https://www.googleapis.com','https://oauth2.googleapis.com']){
+      expect(WHITELIST).toContain(value)
+      expect(isAllowedOrigin(value,'llm')).toBe(false)
+      expect(isAllowedOrigin(value,'stt')).toBe(false)
+    }
   })
 })
 

@@ -291,7 +291,22 @@ const noSearch: SearchConfig = {
   tavily: { baseUrl: TAVILY, apiKey: '', keyOrigin: '' },
   searxng: '',
 }
+export const calendarEnvelope = z
+  .string()
+  .max(6000)
+  .regex(/^[A-Za-z0-9+/]{16}\.[A-Za-z0-9+/]{23,}={0,2}$/)
+const calendarRecord = z
+  .strictObject({
+    origin: z
+      .string()
+      .max(255)
+      .refine((v) => URL.canParse(v) && v.startsWith('https://') && new URL(v).origin === v),
+    generation: z.string().refine(validResetId),
+    envelope: calendarEnvelope,
+  })
+  .nullable()
 export const DEFAULT_SETTINGS = {
+  calendar: null,
   weather: null,
   search: noSearch,
   hub: hubSchema.parse({}),
@@ -337,6 +352,7 @@ const D = DEFAULT_SETTINGS
  * Each field falls back independently. Storage and document errors are handled by loadSettings.
  */
 export const SettingsSchema = z.object({
+  calendar: calendarRecord.catch(null),
   search: searchSchema.catch(({ input }) => {
     // A private origin can disappear on upgrade. Revoke consent, retain independent valid entries.
     const recovered = searchFields.shape
@@ -661,6 +677,7 @@ export function canAddRecord(s: Settings, kind: ProviderKind): boolean {
  */
 export async function saveSettings(store: KeyValueStore, s: Settings): Promise<void> {
   if (!searchSchema.safeParse(s.search).success) throw new Error('ウェブ検索の設定を確認してください。')
+  if (!calendarRecord.safeParse(s.calendar).success) throw new Error('カレンダーの連携情報を確認してください。')
   const parsed = SettingsSchema.parse(s)
   if (parsed.privateMode) parsed.debugLog = false
   const same = <X>(a: readonly X[], b: readonly X[]) => JSON.stringify(a) === JSON.stringify(b)
@@ -686,6 +703,7 @@ export function withoutKeys(s: Settings): Settings {
   })
   return {
     ...s,
+    calendar: null,
     weather: null,
     search: { ...s.search, tavily: strip({ endpoint: s.search.tavily }).endpoint },
     llmProviders: s.llmProviders.map(strip),
@@ -715,6 +733,7 @@ export function redact(text: string, s: Settings): string {
   }
   const keys = new Set([...s.llmProviders, ...s.sttProviders].map((r) => r.endpoint.apiKey))
   keys.add(s.search.tavily.apiKey)
+  if (s.calendar) keys.add(s.calendar.envelope)
   for (const key of keys) {
     if (!key) continue
     for (let i = text.indexOf(key); i !== -1; i = text.indexOf(key, i + 1)) hide(i, key.length)
@@ -740,6 +759,7 @@ export function containsCredential(value: string, settings: Settings) {
 function matchesStoredKey(settings: Settings, matches: (key: string) => boolean) {
   const tavily = settings.search.tavily.apiKey
   return (
+    (!!settings.calendar && matches(settings.calendar.envelope)) ||
     (tavily.length > 0 && matches(tavily)) ||
     [...settings.llmProviders, ...settings.sttProviders].some(
       ({ endpoint: { apiKey } }) => apiKey.length > 0 && matches(apiKey),

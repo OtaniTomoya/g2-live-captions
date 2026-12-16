@@ -20,7 +20,7 @@
     },
     {
       "name": "network",
-      "desc": "Sends audio to configured speech recognition and text to configured AI. Optional web search sends queries to the selected service, portraits send titles to Wikimedia, and weather sends place names and selected city coordinates to Open-Meteo.",
+      "desc": "Sends audio to configured speech recognition and text to configured AI. Optional web search sends queries to the selected service, portraits send titles to Wikimedia, and weather sends place names and selected city coordinates to Open-Meteo. Optional Google Calendar reads your main calendar only.",
       "whitelist": [
         "https://api.anthropic.com",
         "https://api.deepgram.com",
@@ -35,6 +35,8 @@
         "https://api.x.ai",
         "https://generativelanguage.googleapis.com",
         "https://openrouter.ai",
+        "https://www.googleapis.com",
+        "https://oauth2.googleapis.com",
         "https://www.wikidata.org",
         "https://commons.wikimedia.org",
         "https://upload.wikimedia.org",

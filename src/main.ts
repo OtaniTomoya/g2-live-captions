@@ -5,6 +5,7 @@ import {
   waitForEvenAppBridge,
 } from '@evenrealities/even_hub_sdk'
 import appJson from '../app.json'
+import { availableCalendar } from './calendar-connection'
 import {
   type KeyValueStore,
   newResetId,
@@ -295,6 +296,10 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
     {
       db,
       getSettings,
+      meetingGeneration: () => {
+        const c = getSettings().calendar
+        return c && c.origin === availableCalendar() ? c.generation : undefined
+      },
       updateSettings: (fn) => store.update(fn),
       postprocess: store,
       locate: () => bridge.getAppLocation({ accuracy: AppLocationAccuracy.Low, timeoutMs: placeTimeout }),
