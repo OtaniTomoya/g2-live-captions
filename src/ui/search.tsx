@@ -35,6 +35,7 @@ export function SearchPage() {
     if ((searxng && !allowedSearx(searxng)) || (enabled && (primary === 'searxng' || backup) && !searxng))
       return '登録済みのSearXNGのアドレスを選んでください。'
     if (searchSchema.safeParse(draft).success) return
+    if (remove && !origins.length) return 'キーを削除するには、ウェブ検索をオフにしてください。'
     if (remove) return 'キーを削除するには、ウェブ検索をオフにするか、検索先と予備から Tavily を外してください。'
     return tavily.apiKey ? 'Tavily のAPIキーの形式を確認してください。' : 'Tavily のAPIキーを入力してください。'
   }

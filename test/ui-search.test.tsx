@@ -44,6 +44,7 @@ it('validates destinations and limits, keeps the saved key out of the form, and 
   await click(save())
   expect((await loadSettings(h.kv)).search.tavily.apiKey).toBe('search-fixture')
   await ion(field('Remove'), 'ionChange', { checked: true })
+  expect(top().textContent).toContain('キーを削除するには、ウェブ検索をオフにしてください。')
   expect(disabled(save())).toBe(true)
   await ion(field('Enabled'), 'ionChange', { checked: false })
   await click(save())
