@@ -42,6 +42,7 @@ import {
   checkpoint,
   createSession,
   finalizeSession,
+  hasVisibleText,
   heartbeat,
   lastAlive,
   type MinuteRow,
@@ -2639,7 +2640,7 @@ export class LifecycleController implements AppController {
             {
               active,
               rejectHit: ({ title, url, content }) =>
-                !(title.slice(0, 200) + content.slice(0, 1000)).trim() ||
+                !hasVisibleText((title.slice(0, 200) + content.slice(0, 1000)).replace(/[\p{C}\p{M}]/gu, '')) ||
                 [title, url, content].some((value) => containsCredential(value, settings)),
             },
           )

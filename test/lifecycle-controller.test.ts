@@ -8972,7 +8972,7 @@ describe('§60 typed web evidence', () => {
     expect(result.web?.mark).toBe(reason === 'off' ? undefined : 'ウェブ未確認')
     expect(e.fetch).not.toHaveBeenCalled()
   })
-  it.each(['', ' '.repeat(200) + 'title'])(
+  it.each(['', '\u200b\u200b', '\u0000\u2800\uFE0F', ' '.repeat(200) + 'title'])(
     'does not buy an answer for URL-only or blank clipped evidence',
     async (title) => {
       const e = await prepare()
