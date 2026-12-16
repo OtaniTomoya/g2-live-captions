@@ -2582,7 +2582,7 @@ export class LifecycleController implements AppController {
           (use) => JSON.stringify(llmForUse(this.lastSettings, use)) !== JSON.stringify(llmForUse(s, use)),
         ))
     this.lastSettings = s
-    this.reader?.draw()
+    this.reader?.settingsChanged()
     if (this.run && clearGuidance) {
       this.run.guidance = ''
       this.changed()

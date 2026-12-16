@@ -202,8 +202,19 @@ export class LensReader {
   }
   private move(item: number, last: boolean) {
     this.item = item
-    this.pages = readerPages(this.items?.[item] ?? R.none)
+    this.paginate()
     this.page = last ? this.pages.length - 1 : 0
+    this.draw()
+  }
+  private paginate() {
+    const text = this.items?.[this.item] ?? R.none
+    this.pages = unsafeTranscript(text, this.settings()) ? [R.omitted] : readerPages(text)
+  }
+  settingsChanged() {
+    if (this.items) {
+      this.paginate()
+      this.page = Math.min(this.page, this.pages.length - 1)
+    }
     this.draw()
   }
   draw() {
@@ -238,7 +249,7 @@ export class LensReader {
         ].join('\n')
         footer = R.choose
       } else {
-        main = unsafeTranscript(this.items[this.item] ?? '', settings) ? R.omitted : (this.pages[this.page] ?? R.none)
+        main = this.pages[this.page] ?? R.none
         footer = [
           R.parts[this.part],
           this.items.length ? pageMarker(this.item, this.items.length) : '',
