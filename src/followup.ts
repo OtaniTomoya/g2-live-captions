@@ -1,4 +1,4 @@
-import type { Settings } from './config'
+import { containsCredential, type Settings } from './config'
 import { type AppDB, type Receipt, type SegmentRow, sessionDetail, takeDailyCall, usageOn } from './db'
 import { LLM_FAILURE_MESSAGE } from './llm/check'
 import { LlmError, type LlmFailure, type LlmTransport } from './llm/client'
@@ -52,6 +52,10 @@ export type MakeDraft = (
   progress: (spent: number, total: number) => void,
 ) => Promise<DraftState>
 type LiveSource = {
+  breaks?: Set<number>
+  question?: string
+  gaps?: { from: number; to: number }[]
+  incomplete?: boolean
   rows: SegmentRow[]
   active: () => boolean
   remaining: () => number
@@ -101,7 +105,12 @@ export async function makeDraft(
 ): Promise<DraftState> {
   const { db, getSettings, now, transport } = deps
   const initial = getSettings()
-  const chat = 'rows' in source ? undefined : source.chat
+  const chat: Chat | undefined =
+    'rows' in source
+      ? source.question
+        ? { kind: 'ask', question: source.question, context: [] }
+        : undefined
+      : source.chat
   const editing = chat?.kind === 'edit'
   let spent = 0,
     total = 0,
@@ -140,8 +149,12 @@ export async function makeDraft(
     const detail = 'rows' in source ? null : await sessionDetail(db, source.sessionId)
     await verify()
     const rows = 'rows' in source ? source.rows : (detail?.segments ?? [])
-    const gaps = detail?.session.gaps ?? []
+    const gaps = 'rows' in source ? (source.gaps ?? []) : (detail?.session.gaps ?? [])
     const { windows, calls } = planRecap(rows, gaps, detail ? (detail.session.participants ?? []) : undefined)
+    if ('rows' in source && source.question) {
+      if (windows.length > 1) return result('発言が多すぎるため質問できませんでした。')
+      for (const turn of windows[0] ?? []) if (source.breaks?.has(turn.turn)) turn.gapBefore = true
+    }
     total = editing ? windows.length : calls
     if (!total) return result('確定した発言がありません。')
     failure = 'AIの利用回数を確認できませんでした。'
@@ -200,7 +213,7 @@ export async function makeDraft(
           user: JSON.stringify({
             ...data,
             ...query,
-            incomplete: !!detail?.session.saveIncomplete,
+            incomplete: 'rows' in source ? !!source.incomplete : !!detail?.session.saveIncomplete,
             interrupted: !!gaps.length,
           }),
           schema: editing
@@ -228,6 +241,8 @@ export async function makeDraft(
       return result(
         chat ? 'この会話では答えを確認できませんでした。' : '下書きの材料になる発言が見つかりませんでした。',
       )
+    if ('rows' in source && chat && points.some((p) => containsCredential(p.text, initial)))
+      return result('回答に認証情報の可能性があるため確認を中止しました。')
     await checkEvidence(windows, points, (data) => call(data, true))
     await verify()
     if (chat) return { ...result('発言と照合しました。'), answer: points }

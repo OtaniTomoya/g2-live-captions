@@ -13,6 +13,7 @@ import {
   activeStt,
   type ConversationAI,
   containsCredential,
+  containsStoredKey,
   conversationAI,
   conversationSetupMessages,
   conversationUse,
@@ -59,8 +60,9 @@ import { actionsMenu, type Effect } from '../glasses/screen'
 import { HUB, READER } from '../glasses/strings'
 import type { Passage } from '../history'
 import { answerHistory, type HistoryAnswer, type HistoryStage } from '../history-answer'
+import { type AskLive, questionSpeech } from '../live-question'
 import { LLM_FAILURE_MESSAGE, reserveCheck, testLlmConnection } from '../llm/check'
-import { createLlmTransport, LlmError, type LlmTransport, llmDiagnostic } from '../llm/client'
+import { abortable, createLlmTransport, LlmError, type LlmTransport, llmDiagnostic } from '../llm/client'
 import {
   BUILTIN_MODES,
   CAPTIONS_ONLY,
@@ -1009,6 +1011,7 @@ export class LifecycleController implements AppController {
   private queue = Promise.resolve()
 
   suspendProcessing(reason: 'page' | 'host' | 'request' = 'host') {
+    this.questionJob?.abort()
     if (reason !== 'page') {
       this.suspension++
       this.hubSuspended = reason
@@ -1313,6 +1316,7 @@ export class LifecycleController implements AppController {
     ++this.runGen
     this.awaitingPage = false
     run.recordingDesired = false
+    this.questionJob?.abort()
     this.cancelLiveDraft()
     run.phase = 'paused'
     run.interruptedAt = null
@@ -1427,6 +1431,7 @@ export class LifecycleController implements AppController {
   }
 
   private async finalizeRun(run: Run, reason: string): Promise<EndResult> {
+    this.questionJob?.abort()
     this.cancelLiveDraft()
     this.saveStableSpeech(run)
     run.followup = undefined
@@ -1549,6 +1554,7 @@ export class LifecycleController implements AppController {
     this.locationRequest?.abort()
     ++this.runGen
     this.awaitingPage = false
+    this.questionJob?.abort()
     this.cancelLiveDraft()
     run.phase = 'interrupted'
     this.web.configure(undefined, this.now())
@@ -2134,6 +2140,7 @@ export class LifecycleController implements AppController {
     }
     if (s === this.lastSettings) return this.changed()
     this.modeGeneration?.abort()
+    this.questionJob?.abort()
     const clearGuidance =
       this.run?.guidance &&
       (containsCredential(this.run.guidance, s) ||
@@ -2457,6 +2464,99 @@ export class LifecycleController implements AppController {
     this.draftNotice = null
   }
   private drafting: AbortController | null = null
+  private questionJob: AbortController | null = null
+  askLive: AskLive = async (id, question, parent, progress) => {
+    const run = this.run
+    const settings = this.d.getSettings()
+    let spent = 0
+    const fail = (message: string) => ({ message, spent })
+    if (
+      !run ||
+      run.id !== id ||
+      run.phase !== 'live' ||
+      this.disposed ||
+      this.finalizing ||
+      this.startHolds ||
+      this.drafting ||
+      this.processingLifetime.signal.aborted ||
+      globalThis.document?.hidden
+    )
+      return fail('会話中にほかの処理が終わってからお試しください。')
+    if (!run.ai.showSupport || !settings.display.showSupport || isCaptionsOnly(run.mode))
+      return fail('会話サポートが必要です。')
+    if (!shortInstruction.safeParse(question).success || containsCredential(question, settings))
+      return fail('キーや改行を含めず、質問を1〜500文字で入力してください。')
+    const tail = run.transcript.all().slice()
+    const first = tail[0]
+    if (!first) return fail('確定した発言がありません。')
+    const gaps = run.gaps.slice()
+    const job = new AbortController()
+    this.questionJob = this.drafting = job
+    const signal = AbortSignal.any([parent, job.signal])
+    const active = () =>
+      !signal.aborted &&
+      !this.disposed &&
+      this.run === run &&
+      run.phase === 'live' &&
+      settings === this.d.getSettings() &&
+      !globalThis.document?.hidden
+    const hide = () => {
+      if (globalThis.document?.hidden) job.abort()
+    }
+    const stop = () => job.abort()
+    globalThis.document?.addEventListener('visibilitychange', hide)
+    globalThis.window?.addEventListener('pagehide', stop)
+    try {
+      if (!active()) return fail('質問を中止しました。')
+      const older = run.persisted && first.id > 1
+      if (older) await abortable(this.flush(run, true), signal)
+      const selection = await abortable(
+        questionSpeech(this.d.db, id, question, tail, older, signal, gaps, run.saveIncomplete),
+        signal,
+      )
+      if (!active()) return fail('質問を中止しました。')
+      if (
+        selection.rows.some((row) => containsCredential(row.text, settings)) ||
+        containsStoredKey(selection.rows.map((row) => row.text).join(''), settings)
+      )
+        return fail('発言に認証情報の可能性があるため送信しませんでした。')
+      const incomplete = selection.incomplete || run.saveIncomplete || gaps.length > 0
+      const result = await makeDraft(
+        this.draftDeps(),
+        {
+          rows: selection.rows,
+          question,
+          gaps,
+          breaks: selection.breaks,
+          incomplete,
+          active,
+          remaining: () => settings.caps.sessionCalls - run.llmCalls,
+          reserve: (signal, receipt) => this.engine.reserveDraft(signal, receipt),
+        },
+        signal,
+        (used, total) => {
+          spent = used
+          progress(used, total)
+        },
+      )
+      if (!active()) return fail('質問を中止しました。')
+      const answer = result.answer?.map((point) => ({
+        text: point.text,
+        sources: point.sources.map(({ turn, quote }) => {
+          const row = selection.rows[turn - 1]
+          if (!row) throw new Error('missing citation')
+          return { at: row.at, speaker: row.speaker, quote }
+        }),
+      }))
+      return { message: result.message, spent: result.spent, incomplete, ...(answer ? { answer } : {}) }
+    } catch {
+      return fail(signal.aborted ? '質問を中止しました。' : '発言を読み込めませんでした。')
+    } finally {
+      globalThis.document?.removeEventListener('visibilitychange', hide)
+      globalThis.window?.removeEventListener('pagehide', stop)
+      this.questionJob = this.drafting = null
+    }
+  }
   private liveJob: AbortController | null = null
   editLiveDraft(id: string, body: string) {
     const state = this.run?.followup

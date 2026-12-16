@@ -714,8 +714,13 @@ export function redact(text: string, s: Settings): string {
 }
 
 export function containsCredential(value: string, settings: Settings) {
+  return redact(value, settings) !== value || containsStoredKey(value, settings)
+}
+
+export function containsStoredKey(value: string, settings: Settings) {
+  const tavily = settings.search.tavily.apiKey
   return (
-    redact(value, settings) !== value ||
+    (tavily.length > 0 && value.includes(tavily)) ||
     [...settings.llmProviders, ...settings.sttProviders].some(
       ({ endpoint: { apiKey } }) => apiKey.length > 0 && value.includes(apiKey),
     )

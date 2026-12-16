@@ -7839,3 +7839,231 @@ describe('§55 session guidance', () => {
     },
   )
 })
+
+describe('§56 live questions', () => {
+  const question = '青葉の納期は？'
+  const body = JSON.stringify({
+    points: [{ kind: 'decision', text: '木曜です。', sources: [{ turn: 1, quote: '木曜' }] }],
+  })
+  const support = JSON.stringify({ verdicts: [{ point: 1, result: 'supported' }] })
+  const ask = (env: Env, signal = new AbortController().signal, q = question) =>
+    env.c.askLive(env.live()!.id, q, signal, () => {})
+  it('blocks a stored key split across two transcript segments before reserving a call', async () => {
+    const settings = configured({ mic: 'phone', lensHintSeen: true })
+    settings.sttProviders[0]!.endpoint.apiKey = 'ab12'.repeat(10)
+    const env = setup({ settings })
+    await startPhone(env, 'nosave')
+    env.c.setCueState('off')
+    const transcript = (env.c as unknown as { run: { transcript: import('../src/transcript/store').TranscriptStore } })
+      .run.transcript
+    transcript.addFinal('例'.repeat(1980) + settings.sttProviders[0]!.endpoint.apiKey, 'other', T0, T0)
+    expect(transcript.all().map((s) => s.text.length)).toEqual([2000, 20])
+    const result = await done(ask(env))
+    expect(result.spent).toBe(0)
+    expect(result.message).toContain('認証情報')
+    expect(env.transport.calls).toHaveLength(0)
+  })
+  it.each(['speech', 'answer'])(
+    'blocks credentials in live question %s before the next reservation',
+    async (source) => {
+      const env = setup()
+      await startPhone(env, 'nosave')
+      env.c.setCueState('off')
+      const secret = env.settings().sttProviders[0]!.endpoint.apiKey
+      env.stt().final('木曜です。' + (source === 'speech' ? secret : ''))
+      env.transport.replies.push(body.replace('木曜です。', secret), support)
+      const result = await done(ask(env))
+      expect(result.answer).toBeUndefined()
+      expect(result.spent).toBe(source === 'speech' ? 0 : 1)
+      expect(JSON.stringify(env.transport.calls)).not.toContain(secret)
+    },
+  )
+  it.each(['same', 'speaker', 'gap', 'distant', 'unknown'])(
+    'ranks split identifiers only for nearby uninterrupted speech: %s',
+    async (reason) => {
+      const env = setup()
+      const { questionSpeech } = await import('../src/live-question')
+      const tail = Array.from({ length: 1000 }, (_, i) => ({
+        id: i + 1,
+        text: i === 5 ? 'AX' : i === 6 ? '21の納期は木曜' : '雑談',
+        at: T0 + i + (reason === 'distant' && i > 5 ? 16000 : 0),
+        startMs: T0 + i,
+        endMs: T0 + i,
+        speaker:
+          reason === 'unknown'
+            ? ('unknown' as const)
+            : i === 5 && reason === 'speaker'
+              ? ('self' as const)
+              : ('other' as const),
+      }))
+      const { rows } = await questionSpeech(
+        env.db,
+        'private',
+        'AX21？',
+        tail,
+        false,
+        new AbortController().signal,
+        reason === 'gap' ? [{ from: T0 + 5, to: T0 + 6 }] : [],
+      )
+      expect(rows.some((r) => r.text === 'AX')).toBe(reason === 'same')
+      expect(rows.some((r) => r.text === '21の納期は木曜')).toBe(reason === 'same')
+    },
+  )
+  it('cancels before older pages are read and never looks up private speech', async () => {
+    const env = setup()
+    const { questionSpeech } = await import('../src/live-question')
+    const read = vi.spyOn(env.db.segments, 'where')
+    const ac = new AbortController()
+    const tail = [{ text: '私が対応します', at: T0, id: 1001, startMs: T0, endMs: T0, speaker: 'other' as const }]
+    const result = await questionSpeech(env.db, 'private', '誰が引き受けた？', tail, false, ac.signal)
+    expect(result.rows[0]?.text).toBe(tail[0]?.text)
+    expect(result.incomplete).toBe(true)
+    expect(read).not.toHaveBeenCalled()
+    const pending = questionSpeech(env.db, 'saved', question, tail, true, ac.signal)
+    ac.abort()
+    await done(expect(pending).rejects.toThrow())
+  })
+  it.each(['empty', 'disabled', 'key', 'daily', 'session', 'stale'])(
+    'does not send or charge on %s',
+    async (reason) => {
+      const settings = configured({ mic: 'phone', lensHintSeen: true })
+      if (reason === 'daily') settings.caps.dailyCalls = 1
+      if (reason === 'session') settings.caps.sessionCalls = 1
+      if (reason === 'disabled') settings.display.showSupport = false
+      const env = setup({ settings })
+      await startPhone(env)
+      env.c.setCueState('off')
+      if (reason !== 'empty') env.stt().final('木曜')
+      const result = await done(
+        env.c.askLive(
+          reason === 'stale' ? 'old' : env.live()!.id,
+          reason === 'key' ? settings.sttProviders[0]!.endpoint.apiKey : question,
+          new AbortController().signal,
+          () => {},
+        ),
+      )
+      expect(result.spent).toBe(0)
+      expect(env.transport.calls).toHaveLength(0)
+    },
+  )
+  it.each(['irrelevant', 'invented', 'conflict', 'cancel'])(
+    'withholds an unsupported or cancelled answer on %s',
+    async (reason) => {
+      const env = setup()
+      await startPhone(env, 'nosave')
+      env.c.setCueState('paused')
+      env.stt().final('木曜です。')
+      const ac = new AbortController()
+      let release!: (reply: string) => void
+      env.transport.replies.push(
+        reason === 'invented' ? body.replace('"木曜"', '"金曜"') : reason === 'irrelevant' ? '{"points":[]}' : body,
+        reason === 'cancel'
+          ? new Promise<string>((resolve) => {
+              release = resolve
+            })
+          : support.replace('supported', 'conflict'),
+      )
+      const pending = ask(env, ac.signal)
+      if (reason === 'cancel') {
+        await settle()
+        expect(env.transport.calls).toHaveLength(2)
+        ac.abort()
+        release(support)
+      }
+      const result = await done(pending)
+      expect(result.answer).toBeUndefined()
+      expect(result.spent).toBe(['conflict', 'cancel'].includes(reason) ? 2 : 1)
+    },
+  )
+  it.each(['conversation', 'nosave'])(
+    'answers with automatic cues off and never saves the exchange in %s',
+    async (mode) => {
+      const env = setup()
+      await startPhone(env, mode)
+      env.c.setCueState('off')
+      env.stt().final('青葉の納期は木曜です。')
+      env.stt().partial('未確定')
+      env.transport.replies.push(body, support)
+      const result = ask(env)
+      env.stt().final('送信後の発言')
+      const reply = await done(result)
+      expect(reply.answer?.[0]).toMatchObject({ text: '木曜です。', sources: [{ quote: '木曜', speaker: 'other' }] })
+      expect(env.transport.calls.map((c) => c.use)).toEqual(['actions', 'actions'])
+      for (const call of env.transport.calls) {
+        expect(call.singleAttempt).toBe('recap')
+        expect(call.user).toContain(question)
+        expect(call.user).not.toMatch(/未確定|送信後の発言/)
+      }
+      expect(env.live()?.llmCalls).toBe(2)
+      expect(env.live()?.cues).toEqual([])
+      await finish(env.c.end())
+      expect(await env.db.sessions.count()).toBe(mode === 'nosave' ? 0 : 1)
+      expect(JSON.stringify(await env.db.sessions.toArray())).not.toContain(question)
+      expect(await env.db.cues.count()).toBe(0)
+    },
+  )
+  it('joins storage and pending speech by cursor without duplicates and finds speech older than the ring', async () => {
+    const env = setup()
+    await startPhone(env)
+    env.c.setCueState('off')
+    env.stt().final('青葉の納期は木曜です。')
+    const transcript = (env.c as unknown as { run: { transcript: import('../src/transcript/store').TranscriptStore } })
+      .run.transcript
+    for (let i = 0; i < 55; i++) transcript.addFinal('別件'.repeat(980), 'other', T0, T0)
+    env.stt().final('青葉の納期は変更なし。')
+    env.transport.replies.push(body, support)
+    const result = await done(ask(env))
+    expect(result.answer?.[0]?.text).toBe('木曜です。')
+    const { speech } = JSON.parse(env.transport.calls[0]!.user)
+    expect(speech.filter((x: { text: string }) => x.text.includes('青葉'))).toHaveLength(2)
+    expect(speech.length).toBeLessThan(57)
+    expect(speech.some((x: { gapBefore: boolean }) => x.gapBefore)).toBe(true)
+    expect(result.incomplete).toBe(true)
+  })
+  it.each(['cancel', 'pause', 'settings', 'end', 'dispose'])(
+    'rejects duplicates and discards stale replies after %s',
+    async (reason) => {
+      const env = setup()
+      await startPhone(env, 'nosave')
+      env.c.setCueState('off')
+      env.stt().final('青葉の納期は木曜です。')
+      const ac = new AbortController()
+      let release!: (s: string) => void
+      env.transport.replies.push(
+        new Promise<string>((resolve) => {
+          release = resolve
+        }),
+      )
+      const pending = ask(env, ac.signal)
+      await settle()
+      expect(env.transport.calls).toHaveLength(1)
+      expect((await ask(env)).spent).toBe(0)
+      if (reason === 'cancel') ac.abort()
+      if (reason === 'pause') await done(env.c.pause())
+      if (reason === 'settings') env.setSettings({ ...env.settings() })
+      if (reason === 'end') await finish(env.c.end())
+      if (reason === 'dispose') await done(env.c.dispose())
+      release(body)
+      expect((await done(pending)).answer).toBeUndefined()
+      expect(env.transport.calls).toHaveLength(1)
+    },
+  )
+})
+
+it('samples the middle as well as the edges when no words of a live question match', async () => {
+  const env = setup()
+  const { questionSpeech } = await import('../src/live-question')
+  const tail = Array.from({ length: 50 }, (_, i) => ({
+    id: i + 1,
+    text: '例'.repeat(1900),
+    at: T0 + i,
+    startMs: T0 + i,
+    endMs: T0 + i,
+    speaker: 'other' as const,
+  }))
+  const result = await questionSpeech(env.db, 'private', '誰が引き受けた？', tail, false, new AbortController().signal)
+  expect(result.rows.some((r) => r.at >= T0 + 15 && r.at <= T0 + 35)).toBe(true)
+  expect(result.rows[0]?.at).toBe(T0)
+  expect(result.rows.at(-1)?.at).toBe(T0 + 49)
+  expect(result.rows.reduce((n, r) => n + r.text.length, 0)).toBeLessThanOrEqual(12000)
+})

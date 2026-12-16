@@ -186,6 +186,7 @@ export interface AppController {
   setCueState(state: UiCueState): void
   runQuickAction(actionId: string): void
   makeDraft?: import('../followup').MakeDraft
+  askLive?: import('../live-question').AskLive
   liveDraft?(regenerate?: boolean): Promise<void>
   editLiveDraft?(id: string, body: string): void
   cancelLiveDraft?(): void

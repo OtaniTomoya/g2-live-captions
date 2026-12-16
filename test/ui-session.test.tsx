@@ -470,6 +470,31 @@ describe('live session view', () => {
     expect(!!top().querySelector('[data-testid="live-tabs"]')).toBe(showMinutes)
   })
 
+  it('shows verified live answers and quotes only in the question tab', async () => {
+    const h = await live()
+    const ask = vi.fn(async () => ({
+      spent: 2,
+      message: '確認済み',
+      incomplete: true,
+      answer: [{ text: '木曜です。', sources: [{ quote: '木曜にします', at: 100, speaker: 'unknown' as const }] }],
+    }))
+    h.env.controller.askLive = ask
+    const tab = (value: string) => ion($('[data-testid=live-tabs]'), 'ionChange', { value })
+    await tab('ask')
+    await input($('[data-testid=live-question]'), 'いつ？')
+    expect(ask).not.toHaveBeenCalled()
+    await click($('[data-testid=ask-live]'))
+    await settle()
+    expect(ask).toHaveBeenCalledOnce()
+    expect($('[data-testid=live-answer]').textContent).toContain('木曜です。')
+    expect($('[data-testid=live-answer]').textContent).toContain('「木曜にします」')
+    expect($('[data-testid=live-answer]').textContent).toContain('話者不明')
+    expect(top().textContent).toContain('今回のAI利用 2回')
+    expect(top().textContent).toContain('後からの訂正')
+    await tab('transcript')
+    await tab('ask')
+    expect(top().textContent).not.toContain('木曜です。')
+  })
   it('applies an explicit direction and clears it independently of the active tab', async () => {
     const h = await live()
     const apply = vi.fn((_id: string, guidance: string) => {

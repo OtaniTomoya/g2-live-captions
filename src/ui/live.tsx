@@ -19,6 +19,7 @@ import {
   SPEAKER_LABEL,
   toTurns,
 } from './format'
+import { LiveQuestion } from './live-question'
 import { openUseSheet } from './llm-use-ui'
 
 /** Live session view (SPEC §11, I-056a, I-100a, §5.7). */
@@ -629,7 +630,14 @@ export function LivePage() {
         </div>
       ) : null}
       {view === 'ask' ? (
-        <Guidance key={live.id + ':' + (live.guidance ?? '')} live={live} />
+        <>
+          {live.phase === 'live' ? (
+            <LiveQuestion key={live.id} live={live} />
+          ) : (
+            <Hint>会話を再開すると質問できます。</Hint>
+          )}
+          <Guidance key={live.id + ':' + (live.guidance ?? '')} live={live} />
+        </>
       ) : view === 'cues' ? (
         <CueList cues={live.cues} />
       ) : view === 'minutes' ? (
