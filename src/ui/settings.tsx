@@ -8,6 +8,7 @@ import { evChecked, evValue, Hint, invalid, Page, RecordChip } from './common'
 import { errorText, useController, useData, useEnv } from './env'
 import { fmtEstimate, fmtTime } from './format'
 import { HubLink } from './hub'
+import { MemoryImport } from './memory-import'
 import { ModesPage } from './modes-ui'
 import { PlaceSettings } from './place'
 import { PricesPage } from './prices'
@@ -116,6 +117,9 @@ export function SettingsPage() {
             </p>
           </ion-label>
           {stt ? <RecordChip record={stt} kind="stt" /> : null}
+        </ion-item>
+        <ion-item button={true} detail={true} data-testid="nav-memory-import" onClick={go(<MemoryImport />)}>
+          記憶を取り込む
         </ion-item>
         <ion-item button={true} detail={true} onClick={go(<SearchPage />)} data-testid="nav-search">
           <ion-label>ウェブ検索</ion-label>
@@ -608,7 +612,7 @@ export function AppearancePage() {
 
 export function DataPage() {
   const savedItems =
-    '保存した要約とテンプレート、フォルダとその概要、やること（議事録から追加したものと自分で追加したもの）'
+    '取り込んだ記録、保存した要約とテンプレート、フォルダとその概要、やること（議事録から追加したものと自分で追加したもの）'
   const env = useEnv()
   const { live } = useController()
   const confirming = useRef(false)

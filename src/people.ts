@@ -143,7 +143,7 @@ export async function personDetails(db: AppDB, anchor: Member, limits: ReadonlyM
 
 export const memoryKey = (s: string) => s.normalize('NFKC').toLowerCase().replaceAll('ς', 'σ').trim()
 
-export function duplicateNames(groups: Member[][]) {
+export function duplicateNames<T extends { name: string }>(groups: T[][]) {
   const key = (name: string) => memoryKey(name).replace(/\s+/gu, '')
   const counts = new Map<string, number>()
   for (const group of groups) {
@@ -156,58 +156,70 @@ export function duplicateNames(groups: Member[][]) {
 }
 
 export function readMemory(db: AppDB) {
-  return db.transaction('r', [db.sessions, db.tasks, db.places, db.deletion, db.segments, db.cues], async () => {
-    if (await db.deletion.get('all')) throw new Error()
-    const rows = await db.sessions.orderBy('endedAt').toArray()
-    const sources = new Map(rows.map((s) => [s.id, s]))
-    const tasks = (await db.tasks.toArray())
-      .filter((t) => t.status === 'open' || t.status === 'done')
-      .sort(compareTasks)
-    const places = (await db.places.toArray())
-      .flatMap((p) => {
-        const s = sources.get(p.sessionId)
-        if (!s || p.kind === 'unavailable') return []
-        return [
-          {
-            id: s.id,
-            at: s.startedAt,
-            mode: s.modeName,
-            title: s.title ?? (!s.hideAutoTitle && s.post?.title ? 'AI案　' + s.post.title : ''),
-            name:
-              p.kind === 'label'
-                ? p.label
-                : `おおよその緯度 ${p.latitude.toFixed(1)}°、経度 ${p.longitude.toFixed(1)}°`,
-          },
-        ]
-      })
-      .sort((a, b) => b.at - a.at)
-    const marked = rows.flatMap((session) =>
-      kinds.flatMap((kind) => [...new Set(session.marks?.[kind])].map((id) => ({ session, id, kind }))),
-    )
-    const ids = [...new Set(marked.map((m) => m.id))]
-    const speech = new Map<number, import('./db').SegmentRow>()
-    for (let i = 0; i < ids.length; i += 200) {
-      for (const row of await db.segments.bulkGet(ids.slice(i, i + 200))) if (row?.id) speech.set(row.id, row)
-    }
-    const marks = marked
-      .flatMap(({ session, id, kind }) => {
-        const row = speech.get(id)
-        if (!row || row.sessionId !== session.id || !hasVisibleText(row.editedText ?? row.text)) return []
-        return [{ session, row, kind, id }]
-      })
-      .sort((a, b) => b.row.at - a.row.at || b.id - a.id)
-    const cueMarks = new Map(rows.filter((s) => s.marks?.cue?.length).map((s) => [s.id, new Set(s.marks?.cue)]))
-    const cueIds = [...new Set(rows.flatMap((s) => s.marks?.cue ?? []))]
-    const keptCues = []
-    for (let i = 0; i < cueIds.length; i += 200) {
-      for (const cue of await db.cues.bulkGet(cueIds.slice(i, i + 200))) {
-        if (!cue?.id || !hasVisibleText(cue.text)) continue
-        const session = sources.get(cue.sessionId)
-        if (session && cueMarks.get(session.id)?.has(cue.id)) keptCues.push({ session, cue, id: cue.id })
+  return db.transaction(
+    'r',
+    [db.sessions, db.cards, db.tasks, db.places, db.deletion, db.segments, db.cues],
+    async () => {
+      if (await db.deletion.get('all')) throw new Error()
+      const rows = await db.sessions.orderBy('endedAt').toArray()
+      const sources = new Map(rows.map((s) => [s.id, s]))
+      const tasks = (await db.tasks.toArray())
+        .filter((t) => t.status === 'open' || t.status === 'done')
+        .sort(compareTasks)
+      const places = (await db.places.toArray())
+        .flatMap((p) => {
+          const s = sources.get(p.sessionId)
+          if (!s || p.kind === 'unavailable') return []
+          return [
+            {
+              id: s.id,
+              at: s.startedAt,
+              mode: s.modeName,
+              title: s.title ?? (!s.hideAutoTitle && s.post?.title ? 'AI案　' + s.post.title : ''),
+              name:
+                p.kind === 'label'
+                  ? p.label
+                  : `おおよその緯度 ${p.latitude.toFixed(1)}°、経度 ${p.longitude.toFixed(1)}°`,
+            },
+          ]
+        })
+        .sort((a, b) => b.at - a.at)
+      const marked = rows.flatMap((session) =>
+        kinds.flatMap((kind) => [...new Set(session.marks?.[kind])].map((id) => ({ session, id, kind }))),
+      )
+      const ids = [...new Set(marked.map((m) => m.id))]
+      const speech = new Map<number, import('./db').SegmentRow>()
+      for (let i = 0; i < ids.length; i += 200) {
+        for (const row of await db.segments.bulkGet(ids.slice(i, i + 200))) if (row?.id) speech.set(row.id, row)
       }
-    }
-    return { keptCues, marks, groups: directory(rows), tasks, places, ids: new Set(sources.keys()) }
-  })
+      const marks = marked
+        .flatMap(({ session, id, kind }) => {
+          const row = speech.get(id)
+          if (!row || row.sessionId !== session.id || !hasVisibleText(row.editedText ?? row.text)) return []
+          return [{ session, row, kind, id }]
+        })
+        .sort((a, b) => b.row.at - a.row.at || b.id - a.id)
+      const cueMarks = new Map(rows.filter((s) => s.marks?.cue?.length).map((s) => [s.id, new Set(s.marks?.cue)]))
+      const cueIds = [...new Set(rows.flatMap((s) => s.marks?.cue ?? []))]
+      const keptCues = []
+      for (let i = 0; i < cueIds.length; i += 200) {
+        for (const cue of await db.cues.bulkGet(cueIds.slice(i, i + 200))) {
+          if (!cue?.id || !hasVisibleText(cue.text)) continue
+          const session = sources.get(cue.sessionId)
+          if (session && cueMarks.get(session.id)?.has(cue.id)) keptCues.push({ session, cue, id: cue.id })
+        }
+      }
+      return {
+        cards: (await db.cards.toArray()).sort((a, b) => b.updatedAt - a.updatedAt),
+        keptCues,
+        marks,
+        groups: directory(rows),
+        tasks,
+        places,
+        ids: new Set(sources.keys()),
+      }
+    },
+  )
 }
 
 export const kinds = ['出来事', 'アイデア', 'ブックマーク'] as const
