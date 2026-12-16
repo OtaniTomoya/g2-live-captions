@@ -8449,6 +8449,33 @@ describe('§59 retained records', () => {
       }
     },
   )
+  it.each(['speech', 'note', 'reply'])(
+    '§59 rejects split keys after a Latin character in a grouped %s',
+    async (why) => {
+      const env = setup()
+      await startPhone(env, 'nosave')
+      const lines = ['青葉の納期は木曜X', ['sk', '1234'].join('-'), '56789abc']
+      if (why === 'note')
+        await env.db.notes.add({
+          id: 'n',
+          kind: 'note',
+          title: '案',
+          body: lines.join('\n'),
+          updatedAt: 1,
+          version: 'v',
+        })
+      else {
+        await env.db.sessions.add({ ...session('mixed'), endedAt: 10 })
+        if (why === 'reply')
+          await env.db.segments.add({ sessionId: 'mixed', at: 1, text: '青葉の納期は？', speaker: 'self' })
+        for (const [i, text] of lines.entries())
+          await env.db.segments.add({ sessionId: 'mixed', at: i + 2, text, speaker: 'other' })
+      }
+      const result = await done(ask(env))
+      expect(result.spent).toBe(0)
+      expect(env.transport.calls).toHaveLength(0)
+    },
+  )
   it.each(['split', 'overlap'])('§59 protects each reply and retains the first speaker: %s', async (why) => {
     const env = setup()
     await startPhone(env, 'nosave')

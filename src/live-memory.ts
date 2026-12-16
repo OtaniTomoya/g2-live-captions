@@ -64,8 +64,20 @@ export async function liveMemory(
 ) {
   const score = relevant(question)
   const best: { turns: RecordHit[]; rank: number; at: number; nextId: number | undefined }[] = []
-  const unsafe = (text: string) =>
-    containsCredential(text, settings) || containsCredential(text.replace(/\s*[\r\n\u2028\u2029]\s*/gu, ''), settings)
+  // Only checked on candidates within the 1,200-code-point budget. Joining
+  // lines can erase the word boundary immediately before a credential.
+  function unsafe(turns: RecordHit[]) {
+    const raw = turns.map((t) => t.text).join('\n')
+    if (containsCredential(raw, settings)) return true
+    const lines = raw.split(/[\r\n\u2028\u2029]/u)
+    let suffix = ''
+    for (const line of lines.reverse()) {
+      if (!line.trim()) continue
+      suffix = line.trim() + suffix
+      if (containsCredential(suffix, settings)) return true
+    }
+    return false
+  }
   let omitted = false
   function add(hit: RecordHit) {
     if (!hit.rank) return
@@ -109,20 +121,7 @@ export async function liveMemory(
         return
     }
     const text = turns.map((t) => t.text).join('')
-    if (
-      turns.length > 3 ||
-      Array.from(text).length > 1200 ||
-      turns.some(
-        (t, i) =>
-          unsafe(t.text) ||
-          unsafe(
-            turns
-              .slice(i)
-              .map((turn) => turn.text)
-              .join(''),
-          ),
-      )
-    ) {
+    if (turns.length > 3 || Array.from(text).length > 1200 || unsafe(turns)) {
       omitted = true
       return
     }
@@ -200,16 +199,7 @@ export async function liveMemory(
   hits.sort((a, b) => a.at - b.at)
   for (const [child, parent] of parents) child.replyTo = hits.indexOf(parent)
   if (!hits.length) return { omitted }
-  if (
-    containsCredential(
-      hits
-        .map((h) => h.text)
-        .join('')
-        .replace(/\s*[\r\n\u2028\u2029]\s*/gu, ''),
-      settings,
-    )
-  )
-    return { omitted: true }
+  if (unsafe(hits)) return { omitted: true }
   const passages = [...new Set(hits.flatMap((h) => (h.passage ? [h.passage] : [])))]
   const refs = hits.flatMap((h) => (h.note ? [h.note] : []))
   const minutes = passages.filter((p) => p.kind === 'minute')
