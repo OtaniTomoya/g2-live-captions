@@ -1115,3 +1115,18 @@ it.each(['では', 'については', 'についても'])('uses a complete bare 
   expect(match('ゆうこさんと風鈴展')).toBe(true)
   expect(match('ゆうこ様と風鈴展')).toBe(false)
 })
+
+it.each(['first', 'last'])('finds a paraphrase-only %s line across neutral speech once', async (place) => {
+  const h = await setup()
+  await h.db.sessions.add(session('c'))
+  const lines = ['やっときます。', 'ええと、', '秋祭りの資料作りを。']
+  if (place === 'last') lines.reverse()
+  await h.db.segments.bulkAdd(lines.map((text, i) => ({ sessionId: 'c', at: i + 1, text, speaker: 'self' as const })))
+  h.transport.replies.push(
+    JSON.stringify({ anchors: ['秋祭り', '資料作り'], expressions: ['やっときます'] }),
+    '{"sources":[1]}',
+  )
+  await expanded(h, '秋祭りの資料作りを引き受けた？')
+  expect(h.transport.calls).toHaveLength(2)
+  expect(JSON.parse(h.transport.calls[1]!.user).passages).toEqual([{ id: 1, speaker: 'self', text: lines.join('\n') }])
+})

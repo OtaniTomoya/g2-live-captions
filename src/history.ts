@@ -394,9 +394,9 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal, term
           !rank &&
           before &&
           next &&
-          score(before.text, true) &&
-          score(next.text, true) &&
-          matches(request + '\n' + next.text)
+          combined < 0.95 &&
+          matches(request + '\n' + next.text) &&
+          score(request, true) < 0.95
         if ((rank || bridge) && !covered) {
           const hit = add('speech', labelOf(row), row.at, row.text, [row.id], bridge ? 1 : rank, {
             ...(matches ? { role: roleOf(row) } : {}),
