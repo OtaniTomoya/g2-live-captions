@@ -1579,6 +1579,37 @@ describe('web answer boundaries', () => {
     expect(row).not.toHaveProperty('code')
     expect(of('action').at(-1)?.cue).not.toHaveProperty('code')
   })
+  it.each(['fixture-only', 'fixture-\u200Bonly', 'fixture-**only**'])(
+    '§64 never displays or saves a split credential in the explanation %#',
+    async (secret) => {
+      t.replies.push('{"query":null}', '説明 ' + secret + ' です。\n```js\nlet n = 1\n```')
+      await engine.runAction(ANSWER_LAST)
+      await settle()
+      for (const { cue } of of('action')) expect(cue.text).not.toContain('fixture-')
+      const data = JSON.stringify(await db.cues.toArray())
+      expect(data).not.toContain('fixture-')
+      expect(of('action').at(-1)?.cue.text).toContain('キー')
+    },
+  )
+  it.each(['\n``js\nsecretPart\n```', '\n`', '\n``', '```js\nsecretPart\n```'])(
+    '§64 marks incomplete or inline fences without exposing code %#',
+    async (suffix) => {
+      t.replies.push('{"query":null}', '説明です。' + suffix)
+      await engine.runAction(ANSWER_LAST)
+      await settle()
+      for (const { cue } of of('action')) {
+        expect(cue.text).not.toMatch(/secretPart|`/)
+        expect(cue).not.toHaveProperty('code')
+      }
+      expect(of('action').at(-1)?.cue.text).toContain('不完全')
+      expect(JSON.stringify(await db.cues.toArray())).not.toContain('secretPart')
+    },
+  )
+  it('§64 leaves an ordinary inline identifier in the completed explanation', async () => {
+    t.replies.push('{"query":null}', '使うのは `map`')
+    await engine.runAction(ANSWER_LAST)
+    expect(of('action').at(-1)?.cue.text).toBe('ウェブ未確認　使うのは `map`')
+  })
   it('preserves indentation and operators on the phone without streaming code to the glasses', async () => {
     const url = 'https://example.invalid/info'
     send.mockResolvedValueOnce(Response.json({ results: [{ title: '例', content: '論理和の例', url }] }))

@@ -25,7 +25,7 @@ import {
 } from '../llm/client'
 import { CUE_LABEL, type CueType, hasEnabledCues, isAnswerLast, isCaptionsOnly, type Mode } from '../modes'
 import { STATUS_TEXT, type Status } from '../status'
-import { codeAnswer, codeInstruction, explanation } from './code-answer'
+import { codeAnswer, codeInstruction, explanation, protectedText } from './code-answer'
 import { type BufferEntry, ContextWindow, FOLD_CHUNK, HARD_CAP, type Speech, speechTail } from './context'
 import { brief, NameChecks } from './named'
 import {
@@ -1416,8 +1416,11 @@ export class CueEngine {
       const view = { ...base, ...(result.sources ? { sources: result.sources } : {}) }
       this.deps.emit({ type: 'action', cue: { ...view, text: prefix, streaming: true } })
       rev = this.settingsRev
-      const display = (text: string, streaming = false) =>
-        result.sources ? webAnswerText(text, result.sources, streaming) : text
+      const original = this.deps.getSettings()
+      const display = (text: string, streaming = false) => {
+        const visible = result.sources ? webAnswerText(text, result.sources, streaming) : text
+        return kind === 'action' ? protectedText(visible, original, this.deps.getSettings(), streaming) : visible
+      }
       const guidance = kind === 'action' ? guidanceBlock(this.deps.guidance?.()) : ''
       const stream = this.deps.transport.stream(
         {
@@ -1453,7 +1456,8 @@ export class CueEngine {
       const raw = await (web ? abortable(stream, ac.signal) : stream)
       if (g !== this.gen) return
       if (ac.signal.aborted) throw new LlmError('aborted')
-      const resultText = kind === 'action' ? codeAnswer(raw, this.deps.getSettings(), result.sources) : { text: raw }
+      const resultText =
+        kind === 'action' ? codeAnswer(raw, this.deps.getSettings(), result.sources, original) : { text: raw }
       const text = [display(resultText.text).trim(), resultText.notice].filter(Boolean).join('　')
       if (text === '') throw new LlmError('empty')
       const payload = { text: prefix + text, ...(resultText.code ? { code: resultText.code } : {}) }

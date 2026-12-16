@@ -1,5 +1,5 @@
 import { containsCredential, type Settings } from '../config'
-import { withoutWebLinks } from '../glasses/text'
+import { prepareCueText, withoutWebLinks } from '../glasses/text'
 import type { Sources } from './web-answer'
 
 // One terminal block is the quick-action wire format. No Markdown rendering.
@@ -13,31 +13,41 @@ export const codeNotice = {
   unsafe: 'キーやリンクなどを含むためコードを省略しました',
 }
 
-// A stream can stop halfway through the opening delimiter.
+// A malformed opener must not let its contents escape through the prose channel.
+const boundary = /```|~~~|^[ \t]*`{1,2}[ \t]*[\w.+#-]*[ \t]*$/m
 export function explanation(raw: string) {
-  return raw
-    .split(/```|~~~/, 1)[0]!
-    .replace(/[`~]{1,2}$/, '')
-    .trimEnd()
+  const i = raw.search(boundary)
+  return (i < 0 ? raw : raw.slice(0, i)).trimEnd()
+}
+
+export function protectedText(text: string, original: Settings, current: Settings, streaming: boolean) {
+  const unsafe = (s: string) =>
+    containsCredential(s, original) || (original !== current && containsCredential(s, current))
+  if (unsafe(text) || unsafe(prepareCueText(text))) return 'キーを含む可能性があるため説明を省略しました'
+  // Hold an unfinished token, including markup and invisible separators.
+  return streaming ? text.replace(/[\x21-\x7e\p{Cf}]+$/u, '') : text
 }
 
 export function codeAnswer(
   raw: string,
   settings: Settings,
   sources?: Sources,
+  original: Settings = settings,
 ): { text: string; code?: string; notice?: string } {
-  const start = raw.search(/```|~~~/)
+  const start = raw.search(boundary)
   if (start < 0) return { text: raw }
   const text = raw.slice(0, start).trimEnd()
   const reject = (notice: string) => ({ text, notice })
+  if (start > 0 && raw[start - 1] !== '\n') return reject(codeNotice.incomplete)
   const block = raw.slice(start).trimEnd()
   if (block.length > 8500) return reject(codeNotice.long)
-  const match = /^```[ \t]*[\w.+#-]*[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```$/.exec(block)
+  const match = /^[ \t]*```[ \t]*[\w.+#-]*[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```$/.exec(block)
   const code = match?.[1]
   if (!code?.trim() || code.includes('```') || code.includes('~~~')) return reject(codeNotice.incomplete)
   if (code.length > 8192) return reject(codeNotice.long)
   if (
     containsCredential(code, settings) ||
+    (original !== settings && containsCredential(code, original)) ||
     /[\p{Cf}\p{Cs}]/u.test(code) ||
     /\p{Cc}/u.test(code.replace(/[\r\n\t]/g, '')) ||
     (sources && withoutWebLinks(code, sources) !== code)
