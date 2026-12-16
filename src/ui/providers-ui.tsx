@@ -268,7 +268,7 @@ export function ProviderForm<T extends LlmRecord | SttRecord>({
       await env.store.update((s) => {
         let out = kind === 'llm' ? putRecord(s, 'llm', next as LlmRecord) : putRecord(s, 'stt', next as SttRecord)
         const active = kind === 'llm' ? out.activeLlmId : out.activeSttId
-        if (activate || active === null || !recordsOf(kind, out).some((r) => r.id === active))
+        if (activate || (kind === 'llm' && (active === null || !recordsOf(kind, out).some((r) => r.id === active))))
           out = setActive(out, kind, next.id)
         return out
       })

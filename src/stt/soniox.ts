@@ -20,6 +20,12 @@ import {
 import { AudioTimeline, baseLanguage, normalizeText } from './timeline'
 import { type PcmFrame, STT_REASON, type SttEngine, type SttEvent, type SttStatus, type SttText } from './types'
 
+function denied(e: unknown) {
+  return e instanceof AuthError || (e instanceof SonioxError && e.statusCode === 403)
+}
+function terminalOnly(result: RealtimeResult) {
+  return result.finished && !result.tokens.length
+}
 function session(r: SttRecord, signal: AbortSignal, tuning: SttTuning = {}) {
   if (r.presetId !== 'soniox' || validateSttRecord(r).length) return
   const key = credentialFor(r.endpoint)
@@ -35,7 +41,7 @@ function session(r: SttRecord, signal: AbortSignal, tuning: SttTuning = {}) {
       audio_format: 'pcm_s16le',
       sample_rate: SAMPLE_RATE,
       num_channels: 1,
-      enable_language_identification: true,
+      enable_language_identification: multi,
       enable_endpoint_detection: true,
       ...(hints?.length
         ? {
@@ -59,7 +65,10 @@ class Tokens {
   private partial = false
   private lastFinal: number | undefined
   readonly timeline = new AudioTimeline()
-  constructor(private emit: Emit) {}
+  constructor(
+    private emit: Emit,
+    private multi: boolean,
+  ) {}
   result(result: RealtimeResult, sent: number) {
     const finals: SttText[] = []
     let partial: SttText | undefined
@@ -77,7 +86,7 @@ class Tokens {
       const from = timed ? start / 1000 : -1
       const to = timed ? end / 1000 : -1
       const t = this.timeline
-      const language = baseLanguage(token.language)
+      const language = this.multi ? baseLanguage(token.language) : undefined
       const now = Date.now()
       const part: SttText = {
         text: token.text,
@@ -206,18 +215,19 @@ class Soniox implements SttEngine {
     const cycle = new AbortController()
     this.cycle = cycle
     const current = () => this.cycle === cycle
+    const unprocessed: number[] = []
     const fail = (e?: unknown) => {
       if (!current()) return
-      if (e instanceof AuthError || e instanceof BadRequestError || e instanceof QuotaError) {
+      this.queue.dropped += unprocessed.length
+      if (denied(e) || e instanceof BadRequestError || e instanceof QuotaError) {
         this.shutdown()
         this.status({
           kind: 'error',
-          reason:
-            e instanceof AuthError
-              ? STT_REASON.keyNeeded
-              : e instanceof BadRequestError
-                ? STT_REASON.badEndpoint
-                : STT_REASON.quota,
+          reason: denied(e)
+            ? STT_REASON.keyNeeded
+            : e instanceof BadRequestError
+              ? STT_REASON.badEndpoint
+              : STT_REASON.quota,
         })
         return
       }
@@ -249,7 +259,7 @@ class Soniox implements SttEngine {
       this.retry = setTimeout(() => {
         if (current()) this.giveUp()
       }, deadline)
-    const tokens = new Tokens(this.emit)
+    const tokens = new Tokens(this.emit, this.record.languageMode === 'multi')
     this.tokens = tokens
     let sent = 0
     let processed = 0
@@ -260,10 +270,12 @@ class Soniox implements SttEngine {
     })
     sdk.on('result', (result) => {
       if (!current()) return
+      if (terminalOnly(result)) return
       this.budget = onResults(this.budget)
       const ack = Math.floor((result.total_audio_proc_ms * SAMPLE_RATE) / 1000)
       if (Number.isFinite(ack) && ack > processed && ack <= sent) {
         processed = ack
+        while (unprocessed.length && unprocessed[0]! <= ack) unprocessed.shift()
         clearTimeout(this.stalled)
         this.stalled = undefined
       }
@@ -297,6 +309,7 @@ class Soniox implements SttEngine {
           }
           lastAudio = performance.now()
           sent += count
+          unprocessed.push(sent)
           tokens.timeline.add(count, frame.speaker, frame.at, frame.translationEpoch, frame.searchEpoch)
         }
       }
@@ -323,27 +336,26 @@ export async function testSttConnection(
         resolve(result(kind))
       }
       const fail = (e: unknown) => {
+        if (e instanceof BadRequestError) {
+          clearTimeout(timer)
+          resolve({ result: 'config', message: '音声認識のモデルと言語の設定を確認してください' })
+          return
+        }
         if (e instanceof QuotaError) {
           clearTimeout(timer)
           resolve({ result: 'service', message: '音声認識の利用枠と同時接続数を確認してください' })
           return
         }
-        finish(
-          e instanceof AuthError
-            ? 'auth'
-            : e instanceof BadRequestError
-              ? 'config'
-              : e instanceof SonioxError && (e.statusCode ?? 0) >= 500
-                ? 'service'
-                : 'network',
-        )
+        finish(denied(e) ? 'auth' : e instanceof SonioxError && (e.statusCode ?? 0) >= 500 ? 'service' : 'network')
       }
-      sdk.on('result', () => finish('ok'))
+      sdk.on('result', (r) => finish(terminalOnly(r) ? 'network' : 'ok'))
       sdk.on('error', fail)
       void sdk
         .connect()
         .then(() => {
-          if (!ctrl.signal.aborted) sdk.sendAudio(new Uint8Array(SAMPLE_RATE))
+          if (ctrl.signal.aborted) return
+          sdk.sendAudio(new Uint8Array(SAMPLE_RATE))
+          return sdk.finish()
         })
         .catch(fail)
     })

@@ -102,7 +102,7 @@ it('never crosses STT presets or accepts a different path or key origin', async 
   expect(sockets).toHaveLength(0)
 })
 it('maps role, capture boundaries, partials, languages and endpoint through the SDK', async () => {
-  const e = engine()
+  const e = engine({ ...record, languageMode: 'multi' })
   await e.start()
   const ws = sockets[0]!
   await ws.open()
@@ -154,7 +154,7 @@ it('forces automatic hints for translation and respects strict conversation hint
     await e.stop()
   }
 })
-it.each([400, 401, 402, 429])('ends on %s without exposing provider data', async (error_code) => {
+it.each([400, 401, 402, 403, 429])('ends on %s without exposing provider data', async (error_code) => {
   const e = engine()
   await e.start()
   await sockets[0]!.open()
@@ -165,13 +165,13 @@ it.each([400, 401, 402, 429])('ends on %s without exposing provider data', async
   expect(JSON.stringify(events)).not.toContain('test-fixture')
   await e.stop()
 })
-it('limits retries to five cycles and drops callbacks after restart', async () => {
+it.each([{ error_code: 503 }, { finished: true }])('limits retry cycles for %j', async (message) => {
   const e = engine()
   await e.start()
   for (let i = 0; i < 5; i++) {
     const ws = sockets[i]!
     await ws.open()
-    ws.message({ error_code: 503 })
+    ws.message(message)
     await vi.advanceTimersByTimeAsync(10000)
   }
   expect(events.at(-1)).toMatchObject({ status: { kind: 'gaveUp' } })
@@ -207,6 +207,7 @@ it('requires a result, sends only synthetic silence, and closes the probe', asyn
   const ws = sockets[0]!
   await ws.open()
   expect(ws.sent[1]).toEqual(new Uint8Array(16000))
+  expect(ws.sent[2]).toBe('')
   ws.message({ tokens: [], total_audio_proc_ms: 500 })
   expect((await p).result).toBe('ok')
   expect(ws.readyState).toBe(3)
@@ -243,4 +244,36 @@ it('shows a quota-specific probe failure, never sending session audio', async ()
   sockets[0]!.message({ error_code: 429, error_message: 'fixture' })
   expect((await p).message).toContain('利用枠')
   expect(sockets[0]!.readyState).toBe(3)
+})
+
+it.each([
+  [{ error_code: 403 }, 'auth', /キー/],
+  [{ error_code: 400 }, 'config', /モデル/],
+  [{ finished: true }, 'network', /./],
+] as const)('rejects probe %j', async (body, result, pattern) => {
+  const job = testSttConnection(record)
+  await sockets[0]!.open()
+  sockets[0]!.message(body)
+  expect(await job).toMatchObject({ result, message: expect.stringMatching(pattern) })
+})
+
+it('ignores token language drift in Japanese and counts lost audio on disconnect', async () => {
+  const e = engine()
+  await e.start()
+  const ws = sockets[0]!
+  await ws.open()
+  e.push(frame)
+  e.push({ ...frame, at: 1100 })
+  ws.message({
+    tokens: [
+      { ...token, end_ms: 40 },
+      { ...token, text: '文', start_ms: 40, language: 'zh' },
+    ],
+    total_audio_proc_ms: 100,
+  })
+  ws.message({ error_code: 503 })
+  expect(e.droppedFrames).toBe(1)
+  expect(events.filter((x) => x.type === 'final')).toMatchObject([{ text: '例文' }])
+  expect(events.find((x) => x.type === 'final')?.language).toBeUndefined()
+  await e.stop()
 })

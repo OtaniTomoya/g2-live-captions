@@ -42,6 +42,7 @@ export class SttCheck {
   private opened = false
   private results = false
   private failed = false
+  private rejection: string | undefined
   private speech: string | null = null
 
   constructor(private readonly startedAt: number) {}
@@ -49,13 +50,19 @@ export class SttCheck {
   feed(e: SttEvent): void {
     if (e.type === 'status') {
       if (e.status.kind === 'listening') this.opened = true
-      if (e.status.kind === 'gaveUp' || e.status.kind === 'error') this.failed = true
+      if (e.status.kind === 'gaveUp') this.failed = true
+      if (e.status.kind === 'error')
+        this.rejection =
+          e.status.reason === STT_REASON.badEndpoint
+            ? '音声認識の接続先、モデル、言語を確認してください'
+            : e.status.reason
     } else if (e.type === 'results') this.results = true
     else if (e.type === 'final' && e.text.trim() !== '' && this.speech === null) this.speech = e.text
   }
 
   result(now: number): SttCheckResult | null {
     if (this.speech !== null) return { ok: true, text: this.speech }
+    if (this.rejection) return { ok: false, cause: 'notConnected', message: this.rejection }
     if (this.failed && !this.opened) return fail('notConnected')
     if (now - this.startedAt < STT_CHECK_MS) return null
     if (!this.opened) return fail('notConnected')

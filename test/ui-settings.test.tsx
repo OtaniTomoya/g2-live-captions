@@ -299,8 +299,8 @@ describe('設定 > AI provider records', () => {
     expect(h.store.get().settings.llmUse.summary).toEqual({ recordId: null, model: null, effort: null })
   })
 
-  it('adds Soniox without silently changing the active STT and validates a strict list', async () => {
-    const h = await harness()
+  it.each([true, false])('saves Soniox separately from STT selection (active %s)', async (active) => {
+    const h = await harness(active ? configured() : { ...configured(), activeSttId: null })
     h.env.nav.selectTab('settings')
     await settle()
     await click($('[data-testid="nav-stt"]'))

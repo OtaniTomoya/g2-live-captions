@@ -30,7 +30,7 @@ import { SttSession } from '../stt/session'
 import { createStt, testSttConnection } from '../stt/soniox'
 import type { SttEngine, SttEvent, SttStatus } from '../stt/types'
 import type { AppController, ControllerState, StartOptions, TestResult, UiCueState } from '../ui/controller'
-import { type Pair, sameTarget, TranslationEngine } from './engine'
+import { PAIR_NOTE, type Pair, sameTarget, TranslationEngine } from './engine'
 import { composeTranslateFrame } from './lens'
 import { type Unit, UnitBuilder } from './units'
 
@@ -144,6 +144,7 @@ export class TranslateController implements AppController {
   private readonly transport: LlmTransport
   private readonly engine: TranslationEngine
   private target: LlmRecord | undefined
+  private targetEpoch = 0
   private readonly renderer: GlassesRenderer | null
   private readonly audio: AudioInput | null
   private readonly unsubs: (() => void)[] = []
@@ -185,7 +186,7 @@ export class TranslateController implements AppController {
       this.audio = new AudioInput(
         micBridge,
         {
-          onFrame: (f) => this.speech.current?.push(f),
+          onFrame: (f) => this.speech.current?.push({ ...f, translationEpoch: this.targetEpoch }),
           onState: (s) => this.onMicState(s),
         },
         this.now,
@@ -507,12 +508,17 @@ export class TranslateController implements AppController {
       case 'final': {
         this.partial = ''
         const at = this.now()
-        const skipped = this.engine.skipReason(e.startMs, at)
+        const uncertain = e.translationEpoch !== undefined && e.translationEpoch !== this.targetEpoch
+        const skipped = uncertain || this.engine.skipReason(e.startMs, at)
         this.acceptEndAfter = skipped ? Infinity : e.startMs
         const units = skipped
           ? this.units.isolatedFinal(e.text, e.language, at, e.startMs)
           : this.units.final(e.text, e.language, at, e.startMs)
-        for (const unit of units) this.engine.enqueue(unit, at)
+        for (const unit of units) {
+          if (uncertain)
+            this.engine.omit(unit, (e.translationEpoch ?? -1) < 0 ? PAIR_NOTE.uncertain : PAIR_NOTE.changed)
+          else this.engine.enqueue(unit, at)
+        }
         this.armIdle()
         this.changed()
         return
@@ -585,7 +591,10 @@ export class TranslateController implements AppController {
     const target = llmForUse(s, 'translate')
     const changed = !sameTarget(this.target, target)
     this.target = target
-    if (changed) this.engine.targetChanged()
+    if (changed) {
+      this.targetEpoch++
+      this.engine.targetChanged()
+    }
     await Promise.all([
       // Mic chosen on any screen (e.g. 設定 → 音声認識) moves the running capture (SPEC §16.1).
       micChanged && s.mic !== this.mic ? this.setMic(s.mic) : undefined,

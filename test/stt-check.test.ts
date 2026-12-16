@@ -56,3 +56,10 @@ describe('stt status line', () => {
     )
   })
 })
+
+it('reports terminal provider errors after socket open', () => {
+  const stt = new SttCheck(0)
+  stt.feed(listening)
+  stt.feed({ type: 'status', status: { kind: 'error', reason: '音声認識の利用上限です' } })
+  expect(stt.result(1)).toMatchObject({ ok: false, message: expect.stringContaining('利用上限') })
+})

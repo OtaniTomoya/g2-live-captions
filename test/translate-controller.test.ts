@@ -743,6 +743,35 @@ describe('TranslateController', () => {
     }
   })
 
+  it.each(['old', 'unknown'])('never sends %s audio to a replacement translation target', async (kind) => {
+    let now = 50000
+    const s = configured()
+    const { c, fb, stt, setSettings, transport } = setup({ settings: s, now: () => now })
+    try {
+      await c.start()
+      fb.audioFrame()
+      const epoch = stt().pushed.at(-1)?.translationEpoch
+      expect(epoch).toBeDefined()
+      now += 5000
+      setSettings({ ...s, llmUse: { ...s.llmUse, translate: { ...s.llmUse.translate, model: 'new' } } })
+      now += 1000
+      stt().emit({
+        type: 'final',
+        text: 'Older.',
+        speaker: 'other',
+        startMs: now,
+        endMs: now,
+        language: 'en',
+        translationEpoch: kind === 'old' ? epoch! : -1,
+      })
+      await settle()
+      expect(transport.calls).toHaveLength(0)
+      expect(c.getTranslateState().pairs[0]?.note).toBe(kind === 'old' ? PAIR_NOTE.changed : PAIR_NOTE.uncertain)
+    } finally {
+      await c.dispose()
+    }
+  })
+
   it('keeps the new translation foremost when a prior target final arrives late', async () => {
     let now = 50_000
     const s = configured()
