@@ -1485,4 +1485,39 @@ describe('web answer boundaries', () => {
     expect(t.calls).toHaveLength(2)
     expect(of('action').at(-1)?.cue.text).toBe('ウェブ検索不可　通常回答')
   })
+  it('omits result URLs echoed by the model from saved web answers', async () => {
+    const url = 'https://example.invalid/info'
+    send.mockResolvedValueOnce(Response.json({ results: [{ title: '情報', content: '内容 ' + url, url }] }))
+    t.replies.push('{"query":"天気"}', '晴れ ' + url)
+    await engine.runAction(ANSWER_LAST)
+    await settle()
+    expect(of('action').at(-1)?.cue.text).toBe('ウェブ参照　晴れ')
+    expect(JSON.stringify(await db.cues.toArray())).not.toContain(url)
+  })
+  it('cleans up when action setup throws', async () => {
+    vi.spyOn(web, 'snapshot').mockImplementationOnce(() => {
+      throw new Error('unavailable')
+    })
+    await engine.runAction(ANSWER_LAST)
+    expect(engine).toMatchObject({ action: null })
+    expect(of('actionFailed')).toHaveLength(1)
+  })
+  it('never retries an authentication failure as the answer', async () => {
+    t.replies.push(new LlmError('auth'))
+    await engine.runAction(ANSWER_LAST)
+    expect(t.calls).toHaveLength(1)
+    expect(of('actionFailed').at(-1)?.reason).toBe('auth')
+  })
+  it('keeps a replacement when the earlier decision arrives late', async () => {
+    const gate = deferred()
+    t.replies.push(gate.promise, '{"query":null}', '最新')
+    const old = engine.runAction(ANSWER_LAST)
+    await settle()
+    await engine.runAction(ANSWER_LAST)
+    gate.resolve('{"query":"天気"}')
+    await old
+    expect(send).not.toHaveBeenCalled()
+    expect(of('action').at(-1)?.cue.text).toBe('ウェブ未確認　最新')
+    expect(of('actionFailed')[0]?.id).not.toBe(of('action').at(-1)?.cue.id)
+  })
 })

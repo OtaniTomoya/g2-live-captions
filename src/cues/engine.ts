@@ -13,6 +13,7 @@ import {
   type UsageRow,
   validCallCount,
 } from '../db'
+import { stripMarkdown } from '../glasses/text'
 import {
   abortable,
   LlmError,
@@ -1216,19 +1217,21 @@ export class CueEngine {
         })
     }
     let rev = this.settingsRev
-    const web = answer ? this.deps.web?.snapshot(this.now()) : undefined
+    let web: ReturnType<WebSpeech['snapshot']>
     let timedOut = false
-    const deadline = web
-      ? this.timers.setTimeout(() => {
-          timedOut = true
-          ac.abort()
-        }, 30000)
-      : null
+    let deadline: unknown = null
     const cancel = () => ac.abort()
-    web?.signal.addEventListener('abort', cancel, { once: true })
-    const window = web ? AbortSignal.any([ac.signal, AbortSignal.timeout(20000)]) : undefined
-    const snapshot = web ? actionUserPrompt(this.promptContext(), prompt) : undefined
     try {
+      web = answer ? this.deps.web?.snapshot(this.now()) : undefined
+      deadline = web
+        ? this.timers.setTimeout(() => {
+            timedOut = true
+            ac.abort()
+          }, 30000)
+        : null
+      web?.signal.addEventListener('abort', cancel, { once: true })
+      const window = web ? AbortSignal.any([ac.signal, AbortSignal.timeout(20000)]) : undefined
+      const snapshot = web ? actionUserPrompt(this.promptContext(), prompt) : undefined
       if (web) this.deps.emit({ type: 'action', cue: { ...base, text: '回答を準備中', streaming: true } })
       // Inside try: a rejected/cancelled replacement still clears action state in finally.
       const receipt: Receipt = {}
@@ -1255,6 +1258,7 @@ export class CueEngine {
       const view = { ...base, ...(result.sources ? { sources: result.sources } : {}) }
       this.deps.emit({ type: 'action', cue: { ...view, text: prefix, streaming: true } })
       rev = this.settingsRev
+      const display = (text: string) => (result.sources ? stripMarkdown(text) : text)
       const stream = this.deps.transport.stream(
         {
           receipt,
@@ -1275,10 +1279,10 @@ export class CueEngine {
         ac.signal,
         (t) => {
           if (!ac.signal.aborted && g === this.gen && this.action === ac)
-            this.deps.emit({ type: 'action', cue: { ...view, text: prefix + t, streaming: true } })
+            this.deps.emit({ type: 'action', cue: { ...view, text: prefix + display(t), streaming: true } })
         },
       )
-      const text = (await (web ? abortable(stream, ac.signal) : stream)).trim()
+      const text = display(await (web ? abortable(stream, ac.signal) : stream)).trim()
       if (g !== this.gen) return
       if (ac.signal.aborted) throw new LlmError('aborted')
       if (text === '') throw new LlmError('empty')
