@@ -45,7 +45,7 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
   }, [])
   const tooLong = Array.from(query.trim()).length > 500
   const disabled = !query.trim() || tooLong || view === 'busy' || answer === 'waiting'
-  async function submit(ask = false) {
+  async function submit(ask = false, expand = false) {
     if ((ask && asking) || busy.current || disabled || !store.active() || document.hidden) return
     cancel()
     busy.current = true
@@ -61,6 +61,11 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
       setView(why)
     }
     if (ask) {
+      const lifetime = api.historySignal
+      if (lifetime?.aborted) return stop('stale')
+      const exit = () => stop('stale')
+      lifetime?.addEventListener('abort', exit, { once: true })
+      signal.addEventListener('abort', () => lifetime?.removeEventListener('abort', exit), { once: true })
       const initial = store.get().settings
       const offSettings = store.subscribe(() => {
         if (initial !== store.get().settings || store.get().pendingAI) stop('stale')
@@ -69,7 +74,26 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
     }
     setView('busy')
     try {
-      const result = await lookup(store.db, query, signal)
+      let result = await lookup(store.db, query, signal)
+      if (!current()) return
+      const charge = () => {
+        if (store.active()) setSpent((n) => n + 1)
+      }
+      let failure: HistoryAnswer | undefined
+      if (expand && api.askHistory) {
+        setAsking(true)
+        setAnswer('waiting')
+        let plan: HistoryAnswer
+        try {
+          plan = await api.askHistory(query, [], signal, charge, 'expand')
+        } finally {
+          setAsking(false)
+        }
+        if (!current()) return
+        if (plan.stale) return stop('stale')
+        if (plan.terms) result = await lookup(store.db, query, signal, plan.terms)
+        else failure = plan
+      }
       let hits = ask ? [...new Set([...result.hits, ...result.candidates])] : result.hits
       if (!current()) return
       let started = false
@@ -84,16 +108,15 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
           setView(ask ? result.hits : valid)
           if (started) return
           started = true
-          if (!ask || !api.askHistory) {
+          if (!ask || !api.askHistory || failure) {
+            if (failure) setAnswer(failure)
             busy.current = false
             return
           }
           setAsking(true)
           setAnswer('waiting')
           void api
-            .askHistory(query, result.candidates, signal, () => {
-              if (store.active()) setSpent((n) => n + 1)
-            })
+            .askHistory(query, result.candidates, signal, charge, expand ? 'select' : undefined)
             .then((reply) => {
               if (!current()) return
               if (reply.stale) return stop('stale')
@@ -143,10 +166,15 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
           「履歴に質問」は質問と発言を最大3件、クイック操作用のAIに送り、回答にあたる発言を表示します。訂正した発言は訂正後の文を使います。クイック操作の最大トークンを使い、送信枠の確保で1日分の上限から1回を使います。会話サポートがオフのときは検索だけ行います。
         </Hint>
       )}
+      {api.askHistory && (
+        <Hint>
+          「言い換えも含めて質問」は、最初に人名などを含む質問文だけを同じAIに送ります。言い換えや訂正を見落とすことがあります。端末で関連する発言を探し、絞れた場合は質問と発言（直後の返事と匿名の話者区分を含む最大3件、計1,200文字）を送ります。候補がなければ最大1回、全体で最大2回分を使います。会話サポートがオフのときは端末内で検索します。
+        </Hint>
+      )}
       {spent > 0 && (
         <Hint>
           この画面を開いてから1日のAI利用回数を{spent}
-          回分使いました。中止しても回数は戻りません。再送にはさらに1回分必要です。
+          回分使いました。中止しても回数は戻りません。再度質問すると新たに回数を使います。
         </Hint>
       )}
       {asking && answer !== 'waiting' && <Hint>前の質問を終了しています。終了後にもう一度質問できます。</Hint>}
@@ -170,6 +198,17 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
                 onClick={() => void submit(true)}
               >
                 履歴に質問
+              </ion-button>
+            )}
+            {api.askHistory && (
+              <ion-button
+                expand="block"
+                fill="outline"
+                disabled={disabled || asking}
+                data-testid="history-expand"
+                onClick={() => void submit(true, true)}
+              >
+                言い換えも含めて質問
               </ion-button>
             )}
           </>

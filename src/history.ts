@@ -2,6 +2,7 @@ import Dexie, { type EntityTable } from 'dexie'
 import { RECAP_MARK } from './cues/prompts'
 import type { AppDB, CueRow, MinuteRow, SegmentRow, SessionRow } from './db'
 import { participantLabel } from './db'
+import { type HistoryTerms, historyMatcher, normalizeHistory as normalize } from './history-terms'
 import { reconcile } from './retention'
 import { statusText, type TaskRow } from './tasks'
 
@@ -24,19 +25,10 @@ export interface Passage {
   beforeId?: number
   before?: string
   after?: string
-  following?: Pick<Passage, 'text' | 'at' | 'label'>
+  role?: SegmentRow['speaker']
+  following?: Pick<Passage, 'text' | 'at' | 'label' | 'role'>
 }
 
-const normalize = (s: string) =>
-  s
-    .normalize('NFKC')
-    .toLowerCase()
-    .replace(/\s+/gu, ' ')
-    .replace(
-      /([\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}]) (?=[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}a-z0-9])/gu,
-      '$1',
-    )
-    .replace(/([a-z0-9]) (?=[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}])/gu, '$1')
 const summaryParts = (s: SessionRow) => s.state.summary.split(`\n${RECAP_MARK}\n`)
 
 const skip = new Set(
@@ -137,16 +129,23 @@ function nearby(a: SegmentRow, b: SegmentRow, s: SessionRow) {
   )
 }
 
+export const excerpt = (h: Passage) => [h.before, h.text, h.after].filter(Boolean).join('\n')
 export const eligibleSpeech = (h: Passage) =>
   h.kind === 'speech' && !h.inferred && h.score >= 0.95 && !h.source.saveIncomplete
 export class RetentionCheckFailed extends Error {}
-export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
+export async function lookup(db: AppDB, query: string, signal: AbortSignal, terms?: HistoryTerms) {
   const hits: Passage[] = []
   const candidates: Passage[] = []
   let incomplete = false
   const trimmed = query.trim()
   if (!trimmed || Array.from(trimmed).length > 500) throw new RangeError()
-  const score = matcher(trimmed)
+  const ordinary = matcher(trimmed)
+  const matches = terms && historyMatcher(trimmed, terms)
+  const score = (text: string, speech = false) => {
+    if (!matches || !speech) return ordinary(text, speech)
+    const direct = ordinary(text)
+    return matches(text, undefined, direct >= 0.95) ? 1 : Math.min(0.9, direct)
+  }
   const check = async () => {
     signal.throwIfAborted()
     if (await db.deletion.get('all')) throw new Error('deleting')
@@ -253,7 +252,7 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
         text: string,
         ids: number[],
         rank = score(text),
-        context: Pick<Passage, 'generation' | 'beforeId' | 'before' | 'after' | 'following'> = {},
+        context: Pick<Passage, 'generation' | 'beforeId' | 'before' | 'after' | 'following' | 'role'> = {},
         revision = 0,
       ) {
         if (!rank) return
@@ -265,9 +264,9 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
           kind !== 'metadata'
         )
           label += '（編集前）'
-        const inferred = kind === 'speech' && !score(text)
+        const inferred = kind === 'speech' && !matches && !score(text)
         const hit = { inferred, gaps: gapKey, source, kind, label, at, text, ids, score: rank, ...context }
-        rankHit(hit)
+        if (!matches || kind !== 'speech') rankHit(hit)
         return hit
       }
       add(
@@ -294,8 +293,18 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
       // Finish context before counting sources, independently of the 50 visible hits.
       let lastAfterId: number | undefined
       function collect(hit: Passage, afterId?: number) {
+        if (matches?.(excerpt(hit), hit.following?.text)) hit.score = 1
+        if (matches) rankHit(hit)
         if (candidates.length >= 4 || !eligibleSpeech(hit)) return
         const last = candidates.at(-1)
+        // Overlapping pairs may cover the very same rows once context is attached.
+        if (
+          matches &&
+          last?.source === source &&
+          (last.beforeId ?? last.ids[0]) === (hit.beforeId ?? hit.ids[0]) &&
+          (lastAfterId ?? last.ids.at(-1)) === (afterId ?? hit.ids.at(-1))
+        )
+          return
         if (
           last &&
           last.source === source &&
@@ -314,30 +323,48 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
         } else candidates.push(hit)
         lastAfterId = afterId
       }
+      const roleOf = (row: Final) => (row.participantId ? ('unknown' as const) : row.speaker)
       function emit(row: Final, next?: Final, separate?: Final) {
-        const following = separate && { text: separate.text, at: separate.at, label: labelOf(separate) }
+        const following = separate && {
+          text: separate.text,
+          at: separate.at,
+          label: labelOf(separate),
+          ...(matches ? { role: roleOf(separate) } : {}),
+        }
         if (withAfter) {
           if (following) withAfter.following = following
           collect(withAfter, row.id)
         }
         withAfter = undefined
         if (covered && following) covered.following = following
-        const rank = score(row.text, true)
+        const request = before ? before.text + '\n' + row.text : row.text
+        const rank = following && matches?.(request, following.text) ? 1 : score(row.text, true)
         const pair = next ? `${row.text}\n${next.text}` : ''
         const combined = next ? score(pair, true) : 0
+        // A reply can be the only matching expression. Keep the first two request
+        // lines together even if all anchors already occur in the first line.
+        const pendingReply =
+          matches &&
+          !covered &&
+          next &&
+          rank > 0 &&
+          rank < 0.95 &&
+          combined === rank &&
+          score(next.text, true) < rank &&
+          matches(row.text, undefined, true)
         if (
           next &&
           combined &&
-          (score(pair)
+          (!matches && score(pair)
             ? combined > score(row.text) && combined > score(next.text)
-            : combined > rank && combined > score(next.text, true))
+            : pendingReply || (combined > rank && combined > score(next.text, true)))
         ) {
           // The second pair begins on the last final of the first one.
           if (
             covered &&
             eligibleSpeech(covered) &&
             combined >= 0.95 &&
-            score(pair) &&
+            (matches || score(pair)) &&
             Array.from(covered.text).length <= 1200
           ) {
             covered.ids.push(next.id)
@@ -348,15 +375,10 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
             covered.after = next.text
             withAfter = covered
           }
-          covered = add(
-            'speech',
-            labelOf(row),
-            row.at,
-            pair,
-            [row.id, next.id],
-            combined,
-            before ? { beforeId: before.id, before: before.text } : {},
-          )
+          covered = add('speech', labelOf(row), row.at, pair, [row.id, next.id], combined, {
+            ...(matches ? { role: roleOf(row) } : {}),
+            ...(before ? { beforeId: before.id, before: before.text } : {}),
+          })
           return
         }
         if (covered && next) {
@@ -364,8 +386,20 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal) {
           withAfter = covered
         }
         if (covered && !next) collect(covered)
-        if (rank && !covered) {
-          const hit = add('speech', labelOf(row), row.at, row.text, [row.id], rank, {
+        // A neutral middle final may be the only one whose retained context
+        // contains both halves of the match. Both links already passed nearby.
+        const bridge =
+          matches &&
+          !covered &&
+          !rank &&
+          before &&
+          next &&
+          combined < 0.95 &&
+          matches(request + '\n' + next.text) &&
+          score(request, true) < 0.95
+        if ((rank || bridge) && !covered) {
+          const hit = add('speech', labelOf(row), row.at, row.text, [row.id], bridge ? 1 : rank, {
+            ...(matches ? { role: roleOf(row) } : {}),
             ...(before ? { beforeId: before.id, before: before.text } : {}),
             ...(next ? { after: next.text } : {}),
             ...(following ? { following } : {}),

@@ -4862,3 +4862,21 @@ it('reports a busy saved draft on the phone during a live session', async () => 
   await done(p)
   expect(env.transport.calls).toHaveLength(0)
 })
+
+it.each(['pause', 'double'])(
+  'preserves a pending history question across %s while paused but stops it on exit',
+  async (action) => {
+    const env = setup()
+    await startPhone(env)
+    await done(env.c.pause())
+    const lifetime = env.c.historySignal
+    env.transport.replies.push(JSON.stringify({ anchors: ['原稿'], expressions: [] }))
+    const job = env.c.askHistory('原稿の期限は？', [], new AbortController().signal, undefined, 'expand')
+    if (action === 'double') env.fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
+    else await done(env.c.pause())
+    expect((await done(job)).terms?.anchors).toEqual(['原稿'])
+    expect(lifetime.aborted).toBe(false)
+    env.fb.sys(OsEventTypeList.SYSTEM_EXIT_EVENT)
+    expect(lifetime.aborted).toBe(true)
+  },
+)

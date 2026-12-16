@@ -1,7 +1,7 @@
 import type { ConversationAI, LlmRecord, MicSource, SttRecord } from '../config'
 import type { CueRow, CueState, MinuteKind, Speaker } from '../db'
 import type { Passage } from '../history'
-import type { HistoryAnswer } from '../history-answer'
+import type { HistoryAnswer, HistoryStage } from '../history-answer'
 import type { Mode } from '../modes'
 import type { Severity } from '../status'
 
@@ -148,6 +148,7 @@ export interface AppController {
   readonly demo?: boolean
   /** Aborted on exit, including while the phone saves the mic choice before Start. */
   readonly startSignal?: AbortSignal
+  readonly historySignal?: AbortSignal
   getState(): ControllerState
   /** Called after every state change; returns unsubscribe. */
   subscribe(fn: () => void): () => void
@@ -177,7 +178,13 @@ export interface AppController {
   setMic(source: MicSource): Promise<void>
   retryMic(): Promise<void>
   generateRecap?: import('../recap-job').GenerateRecap
-  askHistory?(query: string, hits: Passage[], signal: AbortSignal, onReserved?: () => void): Promise<HistoryAnswer>
+  askHistory?(
+    query: string,
+    hits: Passage[],
+    signal: AbortSignal,
+    onReserved?: () => void,
+    stage?: HistoryStage,
+  ): Promise<HistoryAnswer>
   testLlm(record: LlmRecord): Promise<TestResult>
   testStt(record: SttRecord): Promise<TestResult>
   runSelfCheck(): Promise<void>

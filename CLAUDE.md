@@ -67,7 +67,7 @@ module.
 - `test/` vitest (happy-dom per file for UI), `test/helpers/` fakes. `test/dependencies.test.ts` checks
   direct dependency pins against resolved versions. `app.json` Even Hub manifest
   (network whitelist).
-- `src/history-answer.ts` evidence and single-attempt phone question, `test/history-answer.test.tsx` coverage.
+- `src/history-answer.ts` evidence and single-attempt phone question stages, `src/history-terms.ts` bounded search terms and local word matching, `test/history-answer.test.tsx` coverage.
 - `src/history.ts` local retained-source lookup, `src/ui/history.tsx` phone results, `test/history.test.tsx` coverage.
 - `src/ui/folders.tsx` manages local conversation folders and batch moves (§22), tested in `test/ui-session.test.tsx` and `test/db.test.ts`.
 - `test/ui-session-filter.test.tsx` exercises the real Ionic segment, folder select and batch checkboxes.
