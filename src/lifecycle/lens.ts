@@ -232,28 +232,26 @@ export class LensDriver {
 
   // ---- transcript ---------------------------------------------------------------------
 
-  private staleTranslation(startMs: number) {
+  private staleTranslation(startMs: number, text: string, language?: string) {
     const t = this.d.translation?.()
     if (!t?.active) return false
     const now = this.d.now()
-    const latest = Math.max(
-      this.captions.all().at(-1)?.startMs ?? -Infinity,
-      this.captions.partial?.startMs ?? -Infinity,
-    )
-    // A future caption after wall-clock rollback cannot establish display order.
-    return latest <= now && startMs < latest && t.engine.skipReason(startMs, now) !== null
+    if (!t.engine.skipReason(startMs, now) || !t.languageFor(language ? { text, language } : { text })) return false
+    // Late untranslated captions can arrive out of order. Ignore future times after clock rollback.
+    const newer = (s: { startMs: number }) => startMs < s.startMs && s.startMs <= now
+    return (this.captions.partial && newer(this.captions.partial)) || this.captions.all().some(newer)
   }
 
-  partial(text: string, speaker: Speaker, startMs: number): void {
-    if (text && this.staleTranslation(startMs)) return
+  partial(text: string, speaker: Speaker, startMs: number, language?: string): void {
+    if (text && this.staleTranslation(startMs, text, language)) return
     const now = this.d.now()
     this.captions.setPartial(text, speaker, startMs, now)
     if (text.trim() !== '') this.lastSpeechAt = now
     this.render()
   }
 
-  final(text: string, speaker: Speaker, startMs: number, endMs: number) {
-    if (this.staleTranslation(startMs)) {
+  final(text: string, speaker: Speaker, startMs: number, endMs: number, language?: string) {
+    if (this.staleTranslation(startMs, text, language)) {
       if (this.captions.partial && this.captions.partial.startMs <= startMs) this.partial('', speaker, startMs)
       return []
     }

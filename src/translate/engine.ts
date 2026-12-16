@@ -125,7 +125,7 @@ export class TranslationEngine {
 
   /** Keep the capture boundary after expiry, even if a newer final has already arrived. */
   skipReason(startMs: number, at: number): Rejection | 'changed' | 'uncertain' | null {
-    if (this.d.separateUnits && (!Number.isFinite(startMs) || startMs > at)) return 'uncertain'
+    if (this.d.separateUnits && (!Number.isFinite(startMs) || startMs > at || at < this.targetSince)) return 'uncertain'
     if (startMs < this.targetSince) return 'changed'
     if (this.stoppedByProvider) return this.stoppedByProvider
     if (at < this.retryAt || startMs < this.retryAt) return 'rateLimit'

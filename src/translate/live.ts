@@ -30,7 +30,10 @@ export class LiveTranslation {
   private readonly units = new UnitBuilder(true)
   readonly engine: TranslationEngine
   private timer: ReturnType<typeof setTimeout> | undefined
-  epoch = 0
+  private generation = 0
+  get epoch() {
+    return this.generation
+  }
   private boundary = ''
   private target: LlmRecord | undefined
   private pending: Segment[] = []
@@ -92,8 +95,14 @@ export class LiveTranslation {
     const target = llmForUse(s, 'translate')
     const changed = !sameTarget(target, this.target)
     if (key === this.boundary && (!key || !changed)) return
-    const note = changed ? PAIR_NOTE.changed : this.active ? PAIR_NOTE.sourceChanged : PAIR_NOTE.interrupted
-    this.epoch++
+    const note = !this.epoch
+      ? PAIR_NOTE.uncertain
+      : changed
+        ? PAIR_NOTE.changed
+        : this.active
+          ? PAIR_NOTE.sourceChanged
+          : PAIR_NOTE.interrupted
+    this.generation++
     this.boundary = key
     this.status = null
     if (key) {
@@ -116,15 +125,14 @@ export class LiveTranslation {
     if (this.active) this.emit(this.units.flush())
     this.resetPending()
   }
-  final(e: SttText, segments: readonly Segment[]) {
-    if (!this.active) return
+  languageFor(e: Pick<SttText, 'text' | 'language'>) {
     const s = this.settings()
     const stt = activeStt(s)
-    const lang = foreignLanguage(
-      e,
-      s.display.liveLanguage,
-      stt?.languageMode === 'pinned' ? stt.pinnedLanguage : undefined,
-    )
+    return foreignLanguage(e, s.display.liveLanguage, stt?.languageMode === 'pinned' ? stt.pinnedLanguage : undefined)
+  }
+  final(e: SttText, segments: readonly Segment[]) {
+    if (!this.active) return
+    const lang = this.languageFor(e)
     const at = this.now()
     if (e.translationEpoch !== undefined && e.translationEpoch !== this.epoch) {
       this.acceptEndAfter = Infinity
