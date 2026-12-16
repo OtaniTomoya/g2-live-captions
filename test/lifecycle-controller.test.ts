@@ -9745,6 +9745,8 @@ describe('§67 phone chat', () => {
     'checks completion and forbids redirects and retries for %s',
     async (why) => {
       const e = setup()
+      const s = e.settings()
+      e.setSettings({ ...s, llmUse: { ...s.llmUse, actions: { ...s.llmUse.actions, effort: 'low' } } })
       const send = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
         if (why === 'badRequest')
           return Response.json({ error: { message: 'unsupported reasoning_effort' } }, { status: 400 })
@@ -9758,9 +9760,40 @@ describe('§67 phone chat', () => {
         })
       })
       e.transport.complete = createLlmTransport(e.settings, { fetch: send }).complete
-      expect(await done(chat(e))).toHaveProperty(why === 'ok' ? 'turn' : 'message')
+      const reply = await done(chat(e))
+      expect(reply).toHaveProperty(why === 'ok' ? 'turn' : 'message')
+      if (why === 'badRequest') expect(reply).toMatchObject({ message: expect.stringContaining('考える量') })
       expect(send).toHaveBeenCalledTimes(1)
       expect(send.mock.calls[0]?.[1]?.redirect).toBe('error')
     },
   )
+
+  it('allows a new chat before a cancelled provider settles', async () => {
+    const e = setup()
+    let late = () => {}
+    e.transport.replies.push(
+      new Promise<string>((resolve) => {
+        late = () => resolve('古い回答')
+      }),
+      '新しい回答',
+    )
+    const job = new AbortController()
+    const first = e.c.askPhone({ settings: e.settings(), question: '前', previous: [] }, job.signal)
+    await settle()
+    job.abort()
+    expect(await first).toHaveProperty('message')
+    const next = chat(e, '次')
+    late()
+    expect(await done(next)).toMatchObject({ turn: { answer: { text: '新しい回答' } } })
+    expect(e.transport.calls[1]?.user).not.toContain('前')
+  })
+  it.each([0, 1])('selects whole exchanges up to 12000 units plus %i', async (extra) => {
+    const e = setup()
+    const previous = [
+      { question: '前', answer: { text: '文'.repeat(11995 + extra) } },
+      { question: '次', answer: { text: '例', code: 'ab' } },
+    ]
+    await done(e.c.askPhone({ settings: e.settings(), question: '続き', previous }, new AbortController().signal))
+    expect(JSON.parse(e.transport.calls[0]!.user).previousTurns).toHaveLength(2 - extra)
+  })
 })

@@ -33,6 +33,7 @@ export async function phoneChat(
     signal.throwIfAborted()
     if (!valid()) throw new Error()
   }
+  let rejected = false
   let message = '利用回数を記録できませんでした。'
   try {
     check()
@@ -70,6 +71,9 @@ export async function phoneChat(
           kind: 'action',
           use: 'actions',
           singleAttempt: 'history',
+          onHistoryEffortRejected: () => {
+            rejected = true
+          },
           maxTokens: settings.caps.actionMaxTokens,
           receipt,
           system:
@@ -90,6 +94,11 @@ export async function phoneChat(
     return { turn: { question, answer } }
   } catch (e) {
     if (lifetime.aborted || !valid()) return { message: '設定や画面の状態が変わったため中止しました。' }
+    if (rejected)
+      return {
+        message:
+          'このAIは「考える量」の指定に対応していません。再起動かデータの全削除まで同じ設定では指定を省きます。今回1回分を使いました。再度送信するとさらに1回分を使います。',
+      }
     return {
       message: signal.aborted
         ? LLM_FAILURE_MESSAGE.timeout

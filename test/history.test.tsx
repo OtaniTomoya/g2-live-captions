@@ -583,3 +583,38 @@ it.each(['new', 'tab', 'hide'])(
     if (why === 'new') expect(top().textContent).not.toContain('説明')
   },
 )
+
+it('keeps copy feedback with its own response at the display limit and resets on model change', async () => {
+  const { env, store } = await enter('ask')
+  const model = 'meta-llama/llama-4-maverick-17b-128e-instruct'
+  const change = (model: string) =>
+    store.update((s) => ({ ...s, llmProviders: s.llmProviders.map((r) => ({ ...r, model })) }))
+  await change(model)
+  const ask = vi
+    .fn<NonNullable<typeof env.controller.askPhone>>()
+    .mockResolvedValue({ turn: { question: '例', answer: { text: '説明', code: 'const n=1' } } })
+  env.controller.askPhone = ask
+  await click($('[data-testid=chat-open]'))
+  const send = async () => {
+    await input($('[data-testid=chat-input]'), '例')
+    await click($('[data-testid=chat-send]'))
+  }
+  expect(top().textContent).toContain(model)
+  for (let i = 0; i < 20; i++) await send()
+  expect(ask).toHaveBeenCalledTimes(20)
+  const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+  try {
+    await click($('[data-testid=copy-code]'))
+    expect(write).toHaveBeenCalledWith('const n=1')
+    expect($('[data-testid=copy-code]').parentElement?.textContent).toContain('コピーしました')
+    await send()
+    expect($('[data-testid=copy-code]').parentElement?.textContent).not.toContain('コピーしました')
+  } finally {
+    write.mockRestore()
+  }
+  await change('next-model')
+  await settle()
+  expect(top().textContent).toContain('next-model')
+  await send()
+  expect(ask.mock.calls.at(-1)?.[0].previous).toEqual([])
+})

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useState } from 'preact/hooks'
-import { containsCredential, llmForUse, originOf, validateLlmRecord } from '../config'
+import { containsCredential, llmForUse, originOf, unsafeModelLabel, validateLlmRecord } from '../config'
 import { contextFor, type Turn } from '../phone-chat'
 import { CodeAnswer } from './code-answer'
 import { evValue, Hint, Page } from './common'
@@ -11,7 +11,7 @@ export function PhoneChat() {
   const op = useOperation()
   const { controller, store } = op.env
   const [draft, set] = useState('')
-  const [turns, update] = useState<Turn[]>([])
+  const [turns, update] = useState<(Turn & { id: string })[]>([])
   const [owner, bind] = useState(settings)
   const provider = llmForUse(settings, 'actions')
   const target = provider ? originOf(provider.endpoint.baseUrl) + '　' + provider.model : ''
@@ -21,7 +21,7 @@ export function PhoneChat() {
       ? 'AI設定を保存中です。'
       : !settings.display.showSupport
         ? '会話サポートをオンにしてください。'
-        : !provider || validateLlmRecord(provider).length || containsCredential(target, settings)
+        : !provider || validateLlmRecord(provider).length || unsafeModelLabel(target, settings)
           ? 'クイック操作のAIを設定してください。'
           : ''
   const reset = () => {
@@ -50,7 +50,7 @@ export function PhoneChat() {
       const result = await controller.askPhone({ settings, question, previous: turns }, signal)
       if (!active() || store.get().settings !== owner) return
       if ('message' in result) return op.report(result.message)
-      update([...turns, result.turn].slice(-20))
+      update([...turns, { ...result.turn, id: crypto.randomUUID() }].slice(-20))
       set('')
     })
   return (
@@ -99,8 +99,8 @@ export function PhoneChat() {
           turns
             .slice()
             .reverse()
-            .map(({ question, answer }, index) => (
-              <ion-item key={String(turns.length - index) + question + answer.code}>
+            .map(({ id, question, answer }) => (
+              <ion-item key={id}>
                 <ion-label class="ion-text-wrap" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
                   <h2>{question}</h2>
                   <div>{answer.text}</div>
