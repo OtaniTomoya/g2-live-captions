@@ -2,6 +2,7 @@ import type { QualifiedTag } from 'sax'
 import { z } from 'zod'
 import { fileLimit, hasVisibleText, textProblem } from './file-text'
 import { invalid, parseOffice, withOffice } from './office'
+import { point } from './sheet-range'
 
 const ns = new Set([
   'http://schemas.openxmlformats.org/spreadsheetml/2006/main',
@@ -30,14 +31,6 @@ function nextAddress(col: number, row: number) {
     col = Math.floor(col / 26)
   }
   return letters + row
-}
-function point(ref: string) {
-  const match = /^([A-Z]{1,3})([1-9]\d{0,6})$/.exec(ref)
-  if (!match?.[1] || !match[2]) invalid()
-  let col = 0
-  for (const c of match[1]) col = col * 26 + c.charCodeAt(0) - 64
-  if (col > 16384) invalid()
-  return { col, row: index(match[2]) }
 }
 const iso = z.union([z.iso.date(), z.iso.datetime({ local: true, offset: true }), z.iso.time()])
 function decoded(text: string) {

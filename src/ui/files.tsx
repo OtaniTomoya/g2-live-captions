@@ -19,6 +19,7 @@ import { useEnv } from './env'
 import { FolderFilter, FolderTools, MoveFiles } from './file-folders'
 import { fmtDateTime } from './format'
 import { useRecords } from './people'
+import { SheetSum } from './sheet-sum'
 import { useWrite } from './tasks'
 
 export function FilesPage() {
@@ -351,6 +352,7 @@ function FilePage({ id, generation }: { id: string; generation: string }) {
               <MoveFiles folders={value.folders} rows={[value.file]} signal={signal} generation={generation} />
             </ion-item>
           )}
+          <SheetSum body={value.body} title={value.file.title} excel={value.kind === 'xlsx'} signal={signal} />
           <Preview body={value.body} saved={{ page, move }} />
           <ion-item
             button={true}

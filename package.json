@@ -22,6 +22,7 @@
     "@ionic/core": "9.1.0",
     "@soniox/client": "2.7.1",
     "@zip.js/zip.js": "2.27.0",
+    "csv-parse": "7.0.3",
     "dexie": "4.4.7",
     "docx": "9.16.2",
     "image-size": "2.3.0",
