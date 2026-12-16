@@ -47,6 +47,10 @@ function SourceHold({ id }: { id: string }) {
 }
 
 export const searchKey = (text: string) => text.normalize('NFKC').trim().toLowerCase()
+export function mergedTitle(s: SessionRow, fallback: string) {
+  const suggestion = automaticTitle(s)
+  return s.title ?? (suggestion ? 'AI案　' + suggestion : fallback)
+}
 export function mergeGroups(rows: readonly SessionRow[]) {
   const groups = new Map<string, SessionRow[]>()
   for (const row of rows)
@@ -118,14 +122,18 @@ export function MergedPage({ id, open }: { id: string; open: (id: string) => voi
       setData(undefined)
       if (!active()) return
       const error = () => {
-        if (v === version.current) setData('error')
+        if (v !== version.current) return
+        version.current++
+        stop?.()
+        setData('error')
       }
       void reconcile(store.db)
         .then(() => {
           if (v !== version.current || !active()) return
-          const sub = liveQuery(() => snapshot(store.db, id)).subscribe({
+          const sub = liveQuery(() => snapshot(store.db, id).catch(() => 'failed' as const)).subscribe({
             next: (value) => {
               if (v !== version.current) return
+              if (value === 'failed') return error()
               setHeld(value?.rows.map((row) => row.id) ?? [])
               setData(value)
               void store.refreshSessions()
@@ -245,7 +253,7 @@ export function MergedPage({ id, open }: { id: string; open: (id: string) => voi
             {view.rows.map((s, i) => (
               <ion-item key={s.id} button={true} detail={true} disabled={busy || exporting} onClick={() => open(s.id)}>
                 <ion-label class="ion-text-wrap" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-                  {s.title ?? automaticTitle(s) ?? '無題'}
+                  {mergedTitle(s, '無題')}
                   <br />
                   {view.headers[i]}
                 </ion-label>

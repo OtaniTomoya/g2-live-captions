@@ -40,7 +40,7 @@ import {
 import { HistoryPage } from './history'
 import { ImportPage } from './import-session'
 import { MinuteList } from './live'
-import { MergedPage, mergeGroups, searchKey } from './merged'
+import { MergedPage, mergedTitle, mergeGroups, searchKey } from './merged'
 import { NotesPage } from './notes'
 import { CueBookmark, cueLabel, PeoplePage, SpeechMarks } from './people'
 import { SessionPlace } from './place'
@@ -346,7 +346,7 @@ function SessionLibrary({
                   {rows.length}件　
                   {rows
                     .slice(0, 2)
-                    .map((s) => s.title ?? automaticTitle(s) ?? s.modeName)
+                    .map((s) => mergedTitle(s, s.modeName))
                     .join('・')}
                   {rows.length > 2 ? '…' : ''}
                 </h2>
