@@ -11153,3 +11153,118 @@ describe('§100 idle notices', () => {
     expect(a.transport.calls).toHaveLength(0)
   })
 })
+
+it('§105 reserves the reader until the script closes without touching the mic or providers', async () => {
+  const { c, db, fb, stts, transport } = setup()
+  await db.script.put({ id: 'latest', revision: 'r', body: '開会の言葉' })
+  await advance(50)
+  await advance(50)
+  expect(c.openScript('r')).toBe(true)
+  expect(c.openScript('r')).toBe(false)
+  expect(c.openReader('s')).toBe(false)
+  expect(c.translationRefusal()).toContain('閲覧')
+  await expect(c.runSelfCheck()).rejects.toThrow('閲覧')
+  await expect(c.startSession({ modeId: 'conversation', mic: 'phone' })).rejects.toThrow('閲覧')
+  c.suspendProcessing()
+  expect(c.getState().reading).toBe(false)
+  await advance(100)
+  expect(fb.lensText()).not.toContain('開会の言葉')
+  expect(stts).toHaveLength(0)
+  expect(fb.audio).toEqual([])
+  expect(transport.calls).toEqual([])
+})
+
+it('§105 keeps position across hidden pause, recovers and respects both exit switches', async () => {
+  const worker = await import('../src/worker-job')
+  const job = vi.spyOn(worker, 'workerJob').mockResolvedValue(['開会', '閉会'])
+  try {
+    const { c, db, fb, setSettings, settings } = setup()
+    await db.script.put({ id: 'latest', revision: 'r', body: '開会と閉会' })
+    const tick = async () => {
+      await advance(100)
+      await advance(100)
+      await advance(100)
+    }
+    const main = () => fb.texts.filter((t) => t.id === CONTAINER_ID.main).at(-1)?.content
+    const send = async (event: OsEventTypeList) => {
+      fb.gesture(event)
+      await tick()
+    }
+    await tick()
+    expect(c.openScript('r')).toBe(true)
+    await tick()
+    expect(job).toHaveBeenCalledWith(expect.any(Function), '開会と閉会', expect.anything())
+    expect(fb.lensText()).toContain('開会')
+    await send(OsEventTypeList.SCROLL_BOTTOM_EVENT)
+    expect(main()).toBe('閉会')
+    await send(OsEventTypeList.CLICK_EVENT)
+    expect(fb.lensText()).toContain('停止中')
+    setSettings({ ...settings(), scriptHidePaused: true, scriptDoubleExit: false })
+    await tick()
+    await c.recover()
+    await tick()
+    expect(main()).toBe('停止中')
+    await send(OsEventTypeList.SCROLL_TOP_EVENT)
+    await send(OsEventTypeList.DOUBLE_CLICK_EVENT)
+    expect(c.getState().presenting).toBe(true)
+    await send(OsEventTypeList.CLICK_EVENT)
+    expect(main()).toBe('閉会')
+    await send(OsEventTypeList.LONG_PRESS_EVENT)
+    expect(c.getState().presenting).toBe(false)
+    setSettings({ ...settings(), scriptDoubleExit: true })
+    expect(c.openScript('r')).toBe(true)
+    await tick()
+    await send(OsEventTypeList.DOUBLE_CLICK_EVENT)
+    expect(c.getState().presenting).toBe(false)
+  } finally {
+    job.mockRestore()
+  }
+})
+
+it.each(['stale', 'replace', 'delete', 'credential', 'timeout', 'db'] as const)(
+  '§105 drops invalidated pages (%s)',
+  async (kind) => {
+    const worker = await import('../src/worker-job')
+    let finish!: (v: string[]) => void
+    const job = vi.spyOn(worker, 'workerJob').mockReturnValue(
+      new Promise<string[]>((r) => {
+        finish = r
+      }),
+    )
+    try {
+      const { c, db, fb, settings } = setup()
+      const body = kind === 'credential' ? settings().sttProviders[0]!.endpoint.apiKey : '秘密の原稿'
+      await db.script.put({ id: 'latest', revision: 'r', body })
+      const tick = async () => {
+        await advance(100)
+        await advance(100)
+        await advance(100)
+      }
+      await tick()
+      if (kind === 'db') vi.spyOn(db.script, 'get').mockRejectedValueOnce(new DOMException('private', 'AbortError'))
+      if (kind === 'timeout') job.mockResolvedValueOnce('timeout')
+      expect(c.openScript(kind === 'stale' ? 'old' : 'r')).toBe(true)
+      await tick()
+      if (kind === 'replace' || kind === 'delete') {
+        expect(job).toHaveBeenCalledOnce()
+        if (kind === 'delete') await db.script.delete('latest')
+        else await db.script.put({ id: 'latest', revision: 'r2', body: '次の台本' })
+        await tick()
+        expect(job.mock.calls[0]![2].aborted).toBe(true)
+      } else if (kind !== 'timeout') expect(job).not.toHaveBeenCalled()
+      finish([body])
+      await tick()
+      expect(fb.lensText()).not.toContain(body)
+      if (kind === 'timeout' || kind === 'db' || kind === 'credential') {
+        expect(fb.lensText()).toContain('台本を表示できません')
+        if (kind === 'db') await advance(4000)
+        else if (kind === 'credential') await db.script.delete('latest')
+        else await db.script.put({ id: 'latest', revision: 'r2', body: '代わりの台本' })
+        await tick()
+        expect(c.getState().reading).toBe(false)
+      } else expect(c.getState().reading).toBe(false)
+    } finally {
+      job.mockRestore()
+    }
+  },
+)

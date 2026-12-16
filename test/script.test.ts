@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { AppDB, deleteAllData } from '../src/db'
 import { readScript, scriptSections, scriptSnapshot, writeScript } from '../src/script'
 import { TaskExpired } from '../src/tasks'
@@ -73,4 +73,30 @@ it('restricts the picker even when the OS ignores accept and preserves UTF-8', a
 it('does not misread a Setext heading starting with a hashtag as ATX', () => {
   const body = '#タグ\n===\n本文\n\n####### 長い\n---\n\n# 章\n本文\n######\t続き'
   expect(scriptSections(body).map((h) => h.offset)).toEqual([body.indexOf('# 章'), body.indexOf('######\t')])
+})
+
+it('§105 paginates a full script in the worker, suppressing links with readable text on both sides', async () => {
+  const postMessage = vi.fn()
+  vi.stubGlobal('self', { postMessage })
+  try {
+    await import('../src/script-worker')
+    const data =
+      '冒頭 example.com𠮷続きは明日です。 Node.js/Deno https://example.invalid/資料?ref=internal 次へ example.invalid/test/資料 ' +
+      '字'.repeat(59900)
+    self.onmessage!(new MessageEvent('message', { data }))
+    const pages = postMessage.mock.calls[0]![0] as string[]
+    const { fits } = await import('../src/glasses/text')
+    const { PAGE_LINES, pagedLayout, roleInnerWidth } = await import('../src/glasses/layout')
+    const width = roleInnerWidth(pagedLayout('reader'), 'main')
+    expect(pages.join('').replace(/\s/g, '')).toBe(
+      '冒頭example.com?続きは明日です。Node.js/Deno次へ' + '字'.repeat(59900),
+    )
+    expect(
+      pages.every(
+        (p) => p.length <= 900 && p.split('\n').length <= PAGE_LINES && p.split('\n').every((l) => fits(l, width)),
+      ),
+    ).toBe(true)
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })

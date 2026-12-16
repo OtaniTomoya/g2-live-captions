@@ -17,7 +17,7 @@ export function fits(line: string, width: number): boolean {
   return measureTextWrap(line, width).lineCount === 1
 }
 
-const ZERO_WIDTH_DROP = /[\u200B-\u200D\u2060\uFEFF]|[\uFE00-\uFE0F]/gu
+export const ZERO_WIDTH_DROP = /[\u200B-\u200D\u2060\uFEFF]|[\uFE00-\uFE0F]/gu
 // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what we strip
 const CONTROL = /[\u0000-\u0008\u000B-\u001F\u007F]/gu
 

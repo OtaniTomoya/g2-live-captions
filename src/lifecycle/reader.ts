@@ -1,11 +1,15 @@
+import { readerPages, readerText } from '../glasses/reader-text'
+
+export { readerPages, readerText }
+
 import { liveQuery } from 'dexie'
 import type { Settings } from '../config'
 import { type AppDB, listSessions, participantLabel, type SessionRow, sessionDetail } from '../db'
 import type { Frame } from '../glasses/frame'
 import type { Gesture } from '../glasses/input'
-import { PAGE_LINES, pagedLayout, roleInnerWidth } from '../glasses/layout'
+import { pagedLayout, roleInnerWidth } from '../glasses/layout'
 import { READER as R } from '../glasses/strings'
-import { fitLine, pageMarker, readerBody, unsafeTranscript, wrapLines } from '../glasses/text'
+import { fitLine, pageMarker, unsafeTranscript } from '../glasses/text'
 import { sameAction } from '../recap-store'
 import { statusText } from '../tasks'
 import { earlierMinute, fmtDateTime, gapText, MINUTE_UNANSWERED, recapLabels, SPEAKER_LABEL } from '../ui/format'
@@ -13,26 +17,9 @@ import { earlierMinute, fmtDateTime, gapText, MINUTE_UNANSWERED, recapLabels, SP
 type Detail = NonNullable<Awaited<ReturnType<typeof sessionDetail>>>
 const layout = pagedLayout('reader')
 const width = roleInnerWidth(layout, 'main')
-export function readerText(s: string) {
-  return readerBody(s) || R.omitted
-}
 function line(s: string) {
   return fitLine(readerText(s).replace(/\s+/g, ' '), width)
 }
-export function readerPages(s: string) {
-  const pages: string[] = []
-  let current: string[] = []
-  for (const row of wrapLines(readerText(s).replace(/\n\s*\n/g, '\n'), width)) {
-    if (current.length === PAGE_LINES || [...current, row].join('\n').length > 900) {
-      pages.push(current.join('\n'))
-      current = []
-    }
-    current.push(row)
-  }
-  pages.push(current.join('\n'))
-  return pages
-}
-
 export function readerItems(d: Detail, part: number): string[] {
   const { session: s, recap, minutes, cues, segments } = d
   const points = recap?.points ?? []

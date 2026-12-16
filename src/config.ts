@@ -365,6 +365,8 @@ export const DEFAULT_SETTINGS = {
   /** First-session hint card on the lens was dismissed (SPEC §5.1, I-037). */
   lensHintSeen: false,
   lensOff: false,
+  scriptHidePaused: false,
+  scriptDoubleExit: true,
   privateMode: false,
   debugLog: false,
 }
@@ -454,6 +456,8 @@ export const SettingsSchema = z.object({
   lensHintSeen: z.boolean().catch(false),
   summaryGeneration: z.string().refine(validResetId).optional().catch(undefined),
   lensOff: z.boolean().default(false).catch(true),
+  scriptHidePaused: z.boolean().catch(false),
+  scriptDoubleExit: z.boolean().catch(true),
   privateMode: z.boolean().default(false).catch(true),
   debugLog: z.boolean().catch(false),
 })
