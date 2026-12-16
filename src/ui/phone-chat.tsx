@@ -7,11 +7,13 @@ import { ChatHistory } from './chat-history'
 import { AttachedSession, SessionPicker } from './chat-session'
 import { CodeAnswer } from './code-answer'
 import { evChecked, evValue, Hint, Page } from './common'
+import { ChatVoice } from './dictation'
 import { useData } from './env'
 import { useOperation } from './recap'
 
 export function PhoneChat() {
   const { settings, pendingAI } = useData()
+  const [listening, listen] = useState(false)
   const op = useOperation()
   const { controller, store } = op.env
   const [attachment, attach] = useState<SessionRow | 'pick'>()
@@ -30,7 +32,9 @@ export function PhoneChat() {
         : !provider || validateLlmRecord(provider).length || unsafeModelLabel(target, settings)
           ? 'クイック操作のAIを設定してください。'
           : ''
+  const [generation, renew] = useState(0)
   const reset = () => {
+    renew((n) => n + 1)
     op.stop()
     attach(undefined)
     keep(false)
@@ -57,8 +61,9 @@ export function PhoneChat() {
       : containsCredential(question, settings)
         ? 'キーを含む可能性があるため送信できません。'
         : ''
-  const disabled = !!(op.busy || issue || invalid || !question || owner !== settings)
+  const disabled = !!(listening || op.busy || issue || invalid || !question || owner !== settings)
   const send = (e: Event) =>
+    !disabled &&
     op.run(e, async (signal, active) => {
       if (disabled || !controller.askPhone || store.get().settings !== owner) return
       const result = await controller.askPhone(
@@ -164,6 +169,7 @@ export function PhoneChat() {
         </ion-item>
       </ion-list>
       {invalid && <Hint>{invalid}</Hint>}
+      <ChatVoice key={generation} listening={listen} disabled={op.busy} useText={set} />
       <ion-button expand="block" data-testid="chat-send" disabled={disabled} onClick={send}>
         {op.busy ? '回答を待っています' : '送信'}
       </ion-button>

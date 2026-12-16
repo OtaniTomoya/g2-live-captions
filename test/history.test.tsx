@@ -916,3 +916,72 @@ it.each(['list', 'pick', 'open'])('§70 stops attachments when retention fails a
   expect(db.retentionHolds.size).toBe(0)
   expect(env.controller.makeDraft).not.toHaveBeenCalled()
 })
+
+it.each(['general', 'attached'])(
+  '§71 reviews %s speech before replacing the typed draft and sending',
+  async (scope) => {
+    const { env, db } = await enter('ask')
+    const general = vi.fn().mockResolvedValue({ turn: { question: '音声の質問', answer: { text: '回答' } } })
+    const attached = vi.fn().mockResolvedValue({ busy: false, spent: 0, total: 0, message: '該当なし' })
+    env.controller.askPhone = general
+    env.controller.makeDraft = attached
+    let finish!: () => void
+    const result = new Promise<{ text: string }>((resolve) => {
+      finish = () => resolve({ text: '音声の質問' })
+    })
+    const voice = vi.fn(() => ({ finish, cancel: vi.fn(), result }))
+    env.controller.dictatePhone = voice
+    await click($('[data-testid=chat-open]'))
+    if (scope === 'attached') {
+      await click($('[data-testid=chat-attach]'))
+      await vi.waitFor(() => expect(top().querySelector('[data-chat-session=A]')).toBeTruthy())
+      await click($('[data-chat-session=A]'))
+    }
+    await vi.waitFor(() => expect(top().querySelector('[data-testid=begin-voice]')).toBeTruthy())
+    const editor = () => $('[data-testid=chat-input]')
+    const send = () => $('[data-testid=chat-send]')
+    expect(top().textContent).toContain('スマホのマイク')
+    await input(editor(), '手入力の下書き')
+    await click($('[data-testid=begin-voice]'))
+    expect(voice).toHaveBeenCalledOnce()
+    expect(send().hasAttribute('disabled')).toBe(true)
+    await click(send())
+    finish()
+    await settle()
+    expect((editor() as HTMLTextAreaElement).value).toBe('手入力の下書き')
+    expect(top().textContent).toContain('音声の質問')
+    expect($('[data-testid=voice-question]').style.overflowWrap).toBe('anywhere')
+    await click($('[data-testid=use-voice]'))
+    expect((editor() as HTMLTextAreaElement).value).toBe('音声の質問')
+    expect(general).not.toHaveBeenCalled()
+    expect(attached).not.toHaveBeenCalled()
+    expect(await db.chats.count()).toBe(0)
+    await click(send())
+    if (scope === 'general') expect(general.mock.calls[0]?.[0].question).toBe('音声の質問')
+    else expect(attached.mock.calls[0]?.[0].chat.question).toBe('音声の質問')
+  },
+)
+
+it.each(['new', 'tab', 'hide'])('§71 ignores a late voice preview after %s', async (why) => {
+  const { env } = await enter('ask')
+  const cancel = vi.fn()
+  let finish!: () => void
+  const result = new Promise<{ text: string }>((resolve) => {
+    finish = () => resolve({ text: '古い認識結果' })
+  })
+  env.controller.dictatePhone = () => ({ finish, cancel, result })
+  env.controller.askPhone = vi.fn()
+  await click($('[data-testid=chat-open]'))
+  await click($('[data-testid=begin-voice]'))
+  if (why === 'new') await click($('[data-testid=chat-new]'))
+  else if (why === 'tab') env.nav.selectTab('home')
+  else window.dispatchEvent(new Event('pagehide'))
+  await settle()
+  expect(cancel).toHaveBeenCalledOnce()
+  finish()
+  env.nav.selectTab('ask')
+  await settle()
+  expect(top().textContent).not.toContain('古い認識結果')
+  expect(top().querySelector('[data-testid=use-voice]')).toBeNull()
+  expect(env.controller.askPhone).not.toHaveBeenCalled()
+})

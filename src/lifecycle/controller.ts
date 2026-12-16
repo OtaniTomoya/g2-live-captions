@@ -346,6 +346,7 @@ export class LifecycleController implements AppController {
   /** Active STT record unusable mid-run: STT and mic are down until settings are fixed. */
   private sttBlocked = false
   private readonly web = new WebSpeech()
+  private phoneDictation: Pick<Dictation, 'cancel' | 'push'> | undefined
   private dictation: Dictation | undefined
   private readonly speech = new SttSession((event) => this.onStt(event))
   private sttRecordKey = ''
@@ -400,6 +401,7 @@ export class LifecycleController implements AppController {
       if (change === 'replaced' || this.disposed) return
       this.away = change === 'released'
       if (this.away) {
+        this.phoneDictation?.cancel()
         this.closeAsk()
         this.hub.leave()
       } else if (this.d.getSettings().hub.style !== 'modes') this.lens.render()
@@ -491,6 +493,7 @@ export class LifecycleController implements AppController {
         onFrame: (f) => {
           const prev = this.lastFrameAt
           this.lastFrameAt = f.at
+          if (this.phoneDictation) return this.phoneDictation.push(f)
           if (this.dictation) {
             this.dictation.push(f)
             return
@@ -647,7 +650,7 @@ export class LifecycleController implements AppController {
    * Take the exclusive データ削除 hold synchronously (SPEC §11).
    * Block all starts and provider tests until the idempotent release.
    */
-  holdStarts(reason?: 'privacy' | 'handoff'): (() => void) | null {
+  holdStarts(reason?: 'privacy' | 'handoff' | 'dictation'): (() => void) | null {
     if (
       this.askTile ||
       this.startHolds ||
@@ -665,10 +668,16 @@ export class LifecycleController implements AppController {
       return null
     if (!reason) this.closeReader()
     this.holdReason =
-      reason === 'privacy' ? REFUSAL.privacySaving : reason === 'handoff' ? REFUSAL.handoff : REFUSAL.deleting
+      reason === 'dictation'
+        ? REFUSAL.dictation
+        : reason === 'privacy'
+          ? REFUSAL.privacySaving
+          : reason === 'handoff'
+            ? REFUSAL.handoff
+            : REFUSAL.deleting
     this.startHolds++
     if (this.hub.active) this.lens.render()
-    if (reason !== 'handoff') this.processing?.job.abort()
+    if (reason !== 'handoff' && reason !== 'dictation') this.processing?.job.abort()
     let held = true
     return () => {
       if (!held) return
@@ -874,9 +883,11 @@ export class LifecycleController implements AppController {
     const privacy = this.d.getSettings().privateMode && !saving && (!status || status.text === STATUS_TEXT.listening)
     this.lens.setStatus(
       (!status || status.text === STATUS_TEXT.listening
-        ? this.dictation
-          ? STATUS_TEXT.dictating
-          : this.draftNotice?.text
+        ? this.phoneDictation
+          ? REFUSAL.dictation
+          : this.dictation
+            ? STATUS_TEXT.dictating
+            : this.draftNotice?.text
         : undefined) ??
         (this.run?.followup?.busy && this.run.phase === 'live' && (!status || status.text === STATUS_TEXT.listening)
           ? status
@@ -1113,6 +1124,7 @@ export class LifecycleController implements AppController {
   private queue = Promise.resolve()
 
   suspendProcessing(reason: 'page' | 'host' | 'request' = 'host') {
+    this.phoneDictation?.cancel()
     this.closeAsk()
     this.dictation?.cancel()
     this.questionJob?.abort()
@@ -1815,6 +1827,7 @@ export class LifecycleController implements AppController {
   // ---- mic ----------------------------------------------------------------------------
 
   private onMicState(s: MicState): void {
+    if (s.kind === 'noAudio' || s.kind === 'error') this.phoneDictation?.cancel('スマホのマイクを確認してください。')
     if (s.kind === 'noAudio') this.askTile?.micFailed()
     if (s.kind !== 'on') this.dictation?.cancel()
     if (s.kind === 'on') this.onFirstMic?.()
@@ -2051,7 +2064,71 @@ export class LifecycleController implements AppController {
     }
   }
 
-  dictate(id: string) {
+  dictatePhone() {
+    const settings = this.d.getSettings()
+    const record = activeStt(settings)
+    if (
+      this.translationRefusal() ||
+      this.pendingSelections ||
+      this.speech.stopping ||
+      this.audio.current.kind !== 'off' ||
+      this.disposed ||
+      this.away ||
+      this.hubBackground ||
+      this.hubSuspended ||
+      this.processingLifetime.signal.aborted ||
+      globalThis.document?.hidden ||
+      this.d.savingAI?.() ||
+      !settings.display.showSupport ||
+      !record ||
+      validateSttRecord(record).length
+    )
+      return
+    const release = this.holdStarts('dictation')
+    if (!release) return
+    let closing: Promise<void> | undefined
+    const job = new Dictation(settings, () => {
+      closing = this.speech.stop(this.audio).finally(() => {
+        this.phoneDictation = undefined
+        this.tapGuard = { until: performance.now() + 700, source: 'wake' }
+        release()
+        this.changed()
+      })
+    })
+    let cancelled = false
+    const cancel = (error?: string) => {
+      cancelled = true
+      job.cancel(error)
+    }
+    this.phoneDictation = { cancel, push: (frame) => job.push(frame) }
+    void this.audio
+      .start('phone')
+      .then((open) => {
+        if (closing) return
+        if (!open || settings !== this.d.getSettings() || globalThis.document?.hidden)
+          return job.cancel('スマホのマイクを確認してください。')
+        job.start((emit) => this.sttFactory(record, emit))
+      })
+      .catch(() => job.cancel('スマホのマイクを確認してください。'))
+    this.changed()
+    return {
+      cancel,
+      finish: () => job.finish(),
+      result: job.result.then(async (value) => {
+        try {
+          await closing
+        } catch {
+          return { error: REFUSAL.micClose }
+        }
+        if (this.idleCloseError) return { error: REFUSAL.micClose }
+        if (cancelled && 'text' in value) return { error: '音声入力を中止しました。' }
+        return value
+      }),
+    }
+  }
+
+  dictate(id: string, mic?: MicSource) {
+    if (mic && (this.run?.mic !== mic || this.d.savingAI?.() || this.d.savingMic?.())) return
     const run = this.run
     const settings = this.d.getSettings()
     const record = activeStt(settings)
@@ -2381,6 +2458,7 @@ export class LifecycleController implements AppController {
       this.lens.setModes(this.startList(modes), s.activeModeId, followActive)
     }
     if (s === this.lastSettings) return this.changed()
+    this.phoneDictation?.cancel()
     this.closeAsk()
     this.dictation?.cancel()
     this.modeGeneration?.abort()
@@ -2480,6 +2558,7 @@ export class LifecycleController implements AppController {
         await this.stopSelfCheck()
         await this.suspend()
       } else if (input.event === 'foregroundExit') {
+        this.phoneDictation?.cancel()
         this.closeAsk()
         this.hubBackground = true
         this.dictation?.cancel()

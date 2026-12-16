@@ -1,17 +1,52 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { activeStt, originOf } from '../config'
 import type { DictationHandle } from '../dictation'
+import { isCaptionsOnly } from '../modes'
 import { Hint, WarnCard } from './common'
-import { useData, useEnv } from './env'
+import { useController, useData, useEnv } from './env'
 import { inTransition } from './nav'
 
+export function ChatVoice({
+  disabled,
+  useText,
+  listening,
+}: {
+  disabled: boolean
+  useText: (text: string) => void
+  listening: (busy: boolean) => void
+}) {
+  const { live } = useController()
+  const { settings, pendingAI } = useData()
+  const mic = live?.mic ?? 'phone'
+  return (
+    <VoiceInput
+      key={JSON.stringify([live?.id, mic])}
+      id={live?.id}
+      mic={mic}
+      field="question"
+      useText={useText}
+      listening={listening}
+      disabled={
+        disabled ||
+        !!pendingAI ||
+        !settings.display.showSupport ||
+        !!(live && (live.phase !== 'live' || !live.ai.showSupport || isCaptionsOnly(live.mode)))
+      }
+    />
+  )
+}
+
 export function VoiceInput({
+  mic,
+  listening,
   id,
   field,
   disabled,
   useText,
 }: {
-  id: string
+  mic?: 'glasses' | 'phone'
+  listening?: (busy: boolean) => void
+  id?: string | undefined
   field: 'question' | 'guidance'
   disabled?: boolean
   useText: (text: string) => void
@@ -21,7 +56,11 @@ export function VoiceInput({
   const host = originOf(activeStt(settings)?.endpoint.baseUrl ?? '')
   const pending = useRef<DictationHandle | undefined>(undefined)
   const root = useRef<HTMLElement>(null)
-  const [busy, lock] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const lock = (value: boolean) => {
+    setBusy(value)
+    listening?.(value)
+  }
   const [draft, set] = useState('')
   const [error, report] = useState('')
   const ready = () =>
@@ -61,7 +100,13 @@ export function VoiceInput({
     if (pending.current || disabled || !ready()) return
     report('')
     set('')
-    const job = env.controller.dictate?.(id)
+    if (env.store.get().settings !== settings) return
+    const job =
+      id === undefined
+        ? env.controller.dictatePhone?.()
+        : mic
+          ? env.controller.dictate?.(id, mic)
+          : env.controller.dictate?.(id)
     if (!job) return report('音声入力を開始できません。ほかの音声入力を終了し、録音と認識の状態を確認してください。')
     pending.current = job
     lock(true)
@@ -74,9 +119,11 @@ export function VoiceInput({
     else report(result.error)
   }
   return (
-    <section ref={root} data-testid={'voice-' + field}>
+    <section style={{ overflowWrap: 'anywhere' }} ref={root} data-testid={'voice-' + field}>
       <Hint>
-        音声入力中は会話の記録と字幕が途切れます。現在のマイクで周囲の声も拾います。音声認識先（{host || '未設定'}
+        {id !== undefined && '音声入力中は会話の記録と字幕が途切れます。'}
+        {mic === 'phone' ? 'スマホ' : mic === 'glasses' ? 'グラス' : '現在'}のマイクで周囲の声も拾います。音声認識先（
+        {host || '未設定'}
         ）に別途接続するため、追加料金がかかる場合があります。
       </Hint>
       {busy ? (

@@ -193,7 +193,8 @@ export interface AppController {
   /** 'paused' = 10 min. */
   editSpeakers?(id: string, edit: import('../live-speakers').LabelEdit, active: () => boolean): Promise<boolean>
   controlLive?(id: string, command: LiveControl): Promise<boolean>
-  dictate?(id: string): import('../dictation').DictationHandle | undefined
+  dictatePhone?(): import('../dictation').DictationHandle | undefined
+  dictate?(id: string, mic?: MicSource): import('../dictation').DictationHandle | undefined
   setGuidance?(id: string, text: string): boolean
   setCueState(state: UiCueState): void
   runQuickAction(actionId: string): void
