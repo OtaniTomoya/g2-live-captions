@@ -2837,6 +2837,35 @@ describe('session export (SPEC §11, Q14)', () => {
     await vi.waitFor(() => expect($('[data-session=s1]')).toBeTruthy())
     expect((await h.db.sessions.toArray()).every((s) => !s.mergeId)).toBe(true)
   })
+  it('§92 holds mounted sources across tabs and stops listening when copy hangs', async () => {
+    const h = await selectedPair()
+    await click($('[data-testid=merge-join]'))
+    await vi.waitFor(() => expect($('[data-merge]')).toBeTruthy())
+    await click($('[data-merge]'))
+    await vi.waitFor(() => expect($('[data-testid=merge-copy]')).toBeTruthy())
+    h.env.nav.selectTab('home')
+    await settle()
+    expect([...h.db.retentionHolds.values()].sort()).toEqual(['s1', 's2'])
+    h.env.nav.selectTab('sessions')
+    await vi.waitFor(() => expect($('[data-testid=merge-copy]')).toBeTruthy())
+    const { wait, release } = pause()
+    const writeText = vi.fn(() => wait)
+    setNav('clipboard', { writeText })
+    const add = vi.spyOn(window, 'addEventListener')
+    const remove = vi.spyOn(window, 'removeEventListener')
+    try {
+      await click($('[data-testid=merge-copy]'))
+      await vi.waitFor(() => expect(writeText).toHaveBeenCalledOnce())
+      await click($('[data-testid=release-export]'))
+      const listener = add.mock.calls.find(([type]) => type === 'pagehide')?.[1]
+      expect(listener).toBeTruthy()
+      expect(remove).toHaveBeenCalledWith('pagehide', listener)
+    } finally {
+      release()
+      add.mockRestore()
+      remove.mockRestore()
+    }
+  })
   it('§92 abandons joining after leaving the list during confirmation', async () => {
     const h = await selectedPair()
     h.overlays.confirm = async () => {

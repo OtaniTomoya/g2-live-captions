@@ -100,6 +100,8 @@ export function MergedPage({ id, open }: { id: string; open: (id: string) => voi
   const env = useEnv()
   const { store, overlays, nav, stackTab } = env
   const [data, setData] = useState<Snapshot | 'error'>()
+  const [held, setHeld] = useState<string[]>([])
+  const [retry, setRetry] = useState(0)
   const [query, setQuery] = useState('')
   const [limit, setLimit] = useState(100)
   const [busy, setBusy] = useState(false)
@@ -108,6 +110,7 @@ export function MergedPage({ id, open }: { id: string; open: (id: string) => voi
   const { exporting, recovery } = useExportRecovery()
   const active = () => alive.current && store.active() && nav.current() === stackTab && !document.hidden
   useLayoutEffect(() => {
+    alive.current = true
     let stop: (() => void) | undefined
     const refresh = () => {
       const v = ++version.current
@@ -123,6 +126,7 @@ export function MergedPage({ id, open }: { id: string; open: (id: string) => voi
           const sub = liveQuery(() => snapshot(store.db, id)).subscribe({
             next: (value) => {
               if (v !== version.current) return
+              setHeld(value?.rows.map((row) => row.id) ?? [])
               setData(value)
               void store.refreshSessions()
             },
@@ -144,7 +148,7 @@ export function MergedPage({ id, open }: { id: string; open: (id: string) => voi
       document.removeEventListener('visibilitychange', refresh)
       window.removeEventListener('pageshow', refresh)
     }
-  }, [id])
+  }, [id, retry])
   const needle = searchKey(query)
   const view = data && data !== 'error' ? data : null
   const lines = view?.lines.filter((line) => !needle || searchKey(line).includes(needle)) ?? []
@@ -184,7 +188,7 @@ export function MergedPage({ id, open }: { id: string; open: (id: string) => voi
     const screen = mergeScreen(event, env)
     const v = version.current
     const valid = () => screen.valid() && active() && version.current === v && currentExport()?.token === token
-    publishExport({ token, phase: 'prepare' })
+    publishExport({ token, phase: 'prepare', stop: screen.close })
     try {
       await reconcile(store.db)
       const latest = await snapshot(store.db, id)
@@ -218,14 +222,21 @@ export function MergedPage({ id, open }: { id: string; open: (id: string) => voi
   }
   return (
     <Page title="結合した会話" back>
+      {held.map((id) => (
+        <SourceHold id={id} key={id} />
+      ))}
       {recovery}
       {!view ? (
         <div role="status" class="empty">
-          {data === 'error'
-            ? '読み込めませんでした。一覧から開き直してください。'
-            : data === null
-              ? '結合した会話はありません。'
-              : '読み込み中…'}
+          {data === 'error' ? (
+            <>
+              会話を読み込めませんでした。<ion-button onClick={() => setRetry((n) => n + 1)}>再試行</ion-button>
+            </>
+          ) : data === null ? (
+            '結合した会話はありません。'
+          ) : (
+            '読み込み中…'
+          )}
         </div>
       ) : (
         <>
@@ -234,7 +245,6 @@ export function MergedPage({ id, open }: { id: string; open: (id: string) => voi
             {view.rows.map((s, i) => (
               <ion-item key={s.id} button={true} detail={true} disabled={busy || exporting} onClick={() => open(s.id)}>
                 <ion-label class="ion-text-wrap" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-                  <SourceHold id={s.id} />
                   {s.title ?? automaticTitle(s) ?? '無題'}
                   <br />
                   {view.headers[i]}
