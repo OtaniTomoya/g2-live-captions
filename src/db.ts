@@ -59,6 +59,7 @@ export interface SessionRow {
   readonly marks?: Partial<Record<'出来事' | 'アイデア' | 'ブックマーク' | 'cue', number[]>>
   readonly peopleLinks?: Readonly<Record<string, string>>
   readonly participants?: readonly Participant[]
+  readonly liveSpeakerRevision?: number
   readonly transcriptRevision?: number
   readonly id: string
   readonly modeId: string

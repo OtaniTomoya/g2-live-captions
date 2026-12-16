@@ -700,7 +700,7 @@ export class LifecycleController implements AppController {
     this.restoring = restored
     try {
       run.speakers.people = row.participants ?? []
-      run.speakers.revision = row.transcriptRevision ?? 0
+      run.speakers.revision = row.liveSpeakerRevision ?? 0
       for (const s of detail.segments) {
         const seg = run.transcript.addFinal(s.text, s.speaker, s.at, s.at, s.at)
         if (seg) run.speakers.rows.set(seg, s)
@@ -1881,8 +1881,19 @@ export class LifecycleController implements AppController {
   async editSpeakers(id: string, edit: LabelEdit, attached: () => boolean): Promise<boolean> {
     const run = this.run
     if (!run || run.id !== id || run.speakers.busy || !run.ai.showSupport || isCaptionsOnly(run.mode)) return false
+    const change = { ...edit, lines: edit.lines.slice() }
+    const selected = new Set(change.lines)
+    const finals = run.transcript.all().filter((seg) => selected.has(seg.id))
+    const person = run.speakers.people[change.target - 1]
+    if (
+      finals.length !== change.lines.length ||
+      ((change.name === undefined || change.name.trim() === person?.name) &&
+        finals.every((seg) => run.speakers.rows.get(seg)?.participantId === person?.id))
+    )
+      return false
     const gen = this.runGen
     const active = () =>
+      (!finals.length || (run.transcript.all()[0]?.id ?? Infinity) <= finals[0]!.id) &&
       this.run === run &&
       this.runGen === gen &&
       !this.disposed &&
@@ -1891,9 +1902,7 @@ export class LifecycleController implements AppController {
       !this.processingLifetime.signal.aborted &&
       !globalThis.document?.hidden &&
       attached()
-    const finals = new Set(run.transcript.all().map((s) => s.id))
-    if (!active() || edit.revision !== run.speakers.revision || !edit.lines.every((n) => finals.has(n))) return false
-    const change = { ...edit, lines: edit.lines.slice() }
+    if (!active() || edit.revision !== run.speakers.revision) return false
     run.speakers.busy = true
     this.questionJob?.abort()
     this.web.resetNames(this.now())

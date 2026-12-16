@@ -59,7 +59,8 @@ export class LiveSpeakers {
         if (
           !session ||
           session.endedAt !== null ||
-          (session.transcriptRevision ?? 0) !== revision ||
+          (session.transcriptRevision ?? 0) !== 0 ||
+          (session.liveSpeakerRevision ?? 0) !== revision ||
           (await db.deletion.get('all')) ||
           !active()
         )
@@ -80,7 +81,7 @@ export class LiveSpeakers {
         }
         await db.sessions.update(sessionId, {
           participants: people,
-          transcriptRevision: revision + 1,
+          liveSpeakerRevision: revision + 1,
           speakersReviewed: false,
         })
         if (!active()) throw new Error('expired')

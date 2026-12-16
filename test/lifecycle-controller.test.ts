@@ -9170,13 +9170,45 @@ describe('§61 live speaker labels', () => {
       if (kind === 'saved') {
         expect(detail?.segments.map((s) => s.participantId)).toEqual([second!.id, second!.id, undefined, undefined])
         expect(detail?.session.participants?.[1]?.name).toBe('例示名')
-        expect(detail?.session.transcriptRevision).toBe(5)
+        expect(detail?.session.transcriptRevision ?? 0).toBe(0)
+        expect(detail?.session.liveSpeakerRevision).toBe(5)
       } else {
         expect(detail).toBeNull()
         expect(await e.db.segments.count()).toBe(0)
       }
     },
   )
+  it('does not mark cues stale or change revision on redundant edits', async () => {
+    const e = setup()
+    await startPhone(e)
+    e.stt().final('発言')
+    const id = e.live()!.id
+    expect(await done(edit(e, 0, [1]))).toBe(false)
+    expect(await done(edit(e, 1, [1], '登録名'))).toBe(true)
+    expect(await done(edit(e, 1, [1]))).toBe(false)
+    expect(await done(edit(e, 1, [], '登録名'))).toBe(false)
+    expect(e.live()?.speakerRevision).toBe(1)
+    await done(e.c.end())
+    expect((await e.db.sessions.get(id))?.transcriptRevision ?? 0).toBe(0)
+  })
+  it('rolls back when the oldest selected final leaves the ring during commit', async () => {
+    const e = setup()
+    await startPhone(e)
+    e.c.setCueState('off')
+    e.stt().final('最初')
+    const id = e.live()!.id
+    let fired = false
+    e.db.segments.hook('updating', () => {
+      if (fired) return
+      fired = true
+      const transcript = (e.c as unknown as { run: { transcript: TranscriptStore } }).run.transcript
+      transcript.addFinal('次'.repeat(100_000), 'other', T0, T0)
+    })
+    expect(await done(edit(e, 1, [1], '仮名'))).toBe(false)
+    expect(fired).toBe(true)
+    expect((await e.db.sessions.get(id))?.participants).toBeUndefined()
+    expect((await e.db.segments.orderBy('id').first())?.participantId).toBeUndefined()
+  })
   it('restores speaker IDs and updates original rows even with unrelated preceding keys', async () => {
     const e = setup()
     await e.db.segments.add({ sessionId: 'unrelated', at: T0, speaker: 'other', text: '別件' })

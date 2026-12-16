@@ -127,13 +127,15 @@ export class NameChecks {
     const q = eligibleName(c, w, now())
     if (!q || this.pending || this.tried.has(key(q)) || this.tried.size >= 5 || now() - this.last < 30000)
       return { mark: unchecked }
+    const namesToExclude = [q]
+    if (c.lookup?.kind === 'person') {
+      const { first, last } = c.lookup
+      namesToExclude.push(first, last, first + last, last + first)
+    }
+    const matches = (person: string) => namesToExclude.some((n) => participantMatches(person, n))
     const current = () => {
       const names = deps.liveParticipants?.()
-      if (
-        names === null ||
-        names?.some((person) => [q, c.lookup?.first, c.lookup?.last].some((n) => n && participantMatches(person, n)))
-      )
-        return
+      if (names === null || names?.some(matches)) return
       const at = now()
       const latest = deps.web?.candidates(at)
       if (!latest || eligibleName(c, latest, at) !== q) return
@@ -153,13 +155,7 @@ export class NameChecks {
         return { mark: unchecked }
       if (sessionId) {
         const row = await abortable(deps.db.sessions.get(sessionId), signal)
-        if (
-          !row ||
-          row.participants?.some((p) =>
-            [q, c.lookup?.first, c.lookup?.last].some((name) => name && participantMatches(p.name, name)),
-          )
-        )
-          return { mark: unchecked }
+        if (!row || row.participants?.some((p) => matches(p.name))) return { mark: unchecked }
       }
       if (active.aborted) return
       if (!current() || signal.aborted) return { mark: unchecked }
