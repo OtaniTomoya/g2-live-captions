@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { RateSchema } from './llm/pricing'
 import {
+  allowedSearx,
   CUSTOM_PRESET_ID,
   isAllowedOrigin,
   LLM_PRESETS,
@@ -9,6 +10,7 @@ import {
   type ProviderKind,
   STT_PRESETS,
   type StructuredOutput,
+  TAVILY,
 } from './providers'
 
 /**
@@ -249,7 +251,41 @@ export const liveLanguages = {
   id: 'インドネシア語',
   ar: 'アラビア語',
 } as const
+const service = z.enum(['tavily', 'searxng'])
+export type SearchService = z.infer<typeof service>
+export const searchSchema = z
+  .object({
+    enabled: z.boolean(),
+    primary: service,
+    backup: z.boolean(),
+    daily: z.number().int().min(1).max(1000),
+    tavily: endpointSchema.refine(
+      (e) =>
+        e.baseUrl === TAVILY &&
+        (e.apiKey === '' ? e.keyOrigin === '' : credentialFor(e) !== null && /^[!-~]+$/.test(e.apiKey)),
+    ),
+    searxng: z
+      .string()
+      .max(2048)
+      .refine((s) => !s || allowedSearx(s)),
+  })
+  .refine(
+    (s) =>
+      !s.enabled ||
+      (((s.primary === 'searxng' && !s.backup) || !!s.tavily.apiKey) &&
+        ((s.primary === 'tavily' && !s.backup) || !!s.searxng)),
+  )
+export type SearchConfig = z.infer<typeof searchSchema>
+const noSearch: SearchConfig = {
+  enabled: false,
+  primary: 'tavily',
+  backup: false,
+  daily: 20,
+  tavily: { baseUrl: TAVILY, apiKey: '', keyOrigin: '' },
+  searxng: '',
+}
 export const DEFAULT_SETTINGS = {
+  search: noSearch,
   hub: hubSchema.parse({}),
   version: 2 as const,
   llmProviders: [newLlmRecord('openai', DEFAULT_LLM_ID)],
@@ -293,6 +329,7 @@ const D = DEFAULT_SETTINGS
  * Each field falls back independently. Storage and document errors are handled by loadSettings.
  */
 export const SettingsSchema = z.object({
+  search: searchSchema.catch(() => structuredClone(noSearch)),
   hub: hubSchema.catch(D.hub),
   rates: z
     .array(RateSchema.nullable().catch(null))
@@ -574,6 +611,7 @@ export function canAddRecord(s: Settings, kind: ProviderKind): boolean {
  * so a bad in-memory state can never overwrite saved credentials with fallbacks.
  */
 export async function saveSettings(store: KeyValueStore, s: Settings): Promise<void> {
+  if (!searchSchema.safeParse(s.search).success) throw new Error('ウェブ検索の設定を確認してください。')
   const parsed = SettingsSchema.parse(s)
   if (parsed.privateMode) parsed.debugLog = false
   const same = <X>(a: readonly X[], b: readonly X[]) => JSON.stringify(a) === JSON.stringify(b)
@@ -597,12 +635,17 @@ export function withoutKeys(s: Settings): Settings {
     ...r,
     endpoint: { ...r.endpoint, apiKey: r.endpoint.apiKey ? '***' : '' },
   })
-  return { ...s, llmProviders: s.llmProviders.map(strip), sttProviders: s.sttProviders.map(strip) }
+  return {
+    ...s,
+    search: { ...s.search, tavily: strip({ endpoint: s.search.tavily }).endpoint },
+    llmProviders: s.llmProviders.map(strip),
+    sttProviders: s.sttProviders.map(strip),
+  }
 }
 
 const KEY_SHAPED: readonly RegExp[] = [
   /\b(?:Bearer|Token|Basic)\s+[^\s"',;]+/gi,
-  /\b(?:sk|pk|rk|gsk|xai|key|api[-_]?key)[-_][A-Za-z0-9_-]{8,}/gi,
+  /\b(?:tvly|sk|pk|rk|gsk|xai|key|api[-_]?key)[-_][A-Za-z0-9_-]{8,}/gi,
   /\bAIza[0-9A-Za-z_-]{20,}/g,
   /(?:[?&](?:key|token|api_key|access_token)=)[^&\s"']+/gi,
   /\b[A-Za-z0-9_-]{32,}\b/g,
@@ -616,6 +659,7 @@ export function redact(text: string, s: Settings): string {
     .filter((k) => k.length >= 4)
     .sort((a, b) => b.length - a.length)
   for (const k of keys) out = out.split(k).join('***')
+  if (s.search.tavily.apiKey) out = out.split(s.search.tavily.apiKey).join('***')
   for (const re of KEY_SHAPED) out = out.replace(re, '***')
   return out
 }

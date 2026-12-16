@@ -1,0 +1,138 @@
+import { z } from 'zod'
+import { credentialFor, type SearchConfig, type SearchService, searchSchema } from './config'
+import { type AppDB, localDay, validCallCount } from './db'
+import { TAVILY } from './providers'
+
+export const searchNames = { tavily: 'Tavily', searxng: 'SearXNG' }
+export const testQuery = 'Web standards'
+export const searchMessages = {
+  config: '検索先とキーを確認して保存してください。',
+  cancelled: '検索を中止しました。',
+  limit: '今日のウェブ検索の上限に達しました。',
+  usage: '検索回数を記録できません。日付と端末の保存状態を確認してください。',
+  auth: '検索先の認証に失敗しました。キーやアクセス権を確認してください。',
+  rate: '検索先の利用制限中です。時間をおいてください。',
+  invalid: '検索結果を読み取れません。接続先のJSON対応を確認してください。',
+  network: '検索先に接続できません。通信環境と接続先の設定を確認してください。',
+  timeout: '検索が時間内に終わりませんでした。',
+}
+type Failure = keyof typeof searchMessages
+const response = z.object({
+  results: z.array(
+    z.object({
+      title: z.string(),
+      url: z.url({ protocol: /^https?$/ }),
+      content: z.string().nullish(),
+    }),
+  ),
+})
+type Hit = { title: string; url: string; content: string }
+type Result = { ok: true; hits: Hit[] } | { ok: false; reason: Failure }
+export interface SearchContext {
+  db: AppDB
+  signal: AbortSignal
+  current: () => SearchConfig | undefined
+}
+export function searchCount(row: { searchCalls?: number }) {
+  const count = row.searchCalls === undefined ? 0 : row.searchCalls
+  return validCallCount(count) ? count : null
+}
+
+// Count attempts independently of LLM receipts. Abort a stale write before commit.
+async function reserve(ctx: SearchContext, config: SearchConfig) {
+  const { db, signal, current } = ctx
+  const day = localDay(Date.now())
+  function check() {
+    if (signal.aborted || current() !== config || localDay(Date.now()) !== day) throw new Error()
+  }
+  return db.transaction('rw', db.usage, db.deletion, async () => {
+    check()
+    if (await db.deletion.get('all')) throw new Error()
+    const row = (await db.usage.get(day)) ?? { day, llmCalls: 0, costUsd: null }
+    const count = searchCount(row)
+    if (count === null) throw new Error()
+    check()
+    if (count >= config.daily) return null
+    await db.usage.put({ ...row, searchCalls: count + 1 })
+    check()
+    return day
+  })
+}
+
+async function readHits(res: Response, signal: AbortSignal): Promise<Hit[]> {
+  if (!res.body) throw new Error()
+  let bytes = 0
+  const limited = res.body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        bytes += chunk.byteLength
+        if (bytes > 512 * 1024) throw new Error()
+        controller.enqueue(chunk)
+      },
+    }),
+    { signal },
+  )
+  const parsed = response.parse(await new Response(limited).json())
+  return parsed.results.slice(0, 5).map(({ title, url, content }) => {
+    const link = new URL(url)
+    if (link.username || link.password || url.length > 2048) throw new Error()
+    return { title: title.slice(0, 200), url: link.href, content: (content ?? '').slice(0, 1000) }
+  })
+}
+
+/** Exactly one request, with no redirects, cookies or retries. */
+export async function searchOnce(ctx: SearchContext, service: SearchService, query: string): Promise<Result> {
+  const config = ctx.current()
+  if (ctx.signal.aborted) return { ok: false, reason: 'cancelled' }
+  if (
+    !config?.enabled ||
+    !searchSchema.safeParse(config).success ||
+    (service !== config.primary && !config.backup) ||
+    !query.trim() ||
+    query.length > 500
+  )
+    return { ok: false, reason: 'config' }
+  const key = credentialFor(config.tavily)
+  const tavily = service === 'tavily'
+  const origin = tavily ? TAVILY : config.searxng
+  if (!origin || (tavily && !key)) return { ok: false, reason: 'config' }
+  let failure: Failure = 'usage'
+  const timeout = AbortSignal.timeout(10000)
+  const signal = AbortSignal.any([ctx.signal, timeout])
+  try {
+    const day = await reserve({ ...ctx, signal }, config)
+    if (signal.aborted || ctx.current() !== config) throw new Error()
+    if (!day) return { ok: false, reason: 'limit' }
+    if (day !== localDay(Date.now())) throw new Error()
+    failure = 'network'
+    const res = await fetch(origin + '/search', {
+      method: 'POST',
+      redirect: 'error',
+      credentials: 'omit',
+      cache: 'no-store',
+      referrerPolicy: 'no-referrer',
+      signal,
+      ...(tavily
+        ? {
+            headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ query, search_depth: 'basic', max_results: 5 }),
+          }
+        : { body: new URLSearchParams({ q: query, format: 'json' }) }),
+    })
+    if (!res.ok || res.redirected || signal.aborted || ctx.current() !== config) {
+      void res.body?.cancel().catch(() => {})
+      if (res.status === 401 || res.status === 403) failure = 'auth'
+      else if (res.status === 429) failure = 'rate'
+      throw new Error()
+    }
+    failure = 'invalid'
+    const hits = await readHits(res, signal)
+    if (signal.aborted || ctx.current() !== config) throw new Error()
+    return { ok: true, hits }
+  } catch {
+    return {
+      ok: false,
+      reason: ctx.signal.aborted || ctx.current() !== config ? 'cancelled' : timeout.aborted ? 'timeout' : failure,
+    }
+  }
+}

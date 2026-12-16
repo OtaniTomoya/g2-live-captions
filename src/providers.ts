@@ -95,8 +95,25 @@ export const STT_ORIGINS: ReadonlySet<string> = new Set([
   ...STT_PRESETS.map((p) => originOfUrl(p.baseUrl)),
   'https://api.deepgram.com',
 ])
+export const TAVILY = 'https://api.tavily.com'
+/** Private builds only. Add the same HTTPS origins to app.json. */
+export const SEARXNG_ORIGINS: ReadonlySet<string> = new Set<string>()
+export function allowedSearx(origin: string): boolean {
+  return (
+    SEARXNG_ORIGINS.has(origin) &&
+    /^https:\/\/[^/\\?#@\s]+$/.test(origin) &&
+    URL.canParse(origin) &&
+    new URL(origin).origin === origin &&
+    origin !== TAVILY &&
+    !LLM_ORIGINS.has(origin) &&
+    !STT_ORIGINS.has(origin) &&
+    !STT_ORIGINS.has(origin.replace('https:', 'wss:'))
+  )
+}
 /** Exactly the origins packaged in app.json. */
-export const WHITELIST: readonly string[] = [...new Set([...STT_ORIGINS, ...LLM_ORIGINS])].sort()
+export const WHITELIST: readonly string[] = [
+  ...new Set([...STT_ORIGINS, ...LLM_ORIGINS, TAVILY, ...SEARXNG_ORIGINS]),
+].sort()
 
 export type ProviderKind = 'llm' | 'stt'
 

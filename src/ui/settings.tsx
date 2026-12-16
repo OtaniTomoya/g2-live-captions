@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'preact/hooks'
 import { activeLlm, activeStt, liveLanguages, llmForUse, recordChip, type Settings, SettingsSchema } from '../config'
 import { type UsageRow, watchDailyUsage } from '../db'
 import { WHITELIST } from '../providers'
+import { searchCount, searchNames } from '../search'
 import { REFUSAL } from '../status'
 import { evChecked, evValue, Hint, invalid, Page, RecordChip } from './common'
 import { errorText, useController, useData, useEnv } from './env'
@@ -12,6 +13,7 @@ import { PlaceSettings } from './place'
 import { PricesPage } from './prices'
 import { ProviderListPage } from './providers-ui'
 import { RetentionPage } from './retention'
+import { SearchPage } from './search'
 import { SelfCheckPage } from './selfcheck'
 
 /** 設定 tab (SPEC §11). */
@@ -114,6 +116,10 @@ export function SettingsPage() {
             </p>
           </ion-label>
           {stt ? <RecordChip record={stt} kind="stt" /> : null}
+        </ion-item>
+        <ion-item button={true} detail={true} onClick={go(<SearchPage />)} data-testid="nav-search">
+          <ion-label>ウェブ検索</ion-label>
+          <ion-note slot="end">{settings.search.enabled ? searchNames[settings.search.primary] : 'オフ'}</ion-note>
         </ion-item>
       </ion-list>
       <Hint>専用の翻訳モードでは、音声認識の言語設定にかかわらず常に「自動（多言語）」で認識します。</Hint>
@@ -525,6 +531,12 @@ export function CapsPage() {
           <ion-label>AI呼び出し</ion-label>
           <ion-note slot="end" data-testid="usage-today">
             {usage ? `${usage.llmCalls} / ${settings.caps.dailyCalls}回` : missing}
+          </ion-note>
+        </ion-item>
+        <ion-item>
+          <ion-label>ウェブ検索</ion-label>
+          <ion-note slot="end">
+            {usage && searchCount(usage) !== null ? `${searchCount(usage)} / ${settings.search.daily}回` : missing}
           </ion-note>
         </ion-item>
         <ion-item>

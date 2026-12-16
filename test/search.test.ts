@@ -1,0 +1,186 @@
+import 'fake-indexeddb/auto'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { applyEndpointEdit, parseSettings, redact, searchSchema, withoutKeys } from '../src/config'
+import { AppDB, localDay, takeDailyCall } from '../src/db'
+import { allowedSearx, isAllowedOrigin, SEARXNG_ORIGINS, TAVILY } from '../src/providers'
+import { searchOnce } from '../src/search'
+
+const host = 'https://search.example.invalid'
+const sample = 'fixture-only'
+const approved = SEARXNG_ORIGINS as Set<string>
+const hit = { title: '資料', content: '参考', url: 'https://example.invalid/article' }
+let db: AppDB
+const send = vi.fn<typeof fetch>()
+function context() {
+  const defaults = parseSettings('').search
+  const settings = { ...defaults, enabled: true, tavily: applyEndpointEdit(defaults.tavily, TAVILY, sample) }
+  const controller = new AbortController()
+  const ctx = { db, signal: controller.signal, current: () => settings }
+  return { controller, settings, ctx, run: () => searchOnce(ctx, 'tavily', '資料') }
+}
+beforeEach(() => {
+  db = new AppDB(crypto.randomUUID())
+  send.mockReset().mockImplementation(async () => Response.json({ results: [hit] }))
+  vi.stubGlobal('fetch', send)
+})
+afterEach(async () => {
+  approved.delete(host)
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+  await db.delete()
+})
+it('keeps search off on upgrade and isolates corrupt settings and credentials', () => {
+  const s = parseSettings('{"version":2}')
+  expect(s.search.enabled).toBe(false)
+  s.sttProviders[0]!.endpoint.apiKey = 'speech-placeholder'
+  s.search = context().settings
+  expect(JSON.stringify(withoutKeys(s))).not.toContain(sample)
+  expect(redact(sample + ' tvly-example1234', s)).toBe('*** ***')
+  s.search.tavily.keyOrigin = 'https://example.invalid'
+  const recovered = parseSettings(JSON.stringify(s))
+  expect(recovered.search.enabled).toBe(false)
+  expect(recovered.sttProviders[0]!.endpoint.apiKey).toBe('speech-placeholder')
+  for (const kind of ['llm', 'stt'] as const) expect(isAllowedOrigin(TAVILY, kind)).toBe(false)
+})
+it('only accepts explicitly packaged disjoint HTTPS origins', () => {
+  expect(allowedSearx(host)).toBe(false)
+  for (const origin of [
+    TAVILY,
+    'https://api.openai.com',
+    'https://api.deepgram.com',
+    'http://search.example.invalid',
+    host + '/x',
+    host + '?x',
+    host + '#x',
+    'https://user@search.example.invalid',
+  ]) {
+    approved.add(origin)
+    try {
+      expect(allowedSearx(origin)).toBe(false)
+    } finally {
+      approved.delete(origin)
+    }
+  }
+})
+it('requires a bound key and both providers when fallback is enabled', async () => {
+  const { settings, run } = context()
+  settings.backup = true
+  expect(searchSchema.safeParse(settings).success).toBe(false)
+  expect(await run()).toMatchObject({ reason: 'config' })
+  settings.backup = false
+  settings.tavily = { ...settings.tavily, keyOrigin: host }
+  expect(await run()).toMatchObject({ reason: 'config' })
+  expect(send).not.toHaveBeenCalled()
+  expect(await db.usage.count()).toBe(0)
+})
+it('never carries authorization across services and does not visit result URLs', async () => {
+  approved.add(host)
+  const { ctx, run, settings } = context()
+  settings.searxng = host
+  settings.backup = true
+  expect(await run()).toEqual({ ok: true, hits: [hit] })
+  expect(await searchOnce(ctx, 'searxng', '資料')).toEqual({ ok: true, hits: [hit] })
+  expect(send).toHaveBeenCalledTimes(2)
+  const [a, b] = send.mock.calls
+  for (const req of [a, b])
+    expect(req?.[1]).toMatchObject({
+      method: 'POST',
+      redirect: 'error',
+      cache: 'no-store',
+      referrerPolicy: 'no-referrer',
+      credentials: 'omit',
+    })
+  expect(a?.[0]).toBe(TAVILY + '/search')
+  expect(a?.[1]?.headers).toMatchObject({ Authorization: 'Bearer ' + sample })
+  expect(a?.[1]?.body).not.toContain(sample)
+  expect(b?.[0]).toBe(host + '/search')
+  expect(b?.[1]?.headers).toBeUndefined()
+  expect(String(b?.[1]?.body)).toBe(new URLSearchParams({ q: '資料', format: 'json' }).toString())
+})
+it.each([
+  [302, 'network'],
+  [401, 'auth'],
+  [403, 'auth'],
+  [429, 'rate'],
+  [503, 'network'],
+] as const)('does not retry or expose a %i response', async (status, reason) => {
+  send.mockResolvedValueOnce(new Response(sample, { status }))
+  expect(await context().run()).toEqual({ ok: false, reason })
+  expect(send).toHaveBeenCalledTimes(1)
+  expect((await db.usage.toArray())[0]?.searchCalls).toBe(1)
+})
+it('bounds decoded response bytes, rejects unsafe links and malformed responses', async () => {
+  const { run } = context()
+  for (const body of [
+    '{',
+    JSON.stringify({ results: [{ ...hit, url: 'javascript:alert(1)' }] }),
+    JSON.stringify({ results: [{ ...hit, content: 'あ'.repeat(180000) }] }),
+  ]) {
+    send.mockResolvedValueOnce(new Response(body))
+    expect(await run()).toEqual({ ok: false, reason: 'invalid' })
+  }
+})
+it('cancels a stalled body and keeps the committed charge', async () => {
+  const { controller, run } = context()
+  const cancel = vi.fn()
+  send.mockResolvedValueOnce(new Response(new ReadableStream({ cancel })))
+  const p = run()
+  await vi.waitFor(() => expect(send).toHaveBeenCalledOnce())
+  controller.abort()
+  expect(await p).toEqual({ ok: false, reason: 'cancelled' })
+  expect(cancel).toHaveBeenCalled()
+  expect((await db.usage.toArray())[0]?.searchCalls).toBe(1)
+})
+it('serializes against competing calls and preserves the AI ledger', async () => {
+  const { settings, run } = context()
+  settings.daily = 2
+  const day = localDay(Date.now())
+  await db.usage.put({ day, llmCalls: 2, costUsd: 0.25 })
+  await run()
+  expect(await db.usage.get(day)).toMatchObject({ llmCalls: 2, costUsd: 0.25 })
+  await Promise.all([run(), run(), run(), takeDailyCall(db, Date.now, () => 10)])
+  expect(send).toHaveBeenCalledTimes(2)
+  expect(await db.usage.get(day)).toMatchObject({ llmCalls: 3, searchCalls: 2 })
+})
+it('rolls back on cancellation, configuration change or midnight before commit', async () => {
+  const { ctx, run, controller, settings } = context()
+  let current = settings
+  ctx.current = () => current
+  const now = Date.now()
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+  const put = db.usage.put.bind(db.usage)
+  for (const change of [
+    () => clock.mockReturnValue(now + 86400000),
+    () => {
+      current = { ...settings }
+    },
+    () => controller.abort(),
+  ]) {
+    vi.spyOn(db.usage, 'put').mockImplementationOnce((row) => {
+      change()
+      return put(row)
+    })
+    expect(await run()).toMatchObject({ ok: false })
+    expect(await db.usage.count()).toBe(0)
+    clock.mockReturnValue(now)
+    current = settings
+  }
+  expect(send).not.toHaveBeenCalled()
+})
+it('blocks on corrupt counts, pending deletion or failed storage', async () => {
+  const { run } = context()
+  const day = localDay(Date.now())
+  for (const searchCalls of [null, -1, 0.4, NaN]) {
+    await db.usage.put({ day, llmCalls: 0, costUsd: null, searchCalls: searchCalls as number })
+    expect(await run()).toMatchObject({ reason: 'usage' })
+  }
+  await db.usage.clear()
+  await db.deletion.add({ scope: 'all', id: 'pending' })
+  expect(await run()).toMatchObject({ reason: 'usage' })
+  await db.deletion.clear()
+  vi.spyOn(db.usage, 'put').mockImplementationOnce(() => {
+    throw new Error(sample)
+  })
+  expect(await run()).toMatchObject({ reason: 'usage' })
+  expect(send).not.toHaveBeenCalled()
+})

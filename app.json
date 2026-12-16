@@ -20,7 +20,7 @@
     },
     {
       "name": "network",
-      "desc": "Sends audio to the speech-to-text service the user configured, and recognized text to the AI model the user configured for cues, quick actions and translation.",
+      "desc": "Sends audio to the speech-to-text service the user configured, and recognized text to the AI model the user configured for cues, quick actions and translation. Optional web search sends search terms to the selected service.",
       "whitelist": [
         "https://api.anthropic.com",
         "https://api.deepgram.com",
@@ -28,6 +28,7 @@
         "https://api.fireworks.ai",
         "https://api.groq.com",
         "https://api.openai.com",
+        "https://api.tavily.com",
         "https://api.together.xyz",
         "https://api.x.ai",
         "https://generativelanguage.googleapis.com",
