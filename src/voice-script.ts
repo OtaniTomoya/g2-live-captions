@@ -1,0 +1,97 @@
+import { sanitizeGlyphs, wrapLines, ZERO_WIDTH_DROP } from './glasses/text'
+
+export function normalizedSpeech(s: string) {
+  return Array.from(
+    s
+      .normalize('NFKC')
+      .toLowerCase()
+      .replace(/[^\p{L}\p{M}\p{N}]/gu, ''),
+  )
+}
+export interface VoiceScript {
+  rows: string[]
+  starts: number[]
+  text: string
+}
+
+export function indexScript(source: string): VoiceScript {
+  const raw = source.normalize('NFC').replace(ZERO_WIDTH_DROP, '').replace(/\r\n?/g, '\n').trim()
+  const rows = wrapLines(sanitizeGlyphs(raw).replace(/\n\s*\n/g, '\n'), 525)
+  const input = Array.from(raw.replace(/\s/gu, ''))
+  const text: string[] = []
+  let offset = 0
+  const starts = rows.map((row) => {
+    const length = Array.from(row.replace(/\s/gu, '')).length
+    const slice = input.slice(offset, offset + length).join('')
+    if (sanitizeGlyphs(slice) !== row.replace(/\s/gu, '')) throw new Error()
+    offset += length
+    const at = text.length
+    text.push(...normalizedSpeech(slice))
+    return at
+  })
+  if (offset !== input.length || !text.length) throw new Error()
+  return { rows, starts, text: text.join('') }
+}
+
+export class ReadingPosition {
+  private chars: string[]
+  private recent: string[] = []
+  private speaker = ''
+  private last = -Infinity
+  private position = 0
+  private anchored = false
+  line = 0
+  constructor(readonly script: VoiceScript) {
+    this.chars = Array.from(script.text)
+  }
+  interrupt() {
+    this.recent = []
+    this.speaker = ''
+    this.last = -Infinity
+  }
+  select(line: number) {
+    if (!Number.isInteger(line) || line < 0 || line >= this.script.rows.length) return
+    this.interrupt()
+    this.line = line
+    this.position = this.script.starts[line]!
+    this.anchored = true
+  }
+  hear(text: string, speaker: string, at: number) {
+    if (at < this.last) return
+    if (speaker !== this.speaker || at - this.last > 2200) this.interrupt()
+    this.speaker = speaker
+    this.last = at
+    if (speaker === 'other') return
+    const phrase = normalizedSpeech(text)
+    if (!phrase.length) return
+    const joined = this.recent.concat(phrase)
+    this.recent = joined.slice(-48)
+    const end = this.match(Math.min(phrase.length, 48))
+    if (end <= this.position) return
+    this.position = end
+    this.anchored = false
+    while (this.line + 1 < this.script.starts.length && this.script.starts[this.line + 1]! <= end) this.line++
+  }
+  private match(length: number) {
+    const pos = this.position
+    const tail = this.recent
+    const start = Math.max(0, pos - 112)
+    const search = this.chars.slice(start, pos + 304).join('')
+    if (this.anchored && tail.length >= 8 && this.chars.slice(pos, pos + tail.length).join('') === tail.join(''))
+      return pos + tail.length
+    for (let n = tail.length; n >= 8; n--) {
+      const pattern = tail.slice(-n).join('')
+      const at = search.indexOf(pattern)
+      if (at < 0) continue
+      if (search.indexOf(pattern, at + 1) !== -1) return pos
+      const begin = start + Array.from(search.slice(0, at)).length
+      if (begin - pos > Math.min(96, 2 * n) || (begin > pos + 8 && 2 * n < length)) return pos
+      if (begin > pos && n < tail.length) {
+        const shorter = tail.slice(-n + 1).join('')
+        if (search.indexOf(shorter) !== search.lastIndexOf(shorter)) return pos
+      }
+      return begin + n
+    }
+    return pos
+  }
+}

@@ -11392,3 +11392,93 @@ it.each(['stale', 'replace', 'delete', 'credential', 'timeout', 'db'] as const)(
     }
   },
 )
+it.each(['phone', 'glasses'] as const)(
+  '§107 refuses %s resume after failed End and script deletion, then retries saving',
+  async (from) => {
+    const e = setup()
+    const body = '原稿にだけある未発話の予定'
+    await e.db.script.put({ id: 'latest', revision: 'r', body })
+    const worker = await import('../src/worker-job')
+    const job = vi.spyOn(worker, 'workerJob').mockResolvedValue({ rows: [body], starts: [0], text: body })
+    try {
+      await finish(e.c.startPresentation('r', new AbortController().signal))
+      expect(e.live()?.phase).toBe('live')
+      e.stt().final('実際に発言したことです。', 'self')
+      const fail = vi.spyOn(e.db.segments, 'bulkAdd').mockRejectedValueOnce(new Error('full'))
+      await expect(finish(e.c.end())).rejects.toThrow(SAVE_ERROR)
+      fail.mockRestore()
+      expect(e.live()?.phase).toBe('paused')
+      const count = e.stts.length
+      await e.db.script.delete('latest')
+      await expect(finish(e.c.resume(from))).rejects.toThrow('台本')
+      expect(e.stts).toHaveLength(count)
+      expect(e.live()?.phase).toBe('paused')
+      await finish(e.c.end())
+      const rows = await e.db.segments.toArray()
+      expect(rows.map((row) => row.text)).toEqual(['実際に発言したことです。'])
+      expect(JSON.stringify(await e.db.sessions.toArray())).not.toContain(body)
+      expect(e.transport.calls).toHaveLength(0)
+    } finally {
+      job.mockRestore()
+    }
+  },
+)
+
+it.each([false, true])(
+  '§107 follows on glasses, peeks, pauses and ends without AI (private %s)',
+  async (privateMode) => {
+    const e = setup({ settings: configured({ mic: 'phone', privateMode, scriptHidePaused: true, llmProviders: [] }) })
+    const body = [
+      'これから資料の説明です',
+      '次の予定をご覧ください',
+      '準備',
+      '確認',
+      '本題',
+      '検証',
+      '結果',
+      '最後のあいさつ',
+    ].join('\n')
+    await e.db.script.put({ id: 'latest', revision: 'r', body })
+    const worker = await import('../src/worker-job')
+    const { indexScript } = await import('../src/voice-script')
+    const job = vi.spyOn(worker, 'workerJob').mockResolvedValue(indexScript(body))
+    try {
+      await finish(e.c.startPresentation('r', new AbortController().signal))
+      const main = () => e.fb.texts.filter((t) => t.id === CONTAINER_ID.main).at(-1)?.content
+      const live = e.live()!
+      expect(live.persisted).toBe(!privateMode)
+      expect(live.ai).toMatchObject({ showSupport: false, showMinutes: false })
+      await advance(150)
+      expect(main()).toContain('▶ これから')
+      e.stt().final('これから資料の説明です', 'other')
+      expect(e.live()?.presentation?.line).toBe(1)
+      e.stt().final('これから資料の説明です', 'self')
+      await advance(150)
+      expect(main()).toContain('▶ 次の予定')
+      e.fb.gesture(OsEventTypeList.SCROLL_BOTTOM_EVENT)
+      await advance(150)
+      expect(e.fb.texts.filter((t) => t.id === CONTAINER_ID.footer).at(-1)?.content).toContain('先読み')
+      await advance(4200)
+      expect(main()).toContain('▶ 次の予定')
+      e.c.presentationControl(live.id, 'focus')
+      await advance(150)
+      expect(main()).not.toContain('本題')
+      e.fb.gesture(OsEventTypeList.CLICK_EVENT)
+      await advance(250)
+      expect(e.live()?.phase).toBe('paused')
+      expect(main()).not.toContain('次の予定')
+      await finish(e.c.resume())
+      expect(e.live()?.phase).toBe('live')
+      await e.db.script.delete('latest')
+      await advance(100)
+      await advance(100)
+      expect(e.live()?.phase).toBe('paused')
+      expect(e.live()?.presentation?.invalid).toBe(true)
+      await finish(e.c.end())
+      expect(await e.db.sessions.count()).toBe(privateMode ? 0 : 1)
+      expect(e.transport.calls).toEqual([])
+    } finally {
+      job.mockRestore()
+    }
+  },
+)

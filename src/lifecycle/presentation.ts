@@ -1,0 +1,142 @@
+import { liveQuery } from 'dexie'
+import { activeStt, type Settings } from '../config'
+import type { AppDB } from '../db'
+import type { Frame } from '../glasses/frame'
+import { pagedLayout } from '../glasses/layout'
+import { unsafeTranscript } from '../glasses/text'
+import { abortable } from '../llm/client'
+import { type ScriptSnapshot, scriptProblem, scriptSnapshot } from '../script'
+import { ReadingPosition, type VoiceScript } from '../voice-script'
+import { workerJob } from '../worker-job'
+
+export const unavailable = '台本を確認できません。終了してから発表を開き直してください。'
+export class Presentation {
+  private sub?: { unsubscribe(): void }
+  private timer?: ReturnType<typeof setTimeout>
+  private peek: number | undefined
+  private focus = false
+  private cursor: ReadingPosition
+  private origin: string
+  invalid = false
+  private constructor(
+    private snapshot: ScriptSnapshot,
+    script: VoiceScript,
+    settings: Settings,
+    private refresh: () => void,
+  ) {
+    this.cursor = new ReadingPosition(script)
+    this.origin = activeStt(settings)?.endpoint.baseUrl ?? ''
+  }
+  static async prepare(db: AppDB, revision: string, settings: Settings, signal: AbortSignal, refresh: () => void) {
+    const snapshot = await abortable(scriptSnapshot(db), signal)
+    const { body } = snapshot
+    if (!body || revision !== snapshot.revision || scriptProblem(body) || unsafeTranscript(body, settings))
+      throw new Error(unavailable)
+    const script = await workerJob<VoiceScript>(
+      () => new Worker(new URL('../script-worker.ts', import.meta.url), { type: 'module' }),
+      { voice: body },
+      signal,
+    )
+    if (typeof script === 'string' || !script.rows.length) throw new Error(unavailable)
+    const p = new Presentation(snapshot, script, settings, refresh)
+    if (!p.safe(settings) || !p.same(await abortable(scriptSnapshot(db), signal))) throw new Error(unavailable)
+    return p
+  }
+  private same(s: ScriptSnapshot | null) {
+    return (
+      s?.revision === this.snapshot.revision &&
+      s?.generation === this.snapshot.generation &&
+      s?.body === this.snapshot.body
+    )
+  }
+  safe(settings: Settings) {
+    return (
+      !this.invalid &&
+      this.origin === activeStt(settings)?.endpoint.baseUrl &&
+      !unsafeTranscript(this.snapshot.body!, settings) &&
+      !unsafeTranscript(this.cursor.script.rows.join('\n'), settings)
+    )
+  }
+  watch(db: AppDB, invalidate: () => void) {
+    this.sub = liveQuery(() => scriptSnapshot(db).catch(() => null)).subscribe({
+      next: (s) => {
+        if (!this.same(s)) invalidate()
+      },
+      error: invalidate,
+    })
+  }
+  async verify(db: AppDB) {
+    if (this.invalid || !this.same(await abortable(scriptSnapshot(db), AbortSignal.timeout(15000)).catch(() => null)))
+      throw new Error(unavailable)
+  }
+  stop() {
+    this.sub?.unsubscribe()
+    this.interrupt()
+    this.invalid = true
+    this.snapshot = { generation: '', revision: undefined, body: undefined }
+    this.cursor = new ReadingPosition({ text: '', starts: [], rows: [] })
+  }
+  interrupt() {
+    clearTimeout(this.timer)
+    this.peek = undefined
+    this.cursor.interrupt()
+  }
+  hear(text: string, speaker: string, at: number) {
+    if (!this.invalid) this.cursor.hear(text, speaker, at)
+  }
+  get state() {
+    return {
+      line: this.cursor.line + 1,
+      total: this.cursor.script.rows.length,
+      focus: this.focus,
+      invalid: this.invalid,
+    }
+  }
+  control(action: number | 'focus') {
+    if (this.invalid) return
+    if (action === 'focus') this.focus = !this.focus
+    else {
+      this.interrupt()
+      this.cursor.select(action - 1)
+    }
+    this.refresh()
+  }
+  scroll(direction: number) {
+    if (this.invalid) return
+    this.peek = Math.max(
+      0,
+      Math.min(this.cursor.script.rows.length - 1, (this.peek ?? this.cursor.line) + direction * (this.focus ? 2 : 5)),
+    )
+    clearTimeout(this.timer)
+    this.timer = setTimeout(() => {
+      this.peek = undefined
+      this.refresh()
+    }, 4000)
+    this.refresh()
+  }
+  frame(status: string, paused: boolean, hide: boolean): Frame {
+    const {
+      line,
+      script: { rows },
+    } = this.cursor
+    const target = this.peek ?? line
+    const start = Math.max(0, target - 1)
+    const body = rows
+      .slice(start, start + (this.focus ? 3 : 7))
+      .map((row, i) => (i + start === line ? '▶ ' : '　 ') + row)
+      .join('\n')
+    const label = paused ? '停止中' : this.peek !== undefined ? '先読み' : this.focus ? '集中' : '追従中'
+    const hint = paused ? 'タップで再開' : this.peek !== undefined ? '自動で戻る' : 'タップで停止'
+    return {
+      layout: pagedLayout('reader'),
+      images: {},
+      text: {
+        main: this.invalid ? '台本を確認できません' : paused && hide ? '停止中' : body,
+        footer: this.invalid
+          ? 'スマホで終了してください'
+          : label + '　' + (target + 1) + '/' + rows.length + '行　' + hint,
+        status,
+      },
+    }
+  }
+}

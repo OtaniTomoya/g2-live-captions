@@ -152,3 +152,24 @@ it('§106 only offers tap-to-start advice on the mode picker', async () => {
     expect(top().textContent).not.toContain(hint)
   }
 })
+
+it('§107 requires a saved script and consent before starting recognition', async () => {
+  const h = await page()
+  const startPresentation = vi.fn(async () => {})
+  Object.assign(h.controller, { startPresentation })
+  await input(control('body'), '冒頭のあいさつです。')
+  expect(disabled(control('follow'))).toBe(true)
+  await click(control('save'))
+  await vi.waitFor(() => expect(disabled(control('follow'))).toBe(false))
+  h.overlays.confirmAnswers.push(false, true)
+  await click(control('follow'))
+  expect(h.overlays.confirmMessages.at(-1)).toContain('同意')
+  expect(h.overlays.confirmMessages.at(-1)).toContain('会話履歴')
+  expect(startPresentation).not.toHaveBeenCalled()
+  await click(control('follow'))
+  expect(startPresentation).toHaveBeenCalledWith(
+    (await h.db.script.get('latest'))?.revision,
+    expect.anything(),
+    expect.any(Function),
+  )
+})

@@ -59,6 +59,7 @@ export interface MicFailure {
 }
 
 export interface LiveSession {
+  readonly presentation?: { line: number; total: number; focus: boolean; invalid: boolean } | undefined
   readonly participants?: readonly import('../db').Participant[]
   readonly speakerRevision?: number
   readonly translations?: readonly import('../translate/engine').Pair[]
@@ -173,6 +174,8 @@ export interface AppController {
   readonly startSignal?: AbortSignal
   recheckMeeting?(): void
   readonly historySignal?: AbortSignal
+  startPresentation?(revision: string, signal: AbortSignal, active?: () => boolean): Promise<void>
+  presentationControl?(id: string, action: number | 'focus'): void
   openScript?(revision: string): boolean
   openReader?(id: string): boolean
   closeAsk?(): void
