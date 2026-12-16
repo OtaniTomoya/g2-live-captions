@@ -736,13 +736,30 @@ export function containsCredential(value: string, settings: Settings) {
   return redact(value, settings) !== value || containsStoredKey(value, settings)
 }
 
-export function containsStoredKey(value: string, settings: Settings) {
+function matchesStoredKey(settings: Settings, matches: (key: string) => boolean) {
   const tavily = settings.search.tavily.apiKey
   return (
-    (tavily.length > 0 && value.includes(tavily)) ||
+    (tavily.length > 0 && matches(tavily)) ||
     [...settings.llmProviders, ...settings.sttProviders].some(
-      ({ endpoint: { apiKey } }) => apiKey.length > 0 && value.includes(apiKey),
+      ({ endpoint: { apiKey } }) => apiKey.length > 0 && matches(apiKey),
     )
+  )
+}
+
+export function containsStoredKey(value: string, settings: Settings) {
+  return matchesStoredKey(settings, (key) => value.includes(key))
+}
+
+// §84 stores JSON string literals. CSV retains the doubled quote in a quoted field.
+export function documentCredential(value: string, settings: Settings) {
+  return (
+    containsCredential(value, settings) ||
+    matchesStoredKey(settings, (key) => {
+      const escaped = JSON.stringify(key).slice(1, -1)
+      return (
+        (escaped !== key && value.includes(escaped)) || (key.includes('"') && value.includes(key.replaceAll('"', '""')))
+      )
+    })
   )
 }
 

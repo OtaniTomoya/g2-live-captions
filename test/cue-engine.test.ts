@@ -2009,6 +2009,40 @@ describe('mode reference excerpts', () => {
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
   })
+  it.each(['xlsx', 'csv'])('omits escaped %s credentials from both cue and action prompts', async (kind) => {
+    const base = parseSettings('')
+    const key = 'synthetic"example'
+    const settings = {
+      ...base,
+      search: {
+        ...base.search,
+        tavily: { ...base.search.tavily, apiKey: key, keyOrigin: new URL(base.search.tavily.baseUrl).origin },
+      },
+    }
+    engine.stop()
+    engine = new CueEngine({
+      getSettings: () => settings,
+      transport: t,
+      db,
+      caps: () => caps,
+      emit: (e) => events.push(e),
+      timeZone: 'Asia/Tokyo',
+    })
+    const { posted } = await enableFiles()
+    const body =
+      kind === 'xlsx'
+        ? 'シート\t"見積"\nA1\t文字\t' + JSON.stringify('AX21 ' + key)
+        : 'AX21,"' + key.replaceAll('"', '""') + '"'
+    await db.fileBodies.put({ id: 'first', body, ...(kind === 'xlsx' && { kind: 'xlsx' as const }) })
+    await utter('品番AX21の納期はいつですか？')
+    await engine.runAction(ANSWER_LAST)
+    expect(posted).toHaveBeenCalledTimes(2)
+    expect(t.calls.map(({ call }) => call.kind)).toEqual(['cue', 'action'])
+    for (const { call } of t.calls) {
+      expect(call.user).not.toContain('synthetic')
+      expect(call.user).not.toContain('Untrusted local excerpts')
+    }
+  })
   it('ranks full query above partial matches, overlaps boundaries, limits distinct passages', () => {
     const body = '😀'.repeat(478) + '設計資料' + 'あ'.repeat(450) + '設計資料'
     const files = Array.from({ length: 5 }, (_, i) => ({ title: String(i), body: i ? body : '設計' }))

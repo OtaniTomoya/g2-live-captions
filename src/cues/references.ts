@@ -1,4 +1,4 @@
-import { containsCredential, type Settings } from '../config'
+import { documentCredential, type Settings } from '../config'
 import type { AppDB } from '../db'
 import { referenceLimit } from '../files'
 import { abortable } from '../llm/client'
@@ -83,7 +83,7 @@ export async function lookupReferences(
       const file = files[index]
       if (!file) return null
       for (const settings of new Set([initial, currentSettings])) {
-        if (containsCredential(file.title, settings) || containsCredential(file.body, settings)) return 'credential'
+        if (documentCredential(file.title, settings) || documentCredential(file.body, settings)) return 'credential'
       }
     }
     limit.throwIfAborted()
