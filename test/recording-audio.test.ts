@@ -60,10 +60,11 @@ it('rejects unbound, WSS and nonstandard targets, invalid or key-like language',
 })
 it('handles long lines without truncation and rejects missing text', () => {
   const body = '日本語。'.repeat(1000) + '🙂'.repeat(1001)
-  const text = recordingText(response(body))
+  const text = recordingText(response(body), s)
   expect(text.split('\n').every((line) => line.length <= 2000)).toBe(true)
   expect(text.replaceAll('\n', '')).toEqual(body)
-  for (const value of [null, response(' '), response('あ'.repeat(200001))]) expect(() => recordingText(value)).toThrow()
+  for (const value of [null, response(' '), response('あ'.repeat(200001))])
+    expect(() => recordingText(value, s)).toThrow()
 })
 it.each([200, 401, 429, 503, 0])('sends one guarded SDK request and limits responses %i', async (status) => {
   const mock = vi
@@ -106,4 +107,28 @@ it('checks cancellation and stale settings again immediately before fetch', asyn
   } finally {
     mock.mockRestore()
   }
+})
+it('rejects truncated WAV even if duration metadata agrees with the remaining samples', async () => {
+  const file = await wav()
+  await expect(convertRecording(file.slice(0, file.size - 96000))).rejects.toThrow()
+})
+it.each([192000, 192001, 7999, 8000])('validates input rate %i before resampling', async (rate) => {
+  const raw = await (await wav()).arrayBuffer()
+  const header = new DataView(raw)
+  header.setUint32(24, rate, true)
+  header.setUint32(28, rate * 4, true)
+  const conversion = convertRecording(new Blob([raw]))
+  if (rate === 192000 || rate === 8000) await expect(conversion).resolves.toBeTruthy()
+  else await expect(conversion).rejects.toThrow()
+})
+it('rejects a potential key before wrapping the raw transcript', () => {
+  expect(() => recordingText(response('あ'.repeat(1780) + 'A'.repeat(40)), s)).toThrow()
+})
+it('rejects forged data lengths even with the correct outer WAV size', async () => {
+  const buffer = await (await wav()).arrayBuffer()
+  const pos = new TextDecoder('latin1').decode(buffer).indexOf('data')
+  expect(pos).toBeGreaterThan(0)
+  const view = new DataView(buffer)
+  view.setUint32(pos + 4, buffer.byteLength, true)
+  await expect(convertRecording(new Blob([buffer]))).rejects.toThrow()
 })

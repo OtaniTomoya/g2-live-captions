@@ -1,6 +1,7 @@
 import { DeepgramClient } from '@deepgram/sdk'
 import { z } from 'zod'
 import { containsCredential, type Settings, type SttRecord, validateSttRecord } from './config'
+import { unsafeTranscript } from './glasses/text'
 import { abortable } from './llm/client'
 import { limitedBody } from './search'
 import { sdkTarget } from './stt/deepgram'
@@ -42,9 +43,11 @@ const responseSchema = z.object({
     channels: z.tuple([z.object({ alternatives: z.array(z.object({ transcript: z.string().trim().min(1) })).min(1) })]),
   }),
 })
-export function recordingText(response: unknown) {
-  const text = responseSchema.parse(response).results.channels[0].alternatives[0]!.transcript
-  if (text.length > 200000) throw new Error()
+export class UnsafeRecordingText extends Error {}
+export function recordingText(response: unknown, settings: Settings) {
+  const text = responseSchema.parse(response).results.channels[0].alternatives[0]?.transcript
+  if (!text || text.length > 200000) throw new Error()
+  if (unsafeTranscript(text, settings)) throw new UnsafeRecordingText()
   const lines: string[] = []
   for (const line of text.split(/\r\n|[\r\n\u2028\u2029]/u)) {
     let current = ''
@@ -115,5 +118,5 @@ export async function transcribeRecording(
   )
   signal.throwIfAborted()
   if (!valid()) throw new Error()
-  return recordingText(response)
+  return recordingText(response, settings)
 }

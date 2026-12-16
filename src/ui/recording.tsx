@@ -3,7 +3,14 @@ import { containsCredential } from '../config'
 import { unsafeTranscript } from '../glasses/text'
 import { keyWarning } from '../import-session'
 import type { Mode } from '../modes'
-import { prepareRecording, type Recording, recordingBase, recordingLanguage, transcribeRecording } from '../recording'
+import {
+  prepareRecording,
+  type Recording,
+  recordingBase,
+  recordingLanguage,
+  transcribeRecording,
+  UnsafeRecordingText,
+} from '../recording'
 import { evChecked, evValue, Hint, WarnCard } from './common'
 import { useData, useEnv } from './env'
 import { useTextPicker } from './files'
@@ -110,6 +117,7 @@ export function useRecording(
       else accept(text)
     } catch (e) {
       if (current()) {
+        if (e instanceof UnsafeRecordingText) return report(keyWarning)
         const status = e && typeof e === 'object' && 'statusCode' in e ? e.statusCode : undefined
         report(
           status === 401 || status === 403
@@ -176,7 +184,7 @@ export function useRecording(
       {ready && provider && (
         <>
           <WarnCard>
-            {ready.name}（約{Math.max(1, Math.round(ready.audio.seconds))}
+            <bdi class="session-title">{ready.name}</bdi>（約{Math.max(1, Math.round(ready.audio.seconds))}
             秒）をDeepgram（api.deepgram.com）のNova-3で文字起こしします。認識言語は
             {recordingLanguage(provider, settings) === 'ja'
               ? '日本語'

@@ -16,13 +16,35 @@ import {
 
 const rate = 16000
 const seconds = 1800
+// Mediabunny tolerates unfinished WAV streams and clamps declared lengths to available bytes.
+// A paid file upload requires a finalized RIFF container with complete chunks.
+async function checkWave(file: Blob) {
+  const header = new DataView(await file.slice(0, 12).arrayBuffer())
+  if (header.getUint32(0) !== 0x52494646 || header.getUint32(4, true) + 8 !== file.size) throw new Error()
+  let offset = 12
+  let data = false
+  for (let n = 0; offset < file.size; n++) {
+    if (n >= 1024) throw new Error()
+    const chunk = new DataView(await file.slice(offset, offset + 8).arrayBuffer())
+    const size = chunk.getUint32(4, true)
+    if (chunk.getUint32(0) === 0x64617461) {
+      if (data || !size) throw new Error()
+      data = true
+    }
+    offset += 8 + size + (size % 2)
+  }
+  if (!data || offset !== file.size) throw new Error()
+}
 export async function convertRecording(file: Blob) {
   if (!file.size || file.size > 64 * 1024 * 1024) throw new Error()
   const input = new Input({ formats: [MP4, WAVE, MP3, WEBM, OGG, FLAC, ADTS], source: new BlobSource(file) })
   try {
+    if ((await input.getFormat()) === WAVE) await checkWave(file)
     const audio = await input.getAudioTracks()
     const track = audio[0]
     if (!track || audio.length !== 1 || (await input.getVideoTracks()).length) throw new Error()
+    const inputRate = await track.getSampleRate()
+    if (!Number.isInteger(inputRate) || inputRate < 8000 || inputRate > 192000) throw new Error()
     const duration = await input.computeDuration(undefined, { skipLiveWait: true })
     if (
       !(duration > 0 && duration <= seconds) ||
