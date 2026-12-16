@@ -6800,31 +6800,27 @@ describe('regular live translation §39', () => {
     const s = env.settings()
     env.setSettings({ ...s, llmProviders: s.llmProviders.map((r) => ({ ...r, model: 'other' })) })
     speak(env, 'Future.', 'en', 'other', T0)
-    env
-      .stt()
-      .emit({
-        type: 'final',
-        language: 'en',
-        speaker: 'other',
-        text: 'Old.',
-        startMs: Date.now(),
-        endMs: Date.now(),
-        translationEpoch: 1,
-      })
+    env.stt().emit({
+      type: 'final',
+      language: 'en',
+      speaker: 'other',
+      text: 'Old.',
+      startMs: Date.now(),
+      endMs: Date.now(),
+      translationEpoch: 1,
+    })
     await settle()
     expect(env.transport.calls).toHaveLength(0)
     expect(env.live()?.translations?.map((x) => x.state)).toEqual(['failed', 'failed'])
-    env
-      .stt()
-      .emit({
-        type: 'final',
-        language: 'en',
-        speaker: 'other',
-        text: 'Fresh.',
-        startMs: Date.now(),
-        endMs: Date.now(),
-        translationEpoch: 2,
-      })
+    env.stt().emit({
+      type: 'final',
+      language: 'en',
+      speaker: 'other',
+      text: 'Fresh.',
+      startMs: Date.now(),
+      endMs: Date.now(),
+      translationEpoch: 2,
+    })
     await settle()
     expect(env.transport.calls.map((x) => x.user)).toEqual(['Translate:\nFresh.'])
   })
