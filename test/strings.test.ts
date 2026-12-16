@@ -15,7 +15,7 @@ import {
   WIDTHS,
 } from '../src/glasses/layout'
 import { actionItemText, actionsMenu, LENS_MENU, lensMenuText } from '../src/glasses/screen'
-import { bracketLabel, droppedText, GLYPH, HUB, LENS_TEXT, READER, toolLabels } from '../src/glasses/strings'
+import { bracketLabel, droppedText, GLYPH, HUB, LENS_TEXT, READER, SCRIPT, toolLabels } from '../src/glasses/strings'
 import { fits, pageMarker, wrapLines } from '../src/glasses/text'
 import { hubClock } from '../src/lifecycle/hub'
 import { BUILTIN_MODES, CUE_LABEL } from '../src/modes'
@@ -112,4 +112,15 @@ describe('fixed lens strings', () => {
       expect(fits(line, width)).toBe(true)
     }
   })
+})
+
+it('§105 script controls fit the reader including the last page number', () => {
+  const width = roleInnerWidth(pagedLayout('reader'), 'footer')
+  for (const s of [
+    ...Object.values(SCRIPT),
+    ...[SCRIPT.reading, SCRIPT.paused].map((label) => [label, '88888/88888', SCRIPT.resume, SCRIPT.exit].join(' ')),
+  ]) {
+    glyphsOk(s)
+    expect(fits(s, width)).toBe(true)
+  }
 })

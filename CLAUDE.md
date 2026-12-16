@@ -47,6 +47,7 @@ agents.
 - When a chunk is done (a usable build), open `dev` → `main`, get it reviewed the same way, merge.
 
 ## Repo map
+- §105 manual lens in src/lifecycle/script-reader.ts, src/script-worker.ts and shared src/glasses/reader-text.ts. Tests in lifecycle-controller, ui-script, strings and script.
 - §104 presentation scripts in src/script.ts, src/ui/presentation.tsx and Dexie v20. Shared PDF readers omit generated labels on request. Tests in test/script.test.ts, test/ui-script.test.tsx and test/pdf-import.test.ts.
 - §103 private mail booking and cancellation in src/reminder-mail.ts, Today controls in src/ui/tasks.tsx. Tests in test/reminder-mail.test.ts and test/ui-reminder-mail.test.tsx.
 - §102 private email fallback in worker/reminder/ with shared worker/form.ts and test/worker/reminder-mail.test.ts in its own Cloudflare pool.

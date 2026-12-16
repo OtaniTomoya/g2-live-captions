@@ -8,15 +8,17 @@ import {
   scriptSnapshot,
   writeScript,
 } from '../script'
-import { evValue, Hint, Page, WarnCard } from './common'
-import { useEnv } from './env'
+import { evChecked, evValue, Hint, Page, WarnCard } from './common'
+import { useController, useData, useEnv } from './env'
 import { useTextPicker } from './files'
 import { useRecords } from './people'
 import { useWrite } from './tasks'
 
 type Draft = { base: ScriptSnapshot; text: string }
 export function PresentationPage() {
-  const { store, overlays } = useEnv()
+  const { store, overlays, controller } = useEnv()
+  const { settings } = useData()
+  const { presenting } = useController()
   const { value, signal, notice } = useRecords(() => scriptSnapshot(store.db), undefined, true)
   const [draft, set] = useState<Draft>()
   const [error, report] = useState('')
@@ -109,6 +111,66 @@ export function PresentationPage() {
   return (
     <Page title="発表" back>
       {notice}
+      <ion-list inset={true}>
+        <ion-list-header>グラスで読む</ion-list-header>
+        {presenting ? (
+          <ion-item button={true} data-testid="script-end" onClick={() => controller.closeReader?.()}>
+            台本の表示を終了
+          </ion-item>
+        ) : (
+          <ion-item
+            button={true}
+            data-testid="script-start"
+            disabled={disabled || dirty || !!stale || !value?.body}
+            onClick={(e: Event) =>
+              void run(e, async (active) => {
+                if (
+                  active() &&
+                  !disabled &&
+                  !dirty &&
+                  !stale &&
+                  value?.body &&
+                  value.revision &&
+                  !controller.openScript?.(value.revision)
+                )
+                  overlays.toast('グラスを接続し、ほかの操作を終了してください。', 'danger')
+                return null
+              })
+            }
+          >
+            保存済みの台本を表示
+          </ion-item>
+        )}
+        {(['scriptHidePaused', 'scriptDoubleExit'] as const).map((field) => (
+          <ion-item key={field}>
+            <ion-toggle
+              data-testid={field}
+              checked={settings[field]}
+              disabled={disabled}
+              onionChange={(e: Event) => {
+                const toggle = e.target as HTMLIonToggleElement
+                const next = evChecked(e)
+                void run(e, async (active) => {
+                  if (active() && !disabled)
+                    await store.update((s) => {
+                      if (!active() || s[field] !== settings[field]) throw new Error()
+                      return { ...s, [field]: next }
+                    })
+                  return null
+                }).finally(() => {
+                  toggle.checked = store.get().settings[field]
+                })
+              }}
+            >
+              {field === 'scriptHidePaused' ? '停止中は本文を隠す' : 'ダブルタップで終了'}
+            </ion-toggle>
+          </ion-item>
+        ))}
+      </ion-list>
+      <Hint>
+        録音せずに表示します。上下にスワイプして前後のページへ移動します。タップで一時停止・再開、長押しで終了します。
+        {dirty ? '変更を保存してから表示してください。' : ''}
+      </Hint>
       <ion-list inset={true}>
         <ion-list-header>発表用の台本</ion-list-header>
         {value?.body && (

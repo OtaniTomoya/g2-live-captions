@@ -132,3 +132,13 @@ export const HUB = {
   undated: '期限なし',
   tasks: toolLabels.tasks,
 } as const
+
+export const SCRIPT = {
+  loading: '台本を準備中',
+  error: '台本を表示できません',
+  exit: '長押しで終了',
+  reading: '台本',
+  paused: '停止中',
+  pause: 'タップで停止',
+  resume: 'タップで再開',
+}

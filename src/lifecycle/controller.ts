@@ -128,6 +128,7 @@ import { AskTile } from './ask-tile'
 import { IdleHub } from './hub'
 import { LensDriver, type LensSession } from './lens'
 import { LensReader } from './reader'
+import { ScriptReader } from './script-reader'
 
 /**
  * Real AppController (SPEC §4, §10, §11): wires mic → STT → TranscriptStore → cue engine → lens
@@ -399,7 +400,7 @@ export class LifecycleController implements AppController {
   private suspension = 0
   private away = false
   private askTile: AskTile | null = null
-  private reader: LensReader | null = null
+  private reader: LensReader | ScriptReader | null = null
   private pendingSelections = 0
   private tapGuard: { until: number; source: 'reader' | 'wake' } | null = null
   private readonly lens: LensDriver
@@ -621,9 +622,9 @@ export class LifecycleController implements AppController {
     void this.askTile.listen()
     this.changed()
   }
-  openReader(id?: string): boolean {
+  private canRead(id?: string) {
     if (
-      (this.reader && !id) ||
+      (this.reader && (!id || this.reader instanceof ScriptReader)) ||
       this.pendingSelections ||
       this.disposed ||
       this.run ||
@@ -637,6 +638,24 @@ export class LifecycleController implements AppController {
       !this.renderer.isCreated
     )
       return false
+    return true
+  }
+  openScript(revision: string) {
+    if (!revision || !this.canRead() || this.hubSuspended || this.away || this.hubBackground) return false
+    this.hub.leave()
+    this.leaveVoice()
+    this.reader = new ScriptReader(
+      this.d.db,
+      (f) => this.renderer.show(f),
+      () => this.closeReader(),
+      this.d.getSettings,
+    )
+    this.reader.open(revision)
+    this.changed()
+    return true
+  }
+  openReader(id?: string): boolean {
+    if (!this.canRead(id)) return false
     this.reader?.dispose()
     this.hub.leave()
     this.leaveVoice()
@@ -1007,6 +1026,7 @@ export class LifecycleController implements AppController {
     this.state = {
       ...this.state,
       asking: !!this.askTile,
+      presenting: this.reader instanceof ScriptReader,
       reading: !!this.reader,
       readingId: this.reader?.sessionId ?? null,
       weatherRequest: this.weatherRequest,

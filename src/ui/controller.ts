@@ -131,6 +131,7 @@ export interface LogLine {
 export interface ControllerState {
   readonly asking?: boolean
   readonly reading?: boolean
+  readonly presenting?: boolean
   readonly readingId?: string | null
   readonly weatherRequest?: number
   readonly displayFailed?: boolean
@@ -172,6 +173,7 @@ export interface AppController {
   readonly startSignal?: AbortSignal
   recheckMeeting?(): void
   readonly historySignal?: AbortSignal
+  openScript?(revision: string): boolean
   openReader?(id: string): boolean
   closeAsk?(): void
   closeReader?(): void

@@ -105,3 +105,22 @@ it.each(['hidden', 'return'])('retains a file selected during picker visibility 
     hidden.mockRestore()
   }
 })
+
+it('§105 opens only a saved version, refuses unsaved edits and persists the pause preference', async () => {
+  const h = await page()
+  const openScript = vi.fn(() => true)
+  Object.assign(h.controller, { openScript })
+  await input(control('body'), '新しい台本')
+  expect(disabled(control('start'))).toBe(true)
+  await click(control('save'))
+  await vi.waitFor(() => expect(disabled(control('start'))).toBe(false))
+  await click(control('start'))
+  expect(openScript).toHaveBeenCalledWith((await h.db.script.get('latest'))?.revision)
+  const toggle = $('[data-testid="scriptHidePaused"]')
+  toggle.dispatchEvent(new CustomEvent('ionChange', { detail: { checked: true }, bubbles: true }))
+  await vi.waitFor(() => expect(h.store.get().settings.scriptHidePaused).toBe(true))
+  await input(control('body'), '次の原稿')
+  expect(disabled(control('start'))).toBe(true)
+  await click(control('start'))
+  expect(openScript).toHaveBeenCalledOnce()
+})
