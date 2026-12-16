@@ -61,7 +61,7 @@ agents.
 - `src/live-memory.ts` selects cross-mode records via `src/history.ts` (§59). Tests in `test/lifecycle-controller.test.ts` and `test/ui-session.test.tsx`.
 - `src/live-question.ts` selects live evidence for `src/followup.ts` and `src/ui/live-question.tsx` (§56). Tests in `test/lifecycle-controller.test.ts` and `test/ui-session.test.tsx`.
 - `src/cues/references.ts` mode reference checks and worker lifetime including §58 cited live answers in `src/followup.ts` and `src/ui/live-question.tsx`, `src/reference-worker.ts` and `src/reference-rank.ts` rank local passages via `src/history-terms.ts` (§53).
-- `src/files.ts` local text storage and validation, `src/ui/files.tsx` import, browse and mode references (§51–52), `test/files.test.tsx`.
+- `src/files.ts` local text storage and validation, `src/ui/files.tsx` import, browse and mode references (§51–52), `test/files.test.tsx`. Document folders (§81) in `src/ui/file-folders.tsx` and `test/file-folders.test.tsx`.
 - `src/notes.ts` local profile and notes, `src/ui/notes.tsx` editor and search (§49), `test/notes.test.tsx`.
 - `src/people.ts` identity links and source queries, `src/ui/people.tsx` phone directory, profiles and category search (§46–48, §50), `test/people.test.tsx`.
 - `src/cues/portrait.ts` optional Wikimedia evidence, attribution and bounded Gray8 decoding for named cues (§43), `test/portrait.test.ts`.

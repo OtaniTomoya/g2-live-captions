@@ -41,7 +41,7 @@ it('upgrades v9, reads metadata separately, protects both tables and invalidates
   old.close()
   const db = new AppDB(name)
   try {
-    expect(await library(db)).toEqual({ generation: 'before', items: [] })
+    expect(await library(db)).toEqual({ generation: 'before', folders: [], items: [] })
     let checks = 0
     await expect(changeFile(db, 'before', sample, () => ++checks === 1)).rejects.toThrow()
     expect(await db.files.count()).toBe(0)
