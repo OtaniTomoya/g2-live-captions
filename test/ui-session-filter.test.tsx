@@ -5,9 +5,33 @@ import { initialize } from '@ionic/core/components'
 import { defineCustomElement as checkbox } from '@ionic/core/components/ion-checkbox.js'
 import { defineCustomElement as segment } from '@ionic/core/components/ion-segment.js'
 import { defineCustomElement as button } from '@ionic/core/components/ion-segment-button.js'
+import { addIcons } from 'ionicons'
+import {
+  chatbubblesOutline,
+  checkmarkCircle,
+  homeOutline,
+  micOutline,
+  settingsOutline,
+  shareOutline,
+  sparklesOutline,
+  textOutline,
+} from 'ionicons/icons'
 import { expect, it, vi } from 'vitest'
 import { session } from './helpers/lifecycle'
 import { $, click, harness, top } from './helpers/ui'
+
+// ion-select registers ion-icon for the whole document, including the app tabs.
+document.dir = 'ltr'
+addIcons({
+  chatbubblesOutline,
+  checkmarkCircle,
+  homeOutline,
+  micOutline,
+  settingsOutline,
+  shareOutline,
+  sparklesOutline,
+  textOutline,
+})
 
 it('Ionic mode filter distinguishes a mode named all from clearing the filter', async () => {
   initialize({ mode: 'ios', animated: false })
@@ -100,6 +124,9 @@ it('refreshes the selected Ionic folder count after deleting a conversation', as
   h.env.nav.selectTab('sessions')
   const text = () => $('[data-testid=folder-filter]').shadowRoot?.querySelector('.select-text')?.textContent
   await vi.waitFor(() => expect(text()).toContain('2件'))
+  await vi.waitFor(() =>
+    expect(document.querySelector('ion-icon[name="home-outline"]')?.shadowRoot?.querySelector('svg')).toBeTruthy(),
+  )
   await h.store.deleteSession('first')
   await vi.waitFor(() => expect(text()).toContain('1件'))
 })
