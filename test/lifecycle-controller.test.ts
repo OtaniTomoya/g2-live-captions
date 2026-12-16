@@ -5889,28 +5889,31 @@ describe('idle tools', () => {
       clock.mockRestore()
     }
   })
-  it.each([4000, 13500, 30000])('§106 allows time to read missing-script instructions after a %i ms rebuild', async (ms) => {
-    const a = make({ tools: ['present'] })
-    await advance(100)
-    delayNextPage(a, ms)
-    a.fb.gesture(tap)
-    await advance(100)
-    await advance(100)
-    await advance(4000)
-    expect(a.c.getState().reading).toBe(true)
-    if (ms === 4000) {
-      await advance(2200)
-      expect(main(a)).toContain('スマホの「発表」で台本を保存してください')
+  it.each([4000, 13500, 30000])(
+    '§106 allows time to read missing-script instructions after a %i ms rebuild',
+    async (ms) => {
+      const a = make({ tools: ['present'] })
+      await advance(100)
+      delayNextPage(a, ms)
+      a.fb.gesture(tap)
+      await advance(100)
+      await advance(100)
+      await advance(4000)
       expect(a.c.getState().reading).toBe(true)
-      await advance(1200)
-    } else {
-      await advance(7600)
-      expect(a.c.getState().reading).toBe(true)
-      await advance(500)
-    }
-    expect(a.c.getState().reading).toBe(false)
-    expect(a.fb.audio).toHaveLength(0)
-  })
+      if (ms === 4000) {
+        await advance(2200)
+        expect(main(a)).toContain('スマホの「発表」で台本を保存してください')
+        expect(a.c.getState().reading).toBe(true)
+        await advance(1200)
+      } else {
+        await advance(7600)
+        expect(a.c.getState().reading).toBe(true)
+        await advance(500)
+      }
+      expect(a.c.getState().reading).toBe(false)
+      expect(a.fb.audio).toHaveLength(0)
+    },
+  )
   describe('§63', () => {
     beforeEach(() => {
       const clock = vi.spyOn(performance, 'now').mockImplementation(() => Date.now() - T0)
