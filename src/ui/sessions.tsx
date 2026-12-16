@@ -35,7 +35,7 @@ import {
 } from './format'
 import { HistoryPage } from './history'
 import { MinuteList } from './live'
-import { PeoplePage } from './people'
+import { PeoplePage, SpeechMarks } from './people'
 import { SessionPlace } from './place'
 import { automaticTitle, postStatus } from './postprocess'
 import { RecapPanel } from './recap'
@@ -80,9 +80,13 @@ export function SessionsPage() {
           button={true}
           detail={true}
           data-testid="people-open"
-          onClick={() => env.nav.push(<PeoplePage open={(id) => env.nav.push(<SessionDetailPage id={id} />)} />)}
+          onClick={() =>
+            env.nav.push(<PeoplePage open={(id, focus) => env.nav.push(<SessionDetailPage id={id} focus={focus} />)} />)
+          }
         >
-          <ion-label>人物・やること・場所</ion-label>
+          <ion-label class="ion-text-wrap">
+            人物・やること・場所<p>出来事・アイデア</p>
+          </ion-label>
         </ion-item>
       </ion-list>
       {sessions && folders.controls}
@@ -676,7 +680,7 @@ function DocumentExport({
   )
 }
 
-export function SessionDetailPage({ id }: { id: string }) {
+export function SessionDetailPage({ id, focus }: { id: string; focus?: number | undefined }) {
   const env = useEnv()
   const { readingId } = useController()
   const reading = readingId === id
@@ -819,6 +823,9 @@ export function SessionDetailPage({ id }: { id: string }) {
     >
       <ion-list inset={true}>
         <SessionTitle session={s} read={read} />
+        {s.endedAt !== null && segments.length > 0 && (
+          <SpeechMarks key={s.id} session={s} rows={segments} focus={focus} />
+        )}
         {s.endedAt !== null && env.controller.openReader && (
           <ion-item
             button

@@ -47,7 +47,7 @@ agents.
 - When a chunk is done (a usable build), open `dev` → `main`, get it reviewed the same way, merge.
 
 ## Repo map
-- `src/people.ts` identity links and source queries, `src/ui/people.tsx` phone directory, profiles and category search (§46–47), `test/people.test.tsx`.
+- `src/people.ts` identity links and source queries, `src/ui/people.tsx` phone directory, profiles and category search (§46–48), `test/people.test.tsx`.
 - `src/cues/portrait.ts` optional Wikimedia evidence, attribution and bounded Gray8 decoding for named cues (§43), `test/portrait.test.ts`.
 Keep this map current: update it in the same PR whenever you add, remove, move or repurpose a file or
 module.

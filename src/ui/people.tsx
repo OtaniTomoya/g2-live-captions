@@ -1,14 +1,25 @@
 import { liveQuery } from 'dexie'
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
-import { changePerson, duplicateNames, type Member, memoryKey, personDetails, readMemory } from '../people'
+import { hasVisibleText, participantLabel, type SegmentRow, type SessionRow } from '../db'
+import {
+  changePerson,
+  duplicateNames,
+  kinds,
+  type Member,
+  memoryKey,
+  personDetails,
+  readMemory,
+  toggleMark,
+} from '../people'
 import { reconcile } from '../retention'
 import { statusText } from '../tasks'
+import { SpeechPager, size } from './cleanup'
 import { evValue, Hint, Page, WarnCard } from './common'
 import { useEnv } from './env'
-import { fmtTime } from './format'
+import { fmtTime, SPEAKER_LABEL } from './format'
 import { useWrite } from './tasks'
 
-type Open = { open: (id: string) => void }
+type Open = { open: (id: string, focus?: number) => void }
 const date = (at: number) => new Date(at).toLocaleString('ja-JP', { dateStyle: 'medium', timeStyle: 'short' })
 const label = (m: Member) => m.name + '（話者' + m.position + '）'
 const source = (m: Member) => [date(m.at) + '（' + m.sequence + '）', m.mode, m.title].filter(Boolean).join('　')
@@ -228,6 +239,11 @@ export function PeoplePage({ open }: Open) {
           >
             <ion-segment-button value="人物">人物（{v.groups.length}）</ion-segment-button>
             <ion-segment-button value="やること">やること（{v.tasks.length}）</ion-segment-button>
+            {kinds.map((kind) => (
+              <ion-segment-button key={kind} value={kind}>
+                {kind}（{v.marks.filter((m) => m.kind === kind).length}）
+              </ion-segment-button>
+            ))}
             <ion-segment-button value="場所">場所（{v.places.length}）</ion-segment-button>
           </ion-segment>
           {tab === '人物' ? (
@@ -255,6 +271,23 @@ export function PeoplePage({ open }: Open) {
                 groups={v.groups}
                 duplicates={duplicates}
                 choose={(m) => nav.push(<PersonPage anchor={m} open={open} />)}
+              />
+            </>
+          ) : tab === '出来事' || tab === 'アイデア' ? (
+            <>
+              <Hint>会話の「発言を分類」で追加できます。日時は発言した時刻です。</Hint>
+              <Results
+                filter={filter}
+                category={tab}
+                entries={v.marks
+                  .filter((m) => m.kind === tab)
+                  .map(({ row, session, id }) => ({
+                    id: String(id),
+                    title: row.editedText ?? row.text,
+                    detail: speechLabel(session, row),
+                    source: [session.modeName, session.title].filter(Boolean).join('　'),
+                    choose: () => open(session.id, id),
+                  }))}
               />
             </>
           ) : tab === '場所' ? (
@@ -469,5 +502,101 @@ function PersonPage({ anchor, open }: { anchor: Member } & Open) {
         </>
       )}
     </Page>
+  )
+}
+
+function speechLabel(s: SessionRow, row: SegmentRow) {
+  return (
+    '発言　' + date(row.at) + '　' + (participantLabel(s.participants, row.participantId) ?? SPEAKER_LABEL[row.speaker])
+  )
+}
+export function SpeechMarks({
+  session,
+  rows,
+  focus,
+}: {
+  session: SessionRow
+  rows: readonly SegmentRow[]
+  focus: number | undefined
+}) {
+  const { store } = useEnv()
+  const [expanded, show] = useState(focus !== undefined)
+  const [selected, select] = useState(focus)
+  const [query, search] = useState('')
+  const [offset, move] = useState(0)
+  const { run, busy } = useWrite('発言の分類を保存できませんでした。')
+  const key = memoryKey(query)
+  const found = expanded
+    ? rows.filter(
+        (row) =>
+          row.id &&
+          (selected === undefined || selected === row.id) &&
+          hasVisibleText(row.editedText ?? row.text) &&
+          memoryKey(row.editedText ?? row.text).includes(key),
+      )
+    : []
+  const start = offset >= found.length ? 0 : offset
+  return (
+    <>
+      <ion-item button={true} disabled={busy} data-testid="speech-marks" onClick={() => show(!expanded)}>
+        {expanded ? '分類を閉じる' : '発言を分類'}
+      </ion-item>
+      {expanded && (
+        <>
+          <Hint>
+            発言の下のボタンで分類すると、「会話」から探せます。もう一度押すと分類を外せます。予定表への登録はありません。
+          </Hint>
+          {selected !== undefined ? (
+            <ion-button fill="clear" onClick={() => select(undefined)}>
+              すべての発言を表示
+            </ion-button>
+          ) : (
+            <ion-item>
+              <ion-input
+                label="発言で絞り込む"
+                data-testid="mark-query"
+                labelPlacement="stacked"
+                clearInput={true}
+                value={query}
+                onionInput={(e: Event) => {
+                  search(evValue(e))
+                  move(0)
+                }}
+              />
+            </ion-item>
+          )}
+          {!found.length && <Hint>該当する発言がありません。</Hint>}
+          {found.length > size && <SpeechPager page={start} total={found.length} move={move} testId="marks-next" />}
+          {found.slice(start, start + size).map((row) => (
+            <ion-item key={row.id} data-testid="mark-row">
+              <ion-label class="ion-text-wrap" style={{ overflowWrap: 'anywhere' }}>
+                <p>{speechLabel(session, row)}</p>
+                {row.editedText ?? row.text}
+                <div>
+                  {kinds.map((kind) => {
+                    const marked = !!session.marks?.[kind]?.includes(row.id!)
+                    return (
+                      <ion-button
+                        key={kind}
+                        disabled={busy}
+                        size="small"
+                        fill={marked ? 'solid' : 'outline'}
+                        data-testid={'mark-' + kind}
+                        onClick={(e: Event) =>
+                          void run(e, (active) => toggleMark(store.db, session, row.id!, kind, active))
+                        }
+                      >
+                        {kind}
+                        {marked ? 'から外す' : 'に追加'}
+                      </ion-button>
+                    )
+                  })}
+                </div>
+              </ion-label>
+            </ion-item>
+          ))}
+        </>
+      )}
+    </>
   )
 }

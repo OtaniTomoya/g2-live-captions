@@ -1,5 +1,5 @@
 import { type AppDB, hasVisibleText, type SessionRow } from './db'
-import { compareTasks } from './tasks'
+import { compareTasks, TaskExpired } from './tasks'
 import { markedMinutes } from './ui/format'
 
 export type Member = {
@@ -156,7 +156,7 @@ export function duplicateNames(groups: Member[][]) {
 }
 
 export function readMemory(db: AppDB) {
-  return db.transaction('r', [db.sessions, db.tasks, db.places, db.deletion], async () => {
+  return db.transaction('r', [db.sessions, db.tasks, db.places, db.deletion, db.segments], async () => {
     if (await db.deletion.get('all')) throw new Error()
     const rows = await db.sessions.orderBy('endedAt').toArray()
     const sources = new Map(rows.map((s) => [s.id, s]))
@@ -181,6 +181,50 @@ export function readMemory(db: AppDB) {
         ]
       })
       .sort((a, b) => b.at - a.at)
-    return { groups: directory(rows), tasks, places, ids: new Set(sources.keys()) }
+    const marked = rows.flatMap((session) =>
+      kinds.flatMap((kind) => [...new Set(session.marks?.[kind])].map((id) => ({ session, id, kind }))),
+    )
+    const ids = [...new Set(marked.map((m) => m.id))]
+    const speech = new Map<number, import('./db').SegmentRow>()
+    for (let i = 0; i < ids.length; i += 200) {
+      for (const row of await db.segments.bulkGet(ids.slice(i, i + 200))) if (row?.id) speech.set(row.id, row)
+    }
+    const marks = marked
+      .flatMap(({ session, id, kind }) => {
+        const row = speech.get(id)
+        if (!row || row.sessionId !== session.id || !hasVisibleText(row.editedText ?? row.text)) return []
+        return [{ session, row, kind, id }]
+      })
+      .sort((a, b) => b.row.at - a.row.at || b.id - a.id)
+    return { marks, groups: directory(rows), tasks, places, ids: new Set(sources.keys()) }
+  })
+}
+
+export const kinds = ['出来事', 'アイデア'] as const
+export type MarkKind = (typeof kinds)[number]
+export function toggleMark(db: AppDB, source: SessionRow, id: number, kind: MarkKind, active: () => boolean) {
+  return db.transaction('rw', db.sessions, db.segments, db.deletion, async () => {
+    const current = await db.sessions.get(source.id)
+    const row = await db.segments.get(id)
+    const marked = !!source.marks?.[kind]?.includes(id)
+    if (
+      !current ||
+      current.endedAt == null ||
+      source.endedAt == null ||
+      !row ||
+      row.sessionId !== source.id ||
+      !hasVisibleText(row.editedText ?? row.text) ||
+      (current.transcriptRevision ?? 0) !== (source.transcriptRevision ?? 0) ||
+      !!current.marks?.[kind]?.includes(id) !== marked ||
+      (await db.deletion.get('all'))
+    )
+      return 'changed' as const
+    if (!active()) return 'expired' as const
+    const ids = new Set(current.marks?.[kind])
+    if (marked) ids.delete(id)
+    else ids.add(id)
+    await db.sessions.update(source.id, { marks: { ...current.marks, [kind]: [...ids] } })
+    if (!active()) throw new TaskExpired()
+    return 'saved' as const
   })
 }

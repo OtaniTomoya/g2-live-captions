@@ -2,7 +2,7 @@
 import 'fake-indexeddb/auto'
 import { expect, it, vi } from 'vitest'
 import { deleteSession, saveTranscript } from '../src/db'
-import { changePerson, duplicateNames, personDetails, readDirectory, readMemory } from '../src/people'
+import { changePerson, duplicateNames, personDetails, readDirectory, readMemory, toggleMark } from '../src/people'
 import { templates } from '../src/recap'
 import { session } from './helpers/lifecycle'
 import { $, click, harness, input, ion, settle, top } from './helpers/ui'
@@ -486,4 +486,113 @@ it('keeps the query and expanded page on return after retention is rechecked', a
   await vi.waitFor(() => expect(top().textContent).toContain('やること（32）'))
   expect(top().textContent).not.toContain('そのほか')
   expect(top().textContent).toContain('資料0')
+})
+
+it('keeps category IDs only, combines independent marks, follows corrections and drops deleted sources', async () => {
+  const { db, first, second } = await fixture()
+  const s = (await db.sessions.get('a'))!
+  const apply = (id: number) => toggleMark(db, s, id, '出来事', () => true)
+  expect(await Promise.all([apply(first), apply(second), toggleMark(db, s, first, 'アイデア', () => true)])).toEqual([
+    'saved',
+    'saved',
+    'saved',
+  ])
+  expect(await apply(first)).toBe('changed')
+  const saved = (await db.sessions.get('a'))!
+  expect(saved.marks).toEqual({ 出来事: [first, second], アイデア: [first] })
+  expect(await toggleMark(db, saved, first, '出来事', () => true)).toBe('saved')
+  expect(await saveTranscript(db, 'a', 0, [], [{ id: first, editedText: '金曜' }], () => true)).toBe('saved')
+  expect(await toggleMark(db, saved, first, 'アイデア', () => true)).toBe('changed')
+  const { marks } = await readMemory(db)
+  expect(marks.map((m) => [m.kind, m.row.editedText ?? m.row.text])).toEqual([
+    ['出来事', '別人'],
+    ['アイデア', '金曜'],
+  ])
+  await deleteSession(db, 'a')
+  expect((await readMemory(db)).marks).toEqual([])
+})
+it('refuses unrelated, live, expired or erasing sources and rolls back on departure', async () => {
+  const { db, first } = await fixture()
+  const s = (await db.sessions.get('a'))!
+  const other = (await db.sessions.get('b'))!
+  expect(await toggleMark(db, other, first, '出来事', () => true)).toBe('changed')
+  let n = 0
+  await expect(toggleMark(db, s, first, '出来事', () => ++n === 1)).rejects.toThrow()
+  expect(await toggleMark(db, s, first, '出来事', () => false)).toBe('expired')
+  await db.sessions.update('a', { endedAt: null })
+  expect(await toggleMark(db, s, first, '出来事', () => true)).toBe('changed')
+  await db.sessions.update('a', { endedAt: 500 })
+  await db.deletion.put({ id: 'erase', scope: 'all' })
+  expect(await toggleMark(db, s, first, '出来事', () => true)).toBe('changed')
+  expect((await db.sessions.get('a'))?.marks).toBeUndefined()
+})
+it('opens the exact marked speech from each tab, searches other utterances and removes a mark', async () => {
+  const { h, db, first } = await fixture()
+  const s = (await db.sessions.get('a'))!
+  await toggleMark(db, s, first, '出来事', () => true)
+  h.env.nav.selectTab('sessions')
+  await settle()
+  await click($('[data-testid=people-open]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('出来事（1）'))
+  const tab = (value: string) => ion($('[data-testid=memory-tabs]'), 'ionChange', { value })
+  await tab('出来事')
+  await input($('[data-testid=memory-input]'), '火曜')
+  expect(top().querySelector('[data-testid=memory-row]')).toBeNull()
+  await input($('[data-testid=memory-input]'), '木曜')
+  await click($('[data-testid=memory-row]'))
+  await vi.waitFor(() => expect($('[data-testid=mark-row]').textContent).toContain('木曜'))
+  expect(top().querySelectorAll('[data-testid=mark-row]')).toHaveLength(1)
+  await click($('[data-testid=mark-出来事]'))
+  await vi.waitFor(() => expect($('[data-testid=mark-出来事]').textContent).toContain('に追加'))
+  await click(
+    [...top().querySelectorAll<HTMLElement>('ion-button')].find((el) => el.textContent === 'すべての発言を表示')!,
+  )
+  await input($('[data-testid=mark-query]'), '別人')
+  await click($('[data-testid=mark-アイデア]'))
+  await vi.waitFor(() => expect($('[data-testid=mark-アイデア]').textContent).toContain('から外す'))
+  h.env.nav.pop()
+  await settle()
+  await vi.waitFor(() => expect(top().textContent).toContain('アイデア（1）'))
+  expect(top().textContent).toContain('出来事（0）')
+  await tab('アイデア')
+  expect($('[data-testid=memory-row]').textContent).toContain('別人')
+  await click($('[data-testid=memory-row]'))
+  await vi.waitFor(() => expect($('[data-testid=mark-row]').textContent).toContain('別人'))
+})
+
+it('pages through retained speech and removes marked speech on expiry', async () => {
+  const { h, db, first } = await fixture()
+  await db.segments.bulkAdd(
+    Array.from({ length: 19 }, (_, i) => ({
+      sessionId: 'a',
+      at: 100 + i,
+      text: '追加' + i,
+      speaker: 'unknown' as const,
+    })),
+  )
+  await toggleMark(db, (await db.sessions.get('a'))!, first, 'アイデア', () => true)
+  h.env.nav.selectTab('sessions')
+  await settle()
+  await click($('[data-testid=people-open]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('アイデア（1）'))
+  await ion($('[data-testid=memory-tabs]'), 'ionChange', { value: 'アイデア' })
+  await click($('[data-testid=memory-row]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('すべての発言を表示'))
+  await click(
+    [...top().querySelectorAll<HTMLElement>('ion-button')].find((el) => el.textContent === 'すべての発言を表示')!,
+  )
+  expect(top().querySelectorAll('[data-testid=mark-row]')).toHaveLength(20)
+  await click($('[data-testid=marks-next]'))
+  expect($('[data-testid=mark-row]').textContent).toContain('追加18')
+  const now = Date.now()
+  await db.retention.put({
+    id: 'local',
+    days: 30,
+    revision: crypto.randomUUID(),
+    checked: now,
+    pending: [{ id: 'a', end: 500, since: now - 8 * 86400000 }],
+  })
+  h.env.nav.pop()
+  await vi.waitFor(() => expect(top().textContent).toContain('アイデア（0）'))
+  expect(await db.segments.get(first)).toBeUndefined()
 })
