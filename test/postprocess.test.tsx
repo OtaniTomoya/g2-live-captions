@@ -29,6 +29,7 @@ async function setup(enabled = true) {
   const destination = { summaryDestination: vi.fn(() => 'a'), verifyDestination: vi.fn(async () => true) }
   const refresh = vi.fn()
   const abort = new AbortController()
+  const savingAI = vi.fn(() => false)
   const online = vi.fn(() => true)
   const now = vi.fn(() => 400)
   const run = () =>
@@ -40,7 +41,7 @@ async function setup(enabled = true) {
         refresh,
         online,
         getSettings: () => store.get().settings,
-        savingAI: undefined,
+        savingAI,
         now,
       },
       's',
@@ -48,6 +49,7 @@ async function setup(enabled = true) {
     )
   return {
     run,
+    savingAI,
     now,
     store,
     db,
@@ -264,7 +266,7 @@ it.each([1, 2])('preserves an uncharged job suspended during verification %i', a
     return true
   })
   await run()
-  expect(await post()).toMatchObject({ phase: 'queued', spent: 0 })
+  expect(await post()).toMatchObject({ phase: 'queued', spent: 0, attempts: 0 })
   expect(await count()).toBe(0)
 })
 it('treats rejected Web Lock acquisition as unavailable and uses the database guard', async () => {
@@ -358,4 +360,101 @@ it('never revives an expired source during dispatch', async () => {
   expect(await db.sessions.count()).toBe(0)
   expect(await db.recaps.count()).toBe(0)
   expect(transport.complete).toHaveBeenCalledTimes(1)
+})
+
+it('allows a pending support-only setting write while the summary destination remains valid', async () => {
+  const { savingAI, post, run } = await setup()
+  savingAI.mockReturnValue(true)
+  await run()
+  expect((await post())?.phase).toBe('done')
+})
+it.each([0, 1, 2, 5])('offers manual generation after unverified settings at check %i', async (n) => {
+  const { destination, post, run, db } = await setup()
+  const { postStatus } = await import('../src/ui/postprocess')
+  expect(postStatus((await db.sessions.get('s'))!)).not.toContain('次回起動時に再開')
+  for (let i = 0; i < n; i++) destination.verifyDestination.mockResolvedValueOnce(true)
+  destination.verifyDestination.mockResolvedValue(false)
+  await run()
+  expect((await post())?.message).toContain('自動では再開しません')
+  expect((await post())?.message).toContain('要約を作成')
+})
+
+it.each(['showSupport', 'showMinutes'] as const)(
+  'checks the actual %s save during a paid extraction',
+  async (field) => {
+    const { db, store, kv } = await harness()
+    const transport = new StubTransport()
+    await db.sessions.add(session('s'))
+    await db.segments.add({ sessionId: 's', at: 100, text: '提出は木曜', speaker: 'self' })
+    await finalizeSession(db, 's', 300, undefined, {
+      id: 'job',
+      sessionCap: 10,
+      destination: store.summaryDestination(),
+    })
+    let finish!: () => void
+    let pending!: Promise<void>
+    const hold = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    const save = kv.set
+    vi.spyOn(kv, 'set').mockImplementation(async (...args) => {
+      await hold
+      return save(...args)
+    })
+    vi.spyOn(transport, 'complete')
+      .mockImplementationOnce(async () => {
+        pending = store.saveConversationAI(field, false)
+        return result
+      })
+      .mockResolvedValueOnce(support)
+    try {
+      await processSession(
+        {
+          db,
+          destination: store,
+          transport,
+          getSettings: () => store.get().settings,
+          refresh: () => {},
+          savingAI: () => !!store.get().pendingAI,
+          now: () => 400,
+        },
+        's',
+        new AbortController().signal,
+      )
+      expect(store.get().pendingAI).toBe(true)
+      expect((await db.sessions.get('s'))?.post).toMatchObject(
+        field === 'showSupport' ? { phase: 'done', spent: 2 } : { phase: 'stopped', spent: 1 },
+      )
+    } finally {
+      finish()
+      await pending
+    }
+  },
+)
+it('preserves the last retry through three interruptions and resumes successfully', async () => {
+  const { db, store, transport, destination, post, run } = await setup()
+  await db.sessions.update('s', { 'post.attempts': 2 })
+  for (let i = 0; i < 3; i++) {
+    const interruption = new AbortController()
+    destination.verifyDestination.mockImplementationOnce(async () => {
+      interruption.abort()
+      return true
+    })
+    await processSession(
+      {
+        db,
+        destination,
+        transport,
+        getSettings: () => store.get().settings,
+        refresh: () => {},
+        savingAI: undefined,
+        now: () => 400,
+      },
+      's',
+      interruption.signal,
+    )
+    expect(await post()).toMatchObject({ phase: 'queued', spent: 0, attempts: 2 })
+  }
+  await run()
+  expect(await post()).toMatchObject({ phase: 'done', spent: 2, attempts: 3 })
 })

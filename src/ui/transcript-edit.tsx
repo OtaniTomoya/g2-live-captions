@@ -272,18 +272,17 @@ export function TranscriptDraft({ session, segments, terms = [], reload, unavail
           </ion-item>
         </ion-list>
       )}
-      {!cleanup.preview && (
-        <PreparedReview
-          session={stale ? base.session : session}
-          rows={base.segments}
-          terms={stale ? [] : terms}
-          locked={locked}
-          dirty={!!changes.size || people !== (base.session.participants ?? people)}
-          current={(row) => value(row).editedText ?? row.text}
-          edit={edit}
-          jump={move}
-        />
-      )}
+      <PreparedReview
+        hideSuggestions={cleanup.preview}
+        session={stale ? base.session : session}
+        rows={base.segments}
+        terms={stale ? [] : terms}
+        locked={locked}
+        dirty={!!changes.size || people !== (base.session.participants ?? people)}
+        current={(row) => value(row).editedText ?? row.text}
+        edit={edit}
+        jump={move}
+      />
       {cleanup.controls}
       {base.segments.length > PAGE && (
         <ion-list inset={true}>

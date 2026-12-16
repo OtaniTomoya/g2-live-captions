@@ -135,6 +135,7 @@ export const REFUSAL = {
   /** Main's mic close (after End / 動作チェック) never confirmed: capture may still be open. */
   micClose: 'マイクを閉じられていません（ホームの再試行で閉じてから開始してください）',
   privacySaving: '保存設定を変更中です',
+  handoff: '他のアプリに引き渡し中です',
   /** データ削除 in progress (SPEC §11): no start may create a row it would erase. */
   deleting: 'データを削除中は開始できません',
 } as const

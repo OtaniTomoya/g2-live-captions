@@ -58,7 +58,7 @@ export async function generateRecap(
   let total = 1
   let rejected = false
   let failure = '会話や利用回数を読み込めませんでした。'
-  const active = () => !signal.aborted && !savingAI?.() && (automatic ? automatic.valid() : initial === getSettings())
+  const active = () => !signal.aborted && (automatic ? automatic.valid() : !savingAI?.() && initial === getSettings())
   const current = () => stillCurrent(db, request.settingsVersion, snapshot)
   const check = () => {
     if (!active()) throw new Error('cancelled')
@@ -72,7 +72,7 @@ export async function generateRecap(
   }
   try {
     if (!initial.display.showMinutes) return { message: '設定で議事録をオンにしてください。', spent }
-    if (savingAI?.()) return { message: 'AIの設定を保存しています。', spent }
+    if (!automatic && savingAI?.()) return { message: 'AIの設定を保存しています。', spent }
     const problem = transport.preflight('summary')
     if (problem) return { message: LLM_FAILURE_MESSAGE[problem], spent }
     await verify()

@@ -8,8 +8,10 @@ export interface Destination {
 }
 type Options = RecapDependencies & { destination: Destination; refresh: () => void; online?: () => boolean }
 const interrupted = '自動整理が中断されました。要約を作成すると、改めて利用回数を使います。'
-const disabled = '端末内で整理しました。要約の自動作成は行っていません。'
-const changed = '自動整理の設定を確認できませんでした。アプリを開き直して議事録の設定を確認してください。'
+const disabled =
+  '終了時に要約用AIを利用できなかったため、端末内で整理しました。議事録と接続先の設定を確認してください。'
+const changed =
+  '終了時と同じ設定を確認できないため停止しました。自動では再開しません。議事録と接続先、利用上限を確認し、必要なら「要約を作成」を押してください。'
 const pending = (post?: PostJob) => post?.phase === 'queued' || post?.phase === 'sending'
 
 async function change(db: AppDB, id: string, job: string | undefined, update: (old: PostJob) => PostJob | undefined) {
@@ -90,12 +92,17 @@ async function processOwned(opts: Options, id: string, signal: AbortSignal) {
   }
   const target = job.destination
   if (!target) {
-    await update((p) => ({ ...p, phase: 'local', message: disabled }))
+    await update((p) => ({ ...p, phase: 'local', message: p.message ?? disabled }))
     refresh()
     return
   }
   const valid = () => !signal.aborted && destination.summaryDestination() === target
-  const verify = async () => valid() && (await destination.verifyDestination(target)) && valid()
+  let mismatch = false
+  const verify = async () => {
+    const ok = valid() && (await destination.verifyDestination(target)) && valid()
+    if (!ok && !signal.aborted) mismatch = true
+    return ok
+  }
   for (let attempt = job.attempts; attempt < 3; attempt++) {
     if (signal.aborted) return
     if (!valid()) return stop(changed)
@@ -104,7 +111,7 @@ async function processOwned(opts: Options, id: string, signal: AbortSignal) {
       refresh()
       return
     }
-    if (!(await update(({ message: _, ...p }) => ({ ...p, attempts: attempt + 1 })))) return
+    if (job.message && !(await update(({ message: _, ...p }) => p))) return
     try {
       if (!(await verify())) return stop(changed)
       const prefs = (await db.recapSettings.get('preferences')) ?? initialRecapSettings
@@ -118,7 +125,7 @@ async function processOwned(opts: Options, id: string, signal: AbortSignal) {
             verify,
             dispatch: async (spent, total) => {
               const post = await change(db, id, token, (p) =>
-                p.spent === spent - 1 ? { ...p, phase: 'sending', spent, total } : undefined,
+                p.spent === spent - 1 ? { ...p, phase: 'sending', spent, total, attempts: attempt + 1 } : undefined,
               )
               if (!post) throw new Error('stale')
             },
@@ -136,13 +143,14 @@ async function processOwned(opts: Options, id: string, signal: AbortSignal) {
         signal,
         refresh,
       )
-      if (!result.ok) await stop(result.message)
+      if (!result.ok) await stop(!signal.aborted && (mismatch || !valid()) ? changed : result.message)
       else refresh()
       return
     } catch {
       const row = await db.sessions.get(id)
       if (row?.post?.id !== token || !pending(row.post)) return
       if (row.post.spent) return stop(interrupted)
+      if (signal.aborted || !(await update((p) => (signal.aborted ? p : { ...p, attempts: attempt + 1 })))) return
       if (attempt < 2) await delay(1000 * (attempt + 1), signal)
     }
   }

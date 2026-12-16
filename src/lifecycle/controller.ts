@@ -439,7 +439,8 @@ export class LifecycleController implements AppController {
       this.d.translation?.active()
     )
       return null
-    this.holdReason = reason === 'privacy' ? REFUSAL.privacySaving : REFUSAL.deleting
+    this.holdReason =
+      reason === 'privacy' ? REFUSAL.privacySaving : reason === 'handoff' ? REFUSAL.handoff : REFUSAL.deleting
     this.startHolds++
     if (reason !== 'handoff') this.processing?.job.abort()
     let held = true
@@ -1179,10 +1180,13 @@ export class LifecycleController implements AppController {
         ? {
             id: crypto.randomUUID(),
             sessionCap: this.d.getSettings().caps.sessionCalls,
+            ...(!run.ai.showMinutes
+              ? { localReason: '議事録がオフのため、端末内でのみ整理しました。' }
+              : this.engine.calls >= this.d.getSettings().caps.sessionCalls
+                ? { localReason: '会話のAI利用上限に達したため、端末内でのみ整理しました。' }
+                : {}),
             destination:
-              this.engine.canFinishMinutes && run.ai.showMinutes && !this.d.savingAI?.()
-                ? this.d.postprocess.summaryDestination()
-                : undefined,
+              this.engine.canFinishMinutes && run.ai.showMinutes ? this.d.postprocess.summaryDestination() : undefined,
           }
         : undefined
     const minutesJob = run.persisted ? this.engine.endMinutesJob() : null

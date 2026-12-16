@@ -15,7 +15,7 @@ export function postStatus(s: SessionRow) {
   if (!p) return s.postCalls ? '編集前の自動整理　AI利用 ' + s.postCalls + '回' : ''
   const label =
     p.phase === 'queued'
-      ? (p.message ?? '自動整理の準備中（終了した場合は次回起動時に再開）')
+      ? (p.message ?? '自動整理の準備中（再起動後は設定を確認できた場合のみ再開）')
       : p.phase === 'sending'
         ? 'AIで整理中'
         : p.phase === 'done'
@@ -25,6 +25,7 @@ export function postStatus(s: SessionRow) {
 }
 
 type ReviewProps = {
+  hideSuggestions: boolean
   session: SessionRow
   rows: SegmentRow[]
   terms: Term[]
@@ -34,7 +35,17 @@ type ReviewProps = {
   edit: (row: SegmentRow, text: string) => void
   jump: (page: number) => void
 }
-export function PreparedReview({ session, rows, terms, locked, dirty, current, edit, jump }: ReviewProps) {
+export function PreparedReview({
+  hideSuggestions,
+  session,
+  rows,
+  terms,
+  locked,
+  dirty,
+  current,
+  edit,
+  jump,
+}: ReviewProps) {
   const env = useEnv()
   const [page, move] = useState(0)
   const [pages, next] = useState<Record<string, number>>({})
@@ -82,7 +93,7 @@ export function PreparedReview({ session, rows, terms, locked, dirty, current, e
   }
   return (
     <>
-      {(session.post || !!session.transcriptRevision) && (
+      {!hideSuggestions && (session.post || !!session.transcriptRevision) && (
         <ion-list inset={true}>
           <ion-list-header>整理案（保存前）</ion-list-header>
           <Hint>

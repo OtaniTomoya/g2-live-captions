@@ -115,9 +115,15 @@ function sameSummary(a: Settings, b: Settings) {
 export class AppStore {
   private readonly launchGeneration = newResetId()
   private writingSummary = false
+  private savingMinutes = false
   summaryDestination() {
     const s = this.data.settings
-    return !this.writingSummary && !this.deletion && !s.privateMode && s.display.showMinutes && llmForUse(s, 'summary')
+    return !this.savingMinutes &&
+      !this.writingSummary &&
+      !this.deletion &&
+      !s.privateMode &&
+      s.display.showMinutes &&
+      llmForUse(s, 'summary')
       ? (s.summaryGeneration ?? this.launchGeneration)
       : undefined
   }
@@ -213,10 +219,12 @@ export class AppStore {
 
   async saveConversationAI(field: 'showSupport' | 'showMinutes', value: boolean): Promise<void> {
     if (this.data.pendingAI) throw new Error(REFUSAL.aiSaving)
+    this.savingMinutes = field === 'showMinutes'
     this.set({ pendingAI: true })
     try {
       await this.update((s) => ({ ...s, display: { ...s.display, [field]: value } }))
     } finally {
+      this.savingMinutes = false
       this.set({ pendingAI: false })
     }
   }

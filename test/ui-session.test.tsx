@@ -1454,7 +1454,7 @@ describe('session export (SPEC §11, Q14)', () => {
       Array.from({ length: 21 }, (_, i) => ({
         sessionId: 's1',
         at: 1500 + i,
-        text: '未割り当て' + i,
+        text: 'えっと、未割り当て' + i,
         speaker: 'unknown' as const,
       })),
     )
@@ -1465,6 +1465,8 @@ describe('session export (SPEC §11, Q14)', () => {
     await click($('[data-testid=edit-transcript]'))
     await vi.waitFor(() => expect(top().textContent).toContain('参加者が未割り当てです（22件）'))
     await click($('[data-testid=warnings-next]'))
+    expect($('details').textContent).toContain('発言22')
+    await click($('[data-testid=cleanup-fillers]'))
     expect($('details').textContent).toContain('発言22')
   })
   it('labels the automatic title and stages a prepared correction only in the editor', async () => {

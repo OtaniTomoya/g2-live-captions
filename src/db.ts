@@ -33,6 +33,7 @@ export interface Participant {
   readonly name: string
 }
 export interface PostRequest {
+  localReason?: string
   id: string
   destination?: string | undefined
   sessionCap: number
@@ -310,6 +311,11 @@ export async function finalizeSession(
             phase: 'queued',
             spent: 0,
             attempts: 0,
+            ...(!validCallCount(s.llmCalls) || s.llmCalls >= processing.sessionCap
+              ? { message: '会話のAI利用上限を確認してください。端末内でのみ整理しました。' }
+              : processing.localReason
+                ? { message: processing.localReason }
+                : {}),
             destination:
               validCallCount(s.llmCalls) && s.llmCalls < processing.sessionCap ? processing.destination : undefined,
           }

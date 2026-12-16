@@ -4905,6 +4905,7 @@ it.each([true, false])('runs detached post-processing only when minutes are enab
   expect((await env.db.sessions.get(id))?.post).toMatchObject(
     enabled ? { phase: 'done', spent: 2 } : { phase: 'local', spent: 0 },
   )
+  if (!enabled) expect((await env.db.sessions.get(id))?.post?.message).toContain('議事録がオフ')
   expect(!!(await env.db.recaps.get(id))).toBe(enabled)
 })
 
@@ -4958,10 +4959,12 @@ it.each(['privacy', 'handoff', undefined] as const)(
     expect(request?.aborted).toBe(false)
     const done = env.c.holdStarts(reason)
     const aborted = request?.aborted
+    const hold = env.c.translationRefusal()
     release('{}')
     done?.()
     await settle(200)
     expect(done).toBeTypeOf('function')
+    if (reason === 'handoff') expect(hold).toContain('引き渡し')
     expect(aborted).toBe(reason !== 'handoff')
     expect((await env.db.sessions.get(id))?.post?.spent).toBe(1)
   },
@@ -4974,4 +4977,23 @@ it('records no post-processing job for a private conversation', async () => {
   await finish(env.c.end())
   expect(await env.db.sessions.count()).toBe(0)
   expect(destination.summaryDestination).not.toHaveBeenCalled()
+})
+it('does not reopen automatic processing on a hold release or connectivity change after exit', async () => {
+  const env = setup({
+    deps: { postprocess: { summaryDestination: () => 'target', verifyDestination: async () => true } },
+  })
+  await env.db.sessions.add({
+    ...session('queued'),
+    endedAt: 2,
+    post: { id: 'job', phase: 'queued', revision: 0, attempts: 0, spent: 0 },
+  })
+  const release = env.c.holdStarts()
+  env.fb.sys(OsEventTypeList.SYSTEM_EXIT_EVENT)
+  release?.()
+  env.c.retryProcessing()
+  await settle()
+  expect((await env.db.sessions.get('queued'))?.post?.phase).toBe('queued')
+  env.fb.sys(OsEventTypeList.FOREGROUND_ENTER_EVENT)
+  await settle()
+  expect((await env.db.sessions.get('queued'))?.post?.phase).toBe('local')
 })
