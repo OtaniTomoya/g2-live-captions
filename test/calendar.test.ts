@@ -178,8 +178,12 @@ it('§93 requests whole seconds outwards, retaining only exact overlaps', async 
   const events = await readPrimary('fixture', now + 1, now + 60001, signal())
   expect(events.map((e) => e.summary)).toEqual(['開催'])
   const query = new URL(String(vi.mocked(fetch).mock.calls[0]![0])).searchParams
-  expect(Date.parse(query.get('timeMin')!)).toBe(now)
-  expect(Date.parse(query.get('timeMax')!)).toBe(now + 61000)
+  const lower = Date.parse(query.get('timeMin')!)
+  expect(lower).toBeLessThanOrEqual(now)
+  expect(lower % 1000).toBe(0)
+  const upper = Date.parse(query.get('timeMax')!)
+  expect(upper).toBeGreaterThanOrEqual(now + 61000)
+  expect(upper % 1000).toBe(0)
 })
 it('§93 keeps the context within 1000 Unicode characters even with astral symbols', async () => {
   vi.stubGlobal('fetch', async () =>
@@ -217,4 +221,69 @@ it.each(['network', 'schema', 'provider'])('§93 discards private error details 
   const error = await read().catch((e) => e)
   expect(error).toBeInstanceOf(Error)
   expect(String(error) + JSON.stringify(error)).not.toMatch(/合成した非公開情報|fixture/)
+})
+it.each([
+  ['Pacific/Kiritimati', '-12:00'],
+  ['Pacific/Pago_Pago', '+14:00'],
+] as const)(
+  '§93 retains a local all-day event in %s when the calendar filters on the opposite side of the date line',
+  async (zone, offset) => {
+    const before = process.env.TZ
+    try {
+      process.env.TZ = zone
+      const from = new Date(2026, 10, 2, 12).getTime()
+      const until = from + 60000
+      const start = Date.parse('2026-11-02T00:00:00' + offset)
+      const end = Date.parse('2026-11-03T00:00:00' + offset)
+      vi.stubGlobal('fetch', async (input: string) => {
+        const q = new URL(input).searchParams
+        const overlaps = Date.parse(q.get('timeMin')!) < end && Date.parse(q.get('timeMax')!) > start
+        return Response.json({
+          items: overlaps
+            ? [
+                { summary: '同じ日', start: { date: '2026-11-02' }, end: { date: '2026-11-03' } },
+                event('範囲外', 3000, 3100),
+              ]
+            : [],
+        })
+      })
+      expect((await readPrimary('fixture', from, until, signal())).map((s) => s.summary)).toEqual(['同じ日'])
+    } finally {
+      if (before === undefined) delete process.env.TZ
+      else process.env.TZ = before
+    }
+  },
+)
+it.each(['&#64;', '&#x40;', '&commat;', '%40', '%2540', '%EF%BC%A0'])(
+  '§93 excludes encoded address %s',
+  async (sep) => {
+    const text = 'private' + sep + 'example.invalid'
+    vi.stubGlobal('fetch', async () =>
+      Response.json({
+        items: [
+          {
+            ...event('会議', 0, 30),
+            description: 'mailto:' + text,
+            location: text,
+            attendees: [{ displayName: text }],
+          },
+        ],
+      }),
+    )
+    const events = await read()
+    expect(meetingContext(events, now)).toBe('会議')
+    expect(JSON.stringify(events)).not.toContain('private')
+  },
+)
+it('§93 rejects a final page after ten seconds have elapsed even before the timeout callback', async () => {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+  try {
+    vi.stubGlobal('fetch', async () => {
+      clock.mockReturnValue(now + 10001)
+      return Response.json({ items: [event('遅延', 0, 5)] })
+    })
+    await expect(read()).rejects.toMatchObject({ name: 'TimeoutError' })
+  } finally {
+    clock.mockRestore()
+  }
 })

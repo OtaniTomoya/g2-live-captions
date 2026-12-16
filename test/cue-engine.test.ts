@@ -1671,6 +1671,20 @@ describe('web answer boundaries', () => {
     expect(of('action').at(-1)?.cue.text).toBe('ウェブ未確認　最新')
     expect(of('actionFailed')[0]?.id).not.toBe(of('action').at(-1)?.cue.id)
   })
+  it('§93 never starts a name lookup from a meeting-informed hint', async () => {
+    web.configure(web.snapshot(T0)!.settings, T0, true)
+    startEngine({ mode: mode('conversation', { namedLookup: true }), sessionContext: '予定の参加者' })
+    const text = '青空工業の展示会が来月開かれると発表がありました。'
+    web.observe({ searchEpoch: web.epoch, text, startMs: T0, endMs: T0, speaker: 'unknown' }, true)
+    t.replies.push(
+      JSON.stringify({
+        cue: { type: 'named', trigger: '青空工業', text: '展示企業', lookup: { kind: 'company', first: '', last: '' } },
+      }),
+    )
+    await utter(text)
+    expect(of('cue')[0]?.cue.text).toBe('展示企業')
+    expect(send).not.toHaveBeenCalled()
+  })
   it('limits autonomous lookups by repeated name, interval and running session', async () => {
     const s = web.snapshot(T0)!.settings
     web.configure(s, T0, true)
@@ -2217,4 +2231,15 @@ describe('§93 calendar data boundary', () => {
     expect(t.calls[0]?.call.user).toContain('合成した発言')
     expect(t.calls[0]?.call.user).not.toContain(marker)
   })
+})
+it('§93 keeps meeting-derived replies and triggers out of storage and later prompts', async () => {
+  startEngine({ sessionContext: '合成予定' })
+  t.replies.push(cueJson('answer', '参加者の復唱', '復唱した名前'))
+  await utter('何時ですか？')
+  expect(of('cue')[0]?.cue.text).toBe('参加者の復唱')
+  expect(await db.cues.count()).toBe(0)
+  await advance(5000)
+  await utter('どこですか？')
+  expect(t.calls[1]?.call.user).toContain('どこですか？')
+  expect(t.calls[1]?.call.user).not.toContain('参加者の復唱')
 })

@@ -36,7 +36,7 @@ export interface CalendarEvent {
 // Attendee names are not part of the serializable agenda, even when an item is cloned.
 const names = new WeakMap<CalendarEvent, string>()
 function field(raw: string | undefined, max: number) {
-  if (!raw || raw.normalize('NFKC').includes('@')) return ''
+  if (!raw || /@|mailto:|&(?:#|[a-z]+;)|%[0-9a-f]{2}/i.test(raw.normalize('NFKC'))) return ''
   return Array.from(raw.replace(/[\p{Cc}\p{Bidi_Control}]/gu, ' ').trim())
     .slice(0, max)
     .join('')
@@ -82,6 +82,11 @@ export class CalendarError extends Error {
     super('calendar')
   }
 }
+// Google filters all-day events in the calendar zone. Cover UTC+14 ends and UTC-12 starts.
+function dayEdge(ms: number, hour: number) {
+  const d = new Date(ms)
+  return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate(), hour)
+}
 // §13a: no configurable origin or calendar identifier. Do not forward raw failures.
 export async function readPrimary(
   token: string,
@@ -90,6 +95,12 @@ export async function readPrimary(
   caller: AbortSignal,
 ): Promise<readonly CalendarEvent[]> {
   const signal = AbortSignal.any([caller, AbortSignal.timeout(10000)])
+  const wall = Date.now()
+  const tick = performance.now()
+  const expired = () => signal.aborted || Date.now() - wall >= 10000 || performance.now() - tick >= 10000
+  function check() {
+    if (expired()) throw new Error()
+  }
   try {
     if (
       !/^[a-zA-Z0-9._~+/-]+=*$/.test(token) ||
@@ -105,13 +116,13 @@ export async function readPrimary(
       orderBy: 'startTime',
       maxResults: '250',
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-      timeMin: new Date(Math.floor(from / 1000) * 1000).toISOString(),
-      timeMax: new Date(Math.ceil(to / 1000) * 1000).toISOString(),
+      timeMin: new Date(Math.min(Math.floor(from / 1000) * 1000, dayEdge(from, 10) - 1000)).toISOString(),
+      timeMax: new Date(Math.max(Math.ceil(to / 1000) * 1000, dayEdge(to - 1, 12) + 1000)).toISOString(),
     })
     const seen = new Set<string>()
     const events: CalendarEvent[] = []
     for (let i = 0; i < 10; i++) {
-      signal.throwIfAborted()
+      check()
       const response = await abortable(
         fetch(endpoint + '?' + params, {
           headers: { Authorization: 'Bearer ' + token },
@@ -128,13 +139,17 @@ export async function readPrimary(
         throw new CalendarError(response.status)
       }
       const data = page.parse(await abortable(limitedBody(response, signal).json(), signal))
-      signal.throwIfAborted()
+      check()
       for (const item of data.items) {
         if (item.status === 'cancelled') continue
         const entry = project(item)
         if (entry.start < to && entry.end > from) events.push(entry)
       }
-      if (!data.nextPageToken) return events.sort((a, b) => a.start - b.start)
+      if (!data.nextPageToken) {
+        events.sort((a, b) => a.start - b.start)
+        check()
+        return events
+      }
       if (seen.has(data.nextPageToken)) throw new Error()
       seen.add(data.nextPageToken)
       params.set('pageToken', data.nextPageToken)
@@ -142,7 +157,7 @@ export async function readPrimary(
     throw new Error()
   } catch (error) {
     if (caller.aborted) throw new DOMException('', 'AbortError')
-    if (signal.aborted) throw new DOMException('', 'TimeoutError')
+    if (expired()) throw new DOMException('', 'TimeoutError')
     throw error instanceof CalendarError ? error : new CalendarError(0)
   }
 }
