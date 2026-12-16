@@ -2,6 +2,7 @@ import { liveQuery } from 'dexie'
 import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { llmForUse, validateLlmRecord } from '../config'
 import { type CueRow, type MinuteRow, participantLabel, type SegmentRow, type SessionRow } from '../db'
+import type { Weekly } from '../folder-overview'
 import { CAPTIONS_ONLY_ID, TRANSLATE_ID } from '../modes'
 import {
   initialRecapSettings,
@@ -46,7 +47,7 @@ function usePreferences() {
   return { prefs, fallback }
 }
 
-export function useOperation() {
+export function useOperation(onWeekly?: (result: Weekly) => void) {
   const env = useEnv()
   const { settings, pendingAI } = useData()
   const provider = llmForUse(settings, 'summary')
@@ -117,6 +118,7 @@ export function useOperation() {
       const result = await ready(request, signal, (spent, total) =>
         report('作成中です。AIの利用回数 ' + spent + ' / ' + total + '回'),
       )
+      if (result.weekly && active()) onWeekly?.(result.weekly)
       if (result.draft && active()) preview?.(result.draft)
       report(result.message + '　今回の利用回数 ' + result.spent + '回')
     })

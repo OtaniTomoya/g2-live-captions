@@ -21,6 +21,7 @@ import { endFromPhone, LivePage, MinutesWarning, SaveWarning, switchMic } from '
 import { TranscriptEditor } from './sessions'
 import { MODE_REMOVED } from './store'
 import { TasksPage } from './tasks'
+import { WeeklyReview } from './weekly'
 
 /** ホーム (SPEC §11, I-098a/c, I-099, I-134a). */
 
@@ -524,6 +525,19 @@ export function HomePage() {
         </ion-item>
       </ion-list>
       <ion-list inset={true}>
+        {!busy && (
+          <ion-item
+            button={true}
+            detail={true}
+            data-testid="weekly-review"
+            onClick={() => env.nav.push(<WeeklyReview />)}
+          >
+            <ion-label class="ion-text-wrap">
+              <h2>7日間の振り返り</h2>
+              <p>直近7日間の話題と、未完了・期限切れのやること</p>
+            </ion-label>
+          </ion-item>
+        )}
         <HubLink />
         <ion-item button={true} detail={true} data-testid="tasks" onClick={() => env.nav.push(<TasksPage />)}>
           やること

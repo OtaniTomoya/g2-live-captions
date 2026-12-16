@@ -1,38 +1,62 @@
+import type { ComponentChildren } from 'preact'
+import { useLayoutEffect, useState } from 'preact/hooks'
 import { containsCredential, llmForUse, originOf, unsafeModelLabel } from '../config'
-import { folderData } from '../folder-overview'
+import { overviewData, type Scope, type Weekly } from '../folder-overview'
 import { Hint, Page, WarnCard } from './common'
-import { useData } from './env'
+import { useData, useEnv } from './env'
 import { fmtDateTime, recapLabels, uncitedTimes } from './format'
 import { useRecords } from './people'
 import { useOperation } from './recap'
 
 export function FolderOverview({ id, open }: { id: string; open: (id: string, focus: number) => void }) {
-  const op = useOperation()
+  return <OverviewPage scope={{ folderId: id }} open={open} />
+}
+
+export function OverviewPage({
+  scope,
+  open,
+  children,
+}: {
+  scope: Scope
+  open: (id: string, focus: number) => void
+  children?: ComponentChildren
+}) {
+  const weekly = 'day' in scope
+  const { store } = useEnv()
   const { settings } = useData()
-  const { value: data, notice } = useRecords(() => folderData(op.env.store.db, id))
+  const { value: data, notice } = useRecords(() => overviewData(store.db, scope))
+  const version = JSON.stringify(data?.request)
+  const [result, setResult] = useState<{ version: string; value: Weekly }>()
+  const op = useOperation((value) => setResult({ version, value }))
+  useLayoutEffect(() => {
+    if (result && data && version !== result.version) setResult(undefined)
+  }, [version, result])
   const provider = llmForUse(settings, 'summary')
   const destination = provider ? originOf(provider.endpoint.baseUrl) + '　' + provider.model : ''
   const safe = !!destination && !unsafeModelLabel(destination, settings)
-  const saved = data?.overview
+  const saved = weekly ? (result?.version === version ? result?.value : undefined) : data?.overview
   const segments = new Map(data?.segments.map((s) => [s.id, s]))
   const sessions = new Map(data?.rows.map((s) => [s.id, s]))
   return (
-    <Page title="フォルダの概要" back={true}>
+    <Page title={weekly ? '7日間の振り返り' : 'フォルダの概要'} back={true}>
+      {children}
       {notice}
-      {data === null && <Hint>フォルダが見つかりません。会話の一覧に戻ってください。</Hint>}
+      {data === null && !weekly && <Hint>フォルダが見つかりません。会話の一覧に戻ってください。</Hint>}
       {data && (
         <>
           <ion-list inset={true}>
             <ion-item>
               <ion-label class="ion-text-wrap">
-                <h2>{data.folder.name}</h2>
+                <h2>{data.folder?.name ?? '7日間の主な話題'}</h2>
                 <p>
                   会話{data.rows.length}件・発言{data.segments.length}件
                 </p>
               </ion-label>
             </ion-item>
           </ion-list>
-          {data.rows.length === 0 ? (
+          {weekly && !data.segments.length ? (
+            <Hint>この期間に保存した発言はありません。</Hint>
+          ) : data.rows.length === 0 ? (
             <Hint>会話をフォルダに移すと概要を作成できます。</Hint>
           ) : data.invalid.length ? (
             <>
@@ -50,12 +74,13 @@ export function FolderOverview({ id, open }: { id: string; open: (id: string, fo
                 </ion-item>
               ))}
             </>
-          ) : data.missing ? (
+          ) : data.missing && !weekly ? (
             <WarnCard>発言のない会話が{data.missing}件あります。別のフォルダに移してからお試しください。</WarnCard>
           ) : (
             <>
               <Hint>
-                絞り込みに関係なく、フォルダ内の全会話の訂正後の発言を議事録用のAIに送ります。発言に含まれる個人情報も送られます。AIを最大
+                {weekly ? '期間内の全会話の訂正後の発言を' : '絞り込みに関係なく、フォルダ内の全会話の訂正後の発言を'}
+                議事録用のAIに送ります。発言に含まれる個人情報も送られます。AIを最大
                 {data.calls}回利用し、料金がかかる場合があります。
               </Hint>
               <Hint>
@@ -70,18 +95,21 @@ export function FolderOverview({ id, open }: { id: string; open: (id: string, fo
                 )}
               </Hint>
               <Hint>
-                概要はこの端末に1件保存し、更新が成功すると置き換えます。会話を移動・削除・訂正した場合や、保存期間が過ぎて会話が削除された場合は概要も消えます。
+                {weekly
+                  ? 'やることや議事録は送りません。作成した内容はこの画面だけに表示し、保存しません。'
+                  : '概要はこの端末に1件保存し、更新が成功すると置き換えます。会話を移動・削除・訂正した場合や、保存期間が過ぎて会話が削除された場合は概要も消えます。'}
               </Hint>
               <ion-button
                 expand="block"
-                data-testid="overview-update"
+                data-testid={weekly ? 'weekly-generate' : 'overview-update'}
                 disabled={op.busy || !op.ready || !safe}
                 onClick={(e: Event) => void op.generate(e, data.request)}
               >
-                {saved ? '概要を更新' : '概要を作成'}
+                {weekly ? '話題をまとめる' : saved ? '概要を更新' : '概要を作成'}
               </ion-button>
             </>
           )}
+          {weekly && data.missing > 0 && <Hint>発言のない会話が{data.missing}件あります。</Hint>}
           {op.status}
           {(data.interrupted || data.incomplete) && (
             <WarnCard>

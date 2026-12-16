@@ -189,7 +189,7 @@ export function ActionControls({ minute, task }: { minute?: MinuteRow | undefine
     </div>
   )
 }
-function useToday() {
+export function useToday() {
   const { nav, stackTab } = useEnv()
   const [today, setToday] = useState(() => localDay(Date.now()))
   useLayoutEffect(() => {

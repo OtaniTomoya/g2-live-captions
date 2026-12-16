@@ -1341,6 +1341,108 @@ describe('session export (SPEC §11, Q14)', () => {
     await settle()
     return h
   }
+  it('§76 shows current overdue tasks separately and never duplicates a promoted weekly suggestion', async () => {
+    const h = await savedConversation()
+    const now = Date.now()
+    await h.db.sessions.update('s1', { startedAt: now - 2000, endedAt: now - 500 })
+    await h.db.minutes.add({ sessionId: 's1', at: now - 1500, kind: 'todo', text: '資料を渡す', answer: '' })
+    await h.db.minutes.add({ sessionId: 's1', at: now - 1400, kind: 'topic', text: '今月の展示会', answer: '' })
+    await h.db.minutes.add({
+      sessionId: 's1',
+      at: now - 1300,
+      kind: 'todo',
+      status: 'dismissed',
+      text: '除外済みの候補',
+      answer: '',
+    })
+    const base = { createdAt: now, category: '仕事' as const, revision: 0, urgent: false, status: 'open' as const }
+    await h.db.tasks.bulkAdd([
+      { ...base, id: 'late', title: '見積書を確認', due: '2000-01-01' },
+      { ...base, id: 'today', title: '会場を予約', due: storage.localDay(now) },
+      { ...base, id: 'done', title: '対応済みの用件', due: '2000-01-01', status: 'done' },
+    ])
+    const generate = vi.fn(async () => ({ message: '確認', spent: 0 }))
+    h.env.controller.generateRecap = generate
+    h.env.nav.selectTab('home')
+    await settle()
+    await click($('[data-testid=weekly-review]'))
+    await vi.waitFor(() => expect($('[data-testid=weekly-overdue]').textContent).toContain('見積書を確認'))
+    expect($('[data-testid=weekly-overdue]').textContent).not.toContain('会場を予約')
+    expect(top().textContent).toContain('今月の展示会')
+    expect(top().textContent).not.toContain('除外済みの候補')
+    expect(top().textContent).not.toContain('対応済みの用件')
+    expect(top().textContent).toContain('会場を予約')
+    await click($('[data-action=promote]'))
+    await vi.waitFor(() => expect(top().querySelector('[data-action=promote]')).toBeNull())
+    expect(top().textContent?.split('資料を渡す')).toHaveLength(2)
+    await click($('[data-testid=weekly-overdue] [data-action=done]'))
+    await vi.waitFor(() => expect(top().textContent).not.toContain('見積書を確認'))
+    expect(generate).not.toHaveBeenCalled()
+  })
+  it('§76 rolls the seven local dates and overdue boundary forward on return across New Year', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date(2026, 11, 31, 23, 59))
+      const h = await savedConversation()
+      const start = new Date(2026, 11, 25).getTime()
+      await h.db.sessions.update('s1', { startedAt: start, endedAt: start + 2500 })
+      await h.db.minutes.add({ sessionId: 's1', at: start + 1100, kind: 'todo', text: '期間の初日の候補', answer: '' })
+      await h.db.tasks.add({
+        id: 'd',
+        createdAt: start,
+        title: '年末の締切',
+        category: '仕事',
+        due: '2026-12-31',
+        revision: 0,
+        urgent: false,
+        status: 'open',
+      })
+      h.env.nav.selectTab('home')
+      await settle()
+      await click($('[data-testid=weekly-review]'))
+      await vi.waitFor(() => expect(top().textContent).toContain('期間の初日の候補'))
+      expect(top().querySelector('[data-testid=weekly-overdue]')?.textContent ?? '').not.toContain('年末の締切')
+      window.dispatchEvent(new Event('pagehide'))
+      vi.setSystemTime(new Date(2027, 0, 1, 0, 1))
+      window.dispatchEvent(new Event('pageshow'))
+      await vi.waitFor(() => expect($('[data-testid=weekly-overdue]').textContent).toContain('年末の締切'))
+      expect(top().textContent).not.toContain('期間の初日の候補')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+  it.each(['edit', 'delete'] as const)('§76 removes visible weekly evidence after %s', async (op) => {
+    const h = await savedConversation()
+    const now = Date.now()
+    await h.db.sessions.update('s1', { startedAt: now - 3000, endedAt: now - 1000 })
+    const id = (await h.db.segments.toArray())[0]!.id!
+    const generate = vi.fn(async () => ({
+      message: '作成しました。',
+      spent: 2,
+      ok: true,
+      weekly: {
+        at: now,
+        points: [{ kind: 'key' as const, text: '挨拶の練習', sources: [{ id, start: 0, quote: 'こんにちは' }] }],
+        uncited: [],
+      },
+    }))
+    h.env.controller.generateRecap = generate
+    h.env.nav.selectTab('home')
+    await settle()
+    await click($('[data-testid=weekly-review]'))
+    await vi.waitFor(() => expect($('[data-testid=weekly-generate]')).toBeTruthy())
+    expect(generate).not.toHaveBeenCalled()
+    await click($('[data-testid=weekly-generate]'))
+    await vi.waitFor(() => expect(top().textContent).toContain('挨拶の練習'))
+    if (op === 'delete') await storage.deleteSession(h.db, 's1')
+    else
+      expect(await storage.saveTranscript(h.db, 's1', 0, [], [{ id, editedText: 'こんばんは' }], () => true)).toBe(
+        'saved',
+      )
+    await vi.waitFor(() => expect(top().textContent).not.toContain('挨拶の練習'))
+    expect(top().textContent).not.toContain('こんにちは')
+    expect(generate).toHaveBeenCalledOnce()
+  })
   it('organizes two modes locally, clears selection on filtering and retains conversations after folder deletion', async () => {
     const h = await savedConversation()
     const original = await h.db.sessions.get('s1')

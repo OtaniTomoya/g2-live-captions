@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import 'fake-indexeddb/auto'
 import { expect, it, vi } from 'vitest'
+import * as storage from '../src/db'
 import { deleteSession, saveTranscript, usageOn } from '../src/db'
 import { generateRecap } from '../src/recap-job'
 import { StubTransport, session } from './helpers/lifecycle'
@@ -714,3 +715,52 @@ it('§75 refuses to overwrite a newer publication after the final verification',
   expect(await update()).toMatchObject({ spent: 5, ok: false })
   expect(await db.overviews.get(request.folderId)).toEqual(winner)
 })
+
+it.each(['ok', 'midnight', 'delete', 'new', 'edit', 'cap'] as const)(
+  '§76 weekly evidence and budget (%s)',
+  async (scenario) => {
+    const { db, cfg, transport, abort } = await setup()
+    let time = new Date(2027, 0, 1, 23, 59).getTime()
+    cfg.now = () => time
+    const start = new Date(2026, 11, 26).getTime()
+    await db.sessions.update('s', { startedAt: start, endedAt: start + 20000 })
+    for (const [id, at] of [
+      ['prior', start - 1],
+      ['tomorrow', new Date(2027, 0, 2).getTime()],
+    ] as const) {
+      await db.sessions.add({ ...session(id), startedAt: at, endedAt: at + 30000 })
+      await db.segments.add({ sessionId: id, at, speaker: 'self', text: '期間外の発言' })
+    }
+    await db.tasks.add({
+      id: 'private',
+      title: '非公開の用件',
+      category: '家庭',
+      urgent: false,
+      status: 'open',
+      revision: 0,
+      createdAt: time,
+      due: null,
+    })
+    const request = { day: storage.localDay(time), settingsVersion: 0, members: [{ id: 's', revision: 0 }] }
+    if (scenario === 'cap') cfg.getSettings().caps.dailyCalls = 1
+    const complete = vi.spyOn(transport, 'complete').mockImplementationOnce(async () => {
+      if (scenario === 'delete') await deleteSession(db, 's')
+      if (scenario === 'midnight') time += 60000
+      if (scenario === 'edit') await saveTranscript(db, 's', 0, [], [{ id: 97, editedText: '再変更' }], () => true)
+      if (scenario === 'new') await db.sessions.add({ ...session('new'), startedAt: time - 100, endedAt: time })
+      return response
+    })
+    transport.replies.push(support)
+    const result = await generateRecap(cfg, request, abort.signal, () => {})
+    if (scenario === 'cap') expect(result.message).toContain('今日の残り回数')
+    expect(result.spent).toBe(scenario === 'ok' ? 2 : scenario === 'cap' ? 0 : 1)
+    expect(complete).toHaveBeenCalledTimes(result.spent)
+    for (const [input] of complete.mock.calls) {
+      expect(input.user).not.toMatch(/期間外の発言|非公開の用件|private-title/)
+    }
+    if (scenario === 'ok') expect(result.weekly?.points[0]?.sources[0]?.id).toBe(97)
+    else expect(result.weekly).toBeUndefined()
+    expect(await db.overviews.count()).toBe(0)
+    expect(await db.recaps.count()).toBe(0)
+  },
+)

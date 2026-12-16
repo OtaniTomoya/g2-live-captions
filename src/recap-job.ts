@@ -1,6 +1,6 @@
 import type { Settings } from './config'
 import { type AppDB, sessionDetail, takeDailyCall, usageOn } from './db'
-import { buildOverview, type FolderRequest, folderCurrent } from './folder-overview'
+import { buildOverview, type OverviewRequest, overviewCurrent, type Weekly } from './folder-overview'
 import { LLM_EFFORT_UNSUPPORTED, LLM_FAILURE_MESSAGE } from './llm/check'
 import { LlmError, type LlmTransport } from './llm/client'
 import {
@@ -26,8 +26,14 @@ import { editWire } from './session-chat'
 import { extractTerms, type Term, termPrompt } from './transcript/review'
 
 export type RecapRequest =
-  FolderRequest | { description: string; settingsVersion: number } | (Snapshot & { templateId: string; style: Style })
-export type RecapResult = { message: string; spent: number; draft?: Pick<Template, 'name' | 'guidance'>; ok?: boolean }
+  OverviewRequest | { description: string; settingsVersion: number } | (Snapshot & { templateId: string; style: Style })
+export type RecapResult = {
+  message: string
+  spent: number
+  weekly?: Weekly
+  draft?: Pick<Template, 'name' | 'guidance'>
+  ok?: boolean
+}
 export type GenerateRecap = (
   request: RecapRequest,
   signal: AbortSignal,
@@ -61,7 +67,7 @@ export async function generateRecap(
   let failure = '会話や利用回数を読み込めませんでした。'
   const active = () => !signal.aborted && (automatic ? automatic.valid() : !savingAI?.() && initial === getSettings())
   const current = () =>
-    'folderId' in request ? folderCurrent(db, request) : stillCurrent(db, request.settingsVersion, snapshot)
+    'members' in request ? overviewCurrent(db, request, now) : stillCurrent(db, request.settingsVersion, snapshot)
   const check = () => {
     if (!active()) throw new Error('cancelled')
   }
@@ -135,11 +141,12 @@ export async function generateRecap(
       await verify()
       return text
     }
-    if ('folderId' in request) {
+    if ('members' in request) {
       const error = await buildOverview(db, request, initial, now, active, call, async (calls) => {
         total = calls
         return (await usageOn(db, now())).llmCalls + calls <= initial.caps.dailyCalls
       })
+      if (error && typeof error === 'object') return { ok: true, weekly: error, message: '話題をまとめました。', spent }
       return { ok: !error, message: error ?? '概要を更新しました。', spent }
     }
     if ('description' in request) {
