@@ -70,6 +70,7 @@ module.
   translate controllers (ownership, start-up page vs rebuild).
 - `src/weather.ts` optional idle weather (§45), `src/ui/weather.tsx` consent and attribution, `test/weather.test.ts` timing and data boundaries.
 - `src/cues/code-answer.ts` and `src/ui/code-answer.tsx` phone code blocks (§64), tested in `test/cue-engine.test.ts`, `test/lifecycle-controller.test.ts` and `test/ui-session.test.tsx`.
+- `src/mode-suggestion.ts` local mode suggestions (§65), displayed by `src/ui/home.tsx` and tested in `test/ui-session.test.tsx`.
 - `src/lifecycle/ask-tile.ts` idle voice questions (§63), tested in `test/lifecycle-controller.test.ts`.
 - `src/lifecycle/hub.ts` idle tools, clock, sleep and task pages (§38), `src/ui/hub.tsx` settings, `test/hub.test.ts` layout and preference checks.
 - `src/lifecycle/reader.ts` saved session picker and paged local lens reader (§36).

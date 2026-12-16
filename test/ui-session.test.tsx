@@ -12,6 +12,7 @@ import {
   type SessionRow,
 } from '../src/db'
 import { composeStatus } from '../src/glasses/text'
+import { classifyMode, suggestedMode, suggestedPreset } from '../src/mode-suggestion'
 import { CAPTIONS_ONLY_ID, newCustomMode } from '../src/modes'
 import { STATUS_TEXT } from '../src/status'
 import * as tasks from '../src/tasks'
@@ -3985,4 +3986,111 @@ it('edits the saved microphone separately while recording with the lens off', as
   await ion($('[data-testid=mic-segment]'), 'ionChange', { value: 'glasses' })
   expect(h.store.get().settings.mic).toBe('glasses')
   expect(h.controller.getState().live).toMatchObject({ mic: 'phone', lensOff: true })
+})
+
+describe('§65 local suggestions', () => {
+  it.each([
+    [
+      'lecture',
+      '本日の講義を始めます。',
+      '教科書の第３章を開いてください。',
+      '次回の授業までに課題を提出してください。',
+    ],
+    ['conversation', '定例会議を始めましょう。', '今日の議題は移行の進捗です。', '担当者と期限を決めましょう。'],
+    ['listening', 'ちょっと相談したいことがあります。', '最近とても悩んでいて、誰かに話を聞いてほしいです。'],
+    ['debate', '今回の論題は制服の是非です。', '賛成側の主張に対して反対側から反論します。'],
+    [null, '授業。', '授業。', '授業。'],
+    [null, '定例会議で議題と担当者を決めます。', '講義では教科書を読んで課題を提出します。'],
+    [null, 'お疲れ様でした。', 'また明日。'],
+    [null, '今日は講義に行けません。', '会議があるんです。'],
+    [
+      'lecture',
+      'Welcome to this lecture.',
+      'Open your textbook to chapter five.',
+      'Please submit the assignment before the next class.',
+    ],
+    [
+      'conversation',
+      "Let's start the team meeting.",
+      'The first agenda item is the project deadline.',
+      'Who owns this action item?',
+    ],
+  ] as const)('detects %s from %s', (expected, ...lines) => {
+    expect(classifyMode(lines.map(String))).toBe(expected ?? undefined)
+  })
+  async function saved() {
+    const h = await harness()
+    await h.controller.startSession({ modeId: 'conversation', mic: 'phone' })
+    const id = h.controller.getState().live!.id
+    h.controller.patchLive({
+      transcript: [
+        { id: 1, at: 10, speaker: 'other', text: '本日の講義を始めます。教科書を開いてください。', final: true },
+      ],
+    })
+    await h.controller.end()
+    await h.store.refreshSessions()
+    await settle()
+    return { h, id }
+  }
+  const card = () => document.querySelector('[data-testid=mode-suggestion]')
+  it('previews without changing defaults or starting and dismisses independently', async () => {
+    const { h } = await saved()
+    expect(card()?.textContent).toContain('講義')
+    expect(card()?.textContent).not.toContain('教科書')
+    await click($('[data-testid=preview-mode]'))
+    expect($('[data-testid=start-modes]').getAttribute('value')).toBe('lecture')
+    await click(byText('閉じる', 'ion-button'))
+    expect(h.controller.getState().live).toBeNull()
+    expect(h.store.get().settings.activeModeId).toBe('conversation')
+    await click(byText('提案を閉じる', 'ion-button'))
+    await h.store.refreshSessions()
+    await settle()
+    expect(card()).toBeNull()
+    expect($('[data-testid=participant-prompt]')).toBeTruthy()
+  })
+  it('tracks corrections, blanking, privacy and deletion', async () => {
+    const { h, id } = await saved()
+    expect(card()).toBeTruthy()
+    const row = await h.db.segments.where('sessionId').equals(id).first()
+    await h.db.segments.update(row!.id!, { editedText: '' })
+    await settle()
+    expect(card()).toBeNull()
+    await h.db.segments.update(row!.id!, { editedText: '論題への反論を聞きます。' })
+    await settle()
+    expect(card()?.textContent).toContain('討論')
+    await h.store.update((s) => ({ ...s, privateMode: true }))
+    await settle()
+    expect(card()).toBeNull()
+    await h.store.update((s) => ({ ...s, privateMode: false }))
+    await settle()
+    expect(card()).toBeTruthy()
+    await h.db.sessions.delete(id)
+    await settle()
+    expect(card()).toBeNull()
+  })
+  it('excludes previous, selected, incomplete, obsolete and repurposed modes', async () => {
+    const { h, id } = await saved()
+    const m = h.store.get().modes.find((m) => m.id === 'lecture')!
+    expect(suggestedPreset('lecture', [])).toBeUndefined()
+    expect(suggestedPreset('lecture', [{ ...m, purpose: '変更' }])).toBeUndefined()
+    expect(suggestedPreset('lecture', [{ ...m, noSave: true }])).toBeUndefined()
+    await h.store.update((s) => ({ ...s, activeModeId: 'lecture' }))
+    await settle()
+    expect(card()).toBeNull()
+    await h.db.sessions.update(id, { modeId: 'lecture' })
+    expect(await suggestedMode(h.db, id)).toBeUndefined()
+    await h.db.sessions.update(id, { modeId: 'conversation', saveIncomplete: true })
+    expect(await suggestedMode(h.db, id)).toBeUndefined()
+    await h.db.sessions.update(id, { saveIncomplete: false })
+    expect(await suggestedMode(h.db, id)).toBe('lecture')
+    await h.db.segments.bulkAdd(
+      Array.from({ length: 100 }, (_, at) => ({
+        at: 100 + at,
+        sessionId: id,
+        speaker: 'other' as const,
+        text: 'こんにちは',
+      })),
+    )
+    expect(await suggestedMode(h.db, id)).toBeUndefined()
+  })
 })
