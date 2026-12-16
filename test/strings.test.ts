@@ -14,9 +14,9 @@ import {
   WIDTHS,
 } from '../src/glasses/layout'
 import { actionItemText, actionsMenu, LENS_MENU, lensMenuText } from '../src/glasses/screen'
-import { bracketLabel, droppedText, GLYPH, LENS_TEXT, READER } from '../src/glasses/strings'
+import { bracketLabel, droppedText, GLYPH, HUB, LENS_TEXT, READER, toolLabels } from '../src/glasses/strings'
 import { fits, pageMarker, wrapLines } from '../src/glasses/text'
-import { hubClock, toolLabels } from '../src/lifecycle/hub'
+import { hubClock } from '../src/lifecycle/hub'
 import { BUILTIN_MODES, CUE_LABEL } from '../src/modes'
 
 function glyphsOk(s: string): void {
@@ -38,6 +38,7 @@ describe('fixed lens strings', () => {
   })
 
   it('every fixed string has glyphs', () => {
+    for (const s of Object.values(HUB)) glyphsOk(s)
     for (const s of Object.values(toolLabels)) glyphsOk(s)
     glyphsOk(
       '● 未完了 読込失敗 読み込めません。タップで再試行 未完了のやることはありません 読み込み中 緊急 期限なし 午前 午後',
@@ -54,6 +55,7 @@ describe('fixed lens strings', () => {
     const main = (l: Parameters<typeof roleInnerWidth>[0]) => roleInnerWidth(l, 'main')
     const clock = hubClock(new Date(2026, 11, 31, 12, 59), { ...parseSettings('').hub, hour12: true })
     linesFit(clock, roleInnerWidth(hubLayout('cards'), 'footer') - 4, 1)
+    linesFit(HUB.backHint, main(startLayout()), 1)
     linesFit(LENS_TEXT.startHint, main(startLayout()), 1)
     linesFit(LENS_TEXT.hintCard, main(hintLayout()), 6)
     linesFit(LENS_TEXT.paused, main(pausedLayout()), 2)

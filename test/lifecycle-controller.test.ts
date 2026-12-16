@@ -5678,6 +5678,7 @@ describe('idle tools', () => {
     a.fb.gesture(tap)
     await advance(100)
     expect(main(a)).not.toContain('● 会話を選ぶ')
+    expect(main(a)).toContain('‥ 戻る')
     expect(a.live()).toBeNull()
     a.fb.gesture(back)
     await advance(100)
@@ -5836,5 +5837,116 @@ describe('idle tools', () => {
     expect(main(a)).toContain('● 再編集')
     expect(main(a)).not.toContain('更新後')
     clock.mockRestore()
+  })
+  it.each(['false', 'throw'])('resumes the tools after refused exit (%s)', async (failure) => {
+    const a = make()
+    await advance(100)
+    const exit = vi.spyOn(a.fb.bridge, 'shutDownPageContainer')
+    if (failure === 'false') exit.mockResolvedValueOnce(false)
+    else exit.mockRejectedValueOnce(new Error('private'))
+    a.fb.gesture(back)
+    await advance(100)
+    expect(exit).toHaveBeenCalledOnce()
+    a.fb.gesture(next)
+    await advance(100)
+    expect(main(a)).toContain('● 字幕のみ')
+    expect(a.fb.lensText()).not.toContain('private')
+  })
+  it('waits for task position when visible title prefixes are identical', async () => {
+    const a = make({ tools: ['tasks'] })
+    await done(
+      a.db.tasks.bulkPut(
+        Array.from({ length: 8 }, (_, i) => ({
+          id: String(i),
+          revision: 0,
+          title: '長'.repeat(40) + i,
+          category: '仕事' as const,
+          createdAt: 8 - i,
+          status: 'open' as const,
+          urgent: false,
+          due: null,
+        })),
+      ),
+    )
+    await advance(100)
+    for (const g of [tap, next, next, next]) {
+      a.fb.gesture(g)
+      await advance(50)
+    }
+    const orig = a.fb.bridge.textContainerUpgrade.bind(a.fb.bridge)
+    const slow = vi.spyOn(a.fb.bridge, 'textContainerUpgrade').mockImplementation(async (p) => {
+      if (p.containerID === CONTAINER_ID.footer) await new Promise((r) => setTimeout(r, 500))
+      return orig(p)
+    })
+    a.fb.gesture(next)
+    await advance(50)
+    expect(slow).toHaveBeenCalled()
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(main(a)).not.toContain('仕事')
+    await advance(500)
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(main(a)).toContain('仕事')
+  })
+  it('marks a URL-only title as omitted in task detail', async () => {
+    const a = make({ tools: ['tasks'] })
+    await done(
+      a.db.tasks.put({
+        id: 'x',
+        revision: 0,
+        title: 'https://example.invalid/secret',
+        category: '仕事',
+        createdAt: 1,
+        status: 'open',
+        urgent: false,
+        due: null,
+      }),
+    )
+    await advance(100)
+    for (const g of [tap, tap]) {
+      a.fb.gesture(g)
+      await advance(50)
+    }
+    expect(main(a)).toContain('仕事')
+    expect(main(a)).toContain('リンクなどを省略しました')
+    expect(a.fb.lensText()).not.toContain('secret')
+  })
+  it('allows exit when the idle tool selection repeatedly fails to arrive', async () => {
+    const a = make()
+    await advance(100)
+    vi.spyOn(a.fb.bridge, 'textContainerUpgrade').mockResolvedValue(false)
+    a.fb.gesture(next)
+    await advance(1500)
+    expect(a.c.getState().displayFailed).toBe(true)
+    a.fb.gesture(back)
+    await advance(100)
+    expect(a.fb.shutdowns()).toBe(1)
+  })
+  it('keeps privacy visible even with idle sleep enabled', async () => {
+    const a = make({ blank: true })
+    a.setSettings({ ...a.settings(), privateMode: true })
+    await advance(31000)
+    expect(main(a)).toContain('会話を選ぶ')
+    expect(a.fb.texts.filter((t) => t.id === CONTAINER_ID.status).at(-1)?.content).toContain(STATUS_TEXT.privateIdle)
+  })
+  it('does not revive tools if the host exits during a refused shutdown', async () => {
+    const a = make({ tools: ['captions'] })
+    await advance(100)
+    let release!: () => void
+    vi.spyOn(a.fb.bridge, 'shutDownPageContainer').mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve(false)
+        }),
+    )
+    a.fb.gesture(back)
+    await advance(100)
+    a.c.suspendProcessing()
+    release()
+    await advance(100)
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(a.fb.audio).toHaveLength(0)
   })
 })

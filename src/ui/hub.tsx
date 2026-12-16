@@ -1,6 +1,6 @@
 import { useState } from 'preact/hooks'
 import { hubTools, type Settings } from '../config'
-import { toolLabels } from '../lifecycle/hub'
+import { toolLabels } from '../glasses/strings'
 import { evChecked, evValue, Hint, Page } from './common'
 import { errorText, useData, useEnv } from './env'
 

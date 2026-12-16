@@ -345,6 +345,7 @@ export class LifecycleController implements AppController {
   private readonly engine: CueEngine
   private readonly hub: IdleHub
   private hubSuspended = false
+  private suspension = 0
   private away = false
   private reader: LensReader | null = null
   private pendingSelections = 0
@@ -919,6 +920,7 @@ export class LifecycleController implements AppController {
   private queue = Promise.resolve()
 
   suspendProcessing() {
+    this.suspension++
     this.hubSuspended = true
     if (this.hub.active) {
       this.hub.leave()
@@ -2061,7 +2063,8 @@ export class LifecycleController implements AppController {
       }
       if (this.hub.active) {
         if (list) return
-        if (!this.renderer.promptReady('start')) {
+        const failedBack = input.gesture.kind === 'doubleClick' && this.renderer.hasFailedWrites
+        if (!failedBack && !this.renderer.promptReady('start')) {
           this.lens.render()
           return
         }
@@ -2143,14 +2146,22 @@ export class LifecycleController implements AppController {
           }
           return
         }
-        case 'exitApp':
+        case 'exitApp': {
           this.generatingRecap?.abort()
           this.drafting?.abort()
           this.cancelOnExit()
-          await this.stopSelfCheck()
-          await this.finalize('exit')
-          await this.d.bridge.shutDownPageContainer(1)
+          const suspension = this.suspension
+          try {
+            await this.stopSelfCheck()
+            await this.finalize('exit')
+            if (!(await this.d.bridge.shutDownPageContainer(1))) throw new Error()
+          } catch (err) {
+            if (!this.disposed && suspension === this.suspension && this.d.getSettings().hub.style !== 'modes')
+              this.resumeProcessing()
+            throw err
+          }
           return
+        }
         case 'runQuickAction':
           this.runQuickAction(e.id)
           return

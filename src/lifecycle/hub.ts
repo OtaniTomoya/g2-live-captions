@@ -5,18 +5,12 @@ import { apertureBitmap } from '../glasses/aperture'
 import type { Frame } from '../glasses/frame'
 import type { Gesture } from '../glasses/input'
 import { hubLayout, hubTaskLayout, roleInnerWidth, startLayout } from '../glasses/layout'
+import { HUB, LENS_TEXT, toolLabels } from '../glasses/strings'
 import { fitLine, pageMarker, sanitizeGlyphs } from '../glasses/text'
 import { compareTasks, type TaskRow } from '../tasks'
 import { readerPages, readerText } from './reader'
 
 type Options = Settings['hub']
-export const toolLabels: Record<HubTool, string> = {
-  record: '会話を選ぶ',
-  captions: '字幕のみ',
-  reader: '保存した会話',
-  tasks: 'やること',
-  translate: '翻訳',
-}
 export function visibleTools(h: Options, translate: boolean): HubTool[] {
   const tools = h.tools.filter((t) => translate || t !== 'translate')
   return tools.length ? tools : ['record']
@@ -133,7 +127,9 @@ export class IdleHub {
     }
     if (this.asleep || this.screen === 'modes') {
       this.unsubscribe()
-      return this.asleep ? blank : base
+      if (this.asleep) return blank
+      const main = base.text.main ?? ''
+      return { ...base, text: { ...base.text, main: main.slice(0, -LENS_TEXT.startHint.length) + HUB.backHint } }
     }
     if (h.style !== 'plain' || this.screen !== 'tools') this.observe()
     else this.unsubscribe()
@@ -148,22 +144,22 @@ export class IdleHub {
       .map((l) => fitLine(sanitizeGlyphs(l), roleInnerWidth(layout, 'main') - 4))
       .join('\n')
     if (h.style === 'plain') return { layout, text: { main, status }, images: {} }
-    const count = this.rows === null ? '読込失敗' : this.rows === undefined ? '…' : String(this.rows.length)
+    const count = this.rows === null ? HUB.failed : this.rows === undefined ? '…' : String(this.rows.length)
     return {
       layout,
       text: {
         main,
         status,
         footer: fitLine(hubClock(new Date(this.now()), h), roleInnerWidth(layout, 'footer') - 4),
-        trigger: fitLine('未完了 ' + count, roleInnerWidth(layout, 'trigger') - 4),
+        trigger: fitLine(HUB.count + count, roleInnerWidth(layout, 'trigger') - 4),
       },
       images: { aperture: apertureBitmap('paused') },
     }
   }
   private tasks(status: string): Frame {
     const rows = this.rows
-    let main = rows === null ? '読み込めません。タップで再試行' : rows ? '未完了のやることはありません' : '読み込み中'
-    let footer = 'やること'
+    let main = rows === null ? HUB.retry : rows ? HUB.empty : HUB.loading
+    let footer = HUB.tasks
     if (rows?.length) {
       footer += '　' + pageMarker(this.index, rows.length)
       if (this.screen === 'detail') {
@@ -179,7 +175,12 @@ export class IdleHub {
           .join('\n')
       }
     }
-    return { layout: taskLayout, text: { main: fitBody(main), footer: fitLine(footer, width), status }, images: {} }
+    return {
+      positionRequired: true,
+      layout: taskLayout,
+      text: { main: fitBody(main), footer: fitLine(footer, width), status },
+      images: {},
+    }
   }
   input(g: Gesture): HubTool | 'handled' | 'woke' | undefined {
     if (!this.visible) return
@@ -216,7 +217,12 @@ export class IdleHub {
       if (g.kind === 'click') {
         const row = this.rows[this.index]!
         this.pages = readerPages(
-          (row.urgent ? '緊急　' : '') + row.category + '　' + (row.due ?? '期限なし') + '\n' + row.title,
+          (row.urgent ? HUB.urgent : '') +
+            row.category +
+            '　' +
+            (row.due ?? HUB.undated) +
+            '\n' +
+            readerText(row.title),
         )
         this.page = 0
         this.screen = 'detail'
