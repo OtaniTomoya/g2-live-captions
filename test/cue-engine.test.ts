@@ -1487,6 +1487,10 @@ describe('web answer boundaries', () => {
   })
   it.each([
     ['晴れ https://example.invalid/info', '晴れ'],
+    ['詳細はhttps://example.invalid/infoを参照', '詳細はを参照'],
+    ['資料 example.invalid/info。明日', '資料 。明日'],
+    ['[資料](https://example.invalid/info)を見る', '資料を見る'],
+    ['詳細はhttps://x.jp/aを参照', '詳細はを参照'],
     ['URLhttps://example.invalid/info。締切は明日です', 'URL。締切は明日です'],
     ['https://example.invalid/info。締切は明日です', '。締切は明日です'],
   ])('omits result URLs echoed by the model from saved web answers %s', async (answer, expected) => {
@@ -1496,6 +1500,7 @@ describe('web answer boundaries', () => {
     await engine.runAction(ANSWER_LAST)
     await settle()
     expect(of('action').at(-1)?.cue.text).toBe('ウェブ参照　' + expected)
+    for (const { cue } of of('action')) expect(cue.text).not.toMatch(/example\.invalid|x\.jp|https:\/\//)
     expect(JSON.stringify(await db.cues.toArray())).not.toContain(url)
   })
   it('cleans up when action setup throws', async () => {
@@ -1505,6 +1510,7 @@ describe('web answer boundaries', () => {
     await engine.runAction(ANSWER_LAST)
     expect(engine).toMatchObject({ action: null })
     expect(of('actionFailed')).toHaveLength(1)
+    expect(of('llmError')).toHaveLength(0)
   })
   it('never retries an authentication failure as the answer', async () => {
     t.replies.push(new LlmError('auth'))
@@ -1514,14 +1520,30 @@ describe('web answer boundaries', () => {
   })
   it('keeps a replacement when the earlier decision arrives late', async () => {
     const gate = deferred()
-    t.replies.push(gate.promise, '{"query":null}', '最新')
+    const current = deferred()
+    t.replies.push(gate.promise, current.promise, '最新')
     const old = engine.runAction(ANSWER_LAST)
     await settle()
-    await engine.runAction(ANSWER_LAST)
+    const newer = engine.runAction(ANSWER_LAST)
+    await settle()
     gate.resolve('{"query":"天気"}')
     await old
+    await settle()
+    expect(of('action').at(-1)?.cue.streaming).toBe(true)
+    current.resolve('{"query":null}')
+    await newer
     expect(send).not.toHaveBeenCalled()
     expect(of('action').at(-1)?.cue.text).toBe('ウェブ未確認　最新')
     expect(of('actionFailed')[0]?.id).not.toBe(of('action').at(-1)?.cue.id)
+  })
+  it('clears the web timer on preparation failure after snapshot', async () => {
+    const count = vi.getTimerCount()
+    vi.spyOn(Intl, 'DateTimeFormat').mockImplementationOnce(() => {
+      throw new Error('clock unavailable')
+    })
+    await engine.runAction(ANSWER_LAST)
+    expect(of('actionFailed').at(-1)?.reason).toBe('preparation')
+    expect(vi.getTimerCount()).toBe(count)
+    expect(of('llmError')).toHaveLength(0)
   })
 })

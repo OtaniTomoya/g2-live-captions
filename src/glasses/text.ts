@@ -57,6 +57,26 @@ export function stripMarkdown(text: string): string {
     .trim()
 }
 
+/** Keep Japanese prose attached to ASCII links. Only treat bare hosts as links
+ * when they are supplied sources or include a path (Node.js is also a name). */
+export function webAnswerText(text: string, sources: readonly { url: string }[]) {
+  const hosts = new Set(sources.map((s) => new URL(s.url).hostname))
+  const plain = text.replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+  return stripMarkdown(
+    plain.replace(
+      /(?:https?:\/\/|www\.)(?:[\x21-\x7e]+|[^\s。、！？「」『』【】（）〈〉《》]*)|\b(?:[a-z0-9-]{1,63}\.)+[a-z]{2,63}\b(?:[/?#][\x21-\x7e]*)?/gi,
+      (link) =>
+        link.includes('/') ||
+        link.includes('?') ||
+        link.includes('#') ||
+        /^www\./i.test(link) ||
+        hosts.has(link.toLowerCase())
+          ? ''
+          : link,
+    ),
+  )
+}
+
 /** Cue / quick-action text for the lens: markdown out, glyphs safe. */
 export function prepareCueText(text: string): string {
   return sanitizeGlyphs(stripMarkdown(text))

@@ -13,7 +13,7 @@ import {
   type UsageRow,
   validCallCount,
 } from '../db'
-import { stripMarkdown } from '../glasses/text'
+import { webAnswerText } from '../glasses/text'
 import {
   abortable,
   LlmError,
@@ -120,7 +120,7 @@ export type CueEvent =
       readonly type: 'actionFailed'
       readonly id: string
       readonly interrupted?: boolean
-      readonly reason: ReservationFailure
+      readonly reason: ReservationFailure | 'preparation'
     }
   /** LLM status for the `llm` source of the status board (null = clear). */
   | { readonly type: 'status'; readonly status: Status | null }
@@ -1207,7 +1207,7 @@ export class CueEngine {
     const base = { id, kind: 'action' as const, label, trigger: '' }
     // 要約 runs on the summary AI, quick actions on the actions AI (SPEC §8.1).
     const use: EngineUse = kind === 'summary' ? 'summary' : 'actions'
-    const failed = (reason: ReservationFailure) => {
+    const failed = (reason: ReservationFailure | 'preparation') => {
       if (g === this.gen)
         this.deps.emit({
           type: 'actionFailed',
@@ -1219,6 +1219,7 @@ export class CueEngine {
     let rev = this.settingsRev
     let web: ReturnType<WebSpeech['snapshot']>
     let timedOut = false
+    let preparing = true
     let deadline: unknown = null
     const cancel = () => ac.abort()
     try {
@@ -1230,8 +1231,9 @@ export class CueEngine {
           }, 30000)
         : null
       web?.signal.addEventListener('abort', cancel, { once: true })
-      const window = web ? AbortSignal.any([ac.signal, AbortSignal.timeout(20000)]) : undefined
       const snapshot = web ? actionUserPrompt(this.promptContext(), prompt) : undefined
+      const window = web ? AbortSignal.any([ac.signal, AbortSignal.timeout(20000)]) : undefined
+      preparing = false
       if (web) this.deps.emit({ type: 'action', cue: { ...base, text: '回答を準備中', streaming: true } })
       // Inside try: a rejected/cancelled replacement still clears action state in finally.
       const receipt: Receipt = {}
@@ -1258,7 +1260,7 @@ export class CueEngine {
       const view = { ...base, ...(result.sources ? { sources: result.sources } : {}) }
       this.deps.emit({ type: 'action', cue: { ...view, text: prefix, streaming: true } })
       rev = this.settingsRev
-      const display = (text: string) => (result.sources ? stripMarkdown(text) : text)
+      const display = (text: string) => (result.sources ? webAnswerText(text, result.sources) : text)
       const stream = this.deps.transport.stream(
         {
           receipt,
@@ -1292,6 +1294,7 @@ export class CueEngine {
       this.persist({ at: this.now(), kind, label, text: prefix + text, trigger: '', quiet: false })
     } catch (e) {
       if (g !== this.gen) return
+      if (preparing) return failed('preparation')
       const error = ac.signal.aborted ? new LlmError(timedOut ? 'timeout' : 'aborted') : e
       failed(error instanceof LlmError ? error.reason : 'network')
       this.fail('action', use, error, rev)
