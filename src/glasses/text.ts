@@ -1,5 +1,5 @@
 import { getAdvW, getTextWidth, measureTextWrap } from '@evenrealities/pretext'
-import type { Width } from '../config'
+import { containsCredential, containsStoredKey, type Settings, type Width } from '../config'
 import { CUE_BODY_LINES, cueInnerWidth, WIDTHS } from './layout'
 
 /**
@@ -36,6 +36,19 @@ export function sanitizeGlyphs(text: string): string {
 }
 
 export const DISPLAY_URL = /(?:https?:\/\/|wss?:\/\/|www\.)[^\s。、！？「」『』【】（）〈〉《》]+/gi
+
+export function readerBody(text: string) {
+  return sanitizeGlyphs(text.normalize('NFC')).replace(DISPLAY_URL, '').trim()
+}
+
+// Removing unsupported characters can join fragments into a credential. Check before wrapping.
+export function unsafeTranscript(text: string, settings: Settings) {
+  const unsafe = (s: string) =>
+    containsCredential(s, settings) || containsStoredKey(s.replace(/[\s\p{Cf}\p{Variation_Selector}]/gu, ''), settings)
+  if (unsafe(text)) return true
+  const visible = readerBody(text)
+  return visible !== text && unsafe(visible)
+}
 
 /** Removes markdown markers and URLs so the lens shows plain essentials (SPEC §5.3). */
 export function stripMarkdown(text: string): string {

@@ -203,6 +203,8 @@ export const markedMinutes = <T extends MinuteLike>(s: SessionRow, minutes: read
   minutes.map((m) => (earlierMinute(s, m) ? { ...m, text: '（編集前）' + m.text } : m))
 export const EXPORT_NOTICE = '文字起こしやAIの出力には誤りが含まれる場合があります。重要な内容は確認してください。'
 
+const importedTime = '文字起こしからの取り込み。日時は取り込み時刻です。録音の長さは不明です。'
+
 export function sessionText(
   s: SessionRow,
   segments: readonly SegmentRow[],
@@ -215,7 +217,8 @@ export function sessionText(
   if (s.transcriptRevision && (minutes.some((m) => earlierMinute(s, m)) || (includeCues && cues.some(hasCueText))))
     lines.push(ORIGINAL_AI)
   if (s.saveIncomplete) lines.push(SAVE_INCOMPLETE_NOTICE)
-  if (s.endedAt !== null) lines.push(`長さ: ${fmtDuration(s.endedAt - s.startedAt)}　AI費用: ${fmtEstimate(s)}`)
+  if (s.imported === 'text') lines.push(importedTime + '　AI費用: ' + fmtEstimate(s))
+  else if (s.endedAt !== null) lines.push(`長さ: ${fmtDuration(s.endedAt - s.startedAt)}　AI費用: ${fmtEstimate(s)}`)
   if (recap) lines.push('', '■ 保存したAI要約', ...recapLines(recap, segments))
   lines.push('', '■ 文字起こし')
   for (const line of transcriptLines(s, segments)) lines.push(line)
@@ -280,7 +283,9 @@ export function sessionDocument(
   if (s.transcriptRevision && (minutes.some((m) => earlierMinute(s, m)) || (includeCues && cues.some(hasCueText))))
     notes.push(ORIGINAL_AI)
   if (s.saveIncomplete) notes.push(SAVE_INCOMPLETE_NOTICE)
-  if (s.endedAt !== null) notes.push('長さ: ' + fmtDuration(s.endedAt - s.startedAt) + '　AI費用: ' + fmtEstimate(s))
+  if (s.imported === 'text') notes.push(importedTime + '　AI費用: ' + fmtEstimate(s))
+  else if (s.endedAt !== null)
+    notes.push('長さ: ' + fmtDuration(s.endedAt - s.startedAt) + '　AI費用: ' + fmtEstimate(s))
   const sections = []
   if (recap) sections.push({ id: 'recap', label: '保存したAI要約', lines: recapLines(recap, segments) })
   if (s.state?.ai?.showMinutes !== false || minutes.length) {

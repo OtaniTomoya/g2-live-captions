@@ -622,6 +622,7 @@ export class LifecycleController implements AppController {
       (f) => this.renderer.show(f),
       () => this.closeReader(),
       () => this.changed(),
+      this.d.getSettings,
     )
     this.reader.open(id)
     return true
@@ -2581,6 +2582,7 @@ export class LifecycleController implements AppController {
           (use) => JSON.stringify(llmForUse(this.lastSettings, use)) !== JSON.stringify(llmForUse(s, use)),
         ))
     this.lastSettings = s
+    this.reader?.settingsChanged()
     if (this.run && clearGuidance) {
       this.run.guidance = ''
       this.changed()

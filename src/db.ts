@@ -51,6 +51,8 @@ export interface PostJob {
   attempts: number
 }
 export interface SessionRow {
+  /** §79 uses import time for ordering and retention. */
+  readonly imported?: 'text'
   readonly referencesAllowed?: boolean | undefined
   readonly speakersReviewed?: boolean | undefined
   readonly hideAutoTitle?: boolean

@@ -4,7 +4,7 @@ import { expect, it, vi } from 'vitest'
 import { mailDraft, makeDraft, recentSpeech } from '../src/followup'
 import { TranscriptStore } from '../src/transcript/store'
 import { StubTransport, session } from './helpers/lifecycle'
-import { $, click, harness, input, top } from './helpers/ui'
+import { $, click, FAKE_STT_KEY, harness, input, top } from './helpers/ui'
 
 it('passes only the visible draft as the body with no recipient or extra headers', () => {
   const text = '本文🎶+ &bcc=other?cc=%0A#x\r\nSubject: テスト\r別の行\n最後'
@@ -314,4 +314,13 @@ it('keeps live speaker codes out of drafts without assuming a phone roster', asy
     '話者番号・内部記号・画面用ラベルを本文で人の呼称として使った場合はconflict',
   )
   expect(transport.calls[1]!.system).toContain('相手先')
+})
+
+it('rejects a credential in saved speech before reservation', async () => {
+  const { db, transport, run } = await setup()
+  await db.segments.add({ sessionId: 's', at: 23, speaker: 'other', text: '合成案件 ' + FAKE_STT_KEY })
+  const result = await run()
+  expect(result.message).toContain('キー')
+  expect(transport.calls).toHaveLength(0)
+  expect(await db.usage.count()).toBe(0)
 })

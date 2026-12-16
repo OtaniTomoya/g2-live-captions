@@ -1,10 +1,11 @@
 import { liveQuery } from 'dexie'
+import type { Settings } from '../config'
 import { type AppDB, listSessions, participantLabel, type SessionRow, sessionDetail } from '../db'
 import type { Frame } from '../glasses/frame'
 import type { Gesture } from '../glasses/input'
 import { PAGE_LINES, pagedLayout, roleInnerWidth } from '../glasses/layout'
 import { READER as R } from '../glasses/strings'
-import { DISPLAY_URL, fitLine, pageMarker, sanitizeGlyphs, wrapLines } from '../glasses/text'
+import { fitLine, pageMarker, readerBody, unsafeTranscript, wrapLines } from '../glasses/text'
 import { sameAction } from '../recap-store'
 import { statusText } from '../tasks'
 import { earlierMinute, fmtDateTime, gapText, MINUTE_UNANSWERED, recapLabels, SPEAKER_LABEL } from '../ui/format'
@@ -13,7 +14,7 @@ type Detail = NonNullable<Awaited<ReturnType<typeof sessionDetail>>>
 const layout = pagedLayout('reader')
 const width = roleInnerWidth(layout, 'main')
 export function readerText(s: string) {
-  return sanitizeGlyphs(s.normalize('NFC')).replace(DISPLAY_URL, '').trim() || R.omitted
+  return readerBody(s) || R.omitted
 }
 function line(s: string) {
   return fitLine(readerText(s).replace(/\s+/g, ' '), width)
@@ -103,6 +104,7 @@ export class LensReader {
     private show: (frame: Frame) => void,
     private exit: () => void,
     private notify: () => void,
+    private settings: () => Settings,
   ) {}
   get sessionId() {
     return this.id
@@ -200,8 +202,19 @@ export class LensReader {
   }
   private move(item: number, last: boolean) {
     this.item = item
-    this.pages = readerPages(this.items?.[item] ?? R.none)
+    this.paginate()
     this.page = last ? this.pages.length - 1 : 0
+    this.draw()
+  }
+  private paginate() {
+    const text = this.items?.[this.item] ?? R.none
+    this.pages = unsafeTranscript(text, this.settings()) ? [R.omitted] : readerPages(text)
+  }
+  settingsChanged() {
+    if (this.items) {
+      this.paginate()
+      this.page = Math.min(this.page, this.pages.length - 1)
+    }
     this.draw()
   }
   draw() {
@@ -209,13 +222,15 @@ export class LensReader {
       footer: string = R.back
     if (!main) {
       const s = this.detail?.session ?? this.sessions[this.selected]!
-      const title = line(s.title || (!s.hideAutoTitle && s.post?.title ? R.ai + s.post.title : s.modeName))
+      const settings = this.settings()
+      const safeLine = (text: string) => (unsafeTranscript(text, settings) ? R.omitted : line(text))
+      const title = safeLine(s.title || (!s.hideAutoTitle && s.post?.title ? R.ai + s.post.title : s.modeName))
       if (!this.detail) {
         main = [
           R.list + ' ' + pageMarker(this.selected, this.sessions.length),
           fmtDateTime(s.startedAt),
-          line(s.modeName),
-          ...(title === line(s.modeName) ? [] : [title]),
+          safeLine(s.modeName),
+          ...(title === safeLine(s.modeName) ? [] : [title]),
         ].join('\n')
         footer = R.choose
       } else if (!this.items) {

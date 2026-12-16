@@ -209,7 +209,7 @@ export async function makeDraft(
       for (const text of web) turns.push({ turn: turns.length + 1, speaker: 'web', text })
     }
     total = web || documents || memory ? 2 : editing ? windows.length : calls
-    if (attached && windows.some((w) => w.some((t) => containsCredential(t.text, initial))))
+    if (windows.some((w) => w.some((t) => containsCredential(t.text, initial))))
       return result('発言にキーを含む可能性があるため送信できません。')
     if (!total) return result('確定した発言がありません。')
     failure = 'AIの利用回数を確認できませんでした。'

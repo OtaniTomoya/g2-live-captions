@@ -5,7 +5,7 @@ import * as storage from '../src/db'
 import { deleteSession, saveTranscript, usageOn } from '../src/db'
 import { generateRecap } from '../src/recap-job'
 import { StubTransport, session } from './helpers/lifecycle'
-import { harness } from './helpers/ui'
+import { FAKE_STT_KEY, harness } from './helpers/ui'
 import cases from './recap-cases.json'
 
 const result = (turn: number, quote: string) =>
@@ -811,4 +811,13 @@ it('§76 never spends tomorrow’s allowance when midnight falls just after the 
   } finally {
     spy.mockRestore()
   }
+})
+
+it('rejects a credential in saved speech before reservation', async () => {
+  const { db, transport, run } = await setup()
+  await db.segments.add({ sessionId: 's', at: 23, speaker: 'other', text: '合成案件 ' + FAKE_STT_KEY })
+  const result = await run()
+  expect(result.message).toContain('キー')
+  expect(transport.calls).toHaveLength(0)
+  expect(await db.usage.count()).toBe(0)
 })
