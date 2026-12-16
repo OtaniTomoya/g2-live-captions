@@ -36,7 +36,13 @@ export interface CalendarEvent {
 // Attendee names are not part of the serializable agenda, even when an item is cloned.
 const names = new WeakMap<CalendarEvent, string>()
 function field(raw: string | undefined, max: number) {
-  if (!raw || /@|mailto:|&(?:#|[a-z]+;)|%[0-9a-f]{2}/i.test(raw.normalize('NFKC'))) return ''
+  if (!raw) return ''
+  if (raw.includes('&')) {
+    const template = document.createElement('template')
+    template.innerHTML = raw.replaceAll('<', '&lt;')
+    raw = template.content.textContent ?? ''
+  }
+  if (/@|mailto:|&(?:#|[a-z]+;)|%[0-9a-f]{2}/i.test(raw.normalize('NFKC'))) return ''
   return Array.from(raw.replace(/[\p{Cc}\p{Bidi_Control}]/gu, ' ').trim())
     .slice(0, max)
     .join('')

@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { meetingContext, readPrimary } from '../src/calendar'
 
@@ -286,4 +287,20 @@ it('§93 rejects a final page after ten seconds have elapsed even before the tim
   } finally {
     clock.mockRestore()
   }
+})
+it('§93 retains ordinary HTML entities without interpreting tags', async () => {
+  vi.stubGlobal('fetch', async () =>
+    Response.json({
+      items: [
+        {
+          ...event('研究開発 &amp; 営業', 0, 30),
+          description: '進捗&nbsp;確認',
+          location: 'a&amp;#64;example.invalid',
+        },
+      ],
+    }),
+  )
+  const events = await read()
+  expect(meetingContext(events, now)).toMatch(/^研究開発 & 営業\n進捗\s確認$/)
+  expect(events[0]?.location).toBe('')
 })
