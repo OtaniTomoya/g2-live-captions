@@ -9666,3 +9666,134 @@ describe('§62 live dictation', () => {
     expect(await next.result).toHaveProperty('error')
   })
 })
+
+describe('§67 phone chat', () => {
+  function chat(env: Env, question = '質問') {
+    return env.c.askPhone({ settings: env.settings(), question, previous: [] }, new AbortController().signal)
+  }
+  it('only sends recent complete turns and charges once without creating a session', async () => {
+    const e = setup()
+    e.transport.replies.push('例です。\n```ts\nconst n=1\n```')
+    const job = e.c.askPhone(
+      {
+        settings: e.settings(),
+        question: '例',
+        previous: ['古い', '一', '二', '三'].map((question) => ({ question, answer: { text: '回答' } })),
+      },
+      new AbortController().signal,
+    )
+    expect(await chat(e)).toHaveProperty('message')
+    expect(e.c.holdStarts()).toBeNull()
+    expect(await done(job)).toMatchObject({ turn: { answer: { text: '例です。', code: 'const n=1' } } })
+    expect(e.transport.calls).toHaveLength(1)
+    expect(e.transport.calls[0]).toMatchObject({
+      singleAttempt: 'history',
+      use: 'actions',
+      maxTokens: e.settings().caps.actionMaxTokens,
+    })
+    expect(JSON.parse(e.transport.calls[0]!.user)).toEqual({
+      question: '例',
+      previousTurns: ['一', '二', '三'].map((question) => ({ question, answer: '回答' })),
+    })
+    expect((await e.db.usage.toArray())[0]?.llmCalls).toBe(1)
+    expect(await e.db.sessions.count()).toBe(0)
+  })
+  it('refuses disabled, stale, key-bearing and exhausted requests', async () => {
+    const e = setup()
+    const s = e.settings()
+    expect(await done(chat(e, s.llmProviders[0]!.endpoint.apiKey))).toHaveProperty('message')
+    e.setSettings({ ...s, display: { ...s.display, showSupport: false } })
+    expect(await done(chat(e))).toHaveProperty('message')
+    expect(
+      await e.c.askPhone({ settings: s, question: '前', previous: [] }, new AbortController().signal),
+    ).toHaveProperty('message')
+    e.setSettings({ ...s, caps: { ...s.caps, dailyCalls: 1 } })
+    e.transport.replies.push(s.sttProviders[0]!.endpoint.apiKey)
+    expect(await done(chat(e))).toHaveProperty('message')
+    expect(await done(chat(e))).toHaveProperty('message')
+    expect(e.transport.calls).toHaveLength(1)
+  })
+  it.each(['exit', 'settings', 'dispose'])('cancels outstanding requests on %s', async (why) => {
+    const e = setup()
+    e.transport.replies.push(new Promise<string>(() => {}))
+    const job = chat(e)
+    await settle()
+    expect(e.transport.calls).toHaveLength(1)
+    if (why === 'exit') e.fb.sys(OsEventTypeList.SYSTEM_EXIT_EVENT)
+    else if (why === 'dispose') void e.c.dispose()
+    else e.setSettings({ ...e.settings(), llmProviders: [] })
+    expect(await done(job)).toHaveProperty('message')
+  })
+  it('bounds stalled storage without dispatch', async () => {
+    const e = setup()
+    const timeout = new AbortController()
+    const spy = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(timeout.signal)
+    vi.spyOn(e.db.usage, 'get').mockImplementationOnce(() => new Promise(() => {}) as never)
+    try {
+      const job = chat(e)
+      await settle()
+      expect(spy).toHaveBeenCalledWith(30000)
+      timeout.abort()
+      expect(await done(job)).toHaveProperty('message')
+      expect(e.transport.calls).toHaveLength(0)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it.each(['length', 'empty', 'badRequest', 'ok'])(
+    'checks completion and forbids redirects and retries for %s',
+    async (why) => {
+      const e = setup()
+      const s = e.settings()
+      e.setSettings({ ...s, llmUse: { ...s.llmUse, actions: { ...s.llmUse.actions, effort: 'low' } } })
+      const send = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+        if (why === 'badRequest')
+          return Response.json({ error: { message: 'unsupported reasoning_effort' } }, { status: 400 })
+        return Response.json({
+          choices: [
+            {
+              finish_reason: why === 'length' ? 'length' : 'stop',
+              message: { content: why === 'empty' ? '' : '回答' },
+            },
+          ],
+        })
+      })
+      e.transport.complete = createLlmTransport(e.settings, { fetch: send }).complete
+      const reply = await done(chat(e))
+      expect(reply).toHaveProperty(why === 'ok' ? 'turn' : 'message')
+      if (why === 'badRequest') expect(reply).toMatchObject({ message: expect.stringContaining('考える量') })
+      expect(send).toHaveBeenCalledTimes(1)
+      expect(send.mock.calls[0]?.[1]?.redirect).toBe('error')
+    },
+  )
+
+  it('allows a new chat before a cancelled provider settles', async () => {
+    const e = setup()
+    let late = () => {}
+    e.transport.replies.push(
+      new Promise<string>((resolve) => {
+        late = () => resolve('古い回答')
+      }),
+      '新しい回答',
+    )
+    const job = new AbortController()
+    const first = e.c.askPhone({ settings: e.settings(), question: '前', previous: [] }, job.signal)
+    await settle()
+    job.abort()
+    expect(await first).toHaveProperty('message')
+    const next = chat(e, '次')
+    late()
+    expect(await done(next)).toMatchObject({ turn: { answer: { text: '新しい回答' } } })
+    expect(e.transport.calls[1]?.user).not.toContain('前')
+  })
+  it.each([0, 1])('selects whole exchanges up to 12000 units plus %i', async (extra) => {
+    const e = setup()
+    const previous = [
+      { question: '前', answer: { text: '文'.repeat(11995 + extra) } },
+      { question: '次', answer: { text: '例', code: 'ab' } },
+    ]
+    await done(e.c.askPhone({ settings: e.settings(), question: '続き', previous }, new AbortController().signal))
+    expect(JSON.parse(e.transport.calls[0]!.user).previousTurns).toHaveLength(2 - extra)
+  })
+})

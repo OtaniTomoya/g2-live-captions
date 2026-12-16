@@ -1,0 +1,114 @@
+import { useLayoutEffect, useState } from 'preact/hooks'
+import { containsCredential, llmForUse, originOf, unsafeModelLabel, validateLlmRecord } from '../config'
+import { contextFor, type Turn } from '../phone-chat'
+import { CodeAnswer } from './code-answer'
+import { evValue, Hint, Page } from './common'
+import { useData } from './env'
+import { useOperation } from './recap'
+
+export function PhoneChat() {
+  const { settings, pendingAI } = useData()
+  const op = useOperation()
+  const { controller, store } = op.env
+  const [draft, set] = useState('')
+  const [turns, update] = useState<(Turn & { id: string })[]>([])
+  const [owner, bind] = useState(settings)
+  const provider = llmForUse(settings, 'actions')
+  const target = provider ? originOf(provider.endpoint.baseUrl) + '　' + provider.model : ''
+  const issue = !controller.askPhone
+    ? 'この環境では質問できません。'
+    : pendingAI
+      ? 'AI設定を保存中です。'
+      : !settings.display.showSupport
+        ? '会話サポートをオンにしてください。'
+        : !provider || validateLlmRecord(provider).length || unsafeModelLabel(target, settings)
+          ? 'クイック操作のAIを設定してください。'
+          : ''
+  const reset = () => {
+    op.stop()
+    update([])
+    set('')
+    op.report('')
+  }
+  useLayoutEffect(() => {
+    if (settings === owner) return
+    reset()
+    bind(settings)
+    op.report('設定が変わったためチャットをリセットしました。')
+  }, [settings])
+  const question = draft.trim()
+  const invalid =
+    question.length > 2000
+      ? '質問は2000文字以内にしてください。'
+      : containsCredential(question, settings)
+        ? 'キーを含む可能性があるため送信できません。'
+        : ''
+  const disabled = !!(op.busy || issue || invalid || !question || owner !== settings)
+  const send = (e: Event) =>
+    op.run(e, async (signal, active) => {
+      if (disabled || !controller.askPhone || store.get().settings !== owner) return
+      const result = await controller.askPhone({ settings, question, previous: turns }, signal)
+      if (!active() || store.get().settings !== owner) return
+      if ('message' in result) return op.report(result.message)
+      update([...turns, { ...result.turn, id: crypto.randomUUID() }].slice(-20))
+      set('')
+    })
+  return (
+    <Page title="AIとチャット" back={true}>
+      <ion-list inset={true}>
+        <ion-item button={true} data-testid="chat-new" onClick={reset}>
+          新しいチャット
+        </ion-item>
+      </ion-list>
+      <Hint>
+        この画面を閉じると内容は消えます。直近20件を表示します。保存した会話やウェブは検索しません。回答に確認済みの出典はありません。
+      </Hint>
+      <Hint>
+        {issue || (
+          <>
+            送信先　<span style={{ overflowWrap: 'anywhere' }}>{target}</span>
+            <br />
+            質問と直前の{contextFor(turns).length}
+            件のやりとり（コードを含む最大3件）を送ります。送信ごとにAIを1回利用し、料金がかかる場合があります。
+          </>
+        )}
+      </Hint>
+      <ion-list inset={true}>
+        <ion-item>
+          <ion-textarea
+            data-testid="chat-input"
+            label="質問"
+            labelPlacement="stacked"
+            autoGrow={true}
+            disabled={op.busy}
+            value={draft}
+            onionInput={(e: Event) => {
+              set(evValue(e))
+              op.report('')
+            }}
+          />
+        </ion-item>
+      </ion-list>
+      {invalid && <Hint>{invalid}</Hint>}
+      <ion-button expand="block" data-testid="chat-send" disabled={disabled} onClick={send}>
+        {op.busy ? '回答を待っています' : '送信'}
+      </ion-button>
+      {op.status}
+      <ion-list inset={true}>
+        {owner === settings &&
+          turns
+            .slice()
+            .reverse()
+            .map(({ id, question, answer }) => (
+              <ion-item key={id}>
+                <ion-label class="ion-text-wrap" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                  <h2>{question}</h2>
+                  <div>{answer.text}</div>
+                  {answer.code ? <CodeAnswer code={answer.code} /> : answer.notice && <p>{answer.notice}</p>}
+                </ion-label>
+              </ion-item>
+            ))}
+      </ion-list>
+    </Page>
+  )
+}
