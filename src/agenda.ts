@@ -2,7 +2,7 @@ import { CalendarError, type CalendarEvent, meetingContext, protectEvents, readP
 import { availableCalendar, calendarClient } from './calendar-connection'
 import { containsCredential, containsStoredKey, type Settings } from './config'
 import { localDay, nextMidnight } from './db'
-import { prepareCueText } from './glasses/text'
+import { prepareCueText, sanitizeGlyphs, unsafeTranscript, webAnswerText } from './glasses/text'
 import { abortable } from './llm/client'
 import type { Env } from './ui/env'
 
@@ -16,7 +16,7 @@ export function calendarGeneration(settings: Settings) {
 const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone
 type Scope = { generation: string; day: string; zone: string; checked: number }
 type Phase = 'off' | 'loading' | 'ready' | 'renewal' | 'permission' | 'network' | 'storage' | 'stopped'
-type Snapshot = { phase: Phase; events: readonly CalendarEvent[]; now: number }
+export type Snapshot = { phase: Phase; events: readonly CalendarEvent[]; now: number }
 const empty: Snapshot = { phase: 'off', events: [], now: 0 }
 
 // §97. One source shared by Today and the synchronous recording-start path.
@@ -47,6 +47,7 @@ export class Agenda {
     for (const fn of this.listeners) fn()
   }
   private clear() {
+    this.closeLens()
     clearTimeout(this.timer)
     this.job?.abort()
     this.job = undefined
@@ -212,13 +213,87 @@ export class Agenda {
     const signal = AbortSignal.any([job.signal, client.signal, AbortSignal.timeout(30000)])
     this.publish('loading')
     const current = () => this.job === job && this.match(Date.now()) && !signal.aborted
+    try {
+      const result = await this.load(env, midnight(0), midnight(15), signal, current, 'agenda')
+      if (this.job !== job) return
+      if (result.phase === 'ready' && !current()) return this.stop('stopped')
+      this.publish(result.phase, result.events)
+      if (result.phase === 'ready') this.schedule()
+    } finally {
+      if (this.job === job) this.job = undefined
+    }
+  }
+  private extra?: { from: number; to: number; job: AbortController; result: Snapshot; settings: Settings } | undefined
+  closeLens() {
+    this.extra?.job.abort()
+    this.extra = undefined
+  }
+  title(event: CalendarEvent) {
+    const env = this.env
+    if (!env || !this.generation) return ''
+    const title = sanitizeGlyphs(webAnswerText(event.summary, [])).replace(/\s+/g, ' ').trim()
+    if (!title || unsafeTranscript(title, env.store.get().settings) || calendarClient(env.store).containsAccess(title))
+      return '件名なし'
+    return title
+  }
+  get generation() {
+    const env = this.env
+    return env?.store.active() && !this.blocked ? calendarGeneration(env.store.get().settings) : undefined
+  }
+  lens(from: number, to: number): Snapshot {
+    const base = this.snapshot()
+    const env = this.env
+    if (!env || base.phase !== 'ready') {
+      this.closeLens()
+      return base
+    }
+    const now = new Date(base.now)
+    const midnight = (n: number) => +new Date(now.getFullYear(), now.getMonth(), now.getDate() + n)
+    if (from >= midnight(0) && to <= midnight(15)) {
+      this.closeLens()
+      return base
+    }
+    const previous = this.extra
+    const settings = env.store.get().settings
+    if (previous && from >= previous.from && to <= previous.to) {
+      if (previous.settings !== settings) {
+        previous.result = { ...previous.result, events: protectEvents(previous.result.events, sensitive(settings)) }
+        previous.settings = settings
+      }
+      return previous.result
+    }
+    this.closeLens()
+    const job = new AbortController()
+    const extra = { from, to, job, result: { ...empty, phase: 'loading' } as Snapshot, settings }
+    this.extra = extra
+    const client = calendarClient(env.store)
+    const signal = AbortSignal.any([job.signal, client.signal, AbortSignal.timeout(30000)])
+    const current = () => this.extra === extra && this.match(Date.now()) && !signal.aborted
+    const timer = setTimeout(async () => {
+      const result = await this.load(env, from, to, signal, current, 'lens')
+      if (this.extra !== extra) return
+      extra.result = result.phase === 'ready' && !current() ? { ...empty, phase: 'stopped' } : result
+      for (const fn of this.listeners) fn()
+    }, 180)
+    job.signal.addEventListener('abort', () => clearTimeout(timer), { once: true })
+    return extra.result
+  }
+  private async load(
+    env: Env,
+    from: number,
+    to: number,
+    signal: AbortSignal,
+    current: () => boolean,
+    purpose: 'agenda' | 'lens',
+  ): Promise<Snapshot> {
+    const client = calendarClient(env.store)
     let failure: Phase = 'storage'
     try {
       await abortable(client.settleRenewal(), signal)
       const saved = env.store.get().settings.calendar
       if (!current() || !saved || !(await abortable(env.store.verifyCalendar(saved), signal)) || !current())
         throw new Error()
-      this.blocked = false
+      if (purpose === 'agenda') this.blocked = false
       failure = 'renewal'
       const token = await abortable(client.token(signal), signal)
       if (!current()) throw new Error()
@@ -229,19 +304,22 @@ export class Agenda {
         failure = 'renewal'
         return false
       }
-      const events = await readPrimary(token, midnight(0), midnight(15), signal, authorized, (text) =>
-        sensitive(env.store.get().settings)(text),
+      const events = await readPrimary(
+        token,
+        from,
+        to,
+        signal,
+        authorized,
+        (text) => sensitive(env.store.get().settings)(text),
+        purpose,
       )
       if (!authorized()) throw new Error()
-      this.publish('ready', events)
-      this.schedule()
+      return { phase: 'ready', events, now: Date.now() }
     } catch (error) {
-      if (this.job !== job) return
+      if (!current()) return { ...empty, phase: signal.aborted ? failure : 'stopped' }
       if (error instanceof CalendarError && error.status === 401) client.rejectAccess()
       if (error instanceof CalendarError && (error.status === 401 || error.status === 403)) failure = 'permission'
-      this.publish(failure)
-    } finally {
-      if (this.job === job) this.job = undefined
+      return { ...empty, phase: failure }
     }
   }
 }

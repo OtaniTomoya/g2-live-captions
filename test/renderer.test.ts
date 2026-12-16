@@ -573,3 +573,26 @@ it('gives a new portrait its own page retry after an unrelated rebuild failure',
     renderer.dispose()
   }
 })
+
+import { calendarColumns, gridLayout } from '../src/glasses/layout'
+
+it('§98 waits for the selected column even if the calendar summary did not change', async () => {
+  const f = fakeBridge({ delay: 30 })
+  const renderer = new GlassesRenderer(f.bridge)
+  const layout = gridLayout('month0')
+  const show = (selected: string) =>
+    renderer.show({
+      layout,
+      text: { main: '今月', ...Object.fromEntries(calendarColumns.map((c) => [c, c === selected ? '●1' : '1'])) },
+      images: {},
+    })
+  show('dow0')
+  await vi.advanceTimersByTimeAsync(500)
+  expect(renderer.promptReady('start')).toBe(true)
+  show('dow1')
+  expect(renderer.promptReady('start')).toBe(false)
+  await vi.advanceTimersByTimeAsync(500)
+  expect(renderer.promptReady('start')).toBe(true)
+  expect(f.calls.filter(isText)).toHaveLength(2)
+  renderer.dispose()
+})

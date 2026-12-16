@@ -168,6 +168,7 @@ export interface LifecycleDeps {
   /** After a finalization reached Dexie (session list refresh for glasses / system exits). */
   readonly onFinalized?: () => void
   /** §94 source and opaque connection generation. No generation means disconnected. */
+  readonly agenda?: import('../agenda').Agenda
   readonly resumeAgenda?: () => void
   readonly meetingGeneration?: () => string | undefined
   readonly sessionContext?: (mode: Mode) => string
@@ -433,7 +434,13 @@ export class LifecycleController implements AppController {
         if (!this.renderer.hasFailedWrites) this.setStatus('display', null)
       },
     })
-    this.hub = new IdleHub(d.db, this.now, () => this.lens.render(), !!d.translation)
+    this.hub = new IdleHub(d.db, this.now, () => this.lens.render(), !!d.translation, d.agenda)
+    if (d.agenda)
+      this.unsubs.push(
+        d.agenda.subscribe(() => {
+          if (!this.disposed && this.hub.active) this.lens.render()
+        }),
+      )
     this.lens = new LensDriver({
       photosEnabled: () =>
         this.run?.phase === 'live' &&

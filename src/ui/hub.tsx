@@ -1,4 +1,5 @@
 import { useState } from 'preact/hooks'
+import { calendarGeneration } from '../agenda'
 import { hubTools, type Settings } from '../config'
 import { toolLabels } from '../glasses/strings'
 import { evChecked, evValue, Hint, Page } from './common'
@@ -18,7 +19,10 @@ export function HubLink() {
 const styles = { modes: 'モード選択', text: '文字と時計', cards: 'カードと時計', plain: '一覧のみ' }
 export function HubSettings() {
   const env = useEnv()
-  const h = useData().settings.hub
+  const settings = useData().settings
+  const h = settings.hub
+  const offered = (id: string) => id !== 'calendar' || !!calendarGeneration(settings)
+  const only = h.tools.filter(offered).length === 1
   const [saving, setSaving] = useState(false)
   async function change(patch: Partial<Options>) {
     if (saving) return
@@ -92,17 +96,18 @@ export function HubSettings() {
               <ion-label>ツールと順番</ion-label>
             </ion-list-header>
             {[...h.tools, ...hubTools.filter((t) => !h.tools.includes(t))].map((id, i) => {
+              if (!offered(id)) return null
               const enabled = h.tools.includes(id)
               return (
                 <ion-item key={id}>
                   <ion-toggle
-                    disabled={saving || (enabled && h.tools.length === 1)}
+                    disabled={saving || (enabled && only)}
                     checked={enabled}
                     data-testid={'hub-tool-' + id}
                     onionChange={(e: Event) => {
                       const on = evChecked(e)
                       ;(e.target as HTMLIonToggleElement).checked = enabled
-                      if (on === enabled || (!on && h.tools.length === 1)) return
+                      if (on === enabled || (!on && only)) return
                       void change({ tools: on ? [...h.tools, id] : h.tools.filter((t) => t !== id) })
                     }}
                   >

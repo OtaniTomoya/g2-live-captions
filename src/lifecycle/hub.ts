@@ -1,4 +1,5 @@
 import { liveQuery } from 'dexie'
+import type { Agenda } from '../agenda'
 import type { HubTool, Settings } from '../config'
 import type { AppDB } from '../db'
 import { apertureBitmap, weatherBitmap } from '../glasses/aperture'
@@ -9,12 +10,13 @@ import { HUB, LENS_TEXT, toolLabels } from '../glasses/strings'
 import { fitLine, pageMarker, sanitizeGlyphs } from '../glasses/text'
 import { compareTasks, type TaskRow } from '../tasks'
 import { Weather } from '../weather'
+import { LensCalendar, nextLine } from './calendar'
 import { readerPages, readerText } from './reader'
 
 type Choice = HubTool | 'weather'
 type Options = Settings['hub']
-export function visibleTools(h: Options, translate: boolean): HubTool[] {
-  const tools = h.tools.filter((t) => translate || t !== 'translate')
+export function visibleTools(h: Options, translate: boolean, calendar = false): HubTool[] {
+  const tools = h.tools.filter((t) => (translate || t !== 'translate') && (calendar || t !== 'calendar'))
   return tools.length ? tools : ['record']
 }
 const clockFormat = (hourCycle: 'h11' | 'h23') =>
@@ -40,6 +42,8 @@ const blank: Frame = { layout: startLayout(), text: { main: '', status: '' }, im
 
 /** Only owns Start. Never forwards a wake or a page transition to a recording action. */
 export class IdleHub {
+  private calendar: LensCalendar | undefined
+  private connection: string | undefined
   private screen: 'tools' | 'modes' | 'tasks' | 'detail' = 'tools'
   private selected: Choice = 'record'
   private tools: Choice[] = []
@@ -59,6 +63,7 @@ export class IdleHub {
     private now: () => number,
     private redraw: () => void,
     private translate: boolean,
+    private agenda?: Agenda,
   ) {
     this.weather = new Weather(redraw, now)
   }
@@ -68,6 +73,8 @@ export class IdleHub {
     this.rows = undefined
   }
   leave() {
+    this.calendar?.close()
+    this.calendar = undefined
     this.weather.stop()
     this.visible = false
     this.asleep = false
@@ -106,18 +113,37 @@ export class IdleHub {
       this.style = h.style
       return base
     }
-    const tools: Choice[] = visibleTools(h, this.translate)
-    const changed = this.style !== h.style || this.tools.filter((t) => t !== 'weather').join() !== tools.join()
+    const connection = this.agenda?.generation
+    const tools: Choice[] = visibleTools(h, this.translate, !!connection)
+    const changed =
+      this.connection !== connection ||
+      this.style !== h.style ||
+      this.tools.filter((t) => t !== 'weather').join() !== tools.join()
     if (region && h.style !== 'plain') tools.push('weather')
     if (changed) {
       this.leave()
       this.style = h.style
       this.selected = tools[0]!
     }
+    this.connection = connection
     this.tools = tools
     if (!tools.includes(this.selected)) this.selected = tools[0]!
     this.visible = true
     const status = base.text.status ?? ''
+    if (this.calendar) {
+      this.cancelSleep()
+      this.weather.stop()
+      this.unsubscribe()
+      if (!this.clock)
+        this.clock = setTimeout(
+          () => {
+            this.clock = undefined
+            this.redraw()
+          },
+          60000 - (this.now() % 60000),
+        )
+      return this.calendar.frame(this.now(), status)
+    }
     if (this.screen !== 'tools' || !h.blank || status) {
       this.cancelSleep()
       this.asleep = false
@@ -163,9 +189,10 @@ export class IdleHub {
         (id === 'weather' ? HUB.weather : toolLabels[id]) +
         (id === 'record' && title ? '　' + readerText(title) : ''),
     )
-    const capacity = h.style === 'plain' ? 5 : 6
+    const next = this.agenda && tools.includes('calendar') ? [nextLine(this.agenda, this.now())] : []
+    const capacity = (h.style === 'plain' ? 5 : 6) - next.length
     const first = Math.max(0, idx + 1 - capacity)
-    const main = [pageMarker(idx, tools.length) + warning, ...lines.slice(first, first + capacity)]
+    const main = [...next, pageMarker(idx, tools.length) + warning, ...lines.slice(first, first + capacity)]
       .map((l) => fitLine(sanitizeGlyphs(l), roleInnerWidth(layout, 'main') - 4))
       .join('\n')
     if (h.style === 'plain') return { layout, text: { main, status }, images: {} }
@@ -222,6 +249,14 @@ export class IdleHub {
       this.redraw()
       return 'woke'
     }
+    if (this.calendar) {
+      if (g.kind === 'doubleClick') {
+        this.calendar.close()
+        this.calendar = undefined
+      } else this.calendar.input(g)
+      this.redraw()
+      return 'handled'
+    }
     const delta = g.kind === 'scrollDown' ? 1 : g.kind === 'scrollUp' ? -1 : 0
     if (g.kind === 'longPress') return
     if (g.kind === 'doubleClick') {
@@ -231,7 +266,9 @@ export class IdleHub {
     } else if (this.screen === 'modes') return
     else if (this.screen === 'tools') {
       if (g.kind === 'click') {
-        if (this.selected === 'record') this.screen = 'modes'
+        if (this.selected === 'calendar' && this.agenda)
+          this.calendar = new LensCalendar(this.agenda, this.db, this.now(), this.redraw)
+        else if (this.selected === 'record') this.screen = 'modes'
         else if (this.selected === 'tasks') {
           this.index = 0
           this.screen = 'tasks'

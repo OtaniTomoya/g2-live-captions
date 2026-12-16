@@ -64,6 +64,13 @@ export const BRIGHTNESS = {
   trSource: 2,
   trText: 4,
   trPartial: 2,
+  dow0: 4,
+  dow1: 4,
+  dow2: 4,
+  dow3: 4,
+  dow4: 4,
+  dow5: 4,
+  dow6: 4,
 } as const
 
 export type TextRole =
@@ -78,6 +85,7 @@ export type TextRole =
   | 'trSource'
   | 'trText'
   | 'trPartial'
+  | (typeof calendarColumns)[number]
 export const PORTRAIT_W = 80,
   PORTRAIT_H = 100,
   PORTRAIT_SLOT = PORTRAIT_W + 4
@@ -101,6 +109,13 @@ export const CONTAINER_ID: Readonly<Record<Role, number>> = {
   trSource: 12,
   trText: 13,
   trPartial: 14,
+  dow0: 18,
+  dow1: 19,
+  dow2: 20,
+  dow3: 21,
+  dow4: 22,
+  dow5: 23,
+  dow6: 24,
   lensMenu: 15,
   portrait: 16,
   weather: 17,
@@ -274,6 +289,14 @@ export function hubLayout(style: 'plain' | 'text' | 'cards', weather = false): P
     { kind: 'image', role: 'aperture', x: APERTURE_X, y: 0, w: APERTURE_SIZE, h: APERTURE_SIZE },
   ])
 }
+export const calendarColumns = ['dow0', 'dow1', 'dow2', 'dow3', 'dow4', 'dow5', 'dow6'] as const
+export function gridLayout(period: string): PageLayout {
+  const layout = page('start', [
+    ...calendarColumns.map((role, i) => text(role, 1 + i * 82, 0, 82, 7)),
+    text('main', 0, 199, 576, 3, true),
+  ])
+  return { ...layout, key: layout.key + period }
+}
 export function hubTaskLayout(): PageLayout {
   return page('start', [text('main', 0, 0, 576, 7, true), text('footer', 0, 207, 576, 1), bottomStatus()])
 }
@@ -396,6 +419,13 @@ export const KEEP: Readonly<Record<TextRole, 'head' | 'tail'>> = {
   trSource: 'head',
   trText: 'tail',
   trPartial: 'tail',
+  dow0: 'head',
+  dow1: 'head',
+  dow2: 'head',
+  dow3: 'head',
+  dow4: 'head',
+  dow5: 'head',
+  dow6: 'head',
 }
 
 /**
