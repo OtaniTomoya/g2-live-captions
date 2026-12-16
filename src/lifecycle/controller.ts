@@ -1864,9 +1864,16 @@ export class LifecycleController implements AppController {
     )
       return false
     switch (command) {
-      case 'pauseRecording':
+      case 'pauseRecording': {
+        const generation = this.runGen + 1
         await this.pause()
-        return true
+        return (
+          this.run === run &&
+          this.runGen === generation &&
+          this.getState().live?.phase === 'paused' &&
+          this.audio.current.kind === 'off'
+        )
+      }
       case 'pauseHints':
         if (run.cueState !== 'on' && run.cueState !== 'quiet') return false
         this.setCueState('paused')

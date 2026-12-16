@@ -50,7 +50,16 @@ export function ConfirmControl({
     if (pending.current || stopped) return
     pending.current = true
     try {
-      if (await env.controller.controlLive?.(live.id, command)) {
+      const operation = env.controller.controlLive?.(live.id, command)
+      // Pause publishes its phase synchronously. The mic alert and live state
+      // own feedback, even when saving finishes after a later resume.
+      if (command === 'pauseRecording' && operation) {
+        const current = env.controller.getState().live
+        if (current?.id === live.id && current.phase === 'paused') clear()
+        await operation
+        return
+      }
+      if (await operation) {
         clear()
         env.overlays.toast(
           command === 'normal' ? 'ヒントの確認を通常の間隔に戻しました。' : labels[command] + 'しました。',
@@ -65,6 +74,9 @@ export function ConfirmControl({
   return (
     <>
       {command === 'pauseHints' && !stopped && <Hint>10分後にヒントがオンになり、グラスに表示されます。</Hint>}
+      {command === 'pauseHints' && !stopped && live.translating && (
+        <Hint>自動翻訳も10分間停止します。翻訳中の処理を取り消し、停止中の発言は後から翻訳しません。</Hint>
+      )}
       {!undo && (
         <Hint>{stopped ? 'ヒントはすでに停止中です。' : 'この会話だけの操作です。入力した文はAIに送りません。'}</Hint>
       )}

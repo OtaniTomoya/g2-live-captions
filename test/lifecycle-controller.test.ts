@@ -8069,6 +8069,26 @@ it('samples the middle as well as the edges when no words of a live question mat
 })
 
 describe('§57 typed live controls', () => {
+  it('does not confirm a failed mic close', async () => {
+    const env = setup()
+    await startPhone(env)
+    env.fb.setFailClose(true)
+    expect(await finish(env.c.controlLive(env.live()!.id, 'pauseRecording'))).toBe(false)
+    expect(env.live()?.statusLine).toContain(STATUS_TEXT.micCloseError)
+    env.fb.setFailClose(false)
+    await finish(env.c.retryMic())
+  })
+  it('rejects a late pause completion after resume', async () => {
+    const env = setup()
+    await startPhone(env)
+    const pause = env.c.pause.bind(env.c)
+    vi.spyOn(env.c, 'pause').mockImplementationOnce(async () => {
+      await pause()
+      await env.c.resume()
+    })
+    expect(await finish(env.c.controlLive(env.live()!.id, 'pauseRecording'))).toBe(false)
+    expect(env.live()?.phase).toBe('live')
+  })
   it('keeps frequency separate from display and keeps guidance across confirmed recording pause', async () => {
     const env = setup()
     await startPhone(env)
@@ -8077,7 +8097,7 @@ describe('§57 typed live controls', () => {
     env.c.setCueState('quiet')
     expect(await env.c.controlLive(id, 'fewer')).toBe(true)
     expect(env.live()).toMatchObject({ cueState: 'quiet', fewerHints: true, guidance: '数字だけ' })
-    await done(env.c.controlLive(id, 'pauseRecording'))
+    expect(await done(env.c.controlLive(id, 'pauseRecording'))).toBe(true)
     expect(env.live()?.phase).toBe('paused')
     expect(await env.c.controlLive(id, 'normal')).toBe(false)
     await done(env.c.resume())

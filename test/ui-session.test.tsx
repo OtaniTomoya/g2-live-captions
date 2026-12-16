@@ -502,6 +502,33 @@ describe('live session view', () => {
     expect(act).toHaveBeenCalledWith(h.controller.getState().live!.id, command)
     expect(apply).not.toHaveBeenCalled()
   })
+  it('§57 discloses the translation pause and does not overwrite edits or report a stale recording pause', async () => {
+    const h = await live()
+    h.controller.patchLive({ translating: true })
+    await ion($('[data-testid=live-tabs]'), 'ionChange', { value: 'ask' })
+    const box = $('[data-testid=guidance]')
+    await input(box, 'ヒントを10分止めて')
+    expect(top().textContent).toContain('自動翻訳も10分間停止')
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    h.env.controller.controlLive = async () => {
+      h.controller.patchLive({ phase: 'paused' })
+      await gate
+      return true
+    }
+    await input(box, '録音を一時停止')
+    await click($('[data-testid=live-control]'))
+    await settle()
+    await input($('[data-testid=guidance]'), '新しい指示')
+    h.controller.patchLive({ phase: 'live' })
+    release()
+    await settle()
+    await click($('[data-testid=apply-guidance]'))
+    expect(h.controller.getState().live?.guidance).toBe('新しい指示')
+    expect(h.overlays.toasts.map((t) => t.message)).not.toContain('録音を一時停止しました。')
+  })
   it('§57 shows reduced frequency and restores it independently of quiet display', async () => {
     const h = await live()
     h.controller.patchLive({ cueState: 'quiet' })
