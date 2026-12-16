@@ -571,6 +571,7 @@ describe('language (translation build, SPEC §16.1)', () => {
       sdk.last.results('New words', { ...result, words: [{ ...first, start: undefined }, next] })
       const finals = events.filter((e) => e.type === 'final')
       expect(finals.map((e) => e.startMs - start)).toEqual([preferWordStart ? 600 : 0, 0, 0, 0, 0, 0])
+      expect(finals.map((e) => (e.translationStartMs ?? e.startMs) - start)).toEqual([600, 0, 0, 0, 0, 0])
       expect(finals.every((e) => e.endMs === start + 1000)).toBe(true)
       await engine.stop()
     },

@@ -33,6 +33,8 @@ export type SttStatus =
 export interface SttText {
   /** Local to this conversation. Never included in provider payloads. */
   readonly translationEpoch?: number
+  /** Translation only: reliable first spoken audio after leading silence (§16.1, §39). */
+  readonly translationStartMs?: number
   readonly text: string
   readonly speaker: Speaker
   /** ms epoch of the first / last audio the text covers (capture time). */

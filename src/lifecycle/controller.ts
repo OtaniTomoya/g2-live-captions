@@ -1572,11 +1572,14 @@ export class LifecycleController implements AppController {
         this.setPartial(run, e)
         this.changed()
         return
-      case 'final':
+      case 'final': {
         run.transcript.addFinal(e.text, e.speaker, e.startMs, e.endMs, this.now())
-        run.translation.final(e, this.lens.final(e.text, e.speaker, e.startMs, e.endMs, e.language))
+        const speech =
+          run.translation.active && e.translationStartMs !== undefined ? { ...e, startMs: e.translationStartMs } : e
+        run.translation.final(speech, this.lens.final(e.text, e.speaker, speech.startMs, e.endMs, e.language))
         this.changed()
         return
+      }
       case 'utteranceEnd':
         run.translation.utteranceEnd(e.at)
         run.transcript.markUtteranceEnd()

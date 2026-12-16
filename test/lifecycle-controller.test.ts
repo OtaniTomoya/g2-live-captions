@@ -6865,6 +6865,43 @@ describe('regular live translation §39', () => {
     expect(env.live()?.translationClockWarning).toBe(false)
     expect(env.transport.calls.map((c) => c.user)).toEqual(['Translate:\nNew.'])
   })
+  it.each(['enable', 'switch', 'mixed', 'incomplete'] as const)(
+    'checks first spoken audio across a silent translation boundary (%s)',
+    async (scenario) => {
+      const sdk = fakeSdk()
+      const settings = configured({ mic: 'phone', lensHintSeen: true })
+      settings.display.liveLanguage = scenario === 'enable' ? 'off' : 'en'
+      settings.sttProviders[0]!.languageMode = 'multi'
+      const env = setup({
+        settings,
+        deps: { sttFactory: (record, emit) => createDeepgramStt(record, emit, sdk.factory) },
+      })
+      await startPhone(env)
+      sdk.last.open()
+      await advance(10)
+      env.fb.audioFrame()
+      env.setSettings(
+        scenario === 'enable'
+          ? { ...settings, display: { ...settings.display, liveLanguage: 'en' } }
+          : { ...settings, llmProviders: settings.llmProviders.map((r) => ({ ...r, model: 'next' })) },
+      )
+      await advance(10)
+      env.fb.audioFrame()
+      const fresh = { word: 'speech.', language: 'en', start: 0.012, end: 0.019 }
+      const old = { word: 'Earlier', language: 'en', start: 0.002, end: 0.009 }
+      const eligible = scenario === 'enable' || scenario === 'switch'
+      sdk.last.results(eligible ? 'speech.' : 'Earlier speech.', {
+        final: true,
+        start: 0,
+        duration: 0.02,
+        words: scenario === 'mixed' ? [old, fresh] : [fresh],
+      })
+      await settle()
+      expect(env.transport.calls.map((c) => c.user)).toEqual(eligible ? ['Translate:\nspeech.'] : [])
+      expect(env.live()?.translations?.[0]?.state).toBe(eligible ? 'done' : 'failed')
+      if (eligible) expect(env.live()?.translations?.[0]?.at).toBe(T0 + 12)
+    },
+  )
   it('rejects future and same-time old audio after a rollback and target change', async () => {
     const env = conversation()
     await startPhone(env)

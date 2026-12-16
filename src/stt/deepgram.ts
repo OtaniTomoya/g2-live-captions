@@ -491,7 +491,8 @@ class DeepgramStt implements SttEngine {
           type: 'final',
           text: part.text,
           speaker: part.speaker,
-          translationEpoch: this.timeline.translationEpoch(part.t0),
+          translationEpoch: this.timeline.translationEpoch(part.speechStart),
+          translationStartMs: this.timeline.wallAt(part.speechStart, now),
           startMs: this.timeline.wallAt(part.t0, now),
           endMs: this.timeline.wallAt(part.t1, now),
           ...(language ? { language } : {}),
@@ -522,18 +523,32 @@ class DeepgramStt implements SttEngine {
       // The result end is start + duration, so allow half a millisecond of rounding at word ends.
       const latestEnd = t1 + 0.0005
       const useWords =
-        this.tuning.preferWordStart &&
         group &&
         group.t0 > t0 &&
         group.raw.length === words.length &&
         words.every((w) => w.start >= group.t0 && w.start < t1 && w.end > w.start && w.end <= latestEnd) &&
         joinWords(group.words) === text
+      const speechStart = useWords ? group.t0 : t0
       return [
-        { text, speaker: group?.speaker ?? this.timeline.speakerOver(t0, t1), words, t0: useWords ? group.t0 : t0, t1 },
+        {
+          text,
+          speaker: group?.speaker ?? this.timeline.speakerOver(t0, t1),
+          words,
+          speechStart,
+          t0: this.tuning.preferWordStart ? speechStart : t0,
+          t1,
+        },
       ]
     }
     return groups
-      .map((gr) => ({ text: joinWords(gr.words), speaker: gr.speaker, words: gr.raw, t0: gr.t0, t1: gr.t1 }))
+      .map((gr) => ({
+        text: joinWords(gr.words),
+        speaker: gr.speaker,
+        words: gr.raw,
+        speechStart: gr.t0,
+        t0: gr.t0,
+        t1: gr.t1,
+      }))
       .filter((p) => p.text !== '')
   }
 
