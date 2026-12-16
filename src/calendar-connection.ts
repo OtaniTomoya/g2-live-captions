@@ -88,7 +88,7 @@ export class CalendarConnection {
   private pending: Pairing | undefined
   private busy = false
   private access: { record: Connection; value: string; fresh: () => boolean } | undefined
-  private refreshing: Promise<string> | undefined
+  private refreshing: Promise<void> | undefined
   private lifetime = new AbortController()
   constructor(private store: Store) {}
   private active() {
@@ -161,20 +161,23 @@ export class CalendarConnection {
     const fresh = () => valid(started, token.expiresIn * 1000)
     const current = () => this.active() && !active.aborted && origin === availableCalendar()
     await this.store.update((s) => {
-      if ((pair && (this.pending !== pair || !currentPair(pair))) || !current() || s.calendar !== previous || !fresh())
+      if ((pair && (this.pending !== pair || !currentPair(pair))) || !current() || s.calendar !== previous)
         throw new Error()
       committing?.()
       return { ...s, calendar: record }
     })
-    if (!current() || this.store.get().settings.calendar !== record || !fresh()) throw new Error()
-    this.access = { record, value: token.access, fresh }
-    return token.access
+    if (!current() || this.store.get().settings.calendar !== record) throw new Error()
+    if (fresh()) this.access = { record, value: token.access, fresh }
+  }
+  private cached(record: Connection) {
+    if (this.access?.record === record && this.access.fresh()) return this.access.value
   }
   async token() {
     this.check()
     const record = this.store.get().settings.calendar
     if (!record || record.origin !== availableCalendar()) throw new Error()
-    if (this.access?.record === record && this.access.fresh()) return this.access.value
+    const value = this.cached(record)
+    if (value) return value
     this.access = undefined
     this.refreshing ??= this.exchange(
       record.origin,
@@ -184,7 +187,13 @@ export class CalendarConnection {
     ).finally(() => {
       this.refreshing = undefined
     })
-    return this.refreshing
+    await this.refreshing
+    this.check()
+    const saved = this.store.get().settings.calendar
+    const renewed =
+      saved && saved.generation === record.generation && saved.origin === availableCalendar() && this.cached(saved)
+    if (!renewed) throw new Error()
+    return renewed
   }
   stop() {
     this.lifetime.abort()

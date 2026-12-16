@@ -222,7 +222,7 @@ export function CalendarPage() {
             >
               {pair ? '確認して連携' : '連携を開始'}
             </ion-button>
-            {(pair || busy) && (
+            {!committing.current && (pair || busy) && (
               <ion-button
                 fill="clear"
                 disabled={!!pair && busy}

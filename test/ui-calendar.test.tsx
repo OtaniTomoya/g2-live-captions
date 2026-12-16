@@ -296,6 +296,9 @@ it('carries pending revocation failure through full deletion', async () => {
   send.mockReturnValueOnce(pending.promise)
   await click($('[data-testid="calendar-remove"]'))
   await vi.waitFor(() => expect(send).toHaveBeenCalledOnce())
+  await settle()
+  expect(top().querySelector('[data-testid="calendar-cancel"]')).toBeNull()
+  expect(disabled(submit())).toBe(true)
   h.env.nav.selectTab('home')
   await settle()
   const erased = h.env.deleteAll()
@@ -305,4 +308,21 @@ it('carries pending revocation failure through full deletion', async () => {
   await settle()
   expect(h.overlays.toasts.at(-1)?.message).toContain('許可を取り消し')
   expect(send).toHaveBeenCalledOnce()
+})
+it('keeps a successful pairing when access expires during native storage', async () => {
+  const h = await begin()
+  const set = h.kv.set
+  vi.spyOn(h.kv, 'set').mockImplementationOnce(async (k, v) => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2000)
+    return set(k, v)
+  })
+  send
+    .mockResolvedValueOnce(response({ ...token, expiresIn: 1 }))
+    .mockResolvedValueOnce(response({ ...token, access: 'renewed' }))
+  await input(field(), 'BBBBBBBB')
+  await click(submit())
+  await settle()
+  expect((await loadSettings(h.kv)).calendar).toMatchObject({ envelope })
+  expect(top().textContent).toContain('連携しました。')
+  expect(await calendarClient(h.env.store).token()).toBe('renewed')
 })
