@@ -51,6 +51,7 @@ export interface PostJob {
   attempts: number
 }
 export interface SessionRow {
+  readonly referencesAllowed?: boolean | undefined
   readonly speakersReviewed?: boolean | undefined
   readonly hideAutoTitle?: boolean
   readonly postCalls?: number

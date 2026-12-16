@@ -7541,3 +7541,15 @@ it.each(['mode', 'search', 'pause', 'gap'])(
     }
   },
 )
+
+it.each([true, false, undefined])('keeps initial reference permission %s through process loss', async (initial) => {
+  const current = { ...BUILTIN_MODES[0]!, useReferences: true }
+  const a = setup({ modes: [{ ...current, useReferences: initial === true }] })
+  await startPhone(a, current.id)
+  const id = a.live()!.id
+  await done(a.c.dispose())
+  if (initial === undefined) await a.db.sessions.update(id, { referencesAllowed: undefined })
+  const b = setup({ db: a.db, modes: [current] })
+  await done(b.c.init())
+  expect(b.live()?.mode.useReferences).toBe(initial === true)
+})

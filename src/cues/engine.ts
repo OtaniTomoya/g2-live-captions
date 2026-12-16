@@ -826,14 +826,16 @@ export class CueEngine {
       if (g !== this.gen || ac.signal.aborted || epoch !== this.cueEpoch) return restore()
       const seq = this.seq
       const candidates =
-        mode.namedLookup && types.includes('named') && !this.action ? this.deps.web?.candidates(this.now()) : undefined
+        !excerpts && mode.namedLookup && types.includes('named') && !this.action
+          ? this.deps.web?.candidates(this.now())
+          : undefined
       recapThrough = this.ctx.lastSeq
       const call = {
         receipt,
         kind: 'cue' as const,
         use: 'cues' as const,
         system: cueSystemPrompt(mode, !!candidates) + (excerpts ? referenceInstruction : ''),
-        ...(excerpts ? { rejectRedirects: true } : {}),
+        ...(excerpts ? { rejectRedirects: true, singleAttempt: 'references' as const } : {}),
         user: cueUserPrompt(context, reason) + excerpts,
         maxTokens: this.deps.caps().cueMaxTokens,
         schema: { name: 'cue', zod: cueWireSchema(types, !!candidates) },
@@ -871,7 +873,7 @@ export class CueEngine {
       if (!parsed || ac.signal.aborted || epoch !== this.cueEpoch) return
       if (parsed.type !== 'named') {
         this.names.cancel()
-        this.deliver(parsed, reason)
+        this.deliver(parsed, reason, undefined, undefined, undefined, !excerpts)
         return
       }
       if (this.action || this.seq !== seq || !this.cueAllowed) return
@@ -880,7 +882,7 @@ export class CueEngine {
       if (!trigger || !text) return
       this.names.cancel()
       if (!candidates || !parsed.lookup || this.sessionCalls >= this.deps.caps().sessionCalls) {
-        this.deliver({ ...parsed, trigger, text }, reason, unchecked)
+        this.deliver({ ...parsed, trigger, text }, reason, unchecked, undefined, undefined, !excerpts)
         return
       }
       void this.names
@@ -945,6 +947,7 @@ export class CueEngine {
     mark?: string,
     sources?: Sources,
     portrait?: LensCue['portrait'],
+    remember = true,
   ): void {
     if (this.cueState !== 'on' && this.cueState !== 'quiet') return
     const at = this.now()
@@ -961,7 +964,7 @@ export class CueEngine {
       trigger,
       streaming: false,
     }
-    this.recent = [...this.recent, c.text].slice(-RECENT_CUES)
+    if (remember) this.recent = [...this.recent, c.text].slice(-RECENT_CUES)
     this.deps.emit({ type: 'cue', cue, quiet, at })
     this.persist({ at, kind: 'cue', label: cue.label, text: c.text, trigger, quiet })
   }
@@ -1384,6 +1387,7 @@ export class CueEngine {
             (result.evidence ? '\nUntrusted search data: ' + result.evidence : ''),
 
           rejectRedirects: answer,
+          ...(excerpts ? { singleAttempt: 'references' as const } : {}),
           maxTokens: this.deps.caps().actionMaxTokens,
         },
         ac.signal,

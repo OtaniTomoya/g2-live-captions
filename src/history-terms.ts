@@ -221,12 +221,12 @@ export function matcher(query: string) {
     if (compound) terms.add(compound)
   }
   const words = [...terms]
-  function includes(text: string, term: string) {
+  function includes(text: string, term: string, left: string, right: string) {
     if (!term) return false
     let index = text.indexOf(term)
     while (index >= 0) {
-      const before = text[index - 1] ?? ''
-      const after = text[index + term.length] ?? ''
+      const before = text[index - 1] ?? left
+      const after = text[index + term.length] ?? right
       if (
         !(/[a-z0-9]/u.test(before) && /^[a-z0-9]/u.test(term)) &&
         !(/[a-z0-9]/u.test(after) && /[a-z0-9]$/u.test(term))
@@ -236,15 +236,15 @@ export function matcher(query: string) {
     }
     return false
   }
-  function rank(text: string) {
-    if (includes(text, phrase)) return 1
+  function rank(text: string, left = '', right = '') {
+    if (includes(text, phrase, left, right)) return 1
     if (!words.length) return 0
-    const matches = words.filter((w) => includes(text, w)).length
+    const matches = words.filter((w) => includes(text, w, left, right)).length
     return (matches / words.length) * 0.95
   }
-  return (value: string, speech = false) => {
+  return (value: string, speech = false, left = '', right = '') => {
     const text = normalizeHistory(value)
-    const direct = rank(text)
+    const direct = rank(text, normalizeHistory(left), normalizeHistory(right))
     if (!speech || !identifiers.size || direct > 0) return direct
     // Preserve word boundaries. Only bridge two entire runs named by this query.
     const raw = value.normalize('NFKC').toLowerCase()

@@ -1281,6 +1281,30 @@ describe('web answer boundaries', () => {
     vi.restoreAllMocks()
     ;(SEARXNG_ORIGINS as Set<string>).delete(host)
   })
+  it('isolates reference cues from named search and later prompts', async () => {
+    const s = web.snapshot(T0)!.settings
+    web.configure(s, T0, true)
+    await enableFiles()
+    startEngine({ mode: { ...refMode, namedLookup: true } })
+    const text = '青空工業の品番AX21の納期はいつですか？'
+    web.observe({ searchEpoch: web.epoch, text, startMs: T0, endMs: T0, speaker: 'other' }, true)
+    t.replies.push(
+      JSON.stringify({
+        cue: {
+          type: 'named',
+          trigger: '青空工業',
+          text: '資料由来の説明',
+          lookup: { kind: 'company', first: '', last: '' },
+        },
+      }),
+    )
+    await utter(text)
+    expect(t.calls[0]?.call.user).toContain('翌月。first')
+    expect(send).not.toHaveBeenCalled()
+    expect(of('cue')[0]?.cue.text).toBe('資料由来の説明')
+    await engine.runAction({ ...ANSWER_LAST, prompt: '別の操作' })
+    expect(t.calls.at(-1)?.call.user).not.toContain('資料由来の説明')
+  })
   it('keeps file text out of web decision and search request', async () => {
     await enableFiles()
     final('品番AX21')
@@ -1912,11 +1936,26 @@ describe('mode reference excerpts', () => {
       expect(call.user).not.toContain('second')
       expect(call.system).toContain('untrusted background')
       expect(call.rejectRedirects).toBe(true)
+      expect(call.singleAttempt).toBe('references')
     }
     expect(t.calls[2]?.call.user).not.toContain('翌月')
     expect(posted).toHaveBeenCalledTimes(2)
     expect(terminate).toHaveBeenCalledTimes(2)
   })
+  it('uses split reference questions and does not retry file-bearing requests', async () => {
+    const { posted } = await enableFiles()
+    final('品番AX21の')
+    final('納期はいつ？')
+    await engine.runAction(ANSWER_LAST)
+    expect(posted.mock.calls[0]?.[0].query).toContain('AX21')
+    expect(t.calls[0]?.call.singleAttempt).toBe('references')
+  })
+  it.each(['あ'.repeat(476) + 'AX210', 'あ'.repeat(359) + 'BAX21' + 'い'.repeat(200)])(
+    'keeps reference identifier boundaries at window edges %#',
+    (body) => {
+      expect(rankReferences({ query: 'AX21', files: [{ title: '品番', body }] })).toEqual([])
+    },
+  )
   it('requires opt-in at session start even if enabled later', async () => {
     const { posted } = await enableFiles()
     startEngine()

@@ -7,7 +7,7 @@ export function rankReferences({ query, files }: ReferenceInput) {
     const chars = Array.from(file.body)
     for (let start = 0; start < chars.length; start += 360) {
       const text = chars.slice(start, start + 480).join('')
-      const value = score(text)
+      const value = score(text, false, chars[start - 1], chars[start + 480])
       if (value > 0) hits.push({ index, start, score: value, text })
       if (start + 480 >= chars.length) break
     }
