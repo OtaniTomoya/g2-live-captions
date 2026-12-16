@@ -14,12 +14,14 @@ const source = (m: Member) => [date(m.at) + '（' + m.sequence + '）', m.mode, 
 function usePeople<T>(load: () => Promise<T>, limits?: ReadonlyMap<string, number>) {
   const { store, nav } = useEnv()
   const [attempt, retry] = useState(0)
-  const [data, set] = useState<{ value: T } | 'error'>()
+  const [data, set] = useState<{ value: T; signal: AbortSignal } | 'error'>()
   useLayoutEffect(() => {
+    let lifetime = new AbortController()
     let version = 0
     let sub: { unsubscribe(): void } | undefined
     const tab = nav.current()
     const clear = () => {
+      lifetime.abort()
       version++
       sub?.unsubscribe()
       sub = undefined
@@ -32,8 +34,10 @@ function usePeople<T>(load: () => Promise<T>, limits?: ReadonlyMap<string, numbe
       clear()
       set('error')
     }
-    const refresh = () => {
-      stop()
+    const start = (expanding: boolean) => {
+      clear()
+      if (!expanding || document.hidden || nav.current() !== tab) set(undefined)
+      lifetime = new AbortController()
       if (document.hidden || nav.current() !== tab || !store.active()) return
       const ticket = version
       const current = () => version === ticket && store.active()
@@ -49,8 +53,11 @@ function usePeople<T>(load: () => Promise<T>, limits?: ReadonlyMap<string, numbe
           }).subscribe({
             next: (v) => {
               if (current()) {
-                if (v) set(v)
-                else fail()
+                if (v) {
+                  lifetime.abort()
+                  lifetime = new AbortController()
+                  set({ ...v, signal: lifetime.signal })
+                } else fail()
               }
             },
             error: () => {
@@ -63,12 +70,13 @@ function usePeople<T>(load: () => Promise<T>, limits?: ReadonlyMap<string, numbe
         },
       )
     }
+    const refresh = () => start(false)
     const off = nav.subscribe(refresh)
     document.addEventListener('visibilitychange', refresh)
     window.addEventListener('pagehide', stop)
     window.addEventListener('pageshow', refresh)
     store.db.retentionChanges.addEventListener('failed', fail)
-    refresh()
+    start(!!limits?.size)
     return () => {
       clear()
       off()
@@ -92,7 +100,7 @@ function usePeople<T>(load: () => Promise<T>, limits?: ReadonlyMap<string, numbe
     ) : !data ? (
       <Hint>読み込み中…</Hint>
     ) : null
-  return { notice, value: data && data !== 'error' ? data.value : undefined }
+  return { notice, ...(data && data !== 'error' ? data : { value: undefined, signal: undefined }) }
 }
 function Names({ groups, choose }: { groups: Member[][]; choose: (m: Member, event: Event) => void }) {
   const [query, search] = useState('')
@@ -213,17 +221,18 @@ function Conversation({ item, open, more }: { item: Details['sources'][number]; 
 function PersonPage({ anchor, open }: { anchor: Member } & Open) {
   const { store, overlays } = useEnv()
   const [limits, expand] = useState(new Map<string, number>())
-  const { value: v, notice } = usePeople(() => personDetails(store.db, anchor, limits), limits)
+  const { value: v, notice, signal } = usePeople(() => personDetails(store.db, anchor, limits), limits)
   const [editing, edit] = useState(false)
   const { busy, run } = useWrite('人物の変更を保存できませんでした。')
   function change(m: Member, join: boolean, event: Event) {
-    if (!v) return
+    if (!v || !signal || signal.aborted) return
     void run(
       event,
       async (active) => {
         const first = v.group[0]!
         if (
           !(await overlays.confirm({
+            signal,
             header: join ? '同じ人物としてまとめますか' : 'この会話の参加者を分けますか',
             message:
               (join ? label(first) + '　' + source(first) + ' と ' : '') +
@@ -235,8 +244,8 @@ function PersonPage({ anchor, open }: { anchor: Member } & Open) {
           }))
         )
           return null
-        if (!active()) return 'expired'
-        return (await changePerson(store.db, v.group, m, join, active)) ? 'saved' : 'changed'
+        if (signal.aborted || !active()) return 'expired'
+        return (await changePerson(store.db, v.group, m, join, () => !signal.aborted && active())) ? 'saved' : 'changed'
       },
       () => edit(false),
     )

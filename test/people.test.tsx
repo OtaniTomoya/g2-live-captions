@@ -238,3 +238,67 @@ it('loads recent statements first without losing older cited facts', async () =>
   expect(expanded?.sources[0]?.speech.at(-1)?.text).toBe('木曜')
   expect(expanded?.sources[0]?.more).toBe(false)
 })
+it('invalidates an open identity confirmation on retention failure', async () => {
+  const { db, h } = await fixture()
+  h.env.nav.selectTab('sessions')
+  await settle()
+  await click($('[data-testid=people-open]'))
+  await vi.waitFor(() => expect(top().querySelectorAll('[data-testid=person-row]')).toHaveLength(3))
+  await click($('[data-testid=person-row]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('次回'))
+  await click($('[data-testid=person-edit]'))
+  let aborted = false
+  vi.spyOn(h.overlays, 'confirm').mockImplementationOnce(async (options) => {
+    db.retentionChanges.dispatchEvent(new Event('failed'))
+    aborted = !!options.signal?.aborted
+    return true
+  })
+  await click($('[data-testid=person-row]'))
+  expect(await readDirectory(db)).toHaveLength(3)
+  expect(aborted).toBe(true)
+  expect(top().textContent).not.toContain('会議b')
+})
+it('keeps the current source mounted during expansion', async () => {
+  const { db, h, id } = await fixture()
+  await db.segments.bulkAdd(
+    [201, 202, 203, 204].map((at) => ({
+      sessionId: 'b',
+      participantId: id,
+      text: String(at),
+      speaker: 'other' as const,
+      at,
+    })),
+  )
+  h.env.nav.selectTab('sessions')
+  await settle()
+  await click($('[data-testid=people-open]'))
+  await vi.waitFor(() => expect(top().querySelectorAll('[data-testid=person-row]')).toHaveLength(3))
+  await click($('[data-testid=person-row]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('以前の発言を表示'))
+  const source = $('[data-testid=person-source]')
+  const button = [...top().querySelectorAll<HTMLElement>('ion-button')].find((b) =>
+    b.textContent?.includes('以前の発言を表示'),
+  )
+  await click(button!)
+  await vi.waitFor(() => expect(top().textContent).toContain('次回'))
+  expect(source.isConnected).toBe(true)
+})
+
+it('withdraws a confirmation if a source disappears while it is shown', async () => {
+  const { db, h } = await fixture()
+  h.env.nav.selectTab('sessions')
+  await settle()
+  await click($('[data-testid=people-open]'))
+  await vi.waitFor(() => expect(top().querySelectorAll('[data-testid=person-row]')).toHaveLength(3))
+  await click($('[data-testid=person-row]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('次回'))
+  await click($('[data-testid=person-edit]'))
+  let signal: AbortSignal | undefined
+  vi.spyOn(h.overlays, 'confirm').mockImplementationOnce(async (options) => {
+    signal = options.signal
+    await deleteSession(db, 'a')
+    return false
+  })
+  await click($('[data-testid=person-row]'))
+  await vi.waitFor(() => expect(signal?.aborted).toBe(true))
+})

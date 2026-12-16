@@ -8,7 +8,13 @@ import type { AppData, AppStore } from './store'
 /** Overlay services (Ionic controllers in the app, fakes in tests). */
 export interface Overlays {
   toast(message: string, tone?: 'success' | 'danger' | 'medium'): void
-  confirm(o: { header: string; message: string; confirm: string; destructive?: boolean }): Promise<boolean>
+  confirm(o: {
+    signal?: AbortSignal
+    header: string
+    message: string
+    confirm: string
+    destructive?: boolean
+  }): Promise<boolean>
   /** Alert with custom buttons; resolves the chosen value or null (dismissed). */
   ask(o: {
     header: string

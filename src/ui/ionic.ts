@@ -188,7 +188,8 @@ export async function slowWrite(write: Promise<boolean>, micMessage?: string): P
   if (await Promise.race([closed, settled])) await toast.dismiss()
 }
 
-export const confirmAction: Overlays['confirm'] = async ({ header, message, confirm, destructive }) => {
+export const confirmAction: Overlays['confirm'] = async ({ header, message, confirm, destructive, signal }) => {
+  if (signal?.aborted) return false
   const a = await alertController.create({
     header,
     message,
@@ -197,9 +198,21 @@ export const confirmAction: Overlays['confirm'] = async ({ header, message, conf
       { text: confirm, role: destructive ? 'destructive' : 'confirm' },
     ],
   })
+  if (signal?.aborted) {
+    a.remove()
+    return false
+  }
   await a.present()
-  const { role } = await a.onDidDismiss()
-  return role === 'destructive' || role === 'confirm'
+  const result = a.onDidDismiss()
+  const cancel = () => void a.dismiss(undefined, 'cancel')
+  signal?.addEventListener('abort', cancel, { once: true })
+  if (signal?.aborted) cancel()
+  try {
+    const { role } = await result
+    return !signal?.aborted && (role === 'destructive' || role === 'confirm')
+  } finally {
+    signal?.removeEventListener('abort', cancel)
+  }
 }
 
 export function ionicOverlays(getEnv: () => Env): Overlays {
