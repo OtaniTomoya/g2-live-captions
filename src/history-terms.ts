@@ -70,6 +70,14 @@ export function historyMatcher(question: string, terms: HistoryTerms) {
   let prefix = ''
   let name = ''
   const named = supplied.filter((a) => titles.some((t) => a.endsWith(t)))
+  const nameAt = (offset: number) =>
+    named.some((a) => raw.startsWith(a, offset)) ||
+    supplied.some(
+      (a) =>
+        /^\p{sc=Hiragana}{2,}$/u.test(a) &&
+        raw.startsWith(a, offset) &&
+        titles.some((t) => raw.startsWith(t, offset + a.length)),
+    )
   const parts = segmenter.segment(raw)
   let skipUntil = 0
   for (const part of parts) {
@@ -96,7 +104,7 @@ export function historyMatcher(question: string, terms: HistoryTerms) {
       if (suffix === 'も' || suffix === 'は') {
         skipUntil++
         if (
-          !named.some((a) => raw.startsWith(a, skipUntil)) &&
+          !nameAt(skipUntil) &&
           (/^\p{sc=Hiragana}/u.test(raw.slice(skipUntil)) || titles.some((t) => raw.startsWith(t, skipUntil)))
         )
           name = suffix
@@ -106,7 +114,7 @@ export function historyMatcher(question: string, terms: HistoryTerms) {
     if (
       (word === 'では' || word === 'でも') &&
       supplied.includes(name) &&
-      !namedNext &&
+      !nameAt(part.index + word.length) &&
       !titles.some((t) => tail.startsWith(t)) &&
       /^\p{sc=Hiragana}/u.test(tail)
     ) {
@@ -129,8 +137,9 @@ export function historyMatcher(question: string, terms: HistoryTerms) {
     const stem = name + word
     const han = /\p{sc=Han}/u.test(stem)
     const addressed = titles.some((title) => next.startsWith(title))
+    const given = /^[\p{sc=Han}\p{sc=Katakana}]/u.test(tail) && !addressed
     const predicate =
-      (/^(?:した|する|された|だった)$/u.test(word) && (han || !name || (!addressed && tail === next))) ||
+      (/^(?:した|する|された|だった)$/u.test(word) && (han || !name || (!addressed && !given && tail === next))) ||
       (/^[ただ]$/u.test(word) && /^の[はが]/u.test(tail)) ||
       ((han ? addressed || /^\p{sc=Hiragana}/u.test(next) : !addressed && /^\p{sc=Hiragana}/u.test(tail)) &&
         /(?:った|んだ|くれた|話した|見た|来た|書いた|決めた|言われた)$/u.test(stem))
@@ -152,7 +161,12 @@ export function historyMatcher(question: string, terms: HistoryTerms) {
       prefix = name = ''
     } else if (/^\p{sc=Hiragana}+$/u.test(word) && name && /^[\p{sc=Hiragana}\p{sc=Han}々]+$/u.test(name)) {
       name += word
-    } else if (addressed && word === '子' && /(?:から|まで|より)$/u.test(name)) {
+    } else if (
+      (addressed && word === '子' && /(?:から|まで|より)$/u.test(name)) ||
+      (/^\p{sc=Hiragana}{2,}[\p{sc=Han}\p{sc=Katakana}々ー]*$/u.test(name) &&
+        !/^(?:この|その|あの|きのう|きょう|あした|さっきの)$/u.test(name) &&
+        /^[\p{sc=Han}\p{sc=Katakana}々ー]+$/u.test(word))
+    ) {
       name += word
     } else if (generic.has(word) && !(prefix && /^\p{sc=Hiragana}$/u.test(word))) {
       prefix = name = ''

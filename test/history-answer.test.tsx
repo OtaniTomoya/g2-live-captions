@@ -1072,3 +1072,46 @@ it.each(['について', 'についても', 'では', 'でも'])('protects a tit
   expect(match(question)).toBe(true)
   expect(match('風鈴展の田中さん')).toBe(false)
 })
+
+it.each(['やまだ太郎', 'やまだタロウ', 'やまだ太郎一郎', 'きのした太郎'])(
+  'requires the whole mixed name %s',
+  (full) => {
+    const match = historyMatcher(full + 'さんの原稿の納期は？', { anchors: ['原稿'], expressions: ['締め切り'] })
+    expect(match('鈴木' + full.replace(/^\p{sc=Hiragana}+/u, '') + 'さんの原稿の締め切りは金曜です')).toBe(false)
+    expect(match(full + 'さんの原稿の締め切りは金曜です')).toBe(true)
+  },
+)
+
+it.each(['same', 'gap', 'speaker', 'far'])('checks neutral middle speech with %s proximity', async (reason) => {
+  const h = await setup()
+  await h.db.sessions.add({ ...session('c'), gaps: reason === 'gap' ? [{ from: 2, to: 3 }] : [] })
+  const lines = ['秋祭りの', 'ええと、', '資料作りを引き受けます。']
+  await h.db.segments.bulkAdd(
+    lines.map((text, i) => ({
+      sessionId: 'c',
+      at: reason === 'far' && i === 2 ? 60000 : i + 1,
+      text,
+      speaker: reason === 'speaker' && i === 1 ? ('other' as const) : ('self' as const),
+    })),
+  )
+  h.transport.replies.push(
+    JSON.stringify({ anchors: ['秋祭り', '資料作り'], expressions: ['引き受けます'] }),
+    '{"sources":[1]}',
+  )
+  await expanded(h, '秋祭りの資料作りを引き受けた？')
+  expect(h.transport.calls).toHaveLength(reason === 'same' ? 2 : 1)
+  if (reason === 'same')
+    expect(JSON.parse(h.transport.calls[1]!.user).passages).toEqual([
+      { id: 1, speaker: 'self', text: lines.join('\n') },
+    ])
+})
+
+it.each(['この', 'きのう', '風鈴展で', 'さっきの'])('does not attach %s to a Han name', (prefix) => {
+  expect(historyMatcher(prefix + '田中さんの原稿', { anchors: ['原稿'], expressions: [] })('田中さんの原稿')).toBe(true)
+})
+
+it.each(['では', 'については', 'についても'])('uses a complete bare name after %s', (marker) => {
+  const match = historyMatcher('風鈴展' + marker + 'ゆうこさん', { anchors: ['風鈴展', 'ゆうこ'], expressions: [] })
+  expect(match('ゆうこさんと風鈴展')).toBe(true)
+  expect(match('ゆうこ様と風鈴展')).toBe(false)
+})

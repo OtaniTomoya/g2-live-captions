@@ -386,8 +386,19 @@ export async function lookup(db: AppDB, query: string, signal: AbortSignal, term
           withAfter = covered
         }
         if (covered && !next) collect(covered)
-        if (rank && !covered) {
-          const hit = add('speech', labelOf(row), row.at, row.text, [row.id], rank, {
+        // A neutral middle final may be the only one whose retained context
+        // contains both halves of the match. Both links already passed nearby.
+        const bridge =
+          matches &&
+          !covered &&
+          !rank &&
+          before &&
+          next &&
+          score(before.text, true) &&
+          score(next.text, true) &&
+          matches(request + '\n' + next.text)
+        if ((rank || bridge) && !covered) {
+          const hit = add('speech', labelOf(row), row.at, row.text, [row.id], bridge ? 1 : rank, {
             ...(matches ? { role: roleOf(row) } : {}),
             ...(before ? { beforeId: before.id, before: before.text } : {}),
             ...(next ? { after: next.text } : {}),
