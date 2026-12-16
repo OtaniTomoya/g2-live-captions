@@ -437,6 +437,7 @@ export class LifecycleController implements AppController {
       translation: () => (this.run?.lensOff ? undefined : this.run?.translation),
       display: () => this.d.getSettings().display,
       searchEnabled: () => this.d.getSettings().search.enabled,
+      portraitEnabled: () => this.d.getSettings().search.portraits,
       onEffect: (e) => void this.onEffect(e),
       now: this.now,
     })

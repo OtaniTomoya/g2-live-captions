@@ -76,6 +76,7 @@ export interface LensView {
   /** End warnings are independent of the status row (§18.2–3). */
   readonly endWarning?: EndWarning
   readonly searchEnabled?: boolean
+  readonly portraitEnabled?: boolean
   readonly display: Settings['display']
   readonly cue: CueViewState
   readonly transcript: CaptionSource
@@ -138,7 +139,9 @@ function modeLines(v: LensView, width: number): string {
   const detail = isCaptionsOnly(m)
     ? LENS_TEXT.captionsOnlyDetail
     : v.searchEnabled && m.namedLookup && v.display.showSupport
-      ? LENS_TEXT.namedSearch
+      ? v.portraitEnabled
+        ? LENS_TEXT.namedPhoto
+        : LENS_TEXT.namedSearch
       : ''
   return `${fitLine(title, width)}\n${fitLine(detail, width)}`
 }

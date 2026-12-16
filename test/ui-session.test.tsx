@@ -138,8 +138,13 @@ describe('ホーム and Start sheet', () => {
       enabled: true,
       tavily: applyEndpointEdit(settings.search.tavily, TAVILY, 'fixture-only'),
     }
-    await harness(settings)
+    settings.search.portraits = true
+    const h = await harness(settings)
+    await h.store.saveMode({ ...h.store.get().modes.find((m) => m.id === 'conversation')!, namedLookup: true })
+    await settle()
+    expect(top().textContent).toContain('Wikimedia')
     await click($('[data-testid="home-start"]'))
+    expect(top().textContent).toContain('Wikimedia')
     expect(top().textContent).toContain('ウェブ検索')
     await ion($('[data-testid="start-modes"]'), 'ionChange', { value: 'captions-only' })
     expect(top().textContent).not.toContain('ウェブ検索')

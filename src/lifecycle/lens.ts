@@ -75,6 +75,7 @@ export interface LensDriverDeps {
   readonly translation?: () => import('../translate/live').LiveTranslation | undefined
   readonly show: (frame: Frame) => void
   readonly searchEnabled?: () => boolean
+  readonly portraitEnabled?: () => boolean
   readonly display: () => Settings['display']
   readonly onEffect: (e: Effect) => void
   readonly now: () => number
@@ -465,6 +466,7 @@ export class LensDriver {
       lens: this.lens,
       modes: this.modes,
       searchEnabled: !!this.d.searchEnabled?.(),
+      portraitEnabled: !!this.d.portraitEnabled?.(),
       activeModeName: this.session?.modeName ?? '',
       status: this.status,
       endWarning: this.endWarning,

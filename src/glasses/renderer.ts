@@ -390,6 +390,12 @@ export class GlassesRenderer {
         // Images are never part of a rebuild payload: every image must be sent again.
         this.image.forget()
         this.image.dropPending((k) => imageRoles.has(k as ImageRole))
+        // Each portrait page owns a new bitmap. A late failure for its predecessor
+        // must not suppress the fallback if this image also fails.
+        if (imageRoles.has('portrait')) {
+          this.image.clearFailed('portrait')
+          if (this.failedTargets.has('portrait')) this.recovered('portrait')
+        }
         // A failed container that is not on the new page shows nothing stale any more.
         for (const t of [...this.failedTargets]) {
           if (t === 'page' || textRoles.has(t as TextRole) || imageRoles.has(t as ImageRole)) continue

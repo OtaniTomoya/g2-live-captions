@@ -512,3 +512,34 @@ it.each(['page', 'image'])('falls back to live captions when portrait %s writes 
     renderer.dispose()
   }
 })
+
+it('reports a failed replacement portrait even if the previous failure arrived too late for fallback', async () => {
+  const { bridge } = fakeBridge()
+  const fallback = vi.fn()
+  const renderer = new GlassesRenderer(bridge, { onPortraitFailure: fallback })
+  bridge.updateImageRawData = async (p) =>
+    p.containerID === CONTAINER_ID.portrait ? ImageRawDataUpdateResult.sendFailed : ImageRawDataUpdateResult.success
+  try {
+    for (const portraitId of ['one', 'two']) {
+      const bitmap = { w: 80, h: 100, px: new Uint8Array(8000) }
+      renderer.show({
+        layout: sessionLayout({
+          cueWidth: 'wide',
+          bodyLines: 3,
+          statusWidth: 'wide',
+          strip: true,
+          captionWidth: 'wide',
+          portraitId,
+        }),
+        images: { portrait: bitmap },
+        text: { cue: '説明' },
+      })
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(fallback).toHaveBeenCalledOnce()
+      expect(fallback.mock.calls[0]?.[0]).toBe(bitmap)
+      fallback.mockClear()
+    }
+  } finally {
+    renderer.dispose()
+  }
+})

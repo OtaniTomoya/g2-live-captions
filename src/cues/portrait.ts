@@ -2,6 +2,7 @@ import { JPG } from 'image-size/types/jpg'
 import { PNG } from 'image-size/types/png'
 import { View } from 'image-size/types/view'
 import { z } from 'zod'
+import app from '../../app.json'
 import type { Bitmap } from '../glasses/aperture'
 import { PORTRAIT_H, PORTRAIT_W } from '../glasses/layout'
 import { COMMONS, THUMB, UPLOAD, WIKIDATA } from '../providers'
@@ -28,6 +29,7 @@ export interface Portrait {
 const key = (s: string) =>
   s
     .normalize('NFKC')
+    .replace(/([\p{Script=Katakana}ー])・(?=[\p{Script=Katakana}ー])/gu, '$1 ')
     .replace(/[\s_]+/gu, ' ')
     .trim()
     .replace(
@@ -67,11 +69,10 @@ const entities = z.object({
       type: z.literal('item'),
       sitelinks: z.record(z.string(), z.object({ title: z.string() })),
       labels: z.record(z.string(), z.object({ value: z.string() })),
-      claims: z.object({ P31: z.array(statement), P18: z.array(statement) }),
     }),
   ),
 })
-function fileFor(q: PortraitRequest, raw: unknown) {
+async function fileFor(q: PortraitRequest, raw: unknown, signal: AbortSignal) {
   const list = Object.values(entities.parse(raw).entities)
   const person = list[0]
   requireValid(
@@ -80,9 +81,15 @@ function fileFor(q: PortraitRequest, raw: unknown) {
       person.sitelinks[q.lang + 'wiki']?.title === q.title &&
       key(person.labels[q.lang]?.value ?? '') === key(q.title),
   )
-  const types = best(person.claims.P31)
+  // Complete item claims (including references) can exceed the response cap.
+  async function property(property: 'P31' | 'P18') {
+    const raw = await api(WIKIDATA, { action: 'wbgetclaims', entity: person!.id, property }, signal)
+    const claims = z.object({ claims: z.record(z.string(), z.array(statement)) }).parse(raw).claims
+    return best(claims[property] ?? [])
+  }
+  const types = await property('P31')
   requireValid(types.length === 1 && z.object({ id: z.literal('Q5') }).safeParse(types[0]).success)
-  const photos = best(person.claims.P18)
+  const photos = await property('P18')
   const file = photos[0]
   requireValid(
     photos.length === 1 &&
@@ -198,7 +205,9 @@ async function get(url: string, signal: AbortSignal, api: boolean) {
     redirect: 'error',
     cache: 'no-store',
     referrerPolicy: 'no-referrer',
-    headers: api ? { 'Api-User-Agent': 'G2LiveCaptions/0.3 (https://github.com/OtaniTomoya/g2-live-captions)' } : {},
+    headers: api
+      ? { 'Api-User-Agent': 'G2LiveCaptions/' + app.version + ' (https://github.com/OtaniTomoya/g2-live-captions)' }
+      : {},
   })
   requireValid(res.ok)
   return res
@@ -251,14 +260,14 @@ export async function fetchPortrait(q: PortraitRequest, signal: AbortSignal): Pr
       action: 'wbgetentities',
       sites: q.lang + 'wiki',
       titles: q.title,
-      props: 'labels|sitelinks|claims',
+      props: 'labels|sitelinks',
       languages: q.lang,
       sitefilter: q.lang + 'wiki',
       redirects: 'no',
     },
     signal,
   )
-  const file = fileFor(q, entity)
+  const file = await fileFor(q, entity, signal)
   const raw = await api(
     COMMONS,
     {

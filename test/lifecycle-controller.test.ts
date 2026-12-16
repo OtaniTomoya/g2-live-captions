@@ -7354,6 +7354,9 @@ it.each(['modes', 'cards', 'text', 'plain'] as const)(
     await advance(150)
     const latest = () => env.fb.texts.filter((t) => t.id === CONTAINER_ID.main).at(-1)?.content
     expect(latest()).toContain('名前を自動検索')
+    env.setSettings({ ...settings, search: { ...settings.search, portraits: true } })
+    await advance(150)
+    expect(latest()).toContain('Wikimedia')
     env.setSettings({ ...settings, search: { ...settings.search, enabled: false } })
     await advance(150)
     expect(latest()).toContain('会話')

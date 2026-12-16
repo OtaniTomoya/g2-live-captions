@@ -32,7 +32,16 @@ const make = () => {
   const bytes = new Uint8Array(32)
   bytes.set([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 120, 0, 0, 0, 150])
   const send = vi.fn(async (url: string, _options: RequestInit) => {
-    if (url.startsWith(WIKIDATA)) return Response.json({ entities: { Q123: person } })
+    if (url.startsWith(WIKIDATA)) {
+      const p = new URL(url).searchParams
+      if (p.get('action') === 'wbgetclaims') {
+        const property = p.get('property') as 'P31' | 'P18'
+        return Response.json({ claims: { [property]: person.claims[property] } })
+      }
+      const { claims, ...record } = person
+      if (p.get('props')?.includes('claims')) return new Response(new Uint8Array(600000))
+      return Response.json({ entities: { Q123: record } })
+    }
     if (url.startsWith(COMMONS)) return Response.json({ query: { pages: [page] } })
     return new Response(bytes, { headers: { 'Content-Type': 'image/png' } })
   })
@@ -76,7 +85,7 @@ it('uses only three isolated hosts and returns Gray8 with plain credit', async (
   expect(result.bitmap.px).toEqual(new Uint8Array(8000).fill(100))
   expect(drawImage).toHaveBeenCalledWith(expect.anything(), 0, 0, 80, 100)
   expect(close).toHaveBeenCalledOnce()
-  expect(send.mock.calls.map(([url]) => new URL(url).origin)).toEqual([WIKIDATA, COMMONS, UPLOAD])
+  expect(send.mock.calls.map(([url]) => new URL(url).origin)).toEqual([WIKIDATA, WIKIDATA, WIKIDATA, COMMONS, UPLOAD])
   for (const [url, options] of send.mock.calls) {
     const origin = new URL(url).origin
     expect(options).toMatchObject({
@@ -164,13 +173,17 @@ it.each([
     reason === 'cancel'
       ? 0
       : reason === 'header'
-        ? 3
-        : ['label', 'site', 'nonhuman', 'duplicate', 'huge'].includes(reason)
+        ? 5
+        : ['label', 'site', 'huge'].includes(reason)
           ? 1
-          : 2,
+          : reason === 'nonhuman'
+            ? 2
+            : reason === 'duplicate'
+              ? 3
+              : 4,
   )
 })
-function display(q: ReturnType<typeof make>['q']) {
+function display(q: ReturnType<typeof make>['q'], photosEnabled = () => true) {
   const frames: Frame[] = []
   const photoResult = vi.fn()
   const lens = new LensDriver({
@@ -178,7 +191,7 @@ function display(q: ReturnType<typeof make>['q']) {
     display: () => DEFAULT_SETTINGS.display,
     onEffect: () => {},
     now: Date.now,
-    photosEnabled: () => true,
+    photosEnabled,
     photoResult,
   })
   lens.live({ kind: 'session', modeName: '会話', sessionContext: '', actions: [] })
@@ -245,7 +258,7 @@ it('skips files with nonempty reuse restrictions', async () => {
   const { image, q, send } = make()
   Object.assign(image.extmetadata, { Restrictions: { value: ['trademark'] } })
   await expect(fetchPortrait(q, q.signal)).rejects.toBeDefined()
-  expect(send).toHaveBeenCalledTimes(2)
+  expect(send).toHaveBeenCalledTimes(4)
 })
 it('preserves word boundaries except between Japanese characters', () => {
   const s = new AbortController().signal
@@ -278,7 +291,7 @@ it.each(['', '/deed.en', '/'])(
     image.extmetadata.LicenseUrl.value = 'https://creativecommons.org/licenses/by-sa/4.0' + suffix
     Object.assign(image.extmetadata, { Restrictions: value('') })
     await fetchPortrait(q, q.signal)
-    expect(send.mock.calls[2]?.[0]).toBe(thumburl.replace(UPLOAD, 'https://thumb.wikimedia.org'))
+    expect(send.mock.calls[4]?.[0]).toBe(thumburl.replace(UPLOAD, 'https://thumb.wikimedia.org'))
   },
 )
 it('credits public domain files without inventing a license URL', async () => {
@@ -290,4 +303,66 @@ it('credits public domain files without inventing a license URL', async () => {
     terms: '',
     author: 'Example & Co Studio',
   })
+})
+it('matches a Japanese katakana delimiter in a foreign name', () => {
+  expect(
+    article('ジェーン スミス', 'https://ja.wikipedia.org/wiki/ジェーン・スミス', new AbortController().signal)?.title,
+  ).toBe('ジェーン・スミス')
+})
+it('stops when the session pauses before the next stage', async () => {
+  const { q, send } = make()
+  let active = true
+  const { lens, photoResult } = display(q, () => active)
+  try {
+    active = false
+    lens.render()
+    expect(send.mock.calls[0]?.[1].signal?.aborted).toBe(true)
+    active = true
+    lens.render()
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    expect(send).toHaveBeenCalledOnce()
+    expect(photoResult).not.toHaveBeenCalled()
+  } finally {
+    lens.dispose()
+  }
+})
+it('keeps the cue readable when the six-second deadline aborts a pending API call', async () => {
+  const { q, send } = make()
+  const deadline = new AbortController()
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal)
+  send.mockImplementationOnce(() => new Promise(() => {}))
+  const { lens, photoResult, frames } = display(q)
+  try {
+    expect(timeout).toHaveBeenCalledWith(6000)
+    deadline.abort()
+    await vi.waitFor(() => expect(photoResult).toHaveBeenCalledWith('1', null))
+    expect(frames.at(-1)?.text.cue).toContain('名前')
+  } finally {
+    lens.dispose()
+  }
+})
+it.each(['history', 'lensMenu'])('shows no portrait in %s', async (screen) => {
+  const { q } = make()
+  const { lens, frames, photoResult } = display(q)
+  try {
+    await vi.waitFor(() => expect(photoResult).toHaveBeenCalledOnce())
+    lens.setHistory([{ id: 1, label: '名前', text: '説明', trigger: title }])
+    lens.input({ kind: screen === 'history' ? 'scrollDown' : 'longPress' })
+    expect(lens.screen.kind).toBe(screen)
+    expect(frames.at(-1)?.images.portrait).toBeUndefined()
+  } finally {
+    lens.dispose()
+  }
+})
+it('rejects image payloads over 256 KiB before decoding', async () => {
+  const { q, send, decode } = make()
+  const original = send.getMockImplementation()!
+  send.mockImplementation((url, opts) =>
+    url.startsWith(UPLOAD)
+      ? Promise.resolve(new Response(new Uint8Array(262145), { headers: { 'Content-Type': 'image/png' } }))
+      : original(url, opts),
+  )
+  await expect(fetchPortrait(q, q.signal)).rejects.toBeDefined()
+  expect(send).toHaveBeenCalledTimes(5)
+  expect(decode).not.toHaveBeenCalled()
 })
