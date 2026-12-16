@@ -120,6 +120,7 @@ export interface MinuteRow {
 }
 
 export interface UsageRow {
+  readonly searchCalls?: number
   /** Local day YYYY-MM-DD. */
   readonly day: string
   readonly llmCalls: number
