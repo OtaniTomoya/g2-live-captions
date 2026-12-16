@@ -2200,3 +2200,21 @@ describe('§57 reduced checks', () => {
     expect(t.calls).toHaveLength(3)
   })
 })
+describe('§93 calendar data boundary', () => {
+  const marker = '合成予定・非公開'
+  it('rejects redirects when attaching a meeting to a cue', async () => {
+    startEngine({ sessionContext: marker })
+    await utter('何時ですか？')
+    expect(t.calls[0]?.call.user).toContain(marker)
+    expect(t.calls[0]?.call.rejectRedirects).toBe(true)
+  })
+  it.each(['action', 'summary'] as const)('excludes meeting data from %s calls', async (kind) => {
+    startEngine({ sessionContext: marker })
+    final('合成した発言です。')
+    t.replies.push('回答です。')
+    if (kind === 'action') await engine.runAction({ label: '回答', prompt: '例' })
+    else await engine.runSummary()
+    expect(t.calls[0]?.call.user).toContain('合成した発言')
+    expect(t.calls[0]?.call.user).not.toContain(marker)
+  })
+})

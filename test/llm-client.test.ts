@@ -1293,3 +1293,24 @@ describe('§73 photo transport', () => {
     expect(JSON.stringify(f.seen[0]?.body)).toContain(photo)
   })
 })
+it.each(['chat', 'responses'] as const)(
+  '§93 %s keeps calendar cue redirects disabled and respects revocation during effort fallback',
+  async (apiStyle) => {
+    for (const revoke of [false, true]) {
+      const controller = new AbortController()
+      const f = fakeFetch(() => {
+        if (revoke) controller.abort()
+        return json({ error: { message: 'Unsupported reasoning effort' } }, 400)
+      })
+      const t = createLlmTransport(() => settingsWith({ presetId: 'openai', apiStyle }), { fetch: f.fn })
+      await expect(
+        t.complete({ ...cueCall, user: '合成予定', rejectRedirects: true }, controller.signal),
+      ).rejects.toBeInstanceOf(LlmError)
+      expect(f.calls()).toBe(revoke ? 1 : 2)
+      for (let n = 1; n <= f.calls(); n++) {
+        expect(f.fn).toHaveBeenNthCalledWith(n, expect.anything(), expect.objectContaining({ redirect: 'error' }))
+        expect(new URL(f.seen[n - 1]!.url).origin).toBe('https://api.openai.com')
+      }
+    }
+  },
+)
