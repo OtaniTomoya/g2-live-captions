@@ -75,14 +75,15 @@ export function historyMatcher(question: string, terms: HistoryTerms) {
     // A topic followed by a particle is not a surname. Without that
     // evidence keep a possible initial kana (木村 / は / る / な).
     const tail = raw.slice(part.index + word.length)
+    const namedNext = supplied.some((a) => titles.some((t) => a.endsWith(t)) && tail.startsWith(a))
     const particle =
       /^(?:について|に関して|に対して|によって|にとって|として)$/u.test(word) ||
-      (/^(?:から|まで|より)$/u.test(word) && supplied.includes(name)) ||
+      (/^(?:から|まで|より)$/u.test(word) && namedNext) ||
       (/^[のをはがとにでへもや]$/u.test(word) &&
         ((/\s/u.test(raw[part.index - 1] ?? '') && /^\s/u.test(tail)) ||
           word === 'を' ||
           supplied.includes(name) ||
-          supplied.some((a) => titles.some((t) => a.endsWith(t)) && tail.startsWith(a)) ||
+          namedNext ||
           (word === 'は' && name.endsWith('の'))))
     const next = tail.trimStart()
     const stem = name + word
@@ -110,6 +111,8 @@ export function historyMatcher(question: string, terms: HistoryTerms) {
     } else if (!part.isWordLike || dateWord.test(word) || calendarUnit || particle || predicate) {
       prefix = name = ''
     } else if (/^\p{sc=Hiragana}+$/u.test(word) && name && /^[\p{sc=Hiragana}\p{sc=Han}々]+$/u.test(name)) {
+      name += word
+    } else if (addressed && word === '子' && /(?:から|まで|より)$/u.test(name)) {
       name += word
     } else if (generic.has(word) && !(prefix && /^\p{sc=Hiragana}$/u.test(word))) {
       prefix = name = ''
