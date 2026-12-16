@@ -17,8 +17,12 @@ export function reminderTime(v: string) {
 }
 export function reminderTitle(env: Env, raw: string) {
   const title = sanitizeGlyphs(raw).replace(/\s+/g, ' ').trim()
+  // Treat 。 as Japanese punctuation except before standalone ASCII domain
+  // suffixes and common Japanese IDN suffixes. A digit and dot may start a list.
   const safe = (s: string) =>
-    !/(?:\/\/|[\p{L}\p{N}]\.(?:\p{L}|\d+\.)|[a-z0-9]。[a-z])/iu.test(s.normalize('NFKC')) &&
+    !/(?:\/\/|(?:tel|sms|mailto|data|javascript|file|https?|ftp|geo):|\p{L}\.\p{L}|\d\.(?:[a-z]|\d+\.)|[\p{L}\p{N}]。(?:[a-z]{2,63}(?![\p{L}\p{N}])|(?:テスト|日本|みんな|コム|ネット|ストア)(?!\p{L})))/iu.test(
+      s.normalize('NFKC'),
+    ) &&
     !unsafeTranscript(s, env.store.get().settings) &&
     !calendarClient(env.store).containsAccess(s) &&
     withoutWebLinks(s, []) === s
@@ -72,8 +76,8 @@ export function watchReminders(env: Env) {
     return primary || second
   }
   function error(kind: 'read' | 'write') {
-    if (!failures.has(kind) && store.active() && !hidden)
-      overlays.toast('通知の記録を確認できません。再試行します。', 'danger')
+    if (!store.active() || hidden || document.hidden) return
+    if (!failures.has(kind)) overlays.toast('通知の記録を確認できません。再試行します。', 'danger')
     failures.add(kind)
   }
   function tick() {

@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import 'fake-indexeddb/auto'
+import Dexie from 'dexie'
 import { expect, it, vi } from 'vitest'
 import { deleteAllData } from '../src/db'
 import { changeReminder, reminderTime, reminderTitle } from '../src/reminders'
@@ -108,5 +109,31 @@ it('§101 reports a new read failure after recovery and a separate write failure
   vi.spyOn(h.db.reminders, 'update').mockRejectedValueOnce(new Error())
   await h.db.reminders.add({ id: 'm', title: '支度', at: Date.now() - 1 })
   await vi.waitFor(() => expect(count()).toBe(3))
+  await h.db.reminders.clear()
+})
+
+it('§101 accepts numbered instructions and distinguishes Japanese sentences from domains', async () => {
+  const { env } = await harness()
+  for (const title of ['会議は10時。Zoomで参加', '1.資料を提出', '10:30に集合', '資料を確認。提出する'])
+    expect(reminderTitle(env, title)).toBe(title)
+  for (const link of ['tel:0312345678', '例え。jp', 'mailto:contact@example.invalid', '例え。テスト'])
+    expect(reminderTitle(env, link)).toBe('')
+})
+it('§101 reports a write failure that raced pagehide on return', async () => {
+  const h = await harness()
+  h.env.controller.reminder = (id) => !!id
+  const writes = vi
+    .spyOn(h.db.reminders, 'update')
+    .mockImplementationOnce(() => {
+      window.dispatchEvent(new Event('pagehide'))
+      return Dexie.Promise.reject(new Error())
+    })
+    .mockRejectedValueOnce(new Error())
+  await h.db.reminders.add({ id: 'race', title: '資料', at: Date.now() - 1 })
+  await vi.waitFor(() => expect(writes).toHaveBeenCalledOnce())
+  expect(h.overlays.toasts.some((t) => t.tone === 'danger')).toBe(false)
+  window.dispatchEvent(new Event('pageshow'))
+  await vi.waitFor(() => expect(writes).toHaveBeenCalledTimes(2))
+  expect(h.overlays.toasts.filter((t) => t.tone === 'danger')).toHaveLength(1)
   await h.db.reminders.clear()
 })
