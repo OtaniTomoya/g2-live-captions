@@ -274,3 +274,5 @@ npx evenhub create g2-live-captions-full-0.3.0.ehpk --name "G2 LiveCaptions Full
 - 更新直後はオフ。保存だけでは通信しないこと、再起動後も保存したキーの文字が表示されないことを確認する。
 - 自分のテスト用接続先で、Tavily と個人用ビルドに登録した SearXNG（JSON と CORS を許可）をそれぞれ試す。接続テストの検索語は「Web standards」だけ。予備をオンにしても指定先への1回だけで、会話・キー・URLをログに残さない。
 - 実機の WebView で Tavily の事前確認（CORS、Authorization と Content-Type）が通り、応答を受け取れること、失敗・圏外・中止・画面移動・グラス終了で再送や遅れた成功表示がないことを確認する。検索とAIの回数は別。上限、キー削除、全削除後の初期状態も確認する。
+- テスト用の無効なキーで認証エラーが表示されることを確認する。401・429・432・433 の応答で CORS によって状態コードが読めない場合は通信エラーになる。上限到達を試すために課金を発生させない。
+- WebView で AbortSignal.timeout と pipeThrough の signal による中断、個人用ビルドでは URL.canParse と登録先の選択も確認する。
