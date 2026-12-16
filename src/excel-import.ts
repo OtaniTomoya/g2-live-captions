@@ -59,14 +59,14 @@ function checkRoot(xml: string) {
   })
   if (!found) invalid()
 }
-function hidden(t: QualifiedTag, size: string, defaultSize = '1', defaultHidden = '0') {
-  const flag = attr(t, 'hidden', defaultHidden)
+function hidden(t: QualifiedTag, size: string, defaultSize = '1') {
+  const flag = attr(t, 'hidden', '0')
   const value = attr(t, size, defaultSize)
   if (!['1', '0', 'true', 'false'].includes(flag) || !Number.isFinite(Number(value))) invalid()
   return flag === '1' || flag === 'true' || Number(value) <= 0
 }
 function relationships(xml: string) {
-  const parts = new Map<string, string>()
+  const parts = new Map<string, { kind: string; path: string }>()
   const used = new Set<string>()
   parseOffice(pkg, xml, 'Relationships', (name, t, parent) => {
     if (name !== 'Relationship') return
@@ -75,21 +75,22 @@ function relationships(xml: string) {
     if (!id || parent !== 'Relationships' || parts.has(id)) invalid()
     const kind = type.slice(type.lastIndexOf('/') + 1)
     let path = ''
-    if (['worksheet', 'styles', 'sharedStrings'].includes(kind)) {
+    if (['worksheet', 'chartsheet', 'styles', 'sharedStrings'].includes(kind)) {
       if (!rel.has(type.slice(0, -kind.length - 1)) || attr(t, 'TargetMode', 'Internal') !== 'Internal') invalid()
       path = attr(t, 'Target')
         .replace(/^\/xl\//, '')
         .toLowerCase()
-      if (kind === 'worksheet' ? !/^worksheets\/[a-z0-9_-]+\.xml$/.test(path) : path !== kind.toLowerCase() + '.xml')
-        invalid()
+      if (kind === 'worksheet' || kind === 'chartsheet') {
+        if (!path.startsWith(kind + 's/') || !/^[a-z]+\/[a-z0-9_-]+\.xml$/.test(path)) invalid()
+      } else if (path !== kind.toLowerCase() + '.xml') invalid()
       if (used.has(path)) invalid()
       used.add(path)
     }
-    parts.set(id, path)
+    parts.set(id, { kind, path })
   })
   return { parts, used }
 }
-function sheets(xml: string, parts: Map<string, string>) {
+function sheets(xml: string, parts: Map<string, { kind: string; path: string }>) {
   const result: { name: string; path: string }[] = []
   const names = new Set<string>(),
     ids = new Set<string>()
@@ -97,14 +98,14 @@ function sheets(xml: string, parts: Map<string, string>) {
     if (n !== 'sheet') return
     const matches = Object.values(t.attributes).filter((a) => a.local === 'id' && rel.has(a.uri))
     const id = matches[0]?.value ?? '',
-      path = parts.get(id),
+      part = parts.get(id),
       name = decoded(attr(t, 'name')),
       state = attr(t, 'state', 'visible')
     if (
       parent !== 'sheets' ||
       grand !== 'workbook' ||
       matches.length !== 1 ||
-      !path?.startsWith('worksheets/') ||
+      (part?.kind !== 'worksheet' && part?.kind !== 'chartsheet') ||
       ids.has(id) ||
       names.has(name.toLowerCase()) ||
       !hasVisibleText(name) ||
@@ -114,8 +115,8 @@ function sheets(xml: string, parts: Map<string, string>) {
       invalid()
     names.add(name.toLowerCase())
     ids.add(id)
-    if (state === 'visible') result.push({ name, path })
-    else if (!['hidden', 'veryHidden'].includes(state)) invalid()
+    if (!['visible', 'hidden', 'veryHidden'].includes(state)) invalid()
+    if (state === 'visible' && part.kind === 'worksheet') result.push({ name, path: part.path })
   })
   return result
 }
@@ -210,7 +211,6 @@ function worksheet(
     cell: Cell | undefined
   let width = '1',
     height = '1',
-    zero = '0',
     defaults = false
   const excluded = new Uint8Array(16385)
   const cells: Cell[] = []
@@ -225,7 +225,7 @@ function worksheet(
         defaults = true
         width = attr(t, 'defaultColWidth', '1')
         height = attr(t, 'defaultRowHeight', '1')
-        zero = attr(t, 'zeroHeight', '0')
+        if (!['0', '1', 'true', 'false'].includes(attr(t, 'zeroHeight', '0'))) invalid()
         if (!Number.isFinite(Number(width))) invalid()
         if (Number(width) <= 0) excluded.fill(1)
       }
@@ -241,7 +241,7 @@ function worksheet(
         if (parent !== 'sheetData' || grand !== 'worksheet' || next <= row) invalid()
         row = next
         col = 0
-        omit = hidden(t, 'ht', height, zero)
+        omit = hidden(t, 'ht', height)
       }
       if (n === 'c') {
         const ref = t.attributes.r === undefined ? nextAddress(col + 1, row) : attr(t, 'r'),

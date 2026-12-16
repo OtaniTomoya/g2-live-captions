@@ -131,19 +131,16 @@ it('rejects oversized UTF-8 output, XML declarations with entities and books wit
     await expect(excelText(workbook({ [first]: sheet }))).rejects.toThrow()
   }
 })
-it.each(['defaultRowHeight="0"', 'zeroHeight="1"', 'defaultColWidth="0"'])(
-  'honors %s and explicit dimensions',
-  async (prop) => {
-    const col = prop.includes('Col')
-    const sheet = files[first]
-      .replace('<cols>', `<sheetFormatPr ${prop}/><cols>`)
-      .replace('</cols>', col ? '<col min="3" max="3" width="9"/></cols>' : '</cols>')
-      .replace('<row r="3">', '<row r="3" ht="12" hidden="0">')
-    const result = await excelText(workbook({ [first]: sheet }))
-    expect(result).not.toContain('9007199254740993')
-    expect(result).toContain(col ? 'C1' : 'A3')
-  },
-)
+it.each(['defaultRowHeight="0"', 'defaultColWidth="0"'])('honors %s and explicit dimensions', async (prop) => {
+  const col = prop.includes('Col')
+  const sheet = files[first]
+    .replace('<cols>', `<sheetFormatPr ${prop}/><cols>`)
+    .replace('</cols>', col ? '<col min="3" max="3" width="9"/></cols>' : '</cols>')
+    .replace('<row r="3">', '<row r="3" ht="12" hidden="0">')
+  const result = await excelText(workbook({ [first]: sheet }))
+  expect(result).not.toContain('9007199254740993')
+  expect(result).toContain(col ? 'C1' : 'A3')
+})
 it('rejects inconsistent formula ranges, wrong workbook targets and invalid ISO dates', async () => {
   const root = '_rels/.rels'
   for (const part of [
@@ -203,4 +200,37 @@ it.each([
   '<row><c r="XFD2"/><c/></row>',
 ])('rejects invalid references mixed with inferred positions %s', async (tail) => {
   await expect(excelText(rows('<row r="1"><c r="A1"><v>1</v></c></row>' + tail))).rejects.toThrow()
+})
+
+it.each(['1', 'true'])('keeps stored rows when zeroHeight=%s hides unused rows', async (flag) => {
+  const xml = files[first]
+    .replace('<cols>', `<sheetFormatPr defaultRowHeight="15" zeroHeight="${flag}"/><cols>`)
+    .replace('<row r="3">', '<row r="3" ht="0">')
+  const body = await excelText(workbook({ [first]: xml }))
+  expect(body).toContain('A1\t数値\t9007199254740993.05')
+  expect(body).not.toContain('333')
+  expect(body).not.toContain('0.15')
+})
+function withChart(state: string, mode = 'Internal') {
+  const key = 'xl/_rels/workbook.xml.rels'
+  const book = 'xl/workbook.xml'
+  const meta = '[Content_Types].xml'
+  return workbook({
+    [book]: files[book].replace('veryHidden', state),
+    [key]: files[key].replace(
+      'Type="' + rel + '/worksheet" Target="worksheets/sheet2.xml"',
+      `Type="${rel}/chartsheet" TargetMode="${mode}" Target="chartsheets/sheet2.xml"`,
+    ),
+    [meta]: files[meta]
+      .replace('worksheets/sheet2.xml', 'chartsheets/sheet2.xml')
+      .replace('worksheet+xml"/></Types>', 'chartsheet+xml"/></Types>'),
+    'xl/chartsheets/sheet2.xml': `<chartsheet xmlns="${ns}"><sheetViews/></chartsheet>`,
+  })
+}
+it.each(['visible', 'hidden', 'veryHidden'])('ignores %s chart sheets while retaining data sheets', async (state) => {
+  expect(await excelText(withChart(state))).toBe(await excelText(workbook()))
+})
+it('rejects external chart sheet targets and invalid sheet states', async () => {
+  await expect(excelText(withChart('hidden', 'External'))).rejects.toThrow()
+  await expect(excelText(withChart('bad'))).rejects.toThrow()
 })
