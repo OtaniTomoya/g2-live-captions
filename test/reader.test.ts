@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { pagedLayout, rebuildContents } from '../src/glasses/layout'
+import { READER as R } from '../src/glasses/strings'
 import { fits } from '../src/glasses/text'
 import { readerItems, readerPages } from '../src/lifecycle/reader'
 import { styles, templates } from '../src/recap'
@@ -22,7 +23,14 @@ describe('saved reading pages', () => {
       expect(rebuildContents(pagedLayout('reader'), { main, footer: '文字起こし 1/15' }).main).toBe(main)
     }
   })
+  it('fits all simultaneous completeness warnings', () => {
+    expect(fits([R.partial, R.limited, R.gap, R.uncited].join(' '), 568)).toBe(true)
+  })
   it('does not display links', () => expect(readerPages('https://example.org')).toEqual(['リンクなどを省略しました']))
+  it('retains Japanese text after links', () => {
+    expect(readerPages('資料は https://example.org。締切は金曜です。')[0]).toContain('締切は金曜です。')
+    expect(readerPages('（https://example.org）を確認')[0]).toContain('）を確認')
+  })
   it('separates parts, indicates uncertainty, attribution, gaps and old AI', () => {
     const d: Parameters<typeof readerItems>[0] = {
       session: {
@@ -56,10 +64,23 @@ describe('saved reading pages', () => {
     expect(readerItems(d, 0)).toContain('未確認　未定')
     expect(readerItems(d, 1)).toEqual(['要点　音声', '（編集前）日程\n（未回答）'])
     expect(readerItems(d, 2)).toEqual(['行動の候補　相談', '（編集前）完了済み　送る'])
+    d.minutes.push({
+      sessionId: 's',
+      at: 4,
+      kind: 'todo',
+      text: '相談',
+      answer: '',
+      status: 'done',
+      accepted: { revision: 1, sources: [] },
+    })
+    expect(readerItems(d, 2)).toEqual(['（編集前）完了済み　送る', '完了済み　相談'])
+    const format = vi.spyOn(Date.prototype, 'toLocaleTimeString')
     expect(readerItems(d, 3)).toEqual(['（編集前）回答　本文\n「質問」'])
     expect(readerItems(d, 4)).toEqual([
       expect.stringContaining('録音が途切れ'),
       expect.stringContaining('話者1・甲\n後'),
     ])
+    expect(format.mock.calls.length).toBeLessThanOrEqual(2)
+    format.mockRestore()
   })
 })

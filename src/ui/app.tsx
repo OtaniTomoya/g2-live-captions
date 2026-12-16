@@ -106,7 +106,11 @@ function Shell({ nav, applyAppearance }: { nav: TabNav; applyAppearance?: AppDep
     }
   }, [env])
   const { settings, sessions } = useData()
-  const { live } = useController()
+  const { live, readerFailed } = useController()
+  useEffect(() => {
+    if (readerFailed)
+      env.overlays.toast('グラスの表示を更新できません。古い内容が残っている可能性があります。', 'danger')
+  }, [readerFailed, env])
   const [, bump] = useReducer((n: number) => n + 1, 0)
   useEffect(() => nav.subscribe(() => bump(undefined)), [nav])
   useEffect(() => {

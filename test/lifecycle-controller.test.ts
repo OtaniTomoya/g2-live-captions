@@ -5191,3 +5191,84 @@ describe('saved glasses reader', () => {
     expect(db.retentionHolds.size).toBe(0)
   })
 })
+
+describe('reader races', () => {
+  async function deliver() {
+    await advance(50)
+    await advance(50)
+  }
+  it('replaces in-flight content on deletion and rejects taps while selection is not delivered', async () => {
+    const { db, fb, c } = setup()
+    await db.sessions.add({ ...session('s'), endedAt: 3, title: '選択した会話' })
+    await db.minutes.add({ sessionId: 's', at: 1, kind: 'topic', text: '更新前の要点', answer: '' })
+    await deliver()
+    c.openReader('s')
+    await deliver()
+    fb.gesture(OsEventTypeList.SCROLL_BOTTOM_EVENT)
+    await deliver()
+    let release = () => {}
+    const pending = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const send = fb.bridge.textContainerUpgrade.bind(fb.bridge)
+    vi.spyOn(fb.bridge, 'textContainerUpgrade').mockImplementationOnce(async (p) => {
+      await pending
+      return send(p)
+    })
+    fb.gesture(OsEventTypeList.CLICK_EVENT)
+    await deliver()
+    await db.sessions.delete('s')
+    await deliver()
+    fb.gesture(OsEventTypeList.CLICK_EVENT)
+    release()
+    await deliver()
+    const shown = fb.texts.filter((t) => t.id === CONTAINER_ID.main).map((t) => t.content)
+    expect(shown.at(-1)).toContain('見つかりません')
+    expect(shown).toContain('更新前の要点')
+    expect(db.retentionHolds.size).toBe(0)
+    expect(fb.audio).toEqual([])
+  })
+  it('releases a detail on all-data deletion and returns to Start', async () => {
+    const { db, fb, c } = setup()
+    await db.sessions.add({ ...session('s'), endedAt: 3 })
+    await deliver()
+    c.openReader('s')
+    await deliver()
+    expect(db.retentionHolds.size).toBe(1)
+    const release = c.holdStarts()
+    expect(release).not.toBeNull()
+    await deliver()
+    expect(db.retentionHolds.size).toBe(0)
+    expect(c.getState().reading).toBe(false)
+    expect(fb.texts.filter((t) => t.id === CONTAINER_ID.main).at(-1)?.content).toContain('開始')
+    release?.()
+  })
+})
+it('automatically rebuilds deleted content after two failed reader writes and reports the failure', async () => {
+  const { db, c, fb } = setup()
+  await db.sessions.add({
+    ...session('s'),
+    endedAt: 10,
+    title: '秘密の仮題',
+    endMinutesLimited: true,
+    saveIncomplete: true,
+    gaps: [{ from: 2, to: 4 }],
+  })
+  await advance(50)
+  const failed: boolean[] = []
+  c.subscribe(() => failed.push(!!c.getState().readerFailed))
+  c.openReader('s')
+  await advance(50)
+  await advance(50)
+  expect(fb.lensText()).toContain('議事録一部欠落')
+  const send = fb.bridge.textContainerUpgrade.bind(fb.bridge)
+  vi.spyOn(fb.bridge, 'textContainerUpgrade').mockImplementation(async (p) =>
+    p.containerID === CONTAINER_ID.main ? false : send(p),
+  )
+  await db.sessions.delete('s')
+  await advance(50)
+  await advance(1000)
+  expect(failed).toContain(true)
+  expect(failed.at(-1)).toBe(false)
+  expect(fb.texts.filter((t) => t.id === CONTAINER_ID.main).at(-1)?.content).toContain('見つかりません')
+})

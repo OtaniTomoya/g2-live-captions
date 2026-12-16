@@ -93,9 +93,10 @@ export const READER = {
   loading: '読込中',
   none: '記録なし',
   omitted: 'リンクなどを省略しました',
-  partial: '一部保存できなかった会話です',
-  gap: '録音の中断あり',
-  uncited: '引用がない区間あり',
+  partial: '保存一部欠落',
+  limited: '議事録一部欠落',
+  gap: '中断あり',
+  uncited: '一部引用なし',
   old: '（編集前）',
   ai: 'AI案　',
 } as const

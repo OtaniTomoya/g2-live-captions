@@ -1721,6 +1721,11 @@ describe('session export (SPEC §11, Q14)', () => {
       exit === 'erase' ? 0 : 1,
     )
   })
+  it('warns on the phone when reader content may be stale', async () => {
+    const h = await harness()
+    h.controller.setState({ reading: true, readerFailed: true })
+    await vi.waitFor(() => expect(h.overlays.toasts.at(-1)?.message).toContain('古い内容'))
+  })
   it('opens the selected finished conversation on the glasses, reports refusal and offers close', async () => {
     const h = await savedConversation()
     const openReader = vi.fn(() => false),

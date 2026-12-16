@@ -5,16 +5,9 @@ import type { Gesture } from '../glasses/input'
 import { PAGE_LINES, pagedLayout, roleInnerWidth } from '../glasses/layout'
 import { READER as R } from '../glasses/strings'
 import { fitLine, pageMarker, sanitizeGlyphs, wrapLines } from '../glasses/text'
+import { sameAction } from '../recap-store'
 import { statusText } from '../tasks'
-import {
-  earlierMinute,
-  fmtDateTime,
-  fmtTime,
-  gapText,
-  MINUTE_UNANSWERED,
-  recapLabels,
-  SPEAKER_LABEL,
-} from '../ui/format'
+import { earlierMinute, fmtDateTime, gapText, MINUTE_UNANSWERED, recapLabels, SPEAKER_LABEL } from '../ui/format'
 
 type Detail = NonNullable<Awaited<ReturnType<typeof sessionDetail>>>
 const layout = pagedLayout('reader')
@@ -22,7 +15,7 @@ const width = roleInnerWidth(layout, 'main')
 function plain(s: string) {
   return (
     sanitizeGlyphs(s.normalize('NFC'))
-      .replace(/(?:https?:\/\/|wss?:\/\/|www\.)\S+/gi, '')
+      .replace(/(?:https?:\/\/|wss?:\/\/|www\.)[^\s。、！？「」『』【】（）〈〉《》]+/gi, '')
       .trim() || R.omitted
   )
 }
@@ -52,7 +45,7 @@ export function readerItems(d: Detail, part: number): string[] {
     if (
       part === 0 ||
       (part === 1 && (p.kind === 'key' || p.kind === 'decision')) ||
-      (part === 2 && p.kind === 'action')
+      (part === 2 && p.kind === 'action' && recap && !minutes.some((m) => sameAction(m, recap, p)))
     )
       result.push(recapLabels[p.kind] + '　' + p.text)
   }
@@ -76,6 +69,7 @@ export function readerItems(d: Detail, part: number): string[] {
           (s.transcriptRevision ? R.old : '') + c.label + '　' + c.text + (c.trigger ? '\n「' + c.trigger + '」' : ''),
         )
   if (part === 4) {
+    const clock = new Intl.DateTimeFormat('ja-JP', { hour: '2-digit', minute: '2-digit' })
     const gaps = [...s.gaps].sort((a, b) => a.to - b.to)
     let i = 0
     for (const row of segments) {
@@ -83,7 +77,7 @@ export function readerItems(d: Detail, part: number): string[] {
       const who =
         participantLabel(s.participants, row.participantId) ??
         (row.speaker === 'unknown' ? '話者不明' : SPEAKER_LABEL[row.speaker])
-      result.push(fmtTime(row.at) + '　' + who + '\n' + (row.editedText ?? row.text))
+      result.push(clock.format(row.at) + '　' + who + '\n' + (row.editedText ?? row.text))
     }
     for (const gap of gaps.slice(i)) result.push(gapText(gap))
   }
@@ -224,6 +218,7 @@ export class LensReader {
       } else if (!this.items) {
         const notes = [
           s.saveIncomplete && R.partial,
+          s.endMinutesLimited && R.limited,
           s.gaps.length && R.gap,
           this.detail.recap?.uncited?.length && R.uncited,
         ]
