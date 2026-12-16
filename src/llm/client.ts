@@ -1,6 +1,7 @@
 import OpenAI, { APIConnectionTimeoutError, APIError } from 'openai'
 import { zodResponseFormat, zodTextFormat } from 'openai/helpers/zod'
 import { type ZodType, z } from 'zod'
+import { validPhoto } from '../chat-photo'
 import {
   activeLlm,
   credentialFor,
@@ -30,6 +31,7 @@ export const LLM_DEADLINE_MS = 30_000
 export type LlmKind = 'cue' | 'summary' | 'action'
 
 export interface LlmCall {
+  readonly photo?: string
   readonly receipt?: Receipt
   readonly kind: LlmKind
   /**
@@ -405,6 +407,16 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
 
   async function run(call: LlmCall, user: AbortSignal, onText: ((t: string) => void) | null): Promise<string> {
     const settings = getSettings()
+    const { photo } = call
+    if (
+      photo !== undefined &&
+      (call.kind !== 'action' ||
+        call.use !== 'actions' ||
+        call.singleAttempt !== 'history' ||
+        onText !== null ||
+        !validPhoto(photo))
+    )
+      throw new LlmError('invalid')
     const res = resolveRecord(settings, call.use)
     if (typeof res === 'string') throw new LlmError(res)
     const { r, origin, key } = res
@@ -492,7 +504,18 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
         const body = {
           model: r.model,
           instructions: call.system,
-          input: call.user,
+          input:
+            photo === undefined
+              ? call.user
+              : [
+                  {
+                    role: 'user' as const,
+                    content: [
+                      { type: 'input_text' as const, text: call.user },
+                      { type: 'input_image' as const, image_url: photo, detail: 'auto' as const },
+                    ],
+                  },
+                ],
           max_output_tokens: call.maxTokens,
           store: false,
           ...(text ? { text } : {}),
@@ -550,7 +573,16 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
         model: r.model,
         messages: [
           { role: 'system' as const, content: call.system },
-          { role: 'user' as const, content: call.user },
+          {
+            role: 'user' as const,
+            content:
+              photo === undefined
+                ? call.user
+                : [
+                    { type: 'text' as const, text: call.user },
+                    { type: 'image_url' as const, image_url: { url: photo, detail: 'auto' as const } },
+                  ],
+          },
         ],
         ...(MAX_COMPLETION_TOKENS_ORIGINS.has(origin)
           ? { max_completion_tokens: call.maxTokens }

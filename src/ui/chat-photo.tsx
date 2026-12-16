@@ -1,0 +1,140 @@
+import { useLayoutEffect, useRef, useState } from 'preact/hooks'
+import { preparePhoto } from '../chat-photo'
+import { abortable } from '../llm/client'
+import { Hint, WarnCard } from './common'
+import { useData, useEnv } from './env'
+import { inTransition } from './nav'
+
+type Selection = { photo: string; ready: boolean } | { error: string } | { loading: true }
+
+export function useChatPhoto(disabled: boolean, attached: boolean) {
+  const env = useEnv()
+  const { settings } = useData()
+  const picker = useRef<HTMLInputElement>(null)
+  const current = useRef<Selection | undefined>(undefined)
+  const pending = useRef<AbortController | undefined>(undefined)
+  const [selected, set] = useState<Selection>()
+  const [generation, renew] = useState(0)
+  function change(value?: Selection) {
+    current.current = value
+    set(value)
+  }
+  function clear() {
+    pending.current?.abort()
+    pending.current = undefined
+    change()
+    renew((n) => n + 1)
+  }
+  useLayoutEffect(() => {
+    const off = env.nav.subscribe(() => {
+      if (env.nav.current() !== env.stackTab) clear()
+    })
+    const hide = () => {
+      if (document.hidden && current.current) clear()
+    }
+    window.addEventListener('pagehide', clear)
+    document.addEventListener('visibilitychange', hide)
+    return () => {
+      off()
+      window.removeEventListener('pagehide', clear)
+      document.removeEventListener('visibilitychange', hide)
+      clear()
+    }
+  }, [settings, env, attached])
+  const active = (input: HTMLInputElement) =>
+    input === picker.current &&
+    input.isConnected &&
+    env.store.active() &&
+    env.store.get().settings === settings &&
+    env.nav.current() === env.stackTab &&
+    !inTransition(input) &&
+    !input.closest('[hidden].ion-page,.ion-page-hidden,.tab-hidden')
+  async function pick(input: HTMLInputElement) {
+    const file = input.files?.[0]
+    input.value = ''
+    if (!file || pending.current || disabled || !active(input)) return
+    const job = new AbortController()
+    pending.current = job
+    change({ loading: true })
+    const signal = AbortSignal.any([job.signal, AbortSignal.timeout(15000)])
+    try {
+      if (document.hidden)
+        await abortable(
+          new Promise<void>((resolve) =>
+            document.addEventListener('visibilitychange', () => resolve(), { once: true, signal }),
+          ),
+          signal,
+        )
+      if (document.hidden || !active(input) || signal.aborted) throw new Error()
+      const photo = await abortable(preparePhoto(file, signal), signal)
+      if (job.signal.aborted) return
+      if (!active(input) || document.hidden) return clear()
+      change({ photo, ready: false })
+    } catch {
+      if (!job.signal.aborted)
+        change({ error: '写真を読み込めません。JPEGかPNGの画像を選び直すか、写真を外してください。' })
+    } finally {
+      if (pending.current === job) pending.current = undefined
+    }
+  }
+  const photo = selected && 'photo' in selected ? selected.photo : undefined
+  const loading = !!selected && 'loading' in selected
+  const controls = (
+    <section>
+      <input
+        key={generation}
+        hidden
+        type="file"
+        ref={picker}
+        accept="image/jpeg,image/png"
+        data-testid="photo-input"
+        onChange={(e) => void pick(e.currentTarget)}
+      />
+      <ion-button
+        fill="outline"
+        data-testid="photo-pick"
+        disabled={disabled || loading}
+        onClick={() => {
+          if (!disabled && !loading && picker.current && active(picker.current)) picker.current.click()
+        }}
+      >
+        {selected ? '写真を選び直す' : '写真を添付'}
+      </ion-button>
+      {selected && (
+        <ion-button fill="clear" data-testid="photo-remove" onClick={clear}>
+          写真を外す
+        </ion-button>
+      )}
+      <Hint>JPEG・PNG 1枚、10 MiB・2400万画素まで。画像対応のAIが必要です。</Hint>
+      {loading && <Hint>写真を準備しています。</Hint>}
+      {selected && 'error' in selected && <WarnCard>{selected.error}</WarnCard>}
+      {photo && (
+        <>
+          <img
+            data-testid="photo-preview"
+            src={photo}
+            onLoad={() => {
+              if (current.current === selected) change({ photo, ready: true })
+            }}
+            onError={() => {
+              if (current.current === selected)
+                change({ error: '写真を表示できません。選び直すか、写真を外してください。' })
+            }}
+            alt="送信する写真"
+            style={{ display: 'block', margin: 'auto', maxWidth: '90%', maxHeight: '40vh', objectFit: 'contain' }}
+          />
+          <Hint>
+            写真を上記のAIに送ります。追加料金がかかる場合があります。写り込んだ個人情報やキーは自動で隠せません。写真はこの質問だけに使います。質問と回答は次の質問にも使われ、履歴保存がオンなら端末に残ります。
+          </Hint>
+        </>
+      )}
+    </section>
+  )
+  return {
+    controls,
+    clear,
+    photo,
+    blocked: !!selected && !('ready' in selected && selected.ready),
+    unchanged: () => current.current === selected,
+  }
+}

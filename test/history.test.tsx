@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import 'fake-indexeddb/auto'
 import Dexie from 'dexie'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AppDB } from '../src/db'
 import { currentSources, eligibleSpeech, lookup } from '../src/history'
 import { session } from './helpers/lifecycle'
@@ -1112,5 +1112,119 @@ describe('§72 phone voice mode', () => {
     finish()
     await settle()
     expect(top().textContent).toContain('下書きの候補')
+  })
+})
+
+describe('§73 photo attachment', () => {
+  async function openPhoto() {
+    const h = await enter('ask')
+    const ask = vi
+      .fn<NonNullable<typeof h.env.controller.askPhone>>()
+      .mockResolvedValue({ turn: { question: '質問', answer: { text: '回答' } } })
+    h.env.controller.askPhone = ask
+    await click($('[data-testid=chat-open]'))
+    await input($('[data-testid=chat-input]'), '質問')
+    return { ...h, ask }
+  }
+  function pick(picker: HTMLElement, file: File) {
+    Object.defineProperty(picker, 'files', { configurable: true, value: [file] })
+    picker.dispatchEvent(new Event('change', { bubbles: true }))
+  }
+  function fakeImage() {
+    const bytes = new Uint8Array(32)
+    bytes.set([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 120, 0, 0, 0, 150])
+    const file = new File([bytes], '非公開の名前.png', { type: 'image/png' })
+    const close = vi.fn()
+    const bitmap = { width: 120, height: 150, close }
+    const decode = vi.fn(async () => bitmap)
+    vi.stubGlobal('createImageBitmap', decode)
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage: vi.fn(),
+      fillRect: vi.fn(),
+    } as unknown as CanvasRenderingContext2D)
+    vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((cb) =>
+      cb(new Blob([new Uint8Array([255, 216, 255, 217])], { type: 'image/jpeg' })),
+    )
+    return { file, decode, bitmap, close }
+  }
+  const preview = () => top().querySelector('[data-testid=photo-preview]')
+  const picker = () => $('[data-testid=photo-input]')
+  const send = () => $('[data-testid=chat-send]')
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+  it('previews the outgoing JPEG and sends it only for the confirmed question', async () => {
+    const { ask } = await openPhoto()
+    const { file } = fakeImage()
+    pick(picker(), file)
+    await vi.waitFor(() => expect(preview()).toBeTruthy())
+    expect(ask).not.toHaveBeenCalled()
+    expect(send().hasAttribute('disabled')).toBe(true)
+    preview()?.dispatchEvent(new Event('load'))
+    await settle()
+    const photo = preview()?.getAttribute('src')
+    expect(photo).toMatch(/^data:image\/jpeg;base64,/)
+    expect(top().textContent).not.toContain(file.name)
+    await click(send())
+    expect(ask.mock.calls[0]?.[0].photo).toBe(photo)
+    expect(preview()).toBeNull()
+    await input($('[data-testid=chat-input]'), '次の質問')
+    await click(send())
+    expect(ask).toHaveBeenCalledTimes(2)
+    expect(JSON.stringify(ask.mock.calls[1])).not.toContain(photo)
+  })
+  it.each(['new', 'tab', 'pagehide', 'remove', 'settings'])('discards an in-flight decode after %s', async (why) => {
+    const { ask, env, store } = await openPhoto()
+    const { file, decode, bitmap, close } = fakeImage()
+    let finish = () => {}
+    decode.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve(bitmap)
+        }),
+    )
+    pick(picker(), file)
+    await vi.waitFor(() => expect(decode).toHaveBeenCalledOnce())
+    expect(send().hasAttribute('disabled')).toBe(true)
+    await click(send())
+    if (why === 'new') await click($('[data-testid=chat-new]'))
+    if (why === 'tab') env.nav.selectTab('home')
+    if (why === 'pagehide') window.dispatchEvent(new Event('pagehide'))
+    if (why === 'remove') await click($('[data-testid=photo-remove]'))
+    if (why === 'settings') await store.update((s) => ({ ...s, mic: s.mic === 'glasses' ? 'phone' : 'glasses' }))
+    await settle()
+    finish()
+    env.nav.selectTab('ask')
+    await settle()
+    expect(close).toHaveBeenCalledOnce()
+    expect(preview()).toBeNull()
+    expect(ask).not.toHaveBeenCalled()
+  })
+  it('ignores the old picker after New even if the user reopens chat', async () => {
+    const { ask } = await openPhoto()
+    const { file, decode } = fakeImage()
+    const stale = picker()
+    await click($('[data-testid=chat-new]'))
+    pick(stale, file)
+    await settle()
+    expect(decode).not.toHaveBeenCalled()
+    expect(preview()).toBeNull()
+    expect(ask).not.toHaveBeenCalled()
+  })
+  it('blocks sending text until an invalid photo is explicitly removed', async () => {
+    const { ask } = await openPhoto()
+    const { decode } = fakeImage()
+    pick(picker(), new File(['not-a-photo'], 'test.jpg', { type: 'image/jpeg' }))
+    await settle()
+    expect(top().textContent).toContain('読み込めません')
+    expect(decode).not.toHaveBeenCalled()
+    expect(send().hasAttribute('disabled')).toBe(true)
+    await click(send())
+    expect(ask).not.toHaveBeenCalled()
+    await click($('[data-testid=photo-remove]'))
+    await click(send())
+    expect(ask).toHaveBeenCalledOnce()
+    expect(ask.mock.calls[0]?.[0].photo).toBeUndefined()
   })
 })

@@ -4,6 +4,7 @@ import type { SessionRow } from '../db'
 import { contextFor, type Turn } from '../phone-chat'
 import { AnswerMarkdown } from './answer-markdown'
 import { ChatHistory } from './chat-history'
+import { useChatPhoto } from './chat-photo'
 import { AttachedSession, SessionPicker } from './chat-session'
 import { CodeAnswer } from './code-answer'
 import { evChecked, evValue, Hint, Page } from './common'
@@ -34,9 +35,11 @@ export function PhoneChat() {
           ? 'クイック操作のAIを設定してください。'
           : ''
   const voice = usePhoneVoice(!!(op.busy || listening || issue || attachment))
+  const image = useChatPhoto(op.busy || listening || voice.busy, !!attachment)
   const [generation, renew] = useState(0)
   const reset = () => {
     voice.reset()
+    image.clear()
     renew((n) => n + 1)
     op.stop()
     attach(undefined)
@@ -64,14 +67,25 @@ export function PhoneChat() {
       : containsCredential(question, settings)
         ? 'キーを含む可能性があるため送信できません。'
         : ''
-  const disabled = !!(voice.busy || listening || op.busy || issue || invalid || !question || owner !== settings)
+  const disabled = !!(
+    image.blocked ||
+    voice.busy ||
+    listening ||
+    op.busy ||
+    issue ||
+    invalid ||
+    !question ||
+    owner !== settings
+  )
   const send = (e: Event) =>
     !disabled &&
     op.run(e, async (signal, active) => {
-      if (disabled || !controller.askPhone || store.get().settings !== owner) return
+      if (!image.unchanged() || disabled || !controller.askPhone || store.get().settings !== owner) return
       const mode = voice.current.current
+      const photo = image.photo
+      image.clear()
       const result = await controller.askPhone(
-        { settings, question, previous: turns, save: save && !settings.privateMode },
+        { settings, question, previous: turns, ...(photo ? { photo } : {}), save: save && !settings.privateMode },
         signal,
       )
       if (!active() || store.get().settings !== owner) return
@@ -113,6 +127,7 @@ export function PhoneChat() {
           onClick={() => {
             if (!op.busy) {
               voice.reset()
+              image.clear()
               attach('pick')
             }
           }}
@@ -129,6 +144,7 @@ export function PhoneChat() {
           disabled={op.busy}
           onClick={() => {
             voice.reset()
+            image.clear()
             op.env.nav.push(<ChatHistory />)
           }}
         >
@@ -180,10 +196,11 @@ export function PhoneChat() {
         </ion-item>
       </ion-list>
       {invalid && <Hint>{invalid}</Hint>}
+      {image.controls}
       <ChatVoice key={generation} listening={listen} playing={voice.busy} disabled={op.busy} useText={set} />
       {voice.controls}
       <ion-button expand="block" data-testid="chat-send" disabled={disabled} onClick={send}>
-        {op.busy ? '回答を待っています' : '送信'}
+        {op.busy ? '回答を待っています' : image.photo ? '写真と質問を送信' : '送信'}
       </ion-button>
       {op.status}
       <ion-list inset={true}>

@@ -10212,3 +10212,37 @@ describe('§72 local voice playback', () => {
     }
   })
 })
+
+describe('§73 photos in chat', () => {
+  const photo = 'data:image/jpeg;base64,/9j/2Q=='
+  it('uses the photo once and never stores or replays it', async () => {
+    const e = setup()
+    const signal = new AbortController().signal
+    const settings = e.settings()
+    e.transport.replies.push('赤い花です。', '続きです。')
+    const request = { settings, question: '何色ですか', previous: [], save: true, photo }
+    const first = await done(e.c.askPhone(request, signal))
+    expect(first).toMatchObject({ turn: { question: request.question, answer: { text: '赤い花です。' } } })
+    if (!('turn' in first)) throw new Error()
+    expect(e.transport.calls[0]).toMatchObject({ kind: 'action', use: 'actions', singleAttempt: 'history', photo })
+    expect(e.transport.calls[0]?.user).not.toContain(photo)
+    expect(JSON.stringify(first)).not.toContain(photo)
+    expect(await e.db.chats.toArray()).toEqual([
+      { id: expect.any(String), at: T0, question: request.question, answer: { text: '赤い花です。' } },
+    ])
+    expect(await e.db.sessions.count()).toBe(0)
+    expect((await e.db.usage.toArray())[0]?.llmCalls).toBe(1)
+    await done(e.c.askPhone({ settings, question: '続き', previous: [first.turn] }, signal))
+    expect(e.transport.calls).toHaveLength(2)
+    expect(e.transport.calls[1]?.user).toContain('赤い花です。')
+    expect(JSON.stringify(e.transport.calls[1])).not.toContain(photo)
+    expect(JSON.stringify(e.c.getState().log)).not.toContain(photo)
+  })
+  it('refuses a nonlocal photo before reserving a call', async () => {
+    const e = setup()
+    const request = { settings: e.settings(), question: '質問', photo: 'https://example.invalid/image', previous: [] }
+    await expect(done(e.c.askPhone(request, new AbortController().signal))).resolves.toHaveProperty('message')
+    expect(e.transport.calls).toHaveLength(0)
+    expect(await e.db.usage.count()).toBe(0)
+  })
+})
