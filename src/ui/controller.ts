@@ -166,6 +166,7 @@ export interface StartOptions {
 export type UiCueState = 'on' | 'quiet' | 'paused' | 'off'
 
 export interface AppController {
+  reminder?(id: string, label: string): boolean
   readonly demo?: boolean
   /** Aborted on exit, including while the phone saves the mic choice before Start. */
   readonly startSignal?: AbortSignal

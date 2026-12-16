@@ -1214,6 +1214,13 @@ export class LifecycleController implements AppController {
     }
   }
 
+  reminder(id: string, label: string) {
+    return this.renderer.reminder(
+      id,
+      label,
+      () => !this.away && !this.hubSuspended && !this.hubBackground && !this.check && !this.d.getSettings().privateMode,
+    )
+  }
   get startSignal(): AbortSignal {
     return this.starts.signal
   }
@@ -2794,6 +2801,7 @@ export class LifecycleController implements AppController {
         this.leaveVoice()
         this.closeAsk()
         this.hubBackground = true
+        this.reminder('', '')
         this.dictation?.cancel()
         if (this.hub.active) {
           this.hub.leave()

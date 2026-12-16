@@ -2,6 +2,7 @@ import { render } from 'preact'
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'preact/hooks'
 import type { Agenda } from '../agenda'
 import { calendarClient, revokeCalendar } from '../calendar-connection'
+import { watchReminders } from '../reminders'
 import { useChatExpiry } from './chat-history'
 import type { AppController } from './controller'
 import {
@@ -134,6 +135,7 @@ const ROOTS = {
 function Shell({ nav, applyAppearance }: { nav: TabNav; applyAppearance?: AppDeps['applyAppearance'] }) {
   const env = useEnv()
   useLayoutEffect(() => env.agenda?.bind(env), [env])
+  useLayoutEffect(() => watchReminders(env), [env])
   useTaskVisibility()
   useRetention()
   useChatExpiry()

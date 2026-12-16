@@ -20,9 +20,11 @@ import {
   pagePayload,
   rebuildContents,
   rebuildPayload,
+  roleInnerWidth,
   type TextBox,
   type TextRole,
 } from './layout'
+import { composeStatus } from './text'
 import { type Clock, systemClock, WriteLane } from './writer'
 
 /**
@@ -113,6 +115,8 @@ export class GlassesRenderer {
   private readonly clock: Clock
   private readonly text = new Map<TextRole, WriteLane<string>>()
   private readonly image: WriteLane<Bitmap>
+  private base: Frame | null = null
+  private notice = { id: '', label: '', allowed: () => false, since: 0 }
   private desired: Frame | null = null
   private shownKey: string | null = null
   private readonly firstPage = new PageCreation()
@@ -227,6 +231,52 @@ export class GlassesRenderer {
   /** Show a frame: rebuild if its layout differs from the page on the lens, else paced writes. */
   show(frame: Frame): void {
     if (this.disposed) return
+    this.base = frame
+    this.present(frame)
+  }
+
+  reminder(id: string, label: string, allowed: () => boolean): boolean {
+    if (this.disposed) return false
+    const n = this.notice
+    if (id !== n.id || label !== n.label) {
+      this.notice = { id, label, allowed, since: this.clock.now() }
+      if (this.base) this.present(this.base)
+      return false
+    }
+    if (!label || !this.base) return false
+    const next = this.decorate(this.base)
+    if (next.text.status !== this.desired?.text.status) {
+      this.present(this.base)
+      return false
+    }
+    return (
+      next !== this.base &&
+      !this.pageBusy &&
+      this.shownKey === next.layout.key &&
+      this.clock.now() - n.since >= 4000 &&
+      this.text.get('status')?.isDelivered('status', next.text.status ?? '', 4000) === true
+    )
+  }
+
+  private decorate(frame: Frame): Frame {
+    const { label, allowed } = this.notice
+    if (
+      !label ||
+      !allowed() ||
+      frame.text.status === undefined ||
+      (frame.layout.screen === 'start' && !frame.text.main)
+    )
+      return frame
+    const width = roleInnerWidth(frame.layout, 'status')
+    if (!width) return frame
+    const status = composeStatus(frame.text.status, label, width)
+    const suffix = status.slice(frame.text.status.length).trimStart()
+    if (suffix !== label && Array.from(suffix).length < 11) return frame
+    return { ...frame, text: { ...frame.text, status } }
+  }
+
+  private present(original: Frame) {
+    const frame = this.decorate(original)
     this.desired = frame
     if (this.pageBusy || !this.firstPage.created || frame.layout.key !== this.shownKey) this.requestPage()
     else this.pushContents(frame)
@@ -246,6 +296,7 @@ export class GlassesRenderer {
     this.endBackoff?.()
     for (const l of this.text.values()) l.dispose()
     this.image.dispose()
+    this.base = null
     this.desired = null
   }
 
