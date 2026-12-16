@@ -2779,6 +2779,207 @@ describe('session export (SPEC §11, Q14)', () => {
   const setNav = (key: 'clipboard' | 'share', value: unknown) =>
     Object.defineProperty(navigator, key, { value, configurable: true, writable: true })
 
+  async function selectedPair() {
+    const h = await savedConversation([{ from: 1150, to: 1160 }], [], true)
+    const original = (await h.db.sessions.get('s1'))!
+    await h.db.sessions.add({
+      ...original,
+      id: 's2',
+      title: '港町',
+      imported: 'text',
+      startedAt: 2001,
+      endedAt: 3000,
+      gaps: [],
+      saveIncomplete: true,
+    })
+    await h.db.segments.add({ sessionId: 's2', at: 2100, text: '匿名の発言', speaker: 'unknown' })
+    await h.db.segments.add({ sessionId: 's2', at: 2200, text: '訂正前', editedText: '訂正後ABC', speaker: 'self' })
+    await h.store.refreshSessions()
+    await settle()
+    await click($('[data-testid=folder-select]'))
+    for (const id of ['s1', 's2']) await ion($(`[data-pick=${id}]`), 'ionChange', { checked: true })
+    h.overlays.confirm = async () => true
+    return h
+  }
+  it.each(['AbortError', 'DatabaseClosedError'])(
+    '§92 clears stale speech and retries initial and later %s',
+    async (name) => {
+      const h = await selectedPair()
+      await click($('[data-testid=merge-join]'))
+      await vi.waitFor(() => expect($('[data-merge]')).toBeTruthy())
+      const fail = () => {
+        throw Object.assign(new Error('private read error'), { name })
+      }
+      const filter = vi.spyOn(h.db.sessions, 'filter')
+      try {
+        for (const initial of [true, false]) {
+          filter.mockImplementationOnce(fail)
+          if (initial) await click($('[data-merge]'))
+          else await h.db.sessions.update('s1', { title: '変更後' })
+          await vi.waitFor(() => expect(top().textContent).toContain('会話を読み込めませんでした'))
+          expect(top().textContent).not.toMatch(/private|こんにちは/)
+          expect(top().querySelector('[data-testid=merge-copy]')).toBeNull()
+          await click(byText('再試行', 'ion-button'))
+          await vi.waitFor(() => expect(top().textContent).toContain('こんにちは'))
+        }
+        expect(top().textContent).toContain('変更後')
+      } finally {
+        filter.mockRestore()
+      }
+    },
+  )
+  it('§92 abandons a pending split after a failed live read', async () => {
+    const h = await selectedPair()
+    await click($('[data-testid=merge-join]'))
+    await vi.waitFor(() => expect($('[data-merge]')).toBeTruthy())
+    await click($('[data-merge]'))
+    await vi.waitFor(() => expect($('[data-testid=merge-split]')).toBeTruthy())
+    const { wait, release } = pause()
+    h.overlays.confirm = () => wait.then(() => true)
+    await click($('[data-testid=merge-split]'))
+    const filter = vi.spyOn(h.db.sessions, 'filter').mockImplementationOnce(() => {
+      throw new DOMException('private', 'AbortError')
+    })
+    try {
+      await h.db.segments.add({ sessionId: 's2', at: 2300, text: '更新', speaker: 'other' })
+      await vi.waitFor(() => expect(top().textContent).toContain('会話を読み込めませんでした'))
+      expect([...h.db.retentionHolds.values()].sort()).toEqual(['s1', 's2'])
+    } finally {
+      filter.mockRestore()
+      release()
+    }
+    await settle()
+    expect((await h.db.sessions.toArray()).every((s) => !!s.mergeId)).toBe(true)
+  })
+  it.each(['AbortError', 'DatabaseClosedError'])(
+    '§92 hides stale data on %s during export validation',
+    async (name) => {
+      const h = await selectedPair()
+      await click($('[data-testid=merge-join]'))
+      await vi.waitFor(() => expect($('[data-merge]')).toBeTruthy())
+      await click($('[data-merge]'))
+      await vi.waitFor(() => expect($('[data-testid=merge-copy]')).toBeTruthy())
+      const writeText = vi.fn(async (_: string) => {})
+      setNav('clipboard', { writeText })
+      const filter = vi.spyOn(h.db.sessions, 'filter').mockImplementationOnce(() => {
+        throw new DOMException('private', name)
+      })
+      try {
+        await click($('[data-testid=merge-copy]'))
+        await vi.waitFor(() => expect(top().textContent).toContain('会話を読み込めませんでした'))
+        expect(top().textContent).not.toMatch(/private|こんにちは/)
+        expect(top().querySelector('[data-testid=merge-copy]')).toBeNull()
+        expect(writeText).not.toHaveBeenCalled()
+      } finally {
+        filter.mockRestore()
+      }
+      await click(byText('再試行', 'ion-button'))
+      await vi.waitFor(() => expect(top().textContent).toContain('こんにちは'))
+    },
+  )
+  it('§92 marks suggested names in the collapsed list and reader only', async () => {
+    const h = await selectedPair()
+    await h.db.sessions.update('s1', {
+      post: { phase: 'done', spent: 2, total: 2, revision: 0, id: 'job', attempts: 1, title: '提出日' },
+    })
+    await click($('[data-testid=merge-join]'))
+    await vi.waitFor(() => expect($('[data-merge]').textContent).toContain('AI案　提出日'))
+    expect($('[data-merge]').textContent).not.toContain('AI案　港町')
+    await click($('[data-merge]'))
+    await vi.waitFor(() => expect(top().textContent).toContain('AI案　提出日'))
+    expect(top().textContent).not.toContain('AI案　港町')
+    const writeText = vi.fn(async (_: string) => {})
+    setNav('clipboard', { writeText })
+    await click($('[data-testid=merge-copy]'))
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledOnce())
+    expect(writeText.mock.calls[0]?.[0]).not.toMatch(/港町|提出日/)
+  })
+  it('§92 joins originals, searches corrected text, copies all speech and separates', async () => {
+    const h = await selectedPair()
+    const writeText = vi.fn(async (_: string) => {})
+    setNav('clipboard', { writeText })
+    await click($('[data-testid=merge-join]'))
+    await vi.waitFor(() => expect($('[data-merge]')).toBeTruthy())
+    expect(top().querySelector('[data-session]')).toBeNull()
+    expect($('[data-merge]').textContent).toContain('取り込み')
+    await input($('[data-testid=session-search]'), '港町')
+    expect($('[data-session=s2]').textContent).toContain('結合済み')
+    await input($('[data-testid=session-search]'), '')
+    await click($('[data-merge]'))
+    await vi.waitFor(() => expect(top().textContent).toContain('訂正後ABC'))
+    expect([...h.db.retentionHolds.values()].sort()).toEqual(['s1', 's2'])
+    await input($('[data-testid=merge-search]'), 'ａｂｃ')
+    expect(top().textContent).not.toContain('こんにちは')
+    expect(top().textContent).toContain('訂正後ABC')
+    await click($('[data-testid=merge-copy]'))
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledOnce())
+    const body = writeText.mock.calls[0]?.[0]
+    expect(body).toMatch(/こんにちは[\s\S]*録音が途切れました[\s\S]*自分　訂正後ABC/)
+    expect(body).toContain('一部を保存できません')
+    expect(body).not.toMatch(/港町|訂正前|週末の予定/)
+    expect(body).toContain('話者不明（同一人物とは限りません）　匿名の発言')
+    await settle()
+    setNav('clipboard', {
+      writeText: async () => {
+        throw new Error()
+      },
+    })
+    await click($('[data-testid=merge-copy]'))
+    await vi.waitFor(() => expect(h.overlays.toasts.at(-1)?.message).toBe('コピーできませんでした'))
+    await click($('[data-testid=merge-split]'))
+    await vi.waitFor(() => expect($('[data-session=s1]')).toBeTruthy())
+    expect((await h.db.sessions.toArray()).every((s) => !s.mergeId)).toBe(true)
+  })
+  it('§92 holds mounted sources across tabs and stops listening when copy hangs', async () => {
+    const h = await selectedPair()
+    await click($('[data-testid=merge-join]'))
+    await vi.waitFor(() => expect($('[data-merge]')).toBeTruthy())
+    await click($('[data-merge]'))
+    await vi.waitFor(() => expect($('[data-testid=merge-copy]')).toBeTruthy())
+    h.env.nav.selectTab('home')
+    await settle()
+    expect([...h.db.retentionHolds.values()].sort()).toEqual(['s1', 's2'])
+    h.env.nav.selectTab('sessions')
+    await vi.waitFor(() => expect($('[data-testid=merge-copy]')).toBeTruthy())
+    const { wait, release } = pause()
+    const writeText = vi.fn(() => wait)
+    setNav('clipboard', { writeText })
+    const add = vi.spyOn(window, 'addEventListener')
+    const remove = vi.spyOn(window, 'removeEventListener')
+    try {
+      await click($('[data-testid=merge-copy]'))
+      await vi.waitFor(() => expect(writeText).toHaveBeenCalledOnce())
+      await click($('[data-testid=release-export]'))
+      const listener = add.mock.calls.find(([type]) => type === 'pagehide')?.[1]
+      expect(listener).toBeTruthy()
+      expect(remove).toHaveBeenCalledWith('pagehide', listener)
+    } finally {
+      release()
+      add.mockRestore()
+      remove.mockRestore()
+    }
+  })
+  it('§92 abandons joining after leaving the list during confirmation', async () => {
+    const h = await selectedPair()
+    h.overlays.confirm = async () => {
+      h.env.nav.selectTab('home')
+      h.env.nav.selectTab('sessions')
+      return true
+    }
+    await click($('[data-testid=merge-join]'))
+    await settle()
+    expect((await h.db.sessions.toArray()).every((s) => !s.mergeId)).toBe(true)
+  })
+  it('§92 rejects a changed source while confirming', async () => {
+    const h = await selectedPair()
+    h.overlays.confirm = async () => {
+      await h.db.sessions.update('s2', { title: '変更' })
+      return true
+    }
+    await click($('[data-testid=merge-join]'))
+    await vi.waitFor(() => expect($('[data-session=s2]').textContent).toContain('変更'))
+    expect((await h.db.sessions.toArray()).every((s) => !s.mergeId)).toBe(true)
+  })
   it('§78 distinguishes untitled conversations in the same minute before exporting', async () => {
     const h = await savedConversation()
     const original = (await h.db.sessions.get('s1'))!

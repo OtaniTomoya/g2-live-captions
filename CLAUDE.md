@@ -47,6 +47,7 @@ agents.
 - When a chunk is done (a usable build), open `dev` → `main`, get it reviewed the same way, merge.
 
 ## Repo map
+- §92 reversible merging in src/db.ts, src/ui/folders.tsx, src/ui/sessions.tsx and src/ui/merged.tsx. Tests in test/db.test.ts and test/ui-session.test.tsx.
 - §91 local menu guide in src/manual.ts and src/ui/manual.tsx, integrated into history, phone-chat and ask-tile. Tests in manual, history and lifecycle-controller.
 - §90 first-day guides in src/ui/discovery.tsx, onboarding and home. Tests in test/ui-session.test.tsx.
 - §89 settings by sentence in src/settings-draft.ts and src/ui/settings-sentence.tsx. Shared §54 request in src/generate-mode.ts. Tests in test/settings-draft.test.ts, ui-settings and lifecycle-controller.
