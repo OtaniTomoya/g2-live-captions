@@ -5815,6 +5815,27 @@ describe('idle tools', () => {
       expect(main(a)!.split('\n').length).toBeLessThanOrEqual(style === 'plain' ? 6 : 7)
       expect(a.fb.audio).toHaveLength(0)
     })
+    it.each([
+      ['使い方、字幕の幅。', '設定 → グラス表示 → 字幕の幅'],
+      ['使い方、未知の項目。', '見つかりません'],
+    ])('§91 routes %s locally after review without saving', async (question, expected) => {
+      const a = await ask(question)
+      a.fb.gesture(tap)
+      await advance(900)
+      expect(lastAudio(a)?.open).toBe(false)
+      expect(main(a)).toContain(question)
+      a.fb.gesture(next)
+      await advance(900)
+      expect(main(a)).toContain(question)
+      a.fb.gesture(tap)
+      await advance(900)
+      expect(main(a)).toContain(expected)
+      expect(a.transport.calls).toHaveLength(0)
+      expect(await done(a.db.notes.count())).toBe(0)
+      a.fb.gesture(back)
+      await advance(100)
+      expect(a.c.getState().asking).toBe(false)
+    })
     it('§88 reviews the fact separately, cancels and saves without AI', async () => {
       const a = await ask('サラの妹はエイミー')
       const press = async (g: typeof tap | typeof next | typeof prev) => {

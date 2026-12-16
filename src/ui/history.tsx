@@ -4,6 +4,7 @@ import { currentSources, lookup, type Passage, RetentionCheckFailed } from '../h
 import { excerpt, type HistoryAnswer } from '../history-answer'
 import { evValue, Hint, Page, useLocalZone, WarnCard } from './common'
 import { useEnv } from './env'
+import { Manual } from './manual'
 import { PhoneChat } from './phone-chat'
 
 type View = 'retention' | 'busy' | 'failed' | 'stale' | Passage[] | null
@@ -152,6 +153,17 @@ export function HistoryPage({ open, root = false }: { root?: boolean; open: (id:
             }}
           >
             AIとチャット
+          </ion-item>
+          <ion-item
+            button={true}
+            detail={true}
+            data-testid="guide-open"
+            onClick={() => {
+              cancel()
+              nav.push(<Manual />)
+            }}
+          >
+            使い方
           </ion-item>
         </ion-list>
       )}

@@ -1,6 +1,7 @@
 import { useLayoutEffect, useState } from 'preact/hooks'
 import { containsCredential, llmForUse, originOf, unsafeModelLabel, validateLlmRecord } from '../config'
 import type { SessionRow } from '../db'
+import { manualQuestion } from '../manual'
 import { type Correction, previewCorrection, saveCorrection, watchCorrection } from '../memory-correction'
 import { contextFor, type Turn } from '../phone-chat'
 import { AnswerMarkdown } from './answer-markdown'
@@ -11,6 +12,7 @@ import { CodeAnswer } from './code-answer'
 import { evChecked, evValue, Hint, Page } from './common'
 import { EditorVoice } from './dictation'
 import { useData } from './env'
+import { GuideResults } from './manual'
 import { usePhoneVoice } from './phone-voice'
 import { useOperation } from './recap'
 
@@ -21,6 +23,7 @@ export function PhoneChat() {
   const { controller, store } = op.env
   const [attachment, attach] = useState<SessionRow | 'pick'>()
   const [save, keep] = useState(false)
+  const [shown, show] = useState<string>()
   const [draft, set] = useState('')
   const [turns, update] = useState<(Turn & { id: string })[]>([])
   const [owner, bind] = useState(settings)
@@ -66,6 +69,7 @@ export function PhoneChat() {
     op.stop()
     attach(undefined)
     keep(false)
+    show(undefined)
     update([])
     set('')
     op.report('')
@@ -83,6 +87,8 @@ export function PhoneChat() {
     })
   }, [attachment])
   const question = draft.trim()
+  const local = manualQuestion(question)
+  useLayoutEffect(() => show(undefined), [question])
   const invalid =
     question.length > 2000
       ? '質問は2000文字以内にしてください。'
@@ -94,37 +100,42 @@ export function PhoneChat() {
     voice.busy ||
     listening ||
     op.busy ||
-    issue ||
+    (local === null && issue) ||
     invalid ||
     !question ||
     owner !== settings
   )
   const send = (e: Event) =>
-    !disabled &&
-    op.run(e, async (signal, active) => {
-      if (!image.unchanged() || disabled || !controller.askPhone || store.get().settings !== owner) return
-      const mode = voice.current.current
-      const photo = image.photo
-      image.clear()
-      const result = await controller.askPhone(
-        {
-          settings,
-          question,
-          previous: turns,
-          ...(photo ? { photo } : {}),
-          ...(photo && image.lensSession ? { lensSession: image.lensSession } : {}),
-          save: save && !settings.privateMode,
-        },
-        signal,
-      )
-      if (!active() || store.get().settings !== owner) return
-      if ('message' in result)
-        return op.report(result.message + (photo ? '写真を外しました。写真も送る場合はもう一度添付してください。' : ''))
-      if (result.storage || result.lensNotice) op.report([result.storage, result.lensNotice].filter(Boolean).join(' '))
-      update([...turns, { ...result.turn, id: crypto.randomUUID() }].slice(-20))
-      set('')
-      void voice.play(result.turn.answer.text, mode)
-    })
+    local !== null
+      ? !disabled && show(local)
+      : !disabled &&
+        op.run(e, async (signal, active) => {
+          if (!image.unchanged() || disabled || !controller.askPhone || store.get().settings !== owner) return
+          const mode = voice.current.current
+          const photo = image.photo
+          image.clear()
+          const result = await controller.askPhone(
+            {
+              settings,
+              question,
+              previous: turns,
+              ...(photo ? { photo } : {}),
+              ...(photo && image.lensSession ? { lensSession: image.lensSession } : {}),
+              save: save && !settings.privateMode,
+            },
+            signal,
+          )
+          if (!active() || store.get().settings !== owner) return
+          if ('message' in result)
+            return op.report(
+              result.message + (photo ? '写真を外しました。写真も送る場合はもう一度添付してください。' : ''),
+            )
+          if (result.storage || result.lensNotice)
+            op.report([result.storage, result.lensNotice].filter(Boolean).join(' '))
+          update([...turns, { ...result.turn, id: crypto.randomUUID() }].slice(-20))
+          set('')
+          void voice.play(result.turn.answer.text, mode)
+        })
   if (plan && owner === settings)
     return (
       <Page title="記憶を更新" back={true}>
@@ -193,10 +204,10 @@ export function PhoneChat() {
       <ion-list inset={true}>
         <ion-item
           button={true}
-          disabled={op.busy}
+          disabled={op.busy || local !== null}
           data-testid="chat-attach"
           onClick={() => {
-            if (!op.busy) {
+            if (!op.busy && local === null) {
               voice.reset()
               image.clear()
               attach('pick')
@@ -241,14 +252,16 @@ export function PhoneChat() {
         戻ると画面の内容は消えます。保存した履歴は別に残ります。直近20件を表示します。会話を添付しない場合は、保存した会話やウェブを検索しません。回答に確認済みの出典はありません。
       </Hint>
       <Hint>
-        {issue || (
-          <>
-            送信先　<span style={{ overflowWrap: 'anywhere' }}>{target}</span>
-            <br />
-            質問と直前の{contextFor(turns).length}
-            件のやりとり（コードを含む最大3件）を送ります。送信ごとにAIを1回利用し、料金がかかる場合があります。
-          </>
-        )}
+        {local !== null
+          ? '使い方は端末内で確認します。添付やAIへの送信、履歴への保存は行いません。'
+          : issue || (
+              <>
+                送信先　<span style={{ overflowWrap: 'anywhere' }}>{target}</span>
+                <br />
+                質問と直前の{contextFor(turns).length}
+                件のやりとり（コードを含む最大3件）を送ります。送信ごとにAIを1回利用し、料金がかかる場合があります。
+              </>
+            )}
       </Hint>
       <ion-list inset={true}>
         <ion-item>
@@ -267,13 +280,15 @@ export function PhoneChat() {
         </ion-item>
       </ion-list>
       {invalid && <Hint>{invalid}</Hint>}
+      <Hint>「使い方 字幕の幅」のように「使い方」で始めると、端末内で手順を探せます。</Hint>
       {image.controls}
       <EditorVoice key={generation} listening={listen} playing={voice.busy} disabled={op.busy} useText={set} />
       {voice.controls}
       <ion-button expand="block" data-testid="chat-send" disabled={disabled} onClick={send}>
-        {op.busy ? '回答を待っています' : image.photo ? '写真と質問を送信' : '送信'}
+        {local !== null ? '使い方を表示' : op.busy ? '回答を待っています' : image.photo ? '写真と質問を送信' : '送信'}
       </ion-button>
-      {!settings.privateMode && !image.photo && !image.blocked && (
+      {local !== null && shown === local && <GuideResults query={local} />}
+      {local === null && !settings.privateMode && !image.photo && !image.blocked && (
         <>
           <ion-button
             expand="block"
