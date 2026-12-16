@@ -12,7 +12,12 @@ type Window = NonNullable<ReturnType<WebSpeech['candidates']>>
 const normalize = (s: string) => s.normalize('NFKC').replace(/\s+/gu, ' ').trim()
 const key = (s: string) => nameSeparators(normalize(s)).toLowerCase().replaceAll(' ', '')
 // Only for exclusion: punctuation variants of a participant must never enable a match.
-const participantKey = (s: string) => key(s).replace(/[^\p{L}\p{M}\p{N}]/gu, '')
+const participantKey = (s: string) => key(s).replace(/[^\p{L}\p{M}\p{N}]|\p{Variation_Selector}/gu, '')
+function participantMatches(registered: string, name: string) {
+  // NFKC can expand symbols into letters (™ → TM). Also compare without those symbols.
+  const expected = participantKey(name)
+  return participantKey(registered) === expected || participantKey(registered.replace(/\p{S}/gu, '')) === expected
+}
 let segmenter: Intl.Segmenter | undefined
 function literal(line: string, name: string) {
   if (typeof Intl.Segmenter !== 'function') return false
@@ -145,9 +150,7 @@ export class NameChecks {
         if (
           !row ||
           row.participants?.some((p) =>
-            [q, c.lookup?.first, c.lookup?.last].some(
-              (name) => name && participantKey(p.name) === participantKey(name),
-            ),
+            [q, c.lookup?.first, c.lookup?.last].some((name) => name && participantMatches(p.name, name)),
           )
         )
           return { mark: unchecked }

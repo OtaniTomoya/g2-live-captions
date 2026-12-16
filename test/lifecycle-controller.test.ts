@@ -7442,7 +7442,7 @@ it.each(['mode', 'search', 'pause', 'gap'])(
       const { sessionText } = await import('../src/ui/format')
       const d = (await sessionDetail(env.db, id))!
       const output = sessionText(d.session, d.segments, d.cues, [], true)
-      expect(output).toContain('作家')
+      expect(output).toContain('山田太郎は作家です。')
       expect(JSON.stringify([d, output, env.transport.calls])).not.toContain(file)
     } finally {
       photo.mockRestore()

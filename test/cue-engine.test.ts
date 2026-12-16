@@ -1575,6 +1575,8 @@ describe('web answer boundaries', () => {
     'participant',
     'katakana',
     'separator',
+    'heart',
+    'trademark',
     'surname',
     'late',
     'excluded',
@@ -1588,22 +1590,16 @@ describe('web answer boundaries', () => {
     web.configure(s, T0, true)
     startEngine({ mode: mode('conversation', { namedLookup: true }) })
     const kana = reason === 'katakana' || reason === 'separator'
-    if (reason === 'participant' || reason === 'surname' || kana)
-      await db.sessions.update('s1', {
-        participants: [
-          {
-            id: crypto.randomUUID(),
-            name:
-              reason === 'separator'
-                ? 'ジェーン＝スミス'
-                : kana
-                  ? 'ジェーン スミス'
-                  : reason === 'surname'
-                    ? '山田'
-                    : '山田 太郎',
-          },
-        ],
-      })
+    const names: Record<string, string> = {
+      participant: '山田 太郎',
+      surname: '山田',
+      katakana: 'ジェーン スミス',
+      separator: 'ジェーン＝スミス',
+      heart: '山田太郎❤️',
+      trademark: '山田太郎™',
+    }
+    const name = names[reason]
+    if (name) await db.sessions.update('s1', { participants: [{ id: crypto.randomUUID(), name }] })
     if (reason === 'cap') caps.sessionCalls = 1
     const trigger = kana ? 'ジェーン・スミス' : '山田太郎'
     const text = trigger + 'さんの新しい本についてお知らせがあります。'
