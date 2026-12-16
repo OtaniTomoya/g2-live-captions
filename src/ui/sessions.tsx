@@ -23,6 +23,7 @@ import {
   cueTag,
   earlierMinute,
   endMinutesNotice,
+  fmtClock,
   fmtDuration,
   fmtEstimate,
   fmtTime,
@@ -153,6 +154,7 @@ function useSessionDates() {
         weekday: 'short',
         hour: '2-digit',
         minute: '2-digit',
+        second: '2-digit',
       }),
     }),
     [timeZone],
@@ -160,6 +162,8 @@ function useSessionDates() {
 }
 
 const searchKey = (text: string) => text.normalize('NFKC').trim().toLowerCase()
+
+const sessionLength = (s: SessionRow) => (s.endedAt === null ? '' : '長さ ' + fmtClock(s.endedAt - s.startedAt))
 
 function useSessionFilters() {
   const [query, setQuery] = useState('')
@@ -346,7 +350,7 @@ function SessionLibrary({
                     {date}
                     {s.saveIncomplete ? <p>一部を保存できませんでした</p> : null}
                     <p>
-                      {s.endedAt !== null ? fmtDuration(s.endedAt - s.startedAt) : ''}　AI費用 {fmtEstimate(s)}
+                      {sessionLength(s)}　AI費用 {fmtEstimate(s)}
                     </p>
                   </ion-label>,
                 )}
@@ -355,7 +359,7 @@ function SessionLibrary({
                 <ion-button
                   fill="clear"
                   data-export-session={s.id}
-                  aria-label={`${s.title || automaticTitle(s) || s.modeName} ${date}を書き出す`}
+                  aria-label={`${s.title || automaticTitle(s) || s.modeName} ${date} ${sessionLength(s)}を書き出す`}
                   onClick={() => env.nav.push(<SessionDetailPage id={s.id} exportOnly />)}
                 >
                   <ion-icon slot="icon-only" name="share-outline" />
@@ -904,7 +908,7 @@ export function SessionDetailPage({
             <ion-label class="ion-text-wrap session-title export-identity">
               <h2>{s.title ?? (automaticTitle(s) ? 'AI案　' + automaticTitle(s) : s.modeName)}</h2>
               <p>
-                {s.modeName}　{dates.long.format(s.startedAt)}
+                {s.modeName}　{dates.long.format(s.startedAt)}　{sessionLength(s)}
               </p>
             </ion-label>
           </ion-item>

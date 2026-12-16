@@ -2778,6 +2778,22 @@ describe('session export (SPEC §11, Q14)', () => {
   const setNav = (key: 'clipboard' | 'share', value: unknown) =>
     Object.defineProperty(navigator, key, { value, configurable: true, writable: true })
 
+  it('§78 distinguishes untitled conversations in the same minute before exporting', async () => {
+    const h = await savedConversation()
+    const original = (await h.db.sessions.get('s1'))!
+    await h.db.sessions.add({ ...original, id: 's2', startedAt: 13000, endedAt: 22000 })
+    await h.db.segments.add({ sessionId: 's2', at: 14000, speaker: 'self', text: '二件目' })
+    await h.store.refreshSessions()
+    await settle()
+    const second = $('[data-export-session=s2]')
+    expect(second.getAttribute('aria-label')).not.toBe($('[data-export-session=s1]').getAttribute('aria-label'))
+    expect(second.getAttribute('aria-label')).toContain(':13')
+    expect(second.getAttribute('aria-label')).toContain('長さ 0:09')
+    await click(second)
+    await vi.waitFor(() => expect(top().textContent).toContain('長さ 0:09'))
+    expect(top().textContent).toContain(':13')
+  })
+
   it('§78 shows processing phases with text and clears the marker when edited', async () => {
     const h = await savedConversation()
     const marker = () => top().querySelector('[data-session=s1] [data-post-phase]')
