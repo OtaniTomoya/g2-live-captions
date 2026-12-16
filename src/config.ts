@@ -709,9 +709,9 @@ export function redact(text: string, s: Settings): string {
   let out = text
   const keys = [...s.llmProviders, ...s.sttProviders]
     .map((r) => r.endpoint.apiKey)
-    .filter((k) => k.length >= 4)
+    .filter((k) => k.length > 0)
     .sort((a, b) => b.length - a.length)
-  for (const k of keys) out = out.split(k).join('***')
+  for (const k of new Set(keys)) out = out.split(k).join('***')
   if (s.search.tavily.apiKey) out = out.split(s.search.tavily.apiKey).join('***')
   for (const re of KEY_SHAPED) out = out.replace(re, '***')
   return out
