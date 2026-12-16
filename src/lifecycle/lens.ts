@@ -71,6 +71,7 @@ export interface LensSession {
 export interface LensDriverDeps {
   readonly translation?: () => import('../translate/live').LiveTranslation | undefined
   readonly show: (frame: Frame) => void
+  readonly searchEnabled?: () => boolean
   readonly display: () => Settings['display']
   readonly onEffect: (e: Effect) => void
   readonly now: () => number
@@ -417,6 +418,7 @@ export class LensDriver {
     const frame = composeFrame({
       lens: this.lens,
       modes: this.modes,
+      searchEnabled: !!this.d.searchEnabled?.(),
       activeModeName: this.session?.modeName ?? '',
       status: this.status,
       endWarning: this.endWarning,

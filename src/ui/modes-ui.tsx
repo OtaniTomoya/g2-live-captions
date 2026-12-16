@@ -15,12 +15,13 @@ import { useData, useEnv } from './env'
 import { RecapPreferences } from './recap'
 import { ActionsChanged, actionsChanged, DeletedMode, ExpiredScreen, editedMode, type ModeEdits } from './store'
 
-/** 設定 > モード (SPEC §7, I-092). Built-ins: only 保存しない is editable; 複製 for more. */
+/** 設定 > モード (SPEC §7, I-092). Built-ins: 保存しない and automatic name search is editable; 複製 for more. */
 
 const CUE_HELP: Readonly<Record<CueType, string>> = {
   answer: '聞かれたことに答える',
   followUp: '話を深める質問を出す',
-  explain: '用語や固有名詞を説明する',
+  explain: '用語や話の背景を補う',
+  named: '話に出た人、企業、場所、用語を一文で説明する',
   factCheck: '明らかな事実の誤りを指摘する',
   share: '話題になりそうな情報を出す',
   advice: '進め方の助言を出す',
@@ -241,6 +242,7 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
           id: newId('mode'),
           name,
           builtin: false,
+          namedLookup: false,
           order,
           quickActions: m.quickActions.map((q) => ({ ...q, id: newId('qa') })),
         }}
@@ -265,7 +267,11 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
         </ion-button>
       }
     >
-      {ro ? <Hint>標準のモードは「保存しない」だけ変更できます。ほかを変えるときは複製してください。</Hint> : null}
+      {ro ? (
+        <Hint>
+          標準のモードでは「保存しない」と、名前のヒントがある場合は自動検索を変更できます。ほかを変えるときは複製してください。
+        </Hint>
+      ) : null}
       {conflict && !busy ? (
         <WarnCard
           action={
@@ -340,7 +346,11 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
               checked={m.cueTypes[t]}
               disabled={ro || busy}
               data-cue={t}
-              onionChange={(e: Event) => set('cueTypes', { ...edits.cueTypes, [t]: evChecked(e) })}
+              onionChange={(e: Event) => {
+                const value = evChecked(e)
+                set('cueTypes', { ...edits.cueTypes, [t]: value })
+                if (t === 'named' && !value) set('namedLookup', false)
+              }}
             >
               <ion-label>
                 {CUE_LABEL[t]}
@@ -349,6 +359,23 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
             </ion-toggle>
           </ion-item>
         ))}
+        {m.cueTypes.named && (
+          <ion-item>
+            <ion-toggle
+              checked={!!m.namedLookup}
+              disabled={busy}
+              data-field="namedLookup"
+              onionChange={(e: Event) => set('namedLookup', evChecked(e))}
+            >
+              <ion-label>
+                企業名・人名を自動検索
+                <p>
+                  ウェブ検索もオンのとき、会話から拾った名前を検索先へ自動で送ります。話者が不明な場合の自分の発言、未公開の名前や同席者の名前も誤って送る可能性があります。プライベート・保存しない会話でも検索とAIの回数を使います。
+                </p>
+              </ion-label>
+            </ion-toggle>
+          </ion-item>
+        )}
       </ion-list>
       <ion-list inset={true}>
         <ion-item>

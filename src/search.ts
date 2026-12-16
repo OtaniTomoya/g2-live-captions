@@ -33,6 +33,8 @@ type Result = { ok: true; hits: Hit[] } | { ok: false; reason: Failure }
 export interface SearchContext {
   db: AppDB
   signal: AbortSignal
+  automatic?: boolean
+  eligible?: () => boolean
   current: () => SearchConfig | undefined
 }
 export function searchCount(row: { searchCalls?: number }) {
@@ -40,10 +42,12 @@ export function searchCount(row: { searchCalls?: number }) {
   return validCallCount(count) ? count : null
 }
 
+class Ineligible extends Error {}
 // Count attempts independently of LLM receipts. Abort a stale write before commit.
 async function reserve(ctx: SearchContext, config: SearchConfig, day: string) {
   const { db, signal, current } = ctx
   function check() {
+    if (ctx.eligible?.() === false) throw new Ineligible()
     if (signal.aborted || current() !== config || localDay(Date.now()) !== day) throw new Error()
   }
   return db.transaction('rw', db.usage, db.deletion, async () => {
@@ -54,7 +58,12 @@ async function reserve(ctx: SearchContext, config: SearchConfig, day: string) {
     if (count === null) throw new Error()
     check()
     if (count >= config.daily) return null
-    await db.usage.put({ ...row, searchCalls: count + 1 })
+    const auto = row.autoSearchCalls === undefined ? 0 : row.autoSearchCalls
+    if (ctx.automatic) {
+      if (!validCallCount(auto) || auto > count) throw new Error()
+      if (count + 1 >= config.daily || auto >= 10) return null
+    }
+    await db.usage.put({ ...row, searchCalls: count + 1, ...(ctx.automatic ? { autoSearchCalls: auto + 1 } : {}) })
     check()
     return true
   })
@@ -111,6 +120,7 @@ export async function searchOnce(ctx: SearchContext, service: SearchService, que
   try {
     const reserved = await reserve({ ...ctx, signal }, config, day)
     if (signal.aborted || ctx.current() !== config) throw new Error()
+    if (ctx.eligible?.() === false) return { ok: false, reason: 'cancelled' }
     if (!reserved) return { ok: false, reason: 'limit' }
     if (day !== localDay(Date.now())) throw new Error()
     failure = 'network'
@@ -141,11 +151,11 @@ export async function searchOnce(ctx: SearchContext, service: SearchService, que
     const hits = await readHits(res, signal)
     if (signal.aborted || ctx.current() !== config) throw new Error()
     return { ok: true, hits }
-  } catch {
+  } catch (error) {
     return {
       ok: false,
       reason:
-        ctx.signal.aborted || ctx.current() !== config
+        error instanceof Ineligible || ctx.signal.aborted || ctx.current() !== config
           ? 'cancelled'
           : timeout.aborted
             ? 'timeout'

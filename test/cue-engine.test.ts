@@ -1542,6 +1542,230 @@ describe('web answer boundaries', () => {
     expect(of('action').at(-1)?.cue.text).toBe('ウェブ未確認　最新')
     expect(of('actionFailed')[0]?.id).not.toBe(of('action').at(-1)?.cue.id)
   })
+  it('limits autonomous lookups by repeated name, interval and running session', async () => {
+    const s = web.snapshot(T0)!.settings
+    web.configure(s, T0, true)
+    startEngine({ mode: mode('conversation', { namedLookup: true }), sessionId: null })
+    const mention = async (name: string) => {
+      const text = name + 'の展示会が来月開かれると発表がありました。'
+      web.observe({ searchEpoch: web.epoch, text, startMs: Date.now(), endMs: Date.now(), speaker: 'unknown' }, true)
+      t.replies.push(
+        JSON.stringify({
+          cue: { type: 'named', trigger: name, text: '展示企業', lookup: { kind: 'company', first: '', last: '' } },
+        }),
+      )
+      await utter(text)
+    }
+    await mention('青空工業')
+    await advance(5000)
+    await mention('朝日工業')
+    expect(send).toHaveBeenCalledTimes(1)
+    await advance(25000)
+    await mention('青空工業')
+    expect(send).toHaveBeenCalledTimes(1)
+    for (const name of ['朝日工業', '海岸工業', '森林工業', '白雲工業', '黄昏工業']) {
+      await advance(30000)
+      await mention(name)
+    }
+    expect(send).toHaveBeenCalledTimes(5)
+    expect(of('cue').at(-1)?.cue.label).toContain('未確認')
+    expect((await db.usage.get(localDay(T0)))?.autoSearchCalls).toBe(5)
+  })
+  it.each(['participant', 'surname', 'late', 'excluded', 'cap', 'timeout', 'ambiguous', 'intro', 'auth'])(
+    'handles name lookup %s without guessing',
+    async (reason) => {
+      const s = web.snapshot(T0)!.settings
+      web.configure(s, T0, true)
+      startEngine({ mode: mode('conversation', { namedLookup: true }) })
+      if (reason === 'participant' || reason === 'surname')
+        await db.sessions.update('s1', {
+          participants: [{ id: crypto.randomUUID(), name: reason === 'surname' ? '山田' : '山田 太郎' }],
+        })
+      if (reason === 'cap') caps.sessionCalls = 1
+      const text = '山田太郎さんの新しい本についてお知らせがあります。'
+      const observe = () =>
+        web.observe({ searchEpoch: web.epoch, text, startMs: Date.now(), endMs: Date.now(), speaker: 'other' }, true)
+      observe()
+      const gate = deferred()
+      t.replies.push(gate.promise, reason === 'auth' ? new LlmError('auth', 401) : '{"description":null}')
+      if (reason === 'timeout') send.mockImplementationOnce(() => new Promise(() => {}))
+      else
+        send.mockImplementationOnce(async () =>
+          Response.json({ results: [{ title: '資料', content: '不明', url: host }] }),
+        )
+      await utter(text)
+      if (reason === 'late') await advance(60001)
+      if (reason === 'excluded') web.reset(Date.now())
+      if (reason === 'intro')
+        web.observe(
+          {
+            searchEpoch: web.epoch,
+            text: '山田太郎と申します',
+            startMs: Date.now(),
+            endMs: Date.now(),
+            speaker: 'unknown',
+          },
+          true,
+        )
+      gate.resolve(
+        JSON.stringify({
+          cue: {
+            type: 'named',
+            trigger: '山田太郎',
+            text: '話題の著者',
+            lookup: { kind: 'person', first: '太郎', last: '山田' },
+          },
+        }),
+      )
+      await settle(120)
+      if (reason === 'timeout') await advance(5000)
+      expect(send).toHaveBeenCalledTimes(['timeout', 'ambiguous', 'auth'].includes(reason) ? 1 : 0)
+      if (reason === 'auth') {
+        expect(of('llmError')).toMatchObject([{ kind: 'cue', reason: 'auth', httpStatus: 401 }])
+        expect(of('cue').at(-1)?.cue.sources).toEqual([{ title: '資料', url: host + '/' }])
+        await advance(4000)
+        await utter('次の質問ですか？')
+        expect(t.calls).toHaveLength(2)
+        return
+      }
+      if (reason === 'ambiguous') expect(of('cue').at(-1)?.cue.sources).toEqual([{ title: '資料', url: host + '/' }])
+      if (reason === 'excluded') expect(of('cue')).toHaveLength(0)
+      else
+        expect(of('cue').at(-1)?.cue).toMatchObject({
+          text: '話題の著者',
+          label:
+            '名前・' +
+            (reason === 'timeout' ? 'ウェブ検索不可' : reason === 'ambiguous' ? 'ウェブ特定不可' : 'ウェブ未確認'),
+        })
+    },
+  )
+  it.each(['booking', 'late success', 'late auth'])(
+    'reports name AI %s with the ordinary cue status',
+    async (reason) => {
+      const s = web.snapshot(T0)!.settings
+      web.configure(s, T0, true)
+      startEngine({ mode: mode('conversation', { namedLookup: true }) })
+      const text = '青空工業の展示会が来月開かれると発表がありました。'
+      web.observe({ searchEpoch: web.epoch, text, startMs: T0, endMs: T0, speaker: 'other' }, true)
+      const result = deferred()
+      t.replies.push(
+        JSON.stringify({
+          cue: {
+            type: 'named',
+            trigger: '青空工業',
+            text: '展示企業',
+            lookup: { kind: 'company', first: '', last: '' },
+          },
+        }),
+        result.promise,
+        reason === 'late auth' ? '{"cue":null}' : new LlmError('auth', 401),
+      )
+      send.mockImplementationOnce(async () => {
+        if (reason === 'booking') vi.spyOn(db.usage, 'get').mockImplementationOnce(() => new Dexie.Promise(() => {}))
+        return Response.json({ results: [{ title: '資料', content: '展示企業', url: host }] })
+      })
+      await utter(text)
+      if (reason === 'booking') {
+        await advance(6000)
+        expect(of('llmError')).toMatchObject([{ kind: 'cue', reason: 'timeout' }])
+        expect(of('cue').at(-1)?.cue.label).toBe('名前・ウェブ要約不可')
+        expect(t.calls).toHaveLength(1)
+      } else {
+        expect(t.calls).toHaveLength(2)
+        await advance(4000)
+        await utter('次の質問ですか？')
+        if (reason === 'late auth') {
+          expect(t.calls).toHaveLength(3)
+          result.reject(new LlmError('auth', 401))
+          await settle()
+          expect(of('llmError').at(-1)?.reason).toBe('auth')
+          expect(lastStatus()).toBeNull()
+          return
+        }
+        expect(lastStatus()?.text).toBe(STATUS_TEXT.keyNeeded)
+        result.resolve('{"description":"展示会を開催する企業"}')
+        await settle()
+        expect(lastStatus()?.text).toBe(STATUS_TEXT.keyNeeded)
+        await advance(4000)
+        await utter('もう一度お願いしますか？')
+        expect(t.calls).toHaveLength(3)
+      }
+    },
+  )
+  it('marks an introduction arriving in the search transaction unchecked and rolls back the attempt', async () => {
+    const s = web.snapshot(T0)!.settings
+    web.configure(s, T0, true)
+    startEngine({ mode: mode('conversation', { namedLookup: true }) })
+    const say = (text: string) =>
+      web.observe({ searchEpoch: web.epoch, text, startMs: T0, endMs: T0, speaker: 'other' }, true)
+    const text = '青空工業の展示会が来月開かれると発表がありました。'
+    say(text)
+    t.replies.push(
+      JSON.stringify({
+        cue: { type: 'named', trigger: '青空工業', text: '展示企業', lookup: { kind: 'company', first: '', last: '' } },
+      }),
+    )
+    const put = db.usage.put.bind(db.usage)
+    vi.spyOn(db.usage, 'put').mockImplementation((row) => {
+      if (row.autoSearchCalls) say('青空工業の担当です')
+      return put(row)
+    })
+    await utter(text)
+    expect(send).not.toHaveBeenCalled()
+    expect((await db.usage.get(localDay(T0)))?.searchCalls).toBeUndefined()
+    expect(of('cue').at(-1)?.cue.label).toBe('名前・ウェブ未確認')
+  })
+  it('uses the still eligible mention when a later arriving one expires before dispatch', async () => {
+    const s = web.snapshot(T0)!.settings
+    web.configure(s, T0, true)
+    startEngine({ mode: mode('conversation', { namedLookup: true }) })
+    const say = (text: string) =>
+      web.observe({ searchEpoch: web.epoch, text, startMs: T0, endMs: T0, speaker: 'other' }, true)
+    const text = '青空工業の展示会が来月開かれると発表がありました。'
+    vi.setSystemTime(T0 + 60000)
+    web.observe({ searchEpoch: web.epoch, text, startMs: Date.now(), endMs: Date.now(), speaker: 'other' }, true)
+    say('青空工業の古い発言')
+    const put = db.usage.put.bind(db.usage)
+    vi.spyOn(db.usage, 'put').mockImplementation((row) => {
+      if (row.autoSearchCalls) vi.setSystemTime(T0 + 60001)
+      return put(row)
+    })
+    t.replies.push(
+      JSON.stringify({
+        cue: { type: 'named', trigger: '青空工業', text: '展示企業', lookup: { kind: 'company', first: '', last: '' } },
+      }),
+      '{"description":"青空工業の説明"}',
+    )
+    send.mockImplementationOnce(async () => {
+      say('音'.repeat(400))
+      return Response.json({ results: [{ title: '資料', content: '展示企業', url: host }] })
+    })
+    await utter(text)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(t.calls[1]!.call.user).speech).toBe(text)
+  })
+  it('keeps a dispatched lookup when ordinary speech fills the window', async () => {
+    const s = web.snapshot(T0)!.settings
+    web.configure(s, T0, true)
+    startEngine({ mode: mode('conversation', { namedLookup: true }) })
+    const say = (text: string) =>
+      web.observe({ searchEpoch: web.epoch, text, startMs: T0, endMs: T0, speaker: 'other' }, true)
+    const text = '青空工業の展示会が来月開かれると発表がありました。'
+    say(text)
+    t.replies.push(
+      JSON.stringify({
+        cue: { type: 'named', trigger: '青空工業', text: '展示企業', lookup: { kind: 'company', first: '', last: '' } },
+      }),
+      '{"description":"青空工業の説明"}',
+    )
+    send.mockImplementationOnce(async () => {
+      say('音'.repeat(400))
+      return Response.json({ results: [{ title: '資料', content: '展示企業', url: host }] })
+    })
+    await utter(text)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(of('cue').at(-1)?.cue.text).toBe('青空工業の説明')
+  })
   it('clears the web timer on preparation failure after snapshot', async () => {
     const count = vi.getTimerCount()
     vi.spyOn(Intl, 'DateTimeFormat').mockImplementationOnce(() => {

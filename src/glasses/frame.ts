@@ -67,13 +67,14 @@ export type EndWarning = 'blocked' | 'limited' | null
 export interface LensView {
   readonly lens: LensState
   /** Same order as LensContext.modes. */
-  readonly modes: readonly Pick<Mode, 'id' | 'name' | 'category'>[]
+  readonly modes: readonly Pick<Mode, 'id' | 'name' | 'category' | 'namedLookup'>[]
   /** Mode of the running session (status line). */
   readonly activeModeName: string
   /** pickStatus() text, or null. */
   readonly status: string | null
   /** End warnings are independent of the status row (§18.2–3). */
   readonly endWarning?: EndWarning
+  readonly searchEnabled?: boolean
   readonly display: Settings['display']
   readonly cue: CueViewState
   readonly transcript: CaptionSource
@@ -123,7 +124,7 @@ function statusFor(layout: PageLayout, v: LensView, withMode: boolean): string {
   return composeStatus(v.status, withMode ? v.activeModeName : '', roleInnerWidth(layout, 'status'))
 }
 
-/** Only fixed entries can use the second line of Start (SPEC §5.1, §17.2). */
+/** Fixed entries and automatic search warnings can use the second line of Start (SPEC §5.1, §17.2). */
 function modeLines(v: LensView, width: number): string {
   const n = v.modes.length
   const m = n > 0 ? v.modes[((v.lens.modeIndex % n) + n) % n] : undefined
@@ -133,7 +134,11 @@ function modeLines(v: LensView, width: number): string {
   const name = sanitizeGlyphs(m.name)
   const cat = sanitizeGlyphs(m.category).trim()
   const title = cat === '' ? name : `${cat}${LENS_TEXT.categorySeparator}${name}`
-  const detail = isCaptionsOnly(m) ? LENS_TEXT.captionsOnlyDetail : ''
+  const detail = isCaptionsOnly(m)
+    ? LENS_TEXT.captionsOnlyDetail
+    : v.searchEnabled && m.namedLookup && v.display.showSupport
+      ? LENS_TEXT.namedSearch
+      : ''
   return `${fitLine(title, width)}\n${fitLine(detail, width)}`
 }
 

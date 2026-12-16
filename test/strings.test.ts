@@ -39,7 +39,7 @@ describe('fixed lens strings', () => {
 
   it('every fixed string has glyphs', () => {
     glyphsOk(
-      'ウェブ未確認　ウェブ検索中　ウェブ参照　ウェブ該当なし　ウェブ検索不可　回答を準備中　検索の要否を確認中　回答を中止 設定変更　回答を準備できません',
+      'ウェブ特定不可　ウェブ要約不可　ウェブ未確認　ウェブ検索中　ウェブ参照　ウェブ該当なし　ウェブ検索不可　回答を準備中　検索の要否を確認中　回答を中止 設定変更　回答を準備できません',
     )
     for (const s of Object.values(HUB)) glyphsOk(s)
     for (const s of Object.values(toolLabels)) glyphsOk(s)

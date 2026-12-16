@@ -8,28 +8,44 @@ import { sameTarget } from '../translate/engine'
 import type { CueEngineDeps } from './engine'
 
 export type Sources = readonly { title: string; url: string }[]
-type Line = { at: number; role: string; text: string }
+type Line = { epoch: number; at: number; role: string; text: string }
 export class WebSpeech {
   private settings: Settings | undefined
   private boundary = 0
   private lifetime = new AbortController()
   private lines: Line[] = []
   private partial: Line | undefined
+  private names = false
+  private nameBoundary = 0
+  private manualEpoch = 0
+  private generation = new AbortController()
   epoch = 0
 
-  configure(settings: Settings | undefined, now: number) {
+  configure(settings: Settings | undefined, now: number, names = false) {
     const next = settings?.search.enabled ? settings : undefined
     const old = this.settings
+    const enabled = !!next && names
+    const changed =
+      enabled !== this.names || (enabled && next && old && !sameTarget(llmForUse(next, 'cues'), llmForUse(old, 'cues')))
+    this.names = enabled
     this.settings = next
     if (
       next?.search !== old?.search ||
       (next && old && !sameTarget(llmForUse(next, 'actions'), llmForUse(old, 'actions')))
     )
       this.reset(now, true)
+    else if (changed) this.resetNames(now)
   }
 
-  reset(now: number, cancel = false) {
+  private resetNames(now: number) {
+    this.nameBoundary = now
+    this.generation.abort()
+    this.generation = new AbortController()
     this.epoch++
+  }
+  reset(now: number, cancel = false) {
+    this.resetNames(now)
+    this.manualEpoch = this.epoch
     this.boundary = now
     this.lines = []
     this.partial = undefined
@@ -40,10 +56,19 @@ export class WebSpeech {
 
   observe(e: SttText | null, final = false) {
     this.partial = undefined
-    if (!this.settings || !e || e.searchEpoch !== this.epoch || !e.text.trim()) return
+    if (
+      !this.settings ||
+      !e ||
+      e.searchEpoch === undefined ||
+      !Number.isInteger(e.searchEpoch) ||
+      e.searchEpoch < this.manualEpoch ||
+      e.searchEpoch > this.epoch ||
+      !e.text.trim()
+    )
+      return
     const at = e.translationStartMs ?? e.startMs
     if (!(at >= this.boundary)) return
-    const line = { at, role: e.speaker + ': ', text: e.text.slice(-400) }
+    const line = { epoch: e.searchEpoch, at, role: e.speaker + ': ', text: e.text.slice(-400) }
     if (!final) this.partial = line
     else {
       this.lines.push(line)
@@ -56,6 +81,23 @@ export class WebSpeech {
         }
       }
     }
+  }
+
+  candidates(now: number) {
+    if (!this.names || !this.settings) return
+    let room = 400
+    const lines: Line[] = [],
+      context: Line[] = []
+    for (const line of [...this.lines].reverse()) {
+      if (line.at > now || line.at < now - 60000) continue
+      room -= line.role.length + line.text.length
+      if (room < 0) break
+      room--
+      context.push(line) // Local veto only, even across an automatic opt-in boundary.
+      if (line.epoch !== this.epoch || line.at < this.nameBoundary) continue
+      if (line.role !== 'self: ') lines.push(line)
+    }
+    if (lines.length) return { settings: this.settings, lines, context, signal: this.generation.signal }
   }
 
   snapshot(now: number) {
@@ -83,14 +125,14 @@ export interface Lookup {
   sources?: Sources
   evidence?: string
 }
-function safeQuery(q: string, s: Settings) {
+export const phoneNumber = /(?:\p{Nd}[\s().\p{Pd}ー−]*){7}/u
+export function safeQuery(q: string, s: Settings) {
   const text = q.normalize('NFKC')
   return (
     text.trim() &&
     text.length <= 120 &&
-    !/[\p{C}\p{Zl}\p{Zp}@:/\\]|[\p{L}\p{N}](?:\s*[.。]\s*|\s+[Dd][Oo][Tt]\s+)\p{L}|(?:\p{Nd}[\s().\p{Pd}ー−]*){7}|[\w-]{32}/u.test(
-      text,
-    ) &&
+    !phoneNumber.test(text) &&
+    !/[\p{C}\p{Zl}\p{Zp}@:/\\]|[\p{L}\p{N}](?:\s*[.。]\s*|\s+[Dd][Oo][Tt]\s+)\p{L}|[\w-]{32}/u.test(text) &&
     redact(q, s) === q &&
     redact(text, s) === text &&
     ![...s.sttProviders, ...s.llmProviders].some(({ endpoint: e }) => e.apiKey && text.includes(e.apiKey))

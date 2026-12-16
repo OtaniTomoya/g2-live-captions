@@ -838,7 +838,7 @@ describe('設定 > モード', () => {
     expect(saved?.builtin).toBe(false)
   })
 
-  it('built-in mode: only 保存しない editable (no prep note field); cannot be deleted', async () => {
+  it('built-in mode: 保存しない and optional name search editable (no prep note field); cannot be deleted', async () => {
     const h = await openModes()
     await click($('[data-mode="conversation"]'))
     expect(disabled($('[data-field="name"]'))).toBe(true)
@@ -852,6 +852,19 @@ describe('設定 > モード', () => {
     expect(h.store.get().modes.find((m) => m.id === 'conversation')?.noSave).toBe(true)
   })
 
+  it('requires explicit name search opt-in and clears it when duplicating', async () => {
+    const h = await openModes()
+    await click($('[data-mode="conversation"]'))
+    expect(top().textContent).toContain('未公開')
+    expect($('[data-field="namedLookup"]').hasAttribute('checked')).toBe(false)
+    await ion($('[data-field="namedLookup"]'), 'ionChange', { checked: true })
+    await click($('[data-testid="save-mode"]'))
+    expect(h.store.get().modes.find((m) => m.id === 'conversation')?.namedLookup).toBe(true)
+    await click($('[data-testid="duplicate-mode"]'))
+    expect($('[data-field="namedLookup"]').hasAttribute('checked')).toBe(false)
+    await click($('[data-testid="save-mode"]'))
+    expect(h.store.get().modes.find((m) => !m.builtin)?.namedLookup).toBe(false)
+  })
   it('reorder persists the new order', async () => {
     const h = await openModes()
     expect(top().textContent).toContain('分類ごと')

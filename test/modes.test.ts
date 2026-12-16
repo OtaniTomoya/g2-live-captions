@@ -78,3 +78,18 @@ describe('startOrder (glasses Start, SPEC §5.1)', () => {
     expect(startOrder([a, x, y]).map((m) => m.id)).toEqual([a.id, 'y', 'x', CAPTIONS_ONLY_ID])
   })
 })
+it('migrates built-in and custom rows without enabling automatic search', () => {
+  for (const m of [...BUILTIN_MODES, CAPTIONS_ONLY, newCustomMode('custom', 9)]) {
+    const cueTypes: Partial<typeof m.cueTypes> = { ...m.cueTypes }
+    delete cueTypes.named
+    const old = { ...m, cueTypes }
+    const parsed = ModeSchema.parse(old)
+    expect(parsed.cueTypes.named).toBe(['conversation', 'lecture'].includes(m.id))
+    expect(parsed.namedLookup).toBeFalsy()
+    expect(ModeSchema.parse({ ...old, namedLookup: 'true' }).namedLookup).toBe(false)
+    expect(ModeSchema.parse({ ...old, cueTypes: { ...cueTypes, explain: false } }).cueTypes.named).toBe(false)
+    expect(ModeSchema.parse({ ...old, cueTypes: { ...cueTypes, named: false }, namedLookup: true }).namedLookup).toBe(
+      false,
+    )
+  }
+})
