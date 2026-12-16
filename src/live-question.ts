@@ -7,7 +7,11 @@ export type LiveAnswer = {
   message: string
   spent: number
   incomplete?: boolean
-  answer?: { text: string; sources: { quote: string; at: number; speaker: Speaker }[] }[]
+  documents?: 'matched' | 'none' | 'unavailable'
+  answer?: {
+    text: string
+    sources: ({ quote: string; at: number; speaker: Speaker } | { quote: string; title: string; position: number })[]
+  }[]
 }
 export type AskLive = (
   id: string,

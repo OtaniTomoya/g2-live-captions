@@ -51,7 +51,7 @@ agents.
 - `src/generate-mode.ts` validates one-call mode suggestions for `src/ui/modes-ui.tsx` (§54), covered by `test/lifecycle-controller.test.ts` and `test/ui-settings.test.tsx`.
 - `src/ui/live.tsx` edits temporary guidance (§55) for `src/lifecycle/controller.ts` and `src/cues/engine.ts`. Tests in `test/ui-session.test.tsx` and `test/lifecycle-controller.test.ts`.
 - `src/live-question.ts` selects live evidence for `src/followup.ts` and `src/ui/live-question.tsx` (§56). Tests in `test/lifecycle-controller.test.ts` and `test/ui-session.test.tsx`.
-- `src/cues/references.ts` mode reference checks and worker lifetime, `src/reference-worker.ts` and `src/reference-rank.ts` rank local passages via `src/history-terms.ts` (§53).
+- `src/cues/references.ts` mode reference checks and worker lifetime including §58 cited live answers in `src/followup.ts` and `src/ui/live-question.tsx`, `src/reference-worker.ts` and `src/reference-rank.ts` rank local passages via `src/history-terms.ts` (§53).
 - `src/files.ts` local text storage and validation, `src/ui/files.tsx` import, browse and mode references (§51–52), `test/files.test.tsx`.
 - `src/notes.ts` local profile and notes, `src/ui/notes.tsx` editor and search (§49), `test/notes.test.tsx`.
 - `src/people.ts` identity links and source queries, `src/ui/people.tsx` phone directory, profiles and category search (§46–48, §50), `test/people.test.tsx`.

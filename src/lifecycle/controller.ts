@@ -29,6 +29,7 @@ import {
 import { FOLD_AT, type Speech, speechTail } from '../cues/context'
 import { CueEngine, type CueEvent, DailyUsageError, type LensCue, type MinuteItem } from '../cues/engine'
 import { clockContext, cueSystemPrompt, cueUserPrompt, cueWireSchema, enabledTypes, parseCue } from '../cues/prompts'
+import { lookupReferences } from '../cues/references'
 import { WebSpeech } from '../cues/web-answer'
 import {
   type AppDB,
@@ -2526,7 +2527,7 @@ export class LifecycleController implements AppController {
       return fail('キーや改行を含めず、質問を1〜500文字で入力してください。')
     const tail = run.transcript.all().slice()
     const first = tail[0]
-    if (!first) return fail('確定した発言がありません。')
+    if (!first && !run.mode.useReferences) return fail('確定した発言がありません。')
     const gaps = run.gaps.slice()
     const job = new AbortController()
     this.questionJob = this.drafting = job
@@ -2546,13 +2547,31 @@ export class LifecycleController implements AppController {
     globalThis.window?.addEventListener('pagehide', stop)
     try {
       if (!active()) return fail('質問を中止しました。')
-      const older = run.persisted && first.id > 1
-      if (older) await abortable(this.flush(run, true), signal)
-      const selection = await abortable(
-        questionSpeech(this.d.db, id, question, tail, older, signal, gaps, run.saveIncomplete),
-        signal,
-      )
+      const documents = run.mode.useReferences
+        ? await lookupReferences(this.d.db, run.mode, question, signal, 'typed')
+        : undefined
       if (!active()) return fail('質問を中止しました。')
+      if (!first && !documents)
+        return fail(
+          documents === null
+            ? '資料を検索できず、確定した発言もありません。'
+            : '一致する資料の抜粋や確定した発言がありません。',
+        )
+      const older = !!first && run.persisted && first.id > 1
+      if (older) await abortable(this.flush(run, true), signal)
+      const selection = !first
+        ? { rows: [], breaks: new Set<number>(), incomplete: false }
+        : await abortable(
+            questionSpeech(this.d.db, id, question, tail, older, signal, gaps, run.saveIncomplete),
+            signal,
+          )
+      if (!active()) return fail('質問を中止しました。')
+      const material = documents?.hits.flatMap((h) => [h.title ?? '', h.text]) ?? []
+      if (
+        material.some((value) => containsCredential(value, settings)) ||
+        containsStoredKey(material.join(''), settings)
+      )
+        return fail('資料に認証情報の可能性があるため送信しませんでした。')
       if (
         selection.rows.some((row) => containsCredential(row.text, settings)) ||
         containsStoredKey(selection.rows.map((row) => row.text).join(''), settings)
@@ -2562,6 +2581,7 @@ export class LifecycleController implements AppController {
       const result = await makeDraft(
         this.draftDeps(),
         {
+          ...(documents ? { documents } : {}),
           rows: selection.rows,
           question,
           gaps,
@@ -2581,12 +2601,25 @@ export class LifecycleController implements AppController {
       const answer = result.answer?.map((point) => ({
         text: point.text,
         sources: point.sources.map(({ turn, quote }) => {
+          const hit = documents?.hits[turn - selection.rows.length - 1]
+          if (hit) return { title: hit.title ?? '', position: hit.position, quote }
           const row = selection.rows[turn - 1]
           if (!row) throw new Error('missing citation')
           return { at: row.at, speaker: row.speaker, quote }
         }),
       }))
-      return { message: result.message, spent: result.spent, incomplete, ...(answer ? { answer } : {}) }
+      const status = documents
+        ? ('matched' as const)
+        : documents === null
+          ? ('unavailable' as const)
+          : ('none' as const)
+      return {
+        ...(run.mode.useReferences ? { documents: status } : {}),
+        message: result.message,
+        spent: result.spent,
+        incomplete,
+        ...(answer ? { answer } : {}),
+      }
     } catch {
       return fail(signal.aborted ? '質問を中止しました。' : '発言を読み込めませんでした。')
     } finally {

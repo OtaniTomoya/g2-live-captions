@@ -542,6 +542,34 @@ describe('live session view', () => {
     expect(h.controller.getState().live).toMatchObject({ cueState: 'quiet', fewerHints: false })
     expect(top().querySelector('[data-testid=undo-fewer]')).toBeNull()
   })
+  it('§58 distinguishes the excerpt title and position from a live speech citation', async () => {
+    const h = await live()
+    h.controller.patchLive({ mode: { ...h.controller.getState().live!.mode, useReferences: true } })
+    h.env.controller.askLive = async () => ({
+      message: '引用元と照合しました。',
+      spent: 2,
+      documents: 'matched',
+      answer: [
+        {
+          text: '資料は水曜、発言は木曜です。',
+          sources: [
+            { title: '日程表', position: 721, quote: '水曜' },
+            { speaker: 'unknown', at: 100, quote: '木曜' },
+          ],
+        },
+      ],
+    })
+    await ion($('[data-testid=live-tabs]'), 'ionChange', { value: 'ask' })
+    expect(top().textContent).toContain('モードで許可した参考資料')
+    await input($('[data-testid=live-question]'), '納期は？')
+    await click($('[data-testid=ask-live]'))
+    await settle()
+    const text = $('[data-testid=live-answer]').textContent
+    expect(text).toContain('資料「日程表」　抜粋は721文字目から')
+    expect(text).toContain('「水曜」')
+    expect(text).toContain('話者不明')
+    expect(text).toContain('「木曜」')
+  })
   it('shows verified live answers and quotes only in the question tab', async () => {
     const h = await live()
     const ask = vi.fn(async () => ({
