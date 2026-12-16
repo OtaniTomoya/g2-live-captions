@@ -888,9 +888,11 @@ export class CueEngine {
         this.emitContext()
       }
       if (!parsed || ac.signal.aborted || epoch !== this.cueEpoch) return
+      // A reply can echo private guidance even when it arrives after a provider switch.
+      const remember = !excerpts && !guidance
       if (parsed.type !== 'named') {
         this.names.cancel()
-        this.deliver(parsed, reason, undefined, undefined, undefined, !excerpts)
+        this.deliver(parsed, reason, undefined, undefined, undefined, remember)
         return
       }
       if (this.action || this.seq !== seq || !this.cueAllowed) return
@@ -899,7 +901,7 @@ export class CueEngine {
       if (!trigger || !text) return
       this.names.cancel()
       if (!candidates || !parsed.lookup || this.sessionCalls >= this.deps.caps().sessionCalls) {
-        this.deliver({ ...parsed, trigger, text }, reason, unchecked, undefined, undefined, !excerpts)
+        this.deliver({ ...parsed, trigger, text }, reason, unchecked, undefined, undefined, remember)
         return
       }
       void this.names
@@ -941,6 +943,7 @@ export class CueEngine {
               result.mark,
               result.sources,
               result.portrait,
+              remember,
             )
         })
     }

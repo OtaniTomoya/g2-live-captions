@@ -7742,37 +7742,100 @@ describe('§55 session guidance', () => {
     expect(env.live()?.guidance).toBeFalsy()
     expect(env.transport.calls).toHaveLength(0)
   })
-  it('keeps directions out of web decisions and respects removal during a pending decision', async () => {
-    const settings = configured({ mic: 'phone', lensHintSeen: true })
-    settings.search = { ...settings.search, enabled: true }
-    const env = setup({ settings })
+  it.each(['answer', 'named'])('never reuses a delayed guided %s cue after switching providers', async (type) => {
+    const env = setup()
     await startPhone(env)
-    const id = env.live()!.id
-    expect(env.c.setGuidance(id, direction)).toBe(true)
-    env.fb.audioFrame()
-    env.stt().emit({
-      type: 'final',
-      searchEpoch: env.stt().pushed.at(-1)!.searchEpoch!,
-      text: 'question',
-      speaker: 'other',
-      startMs: Date.now(),
-      endMs: Date.now(),
-    })
-    let release!: (text: string) => void
+    expect(env.c.setGuidance(env.live()!.id, '社内コード青葉を使う')).toBe(true)
+    let release!: (raw: string) => void
     env.transport.replies.push(
-      new Promise<string>((resolve) => {
-        release = resolve
+      new Promise<string>((r) => {
+        release = r
       }),
-      '回答例',
+      '{"cue":null}',
     )
-    env.c.runQuickAction('qa-answer')
+    await say(env, '何時ですか？')
+    expect(env.transport.calls[0]?.user).toContain('青葉')
+    const s = env.settings()
+    env.setSettings({
+      ...s,
+      llmProviders: s.llmProviders.map((r) => ({ ...r, endpoint: { ...r.endpoint, apiKey: 'other-test-key' } })),
+    })
+    release(JSON.stringify({ cue: { type, text: '青葉で確認', trigger: '何時' } }))
     await settle()
-    expect(env.transport.calls).toHaveLength(1)
-    expect(env.transport.calls[0]?.user).not.toContain(direction)
-    expect(env.c.setGuidance(id, '')).toBe(true)
-    release('{"query":null}')
-    await settle()
+    expect(env.live()?.cues.at(-1)?.text).toContain('青葉')
+    await advance(4200)
+    await say(env, '今日は何日ですか？')
     expect(env.transport.calls).toHaveLength(2)
-    expect(env.transport.calls[1]?.user).not.toContain(direction)
+    expect(env.transport.calls[1]?.user).not.toContain('青葉')
   })
+  it.each(['hint', 'answer'])('checks the destination again after a reference wait for %s', async (kind) => {
+    const env = setup({ modes: [{ ...BUILTIN_MODES[0]!, useReferences: true }] })
+    await startPhone(env)
+    expect(env.c.setGuidance(env.live()!.id, direction)).toBe(true)
+    const refs = await import('../src/cues/references')
+    let release!: (value: string) => void
+    const wait = vi.spyOn(refs, 'references').mockReturnValueOnce(
+      new Promise<string>((r) => {
+        release = r
+      }),
+    )
+    try {
+      env.transport.replies.push(kind === 'hint' ? '{"cue":null}' : '回答例')
+      if (kind === 'hint') await say(env, '何時ですか？')
+      else env.c.runQuickAction('qa-answer')
+      await settle()
+      expect(wait).toHaveBeenCalledOnce()
+      expect(env.transport.calls).toHaveLength(0)
+      const s = env.settings()
+      env.setSettings({ ...s, llmProviders: s.llmProviders.map((r) => ({ ...r, model: 'new-model' })) })
+      release('')
+      await settle()
+      expect(env.live()?.guidance).toBeFalsy()
+      expect(JSON.stringify(env.transport.calls)).not.toContain(direction)
+    } finally {
+      wait.mockRestore()
+    }
+  })
+  it.each(['clear', 'model'])(
+    'keeps directions out of web decisions and handles %s during a pending decision',
+    async (reason) => {
+      const settings = configured({ mic: 'phone', lensHintSeen: true })
+      settings.search = { ...settings.search, enabled: true }
+      const env = setup({ settings })
+      await startPhone(env)
+      const id = env.live()!.id
+      expect(env.c.setGuidance(id, direction)).toBe(true)
+      env.fb.audioFrame()
+      env.stt().emit({
+        type: 'final',
+        searchEpoch: env.stt().pushed.at(-1)!.searchEpoch!,
+        text: 'question',
+        speaker: 'other',
+        startMs: Date.now(),
+        endMs: Date.now(),
+      })
+      let release!: (text: string) => void
+      env.transport.replies.push(
+        new Promise<string>((resolve) => {
+          release = resolve
+        }),
+        '回答例',
+      )
+      env.c.runQuickAction('qa-answer')
+      await settle()
+      expect(env.transport.calls).toHaveLength(1)
+      expect(env.transport.calls[0]?.user).not.toContain(direction)
+      if (reason === 'clear') expect(env.c.setGuidance(id, '')).toBe(true)
+      else
+        env.setSettings({ ...settings, llmProviders: settings.llmProviders.map((r) => ({ ...r, model: 'new-model' })) })
+      release('{"query":null}')
+      await settle()
+      if (reason === 'model') {
+        expect(env.transport.calls).toHaveLength(1)
+        return
+      }
+      expect(env.transport.calls).toHaveLength(2)
+      expect(env.transport.calls[1]?.user).not.toContain(direction)
+    },
+  )
 })
