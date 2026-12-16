@@ -132,7 +132,7 @@ export function useOperation() {
       )}
     </>
   )
-  return { env, run, busy, report, status, info, generate, ready: !!ready }
+  return { env, run, busy, report, status, stop, info, generate, ready: !!ready }
 }
 
 function Choices({

@@ -78,6 +78,7 @@ import {
   startOrder,
   TRANSLATE_ENTRY,
 } from '../modes'
+import { type ChatReply, type ChatRequest, phoneChat } from '../phone-chat'
 import { capturePlace, consent, type Locate } from '../place'
 import { type Destination, processSession, stopAutomatic } from '../postprocess'
 import { type GenerateRecap, generateRecap } from '../recap-job'
@@ -2369,6 +2370,7 @@ export class LifecycleController implements AppController {
 
   private async onStoreChanged(): Promise<void> {
     const s = this.d.getSettings()
+    if (this.chat && this.chat.settings !== s) this.chat.job.abort()
     this.hub.weather.configure(s.privateMode ? null : s.weather)
     const modes = this.d.getModes()
     if (modes !== this.lastModes || s.activeModeId !== this.lastActiveModeId) {
@@ -3106,6 +3108,27 @@ export class LifecycleController implements AppController {
     }
   }
   private askingHistory = false
+  private chat?: { settings: Settings; job: AbortController } | undefined
+  async askPhone(request: ChatRequest, signal: AbortSignal): Promise<ChatReply> {
+    if (this.startHolds) return { message: this.holdReason }
+    if (this.askingHistory || this.disposed) return { message: '質問を開始できませんでした。' }
+    const job = new AbortController()
+    this.chat = { settings: request.settings, job }
+    this.askingHistory = true
+    try {
+      return await phoneChat(
+        request,
+        this.d.db,
+        this.transport,
+        this.now,
+        () => this.d.getSettings() === request.settings && !this.d.savingAI?.() && !this.disposed,
+        AbortSignal.any([signal, this.historySignal, job.signal]),
+      )
+    } finally {
+      this.chat = undefined
+      this.askingHistory = false
+    }
+  }
   async askHistory(
     query: string,
     hits: Passage[],

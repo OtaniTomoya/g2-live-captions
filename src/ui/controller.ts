@@ -210,6 +210,10 @@ export interface AppController {
   retryMic(): Promise<void>
   generateMode?: import('../generate-mode').GenerateMode
   generateRecap?: import('../recap-job').GenerateRecap
+  askPhone?(
+    request: import('../phone-chat').ChatRequest,
+    signal: AbortSignal,
+  ): Promise<import('../phone-chat').ChatReply>
   askHistory?(
     query: string,
     hits: Passage[],

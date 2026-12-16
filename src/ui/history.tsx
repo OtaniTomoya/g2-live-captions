@@ -4,6 +4,7 @@ import { currentSources, lookup, type Passage, RetentionCheckFailed } from '../h
 import { excerpt, type HistoryAnswer } from '../history-answer'
 import { evValue, Hint, Page, useLocalZone, WarnCard } from './common'
 import { useEnv } from './env'
+import { PhoneChat } from './phone-chat'
 
 type View = 'retention' | 'busy' | 'failed' | 'stale' | Passage[] | null
 export function HistoryPage({ open, root = false }: { root?: boolean; open: (id: string) => void }) {
@@ -139,6 +140,21 @@ export function HistoryPage({ open, root = false }: { root?: boolean; open: (id:
   }
   return (
     <Page title={root ? '質問' : '履歴を検索'} back={!root} large={root}>
+      {root && (
+        <ion-list inset={true}>
+          <ion-item
+            button={true}
+            detail={true}
+            data-testid="chat-open"
+            onClick={() => {
+              cancel()
+              nav.push(<PhoneChat />)
+            }}
+          >
+            AIとチャット
+          </ion-item>
+        </ion-list>
+      )}
       <ion-list inset={true}>
         <ion-item>
           <ion-input

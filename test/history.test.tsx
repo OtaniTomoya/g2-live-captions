@@ -547,3 +547,39 @@ it('§66 starts with lazy roots and clears all tab stacks on reset without trans
   expect(root.querySelectorAll('[data-test-old]')).toHaveLength(0)
   expect(env.nav.current()).toBe('home')
 })
+
+it.each(['new', 'tab', 'hide'])(
+  'keeps chat separate from retained records and drops late answers on %s',
+  async (why) => {
+    const { env } = await enter('ask')
+    const ask = vi.fn<NonNullable<typeof env.controller.askPhone>>()
+    env.controller.askPhone = ask
+    await click($('[data-testid=chat-open]'))
+    const send = async (q: string) => {
+      await input($('[data-testid=chat-input]'), q)
+      await click($('[data-testid=chat-send]'))
+    }
+    ask.mockResolvedValueOnce({ turn: { question: '例', answer: { text: '説明', code: 'const n=1' } } })
+    await send('例')
+    expect(ask.mock.calls[0]?.[0].previous).toEqual([])
+    expect(top().textContent).toContain('コードをコピー')
+    let release = () => {}
+    ask.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve({ turn: { question: '次', answer: { text: '遅着' } } })
+        }),
+    )
+    await send('次')
+    expect(ask.mock.calls[1]?.[0].previous[0]?.question).toBe('例')
+    if (why === 'new') await click($('[data-testid=chat-new]'))
+    else if (why === 'hide') window.dispatchEvent(new Event('pagehide'))
+    else env.nav.selectTab('home')
+    expect(ask.mock.calls[1]?.[1].aborted).toBe(true)
+    release()
+    env.nav.selectTab('ask')
+    await settle()
+    expect(top().textContent).not.toContain('遅着')
+    if (why === 'new') expect(top().textContent).not.toContain('説明')
+  },
+)
