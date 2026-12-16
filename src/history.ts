@@ -368,19 +368,41 @@ export async function lookup(
         }
         covered = undefined
       }
+      // Live evidence uses one turn for an entire nearby reply. Delay emitting
+      // its parent until the reply closes, including across Dexie batch boundaries.
+      let parent: Final | undefined
+      let last: Final | undefined
       for await (const stored of rows(db.segments, id, signal)) {
         const row = { ...stored, text: stored.editedText ?? stored.text }
-        const close = previous && nearby(previous, row, s)
+        const close = previous && nearby(last ?? previous, row, s)
         const linked =
           previous &&
           close &&
           (previous.participantId
             ? previous.participantId === row.participantId
             : !row.participantId && previous.speaker !== 'unknown' && previous.speaker === row.speaker)
+        if (live) {
+          last = row
+          if (previous && linked && row.at - previous.at <= 15000) {
+            // 2,401 UTF-16 units cannot fit 1,200 code points. Keep an
+            // over-budget value for rejection and stop buffering this turn.
+            if (previous.text.length <= 2400) previous = { ...previous, text: previous.text + '\n' + row.text }
+            continue
+          }
+          if (parent) emit(parent, undefined, previous)
+          parent = undefined
+          if (previous) {
+            if (close && !linked) parent = previous
+            else emit(previous)
+          }
+          previous = row
+          continue
+        }
         if (previous) emit(previous, linked ? row : undefined, close && !linked ? row : undefined)
         before = linked ? previous : undefined
         previous = row
       }
+      if (parent) emit(parent, undefined, previous)
       if (previous) emit(previous)
       for await (const m of rows(db.minutes, id, signal)) {
         if (live && m.accepted && recap)

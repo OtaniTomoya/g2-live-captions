@@ -8383,6 +8383,72 @@ describe('§59 retained records', () => {
       expect(await result.valid?.()).toBe(false)
     },
   )
+  it.each(['split', 'three', 'secret', 'size', 'gap', 'late', 'unknown', 'third', 'boundary'])(
+    '§59 retains the full adjacent reply: %s',
+    async (why) => {
+      const env = setup()
+      await startPhone(env, 'nosave')
+      await env.db.sessions.add({
+        ...session('earlier'),
+        endedAt: 50000,
+        gaps: why === 'gap' ? [{ from: 15001, to: 15002 }] : [],
+      })
+      await env.db.segments.add({ sessionId: 'earlier', at: 1, text: '青葉の納期は木曜です。', speaker: 'other' })
+      const speaker = why === 'unknown' ? 'unknown' : 'self'
+      const firstReply = why === 'boundary' ? 'いいえ、青葉の納期は変更になりました。' : 'いいえ、変更になりました。'
+      await env.db.segments.add({ sessionId: 'earlier', at: 15000, text: firstReply, speaker })
+      if (why === 'three')
+        await env.db.segments.add({ sessionId: 'earlier', at: 17000, text: '確認しました。', speaker })
+      const at = why === 'late' ? 30001 : 30000
+      await env.db.segments.add({
+        sessionId: 'earlier',
+        at,
+        text: '元の値',
+        editedText:
+          '金曜に延期です。' +
+          (why === 'secret'
+            ? env.settings().sttProviders[0]!.endpoint.apiKey
+            : why === 'size'
+              ? '文'.repeat(1190)
+              : ''),
+        speaker: why === 'third' ? 'other' : speaker,
+      })
+      if (why === 'boundary')
+        await env.db.segments.add({
+          sessionId: 'earlier',
+          at: 44999,
+          text: '月曜に再変更です。',
+          speaker: 'other',
+        })
+      const include = !['late', 'unknown', 'gap', 'third'].includes(why)
+      env.transport.replies.push(
+        include
+          ? JSON.stringify({
+              points: [{ kind: 'key', text: '金曜です。', sources: [{ turn: 2, quote: '金曜に延期です。' }] }],
+            })
+          : body,
+        support,
+      )
+      const result = await done(ask(env))
+      if (why === 'secret' || why === 'size') {
+        expect(env.transport.calls).toHaveLength(0)
+        return
+      }
+      if (include)
+        expect(result.answer?.[0]?.sources).toMatchObject([
+          { memory: '過去の発言・自分', at: 15000, quote: '金曜に延期です。' },
+        ])
+      expect(env.transport.calls).toHaveLength(2)
+      for (const c of env.transport.calls) {
+        const turns = JSON.parse(c.user).speech
+        expect(turns[1].text).toBe(
+          firstReply + (why === 'three' ? '\n確認しました。' : '') + (include ? '\n金曜に延期です。' : ''),
+        )
+        expect(c.user).not.toContain('元の値')
+        if (why === 'boundary') expect(turns[2]).toMatchObject({ replyTo: 2 })
+      }
+    },
+  )
   it.each(['split', 'overlap'])('§59 protects each reply and retains the first speaker: %s', async (why) => {
     const env = setup()
     await startPhone(env, 'nosave')
