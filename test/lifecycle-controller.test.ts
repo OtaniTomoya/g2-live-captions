@@ -6003,6 +6003,22 @@ describe('idle tools', () => {
     expect(main(a)).toContain('会話を選ぶ')
     expect(a.fb.texts.filter((t) => t.id === CONTAINER_ID.status).at(-1)?.content).toContain(STATUS_TEXT.privateIdle)
   })
+  it('preserves foreground exit during a refused OS prompt', async () => {
+    const a = make()
+    await advance(100)
+    vi.spyOn(a.fb.bridge, 'shutDownPageContainer').mockImplementationOnce(async () => {
+      a.fb.sys(OsEventTypeList.FOREGROUND_EXIT_EVENT)
+      return false
+    })
+    a.fb.gesture(back)
+    await advance(5000)
+    const n = a.fb.texts.length
+    await advance(61000)
+    expect(a.fb.texts.slice(n).filter((t) => t.id === CONTAINER_ID.footer)).toHaveLength(0)
+    a.fb.sys(OsEventTypeList.FOREGROUND_ENTER_EVENT)
+    await advance(200)
+    expect(main(a)).toContain('● 会話を選ぶ')
+  })
   it('does not revive tools if the host exits during a refused shutdown', async () => {
     const a = make({ tools: ['captions'] })
     await advance(100)

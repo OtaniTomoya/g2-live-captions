@@ -23,11 +23,11 @@ const clockFormat = (hourCycle: 'h11' | 'h23') =>
     minute: '2-digit',
     hourCycle,
   })
-const shortClock = clockFormat('h11')
-const fullClock = clockFormat('h23')
 export function hubClock(date: Date, h: Options) {
   const p = Object.fromEntries(
-    (h.hour12 ? shortClock : fullClock).formatToParts(date).map(({ type, value }) => [type, value]),
+    clockFormat(h.hour12 ? 'h11' : 'h23')
+      .formatToParts(date)
+      .map(({ type, value }) => [type, value]),
   )
   const day = h.dayFirst ? [p.day, p.month] : [p.month, p.day]
   return day.join('/') + '　' + (p.dayPeriod ?? '') + p.hour + ':' + p.minute

@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { parseSettings, saveSettings } from '../src/config'
 import { hubLayout, pagePayload } from '../src/glasses/layout'
 import { hubClock, visibleTools } from '../src/lifecycle/hub'
@@ -46,4 +46,26 @@ it('omits default tool IDs but persists custom selections', async () => {
 it('sets a visible border on each card', () => {
   const cards = pagePayload(hubLayout('cards'), {}).textObject.filter((b) => b.borderWidth)
   expect(cards.map((b) => b.borderColor)).toEqual([2, 2, 4])
+})
+
+it('takes the current device time zone on each clock refresh', () => {
+  const h = parseSettings('').hub
+  const date = new Date('2026-01-01T00:05:00Z')
+  const Format = Intl.DateTimeFormat
+  let timeZone = 'Asia/Tokyo'
+  vi.stubGlobal('Intl', {
+    ...Intl,
+    DateTimeFormat: class extends Format {
+      constructor(locale: string, options: Intl.DateTimeFormatOptions) {
+        super(locale, { ...options, timeZone })
+      }
+    },
+  })
+  try {
+    expect(hubClock(date, h)).toBe('01/01　09:05')
+    timeZone = 'America/Los_Angeles'
+    expect(hubClock(date, h)).toBe('12/31　16:05')
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })

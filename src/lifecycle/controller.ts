@@ -594,7 +594,7 @@ export class LifecycleController implements AppController {
    */
   async init(ready?: Awaited<ReturnType<typeof loadRestore>>): Promise<void> {
     if (this.run || this.disposed || this.d.translation?.active()) return
-    this.resumeProcessing()
+    this.resumeProcessing(false)
     const offer = ready === undefined ? await loadRestore(this.d.db, this.d.getModes(), this.now()) : ready
     // A start during the read wins (SPEC §17.3). Leave the row for the next launch.
     if (
@@ -949,9 +949,9 @@ export class LifecycleController implements AppController {
     this.processingLifetime.abort()
   }
 
-  resumeProcessing() {
+  resumeProcessing(foreground = true) {
     if ((this.hubSuspended || this.hubBackground) && !this.disposed) {
-      this.hubBackground = false
+      if (foreground) this.hubBackground = false
       this.exitPrompt = false
       this.hubSuspended = false
       this.lens.render()
@@ -1219,7 +1219,7 @@ export class LifecycleController implements AppController {
     }
     if (gen !== this.runGen || this.run !== run) return
     run.phase = 'live'
-    if (this.processingLifetime.signal.aborted) this.resumeProcessing()
+    if (this.processingLifetime.signal.aborted) this.resumeProcessing(false)
     run.restored = false
     this.armHeartbeat(run)
   }
@@ -2190,7 +2190,7 @@ export class LifecycleController implements AppController {
             if (!(await this.d.bridge.shutDownPageContainer(1))) throw new Error()
             if (!this.disposed && this.hubSuspended && suspension === this.suspension) this.exitPrompt = true
           } catch (err) {
-            if (!this.disposed && suspension === this.suspension) this.resumeProcessing()
+            if (!this.disposed && suspension === this.suspension) this.resumeProcessing(false)
             throw err
           }
           return
