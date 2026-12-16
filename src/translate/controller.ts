@@ -220,6 +220,9 @@ export class TranslateController implements AppController {
   }
 
   /** Lens owner in the full build (SPEC §17.4): running, or showing an unconfirmed mic close. */
+  reminder(id: string, label: string) {
+    return this.renderer?.reminder(id, label, () => this.running && !this.d.getSettings().privateMode) ?? false
+  }
   get holdsLens(): boolean {
     return this.running || this.closeFailed
   }

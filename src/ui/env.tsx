@@ -43,6 +43,7 @@ export interface Nav {
 
 /** Translation (SPEC §16.3, §17.5): what the 翻訳 tab reads and calls. */
 export interface TranslateApi {
+  reminder?(id: string, label: string): boolean
   clearPrivateData(): void
   getTranslateState(): TranslateState
   subscribe(fn: () => void): () => void

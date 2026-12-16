@@ -1,0 +1,164 @@
+import { liveQuery } from 'dexie'
+import { z } from 'zod'
+import { calendarClient } from './calendar-connection'
+import { newResetId } from './config'
+import type { AppDB } from './db'
+import { sanitizeGlyphs, unsafeTranscript, withoutWebLinks } from './glasses/text'
+import { type Result, TaskExpired } from './tasks'
+import type { Env } from './ui/env'
+
+export type Reminder = { id: string; at: number; title: string; shown?: boolean }
+const local = z.iso.datetime({ local: true, precision: -1 })
+export function reminderTime(v: string) {
+  if (v.length !== 16 || !local.safeParse(v).success) return
+  const date = new Date(v)
+  if (new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16) === v)
+    return date.getTime()
+}
+export function reminderTitle(env: Env, raw: string) {
+  const title = sanitizeGlyphs(raw).replace(/\s+/g, ' ').trim()
+  const safe = (s: string) =>
+    !unsafeTranscript(s, env.store.get().settings) &&
+    !calendarClient(env.store).containsAccess(s) &&
+    withoutWebLinks(s, []) === s
+  return title && Array.from(raw).length <= 80 && safe(raw) && safe(title) ? title : ''
+}
+export async function changeReminder(
+  env: Env,
+  change: { remove: string } | { title: string; at: number },
+  active: () => boolean,
+): Promise<Result> {
+  const db = env.store.db
+  return db.transaction('rw', db.reminders, db.deletion, async () => {
+    if (await db.deletion.get('all')) return 'changed'
+    if ('remove' in change) await db.reminders.delete(change.remove)
+    else {
+      if (
+        (await db.reminders.count()) >= 50 ||
+        !Number.isSafeInteger(change.at) ||
+        change.at <= Date.now() ||
+        !reminderTitle(env, change.title)
+      )
+        return 'changed'
+      await db.reminders.add({ ...change, id: newResetId() })
+    }
+    if (!active() || !env.store.active()) throw new TaskExpired()
+    return 'saved'
+  })
+}
+export const reminderRows = (db: AppDB) =>
+  liveQuery(() =>
+    db
+      .transaction('r', db.reminders, db.deletion, async () =>
+        (await db.deletion.get('all')) ? [] : db.reminders.orderBy('at').toArray(),
+      )
+      .catch(() => null),
+  )
+
+export function watchReminders(env: Env) {
+  const { store, controller, translate, overlays } = env
+  const db = store.db
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let sub: { unsubscribe(): void } | undefined
+  let rows: Reminder[] = []
+  let hidden = document.hidden
+  let saving = false
+  let failed = false
+  const warned = new Set<string>()
+  function display(id = '', label = '') {
+    const primary = controller.reminder?.(id, label)
+    const second = translate?.reminder?.(id, label)
+    return primary || second
+  }
+  function error() {
+    if (!failed && store.active() && !hidden) overlays.toast('通知の記録を確認できません。再試行します。', 'danger')
+    failed = true
+  }
+  function tick() {
+    clearTimeout(timer)
+    if (hidden || !store.active()) {
+      display()
+      return
+    }
+    const now = Date.now()
+    const pending = rows.filter((r) => !r.shown)
+    const row = pending[0]
+    const delay = row ? row.at - now : Infinity
+    if (!row || delay > 0 || store.get().settings.privateMode) {
+      display()
+      if (row) timer = setTimeout(tick, delay > 0 ? Math.min(delay, 30000) : 30000)
+      return
+    }
+    const title = reminderTitle(env, row.title) || 'スマホで確認'
+    const due = pending.filter((r) => r.at <= now && !warned.has(r.id))
+    if (due.length) {
+      for (const r of due) warned.add(r.id)
+      overlays.toast(
+        due.length === 1
+          ? '通知　' + (reminderTitle(env, due[0]!.title) || 'スマホで確認')
+          : '通知が' + due.length + '件あります。「今日」で確認してください。',
+        'medium',
+      )
+    }
+    const time = new Date(row.at).toTimeString().slice(0, 5)
+    if (display(row.id, '通知 ' + time + '　' + title) && !saving) {
+      saving = true
+      void db.reminders
+        .update(row.id, { shown: true })
+        .then(() => {
+          failed = false
+        }, error)
+        .finally(() => {
+          saving = false
+        })
+    }
+    timer = setTimeout(tick, failed ? 5000 : 500)
+  }
+  function read() {
+    sub?.unsubscribe()
+    if (hidden || !store.active()) return
+    const retry = () => {
+      if (hidden || !store.active()) return
+      rows = []
+      display()
+      error()
+      clearTimeout(timer)
+      timer = setTimeout(read, 5000)
+    }
+    sub = reminderRows(db).subscribe({
+      next(value) {
+        if (!value) return retry()
+        for (const id of warned) if (!value.some((r) => r.id === id)) warned.delete(id)
+        rows = value
+        tick()
+      },
+      error: retry,
+    })
+  }
+  function hide() {
+    hidden = true
+    sub?.unsubscribe()
+    rows = []
+    tick()
+  }
+  function refresh() {
+    if (document.hidden) return hide()
+    hidden = false
+    read()
+  }
+  const unsubscribe = store.subscribe(() => {
+    if (rows.length) tick()
+  })
+
+  document.addEventListener('visibilitychange', refresh)
+  window.addEventListener('pagehide', hide)
+  window.addEventListener('pageshow', refresh)
+  refresh()
+  return () => {
+    unsubscribe()
+    document.removeEventListener('visibilitychange', refresh)
+    window.removeEventListener('pagehide', hide)
+    window.removeEventListener('pageshow', refresh)
+    hide()
+  }
+}

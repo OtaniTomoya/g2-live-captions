@@ -596,3 +596,57 @@ it('§98 waits for the selected column even if the calendar summary did not chan
   expect(f.calls.filter(isText)).toHaveLength(2)
   renderer.dispose()
 })
+
+describe('§101 reminder delivery', () => {
+  const label = '通知 09:00　提出を確認'
+  const yes = () => true
+  it('requires the active page and a stable status, restores the status and preserves capture', async () => {
+    const { bridge, calls } = fakeBridge()
+    let owner: (change: LensChange) => void = () => {}
+    const r = new GlassesRenderer({
+      ...bridge,
+      onLensChange: (cb) => {
+        owner = cb
+        return () => {}
+      },
+    })
+    r.show(session('内容'))
+    await vi.advanceTimersByTimeAsync(100)
+    const ack = () => r.reminder('a', label, yes)
+    expect(ack()).toBe(false)
+    await vi.advanceTimersByTimeAsync(3900)
+    expect(ack()).toBe(false)
+    expect(calls.filter(isText).at(-1)?.p.content).toBe('● 認識中　' + label)
+    owner('released')
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(ack()).toBe(false)
+    owner('owned')
+    expect(ack()).toBe(false)
+    await vi.advanceTimersByTimeAsync(4100)
+    expect(ack()).toBe(true)
+    expect(r.reminder('b', label, yes)).toBe(false)
+    r.reminder('', '', yes)
+    await vi.advanceTimersByTimeAsync(500)
+    expect(calls.filter(isText).at(-1)?.p.content).toBe('● 認識中')
+    r.dispose()
+  })
+  it('does not acknowledge failed writes, blank screens or displaced warnings', async () => {
+    const { bridge, calls } = fakeBridge({ textOk: [false, false] })
+    const r = new GlassesRenderer(bridge)
+    r.show(session('内容'))
+    await vi.advanceTimersByTimeAsync(200)
+    const check = () => r.reminder('a', label, yes)
+    check()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(check()).toBe(false)
+    const warning = '要確認'.repeat(9)
+    r.show(session('内容', warning))
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(check()).toBe(false)
+    expect(calls.filter(isText).at(-1)?.p.content).toBe(warning)
+    r.show({ layout: startLayout(), text: { main: '', status: '' }, images: {} })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(check()).toBe(false)
+    r.dispose()
+  })
+})
