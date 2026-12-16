@@ -146,6 +146,7 @@ export function lastAlive(s: Pick<SessionRow, 'lastActiveAt' | 'aliveAt'>): numb
 }
 
 export class AppDB extends Dexie {
+  notes!: EntityTable<import('./notes').Note, 'id'>
   places!: import('dexie').Table<import('./place').Place, string>
   placeConsent!: EntityTable<{ id: 'location'; generation: string }, 'id'>
   readonly retentionHolds = new Map<symbol, string>()
@@ -181,6 +182,7 @@ export class AppDB extends Dexie {
     this.version(6).stores({ recaps: 'sessionId', recapSettings: 'id' })
     this.version(7).stores({ retention: 'id' })
     this.version(8).stores({ places: 'sessionId', placeConsent: 'id' })
+    this.version(9).stores({ notes: 'id' })
   }
 }
 
@@ -677,6 +679,7 @@ export async function deleteAllData(db: AppDB, seed: readonly Mode[] = [], id?: 
       db.deletion.clear(),
       db.sessions.clear(),
       db.places.clear(),
+      db.notes.clear(),
       db.placeConsent.clear(),
       db.folders.clear(),
       db.segments.clear(),
