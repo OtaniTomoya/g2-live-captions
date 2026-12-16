@@ -552,7 +552,9 @@ export function HomePage() {
       </ion-list>
       {!busy &&
         !translating &&
-        (!state.selfCheck || state.selfCheck.done) &&
+        state.selfCheck?.done !== false &&
+        !state.selfCheckStopping &&
+        !state.micCloseError &&
         settings.onboarded &&
         settings.firstDay && <FirstDay />}
       {issues.length > 0 ? (

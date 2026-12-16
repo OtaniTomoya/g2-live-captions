@@ -4763,3 +4763,23 @@ it('§90 hides tips during a live session and restores them after ending', async
   await settle()
   expect($('[data-testid=first-day]')).toBeTruthy()
 })
+
+it.each(['selfCheckStopping', 'micCloseError'] as const)('§90 hides the guide during %s', async (flag) => {
+  const h = await harness(configured({ firstDay: storage.localDay(Date.now()) }))
+  h.controller.setState({ [flag]: true })
+  await settle()
+  expect(top().querySelector('[data-testid=first-day]')).toBeNull()
+  h.controller.setState({ [flag]: false })
+  await settle()
+  expect($('[data-testid=first-day]')).toBeTruthy()
+})
+
+it.each([
+  [0, '音声認識のAPIキー'],
+  [1, '音声認識とヒント用AI'],
+  [3, 'クイック操作用のAI'],
+] as const)('§90 explains prerequisites for topic %i', async (index, required) => {
+  await harness(configured({ onboarded: false }))
+  await click($('[data-testid=tour-' + index + ']'))
+  expect($('[data-testid=tour-copy]').textContent).toContain(required)
+})
