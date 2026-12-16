@@ -43,7 +43,9 @@ export interface Endpoint {
  * WHATWG parser accepts but fetch() would resolve relative to the app's own host) are rejected.
  * No credentials, query or fragment allowed in a base URL.
  */
+export const hasMailKey = (value: string) => /g2rm_[A-Za-z0-9_-]{43}/i.test(value)
 export function canonicalBaseUrl(input: string): string | null {
+  if (hasMailKey(input)) return null
   const raw = input.trim()
   if (!/^(https|wss):\/\/[^/\\?#@\s]+/i.test(raw)) return null
   let u: URL
@@ -68,7 +70,7 @@ export function originOf(url: string): string | null {
  * origin is exactly the origin the key was entered for.
  */
 export function credentialFor(e: Endpoint): string | null {
-  if (e.apiKey === '' || /g2rm_[A-Za-z0-9_-]{43}/.test(e.apiKey)) return null
+  if (e.apiKey === '' || hasMailKey(e.apiKey)) return null
   // The stored baseUrl must already be canonical, so what is sent is exactly what was checked.
   if (canonicalBaseUrl(e.baseUrl) !== e.baseUrl) return null
   const origin = originOf(e.baseUrl)
@@ -484,6 +486,7 @@ function endpointIssues(e: Endpoint, kind: ProviderKind, keyRequired: boolean, p
   }
   const origin = originOf(c) ?? ''
   if (!isAllowedOrigin(origin, kind)) out.push({ field: `${prefix}.baseUrl`, message: NOT_WHITELISTED_MESSAGE })
+  else if (hasMailKey(e.apiKey)) out.push({ field: `${prefix}.apiKey`, message: '通知専用キーは使用できません' })
   else if (keyRequired && credentialFor(e) === null)
     out.push({ field: `${prefix}.apiKey`, message: 'APIキーを入力してください' })
   return out
@@ -492,7 +495,8 @@ function endpointIssues(e: Endpoint, kind: ProviderKind, keyRequired: boolean, p
 /** Pure. Problems in one LLM record (form-level). Custom records may be keyless (SPEC §8). */
 export function validateLlmRecord(r: LlmRecord, prefix = 'llm'): ValidationIssue[] {
   const out = endpointIssues(r.endpoint, 'llm', r.presetId !== CUSTOM_PRESET_ID, prefix)
-  if (r.model.trim() === '') out.push({ field: `${prefix}.model`, message: 'モデル名を入力してください' })
+  if (hasMailKey(r.model)) out.push({ field: `${prefix}.model`, message: '通知専用キーは使用できません' })
+  else if (r.model.trim() === '') out.push({ field: `${prefix}.model`, message: 'モデル名を入力してください' })
   if (r.endpoint.baseUrl.startsWith('wss:'))
     out.push({ field: `${prefix}.baseUrl`, message: 'https:// で始まるURLを入力してください' })
   return out
@@ -514,7 +518,8 @@ export function validateSttRecord(r: SttRecord, prefix = 'stt'): ValidationIssue
       out.push({ field: prefix + '.spokenLanguages', message: '話す言語を選んでください' })
   } else if (r.presetId !== 'deepgram' || originOf(r.endpoint.baseUrl) === SONIOX_ORIGIN)
     out.push({ field: prefix + '.baseUrl', message: NOT_WHITELISTED_MESSAGE })
-  if (r.model.trim() === '') out.push({ field: `${prefix}.model`, message: 'モデル名を入力してください' })
+  if (hasMailKey(r.model)) out.push({ field: `${prefix}.model`, message: '通知専用キーは使用できません' })
+  else if (r.model.trim() === '') out.push({ field: `${prefix}.model`, message: 'モデル名を入力してください' })
   if (r.languageMode === 'pinned' && !/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(r.pinnedLanguage))
     out.push({ field: `${prefix}.pinnedLanguage`, message: '言語コードを入力してください（例: en）' })
   return out

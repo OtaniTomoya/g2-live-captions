@@ -301,7 +301,7 @@ export function mountApp(root: HTMLElement, deps: AppDeps): Env {
     const client = calendarClient(screens.store)
     client.stop()
     const removing = client.revocation
-    let removal: Promise<string> | undefined
+    let removal: Promise<string> | undefined = screens.taskScreen.mailRemoval
     let revocation: Promise<boolean> | undefined
     env = null
     nav.reset()
@@ -318,7 +318,7 @@ export function mountApp(root: HTMLElement, deps: AppDeps): Env {
       try {
         await deps.store.deleteAll(() => {
           const mail = deps.store.get().settings.mail
-          if (mail) removal ??= eraseMail(mail)
+          if (mail) removal = eraseMail(mail)
           const record = deps.store.get().settings.calendar
           if (record) revocation ??= revokeCalendar(record)
           showStartup(root, 'データを削除しています…')

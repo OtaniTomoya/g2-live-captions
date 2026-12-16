@@ -532,8 +532,8 @@ function Reminders() {
   const { store } = env
   const { settings } = useData()
   const [secret, key] = useState('')
-  const origin = reminderOrigin()
-  const connection = settings.mail
+  const origin = env.controller.demo ? undefined : reminderOrigin()
+  const connection = env.controller.demo ? null : settings.mail
   const available = connection && origin === connection.origin
   const [rows, setRows] = useState<Reminder[] | null>()
   const [attempt, retry] = useState(0)
@@ -564,6 +564,8 @@ function Reminders() {
       minute: '2-digit',
       timeZoneName: 'longOffset',
     })
+  const mailTitle = (r: Reminder) =>
+    reminderTitle(env, r.title) === r.title.replace(/\s+/g, ' ').trim() && !!r.title.trim()
   function operate(row: Reminder, action: 'register' | 'cancel' | 'status') {
     return (e: Event) =>
       void run(e, async (active) => {
@@ -574,7 +576,7 @@ function Reminders() {
             message:
               format(row.at) +
               '「' +
-              row.title +
+              reminderTitle(env, row.title) +
               '」の時刻と内容を ' +
               origin +
               ' に送ります。グラスへの表示を確認して取り消せないと、指定時刻の1分後から本人宛に送信されます。通信切断時やプライベート中も届く場合があります。料金がかかる場合があります。',
@@ -582,18 +584,9 @@ function Reminders() {
           }))
         )
           return null
-        if (
-          !active() ||
-          store.get().settings.mail !== connection ||
-          (action === 'register' && reminderTitle(env, row.title) !== row.title)
-        )
+        if (!active() || store.get().settings.mail !== connection || (action === 'register' && !mailTitle(row)))
           return 'changed'
-        const state = await booking(
-          env,
-          row,
-          action,
-          () => active() && (action !== 'register' || reminderTitle(env, row.title) === row.title),
-        )
+        const state = await booking(env, row, action, () => active() && (action !== 'register' || mailTitle(row)))
         if (active())
           env.overlays.toast(
             state ? mailLabels[state] : 'メールの操作を確認できません。接続とキーを確認してください。',
@@ -658,13 +651,25 @@ function Reminders() {
                     env.overlays.toast('通知専用キーの形式を確認してください。', 'danger')
                     return null
                   }
-                  await store.update((s) => {
+                  const saving = store.update((s) => {
                     if (!active() || s.mail !== connection) throw new TaskExpired()
                     return { ...s, mail: parsed.data }
                   })
-                  key('')
-                  const notice = connection ? await eraseMail(connection) : '通知専用キーを保存しました。'
-                  if (store.active()) env.overlays.toast(notice, 'medium')
+                  const removal = connection
+                    ? saving.then(
+                        () => eraseMail(connection, env),
+                        () => stopMail,
+                      )
+                    : undefined
+                  if (removal) env.taskScreen.mailRemoval = removal
+                  try {
+                    await saving
+                    key('')
+                    const notice = removal ? await removal : '通知専用キーを保存しました。'
+                    if (store.active()) env.overlays.toast(notice, 'medium')
+                  } finally {
+                    if (removal && env.taskScreen.mailRemoval === removal) delete env.taskScreen.mailRemoval
+                  }
                   return null
                 })
               }
@@ -757,7 +762,7 @@ function Reminders() {
                     ? 'メール予約は365日先までです。'
                     : settings.privateMode
                       ? 'プライベート中はメール予約できません。'
-                      : reminderTitle(env, r.title) === r.title && (
+                      : mailTitle(r) && (
                           <ion-button disabled={busy} data-testid="mail-register" onClick={operate(r, 'register')}>
                             メールも予約
                           </ion-button>

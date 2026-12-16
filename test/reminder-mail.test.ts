@@ -20,3 +20,32 @@ it.each(['https://api.openai.com/v1', 'https://api.deepgram.com', 'https://api.t
     expect(credentialFor(applyEndpointEdit(empty, url, 'g2rm_' + 'a'.repeat(42) + 'A')) === null).toBe(true)
   },
 )
+
+import { newLlmRecord, validateLlmRecord } from '../src/config'
+
+it('rejects a mail credential even for an optional key', () => {
+  const r = newLlmRecord('openai', 'fake')
+  expect(
+    validateLlmRecord({
+      ...r,
+      presetId: 'custom',
+      endpoint: applyEndpointEdit(r.endpoint, r.endpoint.baseUrl, 'g2rm_' + 'b'.repeat(43)),
+    }),
+  ).toContainEqual(expect.objectContaining({ field: 'llm.apiKey' }))
+})
+
+import { newSttRecord, validateSttRecord } from '../src/config'
+import { sdkTarget } from '../src/stt/deepgram'
+
+it('rejects a mail credential in a provider model or URL', () => {
+  const model = 'g2rm_' + 'a'.repeat(43)
+  const r = newLlmRecord('openai', 'fake')
+  const stt = newSttRecord('deepgram', 'stt')
+  const endpoint = applyEndpointEdit(stt.endpoint, stt.endpoint.baseUrl, 'test')
+  expect.soft(validateLlmRecord({ ...r, model })).toContainEqual(expect.objectContaining({ field: 'llm.model' }))
+  expect
+    .soft(validateLlmRecord({ ...r, endpoint: { ...r.endpoint, baseUrl: r.endpoint.baseUrl + '/' + model } }))
+    .toContainEqual(expect.objectContaining({ field: 'llm.baseUrl' }))
+  expect.soft(validateSttRecord({ ...stt, model })).toContainEqual(expect.objectContaining({ field: 'stt.model' }))
+  expect.soft(sdkTarget({ ...stt, model, endpoint })).toBeNull()
+})

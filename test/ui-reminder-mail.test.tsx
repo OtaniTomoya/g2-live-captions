@@ -128,6 +128,7 @@ it('finishes Delete All offline and warns about remote fallback', async () => {
   const h = await setup()
   send.mockRejectedValueOnce(new Error(mail.apiKey))
   await h.env.deleteAll()
+  await settle()
   expect(actions()).toEqual(['erase'])
   expect(h.store.get().settings.mail).toBeNull()
   expect(await h.db.reminders.count()).toBe(0)
@@ -140,3 +141,50 @@ function defer<T>() {
   })
   return { promise, resolve }
 }
+
+it('preserves reservation controls for stored titles with repeated spaces', async () => {
+  const h = await setup()
+  await h.db.reminders.update('one', { title: '資料  確認' })
+  await vi.waitFor(() => expect(top().textContent).toContain('資料 確認'))
+  expect(top().textContent).toContain('メールも予約')
+})
+it('reflects generation erasure on old reminders', async () => {
+  const h = await setup()
+  send.mockResolvedValueOnce(reply('waiting')).mockResolvedValueOnce(reply('erased'))
+  await booking(h.env, h.row, 'register', active)
+  await click($('[data-testid=mail-connect]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('予約を消去済み'))
+})
+it('keeps disconnect failure visible across Delete All', async () => {
+  const h = await setup()
+  const gate = defer<Response>()
+  send.mockReturnValueOnce(gate.promise)
+  await click($('[data-testid=mail-connect]'))
+  await vi.waitFor(() => expect(actions()).toEqual(['erase']))
+  const wipe = h.env.deleteAll()
+  gate.resolve(new Response(null, { status: 503 }))
+  await wipe
+  await settle()
+  expect(h.overlays.toasts.at(-1)?.message).toContain('配信元')
+  expect(send).toHaveBeenCalledOnce()
+})
+it('never offers mail in demo mode', async () => {
+  const h = await harness()
+  vi.spyOn(h.controller, 'demo', 'get').mockReturnValue(true)
+  h.env.nav.selectTab('today')
+  await settle()
+  expect(top().textContent).toContain('時刻指定の通知')
+  expect(top().textContent).not.toContain('専用キー')
+})
+it('finishes a committed cancel after leaving the screen', async () => {
+  const h = await setup()
+  send.mockResolvedValueOnce(reply('waiting')).mockResolvedValueOnce(reply('cancelled'))
+  await booking(h.env, h.row, 'register', active)
+  const row = (await h.db.reminders.get('one'))!
+  let visible = true
+  h.db.reminders.hook('updating', () => {
+    visible = false
+  })
+  await booking(h.env, row, 'cancel', () => visible)
+  expect(actions()).toEqual(['register', 'cancel'])
+})

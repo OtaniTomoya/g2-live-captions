@@ -71,8 +71,19 @@ async function request(connection: MailConnection, fields: Record<string, string
     return
   }
 }
-export async function eraseMail(connection: MailConnection) {
+export async function eraseMail(connection: MailConnection, env?: Env) {
   const result = await request(connection, { action: 'erase' })
+  if (env && (result === 'erased' || result === 'late') && env.store.active()) {
+    try {
+      await env.store.db.reminders
+        .filter((r) => r.mail?.generation === connection.generation && pendingMail(r.mail))
+        .modify((r) => {
+          if (r.mail) r.mail = { ...r.mail, state: result, revision: mailId() }
+        })
+    } catch {
+      return '予約を消去しましたが端末の表示を更新できませんでした。'
+    }
+  }
   return result === 'erased'
     ? '未送信の予約を消去しました。'
     : result === 'late'
@@ -91,12 +102,14 @@ export async function booking(
   const connection = store.get().settings.mail
   const adding = action === 'register'
   if (
+    env.controller.demo ||
     !connection ||
     connection.origin !== reminderOrigin() ||
     (!adding && (!pendingMail(row.mail) || row.mail?.generation !== connection.generation))
   )
     return
-  const current = () => active() && store.active() && store.get().settings.mail === connection
+  let committedCancel = false
+  const current = () => (committedCancel || active()) && store.active() && store.get().settings.mail === connection
   const valid = (r?: Reminder) =>
     current() &&
     r &&
@@ -127,10 +140,16 @@ export async function booking(
     return true
   })
   if (!ready) return
+  committedCancel = action === 'cancel'
   const check = await db.reminders.get(row.id)
   if (!check || check.mail?.revision !== next.revision || !valid(check)) return
   const fields: Record<string, string> = { action, id: next.id }
-  if (adding) Object.assign(fields, { issued: String(Date.now()), at: String(row.at), title: row.title })
+  if (adding)
+    Object.assign(fields, {
+      issued: String(Date.now()),
+      at: String(row.at),
+      title: row.title.replace(/\s+/g, ' ').trim(),
+    })
   const result = await request(connection, fields)
   if (!result || !store.active() || store.get().settings.mail !== connection) return
   if (action === 'cancel' && result === 'waiting') return
