@@ -6920,17 +6920,15 @@ describe('regular live translation §39', () => {
       await advance(20)
       const add = vi.spyOn(TranscriptStore.prototype, 'addFinal')
       try {
-        env
-          .stt()
-          .emit({
-            type: 'final',
-            speaker: 'other',
-            language: 'en',
-            text: 'Words.',
-            startMs: T0,
-            translationStartMs: T0 + 12,
-            endMs: T0 + 20,
-          })
+        env.stt().emit({
+          type: 'final',
+          speaker: 'other',
+          language: 'en',
+          text: 'Words.',
+          startMs: T0,
+          translationStartMs: T0 + 12,
+          endMs: T0 + 20,
+        })
         // The transcript receives the original result, then the display store receives the lens time.
         expect(add.mock.calls.map((args) => args[2])).toEqual([T0, language === 'off' ? T0 : T0 + 12])
       } finally {
