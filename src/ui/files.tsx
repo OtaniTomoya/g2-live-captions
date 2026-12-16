@@ -409,6 +409,7 @@ export function useTextPicker(
   signal: AbortSignal | undefined,
   blocked: boolean,
   pick: (file: File) => Promise<void>,
+  accept = '.txt,.md,.markdown,.csv',
 ) {
   const { nav, stackTab } = useEnv()
   const picker = useRef<HTMLInputElement>(null)
@@ -440,7 +441,7 @@ export function useTextPicker(
       hidden={true}
       ref={picker}
       data-testid={testId}
-      accept=".txt,.md,.markdown,.csv"
+      accept={accept}
       onChange={(e) => {
         const input = e.currentTarget
         const file = input.files?.[0]

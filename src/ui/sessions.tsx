@@ -118,7 +118,7 @@ export function SessionsPage() {
           }}
         >
           <ion-label class="ion-text-wrap">
-            文字起こしを取り込む{settings.privateMode && <p>プライベートモード中は使えません</p>}
+            録音・文字起こしを取り込む{settings.privateMode && <p>プライベートモード中は使えません</p>}
           </ion-label>
         </ion-item>
       </ion-list>

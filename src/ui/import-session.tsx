@@ -8,6 +8,7 @@ import { evValue, Hint, Page, WarnCard } from './common'
 import { useData, useEnv } from './env'
 import { useTextPicker } from './files'
 import { useRecords } from './people'
+import { useRecording } from './recording'
 import { useWrite } from './tasks'
 
 export function ImportPage() {
@@ -43,7 +44,11 @@ function ImportForm({ generation, signal }: { generation: string; signal: AbortS
   const pending = useRef(false)
   const { busy, run } = useWrite('取り込みに失敗しました。空き容量を確認して、もう一度保存してください。')
   const parsed = useMemo(() => transcriptInput(body, settings), [body, settings])
-  const locked = reading || busy || !signal || signal.aborted
+  const audio = useRecording(selected, signal, !!body || busy || reading || saved, (text) => {
+    set(text)
+    report('')
+  })
+  const locked = audio.locked || reading || busy || !signal || signal.aborted
   const valid = () =>
     !!signal &&
     !signal.aborted &&
@@ -51,27 +56,33 @@ function ImportForm({ generation, signal }: { generation: string; signal: AbortS
     !store.get().settings.privateMode &&
     nav.current() === stackTab &&
     !document.hidden
-  const { picker, control } = useTextPicker('import-file', signal, !!body || busy || reading || saved, async (file) => {
-    if (!signal || !valid() || pending.current || body || busy || saved) return
-    pending.current = true
-    read(true)
-    report('')
-    try {
-      const data = await importText(file, AbortSignal.any([signal, AbortSignal.timeout(15000)]))
-      if (valid()) {
-        if (!data.body) report('本文が空です。')
-        else if (data.body.length > 200000) report('本文は10万文字以内にしてください。')
-        else if (unsafeTranscript(data.body, store.get().settings)) report(keyWarning)
-        else set(data.body)
+  const { picker, control } = useTextPicker(
+    'import-file',
+    signal,
+    audio.locked || !!body || busy || reading || saved,
+    async (file) => {
+      if (audio.active.current || audio.locked || !signal || !valid() || pending.current || body || busy || saved)
+        return
+      pending.current = true
+      read(true)
+      report('')
+      try {
+        const data = await importText(file, AbortSignal.any([signal, AbortSignal.timeout(15000)]))
+        if (valid()) {
+          if (!data.body) report('本文が空です。')
+          else if (data.body.length > 200000) report('本文は10万文字以内にしてください。')
+          else if (unsafeTranscript(data.body, store.get().settings)) report(keyWarning)
+          else set(data.body)
+        }
+      } catch {
+        if (valid()) report('読み込めません。1 MiB以下のUTF-8ファイルを選び直してください。')
+      } finally {
+        if (signal.aborted) report('読み込みを中止しました。もう一度選んでください。')
+        pending.current = false
+        read(false)
       }
-    } catch {
-      if (valid()) report('読み込めません。1 MiB以下のUTF-8ファイルを選び直してください。')
-    } finally {
-      if (signal.aborted) report('読み込みを中止しました。もう一度選んでください。')
-      pending.current = false
-      read(false)
-    }
-  })
+    },
+  )
   if (saved)
     return (
       <>
@@ -118,7 +129,7 @@ function ImportForm({ generation, signal }: { generation: string; signal: AbortS
             disabled={locked}
             value={body}
             onionInput={(e: Event) => {
-              if (!pending.current && !busy) {
+              if (!audio.active.current && !audio.locked && !pending.current && !busy) {
                 set(evValue(e))
                 report('')
               }
@@ -126,6 +137,7 @@ function ImportForm({ generation, signal }: { generation: string; signal: AbortS
           />
         </ion-item>
       </ion-list>
+      {audio.content}
       {reading && <Hint>読み込み中…</Hint>}
       {error && <WarnCard>{error}</WarnCard>}
       {body && parsed.error && <WarnCard>{parsed.error}</WarnCard>}
