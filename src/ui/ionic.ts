@@ -12,6 +12,8 @@ import {
   modalController,
   toastController,
 } from '@ionic/core/components'
+import { defineCustomElement as d46 } from '@ionic/core/components/ion-accordion.js'
+import { defineCustomElement as d47 } from '@ionic/core/components/ion-accordion-group.js'
 import { defineCustomElement as d01 } from '@ionic/core/components/ion-action-sheet.js'
 import { defineCustomElement as d02 } from '@ionic/core/components/ion-alert.js'
 import { defineCustomElement as d03 } from '@ionic/core/components/ion-app.js'
@@ -136,6 +138,8 @@ export function setupIonic(): void {
     d43,
     d44,
     d45,
+    d46,
+    d47,
   ])
     d()
   registerIcons()

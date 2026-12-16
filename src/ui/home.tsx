@@ -14,6 +14,7 @@ import {
 import { REFUSAL } from '../status'
 import { canRetryClose, evChecked, evValue, MicCloseCard, Page, StorageWarning, useLocalZone, WarnCard } from './common'
 import type { LiveSession } from './controller'
+import { FirstDay } from './discovery'
 import { type Env, errorText, useController, useData, useEnv } from './env'
 import { fmtClock, fmtDateTime } from './format'
 import { HubLink } from './hub'
@@ -336,10 +337,8 @@ export function ResumeCard({ live }: { live: LiveSession }) {
   )
 }
 
-function ModeSuggestion({ id, close }: { id: string; close: () => void }) {
-  const env = useEnv()
-  const { modes, settings } = useData()
-  const { translate } = env
+function useTranslating() {
+  const { translate } = useEnv()
   const [translating, setTranslating] = useState(false)
   useLayoutEffect(() => {
     if (!translate) return
@@ -350,6 +349,13 @@ function ModeSuggestion({ id, close }: { id: string; close: () => void }) {
     sync()
     return translate.subscribe(sync)
   }, [translate])
+  return translating
+}
+
+function ModeSuggestion({ id, close }: { id: string; close: () => void }) {
+  const env = useEnv()
+  const { modes, settings } = useData()
+  const translating = useTranslating()
   const [candidate, setCandidate] = useState<string>()
   const db = env.store.db
   useEffect(() => {
@@ -382,6 +388,7 @@ function ModeSuggestion({ id, close }: { id: string; close: () => void }) {
 }
 
 export function HomePage() {
+  const translating = useTranslating()
   const [dismissedMode, dismissMode] = useState<string>()
   const [dismissed, dismiss] = useState<string>()
   const { sessions } = useData()
@@ -543,6 +550,13 @@ export function HomePage() {
           やること
         </ion-item>
       </ion-list>
+      {!busy &&
+        !translating &&
+        state.selfCheck?.done !== false &&
+        !state.selfCheckStopping &&
+        !state.micCloseError &&
+        settings.onboarded &&
+        settings.firstDay && <FirstDay />}
       {issues.length > 0 ? (
         <WarnCard
           action={
