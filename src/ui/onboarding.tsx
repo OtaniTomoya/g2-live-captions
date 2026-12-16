@@ -1,7 +1,9 @@
-import { useMemo, useState } from 'preact/hooks'
+import { useMemo, useRef, useState } from 'preact/hooks'
 import { activeLlm, activeStt, type LlmRecord, newLlmRecord, newSttRecord, recordChip, type SttRecord } from '../config'
+import { localDay } from '../db'
 import { LLM_PRESETS, STT_PRESETS } from '../providers'
 import { evValue, Hint } from './common'
+import { Discovery, SetupRecap } from './discovery'
 import { type Env, errorText, useData, useEnv } from './env'
 import { ProviderForm } from './providers-ui'
 import { SelfCheckBody } from './selfcheck'
@@ -30,11 +32,21 @@ export function Onboarding({ close }: { close: () => void }) {
   const llmOk = llm !== undefined && recordChip(llm, 'llm') === '接続済み'
   const sttOk = stt !== undefined && stt.id === settings.activeSttId && recordChip(stt, 'stt') === '接続済み'
 
+  const [seen, visit] = useState<number[]>([])
+  const finishing = useRef(false)
   const finish = async () => {
+    if (finishing.current) return
+    finishing.current = true
     try {
-      await env.store.update((s) => ({ ...s, onboarded: true, lastSeenVersion: env.version }))
+      await env.store.update((s) => ({
+        ...s,
+        onboarded: true,
+        firstDay: localDay(Date.now()),
+        lastSeenVersion: env.version,
+      }))
       close()
     } catch (e) {
+      finishing.current = false
       env.overlays.toast(errorText(e, env), 'danger')
     }
   }
@@ -70,7 +82,7 @@ export function Onboarding({ close }: { close: () => void }) {
           </ion-buttons>
         </ion-toolbar>
       </ion-header>
-      <ion-content color="light" data-step={step}>
+      <ion-content key={step} color="light" data-step={step}>
         {step === 0 ? (
           <div class="ob">
             <div class="lens" style={{ margin: '0 0 20px' }}>
@@ -83,7 +95,10 @@ export function Onboarding({ close }: { close: () => void }) {
             </div>
             <h1>会話の字幕とヒントを、グラスに</h1>
             <p>話している内容を字幕にして、必要なときだけAIが短いヒントを出します。</p>
-            <p>使うのは自分で用意したAIと音声認識のAPIキーです。キーはこのスマホの中だけに保存されます。</p>
+            <p>
+              使うのは自分で用意したAIと音声認識のAPIキーです。キーはこのスマホの中だけに保存されます。録音の前に、周囲の人に音声の送信と保存について説明し、同意を得てください。
+            </p>
+            <Discovery onRead={(i) => visit((old) => (old.includes(i) ? old : [...old, i]))} />
             <ion-button expand="block" onClick={next} data-testid="ob-start">
               はじめる
             </ion-button>
@@ -156,6 +171,7 @@ export function Onboarding({ close }: { close: () => void }) {
         ) : null}
         {step === 4 ? (
           <div class="ob">
+            <SetupRecap seen={seen} />
             <h1>ヒントの出し方は3つ</h1>
             <ul class="ways">
               <li>

@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import 'fake-indexeddb/auto'
 import { describe, expect, it, vi } from 'vitest'
+import { loadSettings } from '../src/config'
 import * as storage from '../src/db'
 import {
   appendMinutesIfSaved,
@@ -4683,4 +4684,82 @@ it('§77 invalidates each review on glasses background even with phone visible',
     await settle()
     expect(top().textContent).not.toContain('試験案')
   }
+})
+
+describe('§90 first-day discovery', () => {
+  it('explains six purposes without starting services, then recaps the choices', async () => {
+    const h = await harness(configured({ onboarded: false }))
+    const before = h.store.get().settings
+    const calls = h.controller.calls.length
+    for (const [i, label] of [
+      '字幕のみで開始',
+      '会話サポート',
+      '翻訳を開始',
+      '会話に質問・訂正',
+      'AIとチャット',
+      'やることを追加',
+    ].entries()) {
+      await click($('[data-testid=tour-' + i + ']'))
+      expect($('[data-testid=tour-copy]').textContent).toContain(label)
+    }
+    expect(h.store.get().settings).toBe(before)
+    expect(h.controller.calls).toHaveLength(calls)
+    await click($('[data-testid=ob-start]'))
+    for (let i = 0; i < 3; i++) await click($('[data-testid=ob-skip]'))
+    expect(top().textContent).toContain('6件')
+    expect(top().textContent).toContain('ヒントの出し方は3つ')
+    await click($('[data-testid=ob-finish]'))
+    expect(h.store.get().settings.firstDay).toBe(storage.localDay(Date.now()))
+    expect($('[data-testid=first-day]')).toBeTruthy()
+    await click($('[data-testid=first-day-dismiss]'))
+    expect(h.store.get().settings.firstDay).toBeUndefined()
+    expect(top().querySelector('[data-testid=first-day]')).toBeNull()
+  })
+  it('does not introduce a trial for an existing user', async () => {
+    await harness()
+    expect(top().querySelector('[data-testid=first-day]')).toBeNull()
+  })
+  it('expires on the next local day after backgrounding', async () => {
+    const now = Date.now()
+    await harness(configured({ firstDay: storage.localDay(now) }))
+    expect($('[data-testid=first-day]')).toBeTruthy()
+    window.dispatchEvent(new Event('pagehide'))
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 36 * 3600000)
+    try {
+      window.dispatchEvent(new Event('pageshow'))
+      await settle()
+      expect(top().querySelector('[data-testid=first-day]')).toBeNull()
+    } finally {
+      clock.mockRestore()
+    }
+  })
+})
+
+it('§90 retries failed setup and dismissal, then keeps the card dismissed across reload', async () => {
+  const h = await harness(configured({ onboarded: false }))
+  const write = vi.spyOn(h.kv, 'set').mockResolvedValueOnce(false)
+  const close = $('[data-testid=ob-close]')
+  close.click()
+  close.click()
+  await settle()
+  expect(write).toHaveBeenCalledTimes(1)
+  expect(top().dataset.modal).toBe('1')
+  expect(h.store.get().settings.onboarded).toBe(false)
+  await click(close)
+  expect((await loadSettings(h.kv)).firstDay).toBe(storage.localDay(Date.now()))
+  write.mockResolvedValueOnce(false)
+  await click($('[data-testid=first-day-dismiss]'))
+  expect($('[data-testid=first-day]')).toBeTruthy()
+  await click($('[data-testid=first-day-dismiss]'))
+  expect((await loadSettings(h.kv)).firstDay).toBeUndefined()
+})
+
+it('§90 hides tips during a live session and restores them after ending', async () => {
+  const h = await harness(configured({ firstDay: storage.localDay(Date.now()) }))
+  expect($('[data-testid=first-day]')).toBeTruthy()
+  await click($('[data-testid=captions-shortcut]'))
+  expect(top().querySelector('[data-testid=first-day]')).toBeNull()
+  await h.controller.end()
+  await settle()
+  expect($('[data-testid=first-day]')).toBeTruthy()
 })
