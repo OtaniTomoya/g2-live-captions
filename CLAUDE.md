@@ -47,7 +47,7 @@ agents.
 - When a chunk is done (a usable build), open `dev` → `main`, get it reviewed the same way, merge.
 
 ## Repo map
-- §95 calendar auth in worker/index.ts, google.ts and pair.ts. Separate worker/wrangler.jsonc, test/calendar-auth.test.ts. No phone imports or deployment.
+- §95 calendar auth in worker/index.ts, google.ts and pair.ts. Separate worker/wrangler.jsonc, test/worker/calendar-auth.test.ts via the Cloudflare project in vitest.config.ts. No phone imports or deployment.
 - §94 meeting snapshots in src/meeting.ts, Dexie v16 in src/db.ts. Lifetime in lifecycle/controller and lens, dispatch checks in cues/engine and llm/client. Synthetic lifecycle-controller and llm-client tests.
 - §93 primary event reader in src/calendar.ts, prompt boundaries in src/cues/engine.ts and prompts.ts. Tests in test/calendar.test.ts, cue-engine and llm-client. No account connection yet.
 - §92 reversible merging in src/db.ts, src/ui/folders.tsx, src/ui/sessions.tsx and src/ui/merged.tsx. Tests in test/db.test.ts and test/ui-session.test.tsx.

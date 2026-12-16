@@ -1,11 +1,12 @@
-import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
-import type { DurableObjectState } from '@cloudflare/workers-types'
+import { listDurableObjectIds, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
+import { env as bindings } from 'cloudflare:workers'
 import { calculatePKCECodeChallenge, generateRandomCodeVerifier } from 'oauth4webapi'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { CALENDAR_SCOPE } from '../src/calendar'
-import worker, { CalendarPair, type Env } from '../worker'
-import { open, requestGoogle, seal } from '../worker/google'
 
+import worker, { type Env } from '../../worker'
+import { open, requestGoogle, seal } from '../../worker/google'
+
+const CALENDAR_SCOPE = 'https://www.googleapis.com/auth/calendar.events.owned.readonly'
 const host = 'https://sign-in.invalid'
 const app = 'https://app.invalid'
 const token = {
@@ -16,37 +17,10 @@ const token = {
   scope: CALENDAR_SCOPE,
 }
 const network = vi.fn<typeof fetch>()
-const stores = new Map<string, { db: DatabaseSync; pair: CalendarPair }>()
-function getByName(name: string) {
-  let entry = stores.get(name)
-  if (!entry) {
-    const db = new DatabaseSync(':memory:')
-    const storage = {
-      sql: {
-        exec(sql: string, ...values: SQLInputValue[]) {
-          const rows = db.prepare(sql).all(...values)
-          return { toArray: () => rows }
-        },
-      },
-      setAlarm: vi.fn(),
-      deleteAll: () => db.exec('DROP TABLE pair'),
-      transactionSync(run: () => unknown) {
-        db.exec('BEGIN')
-        try {
-          const value = run()
-          db.exec('COMMIT')
-          return value
-        } catch (error) {
-          db.exec('ROLLBACK')
-          throw error
-        }
-      },
-    }
-    entry = { db, pair: new CalendarPair({ storage } as unknown as DurableObjectState) }
-    stores.set(name, entry)
-  }
-  const { pair } = entry
-  return { fetch: (url: string, init: RequestInit) => pair.fetch(new Request(url, init)) }
+const { PAIRS: pairs, RATE } = bindings as { PAIRS: DurableObjectNamespace } & Pick<Env, 'PAIRS' | 'RATE'>
+let ip = 0
+async function stubFor(code: string) {
+  return pairs.getByName(await calculatePKCECodeChallenge(code))
 }
 const env = {
   SERVICE_ORIGIN: host,
@@ -54,10 +28,11 @@ const env = {
   GOOGLE_CLIENT_ID: 'fixture',
   GOOGLE_CLIENT_SECRET: 'synthetic-secret',
   ENVELOPE_KEY: btoa('x'.repeat(32)),
-  PAIRS: { getByName },
-  RATE: { limit: async () => ({ success: true }) },
-} as unknown as Env
+  PAIRS: pairs,
+  RATE,
+} satisfies Env
 beforeEach(() => {
+  ip++
   vi.useFakeTimers({ toFake: ['Date'] })
   network.mockReset().mockImplementation(async () => Response.json(token))
   vi.stubGlobal('fetch', network)
@@ -65,12 +40,10 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers()
   vi.unstubAllGlobals()
-  for (const { db } of stores.values()) db.close()
-  stores.clear()
 })
 function send(path: string, init: RequestInit = {}) {
   return worker.fetch(
-    new Request(host + path, { ...init, headers: { 'CF-Connecting-IP': '192.0.2.1', ...init.headers } }),
+    new Request(host + path, { ...init, headers: { 'CF-Connecting-IP': '192.0.2.' + ip, ...init.headers } }),
     env,
   )
 }
@@ -85,7 +58,7 @@ const cookie = (r: Response) => r.headers.get('set-cookie')!.split(';')[0]!
 async function initiate() {
   const verifier = generateRandomCodeVerifier()
   const challenge = await calculatePKCECodeChallenge(verifier)
-  const { code, expires } = await (await post('/start', { challenge })).json()
+  const { code, expires } = await (await post('/start', { challenge })).json<{ code: string; expires: number }>()
   expect(code).toHaveLength(12)
   const res = await post('/authorize', { code }, host)
   expect(res.status).toBe(303)
@@ -116,8 +89,11 @@ async function ready() {
   const page = await send('/confirm', { headers: { Cookie: cookie(result) } })
   const confirmation = (await page.text()).match(/<strong>(.*?)<\/strong>/)?.[1]
   if (!confirmation) throw new Error()
-  for (const { db } of stores.values())
-    expect(JSON.stringify(db.prepare('SELECT * FROM pair').all())).not.toContain('synthetic-grant')
+  const rows = await runInDurableObject(await stubFor(code), (_, ctx) =>
+    ctx.storage.sql.exec('SELECT * FROM pair').toArray(),
+  )
+  expect(rows).toHaveLength(1)
+  expect(JSON.stringify(rows)).not.toContain('synthetic-grant')
   return { data: { confirmation, code, verifier }, expires }
 }
 it('exchanges only once, rotates and revokes through fixed Google endpoints', async () => {
@@ -129,13 +105,13 @@ it('exchanges only once, rotates and revokes through fixed Google endpoints', as
   const success = results.find((r) => r.ok)!
   expect(success.headers.get('cache-control')).toBe('no-store')
   expect(success.headers.get('access-control-allow-origin')).toBe(app)
-  const received = await success.json()
+  const received = await success.json<{ envelope: string }>()
   expect(received).toMatchObject({ access: token.access_token, scope: CALENDAR_SCOPE, expiresIn: 3600 })
   expect(JSON.stringify(received)).not.toContain(token.refresh_token)
   network.mockResolvedValueOnce(Response.json({ ...token, refresh_token: undefined }))
-  const kept = await (await post('/refresh', { envelope: received.envelope })).json()
+  const kept = await (await post('/refresh', { envelope: received.envelope })).json<{ envelope: string }>()
   network.mockResolvedValueOnce(Response.json({ ...token, refresh_token: 'rotated' }))
-  const next = await (await post('/refresh', { envelope: kept.envelope })).json()
+  const next = await (await post('/refresh', { envelope: kept.envelope })).json<{ envelope: string }>()
   network.mockResolvedValueOnce(new Response(''))
   expect(await (await post('/revoke', { envelope: next.envelope })).json()).toEqual({ revoked: true })
   expect(network).toHaveBeenCalledTimes(4)
@@ -183,17 +159,21 @@ it.each(['cancel', 'timeout', 'guesses'])('prevents exchange after %s', async (k
   expect(network).not.toHaveBeenCalled()
 })
 it('keeps live rows on early alarms, erases expired data and tolerates repeated alarms', async () => {
-  const { expires } = await ready()
-  for (const { pair, db } of stores.values()) {
-    await pair.alarm()
-    expect(db.prepare('SELECT * FROM pair').all()).toHaveLength(1)
-    vi.setSystemTime(expires)
-    await pair.alarm()
-    await pair.alarm()
-    expect(() => db.prepare('SELECT * FROM pair')).toThrow()
-  }
+  const { data, expires } = await ready()
+  const stub = await stubFor(data.code)
+  expect(await runDurableObjectAlarm(stub)).toBe(true)
+  expect(await runInDurableObject(stub, (_, ctx) => ctx.storage.getAlarm())).toBe(expires)
+  vi.setSystemTime(expires)
+  expect(await runDurableObjectAlarm(stub)).toBe(true)
+  expect(
+    await runInDurableObject(stub, (_, ctx) =>
+      ctx.storage.sql.exec("SELECT name FROM sqlite_master WHERE name='pair'").toArray(),
+    ),
+  ).toHaveLength(0)
+  expect(await runDurableObjectAlarm(stub)).toBe(false)
 })
 it('rejects unapproved origins, oversized and duplicate submissions, missing headers, URL data and throttled requests', async () => {
+  const prior = await listDurableObjectIds<undefined>(pairs)
   const challenge = 'a'.repeat(43)
   for (const response of [
     await post('/start', { challenge }, host),
@@ -215,7 +195,7 @@ it('rejects unapproved origins, oversized and duplicate submissions, missing hea
     RATE: { limit: async () => ({ success: false }) },
   })
   expect(denied.status).toBe(429)
-  expect(stores.size).toBe(0)
+  expect(await listDurableObjectIds<undefined>(pairs)).toHaveLength(prior.length)
 })
 it('binds refresh credentials to purpose, client, encryption key and service', async () => {
   const value = await seal(env, 'refresh', token.refresh_token)
