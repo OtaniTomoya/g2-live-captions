@@ -4,7 +4,7 @@ export { AudioTimeline, baseLanguage, normalizeText } from './timeline'
 
 import { type Deepgram, DeepgramClient } from '@deepgram/sdk'
 import { PcmQueue, SAMPLE_RATE, toLeBytes } from '../audio/input'
-import { credentialFor, originOf, type SttSettings } from '../config'
+import { credentialFor, hasMailKey, originOf, type SttSettings } from '../config'
 import type { Speaker } from '../db'
 import { isAllowedOrigin, SONIOX_ORIGIN } from '../providers'
 import { type BudgetState, exhausted, initialBudget, msUntilDeadline, onCycleEnd, onOpen, onResults } from './budget'
@@ -47,6 +47,7 @@ export interface SdkTarget {
 
 /** Key + SDK base URL for one STT record, or null when the key is not usable for this endpoint. */
 export function sdkTarget(record: SttSettings): SdkTarget | null {
+  if (hasMailKey(record.model)) return null
   const apiKey = credentialFor(record.endpoint)
   if (apiKey === null) return null
   const origin = originOf(record.endpoint.baseUrl)

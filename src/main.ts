@@ -166,7 +166,7 @@ async function waitForLens(root: HTMLElement, ready: Promise<void>) {
 /** Never restore old data or resume a destructive operation silently after WebView eviction. */
 async function retryDeletion(root: HTMLElement, kv: KeyValueStore, db: AppDB): Promise<void> {
   const prompt =
-    'すべてのデータの削除が途中で止まりました。削除を再試行すると会話や設定が消えます。元には戻せません。カレンダーを連携していた場合はGoogleアカウントで許可を取り消してください。'
+    'すべてのデータの削除が途中で止まりました。削除を再試行すると会話や設定が消えます。元には戻せません。カレンダーを連携していた場合はGoogleアカウントで許可を取り消してください。通知メールを予約していた場合は配信元を無効にし、再開前に専用キーを変更してください。'
   let message = prompt
   for (;;) {
     const pending = await withTimeout(db.deletion.get('all'))
@@ -259,7 +259,7 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
         (await confirmAction({
           header: '設定を初期化しますか？',
           message:
-            '先に場所の自動記録をオフにし、設定と保存したキー、カレンダーの連携情報を削除します。連携していた場合はGoogleアカウントで許可を取り消してください。会話と保存した場所は残ります。次の会話を始める前にプライベートモードの設定を確認してください。',
+            '先に場所の自動記録をオフにし、設定と保存したキー、カレンダーの連携情報を削除します。連携していた場合はGoogleアカウントで許可を取り消してください。通知メールを予約していた場合は配信元を無効にし、再開前に専用キーを変更してください。会話と保存した場所は残ります。次の会話を始める前にプライベートモードの設定を確認してください。',
           confirm: '初期化する',
           destructive: true,
         }).catch(() => false))

@@ -386,6 +386,17 @@ export class AppStore {
             settings.calendar = next
           }),
         ),
+      verifyMail: async (record: NonNullable<Settings['mail']>) => {
+        if (!active() || this.data.settings.mail !== record) return false
+        const saved = (await loadSettings(this.kv, { verifyOnly: true })).mail
+        return (
+          active() &&
+          this.data.settings.mail === record &&
+          saved?.origin === record.origin &&
+          saved.apiKey === record.apiKey &&
+          saved.generation === record.generation
+        )
+      },
       verifyCalendar: async (record: NonNullable<Settings['calendar']>) => {
         if (!active() || this.data.settings.calendar !== record) return false
         const saved = (await loadSettings(this.kv, { verifyOnly: true })).calendar

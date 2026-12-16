@@ -56,7 +56,7 @@ export interface TranslateApi {
 export interface Env {
   readonly agenda?: Agenda
   readonly stackTab?: Tab
-  readonly taskScreen: { generation: number; hidden: boolean; missed: number }
+  readonly taskScreen: { mailRemoval?: Promise<string>; generation: number; hidden: boolean; missed: number }
   readonly store: ReturnType<AppStore['forScreens']>
   deleteAll(): Promise<void>
   readonly controller: AppController

@@ -277,6 +277,10 @@ describe('設定 > AI provider records', () => {
     expect(disabled($('[data-testid="use-save"]'))).toBe(true)
     await ion($('[data-field="use-record"]'), 'ionChange', { value: 'llm-2' })
     expect($('[data-field="use-model"]').getAttribute('placeholder')).toContain('sub-model')
+    await ion($('[data-field="use-model"]'), 'ionInput', { value: 'g2rm_' + 'a'.repeat(43) })
+    expect(disabled($('[data-testid="use-save"]'))).toBe(true)
+    expect(disabled($('[data-testid="use-test"]'))).toBe(true)
+    expect(top().textContent).toContain('通知専用キー')
     await ion($('[data-field="use-model"]'), 'ionInput', { value: ' big-model ' })
     await ion($('[data-field="use-effort"]'), 'ionChange', { value: 'high' })
     let tested: LlmRecord | undefined

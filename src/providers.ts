@@ -123,9 +123,23 @@ function reserved(value: string, origins: Iterable<string>) {
   const name = host(value)
   return Array.from(origins).some((o) => host(o) === name)
 }
-export function calendarOrigin() {
-  const [value] = CALENDAR_WORKERS
-  if (CALENDAR_WORKERS.size !== 1 || !value || !URL.canParse(value)) return
+export const REMINDER_WORKERS: ReadonlySet<string> = new Set<string>()
+export const calendarOrigin = () => dedicated(CALENDAR_WORKERS, REMINDER_WORKERS)
+export function reminderOrigin() {
+  const target = dedicated(REMINDER_WORKERS, CALENDAR_WORKERS)
+  const here = globalThis.origin
+  if (
+    target &&
+    here?.startsWith('https://') &&
+    URL.canParse(here) &&
+    new URL(here).origin === here &&
+    !reserved(target, [here])
+  )
+    return target
+}
+function dedicated(workers: ReadonlySet<string>, other: ReadonlySet<string>) {
+  const [value] = workers
+  if (workers.size !== 1 || !value || !URL.canParse(value)) return
   const url = new URL(value)
   if (
     url.origin !== value ||
@@ -133,6 +147,7 @@ export function calendarOrigin() {
     url.hostname.endsWith('.') ||
     value.length > 255 ||
     reserved(value, [
+      ...other,
       ...CALENDAR_GOOGLE,
       ...LLM_ORIGINS,
       ...STT_ORIGINS,
@@ -150,7 +165,7 @@ export function calendarOrigin() {
 export function allowedSearx(origin: string): boolean {
   return (
     SEARXNG_ORIGINS.has(origin) &&
-    !reserved(origin, [...CALENDAR_GOOGLE, ...CALENDAR_WORKERS, 'https://accounts.google.com']) &&
+    !reserved(origin, [...CALENDAR_GOOGLE, ...CALENDAR_WORKERS, ...REMINDER_WORKERS, 'https://accounts.google.com']) &&
     /^https:\/\/[^/\\?#@\s]+$/.test(origin) &&
     URL.canParse(origin) &&
     new URL(origin).origin === origin &&
@@ -175,6 +190,7 @@ export const WHITELIST: readonly string[] = [
     ...SEARXNG_ORIGINS,
     ...CALENDAR_GOOGLE,
     ...CALENDAR_WORKERS,
+    ...REMINDER_WORKERS,
   ]),
 ].sort()
 
