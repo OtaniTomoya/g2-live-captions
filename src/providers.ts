@@ -79,8 +79,16 @@ export const LLM_PRESETS: readonly LlmPreset[] = [
   },
 ]
 
+export const SONIOX_ORIGIN = 'wss://stt-rt.soniox.com'
+export const SONIOX_URL = SONIOX_ORIGIN + '/transcribe-websocket'
+// https://docs.soniox.com/stt/concepts/supported-languages
+export const SONIOX_LANGUAGES =
+  'af sq ar az eu be bn bs bg ca zh hr cs da nl en et fi fr gl de el gu he hi hu is id it ja kn kk ko lv lt mk ms ml mr no fa pl pt pa ro ru sr sk sl es su sw sv tl ta te th tr uk ur uz vi cy'.split(
+    ' ',
+  )
 export const STT_PRESETS: readonly SttPreset[] = [
   { id: 'deepgram', name: 'Deepgram', baseUrl: 'wss://api.deepgram.com/v1' },
+  { id: 'soniox', name: 'Soniox', baseUrl: SONIOX_URL },
 ]
 
 /** Preset id for user-entered base URLs (still must be on a whitelisted origin). */

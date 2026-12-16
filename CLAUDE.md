@@ -60,7 +60,7 @@ module.
 - `src/lifecycle/hub.ts` idle tools, clock, sleep and task pages (§38), `src/ui/hub.tsx` settings, `test/hub.test.ts` layout and preference checks.
 - `src/lifecycle/reader.ts` saved session picker and paged local lens reader (§36).
 - `src/lifecycle/` session controller (start/pause/end, flush, checkpoints, recovery) and lens state.
-- `src/stt/` Deepgram streaming, budget, self-check. `src/stt/session.ts` controls STT replacement and shutdown for conversation and translation (`test/stt-session.test.ts`). `src/audio/` mic input.
+- `src/stt/` Deepgram and Soniox streaming, shared sample timeline in `timeline.ts`, budget, self-check. `src/stt/session.ts` controls STT replacement and shutdown for conversation and translation (`test/stt-session.test.ts`). `src/audio/` mic input.
 - `src/llm/` OpenAI-compatible client, check and token pricing (pricing.ts). `src/ui/prices.tsx` per-model rate settings. `src/cues/` cue engine, context, prompts, §41 web-answer.ts speech boundary and search decision, §42 named.ts automatic name checks and background lookup (test/named.test.ts).
 - `src/translate/` translation mode and live conversation translation (`live.ts`). `src/transcript/` transcript window store.
 - `src/glasses/` layout, text measurement (pretext), paging, screens, renderer/writer to the SDK.

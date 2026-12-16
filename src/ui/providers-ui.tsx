@@ -18,7 +18,7 @@ import {
   validateLlmRecord,
   validateSttRecord,
 } from '../config'
-import { CUSTOM_PRESET_ID, LLM_PRESETS, type ProviderKind, STT_PRESETS } from '../providers'
+import { CUSTOM_PRESET_ID, LLM_PRESETS, type ProviderKind, SONIOX_LANGUAGES, STT_PRESETS } from '../providers'
 import { evValue, Hint, invalid, Page, RecordChip } from './common'
 import { errorText, useController, useData, useEnv } from './env'
 import { MicSegment } from './home'
@@ -140,6 +140,8 @@ interface Draft {
   apiStyle: LlmRecord['apiStyle']
   structuredOutput: LlmRecord['structuredOutput']
   languageMode: SttRecord['languageMode']
+  spokenLanguages: string[]
+  restrictLanguages: boolean
   pinnedLanguage: string
 }
 
@@ -153,6 +155,8 @@ function toDraft(r: LlmRecord | SttRecord): Draft {
     apiStyle: 'apiStyle' in r ? r.apiStyle : 'chat',
     structuredOutput: 'structuredOutput' in r ? r.structuredOutput : 'json_object',
     languageMode: 'languageMode' in r ? r.languageMode : 'ja',
+    spokenLanguages: 'spokenLanguages' in r ? (r.spokenLanguages ?? []) : [],
+    restrictLanguages: 'restrictLanguages' in r ? !!r.restrictLanguages : false,
     pinnedLanguage: 'pinnedLanguage' in r ? r.pinnedLanguage : 'en',
   }
 }
@@ -173,6 +177,9 @@ export function applyDraft<T extends LlmRecord | SttRecord>(orig: T, d: Draft): 
     label: d.label,
     model: d.model.trim(),
     languageMode: d.languageMode,
+    ...(base.presetId === 'soniox'
+      ? { spokenLanguages: d.spokenLanguages, restrictLanguages: d.restrictLanguages }
+      : {}),
     pinnedLanguage: d.pinnedLanguage.trim(),
   }
 }
@@ -215,7 +222,11 @@ export function ProviderForm<T extends LlmRecord | SttRecord>({
   const [saving, setSaving] = useState(false)
   const next = applyDraft(record, d)
   const issues = recordIssues(kind, next)
-  const dirty = !existing || JSON.stringify(next) !== JSON.stringify(record)
+  const activate = compact && kind === 'stt'
+  const dirty =
+    (activate && env.store.get().settings.activeSttId !== record.id) ||
+    !existing ||
+    JSON.stringify(next) !== JSON.stringify(record)
   const hasSavedKey = credentialFor(record.endpoint) !== null
   const sameSavedOrigin = hasSavedKey && originOf(d.baseUrl) === record.endpoint.keyOrigin
   const keyWillDrop = hasSavedKey && !sameSavedOrigin && d.newKey.trim() === ''
@@ -224,10 +235,11 @@ export function ProviderForm<T extends LlmRecord | SttRecord>({
     setD((x) => {
       // A key typed before a URL edit belongs to the previous origin, even before the first save.
       if (k === 'baseUrl' && x.newKey) {
-        const origin = originOf(v)
-        if (!origin || origin !== originOf(x.baseUrl)) return { ...x, baseUrl: v, newKey: '', draftKeyCleared: true }
+        const origin = originOf(String(v))
+        if (!origin || origin !== originOf(x.baseUrl))
+          return { ...x, baseUrl: String(v), newKey: '', draftKeyCleared: true }
       }
-      if (k === 'newKey') return { ...x, newKey: v, draftKeyCleared: false }
+      if (k === 'newKey') return { ...x, newKey: String(v), draftKeyCleared: false }
       return { ...x, [k]: v }
     })
     touch(k === 'newKey' ? 'apiKey' : k)
@@ -239,6 +251,15 @@ export function ProviderForm<T extends LlmRecord | SttRecord>({
       field === 'apiKey' ? d.newKey : field === 'baseUrl' ? d.baseUrl : (d as unknown as Record<string, string>)[field]
     return touched[field] || (value ?? '') !== '' || (field === 'apiKey' && keyWillDrop) ? i.message : undefined
   }
+  const soniox = kind === 'stt' && record.presetId === 'soniox'
+  const languages =
+    soniox && typeof Intl.DisplayNames === 'function' ? new Intl.DisplayNames(['ja'], { type: 'language' }) : null
+  const choices = () =>
+    SONIOX_LANGUAGES.map((code) => (
+      <ion-select-option key={code} value={code}>
+        {languages?.of(code) ?? code}
+      </ion-select-option>
+    ))
   const custom = record.presetId === CUSTOM_PRESET_ID
 
   const save = async () => {
@@ -247,7 +268,8 @@ export function ProviderForm<T extends LlmRecord | SttRecord>({
       await env.store.update((s) => {
         let out = kind === 'llm' ? putRecord(s, 'llm', next as LlmRecord) : putRecord(s, 'stt', next as SttRecord)
         const active = kind === 'llm' ? out.activeLlmId : out.activeSttId
-        if (active === null || !recordsOf(kind, out).some((r) => r.id === active)) out = setActive(out, kind, next.id)
+        if (activate || (kind === 'llm' && (active === null || !recordsOf(kind, out).some((r) => r.id === active))))
+          out = setActive(out, kind, next.id)
         return out
       })
       setD((x) => ({ ...x, newKey: '', draftKeyCleared: false }))
@@ -305,6 +327,7 @@ export function ProviderForm<T extends LlmRecord | SttRecord>({
             autocorrect="off"
             spellcheck={false}
             placeholder={kind === 'llm' ? 'https://…/v1' : 'wss://…/v1'}
+            readonly={soniox}
             value={d.baseUrl}
             ref={invalid(err('baseUrl'))}
             errorText={err('baseUrl')}
@@ -320,7 +343,7 @@ export function ProviderForm<T extends LlmRecord | SttRecord>({
             autocapitalize="off"
             autocorrect="off"
             spellcheck={false}
-            placeholder={kind === 'llm' ? '例: 使いたいモデルのID' : 'nova-3'}
+            placeholder={kind === 'llm' ? '例: 使いたいモデルのID' : soniox ? 'stt-rt-v6' : 'nova-3'}
             value={d.model}
             maxlength={kind === 'llm' ? 200 : 100}
             ref={invalid(err('model'))}
@@ -406,11 +429,55 @@ export function ProviderForm<T extends LlmRecord | SttRecord>({
               }}
             >
               <ion-select-option value="ja">日本語</ion-select-option>
-              <ion-select-option value="pinned">ほかの言語に固定</ion-select-option>
+              <ion-select-option value="pinned">{soniox ? 'ほかの言語を優先' : 'ほかの言語に固定'}</ion-select-option>
               <ion-select-option value="multi">自動（多言語）</ion-select-option>
             </ion-select>
           </ion-item>
-          {d.languageMode === 'pinned' ? (
+          {soniox && d.languageMode === 'multi' ? (
+            <>
+              <ion-item>
+                <ion-select
+                  label="話す言語"
+                  placeholder="すべての言語"
+                  multiple={true}
+                  cancelText="キャンセル"
+                  okText="決定"
+                  data-field="spokenLanguages"
+                  value={d.spokenLanguages}
+                  onionChange={(e: Event) =>
+                    set('spokenLanguages', (e as CustomEvent<{ value: string[] }>).detail.value)
+                  }
+                >
+                  {choices()}
+                </ion-select>
+              </ion-item>
+              <ion-item>
+                <ion-toggle
+                  data-field="restrictLanguages"
+                  checked={d.restrictLanguages}
+                  onionChange={(e: Event) =>
+                    set('restrictLanguages', (e as CustomEvent<{ checked: boolean }>).detail.checked)
+                  }
+                >
+                  選んだ言語を強く優先
+                </ion-toggle>
+              </ion-item>
+              {err('spokenLanguages') && <Hint>{err('spokenLanguages')}</Hint>}
+            </>
+          ) : null}
+          {soniox && d.languageMode === 'pinned' ? (
+            <ion-item>
+              <ion-select
+                label="優先する言語"
+                data-field="pinnedLanguage"
+                interface="popover"
+                value={d.pinnedLanguage}
+                onionChange={(e: Event) => set('pinnedLanguage', evValue(e))}
+              >
+                {choices()}
+              </ion-select>
+            </ion-item>
+          ) : d.languageMode === 'pinned' ? (
             <ion-item>
               <ion-input
                 label="言語コード"
@@ -428,7 +495,15 @@ export function ProviderForm<T extends LlmRecord | SttRecord>({
           ) : null}
         </ion-list>
       )}
-      {kind === 'stt' && d.languageMode === 'multi' ? <Hint>1回の会話で2つの言語が混ざるときに使います。</Hint> : null}
+      {soniox ? (
+        <Hint>
+          Soniox
+          の米国接続先を使います。接続中は無音の間も料金がかかります。接続テストは無音を送り、音声認識の料金がかかる場合があります。言語を優先しても別の言語で認識されることがあります。翻訳モードでは日本語と英語を手がかりに自動判定します。
+        </Hint>
+      ) : null}
+      {kind === 'stt' && !soniox && d.languageMode === 'multi' ? (
+        <Hint>1回の会話で2つの言語が混ざるときに使います。</Hint>
+      ) : null}
       {kind === 'llm' ? <Hint>接続テストも1日のAI呼び出しに1回分として数えます。</Hint> : null}
       <div class="ion-padding" style={{ display: 'flex', gap: '10px' }}>
         <ion-button

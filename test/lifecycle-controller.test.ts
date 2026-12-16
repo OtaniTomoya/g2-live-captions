@@ -157,6 +157,23 @@ function delayNextPage(env: Env) {
 }
 
 describe('conversation visibility', () => {
+  it('uses a stable fragment just before the self-check deadline', async () => {
+    const env = setup({
+      settings: configured({ display: { ...configured().display, showSupport: false, showMinutes: false } }),
+    })
+    await settle()
+    const check = env.c.runSelfCheck()
+    await settle()
+    env.fb.loudFrame()
+    await advance(9400)
+    Object.assign(env.stt(), {
+      takeFinal: vi.fn().mockReturnValueOnce({ text: '声', speaker: 'self', startMs: 1, endMs: 2 }),
+    })
+    await advance(1000)
+    await finish(check)
+    expect(env.c.getState().selfCheck?.stages[3]?.state).toBe('ok')
+  })
+
   it('skips the cue probe and daily reservation with support off', async () => {
     const env = setup({
       settings: configured({
@@ -706,6 +723,18 @@ describe('pause / resume / background', () => {
     await settle()
     expect(shown()).toContain('集合時刻は')
     expect(env.live()?.transcript.map((line) => line.text)).toEqual(['金曜に集合。', '集合時刻は'])
+  })
+
+  it.each(['pause', 'end'])('saves locally confirmed Soniox fragments on %s', async (action) => {
+    const env = setup()
+    await startPhone(env)
+    const id = env.live()!.id
+    const stable = { text: '確定済みの本文', speaker: 'other', startMs: 1, endMs: 2 }
+    Object.assign(env.stt(), { takeFinal: vi.fn().mockReturnValueOnce(stable) })
+    env.stt().partial('確定済みの本文と暫定文')
+    if (action === 'pause') await done(env.c.pause())
+    await done(env.c.end())
+    expect((await env.db.segments.where('sessionId').equals(id).toArray()).map((x) => x.text)).toEqual([stable.text])
   })
 
   it('a failed End restores only confirmed speech, even when recording is resumed again', async () => {
@@ -6453,6 +6482,29 @@ describe('regular live translation §39', () => {
     env.stt().emit({ type: 'final', text, language, speaker, startMs, endMs: Date.now() })
   }
   const shown = (env: Env) => env.fb.texts.filter((t) => t.id === CONTAINER_ID.strip).at(-1)?.content
+  it.each(['retry', 'model change'])('translates held stable speech before a %s', async (action) => {
+    const env = conversation()
+    await startPhone(env)
+    const original = env.stt()
+    Object.assign(original, {
+      takeFinal: vi.fn().mockReturnValueOnce({
+        text: 'Good morning.',
+        speaker: 'other',
+        language: 'en',
+        startMs: Date.now(),
+        endMs: Date.now(),
+      }),
+    })
+    if (action === 'retry') await env.c.retryStt()
+    else {
+      const s = env.settings()
+      env.setSettings({ ...s, sttProviders: s.sttProviders.map((r) => ({ ...r, model: 'nova-3-general' })) })
+    }
+    await settle()
+    if (action === 'model change') expect(env.stt()).not.toBe(original)
+    expect(env.transport.calls.map((x) => x.use)).toEqual(['translate'])
+    expect(env.transport.calls[0]?.user).toBe('Translate:\nGood morning.')
+  })
   it('translates only finals; long press controls the lens independently of calls and storage', async () => {
     const env = conversation()
     await startPhone(env)

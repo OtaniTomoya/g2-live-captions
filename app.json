@@ -37,7 +37,8 @@
         "https://commons.wikimedia.org",
         "https://upload.wikimedia.org",
         "https://thumb.wikimedia.org",
-        "wss://api.deepgram.com"
+        "wss://api.deepgram.com",
+        "wss://stt-rt.soniox.com"
       ]
     }
   ],

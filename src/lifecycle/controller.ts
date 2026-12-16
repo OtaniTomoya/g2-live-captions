@@ -81,8 +81,8 @@ import {
   type StatusSource,
 } from '../status'
 import { STT_CHECK_MS, SttCheck, sttStatusLine } from '../stt/check'
-import { createDeepgramStt, testSttConnection } from '../stt/deepgram'
 import { SttSession } from '../stt/session'
+import { createStt, testSttConnection } from '../stt/soniox'
 import type { PcmFrame, SttEngine, SttEvent, SttStatus, SttText } from '../stt/types'
 import { type Segment, TranscriptStore, toSegmentRow } from '../transcript/store'
 import { START_ERROR as TRANSLATE_START_ERROR } from '../translate/controller'
@@ -210,10 +210,21 @@ export const MIC_FAILURE = {
   fixClose: 'もう一度お試しください',
 } as const
 
-const defaultSttFactory: SttFactory = (record, emit) => createDeepgramStt(record, emit)
+const defaultSttFactory: SttFactory = (record, emit) => createStt(record, emit)
 
 function sttKey(r: SttRecord | undefined): string {
-  return r ? JSON.stringify([r.id, r.endpoint, r.model, r.languageMode, r.pinnedLanguage]) : ''
+  return r
+    ? JSON.stringify([
+        r.id,
+        r.presetId,
+        r.endpoint,
+        r.model,
+        r.languageMode,
+        r.pinnedLanguage,
+        r.spokenLanguages,
+        r.restrictLanguages,
+      ])
+    : ''
 }
 
 function startUse(mode: Mode, ai: ConversationAI) {
@@ -1400,6 +1411,7 @@ export class LifecycleController implements AppController {
 
   private async finalizeRun(run: Run, reason: string): Promise<EndResult> {
     this.cancelLiveDraft()
+    this.saveStableSpeech(run)
     run.followup = undefined
     this.web.configure(undefined, this.now())
     run.translation.configure(false)
@@ -1532,7 +1544,15 @@ export class LifecycleController implements AppController {
     this.changed()
   }
 
+  private saveStableSpeech(run: Run) {
+    const f = this.speech.current?.takeFinal?.()
+    if (!f) return
+    run.transcript.addFinal(f.text, f.speaker, f.startMs, f.endMs, this.now())
+    this.lens.final(f.text, f.speaker, f.startMs, f.endMs, f.language)
+  }
+
   private stopResources(run = this.run): Promise<void> {
+    if (run) this.saveStableSpeech(run)
     this.web.reset(this.now())
     const closing = this.speech.stop(this.audio)
     // A failed End can bring back the run after it left this.run.
@@ -1550,6 +1570,7 @@ export class LifecycleController implements AppController {
     this.web.reset(this.now())
     this.sttRecordKey = sttKey(record)
     this.sttKind = 'idle'
+    this.speech.flushStable()
     const replacing = this.speech.current !== null
     const opening = this.speech.start((emit) => this.sttFactory(record, emit))
     if (replacing && this.run) {
@@ -1565,6 +1586,7 @@ export class LifecycleController implements AppController {
     if (run?.phase !== 'live' || this.sttBlocked) return
     if (this.speech.current) {
       this.web.reset(this.now())
+      this.speech.flushStable()
       await this.speech.current.restart()
     } else {
       const r = activeStt(this.d.getSettings())
@@ -2743,6 +2765,8 @@ export class LifecycleController implements AppController {
           }
         }
         if (micOk) {
+          const stable = stt.takeFinal?.()
+          if (stable) sttCheck.feed({ ...stable, type: 'final' })
           const r = sttCheck.result(now)
           if (r?.ok) {
             set('stt', { state: 'ok', message: SELF_CHECK_TEXT.sttOk(r.text) })

@@ -25,16 +25,17 @@ import { testLlmConnection } from '../llm/check'
 import { createLlmTransport, LlmError, type LlmTransport } from '../llm/client'
 import { pickStatus, report, type Severity, STATUS_TEXT, type StatusBoard } from '../status'
 import { sttStatusLine } from '../stt/check'
-import { createDeepgramStt, type SttTuning, testSttConnection } from '../stt/deepgram'
+import type { SttTuning } from '../stt/deepgram'
 import { SttSession } from '../stt/session'
+import { createStt, testSttConnection } from '../stt/soniox'
 import type { SttEngine, SttEvent, SttStatus } from '../stt/types'
 import type { AppController, ControllerState, StartOptions, TestResult, UiCueState } from '../ui/controller'
-import { type Pair, sameTarget, TranslationEngine } from './engine'
+import { PAIR_NOTE, type Pair, sameTarget, TranslationEngine } from './engine'
 import { composeTranslateFrame } from './lens'
 import { type Unit, UnitBuilder } from './units'
 
 /**
- * Translation-mode controller (SPEC §16): wires mic → Deepgram (multi) → units → LLM → lens and
+ * Translation-mode controller (SPEC §16): wires mic → multilingual STT → units → LLM → lens and
  * phone. Implements AppController so the reused settings screens (provider tests, about) work;
  * the session/cue methods are unavailable in this build.
  */
@@ -102,15 +103,17 @@ export const START_ERROR = {
   notInBuild: 'この版では翻訳だけが使えます',
 } as const
 
-const defaultSttFactory: SttFactory = (record, emit, tuning) => createDeepgramStt(record, emit, undefined, tuning)
+const defaultSttFactory: SttFactory = (record, emit, tuning) => createStt(record, emit, tuning)
 
 /** STT record used by translation: forced language=multi (SPEC §16.1). */
 export function translationSttRecord(r: SttRecord): SttRecord {
-  return { ...r, languageMode: 'multi' }
+  return r.presetId === 'soniox'
+    ? { ...r, languageMode: 'multi', spokenLanguages: [...TRANSLATE_HINTS], restrictLanguages: false }
+    : { ...r, languageMode: 'multi' }
 }
 
 function sttKey(r: SttRecord | undefined): string {
-  return r ? JSON.stringify([r.id, r.endpoint, r.model]) : ''
+  return r ? JSON.stringify([r.id, r.presetId, r.endpoint, r.model]) : ''
 }
 
 export class TranslateController implements AppController {
@@ -141,6 +144,7 @@ export class TranslateController implements AppController {
   private readonly transport: LlmTransport
   private readonly engine: TranslationEngine
   private target: LlmRecord | undefined
+  private targetEpoch = 0
   private readonly renderer: GlassesRenderer | null
   private readonly audio: AudioInput | null
   private readonly unsubs: (() => void)[] = []
@@ -182,7 +186,7 @@ export class TranslateController implements AppController {
       this.audio = new AudioInput(
         micBridge,
         {
-          onFrame: (f) => this.speech.current?.push(f),
+          onFrame: (f) => this.speech.current?.push({ ...f, translationEpoch: this.targetEpoch }),
           onState: (s) => this.onMicState(s),
         },
         this.now,
@@ -426,6 +430,7 @@ export class TranslateController implements AppController {
   /** LONG_PRESS / phone: fresh STT connection (also leaves sttGaveUp). */
   async retryStt(): Promise<void> {
     if (!this.running || this.busy) return
+    this.speech.flushStable()
     if (this.speech.current) await this.speech.current.restart()
     else {
       const r = activeStt(this.d.getSettings())
@@ -478,6 +483,7 @@ export class TranslateController implements AppController {
   }
 
   private startStt(record: SttRecord): Promise<SttEngine | undefined> {
+    this.speech.flushStable()
     this.sttRecordKey = sttKey(record)
     this.sttKind = 'idle'
     const replacing = this.speech.current !== null
@@ -504,12 +510,17 @@ export class TranslateController implements AppController {
       case 'final': {
         this.partial = ''
         const at = this.now()
-        const skipped = this.engine.skipReason(e.startMs, at)
+        const uncertain = e.translationEpoch !== undefined && e.translationEpoch !== this.targetEpoch
+        const skipped = uncertain || this.engine.skipReason(e.startMs, at)
         this.acceptEndAfter = skipped ? Infinity : e.startMs
         const units = skipped
           ? this.units.isolatedFinal(e.text, e.language, at, e.startMs)
           : this.units.final(e.text, e.language, at, e.startMs)
-        for (const unit of units) this.engine.enqueue(unit, at)
+        for (const unit of units) {
+          if (uncertain)
+            this.engine.omit(unit, (e.translationEpoch ?? -1) < 0 ? PAIR_NOTE.uncertain : PAIR_NOTE.changed)
+          else this.engine.enqueue(unit, at)
+        }
         this.armIdle()
         this.changed()
         return
@@ -582,7 +593,10 @@ export class TranslateController implements AppController {
     const target = llmForUse(s, 'translate')
     const changed = !sameTarget(this.target, target)
     this.target = target
-    if (changed) this.engine.targetChanged()
+    if (changed) {
+      this.targetEpoch++
+      this.engine.targetChanged()
+    }
     await Promise.all([
       // Mic chosen on any screen (e.g. 設定 → 音声認識) moves the running capture (SPEC §16.1).
       micChanged && s.mic !== this.mic ? this.setMic(s.mic) : undefined,

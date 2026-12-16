@@ -11,6 +11,7 @@ export const STT_REASON = {
   badEndpoint: '接続先の設定を確認してください',
   gaveUp: '音声認識に接続できません',
   failed: '音声認識を開始できません',
+  quota: '音声認識の利用上限です',
 } as const
 export type SttReason = (typeof STT_REASON)[keyof typeof STT_REASON]
 
@@ -41,7 +42,7 @@ export interface SttText {
   /** ms epoch of the first / last audio the text covers (capture time). */
   readonly startMs: number
   readonly endMs: number
-  /** Base language code ('ja', 'en', …) when the STT reports it (Deepgram language=multi). */
+  /** Base language code ('ja', 'en', …) when the STT reports it in multilingual mode. */
   readonly language?: string
 }
 
@@ -73,6 +74,7 @@ export interface PcmFrame {
  * to a bounded queue (oldest dropped). restart() is the only way out of gaveUp.
  */
 export interface SttEngine {
+  takeFinal?(): SttText | undefined
   start(): Promise<void>
   push(frame: PcmFrame): void
   /** Fresh connection with a reset recovery budget (§9 retry entry points). */
