@@ -5713,6 +5713,49 @@ describe('idle tools', () => {
     expect(a.fb.texts).toHaveLength(n)
     expect(main(a)).toBe('タップで表示')
   })
+  it.each(['modes', 'text'] as const)('blocks taps during a pending OS shutdown in %s', async (style) => {
+    const a = make({ style, tools: ['captions'] })
+    await advance(100)
+    let release!: () => void
+    const shutdown = vi.spyOn(a.fb.bridge, 'shutDownPageContainer').mockImplementationOnce(
+      () =>
+        new Promise((r) => {
+          release = () => r(true)
+        }),
+    )
+    a.fb.gesture(back)
+    await advance(100)
+    expect(shutdown).toHaveBeenCalledOnce()
+    a.fb.gesture(tap)
+    await advance(100)
+    release()
+    await advance(100)
+    expect(a.fb.audio).toHaveLength(0)
+    expect(a.live()).toBeNull()
+  })
+  it('allows mode picker exit if redrawing after confirmation repeatedly fails', async () => {
+    const a = make({ style: 'modes' })
+    await advance(100)
+    a.fb.gesture(back)
+    await advance(100)
+    expect(main(a)).toBe('タップで表示')
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+    try {
+      vi.spyOn(a.fb.bridge, 'textContainerUpgrade').mockResolvedValue(false)
+      a.fb.gesture(tap)
+      await advance(100)
+      expect(a.c.getState().displayFailed).toBe(true)
+      clock.mockReturnValue(800)
+      a.fb.gesture(tap)
+      await advance(100)
+      expect(a.live()).toBeNull()
+      a.fb.gesture(back)
+      await advance(100)
+      expect(a.fb.shutdowns()).toBe(2)
+    } finally {
+      clock.mockRestore()
+    }
+  })
   it('wakes tools safely after an accepted exit prompt without a foreground callback', async () => {
     const a = make({ tools: ['captions', 'tasks'] })
     await advance(100)

@@ -505,9 +505,23 @@ describe('full build: exclusive use (T2)', () => {
       expect(env.trStts).toHaveLength(exit ? 1 : 2)
       expect(control.mock.calls.map(([open]) => open)).toEqual(exit ? [false] : [false, true])
       if (exit) {
-        env.fb.gesture(OsEventTypeList.CLICK_EVENT)
-        await settle()
-        expect(env.running()).toBe(true)
+        const current = () => env.fb.texts.filter((t) => t.id === CONTAINER_ID.main).at(-1)?.content
+        expect(current()).toContain('タップで表示')
+        const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+        try {
+          env.fb.gesture(OsEventTypeList.CLICK_EVENT)
+          await settle()
+          expect(env.running()).toBe(false)
+          expect(env.trStts).toHaveLength(1)
+          expect(current()).toContain('外国語→日本語')
+          clock.mockReturnValue(800)
+          env.fb.gesture(OsEventTypeList.CLICK_EVENT)
+          await settle()
+          expect(env.running()).toBe(true)
+          expect(env.trStts).toHaveLength(2)
+        } finally {
+          clock.mockRestore()
+        }
       }
     },
   )

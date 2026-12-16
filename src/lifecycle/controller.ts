@@ -347,11 +347,12 @@ export class LifecycleController implements AppController {
   private hubSuspended = false
   private hubBackground = false
   private exitPrompt = false
+  private requestingExit = false
   private suspension = 0
   private away = false
   private reader: LensReader | null = null
   private pendingSelections = 0
-  private ignoreTapUntil = 0
+  private tapGuard: { until: number; source: 'reader' | 'wake' } | null = null
   private readonly lens: LensDriver
   private readonly unsubs: (() => void)[] = []
 
@@ -498,7 +499,7 @@ export class LifecycleController implements AppController {
     if (!this.reader) return
     this.reader.dispose()
     this.reader = null
-    this.ignoreTapUntil = performance.now() + 700
+    this.tapGuard = { until: performance.now() + 700, source: 'reader' }
     if (!this.disposed) {
       this.lens.render()
       this.changed()
@@ -2079,21 +2080,24 @@ export class LifecycleController implements AppController {
     }
     if (screen.kind === 'start') {
       const tools = this.d.getSettings().hub.style !== 'modes'
-      if (tools && this.hubSuspended && !this.exitPrompt) return
+      if (this.requestingExit || (this.hubSuspended && !this.exitPrompt)) return
       // Dismissing an OS prompt may return control without a foreground event.
       if (this.exitPrompt || (tools && this.hubBackground)) {
-        this.ignoreTapUntil = performance.now() + 700
+        this.tapGuard = { until: performance.now() + 700, source: 'wake' }
         this.resumeProcessing(true)
         return
       }
       const failedBack =
-        this.hub.active && !list && input.gesture.kind === 'doubleClick' && this.renderer.hasFailedWrites
-      if (this.ignoreTapUntil) {
-        if (performance.now() < this.ignoreTapUntil || (!failedBack && !this.renderer.promptReady('start'))) {
+        (this.hub.active || this.tapGuard?.source === 'wake') &&
+        !list &&
+        input.gesture.kind === 'doubleClick' &&
+        this.renderer.hasFailedWrites
+      if (this.tapGuard) {
+        if (performance.now() < this.tapGuard.until || (!failedBack && !this.renderer.promptReady('start'))) {
           this.lens.render()
           return
         }
-        this.ignoreTapUntil = 0
+        this.tapGuard = null
       }
       if (this.hub.active) {
         if (list) return
@@ -2103,7 +2107,7 @@ export class LifecycleController implements AppController {
         }
         const action = this.hub.input(input.gesture)
         if (action === 'woke') {
-          this.ignoreTapUntil = performance.now() + 700
+          this.tapGuard = { until: performance.now() + 700, source: 'wake' }
           return
         }
         if (action === 'handled') return
@@ -2180,6 +2184,7 @@ export class LifecycleController implements AppController {
           return
         }
         case 'exitApp': {
+          this.requestingExit = true
           this.generatingRecap?.abort()
           this.drafting?.abort()
           this.cancelOnExit()
@@ -2195,6 +2200,8 @@ export class LifecycleController implements AppController {
           } catch (err) {
             if (!this.disposed && suspension === this.suspension) this.resumeProcessing()
             throw err
+          } finally {
+            this.requestingExit = false
           }
           return
         }
