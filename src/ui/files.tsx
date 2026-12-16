@@ -172,7 +172,7 @@ function Library({
       {control}
       <Hint>
         UTF-8のテキスト（.txt）、Markdown（.md、.markdown）、CSVを1件1
-        MiBまで取り込めます。本文は文字のまま端末に保存します。AIには送りません。プライベートモードや会話の保存期間とは別に残り、全データ削除で消えます。
+        MiBまで取り込めます。本文は文字のまま端末に保存します。モードで利用を許可すると、会話中に資料名と抜粋をAIに送ります。プライベートモードや会話の保存期間とは別に残り、全データ削除で消えます。
       </Hint>
       <ion-list inset={true}>
         <ion-item button={true} disabled={reading} onClick={() => picker.current?.click()}>
@@ -359,7 +359,7 @@ export function ModeFilesPage({ modeId }: { modeId: string }) {
         <>
           <Hint>
             選択中 {value.selected.size} / {referenceLimit}
-            件。変更はすぐに保存されます。外しても資料は残ります。現在は端末内での整理のみで、AIには送りません。
+            件。変更はすぐに保存されます。外しても資料は残ります。「AIで参考資料を使う」を許可したモードでは、会話中に資料名と関連する抜粋をAIに送ります。
           </Hint>
           {value.selected.size >= referenceLimit && <Hint>別の資料を追加するには、選択中の資料を外してください。</Hint>}
           {!value.items.length ? (

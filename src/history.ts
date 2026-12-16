@@ -2,7 +2,7 @@ import Dexie, { type EntityTable } from 'dexie'
 import { RECAP_MARK } from './cues/prompts'
 import type { AppDB, CueRow, MinuteRow, SegmentRow, SessionRow } from './db'
 import { participantLabel } from './db'
-import { type HistoryTerms, historyMatcher, normalizeHistory as normalize } from './history-terms'
+import { type HistoryTerms, historyMatcher, matcher } from './history-terms'
 import { reconcile } from './retention'
 import { statusText, type TaskRow } from './tasks'
 
@@ -30,76 +30,6 @@ export interface Passage {
 }
 
 const summaryParts = (s: SessionRow) => s.state.summary.split(`\n${RECAP_MARK}\n`)
-
-const skip = new Set(
-  'の は を で に て た が と いつ です ます か だっ 何 どこ 誰 について 教え ください さん こと した する'.split(' '),
-)
-function matcher(query: string) {
-  const q = query.normalize('NFKC').toLowerCase().trim()
-  const phrase = normalize(q).replace(/[?。!]+$/u, '')
-  const identifiers = new Set((q.match(/[a-z0-9]+/gu) ?? []).filter((id) => /[a-z]/u.test(id) && /[0-9]/u.test(id)))
-  const terms = new Set<string>()
-  if (typeof Intl.Segmenter === 'function') {
-    let compound = ''
-    for (const part of new Intl.Segmenter('ja', { granularity: 'word' }).segment(q)) {
-      if (part.isWordLike && !skip.has(part.segment)) {
-        compound += part.segment
-        if (part.segment.length > 1) terms.add(part.segment)
-      } else {
-        if (compound) terms.add(compound)
-        compound = ''
-      }
-    }
-    if (compound) terms.add(compound)
-  }
-  const words = [...terms]
-  function includes(text: string, term: string) {
-    if (!term) return false
-    let index = text.indexOf(term)
-    while (index >= 0) {
-      const before = text[index - 1] ?? ''
-      const after = text[index + term.length] ?? ''
-      if (
-        !(/[a-z0-9]/u.test(before) && /^[a-z0-9]/u.test(term)) &&
-        !(/[a-z0-9]/u.test(after) && /[a-z0-9]$/u.test(term))
-      )
-        return true
-      index = text.indexOf(term, index + 1)
-    }
-    return false
-  }
-  function rank(text: string) {
-    if (includes(text, phrase)) return 1
-    if (!words.length) return 0
-    const matches = words.filter((w) => includes(text, w)).length
-    return (matches / words.length) * 0.95
-  }
-  return (value: string, speech = false) => {
-    const text = normalize(value)
-    const direct = rank(text)
-    if (!speech || !identifiers.size || direct > 0) return direct
-    // Preserve word boundaries. Only bridge two entire runs named by this query.
-    const raw = value.normalize('NFKC').toLowerCase()
-    let previous: RegExpExecArray | undefined
-    let joined = ''
-    let cursor = 0
-    for (const run of raw.matchAll(/[a-z0-9]+/gu)) {
-      if (previous && previous[0].length + run[0].length >= 3 && identifiers.has(previous[0] + run[0])) {
-        const end = previous.index + previous[0].length
-        if (/^(?:[ \t]+|[.,。、!?]?[ \t]*\n[ \t]*)$/u.test(raw.slice(end, run.index))) {
-          joined += raw.slice(cursor, end)
-          cursor = run.index
-          previous = undefined
-          continue
-        }
-      }
-      previous = run
-    }
-    if (!cursor) return direct
-    joined += raw.slice(cursor)
-    return rank(normalize(joined))
-  }
-}
 
 const batch = 128
 type Entry = SegmentRow | MinuteRow | CueRow

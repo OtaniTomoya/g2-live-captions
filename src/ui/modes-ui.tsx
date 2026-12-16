@@ -244,6 +244,7 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
           name,
           builtin: false,
           namedLookup: false,
+          useReferences: false,
           order,
           quickActions: m.quickActions.map((q) => ({ ...q, id: newId('qa') })),
         }}
@@ -277,11 +278,25 @@ export function ModeEditorPage({ modeId, draft }: { modeId?: string; draft?: Mod
         <ion-list inset={true}>
           <ion-item
             button={true}
+            disabled={busy}
             data-testid="mode-files"
             onClick={() => env.nav.push(<ModeFilesPage modeId={stored.id} />)}
           >
             参考資料
           </ion-item>
+          <ion-item>
+            <ion-toggle
+              disabled={busy}
+              checked={!!m.useReferences}
+              data-field="useReferences"
+              onionChange={(e: Event) => set('useReferences', evChecked(e))}
+            >
+              AIで参考資料を使う
+            </ion-toggle>
+          </ion-item>
+          <Hint>
+            オンにしてモードを保存すると、次の会話から、選んだ資料名と関連する抜粋をヒントと標準の「回答」のAIに送ります。保存しない会話も対象です。資料の追加・解除はすぐに反映されます。
+          </Hint>
         </ion-list>
       ) : (
         <Hint>参考資料はモードを保存してから選べます。複製元の資料は引き継ぎません。</Hint>

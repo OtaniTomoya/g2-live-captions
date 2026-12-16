@@ -52,6 +52,7 @@ export const ModeSchema = z
     /** One-line purpose; goes into the cue system prompt. */
     purpose: z.string().trim().max(300),
     cueTypes: cueTypesSchema.extend({ named: z.boolean().optional() }),
+    useReferences: z.boolean().optional().catch(false),
     namedLookup: z.boolean().optional().catch(false),
     silencePrompt: z.boolean(),
     /** 0 = off. */

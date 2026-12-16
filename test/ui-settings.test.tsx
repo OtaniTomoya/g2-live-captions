@@ -742,7 +742,7 @@ describe('設定 > モード', () => {
     const buttons = ['delete-mode', 'duplicate-mode', 'save-mode'].map((id) => $(`[data-testid="${id}"]`))
     const fields = [
       ...top().querySelectorAll<HTMLElement>(
-        'ion-input,ion-textarea,ion-toggle,ion-select,[data-testid^="qa-remove-"],[data-testid="qa-add"]',
+        'ion-input,ion-textarea,ion-toggle,ion-select,[data-testid="mode-files"],[data-testid^="qa-remove-"],[data-testid="qa-add"]',
       ),
     ]
     expect(fields.length).toBeGreaterThan(10)
@@ -883,6 +883,18 @@ describe('設定 > モード', () => {
     expect(h.store.get().modes.find((m) => m.id === 'conversation')?.noSave).toBe(true)
   })
 
+  it('requires saved reference permission and does not copy it', async () => {
+    const h = await openModes()
+    await click($('[data-mode="conversation"]'))
+    const toggle = $('[data-field="useReferences"]')
+    expect(toggle.hasAttribute('checked')).toBe(false)
+    await ion(toggle, 'ionChange', { checked: true })
+    await click($('[data-testid="save-mode"]'))
+    expect((await h.db.modes.get('conversation'))?.useReferences).toBe(true)
+    await click($('[data-testid="duplicate-mode"]'))
+    await click($('[data-testid="save-mode"]'))
+    expect(h.store.get().modes.find((m) => !m.builtin)?.useReferences).toBe(false)
+  })
   it('requires explicit name search opt-in and clears it when duplicating', async () => {
     const h = await openModes()
     await click($('[data-mode="conversation"]'))
