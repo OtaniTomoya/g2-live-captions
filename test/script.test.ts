@@ -80,13 +80,14 @@ it('§105 paginates a full script in the worker, suppressing links with readable
   vi.stubGlobal('self', { postMessage })
   try {
     await import('../src/script-worker')
-    const data = '冒頭 https://example.invalid/p 次へ example.invalid/test ' + '字'.repeat(59940)
+    const data =
+      '冒頭 Node.js/Deno https://example.invalid/資料?ref=internal 次へ example.invalid/test/資料 ' + '字'.repeat(59900)
     self.onmessage!(new MessageEvent('message', { data }))
     const pages = postMessage.mock.calls[0]![0] as string[]
     const { fits } = await import('../src/glasses/text')
     const { PAGE_LINES, pagedLayout, roleInnerWidth } = await import('../src/glasses/layout')
     const width = roleInnerWidth(pagedLayout('reader'), 'main')
-    expect(pages.join('').replace(/\s/g, '')).toBe('冒頭次へ' + '字'.repeat(59940))
+    expect(pages.join('').replace(/\s/g, '')).toBe('冒頭Node.js/Deno次へ' + '字'.repeat(59900))
     expect(
       pages.every(
         (p) => p.length <= 900 && p.split('\n').length <= PAGE_LINES && p.split('\n').every((l) => fits(l, width)),

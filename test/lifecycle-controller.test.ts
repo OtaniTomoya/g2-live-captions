@@ -11255,9 +11255,14 @@ it.each(['stale', 'replace', 'delete', 'credential', 'timeout', 'db'] as const)(
       finish([body])
       await tick()
       expect(fb.lensText()).not.toContain(body)
-      if (kind === 'timeout' || kind === 'db' || kind === 'credential')
+      if (kind === 'timeout' || kind === 'db' || kind === 'credential') {
         expect(fb.lensText()).toContain('台本を表示できません')
-      else expect(c.getState().reading).toBe(false)
+        if (kind === 'db') await advance(4000)
+        else if (kind === 'credential') await db.script.delete('latest')
+        else await db.script.put({ id: 'latest', revision: 'r2', body: '代わりの台本' })
+        await tick()
+        expect(c.getState().reading).toBe(false)
+      } else expect(c.getState().reading).toBe(false)
     } finally {
       job.mockRestore()
     }

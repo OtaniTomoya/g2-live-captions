@@ -13,6 +13,7 @@ export class ScriptReader {
   readonly sessionId = undefined
   private sub?: { unsubscribe(): void }
   private timeout?: ReturnType<typeof setTimeout>
+  private disposed = false
   private job = new AbortController()
   private pages: string[] = []
   private body = ''
@@ -30,9 +31,10 @@ export class ScriptReader {
     this.draw()
     this.sub = liveQuery(() => scriptSnapshot(this.db).catch(() => null)).subscribe({
       next: (s) => {
-        if (this.job.signal.aborted) return
+        if (this.disposed) return
         if (!s) return this.fail()
         if (s.revision !== revision || !s.body) return this.exit()
+        if (this.job.signal.aborted) return
         if (this.body === s.body) return
         if (this.body) return this.exit()
         this.body = s.body
@@ -73,11 +75,16 @@ export class ScriptReader {
   }
   private fail() {
     if (this.job.signal.aborted) return
-    this.dispose()
+    clearTimeout(this.timeout)
+    this.job.abort()
+    this.body = ''
+    this.pages = []
+    this.timeout = setTimeout(this.exit, 3000)
     this.message = S.error
     this.draw()
   }
   dispose() {
+    this.disposed = true
     clearTimeout(this.timeout)
     this.job.abort()
     this.sub?.unsubscribe()
