@@ -8,7 +8,11 @@ class Conflict extends Error {}
 const key = (s: string) => s.normalize('NFKC').toLowerCase().replace(/’/gu, "'").replace(/\s+/gu, ' ').trim()
 export function correctionQuestion(question: string) {
   const q = key(question).replace(/[?。!]+$/u, '')
-  return /^(?:who|what) is (.+)$/u.exec(q)?.[1]?.trim() ?? ''
+  return (
+    /^(?:who|what|when|where) is (.+)$/u.exec(q)?.[1] ??
+    /^(.+)は(?:誰|だれ|いつ|どこ|何|なに|何時|いくら)?(?:ですか|でしたか)?$/u.exec(q)?.[1] ??
+    q
+  ).trim()
 }
 export const matchesCorrection = (note: Note, subject: string) =>
   !!subject && note.correction === true && note.kind === 'note' && key(note.title) === subject
@@ -21,7 +25,12 @@ function fact(settings: Settings, input: string) {
     documentCredential(body, settings)
   )
     throw Error()
-  const parts = body.split(/[:：]/u)
+  const breaks = Array.from(body.matchAll(/[:：]/gu), (m) => m.index).filter(
+    (i) => !(/\p{N}$/u.test(body.slice(0, i)) && /^\p{N}/u.test(body.slice(i + 1))),
+  )
+  if (breaks.length > 1) throw Error()
+  const pos = breaks[0]
+  const parts = pos === undefined ? [body] : [body.slice(0, pos), body.slice(pos + 1)]
   const pair = parts.length === 1 ? body.split(/\s+is\s+/iu) : parts
   const [title, value, ...extra] = pair.length === 1 ? body.split('は') : pair
   if (

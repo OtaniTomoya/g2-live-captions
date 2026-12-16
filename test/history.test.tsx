@@ -1334,3 +1334,14 @@ it('§88 confirms corrections independently of sending and permits cancelling', 
   expect(await db.notes.toArray()).toMatchObject([{ title: 'サラの妹', body: 'サラの妹はエイミー' }])
   expect(ask).not.toHaveBeenCalled()
 })
+
+it('§88 removes confirmation on pagehide without saving', async () => {
+  const { db } = await enter('ask')
+  await click($('[data-testid=chat-open]'))
+  await input($('[data-testid=chat-input]'), 'サラの妹はエイミー')
+  await click($('[data-testid=fact-review]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('保存する内容'))
+  window.dispatchEvent(new Event('pagehide'))
+  await vi.waitFor(() => expect(top().textContent).not.toContain('保存する内容'))
+  expect(await db.notes.count()).toBe(0)
+})

@@ -172,7 +172,7 @@ export async function liveMemory(
     if (!batch.length) break
     for (const row of batch) {
       cursor = row.id
-      const rank = matchesCorrection(row, subject) ? 1 : score(row.body)
+      const rank = row.correction ? Number(matchesCorrection(row, subject)) : score(row.body)
       if (rank)
         add({
           rank: rank + 1,

@@ -62,3 +62,26 @@ it('blocks private, hidden, ambiguous and cancelled inputs', async () => {
   expect(await saveCorrection(db, settings, plan, () => false)).toBe('expired')
   expect(await db.notes.count()).toBe(0)
 })
+
+it('matches only the requested relationship, including kana boundaries', async () => {
+  for (const body of [
+    'サラの兄は太郎',
+    'サラの妹の住所は東京',
+    'みさきの妹は別人',
+    'さやあやの妹は別人',
+    'サラの妹はエイミー',
+  ])
+    await save(await preview(body))
+  expect((await read('サラの妹は誰？'))?.hits.map((h) => h.text)).toEqual(['サラの妹はエイミー'])
+  expect(await read('さきの妹は？')).toBeUndefined()
+  expect(await read('あやの妹は誰？')).toBeUndefined()
+})
+it('keeps time values intact when updating with an explicit separator', async () => {
+  const first = await preview('開始時刻は10:30')
+  expect(first.title).toBe('開始時刻')
+  await save(first)
+  const changed = await preview('開始時刻：11:00')
+  expect(changed.before?.body).toBe('開始時刻は10:30')
+  await save(changed)
+  expect(await db.notes.count()).toBe(1)
+})
