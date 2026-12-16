@@ -10014,3 +10014,22 @@ it('§71 binds live capture to the advertised session and mic', async () => {
   await settle()
   expect(lastAudio(e)?.open).toBe(true)
 })
+
+it.each(['cancel', 'background', 'settings'])('§71 invalidates preview during pending close on %s', async (why) => {
+  const e = setup()
+  await settle()
+  const job = e.c.dictatePhone()!
+  await settle()
+  e.stt().final('破棄する結果', 'self')
+  const closing = blockClose(e)
+  job.finish()
+  await settle()
+  if (why === 'cancel') job.cancel()
+  if (why === 'background') e.fb.sys(OsEventTypeList.FOREGROUND_EXIT_EVENT)
+  if (why === 'settings') e.setSettings({ ...e.settings() })
+  await settle()
+  closing.release()
+  await settle()
+  expect(await job.result).toHaveProperty('error')
+  expect(e.c.translationRefusal()).toBeNull()
+})

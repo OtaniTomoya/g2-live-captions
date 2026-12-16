@@ -950,6 +950,7 @@ it.each(['general', 'attached'])(
     await settle()
     expect((editor() as HTMLTextAreaElement).value).toBe('手入力の下書き')
     expect(top().textContent).toContain('音声の質問')
+    expect($('[data-testid=voice-question]').style.overflowWrap).toBe('anywhere')
     await click($('[data-testid=use-voice]'))
     expect((editor() as HTMLTextAreaElement).value).toBe('音声の質問')
     expect(general).not.toHaveBeenCalled()

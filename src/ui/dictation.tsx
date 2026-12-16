@@ -119,7 +119,7 @@ export function VoiceInput({
     else report(result.error)
   }
   return (
-    <section ref={root} data-testid={'voice-' + field}>
+    <section style={{ overflowWrap: 'anywhere' }} ref={root} data-testid={'voice-' + field}>
       <Hint>
         {id !== undefined && '音声入力中は会話の記録と字幕が途切れます。'}
         {mic === 'phone' ? 'スマホ' : mic === 'glasses' ? 'グラス' : '現在'}のマイクで周囲の声も拾います。音声認識先（

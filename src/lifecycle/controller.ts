@@ -346,7 +346,7 @@ export class LifecycleController implements AppController {
   /** Active STT record unusable mid-run: STT and mic are down until settings are fixed. */
   private sttBlocked = false
   private readonly web = new WebSpeech()
-  private phoneDictation: Dictation | undefined
+  private phoneDictation: Pick<Dictation, 'cancel' | 'push'> | undefined
   private dictation: Dictation | undefined
   private readonly speech = new SttSession((event) => this.onStt(event))
   private sttRecordKey = ''
@@ -2095,11 +2095,16 @@ export class LifecycleController implements AppController {
         this.changed()
       })
     })
-    this.phoneDictation = job
+    let cancelled = false
+    const cancel = (error?: string) => {
+      cancelled = true
+      job.cancel(error)
+    }
+    this.phoneDictation = { cancel, push: (frame) => job.push(frame) }
     void this.audio
       .start('phone')
       .then((open) => {
-        if (closing || this.phoneDictation !== job) return
+        if (closing) return
         if (!open || settings !== this.d.getSettings() || globalThis.document?.hidden)
           return job.cancel('スマホのマイクを確認してください。')
         job.start((emit) => this.sttFactory(record, emit))
@@ -2107,7 +2112,7 @@ export class LifecycleController implements AppController {
       .catch(() => job.cancel('スマホのマイクを確認してください。'))
     this.changed()
     return {
-      cancel: () => job.cancel(),
+      cancel,
       finish: () => job.finish(),
       result: job.result.then(async (value) => {
         try {
@@ -2115,7 +2120,9 @@ export class LifecycleController implements AppController {
         } catch {
           return { error: REFUSAL.micClose }
         }
-        return this.idleCloseError ? { error: REFUSAL.micClose } : value
+        if (this.idleCloseError) return { error: REFUSAL.micClose }
+        if (cancelled && 'text' in value) return { error: '音声入力を中止しました。' }
+        return value
       }),
     }
   }
