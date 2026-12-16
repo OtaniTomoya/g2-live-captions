@@ -157,8 +157,10 @@ function Library({
     (f) => (scope === 'all' || scope === (f.folderId ?? 'none')) && memoryKey(f.title).includes(key),
   )
   const selected = new Set(selection?.map((f) => f.id))
-  const visible = new Set(found.slice(0, limit).map((f) => f.id))
-  const stale = selection?.some((row) => !visible.has(row.id))
+  const visible = new Map(found.slice(0, limit).map((f) => [f.id, f]))
+  const stale = selection?.some(
+    (row) => visible.get(row.id)?.title !== row.title || visible.get(row.id)?.folderId !== row.folderId,
+  )
   return (
     <>
       {control}
@@ -209,6 +211,7 @@ function Library({
         ) : (
           !reading && (
             <FolderTools
+              key={scope}
               data={data}
               current={current}
               signal={signal}
@@ -320,7 +323,7 @@ function FilePage({ id, generation }: { id: string; generation: string }) {
                     }))
                   )
                     return null
-                  return changeFile(store.db, generation, { id }, () => !signal.aborted && active())
+                  return changeFile(store.db, generation, value.file, () => !signal.aborted && active())
                 },
                 () => {
                   if (page) nav.pop(page)

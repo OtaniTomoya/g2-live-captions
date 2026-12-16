@@ -252,9 +252,10 @@ it('removes only affected pairs atomically with their mode or source', async () 
   await link(0, true, 'copy')
   await link(1, true, 'copy')
   let n = 0
-  await expect(changeFile(db, generation, { id: ids[0]! }, () => ++n === 1)).rejects.toThrow()
+  const original = (await db.files.get(ids[0]!))!
+  await expect(changeFile(db, generation, original, () => ++n === 1)).rejects.toThrow()
   expect(await db.modeFiles.count()).toBe(3)
-  expect(await changeFile(db, generation, { id: ids[0]! }, active)).toBe('saved')
+  expect(await changeFile(db, generation, original, active)).toBe('saved')
   expect(await link(0)).toBe('changed')
   expect(await db.modeFiles.toArray()).toEqual([{ modeId: 'copy', fileId: ids[1] }])
   vi.spyOn(db.modes, 'count').mockRejectedValueOnce(new Error())

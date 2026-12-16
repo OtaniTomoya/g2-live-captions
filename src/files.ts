@@ -46,7 +46,7 @@ export function fileBody(db: AppDB, id: string) {
 export function changeFile(
   db: AppDB,
   generation: string,
-  change: { id: string } | { title: string; body: string; folder?: Folder | null },
+  change: LocalFile | { title: string; body: string; folder?: Folder | null },
   active: () => boolean,
 ): Promise<Result> {
   return db.transaction(
@@ -56,7 +56,8 @@ export function changeFile(
       if ((await db.deletion.get('all')) || (await epoch(db)) !== generation) return 'changed'
       if (!active()) return 'expired'
       if ('id' in change) {
-        if (!(await db.files.get(change.id))) return 'changed'
+        const saved = await db.files.get(change.id)
+        if (!saved || saved.title !== change.title || saved.folderId !== change.folderId) return 'changed'
         await db.modeFiles.where({ fileId: change.id }).delete()
         await db.files.delete(change.id)
         await db.fileBodies.delete(change.id)
