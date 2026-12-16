@@ -68,6 +68,7 @@ export interface LiveSession {
   readonly canRetryStt?: boolean
   readonly lensOff?: boolean
   readonly mic: MicSource
+  readonly guidance?: string
   readonly cueState: CueState
   readonly cuePausedUntil: number | null
   /** Oldest first. */
@@ -181,6 +182,7 @@ export interface AppController {
   /** Reports known omissions after the last write, including failures during End (§10). */
   end(): Promise<undefined | 'incomplete'>
   /** 'paused' = 10 min. */
+  setGuidance?(id: string, text: string): boolean
   setCueState(state: UiCueState): void
   runQuickAction(actionId: string): void
   makeDraft?: import('../followup').MakeDraft

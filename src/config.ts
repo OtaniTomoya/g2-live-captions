@@ -713,4 +713,13 @@ export function redact(text: string, s: Settings): string {
   return out
 }
 
+export function containsCredential(value: string, settings: Settings) {
+  return (
+    redact(value, settings) !== value ||
+    [...settings.llmProviders, ...settings.sttProviders].some(
+      ({ endpoint: { apiKey } }) => apiKey.length > 0 && value.includes(apiKey),
+    )
+  )
+}
+
 export type { LlmApiStyle, StructuredOutput }

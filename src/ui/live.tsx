@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
-import type { MicSource } from '../config'
+import { containsCredential, llmForUse, type MicSource, originOf } from '../config'
+import { shortInstruction } from '../generate-mode'
 import { isCaptionsOnly } from '../modes'
-import { CLOSE_ONLY, evValue, MicCloseCard, micCloseWarning, Page, StorageWarning, WarnCard } from './common'
+import { CLOSE_ONLY, evValue, Hint, MicCloseCard, micCloseWarning, Page, StorageWarning, WarnCard } from './common'
 import type { LiveCue, LiveSession, MicFailure, UiCueState } from './controller'
-import { type Env, errorText, useController, useEnv } from './env'
+import { type Env, errorText, useController, useData, useEnv } from './env'
 import { DraftPanel } from './followup'
 import {
   cueTag,
@@ -273,11 +274,75 @@ export async function endFromPhone(env: Env, id: string): Promise<void> {
   }
 }
 
+function Guidance({ live }: { live: LiveSession }) {
+  const { settings, pendingAI } = useData()
+  const { controller } = useEnv()
+  const [text, set] = useState(live.guidance ?? '')
+  const [failure, report] = useState('')
+  const invalid = text && (!shortInstruction.safeParse(text).success || containsCredential(text, settings))
+  const host = (use: 'cues' | 'actions') => originOf(llmForUse(settings, use)?.endpoint.baseUrl ?? '') || '未設定'
+  const apply = (value: string) => {
+    if (!controller.setGuidance?.(live.id, value))
+      return report('指示を変更できませんでした。会話とAIの設定を確認してください。')
+    set(value.trim())
+    report('')
+  }
+  return (
+    <section data-testid="live-guidance">
+      <ion-list inset={true}>
+        <ion-item>
+          <ion-textarea
+            data-testid="guidance"
+            label="この会話でのAIへの指示"
+            labelPlacement="stacked"
+            placeholder="例　数字が食い違うときだけ教えて"
+            autoGrow={true}
+            maxlength={500}
+            counter={true}
+            value={text}
+            onionInput={(e: Event) => {
+              set(evValue(e))
+              report('')
+            }}
+          />
+        </ion-item>
+      </ion-list>
+      {live.guidance && <Hint>適用中　{live.guidance}</Hint>}
+      <Hint>
+        適用後のヒント（{host('cues')}）とクイック操作（{host('actions')}
+        ）の送信時に指示を添えます。適用だけでは送信しません。録音の停止などは画面上のボタンで操作してください。
+      </Hint>
+      <Hint>
+        指示は会話の終了やアプリの再起動、AIの接続先変更で消えます。回答には内容が反映され、保存されることがあります。
+      </Hint>
+      {invalid && <WarnCard>キーや改行、制御文字を含めず、1〜500文字で入力してください。</WarnCard>}
+      {failure && <WarnCard>{failure}</WarnCard>}
+      <div style={{ padding: '0 16px' }}>
+        <ion-button
+          data-testid="apply-guidance"
+          disabled={!!invalid || pendingAI || !text.trim() || text.trim() === live.guidance}
+          onClick={() => apply(text)}
+        >
+          指示を適用
+        </ion-button>
+        <ion-button
+          data-testid="clear-guidance"
+          fill="clear"
+          disabled={!live.guidance && !text}
+          onClick={() => apply('')}
+        >
+          解除
+        </ion-button>
+      </div>
+    </section>
+  )
+}
+
 export function LivePage() {
   const env = useEnv()
   const { live, micCloseSource } = useController()
   const [switchingLens, setSwitchingLens] = useState(false)
-  const [tab, setTab] = useState<'cues' | 'transcript' | 'minutes' | 'pairs'>('cues')
+  const [tab, setTab] = useState<'cues' | 'transcript' | 'minutes' | 'pairs' | 'ask'>('cues')
   const [now, setNow] = useState(Date.now())
   const content = useRef<HTMLElement | null>(null)
   const retrying = useRef(false)
@@ -309,7 +374,9 @@ export function LivePage() {
   const minutes = !captions && live?.ai.showMinutes
   const pairs = !!(live?.translating || live?.translations?.length)
   const view =
-    (tab === 'pairs' && pairs) || (tab === 'cues' && support) || (tab === 'minutes' && minutes) ? tab : 'transcript'
+    (tab === 'pairs' && pairs) || ((tab === 'cues' || tab === 'ask') && support) || (tab === 'minutes' && minutes)
+      ? tab
+      : 'transcript'
   const transcriptLen = live?.transcript.length ?? 0
   useEffect(() => {
     if (view !== 'transcript' || document.activeElement?.closest('[data-testid=draft-panel]')) return
@@ -529,9 +596,10 @@ export function LivePage() {
           <ion-segment
             value={view}
             data-testid="live-tabs"
+            scrollable={true}
             onionChange={(e: Event) => {
               const v = evValue(e)
-              if (v === 'cues' || v === 'transcript' || v === 'minutes' || v === 'pairs') setTab(v)
+              if (v === 'cues' || v === 'transcript' || v === 'minutes' || v === 'pairs' || v === 'ask') setTab(v)
             }}
           >
             {support ? (
@@ -542,6 +610,11 @@ export function LivePage() {
             <ion-segment-button value="transcript">
               <ion-label>文字起こし</ion-label>
             </ion-segment-button>
+            {support && (
+              <ion-segment-button value="ask">
+                <ion-label>質問</ion-label>
+              </ion-segment-button>
+            )}
             {pairs ? (
               <ion-segment-button value="pairs">
                 <ion-label>対訳</ion-label>
@@ -555,7 +628,9 @@ export function LivePage() {
           </ion-segment>
         </div>
       ) : null}
-      {view === 'cues' ? (
+      {view === 'ask' ? (
+        <Guidance key={live.id + ':' + (live.guidance ?? '')} live={live} />
+      ) : view === 'cues' ? (
         <CueList cues={live.cues} />
       ) : view === 'minutes' ? (
         <MinuteList

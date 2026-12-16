@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { redact, type Settings } from './config'
+import { containsCredential, type Settings } from './config'
 import { type AppDB, hasVisibleText, type Receipt, takeDailyCall } from './db'
 import { LENS_TEXT } from './glasses/strings'
 import { sanitizeGlyphs } from './glasses/text'
@@ -24,15 +24,7 @@ const label = (value: string) =>
   /[\p{sc=Han}\p{sc=Katakana}\p{sc=Hiragana}]/u.test(value) &&
   sanitizeGlyphs(value) === value &&
   !/(?:https?:\/\/|www\.)/i.test(value)
-export const modeDescription = z.string().refine(clean).trim().min(1).max(500)
-function containsCredential(value: string, settings: Settings) {
-  return (
-    redact(value, settings) !== value ||
-    [...settings.llmProviders, ...settings.sttProviders].some(
-      ({ endpoint: { apiKey } }) => apiKey.length > 0 && value.includes(apiKey),
-    )
-  )
-}
+export const shortInstruction = z.string().refine(clean).trim().min(1).max(500)
 const reserved = [
   ANSWER_LAST.label,
   LENS_TEXT.menuAnswerLast,
@@ -98,7 +90,7 @@ export async function generateMode(
 ): Promise<Result> {
   const initial = d.getSettings()
   if (!initial.display.showSupport) return { message: '設定で会話サポートをオンにしてください。' }
-  const parsed = modeDescription.safeParse(description)
+  const parsed = shortInstruction.safeParse(description)
   if (!parsed.success) return { message: '説明は改行や制御文字を含めず、1〜500文字で入力してください。' }
   if (containsCredential(description, initial)) return { message: 'キーや認証情報と思われる部分を取り除いてください。' }
   const timeout = AbortSignal.timeout(90000)

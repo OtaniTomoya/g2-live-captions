@@ -463,11 +463,33 @@ describe('live session view', () => {
     await settle()
     expect($('[data-testid="live-transcript"]').textContent).toBeTruthy()
     expect(
-      top().querySelector('[data-testid="quick-actions"],[data-testid="cue-state"],ion-segment-button[value="cues"]'),
+      top().querySelector(
+        '[data-testid="quick-actions"],[data-testid="cue-state"],ion-segment-button[value="cues"],ion-segment-button[value="ask"]',
+      ),
     ).toBeNull()
     expect(!!top().querySelector('[data-testid="live-tabs"]')).toBe(showMinutes)
   })
 
+  it('applies an explicit direction and clears it independently of the active tab', async () => {
+    const h = await live()
+    const apply = vi.fn((_id: string, guidance: string) => {
+      h.controller.patchLive({ guidance })
+      return true
+    })
+    h.env.controller.setGuidance = apply
+    const tab = (value: string) => ion($('[data-testid=live-tabs]'), 'ionChange', { value })
+    await tab('ask')
+    await input($('[data-testid=guidance]'), '数字だけ指摘して')
+    expect(apply).not.toHaveBeenCalled()
+    await click($('[data-testid=apply-guidance]'))
+    expect(apply).toHaveBeenCalledWith(h.controller.getState().live!.id, '数字だけ指摘して')
+    await tab('transcript')
+    await tab('ask')
+    expect($('[data-testid=guidance]').getAttribute('value')).toBe('数字だけ指摘して')
+    await click($('[data-testid=clear-guidance]'))
+    expect(apply).toHaveBeenLastCalledWith(h.controller.getState().live!.id, '')
+    expect(h.controller.getState().live?.guidance).toBeFalsy()
+  })
   it('marks a slow start and keeps support actions disabled until live', async () => {
     const h = await live()
     h.controller.patchLive({ phase: 'starting', statusLine: '会話' })
