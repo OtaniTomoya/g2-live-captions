@@ -454,3 +454,36 @@ it('matches each alias separately without joining across the display separator',
   await input($('[data-testid=memory-input]'), '別名')
   expect(top().querySelectorAll('[data-testid=person-row]')).toHaveLength(1)
 })
+it('keeps the query and expanded page on return after retention is rechecked', async () => {
+  const { db, h } = await fixture()
+  await db.tasks.bulkPut(
+    Array.from({ length: 32 }, (_, n) => ({
+      title: n === 31 ? 'そのほか' : '資料' + n,
+      id: String(n),
+      urgent: false,
+      category: '仕事' as const,
+      due: null,
+      createdAt: n,
+      revision: 0,
+      status: 'open' as const,
+      sessionId: 'a',
+    })),
+  )
+  h.env.nav.selectTab('sessions')
+  await settle()
+  await click($('[data-testid=people-open]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('やること（32）'))
+  await ion($('[data-testid=memory-tabs]'), 'ionChange', { value: 'やること' })
+  await input($('[data-testid=memory-input]'), '資料')
+  await click(
+    [...top().querySelectorAll<HTMLElement>('ion-button')].find((el) => el.textContent?.includes('さらに表示'))!,
+  )
+  expect(top().textContent).toContain('資料0')
+  await click($('[data-testid=memory-row]'))
+  await vi.waitFor(() => expect([...db.retentionHolds.values()]).toContain('a'))
+  h.env.nav.pop()
+  await settle()
+  await vi.waitFor(() => expect(top().textContent).toContain('やること（32）'))
+  expect(top().textContent).not.toContain('そのほか')
+  expect(top().textContent).toContain('資料0')
+})

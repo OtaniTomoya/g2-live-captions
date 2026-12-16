@@ -111,9 +111,23 @@ type Entry = {
   source?: string
   choose?: (event: Event) => void
 }
-function Results({ entries, category }: { entries: Entry[]; category: string }) {
+function useFilter() {
   const [query, search] = useState('')
   const [count, show] = useState(30)
+  return {
+    query,
+    search,
+    count,
+    show,
+    reset: () => {
+      search('')
+      show(30)
+    },
+  }
+}
+type Filter = ReturnType<typeof useFilter>
+function Results({ entries, category, filter }: { entries: Entry[]; category: string; filter: Filter }) {
+  const { query, search, count, show } = filter
   const key = memoryKey(query)
   const found = entries.filter((row) => (row.aliases ?? [row.title]).some((name) => memoryKey(name).includes(key)))
   return (
@@ -164,16 +178,19 @@ function Results({ entries, category }: { entries: Entry[]; category: string }) 
 function Names({
   groups,
   choose,
+  filter,
   duplicates = false,
 }: {
   groups: Member[][]
   choose: (m: Member, event: Event) => void
+  filter: Filter
   duplicates?: boolean
 }) {
   const list = duplicates ? duplicateNames(groups) : groups.map((group) => ({ group, names: [] }))
   return (
     <Results
       category="人物"
+      filter={filter}
       entries={list.map(({ group: g, names }) => {
         const m = g[0]!
         return {
@@ -192,6 +209,7 @@ function Names({
 export function PeoplePage({ open }: Open) {
   const { store, nav } = useEnv()
   const { value: v, notice } = usePeople(() => readMemory(store.db))
+  const filter = useFilter()
   const [tab, select] = useState('人物')
   const [duplicates, toggle] = useState(false)
   return (
@@ -203,7 +221,10 @@ export function PeoplePage({ open }: Open) {
             scrollable={true}
             data-testid="memory-tabs"
             value={tab}
-            onionChange={(e: Event) => select(evValue(e))}
+            onionChange={(e: Event) => {
+              filter.reset()
+              select(evValue(e))
+            }}
           >
             <ion-segment-button value="人物">人物（{v.groups.length}）</ion-segment-button>
             <ion-segment-button value="やること">やること（{v.tasks.length}）</ion-segment-button>
@@ -214,7 +235,14 @@ export function PeoplePage({ open }: Open) {
               <Hint>
                 文字起こしに登録した参加者を表示します。同じ名前でも別人の場合があります。会話を確認してから、人物の詳細でまとめてください。
               </Hint>
-              <ion-button fill="clear" data-testid="duplicates" onClick={() => toggle(!duplicates)}>
+              <ion-button
+                fill="clear"
+                data-testid="duplicates"
+                onClick={() => {
+                  filter.reset()
+                  toggle(!duplicates)
+                }}
+              >
                 {duplicates ? 'すべての人物に戻る' : '重複候補を探す'}
               </ion-button>
               {duplicates && (
@@ -223,7 +251,7 @@ export function PeoplePage({ open }: Open) {
                 </Hint>
               )}
               <Names
-                key={String(duplicates)}
+                filter={filter}
                 groups={v.groups}
                 duplicates={duplicates}
                 choose={(m) => nav.push(<PersonPage anchor={m} open={open} />)}
@@ -233,7 +261,7 @@ export function PeoplePage({ open }: Open) {
             <>
               <Hint>場所を記録した会話を新しい順に表示します。会話を開いて場所を変更できます。</Hint>
               <Results
-                key="places"
+                filter={filter}
                 category="場所"
                 entries={v.places.map((p) => ({
                   id: p.id,
@@ -247,7 +275,7 @@ export function PeoplePage({ open }: Open) {
             <>
               <Hint>元の会話がある項目はタップで開けます。変更は「やること」で行えます。</Hint>
               <Results
-                key="tasks"
+                filter={filter}
                 category="やること"
                 entries={v.tasks.map((t) => ({
                   id: t.id,
@@ -322,6 +350,7 @@ function PersonPage({ anchor, open }: { anchor: Member } & Open) {
   const { store, overlays } = useEnv()
   const [limits, expand] = useState(new Map<string, number>())
   const { value: v, notice, signal } = usePeople(() => personDetails(store.db, anchor, limits), limits)
+  const filter = useFilter()
   const [editing, edit] = useState(false)
   const { busy, run } = useWrite('人物の変更を保存できませんでした。')
   const pending = useRef<((latest: Details | null | undefined) => void) | null>(null)
@@ -380,7 +409,15 @@ function PersonPage({ anchor, open }: { anchor: Member } & Open) {
                 <p>{v.last === null ? '割り当てられた発言はありません' : '最後の発言　' + date(v.last)}</p>
               </ion-label>
             </ion-item>
-            <ion-item button={true} disabled={busy} data-testid="person-edit" onClick={() => edit(!editing)}>
+            <ion-item
+              button={true}
+              disabled={busy}
+              data-testid="person-edit"
+              onClick={() => {
+                filter.reset()
+                edit(!editing)
+              }}
+            >
               {editing ? '編集を閉じる' : '同じ人物の会話を整理'}
             </ion-item>
           </ion-list>
@@ -408,7 +445,11 @@ function PersonPage({ anchor, open }: { anchor: Member } & Open) {
                 </ion-list>
               )}
               <Hint>同じ人を別の会話から選んでください。すでにまとめた人は、先にその会話を分けてください。</Hint>
-              <Names groups={v.candidates.map((m) => [m])} choose={(m, event) => change(m, true, event)} />
+              <Names
+                filter={filter}
+                groups={v.candidates.map((m) => [m])}
+                choose={(m, event) => change(m, true, event)}
+              />
             </>
           ) : (
             <>
