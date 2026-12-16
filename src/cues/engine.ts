@@ -158,6 +158,7 @@ function guidanceBlock(text?: string) {
 export interface CueEngineDeps {
   readonly getSettings: () => Settings
   readonly guidance?: () => string | undefined
+  readonly liveParticipants?: () => readonly string[] | null
   readonly web?: WebSpeech
   readonly transport: LlmTransport
   readonly db: AppDB

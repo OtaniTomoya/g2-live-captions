@@ -46,6 +46,7 @@ import {
   heartbeat,
   lastAlive,
   type MinuteRow,
+  participantLabel,
   persists,
   recoverSessions,
   type SegmentRow,
@@ -64,6 +65,7 @@ import type { Passage } from '../history'
 import { answerHistory, type HistoryAnswer, type HistoryStage } from '../history-answer'
 import { liveMemory } from '../live-memory'
 import { type AskLive, type LiveAnswer, questionSpeech } from '../live-question'
+import { type LabelEdit, LiveSpeakers, labelCommand } from '../live-speakers'
 import { LLM_FAILURE_MESSAGE, reserveCheck, testLlmConnection } from '../llm/check'
 import { abortable, createLlmTransport, LlmError, type LlmTransport, llmDiagnostic } from '../llm/client'
 import {
@@ -243,6 +245,7 @@ function startUse(mode: Mode, ai: ConversationAI) {
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
 interface Run {
+  readonly speakers: LiveSpeakers
   draftAfter?: number
   followup?: DraftState | undefined
   readonly id: string
@@ -490,6 +493,7 @@ export class LifecycleController implements AppController {
     this.engine = new CueEngine({
       getSettings: () => this.d.getSettings(),
       guidance: () => (this.lastSettings === this.d.getSettings() ? this.run?.guidance : undefined),
+      liveParticipants: () => (this.run?.speakers.busy ? null : (this.run?.speakers.people.map((p) => p.name) ?? [])),
       web: this.web,
       transport: this.transport,
       db: d.db,
@@ -695,7 +699,12 @@ export class LifecycleController implements AppController {
     const restored: Speech[] = []
     this.restoring = restored
     try {
-      for (const s of detail.segments) run.transcript.addFinal(s.text, s.speaker, s.at, s.at, s.at)
+      run.speakers.people = row.participants ?? []
+      run.speakers.revision = row.transcriptRevision ?? 0
+      for (const s of detail.segments) {
+        const seg = run.transcript.addFinal(s.text, s.speaker, s.at, s.at, s.at)
+        if (seg) run.speakers.rows.set(seg, s)
+      }
     } finally {
       this.restoring = null
     }
@@ -856,6 +865,8 @@ export class LifecycleController implements AppController {
       translating: run.translation.active,
       translationClockWarning: run.translation.clockWarning,
       translations: run.translation.engine.pairs.slice(),
+      participants: run.speakers.people,
+      speakerRevision: run.speakers.revision,
       transcript: this.transcriptLines(run),
       followup: run.followup,
       canRetryStt: run.phase === 'live' && !this.sttBlocked && (this.sttKind === 'gaveUp' || this.sttKind === 'error'),
@@ -886,7 +897,14 @@ export class LifecycleController implements AppController {
     if (this.transcriptCache.lastId !== t.lastId)
       this.transcriptCache = {
         lastId: t.lastId,
-        lines: t.all().map((s) => ({ id: s.id, at: s.at, speaker: s.speaker, text: s.text, final: true })),
+        lines: t.all().map((s) => ({
+          participantId: run.speakers.rows.get(s)?.participantId,
+          id: s.id,
+          at: s.at,
+          speaker: s.speaker,
+          text: s.text,
+          final: true,
+        })),
       }
     const p = t.partial
     if (!p) return this.transcriptCache.lines
@@ -947,7 +965,9 @@ export class LifecycleController implements AppController {
     cueState: CueState
     cuePausedUntil: number | null
   }): Run {
+    this.transcriptCache = { lastId: -1, lines: [] }
     const run: Run = {
+      speakers: new LiveSpeakers(),
       ...o,
       rowCreated: false,
       translation: new LiveTranslation(
@@ -1702,7 +1722,9 @@ export class LifecycleController implements AppController {
     }
     this.engine.onFinal({ text: seg.text, speaker: seg.speaker, at: seg.at })
     if (!run.persisted) return
-    run.pendingRows.push(toSegmentRow(run.id, seg))
+    const row = toSegmentRow(run.id, seg)
+    run.speakers.rows.set(seg, row)
+    run.pendingRows.push(row)
     this.scheduleFlush(run)
   }
 
@@ -1856,6 +1878,47 @@ export class LifecycleController implements AppController {
 
   // ---- cues ---------------------------------------------------------------------------
 
+  async editSpeakers(id: string, edit: LabelEdit, attached: () => boolean): Promise<boolean> {
+    const run = this.run
+    if (!run || run.id !== id || run.speakers.busy || !run.ai.showSupport || isCaptionsOnly(run.mode)) return false
+    const gen = this.runGen
+    const active = () =>
+      this.run === run &&
+      this.runGen === gen &&
+      !this.disposed &&
+      !this.finalizing &&
+      run.phase === 'live' &&
+      !this.processingLifetime.signal.aborted &&
+      !globalThis.document?.hidden &&
+      attached()
+    const finals = new Set(run.transcript.all().map((s) => s.id))
+    if (!active() || edit.revision !== run.speakers.revision || !edit.lines.every((n) => finals.has(n))) return false
+    const change = { ...edit, lines: edit.lines.slice() }
+    run.speakers.busy = true
+    this.questionJob?.abort()
+    this.web.resetNames(this.now())
+    try {
+      const apply = () =>
+        run.speakers.change(
+          run.persisted ? this.d.db : null,
+          id,
+          run.transcript.all(),
+          change,
+          this.d.getSettings(),
+          active,
+        )
+      if (!run.persisted) return await apply()
+      void this.flush(run, true)
+      return (await this.write(apply)) === true
+    } finally {
+      run.speakers.busy = false
+      if (this.run === run) {
+        this.transcriptCache = { lastId: -1, lines: [] }
+        this.changed()
+      }
+    }
+  }
+
   async controlLive(id: string, command: LiveControl): Promise<boolean> {
     const run = this.run
     if (
@@ -1897,7 +1960,8 @@ export class LifecycleController implements AppController {
     if (!run || run.id !== id || !run.ai.showSupport || isCaptionsOnly(run.mode) || this.finalizing) return false
     if (
       text &&
-      (this.d.savingAI?.() ||
+      (labelCommand(text) ||
+        this.d.savingAI?.() ||
         !shortInstruction.safeParse(text).success ||
         containsCredential(text, this.d.getSettings()))
     )
@@ -2098,7 +2162,10 @@ export class LifecycleController implements AppController {
       let minutesAppended = minutes.length === 0
       try {
         if (!appended) {
-          await appendSegments(this.d.db, rows, at)
+          const keys = await appendSegments(this.d.db, rows, at)
+          keys.forEach((key, i) => {
+            if (key !== undefined) rows[i]!.id = key
+          })
           appended = true
         }
         if (!cuesAppended) {
@@ -2542,7 +2609,8 @@ export class LifecycleController implements AppController {
       return fail('会話サポートが必要です。')
     if (!shortInstruction.safeParse(question).success || containsCredential(question, settings))
       return fail('キーや改行を含めず、質問を1〜500文字で入力してください。')
-    const tail = run.transcript.all().slice()
+    if (run.speakers.busy || labelCommand(question)) return fail('話者の編集を確認してください。')
+    const tail = run.transcript.all().map((s) => ({ ...s, participantId: run.speakers.rows.get(s)?.participantId }))
     const first = tail[0]
     const gaps = run.gaps.slice()
     const job = new AbortController()
@@ -2664,6 +2732,7 @@ export class LifecycleController implements AppController {
           ...(excerpts ? { web: excerpts } : {}),
           ...(documents ? { documents } : {}),
           ...(memory ? { memory } : {}),
+          roster: run.speakers.people,
           rows: selection.rows,
           question,
           gaps,
@@ -2695,7 +2764,12 @@ export class LifecycleController implements AppController {
           if (hit) return { title: hit.title ?? '', position: hit.position, quote }
           const row = selection.rows[turn - 1]
           if (!row) throw new Error('missing citation')
-          return { at: row.at, speaker: row.speaker, quote }
+          return {
+            at: row.at,
+            speaker: row.speaker,
+            label: participantLabel(run.speakers.people, row.participantId),
+            quote,
+          }
         }),
       }))
       const status = documents

@@ -234,12 +234,16 @@ export async function createSession(db: AppDB, row: SessionRow): Promise<void> {
   await db.sessions.add(row)
 }
 
-export async function appendSegments(db: AppDB, rows: readonly SegmentRow[], at: number): Promise<void> {
+export async function appendSegments(db: AppDB, rows: readonly SegmentRow[], at: number) {
   const sid = rows[0]?.sessionId
-  if (!sid) return
-  await db.transaction('rw', db.segments, db.sessions, async () => {
-    await db.segments.bulkAdd(rows.map((r) => ({ ...r })))
+  if (!sid) return []
+  return db.transaction('rw', db.segments, db.sessions, async () => {
+    const keys = await db.segments.bulkAdd(
+      rows.map((r) => ({ ...r })),
+      { allKeys: true },
+    )
     await db.sessions.update(sid, { lastActiveAt: at })
+    return keys
   })
 }
 

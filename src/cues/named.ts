@@ -128,6 +128,12 @@ export class NameChecks {
     if (!q || this.pending || this.tried.has(key(q)) || this.tried.size >= 5 || now() - this.last < 30000)
       return { mark: unchecked }
     const current = () => {
+      const names = deps.liveParticipants?.()
+      if (
+        names === null ||
+        names?.some((person) => [q, c.lookup?.first, c.lookup?.last].some((n) => n && participantMatches(person, n)))
+      )
+        return
       const at = now()
       const latest = deps.web?.candidates(at)
       if (!latest || eligibleName(c, latest, at) !== q) return

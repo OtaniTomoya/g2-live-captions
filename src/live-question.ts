@@ -17,7 +17,7 @@ export type LiveAnswer = {
     sources: (
       | { web: number; quote: string }
       | { memory: string; label: string; quote: string; at: number }
-      | { quote: string; at: number; speaker: Speaker }
+      | { quote: string; at: number; speaker: Speaker; label?: string | undefined }
       | { quote: string; title: string; position: number }
     )[]
   }[]
@@ -37,7 +37,7 @@ export async function questionSpeech(
   db: AppDB,
   id: string,
   question: string,
-  tail: readonly Segment[],
+  tail: readonly (Segment & { participantId?: string | undefined })[],
   readOlder: boolean,
   signal: AbortSignal,
   gaps: readonly { from: number; to: number }[] = [],
@@ -73,8 +73,8 @@ export async function questionSpeech(
     if (
       prior &&
       !partial &&
-      prior.speaker !== 'unknown' &&
-      prior.speaker === row.speaker &&
+      prior.participantId === row.participantId &&
+      (prior.participantId || (prior.speaker !== 'unknown' && prior.speaker === row.speaker)) &&
       row.at >= prior.at &&
       row.at - prior.at <= 15000 &&
       (gaps.length < 100 || prior.at > (gaps[0]?.to ?? Infinity)) &&
@@ -106,7 +106,7 @@ export async function questionSpeech(
     after = last.at
   }
   if (index !== count) throw new Error('speech changed')
-  for (const { at, text, speaker } of tail) add({ sessionId: id, at, text, speaker })
+  for (const { at, text, speaker, participantId } of tail) add({ sessionId: id, at, text, speaker, participantId })
   const selected: Candidate[] = []
   let capacity = 12000
   for (const candidate of best.sort(priority)) {
