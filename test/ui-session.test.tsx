@@ -476,8 +476,10 @@ describe('live session view', () => {
     await click($('[data-testid="minutes-settings"]'))
     expect(disabled($('[data-testid="use-save"]'))).toBe(false)
     expect(top().textContent).toContain('変更せずに保存')
+    const summaryGeneration = h.store.summaryDestination()
+    expect(summaryGeneration).toBeTruthy()
     await click($('[data-testid="use-save"]'))
-    expect(h.store.get().settings).toEqual(before)
+    expect(h.store.get().settings).toEqual({ ...before, summaryGeneration })
     expect(h.store.get().settings).not.toBe(before)
     h.controller.patchLive({ minutesBlocked: false })
     await settle()
@@ -1445,6 +1447,19 @@ describe('session export (SPEC §11, Q14)', () => {
     await click($('[data-testid=cleanup-apply]'))
     expect(($('[data-text="0"]') as HTMLTextAreaElement).value).toBe('新東京から新東京へ')
     expect(($('[data-text="1"]') as HTMLTextAreaElement).value).toBe('東京')
+  })
+  it('labels the automatic title and stages a prepared correction only in the editor', async () => {
+    const h = await openDetail([], [{ sessionId: 's1', at: 1500, text: 'えーと、締め切り', speaker: 'other' }])
+    await h.db.sessions.update('s1', {
+      post: { phase: 'done', spent: 2, total: 2, revision: 0, id: 'job', attempts: 1, title: '提出日' },
+    })
+    await vi.waitFor(() => expect(top().textContent).toContain('AI案　提出日'))
+    expect(top().textContent).toContain('AI利用 2 / 2回')
+    await click($('[data-testid=edit-transcript]'))
+    await vi.waitFor(() => expect($('[data-prepared]')).toBeTruthy())
+    await click($('[data-prepared]'))
+    expect(top().textContent).toContain('下書きで変更済み')
+    expect((await h.db.segments.toArray()).every((r) => !r.editedText)).toBe(true)
   })
   it('reviews cleanup across pages and commits only checked utterances', async () => {
     const h = await openDetail(

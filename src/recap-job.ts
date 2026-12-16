@@ -21,6 +21,8 @@ import {
   verificationSchema,
 } from './recap'
 import { publishRecap, type Snapshot, stillCurrent } from './recap-store'
+import { editWire } from './session-chat'
+import { extractTerms, type Term, termPrompt } from './transcript/review'
 
 export type RecapRequest =
   { description: string; settingsVersion: number } | (Snapshot & { templateId: string; style: Style })
@@ -32,7 +34,12 @@ export type GenerateRecap = (
 ) => Promise<RecapResult>
 const changed = '設定または会話が変更されました。内容を確認してください。'
 const invalid = '要約の内容または出典を確認できませんでした。'
-interface Dependencies {
+export interface RecapDependencies {
+  automatic?: {
+    valid: () => boolean
+    verify: () => Promise<boolean>
+    dispatch: (spent: number, total: number) => Promise<void>
+  }
   db: AppDB
   getSettings: () => Settings
   savingAI: (() => boolean) | undefined
@@ -40,7 +47,7 @@ interface Dependencies {
   now: () => number
 }
 export async function generateRecap(
-  { db, getSettings, savingAI, transport, now }: Dependencies,
+  { db, getSettings, savingAI, transport, now, automatic }: RecapDependencies,
   request: RecapRequest,
   signal: AbortSignal,
   progress: Parameters<GenerateRecap>[2],
@@ -51,7 +58,8 @@ export async function generateRecap(
   let total = 1
   let rejected = false
   let failure = '会話や利用回数を読み込めませんでした。'
-  const active = () => !signal.aborted && initial === getSettings() && !savingAI?.()
+  const active = () =>
+    !signal.aborted && initial === getSettings() && !savingAI?.() && (!automatic || automatic.valid())
   const current = () => stillCurrent(db, request.settingsVersion, snapshot)
   const check = () => {
     if (!active()) throw new Error('cancelled')
@@ -70,11 +78,13 @@ export async function generateRecap(
     if (problem) return { message: LLM_FAILURE_MESSAGE[problem], spent }
     await verify()
     const prefs = (await db.recapSettings.get('preferences')) ?? initialRecapSettings
-    async function call(system: string, data: unknown, design = false, verifyPoints = false) {
+    async function call(system: string, data: unknown, design = false, verifyPoints = false, terms = false) {
       failure = '利用回数を記録できませんでした。'
+      if (automatic && !(await automatic.verify())) throw new Error('destination')
       const receipt = {}
       const slot = await takeDailyCall(db, now, () => initial.caps.dailyCalls, signal, {
         receipt,
+        ...(automatic && { markDispatch: () => automatic.dispatch(spent + 1, total) }),
         validate: check,
         recapSources: async () => {
           if (await current()) return true
@@ -84,6 +94,7 @@ export async function generateRecap(
       })
       if (!slot.ok) throw new LlmError('cap')
       progress(++spent, total)
+      if (automatic && !(await automatic.verify())) throw new Error('destination')
       await verify()
       failure = verifyPoints
         ? 'AIの確認結果を読み取れませんでした。'
@@ -107,7 +118,10 @@ export async function generateRecap(
             ? { name: 'verify_recap', zod: verificationSchema }
             : design
               ? { name: 'template_design', zod: recapWire.designSchema }
-              : { name: 'saved_recap', zod: recapWire.responseSchema },
+              : {
+                  name: 'saved_recap',
+                  zod: terms ? recapWire.responseSchema.extend(editWire.shape) : recapWire.responseSchema,
+                },
         },
         signal,
       )
@@ -142,20 +156,30 @@ export async function generateRecap(
     const incomplete = !!detail.session.saveIncomplete
     const gapPrompt =
       'gapBeforeは直前に録音の中断または中断の可能性があります。interruptedやincompleteの場合、欠落を補ったり中断をまたいで合意を推測したりしないでください。'
-    const points = await synthesize(plan.windows, (input) =>
-      call(speakerPrompt + recapPrompt + gapPrompt, {
-        ...input,
-        incomplete,
-        interrupted,
-        style: request.style,
-        guidance: template.guidance,
-      }),
-    )
+    const terms: Term[] = []
+    const points = await synthesize(plan.windows, async (input) => {
+      const speech = automatic && 'speech' in input ? input.speech : undefined
+      const raw = await call(
+        speakerPrompt + recapPrompt + gapPrompt + (speech ? termPrompt : ''),
+        {
+          ...input,
+          incomplete,
+          interrupted,
+          style: request.style,
+          guidance: template.guidance,
+        },
+        false,
+        false,
+        !!speech,
+      )
+      return speech ? extractTerms(raw, speech, detail.segments, terms) : raw
+    })
     const uncited = await checkEvidence(plan.windows, points, (data) =>
       call(speakerPrompt + verificationPrompt + gapPrompt, { ...data, incomplete, interrupted }, false, true),
     )
     const anchored = anchorPoints(points, detail.segments)
     failure = '要約を保存できませんでした。'
+    if (automatic && !(await automatic.verify())) return { message: changed, spent }
     const saved = await publishRecap(
       db,
       request,
@@ -172,6 +196,7 @@ export async function generateRecap(
           to: detail.segments[to - 1]!.at,
         })),
         points: anchored,
+        ...(terms.length && { terms }),
         count: detail.segments.length,
         at: now(),
       },

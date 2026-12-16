@@ -13,19 +13,20 @@ import { size as PAGE, SpeechPager, useCleanup } from './cleanup'
 import { evChecked, evValue, Hint, Page } from './common'
 import { useEnv } from './env'
 import { fmtTime, SPEAKER_LABEL } from './format'
-
 import { inTransition } from './nav'
+import { PreparedReview } from './postprocess'
 
 const EXPIRED = '画面が切り替わったため保存できませんでした。'
 
 type Props = {
+  terms?: import('../transcript/review').Term[]
   unavailable: string | null
   retry: () => void
   session: SessionRow
   segments: SegmentRow[]
   reload: () => void
 }
-export function TranscriptDraft({ session, segments, reload, unavailable, retry }: Props) {
+export function TranscriptDraft({ session, segments, terms = [], reload, unavailable, retry }: Props) {
   const env = useEnv()
   const [base] = useState({ session, segments })
   const [people, setPeople] = useState(base.session.participants ?? [])
@@ -271,6 +272,16 @@ export function TranscriptDraft({ session, segments, reload, unavailable, retry 
           </ion-item>
         </ion-list>
       )}
+      <PreparedReview
+        session={stale ? base.session : session}
+        rows={base.segments}
+        terms={stale ? [] : terms}
+        locked={locked}
+        dirty={!!changes.size || people !== (base.session.participants ?? people)}
+        current={(row) => value(row).editedText ?? row.text}
+        edit={edit}
+        jump={move}
+      />
       {cleanup.controls}
       {base.segments.length > PAGE && (
         <ion-list inset={true}>

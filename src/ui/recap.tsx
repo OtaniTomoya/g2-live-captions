@@ -9,6 +9,7 @@ import {
   type Recap,
   type RecapSettings,
   type Style,
+  selectedRecap as selected,
   styles,
   type Template,
   templates,
@@ -183,10 +184,6 @@ function Choices({
       </ion-item>
     </>
   )
-}
-function selected(prefs: RecapSettings, modeId: string | undefined) {
-  const d = prefs.defaults.find((d) => d.modeId === modeId)
-  return { id: d?.templateId ?? 'general', style: d?.style ?? '標準' }
 }
 export function RecapPreferences() {
   const { prefs, fallback } = usePreferences()
@@ -455,6 +452,11 @@ export function RecapPanel({
             保存済みの{recap.count}発言（{recap.revision ? '編集第' + recap.revision + '版' : '未編集'}
             ）を使用。AIの解釈は引用元と照らし合わせてください。書き出しには要約と出典も含まれます。
           </Hint>
+          {session.post?.phase === 'done' && (
+            <Hint>
+              記憶の候補は下の要点・決定・行動です。履歴への質問では元の発言を参照します。重複して登録する必要はありません。
+            </Hint>
+          )}
           {!!recap.uncited?.length && (
             <WarnCard>
               最終的な引用がない区間（最初と最後の発言開始日時）　{uncitedTimes(recap.uncited)}
@@ -475,7 +477,7 @@ export function RecapPanel({
                       const row = byId.get(s.id)
                       return row ? (
                         <p class="recap-source" key={j}>
-                          {fmtTime(row.at)}　
+                          {fmtDateTime(row.at)}　
                           {participantLabel(session.participants, row.participantId) ??
                             (row.speaker === 'unknown' ? '話者不明' : SPEAKER_LABEL[row.speaker])}
                           「{s.quote}」

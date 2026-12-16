@@ -280,6 +280,7 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
       db,
       getSettings,
       updateSettings: (fn) => store.update(fn),
+      postprocess: store,
       savingAI: () => Boolean(store.get().pendingAI),
       savingMic: () => Boolean(store.get().pendingMic),
       getModes,
@@ -299,8 +300,11 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
     db.close()
     return
   }
+  window.addEventListener('pagehide', () => main.suspendProcessing())
+  window.addEventListener('pageshow', () => main.resumeProcessing())
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState !== 'visible') return
+    if (document.visibilityState !== 'visible') return main.suspendProcessing()
+    main.resumeProcessing()
     void main.recover()
     void translate.recover()
   })

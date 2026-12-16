@@ -1227,3 +1227,64 @@ it('reserves the retention extension after a minor clock reversal before the dea
   expect((await readPolicy(db))?.pending[0]?.extended).toBe(true)
   expect(await db.sessions.count()).toBe(1)
 })
+
+describe('post-session processing (§34)', () => {
+  const request = { id: 'job', destination: 'generation', sessionCap: 3 }
+  async function finish(calls = 0) {
+    await db.sessions.add({ ...session('s', 0), llmCalls: calls })
+    await db.segments.add({ sessionId: 's', at: 1, text: 'えっと、発言', speaker: 'self' })
+    await finalizeSession(db, 's', 2, undefined, request)
+    return (await db.sessions.get('s'))?.post
+  }
+  it('keeps one job at the first End and invalidates it on correction', async () => {
+    const post = await finish()
+    expect(post).toMatchObject({ id: 'job', phase: 'queued', revision: 0, spent: 0, destination: 'generation' })
+    expect(await finalizeSession(db, 's', 3, undefined, { ...request, id: 'duplicate' })).toBe('already')
+    expect((await db.sessions.get('s'))?.post).toEqual(post)
+    expect(await saveTranscript(db, 's', 0, [], [{ id: 1, editedText: '訂正' }], () => true)).toBe('saved')
+    expect((await db.sessions.get('s'))?.post).toBeUndefined()
+  })
+  it('retains only local preparation if the last live slot was already taken', async () => {
+    const post = await finish(3)
+    expect(post?.phase).toBe('queued')
+    expect(post?.destination).toBeUndefined()
+  })
+  it('never schedules cue-only or recovered historical rows', async () => {
+    await db.sessions.add(session('s', 0))
+    await db.cues.add({
+      sessionId: 's',
+      at: 1,
+      text: 'ヒント',
+      label: '例',
+      trigger: '発言',
+      kind: 'cue',
+      quiet: false,
+    })
+    await finalizeSession(db, 's', 2, undefined, request)
+    expect((await db.sessions.get('s'))?.post).toBeUndefined()
+    await db.sessions.add(session('old', 0))
+    await db.segments.add({ sessionId: 'old', at: 1, text: '発言', speaker: 'other' })
+    await finalizeSession(db, 'old', 2)
+    expect((await db.sessions.get('old'))?.post).toBeUndefined()
+  })
+  it('reserves the daily slot and dispatch marker together, never on refusal', async () => {
+    await finish()
+    const mark = vi.fn(async () => {
+      await db.sessions.update('s', { 'post.spent': 1 })
+      throw new Error('stopped')
+    })
+    const reserve = (limit: number) =>
+      takeDailyCall(
+        db,
+        () => 5,
+        () => limit,
+        undefined,
+        { recapSources: async () => true, markDispatch: mark },
+      )
+    expect((await reserve(0)).ok).toBe(false)
+    expect(mark).not.toHaveBeenCalled()
+    await expect(reserve(1)).rejects.toThrow('stopped')
+    expect((await usageOn(db, 5)).llmCalls).toBe(0)
+    expect((await db.sessions.get('s'))?.post?.spent).toBe(0)
+  })
+})

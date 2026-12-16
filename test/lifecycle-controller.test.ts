@@ -4880,3 +4880,30 @@ it.each(['pause', 'double'])(
     expect(lifetime.aborted).toBe(true)
   },
 )
+
+it.each([true, false])('runs detached post-processing only when minutes are enabled (%s)', async (enabled) => {
+  const settings = configured({ mic: 'phone', lensHintSeen: true })
+  const postprocess = { summaryDestination: vi.fn(() => 'target'), verifyDestination: vi.fn(async () => true) }
+  const env = setup({
+    settings: { ...settings, display: { ...settings.display, showMinutes: enabled } },
+    deps: { postprocess },
+  })
+  await startPhone(env)
+  await say(env, '提出は木曜です')
+  const id = env.live()!.id
+  vi.spyOn(env.transport, 'complete').mockImplementation(async (call) => {
+    if (call.schema?.name === 'saved_recap')
+      return JSON.stringify({
+        points: [{ kind: 'decision', text: '提出は木曜', sources: [{ turn: 1, quote: '木曜' }] }],
+        edits: [],
+      })
+    if (call.schema?.name === 'verify_recap') return '{"verdicts":[{"point":1,"result":"supported"}]}'
+    return '{"minutes":[]}'
+  })
+  await done(env.c.end())
+  await settle(300)
+  expect((await env.db.sessions.get(id))?.post).toMatchObject(
+    enabled ? { phase: 'done', spent: 2 } : { phase: 'local', spent: 0 },
+  )
+  expect(!!(await env.db.recaps.get(id))).toBe(enabled)
+})

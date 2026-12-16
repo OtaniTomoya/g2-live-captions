@@ -1,0 +1,148 @@
+import { useMemo, useState } from 'preact/hooks'
+import { acknowledgeSpeakers, participantLabel, type SegmentRow, type SessionRow } from '../db'
+import { suggestions } from '../transcript/cleanup'
+import { speakerWarnings, type Term } from '../transcript/review'
+import { SpeechPager, size } from './cleanup'
+import { Hint } from './common'
+import { useEnv } from './env'
+import { fmtTime } from './format'
+
+export function automaticTitle(s: SessionRow) {
+  return !s.hideAutoTitle && !s.title ? s.post?.title : undefined
+}
+export function postStatus(s: SessionRow) {
+  const p = s.post
+  if (!p) return ''
+  const label =
+    p.phase === 'queued'
+      ? '自動整理の準備中'
+      : p.phase === 'sending'
+        ? 'AIで整理中'
+        : p.phase === 'done'
+          ? '自動整理が完了しました'
+          : p.message
+  return (label ?? '自動整理を停止しました') + '　AI利用 ' + p.spent + (p.total ? ' / ' + p.total : '') + '回'
+}
+
+type ReviewProps = {
+  session: SessionRow
+  rows: SegmentRow[]
+  terms: Term[]
+  locked: boolean
+  dirty: boolean
+  current: (row: SegmentRow) => string
+  edit: (row: SegmentRow, text: string) => void
+  jump: (page: number) => void
+}
+export function PreparedReview({ session, rows, terms, locked, dirty, current, edit, jump }: ReviewProps) {
+  const env = useEnv()
+  const [page, move] = useState(0)
+  const [warningPage, next] = useState(0)
+  const [message, report] = useState('')
+  const warnings = useMemo(() => speakerWarnings(session.participants ?? [], rows), [session.participants, rows])
+  const prepared = useMemo(() => suggestions(rows), [rows])
+  const review = terms.flatMap((t) => {
+    const row = rows[t.turn - 1],
+      evidence = rows[t.evidence - 1]
+    if (!row || !evidence) return []
+    const before = row.editedText ?? row.text
+    if (!before.includes(t.before) || !(evidence.editedText ?? evidence.text).includes(t.after)) return []
+    return [
+      {
+        row,
+        turn: t.turn,
+        before,
+        after: before.replace(t.before, () => t.after),
+        proof:
+          '用語の候補　発言' +
+          t.evidence +
+          '（' +
+          fmtTime(evidence.at) +
+          '）「' +
+          (evidence.editedText ?? evidence.text) +
+          '」',
+      },
+    ]
+  })
+  const items = [...review, ...prepared.map((p) => ({ ...p, proof: 'つなぎ言葉の整理' }))]
+  async function acknowledge(e: Event) {
+    const target = e.currentTarget as HTMLElement
+    const tab = env.nav.current()
+    try {
+      const ok = await acknowledgeSpeakers(
+        env.store.db,
+        session.id,
+        session.transcriptRevision ?? 0,
+        () => env.store.active() && target.isConnected && env.nav.current() === tab,
+      )
+      report(ok ? '話者の確認を記録しました。' : '会話が変更されました。読み直してください。')
+    } catch {
+      report('確認を記録できませんでした。もう一度お試しください。')
+    }
+  }
+  return (
+    <>
+      {session.post && (
+        <ion-list inset={true}>
+          <ion-list-header>整理案（保存前）</ion-list-header>
+          <Hint>
+            元の発言はそのままです。採用する案を下書きに反映し、内容を確認して保存してください。用語の候補はAIによる推測です。
+          </Hint>
+          {!items.length && <ion-item>整理の候補はありません。</ion-item>}
+          {items.slice(page, page + size).map(({ turn, row, before, after, proof }, i) => (
+            <ion-item key={i}>
+              <ion-label class="ion-text-wrap" style={{ overflowWrap: 'anywhere' }}>
+                <p>
+                  発言{turn}　{fmtTime(row.at)}　{participantLabel(session.participants, row.participantId)}
+                </p>
+                <p>{proof}</p>
+                <p>元の発言　{before}</p>
+                <p>整理案　{after}</p>
+                <ion-button
+                  data-prepared={turn}
+                  fill="clear"
+                  disabled={locked || current(row) !== before}
+                  onClick={() => edit(row, after)}
+                >
+                  {current(row) === before ? '下書きに反映' : '下書きで変更済み'}
+                </ion-button>
+              </ion-label>
+            </ion-item>
+          ))}
+          {items.length > size && <SpeechPager page={page} total={items.length} move={move} testId="prepared-next" />}
+        </ion-list>
+      )}
+      {(session.participants ?? []).length < 3 ? (
+        <Hint>
+          録音時の自分・相手の区別だけでは参加者を特定できません。3人以上を登録して保存すると、話者の割り当てを確認できます。
+        </Hint>
+      ) : (
+        !session.speakersReviewed &&
+        warnings.length > 0 && (
+          <ion-list inset={true}>
+            <ion-list-header>話者の確認（{warnings.length}件）</ion-list-header>
+            <Hint>保存時点の割り当てです。録音時の話者は目安です。自動で変更されることはありません。</Hint>
+            {warnings.slice(warningPage, warningPage + size).map(({ turn, row, reason }) => (
+              <ion-item key={row.id} button={true} onClick={() => jump(Math.floor((turn - 1) / size) * size)}>
+                <ion-label class="ion-text-wrap" style={{ overflowWrap: 'anywhere' }}>
+                  {reason}
+                  <p>
+                    発言{turn}　{fmtTime(row.at)}　{participantLabel(session.participants, row.participantId)}　
+                    {row.editedText ?? row.text}
+                  </p>
+                </ion-label>
+              </ion-item>
+            ))}
+            {warnings.length > size && (
+              <SpeechPager page={warningPage} total={warnings.length} move={next} testId="warnings-next" />
+            )}
+            <ion-button fill="clear" disabled={locked || dirty} onClick={acknowledge}>
+              すべて確認済みにする
+            </ion-button>
+          </ion-list>
+        )
+      )}
+      {message && <Hint>{message}</Hint>}
+    </>
+  )
+}
