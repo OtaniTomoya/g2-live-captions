@@ -1560,6 +1560,84 @@ describe('web answer boundaries', () => {
     for (const { cue } of of('action')) expect(cue.text).not.toMatch(/example\.|other\.|x\.jp|https:\/\//)
     expect(JSON.stringify(await db.cues.toArray())).not.toContain(url)
   })
+  it.each([
+    'foo\n```js\ntruncated',
+    'foo\n```js\n\n```',
+    'foo\n```js\nx\n```\n```js\ny\n```',
+    'foo\n```\nhttps://example.invalid/info\n```',
+    'foo\n```\nfixture-only\n```',
+    'foo\n```\n' + 'あ'.repeat(8193) + '\n```',
+  ])('§64 retains the explanation without unsafe or broken code %#', async (answer) => {
+    send.mockResolvedValueOnce(
+      Response.json({ results: [{ title: '情報', content: '参考', url: 'https://example.invalid/info' }] }),
+    )
+    t.replies.push('{"query":"Python"}', answer)
+    await engine.runAction(ANSWER_LAST)
+    await settle()
+    const row = (await db.cues.toArray()).at(-1)!
+    expect(row.text).toMatch(/^ウェブ参照　foo　.*コード/)
+    expect(row).not.toHaveProperty('code')
+    expect(of('action').at(-1)?.cue).not.toHaveProperty('code')
+  })
+  it.each(['fixture-only', 'fixture-\u200Bonly', 'fixture-**only**'])(
+    '§64 never displays or saves a split credential in the explanation %#',
+    async (secret) => {
+      t.replies.push('{"query":null}', '説明 ' + secret + ' です。\n```js\nlet n = 1\n```')
+      await engine.runAction(ANSWER_LAST)
+      await settle()
+      for (const { cue } of of('action')) expect(cue.text).not.toContain('fixture-')
+      const data = JSON.stringify(await db.cues.toArray())
+      expect(data).not.toContain('fixture-')
+      expect(of('action').at(-1)?.cue.text).toContain('キー')
+    },
+  )
+  it.each(['\n``js\nsecretPart\n```', '\n`', '\n``', '```js\nsecretPart\n```'])(
+    '§64 marks incomplete or inline fences without exposing code %#',
+    async (suffix) => {
+      t.replies.push('{"query":null}', '説明です。' + suffix)
+      await engine.runAction(ANSWER_LAST)
+      await settle()
+      for (const { cue } of of('action')) {
+        expect(cue.text).not.toMatch(/secretPart|`/)
+        expect(cue).not.toHaveProperty('code')
+      }
+      expect(of('action').at(-1)?.cue.text).toContain('不完全')
+      expect(JSON.stringify(await db.cues.toArray())).not.toContain('secretPart')
+    },
+  )
+  it('§64 leaves an ordinary inline identifier in the completed explanation', async () => {
+    t.replies.push('{"query":null}', '使うのは `map`')
+    await engine.runAction(ANSWER_LAST)
+    expect(of('action').at(-1)?.cue.text).toBe('ウェブ未確認　使うのは `map`')
+  })
+  it('§64 accepts a separate indented opening line without trimming the code', async () => {
+    const code = '  const a = b | c'
+    t.replies.push('{"query":null}', '説明です。\r\n  ```js\r\n' + code + '\r\n  ```')
+    await engine.runAction(ANSWER_LAST)
+    await settle()
+    expect(of('action').at(-1)?.cue.code).toBe(code)
+    expect((await db.cues.toArray()).at(-1)?.code).toBe(code)
+    for (const { cue } of of('action')) expect(cue.text).not.toContain('const')
+  })
+  it('preserves indentation and operators on the phone without streaming code to the glasses', async () => {
+    const url = 'https://example.invalid/info'
+    send.mockResolvedValueOnce(Response.json({ results: [{ title: '例', content: '論理和の例', url }] }))
+    const code = 'def fallback(a, b):\n    return a | b'
+    t.replies.push('{"query":"Python 論理和"}', 'ビットごとの論理和です。\n```python\n' + code + '\n```')
+    await engine.runAction(ANSWER_LAST)
+    await settle()
+    const frames = of('action')
+    for (const { cue } of frames) {
+      expect(cue.text).not.toMatch(/fallback|return|`/)
+      if (cue.streaming) expect(cue).not.toHaveProperty('code')
+    }
+    expect(frames.at(-1)?.cue).toMatchObject({ code, streaming: false })
+    expect(frames.at(-1)?.cue.text).toContain('ウェブ参照　ビットごとの論理和です。')
+    const saved = await db.cues.toArray()
+    expect(saved.at(-1)).toMatchObject({ code })
+    expect(JSON.stringify(saved)).not.toContain(url)
+    expect(t.calls).toHaveLength(2)
+  })
   it('cleans up when action setup throws', async () => {
     vi.spyOn(web, 'snapshot').mockImplementationOnce(() => {
       throw new Error('unavailable')

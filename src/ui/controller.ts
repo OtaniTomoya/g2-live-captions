@@ -27,6 +27,7 @@ export interface LiveLine {
 }
 
 export interface LiveCue {
+  readonly code?: string
   readonly photoCredit?: import('../cues/portrait').Credit | null
   readonly sources?: import('../cues/web-answer').Sources
   readonly id: number

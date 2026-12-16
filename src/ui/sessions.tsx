@@ -11,6 +11,7 @@ import {
 } from '../db'
 import type { Format } from '../documents'
 import type { TaskRow } from '../tasks'
+import { CodeAnswer } from './code-answer'
 import { evChecked, evValue, Page, StorageWarning, useLocalZone, WarnCard } from './common'
 import { useController, useData, useEnv } from './env'
 import { currentExport, exportJob, publishExport, useExportRecovery } from './export-job'
@@ -850,6 +851,7 @@ export function SessionDetailPage({
             <ion-label class="ion-text-wrap cue-item session-title">
               <p>{cueLabel(s, selectedCue)}</p>
               <div class="cue-text">{selectedCue.text}</div>
+              {selectedCue.code && <CodeAnswer code={selectedCue.code} />}
               <CueBookmark session={s} cue={selectedCue} />
             </ion-label>
           </ion-item>
@@ -1036,6 +1038,7 @@ export function SessionDetailPage({
                   </span>
                 </div>
                 <div class="cue-text">{c.text}</div>
+                {c.code && <CodeAnswer code={c.code} />}
                 <CueBookmark session={s} cue={c} />
                 {c.trigger ? <div class="cue-trigger">「{c.trigger}」</div> : null}
               </ion-label>

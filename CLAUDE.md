@@ -69,6 +69,7 @@ module.
 - `src/main.ts` entry, bridge/storage startup, pending deletion recovery and retry (`test/startup.test.ts`). `src/host.ts` single SDK bridge shared by the main and
   translate controllers (ownership, start-up page vs rebuild).
 - `src/weather.ts` optional idle weather (§45), `src/ui/weather.tsx` consent and attribution, `test/weather.test.ts` timing and data boundaries.
+- `src/cues/code-answer.ts` and `src/ui/code-answer.tsx` phone code blocks (§64), tested in `test/cue-engine.test.ts`, `test/lifecycle-controller.test.ts` and `test/ui-session.test.tsx`.
 - `src/lifecycle/ask-tile.ts` idle voice questions (§63), tested in `test/lifecycle-controller.test.ts`.
 - `src/lifecycle/hub.ts` idle tools, clock, sleep and task pages (§38), `src/ui/hub.tsx` settings, `test/hub.test.ts` layout and preference checks.
 - `src/lifecycle/reader.ts` saved session picker and paged local lens reader (§36).

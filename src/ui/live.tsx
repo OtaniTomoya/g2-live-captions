@@ -3,10 +3,12 @@ import { containsCredential, llmForUse, type MicSource, originOf } from '../conf
 import { shortInstruction } from '../generate-mode'
 import { labelCommand } from '../live-speakers'
 import { isCaptionsOnly } from '../modes'
+import { CodeAnswer } from './code-answer'
 import { CLOSE_ONLY, evValue, Hint, MicCloseCard, micCloseWarning, Page, StorageWarning, WarnCard } from './common'
 import type { LiveCue, LiveSession, MicFailure, UiCueState } from './controller'
 import { VoiceInput } from './dictation'
 import { type Env, errorText, useController, useData, useEnv } from './env'
+import { useExportRecovery } from './export-job'
 import { DraftPanel } from './followup'
 import {
   cueTag,
@@ -73,6 +75,7 @@ export function MinuteList({
 export const MINUTES_EMPTY_LIVE = 'まだありません。数分話すと、ここに話題・質問と答え・決まったことが追加されます。'
 
 export function CueList({ cues }: { cues: readonly LiveCue[] }) {
+  const { recovery } = useExportRecovery()
   if (cues.length === 0)
     return (
       <div class="empty">
@@ -83,6 +86,7 @@ export function CueList({ cues }: { cues: readonly LiveCue[] }) {
     )
   return (
     <ion-list inset={true} data-testid="cue-list">
+      {recovery}
       {[...cues].reverse().map((c) => (
         <ion-item key={c.id} lines="full">
           <ion-label class="ion-text-wrap cue-item">
@@ -97,6 +101,7 @@ export function CueList({ cues }: { cues: readonly LiveCue[] }) {
               {c.text}
               {c.streaming ? <ion-spinner name="dots" style={{ height: '14px' }} /> : null}
             </div>
+            {c.code && !c.streaming && <CodeAnswer code={c.code} />}
             {c.photoCredit === null && <div class="cue-trigger">人物写真を取得できませんでした。</div>}
             {c.photoCredit && (
               <div class="cue-trigger" style={{ overflowWrap: 'anywhere' }}>
