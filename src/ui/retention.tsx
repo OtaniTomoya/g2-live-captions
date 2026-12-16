@@ -37,7 +37,10 @@ export function useRetention() {
     const check = () => {
       if (store.active() && !document.hidden)
         void reconcile(store.db).catch(() => {
-          if (mounted && store.active()) overlays.toast(failed, 'danger')
+          if (mounted && store.active()) {
+            store.db.retentionChanges.dispatchEvent(new Event('failed'))
+            overlays.toast(failed, 'danger')
+          }
         })
     }
     const start = () => {

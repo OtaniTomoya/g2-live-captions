@@ -35,6 +35,7 @@ import {
 } from './format'
 import { HistoryPage } from './history'
 import { MinuteList } from './live'
+import { PeoplePage } from './people'
 import { SessionPlace } from './place'
 import { automaticTitle, postStatus } from './postprocess'
 import { RecapPanel } from './recap'
@@ -74,6 +75,14 @@ export function SessionsPage() {
           onClick={() => env.nav.push(<HistoryPage open={(id) => env.nav.push(<SessionDetailPage id={id} />)} />)}
         >
           <ion-label>履歴を検索</ion-label>
+        </ion-item>
+        <ion-item
+          button={true}
+          detail={true}
+          data-testid="people-open"
+          onClick={() => env.nav.push(<PeoplePage open={(id) => env.nav.push(<SessionDetailPage id={id} />)} />)}
+        >
+          <ion-label>人物</ion-label>
         </ion-item>
       </ion-list>
       {sessions && folders.controls}
