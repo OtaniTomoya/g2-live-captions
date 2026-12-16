@@ -3467,6 +3467,7 @@ it('edits the saved microphone separately while recording with the lens off', as
   await settle()
   await click($('[data-testid=nav-stt]'))
   expect(top().textContent).toContain('次回のマイク')
+  expect(top().textContent).toContain('スマホからグラス表示オンで始めるときの既定')
   expect(top().textContent).toContain('現在はスマホのマイクを使用')
   await ion($('[data-testid=mic-segment]'), 'ionChange', { value: 'glasses' })
   expect(h.store.get().settings.mic).toBe('glasses')
