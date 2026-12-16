@@ -132,3 +132,22 @@ it('rejects forged data lengths even with the correct outer WAV size', async () 
   view.setUint32(pos + 4, buffer.byteLength, true)
   await expect(convertRecording(new Blob([buffer]))).rejects.toThrow()
 })
+it.each(['ds64', 'duplicate-format', 'partial-frame'] as const)('refuses a conflicting WAV %s', async (why) => {
+  const buffer = await (await wav()).arrayBuffer()
+  const pos = new TextDecoder('latin1').decode(buffer).indexOf('data')
+  expect(pos).toBeGreaterThan(0)
+  const block = buffer.slice(12, 36)
+  const v = new DataView(block)
+  if (why === 'ds64') {
+    v.setUint32(0, 0x64733634)
+    v.setBigUint64(8, BigInt(buffer.byteLength + 16), true)
+    v.setBigUint64(16, 96000n, true)
+  }
+  const insert = why === 'partial-frame' ? new ArrayBuffer(0) : block
+  const length = buffer.byteLength + insert.byteLength - (why === 'partial-frame' ? 2 : 0)
+  const header = new DataView(buffer)
+  header.setUint32(4, length - 8, true)
+  if (why === 'partial-frame') header.setUint32(pos + 4, length - pos - 8, true)
+  const file = new Blob([buffer.slice(0, pos), insert, buffer.slice(pos)]).slice(0, length)
+  await expect(convertRecording(file)).rejects.toThrow()
+})

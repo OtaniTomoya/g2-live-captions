@@ -22,13 +22,30 @@ async function checkWave(file: Blob) {
   const header = new DataView(await file.slice(0, 12).arrayBuffer())
   if (header.getUint32(0) !== 0x52494646 || header.getUint32(4, true) + 8 !== file.size) throw new Error()
   let offset = 12
+  let block = 0
   let data = false
   for (let n = 0; offset < file.size; n++) {
     if (n >= 1024) throw new Error()
     const chunk = new DataView(await file.slice(offset, offset + 8).arrayBuffer())
     const size = chunk.getUint32(4, true)
-    if (chunk.getUint32(0) === 0x64617461) {
-      if (data || !size) throw new Error()
+    const id = chunk.getUint32(0)
+    // ds64 can override even an ordinary RIFF data length in the decoder.
+    if (id === 0x64733634) throw new Error()
+    if (id === 0x666d7420) {
+      // fmt
+      if (block || size < 16) throw new Error()
+      const fmt = new DataView(await file.slice(offset + 8, offset + 24).arrayBuffer())
+      block = fmt.getUint16(12, true)
+      if (
+        !block ||
+        block * 8 !== fmt.getUint16(2, true) * fmt.getUint16(14, true) ||
+        fmt.getUint32(8, true) !== block * fmt.getUint32(4, true)
+      )
+        throw new Error()
+    }
+    if (id === 0x64617461) {
+      // data
+      if (!block || data || !size || size % block) throw new Error()
       data = true
     }
     offset += 8 + size + (size % 2)
