@@ -408,7 +408,7 @@ export function actionSystemPrompt(m: Mode): string {
 }
 
 export function actionUserPrompt(c: PromptContext, request: string): string {
-  return `${contextBlock({ ...c, recent: [] })}\n\nRequest: ${request}`
+  return `${contextBlock({ ...c, sessionContext: '', recent: [] })}\n\nRequest: ${request}`
 }
 
 /** Built-in 要約 action (actions menu, SPEC §5.4). */
