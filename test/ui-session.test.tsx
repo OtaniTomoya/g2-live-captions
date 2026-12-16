@@ -535,7 +535,31 @@ describe('live session view', () => {
     expect(turns[0]?.textContent).toContain('話者1・例示名')
     expect(turns[1]?.textContent).not.toContain('例示名')
   })
+  it.each(['question', 'guidance'])(
+    '§62 reviews %s speech before replacing text and confirming a command',
+    async (field) => {
+      const h = await live()
+      const act = vi.fn(async () => true)
+      h.env.controller.controlLive = act
+      h.env.controller.dictate = () => ({
+        finish: vi.fn(),
+        cancel: vi.fn(),
+        result: Promise.resolve({ text: 'ヒントを減らして' }),
+      })
+      await ion($('[data-testid=live-tabs]'), 'ionChange', { value: 'ask' })
+      const selector = '[data-testid=voice-' + field + '] '
+      await click($(selector + '[data-testid=begin-voice]'))
+      await settle()
+      expect(top().querySelector('[data-testid=live-control]')).toBeNull()
+      await click($(selector + '[data-testid=use-voice]'))
+      expect(act).not.toHaveBeenCalled()
+      await click($('[data-testid=live-control]'))
+      expect(act).toHaveBeenCalledWith(h.controller.getState().live!.id, 'fewer')
+    },
+  )
   it.each([
+    ['guidance', 'ヒントを十 分止めて。', 'pauseHints'],
+    ['live-question', 'ヒントを、10分止めて。', 'pauseHints'],
     ['live-question', 'ヒントを１０分止めて。', 'pauseHints'],
     ['guidance', 'ヒントを減らして', 'fewer'],
     ['live-question', 'pause the session', 'pauseRecording'],

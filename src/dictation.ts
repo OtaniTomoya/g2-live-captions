@@ -1,0 +1,78 @@
+import { containsCredential, type Settings } from './config'
+import { SttSession } from './stt/session'
+import type { PcmFrame, SttEngine, SttEvent } from './stt/types'
+import { joinText } from './translate/units'
+
+export type DictationResult = { text: string } | { error: string }
+export type DictationHandle = Pick<Dictation, 'finish' | 'cancel' | 'result'>
+
+export class Dictation {
+  private readonly session = new SttSession((e) => this.receive(e))
+  private readonly limit = setTimeout(() => this.finish(), 20000)
+  private quiet?: ReturnType<typeof setTimeout>
+  private stable = ''
+  private partial = ''
+  private ended = false
+  private resolve!: (result: DictationResult) => void
+  readonly result = new Promise<DictationResult>((resolve) => {
+    this.resolve = resolve
+  })
+
+  constructor(
+    private readonly settings: Settings,
+    private readonly release: () => void,
+  ) {}
+
+  start(create: (emit: (e: SttEvent) => void) => SttEngine) {
+    void this.session.start(create).catch(() => this.failed())
+  }
+
+  push(frame: PcmFrame) {
+    if (frame.speaker !== 'other') this.session.current?.push(frame)
+  }
+
+  private failed() {
+    this.cancel('音声入力に接続できません。音声認識の設定や同時接続数を確認してください。')
+  }
+
+  private receive(e: SttEvent) {
+    if (this.ended) return
+    if (e.type === 'status') {
+      if (!['connecting', 'listening'].includes(e.status.kind)) this.failed()
+      return
+    }
+    if (e.type !== 'partial' && e.type !== 'final') return
+    const text = e.text.trim()
+    if (e.type === 'final') {
+      this.stable = joinText(this.stable, text).trim()
+      this.partial = ''
+    } else this.partial = text
+    if (joinText(this.stable, this.partial).trim().length > 500) return this.cancel('500文字以内で話し直してください。')
+    if (text) {
+      clearTimeout(this.quiet)
+      this.quiet = setTimeout(() => this.finish(), 2000)
+    }
+  }
+
+  finish() {
+    const text = joinText(this.stable, this.partial).trim()
+    if (!text) return this.cancel('聞き取れませんでした。もう一度お試しください。')
+    if (containsCredential(text, this.settings)) return this.cancel('キーを含む音声入力は使えません。')
+    this.close({ text })
+  }
+
+  cancel(error = '音声入力を中止しました。') {
+    this.close({ error })
+  }
+
+  private close(result: DictationResult) {
+    if (this.ended) return
+    this.ended = true
+    clearTimeout(this.limit)
+    clearTimeout(this.quiet)
+    this.stable = this.partial = ''
+    void this.session.stop().catch(() => {})
+    this.release()
+    this.resolve(result)
+  }
+}

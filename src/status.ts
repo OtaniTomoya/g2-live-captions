@@ -82,6 +82,7 @@ export const STATUS_TEXT = {
   privateIdle: 'プライベート　保存しません',
   privateLive: '● 認識中　保存しません',
   listening: '● 認識中',
+  dictating: '音声入力中 会話記録を中断',
   connecting: '… 認識に接続中',
   reconnecting: '… 認識 再接続中',
   /** STT recovery after a server-side failure (Deepgram 5xx / WS 1011–1014; SPEC §5.8). */

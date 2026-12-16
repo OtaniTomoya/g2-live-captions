@@ -21,7 +21,7 @@ export function liveControl(text: string): LiveControl | undefined {
   if (/^(?:録音|会話|セッション)を?一時停止(?:して(?:ください)?)?$|^pause (?:the )?(?:session|recording)$/u.test(s))
     return 'pauseRecording'
   if (
-    /^(?:自動)?ヒントを? ?10 ?分(?:間)? ?(?:一時停止|停止|止め)(?:して|て)?(?:ください)?$|^pause (?:cues|hints) for (?:ten|10) minutes$/u.test(
+    /^(?:自動)?ヒントを?、? ?(?:10|十) ?分(?:間)? ?(?:一時停止|停止|止め)(?:して|て)?(?:ください)?$|^pause (?:cues|hints) for (?:ten|10) minutes$/u.test(
       s,
     )
   )

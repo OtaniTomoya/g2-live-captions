@@ -7,6 +7,7 @@ import { labelCommand } from '../live-speakers'
 import { searchNames } from '../search'
 import { evValue, Hint, WarnCard } from './common'
 import type { LiveSession } from './controller'
+import { VoiceInput } from './dictation'
 import { useData } from './env'
 import { fmtTime, SPEAKER_LABEL } from './format'
 import { ConfirmControl, liveControl } from './live-controls'
@@ -112,6 +113,18 @@ export function LiveQuestion({ live }: { live: LiveSession }) {
           />
         </ion-item>
       </ion-list>
+      <VoiceInput
+        id={live.id}
+        field="question"
+        disabled={op.busy}
+        useText={(value) => {
+          set(value)
+          show(undefined)
+          receipt.current = undefined
+          setUsage('')
+          op.report('')
+        }}
+      />
       {label ? (
         <SpeakerEditor live={live} command={label} clear={() => set('')} />
       ) : command ? (
