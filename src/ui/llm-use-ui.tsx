@@ -2,6 +2,7 @@ import { useState } from 'preact/hooks'
 import {
   activeLlm,
   effortForUse,
+  hasMailKey,
   isReducedEffort,
   LLM_USES,
   type LlmUse,
@@ -100,10 +101,12 @@ export function LlmUseSheet({ use, close }: { use: LlmUse; close: () => void }) 
     model: model.trim() === '' ? null : model.trim(),
     effort: effort === USE_DEFAULT_EFFORT[use] ? null : effort,
   }
+  const secret = hasMailKey(model)
   const dirty = JSON.stringify(next) !== JSON.stringify(stored)
   const draft: Settings = { ...settings, llmUse: { ...settings.llmUse, [use]: next } }
 
   const save = async () => {
+    if (secret) return
     setSaving(true)
     try {
       await env.store.update((s) => ({ ...s, llmUse: { ...s.llmUse, [use]: next } }))
@@ -117,6 +120,7 @@ export function LlmUseSheet({ use, close }: { use: LlmUse; close: () => void }) 
   }
 
   const test = async () => {
+    if (secret) return
     const eff = llmForUse(draft, use)
     if (!eff) return
     setTesting(true)
@@ -210,6 +214,7 @@ export function LlmUseSheet({ use, close }: { use: LlmUse; close: () => void }) 
             </ion-select>
           </ion-item>
         </ion-list>
+        {secret && <Hint>モデル名に通知専用キーは使えません。</Hint>}
         <Hint>
           モデルを空欄にすると接続先のモデルを使います。キーはその接続先にだけ送られます。即答が必要な用途は「最小」、正確さ優先は「中」以上。
         </Hint>
@@ -217,7 +222,7 @@ export function LlmUseSheet({ use, close }: { use: LlmUse; close: () => void }) 
           <ion-button
             style={{ flex: 1 }}
             fill="outline"
-            disabled={!record || testing}
+            disabled={secret || !record || testing}
             data-testid="use-test"
             onClick={test}
           >
@@ -225,7 +230,7 @@ export function LlmUseSheet({ use, close }: { use: LlmUse; close: () => void }) 
           </ion-button>
           <ion-button
             style={{ flex: 1 }}
-            disabled={(!dirty && !recover) || saving}
+            disabled={secret || (!dirty && !recover) || saving}
             data-testid="use-save"
             onClick={save}
           >

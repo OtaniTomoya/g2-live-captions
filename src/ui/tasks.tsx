@@ -645,6 +645,10 @@ function Reminders() {
                     }))
                   )
                     return null
+                  if (env.taskScreen.mailRemoval) {
+                    env.overlays.toast('前の接続の解除が終わってから保存してください。', 'medium')
+                    return null
+                  }
                   const next = connection ? null : { origin, generation: mailId(), apiKey: secret.trim() }
                   const parsed = mailRecord.nullable().safeParse(next)
                   if (!parsed.success) {

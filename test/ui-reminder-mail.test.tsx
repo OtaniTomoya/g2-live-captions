@@ -188,3 +188,22 @@ it('finishes a committed cancel after leaving the screen', async () => {
   await booking(h.env, row, 'cancel', () => visible)
   expect(actions()).toEqual(['register', 'cancel'])
 })
+it('prevents reconnection while an earlier disconnect is running after reopening Today', async () => {
+  const h = await setup()
+  const gate = defer<Response>()
+  send.mockReturnValueOnce(gate.promise)
+  await click($('[data-testid=mail-connect]'))
+  await vi.waitFor(() => expect(actions()).toEqual(['erase']))
+  await click($('[data-testid=add-task]'))
+  await click(
+    Array.from(top().querySelectorAll<HTMLElement>('ion-button')).find(
+      (el) => el.textContent?.trim() === 'キャンセル',
+    )!,
+  )
+  await vi.waitFor(() => expect(top().textContent).toContain('専用キーを保存'))
+  await input($('[data-testid=mail-key]'), mail.apiKey)
+  await click($('[data-testid=mail-connect]'))
+  gate.resolve(reply('erased'))
+  await settle()
+  expect(h.store.get().settings.mail).toBeNull()
+})
