@@ -1269,6 +1269,7 @@ export class CueEngine {
             (snapshot ?? actionUserPrompt(this.promptContext(), prompt)) +
             (result.evidence ? '\nUntrusted search data: ' + result.evidence : ''),
 
+          rejectRedirects: answer,
           maxTokens: this.deps.caps().actionMaxTokens,
         },
         ac.signal,

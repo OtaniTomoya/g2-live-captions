@@ -835,7 +835,9 @@ describe('考える量 / reasoning effort (SPEC §8)', () => {
     let got = ''
     const g = fakeFetch((req) => ('reasoning_effort' in req.body ? reject() : sse([chunk('a'), chunk('b')])))
     const u = createLlmTransport(() => settingsWith({ presetId: 'openai' }), { fetch: g.fn })
-    expect(await u.stream(textCall, never(), (x) => (got = x))).toBe('ab')
+    expect(await u.stream({ ...textCall, rejectRedirects: true }, never(), (x) => (got = x))).toBe('ab')
+    for (const n of [1, 2])
+      expect(g.fn).toHaveBeenNthCalledWith(n, expect.anything(), expect.objectContaining({ redirect: 'error' }))
     expect(g.calls()).toBe(2)
     await u.complete(textCall, never()).catch(() => {})
     expect(g.calls()).toBe(3)

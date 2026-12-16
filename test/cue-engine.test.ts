@@ -1417,6 +1417,7 @@ describe('web answer boundaries', () => {
     await engine.runAction(ANSWER_LAST)
     expect(t.calls[0]?.call.maxTokens).toBe(1600)
     expect(t.calls[1]?.call.singleAttempt).toBeUndefined()
+    expect(t.calls[1]?.call.rejectRedirects).toBe(true)
   })
   it('stops on decision throttling', async () => {
     t.replies.push(new LlmError('rateLimit'))
@@ -1435,5 +1436,22 @@ describe('web answer boundaries', () => {
     await job
     expect(send).toHaveBeenCalledTimes(2)
     expect(of('action').at(-1)?.cue.text).toBe('ウェブ該当なし　答え')
+  })
+  it('marks a timed out decision booking unchecked', async () => {
+    const get = db.usage.get.bind(db.usage)
+    const gate = deferred()
+    vi.spyOn(db.usage, 'get')
+      .mockImplementationOnce(get)
+      .mockImplementationOnce(get)
+      .mockImplementationOnce(((k: string) => gate.promise.then(() => get(k))) as typeof db.usage.get)
+    t.replies.push('通常回答')
+    const action = engine.runAction(ANSWER_LAST)
+    await settle()
+    await advance(6000)
+    gate.resolve('')
+    await action
+    expect(of('action').at(-1)?.cue.text).toBe('ウェブ未確認　通常回答')
+    expect(t.calls).toHaveLength(1)
+    expect(send).not.toHaveBeenCalled()
   })
 })

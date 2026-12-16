@@ -117,10 +117,10 @@ export async function lookup(
     )
       return { mark: unchecked }
     const receipt: Receipt = {}
+    deciding = true
     const limit = AbortSignal.any([signal, AbortSignal.timeout(6000)])
     if (await abortable(reserve(limit, receipt), limit)) return { mark: unchecked }
     limit.throwIfAborted()
-    deciding = true
     const raw = await abortable(
       deps.transport.complete(
         {
