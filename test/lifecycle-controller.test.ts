@@ -10499,3 +10499,71 @@ it('§77 I-095 explicit dictated saves survive without speech or a session', asy
     if (['sessions', 'segments', 'cues', 'minutes'].includes(t.name)) expect(rows).toEqual([])
   }
 })
+
+describe('§86 library questions', () => {
+  it.each(['ok', 'exit', 'dispose', 'settings', 'cancel', 'missing', 'empty', 'conflict', 'key'])(
+    'checks evidence, settings and lifetime on %s',
+    async (why) => {
+      const e = setup()
+      const settings = e.settings()
+      const file = { id: 'local-id', title: '資料', createdAt: T0, bytes: 100 }
+      const text = '青葉は木曜です。'
+      await e.db.files.add(file)
+      await e.db.fileBodies.add({
+        id: file.id,
+        body: text + (why === 'key' ? settings.sttProviders[0]!.endpoint.apiKey : ''),
+      })
+      const request = {
+        settings,
+        question: '青葉はいつ？',
+        files: [file],
+        passages: [{ ordinal: 1, position: 1, text, revision: false }],
+      }
+      const controller = new AbortController()
+      const block = ['exit', 'dispose', 'settings', 'cancel', 'missing'].includes(why)
+      let release = () => {}
+      const raw = JSON.stringify({
+        points: why === 'empty' ? [] : [{ kind: 'key', text: '木曜日です。', sources: [{ turn: 1, quote: '木曜' }] }],
+      })
+      e.transport.replies.push(
+        block
+          ? new Promise<string>((resolve) => {
+              release = () => resolve(raw)
+            })
+          : raw,
+        JSON.stringify({ verdicts: [{ point: 1, result: why === 'conflict' ? 'conflict' : 'supported' }] }),
+      )
+      const job = e.c.askLibrary(request, controller.signal)
+      expect((await e.c.askLibrary(request, controller.signal)).message).toContain('開始できません')
+      if (block) {
+        await settle()
+        expect(e.transport.calls).toHaveLength(1)
+        if (why === 'exit') e.fb.sys(OsEventTypeList.SYSTEM_EXIT_EVENT)
+        if (why === 'dispose') void e.c.dispose()
+        if (why === 'settings') e.setSettings({ ...settings, llmProviders: [] })
+        if (why === 'cancel') controller.abort()
+        if (why === 'missing') {
+          await e.db.files.delete(file.id)
+          release()
+        }
+      }
+      const result = await done(job)
+      release()
+      if (why === 'ok')
+        expect(result.answer?.[0]?.sources[0]).toMatchObject({ title: '資料', quote: '木曜', start: 4, end: 5 })
+      else expect(result.answer).toBeUndefined()
+      if (why === 'empty') expect(result.message).toContain('見つかりません')
+      if (why === 'key') expect(result.message).toContain('認証情報')
+      const count = why === 'key' ? 0 : why === 'ok' || why === 'conflict' ? 2 : 1
+      expect(e.transport.calls).toHaveLength(count)
+      for (const call of e.transport.calls) {
+        expect(call.user).not.toContain(file.id)
+        expect(call).toMatchObject({ singleAttempt: 'references', use: 'actions' })
+      }
+      if (why !== 'dispose') {
+        expect((await e.db.usage.toArray())[0]?.llmCalls ?? 0).toBe(count)
+        expect(await e.db.sessions.count()).toBe(0)
+      }
+    },
+  )
+})

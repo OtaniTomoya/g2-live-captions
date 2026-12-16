@@ -65,6 +65,7 @@ import { actionsMenu, type Effect } from '../glasses/screen'
 import { HUB, READER } from '../glasses/strings'
 import type { Passage } from '../history'
 import { answerHistory, type HistoryAnswer, type HistoryStage } from '../history-answer'
+import { askLibrary, type LibraryReply, type LibraryRequest } from '../library-call'
 import { liveMemory } from '../live-memory'
 import { type AskLive, type LiveAnswer, questionSpeech } from '../live-question'
 import { type LabelEdit, LiveSpeakers, labelCommand } from '../live-speakers'
@@ -3301,6 +3302,38 @@ export class LifecycleController implements AppController {
   }
   private askingHistory = false
   private chat?: { settings: Settings; job: AbortController; toLens: boolean } | undefined
+  async askLibrary(request: LibraryRequest, signal: AbortSignal): Promise<LibraryReply> {
+    if (this.startHolds) return { message: this.holdReason }
+    if (this.askingHistory || this.disposed) return { message: '質問を開始できませんでした。' }
+    const job = new AbortController()
+    this.chat = { settings: request.settings, job, toLens: false }
+    this.askingHistory = true
+    try {
+      const answer = await askLibrary(
+        request,
+        this.d.db,
+        this.transport,
+        this.now,
+        () => this.d.getSettings() === request.settings && !this.d.savingAI?.() && !this.disposed,
+        AbortSignal.any([signal, this.historySignal, job.signal]),
+      )
+      if (!answer.length) return { message: '選択した抜粋に答えの根拠が見つかりませんでした。' }
+      return { answer, message: '選択した抜粋に基づく回答です。引用と照らし合わせてください。' }
+    } catch (error) {
+      if (signal.aborted || job.signal.aborted || this.disposed) return { message: '質問を中止しました。' }
+      if (error instanceof LlmError) return { message: LLM_FAILURE_MESSAGE[error.reason] }
+      if (error instanceof DOMException && error.name === 'TimeoutError')
+        return { message: LLM_FAILURE_MESSAGE.timeout }
+      if (error instanceof Error) {
+        if (error.message === 'credential') return { message: '認証情報の可能性があるため質問を中止しました。' }
+        if (error.message === 'changed') return { message: '資料または設定が変わりました。もう一度検索してください。' }
+      }
+      return { message: '回答や根拠を確認できませんでした。選択した抜粋を確認してからもう一度お試しください。' }
+    } finally {
+      this.chat = undefined
+      this.askingHistory = false
+    }
+  }
   async askPhone(request: ChatRequest, signal: AbortSignal): Promise<ChatReply> {
     if (this.startHolds) return { message: this.holdReason }
     if (this.askingHistory || this.disposed) return { message: '質問を開始できませんでした。' }

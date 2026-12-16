@@ -213,6 +213,10 @@ export interface AppController {
   retryMic(): Promise<void>
   generateMode?: import('../generate-mode').GenerateMode
   generateRecap?: import('../recap-job').GenerateRecap
+  askLibrary?(
+    request: import('../library-call').LibraryRequest,
+    signal: AbortSignal,
+  ): Promise<import('../library-call').LibraryReply>
   askPhone?(
     request: import('../phone-chat').ChatRequest,
     signal: AbortSignal,
