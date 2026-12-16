@@ -4119,6 +4119,7 @@ describe('live minutes (SPEC §18)', () => {
     expect(b.live()).toBeNull()
   })
 
+  // Fake checkpoint ticks still measure long restored captions with real font metrics on CI.
   it('M3: the first replay after interruption starts at the persisted cursor even beyond 100000 chars', async () => {
     const first = '未処理の冒頭'.padEnd(1000, 'あ')
     const { b, calls, id } = await restoreSpeech([first, ...Array<string>(50).fill('い'.repeat(2000))], false)
@@ -4133,7 +4134,7 @@ describe('live minutes (SPEC §18)', () => {
     expect((await b.db.sessions.get(id))?.state.minutesThroughAt).toBe(T0 + 1)
     await finish(b.c.end())
     expect(calls).toHaveLength(1)
-  })
+  }, 20_000)
 
   it('M3: a late suspension invalidates the visible glasses confirmation before the warning is written', async () => {
     const { b } = await restoreSpeech(['会話'.repeat(850)])
