@@ -2,7 +2,7 @@ import { CalendarError, type CalendarEvent, meetingContext, protectEvents, readP
 import { availableCalendar, calendarClient } from './calendar-connection'
 import { containsCredential, containsStoredKey, type Settings } from './config'
 import { localDay, nextMidnight } from './db'
-import { prepareCueText, sanitizeGlyphs, unsafeTranscript, webAnswerText } from './glasses/text'
+import { prepareCueText, sanitizeGlyphs, unsafeTranscript, webAnswerText, withoutWebLinks } from './glasses/text'
 import { abortable } from './llm/client'
 import type { Env } from './ui/env'
 
@@ -231,10 +231,16 @@ export class Agenda {
   title(event: CalendarEvent) {
     const env = this.env
     if (!env || !this.generation) return ''
-    const title = sanitizeGlyphs(webAnswerText(sanitizeGlyphs(event.summary), []))
+    const formatted = sanitizeGlyphs(webAnswerText(sanitizeGlyphs(event.summary), []))
       .replace(/\s+/g, ' ')
       .trim()
-    if (!title || unsafeTranscript(title, env.store.get().settings) || calendarClient(env.store).containsAccess(title))
+    const title = withoutWebLinks(formatted, []).trim()
+    if (
+      !title ||
+      withoutWebLinks(title, []) !== title ||
+      unsafeTranscript(title, env.store.get().settings) ||
+      calendarClient(env.store).containsAccess(title)
+    )
       return '件名なし'
     return title
   }

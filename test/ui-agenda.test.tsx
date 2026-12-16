@@ -584,10 +584,10 @@ it.each([1, 2])('§98 indicates future dates on the hub and filters links in tit
     hub.leave()
   }
 })
-it('§98 strips a URL after dropping invisible characters', async () => {
+it.each(['ht\u200btps', 'ht**tp**s'])('§98 strips a URL after rendering %s', async (scheme) => {
   send
     .mockResolvedValueOnce(response(token))
-    .mockResolvedValueOnce(response({ items: [{ ...event, summary: '予定 ht\u200btps://example.invalid' }] }))
+    .mockResolvedValueOnce(response({ items: [{ ...event, summary: '予定 ' + scheme + '://example.invalid' }] }))
   await open()
   const { show, hub } = tools()
   try {
