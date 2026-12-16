@@ -11,6 +11,7 @@ import {
   swapAssignments,
 } from '../session-chat'
 import { evValue, Hint } from './common'
+import { ChatVoice } from './dictation'
 import { useData, useEnv } from './env'
 import { recapLabels, SPEAKER_LABEL } from './format'
 import { useOperation } from './recap'
@@ -50,6 +51,7 @@ export function SessionChat(props: Props) {
 export function SessionQuestions({ session, segments, initial }: Props & { initial?: string }) {
   const attached = initial !== undefined
   const { settings, pendingAI } = useData()
+  const [listening, listen] = useState(false)
   const op = useOperation()
   const { env } = op
   const mounted = useRef(true)
@@ -123,7 +125,7 @@ export function SessionQuestions({ session, segments, initial }: Props & { initi
     }
   }
   function send(e: Event) {
-    if (locked || changes.length) return
+    if (listening || locked || changes.length) return
     move(0)
     if (mode !== 'ask' && mode !== 'edit') return local()
     const question = messageSchema.safeParse(input)
@@ -277,6 +279,7 @@ export function SessionQuestions({ session, segments, initial }: Props & { initi
                   onionInput={(e: Event) => type(evValue(e))}
                 />
               </ion-item>
+              {attached && <ChatVoice listening={listen} disabled={locked} useText={type} />}
               {sensitive && <Hint>キーを含む可能性があるため送信できません。</Hint>}
               {input.trim().length > 1000 && <Hint>1,000文字以内で入力してください。</Hint>}
             </>
@@ -321,7 +324,7 @@ export function SessionQuestions({ session, segments, initial }: Props & { initi
                 ))}
             </>
           )}
-          <ion-button fill="clear" data-testid="chat-send" disabled={unavailable || locked} onClick={send}>
+          <ion-button fill="clear" data-testid="chat-send" disabled={listening || unavailable || locked} onClick={send}>
             {mode === 'ask' ? '質問する' : mode === 'edit' ? '訂正案を作成' : '変更内容を確認'}
           </ion-button>
         </>
