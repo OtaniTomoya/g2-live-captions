@@ -464,3 +464,41 @@ ion-tab-button > .recording-dot {
   border: 1px solid var(--ion-color-step-300, rgba(128, 128, 128, 0.5));
   padding: 0.3em 0.5em;
 }
+
+.session-row {
+  display: flex;
+  align-items: center;
+  background: var(--ion-item-background, var(--ion-background-color));
+}
+.session-row > ion-item {
+  flex: 1;
+  min-width: 0;
+}
+.session-row > ion-button {
+  margin: 0 6px 0 0;
+  width: 44px;
+  height: 44px;
+}
+.session-row ion-label p,
+ion-label.export-identity p {
+  color: var(--ion-text-color);
+  opacity: 0.8;
+}
+[data-post-phase] {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-inline-end: 6px;
+  vertical-align: middle;
+  border-radius: 50%;
+  background: currentColor;
+}
+[data-post-phase="done"] {
+  background: var(--ion-color-primary);
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-post-phase="queued"],
+  [data-post-phase="sending"] {
+    animation: live-pulse 1.8s ease-in-out infinite;
+  }
+}
