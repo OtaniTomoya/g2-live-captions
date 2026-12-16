@@ -311,7 +311,7 @@ export function PeoplePage({ open, links }: Open & { links?: import('preact').VN
               <Hint>
                 {tab === 'ブックマーク'
                   ? '「発言を分類」やキューから追加できます。元の会話が消えるとブックマークも消えます。'
-                  : '会話の「発言を分類」で追加できます。日時は発言した時刻です。'}
+                  : '会話の「発言を分類」で追加できます。会話の日時は発言時刻、取り込みの日時は最終更新時刻です。'}
               </Hint>
               <Results
                 filter={filter}
@@ -343,7 +343,7 @@ export function PeoplePage({ open, links }: Open & { links?: import('preact').VN
             </>
           ) : tab === '場所' ? (
             <>
-              <Hint>場所を記録した会話を新しい順に表示します。会話を開いて場所を変更できます。</Hint>
+              <Hint>取り込んだ場所は項目から、会話に記録した場所は会話を開いて変更できます。</Hint>
               <Results
                 filter={filter}
                 category="場所"
@@ -367,7 +367,13 @@ export function PeoplePage({ open, links }: Open & { links?: import('preact').VN
                 entries={v.tasks.map((t) => ({
                   id: t.id,
                   title: t.title,
-                  detail: [statusText[t.status], t.category, t.urgent ? '急ぎ' : '', t.due ?? '期限なし']
+                  detail: [
+                    statusText[t.status],
+                    t.category,
+                    t.imported ? '取り込み' : '',
+                    t.urgent ? '急ぎ' : '',
+                    t.due ?? '期限なし',
+                  ]
                     .filter(Boolean)
                     .join(' ・ '),
                   ...(t.sessionId && v.ids.has(t.sessionId) ? { choose: () => open(t.sessionId!) } : {}),

@@ -2,6 +2,7 @@ import { documentCredential, type Settings } from './config'
 import type { AppDB } from './db'
 import { type Candidate, type Card, type Choice, entry, type Item, plan } from './memory-merge'
 import { epoch } from './notes'
+import { readMemory } from './people'
 import { taskFields } from './tasks'
 export function safeItem(row: Item, settings: Settings) {
   if (documentCredential(row.title, settings) || (row.kind !== 'やること' && documentCredential(row.body, settings)))
@@ -10,13 +11,29 @@ export function safeItem(row: Item, settings: Settings) {
   else entry(row.kind, row.title, row.body)
 }
 export type MemoryCard = Card & { id: string; version: string; updatedAt: number }
-const tables = (db: AppDB) => [db.cards, db.tasks, db.noteEpoch, db.deletion]
+const tables = (db: AppDB) => [
+  db.cards,
+  db.tasks,
+  db.noteEpoch,
+  db.deletion,
+  db.sessions,
+  db.places,
+  db.segments,
+  db.cues,
+]
 async function snapshot(db: AppDB) {
   if (await db.deletion.get('all')) throw Error('changed')
   const generation = await epoch(db)
-  const cards = await db.cards.toArray()
-  const tasks = await db.tasks.toArray()
+  const { cards, tasks, groups, places, marks } = await readMemory(db)
+  const locked: Candidate[] = []
+  function protect(kind: Card['kind'], title: string) {
+    locked.push({ key: 'source:' + locked.length, item: { kind, title, body: '' }, locked: true })
+  }
+  for (const group of groups) for (const m of group) protect('人物', m.name)
+  for (const p of places) protect('場所', p.name)
+  for (const m of marks) if (m.kind !== 'ブックマーク') protect(m.kind, m.row.editedText ?? m.row.text)
   const list: Candidate[] = [
+    ...locked,
     ...cards.map(({ id, title, body, kind }) => ({ key: 'card:' + id, item: { title, body, kind } })),
     ...tasks
       .filter((t) => t.status === 'open' || t.status === 'done')
@@ -28,6 +45,7 @@ async function snapshot(db: AppDB) {
   ]
   const stamp = JSON.stringify([
     generation,
+    locked.map((c) => [c.item.kind, c.item.title]),
     cards.map((c) => [c.id, c.version]),
     tasks.map((t) => [t.id, t.revision, t.status]),
   ])
@@ -59,7 +77,15 @@ export function save(
       if (item.kind === 'やること') {
         const { title, category, urgent, due, done } = item
         const fields = taskFields.parse({ title, category, urgent, due })
-        if (fresh) await db.tasks.add({ ...fields, status: done ? 'done' : 'open', id, createdAt: now, revision: 1 })
+        if (fresh)
+          await db.tasks.add({
+            ...fields,
+            status: done ? 'done' : 'open',
+            id,
+            createdAt: now,
+            revision: 1,
+            imported: true,
+          })
         else {
           const row = current.tasks.find((t) => t.id === id)
           if (
@@ -69,7 +95,7 @@ export function save(
             row.status !== (done ? 'done' : 'open')
           )
             throw Error('changed')
-          await db.tasks.update(id, { ...fields, revision: row.revision + 1 })
+          await db.tasks.update(id, { ...fields, imported: true, revision: row.revision + 1 })
         }
       } else {
         const card = { ...item, id, updatedAt: now, version: crypto.randomUUID() }

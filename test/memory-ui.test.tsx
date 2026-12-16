@@ -100,3 +100,33 @@ it.each(['merge', 'separate', 'erase', 'cancel', 'hidden', 'settings', 'secret',
     }
   },
 )
+it('hides import matches after retention failure', async () => {
+  const { db, env } = await harness()
+  env.nav.selectTab('settings')
+  await settle()
+  await click(el('nav-memory-import'))
+  await vi.waitFor(() => expect(top().textContent).toContain('ファイルを選ぶ'))
+  db.retentionChanges.dispatchEvent(new Event('failed'))
+  await settle()
+  expect(top().textContent).toContain('記録を読み込めません')
+})
+it.each(['lock', 'version'])('keeps unsaved card edits after %s', async (reason) => {
+  const { db, env } = await harness()
+  await db.cards.add({ id: 'a', kind: '人物', title: '青葉', body: '旧', version: 'v', updatedAt: 10 })
+  env.nav.selectTab('memory')
+  await vi.waitFor(() => expect(el('person-row')).toBeTruthy())
+  await click(el('person-row'))
+  await vi.waitFor(() => expect(top().querySelector('ion-textarea')).toBeTruthy())
+  await input($('ion-textarea'), '下書き')
+  if (reason === 'lock') {
+    window.dispatchEvent(new Event('pagehide'))
+    await settle()
+    window.dispatchEvent(new Event('pageshow'))
+  } else await db.cards.update('a', { version: 'v2', body: '別編集' })
+  await settle()
+  await vi.waitFor(() => expect($('ion-textarea')).toBeTruthy())
+  expect(($('ion-textarea') as HTMLElement & { value?: string }).value ?? $('ion-textarea').getAttribute('value')).toBe(
+    '下書き',
+  )
+  if (reason === 'version') expect(top().textContent).toContain('変更されています')
+})

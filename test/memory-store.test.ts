@@ -54,7 +54,7 @@ it.each(['ok', 'erase', 'change', 'abort', 'collision', 'deleting', 'conflict', 
       if (success) {
         const after = await preview(db)
         expect(plan(after.list, input, new Map()).writes.size).toBe(0)
-        expect(after.tasks[0]?.status).toBe('done')
+        expect(after.tasks[0]).toMatchObject({ status: 'done', imported: true })
         await save(
           db,
           after.stamp,
@@ -103,6 +103,33 @@ it('rejects stale or sensitive edits and removes only the reviewed version', asy
     expect(latest.body).toBe('移動')
     await editCard(db, latest, null, () => true, settings)
     expect(await db.cards.count()).toBe(0)
+  } finally {
+    await db.delete()
+  }
+})
+
+import { session } from './helpers/lifecycle'
+
+it('treats saved participants, places and marked speech as read-only candidates', async () => {
+  const db = new AppDB(crypto.randomUUID())
+  try {
+    const id = await db.segments.add({ sessionId: 'a', at: 10, text: '旧', editedText: '案', speaker: 'other' })
+    await db.sessions.add({
+      ...session('a'),
+      endedAt: 50,
+      participants: [{ id: crypto.randomUUID(), name: '青葉' }],
+      marks: { アイデア: [id!] },
+    })
+    await db.places.add({ sessionId: 'a', kind: 'label', label: '東口', version: 'v' })
+    const current = await preview(db)
+    const input: Item[] = [
+      { kind: '人物', title: '青 葉', body: '' },
+      { kind: '場所', title: '東口', body: '' },
+      { kind: 'アイデア', title: '案', body: '' },
+    ]
+    const result = plan(current.list, input, new Map())
+    expect(result.writes.size).toBe(0)
+    for (const r of result.rows) expect(r.prior[0]?.locked).toBe(true)
   } finally {
     await db.delete()
   }

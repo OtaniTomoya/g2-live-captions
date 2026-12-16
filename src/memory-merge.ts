@@ -21,10 +21,19 @@ export function combine(a: Candidate, b: Item): Item | undefined {
       return
     return { ...value, due: value.due ?? b.due, urgent: value.urgent || b.urgent }
   }
-  const body =
-    !b.body || ('\n' + value.body + '\n').includes('\n' + b.body + '\n')
-      ? value.body
-      : [value.body, b.body].filter(Boolean).join('\n')
+  const lines = new Set(value.body.split('\n'))
+  const additions = b.body
+    .split('\n')
+    .filter((line) => {
+      if (line && !lines.has(line)) {
+        lines.add(line)
+        return true
+      }
+      return !line
+    })
+    .join('\n')
+    .trim()
+  const body = [value.body, additions].filter(Boolean).join('\n')
   if (Array.from(body).length > 4000) return
   return { ...value, body }
 }

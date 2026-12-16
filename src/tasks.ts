@@ -14,6 +14,7 @@ export type Status = 'open' | 'done' | 'dismissed' | 'dismissedDone'
 export const statusText = { open: '未完了', done: '完了済み', dismissed: '対象外', dismissedDone: '対象外（完了済み）' }
 export type TaskRow = TaskFields & {
   id: string
+  imported?: boolean
   createdAt: number
   revision: number
   status: Status

@@ -25,7 +25,7 @@ const messages = new Map([
 type Snapshot = Awaited<ReturnType<typeof preview>>
 export function MemoryImport() {
   const { store } = useEnv()
-  const { value, notice, signal } = useRecords(() => preview(store.db), undefined, true)
+  const { value, notice, signal } = useRecords(() => preview(store.db))
   const last = useRef('')
   if (value) last.current = value.generation
   return (
@@ -213,7 +213,12 @@ function Import({ data, signal }: { data: Snapshot | undefined; signal: AbortSig
                         return (
                           <div key={c.key}>
                             <Hint>
-                              {c.key.startsWith('new:') ? 'ファイル内' : '保存済み'}　候補{j + 1}
+                              {c.locked
+                                ? '会話の記録（参照のみ）'
+                                : c.key.startsWith('new:')
+                                  ? 'ファイル内'
+                                  : '保存済み'}
+                              　候補{j + 1}
                             </Hint>
                             <ion-item>
                               <Summary item={c.item} />
@@ -275,20 +280,35 @@ function Import({ data, signal }: { data: Snapshot | undefined; signal: AbortSig
 export function CardPage({ id }: { id: string }) {
   const { store } = useEnv()
   const { value, signal, notice } = useRecords(async () => (await store.db.cards.get(id)) ?? null, undefined, true)
+  const original = useRef<MemoryCard | undefined>(undefined)
+  if (value === null) original.current = undefined
+  if (value && !original.current) original.current = value
   return (
     <Page title="取り込んだ記録" back={true}>
       {notice}
       {value === null && <Hint>この記録は削除されました。</Hint>}
-      {value && signal && <Editor key={value.version} card={value} signal={signal} />}
+      {original.current && (
+        <Editor key={original.current.version} card={original.current} current={value} signal={signal} />
+      )}
     </Page>
   )
 }
-function Editor({ card, signal }: { card: MemoryCard; signal: AbortSignal }) {
+function Editor({
+  card,
+  signal,
+  current,
+}: {
+  card: MemoryCard
+  signal: AbortSignal | undefined
+  current: MemoryCard | null | undefined
+}) {
   const { store, overlays, nav } = useEnv()
   const { settings } = useData()
   const [title, name] = useState(card.title)
   const [body, describe] = useState(card.body)
   const { busy, run } = useWrite('変更できません。記録の状態と空き容量を確認してください。')
+  if (!signal || !current) return null
+  const stale = current.version !== card.version
   const fields = { kind: card.kind, title, body }
   let issue = ''
   try {
@@ -297,6 +317,7 @@ function Editor({ card, signal }: { card: MemoryCard; signal: AbortSignal }) {
     issue = messages.get(error instanceof Error ? error.message : '') ?? '内容を確認してください。'
   }
   function apply(e: Event, remove: boolean) {
+    if (!signal || stale) return
     const page = (e.currentTarget as HTMLElement).closest<HTMLElement>('.ion-page')
     void run(
       e,
@@ -350,11 +371,18 @@ function Editor({ card, signal }: { card: MemoryCard; signal: AbortSignal }) {
           />
         </ion-item>
       </ion-list>
+      {stale && <Hint>別の画面で変更されています。下書きをコピーして開き直してください。</Hint>}
       {issue && <Hint>{issue}</Hint>}
-      <ion-button expand="block" disabled={busy || !!issue} onClick={(e: Event) => apply(e, false)}>
+      <ion-button expand="block" disabled={busy || !!issue || stale} onClick={(e: Event) => apply(e, false)}>
         保存
       </ion-button>
-      <ion-button expand="block" fill="clear" color="danger" disabled={busy} onClick={(e: Event) => apply(e, true)}>
+      <ion-button
+        expand="block"
+        fill="clear"
+        color="danger"
+        disabled={busy || stale}
+        onClick={(e: Event) => apply(e, true)}
+      >
         削除
       </ion-button>
     </>

@@ -49,3 +49,8 @@ it('does not repeat an earlier multiline addition on reimport', () => {
   expect(combine(saved, { ...other, body: '技術\n開発' })).toEqual(saved.item)
   expect(combine(saved, { ...other, body: '術' })).toEqual({ ...saved.item, body: saved.item.body + '\n術' })
 })
+it('appends only distinct lines across a partial overlap', () => {
+  expect(combine({ key: '1', item: { ...card, body: '営業\n技術' } }, { ...other, body: '技術\n海外' })).toMatchObject({
+    body: '営業\n技術\n海外',
+  })
+})
