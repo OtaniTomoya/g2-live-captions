@@ -163,12 +163,14 @@ export class CalendarConnection {
     const record = { origin, generation: previous?.generation ?? newResetId(), envelope: token.envelope }
     const fresh = () => valid(started, token.expiresIn * 1000)
     const current = () => this.active() && !active.aborted && origin === availableCalendar()
-    await this.store.update((s) => {
-      if ((pair && (this.pending !== pair || !currentPair(pair))) || !current() || s.calendar !== previous)
-        throw new Error()
-      committing?.()
-      return { ...s, calendar: record }
-    })
+    if (previous) await this.store.rotateCalendar(previous, record, current)
+    else
+      await this.store.update((s) => {
+        if ((pair && (this.pending !== pair || !currentPair(pair))) || !current() || s.calendar !== previous)
+          throw new Error()
+        committing?.()
+        return { ...s, calendar: record }
+      })
     if (!current() || this.store.get().settings.calendar !== record) throw new Error()
     if (fresh()) this.access = { record, value: token.access, fresh }
   }

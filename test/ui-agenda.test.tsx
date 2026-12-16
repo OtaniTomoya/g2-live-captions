@@ -7,7 +7,7 @@ import { CALENDAR_SCOPE } from '../src/calendar'
 import { calendarClient } from '../src/calendar-connection'
 import { newResetId, SETTINGS_STORAGE_KEY } from '../src/config'
 import { CALENDAR_WORKERS } from '../src/providers'
-import { $, click, configured, harness, settle, top } from './helpers/ui'
+import { $, click, configured, harness, input, settle, top } from './helpers/ui'
 
 const origin = 'https://service.invalid'
 const workers = CALENDAR_WORKERS as Set<string>
@@ -300,4 +300,29 @@ it.each([false, true])('waits for an interrupted renewal save on return (already
   expect(agenda.snapshot().phase).toBe('ready')
   expect(String(send.mock.calls[1]?.[1]?.body)).toContain(rotated)
   expect(agenda.context()).toContain('企画会議')
+})
+it('keeps an unsent chat draft across automatic calendar renewal but clears it on a destination change', async () => {
+  let complete!: (r: Response) => void
+  send
+    .mockReturnValueOnce(
+      new Promise<Response>((r) => {
+        complete = r
+      }),
+    )
+    .mockResolvedValueOnce(response({ items: [event] }))
+  await open()
+  h.env.nav.selectTab('ask')
+  await settle()
+  await click($('[data-testid=chat-open]'))
+  const field = () => $('[data-testid=chat-input]') as HTMLIonTextareaElement
+  await input(field(), '書きかけの質問')
+  expect(field().value).toBe('書きかけの質問')
+  complete(response({ ...token, envelope: envelope + 'cccc' }))
+  await settle(16)
+  expect(agenda.snapshot().phase).toBe('ready')
+  expect(h.store.get().settings.calendar?.envelope).toBe(envelope + 'cccc')
+  expect(field().value).toBe('書きかけの質問')
+  await h.store.update((s) => ({ ...s, llmProviders: s.llmProviders.map((r) => ({ ...r, model: 'other' })) }))
+  await settle()
+  expect(field().value).toBe('')
 })
