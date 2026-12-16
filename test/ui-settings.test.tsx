@@ -2208,3 +2208,22 @@ it('§98 shows the record fallback when the only saved tool is disconnected', as
   await click($('[data-testid=hub-link]'))
   expect($('[data-testid=hub-tool-record]').hasAttribute('checked')).toBe(true)
 })
+it('§106 keeps the old hub order until the wearer explicitly adds and moves Present', async () => {
+  const h = await harness()
+  const original = ['record', 'calendar', 'tasks'] as const
+  await h.store.update((s) => ({ ...s, hub: { ...s.hub, style: 'cards', tools: [...original] } }))
+  h.env.nav.selectTab('settings')
+  await settle()
+  await click($('[data-testid=nav-display]'))
+  await click($('[data-testid=hub-link]'))
+  const get = () => h.store.get().settings.hub.tools
+  expect(get()).toEqual(original)
+  await ion($('[data-testid=hub-tool-present]'), 'ionChange', { checked: true })
+  expect(get()).toEqual([...original, 'present'])
+  await click($('[data-testid=hub-up-present]'))
+  expect(get()).toEqual(['record', 'calendar', 'present', 'tasks'])
+  await click($('[data-testid=hub-up-present]'))
+  expect(get().filter((t) => t !== 'calendar')).toEqual(['present', 'record', 'tasks'])
+  await ion($('[data-testid=hub-tool-present]'), 'ionChange', { checked: false })
+  expect(get()).toEqual(original)
+})

@@ -124,3 +124,31 @@ it('§105 opens only a saved version, refuses unsaved edits and persists the pau
   await click(control('start'))
   expect(openScript).toHaveBeenCalledOnce()
 })
+
+it('§106 Home opens the editor without revealing the saved text, starting capture or displaying it on glasses', async () => {
+  const h = await harness()
+  await h.db.script.put({ id: 'latest', revision: 'r', body: '保存中の原稿' })
+  const openScript = vi.fn(() => true)
+  Object.assign(h.controller, { openScript })
+  const start = vi.spyOn(h.controller, 'startSession')
+  await settle()
+  expect(top().textContent).not.toContain('保存中の原稿')
+  await click($('[data-testid=presentation-shortcut]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('最新の台本を読み込む'))
+  expect(top().textContent).not.toContain('保存中の原稿')
+  await click(control('load'))
+  await vi.waitFor(() => expect(control('body').getAttribute('value')).toBe('保存中の原稿'))
+  expect(openScript).not.toHaveBeenCalled()
+  expect(start).not.toHaveBeenCalled()
+})
+
+it('§106 only offers tap-to-start advice on the mode picker', async () => {
+  const h = await harness()
+  const hint = 'グラスをタップしても、このモードで始まります'
+  expect(top().textContent).toContain(hint)
+  for (const style of ['cards', 'text', 'plain'] as const) {
+    await h.store.update((s) => ({ ...s, hub: { ...s.hub, style, tools: ['present'] } }))
+    await settle()
+    expect(top().textContent).not.toContain(hint)
+  }
+})

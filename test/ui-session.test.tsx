@@ -4099,6 +4099,14 @@ describe('phone storage warning', () => {
   const warning = 'アプリの保存領域が残りわずかです'
   const mib = 1024 * 1024
   const remaining = (n: number) => ({ quota: 100 * mib, usage: (100 - n) * mib })
+  it('stops estimating storage for a replaced phone shell', async () => {
+    const previous = await harness()
+    const refresh = vi.spyOn(previous.env.store, 'refreshStorage')
+    await harness()
+    refresh.mockClear()
+    window.dispatchEvent(new Event('pageshow'))
+    expect(refresh).not.toHaveBeenCalled()
+  })
   it('warns at 10 MiB, keeps Start available and clears above 12 MiB', async () => {
     const estimate = vi.fn(async () => remaining(20))
     vi.stubGlobal('navigator', { storage: { estimate } })

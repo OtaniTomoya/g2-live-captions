@@ -1,6 +1,7 @@
 import type { Agenda } from '../../src/agenda'
 import 'fake-indexeddb/auto'
-import type { VNode } from 'preact'
+import { render, type VNode } from 'preact'
+import { afterEach } from 'vitest'
 import {
   DEFAULT_SETTINGS,
   deleteRecord,
@@ -16,6 +17,7 @@ import { AppDB } from '../../src/db'
 import { mountApp } from '../../src/ui/app'
 import { type Env, mountPage, type Overlays, unmountPage } from '../../src/ui/env'
 import { FakeController } from '../../src/ui/fake-controller'
+import type { TabNav } from '../../src/ui/nav'
 import { AppStore } from '../../src/ui/store'
 
 /** Test harness: the real UI shell over fake controller/overlays, fake-indexeddb and an in-memory store. */
@@ -129,8 +131,17 @@ export interface Harness {
   root: HTMLElement
 }
 
+// Removing DOM nodes alone leaves the shell and independent page roots subscribed.
+let unmount: (() => void) | undefined
+function disposePhone() {
+  unmount?.()
+  unmount = undefined
+}
+afterEach(disposePhone)
+
 let n = 0
 export async function harness(settings: Settings = configured(), version = '9.9.9', agenda?: Agenda): Promise<Harness> {
+  disposePhone()
   document.body.innerHTML = ''
   const kv = memStore({ [SETTINGS_STORAGE_KEY]: JSON.stringify(settings) })
   const db = new AppDB(`ui-${n++}-${Date.now()}`)
@@ -155,6 +166,13 @@ export async function harness(settings: Settings = configured(), version = '9.9.
   })
   await settle()
   if (!overlays) throw new Error('overlays')
+  unmount = () => {
+    for (const modal of document.querySelectorAll<HTMLElement>('[data-modal]')) unmountPage(modal)
+    const nav = env.nav as TabNav
+    nav.reset()
+    render(null, root)
+    root.remove()
+  }
   return { env, store, controller, overlays, kv, db, root }
 }
 

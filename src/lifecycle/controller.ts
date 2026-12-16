@@ -641,7 +641,10 @@ export class LifecycleController implements AppController {
     return true
   }
   openScript(revision: string) {
-    if (!revision || !this.canRead() || this.hubSuspended || this.away || this.hubBackground) return false
+    return !!revision && this.showScript(revision)
+  }
+  private showScript(revision?: string) {
+    if (!this.canRead() || this.hubSuspended || this.away || this.hubBackground) return false
     this.hub.leave()
     this.leaveVoice()
     this.reader = new ScriptReader(
@@ -649,6 +652,7 @@ export class LifecycleController implements AppController {
       (f) => this.renderer.show(f),
       () => this.closeReader(),
       this.d.getSettings,
+      () => this.renderer.promptReady('reader'),
     )
     this.reader.open(revision)
     this.changed()
@@ -2913,6 +2917,10 @@ export class LifecycleController implements AppController {
         if (action === 'captions') return this.onEffect({ kind: 'startSession', modeId: CAPTIONS_ONLY.id })
         if (action === 'translate') return this.onEffect({ kind: 'startTranslation' })
         if (action === 'ask') return this.openAsk()
+        if (action === 'present') {
+          if (!this.showScript()) this.showBriefStatus('settings', READER.busy)
+          return
+        }
         if (action === 'reader') {
           if (!this.openReader()) this.showBriefStatus('settings', READER.busy)
           return

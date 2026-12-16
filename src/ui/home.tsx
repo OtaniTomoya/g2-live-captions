@@ -20,6 +20,7 @@ import { type Env, errorText, useController, useData, useEnv } from './env'
 import { fmtClock, fmtDateTime } from './format'
 import { HubLink } from './hub'
 import { endFromPhone, LivePage, MinutesWarning, SaveWarning, switchMic } from './live'
+import { PresentationPage } from './presentation'
 import { TranscriptEditor } from './sessions'
 import { MODE_REMOVED } from './store'
 import { HomeBrief, TasksPage, useToday } from './tasks'
@@ -493,7 +494,11 @@ export function HomePage() {
               {mode.category ? `${mode.category}のモード` : 'モード'}
             </div>
             <div class="lens-mode">{mode.name}</div>
-            <div class="lens-sub">グラスをタップしても、このモードで始まります</div>
+            <div class="lens-sub">
+              {settings.hub.style === 'modes'
+                ? 'グラスをタップしても、このモードで始まります'
+                : 'ここをタップしてモードを選択'}
+            </div>
           </button>
           <div class="start-wrap">
             <ion-button
@@ -530,6 +535,20 @@ export function HomePage() {
             字幕のみで開始
             {settings.lensOff && <p>グラス表示オフ・スマホマイク</p>}
             <p>AIを使わず字幕だけを表示します。記録は残りません</p>
+          </ion-label>
+        </ion-item>
+        <ion-item
+          button={true}
+          detail={true}
+          disabled={busy}
+          data-testid="presentation-shortcut"
+          onClick={() => {
+            if (!busy) env.nav.push(<PresentationPage />)
+          }}
+        >
+          <ion-icon slot="start" name="document-text-outline" color="primary" />
+          <ion-label>
+            発表<p>台本を準備してグラスで読む</p>
           </ion-label>
         </ion-item>
       </ion-list>
