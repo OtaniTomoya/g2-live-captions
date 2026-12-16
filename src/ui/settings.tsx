@@ -12,6 +12,7 @@ import { HubLink } from './hub'
 import { MemoryImport } from './memory-import'
 import { ModesPage } from './modes-ui'
 import { PlaceSettings } from './place'
+import { PresentationPage } from './presentation'
 import { PricesPage } from './prices'
 import { ProviderListPage } from './providers-ui'
 import { RetentionPage } from './retention'
@@ -123,6 +124,10 @@ export function SettingsPage() {
         </ion-item>
         <ion-item button={true} detail={true} data-testid="nav-memory-import" onClick={go(<MemoryImport />)}>
           記憶を取り込む
+        </ion-item>
+        <ion-item button={true} detail={true} onClick={go(<PresentationPage />)} data-testid="nav-presentation">
+          <ion-label>発表</ion-label>
+          <ion-note slot="end">台本</ion-note>
         </ion-item>
         <ion-item button={true} detail={true} onClick={go(<CalendarPage />)} data-testid="nav-calendar">
           <ion-label>Google カレンダー</ion-label>
@@ -619,7 +624,7 @@ export function AppearancePage() {
 
 export function DataPage() {
   const savedItems =
-    '取り込んだ記録、保存した要約とテンプレート、フォルダとその概要、やること（議事録から追加したものと自分で追加したもの）'
+    '取り込んだ記録、発表用の台本、保存した要約とテンプレート、フォルダとその概要、やること（議事録から追加したものと自分で追加したもの）'
   const env = useEnv()
   const { live } = useController()
   const confirming = useRef(false)

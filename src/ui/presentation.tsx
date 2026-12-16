@@ -1,0 +1,241 @@
+import { useRef, useState } from 'preact/hooks'
+import {
+  normalizeScript,
+  readScript,
+  type ScriptSnapshot,
+  scriptProblem,
+  scriptSections,
+  scriptSnapshot,
+  writeScript,
+} from '../script'
+import { evValue, Hint, Page, WarnCard } from './common'
+import { useEnv } from './env'
+import { useTextPicker } from './files'
+import { useRecords } from './people'
+import { useWrite } from './tasks'
+
+type Draft = { base: ScriptSnapshot; text: string }
+export function PresentationPage() {
+  const { store, overlays } = useEnv()
+  const { value, signal, notice } = useRecords(() => scriptSnapshot(store.db), undefined, true)
+  const [draft, set] = useState<Draft>()
+  const [error, report] = useState('')
+  const [reading, read] = useState(false)
+  const pending = useRef(false)
+  const { busy, run } = useWrite('台本を保存できませんでした。端末の空き容量を確認してください。')
+  const [sections, index] = useState<ReturnType<typeof scriptSections>>([])
+  const [page, turn] = useState(0)
+  const disabled = reading || busy || !value
+  const text = draft?.text ?? ''
+  const problem = scriptProblem(text)
+  const dirty = draft !== undefined && text !== (draft.base.body ?? '')
+  const stale = draft && value && (draft.base.revision !== value.revision || draft.base.generation !== value.generation)
+  function change(next?: Draft) {
+    set(next)
+    index([])
+    turn(0)
+    report('')
+  }
+  const discard = () =>
+    !dirty ||
+    overlays.confirm({
+      header: '編集中の台本を置き換えますか',
+      message: '保存していない変更は失われます。',
+      confirm: '置き換える',
+      destructive: true,
+    })
+  async function pick(file: File) {
+    if (!signal || signal.aborted || disabled || !value || pending.current) return
+    pending.current = true
+    read(true)
+    report('')
+    try {
+      const body = await readScript(file, signal)
+      const issue = scriptProblem(body)
+      if (issue) {
+        report(issue)
+        return
+      }
+      if ((await discard()) && !signal.aborted && store.active()) change({ base: value, text: body })
+    } catch {
+      report('台本を読み込めません。形式や容量を確認し、パスワードのないファイルを選んでください。')
+    } finally {
+      if (signal.aborted) report('読み込みを中止しました。ファイルを選び直してください。')
+      pending.current = false
+      read(false)
+    }
+  }
+  // Native file pickers may return a selection before the foreground DB snapshot.
+  const { control, picker } = useTextPicker(
+    'script-input',
+    signal,
+    reading || busy,
+    pick,
+    '.txt,.md,.markdown,.docx,.pdf',
+  )
+  function commit(remove: boolean) {
+    return (e: Event) =>
+      void run(
+        e,
+        async (active) => {
+          if (!value || disabled || stale || (!remove && problem)) return null
+          if (
+            value.body &&
+            !(await overlays.confirm(
+              remove
+                ? {
+                    header: '保存済みの台本を削除しますか',
+                    message: 'この端末の台本と編集中の内容を削除します。元に戻せません。',
+                    confirm: '削除',
+                    destructive: true,
+                  }
+                : {
+                    header: '台本を上書きしますか',
+                    message: '保存済みの台本は新しい内容に置き換わります。',
+                    confirm: '上書き',
+                    destructive: true,
+                  },
+            ))
+          )
+            return null
+          return writeScript(store.db, draft?.base ?? value, remove ? null : text, active)
+        },
+        () => {
+          change()
+          overlays.toast(remove ? '台本を削除しました' : '台本を保存しました', 'success')
+        },
+      )
+  }
+  return (
+    <Page title="発表" back>
+      {notice}
+      <ion-list inset={true}>
+        <ion-list-header>発表用の台本</ion-list-header>
+        {value?.body && (
+          <ion-item
+            button={true}
+            disabled={disabled}
+            data-testid="script-load"
+            onClick={(e: Event) =>
+              void run(e, async (active) => {
+                if ((await discard()) && active()) change({ base: value, text: value.body ?? '' })
+                return null
+              })
+            }
+          >
+            <ion-label>最新の台本を読み込む</ion-label>
+          </ion-item>
+        )}
+        <ion-item button={true} disabled={disabled} data-testid="script-pick" onClick={() => picker.current?.click()}>
+          {reading ? '読み込み中…' : 'ファイルから取り込む'}
+        </ion-item>
+        <ion-item>
+          <ion-textarea
+            label="台本"
+            labelPlacement="stacked"
+            placeholder="ここに入力、または貼り付け"
+            data-testid="script-body"
+            rows={10}
+            disabled={disabled}
+            value={text}
+            onionInput={(e: Event) => {
+              if (!disabled && value) change({ base: draft?.base ?? value, text: normalizeScript(evValue(e)) })
+            }}
+          />
+        </ion-item>
+      </ion-list>
+      {control}
+      <Hint>
+        {text.length > 120000 ? '6万文字を超えています' : Array.from(text).length + ' / 60,000文字'}　
+        {dirty ? '未保存です。画面を閉じると変更が失われます。' : ''}
+      </Hint>
+      {error && <WarnCard>{error}</WarnCard>}
+      {problem && text && <WarnCard>{problem}</WarnCard>}
+      {stale && (
+        <WarnCard
+          action={
+            <ion-button
+              disabled={disabled}
+              onClick={(e: Event) =>
+                void run(e, async (active) => {
+                  if ((await discard()) && active()) change()
+                  return null
+                })
+              }
+            >
+              編集をやめる
+            </ion-button>
+          }
+        >
+          保存済みの台本が変わりました。必要な内容をコピーしてから編集をやめてください。
+        </WarnCard>
+      )}
+      <div class="ion-padding-horizontal">
+        <ion-button
+          expand="block"
+          data-testid="script-save"
+          disabled={disabled || !!stale || !!problem || !dirty}
+          onClick={commit(false)}
+        >
+          台本を保存
+        </ion-button>
+        <ion-button
+          expand="block"
+          fill="outline"
+          disabled={disabled || !!problem}
+          data-testid="script-sections"
+          onClick={() => {
+            try {
+              const list = scriptSections(text)
+              index(list)
+              turn(0)
+              report(list.length ? '' : '見出しがありません。行頭に「# 」を付けてください。')
+            } catch {
+              report('見出しを読み取れませんでした。')
+            }
+          }}
+        >
+          見出しから読む
+        </ion-button>
+      </div>
+      {sections[page] && (
+        <ion-list inset={true}>
+          <ion-item>
+            <ion-button disabled={!page} onClick={() => turn(page - 1)}>
+              前へ
+            </ion-button>
+            <ion-label class="ion-text-center">
+              {page + 1} / {sections.length}
+            </ion-label>
+            <ion-button data-testid="script-next" disabled={page + 1 >= sections.length} onClick={() => turn(page + 1)}>
+              次へ
+            </ion-button>
+          </ion-item>
+          <ion-item>
+            <div data-testid="script-section" class="cue-text" style={{ overflowWrap: 'anywhere', minWidth: 0 }}>
+              {text.slice(sections[page].offset, sections[page + 1]?.offset)}
+            </div>
+          </ion-item>
+        </ion-list>
+      )}
+      <Hint>
+        最新の1件だけを端末に保存します。外部には送りません。UTF-8のテキスト・Markdownは1
+        MiB、Word（.docx）・文字のあるPDF（300ページ以内）は16
+        MiBまでです。取り込んだ文章の順序や抜けを確認してから保存してください。
+      </Hint>
+      {value?.body && (
+        <ion-list inset={true}>
+          <ion-item
+            button={true}
+            color="danger"
+            data-testid="script-delete"
+            disabled={disabled || !!stale}
+            onClick={commit(true)}
+          >
+            保存済みの台本を削除
+          </ion-item>
+        </ion-list>
+      )}
+    </Page>
+  )
+}

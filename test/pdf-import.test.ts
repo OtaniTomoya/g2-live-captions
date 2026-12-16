@@ -104,3 +104,7 @@ it.each(['timeout', 'failure', 'error', 'success', 'missing map', 'decode limit'
     }
   },
 )
+it('§104 keeps only authored labels in a script', async () => {
+  const { doc } = fixture([['1ページ', '行'], [], ['終わり']])
+  expect(await pagesText(doc, signal, false)).toBe('1ページ行\n\n\n\n\n終わり')
+})

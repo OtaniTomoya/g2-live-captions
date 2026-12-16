@@ -9,7 +9,7 @@ const cmaps = import.meta.glob<string>('/node_modules/pdfjs-dist/cmaps/*.bcmap',
 })
 const maps = new Map(Object.entries(cmaps).map(([path, url]) => [path.split('/').pop(), url]))
 
-export async function readPdf(data: ArrayBuffer, signal: AbortSignal) {
+export async function readPdf(data: ArrayBuffer, signal: AbortSignal, labels = true) {
   const failure = new AbortController()
   const active = AbortSignal.any([signal, failure.signal])
   class LocalData {
@@ -50,7 +50,7 @@ export async function readPdf(data: ArrayBuffer, signal: AbortSignal) {
       })
       try {
         const doc = await abortable(task.promise, active)
-        return await abortable(pagesText(doc, active), active)
+        return await abortable(pagesText(doc, active, labels), active)
       } finally {
         // A stuck parser may never acknowledge destruction. Always stop its dedicated port.
         void task.destroy().catch(() => {})
