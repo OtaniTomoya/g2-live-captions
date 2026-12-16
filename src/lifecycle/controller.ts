@@ -956,8 +956,11 @@ export class LifecycleController implements AppController {
       this.hubSuspended = null
       this.lens.render()
     }
-    const destination = this.d.postprocess
-    if (!destination || this.disposed) return
+    this.resumeJobs()
+  }
+
+  private resumeJobs() {
+    if (!this.d.postprocess || this.disposed) return
     if (this.processingLifetime.signal.aborted) this.processingLifetime = new AbortController()
     this.retryProcessing()
   }
@@ -1219,7 +1222,11 @@ export class LifecycleController implements AppController {
     }
     if (gen !== this.runGen || this.run !== run) return
     run.phase = 'live'
-    if (this.processingLifetime.signal.aborted) this.resumeProcessing()
+    if (this.processingLifetime.signal.aborted) {
+      // Explicit phone capture can restart queued work without accepting a glasses gesture.
+      if (this.hubSuspended === 'prompt' || this.hubSuspended === 'request') this.resumeJobs()
+      else this.resumeProcessing()
+    }
     run.restored = false
     this.armHeartbeat(run)
   }

@@ -5701,6 +5701,38 @@ describe('idle tools', () => {
       expect(a.fb.audio).toHaveLength(0)
     },
   )
+  it.each(['modes', 'text'] as const)(
+    'resumes processing on phone capture without dismissing the glasses guard in %s',
+    async (style) => {
+      const a = setup({
+        settings: configured({ lensHintSeen: true, hub: { ...configured().hub, style } }),
+        deps: { postprocess: { summaryDestination: () => 'target', verifyDestination: async () => true } },
+      })
+      await advance(100)
+      a.fb.gesture(back)
+      await advance(100)
+      expect(main(a)).toBe('タップで表示')
+      await startPhone(a)
+      const id = a.live()!.id
+      await say(a, '提出は木曜です')
+      vi.spyOn(a.transport, 'complete').mockImplementation(async (call) => {
+        if (call.schema?.name === 'saved_recap')
+          return JSON.stringify({
+            points: [{ kind: 'decision', text: '提出は木曜', sources: [{ turn: 1, quote: '木曜' }] }],
+            edits: [],
+          })
+        if (call.schema?.name === 'verify_recap') return '{"verdicts":[{"point":1,"result":"supported"}]}'
+        return '{"minutes":[]}'
+      })
+      await done(a.c.end())
+      await advance(300)
+      expect((await a.db.sessions.get(id))?.post).toMatchObject({ phase: 'done', spent: 2 })
+      expect(main(a)).toBe('タップで表示')
+      a.fb.gesture(tap)
+      await advance(100)
+      expect(a.live()).toBeNull()
+    },
+  )
   it('keeps tools asleep when only the phone returns to the foreground', async () => {
     const a = make()
     await advance(100)
