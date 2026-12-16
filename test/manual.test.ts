@@ -48,3 +48,22 @@ it('§91 qualifies conditional controls by their screen', () => {
   expect(guide('写真を添付')[0]).toBe('質問 → AIとチャット → 写真を添付')
   expect(guide('回答をグラスにも表示')[0]).toContain('写真を添付')
 })
+
+it('§91 separates folders and identifies the session tab and prerequisites', () => {
+  expect(guide('フォルダを削除')).toEqual(
+    expect.arrayContaining([
+      '会話 → フォルダを選ぶ → フォルダを削除',
+      '会話 → 資料 → 資料フォルダを選ぶ → フォルダを削除',
+    ]),
+  )
+  expect(guide('この会話でのAIへの指示')[0]).toContain('会話中 → 質問 → この会話でのAIへの指示（会話サポート')
+  for (const [q, required] of [
+    ['クイック操作を追加', '標準モード'],
+    ['録音の送信先', 'Deepgram'],
+    ['音声を送信して文字起こし', '録音の送信許可を得ました'],
+    ['話者を入れ替え', '2人'],
+    ['セルの範囲を合計', 'Excel'],
+    ['字幕を消す', 'グラス表示'],
+  ] as const)
+    expect(guide(q)[0]).toContain(required)
+})
