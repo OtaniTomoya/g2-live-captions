@@ -2,10 +2,10 @@
 import 'fake-indexeddb/auto'
 import { expect, it, vi } from 'vitest'
 import { deleteSession, saveTranscript } from '../src/db'
-import { changePerson, personDetails, readDirectory } from '../src/people'
+import { changePerson, duplicateNames, personDetails, readDirectory, readMemory } from '../src/people'
 import { templates } from '../src/recap'
 import { session } from './helpers/lifecycle'
-import { $, click, harness, settle, top } from './helpers/ui'
+import { $, click, harness, input, ion, settle, top } from './helpers/ui'
 
 async function fixture() {
   const h = await harness()
@@ -206,7 +206,7 @@ it('fails closed if retention cannot be checked on pageshow', async () => {
   await vi.waitFor(() => expect(top().textContent).toContain('会議b'))
   vi.spyOn(db.retention, 'get').mockRejectedValue(new Error('failed'))
   window.dispatchEvent(new Event('pageshow'))
-  await vi.waitFor(() => expect(top().textContent).toContain('人物を読み込めません'))
+  await vi.waitFor(() => expect(top().textContent).toContain('記録を読み込めません'))
   expect(top().textContent).not.toContain('会議b')
 })
 it('loads recent statements first without losing older cited facts', async () => {
@@ -320,4 +320,100 @@ it('keeps confirmation valid across unrelated session updates', async () => {
   })
   await click($('[data-testid=person-row]'))
   await vi.waitFor(async () => expect(await readDirectory(db)).toHaveLength(2))
+})
+
+it('finds matching aliases across distinct people only, without implicitly joining namesakes', async () => {
+  const { a, b, c } = await fixture()
+  const x = { ...a[0]!, name: 'Ａ　Ｂ' }
+  const y = { ...b[0]!, name: 'ab' }
+  expect(duplicateNames([[x, y], c])).toEqual([])
+  expect(duplicateNames([[x, ...c], [y]]).map((r) => r.names)).toEqual([['Ａ　Ｂ'], ['ab']])
+})
+it('removes duplicate candidates after confirmation or source removal', async () => {
+  const { h, db, a, b } = await fixture()
+  h.env.nav.selectTab('sessions')
+  await settle()
+  await click($('[data-testid=people-open]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('人物（3）'))
+  await input($('[data-testid=memory-input]'), '別名')
+  await click($('[data-testid=duplicates]'))
+  await vi.waitFor(() => expect(top().querySelectorAll('[data-testid=person-row]')).toHaveLength(3))
+  expect(top().textContent).toContain('一致した名前')
+  expect(await changePerson(db, a, b[0]!, true, () => true)).toBe(true)
+  await vi.waitFor(() => expect(top().textContent).toContain('人物（2）'))
+  await deleteSession(db, 'a')
+  await vi.waitFor(() => expect(top().textContent).toContain('該当する人物はいません'))
+  expect(top().textContent).toContain('人物（1）')
+})
+it('filters saved tasks and locations locally, updates counts and opens the remaining source', async () => {
+  const { db, h } = await fixture()
+  await db.places.bulkPut([
+    { sessionId: 'a', kind: 'area', latitude: 35.1, longitude: 139.2, version: 'a' },
+    { sessionId: 'b', kind: 'label', label: 'Ａ会場', version: 'b' },
+  ])
+  const t = { title: 'Ｂ資料', urgent: true, category: '仕事' as const, due: null, createdAt: 1, revision: 0 }
+  await db.tasks.bulkPut([
+    { ...t, id: 'a', status: 'done' },
+    { ...t, id: 'b', status: 'open', title: '買い物' },
+    { ...t, id: 'c', status: 'dismissed', title: '除外' },
+  ])
+  h.env.nav.selectTab('sessions')
+  await settle()
+  await click($('[data-testid=people-open]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('場所（2）'))
+  const tab = (value: string) => ion($('[data-testid=memory-tabs]'), 'ionChange', { value })
+  await tab('やること')
+  expect(top().textContent).toContain('やること（2）')
+  expect(top().textContent).not.toContain('除外')
+  await input($('[data-testid=memory-input]'), 'b')
+  expect(top().textContent).toContain('完了済み')
+  expect(top().textContent).not.toContain('買い物')
+  await tab('場所')
+  expect(top().textContent).toContain('35.1°')
+  await input($('[data-testid=memory-input]'), 'a')
+  expect(top().textContent).not.toContain('35.1°')
+  expect(top().textContent).toContain('Ａ会場')
+  await deleteSession(db, 'a')
+  await vi.waitFor(() => expect(top().textContent).toContain('場所（1）'))
+  const before = top()
+  await click($('[data-testid=memory-row]'))
+  expect(top()).not.toBe(before)
+  await vi.waitFor(() => expect(top().textContent).toContain('会議b'))
+})
+it('excludes unavailable, live, orphan places and refuses to read during erasure', async () => {
+  const { db } = await fixture()
+  await db.sessions.add(session('live'))
+  await db.places.bulkPut([
+    { sessionId: 'a', kind: 'unavailable', version: 'a' },
+    ...['live', 'missing'].map((sessionId) => ({ sessionId, kind: 'label' as const, label: '未保存', version: 'x' })),
+  ])
+  expect((await readMemory(db)).places).toEqual([])
+  await db.deletion.put({ scope: 'all', id: 'erase' })
+  await expect(readMemory(db)).rejects.toThrow()
+})
+
+it('limits the first task page to 30 and lets the wearer search past it', async () => {
+  const { db, h } = await fixture()
+  await db.tasks.bulkPut(
+    Array.from({ length: 31 }, (_, n) => ({
+      title: '資料' + n,
+      id: String(n),
+      urgent: false,
+      category: '仕事' as const,
+      due: null,
+      createdAt: n,
+      revision: 0,
+      status: 'open' as const,
+    })),
+  )
+  h.env.nav.selectTab('sessions')
+  await settle()
+  await click($('[data-testid=people-open]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('やること（31）'))
+  await ion($('[data-testid=memory-tabs]'), 'ionChange', { value: 'やること' })
+  expect(top().querySelectorAll('[data-testid=memory-row]')).toHaveLength(30)
+  expect(top().textContent).not.toContain('資料0')
+  await input($('[data-testid=memory-input]'), '資料０')
+  expect(top().querySelectorAll('[data-testid=memory-row]')).toHaveLength(1)
+  expect(top().textContent).toContain('資料0')
 })

@@ -1,7 +1,8 @@
 import { liveQuery } from 'dexie'
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
-import { changePerson, type Member, personDetails, readDirectory } from '../people'
+import { changePerson, duplicateNames, type Member, memoryKey, personDetails, readMemory } from '../people'
 import { reconcile } from '../retention'
+import { statusText } from '../tasks'
 import { evValue, Hint, Page, WarnCard } from './common'
 import { useEnv } from './env'
 import { fmtTime } from './format'
@@ -93,24 +94,26 @@ function usePeople<T>(load: () => Promise<T>, limits?: ReadonlyMap<string, numbe
           </ion-button>
         }
       >
-        人物を読み込めません。保存期間と端末の空き容量を確認してください。
+        記録を読み込めません。保存期間と端末の空き容量を確認してください。
       </WarnCard>
     ) : !data ? (
       <Hint>読み込み中…</Hint>
     ) : null
   return { notice, ...(data && data !== 'error' ? data : { value: undefined, signal: undefined }) }
 }
-function Names({ groups, choose }: { groups: Member[][]; choose: (m: Member, event: Event) => void }) {
+type Entry = { id: string; title: string; detail: string; source?: string; choose?: (event: Event) => void }
+function Results({ entries, category }: { entries: Entry[]; category: string }) {
   const [query, search] = useState('')
   const [count, show] = useState(30)
-  const key = (s: string) => s.normalize('NFKC').toLowerCase().trim()
-  const found = groups.filter((g) => g.some((m) => key(m.name).includes(key(query))))
+  const key = memoryKey(query)
+  const found = entries.filter((row) => memoryKey(row.title).includes(key))
   return (
     <>
       <ion-list inset={true}>
         <ion-item>
           <ion-input
-            label="名前で絞り込む"
+            data-testid="memory-input"
+            label={category === '人物' ? '名前で絞り込む' : category + 'で絞り込む'}
             labelPlacement="stacked"
             value={query}
             clearInput={true}
@@ -120,27 +123,26 @@ function Names({ groups, choose }: { groups: Member[][]; choose: (m: Member, eve
             }}
           />
         </ion-item>
-        {found.slice(0, count).map((g) => {
-          const m = g[0]!
-          return (
-            <ion-item
-              key={JSON.stringify([m.sessionId, m.id])}
-              data-testid="person-row"
-              button={true}
-              detail={true}
-              onClick={(event: Event) => choose(m, event)}
-            >
-              <ion-label class="ion-text-wrap">
-                {[...new Set(g.map((p) => p.name))].join('・')}
-                <p>
-                  {g.length}件の会話　話者{m.position}
-                </p>
-                <p>{source(m)}</p>
-              </ion-label>
-            </ion-item>
-          )
-        })}
-        {!found.length && <ion-item>該当する人物はいません。</ion-item>}
+        {found.slice(0, count).map((row) => (
+          <ion-item
+            key={row.id}
+            button={!!row.choose}
+            detail={!!row.choose}
+            data-testid={category === '人物' ? 'person-row' : 'memory-row'}
+            onClick={row.choose}
+          >
+            <ion-label class="ion-text-wrap" style={{ overflowWrap: 'anywhere' }}>
+              {row.title}
+              <p>{row.detail}</p>
+              {row.source && <p>{row.source}</p>}
+            </ion-label>
+          </ion-item>
+        ))}
+        {!found.length && (
+          <ion-item>
+            {category === '人物' ? '該当する人物はいません。' : '該当する' + category + 'はありません。'}
+          </ion-item>
+        )}
       </ion-list>
       {count < found.length && (
         <ion-button expand="block" fill="clear" onClick={() => show(count + 30)}>
@@ -150,16 +152,106 @@ function Names({ groups, choose }: { groups: Member[][]; choose: (m: Member, eve
     </>
   )
 }
+function Names({
+  groups,
+  choose,
+  duplicates = false,
+}: {
+  groups: Member[][]
+  choose: (m: Member, event: Event) => void
+  duplicates?: boolean
+}) {
+  const list = duplicates ? duplicateNames(groups) : groups.map((group) => ({ group, names: [] }))
+  return (
+    <Results
+      category="人物"
+      entries={list.map(({ group: g, names }) => {
+        const m = g[0]!
+        return {
+          id: JSON.stringify([m.sessionId, m.id]),
+          title: [...new Set(g.map((p) => p.name))].join('・'),
+          detail:
+            (names.length ? '一致した名前　' + names.join('・') + '　' : '') + g.length + '件の会話　話者' + m.position,
+          source: source(m),
+          choose: (event) => choose(m, event),
+        }
+      })}
+    />
+  )
+}
 export function PeoplePage({ open }: Open) {
   const { store, nav } = useEnv()
-  const { value, notice } = usePeople(() => readDirectory(store.db))
+  const { value: v, notice } = usePeople(() => readMemory(store.db))
+  const [tab, select] = useState('人物')
+  const [duplicates, toggle] = useState(false)
   return (
-    <Page title="人物" back={true}>
+    <Page title="会話の記録" back={true}>
       {notice}
-      <Hint>
-        会話の文字起こしを編集して参加者を登録すると、ここに表示されます。別の会話の同じ人は、人物の画面でまとめられます。
-      </Hint>
-      {value && <Names groups={value} choose={(m) => nav.push(<PersonPage anchor={m} open={open} />)} />}
+      {v && (
+        <>
+          <ion-segment
+            scrollable={true}
+            data-testid="memory-tabs"
+            value={tab}
+            onionChange={(e: Event) => select(evValue(e))}
+          >
+            <ion-segment-button value="人物">人物（{v.groups.length}）</ion-segment-button>
+            <ion-segment-button value="やること">やること（{v.tasks.length}）</ion-segment-button>
+            <ion-segment-button value="場所">場所（{v.places.length}）</ion-segment-button>
+          </ion-segment>
+          {tab === '人物' ? (
+            <>
+              <Hint>
+                文字起こしに登録した参加者を表示します。同じ名前でも別人の場合があります。会話を確認してから、人物の詳細でまとめてください。
+              </Hint>
+              <ion-button fill="clear" data-testid="duplicates" onClick={() => toggle(!duplicates)}>
+                {duplicates ? 'すべての人物に戻る' : '重複候補を探す'}
+              </ion-button>
+              {duplicates && (
+                <Hint>
+                  空白・全角と半角・英字の大小を区別せず、同じ名前がある人物だけを表示しています。同じ会話の参加者同士はまとめられません。
+                </Hint>
+              )}
+              <Names
+                key={String(duplicates)}
+                groups={v.groups}
+                duplicates={duplicates}
+                choose={(m) => nav.push(<PersonPage anchor={m} open={open} />)}
+              />
+            </>
+          ) : tab === '場所' ? (
+            <>
+              <Hint>場所を記録した会話を新しい順に表示します。会話を開いて場所を変更できます。</Hint>
+              <Results
+                key="places"
+                category="場所"
+                entries={v.places.map((p) => ({
+                  id: p.id,
+                  title: p.name,
+                  detail: [date(p.at), p.mode, p.title].filter(Boolean).join('　'),
+                  choose: () => open(p.id),
+                }))}
+              />
+            </>
+          ) : (
+            <>
+              <Hint>元の会話がある項目はタップで開けます。変更は「やること」で行えます。</Hint>
+              <Results
+                key="tasks"
+                category="やること"
+                entries={v.tasks.map((t) => ({
+                  id: t.id,
+                  title: t.title,
+                  detail: [statusText[t.status], t.category, t.urgent ? '急ぎ' : '', t.due ?? '期限なし']
+                    .filter(Boolean)
+                    .join(' ・ '),
+                  ...(t.sessionId && v.ids.has(t.sessionId) ? { choose: () => open(t.sessionId!) } : {}),
+                }))}
+              />
+            </>
+          )}
+        </>
+      )}
     </Page>
   )
 }

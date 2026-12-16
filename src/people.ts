@@ -140,3 +140,47 @@ export async function personDetails(db: AppDB, anchor: Member, limits: ReadonlyM
     return { group, sources, candidates, last }
   })
 }
+
+export const memoryKey = (s: string) => s.normalize('NFKC').toLowerCase().trim()
+
+export function duplicateNames(groups: Member[][]) {
+  const key = (name: string) => memoryKey(name).replace(/\s+/gu, '')
+  const counts = new Map<string, number>()
+  for (const group of groups) {
+    for (const name of new Set(group.map((m) => key(m.name)))) counts.set(name, (counts.get(name) ?? 0) + 1)
+  }
+  return groups.flatMap((group) => {
+    const names = [...new Set(group.map((m) => m.name).filter((name) => counts.get(key(name))! > 1))]
+    return names.length ? [{ group, names }] : []
+  })
+}
+
+export function readMemory(db: AppDB) {
+  return db.transaction('r', [db.sessions, db.tasks, db.places, db.deletion], async () => {
+    if (await db.deletion.get('all')) throw new Error()
+    const rows = await db.sessions.orderBy('endedAt').toArray()
+    const sources = new Map(rows.map((s) => [s.id, s]))
+    const tasks = (await db.tasks.toArray())
+      .filter((t) => t.status === 'open' || t.status === 'done')
+      .sort(compareTasks)
+    const places = (await db.places.toArray())
+      .flatMap((p) => {
+        const s = sources.get(p.sessionId)
+        if (!s || p.kind === 'unavailable') return []
+        return [
+          {
+            id: s.id,
+            at: s.startedAt,
+            mode: s.modeName,
+            title: s.title ?? (!s.hideAutoTitle && s.post?.title ? 'AI案　' + s.post.title : ''),
+            name:
+              p.kind === 'label'
+                ? p.label
+                : `おおよその緯度 ${p.latitude.toFixed(1)}°、経度 ${p.longitude.toFixed(1)}°`,
+          },
+        ]
+      })
+      .sort((a, b) => b.at - a.at)
+    return { groups: directory(rows), tasks, places, ids: new Set(sources.keys()) }
+  })
+}

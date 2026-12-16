@@ -82,7 +82,7 @@ export function SessionsPage() {
           data-testid="people-open"
           onClick={() => env.nav.push(<PeoplePage open={(id) => env.nav.push(<SessionDetailPage id={id} />)} />)}
         >
-          <ion-label>人物</ion-label>
+          <ion-label>人物・やること・場所</ion-label>
         </ion-item>
       </ion-list>
       {sessions && folders.controls}
