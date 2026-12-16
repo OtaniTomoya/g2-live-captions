@@ -234,12 +234,14 @@ export class LensDriver {
 
   private staleTranslation(startMs: number) {
     const t = this.d.translation?.()
-    return (
-      t?.active &&
-      startMs <
-        Math.max(this.captions.all().at(-1)?.startMs ?? -Infinity, this.captions.partial?.startMs ?? -Infinity) &&
-      t.engine.skipReason(startMs, this.d.now()) !== null
+    if (!t?.active) return false
+    const now = this.d.now()
+    const latest = Math.max(
+      this.captions.all().at(-1)?.startMs ?? -Infinity,
+      this.captions.partial?.startMs ?? -Infinity,
     )
+    // A future caption after wall-clock rollback cannot establish display order.
+    return latest <= now && startMs < latest && t.engine.skipReason(startMs, now) !== null
   }
 
   partial(text: string, speaker: Speaker, startMs: number): void {
