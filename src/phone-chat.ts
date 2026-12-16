@@ -29,6 +29,7 @@ export async function phoneChat(
   now: () => number,
   valid: () => boolean,
   lifetime: AbortSignal,
+  trackSave: (work: () => Promise<void>) => Promise<void>,
 ): Promise<ChatReply> {
   const signal = AbortSignal.any([lifetime, AbortSignal.timeout(30000)])
   const check = () => {
@@ -99,7 +100,10 @@ export async function phoneChat(
     const turn = { question, answer }
     if (generation === undefined) return { turn }
     try {
-      await saveChat(db, turn, receivedAt, generation, check, signal)
+      await abortable(
+        trackSave(() => saveChat(db, turn, receivedAt, generation, check, signal)),
+        signal,
+      )
       check()
       return { turn, storage: '履歴に保存しました。' }
     } catch {

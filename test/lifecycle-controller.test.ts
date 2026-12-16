@@ -9840,32 +9840,46 @@ it('§68 timestamps the reply before delayed deletion checks', async () => {
   expect(Date.now()).toBe(T0 + 20000)
   expect((await e.db.chats.toArray())[0]?.at).toBe(T0)
 })
-it('§68 holds deletion and privacy through a delayed save acknowledgement after cancellation', async () => {
-  const e = setup()
-  const real = e.db.transaction.bind(e.db)
-  let release = () => {}
-  const gate = new Promise<void>((resolve) => {
-    release = resolve
-  })
-  vi.spyOn(e.transport, 'complete').mockImplementationOnce(async () => {
-    vi.spyOn(e.db, 'transaction').mockImplementationOnce(((...a: unknown[]) =>
-      (real as (...x: unknown[]) => Promise<unknown>)(...a).then(async (value) => {
-        await gate
-        return value
-      })) as never)
-    return '回答'
-  })
-  const abort = new AbortController()
-  const job = e.c.askPhone({ settings: e.settings(), question: '質問', save: true, previous: [] }, abort.signal)
-  await settle()
-  expect(await e.db.chats.count()).toBe(1)
-  abort.abort()
-  await settle()
-  expect(e.c.holdStarts('privacy')).toBeNull()
-  expect(e.c.holdStarts()).toBeNull()
-  release()
-  expect(await done(job)).toHaveProperty('message')
-  const unlock = e.c.holdStarts()
-  expect(unlock).toBeTypeOf('function')
-  unlock?.()
-})
+it.each(['cancel', 'deadline'])(
+  '§68 holds deletion and privacy through a delayed save acknowledgement after %s',
+  async (why) => {
+    const e = setup()
+    const real = e.db.transaction.bind(e.db)
+    let release = () => {}
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    vi.spyOn(e.transport, 'complete').mockImplementationOnce(async () => {
+      vi.spyOn(e.db, 'transaction').mockImplementationOnce(((...a: unknown[]) =>
+        (real as (...x: unknown[]) => Promise<unknown>)(...a).then(async (value) => {
+          await gate
+          return value
+        })) as never)
+      return '回答'
+    })
+    const abort = new AbortController()
+    const deadline = new AbortController()
+    const spy = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal)
+    const job = e.c.askPhone({ settings: e.settings(), question: '質問', save: true, previous: [] }, abort.signal)
+    spy.mockRestore()
+    await settle()
+    expect(await e.db.chats.count()).toBe(1)
+    if (why === 'cancel') abort.abort()
+    else deadline.abort()
+    const reply = await done(job)
+    if (why === 'cancel') expect(reply).toHaveProperty('message')
+    else
+      expect(reply).toMatchObject({
+        turn: { answer: { text: '回答' } },
+        storage: expect.stringContaining('確認できません'),
+      })
+    await settle()
+    expect(e.c.holdStarts('privacy')).toBeNull()
+    expect(e.c.holdStarts()).toBeNull()
+    release()
+    await settle()
+    const unlock = e.c.holdStarts()
+    expect(unlock).toBeTypeOf('function')
+    unlock?.()
+  },
+)
