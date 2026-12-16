@@ -20,7 +20,7 @@ export function reminderTitle(env: Env, raw: string) {
   // Treat 。 as Japanese punctuation except before standalone ASCII domain
   // suffixes and common Japanese IDN suffixes. A digit and dot may start a list.
   const safe = (s: string) =>
-    !/(?:\/\/|(?:tel|sms|mailto|data|javascript|file|https?|ftp|geo):|\p{L}\.\p{L}|\d\.(?:[a-z]|\d+\.)|[\p{L}\p{N}]。(?:[a-z]{2,63}(?![\p{L}\p{N}])|(?:テスト|日本|みんな|コム|ネット|ストア)(?!\p{L})))/iu.test(
+    !/(?:\/\/|(?:^|[^a-z])(?:tel|sms|mailto|data|javascript|file|https?|ftp|geo):|\p{L}\.\p{L}|\d\.(?:[a-z]|\d+\.)|[\p{L}\p{N}]。(?:[a-z]{2,63}(?![\p{L}\p{N}])|(?:テスト|日本|みんな|コム|ネット|ストア)(?!\p{L})))/iu.test(
       s.normalize('NFKC'),
     ) &&
     !unsafeTranscript(s, env.store.get().settings) &&

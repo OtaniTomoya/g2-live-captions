@@ -114,7 +114,14 @@ it('§101 reports a new read failure after recovery and a separate write failure
 
 it('§101 accepts numbered instructions and distinguishes Japanese sentences from domains', async () => {
   const { env } = await harness()
-  for (const title of ['会議は10時。Zoomで参加', '1.資料を提出', '10:30に集合', '資料を確認。提出する'])
+  for (const title of [
+    'Hotel: 受付で支払い',
+    'Profile: 写真を変更',
+    '会議は10時。Zoomで参加',
+    '1.資料を提出',
+    '10:30に集合',
+    '資料を確認。提出する',
+  ])
     expect(reminderTitle(env, title)).toBe(title)
   for (const link of ['tel:0312345678', '例え。jp', 'mailto:contact@example.invalid', '例え。テスト'])
     expect(reminderTitle(env, link)).toBe('')
