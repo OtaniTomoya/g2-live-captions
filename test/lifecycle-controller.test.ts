@@ -5796,4 +5796,45 @@ describe('idle tools', () => {
     await advance(100)
     expect(main(a)).toContain('未完了のやることはありません')
   })
+  it('wakes with a fresh task count and opens only the edited title', async () => {
+    const a = make({ blank: true, tools: ['tasks'] })
+    const row = {
+      id: 'a',
+      status: 'open',
+      revision: 0,
+      title: '変更前',
+      urgent: false,
+      createdAt: 1,
+      due: null,
+      category: '仕事',
+    } as const
+    await done(a.db.tasks.put(row))
+    await advance(30100)
+    const n = a.fb.texts.length
+    await done(
+      a.db.tasks.bulkPut([
+        { ...row, title: '更新後', revision: 1 },
+        { ...row, id: 'b', title: '追加' },
+      ]),
+    )
+    await advance(60000)
+    expect(a.fb.texts).toHaveLength(n)
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+    a.fb.gesture(next)
+    await advance(100)
+    expect(a.fb.texts.filter((t) => t.id === CONTAINER_ID.trigger).at(-1)?.content).toContain('未完了 2')
+    clock.mockReturnValue(801)
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(main(a)).toContain('更新後')
+    expect(main(a)).not.toContain('変更前')
+    a.fb.gesture(tap)
+    await advance(100)
+    expect(main(a)).toContain('仕事')
+    await done(a.db.tasks.update('a', { title: '再編集', revision: 2 }))
+    await advance(100)
+    expect(main(a)).toContain('● 再編集')
+    expect(main(a)).not.toContain('更新後')
+    clock.mockRestore()
+  })
 })
