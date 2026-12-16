@@ -45,26 +45,71 @@ export function changeFile(
   change: { id: string } | { title: string; body: string },
   active: () => boolean,
 ): Promise<Result> {
-  return db.transaction('rw', [db.files, db.fileBodies, db.deletion, db.noteEpoch], async (): Promise<Result> => {
-    if ((await db.deletion.get('all')) || (await epoch(db)) !== generation) return 'changed'
-    if (!active()) return 'expired'
-    if ('id' in change) {
-      if (!(await db.files.get(change.id))) return 'changed'
-      await db.files.delete(change.id)
-      await db.fileBodies.delete(change.id)
-    } else {
-      const title = participantName.safeParse(change.title)
-      if (!title.success || textProblem(change.body)) return 'invalid'
-      const id = crypto.randomUUID()
-      await db.files.add({
-        id,
-        title: title.data,
-        createdAt: Date.now(),
-        bytes: new TextEncoder().encode(change.body).length,
-      })
-      await db.fileBodies.add({ id, body: change.body })
-    }
-    if (!active()) throw new TaskExpired()
-    return 'saved'
+  return db.transaction(
+    'rw',
+    [db.files, db.fileBodies, db.modeFiles, db.deletion, db.noteEpoch],
+    async (): Promise<Result> => {
+      if ((await db.deletion.get('all')) || (await epoch(db)) !== generation) return 'changed'
+      if (!active()) return 'expired'
+      if ('id' in change) {
+        if (!(await db.files.get(change.id))) return 'changed'
+        await db.modeFiles.where({ fileId: change.id }).delete()
+        await db.files.delete(change.id)
+        await db.fileBodies.delete(change.id)
+      } else {
+        const title = participantName.safeParse(change.title)
+        if (!title.success || textProblem(change.body)) return 'invalid'
+        const id = crypto.randomUUID()
+        await db.files.add({
+          id,
+          title: title.data,
+          createdAt: Date.now(),
+          bytes: new TextEncoder().encode(change.body).length,
+        })
+        await db.fileBodies.add({ id, body: change.body })
+      }
+      if (!active()) throw new TaskExpired()
+      return 'saved'
+    },
+  )
+}
+
+export const referenceLimit = 5
+export function modeLibrary(db: AppDB, modeId: string) {
+  return db.transaction('r', [db.files, db.modes, db.modeFiles, db.noteEpoch, db.deletion], async () => {
+    if (!(await db.modes.get(modeId))) return null
+    const data = await library(db)
+    const selected = new Set((await db.modeFiles.where({ modeId }).toArray()).map((row) => row.fileId))
+    return { ...data, selected }
   })
+}
+export function setReference(
+  db: AppDB,
+  generation: string,
+  modeId: string,
+  fileId: string,
+  add: boolean,
+  active: () => boolean,
+): Promise<Result> {
+  return db.transaction(
+    'rw',
+    [db.files, db.modes, db.modeFiles, db.noteEpoch, db.deletion],
+    async (): Promise<Result> => {
+      if (
+        (await db.deletion.get('all')) ||
+        (await epoch(db)) !== generation ||
+        !(await db.modes.get(modeId)) ||
+        !(await db.files.get(fileId))
+      )
+        return 'changed'
+      const links = await db.modeFiles.where({ modeId }).toArray()
+      if (links.some((row) => row.fileId === fileId) === add || (add && links.length >= referenceLimit))
+        return 'changed'
+      if (!active()) return 'expired'
+      if (add) await db.modeFiles.add({ modeId, fileId })
+      else await db.modeFiles.where({ modeId, fileId }).delete()
+      if (!active()) throw new TaskExpired()
+      return 'saved'
+    },
+  )
 }

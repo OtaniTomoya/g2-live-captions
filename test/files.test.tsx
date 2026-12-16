@@ -3,7 +3,16 @@ import 'fake-indexeddb/auto'
 import Dexie from 'dexie'
 import { expect, it, vi } from 'vitest'
 import { AppDB, deleteAllData } from '../src/db'
-import { changeFile, fileBody, fileLimit, importText, library, textProblem } from '../src/files'
+import {
+  changeFile,
+  fileBody,
+  fileLimit,
+  importText,
+  library,
+  modeLibrary,
+  setReference,
+  textProblem,
+} from '../src/files'
 import { pagesOf } from '../src/ui/files'
 import { $, click, disabled, harness, input, settle, top } from './helpers/ui'
 
@@ -205,4 +214,75 @@ it.each(['wipe', 'switch', 'pagehide'])('does not read a queued file after %s', 
   } finally {
     hidden.mockRestore()
   }
+})
+
+async function references() {
+  const h = await harness()
+  const { db } = h
+  const { generation } = await library(db)
+  for (let i = 0; i < 6; i++) await changeFile(db, generation, { title: '資料' + i, body: '本文' + i }, active)
+  const ids = (await library(db)).items.map((f) => f.id)
+  const link = (i: number, add = true, mode = 'conversation') =>
+    setReference(db, generation, mode, ids[i]!, add, active)
+  return { ...h, generation, ids, link }
+}
+it('serializes competing fifth references and rejects stale or expired edits', async () => {
+  const { db, ids, link, generation } = await references()
+  let n = 0
+  await expect(setReference(db, generation, 'conversation', ids[0]!, true, () => ++n === 1)).rejects.toThrow()
+  expect(await db.modeFiles.count()).toBe(0)
+  for (let i = 0; i < 4; i++) expect(await link(i)).toBe('saved')
+  expect((await Promise.all([link(4), link(5)])).sort()).toEqual(['changed', 'saved'])
+  expect((await modeLibrary(db, 'conversation'))?.selected.size).toBe(5)
+  expect(await link(0)).toBe('changed')
+  expect(await link(0, false)).toBe('saved')
+  expect(await link(0, false)).toBe('changed')
+  expect(await fileBody(db, ids[0]!)).toBeTruthy()
+  await db.deletion.put({ scope: 'all', id: 'wipe' })
+  expect(await link(0)).toBe('changed')
+  await deleteAllData(db, [], 'wipe')
+  expect(await db.modeFiles.count()).toBe(0)
+})
+it('removes only affected pairs atomically with their mode or source', async () => {
+  const { db, store, ids, link, generation } = await references()
+  const copy = { ...store.get().modes[0]!, id: 'copy', builtin: false }
+  await link(0)
+  await store.saveMode(copy)
+  expect((await modeLibrary(db, 'copy'))?.selected.size).toBe(0)
+  await link(0, true, 'copy')
+  await link(1, true, 'copy')
+  let n = 0
+  await expect(changeFile(db, generation, { id: ids[0]! }, () => ++n === 1)).rejects.toThrow()
+  expect(await db.modeFiles.count()).toBe(3)
+  expect(await changeFile(db, generation, { id: ids[0]! }, active)).toBe('saved')
+  expect(await link(0)).toBe('changed')
+  expect(await db.modeFiles.toArray()).toEqual([{ modeId: 'copy', fileId: ids[1] }])
+  vi.spyOn(db.modes, 'count').mockRejectedValueOnce(new Error())
+  await expect(store.deleteMode('copy')).rejects.toThrow()
+  expect(await db.modeFiles.count()).toBe(1)
+  await store.deleteMode('copy')
+  expect(await db.modeFiles.count()).toBe(0)
+  expect(await link(1, true, 'copy')).toBe('changed')
+  expect(await fileBody(db, ids[1]!)).toBeTruthy()
+})
+it('edits a saved mode immediately, filters and inspects files, keeps removal available at capacity', async () => {
+  const { env, db, ids, link } = await references()
+  for (let i = 0; i < 4; i++) await link(i)
+  env.nav.selectTab('settings')
+  await settle()
+  await click($('[data-testid=nav-modes]'))
+  await click($('[data-mode="conversation"]'))
+  await click($('[data-testid=mode-files]'))
+  const button = (i: number) => $('[data-reference="' + ids[i] + '"]')
+  await vi.waitFor(() => expect(button(4).textContent).toBe('追加'))
+  await click(button(4))
+  await vi.waitFor(() => expect(disabled(button(5))).toBe(true))
+  expect(disabled(button(4))).toBe(false)
+  await click(button(4))
+  await vi.waitFor(() => expect(disabled(button(5))).toBe(false))
+  expect(await db.modeFiles.count()).toBe(4)
+  await input($('[data-testid=reference-query]'), '資料2')
+  expect(top().querySelectorAll('[data-reference]')).toHaveLength(1)
+  await click($('[data-testid=reference-view]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('本文2'))
 })

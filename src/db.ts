@@ -1,4 +1,4 @@
-import Dexie, { type EntityTable, liveQuery } from 'dexie'
+import Dexie, { type EntityTable, liveQuery, type Table } from 'dexie'
 import { z } from 'zod'
 import type { ConversationAI } from './config'
 import { BUILTIN_MODES, isCaptionsOnly, type Mode, ModeSchema } from './modes'
@@ -147,6 +147,7 @@ export function lastAlive(s: Pick<SessionRow, 'lastActiveAt' | 'aliveAt'>): numb
 
 export class AppDB extends Dexie {
   noteEpoch!: EntityTable<{ id: 'current'; token: string }, 'id'>
+  modeFiles!: Table<{ modeId: string; fileId: string }, [string, string]>
   files!: EntityTable<import('./files').LocalFile, 'id'>
   fileBodies!: EntityTable<{ id: string; body: string }, 'id'>
   notes!: EntityTable<import('./notes').Note, 'id'>
@@ -187,6 +188,7 @@ export class AppDB extends Dexie {
     this.version(8).stores({ places: 'sessionId', placeConsent: 'id' })
     this.version(9).stores({ notes: 'id', noteEpoch: 'id' })
     this.version(10).stores({ files: 'id', fileBodies: 'id' })
+    this.version(11).stores({ modeFiles: '[modeId+fileId],modeId,fileId' })
   }
 }
 
@@ -209,7 +211,10 @@ export async function saveMode(db: AppDB, m: Mode): Promise<void> {
 }
 
 export async function deleteMode(db: AppDB, id: string): Promise<void> {
-  await db.modes.delete(id)
+  await db.transaction('rw', db.modes, db.modeFiles, async () => {
+    await db.modes.delete(id)
+    await db.modeFiles.where({ modeId: id }).delete()
+  })
 }
 
 /** Persist a new order (drag reorder). */
@@ -684,6 +689,7 @@ export async function deleteAllData(db: AppDB, seed: readonly Mode[] = [], id?: 
       db.sessions.clear(),
       db.places.clear(),
       db.notes.clear(),
+      db.modeFiles.clear(),
       db.files.clear(),
       db.fileBodies.clear(),
       db.noteEpoch.put({ id: 'current', token: crypto.randomUUID() }),
