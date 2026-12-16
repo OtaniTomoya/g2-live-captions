@@ -3,7 +3,7 @@ import type { Pair } from '../translate/engine'
 import { PAIR_NOTE } from '../translate/engine'
 import { shownIndex } from '../translate/lens'
 import { Hint, micCloseWarning, Page, WarnCard } from './common'
-import { errorText, useData, useEnv, useTranslate } from './env'
+import { errorText, useController, useData, useEnv, useTranslate } from './env'
 import { MicSegment } from './home'
 import { switchMic } from './live'
 import { ProviderListPage } from './providers-ui'
@@ -23,6 +23,8 @@ export function TranslatePage() {
   const env = useEnv()
   const { settings, pendingMic } = useData()
   const { api, state } = useTranslate()
+  const { live: session } = useController()
+  const nextMic = state.closeError || session?.lensOff
   const issues = validateSettings(settings, 'translate')
   const llm = llmForUse(settings, 'translate')
   const stt = activeStt(settings)
@@ -138,11 +140,11 @@ export function TranslatePage() {
       </div>
       <ion-list inset={true}>
         <ion-list-header>
-          <ion-label>{state.closeError ? '次回のマイク' : 'マイク'}</ion-label>
+          <ion-label>{nextMic ? '次回のマイク' : 'マイク'}</ion-label>
         </ion-list-header>
         <ion-item lines="none">
           <MicSegment
-            value={pendingMic ?? (state.closeError ? settings.mic : state.mic)}
+            value={pendingMic ?? (nextMic ? settings.mic : state.mic)}
             disabled={state.busy || !!pendingMic}
             onChange={(mic) => void switchMic(env, mic)}
           />

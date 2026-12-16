@@ -1877,3 +1877,18 @@ it('confirms stopping and clearing together without reading broken consent', asy
   expect(h.overlays.confirmMessages.at(-1)).toContain('自動記録をオフ')
   failedRead.mockRestore()
 })
+
+it('saves the recorder default and rolls back a failed change', async () => {
+  const h = await harness()
+  h.env.nav.selectTab('settings')
+  await settle()
+  await click($('[data-testid=nav-display]'))
+  const toggle = $('[data-field=lensOff]') as HTMLInputElement
+  await ion(toggle, 'ionChange', { checked: true })
+  expect(h.store.get().settings.lensOff).toBe(true)
+  vi.spyOn(h.kv, 'set').mockRejectedValueOnce(new Error('write'))
+  toggle.checked = false
+  await ion(toggle, 'ionChange', { checked: false })
+  expect(toggle.checked).toBe(true)
+  expect(h.store.get().settings.lensOff).toBe(true)
+})

@@ -60,6 +60,8 @@ export interface LiveSession {
   readonly mode: Mode
   readonly startedAt: number
   readonly phase: LivePhase
+  readonly canRetryStt?: boolean
+  readonly lensOff?: boolean
   readonly mic: MicSource
   readonly cueState: CueState
   readonly cuePausedUntil: number | null
@@ -139,6 +141,7 @@ export type TestResult =
   | { readonly ok: false; readonly message: string }
 
 export interface StartOptions {
+  readonly lensOff?: boolean
   readonly modeId: string
   readonly mic: MicSource
   /** The phone's selection must be saved before capture, within the same page wait. */
@@ -180,7 +183,9 @@ export interface AppController {
   cancelLiveDraft?(): void
   runSummary(): void
   /** Mid-session mic switch (restarts audio only). */
+  setLensOff?(off: boolean): Promise<void>
   setMic(source: MicSource): Promise<void>
+  retryStt?(): Promise<void>
   retryMic(): Promise<void>
   generateRecap?: import('../recap-job').GenerateRecap
   askHistory?(

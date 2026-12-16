@@ -2,7 +2,7 @@ import { useEffect, useState } from 'preact/hooks'
 import { conversationSetupMessages, conversationUse, type MicSource } from '../config'
 import { allModes, CAPTIONS_ONLY, CAPTIONS_ONLY_DETAIL, CAPTIONS_ONLY_ID, groupModes, isCaptionsOnly } from '../modes'
 import { REFUSAL } from '../status'
-import { canRetryClose, evValue, MicCloseCard, Page, StorageWarning, useLocalZone, WarnCard } from './common'
+import { canRetryClose, evChecked, evValue, MicCloseCard, Page, StorageWarning, useLocalZone, WarnCard } from './common'
 import type { LiveSession } from './controller'
 import { type Env, errorText, useController, useData, useEnv } from './env'
 import { fmtClock, fmtDateTime } from './format'
@@ -46,18 +46,25 @@ export function MicSegment({
 }
 
 /** Starts a session, saving the chosen mode / mic first; opens the live view. */
-export async function startFromPhone(env: Env, modeId: string, mic: MicSource): Promise<boolean> {
+export async function startFromPhone(
+  env: Env,
+  modeId: string,
+  mic: MicSource,
+  lensOff = env.store.get().settings.lensOff,
+): Promise<boolean> {
   const { store, controller, nav, overlays } = env
   const signal = controller.startSignal
   try {
+    if (store.get().pendingLens) throw new Error('グラス表示の設定を保存中です。')
     if (store.get().pendingMic) throw new Error(REFUSAL.micSaving)
     const saveSelection = async (selected: MicSource) => {
       const s = store.get().settings
+      if (lensOff) selected = s.mic
       if (s.mic !== selected || (s.activeModeId !== modeId && !isCaptionsOnly({ id: modeId })))
         await store.saveMic(selected, isCaptionsOnly({ id: modeId }) ? undefined : modeId)
       signal?.throwIfAborted()
     }
-    await controller.startSession({ modeId, mic, saveSelection })
+    await controller.startSession({ modeId, mic, lensOff, saveSelection })
     if (signal?.aborted) return false
   } catch (e) {
     if (signal?.aborted) return false
@@ -76,7 +83,7 @@ function setupMessages(messages: readonly string[]) {
 
 export function StartSheet({ close, initialModeId }: { close: () => void; initialModeId?: string }) {
   const env = useEnv()
-  const { settings, modes, pendingMic, pendingAI } = useData()
+  const { settings, modes, pendingMic, pendingAI, pendingLens } = useData()
   useEffect(() => {
     void env.store.refreshStorage()
   }, [env])
@@ -85,6 +92,8 @@ export function StartSheet({ close, initialModeId }: { close: () => void; initia
     initialModeId ?? (list.some((m) => m.id === settings.activeModeId) ? settings.activeModeId : (list[0]?.id ?? '')),
   )
   const modeId = list.some((m) => m.id === choice) ? choice : ''
+  const [override, setLensOff] = useState<boolean>()
+  const lensOff = override ?? settings.lensOff
   const [mic, setMic] = useState<MicSource>(settings.mic)
   const [busy, setBusy] = useState(false)
   const captions = isCaptionsOnly({ id: modeId })
@@ -142,7 +151,23 @@ export function StartSheet({ close, initialModeId }: { close: () => void; initia
             <ion-label>マイク</ion-label>
           </ion-list-header>
           <ion-item lines="none">
-            <MicSegment value={mic} onChange={setMic} disabled={busy} />
+            <ion-toggle
+              data-testid="start-lens-off"
+              checked={lensOff}
+              disabled={busy}
+              onionChange={(e: Event) => setLensOff(evChecked(e))}
+            >
+              今回はグラス表示をオフ
+            </ion-toggle>
+          </ion-item>
+          <ion-item lines="none">
+            {lensOff ? (
+              <ion-label>
+                スマホのマイクを使います。<p>操作はスマホで行ってください。</p>
+              </ion-label>
+            ) : (
+              <MicSegment value={mic} onChange={setMic} disabled={busy} />
+            )}
           </ion-item>
         </ion-list>
         {modeId && !captions ? (
@@ -175,11 +200,11 @@ export function StartSheet({ close, initialModeId }: { close: () => void; initia
           <ion-button
             expand="block"
             data-testid="start-go"
-            disabled={busy || !!pendingAI || !!pendingMic || issues.length > 0 || !modeId}
+            disabled={busy || !!pendingLens || !!pendingAI || !!pendingMic || issues.length > 0 || !modeId}
             onClick={async () => {
-              if (busy || pendingAI || pendingMic || !modeId || issues.length > 0) return
+              if (busy || pendingLens || pendingAI || pendingMic || !modeId || issues.length > 0) return
               setBusy(true)
-              const ok = await startFromPhone(env, modeId, mic)
+              const ok = await startFromPhone(env, modeId, mic, lensOff)
               setBusy(false)
               if (ok) close()
             }}
@@ -226,6 +251,7 @@ export function LiveBanner({ live }: { live: LiveSession }) {
             {live.mode.name}　{live.phase === 'starting' ? '開始中' : '記録中'}
           </div>
           <div class="lens-status" style={{ fontSize: '13px' }}>
+            {live.lensOff ? 'グラス表示オフ・スマホマイク　' : ''}
             {live.statusLine}
           </div>
         </div>
@@ -253,6 +279,7 @@ export function ResumeCard({ live }: { live: LiveSession }) {
         {live.mode.name}
       </div>
       <div class="lens-sub">
+        {live.lensOff ? 'グラス表示オフ・スマホマイク　' : ''}
         {fmtDateTime(live.startedAt, zone)} に開始
         {interrupted ? '。アプリが閉じられたため止まっています' : ''}
       </div>
@@ -289,7 +316,7 @@ export function HomePage() {
   const [dismissed, dismiss] = useState<string>()
   const { sessions } = useData()
   const env = useEnv()
-  const { settings, modes, pendingMic, pendingAI } = useData()
+  const { settings, modes, pendingMic, pendingAI, pendingLens } = useData()
   const state = useController()
   const { live } = state
   const mode = modes.find((m) => m.id === settings.activeModeId) ?? modes[0] ?? CAPTIONS_ONLY
@@ -354,7 +381,7 @@ export function HomePage() {
             type="button"
             class="lens lens-button"
             data-testid="mode-lens"
-            disabled={!!pendingAI || !!pendingMic}
+            disabled={!!pendingLens || !!pendingAI || !!pendingMic}
             onClick={() => openStartSheet(env, mode.id)}
           >
             <div class="lens-sub" style={{ marginTop: 0 }}>
@@ -366,7 +393,7 @@ export function HomePage() {
           <div class="start-wrap">
             <ion-button
               expand="block"
-              disabled={!!pendingAI || !!pendingMic}
+              disabled={!!pendingLens || !!pendingAI || !!pendingMic}
               data-testid="home-start"
               onClick={() => openStartSheet(env)}
             >
@@ -377,11 +404,11 @@ export function HomePage() {
       )}
       <ion-list inset={true}>
         <ion-item>
-          <ion-label>マイク</ion-label>
+          <ion-label>{live?.lensOff ? '次回のマイク' : 'マイク'}</ion-label>
           <div slot="end" style={{ width: '150px' }}>
             <MicSegment
-              value={pendingMic ?? settings.mic}
-              disabled={!!pendingAI || !!pendingMic}
+              value={pendingMic ?? (live?.lensOff ? settings.mic : (live?.mic ?? settings.mic))}
+              disabled={!!pendingLens || !!pendingAI || !!pendingMic}
               onChange={(mic) => void switchMic(env, mic)}
             />
           </div>
@@ -389,13 +416,14 @@ export function HomePage() {
         <ion-item
           button={!busy}
           detail={false}
-          disabled={busy || !!pendingAI || !!pendingMic}
+          disabled={busy || !!pendingLens || !!pendingAI || !!pendingMic}
           data-testid="captions-shortcut"
           onClick={() => void startFromPhone(env, CAPTIONS_ONLY_ID, settings.mic)}
         >
           <ion-icon slot="start" name="text-outline" color="primary" />
           <ion-label>
             字幕のみで開始
+            {settings.lensOff && <p>グラス表示オフ・スマホマイク</p>}
             <p>AIを使わず字幕だけを表示します。記録は残りません</p>
           </ion-label>
         </ion-item>

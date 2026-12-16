@@ -12,6 +12,7 @@ export type Speaker = 'self' | 'other' | 'unknown'
 export type CueState = 'on' | 'quiet' | 'paused' | 'off'
 
 export interface SessionState {
+  readonly lensOff?: boolean
   readonly ai?: ConversationAI
   readonly cueState: CueState
   /** ms epoch; cue state `paused` (10分停止) ends then. */

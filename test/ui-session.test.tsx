@@ -3376,3 +3376,108 @@ it('rolls Today at the new local midnight after returning in another zone on the
     else process.env.TZ = original
   }
 })
+
+it('keeps the preferred mic when starting phone recording and restores the lens separately', async () => {
+  const h = await harness(configured({ mic: 'glasses' }))
+  await click($('[data-testid=home-start]'))
+  await ion($('[data-testid=start-modes]'), 'ionChange', { value: 'lecture' })
+  await ion($('[data-testid=start-lens-off]'), 'ionChange', { checked: true })
+  expect(top().textContent).toContain('スマホのマイクを使います')
+  await click($('[data-testid=start-go]'))
+  await settle()
+  expect(h.store.get().settings).toMatchObject({ mic: 'glasses', lensOff: false, activeModeId: 'lecture' })
+  expect(h.controller.getState().live).toMatchObject({ lensOff: true, mic: 'phone' })
+  await click($('[data-testid=live-lens-toggle]'))
+  expect(h.controller.getState().live).toMatchObject({ lensOff: false, mic: 'phone' })
+  await click($('[data-testid=live-lens-toggle]'))
+  await click($('[data-testid=minimize]'))
+  expect($('[data-testid=live-banner]').textContent).toContain('グラス表示オフ')
+})
+it('uses the recorder default for the shortcut and permits a visible Start override', async () => {
+  const h = await harness(configured({ lensOff: true, mic: 'glasses' }))
+  expect($('[data-testid=captions-shortcut]').textContent).toContain('スマホマイク')
+  await click($('[data-testid=captions-shortcut]'))
+  expect(h.controller.getState().live).toMatchObject({ lensOff: true, mic: 'phone' })
+  await h.controller.end()
+  await settle()
+  await click($('[data-testid=home-start]'))
+  await ion($('[data-testid=start-lens-off]'), 'ionChange', { checked: false })
+  await click($('[data-testid=start-go]'))
+  expect(h.controller.getState().live).toMatchObject({ lensOff: false, mic: 'glasses' })
+  expect(h.store.get().settings.lensOff).toBe(true)
+})
+
+it('holds phone starts while the lens default is being saved and refreshes an open sheet', async () => {
+  const h = await harness()
+  await click($('[data-testid=home-start]'))
+  const write = h.kv.set.bind(h.kv)
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  vi.spyOn(h.kv, 'set').mockImplementationOnce(async (...args) => {
+    await gate
+    return write(...args)
+  })
+  const saving = h.env.store.saveLensOff(true)
+  try {
+    await settle()
+    expect(disabled($('[data-testid=start-go]'))).toBe(true)
+    expect(await startFromPhone(h.env, CAPTIONS_ONLY_ID, 'glasses')).toBe(false)
+    expect(h.controller.getState().live).toBeNull()
+  } finally {
+    release()
+    await saving
+  }
+  await settle()
+  expect(top().textContent).toContain('スマホのマイクを使います')
+  await click($('[data-testid=start-go]'))
+  expect(h.controller.getState().live?.lensOff).toBe(true)
+})
+it('retries recognition on the phone and shows the effective mic after restoring the display', async () => {
+  const h = await harness(configured({ lensOff: true, mic: 'glasses' }))
+  let finish!: () => void
+  const retryStt = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        finish = resolve
+      }),
+  )
+  Object.assign(h.controller, { retryStt })
+  await click($('[data-testid=captions-shortcut]'))
+  h.controller.patchLive({ canRetryStt: true })
+  await settle()
+  await click($('[data-testid=retry-recognition]'))
+  await click($('[data-testid=retry-recognition]'))
+  finish()
+  await settle()
+  expect(retryStt).toHaveBeenCalledOnce()
+  await click($('[data-testid=live-lens-toggle]'))
+  h.env.nav.selectTab('settings')
+  await settle()
+  expect($('[data-testid=nav-stt]').textContent).toContain('既定のマイク: グラス')
+  await click($('[data-testid=nav-stt]'))
+  expect($('[data-testid=mic-segment]').getAttribute('value')).toBe('phone')
+})
+
+it('edits the saved microphone separately while recording with the lens off', async () => {
+  const h = await harness(configured({ lensOff: true, mic: 'phone' }))
+  await click($('[data-testid=captions-shortcut]'))
+  h.env.nav.selectTab('settings')
+  await settle()
+  await click($('[data-testid=nav-stt]'))
+  expect(top().textContent).toContain('次回のマイク')
+  expect(top().textContent).toContain('グラス表示オンで会話を始めるとき')
+  expect(top().textContent).toContain('表示オンで復元した会話の最初の再開をスマホから行うとき')
+  expect(top().textContent).toContain('スマホから翻訳を始めるとき')
+  expect(top().textContent).toContain('動作チェック')
+  expect(top().textContent).toContain('この会話のマイクはスマホです')
+  h.controller.patchLive({ mic: 'glasses' })
+  await settle()
+  expect(top().textContent).toContain('この会話のマイクはグラスです')
+  h.controller.patchLive({ mic: 'phone' })
+  await settle()
+  await ion($('[data-testid=mic-segment]'), 'ionChange', { value: 'glasses' })
+  expect(h.store.get().settings.mic).toBe('glasses')
+  expect(h.controller.getState().live).toMatchObject({ mic: 'phone', lensOff: true })
+})

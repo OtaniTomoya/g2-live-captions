@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { applyEndpointEdit, credentialFor, type Endpoint } from '../src/config'
+import { applyEndpointEdit, credentialFor, type Endpoint, parseSettings } from '../src/config'
 
 const openai: Endpoint = applyEndpointEdit(
   { baseUrl: '', apiKey: '', keyOrigin: '' },
@@ -72,4 +72,9 @@ describe('base URL canonicalization (Codex #1 round 2)', () => {
     const tampered: Endpoint = { ...openai, baseUrl: 'https:api.openai.com/v1' }
     expect(credentialFor(tampered)).toBeNull()
   })
+})
+
+it('defaults old settings to visible but protects content for a malformed lens preference', () => {
+  expect(parseSettings('{}').lensOff).toBe(false)
+  expect(parseSettings('{"lensOff":null}').lensOff).toBe(true)
 })

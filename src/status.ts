@@ -78,6 +78,7 @@ export const STATUS_TEXT = {
   reconnecting: '… 認識 再接続中',
   /** STT recovery after a server-side failure (Deepgram 5xx / WS 1011–1014; SPEC §5.8). */
   sttService: '▲ 音声認識サービス障害',
+  sttStartFailed: '▲ 音声認識を開始できません',
   sttGaveUp: '▲ 認識できず 長押しで再試行',
   /** Paused session; the paused lens screen resumes by CLICK (SPEC §5.4, §5.8). */
   micOff: '■ マイク停止中 タップで再開',

@@ -20,7 +20,7 @@ import {
 } from '../config'
 import { CUSTOM_PRESET_ID, LLM_PRESETS, type ProviderKind, STT_PRESETS } from '../providers'
 import { evValue, Hint, invalid, Page, RecordChip } from './common'
-import { errorText, useData, useEnv } from './env'
+import { errorText, useController, useData, useEnv } from './env'
 import { MicSegment } from './home'
 import { switchMic } from './live'
 import { LlmUseSection } from './llm-use-ui'
@@ -42,6 +42,7 @@ function subtitle(r: LlmRecord | SttRecord): string {
 
 export function ProviderListPage({ kind }: { kind: ProviderKind }) {
   const env = useEnv()
+  const { live } = useController()
   const { settings, pendingMic } = useData()
   const list = recordsOf(kind, settings)
   const activeId = kind === 'llm' ? settings.activeLlmId : settings.activeSttId
@@ -73,17 +74,23 @@ export function ProviderListPage({ kind }: { kind: ProviderKind }) {
       {kind === 'stt' ? (
         <ion-list inset={true}>
           <ion-list-header>
-            <ion-label>マイク</ion-label>
+            <ion-label>{live?.lensOff ? '次回のマイク' : 'マイク'}</ion-label>
           </ion-list-header>
           <ion-item lines="none">
             <MicSegment
-              value={pendingMic ?? settings.mic}
+              value={pendingMic ?? (live?.lensOff ? settings.mic : (live?.mic ?? settings.mic))}
               disabled={!!pendingMic}
               onChange={(mic) => void switchMic(env, mic)}
             />
           </ion-item>
         </ion-list>
       ) : null}
+      {kind === 'stt' && live?.lensOff && (
+        <Hint>
+          この会話のマイクは{live.mic === 'phone' ? 'スマホ' : 'グラス'}
+          です。スマホからグラス表示オンで会話を始めるとき、表示オンで復元した会話の最初の再開をスマホから行うとき、スマホから翻訳を始めるときは、ここで選んだマイクが既定になります。動作チェックでも使います。
+        </Hint>
+      )}
       {kind === 'stt' ? <Hint>グラスから始めたセッションは、常にグラスのマイクを使います。</Hint> : null}
       <ion-list inset={true} data-testid="provider-list">
         <ion-list-header>

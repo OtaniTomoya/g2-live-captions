@@ -36,6 +36,7 @@ const storageEstimate = z.object({ quota: z.number().positive(), usage: z.number
 export interface AppData {
   readonly settings: Settings
   readonly lowStorage?: boolean
+  readonly pendingLens?: boolean
   readonly pendingAI?: boolean
   readonly pendingMic?: MicSource | null
   readonly folders: readonly Folder[]
@@ -229,6 +230,16 @@ export class AppStore {
     }
   }
 
+  private async saveLensOff(value: boolean): Promise<void> {
+    if (this.data.pendingLens) throw new Error('グラス表示の設定を保存中です。')
+    this.set({ pendingLens: true })
+    try {
+      await this.update((s) => ({ ...s, lensOff: value }))
+    } finally {
+      this.set({ pendingLens: false })
+    }
+  }
+
   /** Reserve the selection before the queued write, including across tabs and glasses starts. */
   private async saveMic(mic: MicSource, modeId?: string): Promise<void> {
     if (this.data.pendingMic) throw new Error(REFUSAL.micSaving)
@@ -353,6 +364,7 @@ export class AppStore {
       update: (fn: (s: Settings) => Settings) => edit(() => this.update(fn)),
       saveConversationAI: (field: 'showSupport' | 'showMinutes', value: boolean) =>
         edit(() => this.saveConversationAI(field, value)),
+      saveLensOff: (value: boolean) => edit(() => this.saveLensOff(value)),
       saveMic: (mic: MicSource, modeId?: string) => edit(() => this.saveMic(mic, modeId)),
       saveMode: (m: Mode, edits?: ModeEdits) => edit(() => this.saveMode(m, edits)),
       deleteMode: (id: string) => edit(() => this.deleteMode(id)),

@@ -137,7 +137,7 @@ async function showMicAlert(env: Env, live: LiveSession, err: MicFailure, unclos
     message: `${unclosed ? micCloseWarning(unclosed) : err.message}\n${closeOnly ? CLOSE_ONLY : err.fix}`,
     buttons: [
       { text: '閉じる', value: 'cancel' },
-      ...(closeOnly
+      ...(closeOnly || live.lensOff
         ? []
         : [{ text: other === 'phone' ? 'スマホのマイクに切替' : 'グラスのマイクに切替', value: 'switch' }]),
       { text: '再試行', value: 'retry' },
@@ -160,7 +160,8 @@ export async function switchMic(env: Env, mic: MicSource): Promise<void> {
     const tr = env.translate?.getTranslateState()
     const same = env.store.get().settings.mic === mic
     await env.store.saveMic(mic)
-    if (session && env.controller.getState().live?.id === session.id) await env.controller.setMic(mic)
+    const current = env.controller.getState().live
+    if (session && current?.id === session.id && !session.lensOff && !current.lensOff) await env.controller.setMic(mic)
     // A glasses start may override the saved source, so a save with the same value sends no switch.
     if (same && tr?.running && tr.mic !== mic && env.translate?.getTranslateState().running)
       await env.translate.setMic(mic)
@@ -245,9 +246,11 @@ export async function endFromPhone(env: Env, id: string): Promise<void> {
 export function LivePage() {
   const env = useEnv()
   const { live, micCloseSource } = useController()
+  const [switchingLens, setSwitchingLens] = useState(false)
   const [tab, setTab] = useState<'cues' | 'transcript' | 'minutes'>('cues')
   const [now, setNow] = useState(Date.now())
   const content = useRef<HTMLElement | null>(null)
+  const retrying = useRef(false)
   const alerted = useRef<MicFailure | null>(null)
 
   useEffect(() => {
@@ -350,6 +353,59 @@ export function LivePage() {
           <div class={`lens-status grow ${live.statusSeverity ?? ''}`}>{live.statusLine || '　'}</div>
         </div>
       </div>
+      {env.controller.setLensOff && (
+        <ion-list inset={true}>
+          <ion-item>
+            <ion-label>
+              {live.lensOff ? 'グラス表示オフ' : 'グラス表示オン'}　{live.mic === 'phone' ? 'スマホ' : 'グラス'}マイク
+              <p>
+                {live.lensOff
+                  ? '操作はスマホで行ってください。表示を戻してもスマホのマイクを使います。'
+                  : '表示を消すとスマホのマイクで録音を続けます。'}
+              </p>
+            </ion-label>
+          </ion-item>
+          <ion-button
+            fill="clear"
+            expand="block"
+            data-testid="live-lens-toggle"
+            disabled={switchingLens || live.phase === 'starting' || (paused && !live.lensOff)}
+            onClick={async () => {
+              if (env.controller.getState().live?.id !== live.id) return
+              setSwitchingLens(true)
+              try {
+                await env.controller.setLensOff?.(!live.lensOff)
+              } catch (err) {
+                env.overlays.toast(errorText(err, env), 'danger')
+              } finally {
+                setSwitchingLens(false)
+              }
+            }}
+          >
+            {switchingLens ? '切り替え中' : live.lensOff ? 'グラス表示を戻す' : 'グラス表示を消して録音を続ける'}
+          </ion-button>
+        </ion-list>
+      )}
+      {live.canRetryStt && env.controller.retryStt && (
+        <ion-button
+          data-testid="retry-recognition"
+          expand="block"
+          onClick={async () => {
+            const current = env.controller.getState().live
+            if (retrying.current || current?.id !== live.id || !current.canRetryStt) return
+            retrying.current = true
+            try {
+              await env.controller.retryStt?.()
+            } catch (err) {
+              env.overlays.toast(errorText(err, env), 'danger')
+            } finally {
+              retrying.current = false
+            }
+          }}
+        >
+          音声認識を再試行
+        </ion-button>
+      )}
       <SaveWarning live={live} />
       {live.minutesBlocked ? <MinutesWarning /> : null}
       {live.noAudio ? (

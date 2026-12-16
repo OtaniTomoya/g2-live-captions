@@ -15,6 +15,7 @@ export function sttStatusLine(s: SttStatus): Status | null {
     case 'gaveUp':
       return { severity: 'error', text: STATUS_TEXT.sttGaveUp }
     case 'error':
+      if (s.reason === STT_REASON.failed) return { severity: 'error', text: STATUS_TEXT.sttStartFailed }
       return {
         severity: 'error',
         text: s.reason === STT_REASON.keyNeeded ? STATUS_TEXT.keyNeeded : STATUS_TEXT.settingsMissing,
