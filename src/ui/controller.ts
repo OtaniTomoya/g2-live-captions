@@ -25,6 +25,7 @@ export interface LiveLine {
 }
 
 export interface LiveCue {
+  readonly sources?: import('../cues/web-answer').Sources
   readonly id: number
   readonly at: number
   readonly kind: CueRow['kind']

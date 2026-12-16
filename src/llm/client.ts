@@ -41,7 +41,7 @@ export interface LlmCall {
   readonly user: string
   readonly maxTokens: number
   /** End minutes must never resend the same speech (§18.2). */
-  readonly singleAttempt?: boolean | 'history' | 'recap'
+  readonly singleAttempt?: boolean | 'history' | 'recap' | 'web'
   readonly onHistoryEffortRejected?: () => void
   /** Structured output (cue requests). Used as json_schema / json_object per the record's setting. */
   readonly schema?: { readonly name: string; readonly zod: ZodType } | undefined

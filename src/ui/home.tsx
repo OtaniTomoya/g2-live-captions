@@ -111,6 +111,9 @@ export function StartSheet({ close, initialModeId }: { close: () => void; initia
         </ion-toolbar>
       </ion-header>
       <ion-content color="light">
+        {settings.search.enabled && settings.display.showSupport && (
+          <WarnCard>「回答」でウェブ検索を使う場合があります。プライベート・保存しない会話も対象です。</WarnCard>
+        )}
         {settings.privateMode ? (
           <WarnCard>プライベートモード　新しい会話は保存されず、復元できません。</WarnCard>
         ) : (
@@ -331,6 +334,9 @@ export function HomePage() {
 
   return (
     <Page title="ホーム" large={true}>
+      {settings.search.enabled && settings.display.showSupport && (
+        <WarnCard>「回答」でウェブ検索を使う場合があります。プライベート・保存しない会話も対象です。</WarnCard>
+      )}
       {settings.privateMode ? (
         <WarnCard>プライベートモード　新しい会話は保存されず、復元できません。</WarnCard>
       ) : (

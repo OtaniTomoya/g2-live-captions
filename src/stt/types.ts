@@ -33,7 +33,8 @@ export type SttStatus =
 export interface SttText {
   /** Local to this conversation. Never included in provider payloads. */
   readonly translationEpoch?: number
-  /** Translation only: reliable first spoken audio after leading silence (§16.1, §39). */
+  readonly searchEpoch?: number
+  /** Translation and web decision: reliable first spoken audio after leading silence (§16.1, §39). */
   readonly translationStartMs?: number
   readonly text: string
   readonly speaker: Speaker
@@ -59,6 +60,7 @@ export type SttEvent =
 export interface PcmFrame {
   /** Local to this conversation. Never included in provider payloads. */
   readonly translationEpoch?: number
+  readonly searchEpoch?: number
   readonly samples: Int16Array
   readonly speaker: Speaker
   /** ms epoch when the frame was received from the bridge. */

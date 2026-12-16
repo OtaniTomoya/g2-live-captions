@@ -488,7 +488,17 @@ describe('live session view', () => {
       statusLine: STATUS_TEXT.llmError,
       statusSeverity: 'warn',
       cues: [
-        { id: 1, at: 0, kind: 'cue', label: '回答', text: '12%です', trigger: '何%？', quiet: true, streaming: false },
+        {
+          id: 1,
+          at: 0,
+          kind: 'cue',
+          sources: [{ title: '資料', url: 'https://example.invalid/info' }],
+          label: '回答',
+          text: '12%です',
+          trigger: '何%？',
+          quiet: true,
+          streaming: false,
+        },
       ],
       transcript: [
         { id: 1, at: 0, speaker: 'other', text: '売上は何%？', final: true },
@@ -502,6 +512,8 @@ describe('live session view', () => {
     const cues = $('[data-testid="cue-list"]').textContent ?? ''
     expect(cues).toContain('［回答］')
     expect(cues).toContain('控えめ')
+    expect(cues).toContain('https://example.invalid/info')
+    expect($('[data-testid="cue-list"]').querySelector('a')).toBeNull()
     await ion($('[data-testid="live-tabs"]'), 'ionChange', { value: 'transcript' })
     const tr = $('[data-testid="live-transcript"]')
     expect(tr.textContent).toContain('売上は何%？')

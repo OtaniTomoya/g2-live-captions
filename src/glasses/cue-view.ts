@@ -70,7 +70,9 @@ export function initialCueView(selected: Width): CueViewState {
 /** Lens body text of a cue (quick actions carry their label first). */
 export function cueBodyText(cue: LensCue): string {
   const text = prepareCueText(cue.text)
-  return cue.kind === 'action' ? bracketLabel(sanitizeGlyphs(cue.label)) + text : text
+  return cue.kind === 'action' || (cue.type === 'answer' && cue.label.includes('ウェブ未確認'))
+    ? bracketLabel(sanitizeGlyphs(cue.label)) + text
+    : text
 }
 
 function layoutCue(cue: LensCue, selected: Width): { width: Width; pages: string[][] } {

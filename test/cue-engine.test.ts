@@ -138,13 +138,15 @@ describe('triggers', () => {
     expect(c.cue).toMatchObject({
       kind: 'cue',
       type: 'answer',
-      label: '回答',
+      label: '回答・ウェブ未確認',
       text: '12時です',
       trigger: '何時ですか？',
     })
     expect(c.quiet).toBe(false)
     const rows = await db.cues.toArray()
-    expect(rows).toMatchObject([{ sessionId: 's1', kind: 'cue', label: '回答', text: '12時です', quiet: false }])
+    expect(rows).toMatchObject([
+      { sessionId: 's1', kind: 'cue', label: '回答・ウェブ未確認', text: '12時です', quiet: false },
+    ])
     expect((await usageOn(db, Date.now())).llmCalls).toBe(1)
     expect(of('usage').at(-1)?.sessionCalls).toBe(1)
     const u = t.calls[0]!.call
@@ -1238,4 +1240,90 @@ it('rolls back translation when the credential fails inside the usage transactio
   expect(await engine.reserveTranslation(new AbortController().signal, {})).toBe('noKey')
   expect(engine.calls).toBe(0)
   expect((await usageOn(db, Date.now())).llmCalls).toBe(0)
+})
+
+import { applyEndpointEdit, parseSettings } from '../src/config'
+import { WebSpeech } from '../src/cues/web-answer'
+import { ANSWER_LAST } from '../src/modes'
+import { SEARXNG_ORIGINS, TAVILY } from '../src/providers'
+
+describe('web answer boundaries', () => {
+  const host = 'https://lookup.example.invalid'
+  const send = vi.fn<typeof fetch>()
+  let web: WebSpeech
+  beforeEach(() => {
+    const settings = parseSettings('')
+    ;(SEARXNG_ORIGINS as Set<string>).add(host)
+    settings.search = {
+      ...settings.search,
+      enabled: true,
+      backup: true,
+      searxng: host,
+      tavily: applyEndpointEdit(settings.search.tavily, TAVILY, 'fixture-only'),
+    }
+    web = new WebSpeech()
+    web.configure(settings, T0)
+    web.observe({ searchEpoch: web.epoch, text: 'question', startMs: T0, endMs: T0, speaker: 'other' }, true)
+    engine = new CueEngine({ web, db, transport: t, caps: () => caps, emit: (e) => events.push(e) })
+    startEngine({ sessionContext: 'secret note' })
+    vi.stubGlobal(
+      'fetch',
+      send.mockReset().mockImplementation(async () => Response.json({ results: [] })),
+    )
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    ;(SEARXNG_ORIGINS as Set<string>).delete(host)
+  })
+  it.each([503, 429, 403, 400])('backs up only on outage %i', async (status) => {
+    send.mockResolvedValueOnce(new Response(null, { status }))
+    t.replies.push('{"query":"東京都"}', '回答例')
+    await engine.runAction(ANSWER_LAST)
+    expect(send).toHaveBeenCalledTimes(status === 503 ? 2 : 1)
+    expect((await db.usage.get(localDay(T0)))?.searchCalls).toBe(status === 503 ? 2 : 1)
+    expect(t.calls[0]?.call.user).not.toContain('secret note')
+    expect(t.calls[1]?.call.receipt).not.toBe(t.calls[0]?.call.receipt)
+    expect(of('action').at(-1)?.cue.text).toBe((status === 503 ? 'ウェブ該当なし' : 'ウェブ検索不可') + '　回答例')
+  })
+  it.each(['fixture-only', 'https://example.invalid', 'example@invalid', '１２３４５６７８', 'a\nb', null])(
+    'rejects unsafe or absent queries %s',
+    async (query) => {
+      t.replies.push(JSON.stringify({ query }), '回答例')
+      await engine.runAction(ANSWER_LAST)
+      expect(send).not.toHaveBeenCalled()
+      expect(t.calls).toHaveLength(2)
+    },
+  )
+  it.each(['session', 'daily', 'search', 'expired', 'edited', 'copy', 'gap'])(
+    'uses one call for %s',
+    async (reason) => {
+      if (reason === 'session') caps.sessionCalls = 1
+      if (reason === 'daily') caps.dailyCalls = 1
+      if (reason === 'search') await db.usage.put({ day: localDay(T0), llmCalls: 0, costUsd: null, searchCalls: 1000 })
+      if (reason === 'expired') vi.setSystemTime(T0 + 60001)
+      if (reason === 'gap') web.reset(T0)
+      t.replies.push('回答例')
+      await engine.runAction({
+        ...ANSWER_LAST,
+        ...(reason === 'edited' ? { prompt: 'other' } : reason === 'copy' ? { id: 'copy' } : {}),
+      })
+      expect(t.calls).toHaveLength(1)
+      expect(of('action').at(-1)?.cue.text).toBe(
+        ['edited', 'copy'].includes(reason) ? '回答例' : 'ウェブ未確認　回答例',
+      )
+    },
+  )
+  it.each(['reset', 'timeout'])('ignores stale decisions on %s', async (reason) => {
+    const delayed = deferred()
+    t.replies.push(delayed.promise)
+    const action = engine.runAction(ANSWER_LAST)
+    await settle()
+    if (reason === 'timeout') await advance(30000)
+    else web.reset(T0)
+    delayed.resolve('{"query":"query"}')
+    await action
+    expect(send).not.toHaveBeenCalled()
+    expect(of('actionFailed').at(-1)?.reason).toBe(reason === 'timeout' ? 'timeout' : 'aborted')
+    expect(await db.cues.count()).toBe(0)
+  })
 })
