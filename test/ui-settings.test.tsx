@@ -17,6 +17,7 @@ import { actionMenuLabels, actionsMenu } from '../src/glasses/screen'
 import { LLM_EFFORT_UNSUPPORTED } from '../src/llm/check'
 import { BUILTIN_MODES, newCustomMode } from '../src/modes'
 import { NOT_WHITELISTED_MESSAGE } from '../src/providers'
+import { settingsDraft } from '../src/settings-draft'
 import { REFUSAL } from '../src/status'
 import { openStartSheet } from '../src/ui/home'
 import { capError } from '../src/ui/settings'
@@ -2102,4 +2103,72 @@ it('opens weather credits once on a lens tap and cancels geocoding when hidden',
   } finally {
     vi.unstubAllGlobals()
   }
+})
+
+describe('§89 settings by sentence', () => {
+  const open = async () => {
+    const h = await harness()
+    const create = vi.fn<NonNullable<typeof h.env.controller.generateSettings>>()
+    h.env.controller.generateSettings = create
+    h.env.nav.selectTab('settings')
+    await settle()
+    const before = h.store.get().settings
+    const draft = settingsDraft(
+      JSON.stringify({
+        changes: [
+          { field: 'cueHoldSec', value: '27' },
+          { field: 'appearance', value: 'dark' },
+        ],
+      }),
+      before,
+    )
+    create.mockResolvedValue({ message: '確認', draft })
+    await input($('[data-testid=settings-text]'), 'ダークにしてヒントは27秒')
+    const button = $('[data-testid=settings-propose]')
+    return { h, create, before, button, draft }
+  }
+  it('saves all proposed changes only after review', async () => {
+    const { h, button, before, create, draft } = await open()
+    await click(button)
+    expect(h.store.get().settings).toBe(before)
+    expect(top().textContent).toContain('27秒')
+    await click($('[data-testid=settings-apply]'))
+    await vi.waitFor(() => expect(h.store.get().settings.display.cueHoldSec).toBe(27))
+    expect(h.store.get().settings.appearance).toBe('dark')
+    await settle()
+    expect(top().textContent).toContain('設定を変更しました')
+    expect(create).toHaveBeenCalledOnce()
+  })
+  it('discards late proposals after leaving and prevents duplicate calls', async () => {
+    const { h, button, create, draft, before } = await open()
+    let finish!: () => void
+    create.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ message: '確認', draft })
+        }),
+    )
+    button.click()
+    button.click()
+    await settle()
+    expect(create).toHaveBeenCalledOnce()
+    h.env.nav.selectTab('home')
+    await settle()
+    expect(create.mock.calls[0]?.[1].aborted).toBe(true)
+    finish()
+    await settle()
+    h.env.nav.selectTab('settings')
+    await settle()
+    expect(top().querySelector('[data-testid=settings-apply]')).toBeNull()
+    expect(h.store.get().settings).toBe(before)
+  })
+  it('discards a preview after a competing settings write', async () => {
+    const { h, button, before } = await open()
+    await click(button)
+    expect($('[data-testid=settings-apply]')).toBeTruthy()
+    await h.store.update((s) => ({ ...s, appearance: 'light' }))
+    await settle()
+    expect(top().querySelector('[data-testid=settings-apply]')).toBeNull()
+    expect(h.store.get().settings.display.cueHoldSec).toBe(before.display.cueHoldSec)
+  })
 })

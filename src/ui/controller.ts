@@ -211,6 +211,7 @@ export interface AppController {
   setMic(source: MicSource): Promise<void>
   retryStt?(): Promise<void>
   retryMic(): Promise<void>
+  generateSettings?: import('../settings-draft').GenerateSettings
   generateMode?: import('../generate-mode').GenerateMode
   generateRecap?: import('../recap-job').GenerateRecap
   askLibrary?(

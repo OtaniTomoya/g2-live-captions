@@ -57,7 +57,7 @@ import {
 } from '../db'
 import { Dictation } from '../dictation'
 import { type DraftState, type MakeDraft, makeDraft, recentSpeech } from '../followup'
-import { type GenerateMode, generateMode, shortInstruction } from '../generate-mode'
+import { type GenerateMode, generateDraft, modeRecipe, type Recipe, shortInstruction } from '../generate-mode'
 import { type LensInput, toLensInput } from '../glasses/input'
 import { containerRef, recorderLayout } from '../glasses/layout'
 import { GlassesRenderer, type LensBridge } from '../glasses/renderer'
@@ -85,6 +85,7 @@ import { greetOnce, INTERRUPTED, morning, playVoice, sentences, VOICE_ERROR, voi
 import { capturePlace, consent, type Locate } from '../place'
 import { type Destination, processSession, stopAutomatic } from '../postprocess'
 import { type GenerateRecap, generateRecap } from '../recap-job'
+import { type GenerateSettings, settingsRecipe } from '../settings-draft'
 import {
   glassesRefusal,
   pickStatus,
@@ -3255,12 +3256,15 @@ export class LifecycleController implements AppController {
     }
   }
   private modeGeneration: AbortController | null = null
-  generateMode: GenerateMode = async (description, signal) => {
+  generateMode: GenerateMode = (description, signal) => this.propose(modeRecipe, description, signal)
+  generateSettings: GenerateSettings = (description, signal) => this.propose(settingsRecipe, description, signal)
+  private async propose<T>(recipe: Recipe<T>, description: string, signal: AbortSignal) {
     if (this.startHolds || this.disposed || this.modeGeneration)
       return { message: '別の処理が終わってから作成してください。' }
     this.modeGeneration = new AbortController()
     try {
-      return await generateMode(
+      return await generateDraft(
+        recipe,
         { ...this.d, transport: this.transport, now: this.now },
         description,
         AbortSignal.any([signal, this.modeGeneration.signal]),

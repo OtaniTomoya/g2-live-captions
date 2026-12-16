@@ -16,6 +16,7 @@ import { ProviderListPage } from './providers-ui'
 import { RetentionPage } from './retention'
 import { SearchPage } from './search'
 import { SelfCheckPage } from './selfcheck'
+import { SettingsSentence } from './settings-sentence'
 
 /** 設定 tab (SPEC §11). */
 
@@ -87,6 +88,7 @@ export function SettingsPage() {
   const go = (page: preact.VNode) => () => env.nav.push(page)
   return (
     <Page title="設定" large={true}>
+      <SettingsSentence />
       <ion-list inset={true}>
         <ion-item button={true} detail={true} onClick={go(<SelfCheckPage />)} data-testid="nav-selfcheck">
           <ion-icon slot="start" name="checkmark-circle" color="primary" />

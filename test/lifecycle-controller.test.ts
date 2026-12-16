@@ -10584,3 +10584,61 @@ describe('§86 library questions', () => {
     },
   )
 })
+
+describe('§89 settings instructions', () => {
+  const description = 'ダークにして'
+  const signal = new AbortController().signal
+  it('reserves once and sends only the instruction, retaining no credentials in the proposal', async () => {
+    const env = setup()
+    const initial = env.settings()
+    env.transport.replies.push(JSON.stringify({ changes: [{ field: 'appearance', value: 'dark' }] }))
+    const result = await env.c.generateSettings(description, signal)
+    expect(result.draft, result.message).toBeDefined()
+    expect(JSON.stringify(result)).not.toContain(initial.sttProviders[0]!.endpoint.apiKey)
+    expect(env.settings()).toBe(initial)
+    expect(env.transport.calls).toMatchObject([
+      {
+        use: 'actions',
+        singleAttempt: 'recap',
+        user: JSON.stringify({ description }),
+        schema: { name: 'settings_change' },
+      },
+    ])
+    expect((await env.db.usage.get(localDay(T0)))?.llmCalls).toBe(1)
+  })
+  it('refuses credentials, control characters and pending deletion before dispatch', async () => {
+    const env = setup()
+    for (const text of [env.settings().sttProviders[0]!.endpoint.apiKey, '提案\u202e例', 'a'.repeat(501)])
+      expect((await env.c.generateSettings(text, signal)).draft).toBeUndefined()
+    await env.db.deletion.put({ scope: 'all', id: 'erase' })
+    expect((await env.c.generateSettings(description, signal)).draft).toBeUndefined()
+    expect(env.transport.calls).toHaveLength(0)
+    expect(await env.db.usage.count()).toBe(0)
+  })
+
+  it.each(['cancel', 'settings', 'dispose'])(
+    'cancels late proposals on %s and shares the mode generation lock',
+    async (reason) => {
+      const env = setup()
+      const ac = new AbortController()
+      let release!: (s: string) => void
+      env.transport.replies.push(
+        new Promise((r) => {
+          release = r
+        }),
+      )
+      const request = env.c.generateSettings(description, ac.signal)
+      await settle()
+      expect(env.transport.calls).toHaveLength(1)
+      expect((await env.c.generateMode('会話', signal)).message).toContain('別の処理')
+      expect(env.c.holdStarts()).toBeNull()
+      if (reason === 'cancel') ac.abort()
+      if (reason === 'settings') env.setSettings({ ...env.settings() })
+      if (reason === 'dispose') await done(env.c.dispose())
+      expect((await request).draft).toBeUndefined()
+      release(JSON.stringify({ changes: [{ field: 'appearance', value: 'dark' }] }))
+      await settle()
+      expect(env.transport.calls).toHaveLength(1)
+    },
+  )
+})
