@@ -5,6 +5,7 @@ import {
   waitForEvenAppBridge,
 } from '@evenrealities/even_hub_sdk'
 import appJson from '../app.json'
+import { availableCalendar } from './calendar-connection'
 import {
   type KeyValueStore,
   newResetId,
@@ -162,7 +163,8 @@ async function waitForLens(root: HTMLElement, ready: Promise<void>) {
 
 /** Never restore old data or resume a destructive operation silently after WebView eviction. */
 async function retryDeletion(root: HTMLElement, kv: KeyValueStore, db: AppDB): Promise<void> {
-  const prompt = 'すべてのデータの削除が途中で止まりました。削除を再試行すると会話や設定が消えます。元には戻せません。'
+  const prompt =
+    'すべてのデータの削除が途中で止まりました。削除を再試行すると会話や設定が消えます。元には戻せません。カレンダーを連携していた場合はGoogleアカウントで許可を取り消してください。'
   let message = prompt
   for (;;) {
     const pending = await withTimeout(db.deletion.get('all'))
@@ -255,7 +257,7 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
         (await confirmAction({
           header: '設定を初期化しますか？',
           message:
-            '先に場所の自動記録をオフにし、設定と保存したキーを削除します。会話と保存した場所は残ります。次の会話を始める前にプライベートモードの設定を確認してください。',
+            '先に場所の自動記録をオフにし、設定と保存したキー、カレンダーの連携情報を削除します。連携していた場合はGoogleアカウントで許可を取り消してください。会話と保存した場所は残ります。次の会話を始める前にプライベートモードの設定を確認してください。',
           confirm: '初期化する',
           destructive: true,
         }).catch(() => false))
@@ -295,6 +297,10 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
     {
       db,
       getSettings,
+      meetingGeneration: () => {
+        const c = getSettings().calendar
+        return c && c.origin === availableCalendar() ? c.generation : undefined
+      },
       updateSettings: (fn) => store.update(fn),
       postprocess: store,
       locate: () => bridge.getAppLocation({ accuracy: AppLocationAccuracy.Low, timeoutMs: placeTimeout }),

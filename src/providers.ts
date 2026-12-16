@@ -113,9 +113,44 @@ export const FORECAST = 'https://api.open-meteo.com'
 export const TAVILY = 'https://api.tavily.com'
 /** Private builds only. Add the same HTTPS origins to app.json. */
 export const SEARXNG_ORIGINS: ReadonlySet<string> = new Set<string>()
+// §96 private builds add one dedicated HTTPS origin here and in app.json.
+export const CALENDAR_WORKERS: ReadonlySet<string> = new Set<string>()
+export const CALENDAR_GOOGLE = ['https://www.googleapis.com', 'https://oauth2.googleapis.com']
+function host(value: string) {
+  return URL.canParse(value) ? new URL(value).hostname.replace(/\.+$/, '') : ''
+}
+function reserved(value: string, origins: Iterable<string>) {
+  const name = host(value)
+  return Array.from(origins).some((o) => host(o) === name)
+}
+export function calendarOrigin() {
+  const [value] = CALENDAR_WORKERS
+  if (CALENDAR_WORKERS.size !== 1 || !value || !URL.canParse(value)) return
+  const url = new URL(value)
+  if (
+    url.origin !== value ||
+    url.protocol !== 'https:' ||
+    url.hostname.endsWith('.') ||
+    value.length > 255 ||
+    reserved(value, [
+      ...CALENDAR_GOOGLE,
+      ...LLM_ORIGINS,
+      ...STT_ORIGINS,
+      TAVILY,
+      GEOCODING,
+      FORECAST,
+      ...PORTRAIT_ORIGINS,
+      ...SEARXNG_ORIGINS,
+      'https://accounts.google.com',
+    ])
+  )
+    return
+  return value
+}
 export function allowedSearx(origin: string): boolean {
   return (
     SEARXNG_ORIGINS.has(origin) &&
+    !reserved(origin, [...CALENDAR_GOOGLE, ...CALENDAR_WORKERS, 'https://accounts.google.com']) &&
     /^https:\/\/[^/\\?#@\s]+$/.test(origin) &&
     URL.canParse(origin) &&
     new URL(origin).origin === origin &&
@@ -130,7 +165,17 @@ export function allowedSearx(origin: string): boolean {
 }
 /** Exactly the origins packaged in app.json. */
 export const WHITELIST: readonly string[] = [
-  ...new Set([...STT_ORIGINS, ...LLM_ORIGINS, TAVILY, GEOCODING, FORECAST, ...PORTRAIT_ORIGINS, ...SEARXNG_ORIGINS]),
+  ...new Set([
+    ...STT_ORIGINS,
+    ...LLM_ORIGINS,
+    TAVILY,
+    GEOCODING,
+    FORECAST,
+    ...PORTRAIT_ORIGINS,
+    ...SEARXNG_ORIGINS,
+    ...CALENDAR_GOOGLE,
+    ...CALENDAR_WORKERS,
+  ]),
 ].sort()
 
 export type ProviderKind = 'llm' | 'stt'
