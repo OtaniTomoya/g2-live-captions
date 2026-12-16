@@ -218,10 +218,10 @@ describe('full app phone UI: 翻訳 tab', () => {
     }
   })
 
-  it('T6: tabs ホーム / 翻訳 / 会話 / 設定; start works; pairs shown and never written to Dexie', async () => {
+  it('T6: full §66 tabs; start works; pairs shown and never written to Dexie', async () => {
     const h = await translateHarness()
     const tabs = [...document.querySelectorAll('[data-tab-button]')].map((e) => e.getAttribute('data-tab-button'))
-    expect(tabs).toEqual(['home', 'translate', 'sessions', 'settings'])
+    expect(tabs).toEqual(['home', 'today', 'ask', 'memory', 'sessions', 'translate', 'settings'])
     expect(document.querySelector('[data-tab-button="translate"]')?.textContent).toContain('翻訳')
     const btn = $('[data-testid="tr-toggle"]')
     expect(btn.textContent).toContain('翻訳を開始')

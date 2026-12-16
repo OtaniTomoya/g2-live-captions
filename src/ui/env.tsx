@@ -27,7 +27,7 @@ export interface Overlays {
   present(content: VNode, o?: { sheet?: number; onDismiss?: () => void }): { dismiss(): void }
 }
 
-export type Tab = 'home' | 'translate' | 'sessions' | 'settings'
+export type Tab = 'today' | 'ask' | 'memory' | 'home' | 'translate' | 'sessions' | 'settings'
 
 export interface Nav {
   current(): Tab
@@ -52,6 +52,7 @@ export interface TranslateApi {
 }
 
 export interface Env {
+  readonly stackTab?: Tab
   readonly taskScreen: { generation: number; hidden: boolean; missed: number }
   readonly store: ReturnType<AppStore['forScreens']>
   deleteAll(): Promise<void>

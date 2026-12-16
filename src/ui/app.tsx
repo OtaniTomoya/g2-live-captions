@@ -1,5 +1,5 @@
 import { render } from 'preact'
-import { useEffect, useLayoutEffect, useReducer, useRef } from 'preact/hooks'
+import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'preact/hooks'
 import type { AppController } from './controller'
 import {
   type Env,
@@ -11,14 +11,18 @@ import {
   useData,
   useEnv,
 } from './env'
+import { FilesPage } from './files'
+import { HistoryPage } from './history'
 import { HomePage } from './home'
 import { createTabNav, type TabNav } from './nav'
+import { NotesPage } from './notes'
 import { openOnboarding } from './onboarding'
+import { PeoplePage } from './people'
 import { useRetention } from './retention'
-import { SessionsPage } from './sessions'
+import { SessionDetailPage, SessionsPage } from './sessions'
 import { SettingsPage } from './settings'
 import { type AppStore, DELETE_FAILURE, deletionMessage } from './store'
-import { useTaskVisibility } from './tasks'
+import { TasksPage, useTaskVisibility } from './tasks'
 import { TranslatePage } from './translate'
 import { WeatherPage } from './weather'
 
@@ -58,7 +62,7 @@ export function showStartup(
   )
 }
 
-/** Phone UI shell: tabs ホーム / 翻訳 / 会話 / 設定, each with its own navigation stack (SPEC §11, §17.5). */
+/** Phone UI shell: tabs (§66), each with its own navigation stack (SPEC §11, §17.5). */
 
 export interface AppDeps {
   store: AppStore
@@ -73,12 +77,50 @@ export interface AppDeps {
 
 const TABS: readonly { tab: Tab; label: string; icon: string }[] = [
   { tab: 'home', label: 'ホーム', icon: 'home-outline' },
-  { tab: 'translate', label: '翻訳', icon: 'language-outline' },
+  { tab: 'today', label: '今日', icon: 'today-outline' },
+  { tab: 'ask', label: '質問', icon: 'help-circle-outline' },
+  { tab: 'memory', label: '記憶', icon: 'albums-outline' },
   { tab: 'sessions', label: '会話', icon: 'chatbubbles-outline' },
+  { tab: 'translate', label: '翻訳', icon: 'language-outline' },
   { tab: 'settings', label: '設定', icon: 'settings-outline' },
 ]
 
+// Ionic attaches every stack on startup. Mount the extra pages on first visit only.
+function ExtraTab() {
+  const { stackTab, nav } = useEnv()
+  const [visited, visit] = useState(false)
+  useLayoutEffect(() => {
+    if (visited) return
+    const show = () => {
+      if (nav.current() === stackTab) visit(true)
+    }
+    show()
+    return nav.subscribe(show)
+  }, [nav, stackTab, visited])
+  if (!visited) return null
+  if (stackTab === 'today') return <TasksPage root />
+  if (stackTab === 'ask') return <HistoryPage root open={(id) => nav.push(<SessionDetailPage id={id} />)} />
+  return (
+    <PeoplePage
+      open={(id, focus, cueId) => nav.push(<SessionDetailPage id={id} focus={focus} cueId={cueId} />)}
+      links={
+        <ion-list inset={true}>
+          <ion-item button={true} detail={true} data-testid="memory-notes" onClick={() => nav.push(<NotesPage />)}>
+            プロフィール・ノート
+          </ion-item>
+          <ion-item button={true} detail={true} data-testid="memory-files" onClick={() => nav.push(<FilesPage />)}>
+            資料
+          </ion-item>
+        </ion-list>
+      }
+    />
+  )
+}
+
 const ROOTS = {
+  today: () => <ExtraTab />,
+  ask: () => <ExtraTab />,
+  memory: () => <ExtraTab />,
   home: () => <HomePage />,
   translate: () => <TranslatePage />,
   sessions: () => <SessionsPage />,
@@ -174,7 +216,6 @@ function Shell({ nav, applyAppearance }: { nav: TabNav; applyAppearance?: AppDep
         </ion-tab>
       ))}
       <ion-tab-bar slot="bottom" selectedTab={current}>
-        {import.meta.env.DEV && env.controller.demo && <ion-badge>デモ</ion-badge>}
         {tabs.map(({ tab, label, icon }) => (
           <ion-tab-button
             tab={tab}
@@ -182,9 +223,17 @@ function Shell({ nav, applyAppearance }: { nav: TabNav; applyAppearance?: AppDep
             data-tab-button={tab}
             onClick={ionic ? undefined : () => nav.selectTab(tab)}
           >
-            <ion-icon name={icon} />
+            {import.meta.env.DEV && env.controller.demo && tab === 'home' ? (
+              <span class="demo-label">デモ</span>
+            ) : (
+              <ion-icon name={icon} />
+            )}
             <ion-label>{label}</ion-label>
-            {tab === 'home' && live && current !== 'home' ? <ion-badge color="primary">●</ion-badge> : null}
+            {tab === 'home' && live && current !== 'home' ? (
+              <ion-badge color="primary" class="recording-dot" aria-label="会話中">
+                ●
+              </ion-badge>
+            ) : null}
           </ion-tab-button>
         ))}
       </ion-tab-bar>

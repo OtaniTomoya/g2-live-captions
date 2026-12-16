@@ -6,8 +6,8 @@ import { evValue, Hint, Page, useLocalZone, WarnCard } from './common'
 import { useEnv } from './env'
 
 type View = 'retention' | 'busy' | 'failed' | 'stale' | Passage[] | null
-export function HistoryPage({ open }: { open: (id: string) => void }) {
-  const { store, nav, controller: api } = useEnv()
+export function HistoryPage({ open, root = false }: { root?: boolean; open: (id: string) => void }) {
+  const { store, nav, stackTab, controller: api } = useEnv()
   const zone = useLocalZone()
   const [query, setQuery] = useState('')
   const [view, setView] = useState<View>(null)
@@ -32,7 +32,7 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
       if (document.hidden) cancel()
     }
     const off = nav.subscribe(() => {
-      if (nav.current() !== 'sessions') cancel()
+      if (nav.current() !== stackTab) cancel()
     })
     document.addEventListener('visibilitychange', hide)
     window.addEventListener('pagehide', cancel)
@@ -138,7 +138,7 @@ export function HistoryPage({ open }: { open: (id: string) => void }) {
     }
   }
   return (
-    <Page title="履歴を検索" back={true}>
+    <Page title={root ? '質問' : '履歴を検索'} back={!root} large={root}>
       <ion-list inset={true}>
         <ion-item>
           <ion-input

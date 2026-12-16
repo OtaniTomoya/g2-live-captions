@@ -24,14 +24,14 @@ const date = (at: number) => new Date(at).toLocaleString('ja-JP', { dateStyle: '
 const label = (m: Member) => m.name + '（話者' + m.position + '）'
 const source = (m: Member) => [date(m.at) + '（' + m.sequence + '）', m.mode, m.title].filter(Boolean).join('　')
 export function useRecords<T>(load: () => Promise<T>, limits?: ReadonlyMap<string, number>, independent = false) {
-  const { store, nav } = useEnv()
+  const { store, nav, stackTab } = useEnv()
   const [attempt, retry] = useState(0)
   const [data, set] = useState<{ value: T; signal: AbortSignal } | 'error'>()
   useLayoutEffect(() => {
     let lifetime = new AbortController()
     let version = 0
     let sub: { unsubscribe(): void } | undefined
-    const tab = nav.current()
+    const tab = stackTab ?? nav.current()
     const clear = () => {
       lifetime.abort()
       version++
@@ -219,14 +219,15 @@ function Names({
     />
   )
 }
-export function PeoplePage({ open }: Open) {
+export function PeoplePage({ open, links }: Open & { links?: import('preact').VNode }) {
   const { store, nav } = useEnv()
   const { value: v, notice } = useRecords(() => readMemory(store.db))
   const filter = useFilter()
   const [tab, select] = useState('人物')
   const [duplicates, toggle] = useState(false)
   return (
-    <Page title="会話の記録" back={true}>
+    <Page title={links ? '記憶' : '会話の記録'} large={!!links} back={!links}>
+      {links}
       {notice}
       {v && (
         <>

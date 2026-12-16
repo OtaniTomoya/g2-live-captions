@@ -23,14 +23,14 @@ const pageSize = 20
 
 export function SessionChat(props: Props) {
   const [open, set] = useState(false)
-  const { nav } = useEnv()
+  const { nav, stackTab } = useEnv()
   const panel = useRef<HTMLIonListElement>(null)
   useLayoutEffect(() => {
     if (!open) return
     const leave = () => set(false)
     const stack = panel.current?.closest('ion-nav')
     const unsubscribe = nav.subscribe(() => {
-      if (nav.current() !== 'sessions') leave()
+      if (nav.current() !== stackTab) leave()
     })
     stack?.addEventListener('ionNavWillChange', leave)
     return () => {
@@ -60,7 +60,7 @@ function Panel({ session, segments }: Props) {
   )
   function notify(message: string) {
     if (!env.store.active()) return
-    if (mounted.current && env.nav.current() === 'sessions') op.report(message)
+    if (mounted.current && env.nav.current() === env.stackTab) op.report(message)
     else env.overlays.toast(message, 'danger')
   }
   const [messages, setMessages] = useState<Message[]>([])

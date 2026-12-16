@@ -73,7 +73,7 @@ export function createTabNav(getEnv: () => Env): TabNav {
     },
     attach(t, el, root) {
       const nav = el as IonNavLike
-      const page = mountPage(root, getEnv())
+      const page = mountPage(root, { ...getEnv(), stackTab: t })
       const entry = { el: nav, pages: [page] }
       navs.set(t, entry)
       nav.addEventListener('ionNavWillChange', (e) => {
@@ -102,7 +102,7 @@ export function createTabNav(getEnv: () => Env): TabNav {
     push(vnode) {
       const entry = navs.get(tab)
       if (!entry) return
-      const page = mountPage(vnode, getEnv())
+      const page = mountPage(vnode, { ...getEnv(), stackTab: tab })
       entry.pages.push(page)
       if (typeof entry.el.push === 'function') void entry.el.push(page)
       else {

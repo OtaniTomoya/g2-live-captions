@@ -190,14 +190,14 @@ export function ActionControls({ minute, task }: { minute?: MinuteRow | undefine
   )
 }
 function useToday() {
-  const { nav } = useEnv()
+  const { nav, stackTab } = useEnv()
   const [today, setToday] = useState(() => localDay(Date.now()))
   useLayoutEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined
     let hidden = false
     function refresh() {
       clearTimeout(timer)
-      if (hidden || document.hidden || nav.current() !== 'home') return
+      if (hidden || document.hidden || nav.current() !== stackTab) return
       const now = Date.now()
       setToday(localDay(now))
       timer = setTimeout(refresh, nextMidnight(now) - now)
@@ -340,7 +340,7 @@ function Editor({
     </ion-list>
   )
 }
-export function TasksPage() {
+export function TasksPage({ root = false }: { root?: boolean } = {}) {
   const { store } = useEnv()
   const today = useToday()
   const [all, showAll] = useState(false)
@@ -401,7 +401,7 @@ export function TasksPage() {
   const due = open.filter((t) => t.due === today)
   const overdue = open.filter((t) => t.due && t.due < today)
   return (
-    <Page title="やること" back={true}>
+    <Page title={root ? '今日' : 'やること'} large={root} back={!root}>
       {editing ? (
         <Editor
           task={editing === 'new' ? undefined : editing}

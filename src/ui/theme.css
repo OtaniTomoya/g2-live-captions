@@ -390,3 +390,24 @@ button.live-banner:focus-visible {
   -webkit-user-select: text;
   user-select: text;
 }
+
+/* Keep the full row available to the seven destinations even in demo builds. */
+ion-tab-bar > ion-tab-button {
+  min-width: 0;
+  --padding-start: 1px;
+  --padding-end: 1px;
+}
+ion-tab-button > .demo-label {
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 28px;
+}
+ion-tab-button > .recording-dot {
+  inset-inline-start: auto;
+  inset-inline-end: 2px;
+  top: 3px;
+  font-size: 9px;
+  padding: 0;
+  min-width: 9px;
+  height: 9px;
+}

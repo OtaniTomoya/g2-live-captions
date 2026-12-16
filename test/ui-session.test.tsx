@@ -3739,37 +3739,41 @@ it.each(['saved', 'empty', 'captions', 'noSave'] as const)(
     expect((await listSessions(h.db))[0]?.id).toBe(id)
   },
 )
-it('refreshes the task day on foreground after missing midnight, keeping completed items out of Today', async () => {
-  const h = await harness()
-  const now = vi.spyOn(Date, 'now').mockReturnValue(new Date(2026, 11, 31, 23, 59).getTime())
-  try {
-    const draft = {
-      title: '翌年の予定',
-      category: '家庭' as const,
-      urgent: false,
-      due: '2027-01-01',
-      status: 'open' as const,
-      createdAt: 10,
-      revision: 1,
+it.each(['home', 'today'] as const)(
+  'refreshes the task day on foreground after missing midnight, keeping completed items out of Today (%s)',
+  async (tab) => {
+    const h = await harness()
+    const now = vi.spyOn(Date, 'now').mockReturnValue(new Date(2026, 11, 31, 23, 59).getTime())
+    try {
+      const draft = {
+        title: '翌年の予定',
+        category: '家庭' as const,
+        urgent: false,
+        due: '2027-01-01',
+        status: 'open' as const,
+        createdAt: 10,
+        revision: 1,
+      }
+      await h.db.tasks.bulkAdd([
+        { ...draft, id: 'a' },
+        { ...draft, id: 'b', title: '処理済み', status: 'done' },
+      ])
+      if (tab === 'today') h.env.nav.selectTab('today')
+      else await click($('[data-testid=tasks]'))
+      await vi.waitFor(() => expect(top().textContent).toContain('今日までに期限'))
+      const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+      document.dispatchEvent(new Event('visibilitychange'))
+      now.mockReturnValue(new Date(2027, 0, 1, 1).getTime())
+      hidden.mockReturnValue(false)
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.waitFor(() => expect(top().textContent).toContain('翌年の予定'))
+      expect(top().textContent).not.toContain('処理済み')
+      hidden.mockRestore()
+    } finally {
+      now.mockRestore()
     }
-    await h.db.tasks.bulkAdd([
-      { ...draft, id: 'a' },
-      { ...draft, id: 'b', title: '処理済み', status: 'done' },
-    ])
-    await click($('[data-testid=tasks]'))
-    await vi.waitFor(() => expect(top().textContent).toContain('今日までに期限'))
-    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
-    document.dispatchEvent(new Event('visibilitychange'))
-    now.mockReturnValue(new Date(2027, 0, 1, 1).getTime())
-    hidden.mockReturnValue(false)
-    document.dispatchEvent(new Event('visibilitychange'))
-    await vi.waitFor(() => expect(top().textContent).toContain('翌年の予定'))
-    expect(top().textContent).not.toContain('処理済み')
-    hidden.mockRestore()
-  } finally {
-    now.mockRestore()
-  }
-})
+  },
+)
 it.each(['AbortError', 'DatabaseClosedError'])(
   'hides the draft on %s, retries and reconciles status-only changes',
   async (name) => {
