@@ -6793,6 +6793,67 @@ describe('regular live translation §39', () => {
     expect(shown(env)).toContain('Original')
     expect(env.transport.calls).toHaveLength(1)
   })
+  it('rejects future and same-time old audio after a rollback and target change', async () => {
+    const env = conversation()
+    await startPhone(env)
+    vi.setSystemTime(T0 - 3600000)
+    const s = env.settings()
+    env.setSettings({ ...s, llmProviders: s.llmProviders.map((r) => ({ ...r, model: 'other' })) })
+    speak(env, 'Future.', 'en', 'other', T0)
+    env
+      .stt()
+      .emit({
+        type: 'final',
+        language: 'en',
+        speaker: 'other',
+        text: 'Old.',
+        startMs: Date.now(),
+        endMs: Date.now(),
+        translationEpoch: 1,
+      })
+    await settle()
+    expect(env.transport.calls).toHaveLength(0)
+    expect(env.live()?.translations?.map((x) => x.state)).toEqual(['failed', 'failed'])
+    env
+      .stt()
+      .emit({
+        type: 'final',
+        language: 'en',
+        speaker: 'other',
+        text: 'Fresh.',
+        startMs: Date.now(),
+        endMs: Date.now(),
+        translationEpoch: 2,
+      })
+    await settle()
+    expect(env.transport.calls.map((x) => x.user)).toEqual(['Translate:\nFresh.'])
+  })
+  it('keeps unsent pending speech and identifies a pause rather than a target switch', async () => {
+    const env = conversation()
+    await startPhone(env)
+    speak(env, 'Still pending')
+    env.c.suspendProcessing('page')
+    expect(env.live()?.translations?.at(-1)).toMatchObject({
+      source: 'Still pending',
+      state: 'failed',
+      note: '中断により省略',
+    })
+    await advance(10)
+    env.c.resumeProcessing()
+    speak(env, 'Late.', 'en', 'other', T0)
+    expect(env.live()?.translations?.at(-1)?.note).toContain('中断')
+    expect(env.transport.calls).toHaveLength(0)
+  })
+  it('names translation on reservation storage failure', async () => {
+    const env = conversation()
+    await startPhone(env)
+    vi.spyOn(env.db.usage, 'put').mockRejectedValueOnce(new Error('write'))
+    speak(env, 'Hi.')
+    await settle()
+    expect(env.live()?.statusLine).toContain('翻訳')
+    expect(env.live()?.statusLine).toContain('記録')
+    expect(env.transport.calls).toHaveLength(0)
+  })
   it.each(['disabled', 'support', 'captions'])('no translation for %s', async (reason) => {
     const env = conversation()
     const s = env.settings()

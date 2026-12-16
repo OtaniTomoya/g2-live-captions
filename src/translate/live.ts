@@ -6,10 +6,11 @@ import { STATUS_TEXT, type Status } from '../status'
 import { baseLanguage } from '../stt/deepgram'
 import type { SttText } from '../stt/types'
 import type { Segment } from '../transcript/store'
-import { type EngineDeps, sameTarget, TranslationEngine } from './engine'
+import { type EngineDeps, PAIR_NOTE, sameTarget, TranslationEngine } from './engine'
 import { joinText, UNIT_CAP, type Unit, UnitBuilder, weight } from './units'
 
 const translationWarnings = new Map<string, string>([
+  [STATUS_TEXT.usageFailed, STATUS_TEXT.liveTranslationUsage],
   [STATUS_TEXT.llmAuthTranslate, STATUS_TEXT.liveTranslationAuth],
   [STATUS_TEXT.llmQuotaTranslate, STATUS_TEXT.liveTranslationQuota],
   [STATUS_TEXT.settingsMissing, STATUS_TEXT.liveTranslationConfig],
@@ -29,6 +30,7 @@ export class LiveTranslation {
   private readonly units = new UnitBuilder(true)
   readonly engine: TranslationEngine
   private timer: ReturnType<typeof setTimeout> | undefined
+  epoch = 0
   private boundary = ''
   private target: LlmRecord | undefined
   private pending: Segment[] = []
@@ -90,12 +92,17 @@ export class LiveTranslation {
     const target = llmForUse(s, 'translate')
     const changed = !sameTarget(target, this.target)
     if (key === this.boundary && (!key || !changed)) return
+    const note = changed ? PAIR_NOTE.changed : this.active ? PAIR_NOTE.sourceChanged : PAIR_NOTE.interrupted
+    this.epoch++
     this.boundary = key
     this.status = null
     if (key) {
       this.target = target
-      this.engine.targetChanged(changed)
-    } else this.engine.stop()
+      this.engine.targetChanged(changed, note)
+    } else {
+      for (const unit of this.units.flush()) this.engine.omit(unit, PAIR_NOTE.interrupted)
+      this.engine.stop()
+    }
     this.resetPending()
   }
   private resetPending() {
@@ -119,6 +126,11 @@ export class LiveTranslation {
       stt?.languageMode === 'pinned' ? stt.pinnedLanguage : undefined,
     )
     const at = this.now()
+    if (e.translationEpoch !== undefined && e.translationEpoch !== this.epoch) {
+      this.acceptEndAfter = Infinity
+      if (lang) for (const unit of this.units.isolatedFinal(e.text, lang, at, e.startMs)) this.engine.omit(unit)
+      return
+    }
     if (this.engine.skipReason(e.startMs, at)) {
       this.acceptEndAfter = Infinity
       if (lang) for (const unit of this.units.isolatedFinal(e.text, lang, at, e.startMs)) this.engine.enqueue(unit, at)

@@ -31,6 +31,8 @@ export type SttStatus =
   | { readonly kind: 'error'; readonly reason: SttReason }
 
 export interface SttText {
+  /** Local to this conversation. Never included in provider payloads. */
+  readonly translationEpoch?: number
   readonly text: string
   readonly speaker: Speaker
   /** ms epoch of the first / last audio the text covers (capture time). */
@@ -53,6 +55,8 @@ export type SttEvent =
 
 /** One PCM frame: 16 kHz, signed 16-bit, mono samples, with the bridge's speaker role. */
 export interface PcmFrame {
+  /** Local to this conversation. Never included in provider payloads. */
+  readonly translationEpoch?: number
   readonly samples: Int16Array
   readonly speaker: Speaker
   /** ms epoch when the frame was received from the bridge. */

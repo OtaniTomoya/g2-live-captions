@@ -48,6 +48,8 @@ export const PAIR_NOTE = {
   rateLimit: '利用制限のため翻訳を省略',
   quota: '利用枠のため翻訳を省略',
   changed: '翻訳先の変更により省略',
+  interrupted: '中断により省略',
+  sourceChanged: '翻訳対象または音声認識の変更により省略',
 } as const
 
 export interface EngineDeps {
@@ -92,6 +94,7 @@ export class TranslationEngine {
   private sent = new WeakSet<Pair>()
   private rejection: Rejection | null = null
   private trial = false
+  private boundaryNote: string = PAIR_NOTE.changed
   private targetSince = -Infinity
   private retryAt = -Infinity
   private rateTimer: ReturnType<typeof setTimeout> | null = null
@@ -121,7 +124,7 @@ export class TranslationEngine {
 
   /** Keep the capture boundary after expiry, even if a newer final has already arrived. */
   skipReason(startMs: number, at: number): Rejection | 'changed' | null {
-    if (startMs < this.targetSince) return 'changed'
+    if ((this.d.separateUnits && startMs > at) || startMs < this.targetSince) return 'changed'
     if (this.stoppedByProvider) return this.stoppedByProvider
     if (at < this.retryAt || startMs < this.retryAt) return 'rateLimit'
     return null
@@ -162,9 +165,14 @@ export class TranslationEngine {
     else this.list.splice(i, 0, p)
   }
 
+  omit(unit: Unit, note = this.boundaryNote) {
+    this.append(unit, this.now(), note)
+    this.trim()
+    this.d.onChange()
+  }
   enqueue(unit: Unit, at = this.now()): void {
     const reason = this.skipReason(unit.startMs ?? at, at)
-    this.append(unit, at, reason ? PAIR_NOTE[reason] : '')
+    this.append(unit, at, reason === 'changed' ? this.boundaryNote : reason ? PAIR_NOTE[reason] : '')
     if (this.rejection === 'rateLimit' && at >= this.retryAt) this.refreshPause()
     this.dropOverflow()
     this.trim()
@@ -196,7 +204,8 @@ export class TranslationEngine {
   }
 
   /** Never forward earlier speech to a newly selected translation AI. */
-  targetChanged(resetProvider = true): void {
+  targetChanged(resetProvider = true, note: string = PAIR_NOTE.changed): void {
+    this.boundaryNote = note
     this.gen++
     this.targetSince = this.now()
     this.skipUnfinished('changed')
@@ -226,7 +235,7 @@ export class TranslationEngine {
   }
 
   private skipUnfinished(reason: Rejection | 'changed'): void {
-    const note = PAIR_NOTE[reason]
+    const note = reason === 'changed' ? this.boundaryNote : PAIR_NOTE[reason]
     for (const p of this.list) {
       if (p.state !== 'queued' && p.state !== 'streaming') continue
       const request = this.inFlight.get(p)

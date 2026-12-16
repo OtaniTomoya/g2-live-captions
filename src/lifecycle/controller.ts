@@ -431,7 +431,7 @@ export class LifecycleController implements AppController {
           const prev = this.lastFrameAt
           this.lastFrameAt = f.at
           this.checkSink?.(f)
-          this.speech.current?.push(f)
+          this.speech.current?.push(this.run ? { ...f, translationEpoch: this.run.translation.epoch } : f)
           // Capture that stopped and came back by itself is a gap too, reopen or not (SPEC §10).
           const run = this.run
           if (run?.phase === 'live' && prev > 0 && f.at - prev >= GAP_MIN_MS) this.markGap(run, prev, f.at)
@@ -726,7 +726,14 @@ export class LifecycleController implements AppController {
       idleClose && mic ? { severity: mic.severity, text: STATUS_TEXT.micCloseRetry } : mic,
     )
     const status = pickStatus(
-      report(this.board, 'translation', this.run?.translation.status ?? null),
+      report(
+        this.board,
+        this.board.llm?.text === STATUS_TEXT.usageFailed &&
+          this.run?.translation.status?.text === STATUS_TEXT.liveTranslationUsage
+          ? 'llm'
+          : 'translation',
+        this.run?.translation.status ?? null,
+      ),
       this.run?.saveIncomplete,
     )?.status
     const limited = this.run !== null && this.engine.endMinutesLimited

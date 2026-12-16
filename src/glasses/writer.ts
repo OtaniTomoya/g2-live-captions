@@ -152,10 +152,14 @@ export class WriteLane<V> {
     for (const r of w) r()
   }
 
+  private delay(): number {
+    if (!this.o.minIntervalMs) return 0
+    return Math.max(0, this.lastSendAt + this.o.minIntervalMs - this.clock.now())
+  }
   private schedule(): void {
     if (this.disposed || this.paused || this.inFlight !== null || this.timer !== null) return
     if (this.pending.size === 0) return
-    const wait = Math.max(0, this.lastSendAt + this.o.minIntervalMs - this.clock.now())
+    const wait = this.delay()
     this.timer = this.clock.setTimeout(() => {
       this.timer = null
       void this.flush()
@@ -167,7 +171,7 @@ export class WriteLane<V> {
     const first = this.pending.entries().next()
     if (first.done) return
     const [key, entry] = first.value
-    const wait = this.lastSendAt + this.o.minIntervalMs - this.clock.now()
+    const wait = this.delay()
     if (wait > 0) {
       this.schedule()
       return

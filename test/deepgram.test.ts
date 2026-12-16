@@ -395,6 +395,15 @@ describe('results mapping', () => {
     expect(events.filter((e) => e.type === 'utteranceEnd')).toHaveLength(2)
   })
 
+  it('uses the first captured frame generation across a translation setting change', async () => {
+    const { sdk, engine, events } = await opened()
+    engine.push({ ...frame(16000), translationEpoch: 2 })
+    vi.advanceTimersByTime(1000)
+    engine.push({ ...frame(16000), translationEpoch: 3 })
+    sdk.last.results('Mixed.', { final: true, start: 0.5, duration: 1 })
+    sdk.last.results('Next.', { final: true, start: 1.5, duration: 0.5 })
+    expect(events.filter((e) => e.type === 'final').map((e) => e.translationEpoch)).toEqual([2, 3])
+  })
   it('speaker comes from the bridge speakerRole of the frames the result covers', async () => {
     const { sdk, engine, events } = await opened()
     engine.push(frame(16000, 'self'))
