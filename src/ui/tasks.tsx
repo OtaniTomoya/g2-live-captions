@@ -16,6 +16,7 @@ import {
   taskFields,
 } from '../tasks'
 import { evChecked, evValue, Hint, Page, WarnCard } from './common'
+import { EditorVoice } from './dictation'
 import { useEnv } from './env'
 import { inTransition } from './nav'
 import { useRetentionHold } from './retention'
@@ -250,6 +251,8 @@ function Editor({
   const [fields, set] = useState<TaskFields>(task ?? { title: '', category: '個人', urgent: false, due: null })
   const { busy, run } = useWrite()
   const [touched, touch] = useState(false)
+  const [voiceBusy, setVoiceBusy] = useState(false)
+  const voiceLock = useRef(false)
   const valid = taskFields.safeParse(fields).success
   if (problem) return <>{problem}</>
   if (task && !latest) return null
@@ -285,6 +288,18 @@ function Editor({
           }}
         />
       </ion-item>
+      <EditorVoice
+        field="task"
+        disabled={busy || !!conflict}
+        listening={(value) => {
+          voiceLock.current = value
+          setVoiceBusy(value)
+        }}
+        useText={(title) => {
+          touch(true)
+          set((current) => ({ ...current, title }))
+        }}
+      />
       <ion-item>
         <ion-select
           label="分類"
@@ -326,14 +341,15 @@ function Editor({
       </ion-button>
       <ion-button
         data-testid="save-task"
-        disabled={!valid || busy || !!conflict}
-        onClick={(event: Event) =>
+        disabled={!valid || busy || !!conflict || voiceBusy}
+        onClick={(event: Event) => {
+          if (!valid || busy || conflict || voiceLock.current) return
           void run(
             event,
             (active) => (latest ? changeTask(store.db, latest, fields, active) : createTask(store.db, fields, active)),
             () => close(true),
           )
-        }
+        }}
       >
         保存
       </ion-button>

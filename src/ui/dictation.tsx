@@ -6,12 +6,14 @@ import { Hint, WarnCard } from './common'
 import { useController, useData, useEnv } from './env'
 import { inTransition } from './nav'
 
-export function ChatVoice({
+export function EditorVoice({
+  field = 'question',
   playing = false,
   disabled,
   useText,
   listening,
 }: {
+  field?: 'question' | 'task'
   playing?: boolean
   disabled: boolean
   useText: (text: string) => void
@@ -26,7 +28,7 @@ export function ChatVoice({
       playing={playing}
       id={live?.id}
       mic={mic}
-      field="question"
+      field={field}
       useText={useText}
       listening={listening}
       disabled={
@@ -52,7 +54,7 @@ export function VoiceInput({
   mic?: 'glasses' | 'phone'
   listening?: (busy: boolean) => void
   id?: string | undefined
-  field: 'question' | 'guidance'
+  field: 'question' | 'guidance' | 'task'
   disabled?: boolean
   useText: (text: string) => void
 }) {
@@ -68,14 +70,18 @@ export function VoiceInput({
   }
   const [draft, set] = useState('')
   const [error, report] = useState('')
+  const watchExit = useRef<() => void>(() => {})
   const ready = () =>
+    (!env.stackTab || env.nav.current() === env.stackTab) &&
     env.store.active() &&
     !document.hidden &&
     root.current?.isConnected &&
     !root.current.closest('[hidden],.ion-page-hidden,.tab-hidden') &&
     !inTransition(root.current)
   useLayoutEffect(() => {
+    let lifetime: AbortSignal | undefined
     const reset = () => {
+      lifetime?.removeEventListener('abort', reset)
       pending.current?.cancel()
       pending.current = undefined
       lock(false)
@@ -85,7 +91,12 @@ export function VoiceInput({
     const hide = () => {
       if (document.hidden) reset()
     }
-    const origin = env.nav.current()
+    watchExit.current = () => {
+      lifetime?.removeEventListener('abort', reset)
+      lifetime = env.controller.voiceSignal
+      lifetime?.addEventListener('abort', reset, { once: true })
+    }
+    const origin = env.stackTab ?? env.nav.current()
     const off = env.nav.subscribe(() => {
       if (env.nav.current() !== origin) reset()
     })
@@ -101,10 +112,14 @@ export function VoiceInput({
       reset()
     }
   }, [id, env, settings, disabled])
+  const discard = () => {
+    set('')
+    if (field === 'task') listening?.(false)
+  }
   const begin = async () => {
     if (pending.current || playing || disabled || !ready()) return
     report('')
-    set('')
+    if (field !== 'task') set('')
     if (env.store.get().settings !== settings) return
     const job =
       id === undefined
@@ -113,13 +128,16 @@ export function VoiceInput({
           ? env.controller.dictate?.(id, mic)
           : env.controller.dictate?.(id)
     if (!job) return report('音声入力を開始できません。ほかの音声入力を終了し、録音と認識の状態を確認してください。')
+    watchExit.current()
     pending.current = job
     lock(true)
     const result = await job.result
     if (pending.current !== job) return
     pending.current = undefined
-    lock(false)
-    if (!ready()) return
+    const visible = !!ready()
+    setBusy(false)
+    listening?.(field === 'task' && visible && ('text' in result || !!draft))
+    if (!visible) return
     if ('text' in result) set(result.text)
     else report(result.error)
   }
@@ -131,6 +149,16 @@ export function VoiceInput({
         {host || '未設定'}
         ）に別途接続するため、追加料金がかかる場合があります。
       </Hint>
+      {field === 'task' && (
+        <Hint>
+          会話を保存しないときも「保存」を押したやることは端末に残ります。
+          {!settings.display.showSupport
+            ? '音声入力には会話サポートをオンにしてください。'
+            : disabled
+              ? '現在は音声入力を使えません。'
+              : ''}
+        </Hint>
+      )}
       {busy ? (
         <>
           <Hint>音声入力中です。話し終えて約2秒後、または開始から20秒で終了します。</Hint>
@@ -144,26 +172,35 @@ export function VoiceInput({
           {draft && (
             <>
               <p>{draft}</p>
-              <Hint>聞き取りに誤りや抜けがないか確認し、入力欄で修正してください。まだ送信や操作は行いません。</Hint>
+              <Hint>
+                聞き取りに誤りや抜けがないか確認し、入力欄で修正してください。
+                {field === 'task' ? '反映するか破棄してから保存してください。' : 'まだ送信や操作は行いません。'}
+              </Hint>
               <ion-button
                 data-testid="use-voice"
                 disabled={disabled}
                 onClick={() => {
                   if (!disabled && ready()) {
                     useText(draft)
-                    set('')
+                    discard()
                   }
                 }}
               >
                 入力欄を置き換える
               </ion-button>
-              <ion-button fill="clear" onClick={() => set('')}>
+              <ion-button fill="clear" onClick={discard}>
                 破棄
               </ion-button>
             </>
           )}
           <ion-button data-testid="begin-voice" fill="outline" disabled={disabled || playing} onClick={begin}>
-            {draft ? '話し直す' : field === 'question' ? '質問を音声入力' : '指示を音声入力'}
+            {draft
+              ? '話し直す'
+              : field === 'task'
+                ? 'やることを音声入力'
+                : field === 'question'
+                  ? '質問を音声入力'
+                  : '指示を音声入力'}
           </ion-button>
         </>
       )}

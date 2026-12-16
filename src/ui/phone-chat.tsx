@@ -8,7 +8,7 @@ import { useChatPhoto } from './chat-photo'
 import { AttachedSession, SessionPicker } from './chat-session'
 import { CodeAnswer } from './code-answer'
 import { evChecked, evValue, Hint, Page } from './common'
-import { ChatVoice } from './dictation'
+import { EditorVoice } from './dictation'
 import { useData } from './env'
 import { usePhoneVoice } from './phone-voice'
 import { useOperation } from './recap'
@@ -205,7 +205,7 @@ export function PhoneChat() {
       </ion-list>
       {invalid && <Hint>{invalid}</Hint>}
       {image.controls}
-      <ChatVoice key={generation} listening={listen} playing={voice.busy} disabled={op.busy} useText={set} />
+      <EditorVoice key={generation} listening={listen} playing={voice.busy} disabled={op.busy} useText={set} />
       {voice.controls}
       <ion-button expand="block" data-testid="chat-send" disabled={disabled} onClick={send}>
         {op.busy ? '回答を待っています' : image.photo ? '写真と質問を送信' : '送信'}

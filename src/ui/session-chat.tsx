@@ -11,7 +11,7 @@ import {
   swapAssignments,
 } from '../session-chat'
 import { evValue, Hint } from './common'
-import { ChatVoice } from './dictation'
+import { EditorVoice } from './dictation'
 import { useData, useEnv } from './env'
 import { recapLabels, SPEAKER_LABEL } from './format'
 import { useOperation } from './recap'
@@ -279,7 +279,7 @@ export function SessionQuestions({ session, segments, initial }: Props & { initi
                   onionInput={(e: Event) => type(evValue(e))}
                 />
               </ion-item>
-              {attached && <ChatVoice listening={listen} disabled={locked} useText={type} />}
+              {attached && <EditorVoice listening={listen} disabled={locked} useText={type} />}
               {sensitive && <Hint>キーを含む可能性があるため送信できません。</Hint>}
               {input.trim().length > 1000 && <Hint>1,000文字以内で入力してください。</Hint>}
             </>
