@@ -52,7 +52,7 @@ import {
   SUMMARY_SYSTEM,
   summaryUserPrompt,
 } from './prompts'
-import { referenceInstruction, referenceQuery, references } from './references'
+import { referenceInstruction, references } from './references'
 import { type Lookup, lookup, type Sources, unchecked, type WebSpeech } from './web-answer'
 
 /**
@@ -260,6 +260,7 @@ export class CueEngine {
 
   private pendingChars = 0
   private utterance = ''
+  private lastUtterance = ''
   private questions: Question[] = []
   private pendingUtterance = false
   private pendingRecap = false
@@ -355,6 +356,7 @@ export class CueEngine {
     this.followTimer = this.flushTimer = this.silenceTimer = this.recapTimer = this.cuePauseTimer = null
     this.pendingChars = 0
     this.utterance = ''
+    this.lastUtterance = ''
     this.ctx.partial = ''
     this.ctx.endRecap()
     this.speechSinceResume = false
@@ -598,6 +600,7 @@ export class CueEngine {
     const u = this.utterance.trim()
     this.utterance = ''
     if (u === '') return
+    this.lastUtterance = u.slice(-480)
     if (!this.support || this.cueState === 'off' || this.cueState === 'paused') {
       this.pendingChars = 0
       return
@@ -769,6 +772,10 @@ export class CueEngine {
     return null
   }
 
+  private referenceQuery(): string {
+    return (this.utterance + this.ctx.partial).trim() || this.lastUtterance || this.ctx.view().at(-1)?.text || ''
+  }
+
   private promptContext(): PromptContext {
     return {
       clock: clockContext(this.now(), this.deps.timeZone),
@@ -819,7 +826,7 @@ export class CueEngine {
           ? await references(
               this.deps.db,
               mode,
-              reason.kind === 'question' ? reason.question : referenceQuery(context),
+              reason.kind === 'question' ? reason.question : this.referenceQuery(),
               ac.signal,
             )
           : ''
@@ -1334,6 +1341,7 @@ export class CueEngine {
         : null
       web?.signal.addEventListener('abort', cancel, { once: true })
       const context = web || (answer && mode.useReferences) ? this.promptContext() : undefined
+      const query = answer && mode.useReferences ? this.referenceQuery() : ''
       const snapshot = context ? actionUserPrompt(context, prompt) : undefined
       const window = web ? AbortSignal.any([ac.signal, AbortSignal.timeout(20000)]) : undefined
       preparing = false
@@ -1360,9 +1368,7 @@ export class CueEngine {
       }
       if (ac.signal.aborted || g !== this.gen) throw new LlmError('aborted')
       const excerpts =
-        answer && mode.useReferences && context
-          ? await references(this.deps.db, mode, referenceQuery(context), ac.signal)
-          : ''
+        answer && mode.useReferences && context ? await references(this.deps.db, mode, query, ac.signal) : ''
       if (ac.signal.aborted || g !== this.gen) throw new LlmError('aborted')
       const prefix = answer ? result.mark + '　' : ''
       const view = { ...base, ...(result.sources ? { sources: result.sources } : {}) }
