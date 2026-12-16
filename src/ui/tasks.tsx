@@ -35,7 +35,7 @@ export function useTaskVisibility() {
       screen.missed = 0
       if (count && store.active())
         overlays.toast(
-          count === 1 ? expired : `画面が切り替わったため、やることの変更を${count}件保存できませんでした。`,
+          count === 1 ? expired : `画面が切り替わったため、変更を${count}件保存できませんでした。`,
           'danger',
         )
     }
@@ -49,7 +49,7 @@ export function useTaskVisibility() {
     }
   }, [screen, store, overlays])
 }
-function useWrite() {
+export function useWrite(failure = 'やることを保存できませんでした。') {
   const { store, overlays, nav, taskScreen: screen } = useEnv()
   const mounted = useRef(true)
   const lock = useRef(false)
@@ -112,7 +112,7 @@ function useWrite() {
     } catch (error) {
       if (!store.active()) return
       if (error instanceof TaskExpired) notifyExpired()
-      else overlays.toast('やることを保存できませんでした。', 'danger')
+      else overlays.toast(failure, 'danger')
     } finally {
       unsubscribe()
       tabs?.removeEventListener('ionTabsWillChange', switching)

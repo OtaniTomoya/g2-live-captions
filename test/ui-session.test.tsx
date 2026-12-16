@@ -1309,7 +1309,7 @@ describe('session export (SPEC §11, Q14)', () => {
       window.dispatchEvent(new Event('pageshow'))
       document.dispatchEvent(new Event('visibilitychange'))
       expect(h.overlays.toasts.map((t) => t.message)).toEqual([
-        '画面が切り替わったため、やることの変更を2件保存できませんでした。',
+        '画面が切り替わったため、変更を2件保存できませんでした。',
       ])
       expect((await h.db.tasks.toArray()).map((t) => t.status)).toEqual(['open', 'open'])
     } finally {

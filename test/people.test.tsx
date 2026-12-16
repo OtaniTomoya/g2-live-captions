@@ -126,3 +126,115 @@ it('opens a phone profile, shows only assigned speech, updates on deletion and o
   await click($('[data-testid=person-source]'))
   expect(top()).not.toBe(page)
 })
+
+it('does not link when the wearer switches tabs and returns during confirmation', async () => {
+  const { h, db } = await fixture()
+  h.env.nav.selectTab('sessions')
+  await settle()
+  await click($('[data-testid=people-open]'))
+  await vi.waitFor(() => expect(top().querySelectorAll('[data-testid=person-row]')).toHaveLength(3))
+  await click($('[data-testid=person-row]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('次回'))
+  await click($('[data-testid=person-edit]'))
+  vi.spyOn(h.overlays, 'confirm').mockImplementationOnce(async () => {
+    h.env.nav.selectTab('home')
+    await settle()
+    h.env.nav.selectTab('sessions')
+    await settle()
+    return true
+  })
+  await click($('[data-testid=person-row]'))
+  await settle(30)
+  expect(h.overlays.confirm).toHaveBeenCalled()
+  expect(await readDirectory(db)).toHaveLength(3)
+})
+it('removes expired sources before opening the people list', async () => {
+  const { h, db } = await fixture()
+  const now = Date.now()
+  await db.retention.put({
+    id: 'local',
+    days: 30,
+    revision: crypto.randomUUID(),
+    checked: now,
+    pending: [{ id: 'a', end: 500, since: now - 8 * 86400000 }],
+  })
+  h.env.nav.selectTab('sessions')
+  await settle()
+  await click($('[data-testid=people-open]'))
+  await vi.waitFor(() => expect(top().querySelectorAll('[data-testid=person-row]')).toHaveLength(1))
+  expect(await db.sessions.get('a')).toBeUndefined()
+  expect(top().textContent).toContain('会議b')
+})
+it('rejects attribution edits during confirmation, distinguishes same-minute meetings and displays suggested titles', async () => {
+  const { db, id, a, b } = await fixture()
+  await db.sessions.update('b', { transcriptRevision: 1 })
+  expect(await changePerson(db, a, b[0]!, true, () => true)).toBe(false)
+  await db.sessions.update('a', {
+    title: undefined,
+    post: { id: 'x', revision: 0, phase: 'done', spent: 0, attempts: 1, title: '仮の会議名' },
+  })
+  const all = await readDirectory(db)
+  expect(all[1]?.[0]?.title).toContain('AI案')
+  expect(all[1]?.[0]?.sequence).not.toEqual(all[0]?.[0]?.sequence)
+  expect(all[0]?.[0]?.id).toBe(id)
+})
+it('marks original open minutes after edits but preserves a replacement task title', async () => {
+  const { db, a } = await fixture()
+  await db.sessions.update('a', { transcriptRevision: 1 })
+  await db.minutes.add({ sessionId: 'a', kind: 'todo', at: 90, text: '火曜に提出', answer: '' })
+  expect((await personDetails(db, a[0]!))?.sources[0]?.open).toEqual(['（編集前）火曜に提出'])
+})
+it('does not rescan linked speech on a heartbeat from a live conversation', async () => {
+  const { h, db } = await fixture()
+  await db.sessions.add(session('live'))
+  h.env.nav.selectTab('sessions')
+  await settle()
+  await click($('[data-testid=people-open]'))
+  await vi.waitFor(() => expect(top().querySelectorAll('[data-testid=person-row]')).toHaveLength(3))
+  await click($('[data-testid=person-row]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('次回'))
+  const reads = vi.spyOn(db.segments, 'where')
+  await db.sessions.update('live', { aliveAt: 5000 })
+  await settle(20)
+  expect(reads).not.toHaveBeenCalled()
+})
+it('fails closed if retention cannot be checked on pageshow', async () => {
+  const { h, db } = await fixture()
+  h.env.nav.selectTab('sessions')
+  await settle()
+  await click($('[data-testid=people-open]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('会議b'))
+  vi.spyOn(db.retention, 'get').mockRejectedValue(new Error('failed'))
+  window.dispatchEvent(new Event('pageshow'))
+  await vi.waitFor(() => expect(top().textContent).toContain('人物を読み込めません'))
+  expect(top().textContent).not.toContain('会議b')
+})
+it('loads recent statements first without losing older cited facts', async () => {
+  const { db, a, first, id } = await fixture()
+  await db.segments.bulkAdd(
+    [56, 57, 58, 59].map((at) => ({
+      sessionId: 'a',
+      participantId: id,
+      text: String(at),
+      speaker: 'other' as const,
+      at,
+    })),
+  )
+  await db.recaps.add({
+    sessionId: 'a',
+    revision: 0,
+    at: 5,
+    generation: 'g',
+    template: templates[0]!,
+    style: '標準',
+    count: 1,
+    points: [{ kind: 'key', text: '予定', sources: [{ id: first, start: 0, quote: '木曜' }] }],
+  })
+  const v = await personDetails(db, a[0]!)
+  expect(v?.sources[0]?.speech.map((s) => s.text)).toEqual(['59', '58', '57'])
+  expect(v?.sources[0]?.more).toBe(true)
+  expect(v?.sources[0]?.facts[0]?.text).toBe('予定')
+  const expanded = await personDetails(db, a[0]!, new Map([['a', 23]]))
+  expect(expanded?.sources[0]?.speech.at(-1)?.text).toBe('木曜')
+  expect(expanded?.sources[0]?.more).toBe(false)
+})

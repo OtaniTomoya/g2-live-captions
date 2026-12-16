@@ -5,36 +5,79 @@ import { reconcile } from '../retention'
 import { evValue, Hint, Page, WarnCard } from './common'
 import { useEnv } from './env'
 import { fmtTime } from './format'
+import { useWrite } from './tasks'
 
 type Open = { open: (id: string) => void }
 const date = (at: number) => new Date(at).toLocaleString('ja-JP', { dateStyle: 'medium', timeStyle: 'short' })
 const label = (m: Member) => m.name + '（話者' + m.position + '）'
-const source = (m: Member) => [date(m.at), m.mode, m.title].filter(Boolean).join('　')
-function usePeople<T>(load: () => Promise<T>) {
-  const { store } = useEnv()
+const source = (m: Member) => [date(m.at) + '（' + m.sequence + '）', m.mode, m.title].filter(Boolean).join('　')
+function usePeople<T>(load: () => Promise<T>, limits?: ReadonlyMap<string, number>) {
+  const { store, nav } = useEnv()
   const [attempt, retry] = useState(0)
   const [data, set] = useState<{ value: T } | 'error'>()
   useLayoutEffect(() => {
-    let alive = true
+    let version = 0
     let sub: { unsubscribe(): void } | undefined
-    set(undefined)
-    const fail = () => {
-      if (alive) set('error')
-    }
-    void reconcile(store.db).then(() => {
-      if (!alive || !store.active()) return
-      sub = liveQuery(async () => ({ value: await load() }) as const).subscribe({
-        next: (v) => {
-          if (alive && store.active()) set(v)
-        },
-        error: fail,
-      })
-    }, fail)
-    return () => {
-      alive = false
+    const tab = nav.current()
+    const clear = () => {
+      version++
       sub?.unsubscribe()
+      sub = undefined
     }
-  }, [store, attempt])
+    const stop = () => {
+      clear()
+      set(undefined)
+    }
+    const fail = () => {
+      clear()
+      set('error')
+    }
+    const refresh = () => {
+      stop()
+      if (document.hidden || nav.current() !== tab || !store.active()) return
+      const ticket = version
+      const current = () => version === ticket && store.active()
+      void reconcile(store.db).then(
+        () => {
+          if (!current()) return
+          sub = liveQuery(async () => {
+            try {
+              return { value: await load() }
+            } catch {
+              return null
+            }
+          }).subscribe({
+            next: (v) => {
+              if (current()) {
+                if (v) set(v)
+                else fail()
+              }
+            },
+            error: () => {
+              if (current()) fail()
+            },
+          })
+        },
+        () => {
+          if (current()) fail()
+        },
+      )
+    }
+    const off = nav.subscribe(refresh)
+    document.addEventListener('visibilitychange', refresh)
+    window.addEventListener('pagehide', stop)
+    window.addEventListener('pageshow', refresh)
+    store.db.retentionChanges.addEventListener('failed', fail)
+    refresh()
+    return () => {
+      clear()
+      off()
+      document.removeEventListener('visibilitychange', refresh)
+      window.removeEventListener('pagehide', stop)
+      window.removeEventListener('pageshow', refresh)
+      store.db.retentionChanges.removeEventListener('failed', fail)
+    }
+  }, [store, attempt, limits])
   const notice =
     data === 'error' ? (
       <WarnCard
@@ -51,7 +94,7 @@ function usePeople<T>(load: () => Promise<T>) {
     ) : null
   return { notice, value: data && data !== 'error' ? data.value : undefined }
 }
-function Names({ groups, choose }: { groups: Member[][]; choose: (m: Member) => void }) {
+function Names({ groups, choose }: { groups: Member[][]; choose: (m: Member, event: Event) => void }) {
   const [query, search] = useState('')
   const [count, show] = useState(30)
   const key = (s: string) => s.normalize('NFKC').toLowerCase().trim()
@@ -79,7 +122,7 @@ function Names({ groups, choose }: { groups: Member[][]; choose: (m: Member) => 
               data-testid="person-row"
               button={true}
               detail={true}
-              onClick={() => choose(m)}
+              onClick={(event: Event) => choose(m, event)}
             >
               <ion-label class="ion-text-wrap">
                 {[...new Set(g.map((p) => p.name))].join('・')}
@@ -115,8 +158,7 @@ export function PeoplePage({ open }: Open) {
   )
 }
 type Details = NonNullable<Awaited<ReturnType<typeof personDetails>>>
-function Conversation({ item, open }: { item: Details['sources'][number] } & Open) {
-  const [limit, show] = useState(3)
+function Conversation({ item, open, more }: { item: Details['sources'][number]; more: () => void } & Open) {
   const { member: m, speech, facts, open: pending } = item
   return (
     <ion-list inset={true}>
@@ -150,9 +192,9 @@ function Conversation({ item, open }: { item: Details['sources'][number] } & Ope
         </ion-item>
       ))}
       <ion-list-header>
-        <ion-label>本人の発言（{speech.length}）</ion-label>
+        <ion-label>本人の発言（新しい順）</ion-label>
       </ion-list-header>
-      {speech.slice(0, limit).map((s) => (
+      {speech.map((s) => (
         <ion-item key={s.id}>
           <ion-label class="ion-text-wrap">
             <p>{fmtTime(s.at)}</p>
@@ -160,8 +202,8 @@ function Conversation({ item, open }: { item: Details['sources'][number] } & Ope
           </ion-label>
         </ion-item>
       ))}
-      {speech.length > limit && (
-        <ion-button fill="clear" onClick={() => show(limit + 20)}>
+      {item.more && (
+        <ion-button fill="clear" onClick={more}>
           以前の発言を表示
         </ion-button>
       )}
@@ -170,34 +212,34 @@ function Conversation({ item, open }: { item: Details['sources'][number] } & Ope
 }
 function PersonPage({ anchor, open }: { anchor: Member } & Open) {
   const { store, overlays } = useEnv()
-  const { value: v, notice } = usePeople(() => personDetails(store.db, anchor))
+  const [limits, expand] = useState(new Map<string, number>())
+  const { value: v, notice } = usePeople(() => personDetails(store.db, anchor, limits), limits)
   const [editing, edit] = useState(false)
-  const [busy, lock] = useState(false)
-  async function change(m: Member, join: boolean) {
-    if (!v || busy) return
-    lock(true)
-    try {
-      const first = v.group[0]!
-      if (
-        !(await overlays.confirm({
-          header: join ? '同じ人物としてまとめますか' : 'この会話の参加者を分けますか',
-          message:
-            (join ? label(first) + '　' + source(first) + ' と ' : '') +
-            label(m) +
-            '　' +
-            source(m) +
-            '。会話の内容や参加者名は変わりません。',
-          confirm: join ? 'まとめる' : '分ける',
-        }))
-      )
-        return
-      if (!(await changePerson(store.db, v.group, m, join, () => store.active()))) throw new Error()
-      edit(false)
-    } catch {
-      if (store.active()) overlays.toast('変更できません。最新の会話と参加者を確認してください。', 'danger')
-    } finally {
-      lock(false)
-    }
+  const { busy, run } = useWrite('人物の変更を保存できませんでした。')
+  function change(m: Member, join: boolean, event: Event) {
+    if (!v) return
+    void run(
+      event,
+      async (active) => {
+        const first = v.group[0]!
+        if (
+          !(await overlays.confirm({
+            header: join ? '同じ人物としてまとめますか' : 'この会話の参加者を分けますか',
+            message:
+              (join ? label(first) + '　' + source(first) + ' と ' : '') +
+              label(m) +
+              '　' +
+              source(m) +
+              '。会話の内容や参加者名は変わりません。',
+            confirm: join ? 'まとめる' : '分ける',
+          }))
+        )
+          return null
+        if (!active()) return 'expired'
+        return (await changePerson(store.db, v.group, m, join, active)) ? 'saved' : 'changed'
+      },
+      () => edit(false),
+    )
   }
   return (
     <Page title="人物の詳細" back={true}>
@@ -232,7 +274,7 @@ function PersonPage({ anchor, open }: { anchor: Member } & Open) {
                         fill="clear"
                         disabled={busy}
                         data-testid="person-detach"
-                        onClick={() => void change(m, false)}
+                        onClick={(event: Event) => change(m, false, event)}
                       >
                         分ける
                       </ion-button>
@@ -241,7 +283,7 @@ function PersonPage({ anchor, open }: { anchor: Member } & Open) {
                 </ion-list>
               )}
               <Hint>同じ人を別の会話から選んでください。すでにまとめた人は、先にその会話を分けてください。</Hint>
-              <Names groups={v.candidates.map((m) => [m])} choose={(m) => void change(m, true)} />
+              <Names groups={v.candidates.map((m) => [m])} choose={(m, event) => change(m, true, event)} />
             </>
           ) : (
             <>
@@ -249,7 +291,12 @@ function PersonPage({ anchor, open }: { anchor: Member } & Open) {
                 未完了事項には他の人の担当分も含まれます。要点はAIの解釈です。会話を開いて元の発言を確認できます。
               </Hint>
               {v.sources.map((item) => (
-                <Conversation key={item.member.sessionId} item={item} open={open} />
+                <Conversation
+                  key={item.member.sessionId}
+                  item={item}
+                  open={open}
+                  more={() => expand(new Map(limits).set(item.member.sessionId, item.speech.length + 20))}
+                />
               ))}
             </>
           )}

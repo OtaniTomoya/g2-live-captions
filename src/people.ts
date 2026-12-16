@@ -1,10 +1,13 @@
 import { type AppDB, hasVisibleText, type SessionRow } from './db'
 import { compareTasks } from './tasks'
+import { markedMinutes } from './ui/format'
 
 export type Member = {
   sessionId: string
   id: string
   name: string
+  revision: number
+  sequence: number
   position: number
   title: string
   mode: string
@@ -13,7 +16,11 @@ export type Member = {
 }
 export function directory(rows: readonly SessionRow[]) {
   const groups = new Map<string, Member[]>()
+  const sequence = new Map<number, number>()
   for (const s of rows) {
+    const minute = Math.floor(s.startedAt / 60000)
+    const n = 1 + (sequence.get(minute) ?? 0)
+    sequence.set(minute, n)
     s.participants?.forEach(({ id, name }, i) => {
       const group = s.peopleLinks?.[id] ?? null
       const key = group ?? JSON.stringify([s.id, id])
@@ -27,7 +34,9 @@ export function directory(rows: readonly SessionRow[]) {
         id,
         name,
         position: i + 1,
-        title: s.title ?? '',
+        title: s.title ?? (!s.hideAutoTitle && s.post?.title ? 'AI案　' + s.post.title : ''),
+        revision: s.transcriptRevision ?? 0,
+        sequence: n,
         mode: s.modeName,
         at: s.startedAt,
         group,
@@ -41,7 +50,7 @@ export function sameMember(a: Member, b: Member) {
 }
 export async function readDirectory(db: AppDB) {
   if (await db.deletion.get('all')) throw new Error()
-  return directory(await db.sessions.toArray())
+  return directory(await db.sessions.orderBy('endedAt').toArray())
 }
 /** Link one standalone source, or detach one existing member. Compare the complete displayed groups inside the write. */
 export function changePerson(db: AppDB, group: Member[], subject: Member, join: boolean, active: () => boolean) {
@@ -72,7 +81,7 @@ export function changePerson(db: AppDB, group: Member[], subject: Member, join: 
     return true
   })
 }
-export async function personDetails(db: AppDB, anchor: Member) {
+export async function personDetails(db: AppDB, anchor: Member, limits: ReadonlyMap<string, number> = new Map()) {
   return db.transaction('r', [db.sessions, db.deletion, db.segments, db.tasks, db.minutes, db.recaps], async () => {
     const all = await readDirectory(db)
     const group = all.find((g) => g.some((m) => sameMember(m, anchor)))
@@ -83,19 +92,27 @@ export async function personDetails(db: AppDB, anchor: Member) {
       const id = member.sessionId
       const session = await db.sessions.get(id)
       if (!session) throw new Error()
+      const limit = limits.get(id) ?? 3
       const speech = (
         await db.segments
-          .where('sessionId')
-          .equals(id)
-          .filter((s) => s.participantId === member.id)
+          .where('[sessionId+at]')
+          .between([id, -Infinity], [id, Infinity])
+          .reverse()
+          .filter((s) => s.participantId === member.id && hasVisibleText(s.editedText ?? s.text))
+          .limit(limit + 1)
           .toArray()
-      )
-        .map((s) => ({ id: s.id, at: s.at, text: s.editedText ?? s.text }))
-        .filter((s) => hasVisibleText(s.text))
-        .sort((a, b) => b.at - a.at)
+      ).map((s) => ({ id: s.id, at: s.at, text: s.editedText ?? s.text }))
+      const more = speech.length > limit
+      if (more) speech.pop()
       if (speech.length) last = Math.max(last ?? 0, speech[0]!.at)
-      const text = new Map(speech.map((s) => [s.id, s.text]))
       const recap = await db.recaps.get(id)
+      const keys = [...new Set(recap?.points.flatMap((p) => p.sources.map((q) => q.id)) ?? [])]
+      const text = new Map<number, string>()
+      if (keys.length)
+        for (const row of await db.segments.bulkGet(keys)) {
+          if (row?.sessionId === id && row.id && row.participantId === member.id)
+            text.set(row.id, row.editedText ?? row.text)
+        }
       const facts =
         recap?.revision === (session.transcriptRevision ?? 0)
           ? recap.points.filter(
@@ -108,14 +125,14 @@ export async function personDetails(db: AppDB, anchor: Member) {
           : []
       const tasks = (await db.tasks.where('sessionId').equals(id).toArray()).sort(compareTasks)
       const linked = new Set(tasks.map((t) => t.minuteId))
-      const minutes = await db.minutes.where('sessionId').equals(id).toArray()
+      const minutes = markedMinutes(session, await db.minutes.where('sessionId').equals(id).toArray())
       const open = [
         ...tasks.filter((t) => t.status === 'open').map((t) => t.title),
         ...minutes
           .filter((m) => m.kind === 'todo' && !linked.has(m.id) && (m.status ?? 'open') === 'open')
           .map((m) => m.text),
       ]
-      sources.push({ member, speech, facts, open })
+      sources.push({ member, speech, more, facts, open })
     }
     const candidates = all.flatMap((g) =>
       g.length === 1 && !group.some((m) => m.sessionId === g[0]?.sessionId) ? g : [],
