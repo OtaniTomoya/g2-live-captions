@@ -17,6 +17,7 @@ import {
 } from '../tasks'
 import { TodayAgenda } from './agenda'
 import { evChecked, evValue, Hint, Page, WarnCard } from './common'
+import { DailyBrief } from './daily'
 import { EditorVoice } from './dictation'
 import { useEnv } from './env'
 import { inTransition } from './nav'
@@ -357,13 +358,10 @@ function Editor({
     </ion-list>
   )
 }
-export function TasksPage({ root = false }: { root?: boolean } = {}) {
-  const { store, agenda } = useEnv()
-  const today = useToday()
-  const [all, showAll] = useState(false)
+function useBriefTasks() {
+  const { store } = useEnv()
   const [items, setItems] = useState<TaskRow[] | null>()
   const [attempt, retry] = useState(0)
-  const [editing, edit] = useState<TaskRow | 'new' | null>(null)
   useLayoutEffect(() => {
     setItems(undefined)
     const sub = liveQuery(() => store.db.tasks.toArray().catch(() => null)).subscribe({
@@ -372,6 +370,54 @@ export function TasksPage({ root = false }: { root?: boolean } = {}) {
     })
     return () => sub.unsubscribe()
   }, [store, attempt])
+  return { items, attempt, retry }
+}
+export function HomeBrief({ today }: { today: string }) {
+  const { store } = useEnv()
+  const [failed, setFailed] = useState(false)
+  const [hidden, hide] = useState(true)
+  useLayoutEffect(() => {
+    let active = true
+    void store.db.briefPreferences.get('home').then(
+      (row) => {
+        if (active) hide(row?.day === today)
+      },
+      () => {
+        if (active) {
+          hide(false)
+          setFailed(true)
+        }
+      },
+    )
+    return () => {
+      active = false
+    }
+  }, [store, today])
+  async function dismiss() {
+    const db = store.db
+    try {
+      await db.transaction('rw', db.briefPreferences, db.deletion, async () => {
+        if (!store.active() || (await db.deletion.get('all'))) throw new Error()
+        await db.briefPreferences.put({ id: 'home', day: today })
+      })
+      hide(true)
+    } catch {
+      setFailed(true)
+    }
+  }
+  if (hidden) return null
+  return <VisibleBrief today={today} dismiss={dismiss} failed={failed} />
+}
+function VisibleBrief({ today, dismiss, failed }: { today: string; dismiss: () => void; failed: boolean }) {
+  const { items } = useBriefTasks()
+  return <DailyBrief home={{ dismiss, failed }} items={items} today={today} />
+}
+export function TasksPage({ root = false }: { root?: boolean } = {}) {
+  const { agenda } = useEnv()
+  const today = useToday()
+  const [all, showAll] = useState(false)
+  const { items, attempt, retry } = useBriefTasks()
+  const [editing, edit] = useState<TaskRow | 'new' | null>(null)
   useLayoutEffect(() => {
     if (editing && editing !== 'new' && items && !items.some((t) => t.id === editing.id)) edit(null)
   }, [items, editing])
@@ -432,6 +478,7 @@ export function TasksPage({ root = false }: { root?: boolean } = {}) {
         />
       ) : (
         <>
+          {root && <DailyBrief key={today} today={today} items={items} />}
           {root && agenda && <TodayAgenda agenda={agenda} />}
           <ion-list inset={true}>
             <ion-item button={true} detail={false} data-testid="add-task" onClick={() => edit('new')}>
