@@ -1,5 +1,6 @@
 import { useRef, useState } from 'preact/hooks'
 import { activeLlm, activeStt, recordChip } from '../config'
+import { evValue } from './common'
 import { errorText, useData, useEnv } from './env'
 import { useToday } from './tasks'
 
@@ -31,29 +32,28 @@ const topics = [
 ] as const
 
 export function Discovery({ onRead }: { onRead: (index: number) => void }) {
-  const [choice, choose] = useState<number>()
   return (
     <section aria-label="目的別の使い方">
       <h2>何を試してみますか？</h2>
       <p>選ぶと手順が開きます。録音や送信は始まりません。</p>
-      {topics.map(([label, copy], i) => (
-        <div key={label}>
-          <ion-button
-            expand="block"
-            fill={choice === i ? 'solid' : 'outline'}
-            data-testid={'tour-' + i}
-            role="button"
-            aria-expanded={choice === i ? 'true' : 'false'}
-            onClick={() => {
-              choose(choice === i ? undefined : i)
-              onRead(i)
-            }}
-          >
-            {label}
-          </ion-button>
-          {choice === i && <p data-testid="tour-copy">{copy}</p>}
-        </div>
-      ))}
+      <ion-accordion-group
+        onionChange={(e: Event) => {
+          const value = evValue(e)
+          const index = topics.findIndex((_, i) => String(i) === value)
+          if (index >= 0) onRead(index)
+        }}
+      >
+        {topics.map(([label, copy], i) => (
+          <ion-accordion key={label} value={String(i)}>
+            <ion-item slot="header" data-testid={`tour-${i}`}>
+              <ion-label class="ion-text-wrap">{label}</ion-label>
+            </ion-item>
+            <div slot="content" class="ion-padding" data-testid="tour-copy">
+              {copy}
+            </div>
+          </ion-accordion>
+        ))}
+      </ion-accordion-group>
     </section>
   )
 }

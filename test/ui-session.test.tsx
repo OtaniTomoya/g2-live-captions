@@ -4699,8 +4699,11 @@ describe('§90 first-day discovery', () => {
       'AIとチャット',
       'やることを追加',
     ].entries()) {
-      await click($('[data-testid=tour-' + i + ']'))
-      expect($('[data-testid=tour-copy]').textContent).toContain(label)
+      const group = $('ion-accordion-group')
+      const topic = $('[data-testid=tour-' + i + ']').closest('ion-accordion')!
+      expect(topic.querySelector('[slot=content]')?.textContent).toContain(label)
+      await ion(group, 'ionChange', { value: String(i) })
+      await ion(group, 'ionChange', { value: undefined })
     }
     expect(h.store.get().settings).toBe(before)
     expect(h.controller.calls).toHaveLength(calls)
@@ -4780,6 +4783,16 @@ it.each([
   [3, 'クイック操作用のAI'],
 ] as const)('§90 explains prerequisites for topic %i', async (index, required) => {
   await harness(configured({ onboarded: false }))
-  await click($('[data-testid=tour-' + index + ']'))
-  expect($('[data-testid=tour-copy]').textContent).toContain(required)
+  const topic = $('[data-testid=tour-' + index + ']').closest('ion-accordion')!
+  expect(topic.querySelector('[slot=content]')?.textContent).toContain(required)
+})
+
+it('§90 counts only opened Ionic topics once', async () => {
+  await harness(configured({ onboarded: false }))
+  const group = $('ion-accordion-group')
+  for (const value of ['2', undefined, '2']) await ion(group, 'ionChange', { value })
+  await click($('[data-testid=ob-start]'))
+  for (let i = 0; i < 3; i++) await click($('[data-testid=ob-skip]'))
+  expect(top().textContent).toContain('確認した使い方 1件')
+  expect(top().textContent).toContain('外国語を訳したい')
 })
