@@ -103,6 +103,14 @@ it('reads only referenced shared string runs and excludes pronunciation guides',
   }
   const body = await excelText(workbook({ ...extra, [first]: xml }))
   expect(body).toContain('青葉駅_x0041_')
+  const moved = {
+    [first]: xml,
+    [key]: extra[key].replace('sharedStrings.xml', './tables/text.1.xml'),
+    [meta]: extra[meta].replace('sharedStrings.xml', 'tables/text.1.xml'),
+    'xl/tables/text.1.xml': extra['xl/sharedStrings.xml'],
+  }
+  expect(await excelText(workbook(moved))).toBe(body)
+  await expect(excelText(workbook({ ...moved, [meta]: files[meta] }))).rejects.toThrow()
   expect(body).not.toMatch(/未使用|アオバ/)
   await expect(excelText(workbook({ ...extra, [first]: xml.replace('<v>1</v>', '<v>2</v>') }))).rejects.toThrow()
 })
@@ -233,4 +241,48 @@ it.each(['visible', 'hidden', 'veryHidden'])('ignores %s chart sheets while reta
 it('rejects external chart sheet targets and invalid sheet states', async () => {
   await expect(excelText(withChart('hidden', 'External'))).rejects.toThrow()
   await expect(excelText(withChart('bad'))).rejects.toThrow()
+})
+
+const workbookRels = 'xl/_rels/workbook.xml.rels'
+function targetSheet(target: string, path = first, kind = 'worksheet') {
+  const meta = '[Content_Types].xml'
+  return workbook({
+    [workbookRels]: files[workbookRels].replace('worksheets/sheet1.xml', target),
+    [meta]: files[meta].replace('/' + first, '/' + path).replace('worksheet+xml', kind + '+xml'),
+    [path]: files[first],
+  })
+}
+it.each([
+  ['./worksheets/sheet1.xml', first],
+  ['worksheets/tmp/../sheet.1.xml', 'xl/worksheets/sheet.1.xml'],
+  ['../data/report.v1.xml', 'data/report.v1.xml'],
+  ['/xl/data/sheet.1.xml', 'xl/data/sheet.1.xml'],
+])('resolves packaged worksheets at %s', async (target, path) => {
+  expect(await excelText(targetSheet(target, path))).toBe(await excelText(workbook()))
+})
+it('resolves the workbook from the root relationship', async () => {
+  const root = '_rels/.rels'
+  expect(await excelText(workbook({ [root]: files[root].replace('xl/workbook.xml', './xl/workbook.xml') }))).toBe(
+    await excelText(workbook()),
+  )
+})
+it.each([
+  'https://example.invalid/xl/worksheets/sheet1.xml',
+  '//example.invalid/xl/worksheets/sheet1.xml',
+  '../../xl/worksheets/sheet1.xml',
+  'worksheets/sheet1.xml#',
+  'worksheets/sheet1.xml?',
+  'worksheets%2fsheet1.xml',
+  'worksheets\\sheet1.xml',
+  '../%2e%2e/xl/worksheets/sheet1.xml',
+])('rejects non-package worksheet target %s', async (target) => {
+  await expect(excelText(targetSheet(target))).rejects.toThrow()
+})
+it('checks content type and uniqueness after URI resolution', async () => {
+  await expect(excelText(targetSheet('./worksheets/sheet1.xml', first, 'chartsheet'))).rejects.toThrow()
+  await expect(
+    excelText(
+      workbook({ [workbookRels]: files[workbookRels].replace('worksheets/sheet2.xml', './worksheets/sheet1.xml') }),
+    ),
+  ).rejects.toThrow()
 })

@@ -43,6 +43,19 @@ const iso = z.union([z.iso.date(), z.iso.datetime({ local: true, offset: true })
 function decoded(text: string) {
   return text.replace(/_x([0-9a-fA-F]{4})_/g, (_, hex) => String.fromCharCode(Number.parseInt(hex, 16)))
 }
+function partPath(target: string, root = false) {
+  if (!target || /^(?:[a-z][a-z0-9+.-]*:|\/\/)|[\\?#\p{Cc} ]|%(?:2f|5c|2e|(?![0-9a-f]{2}))/iu.test(target)) invalid()
+  // URL clamps traversal above the root. Reject that case before resolving.
+  let depth = root || target.startsWith('/') ? 0 : 1
+  for (const segment of target.split('/')) {
+    if (segment === '..') {
+      if (--depth < 0) invalid()
+    } else if (segment && segment !== '.') depth++
+  }
+  const url = new URL(target, root ? 'opc:/' : 'opc:/xl/workbook.xml')
+  if (url.protocol !== 'opc:' || url.host || url.pathname.endsWith('/')) invalid()
+  return url.pathname.slice(1).toLowerCase()
+}
 function checkRoot(xml: string) {
   let found = false
   parseOffice(pkg, xml, 'Relationships', (n, t, parent) => {
@@ -52,7 +65,7 @@ function checkRoot(xml: string) {
       parent !== 'Relationships' ||
       !rel.has(attr(t, 'Type').slice(0, -'/officeDocument'.length)) ||
       attr(t, 'TargetMode', 'Internal') !== 'Internal' ||
-      !/^\/?xl\/workbook\.xml$/.test(attr(t, 'Target'))
+      partPath(attr(t, 'Target'), true) !== 'xl/workbook.xml'
     )
       invalid()
     found = true
@@ -68,6 +81,7 @@ function hidden(t: QualifiedTag, size: string, defaultSize = '1') {
 function relationships(xml: string) {
   const parts = new Map<string, { kind: string; path: string }>()
   const used = new Set<string>()
+  const auxiliary = new Map<string, string>()
   parseOffice(pkg, xml, 'Relationships', (name, t, parent) => {
     if (name !== 'Relationship') return
     const id = attr(t, 'Id'),
@@ -77,18 +91,17 @@ function relationships(xml: string) {
     let path = ''
     if (['worksheet', 'chartsheet', 'styles', 'sharedStrings'].includes(kind)) {
       if (!rel.has(type.slice(0, -kind.length - 1)) || attr(t, 'TargetMode', 'Internal') !== 'Internal') invalid()
-      path = attr(t, 'Target')
-        .replace(/^\/xl\//, '')
-        .toLowerCase()
-      if (kind === 'worksheet' || kind === 'chartsheet') {
-        if (!path.startsWith(kind + 's/') || !/^[a-z]+\/[a-z0-9_-]+\.xml$/.test(path)) invalid()
-      } else if (path !== kind.toLowerCase() + '.xml') invalid()
+      path = partPath(attr(t, 'Target'))
       if (used.has(path)) invalid()
       used.add(path)
+      if (kind === 'styles' || kind === 'sharedStrings') {
+        if (auxiliary.has(kind)) invalid()
+        auxiliary.set(kind, path)
+      }
     }
     parts.set(id, { kind, path })
   })
-  return { parts, used }
+  return { parts, auxiliary }
 }
 function sheets(xml: string, parts: Map<string, { kind: string; path: string }>) {
   const result: { name: string; path: string }[] = []
@@ -329,13 +342,22 @@ export function excelText(blob: Blob) {
     })
     if (declared.get('/xl/workbook.xml') !== mime + 'sheet.main+xml') invalid()
     checkRoot(await read('_rels/.rels', fileLimit))
-    const { parts, used } = relationships(await read('xl/_rels/workbook.xml.rels', fileLimit))
+    const { parts, auxiliary } = relationships(await read('xl/_rels/workbook.xml.rels', fileLimit))
     const visible = sheets(await read('xl/workbook.xml', fileLimit), parts)
-    for (const path of ['styles.xml', 'sharedstrings.xml']) {
-      if (used.has(path) !== files.has('xl/' + path)) invalid()
+    function optionalPart(kind: string) {
+      const path = auxiliary.get(kind)
+      const standard = 'xl/' + kind.toLowerCase() + '.xml'
+      if (files.has(standard) && path !== standard) invalid()
+      if (path) {
+        const type = declared.get('/' + path)
+        if ((type || path !== standard) && type !== mime + kind + '+xml') invalid()
+      }
+      return path
     }
-    const shared = used.has('sharedstrings.xml') ? strings(await read('xl/sharedstrings.xml', 8 * fileLimit)) : []
-    const blank = used.has('styles.xml') ? styles(await read('xl/styles.xml', 2 * fileLimit)) : []
+    const stringsPath = optionalPart('sharedStrings'),
+      stylesPath = optionalPart('styles')
+    const shared = stringsPath ? strings(await read(stringsPath, 8 * fileLimit)) : []
+    const blank = stylesPath ? styles(await read(stylesPath, 2 * fileLimit)) : []
     const budget = { cells: 50000 }
     const lines: string[] = []
     let left = fileLimit + 1
@@ -346,7 +368,7 @@ export function excelText(blob: Blob) {
       lines.push(line)
     }
     for (const sheet of visible) {
-      const path = 'xl/' + sheet.path
+      const path = sheet.path
       if (declared.get('/' + path) !== mime + 'worksheet+xml') invalid()
       let first = true
       worksheet(await read(path, 8 * fileLimit), shared, blank, budget, (line) => {
