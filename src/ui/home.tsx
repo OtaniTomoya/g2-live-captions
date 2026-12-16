@@ -339,7 +339,7 @@ export function HomePage() {
         </div>
       ) : null}
       {state.reading && (
-        <ion-button expand="block" onClick={() => env.controller.closeReader?.()}>
+        <ion-button data-testid="reader-close" expand="block" onClick={() => env.controller.closeReader?.()}>
           グラスの閲覧を終了
         </ion-button>
       )}

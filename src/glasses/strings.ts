@@ -23,7 +23,7 @@ export const GLYPH = {
 const G = GLYPH
 
 export const LENS_TEXT = {
-  startHint: `${G.tap} 開始　${G.up}${G.down} モード　長押し 履歴　${G.doubleTap} 終了`,
+  startHint: `${G.tap} 開始　${G.up}${G.down} モード　長押し 保存会話　${G.doubleTap} 終了`,
   hintCard: [
     '標準の「会話」でAIに聞く3つの方法',
     '1　質問を声に出して、少し待つ',
@@ -83,6 +83,8 @@ export function droppedText(count: number): string {
 }
 
 export const READER = {
+  busy: '会話の開始準備中です',
+  connecting: 'グラス接続中です',
   parts: ['要約', '要点', 'やること', 'キュー', '文字起こし'],
   list: '保存した会話',
   choose: '上下で選択　タップで開く　2回で戻る',

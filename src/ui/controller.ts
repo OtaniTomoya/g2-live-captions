@@ -116,6 +116,7 @@ export interface LogLine {
 
 export interface ControllerState {
   readonly reading?: boolean
+  readonly readingId?: string | null
   readonly readerFailed?: boolean
   readonly lastSavedId?: string | null
   readonly aiLocked?: boolean

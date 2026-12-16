@@ -669,7 +669,8 @@ function DocumentExport({
 
 export function SessionDetailPage({ id }: { id: string }) {
   const env = useEnv()
-  const { reading } = useController()
+  const { readingId } = useController()
+  const reading = readingId === id
   const dates = useSessionDates()
   // A confirmed deletion belongs to this page, even if its live read is retried.
   const page = useMemo(() => ({ id, mounted: true }), [id])

@@ -52,6 +52,7 @@ import { type LensInput, toLensInput } from '../glasses/input'
 import { containerRef } from '../glasses/layout'
 import { GlassesRenderer, type LensBridge } from '../glasses/renderer'
 import { actionsMenu, type Effect } from '../glasses/screen'
+import { READER } from '../glasses/strings'
 import type { Passage } from '../history'
 import { answerHistory, type HistoryAnswer, type HistoryStage } from '../history-answer'
 import { LLM_FAILURE_MESSAGE, reserveCheck, testLlmConnection } from '../llm/check'
@@ -341,6 +342,7 @@ export class LifecycleController implements AppController {
   private readonly audio: AudioInput
   private readonly engine: CueEngine
   private reader: LensReader | null = null
+  private pendingSelections = 0
   private ignoreTapUntil = 0
   private readonly lens: LensDriver
   private readonly unsubs: (() => void)[] = []
@@ -423,7 +425,8 @@ export class LifecycleController implements AppController {
 
   openReader(id?: string): boolean {
     if (
-      this.reader ||
+      (this.reader && !id) ||
+      this.pendingSelections ||
       this.disposed ||
       this.run ||
       this.finalizing ||
@@ -435,14 +438,14 @@ export class LifecycleController implements AppController {
       !this.renderer.isCreated
     )
       return false
-    this.cancelStarts()
+    this.reader?.dispose()
     this.reader = new LensReader(
       this.d.db,
       (f) => this.renderer.show(f),
       () => this.closeReader(),
+      () => this.changed(),
     )
     this.reader.open(id)
-    this.changed()
     return true
   }
   closeReader() {
@@ -689,6 +692,7 @@ export class LifecycleController implements AppController {
     this.state = {
       ...this.state,
       reading: !!this.reader,
+      readingId: this.reader?.sessionId ?? null,
       readerFailed: !!this.reader && this.renderer.hasFailedWrites,
       lastSavedId: this.lastSavedId,
       aiLocked: !!this.run || !!this.finalizing,
@@ -987,7 +991,12 @@ export class LifecycleController implements AppController {
     let mode = this.checkStart(signal, opts.modeId)
     const selected = this.micRevision === revision ? opts.mic : this.d.getSettings().mic
     if (opts.saveSelection) {
-      await opts.saveSelection(selected)
+      this.pendingSelections++
+      try {
+        await opts.saveSelection(selected)
+      } finally {
+        this.pendingSelections--
+      }
       mode = this.checkStart(signal, opts.modeId)
     }
     const settings = this.d.getSettings()
@@ -1552,10 +1561,8 @@ export class LifecycleController implements AppController {
    * reads `on` without a frame within RESUME_CHECK_MS, and mark the silence as a recording gap.
    */
   recover(): Promise<void> {
-    if (this.renderer.hasFailedWrites) {
-      if (this.reader) this.reader.draw()
-      else this.lens.render()
-    }
+    if (this.reader) this.renderer.invalidate()
+    else if (this.renderer.hasFailedWrites) this.lens.render()
     this.recovering ??= this.recoverNow().finally(() => {
       this.recovering = null
     })
@@ -1970,9 +1977,25 @@ export class LifecycleController implements AppController {
       return
     }
     if (screen.kind === 'start') {
-      if (performance.now() < this.ignoreTapUntil) return
-      if (input.gesture.kind === 'longPress' && !list && this.renderer.promptReady('start')) {
-        this.openReader()
+      if (this.ignoreTapUntil) {
+        if (performance.now() < this.ignoreTapUntil || !this.renderer.promptReady('start')) return
+        this.ignoreTapUntil = 0
+      }
+      if (input.gesture.kind === 'longPress' && !list) {
+        if (!this.renderer.promptReady('start')) {
+          if (!this.renderer.isCreated) this.showBriefStatus('settings', READER.connecting)
+          return
+        }
+        if (!this.openReader() && !this.idleCloseError) {
+          this.showBriefStatus(
+            'settings',
+            this.startHolds
+              ? glassesRefusal(this.holdReason)
+              : this.check
+                ? glassesRefusal(REFUSAL.selfCheck)
+                : READER.busy,
+          )
+        }
         return
       }
     }

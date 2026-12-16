@@ -70,16 +70,20 @@ export function readerItems(d: Detail, part: number): string[] {
         )
   if (part === 4) {
     const clock = new Intl.DateTimeFormat('ja-JP', { hour: '2-digit', minute: '2-digit' })
-    const gaps = [...s.gaps].sort((a, b) => a.to - b.to)
+    const gaps = s.gaps.filter((g) => g.to > g.from).sort((a, b) => a.from - b.from)
     let i = 0
     for (const row of segments) {
-      while (i < gaps.length && gaps[i]!.to <= row.at) result.push(gapText(gaps[i++]!))
+      const text = (row.editedText ?? row.text).trim()
+      if (!text) continue
+      while (i < gaps.length && gaps[i]!.to <= row.at) {
+        if (result.length) result.push(gapText(gaps[i]!))
+        i++
+      }
       const who =
         participantLabel(s.participants, row.participantId) ??
         (row.speaker === 'unknown' ? '話者不明' : SPEAKER_LABEL[row.speaker])
-      result.push(clock.format(row.at) + '　' + who + '\n' + (row.editedText ?? row.text))
+      result.push(clock.format(row.at) + '　' + who + '\n' + text)
     }
-    for (const gap of gaps.slice(i)) result.push(gapText(gap))
   }
   return result
 }
@@ -102,7 +106,11 @@ export class LensReader {
     private db: AppDB,
     private show: (frame: Frame) => void,
     private exit: () => void,
+    private notify: () => void,
   ) {}
+  get sessionId() {
+    return this.id
+  }
   private clear() {
     this.epoch++
     this.sub?.unsubscribe()
@@ -138,10 +146,8 @@ export class LensReader {
         if (Array.isArray(data)) {
           const selected = this.sessions[this.selected]?.id
           this.sessions = data
-          this.selected = Math.max(
-            0,
-            selected ? data.findIndex((s) => s.id === selected) : Math.min(data.length - 1, this.selected),
-          )
+          const index = selected ? data.findIndex((s) => s.id === selected) : -1
+          this.selected = index >= 0 ? index : Math.max(0, Math.min(data.length - 1, this.selected))
           if (!data.length) this.message = R.empty
         } else if (!data || data.session.endedAt === null) {
           this.clear()
@@ -159,6 +165,7 @@ export class LensReader {
         this.draw()
       },
     })
+    this.notify()
   }
   input(g: Gesture) {
     if (g.kind === 'longPress') return this.exit()
@@ -212,7 +219,7 @@ export class LensReader {
           R.list + ' ' + pageMarker(this.selected, this.sessions.length),
           fmtDateTime(s.startedAt),
           line(s.modeName),
-          title,
+          ...(title === line(s.modeName) ? [] : [title]),
         ].join('\n')
         footer = R.choose
       } else if (!this.items) {

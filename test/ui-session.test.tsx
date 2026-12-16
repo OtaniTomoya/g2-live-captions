@@ -1721,6 +1721,15 @@ describe('session export (SPEC §11, Q14)', () => {
       exit === 'erase' ? 0 : 1,
     )
   })
+  it('closes the reader from Home', async () => {
+    const h = await harness()
+    const closeReader = vi.fn()
+    Object.assign(h.controller, { closeReader })
+    h.controller.setState({ reading: true })
+    await settle()
+    await click($('[data-testid=reader-close]'))
+    expect(closeReader).toHaveBeenCalledOnce()
+  })
   it('warns on the phone when reader content may be stale', async () => {
     const h = await harness()
     h.controller.setState({ reading: true, readerFailed: true })
@@ -1736,7 +1745,11 @@ describe('session export (SPEC §11, Q14)', () => {
     await click($('[data-testid=read-glasses]'))
     expect(openReader).toHaveBeenCalledWith('s1')
     expect(h.overlays.toasts.at(-1)?.message).toContain('グラスの接続')
-    h.controller.setState({ reading: true })
+    h.controller.setState({ reading: true, readingId: 'other' })
+    await settle()
+    await click($('[data-testid=read-glasses]'))
+    expect(openReader).toHaveBeenCalledTimes(2)
+    h.controller.setState({ reading: true, readingId: 's1' })
     await settle()
     await click($('[data-testid=read-glasses]'))
     expect(closeReader).toHaveBeenCalledOnce()

@@ -5272,3 +5272,88 @@ it('automatically rebuilds deleted content after two failed reader writes and re
   expect(failed.at(-1)).toBe(false)
   expect(fb.texts.filter((t) => t.id === CONTAINER_ID.main).at(-1)?.content).toContain('見つかりません')
 })
+
+describe('reader transitions', () => {
+  async function deliver() {
+    await advance(50)
+    await advance(50)
+  }
+  it('requires an acknowledged Start even after the post-reader grace expires', async () => {
+    const { fb, c } = setup()
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+    try {
+      await deliver()
+      c.openReader()
+      await deliver()
+      expect(fb.lensText()).toContain('保存した会話がありません')
+      let release = () => {}
+      vi.spyOn(fb.bridge, 'rebuildPageContainer').mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            release = () => resolve(true)
+          }),
+      )
+      c.closeReader()
+      await deliver()
+      clock.mockReturnValue(900)
+      fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
+      await deliver()
+      expect(fb.shutdowns()).toBe(0)
+      release()
+      await deliver()
+      fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
+      await deliver()
+      expect(fb.shutdowns()).toBe(1)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+  it('explains holds and lets a phone start finish saving instead of aborting it', async () => {
+    const { fb, c } = setup()
+    await deliver()
+    const release = c.holdStarts('handoff')
+    fb.gesture(OsEventTypeList.LONG_PRESS_EVENT)
+    await deliver()
+    expect(fb.lensText()).toContain('引き渡し中')
+    release?.()
+    let finishSave = () => {}
+    const saving = new Promise<void>((resolve) => {
+      finishSave = resolve
+    })
+    const start = c.startSession({ modeId: 'conversation', mic: 'phone', saveSelection: () => saving })
+    fb.gesture(OsEventTypeList.LONG_PRESS_EVENT)
+    await deliver()
+    expect(fb.lensText()).toContain('開始準備中')
+    expect(c.getState().reading).toBe(false)
+    finishSave()
+    await done(start)
+    expect(c.getState().live).not.toBeNull()
+  })
+  it('keeps the nearest selection after deletion, avoids duplicate mode text and can switch from the phone', async () => {
+    const { fb, c, db } = setup()
+    await db.sessions.bulkAdd(
+      ['a', 'b', 'c'].map((id, i) => ({ ...session(id), startedAt: 3 - i, endedAt: 5, modeName: 'モード' + id })),
+    )
+    await deliver()
+    c.openReader()
+    await deliver()
+    fb.gesture(OsEventTypeList.SCROLL_BOTTOM_EVENT)
+    await deliver()
+    await db.sessions.delete('b')
+    await deliver()
+    const main = fb.texts.filter((t) => t.id === CONTAINER_ID.main).at(-1)?.content
+    expect(main?.match(/モードc/g)).toHaveLength(1)
+    expect(c.openReader('a')).toBe(true)
+    await deliver()
+    expect(c.openReader('c')).toBe(true)
+    await deliver()
+    expect([...db.retentionHolds.values()]).toEqual(['c'])
+    const pages = fb.pages.length
+    await c.recover()
+    await deliver()
+    expect(fb.pages.length).toBeGreaterThan(pages)
+    expect(fb.texts.filter((t) => t.id === CONTAINER_ID.main).at(-1)?.content).toContain('モードc')
+    c.suspendProcessing()
+    expect(db.retentionHolds.size).toBe(0)
+  })
+})

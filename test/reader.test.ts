@@ -36,11 +36,20 @@ describe('saved reading pages', () => {
       session: {
         ...session('s'),
         participants: [{ id: 'p', name: '甲' }],
-        gaps: [{ from: 2, to: 3 }],
+        gaps: [
+          { from: 0, to: 1 },
+          { from: 1, to: 1 },
+          { from: 2, to: 3 },
+          { from: 5, to: 7 },
+        ],
         transcriptRevision: 1,
       },
       tasks: [],
-      segments: [{ sessionId: 's', at: 4, text: '前', editedText: '後', participantId: 'p', speaker: 'unknown' }],
+      segments: [
+        { sessionId: 's', at: 1, text: '最初', speaker: 'self' },
+        { sessionId: 's', at: 2, text: '  ', speaker: 'other' },
+        { sessionId: 's', at: 4, text: '前', editedText: '後', participantId: 'p', speaker: 'unknown' },
+      ],
       cues: [{ sessionId: 's', at: 2, kind: 'cue', label: '回答', text: '本文', trigger: '質問', quiet: true }],
       minutes: [
         { sessionId: 's', at: 2, kind: 'todo', text: '送る', answer: '', status: 'done' },
@@ -77,6 +86,7 @@ describe('saved reading pages', () => {
     const format = vi.spyOn(Date.prototype, 'toLocaleTimeString')
     expect(readerItems(d, 3)).toEqual(['（編集前）回答　本文\n「質問」'])
     expect(readerItems(d, 4)).toEqual([
+      expect.stringContaining('最初'),
       expect.stringContaining('録音が途切れ'),
       expect.stringContaining('話者1・甲\n後'),
     ])
