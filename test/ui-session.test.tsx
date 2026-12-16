@@ -2786,11 +2786,13 @@ describe('session export (SPEC §11, Q14)', () => {
       ...original,
       id: 's2',
       title: '港町',
+      imported: 'text',
       startedAt: 2001,
       endedAt: 3000,
       gaps: [],
       saveIncomplete: true,
     })
+    await h.db.segments.add({ sessionId: 's2', at: 2100, text: '匿名の発言', speaker: 'unknown' })
     await h.db.segments.add({ sessionId: 's2', at: 2200, text: '訂正前', editedText: '訂正後ABC', speaker: 'self' })
     await h.store.refreshSessions()
     await settle()
@@ -2806,11 +2808,13 @@ describe('session export (SPEC §11, Q14)', () => {
     await click($('[data-testid=merge-join]'))
     await vi.waitFor(() => expect($('[data-merge]')).toBeTruthy())
     expect(top().querySelector('[data-session]')).toBeNull()
+    expect($('[data-merge]').textContent).toContain('取り込み')
     await input($('[data-testid=session-search]'), '港町')
     expect($('[data-session=s2]').textContent).toContain('結合済み')
     await input($('[data-testid=session-search]'), '')
     await click($('[data-merge]'))
     await vi.waitFor(() => expect(top().textContent).toContain('訂正後ABC'))
+    expect([...h.db.retentionHolds.values()].sort()).toEqual(['s1', 's2'])
     await input($('[data-testid=merge-search]'), 'ａｂｃ')
     expect(top().textContent).not.toContain('こんにちは')
     expect(top().textContent).toContain('訂正後ABC')
@@ -2819,9 +2823,29 @@ describe('session export (SPEC §11, Q14)', () => {
     const body = writeText.mock.calls[0]?.[0]
     expect(body).toMatch(/こんにちは[\s\S]*録音が途切れました[\s\S]*自分　訂正後ABC/)
     expect(body).toContain('一部を保存できません')
-    expect(body).not.toMatch(/訂正前|週末の予定/)
+    expect(body).not.toMatch(/港町|訂正前|週末の予定/)
+    expect(body).toContain('話者不明（同一人物とは限りません）　匿名の発言')
+    await settle()
+    setNav('clipboard', {
+      writeText: async () => {
+        throw new Error()
+      },
+    })
+    await click($('[data-testid=merge-copy]'))
+    await vi.waitFor(() => expect(h.overlays.toasts.at(-1)?.message).toBe('コピーできませんでした'))
     await click($('[data-testid=merge-split]'))
     await vi.waitFor(() => expect($('[data-session=s1]')).toBeTruthy())
+    expect((await h.db.sessions.toArray()).every((s) => !s.mergeId)).toBe(true)
+  })
+  it('§92 abandons joining after leaving the list during confirmation', async () => {
+    const h = await selectedPair()
+    h.overlays.confirm = async () => {
+      h.env.nav.selectTab('home')
+      h.env.nav.selectTab('sessions')
+      return true
+    }
+    await click($('[data-testid=merge-join]'))
+    await settle()
     expect((await h.db.sessions.toArray()).every((s) => !s.mergeId)).toBe(true)
   })
   it('§92 rejects a changed source while confirming', async () => {

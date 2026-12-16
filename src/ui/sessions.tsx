@@ -351,6 +351,9 @@ function SessionLibrary({
                   {rows.length > 2 ? '…' : ''}
                 </h2>
                 <p>{dates.long.format(rows[0]!.startedAt)}</p>
+                {rows.some((s) => s.imported) && (
+                  <p>取り込みを含みます。取り込み分は日時が取り込み時刻で、長さは不明です。</p>
+                )}
                 {rows.some((s) => s.saveIncomplete) && <p>一部を保存できませんでした</p>}
                 {rows
                   .filter((s) => s.post || s.postCalls)

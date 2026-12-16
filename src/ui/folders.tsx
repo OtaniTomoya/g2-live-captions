@@ -5,6 +5,8 @@ import { reconcile } from '../retention'
 import { evValue, Hint } from './common'
 import { useData, useEnv } from './env'
 
+import { mergeScreen } from './merged'
+
 const messages = {
   invalid: 'フォルダ名は表示できる文字で1〜80文字にしてください。改行や制御文字、「すべて」「未分類」は使えません。',
   duplicate: '同じ名前のフォルダがあります。',
@@ -15,7 +17,8 @@ export function useFolders(
   openOverview: (id: string) => void,
   onJoined: () => void,
 ) {
-  const { store, overlays, nav, stackTab } = useEnv()
+  const env = useEnv()
+  const { store, overlays } = env
   const { folders } = useData()
   const [filter, setFilter] = useState('all')
   const [draft, setDraft] = useState<{ before: Folder | null; name: string; touched?: boolean } | null>(null)
@@ -86,9 +89,10 @@ export function useFolders(
     },
     [],
   )
-  async function join() {
+  async function join(event: Event) {
     if (!selection || selection.length < 2 || lock.current) return
-    const active = () => mounted.current && store.active() && nav.current() === stackTab
+    const screen = mergeScreen(event, env)
+    const active = () => mounted.current && screen.valid()
     lock.current = true
     setBusy(true)
     try {
@@ -120,6 +124,7 @@ export function useFolders(
     } catch {
       if (active()) overlays.toast('結合できませんでした。一覧を確認してください。', 'danger')
     } finally {
+      screen.close()
       lock.current = false
       setBusy(false)
     }
@@ -228,9 +233,9 @@ export function useFolders(
             button={true}
             disabled={busy || selection.length < 2}
             data-testid="merge-join"
-            onClick={() => void join()}
+            onClick={(e: Event) => void join(e)}
           >
-            選択した{selection.length}件を結合
+            会話を結合（{selection.length}件）
           </ion-item>
           <Hint>2件以上を選びます。結合済みの会話は全件を選んでください。</Hint>
         </>

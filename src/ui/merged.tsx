@@ -6,7 +6,45 @@ import { evValue, Hint, Page } from './common'
 import { useEnv } from './env'
 import { currentExport, publishExport, useExportRecovery } from './export-job'
 import { EXPORT_NOTICE, fmtClock, fmtEstimate, gapText, SAVE_INCOMPLETE_NOTICE, SPEAKER_LABEL } from './format'
+import { inTransition } from './nav'
 import { automaticTitle } from './postprocess'
+import { useRetentionHold } from './retention'
+
+export function mergeScreen(event: Event, env: ReturnType<typeof useEnv>) {
+  const page = (event.currentTarget as HTMLElement).closest<HTMLElement>('.ion-page')
+  const generation = env.taskScreen.generation
+  let left = false
+  const leave = () => {
+    left = true
+  }
+  const off = env.nav.subscribe(() => {
+    if (env.nav.current() !== env.stackTab) leave()
+  })
+  page?.addEventListener('ionViewWillLeave', leave)
+  window.addEventListener('pagehide', leave)
+  return {
+    page,
+    valid: () =>
+      !left &&
+      !!page?.isConnected &&
+      env.store.active() &&
+      !document.hidden &&
+      !env.taskScreen.hidden &&
+      generation === env.taskScreen.generation &&
+      env.nav.current() === env.stackTab &&
+      !inTransition(page) &&
+      !page.closest('[hidden],.ion-page-hidden,.ion-page-invisible,.tab-hidden'),
+    close: () => {
+      off()
+      page?.removeEventListener('ionViewWillLeave', leave)
+      window.removeEventListener('pagehide', leave)
+    },
+  }
+}
+function SourceHold({ id }: { id: string }) {
+  useRetentionHold(id)
+  return null
+}
 
 export const searchKey = (text: string) => text.normalize('NFKC').trim().toLowerCase()
 export function mergeGroups(rows: readonly SessionRow[]) {
@@ -29,7 +67,7 @@ async function snapshot(db: AppDB, id: string) {
     const headers = rows.map((s, i) => {
       const duration = s.imported ? '取り込み時刻・長さ不明' : fmtClock(s.endedAt! - s.startedAt)
       return [
-        i + 1 + '　' + (s.title ?? automaticTitle(s) ?? '無題') + '　' + s.modeName,
+        i + 1 + '　' + s.modeName,
         clock.format(s.startedAt) + '　' + duration + '　AI費用 ' + fmtEstimate(s),
         ...(s.saveIncomplete ? [SAVE_INCOMPLETE_NOTICE] : []),
       ].join('\n')
@@ -42,7 +80,8 @@ async function snapshot(db: AppDB, id: string) {
           ...speech.map((r) => ({
             at: r.at,
             text:
-              (participantLabel(s.participants, r.participantId) ?? SPEAKER_LABEL[r.speaker]) +
+              (participantLabel(s.participants, r.participantId) ??
+                (r.speaker === 'unknown' ? '話者不明（同一人物とは限りません）' : SPEAKER_LABEL[r.speaker])) +
               '　' +
               (r.editedText ?? r.text),
           })),
@@ -109,10 +148,11 @@ export function MergedPage({ id, open }: { id: string; open: (id: string) => voi
   const needle = searchKey(query)
   const view = data && data !== 'error' ? data : null
   const lines = view?.lines.filter((line) => !needle || searchKey(line).includes(needle)) ?? []
-  async function split() {
+  async function split(event: Event) {
     if (!view || busy || currentExport()) return
+    const screen = mergeScreen(event, env)
     const v = version.current
-    const valid = () => active() && version.current === v
+    const valid = () => screen.valid() && active() && version.current === v
     setBusy(true)
     try {
       if (
@@ -128,20 +168,22 @@ export function MergedPage({ id, open }: { id: string; open: (id: string) => voi
       const result = await changeMerge(store.db, view.rows, 'split', valid)
       await store.refreshSessions()
       if (valid()) {
-        if (result === 'saved') nav.pop()
+        if (result === 'saved') nav.pop(screen.page)
         else overlays.toast('会話が変更されました。内容を確認してください。', 'danger')
       }
     } catch {
       if (valid()) overlays.toast('解除できませんでした。もう一度お試しください。', 'danger')
     } finally {
+      screen.close()
       setBusy(false)
     }
   }
-  async function deliver(choice: 'copy' | 'share') {
+  async function deliver(event: Event, choice: 'copy' | 'share') {
     if (!view || busy || currentExport()) return
     const token = Symbol()
+    const screen = mergeScreen(event, env)
     const v = version.current
-    const valid = () => active() && version.current === v && currentExport()?.token === token
+    const valid = () => screen.valid() && active() && version.current === v && currentExport()?.token === token
     publishExport({ token, phase: 'prepare' })
     try {
       await reconcile(store.db)
@@ -160,9 +202,17 @@ export function MergedPage({ id, open }: { id: string; open: (id: string) => voi
         if (valid()) overlays.toast('コピーしました', 'success')
       }
     } catch (e) {
-      if (valid() && !(choice === 'share' && e instanceof Error && e.name === 'AbortError'))
-        overlays.toast('書き出せませんでした。もう一度お試しください。', 'danger')
+      if (valid() && !(currentExport()?.phase === 'share' && e instanceof Error && e.name === 'AbortError'))
+        overlays.toast(
+          currentExport()?.phase === 'prepare'
+            ? '書き出しを準備できませんでした。'
+            : choice === 'share'
+              ? '共有できませんでした'
+              : 'コピーできませんでした',
+          'danger',
+        )
     } finally {
+      screen.close()
       if (currentExport()?.token === token) publishExport(null)
     }
   }
@@ -184,27 +234,37 @@ export function MergedPage({ id, open }: { id: string; open: (id: string) => voi
             {view.rows.map((s, i) => (
               <ion-item key={s.id} button={true} detail={true} disabled={busy || exporting} onClick={() => open(s.id)}>
                 <ion-label class="ion-text-wrap" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                  <SourceHold id={s.id} />
+                  {s.title ?? automaticTitle(s) ?? '無題'}
+                  <br />
                   {view.headers[i]}
                 </ion-label>
               </ion-item>
             ))}
           </ion-list>
-          <Hint>検索条件にかかわらず、すべての会話の見出しと文字起こしを書き出します。ヒントと場所は含みません。</Hint>
+          <Hint>
+            検索条件にかかわらず、全件の日時・モード・費用・割り当てた参加者名と文字起こしを書き出します。会話名・ヒント・場所は含みません。
+          </Hint>
           <ion-list inset={true}>
             <ion-item
               button={true}
               data-testid="merge-copy"
               disabled={busy || exporting}
-              onClick={() => void deliver('copy')}
+              onClick={(e: Event) => void deliver(e, 'copy')}
             >
               全文をコピー
             </ion-item>
             {typeof navigator.share === 'function' && (
-              <ion-item button={true} disabled={busy || exporting} onClick={() => void deliver('share')}>
+              <ion-item button={true} disabled={busy || exporting} onClick={(e: Event) => void deliver(e, 'share')}>
                 全文を共有…
               </ion-item>
             )}
-            <ion-item button={true} data-testid="merge-split" disabled={busy || exporting} onClick={() => void split()}>
+            <ion-item
+              button={true}
+              data-testid="merge-split"
+              disabled={busy || exporting}
+              onClick={(e: Event) => void split(e)}
+            >
               結合を解除
             </ion-item>
           </ion-list>
