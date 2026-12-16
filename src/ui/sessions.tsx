@@ -14,6 +14,7 @@ import type { TaskRow } from '../tasks'
 import { evChecked, evValue, Page, StorageWarning, useLocalZone, WarnCard } from './common'
 import { useController, useData, useEnv } from './env'
 import { currentExport, exportJob, publishExport, useExportRecovery } from './export-job'
+import { FilesPage } from './files'
 import { useFolders } from './folders'
 import { DraftPanel } from './followup'
 import {
@@ -95,6 +96,9 @@ export function SessionsPage() {
         </ion-item>
         <ion-item button={true} detail={true} data-testid="notes-open" onClick={() => env.nav.push(<NotesPage />)}>
           <ion-label>プロフィール・ノート</ion-label>
+        </ion-item>
+        <ion-item button={true} detail={true} data-testid="files-open" onClick={() => env.nav.push(<FilesPage />)}>
+          <ion-label>資料</ion-label>
         </ion-item>
       </ion-list>
       {sessions && folders.controls}

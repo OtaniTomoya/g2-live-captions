@@ -621,7 +621,7 @@ export function DataPage() {
     try {
       const ok = await env.overlays.confirm({
         header: 'すべてのデータを削除しますか',
-        message: `会話、議事録、${savedItems}、プロフィール、ノート、翻訳、モード、設定、保存したキー、利用回数、動作チェックの結果とログが消えます。プライベートモードもオフになります。元に戻せません。`,
+        message: `会話、議事録、${savedItems}、プロフィール、ノート、資料、翻訳、モード、設定、保存したキー、利用回数、動作チェックの結果とログが消えます。プライベートモードもオフになります。元に戻せません。`,
         confirm: 'すべて削除',
         destructive: true,
       })

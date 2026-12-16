@@ -1,0 +1,281 @@
+import { useMemo, useRef, useState } from 'preact/hooks'
+import { participantName } from '../db'
+import { changeFile, fileBody, importText, type LocalFile, library, textProblem } from '../files'
+import { memoryKey } from '../people'
+import { evValue, Hint, Page, WarnCard } from './common'
+import { useEnv } from './env'
+import { fmtDateTime } from './format'
+import { useRecords } from './people'
+import { useWrite } from './tasks'
+
+export function FilesPage() {
+  const { store } = useEnv()
+  const { value, signal, notice } = useRecords(() => library(store.db), undefined, true)
+  const last = useRef('')
+  if (value) last.current = value.generation
+  return (
+    <Page title="資料" back={true}>
+      {notice}
+      <Library key={last.current} generation={last.current} items={value?.items} signal={signal} />
+    </Page>
+  )
+}
+function Library({
+  generation,
+  items,
+  signal,
+}: {
+  generation: string
+  items: LocalFile[] | undefined
+  signal: AbortSignal | undefined
+}) {
+  const { store, nav } = useEnv()
+  const { busy, run } = useWrite('資料を保存できません。端末の空き容量を確認してください。')
+  const [query, search] = useState('')
+  const [limit, more] = useState(30)
+  const [draft, set] = useState<{ title: string; body: string; pasted: boolean }>()
+  const [reading, read] = useState(false)
+  const [error, report] = useState('')
+  const picker = useRef<HTMLInputElement>(null)
+  const pending = useRef<AbortSignal | undefined>(undefined)
+  const problem = useMemo(() => (draft ? textProblem(draft.body) : ''), [draft?.body])
+  async function pick(file: File) {
+    if (!signal || signal.aborted || pending.current || busy || draft) return
+    pending.current = signal
+    read(true)
+    report('')
+    try {
+      const incoming = await importText(file, AbortSignal.any([signal, AbortSignal.timeout(15000)]))
+      if (signal.aborted || !store.active()) return
+      const message = textProblem(incoming.body)
+      if (message) report(message)
+      else set({ ...incoming, pasted: false })
+    } catch {
+      if (!signal.aborted)
+        report('読み込めません。UTF-8のテキスト、Markdown、CSVで1 MiB以下のファイルを選んでください。')
+    } finally {
+      pending.current = undefined
+      read(false)
+      if (signal.aborted) report('読み込みを中止しました。資料を選び直してください。')
+    }
+  }
+  if (!items || !signal) return null
+  if (draft) {
+    const valid = participantName.safeParse(draft.title).success
+    return (
+      <ion-list inset={true}>
+        <ion-item>
+          <ion-input
+            label="資料名（80文字以内）"
+            labelPlacement="stacked"
+            data-testid="file-name"
+            value={draft.title}
+            disabled={busy}
+            onionInput={(e: Event) => set({ ...draft, title: evValue(e) })}
+          />
+        </ion-item>
+        {!valid && <Hint>空白だけの名前や制御文字は使えません。資料名を入力してください。</Hint>}
+        {draft.pasted ? (
+          <ion-item>
+            <ion-textarea
+              label="本文（1 MiB以内）"
+              labelPlacement="stacked"
+              rows={8}
+              data-testid="file-body"
+              disabled={busy}
+              value={draft.body}
+              onionInput={(e: Event) => set({ ...draft, body: evValue(e) })}
+            />
+          </ion-item>
+        ) : (
+          <Preview body={draft.body} />
+        )}
+        {problem && <Hint>{problem}</Hint>}
+        <ion-item>
+          <ion-button fill="clear" disabled={busy} data-testid="file-cancel" onClick={() => set(undefined)}>
+            キャンセル
+          </ion-button>
+          <ion-button
+            slot="end"
+            disabled={busy || !valid || !!problem}
+            data-testid="file-save"
+            onClick={(e: Event) =>
+              void run(
+                e,
+                (active) => changeFile(store.db, generation, draft, () => !signal.aborted && active()),
+                () => {
+                  set(undefined)
+                  search('')
+                  more(30)
+                },
+              )
+            }
+          >
+            保存
+          </ion-button>
+        </ion-item>
+      </ion-list>
+    )
+  }
+  const key = memoryKey(query)
+  const found = items.filter((f) => memoryKey(f.title).includes(key))
+  return (
+    <>
+      <Hint>
+        UTF-8のテキスト（.txt）、Markdown（.md、.markdown）、CSVを1件1
+        MiBまで取り込めます。本文は文字のまま端末に保存します。AIには送りません。プライベートモードや会話の保存期間とは別に残り、全データ削除で消えます。
+      </Hint>
+      <input
+        type="file"
+        hidden={true}
+        ref={picker}
+        data-testid="file-input"
+        accept=".txt,.md,.markdown,.csv"
+        onChange={(e) => {
+          const file = e.currentTarget.files?.[0]
+          e.currentTarget.value = ''
+          if (file) void pick(file)
+        }}
+      />
+      <ion-list inset={true}>
+        <ion-item button={true} disabled={reading} onClick={() => picker.current?.click()}>
+          ファイルを選択
+        </ion-item>
+        <ion-item
+          button={true}
+          disabled={reading}
+          data-testid="file-paste"
+          onClick={() => {
+            if (!pending.current) {
+              report('')
+              set({ title: '', body: '', pasted: true })
+            }
+          }}
+        >
+          テキストを貼り付けて追加
+        </ion-item>
+      </ion-list>
+      {reading && <Hint>資料を読み込み中…</Hint>}
+      {error && <WarnCard>{error}</WarnCard>}
+      <ion-list inset={true}>
+        <ion-item>
+          <ion-input
+            label={`資料名で絞り込む（全${items.length}件）`}
+            labelPlacement="stacked"
+            data-testid="file-query"
+            clearInput={true}
+            value={query}
+            onionInput={(e: Event) => {
+              search(evValue(e))
+              more(30)
+            }}
+          />
+        </ion-item>
+        {found.slice(0, limit).map((f) => (
+          <ion-item
+            button={true}
+            detail={true}
+            key={f.id}
+            data-testid="file-row"
+            disabled={reading}
+            onClick={() => {
+              if (!pending.current) nav.push(<FilePage id={f.id} generation={generation} />)
+            }}
+          >
+            <ion-label class="ion-text-wrap session-title">
+              {f.title}
+              <p>
+                {fmtDateTime(f.createdAt)}　{f.bytes.toLocaleString('ja-JP')} バイト
+              </p>
+            </ion-label>
+          </ion-item>
+        ))}
+        {!found.length && <ion-item>{key ? '該当する資料がありません。' : '保存した資料はありません。'}</ion-item>}
+      </ion-list>
+      {found.length > limit && (
+        <ion-button fill="clear" onClick={() => more(limit + 30)}>
+          さらに表示
+        </ion-button>
+      )}
+    </>
+  )
+}
+function FilePage({ id, generation }: { id: string; generation: string }) {
+  const { store, nav, overlays } = useEnv()
+  const { value, notice, signal } = useRecords(() => fileBody(store.db, id), undefined, true)
+  const { busy, run } = useWrite('資料を削除できませんでした。')
+  return (
+    <Page title="資料の詳細" back={true}>
+      {notice}
+      {value === null && <Hint>この資料は削除されました。</Hint>}
+      {value && signal && (
+        <ion-list inset={true}>
+          <ion-item>
+            <ion-label class="ion-text-wrap session-title">{value.file.title}</ion-label>
+          </ion-item>
+          <Preview body={value.body} />
+          <ion-item
+            button={true}
+            disabled={busy}
+            data-testid="file-delete"
+            onClick={(e: Event) => {
+              const page = (e.currentTarget as HTMLElement).closest<HTMLElement>('.ion-page')
+              void run(
+                e,
+                async (active) => {
+                  if (
+                    !(await overlays.confirm({
+                      header: 'この資料を削除しますか',
+                      message: '端末に保存した資料を削除します。元のファイルは残ります。',
+                      destructive: true,
+                      confirm: '削除',
+                      signal,
+                    }))
+                  )
+                    return null
+                  return changeFile(store.db, generation, { id }, () => !signal.aborted && active())
+                },
+                () => {
+                  if (page) nav.pop(page)
+                },
+              )
+            }}
+          >
+            <ion-label color="danger">資料を削除</ion-label>
+          </ion-item>
+        </ion-list>
+      )}
+    </Page>
+  )
+}
+function Preview({ body }: { body: string }) {
+  const [page, move] = useState(0)
+  const pages = useMemo(() => body.match(/[\s\S]{1,2000}/gu) ?? [], [body])
+  return (
+    <>
+      {pages.length > 1 && (
+        <ion-item>
+          <ion-button slot="start" disabled={!page} onClick={() => move(page - 1)}>
+            前へ
+          </ion-button>
+          {page + 1} / {pages.length}
+          <ion-button
+            slot="end"
+            data-testid="file-next"
+            disabled={page >= pages.length - 1}
+            onClick={() => move(page + 1)}
+          >
+            次へ
+          </ion-button>
+        </ion-item>
+      )}
+      <ion-item>
+        <ion-label class="ion-text-wrap session-title">
+          <div class="cue-text" data-testid="file-text">
+            {pages[page]}
+          </div>
+        </ion-label>
+      </ion-item>
+    </>
+  )
+}
