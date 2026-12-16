@@ -26,14 +26,15 @@ export function rankReferences({ query, spaced, files }: ReferenceInput) {
   const score = matcher(query)
   const words = spaced && spaced !== query ? matcher(spaced) : undefined
   const codes = splitCodes(spaced ?? '')
-  const hits: { index: number; start: number; score: number; text: string }[] = []
+  const hits: { index: number; start: number; score: number; relevance: number; text: string }[] = []
   for (const [index, file] of files.entries()) {
     const chars = Array.from(file.body)
     for (let start = 0; start < chars.length; start += 360) {
       const text = chars.slice(start, start + 480).join('')
       const left = chars[start - 1]
       const right = chars[start + 480]
-      let value = Math.max(score(text, false, left, right), words?.(text, false, left, right) ?? 0)
+      const relevance = Math.max(score(text, false, left, right), words?.(text, false, left, right) ?? 0)
+      let value = relevance
       if (codes.size && value < 1) {
         const source = text.normalize('NFKC').toLowerCase()
         for (const match of source.matchAll(/[a-z0-9]+/gu)) {
@@ -44,12 +45,12 @@ export function rankReferences({ query, spaced, files }: ReferenceInput) {
           value = Math.max(value, 0.96 + match[0].length / 2000)
         }
       }
-      if (value > 0) hits.push({ index, start, score: value, text })
+      if (value > 0) hits.push({ index, start, score: value, relevance, text })
       if (start + 480 >= chars.length) break
     }
   }
   const best: typeof hits = []
-  for (const hit of hits.sort((a, b) => b.score - a.score)) {
+  for (const hit of hits.sort((a, b) => b.score - a.score || b.relevance - a.relevance)) {
     if (best.some((h) => h.index === hit.index && Math.abs(h.start - hit.start) < 480)) continue
     best.push(hit)
     if (best.length === 3) break

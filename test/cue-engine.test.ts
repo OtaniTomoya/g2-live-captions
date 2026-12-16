@@ -1974,6 +1974,15 @@ describe('mode reference excerpts', () => {
       expect(hits[0]?.text).toContain('AX21 正解')
     },
   )
+  it('ranks the requested reference detail within one product code', () => {
+    const body = (' AX21 価格 ' + 'あ'.repeat(900)).repeat(3) + ' AX21 納期 翌月'
+    const hits = rankReferences({
+      query: 'AX21の納期はいつ？',
+      spaced: 'AX21の納期はいつ？',
+      files: [{ title: '品番', body }],
+    })
+    expect(hits[0]?.text).toContain('納期 翌月')
+  })
   it('prioritizes the latest reference question and joins split product codes', async () => {
     const { posted } = await enableFiles()
     startEngine({ mode: refMode, cueState: 'off' })
