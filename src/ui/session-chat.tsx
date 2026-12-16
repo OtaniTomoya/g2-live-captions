@@ -309,7 +309,7 @@ function Panel({ session, segments }: Props) {
         <>
           <Hint>
             {changes.length}発言・{changes.reduce((n, c) => n + c.count, 0)}
-            か所。適用すると保存済みの要約とこの画面の質問・下書きは消えます。既存の議事録ややることは書き換えません。
+            か所。適用すると保存済みの要約とこの画面の質問・下書きは消えます。会話名のAI案・用語候補も消えます。既存の議事録ややることは書き換えません。
           </Hint>
           {mode === 'swap' &&
             [before, after].map((id) => (

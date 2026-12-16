@@ -15,7 +15,7 @@ export function postStatus(s: SessionRow) {
   if (!p) return s.postCalls ? '編集前の自動整理　AI利用 ' + s.postCalls + '回' : ''
   const label =
     p.phase === 'queued'
-      ? '自動整理の準備中'
+      ? (p.message ?? '自動整理の準備中（終了した場合は次回起動時に再開）')
       : p.phase === 'sending'
         ? 'AIで整理中'
         : p.phase === 'done'
@@ -82,11 +82,11 @@ export function PreparedReview({ session, rows, terms, locked, dirty, current, e
   }
   return (
     <>
-      {session.post && (
+      {(session.post || !!session.transcriptRevision) && (
         <ion-list inset={true}>
           <ion-list-header>整理案（保存前）</ion-list-header>
           <Hint>
-            元の発言はそのままです。採用する案を下書きに反映し、内容を確認して保存してください。用語の候補はAIによる推測です。
+            元の発言はそのままです。採用する案を下書きに反映し、内容を確認して保存してください。用語はAIの推測です。人名や日付を誤って変えないよう、引用元を確認してください。
           </Hint>
           {!items.length && <ion-item>整理の候補はありません。</ion-item>}
           {items.slice(page, page + size).map(({ turn, row, before, after, proof }, i) => (

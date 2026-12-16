@@ -84,10 +84,11 @@ export async function publishRecap(db: AppDB, snapshot: Snapshot, recap: Recap, 
         recap.points.find((p) => p.kind === 'overview') ??
         recap.points.find((p) => p.kind === 'key') ??
         recap.points.find((p) => p.kind !== 'uncertain')
-      const title = first?.text.split(/[。！？\n]/u)[0]?.trim()
+      const chars = Array.from(first?.text.split(/[。！？\n]/u)[0]?.trim() ?? '')
+      const title = chars.length > 60 ? chars.slice(0, 59).join('') + '…' : chars.join('')
       await db.sessions.update(snapshot.sessionId, {
         'post.phase': 'done',
-        ...(title && validSessionTitle(title) && { 'post.title': Array.from(title).slice(0, 60).join('') }),
+        ...(title && validSessionTitle(title) && { 'post.title': title }),
       })
     }
     if (!active()) throw new Error('expired')

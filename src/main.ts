@@ -301,14 +301,20 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
     db.close()
     return
   }
-  window.addEventListener('pagehide', () => main.suspendProcessing())
-  window.addEventListener('pageshow', () => main.resumeProcessing())
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState !== 'visible') return main.suspendProcessing()
-    main.resumeProcessing()
-    void main.recover()
-    void translate.recover()
-  })
+  const options = { signal: main.pageLifetime.signal }
+  window.addEventListener('pagehide', () => main.suspendProcessing(), options)
+  window.addEventListener('online', () => main.retryProcessing(), options)
+  window.addEventListener('pageshow', () => main.resumeProcessing(), options)
+  document.addEventListener(
+    'visibilitychange',
+    () => {
+      if (document.visibilityState !== 'visible') return
+      main.resumeProcessing()
+      void main.recover()
+      void translate.recover()
+    },
+    options,
+  )
 }
 
 export async function boot(root: HTMLElement) {

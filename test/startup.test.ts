@@ -898,3 +898,26 @@ it.each(['external', 'delayed'])(
     }
   },
 )
+
+it('keeps automatic work alive when hidden, suspending only on pagehide', async () => {
+  fixture()
+  await boot(root)
+  const c = data().controller as LifecycleController
+  const stop = vi.spyOn(c, 'suspendProcessing')
+  const retry = vi.spyOn(c, 'retryProcessing')
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  try {
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(stop).not.toHaveBeenCalled()
+    window.dispatchEvent(new Event('online'))
+    expect(retry).toHaveBeenCalled()
+    window.dispatchEvent(new Event('pagehide'))
+    expect(stop).toHaveBeenCalledOnce()
+    await c.dispose()
+    retry.mockClear()
+    window.dispatchEvent(new Event('online'))
+    expect(retry).not.toHaveBeenCalled()
+  } finally {
+    visibility.mockRestore()
+  }
+})

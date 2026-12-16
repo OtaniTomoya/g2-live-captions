@@ -8,8 +8,8 @@ export interface Destination {
 }
 type Options = RecapDependencies & { destination: Destination; refresh: () => void; online?: () => boolean }
 const interrupted = '自動整理が中断されました。要約を作成すると、改めて利用回数を使います。'
-const disabled = '会話終了時の設定または利用上限により、端末内でのみ整理しました。'
-const changed = '設定が変わったため自動整理を止めました。必要なら要約を作成してください。'
+const disabled = '端末内で整理しました。要約の自動作成は行っていません。'
+const changed = '自動整理の設定を確認できませんでした。アプリを開き直して議事録の設定を確認してください。'
 const pending = (post?: PostJob) => post?.phase === 'queued' || post?.phase === 'sending'
 
 async function change(db: AppDB, id: string, job: string | undefined, update: (old: PostJob) => PostJob | undefined) {
@@ -99,9 +99,13 @@ async function processOwned(opts: Options, id: string, signal: AbortSignal) {
   for (let attempt = job.attempts; attempt < 3; attempt++) {
     if (signal.aborted) return
     if (!valid()) return stop(changed)
-    if (!(await update((p) => ({ ...p, attempts: attempt + 1 })))) return
+    if (opts.online?.() === false) {
+      await update((p) => ({ ...p, message: '接続の回復を待っています。' }))
+      refresh()
+      return
+    }
+    if (!(await update(({ message: _, ...p }) => ({ ...p, attempts: attempt + 1 })))) return
     try {
-      if (opts.online?.() === false) throw new Error('offline')
       if (!(await verify())) return stop(changed)
       const prefs = (await db.recapSettings.get('preferences')) ?? initialRecapSettings
       const mode = await db.modes.get(session.modeId)

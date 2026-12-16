@@ -636,7 +636,7 @@ function DocumentExport({
                   return
                 }
                 // Probe the controller's exclusive idle check, including final writes and background minutes.
-                const release = env.controller.holdStarts?.()
+                const release = env.controller.holdStarts?.('handoff')
                 if (!release) {
                   e.preventDefault()
                   env.overlays.toast(
@@ -814,7 +814,8 @@ export function SessionDetailPage({ id }: { id: string }) {
               {postStatus(s)}
               {s.post && (
                 <p>
-                  整理案は「参加者と文字起こしを編集」で確認できます。手動で要約を作成すると進行中の自動整理は停止し、新たに利用回数を使います。
+                  整理案は「参加者と文字起こしを編集」で確認できます。手動で要約を作成すると新たに利用回数を使います。
+                  {(s.post.phase === 'queued' || s.post.phase === 'sending') && '進行中の自動整理は停止します。'}
                 </p>
               )}
             </ion-label>

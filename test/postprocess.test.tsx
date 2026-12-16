@@ -30,6 +30,7 @@ async function setup(enabled = true) {
   const refresh = vi.fn()
   const abort = new AbortController()
   const online = vi.fn(() => true)
+  const now = vi.fn(() => 400)
   const run = () =>
     processSession(
       {
@@ -40,13 +41,14 @@ async function setup(enabled = true) {
         online,
         getSettings: () => store.get().settings,
         savingAI: undefined,
-        now: () => 400,
+        now,
       },
       's',
       abort.signal,
     )
   return {
     run,
+    now,
     store,
     db,
     transport,
@@ -118,13 +120,16 @@ it('rejects a destination change after charging but before dispatch', async () =
   expect(await count()).toBe(1)
   expect(transport.calls).toHaveLength(0)
 })
-it('stops after three offline attempts across recovery', async () => {
+it('waits offline without using an attempt and finishes after reconnection', async () => {
   const { run, db, post, count, online } = await setup()
   await db.sessions.update('s', { 'post.attempts': 2 })
   online.mockReturnValue(false)
   await run()
-  expect(await post()).toMatchObject({ phase: 'stopped', attempts: 3 })
+  expect(await post()).toMatchObject({ phase: 'queued', attempts: 2, message: expect.stringContaining('接続') })
   expect(await count()).toBe(0)
+  online.mockReturnValue(true)
+  await run()
+  expect(await post()).toMatchObject({ phase: 'done', attempts: 3, spent: 2 })
 })
 
 it('keeps evidence for terminology in the same extraction without applying changes', async () => {
@@ -285,4 +290,72 @@ it('rejects a different daily allowance in persisted settings', async () => {
   const id = store.summaryDestination()!
   await other.update((s) => ({ ...s, caps: { ...s.caps, dailyCalls: 1 } }))
   expect(await store.verifyDestination(id)).toBe(false)
+})
+it('uses an ellipsis even when the leading supported sentence exceeds the owner title limit', async () => {
+  const { transport, run, post } = await setup()
+  transport.replies[0] = result.replace('提出は木曜。', '語'.repeat(81))
+  await run()
+  expect((await post())?.title).toBe('語'.repeat(59) + '…')
+})
+it.each(['partial', 'refused'] as const)('does not retry a %s response', async (reason) => {
+  const { run, transport, count, post } = await setup()
+  const { LlmError } = await import('../src/llm/client')
+  transport.replies[0] = reason === 'partial' ? result.slice(0, -1) : new LlmError('badRequest')
+  await run()
+  await run()
+  expect(await post()).toMatchObject({ phase: 'stopped', spent: 1 })
+  expect(await count()).toBe(1)
+  expect(transport.calls).toHaveLength(1)
+})
+
+it('charges verification to the new day even across a local date boundary', async () => {
+  const { db, run, now, transport, post } = await setup()
+  vi.spyOn(transport, 'complete')
+    .mockImplementationOnce(async () => {
+      now.mockReturnValue(86400400)
+      return result
+    })
+    .mockResolvedValueOnce(support)
+  await run()
+  expect((await usageOn(db, 400)).llmCalls).toBe(1)
+  expect((await usageOn(db, 86400400)).llmCalls).toBe(1)
+  expect((await post())?.phase).toBe('done')
+})
+it('does not overspend after another request takes the remaining slot', async () => {
+  const { db, run, store, transport, post, count } = await setup()
+  await store.update((s) => ({ ...s, caps: { ...s.caps, dailyCalls: 2 } }))
+  const { takeDailyCall } = await import('../src/db')
+  vi.spyOn(transport, 'complete').mockImplementationOnce(async () => {
+    await takeDailyCall(
+      db,
+      () => 400,
+      () => 2,
+      new AbortController().signal,
+    )
+    return result
+  })
+  await run()
+  expect(await count()).toBe(2)
+  expect(await post()).toMatchObject({ phase: 'stopped', spent: 1 })
+  expect(transport.complete).toHaveBeenCalledTimes(1)
+})
+it('never revives an expired source during dispatch', async () => {
+  const { db, run, transport } = await setup()
+  const { reconcile, grace } = await import('../src/retention')
+  const at = 50 * 86400000
+  await db.retention.put({
+    id: 'local',
+    days: 30,
+    revision: crypto.randomUUID(),
+    checked: at,
+    pending: [{ id: 's', end: 300, since: at - grace }],
+  })
+  vi.spyOn(transport, 'complete').mockImplementationOnce(async () => {
+    await reconcile(db, undefined, () => at)
+    return result
+  })
+  await run()
+  expect(await db.sessions.count()).toBe(0)
+  expect(await db.recaps.count()).toBe(0)
+  expect(transport.complete).toHaveBeenCalledTimes(1)
 })

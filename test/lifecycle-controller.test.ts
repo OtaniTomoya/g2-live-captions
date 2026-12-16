@@ -4934,3 +4934,44 @@ it('resumes after foregrounding during end minutes', async () => {
   await settle(300)
   expect((await env.db.sessions.get(id))?.post?.spent).toBe(1)
 })
+
+it.each(['privacy', 'handoff', undefined] as const)(
+  'allows %s while a detached extraction is running',
+  async (reason) => {
+    const env = setup({
+      deps: { postprocess: { summaryDestination: () => 'target', verifyDestination: async () => true } },
+    })
+    await startPhone(env)
+    const id = env.live()!.id
+    await say(env, '今日は木曜日')
+    let request: AbortSignal | undefined
+    let release!: (value: string) => void
+    vi.spyOn(env.transport, 'complete').mockImplementationOnce(
+      (_, signal) =>
+        new Promise<string>((r) => {
+          request = signal
+          release = r
+        }),
+    )
+    await finish(env.c.end())
+    await settle(300)
+    expect(request?.aborted).toBe(false)
+    const done = env.c.holdStarts(reason)
+    const aborted = request?.aborted
+    release('{}')
+    done?.()
+    await settle(200)
+    expect(done).toBeTypeOf('function')
+    expect(aborted).toBe(reason !== 'handoff')
+    expect((await env.db.sessions.get(id))?.post?.spent).toBe(1)
+  },
+)
+it('records no post-processing job for a private conversation', async () => {
+  const destination = { summaryDestination: vi.fn(() => 'target'), verifyDestination: vi.fn(async () => true) }
+  const env = setup({ settings: configured({ privateMode: true, mic: 'phone' }), deps: { postprocess: destination } })
+  await startPhone(env)
+  await say(env, '木曜に会議')
+  await finish(env.c.end())
+  expect(await env.db.sessions.count()).toBe(0)
+  expect(destination.summaryDestination).not.toHaveBeenCalled()
+})

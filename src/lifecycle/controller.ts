@@ -425,7 +425,7 @@ export class LifecycleController implements AppController {
    * Take the exclusive データ削除 hold synchronously (SPEC §11).
    * Block all starts and provider tests until the idempotent release.
    */
-  holdStarts(reason?: 'privacy'): (() => void) | null {
+  holdStarts(reason?: 'privacy' | 'handoff'): (() => void) | null {
     if (
       this.startHolds ||
       this.backgroundCalls ||
@@ -441,11 +441,13 @@ export class LifecycleController implements AppController {
       return null
     this.holdReason = reason === 'privacy' ? REFUSAL.privacySaving : REFUSAL.deleting
     this.startHolds++
+    if (reason !== 'handoff') this.processing?.job.abort()
     let held = true
     return () => {
       if (!held) return
       held = false
       this.startHolds--
+      this.retryProcessing()
     }
   }
 
@@ -814,6 +816,7 @@ export class LifecycleController implements AppController {
     return this.historyLifetime.signal
   }
 
+  readonly pageLifetime = new AbortController()
   private readonly finishing = new Set<string>()
   private processing: { id: string; job: AbortController } | undefined
   private processingLifetime = new AbortController()
@@ -827,9 +830,14 @@ export class LifecycleController implements AppController {
     const destination = this.d.postprocess
     if (!destination || this.disposed) return
     if (this.processingLifetime.signal.aborted) this.processingLifetime = new AbortController()
+    this.retryProcessing()
+  }
+
+  retryProcessing() {
+    const destination = this.d.postprocess
+    if (!destination || this.disposed || this.processingLifetime.signal.aborted) return
     const { signal } = this.processingLifetime
-    const active = () =>
-      !signal.aborted && !this.disposed && !this.startHolds && globalThis.document?.visibilityState !== 'hidden'
+    const active = () => !signal.aborted && !this.disposed && !this.startHolds
     const refresh = () => this.d.onFinalized?.()
     this.queue = this.queue
       .then(async () => {
@@ -843,21 +851,19 @@ export class LifecycleController implements AppController {
           const job = new AbortController()
           this.processing = { id, job }
           try {
-            await this.trackCall(() =>
-              processSession(
-                {
-                  destination,
-                  db: this.d.db,
-                  now: this.now,
-                  transport: this.transport,
-                  getSettings: this.d.getSettings,
-                  savingAI: this.d.savingAI,
-                  refresh,
-                  online: () => globalThis.navigator?.onLine !== false,
-                },
-                id,
-                AbortSignal.any([signal, job.signal]),
-              ),
+            await processSession(
+              {
+                destination,
+                db: this.d.db,
+                now: this.now,
+                transport: this.transport,
+                getSettings: this.d.getSettings,
+                savingAI: this.d.savingAI,
+                refresh,
+                online: () => globalThis.navigator?.onLine !== false,
+              },
+              id,
+              AbortSignal.any([signal, job.signal]),
             )
           } finally {
             this.processing = undefined
@@ -1038,6 +1044,7 @@ export class LifecycleController implements AppController {
     }
     if (gen !== this.runGen || this.run !== run) return
     run.phase = 'live'
+    if (this.processingLifetime.signal.aborted) this.resumeProcessing()
     run.restored = false
     this.armHeartbeat(run)
   }
@@ -1231,7 +1238,7 @@ export class LifecycleController implements AppController {
       this.d.onFinalized?.()
       const schedule = () => {
         this.finishing.delete(run.id)
-        if (processing && !this.processingLifetime.signal.aborted && reason === 'end') this.resumeProcessing()
+        if (processing) this.retryProcessing()
       }
       if (r === 'savedWithMinutesJob' && minutesJob) {
         this.finishing.add(run.id)
@@ -2419,6 +2426,7 @@ export class LifecycleController implements AppController {
   /** Closes everything (tests, page unload); does not finalize (same as process loss). */
   async dispose(): Promise<void> {
     this.disposed = true
+    this.pageLifetime.abort()
     this.clearDraftNotice()
     this.generatingRecap?.abort()
     this.drafting?.abort()

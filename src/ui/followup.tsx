@@ -130,7 +130,7 @@ function DraftEditor({ draft, live, busy }: { draft: Followup; live: boolean; bu
   }
   function open() {
     if (currentExport() || !mail || busy || live) return
-    const release = env.controller.holdStarts?.()
+    const release = env.controller.holdStarts?.('handoff')
     if (!release) {
       report('会話やAIの処理などが終わってから開いてください。')
       return
