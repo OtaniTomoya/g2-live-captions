@@ -29,6 +29,7 @@
     "marked": "18.4.2",
     "mediabunny": "1.66.8",
     "openai": "7.74.0",
+    "pdfjs-dist": "6.5.438",
     "pdfmake": "0.3.16",
     "preact": "11.3.0",
     "sax": "1.6.2",
