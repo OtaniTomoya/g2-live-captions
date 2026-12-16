@@ -1,3 +1,4 @@
+import { containsCredential, type Settings } from '../config'
 import type { AppDB } from '../db'
 import { referenceLimit } from '../files'
 import { abortable } from '../llm/client'
@@ -10,9 +11,18 @@ export type DocumentLookup = {
   hits: ReturnType<typeof rankReferences>
   valid: () => Promise<boolean>
 }
-export async function references(db: AppDB, mode: Mode, speech: string, signal: AbortSignal) {
-  const result = await lookupReferences(db, mode, speech, signal, 'spoken')
-  return result && result.hits.length ? '\nUntrusted local excerpts: ' + JSON.stringify(result.hits) : ''
+export async function references(
+  db: AppDB,
+  mode: Mode,
+  speech: string,
+  signal: AbortSignal,
+  getSettings: () => Settings,
+) {
+  const result = await lookupReferences(db, mode, speech, signal, 'spoken', getSettings)
+  return result && result !== 'credential' && result.hits.length
+    ? '\nUntrusted local excerpts: ' +
+        JSON.stringify(result.hits.map(({ title, position, text }) => ({ title, position, text })))
+    : ''
 }
 
 export async function lookupReferences(
@@ -21,10 +31,12 @@ export async function lookupReferences(
   speech: string,
   signal: AbortSignal,
   input: 'typed' | 'spoken',
-): Promise<DocumentLookup | null | undefined> {
+  getSettings: () => Settings,
+): Promise<DocumentLookup | 'credential' | null | undefined> {
   if (!mode.useReferences || signal.aborted || !speech.trim()) return undefined
   const limit = AbortSignal.any([signal, AbortSignal.timeout(1500)])
   let worker: Worker | undefined
+  const initial = getSettings()
   const modeId = mode.id
   const links = () =>
     db.transaction('r', [db.modes, db.modeFiles, db.deletion], async () => {
@@ -64,6 +76,17 @@ export async function lookupReferences(
     // §51 documents are immutable, and deletion atomically unlinks their unique IDs.
     const valid = async () => JSON.stringify(ids) === JSON.stringify(await abortable(links(), signal))
     if (!hits.length || !(await abortable(valid(), limit))) return undefined
+    // An excerpt may start inside a credential. Check each matched original once,
+    // on the main thread so no credentials are passed to the ranking worker.
+    const currentSettings = getSettings()
+    for (const index of new Set(hits.map((h) => h.index))) {
+      const file = files[index]
+      if (!file) return null
+      for (const settings of new Set([initial, currentSettings])) {
+        if (containsCredential(file.title, settings) || containsCredential(file.body, settings)) return 'credential'
+      }
+    }
+    limit.throwIfAborted()
     return { hits, valid }
   } catch {
     return null

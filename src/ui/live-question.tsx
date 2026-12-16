@@ -118,7 +118,7 @@ export function LiveQuestion({ live }: { live: LiveSession }) {
                   </>
                 )}
               </div>
-              <p>「{s.quote}」</p>
+              <p style={{ whiteSpace: 'pre-wrap' }}>「{s.quote}」</p>
             </div>
           ))}
         </div>

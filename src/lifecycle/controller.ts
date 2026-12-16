@@ -486,6 +486,7 @@ export class LifecycleController implements AppController {
       this.now,
     )
     this.engine = new CueEngine({
+      getSettings: () => this.d.getSettings(),
       guidance: () => (this.lastSettings === this.d.getSettings() ? this.run?.guidance : undefined),
       web: this.web,
       transport: this.transport,
@@ -2548,9 +2549,10 @@ export class LifecycleController implements AppController {
     try {
       if (!active()) return fail('質問を中止しました。')
       const documents = run.mode.useReferences
-        ? await lookupReferences(this.d.db, run.mode, question, signal, 'typed')
+        ? await lookupReferences(this.d.db, run.mode, question, signal, 'typed', () => this.d.getSettings())
         : undefined
       if (!active()) return fail('質問を中止しました。')
+      if (documents === 'credential') return fail('資料に認証情報の可能性があるため送信しませんでした。')
       if (!first && !documents)
         return fail(
           documents === null

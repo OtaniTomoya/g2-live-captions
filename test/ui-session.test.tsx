@@ -553,7 +553,7 @@ describe('live session view', () => {
         {
           text: '資料は水曜、発言は木曜です。',
           sources: [
-            { title: '日程表', position: 721, quote: '水曜' },
+            { title: '日程表', position: 721, quote: '日程\n納期\t水曜' },
             { speaker: 'unknown', at: 100, quote: '木曜' },
           ],
         },
@@ -566,7 +566,8 @@ describe('live session view', () => {
     await settle()
     const text = $('[data-testid=live-answer]').textContent
     expect(text).toContain('資料「日程表」　抜粋は721文字目から')
-    expect(text).toContain('「水曜」')
+    expect(text).toContain('「日程\n納期\t水曜」')
+    expect($('[data-testid=live-answer] div p').style.whiteSpace).toBe('pre-wrap')
     expect(text).toContain('話者不明')
     expect(text).toContain('「木曜」')
   })

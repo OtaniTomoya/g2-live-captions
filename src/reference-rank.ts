@@ -55,5 +55,5 @@ export function rankReferences({ query, spaced, files }: ReferenceInput) {
     best.push(hit)
     if (best.length === 3) break
   }
-  return best.map((h) => ({ title: files[h.index]?.title, position: h.start + 1, text: h.text }))
+  return best.map((h) => ({ index: h.index, title: files[h.index]?.title, position: h.start + 1, text: h.text }))
 }

@@ -8209,6 +8209,31 @@ describe('§58 live document citations', () => {
       else expect(terminate).toHaveBeenCalledOnce()
     },
   )
+  it.each(['prefix', 'suffix', 'hint', 'answer'])('protects a key crossing an excerpt boundary: %s', async (reason) => {
+    const { env } = await prepare()
+    const secret = 'a'.repeat(28)
+    const settings = env.settings()
+    settings.sttProviders[0]!.endpoint.apiKey = reason === 'suffix' ? secret + 'end' : 'sk-' + secret
+    const body =
+      reason === 'suffix'
+        ? ' AX21 ' + 'あ'.repeat(446) + secret + 'end' + '。'.repeat(200)
+        : 'あ'.repeat(357) + 'sk-' + secret + '。'.repeat(200) + ' AX21'
+    await env.db.fileBodies.put({ id: 'file-alpha', body })
+    if (reason === 'hint' || reason === 'answer') {
+      env.c.setCueState('on')
+      env.transport.replies.push('{"cue":null}', '通常の回答')
+      await say(env, 'AX21の納期は？')
+      if (reason === 'answer') env.c.runQuickAction('qa-answer')
+      await settle(120)
+      expect(env.transport.calls).toHaveLength(reason === 'hint' ? 1 : 2)
+      expect(JSON.stringify(env.transport.calls)).not.toContain('a'.repeat(24))
+    } else {
+      const result = await done(ask(env))
+      expect(result.spent).toBe(0)
+      expect(env.transport.calls).toHaveLength(0)
+      expect(result.message).toContain('認証情報')
+    }
+  })
   it.each([1, 2])('rejects revocation during model call %i', async (n) => {
     const { env, mode } = await prepare()
     let release!: (s: string) => void

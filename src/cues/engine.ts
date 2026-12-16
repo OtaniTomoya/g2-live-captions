@@ -156,6 +156,7 @@ function guidanceBlock(text?: string) {
 }
 
 export interface CueEngineDeps {
+  readonly getSettings: () => Settings
   readonly guidance?: () => string | undefined
   readonly web?: WebSpeech
   readonly transport: LlmTransport
@@ -851,7 +852,13 @@ export class CueEngine {
       const context = this.promptContext()
       const excerpts =
         mode.useReferences && reason.kind !== 'opener' && reason.kind !== 'recap'
-          ? await references(this.deps.db, mode, question?.fragments || this.referenceQuery(), ac.signal)
+          ? await references(
+              this.deps.db,
+              mode,
+              question?.fragments || this.referenceQuery(),
+              ac.signal,
+              this.deps.getSettings,
+            )
           : ''
       if (g !== this.gen || ac.signal.aborted || epoch !== this.cueEpoch) return restore()
       const seq = this.seq
@@ -1396,7 +1403,9 @@ export class CueEngine {
       }
       if (ac.signal.aborted || g !== this.gen) throw new LlmError('aborted')
       const excerpts =
-        answer && mode.useReferences && context ? await references(this.deps.db, mode, query, ac.signal) : ''
+        answer && mode.useReferences && context
+          ? await references(this.deps.db, mode, query, ac.signal, this.deps.getSettings)
+          : ''
       if (ac.signal.aborted || g !== this.gen) throw new LlmError('aborted')
       const prefix = answer ? result.mark + '　' : ''
       const view = { ...base, ...(result.sources ? { sources: result.sources } : {}) }
