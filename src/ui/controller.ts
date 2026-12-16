@@ -13,6 +13,7 @@ import type { Severity } from '../status'
  * of keys/URLs/stacks (the UI still runs it through `redact`).
  */
 
+export type LiveControl = 'pauseRecording' | 'pauseHints' | 'fewer' | 'normal'
 export type LivePhase = 'starting' | 'live' | 'paused' | 'interrupted'
 
 export interface LiveLine {
@@ -68,6 +69,7 @@ export interface LiveSession {
   readonly canRetryStt?: boolean
   readonly lensOff?: boolean
   readonly mic: MicSource
+  readonly fewerHints?: boolean
   readonly guidance?: string
   readonly cueState: CueState
   readonly cuePausedUntil: number | null
@@ -182,6 +184,7 @@ export interface AppController {
   /** Reports known omissions after the last write, including failures during End (§10). */
   end(): Promise<undefined | 'incomplete'>
   /** 'paused' = 10 min. */
+  controlLive?(id: string, command: LiveControl): Promise<boolean>
   setGuidance?(id: string, text: string): boolean
   setCueState(state: UiCueState): void
   runQuickAction(actionId: string): void

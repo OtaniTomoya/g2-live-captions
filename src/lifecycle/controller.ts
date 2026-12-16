@@ -95,6 +95,7 @@ import { LiveTranslation } from '../translate/live'
 import type {
   AppController,
   ControllerState,
+  LiveControl,
   LiveCue,
   LiveLine,
   LiveMinute,
@@ -838,6 +839,7 @@ export class LifecycleController implements AppController {
       lensOff: run.lensOff,
       mic: this.audio.unclosedSource ?? run.mic,
       ai: run.ai,
+      fewerHints: this.engine.fewerHints,
       guidance: run.guidance ?? '',
       cueState: run.cueState,
       cuePausedUntil: run.cuePausedUntil,
@@ -1849,6 +1851,42 @@ export class LifecycleController implements AppController {
   }
 
   // ---- cues ---------------------------------------------------------------------------
+
+  async controlLive(id: string, command: LiveControl): Promise<boolean> {
+    const run = this.run
+    if (
+      !run ||
+      run.id !== id ||
+      run.phase !== 'live' ||
+      this.finalizing ||
+      !run.ai.showSupport ||
+      isCaptionsOnly(run.mode)
+    )
+      return false
+    switch (command) {
+      case 'pauseRecording': {
+        const generation = this.runGen + 1
+        await this.pause()
+        return (
+          this.run === run &&
+          this.runGen === generation &&
+          this.getState().live?.phase === 'paused' &&
+          this.audio.current.kind === 'off'
+        )
+      }
+      case 'pauseHints':
+        if (run.cueState !== 'on' && run.cueState !== 'quiet') return false
+        this.setCueState('paused')
+        return true
+      case 'fewer':
+      case 'normal':
+        this.engine.setFewerHints(command === 'fewer')
+        this.changed()
+        return true
+      default:
+        return false
+    }
+  }
 
   setGuidance(id: string, text: string): boolean {
     const run = this.run

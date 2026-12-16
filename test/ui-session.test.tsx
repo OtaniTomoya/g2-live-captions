@@ -470,6 +470,78 @@ describe('live session view', () => {
     expect(!!top().querySelector('[data-testid="live-tabs"]')).toBe(showMinutes)
   })
 
+  it.each([
+    ['live-question', 'ヒントを１０分止めて。', 'pauseHints'],
+    ['guidance', 'ヒントを減らして', 'fewer'],
+    ['live-question', 'pause the session', 'pauseRecording'],
+    ['guidance', 'ヒントの頻度を元に戻して', 'normal'],
+  ])('§57 confirms %s %s locally even without an AI', async (field, text, command) => {
+    const h = await live()
+    const act = vi.fn(async () => true)
+    h.env.controller.controlLive = act
+    const apply = vi.fn(() => true)
+    h.env.controller.setGuidance = apply
+    await ion($('[data-testid=live-tabs]'), 'ionChange', { value: 'ask' })
+    const box = $('[data-testid=' + field + ']')
+    for (const other of [
+      '「録音を一時停止」',
+      'ヒントを減らしていい？',
+      'ヒントを減らさないで',
+      'do not pause the session',
+    ]) {
+      await input(box, other)
+      expect(top().querySelector('[data-testid=live-control]')).toBeNull()
+    }
+    await input(box, text)
+    expect(act).not.toHaveBeenCalled()
+    expect(
+      top().querySelector(field === 'guidance' ? '[data-testid=apply-guidance]' : '[data-testid=ask-live]'),
+    ).toBeNull()
+    await click($('[data-testid=live-control]'))
+    await settle()
+    expect(act).toHaveBeenCalledWith(h.controller.getState().live!.id, command)
+    expect(apply).not.toHaveBeenCalled()
+  })
+  it('§57 discloses the translation pause and does not overwrite edits or report a stale recording pause', async () => {
+    const h = await live()
+    h.controller.patchLive({ translating: true })
+    await ion($('[data-testid=live-tabs]'), 'ionChange', { value: 'ask' })
+    const box = $('[data-testid=guidance]')
+    await input(box, 'ヒントを10分止めて')
+    expect(top().textContent).toContain('自動翻訳も10分間停止')
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    h.env.controller.controlLive = async () => {
+      h.controller.patchLive({ phase: 'paused' })
+      await gate
+      return true
+    }
+    await input(box, '録音を一時停止')
+    await click($('[data-testid=live-control]'))
+    await settle()
+    await input($('[data-testid=guidance]'), '新しい指示')
+    h.controller.patchLive({ phase: 'live' })
+    release()
+    await settle()
+    await click($('[data-testid=apply-guidance]'))
+    expect(h.controller.getState().live?.guidance).toBe('新しい指示')
+    expect(h.overlays.toasts.map((t) => t.message)).not.toContain('録音を一時停止しました。')
+  })
+  it('§57 shows reduced frequency and restores it independently of quiet display', async () => {
+    const h = await live()
+    h.controller.patchLive({ cueState: 'quiet' })
+    await ion($('[data-testid=live-tabs]'), 'ionChange', { value: 'ask' })
+    await input($('[data-testid=live-question]'), 'fewer')
+    await click($('[data-testid=live-control]'))
+    await settle()
+    expect(top().textContent).toContain('自動ヒントの確認は最短12秒間隔')
+    await click($('[data-testid=undo-fewer]'))
+    await settle()
+    expect(h.controller.getState().live).toMatchObject({ cueState: 'quiet', fewerHints: false })
+    expect(top().querySelector('[data-testid=undo-fewer]')).toBeNull()
+  })
   it('shows verified live answers and quotes only in the question tab', async () => {
     const h = await live()
     const ask = vi.fn(async () => ({

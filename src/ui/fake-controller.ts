@@ -16,6 +16,7 @@ import { REFUSAL, STATUS_TEXT } from '../status'
 import type {
   AppController,
   ControllerState,
+  LiveControl,
   LiveCue,
   LiveLine,
   LiveSession,
@@ -285,6 +286,18 @@ export class FakeController implements AppController {
     if (!live.saveIncomplete && result === 'saved') this.setState({ lastSavedId: live.id })
     if (live.saveIncomplete) return 'incomplete'
     return undefined
+  }
+
+  async controlLive(id: string, command: LiveControl) {
+    const live = this.state.live
+    if (!live || live.id !== id || live.phase !== 'live' || !live.ai.showSupport || isCaptionsOnly(live.mode))
+      return false
+    if (command === 'pauseRecording') await this.pause()
+    else if (command === 'pauseHints') {
+      if (live.cueState === 'off' || live.cueState === 'paused') return false
+      this.setCueState('paused')
+    } else this.patchLive({ fewerHints: command === 'fewer' })
+    return true
   }
 
   setGuidance(id: string, text: string) {
