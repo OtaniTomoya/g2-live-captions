@@ -9,6 +9,7 @@ function renderPart(part: Part): ComponentChildren {
 }
 export function AnswerMarkdown({ text, settings }: { text: string; settings: Settings }) {
   const parts = useMemo(() => answerParts(text, settings), [text, settings])
+  if (!text.trim()) return null
   return (
     <div class="answer-markdown">{parts ? parts.map(renderPart) : 'キーを含む可能性があるため表示できません。'}</div>
   )

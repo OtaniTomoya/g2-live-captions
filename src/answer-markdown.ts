@@ -110,6 +110,7 @@ function plain(parts: Part[]): string {
   return parts
     .map((p) => {
       if (typeof p === 'string') return p
+      if (p.tag === 'hr') return '\n---\n'
       const content = plain(p.children)
       return ['span', 'strong', 'em', 'del', 'code'].includes(p.tag) ? content : `\n${content}\n`
     })
@@ -125,7 +126,5 @@ export function answerParts(source: string, settings: Settings): Part[] | null {
   }
   const text = plain(parts)
   if (containsCredential(text, settings) || containsCredential(text.replace(/\p{Cf}/gu, ''), settings)) return null
-  return text.trim() || parts.some((p) => typeof p !== 'string' && p.tag === 'hr')
-    ? parts
-    : ['（表示できる本文がありません）']
+  return text.trim() ? parts : ['（表示できる本文がありません）']
 }

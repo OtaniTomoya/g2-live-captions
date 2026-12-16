@@ -748,6 +748,7 @@ it('§69 separates visible blocks and hides destinations even for empty labels',
     '[](https://example.invalid/path)',
     '前\n\n---\n\n後',
     '---',
+    '> ---',
   ]
   await db.chats.bulkAdd(
     rows.map((text, i) => ({
@@ -765,5 +766,21 @@ it('§69 separates visible blocks and hides destinations even for empty labels',
   expect(top().textContent).not.toContain('example.invalid')
   expect(top().textContent).toContain('画像の説明なし')
   expect(top().textContent).toContain('リンクの説明なし')
-  expect(top().querySelectorAll('.answer-markdown hr')).toHaveLength(2)
+  expect(top().querySelectorAll('.answer-markdown hr')).toHaveLength(3)
+  expect(top().querySelector('.answer-markdown blockquote hr')).toBeTruthy()
+})
+
+it('§69 omits the explanation when the entire reply is code', async () => {
+  const { env, db } = await enter('ask')
+  const turn = { question: 'コードだけ', answer: { text: '', code: 'let n = 1' } }
+  env.controller.askPhone = vi.fn().mockResolvedValue({ turn })
+  await db.chats.add({ ...turn, at: Date.now(), id: 'code' })
+  await click($('[data-testid=chat-open]'))
+  await input($('[data-testid=chat-input]'), turn.question)
+  await click($('[data-testid=chat-send]'))
+  for (const history of [false, true]) {
+    if (history) await click($('[data-testid=chat-history]'))
+    await vi.waitFor(() => expect(top().querySelector('.answer-code code')?.textContent).toBe('let n = 1'))
+    expect(top().querySelector('.answer-markdown')).toBeNull()
+  }
 })
