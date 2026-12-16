@@ -2801,6 +2801,7 @@ export class LifecycleController implements AppController {
         this.leaveVoice()
         this.closeAsk()
         this.hubBackground = true
+        this.reminder('', '')
         this.dictation?.cancel()
         if (this.hub.active) {
           this.hub.leave()

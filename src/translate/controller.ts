@@ -119,6 +119,7 @@ function sttKey(r: SttRecord | undefined): string {
 export class TranslateController implements AppController {
   private readonly listeners = new Set<() => void>()
   private board: StatusBoard = {}
+  private background = false
   private running = false
   private runGen = 0
   private busy = false
@@ -221,7 +222,10 @@ export class TranslateController implements AppController {
 
   /** Lens owner in the full build (SPEC §17.4): running, or showing an unconfirmed mic close. */
   reminder(id: string, label: string) {
-    return this.renderer?.reminder(id, label, () => this.running && !this.d.getSettings().privateMode) ?? false
+    return (
+      this.renderer?.reminder(id, label, () => !this.background && this.running && !this.d.getSettings().privateMode) ??
+      false
+    )
   }
   get holdsLens(): boolean {
     return this.running || this.closeFailed
@@ -611,7 +615,13 @@ export class TranslateController implements AppController {
   private async onLensInput(input: LensInput): Promise<void> {
     if (input.kind === 'lifecycle') {
       if (input.event === 'systemExit' || input.event === 'abnormalExit') await this.stop()
-      else if (input.event === 'foregroundEnter') await this.recover()
+      else if (input.event === 'foregroundExit') {
+        this.background = true
+        this.reminder('', '')
+      } else if (input.event === 'foregroundEnter') {
+        this.background = false
+        await this.recover()
+      }
       return
     }
     if (input.kind !== 'gesture') return

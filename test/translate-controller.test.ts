@@ -1591,3 +1591,26 @@ it('accounts for translation in the day only', async () => {
     await c.dispose()
   }
 })
+it('§101 restarts the delivery interval after foreground exit even with the phone open', async () => {
+  const { c, fb } = setup()
+  await c.start()
+  await settle()
+  vi.useFakeTimers()
+  try {
+    const ack = () => c.reminder('n', '通知 10:00　資料を返す')
+    ack()
+    await vi.advanceTimersByTimeAsync(3000)
+    fb.sys(OsEventTypeList.FOREGROUND_EXIT_EVENT)
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(ack()).toBe(false)
+    fb.sys(OsEventTypeList.FOREGROUND_ENTER_EVENT)
+    expect(ack()).toBe(false)
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(ack()).toBe(false)
+    await vi.advanceTimersByTimeAsync(1200)
+    expect(ack()).toBe(true)
+  } finally {
+    vi.useRealTimers()
+    await c.dispose()
+  }
+})

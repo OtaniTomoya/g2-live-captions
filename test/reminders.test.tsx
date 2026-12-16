@@ -21,6 +21,11 @@ it('§101 saves and removes a reminder in Today separately from tasks', async ()
   date.value = '2099-03-05T20:05'
   date.dispatchEvent(new Event('input', { bubbles: true }))
   await settle()
+  expect(top().textContent).toContain(
+    new Intl.DateTimeFormat('ja-JP', { timeZoneName: 'longOffset' })
+      .formatToParts(new Date(2099, 2, 5, 20, 5))
+      .find((part) => part.type === 'timeZoneName')?.value,
+  )
   await click($('[data-testid=save-reminder]'))
   await vi.waitFor(() => expect(top().textContent).toContain('表示待ち'))
   expect(await h.db.tasks.count()).toBe(0)
@@ -73,5 +78,35 @@ it('§101 resumes overdue reminders after private mode and reports failed acknow
     expect(h.overlays.toasts.map((t) => t.message)).toContain('通知の記録を確認できません。再試行します。'),
   )
   expect((await h.db.reminders.get('notice'))?.shown).toBeUndefined()
+  await h.db.reminders.clear()
+})
+it('§101 rejects bare link forms even without known hosts', async () => {
+  const { env } = await harness()
+  for (const url of ['example.com', 'example.js/path', '例え．テスト', '１２７.０.０.１', '//example/path'])
+    expect(reminderTitle(env, url)).toBe('')
+  expect(reminderTitle(env, '資料を確認。提出する')).not.toBe('')
+})
+it('§101 reports a new read failure after recovery and a separate write failure', async () => {
+  const h = await harness()
+  const count = () => h.overlays.toasts.filter((t) => t.tone === 'danger').length
+  const resume = () => window.dispatchEvent(new Event('pageshow'))
+  const fail = () => {
+    vi.spyOn(h.db.reminders, 'orderBy').mockImplementationOnce(() => {
+      throw new Error()
+    })
+    resume()
+  }
+  fail()
+  await vi.waitFor(() => expect(count()).toBe(1))
+  resume()
+  await settle()
+  fail()
+  await vi.waitFor(() => expect(count()).toBe(2))
+  resume()
+  await settle()
+  h.env.controller.reminder = (id) => !!id
+  vi.spyOn(h.db.reminders, 'update').mockRejectedValueOnce(new Error())
+  await h.db.reminders.add({ id: 'm', title: '支度', at: Date.now() - 1 })
+  await vi.waitFor(() => expect(count()).toBe(3))
   await h.db.reminders.clear()
 })

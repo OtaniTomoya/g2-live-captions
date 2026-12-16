@@ -18,6 +18,7 @@ export function reminderTime(v: string) {
 export function reminderTitle(env: Env, raw: string) {
   const title = sanitizeGlyphs(raw).replace(/\s+/g, ' ').trim()
   const safe = (s: string) =>
+    !/(?:\/\/|[\p{L}\p{N}]\.(?:\p{L}|\d+\.)|[a-z0-9]。[a-z])/iu.test(s.normalize('NFKC')) &&
     !unsafeTranscript(s, env.store.get().settings) &&
     !calendarClient(env.store).containsAccess(s) &&
     withoutWebLinks(s, []) === s
@@ -63,16 +64,17 @@ export function watchReminders(env: Env) {
   let rows: Reminder[] = []
   let hidden = document.hidden
   let saving = false
-  let failed = false
+  const failures = new Set<'read' | 'write'>()
   const warned = new Set<string>()
   function display(id = '', label = '') {
     const primary = controller.reminder?.(id, label)
     const second = translate?.reminder?.(id, label)
     return primary || second
   }
-  function error() {
-    if (!failed && store.active() && !hidden) overlays.toast('通知の記録を確認できません。再試行します。', 'danger')
-    failed = true
+  function error(kind: 'read' | 'write') {
+    if (!failures.has(kind) && store.active() && !hidden)
+      overlays.toast('通知の記録を確認できません。再試行します。', 'danger')
+    failures.add(kind)
   }
   function tick() {
     clearTimeout(timer)
@@ -105,14 +107,17 @@ export function watchReminders(env: Env) {
       saving = true
       void db.reminders
         .update(row.id, { shown: true })
-        .then(() => {
-          failed = false
-        }, error)
+        .then(
+          () => {
+            failures.delete('write')
+          },
+          () => error('write'),
+        )
         .finally(() => {
           saving = false
         })
     }
-    timer = setTimeout(tick, failed ? 5000 : 500)
+    timer = setTimeout(tick, failures.has('write') ? 5000 : 500)
   }
   function read() {
     sub?.unsubscribe()
@@ -121,13 +126,14 @@ export function watchReminders(env: Env) {
       if (hidden || !store.active()) return
       rows = []
       display()
-      error()
+      error('read')
       clearTimeout(timer)
       timer = setTimeout(read, 5000)
     }
     sub = reminderRows(db).subscribe({
       next(value) {
         if (!value) return retry()
+        failures.delete('read')
         for (const id of warned) if (!value.some((r) => r.id === id)) warned.delete(id)
         rows = value
         tick()

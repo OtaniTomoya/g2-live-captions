@@ -555,7 +555,7 @@ function Reminders() {
       day: 'numeric',
       hour: '2-digit',
       minute: '2-digit',
-      timeZoneName: 'short',
+      timeZoneName: 'longOffset',
     })
   return (
     <>
