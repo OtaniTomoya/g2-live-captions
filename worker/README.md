@@ -1,0 +1,10 @@
+# Calendar authorization (§95)
+
+Separate, undeployed Worker. No phone connection in this stage. To validate packaging offline with Wrangler installed, run `wrangler deploy --dry-run --config worker/wrangler.jsonc` from the root. Run `npm run check` for the synthetic tests.
+
+Before any deployment:
+
+- Use a dedicated Google Cloud project and web client with only the §13a scope. Register the exact HTTPS callback at `SERVICE_ORIGIN/callback`. Complete Google's consent and verification requirements. Revocation can affect other grants in a shared project.
+- Configure distinct exact HTTPS origins without trailing slashes for `SERVICE_ORIGIN` (dedicated custom domain) and `APP_ORIGIN` (verify on the actual WebView first, never allow a wildcard or opaque origin). Reserve a unique rate limit namespace in this Cloudflare account. Keep previews and workers.dev disabled. Disable request, URL and application logging, tracing, analytics and caching on the entire route including upstream proxies. Google sends its authorization code in the callback URL.
+- Configure `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `ENVELOPE_KEY` (independent random 32 bytes, standard base64) through runtime secrets only. Never put them in this repo, phone bundle, logs or command arguments. Changing client, service origin or encryption key invalidates saved envelopes. Revoke before rotation or remove access from the Google account.
+- The app POSTs URL-encoded fields with `X-G2-Pair: 1`, no cookies, redirects, cache or referrer. Start with `/start` (S256 challenge), then show the returned code for manual entry at `/connect` in the system browser. Use a 32-byte random base64url verifier kept on the initiating device. `/finish` requires code, verifier and browser confirmation. `/cancel` takes code and verifier before consumption. Restart on failure. After consumption, use `/revoke` to disconnect. If the response was lost, remove access in Google. `/refresh` and `/revoke` take the encrypted envelope, itself a bearer credential. Never expose it to browser pages. Replace it on successful renewal. The app must erase local data on disconnect even if revocation fails.

@@ -29,6 +29,7 @@
     "ionicons": "8.1.1",
     "marked": "18.4.2",
     "mediabunny": "1.66.8",
+    "oauth4webapi": "3.8.9",
     "openai": "7.74.0",
     "pdfjs-dist": "6.5.438",
     "pdfmake": "0.3.16",
@@ -38,6 +39,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.11",
+    "@cloudflare/workers-types": "5.20261214.1",
     "@evenrealities/evenhub-cli": "0.3.1",
     "@evenrealities/evenhub-simulator": "0.9.5",
     "@types/pdfmake": "0.3.6",
