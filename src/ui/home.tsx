@@ -346,7 +346,7 @@ export function HomePage() {
     settings,
     live && isCaptionsOnly(live.mode) ? null : conversationUse(live?.ai ?? settings.display),
   )
-  const busy = live !== null || !!state.reading
+  const busy = live !== null || !!state.reading || !!state.asking
   const saved = state.lastSavedId
 
   return (
@@ -396,6 +396,11 @@ export function HomePage() {
           </ion-button>
         </div>
       ) : null}
+      {state.asking && (
+        <ion-button expand="block" data-testid="ask-close" onClick={() => env.controller.closeAsk?.()}>
+          グラスの質問を終了
+        </ion-button>
+      )}
       {state.reading && (
         <ion-button data-testid="reader-close" expand="block" onClick={() => env.controller.closeReader?.()}>
           グラスの閲覧を終了

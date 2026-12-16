@@ -223,7 +223,7 @@ export function newSttRecord(presetId: string, recordId: string): SttRecord {
   }
 }
 
-export const hubTools = ['record', 'captions', 'tasks', 'reader', 'translate'] as const
+export const hubTools = ['record', 'captions', 'tasks', 'reader', 'translate', 'ask'] as const
 export type HubTool = (typeof hubTools)[number]
 const hubSchema = z.object({
   style: z.enum(['modes', 'text', 'cards', 'plain']).catch('modes'),

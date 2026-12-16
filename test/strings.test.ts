@@ -7,6 +7,7 @@ import {
   endConfirmLayout,
   hintLayout,
   hubLayout,
+  hubTaskLayout,
   pagedLayout,
   pausedLayout,
   roleInnerWidth,
@@ -54,6 +55,22 @@ describe('fixed lens strings', () => {
     glyphsOk(pageMarker(98, 99))
   })
 
+  it('fits the voice question controls and page counters', () => {
+    for (const text of [
+      'タップ 停止',
+      'マイクを停止中',
+      'タップ 送信　上 再入力',
+      '回答を待っています',
+      '上下 読む　タップ 次の質問',
+      'タップ 再入力',
+      'タップ 次へ　上 再入力',
+      '質問　999/999　2回タップ 閉じる',
+      '回答　999/999　2回タップ 閉じる',
+    ]) {
+      glyphsOk(text)
+      linesFit(text, roleInnerWidth(hubTaskLayout(), 'status'), 1)
+    }
+  })
   it('each fits the box it is drawn in', () => {
     const main = (l: Parameters<typeof roleInnerWidth>[0]) => roleInnerWidth(l, 'main')
     const clock = hubClock(new Date(2026, 11, 31, 12, 59), { ...parseSettings('').hub, hour12: true })

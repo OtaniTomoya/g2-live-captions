@@ -113,6 +113,7 @@ export const toolLabels: Record<HubTool, string> = {
   captions: '字幕のみ',
   reader: '保存した会話',
   tasks: 'やること',
+  ask: '質問（音声）',
   translate: '翻訳',
 }
 export const HUB = {

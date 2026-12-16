@@ -115,6 +115,7 @@ import type {
   TestResult,
   UiCueState,
 } from '../ui/controller'
+import { AskTile } from './ask-tile'
 import { IdleHub } from './hub'
 import { LensDriver, type LensSession } from './lens'
 import { LensReader } from './reader'
@@ -379,6 +380,7 @@ export class LifecycleController implements AppController {
   private hubBackground = false
   private suspension = 0
   private away = false
+  private askTile: AskTile | null = null
   private reader: LensReader | null = null
   private pendingSelections = 0
   private tapGuard: { until: number; source: 'reader' | 'wake' } | null = null
@@ -396,8 +398,10 @@ export class LifecycleController implements AppController {
     const unsubscribe = d.bridge.onLensChange?.((change) => {
       if (change === 'replaced' || this.disposed) return
       this.away = change === 'released'
-      if (this.away) this.hub.leave()
-      else if (this.d.getSettings().hub.style !== 'modes') this.lens.render()
+      if (this.away) {
+        this.closeAsk()
+        this.hub.leave()
+      } else if (this.d.getSettings().hub.style !== 'modes') this.lens.render()
     })
     if (unsubscribe) this.unsubs.push(unsubscribe)
     this.renderer = new GlassesRenderer(d.bridge, {
@@ -406,7 +410,7 @@ export class LifecycleController implements AppController {
       onPortraitFailure: (bitmap) => this.lens.photoWriteFailed(bitmap),
       onError: (target) => {
         this.setStatus('display', { severity: 'warn', text: STATUS_TEXT.lensWriteFailed })
-        if (this.reader && target !== 'page') this.renderer.invalidate()
+        if ((this.reader || this.askTile) && target !== 'page') this.renderer.invalidate()
       },
       onRecover: () => {
         if (!this.renderer.hasFailedWrites) this.setStatus('display', null)
@@ -428,7 +432,13 @@ export class LifecycleController implements AppController {
       },
       show: (f) => {
         // End detaches the run before engine and audio callbacks finish.
-        if (this.disposed || this.reader || (this.finalizing && !this.run && f.layout.screen !== 'start')) return
+        if (
+          this.disposed ||
+          this.askTile ||
+          this.reader ||
+          (this.finalizing && !this.run && f.layout.screen !== 'start')
+        )
+          return
         if (
           !this.run &&
           !this.hubSuspended &&
@@ -484,6 +494,7 @@ export class LifecycleController implements AppController {
             this.dictation.push(f)
             return
           }
+          if (this.askTile) return this.askTile.push(f)
           this.checkSink?.(f)
           this.speech.current?.push(
             this.run ? { ...f, searchEpoch: this.web.epoch, translationEpoch: this.run.translation.epoch } : f,
@@ -533,6 +544,48 @@ export class LifecycleController implements AppController {
     return this.d.translation ? [...list, TRANSLATE_ENTRY] : list
   }
 
+  closeAsk() {
+    this.askTile?.close()
+  }
+  private openAsk() {
+    if (
+      this.translationRefusal() ||
+      this.pendingSelections ||
+      this.d.translation?.active() ||
+      this.disposed ||
+      this.away ||
+      this.speech.stopping
+    ) {
+      this.showBriefStatus('settings', READER.busy)
+      return
+    }
+    const settings = this.d.getSettings()
+    this.hub.leave()
+    this.askTile = new AskTile({
+      settings,
+      db: this.d.db,
+      now: this.now,
+      transport: this.transport,
+      create: this.sttFactory,
+      valid: () => !this.disposed && !this.d.savingAI?.() && settings === this.d.getSettings(),
+      openMic: () => this.audio.start('glasses'),
+      stopMic: async () => {
+        await this.speech.stop(this.audio)
+        return this.audio.current.kind === 'off'
+      },
+      show: (f) => this.renderer.show(f),
+      closed: () => {
+        this.askTile = null
+        this.tapGuard = { until: performance.now() + 700, source: 'wake' }
+        if (!this.disposed) {
+          this.lens.render()
+          this.changed()
+        }
+      },
+    })
+    void this.askTile.listen()
+    this.changed()
+  }
   openReader(id?: string): boolean {
     if (
       (this.reader && !id) ||
@@ -541,6 +594,7 @@ export class LifecycleController implements AppController {
       this.run ||
       this.finalizing ||
       this.check ||
+      this.askTile ||
       this.startHolds ||
       this.idleCloseError ||
       this.d.translation?.active() ||
@@ -571,6 +625,7 @@ export class LifecycleController implements AppController {
   }
   /** Exclusive use (SPEC §17.3): why translation may not start now, or null. */
   translationRefusal(): string | null {
+    if (this.askTile) return 'グラスの質問を終了してください。'
     if (this.reader) return 'グラスの閲覧を終了してください。'
     if (this.startHolds > 0) return this.holdReason
     if (this.d.savingMic?.()) return REFUSAL.micSaving
@@ -588,6 +643,7 @@ export class LifecycleController implements AppController {
    */
   holdStarts(reason?: 'privacy' | 'handoff'): (() => void) | null {
     if (
+      this.askTile ||
       this.startHolds ||
       this.backgroundCalls ||
       this.askingHistory ||
@@ -665,6 +721,7 @@ export class LifecycleController implements AppController {
     if (
       !offer ||
       this.reader ||
+      this.askTile ||
       this.startHolds ||
       this.d.getSettings().privateMode ||
       this.run ||
@@ -827,6 +884,7 @@ export class LifecycleController implements AppController {
     )
     this.state = {
       ...this.state,
+      asking: !!this.askTile,
       reading: !!this.reader,
       readingId: this.reader?.sessionId ?? null,
       weatherRequest: this.weatherRequest,
@@ -1047,6 +1105,7 @@ export class LifecycleController implements AppController {
   private queue = Promise.resolve()
 
   suspendProcessing(reason: 'page' | 'host' | 'request' = 'host') {
+    this.closeAsk()
     this.dictation?.cancel()
     this.questionJob?.abort()
     if (reason !== 'page') {
@@ -1156,6 +1215,7 @@ export class LifecycleController implements AppController {
     if (this.d.savingAI?.()) throw new Error(REFUSAL.aiSaving)
     if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)
     if (this.d.translation?.active()) throw new Error(REFUSAL.translating)
+    if (this.askTile) throw new Error('グラスの質問を終了してください。')
     if (this.reader) throw new Error('グラスの閲覧を終了してください。')
     if (this.run || this.finalizing) throw new Error(START_ERROR.busy)
     if (this.check) throw new Error(START_ERROR.selfCheck)
@@ -1747,6 +1807,7 @@ export class LifecycleController implements AppController {
   // ---- mic ----------------------------------------------------------------------------
 
   private onMicState(s: MicState): void {
+    if (s.kind === 'noAudio') this.askTile?.micFailed()
     if (s.kind !== 'on') this.dictation?.cancel()
     if (s.kind === 'on') this.onFirstMic?.()
     this.lens.setFlags({ noInput: s.kind === 'noAudio' })
@@ -1847,7 +1908,7 @@ export class LifecycleController implements AppController {
    * reads `on` without a frame within RESUME_CHECK_MS, and mark the silence as a recording gap.
    */
   recover(): Promise<void> {
-    if (this.reader) this.renderer.invalidate()
+    if (this.reader || this.askTile) this.renderer.invalidate()
     else if (this.renderer.hasFailedWrites) this.lens.render()
     this.recovering ??= this.recoverNow().finally(() => {
       this.recovering = null
@@ -2310,6 +2371,7 @@ export class LifecycleController implements AppController {
       this.lens.setModes(this.startList(modes), s.activeModeId, followActive)
     }
     if (s === this.lastSettings) return this.changed()
+    this.closeAsk()
     this.dictation?.cancel()
     this.modeGeneration?.abort()
     this.questionJob?.abort()
@@ -2408,6 +2470,7 @@ export class LifecycleController implements AppController {
         await this.stopSelfCheck()
         await this.suspend()
       } else if (input.event === 'foregroundExit') {
+        this.closeAsk()
         this.hubBackground = true
         this.dictation?.cancel()
         if (this.hub.active) {
@@ -2422,6 +2485,12 @@ export class LifecycleController implements AppController {
     }
     if (input.kind !== 'gesture' || this.run?.lensOff) return
     const screen = this.lens.screen
+    if (this.askTile) {
+      if (!list && (input.gesture.kind === 'doubleClick' || this.renderer.promptReady('start')))
+        this.askTile.input(input.gesture)
+      else if (this.renderer.hasFailedWrites) this.askTile.draw()
+      return
+    }
     if (this.reader) {
       if (
         !list &&
@@ -2473,6 +2542,7 @@ export class LifecycleController implements AppController {
         }
         if (action === 'captions') return this.onEffect({ kind: 'startSession', modeId: CAPTIONS_ONLY.id })
         if (action === 'translate') return this.onEffect({ kind: 'startTranslation' })
+        if (action === 'ask') return this.openAsk()
         if (action === 'reader') {
           if (!this.openReader()) this.showBriefStatus('settings', READER.busy)
           return
@@ -3089,6 +3159,7 @@ export class LifecycleController implements AppController {
     signal.throwIfAborted()
     if (this.idleCloseError) throw new Error(REFUSAL.micClose)
     if (this.startHolds > 0) throw new Error(this.holdReason)
+    if (this.askTile) throw new Error('グラスの質問を終了してください。')
     if (this.reader) throw new Error('グラスの閲覧を終了してください。')
     if (this.run) throw new Error(SELF_CHECK_TEXT.busy)
     if (this.d.savingAI?.()) throw new Error(REFUSAL.aiSaving)
