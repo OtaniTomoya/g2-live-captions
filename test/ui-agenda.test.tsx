@@ -806,7 +806,7 @@ it('releases Home task and calendar subscriptions after dismissal', async () => 
     const unsub = subscribe(fn)
     return () => {
       off()
-      unsub()
+      return unsub()
     }
   })
   h = await harness(configured(), '9.9.9', agenda)
