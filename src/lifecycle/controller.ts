@@ -64,6 +64,7 @@ import { containerRef, recorderLayout } from '../glasses/layout'
 import { GlassesRenderer, type LensBridge } from '../glasses/renderer'
 import { actionsMenu, type Effect } from '../glasses/screen'
 import { HUB, READER } from '../glasses/strings'
+import { prepareCueText, unsafeTranscript } from '../glasses/text'
 import type { Passage } from '../history'
 import { answerHistory, type HistoryAnswer, type HistoryStage } from '../history-answer'
 import { askLibrary, type LibraryReply, type LibraryRequest } from '../library-call'
@@ -260,6 +261,7 @@ interface Run {
   readonly mode: Mode
   meeting: Meeting | undefined
   meetingCheckedAt: number
+  meetingSettings?: Settings
   promotedCue?: string
   readonly startedAt: number
   readonly persisted: boolean
@@ -902,7 +904,14 @@ export class LifecycleController implements AppController {
     const meeting = run?.meeting
     if (!meeting || !run) return false
     const now = this.now()
-    if (now >= run.meetingCheckedAt && currentMeeting(meeting, now, this.generation)) {
+    const settings = this.d.getSettings()
+    if (
+      now >= run.meetingCheckedAt &&
+      currentMeeting(meeting, now, this.generation) &&
+      (run.meetingSettings === settings ||
+        (!unsafeTranscript(meeting.text, settings) && !unsafeTranscript(prepareCueText(meeting.text), settings)))
+    ) {
+      run.meetingSettings = settings
       run.meetingCheckedAt = now
       if (this.meetingTimer === undefined) {
         const midnight = new Date(now)
@@ -917,6 +926,7 @@ export class LifecycleController implements AppController {
       }
       return false
     }
+    delete run.meetingSettings
     run.meeting = undefined
     this.clearMeetingTimer()
     if (run.persisted) void discardMeeting(this.d.db, run.id)

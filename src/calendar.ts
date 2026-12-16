@@ -35,14 +35,16 @@ export interface CalendarEvent {
 }
 // Attendee names are not part of the serializable agenda, even when an item is cloned.
 const names = new WeakMap<CalendarEvent, string>()
-function field(raw: string | undefined, max: number) {
+type Sensitive = (text: string) => boolean
+function field(raw: string | undefined, max: number, sensitive: Sensitive) {
   if (!raw) return ''
   if (raw.includes('&')) {
+    if (sensitive(raw)) return ''
     const template = document.createElement('template')
     template.innerHTML = raw.replaceAll('<', '&lt;')
     raw = template.content.textContent ?? ''
   }
-  if (/@|mailto:|&(?:#|[a-z]+;)|%[0-9a-f]{2}/i.test(raw.normalize('NFKC'))) return ''
+  if (sensitive(raw) || /@|mailto:|&(?:#|[a-z]+;)|%[0-9a-f]{2}/i.test(raw.normalize('NFKC'))) return ''
   return Array.from(raw.replace(/[\p{Cc}\p{Bidi_Control}]/gu, ' ').trim())
     .slice(0, max)
     .join('')
@@ -50,7 +52,7 @@ function field(raw: string | undefined, max: number) {
 function millis(value: z.infer<typeof instant>) {
   return Date.parse('date' in value ? value.date + 'T00:00:00' : value.dateTime)
 }
-function project(item: z.infer<typeof event>): CalendarEvent {
+function project(item: z.infer<typeof event>, sensitive: Sensitive): CalendarEvent {
   const start = millis(item.start)
   const end = millis(item.end)
   const allDay = 'date' in item.start
@@ -59,22 +61,36 @@ function project(item: z.infer<typeof event>): CalendarEvent {
     start,
     end,
     allDay,
-    summary: field(item.summary, 1000),
-    description: field(item.description, 1000),
-    location: field(item.location, 500),
+    summary: field(item.summary, 1000, sensitive),
+    description: field(item.description, 1000, sensitive),
+    location: field(item.location, 500, sensitive),
     attendeeCount: item.attendees.length,
   }
   names.set(
     entry,
     field(
       item.attendees
-        .map((a) => field(a.displayName, 200))
+        .map((a) => field(a.displayName, 200, sensitive))
         .filter(Boolean)
         .join('、'),
       1000,
+      sensitive,
     ),
   )
   return Object.freeze(entry)
+}
+export function protectEvents(events: readonly CalendarEvent[], sensitive: Sensitive) {
+  const safe = (value: string) => (value && sensitive(value) ? '' : value)
+  return events.map((e) => {
+    const entry = Object.freeze({
+      ...e,
+      summary: safe(e.summary),
+      location: safe(e.location),
+      description: safe(e.description),
+    })
+    names.set(entry, safe(names.get(e) ?? ''))
+    return entry
+  })
 }
 export function meetingContext(events: readonly CalendarEvent[], now: number) {
   const selected = events.find((e) => e.end > now && e.start <= now + 600000)
@@ -100,6 +116,7 @@ export async function readPrimary(
   to: number,
   caller: AbortSignal,
   valid: () => boolean = () => true,
+  sensitive: Sensitive = () => false,
 ): Promise<readonly CalendarEvent[]> {
   const signal = AbortSignal.any([caller, AbortSignal.timeout(10000)])
   const wall = Date.now()
@@ -149,7 +166,13 @@ export async function readPrimary(
       check()
       for (const item of data.items) {
         if (item.status === 'cancelled') continue
-        const entry = project(item)
+        const entry = project(
+          item,
+          (value) =>
+            value.includes(token) ||
+            value.replace(/[\s\p{Cf}\p{Variation_Selector}]/gu, '').includes(token) ||
+            sensitive(value),
+        )
         if (entry.start < to && entry.end > from) events.push(entry)
       }
       if (!data.nextPageToken) {

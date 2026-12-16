@@ -11015,3 +11015,12 @@ it('§94 waits for each page of a promoted summary before another click', async 
   await settle()
   expect(shown()).not.toContain('結論')
 })
+it('§97 excludes a stored key in meeting context from automatic hints and recovery', async () => {
+  const a = setup({ deps: { sessionContext: () => '合成会議 ' + FAKE_STT_KEY } })
+  await startPhone(a)
+  a.transport.replies.push(cueJson('合成回答'))
+  await say(a, '会議は何時からですか？')
+  expect(a.transport.calls.length).toBeGreaterThan(0)
+  expect(JSON.stringify(a.transport.calls.map((c) => c.user))).not.toContain(FAKE_STT_KEY)
+  expect(await a.db.meetings.count()).toBe(0)
+})

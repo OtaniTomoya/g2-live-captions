@@ -1,10 +1,13 @@
-import { CalendarError, type CalendarEvent, meetingContext, readPrimary } from './calendar'
+import { CalendarError, type CalendarEvent, meetingContext, protectEvents, readPrimary } from './calendar'
 import { availableCalendar, calendarClient } from './calendar-connection'
-import type { Settings } from './config'
+import { containsCredential, containsStoredKey, type Settings } from './config'
 import { localDay, nextMidnight } from './db'
 import { abortable } from './llm/client'
 import type { Env } from './ui/env'
 
+const sensitive = (settings: Settings) => (value: string) =>
+  containsCredential(value, settings) ||
+  containsStoredKey(value.replace(/[\s\p{Cf}\p{Variation_Selector}]/gu, ''), settings)
 export function calendarGeneration(settings: Settings) {
   const record = settings.calendar
   return record && record.origin === availableCalendar() ? record.generation : undefined
@@ -23,6 +26,7 @@ export class Agenda {
   private binding: AbortController | undefined
   private timer: ReturnType<typeof setTimeout> | undefined
   private state = empty
+  private checkedSettings: Settings | undefined
   private listeners = new Set<() => void>()
   private suspended = false
   private exited = false
@@ -33,6 +37,11 @@ export class Agenda {
   }
   snapshot = () => (this.state.phase === 'ready' && !this.match(Date.now()) ? empty : this.state)
   private publish(phase: Phase, events: readonly CalendarEvent[] = []) {
+    const settings = this.env?.store.get().settings
+    if (phase === 'ready' && settings && settings !== this.checkedSettings) {
+      events = protectEvents(events, sensitive(settings))
+    }
+    this.checkedSettings = phase === 'ready' ? settings : undefined
     this.state = { phase, events, now: Date.now() }
     for (const fn of this.listeners) fn()
   }
@@ -115,7 +124,8 @@ export class Agenda {
     const now = Date.now()
     if (this.match(now)) {
       if (this.state.phase === 'ready') {
-        if (this.state.now !== now) this.publish('ready', this.state.events)
+        if (this.state.now !== now || this.checkedSettings !== env.store.get().settings)
+          this.publish('ready', this.state.events)
         this.schedule()
       }
       return
@@ -214,7 +224,9 @@ export class Agenda {
         failure = 'renewal'
         return false
       }
-      const events = await readPrimary(token, midnight(0), midnight(15), signal, authorized)
+      const events = await readPrimary(token, midnight(0), midnight(15), signal, authorized, (text) =>
+        sensitive(env.store.get().settings)(text),
+      )
       if (!authorized()) throw new Error()
       this.publish('ready', events)
       this.schedule()

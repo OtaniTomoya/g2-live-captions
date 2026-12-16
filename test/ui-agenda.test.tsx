@@ -326,3 +326,51 @@ it('keeps an unsent chat draft across automatic calendar renewal but clears it o
   await settle()
   expect(field().value).toBe('')
 })
+it.each(['summary', 'location', 'description', 'attendee'])(
+  'keeps a stored credential out of calendar %s',
+  async (field) => {
+    const key = configured().sttProviders[0]!.endpoint.apiKey
+    const item =
+      field === 'attendee' ? { ...event, attendees: [{ displayName: key }] } : { ...event, [field]: '予定 ' + key }
+    send.mockResolvedValueOnce(response(token)).mockResolvedValueOnce(response({ items: [item] }))
+    await open()
+    expect(agenda.snapshot().phase).toBe('ready')
+    expect(top().textContent).not.toContain(key)
+    expect(JSON.stringify(agenda.snapshot().events)).not.toContain(key)
+    expect(agenda.context()).not.toContain(key)
+  },
+)
+it('rechecks the agenda after a key change without waiting for a clock tick', async () => {
+  const key = 'synthetic-rotation'
+  send.mockResolvedValueOnce(response(token)).mockResolvedValueOnce(response({ items: [{ ...event, summary: key }] }))
+  await open()
+  expect(agenda.context()).toContain(key)
+  await h.store.update((s) => ({
+    ...s,
+    sttProviders: s.sttProviders.map((r) => ({ ...r, endpoint: { ...r.endpoint, apiKey: key } })),
+  }))
+  await settle()
+  expect(agenda.snapshot().events[0]?.summary).toBe('')
+  expect(agenda.context()).toBe('非表示の説明\n参加者例')
+  expect(top().textContent).not.toContain(key)
+  expect(send).toHaveBeenCalledTimes(2)
+})
+it('checks decoded and unclipped fields for access credentials and keeps safe names', async () => {
+  send
+    .mockResolvedValueOnce(response(token))
+    .mockResolvedValueOnce(
+      response({
+        items: [
+          {
+            ...event,
+            summary: 'access&#45;fixture',
+            location: '会'.repeat(497) + token.access,
+            description: 'access-\u200bfixture',
+          },
+        ],
+      }),
+    )
+  await open()
+  expect(agenda.snapshot().events[0]).toMatchObject({ summary: '', location: '', description: '', attendeeCount: 1 })
+  expect(agenda.context()).toBe('参加者例')
+})
