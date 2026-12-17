@@ -5,6 +5,9 @@ import { audienceOrigin } from '../providers'
 import { evValue, Hint, Page } from './common'
 import { useData, useEnv } from './env'
 
+const ended = '受付は終了しています。終了を押して端末の情報を消してください。'
+const denied = '専用キー、接続先、会場の期限を確認してください。'
+const stale = '一覧を更新できませんでした。接続先と受付状況を確認してください。'
 export function AudiencePage() {
   const { store, controller, nav, overlays, stackTab } = useEnv()
   const { settings } = useData()
@@ -20,7 +23,7 @@ export function AudiencePage() {
   const tab = useRef(stackTab ?? nav.current()).current
   const room = temporary && temporary.saved === connection ? temporary.room : connection?.room
   const ready = !!connection && origin === connection.origin
-  const displayed = useRef<Room>()
+  const displayed = useRef<Room | null>(null)
   const online =
     rows !== undefined && !!room && room.session === displayed.current?.session && room.code === displayed.current.code
   const image = useMemo(
@@ -61,11 +64,20 @@ export function AudiencePage() {
       refresh.current = job
       try {
         const result = await present(connection, { action: 'list', room }, job.signal, current)
-        if (!job.signal.aborted && result.action === 'list') show(result.questions)
+        if (!job.signal.aborted && result.action === 'list') {
+          show(result.questions)
+          say((old) => (old === stale ? '' : old))
+        }
       } catch (err) {
         if (job.signal.aborted) return
         if (err instanceof AudienceFailure && [410, 403].includes(err.status)) show(undefined)
-        say('一覧を更新できませんでした。接続先と受付状況を確認してください。')
+        say(
+          err instanceof AudienceFailure && err.status === 410
+            ? ended
+            : err instanceof AudienceFailure && err.status === 403
+              ? denied
+              : stale,
+        )
       } finally {
         if (refresh.current === job) refresh.current = null
       }
@@ -179,7 +191,7 @@ export function AudiencePage() {
         show(undefined)
         keep(undefined)
         try {
-          await save({ ...connection, room: null })
+          if (connection.room) await save({ ...connection, room: null })
           say('受付を終了しました。')
         } catch {
           say('受付は終了しました。端末の保存に失敗したため、もう一度終了を押してください。')
@@ -190,8 +202,8 @@ export function AudiencePage() {
       const status = error instanceof AudienceFailure ? error.status : 0
       if (status === 410 || status === 403) show(undefined)
       if (action === 'save' || action === 'remove') say('設定を保存できませんでした。')
-      else if (status === 410) say('受付は終了しています。終了を押して端末の情報を消してください。')
-      else if (status === 403) say('専用キー、接続先、会場の期限を確認してください。')
+      else if (status === 410) say(ended)
+      else if (status === 403) say(denied)
       else if (status === 429) say('混み合っています。しばらくしてからお試しください。')
       else if (action === 'start') say('開始を確認できませんでした。作成された会場は12時間後に自動で終了します。')
       else say('操作を確認できませんでした。通信環境を確認して再試行してください。')
@@ -209,6 +221,11 @@ export function AudiencePage() {
         <Hint>質問受付専用のサーバーを登録した個人用ビルドで利用できます。</Hint>
       ) : (
         <Hint>接続先　{origin}</Hint>
+      )}
+      {ready && !room && (
+        <Hint>
+          開始中に画面を離れた場合も、受付が始まっていることがあります。参加コードが表示されなかった会場は開始から12時間後に自動で終了します。
+        </Hint>
       )}
       {temporary && temporary.saved === connection && (
         <Hint>会場情報は未保存です。この画面を離れる前に受付を終了してください。</Hint>
