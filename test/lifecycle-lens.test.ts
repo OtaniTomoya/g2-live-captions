@@ -251,3 +251,22 @@ describe('LensDriver', () => {
     expect(text()).toContain('次のセッション')
   })
 })
+it('§109 masks translated action labels and resolves the displayed item', () => {
+  const settings = structuredClone(DEFAULT_SETTINGS)
+  settings.search.tavily.apiKey = 'shlvmshlvm'
+  const effects = vi.fn()
+  const driver = new LensDriver({
+    settings: () => settings,
+    show: (f) => frames.push(f),
+    display: () => display,
+    onEffect: effects,
+    now: Date.now,
+  })
+  driver.live({ ...session, actions: [{ kind: 'quickAction', id: 'qa', label: 'שלוםשלום' }] })
+  driver.input({ kind: 'scrollUp' })
+  const menu = frames.at(-1)?.layout.boxes.find((b) => b.kind === 'list')
+  expect(menu?.items).toEqual(['非表示'])
+  driver.input({ kind: 'click', listName: '非表示' })
+  expect(effects).toHaveBeenCalledWith(expect.objectContaining({ id: 'qa' }))
+  driver.dispose()
+})

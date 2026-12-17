@@ -1281,13 +1281,14 @@ describe('live session view', () => {
     await click($('[data-testid="end"]'))
     await settle()
     expect(h.controller.getState().live).toBeNull()
-    expect(h.overlays.toasts.at(-1)?.message).toBe('保存しました')
+    await vi.waitFor(() => expect(h.overlays.toasts.at(-1)?.message).toBe('保存しました'))
     const rows = await listSessions(h.db)
     expect(rows).toHaveLength(1)
 
     h.env.nav.selectTab('sessions')
     await settle()
     expect($('[data-group="会話"]')).toBeTruthy()
+    await vi.waitFor(() => expect($('[data-session]')).toBeTruthy())
     await click($('[data-session]'))
     await settle()
     const tr = $('[data-testid="detail-transcript"]').textContent ?? ''
@@ -1299,7 +1300,7 @@ describe('live session view', () => {
     expect(await listSessions(h.db)).toHaveLength(1)
     await click($('[data-testid="delete-session"]'))
     expect(await listSessions(h.db)).toHaveLength(0)
-    expect($('[data-testid="sessions-empty"]')).toBeTruthy()
+    await vi.waitFor(() => expect($('[data-testid="sessions-empty"]')).toBeTruthy())
   })
 })
 

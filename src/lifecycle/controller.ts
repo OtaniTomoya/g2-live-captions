@@ -452,6 +452,7 @@ export class LifecycleController implements AppController {
         }),
       )
     this.lens = new LensDriver({
+      settings: () => d.getSettings(),
       photosEnabled: () =>
         this.run?.phase === 'live' &&
         !this.run.lensOff &&

@@ -246,13 +246,15 @@ export class GlassesRenderer {
       return false
     }
     if (!label || !this.base) return false
-    const next = this.decorate(this.base)
+    const notice = this.withNotice(this.base)
+    const next = this.mask(notice)
     if (next.text.status !== this.desired?.text.status) {
       this.present(this.base)
       return false
     }
     return (
-      next !== this.base &&
+      notice !== this.base &&
+      next.text.status === notice.text.status &&
       !this.pageBusy &&
       this.shownKey === next.layout.key &&
       this.clock.now() - n.since >= 4000 &&
@@ -260,8 +262,7 @@ export class GlassesRenderer {
     )
   }
 
-  private decorate(input: Frame): Frame {
-    const frame = this.withNotice(input)
+  private mask(frame: Frame): Frame {
     const settings = this.o.settings?.()
     if (!settings) return frame
     const text = { ...frame.text }
@@ -291,7 +292,7 @@ export class GlassesRenderer {
   }
 
   private present(original: Frame) {
-    const frame = this.decorate(original)
+    const frame = this.mask(this.withNotice(original))
     this.desired = frame
     if (this.pageBusy || !this.firstPage.created || frame.layout.key !== this.shownKey) this.requestPage()
     else this.pushContents(frame)

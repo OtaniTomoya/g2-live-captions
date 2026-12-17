@@ -1,4 +1,4 @@
-import type { Settings } from '../config'
+import { containsStoredKey, type Settings } from '../config'
 import { type Credit, fetchPortrait, type Portrait, type PortraitRequest } from '../cues/portrait'
 import type { CueState, Speaker } from '../db'
 import type { ApertureState } from '../glasses/aperture'
@@ -27,6 +27,7 @@ import type { Gesture } from '../glasses/input'
 import { CAPTION_LINES, captionInnerWidth, STRIP_LINES } from '../glasses/layout'
 import {
   type ActionItem,
+  actionMenuLabels,
   type Effect,
   enterLive,
   enterPaused,
@@ -70,6 +71,7 @@ export interface LensSession {
 }
 
 export interface LensDriverDeps {
+  readonly settings?: () => Settings
   readonly photosEnabled?: () => boolean
   readonly photoResult?: (id: string, credit: Credit | null) => void
   readonly translation?: () => import('../translate/live').LiveTranslation | undefined
@@ -418,6 +420,22 @@ export class LensDriver {
 
   // ---- rendering ----------------------------------------------------------------------
 
+  private actions(): readonly ActionItem[] {
+    const actions = this.session?.actions ?? []
+    if (this.lens.screen.kind !== 'menu') return actions
+    const settings = this.d.settings?.()
+    if (!settings) return actions
+    const labels = actionMenuLabels(actions)
+    return actions.map((item, i) => {
+      const label = labels[i]
+      return item.kind === 'quickAction' &&
+        label &&
+        (containsStoredKey(label, settings) || containsStoredKey(label.replace(/\s/gu, ''), settings))
+        ? { ...item, label: '非表示' }
+        : item
+    })
+  }
+
   private menu(): typeof LENS_MENU {
     if (this.session?.support === false) return LENS_MENU.filter((item) => item.kind === 'retryStt')
     const t = this.d.translation?.()
@@ -433,7 +451,7 @@ export class LensDriver {
       historyCount: this.history.length,
       minutesCount: this.minutes.length,
       prepPages: prepNotePages(this.session?.sessionContext ?? '').length,
-      actions: this.session?.actions ?? [],
+      actions: this.actions(),
       lensMenu: this.menu(),
       hintPending: this.hintPending,
       now: this.d.now(),
@@ -505,7 +523,7 @@ export class LensDriver {
       history: this.history,
       minutes: this.minutes,
       prepNote: this.session?.sessionContext ?? '',
-      actions: this.session?.actions ?? [],
+      actions: this.actions(),
       lensMenu: this.menu(),
     })
     this.lastFrame = frame
