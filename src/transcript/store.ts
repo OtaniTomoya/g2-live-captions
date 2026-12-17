@@ -10,6 +10,7 @@ import type { SegmentRow, Speaker } from '../db'
  */
 
 export interface Segment {
+  readonly joinedToPrevious?: boolean | undefined
   readonly continuation?: boolean | undefined
   /** Monotonic within the session; survives toJSON/fromJSON. */
   readonly id: number
@@ -94,6 +95,7 @@ export function splitSentences(text: string): string[] {
 
 const SegmentSchema = z.object({
   continuation: z.boolean().optional(),
+  joinedToPrevious: z.boolean().optional(),
   id: z.number().int().positive(),
   text: z.string(),
   speaker: z.enum(['self', 'other', 'unknown']),
@@ -151,6 +153,7 @@ export class TranscriptStore {
       (c, i): Segment => ({
         id: this.nextId++,
         ...(i > 0 && { continuation: true }),
+        ...(i > 0 && !/\s/u.test(t[c.from - 1]!) && { joinedToPrevious: true }),
         text: c.text,
         speaker,
         startMs: msAt(c.from),
@@ -451,5 +454,11 @@ function joiner(prev: string, next: string): string {
 
 /** Dexie row for a final (the lifecycle debounces writes, §10). */
 export function toSegmentRow(sessionId: string, s: Segment): SegmentRow {
-  return { sessionId, at: s.at, text: s.text, speaker: s.speaker }
+  return {
+    sessionId,
+    at: s.at,
+    text: s.text,
+    speaker: s.speaker,
+    ...(s.joinedToPrevious && { joinedToPrevious: true }),
+  }
 }
