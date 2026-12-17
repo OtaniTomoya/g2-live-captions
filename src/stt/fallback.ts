@@ -44,7 +44,7 @@ export class FallbackStt implements SttEngine {
     // Keep controls (especially live dictation) in sync while the warning stays visible.
     this.emit({
       type: 'status',
-      status: this.warning !== undefined && status.kind !== 'error' ? { ...status, fallback: 'lost' } : status,
+      status: this.warning !== undefined ? { ...status, fallback: 'lost' } : status,
     })
   }
   private update() {

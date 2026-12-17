@@ -236,3 +236,23 @@ it('holds loss across a quick recovery then restores the most recent state (§11
     vi.unstubAllGlobals()
   }
 })
+it('preserves terminal status and reports overflow even during authentication failure (§117)', async () => {
+  vi.useFakeTimers()
+  const { engine, close, open, status, events } = setup()
+  try {
+    await engine.start()
+    close()
+    open()
+    status({ kind: 'error', reason: STT_REASON.keyNeeded })
+    engine.push({ ...frame(1), samples: new Int16Array(80001) })
+    expect(events.at(-1)).toMatchObject({ status: { kind: 'error', reason: STT_REASON.keyNeeded, fallback: 'lost' } })
+    await vi.advanceTimersByTimeAsync(4000)
+    expect(events.at(-1)).toMatchObject({
+      status: { kind: 'error', reason: STT_REASON.keyNeeded, fallback: 'loading' },
+    })
+  } finally {
+    await engine.stop()
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  }
+})
