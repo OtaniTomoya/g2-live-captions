@@ -2,7 +2,7 @@ import { useState } from 'preact/hooks'
 import {
   activeLlm,
   effortForUse,
-  hasMailKey,
+  hasDedicatedKey,
   isReducedEffort,
   LLM_USES,
   type LlmUse,
@@ -101,7 +101,7 @@ export function LlmUseSheet({ use, close }: { use: LlmUse; close: () => void }) 
     model: model.trim() === '' ? null : model.trim(),
     effort: effort === USE_DEFAULT_EFFORT[use] ? null : effort,
   }
-  const secret = hasMailKey(model)
+  const secret = hasDedicatedKey(model)
   const dirty = JSON.stringify(next) !== JSON.stringify(stored)
   const draft: Settings = { ...settings, llmUse: { ...settings.llmUse, [use]: next } }
 
@@ -214,7 +214,7 @@ export function LlmUseSheet({ use, close }: { use: LlmUse; close: () => void }) 
             </ion-select>
           </ion-item>
         </ion-list>
-        {secret && <Hint>モデル名に通知専用キーは使えません。</Hint>}
+        {secret && <Hint>モデル名に通知専用キーや質問受付のキーは使えません。</Hint>}
         <Hint>
           モデルを空欄にすると接続先のモデルを使います。キーはその接続先にだけ送られます。即答が必要な用途は「最小」、正確さ優先は「中」以上。
         </Hint>
