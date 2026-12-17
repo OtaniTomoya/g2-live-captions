@@ -45,6 +45,9 @@ export class SttSession {
     return engine
   }
 
+  get finishingLocal() {
+    return !!this.finishing
+  }
   cancelFinish() {
     if (this.finishing) void stop(this.finishing).catch(() => {})
   }

@@ -12059,3 +12059,34 @@ it.each(['pause', 'end'])('cancels in-progress recognition immediately on exit d
   resolve()
   await done<unknown>(pending)
 })
+
+it('keeps a drained pause fragment out of a new question', async () => {
+  const e = setup()
+  await startPhone(e)
+  Object.assign(e.stt(), {
+    finish: async () => ({
+      lines: [{ text: '前回の議題です。', speaker: 'other', startMs: 1, endMs: 2 }],
+      incomplete: false,
+    }),
+  })
+  await done(e.c.pause())
+  await done(e.c.resume())
+  await say(e, '何時ですか？')
+  expect(e.transport.calls[0]?.user).toContain('this question was just asked: "何時ですか？"')
+})
+it('warns before End while offline recognition can still cross the minutes limit', async () => {
+  const e = setup()
+  await startPhone(e)
+  Object.assign(e.stt(), { finish: async () => ({ lines: [], incomplete: false }) })
+  e.stt().partial('末尾')
+  await settle()
+  expect(e.live()?.endMinutesLimited).toBe(true)
+})
+it('prompts in the selected local input language during the microphone check', async () => {
+  const e = setup({ settings: configured({ localSpeech: 'en' }) })
+  const p = e.c.runSelfCheck()
+  await settle()
+  expect.soft(e.c.getState().selfCheck?.phrase).toContain('英語')
+  e.c.cancelSelfCheck()
+  await finish(p)
+})

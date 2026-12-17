@@ -544,7 +544,7 @@ export class CueEngine {
       !this.backlog.length &&
       !this.endOnly.length &&
       !this.folding?.evicted.length &&
-      HARD_CAP <= END_MINUTES_MAX_CHARS
+      this.ctx.chars <= END_MINUTES_MAX_CHARS
     )
       return false
     return this.canFinishMinutes && speechTail(END_MINUTES_MAX_CHARS, ...this.endParts()).limited
@@ -642,6 +642,11 @@ export class CueEngine {
     this.maybeFold()
   }
 
+  clearUtterance() {
+    this.utterance = ''
+    this.fragments = ''
+    this.pendingChars = 0
+  }
   onUtteranceEnd(_at: number): void {
     if (!this.started) return
     const u = this.utterance.trim()

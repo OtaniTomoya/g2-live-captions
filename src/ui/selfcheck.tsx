@@ -1,3 +1,4 @@
+import { localLanguages } from '../config'
 import { Hint, MicCloseCard, Page } from './common'
 import { SELF_CHECK_LABEL, type SelfCheckStage } from './controller'
 import { errorText, useController, useData, useEnv } from './env'
@@ -20,7 +21,7 @@ function StageIcon({ s }: { s: SelfCheckStage }) {
 export function SelfCheckBody() {
   const env = useEnv()
   const {
-    settings: { display },
+    settings: { display, localSpeech },
   } = useData()
   const { selfCheck, live, micCloseError } = useController()
   const running = selfCheck !== null && !selfCheck.done
@@ -42,9 +43,17 @@ export function SelfCheckBody() {
       <Hint>
         設定、グラス、マイク、音声認識、AIを順に確かめます。途中で止まったら、表示される対処を試してください。会話サポートがオンならAIに1回だけ送信します。オフならAIへの送信を省きます。
       </Hint>
+      {localSpeech && (
+        <Hint>
+          音声認識は端末内（{localLanguages[localSpeech]}）です。
+          {display.showSupport && '認識した文字を会話サポート用AIに送ります。'}
+        </Hint>
+      )}
       {listening && selfCheck ? (
         <>
-          <Hint>次の言葉を声に出してください。</Hint>
+          <Hint>
+            {localSpeech && localSpeech !== 'ja' ? '話す言語を確認してください。' : '次の言葉を声に出してください。'}
+          </Hint>
           <div class="phrase" data-testid="phrase">
             {selfCheck.phrase}
           </div>

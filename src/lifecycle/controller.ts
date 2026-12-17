@@ -10,7 +10,6 @@ import {
   PAGE_WAIT_MS,
   rms,
 } from '../audio/input'
-import type { Recognition } from '../config'
 import {
   type ConversationAI,
   containsCredential,
@@ -21,7 +20,9 @@ import {
   documentCredential,
   type LlmRecord,
   llmForUse,
+  localLanguages,
   type MicSource,
+  type Recognition,
   recognition,
   redact,
   type Settings,
@@ -1038,6 +1039,12 @@ export class LifecycleController implements AppController {
     const provider = llmForUse(s, 'actions')
     return provider && !validateLlmRecord(provider).length ? { id: this.lastSavedId, settings: s } : null
   }
+  private get warnMinutesLimit() {
+    return (
+      this.engine.endMinutesLimited ||
+      (this.engine.canFinishMinutes && (!!this.speech.current?.finish || this.speech.finishingLocal))
+    )
+  }
   private changed(): void {
     if (this.disposed) return
     this.expireMeeting()
@@ -1060,7 +1067,7 @@ export class LifecycleController implements AppController {
       ),
       this.run?.saveIncomplete,
     )?.status
-    const limited = this.run !== null && this.engine.endMinutesLimited
+    const limited = this.run !== null && this.warnMinutesLimit
     const blocked = this.run !== null && this.engine.minutesBlocked
     const saving =
       this.d.savingMic?.() && (!this.run || this.run.phase === 'paused' || this.run.phase === 'interrupted')
@@ -2067,6 +2074,7 @@ export class LifecycleController implements AppController {
               run.transcript.addFinal(line.text, line.speaker, line.startMs, line.endMs, this.now())
               if (this.run === run) this.lens.final(line.text, line.speaker, line.startMs, line.endMs, line.language)
             }
+            if (lines?.lines.length && this.run === run) this.engine.clearUtterance()
             run.dirty = true
           }
         : undefined,
@@ -2592,6 +2600,7 @@ export class LifecycleController implements AppController {
     this.changed()
     return {
       cancel,
+      finishingSignal: job.finishingSignal,
       finish: () => job.finish(),
       result: job.result.then(async (value) => {
         try {
@@ -3225,7 +3234,7 @@ export class LifecycleController implements AppController {
           return (
             !(
               this.engine.minutesBlocked ||
-              this.engine.endMinutesLimited ||
+              this.warnMinutesLimit ||
               (screen.kind === 'endConfirm' && screen.recheck === 'renewed')
             ) || this.renderer.promptReady('endConfirm')
           )
@@ -3908,12 +3917,18 @@ export class LifecycleController implements AppController {
     }
   }
 
+  private checkPhrase() {
+    const language = this.d.getSettings().localSpeech
+    return language && language !== 'ja'
+      ? localLanguages[language] + 'で短くあいさつしてください。'
+      : SELF_CHECK_TEXT.phrase
+  }
   private async selfCheck(token: { cancelled: boolean; readonly abort: AbortController }): Promise<void> {
     const ids: SelfCheckStageId[] = ['settings', 'glasses', 'mic', 'stt', 'llm']
     let stages: SelfCheckStage[] = ids.map((id) => ({ id, state: 'pending', message: '', fix: '' }))
     const publish = (done: boolean) => {
       if (token.cancelled) return
-      this.state = { ...this.state, selfCheck: { stages, phrase: SELF_CHECK_TEXT.phrase, done } }
+      this.state = { ...this.state, selfCheck: { stages, phrase: this.checkPhrase(), done } }
       for (const fn of [...this.listeners]) fn()
     }
     const set = (id: SelfCheckStageId, s: Partial<SelfCheckStage>) => {

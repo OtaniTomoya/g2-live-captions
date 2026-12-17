@@ -4,7 +4,7 @@ import type { PcmFrame, SttEngine, SttEvent } from './stt/types'
 import { joinText } from './translate/units'
 
 export type DictationResult = { text: string } | { error: string }
-export type DictationHandle = Pick<Dictation, 'finish' | 'cancel' | 'result'>
+export type DictationHandle = Pick<Dictation, 'finish' | 'cancel' | 'result'> & { finishingSignal?: Promise<void> }
 
 export class Dictation {
   private readonly session = new SttSession((e) => this.receive(e))
@@ -14,6 +14,10 @@ export class Dictation {
   private partial = ''
   private ended = false
   private finishing = false
+  private signalFinish!: () => void
+  readonly finishingSignal = new Promise<void>((resolve) => {
+    this.signalFinish = resolve
+  })
   private resolve!: (result: DictationResult) => void
   readonly result = new Promise<DictationResult>((resolve) => {
     this.resolve = resolve
@@ -64,6 +68,7 @@ export class Dictation {
     const engine = this.session.current
     if (!engine?.finish) return this.complete()
     this.finishing = true
+    this.signalFinish()
     clearTimeout(this.limit)
     clearTimeout(this.quiet)
     const tail = engine.finish()
