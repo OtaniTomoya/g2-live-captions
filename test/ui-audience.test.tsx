@@ -141,6 +141,7 @@ it('keeps a way to close after start succeeds but local storage fails', async ()
   send.mockResolvedValueOnce(Response.json({ closed: true }))
   await tap('close')
   await vi.waitFor(() => expect(top().textContent).toContain('受付を終了しました'))
+  expect(top().textContent).toContain('再起動後に会場が残っていたら')
 })
 it('warns about active rooms on global erasure', async () => {
   const h = await harness(configured({ audience: connection }))

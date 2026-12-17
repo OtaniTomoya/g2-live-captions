@@ -192,7 +192,11 @@ export function AudiencePage() {
         keep(undefined)
         try {
           if (connection.room) await save({ ...connection, room: null })
-          say('受付を終了しました。')
+          say(
+            connection.room
+              ? '受付を終了しました。'
+              : '受付を終了しました。端末の保存状態を確認できません。再起動後に会場が残っていたら、もう一度終了を押してください。',
+          )
         } catch {
           say('受付は終了しました。端末の保存に失敗したため、もう一度終了を押してください。')
         }
