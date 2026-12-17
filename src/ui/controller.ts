@@ -2,6 +2,7 @@ import type { ConversationAI, LlmRecord, MicSource, SttRecord } from '../config'
 import type { CueRow, CueState, MinuteKind, Speaker } from '../db'
 import type { Passage } from '../history'
 import type { HistoryAnswer, HistoryStage } from '../history-answer'
+import type { AudienceAction, AudienceView, AudienceViewer } from '../lifecycle/audience-reader'
 import type { Mode } from '../modes'
 import type { Severity } from '../status'
 
@@ -194,6 +195,7 @@ export interface AppController {
   readonly historySignal?: AbortSignal
   startPresentation?(revision: string, signal: AbortSignal, active?: () => boolean): Promise<void>
   presentationControl?(id: string, action: PresentationAction): void
+  openAudience?(initial: AudienceView, send: AudienceAction, detached: () => void): AudienceViewer | undefined
   openScript?(revision: string): boolean
   openReader?(id: string): boolean
   closeAsk?(): void

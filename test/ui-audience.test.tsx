@@ -240,3 +240,108 @@ it.each([404, 410, 503])('allows local recovery after reconnect returns %i', asy
   await vi.waitFor(() => expect(h.store.get().settings.audience).toEqual({ ...connection, room: null }))
   expect(send).toHaveBeenCalledTimes(1)
 })
+
+it('§113 shares one presenter job, keeps failed answers retryable and ignores detached gestures', async () => {
+  const h = await page(true)
+  let gesture!: import('../src/lifecycle/audience-reader').AudienceAction
+  const update = vi.fn()
+  const open = vi.fn((_initial: unknown, sendAction: typeof gesture, exit: () => void) => {
+    gesture = sendAction
+    return { update, close: exit }
+  })
+  Object.assign(h.controller, { openAudience: open })
+  send.mockResolvedValueOnce(list())
+  await tap('list')
+  h.overlays.confirmAnswers.push(false)
+  await tap('lens')
+  expect(open).not.toHaveBeenCalled()
+  await tap('lens')
+  expect(open).toHaveBeenCalledOnce()
+  expect(h.overlays.confirmMessages.at(-1)).toContain('5秒')
+  let resolve!: (r: Response) => void
+  send.mockReturnValueOnce(
+    new Promise((r) => {
+      resolve = r
+    }),
+  )
+  gesture('answer', question.id)
+  await tap('answer')
+  expect(send).toHaveBeenCalledTimes(2)
+  expect(update).toHaveBeenLastCalledWith({ state: 'busy', questions: [question] })
+  resolve(new Response(null, { status: 503 }))
+  await vi.waitFor(() => expect(update).toHaveBeenLastCalledWith({ state: 'failed', questions: [question] }))
+  send.mockResolvedValueOnce(Response.json({ id: question.id }))
+  gesture('answer', question.id)
+  await vi.waitFor(() => expect(update).toHaveBeenLastCalledWith({ state: 'ready', questions: [] }))
+  send.mockResolvedValueOnce(Response.json({ closed: true }))
+  gesture('close', '')
+  await vi.waitFor(() => expect(h.store.get().settings.audience?.room).toBeNull())
+  expect(update).toHaveBeenLastCalledWith({ state: 'closed', questions: [] })
+  h.env.nav.selectTab('today')
+  gesture('close', '')
+  expect(send).toHaveBeenCalledTimes(4)
+})
+
+it('§113 blocks a lens gesture when the last queue is 25 seconds old even before timers run', async () => {
+  const h = await page(true)
+  let gesture!: import('../src/lifecycle/audience-reader').AudienceAction
+  const update = vi.fn()
+  Object.assign(h.controller, {
+    openAudience: (_: unknown, action: typeof gesture, close: () => void) => {
+      gesture = action
+      return { update, close }
+    },
+  })
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(1000)
+  send.mockResolvedValueOnce(list())
+  await tap('list')
+  await tap('lens')
+  clock.mockReturnValue(26000)
+  gesture('answer', question.id)
+  await settle()
+  expect(send).toHaveBeenCalledTimes(1)
+  expect(update).toHaveBeenLastCalledWith({ questions: [question], state: 'stale' })
+  send.mockResolvedValueOnce(list())
+  await tap('list')
+  expect(update).toHaveBeenLastCalledWith({ questions: [question], state: 'ready' })
+})
+it('§113 freezes the lens during polling and keeps stale controls locked after a failed phone close', async () => {
+  const h = await page(true)
+  const update = vi.fn()
+  Object.assign(h.controller, { openAudience: () => ({ update, close: vi.fn() }) })
+  send.mockResolvedValueOnce(list())
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  try {
+    await tap('list')
+    await tap('lens')
+    let resolve!: (r: Response) => void
+    send.mockReturnValueOnce(
+      new Promise((r) => {
+        resolve = r
+      }),
+    )
+    await vi.advanceTimersByTimeAsync(10000)
+    await settle()
+    expect(update).toHaveBeenLastCalledWith({ questions: [question], state: 'busy' })
+    resolve(new Response(null, { status: 503 }))
+    await settle()
+    send.mockRejectedValueOnce(new Error())
+    await tap('close')
+    expect(update).toHaveBeenLastCalledWith({ questions: [question], state: 'stale' })
+    await tap('answer')
+    expect(send).toHaveBeenCalledTimes(3)
+    send.mockReturnValueOnce(
+      new Promise((r) => {
+        resolve = r
+      }),
+    )
+    await vi.advanceTimersByTimeAsync(10000)
+    await settle()
+    expect(update).toHaveBeenLastCalledWith({ questions: [question], state: 'stale' })
+    resolve(list())
+    await settle()
+    expect(update).toHaveBeenLastCalledWith({ questions: [question], state: 'ready' })
+  } finally {
+    vi.useRealTimers()
+  }
+})

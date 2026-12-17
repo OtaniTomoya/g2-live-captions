@@ -15,7 +15,17 @@ import {
   WIDTHS,
 } from '../src/glasses/layout'
 import { actionItemText, actionsMenu, LENS_MENU, lensMenuText } from '../src/glasses/screen'
-import { bracketLabel, droppedText, GLYPH, HUB, LENS_TEXT, READER, SCRIPT, toolLabels } from '../src/glasses/strings'
+import {
+  AUDIENCE,
+  bracketLabel,
+  droppedText,
+  GLYPH,
+  HUB,
+  LENS_TEXT,
+  READER,
+  SCRIPT,
+  toolLabels,
+} from '../src/glasses/strings'
 import { fits, pageMarker, wrapLines } from '../src/glasses/text'
 import { hubClock } from '../src/lifecycle/hub'
 import { BUILTIN_MODES, CUE_LABEL } from '../src/modes'
@@ -122,5 +132,12 @@ it('§105 script controls fit the reader including the last page number', () => 
   ]) {
     glyphsOk(s)
     expect(fits(s, width)).toBe(true)
+  }
+})
+
+it('§113 question prompts and worst-case counters fit the lens footer', () => {
+  for (const s of [...Object.values(AUDIENCE), '100/100 500票 99/99 ' + AUDIENCE.answer]) {
+    glyphsOk(s)
+    expect(fits(s, roleInnerWidth(pagedLayout('reader'), 'footer'))).toBe(true)
   }
 })
