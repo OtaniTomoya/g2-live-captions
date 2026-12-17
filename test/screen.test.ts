@@ -362,3 +362,6 @@ describe('external transitions', () => {
     expect(ALL).toHaveLength(6)
   })
 })
+it('§109 suppresses a transliterated link in a native menu item', () => {
+  expect(actionMenuLabels([{ kind: 'quickAction', id: 'a', label: 'a.ש/x' }])).toEqual(['?'])
+})

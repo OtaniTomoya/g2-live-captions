@@ -283,20 +283,33 @@ it('§109 selects each masked action by name despite a user label collision', ()
   })
   driver.live({
     ...session,
-    actions: ['שלום', 'שלום説明', '非表示', '非表示1'].map((label, i) => ({
+    actions: ['שלום', 'שלום説明', '非表示', '非表示1', 'a.ש/x', 'b.ש/x'].map((label, i) => ({
       kind: 'quickAction',
       id: String(i),
       label,
     })),
   })
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 6; i++) {
     driver.input({ kind: 'scrollUp' })
     const items = frames.at(-1)?.layout.boxes.find((b) => b.kind === 'list')?.items ?? []
-    expect(new Set(items).size).toBe(4)
+    expect(new Set(items).size).toBe(6)
     expect(items.join('')).not.toContain('shlvm')
-    expect(items.slice(2)).toEqual(['非表示', '非表示1'])
+    expect(items.slice(2, 4)).toEqual(['非表示', '非表示1'])
     driver.input({ kind: 'click', listName: items[i]! })
     expect(effects).toHaveBeenLastCalledWith({ kind: 'runQuickAction', id: String(i) })
   }
   driver.dispose()
 })
+it.each(['example.שלום/docs?ticket=123', 'example.שלום?ticket=123'])(
+  '§109 removes the entire link before final sentence splitting %s',
+  (link) => {
+    lens.live(session)
+    const source = '資料 ' + link + ' 続き'
+    lens.partial(source, 'other', T0)
+    expect(text()).not.toMatch(/ticket|example/)
+    const segments = lens.final(source, 'other', T0, T0 + 10)
+    expect(segments[0]?.text).toBe(source)
+    expect(text()).not.toMatch(/ticket|example/)
+    expect(text()).toContain('続き')
+  },
+)

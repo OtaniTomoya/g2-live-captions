@@ -1219,3 +1219,4 @@ After a successful End, offer one better mode on Home for the most recently save
 - Expand Arabic and Hebrew presentation forms locally. Remove reconstructed URLs from cues and captions. In both controllers check every rendered text container against saved credentials including across whitespace before submission. Replace matching content with 非表示.
 - Mask matching quick action labels before native menu layout and selection by name. Never acknowledge a masked or displaced §101 reminder as delivered.
 - In captions and cues, remove bare domain links with paths after transliteration and before missing-glyph replacement. Omit inherited Arabic combining marks. Give masked menu items distinct names that avoid visible labels and stored keys, including on name-only selection.
+- Filter URL query strings before splitting finalized lens captions into sentences. Filter links from native action labels, live cue labels and history too. Keep the underlying transcript intact.

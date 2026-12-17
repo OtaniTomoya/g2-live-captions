@@ -40,6 +40,7 @@ import {
   reduce,
   toStart,
 } from '../glasses/screen'
+import { presentationText, romanize } from '../glasses/text'
 import { captionLines, INITIAL_QUIET } from '../glasses/transcript-view'
 import { abortable, realTimers, type Timers } from '../llm/client'
 import type { Mode } from '../modes'
@@ -431,7 +432,9 @@ export class LensDriver {
       containsStoredKey(s, settings) || containsStoredKey(s.replace(/\s/gu, ''), settings)
     return actions.map((item, i) => {
       const label = labels[i]
-      if (item.kind !== 'quickAction' || !label || !sensitive(label)) return item
+      if (item.kind !== 'quickAction' || !label) return item
+      const transformedCollision = label !== item.label && labels.some((other, j) => i !== j && label === other)
+      if (!sensitive(label) && !transformedCollision) return item
       // A key may even be part of the placeholder. Single kana provide more
       // independent alternatives than the maximum number of keys and menu items.
       for (const candidate of [
@@ -487,6 +490,8 @@ export class LensDriver {
     const lines = this.captions.captionLines({
       hideSelf: this.d.display().hideOwnWords,
       maxLines: CAPTION_LINES,
+      // A URL query delimiter would otherwise close the sentence and expose its tail.
+      beforeSplit: (source) => (/[?!]/u.test(source) ? presentationText(romanize(source)) : source),
       ...(t?.active && !t.hidden
         ? { translation: (seg: import('../transcript/store').Segment) => t.caption(seg) }
         : {}),

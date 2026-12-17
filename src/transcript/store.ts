@@ -268,13 +268,18 @@ export class TranscriptStore {
    * boundary inside the window) or reaches the oldest final.
    */
   captionLines(
-    opts: { hideSelf?: boolean; maxLines?: number; translation?: (seg: Segment) => string | undefined } = {},
+    opts: {
+      hideSelf?: boolean
+      maxLines?: number
+      beforeSplit?: (source: string) => string
+      translation?: (seg: Segment) => string | undefined
+    } = {},
   ): CaptionLine[] {
     const maxLines = Math.max(1, opts.maxLines ?? 50)
     const hideSelf = opts.hideSelf === true
     for (let n = maxLines * 2; ; n *= 2) {
       const start = Math.max(0, this.segments.length - n)
-      const lines = this.buildLines(start, hideSelf, opts.translation)
+      const lines = this.buildLines(start, hideSelf, opts.translation, opts.beforeSplit)
       if (start === 0 || lines.length > maxLines) return lines.slice(-maxLines)
     }
   }
@@ -284,6 +289,7 @@ export class TranscriptStore {
     start: number,
     hideSelf: boolean,
     translation?: (seg: Segment) => string | undefined,
+    beforeSplit?: (source: string) => string,
   ): CaptionLine[] {
     type L = {
       starts?: number[]
@@ -337,7 +343,7 @@ export class TranscriptStore {
         }
         continue
       }
-      for (const sentence of splitSentences(seg.text)) {
+      for (const sentence of splitSentences(beforeSplit?.(seg.text) ?? seg.text)) {
         const last = lines[lines.length - 1]
         if (last && !last.closed && last.speaker === sp && !pendingGap)
           last.text += joiner(last.text, sentence) + sentence
