@@ -50,7 +50,7 @@ it('removes QR details before confirmation and never downgrades an expired QR', 
     method: 'POST',
     credentials: 'omit',
     redirect: 'error',
-    referrerPolicy: 'no-referrer',
+    referrerPolicy: 'origin',
   })
 })
 it('retains one request ID through uncertain delivery, displays literal names and clears on pagehide', async () => {
@@ -154,4 +154,28 @@ it('refreshes on returning to the page and clears a closed room without a tap', 
   document.dispatchEvent(new Event('visibilitychange'))
   await vi.waitFor(() => expect(rendered()).toContain('受付が終了'))
   expect(rendered()).not.toContain(one.text)
+})
+
+it('requires fresh consent for a second QR in the same tab', async () => {
+  const send = setup('#' + ticket)
+    .mockResolvedValueOnce(joined())
+    .mockResolvedValueOnce(list())
+  click('join')
+  await vi.waitFor(() => expect(rendered()).toContain(one.text))
+  fill('text', '前の会場')
+  history.replaceState(null, '', '/join#BCDEFG.' + 'e'.repeat(32))
+  window.dispatchEvent(new Event('hashchange'))
+  await vi.waitFor(() => expect(rendered()).not.toContain(one.text))
+  expect(control<HTMLInputElement>('code').value).toBe('BCDEFG')
+  expect(location.hash).toBe('')
+  expect(document.querySelector('textarea')).toBeNull()
+  expect(send).toHaveBeenCalledTimes(2)
+})
+it('leaves if the first authenticated list is already forbidden', async () => {
+  setup('#' + ticket)
+    .mockResolvedValueOnce(joined())
+    .mockResolvedValueOnce(new Response(null, { status: 403 }))
+  click('join')
+  await vi.waitFor(() => expect(rendered()).toContain('期限が切れました'))
+  expect(document.querySelector('textarea')).toBeNull()
 })

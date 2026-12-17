@@ -75,8 +75,8 @@ function Guest() {
     setBusy(true)
     setNotice('')
     let success = ''
+    let participant = room
     try {
-      let participant = room
       if (action === 'join') {
         if (ticket === null) return
         participant = await join(ticket?.code ?? code, ticket?.session, signal)
@@ -105,7 +105,7 @@ function Guest() {
     } catch (error) {
       if (signal.aborted) return
       const status = error instanceof Rejected ? error.status : 0
-      if (status === 410 || (status === 403 && room)) leave('質問の受付が終了したか、参加期限が切れました。')
+      if (status === 410 || (status === 403 && participant)) leave('質問の受付が終了したか、参加期限が切れました。')
       else if (status === 429) setNotice(success + '混み合っています。しばらくしてからお試しください。')
       else if (success) setNotice(success + '一覧を更新できませんでした。')
       else if (status === 403) setNotice('参加コードかQRコードを確認してください。')
@@ -245,13 +245,20 @@ function Guest() {
 }
 export function mountGuest(root: HTMLElement) {
   const clear = () => render(null, root)
+  const change = () => {
+    if (!location.hash) return
+    clear()
+    render(<Guest />, root)
+  }
   const restore = (event: PageTransitionEvent) => {
     if (event.persisted) render(<Guest />, root)
   }
+  window.addEventListener('hashchange', change)
   window.addEventListener('pagehide', clear)
   window.addEventListener('pageshow', restore)
   render(<Guest />, root)
   return () => {
+    window.removeEventListener('hashchange', change)
     window.removeEventListener('pagehide', clear)
     window.removeEventListener('pageshow', restore)
     clear()

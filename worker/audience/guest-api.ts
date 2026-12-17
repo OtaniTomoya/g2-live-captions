@@ -41,7 +41,7 @@ async function post(body: Record<string, string>, signal: AbortSignal) {
     mode: 'same-origin',
     redirect: 'error',
     cache: 'no-store',
-    referrerPolicy: 'no-referrer',
+    referrerPolicy: 'origin',
   })
   limit.throwIfAborted()
   if (!response.ok) throw new Rejected(response.status)

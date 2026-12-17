@@ -23,6 +23,7 @@ it('serves a locked-down guest page without leaking presenter details or request
   expect(page.headers.has('Set-Cookie')).toBe(false)
   const body = await page.text()
   expect(body).toContain('lang="ja"')
+  expect(body).toContain('再読み込み')
   expect(body).not.toContain(env.QUESTION_KEY)
   const scripts = [...body.matchAll(/<script[^>]* src="([^"]+)"/g)]
   expect(scripts.length).toBeGreaterThan(0)
