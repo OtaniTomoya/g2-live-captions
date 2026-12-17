@@ -147,6 +147,11 @@ export function StartSheet({ close, initialModeId }: { close: () => void; initia
           settings.display.showSupport && (
             <WarnCard>「回答」でウェブ検索を使う場合があります。プライベート・保存しない会話も対象です。</WarnCard>
           )}
+        {!settings.localSpeech && settings.fallbackSpeech && (
+          <Hint>
+            切断時は端末内（{localLanguages[settings.fallbackSpeech]}）で認識し、再接続後に音声送信を再開します。
+          </Hint>
+        )}
         {settings.localSpeech && (
           <Hint>音声は端末内で認識します（{localLanguages[settings.localSpeech]}）。AI機能には文字が送られます。</Hint>
         )}
@@ -432,6 +437,11 @@ export function HomePage() {
       )}
       {!busy && mode.quickActions.some(isAnswerLast) && settings.search.enabled && settings.display.showSupport && (
         <WarnCard>「回答」でウェブ検索を使う場合があります。プライベート・保存しない会話も対象です。</WarnCard>
+      )}
+      {!settings.localSpeech && settings.fallbackSpeech && (
+        <Hint>
+          切断時は端末内（{localLanguages[settings.fallbackSpeech]}）で認識し、再接続後に音声送信を再開します。
+        </Hint>
       )}
       {settings.localSpeech && (
         <Hint>音声は端末内で認識します（{localLanguages[settings.localSpeech]}）。AI機能には文字が送られます。</Hint>

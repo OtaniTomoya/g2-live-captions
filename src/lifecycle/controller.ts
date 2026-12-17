@@ -104,10 +104,11 @@ import {
   type StatusSource,
 } from '../status'
 import { STT_CHECK_MS, SttCheck, sttStatusLine } from '../stt/check'
+import { FallbackStt } from '../stt/fallback'
 import { LocalStt } from '../stt/local'
 import { SttSession } from '../stt/session'
 import { createStt, testSttConnection } from '../stt/soniox'
-import type { PcmFrame, SttEngine, SttEvent, SttStatus, SttText } from '../stt/types'
+import { type PcmFrame, STT_REASON, type SttEngine, type SttEvent, type SttStatus, type SttText } from '../stt/types'
 import { type Segment, TranscriptStore, toSegmentRow } from '../transcript/store'
 import { START_ERROR as TRANSLATE_START_ERROR } from '../translate/controller'
 import { LiveTranslation } from '../translate/live'
@@ -2096,7 +2097,15 @@ export class LifecycleController implements AppController {
     this.sttKind = 'idle'
     this.speech.flushStable()
     const replacing = this.speech.current !== null
-    const opening = this.speech.start((emit) => this.sttFactory(record, emit))
+    const opening = this.speech.start((emit) => {
+      const lang = this.d.getSettings().fallbackSpeech
+      if (!lang || 'local' in record) return this.sttFactory(record, emit)
+      return new FallbackStt(
+        (cb) => this.sttFactory(record, cb),
+        (cb) => new LocalStt(this.d.db, cb, lang),
+        emit,
+      )
+    })
     if (replacing && this.run) {
       this.setPartial(this.run, null)
       this.onStt({ type: 'status', status: { kind: 'connecting' } })
@@ -2182,6 +2191,16 @@ export class LifecycleController implements AppController {
         this.engine.onUtteranceEnd(e.at)
         return
       case 'status':
+        if (
+          !run.saveIncomplete &&
+          (e.status.fallback === 'lost' ||
+            (this.speech.current instanceof FallbackStt &&
+              e.status.kind === 'error' &&
+              e.status.reason === STT_REASON.local))
+        ) {
+          run.saveIncomplete = true
+          this.markDirty(run, true)
+        }
         if (e.status.kind !== this.sttKind) this.log('stt', e.status.kind)
         if (e.status.kind !== 'listening') this.dictation?.cancel()
         this.sttKind = e.status.kind
@@ -2331,7 +2350,7 @@ export class LifecycleController implements AppController {
     const gen = this.runGen
     // The STT record can go unusable during any await here (sttBlocked, runGen unchanged): no reopen then.
     const stale = () => gen !== this.runGen || this.run !== run || this.sttBlocked
-    if (this.sttKind === 'gaveUp' || this.sttKind === 'error') {
+    if (!(this.speech.current instanceof FallbackStt) && (this.sttKind === 'gaveUp' || this.sttKind === 'error')) {
       this.sttKind = 'connecting'
       await this.retryStt()
       if (stale()) return

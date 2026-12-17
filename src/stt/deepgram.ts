@@ -158,6 +158,9 @@ class DeepgramStt implements SttEngine {
     private readonly tuning: SttTuning = {},
   ) {}
 
+  takeUnsent() {
+    return this.queue.drain()
+  }
   get droppedFrames(): number {
     return this.queue.dropped + this.stallDropped
   }
@@ -338,9 +341,9 @@ class DeepgramStt implements SttEngine {
 
   private giveUp(): void {
     this.teardown()
-    this.queue.clear()
     this.state = 'gaveUp'
     this.status({ kind: 'gaveUp', reason: STT_REASON.gaveUp })
+    this.queue.clear()
   }
 
   /** Stops the current connection and all timers; later SDK events are ignored (gen bump). */

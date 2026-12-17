@@ -183,6 +183,9 @@ export function TranslatePage() {
       <Hint>
         今日のAI呼び出し {state.todayCalls === undefined ? '…' : (state.todayCalls ?? '確認できません')} /{' '}
         {settings.caps.dailyCalls}回{llm ? `　AI: ${llm.label}${llm.model ? `（${llm.model}）` : ''}` : ''}
+        {!settings.localSpeech &&
+          settings.fallbackSpeech &&
+          '　切断時は端末内で指定言語を認識し、再接続後に音声送信を再開します。'}
         {settings.localSpeech
           ? '　音声認識は端末内で行います。選択した言語のみ認識し、翻訳用AIに文字を送ります。'
           : stt

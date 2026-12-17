@@ -204,6 +204,9 @@ class Soniox implements SttEngine {
   takeFinal() {
     return this.tokens?.takeFinal()
   }
+  takeUnsent() {
+    return this.queue.drain()
+  }
   get droppedFrames() {
     return this.queue.dropped
   }
@@ -251,8 +254,10 @@ class Soniox implements SttEngine {
     if (this.send && this.queue.length) this.send(this.queue.drain())
   }
   private giveUp() {
-    this.shutdown()
+    this.running = false
+    this.disconnect()
     this.status({ kind: 'gaveUp', reason: STT_REASON.gaveUp })
+    this.queue.clear()
   }
   private open() {
     if (!this.running) return
@@ -349,7 +354,8 @@ class Soniox implements SttEngine {
           try {
             sdk.sendAudio(toLeBytes(frame.samples))
           } catch (e) {
-            this.queue.dropped += frames.length - index
+            this.queue.dropped++
+            for (const pending of frames.slice(index + 1)) this.queue.push(pending)
             fail(e)
             return
           }
