@@ -88,7 +88,7 @@ export function AudiencePage() {
       refresh.current = null
     }
   }, [ready, room, online, connection])
-  async function act(action: 'save' | 'remove' | 'start' | 'list' | 'answer' | 'close', id = '') {
+  async function act(action: 'save' | 'forget' | 'remove' | 'start' | 'list' | 'answer' | 'close', id = '') {
     if (!active() || pending.current || current().audience !== connection) return
     refresh.current?.abort()
     const job = new AbortController()
@@ -102,6 +102,23 @@ export function AudiencePage() {
         return { ...s, audience: next }
       })
     try {
+      if (action === 'forget') {
+        if (!ready || !connection.room || online) return
+        if (
+          !(await overlays.confirm({
+            signal,
+            header: '端末の会場情報だけを削除しますか？',
+            message:
+              '専用キーは残ります。受付中の会場はこの端末から終了できなくなり、開始から最長12時間は質問を受け付けます。',
+            confirm: '会場情報を削除',
+            destructive: true,
+          }))
+        )
+          return
+        await save({ ...connection, room: null })
+        say('端末の会場情報だけを削除しました。')
+        return
+      }
       if (action === 'remove') {
         if (
           !(await overlays.confirm({
@@ -205,7 +222,7 @@ export function AudiencePage() {
       if (signal.aborted) return
       const status = error instanceof AudienceFailure ? error.status : 0
       if (status === 410 || status === 403) show(undefined)
-      if (action === 'save' || action === 'remove') say('設定を保存できませんでした。')
+      if (action === 'save' || action === 'remove' || action === 'forget') say('設定を保存できませんでした。')
       else if (status === 410) say(ended)
       else if (status === 403) say(denied)
       else if (status === 429) say('混み合っています。しばらくしてからお試しください。')
@@ -291,6 +308,19 @@ export function AudiencePage() {
                 受付を終了
               </ion-button>
             </ion-item>
+            {!online && connection.room && (
+              <ion-item>
+                <ion-button
+                  fill="clear"
+                  color="danger"
+                  data-testid="qa-forget"
+                  disabled={busy}
+                  onClick={() => void act('forget')}
+                >
+                  端末の会場情報だけを削除
+                </ion-button>
+              </ion-item>
+            )}
             {online && <ion-list-header>質問（票数順・10秒ごとに更新）</ion-list-header>}
             {online && rows?.length === 0 && <ion-item>受付中の質問はありません。</ion-item>}
             {online &&
