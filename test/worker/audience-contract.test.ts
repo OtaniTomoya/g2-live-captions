@@ -177,6 +177,8 @@ it('§110 rejects invalid guest content without storing a partial question', asy
   const ask = { ...room, guest: guest!, action: 'ask', requestId: 'd'.repeat(32), text: '質問' }
   for (const change of [
     { text: ' ' },
+    { text: 'tel:*123%23' },
+    { name: 'sms:?body=hello' },
     { text: '-' + 'a'.repeat(31) },
     { name: 'a'.repeat(31) + '-' },
     { text: '?key=abc' },

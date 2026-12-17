@@ -37,7 +37,7 @@ function plain(max: number) {
       return (
         Array.from(s).length <= max &&
         !SECRET_FORMATS.some((re) => value.search(re) >= 0) &&
-        !/(?:[a-z0-9_-]{32,}|g2\w{2}_|(?:access_)?token=|\/\/|\b(?:(?:tel|sms):(?=[+\d(])|data:[^,\s]*,|(?:mailto|javascript|https?):)|www\.|[\p{L}\d-]+\.\p{L}{2,}|[a-z\d-]+。[a-z]{2,}|@)/iu.test(
+        !/(?:[a-z0-9_-]{32,}|g2\w{2}_|(?:access_)?token=|\/\/|\b(?:data:[^,\s]*,|(?:tel|sms|mailto|javascript|https?):)|www\.|[\p{L}\d-]+\.\p{L}{2,}|[a-z\d-]+。[a-z]{2,}|@)/iu.test(
           value,
         )
       )
