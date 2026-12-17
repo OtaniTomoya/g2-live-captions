@@ -207,3 +207,36 @@ it.each(['list', 'close'])('can forget a purged room after a denied %s without a
   expect(h.store.get().settings.audience).toEqual({ ...connection, room: null })
   expect(send).toHaveBeenCalledTimes(1)
 })
+it('never restores a forgotten room from a late reconnect', async () => {
+  const h = await page(true)
+  let resolve!: (r: Response) => void
+  send.mockReturnValueOnce(
+    new Promise((r) => {
+      resolve = r
+    }),
+  )
+  await tap('list')
+  await tap('forget')
+  expect(h.overlays.confirmMessages).toHaveLength(0)
+  expect(h.store.get().settings.audience).toEqual(connection)
+  h.env.nav.selectTab('today')
+  h.env.nav.selectTab('settings')
+  await settle()
+  await tap('forget')
+  await vi.waitFor(() => expect(top().textContent).toContain('受付を開始'))
+  resolve(list())
+  await settle()
+  expect(top().textContent).not.toContain(question.text)
+  const next = { code: 'ZBCDEF', session: 'b'.repeat(32) }
+  send.mockResolvedValueOnce(Response.json(next))
+  await tap('start')
+  await vi.waitFor(() => expect(h.store.get().settings.audience).toEqual({ ...connection, room: next }))
+})
+it.each([404, 410, 503])('allows local recovery after reconnect returns %i', async (status) => {
+  const h = await page(true)
+  send.mockResolvedValueOnce(new Response(null, { status }))
+  await tap('list')
+  await tap('forget')
+  await vi.waitFor(() => expect(h.store.get().settings.audience).toEqual({ ...connection, room: null }))
+  expect(send).toHaveBeenCalledTimes(1)
+})
