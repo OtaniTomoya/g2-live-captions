@@ -63,6 +63,7 @@ export function VoiceInput({
   const host = originOf(activeStt(settings)?.endpoint.baseUrl ?? '')
   const pending = useRef<DictationHandle | undefined>(undefined)
   const root = useRef<HTMLElement>(null)
+  const [finishing, setFinishing] = useState(false)
   const [busy, setBusy] = useState(false)
   const lock = (value: boolean) => {
     setBusy(value)
@@ -130,6 +131,10 @@ export function VoiceInput({
     if (!job) return report('音声入力を開始できません。ほかの音声入力を終了し、録音と認識の状態を確認してください。')
     watchExit.current()
     pending.current = job
+    setFinishing(false)
+    void job.finishingSignal?.then(() => {
+      if (pending.current === job) setFinishing(true)
+    })
     lock(true)
     const result = await job.result
     if (pending.current !== job) return
@@ -145,9 +150,10 @@ export function VoiceInput({
     <section style={{ overflowWrap: 'anywhere' }} ref={root} data-testid={'voice-' + field}>
       <Hint>
         {id !== undefined && '音声入力中は会話の記録と字幕が途切れます。'}
-        {mic === 'phone' ? 'スマホ' : mic === 'glasses' ? 'グラス' : '現在'}のマイクで周囲の声も拾います。音声認識先（
-        {host || '未設定'}
-        ）に別途接続するため、追加料金がかかる場合があります。
+        {mic === 'phone' ? 'スマホ' : mic === 'glasses' ? 'グラス' : '現在'}のマイクで周囲の声も拾います。
+        {settings.localSpeech
+          ? '音声は端末内で認識します。'
+          : '音声認識先（' + (host || '未設定') + '）に別途接続するため、追加料金がかかる場合があります。'}
       </Hint>
       {field === 'task' && (
         <Hint>
@@ -161,8 +167,14 @@ export function VoiceInput({
       )}
       {busy ? (
         <>
-          <Hint>音声入力中です。話し終えて約2秒後、または開始から20秒で終了します。</Hint>
-          <ion-button onClick={() => pending.current?.finish()}>話し終えた</ion-button>
+          <Hint>
+            {finishing
+              ? '音声入力を止めました。認識結果を待っています。'
+              : settings.localSpeech
+                ? '音声入力中です。「話し終えた」を押してください。最長20秒です。'
+                : '音声入力中です。話し終えて約2秒後、または開始から20秒で終了します。'}
+          </Hint>
+          {!finishing && <ion-button onClick={() => pending.current?.finish()}>話し終えた</ion-button>}
           <ion-button fill="clear" onClick={() => pending.current?.cancel()}>
             中止
           </ion-button>

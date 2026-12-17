@@ -176,3 +176,15 @@ it.each([6, 7])('requires 8-bit companded WAV for format %i including extensible
     }
   }
 })
+
+it('never uploads a recording when local speech is selected', async () => {
+  const local = { ...s, localSpeech: 'ja' as const }
+  expect(recordingLanguage(record, local)).toBeNull()
+  const get = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error())
+  try {
+    await expect(transcribeRecording(audio, record, local, new AbortController().signal, () => true)).rejects.toThrow()
+    expect(get).not.toHaveBeenCalled()
+  } finally {
+    get.mockRestore()
+  }
+})

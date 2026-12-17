@@ -78,3 +78,24 @@ it('defaults old settings to visible but protects content for a malformed lens p
   expect(parseSettings('{}').lensOff).toBe(false)
   expect(parseSettings('{"lensOff":null}').lensOff).toBe(true)
 })
+
+it('defaults older settings to cloud, rejects a corrupt local preference and preserves cloud records across local selection', async () => {
+  const { loadSettings, saveSettings, recognition, UnreadableSettings } = await import('../src/config')
+  let raw = '{}'
+  const store = {
+    get: async () => raw,
+    set: async (_key: string, value: string) => {
+      raw = value
+      return true
+    },
+  }
+  const before = await loadSettings(store)
+  expect(before.localSpeech).toBeNull()
+  await saveSettings(store, { ...before, localSpeech: 'ko' })
+  const after = await loadSettings(store)
+  expect(recognition(after)).toEqual({ local: 'ko' })
+  expect(after.sttProviders).toEqual(before.sttProviders)
+  expect(after.activeSttId).toBe(before.activeSttId)
+  raw = JSON.stringify({ ...after, localSpeech: 'auto' })
+  await expect(loadSettings(store)).rejects.toThrow(UnreadableSettings)
+})

@@ -261,6 +261,9 @@ export const liveLanguages = {
   id: 'インドネシア語',
   ar: 'アラビア語',
 } as const
+const { off: _off, all: _all, ...spoken } = liveLanguages
+export const localLanguages = { ja: '日本語', ...spoken } as const
+export type LocalLanguage = keyof typeof localLanguages
 const service = z.enum(['tavily', 'searxng'])
 export type SearchService = z.infer<typeof service>
 const searchFields = z.object({
@@ -347,6 +350,7 @@ export const DEFAULT_SETTINGS = {
   llmProviders: [newLlmRecord('openai', DEFAULT_LLM_ID)],
   sttProviders: [newSttRecord('deepgram', DEFAULT_STT_ID)],
   activeLlmId: DEFAULT_LLM_ID as string | null,
+  localSpeech: null as LocalLanguage | null,
   activeSttId: DEFAULT_STT_ID as string | null,
   mic: 'glasses' as MicSource,
   display: {
@@ -428,6 +432,10 @@ export const SettingsSchema = z.object({
   llmProviders: recordList(LlmRecordSchema).catch(D.llmProviders),
   sttProviders: recordList(SttRecordSchema).catch(D.sttProviders),
   activeLlmId: id.nullable().catch(D.activeLlmId),
+  localSpeech: z
+    .enum(Object.keys(localLanguages) as LocalLanguage[])
+    .nullable()
+    .default(null),
   activeSttId: id.nullable().catch(D.activeSttId),
   mic: z.enum(['glasses', 'phone']).catch(D.mic),
   display: z
@@ -546,6 +554,13 @@ export function validateSttRecord(r: SttRecord, prefix = 'stt'): ValidationIssue
 
 export const activeLlm = (s: Settings): LlmRecord | undefined => s.llmProviders.find((r) => r.id === s.activeLlmId)
 export const activeStt = (s: Settings): SttRecord | undefined => s.sttProviders.find((r) => r.id === s.activeSttId)
+export type Recognition = SttRecord | { local: LocalLanguage }
+export function recognition(s: Settings): Recognition | undefined {
+  return s.localSpeech ? { local: s.localSpeech } : activeStt(s)
+}
+export function speechIssues(r: Recognition) {
+  return 'local' in r ? [] : validateSttRecord(r)
+}
 
 /** The record a use calls (its own, else the default AI record); undefined = none. */
 export function recordForUse(s: Settings, use: LlmUse): LlmRecord | undefined {
@@ -575,9 +590,9 @@ export function llmForUse(s: Settings, use: LlmUse): LlmRecord | undefined {
  */
 export function validateSettings(s: Settings, use: LlmUse | null = conversationUse(s.display)): ValidationIssue[] {
   const out: ValidationIssue[] = []
-  const stt = activeStt(s)
+  const stt = recognition(s)
   if (!stt) out.push({ field: 'stt', message: '音声認識の接続先を選んでください' })
-  else out.push(...validateSttRecord(stt))
+  else out.push(...speechIssues(stt))
   if (use !== null) {
     const llm = llmForUse(s, use)
     if (!llm) out.push({ field: 'llm', message: 'AIの接続先を選んでください' })

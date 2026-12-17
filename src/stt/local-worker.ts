@@ -45,9 +45,9 @@ async function init({ files, language, probe }: Extract<LocalRequest, { files: u
     await detector.accept({ speaker: 'unknown', at: 32, samples: new Int16Array(512) }, false)
     await transcribe(new Float32Array(16000), { language, task: 'transcribe', max_new_tokens: 8 })
   }
-  return async ({ frames, behind }: Extract<LocalRequest, { frames: unknown }>) => {
+  return async ({ frames, behind, finish }: Extract<LocalRequest, { frames: unknown }>) => {
     const finals: SttText[] = []
-    for (const frame of frames) {
+    for (const frame of finish ? [null] : frames) {
       for (const { audio, ...meta } of await detector.accept(frame, behind)) {
         const output = await transcribe(audio, {
           language,

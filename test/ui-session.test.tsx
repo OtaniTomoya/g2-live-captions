@@ -537,6 +537,27 @@ describe('live session view', () => {
     expect(turns[0]?.textContent).toContain('話者1・例示名')
     expect(turns[1]?.textContent).not.toContain('例示名')
   })
+  it('shows the local dictation time limit and the final recognition wait', async () => {
+    const h = await live()
+    await h.store.update((s) => ({ ...s, localSpeech: 'ja' }))
+    let end!: () => void
+    const finishing = new Promise<void>((resolve) => {
+      end = resolve
+    })
+    const handle = {
+      finish: end,
+      cancel: vi.fn(),
+      result: new Promise<{ text: string }>(() => {}),
+      finishingSignal: finishing,
+    }
+    h.env.controller.dictate = () => handle
+    await ion($('[data-testid=live-tabs]'), 'ionChange', { value: 'ask' })
+    await click($('[data-testid=voice-question] [data-testid=begin-voice]'))
+    expect($('[data-testid=voice-question]').textContent).not.toContain('約2秒')
+    end()
+    await settle()
+    expect($('[data-testid=voice-question]').textContent).toContain('認識結果を待っています')
+  })
   it('§62 cancels on leaving Ask and ignores the old result after returning', async () => {
     const h = await live()
     let finish!: (v: { text: string }) => void
@@ -4989,6 +5010,7 @@ it.each(['selfCheckStopping', 'micCloseError'] as const)('§90 hides the guide d
 
 it.each([
   [0, '音声認識のAPIキー'],
+  [2, '外部で音声認識する場合は音声も送ります'],
   [1, '音声認識とヒント用AI'],
   [3, 'クイック操作用のAI'],
 ] as const)('§90 explains prerequisites for topic %i', async (index, required) => {

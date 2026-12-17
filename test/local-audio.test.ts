@@ -21,7 +21,7 @@ function setup() {
       },
       behind,
     )
-  return { input, model }
+  return { input, model, audio }
 }
 it('normalizes signed mono PCM and suppresses short sounds and silence', async () => {
   const { input, model } = setup()
@@ -85,4 +85,11 @@ it('does not count padding as speech at a speaker change', async () => {
   const { input } = setup()
   await input(0, 100, { samples: new Int16Array(1600).fill(1000) })
   expect(await input(5, 260, { speaker: 'self' })).toEqual([])
+})
+
+it('ends a last utterance without requiring silence or adding time for padding', async () => {
+  const { input, audio } = setup()
+  await input(0, 150, { samples: new Int16Array(2400).fill(1) })
+  expect(await audio.accept(null, false)).toMatchObject([{ startMs: 0, endMs: 150, speaker: 'other' }])
+  expect(await audio.accept(null, false)).toEqual([])
 })

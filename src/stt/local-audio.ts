@@ -4,7 +4,8 @@ import type { PcmFrame, SttText } from './types'
 
 export type Segment = Omit<SttText, 'text'> & { audio: Float32Array }
 export type LocalRequest =
-  { files: Record<string, ArrayBuffer>; language: string; probe: boolean } | { frames: PcmFrame[]; behind: boolean }
+  | { files: Record<string, ArrayBuffer>; language: string; probe: boolean }
+  | { frames: PcmFrame[]; behind: boolean; finish?: true }
 
 const size = 512
 /** Keep raw capture boundaries outside the speech detector, which knows only samples. */
@@ -12,7 +13,7 @@ export class LocalAudio {
   private readonly detector: FrameProcessor
   private tail = new Float32Array(size)
   private used = 0
-  private previous?: PcmFrame
+  private previous: PcmFrame | undefined
   private end = 0
   private padding = 0
   constructor(model: Model) {
@@ -31,7 +32,7 @@ export class LocalAudio {
     )
     this.detector.resume()
   }
-  async accept(frame: PcmFrame, behind: boolean) {
+  async accept(frame: PcmFrame | null, behind: boolean) {
     const segments: Segment[] = []
     const collect = (event: FrameProcessorEvent) => {
       if (!('audio' in event) || !this.previous) return
@@ -53,10 +54,11 @@ export class LocalAudio {
       if (this.detector.audioBuffer.length >= 160) this.detector.endSegment(collect)
     }
     const old = this.previous
-    const start = frame.at - frame.samples.length / 16
+    const start = frame ? frame.at - frame.samples.length / 16 : 0
     if (
       old &&
-      (old.speaker !== frame.speaker ||
+      (!frame ||
+        old.speaker !== frame.speaker ||
         old.searchEpoch !== frame.searchEpoch ||
         old.translationEpoch !== frame.translationEpoch ||
         frame.at < old.at ||
@@ -71,6 +73,10 @@ export class LocalAudio {
       this.used = 0
       this.padding = 0
       this.end = start
+    }
+    if (!frame) {
+      this.previous = undefined
+      return segments
     }
     if (!old) this.end = start
     this.previous = frame

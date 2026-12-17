@@ -729,6 +729,23 @@ describe('pause / resume / background', () => {
     expect(env.live()?.transcript.map((line) => line.text)).toEqual(['金曜に集合。', '集合時刻は'])
   })
 
+  it.each(['pause', 'end'])('saves the last on-device utterance on %s without new AI input', async (action) => {
+    const env = setup()
+    await startPhone(env)
+    const id = env.live()!.id
+    const finish = vi.fn(async () => ({
+      lines: [{ text: 'お疲れ様でした。', speaker: 'other', startMs: 1, endMs: 2 }],
+      incomplete: false,
+    }))
+    Object.assign(env.stt(), { finish })
+    if (action === 'pause') await done(env.c.pause())
+    await done(env.c.end())
+    expect(finish).toHaveBeenCalledOnce()
+    expect((await env.db.segments.where('sessionId').equals(id).toArray()).map((x) => x.text)).toEqual([
+      'お疲れ様でした。',
+    ])
+    expect(env.transport.calls).toHaveLength(0)
+  })
   it.each(['pause', 'end'])('saves locally confirmed Soniox fragments on %s', async (action) => {
     const env = setup()
     await startPhone(env)
@@ -4475,6 +4492,23 @@ describe('live minutes (SPEC §18)', () => {
     expect(JSON.stringify(log)).not.toContain('private usage detail')
   })
 
+  it('includes speech drained after End in the minutes threshold and request', async () => {
+    const e = setup()
+    const calls = route(e)
+    await startPhone(e)
+    await say(e, 'あ'.repeat(90))
+    await advance(100)
+    const last = '最後の議題を確認します。'
+    Object.assign(e.stt(), {
+      finish: async () => ({
+        lines: [{ text: last, speaker: 'self', startMs: Date.now(), endMs: Date.now() }],
+        incomplete: false,
+      }),
+    })
+    await finish(e.c.end())
+    await settle()
+    expect(calls.find((c) => c.kind === 'summary')?.user).toContain(last)
+  })
   it('M5: End catch-up appends after a successful End only, and only while the row exists', async () => {
     // Success: the tail after the last fold becomes items of the saved session.
     const ok = setup()
@@ -9784,6 +9818,38 @@ describe('§62 live dictation', () => {
     await settle()
     return { e, id, normal, job, voice: e.stt() }
   }
+  it('keeps live dictation isolated across slow finals and the entire finish', async () => {
+    const { e, voice, job, normal } = await begin()
+    let resolve!: () => void
+    const wait = new Promise<void>((r) => {
+      resolve = r
+    })
+    const end = vi.fn(async () => {
+      await wait
+      return { lines: [], incomplete: false }
+    })
+    Object.assign(voice, { finish: end })
+    voice.final('質問の前半', 'self')
+    await advance(2200)
+    expect(end).not.toHaveBeenCalled()
+    job.finish()
+    e.fb.audioFrame()
+    expect(normal.pushed).toHaveLength(0)
+    resolve()
+    expect(await job.result).toEqual({ text: '質問の前半' })
+  })
+  it('waits for the local recognition tail before returning a voice question', async () => {
+    const { job, voice } = await begin()
+    Object.assign(voice, {
+      finish: async () => ({
+        lines: [{ text: '質問です。', speaker: 'self', startMs: 1, endMs: 2 }],
+        incomplete: false,
+      }),
+    })
+    job.finish()
+    job.finish()
+    expect(await job.result).toEqual({ text: '質問です。' })
+  })
   it('returns the last preview once on manual finish and discards empty speech', async () => {
     const { e, id, voice, job } = await begin()
     voice.partial('話者2は', 'self')
@@ -11950,4 +12016,77 @@ describe('§113 audience', () => {
     await tick()
     expect(c.getState().reading).toBe(false)
   })
+})
+
+it.each([false, true])(
+  'does not fall back from local captions when the model is missing (cloud configured %s)',
+  async (cloud) => {
+    const e = setup({
+      settings: configured({ mic: 'phone', localSpeech: 'ja', llmProviders: [], ...(!cloud && { sttProviders: [] }) }),
+    })
+    await startPhone(e, 'captions-only')
+    await settle()
+    expect(e.stts).toHaveLength(0)
+    expect(e.live()?.statusLine).toContain(STATUS_TEXT.localSpeech)
+    await done(e.c.retryStt())
+    await settle()
+    expect(e.stts).toHaveLength(0)
+    expect(e.transport.calls).toHaveLength(0)
+  },
+)
+it.each(['pause', 'end'])('cancels in-progress recognition immediately on exit during %s', async (action) => {
+  const e = setup()
+  await startPhone(e)
+  const stt = e.stt()
+  let resolve!: () => void
+  const wait = new Promise<void>((r) => {
+    resolve = r
+  })
+  const stop = vi.fn(async () => {
+    resolve()
+  })
+  Object.assign(stt, {
+    finish: async () => {
+      await wait
+      return { lines: [], incomplete: true }
+    },
+    stop,
+  })
+  const pending = action === 'pause' ? e.c.pause() : e.c.end()
+  e.fb.sys(OsEventTypeList.ABNORMAL_EXIT_EVENT)
+  await settle()
+  expect.soft(stop).toHaveBeenCalled()
+  resolve()
+  await done<unknown>(pending)
+})
+
+it('keeps a drained pause fragment out of a new question', async () => {
+  const e = setup()
+  await startPhone(e)
+  Object.assign(e.stt(), {
+    finish: async () => ({
+      lines: [{ text: '前回の議題です。', speaker: 'other', startMs: 1, endMs: 2 }],
+      incomplete: false,
+    }),
+  })
+  await done(e.c.pause())
+  await done(e.c.resume())
+  await say(e, '何時ですか？')
+  expect(e.transport.calls[0]?.user).toContain('this question was just asked: "何時ですか？"')
+})
+it('warns before End while offline recognition can still cross the minutes limit', async () => {
+  const e = setup()
+  await startPhone(e)
+  Object.assign(e.stt(), { finish: async () => ({ lines: [], incomplete: false }) })
+  e.stt().partial('末尾')
+  await settle()
+  expect(e.live()?.endMinutesLimited).toBe(true)
+})
+it('prompts in the selected local input language during the microphone check', async () => {
+  const e = setup({ settings: configured({ localSpeech: 'en' }) })
+  const p = e.c.runSelfCheck()
+  await settle()
+  expect.soft(e.c.getState().selfCheck?.phrase).toContain('英語')
+  e.c.cancelSelfCheck()
+  await finish(p)
 })

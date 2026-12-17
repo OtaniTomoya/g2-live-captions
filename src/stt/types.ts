@@ -10,6 +10,7 @@ export const STT_REASON = {
   keyNeeded: 'キーを入れ直してください',
   badEndpoint: '接続先の設定を確認してください',
   gaveUp: '音声認識に接続できません',
+  local: '端末内の認識を再試行してください',
   failed: '音声認識を開始できません',
   quota: '音声認識の利用上限です',
 } as const
@@ -31,6 +32,7 @@ export type SttStatus =
   /** Cannot start at all (missing key, invalid endpoint, SDK refused). No reconnects. */
   | { readonly kind: 'error'; readonly reason: SttReason }
 
+export type SttTail = { lines: SttText[]; incomplete: boolean }
 export interface SttText {
   /** Local to this conversation. Never included in provider payloads. */
   readonly translationEpoch?: number
@@ -74,6 +76,8 @@ export interface PcmFrame {
  * to a bounded queue (oldest dropped). restart() is the only way out of gaveUp.
  */
 export interface SttEngine {
+  /** Explicit finish only. Halt input, return remaining finals, or undefined on interruption. */
+  finish?(): Promise<SttTail | undefined>
   takeFinal?(): SttText | undefined
   start(): Promise<void>
   push(frame: PcmFrame): void

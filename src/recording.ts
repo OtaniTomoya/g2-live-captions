@@ -10,7 +10,12 @@ const origin = 'https://api.deepgram.com'
 export const recordingBase = origin + '/v1'
 export type Recording = { wav: ArrayBuffer; seconds: number }
 export function recordingLanguage(r: SttRecord, s: Settings) {
-  if (r.endpoint.baseUrl !== recordingBase || validateSttRecord(r).length || sdkTarget(r)?.baseUrl !== origin)
+  if (
+    s.localSpeech ||
+    r.endpoint.baseUrl !== recordingBase ||
+    validateSttRecord(r).length ||
+    sdkTarget(r)?.baseUrl !== origin
+  )
     return null
   const lang = r.languageMode === 'pinned' ? r.pinnedLanguage : r.languageMode
   return containsCredential(lang, s) ? null : lang

@@ -8,11 +8,12 @@ import {
   micStatusLine,
   PAGE_WAIT_MS,
 } from '../audio/input'
+import type { Recognition } from '../config'
 import {
-  activeStt,
   type LlmRecord,
   llmForUse,
   type MicSource,
+  recognition,
   type Settings,
   type SttRecord,
   validateSettings,
@@ -26,6 +27,7 @@ import { createLlmTransport, LlmError, type LlmTransport } from '../llm/client'
 import { pickStatus, report, type Severity, STATUS_TEXT, type StatusBoard } from '../status'
 import { sttStatusLine } from '../stt/check'
 import type { SttTuning } from '../stt/deepgram'
+import { LocalStt } from '../stt/local'
 import { SttSession } from '../stt/session'
 import { createStt, testSttConnection } from '../stt/soniox'
 import type { SttEngine, SttEvent, SttStatus } from '../stt/types'
@@ -112,7 +114,8 @@ export function translationSttRecord(r: SttRecord): SttRecord {
     : { ...r, languageMode: 'multi' }
 }
 
-function sttKey(r: SttRecord | undefined): string {
+function sttKey(r: Recognition | undefined): string {
+  if (r && 'local' in r) return 'local:' + r.local
   return r ? JSON.stringify([r.id, r.presetId, r.endpoint, r.model]) : ''
 }
 
@@ -323,7 +326,7 @@ export class TranslateController implements AppController {
       this.setStatus('settings', { severity: 'error', text: STATUS_TEXT.settingsMissing })
       throw new Error(START_ERROR.settings)
     }
-    if (!activeStt(settings)) throw new Error(START_ERROR.settings)
+    if (!recognition(settings)) throw new Error(START_ERROR.settings)
     const gen = ++this.runGen
     this.busy = true
     this.board = report(report(report(this.board, 'settings', null), 'llm', null), 'mic', null)
@@ -345,8 +348,8 @@ export class TranslateController implements AppController {
       if (blocked) throw new Error(blocked)
       if (this.mic === 'glasses' && !ready) throw new Error(MIC_PAGE_ERROR)
       // Settings may have changed during the wait (SPEC §16.1): use the record active now.
-      const record = activeStt(this.d.getSettings())
-      if (!record || validateSttRecord(translationSttRecord(record)).length > 0) {
+      const record = recognition(this.d.getSettings())
+      if (!record || (!('local' in record) && validateSttRecord(translationSttRecord(record)).length > 0)) {
         this.setStatus('settings', { severity: 'error', text: STATUS_TEXT.settingsMissing })
         throw new Error(START_ERROR.settings)
       }
@@ -441,7 +444,7 @@ export class TranslateController implements AppController {
     this.speech.flushStable()
     if (this.speech.current) await this.speech.current.restart()
     else {
-      const r = activeStt(this.d.getSettings())
+      const r = recognition(this.d.getSettings())
       if (r) await this.startStt(r)
     }
   }
@@ -490,17 +493,19 @@ export class TranslateController implements AppController {
     this.renderer?.dispose()
   }
 
-  private startStt(record: SttRecord): Promise<SttEngine | undefined> {
+  private startStt(record: Recognition): Promise<SttEngine | undefined> {
     this.speech.flushStable()
     this.sttRecordKey = sttKey(record)
     this.sttKind = 'idle'
     const replacing = this.speech.current !== null
-    const opening = this.speech.start((emit) =>
-      this.sttFactory(translationSttRecord(record), emit, {
+    const opening = this.speech.start((emit) => {
+      if ('local' in record) return new LocalStt(this.d.db, emit, record.local)
+      if (this.d.getSettings().localSpeech) throw new Error('端末内の認識を選択中です。')
+      return this.sttFactory(translationSttRecord(record), emit, {
         languageHints: TRANSLATE_HINTS,
         preferWordStart: true,
-      }),
-    )
+      })
+    })
     if (replacing) {
       this.partial = ''
       this.onStt({ type: 'status', status: { kind: 'connecting' } })
@@ -588,10 +593,10 @@ export class TranslateController implements AppController {
       this.changed()
       return
     }
-    const r = activeStt(s)
+    const r = recognition(s)
     // Active STT record deleted or left without a usable key/model mid-run: stop everything (no
     // stream keeps a deleted key) and say why (SPEC §16.1).
-    if (!r || validateSttRecord(translationSttRecord(r)).length > 0) {
+    if (!r || (!('local' in r) && validateSttRecord(translationSttRecord(r)).length > 0)) {
       // Before stop(): the lens returns to main there, and this renderer is hidden from then on.
       this.d.onSettingsStop?.()
       this.board = report(this.board, 'settings', { severity: 'error', text: STATUS_TEXT.settingsMissing })
@@ -682,6 +687,7 @@ export class TranslateController implements AppController {
   }
 
   async testStt(record: SttRecord): Promise<TestResult> {
+    if (this.d.getSettings().localSpeech) return { ok: false, message: '端末内の認識を選択中です。' }
     const r = await (this.d.testStt ?? testSttConnection)(translationSttRecord(record))
     return r.result === 'ok' ? { ok: true, message: r.message } : { ok: false, message: r.message }
   }

@@ -11,7 +11,6 @@ import {
   rms,
 } from '../audio/input'
 import {
-  activeStt,
   type ConversationAI,
   containsCredential,
   containsStoredKey,
@@ -21,13 +20,16 @@ import {
   documentCredential,
   type LlmRecord,
   llmForUse,
+  localLanguages,
   type MicSource,
+  type Recognition,
+  recognition,
   redact,
   type Settings,
   type SttRecord,
+  speechIssues,
   validateLlmRecord,
   validateSettings,
-  validateSttRecord,
 } from '../config'
 import { FOLD_AT, type Speech, speechTail } from '../cues/context'
 import { CueEngine, type CueEvent, DailyUsageError, type LensCue, type MinuteItem } from '../cues/engine'
@@ -102,6 +104,7 @@ import {
   type StatusSource,
 } from '../status'
 import { STT_CHECK_MS, SttCheck, sttStatusLine } from '../stt/check'
+import { LocalStt } from '../stt/local'
 import { SttSession } from '../stt/session'
 import { createStt, testSttConnection } from '../stt/soniox'
 import type { PcmFrame, SttEngine, SttEvent, SttStatus, SttText } from '../stt/types'
@@ -240,7 +243,8 @@ export const MIC_FAILURE = {
 
 const defaultSttFactory: SttFactory = (record, emit) => createStt(record, emit)
 
-function sttKey(r: SttRecord | undefined): string {
+function sttKey(r: Recognition | undefined): string {
+  if (r && 'local' in r) return 'local:' + r.local
   return r
     ? JSON.stringify([
         r.id,
@@ -396,7 +400,7 @@ export class LifecycleController implements AppController {
   private transcriptCache: { lastId: number; lines: LiveLine[] } = { lastId: -1, lines: [] }
   private disposed = false
   private readonly now: () => number
-  private readonly sttFactory: SttFactory
+  private readonly sttFactory: (record: Recognition, emit: (e: SttEvent) => void) => SttEngine
   private readonly transport: LlmTransport
   private readonly renderer: GlassesRenderer
   private readonly audio: AudioInput
@@ -416,7 +420,11 @@ export class LifecycleController implements AppController {
 
   constructor(private readonly d: LifecycleDeps) {
     this.now = d.now ?? Date.now
-    this.sttFactory = d.sttFactory ?? defaultSttFactory
+    this.sttFactory = (r, emit) => {
+      if ('local' in r) return new LocalStt(d.db, emit, r.local)
+      if (d.getSettings().localSpeech) throw new Error('端末内の認識を選択中です。')
+      return (d.sttFactory ?? defaultSttFactory)(r, emit)
+    }
     this.transport = d.transport ?? createLlmTransport(d.getSettings)
     this.lastSettings = d.getSettings()
     this.lastModes = d.getModes()
@@ -1031,6 +1039,12 @@ export class LifecycleController implements AppController {
     const provider = llmForUse(s, 'actions')
     return provider && !validateLlmRecord(provider).length ? { id: this.lastSavedId, settings: s } : null
   }
+  private get warnMinutesLimit() {
+    return (
+      this.engine.endMinutesLimited ||
+      (this.engine.canFinishMinutes && (!!this.speech.current?.finish || this.speech.finishingLocal))
+    )
+  }
   private changed(): void {
     if (this.disposed) return
     this.expireMeeting()
@@ -1053,7 +1067,7 @@ export class LifecycleController implements AppController {
       ),
       this.run?.saveIncomplete,
     )?.status
-    const limited = this.run !== null && this.engine.endMinutesLimited
+    const limited = this.run !== null && this.warnMinutesLimit
     const blocked = this.run !== null && this.engine.minutesBlocked
     const saving =
       this.d.savingMic?.() && (!this.run || this.run.phase === 'paused' || this.run.phase === 'interrupted')
@@ -1392,6 +1406,7 @@ export class LifecycleController implements AppController {
   }
 
   private cancelOnExit(reason: 'host' | 'request' = 'host'): void {
+    this.speech.cancelFinish()
     this.modeGeneration?.abort()
     this.suspendProcessing(reason)
     this.historyLifetime.abort()
@@ -1726,8 +1741,8 @@ export class LifecycleController implements AppController {
     if (!valid()) throw new Error(unavailable)
     if ((run.presentation || run.mic === 'glasses') && !ready) throw new Error(MIC_PAGE_ERROR)
     // Settings may have changed during the wait: use the record active now.
-    const record = activeStt(this.d.getSettings())
-    if (!record || validateSttRecord(record).length > 0) {
+    const record = recognition(this.d.getSettings())
+    if (!record || speechIssues(record).length > 0) {
       this.settingsError(startUse(run.mode, run.ai))
       throw new Error(START_ERROR.settings)
     }
@@ -1776,7 +1791,9 @@ export class LifecycleController implements AppController {
     this.lens.paused(this.lensSession(run))
     this.log('session', 'pause')
     // Teardown starts first (STT detached, mic unsubscribed at once): nothing is captured during the checkpoint.
-    await Promise.all([this.stopResources(), this.flush(run, true)])
+    const draining = !!this.speech.current?.finish
+    await Promise.all([this.stopResources(run, true), this.flush(run, true)])
+    if (draining && this.run === run) await this.flush(run, true)
     this.changed()
   }
 
@@ -1925,17 +1942,17 @@ export class LifecycleController implements AppController {
               this.engine.canFinishMinutes && run.ai.showMinutes ? this.d.postprocess.summaryDestination() : undefined,
           }
         : undefined
-    const minutesJob = run.persisted ? this.engine.endMinutesJob() : null
-    const pendingMinutes = minutesJob
-      ? { limited: minutesJob.limited, sessionCap: this.d.getSettings().caps.sessionCalls }
-      : undefined
+    const minutesAfterStop = run.persisted ? this.engine.prepareEndMinutes() : null
+    const sessionCap = this.d.getSettings().caps.sessionCalls
     run.cues = run.cues.filter((c) => !c.streaming)
     this.engine.beginEnd()
     const restoreCaptions = run.persisted ? this.lens.captionsForRetry() : undefined
     this.lens.idle()
     this.log('session', `end (${reason})`)
     this.changed()
-    await this.stopResources(run)
+    await this.stopResources(run, reason === 'end')
+    const minutesJob = minutesAfterStop?.() ?? null
+    const pendingMinutes = minutesJob ? { limited: minutesJob.limited, sessionCap } : undefined
     let result: EndResult
     if (run.persisted) {
       run.recordingDesired = false
@@ -2044,11 +2061,24 @@ export class LifecycleController implements AppController {
     this.lens.final(f.text, f.speaker, f.startMs, f.endMs, f.language)
   }
 
-  private stopResources(run = this.run): Promise<void> {
+  private stopResources(run = this.run, finish = false): Promise<void> {
     this.dictation?.cancel()
     if (run) this.saveStableSpeech(run)
     this.web.reset(this.now())
-    const closing = this.speech.stop(this.audio)
+    const closing = this.speech.stop(
+      this.audio,
+      run && finish
+        ? (lines) => {
+            if (!lines || lines.incomplete) run.saveIncomplete = true
+            for (const line of lines?.lines ?? []) {
+              run.transcript.addFinal(line.text, line.speaker, line.startMs, line.endMs, this.now())
+              if (this.run === run) this.lens.final(line.text, line.speaker, line.startMs, line.endMs, line.language)
+            }
+            if (lines?.lines.length && this.run === run) this.engine.clearUtterance()
+            run.dirty = true
+          }
+        : undefined,
+    )
     // A failed End can bring back the run after it left this.run.
     if (run) this.setPartial(run, null)
     this.sttKind = 'idle'
@@ -2060,7 +2090,7 @@ export class LifecycleController implements AppController {
 
   // ---- STT ----------------------------------------------------------------------------
 
-  private startStt(record: SttRecord): Promise<SttEngine | undefined> {
+  private startStt(record: Recognition): Promise<SttEngine | undefined> {
     this.web.reset(this.now())
     this.sttRecordKey = sttKey(record)
     this.sttKind = 'idle'
@@ -2084,8 +2114,8 @@ export class LifecycleController implements AppController {
       this.speech.flushStable()
       await this.speech.current.restart()
     } else {
-      const r = activeStt(this.d.getSettings())
-      if (r && validateSttRecord(r).length === 0) await this.startStt(r)
+      const r = recognition(this.d.getSettings())
+      if (r && speechIssues(r).length === 0) await this.startStt(r)
     }
   }
 
@@ -2169,7 +2199,8 @@ export class LifecycleController implements AppController {
       this.restoring.push(seg)
       return
     }
-    this.engine.onFinal({ text: seg.text, speaker: seg.speaker, at: seg.at })
+    if (!this.run && this.finalizing) this.engine.addEndSpeech(seg.text, seg.speaker, seg.at)
+    else this.engine.onFinal({ text: seg.text, speaker: seg.speaker, at: seg.at })
     if (!run.persisted) return
     const row = toSegmentRow(run.id, seg)
     run.speakers.rows.set(seg, row)
@@ -2270,8 +2301,8 @@ export class LifecycleController implements AppController {
       this.audio.current.kind !== 'off'
     )
       return
-    const record = activeStt(this.d.getSettings())
-    if (!record || validateSttRecord(record).length > 0) return
+    const record = recognition(this.d.getSettings())
+    if (!record || speechIssues(record).length > 0) return
     this.sttBlocked = false
     await this.startStt(record)
     if (gen === this.runGen && this.run === run && !this.sttBlocked) {
@@ -2543,8 +2574,8 @@ export class LifecycleController implements AppController {
 
   dictatePhone() {
     const settings = this.d.getSettings()
-    const record = activeStt(settings)
-    if (!this.phoneAvailable(settings) || !record || validateSttRecord(record).length) return
+    const record = recognition(settings)
+    if (!this.phoneAvailable(settings) || !record || speechIssues(record).length) return
     const release = this.holdStarts('dictation')
     if (!release) return
     let closing: Promise<void> | undefined
@@ -2569,6 +2600,7 @@ export class LifecycleController implements AppController {
     this.changed()
     return {
       cancel,
+      finishingSignal: job.finishingSignal,
       finish: () => job.finish(),
       result: job.result.then(async (value) => {
         try {
@@ -2587,7 +2619,7 @@ export class LifecycleController implements AppController {
     if (mic && (this.run?.mic !== mic || this.d.savingAI?.() || this.d.savingMic?.())) return
     const run = this.run
     const settings = this.d.getSettings()
-    const record = activeStt(settings)
+    const record = recognition(settings)
     if (
       !run ||
       run.id !== id ||
@@ -2603,16 +2635,20 @@ export class LifecycleController implements AppController {
       this.sttKind !== 'listening' ||
       this.sttBlocked ||
       !record ||
-      validateSttRecord(record).length ||
+      speechIssues(record).length ||
       this.sttRecordKey !== sttKey(record)
     )
       return
     const from = this.now()
-    const job = new Dictation(settings, () => {
-      this.dictation = undefined
-      if (this.run === run && run.phase === 'live') this.markGap(run, from, Math.max(from + 1, this.now()))
-      this.changed()
-    })
+    const job = new Dictation(
+      settings,
+      () => {
+        this.dictation = undefined
+        if (this.run === run && run.phase === 'live') this.markGap(run, from, Math.max(from + 1, this.now()))
+        this.changed()
+      },
+      true,
+    )
     this.dictation = job
     job.start((emit) => this.sttFactory(record, emit))
     this.changed()
@@ -2972,8 +3008,8 @@ export class LifecycleController implements AppController {
       this.changed()
       return
     }
-    const r = activeStt(s)
-    if (!r || validateSttRecord(r).length > 0) {
+    const r = recognition(s)
+    if (!r || speechIssues(r).length > 0) {
       // Active STT record deleted or unusable: no stream keeps a deleted key; recording resumes on fix.
       if (micChanged) run.mic = s.mic
       if (!this.sttBlocked) {
@@ -3198,7 +3234,7 @@ export class LifecycleController implements AppController {
           return (
             !(
               this.engine.minutesBlocked ||
-              this.engine.endMinutesLimited ||
+              this.warnMinutesLimit ||
               (screen.kind === 'endConfirm' && screen.recheck === 'renewed')
             ) || this.renderer.promptReady('endConfirm')
           )
@@ -3844,6 +3880,7 @@ export class LifecycleController implements AppController {
   }
 
   async testStt(record: SttRecord): Promise<TestResult> {
+    if (this.d.getSettings().localSpeech) return { ok: false, message: '端末内の認識を選択中です。' }
     if (this.startHolds) return { ok: false, message: this.holdReason }
     const r = await this.trackCall(() => (this.d.testStt ?? testSttConnection)(record))
     return r.result === 'ok' ? { ok: true, message: r.message } : { ok: false, message: r.message }
@@ -3880,12 +3917,18 @@ export class LifecycleController implements AppController {
     }
   }
 
+  private checkPhrase() {
+    const language = this.d.getSettings().localSpeech
+    return language && language !== 'ja'
+      ? localLanguages[language] + 'で短くあいさつしてください。'
+      : SELF_CHECK_TEXT.phrase
+  }
   private async selfCheck(token: { cancelled: boolean; readonly abort: AbortController }): Promise<void> {
     const ids: SelfCheckStageId[] = ['settings', 'glasses', 'mic', 'stt', 'llm']
     let stages: SelfCheckStage[] = ids.map((id) => ({ id, state: 'pending', message: '', fix: '' }))
     const publish = (done: boolean) => {
       if (token.cancelled) return
-      this.state = { ...this.state, selfCheck: { stages, phrase: SELF_CHECK_TEXT.phrase, done } }
+      this.state = { ...this.state, selfCheck: { stages, phrase: this.checkPhrase(), done } }
       for (const fn of [...this.listeners]) fn()
     }
     const set = (id: SelfCheckStageId, s: Partial<SelfCheckStage>) => {
@@ -3949,14 +3992,14 @@ export class LifecycleController implements AppController {
     set: (id: SelfCheckStageId, s: Partial<SelfCheckStage>) => void,
     fail: (id: SelfCheckStageId, message: string, fix?: string) => void,
   ): Promise<string | null> {
-    const record = activeStt(settings)
+    const record = recognition(settings)
     if (!record) {
       fail('stt', SELF_CHECK_TEXT.settingsFix)
       return null
     }
     const started = this.now()
     const mic = new MicCheck(started)
-    const sttCheck = new SttCheck(started)
+    const sttCheck = new SttCheck(started, 'local' in record)
     const stt = this.sttFactory(record, (e) => sttCheck.feed(e))
     this.checkSink = (f) => {
       mic.feed(f.samples, f.at)
@@ -3988,7 +4031,7 @@ export class LifecycleController implements AppController {
       if (token.cancelled || stopping) return
       const current = this.d.getSettings()
       const saving = this.d.savingMic?.()
-      if (!saving && settings.mic === current.mic && key === sttKey(activeStt(current))) return
+      if (!saving && settings.mic === current.mic && key === sttKey(recognition(current))) return
       failProbe(saving ? REFUSAL.micSaving : SELF_CHECK_TEXT.settingsChanged)
     }
     const unsubscribe = this.d.subscribe(checkSource)

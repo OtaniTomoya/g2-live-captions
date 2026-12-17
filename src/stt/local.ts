@@ -2,7 +2,7 @@ import { liveQuery } from 'dexie'
 import type { AppDB } from '../db'
 import type { LocalRequest } from './local-audio'
 import { modelFiles, revision, verifyFile } from './model'
-import { type PcmFrame, STT_REASON, type SttEngine, type SttEvent, type SttText } from './types'
+import { type PcmFrame, STT_REASON, type SttEngine, type SttEvent, type SttTail, type SttText } from './types'
 
 async function readModel(db: AppDB, signal: AbortSignal) {
   const rows = await db.transaction('r', db.speechModel, db.speechFiles, db.deletion, async () => {
@@ -28,6 +28,16 @@ export class LocalStt implements SttEngine {
   private timer: ReturnType<typeof setTimeout> | undefined
   private deadline = 0
   private busy = true
+  private drain:
+    | undefined
+    | {
+        result: Promise<SttTail | undefined>
+        resolve: (lines?: SttTail) => void
+        lines: SttText[]
+        sent: boolean
+        timer: ReturnType<typeof setTimeout>
+        deadline: number
+      }
   droppedFrames = 0
   constructor(
     private db: AppDB,
@@ -35,7 +45,18 @@ export class LocalStt implements SttEngine {
     private language = 'ja',
     private probe = false,
   ) {}
-  private clear() {
+  private clear(lines?: SttText[]) {
+    if (this.drain) {
+      clearTimeout(this.drain.timer)
+      this.drain.resolve(
+        lines
+          ? { lines, incomplete: false }
+          : this.drain.lines.length
+            ? { lines: this.drain.lines, incomplete: true }
+            : undefined,
+      )
+      this.drain = undefined
+    }
     this.job?.abort()
     this.job = null
     this.worker?.terminate()
@@ -48,7 +69,7 @@ export class LocalStt implements SttEngine {
   private fail() {
     this.droppedFrames += this.queue.length
     this.clear()
-    this.emit({ type: 'status', status: { kind: 'error', reason: STT_REASON.failed } })
+    this.emit({ type: 'status', status: { kind: 'error', reason: STT_REASON.local } })
   }
   private arm() {
     clearTimeout(this.timer)
@@ -96,14 +117,19 @@ export class LocalStt implements SttEngine {
         let loading = true
         worker.onmessage = async ({ data }: MessageEvent<SttText[] | null>) => {
           if (!active()) return
-          if (!Array.isArray(data) || Date.now() >= this.deadline) return fail()
+          if (!Array.isArray(data) || Date.now() >= Math.min(this.deadline, this.drain?.deadline ?? Infinity))
+            return fail()
           if (loading || data.length) {
             const ok = await installed()
             if (!active()) return
-            if (!ok || Date.now() >= this.deadline) return fail()
+            if (!ok || Date.now() >= Math.min(this.deadline, this.drain?.deadline ?? Infinity)) return fail()
           }
           clearTimeout(this.timer)
-          if (loading) {
+          if (this.drain) {
+            if (!loading) this.drain.lines.push(...data)
+            loading = false
+            if (this.drain.sent) return this.clear(this.drain.lines)
+          } else if (loading) {
             loading = false
             this.emit({ type: 'status', status: { kind: 'listening' } })
           } else {
@@ -126,8 +152,26 @@ export class LocalStt implements SttEngine {
       })
       .catch(fail)
   }
+  finish(): Promise<SttTail | undefined> {
+    if (!this.job) return Promise.resolve(undefined)
+    if (this.drain) return this.drain.result
+    let settle!: (lines?: SttTail) => void
+    const result = new Promise<SttTail | undefined>((resolve) => {
+      settle = resolve
+    })
+    this.drain = {
+      resolve: settle,
+      lines: [],
+      sent: false,
+      deadline: Date.now() + 30000,
+      timer: setTimeout(() => this.fail(), 30000),
+      result,
+    }
+    this.pump()
+    return result
+  }
   push(frame: PcmFrame) {
-    if (!this.job || !frame.samples.length) return
+    if (!this.job || this.drain || !frame.samples.length) return
     if (this.samples + frame.samples.length > 480000 || this.queue.length >= 3000) {
       this.droppedFrames++
       this.fail()
@@ -145,7 +189,7 @@ export class LocalStt implements SttEngine {
     this.pump()
   }
   private pump() {
-    if (this.busy || !this.worker || !this.queue.length) return
+    if (this.busy || !this.worker || (!this.queue.length && !this.drain)) return
     const behind = this.samples >= 16000
     const frames: PcmFrame[] = []
     let n = 0
@@ -155,12 +199,14 @@ export class LocalStt implements SttEngine {
       frames.push(frame)
       n += frame.samples.length
     }
+    const finish = this.drain && !frames.length
+    if (this.drain && finish) this.drain.sent = true
     this.samples -= n
     this.busy = true
     this.arm()
     try {
       this.worker.postMessage(
-        { frames, behind } satisfies LocalRequest,
+        { frames, behind, ...(finish && { finish: true }) } satisfies LocalRequest,
         frames.map((f) => f.samples.buffer as ArrayBuffer),
       )
     } catch {

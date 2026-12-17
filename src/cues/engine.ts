@@ -544,7 +544,7 @@ export class CueEngine {
       !this.backlog.length &&
       !this.endOnly.length &&
       !this.folding?.evicted.length &&
-      HARD_CAP <= END_MINUTES_MAX_CHARS
+      this.ctx.chars <= END_MINUTES_MAX_CHARS
     )
       return false
     return this.canFinishMinutes && speechTail(END_MINUTES_MAX_CHARS, ...this.endParts()).limited
@@ -555,15 +555,27 @@ export class CueEngine {
    * on, summary not blocked, cue state not off, session cap left, ≥ END_MINUTES_MIN_CHARS).
    */
   endMinutesJob(): EndMinutesJob | null {
+    return this.prepareEndMinutes()?.() ?? null
+  }
+
+  addEndSpeech(text: string, speaker: Speaker, at: number) {
+    this.ctx.add(text, speaker, at)
+  }
+
+  prepareEndMinutes(): (() => EndMinutesJob | null) | null {
     if (this.sessionId === null || !this.mode || !this.canFinishMinutes) return null
-    const { lines, limited } = speechTail(END_MINUTES_MAX_CHARS, ...this.endParts())
-    if (!limited && lines.reduce((n, e) => n + e.text.length, 0) < END_MINUTES_MIN_CHARS) return null
-    return {
-      sessionId: this.sessionId,
-      outputLanguage: this.mode.outputLanguage,
-      limited,
-      lines: this.backlogLines(lines),
-      recent: [...this.recentMinutes],
+    const sessionId = this.sessionId
+    const outputLanguage = this.mode.outputLanguage
+    return () => {
+      const { lines, limited } = speechTail(END_MINUTES_MAX_CHARS, ...this.endParts())
+      if (!limited && lines.reduce((n, e) => n + e.text.length, 0) < END_MINUTES_MIN_CHARS) return null
+      return {
+        sessionId,
+        outputLanguage,
+        limited,
+        lines: this.backlogLines(lines),
+        recent: [...this.recentMinutes],
+      }
     }
   }
 
@@ -630,6 +642,11 @@ export class CueEngine {
     this.maybeFold()
   }
 
+  clearUtterance() {
+    this.utterance = ''
+    this.fragments = ''
+    this.pendingChars = 0
+  }
   onUtteranceEnd(_at: number): void {
     if (!this.started) return
     const u = this.utterance.trim()

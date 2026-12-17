@@ -1,4 +1,5 @@
-import { activeStt, containsCredential, type Settings, validateSttRecord } from '../config'
+import type { Recognition } from '../config'
+import { containsCredential, recognition, type Settings, speechIssues } from '../config'
 import { type AppDB, type Receipt, takeDailyCall } from '../db'
 import { Dictation } from '../dictation'
 import type { Frame } from '../glasses/frame'
@@ -9,8 +10,7 @@ import { LLM_FAILURE_MESSAGE } from '../llm/check'
 import { abortable, LlmError, type LlmTransport } from '../llm/client'
 import { lensGuide, manualQuestion } from '../manual'
 import { type Correction, previewCorrection, saveCorrection, watchCorrection } from '../memory-correction'
-import type { PcmFrame } from '../stt/types'
-import type { SttFactory } from './controller'
+import type { PcmFrame, SttEngine, SttEvent } from '../stt/types'
 import { readerPages, readerText } from './reader'
 
 interface Options {
@@ -19,7 +19,7 @@ interface Options {
   db: AppDB
   now: () => number
   transport: LlmTransport
-  create: SttFactory
+  create: (record: Recognition, emit: (e: SttEvent) => void) => SttEngine
   openMic: () => Promise<boolean>
   stopMic: () => Promise<boolean>
   show: (frame: Frame) => void
@@ -143,8 +143,8 @@ export class AskTile {
   async listen() {
     const d = this.d
     this.question = ''
-    const record = activeStt(d.settings)
-    if (!record || validateSttRecord(record).length || !d.valid())
+    const record = recognition(d.settings)
+    if (!record || speechIssues(record).length || !d.valid())
       return this.display('error', 'スマホで音声認識とAIの設定を確認してください。')
     const problem = d.transport.preflight('actions')
     if (problem) return this.display('error', LLM_FAILURE_MESSAGE[problem])
@@ -153,7 +153,6 @@ export class AskTile {
       'グラスのマイクで質問してください。最大20秒です。操作の質問は「使い方」に続けて項目名を話します。',
     )
     const job = new Dictation(d.settings, () => {
-      this.job = undefined
       this.closing = d.stopMic().catch(() => false)
       this.display('closing', '音声入力を終了しています。')
     })
@@ -166,6 +165,7 @@ export class AskTile {
         if (!ok && this.job === job) this.micFailed()
       })
     const result = await job.result
+    if (this.job === job) this.job = undefined
     if (!(await this.closing)) return this.close()
     if (this.lifetime.signal.aborted) return
     if ('error' in result) return this.display('error', result.error)

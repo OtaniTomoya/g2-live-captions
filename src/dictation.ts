@@ -4,7 +4,7 @@ import type { PcmFrame, SttEngine, SttEvent } from './stt/types'
 import { joinText } from './translate/units'
 
 export type DictationResult = { text: string } | { error: string }
-export type DictationHandle = Pick<Dictation, 'finish' | 'cancel' | 'result'>
+export type DictationHandle = Pick<Dictation, 'finish' | 'cancel' | 'result'> & { finishingSignal?: Promise<void> }
 
 export class Dictation {
   private readonly session = new SttSession((e) => this.receive(e))
@@ -13,6 +13,11 @@ export class Dictation {
   private stable = ''
   private partial = ''
   private ended = false
+  private finishing = false
+  private signalFinish!: () => void
+  readonly finishingSignal = new Promise<void>((resolve) => {
+    this.signalFinish = resolve
+  })
   private resolve!: (result: DictationResult) => void
   readonly result = new Promise<DictationResult>((resolve) => {
     this.resolve = resolve
@@ -21,6 +26,7 @@ export class Dictation {
   constructor(
     private readonly settings: Settings,
     private readonly release: () => void,
+    private readonly keepIsolated = false,
   ) {}
 
   start(create: (emit: (e: SttEvent) => void) => SttEngine) {
@@ -32,6 +38,8 @@ export class Dictation {
   }
 
   private failed() {
+    if (this.settings.localSpeech)
+      return this.cancel('端末内で認識できませんでした。モデルの保存状態を確認してください。')
     this.cancel('音声入力に接続できません。音声認識の設定や同時接続数を確認してください。')
   }
 
@@ -49,13 +57,33 @@ export class Dictation {
       this.partial = ''
     } else this.partial = text
     if (joinText(this.stable, this.partial).trim().length > 500) return this.cancel('500文字以内で話し直してください。')
-    if (text) {
+    if (text && !this.session.current?.finish) {
       clearTimeout(this.quiet)
       this.quiet = setTimeout(() => this.finish(), 2000)
     }
   }
 
   finish() {
+    if (this.ended || this.finishing) return
+    const engine = this.session.current
+    if (!engine?.finish) return this.complete()
+    this.finishing = true
+    this.signalFinish()
+    clearTimeout(this.limit)
+    clearTimeout(this.quiet)
+    const tail = engine.finish()
+    if (!this.keepIsolated) this.release()
+    void tail
+      .then((lines) => {
+        if (this.ended) return
+        if (!lines || lines.incomplete) return this.failed()
+        for (const line of lines.lines) this.stable = joinText(this.stable, line.text).trim()
+        if (this.stable.length > 500) return this.cancel('500文字以内で話し直してください。')
+        this.complete()
+      })
+      .catch(() => this.failed())
+  }
+  private complete() {
     const text = joinText(this.stable, this.partial).trim()
     if (!text) return this.cancel('聞き取れませんでした。もう一度お試しください。')
     if (containsCredential(text, this.settings)) return this.cancel('キーを含む音声入力は使えません。')
@@ -73,7 +101,7 @@ export class Dictation {
     clearTimeout(this.quiet)
     this.stable = this.partial = ''
     void this.session.stop().catch(() => {})
-    this.release()
+    if (!this.finishing || this.keepIsolated) this.release()
     this.resolve(result)
   }
 }

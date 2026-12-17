@@ -1,5 +1,5 @@
 import { useRef, useState } from 'preact/hooks'
-import { activeStt, originOf, validateSttRecord } from '../config'
+import { originOf, recognition, speechIssues } from '../config'
 import {
   normalizeScript,
   readScript,
@@ -167,8 +167,8 @@ export function PresentationPage() {
                 live
               )
                 return null
-              const record = activeStt(settings)
-              if (!record || validateSttRecord(record).length) {
+              const record = recognition(settings)
+              if (!record || speechIssues(record).length) {
                 overlays.toast('設定で音声認識の接続先とキーを確認してください。', 'danger')
                 return null
               }
@@ -178,9 +178,11 @@ export function PresentationPage() {
                   header: '音声に合わせて台本を進めますか',
                   message:
                     (settings.mic === 'phone' ? 'スマホ' : 'グラス') +
-                    'のマイクで録音し、音声を ' +
-                    originOf(record.endpoint.baseUrl) +
-                    ' に送ります。認識料金がかかることがあります。' +
+                    ('local' in record
+                      ? 'のマイクで録音し、端末内で認識します。'
+                      : 'のマイクで録音し、音声を ' +
+                        originOf(record.endpoint.baseUrl) +
+                        ' に送ります。認識料金がかかることがあります。') +
                     (settings.privateMode ? '文字起こしは保存しません。' : '文字起こしを端末の会話履歴に保存します。') +
                     '周囲の方の同意を得てください。',
                   confirm: '録音して開始',

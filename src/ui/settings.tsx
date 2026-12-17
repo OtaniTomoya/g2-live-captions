@@ -117,10 +117,11 @@ export function SettingsPage() {
           <ion-label>
             音声認識
             <p>
-              {stt ? stt.label : '未選択'}　既定のマイク: {settings.mic === 'glasses' ? 'グラス' : 'スマホ'}
+              {settings.localSpeech ? '端末内' : stt ? stt.label : '未選択'}　既定のマイク:{' '}
+              {settings.mic === 'glasses' ? 'グラス' : 'スマホ'}
             </p>
           </ion-label>
-          {stt ? <RecordChip record={stt} kind="stt" /> : null}
+          {!settings.localSpeech && stt ? <RecordChip record={stt} kind="stt" /> : null}
         </ion-item>
         <ion-item button={true} detail={true} data-testid="nav-memory-import" onClick={go(<MemoryImport />)}>
           記憶を取り込む
@@ -373,7 +374,11 @@ export function DisplayPage() {
       <Hint>
         「設定 →
         音声認識」で使用中の接続先を開き、言語を「自動（多言語）」にしてください。対応言語はモデルによって異なります。外国語に固定すると、日本語を誤認識して翻訳料がかかることがあります。
-        {activeStt(settings)?.languageMode === 'ja' ? '現在の言語は「日本語」です。' : ''}
+        {settings.localSpeech
+          ? '端末内で選んだ言語だけを認識します。'
+          : activeStt(settings)?.languageMode === 'ja'
+            ? '現在の言語は「日本語」です。'
+            : ''}
         スマホの「対訳」に原文と訳を表示します。グラスの長押しで訳を隠しても翻訳と課金は続きます。
       </Hint>
       <ion-list inset={true}>
@@ -760,7 +765,8 @@ export function AboutPage() {
   const llm = activeLlm(settings)
   const stt = activeStt(settings)
   const ready =
-    (llm && recordChip(llm, 'llm') === '接続済み' ? 1 : 0) + (stt && recordChip(stt, 'stt') === '接続済み' ? 1 : 0)
+    (llm && recordChip(llm, 'llm') === '接続済み' ? 1 : 0) +
+    (settings.localSpeech || (stt && recordChip(stt, 'stt') === '接続済み') ? 1 : 0)
   return (
     <Page title="このアプリについて" back={true}>
       <ion-list inset={true}>

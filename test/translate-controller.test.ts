@@ -1614,3 +1614,18 @@ it('§101 restarts the delivery interval after foreground exit even with the pho
     await c.dispose()
   }
 })
+
+it('keeps local translation input off the cloud on a missing model and a retry', async () => {
+  const { c, stts, transport } = setup({ settings: configured({ localSpeech: 'en', mic: 'phone' }) })
+  try {
+    await c.start()
+    await settle()
+    expect(c.getTranslateState().statusLine).toContain(STATUS_TEXT.localSpeech)
+    await c.retryStt()
+    await settle()
+    expect(stts).toHaveLength(0)
+    expect(transport.calls).toHaveLength(0)
+  } finally {
+    await c.dispose()
+  }
+})
