@@ -134,6 +134,51 @@ describe('§117 offline speech', () => {
     await vi.advanceTimersByTimeAsync(5000)
     expect(events).toHaveLength(before)
   })
+  it.each(['stall', 'queue', 'refusal'] as const)(
+    'checkpoints cloud loss on %s even after full local recovery',
+    async (cause) => {
+      const { engine, cloud, events, open, close, status } = setup()
+      await engine.start()
+      open()
+      cloud.push.mockImplementationOnce(() => {
+        cloud.droppedFrames += 2
+        if (cause === 'stall') close()
+        if (cause === 'refusal') status({ kind: 'error', reason: STT_REASON.keyNeeded })
+      })
+      engine.push(frame(1))
+      expect(events.at(-1)).toMatchObject({
+        status: {
+          fallback: 'lost',
+          kind: cause === 'refusal' ? 'error' : cause === 'stall' ? 'reconnecting' : 'listening',
+        },
+      })
+      expect(engine.droppedFrames).toBe(2)
+      await vi.advanceTimersByTimeAsync(3000)
+      if (cause === 'stall') open()
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(events.at(-1)).toEqual({
+        type: 'status',
+        status: cause === 'refusal' ? { kind: 'error', reason: STT_REASON.keyNeeded } : { kind: 'listening' },
+      })
+      expect(await engine.finish?.()).toEqual({ lines: [], incomplete: true })
+      await engine.stop()
+    },
+  )
+  it('reports a later async cloud loss again, without replaying or double counting', async () => {
+    const { engine, cloud, events, open, close } = setup()
+    await engine.start()
+    open()
+    for (const count of [1, 3]) {
+      cloud.droppedFrames = count
+      close()
+      expect(events.at(-1)).toMatchObject({ status: { kind: 'reconnecting', fallback: 'lost' } })
+      open()
+      await vi.advanceTimersByTimeAsync(4000)
+      expect(engine.droppedFrames).toBe(count)
+    }
+    expect(cloud.push).not.toHaveBeenCalled()
+    await engine.stop()
+  })
   it('bounds held audio during recovery and reports the loss', async () => {
     const { engine, close, open, events } = setup()
     await engine.start()

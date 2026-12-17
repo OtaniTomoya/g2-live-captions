@@ -19,6 +19,7 @@ export class FallbackStt implements SttEngine {
   private timer?: ReturnType<typeof setTimeout>
   private drain: undefined | Promise<SttTail | undefined>
   private interrupted = false
+  private observedCloudDrops = 0
   private lost = 0
   private failed = false
   private partial = false
@@ -72,6 +73,8 @@ export class FallbackStt implements SttEngine {
       return
     }
     this.status = e.status
+    this.checkCloudLoss()
+    if (!this.active) return
     switch (e.status.kind) {
       case 'listening':
         clearTimeout(this.timer)
@@ -138,6 +141,13 @@ export class FallbackStt implements SttEngine {
   }
   private transfer() {
     for (const f of this.cloud.takeUnsent?.() ?? []) this.push(f)
+  }
+  private checkCloudLoss() {
+    const count = this.cloud.droppedFrames
+    if (count <= this.observedCloudDrops) return
+    // The provider already counts these in droppedFrames. Only propagate the warning.
+    this.observedCloudDrops = count
+    this.warnLoss()
   }
   private warnLoss() {
     if (!this.active) return
@@ -226,6 +236,7 @@ export class FallbackStt implements SttEngine {
     } else if (this.local) this.local.push(frame)
     else if (this.status.kind === 'listening') {
       this.cloud.push(frame)
+      this.checkCloudLoss()
       if (this.local) this.transfer()
     }
   }
