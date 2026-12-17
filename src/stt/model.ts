@@ -1,3 +1,4 @@
+import { liveQuery } from 'dexie'
 import type { AppDB } from '../db'
 import { abortable } from '../llm/client'
 import { MODEL_ORIGINS } from '../providers'
@@ -52,8 +53,17 @@ export async function removeModel(db: AppDB) {
   })
 }
 
+export async function checkSpace(signal: AbortSignal) {
+  const space = await abortable(
+    globalThis.navigator?.storage?.estimate?.().catch(() => undefined) ?? Promise.resolve(undefined),
+    signal,
+  )
+  if (space?.quota !== undefined && space.usage !== undefined && space.quota - space.usage < 2 * modelBytes)
+    throw new SpaceError()
+}
 export async function installModel(db: AppDB, lifetime: AbortSignal, progress: (count: number) => void) {
-  const signal = AbortSignal.any([lifetime, AbortSignal.timeout(300000)])
+  const stale = new AbortController()
+  const signal = AbortSignal.any([lifetime, stale.signal, AbortSignal.timeout(300000)])
   signal.throwIfAborted()
   if (!crypto.subtle) throw new DeliveryError()
   const request = crypto.randomUUID()
@@ -63,15 +73,20 @@ export async function installModel(db: AppDB, lifetime: AbortSignal, progress: (
     signal.throwIfAborted()
     await db.speechModel.put({ ...current, id: 'state', request })
   })
-  const space = await abortable(
-    globalThis.navigator?.storage?.estimate?.().catch(() => undefined) ?? Promise.resolve(undefined),
-    signal,
-  )
-  if (space?.quota !== undefined && space.usage !== undefined && space.quota - space.usage < 2 * modelBytes)
-    throw new SpaceError()
+  const invalidate = () => stale.abort()
+  const current = async () =>
+    (await db.speechModel.get('state'))?.request === request && !(await db.deletion.get('all'))
+  const watch = liveQuery(() => current().catch(() => false)).subscribe({
+    next: (ok) => {
+      if (!ok) invalidate()
+    },
+    error: invalidate,
+  })
   const rows: { path: string; bytes: ArrayBuffer }[] = []
   try {
+    await checkSpace(signal)
     for (const file of modelFiles) {
+      if (!(await current())) invalidate()
       signal.throwIfAborted()
       const response = await abortable(
         fetch(base + file.path, { credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store', signal }),
@@ -86,12 +101,15 @@ export async function installModel(db: AppDB, lifetime: AbortSignal, progress: (
       rows.push({ path: file.path, bytes })
       progress(rows.length)
     }
-  } catch {
+  } catch (e) {
+    if (e instanceof SpaceError) throw e
     signal.throwIfAborted()
     throw new DeliveryError()
+  } finally {
+    watch.unsubscribe()
   }
   await db.transaction('rw', db.speechModel, db.speechFiles, db.deletion, async () => {
-    if ((await db.speechModel.get('state'))?.request !== request || (await db.deletion.get('all'))) throw new Error()
+    if (!(await current())) invalidate()
     signal.throwIfAborted()
     await db.speechFiles.clear()
     await db.speechFiles.bulkPut(rows)

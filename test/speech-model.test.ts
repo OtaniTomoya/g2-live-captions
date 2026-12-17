@@ -22,7 +22,7 @@ beforeEach(async () => {
     Object.assign(file, { size: 3, digest: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad' })
 })
 afterEach(async () => {
-  modelFiles.forEach((f, i) => Object.assign(f, original[i]))
+  for (const [i, f] of modelFiles.entries()) Object.assign(f, original[i])
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   await db.delete()
@@ -76,7 +76,7 @@ it.each(['erase', 'remove', 'newer', 'abort'])('does not restore files after %s'
   const gate = new Promise<Response>((done) => {
     resolve = done
   })
-  const get = vi.fn(async () => asset()).mockReturnValueOnce(gate)
+  const get = vi.fn(async (_url: string, _opts: RequestInit) => asset()).mockReturnValueOnce(gate)
   vi.stubGlobal('fetch', get)
   const job = new AbortController()
   const first = expect(install(job.signal)).rejects.toThrow()
@@ -88,8 +88,10 @@ it.each(['erase', 'remove', 'newer', 'abort'])('does not restore files after %s'
     get.mockResolvedValueOnce(asset('bad'))
     await expect(install()).rejects.toThrow()
   }
+  await vi.waitFor(() => expect(get.mock.calls[0]?.[1].signal?.aborted).toBe(true))
   resolve(asset())
   await first
+  expect(get).toHaveBeenCalledTimes(kind === 'newer' ? 2 : 1)
   expect(await db.speechFiles.count()).toBe(0)
 })
 it('rejects insufficient space before downloading', async () => {

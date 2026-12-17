@@ -1,6 +1,6 @@
 import { liveQuery } from 'dexie'
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
-import { DeliveryError, installModel, modelFiles, removeModel, revision, SpaceError } from '../stt/model'
+import { checkSpace, DeliveryError, installModel, modelFiles, removeModel, revision, SpaceError } from '../stt/model'
 import { Hint, Page } from './common'
 import { useData, useEnv } from './env'
 
@@ -8,6 +8,16 @@ export function ModelPage() {
   const { store, nav, controller, overlays } = useEnv()
   const { settings } = useData()
   const [saved, setSaved] = useState<string>()
+  const [low, setLow] = useState(false)
+  async function recheck() {
+    try {
+      await checkSpace(AbortSignal.timeout(5000))
+      setLow(false)
+      say('')
+    } catch (e) {
+      if (!(e instanceof SpaceError)) say('空き容量を確認できませんでした。')
+    }
+  }
   const [message, say] = useState('')
   const [busy, setBusy] = useState<'get' | 'delete'>()
   const pending = useRef<AbortController | null>(null)
@@ -66,20 +76,22 @@ export function ModelPage() {
           return
         if (!store.active() || signal.aborted) return
         await removeModel(store.db)
-        say('モデルを削除しました。')
+        say('')
+        if (low) void recheck()
       } else {
         say('取得を準備中')
         await installModel(store.db, signal, (n) =>
           say(n === modelFiles.length ? '保存中' : n + ' / ' + modelFiles.length + ' ファイルを確認済み'),
         )
-        say('モデルを保存しました。')
+        say('')
       }
     } catch (e) {
+      if (e instanceof SpaceError) setLow(true)
       say(
-        signal.aborted
+        signal.aborted || (e instanceof DOMException && e.name === 'AbortError')
           ? '操作を中止しました。'
           : e instanceof SpaceError
-            ? '空き容量が足りません。約90 MB以上の空きを確保してください。'
+            ? ''
             : e instanceof DeliveryError || (e instanceof DOMException && e.name === 'TimeoutError')
               ? 'モデルを取得できませんでした。通信環境や配布元への接続を確認してください。'
               : remove
@@ -125,11 +137,16 @@ export function ModelPage() {
         ) : (
           <ion-item
             button={true}
-            disabled={saved === undefined || !!busy || settings.privateMode || !crypto.subtle}
+            disabled={low || saved === undefined || !!busy || settings.privateMode || !crypto.subtle}
             data-testid="get-model"
             onClick={() => void action(false)}
           >
             {saved ? 'モデルを再取得' : 'モデルを取得'}
+          </ion-item>
+        )}
+        {low && (
+          <ion-item button={true} data-testid="recheck-model" onClick={() => void recheck()}>
+            空き容量を再確認
           </ion-item>
         )}
         {saved && (
@@ -138,6 +155,7 @@ export function ModelPage() {
           </ion-item>
         )}
       </ion-list>
+      {low && <Hint>空き容量が足りません。約90 MB以上の空きを確保してください。</Hint>}
       <div role="status">{message && <Hint>{message}</Hint>}</div>
     </Page>
   )
