@@ -24,6 +24,7 @@ export class AudienceReader {
   private waiting = false
   private removed = false
   private exitTimer: ReturnType<typeof setTimeout> | undefined
+  private deadline = 0
   private confirmation: ReturnType<typeof setTimeout> | undefined
   private cancel() {
     clearTimeout(this.confirmation)
@@ -64,18 +65,24 @@ export class AudienceReader {
   input(g: Gesture) {
     if (this.disposed) return
     if (g.kind === 'longPress') return this.exit()
-    if (this.waiting || this.view.state === 'busy' || !this.delivered()) return
+    if (this.confirmation !== undefined && g.kind !== 'doubleClick') {
+      this.cancel()
+      return this.draw()
+    }
+    if (this.waiting || this.view.state === 'busy') return
+    if (!this.delivered()) return this.draw()
     if (this.view.state === 'closed') return this.exit()
     if (this.view.state === 'stale') return
     if (this.confirmation !== undefined) {
       this.cancel()
-      if (g.kind !== 'doubleClick') return this.draw()
+      if (g.kind !== 'doubleClick' || performance.now() >= this.deadline) return this.draw()
       this.waiting = true
       this.draw()
       this.send('close', '')
       return
     }
     if (g.kind === 'doubleClick') {
+      this.deadline = performance.now() + 5000
       this.confirmation = setTimeout(() => {
         this.cancel()
         this.draw()
@@ -151,7 +158,13 @@ export class AudienceReader {
             : this.removed
               ? A.next
               : state === 'failed'
-                ? A.failed
+                ? [
+                    q ? pageMarker(this.index, questions.length) : '',
+                    pages.length > 1 ? pageMarker(this.page, pages.length) : '',
+                    A.failed,
+                  ]
+                    .filter(Boolean)
+                    .join(' ')
                 : normal
     this.show({ layout: pagedLayout('reader'), text: { main, footer }, images: {} })
   }

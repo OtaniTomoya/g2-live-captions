@@ -3024,6 +3024,7 @@ export class LifecycleController implements AppController {
         this.leaveVoice()
         this.closeAsk()
         this.hubBackground = true
+        if (this.reader instanceof AudienceReader) this.closeReader()
         this.reminder('', '')
         this.dictation?.cancel()
         if (this.hub.active) {
@@ -3081,7 +3082,8 @@ export class LifecycleController implements AppController {
     if (this.reader) {
       if (
         !list &&
-        (input.gesture.kind === 'doubleClick' ||
+        (this.reader instanceof AudienceReader ||
+          input.gesture.kind === 'doubleClick' ||
           input.gesture.kind === 'longPress' ||
           this.renderer.promptReady('reader'))
       )

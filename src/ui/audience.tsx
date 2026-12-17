@@ -18,6 +18,7 @@ export function AudiencePage() {
   const [temporary, keep] = useState<{ saved: Presenter; room: Room }>()
   const [rows, show] = useState<AudienceQuestion[]>()
   const [message, say] = useState('')
+  const [polling, setPolling] = useState(false)
   const [busy, setBusy] = useState(false)
   const pending = useRef<AbortController | null>(null)
   const refresh = useRef<AbortController | null>(null)
@@ -41,6 +42,23 @@ export function AudiencePage() {
   }
   const [reading, setReading] = useState(false)
   const [issue, setIssue] = useState<'stale' | 'failed'>()
+  const refreshed = useRef(-Infinity)
+  const expired = () => performance.now() - refreshed.current >= 25000
+  function outdated() {
+    setIssue('stale')
+    say(stale)
+    viewer.current?.update({ questions: rows ?? [], state: 'stale' })
+  }
+  useLayoutEffect(() => {
+    if (!online || !reading || closing.current) return
+    const timer = setTimeout(
+      () => {
+        if (expired() && !closing.current) outdated()
+      },
+      Math.max(0, refreshed.current + 25000 - performance.now()),
+    )
+    return () => clearTimeout(timer)
+  }, [rows, reading, online])
   const latest = useRef(act)
   useLayoutEffect(() => {
     latest.current = act
@@ -49,8 +67,8 @@ export function AudiencePage() {
       return
     }
     if (!online || !ready) viewer.current?.close()
-    else viewer.current?.update({ questions: rows, state: busy ? 'busy' : (issue ?? 'ready') })
-  }, [online, ready, rows, busy, issue, room, connection])
+    else viewer.current?.update({ questions: rows, state: busy || polling ? 'busy' : (issue ?? 'ready') })
+  }, [online, ready, rows, polling, busy, issue, room, connection])
 
   function stop() {
     viewer.current?.close()
@@ -59,6 +77,7 @@ export function AudiencePage() {
     refresh.current?.abort()
     pending.current = null
     refresh.current = null
+    setPolling(false)
     setBusy(false)
     show(undefined)
     edit('')
@@ -84,10 +103,12 @@ export function AudiencePage() {
       if (!active() || pending.current || refresh.current) return
       const job = new AbortController()
       refresh.current = job
+      setPolling(true)
       try {
         const result = await present(connection, { action: 'list', room }, job.signal, current)
         if (!job.signal.aborted && result.action === 'list') {
           setIssue(undefined)
+          refreshed.current = performance.now()
           show(result.questions)
           say((old) => (old === stale ? '' : old))
         }
@@ -104,13 +125,17 @@ export function AudiencePage() {
               : stale,
         )
       } finally {
-        if (refresh.current === job) refresh.current = null
+        if (refresh.current === job) {
+          refresh.current = null
+          setPolling(false)
+        }
       }
     }, 10000)
     return () => {
       clearInterval(timer)
       refresh.current?.abort()
       refresh.current = null
+      setPolling(false)
     }
   }, [ready, room, online, connection])
   async function act(
@@ -119,7 +144,11 @@ export function AudiencePage() {
     fromLens = false,
   ) {
     if (!active() || pending.current || current().audience !== connection) return
+    if (fromLens && refresh.current) return
+    if ((fromLens || action === 'answer') && (issue === 'stale' || expired())) return outdated()
     refresh.current?.abort()
+    refresh.current = null
+    setPolling(false)
     const job = new AbortController()
     pending.current = job
     setBusy(true)
@@ -144,6 +173,7 @@ export function AudiencePage() {
         )
           return
         if (signal.aborted || !active() || current().audience !== connection || !ready) return
+        if (expired()) return outdated()
         const handle = controller.openAudience(
           { questions: rows, state: 'ready' },
           (kind, question) => {
@@ -240,6 +270,7 @@ export function AudiencePage() {
         if (signal.aborted || result.action !== 'start') return
         keep({ saved: connection, room: result.room })
         setIssue(undefined)
+        refreshed.current = performance.now()
         displayed.current = result.room
         show([])
         try {
@@ -260,11 +291,12 @@ export function AudiencePage() {
       if (signal.aborted) return
       if (result.action === 'list') {
         setIssue(undefined)
+        refreshed.current = performance.now()
         displayed.current = room
         show(result.questions)
       }
       if (result.action === 'answer') {
-        setIssue(undefined)
+        setIssue(expired() ? 'stale' : undefined)
         show((old) => old?.filter((q) => q.id !== result.id))
         say('回答済みにしました。')
       }
@@ -287,7 +319,7 @@ export function AudiencePage() {
       if (signal.aborted) return
       const status = error instanceof AudienceFailure ? error.status : 0
       if (action === 'answer' || action === 'close' || action === 'list')
-        setIssue(action === 'list' ? 'stale' : 'failed')
+        setIssue(action === 'list' || expired() || issue === 'stale' ? 'stale' : 'failed')
       if (status === 410) endedOnLens()
       if (status === 410 || status === 403) show(undefined)
       if (action === 'save' || action === 'remove' || action === 'forget') say('設定を保存できませんでした。')
@@ -410,7 +442,11 @@ export function AudiencePage() {
                     <p>
                       {q.votes}票　{q.name || '匿名'}
                     </p>
-                    <ion-button data-testid="qa-answer" disabled={busy} onClick={() => void act('answer', q.id)}>
+                    <ion-button
+                      data-testid="qa-answer"
+                      disabled={busy || issue === 'stale'}
+                      onClick={() => void act('answer', q.id)}
+                    >
                       回答済みにする
                     </ion-button>
                   </ion-label>
