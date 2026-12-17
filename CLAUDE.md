@@ -47,6 +47,7 @@ agents.
 - When a chunk is done (a usable build), open `dev` → `main`, get it reviewed the same way, merge.
 
 ## Repo map
+- §108 presentation answers in src/lifecycle/presentation-preview.ts, src/ui/presentation-question.tsx and src/cues/references.ts. Tests in presentation-preview, ui-presentation-question and lifecycle-controller.
 - §107 voice following in src/voice-script.ts and src/lifecycle/presentation.ts. Tests in voice-script, lifecycle-controller and ui-script.
 - §106 presentation shortcuts in src/ui/home.tsx, src/ui/hub.tsx and src/lifecycle/controller.ts. Tests in ui-script, ui-settings and lifecycle-controller.
 - §105 manual lens in src/lifecycle/script-reader.ts, src/script-worker.ts and shared src/glasses/reader-text.ts. Tests in lifecycle-controller, ui-script, strings and script.

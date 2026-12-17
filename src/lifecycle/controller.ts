@@ -18,6 +18,7 @@ import {
   conversationAI,
   conversationSetupMessages,
   conversationUse,
+  documentCredential,
   type LlmRecord,
   llmForUse,
   type MicSource,
@@ -118,6 +119,7 @@ import type {
   LiveSession,
   LogLine,
   MicFailure,
+  PresentationAction,
   SelfCheckStage,
   SelfCheckStageId,
   StartOptions,
@@ -128,6 +130,7 @@ import { AskTile } from './ask-tile'
 import { IdleHub } from './hub'
 import { LensDriver, type LensSession } from './lens'
 import { Presentation, unavailable } from './presentation'
+import { PresentationPreview } from './presentation-preview'
 import { LensReader } from './reader'
 import { ScriptReader } from './script-reader'
 
@@ -260,6 +263,7 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
 interface Run {
   presentation?: Presentation
+  followEpoch?: boolean
   readonly speakers: LiveSpeakers
   draftAfter?: number
   followup?: DraftState | undefined
@@ -1425,8 +1429,87 @@ export class LifecycleController implements AppController {
       valid,
     )
   }
-  presentationControl(id: string, action: number | 'focus') {
-    if (this.run?.id === id) this.run.presentation?.control(action)
+  presentationControl(id: string, action: PresentationAction) {
+    const run = this.run
+    const p = run?.presentation
+    if (!run || run.id !== id || !p || p.invalid) return
+    if (typeof action === 'number' || action === 'focus') return p.control(action)
+    const current = p.preview
+    if (action === 'return' || (typeof action === 'object' && 'leave' in action)) {
+      if (current && (action === 'return' || action.leave === current.view.id)) {
+        p.interrupt()
+        this.changed()
+      }
+      return
+    }
+    const settings = this.d.getSettings()
+    if (run.phase !== 'live' || this.disposed || this.finalizing || globalThis.document?.hidden) return
+    if (action === 'hold' || action === 'edit') {
+      if (action === 'hold' ? !!current : !current || current.view.busy) return
+      const latest =
+        run.transcript
+          .all()
+          .slice()
+          .reverse()
+          .find((s) => s.speaker !== 'self')?.text ?? ''
+      const initial =
+        current?.view.question ??
+        (shortInstruction.safeParse(latest).success && !documentCredential(latest, settings) ? latest : '')
+      const preview = new PresentationPreview(
+        initial,
+        settings,
+        () => this.changed(),
+        () => {
+          if (p.preview === preview) {
+            p.notice = '資料や設定を確認できなくなったため台本に戻りました。'
+            p.interrupt()
+            this.changed()
+          }
+        },
+        current?.view.ids,
+      )
+      p.begin(preview, () => {
+        run.followEpoch = true
+        this.web.reset(this.now())
+      })
+      return
+    }
+    if (!current || current.settings !== settings) return
+    const failed = () => {
+      if (p.preview === current) {
+        p.notice = '資料回答を続けられないため台本に戻りました。'
+        p.interrupt()
+        this.changed()
+      }
+    }
+    if ('question' in action) {
+      void current.find(this.d.db, action.question, action.ids, this.d.getSettings).catch(failed)
+      return
+    }
+    if (this.drafting || this.d.savingAI?.()) return
+    const active = () =>
+      !this.disposed &&
+      this.run === run &&
+      run.phase === 'live' &&
+      p.preview === current &&
+      !globalThis.document?.hidden &&
+      this.d.getSettings() === settings
+    const job = current.lifetime
+    this.drafting = job
+    void current
+      .answer(action.confirm, this.draftDeps(), {
+        active,
+        remaining: () => settings.caps.sessionCalls - run.llmCalls,
+        reserve: (signal, receipt) => this.engine.reserveDraft(signal, receipt),
+      })
+      .then((pages) => {
+        if (pages && active()) p.show(current, pages)
+      })
+      .catch(failed)
+      .finally(() => {
+        if (this.drafting === job) this.drafting = null
+        this.changed()
+      })
   }
   private invalidateScript(run: Run) {
     if (this.run !== run || !run.presentation || run.presentation.invalid) return
@@ -2019,7 +2102,8 @@ export class LifecycleController implements AppController {
         this.changed()
         return
       case 'final': {
-        if (run.phase === 'live') run.presentation?.hear(e.text, e.speaker, e.endMs, e.startMs)
+        if (run.phase === 'live' && (!run.followEpoch || e.searchEpoch === this.web.epoch))
+          run.presentation?.hear(e.text, e.speaker, e.endMs, e.startMs)
         this.web.observe(e, true)
         run.transcript.addFinal(e.text, e.speaker, e.startMs, e.endMs, this.now())
         const speech =
@@ -2213,7 +2297,7 @@ export class LifecycleController implements AppController {
     this.lens.gap(from, to)
     this.engine.onPartial('')
     this.markDirty(run)
-    if (hadPartial) this.changed()
+    if (hadPartial || run.presentation) this.changed()
   }
 
   // ---- cues ---------------------------------------------------------------------------
@@ -2809,6 +2893,10 @@ export class LifecycleController implements AppController {
           (use) => JSON.stringify(llmForUse(this.lastSettings, use)) !== JSON.stringify(llmForUse(s, use)),
         ))
     this.lastSettings = s
+    if (this.run?.presentation?.preview) {
+      this.run.presentation.notice = '設定が変わったため台本に戻りました。'
+      this.run.presentation.interrupt()
+    }
     this.reader?.settingsChanged()
     if (this.run?.presentation && !this.run.presentation.safe(s)) this.invalidateScript(this.run)
     if (this.run && clearGuidance) {

@@ -34,15 +34,50 @@ export async function lookupReferences(
   getSettings: () => Settings,
 ): Promise<DocumentLookup | 'credential' | null | undefined> {
   if (!mode.useReferences || signal.aborted || !speech.trim()) return undefined
-  const limit = AbortSignal.any([signal, AbortSignal.timeout(1500)])
-  let worker: Worker | undefined
-  const initial = getSettings()
   const modeId = mode.id
   const links = () =>
     db.transaction('r', [db.modes, db.modeFiles, db.deletion], async () => {
       if ((await db.deletion.get('all')) || (await db.modes.get(modeId))?.useReferences !== true) return []
       return (await db.modeFiles.where({ modeId }).toArray()).map((l) => l.fileId).sort()
     })
+  return rankedDocuments(db, links, speech, signal, input, getSettings)
+}
+
+export function presentationDocuments(
+  db: AppDB,
+  selection: readonly string[],
+  speech: string,
+  signal: AbortSignal,
+  getSettings: () => Settings,
+) {
+  if (
+    !selection.length ||
+    selection.length > referenceLimit ||
+    new Set(selection).size !== selection.length ||
+    signal.aborted ||
+    !speech.trim()
+  )
+    return
+  const ids = [...selection]
+  const links = () =>
+    db.transaction('r', db.files, db.deletion, async () => {
+      if (await db.deletion.get('all')) return []
+      return (await db.files.bulkGet(ids)).every(Boolean) ? ids : []
+    })
+  return rankedDocuments(db, links, speech, signal, 'typed', getSettings)
+}
+
+async function rankedDocuments(
+  db: AppDB,
+  links: () => Promise<string[]>,
+  speech: string,
+  signal: AbortSignal,
+  input: 'typed' | 'spoken',
+  getSettings: () => Settings,
+): Promise<DocumentLookup | 'credential' | null | undefined> {
+  const limit = AbortSignal.any([signal, AbortSignal.timeout(1500)])
+  let worker: Worker | undefined
+  const initial = getSettings()
   try {
     const ids = await abortable(links(), limit)
     if (!ids.length || ids.length > referenceLimit) return undefined
@@ -58,7 +93,7 @@ export async function lookupReferences(
       limit,
     )
     limit.throwIfAborted()
-    if (!files.length) return undefined
+    if (!files.length || files.length !== ids.length) return undefined
     worker = new Worker(new URL('../reference-worker.ts', import.meta.url), { type: 'module' })
     const current = worker
     const hits = await abortable(

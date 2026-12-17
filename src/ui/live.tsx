@@ -27,6 +27,7 @@ import { ConfirmControl, liveControl } from './live-controls'
 import { LiveQuestion } from './live-question'
 import { SpeakerEditor, SpeakerPanel } from './live-speakers'
 import { openUseSheet } from './llm-use-ui'
+import { PresentationQuestion } from './presentation-question'
 
 /** Live session view (SPEC §11, I-056a, I-100a, §5.7). */
 
@@ -494,6 +495,8 @@ export function LivePage() {
       {live.presentation &&
         (live.presentation.invalid ? (
           <WarnCard>台本を確認できません。録音を終了してください。</WarnCard>
+        ) : live.presentation.hold ? (
+          <PresentationQuestion key={live.presentation.hold.id} live={live} />
         ) : (
           <ion-list inset={true}>
             <ion-list-header>
@@ -522,6 +525,12 @@ export function LivePage() {
             <ion-item button={true} onClick={() => env.controller.presentationControl?.(live.id, 'focus')}>
               {live.presentation.focus ? '集中表示を解除' : '前後の行だけを表示して集中'}
             </ion-item>
+            {live.presentation.notice && <Hint>{live.presentation.notice}</Hint>}
+            {live.phase === 'live' && (
+              <ion-item button={true} onClick={() => env.controller.presentationControl?.(live.id, 'hold')}>
+                読み位置を保って資料で回答
+              </ion-item>
+            )}
             <Hint>スワイプで前後を確認できます。4秒後に読み位置に戻ります。長押しで終了します。</Hint>
           </ion-list>
         ))}
