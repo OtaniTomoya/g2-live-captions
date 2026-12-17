@@ -1,4 +1,5 @@
 import { useRef, useState } from 'preact/hooks'
+import { activeStt, originOf, validateSttRecord } from '../config'
 import {
   normalizeScript,
   readScript,
@@ -11,14 +12,15 @@ import {
 import { evChecked, evValue, Hint, Page, WarnCard } from './common'
 import { useController, useData, useEnv } from './env'
 import { useTextPicker } from './files'
+import { LivePage } from './live'
 import { useRecords } from './people'
 import { useWrite } from './tasks'
 
 type Draft = { base: ScriptSnapshot; text: string }
 export function PresentationPage() {
-  const { store, overlays, controller } = useEnv()
+  const { store, overlays, controller, nav } = useEnv()
   const { settings } = useData()
-  const { presenting } = useController()
+  const { presenting, live } = useController()
   const { value, signal, notice } = useRecords(() => scriptSnapshot(store.db), undefined, true)
   const [draft, set] = useState<Draft>()
   const [error, report] = useState('')
@@ -141,6 +143,69 @@ export function PresentationPage() {
             保存済みの台本を表示
           </ion-item>
         )}
+        <ion-item
+          button={true}
+          data-testid="script-follow"
+          disabled={disabled || dirty || !!stale || !value?.body || presenting || !!live}
+          onClick={(e: Event) =>
+            void run(e, async (active) => {
+              if (
+                !active() ||
+                disabled ||
+                dirty ||
+                stale ||
+                !value?.revision ||
+                !value.body ||
+                !signal ||
+                presenting ||
+                live
+              )
+                return null
+              const record = activeStt(settings)
+              if (!record || validateSttRecord(record).length) {
+                overlays.toast('設定で音声認識の接続先とキーを確認してください。', 'danger')
+                return null
+              }
+              if (
+                !(await overlays.confirm({
+                  signal,
+                  header: '音声に合わせて台本を進めますか',
+                  message:
+                    (settings.mic === 'phone' ? 'スマホ' : 'グラス') +
+                    'のマイクで録音し、音声を ' +
+                    originOf(record.endpoint.baseUrl) +
+                    ' に送ります。認識料金がかかることがあります。' +
+                    (settings.privateMode ? '文字起こしは保存しません。' : '文字起こしを端末の会話履歴に保存します。') +
+                    '周囲の方の同意を得てください。',
+                  confirm: '録音して開始',
+                }))
+              )
+                return null
+              if (!active() || signal.aborted || store.get().settings !== settings) return 'expired'
+              try {
+                if (!controller.startPresentation) throw new Error()
+                await controller.startPresentation(value.revision, signal, active)
+                if (active() && controller.getState().live?.presentation) {
+                  nav.selectTab('home')
+                  nav.popToRoot()
+                  nav.push(<LivePage />)
+                }
+              } catch {
+                if (active())
+                  overlays.toast(
+                    '発表を開始できません。台本、音声認識の設定、グラスの接続とほかの操作を確認してください。',
+                    'danger',
+                  )
+              }
+              return null
+            })
+          }
+        >
+          録音して音声に合わせて進める
+        </ion-item>
+        <Hint>
+          発話が台本と一致すると次の行に進みます。ほかの方が台本を読むと進む場合があります。位置がずれたらスマホで行を指定できます。
+        </Hint>
         {(['scriptHidePaused', 'scriptDoubleExit'] as const).map((field) => (
           <ion-item key={field}>
             <ion-toggle

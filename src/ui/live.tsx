@@ -368,6 +368,7 @@ function Guidance({ live }: { live: LiveSession }) {
 }
 
 export function LivePage() {
+  const [line, setLine] = useState('')
   const env = useEnv()
   const { live, micCloseSource } = useController()
   const [switchingLens, setSwitchingLens] = useState(false)
@@ -408,7 +409,8 @@ export function LivePage() {
       : 'transcript'
   const transcriptLen = live?.transcript.length ?? 0
   useEffect(() => {
-    if (view !== 'transcript' || document.activeElement?.closest('[data-testid=draft-panel]')) return
+    if (live?.presentation || view !== 'transcript' || document.activeElement?.closest('[data-testid=draft-panel]'))
+      return
     const c = content.current as (HTMLElement & { scrollToBottom?: (ms: number) => Promise<void> }) | null
     void c?.scrollToBottom?.(200)
   }, [transcriptLen, view])
@@ -462,7 +464,12 @@ export function LivePage() {
             <div class="ion-text-center">この会話は保存されません。</div>
           )}
           <div class="control-bar">
-            <ion-button fill="outline" onClick={pauseOrResume} data-testid="pause-toggle">
+            <ion-button
+              fill="outline"
+              disabled={paused && !!live.presentation?.invalid}
+              onClick={pauseOrResume}
+              data-testid="pause-toggle"
+            >
               <ion-icon slot="start" name={paused ? 'play-outline' : 'pause-outline'} />
               {paused ? '再開' : '一時停止'}
             </ion-button>
@@ -484,7 +491,41 @@ export function LivePage() {
       {live.translationClockWarning && (
         <p class="hint">端末の時計を確認し、会話を一時停止してから再開すると、新しい発言から翻訳を再開します。</p>
       )}
-      {env.controller.setLensOff && (
+      {live.presentation &&
+        (live.presentation.invalid ? (
+          <WarnCard>台本を確認できません。録音を終了してください。</WarnCard>
+        ) : (
+          <ion-list inset={true}>
+            <ion-list-header>
+              台本　{live.presentation.line} / {live.presentation.total} 行
+            </ion-list-header>
+            <ion-item>
+              <ion-input
+                label="読み始める行"
+                type="number"
+                min="1"
+                max={live.presentation.total}
+                value={line}
+                onionInput={(e: Event) => setLine(evValue(e))}
+              />
+              <ion-button
+                slot="end"
+                disabled={!Number.isInteger(Number(line)) || Number(line) < 1 || Number(line) > live.presentation.total}
+                onClick={() => {
+                  env.controller.presentationControl?.(live.id, Number(line))
+                  setLine('')
+                }}
+              >
+                移動
+              </ion-button>
+            </ion-item>
+            <ion-item button={true} onClick={() => env.controller.presentationControl?.(live.id, 'focus')}>
+              {live.presentation.focus ? '集中表示を解除' : '前後の行だけを表示して集中'}
+            </ion-item>
+            <Hint>スワイプで前後を確認できます。4秒後に読み位置に戻ります。長押しで終了します。</Hint>
+          </ion-list>
+        ))}
+      {!live.presentation && env.controller.setLensOff && (
         <ion-list inset={true}>
           <ion-item>
             <ion-label>

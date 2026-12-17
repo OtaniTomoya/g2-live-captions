@@ -127,6 +127,7 @@ import type {
 import { AskTile } from './ask-tile'
 import { IdleHub } from './hub'
 import { LensDriver, type LensSession } from './lens'
+import { Presentation, unavailable } from './presentation'
 import { LensReader } from './reader'
 import { ScriptReader } from './script-reader'
 
@@ -250,13 +251,15 @@ function sttKey(r: SttRecord | undefined): string {
     : ''
 }
 
+const presentationMode: Mode = { ...CAPTIONS_ONLY, id: 'voice-script', name: '発表', noSave: false }
 function startUse(mode: Mode, ai: ConversationAI) {
-  return isCaptionsOnly(mode) ? null : conversationUse(ai)
+  return mode === presentationMode || isCaptionsOnly(mode) ? null : conversationUse(ai)
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
 interface Run {
+  presentation?: Presentation
   readonly speakers: LiveSpeakers
   draftAfter?: number
   followup?: DraftState | undefined
@@ -493,6 +496,16 @@ export class LifecycleController implements AppController {
           const main =
             this.hubSuspended === 'request' ? HUB.exiting : this.hubSuspended === 'host' ? HUB.suspended : HUB.wake
           return this.renderer.show({ ...f, text: { ...f.text, main } })
+        }
+        if (this.run?.presentation) {
+          const run = this.run
+          return this.renderer.show(
+            this.run.presentation.frame(
+              f.text.status ?? '',
+              run.phase === 'paused' || run.phase === 'interrupted',
+              this.d.getSettings().scriptHidePaused,
+            ),
+          )
         }
         if (!this.run?.lensOff) return this.renderer.show(f)
         const mic = this.audio.current.kind
@@ -1009,22 +1022,24 @@ export class LifecycleController implements AppController {
     if (this.run?.phase !== 'live' || (status && status.severity !== 'info')) this.clearDraftNotice()
     const privacy = this.d.getSettings().privateMode && !saving && (!status || status.text === STATUS_TEXT.listening)
     this.lens.setStatus(
-      (!status || status.text === STATUS_TEXT.listening
-        ? this.phoneCapture
-          ? this.holdReason
-          : this.dictation
-            ? STATUS_TEXT.dictating
-            : this.draftNotice?.text
-        : undefined) ??
-        (this.run?.followup?.busy && this.run.phase === 'live' && (!status || status.text === STATUS_TEXT.listening)
-          ? status
-            ? STATUS_TEXT.draftListening
-            : STATUS_TEXT.draftBusy
-          : privacy
-            ? status
-              ? STATUS_TEXT.privateLive
-              : STATUS_TEXT.privateIdle
-            : (status?.text ?? (saving ? glassesRefusal(REFUSAL.micSaving) : null))),
+      this.run?.presentation && status?.text === STATUS_TEXT.sttGaveUp
+        ? STATUS_TEXT.scriptRetry
+        : ((!status || status.text === STATUS_TEXT.listening
+            ? this.phoneCapture
+              ? this.holdReason
+              : this.dictation
+                ? STATUS_TEXT.dictating
+                : this.draftNotice?.text
+            : undefined) ??
+            (this.run?.followup?.busy && this.run.phase === 'live' && (!status || status.text === STATUS_TEXT.listening)
+              ? status
+                ? STATUS_TEXT.draftListening
+                : STATUS_TEXT.draftBusy
+              : privacy
+                ? status
+                  ? STATUS_TEXT.privateLive
+                  : STATUS_TEXT.privateIdle
+                : (status?.text ?? (saving ? glassesRefusal(REFUSAL.micSaving) : null)))),
       blocked ? 'blocked' : limited ? 'limited' : null,
     )
     this.state = {
@@ -1067,6 +1082,7 @@ export class LifecycleController implements AppController {
       lensOff: run.lensOff,
       mic: this.audio.unclosedSource ?? run.mic,
       ai: run.ai,
+      presentation: run.presentation?.state,
       fewerHints: this.engine.fewerHints,
       guidance: run.guidance ?? '',
       cueState: run.cueState,
@@ -1366,7 +1382,7 @@ export class LifecycleController implements AppController {
   }
 
   /** A declined Start must not change an existing capture's source. */
-  private checkStart(signal: AbortSignal, modeId: string): Mode {
+  private checkStart(signal: AbortSignal, modeId: string, presentation = false): Mode {
     signal.throwIfAborted()
     if (this.idleCloseError) throw new Error(REFUSAL.micClose)
     if (this.startHolds > 0) throw new Error(this.holdReason)
@@ -1377,7 +1393,11 @@ export class LifecycleController implements AppController {
     if (this.reader) throw new Error('グラスの閲覧を終了してください。')
     if (this.run || this.finalizing) throw new Error(START_ERROR.busy)
     if (this.check) throw new Error(START_ERROR.selfCheck)
-    const mode = isCaptionsOnly({ id: modeId }) ? CAPTIONS_ONLY : this.d.getModes().find((m) => m.id === modeId)
+    const mode = presentation
+      ? presentationMode
+      : isCaptionsOnly({ id: modeId })
+        ? CAPTIONS_ONLY
+        : this.d.getModes().find((m) => m.id === modeId)
     if (!mode) throw new Error(START_ERROR.mode)
     const use = startUse(mode, this.d.getSettings().display)
     if (validateSettings(this.d.getSettings(), use).length > 0) {
@@ -1389,6 +1409,37 @@ export class LifecycleController implements AppController {
 
   /** Phone start (Start sheet / 字幕のみ) or glasses Start CLICK (always the glasses mic, I-135). */
   async startSession(opts: StartOptions, from: 'phone' | 'glasses' = 'phone'): Promise<void> {
+    return this.beginSession(opts, from)
+  }
+  async startPresentation(revision: string, lifetime: AbortSignal, active = () => true) {
+    const settings = this.d.getSettings()
+    const signal = AbortSignal.any([lifetime, this.startSignal, this.pageLifetime.signal, AbortSignal.timeout(15000)])
+    this.checkStart(signal, presentationMode.id, true)
+    const presentation = await Presentation.prepare(this.d.db, revision, settings, signal, () => this.changed())
+    const valid = () => active() && !signal.aborted && settings === this.d.getSettings() && !presentation.invalid
+    if (!valid()) throw new Error(unavailable)
+    await this.beginSession(
+      { modeId: presentationMode.id, mic: settings.mic, lensOff: false },
+      'phone',
+      presentation,
+      valid,
+    )
+  }
+  presentationControl(id: string, action: number | 'focus') {
+    if (this.run?.id === id) this.run.presentation?.control(action)
+  }
+  private invalidateScript(run: Run) {
+    if (this.run !== run || !run.presentation || run.presentation.invalid) return
+    run.presentation.stop()
+    void this.pause()
+    this.changed()
+  }
+  private async beginSession(
+    opts: StartOptions,
+    from: 'phone' | 'glasses',
+    presentation?: Presentation,
+    valid = () => true,
+  ) {
     const signal = this.startSignal
     if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)
     const page = this.renderer.whenCreated(this.d.pageWaitMs ?? PAGE_WAIT_MS)
@@ -1396,7 +1447,8 @@ export class LifecycleController implements AppController {
     // A previous End whose save fails brings the session back paused (busy).
     if (this.finalizing) await this.waitForStart(signal, this.finalizing)
     if (!signal.aborted && this.idleCloseError) await this.waitForStart(signal, this.retryClose())
-    let mode = this.checkStart(signal, opts.modeId)
+    if (!valid()) throw new Error(unavailable)
+    let mode = this.checkStart(signal, opts.modeId, !!presentation)
     const selected = this.micRevision === revision ? opts.mic : this.d.getSettings().mic
     if (opts.saveSelection) {
       this.pendingSelections++
@@ -1416,15 +1468,16 @@ export class LifecycleController implements AppController {
     const run = this.newRun({
       id,
       mode,
-      meeting: isCaptionsOnly(mode)
-        ? undefined
-        : selectMeeting(id, now, this.generation, () => this.d.sessionContext?.(mode) ?? ''),
+      meeting:
+        presentation || isCaptionsOnly(mode)
+          ? undefined
+          : selectMeeting(id, now, this.generation, () => this.d.sessionContext?.(mode) ?? ''),
       startedAt: now,
       persisted: !settings.privateMode && persists(mode),
       lensOff,
       mic: lensOff ? 'phone' : from === 'glasses' ? 'glasses' : mic,
       phase: 'starting',
-      ai: conversationAI(settings.display),
+      ai: presentation ? { showSupport: false, showMinutes: false } : conversationAI(settings.display),
       cueState: settings.display.quietCues ? 'quiet' : 'on',
       cuePausedUntil: null,
     })
@@ -1432,6 +1485,8 @@ export class LifecycleController implements AppController {
     this.hub.leave()
     this.leaveVoice()
     this.run = run
+    if (presentation) run.presentation = presentation
+    presentation?.watch(this.d.db, () => this.invalidateScript(run))
     this.expireMeeting()
     this.awaitingPage = true
     this.sttBlocked = false
@@ -1439,7 +1494,7 @@ export class LifecycleController implements AppController {
     this.clearSettingsMissing()
     this.board = report(report(this.board, 'llm', null), 'db', null)
     const locate = this.d.locate
-    const request = run.persisted && locate ? new AbortController() : undefined
+    const request = !presentation && run.persisted && locate ? new AbortController() : undefined
     this.locationRequest = request
     const reportPlaceError = () => {
       if (request && !request.signal.aborted) this.d.db.placeErrors.dispatchEvent(new Event('error'))
@@ -1487,6 +1542,7 @@ export class LifecycleController implements AppController {
       if (!created) {
         this.board = report(this.board, 'db', { severity: 'error', text: STATUS_TEXT.saveFailed })
         if (this.run === run) {
+          presentation?.stop()
           this.clearMeetingTimer()
           this.run = null
           this.locationRequest?.abort()
@@ -1510,7 +1566,7 @@ export class LifecycleController implements AppController {
     this.log('session', `start ${modeKind} (${from}, mic ${run.mic})`)
     this.changed()
     try {
-      await this.bringUp(run, gen, page)
+      await this.bringUp(run, gen, page, valid)
       if (permission && locate && request && !request.signal.aborted && gen === this.runGen) {
         this.onFirstMic = () => {
           this.onFirstMic = undefined
@@ -1545,12 +1601,13 @@ export class LifecycleController implements AppController {
   }
 
   /** Waits for the start-up page (glasses mic needs it), then STT, then the mic; then live. */
-  private async bringUp(run: Run, gen: number, page: Promise<boolean>): Promise<void> {
+  private async bringUp(run: Run, gen: number, page: Promise<boolean>, valid = () => true): Promise<void> {
     const ready = await page
     if (gen !== this.runGen) return
     this.awaitingPage = false
     if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)
-    if (run.mic === 'glasses' && !ready) throw new Error(MIC_PAGE_ERROR)
+    if (!valid()) throw new Error(unavailable)
+    if ((run.presentation || run.mic === 'glasses') && !ready) throw new Error(MIC_PAGE_ERROR)
     // Settings may have changed during the wait: use the record active now.
     const record = activeStt(this.d.getSettings())
     if (!record || validateSttRecord(record).length > 0) {
@@ -1568,6 +1625,7 @@ export class LifecycleController implements AppController {
       if (this.speech.current === stt) await this.speech.stop()
     } else {
       if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)
+      if (!valid()) throw new Error(unavailable)
       this.micStartGen = gen
       await this.audio.start(run.mic)
       // A replacement cancels the old retries and owns the result of this start.
@@ -1592,6 +1650,7 @@ export class LifecycleController implements AppController {
     run.recordingDesired = false
     this.questionJob?.abort()
     this.cancelLiveDraft()
+    run.presentation?.interrupt()
     run.phase = 'paused'
     run.interruptedAt = null
     this.web.configure(undefined, this.now())
@@ -1619,6 +1678,19 @@ export class LifecycleController implements AppController {
         return
     }
     if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)
+    if (run.presentation) {
+      const before = this.runGen
+      const signal = this.startSignal
+      try {
+        await this.waitForStart(signal, run.presentation.verify(this.d.db))
+      } catch {
+        if (signal.aborted || before !== this.runGen || this.run !== run) return
+        this.invalidateScript(run)
+        throw new Error(unavailable)
+      }
+      if (signal.aborted || before !== this.runGen || this.run !== run) return
+      if (run.presentation.invalid || this.d.savingMic?.()) throw new Error(unavailable)
+    }
     const use = startUse(run.mode, run.ai)
     if (validateSettings(this.d.getSettings(), use).length > 0) {
       this.settingsError(use)
@@ -1706,6 +1778,7 @@ export class LifecycleController implements AppController {
   }
 
   private async finalizeRun(run: Run, reason: string): Promise<EndResult> {
+    run.presentation?.stop()
     this.dictation?.cancel()
     this.questionJob?.abort()
     this.cancelLiveDraft()
@@ -1835,6 +1908,7 @@ export class LifecycleController implements AppController {
     this.awaitingPage = false
     this.questionJob?.abort()
     this.cancelLiveDraft()
+    run.presentation?.interrupt()
     run.phase = 'interrupted'
     this.web.configure(undefined, this.now())
     run.translation.configure(false)
@@ -1945,6 +2019,7 @@ export class LifecycleController implements AppController {
         this.changed()
         return
       case 'final': {
+        if (run.phase === 'live') run.presentation?.hear(e.text, e.speaker, e.endMs, e.startMs)
         this.web.observe(e, true)
         run.transcript.addFinal(e.text, e.speaker, e.startMs, e.endMs, this.now())
         const speech =
@@ -1999,7 +2074,7 @@ export class LifecycleController implements AppController {
   /** Leaving the lens is a per-session choice, independent of the saved mic. */
   async setLensOff(off: boolean): Promise<void> {
     const run = this.run
-    if (!run || run.lensOff === off || run.phase === 'starting') return
+    if (!run || run.presentation || run.lensOff === off || run.phase === 'starting') return
     if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)
     if (off) {
       if (run.phase !== 'live') return
@@ -2132,6 +2207,7 @@ export class LifecycleController implements AppController {
     const hadPartial = run.transcript.partial !== null
     this.web.reset(to)
     run.translation.gap()
+    run.presentation?.interrupt()
     run.transcript.markGap(from, to)
     run.gaps = [...run.gaps, { from, to }].slice(-100)
     this.lens.gap(from, to)
@@ -2734,6 +2810,7 @@ export class LifecycleController implements AppController {
         ))
     this.lastSettings = s
     this.reader?.settingsChanged()
+    if (this.run?.presentation && !this.run.presentation.safe(s)) this.invalidateScript(this.run)
     if (this.run && clearGuidance) {
       this.run.guidance = ''
       this.changed()
@@ -2838,6 +2915,30 @@ export class LifecycleController implements AppController {
       return
     }
     if (input.kind !== 'gesture' || this.run?.lensOff) return
+    if (this.run?.presentation) {
+      if (list) return
+      const g = input.gesture.kind
+      const run = this.run
+      if (g === 'longPress' || (g === 'doubleClick' && this.d.getSettings().scriptDoubleExit))
+        await this.finalize('end')
+      else if (g === 'click' && run.phase === 'live') await this.pause()
+      else if (
+        !this.away &&
+        !this.hubBackground &&
+        this.renderer.promptReady('reader') &&
+        !this.renderer.hasFailedWrites
+      ) {
+        if (g === 'click' && run.phase !== 'starting') {
+          try {
+            await this.resume('glasses')
+          } catch {
+            this.changed()
+          }
+        } else if (run.phase === 'live' && (g === 'scrollUp' || g === 'scrollDown'))
+          run.presentation?.scroll(g === 'scrollUp' ? -1 : 1)
+      } else this.lens.render()
+      return
+    }
     const previousScreen = this.lens.screen.kind
     const previousCue = this.lens.currentCueId
     if (this.expireMeeting()) {
@@ -3893,6 +3994,7 @@ export class LifecycleController implements AppController {
   /** Closes everything (tests, page unload); does not finalize (same as process loss). */
   async dispose(): Promise<void> {
     this.disposed = true
+    this.run?.presentation?.stop()
     this.pageLifetime.abort()
     this.clearDraftNotice()
     this.generatingRecap?.abort()
