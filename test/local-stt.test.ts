@@ -147,7 +147,7 @@ it('drains queued and in-flight audio once on explicit finish, ignoring later in
   expect(w.postMessage).toHaveBeenLastCalledWith({ frames: [], behind: false, finish: true }, [])
   const last = { ...final, text: 'また明日' }
   await send(w, [last])
-  expect(await pending).toEqual([final, last])
+  expect(await pending).toEqual({ lines: [final, last], incomplete: false })
   expect(events.some((e) => e.type === 'final')).toBe(false)
   expect(w.terminate).toHaveBeenCalledOnce()
 })
@@ -162,4 +162,14 @@ it.each(['stop', 'timeout', 'failure'])('settles a pending finish on %s', async 
   else vi.advanceTimersByTime(30000)
   expect(await pending).toBeUndefined()
   expect(w.terminate).toHaveBeenCalledOnce()
+})
+it('keeps confirmed speech if the final batch fails', async () => {
+  await stt.start()
+  const w = await worker()
+  await send(w)
+  stt.push(frame)
+  const pending = stt.finish()
+  await send(w, [final])
+  await send(w, null)
+  expect(await pending).toEqual({ lines: [final], incomplete: true })
 })

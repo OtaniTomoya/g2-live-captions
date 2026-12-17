@@ -22,6 +22,7 @@ export class Dictation {
   constructor(
     private readonly settings: Settings,
     private readonly release: () => void,
+    private readonly keepIsolated = false,
   ) {}
 
   start(create: (emit: (e: SttEvent) => void) => SttEngine) {
@@ -52,7 +53,7 @@ export class Dictation {
       this.partial = ''
     } else this.partial = text
     if (joinText(this.stable, this.partial).trim().length > 500) return this.cancel('500文字以内で話し直してください。')
-    if (text) {
+    if (text && !this.session.current?.finish) {
       clearTimeout(this.quiet)
       this.quiet = setTimeout(() => this.finish(), 2000)
     }
@@ -66,12 +67,12 @@ export class Dictation {
     clearTimeout(this.limit)
     clearTimeout(this.quiet)
     const tail = engine.finish()
-    this.release()
+    if (!this.keepIsolated) this.release()
     void tail
       .then((lines) => {
         if (this.ended) return
-        if (!lines) return this.failed()
-        for (const line of lines) this.stable = joinText(this.stable, line.text).trim()
+        if (!lines || lines.incomplete) return this.failed()
+        for (const line of lines.lines) this.stable = joinText(this.stable, line.text).trim()
         if (this.stable.length > 500) return this.cancel('500文字以内で話し直してください。')
         this.complete()
       })
@@ -95,7 +96,7 @@ export class Dictation {
     clearTimeout(this.quiet)
     this.stable = this.partial = ''
     void this.session.stop().catch(() => {})
-    if (!this.finishing) this.release()
+    if (!this.finishing || this.keepIsolated) this.release()
     this.resolve(result)
   }
 }

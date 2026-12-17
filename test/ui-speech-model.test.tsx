@@ -116,3 +116,13 @@ it('requires an installed model, keeps cloud settings and requires confirmation 
   expect(h.store.get().settings.sttProviders).toEqual(before.sttProviders)
   expect(h.store.get().settings.activeSttId).toEqual(before.activeSttId)
 })
+it('distinguishes a saved provider from the active on-device recognizer', async () => {
+  const h = await harness(configured({ localSpeech: 'ja' }))
+  h.env.nav.selectTab('settings')
+  await settle()
+  await click($('[data-testid=nav-stt]'))
+  expect(top().querySelector('[aria-label="使用中"]')).toBeNull()
+  await click($('[data-record]'))
+  expect($('[data-testid=select-provider]').textContent).toContain('外部に戻したとき')
+  expect(disabled($('[data-testid=test-provider]'))).toBe(true)
+})

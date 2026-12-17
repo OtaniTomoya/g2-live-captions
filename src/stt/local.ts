@@ -2,7 +2,7 @@ import { liveQuery } from 'dexie'
 import type { AppDB } from '../db'
 import type { LocalRequest } from './local-audio'
 import { modelFiles, revision, verifyFile } from './model'
-import { type PcmFrame, STT_REASON, type SttEngine, type SttEvent, type SttText } from './types'
+import { type PcmFrame, STT_REASON, type SttEngine, type SttEvent, type SttTail, type SttText } from './types'
 
 async function readModel(db: AppDB, signal: AbortSignal) {
   const rows = await db.transaction('r', db.speechModel, db.speechFiles, db.deletion, async () => {
@@ -31,8 +31,8 @@ export class LocalStt implements SttEngine {
   private drain:
     | undefined
     | {
-        result: Promise<SttText[] | undefined>
-        resolve: (lines?: SttText[]) => void
+        result: Promise<SttTail | undefined>
+        resolve: (lines?: SttTail) => void
         lines: SttText[]
         sent: boolean
         timer: ReturnType<typeof setTimeout>
@@ -48,7 +48,13 @@ export class LocalStt implements SttEngine {
   private clear(lines?: SttText[]) {
     if (this.drain) {
       clearTimeout(this.drain.timer)
-      this.drain.resolve(lines)
+      this.drain.resolve(
+        lines
+          ? { lines, incomplete: false }
+          : this.drain.lines.length
+            ? { lines: this.drain.lines, incomplete: true }
+            : undefined,
+      )
       this.drain = undefined
     }
     this.job?.abort()
@@ -146,11 +152,11 @@ export class LocalStt implements SttEngine {
       })
       .catch(fail)
   }
-  finish(): Promise<SttText[] | undefined> {
+  finish(): Promise<SttTail | undefined> {
     if (!this.job) return Promise.resolve(undefined)
     if (this.drain) return this.drain.result
-    let settle!: (lines?: SttText[]) => void
-    const result = new Promise<SttText[] | undefined>((resolve) => {
+    let settle!: (lines?: SttTail) => void
+    const result = new Promise<SttTail | undefined>((resolve) => {
       settle = resolve
     })
     this.drain = {

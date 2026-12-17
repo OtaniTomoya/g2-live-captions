@@ -52,3 +52,32 @@ it('loads only the packaged CPU and VAD assets, runs silence and never surfaces 
     expect.anything(),
   )
 })
+
+it('passes the selected source language and returns the last phrase only on explicit finish', async () => {
+  vi.resetModules()
+  mock.vad.mockResolvedValue({ isSpeech: 1, notSpeech: 0 })
+  mock.run.mockResolvedValue({ text: 'Hello' })
+  const postMessage = vi.fn()
+  vi.stubGlobal('self', globalThis)
+  vi.stubGlobal('location', { origin: new URL(import.meta.url).origin })
+  vi.stubGlobal('postMessage', postMessage)
+  vi.stubGlobal('onmessage', vi.fn())
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => new Response('asset')),
+  )
+  await import('../src/stt/local-worker')
+  const deliver = (data: unknown) =>
+    globalThis.onmessage?.call(globalThis as Window & typeof globalThis, new MessageEvent('message', { data }))
+  await deliver({ files: { 'config.json': new TextEncoder().encode('ok').buffer }, language: 'en', probe: false })
+  await deliver({ frames: [{ speaker: 'other', at: 300, samples: new Int16Array(4800) }], behind: false })
+  expect(postMessage).toHaveBeenLastCalledWith([])
+  await deliver({ frames: [], behind: false, finish: true })
+  expect(postMessage).toHaveBeenLastCalledWith([
+    { text: 'Hello', language: 'en', speaker: 'other', startMs: 0, endMs: 300 },
+  ])
+  expect(mock.run).toHaveBeenLastCalledWith(
+    expect.any(Float32Array),
+    expect.objectContaining({ language: 'en', task: 'transcribe' }),
+  )
+})

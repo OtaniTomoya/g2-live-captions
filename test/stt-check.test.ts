@@ -64,3 +64,8 @@ it('reports terminal provider errors after socket open', () => {
   stt.feed({ type: 'status', status: { kind: 'error', reason: '音声認識の利用上限です' } })
   expect(stt.result(1)).toMatchObject({ ok: false, message: expect.stringContaining('利用上限') })
 })
+it('allows time for local model initialization without suggesting API keys', () => {
+  const check = new SttCheck(0, true)
+  expect(check.result(11000)).toBeNull()
+  expect(check.result(30000)).toMatchObject({ message: expect.stringContaining('端末内') })
+})

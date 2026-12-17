@@ -1399,6 +1399,7 @@ export class LifecycleController implements AppController {
   }
 
   private cancelOnExit(reason: 'host' | 'request' = 'host'): void {
+    this.speech.cancelFinish()
     this.modeGeneration?.abort()
     this.suspendProcessing(reason)
     this.historyLifetime.abort()
@@ -1934,10 +1935,8 @@ export class LifecycleController implements AppController {
               this.engine.canFinishMinutes && run.ai.showMinutes ? this.d.postprocess.summaryDestination() : undefined,
           }
         : undefined
-    const minutesJob = run.persisted ? this.engine.endMinutesJob() : null
-    const pendingMinutes = minutesJob
-      ? { limited: minutesJob.limited, sessionCap: this.d.getSettings().caps.sessionCalls }
-      : undefined
+    const minutesAfterStop = run.persisted ? this.engine.prepareEndMinutes() : null
+    const sessionCap = this.d.getSettings().caps.sessionCalls
     run.cues = run.cues.filter((c) => !c.streaming)
     this.engine.beginEnd()
     const restoreCaptions = run.persisted ? this.lens.captionsForRetry() : undefined
@@ -1945,6 +1944,8 @@ export class LifecycleController implements AppController {
     this.log('session', `end (${reason})`)
     this.changed()
     await this.stopResources(run, reason === 'end')
+    const minutesJob = minutesAfterStop?.() ?? null
+    const pendingMinutes = minutesJob ? { limited: minutesJob.limited, sessionCap } : undefined
     let result: EndResult
     if (run.persisted) {
       run.recordingDesired = false
@@ -2061,8 +2062,8 @@ export class LifecycleController implements AppController {
       this.audio,
       run && finish
         ? (lines) => {
-            if (!lines) run.saveIncomplete = true
-            for (const line of lines ?? []) {
+            if (!lines || lines.incomplete) run.saveIncomplete = true
+            for (const line of lines?.lines ?? []) {
               run.transcript.addFinal(line.text, line.speaker, line.startMs, line.endMs, this.now())
               if (this.run === run) this.lens.final(line.text, line.speaker, line.startMs, line.endMs, line.language)
             }
@@ -2190,7 +2191,8 @@ export class LifecycleController implements AppController {
       this.restoring.push(seg)
       return
     }
-    this.engine.onFinal({ text: seg.text, speaker: seg.speaker, at: seg.at })
+    if (!this.run && this.finalizing) this.engine.addEndSpeech(seg.text, seg.speaker, seg.at)
+    else this.engine.onFinal({ text: seg.text, speaker: seg.speaker, at: seg.at })
     if (!run.persisted) return
     const row = toSegmentRow(run.id, seg)
     run.speakers.rows.set(seg, row)
@@ -2629,11 +2631,15 @@ export class LifecycleController implements AppController {
     )
       return
     const from = this.now()
-    const job = new Dictation(settings, () => {
-      this.dictation = undefined
-      if (this.run === run && run.phase === 'live') this.markGap(run, from, Math.max(from + 1, this.now()))
-      this.changed()
-    })
+    const job = new Dictation(
+      settings,
+      () => {
+        this.dictation = undefined
+        if (this.run === run && run.phase === 'live') this.markGap(run, from, Math.max(from + 1, this.now()))
+        this.changed()
+      },
+      true,
+    )
     this.dictation = job
     job.start((emit) => this.sttFactory(record, emit))
     this.changed()
@@ -3978,7 +3984,7 @@ export class LifecycleController implements AppController {
     }
     const started = this.now()
     const mic = new MicCheck(started)
-    const sttCheck = new SttCheck(started)
+    const sttCheck = new SttCheck(started, 'local' in record)
     const stt = this.sttFactory(record, (e) => sttCheck.feed(e))
     this.checkSink = (f) => {
       mic.feed(f.samples, f.at)

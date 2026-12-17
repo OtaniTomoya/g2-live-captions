@@ -32,6 +32,7 @@ export type SttStatus =
   /** Cannot start at all (missing key, invalid endpoint, SDK refused). No reconnects. */
   | { readonly kind: 'error'; readonly reason: SttReason }
 
+export type SttTail = { lines: SttText[]; incomplete: boolean }
 export interface SttText {
   /** Local to this conversation. Never included in provider payloads. */
   readonly translationEpoch?: number
@@ -76,7 +77,7 @@ export interface PcmFrame {
  */
 export interface SttEngine {
   /** Explicit finish only. Halt input, return remaining finals, or undefined on interruption. */
-  finish?(): Promise<SttText[] | undefined>
+  finish?(): Promise<SttTail | undefined>
   takeFinal?(): SttText | undefined
   start(): Promise<void>
   push(frame: PcmFrame): void

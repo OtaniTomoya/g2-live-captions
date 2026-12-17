@@ -155,8 +155,10 @@ export function Onboarding({ close }: { close: () => void }) {
               </ion-item>
             </ion-list>
             <Hint>
-              音声認識（{sttDraft.presetId === 'soniox' ? 'Soniox' : 'Deepgram'}
-              ）のキーを入力して保存すると、このサービスを使います。
+              音声認識（{sttDraft.presetId === 'soniox' ? 'Soniox' : 'Deepgram'}）
+              {settings.localSpeech
+                ? 'は外部の音声認識に戻したときに使います。現在は端末内で認識します。'
+                : 'のキーを入力して保存すると、このサービスを使います。'}
             </Hint>
             <ProviderForm key={sttDraft.id} kind="stt" record={sttDraft} existing={stt !== undefined} compact={true} />
             {footer(!!settings.localSpeech || sttOk)}

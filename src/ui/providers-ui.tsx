@@ -46,7 +46,7 @@ export function ProviderListPage({ kind }: { kind: ProviderKind }) {
   const { live } = useController()
   const { settings, pendingMic } = useData()
   const list = recordsOf(kind, settings)
-  const activeId = kind === 'llm' ? settings.activeLlmId : settings.activeSttId
+  const activeId = kind === 'llm' ? settings.activeLlmId : settings.localSpeech ? null : settings.activeSttId
 
   const add = async () => {
     const presets =
@@ -565,6 +565,7 @@ export function ProviderDetailPage({
       </Page>
     )
   const activeId = kind === 'llm' ? settings.activeLlmId : settings.activeSttId
+  const local = kind === 'stt' && !!settings.localSpeech
   const isActive = stored !== undefined && stored.id === activeId
 
   const del = async () => {
@@ -603,12 +604,23 @@ export function ProviderDetailPage({
             onClick={() =>
               void env.store
                 .update((s) => setActive(s, kind, stored.id))
-                .then(() => env.overlays.toast(`${stored.label} を使います`, 'success'))
+                .then(() =>
+                  env.overlays.toast(
+                    local ? '外部に戻したときの接続先を保存しました。' : `${stored.label} を使います`,
+                    'success',
+                  ),
+                )
                 .catch((e: unknown) => env.overlays.toast(errorText(e, env), 'danger'))
             }
           >
             <ion-label color={isActive ? 'medium' : 'primary'}>
-              {isActive ? '使用中の接続先' : 'この接続先を使う'}
+              {local
+                ? isActive
+                  ? '外部に戻したときの接続先'
+                  : '外部に戻したときの接続先にする'
+                : isActive
+                  ? '使用中の接続先'
+                  : 'この接続先を使う'}
             </ion-label>
           </ion-item>
           <ion-item button={true} detail={false} onClick={del} data-testid="delete-provider">

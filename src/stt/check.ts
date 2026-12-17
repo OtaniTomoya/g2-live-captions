@@ -46,7 +46,10 @@ export class SttCheck {
   private rejection: string | undefined
   private speech: string | null = null
 
-  constructor(private readonly startedAt: number) {}
+  constructor(
+    private readonly startedAt: number,
+    private readonly local = false,
+  ) {}
 
   feed(e: SttEvent): void {
     if (e.type === 'status') {
@@ -65,6 +68,10 @@ export class SttCheck {
     if (this.rejection) return { ok: false, cause: 'notConnected', message: this.rejection }
     if (this.speech !== null) return { ok: true, text: this.speech }
     if (this.failed && !this.opened) return fail('notConnected')
+    if (this.local) {
+      if (now - this.startedAt < 30000) return null
+      return this.results ? fail('noSpeech') : { ok: false, cause: 'notConnected', message: STT_REASON.local }
+    }
     if (now - this.startedAt < STT_CHECK_MS) return null
     if (!this.opened) return fail('notConnected')
     return fail(this.results ? 'noSpeech' : 'noResults')

@@ -1,7 +1,7 @@
-import type { SttEngine, SttEvent, SttText } from './types'
+import type { SttEngine, SttEvent, SttTail } from './types'
 
 type Stoppable = Pick<SttEngine, 'stop'>
-type Tail = (lines: SttText[] | undefined) => void
+type Tail = (lines: SttTail | undefined) => void
 type Emit = (event: SttEvent) => void
 
 // Convert even a synchronous throw into a rejection so both stops always begin.
@@ -45,9 +45,12 @@ export class SttSession {
     return engine
   }
 
+  cancelFinish() {
+    if (this.finishing) void stop(this.finishing).catch(() => {})
+  }
   stop(mic: Stoppable | null = null, tail?: Tail): Promise<void> {
     this.generation++
-    if (!tail && this.finishing) void stop(this.finishing).catch(() => {})
+    if (!tail) this.cancelFinish()
     if (!mic) return this.disconnect(null)
     // Each controller owns one mic. Repeated stops join the same close instead of aborting it.
     this.captureStop ??= this.disconnect(mic, tail).finally(() => {

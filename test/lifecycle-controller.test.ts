@@ -733,7 +733,10 @@ describe('pause / resume / background', () => {
     const env = setup()
     await startPhone(env)
     const id = env.live()!.id
-    const finish = vi.fn(async () => [{ text: 'お疲れ様でした。', speaker: 'other', startMs: 1, endMs: 2 }])
+    const finish = vi.fn(async () => ({
+      lines: [{ text: 'お疲れ様でした。', speaker: 'other', startMs: 1, endMs: 2 }],
+      incomplete: false,
+    }))
     Object.assign(env.stt(), { finish })
     if (action === 'pause') await done(env.c.pause())
     await done(env.c.end())
@@ -4489,6 +4492,23 @@ describe('live minutes (SPEC §18)', () => {
     expect(JSON.stringify(log)).not.toContain('private usage detail')
   })
 
+  it('includes speech drained after End in the minutes threshold and request', async () => {
+    const e = setup()
+    const calls = route(e)
+    await startPhone(e)
+    await say(e, 'あ'.repeat(90))
+    await advance(100)
+    const last = '最後の議題を確認します。'
+    Object.assign(e.stt(), {
+      finish: async () => ({
+        lines: [{ text: last, speaker: 'self', startMs: Date.now(), endMs: Date.now() }],
+        incomplete: false,
+      }),
+    })
+    await finish(e.c.end())
+    await settle()
+    expect(calls.find((c) => c.kind === 'summary')?.user).toContain(last)
+  })
   it('M5: End catch-up appends after a successful End only, and only while the row exists', async () => {
     // Success: the tail after the last fold becomes items of the saved session.
     const ok = setup()
@@ -9798,9 +9818,34 @@ describe('§62 live dictation', () => {
     await settle()
     return { e, id, normal, job, voice: e.stt() }
   }
+  it('keeps live dictation isolated across slow finals and the entire finish', async () => {
+    const { e, voice, job, normal } = await begin()
+    let resolve!: () => void
+    const wait = new Promise<void>((r) => {
+      resolve = r
+    })
+    const end = vi.fn(async () => {
+      await wait
+      return { lines: [], incomplete: false }
+    })
+    Object.assign(voice, { finish: end })
+    voice.final('質問の前半', 'self')
+    await advance(2200)
+    expect(end).not.toHaveBeenCalled()
+    job.finish()
+    e.fb.audioFrame()
+    expect(normal.pushed).toHaveLength(0)
+    resolve()
+    expect(await job.result).toEqual({ text: '質問の前半' })
+  })
   it('waits for the local recognition tail before returning a voice question', async () => {
     const { job, voice } = await begin()
-    Object.assign(voice, { finish: async () => [{ text: '質問です。', speaker: 'self', startMs: 1, endMs: 2 }] })
+    Object.assign(voice, {
+      finish: async () => ({
+        lines: [{ text: '質問です。', speaker: 'self', startMs: 1, endMs: 2 }],
+        incomplete: false,
+      }),
+    })
     job.finish()
     job.finish()
     expect(await job.result).toEqual({ text: '質問です。' })
@@ -11989,3 +12034,28 @@ it.each([false, true])(
     expect(e.transport.calls).toHaveLength(0)
   },
 )
+it.each(['pause', 'end'])('cancels in-progress recognition immediately on exit during %s', async (action) => {
+  const e = setup()
+  await startPhone(e)
+  const stt = e.stt()
+  let resolve!: () => void
+  const wait = new Promise<void>((r) => {
+    resolve = r
+  })
+  const stop = vi.fn(async () => {
+    resolve()
+  })
+  Object.assign(stt, {
+    finish: async () => {
+      await wait
+      return { lines: [], incomplete: true }
+    },
+    stop,
+  })
+  const pending = action === 'pause' ? e.c.pause() : e.c.end()
+  e.fb.sys(OsEventTypeList.ABNORMAL_EXIT_EVENT)
+  await settle()
+  expect.soft(stop).toHaveBeenCalled()
+  resolve()
+  await done<unknown>(pending)
+})
