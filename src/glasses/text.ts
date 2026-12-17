@@ -37,6 +37,16 @@ export function sanitizeGlyphs(text: string): string {
 
 export const DISPLAY_URL = /(?:https?:\/\/|wss?:\/\/|www\.)[^\s。、！？「」『』【】（）〈〉《》]+/gi
 
+// Scripts can contain Unicode paths and query values. Use reader delimiters even for bare links.
+const bareLink = /\b((?:[a-z0-9-]{1,63}\.)+[a-z]{2,63})\b(?::\d{1,5})?[/?#][^\s。、！？「」『』【】（）〈〉《》]*/gi
+export function presentationText(text: string) {
+  return text
+    .normalize('NFC')
+    .replace(ZERO_WIDTH_DROP, '')
+    .replace(DISPLAY_URL, '')
+    .replace(bareLink, (link, host: string) => (/\.js$/i.test(host) || link === host + '?' ? link : ''))
+}
+
 export function readerBody(text: string) {
   return sanitizeGlyphs(text.normalize('NFC')).replace(DISPLAY_URL, '').trim()
 }

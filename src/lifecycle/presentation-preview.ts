@@ -5,7 +5,7 @@ import type { AppDB } from '../db'
 import { makeDraft } from '../followup'
 import { shortInstruction } from '../generate-mode'
 import { readerPages } from '../glasses/reader-text'
-import { prepareCueText, unsafeTranscript, withoutWebLinks } from '../glasses/text'
+import { prepareCueText, presentationText, unsafeTranscript } from '../glasses/text'
 import { abortable } from '../llm/client'
 import type { Point } from '../recap'
 
@@ -158,7 +158,7 @@ export class PresentationPreview {
     } else
       view.message = (result?.message ?? '回答を作成できませんでした。') + ' AI ' + (result?.spent ?? spentCalls) + '回'
     if (result?.answer && !limit.aborted) {
-      const text = withoutWebLinks(prepareCueText(result.answer.map((p) => p.text).join('\n')), [])
+      const text = presentationText(prepareCueText(result.answer.map((p) => p.text).join('\n')))
       const pages = readerPages(text)
       if (
         !text.trim() ||

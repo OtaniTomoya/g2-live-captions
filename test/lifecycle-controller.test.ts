@@ -11592,7 +11592,12 @@ describe('§108 presentation document answers', () => {
     const confirm = () => env.c.presentationControl(id, { confirm: ticket })
     return { ...env, id, hold, main, confirm }
   }
-  it.each(['https://example.com/東京/社内', 'example.**com**/private'])('removes %s before paging', async (link) => {
+  it.each([
+    'https://example.com/東京/社内',
+    'example.**com**/private',
+    'example.com?担当=山田',
+    'example.com/東京/社内',
+  ])('removes %s before paging', async (link) => {
     const e = await prepare()
     e.transport.replies.push(reply.replace('資料では水曜です。', '資料では水曜です。 ' + link), verified)
     e.confirm()
