@@ -179,6 +179,33 @@ describe('§117 offline speech', () => {
     expect(cloud.push).not.toHaveBeenCalled()
     await engine.stop()
   })
+  it('coalesces ongoing provider overflow but extends the warning until four seconds after the last loss', async () => {
+    const { engine, cloud, open, events } = setup()
+    await engine.start()
+    open()
+    cloud.push.mockImplementation(() => {
+      cloud.droppedFrames++
+    })
+    engine.push(frame(1))
+    await vi.advanceTimersByTimeAsync(3000)
+    engine.push(frame(2))
+    await vi.advanceTimersByTimeAsync(3999)
+    expect(events.filter((e) => e.type === 'status' && e.status.fallback === 'lost')).toHaveLength(1)
+    expect(events.at(-1)).toMatchObject({ status: { fallback: 'lost' } })
+    await vi.advanceTimersByTimeAsync(1)
+    expect(events.at(-1)).toEqual({ type: 'status', status: { kind: 'listening' } })
+    await engine.stop()
+  })
+  it('accounts for held audio discarded by a refusal before the initial open', async () => {
+    const { engine, status, events } = setup()
+    await engine.start()
+    engine.push(frame(1))
+    status({ kind: 'error', reason: STT_REASON.keyNeeded })
+    expect(events.at(-1)).toMatchObject({ status: { kind: 'error', fallback: 'lost', reason: STT_REASON.keyNeeded } })
+    expect(engine.droppedFrames).toBe(1)
+    expect(await engine.finish?.()).toMatchObject({ incomplete: true })
+    await engine.stop()
+  })
   it('bounds held audio during recovery and reports the loss', async () => {
     const { engine, close, open, events } = setup()
     await engine.start()

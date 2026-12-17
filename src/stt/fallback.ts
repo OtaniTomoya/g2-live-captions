@@ -73,8 +73,7 @@ export class FallbackStt implements SttEngine {
       return
     }
     this.status = e.status
-    this.checkCloudLoss()
-    if (!this.active) return
+    this.checkCloudLoss(false)
     switch (e.status.kind) {
       case 'listening':
         clearTimeout(this.timer)
@@ -90,7 +89,11 @@ export class FallbackStt implements SttEngine {
       case 'error':
         clearTimeout(this.timer)
         if (this.local) return this.fallback()
-        this.pending.clear()
+        if (this.pending.length) {
+          this.lost += this.pending.length
+          this.pending.clear()
+          this.warnLoss(false)
+        }
         this.failed = false
         return this.update()
       case 'connecting':
@@ -142,14 +145,14 @@ export class FallbackStt implements SttEngine {
   private transfer() {
     for (const f of this.cloud.takeUnsent?.() ?? []) this.push(f)
   }
-  private checkCloudLoss() {
+  private checkCloudLoss(notify: boolean) {
     const count = this.cloud.droppedFrames
     if (count <= this.observedCloudDrops) return
     // The provider already counts these in droppedFrames. Only propagate the warning.
     this.observedCloudDrops = count
-    this.warnLoss()
+    this.warnLoss(notify && this.warning === undefined)
   }
-  private warnLoss() {
+  private warnLoss(notify = true) {
     if (!this.active) return
     this.incomplete = true
     clearTimeout(this.warning)
@@ -157,7 +160,7 @@ export class FallbackStt implements SttEngine {
       this.warning = undefined
       this.update()
     }, 4000)
-    this.update()
+    if (notify) this.update()
   }
   private flush() {
     this.overflow = false
@@ -165,7 +168,7 @@ export class FallbackStt implements SttEngine {
   }
   private resume() {
     const local = this.local
-    if (!local || this.drain) return
+    if (!local || this.drain) return this.update()
     this.interrupted = false
     this.drain = local.finish()
     this.update()
@@ -236,7 +239,7 @@ export class FallbackStt implements SttEngine {
     } else if (this.local) this.local.push(frame)
     else if (this.status.kind === 'listening') {
       this.cloud.push(frame)
-      this.checkCloudLoss()
+      this.checkCloudLoss(true)
       if (this.local) this.transfer()
     }
   }

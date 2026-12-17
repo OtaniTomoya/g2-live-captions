@@ -1293,3 +1293,4 @@ After a successful End, offer one better mode on Home for the most recently save
 - Keep emitting connection state changes throughout the warning window. Only the displayed message persists, so a new outage still cancels §62 dictation.
 - During simultaneous loss and a provider refusal, preserve the terminal kind and reason. Surface and checkpoint loss first, then show the current refusal if still applicable.
 - Watch cumulative provider drops both at status changes and after submitting PCM. Report newly detected loss even if the local recognizer subsequently drains successfully. A repeated count does not extend the warning or change the loss total.
+- Coalesce successive cloud drop warnings during the four-second window, extending it from the last detected loss. Include held startup frames discarded on terminal refusal.
