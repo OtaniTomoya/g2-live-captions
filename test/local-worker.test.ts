@@ -31,7 +31,8 @@ it('loads only the packaged CPU and VAD assets, runs silence and never surfaces 
   vi.stubGlobal('onmessage', worker.onmessage)
   vi.stubGlobal('fetch', get)
   await import('../src/stt/local-worker')
-  await globalThis.onmessage?.(
+  await globalThis.onmessage?.call(
+    globalThis as Window & typeof globalThis,
     new MessageEvent('message', {
       data: { files: { 'config.json': new TextEncoder().encode('ok').buffer }, language: 'ja', probe: true },
     }),

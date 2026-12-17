@@ -68,3 +68,21 @@ it.each([false, true])('combines nearby turns only when behind=%s', async (behin
   const [out] = await input(0, 3840, { samples: new Int16Array(25600) }, behind)
   expect(out?.startMs).toBe(behind ? 0 : 1312)
 })
+it('keeps the original capture start across small jitter and splits on accumulated gaps', async () => {
+  const { input } = setup()
+  await input(5, 160)
+  expect(await input(5, 475)).toEqual([])
+  const [line] = await input(5, 780)
+  expect(line).toMatchObject({ startMs: 0, endMs: 320 })
+})
+it('does not merge across 300 ms of lost audio', async () => {
+  const { input } = setup()
+  await input(5, 160)
+  const [line] = await input(5, 620)
+  expect(line).toMatchObject({ startMs: 0, endMs: 160 })
+})
+it('does not count padding as speech at a speaker change', async () => {
+  const { input } = setup()
+  await input(0, 100, { samples: new Int16Array(1600).fill(1000) })
+  expect(await input(5, 260, { speaker: 'self' })).toEqual([])
+})

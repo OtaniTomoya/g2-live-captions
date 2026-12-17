@@ -53,26 +53,31 @@ export class LocalAudio {
       if (this.detector.audioBuffer.length >= 160) this.detector.endSegment(collect)
     }
     const old = this.previous
+    const start = frame.at - frame.samples.length / 16
     if (
       old &&
       (old.speaker !== frame.speaker ||
         old.searchEpoch !== frame.searchEpoch ||
         old.translationEpoch !== frame.translationEpoch ||
         frame.at < old.at ||
-        frame.at - old.at - frame.samples.length / 16 >= 500)
+        Math.abs(start - this.end) >= 250)
     ) {
-      if (this.used) {
+      if (this.used && this.detector.speechFrameCount >= this.detector.minSpeechFrames) {
         this.padding = size - this.used
         await flush()
       }
       this.detector.endSegment(collect)
+      this.tail = new Float32Array(size)
+      this.used = 0
       this.padding = 0
+      this.end = start
     }
+    if (!old) this.end = start
     this.previous = frame
     this.detector.setOptions({ redemptionMs: behind ? 1600 : 512 })
     for (let i = 0; i < frame.samples.length; i++) {
       this.tail[this.used++] = (frame.samples[i] ?? 0) / 32768
-      this.end = frame.at - (frame.samples.length - i - 1) / 16
+      this.end += 1 / 16
       if (this.used === size) await flush()
     }
     return segments

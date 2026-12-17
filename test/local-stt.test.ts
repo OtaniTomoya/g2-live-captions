@@ -43,7 +43,7 @@ async function worker(index = 0) {
   return w
 }
 function send(w: Worker, data: unknown = []) {
-  w.onmessage?.(new MessageEvent('message', { data }))
+  return w.onmessage?.(new MessageEvent('message', { data }))
 }
 const frame = { at: 16, samples: new Int16Array(256).fill(123), speaker: 'other' as const }
 const final = { text: 'こんにちは', speaker: 'other', startMs: 1, endMs: 1000 }
@@ -54,11 +54,11 @@ it('copies input, bounds dispatch, emits finals and stops late results across re
   stt.push(input)
   input.samples.fill(0)
   expect(old.postMessage).toHaveBeenCalledTimes(1)
-  send(old)
+  await send(old)
   expect(old.postMessage).toHaveBeenLastCalledWith({ frames: [frame], behind: false }, expect.any(Array))
   for (let i = 0; i < 70; i++) stt.push(frame)
   expect(old.postMessage).toHaveBeenCalledTimes(2)
-  send(old, [final])
+  await send(old, [final])
   expect(old.postMessage).toHaveBeenLastCalledWith({ frames: Array(16).fill(frame), behind: true }, expect.any(Array))
   expect(events.slice(-2)).toEqual([
     { type: 'final', ...final },
@@ -67,8 +67,8 @@ it('copies input, bounds dispatch, emits finals and stops late results across re
   await stt.restart()
   expect(old.terminate).toHaveBeenCalledTimes(1)
   const fresh = await worker(1)
-  send(fresh)
-  send(old, [final])
+  await send(fresh)
+  await send(old, [final])
   expect(events.filter((e) => e.type === 'final')).toHaveLength(1)
   expect(fresh.postMessage).toHaveBeenCalledTimes(1)
 })
@@ -86,8 +86,8 @@ it.each(['erase', 'remove', 'message', 'dead', 'oversize', 'count', 'reply', 'co
       if (why === 'oversize') stt.push({ ...frame, samples: new Int16Array(480001) })
       if (why === 'count') for (let i = 0; i < 3001; i++) stt.push({ ...frame, samples: new Int16Array(1) })
       if (why === 'reply') {
+        await send(w)
         vi.useFakeTimers()
-        send(w)
         stt.push(frame)
         vi.advanceTimersByTime(30000)
         vi.useRealTimers()
@@ -117,4 +117,19 @@ it('performs an explicit silent probe and releases it', async () => {
   send(w)
   expect(await elapsed).toBeGreaterThanOrEqual(0)
   expect(w.terminate).toHaveBeenCalledTimes(1)
+})
+it('rejects a response beyond the deadline before the timeout callback runs', async () => {
+  const elapsed = checkLocal(db, new AbortController().signal)
+  const w = await worker()
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(Date.now() + 31000)
+  send(w)
+  await expect(elapsed).rejects.toThrow()
+})
+it('checks removal before accepting a probe while its subscription is catching up', async () => {
+  const elapsed = checkLocal(db, new AbortController().signal)
+  const w = await worker()
+  await removeModel(db)
+  send(w)
+  await expect(elapsed).rejects.toThrow()
 })

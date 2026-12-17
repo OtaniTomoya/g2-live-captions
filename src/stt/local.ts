@@ -26,6 +26,7 @@ export class LocalStt implements SttEngine {
   private queue: PcmFrame[] = []
   private samples = 0
   private timer: ReturnType<typeof setTimeout> | undefined
+  private deadline = 0
   private busy = true
   droppedFrames = 0
   constructor(
@@ -51,6 +52,7 @@ export class LocalStt implements SttEngine {
   }
   private arm() {
     clearTimeout(this.timer)
+    this.deadline = Date.now() + 30000
     this.timer = setTimeout(() => this.fail(), 30000)
   }
   async start() {
@@ -64,7 +66,7 @@ export class LocalStt implements SttEngine {
     const fail = () => {
       if (active()) this.fail()
     }
-    const sub = liveQuery(() =>
+    const installed = () =>
       this.db
         .transaction(
           'r',
@@ -73,8 +75,8 @@ export class LocalStt implements SttEngine {
           async () =>
             (await this.db.speechModel.get('state'))?.revision === revision && !(await this.db.deletion.get('all')),
         )
-        .catch(() => false),
-    ).subscribe({
+        .catch(() => false)
+    const sub = liveQuery(installed).subscribe({
       next: (ok) => {
         if (!ok) fail()
       },
@@ -92,9 +94,14 @@ export class LocalStt implements SttEngine {
         }
         worker.onmessageerror = fail
         let loading = true
-        worker.onmessage = ({ data }: MessageEvent<SttText[] | null>) => {
+        worker.onmessage = async ({ data }: MessageEvent<SttText[] | null>) => {
           if (!active()) return
-          if (!Array.isArray(data)) return fail()
+          if (!Array.isArray(data) || Date.now() >= this.deadline) return fail()
+          if (loading || data.length) {
+            const ok = await installed()
+            if (!active()) return
+            if (!ok || Date.now() >= this.deadline) return fail()
+          }
           clearTimeout(this.timer)
           if (loading) {
             loading = false
