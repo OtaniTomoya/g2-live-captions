@@ -124,3 +124,12 @@ describe('clear after quiet (SPEC §5.3, A27)', () => {
     expect(applyQuiet(INITIAL_QUIET, 100_000, 5, 3)).toBe(INITIAL_QUIET)
   })
 })
+it('§109 omits bare links formed in transliterated captions', () => {
+  const seg = other('資料 example.שלום/docs 続き')
+  for (const src of [
+    { segments: [seg], partial: null },
+    { segments: [], partial: seg },
+  ]) {
+    expect(captionLines(src, INITIAL_QUIET, opts())).toEqual(['資料 続き'])
+  }
+})

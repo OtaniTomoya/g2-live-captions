@@ -35,9 +35,16 @@ export function romanize(text: string) {
  * left after §109 transliteration that the firmware font lacks (pretext advance 0) replaced by `?` (SPEC §5.3). `\n` is kept.
  */
 export function sanitizeGlyphs(text: string): string {
+  return displayText(text, false)
+}
+export function captionText(text: string) {
+  return displayText(text, true)
+}
+function displayText(text: string, filterLinks: boolean) {
   const t = text.replace(/\r\n?/g, '\n').replace(/\t/g, ' ').replace(ZERO_WIDTH_DROP, '').replace(CONTROL, '')
   let out = ''
-  for (const ch of romanize(t)) {
+  const latin = romanize(t)
+  for (const ch of filterLinks ? presentationText(latin) : latin) {
     if (ch === '\n') out += ch
     else out += getAdvW(ch.codePointAt(0) as number) > 0 ? ch : '?'
   }
@@ -112,7 +119,7 @@ export function withoutWebLinks(plain: string, sources: readonly { url: string }
 
 /** Cue / quick-action text for the lens: markdown out, glyphs safe. */
 export function prepareCueText(text: string): string {
-  return sanitizeGlyphs(stripMarkdown(text)).replace(DISPLAY_URL, '')
+  return captionText(stripMarkdown(text))
 }
 
 /** Trigger words for the lens: same pipeline as the cue body (URLs out), one line. */

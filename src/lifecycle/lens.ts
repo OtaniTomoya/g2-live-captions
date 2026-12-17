@@ -426,13 +426,24 @@ export class LensDriver {
     const settings = this.d.settings?.()
     if (!settings) return actions
     const labels = actionMenuLabels(actions)
+    const used = new Set(labels)
+    const sensitive = (s: string) =>
+      containsStoredKey(s, settings) || containsStoredKey(s.replace(/\s/gu, ''), settings)
     return actions.map((item, i) => {
       const label = labels[i]
-      return item.kind === 'quickAction' &&
-        label &&
-        (containsStoredKey(label, settings) || containsStoredKey(label.replace(/\s/gu, ''), settings))
-        ? { ...item, label: '非表示' }
-        : item
+      if (item.kind !== 'quickAction' || !label || !sensitive(label)) return item
+      // A key may even be part of the placeholder. Single kana provide more
+      // independent alternatives than the maximum number of keys and menu items.
+      for (const candidate of [
+        '非表示',
+        ...Array.from({ length: 20 }, (_, n) => '非表示' + (n + 1)),
+        ...Array.from({ length: 80 }, (_, n) => String.fromCodePoint(0x3041 + n)),
+      ]) {
+        if (used.has(candidate) || sensitive(candidate)) continue
+        used.add(candidate)
+        return { ...item, label: candidate }
+      }
+      throw new Error()
     })
   }
 

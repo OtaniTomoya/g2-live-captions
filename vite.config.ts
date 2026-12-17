@@ -88,6 +88,10 @@ function romanization(): Plugin {
       const map: Record<string, string> = {}
       for (let n = 0x590; n <= 0xe5b; n++) {
         const ch = String.fromCodePoint(n)
+        if (/\p{sc=Inherited}/u.test(ch) && /\p{scx=Arabic}/u.test(ch) && /\p{M}/u.test(ch)) {
+          map[ch] = ''
+          continue
+        }
         if (!/[\p{sc=Arabic}\p{sc=Hebrew}\p{sc=Devanagari}\p{sc=Bengali}\p{sc=Thai}]/u.test(ch)) continue
         const value = transliterate(ch)
         if (/^[a-z0-9'`~+%-]+$/i.test(value)) map[ch] = value

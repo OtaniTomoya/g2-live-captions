@@ -270,3 +270,33 @@ it('§109 masks translated action labels and resolves the displayed item', () =>
   expect(effects).toHaveBeenCalledWith(expect.objectContaining({ id: 'qa' }))
   driver.dispose()
 })
+it('§109 selects each masked action by name despite a user label collision', () => {
+  const settings = structuredClone(DEFAULT_SETTINGS)
+  settings.search.tavily.apiKey = 'shlvm'
+  const effects = vi.fn()
+  const driver = new LensDriver({
+    settings: () => settings,
+    show: (f) => frames.push(f),
+    display: () => display,
+    onEffect: effects,
+    now: Date.now,
+  })
+  driver.live({
+    ...session,
+    actions: ['שלום', 'שלום説明', '非表示', '非表示1'].map((label, i) => ({
+      kind: 'quickAction',
+      id: String(i),
+      label,
+    })),
+  })
+  for (let i = 0; i < 4; i++) {
+    driver.input({ kind: 'scrollUp' })
+    const items = frames.at(-1)?.layout.boxes.find((b) => b.kind === 'list')!.items!
+    expect(new Set(items).size).toBe(4)
+    expect(items.join('')).not.toContain('shlvm')
+    expect(items.slice(2)).toEqual(['非表示', '非表示1'])
+    driver.input({ kind: 'click', listName: items[i]! })
+    expect(effects).toHaveBeenLastCalledWith({ kind: 'runQuickAction', id: String(i) })
+  }
+  driver.dispose()
+})
