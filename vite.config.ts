@@ -104,6 +104,12 @@ function romanization(): Plugin {
 }
 export default defineConfig({
   base: './',
+  resolve: {
+    alias: [
+      { find: /^onnxruntime-web\/webgpu$/, replacement: 'onnxruntime-web/wasm' },
+      { find: /^onnxruntime-common$/, replacement: 'onnxruntime-web/wasm' },
+    ],
+  },
   plugins: [
     romanization(),
     fontIndex(),
@@ -111,6 +117,18 @@ export default defineConfig({
     {
       name: 'pdf-licenses',
       generateBundle() {
+        for (const file of ['silero', 'vad-web', 'onnxruntime']) {
+          this.emitFile({
+            type: 'asset',
+            fileName: file + '-LICENSE.txt',
+            source: readFileSync('docs/licenses/' + file + '.txt'),
+          })
+        }
+        this.emitFile({
+          type: 'asset',
+          fileName: 'transformers-LICENSE.txt',
+          source: readFileSync('node_modules/@huggingface/transformers/LICENSE'),
+        })
         this.emitFile({
           type: 'asset',
           fileName: 'pdfjs-dist/CHANGES.txt',
