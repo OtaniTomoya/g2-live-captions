@@ -112,6 +112,8 @@ export async function installModel(db: AppDB, lifetime: AbortSignal, progress: (
   } catch (e) {
     if (e instanceof SpaceError) throw e
     signal.throwIfAborted()
+    // A read transaction can abort after dispatch but before handing back the response promise.
+    invalidate()
     throw new DeliveryError()
   } finally {
     watch.unsubscribe()

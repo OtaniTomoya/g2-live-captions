@@ -123,3 +123,13 @@ it('rolls back a late transaction abort and can install after reopening', async 
   await install()
   expect(await db.speechFiles.count()).toBe(7)
 })
+
+it('cancels a dispatched request when its read transaction aborts', async () => {
+  const get = vi.fn((_path: string, options: RequestInit) => {
+    Dexie.currentTransaction?.abort()
+    return new Promise<Response>((_, reject) => options.signal?.addEventListener('abort', () => reject(new Error())))
+  })
+  vi.stubGlobal('fetch', get)
+  await expect(install()).rejects.toThrow(DeliveryError)
+  expect(get.mock.calls[0]?.[1].signal?.aborted).toBe(true)
+})
