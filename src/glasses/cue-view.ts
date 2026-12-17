@@ -4,6 +4,7 @@ import type { CueType } from '../modes'
 import { CUE_BODY_LINES, cueInnerWidth } from './layout'
 import { bracketLabel, droppedText } from './strings'
 import {
+  captionText,
   chooseCueWidth,
   fitLine,
   fits,
@@ -11,7 +12,6 @@ import {
   paginate,
   prepareCueText,
   prepareTrigger,
-  sanitizeGlyphs,
   wrapLines,
 } from './text'
 
@@ -72,7 +72,7 @@ export function initialCueView(selected: Width): CueViewState {
 export function cueBodyText(cue: LensCue): string {
   const text = prepareCueText(cue.text)
   return cue.kind === 'action' || cue.type === 'named' || (cue.type === 'answer' && cue.label.includes('ウェブ未確認'))
-    ? bracketLabel(sanitizeGlyphs(cue.label)) + text
+    ? bracketLabel(captionText(cue.label).trim() || '操作') + text
     : text
 }
 

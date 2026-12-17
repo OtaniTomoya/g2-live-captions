@@ -1,4 +1,4 @@
-import type { Settings } from '../config'
+import { containsStoredKey, type Settings } from '../config'
 import { type Credit, fetchPortrait, type Portrait, type PortraitRequest } from '../cues/portrait'
 import type { CueState, Speaker } from '../db'
 import type { ApertureState } from '../glasses/aperture'
@@ -27,6 +27,7 @@ import type { Gesture } from '../glasses/input'
 import { CAPTION_LINES, captionInnerWidth, STRIP_LINES } from '../glasses/layout'
 import {
   type ActionItem,
+  actionMenuLabels,
   type Effect,
   enterLive,
   enterPaused,
@@ -39,6 +40,7 @@ import {
   reduce,
   toStart,
 } from '../glasses/screen'
+import { presentationText, romanize } from '../glasses/text'
 import { captionLines, INITIAL_QUIET } from '../glasses/transcript-view'
 import { abortable, realTimers, type Timers } from '../llm/client'
 import type { Mode } from '../modes'
@@ -56,6 +58,13 @@ export const SPEECH_WINDOW_MS = 1500
 export const APERTURE_FRAME_MS = 500
 /** Display-only transcript kept for the lens (captions use the newest lines only). */
 const DISPLAY_LIMITS = { maxSegments: 200, maxChars: 20_000, maxSegmentChars: 2000 }
+// Remove links from the display copy before truncation, segment and sentence
+// boundaries. The session transcript and translation input retain the original.
+function lensSpeech(source: string) {
+  const latin = romanize(source)
+  const plain = presentationText(latin)
+  return plain === latin ? source : plain
+}
 /** Action ids remembered per session so a dismissed/cleared/dropped result never comes back. */
 const ACTION_IDS_MAX = 200
 type HistoryCue = HistoryItem & { readonly id: number }
@@ -70,6 +79,7 @@ export interface LensSession {
 }
 
 export interface LensDriverDeps {
+  readonly settings?: () => Settings
   readonly photosEnabled?: () => boolean
   readonly photoResult?: (id: string, credit: Credit | null) => void
   readonly translation?: () => import('../translate/live').LiveTranslation | undefined
@@ -276,7 +286,7 @@ export class LensDriver {
     // Keep the result start for clearing a partial even if the final has less reliable word timing.
     if (text && this.staleTranslation(speechStart, text, language)) return
     const now = this.d.now()
-    this.captions.setPartial(text, speaker, startMs, now)
+    this.captions.setPartial(lensSpeech(text), speaker, startMs, now)
     if (text.trim() !== '') this.lastSpeechAt = now
     this.render()
   }
@@ -288,7 +298,7 @@ export class LensDriver {
     }
     const previous = this.captions.lastId
     const now = this.d.now()
-    if (this.captions.addFinal(text, speaker, startMs, endMs, now)) this.lastSpeechAt = now
+    if (this.captions.addFinal(lensSpeech(text), speaker, startMs, endMs, now)) this.lastSpeechAt = now
     this.render()
     return this.captions.finalsSince(previous).segments
   }
@@ -418,6 +428,35 @@ export class LensDriver {
 
   // ---- rendering ----------------------------------------------------------------------
 
+  private actions(): readonly ActionItem[] {
+    const actions = this.session?.actions ?? []
+    if (this.lens.screen.kind !== 'menu') return actions
+    const settings = this.d.settings?.()
+    if (!settings) return actions
+    const labels = actionMenuLabels(actions)
+    const used = new Set(labels)
+    const sensitive = (s: string) =>
+      containsStoredKey(s, settings) || containsStoredKey(s.replace(/\s/gu, ''), settings)
+    return actions.map((item, i) => {
+      const label = labels[i]
+      if (item.kind !== 'quickAction' || !label) return item
+      const transformedCollision = label !== item.label && labels.some((other, j) => i !== j && label === other)
+      if (!sensitive(label) && !transformedCollision) return item
+      // A key may even be part of the placeholder. Single kana provide more
+      // independent alternatives than the maximum number of keys and menu items.
+      for (const candidate of [
+        '非表示',
+        ...Array.from({ length: 20 }, (_, n) => '非表示' + (n + 1)),
+        ...Array.from({ length: 80 }, (_, n) => String.fromCodePoint(0x3041 + n)),
+      ]) {
+        if (used.has(candidate) || sensitive(candidate)) continue
+        used.add(candidate)
+        return { ...item, label: candidate }
+      }
+      throw new Error()
+    })
+  }
+
   private menu(): typeof LENS_MENU {
     if (this.session?.support === false) return LENS_MENU.filter((item) => item.kind === 'retryStt')
     const t = this.d.translation?.()
@@ -433,7 +472,7 @@ export class LensDriver {
       historyCount: this.history.length,
       minutesCount: this.minutes.length,
       prepPages: prepNotePages(this.session?.sessionContext ?? '').length,
-      actions: this.session?.actions ?? [],
+      actions: this.actions(),
       lensMenu: this.menu(),
       hintPending: this.hintPending,
       now: this.d.now(),
@@ -505,7 +544,7 @@ export class LensDriver {
       history: this.history,
       minutes: this.minutes,
       prepNote: this.session?.sessionContext ?? '',
-      actions: this.session?.actions ?? [],
+      actions: this.actions(),
       lensMenu: this.menu(),
     })
     this.lastFrame = frame

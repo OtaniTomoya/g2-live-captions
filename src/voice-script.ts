@@ -1,4 +1,4 @@
-import { sanitizeGlyphs, wrapLines, ZERO_WIDTH_DROP } from './glasses/text'
+import { presentationText, romanize, sanitizeGlyphs, wrapLines, ZERO_WIDTH_DROP } from './glasses/text'
 
 export function normalizedSpeech(s: string) {
   return Array.from(
@@ -16,20 +16,28 @@ export interface VoiceScript {
 
 export function indexScript(source: string): VoiceScript {
   const raw = source.normalize('NFC').replace(ZERO_WIDTH_DROP, '').replace(/\r\n?/g, '\n').trim()
-  const rows = wrapLines(sanitizeGlyphs(raw).replace(/\n\s*\n/g, '\n'), 525)
-  const input = Array.from(raw.replace(/\s/gu, ''))
+  const display = sanitizeGlyphs(raw)
+  const latin = romanize(raw)
+  if (presentationText(latin) !== latin) throw new Error()
+  const rows = wrapLines(display.replace(/\n\s*\n/g, '\n'), 525)
+  // Each output letter points back to the start of its source character.
+  const offsets: number[] = []
   const text: string[] = []
+  const input = Array.from(raw.replace(/\s/gu, ''))
+  for (const [i, ch] of input.entries()) {
+    for (const letter of sanitizeGlyphs(ch)) if (!/\s/u.test(letter)) offsets.push(i)
+  }
   let offset = 0
+  let previous = 0
   const starts = rows.map((row) => {
-    const length = Array.from(row.replace(/\s/gu, '')).length
-    const slice = input.slice(offset, offset + length).join('')
-    if (sanitizeGlyphs(slice) !== row.replace(/\s/gu, '')) throw new Error()
-    offset += length
     const at = text.length
-    text.push(...normalizedSpeech(slice))
+    offset += Array.from(row.replace(/\s/gu, '')).length
+    const end = offsets[offset] ?? input.length
+    text.push(...normalizedSpeech(input.slice(previous, end).join('')))
+    previous = end
     return at
   })
-  if (offset !== input.length || !text.length) throw new Error()
+  if (offset !== offsets.length || !text.length || !offset) throw new Error()
   return { rows, starts, text: text.join('') }
 }
 

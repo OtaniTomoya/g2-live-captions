@@ -3,7 +3,7 @@ import { CAPTIONS_ONLY_ID, isAnswerLast, type Mode, TRANSLATE_ID } from '../mode
 import type { Gesture } from './input'
 import { clampListItem, LIMITS } from './layout'
 import { LENS_TEXT } from './strings'
-import { prepareCueText, sanitizeGlyphs } from './text'
+import { captionText, prepareCueText } from './text'
 
 /**
  * Lens screen state machine (SPEC §5.1, §5.4). Pure reducer: (state, input, context) →
@@ -171,7 +171,7 @@ const go = (state: LensState, screen: Screen, ...effects: Effect[]): Step => ({ 
 
 /** Exactly the item names the native list shows (glyph-safe, byte-clamped, item limit). */
 export function listLabels(texts: readonly string[]): string[] {
-  return texts.slice(0, LIMITS.listItems).map((t) => clampListItem(sanitizeGlyphs(t).replace(/\n/g, ' ').trim() || '?'))
+  return texts.slice(0, LIMITS.listItems).map((t) => clampListItem(captionText(t).replace(/\n/g, ' ').trim() || '?'))
 }
 export const actionMenuLabels = (items: readonly ActionItem[]): string[] => listLabels(items.map(actionItemText))
 export const lensMenuLabels = (items: readonly LensMenuItem[]): string[] => listLabels(items.map(lensMenuText))

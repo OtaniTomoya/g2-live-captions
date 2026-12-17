@@ -11744,3 +11744,42 @@ describe('§108 presentation document answers', () => {
     expect(e.main()).not.toContain('資料では水曜')
   })
 })
+
+it.each(['partial', 'final'] as const)('§109 masks a saved key reconstructed by %s transliteration', async (kind) => {
+  const settings = configured({ mic: 'phone', lensHintSeen: true })
+  settings.search.tavily.apiKey = 'sample-shlvm'
+  const env = setup({ settings })
+  await startPhone(env)
+  env.stt()[kind]('sample-שלום')
+  await settle()
+  expect(env.fb.texts.filter((t) => t.id === CONTAINER_ID.strip).at(-1)?.content).toBe('非表示')
+  expect(env.fb.texts.some((t) => t.content.includes('sample-shlvm'))).toBe(false)
+})
+it('§109 filters a link before splitting long lens finals and keeps the original in storage', async () => {
+  const env = setup()
+  await startPhone(env)
+  const id = env.live()!.id
+  const source = 'あ'.repeat(1960) + ' example.שלום/docs?ticket=' + '1'.repeat(36) + ' 続き'
+  env.stt().final(source)
+  await settle()
+  const shown = env.fb.texts.filter((t) => t.id === CONTAINER_ID.strip).at(-1)?.content
+  expect(shown).toContain('続き')
+  expect(shown).not.toMatch(/ticket|1111|example/)
+  await done(env.c.end())
+  const rows = await env.db.segments.where('sessionId').equals(id).toArray()
+  expect(rows.map((r) => r.text).join('')).toBe(source)
+})
+it('§109 rejoins a split URL before replaying interrupted captions', async () => {
+  const env = setup()
+  await startPhone(env)
+  env.stt().final('あ'.repeat(1960) + ' example.שלום/docs?ticket=' + '1'.repeat(36) + ' 続き')
+  await advance(CHECKPOINT_MS)
+  await done(env.c.dispose())
+  const restored = setup({ db: env.db })
+  await done(restored.c.init())
+  await done(restored.c.resume())
+  await settle()
+  const shown = restored.fb.texts.filter((t) => t.id === CONTAINER_ID.strip).at(-1)?.content
+  expect(shown).toContain('続き')
+  expect(shown).not.toMatch(/ticket|1111|example/)
+})

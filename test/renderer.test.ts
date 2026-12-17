@@ -8,6 +8,7 @@ import {
   validateEvenHubPageContainer,
 } from '@evenrealities/even_hub_sdk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { parseSettings } from '../src/config'
 import { apertureBitmap } from '../src/glasses/aperture'
 import type { Frame } from '../src/glasses/frame'
 import {
@@ -630,9 +631,22 @@ describe('§101 reminder delivery', () => {
     expect(calls.filter(isText).at(-1)?.p.content).toBe('● 認識中')
     r.dispose()
   })
+  it('§109 does not acknowledge a masked notice', async () => {
+    const { bridge } = fakeBridge()
+    const settings = parseSettings('')
+    settings.search.tavily.apiKey = 'shlvmshlvm'
+    const r = new GlassesRenderer(bridge, { settings: () => settings })
+    r.show(session('内容'))
+    await vi.advanceTimersByTimeAsync(200)
+    const check = () => r.reminder('id', '通知 09:00　shlvmshlvm', yes)
+    check()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(check()).toBe(false)
+    r.dispose()
+  })
   it('does not acknowledge failed writes, blank screens or displaced warnings', async () => {
     const { bridge, calls } = fakeBridge({ textOk: [false, false] })
-    const r = new GlassesRenderer(bridge)
+    const r = new GlassesRenderer(bridge, { settings: () => parseSettings('') })
     r.show(session('内容'))
     await vi.advanceTimersByTimeAsync(200)
     const check = () => r.reminder('a', label, yes)

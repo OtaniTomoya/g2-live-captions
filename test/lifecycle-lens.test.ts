@@ -251,3 +251,64 @@ describe('LensDriver', () => {
     expect(text()).toContain('次のセッション')
   })
 })
+it('§109 masks translated action labels and resolves the displayed item', () => {
+  const settings = structuredClone(DEFAULT_SETTINGS)
+  settings.search.tavily.apiKey = 'shlvmshlvm'
+  const effects = vi.fn()
+  const driver = new LensDriver({
+    settings: () => settings,
+    show: (f) => frames.push(f),
+    display: () => display,
+    onEffect: effects,
+    now: Date.now,
+  })
+  driver.live({ ...session, actions: [{ kind: 'quickAction', id: 'qa', label: 'שלוםשלום' }] })
+  driver.input({ kind: 'scrollUp' })
+  const menu = frames.at(-1)?.layout.boxes.find((b) => b.kind === 'list')
+  expect(menu?.items).toEqual(['非表示'])
+  driver.input({ kind: 'click', listName: '非表示' })
+  expect(effects).toHaveBeenCalledWith(expect.objectContaining({ id: 'qa' }))
+  driver.dispose()
+})
+it('§109 selects each masked action by name despite a user label collision', () => {
+  const settings = structuredClone(DEFAULT_SETTINGS)
+  settings.search.tavily.apiKey = 'shlvm'
+  const effects = vi.fn()
+  const driver = new LensDriver({
+    settings: () => settings,
+    show: (f) => frames.push(f),
+    display: () => display,
+    onEffect: effects,
+    now: Date.now,
+  })
+  driver.live({
+    ...session,
+    actions: ['שלום', 'שלום説明', '非表示', '非表示1', 'a.ש/x', 'b.ש/x'].map((label, i) => ({
+      kind: 'quickAction',
+      id: String(i),
+      label,
+    })),
+  })
+  for (let i = 0; i < 6; i++) {
+    driver.input({ kind: 'scrollUp' })
+    const items = frames.at(-1)?.layout.boxes.find((b) => b.kind === 'list')?.items ?? []
+    expect(new Set(items).size).toBe(6)
+    expect(items.join('')).not.toContain('shlvm')
+    expect(items.slice(2, 4)).toEqual(['非表示', '非表示1'])
+    driver.input({ kind: 'click', listName: items[i]! })
+    expect(effects).toHaveBeenLastCalledWith({ kind: 'runQuickAction', id: String(i) })
+  }
+  driver.dispose()
+})
+it.each(['example.שלום/docs?ticket=123', 'example.שלום?ticket=123'])(
+  '§109 removes the entire link before final sentence splitting %s',
+  (link) => {
+    lens.live(session)
+    const source = '資料 ' + link + ' 続き'
+    lens.partial(source, 'other', T0)
+    expect(text()).not.toMatch(/ticket|example/)
+    lens.final(source, 'other', T0, T0 + 10)
+    expect(text()).not.toMatch(/ticket|example/)
+    expect(text()).toContain('続き')
+  },
+)

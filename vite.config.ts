@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { transliterate } from 'transliteration'
 import { defineConfig, type Plugin } from 'vite'
 
 // Fontsource's declared Unicode ranges include unassigned glyphs. Index actual glyphs at build time.
@@ -74,9 +75,37 @@ function pdfParser(): Plugin {
     },
   }
 }
+// Ship only the relevant scripts, without the full transliteration dictionary.
+function romanization(): Plugin {
+  const name = 'virtual:lens-romanization'
+  return {
+    name: 'lens-romanization',
+    resolveId(id) {
+      if (id === name) return '\0' + name
+    },
+    load(id) {
+      if (id !== '\0' + name) return
+      const map: Record<string, string> = {}
+      for (let n = 0x590; n <= 0xe5b; n++) {
+        const ch = String.fromCodePoint(n)
+        if (/\p{sc=Inherited}/u.test(ch) && /\p{scx=Arabic}/u.test(ch) && /\p{M}/u.test(ch)) {
+          map[ch] = ''
+          continue
+        }
+        if (!/[\p{sc=Arabic}\p{sc=Hebrew}\p{sc=Devanagari}\p{sc=Bengali}\p{sc=Thai}]/u.test(ch)) continue
+        const value = transliterate(ch)
+        if (/^[a-z0-9'`~+%-]+$/i.test(value)) map[ch] = value
+        else if (/\p{M}/u.test(ch)) map[ch] = ''
+      }
+      Object.assign(map, { ا: 'a', أ: 'a', إ: 'i', ء: "'", ة: 'h', ى: 'a', א: 'a', ৎ: 't', อ: 'o' })
+      return 'export default ' + JSON.stringify(map)
+    },
+  }
+}
 export default defineConfig({
   base: './',
   plugins: [
+    romanization(),
     fontIndex(),
     pdfParser(),
     {
@@ -88,6 +117,11 @@ export default defineConfig({
           source:
             'Modified PDF.js worker for local text extraction. DecodeStream allocations are limited, Flate uses the incremental decoder, and Brotli streams are rejected.',
         })
+        this.emitFile({
+          type: 'asset',
+          fileName: 'transliteration-LICENSE.txt',
+          source: readFileSync('node_modules/transliteration/LICENSE.txt'),
+        })
         for (const file of ['LICENSE', 'cmaps/LICENSE']) {
           this.emitFile({
             type: 'asset',
@@ -98,6 +132,6 @@ export default defineConfig({
       },
     },
   ],
-  worker: { format: 'es', plugins: () => [fontIndex(), pdfParser()] },
+  worker: { format: 'es', plugins: () => [romanization(), fontIndex(), pdfParser()] },
   build: { target: 'es2022', chunkSizeWarningLimit: 1500 },
 })

@@ -177,6 +177,7 @@ export class TranslateController implements AppController {
     const b = d.bridge
     if (b) {
       this.renderer = new GlassesRenderer(b, {
+        settings: () => d.getSettings(),
         ...(d.textIntervalMs !== undefined ? { textIntervalMs: d.textIntervalMs } : {}),
         onError: () => this.setStatus('display', { severity: 'warn', text: STATUS_TEXT.lensWriteFailed }),
         onRecover: () => {

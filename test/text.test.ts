@@ -187,3 +187,14 @@ describe('chooseCueWidth (SPEC §5.2, A38)', () => {
     expect(chooseCueWidth('短い', 'wide').width).toBe('wide')
   })
 })
+it('§109 transliterates Arabic forms and suppresses reconstructed links', () => {
+  expect(sanitizeGlyphs('ﻣﺮﺣﺒﺎ')).toBe('mrHba')
+  expect(prepareCueText('資料 ووو.example.com/docs')).toBe('資料 ')
+})
+it('§109 omits inherited Arabic vowel marks without inserting question marks', () => {
+  expect(sanitizeGlyphs('مَرْحَبًا')).toBe('mrHba')
+})
+it('§109 removes transliterated bare links before missing glyph substitution', () => {
+  expect(prepareCueText('資料 example.שלום/docs。続き')).toBe('資料 。続き')
+  expect(prepareCueText('Node.js/Deno example.com𠮷続き')).toBe('Node.js/Deno example.com?続き')
+})

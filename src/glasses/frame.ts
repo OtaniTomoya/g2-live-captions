@@ -27,6 +27,7 @@ import {
 import { type ActionItem, actionMenuLabels, type LensMenuItem, type LensState, lensMenuLabels } from './screen'
 import { bracketLabel, LENS_TEXT } from './strings'
 import {
+  captionText,
   composeStatus,
   fitLine,
   headLines,
@@ -103,7 +104,7 @@ export function prepNotePages(note: string): string[][] {
 
 /** One history entry: `［ラベル］text`, head-first, trigger words on the last line. */
 export function historyText(item: HistoryItem, width: number = PAGED_INNER): string {
-  const body = wrapLines(bracketLabel(sanitizeGlyphs(item.label)) + prepareCueText(item.text), width)
+  const body = wrapLines(bracketLabel(captionText(item.label).trim() || '操作') + prepareCueText(item.text), width)
   const trig = prepareTrigger(item.trigger)
   if (trig === '') return headLines(body, PAGE_LINES, width).join('\n')
   return [...headLines(body, PAGE_LINES - 1, width), fitLine(`「${trig}」`, width)].join('\n')

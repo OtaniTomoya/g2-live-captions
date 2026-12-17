@@ -1,3 +1,4 @@
+import romanization from 'virtual:lens-romanization'
 import { getAdvW, getTextWidth, measureTextWrap } from '@evenrealities/pretext'
 import { containsCredential, containsStoredKey, type Settings, type Width } from '../config'
 import { CUE_BODY_LINES, cueInnerWidth, WIDTHS } from './layout'
@@ -21,14 +22,29 @@ export const ZERO_WIDTH_DROP = /[\u200B-\u200D\u2060\uFEFF]|[\uFE00-\uFE0F]/gu
 // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what we strip
 const CONTROL = /[\u0000-\u0008\u000B-\u001F\u007F]/gu
 
+export function romanize(text: string) {
+  return text.replace(/[\u0590-\u0e5b\ufb1d-\ufdff\ufe70-\ufefc]/gu, (ch) => {
+    if (ch < '\ufb1d') return romanization[ch] ?? ch
+    if (!/[\p{sc=Arabic}\p{sc=Hebrew}]/u.test(ch)) return ch
+    return Array.from(ch.normalize('NFKC'), (c) => romanization[c] ?? c).join('')
+  })
+}
+
 /**
  * Dynamic text (captions/cues): tabs → space, CR/control/zero-width removed, and every character
- * the firmware font lacks (pretext advance 0) replaced by `?` (SPEC §5.3). `\n` is kept.
+ * left after §109 transliteration that the firmware font lacks (pretext advance 0) replaced by `?` (SPEC §5.3). `\n` is kept.
  */
 export function sanitizeGlyphs(text: string): string {
+  return displayText(text, false)
+}
+export function captionText(text: string) {
+  return displayText(text, true)
+}
+function displayText(text: string, filterLinks: boolean) {
   const t = text.replace(/\r\n?/g, '\n').replace(/\t/g, ' ').replace(ZERO_WIDTH_DROP, '').replace(CONTROL, '')
   let out = ''
-  for (const ch of t) {
+  const latin = romanize(t)
+  for (const ch of filterLinks ? presentationText(latin) : latin) {
     if (ch === '\n') out += ch
     else out += getAdvW(ch.codePointAt(0) as number) > 0 ? ch : '?'
   }
@@ -103,7 +119,7 @@ export function withoutWebLinks(plain: string, sources: readonly { url: string }
 
 /** Cue / quick-action text for the lens: markdown out, glyphs safe. */
 export function prepareCueText(text: string): string {
-  return sanitizeGlyphs(stripMarkdown(text))
+  return captionText(stripMarkdown(text))
 }
 
 /** Trigger words for the lens: same pipeline as the cue body (URLs out), one line. */

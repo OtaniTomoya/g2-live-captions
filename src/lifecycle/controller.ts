@@ -432,6 +432,7 @@ export class LifecycleController implements AppController {
     })
     if (unsubscribe) this.unsubs.push(unsubscribe)
     this.renderer = new GlassesRenderer(d.bridge, {
+      settings: () => d.getSettings(),
       ...(d.textIntervalMs !== undefined ? { textIntervalMs: d.textIntervalMs } : {}),
       ...(d.imageIntervalMs !== undefined ? { imageIntervalMs: d.imageIntervalMs } : {}),
       onPortraitFailure: (bitmap) => this.lens.photoWriteFailed(bitmap),
@@ -451,6 +452,7 @@ export class LifecycleController implements AppController {
         }),
       )
     this.lens = new LensDriver({
+      settings: () => d.getSettings(),
       photosEnabled: () =>
         this.run?.phase === 'live' &&
         !this.run.lensOff &&
@@ -887,7 +889,17 @@ export class LifecycleController implements AppController {
     this.expireMeeting()
     this.board = report(this.board, 'db', null)
     this.startEngine(run, false, restored)
-    for (const s of run.transcript.all().slice(-20)) this.lens.final(s.text, s.speaker, s.startMs, s.endMs)
+    // Restore the display copy only. A split inside a URL must not expose its tail.
+    const recent = run.transcript.all().slice(-20)
+    const joined = (s: Segment) => run.speakers.rows.get(s)?.joinedToPrevious
+    for (let i = 0; i < recent.length; i++) {
+      const s = recent[i]!
+      if (joined(s)) continue
+      let text = s.text
+      while (i + 1 < recent.length && joined(recent[i + 1]!) && recent[i + 1]!.speaker === s.speaker)
+        text += recent[++i]!.text
+      this.lens.final(text, s.speaker, s.startMs, recent[i]!.endMs)
+    }
     this.showStopped(run)
     this.log('session', `restore offer (${run.phase})`)
     this.changed()

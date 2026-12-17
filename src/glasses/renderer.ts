@@ -6,6 +6,7 @@ import {
   StartUpPageCreateResult,
   TextContainerUpgrade,
 } from '@evenrealities/even_hub_sdk'
+import { containsStoredKey, type Settings } from '../config'
 import { type Bitmap, emptyBitmap, encodeImage } from './aperture'
 import type { Frame } from './frame'
 import {
@@ -88,6 +89,7 @@ export class PageCreation {
 export type WriteTarget = TextRole | ImageRole | 'page'
 
 export interface RendererOptions {
+  readonly settings?: () => Settings
   readonly textIntervalMs?: number
   readonly imageIntervalMs?: number
   readonly onPortraitFailure?: (bitmap: Bitmap) => void
@@ -244,13 +246,15 @@ export class GlassesRenderer {
       return false
     }
     if (!label || !this.base) return false
-    const next = this.decorate(this.base)
+    const notice = this.withNotice(this.base)
+    const next = this.mask(notice)
     if (next.text.status !== this.desired?.text.status) {
       this.present(this.base)
       return false
     }
     return (
-      next !== this.base &&
+      notice !== this.base &&
+      next.text.status === notice.text.status &&
       !this.pageBusy &&
       this.shownKey === next.layout.key &&
       this.clock.now() - n.since >= 4000 &&
@@ -258,7 +262,19 @@ export class GlassesRenderer {
     )
   }
 
-  private decorate(frame: Frame): Frame {
+  private mask(frame: Frame): Frame {
+    const settings = this.o.settings?.()
+    if (!settings) return frame
+    const text = { ...frame.text }
+    for (const role of Object.keys(text) as TextRole[]) {
+      const value = text[role]
+      if (value && (containsStoredKey(value, settings) || containsStoredKey(value.replace(/\s/gu, ''), settings)))
+        text[role] = '非表示'
+    }
+    return { ...frame, text }
+  }
+
+  private withNotice(frame: Frame): Frame {
     const { label, allowed } = this.notice
     if (
       !label ||
@@ -276,7 +292,7 @@ export class GlassesRenderer {
   }
 
   private present(original: Frame) {
-    const frame = this.decorate(original)
+    const frame = this.mask(this.withNotice(original))
     this.desired = frame
     if (this.pageBusy || !this.firstPage.created || frame.layout.key !== this.shownKey) this.requestPage()
     else this.pushContents(frame)

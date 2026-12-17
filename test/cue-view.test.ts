@@ -3,6 +3,7 @@ import {
   clearCues,
   clickCue,
   composeTriggerLine,
+  cueBodyText,
   cueDeadline,
   dismissCue,
   initialCueView,
@@ -161,4 +162,9 @@ describe('trigger text (SPEC §5.3: no URLs on the lens)', () => {
     expect(t).not.toMatch(/example|https?:/)
     expect(t).toContain('「を参照」')
   })
+})
+it('§109 hides reconstructed action links in both the current cue and history', () => {
+  const c = cue('a', '本文', { kind: 'action', label: 'a.ש/x', trigger: '' })
+  expect(cueBodyText(c)).toBe('［操作］本文')
+  expect(historyText(c)).toBe('［操作］本文')
 })
