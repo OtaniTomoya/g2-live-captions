@@ -291,7 +291,7 @@ it('§109 selects each masked action by name despite a user label collision', ()
   })
   for (let i = 0; i < 4; i++) {
     driver.input({ kind: 'scrollUp' })
-    const items = frames.at(-1)?.layout.boxes.find((b) => b.kind === 'list')!.items!
+    const items = frames.at(-1)?.layout.boxes.find((b) => b.kind === 'list')?.items ?? []
     expect(new Set(items).size).toBe(4)
     expect(items.join('')).not.toContain('shlvm')
     expect(items.slice(2)).toEqual(['非表示', '非表示1'])
