@@ -1,3 +1,4 @@
+import romanization from 'virtual:lens-romanization'
 import { getAdvW, getTextWidth, measureTextWrap } from '@evenrealities/pretext'
 import { containsCredential, containsStoredKey, type Settings, type Width } from '../config'
 import { CUE_BODY_LINES, cueInnerWidth, WIDTHS } from './layout'
@@ -23,14 +24,14 @@ const CONTROL = /[\u0000-\u0008\u000B-\u001F\u007F]/gu
 
 /**
  * Dynamic text (captions/cues): tabs → space, CR/control/zero-width removed, and every character
- * the firmware font lacks (pretext advance 0) replaced by `?` (SPEC §5.3). `\n` is kept.
+ * left after §109 transliteration that the firmware font lacks (pretext advance 0) replaced by `?` (SPEC §5.3). `\n` is kept.
  */
 export function sanitizeGlyphs(text: string): string {
   const t = text.replace(/\r\n?/g, '\n').replace(/\t/g, ' ').replace(ZERO_WIDTH_DROP, '').replace(CONTROL, '')
   let out = ''
   for (const ch of t) {
     if (ch === '\n') out += ch
-    else out += getAdvW(ch.codePointAt(0) as number) > 0 ? ch : '?'
+    else out += romanization[ch] ?? (getAdvW(ch.codePointAt(0) as number) > 0 ? ch : '?')
   }
   return out
 }

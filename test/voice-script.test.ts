@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest'
-import { fits } from '../src/glasses/text'
+import { parseSettings } from '../src/config'
+import { fits, sanitizeGlyphs, unsafeTranscript } from '../src/glasses/text'
 import { indexScript, ReadingPosition } from '../src/voice-script'
 
 it.each([
@@ -85,4 +86,38 @@ it('§107 does not jump to distant long readings or commit an unrelated final by
   const aside = new ReadingPosition(indexScript([longReading, '最後'].join('\n')))
   aside.hear(longReading + '外'.repeat(80), 'self', 1)
   expect(aside.line).toBe(0)
+})
+
+it.each([
+  ['مرحبا', 'mrHba'],
+  ['שלום', 'shlvm'],
+  ['नमस्ते', 'nmste'],
+  ['বাংলা', 'baaNlaa'],
+  ['اردو', 'ardw'],
+  ['สวัสดี', 'swasdii'],
+])('§109 displays %s locally while following the original', (word, display) => {
+  const phrase = word.repeat(12)
+  const s = indexScript(phrase + '\n日本語')
+  expect(s.rows.join('')).toBe(display.repeat(12) + '日本語')
+  expect(s.text).toBe(phrase.normalize('NFKC') + '日本語')
+  expect(s.rows.every((r) => fits('▶ ' + r, 568))).toBe(true)
+  const cursor = new ReadingPosition(s)
+  cursor.hear(phrase, 'self', 1)
+  expect(cursor.line).toBe(s.rows.length - 1)
+})
+it('§109 checks expanded script links and keys', () => {
+  const settings = parseSettings('')
+  settings.search.tavily.apiKey = 'sample-shlvm'
+  expect(unsafeTranscript('sample-שלום', settings)).toBe(true)
+  expect(() => indexScript('example.שלום/docs')).toThrow()
+  expect(sanitizeGlyphs('日本語 שלום ⚠')).toBe('日本語 shlvm ?')
+})
+it('§109 aligns each hard break to the letter it intersects', () => {
+  const script = indexScript('ש'.repeat(200))
+  let count = 0
+  for (const [i, row] of script.rows.entries()) {
+    expect(script.starts[i]).toBe(Math.floor(count / 2))
+    count += row.length
+  }
+  expect(count).toBe(400)
 })
