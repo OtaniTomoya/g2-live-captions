@@ -1,0 +1,308 @@
+import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
+import { AudienceFailure, type AudienceQuestion, invitation, type Presenter, present, type Room } from '../audience'
+import { audienceRecord } from '../config'
+import { audienceOrigin } from '../providers'
+import { evValue, Hint, Page } from './common'
+import { useData, useEnv } from './env'
+
+export function AudiencePage() {
+  const { store, controller, nav, overlays, stackTab } = useEnv()
+  const { settings } = useData()
+  const origin = controller.demo ? undefined : audienceOrigin()
+  const connection = settings.audience
+  const [key, edit] = useState('')
+  const [temporary, keep] = useState<{ saved: Presenter; room: Room }>()
+  const [rows, show] = useState<AudienceQuestion[]>()
+  const [message, say] = useState('')
+  const [busy, setBusy] = useState(false)
+  const pending = useRef<AbortController | null>(null)
+  const refresh = useRef<AbortController | null>(null)
+  const tab = useRef(stackTab ?? nav.current()).current
+  const room = temporary && temporary.saved === connection ? temporary.room : connection?.room
+  const ready = !!connection && origin === connection.origin
+  const displayed = useRef<Room>()
+  const online =
+    rows !== undefined && !!room && room.session === displayed.current?.session && room.code === displayed.current.code
+  const image = useMemo(
+    () => (ready && room ? invitation(connection.origin, room) : undefined),
+    [connection, ready, room],
+  )
+  const current = () => store.get().settings
+  const active = () => store.active() && nav.current() === tab && !document.hidden
+  function stop() {
+    pending.current?.abort()
+    refresh.current?.abort()
+    pending.current = null
+    refresh.current = null
+    setBusy(false)
+    show(undefined)
+    edit('')
+    say('')
+  }
+  useLayoutEffect(() => {
+    const suspend = () => {
+      if (!active()) stop()
+    }
+    const off = nav.subscribe(suspend)
+    window.addEventListener('pagehide', stop)
+    document.addEventListener('visibilitychange', suspend)
+    return () => {
+      off()
+      window.removeEventListener('pagehide', stop)
+      document.removeEventListener('visibilitychange', suspend)
+      stop()
+    }
+  }, [])
+  useLayoutEffect(() => {
+    if (!ready || !room || !online) return
+    const timer = setInterval(async () => {
+      if (!active() || pending.current || refresh.current) return
+      const job = new AbortController()
+      refresh.current = job
+      try {
+        const result = await present(connection, { action: 'list', room }, job.signal, current)
+        if (!job.signal.aborted && result.action === 'list') show(result.questions)
+      } catch (err) {
+        if (job.signal.aborted) return
+        if (err instanceof AudienceFailure && [410, 403].includes(err.status)) show(undefined)
+        say('一覧を更新できませんでした。接続先と受付状況を確認してください。')
+      } finally {
+        if (refresh.current === job) refresh.current = null
+      }
+    }, 10000)
+    return () => {
+      clearInterval(timer)
+      refresh.current?.abort()
+      refresh.current = null
+    }
+  }, [ready, room, online, connection])
+  async function act(action: 'save' | 'remove' | 'start' | 'list' | 'answer' | 'close', id = '') {
+    if (!active() || pending.current || current().audience !== connection) return
+    refresh.current?.abort()
+    const job = new AbortController()
+    pending.current = job
+    setBusy(true)
+    say('')
+    const { signal } = job
+    const save = (next: Presenter | null) =>
+      store.update((s) => {
+        if (signal.aborted || !active() || s.audience !== connection) throw new Error()
+        return { ...s, audience: next }
+      })
+    try {
+      if (action === 'remove') {
+        if (
+          !(await overlays.confirm({
+            signal,
+            header: '質問受付の設定を削除',
+            message:
+              '専用キーと参加コードを端末から削除します。受付中の会場は終了できなくなり、開始から最長12時間は質問を受け付けます。',
+            confirm: '削除する',
+            destructive: true,
+          }))
+        )
+          return
+        await save(null)
+        keep(undefined)
+        show(undefined)
+        say('削除しました。')
+        return
+      }
+      if (!origin) return
+      if (action === 'save') {
+        const parsed = audienceRecord.safeParse({ origin, apiKey: key.trim(), room: null })
+        if (!parsed.success) {
+          say('質問受付専用キーの形式を確認してください。')
+          return
+        }
+        await save(parsed.data)
+        edit('')
+        say('保存しました。')
+        return
+      }
+      if (!ready) return
+      if (
+        action === 'start' &&
+        !(await overlays.confirm({
+          signal,
+          header: '質問の受付を開始しますか？',
+          message:
+            'コードを知る人は質問、名前、票数を閲覧できます。開始から最長12時間で終了し、終了から12時間後に削除します。サーバーの利用料がかかる場合があります。',
+          confirm: '開始する',
+        }))
+      )
+        return
+      if (
+        action === 'close' &&
+        !(await overlays.confirm({
+          signal,
+          header: '質問の受付を終了しますか？',
+          message: '参加者はすぐに閲覧と投稿ができなくなります。再開はできません。',
+          confirm: '終了する',
+          destructive: true,
+        }))
+      )
+        return
+      if (signal.aborted || !active()) return
+      if (action === 'start') {
+        if (room) return
+        const result = await present(connection, { action }, signal, current)
+        if (signal.aborted || result.action !== 'start') return
+        keep({ saved: connection, room: result.room })
+        displayed.current = result.room
+        show([])
+        try {
+          await save({ ...connection, room: result.room })
+          keep(undefined)
+        } catch {
+          say('会場情報を保存できませんでした。この画面を離れる前に受付を終了してください。')
+        }
+        return
+      }
+      if (!room) return
+      const result = await present(
+        connection,
+        action === 'answer' ? { action, room, id } : { action, room },
+        signal,
+        current,
+      )
+      if (signal.aborted) return
+      if (result.action === 'list') {
+        displayed.current = room
+        show(result.questions)
+      }
+      if (result.action === 'answer') {
+        show((old) => old?.filter((q) => q.id !== result.id))
+        say('回答済みにしました。')
+      }
+      if (result.action === 'close') {
+        show(undefined)
+        keep(undefined)
+        try {
+          await save({ ...connection, room: null })
+          say('受付を終了しました。')
+        } catch {
+          say('受付は終了しました。端末の保存に失敗したため、もう一度終了を押してください。')
+        }
+      }
+    } catch (error) {
+      if (signal.aborted) return
+      const status = error instanceof AudienceFailure ? error.status : 0
+      if (status === 410 || status === 403) show(undefined)
+      if (action === 'save' || action === 'remove') say('設定を保存できませんでした。')
+      else if (status === 410) say('受付は終了しています。終了を押して端末の情報を消してください。')
+      else if (status === 403) say('専用キー、接続先、会場の期限を確認してください。')
+      else if (status === 429) say('混み合っています。しばらくしてからお試しください。')
+      else if (action === 'start') say('開始を確認できませんでした。作成された会場は12時間後に自動で終了します。')
+      else say('操作を確認できませんでした。通信環境を確認して再試行してください。')
+    } finally {
+      if (pending.current === job) {
+        pending.current = null
+        setBusy(false)
+      }
+    }
+  }
+  return (
+    <Page title="質問受付" back>
+      <Hint>参加コードを知る人に質問、任意の名前、票数が公開されます。個人情報や秘密の情報は扱わないでください。</Hint>
+      {!origin ? (
+        <Hint>質問受付専用のサーバーを登録した個人用ビルドで利用できます。</Hint>
+      ) : (
+        <Hint>接続先　{origin}</Hint>
+      )}
+      {temporary && temporary.saved === connection && (
+        <Hint>会場情報は未保存です。この画面を離れる前に受付を終了してください。</Hint>
+      )}
+      {message && (
+        <p role="status" class="ion-padding-horizontal">
+          {message}
+        </p>
+      )}
+      <ion-list inset={true}>
+        {origin && !connection && (
+          <>
+            <ion-item>
+              <ion-input
+                label="質問受付専用キー"
+                labelPlacement="stacked"
+                type="password"
+                autocomplete="off"
+                data-testid="qa-key"
+                disabled={busy}
+                value={key}
+                onionInput={(e: Event) => edit(evValue(e))}
+              />
+            </ion-item>
+            <ion-item>
+              <ion-button disabled={busy} data-testid="qa-save" onClick={() => void act('save')}>
+                専用キーを保存
+              </ion-button>
+            </ion-item>
+          </>
+        )}
+        {ready && !room && (
+          <ion-item>
+            <ion-button data-testid="qa-start" disabled={busy} onClick={() => void act('start')}>
+              受付を開始
+            </ion-button>
+          </ion-item>
+        )}
+        {ready && room && (
+          <>
+            {online && (
+              <ion-item>
+                <ion-label class="ion-text-wrap">
+                  <h2>参加コード　{room.code}</h2>
+                  <p>{origin}/join</p>
+                  {image ? (
+                    <img width="240" style={{ maxWidth: '100%', height: 'auto' }} src={image} alt="参加用QRコード" />
+                  ) : (
+                    <p>QRコードを表示できません。参加コードをお伝えください。</p>
+                  )}
+                </ion-label>
+              </ion-item>
+            )}
+            <ion-item>
+              <ion-button data-testid="qa-list" disabled={busy} onClick={() => void act('list')}>
+                {online ? '更新' : '受付に再接続'}
+              </ion-button>
+              <ion-button data-testid="qa-close" disabled={busy} color="danger" onClick={() => void act('close')}>
+                受付を終了
+              </ion-button>
+            </ion-item>
+            {online && <ion-list-header>質問（票数順・10秒ごとに更新）</ion-list-header>}
+            {online && rows?.length === 0 && <ion-item>受付中の質問はありません。</ion-item>}
+            {online &&
+              rows?.map((q) => (
+                <ion-item key={q.id}>
+                  <ion-label class="ion-text-wrap">
+                    <h2>{q.text}</h2>
+                    <p>
+                      {q.votes}票　{q.name || '匿名'}
+                    </p>
+                    <ion-button data-testid="qa-answer" disabled={busy} onClick={() => void act('answer', q.id)}>
+                      回答済みにする
+                    </ion-button>
+                  </ion-label>
+                </ion-item>
+              ))}
+          </>
+        )}
+        {connection && !ready && <ion-item>保存済みの接続先が使えません。設定を削除して再登録してください。</ion-item>}
+        {connection && (
+          <ion-item>
+            <ion-button
+              fill="clear"
+              color="danger"
+              data-testid="qa-remove"
+              disabled={busy}
+              onClick={() => void act('remove')}
+            >
+              設定を削除
+            </ion-button>
+          </ion-item>
+        )}
+      </ion-list>
+    </Page>
+  )
+}

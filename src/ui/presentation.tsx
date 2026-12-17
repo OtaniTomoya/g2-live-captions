@@ -9,6 +9,7 @@ import {
   scriptSnapshot,
   writeScript,
 } from '../script'
+import { AudiencePage } from './audience'
 import { evChecked, evValue, Hint, Page, WarnCard } from './common'
 import { useController, useData, useEnv } from './env'
 import { useTextPicker } from './files'
@@ -113,6 +114,11 @@ export function PresentationPage() {
   return (
     <Page title="発表" back>
       {notice}
+      <ion-list inset={true}>
+        <ion-item button={true} data-testid="audience-open" onClick={() => nav.push(<AudiencePage />)}>
+          質問受付
+        </ion-item>
+      </ion-list>
       <ion-list inset={true}>
         <ion-list-header>グラスで読む</ion-list-header>
         {presenting ? (

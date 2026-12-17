@@ -122,6 +122,11 @@ export default defineConfig({
           fileName: 'transliteration-LICENSE.txt',
           source: readFileSync('node_modules/transliteration/LICENSE.txt'),
         })
+        this.emitFile({
+          type: 'asset',
+          fileName: 'qr-LICENSE.txt',
+          source: readFileSync('node_modules/qr/LICENSE-MIT'),
+        })
         for (const file of ['LICENSE', 'cmaps/LICENSE']) {
           this.emitFile({
             type: 'asset',
