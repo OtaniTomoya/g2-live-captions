@@ -9,13 +9,13 @@ const start = Date.UTC(2031, 3, 2)
 const guestOrigin = 'https://questions.invalid'
 const appOrigin = 'https://app.invalid'
 let ip = 0
-function post(body: Record<string, string>, owner = false) {
+function post(body: Record<string, string>, owner = false, address?: string) {
   return worker.fetch(
     new Request(guestOrigin + (owner ? '/present' : '/guest'), {
       method: 'POST',
       headers: {
         Origin: owner ? appOrigin : guestOrigin,
-        'CF-Connecting-IP': '192.0.2.' + (++ip % 240),
+        'CF-Connecting-IP': address ?? '192.0.2.' + (++ip % 240),
         ...(owner ? { Authorization: 'Bearer ' + env.QUESTION_KEY } : {}),
       },
       body: new URLSearchParams(body),
@@ -177,6 +177,11 @@ it('§110 rejects invalid guest content without storing a partial question', asy
   const ask = { ...room, guest: guest!, action: 'ask', requestId: 'd'.repeat(32), text: '質問' }
   for (const change of [
     { text: ' ' },
+    { text: '?key=abc' },
+    { name: '?api_key=abc' },
+    { text: 'b'.repeat(40) },
+    { name: 'tel:0123456789' },
+    { text: '//192.0.2.1/path' },
     { text: env.QUESTION_KEY },
     { name: guest! },
     { text: 'API_KEY-xxxxxxxx' },
@@ -230,4 +235,26 @@ it('§110 caps the room including answered questions and separates simultaneous 
   })
   expect((await post({ ...room, action: 'join' })).status).toBe(409)
   expect((await post({ ...room, action: 'ask', guest, text: '質問', requestId: 'a'.repeat(32) })).status).toBe(409)
+})
+
+it('accepts Japanese sentences separated by full stops', async () => {
+  const room = await ok({ action: 'start' }, true)
+  const join = await ok({ ...room, action: 'join' })
+  await ok({
+    ...room,
+    ...join,
+    action: 'ask',
+    requestId: 'a'.repeat(32),
+    text: 'ありがとうございます。次回はいつですか？',
+  })
+})
+it('supports a shared venue address for joins and authenticated reads', async () => {
+  const room = await ok({ action: 'start' }, true)
+  const ip = '192.0.2.249'
+  for (let i = 0; i < 200; i++) {
+    const res = await post({ ...room, action: 'join' }, false, ip)
+    expect(res.status).toBe(200)
+    const { guest } = (await res.json()) as { guest: string }
+    expect((await post({ ...room, guest, action: 'list' }, false, ip)).status).toBe(200)
+  }
 })

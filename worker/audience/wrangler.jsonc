@@ -22,11 +22,12 @@
     }
   ],
   "ratelimits": [
+    { "name": "VENUE", "namespace_id": "1102", "simple": { "limit": 12000, "period": 60 } },
     {
       "name": "RATE",
       "namespace_id": "1101",
       "simple": {
-        "limit": 300,
+        "limit": 600,
         "period": 60
       }
     }

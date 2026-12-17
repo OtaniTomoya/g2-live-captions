@@ -5,6 +5,7 @@ import type {
   SubtleCrypto as WorkerCrypto,
 } from '@cloudflare/workers-types'
 import { z } from 'zod'
+import { KEY_SHAPED } from '../../src/secret-formats'
 import { fields } from '../form'
 
 export interface Env {
@@ -12,6 +13,7 @@ export interface Env {
   SERVICE_ORIGIN: string
   QUESTION_KEY: string
   ROOMS: DurableObjectNamespace
+  VENUE: RateLimit
   RATE: RateLimit
 }
 
@@ -30,13 +32,16 @@ function plain(max: number) {
     .refine((s) => !/[\p{C}\p{Zl}\p{Zp}]/u.test(s))
     .trim()
     .min(1)
-    .refine(
-      (s) =>
+    .refine((s) => {
+      const value = s.normalize('NFKC')
+      return (
         Array.from(s).length <= max &&
-        !/(?:g2\w{2}_|(?:sk|pk|rk|tvly|xai|api[-_]?key|key)[-_]|(?:bearer|token|basic)\s|AIza[\w-]{20,}|(?:access_)?token=|:\/\/|www\.|[\p{L}\d-]+[.。]\p{L}{2,}|@)/iu.test(
-          s.normalize('NFKC'),
-        ),
-    )
+        !KEY_SHAPED.some((re) => value.search(re) >= 0) &&
+        !/(?:g2\w{2}_|(?:access_)?token=|\/\/|(?:tel|mailto|sms|data|javascript|https?):|www\.|[\p{L}\d-]+\.\p{L}{2,}|[a-z\d-]+。[a-z]{2,}|@)/iu.test(
+          value,
+        )
+      )
+    })
 }
 const present = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('start') }),
@@ -82,7 +87,7 @@ export default {
         }
       }
       const ip = req.headers.get('CF-Connecting-IP')
-      if (!ip || !(await env.RATE.limit({ key: (owner ? 'owner:' : 'guest:') + ip })).success) return fail(429)
+      if (!ip || !(await (owner ? env.RATE : env.VENUE).limit({ key: ip })).success) return fail(429)
       const auth = req.headers.get('Authorization')
       if (
         owner
@@ -93,6 +98,11 @@ export default {
       )
         return fail(403)
       const cmd = (owner ? present : guests).parse(await fields(req))
+      if (
+        !owner &&
+        !(await env.RATE.limit({ key: 'guest' in cmd ? 'guest:' + (await digest(cmd.guest)) : 'join:' + ip })).success
+      )
+        return fail(429)
       const target = cmd.action === 'start' ? randomCode() : cmd.code
       const response = await env.ROOMS.getByName(target).fetch('https://internal.invalid/', {
         method: 'POST',
