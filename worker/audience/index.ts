@@ -1,14 +1,17 @@
 import type {
   DurableObjectNamespace,
   DurableObjectState,
+  Fetcher,
   RateLimit,
   SubtleCrypto as WorkerCrypto,
 } from '@cloudflare/workers-types'
 import { z } from 'zod'
 import { SECRET_FORMATS } from '../../src/secret-formats'
 import { fields } from '../form'
+import { guestAsset } from './assets'
 
 export interface Env {
+  ASSETS: Fetcher
   APP_ORIGIN: string
   SERVICE_ORIGIN: string
   QUESTION_KEY: string
@@ -72,7 +75,11 @@ export default {
         !origin(env.SERVICE_ORIGIN) ||
         !origin(env.APP_ORIGIN) ||
         env.SERVICE_ORIGIN === env.APP_ORIGIN ||
-        !secret.safeParse(env.QUESTION_KEY).success ||
+        !secret.safeParse(env.QUESTION_KEY).success
+      )
+        return fail(403)
+      if (req.method === 'GET') return await guestAsset(req, env.SERVICE_ORIGIN, env.ASSETS, headers)
+      if (
         (!owner && req.url !== env.SERVICE_ORIGIN + '/guest') ||
         req.headers.get('Origin') !== (owner ? env.APP_ORIGIN : env.SERVICE_ORIGIN) ||
         req.headers.has('Cookie')
