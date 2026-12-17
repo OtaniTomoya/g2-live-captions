@@ -246,7 +246,7 @@ function Guest() {
 export function mountGuest(root: HTMLElement) {
   const clear = () => render(null, root)
   const change = () => {
-    if (!location.hash) return
+    if (!location.href.includes('#')) return
     clear()
     render(<Guest />, root)
   }

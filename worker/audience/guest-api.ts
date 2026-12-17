@@ -18,7 +18,7 @@ export type Participant = z.infer<typeof joined> & { code: string }
 
 export function readTicket() {
   const fragment = location.hash
-  if (!fragment) return undefined
+  if (!location.href.includes('#')) return undefined
   history.replaceState(null, '', '/join')
   const [room, session, ...extra] = fragment.slice(1).split('.')
   if (extra.length) return null
