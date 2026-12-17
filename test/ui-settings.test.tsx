@@ -2058,6 +2058,7 @@ it('searches on request only and requires separate consent to show weather', asy
   await click($('[data-testid=nav-display]'))
   await click($('[data-testid=hub-link]'))
   await click($('[data-testid=weather-link]'))
+  expect(top().textContent).toContain('現在の待機画面では天気が表示されません')
   const send = vi
     .fn()
     .mockResolvedValue(

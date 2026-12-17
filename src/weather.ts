@@ -17,13 +17,16 @@ const places = z.object({
   generationtime_ms: z.number(),
   results: z
     .array(
-      z.object({
-        name,
-        country: name.optional(),
-        admin1: name.optional(),
-        latitude: z.number().min(-90).max(90),
-        longitude: z.number().min(-180).max(180),
-      }),
+      z
+        .object({
+          name,
+          country: name.optional(),
+          admin1: name.optional(),
+          latitude: z.number().min(-90).max(90),
+          longitude: z.number().min(-180).max(180),
+        })
+        .nullable()
+        .catch(null),
     )
     .max(8)
     .default([]),
@@ -89,6 +92,7 @@ export async function findCities(term: string, s: Settings, signal: AbortSignal)
   if (!validPlace(term, s)) throw new Error()
   const data = places.parse(await get(GEOCODING + '/v1/search', { name: term, language: 'ja', count: '8' }, signal))
   return data.results
+    .filter((r) => r !== null)
     .map((r) => ({
       label: [...new Set([r.country, r.admin1, r.name].filter(Boolean))].join('・'),
       latitude: round(r.latitude),
@@ -149,10 +153,9 @@ export class Weather {
     }
     const r = this.reading
     if (!r) return { text: this.job ? '天気…' : '天気失敗' }
-    const stale = this.failed || age(r, this.now()) > 30 * minute
+    const marker = this.failed ? '!' : age(r, this.now()) > 30 * minute ? '*' : ''
     return {
-      text:
-        (stale ? '*' : '') + Math.round(region.fahrenheit ? r.c * 1.8 + 32 : r.c) + (region.fahrenheit ? '°F' : '°C'),
+      text: marker + Math.round(region.fahrenheit ? r.c * 1.8 + 32 : r.c) + (region.fahrenheit ? '°F' : '°C'),
       icon: r.icon,
     }
   }

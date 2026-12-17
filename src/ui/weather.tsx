@@ -103,6 +103,11 @@ export function WeatherPage() {
   }
   return (
     <Page title="待機画面の天気" back={true}>
+      {(s.hub.style === 'modes' || s.hub.style === 'plain') && (
+        <Hint>
+          現在の待機画面では天気が表示されません。待機画面を「文字と時計」か「カードと時計」に変更してください。
+        </Hint>
+      )}
       <ion-list inset={true} data-weather="" data-testid="weather-page">
         <ion-item>
           <ion-label class="ion-text-wrap">{saved ? saved.label : '天気はオフです'}</ion-label>
@@ -131,7 +136,8 @@ export function WeatherPage() {
       </ion-list>
       <Hint>
         「文字と時計」「カードと時計」の一覧に、登録した地域の推定気温と天気を表示します。気温は整数に丸め、華氏は端末で換算します。*
-        は30分を過ぎた値か更新失敗です。1時間を過ぎた値は表示しません。取得に失敗したら通信状態を確認してください。
+        は推定時刻から30分を過ぎた値です。更新に失敗したときは前回の値に !
+        が付きます。1時間を過ぎた値は表示しません。取得に失敗したら通信状態を確認してください。
       </Hint>
       <Hint>
         天気は{' '}

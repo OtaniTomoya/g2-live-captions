@@ -97,7 +97,7 @@ it('reuses the reading across sleep and unit changes, marks failed updates and e
   t = 30 * minute
   w.show(region)
   await vi.waitFor(() => expect(redraw).toHaveBeenCalledTimes(2))
-  expect(w.show(region).text).toBe('*10°C')
+  expect(w.show(region).text).toBe('!10°C')
   t = 61 * minute
   expect(w.show(region).text).toBe('天気失敗')
   expect(send).toHaveBeenCalledTimes(2)
@@ -147,6 +147,7 @@ it('fits weather, time, count and attribution in bordered header and tools', () 
   expect(l.boxes.filter((b) => b.kind === 'text' && b.capture)).toHaveLength(1)
   for (const [role, text] of [
     ['footer', '88/88 午後88:88 *-888°F Open-Meteo'],
+    ['footer', '88/88 午後88:88 !-888°F Open-Meteo'],
     ['footer', '88/88 午後88:88 天気失敗'],
     ['main', '● 天気・出典 Open-Meteo ↗'],
     ['trigger', '未完了 8888'],
@@ -183,4 +184,66 @@ it('expires the displayed estimate without shortening the request cooldown', asy
   t = minute
   expect(w.show(region).text).toBe('天気失敗')
   expect(send).toHaveBeenCalledOnce()
+})
+
+it('keeps valid city choices when a neighbouring result has an unusable label', async () => {
+  const city = { name: '試験市', latitude: 10, longitude: 20 }
+  const long = { ...city, country: 'あ'.repeat(61) }
+  const result = (results: unknown[]) => Response.json({ generationtime_ms: 1, results })
+  vi.stubGlobal(
+    'fetch',
+    vi
+      .fn()
+      .mockResolvedValueOnce(result([long, city]))
+      .mockResolvedValueOnce(result([long])),
+  )
+  const find = () => findCities('試験', parseSettings(''), new AbortController().signal)
+  await expect(find()).resolves.toEqual([{ label: '試験市', latitude: 10, longitude: 20 }])
+  await expect(find()).resolves.toEqual([])
+})
+
+it.each([undefined, '3600'])('keeps forecast rate limits across a change of locality (%s)', async (value) => {
+  let t = 0
+  vi.spyOn(performance, 'now').mockImplementation(() => t)
+  const delay = value ? 60 * minute : 30 * minute
+  const send = vi
+    .fn()
+    .mockResolvedValueOnce(new Response(null, { status: 429, headers: value ? { 'Retry-After': value } : {} }))
+    .mockResolvedValueOnce(response(start + delay))
+  vi.stubGlobal('fetch', send)
+  const other = { ...region, latitude: 20 }
+  const redraw = vi.fn()
+  const w = new Weather(redraw, () => start + t)
+  w.show(region)
+  await vi.waitFor(() => expect(redraw).toHaveBeenCalledOnce())
+  t = delay - 1
+  w.show(other)
+  expect(send).toHaveBeenCalledOnce()
+  t = delay
+  w.show(other)
+  await vi.waitFor(() => expect(redraw).toHaveBeenCalledTimes(2))
+  expect(w.show(other).text).toBe('10°C')
+})
+
+it('distinguishes an old estimate from a failed refresh without increasing the request rate', async () => {
+  let t = 0
+  vi.spyOn(performance, 'now').mockImplementation(() => t)
+  const send = vi
+    .fn()
+    .mockResolvedValueOnce(response(start - 14 * minute))
+    .mockRejectedValueOnce(new Error())
+  vi.stubGlobal('fetch', send)
+  const redraw = vi.fn()
+  const w = new Weather(redraw, () => start + t)
+  w.show(region)
+  await vi.waitFor(() => expect(redraw).toHaveBeenCalledOnce())
+  t = 16 * minute
+  expect(w.show(region).text).toBe('10°C')
+  t += minute
+  expect(w.show(region).text).toBe('*10°C')
+  expect(send).toHaveBeenCalledOnce()
+  t = 30 * minute
+  w.show(region)
+  await vi.waitFor(() => expect(redraw).toHaveBeenCalledTimes(2))
+  expect(w.show(region).text).toBe('!10°C')
 })
