@@ -74,7 +74,8 @@ export function SetupRecap({ seen }: { seen: number[] }) {
       <p>
         既定のAI　{ai && recordChip(ai, 'llm') === '接続済み' ? '入力済み' : '要確認'}
         <br />
-        音声認識　{speech && recordChip(speech, 'stt') === '接続済み' ? '入力済み' : '要確認'}
+        音声認識　
+        {settings.localSpeech ? '端末内' : speech && recordChip(speech, 'stt') === '接続済み' ? '入力済み' : '要確認'}
       </p>
       <p>
         入力状況だけを表示しています。「設定」の「動作チェック」は音声認識などの接続を試します。料金がかかる場合があります。

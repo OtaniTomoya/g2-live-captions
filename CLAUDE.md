@@ -47,6 +47,7 @@ agents.
 - When a chunk is done (a usable build), open `dev` → `main`, get it reviewed the same way, merge.
 
 ## Repo map
+- §116 recognition selection in src/config.ts and src/ui/speech-model.tsx. Local shutdown in src/stt/session.ts, local.ts and src/dictation.ts. Tests in local-*, lifecycle-controller, translate-controller, recording-audio and ui-speech-model.
 - §108 presentation answers in src/lifecycle/presentation-preview.ts, src/ui/presentation-question.tsx and src/cues/references.ts. Tests in presentation-preview, ui-presentation-question and lifecycle-controller.
 - §113 audience lens in src/lifecycle/audience-reader.ts and controller, driven by src/ui/audience.tsx. Tests in lifecycle-controller, ui-audience and strings.
 - §112 phone presenter in src/audience.ts and src/ui/audience.tsx. Test in test/ui-audience.test.tsx.

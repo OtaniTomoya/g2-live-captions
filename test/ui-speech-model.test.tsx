@@ -2,7 +2,7 @@
 import 'fake-indexeddb/auto'
 import { afterEach, expect, it, vi } from 'vitest'
 import { modelFiles, revision } from '../src/stt/model'
-import { $, click, configured, disabled, harness, settle, top } from './helpers/ui'
+import { $, click, configured, disabled, harness, ion, settle, top } from './helpers/ui'
 
 afterEach(() => vi.unstubAllGlobals())
 async function page(privateMode = false) {
@@ -94,4 +94,25 @@ it('tests local compatibility explicitly and reports a corrupt file without netw
   await click($('[data-testid=probe-model]'))
   await vi.waitFor(() => expect(top().textContent).toContain('端末内で処理できませんでした'))
   expect(get).not.toHaveBeenCalled()
+})
+
+it('requires an installed model, keeps cloud settings and requires confirmation before resuming uploads', async () => {
+  const h = await page()
+  expect(disabled($('[data-testid=use-local]'))).toBe(true)
+  const before = h.store.get().settings
+  await h.db.speechFiles.bulkPut(modelFiles.map((f) => ({ path: f.path, bytes: new ArrayBuffer(1) })))
+  await h.db.speechModel.put({ id: 'state', revision })
+  await vi.waitFor(() => expect(disabled($('[data-testid=use-local]'))).toBe(false))
+  await ion($('[data-testid=local-language]'), 'ionChange', { value: 'en' })
+  await click($('[data-testid=use-local]'))
+  await vi.waitFor(() => expect(h.store.get().settings.localSpeech).toBe('en'))
+  await h.db.speechModel.clear()
+  await settle()
+  h.overlays.confirmAnswers.push(false, true)
+  await click($('[data-testid=use-cloud]'))
+  expect(h.store.get().settings.localSpeech).toBe('en')
+  await click($('[data-testid=use-cloud]'))
+  await vi.waitFor(() => expect(h.store.get().settings.localSpeech).toBeNull())
+  expect(h.store.get().settings.sttProviders).toEqual(before.sttProviders)
+  expect(h.store.get().settings.activeSttId).toEqual(before.activeSttId)
 })

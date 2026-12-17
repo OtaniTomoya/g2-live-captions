@@ -96,7 +96,7 @@ export function Onboarding({ close }: { close: () => void }) {
             <h1>会話の字幕とヒントを、グラスに</h1>
             <p>話している内容を字幕にして、必要なときだけAIが短いヒントを出します。</p>
             <p>
-              使うのは自分で用意したAIと音声認識のAPIキーです。キーはこのスマホの中だけに保存されます。録音の前に、周囲の人に音声の送信と保存について説明し、同意を得てください。
+              外部サービスには自分で用意したAPIキーを使います。字幕だけなら設定の「音声認識」で端末内のモデルを選ぶとキーなしで使えます。キーはこのスマホの中だけに保存されます。録音の前に、周囲の人に音声の送信と保存について説明し、同意を得てください。
             </p>
             <Discovery onRead={(i) => visit((old) => (old.includes(i) ? old : [...old, i]))} />
             <ion-button expand="block" onClick={next} data-testid="ob-start">
@@ -159,7 +159,7 @@ export function Onboarding({ close }: { close: () => void }) {
               ）のキーを入力して保存すると、このサービスを使います。
             </Hint>
             <ProviderForm key={sttDraft.id} kind="stt" record={sttDraft} existing={stt !== undefined} compact={true} />
-            {footer(sttOk)}
+            {footer(!!settings.localSpeech || sttOk)}
           </>
         ) : null}
         {step === 3 ? (

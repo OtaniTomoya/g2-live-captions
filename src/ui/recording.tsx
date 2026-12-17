@@ -170,7 +170,9 @@ export function useRecording(
           </>
         )}
       </ion-list>
-      {!providers.length ? (
+      {settings.localSpeech ? (
+        <Hint>端末内の認識を選んでいる間は録音ファイルを外部に送信できません。</Hint>
+      ) : !providers.length ? (
         <Hint>
           「設定」→「音声認識」でDeepgramを追加し、ベースURLを {recordingBase}{' '}
           に変更してからキーを入力し、保存してください。会話用の接続先はそのまま使えます。

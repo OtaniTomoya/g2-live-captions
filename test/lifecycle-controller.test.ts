@@ -729,6 +729,20 @@ describe('pause / resume / background', () => {
     expect(env.live()?.transcript.map((line) => line.text)).toEqual(['金曜に集合。', '集合時刻は'])
   })
 
+  it.each(['pause', 'end'])('saves the last on-device utterance on %s without new AI input', async (action) => {
+    const env = setup()
+    await startPhone(env)
+    const id = env.live()!.id
+    const finish = vi.fn(async () => [{ text: 'お疲れ様でした。', speaker: 'other', startMs: 1, endMs: 2 }])
+    Object.assign(env.stt(), { finish })
+    if (action === 'pause') await done(env.c.pause())
+    await done(env.c.end())
+    expect(finish).toHaveBeenCalledOnce()
+    expect((await env.db.segments.where('sessionId').equals(id).toArray()).map((x) => x.text)).toEqual([
+      'お疲れ様でした。',
+    ])
+    expect(env.transport.calls).toHaveLength(0)
+  })
   it.each(['pause', 'end'])('saves locally confirmed Soniox fragments on %s', async (action) => {
     const env = setup()
     await startPhone(env)
@@ -9784,6 +9798,13 @@ describe('§62 live dictation', () => {
     await settle()
     return { e, id, normal, job, voice: e.stt() }
   }
+  it('waits for the local recognition tail before returning a voice question', async () => {
+    const { job, voice } = await begin()
+    Object.assign(voice, { finish: async () => [{ text: '質問です。', speaker: 'self', startMs: 1, endMs: 2 }] })
+    job.finish()
+    job.finish()
+    expect(await job.result).toEqual({ text: '質問です。' })
+  })
   it('returns the last preview once on manual finish and discards empty speech', async () => {
     const { e, id, voice, job } = await begin()
     voice.partial('話者2は', 'self')
@@ -11951,3 +11972,20 @@ describe('§113 audience', () => {
     expect(c.getState().reading).toBe(false)
   })
 })
+
+it.each([false, true])(
+  'does not fall back from local captions when the model is missing (cloud configured %s)',
+  async (cloud) => {
+    const e = setup({
+      settings: configured({ mic: 'phone', localSpeech: 'ja', llmProviders: [], ...(!cloud && { sttProviders: [] }) }),
+    })
+    await startPhone(e, 'captions-only')
+    await settle()
+    expect(e.stts).toHaveLength(0)
+    expect(e.live()?.statusLine).toContain(STATUS_TEXT.localSpeech)
+    await done(e.c.retryStt())
+    await settle()
+    expect(e.stts).toHaveLength(0)
+    expect(e.transport.calls).toHaveLength(0)
+  },
+)

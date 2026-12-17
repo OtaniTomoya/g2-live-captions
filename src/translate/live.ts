@@ -87,11 +87,12 @@ export class LiveTranslation {
   }
   configure(enabled: boolean) {
     const s = this.settings()
-    const stt = activeStt(s)
+    const stt = s.localSpeech ? undefined : activeStt(s)
     const key =
       enabled && s.display.liveLanguage !== 'off'
         ? JSON.stringify([
             s.display.liveLanguage,
+            s.localSpeech,
             stt?.id,
             stt?.endpoint,
             stt?.model,
@@ -136,8 +137,12 @@ export class LiveTranslation {
   }
   languageFor(e: Pick<SttText, 'text' | 'language'>) {
     const s = this.settings()
-    const stt = activeStt(s)
-    return foreignLanguage(e, s.display.liveLanguage, stt?.languageMode === 'pinned' ? stt.pinnedLanguage : undefined)
+    const stt = s.localSpeech ? undefined : activeStt(s)
+    return foreignLanguage(
+      e,
+      s.display.liveLanguage,
+      s.localSpeech ?? (stt?.languageMode === 'pinned' ? stt.pinnedLanguage : undefined),
+    )
   }
   final(e: SttText, segments: readonly Segment[]) {
     if (!this.active) return

@@ -26,7 +26,7 @@ export class Presentation {
     private refresh: () => void,
   ) {
     this.cursor = new ReadingPosition(script)
-    this.origin = activeStt(settings)?.endpoint.baseUrl ?? ''
+    this.origin = settings.localSpeech ? 'local' : (activeStt(settings)?.endpoint.baseUrl ?? '')
   }
   static async prepare(db: AppDB, revision: string, settings: Settings, signal: AbortSignal, refresh: () => void) {
     const snapshot = await abortable(scriptSnapshot(db), signal)
@@ -53,7 +53,7 @@ export class Presentation {
   safe(settings: Settings) {
     return (
       !this.invalid &&
-      this.origin === activeStt(settings)?.endpoint.baseUrl &&
+      this.origin === (settings.localSpeech ? 'local' : activeStt(settings)?.endpoint.baseUrl) &&
       !unsafeTranscript(this.snapshot.body!, settings) &&
       !unsafeTranscript(this.cursor.script.rows.join('\n'), settings)
     )

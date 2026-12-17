@@ -1,6 +1,6 @@
 import { liveQuery } from 'dexie'
 import { useEffect, useLayoutEffect, useState } from 'preact/hooks'
-import { conversationSetupMessages, conversationUse, type MicSource } from '../config'
+import { conversationSetupMessages, conversationUse, localLanguages, type MicSource } from '../config'
 import { suggestedMode, suggestedPreset } from '../mode-suggestion'
 import {
   allModes,
@@ -13,7 +13,17 @@ import {
 } from '../modes'
 import { REFUSAL } from '../status'
 import { MeetingBrief } from './agenda'
-import { canRetryClose, evChecked, evValue, MicCloseCard, Page, StorageWarning, useLocalZone, WarnCard } from './common'
+import {
+  canRetryClose,
+  evChecked,
+  evValue,
+  Hint,
+  MicCloseCard,
+  Page,
+  StorageWarning,
+  useLocalZone,
+  WarnCard,
+} from './common'
 import type { LiveSession } from './controller'
 import { FirstDay } from './discovery'
 import { type Env, errorText, useController, useData, useEnv } from './env'
@@ -137,6 +147,9 @@ export function StartSheet({ close, initialModeId }: { close: () => void; initia
           settings.display.showSupport && (
             <WarnCard>「回答」でウェブ検索を使う場合があります。プライベート・保存しない会話も対象です。</WarnCard>
           )}
+        {settings.localSpeech && (
+          <Hint>音声は端末内で認識します（{localLanguages[settings.localSpeech]}）。AI機能には文字が送られます。</Hint>
+        )}
         {settings.privateMode ? (
           <WarnCard>プライベートモード　新しい会話は保存されず、復元できません。</WarnCard>
         ) : (
@@ -419,6 +432,9 @@ export function HomePage() {
       )}
       {!busy && mode.quickActions.some(isAnswerLast) && settings.search.enabled && settings.display.showSupport && (
         <WarnCard>「回答」でウェブ検索を使う場合があります。プライベート・保存しない会話も対象です。</WarnCard>
+      )}
+      {settings.localSpeech && (
+        <Hint>音声は端末内で認識します（{localLanguages[settings.localSpeech]}）。AI機能には文字が送られます。</Hint>
       )}
       {settings.privateMode ? (
         <WarnCard>プライベートモード　新しい会話は保存されず、復元できません。</WarnCard>

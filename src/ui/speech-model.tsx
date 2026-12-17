@@ -1,13 +1,43 @@
 import { liveQuery } from 'dexie'
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
+import { type LocalLanguage, localLanguages } from '../config'
 import { checkLocal } from '../stt/local'
 import { checkSpace, DeliveryError, installModel, modelFiles, removeModel, revision, SpaceError } from '../stt/model'
-import { Hint, Page } from './common'
+import { evValue, Hint, Page } from './common'
 import { useData, useEnv } from './env'
 
 export function ModelPage() {
   const { store, nav, controller, overlays } = useEnv()
   const { settings } = useData()
+  const [language, setLanguage] = useState<LocalLanguage>(settings.localSpeech ?? 'ja')
+  async function choose(value: LocalLanguage | null) {
+    if (busy || pending.current || document.hidden || !store.active()) return
+    const release = controller.holdStarts?.('handoff')
+    if (!release) return say('会話や翻訳などを終了してから変更してください。')
+    setBusy('save')
+    try {
+      if (
+        !value &&
+        !(await overlays.confirm({
+          header: '外部の音声認識に戻しますか',
+          message: '次の録音から選択した接続先に音声を送ります。認識料金がかかる場合があります。',
+          confirm: '外部の認識に戻す',
+        }))
+      )
+        return
+      if (document.hidden || !store.active()) return
+      await store.update((s) => {
+        if (s !== settings) throw new Error()
+        return { ...s, localSpeech: value }
+      })
+      say(value ? '端末内で認識します。' : '外部の音声認識に戻しました。')
+    } catch {
+      say('設定を保存できませんでした。画面を開き直してください。')
+    } finally {
+      release()
+      setBusy(undefined)
+    }
+  }
   const [saved, setSaved] = useState<string>()
   const [low, setLow] = useState(false)
   async function recheck() {
@@ -28,7 +58,7 @@ export function ModelPage() {
     }
   }
   const [message, say] = useState('')
-  const [busy, setBusy] = useState<'get' | 'delete' | 'check' | 'probe'>()
+  const [busy, setBusy] = useState<'get' | 'delete' | 'check' | 'probe' | 'save'>()
   const pending = useRef<AbortController | null>(null)
   const cancel = () => pending.current?.abort()
   useLayoutEffect(() => {
@@ -142,6 +172,58 @@ export function ModelPage() {
           </ion-label>
         </ion-item>
       </ion-list>
+      <ion-list inset={true}>
+        <ion-list-header>
+          <ion-label>常に端末内で音声認識</ion-label>
+        </ion-list-header>
+        <ion-item>
+          <ion-select
+            label="話す言語"
+            data-testid="local-language"
+            value={language}
+            disabled={!!busy}
+            cancelText="キャンセル"
+            okText="決定"
+            onionChange={(e: Event) => {
+              const code = evValue(e)
+              if (Object.hasOwn(localLanguages, code)) setLanguage(code as LocalLanguage)
+            }}
+          >
+            {Object.entries(localLanguages).map(([code, label]) => (
+              <ion-select-option key={code} value={code}>
+                {label}
+              </ion-select-option>
+            ))}
+          </ion-select>
+        </ion-item>
+        <ion-item
+          button={true}
+          data-testid="use-local"
+          disabled={!!busy || saved !== revision || settings.localSpeech === language}
+          onClick={() => void choose(language)}
+        >
+          {settings.localSpeech === language
+            ? 'この言語で設定済み'
+            : settings.localSpeech
+              ? '話す言語を保存'
+              : '端末内で認識する'}
+        </ion-item>
+        {settings.localSpeech && (
+          <ion-item button={true} data-testid="use-cloud" disabled={!!busy} onClick={() => void choose(null)}>
+            外部の音声認識に戻す
+          </ion-item>
+        )}
+      </ion-list>
+      <Hint>
+        {settings.localSpeech
+          ? '現在は端末内（' +
+            localLanguages[settings.localSpeech] +
+            '）です。モデルを削除しても外部には切り替わりません。'
+          : '現在は外部の音声認識を使う設定です。モデルを取得してから切り替えられます。'}
+      </Hint>
+      <Hint>
+        端末内では話す言語を固定し、発話が確定してから字幕を表示します。音声は送りません。翻訳や会話サポートなどを使うと、文字がAIなどに送られ、料金がかかる場合があります。
+      </Hint>
       <Hint>
         Hugging Face
         と転送先の配信サーバーから取得します。取得時に音声やキーは送りません。保存しても現在の音声認識の接続先は変わりません。

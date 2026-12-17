@@ -96,7 +96,10 @@ export function ProviderListPage({ kind }: { kind: ProviderKind }) {
       {kind === 'stt' && (
         <ion-list inset={true}>
           <ion-item button={true} detail={true} data-testid="nav-model" onClick={() => env.nav.push(<ModelPage />)}>
-            <ion-label>端末内の音声認識モデル</ion-label>
+            <ion-label>
+              端末内の音声認識モデル
+              {settings.localSpeech && <p>端末内を使用中。下の接続先は外部に戻したときに使います。</p>}
+            </ion-label>
           </ion-item>
         </ion-list>
       )}
@@ -224,6 +227,10 @@ export function ProviderForm<T extends LlmRecord | SttRecord>({
   const env = useEnv()
   if (import.meta.env.DEV && env.controller.demo)
     return <Hint>デモでは接続先を変更したり、キーを入力したりできません。</Hint>
+  const {
+    settings: { localSpeech },
+  } = useData()
+  const offline = kind === 'stt' && !!localSpeech
   const [d, setD] = useState<Draft>(() => toDraft(record))
   const [touched, setTouched] = useState<Record<string, boolean>>({})
   const [testing, setTesting] = useState(false)
@@ -512,12 +519,13 @@ export function ProviderForm<T extends LlmRecord | SttRecord>({
       {kind === 'stt' && !soniox && d.languageMode === 'multi' ? (
         <Hint>1回の会話で2つの言語が混ざるときに使います。</Hint>
       ) : null}
+      {offline && <Hint>端末内の認識を使用中です。外部の設定を保存しても認識先は切り替わりません。</Hint>}
       {kind === 'llm' ? <Hint>接続テストも1日のAI呼び出しに1回分として数えます。</Hint> : null}
       <div class="ion-padding" style={{ display: 'flex', gap: '10px' }}>
         <ion-button
           style={{ flex: 1 }}
           fill="outline"
-          disabled={issues.length > 0 || testing}
+          disabled={offline || issues.length > 0 || testing}
           data-testid="test-provider"
           onClick={test}
         >
