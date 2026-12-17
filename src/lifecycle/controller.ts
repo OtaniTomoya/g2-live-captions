@@ -108,7 +108,7 @@ import { FallbackStt } from '../stt/fallback'
 import { LocalStt } from '../stt/local'
 import { SttSession } from '../stt/session'
 import { createStt, testSttConnection } from '../stt/soniox'
-import type { PcmFrame, SttEngine, SttEvent, SttStatus, SttText } from '../stt/types'
+import { type PcmFrame, STT_REASON, type SttEngine, type SttEvent, type SttStatus, type SttText } from '../stt/types'
 import { type Segment, TranscriptStore, toSegmentRow } from '../transcript/store'
 import { START_ERROR as TRANSLATE_START_ERROR } from '../translate/controller'
 import { LiveTranslation } from '../translate/live'
@@ -2191,6 +2191,16 @@ export class LifecycleController implements AppController {
         this.engine.onUtteranceEnd(e.at)
         return
       case 'status':
+        if (
+          !run.saveIncomplete &&
+          (e.status.fallback === 'lost' ||
+            (this.speech.current instanceof FallbackStt &&
+              e.status.kind === 'error' &&
+              e.status.reason === STT_REASON.local))
+        ) {
+          run.saveIncomplete = true
+          this.markDirty(run, true)
+        }
         if (e.status.kind !== this.sttKind) this.log('stt', e.status.kind)
         if (e.status.kind !== 'listening') this.dictation?.cancel()
         this.sttKind = e.status.kind

@@ -43,6 +43,7 @@ export class FallbackStt implements SttEngine {
     if (this.active) this.emit({ type: 'status', status })
   }
   private update() {
+    if (this.warning !== undefined && !this.failed && this.status.kind !== 'error') return
     if (this.failed) return this.report({ kind: 'error', reason: STT_REASON.local })
     if (!this.local) return this.report(this.status)
     const fallback = this.drain ? 'returning' : this.ready ? 'active' : 'loading'
@@ -145,7 +146,10 @@ export class FallbackStt implements SttEngine {
           ? { kind: 'reconnecting', failedCycles: 0, fallback: 'lost' }
           : { ...this.status, fallback: 'lost' },
     )
-    this.warning = setTimeout(() => this.update(), 4000)
+    this.warning = setTimeout(() => {
+      this.warning = undefined
+      this.update()
+    }, 4000)
   }
   private flush() {
     this.overflow = false

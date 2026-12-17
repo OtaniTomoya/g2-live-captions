@@ -202,3 +202,23 @@ it('retains offline speech and surfaces a terminal provider failure without auto
     vi.unstubAllGlobals()
   }
 })
+it('holds loss across a quick recovery then restores the most recent state (§117)', async () => {
+  vi.useFakeTimers()
+  const { engine, close, open, events } = setup()
+  try {
+    await engine.start()
+    close()
+    open()
+    engine.push({ ...frame(1), samples: new Int16Array(80000) })
+    expect(engine.droppedFrames).toBe(0)
+    engine.push(frame(2))
+    await vi.advanceTimersByTimeAsync(3999)
+    expect(events.filter((e) => e.type === 'status').at(-1)).toMatchObject({ status: { fallback: 'lost' } })
+    await vi.advanceTimersByTimeAsync(1)
+    expect(events.at(-1)).toEqual({ type: 'status', status: { kind: 'listening' } })
+  } finally {
+    await engine.stop()
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  }
+})
