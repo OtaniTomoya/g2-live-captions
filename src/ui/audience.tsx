@@ -67,7 +67,11 @@ export function AudiencePage() {
       return
     }
     if (!online || !ready) viewer.current?.close()
-    else viewer.current?.update({ questions: rows, state: busy || polling ? 'busy' : (issue ?? 'ready') })
+    else
+      viewer.current?.update({
+        questions: rows,
+        state: issue === 'stale' ? 'stale' : busy || polling ? 'busy' : (issue ?? 'ready'),
+      })
   }, [online, ready, rows, polling, busy, issue, room, connection])
 
   function stop() {

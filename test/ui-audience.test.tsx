@@ -330,6 +330,17 @@ it('§113 freezes the lens during polling and keeps stale controls locked after 
     expect(update).toHaveBeenLastCalledWith({ questions: [question], state: 'stale' })
     await tap('answer')
     expect(send).toHaveBeenCalledTimes(3)
+    send.mockReturnValueOnce(
+      new Promise((r) => {
+        resolve = r
+      }),
+    )
+    await vi.advanceTimersByTimeAsync(10000)
+    await settle()
+    expect(update).toHaveBeenLastCalledWith({ questions: [question], state: 'stale' })
+    resolve(list())
+    await settle()
+    expect(update).toHaveBeenLastCalledWith({ questions: [question], state: 'ready' })
   } finally {
     vi.useRealTimers()
   }
