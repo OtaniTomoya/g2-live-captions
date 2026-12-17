@@ -66,11 +66,25 @@ export class ReadingPosition {
     if (!phrase.length) return
     const joined = this.recent.concat(phrase)
     this.recent = joined.slice(-48)
-    const end = this.match(Math.min(phrase.length, 48))
+    const end = (phrase.length > 48 ? this.matchFinal(phrase) : undefined) ?? this.match(Math.min(phrase.length, 48))
     if (end <= this.position) return
     this.position = end
     this.anchored = false
     while (this.line + 1 < this.script.starts.length && this.script.starts[this.line + 1]! <= end) this.line++
+  }
+  // Check a long final as a whole. Its own prefix is read speech, not a forward skip.
+  // Only a missing match may fall back to the rolling suffix.
+  private matchFinal(phrase: string[]) {
+    const pos = this.position
+    const start = Math.max(0, pos - 112)
+    const pattern = phrase.join('')
+    if (this.anchored && this.chars.slice(pos, pos + phrase.length).join('') === pattern) return pos + phrase.length
+    const search = this.chars.slice(start, pos + 304 + phrase.length).join('')
+    const at = search.indexOf(pattern)
+    if (at < 0) return undefined
+    if (search.indexOf(pattern, at + 1) !== -1) return pos
+    const begin = start + Array.from(search.slice(0, at)).length
+    return begin - pos > 96 ? pos : begin + phrase.length
   }
   private match(length: number) {
     const pos = this.position

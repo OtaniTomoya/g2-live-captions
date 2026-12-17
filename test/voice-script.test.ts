@@ -58,3 +58,31 @@ it('§107 measures silence before a long second fragment, not the duration of th
   cursor.hear('報告します', 'self', 3500, 1000)
   expect(cursor.line).toBe(1)
 })
+
+const longReading = Array.from({ length: 160 }, (_, i) => String.fromCodePoint(0x4e00 + i)).join('')
+it.each([145, 160, 400])('§107 follows a single exact %i-character final and the next sentence', (length) => {
+  const phrase = Array.from({ length }, (_, i) => String.fromCodePoint(0x4e00 + i)).join('')
+  const next = '続いて質問にお答えします'
+  const cursor = new ReadingPosition(indexScript([phrase, next, '最後'].join('\n')))
+  cursor.hear(phrase, 'self', 1)
+  expect(cursor.line).toBe(cursor.script.rows.length - 2)
+  cursor.hear(next, 'self', 2)
+  expect(cursor.line).toBe(cursor.script.rows.length - 1)
+})
+it('§107 holds on repeated long readings unless explicitly aligned', () => {
+  const cursor = new ReadingPosition(indexScript([longReading, longReading, '最後'].join('\n')))
+  cursor.hear(longReading, 'unknown', 1)
+  expect(cursor.line).toBe(0)
+  const second = cursor.script.starts.indexOf(160)
+  cursor.select(second)
+  cursor.hear(longReading, 'unknown', 2)
+  expect(cursor.line).toBe(cursor.script.rows.length - 1)
+})
+it('§107 does not jump to distant long readings or commit an unrelated final by its prefix', () => {
+  const cursor = new ReadingPosition(indexScript(['前'.repeat(97), longReading, '最後'].join('\n')))
+  cursor.hear(longReading, 'self', 1)
+  expect(cursor.line).toBe(0)
+  const aside = new ReadingPosition(indexScript([longReading, '最後'].join('\n')))
+  aside.hear(longReading + '外'.repeat(80), 'self', 1)
+  expect(aside.line).toBe(0)
+})
