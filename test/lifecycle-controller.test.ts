@@ -12090,3 +12090,14 @@ it('prompts in the selected local input language during the microphone check', a
   e.c.cancelSelfCheck()
   await finish(p)
 })
+
+it('reports an unavailable fallback while keeping the existing cloud recovery alive (§117)', async () => {
+  const e = setup({ settings: configured({ mic: 'phone', fallbackSpeech: 'ja' }) })
+  await startPhone(e, 'captions-only')
+  e.stt().status({ kind: 'reconnecting', failedCycles: 1 })
+  await settle()
+  expect(e.live()?.statusLine).toContain(STATUS_TEXT.localSpeech)
+  e.stt().status({ kind: 'listening' })
+  expect(e.live()?.statusLine).toContain(STATUS_TEXT.listening)
+  expect(e.stts).toHaveLength(1)
+})

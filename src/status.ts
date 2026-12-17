@@ -88,6 +88,11 @@ export const STATUS_TEXT = {
   /** STT recovery after a server-side failure (Deepgram 5xx / WS 1011–1014; SPEC §5.8). */
   sttService: '▲ 音声認識サービス障害',
   sttQuota: '▲ 音声認識の利用上限',
+  fallbackLoading: '… 端末内認識の準備中',
+  fallbackActive: '端末内認識中　再接続中',
+  fallbackRetry: '端末内認識中　長押しで再接続',
+  fallbackReturn: '… 外部の認識に復帰中',
+  fallbackLost: '▲ 音声の一部が欠落',
   localSpeech: '▲ 端末内認識失敗　再試行',
   sttStartFailed: '▲ 音声認識を開始できません',
   scriptRetry: '▲ 認識できず スマホで再試行',

@@ -702,3 +702,21 @@ it('leaves no recovery timer when dictation stops synchronously on reconnect', a
   await vi.advanceTimersByTimeAsync(0)
   expect(vi.getTimerCount()).toBe(before)
 })
+
+it('transfers a frame that failed synchronously during disconnect only once (§117)', async () => {
+  const { engine, sdk } = setup()
+  await engine.start()
+  sdk.last.open()
+  engine.push(frame(320))
+  const pending = { ...frame(320, 'self', 2), translationEpoch: 5, searchEpoch: 6 }
+  vi.spyOn(sdk.last, 'sendMedia').mockImplementationOnce(() => {
+    sdk.last.serverClose()
+    throw new Error('closed')
+  })
+  engine.push(pending)
+  expect(engine.takeUnsent?.()).toEqual([pending])
+  expect(engine.takeUnsent?.()).toEqual([])
+  sdk.last.open()
+  expect(sdk.last.sent).toHaveLength(1)
+  await engine.stop()
+})

@@ -373,3 +373,19 @@ it('uses an idle timeout across fragments and keeps decimal digits together', as
   expect(events.filter((x) => x.type === 'final')).toMatchObject([{ text: 'Beautiful 3.14' }])
   await e.stop()
 })
+
+it('transfers only unsent audio on an ACK stall and never replays it after reconnect (§117)', async () => {
+  const e = engine()
+  await e.start()
+  await sockets[0]!.open()
+  for (let i = 0; i < 50; i++) e.push(frame)
+  const pending = { ...frame, samples: new Int16Array(1600).fill(8), at: 6000 }
+  e.push(pending)
+  await vi.advanceTimersByTimeAsync(5000)
+  expect(e.takeUnsent?.()).toEqual([pending])
+  expect(e.takeUnsent?.()).toEqual([])
+  await vi.advanceTimersByTimeAsync(1000)
+  await sockets[1]!.open()
+  expect(sockets[1]!.sent.filter((v) => typeof v !== 'string')).toHaveLength(0)
+  await e.stop()
+})

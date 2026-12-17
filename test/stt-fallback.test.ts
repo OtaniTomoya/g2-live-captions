@@ -1,0 +1,136 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { FallbackStt } from '../src/stt/fallback'
+import { type PcmFrame, STT_REASON, type SttEvent, type SttStatus, type SttTail } from '../src/stt/types'
+
+const frame = (id: number): PcmFrame => ({
+  samples: Int16Array.of(id),
+  speaker: 'self',
+  at: id,
+  translationEpoch: 6,
+  searchEpoch: 7,
+})
+const line = { text: '末尾', speaker: 'other' as const, startMs: 1, endMs: 2 }
+function setup(offline = false) {
+  const events: SttEvent[] = []
+  const net = new EventTarget()
+  vi.stubGlobal('navigator', { onLine: !offline })
+  vi.stubGlobal('addEventListener', net.addEventListener.bind(net))
+  vi.stubGlobal('removeEventListener', net.removeEventListener.bind(net))
+  const audio = () => ({
+    start: vi.fn(async () => {}),
+    stop: vi.fn(async () => {}),
+    restart: vi.fn(async () => {}),
+    push: vi.fn((_f: PcmFrame) => {}),
+    droppedFrames: 0,
+  })
+  const cloud = audio()
+  const local = () => ({
+    ...audio(),
+    finish: vi.fn(() => Promise.resolve<SttTail>({ lines: [line], incomplete: false })),
+  })
+  const locals: ReturnType<typeof local>[] = []
+  let send!: (e: SttEvent) => void
+  const engine = new FallbackStt(
+    (cb) => {
+      send = cb
+      return cloud
+    },
+    () => {
+      const l = local()
+      locals.push(l)
+      return l
+    },
+    (e) => events.push(e),
+  )
+  const status = (status: SttStatus) => send({ type: 'status', status })
+  const open = () => status({ kind: 'listening' })
+  const close = () => status({ kind: 'reconnecting', failedCycles: 1 })
+  const online = () => net.dispatchEvent(new Event('online'))
+  return { engine, locals, cloud, status, open, close, events, online, send }
+}
+describe('§117 offline speech', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+  it.each([false, true])('captures the initial queue once, offline %s', async (offline) => {
+    const { engine, locals, cloud, open, events, online } = setup(offline)
+    await engine.start()
+    engine.push(frame(1))
+    await vi.advanceTimersByTimeAsync(1999)
+    expect(locals.length).toBe(offline ? 1 : 0)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(locals[0]?.push.mock.calls).toEqual([[frame(1)]])
+    if (offline) online()
+    open()
+    engine.push(frame(2))
+    expect(cloud.push).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(events.filter((e) => e.type === 'final')).toEqual([{ ...line, type: 'final' }])
+    expect(cloud.push.mock.calls).toEqual([[frame(2)]])
+    await engine.stop()
+  })
+  it('keeps capture order and honors a second outage during return', async () => {
+    const { engine, locals, cloud, open, close, events } = setup()
+    await engine.start()
+    open()
+    engine.push(frame(1))
+    close()
+    close()
+    engine.push(frame(2))
+    open()
+    close()
+    engine.push(frame(3))
+    open()
+    await vi.advanceTimersByTimeAsync(0)
+    engine.push(frame(4))
+    expect(cloud.push.mock.calls).toEqual([[frame(1)], [frame(4)]])
+    expect(locals.map((l) => l.push.mock.calls)).toEqual([[[frame(2)]], [[frame(3)]]])
+    expect(events.filter((e) => e.type === 'final')).toHaveLength(2)
+    await engine.stop()
+  })
+  it('takes over a drain on End, never resumes a stopped cloud', async () => {
+    const { engine, open, close, locals, cloud, events } = setup()
+    await engine.start()
+    close()
+    engine.push(frame(1))
+    open()
+    engine.push(frame(2))
+    const tail = await engine.finish?.()
+    expect(tail).toEqual({ lines: [line, line], incomplete: false })
+    expect(locals[0]?.finish).toHaveBeenCalledTimes(1)
+    expect(locals[1]?.push.mock.calls).toEqual([[frame(2)]])
+    expect(events.filter((e) => e.type === 'final')).toHaveLength(0)
+    expect(cloud.push).not.toHaveBeenCalled()
+    await engine.stop()
+  })
+  it('limits online retries to one and ignores late open and error events', async () => {
+    const { engine, status, online, cloud, events, open } = setup()
+    await engine.start()
+    status({ kind: 'gaveUp', reason: STT_REASON.gaveUp })
+    online()
+    online()
+    expect(cloud.restart).toHaveBeenCalledTimes(1)
+    status({ kind: 'error', reason: STT_REASON.keyNeeded })
+    online()
+    expect(cloud.restart).toHaveBeenCalledTimes(1)
+    expect(events.at(-1)).toMatchObject({ status: { kind: 'error', reason: STT_REASON.keyNeeded } })
+    await engine.stop()
+    const before = events.length
+    online()
+    open()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(events).toHaveLength(before)
+  })
+  it('bounds held audio during recovery and reports the loss', async () => {
+    const { engine, close, open, events } = setup()
+    await engine.start()
+    close()
+    open()
+    for (let i = 0; i < 6; i++) engine.push({ ...frame(i), samples: new Int16Array(16000) })
+    expect(engine.droppedFrames).toBe(1)
+    expect(events.at(-1)).toMatchObject({ status: { fallback: 'lost' } })
+    await engine.stop()
+  })
+})

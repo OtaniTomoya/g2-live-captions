@@ -104,6 +104,7 @@ import {
   type StatusSource,
 } from '../status'
 import { STT_CHECK_MS, SttCheck, sttStatusLine } from '../stt/check'
+import { FallbackStt } from '../stt/fallback'
 import { LocalStt } from '../stt/local'
 import { SttSession } from '../stt/session'
 import { createStt, testSttConnection } from '../stt/soniox'
@@ -2096,7 +2097,15 @@ export class LifecycleController implements AppController {
     this.sttKind = 'idle'
     this.speech.flushStable()
     const replacing = this.speech.current !== null
-    const opening = this.speech.start((emit) => this.sttFactory(record, emit))
+    const opening = this.speech.start((emit) => {
+      const lang = this.d.getSettings().fallbackSpeech
+      if (!lang || 'local' in record) return this.sttFactory(record, emit)
+      return new FallbackStt(
+        (cb) => this.sttFactory(record, cb),
+        (cb) => new LocalStt(this.d.db, cb, lang),
+        emit,
+      )
+    })
     if (replacing && this.run) {
       this.setPartial(this.run, null)
       this.onStt({ type: 'status', status: { kind: 'connecting' } })

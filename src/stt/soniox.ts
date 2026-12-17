@@ -204,6 +204,9 @@ class Soniox implements SttEngine {
   takeFinal() {
     return this.tokens?.takeFinal()
   }
+  takeUnsent() {
+    return this.queue.drain()
+  }
   get droppedFrames() {
     return this.queue.dropped
   }

@@ -1629,3 +1629,19 @@ it('keeps local translation input off the cloud on a missing model and a retry',
     await c.dispose()
   }
 })
+
+it('tries local translation input after a disconnect and keeps one recovery budget (§117)', async () => {
+  const { c, stt, stts, transport } = setup({ settings: configured({ mic: 'phone', fallbackSpeech: 'en' }) })
+  try {
+    await c.start()
+    stt().emit({ type: 'status', status: { kind: 'reconnecting', failedCycles: 1 } })
+    await settle()
+    expect(c.getTranslateState().statusLine).toContain(STATUS_TEXT.localSpeech)
+    stt().emit({ type: 'status', status: { kind: 'listening' } })
+    expect(c.getTranslateState().statusLine).toContain(STATUS_TEXT.listening)
+    expect(stts).toHaveLength(1)
+    expect(transport.calls).toHaveLength(0)
+  } finally {
+    await c.dispose()
+  }
+})

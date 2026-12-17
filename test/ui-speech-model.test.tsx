@@ -126,3 +126,23 @@ it('distinguishes a saved provider from the active on-device recognizer', async 
   expect($('[data-testid=select-provider]').textContent).toContain('外部に戻したとき')
   expect(disabled($('[data-testid=test-provider]'))).toBe(true)
 })
+
+it('requires a model and explicit consent for automatic return to paid recognition (§117)', async () => {
+  const h = await page()
+  expect(disabled($('[data-testid=use-fallback]'))).toBe(true)
+  const before = h.store.get().settings
+  await h.db.speechFiles.bulkPut(modelFiles.map((f) => ({ path: f.path, bytes: new ArrayBuffer(1) })))
+  await h.db.speechModel.put({ id: 'state', revision })
+  await vi.waitFor(() => expect(disabled($('[data-testid=use-fallback]'))).toBe(false))
+  await ion($('[data-testid=local-language]'), 'ionChange', { value: 'en' })
+  h.overlays.confirmAnswers.push(false, true)
+  await click($('[data-testid=use-fallback]'))
+  expect(h.store.get().settings).toEqual(before)
+  await click($('[data-testid=use-fallback]'))
+  await vi.waitFor(() => expect(h.store.get().settings).toMatchObject({ ...before, fallbackSpeech: 'en' }))
+  await click($('[data-testid=use-local]'))
+  await vi.waitFor(() =>
+    expect(h.store.get().settings).toMatchObject({ ...before, localSpeech: 'en', fallbackSpeech: null }),
+  )
+  expect(top().querySelector('[data-testid=use-fallback]')).toBeNull()
+})

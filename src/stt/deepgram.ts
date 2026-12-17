@@ -158,6 +158,9 @@ class DeepgramStt implements SttEngine {
     private readonly tuning: SttTuning = {},
   ) {}
 
+  takeUnsent() {
+    return this.queue.drain()
+  }
   get droppedFrames(): number {
     return this.queue.dropped + this.stallDropped
   }

@@ -27,6 +27,7 @@ import { createLlmTransport, LlmError, type LlmTransport } from '../llm/client'
 import { pickStatus, report, type Severity, STATUS_TEXT, type StatusBoard } from '../status'
 import { sttStatusLine } from '../stt/check'
 import type { SttTuning } from '../stt/deepgram'
+import { FallbackStt } from '../stt/fallback'
 import { LocalStt } from '../stt/local'
 import { SttSession } from '../stt/session'
 import { createStt, testSttConnection } from '../stt/soniox'
@@ -501,10 +502,13 @@ export class TranslateController implements AppController {
     const opening = this.speech.start((emit) => {
       if ('local' in record) return new LocalStt(this.d.db, emit, record.local)
       if (this.d.getSettings().localSpeech) throw new Error('端末内の認識を選択中です。')
-      return this.sttFactory(translationSttRecord(record), emit, {
-        languageHints: TRANSLATE_HINTS,
-        preferWordStart: true,
-      })
+      const lang = this.d.getSettings().fallbackSpeech
+      const create = (cb: (e: SttEvent) => void) =>
+        this.sttFactory(translationSttRecord(record), cb, {
+          languageHints: TRANSLATE_HINTS,
+          preferWordStart: true,
+        })
+      return lang ? new FallbackStt(create, (cb) => new LocalStt(this.d.db, cb, lang), emit) : create(emit)
     })
     if (replacing) {
       this.partial = ''
