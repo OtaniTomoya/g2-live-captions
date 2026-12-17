@@ -177,6 +177,8 @@ it('§110 rejects invalid guest content without storing a partial question', asy
   const ask = { ...room, guest: guest!, action: 'ask', requestId: 'd'.repeat(32), text: '質問' }
   for (const change of [
     { text: ' ' },
+    { text: '-' + 'a'.repeat(31) },
+    { name: 'a'.repeat(31) + '-' },
     { text: '?key=abc' },
     { name: '?api_key=abc' },
     { text: 'b'.repeat(40) },
@@ -245,7 +247,7 @@ it('accepts Japanese sentences separated by full stops', async () => {
     ...join,
     action: 'ask',
     requestId: 'a'.repeat(32),
-    text: 'ありがとうございます。次回はいつですか？',
+    text: 'ありがとうございます。次回はいつですか？ Metadata：更新日はいつですか？',
   })
 })
 it('supports a shared venue address for joins and authenticated reads', async () => {

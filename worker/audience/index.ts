@@ -5,7 +5,7 @@ import type {
   SubtleCrypto as WorkerCrypto,
 } from '@cloudflare/workers-types'
 import { z } from 'zod'
-import { KEY_SHAPED } from '../../src/secret-formats'
+import { SECRET_FORMATS } from '../../src/secret-formats'
 import { fields } from '../form'
 
 export interface Env {
@@ -36,8 +36,8 @@ function plain(max: number) {
       const value = s.normalize('NFKC')
       return (
         Array.from(s).length <= max &&
-        !KEY_SHAPED.some((re) => value.search(re) >= 0) &&
-        !/(?:g2\w{2}_|(?:access_)?token=|\/\/|(?:tel|mailto|sms|data|javascript|https?):|www\.|[\p{L}\d-]+\.\p{L}{2,}|[a-z\d-]+。[a-z]{2,}|@)/iu.test(
+        !SECRET_FORMATS.some((re) => value.search(re) >= 0) &&
+        !/(?:[a-z0-9_-]{32,}|g2\w{2}_|(?:access_)?token=|\/\/|\b(?:(?:tel|sms):(?=[+\d(])|data:[^,\s]*,|(?:mailto|javascript|https?):)|www\.|[\p{L}\d-]+\.\p{L}{2,}|[a-z\d-]+。[a-z]{2,}|@)/iu.test(
           value,
         )
       )
