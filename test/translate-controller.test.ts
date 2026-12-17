@@ -1645,3 +1645,14 @@ it('tries local translation input after a disconnect and keeps one recovery budg
     await c.dispose()
   }
 })
+it('does not retry terminal provider errors on foreground (§117)', async () => {
+  const { c, stt } = setup({ resumeCheckMs: 0, settings: configured({ mic: 'phone', fallbackSpeech: 'en' }) })
+  try {
+    await c.start()
+    stt().emit({ type: 'status', status: { kind: 'error', reason: '音声認識の利用上限です' } })
+    await c.recover()
+    expect(stt().restarted).toBe(0)
+  } finally {
+    await c.dispose()
+  }
+})

@@ -720,3 +720,19 @@ it('transfers a frame that failed synchronously during disconnect only once (§1
   expect(sdk.last.sent).toHaveLength(1)
   await engine.stop()
 })
+it('allows fallback to collect the last unsubmitted queue before giving up (§117)', async () => {
+  const sdk = fakeSdk()
+  let count = 0
+  const e = createDeepgramStt(
+    rec(),
+    (x) => {
+      if (x.type === 'status' && x.status.kind === 'gaveUp') count = e.takeUnsent?.().length ?? 0
+    },
+    sdk.factory,
+  )
+  await e.start()
+  e.push(frame(320))
+  for (let i = 0; i < 5; i++) sdk.last.errorFail()
+  expect(count).toBe(1)
+  await e.stop()
+})

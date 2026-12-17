@@ -389,3 +389,34 @@ it('transfers only unsent audio on an ACK stall and never replays it after recon
   expect(sockets[1]!.sent.filter((v) => typeof v !== 'string')).toHaveLength(0)
   await e.stop()
 })
+it('keeps unsent followers when an ACK drain throws (§117)', async () => {
+  const e = engine()
+  await e.start()
+  const ws = sockets[0]!
+  await ws.open()
+  for (let i = 0; i < 50; i++) e.push(frame)
+  for (let i = 1; i <= 3; i++) e.push({ ...frame, at: i })
+  vi.spyOn(ws, 'send').mockImplementationOnce(() => {
+    throw new Error()
+  })
+  ws.message({ tokens: [], total_audio_proc_ms: 400 })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(e.takeUnsent?.().map((f) => f.at)).toEqual([2, 3])
+  await e.stop()
+})
+it('transfers the remaining queue before giving up (§117)', async () => {
+  let count = 0
+  const e = createStt(record, (x) => {
+    if (x.type === 'status' && x.status.kind === 'gaveUp') count = e.takeUnsent?.().length ?? 0
+  })
+  await e.start()
+  for (let i = 0; i < 5; i++) {
+    const ws = sockets[i]!
+    await ws.open()
+    if (i === 4) for (let j = 0; j < 51; j++) e.push(frame)
+    ws.message({ error_code: 503 })
+    await vi.advanceTimersByTimeAsync(10000)
+  }
+  expect(count).toBe(1)
+  await e.stop()
+})

@@ -2340,7 +2340,7 @@ export class LifecycleController implements AppController {
     const gen = this.runGen
     // The STT record can go unusable during any await here (sttBlocked, runGen unchanged): no reopen then.
     const stale = () => gen !== this.runGen || this.run !== run || this.sttBlocked
-    if (this.sttKind === 'gaveUp' || this.sttKind === 'error') {
+    if (!(this.speech.current instanceof FallbackStt) && (this.sttKind === 'gaveUp' || this.sttKind === 'error')) {
       this.sttKind = 'connecting'
       await this.retryStt()
       if (stale()) return

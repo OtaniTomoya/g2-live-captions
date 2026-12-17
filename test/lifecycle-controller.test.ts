@@ -12101,3 +12101,10 @@ it('reports an unavailable fallback while keeping the existing cloud recovery al
   expect(e.live()?.statusLine).toContain(STATUS_TEXT.listening)
   expect(e.stts).toHaveLength(1)
 })
+it('does not bypass automatic retry limits on foreground (§117)', async () => {
+  const e = setup({ settings: configured({ mic: 'phone', fallbackSpeech: 'ja' }) })
+  await startPhone(e, 'captions-only')
+  e.stt().status({ kind: 'error', reason: '音声認識の利用上限です' })
+  await finish(e.c.recover(), 2000)
+  expect(e.stt().restarted).toBe(0)
+})

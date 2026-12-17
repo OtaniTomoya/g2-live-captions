@@ -472,7 +472,7 @@ export class TranslateController implements AppController {
     if (!this.running || !audio || this.busy) return
     const gen = this.runGen
     // STT that gave up (or failed) in background gets a fresh connection on resume (SPEC §9).
-    if (this.sttKind === 'gaveUp' || this.sttKind === 'error') {
+    if (!(this.speech.current instanceof FallbackStt) && (this.sttKind === 'gaveUp' || this.sttKind === 'error')) {
       this.sttKind = 'connecting'
       await this.retryStt()
       if (gen !== this.runGen || !this.running) return

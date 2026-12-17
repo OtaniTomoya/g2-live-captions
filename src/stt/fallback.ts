@@ -21,6 +21,10 @@ export class FallbackStt implements SttEngine {
   private interrupted = false
   private lost = 0
   private failed = false
+  private partial = false
+  private overflow = false
+  private incomplete = false
+  private warning: ReturnType<typeof setTimeout> | undefined
 
   constructor(
     create: Create,
@@ -43,7 +47,7 @@ export class FallbackStt implements SttEngine {
     if (!this.local) return this.report(this.status)
     const fallback = this.drain ? 'returning' : this.ready ? 'active' : 'loading'
     this.report(
-      this.status.kind === 'gaveUp'
+      this.status.kind === 'gaveUp' || this.status.kind === 'error'
         ? { ...this.status, fallback }
         : {
             kind: 'reconnecting',
@@ -57,6 +61,7 @@ export class FallbackStt implements SttEngine {
     if (e.type !== 'status') {
       if (!this.local && !this.failed) {
         if (e.type === 'results') this.retried = false
+        if (e.type === 'partial' || e.type === 'final') this.partial = e.type === 'partial' && !!e.text
         this.emit(e)
       }
       return
@@ -76,8 +81,8 @@ export class FallbackStt implements SttEngine {
         return this.fallback()
       case 'error':
         clearTimeout(this.timer)
+        if (this.local) return this.fallback()
         this.pending.clear()
-        this.release()
         this.failed = false
         return this.update()
       case 'connecting':
@@ -102,12 +107,18 @@ export class FallbackStt implements SttEngine {
     if (!this.local && !this.failed) {
       const stable = this.cloud.takeFinal?.()
       if (stable) this.emit({ ...stable, type: 'final' })
+      if (this.partial && !stable) {
+        const now = Date.now()
+        this.emit({ type: 'partial', text: '', speaker: 'unknown', startMs: now, endMs: now })
+      }
+      this.partial = false
       if (!this.active) return
       const local = this.createLocal((e) => {
         if (!this.active || local !== this.local) return
         if (e.type !== 'status') return this.emit(e)
         if (e.status.kind === 'error') {
           if (this.drain) return
+          this.incomplete = true
           this.failed = true
           this.release()
         } else this.ready = e.status.kind === 'listening'
@@ -123,7 +134,21 @@ export class FallbackStt implements SttEngine {
   private transfer() {
     for (const f of this.cloud.takeUnsent?.() ?? []) this.push(f)
   }
+  private warnLoss() {
+    if (!this.active) return
+    this.incomplete = true
+    clearTimeout(this.warning)
+    this.report(
+      this.status.kind === 'gaveUp'
+        ? { ...this.status, fallback: 'lost' }
+        : this.local
+          ? { kind: 'reconnecting', failedCycles: 0, fallback: 'lost' }
+          : { ...this.status, fallback: 'lost' },
+    )
+    this.warning = setTimeout(() => this.update(), 4000)
+  }
   private flush() {
+    this.overflow = false
     for (const f of this.pending.drain()) this.push(f)
   }
   private resume() {
@@ -149,7 +174,7 @@ export class FallbackStt implements SttEngine {
         this.update()
         this.flush()
       }
-      if ((!tail || tail.incomplete) && !this.local && !this.failed) this.report({ ...this.status, fallback: 'lost' })
+      if (!tail || tail.incomplete) this.warnLoss()
     })
   }
   private disconnect = () => {
@@ -192,8 +217,10 @@ export class FallbackStt implements SttEngine {
     if (this.drain || (!this.local && this.status.kind === 'connecting')) {
       const n = this.pending.dropped
       this.pending.push(frame)
-      if (n !== this.pending.dropped && n === 0)
-        this.report({ kind: 'reconnecting', failedCycles: 0, fallback: 'lost' })
+      if (n !== this.pending.dropped && !this.overflow) {
+        this.overflow = true
+        this.warnLoss()
+      }
     } else if (this.local) this.local.push(frame)
     else if (this.status.kind === 'listening') {
       this.cloud.push(frame)
@@ -203,12 +230,13 @@ export class FallbackStt implements SttEngine {
   private detach() {
     this.active = false
     this.ended = true
+    clearTimeout(this.warning)
     clearTimeout(this.timer)
     globalThis.removeEventListener?.('offline', this.disconnect)
     globalThis.removeEventListener?.('online', this.reconnect)
   }
   get finish() {
-    return this.local || this.pending.length ? () => this.finishLocal() : undefined
+    return this.local || this.pending.length || this.incomplete ? () => this.finishLocal() : undefined
   }
   private async finishLocal(): Promise<SttTail | undefined> {
     const deadline = Date.now() + 30000
@@ -216,7 +244,8 @@ export class FallbackStt implements SttEngine {
     void this.cloud.stop()
     const local = this.local
     const tail = local ? await (this.drain ?? local.finish()) : { lines: [], incomplete: false }
-    if (this.local !== local || !this.pending.length) return tail
+    if (this.local !== local || !this.pending.length)
+      return tail && { ...tail, incomplete: this.incomplete || tail.incomplete }
     this.release()
     const last = this.createLocal(() => {})
     this.local = last
@@ -226,7 +255,7 @@ export class FallbackStt implements SttEngine {
     const extra = await last.finish().finally(() => clearTimeout(timer))
     return {
       lines: [...(tail?.lines ?? []), ...(extra?.lines ?? [])],
-      incomplete: !tail || !extra || tail.incomplete || extra.incomplete,
+      incomplete: this.incomplete || !tail || !extra || tail.incomplete || extra.incomplete,
     }
   }
   async stop() {

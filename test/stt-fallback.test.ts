@@ -46,7 +46,18 @@ function setup(offline = false) {
   const open = () => status({ kind: 'listening' })
   const close = () => status({ kind: 'reconnecting', failedCycles: 1 })
   const online = () => net.dispatchEvent(new Event('online'))
-  return { engine, locals, cloud, status, open, close, events, online, send }
+  return {
+    engine,
+    locals,
+    cloud,
+    status,
+    open,
+    close,
+    events,
+    online,
+    send,
+    offlineNow: () => net.dispatchEvent(new Event('offline')),
+  }
 }
 describe('§117 offline speech', () => {
   beforeEach(() => vi.useFakeTimers())
@@ -133,4 +144,61 @@ describe('§117 offline speech', () => {
     expect(events.at(-1)).toMatchObject({ status: { fallback: 'lost' } })
     await engine.stop()
   })
+})
+describe('§117 outage boundaries', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+  it('clears a provisional caption when offline arrives before the provider close', async () => {
+    const { engine, open, send, events, offlineNow } = setup()
+    await engine.start()
+    open()
+    send({ ...line, type: 'partial' })
+    offlineNow()
+    expect(events.filter((e) => e.type === 'partial').at(-1)).toMatchObject({ text: '' })
+    await engine.stop()
+  })
+  it('reports a failed local drain even after a second disconnect', async () => {
+    const { engine, open, close, events, locals } = setup()
+    await engine.start()
+    close()
+    locals[0]!.finish.mockResolvedValue({ lines: [line], incomplete: true })
+    open()
+    close()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(events.at(-1)).toMatchObject({ status: { fallback: 'lost' } })
+    expect(await engine.finish?.()).toMatchObject({ incomplete: true })
+    await engine.stop()
+  })
+  it('warns again on a separate overflow and marks saved speech incomplete', async () => {
+    const { engine, open, close, events } = setup()
+    await engine.start()
+    for (let i = 0; i < 2; i++) {
+      close()
+      open()
+      engine.push({ ...frame(1), samples: new Int16Array(80001) })
+      await vi.advanceTimersByTimeAsync(0)
+    }
+    expect(events.filter((e) => e.type === 'status' && e.status.fallback === 'lost')).toHaveLength(2)
+    expect(await engine.finish?.()).toMatchObject({ incomplete: true })
+    await engine.stop()
+  })
+})
+it('retains offline speech and surfaces a terminal provider failure without auto-retry (§117)', async () => {
+  const { engine, close, status, online, cloud, events } = setup()
+  try {
+    await engine.start()
+    close()
+    engine.push(frame(1))
+    status({ kind: 'error', reason: STT_REASON.quota })
+    online()
+    expect(cloud.restart).not.toHaveBeenCalled()
+    expect(events.at(-1)).toMatchObject({ status: { kind: 'error', reason: STT_REASON.quota } })
+    expect(await engine.finish?.()).toMatchObject({ lines: [line] })
+  } finally {
+    await engine.stop()
+    vi.unstubAllGlobals()
+  }
 })

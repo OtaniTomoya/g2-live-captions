@@ -3,6 +3,16 @@ import { STT_REASON, type SttEvent, type SttStatus } from './types'
 
 /** Status line for the `stt` source (SPEC §5.8). null = nothing to report. */
 export function sttStatusLine(s: SttStatus): Status | null {
+  if (s.kind === 'error' && s.fallback && s.fallback !== 'lost')
+    return {
+      severity: 'error',
+      text:
+        s.reason === STT_REASON.keyNeeded
+          ? STATUS_TEXT.fallbackKey
+          : s.reason === STT_REASON.quota
+            ? STATUS_TEXT.fallbackQuota
+            : STATUS_TEXT.fallbackConfig,
+    }
   if (s.fallback) {
     const text =
       s.fallback === 'lost'
