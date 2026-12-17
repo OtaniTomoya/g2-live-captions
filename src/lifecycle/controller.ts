@@ -18,6 +18,7 @@ import {
   conversationAI,
   conversationSetupMessages,
   conversationUse,
+  documentCredential,
   type LlmRecord,
   llmForUse,
   type MicSource,
@@ -1453,7 +1454,7 @@ export class LifecycleController implements AppController {
           .find((s) => s.speaker !== 'self')?.text ?? ''
       const initial =
         current?.view.question ??
-        (shortInstruction.safeParse(latest).success && !containsCredential(latest, settings) ? latest : '')
+        (shortInstruction.safeParse(latest).success && !documentCredential(latest, settings) ? latest : '')
       const preview = new PresentationPreview(
         initial,
         settings,

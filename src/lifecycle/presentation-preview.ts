@@ -1,11 +1,11 @@
 import { liveQuery } from 'dexie'
-import { containsCredential, llmForUse, originOf, type Settings, validateLlmRecord } from '../config'
+import { documentCredential, llmForUse, originOf, type Settings, validateLlmRecord } from '../config'
 import { type DocumentLookup, presentationDocuments } from '../cues/references'
 import type { AppDB } from '../db'
 import { makeDraft } from '../followup'
 import { shortInstruction } from '../generate-mode'
 import { readerPages } from '../glasses/reader-text'
-import { unsafeTranscript, webAnswerText } from '../glasses/text'
+import { prepareCueText, unsafeTranscript, withoutWebLinks } from '../glasses/text'
 import { abortable } from '../llm/client'
 import type { Point } from '../recap'
 
@@ -49,7 +49,7 @@ export class PresentationPreview {
     } = this
     if (signal.aborted || view.hits || view.busy) return
     const input = shortInstruction.safeParse(question)
-    if (!input.success || containsCredential(input.data, settings)) {
+    if (!input.success || documentCredential(input.data, settings)) {
       view.message = 'キーや改行を含めず、質問を1〜500文字で入力してください。'
       this.refresh()
       return
@@ -125,30 +125,40 @@ export class PresentationPreview {
     const limit = AbortSignal.timeout(30000)
     const signal = AbortSignal.any([this.lifetime.signal, limit])
     let spentCalls = 0
-    const result = await abortable(
-      makeDraft(
-        deps,
-        { ...approved, rows: [], roster: [], active: run.active, remaining: run.remaining, reserve: run.reserve },
-        signal,
-        (spent, total) => {
-          if (signal.aborted) return
-          spentCalls = spent
-          view.message = (spent === 1 ? '回答を作成中' : '引用を照合中') + '　AI ' + spent + '/' + total + '回'
-          this.refresh()
-        },
-      ),
+    const pending = makeDraft(
+      deps,
+      { ...approved, rows: [], roster: [], active: run.active, remaining: run.remaining, reserve: run.reserve },
       signal,
-    ).catch(() => undefined)
+      (spent, total) => {
+        if (signal.aborted) return
+        spentCalls = spent
+        view.message = (spent === 1 ? '回答を作成中' : '引用を照合中') + '　AI ' + spent + '/' + total + '回'
+        this.refresh()
+      },
+    )
+    const result = await abortable(pending, signal).catch(() => undefined)
     if (this.lifetime.signal.aborted) return
     if (!run.active() || this.settings !== deps.getSettings()) return this.invalidate()
     view.busy = false
-    view.message =
-      (limit.aborted ? '時間内に回答できませんでした。' : (result?.message ?? '回答を作成できませんでした。')) +
-      ' AI ' +
-      (result?.spent ?? spentCalls) +
-      '回'
+    if (limit.aborted) {
+      const timeout = '時間内に回答できませんでした。'
+      view.message = timeout + ' AIの利用回数を確認中です。'
+      void pending.then(
+        (final) => {
+          if (this.lifetime.signal.aborted) return
+          view.message = timeout + ' AI ' + final.spent + '回'
+          this.refresh()
+        },
+        () => {
+          if (this.lifetime.signal.aborted) return
+          view.message = timeout + ' AIの利用回数を確認できません。'
+          this.refresh()
+        },
+      )
+    } else
+      view.message = (result?.message ?? '回答を作成できませんでした。') + ' AI ' + (result?.spent ?? spentCalls) + '回'
     if (result?.answer && !limit.aborted) {
-      const text = webAnswerText(result.answer.map((p) => p.text).join('\n'), [])
+      const text = withoutWebLinks(prepareCueText(result.answer.map((p) => p.text).join('\n')), [])
       const pages = readerPages(text)
       if (
         !text.trim() ||

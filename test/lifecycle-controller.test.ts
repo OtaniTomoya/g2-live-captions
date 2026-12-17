@@ -1,5 +1,6 @@
 import 'fake-indexeddb/auto'
 import { evenHubEventFromJson, OsEventTypeList } from '@evenrealities/even_hub_sdk'
+import Dexie from 'dexie'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PAGE_WAIT_MS } from '../src/audio/input'
 import { activeStt, deleteRecord, putRecord, type Settings } from '../src/config'
@@ -11591,6 +11592,29 @@ describe('§108 presentation document answers', () => {
     const confirm = () => env.c.presentationControl(id, { confirm: ticket })
     return { ...env, id, hold, main, confirm }
   }
+  it.each(['https://example.com/東京/社内', 'example.**com**/private'])('removes %s before paging', async (link) => {
+    const e = await prepare()
+    e.transport.replies.push(reply.replace('資料では水曜です。', '資料では水曜です。 ' + link), verified)
+    e.confirm()
+    await settle(300)
+    await advance(200)
+    expect(e.main()?.trim()).toBe('資料では水曜です。')
+  })
+  it.each(['csv', 'json'])('blocks %s encoded credentials in suggested and typed questions', async (kind) => {
+    const e = await prepare()
+    const { editRecordEndpoint, putRecord } = await import('../src/config')
+    const key = 'sample"secret987'
+    const encoded = kind === 'csv' ? key.replaceAll('"', '""') : JSON.stringify(key).slice(1, -1)
+    const r = e.settings().llmProviders[0]!
+    e.setSettings(putRecord(e.settings(), 'llm', editRecordEndpoint(r, r.endpoint.baseUrl, key)))
+    e.stt().final('AX21 ' + encoded)
+    e.c.presentationControl(e.id, 'hold')
+    expect(e.hold()?.question).toBe('')
+    e.c.presentationControl(e.id, { question: 'AX21 ' + encoded, ids: ['doc'] })
+    await settle(200)
+    expect(e.hold()?.ticket).toBe('')
+    expect(e.hold()?.message).toContain('キー')
+  })
   it.each([false, true])('evidence only, holds then resumes without replay, private %s', async (privateMode) => {
     const e = await prepare(privateMode)
     e.fb.audioFrame()
@@ -11634,6 +11658,61 @@ describe('§108 presentation document answers', () => {
     const speech = JSON.stringify(await e.db.segments.toArray())
     expect(speech).not.toMatch(/水曜|開催要項/)
     if (!privateMode) expect(speech).toContain('次の予定')
+  })
+  it('requires fresh consent after editing and isolates the confirmed preview from the UI', async () => {
+    const e = await prepare()
+    const old = e.hold()!
+    e.c.presentationControl(e.id, 'edit')
+    e.c.presentationControl(e.id, { leave: old.id })
+    expect(e.hold()?.ids).toEqual(['doc'])
+    e.c.presentationControl(e.id, { question: 'AX21の開催日', ids: ['doc'] })
+    await settle(200)
+    const view = e.hold()!
+    const confirm = view.ticket
+    view.question = '変更した質問'
+    view.hits![0]!.text = '変更した資料'
+    view.ticket = old.ticket
+    e.confirm()
+    await settle()
+    expect(e.transport.calls).toHaveLength(0)
+    e.transport.replies.push(reply, verified)
+    e.c.presentationControl(e.id, { confirm })
+    await settle(300)
+    expect(e.transport.calls).toHaveLength(2)
+    expect(e.transport.calls[0]!.user).toContain('AX21の開催日')
+    expect(e.transport.calls[0]!.user).not.toContain('変更した')
+  })
+  it('stops at the deadline even when storage is blocked', async () => {
+    const e = await prepare()
+    const limit = new AbortController()
+    const timeout = AbortSignal.timeout.bind(AbortSignal)
+    const timer = vi
+      .spyOn(AbortSignal, 'timeout')
+      .mockImplementation((ms) => (ms === 30000 ? limit.signal : timeout(ms)))
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const original = e.db.usage.get.bind(e.db.usage)
+    const held = vi
+      .spyOn(e.db.usage, 'get')
+      .mockImplementationOnce((k) => Dexie.Promise.resolve(gate).then(() => original(k)))
+    try {
+      e.confirm()
+      await settle()
+      expect(held).toHaveBeenCalled()
+      limit.abort()
+      await settle()
+      expect(e.hold()?.message).toContain('時間内')
+      expect(e.hold()?.message).not.toContain('AI 0回')
+      expect(e.hold()?.busy).toBe(false)
+    } finally {
+      release()
+      timer.mockRestore()
+      held.mockRestore()
+    }
+    await settle()
+    expect(e.transport.calls).toHaveLength(0)
   })
   it.each(['pause', 'settings', 'delete', 'return', 'end'])('rejects delayed output after %s', async (reason) => {
     const e = await prepare()

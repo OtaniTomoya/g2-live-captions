@@ -1,10 +1,13 @@
-import { useLayoutEffect, useRef, useState } from 'preact/hooks'
-import { containsCredential, documentCredential } from '../config'
+import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
+import { documentCredential } from '../config'
 import { library, referenceLimit } from '../files'
 import { shortInstruction } from '../generate-mode'
+import { memoryKey } from '../people'
 import { evChecked, evValue, Hint } from './common'
 import type { LiveSession } from './controller'
 import { useData, useEnv } from './env'
+import { FolderFilter } from './file-folders'
+import { fmtDateTime } from './format'
 import { useRecords } from './people'
 
 export function PresentationQuestion({ live }: { live: LiveSession }) {
@@ -43,14 +46,53 @@ export function PresentationQuestion({ live }: { live: LiveSession }) {
   const [question, set] = useState(hold.question)
   const [ids, select] = useState<string[]>(hold.ids)
   const { notice, value } = useRecords(() => library(store.db), undefined, true)
-  const valid = shortInstruction.safeParse(question).success && !containsCredential(question, settings)
-  const files = value?.items.filter((f) => !documentCredential(f.title, settings))
-  const available = ids.filter((id) => files?.some((f) => f.id === id))
+  const valid = shortInstruction.safeParse(question).success && !documentCredential(question, settings)
+  const [folder, choose] = useState('all')
+  const [query, search] = useState('')
+  const [limit, more] = useState(30)
+  const { files, names, folders, byId } = useMemo(() => {
+    const files = value?.items.filter((f) => !documentCredential(f.title, settings)) ?? []
+    const folders = value?.folders.filter((f) => !documentCredential(f.name, settings)) ?? []
+    return {
+      files,
+      folders,
+      names: new Map(folders.map((f) => [f.id, f.name])),
+      byId: new Map(files.map((f) => [f.id, f])),
+    }
+  }, [value, settings])
+  const available = ids.filter((id) => byId.has(id))
+  const scope = folder === 'none' || names.has(folder) ? folder : 'all'
+  const found = useMemo(() => {
+    const key = memoryKey(query)
+    return files.filter(
+      (f) => (scope === 'all' || scope === (f.folderId ?? 'none')) && memoryKey(f.title).includes(key),
+    )
+  }, [files, scope, query])
+  const detail = (id?: string) => {
+    const file = id && byId.get(id)
+    if (!file) return '資料を確認できません'
+    return (
+      (file.folderId ? (names.get(file.folderId) ?? 'フォルダ名非表示') : '未分類') +
+      '　' +
+      fmtDateTime(file.createdAt) +
+      '　' +
+      file.bytes.toLocaleString('ja-JP') +
+      ' バイト'
+    )
+  }
+  const source = (n: number) => detail(hold.ids[n])
   const edit = !hold.busy && !hold.hits
   return (
     <ion-list ref={root} inset={true}>
       <ion-list-header>資料で回答　台本は{live.presentation!.line}行目で待機中</ion-list-header>
-      <Hint>録音は続いています。質問と回答は台本に戻ると消えます。発言は録音の保存設定に従います。</Hint>
+      <Hint>
+        {live.micError
+          ? live.micError.message + '　' + live.micError.fix
+          : live.noAudio
+            ? '音声が届いていません。'
+            : 'この操作では録音を一時停止しません。'}
+        質問と回答は台本に戻ると消えます。発言は録音の保存設定に従います。
+      </Hint>
       <ion-button expand="block" fill="outline" onClick={() => controller.presentationControl?.(live.id, 'return')}>
         {hold.busy ? '中止して台本に戻る' : '台本に戻る'}
       </ion-button>
@@ -68,8 +110,35 @@ export function PresentationQuestion({ live }: { live: LiveSession }) {
           {!valid && <Hint>キーや改行を含めず、質問を1〜500文字で入力してください。</Hint>}
           <Hint>今回だけ使う資料を5件まで選びます。端末内で探す間はAIに送りません。</Hint>
           {notice}
-          {files?.length === 0 && <Hint>選べる資料がありません。発表前に資料を登録してください。</Hint>}
-          {files?.map((file) => (
+          {value && files.length === 0 && <Hint>選べる資料がありません。発表前に資料を登録してください。</Hint>}
+          {value && files.length > 0 && (
+            <>
+              <FolderFilter
+                data={{ ...value, items: files, folders }}
+                value={scope}
+                disabled={false}
+                change={(id) => {
+                  choose(id)
+                  more(30)
+                }}
+              />
+              <ion-item>
+                <ion-input
+                  label="資料名で絞り込む"
+                  clearInput={true}
+                  value={query}
+                  onionInput={(e: Event) => {
+                    search(evValue(e))
+                    more(30)
+                  }}
+                />
+              </ion-item>
+              <Hint>
+                選択中 {available.length} / {referenceLimit} 件　該当 {found.length} 件
+              </Hint>
+            </>
+          )}
+          {found.slice(0, limit).map((file) => (
             <ion-item key={file.id}>
               <ion-checkbox
                 class="ion-text-wrap"
@@ -79,10 +148,17 @@ export function PresentationQuestion({ live }: { live: LiveSession }) {
                   select(evChecked(e) ? [...available, file.id] : available.filter((id) => id !== file.id))
                 }
               >
-                {file.title}
+                <span>{file.title}</span>
+                <br />
+                <ion-note>{detail(file.id)}</ion-note>
               </ion-checkbox>
             </ion-item>
           ))}
+          {found.length > limit && (
+            <ion-button fill="clear" onClick={() => more(limit + 30)}>
+              さらに表示
+            </ion-button>
+          )}
           <ion-button
             expand="block"
             disabled={!valid || !available.length}
@@ -105,7 +181,7 @@ export function PresentationQuestion({ live }: { live: LiveSession }) {
             {p.text}
             {p.sources.map((s, n) => (
               <p key={n}>
-                {hold.hits?.[s.turn - 1]?.title}「{s.quote}」
+                {hold.hits?.[s.turn - 1]?.title}「{s.quote}」　{source(hold.hits?.[s.turn - 1]?.index ?? -1)}
               </p>
             ))}
           </ion-label>
@@ -114,7 +190,8 @@ export function PresentationQuestion({ live }: { live: LiveSession }) {
       {hold.hits?.map((h, i) => (
         <ion-item key={i}>
           <ion-label class="ion-text-wrap">
-            {h.title}　{h.position}文字目から<p style={{ whiteSpace: 'pre-wrap' }}>{h.text}</p>
+            {h.title}　{h.position}文字目から<p>{source(h.index)}</p>
+            <p style={{ whiteSpace: 'pre-wrap' }}>{h.text}</p>
           </ion-label>
         </ion-item>
       ))}
@@ -128,7 +205,7 @@ export function PresentationQuestion({ live }: { live: LiveSession }) {
               </Hint>
               <ion-button
                 expand="block"
-                disabled={!!pendingAI}
+                disabled={!!pendingAI || hold.hits.some((hit) => !byId.has(hold.ids[hit.index] ?? ''))}
                 onClick={() => controller.presentationControl?.(live.id, { confirm: hold.ticket })}
               >
                 送信してグラスに回答を表示

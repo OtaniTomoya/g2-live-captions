@@ -18,6 +18,7 @@ it('lets presenter select five documents, review explicit evidence and return', 
     const live = {
       ...h.controller.getState().live!,
       id: 'presentation',
+      micError: { message: 'マイクを開始できません', fix: '許可を確認してください' },
       presentation: { line: 2, hold, total: 4, focus: false, invalid: false },
     }
     render(
@@ -28,12 +29,30 @@ it('lets presenter select five documents, review explicit evidence and return', 
     )
   }
   try {
+    await h.db.fileFolders.add({ id: 'private', key: '内部', name: '内部' })
+    await h.db.files.bulkAdd(
+      Array.from({ length: 40 }, (_, i) => ({ id: 'other' + i, title: '別資料', createdAt: 100 + i, bytes: 50 })),
+    )
     const names = ['資料1', '資料2', '資料3', '資料4', '資料5', '資料6', FAKE_LLM_KEY]
-    await h.db.files.bulkAdd(names.map((title, i) => ({ id: String(i), createdAt: i, title, bytes: 3 })))
+    await h.db.files.bulkAdd(
+      names.map((title, i) => ({
+        id: String(i),
+        createdAt: i,
+        title,
+        bytes: 3,
+        ...(i === 0 ? { folderId: 'private' } : {}),
+      })),
+    )
     show()
     const button = (s: string) => byText(s, 'ion-button', root)
-    const box = (s: string) => byText(s, 'ion-checkbox', root)
-    await vi.waitFor(() => expect(root.querySelectorAll('ion-checkbox')).toHaveLength(6))
+    const box = (s: string) => byText(s, 'span', root).closest<HTMLElement>('ion-checkbox')!
+    await vi.waitFor(() => expect(root.querySelectorAll('ion-checkbox')).toHaveLength(30))
+    await input($('ion-input', root), '資料1')
+    expect(box('資料1').closest('ion-item')?.textContent).toContain('内部')
+    await input($('ion-input', root), '資料')
+    await click(button('さらに表示'))
+    expect(root.textContent).toContain('マイクを開始できません')
+    expect(root.textContent).not.toContain('録音は続いています')
     expect(disabled(button('資料から探す'))).toBe(true)
     for (const n of names.slice(0, 5)) await ion(box(n), 'ionChange', { checked: true })
     expect(disabled(box('資料6'))).toBe(true)
@@ -48,11 +67,13 @@ it('lets presenter select five documents, review explicit evidence and return', 
     })
     show({
       ticket: 't1',
+      ids: ['0'],
       question: '明日の開演は何時ですか',
-      hits: [{ title: '資料1', position: 1, text: '<img src="https://example.invalid/image">開演は十一時' }],
+      hits: [{ index: 0, title: '資料1', position: 1, text: '<img src="https://example.invalid/image">開演は十一時' }],
       origin: 'https://example.invalid',
     })
     expect(root.textContent).toContain('開演は十一時')
+    expect(root.textContent).toContain('内部')
     expect(root.querySelector('img')).toBeNull()
     expect(root.textContent).toContain('最大2回')
     expect(root.textContent).toContain('https://example.invalid に送ります')

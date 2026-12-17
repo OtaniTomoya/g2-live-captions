@@ -58,7 +58,7 @@ export function presentationDocuments(
     !speech.trim()
   )
     return
-  const ids = [...selection].sort()
+  const ids = [...selection]
   const links = () =>
     db.transaction('r', db.files, db.deletion, async () => {
       if (await db.deletion.get('all')) return []
@@ -93,7 +93,7 @@ async function rankedDocuments(
       limit,
     )
     limit.throwIfAborted()
-    if (!files.length) return undefined
+    if (!files.length || files.length !== ids.length) return undefined
     worker = new Worker(new URL('../reference-worker.ts', import.meta.url), { type: 'module' })
     const current = worker
     const hits = await abortable(
