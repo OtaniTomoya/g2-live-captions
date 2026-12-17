@@ -6690,7 +6690,7 @@ describe('idle tools', () => {
     expect(main(a)).toContain('● 保存した会話')
     expect(a.fb.audio).toHaveLength(0)
   })
-  it.each(['sleep', 'private', 'leave', 'suspend', 'revoke', 'dispose'] as const)(
+  it.each(['sleep', 'private', 'leave', 'suspend', 'background', 'revoke', 'dispose'] as const)(
     'stops idle weather on %s and never records on attribution',
     async (reason) => {
       const send = vi.fn(() => new Promise<Response>(() => {}))
@@ -6715,6 +6715,7 @@ describe('idle tools', () => {
         expect(a.fb.audio).toHaveLength(0)
         const signal = vi.mocked(globalThis.fetch).mock.calls[0]?.[1]?.signal
         expect(signal?.aborted).toBe(false)
+        if (reason === 'background') a.fb.sys(OsEventTypeList.FOREGROUND_EXIT_EVENT)
         if (reason === 'sleep') await advance(30100)
         if (reason === 'private') a.setSettings({ ...a.settings(), privateMode: true })
         if (reason === 'leave') a.setSettings({ ...a.settings(), hub: { ...a.settings().hub, style: 'plain' } })
