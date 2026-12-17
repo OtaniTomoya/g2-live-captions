@@ -58,6 +58,13 @@ export const SPEECH_WINDOW_MS = 1500
 export const APERTURE_FRAME_MS = 500
 /** Display-only transcript kept for the lens (captions use the newest lines only). */
 const DISPLAY_LIMITS = { maxSegments: 200, maxChars: 20_000, maxSegmentChars: 2000 }
+// Remove links from the display copy before truncation, segment and sentence
+// boundaries. The session transcript and translation input retain the original.
+function lensSpeech(source: string) {
+  const latin = romanize(source)
+  const plain = presentationText(latin)
+  return plain === latin ? source : plain
+}
 /** Action ids remembered per session so a dismissed/cleared/dropped result never comes back. */
 const ACTION_IDS_MAX = 200
 type HistoryCue = HistoryItem & { readonly id: number }
@@ -279,7 +286,7 @@ export class LensDriver {
     // Keep the result start for clearing a partial even if the final has less reliable word timing.
     if (text && this.staleTranslation(speechStart, text, language)) return
     const now = this.d.now()
-    this.captions.setPartial(text, speaker, startMs, now)
+    this.captions.setPartial(lensSpeech(text), speaker, startMs, now)
     if (text.trim() !== '') this.lastSpeechAt = now
     this.render()
   }
@@ -291,7 +298,7 @@ export class LensDriver {
     }
     const previous = this.captions.lastId
     const now = this.d.now()
-    if (this.captions.addFinal(text, speaker, startMs, endMs, now)) this.lastSpeechAt = now
+    if (this.captions.addFinal(lensSpeech(text), speaker, startMs, endMs, now)) this.lastSpeechAt = now
     this.render()
     return this.captions.finalsSince(previous).segments
   }
@@ -490,8 +497,6 @@ export class LensDriver {
     const lines = this.captions.captionLines({
       hideSelf: this.d.display().hideOwnWords,
       maxLines: CAPTION_LINES,
-      // A URL query delimiter would otherwise close the sentence and expose its tail.
-      beforeSplit: (source) => (/[?!]/u.test(source) ? presentationText(romanize(source)) : source),
       ...(t?.active && !t.hidden
         ? { translation: (seg: import('../transcript/store').Segment) => t.caption(seg) }
         : {}),

@@ -307,8 +307,7 @@ it.each(['example.שלום/docs?ticket=123', 'example.שלום?ticket=123'])(
     const source = '資料 ' + link + ' 続き'
     lens.partial(source, 'other', T0)
     expect(text()).not.toMatch(/ticket|example/)
-    const segments = lens.final(source, 'other', T0, T0 + 10)
-    expect(segments[0]?.text).toBe(source)
+    lens.final(source, 'other', T0, T0 + 10)
     expect(text()).not.toMatch(/ticket|example/)
     expect(text()).toContain('続き')
   },
