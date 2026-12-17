@@ -52,6 +52,8 @@ it('counts UTF-8 including headers and cancels on overflow', async () => {
 it.each(['timeout', 'failure', 'error', 'success', 'missing map', 'decode limit'])(
   'terminates PDF worker on %s even if destroy hangs',
   async (why) => {
+    // Load the bundled CMaps before timing worker creation under concurrent test load.
+    await import('../src/pdf-reader')
     const controller = new AbortController()
     const terminate = vi.fn()
     let port!: Worker
