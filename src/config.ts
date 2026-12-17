@@ -15,6 +15,7 @@ import {
   type StructuredOutput,
   TAVILY,
 } from './providers'
+import { KEY_SHAPED, SECRET_FORMATS } from './secret-formats'
 
 /**
  * Settings v2 (SPEC §8, §11): types, defaults, validation, persistence.
@@ -743,18 +744,10 @@ export function withoutKeys(s: Settings): Settings {
   }
 }
 
-const SECRET_FORMATS: readonly RegExp[] = [
-  /g2rm_[A-Za-z0-9_-]{43}/g,
-  /\b(?:Bearer|Token|Basic)\s+[^\s"',;]+/gi,
-  /\b(?:tvly|sk|pk|rk|gsk|xai|key|api[-_]?key)[-_][A-Za-z0-9_-]{8,}/gi,
-  /\bAIza[0-9A-Za-z_-]{20,}/g,
-  /(?:[?&](?:key|token|api_key|access_token)=)[^&\s"']+/gi,
-]
 // Long model identifiers are common. Keep all stored-key and explicit credential checks.
 export function unsafeModelLabel(text: string, settings: Settings) {
   return containsStoredKey(text, settings) || SECRET_FORMATS.some((re) => text.search(re) >= 0)
 }
-const KEY_SHAPED = [...SECRET_FORMATS, /\b[A-Za-z0-9_-]{32,}\b/g]
 
 /** Replace every configured key in `text`, and anything key-shaped, with "***". */
 export function redact(text: string, s: Settings): string {

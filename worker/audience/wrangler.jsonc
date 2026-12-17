@@ -1,0 +1,35 @@
+{
+  "name": "g2-audience",
+  "main": "index.ts",
+  "compatibility_date": "2026-06-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": {
+    "enabled": false
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "ROOMS",
+        "class_name": "AudienceRoom"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["AudienceRoom"]
+    }
+  ],
+  "ratelimits": [
+    { "name": "VENUE", "namespace_id": "1102", "simple": { "limit": 12000, "period": 60 } },
+    {
+      "name": "RATE",
+      "namespace_id": "1101",
+      "simple": {
+        "limit": 600,
+        "period": 60
+      }
+    }
+  ]
+}

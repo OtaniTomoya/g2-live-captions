@@ -11,7 +11,7 @@ export default defineConfig({
         test: {
           name: 'calendar-worker',
           include: ['test/worker/**/*.test.ts'],
-          exclude: ['test/worker/reminder-*.test.ts'],
+          exclude: ['test/worker/reminder-*.test.ts', 'test/worker/audience-*.test.ts'],
         },
       },
       {
@@ -31,6 +31,22 @@ export default defineConfig({
           }),
         ],
         test: { name: 'reminder-worker', include: ['test/worker/reminder-*.test.ts'] },
+      },
+      {
+        plugins: [
+          cloudflareTest({
+            wrangler: { configPath: './worker/audience/wrangler.jsonc' },
+            remoteBindings: false,
+            miniflare: {
+              bindings: {
+                APP_ORIGIN: 'https://app.invalid',
+                SERVICE_ORIGIN: 'https://questions.invalid',
+                QUESTION_KEY: 'g2qa_' + 'a'.repeat(43),
+              },
+            },
+          }),
+        ],
+        test: { name: 'audience-worker', include: ['test/worker/audience-*.test.ts'] },
       },
     ],
   },
