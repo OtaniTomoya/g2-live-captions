@@ -114,6 +114,7 @@ module.
 - `src/lifecycle/reader.ts` saved session picker and paged local lens reader (§36).
 - `src/lifecycle/` session controller (start/pause/end, flush, checkpoints, recovery) and lens state.
 - `src/stt/model.ts` offline speech model verification and storage (§114), `src/ui/speech-model.tsx` phone management, `test/{speech-model.test.ts,ui-speech-model.test.tsx}`.
+- `src/stt/local.ts`, `local-worker.ts`, `local-audio.ts` on-device engine, Worker and VAD (§115). `test/local-*.test.ts`, `docs/licenses/` packaged notices. CI skips optional Node GPU download.
 - `src/stt/` Deepgram and Soniox streaming, shared sample timeline in `timeline.ts`, budget, self-check. `src/stt/session.ts` controls STT replacement and shutdown for conversation and translation (`test/stt-session.test.ts`). `src/audio/` mic input.
 - `src/llm/` OpenAI-compatible client, check and token pricing (pricing.ts). `src/ui/prices.tsx` per-model rate settings. `src/cues/` cue engine, context, prompts, §41/60 web-answer.ts speech boundary and spoken/typed search decision, §42 named.ts automatic name checks and background lookup (test/named.test.ts).
 - `src/translate/` translation mode and live conversation translation (`live.ts`). `src/transcript/` transcript window store.

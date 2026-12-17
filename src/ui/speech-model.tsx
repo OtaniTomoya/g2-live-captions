@@ -1,5 +1,6 @@
 import { liveQuery } from 'dexie'
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
+import { checkLocal } from '../stt/local'
 import { checkSpace, DeliveryError, installModel, modelFiles, removeModel, revision, SpaceError } from '../stt/model'
 import { Hint, Page } from './common'
 import { useData, useEnv } from './env'
@@ -27,7 +28,7 @@ export function ModelPage() {
     }
   }
   const [message, say] = useState('')
-  const [busy, setBusy] = useState<'get' | 'delete' | 'check'>()
+  const [busy, setBusy] = useState<'get' | 'delete' | 'check' | 'probe'>()
   const pending = useRef<AbortController | null>(null)
   const cancel = () => pending.current?.abort()
   useLayoutEffect(() => {
@@ -68,16 +69,20 @@ export function ModelPage() {
   useLayoutEffect(() => {
     if (settings.privateMode) cancel()
   }, [settings.privateMode])
-  async function action(remove: boolean) {
-    if (pending.current || !store.active() || document.hidden || (!remove && settings.privateMode)) return
+  async function action(remove: boolean, probe = false) {
+    if (pending.current || !store.active() || document.hidden || (!remove && !probe && settings.privateMode)) return
     const job = new AbortController()
     pending.current = job
-    setBusy(remove ? 'delete' : 'get')
+    setBusy(probe ? 'probe' : remove ? 'delete' : 'get')
     say('')
     const exit = controller.historySignal
     const signal = exit ? AbortSignal.any([job.signal, exit]) : job.signal
     try {
-      if (remove) {
+      if (probe) {
+        say('端末内で動作を確認中')
+        const ms = await checkLocal(store.db, signal)
+        if (!signal.aborted) say('読み込みと無音の処理が完了しました（' + (ms / 1000).toFixed(1) + '秒）。')
+      } else if (remove) {
         if (
           !(await overlays.confirm({
             header: 'モデルを削除しますか',
@@ -101,13 +106,15 @@ export function ModelPage() {
       say(
         signal.aborted || (e instanceof DOMException && e.name === 'AbortError')
           ? '操作を中止しました。'
-          : e instanceof SpaceError
-            ? ''
-            : e instanceof DeliveryError || (e instanceof DOMException && e.name === 'TimeoutError')
-              ? 'モデルを取得できませんでした。通信環境や配布元への接続を確認してください。'
-              : remove
-                ? '削除できませんでした。もう一度お試しください。'
-                : '保存できませんでした。空き容量を確認して再試行してください。',
+          : probe
+            ? '端末内で処理できませんでした。モデルを再取得するか、アプリを再起動してください。'
+            : e instanceof SpaceError
+              ? ''
+              : e instanceof DeliveryError || (e instanceof DOMException && e.name === 'TimeoutError')
+                ? 'モデルを取得できませんでした。通信環境や配布元への接続を確認してください。'
+                : remove
+                  ? '削除できませんでした。もう一度お試しください。'
+                  : '保存できませんでした。空き容量を確認して再試行してください。',
       )
     } finally {
       pending.current = null
@@ -149,9 +156,16 @@ export function ModelPage() {
         <Hint>この環境ではモデルの安全性を確認できないため取得できません。</Hint>
       ) : null}
       <ion-list inset={true}>
-        {busy === 'get' ? (
+        {saved === revision && busy !== 'probe' && (
+          <ion-item button={true} disabled={!!busy} data-testid="probe-model" onClick={() => void action(false, true)}>
+            <ion-label>
+              端末内で動作を確認<p>無音で試します。マイクや外部サービスは使いません。</p>
+            </ion-label>
+          </ion-item>
+        )}
+        {busy === 'get' || busy === 'probe' ? (
           <ion-item button={true} data-testid="cancel-model" onClick={cancel}>
-            取得を中止
+            {busy === 'probe' ? '確認を中止' : '取得を中止'}
           </ion-item>
         ) : (
           <ion-item

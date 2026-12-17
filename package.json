@@ -20,7 +20,9 @@
     "@evenrealities/even_hub_sdk": "0.0.16",
     "@evenrealities/pretext": "0.1.4",
     "@fontsource/noto-sans-jp": "5.3.2",
+    "@huggingface/transformers": "4.3.2",
     "@ionic/core": "9.1.0",
+    "@ricky0123/vad-web": "0.0.31",
     "@soniox/client": "2.7.1",
     "@zip.js/zip.js": "2.27.0",
     "csv-parse": "7.0.3",
@@ -31,6 +33,7 @@
     "marked": "18.4.2",
     "mediabunny": "1.66.8",
     "oauth4webapi": "3.8.9",
+    "onnxruntime-web": "1.31.1",
     "openai": "7.74.0",
     "pdfjs-dist": "6.5.438",
     "pdfmake": "0.3.16",
@@ -55,5 +58,10 @@
     "typescript": "5.9.3",
     "vite": "7.3.8",
     "vitest": "5.1.2"
+  },
+  "overrides": {
+    "@huggingface/transformers": {
+      "onnxruntime-web": "1.31.1"
+    }
   }
 }
