@@ -48,6 +48,7 @@ agents.
 
 ## Repo map
 - §108 presentation answers in src/lifecycle/presentation-preview.ts, src/ui/presentation-question.tsx and src/cues/references.ts. Tests in presentation-preview, ui-presentation-question and lifecycle-controller.
+- §113 audience lens in src/lifecycle/audience-reader.ts and controller, driven by src/ui/audience.tsx. Tests in lifecycle-controller, ui-audience and strings.
 - §112 phone presenter in src/audience.ts and src/ui/audience.tsx. Test in test/ui-audience.test.tsx.
 - §111 guest page in worker/audience/page/ with guest.tsx, guest-api.ts and assets.ts in worker/audience/. Tests in test/audience-guest.test.ts and test/worker/audience-route.test.ts. Run npm run build:guest before direct Vitest runs.
 - §110 audience API in worker/audience/ with shared src/secret-formats.ts and test/worker/audience-contract.test.ts in the audience-worker Cloudflare pool.

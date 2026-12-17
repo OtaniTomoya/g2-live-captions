@@ -127,6 +127,7 @@ import type {
   UiCueState,
 } from '../ui/controller'
 import { AskTile } from './ask-tile'
+import { type AudienceAction, AudienceReader, type AudienceView, type AudienceViewer } from './audience-reader'
 import { IdleHub } from './hub'
 import { LensDriver, type LensSession } from './lens'
 import { Presentation, unavailable } from './presentation'
@@ -407,7 +408,7 @@ export class LifecycleController implements AppController {
   private suspension = 0
   private away = false
   private askTile: AskTile | null = null
-  private reader: LensReader | ScriptReader | null = null
+  private reader: AudienceReader | LensReader | ScriptReader | null = null
   private pendingSelections = 0
   private tapGuard: { until: number; source: 'reader' | 'wake' } | null = null
   private readonly lens: LensDriver
@@ -643,7 +644,7 @@ export class LifecycleController implements AppController {
   }
   private canRead(id?: string) {
     if (
-      (this.reader && (!id || this.reader instanceof ScriptReader)) ||
+      (this.reader && (!id || !(this.reader instanceof LensReader))) ||
       this.pendingSelections ||
       this.disposed ||
       this.run ||
@@ -658,6 +659,27 @@ export class LifecycleController implements AppController {
     )
       return false
     return true
+  }
+  openAudience(initial: AudienceView, send: AudienceAction, detached: () => void): AudienceViewer | undefined {
+    if (!this.canRead() || this.hubSuspended || this.away || this.hubBackground) return
+    this.hub.leave()
+    this.leaveVoice()
+    const close = () => {
+      if (this.reader === reader) this.closeReader()
+    }
+    const reader = new AudienceReader(
+      initial,
+      (f) => this.renderer.show(f),
+      close,
+      this.d.getSettings,
+      () => this.renderer.promptReady('reader', 250),
+      send,
+      detached,
+    )
+    this.reader = reader
+    reader.draw()
+    this.changed()
+    return { update: (value) => reader.update(value), close }
   }
   openScript(revision: string) {
     return !!revision && this.showScript(revision)

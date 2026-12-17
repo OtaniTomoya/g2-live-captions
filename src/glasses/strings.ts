@@ -144,3 +144,21 @@ export const SCRIPT = {
   pause: 'タップで停止',
   resume: 'タップで再開',
 }
+
+export const AUDIENCE = {
+  empty: '質問はありません',
+  closing: '受付を終了しますか？',
+  closed: '受付終了',
+  stale: '質問を更新できません',
+  removed: 'この質問は終了しました',
+  hidden: '表示できません',
+  votes: '票',
+  answer: 'タップで回答済み',
+  open: '質問受付中',
+  confirm: '再度ダブルタップで終了',
+  busy: '処理中',
+  back: '長押しで戻る',
+  refresh: 'スマホで更新',
+  next: 'タップで次へ',
+  failed: '操作失敗　再試行',
+} as const

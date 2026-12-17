@@ -1,6 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { AudienceFailure, type AudienceQuestion, invitation, type Presenter, present, type Room } from '../audience'
 import { audienceRecord } from '../config'
+import type { AudienceViewer } from '../lifecycle/audience-reader'
 import { audienceOrigin } from '../providers'
 import { evValue, Hint, Page } from './common'
 import { useData, useEnv } from './env'
@@ -32,7 +33,28 @@ export function AudiencePage() {
   )
   const current = () => store.get().settings
   const active = () => store.active() && nav.current() === tab && !document.hidden
+  const viewer = useRef<AudienceViewer | null>(null)
+  const closing = useRef<AudienceViewer | null>(null)
+  function endedOnLens() {
+    closing.current = viewer.current
+    viewer.current?.update({ questions: [], state: 'closed' })
+  }
+  const [reading, setReading] = useState(false)
+  const [issue, setIssue] = useState<'stale' | 'failed'>()
+  const latest = useRef(act)
+  useLayoutEffect(() => {
+    latest.current = act
+    if (closing.current && viewer.current === closing.current) {
+      if (online && !busy) viewer.current.close()
+      return
+    }
+    if (!online || !ready) viewer.current?.close()
+    else viewer.current?.update({ questions: rows, state: busy ? 'busy' : (issue ?? 'ready') })
+  }, [online, ready, rows, busy, issue, room, connection])
+
   function stop() {
+    viewer.current?.close()
+    setIssue(undefined)
     pending.current?.abort()
     refresh.current?.abort()
     pending.current = null
@@ -65,11 +87,14 @@ export function AudiencePage() {
       try {
         const result = await present(connection, { action: 'list', room }, job.signal, current)
         if (!job.signal.aborted && result.action === 'list') {
+          setIssue(undefined)
           show(result.questions)
           say((old) => (old === stale ? '' : old))
         }
       } catch (err) {
         if (job.signal.aborted) return
+        setIssue('stale')
+        if (err instanceof AudienceFailure && err.status === 410) endedOnLens()
         if (err instanceof AudienceFailure && [410, 403].includes(err.status)) show(undefined)
         say(
           err instanceof AudienceFailure && err.status === 410
@@ -88,7 +113,11 @@ export function AudiencePage() {
       refresh.current = null
     }
   }, [ready, room, online, connection])
-  async function act(action: 'save' | 'forget' | 'remove' | 'start' | 'list' | 'answer' | 'close', id = '') {
+  async function act(
+    action: 'save' | 'forget' | 'remove' | 'start' | 'list' | 'answer' | 'close' | 'lens',
+    id = '',
+    fromLens = false,
+  ) {
     if (!active() || pending.current || current().audience !== connection) return
     refresh.current?.abort()
     const job = new AbortController()
@@ -102,6 +131,37 @@ export function AudiencePage() {
         return { ...s, audience: next }
       })
     try {
+      if (action === 'lens') {
+        if (!online || !controller.openAudience || viewer.current || issue === 'stale') return
+        if (
+          !(await overlays.confirm({
+            signal,
+            header: 'グラスに質問を表示しますか？',
+            message:
+              'スクロールで読み進め、タップで回答済みにします。ダブルタップの後、5秒以内にもう一度ダブルタップすると受付が終了し、再開できません。長押しで表示だけを閉じます。',
+            confirm: '表示する',
+          }))
+        )
+          return
+        if (signal.aborted || !active() || current().audience !== connection || !ready) return
+        const handle = controller.openAudience(
+          { questions: rows, state: 'ready' },
+          (kind, question) => {
+            if (handle && viewer.current === handle) void latest.current(kind, question, true)
+          },
+          () => {
+            closing.current = null
+            viewer.current = null
+            setReading(false)
+          },
+        )
+        if (!handle) say('グラスの接続と使用状況を確認してください。')
+        else {
+          viewer.current = handle
+          setReading(true)
+        }
+        return
+      }
       if (action === 'forget') {
         if (!ready || !connection.room || online) return
         if (
@@ -163,6 +223,7 @@ export function AudiencePage() {
         return
       if (
         action === 'close' &&
+        !fromLens &&
         !(await overlays.confirm({
           signal,
           header: '質問の受付を終了しますか？',
@@ -178,6 +239,7 @@ export function AudiencePage() {
         const result = await present(connection, { action }, signal, current)
         if (signal.aborted || result.action !== 'start') return
         keep({ saved: connection, room: result.room })
+        setIssue(undefined)
         displayed.current = result.room
         show([])
         try {
@@ -197,14 +259,17 @@ export function AudiencePage() {
       )
       if (signal.aborted) return
       if (result.action === 'list') {
+        setIssue(undefined)
         displayed.current = room
         show(result.questions)
       }
       if (result.action === 'answer') {
+        setIssue(undefined)
         show((old) => old?.filter((q) => q.id !== result.id))
         say('回答済みにしました。')
       }
       if (result.action === 'close') {
+        endedOnLens()
         show(undefined)
         keep(undefined)
         try {
@@ -221,6 +286,9 @@ export function AudiencePage() {
     } catch (error) {
       if (signal.aborted) return
       const status = error instanceof AudienceFailure ? error.status : 0
+      if (action === 'answer' || action === 'close' || action === 'list')
+        setIssue(action === 'list' ? 'stale' : 'failed')
+      if (status === 410) endedOnLens()
       if (status === 410 || status === 403) show(undefined)
       if (action === 'save' || action === 'remove' || action === 'forget') say('設定を保存できませんでした。')
       else if (status === 410) say(ended)
@@ -318,6 +386,17 @@ export function AudiencePage() {
                   onClick={() => void act('forget')}
                 >
                   端末の会場情報だけを削除
+                </ion-button>
+              </ion-item>
+            )}
+            {online && controller.openAudience && (
+              <ion-item>
+                <ion-button
+                  data-testid="qa-lens"
+                  disabled={busy || (!reading && issue === 'stale')}
+                  onClick={() => (reading ? viewer.current?.close() : void act('lens'))}
+                >
+                  {reading ? 'グラスの表示を閉じる' : 'グラスに質問を表示'}
                 </ion-button>
               </ion-item>
             )}
