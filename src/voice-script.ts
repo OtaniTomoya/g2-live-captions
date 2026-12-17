@@ -1,4 +1,4 @@
-import { presentationText, sanitizeGlyphs, wrapLines, ZERO_WIDTH_DROP } from './glasses/text'
+import { presentationText, romanize, sanitizeGlyphs, wrapLines, ZERO_WIDTH_DROP } from './glasses/text'
 
 export function normalizedSpeech(s: string) {
   return Array.from(
@@ -17,14 +17,15 @@ export interface VoiceScript {
 export function indexScript(source: string): VoiceScript {
   const raw = source.normalize('NFC').replace(ZERO_WIDTH_DROP, '').replace(/\r\n?/g, '\n').trim()
   const display = sanitizeGlyphs(raw)
-  if (presentationText(display) !== display) throw new Error()
+  const latin = romanize(raw)
+  if (presentationText(latin) !== latin) throw new Error()
   const rows = wrapLines(display.replace(/\n\s*\n/g, '\n'), 525)
   // Each output letter points back to the start of its source character.
   const offsets: number[] = []
   const text: string[] = []
   const input = Array.from(raw.replace(/\s/gu, ''))
   for (const [i, ch] of input.entries()) {
-    for (const _ of sanitizeGlyphs(ch)) offsets.push(i)
+    for (const letter of sanitizeGlyphs(ch)) if (!/\s/u.test(letter)) offsets.push(i)
   }
   let offset = 0
   let previous = 0

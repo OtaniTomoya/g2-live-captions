@@ -1,5 +1,5 @@
 import type { Speaker } from '../db'
-import { ellipsize, sanitizeGlyphs, tailLines, wrapLines } from './text'
+import { DISPLAY_URL, ellipsize, sanitizeGlyphs, tailLines, wrapLines } from './text'
 
 /**
  * Transcript strip and captions-only text (SPEC §5.3 clear after quiet, §5.5). Pure.
@@ -90,7 +90,7 @@ export interface CaptionOptions {
 export const SELF_PREFIX = '> '
 
 function segmentLines(seg: CaptionSegment, width: number): string[] {
-  const text = sanitizeGlyphs(seg.text).replace(/\n+/g, ' ').trim()
+  const text = sanitizeGlyphs(seg.text).replace(DISPLAY_URL, '').replace(/\n+/g, ' ').trim()
   if (text === '') return []
   const prefix = seg.speaker === 'self' ? SELF_PREFIX : ''
   return splitSentences(text).flatMap((s) => wrapLines(prefix + s, width))

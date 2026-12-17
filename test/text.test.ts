@@ -187,3 +187,7 @@ describe('chooseCueWidth (SPEC §5.2, A38)', () => {
     expect(chooseCueWidth('短い', 'wide').width).toBe('wide')
   })
 })
+it('§109 transliterates Arabic forms and suppresses reconstructed links', () => {
+  expect(sanitizeGlyphs('ﻣﺮﺣﺒﺎ')).toBe('mrHba')
+  expect(prepareCueText('資料 ووو.example.com/docs')).toBe('資料 ')
+})

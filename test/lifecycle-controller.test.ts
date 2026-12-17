@@ -11744,3 +11744,14 @@ describe('§108 presentation document answers', () => {
     expect(e.main()).not.toContain('資料では水曜')
   })
 })
+
+it.each(['partial', 'final'] as const)('§109 masks a saved key reconstructed by %s transliteration', async (kind) => {
+  const settings = configured({ mic: 'phone', lensHintSeen: true })
+  settings.search.tavily.apiKey = 'sample-shlvm'
+  const env = setup({ settings })
+  await startPhone(env)
+  env.stt()[kind]('sample-שלום')
+  await settle()
+  expect(env.fb.texts.filter((t) => t.id === CONTAINER_ID.strip).at(-1)?.content).toBe('非表示')
+  expect(env.fb.texts.some((t) => t.content.includes('sample-shlvm'))).toBe(false)
+})

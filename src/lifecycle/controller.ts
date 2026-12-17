@@ -432,6 +432,7 @@ export class LifecycleController implements AppController {
     })
     if (unsubscribe) this.unsubs.push(unsubscribe)
     this.renderer = new GlassesRenderer(d.bridge, {
+      settings: () => d.getSettings(),
       ...(d.textIntervalMs !== undefined ? { textIntervalMs: d.textIntervalMs } : {}),
       ...(d.imageIntervalMs !== undefined ? { imageIntervalMs: d.imageIntervalMs } : {}),
       onPortraitFailure: (bitmap) => this.lens.photoWriteFailed(bitmap),

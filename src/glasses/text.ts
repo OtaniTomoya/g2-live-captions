@@ -22,6 +22,14 @@ export const ZERO_WIDTH_DROP = /[\u200B-\u200D\u2060\uFEFF]|[\uFE00-\uFE0F]/gu
 // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what we strip
 const CONTROL = /[\u0000-\u0008\u000B-\u001F\u007F]/gu
 
+export function romanize(text: string) {
+  return text.replace(/[\u0590-\u0e5b\ufb1d-\ufdff\ufe70-\ufefc]/gu, (ch) => {
+    if (ch < '\ufb1d') return romanization[ch] ?? ch
+    if (!/[\p{sc=Arabic}\p{sc=Hebrew}]/u.test(ch)) return ch
+    return Array.from(ch.normalize('NFKC'), (c) => romanization[c] ?? c).join('')
+  })
+}
+
 /**
  * Dynamic text (captions/cues): tabs → space, CR/control/zero-width removed, and every character
  * left after §109 transliteration that the firmware font lacks (pretext advance 0) replaced by `?` (SPEC §5.3). `\n` is kept.
@@ -29,9 +37,9 @@ const CONTROL = /[\u0000-\u0008\u000B-\u001F\u007F]/gu
 export function sanitizeGlyphs(text: string): string {
   const t = text.replace(/\r\n?/g, '\n').replace(/\t/g, ' ').replace(ZERO_WIDTH_DROP, '').replace(CONTROL, '')
   let out = ''
-  for (const ch of t) {
+  for (const ch of romanize(t)) {
     if (ch === '\n') out += ch
-    else out += romanization[ch] ?? (getAdvW(ch.codePointAt(0) as number) > 0 ? ch : '?')
+    else out += getAdvW(ch.codePointAt(0) as number) > 0 ? ch : '?'
   }
   return out
 }
@@ -104,7 +112,7 @@ export function withoutWebLinks(plain: string, sources: readonly { url: string }
 
 /** Cue / quick-action text for the lens: markdown out, glyphs safe. */
 export function prepareCueText(text: string): string {
-  return sanitizeGlyphs(stripMarkdown(text))
+  return sanitizeGlyphs(stripMarkdown(text)).replace(DISPLAY_URL, '')
 }
 
 /** Trigger words for the lens: same pipeline as the cue body (URLs out), one line. */
