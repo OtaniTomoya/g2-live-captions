@@ -11543,3 +11543,120 @@ it('§107 clears the script and disables resume after a failed verification on g
     job.mockRestore()
   }
 })
+
+describe('§108 presentation document answers', () => {
+  afterEach(() => vi.unstubAllGlobals())
+  const reply = JSON.stringify({
+    points: [{ kind: 'key', text: '資料では水曜です。', sources: [{ turn: 1, quote: '水曜' }] }],
+  })
+  const verified = JSON.stringify({ verdicts: [{ point: 1, result: 'supported' }] })
+  async function prepare(privateMode = false) {
+    const env = setup({ settings: configured({ mic: 'phone', privateMode }) })
+    const body = '本日の予定をご説明します。\n次の予定をご覧ください。\n台本だけの情報'
+    await env.db.script.put({ id: 'latest', revision: 'r', body })
+    const worker = await import('../src/worker-job')
+    const { indexScript } = await import('../src/voice-script')
+    const job = vi.spyOn(worker, 'workerJob').mockResolvedValue(indexScript(body))
+    try {
+      await finish(env.c.startPresentation('r', new AbortController().signal))
+    } finally {
+      job.mockRestore()
+    }
+    await env.db.files.add({ id: 'doc', title: '開催要項', bytes: 36, createdAt: T0 })
+    await env.db.fileBodies.add({ id: 'doc', body: 'AX21の開催は水曜です。' })
+    vi.stubGlobal(
+      'Worker',
+      class {
+        onmessage?: (event: { data: ReturnType<typeof rankReferences> }) => void
+        postMessage(input: ReferenceInput) {
+          this.onmessage?.({ data: rankReferences(input) })
+        }
+        terminate() {}
+      },
+    )
+    const id = env.live()!.id
+    const hold = () => env.live()?.presentation?.hold
+    const main = () => env.fb.texts.filter((t) => t.id === CONTAINER_ID.main).at(-1)?.content
+    env.stt().final('本日の予定をご説明します', 'self')
+    env.stt().final('AX21はいつですか')
+    env.stt().final('会話だけの情報', 'self')
+    env.c.presentationControl(id, 'hold')
+    expect(hold()?.question).toBe('AX21はいつですか')
+    env.c.presentationControl(id, { question: 'AX21', ids: ['doc'] })
+    await settle(200)
+    expect(hold()?.hits?.[0]?.title).toBe('開催要項')
+    expect(env.transport.calls).toHaveLength(0)
+    const ticket = hold()!.ticket
+    expect(ticket).toBeTruthy()
+    const confirm = () => env.c.presentationControl(id, { confirm: ticket })
+    return { ...env, id, hold, main, confirm }
+  }
+  it.each([false, true])('evidence only, holds then resumes without replay, private %s', async (privateMode) => {
+    const e = await prepare(privateMode)
+    e.fb.audioFrame()
+    const before = e.stt().pushed.at(-1)!.searchEpoch!
+    e.transport.replies.push(reply, verified)
+    e.confirm()
+    e.confirm()
+    await settle(300)
+    await advance(200)
+    expect(e.hold()?.answer?.[0]?.sources[0]?.quote).toBe('水曜')
+    expect(e.main()).toContain('資料では水曜')
+    expect(e.transport.calls).toHaveLength(2)
+    for (const call of e.transport.calls) {
+      expect(call.use).toBe('actions')
+      expect(JSON.parse(call.user).speech).toEqual([
+        { turn: 1, speaker: 'document', text: 'AX21の開催は水曜です。', title: '開催要項' },
+      ])
+      expect(call.user).not.toMatch(/会話だけ|台本だけ|いつですか/)
+    }
+    e.stt().final('次の予定をご覧ください', 'self')
+    e.fb.gesture(OsEventTypeList.SCROLL_BOTTOM_EVENT)
+    await advance(200)
+    expect(e.main()).toContain('▶ 次の予定')
+    e.fb.audioFrame()
+    const after = e.stt().pushed.at(-1)!.searchEpoch!
+    expect(after).toBeGreaterThan(before)
+    for (const searchEpoch of [before, after]) {
+      e.stt().emit({
+        type: 'final',
+        speaker: 'self',
+        text: '次の予定をご覧ください',
+        startMs: Date.now(),
+        endMs: Date.now(),
+        searchEpoch,
+      })
+      expect(e.live()?.presentation?.line).toBe(searchEpoch === before ? 2 : 3)
+    }
+    await finish(e.c.end())
+    expect(await e.db.sessions.count()).toBe(privateMode ? 0 : 1)
+    expect(await e.db.cues.count()).toBe(0)
+    const speech = JSON.stringify(await e.db.segments.toArray())
+    expect(speech).not.toMatch(/水曜|開催要項/)
+    if (!privateMode) expect(speech).toContain('次の予定')
+  })
+  it.each(['pause', 'settings', 'delete', 'return', 'end'])('rejects delayed output after %s', async (reason) => {
+    const e = await prepare()
+    let release!: (v: string) => void
+    e.transport.replies.push(
+      new Promise<string>((resolve) => {
+        release = resolve
+      }),
+      verified,
+    )
+    e.confirm()
+    await settle(200)
+    expect(e.transport.calls).toHaveLength(1)
+    if (reason === 'pause') await finish(e.c.pause())
+    if (reason === 'end') await finish(e.c.end())
+    if (reason === 'settings') e.setSettings({ ...e.settings(), llmProviders: [] })
+    if (reason === 'delete') await e.db.files.delete('doc')
+    if (reason === 'return') e.c.presentationControl(e.id, 'return')
+    await advance(200)
+    expect(e.hold()).toBeUndefined()
+    release(reply)
+    await advance(200)
+    expect(e.transport.calls).toHaveLength(1)
+    expect(e.main()).not.toContain('資料では水曜')
+  })
+})

@@ -3,12 +3,13 @@ import { activeStt, type Settings } from '../config'
 import type { AppDB } from '../db'
 import type { Frame } from '../glasses/frame'
 import { pagedLayout } from '../glasses/layout'
-import { unsafeTranscript } from '../glasses/text'
+import { pageMarker, unsafeTranscript } from '../glasses/text'
 import { abortable } from '../llm/client'
 import { type ScriptSnapshot, scriptProblem, scriptSnapshot } from '../script'
 import { ReadingPosition, type VoiceScript } from '../voice-script'
 import { workerJob } from '../worker-job'
 
+import type { PresentationPreview } from './presentation-preview'
 export const unavailable = '台本を確認できません。終了してから発表を開き直してください。'
 export class Presentation {
   private sub?: { unsubscribe(): void }
@@ -76,16 +77,41 @@ export class Presentation {
     this.snapshot = { generation: '', revision: undefined, body: undefined }
     this.cursor = new ReadingPosition({ text: '', starts: [], rows: [] })
   }
+  notice: string | undefined
+  preview: PresentationPreview | undefined
+  private pages: string[] = []
+  private page = 0
+  private release: (() => void) | undefined
+  begin(preview: PresentationPreview, release: () => void) {
+    this.interrupt()
+    this.notice = undefined
+    this.preview = preview
+    this.release = release
+    this.refresh()
+  }
+  show(preview: PresentationPreview, pages: string[]) {
+    if (this.preview !== preview || preview.lifetime.signal.aborted) return
+    this.pages = pages
+    this.page = 0
+    this.refresh()
+  }
   interrupt() {
+    this.preview?.stop()
+    this.preview = undefined
+    this.pages = []
+    this.release?.()
+    this.release = undefined
     clearTimeout(this.timer)
     this.peek = undefined
     this.cursor.interrupt()
   }
   hear(text: string, speaker: string, at: number, start = at) {
-    if (!this.invalid) this.cursor.hear(text, speaker, at, start)
+    if (!this.invalid && !this.preview) this.cursor.hear(text, speaker, at, start)
   }
   get state() {
     return {
+      notice: this.notice,
+      hold: this.preview?.view,
       line: this.cursor.line + 1,
       total: this.cursor.script.rows.length,
       focus: this.focus,
@@ -94,6 +120,7 @@ export class Presentation {
   }
   control(action: number | 'focus') {
     if (this.invalid) return
+    if (this.preview) return
     if (action === 'focus') this.focus = !this.focus
     else {
       this.interrupt()
@@ -103,6 +130,13 @@ export class Presentation {
   }
   scroll(direction: number) {
     if (this.invalid) return
+    if (this.preview) {
+      const next = this.page + direction
+      if (next < 0 || next >= this.pages.length) this.interrupt()
+      else this.page = next
+      this.refresh()
+      return
+    }
     this.peek = Math.max(
       0,
       Math.min(this.cursor.script.rows.length - 1, (this.peek ?? this.cursor.line) + direction * (this.focus ? 2 : 5)),
@@ -119,6 +153,19 @@ export class Presentation {
       line,
       script: { rows },
     } = this.cursor
+    if (this.preview && !this.invalid && !paused) {
+      const main = this.pages[this.page]
+      const footer = main
+        ? '資料回答　' +
+          pageMarker(this.page, this.pages.length) +
+          (this.page + 1 === this.pages.length ? '　下で台本へ' : '　下で次へ')
+        : '読み位置を保持　スワイプで台本へ'
+      return {
+        layout: pagedLayout('reader'),
+        images: {},
+        text: { status, footer, main: main ?? 'スマホで資料を確認中' },
+      }
+    }
     const target = this.peek ?? line
     const start = Math.max(0, target - 1)
     const body = rows
