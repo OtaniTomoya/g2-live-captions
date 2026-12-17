@@ -1,0 +1,45 @@
+// @vitest-environment happy-dom
+import 'fake-indexeddb/auto'
+import { afterEach, expect, it, vi } from 'vitest'
+import { revision } from '../src/stt/model'
+import { $, click, configured, disabled, harness, settle, top } from './helpers/ui'
+
+afterEach(() => vi.unstubAllGlobals())
+async function page(privateMode = false) {
+  const h = await harness(configured({ privateMode }))
+  h.env.nav.selectTab('settings')
+  await settle()
+  await click($('[data-testid=nav-stt]'))
+  await click($('[data-testid=nav-model]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('未取得'))
+  return h
+}
+it('does not auto-fetch and disables private downloads', async () => {
+  const get = vi.fn()
+  vi.stubGlobal('fetch', get)
+  await page(true)
+  expect(disabled($('[data-testid=get-model]'))).toBe(true)
+  expect(get).not.toHaveBeenCalled()
+})
+it.each(['tab', 'cancel', 'hide'])('stops a requested download on %s', async (why) => {
+  const get = vi.fn((_path: string, _opts: RequestInit) => new Promise<Response>(() => {}))
+  vi.stubGlobal('fetch', get)
+  const h = await page()
+  expect(get).not.toHaveBeenCalled()
+  await click($('[data-testid=get-model]'))
+  await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(1))
+  if (why === 'tab') h.env.nav.selectTab('home')
+  if (why === 'cancel') await click($('[data-testid=cancel-model]'))
+  if (why === 'hide') window.dispatchEvent(new Event('pagehide'))
+  expect(get.mock.calls[0]?.[1].signal?.aborted).toBe(true)
+})
+it('requires confirmation for removal', async () => {
+  const h = await page()
+  await h.db.speechModel.put({ id: 'state', revision })
+  await vi.waitFor(() => expect(top().textContent).toContain('保存済み'))
+  h.overlays.confirmAnswers.push(false, true)
+  await click($('[data-testid=remove-model]'))
+  expect(await h.db.speechModel.count()).toBe(1)
+  await click($('[data-testid=remove-model]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('未取得'))
+})

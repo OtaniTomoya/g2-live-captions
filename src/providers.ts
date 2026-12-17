@@ -109,6 +109,7 @@ export const THUMB = 'https://thumb.wikimedia.org'
 export const UPLOAD = 'https://upload.wikimedia.org'
 export const PORTRAIT_ORIGINS: ReadonlySet<string> = new Set([WIKIDATA, COMMONS, UPLOAD, THUMB])
 export const GEOCODING = 'https://geocoding-api.open-meteo.com'
+export const MODEL_ORIGINS = ['https://huggingface.co', 'https://us.aws.cdn.hf.co'] as const
 export const FORECAST = 'https://api.open-meteo.com'
 export const TAVILY = 'https://api.tavily.com'
 /** Private builds only. Add the same HTTPS origins to app.json. */
@@ -161,6 +162,7 @@ function dedicated(workers: ReadonlySet<string>) {
       TAVILY,
       GEOCODING,
       FORECAST,
+      ...MODEL_ORIGINS,
       ...PORTRAIT_ORIGINS,
       ...SEARXNG_ORIGINS,
       'https://accounts.google.com',
@@ -173,6 +175,7 @@ export function allowedSearx(origin: string): boolean {
   return (
     SEARXNG_ORIGINS.has(origin) &&
     !reserved(origin, [
+      ...MODEL_ORIGINS,
       ...CALENDAR_GOOGLE,
       ...CALENDAR_WORKERS,
       ...REMINDER_WORKERS,
@@ -199,6 +202,7 @@ export const WHITELIST: readonly string[] = [
     TAVILY,
     GEOCODING,
     FORECAST,
+    ...MODEL_ORIGINS,
     ...PORTRAIT_ORIGINS,
     ...SEARXNG_ORIGINS,
     ...CALENDAR_GOOGLE,

@@ -24,6 +24,7 @@ import { errorText, useController, useData, useEnv } from './env'
 import { MicSegment } from './home'
 import { switchMic } from './live'
 import { LlmUseSection } from './llm-use-ui'
+import { ModelPage } from './speech-model'
 
 /** 設定 > AI / 音声認識 (SPEC §8, §11, I-111, I-122, I-126a). Keys are never rendered. */
 
@@ -92,6 +93,13 @@ export function ProviderListPage({ kind }: { kind: ProviderKind }) {
         </Hint>
       )}
       {kind === 'stt' ? <Hint>グラスから始めたセッションは、常にグラスのマイクを使います。</Hint> : null}
+      {kind === 'stt' && (
+        <ion-list inset={true}>
+          <ion-item button={true} detail={true} data-testid="nav-model" onClick={() => env.nav.push(<ModelPage />)}>
+            <ion-label>端末内の音声認識モデル</ion-label>
+          </ion-item>
+        </ion-list>
+      )}
       <ion-list inset={true} data-testid="provider-list">
         <ion-list-header>
           <ion-label>接続先</ion-label>
