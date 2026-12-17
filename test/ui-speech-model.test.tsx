@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import 'fake-indexeddb/auto'
 import { afterEach, expect, it, vi } from 'vitest'
-import { revision } from '../src/stt/model'
+import { modelFiles, revision } from '../src/stt/model'
 import { $, click, configured, disabled, harness, settle, top } from './helpers/ui'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -35,6 +35,7 @@ it.each(['tab', 'cancel', 'hide'])('stops a requested download on %s', async (wh
 })
 it('requires confirmation for removal', async () => {
   const h = await page()
+  await h.db.speechFiles.bulkPut(modelFiles.map((f) => ({ path: f.path, bytes: new ArrayBuffer(1) })))
   await h.db.speechModel.put({ id: 'state', revision })
   await vi.waitFor(() => expect(top().textContent).toContain('保存済み'))
   h.overlays.confirmAnswers.push(false, true)
@@ -43,6 +44,7 @@ it('requires confirmation for removal', async () => {
   await click($('[data-testid=remove-model]'))
   await vi.waitFor(() => expect(top().textContent).toContain('未取得'))
 
+  await h.db.speechFiles.bulkPut(modelFiles.map((f) => ({ path: f.path, bytes: new ArrayBuffer(1) })))
   await h.db.speechModel.put({ id: 'state', revision })
   await vi.waitFor(() => expect(top().textContent).toContain('保存済み'))
   expect(top().textContent).not.toContain('モデルを削除しました')
@@ -54,8 +56,29 @@ it('blocks repeated attempts after a quota failure and allows a space recheck', 
   await click($('[data-testid=get-model]'))
   await vi.waitFor(() => expect(top().textContent).toContain('空き容量が足りません'))
   expect(disabled($('[data-testid=get-model]'))).toBe(true)
-  estimate.mockResolvedValue({ usage: 0, quota: 100000000 })
-  await click($('[data-testid=recheck-model]'))
+  let done!: () => void
+  estimate.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        done = () => resolve({ usage: 0, quota: 100000000 })
+      }),
+  )
+  const button = $('[data-testid=recheck-model]')
+  button.click()
+  button.click()
+  await settle()
+  expect(estimate).toHaveBeenCalledTimes(2)
+  expect(disabled(button)).toBe(true)
+  done()
   await vi.waitFor(() => expect(disabled($('[data-testid=get-model]'))).toBe(false))
   expect(top().textContent).not.toContain('空き容量が足りません')
+})
+
+it('offers repair when a file is missing without reading model bodies', async () => {
+  const h = await page()
+  await h.db.speechModel.put({ id: 'state', revision })
+  await vi.waitFor(() => expect(top().textContent).toContain('一部のファイルがありません'))
+  expect(disabled($('[data-testid=get-model]'))).toBe(false)
+  await click($('[data-testid=remove-model]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('未取得'))
 })

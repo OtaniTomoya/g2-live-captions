@@ -1,4 +1,5 @@
 import 'fake-indexeddb/auto'
+import Dexie from 'dexie'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { AppDB, deleteAllData } from '../src/db'
 import { isAllowedOrigin, MODEL_ORIGINS } from '../src/providers'
@@ -35,7 +36,10 @@ it('pins exact files, makes only anonymous requests and removes every byte', asy
   expect(modelBytes).toBe(43613734)
   for (const origin of MODEL_ORIGINS)
     for (const kind of ['stt', 'llm'] as const) expect(isAllowedOrigin(origin, kind)).toBe(false)
-  const get = vi.fn(async () => asset())
+  const get = vi.fn(async () => {
+    expect(Dexie.currentTransaction?.storeNames).toEqual(expect.arrayContaining(['speechModel', 'deletion']))
+    return asset()
+  })
   vi.stubGlobal('fetch', get)
   await install()
   expect(get).toHaveBeenCalledTimes(7)
@@ -100,4 +104,22 @@ it('rejects insufficient space before downloading', async () => {
   vi.stubGlobal('navigator', { storage: { estimate: async () => ({ quota: 2 * modelBytes, usage: 1 }) } })
   await expect(install()).rejects.toThrow(SpaceError)
   expect(get).not.toHaveBeenCalled()
+})
+
+it('rolls back a late transaction abort and can install after reopening', async () => {
+  vi.stubGlobal('fetch', async () => asset())
+  const save = db.speechModel.put.bind(db.speechModel)
+  const spy = vi.spyOn(db.speechModel, 'put').mockImplementation((row) =>
+    save(row).then((key) => {
+      if (!row.request) Dexie.currentTransaction?.abort()
+      return key
+    }),
+  )
+  await expect(install()).rejects.toThrow()
+  spy.mockRestore()
+  db.close()
+  await db.open()
+  expect(await db.speechFiles.count()).toBe(0)
+  await install()
+  expect(await db.speechFiles.count()).toBe(7)
 })

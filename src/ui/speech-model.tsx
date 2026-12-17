@@ -10,16 +10,24 @@ export function ModelPage() {
   const [saved, setSaved] = useState<string>()
   const [low, setLow] = useState(false)
   async function recheck() {
+    if (pending.current || !store.active() || document.hidden) return
+    const job = new AbortController()
+    pending.current = job
+    setBusy('check')
     try {
-      await checkSpace(AbortSignal.timeout(5000))
+      await checkSpace(AbortSignal.any([job.signal, AbortSignal.timeout(5000)]))
+      if (job.signal.aborted) return
       setLow(false)
       say('')
     } catch (e) {
-      if (!(e instanceof SpaceError)) say('空き容量を確認できませんでした。')
+      if (!job.signal.aborted && !(e instanceof SpaceError)) say('空き容量を確認できませんでした。')
+    } finally {
+      pending.current = null
+      setBusy(undefined)
     }
   }
   const [message, say] = useState('')
-  const [busy, setBusy] = useState<'get' | 'delete'>()
+  const [busy, setBusy] = useState<'get' | 'delete' | 'check'>()
   const pending = useRef<AbortController | null>(null)
   const cancel = () => pending.current?.abort()
   useLayoutEffect(() => {
@@ -39,7 +47,11 @@ export function ModelPage() {
     const sub = liveQuery(() =>
       store.db.speechModel
         .get('state')
-        .then((row) => row?.revision ?? '')
+        .then(async (row) => {
+          if (row?.revision !== revision) return row?.revision ?? ''
+          const paths = await store.db.speechFiles.toCollection().primaryKeys()
+          return modelFiles.every((f) => paths.includes(f.path)) ? revision : 'incomplete'
+        })
         .catch(() => null),
     ).subscribe({
       next: (value) => (value === null ? error() : setSaved(value)),
@@ -77,7 +89,6 @@ export function ModelPage() {
         if (!store.active() || signal.aborted) return
         await removeModel(store.db)
         say('')
-        if (low) void recheck()
       } else {
         say('取得を準備中')
         await installModel(store.db, signal, (n) =>
@@ -110,7 +121,15 @@ export function ModelPage() {
           <ion-label>
             Whisper Tiny（多言語）
             <p>
-              {saved === undefined ? '確認中' : saved === revision ? '保存済み' : saved ? '旧版を保存済み' : '未取得'}
+              {saved === undefined
+                ? '確認中'
+                : saved === 'incomplete'
+                  ? '一部のファイルがありません。再取得してください'
+                  : saved === revision
+                    ? '保存済み'
+                    : saved
+                      ? '旧版を保存済み'
+                      : '未取得'}
               ・約44 MB
             </p>
           </ion-label>
@@ -145,7 +164,7 @@ export function ModelPage() {
           </ion-item>
         )}
         {low && (
-          <ion-item button={true} data-testid="recheck-model" onClick={() => void recheck()}>
+          <ion-item button={true} disabled={!!busy} data-testid="recheck-model" onClick={() => void recheck()}>
             空き容量を再確認
           </ion-item>
         )}

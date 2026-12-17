@@ -86,12 +86,20 @@ export async function installModel(db: AppDB, lifetime: AbortSignal, progress: (
   try {
     await checkSpace(signal)
     for (const file of modelFiles) {
-      if (!(await current())) invalidate()
-      signal.throwIfAborted()
-      const response = await abortable(
-        fetch(base + file.path, { credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store', signal }),
-        signal,
-      )
+      // Serialize dispatch with removal and full erase, without holding the transaction over the network.
+      const { reply } = await db.transaction('r', db.speechModel, db.deletion, async () => {
+        if (!(await current())) invalidate()
+        signal.throwIfAborted()
+        const reply = fetch(base + file.path, {
+          credentials: 'omit',
+          referrerPolicy: 'no-referrer',
+          cache: 'no-store',
+          signal,
+        }).catch(() => null)
+        return { reply }
+      })
+      const response = await abortable(reply, signal)
+      if (!response) throw new DeliveryError()
       if (response.status !== 200 || !MODEL_ORIGINS.some((origin) => response.url.startsWith(origin + '/'))) {
         void response.body?.cancel().catch(() => {})
         throw new DeliveryError()
