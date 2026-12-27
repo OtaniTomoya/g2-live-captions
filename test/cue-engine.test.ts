@@ -2348,6 +2348,8 @@ describe('§136 mode agent budget and fallback', () => {
             pending.resolve(t.fallback as string)
             await action
             await settle()
+            if (surface === 'action') expect(of('actionFailed').at(-1)?.reason).toBe('aborted')
+            expect(of('llmError')).toHaveLength(0)
             expect(of(surface).filter((e) => !e.cue.streaming)).toHaveLength(0)
             return
           }
@@ -2386,78 +2388,124 @@ describe('§136 mode agent budget and fallback', () => {
   })
 })
 
-it.each(['named', 'emptyText', 'emptyTrigger', 'retry', 'pause', 'pauseFallback'] as const)(
-  '§136 prevents duplicate operations %s',
-  async (scenario) => {
-    const row = {
-      id: crypto.randomUUID(),
-      kind: 'model' as const,
-      model: 'example',
-      label: '試験',
-      endpoint: agentEdit(undefined, 'model', 'https://api.openai.com', 'synthetic-agent-test'),
-    }
-    const settings = { ...parseSettings(''), agents: [row] }
-    engine = new CueEngine({
-      db,
-      getSettings: () => settings,
-      transport: t,
-      caps: () => caps,
-      emit: (e) => events.push(e),
-    })
-    const m = mode('conversation', { cueAgent: grantRoute(row), actionAgent: grantRoute(row) })
-    await db.modes.put(m)
-    startEngine({ mode: m, routeAllowed: () => true })
-    const url = 'https://example.com'
-    const content = cueJson(
-      'named',
-      scenario === 'emptyText' ? url : '補足 ' + url,
-      scenario === 'emptyTrigger' ? url : '山田太郎',
+it.each([
+  'recovery',
+  'lookup',
+  'recap',
+  'since',
+  'named',
+  'emptyText',
+  'emptyTrigger',
+  'retry',
+  'pause',
+  'pauseFallback',
+] as const)('§136 prevents duplicate operations %s', async (scenario) => {
+  const row = {
+    id: crypto.randomUUID(),
+    kind: 'model' as const,
+    model: 'example',
+    label: '試験',
+    endpoint: agentEdit(undefined, 'model', 'https://api.openai.com', 'synthetic-agent-test'),
+  }
+  const settings = { ...parseSettings(''), agents: [row] }
+  const web = new WebSpeech()
+  const candidates = vi.spyOn(web, 'candidates')
+  engine = new CueEngine({
+    web,
+    db,
+    getSettings: () => settings,
+    transport: t,
+    caps: () => caps,
+    emit: (e) => events.push(e),
+  })
+  const recap = scenario === 'recap' || scenario === 'since'
+  const m = mode(recap ? 'lecture' : 'conversation', {
+    namedLookup: scenario === 'lookup',
+    cueAgent: grantRoute(row),
+    actionAgent: grantRoute(row),
+  })
+  await db.modes.put(m)
+  startEngine({
+    mode: m,
+    routeAllowed: () => true,
+    ...(scenario === 'since'
+      ? { summary: 'OLD.\n-- last recap --\nNEW.', lastRecapAt: T0 - 60000 }
+      : scenario === 'recap'
+        ? { summary: 'NEW.' }
+        : {}),
+  })
+  const url = 'https://example.com'
+  const content = cueJson(
+    'named',
+    scenario === 'emptyText' ? url : '補足 ' + url,
+    scenario === 'emptyTrigger' ? url : '山田太郎',
+  )
+  const send = vi
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(
+      async () =>
+        new Response(
+          'data: ' +
+            JSON.stringify({ choices: [{ index: 0, delta: { content }, finish_reason: 'stop' }] }) +
+            '\n\ndata: [DONE]\n\n',
+          { headers: { 'Content-Type': 'text/event-stream' } },
+        ),
     )
-    const send = vi
-      .spyOn(globalThis, 'fetch')
-      .mockImplementation(
-        async () =>
-          new Response(
-            'data: ' +
-              JSON.stringify({ choices: [{ index: 0, delta: { content }, finish_reason: 'stop' }] }) +
-              '\n\ndata: [DONE]\n\n',
-            { headers: { 'Content-Type': 'text/event-stream' } },
-          ),
-      )
-    try {
-      if (scenario === 'named') {
-        await utter('山田太郎さんは誰ですか？')
-        expect(of('cue')[0]?.cue.label).toContain('ウェブ未確認')
-        expect(of('cue')[0]?.cue.text).not.toContain('example.com')
-      } else if (scenario === 'emptyText' || scenario === 'emptyTrigger') {
-        t.replies.push(cueJson('named', '通常回答', '山田太郎'))
-        await utter('山田太郎さんは誰ですか？')
-        expect(send).toHaveBeenCalledOnce()
-        expect(t.calls).toHaveLength(1)
-        expect(of('cue')[0]?.cue.text).toContain('通常回答')
-      } else if (scenario === 'retry') {
-        send.mockRejectedValueOnce(new TypeError())
-        t.replies.push(new LlmError('network'))
-        await utter('何時ですか？')
-        expect(send).toHaveBeenCalledOnce()
-        expect(engine).toMatchObject({ questions: [] })
-      } else {
-        if (scenario === 'pause') send.mockImplementationOnce(async () => new Promise<Response>(() => {}))
-        else send.mockRejectedValueOnce(new TypeError())
-        const pending = deferred()
-        t.replies.push(pending.promise)
-        const action = engine.runAction({ label: '試す', prompt: '今の時刻' })
-        await settle()
-        const signal = scenario === 'pause' ? send.mock.calls[0]![1]!.signal! : t.calls[0]!.signal
-        engine.pause()
-        engine.resume()
-        pending.resolve('遅着')
-        expect(signal.aborted).toBe(true)
-        await action
-        expect(of('action').filter((e) => !e.cue.streaming)).toHaveLength(0)
-      }
-    } finally {
-      send.mockRestore()
+  try {
+    if (scenario === 'recovery') {
+      send.mockRejectedValueOnce(new TypeError())
+      t.replies.push(new LlmError('network'))
+      const action = { label: '試す', prompt: '時刻' }
+      await engine.runAction(action)
+      expect(lastStatus()?.text).toBe(STATUS_TEXT.llmError)
+      await engine.runAction(action)
+      expect(of('action').at(-1)?.cue.agent).toBe(true)
+      expect(lastStatus()?.text).not.toBe(STATUS_TEXT.llmError)
+    } else if (scenario === 'lookup') {
+      send.mockRejectedValueOnce(new TypeError())
+      t.replies.push(cueJson('named', '通常回答', '山田太郎'))
+      await utter('山田太郎さんは誰ですか？')
+      expect(send).toHaveBeenCalledOnce()
+      expect(candidates).not.toHaveBeenCalled()
+      expect(of('cue')[0]?.cue.label).toContain('ウェブ未確認')
+    } else if (recap) {
+      t.replies.push(cueJson('recap', '前の内容'))
+      await advance(10 * 60_000)
+      expect(send).not.toHaveBeenCalled()
+      expect(t.cue('cue')[0]?.call.user).toContain('NEW.')
+      expect(engine.snapshot().lastRecapAt).toBe(Date.now())
+    } else if (scenario === 'named') {
+      await utter('山田太郎さんは誰ですか？')
+      expect(of('cue')[0]?.cue.label).toContain('ウェブ未確認')
+      expect(of('cue')[0]?.cue.text).not.toContain('example.com')
+    } else if (scenario === 'emptyText' || scenario === 'emptyTrigger') {
+      t.replies.push(cueJson('named', '通常回答', '山田太郎'))
+      await utter('山田太郎さんは誰ですか？')
+      expect(send).toHaveBeenCalledOnce()
+      expect(t.calls).toHaveLength(1)
+      expect(of('cue')[0]?.cue.text).toContain('通常回答')
+    } else if (scenario === 'retry') {
+      send.mockRejectedValueOnce(new TypeError())
+      t.replies.push(new LlmError('network'))
+      await utter('何時ですか？')
+      expect(send).toHaveBeenCalledOnce()
+      expect(engine).toMatchObject({ questions: [] })
+    } else {
+      if (scenario === 'pause') send.mockImplementationOnce(async () => new Promise<Response>(() => {}))
+      else send.mockRejectedValueOnce(new TypeError())
+      const pending = deferred()
+      t.replies.push(pending.promise)
+      const action = engine.runAction({ label: '試す', prompt: '今の時刻' })
+      await settle()
+      const signal = scenario === 'pause' ? send.mock.calls[0]![1]!.signal! : t.calls[0]!.signal
+      engine.pause()
+      engine.resume()
+      pending.resolve('遅着')
+      expect(signal.aborted).toBe(true)
+      await action
+      expect(of('action').filter((e) => !e.cue.streaming)).toHaveLength(0)
     }
-  },
-)
+  } finally {
+    send.mockRestore()
+  }
+})

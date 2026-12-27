@@ -943,7 +943,9 @@ export class CueEngine {
       if (g !== this.gen || ac.signal.aborted) return restore()
       if (this.meetingValid && !this.meetingValid()) this.expireMeeting()
       if (ac.signal.aborted) return restore()
-      if (agent) {
+      // Recheck after booking. A fold may have removed speech while the reservation was pending.
+      const needsFold = reason.kind === 'recap' && (this.ctx.hadRecap ? this.ctx.sinceSummary : this.ctx.earlierSummary)
+      if (agent && !needsFold) {
         this.lastStartAt = this.now()
         const through = this.ctx.lastSeq
         if (reason.kind === 'recap') this.ctx.beginRecap(through)
@@ -994,7 +996,7 @@ export class CueEngine {
       if (g !== this.gen || ac.signal.aborted || epoch !== this.cueEpoch) return restore()
       const seq = this.seq
       const candidates =
-        !context.sessionContext && !excerpts && mode.namedLookup && types.includes('named') && !this.action
+        !agent && !context.sessionContext && !excerpts && mode.namedLookup && types.includes('named') && !this.action
           ? this.deps.web?.candidates(this.now())
           : undefined
       const guidance = guidanceBlock(this.deps.guidance?.())
@@ -1514,10 +1516,12 @@ export class CueEngine {
     let web: ReturnType<WebSpeech['snapshot']>
     let timedOut = false
     let preparing = true
+    let effective = ac.signal
     let deadline: unknown = null
     const cancel = () => ac.abort()
     try {
       const agent = kind === 'action' ? this.agentTask(mode, prompt, ac.signal) : undefined
+      effective = agent?.signal ?? ac.signal
       web = answer && !agent ? this.deps.web?.snapshot(this.now()) : undefined
       deadline = web
         ? this.timers.setTimeout(() => {
@@ -1557,6 +1561,8 @@ export class CueEngine {
               ...(result.code ? { code: result.code } : {}),
             }
             this.deps.emit({ type: 'action', cue: { ...base, ...payload, agent: true, streaming: false } })
+            this.failures = 0
+            this.unblock(use, rev)
             this.persist({
               at: this.now(),
               kind,
@@ -1627,7 +1633,7 @@ export class CueEngine {
         if (agent.sensitive(call.system, call.user)) throw new LlmError('invalid')
         this.deps.emit({ type: 'agentFallback' })
       }
-      const signal = agent?.signal ?? ac.signal
+      const signal = effective
       const stream = this.deps.transport.stream(call, signal, (t) => {
         if (!signal.aborted && g === this.gen && this.action === ac)
           this.deps.emit({
@@ -1650,7 +1656,7 @@ export class CueEngine {
     } catch (e) {
       if (g !== this.gen) return
       if (preparing) return failed('preparation')
-      const error = ac.signal.aborted ? new LlmError(timedOut ? 'timeout' : 'aborted') : e
+      const error = effective.aborted ? new LlmError(timedOut ? 'timeout' : 'aborted') : e
       failed(error instanceof LlmError ? error.reason : 'network')
       this.fail('action', use, error, rev)
     } finally {
