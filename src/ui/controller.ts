@@ -231,6 +231,13 @@ export interface AppController {
   setCueState(state: UiCueState): void
   runQuickAction(actionId: string): void
   makeDraft?: import('../followup').MakeDraft
+  liveAgent?: (
+    id: string,
+    settings: Settings,
+    parent: AbortSignal,
+    visible: () => boolean,
+    confirm: (text: string) => Promise<boolean>,
+  ) => Promise<{ message: string; reply?: string }>
   askLive?: import('../live-question').AskLive
   liveDraft?(regenerate?: boolean): Promise<void>
   editLiveDraft?(id: string, body: string): void

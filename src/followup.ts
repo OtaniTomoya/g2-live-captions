@@ -68,11 +68,11 @@ type LiveSource = {
   reserve: (signal: AbortSignal, receipt: Receipt) => Promise<LlmFailure | 'usage' | null>
 }
 
-export function recentSpeech(t: TranscriptStore, sessionId: string, resumedAfter = 0) {
+export function recentSpeech(t: TranscriptStore, sessionId: string, resumedAfter = 0, maxChars = 3000) {
   const rows: SegmentRow[] = []
   const after = Math.max(resumedAfter, t.gapList.at(-1)?.afterId ?? 0)
   let whole = 0
-  let remaining = 3000
+  let remaining = maxChars
   for (const row of t.all().slice().reverse()) {
     if (row.id <= after || row.text.length > remaining || rows.length >= 200) break
     remaining -= row.text.length

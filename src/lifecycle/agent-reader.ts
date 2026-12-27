@@ -9,7 +9,7 @@ import { fitLine, fits, lineWidth, pageMarker, unsafeTranscript, webAnswerText, 
 export const agentLink =
   /[a-z][\w+.-]*:\/\/|\b(?:https?|wss?|ftp|mailto|tel|sms|data|javascript|file|blob):|www\.|\b[\w-]+\.(?!js\b)[a-z]{2,}\b/i
 
-function printableAnswer(value: string, settings: Settings, label = false) {
+export function printableAnswer(value: string, settings: Settings, label = false) {
   const plain = label ? value : webAnswerText(value, [])
   // Bare hosts and filenames can look identical. Keep the surrounding outcome.
   const visible = withoutWebLinks(readerText(plain), [])
