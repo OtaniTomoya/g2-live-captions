@@ -248,7 +248,7 @@ export function AgentsPage() {
         </>
       ) : (
         <>
-          {rows.map((row) => (
+          {rows.map((row, index) => (
             <ion-list inset key={row.id}>
               <ion-item
                 button
@@ -269,7 +269,7 @@ export function AgentsPage() {
                 <ion-label class="ion-text-wrap">
                   {redact(row.label, settings)}
                   <p>
-                    {agentTypes[row.kind]}　
+                    接続 {index + 1}　{agentTypes[row.kind]}　
                     {agentBases(row.kind).includes(row.endpoint.baseUrl) ? row.endpoint.baseUrl : '利用できない接続先'}
                   </p>
                 </ion-label>

@@ -5897,6 +5897,9 @@ describe('idle tools', () => {
       expect(main(a)).toContain('● 質問（文字）')
       a.fb.gesture(prev)
       await advance(100)
+      expect(main(a)).toContain('● ターミナル')
+      a.fb.gesture(prev)
+      await advance(100)
       expect(main(a)).toContain('● 発表（台本）')
       await advance(30100)
       expect(main(a)).toBe('')
@@ -5947,6 +5950,214 @@ describe('idle tools', () => {
       return () => {
         clock.mockRestore()
       }
+    })
+    describe('§122 Terminal', () => {
+      const openTerminal = async (voice = true) => {
+        const id = crypto.randomUUID()
+        const base = configured()
+        const row = {
+          id,
+          kind: 'model' as const,
+          label: '個人用',
+          model: 'example',
+          endpoint: {
+            baseUrl: 'https://api.openai.com/v1',
+            keyOrigin: 'https://api.openai.com',
+            apiKey: 'synthetic-agent-key',
+          },
+        }
+        const a = setup({
+          settings: configured({
+            agents: [row],
+            defaultAgentId: id,
+            llmProviders: [],
+            sttProviders: voice ? base.sttProviders : [],
+            lensHintSeen: true,
+            hub: { ...base.hub, style: 'cards', tools: ['terminal'] },
+          }),
+        })
+        await advance(900)
+        a.fb.gesture(tap)
+        await advance(900)
+        expect(main(a)).toContain('接続 1')
+        expect(main(a)).toContain('個人用')
+        expect(a.fb.audio).toHaveLength(0)
+        return a
+      }
+      const dictate = async (text: string) => {
+        const a = await openTerminal()
+        a.fb.gesture(tap)
+        await advance(900)
+        a.fb.audioFrame()
+        a.stt().final(text, 'self')
+        a.fb.gesture(tap)
+        await advance(120)
+        return a
+      }
+      it('reviews and sends typed text without opening the mic', async () => {
+        const send = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error())
+        try {
+          const a = await openTerminal(false)
+          const key = async (event: OsEventTypeList) => {
+            a.fb.gesture(event)
+            await advance(1100)
+          }
+          const choose = async () => {
+            a.fb.gesture(OsEventTypeList.LONG_PRESS_EVENT)
+            await advance(490)
+            a.fb.gesture(OsEventTypeList.LONG_PRESS_RELEASE_EVENT)
+            a.fb.gesture(OsEventTypeList.LONG_PRESS_RELEASE_EVENT)
+            await advance(1100)
+          }
+
+          await key(next)
+          await key(prev)
+          await choose()
+          await choose()
+          await key(tap)
+          expect(main(a)).toContain('指示\na')
+          expect(send).not.toHaveBeenCalled()
+          await key(tap)
+          expect(send).toHaveBeenCalledOnce()
+          expect(JSON.parse(String(send.mock.calls[0]![1]?.body)).messages).toEqual([{ role: 'user', content: 'a' }])
+          expect(a.fb.audio).toHaveLength(0)
+        } finally {
+          send.mockRestore()
+        }
+      })
+      it.each(['https://example.invalid', 'synthetic-agent-key', '「A  B」を検索', '前\n\n後', '前\n 後'])(
+        'rejects unsafe speech %s',
+        async (text) => {
+          const a = await dictate(text)
+          await advance(1000)
+          expect(main(a)).not.toContain(text)
+          expect(main(a)).not.toContain('接続 1')
+        },
+      )
+      it('requires every page and discards the previous draft on redo', async () => {
+        const send = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error())
+        try {
+          const a = await dictate('あ'.repeat(230) + '終わり')
+          await advance(1000)
+          expect(main(a)).not.toContain('終わり')
+          a.fb.gesture(tap)
+          a.fb.gesture(tap)
+          await advance(1000)
+          expect(main(a)).toContain('終わり')
+          a.fb.gesture(prev)
+          await advance(1000)
+          expect(main(a)).toContain('マイク')
+          expect(send).not.toHaveBeenCalled()
+        } finally {
+          send.mockRestore()
+        }
+      })
+      it('streams plain replies and aborts the request on close', async () => {
+        const stream = new TransformStream<Uint8Array, Uint8Array>()
+        const writer = stream.writable.getWriter()
+        const send = vi
+          .spyOn(globalThis, 'fetch')
+          .mockResolvedValue(new Response(stream.readable, { headers: { 'Content-Type': 'text/event-stream' } }))
+        try {
+          const a = await dictate('短い指示')
+          await advance(1000)
+          a.fb.gesture(tap)
+          await advance(1000)
+          expect(send).toHaveBeenCalledOnce()
+          const signal = send.mock.calls[0]![1]?.signal
+          expect(signal?.aborted).toBe(false)
+          await writer.write(
+            new TextEncoder().encode(
+              'data: ' +
+                JSON.stringify({ choices: [{ index: 0, delta: { content: '一部 https://example.invalid/a 受信' } }] }) +
+                '\n\n',
+            ),
+          )
+          await advance(1000)
+          expect(main(a)).toContain('一部')
+          expect(main(a)).not.toContain('example')
+          a.fb.gesture(back)
+          await advance(1000)
+          expect(signal?.aborted).toBe(true)
+          expect(main(a)).not.toContain('一部')
+        } finally {
+          send.mockRestore()
+          void writer.close().catch(() => {})
+        }
+      })
+      it('blocks missing targets before opening the mic', async () => {
+        const a = make({ tools: ['terminal'] })
+        await advance(900)
+        a.fb.gesture(tap)
+        await advance(900)
+        expect(main(a)).toContain('既定')
+        expect(a.fb.audio).toHaveLength(0)
+      })
+      it('can type without STT, ordinary AI or audio', async () => {
+        const a = await openTerminal(false)
+        a.fb.gesture(next)
+        await advance(900)
+        expect(main(a)).toContain('A-I')
+        expect(a.fb.audio).toHaveLength(0)
+        expect(a.stts).toHaveLength(0)
+      })
+      it('dispatches only once after delivery, never as help or memory', async () => {
+        const send = vi.spyOn(globalThis, 'fetch').mockImplementation(
+          async () =>
+            new Response(
+              'data: ' +
+                JSON.stringify({
+                  choices: [
+                    {
+                      index: 0,
+                      delta: { content: '処理失敗。詳細は example.com を参照。保存先は report.txt です。' },
+                      finish_reason: 'stop',
+                    },
+                  ],
+                }) +
+                '\n\ndata: [DONE]\n\n',
+              { headers: { 'Content-Type': 'text/event-stream' } },
+            ),
+        )
+        try {
+          const text = '使い方 字幕の幅'
+          const a = await dictate(text)
+          expect(main(a)).toContain(text)
+          expect(lastAudio(a)?.open).toBe(false)
+          a.fb.gesture(tap)
+          await advance(900)
+          a.fb.gesture(next)
+          expect(send).not.toHaveBeenCalled()
+          a.fb.gesture(tap)
+          a.fb.gesture(tap)
+          await advance(1500)
+          expect(send).toHaveBeenCalledOnce()
+          expect(JSON.parse(String(send.mock.calls[0]![1]?.body)).messages).toEqual([{ role: 'user', content: text }])
+          expect(main(a)).toContain('処理失敗')
+          expect(main(a)).toContain('保存先は')
+          expect(main(a)).not.toContain('example.com')
+          expect(a.transport.calls).toHaveLength(0)
+          expect(await done(a.db.notes.count())).toBe(0)
+        } finally {
+          send.mockRestore()
+        }
+      })
+      it.each(['timeout', 'settings', 'close'])('discards a reviewed command on %s', async (cause) => {
+        const send = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error())
+        try {
+          const a = await dictate('短い指示')
+          expect(main(a)).toContain('短い指示')
+          if (cause === 'settings') a.setSettings({ ...a.settings(), defaultAgentId: null })
+          if (cause === 'close') a.fb.gesture(back)
+          await advance(cause === 'timeout' ? 61000 : 1000)
+          expect(main(a)).not.toContain('短い指示')
+          a.fb.gesture(tap)
+          await advance(1000)
+          expect(send).not.toHaveBeenCalled()
+        } finally {
+          send.mockRestore()
+        }
+      })
     })
     const ask = async (text = '明日は何曜日ですか？') => {
       const a = make({ tools: ['ask'] })
