@@ -154,7 +154,9 @@ function rejectsEffort(e: unknown): boolean {
 }
 
 /** Origins whose chat API wants `max_completion_tokens` (rejects `max_tokens` on reasoning models). */
-const MAX_COMPLETION_TOKENS_ORIGINS: ReadonlySet<string> = new Set(['https://api.openai.com'])
+export function chatTokenLimit(origin: string, limit: number) {
+  return origin === 'https://api.openai.com' ? { max_completion_tokens: limit } : { max_tokens: limit }
+}
 
 /** Rejects as soon as `signal` aborts, even if `p` never settles (stalled body/stream). */
 export function abortable<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -368,7 +370,7 @@ function unfinishedOutput(item: OpenAI.Responses.ResponseOutputItem, final: bool
   return final ? unfinished(item.status) : item.status != null && INTERRUPTED_STATUSES.has(item.status)
 }
 
-async function consume<T>(
+export async function consume<T>(
   stream: AsyncIterable<T> & { controller: AbortController },
   signal: AbortSignal,
   delta: (ev: T) => string,
@@ -590,9 +592,7 @@ export function createLlmTransport(getSettings: () => Settings, opts: TransportO
                   ],
           },
         ],
-        ...(MAX_COMPLETION_TOKENS_ORIGINS.has(origin)
-          ? { max_completion_tokens: call.maxTokens }
-          : { max_tokens: call.maxTokens }),
+        ...chatTokenLimit(origin, call.maxTokens),
         ...(response_format ? { response_format } : {}),
       }
       if (onText === null) {

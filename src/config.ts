@@ -365,6 +365,7 @@ export const agentRecord = z.strictObject({
 })
 export type AgentRecord = z.infer<typeof agentRecord>
 export const DEFAULT_SETTINGS = {
+  commands: [] as string[],
   agents: [] as AgentRecord[],
   defaultAgentId: null as string | null,
   audience: null,
@@ -419,6 +420,7 @@ const D = DEFAULT_SETTINGS
  * Each field falls back independently. Storage and document errors are handled by loadSettings.
  */
 export const SettingsSchema = z.object({
+  commands: z.array(z.string().min(1).max(2000)).max(20).catch([]),
   agents: recordList(agentRecord)
     .refine((rows) => rows.length <= MAX_RECORDS && new Set(rows.map((row) => row.id)).size === rows.length)
     .catch([]),
@@ -781,6 +783,7 @@ export async function saveSettings(store: KeyValueStore, s: Settings): Promise<v
   const same = <X>(a: readonly X[], b: readonly X[]) => JSON.stringify(a) === JSON.stringify(b)
   const norm = (xs: readonly { id: string }[], schema: z.ZodType) => xs.map((x) => schema.parse(x))
   if (
+    !same(parsed.commands, s.commands) ||
     s.agents.length > MAX_RECORDS ||
     !same(parsed.agents, norm(s.agents, agentRecord)) ||
     new Set(s.agents.map((a) => a.id)).size !== s.agents.length ||
@@ -805,6 +808,7 @@ export function withoutKeys(s: Settings): Settings {
   })
   return {
     ...s,
+    commands: [],
     agents: [],
     defaultAgentId: null,
     audience: null,

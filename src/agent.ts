@@ -52,7 +52,7 @@ const models = z.object({
     z.array(z.object({ id: z.string().trim().min(1) })).min(1),
   ),
 })
-const messages = {
+export const agentMessages = {
   ok: 'モデル一覧を取得できました。質問やコマンドは送っていません。',
   auth: 'キーが拒否されました。入力内容と権限を確認してください。',
   missing: 'モデル一覧が見つかりません（404）。接続先を確認してください。',
@@ -65,11 +65,11 @@ const messages = {
 }
 export async function testAgent(settings: Settings, id: string, parent: AbortSignal, send: typeof fetch = fetch) {
   const record = settings.agents.find((a) => a.id === id)
-  if (!record) return messages.cancelled
+  if (!record) return agentMessages.cancelled
   const issue = agentIssue(record, settings)
   if (issue) return issue
   const key = credentialFor(record.endpoint)
-  if (!key || parent.aborted) return messages.cancelled
+  if (!key || parent.aborted) return agentMessages.cancelled
   const signal = AbortSignal.any([parent, AbortSignal.timeout(10000)])
   let received = false
   try {
@@ -95,22 +95,22 @@ export async function testAgent(settings: Settings, id: string, parent: AbortSig
     signal.throwIfAborted()
     if (!res.ok) {
       void res.body?.cancel().catch(() => {})
-      if (res.status === 401 || res.status === 403) return messages.auth
-      if (res.status === 404) return messages.missing
-      if (res.status === 429) return messages.busy
-      return messages.network
+      if (res.status === 401 || res.status === 403) return agentMessages.auth
+      if (res.status === 404) return agentMessages.missing
+      if (res.status === 429) return agentMessages.busy
+      return agentMessages.network
     }
     received = true
     const data = await abortable(limitedBody(res, signal, 2 * 1024 * 1024).json(), signal)
     signal.throwIfAborted()
-    return models.safeParse(data).success ? messages.ok : messages.incompatible
+    return models.safeParse(data).success ? agentMessages.ok : agentMessages.incompatible
   } catch {
     return parent.aborted
-      ? messages.cancelled
+      ? agentMessages.cancelled
       : signal.aborted
-        ? messages.timeout
+        ? agentMessages.timeout
         : received
-          ? messages.invalid
-          : messages.network
+          ? agentMessages.invalid
+          : agentMessages.network
   }
 }

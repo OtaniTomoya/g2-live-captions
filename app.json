@@ -20,7 +20,7 @@
     },
     {
       "name": "network",
-      "desc": "Audio goes to configured STT, text to configured AI. Optional services include agent model list checks, web search, Wikimedia portraits by title, Open-Meteo by place name and city coordinates, Google Calendar (main calendar only) and Hugging Face model downloads.",
+      "desc": "Audio goes to configured STT, text to configured AI. Optional services include agent model list checks and approved instructions, web search, Wikimedia portraits by title, Open-Meteo by place name and city coordinates, Google Calendar (main calendar only) and Hugging Face model downloads.",
       "whitelist": [
         "https://api.anthropic.com",
         "https://api.deepgram.com",

@@ -47,6 +47,7 @@ agents.
 - When a chunk is done (a usable build), open `dev` → `main`, get it reviewed the same way, merge.
 
 ## Repo map
+- §121 src/terminal.ts and src/ui/terminal.tsx share agent checks and stream consumption. Tests in terminal and ui-terminal.
 - §120 src/agent.ts and src/ui/agents.tsx use providers and config. Tests in agent and ui-settings.
 - §119 src/lifecycle/session-ring.ts handles live text entry with controller, lens, db, live and sessions. Tests in lifecycle-controller, ui-session and db.
 - §118 src/glasses/ring-input.ts and ring-english.txt (docs/licenses/ring-english.md), src/lifecycle/ask-tile.ts. Tests in ring-input, input, lifecycle-controller and ui-settings.

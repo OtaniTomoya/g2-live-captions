@@ -1,0 +1,157 @@
+// @vitest-environment happy-dom
+import 'fake-indexeddb/auto'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { agentEdit } from '../src/agent'
+import { $, byText, click, configured, harness, input, ion, settle, top } from './helpers/ui'
+
+const id = crypto.randomUUID()
+const row = {
+  id,
+  kind: 'model' as const,
+  label: '試験',
+  model: 'example',
+  endpoint: agentEdit(undefined, 'model', 'https://api.openai.com', 'synthetic-first'),
+}
+async function open(privateMode = false) {
+  const h = await harness({ ...configured(), agents: [row], defaultAgentId: id, privateMode, commands: [] })
+  h.env.nav.selectTab('home')
+  await settle()
+  await click($('[data-testid=terminal]'))
+  return h
+}
+const press = (name: string) => click(byText(name, 'ion-button'))
+afterEach(() => vi.restoreAllMocks())
+describe('§121 Terminal', () => {
+  it('requires separate consent even for saved commands, then renders only plain text', async () => {
+    const h = await open()
+    const send = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(
+        async () =>
+          new Response(
+            'data: ' +
+              JSON.stringify({ choices: [{ index: 0, delta: { content: '<b>回答</b>' }, finish_reason: 'stop' }] }) +
+              '\n\ndata: [DONE]\n\n',
+            { headers: { 'Content-Type': 'text/event-stream' } },
+          ),
+      )
+    await input($('ion-textarea'), '前半\n後半')
+    await press('指示を登録（0/20）')
+    expect(h.store.get().settings.commands).toEqual(['前半\n後半'])
+    await press('確認')
+    expect(top().textContent).toContain('前半\n後半')
+    expect(top().textContent).toContain(row.endpoint.baseUrl)
+    await press('中止')
+    expect(send).not.toHaveBeenCalled()
+    await press('送信内容を確認')
+    await press('この内容で送信')
+    await vi.waitFor(() => expect(top().textContent).toContain('<b>回答</b>'))
+    expect(top().querySelector('b')).toBeNull()
+    expect(send).toHaveBeenCalledOnce()
+    await press('削除')
+    expect(h.store.get().settings.commands).toEqual([])
+  })
+  it.each(['settings', 'leave', 'timeout'])('refuses a stale approval on %s', async (cause) => {
+    const h = await open(true)
+    const send = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response())
+    expect(top().textContent).toContain('登録できません')
+    await input($('ion-textarea'), '質問')
+    const timeout = new AbortController()
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(timeout.signal)
+    await press('送信内容を確認')
+    const approve = byText('この内容で送信', 'ion-button')
+    if (cause === 'settings') await h.store.update((s) => ({ ...s, agents: [] }))
+    if (cause === 'leave') h.env.nav.selectTab('settings')
+    if (cause === 'timeout') timeout.abort()
+    await click(approve)
+    expect(send).not.toHaveBeenCalled()
+    expect(await h.db.usage.count()).toBe(0)
+  })
+})
+
+it('§121 clears reachability when switching destination and uses only the new credential', async () => {
+  const h = await open()
+  const other = {
+    ...row,
+    id: crypto.randomUUID(),
+    label: '別の接続',
+    endpoint: agentEdit(undefined, 'model', 'https://api.groq.com/openai/v1', 'synthetic-second'),
+  }
+  await h.store.update((s) => ({ ...s, agents: [row, other] }))
+  await settle()
+  const send = vi
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(Response.json({ data: [{ id: 'example' }] }))
+    .mockResolvedValueOnce(new Response(null, { status: 401 }))
+  await press('接続を確認')
+  expect(top().textContent).toContain('一覧取得済み')
+  await ion($('ion-select[label="接続先"]'), 'ionChange', { value: other.id })
+  expect(top().textContent).toContain('未確認')
+  expect(send).toHaveBeenCalledOnce()
+  await input($('ion-textarea'), '質問')
+  await press('送信内容を確認')
+  expect(top().textContent).toContain(other.endpoint.baseUrl)
+  await press('この内容で送信')
+  await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2))
+  const [url, init] = send.mock.calls[1]!
+  expect(url).toBe(other.endpoint.baseUrl + '/chat/completions')
+  expect(new Headers(init?.headers).get('authorization')).toBe('Bearer synthetic-second')
+  expect(top().textContent).not.toContain('synthetic-')
+})
+
+it('§121 double approval dispatches once and failure requires fresh confirmation', async () => {
+  const h = await open()
+  const send = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('synthetic-first'))
+  await input($('ion-textarea'), '質問')
+  await press('送信内容を確認')
+  const approve = byText('この内容で送信', 'ion-button')
+  await Promise.all([click(approve), click(approve)])
+  await vi.waitFor(() => expect(top().textContent).toContain('実行結果は不明'))
+  expect(top().textContent).not.toContain('synthetic-first')
+  await press('送信内容を確認')
+  await click(approve)
+  expect(top().textContent).toContain('この内容で送信')
+  await press('中止')
+  expect(send).toHaveBeenCalledOnce()
+  expect((await h.db.usage.toArray())[0]?.llmCalls).toBe(1)
+})
+it('§121 never shows completion for an interrupted response and leaves the page usable', async () => {
+  await open()
+  const send = vi.spyOn(globalThis, 'fetch').mockImplementation(
+    async () =>
+      new Response(
+        new ReadableStream({
+          start(c) {
+            const frame = { choices: [{ index: 0, delta: { content: '途中の回答' }, finish_reason: null }] }
+            c.enqueue(new TextEncoder().encode('data: ' + JSON.stringify(frame) + '\n\n'))
+          },
+        }),
+        { headers: { 'Content-Type': 'text/event-stream' } },
+      ),
+  )
+  await input($('ion-textarea'), '質問')
+  await press('送信内容を確認')
+  await press('この内容で送信')
+  await vi.waitFor(() => expect(top().textContent).toContain('途中の回答'))
+  await press('中止')
+  expect(top().textContent).toContain('受信を停止')
+  expect(top().textContent).not.toContain('回答を受信しました')
+  expect(send.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
+  await press('送信内容を確認')
+  await press('中止')
+  expect(send).toHaveBeenCalledOnce()
+})
+
+it('clears the previous probe notice when sending a command with uncertain outcome', async () => {
+  await open()
+  vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(Response.json({ data: [{ id: 'example' }] }))
+    .mockRejectedValueOnce(new Error())
+  await press('接続を確認')
+  expect(top().textContent).toContain('送っていません')
+  await input($('ion-textarea'), '質問')
+  await press('送信内容を確認')
+  await press('この内容で送信')
+  await vi.waitFor(() => expect(top().textContent).toContain('実行結果は不明'))
+  expect(top().textContent).not.toContain('送っていません')
+})
