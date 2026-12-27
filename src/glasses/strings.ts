@@ -63,6 +63,7 @@ export const LENS_TEXT = {
   lensCueOn: 'キューを再開する',
   hideTranslation: '翻訳を隠す',
   showTranslation: '翻訳を表示',
+  lensType: '文字入力',
   lensSttRetry: '音声認識に再接続',
   categorySeparator: '／',
   namedSearch: '名前を自動検索',

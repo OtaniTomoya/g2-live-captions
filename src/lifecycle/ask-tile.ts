@@ -31,6 +31,14 @@ interface Options {
 const link =
   /[a-z][\w+.-]*:\/\/|\b(?:https?|wss?|ftp|mailto|tel|sms|data|javascript|file|blob):|www\.|\b[\w-]+\.(?!js\b)[a-z]{2,}\b/i
 
+export function safeRingText(s: string, settings: Settings) {
+  return (
+    !containsCredential(s, settings) &&
+    !containsCredential(s.replace(/\s/g, ''), settings) &&
+    !link.test(s) &&
+    readerText(s) === s
+  )
+}
 const hints = {
   working: '処理中',
   confirm: 'タップ 保存　上 取消',
@@ -79,11 +87,7 @@ export class AskTile {
         ready: this.d.ready,
         show: this.d.show,
         close: () => this.close(),
-        safe: (s) =>
-          !containsCredential(s, this.d.settings) &&
-          !containsCredential(s.replace(/\s/g, ''), this.d.settings) &&
-          !link.test(s) &&
-          readerText(s) === s,
+        safe: (s) => safeRingText(s, this.d.settings),
         review: (text) => {
           if (
             !text ||

@@ -42,6 +42,7 @@ import {
   appendMinutes,
   appendMinutesIfSaved,
   appendSegments,
+  appendSessionNote,
   type CueRow,
   type CueState,
   checkpoint,
@@ -130,7 +131,7 @@ import type {
   TestResult,
   UiCueState,
 } from '../ui/controller'
-import { AskTile } from './ask-tile'
+import { AskTile, safeRingText } from './ask-tile'
 import { type AudienceAction, AudienceReader, type AudienceView, type AudienceViewer } from './audience-reader'
 import { IdleHub } from './hub'
 import { LensDriver, type LensSession } from './lens'
@@ -138,6 +139,7 @@ import { Presentation, unavailable } from './presentation'
 import { PresentationPreview } from './presentation-preview'
 import { LensReader } from './reader'
 import { ScriptReader } from './script-reader'
+import { SessionRing } from './session-ring'
 
 /**
  * Real AppController (SPEC §4, §10, §11): wires mic → STT → TranscriptStore → cue engine → lens
@@ -268,6 +270,7 @@ function startUse(mode: Mode, ai: ConversationAI) {
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
 interface Run {
+  ringNotes: readonly string[]
   presentation?: Presentation
   followEpoch?: boolean
   readonly speakers: LiveSpeakers
@@ -437,6 +440,7 @@ export class LifecycleController implements AppController {
       if (this.away) {
         this.leaveVoice()
         this.closeAsk()
+        this.closeSessionRing()
         this.hub.leave()
       } else if (this.d.getSettings().hub.style !== 'modes') this.lens.render()
     })
@@ -448,7 +452,7 @@ export class LifecycleController implements AppController {
       onPortraitFailure: (bitmap) => this.lens.photoWriteFailed(bitmap),
       onError: (target) => {
         this.setStatus('display', { severity: 'warn', text: STATUS_TEXT.lensWriteFailed })
-        if ((this.reader || this.askTile) && target !== 'page') this.renderer.invalidate()
+        if ((this.reader || this.askTile || this.sessionRing) && target !== 'page') this.renderer.invalidate()
       },
       onRecover: () => {
         if (!this.renderer.hasFailedWrites) this.setStatus('display', null)
@@ -479,6 +483,7 @@ export class LifecycleController implements AppController {
         // End detaches the run before engine and audio callbacks finish.
         if (
           this.disposed ||
+          this.sessionRing ||
           this.askTile ||
           this.reader ||
           (this.finalizing && !this.run && f.layout.screen !== 'start')
@@ -582,6 +587,7 @@ export class LifecycleController implements AppController {
     })
     this.unsubs.push(
       d.bridge.onEvenHubEvent((e) => {
+        if (this.sessionRing && ringRelease(e)) return this.sessionRing.release()
         if (this.askTile?.editing && ringRelease(e)) return this.askTile.release()
         const input = toLensInput(e)
         if (input) void this.onLensInput(input, e.listEvent)
@@ -874,6 +880,7 @@ export class LifecycleController implements AppController {
     })
     run.meetingCheckedAt = Math.max(row.startedAt, lastAlive(row))
     run.rowCreated = true
+    run.ringNotes = row.ringNotes ?? []
     run.restored = !run.lensOff
     run.saveIncomplete = row.saveIncomplete === true
     run.recordingDesired = st.recordingDesired
@@ -1167,6 +1174,7 @@ export class LifecycleController implements AppController {
       llmCalls: run.llmCalls,
       costUsd: run.costUsd,
       persisted: run.persisted,
+      ringNotes: run.ringNotes,
     }
   }
 
@@ -1255,6 +1263,7 @@ export class LifecycleController implements AppController {
     this.transcriptCache = { lastId: -1, lines: [] }
     const run: Run = {
       speakers: new LiveSpeakers(),
+      ringNotes: [],
       ...o,
       meetingCheckedAt: o.startedAt,
       rowCreated: false,
@@ -1335,6 +1344,7 @@ export class LifecycleController implements AppController {
     this.leaveVoice()
     this.closeAsk()
     this.dictation?.cancel()
+    this.closeSessionRing()
     this.questionJob?.abort()
     if (reason !== 'page') {
       this.suspension++
@@ -1784,6 +1794,7 @@ export class LifecycleController implements AppController {
     ++this.runGen
     this.awaitingPage = false
     run.recordingDesired = false
+    this.closeSessionRing()
     this.questionJob?.abort()
     this.cancelLiveDraft()
     run.presentation?.interrupt()
@@ -1918,6 +1929,7 @@ export class LifecycleController implements AppController {
   private async finalizeRun(run: Run, reason: string): Promise<EndResult> {
     run.presentation?.stop()
     this.dictation?.cancel()
+    this.closeSessionRing()
     this.questionJob?.abort()
     this.cancelLiveDraft()
     this.saveStableSpeech(run)
@@ -2044,6 +2056,7 @@ export class LifecycleController implements AppController {
     this.locationRequest?.abort()
     ++this.runGen
     this.awaitingPage = false
+    this.closeSessionRing()
     this.questionJob?.abort()
     this.cancelLiveDraft()
     run.presentation?.interrupt()
@@ -2263,6 +2276,7 @@ export class LifecycleController implements AppController {
       this.lens.withdrawPhotos()
     }
     run.lensOff = off
+    if (off) this.closeSessionRing()
     this.changed()
     await this.flush(run, true)
   }
@@ -2339,7 +2353,7 @@ export class LifecycleController implements AppController {
    * reads `on` without a frame within RESUME_CHECK_MS, and mark the silence as a recording gap.
    */
   recover(): Promise<void> {
-    if (this.reader || this.askTile) this.renderer.invalidate()
+    if (this.reader || this.askTile || this.sessionRing) this.renderer.invalidate()
     else if (this.renderer.hasFailedWrites) this.lens.render()
     this.recovering ??= this.recoverNow().finally(() => {
       this.recovering = null
@@ -2415,6 +2429,7 @@ export class LifecycleController implements AppController {
       attached()
     if (!active() || edit.revision !== run.speakers.revision) return false
     run.speakers.busy = true
+    this.closeSessionRing()
     this.questionJob?.abort()
     this.web.resetNames(this.now())
     try {
@@ -2966,6 +2981,7 @@ export class LifecycleController implements AppController {
     this.hub.weather.configure(s.privateMode ? null : s.weather)
     const modes = this.d.getModes()
     if (modes !== this.lastModes || s.activeModeId !== this.lastActiveModeId) {
+      this.closeSessionRing()
       const followActive = s.activeModeId !== this.lastActiveModeId
       this.lastModes = modes
       if (this.run) this.syncTranslation(this.run)
@@ -2977,6 +2993,7 @@ export class LifecycleController implements AppController {
     this.closeAsk()
     this.dictation?.cancel()
     this.modeGeneration?.abort()
+    this.closeSessionRing()
     this.questionJob?.abort()
     const clearGuidance =
       this.run?.guidance &&
@@ -3081,6 +3098,7 @@ export class LifecycleController implements AppController {
       } else if (input.event === 'foregroundExit') {
         this.leaveVoice()
         this.closeAsk()
+        this.closeSessionRing()
         this.hubBackground = true
         if (this.reader instanceof AudienceReader) this.closeReader()
         this.reminder('', '')
@@ -3131,6 +3149,11 @@ export class LifecycleController implements AppController {
         return
     }
     const screen = this.lens.screen
+    if (this.sessionRing) {
+      if (this.renderer.hasFailedWrites && input.gesture.kind !== 'doubleClick') this.sessionRing.draw()
+      else if (!list) this.sessionRing.input(input.gesture)
+      return
+    }
     if (this.askTile) {
       if (
         !list &&
@@ -3342,6 +3365,8 @@ export class LifecycleController implements AppController {
             this.changed()
           }
           return
+        case 'typeSession':
+          return this.openSessionRing()
         case 'retryStt':
           await this.retryStt()
           return
@@ -3378,6 +3403,53 @@ export class LifecycleController implements AppController {
     this.draftNotice = null
   }
   private drafting: AbortController | null = null
+  private sessionRing: SessionRing | undefined
+  private closeSessionRing() {
+    if (!this.sessionRing) return
+    this.sessionRing.dispose()
+    this.sessionRing = undefined
+    if (!this.disposed) this.lens.render()
+  }
+  private openSessionRing() {
+    const run = this.run
+    if (!run || this.sessionRing || run.phase !== 'live' || run.presentation || run.lensOff) return
+    const settings = this.d.getSettings()
+    const valid = () =>
+      this.run === run &&
+      run.phase === 'live' &&
+      !this.disposed &&
+      !this.finalizing &&
+      !this.away &&
+      !this.hubBackground &&
+      !this.hubSuspended &&
+      !this.processingLifetime.signal.aborted &&
+      !globalThis.document?.hidden &&
+      this.d.getSettings() === settings
+    if (!valid()) return
+    const support = run.ai.showSupport && settings.display.showSupport && !isCaptionsOnly(run.mode)
+    const ring = new SessionRing({
+      valid,
+      show: (f) => this.renderer.show(f),
+      ready: (ms) => this.renderer.promptReady('start', ms),
+      close: () => this.closeSessionRing(),
+      safe: (s) => safeRingText(s, settings),
+      persisted: run.persisted,
+      ...(support ? { ask: (text: string, signal: AbortSignal) => this.askLive(run.id, text, signal, () => {}) } : {}),
+      save: async (text, signal) => {
+        signal.throwIfAborted()
+        if (!valid() || !safeRingText(text, settings) || run.ringNotes.length >= 50) throw new Error('Note unavailable')
+        if (run.persisted) {
+          const notes = await this.write(() => appendSessionNote(this.d.db, run.id, text))
+          if (!notes) throw new Error('Note failed')
+          run.ringNotes = notes
+        } else run.ringNotes = [...run.ringNotes, text]
+        if (this.run === run) this.changed()
+      },
+    })
+    this.sessionRing = ring
+    ring.draw()
+  }
+
   private questionJob: AbortController | null = null
   askLive: AskLive = async (id, question, parent, progress) => {
     const run = this.run
@@ -4187,6 +4259,7 @@ export class LifecycleController implements AppController {
   /** Closes everything (tests, page unload); does not finalize (same as process loss). */
   async dispose(): Promise<void> {
     this.disposed = true
+    this.closeSessionRing()
     this.run?.presentation?.stop()
     this.pageLifetime.abort()
     this.clearDraftNotice()

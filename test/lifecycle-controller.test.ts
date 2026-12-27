@@ -332,18 +332,7 @@ describe('native menus (SPEC §5.1)', () => {
     env.fb.gesture(open)
     await settle()
     const pages = env.fb.pages.length
-    for (const index of [
-      -1,
-      -0.5,
-      0.5,
-      open === OsEventTypeList.SCROLL_TOP_EVENT ? 6 : 5,
-      999,
-      false,
-      null,
-      '',
-      'abc',
-      [0],
-    ]) {
+    for (const index of [-1, -0.5, 0.5, 6, 999, false, null, '', 'abc', [0]]) {
       env.fb.list({ currentSelectItemIndex: index })
       env.fb.list({ Event_Type: 0, CurrentSelect_ItemIndex: index, CurrentSelect_ItemName: name })
     }
@@ -12330,4 +12319,124 @@ it('checkpoints missing speech before replacing the recognition engine (§117)',
   await advance(3000)
   expect(e.live()?.saveIncomplete).toBe(true)
   expect((await done(e.db.sessions.toArray()))[0]?.saveIncomplete).toBe(true)
+})
+
+describe('§119 ring in a live session', () => {
+  beforeEach(() => {
+    vi.spyOn(performance, 'now').mockImplementation(() => Date.now() - T0)
+  })
+  const tap = OsEventTypeList.CLICK_EVENT
+  const down = OsEventTypeList.SCROLL_BOTTOM_EVENT
+  const hold = OsEventTypeList.LONG_PRESS_EVENT
+  const release = OsEventTypeList.LONG_PRESS_RELEASE_EVENT
+  const main = (e: Env) => e.fb.texts.filter((t) => t.id === CONTAINER_ID.main).at(-1)?.content
+  async function review(e: Env) {
+    const key = async (k: OsEventTypeList) => {
+      e.fb.gesture(k)
+      await advance(1100)
+    }
+    await key(hold)
+    e.fb.list({ currentSelectItemName: '文字入力' })
+    await advance(1100)
+    expect(main(e)).toContain('A-I')
+    await key(OsEventTypeList.SCROLL_TOP_EVENT)
+    for (let i = 0; i < 2; i++) {
+      e.fb.gesture(hold)
+      await advance(490)
+      await key(release)
+    }
+    await key(tap)
+    expect(main(e)).toBe('a')
+    return key
+  }
+  it.each(['conversation', 'nosave', 'private'])('keeps %s notes separate from speech and AI', async (mode) => {
+    const e = setup({ settings: configured({ mic: 'phone', lensHintSeen: true, privateMode: mode === 'private' }) })
+    await startPhone(e, mode === 'private' ? 'conversation' : mode)
+    e.c.setCueState('off')
+    const id = e.live()!.id
+    const key = await review(e)
+    await say(e, '別の発言')
+    expect(main(e)).toBe('a')
+    await key(tap)
+    expect(main(e)).toContain(mode === 'conversation' ? '保存' : '消えます')
+    expect(e.live()?.ringNotes).toEqual([])
+    e.fb.gesture(tap)
+    await key(tap)
+    expect(main(e)).toContain('追加しました')
+    expect(e.live()?.ringNotes).toEqual(['a'])
+    expect(e.live()?.transcript.map((s) => s.text)).toEqual(['別の発言'])
+    await done(e.c.end())
+    expect(e.transport.calls).toHaveLength(0)
+    const saved = await e.db.sessions.get(id)
+    if (mode === 'conversation') expect(saved?.ringNotes).toEqual(['a'])
+    else expect(saved).toBeUndefined()
+  })
+  it('requires a separate confirmation, routes exactly one question and displays its answer', async () => {
+    const e = setup()
+    await startPhone(e)
+    e.c.setCueState('off')
+    await say(e, '木曜です。')
+    const key = await review(e)
+    await key(down)
+    expect(main(e)).toContain('AI')
+    expect(e.transport.calls).toHaveLength(0)
+    e.transport.replies.push(
+      JSON.stringify({ points: [{ kind: 'decision', text: '木曜です。', sources: [{ turn: 1, quote: '木曜' }] }] }),
+      JSON.stringify({ verdicts: [{ point: 1, result: 'supported' }] }),
+    )
+    const ask = vi.spyOn(e.c, 'askLive')
+    e.fb.gesture(tap)
+    await key(tap)
+    expect(ask).toHaveBeenCalledOnce()
+    expect(ask.mock.calls[0]?.[1]).toBe('a')
+    expect(main(e)).toContain('木曜')
+    expect(e.live()?.ringNotes).toEqual([])
+  })
+  it('drops a delayed answer on pause', async () => {
+    const e = setup()
+    await startPhone(e)
+    const key = await review(e)
+    await key(down)
+    let finish = () => {}
+    const ask = vi.spyOn(e.c, 'askLive').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ message: '遅い回答', spent: 0 })
+        }),
+    )
+    await key(tap)
+    await done(e.c.pause())
+    expect(ask.mock.calls[0]?.[2].aborted).toBe(true)
+    finish()
+    await advance(1000)
+    expect(main(e)).not.toContain('遅い回答')
+  })
+
+  it.each(['lens', 'settings', 'background'])('drops the reviewed note on %s', async (reason) => {
+    const e = setup({ settings: configured({ mic: 'glasses', lensHintSeen: true }) })
+    await startPhone(e)
+    const key = await review(e)
+    await key(tap)
+    if (reason === 'lens') {
+      await done(e.c.setLensOff(true))
+      await done(e.c.setLensOff(false))
+    } else if (reason === 'background') {
+      await key(OsEventTypeList.FOREGROUND_EXIT_EVENT)
+      await key(OsEventTypeList.FOREGROUND_ENTER_EVENT)
+    } else e.setSettings({ ...e.settings(), privateMode: true })
+    await key(tap)
+    expect(e.live()?.ringNotes).toEqual([])
+    expect(e.transport.calls).toHaveLength(0)
+  })
+  it('keeps a confirmed note if End immediately follows the tap', async () => {
+    const e = setup()
+    await startPhone(e)
+    const id = e.live()!.id
+    const key = await review(e)
+    await key(tap)
+    e.fb.gesture(tap)
+    await done(e.c.end())
+    expect((await e.db.sessions.get(id))?.ringNotes).toEqual(['a'])
+  })
+  afterEach(() => vi.restoreAllMocks())
 })

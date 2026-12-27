@@ -69,6 +69,7 @@ export type PresentationAction =
   | { question: string; ids: string[] }
   | { confirm: string }
 export interface LiveSession {
+  readonly ringNotes?: readonly string[]
   readonly presentation?:
     | {
         notice?: string | undefined

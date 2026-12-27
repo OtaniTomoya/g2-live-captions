@@ -59,6 +59,7 @@ export type ActionItem =
 export type LensMenuItem =
   | { readonly kind: 'toggleTranslation'; readonly hidden: boolean }
   | { readonly kind: 'cueState'; readonly state: CueState }
+  | { readonly kind: 'typeSession' }
   | { readonly kind: 'retryStt' }
 
 /** Actions menu (SPEC §5.4): quick actions, 準備メモ (only with a session context, §6.1), 議事録 (§18.5), 要約, 一時停止, セッション終了. */
@@ -110,6 +111,7 @@ export function actionItemText(item: ActionItem): string {
 
 export function lensMenuText(item: LensMenuItem): string {
   if (item.kind === 'toggleTranslation') return item.hidden ? LENS_TEXT.showTranslation : LENS_TEXT.hideTranslation
+  if (item.kind === 'typeSession') return LENS_TEXT.lensType
   if (item.kind === 'retryStt') return LENS_TEXT.lensSttRetry
   switch (item.state) {
     case 'paused':
@@ -152,6 +154,7 @@ export type Effect =
   | { readonly kind: 'pause' }
   | { readonly kind: 'resume' }
   | { readonly kind: 'endSession' }
+  | { readonly kind: 'typeSession' }
   | { readonly kind: 'retryStt' }
   | { readonly kind: 'toggleTranslation' }
   | { readonly kind: 'setCueState'; readonly state: CueState }

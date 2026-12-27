@@ -39,7 +39,7 @@ import {
 } from './format'
 import { HistoryPage } from './history'
 import { ImportPage } from './import-session'
-import { MinuteList } from './live'
+import { MinuteList, RingNotes } from './live'
 import { MergedPage, mergedTitle, mergeGroups, searchKey } from './merged'
 import { NotesPage } from './notes'
 import { CueBookmark, cueLabel, PeoplePage, SpeechMarks } from './people'
@@ -1032,6 +1032,7 @@ export function SessionDetailPage({
             <ion-label>{reading ? 'グラスの閲覧を終了' : 'グラスで読む'}</ion-label>
           </ion-item>
         )}
+        <RingNotes notes={s.ringNotes} persisted />
         {s.endedAt !== null && <SessionPlace key={id} id={id} />}
         <RetentionNotice id={id} />
         {(s.post || !!s.postCalls) && (

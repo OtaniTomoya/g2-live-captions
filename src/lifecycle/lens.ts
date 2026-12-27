@@ -458,9 +458,13 @@ export class LensDriver {
   }
 
   private menu(): typeof LENS_MENU {
-    if (this.session?.support === false) return LENS_MENU.filter((item) => item.kind === 'retryStt')
+    if (this.session?.support === false) return [{ kind: 'retryStt' }, { kind: 'typeSession' }]
     const t = this.d.translation?.()
-    return t?.active ? [...LENS_MENU, { kind: 'toggleTranslation', hidden: t.hidden }] : LENS_MENU
+    return [
+      ...LENS_MENU,
+      ...(t?.active ? [{ kind: 'toggleTranslation' as const, hidden: t.hidden }] : []),
+      { kind: 'typeSession' },
+    ]
   }
   private context() {
     const r = renderCue(this.cue)

@@ -6,6 +6,7 @@ import {
   appendCue,
   appendMinutesIfSaved,
   appendSegments,
+  appendSessionNote,
   changeFolder,
   changeMerge,
   checkpoint,
@@ -1665,3 +1666,27 @@ it.each(['saved', 'empty', 'recover', 'persistent', 'abort end'])(
     }
   },
 )
+
+describe('§119 session-only notes', () => {
+  it('keeps notes through a stale checkpoint, recovery and a silent End until deletion', async () => {
+    const row = session('notes', 1)
+    await createSession(db, row)
+    await appendSessionNote(db, row.id, 'first')
+    await checkpoint(db, row.id, row, 2)
+    expect((await recoverSessions(db, 3))?.ringNotes).toEqual(['first'])
+    await finalizeSession(db, row.id, 4)
+    expect((await sessionDetail(db, row.id))?.session.ringNotes).toEqual(['first'])
+    await expect(appendSessionNote(db, row.id, 'late')).rejects.toThrow()
+    await deleteSession(db, row.id)
+    await expect(appendSessionNote(db, row.id, 'missing')).rejects.toThrow()
+    expect(await db.sessions.count()).toBe(0)
+  })
+  it('serializes concurrent appends at the limit and never replaces older notes', async () => {
+    const saved = Array<string>(49).fill('prior')
+    await createSession(db, { ...session('notes', 1), ringNotes: saved })
+    await expect(appendSessionNote(db, 'notes', 'x'.repeat(401))).rejects.toThrow()
+    const results = await Promise.allSettled(['first', 'second'].map((s) => appendSessionNote(db, 'notes', s)))
+    expect(results.map((r) => r.status)).toEqual(['fulfilled', 'rejected'])
+    expect((await db.sessions.get('notes'))?.ringNotes).toEqual([...saved, 'first'])
+  })
+})
