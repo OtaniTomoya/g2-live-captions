@@ -4,6 +4,7 @@ import { agentIssue } from './agent'
 import { type AgentRecord, containsCredential, credentialFor, documentCredential, type Settings } from './config'
 import { type AppDB, localDay, takeDailyCall } from './db'
 import { abortable, chatTokenLimit, consume } from './llm/client'
+import { type RunReview, runWithReview } from './runs'
 import { limitedBody } from './search'
 
 export const COMMAND_SUCCESS = '回答を受信しました。'
@@ -48,13 +49,14 @@ export async function sendCommand(
   display: (value: string) => void,
   send: typeof fetch = fetch,
   now: () => number = Date.now,
+  review?: RunReview,
 ) {
   const issue = agentIssue(row, settings) ?? commandError(text, settings)
   if (issue) return issue
   const apiKey = credentialFor(row.endpoint)
   if (!apiKey || !settings.agents.includes(row)) return '接続を選び直してください。'
   const end = new AbortController()
-  const signal = AbortSignal.any([parent, end.signal, AbortSignal.timeout(30000)])
+  const signal = AbortSignal.any([parent, end.signal, AbortSignal.timeout(review ? 90000 : 30000)])
   const check = () => {
     signal.throwIfAborted()
     if (!active() || agentIssue(row, settings)) throw new Error()
@@ -125,6 +127,20 @@ export async function sendCommand(
         return limitedBody(res, signal, 2 * 1024 * 1024)
       },
     })
+    if (review) {
+      if (row.kind !== 'hermes' || (await db.deletion.get('all')) || slot.row.day !== localDay(now())) throw Error()
+      check()
+      message = '実行結果は不明です。接続先で確認してください。'
+      const issue = await abortable(
+        runWithReview(client, text, review, send, check, signal, (value, final) => {
+          check()
+          if (containsCredential(value, settings)) throw Error()
+          display(final ? value : value.replace(/(^|[^\x21-\x7e])[\x21-\x7e]+$/, '$1'))
+        }),
+        signal,
+      )
+      return issue ?? COMMAND_SUCCESS
+    }
     const stream = await abortable(
       client.chat.completions.create(
         {
