@@ -747,7 +747,7 @@ export class LifecycleController implements AppController {
   }
   /** Exclusive use (SPEC §17.3): why translation may not start now, or null. */
   translationRefusal(): string | null {
-    if (this.askTile) return 'グラスの質問を終了してください。'
+    if (this.askTile) return 'グラスの質問・指示を終了してください。'
     if (this.reader) return 'グラスの閲覧を終了してください。'
     if (this.startHolds > 0) return this.holdReason
     if (this.d.savingMic?.()) return REFUSAL.micSaving
@@ -1460,7 +1460,7 @@ export class LifecycleController implements AppController {
     if (this.d.savingAI?.()) throw new Error(REFUSAL.aiSaving)
     if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)
     if (this.d.translation?.active()) throw new Error(REFUSAL.translating)
-    if (this.askTile) throw new Error('グラスの質問を終了してください。')
+    if (this.askTile) throw new Error('グラスの質問・指示を終了してください。')
     if (this.reader) throw new Error('グラスの閲覧を終了してください。')
     if (this.run || this.finalizing) throw new Error(START_ERROR.busy)
     if (this.check) throw new Error(START_ERROR.selfCheck)
@@ -4026,7 +4026,7 @@ export class LifecycleController implements AppController {
     signal.throwIfAborted()
     if (this.idleCloseError) throw new Error(REFUSAL.micClose)
     if (this.startHolds > 0) throw new Error(this.holdReason)
-    if (this.askTile) throw new Error('グラスの質問を終了してください。')
+    if (this.askTile) throw new Error('グラスの質問・指示を終了してください。')
     if (this.reader) throw new Error('グラスの閲覧を終了してください。')
     if (this.run) throw new Error(SELF_CHECK_TEXT.busy)
     if (this.d.savingAI?.()) throw new Error(REFUSAL.aiSaving)

@@ -7,7 +7,7 @@ import type { Frame } from '../glasses/frame'
 import type { Gesture } from '../glasses/input'
 import { hubTaskLayout } from '../glasses/layout'
 import { RingInput } from '../glasses/ring-input'
-import { pageMarker, unsafeTranscript, webAnswerText } from '../glasses/text'
+import { pageMarker, unsafeTranscript, webAnswerText, withoutWebLinks } from '../glasses/text'
 import { LLM_FAILURE_MESSAGE } from '../llm/check'
 import { abortable, LlmError, type LlmTransport } from '../llm/client'
 import { lensGuide, manualQuestion } from '../manual'
@@ -137,7 +137,12 @@ export class AskTile {
   private reviewCommand(text: string) {
     const destination = this.destination()
     this.clearReview()
-    if (!destination || commandError(text, this.d.settings) || !safeRingText(text, this.d.settings))
+    if (
+      !destination ||
+      /\s{2}|[\r\n]/u.test(text) ||
+      commandError(text, this.d.settings) ||
+      !safeRingText(text, this.d.settings)
+    )
       return this.display('error', '表示できない指示です。スマホで確認してください。')
     this.question = text
     this.reviewUntil = performance.now() + 60000
@@ -161,10 +166,12 @@ export class AskTile {
     let raw = ''
     const printable = (value: string) => {
       const plain = webAnswerText(value, [])
-      const visible = readerText(plain)
+      // Bare hosts and filenames can look identical. Keep the surrounding outcome.
+      const visible = withoutWebLinks(readerText(plain), []).replace(/\b(?:[\w-]+\.)+(?!js\b)[a-z]{2,}\b/gi, '（省略）')
       return plain &&
         !unsafeTranscript(value, d.settings) &&
         !unsafeTranscript(plain, d.settings) &&
+        !unsafeTranscript(visible, d.settings) &&
         !link.test(visible)
         ? visible
         : ''

@@ -6025,12 +6025,15 @@ describe('idle tools', () => {
           send.mockRestore()
         }
       })
-      it.each(['https://example.invalid', 'synthetic-agent-key'])('rejects unsafe speech %s', async (text) => {
-        const a = await dictate(text)
-        await advance(1000)
-        expect(main(a)).not.toContain(text)
-        expect(main(a)).not.toContain('接続 1')
-      })
+      it.each(['https://example.invalid', 'synthetic-agent-key', '「A  B」を検索', '前\n\n後', '前\n 後'])(
+        'rejects unsafe speech %s',
+        async (text) => {
+          const a = await dictate(text)
+          await advance(1000)
+          expect(main(a)).not.toContain(text)
+          expect(main(a)).not.toContain('接続 1')
+        },
+      )
       it('requires every page and discards the previous draft on redo', async () => {
         const send = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error())
         try {
@@ -6099,17 +6102,23 @@ describe('idle tools', () => {
         expect(a.stts).toHaveLength(0)
       })
       it('dispatches only once after delivery, never as help or memory', async () => {
-        const send = vi
-          .spyOn(globalThis, 'fetch')
-          .mockImplementation(
-            async () =>
-              new Response(
-                'data: ' +
-                  JSON.stringify({ choices: [{ index: 0, delta: { content: '届きました' }, finish_reason: 'stop' }] }) +
-                  '\n\ndata: [DONE]\n\n',
-                { headers: { 'Content-Type': 'text/event-stream' } },
-              ),
-          )
+        const send = vi.spyOn(globalThis, 'fetch').mockImplementation(
+          async () =>
+            new Response(
+              'data: ' +
+                JSON.stringify({
+                  choices: [
+                    {
+                      index: 0,
+                      delta: { content: '処理失敗。詳細は example.com を参照。保存先は report.txt です。' },
+                      finish_reason: 'stop',
+                    },
+                  ],
+                }) +
+                '\n\ndata: [DONE]\n\n',
+              { headers: { 'Content-Type': 'text/event-stream' } },
+            ),
+        )
         try {
           const text = '使い方 字幕の幅'
           const a = await dictate(text)
@@ -6124,7 +6133,9 @@ describe('idle tools', () => {
           await advance(1500)
           expect(send).toHaveBeenCalledOnce()
           expect(JSON.parse(String(send.mock.calls[0]![1]?.body)).messages).toEqual([{ role: 'user', content: text }])
-          expect(main(a)).toContain('届きました')
+          expect(main(a)).toContain('処理失敗')
+          expect(main(a)).toContain('保存先は')
+          expect(main(a)).not.toContain('example.com')
           expect(a.transport.calls).toHaveLength(0)
           expect(await done(a.db.notes.count())).toBe(0)
         } finally {
