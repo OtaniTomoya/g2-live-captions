@@ -159,3 +159,21 @@ it.each([
 it('reports network failure when the stream cannot open', async () => {
   expect(await command(vi.fn<typeof fetch>().mockRejectedValue(new Error()), thread)).toContain('接続できませんでした')
 })
+it('distinguishes a broken response body after a delta from a malformed event', async () => {
+  let stream!: ReadableStreamDefaultController<Uint8Array>
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      stream = controller
+      controller.enqueue(
+        new TextEncoder().encode(
+          'event: assistant.delta\ndata: {"session_id":"api_123_abcd","run_id":"r","message_id":"m","delta":"一部"}\n\n',
+        ),
+      )
+    },
+  })
+  const display = vi.fn(() => stream.error(new TypeError('interrupted')))
+  const send = vi.fn<typeof fetch>(async () => new Response(body, { headers: { 'Content-Type': 'text/event-stream' } }))
+  expect(await command(send, thread, display)).toContain('完了しませんでした')
+  expect(display).toHaveBeenCalledWith('一部')
+  expect(send).toHaveBeenCalledOnce()
+})

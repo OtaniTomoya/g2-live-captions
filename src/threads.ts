@@ -146,29 +146,34 @@ export async function resumeThread(
   let id: string | undefined
   let body = ''
   let final = ''
-  for await (const raw of stream) {
-    check()
-    const { event, data } = z.object({ event: z.string(), data: packet.loose() }).parse(raw)
-    run ??= data.run_id
-    if (run !== data.run_id || data.session_id !== thread.id) throw Error()
-    if (event === 'run.failed') return '接続先の処理に失敗しました。接続先で状況を確認してください。'
-    if (event === 'run.cancelled' || event === 'run.queued') return incomplete
-    if (event === 'assistant.delta' || event === 'assistant.completed' || event === 'run.completed') {
-      id ??= data.message_id
-      if (!id || id !== data.message_id) throw Error()
-      if (event === 'run.completed') {
-        if (!final) throw Error()
-        display(final, true)
-        return
-      }
-      if (final) throw Error()
-      if (event === 'assistant.completed') final = z.string().trim().min(1).max(16000).parse(data.content)
-      else {
-        body += z.string().parse(data.delta)
-        if (body.length > 16000) throw Error()
-        display(body, false)
-      }
-    } else if (!event.startsWith('tool.') && event !== 'assistant.commentary') throw Error()
+  try {
+    for await (const raw of stream) {
+      check()
+      const { event, data } = z.object({ event: z.string(), data: packet.loose() }).parse(raw)
+      run ??= data.run_id
+      if (run !== data.run_id || data.session_id !== thread.id) throw Error()
+      if (event === 'run.failed') return '接続先の処理に失敗しました。接続先で状況を確認してください。'
+      if (event === 'run.cancelled' || event === 'run.queued') return incomplete
+      if (event === 'assistant.delta' || event === 'assistant.completed' || event === 'run.completed') {
+        id ??= data.message_id
+        if (!id || id !== data.message_id) throw Error()
+        if (event === 'run.completed') {
+          if (!final) throw Error()
+          display(final, true)
+          return
+        }
+        if (final) throw Error()
+        if (event === 'assistant.completed') final = z.string().trim().min(1).max(16000).parse(data.content)
+        else {
+          body += z.string().parse(data.delta)
+          if (body.length > 16000) throw Error()
+          display(body, false)
+        }
+      } else if (!event.startsWith('tool.') && event !== 'assistant.commentary') throw Error()
+    }
+  } catch (error) {
+    signal.throwIfAborted()
+    if (!(error instanceof TypeError)) throw error
   }
   return incomplete
 }
