@@ -25,6 +25,7 @@ it('§126 fits every page and restarts inactivity only on a page change', () => 
   expect(agentPages(settings, 'a', 'synthetic-\nvalue')).toEqual([])
   expect(agentPages(settings, 'a', '説明 example.שלום/docs')[0]?.main).toBe('説明')
   expect(agentPages(settings, 'a', '項目 [12]')[0]?.main).toBe('項目 [12]')
+  expect(agentPages(settings, 'a', '[12:30] 出発')[0]?.main).toBe('[12:30] 出発')
   for (const host of ['192.0.2.1:8080', '[2001:db8::1]'])
     expect(agentPages(settings, 'a', '確認先 ' + host + '/report')[0]?.main).toBe('確認先')
   const pages = agentPages(settings, 'a', '今回の計画を説明します。'.repeat(500))

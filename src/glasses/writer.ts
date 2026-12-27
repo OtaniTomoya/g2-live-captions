@@ -33,6 +33,7 @@ export interface LaneOptions<V> {
 }
 
 interface Pending<V> {
+  readonly retract?: (() => void) | undefined
   readonly value: V
 }
 
@@ -58,7 +59,7 @@ export class WriteLane<V> {
   }
 
   /** Desired content for `key`; sent when the lane is free and the interval has passed. */
-  set(key: string, value: V): void {
+  set(key: string, value: V, retract?: () => void): void {
     if (this.disposed) return
     const ref = this.inFlight?.key === key ? this.inFlight.value : this.known.get(key)
     if (ref !== undefined && this.o.equals(ref, value)) {
@@ -67,7 +68,7 @@ export class WriteLane<V> {
     }
     // Re-insert so keys of a shared lane are served in arrival order.
     this.pending.delete(key)
-    this.pending.set(key, { value })
+    this.pending.set(key, { value, retract })
     this.schedule()
   }
 
@@ -203,6 +204,9 @@ export class WriteLane<V> {
       this.known.set(key, entry.value)
       this.fails.delete(key)
       if (this.failed.delete(key)) this.o.onRecover?.(key)
+    } else if (entry.retract) {
+      this.known.delete(key)
+      entry.retract()
     } else {
       this.known.delete(key)
       const n = (this.fails.get(key) ?? 0) + 1

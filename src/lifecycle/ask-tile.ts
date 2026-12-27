@@ -40,8 +40,8 @@ export function printableAnswer(value: string, settings: Settings) {
   // Bare hosts and filenames can look identical. Keep the surrounding outcome.
   const visible = withoutWebLinks(readerText(plain), [])
     .replace(
-      /(?:(?:\d{1,3}\.){3}\d{1,3}|\[[a-f\d]{0,4}:[a-f\d:.]{1,40}\])(?::\d{1,5})?(?:[/?#][^\s。、！？「」『』【】（）〈〉《》]*)?/gi,
-      '',
+      /((?:\d{1,3}\.){3}\d{1,3}|\[[a-f\d]{0,4}:[a-f\d:.]{1,40}\])(?::\d{1,5})?(?:[/?#][^\s。、！？「」『』【】（）〈〉《》]*)?/gi,
+      (match, host: string) => (URL.canParse('https://' + host) ? '' : match),
     )
     .trim()
     .replace(/\b(?:[\w-]+\.)+(?!js\b)[a-z]{2,}\b/gi, '（省略）')
