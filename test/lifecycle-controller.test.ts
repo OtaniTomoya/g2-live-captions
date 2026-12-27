@@ -12983,3 +12983,93 @@ describe('§119 ring in a live session', () => {
   })
   afterEach(() => vi.restoreAllMocks())
 })
+
+describe('§126 agent reply on idle glasses', () => {
+  const id = crypto.randomUUID()
+  const settings = configured({
+    mic: 'phone',
+    lensHintSeen: true,
+    agents: [
+      {
+        id,
+        kind: 'model',
+        model: 'example',
+        label: '個人用',
+        endpoint: {
+          baseUrl: 'https://api.openai.com/v1',
+          keyOrigin: 'https://api.openai.com',
+          apiKey: 'synthetic-test-key',
+        },
+      },
+    ],
+  })
+  it.each(['background', 'settings', 'timeout', 'double', 'hold', 'suspend', 'ownership'])(
+    'dismisses and does not replay after %s',
+    async (why) => {
+      const { BridgeHost } = await import('../src/host')
+      const fb = fakeBridge()
+      let away = false
+      const host = new BridgeHost(fb.bridge, () => (away ? 'translate' : 'main'))
+      const a = setup({ settings, deps: { bridge: host.view('main') } })
+      await advance(1000)
+      expect(a.c.canShowAgentAnswer(settings)).toBe(true)
+      expect(a.c.showAgentAnswer(settings, id, '回答です')).toBe(true)
+      expect(a.c.showAgentAnswer(settings, id, '上書き')).toBe(false)
+      expect(a.c.openScript('s')).toBe(false)
+      await advance(1000)
+      expect(fb.lensText()).toContain('回答です')
+      expect(fb.lensText()).toContain('［接続1 個人用］')
+      expect(fb.lensText()).not.toContain('上書き')
+      expect(a.c.getState().reading).toBe(true)
+      fb.texts.length = 0
+      if (why === 'background') fb.sys(OsEventTypeList.FOREGROUND_EXIT_EVENT)
+      if (why === 'settings') a.setSettings({ ...settings, privateMode: true })
+      if (why === 'timeout') await advance(59000)
+      if (why === 'double') fb.gesture(OsEventTypeList.DOUBLE_CLICK_EVENT)
+      if (why === 'hold') fb.gesture(OsEventTypeList.LONG_PRESS_EVENT)
+      if (why === 'suspend') a.c.suspendProcessing()
+      if (why === 'ownership') {
+        away = true
+        host.sync()
+      }
+      await advance(1000)
+      expect(a.c.getState().reading).toBe(false)
+      if (why === 'background') fb.sys(OsEventTypeList.FOREGROUND_ENTER_EVENT)
+      if (why === 'ownership') {
+        away = false
+        host.sync()
+      }
+      await advance(1000)
+      expect(fb.lensText()).not.toContain('回答です')
+      expect(a.stts).toHaveLength(0)
+    },
+  )
+  it('rejects an obsolete target, secret, private mode and active conversation', async () => {
+    const a = setup({ settings })
+    await advance(1000)
+    expect(a.c.showAgentAnswer({ ...settings }, id, '回答')).toBe(false)
+    expect(a.c.showAgentAnswer(settings, 'gone', '回答')).toBe(false)
+    expect(a.c.showAgentAnswer(settings, id, 'synthetic-\ntest-key')).toBe(false)
+    const hidden = { ...settings, privateMode: true }
+    a.setSettings(hidden)
+    expect(a.c.showAgentAnswer(hidden, id, '回答')).toBe(false)
+    a.setSettings(settings)
+    await startPhone(a)
+    expect(a.c.showAgentAnswer(settings, id, '回答')).toBe(false)
+    expect(a.live()).toBeTruthy()
+  })
+  it.each(['tasks', 'sleep', 'modes'])('preserves the idle hub subview %s', async (why) => {
+    const s: Settings = {
+      ...settings,
+      hub: { ...settings.hub, style: 'cards', blank: why === 'sleep', tools: [why === 'modes' ? 'record' : 'tasks'] },
+    }
+    const a = setup({ settings: s })
+    await advance(1000)
+    expect(a.c.canShowAgentAnswer(s)).toBe(true)
+    if (why === 'sleep') await advance(31000)
+    else a.fb.gesture(OsEventTypeList.CLICK_EVENT)
+    await advance(1000)
+    expect(a.c.showAgentAnswer(s, id, '割り込み')).toBe(false)
+    expect(a.c.getState().reading).toBe(false)
+  })
+})

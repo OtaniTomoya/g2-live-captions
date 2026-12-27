@@ -255,3 +255,17 @@ export function weatherBitmap(icon?: import('../weather').Condition): Bitmap {
   conditions.set(k, b)
   return b
 }
+
+export const agentBitmap = (() => {
+  const b = blank(ICON_SIZE, ICON_SIZE)
+  disk(b, 12, 3, 2)
+  rect(b, 11, 4, 12, 6)
+  rect(b, 3, 7, 20, 21)
+  paint(b, (x, y) => x >= 5 && x < 19 && y >= 9 && y < 20, 0)
+  disk(b, 8.5, 13, 1.7)
+  disk(b, 15.5, 13, 1.7)
+  rect(b, 9, 17, 15, 18)
+  rect(b, 0, 12, 1, 16)
+  rect(b, 22, 12, 23, 16)
+  return b
+})()

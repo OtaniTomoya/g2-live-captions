@@ -35,6 +35,19 @@ interface Options {
 const link =
   /[a-z][\w+.-]*:\/\/|\b(?:https?|wss?|ftp|mailto|tel|sms|data|javascript|file|blob):|www\.|\b[\w-]+\.(?!js\b)[a-z]{2,}\b/i
 
+export function printableAnswer(value: string, settings: Settings) {
+  const plain = webAnswerText(value, [])
+  // Bare hosts and filenames can look identical. Keep the surrounding outcome.
+  const visible = withoutWebLinks(readerText(plain), []).replace(/\b(?:[\w-]+\.)+(?!js\b)[a-z]{2,}\b/gi, '（省略）')
+  return plain &&
+    !unsafeTranscript(value, settings) &&
+    !unsafeTranscript(plain, settings) &&
+    !unsafeTranscript(visible, settings) &&
+    !link.test(visible)
+    ? visible
+    : ''
+}
+
 export function safeRingText(s: string, settings: Settings) {
   return (
     !containsCredential(s, settings) &&
@@ -201,18 +214,6 @@ export class AskTile {
     this.display('sending', '送信中です。閉じても操作は続く場合があります。')
     let last = 0
     let raw = ''
-    const printable = (value: string) => {
-      const plain = webAnswerText(value, [])
-      // Bare hosts and filenames can look identical. Keep the surrounding outcome.
-      const visible = withoutWebLinks(readerText(plain), []).replace(/\b(?:[\w-]+\.)+(?!js\b)[a-z]{2,}\b/gi, '（省略）')
-      return plain &&
-        !unsafeTranscript(value, d.settings) &&
-        !unsafeTranscript(plain, d.settings) &&
-        !unsafeTranscript(visible, d.settings) &&
-        !link.test(visible)
-        ? visible
-        : ''
-    }
     const message = await sendCommand(
       d.db,
       d.settings,
@@ -223,7 +224,7 @@ export class AskTile {
       (value) => {
         raw = value
         if (performance.now() - last < 500) return
-        const answer = printable(value)
+        const answer = printableAnswer(value, d.settings)
         if (!answer) return
         last = performance.now()
         this.pages = readerPages(answer)
@@ -241,7 +242,7 @@ export class AskTile {
     )
     if (this.lifetime.signal.aborted) return
     if (!d.valid()) return this.close()
-    const answer = printable(raw)
+    const answer = printableAnswer(raw, d.settings)
     if (message !== COMMAND_SUCCESS || !answer)
       return this.display(
         'error',

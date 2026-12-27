@@ -2,7 +2,7 @@ import { useLayoutEffect, useState } from 'preact/hooks'
 import { agentIssue, agentMessages, agentTypes, testAgent } from '../agent'
 import { redact, type Settings } from '../config'
 import { abortable } from '../llm/client'
-import { agentModel, commandError, sendCommand } from '../terminal'
+import { agentModel, COMMAND_SUCCESS, commandError, sendCommand } from '../terminal'
 import { evValue, Hint, Page } from './common'
 import { useData } from './env'
 import { useOperation } from './recap'
@@ -81,8 +81,27 @@ export function TerminalPage() {
       if (deadline.aborted || !active() || !current()) return report('送信しませんでした。')
       checked(undefined)
       report('回答を待っています。受信を止めても接続先の処理は続く場合があります。')
-      const result = await sendCommand(store.db, s, row, body, signal, () => active() && current(), show)
-      if (current()) report(result)
+      let reply = ''
+      const result = await sendCommand(
+        store.db,
+        s,
+        row,
+        body,
+        signal,
+        () => active() && current(),
+        (value) => {
+          reply = value
+          show(value)
+        },
+      )
+      if (!current()) return
+      if (result !== COMMAND_SUCCESS || !active() || s.privateMode) return report(result)
+      report(
+        result +
+          (controller.showAgentAnswer?.(s, row.id, reply)
+            ? 'グラスに表示を依頼しました。'
+            : 'スマホだけに表示します。'),
+      )
     })
   if (demo)
     return (
@@ -148,6 +167,7 @@ export function TerminalPage() {
               <p>
                 接続先で記録、課金、操作の実行が行われる場合があります。送信後は受信を止めても実行を取り消せません。60秒以内に確認してください。
               </p>
+              {!s.privateMode && <p>回答は待機中のグラスにも表示します。</p>}
               <ion-button expand="block" onClick={() => approval.accept()}>
                 この内容で送信
               </ion-button>

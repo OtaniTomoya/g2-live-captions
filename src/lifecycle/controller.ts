@@ -131,6 +131,7 @@ import type {
   TestResult,
   UiCueState,
 } from '../ui/controller'
+import { AgentReader, agentPages } from './agent-reader'
 import { AskTile, safeRingText } from './ask-tile'
 import { type AudienceAction, AudienceReader, type AudienceView, type AudienceViewer } from './audience-reader'
 import { IdleHub } from './hub'
@@ -417,7 +418,7 @@ export class LifecycleController implements AppController {
   private suspension = 0
   private away = false
   private askTile: AskTile | null = null
-  private reader: AudienceReader | LensReader | ScriptReader | null = null
+  private reader: AgentReader | AudienceReader | LensReader | ScriptReader | null = null
   private pendingSelections = 0
   private tapGuard: { until: number; source: 'reader' | 'wake' } | null = null
   private readonly lens: LensDriver
@@ -439,6 +440,7 @@ export class LifecycleController implements AppController {
       if (change === 'replaced' || this.disposed) return
       this.away = change === 'released'
       if (this.away) {
+        if (this.reader instanceof AgentReader) this.closeReader()
         this.leaveVoice()
         this.closeAsk()
         this.closeSessionRing()
@@ -679,6 +681,41 @@ export class LifecycleController implements AppController {
       !this.renderer.isCreated
     )
       return false
+    return true
+  }
+  canShowAgentAnswer(settings: Settings) {
+    return (
+      this.canRead() &&
+      !this.away &&
+      !this.hubSuspended &&
+      !this.hubBackground &&
+      this.hub.idleForReply &&
+      !this.processingLifetime.signal.aborted &&
+      !globalThis.document?.hidden &&
+      !this.phoneCapture &&
+      !this.dictation &&
+      !this.speech.stopping &&
+      this.audio.current.kind === 'off' &&
+      !this.renderer.hasFailedWrites &&
+      settings === this.d.getSettings() &&
+      !settings.privateMode
+    )
+  }
+  showAgentAnswer(settings: Settings, id: string, answer: string) {
+    if (!this.canShowAgentAnswer(settings)) return false
+    const pages = agentPages(settings, id, answer)
+    if (!pages.length) return false
+    this.hub.leave()
+    const reader = new AgentReader(
+      pages,
+      (f) => this.renderer.show(f),
+      () => {
+        if (this.reader === reader) this.closeReader()
+      },
+    )
+    this.reader = reader
+    reader.draw()
+    this.changed()
     return true
   }
   openAudience(initial: AudienceView, send: AudienceAction, detached: () => void): AudienceViewer | undefined {
@@ -3117,7 +3154,7 @@ export class LifecycleController implements AppController {
         this.closeAsk()
         this.closeSessionRing()
         this.hubBackground = true
-        if (this.reader instanceof AudienceReader) this.closeReader()
+        if (this.reader instanceof AudienceReader || this.reader instanceof AgentReader) this.closeReader()
         this.reminder('', '')
         this.dictation?.cancel()
         if (this.hub.active) {

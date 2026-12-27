@@ -319,6 +319,9 @@ export class IdleHub {
     this.redraw()
     return 'handled'
   }
+  get idleForReply() {
+    return !this.calendar && this.screen === 'tools' && !this.asleep
+  }
   get active() {
     return this.visible
   }
