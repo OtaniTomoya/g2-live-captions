@@ -283,12 +283,7 @@ export class AskTile {
   private reviewCommand(text: string) {
     const destination = this.destination()
     this.clearReview()
-    if (
-      !destination ||
-      /\s{2}|[\r\n]/u.test(text) ||
-      commandError(text, this.d.settings) ||
-      !safeRingText(text, this.d.settings)
-    )
+    if (!destination || /\s{2}|[\r\n]/u.test(text) || !this.commandVisible(text))
       return this.display('error', '表示できない指示です。スマホで確認してください。')
     this.question = text
     this.reviewUntil = performance.now() + 60000
@@ -298,7 +293,7 @@ export class AskTile {
       this.display('error', '時間切れです。送信しませんでした。')
     }, 60000)
     if (this.naming) {
-      if (!validTitle(text, this.d.settings) || agentLabel(text, this.d.settings) !== text) {
+      if (!validTitle(text, this.d.settings)) {
         this.clearReview()
         return this.display('error', '名前は表示できる80文字以内にしてください。')
       }
@@ -500,6 +495,8 @@ export class AskTile {
       return
     }
     if (g.kind === 'doubleClick') return this.close()
+    if (this.recordingCommand && g.kind === 'click') return this.job?.finish()
+    if (this.recordingCommand && g.kind === 'longPress') return this.type()
     if (this.lifetime.signal.aborted || performance.now() < this.readyAt) return
     if (this.phase === 'threads') {
       if (g.kind === 'scrollUp' || g.kind === 'scrollDown')
@@ -590,6 +587,23 @@ export class AskTile {
       else if (this.phase === 'answer' || this.phase === 'saved' || this.phase === 'error') this.nextQuestion()
     }
   }
+  get recordingCommand() {
+    return this.d.terminal && this.phase === 'listening' && !!this.job
+  }
+  private commandVisible(text: string) {
+    return (
+      !commandError(text, this.d.settings) &&
+      safeRingText(text, this.d.settings) &&
+      agentLabel(text, this.d.settings) === text
+    )
+  }
+  private previewCommand(text: string) {
+    if (!this.recordingCommand || this.typing || this.lifetime.signal.aborted) return
+    if (!this.d.valid()) return this.close()
+    const excerpt = Array.from(text).slice(-60).join('').trim()
+    const visible = excerpt && this.commandVisible(text) && this.commandVisible(excerpt)
+    this.display('listening', visible ? '録音中　' + excerpt : '録音中です。タップで終了します。')
+  }
   async listen() {
     const d = this.d
     this.question = ''
@@ -604,13 +618,18 @@ export class AskTile {
     this.display(
       'listening',
       d.terminal
-        ? 'グラスのマイクで指示を話してください。最大20秒です。'
+        ? 'グラスのマイクで指示を話してください。最大5分、2000文字です。音声認識に料金がかかる場合があります。'
         : 'グラスのマイクで質問してください。最大20秒です。操作の質問は「使い方」に続けて項目名を話します。',
     )
-    const job = new Dictation(d.settings, () => {
-      this.closing = d.stopMic().catch(() => false)
-      this.display('closing', '音声入力を終了しています。')
-    })
+    const job = new Dictation(
+      d.settings,
+      () => {
+        this.closing = d.stopMic().catch(() => false)
+        this.display('closing', '音声入力を終了しています。')
+      },
+      false,
+      d.terminal ? (text) => this.previewCommand(text) : undefined,
+    )
     this.job = job
     job.start((emit) => d.create(record, emit))
     void d

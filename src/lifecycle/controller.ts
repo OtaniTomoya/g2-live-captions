@@ -3223,6 +3223,7 @@ export class LifecycleController implements AppController {
         !list &&
         (this.askTile.editing ||
           this.askTile.approving ||
+          this.askTile.recordingCommand ||
           input.gesture.kind === 'doubleClick' ||
           this.renderer.promptReady('start', 700))
       )

@@ -5956,6 +5956,162 @@ describe('idle tools', () => {
       it.each([
         'ask',
         'terminal',
+        'secret',
+        'numeric',
+        'disconnect',
+        'stopTap',
+        'expire',
+        'exact',
+        'tail',
+        'limit',
+        'cancel',
+        'typing',
+        'settings',
+        'pagehide',
+        'storm',
+      ] as const)('§131 spoken brief %s', async (mode) => {
+        const site = 'https://hermes.example.invalid'
+        const saved = AGENT_ORIGINS.hermes
+        const send = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error())
+        try {
+          vi.stubGlobal('origin', 'https://app.invalid')
+          AGENT_ORIGINS.hermes = new Set([site])
+          const id = crypto.randomUUID()
+          const row = {
+            id,
+            kind: 'hermes' as const,
+            label: '個人用',
+            model: '',
+            endpoint: { baseUrl: site + '/v1', keyOrigin: site, apiKey: 'synthetic-test-key' },
+          }
+          const a = setup({
+            settings: configured({
+              agents: [row],
+              defaultAgentId: id,
+              askAgentId: mode === 'ask' ? id : null,
+              llmProviders: [],
+              lensHintSeen: true,
+              hub: { ...configured().hub, style: 'cards', tools: [mode === 'ask' ? 'ask' : 'terminal'] },
+            }),
+          })
+          const key = async (g: OsEventTypeList) => {
+            a.fb.gesture(g)
+            await advance(1100)
+          }
+          await advance(1000)
+          await key(tap)
+
+          await key(tap)
+          a.fb.audioFrame()
+          expect(main(a)).toContain('最大5分')
+          if (mode === 'secret') {
+            a.stt().partial('synthetic-test-key')
+            await advance(1200)
+            expect(main(a)).not.toContain('synthetic-test-key')
+            expect(main(a)).toContain('録音中')
+          } else if (mode === 'numeric') {
+            a.stt().final('語'.repeat(501) + ' 192.0.2.1:8080/path', 'self')
+            await advance(1100)
+            expect(main(a)).toContain('録音中です')
+            await key(tap)
+            expect(main(a)).toContain('表示できない指示')
+            expect(a.fb.texts.some((t) => t.content.includes('192.0.2.1'))).toBe(false)
+          } else if (mode === 'disconnect') {
+            a.stt().partial('未完成の指示')
+            a.stt().status({ kind: 'reconnecting', failedCycles: 1 })
+            await advance(1200)
+            expect(main(a)).toContain('接続できません')
+            expect(a.fb.audio.at(-1)?.open).toBe(false)
+          } else if (mode === 'stopTap') {
+            a.stt().final('指示の確認', 'self')
+            await advance(600)
+            a.fb.gesture(tap)
+            await advance(300)
+            await key(tap)
+            expect(main(a)).toContain('指示の確認')
+          } else if (mode === 'expire') {
+            a.stt().final('長い指示。', 'self')
+            for (let i = 0; i < 298; i++) {
+              a.fb.audioFrame()
+              await advance(1000)
+            }
+            expect(main(a)).toContain('録音中')
+            a.fb.audioFrame()
+            await advance(2000)
+            expect(main(a)).not.toContain('録音中')
+            expect(main(a)).toContain('長い指示')
+          } else if (mode === 'exact' || mode === 'tail') {
+            if (mode === 'tail')
+              Object.assign(a.stt(), { finish: async () => ({ lines: [{ text: '追加' }], incomplete: false }) })
+            a.stt().final('語'.repeat(2000), 'self')
+            await advance(1100)
+            expect(main(a)).toContain('録音中')
+            await key(tap)
+            if (mode === 'tail') expect(main(a)).toContain('2000文字以内')
+            else {
+              expect(main(a)).toContain('語語')
+              expect(main(a)).not.toContain('録音中')
+            }
+          } else if (mode === 'limit') {
+            a.stt().final('語'.repeat(2001), 'self')
+            await advance(1200)
+            expect(main(a)).toContain('2000文字以内')
+          } else if (mode === 'storm') {
+            const start = a.fb.texts.length
+            for (let i = 0; i < 20; i++) {
+              a.stt().partial('途中の指示' + i)
+              await advance(100)
+            }
+            await advance(300)
+            const updates = a.fb.texts.slice(start).filter((t) => t.id === CONTAINER_ID.main)
+            expect(updates.length).toBeLessThanOrEqual(4)
+            expect(main(a)).toContain('途中の指示19')
+          } else if (mode === 'typing' || mode === 'settings' || mode === 'pagehide') {
+            const old = a.stt()
+            old.partial('残さない言葉')
+            await advance(590)
+            expect(main(a)).toContain('残さない言葉')
+            old.partial('遅れて届いた言葉')
+            if (mode === 'typing') a.fb.gesture(OsEventTypeList.LONG_PRESS_EVENT)
+            if (mode === 'settings') a.setSettings({ ...a.settings(), privateMode: true })
+            if (mode === 'pagehide') a.c.suspendProcessing('page')
+            await advance(1100)
+            old.final('遅れて届いた言葉', 'self')
+            await advance(1100)
+            expect(a.fb.audio.at(-1)?.open).toBe(false)
+            expect(main(a)).not.toContain('遅れて届いた言葉')
+            if (mode === 'typing') expect(main(a)).toContain('A-I')
+            else expect(a.c.getState().asking).toBe(false)
+          } else if (mode === 'cancel') {
+            a.stt().partial('残さない言葉')
+            await key(back)
+            expect(main(a)).not.toContain('残さない言葉')
+          } else {
+            a.stt().final('最初の指示。', 'self')
+            for (let i = 0; i < 22; i++) {
+              a.fb.audioFrame()
+              await advance(1000)
+            }
+            expect(main(a)).toContain('録音中')
+            a.stt().partial('最後の指示')
+            await advance(590)
+            expect(main(a)).toContain('最後の指示')
+            await key(tap)
+            expect(main(a)).toContain('最初の指示')
+            expect(main(a)).toContain('最後の指示')
+            expect(main(a)).not.toContain('録音中')
+          }
+          expect(send).not.toHaveBeenCalled()
+        } finally {
+          send.mockRestore()
+          AGENT_ORIGINS.hermes = saved
+          vi.unstubAllGlobals()
+        }
+      })
+
+      it.each([
+        'ask',
+        'terminal',
         'private',
         'approval',
         'create',

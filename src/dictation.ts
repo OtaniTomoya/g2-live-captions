@@ -8,7 +8,9 @@ export type DictationHandle = Pick<Dictation, 'finish' | 'cancel' | 'result'> & 
 
 export class Dictation {
   private readonly session = new SttSession((e) => this.receive(e))
-  private readonly limit = setTimeout(() => this.finish(), 20000)
+  private readonly limit: ReturnType<typeof setTimeout>
+  private readonly maxChars: number
+  private previewTimer: ReturnType<typeof setTimeout> | undefined
   private quiet?: ReturnType<typeof setTimeout>
   private stable = ''
   private partial = ''
@@ -27,7 +29,11 @@ export class Dictation {
     private readonly settings: Settings,
     private readonly release: () => void,
     private readonly keepIsolated = false,
-  ) {}
+    private readonly liveCommand?: (text: string) => void,
+  ) {
+    this.maxChars = liveCommand ? 2000 : 500
+    this.limit = setTimeout(() => this.finish(), liveCommand ? 300000 : 20000)
+  }
 
   start(create: (emit: (e: SttEvent) => void) => SttEngine) {
     void this.session.start(create).catch(() => this.failed())
@@ -56,7 +62,16 @@ export class Dictation {
       this.stable = joinText(this.stable, text).trim()
       this.partial = ''
     } else this.partial = text
-    if (joinText(this.stable, this.partial).trim().length > 500) return this.cancel('500文字以内で話し直してください。')
+    if (joinText(this.stable, this.partial).trim().length > this.maxChars)
+      return this.cancel(this.maxChars + '文字以内で話し直してください。')
+    if (this.liveCommand) {
+      if (!this.finishing && this.previewTimer === undefined)
+        this.previewTimer = setTimeout(() => {
+          this.previewTimer = undefined
+          this.liveCommand?.(joinText(this.stable, this.partial).trim())
+        }, 500)
+      return
+    }
     if (text && !this.session.current?.finish) {
       clearTimeout(this.quiet)
       this.quiet = setTimeout(() => this.finish(), 2000)
@@ -69,6 +84,7 @@ export class Dictation {
     if (!engine?.finish) return this.complete()
     this.finishing = true
     this.signalFinish()
+    clearTimeout(this.previewTimer)
     clearTimeout(this.limit)
     clearTimeout(this.quiet)
     const tail = engine.finish()
@@ -78,7 +94,7 @@ export class Dictation {
         if (this.ended) return
         if (!lines || lines.incomplete) return this.failed()
         for (const line of lines.lines) this.stable = joinText(this.stable, line.text).trim()
-        if (this.stable.length > 500) return this.cancel('500文字以内で話し直してください。')
+        if (this.stable.length > this.maxChars) return this.cancel(this.maxChars + '文字以内で話し直してください。')
         this.complete()
       })
       .catch(() => this.failed())
@@ -97,6 +113,7 @@ export class Dictation {
   private close(result: DictationResult) {
     if (this.ended) return
     this.ended = true
+    clearTimeout(this.previewTimer)
     clearTimeout(this.limit)
     clearTimeout(this.quiet)
     this.stable = this.partial = ''
