@@ -9,6 +9,7 @@ import { EditorVoice } from './dictation'
 import { useData } from './env'
 import { GuideResults } from './manual'
 import { useOperation } from './recap'
+import { useThreads } from './threads'
 export function AskDestination({ op, disabled }: { op: ReturnType<typeof useOperation>; disabled: boolean }) {
   const { settings: s } = useData()
   if (!s.agents.length && !s.askAgentId) return null
@@ -74,6 +75,10 @@ export function TerminalPage({ ask = false }: { ask?: boolean }) {
     report('')
     show('')
   }
+  const { panel, selected } = useThreads(s, row, op, busy, () => {
+    reset()
+    edit('')
+  })
   useLayoutEffect(() => {
     checked(undefined)
     show('')
@@ -142,6 +147,10 @@ export function TerminalPage({ ask = false }: { ask?: boolean }) {
           reply = value
           show(value)
         },
+        fetch,
+        Date.now,
+        undefined,
+        selected,
       )
       if (!current()) return
       if (result !== COMMAND_SUCCESS || !active() || s.privateMode) return report(result)
@@ -210,6 +219,7 @@ export function TerminalPage({ ask = false }: { ask?: boolean }) {
           </>
         )
       )}
+      {panel}
       {approval ? (
         <ion-list inset>
           <ion-list-header>送信する指示</ion-list-header>

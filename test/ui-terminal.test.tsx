@@ -2,6 +2,7 @@
 import 'fake-indexeddb/auto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { agentEdit } from '../src/agent'
+import { AGENT_ORIGINS } from '../src/providers'
 import { $, byText, click, configured, harness, input, ion, settle, top } from './helpers/ui'
 
 const id = crypto.randomUUID()
@@ -295,4 +296,110 @@ it.each([
   expect($('[data-testid=guide-results]').textContent).toContain(result)
   expect(top().textContent).not.toContain('この内容で送信')
   expect(send).not.toHaveBeenCalled()
+})
+
+describe('§129 Hermes on the phone', () => {
+  const previous = AGENT_ORIGINS.hermes
+  const origin = 'https://assistant.invalid'
+  afterEach(() => {
+    AGENT_ORIGINS.hermes = previous
+    vi.unstubAllGlobals()
+  })
+  async function hermes(ask: boolean, privateMode = false) {
+    vi.stubGlobal('origin', 'https://app.invalid')
+    AGENT_ORIGINS.hermes = new Set([origin])
+    const agent = {
+      ...row,
+      kind: 'hermes' as const,
+      model: '',
+      endpoint: agentEdit(undefined, 'hermes', origin, 'synthetic-hermes'),
+    }
+    const h = await harness({
+      ...configured(),
+      agents: [agent],
+      defaultAgentId: id,
+      askAgentId: ask ? id : null,
+      privateMode,
+    })
+    h.env.nav.selectTab(ask ? 'ask' : 'home')
+    await settle()
+    await click($(ask ? '[data-testid=chat-open]' : '[data-testid=terminal]'))
+    return h
+  }
+  const list = () =>
+    Response.json({
+      data: [
+        { id: 'first', title: '企画' },
+        { id: 'second', title: '企画' },
+      ],
+    })
+  it.each(['ask', 'terminal', 'leave'])('binds confirmation to the selected remote thread in %s', async (mode) => {
+    const h = await hermes(mode === 'ask')
+    const frame = (event: string) =>
+      'event: ' +
+      event +
+      '\ndata: ' +
+      JSON.stringify({ session_id: 'second', run_id: 'r', message_id: 'm', content: '次の予定' }) +
+      '\n\n'
+    const send = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(list())
+      .mockResolvedValueOnce(Response.json({ session_id: 'second', data: [{ role: 'user', content: '前の予定' }] }))
+      .mockResolvedValueOnce(
+        new Response(frame('assistant.completed') + frame('run.completed'), {
+          headers: { 'Content-Type': 'text/event-stream' },
+        }),
+      )
+    await press('スレッド一覧を取得')
+    await click(byText('企画second', 'ion-item'))
+    expect(top().textContent).toContain('前の予定')
+    await input($('ion-textarea'), '日付は？')
+    await press('送信内容を確認')
+    expect(top().textContent).toContain('second')
+    expect(top().textContent).not.toContain('first')
+    expect(send).toHaveBeenCalledTimes(2)
+    if (mode === 'leave') {
+      const approve = byText('この内容で送信', 'ion-button')
+      h.env.nav.selectTab('ask')
+      await settle()
+      await click(approve)
+      h.env.nav.selectTab('home')
+      await settle()
+      expect(top().textContent).not.toContain('second')
+      expect(send).toHaveBeenCalledTimes(2)
+      return
+    }
+    await press('この内容で送信')
+    await vi.waitFor(() => expect(top().textContent).toContain('次の予定'))
+    expect(send).toHaveBeenLastCalledWith(
+      origin + '/api/sessions/second/chat/stream',
+      expect.objectContaining({ body: '{"input":"日付は？"}' }),
+    )
+    send.mockResolvedValueOnce(list())
+    await press('スレッド一覧を取得')
+    await press('一覧を閉じる')
+    expect(top().textContent).toContain('second')
+    expect(top().textContent).toContain('次の予定')
+    await press('単発に戻る')
+    expect(top().textContent).not.toContain('second')
+  })
+  it('creates only after confirmation', async () => {
+    const h = await hermes(true)
+    const send = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(list())
+      .mockResolvedValueOnce(Response.json({ session: { id: 'new123', title: '紹介' } }, { status: 201 }))
+    await press('スレッド一覧を取得')
+    await input($('ion-input[label="新しいスレッド名"]'), '紹介')
+    h.overlays.confirmAnswers.push(false, true)
+    await press('作成して選ぶ')
+    expect(send).toHaveBeenCalledOnce()
+    await press('作成して選ぶ')
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(top().textContent).toContain('new123')
+  })
+  it('does not offer remote history in private mode', async () => {
+    await hermes(false, true)
+    expect(top().textContent).not.toContain('スレッド一覧を取得')
+  })
 })
