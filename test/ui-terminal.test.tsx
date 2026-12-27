@@ -141,3 +141,17 @@ it('§121 never shows completion for an interrupted response and leaves the page
   await press('中止')
   expect(send).toHaveBeenCalledOnce()
 })
+
+it('clears the previous probe notice when sending a command with uncertain outcome', async () => {
+  await open()
+  vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(Response.json({ data: [{ id: 'example' }] }))
+    .mockRejectedValueOnce(new Error())
+  await press('接続を確認')
+  expect(top().textContent).toContain('送っていません')
+  await input($('ion-textarea'), '質問')
+  await press('送信内容を確認')
+  await press('この内容で送信')
+  await vi.waitFor(() => expect(top().textContent).toContain('実行結果は不明'))
+  expect(top().textContent).not.toContain('送っていません')
+})

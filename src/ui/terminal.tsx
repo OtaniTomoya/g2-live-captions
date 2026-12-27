@@ -79,6 +79,7 @@ export function TerminalPage() {
         request(undefined)
       }
       if (deadline.aborted || !active() || !current()) return report('送信しませんでした。')
+      checked(undefined)
       report('回答を待っています。受信を止めても接続先の処理は続く場合があります。')
       const result = await sendCommand(store.db, s, row, body, signal, () => active() && current(), show)
       if (current()) report(result)

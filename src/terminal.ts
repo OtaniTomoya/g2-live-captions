@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { agentIssue } from './agent'
 import { type AgentRecord, containsCredential, credentialFor, documentCredential, type Settings } from './config'
 import { type AppDB, localDay, takeDailyCall } from './db'
-import { abortable, consume } from './llm/client'
+import { abortable, chatTokenLimit, consume } from './llm/client'
 import { limitedBody } from './search'
 
 const replyChoice = z.object({
@@ -64,6 +64,7 @@ export async function sendCommand(
     const slot = await abortable(
       takeDailyCall(db, now, () => settings.caps.dailyCalls, signal, {
         validate: check,
+        receipt: {},
         historySources: async () => !(await db.deletion.get('all')),
       }),
       signal,
@@ -127,7 +128,7 @@ export async function sendCommand(
         {
           model: agentModel(row),
           messages: [{ role: 'user', content: text }],
-          max_tokens: settings.caps.actionMaxTokens,
+          ...chatTokenLimit(new URL(baseURL).origin, settings.caps.actionMaxTokens),
           stream: true,
         },
         { signal },

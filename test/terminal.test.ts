@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { agentEdit } from '../src/agent'
 import { SettingsSchema } from '../src/config'
-import { AppDB } from '../src/db'
+import { AppDB, localDay, partialEstimate, type Receipt, takeDailyCall } from '../src/db'
 import { sendCommand } from '../src/terminal'
 
 let db: AppDB
@@ -63,7 +63,7 @@ describe('§121 manual requests', () => {
       model: 'example',
       messages: [{ role: 'user', content: '質問' }],
       stream: true,
-      max_tokens: settings.caps.actionMaxTokens,
+      max_completion_tokens: settings.caps.actionMaxTokens,
     })
     expect(await run(send)).toContain('上限')
     expect(send).toHaveBeenCalledOnce()
@@ -223,4 +223,64 @@ it('§121 times out a stalled body without accepting partial results', async () 
   } finally {
     clock.mockRestore()
   }
+})
+
+it('preserves a legacy priced subtotal while reserving an unpriced agent call', async () => {
+  const now = Date.now()
+  await db.usage.put({ day: localDay(now), llmCalls: 1, costUsd: 1.25 })
+  await sendCommand(
+    db,
+    { ...settings, caps: { ...settings.caps, dailyCalls: 2 } },
+    row,
+    '質問',
+    new AbortController().signal,
+    () => true,
+    vi.fn(),
+    async () => reply(part('完了', 'stop')),
+    () => now,
+  )
+  expect(partialEstimate((await db.usage.toArray())[0]!)).toEqual({ usd: 1.25, missing: 1 })
+})
+
+it('preserves the current ledger during overlapping settlement', async () => {
+  const now = Date.now()
+  const receipt: Receipt = {}
+  await takeDailyCall(
+    db,
+    () => now,
+    () => 2,
+    undefined,
+    { receipt },
+  )
+  await sendCommand(
+    db,
+    { ...settings, caps: { ...settings.caps, dailyCalls: 2 } },
+    row,
+    '質問',
+    new AbortController().signal,
+    () => true,
+    vi.fn(),
+    async () => reply(part('完了', 'stop')),
+    () => now,
+  )
+  await receipt.settle!(1.25)
+  expect(partialEstimate((await db.usage.toArray())[0]!)).toEqual({ usd: 1.25, missing: 1 })
+})
+it('rejects oversized replies and keeps an exact-length reply intact', async () => {
+  const display = vi.fn()
+  const body = '😀'.repeat(8000)
+  expect(await run(async () => reply(part(body, 'stop')), '質問', display)).toContain('受信しました')
+  expect(display).toHaveBeenLastCalledWith(body)
+})
+it('rejects replies over the character cap', async () => {
+  const display = vi.fn()
+  expect(await run(async () => reply(part('字'.repeat(16001), 'stop')), '質問', display)).toContain('表示できない')
+  expect(display.mock.calls).toEqual([['']])
+})
+it('bounds bytes even with no content length and a short final answer', async () => {
+  const display = vi.fn()
+  const send = vi.fn(async () => reply(':' + 'あ'.repeat(700000) + '\n\n' + part('遅着', 'stop')))
+  expect(await run(send, '質問', display)).not.toContain('受信しました')
+  expect(display).not.toHaveBeenCalled()
+  expect(send).toHaveBeenCalledOnce()
 })
