@@ -34,6 +34,7 @@ import { PresentationPage } from './presentation'
 import { TranscriptEditor } from './sessions'
 import { MODE_REMOVED } from './store'
 import { HomeBrief, TasksPage, useToday } from './tasks'
+import { TerminalPage } from './terminal'
 import { WeeklyReview } from './weekly'
 
 /** ホーム (SPEC §11, I-098a/c, I-099, I-134a). */
@@ -595,6 +596,11 @@ export function HomePage() {
           </ion-item>
         )}
         <HubLink />
+        <ion-item button detail data-testid="terminal" onClick={() => env.nav.push(<TerminalPage />)}>
+          <ion-label class="ion-text-wrap">
+            ターミナル<p>エージェントに指示を送る</p>
+          </ion-label>
+        </ion-item>
         <ion-item button={true} detail={true} data-testid="tasks" onClick={() => env.nav.push(<TasksPage />)}>
           やること
         </ion-item>

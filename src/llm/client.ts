@@ -368,7 +368,7 @@ function unfinishedOutput(item: OpenAI.Responses.ResponseOutputItem, final: bool
   return final ? unfinished(item.status) : item.status != null && INTERRUPTED_STATUSES.has(item.status)
 }
 
-async function consume<T>(
+export async function consume<T>(
   stream: AsyncIterable<T> & { controller: AbortController },
   signal: AbortSignal,
   delta: (ev: T) => string,
