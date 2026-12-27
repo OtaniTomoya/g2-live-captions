@@ -100,6 +100,7 @@ function mockSockets() {
   const sockets: Socket[] = []
   class Socket extends EventTarget {
     sent: { type: string; audio?: string; session: { audio: { input: { format: { rate: number } } } } }[] = []
+    bufferedAmount = 0
     closed = false
     constructor(url: string, protocols: string[]) {
       super()
@@ -164,6 +165,12 @@ import { translationSttRecord } from '../src/translate/controller'
 
 it.each([
   'ordered',
+  'pressure',
+  'full',
+  'cap',
+  'hints',
+  'vad',
+  'language',
   'offline',
   'timeout',
   'auth',
@@ -224,6 +231,19 @@ it.each([
       return
     }
     e.push(frame)
+    if (['hints', 'vad', 'language'].includes(scenario)) {
+      s.dispatchEvent(new Event('open'))
+      const input = s.sent[0]!.session.audio.input
+      if (scenario === 'vad') Reflect.deleteProperty(input, 'turn_detection')
+      else
+        Object.assign(
+          Reflect.get(input, 'transcription'),
+          scenario === 'language' ? { language: 'en' } : { languages: ['fr'] },
+        )
+      s.message({ ...s.sent[0], type: 'session.updated' })
+      expect(events.at(-1)).toMatchObject({ status: { kind: 'error' } })
+      return
+    }
     s.open()
     expect(s.sent[0]).toMatchObject({ session: { audio: { input: { transcription: { languages: ['ja', 'en'] } } } } })
     expect(w.frames).toHaveLength(0)
@@ -242,7 +262,18 @@ it.each([
       return
     }
     const meta = { speaker: frame.speaker, startMs: 800, endMs: 1000, searchEpoch: 8, translationEpoch: 4 }
-    w.data({ packets: [{ meta, audio: new Int16Array(4800), commit: true, through: 3200 }], retained: 0 })
+    if (scenario === 'pressure') s.bufferedAmount = 320001
+    w.data({
+      packets: [
+        { meta: { ...meta, capped: scenario === 'cap' }, audio: new Int16Array(4800), commit: true, through: 3200 },
+      ],
+      retained: 0,
+    })
+    if (scenario === 'pressure') {
+      expect(e.takeUnsent?.()).toEqual([frame])
+      expect(e.droppedFrames).toBe(0)
+      return
+    }
     expect(s.sent.at(-1)?.type).toBe('input_audio_buffer.commit')
     const delta = (id: string, delta: string) =>
       s.message({ type: 'conversation.item.input_audio_transcription.delta', item_id: id, delta })
@@ -254,6 +285,26 @@ it.each([
       s.message({ type: 'error', error: { code: 'invalid_api_key', message: 'fixture-only' } })
       expect(events.at(-1)).toMatchObject({ status: { kind: 'error' } })
       expect(JSON.stringify(events)).not.toContain('fixture-only')
+      return
+    }
+    if (scenario === 'cap' || scenario === 'full') {
+      s.message({ type: 'input_audio_buffer.committed', item_id: 'a' })
+      if (scenario === 'cap') {
+        complete('a', '午前')
+        expect(events.at(-1)).toMatchObject({ type: 'final' })
+        return
+      }
+      for (let i = 1; i <= 7; i++) {
+        e.push(frame)
+        w.data({ packets: [{ meta, audio: new Int16Array(4800), commit: true, through: 3200 * (i + 1) }], retained: 0 })
+        s.message({ type: 'input_audio_buffer.committed', item_id: String(i) })
+      }
+      e.push(frame)
+      expect(w.frames).toHaveLength(8)
+      complete('a', '午前')
+      expect(w.frames).toHaveLength(9)
+      w.data({ packets: [{ meta, audio: new Int16Array(4800), commit: true, through: 28800 }], retained: 0 })
+      expect(s.sent.filter((x) => x.type === 'input_audio_buffer.commit')).toHaveLength(9)
       return
     }
     if (scenario === 'invalid') s.message({ type: 'input_audio_buffer.committed', item_id: 'wrong' })
@@ -278,13 +329,17 @@ it.each([
         expect(events.filter((e) => e.type === 'utteranceEnd')).toHaveLength(2)
         return
       }
-      await vi.advanceTimersByTimeAsync(15000)
+      await vi.advanceTimersByTimeAsync(900)
+      w.data({ packets: [], retained: 0 })
+      await vi.advanceTimersByTimeAsync(14100)
+      expect(events.filter((e) => e.type === 'final').map((e) => e.text)).toEqual(['午後'])
+      expect(e.droppedFrames).toBe(1)
     }
     expect(w.terminated).toBe(true)
     expect(s.closed).toBe(true)
     if (scenario !== 'stop') {
       expect(e.droppedFrames).toBeGreaterThan(0)
-      expect(events.at(-1)).toMatchObject({ status: { kind: 'reconnecting' } })
+      expect(events.at(-1)).toMatchObject({ status: { kind: 'reconnecting', failedCycles: 0 } })
       await vi.advanceTimersByTimeAsync(1000)
       expect(sockets).toHaveLength(2)
     }

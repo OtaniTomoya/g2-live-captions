@@ -52,15 +52,15 @@ export function openSpeech(
   sdk.socket.addEventListener('close', () => {
     if (live()) fail('network')
   })
+  const language =
+    record.languageMode === 'multi'
+      ? hints?.length
+        ? { languages: [...hints] }
+        : {}
+      : { language: record.languageMode === 'ja' ? 'ja' : record.pinnedLanguage }
   sdk.socket.addEventListener('open', () => {
     if (!live() || requested) return
     requested = true
-    const language =
-      record.languageMode === 'multi'
-        ? hints?.length
-          ? { languages: [...hints] }
-          : {}
-        : { language: record.languageMode === 'ja' ? 'ja' : record.pinnedLanguage }
     sdk.send({
       type: 'session.update',
       session: {
@@ -84,10 +84,12 @@ export function openSpeech(
           !requested ||
           configured ||
           e.session?.type !== 'transcription' ||
-          input?.turn_detection != null ||
+          input?.turn_detection !== null ||
           input?.format?.type !== 'audio/pcm' ||
           input.format.rate !== 24000 ||
-          input.transcription?.model !== REALTIME_MODEL
+          input.transcription?.model !== REALTIME_MODEL ||
+          (input.transcription.language ?? undefined) !== language.language ||
+          JSON.stringify(input.transcription.languages ?? []) !== JSON.stringify(language.languages ?? [])
         )
           return fail('config')
         configured = true
@@ -97,16 +99,19 @@ export function openSpeech(
       fail('service')
     }
   })
-  return (samples: Int16Array, commit: boolean) => {
-    if (!live() || !configured) throw Error()
+  const check = () => {
+    if (!live() || !configured || sdk.socket.bufferedAmount > 320000) throw Error()
+  }
+  const send = (samples: Int16Array, commit: boolean) => {
+    check()
     const bytes = toLeBytes(samples)
     for (let i = 0; live() && i < bytes.length; i += 16384) {
-      if (sdk.socket.bufferedAmount > 320000) throw Error()
       const audio = btoa(String.fromCharCode(...bytes.subarray(i, i + 16384)))
       sdk.send({ type: 'input_audio_buffer.append', audio })
     }
     if (live() && commit) sdk.send({ type: 'input_audio_buffer.commit' })
   }
+  return Object.assign(send, { check })
 }
 
 import { STT_TEST_MESSAGE, type SttTestResult } from './deepgram'

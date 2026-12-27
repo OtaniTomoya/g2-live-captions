@@ -1,6 +1,6 @@
 import type { SttText } from './types'
 
-type Capture = Omit<SttText, 'text'>
+type Capture = Omit<SttText, 'text'> & { capped?: true }
 type Turn = {
   meta: Capture
   id?: string
@@ -17,7 +17,7 @@ export class Turns {
     return this.pending.length > 0
   }
   get dropped() {
-    return this.pending.reduce((sum, p) => sum + p.frames, 0)
+    return this.pending.reduce((sum, p) => sum + (p.final === undefined ? p.frames : 0), 0)
   }
   get busy() {
     return !!this.pending.find((t) => t.sent && !t.id)
@@ -48,7 +48,9 @@ export class Turns {
   }
   get preview(): SttText | undefined {
     const t = this.pending[0]
-    return t?.partial ? { ...t.meta, text: t.partial } : undefined
+    if (!t?.partial) return
+    const { capped: _capped, ...meta } = t.meta
+    return { ...meta, text: t.partial }
   }
   delta(id: string, fragment: string) {
     if (typeof id !== 'string' || !id || id.length > 256 || typeof fragment !== 'string') throw Error()
@@ -74,11 +76,18 @@ export class Turns {
     this.recent.add(id)
     if (this.recent.size > 64) this.recent.delete(this.recent.values().next().value!)
   }
+  salvage() {
+    this.pending = this.pending.filter((t) => t.final !== undefined)
+    return this.ready()
+  }
   complete(id: string, text: string) {
     const t = this.pending.find((t) => t.id === id)
     if (!id || !t?.sent || typeof text !== 'string' || text.length > 16384 || t.final !== undefined) throw Error()
     t.final = text
-    const ready: SttText[] = []
+    return this.ready()
+  }
+  private ready() {
+    const ready: (Capture & { text: string })[] = []
     while (this.pending[0]?.final !== undefined) {
       const first = this.pending.shift()!
       ready.push({ ...first.meta, text: first.final! })

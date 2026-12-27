@@ -2,7 +2,7 @@ import { FrameProcessor, type FrameProcessorEvent } from '@ricky0123/vad-web/dis
 import type { Model } from '@ricky0123/vad-web/dist/models/common'
 import type { PcmFrame, SttText } from './types'
 
-export type Segment = Omit<SttText, 'text'> & { audio: Float32Array }
+export type Segment = Omit<SttText, 'text'> & { audio: Float32Array; capped?: true }
 export type LocalRequest =
   | { files: Record<string, ArrayBuffer>; language: string; probe: boolean }
   | { frames: PcmFrame[]; behind: boolean; finish?: true }
@@ -40,11 +40,13 @@ export class LocalAudio {
   }
   async accept(frame: PcmFrame | null, behind: boolean) {
     const segments: Segment[] = []
+    let capped = false
     const collect = (event: FrameProcessorEvent) => {
       if (!('audio' in event) || !this.previous) return
       const { speaker, searchEpoch, translationEpoch } = this.previous
       const line: Segment = {
         audio: event.audio,
+        ...(capped && { capped: true as const }),
         speaker,
         startMs: Math.round(this.end - (event.audio.length - this.padding) / 16),
         endMs: Math.round(this.end),
@@ -60,8 +62,11 @@ export class LocalAudio {
       this.tail = new Float32Array(size)
       this.used = 0
       await this.detector.process(full, collect)
-      if (this.detector.audioBuffer.length >= 160) this.detector.endSegment(collect)
-      else if (this.stream && !this.padding && this.detector.speechRealStartFired) {
+      if (this.detector.audioBuffer.length >= 160) {
+        capped = true
+        this.detector.endSegment(collect)
+        capped = false
+      } else if (this.stream && !this.padding && this.detector.speechRealStartFired) {
         const { speaker, searchEpoch, translationEpoch } = this.previous!
         const meta = {
           speaker,

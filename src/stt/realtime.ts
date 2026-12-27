@@ -107,8 +107,9 @@ export class RealtimeStt implements SttEngine {
       this.queue.dropped += pump.turns.dropped
       const remaining = this.queue.drain()
       for (const f of [...pump.take(), ...remaining]) this.queue.push(f)
+      publish(pump.turns.salvage(), () => this.running && !this.cycle)
       clearPreview()
-      if (!this.running) return
+      if (!this.running || this.cycle) return
       if (fault === 'auth' || fault === 'config' || fault === 'quota') {
         this.queue.dropped += this.queue.length
         this.shutdown()
@@ -137,6 +138,21 @@ export class RealtimeStt implements SttEngine {
       if (!line || !live()) return
       partial = true
       this.emit({ ...line, ...language, type: 'partial', text: normalizeText(line.text) })
+    }
+    const publish = (lines: ReturnType<typeof pump.turns.complete>, current: () => boolean) => {
+      for (const { capped, ...line } of lines) {
+        if (!current()) return
+        const text = normalizeText(line.text)
+        this.emit({ type: 'results', isFinal: true, hasSpeech: !!text })
+        if (!current()) return
+        if (!text) {
+          clearPreview()
+          continue
+        }
+        partial = false
+        this.emit({ ...line, ...language, type: 'final', text })
+        if (!capped && current()) this.emit({ type: 'utteranceEnd', at: line.endMs })
+      }
     }
     const watch = () => {
       if (pump.turns.pendingResult && result === undefined) result = setTimeout(() => fail('service'), 15000)
@@ -201,28 +217,18 @@ export class RealtimeStt implements SttEngine {
             case 'conversation.item.input_audio_transcription.delta':
               if (e.delta === undefined) return
               preview(pump.turns.delta(e.item_id, e.delta))
+              if (live()) this.budget = onResults(this.budget)
               if (live()) this.emit({ type: 'results', isFinal: false, hasSpeech: !!e.delta.trim() })
               break
             case 'conversation.item.input_audio_transcription.completed': {
               const lines = pump.turns.complete(e.item_id, e.transcript)
+              this.budget = onResults(this.budget)
               if (!lines.length) return
               clearTimeout(result)
               result = undefined
               watch()
-              this.budget = onResults(this.budget)
-              for (const line of lines) {
-                if (!live()) return
-                const text = normalizeText(line.text)
-                this.emit({ type: 'results', isFinal: true, hasSpeech: !!text })
-                if (!live()) return
-                if (!text) {
-                  clearPreview()
-                  continue
-                }
-                partial = false
-                this.emit({ ...line, ...language, type: 'final', text })
-                if (live()) this.emit({ type: 'utteranceEnd', at: line.endMs })
-              }
+              publish(lines, live)
+              drain()
               preview(pump.turns.preview)
             }
           }

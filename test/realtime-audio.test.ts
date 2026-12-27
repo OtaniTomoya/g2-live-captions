@@ -141,6 +141,7 @@ it.each([80, 160, 512, 1024, 7000])('resamples VAD output at packet size %i', as
   source.stream = (samples, end) => {
     if (samples.length) out.push(...stream.processSamples(Int16Array.from(samples, (v) => v * 32768)))
     if (end) {
+      expect(!!end.capped).toBe(turns.length === 0)
       out.push(...stream.flushSamples())
       const whole = engine.resampleSamples(
         Int16Array.from(end.audio.subarray(0, turns.length ? 3080 : 81920), (v) => v * 32768),
