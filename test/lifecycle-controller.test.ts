@@ -6164,7 +6164,7 @@ describe('idle tools', () => {
           vi.unstubAllGlobals()
         }
       })
-      const enterTerminal = async (voice = true, label = '個人用') => {
+      const enterTerminal = async (voice = true, label = '個人用', tool: 'ask' | 'type' | 'terminal' = 'terminal') => {
         const id = crypto.randomUUID()
         const base = configured()
         const row = {
@@ -6178,14 +6178,22 @@ describe('idle tools', () => {
             apiKey: 'synthetic-agent-key',
           },
         }
+        const other = {
+          ...row,
+          id: crypto.randomUUID(),
+          label: '別の接続',
+          model: 'other',
+          endpoint: { ...row.endpoint, apiKey: 'synthetic-other' },
+        }
         const a = setup({
           settings: configured({
-            agents: [row],
-            defaultAgentId: id,
+            agents: [row, other],
+            defaultAgentId: tool === 'terminal' ? id : other.id,
+            askAgentId: tool === 'terminal' ? other.id : id,
             llmProviders: [],
             sttProviders: voice ? base.sttProviders : [],
             lensHintSeen: true,
-            hub: { ...base.hub, style: 'cards', tools: ['terminal'] },
+            hub: { ...base.hub, style: 'cards', tools: [tool] },
           }),
         })
         await advance(900)
@@ -6198,6 +6206,37 @@ describe('idle tools', () => {
         expect(main(a)).toContain('表示名')
         expect(main(a)).not.toContain('192.168')
         expect(a.fb.audio).toHaveLength(0)
+      })
+
+      it.each(['ask', 'type'] as const)('§128 opens the chosen Ask connection before %s input', async (tool) => {
+        const a = await enterTerminal(true, '質問専用', tool)
+        expect(main(a)).toContain('接続 1')
+        expect(main(a)).toContain('質問専用')
+        expect(a.fb.audio).toHaveLength(0)
+        a.fb.gesture(tool === 'ask' ? tap : next)
+        await advance(900)
+        if (tool === 'ask') {
+          const send = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error())
+          try {
+            expect(a.stts).toHaveLength(1)
+            a.fb.audioFrame()
+            a.stt().final('明日の準備', 'self')
+            a.fb.gesture(tap)
+            await advance(1200)
+            expect(main(a)).toContain('質問専用')
+            expect(send).not.toHaveBeenCalled()
+            a.fb.gesture(tap)
+            await advance(1000)
+            expect(send).toHaveBeenCalledOnce()
+            expect(JSON.parse(String(send.mock.calls[0]?.[1]?.body))).toMatchObject({
+              model: 'example',
+              messages: [{ role: 'user', content: '明日の準備' }],
+            })
+          } finally {
+            send.mockRestore()
+          }
+        } else expect(main(a)).toContain('A-I')
+        expect(a.transport.calls).toHaveLength(0)
       })
       const openTerminal = async (voice = true) => {
         const a = await enterTerminal(voice)

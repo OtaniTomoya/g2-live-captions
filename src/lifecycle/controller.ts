@@ -635,8 +635,10 @@ export class LifecycleController implements AppController {
     const settings = this.d.getSettings()
     this.hub.leave()
     this.leaveVoice()
+    const askAgentId = terminal ? null : settings.askAgentId
     this.askTile = new AskTile({
-      terminal,
+      terminal: terminal || !!askAgentId,
+      askAgentId,
       ready: (ms) => this.renderer.promptReady('start', ms),
       settings,
       db: this.d.db,
@@ -660,7 +662,7 @@ export class LifecycleController implements AppController {
         }
       },
     })
-    if (terminal) this.askTile.terminal()
+    if (terminal || askAgentId) this.askTile.terminal()
     else if (typed) this.askTile.type()
     else void this.askTile.listen()
     this.changed()

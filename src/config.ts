@@ -379,6 +379,7 @@ export const DEFAULT_SETTINGS = {
   commands: [] as string[],
   agents: [] as AgentRecord[],
   defaultAgentId: null as string | null,
+  askAgentId: null as string | null,
   audience: null,
   mail: null,
   calendar: null,
@@ -436,6 +437,7 @@ export const SettingsSchema = z.object({
     .refine((rows) => rows.length <= MAX_RECORDS && new Set(rows.map((row) => row.id)).size === rows.length)
     .catch([]),
   defaultAgentId: z.uuid().nullable().catch(null),
+  askAgentId: z.uuid().nullable().catch(null),
   audience: audienceRecord.nullable().catch(null),
   mail: mailRecord.nullable().catch(null),
   calendar: calendarRecord.catch(null),
@@ -759,6 +761,7 @@ function decodeSettings(raw: string): Settings {
   const parsed = SettingsSchema.safeParse(json)
   if (!parsed.success) throw new UnreadableSettings()
   if (parsed.data.privateMode) parsed.data.debugLog = false
+  if (!parsed.data.agents.some((a) => a.id === parsed.data.askAgentId)) parsed.data.askAgentId = null
   return parsed.data
 }
 
@@ -799,6 +802,7 @@ export async function saveSettings(store: KeyValueStore, s: Settings): Promise<v
     !same(parsed.agents, norm(s.agents, agentRecord)) ||
     new Set(s.agents.map((a) => a.id)).size !== s.agents.length ||
     parsed.defaultAgentId !== s.defaultAgentId ||
+    parsed.askAgentId !== s.askAgentId ||
     s.llmProviders.length > MAX_RECORDS ||
     s.sttProviders.length > MAX_RECORDS ||
     !same(parsed.llmProviders, norm(s.llmProviders, LlmRecordSchema)) ||
@@ -822,6 +826,7 @@ export function withoutKeys(s: Settings): Settings {
     commands: [],
     agents: [],
     defaultAgentId: null,
+    askAgentId: null,
     audience: null,
     mail: null,
     calendar: null,

@@ -21,6 +21,7 @@ import { readerPages, readerText } from './reader'
 
 interface Options {
   terminal: boolean
+  askAgentId: string | null
   ready: (ms: number) => boolean
   settings: Settings
   valid: () => boolean
@@ -121,7 +122,7 @@ export class AskTile {
   }
   private destination() {
     const s = this.d.settings
-    const row = s.agents.find((a) => a.id === s.defaultAgentId)
+    const row = s.agents.find((a) => a.id === (this.d.askAgentId ?? s.defaultAgentId))
     if (
       !row ||
       agentIssue(row, s) ||
@@ -166,7 +167,13 @@ export class AskTile {
   }
   terminal() {
     const destination = this.destination()
-    if (!destination) return this.display('error', 'スマホで既定の接続先と表示名を確認してください。')
+    if (!destination)
+      return this.display(
+        'error',
+        this.d.askAgentId
+          ? 'スマホで質問の送信先と表示名を確認してください。'
+          : 'スマホで既定の接続先と表示名を確認してください。',
+      )
     this.display(
       'choose',
       destination.name +

@@ -16,7 +16,12 @@ import { GuideResults } from './manual'
 import { usePhoneVoice } from './phone-voice'
 import { useOperation } from './recap'
 
+import { AskDestination, TerminalPage } from './terminal'
 export function PhoneChat() {
+  const { settings } = useData()
+  return settings.askAgentId ? <TerminalPage ask key={settings.askAgentId} /> : <StandardChat />
+}
+function StandardChat() {
   const { settings, pendingAI } = useData()
   const [listening, listen] = useState(false)
   const op = useOperation()
@@ -207,6 +212,7 @@ export function PhoneChat() {
     )
   return (
     <Page title="AIとチャット" back={true}>
+      <AskDestination op={op} disabled={listening || voice.busy || !!attachment || !!image.photo} />
       <ion-list inset={true}>
         <ion-item
           button={true}
