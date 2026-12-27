@@ -2866,7 +2866,7 @@ export class LifecycleController implements AppController {
 
   /** A heartbeat can replace a failed heartbeat, but cannot save a failed checkpoint. */
   private clearSaveWarning(run: Run): void {
-    if (this.board.db && !run.retryState) this.setStatus('db', null)
+    if (this.board.db && !run.retryState && !run.pendingNote) this.setStatus('db', null)
   }
 
   /** Pending segments, cues and minutes, then state (SPEC §10). Writes are serialized in call order. */
@@ -2900,12 +2900,20 @@ export class LifecycleController implements AppController {
       let appended = rows.length === 0
       let cuesAppended = cues.length === 0
       let minutesAppended = minutes.length === 0
-      try {
-        if (run.pendingNote) {
+      // A failed note must never requeue or evict unrelated speech, cues or minutes.
+      if (run.pendingNote) {
+        try {
           run.ringNotes = await appendSessionNote(this.d.db, run.id, run.pendingNote)
           run.pendingNote = undefined
-          if (this.run === run) this.changed()
+        } catch {
+          this.setStatus('db', { severity: 'error', text: STATUS_TEXT.saveFailed })
         }
+        if (this.run === run && !run.pendingNote) {
+          this.sessionRing?.noteSaved()
+          this.changed()
+        }
+      }
+      try {
         if (!appended) {
           const keys = await appendSegments(this.d.db, rows, at)
           keys.forEach((key, i) => {
@@ -3419,6 +3427,8 @@ export class LifecycleController implements AppController {
   }
   private ringWarning() {
     const mic = this.audio.current.kind
+    if (mic === 'closeError') return '▲ マイク確認'
+    if (this.sttBlocked) return '▲ 認識停止'
     if (mic === 'noAudio' || mic === 'error') return '▲ 音声なし'
     if (this.sttKind === 'gaveUp' || this.sttKind === 'error') return '▲ 認識停止'
     if (this.run?.pendingNote && this.board.db) return '▲ 未保存'

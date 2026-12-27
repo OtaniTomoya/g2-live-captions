@@ -132,12 +132,19 @@ export class SessionRing {
     if (g.kind === 'scrollUp') return this.display('review', this.draft)
     if (g.kind === 'click') void this.submit(this.phase)
   }
+  private awaitingRetry = false
+  noteSaved() {
+    if (!this.awaitingRetry) return
+    this.awaitingRetry = false
+    this.display('result', 'メモを追加しました。')
+  }
   private async submit(kind: 'ask' | 'note') {
     if (!this.d.safe(this.draft)) return this.d.close()
     this.display('busy', kind === 'note' ? 'メモを追加中' : '回答を待っています')
     try {
       if (kind === 'note') {
         const result = await this.d.save(this.draft, this.life.signal)
+        this.awaitingRetry = result === 'retry'
         if (this.active())
           this.display(
             'result',

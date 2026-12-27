@@ -12457,6 +12457,44 @@ describe('§119 ring in a live session', () => {
     expect(main(e)).toContain('表示できません')
     expect(e.fb.lensText()).not.toMatch(/demo1234|example\.invalid/)
   })
+  it.each(['mic', 'stt'])('warns on entering text after a %s failure', async (source) => {
+    const e = setup()
+    await startPhone(e)
+    if (source === 'stt') {
+      e.setSettings(deleteRecord(e.settings(), 'stt', e.settings().activeSttId ?? ''))
+      await settle()
+    } else {
+      e.fb.setFailClose(true)
+      await finish(e.c.setMic('glasses'))
+      e.fb.setFailClose(false)
+    }
+    await review(e)
+    expect(e.fb.texts.filter((t) => t.id === CONTAINER_ID.footer).at(-1)?.content).toContain(
+      source === 'mic' ? 'マイク確認' : '認識停止',
+    )
+  })
+  it('checkpoints speech independently and updates the receipt after note retry', async () => {
+    const e = setup()
+    await startPhone(e)
+    e.c.setCueState('off')
+    const key = await review(e)
+    await key(tap)
+    const hook = e.db.sessions.hook('updating')
+    const reject = (patch: object) => {
+      if ('ringNotes' in patch) throw new Error('AbortError')
+    }
+    hook.subscribe(reject)
+    await key(tap)
+    expect(main(e)).toContain('未保存')
+    await say(e, '発話を保存')
+    await advance(5000)
+    expect((await e.db.segments.toArray()).map((row) => row.text)).toEqual(['発話を保存'])
+    hook.unsubscribe(reject)
+    await say(e, '次の発話')
+    await advance(5000)
+    expect(e.live()?.ringNotes).toEqual(['a'])
+    expect(main(e)).toContain('追加しました')
+  })
   it('keeps recognition failure visible while editing', async () => {
     const e = setup()
     await startPhone(e)
