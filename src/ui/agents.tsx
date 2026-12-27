@@ -6,7 +6,15 @@ import { evValue, Hint, Page } from './common'
 import { useData } from './env'
 import { useOperation } from './recap'
 
-type Draft = { original?: AgentRecord; kind: AgentKind; label: string; base: string; model: string; key: string }
+type Draft = {
+  clearId?: boolean
+  original?: AgentRecord
+  kind: AgentKind
+  label: string
+  base: string
+  model: string
+  key: string
+}
 function blank(kind: AgentKind): Draft {
   return { kind, label: '', base: '', model: '', key: '' }
 }
@@ -40,6 +48,11 @@ export function AgentsPage() {
       report('保存しました。')
     }
   }
+  const protectedId =
+    draft?.kind === 'openclaw' &&
+    draft.original?.kind === 'openclaw' &&
+    !draft.clearId &&
+    unsafeModelLabel(draft.original.model, settings)
   const save = (e: Event) =>
     run(e, async (_, active) => {
       if (!draft) return
@@ -55,6 +68,7 @@ export function AgentsPage() {
         model: model.trim(),
         endpoint: agentEdit(original, kind, base, key),
       }
+      if (protectedId && !row.model) return report('IDを再入力するか、解除してください。')
       const issue = agentIssue(row, settings)
       if (issue) {
         report(issue)
@@ -202,6 +216,14 @@ export function AgentsPage() {
             <Hint>この種類は接続先を登録した個人用ビルドで利用できます。</Hint>
           ) : (
             <>
+              {protectedId && !draft.model.trim() && (
+                <>
+                  <Hint>現在のIDはキーと重なるため表示できません。再入力するか、解除してください。</Hint>
+                  <ion-button disabled={busy} fill="outline" onClick={() => edit({ clearId: true })}>
+                    IDを解除
+                  </ion-button>
+                </>
+              )}
               {draft.kind === 'model' && <Hint>モデル名は提供元の表記どおりに入力してください。</Hint>}
               <ion-button expand="block" disabled={busy || !bases.includes(draft.base)} onClick={save}>
                 保存

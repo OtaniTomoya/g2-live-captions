@@ -16,7 +16,7 @@ import {
 import { actionMenuLabels, actionsMenu } from '../src/glasses/screen'
 import { LLM_EFFORT_UNSUPPORTED } from '../src/llm/check'
 import { BUILTIN_MODES, newCustomMode } from '../src/modes'
-import { NOT_WHITELISTED_MESSAGE } from '../src/providers'
+import { AGENT_ORIGINS, NOT_WHITELISTED_MESSAGE } from '../src/providers'
 import { settingsDraft } from '../src/settings-draft'
 import { REFUSAL } from '../src/status'
 import { openStartSheet } from '../src/ui/home'
@@ -2250,6 +2250,41 @@ describe('§120 agent settings', () => {
     expect(top().textContent).toContain('デモでは')
     expect(top().querySelector('ion-input')).toBeNull()
     expect(top().textContent).not.toContain('接続を確認')
+  })
+  it('does not silently clear a protected OpenClaw ID on rename', async () => {
+    const h = await open()
+    const site = 'https://private.invalid'
+    const before = AGENT_ORIGINS.openclaw
+    vi.stubGlobal('origin', 'https://app.invalid')
+    try {
+      AGENT_ORIGINS.openclaw = new Set([site])
+      const row = {
+        id: crypto.randomUUID(),
+        kind: 'openclaw' as const,
+        label: '試験',
+        model: 'team-local',
+        endpoint: { baseUrl: site + '/v1', apiKey: 'synthetic-first', keyOrigin: site },
+      }
+      await h.store.update((s) => ({
+        ...s,
+        agents: [
+          row,
+          { ...row, id: crypto.randomUUID(), label: '別', model: '', endpoint: { ...row.endpoint, apiKey: 'local' } },
+        ],
+      }))
+      await settle()
+      await click($('ion-item[detail]'))
+      await input($('ion-input[label="表示名"]'), '変更')
+      await click(byText('保存', 'ion-button'))
+      expect(h.store.get().settings.agents[0]?.model).toBe('team-local')
+      expect(top().textContent).toContain('再入力')
+      await click(byText('IDを解除', 'ion-button'))
+      await click(byText('保存', 'ion-button'))
+      expect(h.store.get().settings.agents[0]?.model).toBe('')
+    } finally {
+      AGENT_ORIGINS.openclaw = before
+      vi.unstubAllGlobals()
+    }
   })
   it('discards unsaved keys on endpoint switches and cancels outdated tests', async () => {
     const h = await open()
