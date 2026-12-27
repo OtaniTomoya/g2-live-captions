@@ -1,12 +1,22 @@
+import { liveQuery } from 'dexie'
 import type { AppDB, PostJob } from './db'
 import { initialRecapSettings, selectedRecap } from './recap'
 import { generateRecap, type RecapDependencies } from './recap-job'
+import { COMMAND_SUCCESS, memoryText, sendCommand } from './terminal'
 
 export interface Destination {
+  verifyMemory?(id: string): Promise<boolean>
+  memoryDestination?(): string | undefined
   summaryDestination(): string | undefined
   verifyDestination(id: string): Promise<boolean>
 }
-type Options = RecapDependencies & { destination: Destination; refresh: () => void; online?: () => boolean }
+type Options = RecapDependencies & {
+  launch?: string
+  sharing?: AbortSignal
+  destination: Destination
+  refresh: () => void
+  online?: () => boolean
+}
 const interrupted = '自動整理が中断されました。要約を作成すると、改めて利用回数を使います。'
 const disabled =
   '終了時に要約用AIを利用できなかったため、端末内で整理しました。必要ならモードとAI設定を確認し、「要約を作成」を押してください。'
@@ -152,7 +162,10 @@ async function processOwned(opts: Options, id: string, signal: AbortSignal) {
         },
       )
       if (!result.ok) await stop(!signal.aborted && (mismatch || !valid()) ? changed : result.message)
-      else refresh()
+      else {
+        await shareAutomatic(opts, id, token, signal).catch(() => {})
+        refresh()
+      }
       return
     } catch {
       const row = await db.sessions.get(id)
@@ -165,4 +178,106 @@ async function processOwned(opts: Options, id: string, signal: AbortSignal) {
   await stop(
     '自動整理を開始できませんでした。アプリを開き直し、議事録の設定と端末の保存状態を確認してから、必要なら「要約を作成」を押してください。',
   )
+}
+
+async function shareAutomatic(opts: Options, id: string, token: string, parent: AbortSignal) {
+  const cancel = new AbortController()
+  const signal = AbortSignal.any([parent, cancel.signal, ...(opts.sharing ? [opts.sharing] : [])])
+  const { destination, db, getSettings } = opts
+  const post = (await db.sessions.get(id))?.post
+  const request = post?.memory
+  if (
+    !request ||
+    post?.id !== token ||
+    post.phase !== 'done' ||
+    request.state !== 'skipped' ||
+    !request.launch ||
+    request.launch !== opts.launch
+  )
+    return
+  const settings = getSettings()
+  const row = settings.agents.find((r) => r.id === settings.defaultAgentId)
+  const active = () =>
+    !signal.aborted &&
+    !document.hidden &&
+    settings === getSettings() &&
+    !opts.savingAI?.() &&
+    destination.memoryDestination?.() === request.consent
+  const verify = async () => active() && !!(await destination.verifyMemory?.(request.consent)) && active()
+  if (!row || row.kind === 'model' || !(await verify())) return
+  const recap = await db.recaps.get(id)
+  if (!recap || recap.generation !== request.generation || recap.revision !== 0) return
+  const text = memoryText(recap, settings)
+  if (!text) return
+  async function check(state: 'skipped' | 'uncertain') {
+    const session = await db.sessions.get(id)
+    if (session?.mergeId) throw new Error('merged')
+    const current = session?.post
+    if (
+      current?.id !== token ||
+      current.phase !== 'done' ||
+      current.memory?.state !== state ||
+      current.memory.generation !== recap?.generation ||
+      current.memory.consent !== request?.consent ||
+      current.memory.launch !== opts.launch ||
+      (await db.memoryGrants.get('agent'))?.generation !== request?.consent ||
+      (await db.deletion.count()) ||
+      !active()
+    )
+      throw new Error('expired')
+  }
+  const watch = liveQuery(() =>
+    db
+      .transaction('r', db.sessions, db.recaps, db.memoryGrants, db.deletion, async () => {
+        const saved = await db.sessions.get(id)
+        const current = await db.recaps.get(id)
+        return (
+          !saved?.mergeId &&
+          saved?.post?.id === token &&
+          current?.generation === recap.generation &&
+          memoryText(current, settings) === text &&
+          (await db.memoryGrants.get('agent'))?.generation === request.consent &&
+          !(await db.deletion.count())
+        )
+      })
+      .catch(() => false),
+  ).subscribe({
+    next: (valid) => {
+      if (!valid) cancel.abort()
+    },
+    error: () => cancel.abort(),
+  })
+  try {
+    const result = await sendCommand(
+      db,
+      settings,
+      row,
+      text,
+      signal,
+      active,
+      () => {},
+      fetch,
+      opts.now,
+      undefined,
+      undefined,
+      recap,
+      {
+        mark: async () => {
+          await check('skipped')
+          await db.sessions.update(id, { 'post.memory.state': 'uncertain' })
+        },
+        verify: async () => {
+          if (!(await verify())) throw new Error('expired')
+        },
+        check: () => check('uncertain'),
+      },
+    )
+    if (result === COMMAND_SUCCESS && active())
+      await db.transaction('rw', db.sessions, db.deletion, db.memoryGrants, async () => {
+        await check('uncertain')
+        await db.sessions.update(id, { 'post.memory.state': 'acknowledged' })
+      })
+  } finally {
+    watch.unsubscribe()
+  }
 }

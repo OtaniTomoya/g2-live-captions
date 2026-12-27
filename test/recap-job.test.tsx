@@ -821,3 +821,81 @@ it('rejects a credential in saved speech before reservation', async () => {
   expect(transport.calls).toHaveLength(0)
   expect(await db.usage.count()).toBe(0)
 })
+
+it.each([
+  'key',
+  'default',
+  'private',
+  'minutes',
+  'revoke',
+  'keep',
+  'other',
+  'grantFailure',
+  'revokeFailure',
+  'notice',
+] as const)('§134 memory consent %s', async (mode) => {
+  const { store, kv, db } = await harness()
+  const { AGENT_ORIGINS } = await import('../src/providers')
+  const { withoutKeys } = await import('../src/config')
+  const { AppStore } = await import('../src/ui/store')
+  const site = 'https://assistant.invalid'
+  const before = AGENT_ORIGINS.hermes
+  vi.stubGlobal('origin', 'https://app.invalid')
+  AGENT_ORIGINS.hermes = new Set([site])
+  try {
+    const row = {
+      id: crypto.randomUUID(),
+      kind: 'hermes' as const,
+      label: '接続先',
+      model: '',
+      endpoint: { baseUrl: site + '/v1', keyOrigin: site, apiKey: 'test-memory-key' },
+    }
+    await store.update((s) => ({ ...s, agents: [row], defaultAgentId: row.id }))
+    expect(store.memoryDestination()).toBeUndefined()
+    if (mode === 'grantFailure') {
+      const save = kv.set.bind(kv)
+      vi.spyOn(kv, 'set').mockImplementationOnce(async (k, v) => {
+        await save(k, v)
+        return false
+      })
+      await expect(store.grantMemory(store.get().settings)).rejects.toThrow()
+      expect((await AppStore.open(kv, db)).memoryDestination()).toBeUndefined()
+      expect(await db.memoryGrants.count()).toBe(0)
+      return
+    }
+    await store.grantMemory(store.get().settings)
+    const grant = store.get().settings.memoryConsent!
+    expect(store.memoryDestination()).toBe(grant)
+    expect(await store.verifyMemory(grant)).toBe(true)
+    expect(withoutKeys(store.get().settings).memoryConsent).toBeUndefined()
+    if (mode === 'revokeFailure') {
+      vi.spyOn(kv, 'set').mockResolvedValueOnce(false)
+      await expect(store.update((s) => ({ ...s, memoryConsent: undefined }))).rejects.toThrow()
+      expect(await store.verifyMemory(grant)).toBe(false)
+      expect((await AppStore.open(kv, db)).memoryDestination()).toBeUndefined()
+      return
+    }
+    if (mode === 'notice') {
+      const notices: (string | undefined)[] = []
+      const stop = store.subscribe(() => notices.push(store.memoryDestination()))
+      await store.update((s) => ({ ...s, llmProviders: s.llmProviders.map((r) => ({ ...r, model: 'changed-model' })) }))
+      stop()
+      expect(notices.at(-1)).toBe(grant)
+      return
+    }
+    const target = mode === 'other' ? await AppStore.open(kv, db) : store
+    if (mode === 'key')
+      await target.update((s) => ({ ...s, agents: [{ ...row, endpoint: { ...row.endpoint, apiKey: 'changed' } }] }))
+    if (mode === 'default') await target.update((s) => ({ ...s, defaultAgentId: null }))
+    if (mode === 'private') await target.update((s) => ({ ...s, privateMode: true }))
+    if (mode === 'minutes') await target.saveConversationAI('showMinutes', false)
+    if (mode === 'revoke' || mode === 'other') await target.update((s) => ({ ...s, memoryConsent: undefined }))
+    if (mode === 'other') await store.update((s) => ({ ...s, debugLog: true }))
+    if (mode === 'keep') await target.update((s) => ({ ...s, debugLog: true }))
+    expect(await store.verifyMemory(grant)).toBe(mode === 'keep')
+    expect(target.get().settings.memoryConsent).toBe(mode === 'keep' ? grant : undefined)
+  } finally {
+    AGENT_ORIGINS.hermes = before
+    vi.unstubAllGlobals()
+  }
+})

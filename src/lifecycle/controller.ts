@@ -273,6 +273,7 @@ function startUse(mode: Mode, ai: ConversationAI) {
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
 interface Run {
+  memoryConsent?: string | undefined
   pendingNote?: string | undefined
   ringNotes: readonly string[]
   presentation?: Presentation
@@ -547,6 +548,7 @@ export class LifecycleController implements AppController {
       translation: () => (this.run?.lensOff ? undefined : this.run?.translation),
       display: () => this.d.getSettings().display,
       searchEnabled: () => this.d.getSettings().search.enabled,
+      memoryEnabled: () => !!this.d.postprocess?.memoryDestination?.(),
       portraitEnabled: () => this.d.getSettings().search.portraits,
       onEffect: (e) => void this.onEffect(e),
       now: this.now,
@@ -1390,6 +1392,13 @@ export class LifecycleController implements AppController {
   readonly pageLifetime = new AbortController()
   private readonly finishing = new Set<string>()
   private processing: { id: string; job: AbortController } | undefined
+  private memoryLaunch = crypto.randomUUID()
+  private sharingLifetime = new AbortController()
+  interruptMemory() {
+    this.sharingLifetime.abort()
+    this.sharingLifetime = new AbortController()
+    this.memoryLaunch = crypto.randomUUID()
+  }
   private processingLifetime = new AbortController()
   private queue = Promise.resolve()
 
@@ -1408,6 +1417,7 @@ export class LifecycleController implements AppController {
     this.locationRequest?.abort()
     this.web.configure(undefined, this.now())
     this.run?.translation.configure(false)
+    this.interruptMemory()
     this.processingLifetime.abort()
     if (!this.disposed && !this.run) this.lens.render()
   }
@@ -1453,6 +1463,8 @@ export class LifecycleController implements AppController {
             await processSession(
               {
                 destination,
+                launch: this.memoryLaunch,
+                sharing: this.sharingLifetime.signal,
                 db: this.d.db,
                 now: this.now,
                 transport: this.transport,
@@ -1640,6 +1652,7 @@ export class LifecycleController implements AppController {
     valid = () => true,
   ) {
     const signal = this.startSignal
+    const consentAtStart = this.d.postprocess?.memoryDestination?.()
     if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)
     const page = this.renderer.whenCreated(this.d.pageWaitMs ?? PAGE_WAIT_MS)
     const revision = this.micRevision
@@ -1684,6 +1697,8 @@ export class LifecycleController implements AppController {
     this.hub.leave()
     this.leaveVoice()
     this.run = run
+    if (run.persisted && !presentation && run.ai.showMinutes && !isCaptionsOnly(mode))
+      run.memoryConsent = consentAtStart
     if (presentation) run.presentation = presentation
     presentation?.watch(this.d.db, () => this.invalidateScript(run))
     this.expireMeeting()
@@ -2002,6 +2017,15 @@ export class LifecycleController implements AppController {
         ? {
             id: crypto.randomUUID(),
             sessionCap: this.d.getSettings().caps.sessionCalls,
+            ...(reason === 'end' &&
+              !run.saveIncomplete &&
+              run.memoryConsent &&
+              run.memoryConsent === this.d.postprocess.memoryDestination?.() && {
+                memory: {
+                  consent: run.memoryConsent,
+                  launch: this.hubBackground || globalThis.document?.hidden ? '' : this.memoryLaunch,
+                },
+              }),
             ...(!run.ai.showMinutes
               ? { localReason: '議事録がオフのため、端末内でのみ整理しました。' }
               : this.engine.calls >= this.d.getSettings().caps.sessionCalls
@@ -3167,6 +3191,7 @@ export class LifecycleController implements AppController {
         this.closeAsk()
         this.closeSessionRing()
         this.hubBackground = true
+        this.interruptMemory()
         if (this.reader instanceof AudienceReader) this.closeReader()
         this.reminder('', '')
         this.dictation?.cancel()

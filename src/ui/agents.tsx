@@ -84,7 +84,7 @@ export function AgentsPage() {
         active,
       )
     })
-  const action = (e: Event, row: AgentRecord, task: 'remove' | 'select' | 'test' | 'device' | 'lens') =>
+  const action = (e: Event, row: AgentRecord, task: 'memory' | 'remove' | 'select' | 'test' | 'device' | 'lens') =>
     run(e, async (signal, active) => {
       if (settings !== store.get().settings || !active()) return
       if (task === 'lens') {
@@ -187,6 +187,43 @@ export function AgentsPage() {
           testing.current = false
         })
         if (active() && store.get().settings === settings) report(redact(row.label, settings) + '　' + message)
+        return
+      }
+      if (task === 'memory') {
+        if (controller.demo || row.id !== settings.defaultAgentId || row.kind === 'model') return
+        if (settings.memoryConsent) {
+          await change((s) => ({ ...s, memoryConsent: undefined }), active)
+          return
+        }
+        const issue = agentIssue(row, settings)
+        if (issue) return report(issue)
+        if (!store.summaryDestination()) return report('通常モードで議事録をオンにし、要約用のAIを設定してください。')
+        if (
+          !(await overlays.confirm({
+            signal,
+            header: '会話の要約を自動で共有しますか？',
+            message: redact(
+              '接続' +
+                (rows.indexOf(row) + 1) +
+                '　' +
+                row.label +
+                '　' +
+                agentTypes[row.kind] +
+                '　' +
+                agentModel(row) +
+                '　' +
+                row.endpoint.baseUrl +
+                '。これから保存する会話の自動要約を送信し、記憶を依頼します。録音前に全員の同意を得てください。料金が発生したり、接続先で操作が実行されたりする場合があります。送信は取り消せず、このアプリで削除しても接続先の記録は残ります。',
+              settings,
+            ),
+            confirm: '自動共有を許可する',
+          })) ||
+          !active() ||
+          controller.demo
+        )
+          return
+        await store.grantMemory(settings, active)
+        if (active()) report('次の会話から要約を自動で共有します。')
         return
       }
       if (task === 'select') {
@@ -417,6 +454,21 @@ export function AgentsPage() {
               <ion-item button disabled={busy} onClick={(e: Event) => action(e, row, 'select')}>
                 {settings.defaultAgentId === row.id ? '既定を解除' : '既定にする'}
               </ion-item>
+              {settings.defaultAgentId === row.id && row.kind !== 'model' && (
+                <ion-item
+                  button
+                  data-testid="memory-consent"
+                  disabled={busy}
+                  onClick={(e: Event) => action(e, row, 'memory')}
+                >
+                  <ion-label class="ion-text-wrap">
+                    {settings.memoryConsent ? '要約の自動共有を停止' : '要約の自動共有を設定'}
+                    <p>
+                      保存する会話の自動要約をこの接続先に送り、記憶を依頼します。既定の変更や接続設定の変更でオフになります。
+                    </p>
+                  </ion-label>
+                </ion-item>
+              )}
               <ion-item button disabled={busy} onClick={(e: Event) => action(e, row, 'remove')}>
                 <ion-label color="danger">接続設定を削除</ion-label>
               </ion-item>

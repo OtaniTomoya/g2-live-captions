@@ -259,7 +259,7 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
         (await confirmAction({
           header: '設定を初期化しますか？',
           message:
-            '先に場所の自動記録をオフにし、設定と保存したキー、カレンダーの連携情報を削除します。連携していた場合はGoogleアカウントで許可を取り消してください。通知メールを予約していた場合は配信元を無効にし、再開前に専用キーを変更してください。会話と保存した場所は残ります。次の会話を始める前にプライベートモードの設定を確認してください。',
+            '先に場所の自動記録と要約の自動共有をオフにし、設定と保存したキー、カレンダーの連携情報を削除します。連携していた場合はGoogleアカウントで許可を取り消してください。通知メールを予約していた場合は配信元を無効にし、再開前に専用キーを変更してください。会話と保存した場所は残ります。次の会話を始める前にプライベートモードの設定を確認してください。',
           confirm: '初期化する',
           destructive: true,
         }).catch(() => false))
@@ -267,7 +267,7 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
         showStartup(root, '設定を初期化しています…')
         try {
           if (!db) throw new Error('missing database')
-          await withTimeout(db.placeConsent.clear())
+          await withTimeout(Promise.all([db.placeConsent.clear(), db.memoryGrants.clear()]))
         } catch {
           db?.close()
           await recovery(root, false)
@@ -333,7 +333,10 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
   document.addEventListener(
     'visibilitychange',
     () => {
-      if (document.visibilityState !== 'visible') return main.closeAsk()
+      if (document.visibilityState !== 'visible') {
+        main.interruptMemory()
+        return main.closeAsk()
+      }
       main.resumeProcessing()
       void main.recover()
       void translate.recover()

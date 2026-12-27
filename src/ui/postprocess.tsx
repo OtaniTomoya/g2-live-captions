@@ -12,7 +12,15 @@ export function automaticTitle(s: SessionRow) {
 }
 export function postStatus(s: SessionRow) {
   const p = s.post
-  if (!p) return s.postCalls ? '編集前の自動整理　AI利用 ' + s.postCalls + '回' : ''
+  const state = p?.memory?.state ?? s.previousSharing
+  const memory = !state
+    ? ''
+    : state === 'acknowledged'
+      ? '　要約の共有先から回答あり。記憶の有無は接続先で確認してください。'
+      : state === 'uncertain'
+        ? '　要約の共有結果は未確認です。接続先で確認してください。'
+        : '　要約は自動共有されていません。'
+  if (!p) return (s.postCalls ? '編集前の自動整理　AI利用 ' + s.postCalls + '回' : '') + memory
   const label =
     p.phase === 'queued'
       ? (p.message ?? '自動整理の準備中（再起動後は設定を確認できた場合のみ再開）')
@@ -21,7 +29,14 @@ export function postStatus(s: SessionRow) {
         : p.phase === 'done'
           ? '自動整理が完了しました'
           : p.message
-  return (label ?? '自動整理を停止しました') + '　AI利用 ' + p.spent + (p.total ? ' / ' + p.total : '') + '回'
+  return (
+    (label ?? '自動整理を停止しました') +
+    '　AI利用 ' +
+    p.spent +
+    (p.total ? ' / ' + p.total : '') +
+    '回' +
+    (p.phase === 'queued' || p.phase === 'sending' ? '' : memory)
+  )
 }
 
 type ReviewProps = {

@@ -106,7 +106,9 @@ export async function sendCommand(
   review?: RunReview,
   thread?: Thread,
   memory?: Recap,
+  automatic?: { mark: () => Promise<void>; verify: () => Promise<void>; check: () => Promise<void> },
 ) {
+  if (automatic && !memory) return '要約を確認してください。'
   if (thread && (review || !usable(settings, row, thread))) return 'スレッドを選び直してください。'
   if (
     memory &&
@@ -134,6 +136,7 @@ export async function sendCommand(
     const slot = await abortable(
       takeDailyCall(db, now, () => settings.caps.dailyCalls, signal, {
         validate: check,
+        ...(automatic && { markDispatch: automatic.mark }),
         receipt: {},
         ...(memory
           ? { recapSources: () => memoryCurrent(db, settings, memory, text) }
@@ -181,14 +184,16 @@ export async function sendCommand(
       maxRetries: 0,
       timeout: 30000,
       fetch: async (input, init) => {
+        await automatic?.verify()
         if (
           sent ||
           String(input) !== baseURL + '/chat/completions' ||
           init?.method !== 'POST' ||
           (memory
-            ? !(await db.transaction('r', [db.sessions, db.recaps, db.deletion], () =>
-                memoryCurrent(db, settings, memory, text),
-              ))
+            ? !(await db.transaction('r', [db.sessions, db.recaps, db.deletion, db.memoryGrants], async () => {
+                await automatic?.check()
+                return memoryCurrent(db, settings, memory, text)
+              }))
             : await db.deletion.get('all')) ||
           slot.row.day !== localDay(now())
         )

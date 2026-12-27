@@ -38,6 +38,7 @@ async function setup(enabled = true) {
         db,
         transport,
         destination,
+        launch: 'current',
         refresh,
         online,
         getSettings: () => store.get().settings,
@@ -504,4 +505,140 @@ it('never retries a timeout after a paid request', async () => {
   expect(await post()).toMatchObject({ phase: 'stopped', attempts: 1, spent: 1 })
   expect(transport.calls).toHaveLength(1)
   expect(await count()).toBe(1)
+})
+it.each([
+  'ok',
+  'unknown',
+  'relaunch',
+  'revoke',
+  'late',
+  'disable',
+  'limit',
+  'withdraw',
+  'erase',
+  'regenerate',
+  'merged',
+  'mergeDuring',
+  'stopped',
+  'truncated',
+  'roundtrip',
+  'openclaw',
+  'concurrent',
+] as const)('§134 send only the authorized automatic recap %s', async (mode) => {
+  const { db, store, destination, run } = await setup()
+  const { AGENT_ORIGINS } = await import('../src/providers')
+  const site = 'https://assistant.invalid'
+  const kind = mode === 'openclaw' ? 'openclaw' : 'hermes'
+  const before = AGENT_ORIGINS[kind]
+  vi.stubGlobal('origin', 'https://app.invalid')
+  AGENT_ORIGINS[kind] = new Set([site])
+  const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+    if (mode === 'unknown') throw Error()
+    if (mode === 'truncated')
+      return new Response('data: {"choices":[{"index":0,"delta":{"content":"途中"}}]}\n\n', {
+        headers: { 'Content-Type': 'text/event-stream' },
+      })
+    return new Response(
+      'data: {"choices":[{"index":0,"delta":{"content":"処理しました"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+      { headers: { 'Content-Type': 'text/event-stream' } },
+    )
+  })
+  try {
+    const row = {
+      id: crypto.randomUUID(),
+      kind: kind as 'hermes' | 'openclaw',
+      label: '接続先',
+      model: kind === 'hermes' ? '' : 'main',
+      endpoint: { baseUrl: site + '/v1', keyOrigin: site, apiKey: 'test-memory-key' },
+    }
+    await store.update((s) => ({
+      ...s,
+      agents: [row],
+      defaultAgentId: row.id,
+      caps: { ...s.caps, dailyCalls: mode === 'limit' ? 2 : 1500 },
+    }))
+    await store.grantMemory(store.get().settings)
+    const consent = store.memoryDestination()!
+    const launch = mode === 'relaunch' ? 'other' : 'current'
+    if (mode !== 'disable') await db.sessions.update('s', { 'post.memory': { consent, launch, state: 'skipped' } })
+    let checks = 0
+    Object.assign(destination, {
+      memoryDestination: () => store.memoryDestination(),
+      verifyMemory: async (id: string) => {
+        if (mode === 'late' && ++checks === 2) await db.memoryGrants.clear()
+        return store.verifyMemory(id)
+      },
+    })
+    if (mode === 'merged') await db.sessions.update('s', { mergeId: 'group' })
+    if (mode === 'stopped') {
+      await stopAutomatic(db, 's')
+      const { postStatus } = await import('../src/ui/postprocess')
+      expect(postStatus((await db.sessions.get('s'))!)).toContain('自動共有されていません')
+      return
+    }
+    if (mode === 'roundtrip') {
+      await store.update((s) => ({ ...s, defaultAgentId: null }))
+      await store.update((s) => ({ ...s, defaultAgentId: row.id }))
+      await store.grantMemory(store.get().settings)
+      expect(store.memoryDestination()).not.toBe(consent)
+    }
+    if (mode === 'revoke') await store.update((s) => ({ ...s, memoryConsent: undefined }))
+    if (mode === 'withdraw' || mode === 'erase' || mode === 'regenerate' || mode === 'mergeDuring') {
+      let release!: () => void
+      send.mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            release = () => resolve(new Response(''))
+          }),
+      )
+      const pending = run()
+      await vi.waitFor(() => expect(send).toHaveBeenCalledOnce())
+      const signal = send.mock.calls[0]![1]!.signal!
+      expect(signal.aborted).toBe(false)
+      if (mode === 'withdraw') await store.update((s) => ({ ...s, memoryConsent: undefined }))
+      if (mode === 'erase') await deleteSession(db, 's')
+      if (mode === 'mergeDuring') await db.sessions.update('s', { mergeId: 'group' })
+      if (mode === 'regenerate') await db.recaps.update('s', { generation: 'another' })
+      try {
+        await vi.waitFor(() => expect(signal.aborted).toBe(true))
+      } finally {
+        release()
+        await pending
+      }
+      await run()
+      expect(send).toHaveBeenCalledOnce()
+      return
+    }
+    if (mode === 'concurrent') await Promise.all([run(), run()])
+    else await run()
+    await run()
+    const post = (await db.sessions.get('s'))?.post
+    expect(post?.phase).toBe('done')
+    const success = mode === 'ok' || mode === 'concurrent' || mode === 'openclaw'
+    const sent = success || mode === 'unknown' || mode === 'truncated'
+    expect(send).toHaveBeenCalledTimes(sent ? 1 : 0)
+    expect(post?.memory?.state).toBe(
+      mode === 'disable' ? undefined : success ? 'acknowledged' : sent || mode === 'late' ? 'uncertain' : 'skipped',
+    )
+    const { postStatus } = await import('../src/ui/postprocess')
+    const status = postStatus((await db.sessions.get('s'))!)
+    if (mode === 'disable') expect(status).not.toContain('共有')
+    else
+      expect(status).toContain(
+        success ? '記憶の有無は接続先で確認' : sent || mode === 'late' ? '共有結果は未確認' : '自動共有されていません',
+      )
+    if (sent) {
+      const body = String(send.mock.calls[0]?.[1]?.body)
+      expect(body).toContain('提出は木曜。')
+      expect(body).not.toContain('所有者の題名')
+      const [first] = await db.segments.toArray()
+      await saveTranscript(db, 's', 0, [], [{ id: first!.id!, editedText: '金曜' }], () => true)
+      const after = postStatus((await db.sessions.get('s'))!)
+      expect(after).toContain(success ? '記憶の有無は接続先で確認' : '共有結果は未確認')
+    }
+  } finally {
+    send.mockRestore()
+    AGENT_ORIGINS[kind] = before
+    vi.unstubAllGlobals()
+  }
 })

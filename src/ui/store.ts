@@ -1,5 +1,7 @@
 import { z } from 'zod'
+import { agentIssue } from '../agent'
 import {
+  agentRecord,
   type KeyValueStore,
   llmForUse,
   loadSettings,
@@ -116,7 +118,35 @@ function sameSummary(a: Settings, b: Settings) {
   )
 }
 
+function sameMemory(a: Settings, b: Settings) {
+  const canonical = (s: Settings) => agentRecord.safeParse(s.agents.find((r) => r.id === s.defaultAgentId)).data
+  const left = canonical(a)
+  return !!left && a.defaultAgentId === b.defaultAgentId && JSON.stringify(left) === JSON.stringify(canonical(b))
+}
+
 export class AppStore {
+  private writingMemory = false
+  memoryDestination() {
+    const s = this.data.settings
+    const row = s.agents.find((a) => a.id === s.defaultAgentId)
+    return !this.writingMemory && this.summaryDestination() && row && row.kind !== 'model' && !agentIssue(row, s)
+      ? s.memoryConsent
+      : undefined
+  }
+  async verifyMemory(id: string) {
+    if (this.memoryDestination() !== id) return false
+    const saved = await loadSettings(this.kv, { verifyOnly: true })
+    if ((await this.db.memoryGrants.get('agent'))?.generation !== id) return false
+    return (
+      this.memoryDestination() === id &&
+      saved.memoryConsent === id &&
+      sameMemory(saved, this.data.settings) &&
+      saved.caps.dailyCalls === this.data.settings.caps.dailyCalls &&
+      !saved.privateMode &&
+      saved.display.showMinutes
+    )
+  }
+
   private readonly launchGeneration = newResetId()
   private writingSummary = false
   private savingMinutes = false
@@ -155,6 +185,13 @@ export class AppStore {
 
   static async open(kv: KeyValueStore, db: AppDB): Promise<AppStore> {
     const saved = await loadSettings(kv)
+    if (
+      saved.memoryConsent &&
+      (saved.privateMode ||
+        !saved.display.showMinutes ||
+        (await db.memoryGrants.get('agent'))?.generation !== saved.memoryConsent)
+    )
+      saved.memoryConsent = undefined
     // An unverified opt-out can have reached native storage even when its read-back failed.
     const settings = (await db.deletion.get('privacy')) ? { ...saved, privateMode: true, debugLog: false } : saved
     const [modes, sessions, folders] = await Promise.all([
@@ -195,27 +232,69 @@ export class AppStore {
 
   /** `fn` runs against the latest committed settings, after every earlier queued write settled. */
   update(fn: (s: Settings) => Settings): Promise<void> {
+    return this.writeSettings(fn)
+  }
+  grantMemory(expected: Settings, active: () => boolean = () => true) {
+    return this.writeSettings((s) => {
+      if (!active() || s !== expected || !this.summaryDestination()) throw new ExpiredScreen()
+      const row = s.agents.find((a) => a.id === s.defaultAgentId)
+      if (!row || row.kind === 'model' || agentIssue(row, s)) throw new ExpiredScreen()
+      return { ...s, memoryConsent: newResetId() }
+    }, true)
+  }
+  private writeSettings(fn: (s: Settings) => Settings, grant = false): Promise<void> {
     return this.queueSettings(async () => {
       const proposed = fn(this.data.settings)
+      let memoryConsent =
+        !proposed.privateMode &&
+        proposed.display.showMinutes &&
+        proposed.defaultAgentId &&
+        sameMemory(this.data.settings, proposed)
+          ? proposed.memoryConsent
+          : undefined
+      if (
+        memoryConsent &&
+        !grant &&
+        (memoryConsent !== this.data.settings.memoryConsent ||
+          (await this.db.memoryGrants.get('agent'))?.generation !== memoryConsent)
+      )
+        memoryConsent = undefined
       const changed = !sameSummary(this.data.settings, proposed)
       const next = {
         ...proposed,
+        memoryConsent,
         ...(proposed.privateMode && { debugLog: false }),
         summaryGeneration: changed ? newResetId() : (this.data.settings.summaryGeneration ?? this.launchGeneration),
       }
+      this.writingMemory = memoryConsent !== this.data.settings.memoryConsent
       this.writingSummary = changed
       try {
+        if (this.writingMemory && !grant)
+          await this.db.transaction('rw', this.db.memoryGrants, this.db.deletion, async () => {
+            if ((await this.db.memoryGrants.get('agent'))?.generation === this.data.settings.memoryConsent)
+              await this.db.memoryGrants.clear()
+          })
         const optOut = this.data.settings.privateMode && !next.privateMode
         const id = optOut ? newResetId() : null
         if (id) await this.db.deletion.put({ scope: 'privacy', id })
         await saveSettings(this.kv, next)
+        if (grant && memoryConsent) {
+          const generation = memoryConsent
+          await this.db.transaction('rw', this.db.memoryGrants, this.db.deletion, async () => {
+            if (await this.db.deletion.count()) throw new ExpiredScreen()
+            await this.db.memoryGrants.put({ id: 'agent', generation })
+          })
+        }
         if (id)
           await this.db.transaction('rw', this.db.deletion, async () => {
             if ((await this.db.deletion.get('privacy'))?.id !== id) throw new ExpiredScreen()
             await this.db.deletion.delete('privacy')
           })
+        this.writingMemory = false
+        this.writingSummary = false
         this.set({ settings: next })
       } finally {
+        this.writingMemory = false
         this.writingSummary = false
       }
     })
@@ -365,6 +444,9 @@ export class AppStore {
       },
       db: this.db,
       get: () => this.get(),
+      memoryDestination: () => this.memoryDestination(),
+      summaryDestination: () => this.summaryDestination(),
+      grantMemory: (s: Settings, active: () => boolean) => this.grantMemory(s, active),
       rotateCalendar: (
         previous: NonNullable<Settings['calendar']>,
         next: NonNullable<Settings['calendar']>,

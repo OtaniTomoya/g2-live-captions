@@ -185,7 +185,8 @@ export class IdleHub {
     const idx = tools.indexOf(this.selected)
     const [title, detail] = base.text.main?.split('\n') ?? []
     const warning =
-      tools.includes('record') && (detail === LENS_TEXT.namedSearch || detail === LENS_TEXT.namedPhoto)
+      tools.includes('record') &&
+      (detail?.startsWith(LENS_TEXT.autoMemory) || detail === LENS_TEXT.namedSearch || detail === LENS_TEXT.namedPhoto)
         ? '　' + detail
         : ''
     const lines = tools.map(

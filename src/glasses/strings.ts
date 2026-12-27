@@ -66,6 +66,7 @@ export const LENS_TEXT = {
   lensType: '文字入力',
   lensSttRetry: '音声認識に再接続',
   categorySeparator: '／',
+  autoMemory: '要約自動送信',
   namedSearch: '名前を自動検索',
   namedPhoto: '名前を自動検索 Wikimedia写真',
   captionsOnlyDetail: CAPTIONS_ONLY_DETAIL,

@@ -71,7 +71,7 @@ export interface LensView {
   readonly portrait?: Bitmap
   readonly lens: LensState
   /** Same order as LensContext.modes. */
-  readonly modes: readonly Pick<Mode, 'id' | 'name' | 'category' | 'namedLookup'>[]
+  readonly modes: readonly (Pick<Mode, 'id' | 'name' | 'category' | 'namedLookup'> & Partial<Pick<Mode, 'noSave'>>)[]
   /** Mode of the running session (status line). */
   readonly activeModeName: string
   /** pickStatus() text, or null. */
@@ -79,6 +79,7 @@ export interface LensView {
   /** End warnings are independent of the status row (§18.2–3). */
   readonly endWarning?: EndWarning
   readonly searchEnabled?: boolean
+  readonly memoryEnabled?: boolean
   readonly portraitEnabled?: boolean
   readonly display: Settings['display']
   readonly cue: CueViewState
@@ -146,7 +147,11 @@ function modeLines(v: LensView, width: number): string {
         ? LENS_TEXT.namedPhoto
         : LENS_TEXT.namedSearch
       : ''
-  return `${fitLine(title, width)}\n${fitLine(detail, width)}`
+  const warning =
+    v.memoryEnabled && !m.noSave && !isCaptionsOnly(m)
+      ? [LENS_TEXT.autoMemory, detail].filter(Boolean).join('　')
+      : detail
+  return `${fitLine(title, width)}\n${fitLine(warning, width)}`
 }
 
 export function composeFrame(v: LensView): Frame {
