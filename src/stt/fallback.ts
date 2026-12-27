@@ -5,7 +5,7 @@ type Emit = (event: SttEvent) => void
 type Create = (emit: Emit) => SttEngine
 type Local = SttEngine & { finish(): Promise<SttTail | undefined> }
 
-/** §117. The two provider SDKs retain their own retry budgets. Only unsent frames change hands. */
+/** §117. The cloud providers retain their own retry budgets. Only unsent frames change hands. */
 export class FallbackStt implements SttEngine {
   private readonly cloud: SttEngine
   private local: Local | undefined

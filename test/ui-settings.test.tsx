@@ -304,6 +304,32 @@ describe('設定 > AI provider records', () => {
     expect(h.store.get().settings.llmUse.summary).toEqual({ recordId: null, model: null, effort: null })
   })
 
+  it('§137 saves a dedicated speech key without switching the active provider', async () => {
+    const h = await harness(configured())
+    h.env.nav.selectTab('settings')
+    await settle()
+    await click($('[data-testid="nav-stt"]'))
+    const old = h.store.get().settings.activeSttId
+    h.overlays.chooseAnswers.push('realtime')
+    await click($('[data-testid="add-provider"]'))
+    expect(top().textContent).toContain('音声はOpenAIに送信')
+    expect(top().textContent).toContain('料金')
+    expect($('[data-field="baseUrl"]').hasAttribute('readonly')).toBe(true)
+    expect($('[data-field="model"]').hasAttribute('readonly')).toBe(true)
+    expect(disabled($('[data-testid="save-provider"]'))).toBe(true)
+    await input($('[data-field="apiKey"]'), 'fixture')
+    await ion($('[data-field="languageMode"]'), 'ionChange', { value: 'pinned' })
+    await input($('[data-field="pinnedLanguage"]'), 'en-US')
+    expect(disabled($('[data-testid="save-provider"]'))).toBe(true)
+    await input($('[data-field="pinnedLanguage"]'), 'en')
+    await click($('[data-testid="save-provider"]'))
+    expect(h.store.get().settings.activeSttId).toBe(old)
+    expect(h.store.get().settings.sttProviders.at(-1)).toMatchObject({
+      model: 'gpt-live-transcribe',
+      presetId: 'realtime',
+      endpoint: { keyOrigin: 'wss://api.openai.com' },
+    })
+  })
   it.each([true, false])('saves Soniox separately from STT selection (active %s)', async (active) => {
     const h = await harness(active ? configured() : { ...configured(), activeSttId: null })
     h.env.nav.selectTab('settings')

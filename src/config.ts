@@ -3,13 +3,15 @@ import { RateSchema } from './llm/pricing'
 import {
   allowedSearx,
   CUSTOM_PRESET_ID,
+  deepgramOrigin,
   isAllowedOrigin,
   LLM_PRESETS,
   type LlmApiStyle,
   NOT_WHITELISTED_MESSAGE,
   type ProviderKind,
+  REALTIME_MODEL,
+  REALTIME_URL,
   SONIOX_LANGUAGES,
-  SONIOX_ORIGIN,
   SONIOX_URL,
   STT_PRESETS,
   type StructuredOutput,
@@ -220,7 +222,7 @@ export function newSttRecord(presetId: string, recordId: string): SttRecord {
     label: p.name,
     endpoint: { baseUrl: p.baseUrl, apiKey: '', keyOrigin: '' },
     ...(p.id === 'soniox' ? { spokenLanguages: [], restrictLanguages: false } : {}),
-    model: p.id === 'soniox' ? 'stt-rt-v6' : 'nova-3',
+    model: p.id === 'realtime' ? REALTIME_MODEL : p.id === 'soniox' ? 'stt-rt-v6' : 'nova-3',
     languageMode: 'ja',
     pinnedLanguage: 'en',
   }
@@ -584,7 +586,14 @@ export function validateLlmRecord(r: LlmRecord, prefix = 'llm'): ValidationIssue
 /** Pure. Problems in one STT record. */
 export function validateSttRecord(r: SttRecord, prefix = 'stt'): ValidationIssue[] {
   const out = endpointIssues(r.endpoint, 'stt', true, prefix)
-  if (r.presetId === 'soniox') {
+  if (r.presetId === 'realtime') {
+    if (r.endpoint.baseUrl !== REALTIME_URL)
+      out.push({ field: prefix + '.baseUrl', message: 'OpenAI の音声認識の接続先を確認してください' })
+    if (r.model !== REALTIME_MODEL)
+      out.push({ field: prefix + '.model', message: '音声認識のモデルを確認してください' })
+    if (r.languageMode === 'pinned' && !/^[a-z]{2}$/.test(r.pinnedLanguage))
+      out.push({ field: prefix + '.pinnedLanguage', message: '言語コードを英小文字2文字で入力してください' })
+  } else if (r.presetId === 'soniox') {
     if (r.endpoint.baseUrl !== SONIOX_URL)
       out.push({ field: prefix + '.baseUrl', message: 'Soniox の接続先を確認してください' })
     if (r.languageMode === 'pinned' && !SONIOX_LANGUAGES.includes(r.pinnedLanguage))
@@ -595,7 +604,7 @@ export function validateSttRecord(r: SttRecord, prefix = 'stt'): ValidationIssue
         r.spokenLanguages?.some((l) => !SONIOX_LANGUAGES.includes(l)))
     )
       out.push({ field: prefix + '.spokenLanguages', message: '話す言語を選んでください' })
-  } else if (r.presetId !== 'deepgram' || originOf(r.endpoint.baseUrl) === SONIOX_ORIGIN)
+  } else if (r.presetId !== 'deepgram' || !deepgramOrigin(originOf(r.endpoint.baseUrl)))
     out.push({ field: prefix + '.baseUrl', message: NOT_WHITELISTED_MESSAGE })
   if (hasDedicatedKey(r.model))
     out.push({ field: `${prefix}.model`, message: '通知専用キーや質問受付のキーは使用できません' })

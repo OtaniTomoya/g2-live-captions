@@ -47,6 +47,7 @@ agents.
 - When a chunk is done (a usable build), open `dev` → `main`, get it reviewed the same way, merge.
 
 ## Repo map
+- §137 src/stt/realtime.ts, realtime-socket.ts and realtime-worker.ts connect OpenAI speech. speech-detector.ts and local-audio.ts share packaged VAD with local-worker.ts. convert.ts, handoff.ts, pump.ts and turns.ts track samples, handoff and ordered commits. Tests in realtime-audio, realtime-socket, local-audio and ui-settings.
 - §134 src/ui/agents.tsx and store.ts bind automatic recap sharing to settings and a Dexie v22 grant. Lifecycle, postprocess.ts, recap-store.ts and terminal.ts check the destination and source before sharing. Tests in postprocess, recap-job, lifecycle-controller, ui-settings and ui-session.
 - §133 src/ui/recap.tsx and src/terminal.ts handle manual recap sharing. Tests in ui-session and threads.
 - §132 src/ui/live.tsx, src/ui/controller.ts and src/lifecycle/controller.ts use recentSpeech in src/followup.ts and agent-reader.ts for manual agent requests. Tests in ui-session and lifecycle-controller.

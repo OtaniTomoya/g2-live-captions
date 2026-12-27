@@ -93,3 +93,41 @@ it('ends a last utterance without requiring silence or adding time for padding',
   expect(await audio.accept(null, false)).toMatchObject([{ startMs: 0, endMs: 150, speaker: 'other' }])
   expect(await audio.accept(null, false)).toEqual([])
 })
+
+it.each([{ speaker: 'self' as const }, { searchEpoch: 3 }, { translationEpoch: 5 }])(
+  '§137 streams each sample once and commits before %j',
+  async (change) => {
+    const { input, audio } = setup()
+    const parts: { samples: number; commit: boolean }[] = []
+    audio.stream = (samples, end) => parts.push({ samples: samples.length, commit: !!end })
+    await input(3, 96)
+    expect(parts).toEqual([])
+    await input(2, 160)
+    expect(parts.reduce((sum, p) => sum + p.samples, 0)).toBe(2560)
+    expect(parts.some((p) => p.commit)).toBe(false)
+    await input(4, 288, change)
+    const first = parts.findIndex((p) => p.commit)
+    expect(first).toBeGreaterThanOrEqual(0)
+    expect(parts.slice(0, first + 1).reduce((sum, p) => sum + p.samples, 0)).toBe(2560)
+    expect(parts.slice(first + 1).reduce((sum, p) => sum + p.samples, 0)).toBe(2048)
+    await audio.accept(null, false)
+    expect(parts.filter((p) => p.commit)).toHaveLength(2)
+  },
+)
+it('§137 excludes false starts and streams speech with the VAD preroll and silence tail', async () => {
+  const { input, audio } = setup()
+  const raw: number[] = []
+  const ends: number[] = []
+  audio.stream = (samples, end) => {
+    raw.push(...samples)
+    if (end) ends.push(end.endMs)
+  }
+  await input(3, 96)
+  await input(0, 608, { samples: new Int16Array(8192) })
+  expect(raw).toHaveLength(0)
+  await input(0, 928, { samples: new Int16Array(5120) })
+  await input(7, 1152)
+  const [line] = await input(0, 1664, { samples: new Int16Array(8192) })
+  expect(raw).toEqual(Array.from(line!.audio))
+  expect(ends).toEqual([1664])
+})

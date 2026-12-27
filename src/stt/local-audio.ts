@@ -16,6 +16,12 @@ export class LocalAudio {
   private previous: PcmFrame | undefined
   private end = 0
   private padding = 0
+  consumed = 0
+  get retainedSamples() {
+    return this.used + this.detector.audioBuffer.length * size - this.streamed
+  }
+  stream?: (samples: Float32Array, end: Segment | undefined, meta: Omit<SttText, 'text'>) => void
+  private streamed = 0
   constructor(model: Model) {
     this.detector = new FrameProcessor(
       model.process,
@@ -37,14 +43,17 @@ export class LocalAudio {
     const collect = (event: FrameProcessorEvent) => {
       if (!('audio' in event) || !this.previous) return
       const { speaker, searchEpoch, translationEpoch } = this.previous
-      segments.push({
+      const line: Segment = {
         audio: event.audio,
         speaker,
         startMs: Math.round(this.end - (event.audio.length - this.padding) / 16),
         endMs: Math.round(this.end),
         ...(searchEpoch !== undefined && { searchEpoch }),
         ...(translationEpoch !== undefined && { translationEpoch }),
-      })
+      }
+      this.stream?.(line.audio.subarray(this.streamed, line.audio.length - this.padding), line, line)
+      this.streamed = 0
+      segments.push(line)
     }
     const flush = async () => {
       const full = this.tail
@@ -52,6 +61,20 @@ export class LocalAudio {
       this.used = 0
       await this.detector.process(full, collect)
       if (this.detector.audioBuffer.length >= 160) this.detector.endSegment(collect)
+      else if (this.stream && !this.padding && this.detector.speechRealStartFired) {
+        const { speaker, searchEpoch, translationEpoch } = this.previous!
+        const meta = {
+          speaker,
+          ...(searchEpoch !== undefined && { searchEpoch }),
+          ...(translationEpoch !== undefined && { translationEpoch }),
+          startMs: Math.round(this.end - (this.detector.audioBuffer.length * size - this.padding) / 16),
+          endMs: Math.round(this.end),
+        }
+        for (let i = this.streamed / size; i < this.detector.audioBuffer.length; i++) {
+          this.stream(this.detector.audioBuffer[i]!.frame, undefined, meta)
+          this.streamed += size
+        }
+      }
     }
     const old = this.previous
     const start = frame ? frame.at - frame.samples.length / 16 : 0
@@ -82,6 +105,7 @@ export class LocalAudio {
     this.previous = frame
     this.detector.setOptions({ redemptionMs: behind ? 1600 : 512 })
     for (let i = 0; i < frame.samples.length; i++) {
+      this.consumed++
       this.tail[this.used++] = (frame.samples[i] ?? 0) / 32768
       this.end += 1 / 16
       if (this.used === size) await flush()

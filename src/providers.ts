@@ -79,6 +79,11 @@ export const LLM_PRESETS: readonly LlmPreset[] = [
   },
 ]
 
+export const REALTIME_URL = 'wss://api.openai.com/v1/realtime'
+export const REALTIME_MODEL = 'gpt-live-transcribe'
+export function deepgramOrigin(origin: string | null) {
+  return origin === 'wss://api.deepgram.com' || origin === 'https://api.deepgram.com'
+}
 export const SONIOX_ORIGIN = 'wss://stt-rt.soniox.com'
 export const SONIOX_URL = SONIOX_ORIGIN + '/transcribe-websocket'
 // https://docs.soniox.com/stt/concepts/supported-languages
@@ -89,6 +94,7 @@ export const SONIOX_LANGUAGES =
 export const STT_PRESETS: readonly SttPreset[] = [
   { id: 'deepgram', name: 'Deepgram', baseUrl: 'wss://api.deepgram.com/v1' },
   { id: 'soniox', name: 'Soniox', baseUrl: SONIOX_URL },
+  { id: 'realtime', name: 'OpenAI Realtime', baseUrl: REALTIME_URL },
 ]
 
 /** Preset id for user-entered base URLs (still must be on a whitelisted origin). */
