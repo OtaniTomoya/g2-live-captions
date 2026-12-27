@@ -6,6 +6,7 @@ import { type AppDB, localDay, takeDailyCall } from './db'
 import { abortable, chatTokenLimit, consume } from './llm/client'
 import { type RunReview, runWithReview } from './runs'
 import { limitedBody } from './search'
+import { resumeThread, type Thread, usable } from './threads'
 
 export const COMMAND_SUCCESS = '回答を受信しました。'
 
@@ -50,7 +51,9 @@ export async function sendCommand(
   send: typeof fetch = fetch,
   now: () => number = Date.now,
   review?: RunReview,
+  thread?: Thread,
 ) {
+  if (thread && (review || !usable(settings, row, thread))) return 'スレッドを選び直してください。'
   const issue = agentIssue(row, settings) ?? commandError(text, settings)
   if (issue) return issue
   const apiKey = credentialFor(row.endpoint)
@@ -149,6 +152,23 @@ export async function sendCommand(
         return limitedBody(res, signal, 2 * 1024 * 1024)
       },
     })
+    if (thread) {
+      if ((await db.deletion.get('all')) || slot.row.day !== localDay(now())) throw Error()
+      check()
+      message = '回答の形式を確認できません。接続先で実行結果を確認してください。'
+      const error = await abortable(
+        resumeThread(client, thread, text, signal, send, check, (value, final) => {
+          check()
+          if (containsCredential(value, settings)) {
+            display('')
+            throw Error()
+          }
+          display(final ? value : value.replace(/(^|[^\x21-\x7e])[\x21-\x7e]+$/, '$1'))
+        }),
+        signal,
+      )
+      return error ?? COMMAND_SUCCESS
+    }
     if (review) {
       if (row.kind !== 'hermes' || (await db.deletion.get('all')) || slot.row.day !== localDay(now())) throw Error()
       check()
@@ -171,7 +191,12 @@ export async function sendCommand(
           ...chatTokenLimit(new URL(baseURL).origin, settings.caps.actionMaxTokens),
           stream: true,
         },
-        { signal },
+        {
+          signal,
+          ...(row.kind === 'hermes'
+            ? { headers: { 'X-Hermes-Session-Id': 'g2_' + crypto.randomUUID().replaceAll('-', '').slice(0, 26) } }
+            : {}),
+        },
       ),
       signal,
     )
