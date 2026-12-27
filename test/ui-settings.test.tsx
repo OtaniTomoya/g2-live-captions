@@ -2373,6 +2373,27 @@ describe('§120 agent settings', () => {
       vi.unstubAllGlobals()
     }
   })
+  it('§135 explains missing Hermes commands locally only for Hermes', async () => {
+    const h = await open()
+    const before = h.store.get().settings
+    await click(byText('接続を追加', 'ion-button'))
+    const send = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error())
+    try {
+      const choose = (value: string) => ion($('ion-select[label="種類"]'), 'ionChange', { value })
+      expect(top().textContent).not.toContain('ターミナルを開き直')
+      await choose('hermes')
+      expect(top().textContent).toContain('ターミナルを開き直')
+      expect(top().textContent).toContain('PATH')
+      await choose('openclaw')
+      expect(top().textContent).not.toContain('ターミナルを開き直')
+      await choose('hermes')
+      expect(top().textContent).toContain('ターミナルを開き直')
+      expect(h.store.get().settings).toBe(before)
+      expect(send).not.toHaveBeenCalled()
+    } finally {
+      send.mockRestore()
+    }
+  })
   it.each(['種類', '接続先'])('localizes the %s dialog', async (label) => {
     await open()
     await click(byText('接続を追加', 'ion-button'))
