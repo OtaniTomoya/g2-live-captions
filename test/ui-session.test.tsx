@@ -3255,6 +3255,17 @@ describe('session export (SPEC §11, Q14)', () => {
     expect(top().textContent).toContain(':13')
   })
 
+  it('§134 shows skipped sharing after an edit with zero calls in the list and detail', async () => {
+    const h = await savedConversation()
+    await h.db.sessions.update('s1', { previousSharing: 'skipped' })
+    await h.store.refreshSessions()
+    const notice = '要約は自動共有されていません。'
+    await vi.waitFor(() => expect($('[data-session=s1]').textContent).toContain(notice))
+    await click($('[data-session=s1]'))
+    await vi.waitFor(() => expect(top().querySelector('[data-session=s1]')).toBeNull())
+    expect(top().textContent).toContain(notice)
+  })
+
   it('§78 shows processing phases with text and clears the marker when edited', async () => {
     const h = await savedConversation()
     const marker = () => top().querySelector('[data-session=s1] [data-post-phase]')

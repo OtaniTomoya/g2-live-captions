@@ -356,7 +356,7 @@ function SessionLibrary({
                 )}
                 {rows.some((s) => s.saveIncomplete) && <p>一部を保存できませんでした</p>}
                 {rows
-                  .filter((s) => s.post || s.postCalls)
+                  .filter((s) => s.post || s.postCalls || s.previousSharing)
                   .map((s) => (
                     <p key={s.id}>
                       {s.title ?? s.modeName}　{postStatus(s)}
@@ -405,7 +405,7 @@ function SessionLibrary({
                     {s.title || automaticTitle(s) ? (
                       <h2 class="ion-text-wrap session-title">{s.title ?? 'AI案　' + automaticTitle(s)}</h2>
                     ) : null}
-                    {(s.post || !!s.postCalls) && (
+                    {(s.post || !!s.postCalls || s.previousSharing) && (
                       <p class="ion-text-wrap">
                         {s.post && <span aria-hidden="true" data-post-phase={s.post.phase} />}
                         {postStatus(s)}
@@ -1035,7 +1035,7 @@ export function SessionDetailPage({
         <RingNotes notes={s.ringNotes} persisted />
         {s.endedAt !== null && <SessionPlace key={id} id={id} />}
         <RetentionNotice id={id} />
-        {(s.post || !!s.postCalls) && (
+        {(s.post || !!s.postCalls || s.previousSharing) && (
           <ion-item>
             <ion-label class="ion-text-wrap">
               {postStatus(s)}

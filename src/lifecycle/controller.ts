@@ -2026,11 +2026,12 @@ export class LifecycleController implements AppController {
             sessionCap: this.d.getSettings().caps.sessionCalls,
             ...(reason === 'end' &&
               !run.saveIncomplete &&
-              !this.hubBackground &&
-              !globalThis.document?.hidden &&
               run.memoryConsent &&
               run.memoryConsent === this.d.postprocess.memoryDestination?.() && {
-                memory: { consent: run.memoryConsent, launch: this.memoryLaunch },
+                memory: {
+                  consent: run.memoryConsent,
+                  launch: this.hubBackground || globalThis.document?.hidden ? '' : this.memoryLaunch,
+                },
               }),
             ...(!run.ai.showMinutes
               ? { localReason: '議事録がオフのため、端末内でのみ整理しました。' }

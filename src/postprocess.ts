@@ -191,6 +191,7 @@ async function shareAutomatic(opts: Options, id: string, token: string, parent: 
     post?.id !== token ||
     post.phase !== 'done' ||
     request.state !== 'skipped' ||
+    !request.launch ||
     request.launch !== opts.launch
   )
     return

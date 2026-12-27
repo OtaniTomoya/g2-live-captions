@@ -13885,6 +13885,7 @@ it.each([
     if (mode === 'private' || mode === 'noSave') expect(session).toBeUndefined()
     else expect(session?.post?.phase).toBe(mode === 'off' ? 'local' : 'done')
     expect(send).toHaveBeenCalledTimes(mode === 'allowed' ? 1 : 0)
+    if (mode === 'hidden') expect(session?.post?.memory?.state).toBe('skipped')
     if (mode === 'allowed') expect(session?.post?.memory?.state).toBe('acknowledged')
   } finally {
     send.mockRestore()
