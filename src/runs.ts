@@ -95,6 +95,10 @@ export async function runWithReview(
       const request = reviewable(run_id, raw, await reload(), review.safe)
       check()
       if (!request) return changed
+      // The initial 202 can omit all three. Bind the first validated status for the entire run.
+      admission.session_id ??= request.run.session_id
+      admission.admission_id ??= request.run.admission_id
+      admission.execution_generation ??= request.run.execution_generation
       const id = request.run.pending_controls[0].prompt_id
       if (seen.has(id) || seen.size >= 5) return changed
       seen.add(id)

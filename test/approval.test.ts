@@ -221,3 +221,56 @@ it('§123 shows the execution boundary and refuses a change in network permissio
   )('once')
   expect(post).not.toHaveBeenCalled()
 })
+it.each(['session_id', 'admission_id', 'execution_generation', 'same'] as const)(
+  '§123 retains the first identity across prompts without admission metadata %s',
+  async (field) => {
+    const run_id = 'run_' + 'c'.repeat(32)
+    const first = { ...current, run_id }
+    const second = { ...first, pending_controls: [{ ...control, prompt_id: 'second' }] }
+    if (field === 'execution_generation')
+      second.pending_controls[0]!.execution_generation = ++second.execution_generation
+    else if (field !== 'same') second[field] = 'changed'
+    const channel = new TransformStream<Uint8Array, Uint8Array>()
+    const writer = channel.writable.getWriter()
+    const emit = (data: unknown) =>
+      void writer.write(new TextEncoder().encode('data: ' + JSON.stringify(data) + '\n\n')).catch(() => {})
+    emit({ ...event, run_id })
+    const send = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ run_id, replayed: false, status: 'started' }, { status: 202 }))
+      .mockResolvedValueOnce(new Response(channel.readable))
+      .mockResolvedValueOnce(Response.json(first))
+      .mockResolvedValueOnce(Response.json(first))
+      .mockImplementationOnce(async () => {
+        emit({ ...event, run_id, prompt_id: 'second', execution_generation: second.execution_generation })
+        return Response.json({ run_id, prompt_id: 'first', status: 'resolved' })
+      })
+      .mockResolvedValueOnce(Response.json(second))
+      .mockResolvedValueOnce(Response.json(second))
+      .mockImplementationOnce(async () => {
+        emit({ event: 'run.completed', run_id, output: '完了', completed: true, partial: false, interrupted: false })
+        return Response.json({ run_id, prompt_id: 'second', status: 'resolved' })
+      })
+    const client = new OpenAI({
+      apiKey: 'synthetic-key',
+      baseURL: 'https://example.invalid/v1',
+      dangerouslyAllowBrowser: true,
+      logLevel: 'off',
+    })
+    const ask = vi.fn(async () => 'once' as const)
+    const result = runWithReview(
+      client,
+      '確認',
+      { safe: () => true, ask },
+      send,
+      () => {},
+      new AbortController().signal,
+      vi.fn(),
+    )
+    if (field === 'same') await expect(result).resolves.toBeNull()
+    else await expect(result).rejects.toThrow()
+    expect(ask).toHaveBeenCalledTimes(field === 'same' ? 2 : 1)
+    expect(send.mock.calls.filter(([url]) => String(url).endsWith('/approval'))).toHaveLength(field === 'same' ? 2 : 1)
+    void writer.close().catch(() => {})
+  },
+)
