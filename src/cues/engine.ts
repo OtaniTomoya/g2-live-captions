@@ -742,8 +742,9 @@ export class CueEngine {
   }
 
   private activeChanged(): void {
-    if (!this.active) this.names.cancel()
     if (!this.active) {
+      this.names.cancel()
+      this.interruptAgents()
       this.speechSinceResume = false
       if (!this.folding?.sent) this.cancelFold()
       this.abortCheck()
@@ -924,8 +925,10 @@ export class CueEngine {
     let failed = false
     let rev = this.settingsRev
     let recapThrough = 0
+    let attemptedAgent = false
     const restore = () => {
       failed = true
+      if (attemptedAgent) return
       // Only for this session and if cues did not enter off/paused since (that cleared the queue).
       if (g !== this.gen || epoch !== this.cueEpoch) return
       this.pendingChars += restoreChars
@@ -944,6 +947,7 @@ export class CueEngine {
         this.lastStartAt = this.now()
         const through = this.ctx.lastSeq
         if (reason.kind === 'recap') this.ctx.beginRecap(through)
+        attemptedAgent = true
         const answer = await agent.run().catch(() => null)
         if (!agent.active() || epoch !== this.cueEpoch) return restore()
         const parsed = answer ? parseCue(answer, types, false) : undefined
@@ -958,7 +962,12 @@ export class CueEngine {
             this.lastRecapAt = this.now()
             this.emitContext()
           }
-          if (parsed) this.deliver(parsed, reason, undefined, undefined, undefined, false, agent.label)
+          if (parsed?.type === 'named') {
+            const text = brief(parsed.text)
+            const trigger = brief(parsed.trigger)
+            if (text && trigger)
+              this.deliver({ ...parsed, text, trigger }, reason, unchecked, undefined, undefined, false, agent.label)
+          } else if (parsed) this.deliver(parsed, reason, undefined, undefined, undefined, false, agent.label)
           return
         }
         if ((await this.reserve('cue', 'cues', ac.signal, receipt)) || !agent.active()) return restore()
@@ -995,7 +1004,7 @@ export class CueEngine {
             : ''),
         ...(meetingValid ? { meetingValid } : {}),
         rejectRedirects: !!(guidance || excerpts || context.sessionContext),
-        ...(excerpts ? { singleAttempt: 'references' as const } : {}),
+        ...(agent ? { singleAttempt: true } : excerpts ? { singleAttempt: 'references' as const } : {}),
         user: cueUserPrompt(context, reason) + guidance + excerpts,
         maxTokens: this.deps.caps().cueMaxTokens,
         schema: { name: 'cue', zod: cueWireSchema(types, !!candidates) },
@@ -1603,7 +1612,7 @@ export class CueEngine {
           (result.evidence ? '\nUntrusted search data: ' + result.evidence : ''),
 
         rejectRedirects: answer || !!guidance,
-        ...(excerpts ? { singleAttempt: 'references' as const } : {}),
+        ...(agent ? { singleAttempt: true } : excerpts ? { singleAttempt: 'references' as const } : {}),
         maxTokens: this.deps.caps().actionMaxTokens,
       }
       if (agent) {

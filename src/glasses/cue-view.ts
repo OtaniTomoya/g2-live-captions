@@ -120,10 +120,18 @@ export function pushCue(s: CueViewState, cue: LensCue, now: number, selected: Wi
 }
 
 /** Streaming update (or completion) of a cue already pushed; unknown ids are ignored. */
-export function updateCue(s: CueViewState, id: string, text: string, streaming: boolean, now: number): CueViewState {
+export function updateCue(
+  s: CueViewState,
+  id: string,
+  text: string,
+  streaming: boolean,
+  now: number,
+  source?: Pick<LensCue, 'label' | 'agent'>,
+): CueViewState {
+  const attribution = source?.agent ? { agent: true, label: source.label } : {}
   const c = s.current
   if (c?.cue.id === id) {
-    const cue = { ...c.cue, text, streaming }
+    const cue = { ...c.cue, ...attribution, text, streaming }
     // Width stays fixed while shown; only the pages change.
     const pages = paginate(wrapLines(cueBodyText(cue), cueInnerWidth(c.width)), CUE_BODY_LINES)
     const page = Math.min(c.page, pages.length - 1)
@@ -134,7 +142,7 @@ export function updateCue(s: CueViewState, id: string, text: string, streaming: 
   }
   const i = s.queue.findIndex((c) => c.id === id)
   if (i < 0) return s
-  const queue = s.queue.map((c, j) => (j === i ? { ...c, text, streaming } : c))
+  const queue = s.queue.map((c, j) => (j === i ? { ...c, ...attribution, text, streaming } : c))
   return { ...s, queue }
 }
 

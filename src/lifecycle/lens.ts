@@ -324,7 +324,7 @@ export class LensDriver {
    */
   action(cue: LensCue): void {
     const now = this.d.now()
-    if (this.actionIds.has(cue.id)) this.cue = updateCue(this.cue, cue.id, cue.text, cue.streaming, now)
+    if (this.actionIds.has(cue.id)) this.cue = updateCue(this.cue, cue.id, cue.text, cue.streaming, now, cue)
     else {
       this.actionIds.add(cue.id)
       if (this.actionIds.size > ACTION_IDS_MAX) this.actionIds.delete(this.actionIds.values().next().value as string)
