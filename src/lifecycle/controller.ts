@@ -2879,7 +2879,7 @@ export class LifecycleController implements AppController {
     const cues = run.pendingCues.splice(0)
     const minutes = run.pendingMinutes.splice(0)
     // An immediate flush (pause, resume, interruption, cue state, end) always writes the state.
-    const dirty = run.dirty || run.retryState || immediate
+    const dirty = run.dirty || run.retryState || !!run.pendingNote || immediate
     run.dirty = false
     if (rows.length === 0 && cues.length === 0 && minutes.length === 0 && !dirty) return this.writes
     const at = this.now()

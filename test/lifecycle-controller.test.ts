@@ -12495,6 +12495,23 @@ describe('§119 ring in a live session', () => {
     expect(e.live()?.ringNotes).toEqual(['a'])
     expect(main(e)).toContain('追加しました')
   })
+  it('retries an isolated note on the silent heartbeat and advances the checkpoint', async () => {
+    const e = setup()
+    await startPhone(e)
+    const id = e.live()!.id
+    const key = await review(e)
+    await key(tap)
+    vi.spyOn(e.db.sessions, 'update').mockRejectedValueOnce(new Error('AbortError'))
+    const confirmed = Date.now()
+    e.fb.gesture(tap)
+    await settle()
+    expect(main(e)).toContain('未保存')
+    await advance(60_000)
+    const row = await e.db.sessions.get(id)
+    expect(row?.ringNotes).toEqual(['a'])
+    expect(row?.lastActiveAt).toBe(confirmed + 60_000)
+    expect(main(e)).toContain('追加しました')
+  })
   it('keeps recognition failure visible while editing', async () => {
     const e = setup()
     await startPhone(e)
