@@ -4,6 +4,7 @@ import {
   type GatewayBrowserDeviceAuthPlan,
   GatewayProtocolClient,
   PROTOCOL_VERSION,
+  readConnectErrorDetailCode,
 } from '@openclaw/gateway-client/browser'
 import { agentIssue } from './agent'
 import { type AgentRecord, credentialFor, type Settings } from './config'
@@ -129,6 +130,10 @@ export function checkGateway(
       },
       buildConnectPlan: async ({ nonce, challengeTs, assertCurrent }) => {
         if (!valid() || !nonce || nonce.length > 512 || nonce.includes('|')) throw new Error()
+        if (challengeTs == null || Math.abs(Date.now() - challengeTs) > 60000) {
+          end(gatewayMessages.failed)
+          throw new Error()
+        }
         const plan = await auth.buildPlan({
           client,
           role,
@@ -155,8 +160,15 @@ export function checkGateway(
         end(gatewayMessages.device)
         return { closeCode: 4000, closeReason: '', stop: true }
       },
-      onConnectFailure: () => {
-        end(gatewayMessages.pairing)
+      onConnectFailure: (error) => {
+        const code = readConnectErrorDetailCode(error.details) ?? error.gatewayCode
+        end(
+          code === 'AUTH_SCOPE_MISMATCH' || code === 'FORBIDDEN'
+            ? gatewayMessages.scope
+            : code === 'NOT_PAIRED' || code.startsWith('PAIRING_') || code.startsWith('AUTH_TOKEN_')
+              ? gatewayMessages.pairing
+              : gatewayMessages.failed,
+        )
         return { closeCode: 4000, closeReason: '', stop: true }
       },
       onHello: (hello) => {

@@ -220,23 +220,27 @@ export function allowedSearx(origin: string): boolean {
   )
 }
 /** Exactly the origins packaged in app.json. */
-export const WHITELIST: readonly string[] = [
-  ...new Set([
-    ...STT_ORIGINS,
-    ...LLM_ORIGINS,
-    TAVILY,
-    GEOCODING,
-    FORECAST,
-    ...MODEL_ORIGINS,
-    ...PORTRAIT_ORIGINS,
-    ...SEARXNG_ORIGINS,
-    ...CALENDAR_GOOGLE,
-    ...CALENDAR_WORKERS,
-    ...REMINDER_WORKERS,
-    ...AUDIENCE_WORKERS,
-    ...agentOrigins(),
-  ]),
-].sort()
+export function networkWhitelist(): readonly string[] {
+  return [
+    ...new Set([
+      ...STT_ORIGINS,
+      ...LLM_ORIGINS,
+      TAVILY,
+      GEOCODING,
+      FORECAST,
+      ...MODEL_ORIGINS,
+      ...PORTRAIT_ORIGINS,
+      ...SEARXNG_ORIGINS,
+      ...CALENDAR_GOOGLE,
+      ...CALENDAR_WORKERS,
+      ...REMINDER_WORKERS,
+      ...AUDIENCE_WORKERS,
+      ...agentOrigins(),
+      ...Array.from(AGENT_ORIGINS.openclaw, (origin) => origin.replace(/^https:/, 'wss:')),
+    ]),
+  ].sort()
+}
+export const WHITELIST = networkWhitelist()
 
 export type ProviderKind = 'llm' | 'stt'
 

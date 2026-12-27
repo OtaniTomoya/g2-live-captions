@@ -1,8 +1,9 @@
+import { buildDeviceAuthPayloadV3 } from '@openclaw/gateway-client/browser'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { agentEdit } from '../src/agent'
 import { type AgentRecord, containsCredential, redact, SettingsSchema, withoutKeys } from '../src/config'
 import { checkGateway, createDevice, gatewayMessages as msg } from '../src/gateway'
-import { AGENT_ORIGINS } from '../src/providers'
+import { AGENT_ORIGINS, networkWhitelist } from '../src/providers'
 
 const site = 'https://gateway.invalid:8642'
 const original = AGENT_ORIGINS.openclaw
@@ -11,7 +12,7 @@ let row: AgentRecord
 let socket: WebSocket
 const send = vi.fn<(data: string) => void>(),
   close = vi.fn()
-const factory = vi.fn((url: string) => {
+const factory = vi.fn(function GatewaySocket(url: string) {
   socket = Object.assign(Object.create(WebSocketPrototype), { send, close })
   Object.defineProperties(socket, { url: { value: url, configurable: true }, readyState: { value: 1 } })
   return socket
@@ -59,13 +60,14 @@ it('keeps device secrets only in settings and detects them in outgoing text', ()
   expect(containsCredential(d, s)).toBe(true)
   expect(JSON.stringify(withoutKeys(s))).not.toContain(d)
 })
-it.each(['record', 'origin', 'provider', 'key', 'model'] as const)(
+it.each(['record', 'origin', 'provider', 'key', 'model', 'device'] as const)(
   'rejects a mismatched %s before opening',
   async (which) => {
     if (which === 'record') row.id = crypto.randomUUID()
     if (which === 'origin') row.device!.origin = 'https://other.invalid'
     if (which === 'provider') row.kind = 'hermes'
     if (which === 'key') row.endpoint.keyOrigin = 'https://other.invalid'
+    if (which === 'device') delete row.device
     if (which === 'model') row.model = ''
     expect(await start()).toBe(msg.invalid)
     expect(factory).not.toHaveBeenCalled()
@@ -81,7 +83,32 @@ it.each(['ok', 'scope', 'features', 'auth', 'role', 'method'])(
     expect(method).toBe('connect')
     expect(params.auth).toEqual({ token })
     expect(params.device).toMatchObject({ id: row.device!.fingerprint, publicKey: row.device!.x, nonce: 'fresh' })
-    expect(params.device.signature).toHaveLength(86)
+    const pub = await crypto.subtle.importKey(
+      'jwk',
+      { kty: 'OKP', crv: 'Ed25519', x: row.device!.x },
+      'Ed25519',
+      false,
+      ['verify'],
+    )
+    const signed = buildDeviceAuthPayloadV3({
+      deviceId: row.device!.fingerprint,
+      clientId: params.client.id,
+      clientMode: params.client.mode,
+      role: 'operator',
+      scopes: params.scopes,
+      signedAtMs: params.device.signedAt,
+      token,
+      nonce: 'fresh',
+      platform: 'web',
+    })
+    expect(
+      await crypto.subtle.verify(
+        'Ed25519',
+        pub,
+        Buffer.from(params.device.signature, 'base64url'),
+        new TextEncoder().encode(signed),
+      ),
+    ).toBe(true)
     expect(params.scopes).toEqual(['operator.read', 'operator.write', 'operator.approvals'])
     expect(JSON.stringify(params)).not.toContain(row.device!.d)
     const payload = {
@@ -136,4 +163,39 @@ it('rejects a changed fingerprint without sending a credential', async () => {
   challenge()
   expect(await result).toBe(msg.device)
   expect(send).not.toHaveBeenCalled()
+})
+it('includes the dedicated Gateway socket with the private HTTPS endpoint', () => {
+  expect(networkWhitelist()).toEqual(expect.arrayContaining([site, 'wss://gateway.invalid:8642']))
+})
+it.each([-61000, 61000, null])('rejects stale, future or missing challenge timestamps (%s)', async (offset) => {
+  const result = start()
+  socket.onopen?.call(socket, new Event('open'))
+  receive({
+    type: 'event',
+    event: 'connect.challenge',
+    payload: { nonce: 'fresh', ts: offset === null ? null : Date.now() + offset },
+  })
+  expect(await result).toBe(msg.failed)
+  expect(send).not.toHaveBeenCalled()
+  expect(close).toHaveBeenCalled()
+})
+it.each([
+  ['AUTH_SCOPE_MISMATCH', msg.scope],
+  ['PAIRING_REQUIRED', msg.pairing],
+  ['UNAVAILABLE', msg.failed],
+])('classifies %s without exposing server text', async (code, answer) => {
+  const result = start()
+  const { id } = await request()
+  receive({ type: 'res', id, ok: false, error: { code: 'INVALID_REQUEST', message: token, details: { code } } })
+  expect(await result).toBe(answer)
+  expect(close).toHaveBeenCalled()
+})
+it('cancels before sending when settings change during signing', async () => {
+  let current = true
+  const result = start(undefined, () => current)
+  challenge()
+  current = false
+  await result
+  expect(send).not.toHaveBeenCalled()
+  expect(close).toHaveBeenCalled()
 })
