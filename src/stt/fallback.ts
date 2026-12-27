@@ -23,6 +23,7 @@ export class FallbackStt implements SttEngine {
   private lost = 0
   private failed = false
   private partial = false
+  private transferring = false
   private overflow = false
   private incomplete = false
   private warning: ReturnType<typeof setTimeout> | undefined
@@ -65,7 +66,7 @@ export class FallbackStt implements SttEngine {
   private receive(e: SttEvent) {
     if (!this.active) return
     if (e.type !== 'status') {
-      if (!this.local && !this.failed) {
+      if ((!this.local || this.transferring) && !this.failed) {
         if (e.type === 'results') this.retried = false
         if (e.type === 'partial' || e.type === 'final') this.partial = e.type === 'partial' && !!e.text
         this.emit(e)
@@ -143,7 +144,13 @@ export class FallbackStt implements SttEngine {
     if (!this.drain) this.flush()
   }
   private transfer() {
-    for (const f of this.cloud.takeUnsent?.() ?? []) this.push(f)
+    if (this.transferring) return
+    this.transferring = true
+    try {
+      for (const f of this.cloud.takeUnsent?.() ?? []) this.push(f)
+    } finally {
+      this.transferring = false
+    }
   }
   private checkCloudLoss(notify: boolean) {
     const count = this.cloud.droppedFrames

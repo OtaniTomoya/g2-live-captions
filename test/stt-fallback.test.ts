@@ -65,6 +65,23 @@ describe('§117 offline speech', () => {
     vi.useRealTimers()
     vi.unstubAllGlobals()
   })
+  it('receives completed Realtime turns synchronously during offline transfer only', async () => {
+    const { engine, cloud, events, open, offlineNow, send, close, locals } = setup()
+    await engine.start()
+    open()
+    Object.assign(cloud, {
+      takeUnsent: () => {
+        send({ ...line, type: 'final' })
+        close()
+        return [frame(3)]
+      },
+    })
+    offlineNow()
+    send({ ...line, type: 'final' })
+    expect(events.filter((e) => e.type === 'final')).toEqual([{ ...line, type: 'final' }])
+    expect(locals[0]?.push.mock.calls).toEqual([[frame(3)]])
+    await engine.stop()
+  })
   it.each([false, true])('captures the initial queue once, offline %s', async (offline) => {
     const { engine, locals, cloud, open, events, online } = setup(offline)
     await engine.start()

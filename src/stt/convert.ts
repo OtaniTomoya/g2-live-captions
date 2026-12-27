@@ -11,6 +11,15 @@ export function convert(detector: LocalAudio, stream: RubatoStream) {
   let packets: Packet[] = []
   let input = 0
   let output = 0
+  // Send audio immediately. Hold only the commit until the detector can
+  // distinguish a transport split from a real pause at the cap.
+  let pending: Packet | undefined
+  detector.boundary = (continued) => {
+    if (!pending) return
+    if (continued) pending.meta.capped = true
+    packets.push(pending)
+    pending = undefined
+  }
   detector.stream = (samples, end, meta) => {
     const pcm = Int16Array.from(samples, (x) => x * 32768)
     const first = pcm.length ? stream.processSamples(pcm) : new Int16Array()
@@ -30,20 +39,25 @@ export function convert(detector: LocalAudio, stream: RubatoStream) {
         detector.consumed - (end ? 0 : detector.retainedSamples - samples.length) - input + Math.ceil((output * 2) / 3),
       audio,
       meta: {
-        ...(end?.capped && { capped: true }),
         speaker,
         startMs,
         endMs,
         ...(translationEpoch !== undefined && { translationEpoch }),
         ...(searchEpoch !== undefined && { searchEpoch }),
       },
-      commit: !!end,
+      commit: !!end && !end.capped,
     })
+    if (end?.capped) {
+      const last = packets.at(-1)!
+      pending = { ...last, meta: { ...last.meta }, audio: new Int16Array(), commit: true }
+    }
   }
   return async (frames: PcmFrame[], flush = false) => {
     packets = []
     for (const f of frames) await detector.accept(f, false)
     if (flush) await detector.accept(null, false)
-    return { packets, retained: detector.retainedSamples + input - Math.ceil((output * 2) / 3) }
+    const retained = detector.retainedSamples + input - Math.ceil((output * 2) / 3)
+    if (pending) pending.through = detector.consumed - retained
+    return { packets, retained }
   }
 }

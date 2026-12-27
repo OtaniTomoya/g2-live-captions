@@ -48,7 +48,7 @@ export class Turns {
   }
   get preview(): SttText | undefined {
     const t = this.pending[0]
-    if (!t?.partial) return
+    if (!t?.partial) return undefined
     const { capped: _capped, ...meta } = t.meta
     return { ...meta, text: t.partial }
   }

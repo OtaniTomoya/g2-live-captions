@@ -22,6 +22,13 @@ export class LocalAudio {
   }
   stream?: (samples: Float32Array, end: Segment | undefined, meta: Omit<SttText, 'text'>) => void
   private streamed = 0
+  private remaining = 0
+  boundary?: (continued: boolean) => void
+  private resolveBoundary(continued: boolean) {
+    if (!this.remaining) return
+    this.remaining = 0
+    this.boundary?.(continued)
+  }
   constructor(model: Model) {
     this.detector = new FrameProcessor(
       model.process,
@@ -62,7 +69,14 @@ export class LocalAudio {
       this.tail = new Float32Array(size)
       this.used = 0
       await this.detector.process(full, collect)
+      if (this.remaining) {
+        if (this.detector.speechRealStartFired) this.resolveBoundary(true)
+        else if (!this.detector.speaking && this.remaining <= 1) this.resolveBoundary(false)
+        else this.remaining = Math.max(1, this.remaining - 1)
+      }
       if (this.detector.audioBuffer.length >= 160) {
+        if (this.boundary && this.detector.speechRealStartFired)
+          this.remaining = this.detector.redemptionFrames - this.detector.redemptionCounter
         capped = true
         this.detector.endSegment(collect)
         capped = false
@@ -97,6 +111,7 @@ export class LocalAudio {
         await flush()
       }
       this.detector.endSegment(collect)
+      this.resolveBoundary(false)
       this.tail = new Float32Array(size)
       this.used = 0
       this.padding = 0

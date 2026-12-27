@@ -163,3 +163,34 @@ it.each([80, 160, 512, 1024, 7000])('resamples VAD output at packet size %i', as
   stream.destroy()
   expect(turns).toEqual([122880, 4620])
 })
+it.each([150, 160, 180])('resolves a transport split after %i speech frames', async (count) => {
+  const engine = await engineFromSource(await readFile('node_modules/@pipedog/resampler-wasm/wasm/resampler.wasm'))
+  const stream = engine.createStream(16000, 24000, { quality: 'HQ' })
+  const detector = new LocalAudio({
+    process: async (a) => ({ isSpeech: a[0] ? 1 : 0, notSpeech: a[0] ? 0 : 1 }),
+    release: vi.fn(),
+    reset_state: vi.fn(),
+  })
+  const run = convert(detector, stream)
+  const pump = new Pump()
+  const ends: boolean[] = []
+  for (let i = 0; i < count + 17; i++) {
+    const frames = [
+      { samples: new Int16Array(512).fill(i < count ? 1 : 0), speaker: 'self' as const, at: (i + 1) * 32 },
+    ]
+    pump.accept(frames)
+    const { packets, retained } = await run(frames)
+    pump.receive(packets, retained)
+    pump.flush(
+      () => {},
+      () => true,
+    )
+    if (pump.turns.busy) {
+      pump.turns.ack(String(i))
+      ends.push(...pump.turns.complete(String(i), '発話').map((l) => !l.capped))
+      pump.flush(() => {}, () => true)
+    }
+  }
+  stream.destroy()
+  expect(ends).toEqual(count > 160 ? [false, true] : [true])
+})
