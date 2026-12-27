@@ -47,7 +47,7 @@ agents.
 - When a chunk is done (a usable build), open `dev` → `main`, get it reviewed the same way, merge.
 
 ## Repo map
-- §119 src/lifecycle/session-ring.ts handles live text entry with controller, lens, db, live and sessions. Tests in lifecycle-controller and db.
+- §119 src/lifecycle/session-ring.ts handles live text entry with controller, lens, db, live and sessions. Tests in lifecycle-controller, ui-session and db.
 - §118 src/glasses/ring-input.ts and ring-english.txt (docs/licenses/ring-english.md), src/lifecycle/ask-tile.ts. Tests in ring-input, input, lifecycle-controller and ui-settings.
 - §117 src/stt/fallback.ts routes live audio during recovery. Tests in stt-fallback, deepgram, soniox, lifecycle-controller, translate-controller and ui-speech-model.
 - §116 recognition selection in src/config.ts and src/ui/speech-model.tsx. Local shutdown in src/stt/session.ts, local.ts and src/dictation.ts. Tests in local-*, lifecycle-controller, translate-controller, recording-audio and ui-speech-model.

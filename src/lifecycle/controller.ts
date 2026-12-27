@@ -270,6 +270,7 @@ function startUse(mode: Mode, ai: ConversationAI) {
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
 interface Run {
+  pendingNote?: string | undefined
   ringNotes: readonly string[]
   presentation?: Presentation
   followEpoch?: boolean
@@ -1078,6 +1079,7 @@ export class LifecycleController implements AppController {
       ),
       this.run?.saveIncomplete,
     )?.status
+    this.sessionRing?.warning(this.ringWarning())
     const limited = this.run !== null && this.warnMinutesLimit
     const blocked = this.run !== null && this.engine.minutesBlocked
     const saving =
@@ -2899,6 +2901,11 @@ export class LifecycleController implements AppController {
       let cuesAppended = cues.length === 0
       let minutesAppended = minutes.length === 0
       try {
+        if (run.pendingNote) {
+          run.ringNotes = await appendSessionNote(this.d.db, run.id, run.pendingNote)
+          run.pendingNote = undefined
+          if (this.run === run) this.changed()
+        }
         if (!appended) {
           const keys = await appendSegments(this.d.db, rows, at)
           keys.forEach((key, i) => {
@@ -3410,6 +3417,13 @@ export class LifecycleController implements AppController {
     this.sessionRing = undefined
     if (!this.disposed) this.lens.render()
   }
+  private ringWarning() {
+    const mic = this.audio.current.kind
+    if (mic === 'noAudio' || mic === 'error') return '▲ 音声なし'
+    if (this.sttKind === 'gaveUp' || this.sttKind === 'error') return '▲ 認識停止'
+    if (this.run?.pendingNote && this.board.db) return '▲ 未保存'
+    return ''
+  }
   private openSessionRing() {
     const run = this.run
     if (!run || this.sessionRing || run.phase !== 'live' || run.presentation || run.lensOff) return
@@ -3439,14 +3453,17 @@ export class LifecycleController implements AppController {
         signal.throwIfAborted()
         if (!valid() || !safeRingText(text, settings) || run.ringNotes.length >= 50) throw new Error('Note unavailable')
         if (run.persisted) {
-          const notes = await this.write(() => appendSessionNote(this.d.db, run.id, text))
-          if (!notes) throw new Error('Note failed')
-          run.ringNotes = notes
+          if (run.pendingNote) return 'pending'
+          run.pendingNote = text
+          await this.flush(run, true)
+          if (run.pendingNote) return 'retry'
         } else run.ringNotes = [...run.ringNotes, text]
         if (this.run === run) this.changed()
+        return 'saved'
       },
     })
     this.sessionRing = ring
+    ring.warning(this.ringWarning())
     ring.draw()
   }
 
@@ -4301,6 +4318,7 @@ function requeue<T>(run: Run, failed: T[], pending: T[]): T[] {
 function needsFlush(run: Run): boolean {
   return (
     run.dirty ||
+    !!run.pendingNote ||
     run.retryState ||
     run.pendingRows.length > 0 ||
     run.pendingCues.length > 0 ||

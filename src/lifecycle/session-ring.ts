@@ -5,7 +5,7 @@ import { hubTaskLayout } from '../glasses/layout'
 import { RingInput } from '../glasses/ring-input'
 import { pageMarker, webAnswerText } from '../glasses/text'
 import type { LiveAnswer } from '../live-question'
-import { readerPages } from './reader'
+import { readerPages, readerText } from './reader'
 
 interface Options {
   show: (f: Frame) => void
@@ -13,7 +13,7 @@ interface Options {
   valid: () => boolean
   close: () => void
   safe: (s: string) => boolean
-  save: (s: string, signal: AbortSignal) => Promise<void>
+  save: (s: string, signal: AbortSignal) => Promise<'saved' | 'retry' | 'pending'>
   persisted: boolean
   ask?: (s: string, signal: AbortSignal) => Promise<LiveAnswer>
 }
@@ -27,9 +27,22 @@ export class SessionRing {
   private draft = ''
   private entered = false
   private unwatch?: () => void
+  private notice = ''
+  warning(text: string) {
+    if (this.notice === text) return
+    this.notice = text
+    this.draw()
+  }
+  private show(frame: Frame) {
+    if (!this.active()) return
+    this.d.show(
+      this.notice ? { ...frame, text: { ...frame.text, footer: this.notice + '　' + frame.text.footer } } : frame,
+    )
+  }
   constructor(private d: Options) {
     this.editor = new RingInput({
       ...d,
+      show: (f) => this.show(f),
       review: (s) => {
         if (!s || !this.d.safe(s)) return this.d.close()
         this.draft = s
@@ -68,7 +81,7 @@ export class SessionRing {
       busy: '処理中',
       result: more ? 'タップ 次へ' : 'タップ 閉じる',
     }[this.phase]
-    this.d.show({
+    this.show({
       layout: hubTaskLayout(),
       positionRequired: true,
       images: {},
@@ -124,8 +137,16 @@ export class SessionRing {
     this.display('busy', kind === 'note' ? 'メモを追加中' : '回答を待っています')
     try {
       if (kind === 'note') {
-        await this.d.save(this.draft, this.life.signal)
-        if (this.active()) this.display('result', 'メモを追加しました。')
+        const result = await this.d.save(this.draft, this.life.signal)
+        if (this.active())
+          this.display(
+            'result',
+            result === 'saved'
+              ? 'メモを追加しました。'
+              : result === 'retry'
+                ? 'メモは未保存です。保存を再試行します。'
+                : '前のメモが未保存のため追加できません。',
+          )
         return
       }
       const reply = await this.d.ask!(this.draft, this.life.signal)
@@ -134,12 +155,10 @@ export class SessionRing {
         if (!this.active()) return
         const answer = reply.answer?.map((a) => a.text).join('\n')
         const body = answer ? webAnswerText(answer, reply.web?.sources ?? []) : reply.message
-        this.display(
-          'result',
-          [reply.web?.mark, reply.incomplete ? '一部の記録のみ' : '', body || '回答を表示できません。']
-            .filter(Boolean)
-            .join('\n'),
+        const visible = readerText(
+          [reply.web?.mark, reply.incomplete ? '一部の記録のみ' : '', body].filter(Boolean).join('\n'),
         )
+        this.display('result', body && this.d.safe(visible) ? visible : '回答を表示できません。')
       }
       if (!reply.valid) return show()
       let shown = false
