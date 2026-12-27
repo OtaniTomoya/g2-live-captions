@@ -188,7 +188,10 @@ it.each([150, 160, 180])('resolves a transport split after %i speech frames', as
     if (pump.turns.busy) {
       pump.turns.ack(String(i))
       ends.push(...pump.turns.complete(String(i), '発話').map((l) => !l.capped))
-      pump.flush(() => {}, () => true)
+      pump.flush(
+        () => {},
+        () => true,
+      )
     }
   }
   stream.destroy()
