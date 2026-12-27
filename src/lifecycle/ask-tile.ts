@@ -283,12 +283,7 @@ export class AskTile {
   private reviewCommand(text: string) {
     const destination = this.destination()
     this.clearReview()
-    if (
-      !destination ||
-      /\s{2}|[\r\n]/u.test(text) ||
-      commandError(text, this.d.settings) ||
-      !safeRingText(text, this.d.settings)
-    )
+    if (!destination || /\s{2}|[\r\n]/u.test(text) || !this.commandVisible(text))
       return this.display('error', '表示できない指示です。スマホで確認してください。')
     this.question = text
     this.reviewUntil = performance.now() + 60000
@@ -298,7 +293,7 @@ export class AskTile {
       this.display('error', '時間切れです。送信しませんでした。')
     }, 60000)
     if (this.naming) {
-      if (!validTitle(text, this.d.settings) || agentLabel(text, this.d.settings) !== text) {
+      if (!validTitle(text, this.d.settings)) {
         this.clearReview()
         return this.display('error', '名前は表示できる80文字以内にしてください。')
       }
@@ -595,17 +590,18 @@ export class AskTile {
   get recordingCommand() {
     return this.d.terminal && this.phase === 'listening' && !!this.job
   }
+  private commandVisible(text: string) {
+    return (
+      !commandError(text, this.d.settings) &&
+      safeRingText(text, this.d.settings) &&
+      agentLabel(text, this.d.settings) === text
+    )
+  }
   private previewCommand(text: string) {
     if (!this.recordingCommand || this.typing || this.lifetime.signal.aborted) return
     if (!this.d.valid()) return this.close()
     const excerpt = Array.from(text).slice(-60).join('').trim()
-    const visible =
-      excerpt &&
-      agentLabel(text, this.d.settings) === text &&
-      agentLabel(excerpt, this.d.settings) === excerpt &&
-      !commandError(text, this.d.settings) &&
-      safeRingText(text, this.d.settings) &&
-      safeRingText(excerpt, this.d.settings)
+    const visible = excerpt && this.commandVisible(text) && this.commandVisible(excerpt)
     this.display('listening', visible ? '録音中　' + excerpt : '録音中です。タップで終了します。')
   }
   async listen() {

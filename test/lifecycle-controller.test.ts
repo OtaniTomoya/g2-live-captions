@@ -5957,6 +5957,9 @@ describe('idle tools', () => {
         'ask',
         'terminal',
         'secret',
+        'numeric',
+        'disconnect',
+        'stopTap',
         'expire',
         'exact',
         'tail',
@@ -6006,6 +6009,26 @@ describe('idle tools', () => {
             await advance(1200)
             expect(main(a)).not.toContain('synthetic-test-key')
             expect(main(a)).toContain('録音中')
+          } else if (mode === 'numeric') {
+            a.stt().final('語'.repeat(501) + ' 192.0.2.1:8080/path', 'self')
+            await advance(1100)
+            expect(main(a)).toContain('録音中です')
+            await key(tap)
+            expect(main(a)).toContain('表示できない指示')
+            expect(a.fb.texts.some((t) => t.content.includes('192.0.2.1'))).toBe(false)
+          } else if (mode === 'disconnect') {
+            a.stt().partial('未完成の指示')
+            a.stt().status({ kind: 'reconnecting', failedCycles: 1 })
+            await advance(1200)
+            expect(main(a)).toContain('接続できません')
+            expect(a.fb.audio.at(-1)?.open).toBe(false)
+          } else if (mode === 'stopTap') {
+            a.stt().final('指示の確認', 'self')
+            await advance(600)
+            a.fb.gesture(tap)
+            await advance(300)
+            await key(tap)
+            expect(main(a)).toContain('指示の確認')
           } else if (mode === 'expire') {
             a.stt().final('長い指示。', 'self')
             for (let i = 0; i < 298; i++) {

@@ -2220,6 +2220,8 @@ it.each(['present', 'type', 'terminal'] as const)(
     await click($('[data-testid=nav-display]'))
     await click($('[data-testid=hub-link]'))
     if (tool === 'terminal') {
+      expect(top().textContent).toContain('周囲の声も音声認識サービスに送ります')
+      expect(top().textContent).toContain('常に端末内で音声認識')
       expect(top().textContent).toContain('無音でも最長5分')
       expect(top().textContent).toContain('2000文字を超えると送信できません')
     }
