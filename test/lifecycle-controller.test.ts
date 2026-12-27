@@ -6082,6 +6082,83 @@ describe('idle tools', () => {
           }
         },
       )
+      it.each(['once', 'deny', 'absent'])('§125 uses the explicit OpenClaw review choice %s', async (action) => {
+        const gateway = await import('../src/gateway')
+        const original = AGENT_ORIGINS.openclaw
+        const site = 'https://gateway.example.invalid'
+        const id = crypto.randomUUID()
+        const sent = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error())
+        const decision = vi.fn()
+        const check = vi.spyOn(gateway, 'checkGateway').mockImplementation(async (_, row, signal, active, command) => {
+          if (!command || !active()) throw Error()
+          await command.check()
+          const choice = await command.review.ask('操作 資料の件数を確認', performance.now() + 30000, signal)
+          decision(row.model, command.text, choice)
+          command.display('確認しました')
+          return ''
+        })
+        try {
+          vi.stubGlobal('origin', 'https://app.invalid')
+          AGENT_ORIGINS.openclaw = new Set([site])
+          const row = {
+            id,
+            kind: 'openclaw' as const,
+            label: '個人用',
+            model: 'main',
+            endpoint: { baseUrl: site + '/v1', keyOrigin: site, apiKey: 'synthetic-test-key' },
+            ...(action === 'absent'
+              ? {}
+              : {
+                  device: {
+                    record: id,
+                    origin: site,
+                    x: 'x'.repeat(43),
+                    d: 'd'.repeat(43),
+                    fingerprint: 'a'.repeat(64),
+                  },
+                }),
+          }
+          const a = setup({
+            settings: configured({
+              agents: [row],
+              defaultAgentId: id,
+              llmProviders: [],
+              lensHintSeen: true,
+              hub: { ...configured().hub, style: 'cards', tools: ['terminal'] },
+            }),
+          })
+          const key = async (g: OsEventTypeList) => {
+            a.fb.gesture(g)
+            await advance(1000)
+          }
+          await advance(1000)
+          await key(tap)
+          await key(prev)
+          if (action === 'absent') {
+            expect(main(a)).not.toContain('操作承認あり')
+            expect(check).not.toHaveBeenCalled()
+            return
+          }
+          expect(main(a)).toContain('操作承認あり')
+          await key(tap)
+          a.fb.audioFrame()
+          a.stt().final('資料を確認', 'self')
+          await key(tap)
+          a.fb.gesture(tap)
+          await advance(200)
+          await key(tap)
+          expect(main(a)).toContain('資料の件数を確認')
+          await key(action === 'once' ? tap : back)
+          expect(decision).toHaveBeenCalledExactlyOnceWith('main', '資料を確認', action)
+          expect(main(a)).toContain('確認しました')
+          expect(sent).not.toHaveBeenCalled()
+        } finally {
+          check.mockRestore()
+          sent.mockRestore()
+          AGENT_ORIGINS.openclaw = original
+          vi.unstubAllGlobals()
+        }
+      })
       const openTerminal = async (voice = true) => {
         const id = crypto.randomUUID()
         const base = configured()

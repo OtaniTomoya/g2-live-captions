@@ -199,3 +199,119 @@ it('cancels before sending when settings change during signing', async () => {
   expect(send).not.toHaveBeenCalled()
   expect(close).toHaveBeenCalled()
 })
+it.each(['disconnect', 'abort', 'suspended', 'changed', 'success', 'lostReceipt'])(
+  '§125 closes outstanding review on %s',
+  async (mode) => {
+    const c = new AbortController()
+    const s = SettingsSchema.parse({ agents: [row] })
+    const display = vi.fn()
+    let release!: () => void
+    let active: AbortSignal | undefined
+    const ask = vi.fn(
+      (_text: string, _until: number, signal: AbortSignal) =>
+        new Promise<'once'>((resolve) => {
+          active = signal
+          release = () => resolve('once')
+        }),
+    )
+    const result = checkGateway(s, s.agents[0]!, c.signal, () => true, {
+      text: '指示',
+      review: { ask, safe: () => true },
+      check: async () => {
+        if (mode === 'changed') throw Error()
+      },
+      display,
+    })
+    const { id, params } = await request()
+    receive({
+      type: 'res',
+      id,
+      ok: true,
+      payload: {
+        type: 'hello-ok',
+        protocol: 4,
+        auth: { role: 'operator', method: 'token', scopes: params.scopes },
+        features: { methods: ['approval.get', 'approval.resolve', 'chat.send'] },
+      },
+    })
+    if (mode === 'changed') {
+      expect(await result).toBeTruthy()
+      expect(send).toHaveBeenCalledOnce()
+      return
+    }
+    async function next(n: number) {
+      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(n))
+      return JSON.parse(send.mock.calls[n - 1]![0])
+    }
+    const submitted = await next(2)
+    expect(submitted.method).toBe('chat.send')
+    const turn = { runId: submitted.params.idempotencyKey, sessionKey: submitted.params.sessionKey, agentId: 'main' }
+    receive({ type: 'res', id: submitted.id, ok: true, payload: { runId: turn.runId, status: 'started' } })
+    const stamp = { id: 'operation', createdAtMs: Date.now() - 5000, expiresAtMs: Date.now() + 45000 }
+    receive({
+      type: 'event',
+      event: 'exec.approval.requested',
+      payload: { ...stamp, approvalKind: 'exec', request: { ...turn, host: 'gateway', command: '資料を確認' } },
+    })
+    const approval = {
+      ...stamp,
+      status: 'pending',
+      presentation: {
+        agentId: 'main',
+        kind: 'exec',
+        host: 'gateway',
+        commandText: '資料を確認',
+        allowedDecisions: ['allow-once', 'deny'],
+      },
+    }
+    const lookup = await next(3)
+    expect(lookup.method).toBe('approval.get')
+    receive({ type: 'res', id: lookup.id, ok: true, payload: { approval } })
+    await vi.waitFor(() => expect(ask).toHaveBeenCalledOnce())
+    expect(ask.mock.calls[0]![0]).toContain('接続先 gateway・invalid:8642')
+    if (mode === 'disconnect') socket.onclose?.call(socket, { code: 1006 } as CloseEvent)
+    if (mode === 'abort') c.abort()
+    if (mode === 'suspended') receive({ type: 'event', event: 'gateway.suspension', payload: { phase: 'draining' } })
+    if (mode !== 'success' && mode !== 'lostReceipt') {
+      expect(await result).toContain('不明')
+      expect(active?.aborted).toBe(true)
+      release()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(send).toHaveBeenCalledTimes(3)
+      expect(display).not.toHaveBeenCalled()
+      return
+    }
+    release()
+    const second = await next(4)
+    expect(second.method).toBe('approval.get')
+    receive({ type: 'res', id: second.id, ok: true, payload: { approval } })
+    const decide = await next(5)
+    expect(decide.method).toBe('approval.resolve')
+    expect(decide.params).toEqual({ id: stamp.id, kind: 'exec', decision: 'allow-once' })
+    if (mode === 'lostReceipt') {
+      socket.onclose?.call(socket, { code: 1006 } as CloseEvent)
+      expect(await result).toContain('不明')
+      expect(factory).toHaveBeenCalledOnce()
+      expect(send).toHaveBeenCalledTimes(5)
+      expect(display).not.toHaveBeenCalled()
+      return
+    }
+    receive({
+      type: 'res',
+      id: decide.id,
+      ok: true,
+      payload: {
+        applied: true,
+        approval: { ...approval, status: 'allowed', decision: 'allow-once', resolvedAtMs: Date.now() },
+      },
+    })
+    receive({
+      type: 'event',
+      event: 'chat',
+      payload: { ...turn, state: 'final', message: { role: 'assistant', content: '完了' } },
+    })
+    expect(await result).toBe('')
+    expect(display).toHaveBeenCalledWith('許可 1件　拒否 0件\n完了')
+    expect(close).toHaveBeenCalled()
+  },
+)
