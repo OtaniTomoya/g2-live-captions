@@ -1,6 +1,7 @@
 import { liveQuery } from 'dexie'
 import { useEffect, useLayoutEffect, useState } from 'preact/hooks'
 import { conversationSetupMessages, conversationUse, localLanguages, type MicSource } from '../config'
+import { routeAgent } from '../cues/agent-route'
 import { persists } from '../db'
 import { suggestedMode, suggestedPreset } from '../mode-suggestion'
 import {
@@ -108,15 +109,30 @@ function setupMessages(messages: readonly string[]) {
   return messages.map((message) => <div key={message}>{message}</div>)
 }
 
-function MemoryNotice({ mode }: { mode: import('../modes').Mode | undefined }) {
+function StartNotices({ mode }: { mode: import('../modes').Mode | undefined }) {
   const { settings: s } = useData()
   const { store } = useEnv()
-  if (!mode || !persists(mode) || !store.memoryDestination()) return null
+  if (!mode) return null
+  const targets = (['cueAgent', 'actionAgent'] as const).flatMap((surface) => {
+    const row = routeAgent(s, mode, surface)
+    return row ? [(surface === 'cueAgent' ? 'ヒント' : 'クイック操作') + 'は接続' + (s.agents.indexOf(row) + 1)] : []
+  })
   const index = s.agents.findIndex((a) => a.id === s.defaultAgentId)
   return (
-    <WarnCard>
-      会話終了後、要約を接続{index + 1}に自動送信します。接続先に記録が残ることがあります。全員の同意を得てください。
-    </WarnCard>
+    <>
+      {targets.length > 0 && s.display.showSupport && (
+        <WarnCard>
+          {targets.join('、')}
+          に発言を送ります。失敗時は通常のAIにも送ります。接続先で記録や課金、操作が行われる場合があります。全員の同意を得てください。
+        </WarnCard>
+      )}
+      {persists(mode) && store.memoryDestination() && (
+        <WarnCard>
+          会話終了後、要約を接続{index + 1}
+          に自動送信します。接続先に記録が残ることがあります。全員の同意を得てください。
+        </WarnCard>
+      )}
+    </>
   )
 }
 
@@ -149,7 +165,7 @@ export function StartSheet({ close, initialModeId }: { close: () => void; initia
         </ion-toolbar>
       </ion-header>
       <ion-content color="light">
-        <MemoryNotice mode={list.find((m) => m.id === modeId)} />
+        <StartNotices mode={list.find((m) => m.id === modeId)} />
         {list.find((m) => m.id === modeId)?.namedLookup && settings.search.enabled && settings.display.showSupport && (
           <WarnCard>
             企業名・人名を自動で検索先に送ります。
@@ -443,7 +459,7 @@ export function HomePage() {
 
   return (
     <Page title="ホーム" large={true}>
-      {!busy && <MemoryNotice mode={mode} />}
+      {!busy && <StartNotices mode={mode} />}
       {!busy && mode.namedLookup && settings.search.enabled && settings.display.showSupport && (
         <WarnCard>
           企業名・人名を自動で検索先に送ります。

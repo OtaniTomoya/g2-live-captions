@@ -85,6 +85,7 @@ export interface LensDriverDeps {
   readonly translation?: () => import('../translate/live').LiveTranslation | undefined
   readonly show: (frame: Frame) => void
   readonly searchEnabled?: () => boolean
+  readonly routeNotice?: ((id: string) => string) | undefined
   readonly memoryEnabled?: () => boolean
   readonly portraitEnabled?: () => boolean
   readonly display: () => Settings['display']
@@ -323,7 +324,7 @@ export class LensDriver {
    */
   action(cue: LensCue): void {
     const now = this.d.now()
-    if (this.actionIds.has(cue.id)) this.cue = updateCue(this.cue, cue.id, cue.text, cue.streaming, now)
+    if (this.actionIds.has(cue.id)) this.cue = updateCue(this.cue, cue.id, cue.text, cue.streaming, now, cue)
     else {
       this.actionIds.add(cue.id)
       if (this.actionIds.size > ACTION_IDS_MAX) this.actionIds.delete(this.actionIds.values().next().value as string)
@@ -532,6 +533,7 @@ export class LensDriver {
       lens: this.lens,
       modes: this.modes,
       searchEnabled: !!this.d.searchEnabled?.(),
+      routeNotice: this.d.routeNotice,
       memoryEnabled: !!this.d.memoryEnabled?.(),
       portraitEnabled: !!this.d.portraitEnabled?.(),
       activeModeName: this.session?.modeName ?? '',

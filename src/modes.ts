@@ -43,6 +43,8 @@ export const QuickActionSchema = z.object({
 })
 export type QuickAction = z.infer<typeof QuickActionSchema>
 
+const route = z.strictObject({ id: z.uuid(), revision: z.uuid(), consent: z.uuid() }).optional().catch(undefined)
+
 export const ModeSchema = z
   .object({
     id: z.string().min(1).max(64),
@@ -53,6 +55,8 @@ export const ModeSchema = z
     purpose: z.string().trim().max(300),
     cueTypes: cueTypesSchema.extend({ named: z.boolean().optional() }),
     useReferences: z.boolean().optional().catch(false),
+    cueAgent: route,
+    actionAgent: route,
     namedLookup: z.boolean().optional().catch(false),
     silencePrompt: z.boolean(),
     /** 0 = off. */

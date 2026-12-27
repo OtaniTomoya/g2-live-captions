@@ -962,6 +962,41 @@ describe('設定 > モード', () => {
     await click($('[data-testid="save-mode"]'))
     expect(h.store.get().modes.find((m) => !m.builtin)?.useReferences).toBe(false)
   })
+  it.each([false, true])('§136 explicit mode routing permission %s', async (accept) => {
+    const h = await openModes()
+    const id = crypto.randomUUID()
+    await h.store.update((s) => ({
+      ...s,
+      agents: [
+        {
+          id,
+          kind: 'model',
+          label: '試験',
+          model: 'example',
+          endpoint: {
+            baseUrl: 'https://api.openai.com/v1',
+            keyOrigin: 'https://api.openai.com',
+            apiKey: 'synthetic-mode-test',
+          },
+        },
+      ],
+    }))
+    await settle()
+    await click($('[data-mode="conversation"]'))
+    const confirm = vi.spyOn(h.overlays, 'confirm').mockResolvedValueOnce(accept)
+    await ion($('[data-field="cueAgent"]'), 'ionChange', { value: id })
+    await click($('[data-testid="save-mode"]'))
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(confirm.mock.calls[0]![0].message).toContain('api.openai.com')
+    expect(confirm.mock.calls[0]![0].message).not.toContain('synthetic-mode-test')
+    const m = await h.db.modes.get('conversation')
+    expect(m?.cueAgent?.id).toBe(accept ? id : undefined)
+    expect(m?.actionAgent).toBeUndefined()
+    if (!accept) return
+    await click($('[data-testid="duplicate-mode"]'))
+    await click($('[data-testid="save-mode"]'))
+    expect(h.store.get().modes.find((m) => !m.builtin)?.cueAgent).toBeUndefined()
+  })
   it('requires explicit name search opt-in and clears it when duplicating', async () => {
     const h = await openModes()
     await click($('[data-mode="conversation"]'))

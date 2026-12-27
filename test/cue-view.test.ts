@@ -168,3 +168,22 @@ it('§109 hides reconstructed action links in both the current cue and history',
   expect(cueBodyText(c)).toBe('［操作］本文')
   expect(historyText(c)).toBe('［操作］本文')
 })
+
+it.each(['cue', 'action'] as const)('§136 identifies agent %s without relying on a label prefix', (kind) => {
+  const source = cue('agent', '内容', { kind, type: 'explain', label: '[試験] 補足' })
+  const render = (value: LensCue) => renderCue(pushCue(initialCueView('wide'), value, 0, 'wide', 'on'))
+  expect(render(source).icon).not.toBe('agent')
+  const result = render({ ...source, agent: true })
+  expect(result.icon).toBe('agent')
+  expect(result.body).toContain('試験')
+})
+
+it.each([false, true])('§136 updates agent attribution after pending action, queued=%s', (queued) => {
+  let s = initialCueView('wide')
+  if (queued) s = pushCue(s, cue('earlier'), 0, 'wide', 'on')
+  s = pushCue(s, cue('a', '確認中', { kind: 'action', streaming: true }), 1, 'wide', 'on')
+  s = updateCue(s, 'a', '本文', false, 2, { agent: true, label: '[担当] 回答' })
+  if (queued) s = dismissCue(s, 3, 'wide')
+  expect(renderCue(s).icon).toBe('agent')
+  expect(renderCue(s).body).toContain('担当')
+})

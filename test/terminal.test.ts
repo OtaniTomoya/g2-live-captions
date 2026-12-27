@@ -284,3 +284,55 @@ it('bounds bytes even with no content length and a short final answer', async ()
   expect(display).not.toHaveBeenCalled()
   expect(send).toHaveBeenCalledOnce()
 })
+
+import { grantRoute } from '../src/cues/agent-route'
+import { BUILTIN_MODES } from '../src/modes'
+
+it.each(['ok', 'key', 'removed', 'revoked', 'renewed', 'stale', 'changed'] as const)(
+  '§136 reserved mode dispatch %s',
+  async (mode) => {
+    const selected = { ...BUILTIN_MODES.find((m) => m.id === 'conversation')!, cueAgent: grantRoute(row) }
+    await db.modes.put(selected)
+    const slot = await takeDailyCall(db, Date.now, () => 1, new AbortController().signal, { receipt: {} })
+    expect(slot.ok).toBe(true)
+    if (mode === 'removed') await db.modes.delete(selected.id)
+    if (mode === 'revoked') await db.modes.update(selected.id, { cueAgent: undefined })
+    if (mode === 'renewed') await db.modes.update(selected.id, { cueAgent: grantRoute(row) })
+    const send = vi.fn(async () => reply(part('候補', 'stop')))
+    let active = true
+    const result = sendCommand(
+      db,
+      settings,
+      row,
+      '会話',
+      new AbortController().signal,
+      () => active,
+      vi.fn(),
+      send,
+      Date.now,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      {
+        mode: selected,
+        day: mode === 'stale' ? 'yesterday' : localDay(Date.now()),
+        surface: 'cueAgent',
+        system: mode === 'key' ? key : '指示',
+      },
+    )
+    if (mode === 'changed') active = false
+    expect((await result).includes('受信しました')).toBe(mode === 'ok')
+    expect(send).toHaveBeenCalledTimes(mode === 'ok' ? 1 : 0)
+    if (mode === 'ok') {
+      const init = vi.mocked<typeof fetch>(send).mock.calls[0]![1]!
+      expect(JSON.parse(String(init.body))).toMatchObject({
+        messages: [
+          { role: 'system', content: '指示' },
+          { role: 'user', content: '会話' },
+        ],
+        max_completion_tokens: settings.caps.cueMaxTokens,
+      })
+    }
+  },
+)

@@ -31,6 +31,7 @@ import {
 export const QUEUE_MAX = 3
 
 export interface LensCue {
+  readonly agent?: boolean
   readonly portrait?: import('../cues/portrait').PortraitRequest
   readonly id: string
   /** `action` = quick-action result (label shown as `［ラベル］`), `cue` = automatic cue. */
@@ -71,7 +72,10 @@ export function initialCueView(selected: Width): CueViewState {
 /** Lens body text of a cue (quick actions carry their label first). */
 export function cueBodyText(cue: LensCue): string {
   const text = prepareCueText(cue.text)
-  return cue.kind === 'action' || cue.type === 'named' || (cue.type === 'answer' && cue.label.includes('ウェブ未確認'))
+  return cue.agent ||
+    cue.kind === 'action' ||
+    cue.type === 'named' ||
+    (cue.type === 'answer' && cue.label.includes('ウェブ未確認'))
     ? bracketLabel(captionText(cue.label).trim() || '操作') + text
     : text
 }
@@ -116,10 +120,18 @@ export function pushCue(s: CueViewState, cue: LensCue, now: number, selected: Wi
 }
 
 /** Streaming update (or completion) of a cue already pushed; unknown ids are ignored. */
-export function updateCue(s: CueViewState, id: string, text: string, streaming: boolean, now: number): CueViewState {
+export function updateCue(
+  s: CueViewState,
+  id: string,
+  text: string,
+  streaming: boolean,
+  now: number,
+  source?: Pick<LensCue, 'label' | 'agent'>,
+): CueViewState {
+  const attribution = source?.agent ? { agent: true, label: source.label } : {}
   const c = s.current
   if (c?.cue.id === id) {
-    const cue = { ...c.cue, text, streaming }
+    const cue = { ...c.cue, ...attribution, text, streaming }
     // Width stays fixed while shown; only the pages change.
     const pages = paginate(wrapLines(cueBodyText(cue), cueInnerWidth(c.width)), CUE_BODY_LINES)
     const page = Math.min(c.page, pages.length - 1)
@@ -130,7 +142,7 @@ export function updateCue(s: CueViewState, id: string, text: string, streaming: 
   }
   const i = s.queue.findIndex((c) => c.id === id)
   if (i < 0) return s
-  const queue = s.queue.map((c, j) => (j === i ? { ...c, text, streaming } : c))
+  const queue = s.queue.map((c, j) => (j === i ? { ...c, ...attribution, text, streaming } : c))
   return { ...s, queue }
 }
 
@@ -181,7 +193,7 @@ export interface CueRender {
   readonly body: string
   readonly trigger: string
   /** Icon to draw in front of the cue, null = no cue (aperture visible instead). */
-  readonly icon: CueType | 'action' | null
+  readonly icon: CueType | 'action' | 'agent' | null
   readonly width: Width
   readonly bodyLines: number
   readonly lastPage: boolean
@@ -224,7 +236,7 @@ export function renderCue(s: CueViewState, showTrigger = true): CueRender {
       showTrigger ? c.cue.trigger : '',
       cueInnerWidth(c.width, !!c.cue.portrait),
     ),
-    icon: c.cue.kind === 'action' ? 'action' : (c.cue.type ?? 'answer'),
+    icon: c.cue.agent ? 'agent' : c.cue.kind === 'action' ? 'action' : (c.cue.type ?? 'answer'),
     width: c.width,
     bodyLines: s.geometry.bodyLines,
     lastPage: onLastPage(c),

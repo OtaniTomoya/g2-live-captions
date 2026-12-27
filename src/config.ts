@@ -352,6 +352,7 @@ const calendarRecord = z
   .nullable()
 const devicePart = z.string().regex(/^[a-zA-Z0-9_-]{43}$/)
 export const agentRecord = z.strictObject({
+  revision: z.uuid().optional(),
   device: z
     .strictObject({
       record: z.uuid(),

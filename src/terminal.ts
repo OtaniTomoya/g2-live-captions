@@ -4,6 +4,7 @@ import { agentIssue } from './agent'
 import { type AgentRecord, containsCredential, credentialFor, documentCredential, type Settings } from './config'
 import { type AppDB, localDay, takeDailyCall } from './db'
 import { abortable, chatTokenLimit, consume } from './llm/client'
+import type { Mode } from './modes'
 import type { Recap } from './recap'
 import { type RunReview, runWithReview } from './runs'
 import { limitedBody } from './search'
@@ -93,6 +94,13 @@ async function memoryCurrent(db: AppDB, s: Settings, recap: Recap, text: string)
   )
 }
 
+export interface ReservedModeRequest {
+  readonly day: string
+  readonly mode: Mode
+  readonly surface: 'cueAgent' | 'actionAgent'
+  readonly system: string
+}
+
 export async function sendCommand(
   db: AppDB,
   settings: Settings,
@@ -107,7 +115,23 @@ export async function sendCommand(
   thread?: Thread,
   memory?: Recap,
   automatic?: { mark: () => Promise<void>; verify: () => Promise<void>; check: () => Promise<void> },
+  reserved?: ReservedModeRequest,
 ) {
+  if (reserved) {
+    const combined = reserved.system + '\n' + text
+    if (
+      memory ||
+      review ||
+      thread ||
+      automatic ||
+      settings.privateMode ||
+      combined.length > 32000 ||
+      !text.trim() ||
+      documentCredential(combined, settings) ||
+      documentCredential(combined.normalize('NFKC'), settings)
+    )
+      return '指示の内容を確認してください。'
+  }
   if (automatic && !memory) return '要約を確認してください。'
   if (thread && (review || !usable(settings, row, thread))) return 'スレッドを選び直してください。'
   if (
@@ -119,7 +143,7 @@ export async function sendCommand(
       memoryText(memory, settings) !== text)
   )
     return '要約と接続先を確認してください。'
-  const issue = agentIssue(row, settings) ?? (memory ? null : commandError(text, settings))
+  const issue = agentIssue(row, settings) ?? (memory || reserved ? null : commandError(text, settings))
   if (issue) return issue
   const apiKey = credentialFor(row.endpoint)
   if (!apiKey || !settings.agents.includes(row)) return '接続を選び直してください。'
@@ -133,17 +157,19 @@ export async function sendCommand(
   let sent = false
   try {
     check()
-    const slot = await abortable(
-      takeDailyCall(db, now, () => settings.caps.dailyCalls, signal, {
-        validate: check,
-        ...(automatic && { markDispatch: automatic.mark }),
-        receipt: {},
-        ...(memory
-          ? { recapSources: () => memoryCurrent(db, settings, memory, text) }
-          : { historySources: async () => !(await db.deletion.get('all')) }),
-      }),
-      signal,
-    )
+    const slot = reserved
+      ? { ok: true, row: { day: reserved.day } }
+      : await abortable(
+          takeDailyCall(db, now, () => settings.caps.dailyCalls, signal, {
+            validate: check,
+            ...(automatic && { markDispatch: automatic.mark }),
+            receipt: {},
+            ...(memory
+              ? { recapSources: () => memoryCurrent(db, settings, memory, text) }
+              : { historySources: async () => !(await db.deletion.get('all')) }),
+          }),
+          signal,
+        )
     if (!slot.ok) return '本日の利用上限に達しました。'
     check()
     message = '設定または日付が変わりました。送信していません。'
@@ -198,6 +224,19 @@ export async function sendCommand(
           slot.row.day !== localDay(now())
         )
           throw new Error()
+        if (reserved) {
+          const { surface, mode } = reserved
+          const current = (await db.modes.get(mode.id))?.[surface]
+          if (
+            !current ||
+            !current.consent ||
+            current.consent !== mode[surface]?.consent ||
+            current.id !== row.id ||
+            current.revision !== (row.revision ?? row.id) ||
+            reserved.day !== localDay(now())
+          )
+            throw Error()
+        }
         check()
         sent = true
         message = '接続できませんでした。実行結果は不明です。'
@@ -261,8 +300,14 @@ export async function sendCommand(
       client.chat.completions.create(
         {
           model: agentModel(row),
-          messages: [{ role: 'user', content: text }],
-          ...chatTokenLimit(new URL(baseURL).origin, settings.caps.actionMaxTokens),
+          messages: [
+            ...(reserved ? [{ role: 'system' as const, content: reserved.system }] : []),
+            { role: 'user', content: text },
+          ],
+          ...chatTokenLimit(
+            new URL(baseURL).origin,
+            reserved?.surface === 'cueAgent' ? settings.caps.cueMaxTokens : settings.caps.actionMaxTokens,
+          ),
           stream: true,
         },
         {
