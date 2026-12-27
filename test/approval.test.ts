@@ -62,7 +62,7 @@ it('§123 checks the deadline again after reloading', async () => {
     post,
     () => active,
   )('once')
-  expect(post).not.toHaveBeenCalledWith(expect.objectContaining({ choice: 'once' }))
+  expect(post).toHaveBeenCalledWith(expect.objectContaining({ choice: 'deny' }))
 })
 it.each(['once', 'deny'] as const)('§123 sends only one scoped choice %s despite simultaneous taps', async (choice) => {
   const post = vi.fn()
@@ -81,13 +81,26 @@ const event = {
   prompt_id: control.prompt_id,
   execution_generation: 3,
 }
-it.each([{ event: 'message.delta' }, { run_id: 'run_foreign' }, { prompt_id: 'other' }, { execution_generation: 4 }])(
-  '§123 binds stream to status %#',
-  (change) => {
-    expect(reviewable(current.run_id, { ...event, ...change }, current, () => true)).toBeUndefined()
-  },
-)
 it.each([
+  { session_id: 'other' },
+  { admission_id: 'other' },
+  { event: 'message.delta' },
+  { run_id: 'run_foreign' },
+  { prompt_id: 'other' },
+  { execution_generation: 4 },
+])('§123 binds stream to status %#', (change) => {
+  expect(reviewable(current.run_id, { ...event, ...change }, current, () => true)).toBeUndefined()
+})
+it.each([
+  { description: '' },
+  {
+    boundary: {
+      host: 'tool_host',
+      availability: 'verified',
+      mounts: { scope: 'listed', source: 'configured', paths: [] },
+      network: { policy: 'off', source: 'configured' },
+    },
+  },
   { command: '資料…' },
   { command: '資料  を確認' },
   { command: '対象 [redacted]' },
@@ -115,7 +128,7 @@ it('§123 displays the status text and caps the review time', () => {
 import OpenAI from 'openai'
 import { runWithReview } from '../src/runs'
 
-it.each(['once', 'deny', 'expired', 'replacement', 'replay', 'foreign', 'stale'])(
+it.each(['once', 'deny', 'expired', 'replacement', 'replay', 'foreign', 'stale', 'wrongAdmission'])(
   '§123 handles a complete sequence %s',
   async (mode) => {
     const run_id = 'run_' + 'a'.repeat(32)
@@ -130,15 +143,30 @@ it.each(['once', 'deny', 'expired', 'replacement', 'replay', 'foreign', 'stale']
       { ...event, run_id: mode === 'foreign' ? 'other' : run_id },
       { event: 'run.completed', run_id, output: '完了', completed: true, interrupted: false, partial: false },
     ]
+    const stream = new TransformStream<Uint8Array, Uint8Array>()
+    const writer = stream.writable.getWriter()
+    const emit = (e: unknown) => writer.write(new TextEncoder().encode('data: ' + JSON.stringify(e) + '\n\n'))
+    void emit(events[0]).catch(() => {})
     const send = vi
       .fn<typeof fetch>()
-      .mockResolvedValueOnce(Response.json({ run_id, status: 'started', replayed: mode === 'replay' }, { status: 202 }))
-      .mockResolvedValueOnce(new Response(events.map((e) => 'data: ' + JSON.stringify(e) + '\n\n').join('')))
+      .mockResolvedValueOnce(
+        Response.json(
+          {
+            run_id,
+            status: 'started',
+            admission_id: mode === 'wrongAdmission' ? 'foreign' : 'a',
+            replayed: mode === 'replay',
+          },
+          { status: 202 },
+        ),
+      )
+      .mockResolvedValueOnce(new Response(stream.readable))
       .mockResolvedValueOnce(Response.json(status))
       .mockResolvedValueOnce(Response.json(mode === 'replacement' ? { ...status, admission_id: 'other' } : status))
-      .mockResolvedValueOnce(
-        Response.json({ run_id, prompt_id: 'first', status: mode === 'stale' ? 'already_resolved' : 'resolved' }),
-      )
+      .mockImplementationOnce(async () => {
+        void emit(events[1]).catch(() => {})
+        return Response.json({ run_id, prompt_id: 'first', status: mode === 'stale' ? 'already_resolved' : 'resolved' })
+      })
     const ask = vi.fn(async () =>
       mode === 'expired' ? ('expired' as const) : mode === 'deny' ? ('deny' as const) : ('once' as const),
     )
@@ -152,10 +180,12 @@ it.each(['once', 'deny', 'expired', 'replacement', 'replay', 'foreign', 'stale']
       new AbortController().signal,
       display,
     )
-    if (['replay', 'foreign', 'stale'].includes(mode)) await expect(result).rejects.toThrow()
+    if (['replay', 'foreign', 'stale', 'replacement', 'wrongAdmission'].includes(mode))
+      await expect(result).rejects.toThrow()
     else if (mode === 'once') await expect(result).resolves.toBeNull()
     else await expect(result).resolves.toBeTruthy()
-    expect(ask).toHaveBeenCalledTimes(['foreign', 'replay'].includes(mode) ? 0 : 1)
+    void writer.close().catch(() => {})
+    expect(ask).toHaveBeenCalledTimes(['foreign', 'replay', 'wrongAdmission'].includes(mode) ? 0 : 1)
     expect(display).toHaveBeenCalledTimes(mode === 'once' ? 1 : 0)
     const posts = send.mock.calls.filter(([url]) => String(url).endsWith('/approval'))
     expect(posts).toHaveLength(['once', 'deny', 'expired', 'stale'].includes(mode) ? 1 : 0)

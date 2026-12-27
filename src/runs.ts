@@ -11,6 +11,9 @@ export interface RunReview {
 }
 const fresh = z.object({
   run_id: z.string().regex(/^run_[a-f0-9]{32}$/),
+  admission_id: z.string().optional(),
+  session_id: z.string().optional(),
+  execution_generation: z.int().optional(),
   replayed: z.literal(false),
   status: z.enum(['started', 'queued']),
 })
@@ -59,16 +62,17 @@ export async function runWithReview(
   const json = (r: Response) => abortable(limitedBody(r, signal).json(), signal)
   const start = await call('', { input: text })
   if (start.status !== 202 || start.headers.get('Idempotency-Replayed') === 'true') throw Error()
-  const { run_id } = fresh.parse(await json(start))
+  const admission = fresh.parse(await json(start))
+  const { run_id } = admission
   const path = '/' + run_id
   const response = await call(path + '/events')
-  const stream = Stream.fromSSEResponse<unknown>(
-    limitedBody(response, signal, 2 * 1024 * 1024),
-    new AbortController(),
-    client,
-    false,
-    'events',
-  )
+  // Continue observing the bounded response even while awaiting the user's gesture.
+  const [events, monitor] = limitedBody(response, signal, 2 * 1024 * 1024).body!.tee()
+  const disconnected = new AbortController()
+  const lost = () => disconnected.abort()
+  void monitor.pipeTo(new WritableStream(), { signal }).then(lost, lost)
+  const connected = AbortSignal.any([signal, disconnected.signal])
+  const stream = Stream.fromSSEResponse<unknown>(new Response(events), new AbortController(), client, false, 'events')
   let answer = ''
   const seen = new Set<string>()
   for await (const raw of stream) {
@@ -80,7 +84,13 @@ export async function runWithReview(
       if (answer.length > 16000) throw Error()
       display(answer, false)
     } else if (event.event === 'approval.request') {
-      const reload = async () => json(await call(path))
+      const reload = async () => {
+        connected.throwIfAborted()
+        const value = await abortable(call(path).then(json), connected)
+        for (const key of ['session_id', 'admission_id', 'execution_generation'] as const)
+          if (admission[key] !== undefined && admission[key] !== value[key]) throw Error()
+        return value
+      }
       const began = performance.now()
       const request = reviewable(run_id, raw, await reload(), review.safe)
       check()
@@ -89,20 +99,22 @@ export async function runWithReview(
       if (seen.has(id) || seen.size >= 5) return changed
       seen.add(id)
       const until = began + request.seconds * 1000
+      const choice =
+        performance.now() >= until ? 'expired' : await abortable(review.ask(request.text, until, connected), connected)
+      check()
       const decide = approvalDecision(
         request.run,
         reload,
         async (body) => {
+          connected.throwIfAborted()
           const result = await json(await call(path + '/approval', body))
           z.object({ run_id: z.literal(run_id), prompt_id: z.literal(id), status: z.literal('resolved') }).parse(result)
         },
         () => choice !== 'once' || performance.now() < until,
       )
-      if (performance.now() >= until) return changed
-      const choice = await abortable(review.ask(request.text, until, signal), signal)
-      check()
-      if (!(await decide(choice === 'expired' ? 'deny' : choice))) return changed
-      if (choice === 'expired') return '時間切れで操作を拒否しました。'
+      const posted = await decide(choice === 'expired' ? 'deny' : choice)
+      if (!posted) return changed
+      if (choice !== 'deny' && posted === 'deny') return '時間切れで操作を拒否しました。'
       if (choice === 'deny') return '操作を拒否しました。'
       answer = ''
     } else if (event.event === 'run.completed') {

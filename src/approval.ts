@@ -17,7 +17,7 @@ const boundary = z
     mounts: z.strictObject({
       scope: z.enum(['device', 'host', 'listed', 'unknown']),
       source,
-      paths: z.array(field.min(1)).max(10).optional(),
+      paths: z.array(field.min(1)).min(1).max(10).optional(),
     }),
     network: z.strictObject({ policy: z.enum(['unrestricted', 'on', 'off', 'unknown']), source }),
   })
@@ -28,7 +28,7 @@ const prompt = z
     prompt_id: id,
     execution_generation: generation,
     command: field.min(1),
-    description: field,
+    description: field.min(1),
     why: field.optional(),
     runs_on: field.optional(),
     boundary: boundary.optional(),
@@ -74,21 +74,31 @@ export function approvalDecision(
     if (consumed) return false
     consumed = true
     const latest = pendingApproval.safeParse(await refresh())
-    if (!latest.success || identity(latest.data) !== fixed || !active()) return false
+    if (!latest.success || identity(latest.data) !== fixed) return false
+    if (!active()) choice = 'deny'
     await post({ choice, request_id, execution_generation: original.execution_generation })
-    return true
+    return choice
   }
 }
 
 export function reviewable(runId: string, event: unknown, status: unknown, safe: (field: string) => boolean) {
   const result = pendingApproval.safeParse(status)
   const request = z
-    .object({ event: z.literal('approval.request'), run_id: id, prompt_id: id, execution_generation: generation })
+    .object({
+      session_id: id.optional(),
+      admission_id: id.optional(),
+      event: z.literal('approval.request'),
+      run_id: id,
+      prompt_id: id,
+      execution_generation: generation,
+    })
     .safeParse(event)
   if (!result.success || !request.success) return
   const run = result.data
   const c = run.pending_controls[0]
   if (
+    (request.data.session_id !== undefined && request.data.session_id !== run.session_id) ||
+    (request.data.admission_id !== undefined && request.data.admission_id !== run.admission_id) ||
     runId !== run.run_id ||
     runId !== request.data.run_id ||
     c.prompt_id !== request.data.prompt_id ||

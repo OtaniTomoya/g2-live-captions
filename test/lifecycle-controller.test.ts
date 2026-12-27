@@ -5953,7 +5953,7 @@ describe('idle tools', () => {
       }
     })
     describe('§122 Terminal', () => {
-      it.each(['allow', 'up', 'down', 'double', 'firstTap', 'close', 'timeout', 'change'])(
+      it.each(['allow', 'up', 'down', 'double', 'firstTap', 'disconnect', 'close', 'timeout', 'change'])(
         '§123 gates individual operations on the glasses %s',
         async (action) => {
           const site = 'https://hermes.example.invalid'
@@ -5989,13 +5989,25 @@ describe('idle tools', () => {
               partial: false,
             },
           ]
+          let channel!: ReadableStreamDefaultController<Uint8Array>
+          const encode = (e: unknown) => new TextEncoder().encode('data: ' + JSON.stringify(e) + '\n\n')
+          const stream = new ReadableStream<Uint8Array>({
+            start(c) {
+              channel = c
+              c.enqueue(encode(events[0]))
+            },
+          })
           const send = vi
             .spyOn(globalThis, 'fetch')
             .mockResolvedValueOnce(Response.json({ run_id, status: 'started', replayed: false }, { status: 202 }))
-            .mockResolvedValueOnce(new Response(events.map((e) => 'data: ' + JSON.stringify(e) + '\n\n').join('')))
+            .mockResolvedValueOnce(new Response(stream))
             .mockResolvedValueOnce(Response.json(status))
             .mockResolvedValueOnce(Response.json(status))
-            .mockResolvedValueOnce(Response.json({ run_id, prompt_id: 'confirm', status: 'resolved' }))
+            .mockImplementationOnce(async () => {
+              channel.enqueue(encode(events[1]))
+              channel.close()
+              return Response.json({ run_id, prompt_id: 'confirm', status: 'resolved' })
+            })
             .mockRejectedValue(new Error())
           try {
             vi.stubGlobal('origin', 'https://app.invalid')
@@ -6037,7 +6049,11 @@ describe('idle tools', () => {
             await advance(1000)
             expect(main(a)).toContain('資料の件数を確認')
             expect(send).toHaveBeenCalledTimes(3)
-            if (action === 'firstTap') {
+            if (action === 'disconnect') {
+              channel.close()
+              await advance(100)
+              await key(tap)
+            } else if (action === 'firstTap') {
               a.fb.gesture(tap)
               await advance(220)
               await key(back)
@@ -6046,7 +6062,7 @@ describe('idle tools', () => {
             else if (action === 'change') a.setSettings({ ...a.settings(), defaultAgentId: null })
             else await key(action === 'allow' ? tap : action === 'up' ? prev : action === 'down' ? next : back)
             await advance(1000)
-            if (['close', 'change'].includes(action)) {
+            if (['close', 'change', 'disconnect'].includes(action)) {
               expect(send).toHaveBeenCalledTimes(3)
               expect(main(a)).not.toContain('資料の件数を確認')
             } else {
