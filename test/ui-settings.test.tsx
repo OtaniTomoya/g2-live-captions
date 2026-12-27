@@ -2209,7 +2209,7 @@ it('§98 shows the record fallback when the only saved tool is disconnected', as
   await click($('[data-testid=hub-link]'))
   expect($('[data-testid=hub-tool-record]').hasAttribute('checked')).toBe(true)
 })
-it('§106 keeps the old hub order until the wearer explicitly adds and moves Present', async () => {
+it.each(['present', 'type'] as const)('§106 §118 keeps explicit hub order until adding and moving %s', async (tool) => {
   const h = await harness()
   const original = ['record', 'calendar', 'tasks'] as const
   await h.store.update((s) => ({ ...s, hub: { ...s.hub, style: 'cards', tools: [...original] } }))
@@ -2219,12 +2219,19 @@ it('§106 keeps the old hub order until the wearer explicitly adds and moves Pre
   await click($('[data-testid=hub-link]'))
   const get = () => h.store.get().settings.hub.tools
   expect(get()).toEqual(original)
-  await ion($('[data-testid=hub-tool-present]'), 'ionChange', { checked: true })
-  expect(get()).toEqual([...original, 'present'])
-  await click($('[data-testid=hub-up-present]'))
-  expect(get()).toEqual(['record', 'calendar', 'present', 'tasks'])
-  await click($('[data-testid=hub-up-present]'))
-  expect(get().filter((t) => t !== 'calendar')).toEqual(['present', 'record', 'tasks'])
-  await ion($('[data-testid=hub-tool-present]'), 'ionChange', { checked: false })
+  await ion($(`[data-testid=hub-tool-${tool}]`), 'ionChange', { checked: true })
+  expect(get()).toEqual([...original, tool])
+  await click($(`[data-testid=hub-up-${tool}]`))
+  expect(get()).toEqual(['record', 'calendar', tool, 'tasks'])
+  await click($(`[data-testid=hub-up-${tool}]`))
+  expect(get().filter((t) => t !== 'calendar')).toEqual([tool, 'record', 'tasks'])
+  await ion($(`[data-testid=hub-tool-${tool}]`), 'ionChange', { checked: false })
   expect(get()).toEqual(original)
+})
+
+it('§118 places silent Ask immediately before voice Ask by default', async () => {
+  const h = await harness()
+  const tools = h.store.get().settings.hub.tools
+  expect(tools).toContain('type')
+  expect(tools[tools.indexOf('type') + 1]).toBe('ask')
 })

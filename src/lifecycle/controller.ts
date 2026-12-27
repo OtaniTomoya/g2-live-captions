@@ -63,7 +63,7 @@ import {
 import { Dictation } from '../dictation'
 import { type DraftState, type MakeDraft, makeDraft, recentSpeech } from '../followup'
 import { type GenerateMode, generateDraft, modeRecipe, type Recipe, shortInstruction } from '../generate-mode'
-import { type LensInput, toLensInput } from '../glasses/input'
+import { type LensInput, ringRelease, toLensInput } from '../glasses/input'
 import { containerRef, recorderLayout } from '../glasses/layout'
 import { GlassesRenderer, type LensBridge } from '../glasses/renderer'
 import { actionsMenu, type Effect } from '../glasses/screen'
@@ -582,6 +582,7 @@ export class LifecycleController implements AppController {
     })
     this.unsubs.push(
       d.bridge.onEvenHubEvent((e) => {
+        if (this.askTile?.editing && ringRelease(e)) return this.askTile.release()
         const input = toLensInput(e)
         if (input) void this.onLensInput(input, e.listEvent)
       }),
@@ -606,7 +607,7 @@ export class LifecycleController implements AppController {
   closeAsk() {
     this.askTile?.close()
   }
-  private openAsk() {
+  private openAsk(typed = false) {
     if (globalThis.document?.hidden) {
       this.showBriefStatus('settings', HUB.suspended)
       return
@@ -626,6 +627,7 @@ export class LifecycleController implements AppController {
     this.hub.leave()
     this.leaveVoice()
     this.askTile = new AskTile({
+      ready: (ms) => this.renderer.promptReady('start', ms),
       settings,
       db: this.d.db,
       now: this.now,
@@ -648,7 +650,8 @@ export class LifecycleController implements AppController {
         }
       },
     })
-    void this.askTile.listen()
+    if (typed) this.askTile.type()
+    else void this.askTile.listen()
     this.changed()
   }
   private canRead(id?: string) {
@@ -3129,7 +3132,10 @@ export class LifecycleController implements AppController {
     }
     const screen = this.lens.screen
     if (this.askTile) {
-      if (!list && (input.gesture.kind === 'doubleClick' || this.renderer.promptReady('start', 700)))
+      if (
+        !list &&
+        (this.askTile.editing || input.gesture.kind === 'doubleClick' || this.renderer.promptReady('start', 700))
+      )
         this.askTile.input(input.gesture)
       else if (this.renderer.hasFailedWrites) this.askTile.draw()
       return
@@ -3196,6 +3202,7 @@ export class LifecycleController implements AppController {
         }
         if (action === 'captions') return this.onEffect({ kind: 'startSession', modeId: CAPTIONS_ONLY.id })
         if (action === 'translate') return this.onEffect({ kind: 'startTranslation' })
+        if (action === 'type') return this.openAsk(true)
         if (action === 'ask') return this.openAsk()
         if (action === 'present') {
           if (!this.showScript()) this.showBriefStatus('settings', READER.busy)
