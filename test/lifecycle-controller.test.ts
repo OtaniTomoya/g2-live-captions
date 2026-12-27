@@ -13855,7 +13855,7 @@ it.each([
         if (mode === 'exit') env.fb.sys(OsEventTypeList.FOREGROUND_EXIT_EVENT)
         if (mode === 'hide') {
           doc.hidden = true
-          doc.dispatchEvent(new Event('visibilitychange'))
+          env.c.interruptMemory()
           doc.hidden = false
         }
       }
@@ -13876,7 +13876,7 @@ it.each([
       const signal = send.mock.calls[0]![1]!.signal!
       expect(signal.aborted).toBe(false)
       doc.hidden = true
-      doc.dispatchEvent(new Event('visibilitychange'))
+      env.c.interruptMemory()
       await settle(100)
       expect(signal.aborted).toBe(true)
       return

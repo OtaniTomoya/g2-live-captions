@@ -333,7 +333,10 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
   document.addEventListener(
     'visibilitychange',
     () => {
-      if (document.visibilityState !== 'visible') return main.closeAsk()
+      if (document.visibilityState !== 'visible') {
+        main.interruptMemory()
+        return main.closeAsk()
+      }
       main.resumeProcessing()
       void main.recover()
       void translate.recover()

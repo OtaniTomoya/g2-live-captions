@@ -428,13 +428,6 @@ export class LifecycleController implements AppController {
   private readonly unsubs: (() => void)[] = []
 
   constructor(private readonly d: LifecycleDeps) {
-    globalThis.document?.addEventListener(
-      'visibilitychange',
-      () => {
-        if (document.hidden) this.interruptMemory()
-      },
-      { signal: this.pageLifetime.signal },
-    )
     this.now = d.now ?? Date.now
     this.sttFactory = (r, emit) => {
       if ('local' in r) return new LocalStt(d.db, emit, r.local)
@@ -1401,7 +1394,7 @@ export class LifecycleController implements AppController {
   private processing: { id: string; job: AbortController } | undefined
   private memoryLaunch = crypto.randomUUID()
   private sharingLifetime = new AbortController()
-  private interruptMemory() {
+  interruptMemory() {
     this.sharingLifetime.abort()
     this.sharingLifetime = new AbortController()
     this.memoryLaunch = crypto.randomUUID()
