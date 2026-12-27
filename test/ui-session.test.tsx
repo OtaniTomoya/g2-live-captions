@@ -1824,6 +1824,7 @@ describe('session export (SPEC §11, Q14)', () => {
     'repeat',
     'replace',
     'during',
+    'unset',
     'stop',
     'invalid',
   ] as const)('§133 confirm memory %s', async (mode) => {
@@ -1893,7 +1894,7 @@ describe('session export (SPEC §11, Q14)', () => {
       if (mode === 'delete') await h.db.recaps.delete('s1')
       if (mode === 'replace') await h.db.recaps.update('s1', { generation: 'other' })
       let release!: (r: Response) => void
-      if (mode === 'during' || mode === 'stop')
+      if (mode === 'during' || mode === 'stop' || mode === 'unset')
         send.mockImplementationOnce(
           () =>
             new Promise<Response>((resolve) => {
@@ -1901,13 +1902,19 @@ describe('session export (SPEC §11, Q14)', () => {
             }),
         )
       await click(accept)
-      if (mode === 'during' || mode === 'stop') {
+      if (mode === 'during' || mode === 'stop' || mode === 'unset') {
         await vi.waitFor(() => expect(send).toHaveBeenCalledOnce())
         const signal = send.mock.calls[0]![1]!.signal!
         expect(signal.aborted).toBe(false)
         expect($('[data-testid=memory-share]').textContent).toContain('中止')
         if (mode === 'during') await h.db.recaps.update('s1', { generation: 'replacement' })
-        else await click(byText('中止', 'ion-button'))
+        else if (mode === 'unset') {
+          h.env.nav.selectTab('settings')
+          await settle()
+          await h.store.update((s) => ({ ...s, defaultAgentId: null }))
+          h.env.nav.selectTab('sessions')
+          await settle()
+        } else await click(byText('中止', 'ion-button'))
         await vi.waitFor(() => expect(signal.aborted).toBe(true))
         release(
           new Response(

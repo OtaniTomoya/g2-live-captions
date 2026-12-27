@@ -404,7 +404,8 @@ function ShareRecap({ recap, op }: { recap: Recap; op: ReturnType<typeof useOper
     ask(undefined)
     return () => own.current?.abort()
   }, [s, recap.sessionId, recap.generation, recap.revision, payload])
-  if (!row || row.kind === 'model' || s.privateMode || controller.demo || agentIssue(row, s)) return null
+  if (!row || row.kind === 'model' || s.privateMode || controller.demo || agentIssue(row, s))
+    return op.sharing ? op.status : null
   const open = (e: Event) =>
     op.run(
       e,
