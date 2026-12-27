@@ -383,6 +383,27 @@ describe('§129 Hermes on the phone', () => {
     await press('単発に戻る')
     expect(top().textContent).not.toContain('second')
   })
+  it('keeps a standalone Hermes draft and answer across backgrounding', async () => {
+    const h = await hermes(false)
+    const send = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(
+        new Response(
+          'data: {"choices":[{"index":0,"delta":{"content":"受信完了"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+          { headers: { 'Content-Type': 'text/event-stream' } },
+        ),
+      )
+    await input($('ion-textarea'), '作業中')
+    await press('送信内容を確認')
+    await press('この内容で送信')
+    await vi.waitFor(() => expect(top().textContent).toContain('受信完了'))
+    window.dispatchEvent(new Event('pagehide'))
+    await settle()
+    expect(top().textContent).toContain('受信完了')
+    expect($('ion-textarea').getAttribute('value')).toBe('作業中')
+    expect(h.store.get().settings.defaultAgentId).toBe(id)
+    expect(send).toHaveBeenCalledOnce()
+  })
   it('creates only after confirmation', async () => {
     const h = await hermes(true)
     const send = vi

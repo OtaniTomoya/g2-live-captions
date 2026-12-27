@@ -121,6 +121,9 @@ it.each(['complete', 'disconnect', 'session_id', 'run_id', 'message_id', 'failed
     )
     const display = vi.fn()
     const result = await command(send, thread, display)
+    if (mode === 'disconnect') expect(result).toContain('完了しませんでした')
+    if (mode === 'failed') expect(result).toContain('処理に失敗')
+    if (mode === 'session_id') expect(result).toContain('形式')
     expect(result === COMMAND_SUCCESS).toBe(mode === 'complete')
     expect(send).toHaveBeenCalledExactlyOnceWith(
       origin + '/api/sessions/' + thread.id + '/chat/stream',
@@ -130,3 +133,29 @@ it.each(['complete', 'disconnect', 'session_id', 'run_id', 'message_id', 'failed
     expect(JSON.stringify(display.mock.calls)).not.toContain(key)
   },
 )
+
+it('rejects JSON and CSV escapes of another stored credential before creation', async () => {
+  const secret = 'synthetic"only'
+  const s = {
+    ...settings,
+    agents: [record, { ...record, id: crypto.randomUUID(), endpoint: { ...record.endpoint, apiKey: secret } }],
+  }
+  const send = vi.fn<typeof fetch>(async () => new Response(null, { status: 500 }))
+  for (const title of [JSON.stringify(secret), secret.replaceAll('"', '""')])
+    await threads(s, record, { title }, signal, send)
+  expect(send).not.toHaveBeenCalled()
+})
+
+it.each([
+  [401, 'キー'],
+  [404, '404'],
+  [429, '上限'],
+  [500, 'エラー'],
+] as const)('reports thread HTTP %i', async (status, text) => {
+  const send = vi.fn<typeof fetch>(async () => new Response(key, { status }))
+  expect(await command(send, thread)).toContain(text)
+  expect(send).toHaveBeenCalledOnce()
+})
+it('reports network failure when the stream cannot open', async () => {
+  expect(await command(vi.fn<typeof fetch>().mockRejectedValue(new Error()), thread)).toContain('接続できませんでした')
+})

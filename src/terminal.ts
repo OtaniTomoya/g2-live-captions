@@ -155,7 +155,7 @@ export async function sendCommand(
     if (thread) {
       if ((await db.deletion.get('all')) || slot.row.day !== localDay(now())) throw Error()
       check()
-      message = '回答を確認できません。接続先で実行結果を確認してください。'
+      message = '回答の形式を確認できません。接続先で実行結果を確認してください。'
       const error = await abortable(
         resumeThread(client, thread, text, signal, send, check, (value, final) => {
           check()

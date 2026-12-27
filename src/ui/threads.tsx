@@ -21,11 +21,13 @@ export function useThreads(
   const { env, run, stop, report } = op
   const available = row && usable(s, row) && !env.controller.demo
   const selected = available && selection?.selected.record === row ? selection.selected : undefined
+  const inThread = useRef(false)
   const clear = () => {
     browse(undefined)
     select(undefined)
     edit('')
-    reset()
+    if (inThread.current) reset()
+    inThread.current = false
   }
   useLayoutEffect(() => {
     if (!available) return
@@ -75,6 +77,7 @@ export function useThreads(
       if ('error' in result) return report(result.error)
       if ('selected' in result) {
         if (result.selected !== selected) reset()
+        inThread.current = true
         select(result)
         browse(undefined)
         edit('')

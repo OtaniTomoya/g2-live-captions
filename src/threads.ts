@@ -2,7 +2,7 @@ import type OpenAI from 'openai'
 import { Stream } from 'openai/core/streaming'
 import { z } from 'zod'
 import { agentIssue, agentMessages } from './agent'
-import { type AgentRecord, containsCredential, credentialFor, redact, type Settings, unsafeModelLabel } from './config'
+import { type AgentRecord, credentialFor, documentCredential, redact, type Settings, unsafeModelLabel } from './config'
 import { abortable } from './llm/client'
 import { limitedBody } from './search'
 
@@ -26,16 +26,16 @@ export function validTitle(value: string, s: Settings) {
     !!value.trim() &&
     value.length <= 80 &&
     !/[\p{Cc}\p{Cf}]/u.test(value) &&
-    !containsCredential(value, s) &&
-    !containsCredential(value.normalize('NFKC'), s)
+    !documentCredential(value, s) &&
+    !documentCredential(value.normalize('NFKC'), s)
   )
 }
 const failure = 'スレッドを確認できませんでした。接続先で状態を確認してください。'
 function problem(status: number) {
   if (status === 401 || status === 403) return agentMessages.auth
   if (status === 429) return agentMessages.busy
-  if (status === 404) return 'スレッドか機能が見つかりません。接続先と一覧を確認してください。'
-  return failure
+  if (status === 404) return 'スレッドか機能が見つかりません（404）。接続先と一覧を確認してください。'
+  return '接続先でエラーが発生しました。接続先で状況を確認してください。'
 }
 function request(row: AgentRecord, path: string, signal: AbortSignal, send: typeof fetch, body?: object) {
   const key = credentialFor(row.endpoint)
@@ -122,12 +122,19 @@ export async function resumeThread(
   display: (value: string, final: boolean) => void,
 ) {
   check()
-  const res = await request(thread.record, '/' + thread.id + '/chat/stream', signal, send, { input: text })
+  const res = await request(thread.record, '/' + thread.id + '/chat/stream', signal, send, { input: text }).catch(
+    () => null,
+  )
+  if (!res) {
+    signal.throwIfAborted()
+    return '接続できませんでした。実行結果は不明です。'
+  }
   check()
   if (!res.ok) {
     void res.body?.cancel().catch(() => {})
     return problem(res.status)
   }
+  const incomplete = '回答が完了しませんでした。接続先で実行結果を確認してください。'
   const stream = Stream.fromSSEResponse<unknown>(
     limitedBody(res, signal, 2097152),
     new AbortController(),
@@ -144,6 +151,8 @@ export async function resumeThread(
     const { event, data } = z.object({ event: z.string(), data: packet.loose() }).parse(raw)
     run ??= data.run_id
     if (run !== data.run_id || data.session_id !== thread.id) throw Error()
+    if (event === 'run.failed') return '接続先の処理に失敗しました。接続先で状況を確認してください。'
+    if (event === 'run.cancelled' || event === 'run.queued') return incomplete
     if (event === 'assistant.delta' || event === 'assistant.completed' || event === 'run.completed') {
       id ??= data.message_id
       if (!id || id !== data.message_id) throw Error()
@@ -161,5 +170,5 @@ export async function resumeThread(
       }
     } else if (!event.startsWith('tool.') && event !== 'assistant.commentary') throw Error()
   }
-  throw Error()
+  return incomplete
 }
