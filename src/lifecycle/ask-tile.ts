@@ -16,6 +16,7 @@ import { lensGuide, manualQuestion } from '../manual'
 import { type Correction, previewCorrection, saveCorrection, watchCorrection } from '../memory-correction'
 import type { PcmFrame, SttEngine, SttEvent } from '../stt/types'
 import { COMMAND_SUCCESS, commandError, sendCommand } from '../terminal'
+import { type Thread, threads, usable, validTitle } from '../threads'
 import { agentLabel, agentPages, agentLink as link } from './agent-reader'
 import { readerPages, readerText } from './reader'
 
@@ -45,6 +46,7 @@ export function safeRingText(s: string, settings: Settings) {
 }
 const hints = {
   approval: 'タップ 今回だけ許可　上下 拒否',
+  threads: '上下 選択　タップ 決定',
   choose: 'タップ 音声　下 文字入力',
   working: '処理中',
   confirm: 'タップ 保存　上 取消',
@@ -165,7 +167,89 @@ export class AskTile {
       this.display('approval', name + '\n' + text)
     })
   }
+  private thread: Thread | undefined
+  private choices: { label: string; choose: () => void }[] = []
+  private cursor = 0
+  private naming = false
+  private threadName(t: Thread) {
+    const s = this.d.settings
+    const value = t.title + '\nID ' + t.id
+    return safeRingText(t.title, s) &&
+      safeRingText(t.id, s) &&
+      agentLabel(t.title, s) === t.title &&
+      agentLabel(t.id, s) === t.id
+      ? value
+      : undefined
+  }
+  private menu() {
+    this.choices = [
+      { label: '入力方法に戻る', choose: () => this.terminal() },
+      {
+        label: '単発に戻る',
+        choose: () => {
+          this.thread = undefined
+          this.terminal()
+        },
+      },
+      {
+        label: '新規作成　英字で名前を入力',
+        choose: () => {
+          this.naming = true
+          this.type()
+        },
+      },
+      { label: '一覧を取得', choose: () => void this.query({ offset: 0 }) },
+    ]
+    this.pick(0)
+  }
+  private pick(i: number) {
+    this.cursor = (i + this.choices.length) % this.choices.length
+    this.display(
+      'threads',
+      'スレッド　' + (this.cursor + 1) + '/' + this.choices.length + '\n' + this.choices[this.cursor]!.label,
+    )
+  }
+  private async query(q: { offset: number } | { title: string }) {
+    const target = this.destination()
+    if (!target || !this.d.valid() || this.runs) return this.close()
+    this.display('working', 'スレッドを確認しています。')
+    const result = await threads(this.d.settings, target.row, q, this.lifetime.signal)
+    if (this.lifetime.signal.aborted) return
+    if (!this.d.valid()) return this.close()
+    if ('error' in result) return this.display('error', result.error)
+    if ('selected' in result) {
+      if (!this.threadName(result.selected)) return this.display('error', '作成結果をスマホで確認してください。')
+      this.thread = result.selected
+      return this.terminal()
+    }
+    const offset = 'offset' in q ? q.offset : 0
+    this.choices = []
+    for (const item of result.threads) {
+      const name = this.threadName(item)
+      if (name)
+        this.choices.push({
+          label: name,
+          choose: () => {
+            this.thread = item
+            this.terminal()
+          },
+        })
+    }
+    if (this.choices.length !== result.threads.length || !this.choices.length)
+      this.choices.push({
+        label: '表示できない項目または一覧の末尾です。スマホで確認してください。',
+        choose: () => this.menu(),
+      })
+    if (result.next) this.choices.push({ label: '次の一覧', choose: () => void this.query({ offset: offset + 20 }) })
+    if (offset) this.choices.push({ label: '前の一覧', choose: () => void this.query({ offset: offset - 20 }) })
+    this.choices.push({ label: '選択をやめる', choose: () => this.menu() })
+    this.pick(0)
+  }
+
   terminal() {
+    this.naming = false
+    this.choices = []
+
     const destination = this.destination()
     if (!destination)
       return this.display(
@@ -177,7 +261,14 @@ export class AskTile {
     this.display(
       'choose',
       destination.name +
-        (this.supportsReview()
+        (this.thread
+          ? '\nスレッド　' +
+            this.threadName(this.thread) +
+            '\n長押しで変更。履歴を使用し接続先に保存。生成上限は接続先で設定。操作承認なし。'
+          : !this.runs && usable(this.d.settings, destination.row)
+            ? '\n長押しでスレッド。'
+            : '') +
+        (!this.thread && this.supportsReview()
           ? this.runs
             ? '\n操作承認あり。上で通常に戻る。生成の上限は接続先で設定します。'
             : '\n通常送信。上で操作承認に切替。'
@@ -202,9 +293,23 @@ export class AskTile {
       this.question = ''
       this.display('error', '時間切れです。送信しませんでした。')
     }, 60000)
+    if (this.naming) {
+      if (!validTitle(text, this.d.settings) || agentLabel(text, this.d.settings) !== text) {
+        this.clearReview()
+        return this.display('error', '名前は表示できる80文字以内にしてください。')
+      }
+      return this.display('review', destination.name + '\n接続先にスレッドを作成します。\n名前　' + text)
+    }
     if (this.d.askAgentId && manualQuestion(text) !== null)
       return this.display('review', '端末内で使い方を確認します。\n' + text)
-    this.display('review', destination.name + (this.runs ? ' 操作承認あり' : '') + '\n指示\n' + text)
+    this.display(
+      'review',
+      destination.name +
+        (this.thread ? '\nスレッド　' + this.threadName(this.thread) : '') +
+        (this.runs ? ' 操作承認あり' : '') +
+        '\n指示\n' +
+        text,
+    )
   }
   private async dispatch() {
     this.clearReview()
@@ -214,6 +319,14 @@ export class AskTile {
     this.question = ''
     if (!target || !d.valid() || performance.now() >= this.reviewUntil)
       return this.display('error', '送信しませんでした。')
+    if (this.naming) {
+      this.editor?.dispose()
+      this.editor = undefined
+      this.typing = false
+      this.reviewingText = false
+      this.naming = false
+      return this.query({ title: body })
+    }
     const local = d.askAgentId ? manualQuestion(body) : null
     if (local !== null) return this.display('answer', lensGuide(local))
     this.display('sending', '送信中です。閉じても操作は続く場合があります。')
@@ -246,6 +359,7 @@ export class AskTile {
             ask: (text, until, signal) => this.askOperation(target.name, text, until, signal),
           }
         : undefined,
+      this.thread,
     )
     if (this.lifetime.signal.aborted) return
     if (!d.valid()) return this.close()
@@ -329,14 +443,16 @@ export class AskTile {
         status:
           this.approving && this.index + 1 < this.pages.length
             ? 'タップ 次へ　上下 拒否'
-            : this.phase === 'choose' && this.index + 1 < this.pages.length
+            : (this.phase === 'choose' || this.phase === 'threads') && this.index + 1 < this.pages.length
               ? 'タップ 次へ'
               : this.d.terminal && this.phase === 'review'
                 ? next
                   ? 'タップ 次へ　上 再入力'
-                  : this.d.askAgentId && manualQuestion(this.question) !== null
-                    ? 'タップ 使い方　上 再入力'
-                    : 'タップ 送信　上 再入力'
+                  : this.naming
+                    ? 'タップ 作成　上 再入力'
+                    : this.d.askAgentId && manualQuestion(this.question) !== null
+                      ? 'タップ 使い方　上 再入力'
+                      : 'タップ 送信　上 再入力'
                 : this.d.terminal && this.phase === 'answer'
                   ? '上下 読む　タップ 次の指示'
                   : this.d.terminal && this.phase === 'error'
@@ -381,7 +497,21 @@ export class AskTile {
     }
     if (g.kind === 'doubleClick') return this.close()
     if (this.lifetime.signal.aborted || performance.now() < this.readyAt) return
+    if (this.phase === 'threads') {
+      if (g.kind === 'scrollUp' || g.kind === 'scrollDown')
+        return this.pick(this.cursor + (g.kind === 'scrollDown' ? 1 : -1))
+      if (g.kind !== 'click') return
+      if (this.index + 1 < this.pages.length) {
+        this.index++
+        return this.draw()
+      }
+      return this.choices[this.cursor]?.choose()
+    }
     if (this.phase === 'choose') {
+      if (g.kind === 'longPress' && !this.runs) {
+        const target = this.destination()
+        if (target && usable(this.d.settings, target.row)) return this.menu()
+      }
       if (this.index + 1 < this.pages.length) {
         if (g.kind === 'click') {
           this.index++
@@ -389,7 +519,7 @@ export class AskTile {
         }
         return
       }
-      if (g.kind === 'scrollUp' && this.supportsReview()) {
+      if (g.kind === 'scrollUp' && !this.thread && this.supportsReview()) {
         this.runs = !this.runs
         return this.terminal()
       }

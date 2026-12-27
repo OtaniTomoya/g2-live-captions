@@ -5953,6 +5953,206 @@ describe('idle tools', () => {
       }
     })
     describe('§122 Terminal', () => {
+      it.each([
+        'ask',
+        'terminal',
+        'private',
+        'approval',
+        'create',
+        'timeout',
+        'close',
+        'standalone',
+        'pages',
+        'unsafe',
+        'long',
+        'change',
+      ] as const)('§130 Hermes threads on glasses %s', async (mode) => {
+        const site = 'https://hermes.example.invalid'
+        const saved = AGENT_ORIGINS.hermes
+        const send = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error())
+        try {
+          vi.stubGlobal('origin', 'https://app.invalid')
+          AGENT_ORIGINS.hermes = new Set([site])
+          const id = crypto.randomUUID()
+          const row = {
+            id,
+            kind: 'hermes' as const,
+            label: '個人用',
+            model: '',
+            endpoint: { baseUrl: site + '/v1', keyOrigin: site, apiKey: 'synthetic-test-key' },
+          }
+          const a = setup({
+            settings: configured({
+              agents: [row],
+              defaultAgentId: id,
+              askAgentId: mode === 'ask' ? id : null,
+              privateMode: mode === 'private',
+              llmProviders: [],
+              lensHintSeen: true,
+              hub: { ...configured().hub, style: 'cards', tools: [mode === 'ask' ? 'ask' : 'terminal'] },
+            }),
+          })
+          const key = async (g: OsEventTypeList) => {
+            a.fb.gesture(g)
+            await advance(1100)
+          }
+          const hold = async () => {
+            a.fb.gesture(OsEventTypeList.LONG_PRESS_EVENT)
+            await advance(490)
+            a.fb.gesture(OsEventTypeList.LONG_PRESS_RELEASE_EVENT)
+            await advance(1100)
+          }
+          await advance(1000)
+          await key(tap)
+          if (mode === 'approval') await key(prev)
+          await hold()
+          if (mode === 'private' || mode === 'approval') {
+            expect(main(a)).not.toContain('入力方法に戻る')
+            expect(send).not.toHaveBeenCalled()
+            return
+          }
+          expect(main(a)).toContain('入力方法に戻る')
+          if (mode === 'create' || mode === 'timeout') {
+            await key(next)
+            await key(next)
+            await key(tap)
+            expect(main(a)).toContain('A-I')
+            await key(prev)
+            await hold()
+            await hold()
+            await key(tap)
+            expect(main(a)).toContain('名前　a')
+            expect(send).not.toHaveBeenCalled()
+            if (mode === 'timeout') {
+              await advance(61000)
+              expect(main(a)).toContain('時間切れ')
+              await key(tap)
+              expect(send).not.toHaveBeenCalled()
+              return
+            }
+            send.mockResolvedValueOnce(Response.json({ session: { id: 'created', title: 'a' } }, { status: 201 }))
+            await key(tap)
+            expect(send).toHaveBeenCalledExactlyOnceWith(
+              site + '/api/sessions',
+              expect.objectContaining({ body: '{"title":"a"}' }),
+            )
+            expect(main(a)).toContain('created')
+            return
+          }
+          await key(prev)
+          expect(main(a)).toContain('一覧を取得')
+          expect(send).not.toHaveBeenCalled()
+          if (mode === 'close') {
+            send.mockImplementationOnce(() => new Promise(() => {}))
+            await key(tap)
+            await key(back)
+            expect(send.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
+            return
+          }
+          if (mode === 'pages') {
+            send.mockResolvedValueOnce(Response.json({ has_more: true, data: [{ id: 'one', title: '予定' }] }))
+            await key(tap)
+            await key(next)
+            expect(main(a)).toContain('次の一覧')
+            send.mockResolvedValueOnce(Response.json({ has_more: false, data: [{ id: 'two', title: '週報' }] }))
+            await key(tap)
+            expect(send).toHaveBeenLastCalledWith(site + '/api/sessions?limit=20&offset=20', expect.anything())
+            expect(main(a)).toContain('週報')
+            await key(next)
+            expect(main(a)).toContain('前の一覧')
+            send.mockResolvedValueOnce(Response.json({ has_more: true, data: [{ id: 'one', title: '予定' }] }))
+            await key(tap)
+            expect(send).toHaveBeenLastCalledWith(site + '/api/sessions?limit=20&offset=0', expect.anything())
+            expect(main(a)).toContain('予定')
+            return
+          }
+          send.mockResolvedValueOnce(
+            Response.json({
+              has_more: false,
+              data: [
+                { id: 'first', title: mode === 'unsafe' ? 'https://example.com' : '営業' },
+                { id: 'second', title: mode === 'long' ? '営業'.repeat(80) : '営業' },
+              ],
+            }),
+          )
+          await key(tap)
+          if (mode === 'unsafe') {
+            expect(main(a)).not.toContain('example.com')
+            expect(main(a)).toContain('second')
+            return
+          }
+          expect(main(a)).toContain('first')
+          await key(next)
+          const status = () => a.fb.texts.filter((t) => t.id === CONTAINER_ID.status).at(-1)?.content
+          if (mode === 'long') {
+            expect(status()).toContain('次へ')
+            await key(tap)
+            expect(send).toHaveBeenCalledOnce()
+          }
+          expect(main(a)).toContain('second')
+          await key(tap)
+          if (mode === 'long') {
+            expect(status()).toContain('次へ')
+            await key(tap)
+          }
+          expect(main(a)).toContain('second')
+          expect(send).toHaveBeenCalledOnce()
+          if (mode === 'standalone') {
+            await hold()
+            await key(next)
+            await key(tap)
+            expect(main(a)).not.toContain('second')
+            expect(main(a)).toContain('通常送信')
+            return
+          }
+          await key(prev)
+          expect(main(a)).not.toContain('操作承認あり')
+          await key(tap)
+          a.fb.audioFrame()
+          a.stt().final('続けて', 'self')
+          await key(tap)
+          if (mode === 'long') {
+            expect(status()).toContain('次へ')
+            expect(send).toHaveBeenCalledOnce()
+            await key(tap)
+          }
+          expect(main(a)).toContain('second')
+          expect(main(a)).toContain('続けて')
+          if (mode === 'change') {
+            a.setSettings({ ...a.settings(), defaultAgentId: null })
+            await key(tap)
+            expect(send).toHaveBeenCalledOnce()
+            return
+          }
+          expect(send).toHaveBeenCalledOnce()
+          const frame = (event: string, data: object) =>
+            'event: ' + event + '\ndata: ' + JSON.stringify({ session_id: 'second', run_id: 'r', ...data }) + '\n\n'
+          send.mockResolvedValueOnce(
+            new Response(
+              frame('run.started', {}) +
+                frame('message.started', { message: { id: 'm', role: 'assistant' } }) +
+                frame('assistant.completed', { message_id: 'm', content: '確認しました' }) +
+                frame('run.completed', { message_id: 'm' }),
+              { headers: { 'Content-Type': 'text/event-stream' } },
+            ),
+          )
+          await key(tap)
+          expect(main(a)).toContain('確認しました')
+          await advance(1500)
+          await key(tap)
+          expect(main(a)).toContain('スレッド')
+          expect(send).toHaveBeenLastCalledWith(
+            site + '/api/sessions/second/chat/stream',
+            expect.objectContaining({ body: '{"input":"続けて"}' }),
+          )
+          expect(send).toHaveBeenCalledTimes(2)
+        } finally {
+          send.mockRestore()
+          AGENT_ORIGINS.hermes = saved
+          vi.unstubAllGlobals()
+        }
+      })
+
       const footer = (a: Env) => a.fb.texts.filter((t) => t.id === CONTAINER_ID.footer).at(-1)?.content
       it.each(['allow', 'up', 'down', 'double', 'firstTap', 'disconnect', 'close', 'timeout', 'change'])(
         '§123 gates individual operations on the glasses %s',
