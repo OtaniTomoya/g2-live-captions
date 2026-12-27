@@ -135,3 +135,18 @@ it.each([{ data: [{ id: ' ' }] }, { data: Array(4097).fill({ id: 'ok' }) }, { da
     expect(await testAgent(settings, record.id, signal, async () => Response.json({ data }))).toContain('形式')
   },
 )
+
+it.each(['https://api.anthropic.com/v1', 'https://api.openai.com/v1'])(
+  '§120 uses provider-specific model list headers only for %s',
+  async (base) => {
+    const target = { ...record, endpoint: agentEdit(undefined, 'model', base, key) }
+    const send = vi.fn<typeof fetch>(async () => Response.json({ data: [{ id: 'example' }] }))
+    await testAgent({ ...settings, agents: [target] }, target.id, signal, send)
+    const headers = new Headers(send.mock.calls[0]![1]?.headers)
+    const anthropic = base === 'https://api.anthropic.com/v1'
+    expect(headers.get('anthropic-dangerous-direct-browser-access')).toBe(anthropic ? 'true' : null)
+    expect(headers.get('anthropic-version')).toBe(anthropic ? '2023-06-01' : null)
+    expect(headers.get('x-api-key')).toBe(anthropic ? key : null)
+    expect(headers.get('Authorization')).toBe(anthropic ? null : 'Bearer ' + key)
+  },
+)

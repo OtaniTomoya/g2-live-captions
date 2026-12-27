@@ -2286,6 +2286,13 @@ describe('§120 agent settings', () => {
       vi.unstubAllGlobals()
     }
   })
+  it.each(['種類', '接続先'])('localizes the %s dialog', async (label) => {
+    await open()
+    await click(byText('接続を追加', 'ion-button'))
+    const select = $('ion-select[label="' + label + '"]')
+    expect(select.getAttribute('cancelText')).toBe('キャンセル')
+    expect(select.getAttribute('okText')).toBe('決定')
+  })
   it('discards unsaved keys on endpoint switches and cancels outdated tests', async () => {
     const h = await open()
     await click(byText('接続を追加', 'ion-button'))

@@ -135,6 +135,8 @@ export function AgentsPage() {
           <ion-list inset>
             <ion-item>
               <ion-select
+                cancelText="キャンセル"
+                okText="決定"
                 label="種類"
                 value={draft.kind}
                 disabled={busy}
@@ -164,6 +166,8 @@ export function AgentsPage() {
               <>
                 <ion-item>
                   <ion-select
+                    cancelText="キャンセル"
+                    okText="決定"
                     label="接続先"
                     labelPlacement="stacked"
                     value={draft.base}

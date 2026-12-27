@@ -75,7 +75,15 @@ export async function testAgent(settings: Settings, id: string, parent: AbortSig
   try {
     const res = await abortable(
       send(record.endpoint.baseUrl + '/models', {
-        headers: { Authorization: 'Bearer ' + key, Accept: 'application/json' },
+        headers:
+          record.endpoint.baseUrl === 'https://api.anthropic.com/v1'
+            ? {
+                Accept: 'application/json',
+                'x-api-key': key,
+                'anthropic-version': '2023-06-01',
+                'anthropic-dangerous-direct-browser-access': 'true',
+              }
+            : { Authorization: 'Bearer ' + key, Accept: 'application/json' },
         credentials: 'omit',
         redirect: 'error',
         referrerPolicy: 'no-referrer',
