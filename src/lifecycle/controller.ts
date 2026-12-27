@@ -2442,6 +2442,7 @@ export class LifecycleController implements AppController {
 
   private markGap(run: Run, from: number, to: number): void {
     if (to <= from) return
+    this.liveAgentJob?.abort()
     const hadPartial = run.transcript.partial !== null
     this.web.reset(to)
     run.translation.gap()
@@ -3533,6 +3534,7 @@ export class LifecycleController implements AppController {
     ring.draw()
   }
 
+  private liveAgentJob: AbortController | null = null
   private questionJob: AbortController | null = null
   liveAgent: NonNullable<AppController['liveAgent']> = async (id, settings, parent, visible, confirm) => {
     const run = this.run
@@ -3565,7 +3567,7 @@ export class LifecycleController implements AppController {
     if (issue) return { message: issue }
     if (unsafeTranscript(text, settings)) return { message: '認証情報を含む可能性があるため送信できません。' }
     const job = new AbortController()
-    this.questionJob = this.drafting = job
+    this.liveAgentJob = this.questionJob = this.drafting = job
     const signal = AbortSignal.any([job.signal, parent, this.processingLifetime.signal])
     const active = () =>
       !signal.aborted &&
@@ -3623,7 +3625,7 @@ export class LifecycleController implements AppController {
       })
       return { message: 'グラスの表示待ちに追加しました。', reply }
     } finally {
-      this.questionJob = this.drafting = null
+      this.liveAgentJob = this.questionJob = this.drafting = null
     }
   }
   askLive: AskLive = async (id, question, parent, progress) => {

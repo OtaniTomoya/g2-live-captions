@@ -424,7 +424,7 @@ describe('live session view', () => {
     return h
   }
 
-  it.each(['accept', 'cancel', 'leave'] as const)('§132 explicit live agent confirmation %s', async (mode) => {
+  it.each(['accept', 'cancel', 'leave', 'stop'] as const)('§132 explicit live agent confirmation %s', async (mode) => {
     const h = await live()
     const id = crypto.randomUUID()
     const row = {
@@ -448,6 +448,10 @@ describe('live session view', () => {
       ])
       if (!ok || !visible()) return { message: '中止' }
       sent()
+      if (mode === 'stop') {
+        await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve()))
+        return { message: '受信を終了しました。接続先で実行結果を確認してください。' }
+      }
       return { message: '完了', reply: '回答を確認' }
     }
     Object.assign(h.controller, { liveAgent })
@@ -465,7 +469,13 @@ describe('live session view', () => {
     await settle()
     await click(approve)
     await settle()
-    expect(sent).toHaveBeenCalledTimes(mode === 'accept' ? 1 : 0)
+    if (mode === 'stop') {
+      await click(byText('中止', 'ion-button'))
+      await settle()
+      expect(top().textContent).not.toContain('回答を待っています')
+      expect(top().textContent).toContain('受信を終了しました')
+    }
+    expect(sent).toHaveBeenCalledTimes(mode === 'accept' || mode === 'stop' ? 1 : 0)
     if (mode === 'accept') expect(top().textContent).toContain('回答を確認')
   })
   it('§119 identifies memory-only notes on the phone', async () => {

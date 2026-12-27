@@ -408,6 +408,7 @@ function LiveAgent({ live }: { live: LiveSession }) {
       show('')
       const current = () => active() && op.env.store.get().settings === s && !controller.demo
       if (!current()) return
+      let approved = false
       try {
         const result = await run(
           live.id,
@@ -420,6 +421,7 @@ function LiveAgent({ live }: { live: LiveSession }) {
                 text,
                 accept: () => {
                   if (!current()) return resolve(false)
+                  approved = true
                   setReview(undefined)
                   op.report('回答を待っています。受信を止めても接続先の処理は続く場合があります。')
                   resolve(true)
@@ -430,7 +432,7 @@ function LiveAgent({ live }: { live: LiveSession }) {
         if (current()) {
           op.report(result.message)
           show(result.reply ?? '')
-        }
+        } else if (approved) op.report('受信を終了しました。接続先で実行結果を確認してください。')
       } finally {
         setReview(undefined)
       }

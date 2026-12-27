@@ -13625,6 +13625,8 @@ it.each([
   'background',
   'away',
   'long',
+  'gap',
+  'gapAfter',
 ] as const)('§132 live agent %s', async (mode) => {
   const site = 'https://hermes.example.invalid'
   const saved = AGENT_ORIGINS.hermes
@@ -13672,7 +13674,13 @@ it.each([
     )
     let visible = true
     const request = () => a.c.liveAgent(a.live()!.id, a.settings(), new AbortController().signal, () => visible, review)
+    a.fb.audioFrame()
+    const gap = () => {
+      vi.setSystemTime(Date.now() + 4000)
+      a.fb.audioFrame()
+    }
     const pending = request()
+    if (mode === 'gap') gap()
     if (mode === 'private' || mode === 'empty' || mode === 'key') {
       expect((await done(pending)).reply).toBeUndefined()
       expect(review).not.toHaveBeenCalled()
@@ -13703,7 +13711,7 @@ it.each([
         { headers: { 'Content-Type': 'text/event-stream' } },
       )
     let deliver!: (res: Response) => void
-    if (mode === 'late')
+    if (mode === 'late' || mode === 'gapAfter')
       send.mockImplementationOnce(
         () =>
           new Promise((resolve) => {
@@ -13712,10 +13720,11 @@ it.each([
       )
     else send.mockResolvedValueOnce(response())
     accept(mode !== 'cancel')
-    if (mode === 'late') {
+    if (mode === 'late' || mode === 'gapAfter') {
       await settle(100)
       expect(send).toHaveBeenCalledOnce()
-      a.setSettings({ ...a.settings(), privateMode: true })
+      if (mode === 'gapAfter') gap()
+      else a.setSettings({ ...a.settings(), privateMode: true })
       deliver(response())
     }
     const result = await done(pending)
@@ -13728,7 +13737,7 @@ it.each([
       expect(a.fb.lensText()).toContain('接続1')
     } else {
       expect(result.reply).toBeUndefined()
-      expect(send).toHaveBeenCalledTimes(mode === 'late' ? 1 : 0)
+      expect(send).toHaveBeenCalledTimes(mode === 'late' || mode === 'gapAfter' ? 1 : 0)
     }
   } finally {
     now.mockRestore()
