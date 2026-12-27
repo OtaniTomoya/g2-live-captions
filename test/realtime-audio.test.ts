@@ -197,3 +197,26 @@ it.each([150, 160, 180])('resolves a transport split after %i speech frames', as
   stream.destroy()
   expect(ends).toEqual(count > 160 ? [false, true] : [true])
 })
+it.each([1, 511, 512, 1536, 2047])('includes %i capture samples after a forced split on finish', async (n) => {
+  const engine = await engineFromSource(await readFile('node_modules/@pipedog/resampler-wasm/wasm/resampler.wasm'))
+  const stream = engine.createStream(16000, 24000, { quality: 'HQ' })
+  const detector = new LocalAudio({
+    process: async () => ({ isSpeech: 1, notSpeech: 0 }),
+    release: vi.fn(),
+    reset_state: vi.fn(),
+  })
+  const run = convert(detector, stream)
+  const first = await run([{ speaker: 'self', at: 5120, samples: new Int16Array(81920).fill(1000) }])
+  const trailing = await run([{ speaker: 'self', at: 5120 + n / 16, samples: new Int16Array(n).fill(7000) }])
+  const last = await run([], true)
+  stream.destroy()
+  const packets = [...first.packets, ...trailing.packets, ...last.packets]
+  expect(packets.filter((p) => p.commit)).toHaveLength(1)
+  expect(packets.reduce((total, p) => total + p.audio.length, 0)).toBe(Math.round((81920 + n) * 1.5))
+  expect(packets.at(-1)).toMatchObject({
+    commit: true,
+    through: 81920 + n,
+    meta: { startMs: 0, endMs: Math.round(5120 + n / 16) },
+  })
+  expect(last.retained).toBe(0)
+})

@@ -87,8 +87,12 @@ export class RealtimeStt implements SttEngine {
     await this.start()
   }
   private giveUp() {
-    this.shutdown()
+    this.finishing?.done()
+    this.running = false
+    this.close()
     this.status({ kind: 'gaveUp', reason: STT_REASON.gaveUp })
+    this.queue.dropped += this.queue.length
+    this.queue.clear()
   }
   private open() {
     if (!this.running) return

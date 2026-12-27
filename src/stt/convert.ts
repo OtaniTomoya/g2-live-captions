@@ -14,20 +14,29 @@ export function convert(detector: LocalAudio, stream: RubatoStream) {
   // Send audio immediately. Hold only the commit until the detector can
   // distinguish a transport split from a real pause at the cap.
   let pending: Packet | undefined
-  detector.boundary = (continued) => {
+  detector.boundary = (continued, tail, endMs) => {
     if (!pending) return
     if (continued) pending.meta.capped = true
+    if (tail?.length && endMs !== undefined) {
+      pending.audio = resample(tail, true)
+      pending.through = detector.consumed
+      pending.meta = { ...pending.meta, endMs }
+    }
     packets.push(pending)
     pending = undefined
   }
-  detector.stream = (samples, end, meta) => {
+  function resample(samples: Float32Array, end: boolean) {
     const pcm = Int16Array.from(samples, (x) => x * 32768)
     const first = pcm.length ? stream.processSamples(pcm) : new Int16Array()
     const tail = end ? stream.flushSamples() : new Int16Array()
     const audio = new Int16Array(first.length + tail.length)
     audio.set(first)
     audio.set(tail, first.length)
-    input += pcm.length
+    return audio
+  }
+  detector.stream = (samples, end, meta) => {
+    const audio = resample(samples, !!end)
+    input += samples.length
     output += audio.length
     if (end) {
       if (output !== Math.round(input * 1.5)) throw Error()

@@ -167,6 +167,7 @@ import { translationSttRecord } from '../src/translate/controller'
 
 it.each([
   'ordered',
+  'giveUpTransfer',
   'finish',
   'finishWrapper',
   'finishPrefix',
@@ -302,6 +303,24 @@ it.each([
     await e.start()
     const s = sockets[0]!
     const w = workers[0]!
+    if (scenario === 'giveUpTransfer') {
+      await e.stop()
+      const transferred: PcmFrame[] = []
+      const engine = createStt(record, (event) => {
+        if (event.type === 'status' && event.status.kind === 'gaveUp') transferred.push(...engine.takeUnsent!())
+      })
+      await engine.start()
+      for (let i = 1; i <= 5; i++) {
+        sockets[i]!.open()
+        workers[i]!.data('ready')
+        if (i === 5) engine.push(frame)
+        sockets[i]!.close()
+        if (i < 5) await vi.advanceTimersByTimeAsync(500 * 2 ** i)
+      }
+      expect(transferred).toEqual([frame])
+      await engine.stop()
+      return
+    }
     if (scenario === 'retry') {
       await vi.advanceTimersByTimeAsync(100000)
       expect(sockets.length).toBeLessThanOrEqual(5)

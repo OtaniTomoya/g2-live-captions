@@ -23,11 +23,11 @@ export class LocalAudio {
   stream?: (samples: Float32Array, end: Segment | undefined, meta: Omit<SttText, 'text'>) => void
   private streamed = 0
   private remaining = 0
-  boundary?: (continued: boolean) => void
-  private resolveBoundary(continued: boolean) {
+  boundary?: (continued: boolean, tail?: Float32Array, endMs?: number) => void
+  private resolveBoundary(continued: boolean, tail?: Float32Array) {
     if (!this.remaining) return
     this.remaining = 0
-    this.boundary?.(continued)
+    this.boundary?.(continued, tail, Math.round(this.end))
   }
   constructor(model: Model) {
     this.detector = new FrameProcessor(
@@ -110,8 +110,18 @@ export class LocalAudio {
         this.padding = size - this.used
         await flush()
       }
+      // A tap or source boundary can interrupt a continuation before the
+      // detector has enough samples to classify it as independent speech.
+      if (this.remaining) {
+        const frames = this.detector.audioBuffer
+        const tail = new Float32Array(frames.length * size + this.used)
+        frames.forEach(({ frame }, i) => {
+          tail.set(frame, i * size)
+        })
+        tail.set(this.tail.subarray(0, this.used), frames.length * size)
+        this.resolveBoundary(false, tail)
+      }
       this.detector.endSegment(collect)
-      this.resolveBoundary(false)
       this.tail = new Float32Array(size)
       this.used = 0
       this.padding = 0
