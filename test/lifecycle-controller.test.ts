@@ -13003,7 +13003,7 @@ describe('§126 agent reply on idle glasses', () => {
       },
     ],
   })
-  it.each(['background', 'settings', 'timeout', 'double', 'hold', 'suspend', 'ownership'])(
+  it.each(['background', 'settings', 'timeout', 'double', 'hold', 'suspend', 'ownership', 'hidden'])(
     'dismisses and does not replay after %s',
     async (why) => {
       const { BridgeHost } = await import('../src/host')
@@ -13022,6 +13022,7 @@ describe('§126 agent reply on idle glasses', () => {
       expect(fb.lensText()).not.toContain('上書き')
       expect(a.c.getState().reading).toBe(true)
       fb.texts.length = 0
+      if (why === 'hidden') a.c.closeAsk() // main.ts visibilitychange, no SDK event
       if (why === 'background') fb.sys(OsEventTypeList.FOREGROUND_EXIT_EVENT)
       if (why === 'settings') a.setSettings({ ...settings, privateMode: true })
       if (why === 'timeout') await advance(59000)
@@ -13071,5 +13072,15 @@ describe('§126 agent reply on idle glasses', () => {
     await advance(1000)
     expect(a.c.showAgentAnswer(s, id, '割り込み')).toBe(false)
     expect(a.c.getState().reading).toBe(false)
+  })
+  it('drops a failed agent page before the renderer retries', async () => {
+    const a = setup({ settings })
+    await advance(1000)
+    const rebuild = vi.spyOn(a.fb.bridge, 'rebuildPageContainer').mockResolvedValueOnce(false)
+    expect(a.c.showAgentAnswer(settings, id, '再送禁止')).toBe(true)
+    await advance(5000)
+    expect(rebuild.mock.calls.filter(([page]) => JSON.stringify(page).includes('再送禁止'))).toHaveLength(1)
+    expect(a.c.getState().reading).toBe(false)
+    expect(a.fb.lensText()).not.toContain('再送禁止')
   })
 })

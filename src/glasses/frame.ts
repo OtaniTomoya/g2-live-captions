@@ -43,6 +43,8 @@ import { type CaptionSource, captionLines, type QuietState } from './transcript-
 /** Composes what the lens should show for the current state (pure). The renderer diffs it. */
 
 export interface Frame {
+  /** Retract a transient page before transport recovery (§126). */
+  readonly onPageFailure?: () => void
   /** The footer distinguishes selectable rows whose clipped titles can be identical. */
   readonly positionRequired?: boolean
   readonly layout: PageLayout

@@ -440,7 +440,6 @@ export class LifecycleController implements AppController {
       if (change === 'replaced' || this.disposed) return
       this.away = change === 'released'
       if (this.away) {
-        if (this.reader instanceof AgentReader) this.closeReader()
         this.leaveVoice()
         this.closeAsk()
         this.closeSessionRing()
@@ -614,6 +613,7 @@ export class LifecycleController implements AppController {
   }
 
   closeAsk() {
+    if (this.reader instanceof AgentReader) this.closeReader()
     this.askTile?.close()
   }
   private openAsk(typed = false, terminal = false) {
@@ -708,7 +708,15 @@ export class LifecycleController implements AppController {
     this.hub.leave()
     const reader = new AgentReader(
       pages,
-      (f) => this.renderer.show(f),
+      (f) =>
+        this.renderer.show({
+          ...f,
+          onPageFailure: () => {
+            if (this.reader !== reader) return
+            this.closeReader()
+            this.showBriefStatus('settings', STATUS_TEXT.lensWriteFailed)
+          },
+        }),
       () => {
         if (this.reader === reader) this.closeReader()
       },
@@ -3154,7 +3162,7 @@ export class LifecycleController implements AppController {
         this.closeAsk()
         this.closeSessionRing()
         this.hubBackground = true
-        if (this.reader instanceof AudienceReader || this.reader instanceof AgentReader) this.closeReader()
+        if (this.reader instanceof AudienceReader) this.closeReader()
         this.reminder('', '')
         this.dictation?.cancel()
         if (this.hub.active) {

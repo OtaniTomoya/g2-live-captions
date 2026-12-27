@@ -493,6 +493,7 @@ export class GlassesRenderer {
         else this.pageDirty = true
       } else {
         this.pageFailures++
+        frame.onPageFailure?.()
         this.shownKey = null
         if (frame.images.portrait && failedPortrait === frame.images.portrait)
           this.o.onPortraitFailure?.(frame.images.portrait)

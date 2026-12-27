@@ -38,8 +38,15 @@ const link =
 export function printableAnswer(value: string, settings: Settings) {
   const plain = webAnswerText(value, [])
   // Bare hosts and filenames can look identical. Keep the surrounding outcome.
-  const visible = withoutWebLinks(readerText(plain), []).replace(/\b(?:[\w-]+\.)+(?!js\b)[a-z]{2,}\b/gi, '（省略）')
-  return plain &&
+  const visible = withoutWebLinks(readerText(plain), [])
+    .replace(
+      /(?:(?:\d{1,3}\.){3}\d{1,3}|\[[a-f\d]{0,4}:[a-f\d:.]{1,40}\])(?::\d{1,5})?(?:[/?#][^\s。、！？「」『』【】（）〈〉《》]*)?/gi,
+      '',
+    )
+    .trim()
+    .replace(/\b(?:[\w-]+\.)+(?!js\b)[a-z]{2,}\b/gi, '（省略）')
+  return visible &&
+    plain &&
     !unsafeTranscript(value, settings) &&
     !unsafeTranscript(plain, settings) &&
     !unsafeTranscript(visible, settings) &&
