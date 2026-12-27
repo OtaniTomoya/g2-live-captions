@@ -1373,3 +1373,4 @@ After a successful End, offer one better mode on Home for the most recently save
 - Reuse §126's robot bitmap, page number and bracketed connection number and name for both streaming and completed §122 replies. Reserve space for the close hint and fit the name to the remaining footer width. The connection is the one confirmed for this command. Keep the explicit lens flow available in private mode.
 - Never replace an operation prompt with an answer delta. Clear reply identity on all non-reply screens. Preserve the original delivery, timing and interaction rules for reviews, approvals and retries. Do not issue any new network request for attribution.
 - Treat agent names as plain text on both surfaces. Preserve numbering such as "1. Sales" while applying lens link and credential filtering.
+- Before accepting a lens command, reject names removed or changed by reply filtering, ignoring whitespace normalization. Ask the user to check the display name on the phone.

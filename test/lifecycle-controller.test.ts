@@ -6164,13 +6164,13 @@ describe('idle tools', () => {
           vi.unstubAllGlobals()
         }
       })
-      const openTerminal = async (voice = true) => {
+      const enterTerminal = async (voice = true, label = '個人用') => {
         const id = crypto.randomUUID()
         const base = configured()
         const row = {
           id,
           kind: 'model' as const,
-          label: '個人用',
+          label,
           model: 'example',
           endpoint: {
             baseUrl: 'https://api.openai.com/v1',
@@ -6191,6 +6191,16 @@ describe('idle tools', () => {
         await advance(900)
         a.fb.gesture(tap)
         await advance(900)
+        return a
+      }
+      it('§127 rejects a filtered connection name before accepting a command', async () => {
+        const a = await enterTerminal(true, '192.168.1.10')
+        expect(main(a)).toContain('表示名')
+        expect(main(a)).not.toContain('192.168')
+        expect(a.fb.audio).toHaveLength(0)
+      })
+      const openTerminal = async (voice = true) => {
+        const a = await enterTerminal(voice)
         expect(main(a)).toContain('接続 1')
         expect(main(a)).toContain('個人用')
         expect(a.fb.audio).toHaveLength(0)

@@ -16,7 +16,7 @@ import { lensGuide, manualQuestion } from '../manual'
 import { type Correction, previewCorrection, saveCorrection, watchCorrection } from '../memory-correction'
 import type { PcmFrame, SttEngine, SttEvent } from '../stt/types'
 import { COMMAND_SUCCESS, commandError, sendCommand } from '../terminal'
-import { agentPages, agentLink as link } from './agent-reader'
+import { agentLabel, agentPages, agentLink as link } from './agent-reader'
 import { readerPages, readerText } from './reader'
 
 interface Options {
@@ -122,7 +122,14 @@ export class AskTile {
   private destination() {
     const s = this.d.settings
     const row = s.agents.find((a) => a.id === s.defaultAgentId)
-    if (!row || agentIssue(row, s) || !safeRingText(row.label, s)) return
+    if (
+      !row ||
+      agentIssue(row, s) ||
+      !safeRingText(row.label, s) ||
+      agentLabel(row.label, s) !== row.label.trim().replace(/\s+/g, ' ') ||
+      !row.label.trim()
+    )
+      return
     const name = '接続 ' + (s.agents.indexOf(row) + 1) + ' ' + agentTypes[row.kind] + ' ' + row.label
     if (!safeRingText(name, s)) return
     return { row, name }

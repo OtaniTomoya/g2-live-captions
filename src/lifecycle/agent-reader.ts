@@ -29,6 +29,10 @@ function printableAnswer(value: string, settings: Settings, label = false) {
     : ''
 }
 
+export function agentLabel(value: string, settings: Settings) {
+  return printableAnswer(value, settings, true).replace(/\s+/g, ' ')
+}
+
 const layout = agentLayout()
 const width = roleInnerWidth(layout, 'footer')
 export function agentPages(settings: Settings, id: string, answer: string, origin: 'phone' | 'lens' = 'phone') {
@@ -36,7 +40,7 @@ export function agentPages(settings: Settings, id: string, answer: string, origi
   const agent = settings.agents[index]
   if (!agent || (origin === 'phone' && settings.privateMode)) return []
   const visible = printableAnswer(answer, settings)
-  const label = printableAnswer(agent.label, settings, true).replace(/\s+/g, ' ')
+  const label = agentLabel(agent.label, settings)
   if (!visible || !label) return []
   const pages = readerPages(visible)
   const suffix = origin === 'lens' ? '　2回タップ 閉じる' : ''
