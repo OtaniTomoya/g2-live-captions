@@ -2219,6 +2219,10 @@ it.each(['present', 'type', 'terminal'] as const)(
     await settle()
     await click($('[data-testid=nav-display]'))
     await click($('[data-testid=hub-link]'))
+    if (tool === 'terminal') {
+      expect(top().textContent).toContain('無音でも最長5分')
+      expect(top().textContent).toContain('2000文字を超えると送信できません')
+    }
     const get = () => h.store.get().settings.hub.tools
     expect(get()).toEqual(original)
     await ion($(`[data-testid=hub-tool-${tool}]`), 'ionChange', { checked: true })
