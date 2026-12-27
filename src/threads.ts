@@ -96,9 +96,10 @@ export async function threads(
     }
     const items = z.array(z.unknown()).parse(data.data)
     if ('offset' in q) {
-      const threads = items.slice(0, 20).map(parse)
+      if (items.length > 200) return error
+      const threads = items.map(parse)
       if (new Set(threads.map((t) => t.id)).size !== threads.length) return error
-      return { threads, next: items.length >= 20 }
+      return { threads, next: z.boolean().parse(data.has_more) }
     }
     if (data.session_id !== q.thread.id) return error
     const messages = items.slice(-20).flatMap((item) => {
@@ -152,6 +153,13 @@ export async function resumeThread(
       const { event, data } = z.object({ event: z.string(), data: packet.loose() }).parse(raw)
       run ??= data.run_id
       if (run !== data.run_id || data.session_id !== thread.id) throw Error()
+      if (event === 'run.started') continue
+      if (event === 'message.started') {
+        const start = z.object({ id: z.string().min(1), role: z.literal('assistant') }).parse(data.message)
+        if (id || (data.message_id && data.message_id !== start.id)) throw Error()
+        id = start.id
+        continue
+      }
       if (event === 'run.failed') return '接続先の処理に失敗しました。接続先で状況を確認してください。'
       if (event === 'run.cancelled' || event === 'run.queued') return incomplete
       if (event === 'assistant.delta' || event === 'assistant.completed' || event === 'run.completed') {

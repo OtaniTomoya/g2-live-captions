@@ -328,6 +328,7 @@ describe('§129 Hermes on the phone', () => {
   }
   const list = () =>
     Response.json({
+      has_more: false,
       data: [
         { id: 'first', title: '企画' },
         { id: 'second', title: '企画' },
