@@ -1,8 +1,10 @@
 import { liveQuery } from 'dexie'
 import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
-import { llmForUse, validateLlmRecord } from '../config'
+import { agentIssue, agentTypes } from '../agent'
+import { llmForUse, redact, validateLlmRecord } from '../config'
 import { type CueRow, type MinuteRow, participantLabel, type SegmentRow, type SessionRow } from '../db'
 import type { Weekly } from '../folder-overview'
+import { abortable } from '../llm/client'
 import { CAPTIONS_ONLY_ID, TRANSLATE_ID } from '../modes'
 import {
   initialRecapSettings,
@@ -18,6 +20,7 @@ import {
 import type { RecapRequest } from '../recap-job'
 import { acceptAction, sameAction, savePreferences, validTemplate } from '../recap-store'
 import type { TaskRow } from '../tasks'
+import { agentModel, COMMAND_SUCCESS, memoryText, sendCommand } from '../terminal'
 import { CodeAnswer } from './code-answer'
 import { evValue, Hint, Page, WarnCard } from './common'
 import { useData, useEnv } from './env'
@@ -386,6 +389,103 @@ export function RecapPreferences() {
   )
 }
 
+function ShareRecap({ recap, op }: { recap: Recap; op: ReturnType<typeof useOperation> }) {
+  const { settings: s, pendingAI } = useData()
+  const { controller, store } = op.env
+  const row = s.agents.find((a) => a.id === s.defaultAgentId)
+  const [review, ask] = useState<{ text: string; accept: () => void }>()
+  const [reply, show] = useState('')
+  const payload = memoryText(recap, s)
+  const own = useRef<AbortController | null>(null)
+  useLayoutEffect(() => {
+    show('')
+    ask(undefined)
+    return () => own.current?.abort()
+  }, [s, recap.sessionId, recap.generation, recap.revision, payload])
+  if (!row || row.kind === 'model' || s.privateMode || controller.demo || agentIssue(row, s)) return null
+  const open = (e: Event) =>
+    op.run(e, async (parent, active) => {
+      const job = new AbortController()
+      const signal = AbortSignal.any([parent, job.signal])
+      const current = () => !signal.aborted && active() && s === store.get().settings && !controller.demo
+      if (!current()) return
+      show('')
+      const text = payload
+      if (!text) return op.report('キーなどを含む可能性があります。要約の内容を確認してください。')
+      own.current = job
+      try {
+        const deadline = AbortSignal.any([signal, AbortSignal.timeout(60000)])
+        const until = performance.now() + 60000
+        const accepted = await abortable(
+          new Promise<boolean>((resolve) => ask({ text, accept: () => resolve(true) })),
+          deadline,
+        ).catch(() => false)
+        ask(undefined)
+        if (!accepted || deadline.aborted || performance.now() >= until || !current())
+          return op.report('送信しませんでした。')
+        op.report('回答を待っています。中止しても接続先の処理は続く場合があります。')
+        let answer = ''
+        const result = await sendCommand(
+          store.db,
+          s,
+          row,
+          text,
+          signal,
+          current,
+          (value) => {
+            answer = value
+          },
+          fetch,
+          Date.now,
+          undefined,
+          undefined,
+          recap,
+        )
+        if (!current()) return op.report('受信を終了しました。接続先で実行結果を確認してください。')
+        if (result === COMMAND_SUCCESS) show(answer)
+        op.report(result === COMMAND_SUCCESS ? '回答を受信しました。保存の有無は接続先で確認してください。' : result)
+      } finally {
+        own.current = null
+        ask(undefined)
+      }
+    })
+  return (
+    <>
+      <ion-button fill="outline" disabled={op.busy || pendingAI} data-testid="review-memory" onClick={open}>
+        要約をエージェントに送る前に確認
+      </ion-button>
+      {review && (
+        <ion-card>
+          <ion-card-header>
+            <ion-card-title>
+              接続{s.agents.indexOf(row) + 1}　{redact(row.label, s)}
+            </ion-card-title>
+          </ion-card-header>
+          <ion-card-content style={{ overflowWrap: 'anywhere' }}>
+            <p>
+              {agentTypes[row.kind]}　{agentModel(row)}
+            </p>
+            <p>{row.endpoint.baseUrl}</p>
+            <p>
+              次の要約の記憶を依頼します。関係者の同意を確認してください。接続先で操作が実行されたり、料金がかかったりすることがあります。このアプリで削除しても接続先の記録は消えません。送信後は取り消せません。
+            </p>
+            <p data-testid="memory-payload" style={{ whiteSpace: 'pre-wrap' }}>
+              {review.text}
+            </p>
+            <ion-button data-testid="send-memory" onClick={review.accept}>
+              この内容で送信
+            </ion-button>
+            <ion-button fill="clear" onClick={op.stop}>
+              送らない
+            </ion-button>
+          </ion-card-content>
+        </ion-card>
+      )}
+      {reply && <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{reply}</p>}
+    </>
+  )
+}
+
 export function RecapPanel({
   session,
   segments,
@@ -455,6 +555,7 @@ export function RecapPanel({
             保存済みの{recap.count}発言（{recap.revision ? '編集第' + recap.revision + '版' : '未編集'}
             ）を使用。AIの解釈は引用元と照らし合わせてください。書き出しには要約と出典も含まれます。
           </Hint>
+          <ShareRecap recap={recap} op={op} />
           {session.post?.phase === 'done' && (
             <Hint>
               記憶の候補は下の要点・決定・行動です。履歴への質問では元の発言を参照します。重複して登録する必要はありません。

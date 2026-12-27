@@ -3,8 +3,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { SettingsSchema } from '../src/config'
 import { AppDB } from '../src/db'
 import { AGENT_ORIGINS } from '../src/providers'
-import { COMMAND_SUCCESS, sendCommand } from '../src/terminal'
+import type { Recap } from '../src/recap'
+import { COMMAND_SUCCESS, memoryText, sendCommand } from '../src/terminal'
 import { type Thread, threads } from '../src/threads'
+import { session } from './helpers/lifecycle'
 
 const origin = 'https://assistant.invalid'
 const key = 'synthetic-thread-key'
@@ -209,3 +211,97 @@ it.each([true, false, undefined, 'false'])(
     }
   },
 )
+
+it.each([
+  'ok',
+  'large',
+  'multiline',
+  'split',
+  'key',
+  'private',
+  'removed',
+  'replaced',
+  'edited',
+  'changed',
+  'beforeFetch',
+  'target',
+  'tampered',
+  'ordinary',
+] as const)('§133 shares only current agent memory %s', async (mode) => {
+  const s = { ...settings, defaultAgentId: record.id }
+  const sessionId = 'private-id'
+  const point = {
+    kind: 'overview' as const,
+    text: '説明内容',
+    sources: [{ id: 1, start: 0, quote: '元発言は送らない' }],
+  }
+  const recap: Recap = {
+    sessionId,
+    generation: 'gen1',
+    revision: 0,
+    style: '簡潔',
+    at: 1,
+    template: { name: '個人用', id: 'template', version: 1 },
+    count: 1,
+    points: [point],
+  }
+  if (mode === 'large' || mode === 'ordinary')
+    recap.points = Array.from({ length: 32 }, () => ({ ...point, text: '字'.repeat(500) }))
+  if (mode === 'multiline') recap.points = [{ ...point, text: point.text + '\n次の行' }]
+  if (mode === 'split') {
+    expect(
+      memoryText(
+        {
+          ...recap,
+          points: [
+            { ...point, text: 'synthetic-' },
+            { ...point, text: 'thread-key' },
+          ],
+        },
+        s,
+      ),
+    ).toBeNull()
+    return
+  }
+  await db.sessions.add({ ...session(sessionId), endedAt: 1234 })
+  await db.recaps.add(recap)
+  const text = memoryText(recap, s)!
+  expect(text).toContain(mode === 'large' || mode === 'ordinary' ? '字'.repeat(500) : point.text)
+  expect(text).not.toContain(point.sources[0]!.quote)
+  expect(text).not.toContain(sessionId)
+  if (mode === 'removed') await db.sessions.delete(sessionId)
+  if (mode === 'replaced') await db.recaps.update(sessionId, { generation: 'gen2' })
+  if (mode === 'edited') await db.sessions.update(sessionId, { transcriptRevision: 1 })
+  if (mode === 'changed') await db.recaps.update(sessionId, { points: [{ ...point, text: '別の内容' }] })
+  if (mode === 'beforeFetch') vi.spyOn(db.recaps, 'get').mockResolvedValueOnce(recap).mockResolvedValueOnce(undefined)
+  if (mode === 'key') recap.points = [{ ...point, text: key }]
+  const send = vi.fn<typeof fetch>(
+    async () =>
+      new Response(
+        'data: {"choices":[{"index":0,"delta":{"content":"受信しました"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+        { headers: { 'Content-Type': 'text/event-stream' } },
+      ),
+  )
+  const result = await sendCommand(
+    db,
+    { ...s, privateMode: mode === 'private', defaultAgentId: mode === 'target' ? null : record.id },
+    record,
+    mode === 'tampered' ? '他の指示' : text,
+    signal,
+    () => true,
+    vi.fn(),
+    send,
+    Date.now,
+    undefined,
+    undefined,
+    mode === 'ordinary' ? undefined : recap,
+  )
+  if (mode === 'ok' || mode === 'large' || mode === 'multiline') {
+    expect(result).toBe(COMMAND_SUCCESS)
+    expect(send).toHaveBeenCalledOnce()
+    expect(JSON.parse(String(send.mock.calls[0]?.[1]?.body)).messages).toEqual([{ role: 'user', content: text }])
+  } else {
+    expect(result).not.toBe(COMMAND_SUCCESS)
+    expect(send).not.toHaveBeenCalled()
+  }
+})
