@@ -950,11 +950,14 @@ export class CueEngine {
         attemptedAgent = true
         const answer = await agent.run().catch(() => null)
         if (!agent.active() || epoch !== this.cueEpoch) return restore()
-        const parsed = answer ? parseCue(answer, types, false) : undefined
-        if (
-          parsed !== undefined &&
-          (!parsed || !unsafeTranscript(parsed.text + parsed.trigger, this.deps.getSettings()))
-        ) {
+        let parsed = answer ? parseCue(answer, types, false) : undefined
+        if (parsed && unsafeTranscript(parsed.text + parsed.trigger, this.deps.getSettings())) parsed = undefined
+        if (parsed?.type === 'named') {
+          const text = brief(parsed.text)
+          const trigger = brief(parsed.trigger)
+          parsed = text && trigger ? { ...parsed, text, trigger } : undefined
+        }
+        if (parsed !== undefined) {
           this.failures = 0
           this.pushStatus()
           if (reason.kind === 'recap') {
@@ -962,12 +965,16 @@ export class CueEngine {
             this.lastRecapAt = this.now()
             this.emitContext()
           }
-          if (parsed?.type === 'named') {
-            const text = brief(parsed.text)
-            const trigger = brief(parsed.trigger)
-            if (text && trigger)
-              this.deliver({ ...parsed, text, trigger }, reason, unchecked, undefined, undefined, false, agent.label)
-          } else if (parsed) this.deliver(parsed, reason, undefined, undefined, undefined, false, agent.label)
+          if (parsed)
+            this.deliver(
+              parsed,
+              reason,
+              parsed.type === 'named' ? unchecked : undefined,
+              undefined,
+              undefined,
+              false,
+              agent.label,
+            )
           return
         }
         if ((await this.reserve('cue', 'cues', ac.signal, receipt)) || !agent.active()) return restore()

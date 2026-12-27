@@ -2386,7 +2386,7 @@ describe('§136 mode agent budget and fallback', () => {
   })
 })
 
-it.each(['named', 'retry', 'pause', 'pauseFallback'] as const)(
+it.each(['named', 'emptyText', 'emptyTrigger', 'retry', 'pause', 'pauseFallback'] as const)(
   '§136 prevents duplicate operations %s',
   async (scenario) => {
     const row = {
@@ -2407,7 +2407,12 @@ it.each(['named', 'retry', 'pause', 'pauseFallback'] as const)(
     const m = mode('conversation', { cueAgent: grantRoute(row), actionAgent: grantRoute(row) })
     await db.modes.put(m)
     startEngine({ mode: m, routeAllowed: () => true })
-    const content = cueJson('named', '補足 https://example.com', '山田太郎')
+    const url = 'https://example.com'
+    const content = cueJson(
+      'named',
+      scenario === 'emptyText' ? url : '補足 ' + url,
+      scenario === 'emptyTrigger' ? url : '山田太郎',
+    )
     const send = vi
       .spyOn(globalThis, 'fetch')
       .mockImplementation(
@@ -2424,6 +2429,12 @@ it.each(['named', 'retry', 'pause', 'pauseFallback'] as const)(
         await utter('山田太郎さんは誰ですか？')
         expect(of('cue')[0]?.cue.label).toContain('ウェブ未確認')
         expect(of('cue')[0]?.cue.text).not.toContain('example.com')
+      } else if (scenario === 'emptyText' || scenario === 'emptyTrigger') {
+        t.replies.push(cueJson('named', '通常回答', '山田太郎'))
+        await utter('山田太郎さんは誰ですか？')
+        expect(send).toHaveBeenCalledOnce()
+        expect(t.calls).toHaveLength(1)
+        expect(of('cue')[0]?.cue.text).toContain('通常回答')
       } else if (scenario === 'retry') {
         send.mockRejectedValueOnce(new TypeError())
         t.replies.push(new LlmError('network'))
