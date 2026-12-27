@@ -2235,3 +2235,46 @@ it('§118 places silent Ask immediately before voice Ask by default', async () =
   expect(tools).toContain('type')
   expect(tools[tools.indexOf('type') + 1]).toBe('ask')
 })
+
+describe('§120 agent settings', () => {
+  async function open(demo = false) {
+    const h = await harness()
+    if (demo) vi.spyOn(h.controller, 'demo', 'get').mockReturnValue(true)
+    h.env.nav.selectTab('settings')
+    await settle()
+    await click($('[data-testid=nav-agents]'))
+    return h
+  }
+  it('does not offer credential entry or testing in demo mode', async () => {
+    await open(true)
+    expect(top().textContent).toContain('デモでは')
+    expect(top().querySelector('ion-input')).toBeNull()
+    expect(top().textContent).not.toContain('接続を確認')
+  })
+  it('separates saving, selecting, testing and deleting a connection', async () => {
+    const h = await open()
+    const send = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ data: [{ id: 'test' }] }))
+    try {
+      await click(byText('接続を追加', 'ion-button'))
+      await input($('ion-input[label="表示名"]'), '個人用')
+      await ion($('ion-select[label="接続先"]'), 'ionChange', { value: 'https://api.openai.com/v1' })
+      await input($('ion-input[label="モデル名"]'), 'example')
+      await input($('ion-input[type="password"]'), 'synthetic-agent-key')
+      await click(byText('保存', 'ion-button'))
+      const row = h.store.get().settings.agents[0]!
+      expect(row.label).toBe('個人用')
+      expect(document.documentElement.outerHTML).not.toContain('synthetic-agent-key')
+      await click(byText('既定にする', 'ion-item'))
+      expect(h.store.get().settings.defaultAgentId).toBe(row.id)
+      expect(send).not.toHaveBeenCalled()
+      await click(byText('接続を確認', 'ion-item'))
+      expect(send).toHaveBeenCalledOnce()
+      expect(top().textContent).toContain('モデル一覧を取得')
+      await click(byText('接続設定を削除', 'ion-label'))
+      expect(h.store.get().settings.agents).toEqual([])
+      expect(h.store.get().settings.defaultAgentId).toBeNull()
+    } finally {
+      send.mockRestore()
+    }
+  })
+})

@@ -4,6 +4,7 @@ import { type UsageRow, watchDailyUsage } from '../db'
 import { WHITELIST } from '../providers'
 import { searchCount, searchNames } from '../search'
 import { REFUSAL } from '../status'
+import { AgentsPage } from './agents'
 import { CalendarPage } from './calendar'
 import { evChecked, evValue, Hint, invalid, Page, RecordChip } from './common'
 import { errorText, useController, useData, useEnv } from './env'
@@ -129,6 +130,10 @@ export function SettingsPage() {
         <ion-item button={true} detail={true} onClick={go(<PresentationPage />)} data-testid="nav-presentation">
           <ion-label>発表</ion-label>
           <ion-note slot="end">台本</ion-note>
+        </ion-item>
+        <ion-item button detail onClick={go(<AgentsPage />)} data-testid="nav-agents">
+          <ion-label>エージェント接続</ion-label>
+          <ion-note slot="end">{settings.agents.length}件</ion-note>
         </ion-item>
         <ion-item button={true} detail={true} onClick={go(<CalendarPage />)} data-testid="nav-calendar">
           <ion-label>Google カレンダー</ion-label>

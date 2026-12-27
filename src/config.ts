@@ -349,7 +349,24 @@ const calendarRecord = z
     envelope: calendarEnvelope,
   })
   .nullable()
+export const agentRecord = z.strictObject({
+  id: z.uuid(),
+  kind: z.enum(['hermes', 'openclaw', 'model']),
+  label: z
+    .string()
+    .min(1)
+    .max(40)
+    .regex(/^[^\p{C}]+$/u),
+  model: z
+    .string()
+    .max(200)
+    .regex(/^[^\p{C}]*$/u),
+  endpoint: endpointSchema,
+})
+export type AgentRecord = z.infer<typeof agentRecord>
 export const DEFAULT_SETTINGS = {
+  agents: [] as AgentRecord[],
+  defaultAgentId: null as string | null,
   audience: null,
   mail: null,
   calendar: null,
@@ -402,6 +419,10 @@ const D = DEFAULT_SETTINGS
  * Each field falls back independently. Storage and document errors are handled by loadSettings.
  */
 export const SettingsSchema = z.object({
+  agents: recordList(agentRecord)
+    .refine((rows) => rows.length <= MAX_RECORDS && new Set(rows.map((row) => row.id)).size === rows.length)
+    .catch([]),
+  defaultAgentId: z.uuid().nullable().catch(null),
   audience: audienceRecord.nullable().catch(null),
   mail: mailRecord.nullable().catch(null),
   calendar: calendarRecord.catch(null),
@@ -760,6 +781,10 @@ export async function saveSettings(store: KeyValueStore, s: Settings): Promise<v
   const same = <X>(a: readonly X[], b: readonly X[]) => JSON.stringify(a) === JSON.stringify(b)
   const norm = (xs: readonly { id: string }[], schema: z.ZodType) => xs.map((x) => schema.parse(x))
   if (
+    s.agents.length > MAX_RECORDS ||
+    !same(parsed.agents, norm(s.agents, agentRecord)) ||
+    new Set(s.agents.map((a) => a.id)).size !== s.agents.length ||
+    parsed.defaultAgentId !== s.defaultAgentId ||
     s.llmProviders.length > MAX_RECORDS ||
     s.sttProviders.length > MAX_RECORDS ||
     !same(parsed.llmProviders, norm(s.llmProviders, LlmRecordSchema)) ||
@@ -780,6 +805,8 @@ export function withoutKeys(s: Settings): Settings {
   })
   return {
     ...s,
+    agents: [],
+    defaultAgentId: null,
     audience: null,
     mail: null,
     calendar: null,
@@ -805,6 +832,7 @@ export function redact(text: string, s: Settings): string {
   }
   const keys = new Set([...s.llmProviders, ...s.sttProviders].map((r) => r.endpoint.apiKey))
   keys.add(s.search.tavily.apiKey)
+  for (const agent of s.agents) keys.add(agent.endpoint.apiKey)
   if (s.audience) keys.add(s.audience.apiKey)
   if (s.mail) keys.add(s.mail.apiKey)
   if (s.calendar) keys.add(s.calendar.envelope)
@@ -833,6 +861,7 @@ export function containsCredential(value: string, settings: Settings) {
 function matchesStoredKey(settings: Settings, matches: (key: string) => boolean) {
   const tavily = settings.search.tavily.apiKey
   return (
+    settings.agents.some((a) => !!a.endpoint.apiKey && matches(a.endpoint.apiKey)) ||
     (!!settings.audience && matches(settings.audience.apiKey)) ||
     (!!settings.mail && matches(settings.mail.apiKey)) ||
     (!!settings.calendar && matches(settings.calendar.envelope)) ||

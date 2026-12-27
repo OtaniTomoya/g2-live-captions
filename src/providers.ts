@@ -143,9 +143,33 @@ function appService(workers: ReadonlySet<string>) {
   )
     return target
 }
+export const AGENT_ORIGINS: Record<'hermes' | 'openclaw' | 'model', ReadonlySet<string>> = {
+  hermes: new Set<string>(),
+  openclaw: new Set<string>(),
+  model: new Set<string>(),
+}
+const agentOrigins = () => Object.values(AGENT_ORIGINS).flatMap((set) => [...set])
+export function agentBases(kind: keyof typeof AGENT_ORIGINS) {
+  const publicBases = kind === 'model' ? LLM_PRESETS.filter((p) => p.apiStyle === 'chat').map((p) => p.baseUrl) : []
+  const here = globalThis.origin
+  if (!here?.startsWith('https://') || !URL.canParse(here) || new URL(here).origin !== here) return publicBases
+  const privateBases = [...AGENT_ORIGINS[kind]]
+    .filter(
+      (value) =>
+        isolated(value, AGENT_ORIGINS[kind]) &&
+        !reserved(value, [here]) &&
+        agentOrigins().filter((x) => host(x) === host(value)).length === 1,
+    )
+    .map((value) => value + '/v1')
+  return [...publicBases, ...privateBases]
+}
 function dedicated(workers: ReadonlySet<string>) {
   const [value] = workers
-  if (workers.size !== 1 || !value || !URL.canParse(value)) return
+  if (workers.size !== 1 || !value) return
+  return isolated(value, workers)
+}
+function isolated(value: string, workers: ReadonlySet<string>) {
+  if (!URL.canParse(value)) return
   const url = new URL(value)
   if (
     url.origin !== value ||
@@ -153,7 +177,7 @@ function dedicated(workers: ReadonlySet<string>) {
     url.hostname.endsWith('.') ||
     value.length > 255 ||
     reserved(value, [
-      ...[CALENDAR_WORKERS, REMINDER_WORKERS, AUDIENCE_WORKERS]
+      ...[CALENDAR_WORKERS, REMINDER_WORKERS, AUDIENCE_WORKERS, ...Object.values(AGENT_ORIGINS)]
         .filter((set) => set !== workers)
         .flatMap((set) => [...set]),
       ...CALENDAR_GOOGLE,
@@ -180,6 +204,7 @@ export function allowedSearx(origin: string): boolean {
       ...CALENDAR_WORKERS,
       ...REMINDER_WORKERS,
       ...AUDIENCE_WORKERS,
+      ...agentOrigins(),
       'https://accounts.google.com',
     ]) &&
     /^https:\/\/[^/\\?#@\s]+$/.test(origin) &&
@@ -209,6 +234,7 @@ export const WHITELIST: readonly string[] = [
     ...CALENDAR_WORKERS,
     ...REMINDER_WORKERS,
     ...AUDIENCE_WORKERS,
+    ...agentOrigins(),
   ]),
 ].sort()
 
