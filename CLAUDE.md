@@ -47,7 +47,7 @@ agents.
 - When a chunk is done (a usable build), open `dev` → `main`, get it reviewed the same way, merge.
 
 ## Repo map
-- §126 src/lifecycle/agent-reader.ts displays phone Terminal replies and settings test replies on idle glasses. Tests in agent-reader, lifecycle-controller and ui-terminal.
+- §126–127 src/lifecycle/agent-reader.ts displays phone replies on idle glasses and shares agent attribution with src/lifecycle/ask-tile.ts for lens Terminal. Tests in agent-reader, lifecycle-controller and ui-terminal.
 - §121 src/terminal.ts and src/ui/terminal.tsx share agent checks and stream consumption. Tests in terminal and ui-terminal.
 - §120 src/agent.ts and src/ui/agents.tsx use providers and config. Tests in agent and ui-settings.
 - §119 src/lifecycle/session-ring.ts handles live text entry with controller, lens, db, live and sessions. Tests in lifecycle-controller, ui-session and db.
