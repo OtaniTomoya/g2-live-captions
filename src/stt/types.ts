@@ -16,7 +16,7 @@ export const STT_REASON = {
 } as const
 export type SttReason = (typeof STT_REASON)[keyof typeof STT_REASON]
 
-export type SttStatus =
+export type SttStatus = { fallback?: 'loading' | 'active' | 'returning' | 'lost' } & (
   | { readonly kind: 'idle' }
   | { readonly kind: 'connecting' }
   | { readonly kind: 'listening' }
@@ -31,7 +31,7 @@ export type SttStatus =
   | { readonly kind: 'gaveUp'; readonly reason: SttReason }
   /** Cannot start at all (missing key, invalid endpoint, SDK refused). No reconnects. */
   | { readonly kind: 'error'; readonly reason: SttReason }
-
+)
 export type SttTail = { lines: SttText[]; incomplete: boolean }
 export interface SttText {
   /** Local to this conversation. Never included in provider payloads. */
@@ -77,7 +77,8 @@ export interface PcmFrame {
  */
 export interface SttEngine {
   /** Explicit finish only. Halt input, return remaining finals, or undefined on interruption. */
-  finish?(): Promise<SttTail | undefined>
+  finish?: (() => Promise<SttTail | undefined>) | undefined
+  takeUnsent?(): PcmFrame[]
   takeFinal?(): SttText | undefined
   start(): Promise<void>
   push(frame: PcmFrame): void

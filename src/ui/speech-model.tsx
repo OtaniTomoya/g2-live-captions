@@ -9,14 +9,26 @@ import { useData, useEnv } from './env'
 export function ModelPage() {
   const { store, nav, controller, overlays } = useEnv()
   const { settings } = useData()
-  const [language, setLanguage] = useState<LocalLanguage>(settings.localSpeech ?? 'ja')
-  async function choose(value: LocalLanguage | null) {
+  const [language, setLanguage] = useState<LocalLanguage>(settings.localSpeech ?? settings.fallbackSpeech ?? 'ja')
+  async function choose(value: LocalLanguage | null, fallback = false) {
     if (busy || pending.current || document.hidden || !store.active()) return
     const release = controller.holdStarts?.('handoff')
     if (!release) return say('会話や翻訳などを終了してから変更してください。')
     setBusy('save')
     try {
       if (
+        fallback &&
+        value &&
+        !(await overlays.confirm({
+          header: '切断時に端末内で認識しますか',
+          message:
+            '接続が戻ると新しい音声を自動で外部に送ります。再接続中も料金がかかる場合があります。端末内で認識した音声は送りません。',
+          confirm: '自動で切り替える',
+        }))
+      )
+        return
+      if (
+        !fallback &&
         !value &&
         !(await overlays.confirm({
           header: '外部の音声認識に戻しますか',
@@ -28,9 +40,17 @@ export function ModelPage() {
       if (document.hidden || !store.active()) return
       await store.update((s) => {
         if (s !== settings) throw new Error()
-        return { ...s, localSpeech: value }
+        return { ...s, localSpeech: fallback ? null : value, fallbackSpeech: fallback ? value : null }
       })
-      say(value ? '端末内で認識します。' : '外部の音声認識に戻しました。')
+      say(
+        fallback
+          ? value
+            ? '自動切り替えを有効にしました。'
+            : '自動切り替えを解除しました。'
+          : value
+            ? '端末内で認識します。'
+            : '外部の音声認識に戻しました。',
+      )
     } catch {
       say('設定を保存できませんでした。画面を開き直してください。')
     } finally {
@@ -208,6 +228,30 @@ export function ModelPage() {
               ? '話す言語を保存'
               : '端末内で認識する'}
         </ion-item>
+        {!settings.localSpeech && (
+          <>
+            <ion-item
+              button={true}
+              data-testid="use-fallback"
+              disabled={!!busy || saved !== revision || settings.fallbackSpeech === language}
+              onClick={() => void choose(language, true)}
+            >
+              <ion-label>
+                切断時だけ端末内で認識する<p>再接続後は外部への音声送信と課金が自動で再開します。</p>
+              </ion-label>
+            </ion-item>
+            {settings.fallbackSpeech && (
+              <ion-item
+                button={true}
+                disabled={!!busy}
+                data-testid="disable-fallback"
+                onClick={() => void choose(null, true)}
+              >
+                自動切り替えを解除
+              </ion-item>
+            )}
+          </>
+        )}
         {settings.localSpeech && (
           <ion-item button={true} data-testid="use-cloud" disabled={!!busy} onClick={() => void choose(null)}>
             外部の音声認識に戻す
@@ -219,7 +263,11 @@ export function ModelPage() {
           ? '現在は端末内（' +
             localLanguages[settings.localSpeech] +
             '）です。モデルを削除しても外部には切り替わりません。'
-          : '現在は外部の音声認識を使う設定です。モデルを取得してから切り替えられます。'}
+          : settings.fallbackSpeech
+            ? '切断時は端末内（' +
+              localLanguages[settings.fallbackSpeech] +
+              '）で認識します。字幕・会話・翻訳が対象です。モデルを削除すると切り替えられません。'
+            : '現在は外部の音声認識を使う設定です。モデルを取得してから切り替えられます。'}
       </Hint>
       <Hint>
         端末内では話す言語を固定し、発話が確定してから字幕を表示します。音声は送りません。翻訳や会話サポートなどを使うと、文字がAIなどに送られ、料金がかかる場合があります。

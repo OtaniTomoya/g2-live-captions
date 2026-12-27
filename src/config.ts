@@ -350,6 +350,7 @@ export const DEFAULT_SETTINGS = {
   llmProviders: [newLlmRecord('openai', DEFAULT_LLM_ID)],
   sttProviders: [newSttRecord('deepgram', DEFAULT_STT_ID)],
   activeLlmId: DEFAULT_LLM_ID as string | null,
+  fallbackSpeech: null as LocalLanguage | null,
   localSpeech: null as LocalLanguage | null,
   activeSttId: DEFAULT_STT_ID as string | null,
   mic: 'glasses' as MicSource,
@@ -432,6 +433,10 @@ export const SettingsSchema = z.object({
   llmProviders: recordList(LlmRecordSchema).catch(D.llmProviders),
   sttProviders: recordList(SttRecordSchema).catch(D.sttProviders),
   activeLlmId: id.nullable().catch(D.activeLlmId),
+  fallbackSpeech: z
+    .enum(Object.keys(localLanguages) as LocalLanguage[])
+    .nullable()
+    .default(null),
   localSpeech: z
     .enum(Object.keys(localLanguages) as LocalLanguage[])
     .nullable()
