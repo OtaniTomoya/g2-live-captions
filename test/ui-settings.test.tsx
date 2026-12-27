@@ -2254,6 +2254,45 @@ describe('§120 agent settings', () => {
     expect(top().querySelector('ion-input')).toBeNull()
     expect(top().textContent).not.toContain('接続を確認')
   })
+  it('§124 separates local device creation from pairing and removes the secret on editing', async () => {
+    const h = await open()
+    const site = 'https://private.invalid'
+    const before = AGENT_ORIGINS.openclaw
+    const socket = vi.fn()
+    vi.stubGlobal('WebSocket', socket)
+    vi.stubGlobal('origin', 'https://app.invalid')
+    try {
+      AGENT_ORIGINS.openclaw = new Set([site])
+      const row = {
+        id: crypto.randomUUID(),
+        kind: 'openclaw' as const,
+        label: '試験',
+        model: 'main',
+        endpoint: { baseUrl: site + '/v1', apiKey: 'synthetic-first', keyOrigin: site },
+      }
+      await h.store.update((s) => ({ ...s, agents: [row] }))
+      await settle()
+      h.overlays.confirmAnswers.push(false)
+      await click(byText('機器の鍵を作成', 'ion-item'))
+      expect(h.store.get().settings.agents[0]?.device).toBeUndefined()
+      h.overlays.confirmAnswers.push(true)
+      await click(byText('機器の鍵を作成', 'ion-item'))
+      await vi.waitFor(() => expect(h.store.get().settings.agents[0]?.device).toBeDefined())
+      const device = h.store.get().settings.agents[0]!.device!
+      expect(top().textContent).toContain(device.fingerprint)
+      expect(top().textContent).not.toContain(device.d)
+      h.overlays.confirmAnswers.push(false)
+      await click(byText('機器の接続を確認', 'ion-item'))
+      expect(socket).not.toHaveBeenCalled()
+      await click($('ion-item[detail]'))
+      await input($('ion-input[label="表示名"]'), '変更')
+      await click(byText('保存', 'ion-button'))
+      expect(h.store.get().settings.agents[0]?.device).toBeUndefined()
+    } finally {
+      AGENT_ORIGINS.openclaw = before
+      vi.unstubAllGlobals()
+    }
+  })
   it('does not silently clear a protected OpenClaw ID on rename', async () => {
     const h = await open()
     const site = 'https://private.invalid'

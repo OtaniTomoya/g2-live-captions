@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { type AgentKind, agentEdit, agentIssue, agentTypes, testAgent } from '../agent'
-import { type AgentRecord, MAX_RECORDS, redact, type Settings, unsafeModelLabel } from '../config'
+import { type AgentRecord, containsStoredKey, MAX_RECORDS, redact, type Settings, unsafeModelLabel } from '../config'
 import { agentBases } from '../providers'
 import { evValue, Hint, Page } from './common'
 import { useData } from './env'
@@ -79,9 +79,51 @@ export function AgentsPage() {
         active,
       )
     })
-  const action = (e: Event, row: AgentRecord, task: 'remove' | 'select' | 'test') =>
+  const action = (e: Event, row: AgentRecord, task: 'remove' | 'select' | 'test' | 'device') =>
     run(e, async (signal, active) => {
       if (settings !== store.get().settings || !active()) return
+      if (task === 'device') {
+        if (
+          controller.demo ||
+          settings.privateMode ||
+          row.kind !== 'openclaw' ||
+          !row.model ||
+          agentIssue(row, settings)
+        )
+          return report('通常モードで接続設定とエージェントIDを確認してください。')
+        const current = () => active() && settings === store.get().settings
+        const existing = row.device
+        if (
+          !(await overlays.confirm({
+            signal,
+            header: existing ? '機器の接続を確認しますか？' : '機器の鍵を作成しますか？',
+            message: existing
+              ? '同じ接続先にキーと機器の署名を送り、読み書きと操作承認の権限を確認します。機器登録の申請が届く場合があります。信頼できる専用の接続先でのみ続けてください。'
+              : 'この接続専用の秘密鍵を端末の設定に保存します。まだ通信しません。接続設定を編集して保存するか削除すると鍵は消えます。接続先の登録は別途解除してください。',
+            confirm: existing ? '確認する' : '作成する',
+          })) ||
+          !current()
+        )
+          return
+        testing.current = true
+        try {
+          const gateway = await import('../gateway')
+          if (!current()) return
+          if (!existing) {
+            const device = await gateway.createDevice(row)
+            if (current())
+              await change((s) => ({ ...s, agents: rows.map((a) => (a === row ? { ...row, device } : a)) }), active)
+          } else {
+            const result = await gateway.checkGateway(settings, row, signal, current)
+            if (current()) report(redact(row.label, settings) + '　' + result)
+          }
+        } catch {
+          if (current()) report('機器の設定を利用できません。端末の対応と保存先を確認してください。')
+        } finally {
+          testing.current = false
+        }
+        return
+      }
       if (task === 'test') {
         if (controller.demo) return report('デモでは接続できません。')
         testing.current = true
@@ -278,6 +320,38 @@ export function AgentsPage() {
               <ion-item button disabled={busy || !!controller.demo} onClick={(e: Event) => action(e, row, 'test')}>
                 接続を確認
               </ion-item>
+              {row.kind === 'openclaw' && (
+                <>
+                  <ion-item>
+                    <ion-label class="ion-text-wrap">
+                      <p>
+                        操作承認には通常モードとエージェントIDが必要です。接続設定を編集して保存すると機器の鍵は消えます。登録の解除は接続先でも行ってください。
+                      </p>
+                      {row.device && (
+                        <p style={{ overflowWrap: 'anywhere' }}>
+                          接続先で許可する前に機器IDを照合してください。
+                          <br />
+                          {containsStoredKey(row.device.fingerprint, settings)
+                            ? '機器IDに保存済みキーが含まれるため表示できません。'
+                            : row.device.fingerprint}
+                        </p>
+                      )}
+                    </ion-label>
+                  </ion-item>
+                  <ion-item
+                    button
+                    disabled={
+                      busy ||
+                      settings.privateMode ||
+                      !row.model ||
+                      (!!row.device && containsStoredKey(row.device.fingerprint, settings))
+                    }
+                    onClick={(e: Event) => action(e, row, 'device')}
+                  >
+                    {row.device ? '機器の接続を確認' : '機器の鍵を作成'}
+                  </ion-item>
+                </>
+              )}
               <ion-item button disabled={busy} onClick={(e: Event) => action(e, row, 'select')}>
                 {settings.defaultAgentId === row.id ? '既定を解除' : '既定にする'}
               </ion-item>
