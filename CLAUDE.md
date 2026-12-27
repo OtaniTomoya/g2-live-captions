@@ -157,5 +157,6 @@ module.
   `g2-live-captions.ehpk` (app name <= 20 chars).
 
 - §122 src/lifecycle/ask-tile.ts shares dictation and ring input with Terminal. See lifecycle-controller and ui-settings tests.
+- §125 src/openclaw-approval.ts binds Gateway operations to a Terminal command. Tests in openclaw-approval, gateway and lifecycle-controller.
 - §124 src/gateway.ts checks OpenClaw device pairing from src/ui/agents.tsx with the browser SDK. Tests in gateway and ui-settings.
 - §123 src/approval.ts checks identity and display constraints. src/runs.ts handles Hermes Runs for the lens. Tests in approval and lifecycle-controller.

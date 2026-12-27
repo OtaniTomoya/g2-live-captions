@@ -77,6 +77,28 @@ export async function sendCommand(
     check()
     message = '設定または日付が変わりました。送信していません。'
     const baseURL = row.endpoint.baseUrl
+    if (review && row.kind === 'openclaw') {
+      const { checkGateway } = await abortable(import('./gateway'), signal)
+      check()
+      message = '実行結果は不明です。接続先で確認してください。'
+      const issue = await abortable(
+        checkGateway(settings, row, signal, active, {
+          text,
+          review,
+          check: async () => {
+            if ((await db.deletion.get('all')) || slot.row.day !== localDay(now())) throw Error()
+            check()
+          },
+          display: (value) => {
+            check()
+            if (containsCredential(value, settings)) throw Error()
+            display(value)
+          },
+        }),
+        signal,
+      )
+      return issue || COMMAND_SUCCESS
+    }
     const client = new OpenAI({
       apiKey,
       baseURL,

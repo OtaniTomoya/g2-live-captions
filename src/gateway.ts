@@ -8,6 +8,8 @@ import {
 } from '@openclaw/gateway-client/browser'
 import { agentIssue } from './agent'
 import { type AgentRecord, credentialFor, type Settings } from './config'
+import { executeTurn } from './openclaw-approval'
+import type { RunReview } from './runs'
 
 const client = {
   id: 'gateway-client',
@@ -74,6 +76,7 @@ export function checkGateway(
   row: AgentRecord,
   signal: AbortSignal,
   current: () => boolean,
+  command?: { text: string; review: RunReview; check: () => Promise<void>; display: (text: string) => void },
 ): Promise<string> {
   const { device, endpoint } = row
   const token = credentialFor(endpoint)
@@ -95,18 +98,23 @@ export function checkGateway(
     tokenStore: { load: () => null, store: () => {}, clear: () => {} },
   })
   return new Promise((resolve) => {
-    let done = false
+    const connection = new AbortController()
+    let done = false,
+      submitted = false,
+      offset = 0
+    const uncertain = '実行結果は不明です。接続先で確認してください。'
     const valid = () => !done && !signal.aborted && current()
     const end = (message: string) => {
       if (done) return
       done = true
       clearTimeout(timer)
       signal.removeEventListener('abort', cancel)
+      connection.abort()
       sdk.stop()
       resolve(message)
     }
-    const cancel = () => end(gatewayMessages.cancelled)
-    const fail = () => end(gatewayMessages.failed)
+    const cancel = () => end(submitted ? uncertain : gatewayMessages.cancelled)
+    const fail = () => end(submitted ? uncertain : gatewayMessages.failed)
     const timer = setTimeout(() => end(gatewayMessages.timeout), 10000)
     const sdk = new GatewayProtocolClient<GatewayBrowserDeviceAuthPlan>({
       createRequestId: () => crypto.randomUUID(),
@@ -134,6 +142,7 @@ export function checkGateway(
           end(gatewayMessages.failed)
           throw new Error()
         }
+        offset = challengeTs - performance.now()
         const plan = await auth.buildPlan({
           client,
           role,
@@ -174,25 +183,56 @@ export function checkGateway(
       onHello: (hello) => {
         const granted = hello.auth?.scopes,
           available = hello.features?.methods
-        end(
+        const ready =
           valid() &&
-            hello.type === 'hello-ok' &&
-            hello.protocol === PROTOCOL_VERSION &&
-            hello.auth?.role === role &&
-            (!hello.auth.method || hello.auth.method === 'token') &&
-            Array.isArray(granted) &&
-            scopes.every((s) => granted.includes(s)) &&
-            Array.isArray(available) &&
-            methods.every((m) => available.includes(m))
-            ? gatewayMessages.ok
-            : gatewayMessages.scope,
-        )
+          hello.type === 'hello-ok' &&
+          hello.protocol === PROTOCOL_VERSION &&
+          hello.auth?.role === role &&
+          (!hello.auth.method || hello.auth.method === 'token') &&
+          Array.isArray(granted) &&
+          scopes.every((s) => granted.includes(s)) &&
+          Array.isArray(available) &&
+          methods.every((m) => available.includes(m))
+        if (!ready) return end(gatewayMessages.scope)
+        if (!command) return end(gatewayMessages.ok)
+        const phase = hello.snapshot?.suspension?.phase
+        if (phase && phase !== 'accepting') return fail()
+        clearTimeout(timer)
+        void command
+          .check()
+          .then(() => {
+            if (!valid() || !sdk.connected) return fail()
+            submitted = true
+            executeTurn(
+              sdk,
+              row.model,
+              command.text,
+              command.review,
+              connection.signal,
+              valid,
+              () => offset + performance.now(),
+              (answer, issue) => {
+                if (!valid()) return fail()
+                if (!answer) return end(issue ?? uncertain)
+                try {
+                  command.display(answer)
+                  end('')
+                } catch {
+                  fail()
+                }
+              },
+            )
+          })
+          .catch(fail)
       },
       resolveClose: () => ({ retry: false, notify: true }),
       onClose: fail,
       onSocketFactoryError: fail,
       onConnectError: fail,
       onParseError: fail,
+      onEvent: (e) => {
+        if (command && (e.event === 'shutdown' || e.event === 'gateway.suspension')) fail()
+      },
       onGap: fail,
       onCallbackError: fail,
     })

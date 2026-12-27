@@ -127,6 +127,13 @@ export class AskTile {
     if (!safeRingText(name, s)) return
     return { row, name }
   }
+  private supportsReview() {
+    const row = this.destination()?.row
+    return (
+      row?.kind === 'hermes' ||
+      (row?.kind === 'openclaw' && !!row.device && !!row.model && !this.d.settings.privateMode)
+    )
+  }
   private runs = false
   private decide: ((choice: Choice | 'expired') => void) | undefined
   get approving() {
@@ -156,7 +163,7 @@ export class AskTile {
     this.display(
       'choose',
       destination.name +
-        (destination.row.kind === 'hermes'
+        (this.supportsReview()
           ? this.runs
             ? '\n操作承認あり。上で通常に戻る。生成の上限は接続先で設定します。'
             : '\n通常送信。上で操作承認に切替。'
@@ -365,7 +372,7 @@ export class AskTile {
         }
         return
       }
-      if (g.kind === 'scrollUp' && this.destination()?.row.kind === 'hermes') {
+      if (g.kind === 'scrollUp' && this.supportsReview()) {
         this.runs = !this.runs
         return this.terminal()
       }
