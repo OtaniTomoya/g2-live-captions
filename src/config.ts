@@ -350,7 +350,17 @@ const calendarRecord = z
     envelope: calendarEnvelope,
   })
   .nullable()
+const devicePart = z.string().regex(/^[a-zA-Z0-9_-]{43}$/)
 export const agentRecord = z.strictObject({
+  device: z
+    .strictObject({
+      record: z.uuid(),
+      origin: z.string(),
+      x: devicePart,
+      d: devicePart,
+      fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+    })
+    .optional(),
   id: z.uuid(),
   kind: z.enum(['hermes', 'openclaw', 'model']),
   label: z
@@ -837,7 +847,10 @@ export function redact(text: string, s: Settings): string {
   }
   const keys = new Set([...s.llmProviders, ...s.sttProviders].map((r) => r.endpoint.apiKey))
   keys.add(s.search.tavily.apiKey)
-  for (const agent of s.agents) keys.add(agent.endpoint.apiKey)
+  for (const agent of s.agents) {
+    keys.add(agent.endpoint.apiKey)
+    if (agent.device) keys.add(agent.device.d)
+  }
   if (s.audience) keys.add(s.audience.apiKey)
   if (s.mail) keys.add(s.mail.apiKey)
   if (s.calendar) keys.add(s.calendar.envelope)
@@ -866,7 +879,9 @@ export function containsCredential(value: string, settings: Settings) {
 function matchesStoredKey(settings: Settings, matches: (key: string) => boolean) {
   const tavily = settings.search.tavily.apiKey
   return (
-    settings.agents.some((a) => !!a.endpoint.apiKey && matches(a.endpoint.apiKey)) ||
+    settings.agents.some(
+      (a) => (!!a.endpoint.apiKey && matches(a.endpoint.apiKey)) || (!!a.device && matches(a.device.d)),
+    ) ||
     (!!settings.audience && matches(settings.audience.apiKey)) ||
     (!!settings.mail && matches(settings.mail.apiKey)) ||
     (!!settings.calendar && matches(settings.calendar.envelope)) ||
