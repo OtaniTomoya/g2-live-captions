@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { type AgentKind, agentEdit, agentIssue, agentTypes, testAgent } from '../agent'
-import { type AgentRecord, MAX_RECORDS, redact, type Settings } from '../config'
+import { type AgentRecord, MAX_RECORDS, redact, type Settings, unsafeModelLabel } from '../config'
 import { agentBases } from '../providers'
 import { evValue, Hint, Page } from './common'
 import { useData } from './env'
@@ -233,8 +233,8 @@ export function AgentsPage() {
                   set({
                     kind: row.kind,
                     original: row,
-                    label: redact(row.label, settings),
-                    model: redact(row.model, settings),
+                    label: unsafeModelLabel(row.label, settings) ? '' : row.label,
+                    model: unsafeModelLabel(row.model, settings) ? '' : row.model,
                     base: row.endpoint.baseUrl,
                     key: '',
                   })

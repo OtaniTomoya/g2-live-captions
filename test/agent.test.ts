@@ -128,3 +128,10 @@ describe('§120 private endpoints', () => {
     }
   })
 })
+
+it.each([{ data: [{ id: ' ' }] }, { data: Array(4097).fill({ id: 'ok' }) }, { data: [null] }])(
+  '§120 rejects incompatible model lists %#',
+  async ({ data }) => {
+    expect(await testAgent(settings, record.id, signal, async () => Response.json({ data }))).toContain('形式')
+  },
+)

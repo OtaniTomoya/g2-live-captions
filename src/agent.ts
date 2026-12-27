@@ -46,7 +46,12 @@ export function agentEdit(previous: AgentRecord | undefined, kind: AgentKind, ba
   )
 }
 
-const models = z.object({ data: z.array(z.object({ id: z.string().min(1) })).min(1) })
+const models = z.object({
+  data: z.preprocess(
+    (data) => (Array.isArray(data) && data.length <= 4096 ? data : null),
+    z.array(z.object({ id: z.string().trim().min(1) })).min(1),
+  ),
+})
 const messages = {
   ok: 'モデル一覧を取得できました。質問やコマンドは送っていません。',
   auth: 'キーが拒否されました。入力内容と権限を確認してください。',
@@ -54,6 +59,7 @@ const messages = {
   busy: '利用上限に達しました。時間をおいてお試しください。',
   timeout: '接続確認が時間内に終わりませんでした。',
   network: '接続できませんでした。通信状態と接続先を確認してください。',
+  incompatible: 'モデル一覧の形式に対応していません。',
   invalid: 'モデル一覧を確認できませんでした。',
   cancelled: '接続確認を中止しました。',
 }
@@ -89,7 +95,7 @@ export async function testAgent(settings: Settings, id: string, parent: AbortSig
     received = true
     const data = await abortable(limitedBody(res, signal, 2 * 1024 * 1024).json(), signal)
     signal.throwIfAborted()
-    return models.safeParse(data).success ? messages.ok : messages.invalid
+    return models.safeParse(data).success ? messages.ok : messages.incompatible
   } catch {
     return parent.aborted
       ? messages.cancelled
