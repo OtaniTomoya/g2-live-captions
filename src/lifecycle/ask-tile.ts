@@ -21,6 +21,7 @@ import { readerPages, readerText } from './reader'
 
 interface Options {
   terminal: boolean
+  askAgentId: string | null
   ready: (ms: number) => boolean
   settings: Settings
   valid: () => boolean
@@ -121,7 +122,7 @@ export class AskTile {
   }
   private destination() {
     const s = this.d.settings
-    const row = s.agents.find((a) => a.id === s.defaultAgentId)
+    const row = s.agents.find((a) => a.id === (this.d.askAgentId ?? s.defaultAgentId))
     if (
       !row ||
       agentIssue(row, s) ||
@@ -166,7 +167,13 @@ export class AskTile {
   }
   terminal() {
     const destination = this.destination()
-    if (!destination) return this.display('error', 'スマホで既定の接続先と表示名を確認してください。')
+    if (!destination)
+      return this.display(
+        'error',
+        this.d.askAgentId
+          ? 'スマホで質問の送信先と表示名を確認してください。'
+          : 'スマホで既定の接続先と表示名を確認してください。',
+      )
     this.display(
       'choose',
       destination.name +
@@ -195,6 +202,8 @@ export class AskTile {
       this.question = ''
       this.display('error', '時間切れです。送信しませんでした。')
     }, 60000)
+    if (this.d.askAgentId && manualQuestion(text) !== null)
+      return this.display('review', '端末内で使い方を確認します。\n' + text)
     this.display('review', destination.name + (this.runs ? ' 操作承認あり' : '') + '\n指示\n' + text)
   }
   private async dispatch() {
@@ -205,6 +214,8 @@ export class AskTile {
     this.question = ''
     if (!target || !d.valid() || performance.now() >= this.reviewUntil)
       return this.display('error', '送信しませんでした。')
+    const local = d.askAgentId ? manualQuestion(body) : null
+    if (local !== null) return this.display('answer', lensGuide(local))
     this.display('sending', '送信中です。閉じても操作は続く場合があります。')
     let last = 0
     let raw = ''
@@ -323,7 +334,9 @@ export class AskTile {
               : this.d.terminal && this.phase === 'review'
                 ? next
                   ? 'タップ 次へ　上 再入力'
-                  : 'タップ 送信　上 再入力'
+                  : this.d.askAgentId && manualQuestion(this.question) !== null
+                    ? 'タップ 使い方　上 再入力'
+                    : 'タップ 送信　上 再入力'
                 : this.d.terminal && this.phase === 'answer'
                   ? '上下 読む　タップ 次の指示'
                   : this.d.terminal && this.phase === 'error'

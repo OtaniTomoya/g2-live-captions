@@ -48,6 +48,7 @@ agents.
 
 ## Repo map
 - §126–127 src/lifecycle/agent-reader.ts displays phone replies on idle glasses and shares agent attribution with src/lifecycle/ask-tile.ts for lens Terminal. Tests in agent-reader, lifecycle-controller and ui-terminal.
+- §128 src/ui/phone-chat.tsx shares src/ui/terminal.tsx with Terminal. Idle routing in src/lifecycle/controller.ts and ask-tile.ts. Tests in ui-terminal and lifecycle-controller.
 - §121 src/terminal.ts and src/ui/terminal.tsx share agent checks and stream consumption. Tests in terminal and ui-terminal.
 - §120 src/agent.ts and src/ui/agents.tsx use providers and config. Tests in agent and ui-settings.
 - §119 src/lifecycle/session-ring.ts handles live text entry with controller, lens, db, live and sessions. Tests in lifecycle-controller, ui-session and db.

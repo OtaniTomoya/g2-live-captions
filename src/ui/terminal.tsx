@@ -2,17 +2,65 @@ import { useLayoutEffect, useState } from 'preact/hooks'
 import { agentIssue, agentMessages, agentTypes, testAgent } from '../agent'
 import { redact, type Settings } from '../config'
 import { abortable } from '../llm/client'
+import { manualQuestion } from '../manual'
 import { agentModel, COMMAND_SUCCESS, commandError, sendCommand } from '../terminal'
 import { evValue, Hint, Page } from './common'
+import { EditorVoice } from './dictation'
 import { useData } from './env'
+import { GuideResults } from './manual'
 import { useOperation } from './recap'
-
-export function TerminalPage() {
+export function AskDestination({ op, disabled }: { op: ReturnType<typeof useOperation>; disabled: boolean }) {
   const { settings: s } = useData()
-  const { env, run, busy, stop, status, report } = useOperation()
+  if (!s.agents.length && !s.askAgentId) return null
+  const change = (e: Event) => {
+    const id = evValue(e) || null
+    if (disabled || op.busy || id === s.askAgentId) return
+    return op.run(e, async (_, active) => {
+      await op.env.store.update((current) => {
+        if (!active() || current !== s || (id && !s.agents.some((a) => a.id === id && !agentIssue(a, s))))
+          throw new Error()
+        return { ...s, askAgentId: id }
+      })
+    })
+  }
+  return (
+    <>
+      <ion-list inset>
+        <ion-item>
+          <ion-select
+            data-testid="ask-destination"
+            label="質問の送信先"
+            cancelText="キャンセル"
+            okText="決定"
+            value={s.askAgentId ?? ''}
+            disabled={disabled || op.busy}
+            onionChange={change}
+          >
+            <ion-select-option value="">通常のAI</ion-select-option>
+            {s.agents.map((a, i) => (
+              <ion-select-option key={a.id} value={a.id} disabled={!!agentIssue(a, s)}>
+                接続{i + 1}　{redact(a.label, s)}
+              </ion-select-option>
+            ))}
+          </ion-select>
+        </ion-item>
+      </ion-list>
+      <Hint>グラスの待機画面からの質問にも使います。切り替えると入力と表示中の回答を消去します。</Hint>
+    </>
+  )
+}
+export function TerminalPage({ ask = false }: { ask?: boolean }) {
+  const { settings: s } = useData()
+  const op = useOperation()
+  const { env, run, stop, status, report } = op
+  const [listening, listen] = useState(false)
+  const busy = op.busy || listening
   const { store, controller } = env
-  const [id, select] = useState(s.defaultAgentId)
+  const [id, select] = useState(ask ? s.askAgentId : s.defaultAgentId)
   const [text, edit] = useState('')
+  const local = ask ? manualQuestion(text) : null
+  const guideError = local === null ? null : commandError(text, s)
+  const [guide, showGuide] = useState<string>()
   const [answer, show] = useState('')
   const [probe, checked] = useState<string>()
   const [approval, request] = useState<{ accept: () => void }>()
@@ -22,6 +70,7 @@ export function TerminalPage() {
   const demo = !!controller.demo
   const current = () => store.get().settings === s && !controller.demo
   const reset = () => {
+    showGuide(undefined)
     report('')
     show('')
   }
@@ -110,30 +159,33 @@ export function TerminalPage() {
       </Page>
     )
   return (
-    <Page back title="ターミナル">
+    <Page back title={ask ? 'AIとチャット' : 'ターミナル'}>
+      {ask && <AskDestination op={op} disabled={listening} />}
       <ion-list inset>
-        <ion-item>
-          <ion-select
-            cancelText="キャンセル"
-            okText="決定"
-            label="接続先"
-            value={id ?? ''}
-            disabled={busy || !s.agents.length}
-            onionChange={(e: Event) => {
-              if (!busy) {
-                select(evValue(e))
-                reset()
-                checked(undefined)
-              }
-            }}
-          >
-            {s.agents.map((a) => (
-              <ion-select-option key={a.id} value={a.id}>
-                {redact(a.label, s)}
-              </ion-select-option>
-            ))}
-          </ion-select>
-        </ion-item>
+        {!ask && (
+          <ion-item>
+            <ion-select
+              cancelText="キャンセル"
+              okText="決定"
+              label="接続先"
+              value={id ?? ''}
+              disabled={busy || !s.agents.length}
+              onionChange={(e: Event) => {
+                if (!busy) {
+                  select(evValue(e))
+                  reset()
+                  checked(undefined)
+                }
+              }}
+            >
+              {s.agents.map((a) => (
+                <ion-select-option key={a.id} value={a.id}>
+                  {redact(a.label, s)}
+                </ion-select-option>
+              ))}
+            </ion-select>
+          </ion-item>
+        )}
         {row && !issue && (
           <ion-item>
             <ion-label class="ion-text-wrap" style={{ overflowWrap: 'anywhere' }}>
@@ -179,7 +231,7 @@ export function TerminalPage() {
           <ion-list inset>
             <ion-item>
               <ion-textarea
-                label="指示"
+                label={ask ? '質問' : '指示'}
                 labelPlacement="stacked"
                 autoGrow
                 rows={3}
@@ -194,10 +246,33 @@ export function TerminalPage() {
               />
             </ion-item>
           </ion-list>
-          <Hint>入力した指示だけを送ります。返信は保存しません。送信先の操作や権限を確認してください。</Hint>
-          <ion-button expand="block" disabled={busy || !!issue} onClick={(e: Event) => review(e, text)}>
-            送信内容を確認
-          </ion-button>
+          {ask && (
+            <EditorVoice
+              listening={listen}
+              playing={false}
+              disabled={op.busy}
+              useText={(v) => {
+                edit(v)
+                reset()
+              }}
+            />
+          )}
+          {local !== null ? (
+            <>
+              <Hint>端末内で確認します。エージェントには送りません。</Hint>
+              <ion-button expand="block" disabled={busy || !!guideError} onClick={() => showGuide(local)}>
+                使い方を表示
+              </ion-button>
+              {guideError ? <Hint>{guideError}</Hint> : guide === local && <GuideResults query={local} />}
+            </>
+          ) : (
+            <>
+              <Hint>入力した指示だけを送ります。返信は保存しません。送信先の操作や権限を確認してください。</Hint>
+              <ion-button expand="block" disabled={busy || !!issue} onClick={(e: Event) => review(e, text)}>
+                送信内容を確認
+              </ion-button>
+            </>
+          )}
         </>
       )}
       {status}
@@ -210,7 +285,7 @@ export function TerminalPage() {
           </ion-item>
         </ion-list>
       )}
-      {!approval && (
+      {!ask && !approval && (
         <>
           {s.privateMode ? (
             <Hint>プライベートモードでは指示を登録できません。</Hint>

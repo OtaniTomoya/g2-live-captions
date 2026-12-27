@@ -76,7 +76,11 @@ export function AgentsPage() {
         return
       }
       await change(
-        (s) => ({ ...s, agents: original ? rows.map((a) => (a === original ? row : a)) : [...rows, row] }),
+        (s) => ({
+          ...s,
+          askAgentId: original?.id === s.askAgentId ? null : s.askAgentId,
+          agents: original ? rows.map((a) => (a === original ? row : a)) : [...rows, row],
+        }),
         active,
       )
     })
@@ -202,6 +206,7 @@ export function AgentsPage() {
       await change(
         (s) => ({
           ...s,
+          askAgentId: s.askAgentId === row.id ? null : s.askAgentId,
           agents: rows.filter((a) => a !== row),
           defaultAgentId: s.defaultAgentId === row.id ? null : s.defaultAgentId,
         }),

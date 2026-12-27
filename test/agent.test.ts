@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { agentBase, agentEdit, agentIssue, testAgent } from '../src/agent'
-import { type AgentRecord, containsCredential, redact, SettingsSchema, withoutKeys } from '../src/config'
+import { type AgentRecord, containsCredential, parseSettings, redact, SettingsSchema, withoutKeys } from '../src/config'
 import { AGENT_ORIGINS } from '../src/providers'
 
 const origin = 'https://api.openai.com'
@@ -150,3 +150,10 @@ it.each(['https://api.anthropic.com/v1', 'https://api.openai.com/v1'])(
     expect(headers.get('Authorization')).toBe(anthropic ? null : 'Bearer ' + key)
   },
 )
+
+it('§128 restores only a registered Ask destination and omits it from exports', () => {
+  const selected = parseSettings(JSON.stringify({ ...settings, askAgentId: record.id }))
+  expect(selected.askAgentId).toBe(record.id)
+  expect(withoutKeys(selected).askAgentId).toBeNull()
+  expect(parseSettings(JSON.stringify({ ...selected, agents: [] })).askAgentId).toBeNull()
+})

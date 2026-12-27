@@ -163,6 +163,47 @@ describe('§126 phone command replies on the lens', () => {
       headers: { 'Content-Type': 'text/event-stream' },
     })
   }
+
+  it.each(['send', 'settings'])(
+    '§128 keeps Ask separate from the default and discards stale confirmation on %s',
+    async (state) => {
+      const h = await harness({ ...configured(), agents: [row], defaultAgentId: null, commands: ['登録済み'] })
+      h.env.nav.selectTab('ask')
+      await settle()
+      await click($('[data-testid=chat-open]'))
+      const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => response())
+      await input($('[data-testid=chat-input]'), '未送信の下書き')
+      const change = (value: string) => ion($('[data-testid=ask-destination]'), 'ionChange', { value })
+      await change(id)
+      expect(h.store.get().settings.askAgentId).toBe(id)
+      expect(h.store.get().settings.defaultAgentId).toBeNull()
+      expect(top().querySelector('[data-testid=chat-attach]')).toBeNull()
+      expect(top().textContent).not.toContain('登録済み')
+      expect($('ion-textarea').getAttribute('value')).toBe('')
+      await input($('ion-textarea'), '今回だけ')
+      await press('送信内容を確認')
+      expect(top().textContent).toContain(row.endpoint.baseUrl)
+      expect(send).not.toHaveBeenCalled()
+      const approve = byText('この内容で送信', 'ion-button')
+      if (state === 'settings') {
+        await h.store.update((s) => ({ ...s, askAgentId: null }))
+        await settle()
+        await click(approve)
+        expect(send).not.toHaveBeenCalled()
+      } else {
+        await click(approve)
+        await vi.waitFor(() => expect(top().textContent).toContain('受信しました'))
+        expect(send).toHaveBeenCalledOnce()
+        expect(JSON.parse(String(send.mock.calls[0]?.[1]?.body)).messages).toEqual([
+          { role: 'user', content: '今回だけ' },
+        ])
+        await change('')
+        expect(top().textContent).not.toContain('受信しました')
+      }
+      expect(h.store.get().settings.askAgentId).toBeNull()
+      expect(top().querySelector('[data-testid=chat-input]')).not.toBeNull()
+    },
+  )
   it.each(['idle', 'busy', 'private'])('keeps a complete phone answer when %s', async (state) => {
     const h = await open(state === 'private')
     const showAgentAnswer = vi.fn(() => state === 'idle')
@@ -225,4 +266,33 @@ describe('§126 phone command replies on the lens', () => {
       expect(send).toHaveBeenCalledOnce()
     },
   )
+})
+
+it('§128 restores the visible Ask destination after a failed change', async () => {
+  const h = await harness({ ...configured(), agents: [row], askAgentId: id })
+  h.env.nav.selectTab('ask')
+  await settle()
+  await click($('[data-testid=chat-open]'))
+  const select = $('[data-testid=ask-destination]') as HTMLSelectElement
+  vi.spyOn(h.store, 'update').mockRejectedValueOnce(new Error())
+  await ion(select, 'ionChange', { value: '' })
+  expect(top().textContent).toContain('処理できませんでした')
+  expect(h.store.get().settings.askAgentId).toBe(id)
+  expect(select.value).toBe(id)
+})
+
+it.each([
+  ['使い方 字幕の幅', 'グラス表示'],
+  ['ﾂｶｲｶﾀ 未知の項目', '見つかりません'],
+])('§128 keeps %s local with an agent selected', async (text, result) => {
+  const h = await harness({ ...configured(), agents: [row], askAgentId: id })
+  h.env.nav.selectTab('ask')
+  await settle()
+  await click($('[data-testid=chat-open]'))
+  const send = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error())
+  await input($('ion-textarea'), text)
+  await press('使い方を表示')
+  expect($('[data-testid=guide-results]').textContent).toContain(result)
+  expect(top().textContent).not.toContain('この内容で送信')
+  expect(send).not.toHaveBeenCalled()
 })
