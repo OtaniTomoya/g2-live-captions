@@ -7,7 +7,7 @@ import {
   readConnectErrorDetailCode,
 } from '@openclaw/gateway-client/browser'
 import { agentIssue } from './agent'
-import { type AgentRecord, credentialFor, type Settings } from './config'
+import { type AgentRecord, containsCredential, credentialFor, type Settings } from './config'
 import { executeTurn } from './openclaw-approval'
 import type { RunReview } from './runs'
 
@@ -202,12 +202,18 @@ export function checkGateway(
           .check()
           .then(() => {
             if (!valid() || !sdk.connected) return fail()
+            const host = new URL(endpoint.baseUrl).host
+            const destination = '接続先 ' + host.replaceAll('.', '・')
+            if (containsCredential(host, settings) || !command.review.safe(destination)) return fail()
             submitted = true
             executeTurn(
               sdk,
               row.model,
               command.text,
-              command.review,
+              {
+                ...command.review,
+                ask: (text, until, signal) => command.review.ask(destination + '\n' + text, until, signal),
+              },
               connection.signal,
               valid,
               () => offset + performance.now(),

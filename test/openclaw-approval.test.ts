@@ -184,60 +184,65 @@ it('shows complete metadata and refuses unsafe glyphs', () => {
   expect(execDisplay(e, fixed, () => true)).toContain('作業場所 /work\n実行ファイル /tool\n操作 資料を確認')
   expect(execDisplay(e, fixed, (s) => s !== '/tool')).toBeUndefined()
 })
-it.each(['once', 'deny', 'expired', 'late', 'changed', 'stopped', 'race'])('rechecks before %s', async (mode) => {
-  let now = 2000
-  const abort = new AbortController()
-  const ask = vi.fn(async () =>
-    mode === 'expired' ? ('expired' as const) : mode === 'deny' ? ('deny' as const) : ('once' as const),
-  )
-  const rpc = vi
-    .fn()
-    .mockResolvedValueOnce({ approval })
-    .mockImplementationOnce(async () => {
-      if (mode === 'late') now = 60000
-      if (mode === 'stopped') abort.abort()
-      return {
-        approval:
-          mode === 'changed'
-            ? {
-                ...approval,
-                presentation: { ...presentation, allowedDecisions: ['allow-always', 'deny', 'allow-once'] },
-              }
-            : approval,
-      }
-    })
-    .mockImplementationOnce(async (_, params) => ({
-      applied: true,
-      approval: {
-        ...terminal,
-        status: params.decision === 'deny' ? 'denied' : 'allowed',
-        decision: params.decision,
-        resolvedAtMs: now,
-      },
-    }))
-  const outcome = await decideExec(
-    turn,
-    event,
-    { safe: () => true, ask },
-    rpc,
-    () => mode !== 'race',
-    abort.signal,
-    () => now,
-  )
-  expect(ask).toHaveBeenCalledOnce()
-  expect(rpc.mock.calls.slice(0, 2)).toEqual(Array(2).fill(['approval.get', { id: event.id }]))
-  if (['changed', 'stopped', 'race'].includes(mode)) {
-    expect(rpc).toHaveBeenCalledTimes(2)
-    expect(outcome).toBeUndefined()
-  } else {
-    expect(rpc).toHaveBeenLastCalledWith('approval.resolve', {
-      id: event.id,
-      kind: 'exec',
-      decision: mode === 'once' ? 'allow-once' : 'deny',
-    })
-    expect(outcome).toBe(mode === 'once' ? 'allowed' : 'denied')
-  }
-})
+it.each(['once', 'deny', 'expired', 'late', 'boundary', 'elapsed', 'changed', 'stopped', 'race'])(
+  'rechecks before %s',
+  async (mode) => {
+    let now = 2000
+    const abort = new AbortController()
+    const ask = vi.fn(async () =>
+      mode === 'expired' ? ('expired' as const) : mode === 'deny' ? ('deny' as const) : ('once' as const),
+    )
+    const rpc = vi
+      .fn()
+      .mockResolvedValueOnce({ approval })
+      .mockImplementationOnce(async () => {
+        if (mode === 'late') now = 60000
+        if (mode === 'boundary') now = 59000
+        if (mode === 'elapsed') now = 61000
+        if (mode === 'stopped') abort.abort()
+        return {
+          approval:
+            mode === 'changed'
+              ? {
+                  ...approval,
+                  presentation: { ...presentation, allowedDecisions: ['allow-always', 'deny', 'allow-once'] },
+                }
+              : approval,
+        }
+      })
+      .mockImplementationOnce(async (_, params) => ({
+        applied: true,
+        approval: {
+          ...terminal,
+          status: params.decision === 'deny' ? 'denied' : 'allowed',
+          decision: params.decision,
+          resolvedAtMs: now,
+        },
+      }))
+    const outcome = await decideExec(
+      turn,
+      event,
+      { safe: () => true, ask },
+      rpc,
+      () => mode !== 'race',
+      abort.signal,
+      () => now,
+    )
+    expect(ask).toHaveBeenCalledOnce()
+    expect(rpc.mock.calls.slice(0, 2)).toEqual(Array(2).fill(['approval.get', { id: event.id }]))
+    if (['changed', 'stopped', 'race', 'elapsed'].includes(mode)) {
+      expect(rpc).toHaveBeenCalledTimes(2)
+      expect(outcome).toBeUndefined()
+    } else {
+      expect(rpc).toHaveBeenLastCalledWith('approval.resolve', {
+        id: event.id,
+        kind: 'exec',
+        decision: mode === 'once' ? 'allow-once' : 'deny',
+      })
+      expect(outcome).toBe(mode === 'once' ? 'allowed' : 'denied')
+    }
+  },
+)
 
 import { assistantText, executeTurn } from '../src/openclaw-approval'
 
@@ -356,3 +361,39 @@ it.each([{ state: 'aborted' }, { state: 'error' }, { state: 'final', yielded: tr
     expect(stop).toHaveBeenCalledOnce()
   },
 )
+it('rejects mismatched decision sets even if both contain allow-once and deny', () => {
+  expect(
+    boundExec(
+      turn,
+      { ...event, request: { ...event.request, allowedDecisions: ['allow-once', 'deny'] } },
+      { ...approval, presentation: { ...presentation, allowedDecisions: ['allow-once', 'deny', 'allow-always'] } },
+      2000,
+    ),
+  ).toBeUndefined()
+})
+it('supports ordinary approvals when the optional participation flags are omitted', () => {
+  const { canDecide, ...standard } = approval
+  expect(lookupExec(turn, event, { approval: standard }, 2000)).toBeDefined()
+  expect(lookupExec(turn, event, { approval: standard, canDecide: false }, 2000)).toBeUndefined()
+})
+it('does not treat a truncated chat final as completion', () => {
+  const { gate, finish, stop } = run()
+  gate.admit(ack)
+  gate.event('chat', { ...final, stopReason: 'length' })
+  expect(finish).not.toHaveBeenCalled()
+  expect(stop).toHaveBeenCalledOnce()
+})
+it('shows spaces explicitly and rejects a literal marker', () => {
+  const command = '確認 /資料一覧 次の項目'
+  const e = { ...event, request: { ...event.request, command } }
+  const current = { ...fixed, presentation: { ...fixed.presentation, commandText: command } }
+  expect(execDisplay(e, current, () => true)).toContain('確認[空白]/資料一覧[空白]次の項目')
+  const literal = command.replaceAll(' ', '[空白]')
+  expect(
+    execDisplay(
+      { ...event, request: { ...event.request, command: literal } },
+      { ...fixed, presentation: { ...fixed.presentation, commandText: literal } },
+      () => true,
+    ),
+  ).toBeUndefined()
+})

@@ -5,7 +5,10 @@ const id = z
   .min(1)
   .max(256)
   .refine((s) => s.trim() === s)
-const decisions = z.array(z.string()).refine((a) => a.includes('allow-once') && a.includes('deny'))
+const decisions = z
+  .array(z.enum(['allow-once', 'allow-always', 'deny']))
+  .max(3)
+  .refine((a) => new Set(a).size === a.length && a.includes('allow-once') && a.includes('deny'))
 const stamp = z.object({
   id,
   createdAtMs: z.int().nonnegative(),
@@ -64,6 +67,9 @@ export function boundExec(turn: Turn, event: unknown, approval: unknown, now: nu
     e.data.expiresAtMs !== a.data.expiresAtMs ||
     now < e.data.createdAtMs ||
     now >= e.data.expiresAtMs ||
+    (r.allowedDecisions &&
+      (r.allowedDecisions.length !== p.allowedDecisions.length ||
+        r.allowedDecisions.some((d) => !p.allowedDecisions.includes(d)))) ||
     r.agentId !== p.agentId ||
     r.host !== p.host ||
     (r.nodeId ?? null) !== (p.nodeId ?? null) ||
@@ -128,6 +134,7 @@ const chat = z.object({
   state: z.enum(['final', 'aborted', 'error']),
   message: z.unknown().optional(),
   yielded: z.boolean().optional(),
+  stopReason: z.string().optional(),
 })
 const candidate = z.object({ id, request: z.object({ agentId: id, sessionKey: id, runId: id }) })
 export function listenTurn(
@@ -197,6 +204,7 @@ export function listenTurn(
           (m.agentId !== undefined && m.agentId !== turn.agentId) ||
           m.state !== 'final' ||
           m.yielded ||
+          (m.stopReason !== undefined && m.stopReason !== 'stop') ||
           (operation && !deciding) ||
           final
         )
@@ -229,10 +237,14 @@ export function execDisplay(event: unknown, snapshot: z.infer<typeof pending>, s
       !value ||
       value !== value.trim() ||
       /[\p{C}]|\s{2}|\.{3}|…|\*{3}|\[redacted\]|\\u\{/iu.test(value) ||
+      value.includes('[空白]') ||
+      /[^\S ]/u.test(value) ||
       !safe(value)
     )
       return
-    lines.push(name + ' ' + value)
+    const visible = value.replaceAll(' ', '[空白]')
+    if (!safe(visible)) return
+    lines.push(name + ' ' + visible)
   }
   const text = lines.join('\n')
   if (text.length <= 1800) return text
