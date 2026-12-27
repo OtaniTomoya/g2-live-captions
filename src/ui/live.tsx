@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState } from 'preact/hooks'
-import { containsCredential, llmForUse, type MicSource, originOf } from '../config'
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
+import { agentIssue, agentTypes } from '../agent'
+import { containsCredential, llmForUse, type MicSource, originOf, redact } from '../config'
 import { shortInstruction } from '../generate-mode'
 import { labelCommand } from '../live-speakers'
 import { isCaptionsOnly } from '../modes'
+import { agentModel } from '../terminal'
 import { CodeAnswer } from './code-answer'
 import { CLOSE_ONLY, evValue, Hint, MicCloseCard, micCloseWarning, Page, StorageWarning, WarnCard } from './common'
 import type { LiveCue, LiveSession, MicFailure, UiCueState } from './controller'
@@ -28,6 +30,7 @@ import { LiveQuestion } from './live-question'
 import { SpeakerEditor, SpeakerPanel } from './live-speakers'
 import { openUseSheet } from './llm-use-ui'
 import { PresentationQuestion } from './presentation-question'
+import { useOperation } from './recap'
 
 /** Live session view (SPEC §11, I-056a, I-100a, §5.7). */
 
@@ -385,6 +388,86 @@ function Guidance({ live }: { live: LiveSession }) {
   )
 }
 
+function LiveAgent({ live }: { live: LiveSession }) {
+  const op = useOperation()
+  const { settings: s, pendingAI } = useData()
+  const [review, setReview] = useState<{ text: string; accept: () => void }>()
+  const [reply, show] = useState('')
+  const { controller } = op.env
+  const run = controller.liveAgent
+  const row = s.agents.find((a) => a.id === s.defaultAgentId)
+  useLayoutEffect(() => {
+    show('')
+    op.report('')
+    setReview(undefined)
+    return op.stop
+  }, [s, live.id, live.phase])
+  if (!run || !row || controller.demo || s.privateMode || agentIssue(row, s) || live.phase !== 'live') return null
+  const start = (e: Event) =>
+    op.run(e, async (signal, active) => {
+      show('')
+      const current = () => active() && op.env.store.get().settings === s && !controller.demo
+      if (!current()) return
+      try {
+        const result = await run(
+          live.id,
+          s,
+          signal,
+          current,
+          (text) =>
+            new Promise<boolean>((resolve) => {
+              setReview({
+                text,
+                accept: () => {
+                  if (!current()) return resolve(false)
+                  setReview(undefined)
+                  op.report('回答を待っています。受信を止めても接続先の処理は続く場合があります。')
+                  resolve(true)
+                },
+              })
+            }),
+        )
+        if (current()) {
+          op.report(result.message)
+          show(result.reply ?? '')
+        }
+      } finally {
+        setReview(undefined)
+      }
+    })
+  return (
+    <>
+      <ion-button data-testid="live-agent" fill="outline" disabled={pendingAI || op.busy} onClick={start}>
+        エージェントへの送信内容を確認
+      </ion-button>
+      {review && (
+        <ion-card>
+          <ion-card-header>
+            <ion-card-title>
+              接続{s.agents.indexOf(row) + 1}　{redact(row.label, s)}
+            </ion-card-title>
+          </ion-card-header>
+          <ion-card-content style={{ overflowWrap: 'anywhere' }}>
+            <p>
+              {agentTypes[row.kind]}　{agentModel(row)}
+            </p>
+            <p>{row.endpoint.baseUrl}</p>
+            <p>
+              相手の発言も含みます。同意を確認してください。接続先で内容が保存され、操作が実行される場合や料金がかかる場合があります。送信後は中止しても操作を取り消せません。
+            </p>
+            <p style={{ whiteSpace: 'pre-wrap' }}>{review.text}</p>
+            <ion-button data-testid="live-agent-send" onClick={review.accept}>
+              この内容で送信
+            </ion-button>
+          </ion-card-content>
+        </ion-card>
+      )}
+      {op.status}
+      {reply && <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{reply}</p>}
+    </>
+  )
+}
+
 export function LivePage() {
   const [line, setLine] = useState('')
   const env = useEnv()
@@ -669,6 +752,7 @@ export function LivePage() {
               <ConfirmControl live={live} command="normal" clear={() => {}} undo />
             </>
           )}
+          <LiveAgent live={live} />
           <div class="chips" data-testid="quick-actions">
             {live.mode.quickActions.map((q) => (
               <ion-chip

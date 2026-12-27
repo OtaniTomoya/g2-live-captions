@@ -47,6 +47,7 @@ agents.
 - When a chunk is done (a usable build), open `dev` → `main`, get it reviewed the same way, merge.
 
 ## Repo map
+- §132 src/ui/live.tsx, src/ui/controller.ts and src/lifecycle/controller.ts use recentSpeech in src/followup.ts and agent-reader.ts for manual agent requests. Tests in ui-session and lifecycle-controller.
 - §131 src/dictation.ts and src/lifecycle/{controller,ask-tile}.ts handle extended voice commands. Tests in lifecycle-controller and ui-settings.
 - §130 src/lifecycle/ask-tile.ts uses src/threads.ts for idle Hermes thread selection and creation. Tests in lifecycle-controller.
 - §129 src/threads.ts and src/ui/threads.tsx share native Hermes threads across Ask and Terminal. Tests in threads and ui-terminal.

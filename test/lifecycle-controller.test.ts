@@ -13609,3 +13609,132 @@ describe('§126 agent reply on idle glasses', () => {
     expect(a.c.getState().reading).toBe(false)
   })
 })
+it.each([
+  'ok',
+  'private',
+  'cancel',
+  'change',
+  'pause',
+  'key',
+  'empty',
+  'late',
+  'duplicate',
+  'target',
+  'expired',
+  'timeout',
+  'background',
+  'away',
+  'long',
+] as const)('§132 live agent %s', async (mode) => {
+  const site = 'https://hermes.example.invalid'
+  const saved = AGENT_ORIGINS.hermes
+  const now = vi.spyOn(performance, 'now').mockReturnValue(100)
+  const deadline = new AbortController()
+  const original = AbortSignal.timeout.bind(AbortSignal)
+  const timer = vi
+    .spyOn(AbortSignal, 'timeout')
+    .mockImplementation((n) => (n === 60000 ? deadline.signal : original(n)))
+  const send = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error())
+  try {
+    vi.stubGlobal('origin', 'https://app.invalid')
+    AGENT_ORIGINS.hermes = new Set([site])
+    const id = crypto.randomUUID()
+    const row = {
+      id,
+      kind: 'hermes' as const,
+      label: '個人用',
+      model: '',
+      endpoint: { baseUrl: site + '/v1', keyOrigin: site, apiKey: 'synthetic-test-key' },
+    }
+    const a = setup({
+      settings: configured({
+        mic: 'phone',
+        agents: [row],
+        defaultAgentId: id,
+        privateMode: mode === 'private',
+        lensHintSeen: true,
+      }),
+    })
+    await startPhone(a, 'nosave')
+    a.c.setCueState('off')
+    if (mode === 'long') a.stt().final('前の発言'.repeat(500))
+    if (mode !== 'empty') {
+      a.stt().final(mode === 'key' ? 'synthetic-test-' : '確認したい発言。')
+      a.stt().final(mode === 'key' ? 'key' : '次の発言。')
+    }
+    a.stt().partial('未確定の発言')
+    let accept!: (yes: boolean) => void
+    const review = vi.fn(
+      (_: string) =>
+        new Promise<boolean>((resolve) => {
+          accept = resolve
+        }),
+    )
+    let visible = true
+    const request = () => a.c.liveAgent(a.live()!.id, a.settings(), new AbortController().signal, () => visible, review)
+    const pending = request()
+    if (mode === 'private' || mode === 'empty' || mode === 'key') {
+      expect((await done(pending)).reply).toBeUndefined()
+      expect(review).not.toHaveBeenCalled()
+      expect(send).not.toHaveBeenCalled()
+      return
+    }
+    const text = review.mock.calls[0]![0]
+    expect(text).toContain('確認したい発言。\n次の発言。')
+    expect(text).not.toContain('未確定')
+    expect(text).not.toContain('前の発言')
+    expect(text.length).toBeLessThanOrEqual(2000)
+    expect(send).not.toHaveBeenCalled()
+    a.stt().final('確認後の発言')
+    if (mode === 'duplicate') {
+      await done(request())
+      expect(review).toHaveBeenCalledOnce()
+    }
+    if (mode === 'change') a.setSettings({ ...a.settings(), privateMode: true })
+    if (mode === 'target') a.setSettings({ ...a.settings(), defaultAgentId: null })
+    if (mode === 'expired') now.mockReturnValue(60100)
+    if (mode === 'timeout') deadline.abort()
+    if (mode === 'background') a.c.suspendProcessing('page')
+    if (mode === 'away') visible = false
+    if (mode === 'pause') await done(a.c.pause())
+    const response = () =>
+      new Response(
+        'data: {"choices":[{"index":0,"delta":{"content":"確認した回答"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+        { headers: { 'Content-Type': 'text/event-stream' } },
+      )
+    let deliver!: (res: Response) => void
+    if (mode === 'late')
+      send.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            deliver = resolve
+          }),
+      )
+    else send.mockResolvedValueOnce(response())
+    accept(mode !== 'cancel')
+    if (mode === 'late') {
+      await settle(100)
+      expect(send).toHaveBeenCalledOnce()
+      a.setSettings({ ...a.settings(), privateMode: true })
+      deliver(response())
+    }
+    const result = await done(pending)
+    if (mode === 'ok' || mode === 'duplicate' || mode === 'long') {
+      expect(send).toHaveBeenCalledOnce()
+      expect(JSON.parse(String(send.mock.calls[0]?.[1]?.body)).messages).toEqual([{ role: 'user', content: text }])
+      expect(result.reply).toBe('確認した回答')
+      await advance(1200)
+      expect(a.fb.lensText()).toContain('確認した回答')
+      expect(a.fb.lensText()).toContain('接続1')
+    } else {
+      expect(result.reply).toBeUndefined()
+      expect(send).toHaveBeenCalledTimes(mode === 'late' ? 1 : 0)
+    }
+  } finally {
+    now.mockRestore()
+    timer.mockRestore()
+    send.mockRestore()
+    AGENT_ORIGINS.hermes = saved
+    vi.unstubAllGlobals()
+  }
+})
