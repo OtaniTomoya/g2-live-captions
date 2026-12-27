@@ -397,3 +397,37 @@ it('shows spaces explicitly and rejects a literal marker', () => {
     ),
   ).toBeUndefined()
 })
+
+it.each(['next', 'overlap', 'foreign', 'replay', 'third', 'closed', 'final', 'shutdown'])(
+  'holds sequential requests until the receipt and rejects races: %s',
+  (scenario) => {
+    const { gate, request, ask, stop, finish } = run()
+    gate.admit(ack)
+    request()
+    expect(gate.beginDecision(event.id)).toBe(true)
+    const next = { ...event, id: 'second' }
+    if (scenario !== 'overlap')
+      gate.event('exec.approval.resolved', { id: scenario === 'foreign' ? 'foreign' : event.id })
+    request(scenario === 'replay' ? event : next)
+    if (scenario === 'third') request({ ...event, id: 'third' })
+    if (scenario === 'closed') gate.event('exec.approval.resolved', { id: next.id })
+    if (scenario === 'final') gate.event('chat', final)
+    if (scenario === 'shutdown') gate.event('shutdown', {})
+    expect(ask).toHaveBeenCalledOnce()
+    expect(gate.beginDecision(next.id)).toBe(false)
+    gate.settled()
+    if (scenario === 'next') {
+      expect(stop).not.toHaveBeenCalled()
+      expect(ask).toHaveBeenCalledTimes(2)
+      expect(ask).toHaveBeenLastCalledWith(next)
+      expect(gate.beginDecision(next.id)).toBe(true)
+      gate.settled()
+      gate.event('chat', final)
+      expect(finish).toHaveBeenCalledExactlyOnceWith('完了')
+    } else {
+      expect(stop).toHaveBeenCalledOnce()
+      expect(ask).toHaveBeenCalledOnce()
+      expect(finish).not.toHaveBeenCalled()
+    }
+  },
+)

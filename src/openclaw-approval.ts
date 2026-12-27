@@ -144,8 +144,8 @@ export function listenTurn(
   fail: () => void,
 ) {
   let started = false,
-    done = false,
-    deciding = false
+    done = false
+  let deciding: string | undefined
   let operation: { id: string; event: unknown } | undefined
   let final: z.infer<typeof chat> | undefined
   const seen = new Set<string>()
@@ -155,9 +155,9 @@ export function listenTurn(
     fail()
   }
   function dispatch() {
-    if (done || !started) return
+    if (done || !started || deciding) return
     if (operation) {
-      if (!deciding) onRequest(operation.event)
+      onRequest(operation.event)
     } else if (final) {
       done = true
       onFinal(final.message)
@@ -172,13 +172,13 @@ export function listenTurn(
     },
     beginDecision(operationId: string) {
       if (done || deciding || !started || operation?.id !== operationId) return false
-      deciding = true
+      deciding = operationId
       return true
     },
     settled() {
       if (!deciding) return stop()
-      operation = undefined
-      deciding = false
+      if (operation?.id === deciding) operation = undefined
+      deciding = undefined
       dispatch()
     },
     event(name: string, payload: unknown) {
@@ -193,8 +193,12 @@ export function listenTurn(
         seen.add(item.data.id)
         operation = { id: item.data.id, event: payload }
         dispatch()
-      } else if (name === 'exec.approval.resolved' && operation && !deciding) {
-        if (z.object({ id: z.literal(operation.id) }).safeParse(payload).success) stop()
+      } else if (name === 'exec.approval.resolved' && operation) {
+        if (z.object({ id: z.literal(operation.id) }).safeParse(payload).success) {
+          if (operation.id !== deciding) return stop()
+          // Free the request slot, but gate dispatch on the validated RPC receipt.
+          operation = undefined
+        }
       } else if (name === 'chat') {
         const item = chat.safeParse(payload)
         if (!item.success) return
@@ -205,7 +209,7 @@ export function listenTurn(
           m.state !== 'final' ||
           m.yielded ||
           (m.stopReason !== undefined && m.stopReason !== 'stop') ||
-          (operation && !deciding) ||
+          (operation && operation.id !== deciding) ||
           final
         )
           return stop()
