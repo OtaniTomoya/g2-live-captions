@@ -81,18 +81,19 @@ export class Dictation {
   finish() {
     if (this.ended || this.finishing) return
     const engine = this.session.current
-    if (!engine?.finish) return this.complete()
+    if (!engine?.finishDictation && !engine?.finish) return this.complete()
     this.finishing = true
     this.signalFinish()
     clearTimeout(this.previewTimer)
     clearTimeout(this.limit)
     clearTimeout(this.quiet)
-    const tail = engine.finish()
+    const tail = engine.finishDictation ? engine.finishDictation() : engine.finish!()
     if (!this.keepIsolated) this.release()
     void tail
       .then((lines) => {
         if (this.ended) return
         if (!lines || lines.incomplete) return this.failed()
+        if (engine.finishDictation) this.partial = ''
         for (const line of lines.lines) this.stable = joinText(this.stable, line.text).trim()
         if (this.stable.length > this.maxChars) return this.cancel(this.maxChars + '文字以内で話し直してください。')
         this.complete()

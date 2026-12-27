@@ -1,7 +1,9 @@
 import { expect, it, vi } from 'vitest'
-import { credentialFor, editRecordEndpoint, newSttRecord, validateSttRecord } from '../src/config'
+import { credentialFor, DEFAULT_SETTINGS, editRecordEndpoint, newSttRecord, validateSttRecord } from '../src/config'
+import { Dictation } from '../src/dictation'
 import { LLM_ORIGINS, REALTIME_URL, STT_ORIGINS } from '../src/providers'
 import { sdkTarget } from '../src/stt/deepgram'
+import { FallbackStt } from '../src/stt/fallback'
 import { openSpeech, probeRealtime } from '../src/stt/realtime-socket'
 import { createStt, testSttConnection } from '../src/stt/soniox'
 
@@ -165,6 +167,13 @@ import { translationSttRecord } from '../src/translate/controller'
 
 it.each([
   'ordered',
+  'finish',
+  'finishWrapper',
+  'finishPrefix',
+  'finishTimeout',
+  'finishCancel',
+  'finishLost',
+  'finishEmpty',
   'pressure',
   'full',
   'cap',
@@ -214,6 +223,82 @@ it.each([
     searchEpoch: 8,
   }
   try {
+    if (scenario.startsWith('finish')) {
+      const release = vi.fn()
+      const job = new Dictation(DEFAULT_SETTINGS, release, false, vi.fn())
+      job.start((emit) => {
+        const create = (cb: (event: SttEvent) => void) => createStt(record, cb)
+        return scenario === 'finishWrapper'
+          ? new FallbackStt(
+              create,
+              () => {
+                throw Error()
+              },
+              emit,
+            )
+          : create(emit)
+      })
+      await vi.advanceTimersByTimeAsync(0)
+      const socket = sockets[0]!
+      const detector = workers[0]!
+      socket.open()
+      detector.data('ready')
+      if (scenario === 'finishPrefix') {
+        const meta = { speaker: frame.speaker, startMs: 800, endMs: 1000 }
+        job.push(frame)
+        detector.data({ packets: [{ meta, audio: new Int16Array(4800), through: 3200, commit: true }], retained: 0 })
+        socket.message({ type: 'input_audio_buffer.committed', item_id: 'first' })
+        socket.message({
+          type: 'conversation.item.input_audio_transcription.completed',
+          item_id: 'first',
+          transcript: '会議の',
+        })
+        job.push(frame)
+        detector.data({
+          packets: [{ meta, audio: new Int16Array(2400), through: 4800, commit: false }],
+          retained: 1600,
+        })
+        socket.message({ type: 'conversation.item.input_audio_transcription.delta', item_id: 'tail', delta: '途中' })
+        job.finish()
+        detector.data({ packets: [{ meta, audio: new Int16Array(2400), through: 6400, commit: true }], retained: 0 })
+        socket.message({ type: 'input_audio_buffer.committed', item_id: 'tail' })
+        socket.message({
+          type: 'conversation.item.input_audio_transcription.completed',
+          item_id: 'tail',
+          transcript: '予定',
+        })
+        expect(await job.result).toEqual({ text: '会議の予定' })
+        return
+      }
+      if (scenario === 'finishLost') job.push({ ...frame, samples: new Int16Array(80001) })
+      job.push(frame)
+      job.finish()
+      job.finish()
+      job.push(frame)
+      expect(release).toHaveBeenCalledTimes(1)
+      expect(socket.closed).toBe(false)
+      const meta = { speaker: frame.speaker, startMs: 800, endMs: 1000 }
+      detector.data({ packets: [], retained: 3200 })
+      expect(detector.frames).toEqual([[frame], []])
+      detector.data({ packets: [{ meta, audio: new Int16Array(4800), through: 3200, commit: true }], retained: 0 })
+      expect(socket.sent.at(-1)?.type).toBe('input_audio_buffer.commit')
+      socket.message({ type: 'input_audio_buffer.committed', item_id: 'last' })
+      socket.message({ type: 'conversation.item.input_audio_transcription.delta', item_id: 'last', delta: '途中' })
+      if (scenario === 'finishCancel') job.cancel()
+      if (scenario === 'finishTimeout') await vi.advanceTimersByTimeAsync(15000)
+      socket.message({
+        type: 'conversation.item.input_audio_transcription.completed',
+        item_id: 'last',
+        transcript: scenario === 'finishEmpty' ? '' : '明日の予定',
+      })
+      const result = await job.result
+      if (scenario === 'finish' || scenario === 'finishWrapper') expect(result).toEqual({ text: '明日の予定' })
+      else expect(result).toHaveProperty('error')
+      expect(release).toHaveBeenCalledTimes(1)
+      expect(detector.terminated).toBe(true)
+      expect(socket.closed).toBe(true)
+      return
+    }
     await e.start()
     const s = sockets[0]!
     const w = workers[0]!

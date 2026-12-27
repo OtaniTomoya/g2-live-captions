@@ -5,7 +5,15 @@ import type { SttTuning } from './deepgram'
 import { Pump } from './pump'
 import { type Fault, openSpeech } from './realtime-socket'
 import { normalizeText } from './timeline'
-import { type PcmFrame, STT_REASON, type SttEngine, type SttEvent, type SttStatus, type SttText } from './types'
+import {
+  type PcmFrame,
+  STT_REASON,
+  type SttEngine,
+  type SttEvent,
+  type SttStatus,
+  type SttTail,
+  type SttText,
+} from './types'
 
 export class RealtimeStt implements SttEngine {
   private queue = new PcmQueue()
@@ -15,6 +23,7 @@ export class RealtimeStt implements SttEngine {
   private running = false
   private drain: (() => void) | undefined
   private interrupt: (() => void) | undefined
+  private finishing: { lines: SttText[]; done: (tail?: SttTail) => void } | undefined
   constructor(
     private record: SttRecord,
     private emit: (e: SttEvent) => void,
@@ -28,7 +37,7 @@ export class RealtimeStt implements SttEngine {
     return this.queue.drain()
   }
   push(frame: PcmFrame) {
-    if (!this.running || !frame.samples.length) return
+    if (!this.running || this.finishing || !frame.samples.length) return
     this.queue.push(frame)
     this.drain?.()
   }
@@ -48,7 +57,23 @@ export class RealtimeStt implements SttEngine {
     this.cycle?.abort()
     this.cycle = undefined
   }
+  finishDictation(): Promise<SttTail | undefined> {
+    if (!this.running || this.finishing) return Promise.resolve(undefined)
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => this.shutdown(), 15000)
+      this.finishing = {
+        lines: [],
+        done: (tail) => {
+          clearTimeout(timer)
+          this.finishing = undefined
+          resolve(tail)
+        },
+      }
+      this.drain?.()
+    })
+  }
   private shutdown() {
+    this.finishing?.done()
     this.running = false
     this.close()
     this.queue.clear()
@@ -62,10 +87,8 @@ export class RealtimeStt implements SttEngine {
     await this.start()
   }
   private giveUp() {
-    this.running = false
-    this.close()
+    this.shutdown()
     this.status({ kind: 'gaveUp', reason: STT_REASON.gaveUp })
-    this.queue.clear()
   }
   private open() {
     if (!this.running) return
@@ -85,6 +108,7 @@ export class RealtimeStt implements SttEngine {
     let result: ReturnType<typeof setTimeout> | undefined
     let quiet: ReturnType<typeof setTimeout> | undefined
     let flush = false
+    let sentEnd = false
     const clearPreview = () => {
       if (!partial) return
       partial = false
@@ -104,6 +128,7 @@ export class RealtimeStt implements SttEngine {
     )
     const fail = (fault: Fault) => {
       if (!live()) return
+      if (this.finishing) return this.shutdown()
       this.close()
       this.queue.dropped += pump.turns.dropped
       const remaining = this.queue.drain()
@@ -136,7 +161,7 @@ export class RealtimeStt implements SttEngine {
         ? {}
         : { language: this.record.languageMode === 'ja' ? 'ja' : this.record.pinnedLanguage }
     const preview = (line: SttText | undefined) => {
-      if (!line || !live()) return
+      if (!line || !live() || this.finishing) return
       partial = true
       this.emit({ ...line, ...language, type: 'partial', text: normalizeText(line.text) })
     }
@@ -144,6 +169,10 @@ export class RealtimeStt implements SttEngine {
       for (const { capped, ...line } of lines) {
         if (!current()) return
         const text = normalizeText(line.text)
+        if (this.finishing) {
+          if (text) this.finishing.lines.push({ ...line, ...language, text })
+          continue
+        }
         this.emit({ type: 'results', isFinal: true, hasSpeech: !!text })
         if (!current()) return
         if (text) {
@@ -166,14 +195,26 @@ export class RealtimeStt implements SttEngine {
         pump.flush(send, live)
         if (!live()) return
         watch()
-        if (pump.waiting || (!this.queue.length && !flush)) return
+        if (pump.waiting) return
+        if (this.finishing && sentEnd) {
+          if (!pump.turns.pendingResult) {
+            this.finishing.done({
+              lines: this.finishing.lines,
+              incomplete: this.droppedFrames > 0 || pump.buffered > 0,
+            })
+            this.shutdown()
+          }
+          return
+        }
+        if (!this.queue.length && !flush && !this.finishing) return
         const frames = this.queue.drain()
+        sentEnd = !!this.finishing && !frames.length
         flush = false
         pump.accept(frames)
         stalled = setTimeout(() => fail('service'), 5000)
         worker.postMessage(frames)
         clearTimeout(quiet)
-        if (frames.length)
+        if (frames.length && !this.finishing)
           quiet = setTimeout(() => {
             flush = true
             drain()

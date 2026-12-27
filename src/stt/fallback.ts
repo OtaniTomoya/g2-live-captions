@@ -258,6 +258,17 @@ export class FallbackStt implements SttEngine {
     globalThis.removeEventListener?.('offline', this.disconnect)
     globalThis.removeEventListener?.('online', this.reconnect)
   }
+  get finishDictation() {
+    if (this.local || !this.cloud.finishDictation) return undefined
+    return async () => {
+      this.detach()
+      for (const frame of this.pending.drain()) this.cloud.push(frame)
+      const tail = await this.cloud.finishDictation?.()
+      return (
+        tail && { ...tail, incomplete: tail.incomplete || this.incomplete || this.failed || this.droppedFrames > 0 }
+      )
+    }
+  }
   get finish() {
     return this.local || this.pending.length || this.incomplete ? () => this.finishLocal() : undefined
   }

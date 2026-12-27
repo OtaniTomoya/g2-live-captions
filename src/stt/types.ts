@@ -78,6 +78,8 @@ export interface PcmFrame {
 export interface SttEngine {
   /** Explicit finish only. Halt input, return remaining finals, or undefined on interruption. */
   finish?: (() => Promise<SttTail | undefined>) | undefined
+  /** Cloud finalization is opt-in for dictation only, never background teardown. */
+  finishDictation?: (() => Promise<SttTail | undefined>) | undefined
   takeUnsent?(): PcmFrame[]
   takeFinal?(): SttText | undefined
   start(): Promise<void>
