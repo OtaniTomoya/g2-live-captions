@@ -1,3 +1,4 @@
+import { agentIssue, agentTypes } from '../agent'
 import type { Recognition } from '../config'
 import { containsCredential, recognition, type Settings, speechIssues } from '../config'
 import { type AppDB, type Receipt, takeDailyCall } from '../db'
@@ -6,15 +7,17 @@ import type { Frame } from '../glasses/frame'
 import type { Gesture } from '../glasses/input'
 import { hubTaskLayout } from '../glasses/layout'
 import { RingInput } from '../glasses/ring-input'
-import { pageMarker, webAnswerText } from '../glasses/text'
+import { pageMarker, unsafeTranscript, webAnswerText } from '../glasses/text'
 import { LLM_FAILURE_MESSAGE } from '../llm/check'
 import { abortable, LlmError, type LlmTransport } from '../llm/client'
 import { lensGuide, manualQuestion } from '../manual'
 import { type Correction, previewCorrection, saveCorrection, watchCorrection } from '../memory-correction'
 import type { PcmFrame, SttEngine, SttEvent } from '../stt/types'
+import { COMMAND_SUCCESS, commandError, sendCommand } from '../terminal'
 import { readerPages, readerText } from './reader'
 
 interface Options {
+  terminal: boolean
   ready: (ms: number) => boolean
   settings: Settings
   valid: () => boolean
@@ -40,6 +43,7 @@ export function safeRingText(s: string, settings: Settings) {
   )
 }
 const hints = {
+  choose: 'タップ 音声　下 文字入力',
   working: '処理中',
   confirm: 'タップ 保存　上 取消',
   saved: 'タップ 次の質問',
@@ -99,6 +103,7 @@ export class AskTile {
             return this.close()
           this.reviewingText = true
           this.question = text
+          if (this.d.terminal) return this.reviewCommand(text)
           this.display('review', text)
         },
       })
@@ -106,7 +111,103 @@ export class AskTile {
       this.editor.draw()
     })
   }
+  private reviewTimer: ReturnType<typeof setTimeout> | undefined
+  private reviewUntil = 0
+  private clearReview() {
+    if (this.reviewTimer !== undefined) clearTimeout(this.reviewTimer)
+    this.reviewTimer = undefined
+  }
+  private destination() {
+    const s = this.d.settings
+    const row = s.agents.find((a) => a.id === s.defaultAgentId)
+    if (!row || agentIssue(row, s) || !safeRingText(row.label, s)) return
+    const name = '接続 ' + (s.agents.indexOf(row) + 1) + ' ' + agentTypes[row.kind] + ' ' + row.label
+    if (!safeRingText(name, s)) return
+    return { row, name }
+  }
+  terminal() {
+    const destination = this.destination()
+    if (!destination) return this.display('error', 'スマホで既定の接続先と表示名を確認してください。')
+    this.display(
+      'choose',
+      destination.name +
+        '\n指示を送ると操作が実行され、料金がかかる場合があります。受信を止めても操作は続く場合があります。',
+    )
+  }
+  private reviewCommand(text: string) {
+    const destination = this.destination()
+    this.clearReview()
+    if (!destination || commandError(text, this.d.settings) || !safeRingText(text, this.d.settings))
+      return this.display('error', '表示できない指示です。スマホで確認してください。')
+    this.question = text
+    this.reviewUntil = performance.now() + 60000
+    this.reviewTimer = setTimeout(() => {
+      this.clearReview()
+      this.question = ''
+      this.display('error', '時間切れです。送信しませんでした。')
+    }, 60000)
+    this.display('review', destination.name + '\n指示\n' + text)
+  }
+  private async dispatch() {
+    this.clearReview()
+    const d = this.d
+    const target = this.destination()
+    const body = this.question
+    this.question = ''
+    if (!target || !d.valid() || performance.now() >= this.reviewUntil)
+      return this.display('error', '送信しませんでした。')
+    this.display('sending', '送信中です。閉じても操作は続く場合があります。')
+    let last = 0
+    let raw = ''
+    const printable = (value: string) => {
+      const plain = webAnswerText(value, [])
+      const visible = readerText(plain)
+      return plain &&
+        !unsafeTranscript(value, d.settings) &&
+        !unsafeTranscript(plain, d.settings) &&
+        !link.test(visible)
+        ? visible
+        : ''
+    }
+    const message = await sendCommand(
+      d.db,
+      d.settings,
+      target.row,
+      body,
+      this.lifetime.signal,
+      d.valid,
+      (value) => {
+        raw = value
+        if (performance.now() - last < 500) return
+        const answer = printable(value)
+        if (!answer) return
+        last = performance.now()
+        this.pages = readerPages(answer)
+        this.index = this.pages.length - 1
+        this.draw()
+      },
+      fetch,
+      d.now,
+    )
+    if (this.lifetime.signal.aborted) return
+    if (!d.valid()) return this.close()
+    const answer = printable(raw)
+    if (message !== COMMAND_SUCCESS || !answer)
+      return this.display(
+        'error',
+        message === COMMAND_SUCCESS ? '回答を表示できません。実行結果を確認してください。' : message,
+      )
+    this.display('answer', answer)
+  }
+
   private nextQuestion() {
+    if (this.d.terminal) {
+      this.editor?.dispose()
+      this.editor = undefined
+      this.typing = false
+      this.reviewingText = false
+      return this.terminal()
+    }
     if (!this.typing) return void this.listen()
     this.editor?.dispose()
     this.editor = undefined
@@ -120,6 +221,7 @@ export class AskTile {
   }
   close() {
     if (this.lifetime.signal.aborted) return
+    this.clearReview()
     this.unwatch?.()
     this.editor?.dispose()
     this.lifetime.abort()
@@ -138,8 +240,13 @@ export class AskTile {
     if (this.editing) return this.editor?.draw()
     this.readyAt = performance.now() + 700
     const next = (this.phase === 'review' || this.phase === 'confirm') && this.index + 1 < this.pages.length
-    const title =
-      this.phase === 'confirm' || this.phase === 'saved' ? '記憶' : this.phase === 'answer' ? '回答' : '質問'
+    const title = this.d.terminal
+      ? '指示'
+      : this.phase === 'confirm' || this.phase === 'saved'
+        ? '記憶'
+        : this.phase === 'answer'
+          ? '回答'
+          : '質問'
     this.d.show({
       layout: hubTaskLayout(),
       positionRequired: true,
@@ -148,15 +255,27 @@ export class AskTile {
         main: this.pages[this.index]!,
         footer: title + '　' + pageMarker(this.index, this.pages.length) + '　2回タップ 閉じる',
         status:
-          this.phase === 'confirm' && next
-            ? 'タップ 次へ　上 取消'
-            : this.phase === 'review' && !next && manualQuestion(this.question) !== null
-              ? 'タップ 使い方　上 再入力'
-              : this.phase === 'review' && !next && !this.d.settings.privateMode
-                ? 'タップ 送信　上 再入力　下 記憶'
-                : next
-                  ? 'タップ 次へ　上 再入力'
-                  : hints[this.phase],
+          this.phase === 'choose' && this.index + 1 < this.pages.length
+            ? 'タップ 次へ'
+            : this.d.terminal && this.phase === 'review'
+              ? next
+                ? 'タップ 次へ　上 再入力'
+                : 'タップ 送信　上 再入力'
+              : this.d.terminal && this.phase === 'answer'
+                ? '上下 読む　タップ 次の指示'
+                : this.d.terminal && this.phase === 'error'
+                  ? 'タップ 戻る'
+                  : this.d.terminal && this.phase === 'sending'
+                    ? '受信中　閉じても実行継続'
+                    : this.phase === 'confirm' && next
+                      ? 'タップ 次へ　上 取消'
+                      : this.phase === 'review' && !next && manualQuestion(this.question) !== null
+                        ? 'タップ 使い方　上 再入力'
+                        : this.phase === 'review' && !next && !this.d.settings.privateMode
+                          ? 'タップ 送信　上 再入力　下 記憶'
+                          : next
+                            ? 'タップ 次へ　上 再入力'
+                            : hints[this.phase],
       },
     })
   }
@@ -171,6 +290,18 @@ export class AskTile {
     }
     if (g.kind === 'doubleClick') return this.close()
     if (this.lifetime.signal.aborted || performance.now() < this.readyAt) return
+    if (this.phase === 'choose') {
+      if (this.index + 1 < this.pages.length) {
+        if (g.kind === 'click') {
+          this.index++
+          this.draw()
+        }
+        return
+      }
+      if (g.kind === 'click') void this.listen()
+      if (g.kind === 'scrollDown') this.type()
+      return
+    }
     if (g.kind === 'longPress' && this.phase === 'listening') return this.type()
     if (this.phase === 'confirm' && this.plan) {
       if (g.kind === 'scrollUp') {
@@ -185,6 +316,18 @@ export class AskTile {
       return
     }
     if (this.phase === 'review') {
+      if (this.d.terminal) {
+        if (g.kind === 'scrollUp') {
+          this.clearReview()
+          return this.typing ? this.type() : void this.listen()
+        }
+        if (g.kind !== 'click') return
+        if (this.index + 1 < this.pages.length) {
+          this.index++
+          return this.draw()
+        }
+        return void this.dispatch()
+      }
       const local = manualQuestion(this.question)
       if (
         local === null &&
@@ -214,12 +357,17 @@ export class AskTile {
     this.question = ''
     const record = recognition(d.settings)
     if (!record || speechIssues(record).length || !d.valid())
-      return this.display('error', 'スマホで音声認識とAIの設定を確認してください。')
-    const problem = d.transport.preflight('actions')
+      return this.display(
+        'error',
+        d.terminal ? '音声認識の設定を確認してください。' : 'スマホで音声認識とAIの設定を確認してください。',
+      )
+    const problem = d.terminal ? null : d.transport.preflight('actions')
     if (problem) return this.display('error', LLM_FAILURE_MESSAGE[problem])
     this.display(
       'listening',
-      'グラスのマイクで質問してください。最大20秒です。操作の質問は「使い方」に続けて項目名を話します。',
+      d.terminal
+        ? 'グラスのマイクで指示を話してください。最大20秒です。'
+        : 'グラスのマイクで質問してください。最大20秒です。操作の質問は「使い方」に続けて項目名を話します。',
     )
     const job = new Dictation(d.settings, () => {
       this.closing = d.stopMic().catch(() => false)
@@ -239,6 +387,7 @@ export class AskTile {
     if (this.lifetime.signal.aborted) return
     if (this.typing) return
     if ('error' in result) return this.display('error', result.error)
+    if (d.terminal) return this.reviewCommand(result.text)
     const text = result.text
       .normalize(manualQuestion(result.text) === null ? 'NFC' : 'NFKC')
       .replace(/\s+/g, ' ')

@@ -233,6 +233,7 @@ export const hubTools = [
   'reader',
   'translate',
   'present',
+  'terminal',
   'type',
   'ask',
   'calendar',

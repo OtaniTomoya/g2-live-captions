@@ -155,3 +155,5 @@ module.
 - `npm run check` = `biome check . && tsc --noEmit && vitest run`. `npm run fix` applies Biome fixes.
 - `npm run qr -- http://<lan-ip>:5173` sideload to the Even app. `npm run pack` builds
   `g2-live-captions.ehpk` (app name <= 20 chars).
+
+- §122 src/lifecycle/ask-tile.ts shares dictation and ring input with Terminal. See lifecycle-controller and ui-settings tests.

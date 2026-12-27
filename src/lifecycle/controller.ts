@@ -614,7 +614,7 @@ export class LifecycleController implements AppController {
   closeAsk() {
     this.askTile?.close()
   }
-  private openAsk(typed = false) {
+  private openAsk(typed = false, terminal = false) {
     if (globalThis.document?.hidden) {
       this.showBriefStatus('settings', HUB.suspended)
       return
@@ -634,6 +634,7 @@ export class LifecycleController implements AppController {
     this.hub.leave()
     this.leaveVoice()
     this.askTile = new AskTile({
+      terminal,
       ready: (ms) => this.renderer.promptReady('start', ms),
       settings,
       db: this.d.db,
@@ -657,7 +658,8 @@ export class LifecycleController implements AppController {
         }
       },
     })
-    if (typed) this.askTile.type()
+    if (terminal) this.askTile.terminal()
+    else if (typed) this.askTile.type()
     else void this.askTile.listen()
     this.changed()
   }
@@ -3240,6 +3242,7 @@ export class LifecycleController implements AppController {
         }
         if (action === 'captions') return this.onEffect({ kind: 'startSession', modeId: CAPTIONS_ONLY.id })
         if (action === 'translate') return this.onEffect({ kind: 'startTranslation' })
+        if (action === 'terminal') return this.openAsk(false, true)
         if (action === 'type') return this.openAsk(true)
         if (action === 'ask') return this.openAsk()
         if (action === 'present') {

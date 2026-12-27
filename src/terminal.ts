@@ -6,6 +6,8 @@ import { type AppDB, localDay, takeDailyCall } from './db'
 import { abortable, chatTokenLimit, consume } from './llm/client'
 import { limitedBody } from './search'
 
+export const COMMAND_SUCCESS = '回答を受信しました。'
+
 const replyChoice = z.object({
   index: z.literal(0),
   error: z.null().optional(),
@@ -171,7 +173,7 @@ export async function sendCommand(
     )
     check()
     if (finished && answer.trim() && shown !== answer) display(answer)
-    return finished && answer.trim() ? '回答を受信しました。' : '回答が完了しませんでした。実行結果は不明です。'
+    return finished && answer.trim() ? COMMAND_SUCCESS : '回答が完了しませんでした。実行結果は不明です。'
   } catch {
     return parent.aborted
       ? '受信を停止しました。接続先の処理は続く場合があります。'

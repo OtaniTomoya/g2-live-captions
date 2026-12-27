@@ -495,7 +495,7 @@ export function HomePage() {
       ) : null}
       {state.asking && (
         <ion-button expand="block" data-testid="ask-close" onClick={() => env.controller.closeAsk?.()}>
-          グラスの質問を終了
+          グラスの質問・指示を終了
         </ion-button>
       )}
       {state.reading && (
