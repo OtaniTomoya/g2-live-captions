@@ -1,4 +1,5 @@
 import { agentIssue, agentTypes } from '../agent'
+import type { Choice } from '../approval'
 import type { Recognition } from '../config'
 import { containsCredential, recognition, type Settings, speechIssues } from '../config'
 import { type AppDB, type Receipt, takeDailyCall } from '../db'
@@ -43,6 +44,7 @@ export function safeRingText(s: string, settings: Settings) {
   )
 }
 const hints = {
+  approval: 'タップ 今回だけ許可　上下 拒否',
   choose: 'タップ 音声　下 文字入力',
   working: '処理中',
   confirm: 'タップ 保存　上 取消',
@@ -125,12 +127,40 @@ export class AskTile {
     if (!safeRingText(name, s)) return
     return { row, name }
   }
+  private runs = false
+  private decide: ((choice: Choice | 'expired') => void) | undefined
+  get approving() {
+    return this.phase === 'approval'
+  }
+  private askOperation(name: string, text: string, until: number, signal: AbortSignal) {
+    return new Promise<Choice | 'expired'>((resolve) => {
+      const remaining = until - performance.now()
+      if (remaining <= 0 || signal.aborted || !this.d.valid()) return resolve('expired')
+      const expire = () => this.decide?.('expired')
+      const timer = setTimeout(expire, remaining)
+      this.decide = (choice) => {
+        clearTimeout(timer)
+        this.clearReview()
+        signal.removeEventListener('abort', expire)
+        this.decide = undefined
+        if (!signal.aborted) this.display('sending', '確認中です。')
+        resolve(performance.now() >= until || !this.d.valid() ? 'expired' : choice)
+      }
+      signal.addEventListener('abort', expire, { once: true })
+      this.display('approval', name + '\n' + text)
+    })
+  }
   terminal() {
     const destination = this.destination()
     if (!destination) return this.display('error', 'スマホで既定の接続先と表示名を確認してください。')
     this.display(
       'choose',
       destination.name +
+        (destination.row.kind === 'hermes'
+          ? this.runs
+            ? '\n操作承認あり。上で通常に戻る。生成の上限は接続先で設定します。'
+            : '\n通常送信。上で操作承認に切替。'
+          : '') +
         '\n指示を送ると操作が実行され、料金がかかる場合があります。受信を止めても操作は続く場合があります。',
     )
   }
@@ -151,7 +181,7 @@ export class AskTile {
       this.question = ''
       this.display('error', '時間切れです。送信しませんでした。')
     }, 60000)
-    this.display('review', destination.name + '\n指示\n' + text)
+    this.display('review', destination.name + (this.runs ? ' 操作承認あり' : '') + '\n指示\n' + text)
   }
   private async dispatch() {
     this.clearReview()
@@ -195,6 +225,12 @@ export class AskTile {
       },
       fetch,
       d.now,
+      this.runs
+        ? {
+            safe: (s) => safeRingText(s, d.settings),
+            ask: (text, until, signal) => this.askOperation(target.name, text, until, signal),
+          }
+        : undefined,
     )
     if (this.lifetime.signal.aborted) return
     if (!d.valid()) return this.close()
@@ -211,6 +247,7 @@ export class AskTile {
     if (this.d.terminal) {
       this.editor?.dispose()
       this.editor = undefined
+      this.runs = false
       this.typing = false
       this.reviewingText = false
       return this.terminal()
@@ -247,42 +284,50 @@ export class AskTile {
     if (this.editing) return this.editor?.draw()
     this.readyAt = performance.now() + 700
     const next = (this.phase === 'review' || this.phase === 'confirm') && this.index + 1 < this.pages.length
-    const title = this.d.terminal
-      ? '指示'
-      : this.phase === 'confirm' || this.phase === 'saved'
-        ? '記憶'
-        : this.phase === 'answer'
-          ? '回答'
-          : '質問'
+    const title = this.approving
+      ? '操作承認'
+      : this.d.terminal
+        ? '指示'
+        : this.phase === 'confirm' || this.phase === 'saved'
+          ? '記憶'
+          : this.phase === 'answer'
+            ? '回答'
+            : '質問'
     this.d.show({
       layout: hubTaskLayout(),
       positionRequired: true,
       images: {},
       text: {
         main: this.pages[this.index]!,
-        footer: title + '　' + pageMarker(this.index, this.pages.length) + '　2回タップ 閉じる',
+        footer:
+          title +
+          '　' +
+          pageMarker(this.index, this.pages.length) +
+          (this.approving ? '　2回タップ 拒否' : '　2回タップ 閉じる'),
         status:
-          this.phase === 'choose' && this.index + 1 < this.pages.length
-            ? 'タップ 次へ'
-            : this.d.terminal && this.phase === 'review'
-              ? next
-                ? 'タップ 次へ　上 再入力'
-                : 'タップ 送信　上 再入力'
-              : this.d.terminal && this.phase === 'answer'
-                ? '上下 読む　タップ 次の指示'
-                : this.d.terminal && this.phase === 'error'
-                  ? 'タップ 戻る'
-                  : this.d.terminal && this.phase === 'sending'
-                    ? '受信中　閉じても実行継続'
-                    : this.phase === 'confirm' && next
-                      ? 'タップ 次へ　上 取消'
-                      : this.phase === 'review' && !next && manualQuestion(this.question) !== null
-                        ? 'タップ 使い方　上 再入力'
-                        : this.phase === 'review' && !next && !this.d.settings.privateMode
-                          ? 'タップ 送信　上 再入力　下 記憶'
-                          : next
-                            ? 'タップ 次へ　上 再入力'
-                            : hints[this.phase],
+          this.approving && this.index + 1 < this.pages.length
+            ? 'タップ 次へ　上下 拒否'
+            : this.phase === 'choose' && this.index + 1 < this.pages.length
+              ? 'タップ 次へ'
+              : this.d.terminal && this.phase === 'review'
+                ? next
+                  ? 'タップ 次へ　上 再入力'
+                  : 'タップ 送信　上 再入力'
+                : this.d.terminal && this.phase === 'answer'
+                  ? '上下 読む　タップ 次の指示'
+                  : this.d.terminal && this.phase === 'error'
+                    ? 'タップ 戻る'
+                    : this.d.terminal && this.phase === 'sending'
+                      ? '受信中　閉じても実行継続'
+                      : this.phase === 'confirm' && next
+                        ? 'タップ 次へ　上 取消'
+                        : this.phase === 'review' && !next && manualQuestion(this.question) !== null
+                          ? 'タップ 使い方　上 再入力'
+                          : this.phase === 'review' && !next && !this.d.settings.privateMode
+                            ? 'タップ 送信　上 再入力　下 記憶'
+                            : next
+                              ? 'タップ 次へ　上 再入力'
+                              : hints[this.phase],
       },
     })
   }
@@ -295,6 +340,21 @@ export class AskTile {
       }
       return this.editor?.input(g)
     }
+    if (this.approving) {
+      if (g.kind === 'scrollUp' || g.kind === 'scrollDown' || g.kind === 'doubleClick') return this.decide?.('deny')
+      if (g.kind !== 'click' || performance.now() < this.readyAt || !this.d.ready(700)) return
+      if (this.index + 1 < this.pages.length) {
+        this.index++
+        return this.draw()
+      }
+      // A double tap may be preceded by a click. Keep refusal live during that interval.
+      if (this.reviewTimer !== undefined) return this.decide?.('deny')
+      this.reviewTimer = setTimeout(
+        () => this.decide?.(this.d.ready(700) && performance.now() >= this.readyAt ? 'once' : 'deny'),
+        500,
+      )
+      return
+    }
     if (g.kind === 'doubleClick') return this.close()
     if (this.lifetime.signal.aborted || performance.now() < this.readyAt) return
     if (this.phase === 'choose') {
@@ -304,6 +364,10 @@ export class AskTile {
           this.draw()
         }
         return
+      }
+      if (g.kind === 'scrollUp' && this.destination()?.row.kind === 'hermes') {
+        this.runs = !this.runs
+        return this.terminal()
       }
       if (g.kind === 'click') void this.listen()
       if (g.kind === 'scrollDown') this.type()

@@ -3174,7 +3174,10 @@ export class LifecycleController implements AppController {
     if (this.askTile) {
       if (
         !list &&
-        (this.askTile.editing || input.gesture.kind === 'doubleClick' || this.renderer.promptReady('start', 700))
+        (this.askTile.editing ||
+          this.askTile.approving ||
+          input.gesture.kind === 'doubleClick' ||
+          this.renderer.promptReady('start', 700))
       )
         this.askTile.input(input.gesture)
       else if (this.renderer.hasFailedWrites) this.askTile.draw()

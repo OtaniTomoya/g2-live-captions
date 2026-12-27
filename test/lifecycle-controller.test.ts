@@ -1,3 +1,4 @@
+import { AGENT_ORIGINS } from '../src/providers'
 import 'fake-indexeddb/auto'
 import { evenHubEventFromJson, OsEventTypeList } from '@evenrealities/even_hub_sdk'
 import Dexie from 'dexie'
@@ -5952,6 +5953,119 @@ describe('idle tools', () => {
       }
     })
     describe('§122 Terminal', () => {
+      it.each(['allow', 'up', 'down', 'double', 'firstTap', 'close', 'timeout', 'change'])(
+        '§123 gates individual operations on the glasses %s',
+        async (action) => {
+          const site = 'https://hermes.example.invalid'
+          const saved = AGENT_ORIGINS.hermes
+          const run_id = 'run_' + 'b'.repeat(32)
+          const control = {
+            kind: 'approval',
+            prompt_id: 'confirm',
+            execution_generation: 1,
+            description: '件数の取得',
+            command: '資料の件数を確認',
+            choices: ['once', 'deny'],
+            created_at: 1800000000,
+            deadline_at: 1800000060,
+            remaining_s: 50,
+          }
+          const status = {
+            run_id,
+            status: 'waiting_for_approval',
+            session_id: 'session',
+            admission_id: 'admission',
+            execution_generation: 1,
+            pending_controls: [control],
+          }
+          const events = [
+            { ...control, event: 'approval.request', run_id },
+            {
+              event: 'run.completed',
+              run_id,
+              output: '完了しました',
+              completed: true,
+              interrupted: false,
+              partial: false,
+            },
+          ]
+          const send = vi
+            .spyOn(globalThis, 'fetch')
+            .mockResolvedValueOnce(Response.json({ run_id, status: 'started', replayed: false }, { status: 202 }))
+            .mockResolvedValueOnce(new Response(events.map((e) => 'data: ' + JSON.stringify(e) + '\n\n').join('')))
+            .mockResolvedValueOnce(Response.json(status))
+            .mockResolvedValueOnce(Response.json(status))
+            .mockResolvedValueOnce(Response.json({ run_id, prompt_id: 'confirm', status: 'resolved' }))
+            .mockRejectedValue(new Error())
+          try {
+            vi.stubGlobal('origin', 'https://app.invalid')
+            AGENT_ORIGINS.hermes = new Set([site])
+            const id = crypto.randomUUID()
+            const row = {
+              id,
+              kind: 'hermes' as const,
+              label: '個人用',
+              model: '',
+              endpoint: { baseUrl: site + '/v1', keyOrigin: site, apiKey: 'synthetic-test-key' },
+            }
+            const a = setup({
+              settings: configured({
+                agents: [row],
+                defaultAgentId: id,
+                llmProviders: [],
+                lensHintSeen: true,
+                hub: { ...configured().hub, style: 'cards', tools: ['terminal'] },
+              }),
+            })
+            const key = async (g: OsEventTypeList) => {
+              a.fb.gesture(g)
+              await advance(1000)
+            }
+            await advance(1000)
+            await key(tap)
+            expect(main(a)).toContain('通常送信')
+            await key(prev)
+            expect(main(a)).toContain('操作承認あり')
+            await key(tap)
+            a.fb.audioFrame()
+            a.stt().final('資料を確認', 'self')
+            await key(tap)
+            expect(main(a)).toContain('資料を確認')
+            a.fb.gesture(tap)
+            await advance(200)
+            a.fb.gesture(tap)
+            await advance(1000)
+            expect(main(a)).toContain('資料の件数を確認')
+            expect(send).toHaveBeenCalledTimes(3)
+            if (action === 'firstTap') {
+              a.fb.gesture(tap)
+              await advance(220)
+              await key(back)
+            } else if (action === 'timeout') await advance(31000)
+            else if (action === 'close') a.c.closeAsk()
+            else if (action === 'change') a.setSettings({ ...a.settings(), defaultAgentId: null })
+            else await key(action === 'allow' ? tap : action === 'up' ? prev : action === 'down' ? next : back)
+            await advance(1000)
+            if (['close', 'change'].includes(action)) {
+              expect(send).toHaveBeenCalledTimes(3)
+              expect(main(a)).not.toContain('資料の件数を確認')
+            } else {
+              expect(send).toHaveBeenCalledTimes(5)
+              expect(send.mock.calls[4]![0]).toBe(site + '/v1/runs/' + run_id + '/approval')
+              expect(JSON.parse(String(send.mock.calls[4]![1]?.body))).toEqual({
+                choice: action === 'allow' ? 'once' : 'deny',
+                execution_generation: 1,
+                request_id: 'confirm',
+              })
+              expect(main(a)).toContain(action === 'allow' ? '完了しました' : '拒否')
+            }
+          } finally {
+            send.mockRestore()
+            AGENT_ORIGINS.hermes = saved
+            vi.unstubAllGlobals()
+          }
+        },
+      )
       const openTerminal = async (voice = true) => {
         const id = crypto.randomUUID()
         const base = configured()
