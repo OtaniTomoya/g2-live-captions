@@ -1,5 +1,7 @@
 import { useRef, useState } from 'preact/hooks'
-import { llmForUse, originOf, validateLlmRecord } from '../config'
+import { agentIssue } from '../agent'
+import { llmForUse, originOf, redact, validateLlmRecord } from '../config'
+import { grantRoute, routeAgent } from '../cues/agent-route'
 import { shortInstruction } from '../generate-mode'
 import {
   CUE_LABEL,
@@ -295,6 +297,10 @@ export function ModeEditorPage({ modeId, draft, generated }: { modeId?: string; 
       </Page>
     )
   const m = editedMode(base, edits)
+  const settings = env.store.get().settings
+  const surfaces = ['cueAgent', 'actionAgent'] as const
+  const names = { cueAgent: '会話中のヒント', actionAgent: 'クイック操作' }
+  const agents = settings.agents.filter((a) => !agentIssue(a, settings))
   const labelTaken = generated && !stored && modes.some((x) => sameModeLabel(x, m))
   const conflict = actionsChanged(base, edits)
   const ro = m.builtin
@@ -309,6 +315,39 @@ export function ModeEditorPage({ modeId, draft, generated }: { modeId?: string; 
   const save = (e: Event) => {
     const page = (e.currentTarget as HTMLElement).closest('.ion-page')
     void run('save', async () => {
+      const grants = surfaces.filter(
+        (surface) => edits[surface] && edits[surface]?.consent !== stored?.[surface]?.consent,
+      )
+      if (grants.length) {
+        const targets = grants.map((surface) => {
+          const row = routeAgent(settings, m, surface)
+          if (!row || env.controller.demo) throw new ExpiredScreen()
+          return (
+            names[surface] +
+            ' → 接続' +
+            (settings.agents.indexOf(row) + 1) +
+            ' ' +
+            row.label +
+            ' ' +
+            row.endpoint.baseUrl +
+            ' ' +
+            row.model
+          )
+        })
+        if (
+          !(await env.overlays.confirm({
+            header: '次の会話から発言を送りますか？',
+            message: redact(
+              targets.join('、') +
+                '。確定した発言とモードの指示を送ります。ヒントは数秒ごとに送る場合があります。接続先で記録、課金、操作が行われる可能性があります。失敗時や12秒で応答がない場合は通常のAIにも送ります。参加者全員の同意を得てください。',
+              settings,
+            ),
+            confirm: '許可して保存',
+          }))
+        )
+          return
+        if (settings !== env.store.get().settings || !page?.isConnected) throw new ExpiredScreen()
+      }
       await env.store.saveMode(ModeSchema.parse(m), stored ? edits : undefined, generated && !stored)
       setSavedId(m.id)
       setEdits({})
@@ -348,6 +387,8 @@ export function ModeEditorPage({ modeId, draft, generated }: { modeId?: string; 
           id: newId('mode'),
           name,
           builtin: false,
+          cueAgent: undefined,
+          actionAgent: undefined,
           namedLookup: false,
           useReferences: false,
           order,
@@ -474,6 +515,51 @@ export function ModeEditorPage({ modeId, draft, generated }: { modeId?: string; 
           />
         </ion-item>
       </ion-list>
+      {!env.controller.demo && (agents.length > 0 || m.cueAgent || m.actionAgent) && (
+        <>
+          <ion-list inset={true}>
+            <ion-list-header>
+              <ion-label>AIの送信先</ion-label>
+            </ion-list-header>
+            {surfaces.map((surface) => (
+              <ion-item key={surface}>
+                <ion-select
+                  label={names[surface]}
+                  data-field={surface}
+                  labelPlacement="stacked"
+                  cancelText="キャンセル"
+                  okText="決定"
+                  disabled={busy}
+                  value={routeAgent(settings, m, surface)?.id ?? (m[surface] ? 'inactive' : 'usual')}
+                  onionChange={(e: Event) => {
+                    const id = evValue(e)
+                    const agent = agents.find((a) => a.id === id)
+                    if (id === 'usual') set(surface, undefined)
+                    else if (agent && !settings.privateMode) set(surface, grantRoute(agent))
+                  }}
+                >
+                  <ion-select-option value="usual">通常のAI</ion-select-option>
+                  {m[surface] && !routeAgent(settings, m, surface) && (
+                    <ion-select-option value="inactive" disabled>
+                      無効（通常のAI）
+                    </ion-select-option>
+                  )}
+                  {!settings.privateMode &&
+                    agents.map((row) => (
+                      <ion-select-option key={row.id} value={row.id}>
+                        接続{settings.agents.indexOf(row) + 1}　{row.label}
+                        {row.id === settings.defaultAgentId ? '（既定）' : ''}
+                      </ion-select-option>
+                    ))}
+                </ion-select>
+              </ion-item>
+            ))}
+          </ion-list>
+          <Hint>
+            エージェントに発言を送る設定です。保存後、次の会話から使います。プライベート中は通常のAIを使います。接続を編集した場合は選び直してください。
+          </Hint>
+        </>
+      )}
       <ion-list inset={true}>
         <ion-list-header>
           <ion-label>出すヒント</ion-label>

@@ -1,7 +1,7 @@
 import type { Settings } from '../config'
 import type { MinuteKind } from '../db'
 import { isCaptionsOnly, type Mode, TRANSLATE_ID } from '../modes'
-import { type ApertureState, apertureBitmap, type Bitmap, emptyBitmap, iconBitmap } from './aperture'
+import { type ApertureState, agentBitmap, apertureBitmap, type Bitmap, emptyBitmap, iconBitmap } from './aperture'
 import { type CueViewState, renderCue } from './cue-view'
 import {
   APERTURE_SIZE,
@@ -79,6 +79,7 @@ export interface LensView {
   /** End warnings are independent of the status row (§18.2–3). */
   readonly endWarning?: EndWarning
   readonly searchEnabled?: boolean
+  readonly routeNotice?: ((id: string) => string) | undefined
   readonly memoryEnabled?: boolean
   readonly portraitEnabled?: boolean
   readonly display: Settings['display']
@@ -139,7 +140,8 @@ function modeLines(v: LensView, width: number): string {
     return `${fitLine(LENS_TEXT.translateTitle, width)}\n${fitLine(LENS_TEXT.translateDesc, width)}`
   const name = sanitizeGlyphs(m.name)
   const cat = sanitizeGlyphs(m.category).trim()
-  const title = cat === '' ? name : `${cat}${LENS_TEXT.categorySeparator}${name}`
+  const notice = v.routeNotice?.(m.id)
+  const title = notice ? notice + '　' + name : cat === '' ? name : `${cat}${LENS_TEXT.categorySeparator}${name}`
   const detail = isCaptionsOnly(m)
     ? LENS_TEXT.captionsOnlyDetail
     : v.searchEnabled && m.namedLookup && v.display.showSupport
@@ -201,7 +203,8 @@ export function composeFrame(v: LensView): Frame {
         text,
         images: {
           ...(v.portrait ? { portrait: v.portrait } : {}),
-          icon: r.icon === null ? emptyBitmap(ICON_SIZE, ICON_SIZE) : iconBitmap(r.icon),
+          icon:
+            r.icon === null ? emptyBitmap(ICON_SIZE, ICON_SIZE) : r.icon === 'agent' ? agentBitmap : iconBitmap(r.icon),
           aperture:
             r.icon === null ? apertureBitmap(v.aperture, v.apertureFrame) : emptyBitmap(APERTURE_SIZE, APERTURE_SIZE),
         },

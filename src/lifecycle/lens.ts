@@ -85,6 +85,7 @@ export interface LensDriverDeps {
   readonly translation?: () => import('../translate/live').LiveTranslation | undefined
   readonly show: (frame: Frame) => void
   readonly searchEnabled?: () => boolean
+  readonly routeNotice?: ((id: string) => string) | undefined
   readonly memoryEnabled?: () => boolean
   readonly portraitEnabled?: () => boolean
   readonly display: () => Settings['display']
@@ -532,6 +533,7 @@ export class LensDriver {
       lens: this.lens,
       modes: this.modes,
       searchEnabled: !!this.d.searchEnabled?.(),
+      routeNotice: this.d.routeNotice,
       memoryEnabled: !!this.d.memoryEnabled?.(),
       portraitEnabled: !!this.d.portraitEnabled?.(),
       activeModeName: this.session?.modeName ?? '',

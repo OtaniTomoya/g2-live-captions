@@ -31,6 +31,7 @@ import {
 export const QUEUE_MAX = 3
 
 export interface LensCue {
+  readonly agent?: boolean
   readonly portrait?: import('../cues/portrait').PortraitRequest
   readonly id: string
   /** `action` = quick-action result (label shown as `［ラベル］`), `cue` = automatic cue. */
@@ -71,7 +72,10 @@ export function initialCueView(selected: Width): CueViewState {
 /** Lens body text of a cue (quick actions carry their label first). */
 export function cueBodyText(cue: LensCue): string {
   const text = prepareCueText(cue.text)
-  return cue.kind === 'action' || cue.type === 'named' || (cue.type === 'answer' && cue.label.includes('ウェブ未確認'))
+  return cue.agent ||
+    cue.kind === 'action' ||
+    cue.type === 'named' ||
+    (cue.type === 'answer' && cue.label.includes('ウェブ未確認'))
     ? bracketLabel(captionText(cue.label).trim() || '操作') + text
     : text
 }
@@ -181,7 +185,7 @@ export interface CueRender {
   readonly body: string
   readonly trigger: string
   /** Icon to draw in front of the cue, null = no cue (aperture visible instead). */
-  readonly icon: CueType | 'action' | null
+  readonly icon: CueType | 'action' | 'agent' | null
   readonly width: Width
   readonly bodyLines: number
   readonly lastPage: boolean
@@ -224,7 +228,7 @@ export function renderCue(s: CueViewState, showTrigger = true): CueRender {
       showTrigger ? c.cue.trigger : '',
       cueInnerWidth(c.width, !!c.cue.portrait),
     ),
-    icon: c.cue.kind === 'action' ? 'action' : (c.cue.type ?? 'answer'),
+    icon: c.cue.agent ? 'agent' : c.cue.kind === 'action' ? 'action' : (c.cue.type ?? 'answer'),
     width: c.width,
     bodyLines: s.geometry.bodyLines,
     lastPage: onLastPage(c),

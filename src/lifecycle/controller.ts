@@ -32,6 +32,7 @@ import {
   validateLlmRecord,
   validateSettings,
 } from '../config'
+import { routeAgent } from '../cues/agent-route'
 import { FOLD_AT, type Speech, speechTail } from '../cues/context'
 import { CueEngine, type CueEvent, DailyUsageError, type LensCue, type MinuteItem } from '../cues/engine'
 import { clockContext, cueSystemPrompt, cueUserPrompt, cueWireSchema, enabledTypes, parseCue } from '../cues/prompts'
@@ -273,6 +274,7 @@ function startUse(mode: Mode, ai: ConversationAI) {
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
 interface Run {
+  routeAllowed?: (surface: 'cueAgent' | 'actionAgent') => boolean
   memoryConsent?: string | undefined
   pendingNote?: string | undefined
   ringNotes: readonly string[]
@@ -548,6 +550,14 @@ export class LifecycleController implements AppController {
       translation: () => (this.run?.lensOff ? undefined : this.run?.translation),
       display: () => this.d.getSettings().display,
       searchEnabled: () => this.d.getSettings().search.enabled,
+      routeNotice: (id) => {
+        const mode = this.d.getModes().find((m) => m.id === id)
+        const settings = this.d.getSettings()
+        if (!mode || !settings.display.showSupport) return ''
+        const cues = routeAgent(settings, mode, 'cueAgent')
+        const actions = routeAgent(settings, mode, 'actionAgent')
+        return cues && actions ? 'ヒントと操作を外部送信' : cues ? 'ヒントを外部送信' : actions ? '操作を外部送信' : ''
+      },
       memoryEnabled: () => !!this.d.postprocess?.memoryDestination?.(),
       portraitEnabled: () => this.d.getSettings().search.portraits,
       onEffect: (e) => void this.onEffect(e),
@@ -1010,6 +1020,7 @@ export class LifecycleController implements AppController {
   private startEngine(run: Run, recording: boolean, segs: readonly Speech[] = run.transcript.all()): void {
     const context = speechTail(FOLD_AT, segs).lines
     this.engine.start({
+      ...(run.routeAllowed && { routeAllowed: run.routeAllowed }),
       sessionId: run.persisted ? run.id : null,
       mode: run.mode,
       sessionContext: run.meeting?.text ?? '',
@@ -1395,6 +1406,7 @@ export class LifecycleController implements AppController {
   private memoryLaunch = crypto.randomUUID()
   private sharingLifetime = new AbortController()
   interruptMemory() {
+    this.engine.interruptAgents()
     this.sharingLifetime.abort()
     this.sharingLifetime = new AbortController()
     this.memoryLaunch = crypto.randomUUID()
@@ -1652,6 +1664,8 @@ export class LifecycleController implements AppController {
     valid = () => true,
   ) {
     const signal = this.startSignal
+    const selectedAtStart = this.d.getModes().find((m) => m.id === opts.modeId)
+    const routesAtStart = this.d.getSettings()
     const consentAtStart = this.d.postprocess?.memoryDestination?.()
     if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)
     const page = this.renderer.whenCreated(this.d.pageWaitMs ?? PAGE_WAIT_MS)
@@ -1697,6 +1711,20 @@ export class LifecycleController implements AppController {
     this.hub.leave()
     this.leaveVoice()
     this.run = run
+    if (!presentation && run.ai.showSupport && !routesAtStart.privateMode && !settings.privateMode && selectedAtStart) {
+      const initial = { cueAgent: selectedAtStart.cueAgent?.consent, actionAgent: selectedAtStart.actionAgent?.consent }
+      run.routeAllowed = (surface) => {
+        const grant = initial[surface]
+        return (
+          !!grant &&
+          this.run === run &&
+          !this.hubBackground &&
+          !globalThis.document?.hidden &&
+          run.mode[surface]?.consent === grant &&
+          this.d.getModes().some((m) => m.id === run.mode.id && m[surface]?.consent === grant)
+        )
+      }
+    }
     if (run.persisted && !presentation && run.ai.showMinutes && !isCaptionsOnly(mode))
       run.memoryConsent = consentAtStart
     if (presentation) run.presentation = presentation
@@ -2813,6 +2841,9 @@ export class LifecycleController implements AppController {
     const run = this.run
     if (!run) return
     switch (e.type) {
+      case 'agentFallback':
+        this.showBriefStatus('settings', '通常のAIに切り替え')
+        break
       case 'cue':
         run.cues = [...run.cues, this.liveCue(run, e.cue, 'cue', e.quiet, e.at)]
         if (!e.quiet) this.lens.pushCue(e.cue, run.cueState)
@@ -3071,6 +3102,7 @@ export class LifecycleController implements AppController {
     if (this.chat && this.chat.settings !== s) this.chat.job.abort()
     this.hub.weather.configure(s.privateMode ? null : s.weather)
     const modes = this.d.getModes()
+    if (modes !== this.lastModes || s !== this.lastSettings) this.engine.interruptAgents()
     if (modes !== this.lastModes || s.activeModeId !== this.lastActiveModeId) {
       this.closeSessionRing()
       const followActive = s.activeModeId !== this.lastActiveModeId

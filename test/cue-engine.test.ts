@@ -2268,3 +2268,119 @@ it.each(['action', 'summary', 'next', 'expired'])(
       expect(JSON.stringify(await table.toArray())).not.toMatch(/合成予定専用|合成返答本文|合成応答契機/)
   },
 )
+
+import { agentEdit } from '../src/agent'
+import { grantRoute } from '../src/cues/agent-route'
+
+describe('§136 mode agent budget and fallback', () => {
+  describe.each(['cue', 'action'] as const)('%s', (surface) => {
+    it.each(['success', 'unsafe', 'interrupt', 'secret', 'unreachable', 'timeout', 'cap', 'stale'] as const)(
+      '%s',
+      async (scenario) => {
+        const row = {
+          id: crypto.randomUUID(),
+          kind: 'model' as const,
+          model: 'example',
+          label: '試験',
+          endpoint: agentEdit(undefined, 'model', 'https://api.openai.com', 'synthetic-agent-test'),
+        }
+        const settings = { ...parseSettings(''), agents: [row] }
+        engine = new CueEngine({
+          db,
+          getSettings: () => settings,
+          transport: t,
+          caps: () => caps,
+          emit: (e) => events.push(e),
+        })
+        const m = mode('conversation', {
+          ...(scenario === 'secret' ? { purpose: row.endpoint.apiKey } : {}),
+          cueAgent: grantRoute(row),
+          actionAgent: grantRoute(row),
+        })
+        await db.modes.put(m)
+        let current = true
+        if (scenario === 'cap') caps = { ...caps, sessionCalls: 1 }
+        startEngine({ mode: m, routeAllowed: () => current, sessionContext: '秘密の予定' })
+        t.fallback = surface === 'cue' ? cueJson('answer', '代替回答', '何時ですか？') : '代替回答'
+        const content =
+          scenario === 'unsafe'
+            ? surface === 'cue'
+              ? cueJson('answer', 'synthetic-agent-test').replace('synthetic', '\\u0073ynthetic')
+              : 'synthetic-agent-test'
+            : surface === 'cue'
+              ? cueJson('answer', '12時です', '何時ですか？')
+              : '12時です'
+        const send = vi
+          .spyOn(globalThis, 'fetch')
+          .mockImplementation(
+            async () =>
+              new Response(
+                'data: ' +
+                  JSON.stringify({ choices: [{ index: 0, delta: { content }, finish_reason: 'stop' }] }) +
+                  '\n\ndata: [DONE]\n\n',
+                { headers: { 'Content-Type': 'text/event-stream' } },
+              ),
+          )
+        try {
+          const hanging = scenario === 'timeout' || scenario === 'stale'
+          if (hanging) send.mockImplementationOnce(async () => new Promise<Response>(() => {}))
+          else if (scenario !== 'success' && scenario !== 'unsafe') send.mockRejectedValueOnce(new TypeError())
+          const pending = deferred()
+          if (scenario === 'interrupt') t.replies.push(pending.promise)
+          let action: Promise<void> | undefined
+          if (surface === 'cue') await utter('何時ですか？')
+          else {
+            final('何時ですか？')
+            action = engine.runAction({ label: '試す', prompt: '今の時刻' })
+          }
+          await settle()
+          if (scenario === 'secret') {
+            await action
+            expect(send).not.toHaveBeenCalled()
+            expect(t.calls).toHaveLength(0)
+            return
+          }
+          if (scenario === 'interrupt') {
+            const signal = t.calls[0]!.signal
+            expect(signal.aborted).toBe(false)
+            engine.interruptAgents()
+            expect(signal.aborted).toBe(true)
+            pending.resolve(t.fallback as string)
+            await action
+            await settle()
+            expect(of(surface).filter((e) => !e.cue.streaming)).toHaveLength(0)
+            return
+          }
+          expect(send).toHaveBeenCalledOnce()
+          const body = String(send.mock.calls[0]![1]!.body)
+          expect(body).toContain('何時ですか？')
+          expect(body).not.toContain('秘密の予定')
+          if (hanging) {
+            if (scenario === 'stale') current = false
+            await advance(11999)
+            expect(t.calls).toHaveLength(0)
+            await advance(1)
+          }
+          await action
+          await settle()
+          const fallback = scenario === 'unreachable' || scenario === 'timeout' || scenario === 'unsafe'
+          expect(of('agentFallback')).toHaveLength(fallback ? 1 : 0)
+          expect(JSON.stringify(events)).not.toContain('synthetic-agent-test')
+          expect(t.calls).toHaveLength(fallback ? 1 : 0)
+          if (scenario === 'success') {
+            expect(of(surface).at(-1)?.cue.label).toContain('[試験]')
+            expect(of(surface).at(-1)?.cue.text).toBe('12時です')
+          } else if (fallback) {
+            expect(of(surface).at(-1)?.cue.text).toBe('代替回答')
+            expect(of(surface).at(-1)?.cue.label).not.toContain('[試験]')
+          }
+          expect((await usageOn(db, Date.now())).llmCalls).toBe(fallback ? 2 : 1)
+          expect(of('usage').at(-1)?.sessionCalls).toBe(fallback ? 2 : 1)
+          expect(send).toHaveBeenCalledOnce()
+        } finally {
+          send.mockRestore()
+        }
+      },
+    )
+  })
+})

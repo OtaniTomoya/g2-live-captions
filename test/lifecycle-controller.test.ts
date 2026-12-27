@@ -13893,3 +13893,64 @@ it.each([
     AGENT_ORIGINS.hermes = before
   }
 })
+
+import { agentEdit } from '../src/agent'
+import { grantRoute } from '../src/cues/agent-route'
+
+it.each(['allow', 'starting', 'during', 'revoke', 'private', 'pause', 'exit', 'edit', 'disable'] as const)(
+  '§136 live route %s',
+  async (scenario) => {
+    const row = {
+      id: crypto.randomUUID(),
+      kind: 'model' as const,
+      model: 'example',
+      label: '試験',
+      endpoint: agentEdit(undefined, 'model', 'https://api.openai.com', 'synthetic-agent-test'),
+    }
+    const settings = configured({
+      mic: 'phone',
+      lensHintSeen: true,
+      agents: [row],
+      privateMode: scenario === 'private',
+    })
+    const base = BUILTIN_MODES.find((m) => m.id === 'conversation')!
+    const enabled = { ...base, cueAgent: grantRoute(row) }
+    let modes: Mode[] = [scenario === 'starting' || scenario === 'during' ? base : enabled]
+    const env = setup({ settings, deps: { getModes: () => modes } })
+    const update = async (mode: Mode) => {
+      await env.db.modes.put(mode)
+      modes = [mode]
+      env.setSettings(settings)
+    }
+    await update(modes[0]!)
+    const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Promise<Response>(() => {}))
+    try {
+      await advance(150)
+      const latest = env.fb.texts.filter((t) => t.id === CONTAINER_ID.main).at(-1)?.content ?? ''
+      expect(latest.includes('ヒントを外部送信')).toBe(!['starting', 'during', 'private'].includes(scenario))
+      if (scenario === 'starting')
+        await done(
+          env.c.startSession({ modeId: 'conversation', mic: 'phone', saveSelection: async () => update(enabled) }),
+        )
+      else await startPhone(env)
+      if (scenario === 'during') await update(enabled)
+      if (scenario === 'revoke') await update(base)
+      await say(env, '何時ですか？')
+      await settle(150)
+      const expected = !['starting', 'during', 'private', 'revoke'].includes(scenario)
+      expect(send).toHaveBeenCalledTimes(expected ? 1 : 0)
+      if (!expected || scenario === 'allow') return
+      const signal = send.mock.calls[0]![1]!.signal!
+      expect(signal.aborted).toBe(false)
+      if (scenario === 'exit') env.fb.sys(OsEventTypeList.FOREGROUND_EXIT_EVENT)
+      if (scenario === 'pause') await done(env.c.pause())
+      if (scenario === 'edit') env.setSettings({ ...settings, agents: [{ ...row, revision: crypto.randomUUID() }] })
+      if (scenario === 'disable') await update(base)
+      await settle(150)
+      expect(signal.aborted).toBe(true)
+      expect(env.transport.calls.filter((c) => c.kind === 'cue')).toHaveLength(0)
+    } finally {
+      send.mockRestore()
+    }
+  },
+)

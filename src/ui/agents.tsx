@@ -64,6 +64,7 @@ export function AgentsPage() {
       }
       const row = {
         id: original?.id ?? crypto.randomUUID(),
+        revision: crypto.randomUUID(),
         kind,
         label: label.trim(),
         model: model.trim(),

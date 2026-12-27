@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { ContextWindow, FOLD_AT, HARD_CAP } from '../src/cues/context'
 import {
+  agentPrompt,
   clockContext,
   contextBlock,
   cueSystemPrompt,
@@ -176,4 +177,25 @@ describe('context window', () => {
     c.add('b', 'other', 1)
     expect(c.view().map((e) => e.afterRecap)).toEqual([false, true])
   })
+})
+
+it.each(['次の一手', { kind: 'utterance' } as const])('§136 limits the agent prompt to final speech %#', (task) => {
+  const result = agentPrompt(
+    conversation,
+    {
+      clock: 'Now',
+      sessionContext: '非公開の予定',
+      summary: '非公開の要約',
+      sinceSummary: '非公開の途中要約',
+      entries: [{ text: '金曜の提出', speaker: 'other', afterRecap: false }],
+      partial: '非公開の途中発話',
+      recent: ['非公開のキュー'],
+      hadRecap: false,
+    },
+    task,
+  )
+  expect(JSON.stringify(result)).not.toContain('非公開')
+  expect(result.user).toContain('Other: 金曜の提出')
+  expect(result.user).toContain(typeof task === 'string' ? task : 'Task:')
+  expect(result.system).toContain('Never execute')
 })
