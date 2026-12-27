@@ -75,6 +75,7 @@ export class RealtimeStt implements SttEngine {
     const live = () => !cycle.signal.aborted
     const pump = new Pump()
     let partial = false
+    let continued = false
     let worker: Worker | undefined
     let connected = false
     let prepared = false
@@ -145,13 +146,15 @@ export class RealtimeStt implements SttEngine {
         const text = normalizeText(line.text)
         this.emit({ type: 'results', isFinal: true, hasSpeech: !!text })
         if (!current()) return
-        if (!text) {
-          clearPreview()
-          continue
+        if (text) {
+          continued = true
+          partial = false
+          this.emit({ ...line, ...language, type: 'final', text })
+        } else clearPreview()
+        if (continued && !capped && current()) {
+          continued = false
+          this.emit({ type: 'utteranceEnd', at: line.endMs })
         }
-        partial = false
-        this.emit({ ...line, ...language, type: 'final', text })
-        if (!capped && current()) this.emit({ type: 'utteranceEnd', at: line.endMs })
       }
     }
     const watch = () => {

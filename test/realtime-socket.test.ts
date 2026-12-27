@@ -292,6 +292,11 @@ it.each([
       if (scenario === 'cap') {
         complete('a', '午前')
         expect(events.at(-1)).toMatchObject({ type: 'final' })
+        e.push(frame)
+        w.data({ packets: [{ meta, audio: new Int16Array(4800), commit: true, through: 6400 }], retained: 0 })
+        s.message({ type: 'input_audio_buffer.committed', item_id: 'tail' })
+        complete('tail', '')
+        expect(events.filter((e) => e.type === 'utteranceEnd')).toHaveLength(1)
         return
       }
       for (let i = 1; i <= 7; i++) {
