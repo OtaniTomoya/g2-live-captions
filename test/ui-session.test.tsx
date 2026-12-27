@@ -133,6 +133,33 @@ describe('format', () => {
 })
 
 describe('ホーム and Start sheet', () => {
+  it('§134 shows automatic sharing before recording only saved sessions', async () => {
+    const h = await harness(configured({ activeModeId: 'conversation' }))
+    const site = 'https://assistant.invalid'
+    const before = AGENT_ORIGINS.hermes
+    vi.stubGlobal('origin', 'https://app.invalid')
+    AGENT_ORIGINS.hermes = new Set([site])
+    try {
+      const row = {
+        id: crypto.randomUUID(),
+        kind: 'hermes' as const,
+        label: '接続先',
+        model: '',
+        endpoint: { baseUrl: site + '/v1', keyOrigin: site, apiKey: 'test-memory-key' },
+      }
+      await h.store.update((s) => ({ ...s, agents: [row], defaultAgentId: row.id }))
+      await h.store.grantMemory(h.store.get().settings)
+      await settle()
+      expect(top().textContent).toContain('要約を接続1に自動送信')
+      await click($('[data-testid="home-start"]'))
+      expect(top().textContent).toContain('要約を接続1に自動送信')
+      await ion($('[data-testid="start-modes"]'), 'ionChange', { value: 'captions-only' })
+      expect(top().textContent).not.toContain('要約を接続1に自動送信')
+    } finally {
+      AGENT_ORIGINS.hermes = before
+      vi.unstubAllGlobals()
+    }
+  })
   it('limits the search notice to modes offering the default answer action', async () => {
     const settings = configured({ activeModeId: 'conversation' })
     const { applyEndpointEdit } = await import('../src/config')

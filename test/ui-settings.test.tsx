@@ -2260,6 +2260,45 @@ describe('§120 agent settings', () => {
     expect(top().querySelector('ion-input')).toBeNull()
     expect(top().textContent).not.toContain('接続を確認')
   })
+  it.each(['cancel', 'accept', 'disable', 'leave'] as const)('§134 explicit agent memory consent %s', async (mode) => {
+    const h = await open()
+    const site = 'https://private.invalid'
+    const before = AGENT_ORIGINS.hermes
+    vi.stubGlobal('origin', 'https://app.invalid')
+    try {
+      AGENT_ORIGINS.hermes = new Set([site])
+      const row = {
+        id: crypto.randomUUID(),
+        kind: 'hermes' as const,
+        label: '確認用',
+        model: '',
+        endpoint: { baseUrl: site + '/v1', keyOrigin: site, apiKey: 'synthetic-first' },
+      }
+      await h.store.update((s) => ({ ...s, agents: [row], defaultAgentId: row.id }))
+      await settle()
+      expect(h.store.memoryDestination()).toBeUndefined()
+      const confirm = vi.spyOn(h.overlays, 'confirm').mockImplementationOnce(async () => {
+        if (mode === 'leave') h.env.nav.selectTab('home')
+        return mode !== 'cancel'
+      })
+      await click($('[data-testid=memory-consent]'))
+      expect(confirm.mock.calls[0]?.[0].message).toContain(site)
+      expect(confirm.mock.calls[0]?.[0].message).not.toContain('synthetic-first')
+      if (mode === 'cancel' || mode === 'leave') {
+        expect(h.store.memoryDestination()).toBeUndefined()
+        return
+      }
+      await vi.waitFor(() => expect(h.store.memoryDestination()).toBeTruthy())
+      if (mode === 'disable') {
+        await click($('[data-testid=memory-consent]'))
+        await vi.waitFor(() => expect(h.store.memoryDestination()).toBeUndefined())
+        expect(await h.db.memoryGrants.count()).toBe(0)
+      }
+    } finally {
+      AGENT_ORIGINS.hermes = before
+      vi.unstubAllGlobals()
+    }
+  })
   it('§124 separates local device creation from pairing and removes the secret on editing', async () => {
     const h = await open()
     const site = 'https://private.invalid'

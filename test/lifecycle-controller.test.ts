@@ -13747,3 +13747,126 @@ it.each([
     vi.unstubAllGlobals()
   }
 })
+
+it.each(['modes', 'cards', 'text', 'plain'] as const)('§134 shows both notices in %s', async (style) => {
+  const settings = configured({ lensHintSeen: true, hub: { ...configured().hub, style, tools: ['record'] } })
+  settings.search.enabled = true
+  const env = setup({
+    settings,
+    deps: {
+      postprocess: {
+        summaryDestination: () => undefined,
+        verifyDestination: async () => false,
+        memoryDestination: () => 'consent',
+      },
+    },
+    modes: [{ ...BUILTIN_MODES[0]!, name: '会話練習モード', namedLookup: true }],
+  })
+  await advance(150)
+  const latest = () => env.fb.texts.filter((t) => t.id === CONTAINER_ID.main).at(-1)?.content
+  expect(latest()).toContain('名前を自動検索')
+  env.setSettings({ ...settings, search: { ...settings.search, portraits: true } })
+  await advance(150)
+  expect(latest()).toContain('Wikimedia写真')
+  expect(latest()).toContain('要約自動送信')
+  expect(latest()).toContain('会話練習モード')
+  env.setSettings({ ...settings, search: { ...settings.search, enabled: false } })
+  await advance(150)
+  expect(latest()).toContain('会話')
+  expect(latest()).not.toContain('名前を自動検索')
+  expect(latest()).toContain('要約自動送信')
+})
+
+it.each([
+  'allowed',
+  'enableStarting',
+  'enableDuring',
+  'disableDuring',
+  'change',
+  'hidden',
+  'noSave',
+  'private',
+  'off',
+] as const)('§134 automatic sharing from start to finish %s', async (mode) => {
+  const origin = 'https://assistant.invalid'
+  const before = AGENT_ORIGINS.hermes
+  const doc = Object.assign(new EventTarget(), { hidden: false })
+  vi.stubGlobal('document', doc)
+  vi.stubGlobal('origin', 'https://app.invalid')
+  AGENT_ORIGINS.hermes = new Set([origin])
+  const send = vi
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(
+      async () =>
+        new Response(
+          'data: {"choices":[{"index":0,"delta":{"content":"確認"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+          { headers: { 'Content-Type': 'text/event-stream' } },
+        ),
+    )
+  try {
+    const row = {
+      id: crypto.randomUUID(),
+      kind: 'hermes' as const,
+      label: '担当',
+      model: '',
+      endpoint: { baseUrl: origin + '/v1', keyOrigin: origin, apiKey: 'synthetic-memory-key' },
+    }
+    const settings = configured({
+      mic: 'phone',
+      lensHintSeen: true,
+      agents: [row],
+      defaultAgentId: row.id,
+      privateMode: mode === 'private',
+    })
+    let consent: string | undefined = mode === 'enableDuring' || mode === 'enableStarting' ? undefined : 'grant'
+    const env = setup({
+      settings: { ...settings, display: { ...settings.display, showMinutes: mode !== 'off' } },
+      deps: {
+        postprocess: {
+          summaryDestination: () => 'target',
+          verifyDestination: async () => true,
+          memoryDestination: () => consent,
+          verifyMemory: async (id) => id === consent,
+        },
+      },
+    })
+    if (mode === 'enableStarting')
+      await done(
+        env.c.startSession({
+          modeId: 'conversation',
+          mic: 'phone',
+          saveSelection: async () => {
+            consent = 'grant'
+          },
+        }),
+      )
+    else await startPhone(env, mode === 'noSave' ? 'nosave' : 'conversation')
+    const id = env.live()!.id
+    if (mode === 'enableDuring') consent = 'grant'
+    if (mode === 'disableDuring') consent = undefined
+    if (mode === 'change') consent = 'other'
+    if (consent) await env.db.memoryGrants.put({ id: 'agent', generation: consent })
+    await say(env, '提出は木曜です')
+    vi.spyOn(env.transport, 'complete').mockImplementation(async (call) => {
+      if (call.schema?.name === 'saved_recap')
+        return JSON.stringify({
+          points: [{ kind: 'decision', text: '提出は木曜', sources: [{ turn: 1, quote: '木曜' }] }],
+          edits: [],
+        })
+      if (call.schema?.name === 'verify_recap') return '{"verdicts":[{"point":1,"result":"supported"}]}'
+      return '{"minutes":[]}'
+    })
+    if (mode === 'hidden') doc.hidden = true
+    await done(env.c.end())
+    await settle(500)
+    const session = await env.db.sessions.get(id)
+    if (mode === 'private' || mode === 'noSave') expect(session).toBeUndefined()
+    else expect(session?.post?.phase).toBe(mode === 'off' ? 'local' : 'done')
+    expect(send).toHaveBeenCalledTimes(mode === 'allowed' ? 1 : 0)
+    if (mode === 'allowed') expect(session?.post?.memory?.state).toBe('acknowledged')
+  } finally {
+    send.mockRestore()
+    vi.unstubAllGlobals()
+    AGENT_ORIGINS.hermes = before
+  }
+})

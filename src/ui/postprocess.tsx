@@ -19,7 +19,14 @@ export function postStatus(s: SessionRow) {
       : p.phase === 'sending'
         ? 'AIで整理中'
         : p.phase === 'done'
-          ? '自動整理が完了しました'
+          ? '自動整理が完了しました' +
+            (!p.memory
+              ? ''
+              : p.memory.state === 'acknowledged'
+                ? '　要約の共有先から回答あり。記憶の有無は接続先で確認してください。'
+                : p.memory.state === 'uncertain'
+                  ? '　要約の共有結果は未確認です。接続先で確認してください。'
+                  : '　要約は自動共有されていません。')
           : p.message
   return (label ?? '自動整理を停止しました') + '　AI利用 ' + p.spent + (p.total ? ' / ' + p.total : '') + '回'
 }

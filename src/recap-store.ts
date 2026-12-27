@@ -88,6 +88,9 @@ export async function publishRecap(db: AppDB, snapshot: Snapshot, recap: Recap, 
       const title = chars.length > 60 ? chars.slice(0, 59).join('') + '…' : chars.join('')
       await db.sessions.update(snapshot.sessionId, {
         'post.phase': 'done',
+        ...((await db.sessions.get(snapshot.sessionId))?.post?.memory && {
+          'post.memory.generation': recap.generation,
+        }),
         ...(title && validSessionTitle(title) && { 'post.title': title }),
       })
     }

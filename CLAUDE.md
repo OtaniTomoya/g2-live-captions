@@ -47,6 +47,7 @@ agents.
 - When a chunk is done (a usable build), open `dev` → `main`, get it reviewed the same way, merge.
 
 ## Repo map
+- §134 src/ui/agents.tsx and store.ts bind automatic recap sharing to settings and a Dexie v22 grant. Lifecycle, postprocess.ts, recap-store.ts and terminal.ts check the destination and source before sharing. Tests in postprocess, recap-job, lifecycle-controller, ui-settings and ui-session.
 - §133 src/ui/recap.tsx and src/terminal.ts handle manual recap sharing. Tests in ui-session and threads.
 - §132 src/ui/live.tsx, src/ui/controller.ts and src/lifecycle/controller.ts use recentSpeech in src/followup.ts and agent-reader.ts for manual agent requests. Tests in ui-session and lifecycle-controller.
 - §131 src/dictation.ts and src/lifecycle/{controller,ask-tile}.ts handle extended voice commands. Tests in lifecycle-controller and ui-settings.

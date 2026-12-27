@@ -34,13 +34,19 @@ export interface Participant {
   readonly id: string
   readonly name: string
 }
+interface AutoMemory {
+  launch: string
+  consent: string
+}
 export interface PostRequest {
+  memory?: AutoMemory
   localReason?: string
   id: string
   destination?: string | undefined
   sessionCap: number
 }
 export interface PostJob {
+  memory?: AutoMemory & { generation?: string; state: 'skipped' | 'uncertain' | 'acknowledged' }
   id: string
   revision: number
   destination?: string | undefined
@@ -172,6 +178,7 @@ export class AppDB extends Dexie {
   cards!: EntityTable<import('./memory-store').MemoryCard, 'id'>
   notes!: EntityTable<import('./notes').Note, 'id'>
   places!: import('dexie').Table<import('./place').Place, string>
+  memoryGrants!: EntityTable<{ id: 'agent'; generation: string }, 'id'>
   placeConsent!: EntityTable<{ id: 'location'; generation: string }, 'id'>
   readonly retentionHolds = new Map<symbol, string>()
   readonly placeErrors = new EventTarget()
@@ -215,6 +222,7 @@ export class AppDB extends Dexie {
     this.version(14).stores({ fileFolders: 'id,&key', files: 'id,folderId' })
     this.version(15).stores({ cards: 'id' })
     this.version(19).stores({ reminders: 'id,at' })
+    this.version(22).stores({ memoryGrants: 'id' })
     this.version(21).stores({ speechModel: 'id', speechFiles: 'path' })
     this.version(20).stores({ script: 'id' })
     this.version(18).stores({ briefPreferences: 'id' })
@@ -386,6 +394,7 @@ export async function finalizeSession(
       processing && speech
         ? {
             id: processing.id,
+            ...(processing.memory && { memory: { ...processing.memory, state: 'skipped' as const } }),
             revision: s.transcriptRevision ?? 0,
             phase: 'queued',
             spent: 0,
@@ -640,7 +649,17 @@ export async function takeDailyCall(
   }
   const id = session?.id ?? null
   const tables = recapSources
-    ? [db.usage, db.sessions, db.deletion, db.recaps, db.recapSettings, db.modes, db.folders, db.overviews]
+    ? [
+        db.usage,
+        db.sessions,
+        db.deletion,
+        db.memoryGrants,
+        db.recaps,
+        db.recapSettings,
+        db.modes,
+        db.folders,
+        db.overviews,
+      ]
     : historySources
       ? [db.usage, db.sessions, db.deletion]
       : id === null && !endSessionId
@@ -778,6 +797,7 @@ export async function deleteAllData(db: AppDB, seed: readonly Mode[] = [], id?: 
       db.fileBodies.clear(),
       db.noteEpoch.put({ id: 'current', token: crypto.randomUUID() }),
       db.placeConsent.clear(),
+      db.memoryGrants.clear(),
       db.folders.clear(),
       db.overviews.clear(),
       db.segments.clear(),
