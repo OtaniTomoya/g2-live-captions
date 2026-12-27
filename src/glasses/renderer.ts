@@ -350,9 +350,13 @@ export class GlassesRenderer {
   private pushContents(frame: Frame): void {
     for (const b of frame.layout.boxes) {
       if (b.kind === 'text') {
-        this.lane(b.role).set(b.role, clampContent(frame.text[b.role] ?? '', LIMITS.upgradeChars, KEEP[b.role]))
+        this.lane(b.role).set(
+          b.role,
+          clampContent(frame.text[b.role] ?? '', LIMITS.upgradeChars, KEEP[b.role]),
+          frame.onPageFailure,
+        )
       } else if (b.kind === 'image') {
-        this.image.set(b.role, frame.images[b.role] ?? emptyBitmap(b.w, b.h))
+        this.image.set(b.role, frame.images[b.role] ?? emptyBitmap(b.w, b.h), frame.onPageFailure)
       }
     }
   }
@@ -493,6 +497,7 @@ export class GlassesRenderer {
         else this.pageDirty = true
       } else {
         this.pageFailures++
+        frame.onPageFailure?.()
         this.shownKey = null
         if (frame.images.portrait && failedPortrait === frame.images.portrait)
           this.o.onPortraitFailure?.(frame.images.portrait)

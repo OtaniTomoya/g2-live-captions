@@ -1,4 +1,4 @@
-import type { ConversationAI, LlmRecord, MicSource, SttRecord } from '../config'
+import type { ConversationAI, LlmRecord, MicSource, Settings, SttRecord } from '../config'
 import type { CueRow, CueState, MinuteKind, Speaker } from '../db'
 import type { Passage } from '../history'
 import type { HistoryAnswer, HistoryStage } from '../history-answer'
@@ -196,6 +196,8 @@ export interface AppController {
   readonly historySignal?: AbortSignal
   startPresentation?(revision: string, signal: AbortSignal, active?: () => boolean): Promise<void>
   presentationControl?(id: string, action: PresentationAction): void
+  canShowAgentAnswer?(settings: Settings): boolean
+  showAgentAnswer?(settings: Settings, id: string, answer: string): boolean
   openAudience?(initial: AudienceView, send: AudienceAction, detached: () => void): AudienceViewer | undefined
   openScript?(revision: string): boolean
   openReader?(id: string): boolean

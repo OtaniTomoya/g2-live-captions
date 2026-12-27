@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { type AgentKind, agentEdit, agentIssue, agentTypes, testAgent } from '../agent'
 import { type AgentRecord, containsStoredKey, MAX_RECORDS, redact, type Settings, unsafeModelLabel } from '../config'
 import { agentBases } from '../providers'
+import { agentModel, COMMAND_SUCCESS, sendCommand } from '../terminal'
 import { evValue, Hint, Page } from './common'
 import { useData } from './env'
 import { useOperation } from './recap'
@@ -79,9 +80,60 @@ export function AgentsPage() {
         active,
       )
     })
-  const action = (e: Event, row: AgentRecord, task: 'remove' | 'select' | 'test' | 'device') =>
+  const action = (e: Event, row: AgentRecord, task: 'remove' | 'select' | 'test' | 'device' | 'lens') =>
     run(e, async (signal, active) => {
       if (settings !== store.get().settings || !active()) return
+      if (task === 'lens') {
+        const issue = agentIssue(row, settings)
+        if (issue) return report(issue)
+        const current = () => active() && !controller.demo && settings === store.get().settings && !settings.privateMode
+        const ready = () => current() && controller.canShowAgentAnswer?.(settings) === true
+        const unavailable = 'グラスを待機画面に戻してからお試しください。'
+        if (!ready()) return report(unavailable)
+        const prompt = '「受信しました」とだけ返信してください。'
+        const deadline = AbortSignal.any([signal, AbortSignal.timeout(60000)])
+        testing.current = true
+        try {
+          const ok = await overlays.confirm({
+            signal: deadline,
+            header: 'グラスへの表示を試しますか？',
+            message: redact(
+              '接続' +
+                (rows.indexOf(row) + 1) +
+                ' ' +
+                row.label +
+                '（' +
+                agentModel(row) +
+                '） ' +
+                row.endpoint.baseUrl +
+                ' に次の指示を送ります。' +
+                prompt +
+                ' 接続先で記録、課金、操作の実行が行われる場合があります。受信を止めても操作は取り消せません。',
+              settings,
+            ),
+            confirm: 'テスト送信',
+          })
+          if (!current()) return
+          if (!ok || deadline.aborted) return report('送信しませんでした。')
+          if (!ready()) return report(unavailable)
+          report('グラスに表示する回答を待っています。')
+          let answer = ''
+          const result = await sendCommand(store.db, settings, row, prompt, signal, ready, (value) => {
+            answer = value
+          })
+          if (settings !== store.get().settings) return
+          if (!current()) return report('受信を停止しました。接続先の処理は続く場合があります。')
+          if (result !== COMMAND_SUCCESS) return report(result)
+          report(
+            controller.showAgentAnswer?.(settings, row.id, answer)
+              ? 'グラスに表示を依頼しました。回答が見えるか確認してください。'
+              : '回答を受信しましたが、グラスには表示できませんでした。',
+          )
+        } finally {
+          testing.current = false
+        }
+        return
+      }
       if (task === 'device') {
         if (
           controller.demo ||
@@ -320,6 +372,11 @@ export function AgentsPage() {
               <ion-item button disabled={busy || !!controller.demo} onClick={(e: Event) => action(e, row, 'test')}>
                 接続を確認
               </ion-item>
+              {!settings.privateMode && (
+                <ion-item button disabled={busy} onClick={(e: Event) => action(e, row, 'lens')}>
+                  グラスにテスト送信
+                </ion-item>
+              )}
               {row.kind === 'openclaw' && (
                 <>
                   <ion-item>

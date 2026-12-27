@@ -1,0 +1,68 @@
+import type { Settings } from '../config'
+import { agentBitmap } from '../glasses/aperture'
+import type { Frame } from '../glasses/frame'
+import type { Gesture } from '../glasses/input'
+import { agentLayout, roleInnerWidth } from '../glasses/layout'
+import { readerPages } from '../glasses/reader-text'
+import { bracketLabel } from '../glasses/strings'
+import { fitLine, fits, lineWidth, pageMarker, unsafeTranscript } from '../glasses/text'
+import { printableAnswer } from './ask-tile'
+
+const layout = agentLayout()
+const width = roleInnerWidth(layout, 'footer')
+export function agentPages(settings: Settings, id: string, answer: string) {
+  const index = settings.agents.findIndex((a) => a.id === id)
+  const agent = settings.agents[index]
+  if (!agent || settings.privateMode) return []
+  const visible = printableAnswer(answer, settings)
+  const label = printableAnswer(agent.label, settings).replace(/\s+/g, ' ')
+  if (!visible || !label) return []
+  const pages = readerPages(visible)
+  const frames = pages.map((main, i) => {
+    const prefix = pageMarker(i, pages.length) + ' '
+    const name = fitLine('接続' + (index + 1) + ' ' + label, width - lineWidth(prefix + bracketLabel('')))
+    return { main, footer: prefix + bracketLabel(name) }
+  })
+  if (
+    unsafeTranscript(pages.join('\n'), settings) ||
+    frames.some(({ main, footer }) => !fits(footer, width) || unsafeTranscript(main + '\n' + footer, settings))
+  )
+    return []
+  return frames
+}
+
+export class AgentReader {
+  readonly sessionId = undefined
+  private index = 0
+  private timer: ReturnType<typeof setTimeout>
+  constructor(
+    private pages: ReturnType<typeof agentPages>,
+    private show: (frame: Frame) => void,
+    private exit: () => void,
+  ) {
+    this.timer = setTimeout(exit, 60000)
+  }
+  settingsChanged() {
+    this.exit()
+  }
+  input(g: Gesture) {
+    if (!this.pages.length) return
+    if (g.kind === 'longPress' || g.kind === 'doubleClick') return this.exit()
+    if (g.kind !== 'scrollUp' && g.kind !== 'scrollDown') return
+    const next = this.index + (g.kind === 'scrollDown' ? 1 : -1)
+    if (!this.pages[next]) return
+    clearTimeout(this.timer)
+    this.timer = setTimeout(this.exit, 60000)
+    this.index = next
+    this.draw()
+  }
+  draw() {
+    const text = this.pages[this.index]
+    if (!text) return
+    this.show({ layout, text, images: { icon: agentBitmap } })
+  }
+  dispose() {
+    clearTimeout(this.timer)
+    this.pages = []
+  }
+}

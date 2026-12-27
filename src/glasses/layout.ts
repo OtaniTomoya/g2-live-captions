@@ -530,3 +530,20 @@ export function createPayload(layout: PageLayout, contents: TextContents): Creat
 export function rebuildPayload(layout: PageLayout, contents: TextContents): RebuildPageContainer {
   return new RebuildPageContainer(pagePayload(layout, contents))
 }
+
+export function agentLayout(): PageLayout {
+  const y = textHeight(PAGE_LINES)
+  return page('reader', [
+    text('main', 0, 0, SCREEN.width, PAGE_LINES, true),
+    text('footer', ICON_SLOT, y, SCREEN.width - ICON_SLOT, 1),
+    bottomStatus(),
+    {
+      kind: 'image',
+      role: 'icon',
+      x: 2,
+      y: y + TEXT_PAD + Math.floor((SCREEN.lineHeight - ICON_SIZE) / 2),
+      w: ICON_SIZE,
+      h: ICON_SIZE,
+    },
+  ])
+}
