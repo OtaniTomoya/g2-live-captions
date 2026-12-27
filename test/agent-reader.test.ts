@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS } from '../src/config'
 import type { Frame } from '../src/glasses/frame'
-import { ICON_SIZE, PAGE_LINES, roleInnerWidth, SCREEN } from '../src/glasses/layout'
+import { agentLayout, ICON_SIZE, PAGE_LINES, roleInnerWidth, SCREEN } from '../src/glasses/layout'
 import { fits } from '../src/glasses/text'
 import { AgentReader, agentPages } from '../src/lifecycle/agent-reader'
 
@@ -61,4 +61,32 @@ it('§126 fits every page and restarts inactivity only on a page change', () => 
     reader.dispose()
     vi.useRealTimers()
   }
+})
+
+it('§127 preserves the close hint, connection number and name on every lens page', () => {
+  const agents = Array.from({ length: 20 }, (_, i) => ({
+    id: crypto.randomUUID(),
+    kind: 'model' as const,
+    model: 'example',
+    label: '東京営業部'.repeat(8),
+    endpoint: { baseUrl: 'https://api.openai.com/v1', apiKey: 'synthetic-' + i, keyOrigin: 'https://api.openai.com' },
+  }))
+  const settings = { ...DEFAULT_SETTINGS, privateMode: true, agents }
+  const target = agents[19]!
+  const answer = '確認しました。\n'.repeat(1500)
+  expect(agentPages(settings, target.id, answer)).toEqual([])
+  const pages = agentPages(settings, target.id, answer, 'lens')
+  expect(pages.length).toBeGreaterThan(100)
+  const page = agentLayout('start')
+  expect(page.screen).toBe('start')
+  expect(page.boxes.filter((b) => b.kind === 'text' && b.capture)).toHaveLength(1)
+  expect(page.boxes.some((b) => b.kind === 'image' && b.role === 'icon')).toBe(true)
+  for (const [i, { footer, main }] of pages.entries()) {
+    expect(footer).toContain(i + 1 + '/' + pages.length + ' ［接続20 東京')
+    expect(footer.endsWith('］　2回タップ 閉じる')).toBe(true)
+    expect(fits(footer, roleInnerWidth(page, 'footer'))).toBe(true)
+    expect(main.length).toBeLessThanOrEqual(900)
+  }
+  target.label = '1. 営業用'
+  expect(agentPages(settings, target.id, '回答', 'lens')[0]?.footer).toContain('［接続20 1. 営業用］')
 })

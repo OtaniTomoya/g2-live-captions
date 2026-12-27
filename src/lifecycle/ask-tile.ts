@@ -4,17 +4,19 @@ import type { Recognition } from '../config'
 import { containsCredential, recognition, type Settings, speechIssues } from '../config'
 import { type AppDB, type Receipt, takeDailyCall } from '../db'
 import { Dictation } from '../dictation'
+import { agentBitmap } from '../glasses/aperture'
 import type { Frame } from '../glasses/frame'
 import type { Gesture } from '../glasses/input'
-import { hubTaskLayout } from '../glasses/layout'
+import { agentLayout, hubTaskLayout } from '../glasses/layout'
 import { RingInput } from '../glasses/ring-input'
-import { pageMarker, unsafeTranscript, webAnswerText, withoutWebLinks } from '../glasses/text'
+import { pageMarker, webAnswerText } from '../glasses/text'
 import { LLM_FAILURE_MESSAGE } from '../llm/check'
 import { abortable, LlmError, type LlmTransport } from '../llm/client'
 import { lensGuide, manualQuestion } from '../manual'
 import { type Correction, previewCorrection, saveCorrection, watchCorrection } from '../memory-correction'
 import type { PcmFrame, SttEngine, SttEvent } from '../stt/types'
 import { COMMAND_SUCCESS, commandError, sendCommand } from '../terminal'
+import { agentPages, agentLink as link } from './agent-reader'
 import { readerPages, readerText } from './reader'
 
 interface Options {
@@ -30,29 +32,6 @@ interface Options {
   stopMic: () => Promise<boolean>
   show: (frame: Frame) => void
   closed: () => void
-}
-
-const link =
-  /[a-z][\w+.-]*:\/\/|\b(?:https?|wss?|ftp|mailto|tel|sms|data|javascript|file|blob):|www\.|\b[\w-]+\.(?!js\b)[a-z]{2,}\b/i
-
-export function printableAnswer(value: string, settings: Settings) {
-  const plain = webAnswerText(value, [])
-  // Bare hosts and filenames can look identical. Keep the surrounding outcome.
-  const visible = withoutWebLinks(readerText(plain), [])
-    .replace(
-      /((?:\d{1,3}\.){3}\d{1,3}|\[[a-f\d]{0,4}:[a-f\d:.]{1,40}\])(?::\d{1,5})?(?:[/?#][^\s。、！？「」『』【】（）〈〉《》]*)?/gi,
-      (match, host: string) => (URL.canParse('https://' + host) ? '' : match),
-    )
-    .trim()
-    .replace(/\b(?:[\w-]+\.)+(?!js\b)[a-z]{2,}\b/gi, '（省略）')
-  return visible &&
-    plain &&
-    !unsafeTranscript(value, settings) &&
-    !unsafeTranscript(plain, settings) &&
-    !unsafeTranscript(visible, settings) &&
-    !link.test(visible)
-    ? visible
-    : ''
 }
 
 export function safeRingText(s: string, settings: Settings) {
@@ -81,6 +60,7 @@ export class AskTile {
   private readonly lifetime = new AbortController()
   private job: Dictation | undefined
   private phase: keyof typeof hints = 'listening'
+  private replies: ReturnType<typeof agentPages> = []
   private pages = ['']
   private index = 0
   private readyAt = 0
@@ -231,10 +211,12 @@ export class AskTile {
       (value) => {
         raw = value
         if (performance.now() - last < 500) return
-        const answer = printableAnswer(value, d.settings)
-        if (!answer) return
+        if (this.phase !== 'sending' || this.lifetime.signal.aborted || !d.valid()) return
+        const answer = agentPages(d.settings, target.row.id, value, 'lens')
+        if (!answer.length) return
         last = performance.now()
-        this.pages = readerPages(answer)
+        this.replies = answer
+        this.pages = answer.map((p) => p.main)
         this.index = this.pages.length - 1
         this.draw()
       },
@@ -249,13 +231,17 @@ export class AskTile {
     )
     if (this.lifetime.signal.aborted) return
     if (!d.valid()) return this.close()
-    const answer = printableAnswer(raw, d.settings)
-    if (message !== COMMAND_SUCCESS || !answer)
+    const answer = agentPages(d.settings, target.row.id, raw, 'lens')
+    if (message !== COMMAND_SUCCESS || !answer.length)
       return this.display(
         'error',
         message === COMMAND_SUCCESS ? '回答を表示できません。実行結果を確認してください。' : message,
       )
-    this.display('answer', answer)
+    this.replies = answer
+    this.phase = 'answer'
+    this.pages = answer.map((p) => p.main)
+    this.index = 0
+    this.draw()
   }
 
   private nextQuestion() {
@@ -289,6 +275,7 @@ export class AskTile {
   }
   private display(phase: keyof typeof hints, text: string) {
     if (this.lifetime.signal.aborted) return
+    this.replies = []
     this.phase = phase
     this.pages = readerPages(text)
     this.index = 0
@@ -308,17 +295,19 @@ export class AskTile {
           : this.phase === 'answer'
             ? '回答'
             : '質問'
+    const reply = this.replies[this.index]
     this.d.show({
-      layout: hubTaskLayout(),
+      layout: reply ? agentLayout('start') : hubTaskLayout(),
       positionRequired: true,
-      images: {},
+      images: reply ? { icon: agentBitmap } : {},
       text: {
         main: this.pages[this.index]!,
         footer:
+          reply?.footer ??
           title +
-          '　' +
-          pageMarker(this.index, this.pages.length) +
-          (this.approving ? '　2回タップ 拒否' : '　2回タップ 閉じる'),
+            '　' +
+            pageMarker(this.index, this.pages.length) +
+            (this.approving ? '　2回タップ 拒否' : '　2回タップ 閉じる'),
         status:
           this.approving && this.index + 1 < this.pages.length
             ? 'タップ 次へ　上下 拒否'

@@ -531,9 +531,9 @@ export function rebuildPayload(layout: PageLayout, contents: TextContents): Rebu
   return new RebuildPageContainer(pagePayload(layout, contents))
 }
 
-export function agentLayout(): PageLayout {
+export function agentLayout(screen: 'reader' | 'start' = 'reader'): PageLayout {
   const y = textHeight(PAGE_LINES)
-  return page('reader', [
+  return page(screen, [
     text('main', 0, 0, SCREEN.width, PAGE_LINES, true),
     text('footer', ICON_SLOT, y, SCREEN.width - ICON_SLOT, 1),
     bottomStatus(),

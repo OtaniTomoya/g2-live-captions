@@ -5953,6 +5953,7 @@ describe('idle tools', () => {
       }
     })
     describe('§122 Terminal', () => {
+      const footer = (a: Env) => a.fb.texts.filter((t) => t.id === CONTAINER_ID.footer).at(-1)?.content
       it.each(['allow', 'up', 'down', 'double', 'firstTap', 'disconnect', 'close', 'timeout', 'change'])(
         '§123 gates individual operations on the glasses %s',
         async (action) => {
@@ -5994,6 +5995,7 @@ describe('idle tools', () => {
           const stream = new ReadableStream<Uint8Array>({
             start(c) {
               channel = c
+              if (action === 'allow') c.enqueue(encode({ event: 'message.delta', run_id, delta: '検索しています' }))
               c.enqueue(encode(events[0]))
             },
           })
@@ -6048,6 +6050,8 @@ describe('idle tools', () => {
             a.fb.gesture(tap)
             await advance(1000)
             expect(main(a)).toContain('資料の件数を確認')
+            expect(footer(a)).toContain('操作承認')
+            expect(footer(a)).not.toContain('［接続')
             expect(send).toHaveBeenCalledTimes(3)
             if (action === 'disconnect') {
               channel.close()
@@ -6074,6 +6078,7 @@ describe('idle tools', () => {
                 request_id: 'confirm',
               })
               expect(main(a)).toContain(action === 'allow' ? '完了しました' : '拒否')
+              if (action === 'allow') expect(footer(a)).toContain('［接続1 個人用］')
             }
           } finally {
             send.mockRestore()
@@ -6282,6 +6287,7 @@ describe('idle tools', () => {
           )
           await advance(1000)
           expect(main(a)).toContain('一部')
+          expect(footer(a)).toContain('［接続1 個人用］')
           expect(main(a)).not.toContain('example')
           a.fb.gesture(back)
           await advance(1000)
@@ -6343,6 +6349,11 @@ describe('idle tools', () => {
           expect(main(a)).toContain('処理失敗')
           expect(main(a)).toContain('保存先は')
           expect(main(a)).not.toContain('example.com')
+          expect(footer(a)).toContain('［接続1 個人用］')
+          await advance(1000)
+          a.fb.gesture(tap)
+          await advance(1000)
+          expect(footer(a)).not.toContain('［接続')
           expect(a.transport.calls).toHaveLength(0)
           expect(await done(a.db.notes.count())).toBe(0)
         } finally {
