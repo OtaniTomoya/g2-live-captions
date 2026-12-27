@@ -47,6 +47,7 @@ agents.
 - When a chunk is done (a usable build), open `dev` → `main`, get it reviewed the same way, merge.
 
 ## Repo map
+- §130 src/lifecycle/ask-tile.ts uses src/threads.ts for idle Hermes thread selection and creation. Tests in lifecycle-controller.
 - §129 src/threads.ts and src/ui/threads.tsx share native Hermes threads across Ask and Terminal. Tests in threads and ui-terminal.
 - §126–127 src/lifecycle/agent-reader.ts displays phone replies on idle glasses and shares agent attribution with src/lifecycle/ask-tile.ts for lens Terminal. Tests in agent-reader, lifecycle-controller and ui-terminal.
 - §128 src/ui/phone-chat.tsx shares src/ui/terminal.tsx with Terminal. Idle routing in src/lifecycle/controller.ts and ask-tile.ts. Tests in ui-terminal and lifecycle-controller.
