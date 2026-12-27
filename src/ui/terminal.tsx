@@ -2,10 +2,12 @@ import { useLayoutEffect, useState } from 'preact/hooks'
 import { agentIssue, agentMessages, agentTypes, testAgent } from '../agent'
 import { redact, type Settings } from '../config'
 import { abortable } from '../llm/client'
+import { manualQuestion } from '../manual'
 import { agentModel, COMMAND_SUCCESS, commandError, sendCommand } from '../terminal'
 import { evValue, Hint, Page } from './common'
 import { EditorVoice } from './dictation'
 import { useData } from './env'
+import { GuideResults } from './manual'
 import { useOperation } from './recap'
 export function AskDestination({ op, disabled }: { op: ReturnType<typeof useOperation>; disabled: boolean }) {
   const { settings: s } = useData()
@@ -56,6 +58,9 @@ export function TerminalPage({ ask = false }: { ask?: boolean }) {
   const { store, controller } = env
   const [id, select] = useState(ask ? s.askAgentId : s.defaultAgentId)
   const [text, edit] = useState('')
+  const local = ask ? manualQuestion(text) : null
+  const guideError = local === null ? null : commandError(text, s)
+  const [guide, showGuide] = useState<string>()
   const [answer, show] = useState('')
   const [probe, checked] = useState<string>()
   const [approval, request] = useState<{ accept: () => void }>()
@@ -65,6 +70,7 @@ export function TerminalPage({ ask = false }: { ask?: boolean }) {
   const demo = !!controller.demo
   const current = () => store.get().settings === s && !controller.demo
   const reset = () => {
+    showGuide(undefined)
     report('')
     show('')
   }
@@ -251,10 +257,22 @@ export function TerminalPage({ ask = false }: { ask?: boolean }) {
               }}
             />
           )}
-          <Hint>入力した指示だけを送ります。返信は保存しません。送信先の操作や権限を確認してください。</Hint>
-          <ion-button expand="block" disabled={busy || !!issue} onClick={(e: Event) => review(e, text)}>
-            送信内容を確認
-          </ion-button>
+          {local !== null ? (
+            <>
+              <Hint>端末内で確認します。エージェントには送りません。</Hint>
+              <ion-button expand="block" disabled={busy || !!guideError} onClick={() => showGuide(local)}>
+                使い方を表示
+              </ion-button>
+              {guideError ? <Hint>{guideError}</Hint> : guide === local && <GuideResults query={local} />}
+            </>
+          ) : (
+            <>
+              <Hint>入力した指示だけを送ります。返信は保存しません。送信先の操作や権限を確認してください。</Hint>
+              <ion-button expand="block" disabled={busy || !!issue} onClick={(e: Event) => review(e, text)}>
+                送信内容を確認
+              </ion-button>
+            </>
+          )}
         </>
       )}
       {status}

@@ -6238,6 +6238,29 @@ describe('idle tools', () => {
         } else expect(main(a)).toContain('A-I')
         expect(a.transport.calls).toHaveLength(0)
       })
+      it.each([
+        ['使い方 字幕の幅', 'グラス表示'],
+        ['使い方 未知の項目', '見つかりません'],
+      ])('§128 keeps lens Ask local for %s', async (text, result) => {
+        const a = await enterTerminal(true, '質問専用', 'ask')
+        const send = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error())
+        try {
+          a.fb.gesture(tap)
+          await advance(900)
+          a.fb.audioFrame()
+          a.stt().final(text, 'self')
+          a.fb.gesture(tap)
+          await advance(1200)
+          expect(main(a)).toContain('端末内')
+          a.fb.gesture(tap)
+          await advance(1000)
+          expect(main(a)).toContain(result)
+          expect(send).not.toHaveBeenCalled()
+          expect(a.transport.calls).toHaveLength(0)
+        } finally {
+          send.mockRestore()
+        }
+      })
       const openTerminal = async (voice = true) => {
         const a = await enterTerminal(voice)
         expect(main(a)).toContain('接続 1')

@@ -280,3 +280,19 @@ it('§128 restores the visible Ask destination after a failed change', async () 
   expect(h.store.get().settings.askAgentId).toBe(id)
   expect(select.value).toBe(id)
 })
+
+it.each([
+  ['使い方 字幕の幅', 'グラス表示'],
+  ['ﾂｶｲｶﾀ 未知の項目', '見つかりません'],
+])('§128 keeps %s local with an agent selected', async (text, result) => {
+  const h = await harness({ ...configured(), agents: [row], askAgentId: id })
+  h.env.nav.selectTab('ask')
+  await settle()
+  await click($('[data-testid=chat-open]'))
+  const send = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error())
+  await input($('ion-textarea'), text)
+  await press('使い方を表示')
+  expect($('[data-testid=guide-results]').textContent).toContain(result)
+  expect(top().textContent).not.toContain('この内容で送信')
+  expect(send).not.toHaveBeenCalled()
+})
