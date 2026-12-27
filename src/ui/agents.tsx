@@ -352,6 +352,12 @@ export function AgentsPage() {
               </>
             )}
           </ion-list>
+          {draft.kind === 'hermes' && (
+            <Hint>
+              パソコンで hermes
+              コマンドが見つからないときは、ターミナルを開き直してください。解決しない場合は、インストール先が検索先（PATH）に含まれるか確認してください。
+            </Hint>
+          )}
           {!bases.length ? (
             <Hint>この種類は接続先を登録した個人用ビルドで利用できます。</Hint>
           ) : (
