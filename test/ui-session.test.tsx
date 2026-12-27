@@ -1814,109 +1814,131 @@ describe('session export (SPEC §11, Q14)', () => {
     expect(sessionText(s!, [], [], [], true)).not.toContain(note)
     expect(JSON.stringify(sessionDocument(s!, [], [], [], true))).not.toContain(note)
   })
-  it.each(['accept', 'cancel', 'leave', 'change', 'delete', 'expire', 'repeat', 'replace', 'during', 'stop'] as const)(
-    '§133 confirm memory %s',
-    async (mode) => {
-      const h = await openDetail([], [], true)
-      const site = 'https://assistant.invalid'
-      vi.stubGlobal('origin', 'https://app.invalid')
-      const previous = AGENT_ORIGINS.hermes
-      AGENT_ORIGINS.hermes = new Set([site])
-      const send = vi
-        .spyOn(globalThis, 'fetch')
-        .mockImplementation(
-          async () =>
-            new Response(
-              'data: {"choices":[{"index":0,"delta":{"content":"受信した内容"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
-              { headers: { 'Content-Type': 'text/event-stream' } },
-            ),
-        )
-      const now = vi.spyOn(performance, 'now')
-      try {
-        const id = crypto.randomUUID()
-        await h.store.update((s) => ({
-          ...s,
-          agents: [
-            {
-              id,
-              kind: 'hermes',
-              label: '確認用',
-              model: '',
-              endpoint: { baseUrl: site + '/v1', keyOrigin: site, apiKey: 'synthetic-test-key' },
-            },
-          ],
-          defaultAgentId: id,
-        }))
-        await h.db.recaps.add({
-          sessionId: 's1',
-          generation: 'gen',
-          revision: 0,
-          style: '簡潔',
-          at: 1,
-          template: { name: '個人用', id: 'template', version: 1 },
-          count: 1,
-          points: [{ kind: 'overview', text: '共有したい内容', sources: [{ id: 1, start: 0, quote: '引用文' }] }],
-        })
-        await vi.waitFor(() => expect($('[data-testid=review-memory]')).toBeTruthy())
-        now.mockReturnValue(100)
-        await click($('[data-testid=review-memory]'))
-        const preview = $('[data-testid=memory-payload]').textContent
-        if (mode === 'expire') now.mockReturnValue(60100)
-        const accept = $('[data-testid=send-memory]')
-        const card = accept.closest('ion-card')!
-        expect(card.textContent).toContain(site)
-        expect(card.textContent).toContain('共有したい内容')
-        expect(card.textContent).not.toContain('引用文')
+  it.each([
+    'accept',
+    'cancel',
+    'leave',
+    'change',
+    'delete',
+    'expire',
+    'repeat',
+    'replace',
+    'during',
+    'stop',
+    'invalid',
+  ] as const)('§133 confirm memory %s', async (mode) => {
+    const h = await openDetail([], [], true)
+    const site = 'https://assistant.invalid'
+    vi.stubGlobal('origin', 'https://app.invalid')
+    const previous = AGENT_ORIGINS.hermes
+    AGENT_ORIGINS.hermes = new Set([site])
+    const send = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(
+        async () =>
+          new Response(
+            'data: {"choices":[{"index":0,"delta":{"content":"受信した内容"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+            { headers: { 'Content-Type': 'text/event-stream' } },
+          ),
+      )
+    const now = vi.spyOn(performance, 'now')
+    try {
+      const id = crypto.randomUUID()
+      await h.store.update((s) => ({
+        ...s,
+        agents: [
+          {
+            id,
+            kind: 'hermes',
+            label: '確認用',
+            model: '',
+            endpoint: { baseUrl: site + '/v1', keyOrigin: site, apiKey: 'synthetic-test-key' },
+          },
+        ],
+        defaultAgentId: id,
+      }))
+      await h.db.recaps.add({
+        sessionId: 's1',
+        generation: 'gen',
+        revision: 0,
+        style: '簡潔',
+        at: 1,
+        template: { name: '個人用', id: 'template', version: 1 },
+        count: 1,
+        points: Array.from({ length: mode === 'accept' ? 32 : 1 }, () => ({
+          kind: 'overview' as const,
+          text: mode === 'invalid' ? '項目\u202E' : '共有したい内容' + '項'.repeat(480),
+          sources: [{ id: 1, start: 0, quote: '引用文' }],
+        })),
+      })
+      await vi.waitFor(() => expect($('[data-testid=review-memory]')).toBeTruthy())
+      now.mockReturnValue(100)
+      await click($('[data-testid=review-memory]'))
+      if (mode === 'invalid') {
+        expect(top().textContent).toContain('共有できない文字')
         expect(send).not.toHaveBeenCalled()
-        if (mode === 'cancel') await click(byText('送らない', 'ion-button'))
-        if (mode === 'leave') h.env.nav.selectTab('settings')
-        if (mode === 'change') await h.store.update((s) => ({ ...s, defaultAgentId: null }))
-        if (mode === 'delete') await h.db.recaps.delete('s1')
-        if (mode === 'replace') await h.db.recaps.update('s1', { generation: 'other' })
-        let release!: (r: Response) => void
-        if (mode === 'during' || mode === 'stop')
-          send.mockImplementationOnce(
-            () =>
-              new Promise<Response>((resolve) => {
-                release = resolve
-              }),
-          )
-        await click(accept)
-        if (mode === 'during' || mode === 'stop') {
-          await vi.waitFor(() => expect(send).toHaveBeenCalledOnce())
-          const signal = send.mock.calls[0]![1]!.signal!
-          expect(signal.aborted).toBe(false)
-          if (mode === 'during') await h.db.recaps.update('s1', { generation: 'replacement' })
-          else await click(byText('中止', 'ion-button'))
-          await vi.waitFor(() => expect(signal.aborted).toBe(true))
-          release(
-            new Response(
-              'data: {"choices":[{"index":0,"delta":{"content":"遅れて来た回答"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
-              { headers: { 'Content-Type': 'text/event-stream' } },
-            ),
-          )
-          await vi.waitFor(() => expect(top().textContent).toContain('受信を終了しました'))
-          expect(top().textContent).not.toContain('遅れて来た回答')
-          expect(top().textContent).not.toContain('回答を待っています')
-          return
-        }
-        if (mode === 'repeat') await click(accept)
-        if (mode === 'accept' || mode === 'repeat') {
-          await vi.waitFor(() => expect(top().textContent).toContain('保存の有無は接続先で確認'))
-          expect(top().textContent).toContain('受信した内容')
-          expect(send).toHaveBeenCalledOnce()
-          const [url, init] = send.mock.calls[0]!
-          expect(String(url)).toBe(site + '/v1/chat/completions')
-          expect(JSON.parse(String(init?.body)).messages).toEqual([{ role: 'user', content: preview }])
-        } else expect(send).not.toHaveBeenCalled()
-      } finally {
-        now.mockRestore()
-        send.mockRestore()
-        vi.unstubAllGlobals()
-        AGENT_ORIGINS.hermes = previous
+        return
       }
-    },
-  )
+      const preview = $('[data-testid=memory-payload]').textContent
+      if (mode === 'expire') now.mockReturnValue(60100)
+      const accept = $('[data-testid=send-memory]')
+      const card = accept.closest('ion-card')!
+      expect(card.textContent).toContain(site)
+      expect(card.textContent).toContain('共有したい内容')
+      expect(card.textContent).not.toContain('引用文')
+      expect(send).not.toHaveBeenCalled()
+      if (mode === 'cancel') await click(byText('送らない', 'ion-button'))
+      if (mode === 'leave') h.env.nav.selectTab('settings')
+      if (mode === 'change') await h.store.update((s) => ({ ...s, defaultAgentId: null }))
+      if (mode === 'delete') await h.db.recaps.delete('s1')
+      if (mode === 'replace') await h.db.recaps.update('s1', { generation: 'other' })
+      let release!: (r: Response) => void
+      if (mode === 'during' || mode === 'stop')
+        send.mockImplementationOnce(
+          () =>
+            new Promise<Response>((resolve) => {
+              release = resolve
+            }),
+        )
+      await click(accept)
+      if (mode === 'during' || mode === 'stop') {
+        await vi.waitFor(() => expect(send).toHaveBeenCalledOnce())
+        const signal = send.mock.calls[0]![1]!.signal!
+        expect(signal.aborted).toBe(false)
+        expect($('[data-testid=memory-share]').textContent).toContain('中止')
+        if (mode === 'during') await h.db.recaps.update('s1', { generation: 'replacement' })
+        else await click(byText('中止', 'ion-button'))
+        await vi.waitFor(() => expect(signal.aborted).toBe(true))
+        release(
+          new Response(
+            'data: {"choices":[{"index":0,"delta":{"content":"遅れて来た回答"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+            { headers: { 'Content-Type': 'text/event-stream' } },
+          ),
+        )
+        await vi.waitFor(() => expect(top().textContent).toContain('受信を終了しました'))
+        expect(top().textContent).not.toContain('遅れて来た回答')
+        expect(top().textContent).not.toContain('回答を待っています')
+        return
+      }
+      if (mode === 'repeat') await click(accept)
+      if (mode === 'accept' || mode === 'repeat') {
+        await vi.waitFor(() => expect(top().textContent).toContain('保存の有無は接続先で確認'))
+        const panel = $('[data-testid=memory-share]')
+        expect(panel.textContent).toContain('接続1 の回答')
+        expect(panel.textContent).toContain('保存の有無は接続先で確認')
+        expect(panel.textContent).toContain('受信した内容')
+        expect(send).toHaveBeenCalledOnce()
+        const [url, init] = send.mock.calls[0]!
+        expect(String(url)).toBe(site + '/v1/chat/completions')
+        expect(JSON.parse(String(init?.body)).messages).toEqual([{ role: 'user', content: preview }])
+      } else expect(send).not.toHaveBeenCalled()
+    } finally {
+      now.mockRestore()
+      send.mockRestore()
+      vi.unstubAllGlobals()
+      AGENT_ORIGINS.hermes = previous
+    }
+  })
   async function openDetail(...args: Parameters<typeof savedConversation>) {
     const h = await savedConversation(...args)
     await click($('[data-session]'))

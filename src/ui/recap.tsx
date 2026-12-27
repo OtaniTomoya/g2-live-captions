@@ -20,7 +20,7 @@ import {
 import type { RecapRequest } from '../recap-job'
 import { acceptAction, sameAction, savePreferences, validTemplate } from '../recap-store'
 import type { TaskRow } from '../tasks'
-import { agentModel, COMMAND_SUCCESS, memoryText, sendCommand } from '../terminal'
+import { agentModel, COMMAND_SUCCESS, memoryText, sendCommand, unsupportedMemoryCharacters } from '../terminal'
 import { CodeAnswer } from './code-answer'
 import { evValue, Hint, Page, WarnCard } from './common'
 import { useData, useEnv } from './env'
@@ -70,9 +70,10 @@ export function useOperation(onWeekly?: (result: Weekly) => void) {
   const current = useRef<AbortController | null>(null)
   const [busy, setBusy] = useState(false)
   const [notice, report] = useState('')
+  const [sharing, setSharing] = useState(false)
   const stop = () => current.current?.abort()
   useLayoutEffect(() => stop, [])
-  async function run(e: Event, task: (signal: AbortSignal, active: () => boolean) => Promise<void>) {
+  async function run(e: Event, task: (signal: AbortSignal, active: () => boolean) => Promise<void>, share = false) {
     const page = (e.currentTarget as HTMLElement).closest<HTMLElement>('.ion-page')
     const origin = page?.closest('ion-tab')?.getAttribute('data-tab')
     const tabs = page?.closest('ion-tabs')
@@ -89,6 +90,7 @@ export function useOperation(onWeekly?: (result: Weekly) => void) {
       origin === env.nav.current()
     if (!active()) return
     current.current = abort
+    setSharing(share)
     const hide = () => {
       if (document.hidden) stop()
     }
@@ -137,7 +139,7 @@ export function useOperation(onWeekly?: (result: Weekly) => void) {
       )}
     </>
   )
-  return { env, run, busy, report, status, stop, info, generate, ready: !!ready }
+  return { env, run, busy, report, sharing, status, stop, info, generate, ready: !!ready }
 }
 
 function Choices({
@@ -404,53 +406,59 @@ function ShareRecap({ recap, op }: { recap: Recap; op: ReturnType<typeof useOper
   }, [s, recap.sessionId, recap.generation, recap.revision, payload])
   if (!row || row.kind === 'model' || s.privateMode || controller.demo || agentIssue(row, s)) return null
   const open = (e: Event) =>
-    op.run(e, async (parent, active) => {
-      const job = new AbortController()
-      const signal = AbortSignal.any([parent, job.signal])
-      const current = () => !signal.aborted && active() && s === store.get().settings && !controller.demo
-      if (!current()) return
-      show('')
-      const text = payload
-      if (!text) return op.report('キーなどを含む可能性があります。要約の内容を確認してください。')
-      own.current = job
-      try {
-        const deadline = AbortSignal.any([signal, AbortSignal.timeout(60000)])
-        const until = performance.now() + 60000
-        const accepted = await abortable(
-          new Promise<boolean>((resolve) => ask({ text, accept: () => resolve(true) })),
-          deadline,
-        ).catch(() => false)
-        ask(undefined)
-        if (!accepted || deadline.aborted || performance.now() >= until || !current())
-          return op.report('送信しませんでした。')
-        op.report('回答を待っています。中止しても接続先の処理は続く場合があります。')
-        let answer = ''
-        const result = await sendCommand(
-          store.db,
-          s,
-          row,
-          text,
-          signal,
-          current,
-          (value) => {
-            answer = value
-          },
-          fetch,
-          Date.now,
-          undefined,
-          undefined,
-          recap,
-        )
-        if (!current()) return op.report('受信を終了しました。接続先で実行結果を確認してください。')
-        if (result === COMMAND_SUCCESS) show(answer)
-        op.report(result === COMMAND_SUCCESS ? '回答を受信しました。保存の有無は接続先で確認してください。' : result)
-      } finally {
-        own.current = null
-        ask(undefined)
-      }
-    })
+    op.run(
+      e,
+      async (parent, active) => {
+        const job = new AbortController()
+        const signal = AbortSignal.any([parent, job.signal])
+        const current = () => !signal.aborted && active() && s === store.get().settings && !controller.demo
+        if (!current()) return
+        show('')
+        const text = payload
+        if (!text && unsupportedMemoryCharacters(recap))
+          return op.report('共有できない文字が含まれています。要約の内容を確認してください。')
+        if (!text) return op.report('キーなどを含む可能性があります。要約の内容を確認してください。')
+        own.current = job
+        try {
+          const deadline = AbortSignal.any([signal, AbortSignal.timeout(60000)])
+          const until = performance.now() + 60000
+          const accepted = await abortable(
+            new Promise<boolean>((resolve) => ask({ text, accept: () => resolve(true) })),
+            deadline,
+          ).catch(() => false)
+          ask(undefined)
+          if (!accepted || deadline.aborted || performance.now() >= until || !current())
+            return op.report('送信しませんでした。')
+          op.report('回答を待っています。中止しても接続先の処理は続く場合があります。')
+          let answer = ''
+          const result = await sendCommand(
+            store.db,
+            s,
+            row,
+            text,
+            signal,
+            current,
+            (value) => {
+              answer = value
+            },
+            fetch,
+            Date.now,
+            undefined,
+            undefined,
+            recap,
+          )
+          if (!current()) return op.report('受信を終了しました。接続先で実行結果を確認してください。')
+          if (result === COMMAND_SUCCESS) show(answer)
+          op.report(result === COMMAND_SUCCESS ? '回答を受信しました。保存の有無は接続先で確認してください。' : result)
+        } finally {
+          own.current = null
+          ask(undefined)
+        }
+      },
+      true,
+    )
   return (
-    <>
+    <div data-testid="memory-share" style={{ padding: '0 16px' }}>
       <ion-button fill="outline" disabled={op.busy || pendingAI} data-testid="review-memory" onClick={open}>
         要約をエージェントに送る前に確認
       </ion-button>
@@ -481,8 +489,17 @@ function ShareRecap({ recap, op }: { recap: Recap; op: ReturnType<typeof useOper
           </ion-card-content>
         </ion-card>
       )}
-      {reply && <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{reply}</p>}
-    </>
+      {op.sharing && op.status}
+      {reply && (
+        <ion-card>
+          <ion-card-header>
+            <ion-card-title>接続{s.agents.indexOf(row) + 1} の回答</ion-card-title>
+            <p>記憶されたかどうかは接続先で確認してください。</p>
+          </ion-card-header>
+          <ion-card-content style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{reply}</ion-card-content>
+        </ion-card>
+      )}
+    </div>
   )
 }
 
@@ -653,7 +670,7 @@ export function RecapPanel({
       <ion-item button={true} disabled={op.busy} onClick={() => op.env.nav.push(<RecapPreferences />)}>
         要約の設定
       </ion-item>
-      {op.status}
+      {(!op.sharing || !recap) && op.status}
     </ion-list>
   )
 }

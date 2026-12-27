@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { SettingsSchema } from '../src/config'
-import { AppDB } from '../src/db'
+import { AppDB, localDay } from '../src/db'
 import { AGENT_ORIGINS } from '../src/providers'
 import type { Recap } from '../src/recap'
 import { COMMAND_SUCCESS, memoryText, sendCommand } from '../src/terminal'
@@ -224,6 +224,7 @@ it.each([
   'edited',
   'changed',
   'beforeFetch',
+  'budget',
   'target',
   'tampered',
   'ordinary',
@@ -247,8 +248,9 @@ it.each([
   }
   if (mode === 'large' || mode === 'ordinary')
     recap.points = Array.from({ length: 32 }, () => ({ ...point, text: '字'.repeat(500) }))
-  if (mode === 'multiline') recap.points = [{ ...point, text: point.text + '\n次の行' }]
+  if (mode === 'multiline') recap.points = [{ ...point, text: point.text + '\r\n担当は👩‍💻' }]
   if (mode === 'split') {
+    expect(memoryText({ ...recap, points: [{ ...point, text: 'synthetic-\u200dthread-key' }] }, s)).toBeNull()
     expect(
       memoryText(
         {
@@ -269,6 +271,7 @@ it.each([
   expect(text).toContain(mode === 'large' || mode === 'ordinary' ? '字'.repeat(500) : point.text)
   expect(text).not.toContain(point.sources[0]!.quote)
   expect(text).not.toContain(sessionId)
+  if (mode === 'budget') await db.usage.put({ day: localDay(Date.now()), llmCalls: s.caps.dailyCalls, costUsd: null })
   if (mode === 'removed') await db.sessions.delete(sessionId)
   if (mode === 'replaced') await db.recaps.update(sessionId, { generation: 'gen2' })
   if (mode === 'edited') await db.sessions.update(sessionId, { transcriptRevision: 1 })

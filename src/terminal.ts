@@ -51,14 +51,18 @@ const memoryPoints = z
   )
   .min(1)
   .max(32)
+export function unsupportedMemoryCharacters(recap: Recap) {
+  return recap.points.some((p) => /[\p{Cc}\p{Cf}]/u.test(p.text.replace(/[\r\n\t\u200d]/gu, '')))
+}
 export function memoryText(recap: Recap, s: Settings) {
   const parsed = memoryPoints.safeParse(recap.points)
   if (!parsed.success || s.privateMode) return null
   const raw = parsed.data.map((p) => p.text).join('')
   if (
-    /[\p{Cc}\p{Cf}]/u.test(raw.replace(/\n/g, '')) ||
+    unsupportedMemoryCharacters(recap) ||
     documentCredential(raw, s) ||
-    containsCredential(raw.normalize('NFKC').replace(/\s/gu, ''), s)
+    documentCredential(raw.replace(/\u200d/gu, ''), s) ||
+    documentCredential(raw.replace(/[\s\u200d]/gu, '').normalize('NFKC'), s)
   )
     return null
   const text =
