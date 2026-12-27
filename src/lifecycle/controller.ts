@@ -428,6 +428,13 @@ export class LifecycleController implements AppController {
   private readonly unsubs: (() => void)[] = []
 
   constructor(private readonly d: LifecycleDeps) {
+    globalThis.document?.addEventListener(
+      'visibilitychange',
+      () => {
+        if (document.hidden) this.interruptMemory()
+      },
+      { signal: this.pageLifetime.signal },
+    )
     this.now = d.now ?? Date.now
     this.sttFactory = (r, emit) => {
       if ('local' in r) return new LocalStt(d.db, emit, r.local)
@@ -1393,6 +1400,12 @@ export class LifecycleController implements AppController {
   private readonly finishing = new Set<string>()
   private processing: { id: string; job: AbortController } | undefined
   private memoryLaunch = crypto.randomUUID()
+  private sharingLifetime = new AbortController()
+  private interruptMemory() {
+    this.sharingLifetime.abort()
+    this.sharingLifetime = new AbortController()
+    this.memoryLaunch = crypto.randomUUID()
+  }
   private processingLifetime = new AbortController()
   private queue = Promise.resolve()
 
@@ -1411,7 +1424,7 @@ export class LifecycleController implements AppController {
     this.locationRequest?.abort()
     this.web.configure(undefined, this.now())
     this.run?.translation.configure(false)
-    this.memoryLaunch = crypto.randomUUID()
+    this.interruptMemory()
     this.processingLifetime.abort()
     if (!this.disposed && !this.run) this.lens.render()
   }
@@ -1458,6 +1471,7 @@ export class LifecycleController implements AppController {
               {
                 destination,
                 launch: this.memoryLaunch,
+                sharing: this.sharingLifetime.signal,
                 db: this.d.db,
                 now: this.now,
                 transport: this.transport,
@@ -2012,6 +2026,8 @@ export class LifecycleController implements AppController {
             sessionCap: this.d.getSettings().caps.sessionCalls,
             ...(reason === 'end' &&
               !run.saveIncomplete &&
+              !this.hubBackground &&
+              !globalThis.document?.hidden &&
               run.memoryConsent &&
               run.memoryConsent === this.d.postprocess.memoryDestination?.() && {
                 memory: { consent: run.memoryConsent, launch: this.memoryLaunch },
@@ -3181,6 +3197,7 @@ export class LifecycleController implements AppController {
         this.closeAsk()
         this.closeSessionRing()
         this.hubBackground = true
+        this.interruptMemory()
         if (this.reader instanceof AudienceReader) this.closeReader()
         this.reminder('', '')
         this.dictation?.cancel()

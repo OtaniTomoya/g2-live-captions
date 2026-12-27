@@ -65,6 +65,7 @@ export interface SessionRow {
   readonly referencesAllowed?: boolean | undefined
   readonly speakersReviewed?: boolean | undefined
   readonly hideAutoTitle?: boolean
+  readonly previousSharing?: NonNullable<PostJob['memory']>['state']
   readonly postCalls?: number
   readonly post?: PostJob | undefined
   readonly marks?: Partial<Record<'出来事' | 'アイデア' | 'ブックマーク' | 'cue', number[]>>
@@ -978,6 +979,7 @@ export async function saveTranscript(
           }),
           transcriptRevision: revision + 1,
           post: undefined,
+          ...(session.post?.memory && { previousSharing: session.post.memory.state }),
           ...(session.post?.spent && { postCalls: session.post.spent }),
           ...(attributionChanged && { speakersReviewed: undefined }),
         })

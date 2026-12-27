@@ -12,6 +12,7 @@ export interface Destination {
 }
 type Options = RecapDependencies & {
   launch?: string
+  sharing?: AbortSignal
   destination: Destination
   refresh: () => void
   online?: () => boolean
@@ -181,7 +182,7 @@ async function processOwned(opts: Options, id: string, signal: AbortSignal) {
 
 async function shareAutomatic(opts: Options, id: string, token: string, parent: AbortSignal) {
   const cancel = new AbortController()
-  const signal = AbortSignal.any([parent, cancel.signal])
+  const signal = AbortSignal.any([parent, cancel.signal, ...(opts.sharing ? [opts.sharing] : [])])
   const { destination, db, getSettings } = opts
   const post = (await db.sessions.get(id))?.post
   const request = post?.memory
@@ -208,7 +209,9 @@ async function shareAutomatic(opts: Options, id: string, token: string, parent: 
   const text = memoryText(recap, settings)
   if (!text) return
   async function check(state: 'skipped' | 'uncertain') {
-    const current = (await db.sessions.get(id))?.post
+    const session = await db.sessions.get(id)
+    if (session?.mergeId) throw new Error('merged')
+    const current = session?.post
     if (
       current?.id !== token ||
       current.phase !== 'done' ||
@@ -228,6 +231,7 @@ async function shareAutomatic(opts: Options, id: string, token: string, parent: 
         const saved = await db.sessions.get(id)
         const current = await db.recaps.get(id)
         return (
+          !saved?.mergeId &&
           saved?.post?.id === token &&
           current?.generation === recap.generation &&
           memoryText(current, settings) === text &&

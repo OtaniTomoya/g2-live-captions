@@ -291,6 +291,7 @@ export class AppStore {
             await this.db.deletion.delete('privacy')
           })
         this.writingMemory = false
+        this.writingSummary = false
         this.set({ settings: next })
       } finally {
         this.writingMemory = false

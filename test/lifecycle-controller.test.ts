@@ -13780,6 +13780,9 @@ it.each(['modes', 'cards', 'text', 'plain'] as const)('§134 shows both notices 
 it.each([
   'allowed',
   'enableStarting',
+  'exit',
+  'hide',
+  'receiving',
   'enableDuring',
   'disableDuring',
   'change',
@@ -13848,6 +13851,14 @@ it.each([
     if (consent) await env.db.memoryGrants.put({ id: 'agent', generation: consent })
     await say(env, '提出は木曜です')
     vi.spyOn(env.transport, 'complete').mockImplementation(async (call) => {
+      if (call.schema?.name === 'saved_recap') {
+        if (mode === 'exit') env.fb.sys(OsEventTypeList.FOREGROUND_EXIT_EVENT)
+        if (mode === 'hide') {
+          doc.hidden = true
+          doc.dispatchEvent(new Event('visibilitychange'))
+          doc.hidden = false
+        }
+      }
       if (call.schema?.name === 'saved_recap')
         return JSON.stringify({
           points: [{ kind: 'decision', text: '提出は木曜', sources: [{ turn: 1, quote: '木曜' }] }],
@@ -13857,8 +13868,19 @@ it.each([
       return '{"minutes":[]}'
     })
     if (mode === 'hidden') doc.hidden = true
+    if (mode === 'receiving') send.mockImplementationOnce(async () => new Promise<Response>(() => {}))
     await done(env.c.end())
     await settle(500)
+    if (mode === 'receiving') {
+      expect(send).toHaveBeenCalledOnce()
+      const signal = send.mock.calls[0]![1]!.signal!
+      expect(signal.aborted).toBe(false)
+      doc.hidden = true
+      doc.dispatchEvent(new Event('visibilitychange'))
+      await settle(100)
+      expect(signal.aborted).toBe(true)
+      return
+    }
     const session = await env.db.sessions.get(id)
     if (mode === 'private' || mode === 'noSave') expect(session).toBeUndefined()
     else expect(session?.post?.phase).toBe(mode === 'off' ? 'local' : 'done')
