@@ -5959,6 +5959,15 @@ describe('idle tools', () => {
         'private',
         'approval',
         'create',
+        'doubleCreate',
+        'doubleSend',
+        'truncated',
+        'masked',
+        'late',
+        'empty',
+        'denied',
+        'deleted',
+        'privacy',
         'timeout',
         'close',
         'standalone',
@@ -6012,7 +6021,7 @@ describe('idle tools', () => {
             return
           }
           expect(main(a)).toContain('入力方法に戻る')
-          if (mode === 'create' || mode === 'timeout') {
+          if (mode === 'doubleCreate' || mode === 'create' || mode === 'timeout' || mode === 'late') {
             await key(next)
             await key(next)
             await key(tap)
@@ -6023,11 +6032,36 @@ describe('idle tools', () => {
             await key(tap)
             expect(main(a)).toContain('名前　a')
             expect(send).not.toHaveBeenCalled()
+            if (mode === 'doubleCreate') {
+              a.fb.gesture(tap)
+              await advance(130)
+              await key(back)
+              expect(send).not.toHaveBeenCalled()
+              return
+            }
             if (mode === 'timeout') {
               await advance(61000)
               expect(main(a)).toContain('時間切れ')
               await key(tap)
               expect(send).not.toHaveBeenCalled()
+              return
+            }
+            if (mode === 'late') {
+              let respond!: (value: Response) => void
+              send.mockImplementationOnce(
+                () =>
+                  new Promise((resolve) => {
+                    respond = resolve
+                  }),
+              )
+              await key(tap)
+              await key(tap)
+              await key(back)
+              expect(send.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
+              respond(Response.json({ session: { id: 'created', title: 'a' } }, { status: 201 }))
+              await advance(12000)
+              expect(main(a)).not.toContain('created')
+              expect(send).toHaveBeenCalledOnce()
               return
             }
             send.mockResolvedValueOnce(Response.json({ session: { id: 'created', title: 'a' } }, { status: 201 }))
@@ -6042,6 +6076,15 @@ describe('idle tools', () => {
           await key(prev)
           expect(main(a)).toContain('一覧を取得')
           expect(send).not.toHaveBeenCalled()
+          if (mode === 'empty' || mode === 'denied') {
+            send.mockResolvedValueOnce(
+              mode === 'empty' ? Response.json({ data: [], has_more: false }) : new Response(null, { status: 401 }),
+            )
+            await key(tap)
+            expect(main(a)).toContain(mode === 'empty' ? '一覧の末尾' : 'キーが拒否')
+            expect(send).toHaveBeenCalledOnce()
+            return
+          }
           if (mode === 'close') {
             send.mockImplementationOnce(() => new Promise(() => {}))
             await key(tap)
@@ -6070,13 +6113,23 @@ describe('idle tools', () => {
             Response.json({
               has_more: false,
               data: [
-                { id: 'first', title: mode === 'unsafe' ? 'https://example.com' : '営業' },
+                {
+                  id: 'first',
+                  title:
+                    mode === 'truncated'
+                      ? '営業'.repeat(80) + 'https://example.com'
+                      : mode === 'masked'
+                        ? 'synthetic-test-key'
+                        : mode === 'unsafe'
+                          ? 'https://example.com'
+                          : '営業',
+                },
                 { id: 'second', title: mode === 'long' ? '営業'.repeat(80) : '営業' },
               ],
             }),
           )
           await key(tap)
-          if (mode === 'unsafe') {
+          if (mode === 'unsafe' || mode === 'truncated' || mode === 'masked') {
             expect(main(a)).not.toContain('example.com')
             expect(main(a)).toContain('second')
             return
@@ -6118,8 +6171,26 @@ describe('idle tools', () => {
           }
           expect(main(a)).toContain('second')
           expect(main(a)).toContain('続けて')
-          if (mode === 'change') {
-            a.setSettings({ ...a.settings(), defaultAgentId: null })
+          if (mode === 'doubleSend') {
+            a.fb.gesture(tap)
+            await advance(130)
+            await key(back)
+            expect(send).toHaveBeenCalledOnce()
+            return
+          }
+          if (mode === 'deleted') {
+            send.mockResolvedValueOnce(new Response(null, { status: 404 }))
+            await key(tap)
+            expect(main(a)).toContain('404')
+            await key(tap)
+            expect(send).toHaveBeenCalledTimes(2)
+            return
+          }
+          if (mode === 'change' || mode === 'privacy') {
+            a.setSettings({
+              ...a.settings(),
+              ...(mode === 'privacy' ? { privateMode: true } : { defaultAgentId: null }),
+            })
             await key(tap)
             expect(send).toHaveBeenCalledOnce()
             return

@@ -117,8 +117,11 @@ export class AskTile {
     })
   }
   private reviewTimer: ReturnType<typeof setTimeout> | undefined
+  private threadTap: ReturnType<typeof setTimeout> | undefined
   private reviewUntil = 0
   private clearReview() {
+    clearTimeout(this.threadTap)
+    this.threadTap = undefined
     if (this.reviewTimer !== undefined) clearTimeout(this.reviewTimer)
     this.reviewTimer = undefined
   }
@@ -173,6 +176,7 @@ export class AskTile {
   private naming = false
   private threadName(t: Thread) {
     const s = this.d.settings
+    if (t.alteredTitle) return undefined
     const value = t.title + '\nID ' + t.id
     return safeRingText(t.title, s) &&
       safeRingText(t.id, s) &&
@@ -550,6 +554,15 @@ export class AskTile {
         if (this.index + 1 < this.pages.length) {
           this.index++
           return this.draw()
+        }
+        if (this.naming || this.thread) {
+          if (this.threadTap !== undefined) return this.close()
+          this.threadTap = setTimeout(() => {
+            this.threadTap = undefined
+            if (!this.d.ready(700) || performance.now() < this.readyAt) return this.close()
+            void this.dispatch()
+          }, 500)
+          return
         }
         return void this.dispatch()
       }

@@ -8,7 +8,7 @@ import { limitedBody } from './search'
 
 const session = z.object({ id: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/), title: z.string().nullish() })
 const message = z.object({ role: z.enum(['assistant', 'user']), content: z.string().trim().min(1) })
-export type Thread = { record: AgentRecord; id: string; title: string }
+export type Thread = { record: AgentRecord; id: string; title: string; alteredTitle?: true }
 export type Preview = z.infer<typeof message>
 type Query = { offset: number } | { title: string } | { thread: Thread }
 type Result = { error: string } | { threads: Thread[]; next: boolean } | { selected: Thread; messages: Preview[] }
@@ -67,13 +67,10 @@ export async function threads(
   const parse = (value: unknown) => {
     const { id, title } = session.parse(value)
     if (unsafeModelLabel(id, s)) throw Error()
-    return {
-      record: row,
-      id,
-      title: redact(title?.trim() || '無題', s)
-        .replace(/[\p{Cc}\p{Cf}]/gu, ' ')
-        .slice(0, 160),
-    }
+    const visible = redact(title?.trim() || '無題', s)
+      .replace(/[\p{Cc}\p{Cf}]/gu, ' ')
+      .slice(0, 160)
+    return { record: row, id, title: visible, ...(title && title !== visible ? { alteredTitle: true as const } : {}) }
   }
   try {
     let path = ''
