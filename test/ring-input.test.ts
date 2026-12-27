@@ -48,6 +48,43 @@ describe('§118 ring editor', () => {
   afterEach(() => {
     vi.useRealTimers()
   })
+  it('shows the pending keys, cap and undo even without a prediction', () => {
+    const e = editor()
+    for (let i = 0; i < 32; i++) e.key('scrollDown')
+    expect(e.text()).toContain('32/32')
+    expect(e.text()).toContain('上限')
+    e.key('doubleClick')
+    expect(e.text()).toContain('31/32')
+    e.key('scrollUp')
+    expect(e.text()).toContain('下上')
+  })
+  it('allows a new hold at expiry without waiting for the delayed timer tick', () => {
+    const e = editor()
+    e.key('scrollUp')
+    e.hold()
+    vi.advanceTimersByTime(45200)
+    e.hold()
+    vi.advanceTimersByTime(500)
+    e.release()
+    expect(e.text()).toContain('長押しで道具を開く')
+  })
+  it.each([179, 180])('respects the delivery threshold at %i ms', (ms) => {
+    let main = ''
+    const ring = new RingInput({
+      show: (f) => {
+        main = f.text.main!
+      },
+      ready: (delay) => delay <= ms,
+      safe: () => true,
+      review: vi.fn(),
+      close: vi.fn(),
+    })
+    ring.input({ kind: 'scrollUp' })
+    ring.input({ kind: 'longPress' })
+    ring.release()
+    expect(main.includes('長押しで道具を開く')).toBe(ms === 180)
+    ring.dispose()
+  })
   it('spells zja after an unmatched sequence and adds punctuation before review', () => {
     const e = editor()
     for (let i = 0; i < 25; i++) e.key('scrollDown')

@@ -73,9 +73,19 @@ export class RingInput {
       this.draft.slice(-22) || '文字入力',
       this.tools ? '道具' : this.spelling ? 'つづり ' + this.letters.slice(-17) : '上 A-I　タップ J-R　下 S-Z',
     ]
+    if (this.keys && !this.spelling) {
+      const sequence = [...this.keys].map((k) => ['上', '押', '下'][Number(k)]).join('')
+      body.push(
+        (this.keys.length === 32 ? '上限 ' : '') +
+          this.keys.length +
+          '/32　' +
+          (sequence.length > 12 ? '…' : '') +
+          sequence.slice(-12),
+      )
+    }
     if (pick) {
       body.push(this.cursor + 1 + '/' + choices.length + '　' + pick)
-      body.push(...choices.slice(this.cursor + 1, this.cursor + 5))
+      body.push(...choices.slice(this.cursor + 1, this.cursor + 1 + (7 - body.length)))
     } else if (this.keys) body.push(this.spelling ? '候補なし　2回タップで戻る' : '候補なし　長押しで一文字ずつ入力')
     else if (this.full) body.push('単語の上限　長押しで道具')
     else body.push(this.spelling ? '上 A-I　タップ J-R　下 S-Z' : '長押しで道具を開く')
@@ -155,6 +165,7 @@ export class RingInput {
   }
   input(g: Gesture) {
     if (this.disposed) return
+    if (this.timer !== undefined && performance.now() >= this.deadline) this.cancel()
     if (g.kind === 'doubleClick') {
       if (this.timer !== undefined) this.cancel()
       else if (this.tools) this.tools = false

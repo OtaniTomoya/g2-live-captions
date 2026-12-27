@@ -79,7 +79,11 @@ export class AskTile {
         ready: this.d.ready,
         show: this.d.show,
         close: () => this.close(),
-        safe: (s) => !containsCredential(s, this.d.settings) && !link.test(s) && readerText(s) === s,
+        safe: (s) =>
+          !containsCredential(s, this.d.settings) &&
+          !containsCredential(s.replace(/\s/g, ''), this.d.settings) &&
+          !link.test(s) &&
+          readerText(s) === s,
         review: (text) => {
           if (
             !text ||

@@ -189,6 +189,16 @@ export class GlassesRenderer {
       this.shownKey !== frame.layout.key
     )
       return false
+    // Acknowledging the mask is not confirmation of the original question or instructions.
+    if (
+      screen === 'start' &&
+      frame.positionRequired &&
+      this.base &&
+      (frame.text.main !== this.base.text.main ||
+        frame.text.footer !== this.base.text.footer ||
+        !frame.text.status?.startsWith(this.base.text.status ?? ''))
+    )
+      return false
     // Native list labels are part of the layout key and arrive with the page.
     if (screen === 'menu') return true
     const delivered = (role: TextRole) =>
