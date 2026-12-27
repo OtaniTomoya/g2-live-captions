@@ -1548,8 +1548,10 @@ describe('session export (SPEC §11, Q14)', () => {
     await pick('s1')
     await pick('s2')
     h.overlays.chooseAnswers.push(folder.id)
+    // The previous move also reported one row. Wait for this move to release the folder controls.
+    const notices = h.overlays.toasts.length
     await button('move')
-    await vi.waitFor(() => expect(h.overlays.toasts.at(-1)?.message).toBe('1件を移動しました'))
+    await vi.waitFor(() => expect(h.overlays.toasts[notices]?.message).toBe('1件を移動しました'))
     await ion($('[data-testid=folder-filter]'), 'ionChange', { value: folder.id })
     await button('rename')
     await name('相談')
