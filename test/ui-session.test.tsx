@@ -423,6 +423,13 @@ describe('live session view', () => {
     return h
   }
 
+  it('§119 identifies memory-only notes on the phone', async () => {
+    const h = await live()
+    h.controller.patchLive({ ringNotes: ['local draft'], persisted: false })
+    await settle()
+    expect(top().textContent).toContain('local draft')
+    expect(top().textContent).toContain('会話が終わると消えます')
+  })
   it('preserves live draft edits on minimize and avoids following speech while editing', async () => {
     const h = await live()
     const draft = { id: 'one', body: '原文', from: 1, through: 2, sources: [] }
@@ -1737,6 +1744,19 @@ describe('session export (SPEC §11, Q14)', () => {
     await input($('[data-testid=session-search]'), '新名')
     expect($('[data-group]').getAttribute('data-group')).toBe('新名（2）')
     expect(top().querySelectorAll('[data-session]')).toHaveLength(1)
+  })
+  it('§119 shows saved notes only in the conversation and excludes them from both exports', async () => {
+    const h = await savedConversation()
+    const note = 'private reminder'
+    await h.db.sessions.update('s1', { ringNotes: [note] })
+    await h.store.refreshSessions()
+    await settle()
+    expect(top().textContent).not.toContain(note)
+    await click($('[data-session]'))
+    await vi.waitFor(() => expect(top().textContent).toContain(note))
+    const s = await h.db.sessions.get('s1')
+    expect(sessionText(s!, [], [], [], true)).not.toContain(note)
+    expect(JSON.stringify(sessionDocument(s!, [], [], [], true))).not.toContain(note)
   })
   async function openDetail(...args: Parameters<typeof savedConversation>) {
     const h = await savedConversation(...args)

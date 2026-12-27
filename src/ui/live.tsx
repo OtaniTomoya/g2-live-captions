@@ -214,6 +214,23 @@ export async function switchMic(env: Env, mic: MicSource): Promise<void> {
 
 const MINUTES_END_WARNING = 'このまま終了すると、残りの議事録は作成されません。'
 
+export function RingNotes({ notes, persisted }: { notes: readonly string[] | undefined; persisted: boolean }) {
+  if (!notes?.length) return null
+  return (
+    <ion-list inset>
+      <ion-list-header>この会話のメモ（{notes.length}/50）</ion-list-header>
+      {notes.map((text, i) => (
+        <ion-item key={i}>
+          <ion-label class="ion-text-wrap">{text}</ion-label>
+        </ion-item>
+      ))}
+      <Hint>
+        {persisted ? 'この会話を削除するとメモも消えます。' : '会話が終わると消えます。'}AIや検索には送りません。
+      </Hint>
+    </ion-list>
+  )
+}
+
 export function SaveWarning({ live }: { live: LiveSession }) {
   if (!live.saveFailed && !live.saveIncomplete) return null
   return (
@@ -588,6 +605,7 @@ export function LivePage() {
         </ion-button>
       )}
       <SaveWarning live={live} />
+      <RingNotes notes={live.ringNotes} persisted={live.persisted} />
       {live.minutesBlocked ? <MinutesWarning /> : null}
       {live.noAudio ? (
         <WarnCard

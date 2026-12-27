@@ -52,6 +52,7 @@ export interface PostJob {
   attempts: number
 }
 export interface SessionRow {
+  readonly ringNotes?: readonly string[]
   readonly mergeId?: string
   /** §79 uses import time for ordering and retention. */
   readonly imported?: 'text'
@@ -263,6 +264,18 @@ export async function createSession(db: AppDB, row: SessionRow): Promise<void> {
   await db.sessions.add(row)
 }
 
+export function appendSessionNote(db: AppDB, id: string, text: string) {
+  return db.transaction('rw', db.sessions, async () => {
+    const session = await db.sessions.get(id)
+    if (session?.endedAt !== null || !text.trim() || text.length > 400) throw new Error('Invalid session note')
+    const notes = session.ringNotes ?? []
+    if (notes.length >= 50) throw new Error('Note limit')
+    const ringNotes = [...notes, text]
+    await db.sessions.update(id, { ringNotes })
+    return ringNotes
+  })
+}
+
 export async function appendSegments(db: AppDB, rows: readonly SegmentRow[], at: number) {
   const sid = rows[0]?.sessionId
   if (!sid) return []
@@ -347,7 +360,7 @@ export async function discardMeeting(db: AppDB, id: string) {
 }
 
 /**
- * Idempotent by session id (SPEC §10): sets endedAt once; a session with no segments and no cues
+ * Idempotent by session id (SPEC §10): sets endedAt once; a session with no segments, cues or notes
  * is deleted instead of saved.
  */
 export async function finalizeSession(
@@ -362,7 +375,7 @@ export async function finalizeSession(
     if (!s) return 'missing'
     if (s.endedAt !== null) return 'already'
     const speech = await db.segments.where('sessionId').equals(id).count()
-    if (!speech && !(await db.cues.where('sessionId').equals(id).count())) {
+    if (!speech && !s.ringNotes?.length && !(await db.cues.where('sessionId').equals(id).count())) {
       await db.places.delete(id)
       await db.sessions.delete(id)
       return 'deleted'
