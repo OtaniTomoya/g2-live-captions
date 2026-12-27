@@ -16,7 +16,7 @@ import {
 import { actionMenuLabels, actionsMenu } from '../src/glasses/screen'
 import { LLM_EFFORT_UNSUPPORTED } from '../src/llm/check'
 import { BUILTIN_MODES, newCustomMode } from '../src/modes'
-import { NOT_WHITELISTED_MESSAGE } from '../src/providers'
+import { AGENT_ORIGINS, NOT_WHITELISTED_MESSAGE } from '../src/providers'
 import { settingsDraft } from '../src/settings-draft'
 import { REFUSAL } from '../src/status'
 import { openStartSheet } from '../src/ui/home'
@@ -2234,4 +2234,123 @@ it('§118 places silent Ask immediately before voice Ask by default', async () =
   const tools = h.store.get().settings.hub.tools
   expect(tools).toContain('type')
   expect(tools[tools.indexOf('type') + 1]).toBe('ask')
+})
+
+describe('§120 agent settings', () => {
+  async function open(demo = false) {
+    const h = await harness()
+    if (demo) vi.spyOn(h.controller, 'demo', 'get').mockReturnValue(true)
+    h.env.nav.selectTab('settings')
+    await settle()
+    await click($('[data-testid=nav-agents]'))
+    return h
+  }
+  it('does not offer credential entry or testing in demo mode', async () => {
+    await open(true)
+    expect(top().textContent).toContain('デモでは')
+    expect(top().querySelector('ion-input')).toBeNull()
+    expect(top().textContent).not.toContain('接続を確認')
+  })
+  it('does not silently clear a protected OpenClaw ID on rename', async () => {
+    const h = await open()
+    const site = 'https://private.invalid'
+    const before = AGENT_ORIGINS.openclaw
+    vi.stubGlobal('origin', 'https://app.invalid')
+    try {
+      AGENT_ORIGINS.openclaw = new Set([site])
+      const row = {
+        id: crypto.randomUUID(),
+        kind: 'openclaw' as const,
+        label: '試験',
+        model: 'team-local',
+        endpoint: { baseUrl: site + '/v1', apiKey: 'synthetic-first', keyOrigin: site },
+      }
+      await h.store.update((s) => ({
+        ...s,
+        agents: [
+          row,
+          { ...row, id: crypto.randomUUID(), label: '別', model: '', endpoint: { ...row.endpoint, apiKey: 'local' } },
+        ],
+      }))
+      await settle()
+      await click($('ion-item[detail]'))
+      await input($('ion-input[label="表示名"]'), '変更')
+      await click(byText('保存', 'ion-button'))
+      expect(h.store.get().settings.agents[0]?.model).toBe('team-local')
+      expect(top().textContent).toContain('再入力')
+      await click(byText('IDを解除', 'ion-button'))
+      await click(byText('保存', 'ion-button'))
+      expect(h.store.get().settings.agents[0]?.model).toBe('')
+    } finally {
+      AGENT_ORIGINS.openclaw = before
+      vi.unstubAllGlobals()
+    }
+  })
+  it.each(['種類', '接続先'])('localizes the %s dialog', async (label) => {
+    await open()
+    await click(byText('接続を追加', 'ion-button'))
+    const select = $('ion-select[label="' + label + '"]')
+    expect(select.getAttribute('cancelText')).toBe('キャンセル')
+    expect(select.getAttribute('okText')).toBe('決定')
+  })
+  it('discards unsaved keys on endpoint switches and cancels outdated tests', async () => {
+    const h = await open()
+    await click(byText('接続を追加', 'ion-button'))
+    await input($('ion-input[label="表示名"]'), '試験')
+    await input($('ion-input[label="モデル名"]'), 'example')
+    const choose = (value: string) => ion($('ion-select[label="接続先"]'), 'ionChange', { value })
+    await choose('https://api.openai.com/v1')
+    await input($('ion-input[type="password"]'), 'synthetic-first')
+    await choose('https://api.groq.com/openai/v1')
+    await click(byText('保存', 'ion-button'))
+    expect(h.store.get().settings.agents).toHaveLength(0)
+    await input($('ion-input[type="password"]'), 'synthetic-second')
+    await click(byText('保存', 'ion-button'))
+    const send = vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise(() => {}))
+    try {
+      const button = byText('接続を確認', 'ion-item')
+      await click(button)
+      await click(button)
+      expect(send).toHaveBeenCalledOnce()
+      const signal = send.mock.calls[0]?.[1]?.signal
+      expect(signal?.aborted).toBe(false)
+      await h.store.update((s) => ({ ...s, agents: [] }))
+      await settle()
+      expect(signal?.aborted).toBe(true)
+      expect(top().textContent).not.toContain('取得できました')
+    } finally {
+      send.mockRestore()
+    }
+  })
+  it('separates saving, selecting, testing and deleting a connection', async () => {
+    const h = await open()
+    const send = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ data: [{ id: 'test' }] }))
+    try {
+      await click(byText('接続を追加', 'ion-button'))
+      await input($('ion-input[label="表示名"]'), '個人用')
+      await ion($('ion-select[label="接続先"]'), 'ionChange', { value: 'https://api.openai.com/v1' })
+      const longModel = 'a'.repeat(36)
+      await input($('ion-input[label="モデル名"]'), longModel)
+      await input($('ion-input[type="password"]'), 'synthetic-agent-key')
+      await click(byText('保存', 'ion-button'))
+      const row = h.store.get().settings.agents[0]!
+      expect(row.label).toBe('個人用')
+      expect(document.documentElement.outerHTML).not.toContain('synthetic-agent-key')
+      await click($('ion-item[detail]'))
+      await input($('ion-input[label="表示名"]'), '変更')
+      await click(byText('保存', 'ion-button'))
+      expect(h.store.get().settings.agents[0]?.model).toBe(longModel)
+      await click(byText('既定にする', 'ion-item'))
+      expect(h.store.get().settings.defaultAgentId).toBe(row.id)
+      expect(send).not.toHaveBeenCalled()
+      await click(byText('接続を確認', 'ion-item'))
+      expect(send).toHaveBeenCalledOnce()
+      expect(top().textContent).toContain('モデル一覧を取得')
+      await click(byText('接続設定を削除', 'ion-label'))
+      expect(h.store.get().settings.agents).toEqual([])
+      expect(h.store.get().settings.defaultAgentId).toBeNull()
+    } finally {
+      send.mockRestore()
+    }
+  })
 })

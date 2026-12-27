@@ -1,0 +1,304 @@
+import { useLayoutEffect, useRef, useState } from 'preact/hooks'
+import { type AgentKind, agentEdit, agentIssue, agentTypes, testAgent } from '../agent'
+import { type AgentRecord, MAX_RECORDS, redact, type Settings, unsafeModelLabel } from '../config'
+import { agentBases } from '../providers'
+import { evValue, Hint, Page } from './common'
+import { useData } from './env'
+import { useOperation } from './recap'
+
+type Draft = {
+  clearId?: boolean
+  original?: AgentRecord
+  kind: AgentKind
+  label: string
+  base: string
+  model: string
+  key: string
+}
+function blank(kind: AgentKind): Draft {
+  return { kind, label: '', base: '', model: '', key: '' }
+}
+export function AgentsPage() {
+  const { settings } = useData()
+  const { env, run, stop, busy, status, report } = useOperation()
+  const { store, controller, overlays } = env
+  const [draft, set] = useState<Draft>()
+  const testing = useRef(false)
+  const rows = settings.agents
+  const edit = (patch: Partial<Draft>) => {
+    if (draft && !busy) {
+      set({ ...draft, ...patch })
+      report('')
+    }
+  }
+  useLayoutEffect(() => {
+    report('')
+    set(undefined)
+    return () => {
+      if (testing.current) stop()
+    }
+  }, [settings])
+  const change = async (fn: (s: Settings) => Settings, active: () => boolean) => {
+    await store.update((s) => {
+      if (s !== settings || !active()) throw new Error()
+      return fn(s)
+    })
+    if (active()) {
+      set(undefined)
+      report('保存しました。')
+    }
+  }
+  const protectedId =
+    draft?.kind === 'openclaw' &&
+    draft.original?.kind === 'openclaw' &&
+    !draft.clearId &&
+    unsafeModelLabel(draft.original.model, settings)
+  const save = (e: Event) =>
+    run(e, async (_, active) => {
+      if (!draft) return
+      const { kind, label, model, base, key, original } = draft
+      if (original && !rows.includes(original)) {
+        report('設定が変わりました。開き直してください。')
+        return
+      }
+      const row = {
+        id: original?.id ?? crypto.randomUUID(),
+        kind,
+        label: label.trim(),
+        model: model.trim(),
+        endpoint: agentEdit(original, kind, base, key),
+      }
+      if (protectedId && !row.model) return report('IDを再入力するか、解除してください。')
+      const issue = agentIssue(row, settings)
+      if (issue) {
+        report(issue)
+        return
+      }
+      await change(
+        (s) => ({ ...s, agents: original ? rows.map((a) => (a === original ? row : a)) : [...rows, row] }),
+        active,
+      )
+    })
+  const action = (e: Event, row: AgentRecord, task: 'remove' | 'select' | 'test') =>
+    run(e, async (signal, active) => {
+      if (settings !== store.get().settings || !active()) return
+      if (task === 'test') {
+        if (controller.demo) return report('デモでは接続できません。')
+        testing.current = true
+        const message = await testAgent(settings, row.id, signal).finally(() => {
+          testing.current = false
+        })
+        if (active() && store.get().settings === settings) report(redact(row.label, settings) + '　' + message)
+        return
+      }
+      if (task === 'select') {
+        const next = row.id === settings.defaultAgentId ? null : row.id
+        await change((s) => ({ ...s, defaultAgentId: next }), active)
+        return
+      }
+      if (
+        !(await overlays.confirm({
+          signal,
+          header: '接続設定を削除しますか？',
+          message: '端末の接続設定とキーを削除します。接続先の記録は残ります。',
+          confirm: '削除する',
+        }))
+      )
+        return
+      await change(
+        (s) => ({
+          ...s,
+          agents: rows.filter((a) => a !== row),
+          defaultAgentId: s.defaultAgentId === row.id ? null : s.defaultAgentId,
+        }),
+        active,
+      )
+    })
+  if (controller.demo)
+    return (
+      <Page back title="エージェント接続">
+        <Hint>デモでは接続設定を変更できません。</Hint>
+      </Page>
+    )
+  const bases = draft ? agentBases(draft.kind) : []
+  return (
+    <Page back title="エージェント接続">
+      <Hint>
+        保存や既定の変更だけでは通信しません。「接続を確認」は選んだ接続先にキーを送り、モデル一覧を取得します。質問やコマンドは送りません。
+      </Hint>
+      <Hint>
+        Hermes と OpenClaw
+        のキーには管理者権限が含まれる場合があります。信頼できる専用の接続先だけを使ってください。接続先での記録や料金は各サービスの設定に従います。
+      </Hint>
+      {draft ? (
+        <>
+          <ion-list inset>
+            <ion-item>
+              <ion-select
+                cancelText="キャンセル"
+                okText="決定"
+                label="種類"
+                value={draft.kind}
+                disabled={busy}
+                onionChange={(e: Event) => {
+                  const kind = evValue(e) as AgentKind
+                  if (!busy && kind !== draft.kind && Object.hasOwn(agentTypes, kind))
+                    edit({ ...blank(kind), label: draft.label })
+                }}
+              >
+                {Object.entries(agentTypes).map(([kind, title]) => (
+                  <ion-select-option key={kind} value={kind}>
+                    {title}
+                  </ion-select-option>
+                ))}
+              </ion-select>
+            </ion-item>
+            <ion-item>
+              <ion-input
+                label="表示名"
+                maxlength={40}
+                value={draft.label}
+                disabled={busy}
+                onionInput={(e: Event) => edit({ label: evValue(e) })}
+              />
+            </ion-item>
+            {bases.length > 0 && (
+              <>
+                <ion-item>
+                  <ion-select
+                    cancelText="キャンセル"
+                    okText="決定"
+                    label="接続先"
+                    labelPlacement="stacked"
+                    value={draft.base}
+                    disabled={busy}
+                    onionChange={(e: Event) => {
+                      const base = evValue(e)
+                      if (base !== draft.base) edit({ base, key: '' })
+                    }}
+                  >
+                    {bases.map((url) => (
+                      <ion-select-option key={url} value={url}>
+                        {url}
+                      </ion-select-option>
+                    ))}
+                  </ion-select>
+                </ion-item>
+                {draft.kind !== 'hermes' && (
+                  <ion-item>
+                    <ion-input
+                      label={draft.kind === 'model' ? 'モデル名' : 'エージェントID（任意）'}
+                      labelPlacement="stacked"
+                      maxlength={200}
+                      value={draft.model}
+                      disabled={busy}
+                      onionInput={(e: Event) => edit({ model: evValue(e) })}
+                    />
+                  </ion-item>
+                )}
+                <ion-item>
+                  <ion-input
+                    key={draft.kind + draft.base}
+                    type="password"
+                    autocomplete="off"
+                    label="専用キー"
+                    labelPlacement="stacked"
+                    placeholder={
+                      draft.original?.kind === draft.kind && draft.original.endpoint.baseUrl === draft.base
+                        ? '空欄で変更なし'
+                        : 'キーを入力'
+                    }
+                    disabled={busy || !bases.includes(draft.base)}
+                    value={draft.key}
+                    onionInput={(e: Event) => edit({ key: evValue(e) })}
+                  />
+                </ion-item>
+              </>
+            )}
+          </ion-list>
+          {!bases.length ? (
+            <Hint>この種類は接続先を登録した個人用ビルドで利用できます。</Hint>
+          ) : (
+            <>
+              {protectedId && !draft.model.trim() && (
+                <>
+                  <Hint>現在のIDはキーと重なるため表示できません。再入力するか、解除してください。</Hint>
+                  <ion-button disabled={busy} fill="outline" onClick={() => edit({ clearId: true })}>
+                    IDを解除
+                  </ion-button>
+                </>
+              )}
+              {draft.kind === 'model' && <Hint>モデル名は提供元の表記どおりに入力してください。</Hint>}
+              <ion-button expand="block" disabled={busy || !bases.includes(draft.base)} onClick={save}>
+                保存
+              </ion-button>
+            </>
+          )}
+          <ion-button
+            expand="block"
+            fill="clear"
+            disabled={busy}
+            onClick={() => {
+              set(undefined)
+              report('')
+            }}
+          >
+            キャンセル
+          </ion-button>
+        </>
+      ) : (
+        <>
+          {rows.map((row) => (
+            <ion-list inset key={row.id}>
+              <ion-item
+                button
+                detail
+                disabled={busy}
+                onClick={() => {
+                  report('')
+                  set({
+                    kind: row.kind,
+                    original: row,
+                    label: unsafeModelLabel(row.label, settings) ? '' : row.label,
+                    model: unsafeModelLabel(row.model, settings) ? '' : row.model,
+                    base: row.endpoint.baseUrl,
+                    key: '',
+                  })
+                }}
+              >
+                <ion-label class="ion-text-wrap">
+                  {redact(row.label, settings)}
+                  <p>
+                    {agentTypes[row.kind]}　
+                    {agentBases(row.kind).includes(row.endpoint.baseUrl) ? row.endpoint.baseUrl : '利用できない接続先'}
+                  </p>
+                </ion-label>
+                {settings.defaultAgentId === row.id && <ion-note slot="end">既定</ion-note>}
+              </ion-item>
+              <ion-item button disabled={busy || !!controller.demo} onClick={(e: Event) => action(e, row, 'test')}>
+                接続を確認
+              </ion-item>
+              <ion-item button disabled={busy} onClick={(e: Event) => action(e, row, 'select')}>
+                {settings.defaultAgentId === row.id ? '既定を解除' : '既定にする'}
+              </ion-item>
+              <ion-item button disabled={busy} onClick={(e: Event) => action(e, row, 'remove')}>
+                <ion-label color="danger">接続設定を削除</ion-label>
+              </ion-item>
+            </ion-list>
+          ))}
+          <ion-button
+            expand="block"
+            disabled={busy || rows.length >= MAX_RECORDS}
+            onClick={() => {
+              report('')
+              set(blank('model'))
+            }}
+          >
+            接続を追加
+          </ion-button>
+        </>
+      )}
+      {status}
+    </Page>
+  )
+}
