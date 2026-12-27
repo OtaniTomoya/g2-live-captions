@@ -16,6 +16,7 @@ import {
   captionsLayout,
   containerRef,
   endConfirmLayout,
+  hubTaskLayout,
   LIMITS,
   pagedLayout,
   pausedLayout,
@@ -629,6 +630,22 @@ describe('§101 reminder delivery', () => {
     r.reminder('', '', yes)
     await vi.advanceTimersByTimeAsync(500)
     expect(calls.filter(isText).at(-1)?.p.content).toBe('● 認識中')
+    r.dispose()
+  })
+  it.each(['main', 'footer', 'status'] as const)('§118 never confirms a masked %s in the Ask editor', async (role) => {
+    const { bridge } = fakeBridge()
+    const settings = parseSettings('')
+    settings.search.tavily.apiKey = 'secretword'
+    const r = new GlassesRenderer(bridge, { settings: () => settings })
+    const clean = { main: 'hello', footer: '質問', status: 'タップ 送信' }
+    const display = (text: typeof clean) =>
+      r.show({ layout: hubTaskLayout(), positionRequired: true, text, images: {} })
+    display({ ...clean, [role]: 'secret word' })
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(r.promptReady('start', 180)).toBe(false)
+    display(clean)
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(r.promptReady('start', 180)).toBe(true)
     r.dispose()
   })
   it('§109 does not acknowledge a masked notice', async () => {

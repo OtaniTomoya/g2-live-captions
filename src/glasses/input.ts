@@ -99,6 +99,16 @@ function fromType(raw: unknown, source: EvenHubEvent): LensInput | null {
   }
 }
 
+export function ringRelease(e: EvenHubEvent) {
+  if (e.audioEvent || e.menuItemClickEvent || e.listEvent || e.sysEvent?.imuData) return false
+  if (e.textEvent && e.sysEvent) return false
+  for (const [field, value] of Object.entries(e.jsonData ?? {})) {
+    if (normalizeLooseKey(field) === 'eventtype' && normalizeType(value) !== OsEventTypeList.LONG_PRESS_RELEASE_EVENT)
+      return false
+  }
+  return normalizeType((e.textEvent ?? e.sysEvent)?.eventType) === OsEventTypeList.LONG_PRESS_RELEASE_EVENT
+}
+
 export function toLensInput(e: EvenHubEvent): LensInput | null {
   if (e.audioEvent) return null
   if (e.menuItemClickEvent) {

@@ -9,7 +9,7 @@ import {
   Text_ItemEvent,
 } from '@evenrealities/even_hub_sdk'
 import { describe, expect, it } from 'vitest'
-import { toLensInput } from '../src/glasses/input'
+import { ringRelease, toLensInput } from '../src/glasses/input'
 
 const text = (eventType?: number): EvenHubEvent => ({
   textEvent: new Text_ItemEvent(eventType === undefined ? {} : { eventType }),
@@ -44,6 +44,23 @@ describe('toLensInput (SPEC §2, §5.4)', () => {
     })
   })
 
+  it.each(['text_event', 'sys_event'])('§118 accepts only an unambiguous release on %s', (kind) => {
+    const parse = (fields: Record<string, unknown>) => evenHubEventFromJson([kind, fields])
+    const release = parse({ eventType: 10 })
+    expect(ringRelease(release)).toBe(true)
+    expect(toLensInput(release)).toBeNull()
+    expect(ringRelease(parse({ eventType: 10, Event_Type: 0 }))).toBe(false)
+    expect(ringRelease(parse({ eventType: 10, Event_Type: 9 }))).toBe(false)
+    expect(ringRelease(parse({ eventType: 9 }))).toBe(false)
+    expect(ringRelease(parse({}))).toBe(false)
+    expect(ringRelease({ ...release, audioEvent: new AudioEvent({ audioPcm: new Uint8Array(4) }) })).toBe(false)
+    expect(ringRelease({ ...release, listEvent: new List_ItemEvent({ eventType: 10 }) })).toBe(false)
+    expect(ringRelease({ ...release, menuItemClickEvent: new MenuItemClickEvent({ itemID: 1 }) })).toBe(false)
+    expect(ringRelease({ ...text(10), ...sys(10) })).toBe(false)
+    expect(
+      ringRelease({ sysEvent: new Sys_ItemEvent({ eventType: 10, imuData: { x: 1, y: 2, z: 3 } as never }) }),
+    ).toBe(false)
+  })
   it('ignores long-press release, IMU and audio frames', () => {
     expect(toLensInput(sys(OsEventTypeList.LONG_PRESS_RELEASE_EVENT))).toBeNull()
     expect(toLensInput(sys(OsEventTypeList.IMU_DATA_REPORT))).toBeNull()

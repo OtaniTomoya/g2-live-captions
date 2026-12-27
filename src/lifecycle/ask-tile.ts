@@ -5,6 +5,7 @@ import { Dictation } from '../dictation'
 import type { Frame } from '../glasses/frame'
 import type { Gesture } from '../glasses/input'
 import { hubTaskLayout } from '../glasses/layout'
+import { RingInput } from '../glasses/ring-input'
 import { pageMarker, webAnswerText } from '../glasses/text'
 import { LLM_FAILURE_MESSAGE } from '../llm/check'
 import { abortable, LlmError, type LlmTransport } from '../llm/client'
@@ -14,6 +15,7 @@ import type { PcmFrame, SttEngine, SttEvent } from '../stt/types'
 import { readerPages, readerText } from './reader'
 
 interface Options {
+  ready: (ms: number) => boolean
   settings: Settings
   valid: () => boolean
   db: AppDB
@@ -33,7 +35,7 @@ const hints = {
   working: '処理中',
   confirm: 'タップ 保存　上 取消',
   saved: 'タップ 次の質問',
-  listening: 'タップ 停止',
+  listening: 'タップ 停止　長押し 文字入力',
   closing: 'マイクを停止中',
   review: 'タップ 送信　上 再入力',
   sending: '回答を待っています',
@@ -53,7 +55,59 @@ export class AskTile {
   private question = ''
   private closing = Promise.resolve(true)
 
+  private editor: RingInput | undefined
+  private typing = false
+  private reviewingText = false
+  private entered = false
   constructor(private readonly d: Options) {}
+  get editing() {
+    return !!this.editor && !this.reviewingText
+  }
+  release() {
+    if (this.editing) this.editor?.release()
+  }
+  type() {
+    this.typing = true
+    this.job?.cancel()
+    void this.closing.then((ok) => {
+      if (this.lifetime.signal.aborted) return
+      if (!ok || !this.d.valid()) return this.close()
+      this.entered = false
+      this.reviewingText = false
+      this.question = ''
+      this.editor ??= new RingInput({
+        ready: this.d.ready,
+        show: this.d.show,
+        close: () => this.close(),
+        safe: (s) =>
+          !containsCredential(s, this.d.settings) &&
+          !containsCredential(s.replace(/\s/g, ''), this.d.settings) &&
+          !link.test(s) &&
+          readerText(s) === s,
+        review: (text) => {
+          if (
+            !text ||
+            !this.d.valid() ||
+            readerText(text) !== text ||
+            containsCredential(text, this.d.settings) ||
+            link.test(text)
+          )
+            return this.close()
+          this.reviewingText = true
+          this.question = text
+          this.display('review', text)
+        },
+      })
+      this.readyAt = performance.now() + 700
+      this.editor.draw()
+    })
+  }
+  private nextQuestion() {
+    if (!this.typing) return void this.listen()
+    this.editor?.dispose()
+    this.editor = undefined
+    this.type()
+  }
   push(frame: PcmFrame) {
     this.job?.push(frame)
   }
@@ -63,6 +117,7 @@ export class AskTile {
   close() {
     if (this.lifetime.signal.aborted) return
     this.unwatch?.()
+    this.editor?.dispose()
     this.lifetime.abort()
     this.job?.cancel()
     void this.closing.then(this.d.closed)
@@ -76,6 +131,7 @@ export class AskTile {
   }
   draw() {
     if (this.lifetime.signal.aborted) return
+    if (this.editing) return this.editor?.draw()
     this.readyAt = performance.now() + 700
     const next = (this.phase === 'review' || this.phase === 'confirm') && this.index + 1 < this.pages.length
     const title =
@@ -101,8 +157,17 @@ export class AskTile {
     })
   }
   input(g: Gesture) {
+    if (this.lifetime.signal.aborted) return
+    if (this.editing) {
+      if (!this.entered && g.kind !== 'doubleClick') {
+        if (performance.now() < this.readyAt || !this.d.ready(500)) return
+        this.entered = true
+      }
+      return this.editor?.input(g)
+    }
     if (g.kind === 'doubleClick') return this.close()
     if (this.lifetime.signal.aborted || performance.now() < this.readyAt) return
+    if (g.kind === 'longPress' && this.phase === 'listening') return this.type()
     if (this.phase === 'confirm' && this.plan) {
       if (g.kind === 'scrollUp') {
         this.unwatch?.()
@@ -124,7 +189,7 @@ export class AskTile {
         !this.d.settings.privateMode
       )
         return void this.preview()
-      if (g.kind === 'scrollUp') return void this.listen()
+      if (g.kind === 'scrollUp') return this.typing ? this.type() : void this.listen()
       if (g.kind !== 'click') return
       if (this.index + 1 < this.pages.length) {
         this.index++
@@ -137,7 +202,7 @@ export class AskTile {
       this.draw()
     } else if (g.kind === 'click') {
       if (this.phase === 'listening') this.job?.finish()
-      else if (this.phase === 'answer' || this.phase === 'saved' || this.phase === 'error') void this.listen()
+      else if (this.phase === 'answer' || this.phase === 'saved' || this.phase === 'error') this.nextQuestion()
     }
   }
   async listen() {
@@ -168,6 +233,7 @@ export class AskTile {
     if (this.job === job) this.job = undefined
     if (!(await this.closing)) return this.close()
     if (this.lifetime.signal.aborted) return
+    if (this.typing) return
     if ('error' in result) return this.display('error', result.error)
     const text = result.text
       .normalize(manualQuestion(result.text) === null ? 'NFC' : 'NFKC')
