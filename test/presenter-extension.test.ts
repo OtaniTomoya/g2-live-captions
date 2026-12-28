@@ -216,3 +216,24 @@ it('never associates the previous note with an advanced counter while a transiti
   expect(c.snapshot().notes).toBe('次の話題')
   document.body.replaceChildren()
 })
+it('holds a note that arrives before its page number until the counter advances', () => {
+  const counter = document.createElement('div'),
+    notes = document.createElement('div')
+  for (const el of [counter, notes]) {
+    document.body.append(el)
+    el.checkVisibility = () => true
+    el.getBoundingClientRect = () => new DOMRect(1, 1, 30, 30)
+  }
+  counter.innerText = '1/3'
+  notes.innerText = 'A'
+  const c = controls(() => {})
+  c.pick('counter', counter)
+  c.pick('notes', notes)
+  expect(c.snapshot().notes).toBe('A')
+  notes.innerText = 'B'
+  expect(c.snapshot().notes).toBe('')
+  counter.innerText = '2/3'
+  expect(c.snapshot().notes).toBe('B')
+  expect(c.snapshot().notes).toBe('B')
+  document.body.replaceChildren()
+})

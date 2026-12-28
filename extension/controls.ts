@@ -81,8 +81,8 @@ export function controls(assertOwner: () => void, total?: number) {
     const notes = picks.get('notes')?.().innerText ?? ''
     if (notes.length > 4096) throw Error()
     const current = position(counter.innerText, total)
-    // Some sites update their notes after the counter. Never carry a previous page's note forward.
-    if (previous && previous.page !== current.page && previous.notes === notes) return { ...current, notes: '' }
+    // Commit the pair only when both parts have changed, regardless of update order.
+    if (previous && (previous.page === current.page) !== (previous.notes === notes)) return { ...current, notes: '' }
     previous = { page: current.page, notes }
     return { ...current, notes }
   }
