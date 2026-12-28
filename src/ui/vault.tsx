@@ -151,6 +151,7 @@ function Review({ id, settings, close }: Screen & { id: string }) {
 type Sharing = { report: (failed: boolean) => void }
 
 import { FolderPanel } from './folder-panel'
+import { GithubReceipt, GithubSend } from './github-send'
 import { GithubSettings } from './github-settings'
 import { MarkdownPanel } from './markdown-panel'
 export function VaultPage() {
@@ -193,6 +194,7 @@ export function VaultPage() {
 function Entries({ settings, close, report }: Screen & Sharing) {
   const [removed, mark] = useState<string>()
   const { store, overlays } = useEnv()
+  const [sending, send] = useState<string>()
   const [chosen, choose] = useState<string>()
   const [busy, wait] = useState(false)
   const { anchor, active, signal, lock } = useExport(settings, close, () => {})
@@ -202,6 +204,21 @@ function Entries({ settings, close, report }: Screen & Sharing) {
     () => new Set(value?.filter((row) => vaultMarkdown(row, settings)).map((row) => row.id)),
     [value, settings],
   )
+  const subject = value?.find((v) => v.id === sending)
+  if (sending)
+    return (
+      <div ref={anchor}>
+        {notice}
+        {subject ? (
+          <GithubSend row={subject} settings={settings} active={active} signal={signal} close={() => send(undefined)} />
+        ) : (
+          <>
+            <Hint>ノートを確認できません。</Hint>
+            <ion-button onClick={() => send(undefined)}>一覧に戻る</ion-button>
+          </>
+        )}
+      </div>
+    )
   async function sync(rows: VaultNote[]) {
     if (busy || !active()) return
     wait(true)
@@ -291,6 +308,12 @@ function Entries({ settings, close, report }: Screen & Sharing) {
                         <div class="hint" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
                           {row.speech}
                         </div>
+                      )}
+                      <GithubReceipt row={row} settings={settings} />
+                      {visible && !row.source && settings.github && !busy && (
+                        <ion-button fill="outline" onClick={() => send(row.id)}>
+                          GitHubへの送信内容を確認
+                        </ion-button>
                       )}
                       <ion-button disabled={busy} color="danger" fill="clear" onClick={() => void remove(row)}>
                         ノートを削除
