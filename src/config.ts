@@ -50,8 +50,11 @@ export interface Endpoint {
  * WHATWG parser accepts but fetch() would resolve relative to the app's own host) are rejected.
  * No credentials, query or fragment allowed in a base URL.
  */
+import { githubRecord } from './github-connection'
 export const hasDedicatedKey = (value: string) =>
-  /hsk_[A-Za-z0-9._~+/-]{12,}|g2(?:(?:rm|qa|sc|sl|br|pw|pr|ac|ar|bc|bk)_[A-Za-z0-9_-]{43}|qg_[a-f0-9]{32})/i.test(value)
+  /github_pat_[A-Za-z0-9_]{32,}|hsk_[A-Za-z0-9._~+/-]{12,}|g2(?:(?:rm|qa|sc|sl|br|pw|pr|ac|ar|bc|bk)_[A-Za-z0-9_-]{43}|qg_[a-f0-9]{32})/i.test(
+    value,
+  )
 export function canonicalBaseUrl(input: string): string | null {
   if (hasDedicatedKey(input)) return null
   const raw = input.trim()
@@ -425,6 +428,7 @@ export const DEFAULT_SETTINGS = {
   defaultAgentId: null as string | null,
   askAgentId: null as string | null,
   bookmarks: { raindrop: null, karakeep: null },
+  github: null,
   hindsight: null,
   scriptService: null,
   audience: null,
@@ -488,6 +492,7 @@ export const SettingsSchema = z.object({
   defaultAgentId: z.uuid().nullable().catch(null),
   askAgentId: z.uuid().nullable().catch(null),
   bookmarks: bookmarkSettings.catch(() => ({ raindrop: null, karakeep: null })),
+  github: githubRecord.nullable().catch(null),
   hindsight: hindsightRecord.nullable().catch(null),
   scriptService: scriptServiceRecord.nullable().catch(null),
   audience: audienceRecord.nullable().catch(null),
@@ -824,6 +829,19 @@ export function resetDocument(id: string): string {
 export function containsBookmarkKey(value: string, settings: Settings) {
   return Object.values(settings.bookmarks).some((row) => row && value.includes(row.apiKey))
 }
+export function githubKeyConflict(token: string, settings: Settings) {
+  return matchesStoredKey({ ...settings, github: null }, (key) => token.includes(key) || key.includes(token))
+}
+function conflictingGithubKey(settings: Settings) {
+  const row = settings.github
+  return (
+    !!row &&
+    (githubKeyConflict(row.apiKey, settings) ||
+      [row.destination.owner, row.destination.repo, row.destination.branch].some((x) =>
+        containsCredential(x, settings),
+      ))
+  )
+}
 function conflictingBookmarkKey(settings: Settings) {
   return Object.values(settings.bookmarks).some(
     (row) =>
@@ -848,7 +866,8 @@ function decodeSettings(raw: string): Settings {
   }
   if (!json || typeof json !== 'object' || Array.isArray(json)) throw new UnreadableSettings()
   const parsed = SettingsSchema.safeParse(json)
-  if (!parsed.success || conflictingBookmarkKey(parsed.data)) throw new UnreadableSettings()
+  if (!parsed.success || conflictingBookmarkKey(parsed.data) || conflictingGithubKey(parsed.data))
+    throw new UnreadableSettings()
   if (parsed.data.privateMode) parsed.data.debugLog = false
   if (!parsed.data.agents.some((a) => a.id === parsed.data.askAgentId)) parsed.data.askAgentId = null
   return parsed.data
@@ -880,6 +899,8 @@ export async function saveSettings(store: KeyValueStore, s: Settings): Promise<v
   if (!searchSchema.safeParse(s.search).success) throw new Error('ウェブ検索の設定を確認してください。')
   if (!bookmarkSettings.safeParse(s.bookmarks).success || conflictingBookmarkKey(s))
     throw Error('ブックマークの設定を確認してください。')
+  if (!githubRecord.nullable().safeParse(s.github).success || conflictingGithubKey(s))
+    throw Error('GitHubの接続設定と専用トークンを確認してください。')
   if (!hindsightRecord.nullable().safeParse(s.hindsight).success) throw Error('Hindsightの接続設定を確認してください。')
   if (!scriptServiceRecord.nullable().safeParse(s.scriptService)) throw new Error('台本転送の設定を確認してください。')
   if (!audienceRecord.nullable().safeParse(s.audience)) throw new Error('質問受付の設定を確認してください。')
@@ -929,6 +950,7 @@ export function withoutKeys(s: Settings): Settings {
     defaultAgentId: null,
     askAgentId: null,
     bookmarks: { raindrop: null, karakeep: null },
+    github: null,
     hindsight: null,
     scriptService: null,
     audience: null,
@@ -972,6 +994,7 @@ export function redact(text: string, s: Settings): string {
     if (agent.device) keys.add(agent.device.d)
   }
   for (const record of Object.values(s.bookmarks)) if (record) keys.add(record.apiKey)
+  if (s.github) keys.add(s.github.apiKey)
   if (s.hindsight) keys.add(s.hindsight.apiKey)
   if (s.scriptService) keys.add(s.scriptService.apiKey)
   if (s.audience) keys.add(s.audience.apiKey)
@@ -1008,6 +1031,7 @@ function matchesStoredKey(settings: Settings, matches: (key: string) => boolean)
       (a) => (!!a.endpoint.apiKey && matches(a.endpoint.apiKey)) || (!!a.device && matches(a.device.d)),
     ) ||
     Object.values(settings.bookmarks).some((record) => !!record && matches(record.apiKey)) ||
+    (!!settings.github && matches(settings.github.apiKey)) ||
     (!!settings.hindsight && matches(settings.hindsight.apiKey)) ||
     (!!settings.scriptService && matches(settings.scriptService.apiKey)) ||
     (!!settings.audience && matches(settings.audience.apiKey)) ||

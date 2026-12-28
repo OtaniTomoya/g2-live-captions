@@ -1,5 +1,6 @@
 const explicitFormats: readonly RegExp[] = [
   /g2(?:qa|sc|sl|br|pw|pr|ac|ar|bc|bk)_[A-Za-z0-9_-]{43}|g2qg_[a-f0-9]{32}/gi,
+  /github_pat_[A-Za-z0-9_]{32,}/gi,
   /hsk_[A-Za-z0-9._~+/-]{12,}={0,2}/gi,
   /g2rm_[A-Za-z0-9_-]{43}/g,
   /(?:\b|_)(?:tvly|sk|pk|rk|gsk|xai|key|api[-_]?key)[-_][A-Za-z0-9_-]{8,}/gi,
