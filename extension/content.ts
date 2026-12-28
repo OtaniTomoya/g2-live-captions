@@ -79,6 +79,7 @@ function connect(p: chrome.runtime.Port) {
       } else if (!selected) throw Error()
       else if (msg.kind === 'pick') pick(msg.field, msg.id)
       else if (msg.kind === 'prepare') reply(true)
+      else if (msg.kind === 'preview') reply(selected.snapshot(true))
       else if (msg.kind === 'read') reply(selected.snapshot())
       else if (msg.kind === 'move' && (msg.delta === 1 || msg.delta === -1))
         reply(selected.move(msg.expected, msg.delta, msg.until))

@@ -23,9 +23,9 @@ function finish(message: string) {
   port = session = undefined
   title.textContent = '接続を終了しました'
   status.textContent = message
-  go.onclick = null
+  go.onclick = el('save').onclick = el('capture').onclick = null
   preview.textContent = key.value = file.value = ''
-  for (const id of ['setup', 'go', 'preview', 'secret', 'stop']) el(id).hidden = true
+  for (const id of ['capture', 'save', 'setup', 'go', 'preview', 'secret', 'stop']) el(id).hidden = true
 }
 const failed = () =>
   finish('資料または通信を確認できません。移動結果を画面で確認し、発表画面の拡張アイコンから再開してください。')
@@ -99,33 +99,74 @@ async function start() {
         return finish('選択を確認できませんでした。ボタンの向きや表示を確認して再開してください。')
     }
     const initial = await ask<{ page: number; total: number }>({ kind: 'read' })
-    const slides = source(request, initial.total, pages)
-    const sample = await slides.read(life.signal)
-    title.textContent = '送信内容の確認'
-    status.textContent = site + '　' + sample.page + ' / ' + sample.total + ' ページ'
-    preview.textContent = sample.notes || 'このページのノートはありません'
-    preview.hidden = el('secret').hidden = false
-    el('destination').textContent =
-      new URL(url).hostname +
-      ' に発表用の鍵、ページ番号、総数' +
-      (pages ? 'と選択したファイルの各ページのノート' : mode() === 'screen' ? 'と選択領域の文字（更新後も含む）' : '') +
-      'を送信します。資料の自動照合はできません。'
-    step('接続番号を発行', async function pair() {
-      if (!input('consent').checked || !presenterKey.safeParse(key.value).success) {
-        status.textContent = '発表用の鍵と同意欄を確認してください。'
-        return step('接続番号を発行', pair)
+    if (mode() === 'screen') {
+      const registered = Array<string>(initial.total).fill('')
+      const capture = el('capture') as HTMLButtonElement,
+        save = el('save') as HTMLButtonElement
+      title.textContent = 'ノートを登録'
+      status.textContent = '発表画面を手動で送り、必要なページを読み取って登録します。未登録のページは空欄です。'
+      capture.hidden = false
+      capture.onclick = () => {
+        capture.disabled = go.disabled = true
+        save.hidden = true
+        preview.hidden = true
+        ask<{ page: number; total: number; notes: string }>({ kind: 'preview' })
+          .then((item) => {
+            life.signal.throwIfAborted()
+            if (item.total !== initial.total) throw Error()
+            capture.disabled = go.disabled = false
+            if (!slideNotes.safeParse(item.notes).success) {
+              status.textContent = 'リンクや送信できない文字を除いてください。'
+              return
+            }
+            status.textContent = '番号とノートが一致することを確認してください。再登録すると上書きされます。'
+            preview.hidden = save.hidden = false
+            preview.textContent = item.page + ' / ' + item.total + ' ページ\n' + (item.notes || '空欄')
+            save.onclick = () => {
+              registered[item.page - 1] = item.notes
+              save.hidden = preview.hidden = true
+              status.textContent = item.page + ' ページ目を登録しました。別のページも登録できます。'
+            }
+          })
+          .catch(failed)
       }
-      const check = await slides.read(life.signal)
-      if (check.page !== sample.page || check.notes !== sample.notes || !slideNotes.safeParse(check.notes).success)
-        return finish('資料が変わったか、ノートに送信できない文字やリンクがあります。')
-      life.signal.throwIfAborted()
-      const secret = key.value
-      key.value = preview.textContent = ''
-      preview.hidden = el('secret').hidden = go.hidden = true
-      go.onclick = null
-      update({ kind: 'waiting' })
-      session = presentSlides(new WebSocket(url), secret, () => !life.signal.aborted, slides, update)
-    })
+      step('登録を終えて確認へ', async () => {
+        capture.hidden = save.hidden = true
+        capture.onclick = save.onclick = null
+        await review(registered)
+      })
+      return
+    }
+    await review(pages)
+    async function review(fixed?: string[]) {
+      const slides = source(request, initial.total, fixed)
+      const sample = await slides.read(life.signal)
+      title.textContent = '送信内容の確認'
+      status.textContent = site + '　' + sample.page + ' / ' + sample.total + ' ページ'
+      preview.textContent = sample.notes || 'このページのノートはありません'
+      preview.hidden = el('secret').hidden = false
+      el('destination').textContent =
+        new URL(url).hostname +
+        ' に発表用の鍵、ページ番号、総数' +
+        (pages ? 'と選択したファイルの各ページのノート' : mode() === 'screen' ? 'と登録済みの各ページのノート' : '') +
+        'を送信します。資料の自動照合はできません。'
+      step('接続番号を発行', async function pair() {
+        if (!input('consent').checked || !presenterKey.safeParse(key.value).success) {
+          status.textContent = '発表用の鍵と同意欄を確認してください。'
+          return step('接続番号を発行', pair)
+        }
+        const check = await slides.read(life.signal)
+        if (check.page !== sample.page || check.notes !== sample.notes || !slideNotes.safeParse(check.notes).success)
+          return finish('資料が変わったか、ノートに送信できない文字やリンクがあります。')
+        life.signal.throwIfAborted()
+        const secret = key.value
+        key.value = preview.textContent = ''
+        preview.hidden = el('secret').hidden = go.hidden = true
+        go.onclick = null
+        update({ kind: 'waiting' })
+        session = presentSlides(new WebSocket(url), secret, () => !life.signal.aborted, slides, update)
+      })
+    }
   })
 }
 el('stop').onclick = () => finish('発表を停止しました。操作中だった場合は資料の位置を確認してください。')

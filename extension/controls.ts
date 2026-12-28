@@ -37,7 +37,6 @@ function label(el: HTMLElement) {
 }
 export function controls(assertOwner: () => void, total?: number) {
   const picks = new Map<Binding, () => HTMLElement>()
-  let previous: { page: number; notes: string } | undefined
   function pick(kind: Binding, target: HTMLElement) {
     assertOwner()
     const el = kind === 'previous' || kind === 'next' ? target.closest<HTMLElement>(buttons) : target
@@ -73,17 +72,14 @@ export function controls(assertOwner: () => void, total?: number) {
     resolve()
     picks.set(kind, resolve)
   }
-  function snapshot() {
+  function snapshot(preview = false) {
     const counter = picks.get('counter')?.()
     if (!counter) throw Error()
     picks.get('previous')?.()
     picks.get('next')?.()
-    const notes = picks.get('notes')?.().innerText ?? ''
+    const notes = preview ? (picks.get('notes')?.().innerText ?? '') : ''
     if (notes.length > 4096) throw Error()
     const current = position(counter.innerText, total)
-    // Commit the pair only when both parts have changed, regardless of update order.
-    if (previous && (previous.page === current.page) !== (previous.notes === notes)) return { ...current, notes: '' }
-    previous = { page: current.page, notes }
     return { ...current, notes }
   }
   function move(expected: ReturnType<typeof snapshot>, delta: 1 | -1, until: number) {

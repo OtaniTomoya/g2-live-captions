@@ -83,11 +83,12 @@ it('checks direction, visibility, identity, deck, page, notes and deadline befor
   c.pick('next', next)
   c.pick('notes', notes)
   const initial = c.snapshot()
-  assert.deepEqual(initial, { page: 1, total: 3, notes: '話題' })
+  assert.deepEqual(initial, { page: 1, total: 3, notes: '' })
+  expect(c.snapshot(true).notes).toBe('話題')
   const act = () => c.move(initial, 1, Date.now() + 1000)
   assert.equal(act().kind, 'sent')
   notes.innerText = 'changed'
-  assert.equal(act().kind, 'skipped')
+  expect(c.snapshot().notes).toBe('')
   notes.innerText = '話題'
   counter.textContent = '2 / 3'
   notes.innerText = 'second'
@@ -195,28 +196,32 @@ it('does not authorize an operation after a suspended document wakes to an ended
   ).rejects.toThrow()
   expect(calls).toEqual([{ kind: 'prepare' }])
 })
-it('never associates the previous note with an advanced counter while a transition is in progress', () => {
-  const counter = document.createElement('div'),
-    notes = document.createElement('div')
-  for (const el of [counter, notes]) {
-    document.body.append(el)
-    el.checkVisibility = () => true
-    el.getBoundingClientRect = () => new DOMRect(1, 1, 30, 30)
-  }
-  counter.innerText = '1/3'
-  notes.innerText = '最初'
-  const c = controls(() => {})
-  c.pick('counter', counter)
-  c.pick('notes', notes)
-  expect(c.snapshot().notes).toBe('最初')
-  counter.innerText = '2/3'
-  expect(c.snapshot()).toEqual({ page: 2, total: 3, notes: '' })
-  expect(c.snapshot().notes).toBe('')
-  notes.innerText = '次の話題'
-  expect(c.snapshot().notes).toBe('次の話題')
-  document.body.replaceChildren()
-})
-it('holds a note that arrives before its page number until the counter advances', () => {
+
+it.each([
+  [
+    'counter first',
+    [
+      [2, 'A'],
+      [2, 'B'],
+    ],
+  ],
+  [
+    'note first',
+    [
+      [1, 'B'],
+      [2, 'B'],
+    ],
+  ],
+  [
+    'empty during the change',
+    [
+      [2, ''],
+      [2, 'B'],
+      [3, 'B'],
+      [3, 'C'],
+    ],
+  ],
+] as const)('uses only page-confirmed notes during transitions: %s', async (_, frames) => {
   const counter = document.createElement('div'),
     notes = document.createElement('div')
   for (const el of [counter, notes]) {
@@ -229,11 +234,15 @@ it('holds a note that arrives before its page number until the counter advances'
   const c = controls(() => {})
   c.pick('counter', counter)
   c.pick('notes', notes)
-  expect(c.snapshot().notes).toBe('A')
-  notes.innerText = 'B'
-  expect(c.snapshot().notes).toBe('')
-  counter.innerText = '2/3'
-  expect(c.snapshot().notes).toBe('B')
-  expect(c.snapshot().notes).toBe('B')
+  const pages = ['A', 'B', 'C']
+  const slides = source(async <T>() => c.snapshot() as T, 3, pages)
+  const signal = new AbortController().signal
+  expect((await slides.read(signal)).notes).toBe('A')
+  for (const [page, note] of frames) {
+    counter.innerText = page + '/3'
+    notes.innerText = note
+    expect(c.snapshot().notes).toBe('')
+    expect((await slides.read(signal)).notes).toBe(pages[page - 1])
+  }
   document.body.replaceChildren()
 })

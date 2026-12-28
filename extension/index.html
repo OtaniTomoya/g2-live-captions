@@ -6,11 +6,13 @@
 <fieldset hidden id="setup">
 <legend>ノートの取得元</legend>
 <label><input name="mode" type="radio" value="none" checked>ページ番号のみ</label>
-<label><input name="mode" type="radio" value="screen">発表画面で選ぶ領域</label>
+<label><input name="mode" type="radio" value="screen">発表画面からページごとに登録</label>
 <label><input name="mode" type="radio" value="file">手元の PowerPoint ファイル</label>
 <input type="file" id="file" aria-label="発表資料" accept=".pptx" hidden>
 <label>総ページ数（現在の番号しか表示されない場合）<input type="number" id="total" min="1" max="10000" placeholder="例　24"></label>
 </fieldset>
+<button type="button" hidden id="capture">現在のページを読み取る</button>
+<button type="button" hidden id="save">表示中のノートを登録</button>
 <pre hidden id="preview"></pre>
 <section hidden id="secret"><p id="destination"></p>
 <label>発表用の鍵<input id="key" type="password" autocomplete="off" spellcheck="false"></label>
