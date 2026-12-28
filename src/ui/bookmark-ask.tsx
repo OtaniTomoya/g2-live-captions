@@ -1,9 +1,9 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
-import { searchBookmarks, validBookmarkConnection } from '../bookmarks'
+import { searchBookmarks, usableBookmark, validBookmarkConnection } from '../bookmarks'
 import { containsCredential, llmForUse, originOf, type Settings, unsafeModelLabel, validateLlmRecord } from '../config'
 import { abortable } from '../llm/client'
 import { manualQuestion } from '../manual'
-import { type Turn, usableBookmark } from '../phone-chat'
+import type { Turn } from '../phone-chat'
 import type { Hit } from '../search'
 import { AnswerMarkdown } from './answer-markdown'
 import { CodeAnswer } from './code-answer'
@@ -128,16 +128,11 @@ export function BookmarkAsk({ settings, service, initial }: { settings: Settings
       const result = await searchBookmarks(row, query, settings, lifetime, valid)
       if (!valid()) return
       if (!result.ok) return op.report(messages[result.reason])
-      const usable = result.hits.filter(({ title, content }) => usableBookmark({ title, content }, settings))
-      list(usable)
+      list(result.hits)
       op.report(
-        !usable.length
-          ? result.hits.length
-            ? messages.unusable
-            : '一致するブックマークはありません。'
-          : usable.length +
-              '件を表示しています。' +
-              (result.truncated || usable.length !== result.hits.length ? '一部の結果を省略しました。' : ''),
+        !result.hits.length
+          ? '一致するブックマークはありません。'
+          : result.hits.length + '件を表示しています。' + (result.truncated ? '一部の結果を省略しました。' : ''),
       )
     })
   return (

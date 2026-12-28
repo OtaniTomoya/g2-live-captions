@@ -1873,7 +1873,7 @@ After a successful End, offer one better mode on Home for the most recently save
 ## 201. Bookmark connection settings (I-175)
 
 - Store Raindrop and Karakeep credentials independently in the local settings store with a new random revision per save. Never back up, log or display saved keys. Include both in stored-secret checks. Saving, replacing and deleting require explicit confirmation and never contact either provider. An obsolete origin can only be forgotten or replaced using a newly entered credential. Private mode permits deletion only.
-- Show the packaged HTTPS destination and explain that the app will use the credential only to read bookmarks, even if the provider grants broader permissions. Reject known credentials from other providers. Cancel pending approvals and discard input on navigation, background, host exit or settings change. A stored connection is not permission to search.
+- Show the packaged HTTPS destination and explain that the app will use the credential only to read bookmarks, even if the provider grants broader permissions. Reject known credentials and recognizable key formats from other providers. Reject reuse of a saved bookmark key in other service credentials during settings reads, writes and provider tests. Cancel pending approvals and discard input on navigation, background, host exit or settings change. A stored connection is not permission to search.
 
 ## 202. Ask with a selected bookmark (I-175)
 

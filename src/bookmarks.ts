@@ -1,9 +1,29 @@
+import { find } from 'linkifyjs'
 import { z } from 'zod'
 import { backupCredential } from './backup-credential'
 import { type bookmarkConnection, bookmarkRecord, containsStoredKey, hasDedicatedKey, type Settings } from './config'
 import { abortable } from './llm/client'
 import { bookmarkOrigin } from './providers'
 import { type Hit, limitedBody } from './search'
+import { SECRET_FORMATS } from './secret-formats'
+
+const bookmarkText = z.strictObject({ title: z.string().min(1).max(320), content: z.string().max(1200) })
+export type BookmarkText = z.infer<typeof bookmarkText>
+export function usableBookmark(data: BookmarkText, settings: Settings) {
+  return (
+    bookmarkText.safeParse(data).success &&
+    !!data.title.trim() &&
+    [data.title, data.content].every((text) => {
+      const normalized = text.normalize('NFKC')
+      return (
+        !backupCredential(text, settings) &&
+        !find(normalized).length &&
+        !normalized.includes('://') &&
+        !/[\p{Cc}\p{Bidi_Control}]/u.test(text)
+      )
+    })
+  )
+}
 export type BookmarkConnection = z.infer<typeof bookmarkConnection>
 const label = z.string().max(8192).nullish()
 const href = z.url({ protocol: /^https?$/ }).max(2048)
@@ -48,6 +68,7 @@ export function validBookmarkConnection(c: BookmarkConnection, settings: Setting
   return (
     origin === bookmarkOrigin(service) &&
     !hasDedicatedKey(apiKey) &&
+    !SECRET_FORMATS.some((pattern) => apiKey.search(pattern) >= 0) &&
     !(existing && existing.origin !== origin && existing.apiKey === apiKey) &&
     !containsStoredKey(apiKey, { ...settings, bookmarks: { ...settings.bookmarks, [service]: null } })
   )
@@ -119,6 +140,7 @@ export async function searchBookmarks(
       .slice(0, 11)
       .map((row) => readHit(row, service, unsafe))
       .filter((h) => !!h)
+      .filter(({ title, content }) => usableBookmark({ title, content }, settings))
     if (!hits.length && rows.length) return fail('unusable')
     return { ok: true, hits: hits.slice(0, 10), truncated: rows.length > 10 || hits.length < rows.length }
   } catch {

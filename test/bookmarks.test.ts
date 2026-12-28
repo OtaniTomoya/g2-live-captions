@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { searchBookmarks } from '../src/bookmarks'
-import { DEFAULT_SETTINGS, SettingsSchema } from '../src/config'
+import { DEFAULT_SETTINGS, loadSettings, SettingsSchema, saveSettings } from '../src/config'
 import { bookmarkOrigin, KARAKEEP_ORIGINS, networkWhitelist } from '../src/providers'
 
 const settings = SettingsSchema.parse(DEFAULT_SETTINGS)
@@ -221,4 +221,31 @@ it('marks shortened excerpts and omits completely empty results', async () => {
     hits: [{ ...hit, title: '題名なし', content: '旅'.repeat(599) + '…' }],
     truncated: true,
   })
+})
+
+it.each(['sk-proj-synthetic12345', 'tvly-synthetic12345', 'AIza' + 'a'.repeat(24)])(
+  'refuses foreign formats %#',
+  async (apiKey) => {
+    const row = { ...drop, apiKey }
+    const local = { ...settings, bookmarks: { ...settings.bookmarks, raindrop: row } }
+    expect(await searchBookmarks(row, query, local, new AbortController().signal, () => true)).toEqual({
+      ok: false,
+      reason: 'config',
+    })
+    expect(request).not.toHaveBeenCalled()
+  },
+)
+it('rejects a bookmark token reused by a provider on write and read', async () => {
+  const local = structuredClone(settings)
+  local.llmProviders[0]!.endpoint.apiKey = token
+  const kv = { get: async () => JSON.stringify(local), set: vi.fn(async () => true) }
+  await expect(saveSettings(kv, local)).rejects.toThrow()
+  expect(kv.set).not.toHaveBeenCalled()
+  await expect(loadSettings(kv)).rejects.toThrow()
+})
+it('filters embedded links before limiting to ten', async () => {
+  request.mockResolvedValueOnce(
+    Response.json({ result: true, items: [...Array(10).fill({ ...item, title: 'example.org' }), item] }),
+  )
+  expect(await run()).toEqual({ ok: true, hits: [hit], truncated: true })
 })

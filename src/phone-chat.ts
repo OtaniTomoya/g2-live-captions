@@ -1,7 +1,5 @@
-import { find } from 'linkifyjs'
-import { z } from 'zod'
 import { answerParts, explanation } from './answer-markdown'
-import { backupCredential } from './backup-credential'
+import { type BookmarkText, usableBookmark } from './bookmarks'
 import { saveChat } from './chat-history'
 import { validPhoto } from './chat-photo'
 import { containsCredential, type Settings } from './config'
@@ -13,23 +11,6 @@ import { abortable, LlmError, type LlmTransport } from './llm/client'
 import { epoch } from './notes'
 
 export type Turn = { question: string; answer: ReturnType<typeof codeAnswer> }
-const bookmarkText = z.strictObject({ title: z.string().min(1).max(320), content: z.string().max(1200) })
-export type BookmarkText = z.infer<typeof bookmarkText>
-export function usableBookmark(data: BookmarkText, settings: Settings) {
-  return (
-    bookmarkText.safeParse(data).success &&
-    !!data.title.trim() &&
-    [data.title, data.content].every((text) => {
-      const normalized = text.normalize('NFKC')
-      return (
-        !backupCredential(text, settings) &&
-        !find(normalized).length &&
-        !normalized.includes('://') &&
-        !/[\p{Cc}\p{Bidi_Control}]/u.test(text)
-      )
-    })
-  )
-}
 export type ChatRequest = {
   bookmark?: BookmarkText
   settings: Settings

@@ -815,6 +815,21 @@ export function resetDocument(id: string): string {
   return JSON.stringify({ version: 2, resetId: id })
 }
 
+export function containsBookmarkKey(value: string, settings: Settings) {
+  return Object.values(settings.bookmarks).some((row) => row && value.includes(row.apiKey))
+}
+function conflictingBookmarkKey(settings: Settings) {
+  return Object.values(settings.bookmarks).some(
+    (row) =>
+      row &&
+      (SECRET_FORMATS.some((pattern) => row.apiKey.search(pattern) >= 0) ||
+        matchesStoredKey(
+          { ...settings, bookmarks: { ...settings.bookmarks, [row.service]: null } },
+          (key) => key.includes(row.apiKey) || row.apiKey.includes(key),
+        )),
+  )
+}
+
 export class UnreadableSettings extends Error {}
 
 /** A broken document is not an empty store. Keep §8's field-level recovery for valid objects. */
@@ -827,7 +842,7 @@ function decodeSettings(raw: string): Settings {
   }
   if (!json || typeof json !== 'object' || Array.isArray(json)) throw new UnreadableSettings()
   const parsed = SettingsSchema.safeParse(json)
-  if (!parsed.success) throw new UnreadableSettings()
+  if (!parsed.success || conflictingBookmarkKey(parsed.data)) throw new UnreadableSettings()
   if (parsed.data.privateMode) parsed.data.debugLog = false
   if (!parsed.data.agents.some((a) => a.id === parsed.data.askAgentId)) parsed.data.askAgentId = null
   return parsed.data
@@ -857,7 +872,8 @@ export function canAddRecord(s: Settings, kind: ProviderKind): boolean {
  */
 export async function saveSettings(store: KeyValueStore, s: Settings): Promise<void> {
   if (!searchSchema.safeParse(s.search).success) throw new Error('ウェブ検索の設定を確認してください。')
-  if (!bookmarkSettings.safeParse(s.bookmarks).success) throw Error('ブックマークの設定を確認してください。')
+  if (!bookmarkSettings.safeParse(s.bookmarks).success || conflictingBookmarkKey(s))
+    throw Error('ブックマークの設定を確認してください。')
   if (!hindsightRecord.nullable().safeParse(s.hindsight).success) throw Error('Hindsightの接続設定を確認してください。')
   if (!scriptServiceRecord.nullable().safeParse(s.scriptService)) throw new Error('台本転送の設定を確認してください。')
   if (!audienceRecord.nullable().safeParse(s.audience)) throw new Error('質問受付の設定を確認してください。')
