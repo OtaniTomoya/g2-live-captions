@@ -1,0 +1,197 @@
+import 'fake-indexeddb/auto'
+import { afterEach, beforeEach, expect, it } from 'vitest'
+import { createSnapshot } from '../src/backup-snapshot'
+import { DEFAULT_SETTINGS, SettingsSchema } from '../src/config'
+import { AppDB } from '../src/db'
+import { session } from './helpers/lifecycle'
+
+let db: AppDB
+const settings = SettingsSchema.parse(DEFAULT_SETTINGS)
+const id = crypto.randomUUID()
+const run = () => createSnapshot(db, settings, () => true, new AbortController().signal)
+beforeEach(async () => {
+  db = new AppDB(crypto.randomUUID())
+  await db.open()
+  await db.sessions.add({ ...session(id), endedAt: 50 })
+})
+afterEach(async () => {
+  await db.delete()
+})
+
+import { restoreDatabase } from '../src/backup-commit'
+import { loadModes } from '../src/db'
+
+let target: AppDB
+beforeEach(async () => {
+  target = new AppDB(crypto.randomUUID())
+  await target.open()
+  await loadModes(target)
+  await loadModes(db)
+  await db.segments.add({ id: 123, sessionId: id, text: '例', speaker: 'self', at: 1 })
+})
+afterEach(async () => {
+  await target.delete()
+})
+const restore = async (signal = new AbortController().signal) =>
+  restoreDatabase(
+    target,
+    (await run()).bytes,
+    settings,
+    () => true,
+    signal,
+    () => settings,
+  )
+it('only restores once and leaves historical usage alone', async () => {
+  const usage = { day: '2026-12-27', llmCalls: 1, costUsd: null }
+  await target.usage.put(usage)
+  await restore()
+  expect(await target.segments.get(123)).toMatchObject({ sessionId: id, text: '例' })
+  expect(await target.usage.toArray()).toEqual([usage])
+  await expect(restore()).rejects.toMatchObject({ reason: 'unavailable' })
+})
+it('preserves a changed built-in mode', async () => {
+  await target.modes.update('conversation', { name: '変更' })
+  await expect(restore()).rejects.toMatchObject({ reason: 'unavailable' })
+  expect((await target.modes.get('conversation'))?.name).toBe('変更')
+  expect(await target.sessions.count()).toBe(0)
+})
+it('rolls back previously inserted rows if writing speech fails', async () => {
+  const modes = await target.modes.toArray()
+  target.segments.hook('creating', () => {
+    throw Error('private example')
+  })
+  await expect(restore()).rejects.toMatchObject({ reason: 'invalid', message: 'backup unavailable' })
+  expect(await target.sessions.count()).toBe(0)
+  expect(await target.modes.toArray()).toEqual(modes)
+})
+it('rolls back cancellation while writing', async () => {
+  const controller = new AbortController()
+  target.segments.hook('creating', () => controller.abort())
+  await expect(restore(controller.signal)).rejects.toMatchObject({ reason: 'cancelled' })
+  expect(await target.sessions.count()).toBe(0)
+  expect(await target.segments.count()).toBe(0)
+})
+it('must own its transaction and rejects a lost foreground grant', async () => {
+  const { bytes } = await run()
+  await target.transaction('rw', target.tables, async () => {
+    await expect(
+      restoreDatabase(
+        target,
+        bytes,
+        settings,
+        () => true,
+        new AbortController().signal,
+        () => settings,
+      ),
+    ).rejects.toMatchObject({ reason: 'unavailable' })
+  })
+  let owner = true
+  target.segments.hook('creating', () => {
+    owner = false
+  })
+  await expect(
+    restoreDatabase(
+      target,
+      bytes,
+      settings,
+      () => owner,
+      new AbortController().signal,
+      () => settings,
+    ),
+  ).rejects.toMatchObject({ reason: 'cancelled' })
+  expect(await target.sessions.count()).toBe(0)
+})
+it('blocks pending deletion, retention and an existing memory grant', async () => {
+  await target.deletion.put({ id: 'pending', scope: 'privacy' })
+  await expect(restore()).rejects.toMatchObject({ reason: 'unavailable' })
+  await target.deletion.clear()
+  await target.retention.put({
+    id: 'local',
+    days: 30,
+    revision: crypto.randomUUID(),
+    checked: 100,
+    pending: [{ id, end: 50, since: 90 }],
+  })
+  await expect(restore()).rejects.toMatchObject({ reason: 'unavailable' })
+  await target.retention.clear()
+  await target.memoryGrants.put({ id: 'agent', generation: crypto.randomUUID() })
+  await expect(restore()).rejects.toMatchObject({ reason: 'unavailable' })
+  expect(await target.sessions.count()).toBe(0)
+})
+it('preserves auto-increment headroom and rejects out-of-range dates', async () => {
+  const { bytes } = await run()
+  const data = JSON.parse(new TextDecoder().decode(bytes))
+  const encode = () => new TextEncoder().encode(JSON.stringify(data))
+  const c = data.conversations[0]
+  const row = c.speech.segments[0]
+  row.id = Number.MAX_SAFE_INTEGER
+  await expect(
+    restoreDatabase(
+      target,
+      encode(),
+      settings,
+      () => true,
+      new AbortController().signal,
+      () => settings,
+    ),
+  ).rejects.toMatchObject({ reason: 'invalid' })
+  row.id = 123
+  c.info.startedAt = 1e20
+  await expect(
+    restoreDatabase(
+      target,
+      encode(),
+      settings,
+      () => true,
+      new AbortController().signal,
+      () => settings,
+    ),
+  ).rejects.toMatchObject({ reason: 'invalid' })
+  c.info.startedAt = 0
+  row.at = -1e20
+  await expect(
+    restoreDatabase(
+      target,
+      encode(),
+      settings,
+      () => true,
+      new AbortController().signal,
+      () => settings,
+    ),
+  ).rejects.toMatchObject({ reason: 'invalid' })
+  expect(await target.sessions.count()).toBe(0)
+})
+it('requires fresh approval for AI use bound to the exact settings through commit', async () => {
+  const { bytes } = await run()
+  for (const approval of [undefined, { ...settings }]) {
+    await expect(
+      restoreDatabase(
+        target,
+        bytes,
+        settings,
+        () => true,
+        new AbortController().signal,
+        () => approval,
+      ),
+    ).rejects.toMatchObject({ reason: 'unavailable' })
+  }
+  let allowed = true
+  target.segments.hook('creating', () => {
+    allowed = false
+  })
+  await expect(
+    restoreDatabase(
+      target,
+      bytes,
+      settings,
+      () => true,
+      new AbortController().signal,
+      () => (allowed ? settings : undefined),
+    ),
+  ).rejects.toMatchObject({ reason: 'unavailable' })
+  expect(await target.sessions.count()).toBe(0)
+})
+it('does not add an empty template row to the source row budget', async () => {
+  await restore()
+  expect(await target.recapSettings.count()).toBe(0)
+})
