@@ -2,7 +2,7 @@
 import 'fake-indexeddb/auto'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { networkWhitelist, SCRIPT_WORKERS, SLIDE_WORKERS, scriptOrigin, slideSocketUrl } from '../src/providers'
-import { $, click, configured, harness, input, settle, top } from './helpers/ui'
+import { $, click, configured, FAKE_LLM_KEY, harness, input, settle, top } from './helpers/ui'
 
 const roots = SLIDE_WORKERS as Set<string>
 const site = 'https://slides.invalid'
@@ -133,4 +133,36 @@ it('warns on manual disconnect while a movement is outstanding', async () => {
   await tap('next')
   await tap('end')
   expect(top().textContent).toContain('操作結果は不明')
+})
+it('clears comparison on approval before receiving the first slide', async () => {
+  await connect()
+  await receive({ type: 'ready' })
+  expect(top().textContent).not.toContain('654321')
+  expect(top().textContent).toContain('最初のスライド')
+})
+it('warns both screens when unsafe notes cross a pending move', async () => {
+  const { h } = await connect()
+  const failed = vi.fn()
+  h.env.controller.openSlides = () => ({ failed, update: vi.fn(), close: vi.fn() })
+  await receive({ type: 'ready' })
+  await receive(first)
+  await tap('lens')
+  await tap('next')
+  await receive({ ...first, revision: 2, notes: 'x' + FAKE_LLM_KEY })
+  expect(top().textContent).toContain('操作結果は不明')
+  expect(failed).toHaveBeenCalledExactlyOnceWith(true)
+})
+it('starts each new slide at the beginning of its notes', async () => {
+  await connect()
+  await receive({ type: 'ready' })
+  const notes = '発表'.repeat(300)
+  await receive({ ...first, notes })
+  const label = () => $('ion-label.ion-text-wrap', top())
+  const old = label()
+  old.scrollTop = 300
+  await tap('next')
+  expect(label()).toBe(old)
+  await receive({ ...first, notes, page: 2, revision: 2, ack: 1 })
+  expect(label()).not.toBe(old)
+  expect(label().scrollTop || 0).toBe(0)
 })

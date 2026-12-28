@@ -3,7 +3,10 @@ import { phoneInput, type RelayOutput, relayOutput } from './slide-protocol'
 export type Observation = Extract<RelayOutput, { type: 'observe' }>
 export type SlideView = { slide: Observation; started: number; busy: boolean }
 export type SlideStatus =
-  { kind: 'verify'; compare: string } | { kind: 'ready'; view: SlideView } | { kind: 'ended'; uncertain: boolean }
+  | { kind: 'verify'; compare: string }
+  | { kind: 'waiting' }
+  | { kind: 'ready'; view: SlideView }
+  | { kind: 'ended'; uncertain: boolean }
 export interface SlideSession {
   move(delta: 1 | -1, revision: number): void
   close(): void
@@ -101,6 +104,7 @@ export function joinSlides(
         started = performance.now()
         deadline = now() + 5000
         limit = now() + 14400000
+        update({ kind: 'waiting' })
       } else if ((phase === 'waiting' || phase === 'live') && data.type === 'observe') {
         const last = view?.slide
         const ack = last?.ack ?? 0

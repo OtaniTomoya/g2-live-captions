@@ -117,7 +117,7 @@ export function SlidesPage() {
       if (!detached) {
         if (error && a.viewer && current()) {
           failing.current = a.viewer
-          a.viewer.failed(error === unknown)
+          a.viewer.failed(a.busy || error === unknown)
         } else a.viewer?.close()
       }
       show(undefined)
@@ -143,6 +143,7 @@ export function SlidesPage() {
             if (containsStoredKey(state.compare, settings)) return stop(false, lost)
             return say('照合番号　' + state.compare + '　PCと一致する場合だけPCで承認してください。')
           }
+          if (state.kind === 'waiting') return say('PCで承認されました。最初のスライドを待っています。')
           if (unsafeTranscript(state.view.slide.notes, settings))
             return stop(false, 'ノートに非表示の情報が含まれるため接続を終了しました。')
           a.busy = state.view.busy
@@ -214,8 +215,11 @@ export function SlidesPage() {
             <ion-list-header>
               {slide.page} / {slide.total}　経過 {clock}
             </ion-list-header>
-            <ion-item>
-              <ion-label class="ion-text-wrap" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+            <ion-item key={slide.page}>
+              <ion-label
+                class="ion-text-wrap"
+                style={{ maxHeight: '35vh', overflowY: 'auto', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}
+              >
                 {slide.notes || 'ノートなし'}
               </ion-label>
             </ion-item>
