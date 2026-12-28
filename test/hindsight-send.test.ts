@@ -92,3 +92,19 @@ it('blocks renewed confirmation while the first request can still be in flight',
   }
   expect(await pending).toBe('unknown')
 })
+it('never dispatches when a slow reservation leaves less than the request timeout', async () => {
+  const preview = await previewSpeech(db, id, owner)
+  const now = Date.now()
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+  function delayCommit() {
+    clock.mockReturnValue(now + 15000)
+  }
+  db.sessions.hook('updating', delayCommit)
+  try {
+    expect(await deliverPreview(db, preview!, owner)).toBe('cancelled')
+    expect(request).not.toHaveBeenCalled()
+  } finally {
+    db.sessions.hook('updating').unsubscribe(delayCommit)
+    clock.mockRestore()
+  }
+})

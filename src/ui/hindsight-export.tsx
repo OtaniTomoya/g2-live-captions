@@ -31,7 +31,10 @@ export function HindsightExport({ session }: { session: SessionRow }) {
     return null
   return (
     <>
-      <Hint>Hindsightへ書き込みます。{session.hindsight && '前回の送信：' + outcome[session.hindsight.state]}</Hint>
+      <Hint>
+        Hindsightへ書き込みます。
+        {opened !== settings && session.hindsight && '前回の送信：' + outcome[session.hindsight.state]}
+      </Hint>
       {opened === settings ? (
         <Review key={session.id} settings={settings} id={session.id} close={() => set(undefined)} />
       ) : (
@@ -132,6 +135,7 @@ function Review({ settings, id, close }: { settings: Settings; id: string; close
   }
   return (
     <div ref={anchor}>
+      {data?.previous && <Hint>前回の送信：{outcome[data.previous.state]}</Hint>}
       {message && <Hint>{message}</Hint>}
       {data && (
         <>

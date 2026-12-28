@@ -79,6 +79,9 @@ it.each(['success', 'leave', 'cancel', 'changed', 'cover', 'delete', 'interrupt'
     await settle()
     if (interrupt) {
       await vi.waitFor(() => expect(request).toHaveBeenCalledOnce())
+      await settle()
+      expect(top().textContent).toContain('送信しています')
+      expect(top().textContent).not.toContain('前回の送信：')
       if (kind === 'interrupt') window.dispatchEvent(new Event('pagehide'))
       if (kind === 'disconnect') await env.store.update((s) => ({ ...s, hindsight: null }))
       if (kind === 'remove') await db.sessions.delete(id)

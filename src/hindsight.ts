@@ -37,6 +37,7 @@ export async function retainSpeech(
   settings: Settings,
   signal: AbortSignal,
   current: () => boolean,
+  reservedUntil?: number,
 ) {
   if (signal.aborted || !current() || settings.privateMode) return 'cancelled'
   const parsed = connection.safeParse(destination)
@@ -58,7 +59,9 @@ export async function retainSpeech(
   const body = JSON.stringify({ async: true, operation_id: operation, items: [{ document_id: document, content }] })
   if (body.includes(apiKey) || containsStoredKey(body, settings) || new TextEncoder().encode(body).length > 128 * 1024)
     return 'invalid'
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(20000)])
+  const timeout = 20000
+  if (reservedUntil !== undefined && Date.now() + timeout >= reservedUntil) return 'cancelled'
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeout)])
   try {
     const response = await abortable(
       fetch(origin + '/v1/default/banks/' + bank + '/memories', {

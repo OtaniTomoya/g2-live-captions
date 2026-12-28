@@ -83,12 +83,14 @@ export async function deliverPreview(db: AppDB, preview: HindsightPreview, owner
   if (reserved === 'pending') return 'pending'
   const { attempt, current } = reserved
   const { origin, bank, apiKey } = connection
+  const reservedUntil = attempt.started + 30000
   const result = await retainSpeech(
     { origin, bank, apiKey },
     { document: attempt.document, content: current.content },
     settings,
     signal,
-    () => active() && Date.now() >= attempt.started && Date.now() - attempt.started < 30000,
+    () => active() && Date.now() >= attempt.started && Date.now() < reservedUntil,
+    reservedUntil,
   )
   if (result !== 'unknown') {
     await db
