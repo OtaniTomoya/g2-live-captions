@@ -43,7 +43,7 @@ const document = z.object({
   revisionId: revision,
   tabs: z.tuple([
     z.object({
-      tabId: z.string().min(1).max(256),
+      tabProperties: z.object({ tabId: z.string().min(1).max(256) }),
       childTabs: z.array(z.never()).optional(),
       documentTab: z.object({
         headers: absent,
@@ -166,7 +166,7 @@ export async function deliverDrive({
       fingerprint,
       revision: before.revisionId,
       version: meta.version,
-      tab: tab.tabId,
+      tab: tab.tabProperties.tabId,
       end: parts[parts.length - 1]!.endIndex,
       empty:
         parts.length === 2 &&

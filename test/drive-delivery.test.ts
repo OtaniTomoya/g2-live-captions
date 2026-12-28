@@ -38,7 +38,7 @@ const doc = {
   revisionId: 'a',
   tabs: [
     {
-      tabId: 't.0',
+      tabProperties: { tabId: 't.synthetic' },
       documentTab: {
         body: {
           content: [
@@ -67,6 +67,11 @@ it('creates exactly one private document and captures only the acknowledged vers
   expect(calls.filter((c) => c[1]?.method === 'POST')).toHaveLength(2)
   expect(calls[0]![0]).toBe('https://www.googleapis.com/drive/v3/files?fields=id')
   expect(calls[0]![1]!.body).not.toContain('項目')
+  const { requests } = JSON.parse(String(calls[5]![1]?.body))
+  for (const operation of requests) {
+    const edit = Object.values(operation)[0] as { location?: unknown; range?: unknown }
+    expect(edit.location ?? edit.range).toMatchObject({ tabId: 't.synthetic' })
+  }
   expect(calls[5]![0]).toBe('https://docs.googleapis.com/v1/documents/file_1:batchUpdate')
   expect(JSON.parse(String(calls[5]![1]!.body)).writeControl.requiredRevisionId).toBe('a')
   for (const [url, init] of calls) {
@@ -145,7 +150,7 @@ it('refuses to overwrite a nonempty file found via recovery', async () => {
     ...doc,
     tabs: [
       {
-        tabId: 't.0',
+        tabProperties: { tabId: 't.synthetic' },
         documentTab: {
           body: {
             content: [
@@ -177,7 +182,11 @@ it('requires the same content and formatting when only the Drive version still m
   const saved = await deliverDrive({ ...base, action: update })
   if (!saved.ok) throw Error()
   network.mockReset()
-  const edited = { ...doc, revisionId: 'c', tabs: [{ ...doc.tabs[0], title: 'changed' }] }
+  const edited = {
+    ...doc,
+    revisionId: 'c',
+    tabs: [{ ...doc.tabs[0], tabProperties: { ...doc.tabs[0]!.tabProperties, title: 'changed' } }],
+  }
   setup(edited, { ...meta, version: '2' }, edited)
   expect(await deliverDrive({ ...base, action: { kind: 'update', previous: saved.receipt } })).toEqual({
     ok: false,
@@ -235,5 +244,15 @@ it.each(['sessions', 'recaps', 'segments', 'deletion'])(
     } finally {
       await db.delete()
     }
+  },
+)
+
+it.each([undefined, {}, { tabId: '' }])(
+  'rejects missing nested tab IDs even if a top-level ID exists %#',
+  async (tabProperties) => {
+    const invalid = { ...doc, tabs: [{ ...doc.tabs[0], tabId: 'unexpected', tabProperties }] }
+    setup(invalid, meta, invalid, meta, result)
+    expect((await deliverDrive({ ...base, action: update })).ok).toBe(false)
+    expect(network).toHaveBeenCalledTimes(1)
   },
 )
