@@ -311,7 +311,8 @@ export function TranscriptDraft({ session, segments, terms = [], reload, unavail
                 <span style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
                   発言{start + i + 1}
                   {'　'}
-                  {fmtTime(row.at)}　{role}　{participantLabel(people, c.participantId) ?? '未割り当て'}
+                  {fmtTime(row.at)}　{row.source === 'tab' && 'タブ・'}
+                  {role}　{participantLabel(people, c.participantId) ?? '未割り当て'}
                 </span>
               </ion-checkbox>
             </ion-item>

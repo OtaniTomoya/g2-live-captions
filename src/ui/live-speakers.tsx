@@ -205,7 +205,7 @@ export function SpeakerEditor({
                   }}
                 >
                   <span style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
-                    {fmtTime(line.at)}　
+                    {fmtTime(line.at)}　{line.source === 'tab' && 'タブ・'}
                     {participantLabel(people, line.participantId) ??
                       (line.speaker === 'unknown' ? '話者不明' : SPEAKER_LABEL[line.speaker])}
                     <br />
@@ -232,16 +232,18 @@ export function SpeakerEditor({
           <Hint>
             声を覚えるには、登録済みの話者を選び、その人に割り当てた発言だけにチェックを付けます。自分は90秒、ほかの人は15秒以上必要です。照合中の直近の発話が対象です。
           </Hint>
-          {person && ids.size > 0 && lines.every((l) => !ids.has(l.id) || l.participantId === person.id) && (
-            <>
-              <ion-button disabled={busy} onClick={(e: Event) => void learn(e, true)}>
-                自分の声を覚える
-              </ion-button>
-              <ion-button disabled={busy || person.name === '自分'} onClick={(e: Event) => void learn(e, false)}>
-                ほかの人の声を覚える
-              </ion-button>
-            </>
-          )}
+          {person &&
+            ids.size > 0 &&
+            lines.every((l) => !ids.has(l.id) || (l.source !== 'tab' && l.participantId === person.id)) && (
+              <>
+                <ion-button disabled={busy} onClick={(e: Event) => void learn(e, true)}>
+                  自分の声を覚える
+                </ion-button>
+                <ion-button disabled={busy || person.name === '自分'} onClick={(e: Event) => void learn(e, false)}>
+                  ほかの人の声を覚える
+                </ion-button>
+              </>
+            )}
         </>
       )}
       {op.status}

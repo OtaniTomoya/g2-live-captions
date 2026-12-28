@@ -10881,6 +10881,22 @@ describe('§61 live speaker labels', () => {
     expect((await e.db.sessions.get(id))?.participants).toBeUndefined()
     expect((await e.db.segments.orderBy('id').first())?.participantId).toBeUndefined()
   })
+  it('preserves tab identity on restore and speaker edits without changing legacy microphone rows', async () => {
+    const e = setup()
+    await startPhone(e)
+    e.stt().final('マイク')
+    const id = e.live()!.id
+    await done(e.c.pause())
+    await done(e.c.dispose())
+    await e.db.segments.add({ sessionId: id, text: '会議', at: T0 + 1000, source: 'tab', speaker: 'other' })
+    const r = setup({ db: e.db })
+    await done(r.c.init())
+    expect(r.live()?.transcript.map((s) => s.source)).toEqual([undefined, 'tab'])
+    await done(r.c.resume())
+    expect(await done(edit(r, 1, [2], '会議の人'))).toBe(true)
+    expect(r.live()?.transcript[1]?.source).toBe('tab')
+    expect((await sessionDetail(e.db, id))?.segments[1]?.source).toBe('tab')
+  })
   it('restores speaker IDs and updates original rows even with unrelated preceding keys', async () => {
     const e = setup()
     await e.db.segments.add({ sessionId: 'unrelated', at: T0, speaker: 'other', text: '別件' })

@@ -100,6 +100,7 @@ export interface SessionRow {
 }
 
 export interface SegmentRow {
+  readonly source?: 'tab' | undefined
   readonly joinedToPrevious?: boolean | undefined
   readonly participantId?: string | undefined
   readonly editedText?: string | undefined

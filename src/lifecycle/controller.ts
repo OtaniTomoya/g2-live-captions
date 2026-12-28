@@ -1026,7 +1026,7 @@ export class LifecycleController implements AppController {
       run.speakers.people = row.participants ?? []
       run.speakers.revision = row.liveSpeakerRevision ?? 0
       for (const s of detail.segments) {
-        const seg = run.transcript.addFinal(s.text, s.speaker, s.at, s.at, s.at)
+        const seg = run.transcript.addFinal(s.text, s.speaker, s.at, s.at, s.at, s.source)
         if (seg) run.speakers.rows.set(seg, s)
       }
     } finally {
@@ -1064,7 +1064,12 @@ export class LifecycleController implements AppController {
       const s = recent[i]!
       if (joined(s)) continue
       let text = s.text
-      while (i + 1 < recent.length && joined(recent[i + 1]!) && recent[i + 1]!.speaker === s.speaker)
+      while (
+        i + 1 < recent.length &&
+        joined(recent[i + 1]!) &&
+        recent[i + 1]!.speaker === s.speaker &&
+        recent[i + 1]!.source === s.source
+      )
         text += recent[++i]!.text
       this.lens.final(text, s.speaker, s.startMs, recent[i]!.endMs)
     }
@@ -1483,6 +1488,7 @@ export class LifecycleController implements AppController {
       this.transcriptCache = {
         lastId: t.lastId,
         lines: t.all().map((s) => ({
+          ...(s.source && { source: s.source }),
           participantId: run.speakers.rows.get(s)?.participantId,
           id: s.id,
           at: s.at,
@@ -1492,11 +1498,12 @@ export class LifecycleController implements AppController {
         })),
       }
     const p = t.partial
-    if (!p) return this.transcriptCache.lines
-    return [
-      ...this.transcriptCache.lines,
-      { id: t.lastId + 1, at: p.at, speaker: p.speaker, text: p.text, final: false },
-    ]
+    const tab = t.tabPartial
+    if (!p && !tab) return this.transcriptCache.lines
+    const lines = [...this.transcriptCache.lines]
+    if (p) lines.push({ id: t.lastId + 1, at: p.at, speaker: p.speaker, text: p.text, final: false })
+    if (tab) lines.push({ id: -1, at: tab.at, speaker: tab.speaker, text: tab.text, final: false, source: 'tab' })
+    return lines
   }
 
   private log(source: string, text: string): void {

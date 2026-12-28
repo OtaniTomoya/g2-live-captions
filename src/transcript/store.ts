@@ -9,7 +9,9 @@ import type { SegmentRow, Speaker } from '../db'
  * the line structure it needs.
  */
 
+export type SpeechSource = 'mic' | 'tab'
 export interface Segment {
+  readonly source?: 'tab' | undefined
   readonly joinedToPrevious?: boolean | undefined
   readonly continuation?: boolean | undefined
   /** Monotonic within the session; survives toJSON/fromJSON. */
@@ -37,6 +39,7 @@ export interface Gap {
 }
 
 export interface CaptionLine {
+  readonly source?: 'tab' | undefined
   readonly starts?: readonly number[]
   readonly translated?: boolean
   /** Display speaker: unknown is shown as other (§5.5). */
@@ -94,6 +97,7 @@ export function splitSentences(text: string): string[] {
 }
 
 const SegmentSchema = z.object({
+  source: z.literal('tab').optional(),
   continuation: z.boolean().optional(),
   joinedToPrevious: z.boolean().optional(),
   id: z.number().int().positive(),
@@ -108,6 +112,7 @@ const SnapshotSchema = z.object({
   nextId: z.number().int().positive(),
   segments: z.array(SegmentSchema),
   gaps: z.array(z.object({ from: z.number(), to: z.number(), afterId: z.number().int().nonnegative() })),
+  tabEnds: z.array(z.number().int().positive()).optional(),
   utteranceEnds: z.array(z.number().int().nonnegative()),
   dropped: z.number().int().nonnegative(),
 })
@@ -115,6 +120,11 @@ export type TranscriptSnapshot = z.infer<typeof SnapshotSchema>
 
 export class TranscriptStore {
   private segments: Segment[] = []
+  private tabEnds: number[] = []
+  private remote: Partial | null = null
+  get tabPartial() {
+    return this.remote
+  }
   private partialText: Partial | null = null
   private gaps: Gap[] = []
   /** Ids of the last final of each finished utterance (ascending, bounded). */
@@ -130,9 +140,16 @@ export class TranscriptStore {
     private readonly limits: StoreLimits = DEFAULT_LIMITS,
   ) {}
 
-  setPartial(text: string, speaker: Speaker, startMs: number, at: number = Date.now()): void {
+  setPartial(
+    text: string,
+    speaker: Speaker,
+    startMs: number,
+    at: number = Date.now(),
+    source: SpeechSource = 'mic',
+  ): void {
     const t = text.trim().slice(0, this.limits.maxSegmentChars)
-    this.partialText = t === '' ? null : { text: t, speaker, startMs, at }
+    if (source === 'tab') this.remote = t === '' ? null : { text: t, speaker: 'other', startMs, at }
+    else this.partialText = t === '' ? null : { text: t, speaker, startMs, at }
     if (t !== '') this.lastActivity = at
   }
 
@@ -143,8 +160,16 @@ export class TranscriptStore {
    * (segments of one final and finals in the same millisecond get +1 ms each), so an `at` is a
    * unique, ordered cursor for the minutes (SPEC §18.2) in memory, in Dexie and after restore.
    */
-  addFinal(text: string, speaker: Speaker, startMs: number, endMs: number, at: number = Date.now()): Segment | null {
-    this.partialText = null
+  addFinal(
+    text: string,
+    speaker: Speaker,
+    startMs: number,
+    endMs: number,
+    at: number = Date.now(),
+    source: SpeechSource = 'mic',
+  ): Segment | null {
+    if (source === 'tab') this.remote = null
+    else this.partialText = null
     const t = text.trim()
     if (t === '') return null
     const msAt = (i: number) => (i >= t.length ? endMs : startMs + Math.round(((endMs - startMs) * i) / t.length))
@@ -155,7 +180,8 @@ export class TranscriptStore {
         ...(i > 0 && { continuation: true }),
         ...(i > 0 && !/\s/u.test(t[c.from - 1]!) && { joinedToPrevious: true }),
         text: c.text,
-        speaker,
+        ...(source === 'tab' && { source }),
+        speaker: source === 'tab' ? 'other' : speaker,
         startMs: msAt(c.from),
         endMs: msAt(c.to),
         at: base + i,
@@ -173,16 +199,25 @@ export class TranscriptStore {
   }
 
   /** Marks the end of an utterance at the newest final (§6 trigger input). */
-  markUtteranceEnd(): void {
-    const id = this.lastId
-    if (id === 0 || this.utteranceEnds[this.utteranceEnds.length - 1] === id) return
-    this.utteranceEnds.push(id)
-    if (this.utteranceEnds.length > this.limits.maxSegments) this.utteranceEnds.shift()
+  markUtteranceEnd(source: SpeechSource = 'mic'): void {
+    const ends = source === 'tab' ? this.tabEnds : this.utteranceEnds
+    let id: number | undefined
+    for (let i = this.segments.length - 1; i >= 0; i--) {
+      const segment = this.segments[i]!
+      if ((segment.source ?? 'mic') === source) {
+        id = segment.id
+        break
+      }
+    }
+    if (!id || ends.at(-1) === id) return
+    ends.push(id)
+    if (ends.length > this.limits.maxSegments) ends.shift()
   }
 
   /** Recording gap (platform suspend, §10). The partial is dropped: its audio is gone. */
   markGap(from: number, to: number): void {
     this.partialText = null
+    this.remote = null
     this.gaps.push({ from, to, afterId: this.lastId })
     if (this.gaps.length > 100) this.gaps.shift()
   }
@@ -230,7 +265,7 @@ export class TranscriptStore {
   charsSince(afterId: number, includePartial = false): number {
     let n = 0
     for (const s of this.finalsSince(afterId).segments) n += s.text.length
-    return n + (includePartial ? (this.partialText?.text.length ?? 0) : 0)
+    return n + (includePartial ? (this.partialText?.text.length ?? 0) + (this.remote?.text.length ?? 0) : 0)
   }
 
   /** Plain text of finals with id > afterId, one per line, `自分:`/`相手:` speaker tags optional. */
@@ -238,6 +273,7 @@ export class TranscriptStore {
     const tag = (s: Speaker) => (opts.speakerTags ? (s === 'self' ? '自分: ' : '相手: ') : '')
     const lines = this.finalsSince(afterId).segments.map((s) => tag(s.speaker) + s.text)
     if (opts.includePartial && this.partialText) lines.push(tag(this.partialText.speaker) + this.partialText.text)
+    if (opts.includePartial && this.remote) lines.push(tag(this.remote.speaker) + this.remote.text)
     return lines.join('\n')
   }
 
@@ -245,17 +281,18 @@ export class TranscriptStore {
    * Text of the most recently finished utterance (finals after the previous utterance end up to
    * the last one), for question detection (§6). null when no utterance has ended.
    */
-  lastUtterance(): {
+  lastUtterance(source: SpeechSource = 'mic'): {
     readonly text: string
     readonly speaker: Speaker
     readonly fromId: number
     readonly toId: number
   } | null {
-    const n = this.utteranceEnds.length
-    const toId = this.utteranceEnds[n - 1]
+    const ends = source === 'tab' ? this.tabEnds : this.utteranceEnds
+    const n = ends.length
+    const toId = ends[n - 1]
     if (toId === undefined) return null
-    const fromExclusive = this.utteranceEnds[n - 2] ?? 0
-    const segs = this.finalsSince(fromExclusive).segments.filter((s) => s.id <= toId)
+    const fromExclusive = ends[n - 2] ?? 0
+    const segs = this.finalsSince(fromExclusive).segments.filter((s) => s.id <= toId && (s.source ?? 'mic') === source)
     if (segs.length === 0) return null
     const last = segs[segs.length - 1] as Segment
     const text = segs.reduce((t, s) => (t === '' ? s.text : t + joiner(t, s.text) + s.text), '')
@@ -289,6 +326,7 @@ export class TranscriptStore {
     translation?: (seg: Segment) => string | undefined,
   ): CaptionLine[] {
     type L = {
+      source?: 'tab' | undefined
       starts?: number[]
       translated?: boolean
       speaker: 'self' | 'other'
@@ -298,6 +336,12 @@ export class TranscriptStore {
       closed: boolean
     }
     const lines: L[] = []
+    let previous: SpeechSource | undefined
+    function separate(source: SpeechSource) {
+      const last = lines.at(-1)
+      if (last && source !== previous) last.closed = true
+      previous = source
+    }
     const recordStart = (line: L | undefined, at: number) => {
       if (!line || !translation) return
       line.starts ??= []
@@ -317,6 +361,7 @@ export class TranscriptStore {
     for (let i = start; i < this.segments.length; i++) {
       const seg = this.segments[i] as Segment
       takeGaps(seg.id)
+      separate(seg.source ?? 'mic')
       if (hideSelf && seg.speaker === 'self') {
         // Hidden self speech still separates the surrounding other-speaker turns.
         const last = lines[lines.length - 1]
@@ -329,6 +374,7 @@ export class TranscriptStore {
         if (translated) {
           lines.push({
             speaker: sp,
+            ...(seg.source && { source: seg.source }),
             text: translated,
             partial: '',
             gapBefore: pendingGap,
@@ -344,7 +390,15 @@ export class TranscriptStore {
         const last = lines[lines.length - 1]
         if (last && !last.closed && last.speaker === sp && !pendingGap)
           last.text += joiner(last.text, sentence) + sentence
-        else lines.push({ speaker: sp, text: sentence, partial: '', gapBefore: pendingGap, closed: false })
+        else
+          lines.push({
+            ...(seg.source && { source: seg.source }),
+            speaker: sp,
+            text: sentence,
+            partial: '',
+            gapBefore: pendingGap,
+            closed: false,
+          })
         pendingGap = false
         const cur = lines[lines.length - 1] as L
         recordStart(cur, seg.startMs)
@@ -352,14 +406,26 @@ export class TranscriptStore {
       }
     }
     takeGaps(Number.POSITIVE_INFINITY)
-    const p = this.partialText
-    if (p && !(hideSelf && p.speaker === 'self')) {
+    for (const source of ['mic', 'tab'] as const) {
+      const p = source === 'mic' ? this.partialText : this.remote
+      if (!p || (hideSelf && p.speaker === 'self')) continue
+      separate(source)
       const sp = displaySpeaker(p.speaker)
       const last = lines[lines.length - 1]
       if (last && !last.closed && last.speaker === sp && !pendingGap) last.partial = joiner(last.text, p.text) + p.text
-      else lines.push({ speaker: sp, text: '', partial: p.text, gapBefore: pendingGap, closed: false })
+      else
+        lines.push({
+          ...(source === 'tab' && { source }),
+          speaker: sp,
+          text: '',
+          partial: p.text,
+          gapBefore: pendingGap,
+          closed: false,
+        })
       recordStart(lines.at(-1), p.startMs)
-    } else if (pendingGap && lines.length > 0) {
+      pendingGap = false
+    }
+    if (pendingGap && lines.length > 0) {
       // Trailing gap with nothing after it yet: shown before the next line.
       lines.push({ speaker: 'other', text: '', partial: '', gapBefore: true, closed: true })
     }
@@ -373,6 +439,7 @@ export class TranscriptStore {
       segments: [...this.segments],
       gaps: [...this.gaps],
       utteranceEnds: [...this.utteranceEnds],
+      ...(this.tabEnds.length && { tabEnds: [...this.tabEnds] }),
       dropped: this.dropped,
     }
   }
@@ -389,9 +456,14 @@ export class TranscriptStore {
     const segs = [...r.data.segments].sort((a, b) => a.id - b.id)
     const maxId = segs[segs.length - 1]?.id ?? 0
     st.nextId = Math.max(r.data.nextId, maxId + 1)
-    st.segments = segs.map((s) => ({ ...s, text: s.text.slice(0, limits.maxSegmentChars) }))
+    st.segments = segs.map((s) => ({
+      ...s,
+      speaker: s.source === 'tab' ? 'other' : s.speaker,
+      text: s.text.slice(0, limits.maxSegmentChars),
+    }))
     st.chars = st.segments.reduce((n, s) => n + s.text.length, 0)
     st.gaps = r.data.gaps.slice(-100)
+    st.tabEnds = r.data.tabEnds?.slice(-limits.maxSegments) ?? []
     st.utteranceEnds = r.data.utteranceEnds.slice(-limits.maxSegments)
     st.dropped = r.data.dropped
     st.lastActivity = segs[segs.length - 1]?.at ?? 0
@@ -459,6 +531,7 @@ export function toSegmentRow(sessionId: string, s: Segment): SegmentRow {
     at: s.at,
     text: s.text,
     speaker: s.speaker,
+    ...(s.source && { source: s.source }),
     ...(s.joinedToPrevious && { joinedToPrevious: true }),
   }
 }

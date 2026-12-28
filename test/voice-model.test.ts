@@ -151,6 +151,8 @@ it.each(['delete', 'model', 'stop', 'overflow', 'invalid', 'gap', 'manual', 'nor
       const cloud = { ...seg, id: 3, startMs: 1000, endMs: 1216 }
       live.remember({ ...padded, voiceStartMs: 1200 }, [padded])
       live.remember(cloud, [cloud])
+      const tab = { ...seg, id: 4, source: 'tab' as const }
+      live.remember(tab, [tab])
       const second = { ...first, startMs: 4200, endMs: 7200 }
       live.remember({ ...seg, searchEpoch: why === 'invalid' ? -1 : 0 }, [seg])
       if (why === 'stop') live.stop()
@@ -159,7 +161,8 @@ it.each(['delete', 'model', 'stop', 'overflow', 'invalid', 'gap', 'manual', 'nor
       worker.onmessage({ data: [first] })
       if (why !== 'gap') worker.onmessage({ data: [second] })
       const edited = new WeakSet([...(why === 'manual' ? [seg] : [])])
-      live.refresh([seg, padded, cloud], edited)
+      live.refresh([seg, padded, cloud, tab], edited)
+      expect(live.labels.has(4)).toBe(false)
       if (why === 'normal') {
         expect(live.labels.get(2)).toBe('仮名')
         expect(live.labels.has(3)).toBe(false)
