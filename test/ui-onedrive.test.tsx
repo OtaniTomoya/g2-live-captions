@@ -213,3 +213,15 @@ it('discards a pending confirmation when privacy changes even if the response su
   expect((await loadSettings(h.kv)).onedrive).toBeNull()
   await expect(oneDriveClient(h.env.store).token()).rejects.toThrow()
 })
+
+it('announces manual Microsoft removal before starting an irreversible erase', async () => {
+  const h = await harness({ ...configured(), onedrive: record })
+  h.env.nav.selectTab('settings')
+  await settle()
+  await click($('[data-testid="nav-data"]'))
+  h.overlays.confirmAnswers.push(false)
+  await click($('[data-testid="delete-all"]'))
+  for (const message of [top().textContent, h.overlays.confirmMessages.at(-1)])
+    expect(message).toContain('MicrosoftアカウントでOneDriveの許可')
+  expect(send).not.toHaveBeenCalled()
+})

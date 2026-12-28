@@ -49,6 +49,7 @@ export interface AppData {
   readonly sessions: readonly SessionRow[] | null | undefined
 }
 
+export const ONEDRIVE_REMOVAL = 'OneDriveを連携していた場合はMicrosoftアカウントでOneDriveの許可を取り消してください。'
 export const DELETE_FAILURE = {
   changed: '削除の状態が変わりました。再読み込みして最新の状態を確認してください。',
   prepare: '削除の準備ができませんでした。スマホの空き容量を確認して再試行してください。',
