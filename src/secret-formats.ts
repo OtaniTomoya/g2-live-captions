@@ -1,5 +1,5 @@
 const explicitFormats: readonly RegExp[] = [
-  /g2(?:qa|sc|sl)_[A-Za-z0-9_-]{43}|g2qg_[a-f0-9]{32}/gi,
+  /g2(?:qa|sc|sl|br)_[A-Za-z0-9_-]{43}|g2qg_[a-f0-9]{32}/gi,
   /g2rm_[A-Za-z0-9_-]{43}/g,
   /(?:\b|_)(?:tvly|sk|pk|rk|gsk|xai|key|api[-_]?key)[-_][A-Za-z0-9_-]{8,}/gi,
   /(?:\b|_)AIza[0-9A-Za-z_-]{20,}/g,

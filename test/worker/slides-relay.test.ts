@@ -152,6 +152,7 @@ it('consumes the offer once even for simultaneous connections', async () => {
   expect(await pc.next()).toMatchObject({ type: 'verify' })
 })
 it.each([
+  { notes: 'g2br_' + 'a'.repeat(43) },
   { notes: 'g2sl_' + 'a'.repeat(43) },
   { notes: 'https://example.invalid' },
   { notes: '\u202E' },

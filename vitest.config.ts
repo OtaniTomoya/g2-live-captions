@@ -16,6 +16,7 @@ export default defineConfig({
             'test/worker/audience-*.test.ts',
             'test/worker/script-*.test.ts',
             'test/worker/slides-*.test.ts',
+            'test/worker/browser-*.test.ts',
           ],
         },
       },
@@ -85,6 +86,23 @@ export default defineConfig({
           }),
         ],
         test: { name: 'slides-worker', include: ['test/worker/slides-*.test.ts'] },
+      },
+      {
+        plugins: [
+          cloudflareTest({
+            wrangler: { configPath: './worker/browser/wrangler.jsonc' },
+            remoteBindings: false,
+            miniflare: {
+              bindings: {
+                APP_ORIGIN: 'https://app.invalid',
+                SERVICE_ORIGIN: 'https://browser.invalid',
+                EXTENSION_ORIGIN: 'chrome-extension://' + 'a'.repeat(32),
+                BROWSER_KEY: 'g2br_' + 'abcdefgh'.repeat(5) + 'abA',
+              },
+            },
+          }),
+        ],
+        test: { name: 'browser-worker', include: ['test/worker/browser-*.test.ts'] },
       },
     ],
   },
