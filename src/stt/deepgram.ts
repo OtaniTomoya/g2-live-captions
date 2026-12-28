@@ -254,8 +254,11 @@ class DeepgramStt implements SttEngine {
     this.pendingEnd = 0
     this.closedThrough = -1
     this.lastSentAt = Date.now()
+    const generation = this.gen
     this.status({ kind: 'listening' })
+    if (generation !== this.gen || this.state !== 'open') return
     this.flushQueue()
+    if (generation !== this.gen || this.state !== 'open') return
     this.stopKeepalive()
     this.keepalive = setInterval(() => {
       if (this.state !== 'open' || Date.now() - this.lastSentAt < KEEPALIVE_MS) return

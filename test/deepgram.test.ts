@@ -764,3 +764,16 @@ it('keeps a zero-length remote final and its endpoint together after a gap', asy
   ])
   await engine.stop()
 })
+it('does not arm keepalive after synchronous stop during listening', async () => {
+  const sdk = fakeSdk()
+  const engine = createDeepgramStt(
+    rec(),
+    (e) => {
+      if (e.type === 'status' && e.status.kind === 'listening') void engine.stop()
+    },
+    sdk.factory,
+  )
+  await engine.start()
+  sdk.last.open()
+  expect(vi.getTimerCount()).toBe(0)
+})
