@@ -442,3 +442,74 @@ it('sends a final waiting block after the socket drains without further input', 
   bytes = 0
   await expect.poll(() => sink.mock.calls.length).toBe(1)
 })
+
+it.each(['before', 'revoked', 'peer', 'phone', 'failure'])(
+  'closes paired tab speech exactly once on %s',
+  async (reason) => {
+    const { joinTab } = await import('../../src/stt/tab-link')
+    const pc: ChannelStatus[] = [],
+      app: ChannelStatus[] = []
+    const socket = await open(env.EXTENSION_ORIGIN)
+    const start = browserChannel(
+      socket,
+      env.SERVICE_ORIGIN,
+      { kind: 'browser', key: env.BROWSER_KEY, media: 'audio' },
+      () => true,
+      (s) => pc.push(s),
+    )
+    await expect.poll(() => pc.at(-1)?.kind).toBe('offer')
+    const offer = pc.at(-1)
+    if (offer?.kind !== 'offer') throw Error()
+
+    let active = true
+    const ended = vi.fn(),
+      event = vi.fn()
+    let emit!: (e: import('../../src/stt/types').SttEvent) => void
+    const engine = {
+      start: vi.fn(async () => {}),
+      push: vi.fn(),
+      stop: vi.fn(async () => {}),
+      restart: vi.fn(async () => {}),
+      droppedFrames: 0,
+    }
+    const join = joinTab(await open(env.APP_ORIGIN), env.SERVICE_ORIGIN, offer.code, {
+      update: (state) => app.push(state),
+      ended,
+      event,
+      loss: vi.fn(),
+      epochs: () => (active ? { translation: 0, search: 0 } : undefined),
+      create: (cb) => {
+        emit = cb
+        return engine
+      },
+    })
+    await expect.poll(() => app.at(-1)?.kind).toBe('verify')
+    const verify = app.at(-1)
+    if (verify?.kind !== 'verify') throw Error()
+    if (reason === 'revoked') active = false
+    if (reason === 'before' || reason === 'revoked') {
+      start.close()
+      await expect.poll(() => ended.mock.calls.length).toBe(1)
+      expect(ended).toHaveBeenCalledWith(false)
+      expect(engine.start).not.toHaveBeenCalled()
+      return
+    }
+    join.approve(verify.compare)
+    start.approve(verify.compare)
+    await expect.poll(() => pc.at(-1)?.kind).toBe('ready')
+    expect(engine.start).not.toHaveBeenCalled()
+    expect(start.audio(new ArrayBuffer(1280), 0, async () => true)).toBe(true)
+    await expect.poll(() => engine.push.mock.calls.length).toBe(1)
+    if (reason === 'phone') join.stop()
+    else if (reason === 'peer') start.close()
+    else emit({ type: 'status', status: { kind: 'error', reason: '音声認識を開始できません' } })
+    await expect.poll(() => pc.at(-1)?.kind).toBe('ended')
+    await expect.poll(() => ended.mock.calls.length).toBe(1)
+    join.stop()
+    expect(ended).toHaveBeenCalledWith(true)
+    expect(engine.stop).toHaveBeenCalledOnce()
+    event.mockClear()
+    emit({ type: 'utteranceEnd', at: 0 })
+    expect(event).not.toHaveBeenCalled()
+  },
+)

@@ -349,5 +349,5 @@ export function browserChannel(
       return false
     }
   }
-  return { approve, send, close, invite, audio }
+  return { approve, send, close, invite, audio, signal: lifetime.signal }
 }

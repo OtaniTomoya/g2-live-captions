@@ -1167,7 +1167,7 @@ describe('§73 photo attachment', () => {
     const approve = vi.fn()
     const channel = vi
       .spyOn(channels, 'browserChannel')
-      .mockReturnValue({ close, approve, send: vi.fn(), invite: vi.fn(), audio: vi.fn() })
+      .mockReturnValue({ close, approve, send: vi.fn(), invite: vi.fn(), audio: vi.fn(), signal: lifetime.signal })
     const h = await openPhoto()
     const { bitmap, file, decode } = fakeImage()
     bitmap.width = bitmap.height = 2

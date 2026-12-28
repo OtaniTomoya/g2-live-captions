@@ -72,6 +72,13 @@ export type PresentationAction =
   | { question: string; ids: string[] }
   | { confirm: string }
 export interface LiveSession {
+  readonly browserTab?: {
+    connected: boolean
+    stage: import('../browser-channel').ChannelStatus | undefined
+    notice: string
+    loss: boolean
+    translating: boolean
+  }
   readonly voiceConsent?: string
   readonly voiceState?: 'starting' | 'ready' | 'failed'
   readonly estimates?: ReadonlyMap<number, import('../stt/voice-evidence').VoiceLabel>
@@ -198,6 +205,9 @@ export interface StartOptions {
 export type UiCueState = 'on' | 'quiet' | 'paused' | 'off'
 
 export interface AppController {
+  joinBrowserTab?(id: string, settings: import('../config').Settings, code: string | null): boolean
+  stopTab?(id: string): void
+  approveTab?(id: string, compare: string, save: boolean, translate: boolean): void
   beginMatching?(token: string, generation: string): boolean
   learnVoice?(
     request: import('../stt/learn-voice').LearnRequest,

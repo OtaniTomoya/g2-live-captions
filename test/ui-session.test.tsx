@@ -478,6 +478,52 @@ describe('live session view', () => {
     return h
   }
 
+  it.each([true, false])(
+    'binds tab audio permission to the current comparison and storage policy (%s)',
+    async (persisted) => {
+      const providers = await import('../src/providers')
+      const enabled = vi.spyOn(providers, 'BROWSER_AUDIO', 'get').mockReturnValue(true)
+      const relay = vi.spyOn(providers, 'browserSocketUrl').mockReturnValue('wss://relay.invalid/browser')
+      try {
+        const h = await live()
+        const join = vi.fn(() => true),
+          approve = vi.fn(),
+          stop = vi.fn()
+        Object.assign(h.env.controller, { joinBrowserTab: join, approveTab: approve, stopTab: stop })
+        h.controller.patchLive({ persisted, translating: true })
+        await settle()
+        const id = h.controller.getState().live!.id
+        await click(byText('タブに接続', 'ion-button'))
+        expect(join).not.toHaveBeenCalled()
+        const panel = byText('PCのタブ音声', 'ion-label').closest('ion-list')!
+        await input(panel.querySelector('ion-input')!, 'abc234')
+        await click(byText('タブに接続', 'ion-button'))
+        expect(join).toHaveBeenCalledWith(id, expect.anything(), 'ABC234')
+        const compare = 'a'.repeat(32)
+        h.controller.patchLive({
+          browserTab: {
+            connected: true,
+            stage: { kind: 'verify', compare },
+            loss: false,
+            notice: '接続中',
+            translating: false,
+          },
+        })
+        await settle()
+        const action = byText('一致を確認して音声認識を許可', 'ion-button')
+        expect(disabled(action)).toBe(persisted)
+        if (persisted) await ion(byText('タブの発言を履歴に保存する', 'ion-checkbox'), 'ionChange', { checked: true })
+        expect(disabled(action)).toBe(false)
+        await click(action)
+        expect(approve).toHaveBeenCalledWith(id, compare, persisted, false)
+        await click(byText('タブ接続を停止', 'ion-button'))
+        expect(stop).toHaveBeenCalledWith(id)
+      } finally {
+        enabled.mockRestore()
+        relay.mockRestore()
+      }
+    },
+  )
   it.each(['accept', 'cancel', 'leave', 'stop'] as const)('§132 explicit live agent confirmation %s', async (mode) => {
     const h = await live()
     const id = crypto.randomUUID()
