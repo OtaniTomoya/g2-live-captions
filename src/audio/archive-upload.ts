@@ -24,7 +24,7 @@ export function uploadRecording(db: AppDB, source: Omit<LocalRecording, 'interva
   const controller = new AbortController()
   const signal = AbortSignal.any([grant.signal, controller.signal])
   const api = audioService(service, signal, active)
-  const read = committedAudio(db, { ...source, interval: localInterval }, signal)
+  const read = committedAudio(db, { ...source, interval: localInterval }, signal, { group, origin: service.origin })
   let available = 0
   let ending = false
   let wake: (() => void) | undefined

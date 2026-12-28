@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { storeAudio } from '../src/audio/archive'
+import { recordingGroup } from '../src/audio/archive-groups'
 import { committedAudio } from '../src/audio/archive-source'
 import { AppDB } from '../src/db'
 import { session } from './helpers/lifecycle'
@@ -49,7 +50,7 @@ const apiKey = newRecoverySecret().replace('g2ar_', 'g2ac_')
 const grant = {
   service: { origin, apiKey },
   secret: newRecoverySecret(),
-  group: crypto.randomUUID(),
+  group: '',
   revision: crypto.randomUUID(),
   days: 2,
   active: () => true,
@@ -58,13 +59,14 @@ const grant = {
 const remote = crypto.randomUUID()
 const fetcher = vi.fn<typeof fetch>()
 const accepted = () => new Response(null, { status: 204 })
-beforeEach(() => {
+beforeEach(async () => {
   const workers = ARCHIVE_WORKERS as Set<string>
   const saved = [...workers]
   workers.clear()
   workers.add(origin)
   vi.stubGlobal('origin', 'https://app.invalid')
   vi.stubGlobal('fetch', fetcher.mockReset())
+  grant.group = await recordingGroup(db, 'a', 0, origin, grant.active)
   return () => {
     workers.clear()
     for (const site of saved) workers.add(site)
@@ -123,8 +125,11 @@ it('keeps local completion independent of a hung request and cancels it on exit'
     entered()
     return new Promise(() => {})
   })
-  const capture = recordAudio(db, 'b', 0, 500, () => expect.fail(), grant)
   await db.sessions.add(session('b'))
+  const capture = recordAudio(db, 'b', 0, 500, () => expect.fail(), {
+    ...grant,
+    group: await recordingGroup(db, 'b', 0, origin, grant.active),
+  })
   capture.push({ at: 2060, samples: new Int16Array(32000) })
   await vi.waitFor(() => expect(entered).toHaveBeenCalledOnce())
   expect(await capture.stop()).toBe(true)
@@ -268,4 +273,13 @@ it('starts the final transfer deadline synchronously before local writes finish'
   timer.mockRestore()
   await stopped
   expect(armed).toBe(true)
+})
+
+it('refuses a cloud group linked to a different conversation before opening', async () => {
+  await db.sessions.add(session('b'))
+  const capture = recordAudio(db, 'b', 0, 500, () => expect.fail(), grant)
+  capture.push({ at: 3000, samples: Int16Array.of(3) })
+  expect(await capture.stop()).toBe(true)
+  expect(await capture.uploaded).toBe('failed')
+  expect(fetcher).not.toHaveBeenCalled()
 })
