@@ -3,7 +3,7 @@ import type { Settings } from '../config'
 import type { AppDB, VoiceProfile } from '../db'
 import type { Segment } from '../transcript/store'
 import {
-  purgeVoices,
+  checkVoices,
   revokeVoices,
   scopeCurrent,
   type VoiceScope,
@@ -87,7 +87,7 @@ export class LiveVoice {
     if (temporary.length) {
       // Commit any observed rollback before reporting failure. A restored
       // clock must not revive these IDs between scheduled cleanups.
-      const checked = await purgeVoices(db)
+      const checked = await checkVoices(db)
       signal.throwIfAborted()
       if (!checked || temporary.some((p) => !checked.ids.has(p.id) || checked.clock.invalid.includes(p.id)))
         return failed()
