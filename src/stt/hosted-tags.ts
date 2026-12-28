@@ -32,8 +32,8 @@ const response = z.object({
 const label = /^(?:S[0-9]{1,4}|[\p{L}][\p{L}\p{M}・ .'-]{0,39})$/u
 // Fully dotted initials followed by a surname are names. Reserve ambiguous spaced codes for context.
 function isSpeaker(tag: string) {
-  if (!label.test(tag)) return false
-  if (/^(?:[A-Z]\.\s*){2,}\p{L}/u.test(tag)) return true
+  if (!label.test(tag) || /^(?:TV|SFX)$/i.test(tag.replace(/[\s\p{P}]/gu, ''))) return false
+  if (/^(?:[A-Z]\.\s*){2,}\p{L}[\p{L}\p{M}'・ -]*$/u.test(tag)) return true
   return !/^(?:T[\s\p{P}]*V|S[\s\p{P}]*F[\s\p{P}]*X)\b/iu.test(tag)
 }
 
