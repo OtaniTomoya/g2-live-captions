@@ -25,16 +25,18 @@ const metadata = z.object({
   mimeType: z.literal(mimeType),
   ownedByMe: z.literal(true),
   shared: z.literal(false),
+  permissions: z.tuple([z.object({ type: z.literal('user'), role: z.literal('owner') })]),
   trashed: z.literal(false),
   capabilities: z.object({ canEdit: z.literal(true) }),
   appProperties: z.object({ g2Document: z.uuidv4() }),
 })
-const fields = 'id,version,mimeType,ownedByMe,shared,trashed,capabilities(canEdit),appProperties'
+const fields = 'id,version,mimeType,ownedByMe,shared,permissions(type,role),trashed,capabilities(canEdit),appProperties'
 const paragraph = z.object({
   startIndex: z.int().positive(),
   endIndex: z.int().positive(),
   paragraph: z.object({ elements: z.array(z.object({ textRun: z.object({ content: z.string() }) })).min(1) }),
 })
+const absent = z.record(z.string(), z.never()).optional()
 const document = z.object({
   documentId: id,
   revisionId: revision,
@@ -43,6 +45,11 @@ const document = z.object({
       tabId: z.string().min(1).max(256),
       childTabs: z.array(z.never()).optional(),
       documentTab: z.object({
+        headers: absent,
+        footers: absent,
+        footnotes: absent,
+        positionedObjects: absent,
+        inlineObjects: absent,
         body: z.object({
           content: z.tuple([z.object({ sectionBreak: z.object({}), endIndex: z.literal(1) }), paragraph], paragraph),
         }),
@@ -61,7 +68,7 @@ type Delivery = {
   active: () => boolean
 }
 type Failure = 'cancelled' | 'access' | 'rate' | 'conflict' | 'unknown' | 'unavailable'
-type Result = { ok: true; receipt: Receipt } | { ok: false; reason: Failure }
+type Result = { ok: true; receipt: Receipt; unverified?: true } | { ok: false; reason: Failure }
 export async function deliverDrive({
   marker,
   action,
@@ -79,12 +86,26 @@ export async function deliverDrive({
   const reject = () => {
     throw new Error()
   }
-  async function call(url: string, body?: unknown): Promise<unknown> {
+  async function call(url: string, body?: unknown, guard?: { file: string; version: string }): Promise<unknown> {
     const json = JSON.stringify(body)
     if ([url, json ?? ''].some((value) => containsAccess(value, token) || containsStoredKey(value, settings))) reject()
     if (stale() || !(await abortable(current(), deadline)) || stale()) {
       failure = 'cancelled'
       reject()
+    }
+    if (guard) {
+      // Perform the final permission check after the last asynchronous local validation.
+      const latest = metadata.safeParse(await call(drive + '/' + guard.file + '?fields=' + fields)).data
+      if (
+        !latest ||
+        latest.id !== guard.file ||
+        latest.appProperties.g2Document !== marker ||
+        latest.version !== guard.version ||
+        stale()
+      ) {
+        failure = 'conflict'
+        reject()
+      }
     }
     if (body) writing = true
     const res = await abortable(
@@ -139,6 +160,12 @@ export async function deliverDrive({
       version: meta.version,
       tab: tab.tabId,
       end: parts[parts.length - 1]!.endIndex,
+      empty:
+        parts.length === 2 &&
+        parts[1].startIndex === 1 &&
+        parts[1].endIndex === 2 &&
+        parts[1].paragraph.elements.length === 1 &&
+        parts[1].paragraph.elements[0]?.textRun.content === '\n',
     }
   }
   try {
@@ -178,12 +205,17 @@ export async function deliverDrive({
       action.kind === 'update'
         ? target.revision !== action.previous.revision &&
           (target.version !== action.previous.version || target.fingerprint !== action.previous.fingerprint)
-        : target.end !== 2
+        : !target.empty
     )
       return { ok: false, reason: 'conflict' }
     const result = z
       .object({ documentId: z.literal(file), writeControl: z.object({ requiredRevisionId: revision }) })
-      .parse(await call(docs + file + ':batchUpdate', driveUpdate(outline, target.revision, target.end, target.tab)))
+      .parse(
+        await call(docs + file + ':batchUpdate', driveUpdate(outline, target.revision, target.end, target.tab), {
+          file,
+          version: target.version,
+        }),
+      )
     writing = false
     const receipt: Receipt = { id: file, revision: result.writeControl.requiredRevisionId }
     try {
@@ -195,7 +227,7 @@ export async function deliverDrive({
     } catch {
       // The write was acknowledged. Never substitute a later revision.
     }
-    return { ok: true, receipt }
+    return receipt.version ? { ok: true, receipt } : { ok: true, receipt, unverified: true }
   } catch {
     return { ok: false, reason: writing ? 'unknown' : stale() ? 'cancelled' : failure }
   }

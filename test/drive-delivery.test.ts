@@ -24,6 +24,7 @@ const meta = {
   version: '1',
   ownedByMe: true,
   shared: false,
+  permissions: [{ type: 'user', role: 'owner' }],
   trashed: false,
   capabilities: { canEdit: true },
   mimeType: 'application/vnd.google-apps.document',
@@ -54,7 +55,7 @@ function setup(...values: unknown[]) {
 }
 it('creates exactly one private document and captures only the acknowledged version', async () => {
   const after = { ...doc, revisionId: 'b' }
-  setup({ id }, doc, meta, doc, result, after, { ...meta, version: '2' }, after)
+  setup({ id }, doc, meta, doc, meta, result, after, { ...meta, version: '2' }, after)
   expect(await deliverDrive({ ...base, action: { kind: 'create' } })).toEqual({
     ok: true,
     receipt: { id, revision: 'b', version: '2', fingerprint: expect.any(String) },
@@ -63,8 +64,8 @@ it('creates exactly one private document and captures only the acknowledged vers
   expect(calls.filter((c) => c[1]?.method === 'POST')).toHaveLength(2)
   expect(calls[0]![0]).toBe('https://www.googleapis.com/drive/v3/files?fields=id')
   expect(calls[0]![1]!.body).not.toContain('項目')
-  expect(calls[4]![0]).toBe('https://docs.googleapis.com/v1/documents/file_1:batchUpdate')
-  expect(JSON.parse(String(calls[4]![1]!.body)).writeControl.requiredRevisionId).toBe('a')
+  expect(calls[5]![0]).toBe('https://docs.googleapis.com/v1/documents/file_1:batchUpdate')
+  expect(JSON.parse(String(calls[5]![1]!.body)).writeControl.requiredRevisionId).toBe('a')
   for (const [url, init] of calls) {
     expect(String(url)).not.toContain(token)
     expect(init).toMatchObject({
@@ -111,7 +112,7 @@ it('stops on cancellation before dispatch', async () => {
   expect(network).not.toHaveBeenCalled()
 })
 it.each(['create', 'update'])('does not retry when the %s reply is lost', async (kind) => {
-  if (kind === 'update') setup(doc, meta, doc)
+  if (kind === 'update') setup(doc, meta, doc, meta)
   else setup()
   network.mockRejectedValueOnce(new Error('synthetic'))
   const outcome = await deliverDrive({ ...base, action: kind === 'create' ? { kind: 'create' } : update })
@@ -120,13 +121,21 @@ it.each(['create', 'update'])('does not retry when the %s reply is lost', async 
 })
 it('never records a later manual edit as its own write', async () => {
   const changed = { ...doc, revisionId: 'manual' }
-  setup(doc, meta, doc, result, changed, { ...meta, version: '3' }, changed)
-  expect(await deliverDrive({ ...base, action: update })).toEqual({ ok: true, receipt: { id, revision: 'b' } })
+  setup(doc, meta, doc, meta, result, changed, { ...meta, version: '3' }, changed)
+  expect(await deliverDrive({ ...base, action: update })).toEqual({
+    ok: true,
+    unverified: true,
+    receipt: { id, revision: 'b' },
+  })
 })
 it('retains the acknowledged revision on loss of post-write connectivity', async () => {
-  setup(doc, meta, doc, result)
+  setup(doc, meta, doc, meta, result)
   network.mockRejectedValueOnce(new Error('offline'))
-  expect(await deliverDrive({ ...base, action: update })).toEqual({ ok: true, receipt: { id, revision: 'b' } })
+  expect(await deliverDrive({ ...base, action: update })).toEqual({
+    ok: true,
+    unverified: true,
+    receipt: { id, revision: 'b' },
+  })
 })
 it('refuses to overwrite a nonempty file found via recovery', async () => {
   const edited = {
@@ -161,7 +170,7 @@ it('stops if the local authorization is withdrawn after the metadata check', asy
 
 it('requires the same content and formatting when only the Drive version still matches', async () => {
   const after = { ...doc, revisionId: 'b' }
-  setup(doc, meta, doc, result, after, { ...meta, version: '2' }, after)
+  setup(doc, meta, doc, meta, result, after, { ...meta, version: '2' }, after)
   const saved = await deliverDrive({ ...base, action: update })
   if (!saved.ok) throw Error()
   network.mockReset()
@@ -172,4 +181,34 @@ it('requires the same content and formatting when only the Drive version still m
     reason: 'conflict',
   })
   expect(network.mock.calls.every((c) => c[1]?.method === 'GET')).toBe(true)
+})
+
+it.each(['headers', 'footers', 'positionedObjects', 'inlineObjects', 'footnotes'])(
+  'refuses recovery with %s despite an empty body',
+  async (key) => {
+    const tab = doc.tabs[0]!
+    const edited = { ...doc, tabs: [{ ...tab, documentTab: { ...tab.documentTab, [key]: { item: {} } } }] }
+    setup({ files: [{ id }] }, edited, meta, edited, meta, result)
+    expect((await deliverDrive({ ...base, action: { kind: 'recover' } })).ok).toBe(false)
+    expect(network.mock.calls.every((c) => c[1]?.method === 'GET')).toBe(true)
+  },
+)
+it.each([
+  { shared: true },
+  { permissions: [...meta.permissions, { type: 'anyone', role: 'reader' }] },
+  { version: '2' },
+])('rechecks the last file metadata before writing %#', async (change) => {
+  setup(doc, meta, doc, { ...meta, ...change }, result)
+  expect((await deliverDrive({ ...base, action: update })).ok).toBe(false)
+  expect(network.mock.calls.every((c) => c[1]?.method === 'GET')).toBe(true)
+})
+
+it('warns when a file is shared during an acknowledged write', async () => {
+  const after = { ...doc, revisionId: 'b' }
+  setup(doc, meta, doc, meta, result, after, { ...meta, shared: true })
+  expect(await deliverDrive({ ...base, action: update })).toEqual({
+    ok: true,
+    unverified: true,
+    receipt: { id, revision: 'b' },
+  })
 })
