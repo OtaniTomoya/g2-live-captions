@@ -752,3 +752,15 @@ it('keeps both sides of a remote sample gap distinct', async () => {
   ])
   await engine.stop()
 })
+it('keeps a zero-length remote final and its endpoint together after a gap', async () => {
+  const { engine, sdk, events } = setup()
+  await engine.start()
+  sdk.last.open()
+  for (const at of [1000, 1080]) engine.push({ ...frame(640), at, sampleTimed: true })
+  sdk.last.results('例', { final: true, speechFinal: true, start: 0.04, duration: 0, words: [] })
+  expect(events.slice(-2)).toMatchObject([
+    { type: 'final', startMs: 1040, endMs: 1040 },
+    { type: 'utteranceEnd', at: 1040 },
+  ])
+  await engine.stop()
+})

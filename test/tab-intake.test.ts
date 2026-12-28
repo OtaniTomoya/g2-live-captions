@@ -37,6 +37,7 @@ function setup() {
   })
   const feed = (n: number) => intake.audio(new ArrayBuffer(1280), 640 * n, 0, c.signal)
   return {
+    report: (e: SttEvent) => emit(e),
     revoke: () => {
       active = false
     },
@@ -138,4 +139,42 @@ it('keeps elapsed sample time across a phone clock adjustment', async () => {
   expect(await s.feed(1)).toBe(true)
   expect(s.engine.push.mock.calls[1]?.[0].at).toBe(origin + 40)
   s.intake.stop()
+})
+it.each([true, false])(
+  'requires listening before the deadline even after start resolves (listening %s)',
+  async (listening) => {
+    const s = setup()
+    s.release()
+    for (let n = 0; n < 750; n++) {
+      expect(await s.feed(n)).toBe(true)
+      if (n === 1 && listening) s.report({ type: 'status', status: { kind: 'listening' } })
+      await vi.advanceTimersByTimeAsync(40)
+    }
+    expect(s.engine.stop).toHaveBeenCalledTimes(listening ? 0 : 1)
+    s.intake.stop()
+  },
+)
+it('reports engine loss with a terminal event before another frame arrives', async () => {
+  const s = setup()
+  s.release()
+  await s.feed(0)
+  await vi.advanceTimersByTimeAsync(40)
+  s.engine.droppedFrames++
+  s.report({ type: 'status', status: { kind: 'error', reason: '音声認識の利用上限です' } })
+  expect(s.loss).toHaveBeenCalledOnce()
+  expect(s.ended).toHaveBeenCalledWith(true)
+})
+it('does not let a late listening event beat a delayed timer', async () => {
+  const s = setup()
+  s.release()
+  await s.feed(0)
+  await vi.advanceTimersByTimeAsync(1)
+  vi.spyOn(performance, 'now').mockReturnValue(31000)
+  try {
+    s.report({ type: 'status', status: { kind: 'listening' } })
+    expect(s.engine.stop).toHaveBeenCalledOnce()
+  } finally {
+    vi.restoreAllMocks()
+    s.intake.stop()
+  }
 })

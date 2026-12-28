@@ -20,14 +20,26 @@ export function tabIntake(options: Options) {
   let stopped = false
   let live: SttEngine | undefined
   let deadline: ReturnType<typeof setTimeout> | undefined
+  let until = Infinity
+  let listening = false
   let lost = false
   let origin: number | undefined
   const speech = new SttSession((e) => {
     if (stopped) return
-    if (!options.epochs()) return stop()
+    if (performance.now() >= until || !options.epochs()) return stop()
+    check()
+    if (stopped) return
+    if (e.type === 'status' && e.status.kind === 'listening') {
+      listening = true
+      if (live) started()
+    }
     options.event(e.type === 'partial' || e.type === 'final' ? { ...e, speaker: 'other' } : e)
     if (e.type === 'status' && (e.status.kind === 'error' || e.status.kind === 'gaveUp')) stop()
   })
+  function started() {
+    until = Infinity
+    clearTimeout(deadline)
+  }
   function stop() {
     if (stopped) return
     stopped = true
@@ -39,7 +51,7 @@ export function tabIntake(options: Options) {
     options.ended(!!signal)
   }
   function check(gap = 0) {
-    if (!stopped && !lost && (gap || pending.dropped || live?.droppedFrames)) {
+    if (!stopped && !lost && (gap || pending.dropped || speech.current?.droppedFrames)) {
       lost = true
       options.loss()
     }
@@ -49,8 +61,8 @@ export function tabIntake(options: Options) {
       if (stopped || !options.epochs()) throw Error()
       return options.create(emit)
     })
-    if (stopped || !engine || !options.epochs()) return stop()
-    clearTimeout(deadline)
+    if (stopped || !engine || performance.now() >= until || !options.epochs()) return stop()
+    if (listening) started()
     live = engine
     for (const frame of pending.drain()) {
       if (stopped || !options.epochs()) return stop()
@@ -64,12 +76,14 @@ export function tabIntake(options: Options) {
       const epochs = options.epochs()
       if (!epochs || source.aborted || (signal && signal !== source)) throw Error()
       const tick = performance.now()
+      if (tick >= until) throw Error()
       origin ??= Date.now() - tick
       const frame = timeline.frame(pcm, offset, Math.round(origin + tick), epochs.translation, epochs.search)
       if (!signal) {
         signal = source
         signal.addEventListener('abort', stop, { once: true })
         watchdog.start()
+        until = tick + 30000
         deadline = setTimeout(stop, 30000)
         void start().catch(stop)
       }

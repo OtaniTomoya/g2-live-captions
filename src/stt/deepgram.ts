@@ -146,6 +146,7 @@ class DeepgramStt implements SttEngine {
   private readonly timeline = new AudioTimeline()
   private pendingUtterance = false
   /** Stream time (s) of the end of the newest pending final (its Result's start + duration). */
+  private pendingStart = 0
   private pendingEnd = 0
   /** Stream time (s) through which utterances are closed; an UtteranceEnd at or before it is stale. */
   private closedThrough = -1
@@ -428,6 +429,7 @@ class DeepgramStt implements SttEngine {
         })
       }
       this.pendingUtterance = true
+      this.pendingStart = t0
       this.pendingEnd = t1
     }
     if (r.speech_final === true) this.endUtterance(t1)
@@ -486,7 +488,10 @@ class DeepgramStt implements SttEngine {
     this.pendingUtterance = false
     this.closedThrough = this.pendingEnd
     const now = Date.now()
-    this.emit({ type: 'utteranceEnd', at: streamTime === null ? now : this.timeline.wallEnd(streamTime, now) })
+    this.emit({
+      type: 'utteranceEnd',
+      at: streamTime === null ? now : this.timeline.wallEnd(streamTime, now, this.pendingStart),
+    })
   }
 
   private clearPartial(): void {
