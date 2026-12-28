@@ -1,8 +1,8 @@
 import { reset, runInDurableObject } from 'cloudflare:test'
 import { env as bindings } from 'cloudflare:workers'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { relayOutput } from '../../src/browser-protocol'
-import worker, { type Env } from '../../worker/browser'
+import worker, { BrowserRelay, type Env } from '../../worker/browser'
 
 const env = bindings as { BROWSER: DurableObjectNamespace } & Env
 const host = env.EXTENSION_ORIGIN
@@ -45,6 +45,7 @@ async function connect(origin: string) {
   }
 }
 afterEach(async () => {
+  vi.restoreAllMocks()
   for (const socket of sockets) socket.close(1000)
   sockets.clear()
   await reset()
@@ -229,4 +230,138 @@ it('bounds admissions across locations at the owner object', async () => {
       await end
     }
   }
+})
+async function mailPair() {
+  const pc = await connect(host)
+  pc.send({ type: 'mailStart', key: env.BROWSER_KEY })
+  expect(await pc.next()).toEqual({ type: 'mailOpen' })
+  const app = await connect(phone)
+  app.send({ type: 'mailJoin', publicKey: point })
+  for (const peer of [pc, app]) expect(await peer.next()).toEqual({ type: 'mailPair' })
+  return { pc, app }
+}
+function confirm(token: string, origin = env.SERVICE_ORIGIN) {
+  return worker.fetch(
+    new Request(env.SERVICE_ORIGIN + '/invite', {
+      method: 'POST',
+      headers: { Origin: origin, 'CF-Connecting-IP': '192.0.2.2', 'Content-Type': 'application/octet-stream' },
+      body: token,
+    }),
+    env,
+  )
+}
+it('keeps mail and six-character offers separate', async () => {
+  const { pc, code } = await start()
+  const other = await connect(phone)
+  other.send({ type: 'mailJoin', publicKey: point })
+  await other.ended
+  const app = await connect(phone)
+  app.send({ type: 'join', publicKey: point, code })
+  expect(await pc.next()).toEqual({ type: 'recipient', publicKey: point })
+})
+it('rejects manual phone joins to an email offer', async () => {
+  const pc = await connect(host)
+  pc.send({ type: 'mailStart', key: env.BROWSER_KEY })
+  expect(await pc.next()).toEqual({ type: 'mailOpen' })
+  const other = await connect(phone)
+  other.send({ type: 'join', code: 'ABCDEF', publicKey: point })
+  await other.ended
+  const app = await connect(phone)
+  app.send({ type: 'mailJoin', publicKey: point })
+  expect(await pc.next()).toEqual({ type: 'mailPair' })
+})
+it('requires PC consent, consumes the invitation once, and still needs both approvals', async () => {
+  const send = vi.spyOn(BrowserRelay.prototype, 'sendInvitation').mockResolvedValue(undefined)
+  const { pc, app } = await mailPair()
+  expect(send).not.toHaveBeenCalled()
+  pc.send({ type: 'invite' })
+  for (const peer of [pc, app]) expect(await peer.next()).toEqual({ type: 'mailSent' })
+  expect(send).toHaveBeenCalledOnce()
+  const token = send.mock.calls[0]![0]
+  expect((await confirm(token, 'https://unrelated.invalid')).status).toBe(403)
+  expect((await confirm('x'.repeat(token.length))).status).toBe(403)
+  const results = await Promise.all([confirm(token), confirm(token)])
+  expect(results.map((r) => r.status).sort()).toEqual([204, 403])
+  const approved = await pc.next()
+  expect(approved.type).toBe('mailApproved')
+  expect(await app.next()).toEqual(approved)
+  expect(await pc.next()).toEqual({ type: 'recipient', publicKey: point })
+  pc.send({ type: 'enc', enc: point })
+  expect(await app.next()).toEqual({ type: 'enc', enc: point })
+  pc.send({ type: 'approve' })
+  pc.send({ type: 'ping' })
+  expect(await pc.next()).toEqual({ type: 'pong' })
+  expect(app.messages).toEqual([])
+  app.send({ type: 'approve' })
+  for (const peer of [pc, app]) expect(await peer.next()).toEqual({ type: 'ready' })
+})
+it.each(['phone', 'extra', 'premature'])('never dispatches for %s invitations', async (kind) => {
+  const send = vi.spyOn(BrowserRelay.prototype, 'sendInvitation').mockResolvedValue(undefined)
+  if (kind === 'premature') {
+    const pc = await connect(host)
+    pc.send({ type: 'mailStart', key: env.BROWSER_KEY })
+    await pc.next()
+    pc.send({ type: 'invite' })
+    await pc.ended
+  } else {
+    const { pc, app } = await mailPair()
+    if (kind === 'phone') app.send({ type: 'invite' })
+    else pc.send({ type: 'invite', to: 'other@example.invalid' })
+    await Promise.all([pc.ended, app.ended])
+  }
+  expect(send).not.toHaveBeenCalled()
+})
+it.each(['app', 'pc', 'delivery-error'])('invalidates a pending invitation on %s exit', async (reason) => {
+  let release = () => {}
+  const delivery = new Promise<void>((resolve, reject) => {
+    release = () => (reason === 'delivery-error' ? reject(Error('synthetic')) : resolve())
+  })
+  const send = vi.spyOn(BrowserRelay.prototype, 'sendInvitation').mockReturnValue(delivery)
+  const { pc, app } = await mailPair()
+  pc.send({ type: 'invite' })
+  await expect.poll(() => send.mock.calls.length).toBe(1)
+  const token = send.mock.calls[0]![0]
+  expect((await confirm(token)).status).toBe(403)
+  if (reason === 'delivery-error') release()
+  else (reason === 'app' ? app : pc).ws.close(1000)
+  await Promise.all([pc.ended, app.ended])
+  const next = await start()
+  if (reason !== 'delivery-error') release()
+  expect((await confirm(token)).status).toBe(403)
+  next.pc.send({ type: 'ping' })
+  expect(await next.pc.next()).toEqual({ type: 'pong' })
+  expect(send).toHaveBeenCalledOnce()
+})
+it('charges a failed mail attempt before dispatch and rejects immediate retries', async () => {
+  const send = vi.spyOn(BrowserRelay.prototype, 'sendInvitation').mockRejectedValue(Error('synthetic'))
+  for (let n = 0; n < 2; n++) {
+    const { pc, app } = await mailPair()
+    pc.send({ type: 'invite' })
+    await Promise.all([pc.ended, app.ended])
+  }
+  expect(send).toHaveBeenCalledOnce()
+})
+it('bounds mail across the rolling day, even after a new pairing', async () => {
+  const send = vi.spyOn(BrowserRelay.prototype, 'sendInvitation').mockResolvedValue(undefined)
+  const { pc, app } = await mailPair()
+  await runInDurableObject(env.BROWSER.getByName('owner'), (_, state) => {
+    for (let i = 1; i <= 10; i++)
+      state.storage.sql.exec('INSERT INTO invitations(issued) VALUES(?)', Date.now() - i * 120000)
+  })
+  pc.send({ type: 'invite' })
+  await Promise.all([pc.ended, app.ended])
+  expect(send).not.toHaveBeenCalled()
+})
+it('does not redeem an expired mail invitation even before timer cleanup', async () => {
+  const send = vi.spyOn(BrowserRelay.prototype, 'sendInvitation').mockResolvedValue(undefined)
+  const { pc, app } = await mailPair()
+  pc.send({ type: 'invite' })
+  expect(await pc.next()).toEqual({ type: 'mailSent' })
+  expect(await app.next()).toEqual({ type: 'mailSent' })
+  await runInDurableObject(env.BROWSER.getByName('owner'), (relay) => {
+    const session = Reflect.get(relay, 'current') as { end: number }
+    session.end = Date.now() - 1
+  })
+  expect((await confirm(send.mock.calls[0]![0])).status).toBe(403)
+  await Promise.all([pc.ended, app.ended])
 })

@@ -4,19 +4,29 @@ import { openImage, receiver, recipient, sealImage, sender } from './browser-ima
 import { control, maxImageFrame, relayOutput } from './browser-protocol'
 
 export type ChannelStatus =
+  | { kind: 'mailOpen' | 'mailPair' | 'sendingMail' | 'mailSent' | 'exchanging' }
   | { kind: 'offer'; code: string }
   | { kind: 'verify'; compare: string }
   | { kind: 'waiting' | 'busy' }
   | { kind: 'ready'; received: number }
   | { kind: 'ended'; uncertain: boolean }
 type Role =
-  | { kind: 'browser'; key: string }
-  | { kind: 'phone'; code: string; accept: (image: ArrayBuffer, signal: AbortSignal) => Promise<boolean> }
+  | { kind: 'browser'; key: string; mail?: boolean }
+  | { kind: 'phone'; code: string | null; accept: (image: ArrayBuffer, signal: AbortSignal) => Promise<boolean> }
 
 const flow = createMachine({
   initial: 'opening',
   states: {
-    opening: { on: { start: 'request', join: 'generating' } },
+    opening: { on: { start: 'request', join: 'generating', mailStart: 'mailRequest', mailJoin: 'mailGenerating' } },
+    mailRequest: { on: { mailOpen: 'waitPhone' } },
+    waitPhone: { on: { mailPair: 'consent' } },
+    consent: { on: { invite: 'dispatching' } },
+    dispatching: { on: { mailSent: 'waitHostConfirmation' } },
+    waitHostConfirmation: { on: { mailApproved: 'offered' } },
+    mailGenerating: { on: { generated: 'waitHost' } },
+    waitHost: { on: { mailPair: 'waitDispatch' } },
+    waitDispatch: { on: { mailSent: 'waitPhoneConfirmation' } },
+    waitPhoneConfirmation: { on: { mailApproved: 'joining' } },
     request: { on: { offer: 'offered' } },
     offered: { on: { recipient: 'exchange' } },
     generating: { on: { generated: 'joining' } },
@@ -40,8 +50,9 @@ export function browserChannel(
 ) {
   const lifetime = new AbortController()
   const browser = role.kind === 'browser'
+  const mail = role.kind === 'browser' ? !!role.mail : role.code === null
   let key = role.kind === 'browser' ? role.key : ''
-  let code = role.kind === 'phone' ? role.code : ''
+  let code = role.kind === 'phone' ? (role.code ?? '') : ''
   const accept = role.kind === 'phone' ? role.accept : undefined
   let pair: CryptoKeyPair | undefined, tx: SenderContext | undefined, rx: RecipientContext | undefined
   let compare = '',
@@ -125,12 +136,12 @@ export function browserChannel(
     void begin().catch(close)
   }
   async function begin() {
-    advance(browser ? 'start' : 'join')
+    advance(browser ? (mail ? 'mailStart' : 'start') : mail ? 'mailJoin' : 'join')
     deadline = elapsed() + 5000
     ping = elapsed() + 15000
     schedule()
     if (browser) {
-      post({ type: 'start', key })
+      post({ type: mail ? 'mailStart' : 'start', key })
       key = ''
     } else {
       const result = await recipient()
@@ -138,7 +149,9 @@ export function browserChannel(
       pair = result.pair
       deadline = elapsed() + 60000
       schedule()
-      post({ type: 'join', code, publicKey: result.publicKey })
+      post(
+        mail ? { type: 'mailJoin', publicKey: result.publicKey } : { type: 'join', code, publicKey: result.publicKey },
+      )
     }
   }
   function message(event: MessageEvent) {
@@ -170,6 +183,18 @@ export function browserChannel(
         if (data.type === 'ack' && data.id !== received + 1) throw Error()
         advance(data.type)
         switch (data.type) {
+          case 'mailOpen':
+          case 'mailPair':
+          case 'mailSent':
+            deadline =
+              elapsed() + (data.type === 'mailSent' ? 300000 : data.type === 'mailPair' && !browser ? 75000 : 60000)
+            update({ kind: data.type })
+            break
+          case 'mailApproved':
+            code = data.code
+            deadline = elapsed() + 60000
+            update({ kind: 'exchanging' })
+            break
           case 'offer':
             code = data.code
             deadline = elapsed() + 60000
@@ -213,6 +238,17 @@ export function browserChannel(
       }
     }
     schedule()
+  }
+  function invite() {
+    if (!state.matches('consent') || !current()) return
+    try {
+      advance('invite')
+      deadline = elapsed() + 15000
+      schedule()
+      if (post({ type: 'invite' })) update({ kind: 'sendingMail' })
+    } catch {
+      close()
+    }
   }
   function approve(value: string) {
     try {
@@ -270,5 +306,5 @@ export function browserChannel(
   } catch {
     close()
   }
-  return { approve, send, close }
+  return { approve, send, close, invite }
 }

@@ -16,7 +16,7 @@ afterEach(() => {
   document.body.replaceChildren()
 })
 const get = (id: string) => document.getElementById(id) as HTMLButtonElement
-async function panel() {
+async function panel(mail = false) {
   const page = readFileSync('browser-extension/index.html', 'utf8')
   document.body.innerHTML = page.slice(page.indexOf('<main>'), page.indexOf('</main>') + 7)
   const change = { addListener: vi.fn() }
@@ -39,22 +39,40 @@ async function panel() {
       onMoved: change,
     },
   })
+  vi.stubGlobal('__BROWSER_EMAIL__', mail)
   vi.stubGlobal('__BROWSER_RELAY__', 'wss://relay.invalid/browser')
   vi.stubGlobal('WebSocket', vi.fn(class {}))
   vi.mocked(preparePhoto).mockResolvedValue(data)
   const send = vi.fn(() => true),
     approve = vi.fn()
   const close = vi.fn(() => report({ kind: 'ended', uncertain: false }))
-  vi.mocked(browserChannel).mockReturnValue({ send, approve, close })
+  vi.mocked(browserChannel).mockReturnValue({ send, approve, close, invite: vi.fn() })
   const report: Parameters<typeof browserChannel>[4] = (state) => vi.mocked(browserChannel).mock.calls.at(-1)![4](state)
   await import('../browser-extension/panel')
   Object.defineProperty(get('preview'), 'decode', { value: async () => {} })
   get('key').value = 'g2br_' + 'abcdefgh'.repeat(5) + 'abA'
-  get('start').click()
+  get(mail ? 'mail' : 'start').click()
   expect(get('key').value).toBe('')
   expect(browserChannel).toHaveBeenCalledOnce()
-  report({ kind: 'offer', code: 'ABCDEF' })
-  expect(get('value').textContent).toBe('ABCDEF')
+  expect(get('mail').hidden).toBe(!mail)
+  if (mail) {
+    expect(vi.mocked(browserChannel).mock.calls[0]![2]).toMatchObject({ mail: true })
+    const client = vi.mocked(browserChannel).mock.results[0]!.value
+    report({ kind: 'mailOpen' })
+    get('deliver').click()
+    report({ kind: 'mailPair' })
+    expect(client.invite).not.toHaveBeenCalled()
+    expect(get('invite').hidden).toBe(false)
+    get('deliver').click()
+    expect(client.invite).toHaveBeenCalledOnce()
+    report({ kind: 'mailSent' })
+    expect(get('invite').hidden).toBe(true)
+    expect(get('status').textContent).toContain('5分以内')
+    report({ kind: 'exchanging' })
+  } else {
+    report({ kind: 'offer', code: 'ABCDEF' })
+    expect(get('value').textContent).toBe('ABCDEF')
+  }
   report({ kind: 'verify', compare: 'a'.repeat(32) })
   get('approve').click()
   expect(approve).toHaveBeenCalledWith('a'.repeat(32))
@@ -135,4 +153,8 @@ it.each(['capture', 'reconnect'])('forgets a previous receipt on a new %s', asyn
   }
   report({ kind: 'ended', uncertain: false })
   expect(get('status').textContent).not.toContain('スマホが画像を受け取りました')
+})
+
+it('offers email only in the enabled build and requires separate consent', async () => {
+  await panel(true)
 })

@@ -97,6 +97,8 @@ export default defineConfig({
                 APP_ORIGIN: 'https://app.invalid',
                 SERVICE_ORIGIN: 'https://browser.invalid',
                 EXTENSION_ORIGIN: 'chrome-extension://' + 'a'.repeat(32),
+                MAIL_FROM: 'sender@example.invalid',
+                MAIL_TO: 'owner@example.invalid',
                 BROWSER_KEY: 'g2br_' + 'abcdefgh'.repeat(5) + 'abA',
               },
             },
