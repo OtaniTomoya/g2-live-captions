@@ -595,8 +595,7 @@ function endpointIssues(e: Endpoint, kind: ProviderKind, keyRequired: boolean, p
 /** Pure. Problems in one LLM record (form-level). Custom records may be keyless (SPEC §8). */
 export function validateLlmRecord(r: LlmRecord, prefix = 'llm'): ValidationIssue[] {
   const out = endpointIssues(r.endpoint, 'llm', r.presetId !== CUSTOM_PRESET_ID, prefix)
-  if (hasDedicatedKey(r.model))
-    out.push({ field: `${prefix}.model`, message: '専用サービスのキーは使用できません' })
+  if (hasDedicatedKey(r.model)) out.push({ field: `${prefix}.model`, message: '専用サービスのキーは使用できません' })
   else if (r.model.trim() === '') out.push({ field: `${prefix}.model`, message: 'モデル名を入力してください' })
   if (r.endpoint.baseUrl.startsWith('wss:'))
     out.push({ field: `${prefix}.baseUrl`, message: 'https:// で始まるURLを入力してください' })
