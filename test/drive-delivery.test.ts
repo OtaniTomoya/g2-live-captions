@@ -1,3 +1,4 @@
+import { doc, id, metadataFor, result } from './helpers/drive'
 import 'fake-indexeddb/auto'
 import Dexie from 'dexie'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -6,7 +7,7 @@ import { deliverDrive } from '../src/drive-delivery'
 
 const marker = crypto.randomUUID()
 const token = 'synthetic-token'
-const id = 'file_1'
+
 const base = {
   database: 'drive-test',
   settings: SettingsSchema.parse(DEFAULT_SETTINGS),
@@ -22,35 +23,7 @@ afterEach(() => {
   network.mockReset()
   vi.unstubAllGlobals()
 })
-const meta = {
-  id,
-  version: '1',
-  ownedByMe: true,
-  shared: false,
-  permissions: [{ type: 'user', role: 'owner' }],
-  trashed: false,
-  capabilities: { canEdit: true },
-  mimeType: 'application/vnd.google-apps.document',
-  appProperties: { g2Document: marker },
-}
-const doc = {
-  documentId: id,
-  revisionId: 'a',
-  tabs: [
-    {
-      tabProperties: { tabId: 't.synthetic' },
-      documentTab: {
-        body: {
-          content: [
-            { sectionBreak: {}, endIndex: 1 },
-            { startIndex: 1, endIndex: 2, paragraph: { elements: [{ textRun: { content: '\n' } }] } },
-          ],
-        },
-      },
-    },
-  ],
-}
-const result = { documentId: id, writeControl: { requiredRevisionId: 'b' } }
+const meta = metadataFor(marker)
 const update = { kind: 'update' as const, previous: { id, revision: 'a', version: '1' } }
 function setup(...values: unknown[]) {
   vi.stubGlobal('fetch', network)

@@ -1,10 +1,11 @@
-import { useLayoutEffect, useRef, useState } from 'preact/hooks'
+import { useRef, useState } from 'preact/hooks'
 import type { Settings } from '../config'
 import type { SessionRow } from '../db'
 import { validDestination } from '../hindsight'
 import { deliverPreview, type HindsightPreview, previewSpeech } from '../hindsight-send'
 import { Hint } from './common'
 import { useData, useEnv } from './env'
+import { useExport } from './use-export'
 
 export const outcome = {
   pending:
@@ -48,54 +49,23 @@ export function HindsightExport({ session }: { session: SessionRow }) {
   )
 }
 function Review({ settings, id, close }: { settings: Settings; id: string; close: () => void }) {
-  const { store, nav, stackTab, overlays, controller } = useEnv()
-  const [life] = useState(() => new AbortController())
-  const signal = life.signal
+  const { store, overlays } = useEnv()
   const [data, show] = useState<HindsightPreview>()
   const [message, say] = useState('送信内容を確認しています…')
   const [busy, wait] = useState(false)
   const sending = useRef(false)
-  const anchor = useRef<HTMLDivElement>(null)
-  const active = () =>
-    !signal.aborted &&
-    !document.hidden &&
-    store.active() &&
-    store.get().settings === settings &&
-    nav.current() === stackTab &&
-    !controller.playbackSignal?.aborted
+  const { active, signal, lock, anchor } = useExport(settings, close, () => {
+    void previewSpeech(store.db, id, owner)
+      .then((next) => {
+        if (!active()) return
+        show(next)
+        say(next ? '' : '送信できません。保存するモード、発言の有無、認証情報の混入や長さを確認してください。')
+      })
+      .catch(() => {
+        if (active()) say('会話を読み込めませんでした。')
+      })
+  })
   const owner = { active, settings, signal, verify: async () => store.verifyHindsight(settings) }
-  function lock() {
-    life.abort()
-    close()
-  }
-  useLayoutEffect(() => {
-    const page = anchor.current?.closest('.ion-page')
-    const host = controller.playbackSignal
-    const off = nav.subscribe(lock)
-    host?.addEventListener('abort', lock)
-    page?.addEventListener('ionViewWillLeave', lock)
-    window.addEventListener('pagehide', lock)
-    document.addEventListener('visibilitychange', lock)
-    if (!active()) lock()
-    else
-      void previewSpeech(store.db, id, owner)
-        .then((next) => {
-          if (!active()) return
-          show(next)
-          say(next ? '' : '送信できません。保存するモード、発言の有無、認証情報の混入や長さを確認してください。')
-        })
-        .catch(() => {
-          if (active()) say('会話を読み込めませんでした。')
-        })
-    return () => {
-      life.abort()
-      off()
-      host?.removeEventListener('abort', lock)
-      page?.removeEventListener('ionViewWillLeave', lock)
-      window.removeEventListener('pagehide', lock)
-      document.removeEventListener('visibilitychange', lock)
-    }
-  }, [life])
   const connection = settings.hindsight!
   const warning =
     data?.previous?.revision === connection.revision

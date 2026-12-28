@@ -15,6 +15,7 @@ import type { TaskRow } from '../tasks'
 import { SavedAudio } from './audio-archive'
 import { CodeAnswer } from './code-answer'
 import { evChecked, evValue, Page, StorageWarning, useLocalZone, WarnCard } from './common'
+import { DriveExport } from './drive-export'
 import { useController, useData, useEnv } from './env'
 import { currentExport, exportJob, publishExport, useExportRecovery } from './export-job'
 import { FilesPage } from './files'
@@ -916,6 +917,7 @@ export function SessionDetailPage({
       header: 'この会話を削除しますか',
       message:
         '音声・場所・文字起こし・キュー・議事録・保存した要約と、この会話から追加したやることが削除されます。所属フォルダの概要も消えます。元に戻せません。' +
+        (s.driveDocument ? 'Google ドライブの文書は残ります。' : '') +
         (s.hindsight ? 'Hindsightに送信済みの内容は残ります。' : '') +
         (archiveOrigin() ? 'クラウドに保管した録音は「保存した音声」で別途削除してください。' : ''),
       confirm: '削除',
@@ -966,6 +968,7 @@ export function SessionDetailPage({
           </ion-toggle>
         </ion-item>
       )}
+      <DriveExport session={s} />
       <HindsightExport session={s} />
       <DocumentExport
         detail={view.document}
