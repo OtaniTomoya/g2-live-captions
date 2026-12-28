@@ -1,6 +1,7 @@
 import { useState } from 'preact/hooks'
 import {
   canAddRecord,
+  containsBookmarkKey,
   credentialFor,
   DEFAULT_REASONING_EFFORT,
   deleteRecord,
@@ -247,6 +248,8 @@ export function ProviderForm<T extends LlmRecord | SttRecord>({
   const [saving, setSaving] = useState(false)
   const next = applyDraft(record, d)
   const issues = recordIssues(kind, next)
+  if (containsBookmarkKey(next.endpoint.apiKey, env.store.get().settings))
+    issues.push({ field: kind + '.apiKey', message: 'ブックマークのキーは使用できません' })
   if (
     unsafeModelLabel(next.model, env.store.get().settings) ||
     (next.endpoint.apiKey && next.model.includes(next.endpoint.apiKey))

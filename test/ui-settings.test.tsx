@@ -233,6 +233,22 @@ describe('設定 > AI provider records', () => {
     expect(s3.activeLlmId).toBeNull()
   })
 
+  it('blocks testing and saving a stored bookmark token as an AI key', async () => {
+    const apiKey = 'synthetic-bookmark-key'
+    const h = await harness(
+      configured({
+        bookmarks: {
+          raindrop: { service: 'raindrop', apiKey, origin: 'https://api.raindrop.io', revision: crypto.randomUUID() },
+          karakeep: null,
+        },
+      }),
+    )
+    await openLlmList(h)
+    await click($('[data-record]'))
+    await input($('[data-field="apiKey"]'), apiKey)
+    expect(disabled($('[data-testid="test-provider"]'))).toBe(true)
+    expect(disabled($('[data-testid="save-provider"]'))).toBe(true)
+  })
   it('connection test goes through the controller and reports a toast', async () => {
     const h = await harness()
     await openLlmList(h)

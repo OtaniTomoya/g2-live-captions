@@ -348,6 +348,20 @@ export const mailRecord = z.strictObject({
   generation: z.string().regex(/^[a-f0-9]{32}$/),
   apiKey: z.string().regex(/^g2rm_[A-Za-z0-9_-]{43}$/),
 })
+export const bookmarkConnection = z.strictObject({
+  service: z.enum(['raindrop', 'karakeep']),
+  origin: mailRecord.shape.origin,
+  apiKey: z
+    .string()
+    .min(12)
+    .max(512)
+    .regex(/^[A-Za-z0-9._~+/-]+=*$/),
+})
+export const bookmarkRecord = bookmarkConnection.extend({ revision: z.uuidv4() })
+const bookmarkSettings = z.strictObject({
+  raindrop: bookmarkRecord.extend({ service: z.literal('raindrop') }).nullable(),
+  karakeep: bookmarkRecord.extend({ service: z.literal('karakeep') }).nullable(),
+})
 export const hindsightConnection = z.strictObject({
   origin: mailRecord.shape.origin,
   bank: z.union([z.string().regex(/^[A-Za-z0-9_-]{1,31}$/), z.uuid()]),
@@ -408,6 +422,7 @@ export const DEFAULT_SETTINGS = {
   agents: [] as AgentRecord[],
   defaultAgentId: null as string | null,
   askAgentId: null as string | null,
+  bookmarks: { raindrop: null, karakeep: null },
   hindsight: null,
   scriptService: null,
   audience: null,
@@ -468,6 +483,7 @@ export const SettingsSchema = z.object({
     .catch([]),
   defaultAgentId: z.uuid().nullable().catch(null),
   askAgentId: z.uuid().nullable().catch(null),
+  bookmarks: bookmarkSettings.catch(() => ({ raindrop: null, karakeep: null })),
   hindsight: hindsightRecord.nullable().catch(null),
   scriptService: scriptServiceRecord.nullable().catch(null),
   audience: audienceRecord.nullable().catch(null),
@@ -799,6 +815,21 @@ export function resetDocument(id: string): string {
   return JSON.stringify({ version: 2, resetId: id })
 }
 
+export function containsBookmarkKey(value: string, settings: Settings) {
+  return Object.values(settings.bookmarks).some((row) => row && value.includes(row.apiKey))
+}
+function conflictingBookmarkKey(settings: Settings) {
+  return Object.values(settings.bookmarks).some(
+    (row) =>
+      row &&
+      (SECRET_FORMATS.some((pattern) => row.apiKey.search(pattern) >= 0) ||
+        matchesStoredKey(
+          { ...settings, bookmarks: { ...settings.bookmarks, [row.service]: null } },
+          (key) => key.includes(row.apiKey) || row.apiKey.includes(key),
+        )),
+  )
+}
+
 export class UnreadableSettings extends Error {}
 
 /** A broken document is not an empty store. Keep §8's field-level recovery for valid objects. */
@@ -811,7 +842,7 @@ function decodeSettings(raw: string): Settings {
   }
   if (!json || typeof json !== 'object' || Array.isArray(json)) throw new UnreadableSettings()
   const parsed = SettingsSchema.safeParse(json)
-  if (!parsed.success) throw new UnreadableSettings()
+  if (!parsed.success || conflictingBookmarkKey(parsed.data)) throw new UnreadableSettings()
   if (parsed.data.privateMode) parsed.data.debugLog = false
   if (!parsed.data.agents.some((a) => a.id === parsed.data.askAgentId)) parsed.data.askAgentId = null
   return parsed.data
@@ -841,6 +872,8 @@ export function canAddRecord(s: Settings, kind: ProviderKind): boolean {
  */
 export async function saveSettings(store: KeyValueStore, s: Settings): Promise<void> {
   if (!searchSchema.safeParse(s.search).success) throw new Error('ウェブ検索の設定を確認してください。')
+  if (!bookmarkSettings.safeParse(s.bookmarks).success || conflictingBookmarkKey(s))
+    throw Error('ブックマークの設定を確認してください。')
   if (!hindsightRecord.nullable().safeParse(s.hindsight).success) throw Error('Hindsightの接続設定を確認してください。')
   if (!scriptServiceRecord.nullable().safeParse(s.scriptService)) throw new Error('台本転送の設定を確認してください。')
   if (!audienceRecord.nullable().safeParse(s.audience)) throw new Error('質問受付の設定を確認してください。')
@@ -882,6 +915,7 @@ export function withoutKeys(s: Settings): Settings {
     memoryConsent: undefined,
     defaultAgentId: null,
     askAgentId: null,
+    bookmarks: { raindrop: null, karakeep: null },
     hindsight: null,
     scriptService: null,
     audience: null,
@@ -922,6 +956,7 @@ export function redact(text: string, s: Settings): string {
     keys.add(agent.endpoint.apiKey)
     if (agent.device) keys.add(agent.device.d)
   }
+  for (const record of Object.values(s.bookmarks)) if (record) keys.add(record.apiKey)
   if (s.hindsight) keys.add(s.hindsight.apiKey)
   if (s.scriptService) keys.add(s.scriptService.apiKey)
   if (s.audience) keys.add(s.audience.apiKey)
@@ -955,6 +990,7 @@ function matchesStoredKey(settings: Settings, matches: (key: string) => boolean)
     settings.agents.some(
       (a) => (!!a.endpoint.apiKey && matches(a.endpoint.apiKey)) || (!!a.device && matches(a.device.d)),
     ) ||
+    Object.values(settings.bookmarks).some((record) => !!record && matches(record.apiKey)) ||
     (!!settings.hindsight && matches(settings.hindsight.apiKey)) ||
     (!!settings.scriptService && matches(settings.scriptService.apiKey)) ||
     (!!settings.audience && matches(settings.audience.apiKey)) ||

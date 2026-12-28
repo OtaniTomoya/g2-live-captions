@@ -229,3 +229,7 @@ module.
 - §198 src/hindsight-send.ts reserves a send on the session row. src/ui/hindsight-export.tsx presents the preview from session exports. See test/hindsight-{send,export}.test.*.
 
 - §199 src/hindsight-auto.ts checks mode consent for new conversations at start and normal end. See test/lifecycle-controller.test.ts and test/ui-settings.test.tsx.
+
+- §200 src/bookmarks.ts handles one read-only search against Raindrop or a private Karakeep origin. See test/bookmarks.test.ts.
+
+- §§201–202 src/ui/hindsight-settings.tsx shares credential editing with bookmarks. src/ui/bookmark-ask.tsx selects a source and shows its link. src/phone-chat.ts isolates the question. See test/bookmark-{settings,ask,prompt}.test.*.

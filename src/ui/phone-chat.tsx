@@ -1,10 +1,12 @@
 import { useLayoutEffect, useState } from 'preact/hooks'
+import { validBookmarkConnection } from '../bookmarks'
 import { containsCredential, llmForUse, originOf, unsafeModelLabel, validateLlmRecord } from '../config'
 import type { SessionRow } from '../db'
 import { manualQuestion } from '../manual'
 import { type Correction, previewCorrection, saveCorrection, watchCorrection } from '../memory-correction'
 import { contextFor, type Turn } from '../phone-chat'
 import { AnswerMarkdown } from './answer-markdown'
+import { BookmarkAsk } from './bookmark-ask'
 import { ChatHistory } from './chat-history'
 import { useChatPhoto } from './chat-photo'
 import { AttachedSession, SessionPicker } from './chat-session'
@@ -232,6 +234,34 @@ function StandardChat() {
         >
           会話を添付
         </ion-item>
+        {!settings.privateMode &&
+          (['raindrop', 'karakeep'] as const).map((service) => {
+            const row = settings.bookmarks[service]
+            if (!row || !validBookmarkConnection(row, settings)) return null
+            return (
+              <ion-item
+                button={true}
+                disabled={op.busy || listening || voice.busy || !!image.photo || image.blocked || local !== null}
+                data-testid={'bookmark-' + service}
+                onClick={() => {
+                  if (
+                    op.busy ||
+                    listening ||
+                    voice.busy ||
+                    image.photo ||
+                    image.blocked ||
+                    local !== null ||
+                    settings !== store.get().settings
+                  )
+                    return
+                  voice.reset()
+                  op.env.nav.push(<BookmarkAsk settings={settings} service={service} initial={draft} />)
+                }}
+              >
+                {service === 'raindrop' ? 'Raindrop' : 'Karakeep'}の資料で質問
+              </ion-item>
+            )
+          })}
         <ion-item button={true} data-testid="chat-new" onClick={reset}>
           新しいチャット
         </ion-item>

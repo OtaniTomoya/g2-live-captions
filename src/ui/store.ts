@@ -499,6 +499,20 @@ export class AppStore {
           }),
         ),
       get: () => this.get(),
+      verifyBookmark: async (settings: Settings, service: keyof Settings['bookmarks']) => {
+        const row = settings.bookmarks[service]
+        if (!active() || settings.privateMode || this.data.settings !== settings || !row) return false
+        const saved = await loadSettings(this.kv, { verifyOnly: true })
+        const record = saved.bookmarks[service]
+        return (
+          active() &&
+          this.data.settings === settings &&
+          !saved.privateMode &&
+          record?.revision === row.revision &&
+          record.origin === row.origin &&
+          record.apiKey === row.apiKey
+        )
+      },
       verifyHindsight: (settings: Settings) => active() && this.verifyHindsight(settings),
       memoryDestination: () => this.memoryDestination(),
       summaryDestination: () => this.summaryDestination(),
