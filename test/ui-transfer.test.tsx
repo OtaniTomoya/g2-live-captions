@@ -145,3 +145,20 @@ it('never applies a preview after a local revision changes during confirmation',
   expect(draft()).toBe('未保存')
   expect((await h.db.script.get('latest'))?.body).toBe('他の編集')
 })
+it.each(['revision', 'generation'])(
+  'does not dispatch DELETE when the local %s changes during confirmation',
+  async (change) => {
+    const h = await page()
+    sent.mockResolvedValueOnce(ok()).mockResolvedValueOnce(new Response(null, { status: 204 }))
+    await tap('fetch')
+    await vi.waitFor(() => expect(ctl('preview').textContent).toContain(body))
+    vi.spyOn(h.env.overlays, 'confirm').mockImplementationOnce(async () => {
+      if (change === 'revision') await h.db.script.put({ id: 'latest', revision: crypto.randomUUID() })
+      else await h.db.noteEpoch.put({ id: 'current', token: crypto.randomUUID() })
+      return true
+    })
+    await tap('remote-delete')
+    await vi.waitFor(() => expect(top().querySelector('[data-testid="script-preview"]')).toBeNull())
+    expect(sent).toHaveBeenCalledOnce()
+  },
+)

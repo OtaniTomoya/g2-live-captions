@@ -95,18 +95,28 @@ export function ScriptTransfer({ base, lifetime, disabled, run, apply }: Props) 
           }
           return null
         }
-        if (
-          what === 'delete' &&
-          (!preview ||
+        if (what === 'delete') {
+          const unchanged = async () => {
+            const latest = await scriptSnapshot(store.db)
+            if (!valid()) return false
+            if (latest.generation === base.generation && latest.revision === base.revision) return true
+            show(undefined)
+            say(changed)
+            return false
+          }
+          if (!preview || !(await unchanged())) return null
+          if (
             !(await overlays.confirm({
               signal,
               header: 'サーバーの台本を削除しますか',
               message: '表示した版だけを削除します。端末に保存した台本と編集中の内容は残ります。',
               confirm: '削除',
               destructive: true,
-            })))
-        )
-          return null
+            })) ||
+            !(await unchanged())
+          )
+            return null
+        }
         if (!valid()) return null
         load(true)
         show(undefined)
