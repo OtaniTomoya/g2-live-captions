@@ -46,6 +46,7 @@ import { ImportPage } from './import-session'
 import { MinuteList, RingNotes } from './live'
 import { MergedPage, mergedTitle, mergeGroups, searchKey } from './merged'
 import { NotesPage } from './notes'
+import { OneDriveExport } from './onedrive-export'
 import { CueBookmark, cueLabel, PeoplePage, SpeechMarks } from './people'
 import { SessionPlace } from './place'
 import { automaticTitle, postStatus } from './postprocess'
@@ -969,6 +970,7 @@ export function SessionDetailPage({
         </ion-item>
       )}
       <DriveExport session={s} />
+      <OneDriveExport session={s} />
       <HindsightExport session={s} />
       <DocumentExport
         detail={view.document}

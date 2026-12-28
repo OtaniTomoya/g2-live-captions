@@ -239,3 +239,7 @@ module.
 - §§208–209 src/onedrive-word.ts reuses the local Word renderer. worker/onedrive binds a separate Microsoft app to worker/pairing.ts, pair.ts and envelopes.ts. Tests in test/onedrive-word.test.ts and test/worker/onedrive-*.test.ts.
 
 - §210 src/calendar-connection.ts and src/ui/calendar.tsx share pairing mechanics with independent OneDrive credentials and manual consent removal. See test/ui-onedrive.test.tsx.
+
+- §211 src/onedrive-delivery.ts validates Graph app-folder metadata, creates a Word file without overwriting and verifies the result. See test/onedrive-delivery.test.ts.
+
+- §212 src/onedrive-send.ts reserves one Word file per session. src/ui/onedrive-export.tsx owns preview, consent and outcome in session export. See test/onedrive-export.test.tsx and test/backup-snapshot.test.ts.
