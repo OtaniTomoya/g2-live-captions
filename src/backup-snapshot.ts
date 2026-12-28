@@ -77,8 +77,14 @@ function inventory(
       date(to)
     }
     for (const { at } of info.speechContext ?? []) date(at)
-    if (history.recap) date(history.recap.at)
-    if (history.recap) summary.recaps++
+    if (history.recap) {
+      date(history.recap.at)
+      for (const { from, to } of history.recap.uncited ?? []) {
+        date(from)
+        date(to)
+      }
+      summary.recaps++
+    }
     for (const kind of ['segments', 'cues', 'minutes'] as const) {
       const rows = kind === 'segments' ? speech.segments : history[kind]
       // IndexedDB breaks ties in the [sessionId+at] index by primary key.

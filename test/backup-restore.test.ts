@@ -109,6 +109,14 @@ it('keeps citation offsets, card contents and task ownership on re-export', asyn
   })
   await db.cards.add({ id: crypto.randomUUID(), kind: '場所', title: '公園', body: '', version: token, updatedAt: 42 })
   const { bytes } = await run()
+  const wire = JSON.parse(new TextDecoder().decode(bytes))
+  for (const range of [
+    { from: -1e20, to: 10 },
+    { from: 10, to: 1e20 },
+  ]) {
+    wire.conversations[0].history.recap.uncited = [range]
+    expect(() => readSnapshot(new TextEncoder().encode(JSON.stringify(wire)), settings)).toThrow()
+  }
   const rows = prepareHistory(bytes, settings)
   expect(rows.cards[0]?.version).not.toBe(token)
   expect(rows.recaps[0]?.generation).not.toBe(token)
