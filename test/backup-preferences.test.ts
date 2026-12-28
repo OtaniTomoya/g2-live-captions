@@ -69,3 +69,7 @@ it('allows generated UUIDs only as identifiers and never as saved credentials', 
     projectPreferences(settings, [{ ...custom, quickActions: [...custom.quickActions, ...custom.quickActions] }]),
   ).toThrow()
 })
+it('refuses the translation entry and preserves ordinary language names', () => {
+  expect(() => projectPreferences(settings, [{ ...mode, id: 'translate' }])).toThrow()
+  expect(projectPreferences(settings, [{ ...mode, name: 'Basic English' }]).modes[0]?.name).toBe('Basic English')
+})

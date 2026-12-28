@@ -1,5 +1,6 @@
 import { z } from 'zod'
-import { containsStoredKey, documentCredential, type Settings } from './config'
+import { backupCredential } from './backup-credential'
+import { containsStoredKey, type Settings } from './config'
 import { correction, participantName, type SegmentRow, type SessionRow } from './db'
 
 const person = z.strictObject({ id: z.uuid(), name: participantName })
@@ -25,14 +26,14 @@ export function readTranscript(value: unknown, settings: Settings) {
   const { participants, segments } = parsed.data
   const people = new Set<string>()
   for (const { id, name } of participants) {
-    if (people.has(id) || containsStoredKey(id, settings) || documentCredential(name, settings)) invalid()
+    if (people.has(id) || containsStoredKey(id, settings) || backupCredential(name, settings)) invalid()
     people.add(id)
   }
   const seen = new Set<number>()
   for (const row of segments) {
     if (seen.has(row.id) || (row.participantId && !people.has(row.participantId))) invalid()
     seen.add(row.id)
-    if (documentCredential(row.text, settings) || (row.editedText && documentCredential(row.editedText, settings)))
+    if (backupCredential(row.text, settings) || (row.editedText && backupCredential(row.editedText, settings)))
       invalid()
   }
   // Joined chunks can reconstruct a key, including after editing or source filtering.
@@ -42,11 +43,7 @@ export function readTranscript(value: unknown, settings: Settings) {
       const speech = rows
         .map((row, i) => (i && !row.joinedToPrevious ? ' ' : '') + (edited ? (row.editedText ?? row.text) : row.text))
         .join('')
-      if (
-        documentCredential(speech, settings) ||
-        containsStoredKey(speech.replace(/[\s\p{Cf}\p{Variation_Selector}]/gu, ''), settings)
-      )
-        invalid()
+      if (backupCredential(speech, settings)) invalid()
     }
   }
   checkSequence(segments)

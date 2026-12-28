@@ -1,6 +1,7 @@
 import { z } from 'zod'
-import { containsStoredKey, documentCredential, hubTools, type Settings } from './config'
-import { CUE_TYPES, isCaptionsOnly, ModeSchema, QUICK_ACTION_MAX, QuickActionSchema } from './modes'
+import { backupCredential } from './backup-credential'
+import { containsStoredKey, hubTools, type Settings } from './config'
+import { CUE_TYPES, isCaptionsOnly, ModeSchema, QUICK_ACTION_MAX, QuickActionSchema, TRANSLATE_ID } from './modes'
 
 const width = z.enum(['narrow', 'medium', 'wide'])
 const display = z.strictObject({
@@ -115,15 +116,15 @@ export function readPreferences(value: unknown, settings: Settings) {
       if (containsStoredKey(item, settings)) throw Error('invalid preferences')
       return null
     }
-    if (typeof item === 'string' && documentCredential(item, settings)) throw Error('invalid preferences')
+    if (typeof item === 'string' && backupCredential(item, settings)) throw Error('invalid preferences')
     return item
   })
-  if (documentCredential(encoded, settings) || containsStoredKey(JSON.stringify(result.data), settings))
+  if (backupCredential(encoded, settings) || containsStoredKey(JSON.stringify(result.data), settings))
     throw Error('invalid preferences')
   const portable = result.data
   const modes = portable.modes.map((m) => {
     const parsed = ModeSchema.safeParse({ ...m, prepNote: '', namedLookup: false, useReferences: false })
-    if (!parsed.success || isCaptionsOnly(parsed.data)) throw Error('invalid mode')
+    if (!parsed.success || parsed.data.id === TRANSLATE_ID || isCaptionsOnly(parsed.data)) throw Error('invalid mode')
     return parsed.data
   })
   return { portable, modes }

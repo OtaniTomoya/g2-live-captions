@@ -77,3 +77,26 @@ it.each(['original', 'replacement', 'interleaved', 'invisible'])(
     expect(() => projectTranscript(row, [first, ...middle, second], local)).toThrow('invalid transcript backup')
   },
 )
+it.each(['text', 'editedText'])('detects invisible joiners in %s', (field) => {
+  const local = structuredClone(settings)
+  local.llmProviders[0]!.endpoint.apiKey = 'syntheticvalue'
+  expect(() =>
+    projectTranscript(
+      row,
+      [
+        { ...line, [field]: 'synthetic' },
+        { ...line, id: 5, [field]: '\u034Fvalue' },
+      ],
+      local,
+    ),
+  ).toThrow()
+})
+it('distinguishes ordinary prose from short Basic credentials and stored keys', () => {
+  const text = 'Basic English'
+  expect(projectTranscript(row, [{ ...line, text }], settings).segments[0]?.text).toBe(text)
+  for (const value of ['Authorization: Basic abc', 'Basic dTpw', 'Token ' + 'x'.repeat(16), 'x'.repeat(36)])
+    expect(() => projectTranscript(row, [{ ...line, text: value }], settings)).toThrow()
+  const local = structuredClone(settings)
+  local.llmProviders[0]!.endpoint.apiKey = text
+  expect(() => projectTranscript(row, [{ ...line, text }], local)).toThrow()
+})
