@@ -237,3 +237,5 @@ module.
 - §§205–206 src/calendar-connection.ts and src/ui/calendar.tsx bind separate Calendar and Drive clients to the shared pairing flow. src/drive-delivery.ts handles private Docs creation, recovery and revision-bound writes. Tests in test/ui-drive.test.tsx and test/drive-delivery.test.ts.
 - §207 src/drive-send.ts reserves a document on the session. src/ui/drive-export.tsx reviews it before writing. src/ui/use-export.ts owns the lifetime shared with Hindsight. See test/drive-export.test.tsx.
 - §§208–209 src/onedrive-word.ts reuses the local Word renderer. worker/onedrive binds a separate Microsoft app to worker/pairing.ts, pair.ts and envelopes.ts. Tests in test/onedrive-word.test.ts and test/worker/onedrive-*.test.ts.
+
+- §210 src/calendar-connection.ts and src/ui/calendar.tsx share pairing mechanics with independent OneDrive credentials and manual consent removal. See test/ui-onedrive.test.tsx.

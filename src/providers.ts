@@ -134,6 +134,8 @@ export function sttPresets(): readonly SttPreset[] {
     : STT_PRESETS
 }
 export const DOCS_ORIGIN = 'https://docs.googleapis.com'
+export const ONEDRIVE_WORKERS: ReadonlySet<string> = new Set<string>()
+export const oneDriveOrigin = () => appService(ONEDRIVE_WORKERS)
 export const DRIVE_WORKERS: ReadonlySet<string> = new Set<string>()
 export const driveOrigin = () => appService(DRIVE_WORKERS)
 export const CALENDAR_WORKERS: ReadonlySet<string> = new Set<string>()
@@ -243,6 +245,7 @@ function isolated(value: string, workers: ReadonlySet<string>) {
       ...[
         SPEECH_SERVERS,
         DRIVE_WORKERS,
+        ONEDRIVE_WORKERS,
         CALENDAR_WORKERS,
         REMINDER_WORKERS,
         AUDIENCE_WORKERS,
@@ -283,6 +286,7 @@ export function allowedSearx(origin: string): boolean {
       ...CALENDAR_GOOGLE,
       DOCS_ORIGIN,
       ...DRIVE_WORKERS,
+      ...ONEDRIVE_WORKERS,
       ...CALENDAR_WORKERS,
       ...REMINDER_WORKERS,
       ...AUDIENCE_WORKERS,
@@ -326,6 +330,7 @@ export function networkWhitelist(): readonly string[] {
       ...CALENDAR_GOOGLE,
       DOCS_ORIGIN,
       ...DRIVE_WORKERS,
+      ...ONEDRIVE_WORKERS,
       ...CALENDAR_WORKERS,
       ...REMINDER_WORKERS,
       ...AUDIENCE_WORKERS,

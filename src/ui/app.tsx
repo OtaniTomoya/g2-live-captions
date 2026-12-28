@@ -1,7 +1,7 @@
 import { render } from 'preact'
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'preact/hooks'
 import type { Agenda } from '../agenda'
-import { calendarClient, driveClient, revokeCalendar, revokeDrive } from '../calendar-connection'
+import { calendarClient, driveClient, oneDriveClient, revokeCalendar, revokeDrive } from '../calendar-connection'
 import { eraseMail } from '../reminder-mail'
 import { watchReminders } from '../reminders'
 import { useChatExpiry } from './chat-history'
@@ -300,6 +300,9 @@ export function mountApp(root: HTMLElement, deps: AppDeps): Env {
     }
     const client = calendarClient(screens.store)
     client.stop()
+    const microsoft = oneDriveClient(screens.store)
+    let manualMicrosoft = !!microsoft.revocation
+    microsoft.stop()
     const drive = driveClient(screens.store)
     drive.stop()
     let driveRemoval = drive.revocation
@@ -322,6 +325,7 @@ export function mountApp(root: HTMLElement, deps: AppDeps): Env {
         await deps.store.deleteAll(() => {
           const mail = deps.store.get().settings.mail
           if (mail) removal = eraseMail(mail)
+          manualMicrosoft ||= !!deps.store.get().settings.onedrive
           const driveRecord = deps.store.get().settings.drive
           if (driveRecord) driveRemoval ??= revokeDrive(driveRecord)
           const record = deps.store.get().settings.calendar
@@ -346,6 +350,7 @@ export function mountApp(root: HTMLElement, deps: AppDeps): Env {
       if (removal) showStartup(root, 'スマホ内のデータを削除しました。通知メールの予約を取り消しています…')
       const notice = await removal
       const manual =
+        (manualMicrosoft ? 'MicrosoftアカウントでOneDriveの許可を取り消してください。' : '') +
         (revocation && !(await revocation) ? 'Googleアカウントでカレンダーの許可を取り消してください。' : '') +
         (driveRemoval && !(await driveRemoval) ? 'Googleアカウントでドライブの許可を取り消してください。' : '')
       mount()

@@ -49,6 +49,7 @@ export interface AppData {
   readonly sessions: readonly SessionRow[] | null | undefined
 }
 
+export const ONEDRIVE_REMOVAL = 'OneDriveを連携していた場合はMicrosoftアカウントでOneDriveの許可を取り消してください。'
 export const DELETE_FAILURE = {
   changed: '削除の状態が変わりました。再読み込みして最新の状態を確認してください。',
   prepare: '削除の準備ができませんでした。スマホの空き容量を確認して再試行してください。',
@@ -521,7 +522,7 @@ export class AppStore {
         previous: NonNullable<Settings['calendar']>,
         next: NonNullable<Settings['calendar']>,
         current: () => boolean,
-        service: 'calendar' | 'drive' = 'calendar',
+        service: 'calendar' | 'drive' | 'onedrive' = 'calendar',
       ) =>
         edit(() =>
           this.queueSettings(async () => {
@@ -550,10 +551,13 @@ export class AppStore {
           saved.generation === record.generation
         )
       },
-      verifyCalendar: async (record: NonNullable<Settings['calendar']>, service: 'calendar' | 'drive' = 'calendar') => {
+      verifyCalendar: async (
+        record: NonNullable<Settings['calendar']>,
+        service: 'calendar' | 'drive' | 'onedrive' = 'calendar',
+      ) => {
         if (!active() || this.data.settings[service] !== record) return false
         const persisted = await loadSettings(this.kv, { verifyOnly: true })
-        if (service === 'drive' && persisted.privateMode) return false
+        if (service !== 'calendar' && persisted.privateMode) return false
         const saved = persisted[service]
         return (
           active() &&

@@ -397,6 +397,9 @@ it('requires explicit confirmation to reset broken settings, and handles a faile
   expect(confirmAction).toHaveBeenCalledWith(
     expect.objectContaining({ message: expect.stringContaining('Googleアカウントで許可を取り消し') }),
   )
+  expect(confirmAction).toHaveBeenCalledWith(
+    expect.objectContaining({ message: expect.stringContaining('MicrosoftアカウントでOneDriveの許可') }),
+  )
   expect(confirmAction).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('配信元') }))
   expect(bridge.setLocalStorage).not.toHaveBeenCalled()
   button('設定を初期化').click()
@@ -725,6 +728,7 @@ it.each([true, false])(
     try {
       await shows('削除を再試行')
       expect(root.textContent).toContain('Googleアカウントで許可を取り消し')
+      expect(root.textContent).toContain('MicrosoftアカウントでOneDriveの許可')
       expect(root.textContent).toContain('配信元')
       await vi.waitFor(() => expect(fb.lensText()).toContain('削除未完了'))
       fb.gesture(OsEventTypeList.CLICK_EVENT)
