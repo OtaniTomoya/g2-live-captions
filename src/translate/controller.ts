@@ -25,7 +25,7 @@ import { GlassesRenderer, type LensBridge } from '../glasses/renderer'
 import { testLlmConnection } from '../llm/check'
 import { createLlmTransport, LlmError, type LlmTransport } from '../llm/client'
 import { pickStatus, report, type Severity, STATUS_TEXT, type StatusBoard } from '../status'
-import { sttStatusLine } from '../stt/check'
+import { manualRetryOnly, sttStatusLine } from '../stt/check'
 import type { SttTuning } from '../stt/deepgram'
 import { FallbackStt } from '../stt/fallback'
 import { speechBudget } from '../stt/gemini'
@@ -139,6 +139,7 @@ export class TranslateController implements AppController {
   private readonly speech = new SttSession((event) => this.onStt(event))
   private sttRecordKey = ''
   /** Last STT status kind of the current engine (resume restarts gaveUp/error). */
+  private manualRetry = false
   private sttKind: SttStatus['kind'] = 'idle'
   private idleTimer: ReturnType<typeof setTimeout> | null = null
   private reserveChain: Promise<unknown> = Promise.resolve()
@@ -472,7 +473,10 @@ export class TranslateController implements AppController {
     if (!this.running || !audio || this.busy) return
     const gen = this.runGen
     // STT that gave up (or failed) in background gets a fresh connection on resume (SPEC §9).
-    if (!(this.speech.current instanceof FallbackStt) && (this.sttKind === 'gaveUp' || this.sttKind === 'error')) {
+    if (
+      !(this.speech.current instanceof FallbackStt) &&
+      (this.sttKind === 'gaveUp' || (this.sttKind === 'error' && !this.manualRetry))
+    ) {
       this.sttKind = 'connecting'
       await this.retryStt()
       if (gen !== this.runGen || !this.running) return
@@ -487,7 +491,9 @@ export class TranslateController implements AppController {
     await audio.start(this.mic)
   }
 
+  private readonly pageLifetime = new AbortController()
   async dispose(): Promise<void> {
+    this.pageLifetime.abort()
     this.disposed = true
     for (const u of this.unsubs.splice(0)) u()
     await this.stop()
@@ -549,6 +555,7 @@ export class TranslateController implements AppController {
         this.changed()
         return
       case 'status':
+        this.manualRetry = manualRetryOnly(e.status)
         this.sttKind = e.status.kind
         this.setStatus('stt', sttStatusLine(e.status))
         return
@@ -694,7 +701,10 @@ export class TranslateController implements AppController {
     if (this.d.getSettings().localSpeech) return { ok: false, message: '端末内の認識を選択中です。' }
     const r = await (this.d.testStt
       ? this.d.testStt(translationSttRecord(record))
-      : testSttConnection(translationSttRecord(record), speechBudget(this.d, this.now)))
+      : testSttConnection(translationSttRecord(record), {
+          ...speechBudget(this.d, this.now),
+          signal: this.pageLifetime.signal,
+        }))
     return r.result === 'ok' ? { ok: true, message: r.message } : { ok: false, message: r.message }
   }
 

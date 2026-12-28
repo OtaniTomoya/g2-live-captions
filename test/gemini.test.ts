@@ -229,3 +229,16 @@ it.each(['timeout', 'stop', 'transfer'])(
     await engine.stop()
   },
 )
+it('cancels a probe while waiting for the daily ledger', async () => {
+  const lifetime = new AbortController()
+  const fetch = vi.fn(async () => reply())
+  vi.stubGlobal('fetch', fetch)
+  const options = {
+    signal: lifetime.signal,
+    reserveSpeech: async () => {
+      lifetime.abort()
+    },
+  }
+  expect((await testSttConnection(record, options)).result).not.toBe('ok')
+  expect(fetch).not.toHaveBeenCalled()
+})

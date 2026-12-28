@@ -84,3 +84,22 @@ it.each([1, 511, 512, 1536, 2047])('keeps %i samples at tap after cap', async (n
   expect(chunks[0]?.audio.at(-1)).toEqual(999 / 32768)
   expect(releaseTo).toBe(81920 + n)
 })
+it.each([9, 10, 15])('keeps capped speech after %i silence frames before tap', async (n) => {
+  const run = segmentSpeech(
+    new LocalAudio({
+      process: async (a) => ({ isSpeech: a[0] ? 1 : 0, notSpeech: a[0] ? 0 : 1 }),
+      reset_state: vi.fn(),
+      release: vi.fn(),
+    }),
+  )
+  const data = new Int16Array((160 + n) * 512 + 137)
+  data.fill(123, 0, 81920)
+  data.fill(234, -137)
+  await run([{ speaker: 'self', at: data.length / 16, samples: data }])
+  const { chunks, releaseTo } = await run([])
+  expect(chunks).toHaveLength(1)
+  expect(chunks[0]?.through).toBe(releaseTo)
+  expect(Buffer.from(Int16Array.from(chunks[0]!.audio, (x) => x * 32768).buffer).equals(Buffer.from(data.buffer))).toBe(
+    true,
+  )
+})

@@ -1,6 +1,10 @@
 import { STATUS_TEXT, type Status } from '../status'
 import { STT_REASON, type SttEvent, type SttStatus } from './types'
 
+export function manualRetryOnly(status: SttStatus) {
+  return status.kind === 'error' && (status.reason === STT_REASON.storage || status.reason === STT_REASON.quota)
+}
+
 /** Status line for the `stt` source (SPEC §5.8). null = nothing to report. */
 export function sttStatusLine(s: SttStatus): Status | null {
   if (s.kind === 'error' && s.reason === STT_REASON.storage) return { severity: 'error', text: STATUS_TEXT.sttStorage }

@@ -13,9 +13,13 @@ export function segmentSpeech(detector: LocalAudio) {
     if (!pending) throw Error()
     if (!continued) delete pending.capped
     if (tail?.length && endMs !== undefined) {
-      const audio = new Float32Array(pending.audio.length + tail.length)
+      // The detector retains only its pre-roll during silence. Preserve that
+      // elapsed silence before the suffix when a tap cuts short the boundary.
+      const length = detector.consumed - pending.from
+      if (length < pending.audio.length + tail.length || length > 16000 * 11) throw Error()
+      const audio = new Float32Array(length)
       audio.set(pending.audio)
-      audio.set(tail, pending.audio.length)
+      audio.set(tail, length - tail.length)
       pending = { ...pending, audio, through: detector.consumed, endMs }
     }
     chunks.push(pending)

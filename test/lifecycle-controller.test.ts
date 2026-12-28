@@ -1240,6 +1240,19 @@ describe('pause / resume / background', () => {
     expect(env.transport.calls[1]?.user).toContain('新しい話')
   })
 
+  it.each(['利用回数を記録できません', '音声認識の利用上限です'] as const)(
+    '§138 does not automatically retry a terminal ledger failure %s',
+    async (reason) => {
+      const env = setup()
+      await startPhone(env)
+      env.stt().status({ kind: 'error', reason })
+      await finish(env.c.recover(), 200)
+      expect(env.stt().restarted).toBe(0)
+      await env.c.retryStt()
+      expect(env.stt().restarted).toBe(1)
+    },
+  )
+
   it('foreground enter restarts an STT stream that gave up', async () => {
     const env = setup()
     await startPhone(env)

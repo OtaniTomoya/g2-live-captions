@@ -43,15 +43,17 @@ export async function probeGemini(
   record: SttRecord,
   reserve: SttTuning['reserveSpeech'],
   ms = 12000,
+  signal = new AbortController().signal,
 ): Promise<SttTestResult> {
   const key = credentialFor(record.endpoint)
   if (!key || record.presetId !== 'gemini-speech' || validateSttRecord(record).length || !reserve)
     return { result: 'config', message: STT_TEST_MESSAGE.config }
   try {
     const audio = await encodeSpeech(new Float32Array(8000))
-    await requestSpeech(key, audio, '', new AbortController().signal, reserve, () => {}, ms)
+    await requestSpeech(key, audio, '', signal, reserve, () => {}, ms)
     return { result: 'ok', message: STT_TEST_MESSAGE.ok }
   } catch (e) {
+    if (signal.aborted) return { result: 'network', message: LLM_FAILURE_MESSAGE.aborted }
     const result = failure(e)
     if (result === 'quota' || result === 'storage') return { result: 'service', message: STT_REASON[result] }
     if (e instanceof Error && e.message === 'cancelled') return { result: 'timeout', message: STT_TEST_MESSAGE.timeout }

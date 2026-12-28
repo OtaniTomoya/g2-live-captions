@@ -378,9 +378,9 @@ class Soniox implements SttEngine {
 
 export async function testSttConnection(
   r: SttRecord,
-  opts: Pick<SttTuning, 'reserveSpeech'> & { timeoutMs?: number; online?: () => boolean } = {},
+  opts: Pick<SttTuning, 'reserveSpeech'> & { signal?: AbortSignal; timeoutMs?: number; online?: () => boolean } = {},
 ): Promise<SttTestResult> {
-  if (r.presetId === 'gemini-speech') return probeGemini(r, opts.reserveSpeech, opts.timeoutMs)
+  if (r.presetId === 'gemini-speech') return probeGemini(r, opts.reserveSpeech, opts.timeoutMs, opts.signal)
   if (r.presetId === 'realtime') return probeRealtime(r, opts.timeoutMs)
   if (r.presetId !== 'soniox') return testDeepgram(r, opts)
   const ctrl = new AbortController()
