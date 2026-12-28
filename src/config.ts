@@ -346,6 +346,10 @@ export const mailRecord = z.strictObject({
   generation: z.string().regex(/^[a-f0-9]{32}$/),
   apiKey: z.string().regex(/^g2rm_[A-Za-z0-9_-]{43}$/),
 })
+export const scriptServiceRecord = z.strictObject({
+  origin: mailRecord.shape.origin,
+  apiKey: z.string().regex(/^g2sc_[A-Za-z0-9_-]{43}$/),
+})
 export const roomRecord = z.strictObject({
   code: z.string().regex(/^[A-HJ-NP-Z2-9]{6}$/),
   session: z.string().regex(/^[a-f0-9]{32}$/),
@@ -396,6 +400,7 @@ export const DEFAULT_SETTINGS = {
   agents: [] as AgentRecord[],
   defaultAgentId: null as string | null,
   askAgentId: null as string | null,
+  scriptService: null,
   audience: null,
   mail: null,
   calendar: null,
@@ -454,6 +459,7 @@ export const SettingsSchema = z.object({
     .catch([]),
   defaultAgentId: z.uuid().nullable().catch(null),
   askAgentId: z.uuid().nullable().catch(null),
+  scriptService: scriptServiceRecord.nullable().catch(null),
   audience: audienceRecord.nullable().catch(null),
   mail: mailRecord.nullable().catch(null),
   calendar: calendarRecord.catch(null),
@@ -826,6 +832,7 @@ export function canAddRecord(s: Settings, kind: ProviderKind): boolean {
  */
 export async function saveSettings(store: KeyValueStore, s: Settings): Promise<void> {
   if (!searchSchema.safeParse(s.search).success) throw new Error('ウェブ検索の設定を確認してください。')
+  if (!scriptServiceRecord.nullable().safeParse(s.scriptService)) throw new Error('台本転送の設定を確認してください。')
   if (!audienceRecord.nullable().safeParse(s.audience)) throw new Error('質問受付の設定を確認してください。')
   if (!mailRecord.nullable().safeParse(s.mail)) throw new Error('通知メールの設定を確認してください。')
   if (!calendarRecord.safeParse(s.calendar).success) throw new Error('カレンダーの連携情報を確認してください。')
@@ -865,6 +872,7 @@ export function withoutKeys(s: Settings): Settings {
     memoryConsent: undefined,
     defaultAgentId: null,
     askAgentId: null,
+    scriptService: null,
     audience: null,
     mail: null,
     calendar: null,
@@ -903,6 +911,7 @@ export function redact(text: string, s: Settings): string {
     keys.add(agent.endpoint.apiKey)
     if (agent.device) keys.add(agent.device.d)
   }
+  if (s.scriptService) keys.add(s.scriptService.apiKey)
   if (s.audience) keys.add(s.audience.apiKey)
   if (s.mail) keys.add(s.mail.apiKey)
   if (s.calendar) keys.add(s.calendar.envelope)
@@ -934,6 +943,7 @@ function matchesStoredKey(settings: Settings, matches: (key: string) => boolean)
     settings.agents.some(
       (a) => (!!a.endpoint.apiKey && matches(a.endpoint.apiKey)) || (!!a.device && matches(a.device.d)),
     ) ||
+    (!!settings.scriptService && matches(settings.scriptService.apiKey)) ||
     (!!settings.audience && matches(settings.audience.apiKey)) ||
     (!!settings.mail && matches(settings.mail.apiKey)) ||
     (!!settings.calendar && matches(settings.calendar.envelope)) ||

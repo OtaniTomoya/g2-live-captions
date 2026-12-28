@@ -173,3 +173,27 @@ it('§107 requires a saved script and consent before starting recognition', asyn
     expect.any(Function),
   )
 })
+it('does not overwrite another draft or import after same-tab page departure', async () => {
+  const h = await page()
+  await input(control('body'), '作業中')
+  const file = new File(['新稿'], 'sample.md')
+  let release!: () => void
+  const bytes = file.arrayBuffer()
+  const read = vi.spyOn(file, 'arrayBuffer').mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        release = () => resolve(bytes)
+      }),
+  )
+  select(file)
+  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce())
+  await click($('[data-testid="audience-open"]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('参加コードを知る人'))
+  release()
+  await settle()
+  await settle()
+  expect(h.overlays.confirms).not.toContain('編集中の台本を置き換えますか')
+  h.env.nav.pop()
+  await settle()
+  expect((control('body') as HTMLTextAreaElement).value).toBe('作業中')
+})

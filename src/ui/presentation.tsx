@@ -14,12 +14,15 @@ import { evChecked, evValue, Hint, Page, WarnCard } from './common'
 import { useController, useData, useEnv } from './env'
 import { useTextPicker } from './files'
 import { LivePage } from './live'
+import { pageGuard } from './merged'
 import { useRecords } from './people'
+import { ScriptTransfer } from './script-transfer'
 import { useWrite } from './tasks'
 
 type Draft = { base: ScriptSnapshot; text: string }
 export function PresentationPage() {
-  const { store, overlays, controller, nav } = useEnv()
+  const env = useEnv()
+  const { store, overlays, controller, nav } = env
   const { settings } = useData()
   const { presenting, live } = useController()
   const { value, signal, notice } = useRecords(() => scriptSnapshot(store.db), undefined, true)
@@ -41,31 +44,51 @@ export function PresentationPage() {
     turn(0)
     report('')
   }
-  const discard = () =>
+  const discard = (cancel = signal) =>
     !dirty ||
     overlays.confirm({
+      ...(cancel && { signal: cancel }),
       header: '編集中の台本を置き換えますか',
       message: '保存していない変更は失われます。',
       confirm: '置き換える',
       destructive: true,
     })
+  async function apply(body: string, cancel: AbortSignal, active: () => boolean) {
+    if (!value || !active() || cancel.aborted) return false
+    const current = async () => {
+      const latest = await scriptSnapshot(store.db)
+      if (!active() || cancel.aborted) return false
+      if (stale || latest.generation !== value.generation || latest.revision !== value.revision) {
+        report('保存済みの台本が変わりました。もう一度取り込んでください。')
+        return false
+      }
+      return true
+    }
+    if (!(await current()) || !(await discard(cancel)) || !(await current())) return false
+    change({ base: value, text: body })
+    return true
+  }
   async function pick(file: File) {
     if (!signal || signal.aborted || disabled || !value || pending.current) return
+    if (!picker.current) return
+    const screen = pageGuard(picker.current, env)
+    const cancel = AbortSignal.any([signal, screen.signal])
     pending.current = true
     read(true)
     report('')
     try {
-      const body = await readScript(file, signal)
+      const body = await readScript(file, cancel)
       const issue = scriptProblem(body)
       if (issue) {
         report(issue)
         return
       }
-      if ((await discard()) && !signal.aborted && store.active()) change({ base: value, text: body })
+      await apply(body, cancel, screen.valid)
     } catch {
       report('台本を読み込めません。形式や容量を確認し、パスワードのないファイルを選んでください。')
     } finally {
       if (signal.aborted) report('読み込みを中止しました。ファイルを選び直してください。')
+      screen.close()
       pending.current = false
       read(false)
     }
@@ -244,6 +267,7 @@ export function PresentationPage() {
         録音せずに表示します。上下にスワイプして前後のページへ移動します。タップで一時停止・再開、長押しで終了します。
         {dirty ? '変更を保存してから表示してください。' : ''}
       </Hint>
+      <ScriptTransfer base={value} lifetime={signal} disabled={disabled} run={run} apply={apply} />
       <ion-list inset={true}>
         <ion-list-header>発表用の台本</ion-list-header>
         {value?.body && (
