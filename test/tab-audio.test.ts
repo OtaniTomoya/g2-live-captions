@@ -133,3 +133,17 @@ it.each(['ended', 'cancel', 'rejected', 'malformed'])(
     expect(s.close).toHaveBeenCalledTimes(2)
   },
 )
+it.each(['startup', 'event', 'frame'])('rejects muted input at %s', async (kind) => {
+  const s = setup()
+  if (kind === 'startup') Object.assign(s.track, { muted: true })
+  s.start()
+  await vi.waitFor(() => expect(s.fail.mock.calls.length || s.port.onmessage).toBeTruthy())
+  if (kind === 'event') s.track.dispatchEvent(new Event('mute'))
+  if (kind === 'frame') {
+    Object.assign(s.track, { muted: true })
+    s.port.onmessage!(s.event)
+  }
+  expect(s.submit).not.toHaveBeenCalled()
+  expect(s.fail).toHaveBeenCalledOnce()
+  expect(s.stop).toHaveBeenCalledOnce()
+})

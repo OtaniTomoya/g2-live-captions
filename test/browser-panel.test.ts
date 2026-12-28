@@ -179,6 +179,7 @@ it('offers email only in the enabled build and requires separate consent', async
 it.each([true, false])('requires consent for tab audio and stops on switching, mail %s', async (mail) => {
   const { switchTab, close, query } = await panel(mail, true)
   get('consent').click()
+  await vi.waitFor(() => expect(get('begin').disabled).toBe(false))
   get('begin').click()
   await vi.waitFor(() => expect(captureTabAudio).toHaveBeenCalledOnce())
   const [id, signal, valid, submit, started] = vi.mocked(captureTabAudio).mock.calls[0]!
@@ -204,7 +205,7 @@ it.each([true, false])('requires consent for tab audio and stops on switching, m
 it('cancels consent when the active tab changes before capture', async () => {
   const { switchTab } = await panel(false, true)
   get('consent').click()
-  expect(get('begin').disabled).toBe(false)
+  await vi.waitFor(() => expect(get('begin').disabled).toBe(false))
   switchTab()
   expect(get('begin').disabled).toBe(true)
   expect(captureTabAudio).not.toHaveBeenCalled()
@@ -212,10 +213,11 @@ it('cancels consent when the active tab changes before capture', async () => {
 
 it('ends pairing when inspecting the tab stalls before capture', async () => {
   const { query, close } = await panel(false, true)
-  query.mockImplementationOnce(() => new Promise(() => {}))
+  get('consent').click()
+  await vi.waitFor(() => expect(get('begin').disabled).toBe(false))
+  query.mockClear().mockImplementationOnce(() => new Promise(() => {}))
   vi.useFakeTimers()
   try {
-    get('consent').click()
     get('begin').click()
     await vi.advanceTimersByTimeAsync(10001)
     expect(query).toHaveBeenCalledOnce()
@@ -224,4 +226,16 @@ it('ends pairing when inspecting the tab stalls before capture', async () => {
   } finally {
     vi.useRealTimers()
   }
+})
+it('refuses a different meeting at start even before the navigation event arrives', async () => {
+  const { query, close } = await panel(false, true)
+  get('consent').click()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  query.mockResolvedValue([
+    { windowId: 1, id: 2, active: true, incognito: false, url: 'https://page.invalid/next', status: 'complete' },
+  ])
+  get('begin').click()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(captureTabAudio).not.toHaveBeenCalled()
+  expect(close).toHaveBeenCalledOnce()
 })

@@ -41,13 +41,45 @@ if (__BROWSER_AUDIO__) {
   el('purpose').hidden = false
   document.title = el('setup').closest('main')!.querySelector('h1')!.textContent = '画面・タブ音声をスマホに送る'
 }
+let checking: AbortController | undefined
+let approvedTab: ScreenTarget | undefined
 function clearConsent() {
+  checking?.abort()
+  checking = undefined
+  approvedTab = undefined
   consent.checked = false
   begin.disabled = true
 }
-consent.onchange = () => {
-  begin.disabled = !consent.checked
-}
+if (__BROWSER_AUDIO__)
+  consent.onchange = async () => {
+    if (!voice || !ready || recording || document.hidden) return clearConsent()
+    if (!consent.checked) {
+      clearConsent()
+      status('開始前に参加者の同意を確認してください。')
+      return
+    }
+    const control = new AbortController()
+    checking = control
+    const reject = () => {
+      if (checking !== control) return
+      clearConsent()
+      status('対象を確認できません。送信したいタブで拡張アイコンを押して再度同意してください。')
+    }
+    const deadline = setTimeout(reject, 10000)
+    control.signal.addEventListener('abort', () => clearTimeout(deadline), { once: true })
+    try {
+      const target = await inspect(control.signal)
+      eligible(target)
+      if (checking !== control) return
+      approvedTab = target
+      begin.disabled = false
+      status('対象を確認しました。開始するとこのタブの音声を送信します。')
+    } catch {
+      reject()
+    } finally {
+      clearTimeout(deadline)
+    }
+  }
 function stopAudio() {
   const active = recording
   recording = undefined
@@ -57,7 +89,8 @@ function stopAudio() {
 if (__BROWSER_AUDIO__)
   begin.onclick = async () => {
     const client = session
-    if (!client || !voice || !ready || recording || !consent.checked || document.hidden) return
+    const approved = approvedTab
+    if (!approved || !client || !voice || !ready || recording || !consent.checked || document.hidden) return
     const control = new AbortController()
     recording = control
     const valid = () => recording === control && session === client && ready && !document.hidden
@@ -76,7 +109,13 @@ if (__BROWSER_AUDIO__)
     try {
       const target = await inspect(control.signal)
       eligible(target)
-      if (!valid()) return failed()
+      if (
+        !valid() ||
+        target.tabId !== approved.tabId ||
+        target.windowId !== approved.windowId ||
+        target.url !== approved.url
+      )
+        return failed()
       const allowed = async () => {
         if (!valid()) return false
         const t = await inspect(control.signal)
@@ -110,6 +149,7 @@ function discard() {
 }
 function invalidate() {
   if (voice && ready) {
+    if (checking) status('対象が変わりました。もう一度同意を確認してください。')
     clearConsent()
     if (recording) {
       stopAudio()
@@ -213,6 +253,7 @@ function start(mail: boolean) {
   const credential = key.value
   key.value = ''
   if (!browserKey.safeParse(credential).success) return status('中継専用キーの形式を確認してください。')
+  monitoredWindow = monitoredTab = undefined
   voice = __BROWSER_AUDIO__ && audio.checked
   audio.checked = false
   awaitingMail = mail

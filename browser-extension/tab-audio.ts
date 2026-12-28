@@ -67,7 +67,9 @@ export function captureTabAudio(
     }
     stream = result
     const [track] = stream.getAudioTracks()
-    if (!current() || !track || track.readyState !== 'live' || stream.getTracks().length !== 1) throw Error()
+    if (!current() || !track || track.muted || track.readyState !== 'live' || stream.getTracks().length !== 1)
+      throw Error()
+    track.addEventListener('mute', failed, opts)
     track.addEventListener('ended', failed, opts)
     for (const context of [playback, speech]) {
       if (context.state !== 'running') throw Error()
@@ -90,6 +92,7 @@ export function captureTabAudio(
         const { pcm, offset } = chunk.parse(e.data)
         if (
           !current() ||
+          track.muted ||
           track.readyState !== 'live' ||
           playback?.state !== 'running' ||
           speech?.state !== 'running' ||
