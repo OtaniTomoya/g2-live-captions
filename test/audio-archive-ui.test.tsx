@@ -24,11 +24,13 @@ it.each([false, true])('requires explicit consent %s before starting storage', a
   expect(overlays.confirmMessages.at(-1)).toContain('全員の同意')
   expect(start.mock.calls).toEqual(ok ? [['token']] : [])
 })
-it.each(['delete', 'hide', 'navigate'])('releases prepared playback on %s', async (kind) => {
+it.each(['delete', 'hide', 'navigate', 'host'])('releases prepared playback on %s', async (kind) => {
   const { env, db } = await harness()
   await db.sessions.add(session('a'))
   await storeAudio(db, 'a', 0, 'sample', 1000, new AbortController().signal, { at: 2000, pcm: new Int16Array(16000) })
   await finalizeSession(db, 'a', 3000)
+  const host = new AbortController()
+  Object.assign(env.controller, { playbackSignal: host.signal })
   const revoke = vi.spyOn(URL, 'revokeObjectURL')
   try {
     env.nav.push(
@@ -41,6 +43,7 @@ it.each(['delete', 'hide', 'navigate'])('releases prepared playback on %s', asyn
     await vi.waitFor(() => expect(top().querySelector('audio')?.src).toMatch(/^blob:/))
     const url = top().querySelector('audio')!.src
     if (kind === 'delete') await click(byText('音声を削除', 'ion-button'))
+    if (kind === 'host') host.abort()
     if (kind === 'hide') window.dispatchEvent(new Event('pagehide'))
     if (kind === 'navigate') env.nav.selectTab('settings')
     await vi.waitFor(() => expect(revoke).toHaveBeenCalledWith(url))

@@ -150,7 +150,7 @@ function Player({ info }: { info: RecordingInfo }) {
   async function load(row: RecordingInterval, offset: number) {
     cancel.current()
     const el = audio.current
-    const signal = controller.historySignal
+    const signal = controller.playbackSignal ?? controller.historySignal
     if (!el || document.hidden || signal?.aborted) return
     let active = true
     let url = ''

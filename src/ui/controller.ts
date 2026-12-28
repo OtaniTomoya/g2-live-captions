@@ -197,6 +197,7 @@ export interface AppController {
   /** Aborted on exit, including while the phone saves the mic choice before Start. */
   readonly startSignal?: AbortSignal
   recheckMeeting?(): void
+  readonly playbackSignal?: AbortSignal
   readonly historySignal?: AbortSignal
   startPresentation?(revision: string, signal: AbortSignal, active?: () => boolean): Promise<void>
   presentationControl?(id: string, action: PresentationAction): void

@@ -282,6 +282,7 @@ interface Run {
   archive?: ReturnType<typeof recordAudio> | undefined
   archiveClosing?: Promise<void> | undefined
   archiveFailed?: boolean
+  archiveLastFrame?: number | undefined
   routeAllowed?: (surface: 'cueAgent' | 'actionAgent') => boolean
   memoryConsent?: string | undefined
   pendingNote?: string | undefined
@@ -389,6 +390,10 @@ export class LifecycleController implements AppController {
   private onFirstMic: (() => void) | undefined
   private locationRequest: AbortController | undefined
   private runGen = 0
+  private playbackLifetime = new AbortController()
+  get playbackSignal() {
+    return this.playbackLifetime.signal
+  }
   private historyLifetime = new AbortController()
   private starts = new AbortController()
   /** Covers the initial session write or resume checkpoint as well as the page wait. */
@@ -587,8 +592,13 @@ export class LifecycleController implements AppController {
           }
           if (this.askTile) return this.askTile.push(f)
           if (this.run?.archive) {
-            if (!this.canArchive(this.run) || (prev > 0 && f.at - prev >= GAP_MIN_MS)) void this.stopAudioArchive()
-            else this.run.archive.push(f)
+            const last = this.run.archiveLastFrame
+            if (!this.canArchive(this.run) || (last !== undefined && f.at - last >= GAP_MIN_MS))
+              void this.stopAudioArchive()
+            else {
+              this.run.archiveLastFrame = f.at
+              this.run.archive.push(f)
+            }
           }
           this.checkSink?.(f)
           this.speech.current?.push(
@@ -1146,6 +1156,9 @@ export class LifecycleController implements AppController {
       run.recordingDesired &&
       !run.presentation &&
       !this.disposed &&
+      !this.hubBackground &&
+      !this.hubSuspended &&
+      !globalThis.document?.hidden &&
       !this.d.getSettings().privateMode &&
       !this.dictation &&
       !this.phoneCapture &&
@@ -1161,6 +1174,7 @@ export class LifecycleController implements AppController {
       return false
     run.audioConsent = undefined
     run.archiveFailed = false
+    run.archiveLastFrame = undefined
     run.archive = recordAudio(this.d.db, run.id, run.startedAt, this.now(), () => {
       run.archiveFailed = true
       if (this.run === run) this.changed()
@@ -1174,11 +1188,7 @@ export class LifecycleController implements AppController {
     const archive = run.archive
     if (!archive) return run.archiveClosing
     run.archive = undefined
-    run.archiveClosing = archive.stop().then((ok) => {
-      if (!ok) {
-        run.saveIncomplete = true
-        run.dirty = true
-      }
+    run.archiveClosing = archive.stop().then(() => {
       run.archiveClosing = undefined
       if (this.run === run) this.changed()
     })
@@ -1510,6 +1520,8 @@ export class LifecycleController implements AppController {
       this.suspension++
       this.hubSuspended = reason
     } else if (!this.hubSuspended) this.hubSuspended = 'page'
+    this.playbackLifetime.abort()
+    if (this.run) this.changed()
     this.hub.leave()
     this.closeReader()
     this.locationRequest?.abort()
@@ -1530,6 +1542,9 @@ export class LifecycleController implements AppController {
       this.hubSuspended = null
       this.lens.render()
     }
+    if (!this.disposed && !this.hubBackground && !this.hubSuspended && this.playbackSignal.aborted)
+      this.playbackLifetime = new AbortController()
+    if (this.run) this.changed()
     this.resumeJobs()
   }
 
@@ -2215,6 +2230,7 @@ export class LifecycleController implements AppController {
     this.engine.stop()
     this.board = report(report(this.board, 'stt', null), 'llm', null)
     if (result === 'incomplete') this.showBriefStatus('db', STATUS_TEXT.lastSaveIncomplete)
+    else if (run.archiveFailed && result !== 'failed') this.showBriefStatus('db', '音声保存失敗')
     else this.changed()
     return result
   }
@@ -3337,6 +3353,8 @@ export class LifecycleController implements AppController {
         this.closeAsk()
         this.closeSessionRing()
         this.hubBackground = true
+        this.playbackLifetime.abort()
+        if (this.run) this.changed()
         this.interruptMemory()
         if (this.reader instanceof AudienceReader) this.closeReader()
         this.reminder('', '')

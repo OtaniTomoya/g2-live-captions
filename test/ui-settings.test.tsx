@@ -1758,6 +1758,7 @@ it('confirms retention, keeps conversations during grace and cancels scheduled r
   h.overlays.confirmAnswers.push(false, true)
   await click($('[data-period="30"]'))
   await vi.waitFor(() => expect(h.overlays.confirmMessages.at(-1)).toContain('1件'))
+  expect(h.overlays.confirmMessages.at(-1)).toContain('音声')
   expect(await h.db.retention.count()).toBe(0)
   await click($('[data-period="30"]'))
   await vi.waitFor(() => expect(top().textContent).toContain('削除予定　1件'))

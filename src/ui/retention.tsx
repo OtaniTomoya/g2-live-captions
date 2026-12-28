@@ -122,7 +122,7 @@ export function RetentionPage() {
           !active() ||
           !(await overlays.confirm({
             header: `会話の保存期間を${label(days)}にしますか`,
-            message: `現在の対象は${count}件です。今後も全モードで、期限を過ぎた会話を検出してから7日後に、文字起こし・ヒント・議事録・要約・関連するやることを自動削除します。削除後は元に戻せません。`,
+            message: `現在の対象は${count}件です。今後も全モードで、期限を過ぎた会話を検出してから7日後に、保存した音声・文字起こし・ヒント・議事録・要約・関連するやることを自動削除します。削除後は元に戻せません。`,
             confirm: '自動削除を設定',
             destructive: true,
           }))
