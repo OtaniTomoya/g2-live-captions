@@ -39,7 +39,7 @@ describe.each(['g2rm_', 'g2sc_', 'g2sl_', 'g2br_'])('dedicated credential %s', (
         presetId: 'custom',
         endpoint: applyEndpointEdit(r.endpoint, r.endpoint.baseUrl, prefix + 'b'.repeat(43)),
       }),
-    ).toContainEqual(expect.objectContaining({ field: 'llm.apiKey' }))
+    ).toContainEqual(expect.objectContaining({ field: 'llm.apiKey', message: '専用サービスのキーは使用できません' }))
   })
 
   it('rejects a service credential in a provider model or URL', () => {

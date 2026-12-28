@@ -91,6 +91,7 @@ function advance(s: Session, type: string) {
 }
 export class BrowserRelay {
   private readonly peers = new Set<Peer>()
+  private admissions: number[] = []
   private current: Session | undefined
   private timer: ReturnType<typeof setTimeout> | undefined
   constructor(
@@ -101,9 +102,12 @@ export class BrowserRelay {
     this.expire()
     const host = req.headers.get('Origin') === this.env.EXTENSION_ORIGIN
     const offer = this.current
-    if (this.peers.size >= 8 || (host ? !!this.peers.size : !offer?.code)) return deny()
-    const { 0: client, 1: ws } = new WebSocketPair()
+    if (this.peers.size >= 8 || (host ? !!offer : !offer?.code)) return deny()
     const now = Date.now()
+    this.admissions = this.admissions.filter((time) => time > now - 60000)
+    if (this.admissions.length >= 30) return deny(429)
+    this.admissions.push(now)
+    const { 0: client, 1: ws } = new WebSocketPair()
     const peer = { ws, expires: now + 5000, window: now, count: 0 }
     ws.binaryType = 'arraybuffer'
     ws.accept()
@@ -154,6 +158,7 @@ export class BrowserRelay {
               id: 0,
               state: getInitialSnapshot(flow),
             }
+            for (const waiting of this.peers) if (waiting !== peer) this.drop(waiting)
             this.send(peer, { type: 'offer', code })
           } else if (!host && !s.phone && offer === s) {
             if (data.type !== 'join' || !equal(data.code, s.code)) {

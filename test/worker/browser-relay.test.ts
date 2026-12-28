@@ -207,3 +207,26 @@ it('isolates an invalid unauthenticated join from the paired session', async () 
   app.send({ type: 'join', code, publicKey: point })
   expect(await pc.next()).toEqual({ type: 'recipient', publicKey: point })
 })
+it('admits the authenticated owner even when a browser has not sent its first frame', async () => {
+  const stalled = await connect(host)
+  const { pc } = await start()
+  await stalled.ended
+  pc.send({ type: 'ping' })
+  expect(await pc.next()).toEqual({ type: 'pong' })
+})
+it('bounds admissions across locations at the owner object', async () => {
+  const stub = env.BROWSER.getByName('owner')
+  for (let i = 0; i < 31; i++) {
+    const response = await stub.fetch(env.SERVICE_ORIGIN + '/browser', {
+      headers: { Upgrade: 'websocket', Origin: host },
+    })
+    expect(response.status).toBe(i < 30 ? 101 : 429)
+    if (response.webSocket) {
+      const ws = response.webSocket
+      ws.accept()
+      const end = new Promise<void>((resolve) => ws.addEventListener('close', () => resolve()))
+      ws.send('{}')
+      await end
+    }
+  }
+})
