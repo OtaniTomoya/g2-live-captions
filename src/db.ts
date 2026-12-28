@@ -63,6 +63,7 @@ export interface PostJob {
 export interface SessionRow {
   readonly oneDriveDocument?: import('./onedrive-send').OneDriveRecord
   readonly driveDocument?: import('./drive-send').DriveRecord
+  readonly vaultOutcome?: 'saved' | 'skipped' | 'duplicate' | 'changed' | 'full' | 'invalid'
   readonly hindsightSkipped?: boolean
   readonly hindsight?: import('./hindsight-send').HindsightRecord
   readonly speechContext?: readonly import('./stt/hosted-tags').SpeechContext[]

@@ -15248,3 +15248,46 @@ it.each(['pause', 'hints', 'off', 'settings', 'revoke', 'foreground'] as const)(
     expect(JSON.stringify(await env.db.sessions.get(id))).not.toContain(note.speech)
   },
 )
+
+it.each(['normal', 'late', 'revoked', 'background', 'empty', 'incomplete', 'dbChanged', 'quota', 'abort'] as const)(
+  '§217 local vault on end %s',
+  async (kind) => {
+    const original = BUILTIN_MODES.find((m) => m.id === 'conversation')!
+    const mode = { ...original, vaultAuto: { mode: original.id, consent: crypto.randomUUID() } }
+    const modes: Mode[] = [kind === 'late' ? original : mode]
+    const env = setup({ settings: configured({ mic: 'phone', lensHintSeen: true }), modes })
+    await env.db.modes.put(modes[0]!)
+    await startPhone(env)
+    const id = env.live()!.id
+    if (kind !== 'empty') await say(env, '架空の発話')
+    if (kind === 'revoked' || kind === 'late') modes[0] = kind === 'late' ? mode : original
+    if (kind === 'dbChanged') await env.db.modes.put(original)
+    else await env.db.modes.put(modes[0]!)
+    if (kind === 'incomplete') Object.assign(env.stt(), { finish: async () => ({ lines: [], incomplete: true }) })
+    if (kind === 'quota' || kind === 'abort') {
+      const fail = () => {
+        if (kind === 'quota') throw new DOMException('full', 'QuotaExceededError')
+        else if (kind === 'abort') env.c.suspendProcessing('page')
+      }
+      env.db.vault.hook('creating', fail)
+    }
+    const ending = env.c.end()
+    if (kind === 'background') {
+      env.c.suspendProcessing('page')
+      env.c.resumeProcessing()
+    }
+    await finish(ending)
+    await settle()
+    const row = await env.db.sessions.get(id)
+    if (kind === 'empty') {
+      expect(row).toBeUndefined()
+      expect(await env.db.vault.count()).toBe(0)
+      return
+    }
+    expect(row?.endedAt).toBeTruthy()
+    expect(row?.vaultOutcome).toBe(kind === 'normal' ? 'saved' : kind === 'late' ? undefined : 'skipped')
+    const notes = await env.db.vault.toArray()
+    expect(notes).toHaveLength(kind === 'normal' ? 1 : 0)
+    if (kind === 'normal') expect(notes[0]?.speech).toContain('架空の発話')
+  },
+)

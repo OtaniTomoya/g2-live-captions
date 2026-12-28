@@ -55,6 +55,10 @@ export const ModeSchema = z
     purpose: z.string().trim().max(300),
     cueTypes: cueTypesSchema.extend({ named: z.boolean().optional() }),
     useReferences: z.boolean().optional().catch(false),
+    vaultAuto: z
+      .strictObject({ mode: z.string().min(1).max(64), consent: z.uuidv4() })
+      .optional()
+      .catch(undefined),
     hindsight: z
       .strictObject({ mode: z.string().min(1).max(64), revision: z.uuidv4(), consent: z.uuidv4() })
       .optional()
@@ -76,6 +80,7 @@ export const ModeSchema = z
   })
   .transform((m) => {
     const named = m.cueTypes.named ?? (m.builtin && ['conversation', 'lecture'].includes(m.id) && m.cueTypes.explain)
+    if (m.noSave || m.vaultAuto?.mode !== m.id) delete m.vaultAuto
     if (m.noSave || m.hindsight?.mode !== m.id) delete m.hindsight
     return { ...m, cueTypes: { ...m.cueTypes, named }, ...(!named && m.namedLookup ? { namedLookup: false } : {}) }
   })

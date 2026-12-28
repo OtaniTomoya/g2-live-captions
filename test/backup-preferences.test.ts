@@ -15,7 +15,17 @@ it('round trips layout without grants, routes, commands or endpoints', () => {
   }
   const portable = projectPreferences(
     { ...settings, bookmarks: { raindrop: null, karakeep: bookmark }, commands: ['private command'] },
-    [{ ...mode, cueAgent: route, actionAgent: route, namedLookup: true, useReferences: true, prepNote: 'old note' }],
+    [
+      {
+        ...mode,
+        vaultAuto: { mode: mode.id, consent: crypto.randomUUID() },
+        cueAgent: route,
+        actionAgent: route,
+        namedLookup: true,
+        useReferences: true,
+        prepNote: 'old note',
+      },
+    ],
   )
   const text = JSON.stringify(portable)
   expect(portable).not.toHaveProperty('calendar')
@@ -38,6 +48,14 @@ it('round trips layout without grants, routes, commands or endpoints', () => {
   const result = readPreferences(JSON.parse(text), settings)
   expect(result.modes[0]).toMatchObject({ id: mode.id, prepNote: '', namedLookup: false, useReferences: false })
   expect(result.modes[0]?.cueAgent).toBeUndefined()
+  expect(result.modes[0]?.vaultAuto).toBeUndefined()
+  expect(text).not.toContain('vaultAuto')
+  expect(() =>
+    readPreferences(
+      { ...portable, modes: [{ ...portable.modes[0], vaultAuto: { mode: mode.id, consent: crypto.randomUUID() } }] },
+      settings,
+    ),
+  ).toThrow()
   expect(result.portable.display.captionWidth).toBe(settings.display.captionWidth)
   expect(() => readPreferences({ ...portable, version: 2 }, settings)).toThrow()
   expect(() => readPreferences({ ...portable, modes: [{ ...portable.modes[0], cueAgent: route }] }, settings)).toThrow()

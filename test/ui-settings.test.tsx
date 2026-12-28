@@ -438,6 +438,7 @@ describe('設定 > モード', () => {
     expect(create).toHaveBeenCalledOnce()
     expect(top().textContent).toContain('AIが作成した案')
     expect(await h.db.modes.get('proposal')).toBeUndefined()
+    expect(top().querySelector('[data-field="vaultAuto"]')).toBeNull()
     await input($('[data-field="name"]'), '提案')
     await click($('[data-testid=save-mode]'))
     expect((await h.db.modes.get('proposal'))?.name).toBe('提案')
@@ -1022,6 +1023,35 @@ describe('設定 > モード', () => {
     await click($('[data-testid="duplicate-mode"]'))
     await click($('[data-testid="save-mode"]'))
     expect(h.store.get().modes.find((m) => !m.builtin)?.useReferences).toBe(false)
+  })
+  it.each(['allow', 'deny', 'cover'])('§217 vault permission %s', async (kind) => {
+    const h = await openModes()
+    await click($('[data-mode="conversation"]'))
+    const confirm = vi.spyOn(h.overlays, 'confirm').mockImplementationOnce(async () => {
+      if (kind === 'cover') top().dispatchEvent(new Event('ionViewWillLeave'))
+      return kind !== 'deny'
+    })
+    await ion($('[data-field="vaultAuto"]'), 'ionChange', { checked: true })
+    await click($('[data-testid="save-mode"]'))
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(confirm.mock.calls[0]![0].message).toContain('端末内')
+    expect(!!(await h.db.modes.get('conversation'))?.vaultAuto).toBe(kind === 'allow')
+    if (kind !== 'allow') return
+    await click($('[data-testid="duplicate-mode"]'))
+    await click($('[data-testid="save-mode"]'))
+    expect(h.store.get().modes.find((m) => !m.builtin)?.vaultAuto).toBeUndefined()
+  })
+  it('§217 clears permission even when no-save is turned off again', async () => {
+    const h = await openModes()
+    await click($('[data-mode="conversation"]'))
+    h.overlays.confirmAnswers.push(true)
+    await ion($('[data-field="vaultAuto"]'), 'ionChange', { checked: true })
+    await click($('[data-testid="save-mode"]'))
+    expect((await h.db.modes.get('conversation'))?.vaultAuto?.mode).toBe('conversation')
+    await ion($('[data-field="noSave"]'), 'ionChange', { checked: true })
+    await ion($('[data-field="noSave"]'), 'ionChange', { checked: false })
+    await click($('[data-testid="save-mode"]'))
+    expect((await h.db.modes.get('conversation'))?.vaultAuto).toBeUndefined()
   })
   it.each(['allow', 'deny', 'cover', 'replace'])('Hindsight permission and duplication %s', async (kind) => {
     const accept = kind === 'allow'

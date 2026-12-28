@@ -32,12 +32,29 @@ export function VaultExport({ session }: { session: SessionRow }) {
   const [opened, set] = useState<Settings>()
   if (settings.privateMode || session.imported || session.endedAt === null || session.saveIncomplete || session.mergeId)
     return null
-  return opened === settings ? (
-    <Review key={session.id} id={session.id} settings={settings} close={() => set(undefined)} />
-  ) : (
-    <ion-button fill="outline" onClick={() => set(settings)}>
-      Obsidian 用のノートを確認
-    </ion-button>
+  const result = session.vaultOutcome
+  return (
+    <>
+      {result && (
+        <Hint>
+          終了時の自動保存　
+          {result === 'saved'
+            ? '保存しました。'
+            : result === 'duplicate'
+              ? '保存済みでした。'
+              : result === 'full'
+                ? messages.full
+                : '保存を見送りました。内容を確認して手動で保存できます。'}
+        </Hint>
+      )}
+      {opened === settings ? (
+        <Review key={session.id} id={session.id} settings={settings} close={() => set(undefined)} />
+      ) : (
+        <ion-button fill="outline" onClick={() => set(settings)}>
+          Obsidian 用のノートを確認
+        </ion-button>
+      )}
+    </>
   )
 }
 type Screen = { settings: Settings; close: () => void }

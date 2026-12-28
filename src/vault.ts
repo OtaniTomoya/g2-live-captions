@@ -131,3 +131,33 @@ export async function syncVault(db: AppDB, approved: VaultNote[], owner: Owner) 
     return { added, skipped: rows.length - added }
   })
 }
+
+export function vaultGrant(mode: import('./modes').Mode | undefined, settings: Settings) {
+  if (!mode || mode.noSave || settings.privateMode || mode.vaultAuto?.mode !== mode.id) return
+  return mode.vaultAuto
+}
+export async function saveEndedVault(
+  db: AppDB,
+  id: string,
+  grant: NonNullable<ReturnType<typeof vaultGrant>>,
+  owner: Owner,
+) {
+  return db.transaction('rw', tables(db), async () => {
+    const row = await db.sessions.get(id)
+    if (!row || row.vaultOutcome || (await db.deletion.count())) return
+    const eligible =
+      allowed(owner) &&
+      row.modeId === grant.mode &&
+      !row.imported &&
+      !row.mergeId &&
+      !row.saveIncomplete &&
+      row.endedAt !== null &&
+      !row.transcriptRevision &&
+      vaultGrant(await db.modes.get(grant.mode), owner.settings)?.consent === grant.consent
+    const current = eligible ? await read(db, id, owner) : undefined
+    const result = !current ? 'skipped' : current === 'duplicate' ? 'duplicate' : await saveVault(db, current, owner)
+    await db.sessions.update(id, { vaultOutcome: result })
+    if (result === 'saved' && !allowed(owner)) throw Error()
+    return result
+  })
+}
