@@ -10,8 +10,8 @@ const origin = 'https://memory.invalid'
 const bank = 'test-bank'
 const settings = SettingsSchema.parse(DEFAULT_SETTINGS)
 const destination = { apiKey, origin, bank }
-const item = { document: crypto.randomUUID(), operation: crypto.randomUUID(), content: '来週は木曜に集まります' }
-const ack = { success: true, async: true, operation_id: item.operation, bank_id: bank, items_count: 1 }
+const item = { document: crypto.randomUUID(), content: '来週は木曜に集まります' }
+const ack = { success: true, async: true, bank_id: bank, items_count: 1 }
 const request = vi.fn<typeof fetch>()
 const controller = new AbortController()
 const send = () => retainSpeech(destination, item, settings, controller.signal, () => true)
@@ -29,7 +29,11 @@ beforeEach(() => {
   }
 })
 it('submits only one operation and requires a correlated acceptance', async () => {
-  request.mockResolvedValueOnce(Response.json(ack))
+  let operation = ''
+  request.mockImplementationOnce(async (_, init) => {
+    operation = JSON.parse(String(init?.body)).operation_id
+    return Response.json({ ...ack, operation_id: operation })
+  })
   expect(networkWhitelist()).toContain(origin)
   expect(await send()).toBe('accepted')
   expect(request).toHaveBeenCalledExactlyOnceWith(
@@ -43,7 +47,7 @@ it('submits only one operation and requires a correlated acceptance', async () =
       headers: { Authorization: 'Bearer ' + apiKey, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         async: true,
-        operation_id: item.operation,
+        operation_id: operation,
         items: [{ document_id: item.document, content: item.content }],
       }),
     }),
@@ -57,7 +61,9 @@ it.each([
   { bank_id: 'other' },
   { padding: 'x'.repeat(8192) },
 ])('does not claim acceptance on bad receipts %#', async (patch) => {
-  request.mockResolvedValueOnce(Response.json({ ...ack, ...patch }))
+  request.mockImplementationOnce(async (_, init) =>
+    Response.json({ ...ack, operation_id: JSON.parse(String(init?.body)).operation_id, ...patch }),
+  )
   expect(await send()).toBe('unknown')
   expect(request).toHaveBeenCalledOnce()
 })
@@ -195,4 +201,34 @@ it('refuses oversize material rather than truncating or splitting it', () => {
   expect(hindsightSpeech(ended, mode, Array(5001).fill(line), settings)).toBeUndefined()
   const rows = Array.from({ length: 6 }, (_, i) => ({ ...line, id: i + 1, editedText: 'あ'.repeat(5400) }))
   expect(hindsightSpeech(ended, mode, rows, settings)).toBeUndefined()
+})
+it('never lets an older receipt acknowledge an edited submission', async () => {
+  let first = ''
+  request.mockImplementation(async (_, init) => {
+    const id = JSON.parse(String(init?.body)).operation_id
+    first ||= id
+    return Response.json({ ...ack, operation_id: first })
+  })
+  expect(await send()).toBe('accepted')
+  expect(
+    await retainSpeech(destination, { ...item, content: '金曜に訂正' }, settings, controller.signal, () => true),
+  ).toBe('unknown')
+})
+it.each([
+  ['b'.repeat(31), 'accepted'],
+  ['b'.repeat(32), 'invalid'],
+  [crypto.randomUUID(), 'accepted'],
+])('checks bank identifiers %s', async (name, expected) => {
+  request.mockImplementation(async (_, init) =>
+    Response.json({ ...ack, operation_id: JSON.parse(String(init?.body)).operation_id, bank_id: name }),
+  )
+  expect(await retainSpeech({ ...destination, bank: name }, item, settings, controller.signal, () => true)).toBe(
+    expected,
+  )
+})
+it('still blocks a UUID-shaped bank that is a stored credential', async () => {
+  const name = crypto.randomUUID()
+  const local = { ...settings, search: { ...settings.search, tavily: { ...settings.search.tavily, apiKey: name } } }
+  expect(await retainSpeech({ ...destination, bank: name }, item, local, controller.signal, () => true)).toBe('invalid')
+  expect(request).not.toHaveBeenCalled()
 })

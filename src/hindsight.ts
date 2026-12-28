@@ -11,12 +11,11 @@ import { limitedBody } from './search'
 
 const connection = z.strictObject({
   origin: z.string().max(255),
-  bank: z.string().regex(/^[A-Za-z0-9_-]{1,80}$/),
+  bank: z.union([z.string().regex(/^[A-Za-z0-9_-]{1,31}$/), z.uuid()]),
   apiKey: z.string().regex(/^hsk_[A-Za-z0-9._~+/-]{12,508}={0,2}$/),
 })
 const submission = z.strictObject({
   document: z.uuidv4(),
-  operation: z.uuidv4(),
   content: z
     .string()
     .min(1)
@@ -38,17 +37,19 @@ export async function retainSpeech(
   const payload = submission.safeParse(item)
   if (!parsed.success || !payload.success) return 'invalid'
   const { origin, apiKey, bank } = parsed.data
-  const { document, operation, content } = payload.data
+  const { document, content } = payload.data
   if (
     origin !== hindsightOrigin() ||
     hasDedicatedKey(apiKey.slice(4)) ||
     containsStoredKey(apiKey, settings) ||
-    backupCredential(bank, settings) ||
+    containsStoredKey(bank, settings) ||
+    (!z.uuid().safeParse(bank).success && backupCredential(bank, settings)) ||
     bank.includes(apiKey) ||
     backupCredential(content, settings) ||
     hasDedicatedKey(content.normalize('NFKC').replace(/[\s\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu, ''))
   )
     return 'invalid'
+  const operation = crypto.randomUUID()
   const body = JSON.stringify({ async: true, operation_id: operation, items: [{ document_id: document, content }] })
   if (body.includes(apiKey) || containsStoredKey(body, settings) || new TextEncoder().encode(body).length > 128 * 1024)
     return 'invalid'
