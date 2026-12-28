@@ -298,11 +298,14 @@ function startUse(mode: Mode, ai: ConversationAI) {
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
 import { deliverFolder, type FolderGrant } from '../folder-grants'
+import { captureGithub, type GithubGrant } from '../github-grants'
+import { deliverGithub } from '../github-submit'
 import { autoGrant, sendOnEnd } from '../hindsight-auto'
 import { saveEndedVault, vaultGrant } from '../vault'
 
 interface Run {
   noteGrant?: NonNullable<Mode['vaultAuto']>
+  githubGrant?: Promise<GithubGrant | null | undefined>
   folderGrant?: Promise<FolderGrant | null | undefined>
   exportGrant?: NonNullable<Mode['hindsight']>
 
@@ -2020,6 +2023,10 @@ export class LifecycleController implements AppController {
     const consentAtStart = this.d.postprocess?.memoryDestination?.()
     const initialNote = vaultGrant(selectedAtStart, routesAtStart)
     const started = Date.now()
+    const initialGithub =
+      initialNote && selectedAtStart && routesAtStart.github && !presentation
+        ? captureGithub(this.d.db, selectedAtStart, routesAtStart, started).catch(() => null)
+        : undefined
     const initialFolder =
       initialNote && !presentation
         ? this.d.db.folderGrants
@@ -2099,6 +2106,7 @@ export class LifecycleController implements AppController {
       run.exportGrant = initialGrant
     if (run.persisted && !presentation && initialNote && vaultGrant(mode, settings)?.consent === initialNote.consent)
       run.noteGrant = initialNote
+    if (run.noteGrant && initialGithub) run.githubGrant = initialGithub
     if (run.noteGrant && initialFolder) run.folderGrant = initialFolder
     if (presentation) run.presentation = presentation
     presentation?.watch(this.d.db, () => this.invalidateScript(run))
@@ -2571,14 +2579,17 @@ export class LifecycleController implements AppController {
             settings,
           )?.consent === grant.consent
         const owner = { settings, active }
-        void Promise.resolve(run.folderGrant)
-          .then((folder) =>
+        void Promise.all([run.folderGrant, run.githubGrant])
+          .then(([folder, github]) =>
             saveEndedVault(
               this.d.db,
               run.id,
               grant,
               owner,
               folder ? (note) => deliverFolder(this.d.db, run.id, folder, note, owner) : folder,
+              github
+                ? (note) => deliverGithub(this.d.db, run.id, github, note, owner, exportLifetime ?? AbortSignal.abort())
+                : github,
             ),
           )
           .finally(() => {

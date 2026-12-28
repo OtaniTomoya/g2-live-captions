@@ -361,6 +361,7 @@ export class AppStore {
       this.db.modes,
       this.db.modeFiles,
       this.db.voices,
+      this.db.githubGrants,
       this.db.folderGrants,
       async () => {
         await write()

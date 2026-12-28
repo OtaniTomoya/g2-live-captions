@@ -1,9 +1,11 @@
 import type { Settings } from './config'
 import type { AppDB } from './db'
+import type { GithubGrant } from './github-grants'
 import { sendGithubNote } from './github-vault'
 import { type VaultNote, vaultMarkdown } from './vault'
 
 type Approval = {
+  automatic?: GithubGrant
   settings: Settings
   note: VaultNote
   markdown: string
@@ -11,7 +13,10 @@ type Approval = {
   active: () => boolean
   signal: AbortSignal
 }
-export async function submitGithub(db: AppDB, { settings, note, markdown, revision, active, signal }: Approval) {
+export async function submitGithub(
+  db: AppDB,
+  { settings, note, markdown, revision, active, signal, automatic }: Approval,
+) {
   const saved = settings.github
   const allowed = () =>
     active() && !signal.aborted && !settings.privateMode && settings.github === saved && saved?.revision === revision
@@ -22,6 +27,7 @@ export async function submitGithub(db: AppDB, { settings, note, markdown, revisi
     const reserved = await db.transaction('rw', db.vault, db.deletion, async () => {
       const current = await db.vault.get(note.id)
       if (
+        (automatic && current?.github) ||
         !current ||
         current.source ||
         current.sessionId !== note.sessionId ||
@@ -49,6 +55,7 @@ export async function submitGithub(db: AppDB, { settings, note, markdown, revisi
   }
   try {
     const status = await sendGithubNote({
+      ...(automatic ? { automatic } : {}),
       settings,
       note,
       db,
@@ -73,4 +80,50 @@ export async function submitGithub(db: AppDB, { settings, note, markdown, revisi
   } catch {
     return 'unknown' as const
   }
+}
+
+import { revokeGithub, stillAuthorized } from './github-grants'
+import type { VaultOwner } from './vault'
+export async function deliverGithub(
+  db: AppDB,
+  sessionId: string,
+  grant: GithubGrant,
+  note: VaultNote | undefined,
+  owner: VaultOwner,
+  signal: AbortSignal,
+) {
+  const { settings, active } = owner
+  const markdown = note && vaultMarkdown(note, settings)
+  const status =
+    note && note.sessionId === sessionId && !note.github && markdown && (await stillAuthorized(db, grant, owner))
+      ? await submitGithub(db, {
+          settings,
+          active,
+          signal,
+          automatic: grant,
+          revision: grant.connection,
+          note,
+          markdown,
+        })
+      : 'cancelled'
+  const stopped =
+    status === 'unsafe' || status === 'access'
+      ? await revokeGithub(db, grant).then(
+          () => status,
+          () => 'revokeFailed' as const,
+        )
+      : undefined
+  const githubOutcome: NonNullable<import('./db').SessionRow['githubOutcome']> =
+    stopped ??
+    (status === 'created'
+      ? 'created'
+      : status === 'unknown'
+        ? 'unconfirmed'
+        : status === 'cancelled' || status === 'changed'
+          ? 'skipped'
+          : 'failed')
+  await db.transaction('rw', db.sessions, db.deletion, async () => {
+    if (!(await db.deletion.count()) && (await db.sessions.get(sessionId))?.githubOutcome === 'unconfirmed')
+      await db.sessions.update(sessionId, { githubOutcome })
+  })
 }

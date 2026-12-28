@@ -4,6 +4,7 @@ import { sameDestination } from '../github-connection'
 import { type GithubDestination, inspectGithub } from '../github-vault'
 import { evChecked, evValue, Hint } from './common'
 import { useEnv } from './env'
+import { GithubAuto } from './github-auto'
 import { useExport } from './use-export'
 
 export function GithubSettings({ settings }: { settings: Settings }) {
@@ -18,6 +19,9 @@ export function GithubSettings({ settings }: { settings: Settings }) {
         {record ? '接続設定を保存済みです。' : '未設定です。'}接続の確認や保存だけでノートを送ることはありません。
       </Hint>
       {record && !settings.privateMode && <Target value={record.destination} settings={settings} />}
+      {record && !settings.privateMode && editing !== settings && (
+        <GithubAuto key={record.revision} settings={settings} />
+      )}
       {editing === settings ? (
         <Editor settings={settings} close={() => set(undefined)} />
       ) : (

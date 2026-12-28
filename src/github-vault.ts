@@ -148,7 +148,11 @@ export async function inspectGithub(access: Access, owner: string, name: string)
     return { ok: false as const, reason: api.failure() }
   }
 }
+
+import { type GithubGrant, validGrant } from './github-grants'
+
 type Delivery = Access & {
+  automatic?: GithubGrant
   attempt?: string
   db: AppDB
   note: VaultNote
@@ -183,7 +187,30 @@ export async function sendGithubNote(input: Delivery): Promise<Failure | 'create
     const body = JSON.stringify({ branch: target.branch, message: 'Add Markdown note', content })
     const current = () =>
       abortable(
-        db.transaction('r', db.vault, db.deletion, async () => {
+        db.transaction('r', [db.vault, db.deletion, db.sessions, db.modes, db.githubGrants], async () => {
+          const grant = input.automatic
+          if (grant) {
+            const session = await db.sessions.get(note.sessionId)
+            const current = await db.githubGrants.get(grant.mode)
+            const mode = await db.modes.get(grant.mode)
+            if (
+              !session ||
+              session.modeId !== grant.mode ||
+              session.vaultOutcome !== 'saved' ||
+              session.githubOutcome !== 'unconfirmed' ||
+              session.saveIncomplete ||
+              session.imported ||
+              session.mergeId ||
+              session.transcriptRevision ||
+              session.endedAt === null ||
+              !current ||
+              current.consent !== grant.consent ||
+              current.target !== grant.target ||
+              !validGrant(current, mode, settings) ||
+              !validGrant(grant, mode, settings)
+            )
+              return false
+          }
           const stored = await db.vault.get(note.id)
           return (
             !!stored &&
@@ -204,7 +231,11 @@ export async function sendGithubNote(input: Delivery): Promise<Failure | 'create
     if (!(await current())) return 'cancelled'
     await api.create(path, body, bytes.length, sha)
     return 'created'
-  } catch {
-    return api.failure()
+  } catch (error) {
+    const failure = api.failure()
+    // A rejected identity or repository schema invalidates unattended delivery.
+    // After PUT a malformed receipt must still be treated as unknown.
+    if (failure === 'unavailable' && error instanceof z.ZodError) return 'unsafe'
+    return failure
   }
 }

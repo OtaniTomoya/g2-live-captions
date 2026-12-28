@@ -11,7 +11,7 @@ import { useRecords } from './people'
 import { useExport } from './use-export'
 
 type Target = { mode: Mode; previous: string | undefined }
-function visible(name: string, settings: Settings) {
+export function visible(name: string, settings: Settings) {
   return (
     hasVisibleText(name) &&
     name.length <= 120 &&
