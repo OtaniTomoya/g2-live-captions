@@ -146,8 +146,12 @@ it.each(['delete', 'model', 'stop', 'overflow', 'invalid', 'gap', 'manual', 'nor
       live.push({ ...frame, at: 7000 })
       expect(worker.postMessage).toHaveBeenCalledTimes(2)
       const seg = { startMs: 1200, endMs: 3500, speaker: frame.speaker, text: 'テスト', at: 9000, id: 1 }
-      const first = { startMs: 1000, endMs: 4000, speaker: frame.speaker, vector }
-      const second = { ...first, startMs: 4000, endMs: 7000 }
+      const first = { startMs: 1200, endMs: 4200, speaker: frame.speaker, vector }
+      const padded = { ...seg, id: 2, startMs: 1000 }
+      const cloud = { ...seg, id: 3, startMs: 1000, endMs: 1216 }
+      live.remember({ ...padded, voiceStartMs: 1200 }, [padded])
+      live.remember(cloud, [cloud])
+      const second = { ...first, startMs: 4200, endMs: 7200 }
       live.remember({ ...seg, searchEpoch: why === 'invalid' ? -1 : 0 }, [seg])
       if (why === 'stop') live.stop()
       if (why === 'gap') live.gap()
@@ -155,7 +159,11 @@ it.each(['delete', 'model', 'stop', 'overflow', 'invalid', 'gap', 'manual', 'nor
       worker.onmessage({ data: [first] })
       if (why !== 'gap') worker.onmessage({ data: [second] })
       const edited = new WeakSet([...(why === 'manual' ? [seg] : [])])
-      live.refresh([seg], edited)
+      live.refresh([seg, padded, cloud], edited)
+      if (why === 'normal') {
+        expect(live.labels.get(2)).toBe('仮名')
+        expect(live.labels.has(3)).toBe(false)
+      }
       expect(live.labels.get(1)).toBe(['normal', 'delete', 'model'].includes(why) ? '仮名' : undefined)
       if (why === 'delete') await db.voices.delete('v')
       if (why === 'model') await removeModel(db, true)

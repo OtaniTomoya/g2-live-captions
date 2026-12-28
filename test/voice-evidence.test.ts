@@ -80,3 +80,12 @@ it('abstains on an ambiguous window even beside a strong match', () => {
   e.add(windowAt(3000, mixed))
   expect(e.estimate({ ...line, startMs: 3500, endMs: 5000 })).toBeUndefined()
 })
+
+it('does not give cloud speech the local detector pre-roll allowance', () => {
+  const group = new VoiceEvidence(profiles)
+  group.add(windowAt(1024))
+  group.add(windowAt(4024))
+  const short = { ...line, startMs: 800, endMs: 1040 }
+  expect(group.estimate(short)).toBeUndefined()
+  expect(group.estimate({ ...short, endMs: 3500 })).toBeUndefined()
+})

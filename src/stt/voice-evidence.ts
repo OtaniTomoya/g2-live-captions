@@ -2,7 +2,7 @@ import type { Speaker, VoiceProfile } from '../db'
 import { similarity } from './voice-samples'
 
 type Interval = { startMs: number; endMs: number; speaker: Speaker }
-export type VoiceWindow = Interval & { vector: Float32Array; lead?: number; sequence?: number }
+export type VoiceWindow = Interval & { vector: Float32Array; sequence?: number }
 export type ReferenceVoice = Pick<VoiceProfile, 'name' | 'self' | 'vector'>
 type Observation = VoiceWindow & { scores: number[] }
 
@@ -38,10 +38,7 @@ export class VoiceEvidence {
 
   estimate(line: Interval): string | undefined {
     if (!(line.startMs < line.endMs)) return
-    // Permit LocalAudio's 256ms pre-roll only over observed silence, never across a role change.
-    const first = this.windows.findIndex(
-      (w) => w.startMs - (w.lead ?? 0) <= line.startMs && w.startMs < line.endMs && w.endMs > line.startMs,
-    )
+    const first = this.windows.findIndex((w) => w.startMs <= line.startMs && w.endMs > line.startMs)
     if (first < 0) return
     const anchor = this.windows[first]!
     if (line.speaker !== 'unknown' && line.speaker !== anchor.speaker) return

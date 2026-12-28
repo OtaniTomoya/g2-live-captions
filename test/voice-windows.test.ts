@@ -67,6 +67,7 @@ it('aligns an actual LocalAudio final including VAD pre-roll to the first two vo
     process: async (pcm: Float32Array) => ({ isSpeech: pcm[0] ? 1 : 0, notSpeech: pcm[0] ? 0 : 1 }),
   }
   const local = new LocalAudio(detector)
+  local.reportOnset = true
   const windows = new VoiceWindows(detector, fixture().embed)
   const frames = [frame(1024, 16384, 0), frame(8032, 112128), frame(9056, 16384, 0)]
   const segments = []
@@ -74,6 +75,7 @@ it('aligns an actual LocalAudio final including VAD pre-roll to the first two vo
   const group = evidence()
   for (const w of await windows.push(frames, false)) group.add(w)
   expect(segments[0]!.startMs).toBeLessThan(1024)
-  expect(group.estimate(segments[0]!)).toBe('登録者')
+  expect(segments[0]!.voiceStartMs).toBe(1024)
+  expect(group.estimate({ ...segments[0]!, startMs: segments[0]!.voiceStartMs! })).toBe('登録者')
   expect(group.estimate({ speaker: 'other', startMs: 800, endMs: 1000 })).toBeUndefined()
 })

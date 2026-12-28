@@ -139,10 +139,13 @@ export class LiveVoice {
     }
   }
   remember(event: SttText, segments: readonly Segment[]) {
-    const { startMs, endMs, speaker } = event
+    const { endMs, speaker } = event
+    const startMs = event.voiceStartMs ?? event.startMs
     if (
       !this.ready ||
-      startMs < this.first ||
+      event.startMs < this.first ||
+      startMs < event.startMs ||
+      startMs - event.startMs > 256 ||
       endMs > this.last ||
       !(startMs < endMs) ||
       (event.searchEpoch ?? 0) < 0 ||
