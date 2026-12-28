@@ -14452,3 +14452,60 @@ it('§146 stops matching on elapsed time even with a frozen wall clock', async (
     clock.mockRestore()
   }
 })
+
+describe('§150 slides', () => {
+  beforeEach(() => {
+    vi.spyOn(performance, 'now').mockImplementation(() => Date.now() - T0)
+  })
+  afterEach(() => vi.restoreAllMocks())
+  it('gates ring moves by delivered position, supports long notes and revokes on foreground exit', async () => {
+    const { c, fb, stts, transport } = setup()
+    await advance(800)
+    const slide = {
+      type: 'observe' as const,
+      revision: 1,
+      ack: 0,
+      page: 1,
+      total: 2,
+      notes: '始め\n一\n二\n三\n四\n五\n六\n終わり',
+    }
+    const view = { slide, busy: false, started: performance.now() }
+    const move = vi.fn(),
+      exit = vi.fn()
+    const viewer = c.openSlides(view, move, exit)!
+    expect(viewer).toBeTruthy()
+    expect(c.openScript('x')).toBe(false)
+    expect(c.translationRefusal()).toContain('閲覧')
+    fb.gesture(OsEventTypeList.SCROLL_BOTTOM_EVENT)
+    expect(move).not.toHaveBeenCalled()
+    await advance(1200)
+    expect(fb.lensText()).toContain('始め')
+    fb.gesture(OsEventTypeList.CLICK_EVENT)
+    await advance(800)
+    expect(fb.lensText()).toContain('終わり')
+    fb.gesture(OsEventTypeList.SCROLL_TOP_EVENT)
+    fb.gesture(OsEventTypeList.SCROLL_BOTTOM_EVENT)
+    expect(move).toHaveBeenCalledExactlyOnceWith(1, 1)
+    viewer.update({ ...view, busy: true })
+    await advance(1000)
+    fb.gesture(OsEventTypeList.SCROLL_BOTTOM_EVENT)
+    expect(move).toHaveBeenCalledTimes(1)
+    viewer.update({ ...view, slide: { ...slide, revision: 2, ack: 1, page: 2 } })
+    fb.gesture(OsEventTypeList.SCROLL_TOP_EVENT)
+    expect(move).toHaveBeenCalledTimes(1)
+    await advance(1100)
+    fb.gesture(OsEventTypeList.SCROLL_TOP_EVENT)
+    expect(move).toHaveBeenLastCalledWith(-1, 2)
+    fb.sys(OsEventTypeList.FOREGROUND_EXIT_EVENT)
+    await settle()
+    expect(exit).toHaveBeenCalledOnce()
+    expect(c.getState().reading).toBe(false)
+    const len = fb.lensText().length
+    viewer.update(view)
+    await advance(2000)
+    expect(fb.lensText().slice(len)).not.toContain('始め')
+    expect(stts).toHaveLength(0)
+    expect(transport.calls).toEqual([])
+    expect(fb.audio).toEqual([])
+  })
+})

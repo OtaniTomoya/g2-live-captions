@@ -2,6 +2,7 @@ import { reset, runInDurableObject } from 'cloudflare:test'
 import { env as bindings } from 'cloudflare:workers'
 import { afterEach, expect, it } from 'vitest'
 import { relayOutput } from '../../src/slide-protocol'
+import { joinSlides, type SlideStatus } from '../../src/slide-session'
 import worker, { type Env } from '../../worker/slides'
 
 const env = bindings as { SLIDES: DurableObjectNamespace } & Env
@@ -241,4 +242,47 @@ it.each([
   pc.send({ ...initial, notes })
   await expect.poll(() => app.messages.length || app.ws.readyState !== 1).toBeTruthy()
   expect(app.messages).toEqual([{ ...initial, notes }])
+})
+
+it('joins the phone client twice without replaying a pending move or earlier notes', async () => {
+  for (const n of [1, 2]) {
+    const { pc, code } = await start()
+    const app = await connect(phone)
+    const states: SlideStatus[] = []
+    const client = joinSlides(
+      app.ws,
+      code,
+      () => true,
+      (state) => states.push(state),
+    )
+    const verify = await pc.next()
+    if (verify.type !== 'verify') throw Error()
+    await expect.poll(() => states[0]).toEqual({ kind: 'verify', compare: verify.compare })
+    pc.send({ type: 'approve', compare: verify.compare })
+    await pc.next()
+    const content = { ...initial, notes: '発表' + n }
+    pc.send(content)
+    await expect.poll(() => states.at(-1)).toMatchObject({ kind: 'ready', view: { slide: content, busy: false } })
+    client.move(-1, 1)
+    client.move(1, 2)
+    client.move(1, 1)
+    client.move(1, 1)
+    expect(await pc.next()).toEqual({ ...move, id: 1 })
+    if (n === 2) {
+      pc.send({ ...content, page: 3, revision: 2 })
+      await expect.poll(() => states.at(-1)).toMatchObject({ view: { busy: true, slide: { page: 3 } } })
+      client.move(-1, 2)
+      pc.send({ ...content, page: 3, revision: 3, ack: 1 })
+      await expect.poll(() => states.at(-1)).toMatchObject({ view: { busy: false } })
+      client.move(-1, 3)
+      expect(await pc.next()).toEqual({ ...move, id: 2, delta: -1, page: 3, revision: 3 })
+      pc.send({ ...content, page: 2, revision: 4, ack: 2 })
+      await expect.poll(() => states.at(-1)).toMatchObject({ view: { busy: false } })
+    }
+    pc.ws.close(1000)
+    await app.ended
+    expect(states.at(-1)).toEqual({ kind: 'ended', uncertain: n === 1 })
+    client.close()
+    expect(pc.messages).toEqual([])
+  }
 })
