@@ -240,94 +240,109 @@ it('§218 accepts a system picker return but clears a prepared preview when cove
   expect(await h.db.vault.count()).toBe(0)
 })
 
-it.each(['preview', 'covered', 'unsafe', 'cancel', 'interrupt', 'settings', 'late', 'denied', 'aborted'])(
-  '§219 folder copy %s',
-  async (kind) => {
-    const { env, db } = await harness()
-    let release!: () => void
-    const writing = new Promise<void>((resolve) => {
-      release = resolve
+it.each([
+  'preview',
+  'covered',
+  'unsafe',
+  'blank',
+  'spaces',
+  'cancel',
+  'interrupt',
+  'settings',
+  'late',
+  'denied',
+  'aborted',
+])('§219 folder copy %s', async (kind) => {
+  const { env, db } = await harness()
+  let release!: () => void
+  const writing = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const stream = { write: vi.fn(() => writing), abort: vi.fn(async () => {}), close: vi.fn(async () => {}) }
+  const getFileHandle = vi.fn(async (_name: string, options?: FileSystemGetFileOptions) => {
+    if (options?.create) return { getFile: async () => new File([], 'note.md'), createWritable: async () => stream }
+    throw new DOMException('', 'NotFoundError')
+  })
+  const name =
+    kind === 'blank' ? '\u2800' : kind === 'spaces' ? '会議  記録' : kind === 'unsafe' ? 'a\u202eb' : '架空の保存先'
+  const queryPermission = vi.fn(async () => 'granted')
+  const picker = vi.fn(async () => {
+    if (kind === 'late') await writing
+    if (kind === 'denied' || kind === 'aborted')
+      throw new DOMException(name, kind === 'denied' ? 'NotAllowedError' : 'AbortError')
+    return { name, queryPermission, getFileHandle }
+  })
+  vi.stubGlobal('isSecureContext', true)
+  vi.stubGlobal('showDirectoryPicker', picker)
+  vi.stubGlobal(
+    'navigator',
+    Object.create(navigator, {
+      locks: { value: { request: (_name: string, _options: unknown, run: (lock: unknown) => unknown) => run({}) } },
+    }),
+  )
+  try {
+    await db.vault.add({
+      id: crypto.randomUUID(),
+      sessionId: 'one',
+      created: 1,
+      incomplete: false,
+      speech: '架空の文',
     })
-    const stream = { write: vi.fn(() => writing), abort: vi.fn(async () => {}), close: vi.fn(async () => {}) }
-    const getFileHandle = vi.fn(async (_name: string, options?: FileSystemGetFileOptions) => {
-      if (options?.create) return { getFile: async () => new File([], 'note.md'), createWritable: async () => stream }
-      throw new DOMException('', 'NotFoundError')
-    })
-    const name = kind === 'unsafe' ? 'a\u202eb' : '架空の保存先'
-    const queryPermission = vi.fn(async () => 'granted')
-    const picker = vi.fn(async () => {
-      if (kind === 'late') await writing
-      if (kind === 'denied' || kind === 'aborted')
-        throw new DOMException(name, kind === 'denied' ? 'NotAllowedError' : 'AbortError')
-      return { name, queryPermission, getFileHandle }
-    })
-    vi.stubGlobal('isSecureContext', true)
-    vi.stubGlobal('showDirectoryPicker', picker)
-    vi.stubGlobal(
-      'navigator',
-      Object.create(navigator, {
-        locks: { value: { request: (_name: string, _options: unknown, run: (lock: unknown) => unknown) => run({}) } },
-      }),
-    )
-    try {
-      await db.vault.add({
-        id: crypto.randomUUID(),
-        sessionId: 'one',
-        created: 1,
-        incomplete: false,
-        speech: '架空の文',
-      })
-      env.nav.selectTab('settings')
-      await settle()
-      await click($('[data-testid="nav-vault"]'))
-      await click(button('コピー先フォルダを選ぶ'))
-      expect(picker).toHaveBeenCalledWith({ mode: 'readwrite' })
-      if (kind === 'late' || kind === 'denied' || kind === 'aborted') {
-        if (kind === 'late') {
-          top().dispatchEvent(new Event('ionViewWillLeave'))
-          release()
-          await settle()
-        } else
-          await vi.waitFor(() =>
-            expect(top().textContent).toContain(kind === 'denied' ? 'フォルダを選べません' : '選択を中止しました'),
-          )
-        expect(queryPermission).not.toHaveBeenCalled()
-        expect(getFileHandle).not.toHaveBeenCalled()
-        expect(top().textContent).not.toContain(name)
-        expect(button('コピー先フォルダを選ぶ').hasAttribute('disabled')).toBe(false)
-        return
-      }
-      if (kind === 'unsafe') {
-        await vi.waitFor(() => expect(top().textContent).toContain('フォルダ名を安全に表示できません'))
-        expect(getFileHandle).not.toHaveBeenCalled()
-        return
-      }
-      await vi.waitFor(() => button('新しいノートをコピー'))
-      expect(top().textContent).toContain(name)
-      expect(getFileHandle.mock.calls).toEqual([[expect.stringMatching(/^G2-.*\.md$/)]])
-      if (kind === 'cancel' || kind === 'interrupt') {
-        await click(button('新しいノートをコピー'))
-        await vi.waitFor(() => expect(stream.write).toHaveBeenCalledOnce())
-        expect(top().textContent).not.toContain('中断')
-        if (kind === 'cancel') await click(button('中止'))
-        else await click(button('保管庫を開く'))
+    env.nav.selectTab('settings')
+    await settle()
+    await click($('[data-testid="nav-vault"]'))
+    await click(button('コピー先フォルダを選ぶ'))
+    expect(picker).toHaveBeenCalledWith({ mode: 'readwrite' })
+    if (kind === 'late' || kind === 'denied' || kind === 'aborted') {
+      if (kind === 'late') {
+        top().dispatchEvent(new Event('ionViewWillLeave'))
         release()
-        await vi.waitFor(() => expect(stream.abort).toHaveBeenCalledOnce())
-        expect(stream.close).not.toHaveBeenCalled()
-        expect(top().textContent).toContain('中断')
-        expect(top().textContent).not.toContain(name)
-        return
-      }
-      if (kind === 'settings') await env.store.update((s) => ({ ...s }))
-      else if (kind === 'covered') top().dispatchEvent(new Event('ionViewWillLeave'))
-      else await click(button('閉じる'))
-      await vi.waitFor(() => expect(top().textContent).not.toContain(name))
-      expect(getFileHandle).toHaveBeenCalledOnce()
-    } finally {
-      vi.unstubAllGlobals()
+        await settle()
+      } else
+        await vi.waitFor(() =>
+          expect(top().textContent).toContain(kind === 'denied' ? 'フォルダを選べません' : '選択を中止しました'),
+        )
+      expect(queryPermission).not.toHaveBeenCalled()
+      expect(getFileHandle).not.toHaveBeenCalled()
+      expect(top().textContent).not.toContain(name)
+      expect(button('コピー先フォルダを選ぶ').hasAttribute('disabled')).toBe(false)
+      return
     }
-  },
-)
+    if (kind === 'unsafe' || kind === 'blank') {
+      await vi.waitFor(() => expect(top().textContent).toContain('フォルダ名を安全に表示できません'))
+      expect(getFileHandle).not.toHaveBeenCalled()
+      return
+    }
+    await vi.waitFor(() => button('新しいノートをコピー'))
+    expect(top().textContent).toContain(name)
+    if (kind === 'spaces') {
+      const label = top().querySelector('bdi')
+      expect(label?.style.whiteSpace).toBe('pre-wrap')
+      expect(label?.style.overflowWrap).toBe('anywhere')
+    }
+    expect(getFileHandle.mock.calls).toEqual([[expect.stringMatching(/^G2-.*\.md$/)]])
+    if (kind === 'cancel' || kind === 'interrupt') {
+      await click(button('新しいノートをコピー'))
+      await vi.waitFor(() => expect(stream.write).toHaveBeenCalledOnce())
+      expect(top().textContent).not.toContain('中断')
+      if (kind === 'cancel') await click(button('中止'))
+      else await click(button('保管庫を開く'))
+      release()
+      await vi.waitFor(() => expect(stream.abort).toHaveBeenCalledOnce())
+      expect(stream.close).not.toHaveBeenCalled()
+      expect(top().textContent).toContain('中断')
+      expect(top().textContent).not.toContain(name)
+      return
+    }
+    if (kind === 'settings') await env.store.update((s) => ({ ...s }))
+    else if (kind === 'covered') top().dispatchEvent(new Event('ionViewWillLeave'))
+    else await click(button('閉じる'))
+    await vi.waitFor(() => expect(top().textContent).not.toContain(name))
+    expect(getFileHandle).toHaveBeenCalledOnce()
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
 
 it('§219 reports only verified files after a partial copy', async () => {
   const { env, db } = await harness()

@@ -735,6 +735,7 @@ it.each([
   'readback',
   'occupied',
   'beforeWrite',
+  'deletedAtClose',
   'afterClose',
   'replaced',
   'empty',
@@ -760,7 +761,10 @@ it.each([
   }
   const file = {
     isSameEntry: async (other: unknown) => other === file,
-    getFile: vi.fn(async () => new File([content], 'note.md')),
+    getFile: vi.fn(async () => {
+      if (kind === 'deletedAtClose' && stream.write.mock.calls.length) await db.vault.delete(row.id)
+      return new File([content], 'note.md')
+    }),
     createWritable: vi.fn(async () => {
       if (kind === 'beforeWrite') granted = false
       if (kind === 'occupied') content = '追加'
@@ -804,6 +808,7 @@ it.each([
         'readback',
         'occupied',
         'beforeWrite',
+        'deletedAtClose',
         'afterClose',
         'replaced',
         'quota',
@@ -811,13 +816,19 @@ it.each([
     )
       await expect(result).rejects.toThrow()
     else expect(await result).toEqual({ written: kind === 'write' ? 1 : 0, skipped: kind === 'appeared' ? 1 : 0 })
-    if (['write', 'afterClose', 'replaced', 'quota'].includes(kind))
+    if (['write', 'deletedAtClose', 'afterClose', 'replaced', 'quota'].includes(kind))
       expect(stream.write).toHaveBeenCalledWith(new TextEncoder().encode(text))
     else if (kind !== 'readback' && kind !== 'inactive') expect(stream.write).not.toHaveBeenCalled()
     expect(stream.close).toHaveBeenCalledTimes(
       kind === 'write' || kind === 'readback' || kind === 'afterClose' || kind === 'replaced' ? 1 : 0,
     )
-    if (kind === 'inactive' || kind === 'occupied' || kind === 'beforeWrite' || kind === 'quota')
+    if (
+      kind === 'inactive' ||
+      kind === 'occupied' ||
+      kind === 'beforeWrite' ||
+      kind === 'deletedAtClose' ||
+      kind === 'quota'
+    )
       expect(stream.abort).toHaveBeenCalledOnce()
   } finally {
     vi.unstubAllGlobals()

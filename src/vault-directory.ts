@@ -110,8 +110,8 @@ export async function copyDirectory(
         await permit(dir, owner)
         await stream.write(data)
         await permit(dir, owner)
-        await current(db, row, owner)
         if ((await file.getFile()).size !== 0 || !owner.active()) throw Error()
+        await current(db, row, owner)
         await stream.close()
       } catch (e) {
         await stream.abort().catch(() => {})

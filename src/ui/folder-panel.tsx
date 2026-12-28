@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { documentCredential, type Settings } from '../config'
+import { hasVisibleText } from '../file-text'
 import { copyDirectory, type DirectoryPlan, type FolderHandle, folderPicker, scanDirectory } from '../vault-directory'
 import { Hint } from './common'
 import { useEnv } from './env'
@@ -108,7 +109,7 @@ function Review({
   const [saving, wait] = useState(false)
   const name = dir.name
   const safe =
-    !!name.trim() &&
+    hasVisibleText(name) &&
     name.length <= 120 &&
     !/[\p{Bidi_Control}\p{Cc}\p{Cf}]/u.test(name) &&
     !documentCredential(name, settings)
@@ -181,7 +182,7 @@ function Review({
       ) : plan ? (
         <>
           <Hint>
-            コピー先　<bdi>{name}</bdi>
+            コピー先　<bdi style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{name}</bdi>
           </Hint>
           <Hint>
             新規 {plan.create.length}件、同じ内容 {plan.same}件、空のファイル {plan.empty}件、競合 {plan.conflicts}
