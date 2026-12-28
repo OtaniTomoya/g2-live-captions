@@ -44,7 +44,9 @@ export class LiveTranslation {
     this.allowed = id
     return {
       final: (e: SttText, segments: readonly Segment[]) => {
-        if (this.allowed === id && e.startMs >= start) this.accept(e, segments, id)
+        if (this.allowed !== id) return
+        if (e.startMs >= start) this.accept(e, segments, id)
+        else if (this.input === id) this.acceptEndAfter = Infinity
       },
       gap: () => {
         if (this.allowed === id && this.input === id) this.flushInput()

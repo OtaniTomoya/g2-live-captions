@@ -1038,7 +1038,7 @@ function livePairing() {
   )
   live.configure(true)
   const speech = (text: string) => ({ text, speaker: 'other' as const, language: 'en', startMs: clock, endMs: clock })
-  return { t, live, speech, advance: () => (clock += 100) }
+  return { t, live, speech, advance: (ms = 100) => (clock += ms) }
 }
 
 it('revokes unsent speech without disturbing the microphone or accepting stale events', async () => {
@@ -1161,4 +1161,24 @@ it('cancels every remaining chunk if tab consent ends during the first pair upda
   expect(live.engine.pairs.map((p) => p.state)).toEqual(['cancelled'])
   expect(live.tabEnabled).toBe(false)
   live.configure(false)
+})
+
+it('ignores the end of a pre-consent tab final until the current phrase reaches idle', async () => {
+  vi.useFakeTimers()
+  const { t, live, speech, advance } = livePairing()
+  try {
+    const tab = live.allowTab()
+    advance()
+    tab.final(speech('Current phrase still in progress'), [])
+    tab.final({ ...speech('Earlier words'), startMs: 90 }, [])
+    tab.utteranceEnd(300)
+    await vi.advanceTimersByTimeAsync(IDLE_FLUSH_MS - 1)
+    expect(t.calls).toHaveLength(0)
+    advance(IDLE_FLUSH_MS)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(t.calls.map((c) => c.call.user)).toEqual([translationUser('Current phrase still in progress', [])])
+  } finally {
+    live.configure(false)
+    vi.useRealTimers()
+  }
 })
