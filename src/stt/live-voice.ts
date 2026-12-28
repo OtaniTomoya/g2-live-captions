@@ -100,17 +100,20 @@ export class LiveVoice {
       })
       signal.throwIfAborted()
       const now = next.at
-      if (temporary.some((p) => voiceRevoked(db, p.id) || p.consentAt > now || !voiceUsable(p, next.logical)))
-        return failed()
+      if (temporary.some((p) => voiceRevoked(db, p.id) || !voiceUsable(p, now, next.logical))) return failed()
       const deadline = temporary.reduce((t, p) => Math.min(t, p.expiresAt!), Infinity)
-      const elapsedEnd = next.tick + (deadline - next.logical)
+      const earliest = temporary.reduce((t, p) => Math.min(t, p.elapsedDeadline ?? p.expiresAt!), Infinity)
+      const elapsedEnd = next.tick + (earliest - next.logical)
       let observed = now
       let timer: ReturnType<typeof setTimeout>
       this.valid = () => {
         const current = Date.now()
         if (current < observed || current >= deadline || performance.now() >= elapsedEnd) {
           const invalid = temporary.filter(
-            (p) => current < observed || p.expiresAt! <= current || p.expiresAt === deadline,
+            (p) =>
+              current < observed ||
+              p.expiresAt! <= current ||
+              (p.elapsedDeadline ?? p.expiresAt!) <= next.logical + (performance.now() - next.tick),
           )
           void revokeVoices(db, invalid).catch(() => {}) // Remain blocked until the next scheduled cleanup.
           failed()

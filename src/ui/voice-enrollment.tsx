@@ -173,6 +173,7 @@ function Registrations({
       )
         return
       const consentAt = Date.now()
+      const consentTick = performance.now()
       say('話者モデルを準備中です。')
       const file = await db.voiceFiles.get(voiceFile.path)
       if (!file || !active() || !(await scopeCurrent(db, scope))) throw new Error()
@@ -212,7 +213,13 @@ function Registrations({
       await saveVoice(
         db,
         scope,
-        { name: label, self, vector, consentAt, ...(temporary && { expiresAt: consentAt + voiceLifetime }) },
+        {
+          name: label,
+          self,
+          vector,
+          consentAt,
+          ...(temporary && { expiresAt: consentAt + voiceLifetime, consentTick }),
+        },
         settings,
         active,
         row?.id,

@@ -20,7 +20,7 @@ export function voiceName(name: string, settings: Settings) {
 export async function saveVoice(
   db: AppDB,
   scope: VoiceScope,
-  entry: Pick<VoiceProfile, 'self' | 'name' | 'consentAt' | 'vector' | 'expiresAt'>,
+  entry: Pick<VoiceProfile, 'self' | 'name' | 'consentAt' | 'vector' | 'expiresAt'> & { consentTick?: number },
   settings: Settings,
   active: () => boolean,
   replace?: string,
@@ -46,16 +46,23 @@ export async function saveVoice(
     const old = profiles.find((v) => v.name === name)
     if (old?.expiresAt !== undefined || old?.id !== replace || (old && old.self !== entry.self)) throw new Error()
     if (old) await db.voices.delete(old.id)
+    let elapsedDeadline: number | undefined
     if (entry.expiresAt !== undefined) {
       const clock = await db.voiceClock.get('clock')
       const now = Date.now()
-      if (!validVoiceClock(clock, now) && (await db.voices.orderBy('expiresAt').count())) throw new Error()
-      const next = advanceVoiceClock((await db.voices.orderBy('expiresAt').count()) ? clock : undefined, now)
-      if (next.logical >= entry.expiresAt) throw new Error()
+      const existing = await db.voices.orderBy('expiresAt').count()
+      if (existing && !validVoiceClock(clock, now)) throw new Error()
+      const next = advanceVoiceClock(existing ? clock : undefined, now)
+      // Count only time spent since this person's consent. Earlier clock
+      // stalls belong to the older registrations.
+      const spent = Math.max(now - entry.consentAt, next.tick - (entry.consentTick ?? next.tick))
+      elapsedDeadline = next.logical + (voiceLifetime - spent)
+      if (!Number.isFinite(elapsedDeadline) || spent >= voiceLifetime || now < entry.consentAt) throw new Error()
       await db.voiceClock.put(next)
     }
     await db.voices.add({
-      ...(entry.expiresAt !== undefined && { expiresAt: entry.expiresAt }),
+      ...(entry.expiresAt !== undefined &&
+        elapsedDeadline !== undefined && { expiresAt: entry.expiresAt, elapsedDeadline }),
       id: crypto.randomUUID(),
       modeId,
       name,
@@ -69,13 +76,18 @@ export async function saveVoice(
 }
 
 export const voiceLifetime = 30 * 86400000
-export function voiceUsable(row: Pick<VoiceProfile, 'consentAt' | 'expiresAt'>, now: number) {
+export function voiceUsable(
+  row: Pick<VoiceProfile, 'consentAt' | 'expiresAt' | 'elapsedDeadline'>,
+  now: number,
+  logical = now,
+) {
   return (
     row.expiresAt === undefined ||
     (Number.isSafeInteger(row.consentAt) &&
       row.expiresAt === row.consentAt + voiceLifetime &&
       row.consentAt <= now &&
-      now < row.expiresAt)
+      now < row.expiresAt &&
+      logical < (row.elapsedDeadline ?? row.expiresAt))
   )
 }
 
@@ -131,8 +143,7 @@ export async function purgeVoices(db: AppDB, at?: number) {
         voiceRevoked(db, row.id) ||
         invalid.has(row.id) ||
         !validVoiceClock(previous, next.at) ||
-        !voiceUsable(row, next.logical) ||
-        row.consentAt > next.at,
+        !voiceUsable(row, next.at, next.logical),
     )
     const ids = revoked.get(db) ?? new Set<string>()
     revoked.set(db, ids)

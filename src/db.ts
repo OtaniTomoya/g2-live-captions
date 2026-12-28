@@ -174,6 +174,7 @@ export interface VoiceClock {
 }
 export interface VoiceProfile {
   expiresAt?: number
+  elapsedDeadline?: number
   id: string
   modeId: string
   self: boolean

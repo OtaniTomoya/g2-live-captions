@@ -304,3 +304,34 @@ it.each([false, true])(
     }
   },
 )
+
+it('§146 gives a later guest a full lifetime after a clock stall before their consent', async () => {
+  const { db, store } = await prepare()
+  window.dispatchEvent(new Event('pagehide'))
+  const mode = store.get().modes[0]!
+  const scope = { modeId: mode.id, modeName: mode.name, generation: 'one' }
+  const day = 86400000
+  const now = Date.now()
+  const elapsed = vi.spyOn(performance, 'now').mockReturnValue(0)
+  vi.spyOn(Date, 'now').mockReturnValue(now)
+  const add = (name: string) =>
+    saveVoice(
+      db,
+      scope,
+      { name, self: false, vector: sample(), consentAt: now, expiresAt: now + 30 * day },
+      store.get().settings,
+      () => true,
+    )
+  await add('一時話者1')
+  elapsed.mockReturnValue(day)
+  await add('一時話者2')
+  elapsed.mockReturnValue(30 * day)
+  await purgeVoices(db, now + 29 * day)
+  expect((await db.voices.toArray()).map((p) => p.name)).toEqual(['一時話者2'])
+  elapsed.mockReturnValue(31 * day - 1)
+  await purgeVoices(db, now + 30 * day - 1)
+  expect(await db.voices.count()).toBe(1)
+  elapsed.mockReturnValue(31 * day)
+  await purgeVoices(db, now + 30 * day)
+  expect(await db.voices.count()).toBe(0)
+})
