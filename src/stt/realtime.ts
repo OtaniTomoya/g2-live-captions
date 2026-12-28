@@ -1,100 +1,11 @@
-import { PcmQueue } from '../audio/input'
-import type { SttRecord } from '../config'
-import { exhausted, initialBudget, msUntilDeadline, onCycleEnd, onOpen, onResults } from './budget'
-import type { SttTuning } from './deepgram'
+import { exhausted, msUntilDeadline, onOpen, onResults } from './budget'
 import { Pump } from './pump'
 import { type Fault, openSpeech } from './realtime-socket'
+import { SegmentedStt } from './segmented'
 import { normalizeText } from './timeline'
-import {
-  type PcmFrame,
-  STT_REASON,
-  type SttEngine,
-  type SttEvent,
-  type SttStatus,
-  type SttTail,
-  type SttText,
-} from './types'
-
-export class RealtimeStt implements SttEngine {
-  private queue = new PcmQueue()
-  private budget = initialBudget
-  private cycle: AbortController | undefined
-  private retry: ReturnType<typeof setTimeout> | undefined
-  private running = false
-  private drain: (() => void) | undefined
-  private interrupt: (() => void) | undefined
-  private finishing: { lines: SttText[]; done: (tail?: SttTail) => void } | undefined
-  constructor(
-    private record: SttRecord,
-    private emit: (e: SttEvent) => void,
-    private tuning: SttTuning,
-  ) {}
-  get droppedFrames() {
-    return this.queue.dropped
-  }
-  takeUnsent() {
-    this.interrupt?.()
-    return this.queue.drain()
-  }
-  push(frame: PcmFrame) {
-    if (!this.running || this.finishing || !frame.samples.length) return
-    this.queue.push(frame)
-    this.drain?.()
-  }
-  private status(status: SttStatus) {
-    this.emit({ type: 'status', status })
-  }
-  async start() {
-    if (this.running) return
-    this.running = true
-    this.budget = initialBudget
-    this.status({ kind: 'connecting' })
-    this.open()
-  }
-  private close() {
-    clearTimeout(this.retry)
-    this.drain = this.interrupt = undefined
-    this.cycle?.abort()
-    this.cycle = undefined
-  }
-  finishDictation(): Promise<SttTail | undefined> {
-    if (!this.running || this.finishing) return Promise.resolve(undefined)
-    return new Promise((resolve) => {
-      const timer = setTimeout(() => this.shutdown(), 15000)
-      this.finishing = {
-        lines: [],
-        done: (tail) => {
-          clearTimeout(timer)
-          this.finishing = undefined
-          resolve(tail)
-        },
-      }
-      this.drain?.()
-    })
-  }
-  private shutdown() {
-    this.finishing?.done()
-    this.running = false
-    this.close()
-    this.queue.clear()
-  }
-  async stop() {
-    this.shutdown()
-    this.status({ kind: 'idle' })
-  }
-  async restart() {
-    this.shutdown()
-    await this.start()
-  }
-  private giveUp() {
-    this.finishing?.done()
-    this.running = false
-    this.close()
-    this.status({ kind: 'gaveUp', reason: STT_REASON.gaveUp })
-    this.queue.dropped += this.queue.length
-    this.queue.clear()
-  }
-  private open() {
+import type { SttText } from './types'
+export class RealtimeStt extends SegmentedStt {
+  protected open() {
     if (!this.running) return
     if (exhausted(this.budget, performance.now())) return this.giveUp()
     const cycle = new AbortController()
@@ -140,25 +51,7 @@ export class RealtimeStt implements SttEngine {
       publish(pump.turns.salvage(), () => this.running && !this.cycle)
       clearPreview()
       if (!this.running || this.cycle) return
-      if (fault === 'auth' || fault === 'config' || fault === 'quota') {
-        this.queue.dropped += this.queue.length
-        this.shutdown()
-        this.status({
-          kind: 'error',
-          reason:
-            fault === 'auth' ? STT_REASON.keyNeeded : fault === 'quota' ? STT_REASON.quota : STT_REASON.badEndpoint,
-        })
-        return
-      }
-      const now = performance.now()
-      this.budget = onCycleEnd(this.budget, now)
-      if (exhausted(this.budget, now)) return this.giveUp()
-      const { failedCycles } = this.budget
-      this.retry = setTimeout(
-        () => this.open(),
-        Math.min(500 * 2 ** failedCycles, msUntilDeadline(this.budget, now) ?? 60000),
-      )
-      this.status({ kind: 'reconnecting', failedCycles, cause: fault })
+      this.recover(fault)
     }
     const language =
       this.record.languageMode === 'multi'

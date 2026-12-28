@@ -18,6 +18,7 @@ import {
   type SttTuning,
   testSttConnection as testDeepgram,
 } from './deepgram'
+import { GeminiStt, probeGemini } from './gemini'
 import { RealtimeStt } from './realtime'
 import { probeRealtime } from './realtime-socket'
 import { AudioTimeline, baseLanguage, normalizeText } from './timeline'
@@ -59,6 +60,7 @@ function session(r: SttRecord, signal: AbortSignal, tuning: SttTuning = {}) {
 
 type Emit = (event: SttEvent) => void
 export function createStt(r: SttRecord, emit: Emit, tuning: SttTuning = {}): SttEngine {
+  if (r.presetId === 'gemini-speech') return new GeminiStt(r, emit, tuning)
   if (r.presetId === 'realtime') return new RealtimeStt(r, emit, tuning)
   return r.presetId === 'soniox' ? new Soniox(r, emit, tuning) : createDeepgramStt(r, emit, undefined, tuning)
 }
@@ -376,8 +378,9 @@ class Soniox implements SttEngine {
 
 export async function testSttConnection(
   r: SttRecord,
-  opts: { timeoutMs?: number; online?: () => boolean } = {},
+  opts: Pick<SttTuning, 'reserveSpeech'> & { timeoutMs?: number; online?: () => boolean } = {},
 ): Promise<SttTestResult> {
+  if (r.presetId === 'gemini-speech') return probeGemini(r, opts.reserveSpeech, opts.timeoutMs)
   if (r.presetId === 'realtime') return probeRealtime(r, opts.timeoutMs)
   if (r.presetId !== 'soniox') return testDeepgram(r, opts)
   const ctrl = new AbortController()

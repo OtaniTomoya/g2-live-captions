@@ -28,6 +28,7 @@ import { pickStatus, report, type Severity, STATUS_TEXT, type StatusBoard } from
 import { sttStatusLine } from '../stt/check'
 import type { SttTuning } from '../stt/deepgram'
 import { FallbackStt } from '../stt/fallback'
+import { speechBudget } from '../stt/gemini'
 import { LocalStt } from '../stt/local'
 import { SttSession } from '../stt/session'
 import { createStt, testSttConnection } from '../stt/soniox'
@@ -106,8 +107,6 @@ export const START_ERROR = {
   notInBuild: 'この版では翻訳だけが使えます',
 } as const
 
-const defaultSttFactory: SttFactory = (record, emit, tuning) => createStt(record, emit, tuning)
-
 /** STT record used by translation: forced language=multi (SPEC §16.1). */
 export function translationSttRecord(r: SttRecord): SttRecord {
   return r.presetId === 'soniox'
@@ -161,7 +160,8 @@ export class TranslateController implements AppController {
 
   constructor(private readonly d: TranslateDeps) {
     this.now = d.now ?? (() => Date.now())
-    this.sttFactory = d.sttFactory ?? defaultSttFactory
+    this.sttFactory =
+      d.sttFactory ?? ((r, emit, tuning) => createStt(r, emit, { ...tuning, ...speechBudget(d, this.now) }))
     this.mic = d.getSettings().mic
     this.settingsMic = this.mic
     const transport = d.transport ?? createLlmTransport(d.getSettings)
@@ -692,7 +692,9 @@ export class TranslateController implements AppController {
 
   async testStt(record: SttRecord): Promise<TestResult> {
     if (this.d.getSettings().localSpeech) return { ok: false, message: '端末内の認識を選択中です。' }
-    const r = await (this.d.testStt ?? testSttConnection)(translationSttRecord(record))
+    const r = await (this.d.testStt
+      ? this.d.testStt(translationSttRecord(record))
+      : testSttConnection(translationSttRecord(record), speechBudget(this.d, this.now)))
     return r.result === 'ok' ? { ok: true, message: r.message } : { ok: false, message: r.message }
   }
 

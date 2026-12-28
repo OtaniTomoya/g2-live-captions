@@ -108,6 +108,7 @@ import {
 } from '../status'
 import { STT_CHECK_MS, SttCheck, sttStatusLine } from '../stt/check'
 import { FallbackStt } from '../stt/fallback'
+import { speechBudget } from '../stt/gemini'
 import { LocalStt } from '../stt/local'
 import { SttSession } from '../stt/session'
 import { createStt, testSttConnection } from '../stt/soniox'
@@ -247,8 +248,6 @@ export const MIC_FAILURE = {
   fixPhone: 'マイクの使用が許可されているか確認するか、グラスのマイクに切り替えてください',
   fixClose: 'もう一度お試しください',
 } as const
-
-const defaultSttFactory: SttFactory = (record, emit) => createStt(record, emit)
 
 function sttKey(r: Recognition | undefined): string {
   if (r && 'local' in r) return 'local:' + r.local
@@ -434,7 +433,7 @@ export class LifecycleController implements AppController {
     this.sttFactory = (r, emit) => {
       if ('local' in r) return new LocalStt(d.db, emit, r.local)
       if (d.getSettings().localSpeech) throw new Error('端末内の認識を選択中です。')
-      return (d.sttFactory ?? defaultSttFactory)(r, emit)
+      return d.sttFactory ? d.sttFactory(r, emit) : createStt(r, emit, speechBudget(d, this.now))
     }
     this.transport = d.transport ?? createLlmTransport(d.getSettings)
     this.lastSettings = d.getSettings()
@@ -4214,7 +4213,9 @@ export class LifecycleController implements AppController {
   async testStt(record: SttRecord): Promise<TestResult> {
     if (this.d.getSettings().localSpeech) return { ok: false, message: '端末内の認識を選択中です。' }
     if (this.startHolds) return { ok: false, message: this.holdReason }
-    const r = await this.trackCall(() => (this.d.testStt ?? testSttConnection)(record))
+    const r = await this.trackCall(() =>
+      this.d.testStt ? this.d.testStt(record) : testSttConnection(record, speechBudget(this.d, this.now)),
+    )
     return r.result === 'ok' ? { ok: true, message: r.message } : { ok: false, message: r.message }
   }
 

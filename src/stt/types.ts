@@ -12,6 +12,7 @@ export const STT_REASON = {
   gaveUp: '音声認識に接続できません',
   local: '端末内の認識を再試行してください',
   failed: '音声認識を開始できません',
+  storage: '利用回数を記録できません',
   quota: '音声認識の利用上限です',
 } as const
 export type SttReason = (typeof STT_REASON)[keyof typeof STT_REASON]
