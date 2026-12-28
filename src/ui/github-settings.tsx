@@ -28,7 +28,7 @@ export function GithubSettings({ settings }: { settings: Settings }) {
     </ion-list>
   )
 }
-function Target({ value, settings }: { value: GithubDestination; settings: Settings }) {
+export function Target({ value, settings }: { value: GithubDestination; settings: Settings }) {
   if ([value.owner, value.repo, value.branch].some((v) => containsCredential(v, settings)))
     return <Hint>接続先を安全に表示できません。</Hint>
   return (

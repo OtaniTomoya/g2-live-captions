@@ -149,6 +149,7 @@ export async function inspectGithub(access: Access, owner: string, name: string)
   }
 }
 type Delivery = Access & {
+  attempt?: string
   db: AppDB
   note: VaultNote
   destination: GithubDestination
@@ -186,6 +187,8 @@ export async function sendGithubNote(input: Delivery): Promise<Failure | 'create
           const stored = await db.vault.get(note.id)
           return (
             !!stored &&
+            stored.github?.attempt === input.attempt &&
+            (!input.attempt || stored.github?.status === 'pending') &&
             !stored.source &&
             stored.sessionId === note.sessionId &&
             vaultMarkdown(stored, settings) === markdown &&

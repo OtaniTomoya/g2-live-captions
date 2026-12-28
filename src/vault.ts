@@ -8,6 +8,24 @@ import { addDocument, importText } from './files'
 import { hindsightSpeech } from './hindsight'
 
 const note = z.strictObject({
+  github: z
+    .strictObject({
+      attempt: z.uuidv4(),
+      revision: z.uuidv4(),
+      started: z.int().nonnegative(),
+      status: z.enum([
+        'pending',
+        'cancelled',
+        'access',
+        'rate',
+        'conflict',
+        'unknown',
+        'unavailable',
+        'unsafe',
+        'created',
+      ]),
+    })
+    .optional(),
   source: z.literal('markdown').optional(),
   position: z.int().min(1).max(100).optional(),
   id: z.uuidv4(),
