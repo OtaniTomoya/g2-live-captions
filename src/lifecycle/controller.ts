@@ -899,6 +899,7 @@ export class LifecycleController implements AppController {
     reason?: 'restore' | 'privacy' | 'handoff' | 'dictation' | 'playback' | 'enrollment',
   ): (() => void) | null {
     if (
+      (reason === 'restore' && this.processing) ||
       this.askTile ||
       this.startHolds ||
       this.backgroundCalls ||

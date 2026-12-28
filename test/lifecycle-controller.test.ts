@@ -5061,6 +5061,42 @@ it.each([true, false])('runs detached post-processing only when minutes are enab
   expect(!!(await env.db.recaps.get(id))).toBe(enabled)
 })
 
+it('refuses restore during paid automatic recap without cancelling it', async () => {
+  const env = setup({
+    settings: configured({ mic: 'phone', lensHintSeen: true }),
+    deps: { postprocess: { summaryDestination: () => 'target', verifyDestination: async () => true } },
+  })
+  await startPhone(env)
+  await say(env, '提出は木曜です')
+  const id = env.live()!.id
+  let resume!: () => void
+  const pending = new Promise<void>((resolve) => {
+    resume = resolve
+  })
+  const started = vi.fn()
+  vi.spyOn(env.transport, 'complete').mockImplementation(async (call) => {
+    if (call.schema?.name === 'saved_recap') {
+      started()
+      await pending
+      return JSON.stringify({
+        points: [{ kind: 'decision', text: '提出は木曜', sources: [{ turn: 1, quote: '木曜' }] }],
+        edits: [],
+      })
+    }
+    if (call.schema?.name === 'verify_recap') return '{"verdicts":[{"point":1,"result":"supported"}]}'
+    return '{"minutes":[]}'
+  })
+  await done(env.c.end())
+  await settle(300)
+  expect(started).toHaveBeenCalledOnce()
+  const hold = env.c.holdStarts('restore')
+  hold?.()
+  resume()
+  await settle(300)
+  expect(hold).toBeNull()
+  expect((await env.db.sessions.get(id))?.post).toMatchObject({ phase: 'done', spent: 2 })
+})
+
 it('resumes after foregrounding during end minutes', async () => {
   const env = setup({
     deps: { postprocess: { summaryDestination: () => 'target', verifyDestination: async () => true } },

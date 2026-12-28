@@ -334,6 +334,9 @@ it.each(['success', 'apply', 'ai', 'decline', 'wrong', 'leave'])(
       if (kind === 'success') {
         expect(overlays.confirmMessages[0]).toContain(row.id)
         expect(overlays.confirmMessages[1]).toContain(row.id)
+        expect(overlays.confirmMessages[2]).toContain('ダブルタップで終了：オン')
+        expect(overlays.confirmMessages[2]).toContain('ヒントの表示時間：' + settings.display.cueHoldSec + '秒')
+        expect(overlays.confirmMessages[2]).toContain('控えめ表示：オフ')
         expect(overlays.confirmMessages[1]).toContain('1件が削除候補')
         expect(env.store.get().sessions?.[0]?.id).toBe(id)
       }

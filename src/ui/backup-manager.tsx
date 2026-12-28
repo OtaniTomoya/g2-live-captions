@@ -5,6 +5,7 @@ import { BackupFailure, backupService, privateBackupRemoval } from '../backup-cl
 import { backupCredentialSchema, backupGenerations, backupRecoverySchema } from '../backup-protocol'
 import { readSnapshot, SnapshotError } from '../backup-snapshot'
 import { uploadSnapshot } from '../backup-upload'
+import { toolLabels } from '../glasses/strings'
 import { backupOrigin } from '../providers'
 import { readPolicy } from '../retention'
 import { evValue, Hint } from './common'
@@ -227,7 +228,7 @@ function Access({ origin, close }: { origin: string; close: () => void }) {
     if (!backupRecoverySchema.safeParse(secret).success)
       return report('このバックアップを作ったときの復旧キーを入力してください。')
     const release = controller.holdStarts?.('restore')
-    if (!release) return report('会話や翻訳などの処理を終了してから復元してください。')
+    if (!release) return report('会話や翻訳、自動要約などの処理が終わってから復元してください。')
     running.current = true
     wait(true)
     report('')
@@ -319,19 +320,32 @@ function Access({ origin, close }: { origin: string; close: () => void }) {
       bytes.fill(0)
       const { portable } = preview.preferences
       const label = { light: 'ライト', dark: 'ダーク', auto: '端末に合わせる' }[portable.appearance]
-      const display = portable.display
+      const { display, hub } = portable
+      const toggle = (value: boolean) => (value ? 'オン' : 'オフ')
+      const widths = { narrow: '狭い', medium: '標準', wide: '広い' }
+      const style = { modes: 'モード選択', text: '文字と時計', cards: 'カードと時計', plain: '一覧のみ' }[hub.style]
       const apply = await overlays
         .confirm({
           signal,
           header: '表示設定も適用しますか',
-          message:
-            'データの復元は完了しました。外観は「' +
-            label +
-            '」、文字起こしの表示は' +
-            (display.transcriptStrip ? 'オン' : 'オフ') +
-            '、自分の発言は' +
-            (display.hideOwnWords ? '非表示' : '表示') +
-            'になります。文字幅、表示時間、提案の表示、待機画面とツール、台本の操作設定も変わります。取り消すと端末の表示設定を維持します。',
+          message: [
+            'データの復元は完了しました。取り消すと今の設定が残ります',
+            '外観：' + label,
+            '文字起こしの表示：' + toggle(display.transcriptStrip),
+            '自分の発言を隠す：' + toggle(display.hideOwnWords),
+            '字幕の幅：' + widths[display.captionWidth],
+            'ヒントの幅：' + widths[display.cueWidth],
+            'ヒントの表示時間：' + display.cueHoldSec + '秒',
+            '無音時の消去：' + (display.clearAfterQuietSec ? display.clearAfterQuietSec + '秒後' : 'オフ'),
+            '控えめ表示：' + toggle(display.quietCues),
+            '待機画面：' + style,
+            '一覧で30秒後に消灯：' + toggle(hub.blank),
+            (hub.hour12 ? '12' : '24') + '時間表示',
+            hub.dayFirst ? '日・月の順' : '月・日の順',
+            'ツール：' + hub.tools.map((id) => toolLabels[id]).join('、'),
+            '台本の停止中に本文を隠す：' + toggle(portable.scriptHidePaused),
+            '台本のダブルタップで終了：' + toggle(portable.scriptDoubleExit),
+          ].join('。'),
           confirm: '表示設定を適用',
         })
         .catch(() => false)
