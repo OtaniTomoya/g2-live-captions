@@ -17,11 +17,11 @@ const note = z.strictObject({
   incomplete: z.boolean(),
 })
 export type VaultNote = z.infer<typeof note>
-type Owner = { settings: Settings; active: () => boolean }
+export type VaultOwner = { settings: Settings; active: () => boolean }
 const limit = 100
-const allowed = ({ settings, active }: Owner) => !settings.privateMode && active()
+const allowed = ({ settings, active }: VaultOwner) => !settings.privateMode && active()
 const tables = (db: AppDB) => [db.vault, db.sessions, db.segments, db.modes, db.deletion]
-const filename = (row: VaultNote) => 'G2-' + row.id + '.md'
+export const vaultFilename = (row: VaultNote) => 'G2-' + row.id + '.md'
 export function vaultExcerpt(value: string, max: number) {
   return Array.from(value.replace(/^[\s\p{Default_Ignorable_Code_Point}\u2800]+/u, ''))
     .slice(0, max)
@@ -45,7 +45,7 @@ export function vaultMarkdown(row: VaultNote, settings: Settings) {
     (row.source === 'markdown'
       ? !row.position || row.sessionId !== 'markdown:' + row.id || row.incomplete
       : row.position !== undefined) ||
-    containsStoredKey(filename(row), settings) ||
+    containsStoredKey(vaultFilename(row), settings) ||
     (row.source === 'markdown' && credentialField(row.speech)) ||
     backupCredential(row.speech, settings)
   )
@@ -72,7 +72,7 @@ export function vaultMarkdown(row: VaultNote, settings: Settings) {
     title + (row.incomplete ? '一部の音声が抜けています。\n\n' : '') + fence + '\n' + text + '\n' + fence + '\n'
   if (!containsStoredKey(body, settings)) return body
 }
-async function read(db: AppDB, id: string, owner: Owner) {
+async function read(db: AppDB, id: string, owner: VaultOwner) {
   if (!allowed(owner) || (await db.deletion.count())) return
   if (await db.vault.where('sessionId').equals(id).count()) return 'duplicate' as const
   const session = await db.sessions.get(id)
@@ -91,10 +91,10 @@ async function read(db: AppDB, id: string, owner: Owner) {
   }
 }
 export type VaultPreview = Exclude<Awaited<ReturnType<typeof read>>, undefined | 'duplicate'>
-export function previewVault(db: AppDB, id: string, owner: Owner) {
+export function previewVault(db: AppDB, id: string, owner: VaultOwner) {
   return db.transaction('r', tables(db), () => read(db, id, owner))
 }
-export function saveVault(db: AppDB, preview: VaultPreview, owner: Owner) {
+export function saveVault(db: AppDB, preview: VaultPreview, owner: VaultOwner) {
   return db.transaction('rw', tables(db), async () => {
     const current = await read(db, preview.sessionId, owner)
     if (current === 'duplicate') return current
@@ -108,7 +108,7 @@ export function saveVault(db: AppDB, preview: VaultPreview, owner: Owner) {
     return 'saved' as const
   })
 }
-export function vaultRows(db: AppDB, owner: Owner) {
+export function vaultRows(db: AppDB, owner: VaultOwner) {
   return db.transaction('r', db.vault, db.deletion, async () => {
     if (!allowed(owner) || (await db.deletion.count())) throw Error()
     const rows = await db.vault
@@ -121,7 +121,7 @@ export function vaultRows(db: AppDB, owner: Owner) {
     return note.array().parse(rows)
   })
 }
-export function removeVault(db: AppDB, id: string, owner: Owner) {
+export function removeVault(db: AppDB, id: string, owner: VaultOwner) {
   return db.transaction('rw', db.vault, db.deletion, async () => {
     if (!allowed(owner) || (await db.deletion.count()) || !allowed(owner)) throw Error()
     await db.vault.delete(id)
@@ -133,12 +133,12 @@ export function vaultZip(rows: VaultNote[], settings: Settings) {
   const data: Record<string, Uint8Array> = {}
   for (const row of rows) {
     const body = vaultMarkdown(row, settings)
-    if (!body || data[filename(row)]) throw Error()
-    data[filename(row)] = new TextEncoder().encode(body)
+    if (!body || data[vaultFilename(row)]) throw Error()
+    data[vaultFilename(row)] = new TextEncoder().encode(body)
   }
   return zipSync(data, { level: 0 })
 }
-export async function syncVault(db: AppDB, approved: VaultNote[], owner: Owner) {
+export async function syncVault(db: AppDB, approved: VaultNote[], owner: VaultOwner) {
   return db.transaction('rw', [db.vault, db.deletion, db.files, db.fileBodies, db.modeFiles], async () => {
     const rows = await vaultRows(db, owner)
     if (!rows.length || JSON.stringify(rows) !== JSON.stringify(approved)) throw Error()
@@ -175,7 +175,7 @@ export async function saveEndedVault(
   db: AppDB,
   id: string,
   grant: NonNullable<ReturnType<typeof vaultGrant>>,
-  owner: Owner,
+  owner: VaultOwner,
 ) {
   return db.transaction('rw', tables(db), async () => {
     const row = await db.sessions.get(id)
@@ -199,7 +199,7 @@ export async function saveEndedVault(
 
 import { epoch } from './notes'
 export class MarkdownProblem extends Error {}
-export async function previewMarkdown(files: readonly File[], owner: Owner, signal: AbortSignal) {
+export async function previewMarkdown(files: readonly File[], owner: VaultOwner, signal: AbortSignal) {
   if (!files.length || files.length > limit) throw new MarkdownProblem('一度に選べるのは100件までです。')
   const rows: VaultNote[] = []
   const importedAt = Date.now()
@@ -230,7 +230,7 @@ export async function previewMarkdown(files: readonly File[], owner: Owner, sign
   return rows
 }
 
-export function importMarkdown(db: AppDB, rows: readonly VaultNote[], owner: Owner, generation: string) {
+export function importMarkdown(db: AppDB, rows: readonly VaultNote[], owner: VaultOwner, generation: string) {
   return db.transaction('rw', db.vault, db.deletion, db.noteEpoch, async () => {
     if (generation !== (await epoch(db))) throw Error()
     if (!rows.length || rows.length > limit) throw Error()

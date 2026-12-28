@@ -722,3 +722,115 @@ it.each(['"s"', 's'])('§218 preserves a literal HTML keyboard shortcut %s in Ma
   const rows = await previewMarkdown([new File([speech], 'note.md')], owner, new AbortController().signal)
   expect(rows[0]?.speech).toBe(speech)
 })
+
+it.each([
+  'write',
+  'conflict',
+  'same',
+  'appeared',
+  'withdraw',
+  'inactive',
+  'deleted',
+  'busy',
+  'readback',
+  'occupied',
+  'beforeWrite',
+  'deletedAtClose',
+  'afterClose',
+  'replaced',
+  'empty',
+  'quota',
+] as const)('§219 local directory %s', async (kind) => {
+  const { scanDirectory, copyDirectory } = await import('../src/vault-directory')
+  await saveVault(db, await preview(), owner)
+  const row = (await vaultRows(db, owner))[0]!
+  const text = vaultMarkdown(row, settings)!
+  let available = kind === 'empty' || kind === 'same' || kind === 'conflict'
+  let live = true
+  let content = kind === 'same' ? text : kind === 'conflict' ? '変更済み' : ''
+  const stream = {
+    write: vi.fn(async () => {
+      if (kind === 'inactive') live = false
+      if (kind === 'quota') throw new DOMException('', 'QuotaExceededError')
+    }),
+    abort: vi.fn(async () => {}),
+    close: vi.fn(async () => {
+      if (kind !== 'readback') content = text
+      if (kind === 'afterClose') granted = false
+    }),
+  }
+  const file = {
+    isSameEntry: async (other: unknown) => other === file,
+    getFile: vi.fn(async () => {
+      if (kind === 'deletedAtClose' && stream.write.mock.calls.length) await db.vault.delete(row.id)
+      return new File([content], 'note.md')
+    }),
+    createWritable: vi.fn(async () => {
+      if (kind === 'beforeWrite') granted = false
+      if (kind === 'occupied') content = '追加'
+      return stream
+    }),
+  }
+  let granted = true
+  const getFileHandle = vi.fn(async (name: string, options?: FileSystemGetFileOptions) => {
+    expect(name).toBe('G2-' + row.id + '.md')
+    if (!available && !options?.create) throw new DOMException('missing', 'NotFoundError')
+    available = true
+    if (kind === 'replaced' && stream.close.mock.calls.length) return { ...file }
+    return file
+  })
+  const dir = {
+    queryPermission: async () => (granted ? 'granted' : 'denied'),
+    getFileHandle,
+  } as unknown as import('../src/vault-directory').FolderHandle
+  vi.stubGlobal('navigator', {
+    locks: {
+      request: (_name: string, _options: unknown, run: (lock: unknown) => unknown) => run(kind === 'busy' ? null : {}),
+    },
+  })
+  try {
+    const scope = { settings, active: () => live }
+    const plan = await scanDirectory(db, dir, scope)
+    expect(file.createWritable).not.toHaveBeenCalled()
+    expect(plan.same).toBe(kind === 'same' ? 1 : 0)
+    if (kind === 'empty') expect(plan.empty).toBe(1)
+    expect(plan.conflicts).toBe(kind === 'conflict' ? 1 : 0)
+    if (kind === 'withdraw') granted = false
+    if (kind === 'appeared') available = true
+    if (kind === 'deleted') await db.vault.delete(row.id)
+    const result = copyDirectory(db, plan, scope)
+    if (
+      [
+        'withdraw',
+        'inactive',
+        'deleted',
+        'busy',
+        'readback',
+        'occupied',
+        'beforeWrite',
+        'deletedAtClose',
+        'afterClose',
+        'replaced',
+        'quota',
+      ].includes(kind)
+    )
+      await expect(result).rejects.toThrow()
+    else expect(await result).toEqual({ written: kind === 'write' ? 1 : 0, skipped: kind === 'appeared' ? 1 : 0 })
+    if (['write', 'deletedAtClose', 'afterClose', 'replaced', 'quota'].includes(kind))
+      expect(stream.write).toHaveBeenCalledWith(new TextEncoder().encode(text))
+    else if (kind !== 'readback' && kind !== 'inactive') expect(stream.write).not.toHaveBeenCalled()
+    expect(stream.close).toHaveBeenCalledTimes(
+      kind === 'write' || kind === 'readback' || kind === 'afterClose' || kind === 'replaced' ? 1 : 0,
+    )
+    if (
+      kind === 'inactive' ||
+      kind === 'occupied' ||
+      kind === 'beforeWrite' ||
+      kind === 'deletedAtClose' ||
+      kind === 'quota'
+    )
+      expect(stream.abort).toHaveBeenCalledOnce()
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
