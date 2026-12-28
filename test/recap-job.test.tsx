@@ -901,7 +901,9 @@ it.each([
 })
 
 it.each(['success', 'edit-during-verification'])('speaker recap %s', async (why) => {
-  const { db, store, env } = await harness()
+  const settings = configured()
+  settings.llmProviders[0]!.label = 'Basic'
+  const { db, store, env } = await harness(settings)
   const transport = new StubTransport()
   const cfg = { db, getSettings: () => store.get().settings, now: () => 1000, transport, savingAI: undefined }
   await db.sessions.add({ ...session('s'), endedAt: 20000 })

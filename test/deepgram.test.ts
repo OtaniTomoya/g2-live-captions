@@ -51,6 +51,9 @@ describe('key ↔ host binding', () => {
   it('uses only credentialFor() and the same origin for the SDK base URL', () => {
     expect(sdkTarget(rec())).toEqual({ apiKey: KEY, baseUrl: 'wss://api.deepgram.com' })
   })
+  it.each([KEY, 'ab'.repeat(20), 'G2RM_' + 'a'.repeat(43)])('§145 excludes credentials from URL models %#', (model) => {
+    expect(sdkTarget({ ...rec(), model })).toBeNull()
+  })
   it('refuses a key bound to another origin', () => {
     const r = rec()
     expect(sdkTarget({ ...r, endpoint: { ...r.endpoint, keyOrigin: 'wss://evil.example' } })).toBeNull()

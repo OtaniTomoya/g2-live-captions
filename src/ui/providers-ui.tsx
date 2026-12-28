@@ -129,7 +129,11 @@ export function ProviderListPage({ kind }: { kind: ProviderKind }) {
             />
             <ion-label>
               {unsafeModelLabel(r.label, settings) ? '名称を確認してください' : r.label || '名称未設定'}
-              <p>{unsafeModelLabel(subtitle(r), settings) ? 'モデル名を確認してください' : subtitle(r)}</p>
+              <p>
+                {unsafeModelLabel(r.model, settings) || unsafeModelLabel(originOf(r.endpoint.baseUrl) ?? '', settings)
+                  ? 'モデル名を確認してください'
+                  : subtitle(r)}
+              </p>
             </ion-label>
             <RecordChip record={r} kind={kind} />
           </ion-item>
@@ -244,11 +248,10 @@ export function ProviderForm<T extends LlmRecord | SttRecord>({
   const next = applyDraft(record, d)
   const issues = recordIssues(kind, next)
   if (
-    kind === 'llm' &&
-    (unsafeModelLabel(next.model, env.store.get().settings) ||
-      (next.endpoint.apiKey && next.model.includes(next.endpoint.apiKey)))
+    unsafeModelLabel(next.model, env.store.get().settings) ||
+    (next.endpoint.apiKey && next.model.includes(next.endpoint.apiKey))
   )
-    issues.push({ field: 'llm.model', message: 'モデル名にキーは使えません' })
+    issues.push({ field: kind + '.model', message: 'モデル名にキーは使えません' })
   if (
     unsafeModelLabel(next.label, env.store.get().settings) ||
     (next.endpoint.apiKey && next.label.includes(next.endpoint.apiKey))

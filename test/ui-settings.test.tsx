@@ -2549,3 +2549,24 @@ describe('§120 agent settings', () => {
     }
   })
 })
+it('§145 suppresses an unsafe saved override in pricing', async () => {
+  const settings = configured()
+  settings.llmUse.summary.model = FAKE_STT_KEY
+  const h = await harness(settings)
+  h.env.nav.selectTab('settings')
+  await settle()
+  await click($('[data-testid="nav-caps"]'))
+  await click($('[data-testid="nav-prices"]'))
+  expect(top().textContent?.includes(FAKE_STT_KEY)).toBe(false)
+  expect(top().querySelectorAll('[data-testid=save-price]')).toHaveLength(1)
+})
+it('§145 blocks a saved AI key pasted into the speech model before probing or saving', async () => {
+  const h = await harness(configured())
+  h.env.nav.selectTab('settings')
+  await settle()
+  await click($('[data-testid="nav-stt"]'))
+  await click($('[data-record]'))
+  await input($('[data-field="model"]'), FAKE_LLM_KEY)
+  expect(disabled($('[data-testid="test-provider"]'))).toBe(true)
+  expect(disabled($('[data-testid="save-provider"]'))).toBe(true)
+})

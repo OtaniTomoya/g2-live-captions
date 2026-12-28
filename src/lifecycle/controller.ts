@@ -30,6 +30,7 @@ import {
   type Settings,
   type SttRecord,
   speechIssues,
+  unsafeSpeechModel,
   validateLlmRecord,
   validateSettings,
 } from '../config'
@@ -4536,6 +4537,7 @@ export class LifecycleController implements AppController {
   }
 
   async testStt(record: SttRecord): Promise<TestResult> {
+    if (unsafeSpeechModel(record, this.d.getSettings())) return { ok: false, message: 'モデル名にキーは使えません' }
     if (this.d.getSettings().localSpeech) return { ok: false, message: '端末内の認識を選択中です。' }
     if (this.startHolds) return { ok: false, message: this.holdReason }
     const r = await this.trackCall(() =>

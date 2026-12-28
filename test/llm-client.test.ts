@@ -1331,11 +1331,11 @@ it.each([
   expect(f.calls()).toBe(allowed)
 })
 
-it('§145 refuses a stored speech credential pasted into an effective summary model', async () => {
+it.each([true, false])('§145 refuses a speech credential in a summary model (registered %s)', async (registered) => {
   const settings = settingsWith({ presetId: 'openai' })
   const other = 'synthetic-speech-credential'
   settings.sttProviders[0]!.endpoint.apiKey = other
-  settings.llmUse.summary.model = other
+  settings.llmUse.summary.model = registered ? other : 'ab'.repeat(20)
   const f = fakeFetch(() => chatOk('{}'))
   const transport = createLlmTransport(() => settings, { fetch: f.fn })
   await transport.complete({ ...textCall, kind: 'summary', use: 'summary' }, never()).catch(() => {})

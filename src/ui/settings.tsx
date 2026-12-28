@@ -122,7 +122,7 @@ export function SettingsPage() {
             AI
             <p>
               {llm
-                ? unsafeModelLabel(llm.label + '　' + llm.model, settings)
+                ? unsafeModelLabel(llm.label, settings) || unsafeModelLabel(llm.model, settings)
                   ? '設定を確認してください'
                   : `${llm.label}${llm.model ? `　${llm.model}` : ''}`
                 : '未選択'}
@@ -135,8 +135,14 @@ export function SettingsPage() {
           <ion-label>
             音声認識
             <p>
-              {settings.localSpeech ? '端末内' : stt ? stt.label : '未選択'}　既定のマイク:{' '}
-              {settings.mic === 'glasses' ? 'グラス' : 'スマホ'}
+              {settings.localSpeech
+                ? '端末内'
+                : stt
+                  ? unsafeModelLabel(stt.label, settings)
+                    ? '設定を確認してください'
+                    : stt.label
+                  : '未選択'}
+              　既定のマイク: {settings.mic === 'glasses' ? 'グラス' : 'スマホ'}
             </p>
           </ion-label>
           {!settings.localSpeech && stt ? <RecordChip record={stt} kind="stt" /> : null}

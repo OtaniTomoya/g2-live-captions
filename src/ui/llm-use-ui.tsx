@@ -49,7 +49,7 @@ function useSummary(s: Settings, use: LlmUse): string {
   const eff = llmForUse(s, use)
   const name = r.id === s.llmUse[use].recordId ? r.label || '名称未設定' : '既定のAI'
   const model = eff?.model ? `　${eff.model}` : ''
-  if (unsafeModelLabel(name + model, s)) return 'AIの設定を確認してください'
+  if (unsafeModelLabel(name, s) || unsafeModelLabel(model, s)) return 'AIの設定を確認してください'
   return `${name}${model}　考える量: ${REASONING_EFFORT_LABEL[effortForUse(s, use)]}`
 }
 

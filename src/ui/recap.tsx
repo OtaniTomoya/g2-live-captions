@@ -55,13 +55,13 @@ export function useOperation(onWeekly?: (result: Weekly) => void) {
   const { settings, pendingAI } = useData()
   const provider = llmForUse(settings, 'summary')
   const destination = provider
-    ? [provider.label || '既定のAI', originOf(provider.endpoint.baseUrl), provider.model].join('　')
-    : ''
+    ? [provider.label || '既定のAI', originOf(provider.endpoint.baseUrl) ?? '', provider.model]
+    : []
   const ready =
     settings.display.showMinutes &&
     !pendingAI &&
     provider &&
-    !unsafeModelLabel(destination, settings) &&
+    !destination.some((part) => unsafeModelLabel(part, settings)) &&
     !validateLlmRecord(provider).length &&
     env.controller.generateRecap
   const info = !settings.display.showMinutes
@@ -70,7 +70,7 @@ export function useOperation(onWeekly?: (result: Weekly) => void) {
       ? 'AI設定を保存中です。'
       : !ready
         ? '議事録用のAIとキーを設定してください。'
-        : destination
+        : destination.join('　')
   const current = useRef<AbortController | null>(null)
   const [busy, setBusy] = useState(false)
   const [notice, report] = useState('')

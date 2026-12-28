@@ -14389,3 +14389,15 @@ it('§145 stops before spending if the destination changes while stopping automa
   expect(await done(promise)).toMatchObject({ message: expect.stringContaining('送信先'), spent: 0 })
   expect(e.transport.calls).toHaveLength(0)
 })
+
+it('§145 rejects an AI credential in a speech model before a connection test or live use', async () => {
+  const testStt = vi.fn()
+  const env = setup({ deps: { testStt } })
+  const s = env.settings()
+  const record = s.sttProviders[0]!
+  record.model = s.llmProviders[0]!.endpoint.apiKey
+  expect(record.model).toBeTruthy()
+  expect((await env.c.testStt(record)).ok).toBe(false)
+  expect(testStt).not.toHaveBeenCalled()
+  expect((await import('../src/config')).recognition(s)).toBeUndefined()
+})

@@ -16,6 +16,7 @@ import {
   recognition,
   type Settings,
   type SttRecord,
+  unsafeSpeechModel,
   validateSettings,
   validateSttRecord,
 } from '../config'
@@ -701,6 +702,7 @@ export class TranslateController implements AppController {
   }
 
   async testStt(record: SttRecord): Promise<TestResult> {
+    if (unsafeSpeechModel(record, this.d.getSettings())) return { ok: false, message: 'モデル名にキーは使えません' }
     if (this.d.getSettings().localSpeech) return { ok: false, message: '端末内の認識を選択中です。' }
     const r = await (this.d.testStt
       ? this.d.testStt(translationSttRecord(record))
