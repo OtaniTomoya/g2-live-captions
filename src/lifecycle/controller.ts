@@ -2548,6 +2548,7 @@ export class LifecycleController implements AppController {
       return false
     }
     let grant: ReturnType<typeof run.translation.allowTab> | undefined
+    let lastGap = -Infinity
     let failure = ''
     let ended = false
     this.tabNotice = '接続中'
@@ -2565,9 +2566,12 @@ export class LifecycleController implements AppController {
         this.tabState = state
         this.changed()
       },
+      gap: (at) => {
+        lastGap = at
+        grant?.gap()
+      },
       loss: () => {
         loss()
-        grant?.gap()
         this.showBriefStatus('settings', 'タブ音声に欠落')
         this.changed()
       },
@@ -2584,7 +2588,11 @@ export class LifecycleController implements AppController {
           run.transcript.addFinal(e.text, 'other', e.startMs, e.endMs, this.now(), 'tab')
           const start = e.translationStartMs ?? e.startMs
           const segments = this.lens.final(e.text, 'other', start, e.endMs, e.language, 'tab')
+          // Finals can arrive after a later block has already exposed a gap.
+          const delayed = e.startMs < lastGap
+          if (delayed) grant?.gap()
           grant?.final({ ...e, startMs: start }, segments)
+          if (delayed) grant?.gap()
         } else {
           run.transcript.markUtteranceEnd('tab')
           grant?.utteranceEnd(e.at)

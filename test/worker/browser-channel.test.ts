@@ -476,6 +476,7 @@ it.each(['before', 'revoked', 'peer', 'phone', 'failure'])(
       update: (state) => app.push(state),
       ended,
       event,
+      gap: vi.fn(),
       loss: vi.fn(),
       epochs: () => (active ? { translation: 0, search: 0 } : undefined),
       create: (cb) => {

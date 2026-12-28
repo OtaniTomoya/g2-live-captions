@@ -28,7 +28,9 @@ function setup() {
     emit = cb
     return engine
   })
+  const gap = vi.fn()
   const intake = tabIntake({
+    gap,
     create,
     event,
     loss,
@@ -42,6 +44,7 @@ function setup() {
       active = false
     },
     intake,
+    gap,
     feed,
     create,
     release,
@@ -177,4 +180,19 @@ it('does not let a late listening event beat a delayed timer', async () => {
     vi.restoreAllMocks()
     s.intake.stop()
   }
+})
+
+it('separates every new engine loss without repeating the session warning', async () => {
+  const s = setup()
+  s.release()
+  await s.feed(0)
+  await vi.advanceTimersByTimeAsync(40)
+  for (let n = 1; n <= 3; n++) {
+    if (n !== 2) s.engine.droppedFrames++
+    await s.feed(n)
+    await vi.advanceTimersByTimeAsync(40)
+  }
+  expect(s.loss).toHaveBeenCalledOnce()
+  expect(s.gap).toHaveBeenCalledTimes(2)
+  s.intake.stop()
 })

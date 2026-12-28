@@ -14744,6 +14744,8 @@ it.each([false, true])(
 
 it.each([
   'translate',
+  'two gaps',
+  'late gap',
   'no translation',
   'stop',
   'settings',
@@ -14757,7 +14759,8 @@ it.each([
   const providers = await import('../src/providers')
   const channels = await import('../src/browser-channel')
   const settings = configured({ mic: 'phone', lensHintSeen: true })
-  const translating = reason === 'translate' || reason === 'no translation'
+  const gaps = reason === 'two gaps' || reason === 'late gap'
+  const translating = gaps || reason === 'translate' || reason === 'no translation'
   if (translating) {
     settings.display.liveLanguage = 'all'
     settings.display.showMinutes = false
@@ -14787,7 +14790,7 @@ it.each([
     env.c.approveTab(id, compare, false, false)
     env.c.approveTab(id, 'b'.repeat(32), true, false)
     expect(approve).not.toHaveBeenCalled()
-    env.c.approveTab(id, compare, true, reason === 'translate')
+    env.c.approveTab(id, compare, true, gaps || reason === 'translate')
     expect(approve).toHaveBeenCalledWith(compare)
     update({ kind: 'ready', received: 0 })
     expect(env.stts).toHaveLength(1)
@@ -14797,6 +14800,21 @@ it.each([
     expect(tab).not.toBe(mic)
     expect(tab.pushed).toHaveLength(1)
     expect(mic.pushed).toHaveLength(0)
+    if (gaps) {
+      env.transport.fallback = '確認します。'
+      const speak = (text: string, at: number) =>
+        tab.emit({ type: 'final', language: 'en', speaker: 'other', text, startMs: at, endMs: at + 20 })
+      const at = Date.now()
+      await role.audio(new ArrayBuffer(1280), 1280, 640, lifetime.signal)
+      await advance(300)
+      if (reason === 'two gaps') speak('We should', at + 90)
+      await role.audio(new ArrayBuffer(1280), 2560, 640, lifetime.signal)
+      if (reason === 'late gap') speak('We should', at + 90)
+      speak('proceed.', at + 180)
+      await settle()
+      expect(env.live()?.translations?.map((x) => x.source)).toEqual(['We should', 'proceed.'])
+      return
+    }
     if (translating) {
       env.transport.fallback = 'おはようございます。'
       tab.emit({
