@@ -25,10 +25,29 @@ const https = (s: string) => s.startsWith('https://') && new URL(s).origin === s
 const digest = (s: string) => crypto.subtle.digest('SHA-256', new TextEncoder().encode(s))
 const equal = (a: ArrayBuffer, b: ArrayBuffer) => (crypto.subtle as unknown as WorkerCrypto).timingSafeEqual(a, b)
 const ttl = 300000
+// image-size stops at dimensions. Require a self-contained Shortcuts JPEG
+// through the first scan before reserving the only slot. Pixel decode stays on the phone.
+function hasScan(view: View) {
+  let frame = false
+  let quantization = false
+  let huffman = false
+  for (let offset = 2; offset + 4 < view.byteLength - 2; ) {
+    const marker = view.u16be(offset)
+    const size = view.u16be(offset + 2)
+    offset += 2
+    if (marker < 0xff01 || size < 2 || offset + size >= view.byteLength - 2) return false
+    if (marker === 0xffdb) quantization = size >= 67
+    if (marker === 0xffc4) huffman = size >= 20
+    if (marker >= 0xffc0 && marker <= 0xffc2) frame = size >= 11 && size === 8 + 3 * view.u8(offset + 7)
+    if (marker === 0xffda) return frame && quantization && huffman && size >= 8 && size === 6 + 2 * view.u8(offset + 2)
+    offset += size
+  }
+  return false
+}
 async function jpeg(stream: ReadableStream<Uint8Array>) {
   const bytes = await boundedBytes(stream, 1048576)
   const view = View.from(bytes)
-  if (bytes.at(-2) !== 255 || bytes.at(-1) !== 217 || !JPG.validate(view)) throw Error()
+  if (bytes.at(-2) !== 255 || bytes.at(-1) !== 217 || !JPG.validate(view) || !hasScan(view)) throw Error()
   const { width, height } = JPG.calculate(view)
   if (!(width > 0 && height > 0 && width <= 8192 && height <= 8192 && width * height <= 24000000)) throw Error()
   return bytes
@@ -42,7 +61,10 @@ export default {
       'Referrer-Policy': 'no-referrer',
       Vary: 'Origin, Access-Control-Request-Method, Access-Control-Request-Headers',
     })
-    const empty = (status: number) => new Response(null, { headers, status })
+    const empty = (status: number) => {
+      if (status === 429) headers.set('Retry-After', '60')
+      return new Response(null, { headers, status })
+    }
     try {
       const h = req.headers
       const ip = h.get('CF-Connecting-IP')
@@ -128,7 +150,7 @@ export class PhotoInbox {
   }
   private active(now: number) {
     const sql = this.ctx.storage.sql
-    sql.exec('DELETE FROM accepted WHERE at<=? OR at>?', now - 60000, now)
+    sql.exec('DELETE FROM accepted WHERE at<=?', now - 60000)
     sql.exec('DELETE FROM photo WHERE issued>? OR expires<=?', now, now)
     return sql.exec<{ proof: ArrayBuffer; expires: number }>('SELECT proof,expires FROM photo').toArray()[0]
   }

@@ -124,3 +124,25 @@ it('limits accepted uploads across source IPs even when every photo is acknowled
   }
   expect((await post()).status).toBe(429)
 })
+
+it('does not reserve a slot for dimensions without a complete scan header and payload', async () => {
+  const bytes = new Uint8Array(jpeg())
+  const scan = bytes.findIndex((b, i) => b === 255 && bytes[i + 1] === 218)
+  expect(scan).toBeGreaterThan(0)
+  const end = scan + 2 + new DataView(bytes.buffer).getUint16(scan + 2)
+  for (const bad of [
+    Uint8Array.of(255, 216, 255, 192, 0, 17, 8, 0, 1, 0, 1, 255, 217),
+    ...[scan, scan + 4, end].map((i) => Uint8Array.of(...bytes.slice(0, i), 255, 217)),
+  ]) {
+    expect((await post(bad.buffer)).status).toBe(400)
+  }
+  expect((await post()).status).toBe(201)
+})
+it('keeps recent acceptances on clock rollback and returns a retry delay', async () => {
+  await runInDurableObject(stub(), (_, ctx) => {
+    for (let i = 0; i < 6; i++) ctx.storage.sql.exec('INSERT INTO accepted VALUES(?)', Date.now() + 1000)
+  })
+  const result = await post()
+  expect(result.status).toBe(429)
+  expect(result.headers.get('Retry-After')).toBe('60')
+})
