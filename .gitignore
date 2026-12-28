@@ -24,3 +24,4 @@ local.settings.*
 .dev.vars*
 .wrangler/
 /extension/dist/
+/browser-extension/dist/

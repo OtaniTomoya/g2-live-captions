@@ -1,0 +1,102 @@
+// @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
+import { afterEach, expect, it, vi } from 'vitest'
+import { browserChannel } from '../src/browser-channel'
+import { preparePhoto } from '../src/chat-photo'
+import { jpeg } from './browser-jpeg'
+
+vi.mock('../src/browser-channel', () => ({ browserChannel: vi.fn() }))
+vi.mock('../src/chat-photo', () => ({ preparePhoto: vi.fn() }))
+afterEach(() => {
+  window.dispatchEvent(new Event('pagehide'))
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  vi.resetModules()
+  vi.clearAllMocks()
+  document.body.replaceChildren()
+})
+const get = (id: string) => document.getElementById(id) as HTMLButtonElement
+async function panel() {
+  const page = readFileSync('browser-extension/index.html', 'utf8')
+  document.body.innerHTML = page.slice(page.indexOf('<main>'), page.indexOf('</main>') + 7)
+  const change = { addListener: vi.fn() }
+  const activated = { addListener: vi.fn() }
+  const data = 'data:image/jpeg;base64,' + btoa(String.fromCharCode(...new Uint8Array(jpeg())))
+  const captureVisibleTab = vi.fn(async () => data)
+  const query = vi.fn(async () => [
+    { windowId: 1, id: 2, active: true, incognito: false, url: 'https://page.invalid', status: 'complete' },
+  ])
+  vi.stubGlobal('chrome', {
+    windows: { getCurrent: async () => ({ id: 1, focused: true }), onFocusChanged: change },
+    tabs: {
+      captureVisibleTab,
+      query,
+      onActivated: activated,
+      onUpdated: change,
+      onRemoved: change,
+      onDetached: change,
+      onReplaced: change,
+      onMoved: change,
+    },
+  })
+  vi.stubGlobal('__BROWSER_RELAY__', 'wss://relay.invalid/browser')
+  vi.stubGlobal('WebSocket', vi.fn(class {}))
+  vi.mocked(preparePhoto).mockResolvedValue(data)
+  const send = vi.fn(() => true),
+    approve = vi.fn()
+  const close = vi.fn(() => report({ kind: 'ended', uncertain: false }))
+  vi.mocked(browserChannel).mockReturnValue({ send, approve, close })
+  const report: Parameters<typeof browserChannel>[4] = (state) => vi.mocked(browserChannel).mock.calls[0]![4](state)
+  await import('../browser-extension/panel')
+  Object.defineProperty(get('preview'), 'decode', { value: async () => {} })
+  get('key').value = 'g2br_' + 'abcdefgh'.repeat(5) + 'abA'
+  get('start').click()
+  expect(get('key').value).toBe('')
+  expect(browserChannel).toHaveBeenCalledOnce()
+  report({ kind: 'offer', code: 'ABCDEF' })
+  expect(get('value').textContent).toBe('ABCDEF')
+  report({ kind: 'verify', compare: 'a'.repeat(32) })
+  get('approve').click()
+  expect(approve).toHaveBeenCalledWith('a'.repeat(32))
+  report({ kind: 'ready', received: 0 })
+  expect(captureVisibleTab).not.toHaveBeenCalled()
+  get('capture').click()
+  await vi.waitFor(() => expect(get('review').hidden).toBe(false))
+  expect(send).not.toHaveBeenCalled()
+  return {
+    send,
+    close,
+    report,
+    captureVisibleTab,
+    switchTab: () => activated.addListener.mock.calls[0]![0]({ windowId: 1 }),
+  }
+}
+it('sends one approved image and clears on receipt', async () => {
+  const { send, report, captureVisibleTab } = await panel()
+  get('send').click()
+  get('send').click()
+  await vi.waitFor(() => expect(send).toHaveBeenCalledOnce())
+  expect(send).toHaveBeenCalledWith(jpeg(), expect.any(Function))
+  expect(captureVisibleTab).toHaveBeenCalledOnce()
+  report({ kind: 'busy' })
+  expect(get('capture').disabled).toBe(true)
+  report({ kind: 'ready', received: 1 })
+  expect(get('preview').hasAttribute('src')).toBe(false)
+  expect(get('capture').disabled).toBe(false)
+})
+it.each(['discard', 'switch', 'hide'])('clears unsent images on %s', async (kind) => {
+  const { send, switchTab } = await panel()
+  if (kind === 'discard') get('discard').click()
+  if (kind === 'switch') switchTab()
+  if (kind === 'hide') window.dispatchEvent(new Event('pagehide'))
+  expect(get('preview').hasAttribute('src')).toBe(false)
+  get('send').click()
+  expect(send).not.toHaveBeenCalled()
+})
+it('closes a transfer on activation changes during sealing', async () => {
+  const { send, close, switchTab } = await panel()
+  get('send').click()
+  await vi.waitFor(() => expect(send).toHaveBeenCalledOnce())
+  switchTab()
+  expect(close).toHaveBeenCalledOnce()
+})

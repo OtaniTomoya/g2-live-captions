@@ -148,19 +148,22 @@ export const calendarOrigin = () => dedicated(CALENDAR_WORKERS)
 export const SCRIPT_WORKERS: ReadonlySet<string> = new Set<string>()
 export const SLIDE_WORKERS: ReadonlySet<string> = new Set<string>()
 export function slideSocketUrl() {
-  return slidesUrl(appService(SLIDE_WORKERS))
+  return relayUrl(appService(SLIDE_WORKERS), 'slides')
 }
 export function presenterSocketUrl() {
-  return slidesUrl(dedicated(SLIDE_WORKERS))
+  return relayUrl(dedicated(SLIDE_WORKERS), 'slides')
 }
-function slidesUrl(site: string | undefined) {
+export const BROWSER_WORKERS: ReadonlySet<string> = new Set<string>()
+export const browserSocketUrl = () => relayUrl(appService(BROWSER_WORKERS), 'browser')
+export const extensionSocketUrl = () => relayUrl(dedicated(BROWSER_WORKERS), 'browser')
+function relayUrl(site: string | undefined, path: 'slides' | 'browser') {
   if (
     !site ||
     !/^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(site) ||
     site.endsWith('.localhost')
   )
     return
-  return site.replace('https:', 'wss:') + '/slides'
+  return site.replace('https:', 'wss:') + '/' + path
 }
 export const scriptOrigin = () => appService(SCRIPT_WORKERS)
 export const audienceOrigin = () => appService(AUDIENCE_WORKERS)
@@ -220,6 +223,7 @@ function isolated(value: string, workers: ReadonlySet<string>) {
         AUDIENCE_WORKERS,
         SCRIPT_WORKERS,
         SLIDE_WORKERS,
+        BROWSER_WORKERS,
         ...Object.values(AGENT_ORIGINS),
       ]
         .filter((set) => set !== workers)
@@ -250,6 +254,7 @@ export function allowedSearx(origin: string): boolean {
       ...AUDIENCE_WORKERS,
       ...SCRIPT_WORKERS,
       ...SLIDE_WORKERS,
+      ...BROWSER_WORKERS,
       ...SPEECH_SERVERS,
       ...agentOrigins(),
       'https://accounts.google.com',
@@ -283,7 +288,7 @@ export function networkWhitelist(): readonly string[] {
       ...REMINDER_WORKERS,
       ...AUDIENCE_WORKERS,
       ...SCRIPT_WORKERS,
-      ...Array.from(SLIDE_WORKERS, (origin) => origin.replace(/^https:/, 'wss:')),
+      ...Array.from([...SLIDE_WORKERS, ...BROWSER_WORKERS], (origin) => origin.replace(/^https:/, 'wss:')),
       ...SPEECH_SERVERS,
       ...agentOrigins(),
       ...Array.from(AGENT_ORIGINS.openclaw, (origin) => origin.replace(/^https:/, 'wss:')),
