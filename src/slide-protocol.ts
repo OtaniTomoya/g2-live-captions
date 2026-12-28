@@ -13,11 +13,18 @@ function safeNotes(notes: string) {
   if (!notes) return true
   const text = notes.normalize('NFKC').replace(/\p{Default_Ignorable_Code_Point}/gu, '')
   if (textProblem(notes) || scriptContainsSecret(text) || /(?:\/\/|www\.)/i.test(text)) return false
-  // Keep ordinary headings such as AI：概要. Only recognized schemes, not
-  // every syntactically possible custom scheme, identify opaque links.
-  if (/(?:https?|wss?|data|javascript|file|blob|mailto|tel|sms|ftp|urn|about|geo|intent):\S/iu.test(text)) return false
+  // Treat hierarchical URIs and known opaque URI schemes as links.
+  // URL.canParse alone would also classify ordinary headings as custom schemes.
+  if (
+    /(?:^|[^a-z0-9+.-])(?:https?|wss?|data|javascript|file|blob|mailto|tel|sms|smsto|mms|ftp|urn|about|geo|intent|facetime(?:-audio)?|sip|sips|callto|magnet|news|ssh|webcal|maps|itms-apps|shortcuts|x-apple-reminderkit|imessage|skype):\S/iu.test(
+      text,
+    )
+  )
+    return false
+  if (/[a-z][a-z0-9+.-]*:\//i.test(text)) return false
   // Also cover unlisted and international domains followed by paths.
-  if (/[\p{L}\d-]\.[\p{L}\d-]+[/?#]/u.test(text)) return false
+  // Numeric scores like 3.5/5 have no alphabetic top-level domain.
+  if (/[\p{L}\d-]\.(?:\p{L}{2,63}|xn--[\da-z-]+)[/?#]/iu.test(text)) return false
   return find(text).length === 0
 }
 const observe = z
