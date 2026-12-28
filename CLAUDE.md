@@ -47,6 +47,8 @@ agents.
 - When a chunk is done (a usable build), open `dev` → `main`, get it reviewed the same way, merge.
 
 ## Repo map
+- §181 src/backup-transcript.ts validates speaker and transcript records. See test/backup-transcript.test.ts.
+- §180 src/backup-scope.ts and src/backup-preferences.ts inventory local stores and validate portable mode and display settings. See test/backup-scope.test.ts and test/backup-preferences.test.ts.
 - §179 src/ui/cloud-recording.tsx, src/audio/archive-prepare.ts and src/lifecycle/controller.ts bind a new recording to explicit foreground transfer consent. See test/archive-manager.test.tsx, test/archive-groups.test.ts and test/lifecycle-controller.test.ts.
 - §178 src/audio/archive-restore.ts restores single intervals for independent playback in audio settings. See test/archive-restore.test.ts and test/archive-manager.test.tsx.
 - §177 src/ui/archive-manager.tsx and src/audio/archive-catalog.ts manage the private recording list and removal. See test/archive-manager.test.tsx and test/archive-catalog.test.ts.
