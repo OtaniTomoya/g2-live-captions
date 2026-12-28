@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import 'fake-indexeddb/auto'
 import { afterEach, expect, it, vi } from 'vitest'
+import { saveSettings } from '../src/config'
 import { $, byText, click, configured, harness, ion, settle, top } from './helpers/ui'
 
 const owner = { login: 'sample-person', type: 'User', id: 111 }
@@ -30,10 +31,10 @@ afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
-it.each(['approve', 'covered', 'cancel', 'unchecked', 'changed', 'duplicate'] as const)(
+it.each(['approve', 'covered', 'cancel', 'unchecked', 'changed', 'stale', 'disconnect', 'duplicate'] as const)(
   'GitHub automatic control %s',
   async (kind) => {
-    const { store, db, env } = await harness(configured({ github }))
+    const { store, db, env, kv } = await harness(configured({ github }))
     const mode = store.get().modes.find((m) => !m.noSave)!
     await store.saveMode({ ...mode, vaultAuto: { mode: mode.id, consent: crypto.randomUUID() } })
     if (kind === 'duplicate') {
@@ -54,6 +55,8 @@ it.each(['approve', 'covered', 'cancel', 'unchecked', 'changed', 'duplicate'] as
     await click(button('GitHub自動送信の確認へ'))
     const submit = button('GitHub自動送信を許可')
     expect(submit.hasAttribute('disabled')).toBe(true)
+    expect(top().textContent).toContain('Webhook、デプロイキー')
+    if (kind === 'stale') await saveSettings(kv, { ...store.get().settings, github: null })
     expect(top().textContent).toContain(mode.name)
     expect(top().textContent).toContain(owner.login + '/' + repo.name)
     if (kind !== 'unchecked') await ion($('[data-github=automatic]'), 'ionChange', { checked: true })
@@ -61,9 +64,14 @@ it.each(['approve', 'covered', 'cancel', 'unchecked', 'changed', 'duplicate'] as
     if (kind === 'changed') await store.update((s) => ({ ...s, github: null }))
     if (kind === 'cancel') await click(button('キャンセル'))
     await click(submit)
-    if (kind === 'approve') {
+    if (kind === 'approve' || kind === 'disconnect') {
       await vi.waitFor(() => button('GitHub自動送信の解除へ'))
       expect((await db.githubGrants.get(mode.id))?.connection).toBe(github.revision)
+      if (kind === 'disconnect') {
+        await store.update((s) => ({ ...s, github: null }))
+        expect(await db.githubGrants.count()).toBe(0)
+        return
+      }
       await click(button('GitHub自動送信の解除へ'))
       await click(button('GitHub自動送信を解除'))
       await vi.waitFor(() => button('GitHub自動送信の確認へ'))

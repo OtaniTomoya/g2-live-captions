@@ -15347,7 +15347,7 @@ it.each(['normal', 'folderFailure', 'revoked', 'late', 'replaced', 'background',
       actionsDisabledFor: destination,
     }
     const settings = configured({ github, mic: 'phone', lensHintSeen: true })
-    const env = setup({ settings, modes: [mode] })
+    const env = setup({ settings, modes: [mode], deps: { verifyGithub: async () => true } })
     const owner = { settings, active: () => true }
     await env.db.modes.put(mode)
     if (kind !== 'late') await authorizeGithub(env.db, mode, undefined, owner)

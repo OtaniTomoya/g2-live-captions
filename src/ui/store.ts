@@ -30,6 +30,7 @@ import {
   type SessionRow,
   saveMode,
 } from '../db'
+import { sameDestination } from '../github-connection'
 import { BUILTIN_MODES, type Mode, sameModeLabel } from '../modes'
 import type { Retention } from '../retention'
 import { REFUSAL } from '../status'
@@ -136,6 +137,20 @@ export class AppStore {
     return !this.writingMemory && this.summaryDestination() && row && row.kind !== 'model' && !agentIssue(row, s)
       ? s.memoryConsent
       : undefined
+  }
+  async verifyGithub(settings: Settings) {
+    const current = settings.github
+    if (!current || settings.privateMode || this.deletion || this.data.settings !== settings) return false
+    const saved = await loadSettings(this.kv, { verifyOnly: true })
+    return (
+      !this.deletion &&
+      this.data.settings === settings &&
+      !saved.privateMode &&
+      saved.github?.revision === current.revision &&
+      saved.github.apiKey === current.apiKey &&
+      sameDestination(saved.github.destination, current.destination) &&
+      sameDestination(saved.github.actionsDisabledFor, current.actionsDisabledFor)
+    )
   }
   async verifyHindsight(settings: Settings) {
     if (!settings.hindsight || settings.privateMode || this.deletion || this.data.settings !== settings) return false
@@ -292,6 +307,9 @@ export class AppStore {
             if ((await this.db.memoryGrants.get('agent'))?.generation === this.data.settings.memoryConsent)
               await this.db.memoryGrants.clear()
           })
+        const previous = this.data.settings.github
+        if (previous && next.github?.revision !== previous.revision)
+          await this.db.githubGrants.filter((g) => g.connection === previous.revision).delete()
         const optOut = this.data.settings.privateMode && !next.privateMode
         const id = optOut ? newResetId() : null
         if (id) await this.db.deletion.put({ scope: 'privacy', id })
@@ -532,6 +550,7 @@ export class AppStore {
           record.apiKey === row.apiKey
         )
       },
+      verifyGithub: (settings: Settings) => active() && this.verifyGithub(settings),
       verifyHindsight: (settings: Settings) => active() && this.verifyHindsight(settings),
       memoryDestination: () => this.memoryDestination(),
       summaryDestination: () => this.summaryDestination(),

@@ -309,6 +309,7 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
       agenda,
       resumeAgenda: agenda.resume,
       updateSettings: (fn) => store.update(fn),
+      verifyGithub: (settings) => store.verifyGithub(settings),
       verifyHindsight: (settings) => store.verifyHindsight(settings),
       postprocess: store,
       locate: () => bridge.getAppLocation({ accuracy: AppLocationAccuracy.Low, timeoutMs: placeTimeout }),

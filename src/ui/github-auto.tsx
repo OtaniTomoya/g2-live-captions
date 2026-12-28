@@ -101,7 +101,9 @@ function Confirm({
     set(true)
     try {
       if (enabled && previous) await revokeGithub(store.db, previous)
-      else await authorizeGithub(store.db, mode, previous?.consent, { settings, active })
+      else if (await store.verifyGithub(settings))
+        await authorizeGithub(store.db, mode, previous?.consent, { settings, active })
+      else throw Error()
       if (active()) close(enabled ? '自動送信を解除しました。' : '次の会話から自動送信を許可しました。')
     } catch {
       if (active()) close('許可を更新できませんでした。モードと接続を確認してください。')
@@ -130,7 +132,7 @@ function Confirm({
               onionChange={(e: Event) => check(evChecked(e))}
             >
               <span style={{ display: 'block', whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
-                本人専用の非公開先で、共有、招待、外部連携がなく、Actionsが無効なことを確認し、この状態を維持します
+                本人専用の非公開先で、共有、招待、Webhook、デプロイキー、その他の外部連携がなく、Actionsが無効なことを確認し、この状態を維持します
               </span>
             </ion-checkbox>
           </ion-item>

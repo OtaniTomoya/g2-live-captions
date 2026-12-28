@@ -5,7 +5,7 @@ import { sendGithubNote } from './github-vault'
 import { type VaultNote, vaultMarkdown } from './vault'
 
 type Approval = {
-  automatic?: GithubGrant
+  automatic?: { grant: GithubGrant; verify: () => Promise<boolean> }
   settings: Settings
   note: VaultNote
   markdown: string
@@ -66,16 +66,19 @@ export async function submitGithub(
       destination: saved.destination,
       actionsDisabledFor: saved.actionsDisabledFor,
     })
-    const recorded = await db.transaction('rw', db.vault, async () => {
-      const current = await db.vault.get(note.id)
-      if (current?.github?.attempt !== attempt || current.github.status !== 'pending') return false
-      const unchanged =
-        !current.source && current.sessionId === note.sessionId && vaultMarkdown(current, settings) === markdown
-      const count = await db.vault.update(note.id, {
-        github: { ...current.github, status: unchanged ? status : 'unknown' },
+    const recorded = await db
+      .transaction('rw', db.vault, async () => {
+        const current = await db.vault.get(note.id)
+        if (current?.github?.attempt !== attempt || current.github.status !== 'pending') return false
+        const unchanged =
+          !current.source && current.sessionId === note.sessionId && vaultMarkdown(current, settings) === markdown
+        const count = await db.vault.update(note.id, {
+          github: { ...current.github, status: unchanged ? status : 'unknown' },
+        })
+        return unchanged && count === 1
       })
-      return unchanged && count === 1
-    })
+      .catch(() => false)
+    if (automatic && (status === 'unsafe' || status === 'access')) return status
     return recorded ? status : 'unknown'
   } catch {
     return 'unknown' as const
@@ -89,7 +92,7 @@ export async function deliverGithub(
   sessionId: string,
   grant: GithubGrant,
   note: VaultNote | undefined,
-  owner: VaultOwner,
+  owner: VaultOwner & { verify: () => Promise<boolean> },
   signal: AbortSignal,
 ) {
   const { settings, active } = owner
@@ -100,7 +103,7 @@ export async function deliverGithub(
           settings,
           active,
           signal,
-          automatic: grant,
+          automatic: { grant, verify: owner.verify },
           revision: grant.connection,
           note,
           markdown,

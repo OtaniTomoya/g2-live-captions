@@ -208,6 +208,7 @@ export interface LifecycleDeps {
   readonly pageWaitMs?: number
   readonly timeZone?: string
   /** After a finalization reached Dexie (session list refresh for glasses / system exits). */
+  readonly verifyGithub?: (settings: Settings) => Promise<boolean>
   readonly verifyHindsight?: (settings: Settings) => Promise<boolean>
   readonly onFinalized?: () => void
   /** §94 source and opaque connection generation. No generation means disconnected. */
@@ -2588,7 +2589,15 @@ export class LifecycleController implements AppController {
               owner,
               folder ? (note) => deliverFolder(this.d.db, run.id, folder, note, owner) : folder,
               github
-                ? (note) => deliverGithub(this.d.db, run.id, github, note, owner, exportLifetime ?? AbortSignal.abort())
+                ? (note) =>
+                    deliverGithub(
+                      this.d.db,
+                      run.id,
+                      github,
+                      note,
+                      { ...owner, verify: async () => !!(await this.d.verifyGithub?.(settings)) },
+                      exportLifetime ?? AbortSignal.abort(),
+                    )
                 : github,
             ),
           )

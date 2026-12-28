@@ -152,7 +152,7 @@ export async function inspectGithub(access: Access, owner: string, name: string)
 import { type GithubGrant, validGrant } from './github-grants'
 
 type Delivery = Access & {
-  automatic?: GithubGrant
+  automatic?: { grant: GithubGrant; verify: () => Promise<boolean> }
   attempt?: string
   db: AppDB
   note: VaultNote
@@ -185,10 +185,11 @@ export async function sendGithubNote(input: Delivery): Promise<Failure | 'create
     const sha = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('')
     const content = btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(''))
     const body = JSON.stringify({ branch: target.branch, message: 'Add Markdown note', content })
-    const current = () =>
-      abortable(
+    const current = async () => {
+      if (input.automatic && !(await abortable(input.automatic.verify(), api.deadline))) return false
+      return abortable(
         db.transaction('r', [db.vault, db.deletion, db.sessions, db.modes, db.githubGrants], async () => {
-          const grant = input.automatic
+          const grant = input.automatic?.grant
           if (grant) {
             const session = await db.sessions.get(note.sessionId)
             const current = await db.githubGrants.get(grant.mode)
@@ -224,6 +225,7 @@ export async function sendGithubNote(input: Delivery): Promise<Failure | 'create
         }),
         api.deadline,
       )
+    }
     if (!(await current())) return 'cancelled'
     await api.initialized(target.branch)
     const actual = await api.inspect()

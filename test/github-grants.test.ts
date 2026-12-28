@@ -106,6 +106,10 @@ it.each([
   'edited',
   'deleted',
   'wipe',
+  'disconnected',
+  'disconnectDuring',
+  'delete403',
+  'receipt403',
   'access',
   'shared',
   'public',
@@ -139,7 +143,10 @@ it.each([
   const network = vi.fn(async (url: string, init: RequestInit) => {
     if (init.method === 'PUT') throw Error()
     if (kind === 'offline') throw Error()
-    if (kind === 'access' || kind === 'revokeFailed') return new Response('', { status: 403 })
+    if (kind === 'delete403') await db.vault.delete(note.id)
+    if (kind === 'receipt403') vi.spyOn(db.vault, 'update').mockRejectedValueOnce(Error())
+    if (kind === 'delete403' || kind === 'receipt403' || kind === 'access' || kind === 'revokeFailed')
+      return new Response('', { status: 403 })
     if (url.includes('/collaborators')) {
       if (kind === 'revoke') await revokeGithub(db, grant)
       if (kind === 'edited') await db.sessions.update(id, { transcriptRevision: 2 })
@@ -168,10 +175,20 @@ it.each([
   })
   vi.stubGlobal('fetch', network)
   if (kind === 'revokeFailed') vi.spyOn(db.githubGrants, 'delete').mockRejectedValueOnce(Error())
-  await deliverGithub(db, id, grant, note, owner, new AbortController().signal)
+  await deliverGithub(
+    db,
+    id,
+    grant,
+    note,
+    {
+      ...owner,
+      verify: async () => kind !== 'disconnected' && (kind !== 'disconnectDuring' || !network.mock.calls.length),
+    },
+    new AbortController().signal,
+  )
   expect(network.mock.calls.filter(([, init]) => init.method === 'PUT')).toHaveLength(kind === 'unknown' ? 1 : 0)
-  if (kind === 'existing') expect(network).not.toHaveBeenCalled()
-  const unsafe = ['access', 'shared', 'public', 'readonly'].includes(kind)
+  if (kind === 'existing' || kind === 'disconnected') expect(network).not.toHaveBeenCalled()
+  const unsafe = ['delete403', 'receipt403', 'access', 'shared', 'public', 'readonly'].includes(kind)
   if (kind === 'offline') expect(await db.githubGrants.count()).toBe(1)
   if (unsafe) expect(await db.githubGrants.count()).toBe(0)
   expect((await db.sessions.get(id))?.githubOutcome).toBe(
@@ -179,7 +196,7 @@ it.each([
       ? undefined
       : kind === 'revokeFailed'
         ? 'revokeFailed'
-        : kind === 'access'
+        : kind === 'access' || kind === 'delete403' || kind === 'receipt403'
           ? 'access'
           : unsafe
             ? 'unsafe'
@@ -189,7 +206,7 @@ it.each([
                 ? 'unconfirmed'
                 : 'skipped',
   )
-  expect(await db.vault.count()).toBe(1)
+  expect(await db.vault.count()).toBe(kind === 'delete403' ? 0 : 1)
 })
 
 import { restoreDatabase } from '../src/backup-commit'
