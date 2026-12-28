@@ -21,6 +21,7 @@ import {
   TAVILY,
 } from './providers'
 import { KEY_SHAPED, SECRET_FORMATS } from './secret-formats'
+import type { MicSource } from './stt/types'
 
 /**
  * Settings v2 (SPEC §8, §11): types, defaults, validation, persistence.
@@ -107,7 +108,7 @@ export function applyEndpointEdit(prev: Endpoint, newBaseUrl: string, newKey: st
   return { baseUrl, apiKey: '', keyOrigin: '' }
 }
 
-export type MicSource = 'glasses' | 'phone'
+export type { MicSource } from './stt/types'
 export type Width = 'narrow' | 'medium' | 'wide'
 export type SttLanguageMode = 'ja' | 'pinned' | 'multi'
 

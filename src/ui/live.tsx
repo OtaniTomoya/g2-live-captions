@@ -34,6 +34,7 @@ import { openUseSheet } from './llm-use-ui'
 import { PresentationQuestion } from './presentation-question'
 import { useOperation } from './recap'
 import { SpeechContextList } from './speech-context'
+import { TabAudio } from './tab-audio'
 
 /** Live session view (SPEC §11, I-056a, I-100a, §5.7). */
 
@@ -819,6 +820,7 @@ export function LivePage() {
           </div>
         </>
       ) : null}
+      <TabAudio key={live.id} live={live} />
       {support && <DraftPanel key={live.id} live={live} />}
       {support || minutes ? (
         <div style={{ padding: '8px 16px 0' }}>

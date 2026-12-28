@@ -14711,3 +14711,163 @@ it('marks the first microphone reply after an excluded opening tab turn', async 
   )
   expect(result.breaks.has(1)).toBe(true)
 })
+
+it.each([false, true])(
+  'keeps tab conversations local during automatic postprocessing (restored %s)',
+  async (restored) => {
+    const postprocess = { summaryDestination: vi.fn(() => 'target'), verifyDestination: vi.fn(async () => true) }
+    const settings = configured({ mic: 'phone', lensHintSeen: true })
+    settings.display = { ...settings.display, showMinutes: true }
+    let env = setup({ settings, deps: { postprocess } })
+    await startPhone(env)
+    const id = env.live()!.id
+    const transcript = (env.c as unknown as { run: { transcript: TranscriptStore } }).run.transcript
+    transcript.addFinal('タブ限定の発言', 'other', T0, T0, T0, 'tab')
+    if (restored) {
+      await done(env.c.pause())
+      await done(env.c.dispose())
+      env = setup({ db: env.db, settings, deps: { postprocess } })
+      await done(env.c.init())
+      expect(env.live()?.transcript.at(-1)?.source).toBe('tab')
+      await done(env.c.resume())
+    }
+    await done(env.c.end())
+    await settle(300)
+    expect(postprocess.summaryDestination).not.toHaveBeenCalled()
+    const row = await env.db.sessions.get(id)
+    expect(row?.post).toMatchObject({ phase: 'local', spent: 0, message: expect.stringContaining('タブ') })
+    expect(row?.post?.memory).toBeUndefined()
+    expect(env.transport.calls).toHaveLength(0)
+    expect(await env.db.segments.where('sessionId').equals(id).count()).toBe(1)
+  },
+)
+
+it.each([
+  'translate',
+  'two gaps',
+  'late gap',
+  'no translation',
+  'stop',
+  'settings',
+  'pause',
+  'background',
+  'end',
+  'dispose',
+  'failure',
+  'peer',
+])('isolates paired tab transcription on %s', async (reason) => {
+  const providers = await import('../src/providers')
+  const channels = await import('../src/browser-channel')
+  const settings = configured({ mic: 'phone', lensHintSeen: true })
+  const gaps = reason === 'two gaps' || reason === 'late gap'
+  const translating = gaps || reason === 'translate' || reason === 'no translation'
+  if (translating) {
+    settings.display.liveLanguage = 'all'
+    settings.display.showMinutes = false
+    settings.sttProviders[0]!.languageMode = 'multi'
+  }
+  const env = setup({ settings })
+  await startPhone(env)
+  const id = env.live()!.id
+  const mic = env.stt()
+  const lifetime = new AbortController()
+  const close = vi.fn(() => lifetime.abort())
+  const approve = vi.fn()
+  const channel = vi
+    .spyOn(channels, 'browserChannel')
+    .mockReturnValue({ close, approve, signal: lifetime.signal, send: vi.fn(), invite: vi.fn(), audio: vi.fn() })
+  const feature = vi.spyOn(providers, 'BROWSER_AUDIO', 'get').mockReturnValue(true)
+  const site = vi.spyOn(providers, 'browserSocketUrl').mockReturnValue('wss://relay.invalid/browser')
+  vi.stubGlobal('WebSocket', vi.fn(class {}))
+  try {
+    const start = () => env.c.joinBrowserTab(id, env.settings(), 'ABC234')
+    expect(start()).toBe(true)
+    expect(start()).toBe(false)
+    const [, , role, , update] = channel.mock.calls[0]!
+    if (role.kind !== 'phone' || !role.media) throw Error()
+    const compare = 'a'.repeat(32)
+    update({ kind: 'verify', compare })
+    env.c.approveTab(id, compare, false, false)
+    env.c.approveTab(id, 'b'.repeat(32), true, false)
+    expect(approve).not.toHaveBeenCalled()
+    env.c.approveTab(id, compare, true, gaps || reason === 'translate')
+    expect(approve).toHaveBeenCalledWith(compare)
+    update({ kind: 'ready', received: 0 })
+    expect(env.stts).toHaveLength(1)
+    expect(await role.audio(new ArrayBuffer(1280), 0, 0, lifetime.signal)).toBe(true)
+    await settle()
+    const tab = env.stt()
+    expect(tab).not.toBe(mic)
+    expect(tab.pushed).toHaveLength(1)
+    expect(mic.pushed).toHaveLength(0)
+    if (gaps) {
+      env.transport.fallback = '確認します。'
+      const speak = (text: string, at: number) =>
+        tab.emit({ type: 'final', language: 'en', speaker: 'other', text, startMs: at, endMs: at + 20 })
+      const at = Date.now()
+      await role.audio(new ArrayBuffer(1280), 1280, 640, lifetime.signal)
+      await advance(300)
+      if (reason === 'two gaps') speak('We should', at + 90)
+      await role.audio(new ArrayBuffer(1280), 2560, 640, lifetime.signal)
+      if (reason === 'late gap') speak('We should', at + 90)
+      speak('proceed.', at + 180)
+      await settle()
+      expect(env.live()?.translations?.map((x) => x.source)).toEqual(['We should', 'proceed.'])
+      return
+    }
+    if (translating) {
+      env.transport.fallback = 'おはようございます。'
+      tab.emit({
+        type: 'final',
+        text: 'Good morning.',
+        language: 'en',
+        speaker: 'other',
+        startMs: Date.now(),
+        endMs: Date.now(),
+      })
+      await settle()
+      expect(env.transport.calls.map((call) => call.use)).toEqual(reason === 'translate' ? ['translate'] : [])
+      env.c.stopTab(id)
+      expect(env.live()?.browserTab?.translating).toBe(false)
+      return
+    }
+    mic.partial('マイクの途中')
+    tab.partial('タブの途中')
+    tab.final('タブの質問ですか？', 'self')
+    tab.utteranceEnd()
+    await settle()
+    expect(env.live()?.transcript).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ text: 'タブの質問ですか？', source: 'tab', speaker: 'other' }),
+        expect.objectContaining({ text: 'マイクの途中', final: false }),
+      ]),
+    )
+    expect(env.transport.calls).toHaveLength(0)
+    tab.partial('消えるタブ')
+    if (reason === 'stop') env.c.stopTab(id)
+    if (reason === 'settings') env.setSettings({ ...env.settings(), privateMode: true })
+    if (reason === 'pause') await done(env.c.pause())
+    if (reason === 'background') env.fb.sys(OsEventTypeList.FOREGROUND_EXIT_EVENT)
+    if (reason === 'end') await done(env.c.end())
+    if (reason === 'dispose') await done(env.c.dispose())
+    if (reason === 'failure') tab.status({ kind: 'gaveUp', reason: '音声認識に接続できません' })
+    if (reason === 'failure') expect(env.live()?.browserTab?.notice).toContain('音声認識に接続できません')
+    if (reason === 'peer') lifetime.abort()
+    await settle()
+    expect(lifetime.signal.aborted).toBe(true)
+    expect(tab.stopped).toBe(1)
+    tab.final('遅着')
+    expect(env.live()?.transcript.some((line) => line.text === '遅着' || line.text === '消えるタブ')).not.toBe(true)
+    if (['stop', 'peer', 'failure', 'background'].includes(reason)) {
+      expect(mic.stopped).toBe(0)
+      expect(env.live()?.saveIncomplete).toBe(true)
+      expect(env.live()?.browserTab?.connected).toBe(false)
+    }
+  } finally {
+    env.c.stopTab(id)
+    channel.mockRestore()
+    feature.mockRestore()
+    site.mockRestore()
+    vi.unstubAllGlobals()
+  }
+})

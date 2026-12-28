@@ -1,7 +1,5 @@
-import type { MicSource } from '../config'
-import type { Speaker } from '../db'
 import { STATUS_TEXT, type Status } from '../status'
-import type { PcmFrame } from '../stt/types'
+import type { MicSource, PcmFrame, Speaker } from '../stt/types'
 
 /**
  * Audio input (SPEC §2, §5.7, §8 動作チェック stage 3, §10).

@@ -12,6 +12,8 @@ import {
   PAGE_WAIT_MS,
   rms,
 } from '../audio/input'
+import type { ChannelStatus } from '../browser-channel'
+import { pairingCode } from '../browser-protocol'
 import {
   type ConversationAI,
   containsCredential,
@@ -96,6 +98,7 @@ import { type ChatReply, type ChatRequest, phoneChat, photoExplanation } from '.
 import { greetOnce, INTERRUPTED, morning, playVoice, sentences, VOICE_ERROR, voiceReady } from '../phone-voice'
 import { capturePlace, consent, type Locate } from '../place'
 import { type Destination, processSession, stopAutomatic } from '../postprocess'
+import { BROWSER_AUDIO, BROWSER_EMAIL, browserSocketUrl } from '../providers'
 import { type GenerateRecap, generateRecap } from '../recap-job'
 import { type GenerateSettings, settingsRecipe } from '../settings-draft'
 import type { SlideView } from '../slide-session'
@@ -122,6 +125,7 @@ import { LiveVoice } from '../stt/live-voice'
 import { LocalStt } from '../stt/local'
 import { SttSession } from '../stt/session'
 import { createStt, testSttConnection } from '../stt/soniox'
+import { joinTab } from '../stt/tab-link'
 import { type PcmFrame, STT_REASON, type SttEngine, type SttEvent, type SttStatus, type SttText } from '../stt/types'
 import { COMMAND_SUCCESS, commandError, sendCommand } from '../terminal'
 import { type Segment, TranscriptStore, toSegmentRow } from '../transcript/store'
@@ -358,6 +362,7 @@ interface Run {
   /** Every failed append puts rows back that previously queued writes cannot cover. */
   appendFailures: number
   /** Set only on a real discard, independently of recoverable failures. */
+  hasTabSpeech: boolean
   saveIncomplete: boolean
   flushTimer: ReturnType<typeof setTimeout> | null
   /** Time of the last write attempt to the session row (flush or heartbeat). */
@@ -1053,6 +1058,7 @@ export class LifecycleController implements AppController {
     this.lastSavedId = null
     this.hub.leave()
     this.leaveVoice()
+    this.tabNotice = ''
     this.run = run
     this.expireMeeting()
     this.board = report(this.board, 'db', null)
@@ -1432,6 +1438,15 @@ export class LifecycleController implements AppController {
       mic: this.audio.unclosedSource ?? run.mic,
       ai: run.ai,
       presentation: run.presentation?.state,
+      ...(this.tabNotice && {
+        browserTab: {
+          connected: !!this.tabLink,
+          stage: this.tabState,
+          notice: this.tabNotice,
+          loss: this.tabLoss,
+          translating: run.translation.tabEnabled,
+        },
+      }),
       fewerHints: this.engine.fewerHints,
       guidance: run.guidance ?? '',
       cueState: run.cueState,
@@ -1595,6 +1610,7 @@ export class LifecycleController implements AppController {
       dirty: false,
       retryState: false,
       appendFailures: 0,
+      hasTabSpeech: false,
       saveIncomplete: false,
       flushTimer: null,
       lastWriteAt: this.now(),
@@ -1648,6 +1664,7 @@ export class LifecycleController implements AppController {
   private queue = Promise.resolve()
 
   suspendProcessing(reason: 'page' | 'host' | 'request' = 'host') {
+    this.closeTab()
     this.leaveVoice()
     this.closeAsk()
     this.dictation?.cancel()
@@ -1948,6 +1965,7 @@ export class LifecycleController implements AppController {
     this.lastSavedId = null
     this.hub.leave()
     this.leaveVoice()
+    this.tabNotice = ''
     this.run = run
     if (!presentation && run.ai.showSupport && !routesAtStart.privateMode && !settings.privateMode && selectedAtStart) {
       const initial = { cueAgent: selectedAtStart.cueAgent?.consent, actionAgent: selectedAtStart.actionAgent?.consent }
@@ -2120,6 +2138,7 @@ export class LifecycleController implements AppController {
   }
 
   async pause(): Promise<void> {
+    this.closeTab()
     const run = this.run
     if (run?.phase === 'paused' || run?.phase === 'interrupted') this.cancelStarts()
     if (!run || (run.phase !== 'live' && run.phase !== 'starting')) return
@@ -2261,6 +2280,7 @@ export class LifecycleController implements AppController {
   }
 
   private async finalizeRun(run: Run, reason: string): Promise<EndResult> {
+    this.closeTab()
     run.presentation?.stop()
     this.dictation?.cancel()
     this.closeSessionRing()
@@ -2285,6 +2305,7 @@ export class LifecycleController implements AppController {
             sessionCap: this.d.getSettings().caps.sessionCalls,
             ...(reason === 'end' &&
               !run.saveIncomplete &&
+              !run.hasTabSpeech &&
               run.memoryConsent &&
               run.memoryConsent === this.d.postprocess.memoryDestination?.() && {
                 memory: {
@@ -2292,13 +2313,17 @@ export class LifecycleController implements AppController {
                   launch: this.hubBackground || globalThis.document?.hidden ? '' : this.memoryLaunch,
                 },
               }),
-            ...(!run.ai.showMinutes
-              ? { localReason: '議事録がオフのため、端末内でのみ整理しました。' }
-              : this.engine.calls >= this.d.getSettings().caps.sessionCalls
-                ? { localReason: '会話のAI利用上限に達したため、端末内でのみ整理しました。' }
-                : {}),
+            ...(run.hasTabSpeech
+              ? { localReason: 'タブの発言を含むため端末内でのみ整理しました。' }
+              : !run.ai.showMinutes
+                ? { localReason: '議事録がオフのため、端末内でのみ整理しました。' }
+                : this.engine.calls >= this.d.getSettings().caps.sessionCalls
+                  ? { localReason: '会話のAI利用上限に達したため、端末内でのみ整理しました。' }
+                  : {}),
             destination:
-              this.engine.canFinishMinutes && run.ai.showMinutes ? this.d.postprocess.summaryDestination() : undefined,
+              !run.hasTabSpeech && this.engine.canFinishMinutes && run.ai.showMinutes
+                ? this.d.postprocess.summaryDestination()
+                : undefined,
           }
         : undefined
     const minutesAfterStop = run.persisted ? this.engine.prepareEndMinutes() : null
@@ -2397,6 +2422,7 @@ export class LifecycleController implements AppController {
 
   /** Abnormal exit (SPEC §10): not finalized; recording stops and the row waits for 再開 / 終了. */
   private async suspend(): Promise<void> {
+    this.closeTab()
     const run = this.run
     if (!run || (run.phase !== 'live' && run.phase !== 'starting')) return
     this.locationRequest?.abort()
@@ -2455,7 +2481,157 @@ export class LifecycleController implements AppController {
 
   // ---- STT ----------------------------------------------------------------------------
 
+  private tabLink: ReturnType<typeof joinTab> | undefined
+  private tabState: ChannelStatus | undefined
+  private tabNotice = ''
+  private tabLoss = false
+  private tabApproval: ((compare: string, translation: boolean) => void) | undefined
+
+  private closeTab() {
+    this.tabLink?.stop()
+  }
+
+  stopTab(id: string) {
+    if (this.run?.id === id) this.closeTab()
+  }
+
+  approveTab(id: string, compare: string, save: boolean, translate: boolean) {
+    const run = this.run
+    if (
+      !run ||
+      run.id !== id ||
+      run.persisted !== save ||
+      this.tabState?.kind !== 'verify' ||
+      this.tabState.compare !== compare
+    )
+      return
+    this.tabApproval?.(compare, translate)
+  }
+
+  joinBrowserTab(id: string, settings: Settings, code: string | null) {
+    const run = this.run,
+      endpoint = browserSocketUrl(),
+      record = recognition(settings)
+    if (
+      !BROWSER_AUDIO ||
+      !endpoint ||
+      !run ||
+      run.id !== id ||
+      this.tabLink ||
+      run.presentation ||
+      !record ||
+      'local' in record ||
+      speechIssues(record).length ||
+      this.sttRecordKey !== sttKey(record) ||
+      (code === null ? !BROWSER_EMAIL : !pairingCode.safeParse(code).success)
+    )
+      return false
+    const active = () =>
+      this.run === run &&
+      run.phase === 'live' &&
+      settings === this.d.getSettings() &&
+      !this.disposed &&
+      !this.finalizing &&
+      !this.hubBackground &&
+      !this.processingLifetime.signal.aborted &&
+      !globalThis.document?.hidden &&
+      this.audio.current.kind === 'on' &&
+      this.sttKind === 'listening' &&
+      !this.sttBlocked &&
+      !this.d.savingAI?.() &&
+      !this.d.savingMic?.()
+    if (!active()) return false
+    let socket: WebSocket
+    try {
+      socket = new WebSocket(endpoint)
+    } catch {
+      return false
+    }
+    let grant: ReturnType<typeof run.translation.allowTab> | undefined
+    let lastGap = -Infinity
+    let failure = ''
+    let ended = false
+    this.tabNotice = '接続中'
+    this.tabState = undefined
+    this.tabLoss = false
+    const loss = () => {
+      this.tabLoss = true
+      run.saveIncomplete = true
+      this.markDirty(run, true)
+    }
+    const client = joinTab(socket, new URL(endpoint).origin.replace(/^wss:/, 'https:'), code, {
+      epochs: () => (active() && !ended ? { translation: run.translation.epoch, search: 0 } : undefined),
+      create: (emit) => this.sttFactory(record, emit),
+      update: (state) => {
+        this.tabState = state
+        this.changed()
+      },
+      gap: (at) => {
+        lastGap = at
+        grant?.gap()
+      },
+      loss: () => {
+        loss()
+        this.showBriefStatus('settings', 'タブ音声に欠落')
+        this.changed()
+      },
+      event: (e) => {
+        if (e.type === 'results') return
+        if (e.type === 'status') {
+          if (e.status.kind === 'error' || e.status.kind === 'gaveUp') failure = e.status.reason
+          this.tabNotice =
+            e.status.kind === 'listening' ? 'タブを認識中' : (sttStatusLine(e.status)?.text ?? '音声認識を準備中')
+        } else if (e.type === 'partial') {
+          run.transcript.setPartial(e.text, 'other', e.startMs, this.now(), 'tab')
+          this.lens.partial(e.text, 'other', e.startMs, e.language, e.translationStartMs, 'tab')
+        } else if (e.type === 'final') {
+          run.transcript.addFinal(e.text, 'other', e.startMs, e.endMs, this.now(), 'tab')
+          const start = e.translationStartMs ?? e.startMs
+          const segments = this.lens.final(e.text, 'other', start, e.endMs, e.language, 'tab')
+          // Finals can arrive after a later block has already exposed a gap.
+          const delayed = e.startMs < lastGap
+          if (delayed) grant?.gap()
+          grant?.final({ ...e, startMs: start }, segments)
+          if (delayed) grant?.gap()
+        } else {
+          run.transcript.markUtteranceEnd('tab')
+          grant?.utteranceEnd(e.at)
+        }
+        this.changed()
+      },
+      ended: (uncertain) => {
+        ended = true
+        this.tabLink = undefined
+        this.tabApproval = undefined
+        this.tabState = undefined
+        this.tabNotice =
+          (failure ? failure + '。' : '') +
+          (uncertain ? '接続終了。末尾の認識を確認できません。' : 'タブとの接続を終了しました。')
+        grant?.stop()
+        if (this.run !== run) return
+        if (uncertain) loss()
+        if (run.transcript.tabPartial) {
+          const now = this.now()
+          run.transcript.setPartial('', 'other', now, now, 'tab')
+          this.lens.partial('', 'other', now, undefined, now, 'tab')
+        }
+        if (!this.disposed && uncertain) this.showBriefStatus('settings', failure ? 'タブ認識失敗' : 'タブ音声終了')
+        this.changed()
+      },
+    })
+    if (ended) return false
+    this.tabLink = client
+    this.tabApproval = (compare, translate) => {
+      if (!active() || (translate && !run.translation.active)) return client.stop()
+      if (translate) grant = run.translation.allowTab()
+      client.approve(compare)
+    }
+    this.changed()
+    return true
+  }
+
   private startStt(record: Recognition): Promise<SttEngine | undefined> {
+    this.closeTab()
     this.web.reset(this.now())
     this.sttRecordKey = sttKey(record)
     this.sttKind = 'idle'
@@ -2589,6 +2765,7 @@ export class LifecycleController implements AppController {
           this.markDirty(run, true)
         }
         if (e.status.kind !== this.sttKind) this.log('stt', e.status.kind)
+        if (e.status.kind !== 'listening') this.closeTab()
         if (e.status.kind !== 'listening') this.dictation?.cancel()
         this.manualRetry = manualRetryOnly(e.status)
         this.sttKind = e.status.kind
@@ -2602,6 +2779,7 @@ export class LifecycleController implements AppController {
 
   /** Each stored final segment: to the cue engine and (debounced) to Dexie. */
   private onStoreFinal(run: Run, seg: Segment): void {
+    if (seg.source === 'tab') run.hasTabSpeech = true
     if (this.restoring) {
       this.restoring.push(seg)
       return
@@ -2622,6 +2800,7 @@ export class LifecycleController implements AppController {
   private onMicState(s: MicState): void {
     if (s.kind === 'noAudio' || s.kind === 'error') this.phoneCapture?.cancel('スマホのマイクを確認してください。')
     if (s.kind === 'noAudio') this.askTile?.micFailed()
+    if (s.kind !== 'on') this.closeTab()
     if (s.kind !== 'on') this.dictation?.cancel()
     if (s.kind === 'on') this.onFirstMic?.()
     this.lens.setFlags({ noInput: s.kind === 'noAudio' })
@@ -3465,6 +3644,7 @@ export class LifecycleController implements AppController {
       this.lens.setModes(this.startList(modes), s.activeModeId, followActive)
     }
     if (s === this.lastSettings) return this.changed()
+    this.closeTab()
     this.leaveVoice()
     this.closeAsk()
     this.dictation?.cancel()
@@ -3576,6 +3756,7 @@ export class LifecycleController implements AppController {
         this.closeAsk()
         this.closeSessionRing()
         this.hubBackground = true
+        this.closeTab()
         this.playbackLifetime.abort()
         if (this.run) this.changed()
         this.interruptMemory()
@@ -4859,6 +5040,7 @@ export class LifecycleController implements AppController {
 
   /** Closes everything (tests, page unload); does not finalize (same as process loss). */
   async dispose(): Promise<void> {
+    this.closeTab()
     this.disposed = true
     this.closeSessionRing()
     this.run?.presentation?.stop()

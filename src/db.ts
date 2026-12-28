@@ -5,11 +5,12 @@ import { hasVisibleText } from './file-text'
 import { BUILTIN_MODES, isCaptionsOnly, type Mode, ModeSchema } from './modes'
 import type { Recap, RecapSettings, SavedPoint } from './recap'
 import type { Retention } from './retention'
+import type { Speaker } from './stt/types'
 import type { Status, TaskRow } from './tasks'
 
 /** Local DB (SPEC §3, §10): modes, sessions with checkpoints, transcript, cues, daily usage. */
 
-export type Speaker = 'self' | 'other' | 'unknown'
+export type { Speaker } from './stt/types'
 export type CueState = 'on' | 'quiet' | 'paused' | 'off'
 
 export interface SessionState {

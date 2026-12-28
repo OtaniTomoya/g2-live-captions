@@ -8,6 +8,7 @@ type Options = {
   create: (emit: (e: SttEvent) => void) => SttEngine
   epochs: () => { translation: number; search: number } | undefined
   event: (e: SttEvent) => void
+  gap: (at: number) => void
   loss: () => void
   ended: (uncertain: boolean) => void
 }
@@ -23,6 +24,8 @@ export function tabIntake(options: Options) {
   let until = Infinity
   let listening = false
   let lost = false
+  let dropped = 0
+  let lastFrame = 0
   let origin: number | undefined
   const speech = new SttSession((e) => {
     if (stopped) return
@@ -51,7 +54,12 @@ export function tabIntake(options: Options) {
     options.ended(!!signal)
   }
   function check(gap = 0) {
-    if (!stopped && !lost && (gap || pending.dropped || speech.current?.droppedFrames)) {
+    if (stopped) return
+    const total = pending.dropped + (speech.current?.droppedFrames ?? 0)
+    if (!gap && total === dropped) return
+    dropped = total
+    options.gap(lastFrame)
+    if (!stopped && !lost) {
       lost = true
       options.loss()
     }
@@ -87,6 +95,7 @@ export function tabIntake(options: Options) {
         deadline = setTimeout(stop, 30000)
         void start().catch(stop)
       }
+      lastFrame = frame.at
       watchdog.frame()
       check(gap)
       if (stopped) return false
