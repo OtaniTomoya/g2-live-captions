@@ -145,6 +145,11 @@ function reserved(value: string, origins: Iterable<string>) {
 export const REMINDER_WORKERS: ReadonlySet<string> = new Set<string>()
 export const AUDIENCE_WORKERS: ReadonlySet<string> = new Set<string>()
 export const calendarOrigin = () => dedicated(CALENDAR_WORKERS)
+export const PHOTO_WORKERS: ReadonlySet<string> = new Set<string>()
+export function shortcutOrigin() {
+  const site = appService(PHOTO_WORKERS)
+  return serviceHost(site)
+}
 export const SCRIPT_WORKERS: ReadonlySet<string> = new Set<string>()
 export const SLIDE_WORKERS: ReadonlySet<string> = new Set<string>()
 export function slideSocketUrl() {
@@ -158,14 +163,18 @@ export const BROWSER_EMAIL: boolean = false
 export const BROWSER_WORKERS: ReadonlySet<string> = new Set<string>()
 export const browserSocketUrl = () => relayUrl(appService(BROWSER_WORKERS), 'browser')
 export const extensionSocketUrl = () => relayUrl(dedicated(BROWSER_WORKERS), 'browser')
-function relayUrl(site: string | undefined, path: 'slides' | 'browser') {
+function serviceHost(site: string | undefined) {
   if (
     !site ||
     !/^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(site) ||
     site.endsWith('.localhost')
   )
     return
-  return site.replace('https:', 'wss:') + '/' + path
+  return site
+}
+function relayUrl(site: string | undefined, path: 'slides' | 'browser') {
+  const valid = serviceHost(site)
+  return valid && valid.replace('https:', 'wss:') + '/' + path
 }
 export const scriptOrigin = () => appService(SCRIPT_WORKERS)
 export const audienceOrigin = () => appService(AUDIENCE_WORKERS)
@@ -223,6 +232,7 @@ function isolated(value: string, workers: ReadonlySet<string>) {
         CALENDAR_WORKERS,
         REMINDER_WORKERS,
         AUDIENCE_WORKERS,
+        PHOTO_WORKERS,
         SCRIPT_WORKERS,
         SLIDE_WORKERS,
         BROWSER_WORKERS,
@@ -254,6 +264,7 @@ export function allowedSearx(origin: string): boolean {
       ...CALENDAR_WORKERS,
       ...REMINDER_WORKERS,
       ...AUDIENCE_WORKERS,
+      ...PHOTO_WORKERS,
       ...SCRIPT_WORKERS,
       ...SLIDE_WORKERS,
       ...BROWSER_WORKERS,
@@ -289,6 +300,7 @@ export function networkWhitelist(): readonly string[] {
       ...CALENDAR_WORKERS,
       ...REMINDER_WORKERS,
       ...AUDIENCE_WORKERS,
+      ...PHOTO_WORKERS,
       ...SCRIPT_WORKERS,
       ...Array.from([...SLIDE_WORKERS, ...BROWSER_WORKERS], (origin) => origin.replace(/^https:/, 'wss:')),
       ...SPEECH_SERVERS,

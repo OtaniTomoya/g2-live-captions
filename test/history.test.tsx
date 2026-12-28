@@ -6,6 +6,7 @@ import * as channels from '../src/browser-channel'
 import { AppDB } from '../src/db'
 import { currentSources, eligibleSpeech, lookup } from '../src/history'
 import * as providers from '../src/providers'
+import * as shortcuts from '../src/shortcut-photo'
 import { jpeg } from './browser-jpeg'
 import { session } from './helpers/lifecycle'
 import { $, click, harness, input, ion, settle, top } from './helpers/ui'
@@ -1156,6 +1157,78 @@ describe('§73 photo attachment', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
+  })
+  it('§172 wraps a long receiver hostname on narrow screens', async () => {
+    const host = 'a'.repeat(63) + '.photo.invalid'
+    vi.spyOn(providers, 'shortcutOrigin').mockReturnValue('https://' + host)
+    await openPhoto()
+    await click($('[data-testid=shortcut-open]'))
+    const label = Array.from(top().querySelectorAll('span')).find((el) => el.textContent === host)
+    expect(label?.style.overflowWrap).toBe('anywhere')
+  })
+  it('§172 keeps the receipt out of chat and requires explicit submission after preview', async () => {
+    vi.spyOn(providers, 'shortcutOrigin').mockReturnValue('https://photo.invalid')
+    const request = vi
+      .spyOn(shortcuts, 'receiveShortcut')
+      .mockResolvedValue({ photo: 'data:image/jpeg;base64,/9j/2Q==', warning: '削除を確認できません。' })
+    const { ask } = await openPhoto()
+    await click($('[data-testid=shortcut-open]'))
+    expect(send().hasAttribute('disabled')).toBe(true)
+    await input($('[data-testid=shortcut-code]'), 'g2pw_' + 'a'.repeat(42) + 'A')
+    await click($('[data-testid=shortcut-get]'))
+    expect(request).not.toHaveBeenCalled()
+    const code = 'g2pr_' + 'a'.repeat(42) + 'A'
+    await input($('[data-testid=shortcut-code]'), code)
+    await click($('[data-testid=shortcut-get]'))
+    expect(request).toHaveBeenCalledOnce()
+    expect(ask).not.toHaveBeenCalled()
+    preview()!.dispatchEvent(new Event('load'))
+    await settle()
+    expect(top().textContent).toContain('削除を確認できません')
+    expect(top().textContent).not.toContain(code)
+    await click(send())
+    expect(ask).toHaveBeenCalledOnce()
+    expect(JSON.stringify(ask.mock.calls)).not.toContain(code)
+  })
+  it.each(['close', 'leave', 'hide', 'tab'])('§172 ignores a late result after %s', async (why) => {
+    vi.spyOn(providers, 'shortcutOrigin').mockReturnValue('https://photo.invalid')
+    let resolve = () => {}
+    const request = vi.spyOn(shortcuts, 'receiveShortcut').mockImplementation(
+      () =>
+        new Promise((done) => {
+          resolve = () => done({ photo: 'data:image/jpeg;base64,/9j/2Q==' })
+        }),
+    )
+    const { ask } = await openPhoto()
+    await click($('[data-testid=shortcut-open]'))
+    await input($('[data-testid=shortcut-code]'), 'g2pr_' + 'a'.repeat(42) + 'A')
+    await click($('[data-testid=shortcut-get]'))
+    if (why === 'close') await click($('[data-testid=shortcut-close]'))
+    if (why === 'leave') top().dispatchEvent(new Event('ionViewWillLeave'))
+    if (why === 'hide') window.dispatchEvent(new Event('pagehide'))
+    if (why === 'tab') top().closest('ion-tabs')!.dispatchEvent(new Event('ionTabsWillChange'))
+    await settle()
+    expect(request.mock.calls[0]?.[3].aborted).toBe(true)
+    resolve()
+    await settle()
+    expect(preview()).toBeNull()
+    expect(ask).not.toHaveBeenCalled()
+  })
+  it('§172 clears expired receipts and never attaches or submits them', async () => {
+    vi.spyOn(providers, 'shortcutOrigin').mockReturnValue('https://photo.invalid')
+    const request = vi.fn().mockResolvedValue(new Response('private', { status: 404 }))
+    const { ask } = await openPhoto()
+    vi.stubGlobal('fetch', request)
+    await click($('[data-testid=shortcut-open]'))
+    const field = $('[data-testid=shortcut-code]')
+    await input(field, 'g2pr_' + 'a'.repeat(42) + 'A')
+    await click($('[data-testid=shortcut-get]'))
+    await vi.waitFor(() => expect(top().textContent).toContain('写真が見つかりません'))
+    expect((field as HTMLIonInputElement).value).toBe('')
+    expect(preview()).toBeNull()
+    expect(send().hasAttribute('disabled')).toBe(true)
+    expect(request).toHaveBeenCalledOnce()
+    expect(ask).not.toHaveBeenCalled()
   })
   async function connectedScreen(mail = false) {
     vi.spyOn(providers, 'BROWSER_EMAIL', 'get').mockReturnValue(mail)
