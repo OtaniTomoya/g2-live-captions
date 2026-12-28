@@ -356,10 +356,17 @@ export class AppStore {
 
   /** A failed list read must roll back the edit before we offer a retry. */
   private async changeModes(write: () => Promise<void>): Promise<void> {
-    const modes = await this.db.transaction('rw', this.db.modes, this.db.modeFiles, this.db.voices, async () => {
-      await write()
-      return loadModes(this.db)
-    })
+    const modes = await this.db.transaction(
+      'rw',
+      this.db.modes,
+      this.db.modeFiles,
+      this.db.voices,
+      this.db.folderGrants,
+      async () => {
+        await write()
+        return loadModes(this.db)
+      },
+    )
     this.set({ modes })
   }
 

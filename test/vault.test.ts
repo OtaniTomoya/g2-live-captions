@@ -834,3 +834,157 @@ it.each([
     vi.unstubAllGlobals()
   }
 })
+
+it.each([
+  'save',
+  'remove',
+  'clear',
+  'revoke',
+  'stale',
+  'clone',
+  'rollback',
+  'modeChanged',
+  'private',
+  'denied',
+  'reorder',
+] as const)('§220 folder consent %s', async (kind) => {
+  const { saveMode, deleteMode, reorderModes } = await import('../src/db')
+  const { connectFolder, disconnectFolder } = await import('../src/folder-grants')
+  const selected = { ...mode, noSave: false, vaultAuto: { mode: mode.id, consent: crypto.randomUUID() } }
+  await saveMode(db, selected)
+  // Fake IndexedDB copies own data only. No actual directory is accessed.
+  const directory = Object.create({ queryPermission: async () => 'granted' })
+  await connectFolder(db, selected, undefined, directory, owner)
+  const original = await db.folderGrants.get(mode.id)
+  if (!original) throw Error()
+  expect(original.local).toBe(selected.vaultAuto.consent)
+  expect(original.consent).not.toBe(original.local)
+  if (kind === 'save') await saveMode(db, { ...selected, name: '変更' })
+  if (kind === 'remove') await deleteMode(db, mode.id)
+  if (kind === 'clear') await deleteAllData(db)
+  if (kind === 'revoke') await disconnectFolder(db, mode.id, original.consent)
+  if (['save', 'remove', 'clear', 'revoke'].includes(kind)) {
+    expect(await db.folderGrants.get(mode.id)).toBeUndefined()
+    return
+  }
+  if (kind === 'stale') {
+    await expect(connectFolder(db, selected, undefined, directory, owner)).rejects.toThrow()
+    await expect(disconnectFolder(db, mode.id, crypto.randomUUID())).rejects.toThrow()
+  }
+  if (kind === 'clone')
+    await expect(
+      connectFolder(db, selected, original.consent, Object.assign(directory, { unsupported: () => {} }), owner),
+    ).rejects.toThrow()
+  if (kind === 'rollback') {
+    vi.spyOn(db.folderGrants, 'delete').mockRejectedValueOnce(Error())
+    await expect(saveMode(db, { ...selected, name: '変更' })).rejects.toThrow()
+    expect((await db.modes.get(mode.id))?.name).toBe(selected.name)
+  }
+  if (kind === 'modeChanged')
+    await expect(connectFolder(db, { ...selected, name: '変更' }, original.consent, directory, owner)).rejects.toThrow()
+  if (kind === 'private')
+    await expect(
+      connectFolder(db, selected, original.consent, directory, {
+        ...owner,
+        settings: { ...settings, privateMode: true },
+      }),
+    ).rejects.toThrow()
+  if (kind === 'denied') {
+    directory.queryPermission = async () => 'denied'
+    await expect(connectFolder(db, selected, original.consent, directory, owner)).rejects.toThrow()
+  }
+  if (kind === 'reorder') await reorderModes(db, [mode.id])
+  expect(await db.folderGrants.get(mode.id)).toEqual(original)
+})
+it.each(['verified', 'permission', 'conflict', 'revoke', 'replaced', 'inactive', 'duplicate', 'changed'] as const)(
+  '§220 automatic folder delivery %s',
+  async (kind) => {
+    const { saveEndedVault } = await import('../src/vault')
+    const { deliverFolder } = await import('../src/folder-grants')
+    const local = { mode: mode.id, consent: crypto.randomUUID() }
+    await db.modes.put({ ...mode, noSave: false, vaultAuto: local })
+    const stored = {
+      mode: mode.id,
+      local: local.consent,
+      consent: crypto.randomUUID(),
+      grantedAt: Date.now(),
+      directory: {} as import('../src/vault-directory').FolderHandle,
+    }
+    await db.folderGrants.add(stored)
+    let created = false
+    let data = new Uint8Array()
+    let closed = false
+    let live = true
+    const stream = {
+      write: vi.fn(async (input: Uint8Array) => {
+        data = new Uint8Array(input)
+        if (kind === 'revoke') await db.folderGrants.delete(mode.id)
+        if (kind === 'inactive') live = false
+      }),
+      close: vi.fn(async () => {
+        closed = true
+      }),
+      abort: vi.fn(async () => {}),
+    }
+    const file = {
+      isSameEntry: async (other: unknown) => other === file,
+      getFile: async () => new File([closed ? data : new Uint8Array()], 'a.md'),
+      createWritable: async () => stream,
+    }
+    const getFileHandle = vi.fn(async (name: string, options?: FileSystemGetFileOptions) => {
+      if (options?.create) created = true
+      if (!created && kind !== 'conflict') throw new DOMException('', 'NotFoundError')
+      return file
+    })
+    const directory = {
+      queryPermission: vi.fn(async () => (kind === 'permission' ? 'prompt' : 'granted')),
+      getFileHandle,
+    } as unknown as import('../src/vault-directory').FolderHandle
+    const grant = { ...stored, directory }
+    if (kind === 'duplicate') await saveVault(db, await preview(), owner)
+    if (kind === 'replaced') await db.folderGrants.update(mode.id, { consent: crypto.randomUUID() })
+    await db.vault.add({
+      id: crypto.randomUUID(),
+      sessionId: 'other',
+      created: 1,
+      speech: '別の会話',
+      incomplete: false,
+    })
+    vi.stubGlobal('navigator', {
+      locks: { request: (_name: string, _options: unknown, run: (lock: unknown) => unknown) => run({}) },
+    })
+    try {
+      const scope = { settings, active: () => live }
+      await saveEndedVault(db, id, local, scope, async (note) => {
+        if (kind === 'changed' && note) await db.vault.update(note.id, { speech: '変更済み' })
+        await deliverFolder(db, id, grant, note, scope)
+      })
+      const sessionRow = await db.sessions.get(id)
+      expect(sessionRow?.vaultOutcome).toBe(kind === 'duplicate' ? 'duplicate' : 'saved')
+      expect(sessionRow?.folderOutcome).toBe(
+        {
+          verified: 'verified',
+          permission: 'permission',
+          conflict: 'conflict',
+          revoke: 'unconfirmed',
+          inactive: 'unconfirmed',
+          changed: 'unconfirmed',
+          replaced: 'skipped',
+          duplicate: 'skipped',
+        }[kind],
+      )
+      expect(stream.close).toHaveBeenCalledTimes(kind === 'verified' ? 1 : 0)
+      if (kind === 'verified') {
+        const row = await db.vault.where('sessionId').equals(id).first()
+        if (!row) throw Error()
+        expect(new TextDecoder().decode(data)).toBe(vaultMarkdown(row, settings))
+        expect(getFileHandle.mock.calls.every(([name]) => name === 'G2-' + row.id + '.md')).toBe(true)
+      }
+      if (kind === 'inactive' || kind === 'revoke') expect(stream.abort).toHaveBeenCalledOnce()
+      if (kind === 'replaced' || kind === 'duplicate' || kind === 'permission' || kind === 'changed')
+        expect(getFileHandle).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  },
+)

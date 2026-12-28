@@ -62,8 +62,29 @@ export async function scanDirectory(db: AppDB, dir: FolderHandle, owner: VaultOw
 }
 export type DirectoryPlan = Awaited<ReturnType<typeof scanDirectory>>
 
-async function current(db: AppDB, row: VaultNote, owner: VaultOwner) {
-  const valid = await db.transaction('r', db.vault, db.deletion, async () => {
+import type { FolderGrant } from './folder-grants'
+
+async function current(db: AppDB, row: VaultNote, owner: VaultOwner, grant?: FolderGrant) {
+  const valid = await db.transaction('r', [db.vault, db.deletion, db.folderGrants, db.sessions, db.modes], async () => {
+    if (grant) {
+      const stored = await db.folderGrants.get(grant.mode)
+      const session = await db.sessions.get(row.sessionId)
+      const mode = await db.modes.get(grant.mode)
+      if (
+        row.source ||
+        !session ||
+        session.modeId !== grant.mode ||
+        session.vaultOutcome !== 'saved' ||
+        session.folderOutcome !== 'unconfirmed' ||
+        !stored ||
+        stored.consent !== grant.consent ||
+        stored.local !== grant.local ||
+        !mode ||
+        mode.noSave ||
+        mode.vaultAuto?.consent !== grant.local
+      )
+        return false
+    }
     if (await db.deletion.count()) return false
     const saved = await db.vault.get(row.id)
     return (
@@ -79,12 +100,14 @@ export async function copyDirectory(
   plan: DirectoryPlan,
   owner: VaultOwner,
   progress?: (written: number, skipped: number) => void,
+  grant?: FolderGrant,
 ) {
   return navigator.locks.request('vault-copy', { ifAvailable: true }, async (lock) => {
     if (!lock) throw Error()
     const { dir, rows, create } = plan
     await permit(dir, owner)
-    if (JSON.stringify(await vaultRows(db, owner)) !== JSON.stringify(rows)) throw Error()
+    if (grant && (grant.directory !== dir || rows.length !== 1)) throw Error()
+    if (!grant && JSON.stringify(await vaultRows(db, owner)) !== JSON.stringify(rows)) throw Error()
     let written = 0
     let skipped = 0
     for (const row of rows) {
@@ -92,26 +115,27 @@ export async function copyDirectory(
       const name = vaultFilename(row)
       const data = bytes(row, owner)
       await permit(dir, owner)
-      await current(db, row, owner)
+      await current(db, row, owner, grant)
       if ((await status(dir, name, data)) !== 'new') {
         skipped++
         progress?.(written, skipped)
         continue
       }
       if (!owner.active()) throw Error()
+      if (grant) await current(db, row, owner, grant)
       const file = await dir.getFileHandle(name, { create: true })
       if (!owner.active() || (await file.getFile()).size !== 0) throw Error()
-      await current(db, row, owner)
+      await current(db, row, owner, grant)
       const options = { mode: 'exclusive', keepExistingData: true }
       const stream = await file.createWritable(options)
       try {
         if (!owner.active() || (await file.getFile()).size !== 0) throw Error()
-        await current(db, row, owner)
         await permit(dir, owner)
+        await current(db, row, owner, grant)
         await stream.write(data)
         await permit(dir, owner)
         if ((await file.getFile()).size !== 0 || !owner.active()) throw Error()
-        await current(db, row, owner)
+        await current(db, row, owner, grant)
         await stream.close()
       } catch (e) {
         await stream.abort().catch(() => {})

@@ -176,8 +176,11 @@ export async function saveEndedVault(
   id: string,
   grant: NonNullable<ReturnType<typeof vaultGrant>>,
   owner: VaultOwner,
+  // null means authorization could not be verified. Keep the outcome unconfirmed.
+  folder?: ((note: VaultNote | undefined) => Promise<void>) | null,
 ) {
-  return db.transaction('rw', tables(db), async () => {
+  let created: VaultNote | undefined
+  const outcome = await db.transaction('rw', tables(db), async () => {
     const row = await db.sessions.get(id)
     if (!row || (row.vaultOutcome && row.vaultOutcome !== 'unconfirmed') || (await db.deletion.count())) return
     const eligible =
@@ -191,10 +194,16 @@ export async function saveEndedVault(
       vaultGrant(await db.modes.get(grant.mode), owner.settings)?.consent === grant.consent
     const current = eligible ? await read(db, id, owner) : undefined
     const result = !current ? 'skipped' : current === 'duplicate' ? 'duplicate' : await saveVault(db, current, owner)
-    await db.sessions.update(id, { vaultOutcome: result })
+    if (folder && result === 'saved') created = await db.vault.where('sessionId').equals(id).first()
+    await db.sessions.update(id, {
+      vaultOutcome: result,
+      ...(folder !== undefined ? { folderOutcome: 'unconfirmed' as const } : {}),
+    })
     if (result === 'saved' && !allowed(owner)) throw Error()
     return result
   })
+  if (folder && outcome) await folder(created)
+  return outcome
 }
 
 import { epoch } from './notes'
