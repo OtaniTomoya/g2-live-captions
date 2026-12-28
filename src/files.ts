@@ -5,7 +5,14 @@ import { epoch } from './notes'
 import { type Result, TaskExpired } from './tasks'
 
 export { fileLimit, textProblem }
-export type LocalFile = { id: string; title: string; createdAt: number; bytes: number; folderId?: string }
+export type LocalFile = {
+  vaultId?: string
+  id: string
+  title: string
+  createdAt: number
+  bytes: number
+  folderId?: string
+}
 export async function importText(file: File, signal: AbortSignal) {
   if (!/\.(?:txt|md|markdown|csv)$/i.test(file.name)) throw new Error()
   if (file.size > fileLimit) throw new Error()
@@ -36,6 +43,27 @@ export function fileBody(db: AppDB, id: string) {
     return { file, body: data.body, ...(data.kind === 'xlsx' && { kind: data.kind }) }
   })
 }
+// Called inside the caller's files + fileBodies transaction. Never overwrite either row.
+export async function addDocument(
+  db: AppDB,
+  id: string,
+  change: { title: string; body: string; kind?: 'xlsx'; folder?: Folder | null },
+  vaultId?: string,
+) {
+  const title = participantName.safeParse(change.title)
+  if (!title.success || textProblem(change.body)) return false
+
+  await db.files.add({
+    id,
+    ...(vaultId ? { vaultId } : {}),
+    title: title.data,
+    ...(change.folder && { folderId: change.folder.id }),
+    createdAt: Date.now(),
+    bytes: new TextEncoder().encode(change.body).length,
+  })
+  await db.fileBodies.add({ id, body: change.body, ...(change.kind === 'xlsx' && { kind: change.kind }) })
+  return true
+}
 export function changeFile(
   db: AppDB,
   generation: string,
@@ -56,17 +84,7 @@ export function changeFile(
         await db.fileBodies.delete(change.id)
       } else {
         if (change.folder && !(await matches(db, change.folder))) return 'changed'
-        const title = participantName.safeParse(change.title)
-        if (!title.success || textProblem(change.body)) return 'invalid'
-        const id = crypto.randomUUID()
-        await db.files.add({
-          id,
-          title: title.data,
-          ...(change.folder && { folderId: change.folder.id }),
-          createdAt: Date.now(),
-          bytes: new TextEncoder().encode(change.body).length,
-        })
-        await db.fileBodies.add({ id, body: change.body, ...(change.kind === 'xlsx' && { kind: change.kind }) })
+        if (!(await addDocument(db, crypto.randomUUID(), change))) return 'invalid'
       }
       if (!active()) throw new TaskExpired()
       return 'saved'

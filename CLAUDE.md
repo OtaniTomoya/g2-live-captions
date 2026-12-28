@@ -245,3 +245,5 @@ module.
 - §212 src/onedrive-send.ts reserves one Word file per session. src/ui/onedrive-export.tsx owns preview, consent and outcome in session export. See test/onedrive-export.test.tsx and test/backup-snapshot.test.ts.
 
 - §213 src/vault.ts projects microphone speech into independent local notes and exports Markdown via fflate. src/ui/vault.tsx handles preview, consent, browsing and deletion. See test/vault.test.ts and test/vault-ui.test.tsx.
+
+- §214 src/vault.ts syncVault copies immutable notes into the local library on confirmation in src/ui/vault.tsx, sharing document validation with src/files.ts. See test/vault.test.ts and test/vault-ui.test.tsx.

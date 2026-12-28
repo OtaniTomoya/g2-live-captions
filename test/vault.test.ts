@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS, SettingsSchema } from '../src/config'
 import { AppDB, deleteAllData } from '../src/db'
 import { BUILTIN_MODES } from '../src/modes'
-import { previewVault, removeVault, saveVault, vaultMarkdown, vaultRows, vaultZip } from '../src/vault'
+import { previewVault, removeVault, saveVault, syncVault, vaultMarkdown, vaultRows, vaultZip } from '../src/vault'
 import { session } from './helpers/lifecycle'
 
 const settings = SettingsSchema.parse(DEFAULT_SETTINGS)
@@ -103,4 +103,187 @@ it('leaves vault copies out of portable snapshots and blocks private reads and w
   const raw = new TextDecoder().decode(bytes)
   expect(raw).not.toContain(copy.speech)
   expect(raw).not.toContain(copy.id)
+})
+
+it('copies notes once without linking, overwriting moves or cascading deletion', async () => {
+  await saveVault(db, await preview(), owner)
+  const rows = await vaultRows(db, owner)
+  const row = rows[0]!
+  const network = vi.spyOn(globalThis, 'fetch').mockRejectedValue(Error())
+  expect(await Promise.all([syncVault(db, rows, owner), syncVault(db, rows, owner)])).toEqual([
+    { added: 1, skipped: 0 },
+    { added: 0, skipped: 1 },
+  ])
+  expect(await db.modeFiles.count()).toBe(0)
+  const copy = (await db.files.get({ vaultId: row.id }))!
+  expect((await db.fileBodies.get(copy.id))?.body).toBe(vaultMarkdown(row, settings))
+  await db.files.update(copy.id, { folderId: 'moved' })
+  expect(await syncVault(db, rows, owner)).toEqual({ added: 0, skipped: 1 })
+  expect((await db.files.get(copy.id))?.folderId).toBe('moved')
+  await removeVault(db, row.id, owner)
+  expect(await db.files.count()).toBe(1)
+  expect(network).not.toHaveBeenCalled()
+})
+it.each(['changed', 'conflict', 'linked', 'private', 'expired', 'orphan', 'hidden'])(
+  'rejects entire note sync on %s',
+  async (reason) => {
+    await saveVault(db, await preview(), owner)
+    const first = (await vaultRows(db, owner))[0]!
+    const second = { ...first, id: crypto.randomUUID(), created: first.created + 1, sessionId: crypto.randomUUID() }
+    await db.vault.add(second)
+    const rows = await vaultRows(db, owner)
+    if (reason === 'changed') await db.vault.update(first.id, { speech: '変更' })
+    if (reason === 'conflict')
+      await db.files.add({ id: first.id, vaultId: first.id, title: '保持', bytes: 1, createdAt: 0 })
+    if (reason === 'linked') await db.modeFiles.add({ modeId: mode.id, fileId: first.id })
+    if (reason === 'orphan') await db.fileBodies.add({ id: first.id, body: '保持' })
+    if (reason === 'hidden') {
+      await db.vault.update(first.id, { speech: '\u202E危険' })
+      rows[1]!.speech = '\u202E危険'
+    }
+    if (reason === 'linked' || reason === 'orphan')
+      vi.spyOn(crypto, 'randomUUID')
+        .mockReturnValueOnce(crypto.randomUUID())
+        .mockReturnValueOnce(first.id as ReturnType<typeof crypto.randomUUID>)
+    await expect(
+      syncVault(db, rows, {
+        settings: { ...settings, privateMode: reason === 'private' },
+        active: () => reason !== 'expired',
+      }),
+    ).rejects.toThrow()
+    expect(await db.files.count()).toBe(reason === 'conflict' ? 1 : 0)
+    expect(await db.fileBodies.count()).toBe(reason === 'orphan' ? 1 : 0)
+    if (reason === 'orphan') expect((await db.fileBodies.get(first.id))?.body).toBe('保持')
+  },
+)
+it('refuses a modified copy even when the title is unchanged', async () => {
+  await saveVault(db, await preview(), owner)
+  const rows = await vaultRows(db, owner)
+  await syncVault(db, rows, owner)
+  const key = (await db.files.toArray())[0]!.id
+  await db.fileBodies.update(key, { body: '別の内容' })
+  await expect(syncVault(db, rows, owner)).rejects.toThrow()
+  expect((await db.fileBodies.get(key))?.body).toBe('別の内容')
+})
+it('recreates a deleted file without reviving references or stale deletion requests', async () => {
+  const { library, changeFile, setReference } = await import('../src/files')
+  await saveVault(db, await preview(), owner)
+  const rows = await vaultRows(db, owner)
+  await syncVault(db, rows, owner)
+  const { generation, items } = await library(db)
+  const previous = items[0]!
+  expect(await setReference(db, generation, mode.id, previous.id, true, owner.active)).toBe('saved')
+  expect(await changeFile(db, generation, previous, owner.active)).toBe('saved')
+  expect(await syncVault(db, rows, owner)).toEqual({ added: 1, skipped: 0 })
+  expect(await db.modeFiles.count()).toBe(0)
+  expect(await changeFile(db, generation, previous, owner.active)).toBe('changed')
+  expect(await db.files.count()).toBe(1)
+})
+it('handles a full vault without truncating or importing a partial overflow', async () => {
+  const many = Array.from({ length: 101 }, (_, created) => ({
+    id: crypto.randomUUID(),
+    sessionId: crypto.randomUUID(),
+    created,
+    speech: '会話' + created,
+    incomplete: false,
+  }))
+  await db.vault.bulkAdd(many.slice(0, 100))
+  const rows = await vaultRows(db, owner)
+  await db.vault.add(many[100]!)
+  await expect(syncVault(db, rows, owner)).rejects.toThrow()
+  expect(await db.files.count()).toBe(0)
+  await db.vault.delete(many[100]!.id)
+  expect(await syncVault(db, rows, owner)).toEqual({ added: 100, skipped: 0 })
+  expect(await db.fileBodies.count()).toBe(100)
+})
+it('preserves unlinked documents and folder indexes across the v28 upgrade', async () => {
+  const { default: Dexie } = await import('dexie')
+  const name = crypto.randomUUID()
+  const old = new Dexie(name)
+  old.version(28).stores({ files: 'id,folderId', fileBodies: 'id', vault: 'id,&sessionId,created' })
+  const note = {
+    id: crypto.randomUUID(),
+    sessionId: crypto.randomUUID(),
+    speech: '保存済み',
+    created: 10,
+    incomplete: false,
+  }
+  await old.table('vault').add(note)
+  for (const id of ['one', 'two']) {
+    await old.table('files').add({ id, folderId: 'folder', title: '旧資料', bytes: 3, createdAt: 1 })
+    await old.table('fileBodies').add({ id, body: '旧' })
+  }
+  old.close()
+  const next = new AppDB(name)
+  try {
+    expect(await next.files.where('folderId').equals('folder').count()).toBe(2)
+    expect(await syncVault(next, await vaultRows(next, owner), owner)).toEqual({ added: 1, skipped: 0 })
+    expect(await next.files.count()).toBe(3)
+    expect((await next.fileBodies.get('one'))?.body).toBe('旧')
+  } finally {
+    await next.delete()
+  }
+})
+
+it.each(['library', 'mode'])('finds synced vault speech via %s without sending local IDs', async (path) => {
+  const { documentCredential } = await import('../src/config')
+  const { findPassages } = await import('../src/library-search')
+  const { libraryRank } = await import('../src/library-rank')
+  const { rankReferences } = await import('../src/reference-rank')
+  const { lookupReferences } = await import('../src/cues/references')
+  const { library, setReference } = await import('../src/files')
+  const row = {
+    id: crypto.randomUUID(),
+    sessionId: id,
+    created: Date.UTC(2026, 10, 5),
+    speech: '青葉の納期は木曜です。',
+    incomplete: false,
+  }
+  await db.vault.add(row)
+  await syncVault(db, await vaultRows(db, owner), owner)
+  const { items, generation } = await library(db)
+  const file = items[0]!
+  const query = '青葉の納期'
+  const signal = new AbortController().signal
+  vi.stubGlobal(
+    'Worker',
+    class {
+      onmessage?: (event: { data: unknown }) => void
+      postMessage(input: {
+        question: string
+        query: string
+        files: { title: string; body: string; ordinal: number }[]
+      }) {
+        if (path === 'mode') return this.onmessage?.({ data: rankReferences(input) })
+        const rank = libraryRank(input.question)
+        for (const f of input.files) rank.scan(f.ordinal, f.title, f.body)
+        this.onmessage?.({ data: rank.result() })
+      }
+      terminate() {}
+    },
+  )
+  try {
+    if (path === 'library') {
+      const result = await findPassages(
+        db,
+        items,
+        query,
+        signal,
+        () => {},
+        (text) => documentCredential(text, settings),
+      )
+      expect(result.skipped).toBe(false)
+      expect(result.passages[0]?.text).toContain('木曜')
+    } else {
+      const linked = { ...mode, useReferences: true }
+      await db.modes.put(linked)
+      await setReference(db, generation, mode.id, file.id, true, owner.active)
+      const result = await lookupReferences(db, linked, query, signal, 'typed', () => settings)
+      expect(result).toMatchObject({ hits: [expect.objectContaining({ text: expect.stringContaining('木曜') })] })
+    }
+    expect(file.title).not.toContain(row.id)
+    expect(file.title).not.toContain(file.id)
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })

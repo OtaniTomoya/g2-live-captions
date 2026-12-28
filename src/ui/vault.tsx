@@ -5,6 +5,7 @@ import {
   previewVault,
   removeVault,
   saveVault,
+  syncVault,
   type VaultNote,
   type VaultPreview,
   vaultMarkdown,
@@ -120,7 +121,9 @@ export function VaultPage() {
       <Hint>
         このアプリ内のノートです。ZIPを展開し、MarkdownファイルをObsidianの保管庫に移してください。自動同期は行いません。
       </Hint>
-      <Hint>{keep}バックアップには含まれません。端末の全データ削除で消えます。</Hint>
+      <Hint>
+        {keep}同期した資料は保管庫と別に残ります。どちらもバックアップには含まれません。端末の全データ削除で消えます。
+      </Hint>
       {recovery}
       {failed && <Hint>ZIPを共有できませんでした。共有先を確認してください。</Hint>}
       {settings.privateMode ? (
@@ -145,6 +148,30 @@ function Entries({ settings, close, report }: Screen & Sharing) {
     () => new Set(value?.filter((row) => vaultMarkdown(row, settings)).map((row) => row.id)),
     [value, settings],
   )
+  async function sync(rows: VaultNote[]) {
+    if (busy || !active()) return
+    wait(true)
+    try {
+      if (
+        !(await overlays.confirm({
+          signal,
+          header: '保管庫を資料に同期しますか',
+          message:
+            rows.length +
+            '件を確認し、未登録のノートを資料に追加します。資料から削除したものも再度追加します。保管庫から削除しても資料は残ります。同期時は送信しません。後で資料に質問したりモードに連携したりすると、本文がAIに送られることがあります。',
+          confirm: '同期する',
+        })) ||
+        !active()
+      )
+        return
+      const result = await syncVault(store.db, rows, owner)
+      if (active()) overlays.toast('資料に' + result.added + '件追加しました。登録済みは' + result.skipped + '件です。')
+    } catch {
+      if (active()) overlays.toast('同期できませんでした。保管庫の内容と端末の空き容量を確認してください。', 'danger')
+    } finally {
+      if (active()) wait(false)
+    }
+  }
   async function remove(row: VaultNote) {
     if (busy || !active()) return
     wait(true)
@@ -153,7 +180,8 @@ function Entries({ settings, close, report }: Screen & Sharing) {
         !(await overlays.confirm({
           signal,
           header: 'ノートを削除しますか',
-          message: '端末内のノートを削除します。会話と書き出したファイルは残ります。',
+          message:
+            '端末内のノートを削除します。会話、資料、書き出したファイルは残ります。資料に質問すると本文がAIに送られることがあります。',
           confirm: '削除',
           destructive: true,
         })) ||
@@ -178,7 +206,12 @@ function Entries({ settings, close, report }: Screen & Sharing) {
           {value.length ? (
             !busy &&
             !value.some((row) => row.id === removed) && (
-              <Archive report={report} rows={value} settings={settings} active={active} />
+              <>
+                <ion-button fill="outline" onClick={() => void sync(value)}>
+                  今すぐ資料に同期
+                </ion-button>
+                <Archive report={report} rows={value} settings={settings} active={active} />
+              </>
             )
           ) : (
             <Hint>会話の書き出し画面でノートを保存できます。</Hint>
