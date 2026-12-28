@@ -547,3 +547,122 @@ it.each(['normal', 'full', 'manual', 'private', 'edited', 'deleted'] as const)(
     }
   },
 )
+
+it('§218 imports literal notes once across concurrent batches with no file metadata', async () => {
+  const { previewMarkdown, importMarkdown } = await import('../src/vault')
+  const files = [
+    new File(['\ufeff# 表題\r\n![外部](https://example.invalid)'], '架空の題名.md', { lastModified: 17 }),
+    new File(['# 表題\n![外部](https://example.invalid)'], '複製.markdown'),
+  ]
+  const preview = () => previewMarkdown(files, owner, new AbortController().signal)
+  const a = await preview(),
+    b = await preview()
+  expect(await db.vault.count()).toBe(0)
+  expect(await Promise.all([importMarkdown(db, a, owner, ''), importMarkdown(db, b, owner, '')])).toEqual([1, 0])
+  const [row] = await vaultRows(db, owner)
+  expect(JSON.stringify(row)).not.toContain('架空の題名')
+  expect(row?.created).not.toBe(17)
+  expect(vaultMarkdown(row!, settings)).toContain('取り込んだノート')
+  expect(vaultMarkdown(row!, settings)).toContain('```\n# 表題\n![外部](https://example.invalid)\n```')
+})
+it.each([new Uint8Array([255]), 'a\0b', '文'.repeat(10667), '\u200b', '\u202e悪い'] as const)(
+  '§218 rejects invalid input without partial imports %#',
+  async (bad) => {
+    const { previewMarkdown } = await import('../src/vault')
+    await expect(
+      previewMarkdown([new File(['正常'], 'a.md'), new File([bad], 'b.md')], owner, new AbortController().signal),
+    ).rejects.toThrow()
+    expect(await db.vault.count()).toBe(0)
+  },
+)
+it('§218 checks capacity after duplicate detection and rolls back on revocation', async () => {
+  const { previewMarkdown, importMarkdown } = await import('../src/vault')
+  const batch = await previewMarkdown(
+    ['同じ', '一つ', '二つ'].map((x) => new File([x], 'note.md')),
+    owner,
+    new AbortController().signal,
+  )
+  await db.vault.bulkAdd(
+    Array.from({ length: 99 }, (_, i) => ({
+      id: crypto.randomUUID(),
+      sessionId: crypto.randomUUID(),
+      created: 2,
+      incomplete: false,
+      speech: i ? '合成' + i : '同じ',
+    })),
+  )
+  expect(await importMarkdown(db, batch, owner, '')).toBe('full')
+  expect(await db.vault.count()).toBe(99)
+  let active = true
+  db.vault.hook('creating', () => {
+    active = false
+  })
+  await expect(importMarkdown(db, batch.slice(0, 2), { settings, active: () => active }, '')).rejects.toThrow()
+  expect(await db.vault.count()).toBe(99)
+  expect(await importMarkdown(db, batch.slice(0, 2), owner, '')).toBe(1)
+  expect(await db.vault.count()).toBe(100)
+})
+
+it('§218 rejects a confirmed preview left over from before erasure', async () => {
+  const { previewMarkdown, importMarkdown } = await import('../src/vault')
+  const batch = await previewMarkdown([new File(['削除前'], 'm.md')], owner, new AbortController().signal)
+  await deleteAllData(db)
+  await expect(importMarkdown(db, batch, owner, '')).rejects.toThrow()
+  expect(await db.vault.count()).toBe(0)
+})
+it('§218 preserves tabs and distinguishes same-time files in the library', async () => {
+  const { previewMarkdown, importMarkdown } = await import('../src/vault')
+  const batch = await previewMarkdown(
+    ['# 題\n\t- 文', '別の題'].map((x) => new File([x], 'memo.md')),
+    owner,
+    new AbortController().signal,
+  )
+  expect(await importMarkdown(db, batch, owner, '')).toBe(2)
+  expect(await syncVault(db, await vaultRows(db, owner), owner)).toEqual({ added: 2, skipped: 0 })
+  const files = await db.files.toArray()
+  expect(new Set(files.map((f) => f.title)).size).toBe(2)
+  expect((await db.fileBodies.toArray()).some((row) => row.body.includes('\t- 文'))).toBe(true)
+})
+
+it('§218 keeps imported notes local, strips links on the lens and revokes pins on deletion', async () => {
+  const { previewMarkdown, importMarkdown } = await import('../src/vault')
+  const { VaultReader } = await import('../src/lifecycle/vault-reader')
+  const { pinVault } = await import('../src/vault-pin')
+  const network = vi.spyOn(globalThis, 'fetch').mockRejectedValue(Error())
+  const batch = await previewMarkdown(
+    [new File(['会議の資料 https://example.invalid/docs'], 'meeting.md')],
+    owner,
+    new AbortController().signal,
+  )
+  expect(await importMarkdown(db, batch, owner, '')).toBe(1)
+  const [row] = await vaultRows(db, owner)
+  const screens: string[] = []
+  const reader = new VaultReader(
+    db,
+    settings,
+    (f) => screens.push(f.text.main ?? ''),
+    () => reader.dispose(),
+  )
+  try {
+    reader.open()
+    await vi.waitFor(() => expect(screens.at(-1)).toContain('取込 1'))
+    reader.input({ kind: 'click' })
+    expect(screens.at(-1)).toContain('会議の資料')
+    expect(screens.join('')).not.toContain('example.invalid')
+    expect(await db.files.count()).toBe(0)
+    const pin = await pinVault(
+      db,
+      row!,
+      settings,
+      () => true,
+      () => {},
+    )
+    const first = await pin?.read()
+    expect(first?.text).toBe(row?.speech)
+    await removeVault(db, row!.id, owner)
+    await vi.waitFor(() => expect(first?.signal.aborted).toBe(true))
+    expect(network).not.toHaveBeenCalled()
+  } finally {
+    reader.dispose()
+  }
+})

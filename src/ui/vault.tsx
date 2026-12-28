@@ -131,7 +131,10 @@ function Review({ id, settings, close }: Screen & { id: string }) {
   )
 }
 type Sharing = { report: (failed: boolean) => void }
+
+import { MarkdownPanel } from './markdown-panel'
 export function VaultPage() {
+  const [importing, select] = useState<Settings>()
   const [failed, report] = useState(false)
   const { recovery } = useExportRecovery()
   const { settings } = useData()
@@ -148,10 +151,17 @@ export function VaultPage() {
       {failed && <Hint>ZIPを共有できませんでした。共有先を確認してください。</Hint>}
       {settings.privateMode ? (
         <Hint>プライベート中は保管庫を開けません。</Hint>
+      ) : importing === settings ? (
+        <MarkdownPanel settings={settings} close={() => select(undefined)} />
       ) : opened === settings ? (
         <Entries report={report} settings={settings} close={() => set(undefined)} />
       ) : (
-        <ion-button onClick={() => set(settings)}>保管庫を開く</ion-button>
+        <>
+          <ion-button onClick={() => set(settings)}>保管庫を開く</ion-button>
+          <ion-button fill="outline" onClick={() => select(settings)}>
+            Markdownを取り込む
+          </ion-button>
+        </>
       )}
     </Page>
   )
@@ -243,6 +253,7 @@ function Entries({ settings, close, report }: Screen & Sharing) {
                 <div key={row.id}>
                   <ion-item button={true} detail={false} onClick={() => choose(row.id === chosen ? undefined : row.id)}>
                     <ion-label class="ion-text-wrap">
+                      {row.source === 'markdown' && '取込 ' + row.position + '　'}
                       {fmtDateTime(row.created)}
                       {row.incomplete && '　一部の音声が抜けています。'}
                       <p style={{ overflowWrap: 'anywhere' }}>

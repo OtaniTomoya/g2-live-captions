@@ -43,6 +43,8 @@ export async function pinVault(
         return (
           !!current &&
           current.speech === note.speech &&
+          current.source === note.source &&
+          current.position === note.position &&
           current.created === note.created &&
           current.sessionId === note.sessionId &&
           current.incomplete === note.incomplete &&

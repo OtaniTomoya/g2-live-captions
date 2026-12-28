@@ -590,9 +590,28 @@ export function useTextPicker(
   pick: (file: File) => Promise<void>,
   accept = '.txt,.md,.markdown,.csv',
 ) {
+  return useFileSelection(
+    testId,
+    signal,
+    blocked,
+    async (files) => {
+      if (files[0]) await pick(files[0])
+    },
+    accept,
+    1,
+  )
+}
+export function useFileSelection(
+  testId: string,
+  signal: AbortSignal | undefined,
+  blocked: boolean,
+  pick: (files: File[]) => Promise<void>,
+  accept: string,
+  max: number,
+) {
   const { nav, stackTab } = useEnv()
   const picker = useRef<HTMLInputElement>(null)
-  const [waiting, queue] = useState<File>()
+  const [waiting, queue] = useState<File[]>()
   const [pickerId, invalidate] = useState(0)
   useLayoutEffect(() => {
     const cancel = () => {
@@ -620,10 +639,12 @@ export function useTextPicker(
       hidden={true}
       ref={picker}
       data-testid={testId}
+      multiple={max > 1}
       accept={accept}
       onChange={(e) => {
         const input = e.currentTarget
-        const file = input.files?.[0]
+        const list = input.files
+        const file = list?.length ? (list.length > max ? [] : Array.from(list)) : undefined
         input.value = ''
         if (file && input === picker.current && input.isConnected && nav.current() === stackTab && !blocked) queue(file)
       }}

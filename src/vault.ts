@@ -3,10 +3,13 @@ import { z } from 'zod'
 import { backupCredential } from './backup-credential'
 import { containsStoredKey, type Settings } from './config'
 import type { AppDB } from './db'
-import { addDocument } from './files'
+import { hasVisibleText } from './file-text'
+import { addDocument, importText } from './files'
 import { hindsightSpeech } from './hindsight'
 
 const note = z.strictObject({
+  source: z.literal('markdown').optional(),
+  position: z.int().min(1).max(100).optional(),
   id: z.uuidv4(),
   sessionId: z.string().min(1).max(128),
   created: z.int().nonnegative().max(8640000000000000),
@@ -23,18 +26,31 @@ export function vaultMarkdown(row: VaultNote, settings: Settings) {
   if (
     settings.privateMode ||
     !note.safeParse(row).success ||
+    (row.source === 'markdown'
+      ? !row.position || row.sessionId !== 'markdown:' + row.id || row.incomplete
+      : row.position !== undefined) ||
     containsStoredKey(filename(row), settings) ||
     backupCredential(row.speech, settings)
   )
     return
   const text = row.speech.replace(/\r\n?/gu, '\n')
-  if (/[\p{Bidi_Control}\p{Cs}\p{Cc}\p{Zl}\p{Zp}]/u.test(text.replaceAll('\n', ''))) return
+  if (
+    /[\p{Bidi_Control}\p{Cs}\p{Cc}\p{Zl}\p{Zp}]/u.test(
+      text.replace(row.source === 'markdown' ? /[\n\t]/gu : /\n/gu, ''),
+    )
+  )
+    return
   // A longer delimiter keeps even spoken Markdown inside one literal code block.
   let width = 3
   for (const match of text.matchAll(/`+/g)) width = Math.max(width, match[0].length + 1)
   if (width > 128) return
   const fence = '`'.repeat(width)
-  const title = '# 会話の文字起こし\n\n' + new Date(row.created).toISOString() + '\n\n'
+  const title =
+    '# ' +
+    (row.source === 'markdown' ? '取り込んだノート' : '会話の文字起こし') +
+    '\n\n' +
+    new Date(row.created).toISOString() +
+    '\n\n'
   const body =
     title + (row.incomplete ? '一部の音声が抜けています。\n\n' : '') + fence + '\n' + text + '\n' + fence + '\n'
   if (!containsStoredKey(body, settings)) return body
@@ -114,7 +130,9 @@ export async function syncVault(db: AppDB, approved: VaultNote[], owner: Owner) 
       const body = vaultMarkdown(row, owner.settings)
       if (!body || !allowed(owner)) throw Error()
       // ZIP entries use opaque filenames. Library titles may accompany AI evidence.
-      const title = '保管庫 ' + new Date(row.created).toISOString().replace('T', ' ').replace('Z', ' UTC')
+      const title =
+        (row.source === 'markdown' ? '保管庫 取込 ' + row.position + ' ' : '保管庫 ') +
+        new Date(row.created).toISOString().replace('T', ' ').replace('Z', ' UTC')
       if (containsStoredKey(title, owner.settings)) throw Error()
       const existing = await db.files.get({ vaultId: row.id })
       if (existing) {
@@ -159,5 +177,67 @@ export async function saveEndedVault(
     await db.sessions.update(id, { vaultOutcome: result })
     if (result === 'saved' && !allowed(owner)) throw Error()
     return result
+  })
+}
+
+import { epoch } from './notes'
+export class MarkdownProblem extends Error {}
+export async function previewMarkdown(files: readonly File[], owner: Owner, signal: AbortSignal) {
+  if (!files.length || files.length > limit) throw new MarkdownProblem('一度に選べるのは100件までです。')
+  const rows: VaultNote[] = []
+  const importedAt = Date.now()
+  for (const file of files) {
+    if (!allowed(owner)) throw Error()
+    const problem = (reason: string) => new MarkdownProblem(rows.length + 1 + '件目を読み込めません。' + reason)
+    if (!/[.](?:md|markdown)$/iu.test(file.name)) throw problem('拡張子は .md または .markdown にしてください。')
+    if (file.size > 32000 || !file.size) throw problem('1〜32,000バイトのファイルを選んでください。')
+    const { body } = await importText(file, signal).catch(() => {
+      throw problem('UTF-8のファイルを選び直してください。')
+    })
+    const speech = body.replace(/\r\n?/gu, '\n')
+    const id = crypto.randomUUID()
+    const row: VaultNote = {
+      id,
+      sessionId: 'markdown:' + id,
+      created: importedAt,
+      speech,
+      incomplete: false,
+      source: 'markdown',
+      position: rows.length + 1,
+    }
+    if (!allowed(owner)) throw Error()
+    if (!hasVisibleText(speech)) throw problem('本文が空です。')
+    if (!vaultMarkdown(row, owner.settings)) throw problem('制御文字や認証情報を確認してください。')
+    rows.push(row)
+  }
+  return rows
+}
+
+export function importMarkdown(db: AppDB, rows: readonly VaultNote[], owner: Owner, generation: string) {
+  return db.transaction('rw', db.vault, db.deletion, db.noteEpoch, async () => {
+    if (generation !== (await epoch(db))) throw Error()
+    if (!rows.length || rows.length > limit) throw Error()
+    const existing = await vaultRows(db, owner)
+    const known = new Set(existing.map((r) => r.speech.replace(/\r\n?/gu, '\n')))
+    const additions: VaultNote[] = []
+    for (const row of rows) {
+      if (
+        row.source !== 'markdown' ||
+        row.sessionId !== 'markdown:' + row.id ||
+        row.incomplete ||
+        !hasVisibleText(row.speech) ||
+        new TextEncoder().encode(row.speech).length > 32000 ||
+        !vaultMarkdown(row, owner.settings)
+      )
+        throw Error()
+      if (known.has(row.speech)) continue
+      known.add(row.speech)
+      additions.push(row)
+    }
+    if (existing.length + additions.length > limit) return 'full' as const
+    if (!allowed(owner)) throw Error()
+    if (additions.length) await db.vault.bulkAdd(additions)
+    if (!allowed(owner)) throw Error()
+    return additions.length
   })
 }
