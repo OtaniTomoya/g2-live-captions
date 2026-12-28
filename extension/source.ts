@@ -2,11 +2,12 @@ import type { SlideSource } from '../src/presenter-session'
 import type { controls } from './controls'
 
 type Slide = ReturnType<ReturnType<typeof controls>['snapshot']>
-export function source(
-  request: <T>(message: object, signal: AbortSignal) => Promise<T>,
-  total: number,
-  pages?: string[],
-): SlideSource {
+export type Request = <T>(
+  message: object,
+  signal: AbortSignal,
+  guard?: { allowed: () => boolean; expiresAt: number },
+) => Promise<T>
+export function source(request: Request, total: number, pages?: string[]): SlideSource {
   function display(raw: Slide) {
     if (
       total !== raw.total ||
@@ -28,9 +29,11 @@ export function source(
       // Let a suspended document drain queued work before issuing a short-lived click.
       await request({ kind: 'prepare' }, signal)
       if (signal.aborted || !guard.allowed() || Date.now() >= guard.expiresAt) throw Error()
+      const until = Math.min(guard.expiresAt, Date.now() + 250)
       const result = await request<{ kind: 'sent' } | { kind: 'skipped'; slide: Slide }>(
-        { kind: 'move', expected: raw, delta, until: Math.min(guard.expiresAt, Date.now() + 250) },
+        { kind: 'move', expected: raw, delta, until },
         signal,
+        { allowed: guard.allowed, expiresAt: until },
       )
       return result.kind === 'sent' ? result : { kind: 'skipped', slide: display(result.slide) }
     },

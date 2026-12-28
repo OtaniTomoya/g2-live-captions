@@ -102,5 +102,11 @@ export function controls(assertOwner: () => void, total?: number) {
     button.click()
     return { kind: 'sent' } as const
   }
-  return { pick, snapshot, move }
+  function center(delta: number) {
+    const button = picks.get(delta === 1 ? 'next' : 'previous')?.()
+    if (!button) throw Error()
+    const rect = button.getBoundingClientRect()
+    return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, width: innerWidth, height: innerHeight }
+  }
+  return { pick, snapshot, move, center }
 }

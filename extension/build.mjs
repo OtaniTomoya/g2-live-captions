@@ -2,7 +2,10 @@ import { writeFile } from 'node:fs/promises'
 import { build } from 'vite'
 import { presenterSocketUrl } from '../src/providers.ts'
 
+import { framePermissions } from './frames.ts'
+
 const url = presenterSocketUrl()
+const optional = framePermissions(process.env.PRESENTER_FRAME_ORIGIN, url)
 const base = { configFile: false, root: 'extension', publicDir: false }
 await build({
   ...base,
@@ -25,6 +28,7 @@ await writeFile(
   JSON.stringify(
     {
       manifest_version: 3,
+      ...optional,
       minimum_chrome_version: '121',
       version: '1.0.0',
       name: '発表リモコン',

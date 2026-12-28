@@ -14,7 +14,7 @@ it('registers the displayed preview only on confirmation and releases it on stop
   document.body.append(template.content.querySelector('main')!)
   const disconnect = vi.fn()
   const connect = vi.fn(() => ({ disconnect, onDisconnect: { addListener: vi.fn() } }))
-  vi.stubGlobal('chrome', { tabs: { connect } })
+  vi.stubGlobal('chrome', { tabs: { connect }, runtime: { getManifest: () => ({}) } })
   const read = { page: 1, total: 3, notes: '' }
   let note = '最初'
   request.mockImplementation(async ({ kind }) => {
