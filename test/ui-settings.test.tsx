@@ -1543,7 +1543,7 @@ describe('費用上限 / データ削除 / 外観', () => {
     h.env.nav.selectTab('sessions')
     await settle()
     await click($('[data-session="s3"]'))
-    expect($('[data-testid="detail-transcript"]').textContent).toContain('消えるべき発言')
+    await vi.waitFor(() => expect($('[data-testid="detail-transcript"]').textContent).toContain('消えるべき発言'))
     h.env.nav.selectTab('settings')
     await settle()
     await click($('[data-testid="nav-data"]'))
