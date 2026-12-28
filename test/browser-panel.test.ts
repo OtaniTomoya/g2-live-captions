@@ -46,7 +46,7 @@ async function panel() {
     approve = vi.fn()
   const close = vi.fn(() => report({ kind: 'ended', uncertain: false }))
   vi.mocked(browserChannel).mockReturnValue({ send, approve, close })
-  const report: Parameters<typeof browserChannel>[4] = (state) => vi.mocked(browserChannel).mock.calls[0]![4](state)
+  const report: Parameters<typeof browserChannel>[4] = (state) => vi.mocked(browserChannel).mock.calls.at(-1)![4](state)
   await import('../browser-extension/panel')
   Object.defineProperty(get('preview'), 'decode', { value: async () => {} })
   get('key').value = 'g2br_' + 'abcdefgh'.repeat(5) + 'abA'
@@ -108,4 +108,31 @@ it('keeps recovery guidance visible on a fresh panel and during delivery', async
   expect(notice.hidden).toBe(false)
   expect(notice.textContent).toContain('再送前にスマホ')
   expect(notice.textContent).toContain('再接続')
+})
+
+it('keeps the receipt when the phone closes immediately after acceptance', async () => {
+  const { send, report } = await panel()
+  get('send').click()
+  await vi.waitFor(() => expect(send).toHaveBeenCalledOnce())
+  report({ kind: 'busy' })
+  report({ kind: 'ready', received: 1 })
+  report({ kind: 'ended', uncertain: false })
+  expect(get('status').textContent).toContain('スマホが画像を受け取りました')
+})
+
+it.each(['capture', 'reconnect'])('forgets a previous receipt on a new %s', async (kind) => {
+  const { report, send } = await panel()
+  get('send').click()
+  await vi.waitFor(() => expect(send).toHaveBeenCalledOnce())
+  report({ kind: 'busy' })
+  report({ kind: 'ready', received: 1 })
+  if (kind === 'capture') get('capture').click()
+  else {
+    report({ kind: 'ended', uncertain: false })
+    get('key').value = 'g2br_' + 'abcdefgh'.repeat(5) + 'abA'
+    get('start').click()
+    expect(browserChannel).toHaveBeenCalledTimes(2)
+  }
+  report({ kind: 'ended', uncertain: false })
+  expect(get('status').textContent).not.toContain('スマホが画像を受け取りました')
 })

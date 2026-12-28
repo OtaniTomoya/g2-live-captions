@@ -22,6 +22,7 @@ let objectUrl = '',
   compare = '',
   generation = 0,
   ready = false,
+  received = false,
   transmitting = false
 let monitoredWindow: number | undefined, monitoredTab: number | undefined
 
@@ -65,6 +66,7 @@ function update(s: ChannelStatus) {
       status('スマホ側の承認を待っています。')
       break
     case 'ready':
+      received = s.received > 0
       transmitting = false
       discard()
       status(s.received ? 'スマホが画像を受け取りました。' : '接続しました。撮影前にタブを確認してください。')
@@ -82,7 +84,9 @@ function update(s: ChannelStatus) {
       status(
         s.uncertain
           ? '画像を受け取ったか不明です。再送前にスマホを確認してください。'
-          : '接続が終了しました。再接続するには中継先とキーを確認してください。',
+          : received
+            ? 'スマホが画像を受け取りました。接続が終了しました。'
+            : '接続が終了しました。再接続するには中継先とキーを確認してください。',
       )
   }
 }
@@ -91,6 +95,7 @@ button('start').onclick = () => {
   const credential = key.value
   key.value = ''
   if (!browserKey.safeParse(credential).success) return status('中継専用キーの形式を確認してください。')
+  received = false
   const id = ++generation
   el('setup').hidden = true
   el('stop').hidden = false
@@ -148,6 +153,7 @@ async function encode(raw: string, signal: AbortSignal) {
 }
 capture.onclick = async () => {
   if (!ready || attempt || !session || document.hidden) return
+  received = false
   const client = session
   const target = bindScreen(() => inspect(target.signal))
   attempt = target
