@@ -71,7 +71,7 @@ export type PresentationAction =
 export interface LiveSession {
   readonly voiceConsent?: string
   readonly voiceState?: 'starting' | 'ready' | 'failed'
-  readonly estimates?: ReadonlyMap<number, string>
+  readonly estimates?: ReadonlyMap<number, import('../stt/voice-evidence').VoiceLabel>
   readonly audioConsent?: string
   readonly archiving?: boolean
   readonly archiveFailed?: boolean

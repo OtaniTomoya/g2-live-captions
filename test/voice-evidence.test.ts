@@ -89,3 +89,15 @@ it('does not give cloud speech the local detector pre-roll allowance', () => {
   expect(group.estimate(short)).toBeUndefined()
   expect(group.estimate({ ...short, endMs: 3500 })).toBeUndefined()
 })
+
+it('§146 distinguishes temporary estimates from a legacy name with the same characters', () => {
+  for (const temporary of [true, false]) {
+    const name = '一時話者1'
+    const evidence = new VoiceEvidence([
+      { name, self: false, vector: unit(1), ...(temporary && { expiresAt: Date.now() + 60000 }) },
+    ])
+    evidence.add(windowAt(1000))
+    evidence.add(windowAt(4000))
+    expect(evidence.estimate(line)).toEqual(temporary ? { temporary: name } : name)
+  }
+})

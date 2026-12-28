@@ -14446,6 +14446,7 @@ it('§146 stops matching on elapsed time even with a frozen wall clock', async (
       clock.mockReturnValue(60100)
       worker.onmessage({ data: [] })
       expect(e.live()?.voiceState).toBe('failed')
+      await vi.waitFor(async () => expect(await e.db.voices.get('v')).toBeUndefined())
     }, expiresAt)
   } finally {
     clock.mockRestore()

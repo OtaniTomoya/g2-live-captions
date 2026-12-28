@@ -5,7 +5,7 @@ import { deleteAllData } from '../src/db'
 import { removeModel, voiceFile, voiceRevision } from '../src/stt/model'
 import * as acquisition from '../src/stt/voice-capture'
 import * as probe from '../src/stt/voice-model'
-import { purgeVoices, saveVoice, voiceUsable } from '../src/voice-profiles'
+import { purgeVoices, saveVoice, voiceRevoked, voiceUsable } from '../src/voice-profiles'
 import { $, click, disabled, harness, input, ion, settle, top } from './helpers/ui'
 
 afterEach(() => vi.restoreAllMocks())
@@ -208,10 +208,13 @@ it('§146 refuses expired voice use even if purging aborts, and retries cleanup'
     await expect(purgeVoices(db, expiresAt)).rejects.toThrow()
     expect(await db.voices.get('temp')).toBeDefined()
     expect(voiceUsable(row, expiresAt)).toBe(false)
+    expect(voiceRevoked(db, row.id)).toBe(true)
   } finally {
     db.voices.hook('deleting').unsubscribe(fail)
   }
-  await purgeVoices(db, expiresAt + 60000)
+  // Even if the clock returns to an otherwise valid time the revoked voice must not reappear.
+  await purgeVoices(db, consentAt + 1)
+  expect(voiceRevoked(db, row.id)).toBe(false)
   expect(await db.voices.get('temp')).toBeUndefined()
 })
 

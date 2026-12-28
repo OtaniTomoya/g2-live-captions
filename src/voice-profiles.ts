@@ -81,17 +81,41 @@ export function voiceUsable(row: Pick<VoiceProfile, 'consentAt' | 'expiresAt'>, 
   )
 }
 
+// Block reuse synchronously, including while deletion is pending or fails.
+const revoked = new WeakMap<AppDB, Set<string>>()
+export function voiceRevoked(db: AppDB, id: string) {
+  return revoked.get(db)?.has(id) ?? false
+}
+export function revokeVoices(db: AppDB, rows: VoiceProfile[]) {
+  const ids = revoked.get(db) ?? new Set<string>()
+  for (const row of rows) ids.add(row.id)
+  revoked.set(db, ids)
+  return purgeVoices(db)
+}
+
 // Synchronize the clock separately. Rewriting an observed voice stops live estimates.
-export function purgeVoices(db: AppDB, at?: number) {
-  return db.transaction('rw', db.voices, db.voiceClock, async () => {
+export async function purgeVoices(db: AppDB, at?: number) {
+  const removed = await db.transaction('rw', db.voices, db.voiceClock, async () => {
     const rows = await db.voices.orderBy('expiresAt').toArray()
     const clock = await db.voiceClock.get('clock')
     const now = at ?? Date.now()
     const remove = rows.filter(
-      (row) => !voiceUsable(row, now) || !clock || !Number.isSafeInteger(clock.at) || clock.at > now,
+      (row) =>
+        voiceRevoked(db, row.id) ||
+        !voiceUsable(row, now) ||
+        !clock ||
+        !Number.isSafeInteger(clock.at) ||
+        clock.at > now,
     )
-    if (remove.length) await db.voices.bulkDelete(remove.map((row) => row.id))
+    if (remove.length) {
+      const ids = revoked.get(db) ?? new Set<string>()
+      revoked.set(db, ids)
+      for (const row of remove) ids.add(row.id)
+      await db.voices.bulkDelete(remove.map((row) => row.id))
+    }
     if (rows.length > remove.length) await db.voiceClock.put({ id: 'clock', at: now })
     else if (clock) await db.voiceClock.clear()
+    return remove
   })
+  for (const row of removed) revoked.get(db)?.delete(row.id)
 }

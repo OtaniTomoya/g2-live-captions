@@ -150,7 +150,7 @@ export function CueList({ cues }: { cues: readonly LiveCue[] }) {
 export function LiveTranscript({ live, dismiss }: { live: LiveSession; dismiss?: (line: number) => void }) {
   const finals = live.transcript.filter((l) => l.final)
   const partial = live.transcript.at(-1)?.final === false ? live.transcript.at(-1) : undefined
-  const groups: { name: string | undefined; lines: typeof finals }[] = []
+  const groups: { name: import('../stt/voice-evidence').VoiceLabel | undefined; lines: typeof finals }[] = []
   for (const line of finals) {
     const name = line.participantId ? undefined : live.estimates?.get(line.id)
     const last = groups.at(-1)
@@ -171,7 +171,7 @@ export function LiveTranscript({ live, dismiss }: { live: LiveSession; dismiss?:
             {t.label ?? SPEAKER_LABEL[t.speaker]}　{fmtTime(t.at)}
             {t.name && (
               <>
-                　推定・{t.name}
+                　{typeof t.name === 'string' ? '推定・' + t.name : '無記名の推定・' + t.name.temporary}
                 {dismiss && (
                   <ion-button
                     size="small"

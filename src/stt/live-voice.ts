@@ -2,11 +2,11 @@ import { liveQuery } from 'dexie'
 import type { Settings } from '../config'
 import type { AppDB, VoiceProfile } from '../db'
 import type { Segment } from '../transcript/store'
-import { scopeCurrent, type VoiceScope, voiceName, voiceUsable } from '../voice-profiles'
+import { revokeVoices, scopeCurrent, type VoiceScope, voiceName, voiceRevoked, voiceUsable } from '../voice-profiles'
 import { eligible, expired, type LearningInput, learnVoice, type SourceLine } from './learn-voice'
 import { verifyFile, voiceFile, voiceRevision } from './model'
 import type { PcmFrame, SttText } from './types'
-import { VoiceEvidence, type VoiceWindow } from './voice-evidence'
+import { VoiceEvidence, type VoiceLabel, type VoiceWindow } from './voice-evidence'
 
 export class LiveVoice {
   private registration?: { db: AppDB; scope: VoiceScope; settings: Settings; profiles: VoiceProfile[] }
@@ -24,7 +24,7 @@ export class LiveVoice {
   private first = Infinity
   private last = -Infinity
   private lines = new WeakMap<Segment, SourceLine>()
-  labels = new Map<number, string>()
+  labels = new Map<number, VoiceLabel>()
   ready = false
   constructor(
     private changed: () => void,
@@ -68,7 +68,7 @@ export class LiveVoice {
         const temporary = profiles.filter((p) => p.expiresAt !== undefined)
         if (temporary.length) {
           const now = Date.now()
-          if (temporary.some((p) => !voiceUsable(p, now))) return failed()
+          if (temporary.some((p) => voiceRevoked(db, p.id) || !voiceUsable(p, now))) return failed()
           const deadline = temporary.reduce((t, p) => Math.min(t, p.expiresAt!), Infinity)
           const elapsedEnd = performance.now() + (deadline - now)
           let observed = now
@@ -76,6 +76,10 @@ export class LiveVoice {
           this.valid = () => {
             const current = Date.now()
             if (current < observed || current >= deadline || performance.now() >= elapsedEnd) {
+              const invalid = temporary.filter(
+                (p) => current < observed || p.expiresAt! <= current || p.expiresAt === deadline,
+              )
+              void revokeVoices(db, invalid).catch(() => {}) // Remain blocked until the next scheduled cleanup.
               failed()
               return false
             }
@@ -208,7 +212,7 @@ export class LiveVoice {
   }
   refresh(segments: readonly Segment[], edited: WeakSet<Segment>) {
     if (!this.valid()) return
-    const labels = new Map<number, string>()
+    const labels = new Map<number, VoiceLabel>()
     for (const seg of segments) {
       const line = this.lines.get(seg)
       const label = line && !edited.has(seg) && this.evidence?.estimate(line)
