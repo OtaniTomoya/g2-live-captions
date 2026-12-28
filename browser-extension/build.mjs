@@ -1,6 +1,6 @@
 import { writeFile } from 'node:fs/promises'
 import { build } from 'vite'
-import { extensionSocketUrl } from '../src/providers.ts'
+import { BROWSER_EMAIL, extensionSocketUrl } from '../src/providers.ts'
 
 const url = extensionSocketUrl()
 const root = 'browser-extension'
@@ -9,7 +9,7 @@ await build({
   configFile: false,
   root,
   publicDir: false,
-  define: { __BROWSER_RELAY__: JSON.stringify(url ?? '') },
+  define: { __BROWSER_EMAIL__: JSON.stringify(BROWSER_EMAIL), __BROWSER_RELAY__: JSON.stringify(url ?? '') },
   build: { emptyOutDir: true, rollupOptions: { input, output: { entryFileNames: '[name].js' } } },
 })
 const manifest = {

@@ -1,8 +1,8 @@
 import { reset } from 'cloudflare:test'
 import { env as bindings } from 'cloudflare:workers'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { browserChannel, type ChannelStatus } from '../../src/browser-channel'
-import worker, { type Env } from '../../worker/browser'
+import worker, { BrowserRelay, type Env } from '../../worker/browser'
 import { jpeg } from '../browser-jpeg'
 
 const env = bindings as Env
@@ -24,6 +24,7 @@ async function open(origin: string) {
   return ws
 }
 afterEach(async () => {
+  vi.restoreAllMocks()
   for (const ws of sockets) ws.close(1000)
   sockets.clear()
   await reset()
@@ -209,4 +210,60 @@ it('drops stale close notifications after replacement', async () => {
   client.close()
   expect(ws.readyState).not.toBe(1)
   expect(states).toHaveLength(1)
+})
+
+it('exchanges and transfers only after a single invitation and independent comparisons', async () => {
+  const send = vi.spyOn(BrowserRelay.prototype, 'sendInvitation').mockResolvedValue(undefined)
+  const pc: ChannelStatus[] = [],
+    app: ChannelStatus[] = []
+  const start = browserChannel(
+    await open(env.EXTENSION_ORIGIN),
+    env.SERVICE_ORIGIN,
+    { kind: 'browser', key: env.BROWSER_KEY, mail: true },
+    () => true,
+    (s) => pc.push(s),
+  )
+  await expect.poll(() => pc.at(-1)?.kind).toBe('mailOpen')
+  const accept = vi.fn(async (_image: ArrayBuffer, _signal: AbortSignal) => true)
+  const join = browserChannel(
+    await open(env.APP_ORIGIN),
+    env.SERVICE_ORIGIN,
+    { kind: 'phone', code: null, accept },
+    () => true,
+    (s) => app.push(s),
+  )
+  for (const states of [pc, app]) await expect.poll(() => states.at(-1)?.kind).toBe('mailPair')
+  expect(send).not.toHaveBeenCalled()
+  join.invite()
+  start.invite()
+  start.invite()
+  for (const states of [pc, app]) await expect.poll(() => states.at(-1)?.kind).toBe('mailSent')
+  expect(send).toHaveBeenCalledOnce()
+  expect(start.send(jpeg(), async () => true)).toBe(false)
+  const response = await worker.fetch(
+    new Request(env.SERVICE_ORIGIN + '/invite', {
+      method: 'POST',
+      headers: {
+        Origin: env.SERVICE_ORIGIN,
+        'Content-Type': 'application/octet-stream',
+        'CF-Connecting-IP': '192.0.2.2',
+      },
+      body: send.mock.calls[0]![0],
+    }),
+    env,
+  )
+  expect(response.status).toBe(204)
+  for (const states of [pc, app]) await expect.poll(() => states.at(-1)?.kind).toBe('verify')
+  const state = pc.at(-1)
+  if (state?.kind !== 'verify') throw Error()
+  expect(app.at(-1)).toEqual(state)
+  expect([...pc, ...app].some((s) => s.kind === 'offer')).toBe(false)
+  join.approve(state.compare)
+  expect(start.send(jpeg(), async () => true)).toBe(false)
+  start.approve(state.compare)
+  await expect.poll(() => pc.at(-1)?.kind).toBe('ready')
+  expect(start.send(jpeg(), async () => true)).toBe(true)
+  await expect.poll(() => pc.at(-1)).toEqual({ kind: 'ready', received: 1 })
+  expect(accept).toHaveBeenCalledOnce()
+  expect(accept.mock.calls[0]![0]).toEqual(jpeg())
 })

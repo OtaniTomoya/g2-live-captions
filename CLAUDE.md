@@ -47,6 +47,7 @@ agents.
 - When a chunk is done (a usable build), open `dev` → `main`, get it reviewed the same way, merge.
 
 ## Repo map
+- §159 worker/browser/invite.ts handles optional email pairing with browser-channel.ts. See test/browser-invite.test.ts and test/worker/browser-relay.test.ts.
 - §158 src/ui/browser-receiver.tsx pairs once per screenshot in chat-photo.tsx. See test/history.test.tsx.
 - §157 browser-extension builds the private screenshot side panel. See test/browser-capture.test.ts, browser-panel.test.ts and relay-origin.test.ts.
 - §156 src/browser-channel.ts and browser-image.ts handle ephemeral HPKE image transfers. See test/browser-image.test.ts and test/worker/browser-channel.test.ts.

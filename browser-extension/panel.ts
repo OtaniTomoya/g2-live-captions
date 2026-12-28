@@ -3,6 +3,7 @@ import { browserKey } from '../src/browser-protocol'
 import { preparePhoto } from '../src/chat-photo'
 import { bindScreen, type ScreenTarget } from './capture'
 
+declare const __BROWSER_EMAIL__: boolean
 declare const __BROWSER_RELAY__: string
 const endpoint = __BROWSER_RELAY__
 const el = (id: string) => document.getElementById(id)!
@@ -43,7 +44,10 @@ function invalidate() {
   if (transmitting) session?.close()
   else status('撮影対象が変わったため画像を破棄しました。対象のタブで撮影し直してください。')
 }
+let awaitingMail = false
 function update(s: ChannelStatus) {
+  if (s.kind === 'mailSent') awaitingMail = false
+  el('invite').hidden = s.kind !== 'mailPair'
   el('match').hidden = s.kind !== 'offer' && s.kind !== 'verify'
   el('value').textContent = compare = ''
   approve.hidden = s.kind !== 'verify'
@@ -51,6 +55,23 @@ function update(s: ChannelStatus) {
   capture.disabled = !ready
   el('screen').hidden = !ready && s.kind !== 'busy'
   switch (s.kind) {
+    case 'mailOpen':
+      status('60秒以内にスマホの「メールで接続」を押してください。')
+      break
+    case 'mailPair':
+      status('スマホから接続の申し込みがありました。心当たりがなければ接続を終了してください。')
+      break
+    case 'sendingMail':
+      status('確認メールを送信しています。')
+      break
+    case 'mailSent':
+      status(
+        'このパネルとスマホを開いたまま、5分以内にPCの別ウィンドウでメールのリンクを開き、接続を確認してください。',
+      )
+      break
+    case 'exchanging':
+      status('照合番号を準備しています。')
+      break
     case 'offer':
       el('label').textContent = '接続コード'
       el('value').textContent = s.code
@@ -86,15 +107,18 @@ function update(s: ChannelStatus) {
           ? '画像を受け取ったか不明です。再送前にスマホを確認してください。'
           : received
             ? 'スマホが画像を受け取りました。接続が終了しました。'
-            : '接続が終了しました。再接続するには中継先とキーを確認してください。',
+            : awaitingMail
+              ? '招待を完了できませんでした。送信は1分に1回、24時間に10回までです。中継先とキーを確認するか、コードで接続してください。'
+              : '接続が終了しました。再接続するには中継先とキーを確認してください。',
       )
   }
 }
-button('start').onclick = () => {
+function start(mail: boolean) {
   if (session || document.hidden) return
   const credential = key.value
   key.value = ''
   if (!browserKey.safeParse(credential).success) return status('中継専用キーの形式を確認してください。')
+  awaitingMail = mail
   received = false
   const id = ++generation
   el('setup').hidden = true
@@ -104,13 +128,21 @@ button('start').onclick = () => {
     const client = browserChannel(
       new WebSocket(endpoint),
       endpoint.replace(/^wss:/, 'https:').slice(0, -'/browser'.length),
-      { kind: 'browser', key: credential },
+      { kind: 'browser', key: credential, mail },
       () => id === generation,
       update,
     )
     if (id === generation) session = client
   } catch {
     update({ kind: 'ended', uncertain: false })
+  }
+}
+button('start').onclick = () => start(false)
+if (__BROWSER_EMAIL__) {
+  button('mail').hidden = false
+  button('mail').onclick = () => start(true)
+  button('deliver').onclick = () => {
+    if (!document.hidden && !el('invite').hidden) session?.invite()
   }
 }
 button('stop').onclick = () => session?.close()

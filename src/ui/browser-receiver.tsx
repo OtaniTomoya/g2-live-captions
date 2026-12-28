@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { browserChannel, type ChannelStatus } from '../browser-channel'
 import { pairingCode } from '../browser-protocol'
 import { preparePhoto } from '../chat-photo'
+import { BROWSER_EMAIL } from '../providers'
 import { evValue, Hint, WarnCard } from './common'
 
 type Intake = {
@@ -34,10 +35,10 @@ export function BrowserReceiver({ endpoint, signal, active, finish }: Intake) {
       close()
     }
   }, [signal])
-  function connect() {
+  function connect(mail: boolean) {
     if (channel.current || !valid()) return
-    const result = pairingCode.safeParse(code.trim().toUpperCase())
-    if (!result.success) return explain('拡張に表示された英数字6文字を入力してください。')
+    const pairing = mail ? null : pairingCode.safeParse(code.trim().toUpperCase()).data
+    if (pairing === undefined) return explain('拡張に表示された英数字6文字を入力してください。')
     edit('')
     explain('')
     start(true)
@@ -69,7 +70,7 @@ export function BrowserReceiver({ endpoint, signal, active, finish }: Intake) {
         chosen = undefined
         close()
         show(undefined)
-        explain('接続が終了しました。画像は添付していません。閉じてから新しいコードで接続してください。')
+        explain('接続が終了しました。画像は添付していません。閉じてから接続をやり直してください。')
       }
       report(state)
     }
@@ -78,7 +79,7 @@ export function BrowserReceiver({ endpoint, signal, active, finish }: Intake) {
       const client = browserChannel(
         socket,
         new URL(endpoint).origin.replace(/^wss:/, 'https:'),
-        { kind: 'phone', code: result.data, accept },
+        { kind: 'phone', code: pairing, accept },
         valid,
         update,
       )
@@ -109,12 +110,29 @@ export function BrowserReceiver({ endpoint, signal, active, finish }: Intake) {
               />
             </ion-item>
           </ion-list>
-          <ion-button data-testid="browser-join" onClick={connect}>
+          <ion-button data-testid="browser-join" onClick={() => connect(false)}>
             ブラウザーに接続
           </ion-button>
+          {BROWSER_EMAIL && (
+            <>
+              <Hint>
+                PCの拡張で「メール接続を開始」を押した方は、コードを入力せずにこちらを選びます。確認メールはPCで開いてください。
+              </Hint>
+              <ion-button fill="outline" data-testid="browser-mail" onClick={() => connect(true)}>
+                メールで接続
+              </ion-button>
+            </>
+          )}
         </>
       )}
       {started && !stage && <Hint>接続しています。</Hint>}
+      {stage?.kind === 'mailPair' && (
+        <Hint>PCで「確認メールを送る」を押してください。スマホはこのまま開いておいてください。</Hint>
+      )}
+      {stage?.kind === 'mailSent' && (
+        <Hint>5分以内にPCでメールのリンクを開き、接続を確認してください。スマホはこのまま開いておいてください。</Hint>
+      )}
+      {stage?.kind === 'exchanging' && <Hint>照合番号を準備しています。</Hint>}
       {stage?.kind === 'verify' && (
         <>
           <Hint>ブラウザーと全32桁を照合してください。違う場合は閉じてください。</Hint>

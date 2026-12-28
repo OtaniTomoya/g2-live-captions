@@ -1157,14 +1157,17 @@ describe('§73 photo attachment', () => {
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
   })
-  async function connectedScreen() {
+  async function connectedScreen(mail = false) {
+    vi.spyOn(providers, 'BROWSER_EMAIL', 'get').mockReturnValue(mail)
     vi.stubGlobal('origin', 'https://app.invalid')
     vi.spyOn(providers, 'browserSocketUrl').mockReturnValue('wss://relay.invalid/browser')
     vi.stubGlobal('WebSocket', vi.fn(class {}))
     const lifetime = new AbortController()
     const close = vi.fn(() => lifetime.abort())
     const approve = vi.fn()
-    const channel = vi.spyOn(channels, 'browserChannel').mockReturnValue({ close, approve, send: vi.fn() })
+    const channel = vi
+      .spyOn(channels, 'browserChannel')
+      .mockReturnValue({ close, approve, send: vi.fn(), invite: vi.fn() })
     const h = await openPhoto()
     const { bitmap, file, decode } = fakeImage()
     bitmap.width = bitmap.height = 2
@@ -1174,17 +1177,31 @@ describe('§73 photo attachment', () => {
     await click(send())
     expect(decode).not.toHaveBeenCalled()
     expect(h.ask).not.toHaveBeenCalled()
-    const field = $('[data-testid=browser-code]')
-    await input(field, 'AB01IO')
-    await click($('[data-testid=browser-join]'))
-    expect(channel).not.toHaveBeenCalled()
-    await input(field, 'ABCDEF')
-    await click($('[data-testid=browser-join]'))
+    if (mail) await click($('[data-testid=browser-mail]'))
+    else {
+      expect(top().querySelector('[data-testid=browser-mail]')).toBeNull()
+      const field = $('[data-testid=browser-code]')
+      await input(field, 'AB01IO')
+      await click($('[data-testid=browser-join]'))
+      expect(channel).not.toHaveBeenCalled()
+      await input(field, 'ABCDEF')
+      await click($('[data-testid=browser-join]'))
+    }
     expect(channel).toHaveBeenCalledOnce()
     const [, origin, role, valid, notify] = channel.mock.calls[0]!
     expect(origin).toBe('https://relay.invalid')
     if (role.kind !== 'phone') throw Error()
-    expect(role.code).toBe('ABCDEF')
+    expect(role.code).toBe(mail ? null : 'ABCDEF')
+    if (mail) {
+      notify({ kind: 'mailPair' })
+      await settle()
+      expect(top().textContent).toContain('確認メールを送る')
+      notify({ kind: 'mailSent' })
+      await settle()
+      expect(top().textContent).toContain('5分以内')
+      expect(approve).not.toHaveBeenCalled()
+      notify({ kind: 'exchanging' })
+    }
     const compare = 'abcd'.repeat(8)
     notify({ kind: 'verify', compare })
     await settle()
@@ -1195,6 +1212,11 @@ describe('§73 photo attachment', () => {
     notify({ kind: 'busy' })
     return { ...h, valid, notify, close, role, lifetime, decode, bitmap }
   }
+  it('§159 joins a pending invitation without code entry and still compares', async () => {
+    const { ask } = await connectedScreen(true)
+    expect(ask).not.toHaveBeenCalled()
+    await click($('[data-testid=browser-cancel]'))
+  })
   it.each(['disconnect', 'cancel'])('§158 drops a late bitmap after %s during decode', async (why) => {
     const { ask, notify, role, lifetime, decode, bitmap } = await connectedScreen()
     let release = () => {}

@@ -10,6 +10,11 @@
 <input id="key" type="password" maxlength="128" autocomplete="off" spellcheck="false">
 <p>キーはこの接続にだけ使います。接続先を確認してください。</p><code id="host"></code>
 <button type="button" id="start">接続コードを発行</button>
+<button type="button" id="mail" class="secondary" hidden>メール接続を開始</button>
+</section>
+<section id="invite" hidden>
+<p>スマホでもメール接続を選びましたか？ 中継先に登録した自分の宛先に確認リンクを1通送ります。1分に1回、24時間で10回までです。</p>
+<button type="button" id="deliver">確認メールを送る</button>
 </section>
 <section id="match" hidden>
 <strong id="label"></strong><output id="value"></output>

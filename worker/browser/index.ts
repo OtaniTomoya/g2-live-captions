@@ -1,5 +1,6 @@
 import type {
   DurableObjectNamespace,
+  DurableObjectState,
   WebSocketPair as Pair,
   RateLimit,
   WebSocket as Socket,
@@ -7,8 +8,11 @@ import type {
 } from '@cloudflare/workers-types'
 import { browserKey, control, type RelayOutput } from '../../src/browser-protocol'
 
+import { boundedText } from '../form'
+import { configured, deliver, landing, type Mail } from './invite'
+
 declare const WebSocketPair: typeof Pair
-export interface Env {
+export interface Env extends Mail {
   APP_ORIGIN: string
   SERVICE_ORIGIN: string
   EXTENSION_ORIGIN: string
@@ -32,13 +36,35 @@ export default {
         env.APP_ORIGIN === env.SERVICE_ORIGIN ||
         !/^chrome-extension:\/\/[a-p]{32}$/.test(env.EXTENSION_ORIGIN) ||
         !browserKey.safeParse(env.BROWSER_KEY).success ||
+        !ip ||
+        h.has('Cookie') ||
+        h.has('Authorization')
+      )
+        return deny()
+      if (req.url === env.SERVICE_ORIGIN + '/invite') {
+        if (!configured(env) || h.has('Upgrade')) return deny()
+        if (req.method === 'GET') return landing()
+        if (
+          req.method !== 'POST' ||
+          origin !== env.SERVICE_ORIGIN ||
+          h.get('Content-Type') !== 'application/octet-stream' ||
+          !req.body
+        )
+          return deny()
+        if (!(await env.RATE.limit({ key: ip })).success || !(await env.RATE.limit({ key: 'global' })).success)
+          return deny(429)
+        const token = await boundedText(req.body, 64, true).catch(() => null)
+        if (!token || !/^[a-f0-9]{64}$/.test(token)) return deny()
+        return (await env.BROWSER.getByName('owner').fetch(req.url, {
+          method: 'POST',
+          body: token,
+        })) as unknown as Response
+      }
+      if (
         req.url !== env.SERVICE_ORIGIN + '/browser' ||
         req.method !== 'GET' ||
         h.get('Upgrade')?.toLowerCase() !== 'websocket' ||
-        h.has('Cookie') ||
-        h.has('Authorization') ||
         h.has('Sec-WebSocket-Protocol') ||
-        !ip ||
         (origin !== env.EXTENSION_ORIGIN && origin !== env.APP_ORIGIN)
       )
         return deny()
@@ -65,7 +91,11 @@ import { alphabet, maxImageFrame } from '../../src/browser-protocol'
 const flow = createMachine({
   initial: 'offer',
   states: {
-    offer: { on: { join: 'recipient' } },
+    offer: { on: { join: 'recipient', mailStart: 'mail' } },
+    mail: { on: { mailJoin: 'paired' } },
+    paired: { on: { invite: 'sending' } },
+    sending: { on: { sent: 'invited' } },
+    invited: { on: { redeem: 'recipient' } },
     recipient: { on: { enc: 'compare' } },
     compare: { on: { browser: 'browser', phone: 'phone' } },
     browser: { on: { phone: 'ready' } },
@@ -77,6 +107,8 @@ const flow = createMachine({
 type Session = {
   host: Peer
   phone?: Peer
+  token?: string
+  publicKey?: string
   code: string
   tries: number
   end: number
@@ -95,14 +127,17 @@ export class BrowserRelay {
   private current: Session | undefined
   private timer: ReturnType<typeof setTimeout> | undefined
   constructor(
-    _state: unknown,
+    private readonly ctx: DurableObjectState,
     private readonly env: Env,
-  ) {}
+  ) {
+    ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS invitations(issued INTEGER)')
+  }
   fetch(req: Request) {
+    if (req.method === 'POST' && req.url === this.env.SERVICE_ORIGIN + '/invite') return this.redeem(req)
     this.expire()
     const host = req.headers.get('Origin') === this.env.EXTENSION_ORIGIN
     const offer = this.current
-    if (this.peers.size >= 8 || (host ? !!offer : !offer?.code)) return deny()
+    if (this.peers.size >= 8 || (host ? !!offer : !offer?.code || !!offer.phone)) return deny()
     const now = Date.now()
     this.admissions = this.admissions.filter((time) => time > now - 60000)
     if (this.admissions.length >= 30) return deny(429)
@@ -147,7 +182,8 @@ export class BrowserRelay {
           if (raw.length > 512 || /[^ -~]/.test(raw)) return close()
           const data = control.parse(JSON.parse(raw))
           if (!s) {
-            if (!host || data.type !== 'start' || !equal(data.key, this.env.BROWSER_KEY)) return close()
+            if (!host || (data.type !== 'start' && data.type !== 'mailStart') || !equal(data.key, this.env.BROWSER_KEY))
+              return close()
             const code = Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => alphabet[b & 31]).join('')
             this.current = {
               host: peer,
@@ -159,20 +195,34 @@ export class BrowserRelay {
               state: getInitialSnapshot(flow),
             }
             for (const waiting of this.peers) if (waiting !== peer) this.drop(waiting)
-            this.send(peer, { type: 'offer', code })
+            if (data.type === 'mailStart') {
+              if (!configured(this.env)) return close()
+              advance(this.current, 'mailStart')
+              this.send(peer, { type: 'mailOpen' })
+            } else this.send(peer, { type: 'offer', code })
           } else if (!host && !s.phone && offer === s) {
-            if (data.type !== 'join' || !equal(data.code, s.code)) {
-              if (++s.tries >= 5) this.drop(s.host)
-              return close()
+            if (s.state.matches('mail') && data.type === 'mailJoin') {
+              advance(s, 'mailJoin')
+              s.phone = peer
+              s.publicKey = data.publicKey
+              s.end = t + 60000
+              this.send(s.host, { type: 'mailPair' })
+              this.send(peer, { type: 'mailPair' })
+            } else {
+              if (!s.state.matches('offer') || data.type !== 'join' || !equal(data.code, s.code)) {
+                if (++s.tries >= 5) this.drop(s.host)
+                return close()
+              }
+              advance(s, 'join')
+              s.phone = peer
+              s.code = ''
+              s.end = t + 60000
+              this.send(s.host, { type: 'recipient', publicKey: data.publicKey })
             }
-            advance(s, 'join')
-            s.phone = peer
-            s.code = ''
-            s.end = t + 60000
-            this.send(s.host, { type: 'recipient', publicKey: data.publicKey })
           } else if (peer !== s.host && peer !== s.phone) return close()
           else if (data.type === 'ping') this.send(peer, { type: 'pong' })
           else if (!s.phone) return close()
+          else if (host && data.type === 'invite') void this.dispatch(s)
           else if (host && data.type === 'enc') {
             advance(s, 'enc')
             this.send(s.phone, data)
@@ -196,6 +246,65 @@ export class BrowserRelay {
     })
     this.schedule()
     return new Response(null, { status: 101, webSocket: client } as ResponseInit)
+  }
+  async sendInvitation(token: string) {
+    await deliver(this.env, token)
+  }
+  private async dispatch(s: Session) {
+    try {
+      advance(s, 'invite')
+      const now = Date.now()
+      s.end = now + 15000
+      const sql = this.ctx.storage.sql
+      sql.exec('DELETE FROM invitations WHERE issued<=?', now - 86400000)
+      const { n, last } = sql
+        .exec<{ n: number; last: number | null }>('SELECT count(*) AS n,max(issued) AS last FROM invitations')
+        .one()
+      if (n >= 10 || (last !== null && now - last < 60000)) throw Error()
+      sql.exec('INSERT INTO invitations(issued) VALUES(?)', now)
+      await this.ctx.storage.sync()
+      this.expire()
+      if (this.current !== s || !s.phone || s.host.ws.readyState !== 1 || s.phone.ws.readyState !== 1) throw Error()
+      const token = Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, '0')).join(
+        '',
+      )
+      await this.sendInvitation(token)
+      this.expire()
+      if (this.current !== s) return
+      advance(s, 'sent')
+      s.token = token
+      s.end = Date.now() + 300000
+      this.send(s.host, { type: 'mailSent' })
+      this.send(s.phone, { type: 'mailSent' })
+      this.schedule()
+    } catch {
+      if (this.current === s) this.drop(s.host)
+    }
+  }
+  private async redeem(req: Request) {
+    if (!req.body) return deny()
+    const token = await boundedText(req.body, 64, true)
+    this.expire()
+    const s = this.current
+    if (!s?.phone || !s.publicKey || !s.token || !/^[a-f0-9]{64}$/.test(token) || !equal(token, s.token)) return deny()
+    try {
+      if (s.host.ws.readyState !== 1 || s.phone.ws.readyState !== 1) throw Error()
+      advance(s, 'redeem')
+      const code = s.code
+      const publicKey = s.publicKey
+      s.code = ''
+      delete s.token
+      delete s.publicKey
+      s.end = Date.now() + 60000
+      this.send(s.phone, { type: 'mailApproved', code })
+      this.send(s.host, { type: 'mailApproved', code })
+      this.send(s.host, { type: 'recipient', publicKey })
+      this.schedule()
+      return deny(204)
+    } catch {
+      this.drop(s.host)
+      return deny()
+    }
   }
   private send(peer: Peer, data: RelayOutput | ArrayBuffer) {
     if (peer.ws.readyState !== 1) throw Error()

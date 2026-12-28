@@ -11,6 +11,9 @@ const enc = z.strictObject({ type: z.literal('enc'), enc: point })
 const id = z.int().min(1).max(0xffffffff)
 const ack = z.strictObject({ type: z.literal('ack'), id })
 export const control = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('mailStart'), key: browserKey }),
+  z.strictObject({ type: z.literal('mailJoin'), publicKey: point }),
+  z.strictObject({ type: z.literal('invite') }),
   z.strictObject({ type: z.literal('start'), key: browserKey }),
   z.strictObject({ type: z.literal('join'), code: pairingCode, publicKey: point }),
   enc,
@@ -20,6 +23,10 @@ export const control = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('ping') }),
 ])
 export const relayOutput = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('mailOpen') }),
+  z.strictObject({ type: z.literal('mailPair') }),
+  z.strictObject({ type: z.literal('mailSent') }),
+  z.strictObject({ type: z.literal('mailApproved'), code: pairingCode }),
   z.strictObject({ type: z.literal('offer'), code: pairingCode }),
   z.strictObject({ type: z.literal('recipient'), publicKey: point }),
   enc,
