@@ -87,17 +87,34 @@ it('does not evict previous generations when full', async () => {
   expect((await send(await put(), new Uint8Array(40))).status).toBe(409)
   expect(await list()).toEqual(full)
 })
-it('expires on alarm and changes the revision', async () => {
+it('purges on alarm and reschedules without any client request', async () => {
+  const cmd = await put()
+  expect((await send(cmd, new Uint8Array(40))).status).toBe(201)
+  const later = await put()
+  expect((await send(later, new Uint8Array(40))).status).toBe(201)
+  const { revision } = await list()
+  const next = Date.now() + 86400000
+  await runInDurableObject(stub(), (_, ctx) => {
+    ctx.storage.sql.exec('UPDATE generations SET expires=CASE WHEN id=? THEN 0 ELSE ? END', cmd.id, next)
+  })
+  expect(await runDurableObjectAlarm(stub())).toBe(true)
+  await runInDurableObject(stub(), async (_, ctx) => {
+    const { sql } = ctx.storage
+    expect(sql.exec('SELECT id FROM generations').toArray()).toEqual([{ id: later.id }])
+    expect(sql.exec('SELECT id FROM chunks').toArray()).toEqual([{ id: later.id }])
+    expect(sql.exec('SELECT revision FROM control').one().revision).not.toBe(revision)
+    expect(await ctx.storage.getAlarm()).toBe(next)
+  })
+})
+it('rejects an expired generation even if its alarm is late', async () => {
   const cmd = await put()
   expect((await send(cmd, new Uint8Array(40))).status).toBe(201)
   const { revision } = await list()
   await runInDurableObject(stub(), (_, ctx) => {
     ctx.storage.sql.exec('UPDATE generations SET expires=0')
   })
-  expect(await runDurableObjectAlarm(stub())).toBe(true)
-  const result = await list()
-  expect(result.revision).not.toBe(revision)
-  expect(result.generations).toEqual([])
+  expect((await send({ op: 'read', id: cmd.id, revision })).status).toBe(412)
+  expect((await list()).generations).toEqual([])
 })
 it('keeps unexpired data on clock rollback and rejects new uploads', async () => {
   const cmd = await put()
