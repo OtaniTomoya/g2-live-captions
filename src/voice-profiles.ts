@@ -129,12 +129,12 @@ export function validVoiceClock(clock: VoiceClock | undefined, now: number) {
 // Commit the clock and invalidations first. A failed deletion must not revive
 // registrations after reopening the database. Voice IDs are never reused.
 export async function purgeVoices(db: AppDB, at?: number) {
-  const removed = await db.transaction('rw', db.voices, db.voiceClock, async () => {
+  const checked = await db.transaction('rw', db.voices, db.voiceClock, async () => {
     const rows = await db.voices.orderBy('expiresAt').toArray()
     const previous = await db.voiceClock.get('clock')
     if (!rows.length) {
       if (previous) await db.voiceClock.clear()
-      return []
+      return undefined
     }
     const next = advanceVoiceClock(previous, at)
     const invalid = new Set(next.invalid)
@@ -150,10 +150,13 @@ export async function purgeVoices(db: AppDB, at?: number) {
     for (const row of remove) ids.add(row.id)
     next.invalid = remove.map((row) => row.id)
     await db.voiceClock.put(next)
-    return next.invalid
+    return { clock: next, ids: new Set(rows.map((row) => row.id)) }
   })
+  if (!checked) return
+  const removed = checked.clock.invalid
   if (removed.length) {
     await db.voices.bulkDelete(removed)
     for (const id of removed) revoked.get(db)?.delete(id)
   }
+  return checked
 }

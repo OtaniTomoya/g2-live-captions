@@ -335,3 +335,55 @@ it('§146 gives a later guest a full lifetime after a clock stall before their c
   await purgeVoices(db, now + 30 * day)
   expect(await db.voices.count()).toBe(0)
 })
+
+it('§146 persists a rollback detected on matching startup before a clock restore and a failed delete', async () => {
+  const { db, store } = await prepare()
+  window.dispatchEvent(new Event('pagehide'))
+  const mode = store.get().modes[0]!
+  const scope = { modeId: mode.id, modeName: mode.name, generation: 'one' }
+  const now = Date.now()
+  const time = vi.spyOn(Date, 'now').mockReturnValue(now)
+  await saveVoice(
+    db,
+    scope,
+    {
+      name: '一時話者1',
+      self: false,
+      vector: sample(),
+      consentAt: now - 10000,
+      expiresAt: now - 10000 + 30 * 86400000,
+    },
+    store.get().settings,
+    () => true,
+  )
+  const [id] = await db.voices.toCollection().primaryKeys()
+  const { LiveVoice } = await import('../src/stt/live-voice')
+  const reject = () => {
+    throw new Error('simulated deletion failure')
+  }
+  db.voices.hook('deleting', reject)
+  const load = vi.spyOn(db.voiceFiles, 'get')
+  const attempt = async () => {
+    const failed = vi.fn()
+    const session = new LiveVoice(vi.fn(), failed)
+    session.start(db, scope, store.get().settings)
+    try {
+      await vi.waitFor(() => expect(failed).toHaveBeenCalledOnce())
+    } finally {
+      session.stop()
+    }
+  }
+  try {
+    time.mockReturnValue(now - 1000)
+    await attempt()
+    time.mockReturnValue(now)
+    expect(await db.voices.count()).toBe(1)
+    expect((await db.voiceClock.get('clock'))?.invalid).toContain(id)
+    await attempt()
+    expect(load).not.toHaveBeenCalled()
+  } finally {
+    db.voices.hook('deleting').unsubscribe(reject)
+  }
+  await purgeVoices(db)
+  expect(await db.voices.count()).toBe(0)
+})

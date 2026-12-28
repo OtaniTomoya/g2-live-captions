@@ -3,11 +3,10 @@ import type { Settings } from '../config'
 import type { AppDB, VoiceProfile } from '../db'
 import type { Segment } from '../transcript/store'
 import {
-  advanceVoiceClock,
+  purgeVoices,
   revokeVoices,
   scopeCurrent,
   type VoiceScope,
-  validVoiceClock,
   voiceName,
   voiceRevoked,
   voiceUsable,
@@ -86,19 +85,13 @@ export class LiveVoice {
     const signal = this.abort.signal
     const temporary = this.registration?.profiles.filter((p) => p.expiresAt !== undefined) ?? []
     if (temporary.length) {
-      const next = await db.transaction('rw', db.voiceClock, async () => {
-        const clock = await db.voiceClock.get('clock')
-        const updated = advanceVoiceClock(clock)
-        if (
-          signal.aborted ||
-          !validVoiceClock(clock, updated.at) ||
-          temporary.some((p) => updated.invalid.includes(p.id))
-        )
-          throw new Error()
-        await db.voiceClock.put(updated)
-        return updated
-      })
+      // Commit any observed rollback before reporting failure. A restored
+      // clock must not revive these IDs between scheduled cleanups.
+      const checked = await purgeVoices(db)
       signal.throwIfAborted()
+      if (!checked || temporary.some((p) => !checked.ids.has(p.id) || checked.clock.invalid.includes(p.id)))
+        return failed()
+      const next = checked.clock
       const now = next.at
       if (temporary.some((p) => voiceRevoked(db, p.id) || !voiceUsable(p, now, next.logical))) return failed()
       const deadline = temporary.reduce((t, p) => Math.min(t, p.expiresAt!), Infinity)
