@@ -133,8 +133,10 @@ function Review({ id, settings, close }: Screen & { id: string }) {
 }
 type Sharing = { report: (failed: boolean) => void }
 
+import { FolderPanel } from './folder-panel'
 import { MarkdownPanel } from './markdown-panel'
 export function VaultPage() {
+  const [message, say] = useState('')
   const [importing, select] = useState<Settings>()
   const [failed, report] = useState(false)
   const { recovery } = useExportRecovery()
@@ -150,6 +152,7 @@ export function VaultPage() {
       </Hint>
       {recovery}
       {failed && <Hint>ZIPを共有できませんでした。共有先を確認してください。</Hint>}
+      {message && <Hint>{message}</Hint>}
       {settings.privateMode ? (
         <Hint>プライベート中は保管庫を開けません。</Hint>
       ) : importing === settings ? (
@@ -162,6 +165,7 @@ export function VaultPage() {
           <ion-button fill="outline" onClick={() => select(settings)}>
             Markdownを取り込む
           </ion-button>
+          <FolderPanel settings={settings} say={say} />
         </>
       )}
     </Page>
