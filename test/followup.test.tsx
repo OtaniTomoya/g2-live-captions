@@ -324,3 +324,12 @@ it('rejects a credential in saved speech before reservation', async () => {
   expect(transport.calls).toHaveLength(0)
   expect(await db.usage.count()).toBe(0)
 })
+
+it('uses a continuous microphone suffix after excluded tab speech for drafts and agent previews', () => {
+  const t = new TranscriptStore()
+  t.addFinal('予約します', 'self', 0, 1, 1)
+  t.addFinal('取り消してください', 'other', 1, 2, 2, 'tab')
+  expect(recentSpeech(t, 's')).toEqual([])
+  t.addFinal('別の議題', 'other', 2, 3, 3)
+  expect(recentSpeech(t, 's').map((row) => row.text)).toEqual(['別の議題'])
+})

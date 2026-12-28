@@ -67,6 +67,12 @@ export async function questionSpeech(
   const best: Candidate[] = []
   const add = (row: SegmentRow) => {
     signal.throwIfAborted()
+    if (row.source === 'tab') {
+      index++
+      previous = undefined
+      previousScore = 0
+      return
+    }
     const hit = score(row.text, true)
     const prior = previous?.row
     let pair = 0
@@ -84,7 +90,7 @@ export async function questionSpeech(
       if (joined > Math.max(previousScore, hit)) pair = joined
     }
     if (previous) previous.rank = Math.max(previous.rank, pair, hit * 0.8)
-    const edge = index === 0 || index === total - 1
+    const edge = best.length === 0
     const rank = Math.max(edge ? 2 : 0, hit, pair, previousScore * 0.85, samples.get(index) ?? 0)
     previous = { row, index: index++, rank }
     previousScore = hit
@@ -106,7 +112,11 @@ export async function questionSpeech(
     after = last.at
   }
   if (index !== count) throw new Error('speech changed')
-  for (const { at, text, speaker, participantId } of tail) add({ sessionId: id, at, text, speaker, participantId })
+  for (const { at, text, speaker, participantId, source } of tail)
+    add({ sessionId: id, at, text, speaker, participantId, ...(source && { source }) })
+  // Pruning always preserves the newest eligible turn at the end of best.
+  const lastEligible = best.at(-1)
+  if (lastEligible) lastEligible.rank = Math.max(lastEligible.rank, 2)
   const selected: Candidate[] = []
   let capacity = 12000
   for (const candidate of best.sort(priority)) {

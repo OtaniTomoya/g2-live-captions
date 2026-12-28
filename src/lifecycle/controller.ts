@@ -4120,6 +4120,8 @@ export class LifecycleController implements AppController {
             signal,
           )
       if (!active()) return fail('質問を中止しました。')
+      if (!selection.rows.length && !documents && !memory && !settings.search.enabled)
+        return fail('質問に使えるマイクの確定発言がありません。')
       const material = documents?.hits.flatMap((h) => [h.title ?? '', h.text]) ?? []
       if (
         material.some((value) => containsCredential(value, settings)) ||
@@ -4189,7 +4191,8 @@ export class LifecycleController implements AppController {
             }
           }
         }
-        if (!excerpts && !first && !documents && !memory) return fail('回答の根拠が見つかりませんでした。')
+        if (!excerpts && !selection.rows.length && !documents && !memory)
+          return fail('回答の根拠が見つかりませんでした。')
       }
       const incomplete = omitted || selection.incomplete || run.saveIncomplete || gaps.length > 0
       const result = await makeDraft(
@@ -4324,6 +4327,7 @@ export class LifecycleController implements AppController {
     const rows = recentSpeech(run.transcript, run.id, run.draftAfter)
     if (!rows.length) {
       const last = run.transcript.all().at(-1)
+      if (last?.source === 'tab') return refuse('タブの発言後にマイクで話してからお試しください。')
       const over = last && last.id > Math.max(run.draftAfter ?? 0, run.transcript.gapList.at(-1)?.afterId ?? 0)
       return refuse(over ? '直近の発言が長いため、次の発言後にお試しください。' : '新しい確定発言がありません。')
     }
