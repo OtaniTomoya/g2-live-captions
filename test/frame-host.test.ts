@@ -47,9 +47,16 @@ it('focuses the selected visible child without clicks and rejects overlays and r
     visible.mockReturnValue(false)
     expect(() => guard(0, false, point)).toThrow()
     visible.mockReturnValue(true)
+    for (const el of [frame, document.body]) {
+      el.style.transform = 'rotate(180deg)'
+      expect(() => guard(0, false, point)).toThrow()
+      el.style.removeProperty('transform')
+    }
+    guard(0, false, point)
     frame.remove()
     expect(() => guard(0, false, point)).toThrow()
   } finally {
+    document.body.style.removeProperty('transform')
     vi.restoreAllMocks()
     document.body.replaceChildren()
   }

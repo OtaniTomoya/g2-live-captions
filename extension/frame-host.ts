@@ -16,6 +16,23 @@ export function frameGuard(at: (index: number) => Window | null = (i) => window.
       frame.closest('[hidden],[inert],[aria-hidden=true]')
     )
       throw Error()
+    // Rect dimensions alone do not reveal rotation or reflection.
+    for (let node: HTMLElement | null = frame; node; node = node.parentElement) {
+      const style = getComputedStyle(node)
+      for (const prop of ['transform', 'rotate', 'scale', 'offset-path', 'perspective']) {
+        const value = style.getPropertyValue(prop)
+        if (value && value !== 'none') throw Error()
+      }
+      const zoom = style.getPropertyValue('zoom')
+      if (zoom && zoom !== 'normal' && zoom !== '1') throw Error()
+      if (
+        node === frame &&
+        [style.paddingTop, style.paddingLeft, style.paddingBottom, style.paddingRight].some(
+          (value) => parseFloat(value) > 0,
+        )
+      )
+        throw Error()
+    }
     const rect = frame.getBoundingClientRect()
     if (
       !rect.width ||
