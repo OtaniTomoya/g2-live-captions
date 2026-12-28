@@ -521,6 +521,7 @@ export class AppStore {
         previous: NonNullable<Settings['calendar']>,
         next: NonNullable<Settings['calendar']>,
         current: () => boolean,
+        service: 'calendar' | 'drive' = 'calendar',
       ) =>
         edit(() =>
           this.queueSettings(async () => {
@@ -528,14 +529,14 @@ export class AppStore {
             if (
               !active() ||
               !current() ||
-              settings.calendar !== previous ||
+              settings[service] !== previous ||
               previous.generation !== next.generation ||
               previous.origin !== next.origin
             )
               throw new ExpiredScreen()
-            await saveSettings(this.kv, { ...settings, calendar: next })
+            await saveSettings(this.kv, { ...settings, [service]: next })
             // Settings identity owns drafts and in-flight work. Only the opaque credential changed.
-            settings.calendar = next
+            settings[service] = next
           }),
         ),
       verifyMail: async (record: NonNullable<Settings['mail']>) => {
@@ -549,12 +550,14 @@ export class AppStore {
           saved.generation === record.generation
         )
       },
-      verifyCalendar: async (record: NonNullable<Settings['calendar']>) => {
-        if (!active() || this.data.settings.calendar !== record) return false
-        const saved = (await loadSettings(this.kv, { verifyOnly: true })).calendar
+      verifyCalendar: async (record: NonNullable<Settings['calendar']>, service: 'calendar' | 'drive' = 'calendar') => {
+        if (!active() || this.data.settings[service] !== record) return false
+        const persisted = await loadSettings(this.kv, { verifyOnly: true })
+        if (service === 'drive' && persisted.privateMode) return false
+        const saved = persisted[service]
         return (
           active() &&
-          this.data.settings.calendar === record &&
+          this.data.settings[service] === record &&
           saved?.origin === record.origin &&
           saved.generation === record.generation &&
           saved.envelope === record.envelope

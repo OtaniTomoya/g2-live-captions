@@ -133,6 +133,9 @@ export function sttPresets(): readonly SttPreset[] {
     ? [...STT_PRESETS, { id: 'hosted', name: '自分の音声認識サーバー', baseUrl: origin + '/v1' }]
     : STT_PRESETS
 }
+export const DOCS_ORIGIN = 'https://docs.googleapis.com'
+export const DRIVE_WORKERS: ReadonlySet<string> = new Set<string>()
+export const driveOrigin = () => appService(DRIVE_WORKERS)
 export const CALENDAR_WORKERS: ReadonlySet<string> = new Set<string>()
 export const CALENDAR_GOOGLE = ['https://www.googleapis.com', 'https://oauth2.googleapis.com']
 function host(value: string) {
@@ -239,6 +242,7 @@ function isolated(value: string, workers: ReadonlySet<string>) {
     reserved(value, [
       ...[
         SPEECH_SERVERS,
+        DRIVE_WORKERS,
         CALENDAR_WORKERS,
         REMINDER_WORKERS,
         AUDIENCE_WORKERS,
@@ -256,6 +260,7 @@ function isolated(value: string, workers: ReadonlySet<string>) {
         .filter((set) => set !== workers)
         .flatMap((set) => [...set]),
       ...CALENDAR_GOOGLE,
+      DOCS_ORIGIN,
       ...LLM_ORIGINS,
       ...STT_ORIGINS,
       TAVILY,
@@ -276,6 +281,8 @@ export function allowedSearx(origin: string): boolean {
     !reserved(origin, [
       ...MODEL_ORIGINS,
       ...CALENDAR_GOOGLE,
+      DOCS_ORIGIN,
+      ...DRIVE_WORKERS,
       ...CALENDAR_WORKERS,
       ...REMINDER_WORKERS,
       ...AUDIENCE_WORKERS,
@@ -317,6 +324,8 @@ export function networkWhitelist(): readonly string[] {
       ...PORTRAIT_ORIGINS,
       ...SEARXNG_ORIGINS,
       ...CALENDAR_GOOGLE,
+      DOCS_ORIGIN,
+      ...DRIVE_WORKERS,
       ...CALENDAR_WORKERS,
       ...REMINDER_WORKERS,
       ...AUDIENCE_WORKERS,

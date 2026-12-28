@@ -167,6 +167,10 @@ export function SettingsPage() {
           <ion-label>エージェント接続</ion-label>
           <ion-note slot="end">{settings.agents.length}件</ion-note>
         </ion-item>
+        <ion-item button={true} detail={true} onClick={go(<CalendarPage drive={true} />)} data-testid="nav-drive">
+          <ion-label>Google ドライブ</ion-label>
+          <ion-note slot="end">{settings.drive ? '連携情報あり' : '未連携'}</ion-note>
+        </ion-item>
         <ion-item button={true} detail={true} onClick={go(<CalendarPage />)} data-testid="nav-calendar">
           <ion-label>Google カレンダー</ion-label>
           <ion-note slot="end">{settings.calendar ? '連携情報あり' : '未連携'}</ion-note>
@@ -719,7 +723,7 @@ export function DataPage() {
   return (
     <Page title="データを削除" back={true}>
       <Hint>
-        スマホ内のデータを削除します。カレンダー連携中はGoogleの許可の解除も試みます。解除できない場合はGoogleアカウントで許可を取り消してください。共有した文章や接続先に送ったデータは消せません。グラスの接続が切れていると、再接続まで前の表示が残ることがあります。
+        スマホ内のデータを削除します。カレンダーやドライブの連携中は、それぞれGoogleの許可の解除も試みます。解除できない場合はGoogleアカウントで許可を取り消してください。共有した文章や接続先に送ったデータは消せません。グラスの接続が切れていると、再接続まで前の表示が残ることがあります。
       </Hint>
       <ion-list inset={true}>
         <ion-item>
