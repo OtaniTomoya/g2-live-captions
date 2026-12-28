@@ -53,7 +53,11 @@ export async function saveDrive(store: ReturnType<AppStore['forScreens']>, previ
   const { id, previous, generation, outline } = preview
   const { db } = store
   if (!settings.drive || !active() || signal.aborted) return 'changed'
-  if (drivePending(previous)) return 'pending'
+  // Another screen may have reserved this conversation since the preview opened.
+  const latest = await db.sessions.get(id)
+  if (!latest || !active() || signal.aborted) return 'changed'
+  if (drivePending(latest.driveDocument)) return 'pending'
+  if (latest.driveDocument?.id !== previous?.id) return 'changed'
   const client = driveClient(store)
   const token = await client.token(signal).catch(() => undefined)
   if (!token) return 'access'

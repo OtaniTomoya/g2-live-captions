@@ -38,6 +38,7 @@ it.each([
   'private',
   'cancel',
   'pending',
+  'other-attempt',
   'recover',
 ])('reviews the exact outline and handles %s', async (kind) => {
   const { env, db, overlays } = await harness({ ...configured(), drive })
@@ -77,6 +78,7 @@ it.each([
     return
   }
   const confirm = vi.spyOn(overlays, 'confirm').mockImplementationOnce(async () => {
+    if (kind === 'other-attempt') await db.sessions.update(id, { driveDocument: { ...previous, started: Date.now() } })
     if (kind === 'changed') await db.recaps.update(id, { generation: crypto.randomUUID() })
     if (kind === 'leave') window.dispatchEvent(new Event('pagehide'))
     if (kind === 'private') await env.store.update((s) => ({ ...s, privateMode: true }))
@@ -126,6 +128,7 @@ it.each([
     return
   }
   const expected = {
+    'other-attempt': '1分以上待ち',
     changed: '設定や会話が変わりました',
     lost: '届いたか分かりません',
     denied: '書き込み権限',
@@ -133,6 +136,11 @@ it.each([
   }[kind]!
   await vi.waitFor(() => expect(top().textContent).toContain(expected))
   const row = (await db.sessions.get(id))?.driveDocument
+  if (kind === 'other-attempt') {
+    expect(request).not.toHaveBeenCalled()
+    expect(row?.id).toBe(previous.id)
+    return
+  }
   if (kind === 'changed') {
     expect(request).toHaveBeenCalledTimes(1)
     return
