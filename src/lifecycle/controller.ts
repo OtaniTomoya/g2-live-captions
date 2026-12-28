@@ -298,8 +298,10 @@ function startUse(mode: Mode, ai: ConversationAI) {
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
 import { autoGrant, sendOnEnd } from '../hindsight-auto'
+import { saveEndedVault, vaultGrant } from '../vault'
 
 interface Run {
+  noteGrant?: NonNullable<Mode['vaultAuto']>
   exportGrant?: NonNullable<Mode['hindsight']>
 
   matching?: LiveVoice | undefined
@@ -2014,6 +2016,7 @@ export class LifecycleController implements AppController {
     const selectedAtStart = this.d.getModes().find((m) => m.id === opts.modeId)
     const routesAtStart = this.d.getSettings()
     const consentAtStart = this.d.postprocess?.memoryDestination?.()
+    const initialNote = vaultGrant(selectedAtStart, routesAtStart)
     const initialGrant = autoGrant(selectedAtStart, routesAtStart)
     if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)
     const page = this.renderer.whenCreated(this.d.pageWaitMs ?? PAGE_WAIT_MS)
@@ -2078,6 +2081,8 @@ export class LifecycleController implements AppController {
       run.memoryConsent = consentAtStart
     if (run.persisted && !presentation && initialGrant && autoGrant(mode, settings)?.consent === initialGrant.consent)
       run.exportGrant = initialGrant
+    if (run.persisted && !presentation && initialNote && vaultGrant(mode, settings)?.consent === initialNote.consent)
+      run.noteGrant = initialNote
     if (presentation) run.presentation = presentation
     presentation?.watch(this.d.db, () => this.invalidateScript(run))
     this.expireMeeting()
@@ -2493,7 +2498,16 @@ export class LifecycleController implements AppController {
         ? 'missing'
         : needsFlush(run)
           ? undefined
-          : await this.write(() => finalizeSession(this.d.db, run.id, this.now(), pendingMinutes, processing))
+          : await this.write(() =>
+              finalizeSession(
+                this.d.db,
+                run.id,
+                this.now(),
+                pendingMinutes,
+                processing,
+                reason === 'end' && !!run.noteGrant,
+              ),
+            )
       this.finishing.delete(run.id)
       if (r === undefined) {
         this.board = report(this.board, 'db', { severity: 'error', text: STATUS_TEXT.saveFailed })
@@ -2523,6 +2537,28 @@ export class LifecycleController implements AppController {
       if (reason === 'end' && !run.saveIncomplete && (r === 'saved' || r === 'savedWithMinutesJob'))
         this.lastSavedId = run.id
       this.d.onFinalized?.()
+      if (reason === 'end' && (r === 'saved' || r === 'savedWithMinutesJob') && run.noteGrant) {
+        const grant = run.noteGrant
+        const settings = this.d.getSettings()
+        const active = () =>
+          !!exportLifetime &&
+          !exportLifetime.aborted &&
+          !run.saveIncomplete &&
+          !this.disposed &&
+          !this.hubBackground &&
+          !this.hubSuspended &&
+          !globalThis.document?.hidden &&
+          settings === this.d.getSettings() &&
+          vaultGrant(
+            this.d.getModes().find((m) => m.id === grant.mode),
+            settings,
+          )?.consent === grant.consent
+        void saveEndedVault(this.d.db, run.id, grant, { settings, active })
+          .finally(() => {
+            if (!this.disposed) this.d.onFinalized?.()
+          })
+          .catch(() => this.log('db', 'vault unavailable'))
+      }
       if (reason === 'end' && (r === 'saved' || r === 'savedWithMinutesJob') && run.exportGrant) {
         void this.exportEndedSpeech(run.id, run.exportGrant, run.saveIncomplete ? undefined : exportLifetime).catch(
           () => this.log('db', 'memory status unavailable'),

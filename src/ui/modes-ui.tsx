@@ -357,8 +357,16 @@ export function ModeEditorPage({ modeId, draft, generated }: { modeId?: string; 
           return
         if (settings !== env.store.get().settings || !page?.isConnected) throw new ExpiredScreen()
       }
-      if (edits.hindsight && edits.hindsight.consent !== stored?.hindsight?.consent) {
-        if (!eligible || !granted || !connection || env.controller.demo) throw new ConsentChanged()
+      const permitVault = edits.vaultAuto && edits.vaultAuto.consent !== stored?.vaultAuto?.consent
+      const permitMemory = edits.hindsight && edits.hindsight.consent !== stored?.hindsight?.consent
+      if (permitVault || permitMemory) {
+        if (
+          env.controller.demo ||
+          settings.privateMode ||
+          m.noSave ||
+          (permitMemory && (!eligible || !granted || !connection))
+        )
+          throw new ConsentChanged()
         const life = new AbortController()
         const cancel = () => life.abort()
         const host = env.controller.playbackSignal
@@ -377,6 +385,22 @@ export function ModeEditorPage({ modeId, draft, generated }: { modeId?: string; 
           )
             return
           if (
+            permitVault &&
+            !(await env.overlays.confirm({
+              signal: life.signal,
+              header: '端末の保管庫に自動保存しますか',
+              message:
+                '「' +
+                redact(m.name, settings) +
+                '」で新しく始めた会話の終了時に、他の人を含むマイクの確定発言を確認なしで端末内に保存します。会話の削除や保存期間にかかわらず残ります。不要になったら保管庫から削除してください。参加者全員の同意を得てください。',
+              confirm: '自動保存を許可',
+            }))
+          )
+            return
+          if (life.signal.aborted) return
+          if (
+            permitMemory &&
+            connection &&
             !(await env.overlays.confirm({
               signal: life.signal,
               header: '会話の終了時に自動送信しますか',
@@ -448,6 +472,7 @@ export function ModeEditorPage({ modeId, draft, generated }: { modeId?: string; 
           id: newId('mode'),
           name,
           builtin: false,
+          vaultAuto: undefined,
           hindsight: undefined,
           cueAgent: undefined,
           actionAgent: undefined,
@@ -720,7 +745,10 @@ export function ModeEditorPage({ modeId, draft, generated }: { modeId?: string; 
             onionChange={(e: Event) => {
               const value = evChecked(e)
               set('noSave', value)
-              if (value) set('hindsight', undefined)
+              if (value) {
+                set('vaultAuto', undefined)
+                set('hindsight', undefined)
+              }
             }}
           >
             <ion-label>
@@ -730,6 +758,28 @@ export function ModeEditorPage({ modeId, draft, generated }: { modeId?: string; 
           </ion-toggle>
         </ion-item>
       </ion-list>
+      {!env.controller.demo && generated && !stored && (
+        <Hint>保管庫への自動保存は、この案を保存してから設定できます。</Hint>
+      )}
+      {!env.controller.demo && (!generated || stored) && (
+        <ion-list inset={true}>
+          <ion-item>
+            <ion-toggle
+              data-field="vaultAuto"
+              checked={!!m.vaultAuto && !m.noSave}
+              disabled={busy || (!m.vaultAuto && (settings.privateMode || m.noSave))}
+              onionChange={(e: Event) =>
+                set('vaultAuto', evChecked(e) ? { mode: m.id, consent: crypto.randomUUID() } : undefined)
+              }
+            >
+              保管庫に自動保存
+            </ion-toggle>
+          </ion-item>
+          <Hint>
+            このモードで新しく始めた会話の終了時に、マイクの確定発言を端末内のノートにします。会話を削除してもノートは残ります。
+          </Hint>
+        </ion-list>
+      )}
       {!env.controller.demo && connection && (
         <ion-list inset={true}>
           <ion-item>

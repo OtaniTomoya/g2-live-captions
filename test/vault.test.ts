@@ -503,3 +503,47 @@ it('interrupts a pending cue on deletion even before another read', async () => 
   pin?.revoke()
   expect(revoked).toHaveBeenCalledOnce()
 })
+
+it.each(['normal', 'full', 'manual', 'private', 'edited', 'deleted'] as const)(
+  '§217 automatic vault projection %s',
+  async (kind) => {
+    const { saveEndedVault } = await import('../src/vault')
+    const grant = { mode: mode.id, consent: crypto.randomUUID() }
+    await db.modes.put({ ...mode, vaultAuto: grant })
+    const data = await preview()
+    if (kind === 'manual') await saveVault(db, data, owner)
+    if (kind === 'edited') await db.sessions.update(id, { transcriptRevision: 1 })
+    if (kind === 'deleted') await db.sessions.delete(id)
+    if (kind === 'full')
+      await db.vault.bulkAdd(
+        Array.from({ length: 100 }, () => ({
+          id: crypto.randomUUID(),
+          created: 12,
+          incomplete: false,
+          sessionId: crypto.randomUUID(),
+          speech: '他の会話',
+        })),
+      )
+    const result = await saveEndedVault(
+      db,
+      id,
+      grant,
+      kind === 'private' ? { ...owner, settings: { ...settings, privateMode: true } } : owner,
+    )
+    expect(result).toBe(
+      { normal: 'saved', manual: 'duplicate', full: 'full', private: 'skipped', edited: 'skipped', deleted: undefined }[
+        kind
+      ],
+    )
+    const rows = await db.vault.toArray()
+    expect(rows.length).toBe(kind === 'full' ? 100 : kind === 'normal' || kind === 'manual' ? 1 : 0)
+    if (kind === 'normal' || kind === 'manual') {
+      expect(rows[0]?.speech).toEqual(data.speech)
+      expect(rows[0]?.incomplete).toBe(true)
+      await removeVault(db, rows[0]!.id, owner)
+      expect(await saveEndedVault(db, id, grant, owner)).toBeUndefined()
+      expect(await db.vault.count()).toBe(0)
+      expect(await saveVault(db, data, owner)).toBe('saved')
+    }
+  },
+)

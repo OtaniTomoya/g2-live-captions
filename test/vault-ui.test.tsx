@@ -153,3 +153,35 @@ it('clears the lens on visibility loss alone and removes its listener', async ()
   document.dispatchEvent(new Event('visibilitychange'))
   expect(exit).toHaveBeenCalledOnce()
 })
+
+it.each([
+  ['unconfirmed', '結果を確認できていません。'],
+  ['saved', '保存しました。'],
+  ['full', '保管庫は100件までです。'],
+  ['skipped', '保存を見送りました。'],
+] as const)('§217 displays %s and retains manual review', async (vaultOutcome, notice) => {
+  const { db, env } = await harness()
+  const id = crypto.randomUUID()
+  await db.sessions.add({ ...session(id), endedAt: 100, vaultOutcome })
+  await db.segments.add({ sessionId: id, at: 5, text: '確認できる発言', speaker: 'other' })
+  env.nav.push(<SessionDetailPage id={id} exportOnly />)
+  await vi.waitFor(() => expect(top().textContent).toContain('終了時の自動保存　' + notice))
+  if (vaultOutcome === 'saved') return
+  expect(top().textContent).not.toContain('手動で保存できます')
+  await click(button('Obsidian 用のノートを確認'))
+  await vi.waitFor(() => button('保管庫に保存'))
+  expect(top().textContent).toContain('確認できる発言')
+  await click(button('保管庫に保存'))
+  await vi.waitFor(() => expect(top().textContent).toContain('端末内に保存しました'))
+  expect(await db.vault.count()).toBe(1)
+})
+
+it('§217 exposes skipped status without offering an incomplete transcript', async () => {
+  const { db, env } = await harness()
+  const id = crypto.randomUUID()
+  await db.sessions.add({ ...session(id), endedAt: 100, saveIncomplete: true, vaultOutcome: 'skipped' })
+  await db.segments.add({ sessionId: id, at: 5, text: '一部だけ', speaker: 'other' })
+  env.nav.push(<SessionDetailPage id={id} exportOnly />)
+  await vi.waitFor(() => expect(top().textContent).toContain('終了時の自動保存　保存を見送りました。'))
+  expect(top().textContent).not.toContain('Obsidian 用のノートを確認')
+})

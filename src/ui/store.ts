@@ -369,11 +369,14 @@ export class AppStore {
       this.changeModes(async () => {
         if (generated && (await loadModes(this.db)).some((x) => x.id === m.id || sameModeLabel(x, m)))
           throw new DuplicateMode()
+        const note = edits ? edits.vaultAuto : m.vaultAuto
+        if (note && (generated || this.data.settings.privateMode || m.noSave || note.mode !== m.id))
+          throw new ConsentChanged()
         const grant = edits ? edits.hindsight : m.hindsight
         if (grant && (this.data.settings.privateMode || grant.revision !== this.data.settings.hindsight?.revision))
           throw new ConsentChanged()
         if (!editing) {
-          if (grant && (await this.db.modes.get(m.id))) throw new DuplicateMode()
+          if ((grant || note) && (await this.db.modes.get(m.id))) throw new DuplicateMode()
           return saveMode(this.db, m)
         }
         const current = await this.db.modes.get(m.id)
@@ -386,6 +389,13 @@ export class AppStore {
           (next.name !== m.name ||
             next.noSave ||
             current.hindsight?.consent !== this.data.modes.find((x) => x.id === m.id)?.hindsight?.consent)
+        )
+          throw new ConsentChanged()
+        if (
+          note &&
+          (next.name !== m.name ||
+            next.noSave ||
+            current.vaultAuto?.consent !== this.data.modes.find((x) => x.id === m.id)?.vaultAuto?.consent)
         )
           throw new ConsentChanged()
         await saveMode(this.db, next)
