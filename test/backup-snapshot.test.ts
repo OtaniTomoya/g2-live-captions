@@ -169,3 +169,26 @@ it('excludes Drive authorization, reservations and receipts on export and reject
   parsed.conversations[0].info.driveDocument = driveDocument
   expect(() => readSnapshot(new TextEncoder().encode(JSON.stringify(parsed)), settings)).toThrow()
 })
+
+it('excludes OneDrive grants and filenames and rejects restored upload attempts', async () => {
+  const onedrive = {
+    origin: 'https://onedrive.invalid',
+    generation: newResetId(),
+    envelope: 'A'.repeat(16) + '.' + 'c'.repeat(32),
+  }
+  const oneDriveDocument = {
+    id: crypto.randomUUID(),
+    marker: crypto.randomUUID(),
+    generation: onedrive.generation,
+    state: 'unknown' as const,
+  }
+  await db.sessions.update(id, { oneDriveDocument })
+  const { bytes } = await createSnapshot(db, { ...settings, onedrive }, () => true, new AbortController().signal)
+  const raw = new TextDecoder().decode(bytes)
+  for (const value of ['oneDriveDocument', ...Object.values(onedrive), oneDriveDocument.id, oneDriveDocument.marker])
+    expect(raw).not.toContain(value)
+  expect(readSnapshot(bytes, settings).conversations[0]?.info).not.toHaveProperty('oneDriveDocument')
+  const parsed = JSON.parse(raw)
+  parsed.conversations[0].info.oneDriveDocument = oneDriveDocument
+  expect(() => readSnapshot(new TextEncoder().encode(JSON.stringify(parsed)), settings)).toThrow()
+})

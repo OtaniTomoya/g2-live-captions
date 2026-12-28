@@ -133,6 +133,7 @@ export function sttPresets(): readonly SttPreset[] {
     ? [...STT_PRESETS, { id: 'hosted', name: '自分の音声認識サーバー', baseUrl: origin + '/v1' }]
     : STT_PRESETS
 }
+export const GRAPH_ORIGIN = 'https://graph.microsoft.com'
 export const DOCS_ORIGIN = 'https://docs.googleapis.com'
 export const ONEDRIVE_WORKERS: ReadonlySet<string> = new Set<string>()
 export const oneDriveOrigin = () => appService(ONEDRIVE_WORKERS)
@@ -263,6 +264,7 @@ function isolated(value: string, workers: ReadonlySet<string>) {
         .filter((set) => set !== workers)
         .flatMap((set) => [...set]),
       ...CALENDAR_GOOGLE,
+      GRAPH_ORIGIN,
       DOCS_ORIGIN,
       ...LLM_ORIGINS,
       ...STT_ORIGINS,
@@ -284,6 +286,7 @@ export function allowedSearx(origin: string): boolean {
     !reserved(origin, [
       ...MODEL_ORIGINS,
       ...CALENDAR_GOOGLE,
+      GRAPH_ORIGIN,
       DOCS_ORIGIN,
       ...DRIVE_WORKERS,
       ...ONEDRIVE_WORKERS,
@@ -328,6 +331,7 @@ export function networkWhitelist(): readonly string[] {
       ...PORTRAIT_ORIGINS,
       ...SEARXNG_ORIGINS,
       ...CALENDAR_GOOGLE,
+      GRAPH_ORIGIN,
       DOCS_ORIGIN,
       ...DRIVE_WORKERS,
       ...ONEDRIVE_WORKERS,

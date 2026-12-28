@@ -27,6 +27,11 @@ export function availableCalendar() {
 }
 
 export const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file'
+export class OneDriveRenewalError extends Error {
+  constructor(readonly reason: 'access' | 'rate' | 'unavailable') {
+    super('OneDriveの連携を更新できませんでした。')
+  }
+}
 export const ONEDRIVE_SCOPE = 'https://graph.microsoft.com/Files.ReadWrite.AppFolder'
 function connection(service: 'calendar' | 'drive' | 'onedrive') {
   const microsoft = service === 'onedrive'
@@ -67,12 +72,18 @@ function connection(service: 'calendar' | 'drive' | 'onedrive') {
       )
       if (res.status !== 200 || res.redirected) {
         void res.body?.cancel().catch(() => {})
+        if (microsoft && path === 'refresh' && !res.redirected)
+          throw new OneDriveRenewalError(
+            res.status === 429 ? 'rate' : [401, 403].includes(res.status) ? 'access' : 'unavailable',
+          )
         throw new Error()
       }
       const value: unknown = await abortable(limitedBody(res, signal, 16384).json(), signal)
       if (!valid(start, 15000) || signal.aborted || destination() !== origin) throw new Error()
       return value
-    } catch {
+    } catch (error) {
+      if (microsoft && path === 'refresh')
+        throw error instanceof OneDriveRenewalError ? error : new OneDriveRenewalError('unavailable')
       throw new Error(
         microsoft
           ? 'OneDriveに接続できませんでした。'

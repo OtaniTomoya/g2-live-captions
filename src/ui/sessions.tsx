@@ -46,6 +46,7 @@ import { ImportPage } from './import-session'
 import { MinuteList, RingNotes } from './live'
 import { MergedPage, mergedTitle, mergeGroups, searchKey } from './merged'
 import { NotesPage } from './notes'
+import { OneDriveExport, oneDriveDeletion } from './onedrive-export'
 import { CueBookmark, cueLabel, PeoplePage, SpeechMarks } from './people'
 import { SessionPlace } from './place'
 import { automaticTitle, postStatus } from './postprocess'
@@ -917,6 +918,7 @@ export function SessionDetailPage({
       header: 'この会話を削除しますか',
       message:
         '音声・場所・文字起こし・キュー・議事録・保存した要約と、この会話から追加したやることが削除されます。所属フォルダの概要も消えます。元に戻せません。' +
+        oneDriveDeletion(s, env.store.get().settings) +
         (s.driveDocument ? 'Google ドライブの文書は残ります。' : '') +
         (s.hindsight ? 'Hindsightに送信済みの内容は残ります。' : '') +
         (archiveOrigin() ? 'クラウドに保管した録音は「保存した音声」で別途削除してください。' : ''),
@@ -969,6 +971,7 @@ export function SessionDetailPage({
         </ion-item>
       )}
       <DriveExport session={s} />
+      <OneDriveExport session={s} />
       <HindsightExport session={s} />
       <DocumentExport
         detail={view.document}
