@@ -22,6 +22,17 @@ const limit = 100
 const allowed = ({ settings, active }: Owner) => !settings.privateMode && active()
 const tables = (db: AppDB) => [db.vault, db.sessions, db.segments, db.modes, db.deletion]
 const filename = (row: VaultNote) => 'G2-' + row.id + '.md'
+export function vaultExcerpt(value: string, max: number) {
+  return Array.from(value.replace(/^[\s\p{Default_Ignorable_Code_Point}\u2800]+/u, ''))
+    .slice(0, max)
+    .join('')
+}
+function credentialField(value: string) {
+  const visible = value.normalize('NFKC').replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu, '')
+  return /(?:^|[^a-z0-9])(?:api[ _-]?key|authorization|password|(?:access|auth|refresh|api|private|secret)[ _-]?token|client[ _-]?secret|(?:private|secret)[ _-]?key|token|secret|apiキー|パスワード|秘密鍵|トークン)["']?\s*[:=]\s*\S/iu.test(
+    visible,
+  )
+}
 export function vaultMarkdown(row: VaultNote, settings: Settings) {
   if (
     settings.privateMode ||
@@ -30,6 +41,7 @@ export function vaultMarkdown(row: VaultNote, settings: Settings) {
       ? !row.position || row.sessionId !== 'markdown:' + row.id || row.incomplete
       : row.position !== undefined) ||
     containsStoredKey(filename(row), settings) ||
+    (row.source === 'markdown' && credentialField(row.speech)) ||
     backupCredential(row.speech, settings)
   )
     return
@@ -47,7 +59,7 @@ export function vaultMarkdown(row: VaultNote, settings: Settings) {
   const fence = '`'.repeat(width)
   const title =
     '# ' +
-    (row.source === 'markdown' ? '取り込んだノート' : '会話の文字起こし') +
+    (row.source === 'markdown' ? '取り込んだノート ' + row.position : '会話の文字起こし') +
     '\n\n' +
     new Date(row.created).toISOString() +
     '\n\n'

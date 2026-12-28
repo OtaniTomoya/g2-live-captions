@@ -195,11 +195,18 @@ it('§218 confirms the batch and displays the origin without file names', async 
   const input = $('[data-testid="vault-markdown"]')
   Object.defineProperty(input, 'files', {
     configurable: true,
-    value: [new File(['架空の記述'], '個人名.md'), new File(['別の記述'], '他.md')],
+    value: [
+      new File([' '.repeat(81) + '\u2800\u200b架空の記述\n\t次の行'], '個人名.md'),
+      new File(['別の記述'], '他.md'),
+    ],
   })
   input.dispatchEvent(new Event('change', { bubbles: true }))
   await vi.waitFor(() => expect(top().textContent).toContain('架空の記述'))
   expect(top().textContent).not.toContain('個人名')
+  expect(top().textContent).toContain('架空の記述\n\t次の行')
+  expect(
+    Array.from(top().querySelectorAll('p')).find((p) => p.textContent.includes('架空の記述'))?.style.whiteSpace,
+  ).toBe('pre-wrap')
   h.overlays.confirmAnswers.push(false, true)
   await click(button('取り込みを確認'))
   expect(await h.db.vault.count()).toBe(0)

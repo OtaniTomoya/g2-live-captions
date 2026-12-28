@@ -1,7 +1,7 @@
 import { useLayoutEffect, useState } from 'preact/hooks'
 import type { Settings } from '../config'
 import { epoch } from '../notes'
-import { importMarkdown, MarkdownProblem, previewMarkdown, type VaultNote } from '../vault'
+import { importMarkdown, MarkdownProblem, previewMarkdown, type VaultNote, vaultExcerpt } from '../vault'
 import { Hint } from './common'
 import { useEnv } from './env'
 import { useFileSelection } from './files'
@@ -131,7 +131,7 @@ function Review({
               <ion-item key={row.id}>
                 <ion-label class="ion-text-wrap" style={{ overflowWrap: 'anywhere' }}>
                   {i + 1}　{new TextEncoder().encode(row.speech).length}バイト
-                  <p>{Array.from(row.speech).slice(0, 80).join('')}</p>
+                  <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{vaultExcerpt(row.speech, 80)}</p>
                 </ion-label>
               </ion-item>
             ))}

@@ -8,6 +8,7 @@ import {
   syncVault,
   type VaultNote,
   type VaultPreview,
+  vaultExcerpt,
   vaultMarkdown,
   vaultRows,
   vaultZip,
@@ -256,10 +257,8 @@ function Entries({ settings, close, report }: Screen & Sharing) {
                       {row.source === 'markdown' && '取込 ' + row.position + '　'}
                       {fmtDateTime(row.created)}
                       {row.incomplete && '　一部の音声が抜けています。'}
-                      <p style={{ overflowWrap: 'anywhere' }}>
-                        {visible
-                          ? Array.from(row.speech).slice(0, 40).join('')
-                          : '認証情報や表示できない文字を含むため非表示です。'}
+                      <p style={{ overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' }}>
+                        {visible ? vaultExcerpt(row.speech, 40) : '認証情報や表示できない文字を含むため非表示です。'}
                       </p>
                     </ion-label>
                   </ion-item>

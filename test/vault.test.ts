@@ -666,3 +666,39 @@ it('§218 keeps imported notes local, strips links on the lens and revokes pins 
     reader.dispose()
   }
 })
+
+it.each([
+  'X-API-Key: syntheticValue',
+  'api_key: "syntheticValue"',
+  'OPENAI_API_KEY=syntheticValue',
+  '"apiKey": "syntheticValue"',
+  'Authorization: syntheticValue',
+  'ＡＰＩ＿ＫＥＹ：syntheticValue',
+  'access-token: syntheticValue',
+])('§218 rejects credential fields before preview %#', async (field) => {
+  const { previewMarkdown } = await import('../src/vault')
+  await expect(
+    previewMarkdown(
+      [new File(['普通の文'], 'one.md'), new File([field], 'two.md')],
+      owner,
+      new AbortController().signal,
+    ),
+  ).rejects.toThrow('2件目')
+  expect(await db.vault.count()).toBe(0)
+})
+it('§218 keeps original batch positions in ZIP after deduplication', async () => {
+  const { previewMarkdown, importMarkdown } = await import('../src/vault')
+  const batch = await previewMarkdown(
+    ['同一', '同一', '別のノート'].map((text) => new File([text], 'n.md')),
+    owner,
+    new AbortController().signal,
+  )
+  await importMarkdown(db, batch, owner, '')
+  const rows = await vaultRows(db, owner)
+  const files = Object.values(unzipSync(vaultZip(rows, settings)))
+    .map((x) => strFromU8(x))
+    .join('\n')
+  expect(files).toContain('# 取り込んだノート 1')
+  expect(files).not.toContain('# 取り込んだノート 2')
+  expect(files).toContain('# 取り込んだノート 3')
+})
