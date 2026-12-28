@@ -43,3 +43,13 @@ it('rejects weak relative levels and inconsistent embeddings', async () => {
   expect(await c.push(new Int16Array(512 * 50).fill(600))).toBe(0)
   expect(await c.push(new Int16Array(512 * 470).fill(2000))).toBe('mixed')
 })
+it.each([true, false])('rejects two independent groups even when both are near their mean, self=%s', async (self) => {
+  let n = 0
+  const c = new VoiceSamples(
+    self,
+    async (frame) => (frame[0] ? 1 : 0),
+    async () => vector(n++ < (self ? 15 : 3) ? 0 : 1),
+  )
+  await c.push(quiet)
+  expect(await c.push(new Int16Array(512 * (self ? 2813 : 469)).fill(4096))).toBe('mixed')
+})

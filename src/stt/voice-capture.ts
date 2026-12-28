@@ -5,6 +5,8 @@ import type { VoiceProgress } from './voice-samples'
 export type VoiceResult = Float32Array | string
 export type VoiceCapture = { push: (pcm: Int16Array) => void; result: Promise<VoiceResult> }
 
+export type VoiceReservation = { release: () => void; record: (task: VoiceCapture) => Promise<VoiceResult> }
+
 export async function captureVoice(
   bytes: ArrayBuffer,
   self: boolean,

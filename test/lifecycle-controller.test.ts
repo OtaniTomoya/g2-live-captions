@@ -14156,7 +14156,7 @@ describe('§142 isolated enrollment', () => {
       const result = new Promise<Float32Array>((resolve) => {
         finish = resolve
       })
-      const answer = e.c.recordVoice({ push, result }, e.settings(), job.signal)
+      const answer = e.c.reserveVoice(e.settings(), job.signal)!.record({ push, result })
       await settle()
       expect(lastAudio(e)).toMatchObject({ open: true, source: 'phone' })
       expect(e.c.translationRefusal()).toContain('声を登録中')
@@ -14189,7 +14189,7 @@ describe('§142 isolated enrollment', () => {
     e.fb.holdMicOpen()
     const job = new AbortController()
     const push = vi.fn()
-    const answer = e.c.recordVoice({ push, result: new Promise(() => {}) }, e.settings(), job.signal)
+    const answer = e.c.reserveVoice(e.settings(), job.signal)!.record({ push, result: new Promise(() => {}) })
     await settle()
     job.abort()
     await settle()
@@ -14200,4 +14200,19 @@ describe('§142 isolated enrollment', () => {
     expect(lastAudio(e)?.open).toBe(false)
     expect(push).not.toHaveBeenCalled()
   })
+})
+it('§142 blocks cloud capture during permission and model preparation and refuses an active session', async () => {
+  const e = setup()
+  await settle()
+  const job = new AbortController()
+  const reservation = e.c.reserveVoice(e.settings(), job.signal)!
+  expect(reservation).toBeTruthy()
+  expect(e.c.reserveVoice(e.settings(), job.signal)).toBeNull()
+  expect(e.c.dictatePhone()).toBeUndefined()
+  await expect(e.c.startSession({ modeId: 'conversation', mic: 'phone' })).rejects.toThrow('声を登録中')
+  expect(e.stts).toHaveLength(0)
+  job.abort()
+  expect(e.c.translationRefusal()).toBeNull()
+  await done(e.c.startSession({ modeId: 'conversation', mic: 'phone' }))
+  expect(e.c.reserveVoice(e.settings(), new AbortController().signal)).toBeNull()
 })

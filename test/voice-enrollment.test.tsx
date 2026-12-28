@@ -22,7 +22,7 @@ async function prepare() {
 }
 async function page() {
   const h = await prepare()
-  Object.assign(h.env.controller, { recordVoice: vi.fn() })
+  Object.assign(h.env.controller, { reserveVoice: () => ({ release: vi.fn(), record: vi.fn() }) })
   vi.spyOn(probe, 'checkVoice').mockResolvedValue('one')
   const record = vi.spyOn(acquisition, 'captureVoice').mockImplementation(async () => sample())
   h.env.nav.selectTab('settings')
@@ -108,4 +108,39 @@ it.each(['delete mode', 'delete model', 'erase', 'stale', 'replace'])('guards tr
   if (why === 'stale') await db.voiceModel.update('state', { generation: 'two' })
   if (why === 'replace') await write(a!, row.id)
   await expect(write(a!, row.id)).rejects.toThrow()
+})
+it.each(['host', 'mode rename', 'model swap'])('discards a late save confirmation after %s', async (why) => {
+  const h = await page()
+  const host = new AbortController()
+  Object.assign(h.env.controller, { playbackSignal: host.signal })
+  let accept!: () => void
+  const confirm = vi
+    .spyOn(h.overlays, 'confirm')
+    .mockResolvedValueOnce(true)
+    .mockImplementationOnce(
+      async () =>
+        new Promise<boolean>((resolve) => {
+          accept = () => resolve(true)
+        }),
+    )
+  await click($('[data-testid=enroll-self]'))
+  await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(2))
+  const mode = h.store.get().settings.activeModeId
+  if (why === 'mode rename') await h.db.modes.update(mode, { name: '改名' })
+  if (why === 'model swap') await h.db.voiceModel.update('state', { generation: 'changed' })
+  if (why === 'host') host.abort()
+  await vi.waitFor(() => expect(confirm.mock.calls[1]?.[0].signal?.aborted).toBe(true))
+  accept()
+  await vi.waitFor(() => expect(disabled($('[data-testid=enroll-self]'))).toBe(false))
+  expect(await h.db.voices.count()).toBe(0)
+  expect(await h.record.mock.results[0]?.value).toEqual(new Float32Array(256))
+})
+it('never shows the invitation to speak when another microphone job owns capture', async () => {
+  const h = await page()
+  const confirm = vi.spyOn(h.overlays, 'confirm')
+  Object.assign(h.env.controller, { reserveVoice: () => null })
+  await click($('[data-testid=enroll-self]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('会話や翻訳などを終了'))
+  expect(confirm).not.toHaveBeenCalled()
+  expect(h.record).not.toHaveBeenCalled()
 })

@@ -70,7 +70,7 @@ function Registrations({
   const name = voiceName(draft, settings)
   const scope = { modeId: mode.id, modeName: mode.name, generation }
   const allowed =
-    !!generation && !settings.privateMode && !containsCredential(mode.name, settings) && !!controller.recordVoice
+    !!generation && !settings.privateMode && !containsCredential(mode.name, settings) && !!controller.reserveVoice
   useLayoutEffect(() => {
     const fail = () => {
       stop()
@@ -117,6 +117,7 @@ function Registrations({
       !signal.aborted && page.isConnected && !document.hidden && store.active() && store.get().settings === settings
     page.addEventListener('ionViewWillLeave', stop)
     let off: undefined | (() => void)
+    let reservation: import('../stt/voice-capture').VoiceReservation | null | undefined
     let vector: Float32Array | undefined
     try {
       if (remove && row) {
@@ -136,6 +137,8 @@ function Registrations({
         return
       }
       if (!active() || !(await scopeCurrent(db, scope))) throw new Error()
+      reservation = controller.reserveVoice?.(settings, signal)
+      if (!reservation) return say('会話や翻訳などを終了してから登録してください。')
       const watch = liveQuery(() => scopeCurrent(db, scope).catch(() => false)).subscribe({
         next: (ok) => {
           if (!ok) job.abort()
@@ -150,7 +153,7 @@ function Registrations({
           header: '声を登録するご本人へ',
           message:
             who +
-            'としてスマホのマイクで声を収集します。最初の2秒は黙り、その後は一人で話してください。声の特徴はこの端末だけに保存し、いつでも削除できます。',
+            'としてスマホのマイクで声を収集します。「一人で話してください」と表示されるまで黙ってお待ちください。声の特徴はこの端末だけに保存し、いつでも削除できます。',
           confirm: '同意して開始',
         })) ||
         !active()
@@ -173,7 +176,7 @@ function Registrations({
                 : '一人で話してください。発話 ' + v + ' / ' + target + ' 秒',
             )
         },
-        (task) => controller.recordVoice!(task, settings, signal),
+        reservation.record,
       )
       if (typeof answer === 'string') return say(answer)
       vector = answer
@@ -198,6 +201,7 @@ function Registrations({
           : '操作できませんでした。モードや登録内容を確認し、動作確認からやり直してください。',
       )
     } finally {
+      reservation?.release()
       vector?.fill(0)
       off?.()
       page.removeEventListener('ionViewWillLeave', stop)

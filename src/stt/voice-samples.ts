@@ -57,6 +57,11 @@ export class VoiceSamples {
             total[i] = (total[i] ?? 0) + x
           })
         if (Math.hypot(...total) < 0.6 * this.vectors.length) return 'mixed'
+        // Two unrelated speakers can each resemble the pooled average.
+        for (const v of this.vectors) {
+          const peers = this.vectors.filter((w) => w !== v && similarity(v, w) >= 0.15)
+          if (peers.length * 2 <= this.vectors.length - 1) return 'mixed'
+        }
         const mean = normalizeVoice(total)
         return this.vectors.every((v) => similarity(v, mean) >= 0.45) ? mean : 'mixed'
       }

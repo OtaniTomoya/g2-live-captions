@@ -204,7 +204,7 @@ Sources: IRIS public site/release log/docs as listed in the inventory; Plan = IR
 | I-143a | ↳ | Local storage on phone (Dexie) | | P0 | §3 dexie, §10 |
 | I-143b | ↳ | Cloud backup | | P3 | needs backend (D2) |
 | I-144 | Private mode | One switch in Privacy & legal: off cloud backup (deletes copy), 48-h question log, diagnostics, recordings. | F/P | P1 | §32 Local no-save override, §68 chat saving disabled and diagnostics off. No cloud backup. §140 recording disabled in private mode. |
-| I-145 | Retention | Ask/Hey Even Q&A 48 h; session review 30 d; Q&A event data 12 h; unnamed-speaker profiles 30 d; web sign-in 30 d. | P | P1 | §31 local retention with cancellable grace. §68 opt-in phone chat history expires after 48 hours. Other questions ephemeral, no server or voice profiles. |
+| I-145 | Retention | Ask/Hey Even Q&A 48 h; session review 30 d; Q&A event data 12 h; unnamed-speaker profiles 30 d; web sign-in 30 d. | P | P1 | §31 local retention with cancellable grace. §68 opt-in phone chat history expires after 48 hours. Other questions ephemeral. §142 explicitly registered voices persist until removed. Unnamed profiles pending I-151. |
 | I-146 | Delete my IRIS data | One place in Settings > Privacy & data. | F/P | P0 | §11 データ削除, including stopped translation, self-check and local log |
 | I-147 | Session cost | Per-session cost figure shown (BYO). | F | P0 | §11, §12 show AI call count and cost when available. Reported tokens × per-model rates. Show a labeled subtotal and missing count for partial coverage, 確認できません if none. |
 | I-148 | Session merging | Merge sessions; session search. | F/P | P2 | Implemented §92. Reversible groups, chronological transcript, search and text export. Device acceptance pending. |

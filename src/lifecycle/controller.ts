@@ -2762,15 +2762,45 @@ export class LifecycleController implements AppController {
     })
   }
 
-  async recordVoice(
+  reserveVoice(settings: Settings, caller: AbortSignal): import('../stt/voice-capture').VoiceReservation | null {
+    if (caller.aborted || settings.privateMode || !this.phoneAvailable(settings, true)) return null
+    const release = this.holdStarts('enrollment')
+    if (!release) return null
+    let pending = true
+    const signal = AbortSignal.any([caller, this.voiceSignal])
+    const cancel = () => {
+      if (pending) {
+        pending = false
+        release()
+      }
+    }
+    signal.addEventListener('abort', cancel, { once: true })
+    return {
+      release: cancel,
+      record: async (task) => {
+        if (
+          !pending ||
+          signal.aborted ||
+          settings !== this.d.getSettings() ||
+          this.hubSuspended ||
+          this.hubBackground ||
+          this.disposed ||
+          globalThis.document?.hidden
+        ) {
+          cancel()
+          return '声の登録が中断されました。'
+        }
+        pending = false
+        signal.removeEventListener('abort', cancel)
+        return this.recordVoice(task, release, signal)
+      },
+    }
+  }
+  private async recordVoice(
     task: import('../stt/voice-capture').VoiceCapture,
-    settings: Settings,
+    release: () => void,
     caller: AbortSignal,
   ): Promise<import('../stt/voice-capture').VoiceResult> {
-    const busy = 'ほかの操作を終了してから声を登録してください。'
-    if (caller.aborted || settings.privateMode || !this.phoneAvailable(settings, true)) return busy
-    const release = this.holdStarts('enrollment')
-    if (!release) return busy
     const local = new AbortController()
     const signal = AbortSignal.any([local.signal, caller, this.voiceSignal, AbortSignal.timeout(240000)])
     let issue = ''
