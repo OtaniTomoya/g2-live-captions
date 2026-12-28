@@ -49,7 +49,7 @@ export interface Endpoint {
  * WHATWG parser accepts but fetch() would resolve relative to the app's own host) are rejected.
  * No credentials, query or fragment allowed in a base URL.
  */
-export const hasDedicatedKey = (value: string) => /g2(?:(?:rm|qa)_[A-Za-z0-9_-]{43}|qg_[a-f0-9]{32})/i.test(value)
+export const hasDedicatedKey = (value: string) => /g2(?:(?:rm|qa|sc)_[A-Za-z0-9_-]{43}|qg_[a-f0-9]{32})/i.test(value)
 export function canonicalBaseUrl(input: string): string | null {
   if (hasDedicatedKey(input)) return null
   const raw = input.trim()
@@ -579,7 +579,7 @@ function endpointIssues(e: Endpoint, kind: ProviderKind, keyRequired: boolean, p
   const origin = originOf(c) ?? ''
   if (!isAllowedOrigin(origin, kind)) out.push({ field: `${prefix}.baseUrl`, message: NOT_WHITELISTED_MESSAGE })
   else if (hasDedicatedKey(e.apiKey))
-    out.push({ field: `${prefix}.apiKey`, message: '通知専用キーや質問受付のキーは使用できません' })
+    out.push({ field: `${prefix}.apiKey`, message: '通知専用キーや質問受付・台本転送のキーは使用できません' })
   else if (keyRequired && credentialFor(e) === null)
     out.push({ field: `${prefix}.apiKey`, message: 'APIキーを入力してください' })
   return out
@@ -589,7 +589,7 @@ function endpointIssues(e: Endpoint, kind: ProviderKind, keyRequired: boolean, p
 export function validateLlmRecord(r: LlmRecord, prefix = 'llm'): ValidationIssue[] {
   const out = endpointIssues(r.endpoint, 'llm', r.presetId !== CUSTOM_PRESET_ID, prefix)
   if (hasDedicatedKey(r.model))
-    out.push({ field: `${prefix}.model`, message: '通知専用キーや質問受付のキーは使用できません' })
+    out.push({ field: `${prefix}.model`, message: '通知専用キーや質問受付・台本転送のキーは使用できません' })
   else if (r.model.trim() === '') out.push({ field: `${prefix}.model`, message: 'モデル名を入力してください' })
   if (r.endpoint.baseUrl.startsWith('wss:'))
     out.push({ field: `${prefix}.baseUrl`, message: 'https:// で始まるURLを入力してください' })
