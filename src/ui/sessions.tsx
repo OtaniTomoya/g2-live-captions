@@ -57,6 +57,7 @@ import { SpeechContextList } from './speech-context'
 import { ExpiredScreen } from './store'
 import { ActionControls } from './tasks'
 import { TranscriptDraft } from './transcript-edit'
+import { VaultExport } from './vault'
 
 /** 会話 tab (SPEC §11, I-147, I-152). */
 
@@ -918,6 +919,7 @@ export function SessionDetailPage({
       header: 'この会話を削除しますか',
       message:
         '音声・場所・文字起こし・キュー・議事録・保存した要約と、この会話から追加したやることが削除されます。所属フォルダの概要も消えます。元に戻せません。' +
+        'Obsidian用に保管したノートは残ります。' +
         oneDriveDeletion(s, env.store.get().settings) +
         (s.driveDocument ? 'Google ドライブの文書は残ります。' : '') +
         (s.hindsight ? 'Hindsightに送信済みの内容は残ります。' : '') +
@@ -972,6 +974,7 @@ export function SessionDetailPage({
       )}
       <DriveExport session={s} />
       <OneDriveExport session={s} />
+      <VaultExport session={s} />
       <HindsightExport session={s} />
       <DocumentExport
         detail={view.document}

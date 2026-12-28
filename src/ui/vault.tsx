@@ -1,0 +1,296 @@
+import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
+import type { Settings } from '../config'
+import type { SessionRow } from '../db'
+import {
+  previewVault,
+  removeVault,
+  saveVault,
+  type VaultNote,
+  type VaultPreview,
+  vaultMarkdown,
+  vaultRows,
+  vaultZip,
+} from '../vault'
+import { Hint, Page } from './common'
+import { useData, useEnv } from './env'
+import { currentExport, publishExport, useExportRecovery } from './export-job'
+import { fmtDateTime } from './format'
+import { useRecords } from './people'
+import { useExport } from './use-export'
+
+const keep = '会話を削除しても保存期間を過ぎても、保管庫のノートは残ります。'
+const messages = {
+  duplicate: 'この会話のノートはすでにあります。設定の「Obsidian 保管庫」で確認してください。',
+  changed: '会話が変わりました。内容を確認し直してください。',
+  full: '保管庫は100件までです。不要なノートを削除してください。',
+  invalid: 'この内容は保存できません。文字や認証情報を確認してください。',
+  saved: '端末内に保存しました。設定の「Obsidian 保管庫」で確認できます。',
+}
+export function VaultExport({ session }: { session: SessionRow }) {
+  const { settings } = useData()
+  const [opened, set] = useState<Settings>()
+  if (settings.privateMode || session.imported || session.endedAt === null || session.saveIncomplete || session.mergeId)
+    return null
+  return opened === settings ? (
+    <Review key={session.id} id={session.id} settings={settings} close={() => set(undefined)} />
+  ) : (
+    <ion-button fill="outline" onClick={() => set(settings)}>
+      Obsidian 用のノートを確認
+    </ion-button>
+  )
+}
+type Screen = { settings: Settings; close: () => void }
+function Review({ id, settings, close }: Screen & { id: string }) {
+  const { store, overlays } = useEnv()
+  const [data, show] = useState<VaultPreview>()
+  const [message, say] = useState('発言を確認しています…')
+  const [busy, wait] = useState(false)
+  const sending = useRef(false)
+  const view = useExport(settings, close, () => {
+    void previewVault(store.db, id, owner)
+      .then((next) => {
+        if (!view.active()) return
+        if (next === 'duplicate') return say(messages.duplicate)
+        if (!next)
+          return say('保存するモードのマイク発言が必要です。認証情報を含む場合や長すぎる会話は保存できません。')
+        say('')
+        show(next)
+      })
+      .catch(() => {
+        if (view.active()) say('会話を読み込めませんでした。')
+      })
+  })
+  const owner = { settings, active: view.active }
+  async function save() {
+    if (!data || sending.current || !view.active()) return
+    sending.current = true
+    wait(true)
+    try {
+      if (
+        !(await overlays.confirm({
+          signal: view.signal,
+          header: '端末内にノートを保存しますか',
+          message: keep,
+          confirm: '保存する',
+        })) ||
+        !view.active()
+      )
+        return
+      show(undefined)
+      say('保存しています…')
+      const result = await saveVault(store.db, data, owner)
+      if (view.active()) say(messages[result])
+    } catch {
+      if (view.active()) say('保存できませんでした。端末の空き容量を確認してください。')
+    } finally {
+      sending.current = false
+      if (view.active()) wait(false)
+    }
+  }
+  return (
+    <div ref={view.anchor}>
+      {message && <Hint>{message}</Hint>}
+      {data && (
+        <>
+          <Hint>マイクの発言だけを端末内に保存します。{keep}</Hint>
+          <Hint>
+            {fmtDateTime(data.created)}
+            {data.incomplete && '　一部の音声が抜けています。'}
+          </Hint>
+          <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{data.speech}</div>
+          <ion-button disabled={busy} onClick={() => void save()}>
+            保管庫に保存
+          </ion-button>
+        </>
+      )}
+      <ion-button fill="clear" onClick={view.lock}>
+        閉じる
+      </ion-button>
+    </div>
+  )
+}
+export function VaultPage() {
+  const { settings } = useData()
+  const [opened, set] = useState<Settings>()
+  return (
+    <Page title="Obsidian 保管庫" back={true}>
+      <Hint>
+        このアプリ内のノートです。ZIPを展開し、MarkdownファイルをObsidianの保管庫に移してください。自動同期は行いません。
+      </Hint>
+      <Hint>{keep}バックアップには含まれません。端末の全データ削除で消えます。</Hint>
+      {settings.privateMode ? (
+        <Hint>プライベート中は保管庫を開けません。</Hint>
+      ) : opened === settings ? (
+        <Entries settings={settings} close={() => set(undefined)} />
+      ) : (
+        <ion-button onClick={() => set(settings)}>保管庫を開く</ion-button>
+      )}
+    </Page>
+  )
+}
+function Entries({ settings, close }: Screen) {
+  const { store, overlays } = useEnv()
+  const [chosen, choose] = useState<string>()
+  const [busy, wait] = useState(false)
+  const { anchor, active, signal, lock } = useExport(settings, close, () => {})
+  const owner = { settings, active }
+  const { value, notice } = useRecords(() => vaultRows(store.db, owner), undefined, true)
+  const visibleIds = useMemo(
+    () => new Set(value?.filter((row) => vaultMarkdown(row, settings)).map((row) => row.id)),
+    [value, settings],
+  )
+  async function remove(row: VaultNote) {
+    if (busy || !active()) return
+    wait(true)
+    try {
+      if (
+        !(await overlays.confirm({
+          signal,
+          header: 'ノートを削除しますか',
+          message: '端末内のノートを削除します。会話と書き出したファイルは残ります。',
+          confirm: '削除',
+          destructive: true,
+        })) ||
+        !active()
+      )
+        return
+      await removeVault(store.db, row.id, owner)
+      if (active()) choose(undefined)
+    } catch {
+      if (active()) overlays.toast('ノートを削除できませんでした。', 'danger')
+    } finally {
+      if (active()) wait(false)
+    }
+  }
+  return (
+    <div ref={anchor}>
+      {notice}
+      {value && (
+        <>
+          <Hint>{value.length}件 / 100件</Hint>
+          {value.length ? (
+            <Archive rows={value} settings={settings} active={active} />
+          ) : (
+            <Hint>会話の書き出し画面でノートを保存できます。</Hint>
+          )}
+          <ion-list inset={true}>
+            {value.map((row) => {
+              const visible = visibleIds.has(row.id)
+              return (
+                <div key={row.id}>
+                  <ion-item button={true} detail={false} onClick={() => choose(row.id === chosen ? undefined : row.id)}>
+                    <ion-label class="ion-text-wrap">
+                      {fmtDateTime(row.created)}
+                      <p style={{ overflowWrap: 'anywhere' }}>
+                        {visible
+                          ? Array.from(row.speech).slice(0, 40).join('')
+                          : '認証情報や表示できない文字を含むため非表示です。'}
+                      </p>
+                    </ion-label>
+                  </ion-item>
+                  {chosen === row.id && (
+                    <>
+                      {visible && (
+                        <div class="hint" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                          {row.speech}
+                        </div>
+                      )}
+                      <ion-button disabled={busy} color="danger" fill="clear" onClick={() => void remove(row)}>
+                        ノートを削除
+                      </ion-button>
+                    </>
+                  )}
+                </div>
+              )
+            })}
+          </ion-list>
+        </>
+      )}
+      <ion-button fill="clear" onClick={lock}>
+        保管庫を閉じる
+      </ion-button>
+    </div>
+  )
+}
+function Archive({ rows, settings, active }: { rows: VaultNote[]; settings: Settings; active: () => boolean }) {
+  const { controller, overlays } = useEnv()
+  const [ready, set] = useState<{ rows: VaultNote[]; file: File; share: boolean; url: string }>()
+  const { recovery, exporting } = useExportRecovery()
+  const url = useRef<string | undefined>(undefined)
+  useLayoutEffect(() => {
+    set(undefined)
+    return () => {
+      if (url.current) URL.revokeObjectURL(url.current)
+      url.current = undefined
+    }
+  }, [rows])
+  function prepare() {
+    if (!active() || currentExport() || url.current) return
+    try {
+      const bytes = vaultZip(rows, settings)
+      const file = new File([new Uint8Array(bytes)], 'G2-notes.zip', { type: 'application/zip' })
+      let share = false
+      try {
+        share = !!navigator.share && navigator.canShare?.({ files: [file] }) === true
+      } catch {}
+      url.current = URL.createObjectURL(file)
+      set({ rows, file, share, url: url.current })
+    } catch {
+      overlays.toast('ZIPを作成できません。認証情報を含むノートや端末の空き容量を確認してください。', 'danger')
+    }
+  }
+  function approve() {
+    if (!active() || currentExport() || ready?.rows !== rows || ready.url !== url.current) return false
+    const release = controller.holdStarts?.('handoff')
+    if (!release) {
+      overlays.toast('会話や音声の処理を終了してから保存してください。')
+      return false
+    }
+    release()
+    return true
+  }
+  async function share() {
+    if (!ready || !approve()) return
+    const token = Symbol()
+    publishExport({ token, phase: 'share' })
+    try {
+      await navigator.share({ files: [ready.file] })
+    } catch (e) {
+      if (active() && currentExport()?.token === token && !(e instanceof Error && e.name === 'AbortError'))
+        overlays.toast('共有できませんでした。', 'danger')
+    } finally {
+      if (currentExport()?.token === token) publishExport(null)
+    }
+  }
+  return (
+    <>
+      {recovery}
+      <Hint>ZIPにはすべてのノートが暗号化せずに入ります。保存先と共有先を確認してください。</Hint>
+      {ready?.rows === rows ? (
+        <>
+          <ion-button
+            disabled={exporting}
+            href={ready.url}
+            download={ready.file.name}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e: Event) => {
+              if (!approve()) e.preventDefault()
+            }}
+          >
+            ZIPを保存
+          </ion-button>
+          {ready.share && (
+            <ion-button disabled={exporting} onClick={() => void share()}>
+              ZIPを共有
+            </ion-button>
+          )}
+        </>
+      ) : (
+        <ion-button disabled={exporting} onClick={prepare}>
+          ZIPを作成
+        </ion-button>
+      )}
+    </>
+  )
+}

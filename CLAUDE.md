@@ -243,3 +243,5 @@ module.
 - §211 src/onedrive-delivery.ts validates Graph app-folder metadata, creates a Word file without overwriting and verifies the result. See test/onedrive-delivery.test.ts.
 
 - §212 src/onedrive-send.ts reserves one Word file per session. src/ui/onedrive-export.tsx owns preview, consent and outcome in session export. See test/onedrive-export.test.tsx and test/backup-snapshot.test.ts.
+
+- §213 src/vault.ts projects microphone speech into independent local notes and exports Markdown via fflate. src/ui/vault.tsx handles preview, consent, browsing and deletion. See test/vault.test.ts and test/vault-ui.test.tsx.

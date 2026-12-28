@@ -224,6 +224,7 @@ export class AppDB extends Dexie {
   overviews!: EntityTable<import('./folder-overview').Overview, 'folderId'>
   folders!: EntityTable<Folder, 'id'>
   modes!: EntityTable<Mode, 'id'>
+  vault!: EntityTable<import('./vault').VaultNote, 'id'>
   recordingLinks!: EntityTable<RecordingLink, 'group'>
   recordingRemovals!: EntityTable<Removal, 'group'>
   audioInfo!: EntityTable<import('./audio/archive').RecordingInfo, 'sessionId'>
@@ -261,6 +262,7 @@ export class AppDB extends Dexie {
     this.version(15).stores({ cards: 'id' })
     this.version(19).stores({ reminders: 'id,at' })
     this.version(25).stores({ voices: 'id,modeId' })
+    this.version(28).stores({ vault: 'id,&sessionId,created' })
     this.version(27).stores({ recordingLinks: 'group,sessionId,&[sessionId+origin]', recordingRemovals: 'group' })
     this.version(26).stores({ voices: 'id,modeId,expiresAt', voiceClock: 'id' })
     this.version(24).stores({ voiceModel: 'id', voiceFiles: 'path' })
@@ -871,6 +873,7 @@ export async function deleteAllData(db: AppDB, seed: readonly Mode[] = [], id?: 
       db.speechFiles.clear(),
       db.briefPreferences.clear(),
       db.places.clear(),
+      db.vault.clear(),
       db.notes.clear(),
       db.cards.clear(),
       db.chats.clear(),
