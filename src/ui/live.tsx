@@ -885,7 +885,9 @@ export function LivePage() {
             .reverse()
             .map((p) => (
               <div class="turn other" key={p.id}>
-                <div class="turn-head">{fmtTime(p.at)}　原文</div>
+                <div class="turn-head">
+                  {fmtTime(p.at)}　{p.tabSession !== undefined ? 'タブ・原文' : '原文'}
+                </div>
                 <p>{p.source}</p>
                 <p>
                   <strong>日本語　</strong>

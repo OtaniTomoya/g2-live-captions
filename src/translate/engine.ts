@@ -14,6 +14,7 @@ import { type Direction, joinText, UNIT_CAP, type Unit, weight } from './units'
 export type PairState = 'queued' | 'streaming' | 'done' | 'failed' | 'cancelled'
 
 export interface Pair {
+  readonly tabSession?: number
   readonly id: number
   readonly direction: Direction
   readonly source: string
@@ -159,6 +160,7 @@ export class TranslationEngine {
   private append(unit: Unit, at: number, note = ''): void {
     const p: MutablePair = {
       id: unit.id,
+      ...(unit.tabSession !== undefined && { tabSession: unit.tabSession }),
       direction: unit.direction,
       source: unit.text,
       translation: '',
@@ -183,6 +185,18 @@ export class TranslationEngine {
     if (this.rejection === 'rateLimit' && at >= this.retryAt) this.refreshPause()
     this.dropOverflow()
     this.trim()
+    this.d.onChange()
+    this.pump()
+  }
+
+  cancelTab(session: number) {
+    for (const p of this.list) {
+      if (p.tabSession !== session || (p.state !== 'queued' && p.state !== 'streaming')) continue
+      p.state = 'cancelled'
+      p.translation = ''
+      this.inFlight.get(p)?.ctl.abort()
+      this.inFlight.delete(p)
+    }
     this.d.onChange()
     this.pump()
   }
@@ -296,7 +310,7 @@ export class TranslationEngine {
     const cap = 2 * UNIT_CAP[first.direction === 'ja-en' ? 'ja' : 'other']
     while (i + 1 < this.list.length) {
       const next = this.list[i + 1] as MutablePair
-      if (next.state !== 'queued' || next.direction !== first.direction) break
+      if (next.state !== 'queued' || next.direction !== first.direction || next.tabSession !== first.tabSession) break
       if (weight(first.source) + weight(next.source) > cap) break
       first.source = joinText(first.source, next.source)
       this.list.splice(i + 1, 1)
@@ -326,7 +340,7 @@ export class TranslationEngine {
     const i = this.list.indexOf(p)
     return this.list
       .slice(Math.max(0, i - CONTEXT_UNITS), i)
-      .filter((x) => this.sent.has(x))
+      .filter((x) => x.tabSession === p.tabSession && this.sent.has(x))
       .map((x) => x.source)
   }
 
@@ -405,11 +419,11 @@ export class TranslationEngine {
       request.sent = true
       this.sent.add(p)
       const text = await this.d.transport.stream(call, ctl.signal, (soFar) => {
-        if (gen !== this.gen) return
+        if (gen !== this.gen || ctl.signal.aborted) return
         p.translation = cleanTranslation(soFar)
         this.d.onChange()
       })
-      if (gen !== this.gen) return done()
+      if (gen !== this.gen || ctl.signal.aborted) return done()
       p.translation = cleanTranslation(text)
       if (p.translation === '') throw new LlmError('empty')
       p.state = 'done'

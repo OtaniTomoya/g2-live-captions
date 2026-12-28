@@ -30,6 +30,42 @@ export class LiveTranslation {
   private readonly units = new UnitBuilder(true)
   readonly engine: TranslationEngine
   private timer: ReturnType<typeof setTimeout> | undefined
+  private tabSequence = 0
+  private allowed: number | undefined
+  private input: number | undefined
+  get tabEnabled() {
+    return this.allowed !== undefined
+  }
+  allowTab() {
+    if (!this.active) throw new Error('翻訳がオフです')
+    if (this.allowed !== undefined) this.revoke(this.allowed)
+    const id = ++this.tabSequence
+    const start = this.now()
+    this.allowed = id
+    return {
+      final: (e: SttText, segments: readonly Segment[]) => {
+        if (this.allowed !== id) return
+        if (e.startMs >= start) this.accept(e, segments, id)
+        else if (this.input === id) this.acceptEndAfter = Infinity
+      },
+      gap: () => {
+        if (this.allowed === id && this.input === id) this.flushInput()
+      },
+      utteranceEnd: (at: number) => {
+        if (this.allowed === id && this.input === id) this.endInput(at)
+      },
+      stop: () => this.revoke(id),
+    }
+  }
+  private revoke(id: number) {
+    if (id !== this.allowed) return
+    this.allowed = undefined
+    if (this.input === id) this.resetPending()
+    this.engine.cancelTab(id)
+  }
+  private tagged(unit: Unit, id: number | undefined): Unit {
+    return id === undefined ? unit : { ...unit, tabSession: id }
+  }
   private generation = 0
   get epoch() {
     return this.generation
@@ -71,7 +107,7 @@ export class LiveTranslation {
       takePending: () => {
         this.pending = []
         clearTimeout(this.timer)
-        return this.units.flush()
+        return this.units.flush().map((u) => this.tagged(u, this.input))
       },
       reserveCall: async (signal, receipt) => {
         const reason = await cues.reserveTranslation(signal, receipt)
@@ -112,6 +148,7 @@ export class LiveTranslation {
         : this.active
           ? PAIR_NOTE.sourceChanged
           : PAIR_NOTE.interrupted
+    this.allowed = undefined
     this.generation++
     this.boundary = key
     this.engineStatus = null
@@ -119,7 +156,7 @@ export class LiveTranslation {
       this.target = target
       this.engine.targetChanged(changed, note)
     } else {
-      for (const unit of this.units.flush()) this.engine.omit(unit, PAIR_NOTE.interrupted)
+      for (const unit of this.units.flush()) this.engine.omit(this.tagged(unit, this.input), PAIR_NOTE.interrupted)
       this.engine.stop()
     }
     this.resetPending()
@@ -127,11 +164,15 @@ export class LiveTranslation {
   private resetPending() {
     clearTimeout(this.timer)
     this.acceptEndAfter = Infinity
+    this.input = undefined
     this.units.reset()
     this.language = null
     this.pending = []
   }
   gap() {
+    if (this.input === undefined) this.flushInput()
+  }
+  private flushInput() {
     if (this.active) this.emit(this.units.flush())
     this.resetPending()
   }
@@ -145,37 +186,51 @@ export class LiveTranslation {
     )
   }
   final(e: SttText, segments: readonly Segment[]) {
+    this.accept(e, segments, undefined)
+  }
+  private accept(e: SttText, segments: readonly Segment[], id: number | undefined) {
     if (!this.active) return
     const lang = this.languageFor(e)
     const at = this.now()
     if (e.translationEpoch !== undefined && e.translationEpoch !== this.epoch) {
-      this.acceptEndAfter = Infinity
+      if (this.input === id) this.acceptEndAfter = Infinity
       if (lang)
         for (const unit of this.units.isolatedFinal(e.text, lang, at, e.startMs))
-          this.engine.omit(unit, e.translationEpoch < 0 || e.startMs > at ? PAIR_NOTE.uncertain : undefined)
+          this.engine.omit(
+            this.tagged(unit, id),
+            e.translationEpoch < 0 || e.startMs > at ? PAIR_NOTE.uncertain : undefined,
+          )
       return
     }
     if (this.engine.skipReason(e.startMs, at)) {
-      this.acceptEndAfter = Infinity
-      if (lang) for (const unit of this.units.isolatedFinal(e.text, lang, at, e.startMs)) this.engine.enqueue(unit, at)
+      if (this.input === id) this.acceptEndAfter = Infinity
+      if (lang)
+        for (const unit of this.units.isolatedFinal(e.text, lang, at, e.startMs))
+          this.engine.enqueue(this.tagged(unit, id), at)
       return
     }
     if (!lang) {
-      this.gap()
+      if (this.input === id) this.flushInput()
       return
     }
-    if (this.language !== lang || this.speaker !== e.speaker) this.gap()
+    if (this.input !== id || this.language !== lang || this.speaker !== e.speaker) this.flushInput()
+    if (id !== undefined && id !== this.allowed) return
+    this.input = id
     this.acceptEndAfter = e.startMs
     this.speaker = e.speaker
     this.language = lang
     // Keep a complete mapping between the display finals and their translation units.
     if (this.pending.length && weight(joinText(this.units.pendingText, e.text)) >= UNIT_CAP.other)
       this.emit(this.units.flush())
+    if (id !== undefined && id !== this.allowed) return
     this.pending.push(...segments)
     const units = this.units.final(e.text, lang, at, e.startMs)
     this.emit(units.length ? [...units, ...this.units.flush()] : units)
   }
   utteranceEnd(at: number) {
+    if (this.input === undefined) this.endInput(at)
+  }
+  private endInput(at: number) {
     if (this.active && at > this.acceptEndAfter) this.emit(this.units.utteranceEnd())
   }
   private emit(units: readonly Unit[]) {
@@ -188,7 +243,11 @@ export class LiveTranslation {
       }
       this.pending = []
     }
-    for (const unit of units) this.engine.enqueue(unit)
+    const id = this.input
+    for (const unit of units) {
+      if (id !== undefined && id !== this.allowed) return
+      this.engine.enqueue(this.tagged(unit, id))
+    }
     const deadline = this.units.deadline()
     if (deadline !== null)
       this.timer = setTimeout(() => this.emit(this.units.tick(this.now())), Math.max(0, deadline - this.now()))
