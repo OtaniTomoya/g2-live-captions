@@ -1,6 +1,6 @@
 import { liveQuery } from 'dexie'
 import { useLayoutEffect, useState } from 'preact/hooks'
-import { voiceRevision } from '../stt/model'
+import { scopeCurrent } from '../voice-profiles'
 import { WarnCard } from './common'
 import type { LiveSession } from './controller'
 import { useEnv } from './env'
@@ -12,7 +12,8 @@ export function VoiceControl({ live }: { live: LiveSession }) {
     overlays,
   } = useEnv()
   const token = live.voiceConsent
-  const modeId = live.mode.id
+  const modeId = live.mode.id,
+    modeName = live.mode.name
   const [generation, set] = useState('')
   useLayoutEffect(() => {
     set('')
@@ -20,14 +21,15 @@ export function VoiceControl({ live }: { live: LiveSession }) {
     const sub = liveQuery(async () => {
       try {
         const state = await db.voiceModel.get('state')
-        if (state?.revision !== voiceRevision || !state.generation) return ''
+        if (!state?.generation || !(await scopeCurrent(db, { modeId, modeName, generation: state.generation })))
+          return ''
         return state.generation
       } catch {
         return ''
       }
     }).subscribe({ next: set, error: () => set('') })
     return () => sub.unsubscribe()
-  }, [db, modeId, token])
+  }, [db, modeId, modeName, token])
   if (live.voiceState === 'starting' || live.voiceState === 'ready')
     return (
       <ion-button expand="block" color="danger" onClick={() => controller.stopMatching?.()}>

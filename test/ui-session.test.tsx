@@ -661,6 +661,19 @@ describe('live session view', () => {
     await click(byText(label, 'ion-button'))
     expect(start).toHaveBeenCalledExactlyOnceWith('consent', 'one')
   })
+  it.each(['synthetic', 'renamed'])('§144 only offers enrollment in a persistent matching mode (%s)', async (why) => {
+    const h = await live()
+    const { voiceRevision } = await import('../src/stt/model')
+    const mode = h.controller.getState().live!.mode
+    const label = '登録した声で話者を推定'
+    h.controller.patchLive({ voiceConsent: 'token' })
+    await h.db.voiceModel.put({ id: 'state', generation: 'first', revision: voiceRevision })
+    await vi.waitFor(() => expect(top().textContent).toContain(label))
+    h.controller.patchLive({
+      mode: why === 'synthetic' ? { ...mode, id: CAPTIONS_ONLY_ID } : { ...mode, name: '変更後' },
+    })
+    await vi.waitFor(() => expect(top().textContent).not.toContain(label))
+  })
   it('§144 offers separate permission and replacement only on an assigned selection', async () => {
     const h = await live()
     const line = { id: 1, at: 20, speaker: 'unknown' as const, text: '例の発言', final: true, participantId: 'b' }
