@@ -157,3 +157,14 @@ it('§128 restores only a registered Ask destination and omits it from exports',
   expect(withoutKeys(selected).askAgentId).toBeNull()
   expect(parseSettings(JSON.stringify({ ...selected, agents: [] })).askAgentId).toBeNull()
 })
+it.each(['key', 'model', 'label'])('never contacts an agent with a misplaced script credential (%s)', async (field) => {
+  const scriptKey = 'g2sc_' + 'y'.repeat(42) + '-'
+  const changed =
+    field === 'key'
+      ? { ...record, endpoint: agentEdit(record, 'model', origin, scriptKey) }
+      : { ...record, [field]: scriptKey }
+  const send = vi.fn(async () => Response.json({ data: [] }))
+  const result = await testAgent({ ...settings, agents: [changed] }, record.id, signal, send)
+  expect(result.includes(scriptKey)).toBe(false)
+  expect(send.mock.calls.length).toBe(0)
+})

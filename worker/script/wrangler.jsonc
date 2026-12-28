@@ -1,0 +1,11 @@
+{
+  "name": "g2-script",
+  "main": "index.ts",
+  "compatibility_date": "2026-06-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  "durable_objects": { "bindings": [{ "name": "SCRIPTS", "class_name": "ScriptStore" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ScriptStore"] }],
+  "ratelimits": [{ "name": "RATE", "namespace_id": "1471", "simple": { "limit": 30, "period": 60 } }]
+}

@@ -179,3 +179,4 @@ module.
 - §124 src/gateway.ts checks OpenClaw device pairing from src/ui/agents.tsx with the browser SDK. Tests in gateway and ui-settings.
 - §123 src/approval.ts checks identity and display constraints. src/runs.ts handles Hermes Runs for the lens. Tests in approval and lifecycle-controller.
 - §146 voice-profiles.ts, stt/live-voice.ts, ui/voice-enrollment.tsx and ui/chat-history.tsx enforce fixed anonymous voice expiry with a separate Dexie v26 clock. Tests in voice-enrollment and lifecycle-controller.
+- §147 worker/script is the dedicated, undeployed presentation script Worker. worker/form.ts bounds raw UTF-8. Test in test/worker/script-service.test.ts using the script-worker project.
