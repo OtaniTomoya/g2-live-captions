@@ -196,6 +196,12 @@ export type UiCueState = 'on' | 'quiet' | 'paused' | 'off'
 
 export interface AppController {
   beginMatching?(token: string, generation: string): boolean
+  learnVoice?(
+    request: import('../stt/learn-voice').LearnRequest,
+    signal: AbortSignal,
+    attached: () => boolean,
+    confirm: import('../stt/learn-voice').VoiceConfirmation,
+  ): Promise<string>
   stopMatching?(): void
   dismissEstimate?(id: string, line: number): void
   reminder?(id: string, label: string): boolean

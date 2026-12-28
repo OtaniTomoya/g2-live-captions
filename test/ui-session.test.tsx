@@ -661,6 +661,47 @@ describe('live session view', () => {
     await click(byText(label, 'ion-button'))
     expect(start).toHaveBeenCalledExactlyOnceWith('consent', 'one')
   })
+  it('§144 offers separate permission and replacement only on an assigned selection', async () => {
+    const h = await live()
+    const line = { id: 1, at: 20, speaker: 'unknown' as const, text: '例の発言', final: true, participantId: 'b' }
+    h.controller.patchLive({
+      transcript: [line],
+      voiceState: 'ready',
+      speakerRevision: 3,
+      participants: [
+        { id: 'a', name: '例' },
+        { id: 'b', name: '例' },
+      ],
+    })
+    const learn = vi.fn<NonNullable<typeof h.env.controller.learnVoice>>(async (_req, signal, active, confirm) => {
+      expect(active()).toBe(true)
+      for (const saving of [false, true]) {
+        if (!(await confirm({ signal, who: '話者2', seconds: 15, replacing: true, saving }))) return '取消'
+      }
+      return '登録済み'
+    })
+    h.env.controller.learnVoice = learn
+    await ion($('[data-testid=live-tabs]'), 'ionChange', { value: 'ask' })
+    await click($('[data-testid=edit-speakers]'))
+    await ion($('[data-line="1"]'), 'ionChange', { checked: true })
+    await ion($('[data-testid=speaker-choice]'), 'ionChange', { value: '1' })
+    const label = 'ほかの人の声を覚える'
+    expect(top().textContent).not.toContain(label)
+    await ion($('[data-testid=speaker-choice]'), 'ionChange', { value: '2' })
+    h.overlays.confirmAnswers.push(false, true, true)
+    await click(byText(label, 'ion-button'))
+    expect(top().textContent).toContain('取消')
+    await click(byText(label, 'ion-button'))
+    expect(learn.mock.calls[1]?.[0]).toEqual({
+      session: h.controller.getState().live!.id,
+      ids: [1],
+      participant: 'b',
+      self: false,
+      revision: 3,
+    })
+    expect(h.overlays.confirmMessages.at(-1)).toContain('以前の特徴')
+    expect(top().textContent).toContain('登録済み')
+  })
   it('§61 holds the selected final across incoming speech and separates labels in the transcript', async () => {
     const h = await live()
     const initial = { id: 1, at: 20, speaker: 'other' as const, text: '最初', final: true }

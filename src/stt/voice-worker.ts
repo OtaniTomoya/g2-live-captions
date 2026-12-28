@@ -52,13 +52,7 @@ async function processInput(
       throw new Error()
     return embs.data.slice()
   }
-  if (vad && !(input instanceof ArrayBuffer)) {
-    const detector = await Silero.new(ort, async () => vad)
-    if ('live' in input) live = new VoiceWindows(detector, embed)
-    else capture = new VoiceSamples(input.self, async (frame) => (await detector.process(frame)).isSpeech, embed)
-    return 'ready'
-  }
-  try {
+  async function compatible() {
     const tone = (frequency: number) =>
       embed(Float32Array.from({ length: 16000 }, (_, i) => 0.3 * Math.sin(i * frequency)))
     // Reference pair from the pinned model with ORT Web WASM 1.31.1.
@@ -68,6 +62,17 @@ async function processInput(
     const y = Math.hypot(...b)
     const similarity = a.reduce((sum, v, i) => sum + v * (b[i] ?? 0), 0) / (x * y)
     return Math.abs(x - 1.04463) < 0.05 && Math.abs(y - 0.93545) < 0.05 && Math.abs(similarity - 0.7306) < 0.05
+  }
+  if (vad && !(input instanceof ArrayBuffer)) {
+    const detector = await Silero.new(ort, async () => vad)
+    if ('live' in input) {
+      if (!(await compatible())) throw new Error()
+      live = new VoiceWindows(detector, embed)
+    } else capture = new VoiceSamples(input.self, async (frame) => (await detector.process(frame)).isSpeech, embed)
+    return 'ready'
+  }
+  try {
+    return await compatible()
   } finally {
     await session.release()
   }

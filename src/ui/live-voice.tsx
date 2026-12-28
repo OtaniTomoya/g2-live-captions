@@ -20,8 +20,7 @@ export function VoiceControl({ live }: { live: LiveSession }) {
     const sub = liveQuery(async () => {
       try {
         const state = await db.voiceModel.get('state')
-        if (state?.revision !== voiceRevision || !state.generation || !(await db.voices.where({ modeId }).count()))
-          return ''
+        if (state?.revision !== voiceRevision || !state.generation) return ''
         return state.generation
       } catch {
         return ''
@@ -50,7 +49,7 @@ export function VoiceControl({ live }: { live: LiveSession }) {
               message:
                 '「' +
                 live.mode.name +
-                '」に登録した声と今からの会話をこの端末で照合します。推定名はスマホの字幕だけに表示し、保存しません。間違うことがあります。音声認識の送信先は変わりません。全員の同意を得てから開始し、参加者が増える前に停止してください。',
+                '」に登録した声と今からの会話をこの端末で照合します。未登録でも、質問画面で発言に名前を付け、本人の同意後に声の特徴を保存できます。推定名はスマホの字幕だけに表示し、保存しません。間違うことがあります。音声認識の送信先は変わりません。全員の同意を得てから開始し、参加者が増える前に停止してください。',
               confirm: '全員の同意を確認して開始',
             })
             if (ok && !controller.beginMatching?.(token, generation))

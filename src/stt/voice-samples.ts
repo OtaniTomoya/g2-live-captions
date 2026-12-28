@@ -51,21 +51,25 @@ export class VoiceSamples {
       this.count = 512 - n
       this.speech.set(this.frame.subarray(n), 0)
       if (this.vectors.length === (this.self ? 30 : 5)) {
-        const total = new Float32Array(256)
-        for (const v of this.vectors)
-          v.forEach((x, i) => {
-            total[i] = (total[i] ?? 0) + x
-          })
-        if (Math.hypot(...total) < 0.6 * this.vectors.length) return 'mixed'
-        // Two unrelated speakers can each resemble the pooled average.
-        for (const v of this.vectors) {
-          const peers = this.vectors.filter((w) => w !== v && similarity(v, w) >= 0.15)
-          if (peers.length * 2 <= this.vectors.length - 1) return 'mixed'
-        }
-        const mean = normalizeVoice(total)
-        return this.vectors.every((v) => similarity(v, mean) >= 0.45) ? mean : 'mixed'
+        return combineVoice(this.vectors)
       }
     }
     return this.ambient < 63 ? 'quiet' : Math.floor(this.vectors.length * 3 + this.count / 16000)
   }
+}
+
+export function combineVoice(vectors: readonly Float32Array[]) {
+  const total = new Float32Array(256)
+  for (const v of vectors)
+    v.forEach((x, i) => {
+      total[i] = (total[i] ?? 0) + x
+    })
+  if (Math.hypot(...total) < 0.6 * vectors.length) return 'mixed'
+  // Two unrelated speakers can each resemble the pooled average.
+  for (const [index, v] of vectors.entries()) {
+    const peers = vectors.filter((w, i) => i !== index && similarity(v, w) >= 0.15)
+    if (peers.length * 2 <= vectors.length - 1) return 'mixed'
+  }
+  const mean = normalizeVoice(total)
+  return vectors.every((v) => similarity(v, mean) >= 0.45) ? mean : 'mixed'
 }

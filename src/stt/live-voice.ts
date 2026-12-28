@@ -1,13 +1,15 @@
 import { liveQuery } from 'dexie'
 import type { Settings } from '../config'
-import type { AppDB } from '../db'
+import type { AppDB, VoiceProfile } from '../db'
 import type { Segment } from '../transcript/store'
 import { scopeCurrent, type VoiceScope, voiceName } from '../voice-profiles'
+import { eligible, expired, type LearningInput, learnVoice, type SourceLine } from './learn-voice'
 import { verifyFile, voiceFile, voiceRevision } from './model'
 import type { PcmFrame, SttText } from './types'
 import { VoiceEvidence, type VoiceWindow } from './voice-evidence'
 
 export class LiveVoice {
+  private registration?: { db: AppDB; scope: VoiceScope; settings: Settings; profiles: VoiceProfile[] }
   private evidence?: VoiceEvidence
   private worker?: Worker
   private abort = new AbortController()
@@ -20,7 +22,7 @@ export class LiveVoice {
   private reset = false
   private first = Infinity
   private last = -Infinity
-  private lines = new WeakMap<Segment, Pick<Segment, 'startMs' | 'endMs' | 'speaker'>>()
+  private lines = new WeakMap<Segment, SourceLine>()
   labels = new Map<number, string>()
   ready = false
   constructor(
@@ -50,7 +52,7 @@ export class LiveVoice {
         if (signal.aborted) return
         if (
           started ||
-          !profiles?.length ||
+          !profiles ||
           profiles.some(
             (p) =>
               p.revision !== voiceRevision ||
@@ -63,6 +65,7 @@ export class LiveVoice {
         )
           return failed()
         started = true
+        this.registration = { db, scope, settings, profiles }
         this.evidence = new VoiceEvidence(profiles)
         void this.load(db, failed).catch(failed)
       },
@@ -152,7 +155,15 @@ export class LiveVoice {
       (event.translationEpoch ?? 0) < 0
     )
       return
-    for (const segment of segments) this.lines.set(segment, { startMs, endMs, speaker })
+    if (!segments.length || segments[0]?.continuation) return
+    const line = { startMs, endMs, speaker, count: segments.length }
+    for (const segment of segments) this.lines.set(segment, line)
+  }
+  async learn(input: LearningInput) {
+    const registration = this.registration,
+      evidence = this.evidence
+    if (!registration || !this.ready || !evidence) return expired
+    return learnVoice(registration, input, this.abort.signal, () => eligible(input, evidence.recent(), this.lines))
   }
   refresh(segments: readonly Segment[], edited: WeakSet<Segment>) {
     const labels = new Map<number, string>()
@@ -177,6 +188,8 @@ export class LiveVoice {
   }
   stop() {
     this.ready = false
+    delete this.registration
+    delete this.evidence
     this.abort.abort()
     clearTimeout(this.timer)
     this.worker?.terminate()

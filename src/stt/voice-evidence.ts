@@ -12,6 +12,9 @@ export class VoiceEvidence {
   private windows: Observation[] = []
   constructor(private readonly profiles: readonly ReferenceVoice[]) {}
 
+  recent(): readonly VoiceWindow[] {
+    return this.windows
+  }
   clear() {
     this.windows = []
   }
