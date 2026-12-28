@@ -109,7 +109,10 @@ function Review({ id, settings, close }: Screen & { id: string }) {
     </div>
   )
 }
+type Sharing = { report: (failed: boolean) => void }
 export function VaultPage() {
+  const [failed, report] = useState(false)
+  const { recovery } = useExportRecovery()
   const { settings } = useData()
   const [opened, set] = useState<Settings>()
   return (
@@ -118,17 +121,20 @@ export function VaultPage() {
         このアプリ内のノートです。ZIPを展開し、MarkdownファイルをObsidianの保管庫に移してください。自動同期は行いません。
       </Hint>
       <Hint>{keep}バックアップには含まれません。端末の全データ削除で消えます。</Hint>
+      {recovery}
+      {failed && <Hint>ZIPを共有できませんでした。共有先を確認してください。</Hint>}
       {settings.privateMode ? (
         <Hint>プライベート中は保管庫を開けません。</Hint>
       ) : opened === settings ? (
-        <Entries settings={settings} close={() => set(undefined)} />
+        <Entries report={report} settings={settings} close={() => set(undefined)} />
       ) : (
         <ion-button onClick={() => set(settings)}>保管庫を開く</ion-button>
       )}
     </Page>
   )
 }
-function Entries({ settings, close }: Screen) {
+function Entries({ settings, close, report }: Screen & Sharing) {
+  const [removed, mark] = useState<string>()
   const { store, overlays } = useEnv()
   const [chosen, choose] = useState<string>()
   const [busy, wait] = useState(false)
@@ -155,6 +161,7 @@ function Entries({ settings, close }: Screen) {
       )
         return
       await removeVault(store.db, row.id, owner)
+      if (active()) mark(row.id)
       if (active()) choose(undefined)
     } catch {
       if (active()) overlays.toast('ノートを削除できませんでした。', 'danger')
@@ -169,7 +176,10 @@ function Entries({ settings, close }: Screen) {
         <>
           <Hint>{value.length}件 / 100件</Hint>
           {value.length ? (
-            <Archive rows={value} settings={settings} active={active} />
+            !busy &&
+            !value.some((row) => row.id === removed) && (
+              <Archive report={report} rows={value} settings={settings} active={active} />
+            )
           ) : (
             <Hint>会話の書き出し画面でノートを保存できます。</Hint>
           )}
@@ -181,6 +191,7 @@ function Entries({ settings, close }: Screen) {
                   <ion-item button={true} detail={false} onClick={() => choose(row.id === chosen ? undefined : row.id)}>
                     <ion-label class="ion-text-wrap">
                       {fmtDateTime(row.created)}
+                      {row.incomplete && '　一部の音声が抜けています。'}
                       <p style={{ overflowWrap: 'anywhere' }}>
                         {visible
                           ? Array.from(row.speech).slice(0, 40).join('')
@@ -212,10 +223,15 @@ function Entries({ settings, close }: Screen) {
     </div>
   )
 }
-function Archive({ rows, settings, active }: { rows: VaultNote[]; settings: Settings; active: () => boolean }) {
+function Archive({
+  rows,
+  settings,
+  active,
+  report,
+}: Sharing & { rows: VaultNote[]; settings: Settings; active: () => boolean }) {
   const { controller, overlays } = useEnv()
   const [ready, set] = useState<{ rows: VaultNote[]; file: File; share: boolean; url: string }>()
-  const { recovery, exporting } = useExportRecovery()
+  const { exporting } = useExportRecovery()
   const url = useRef<string | undefined>(undefined)
   useLayoutEffect(() => {
     set(undefined)
@@ -252,19 +268,18 @@ function Archive({ rows, settings, active }: { rows: VaultNote[]; settings: Sett
   async function share() {
     if (!ready || !approve()) return
     const token = Symbol()
+    report(false)
     publishExport({ token, phase: 'share' })
     try {
       await navigator.share({ files: [ready.file] })
     } catch (e) {
-      if (active() && currentExport()?.token === token && !(e instanceof Error && e.name === 'AbortError'))
-        overlays.toast('共有できませんでした。', 'danger')
+      if (currentExport()?.token === token && !(e instanceof Error && e.name === 'AbortError')) report(true)
     } finally {
       if (currentExport()?.token === token) publishExport(null)
     }
   }
   return (
     <>
-      {recovery}
       <Hint>ZIPにはすべてのノートが暗号化せずに入ります。保存先と共有先を確認してください。</Hint>
       {ready?.rows === rows ? (
         <>
