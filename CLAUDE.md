@@ -47,6 +47,7 @@ agents.
 - When a chunk is done (a usable build), open `dev` → `main`, get it reviewed the same way, merge.
 
 ## Repo map
+- §174 src/audio/archive-cipher.ts and archive-client.ts encrypt, verify and transfer individual recording blocks. Tests in test/archive-{cipher,client}.test.ts.
 - §173 worker/archive and src/archive-protocol.ts store encrypted audio intervals. See test/worker/archive-store.test.ts.
 - §172 src/shortcut-photo.ts and src/ui/shortcut-receiver.tsx import private photos into chat-photo. See test/shortcut-photo.test.ts and test/history.test.tsx.
 - §171 worker/shortcut stores one encrypted JPEG for five minutes. See test/worker/shortcut-photo.test.ts.

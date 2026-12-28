@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import {
   AGENT_ORIGINS,
+  ARCHIVE_WORKERS,
   AUDIENCE_WORKERS,
   allowedSearx,
   BROWSER_WORKERS,
@@ -27,6 +28,7 @@ const others = [
   REMINDER_WORKERS,
   AUDIENCE_WORKERS,
   SCRIPT_WORKERS,
+  ARCHIVE_WORKERS,
   PHOTO_WORKERS,
   SLIDE_WORKERS,
   ...Object.values(AGENT_ORIGINS),
