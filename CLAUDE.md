@@ -47,6 +47,7 @@ agents.
 - When a chunk is done (a usable build), open `dev` → `main`, get it reviewed the same way, merge.
 
 ## Repo map
+- §156 src/browser-channel.ts and browser-image.ts handle ephemeral HPKE image transfers. See test/browser-image.test.ts and test/worker/browser-channel.test.ts.
 - §155 worker/browser and src/browser-protocol.ts provide the private browser relay. See test/worker/browser-relay.test.ts.
 - §154 extension/embedded.ts, frames.ts, dispatch.ts and permission.ts bind one optional PowerPoint frame. Tests in test/embedded.test.ts.
 - §153 extension/ builds a standalone Chromium presenter into extension/dist. See test/presenter-extension.test.ts and worker/slides/README.md.
