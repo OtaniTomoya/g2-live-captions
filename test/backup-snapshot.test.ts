@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createSnapshot, readSnapshot } from '../src/backup-snapshot'
-import { DEFAULT_SETTINGS, SettingsSchema } from '../src/config'
+import { DEFAULT_SETTINGS, newResetId, SettingsSchema } from '../src/config'
 import { AppDB } from '../src/db'
 import { session } from './helpers/lifecycle'
 
@@ -126,4 +126,46 @@ it('rejects raw overflow even when the oversized field is not portable', async (
   const row = await db.sessions.get(id)
   await db.sessions.update(id, { state: { ...row!.state, summary: '長'.repeat(11200000) } })
   await expect(run()).rejects.toMatchObject({ reason: 'capacity' })
+})
+
+it('excludes Drive authorization, reservations and receipts on export and rejects injected links on restore', async () => {
+  const drive = {
+    origin: 'https://drive.invalid',
+    generation: newResetId(),
+    envelope: 'A'.repeat(16) + '.' + 'b'.repeat(32),
+  }
+  const local = { ...settings, drive }
+  const receipt = {
+    id: 'synthetic_document_id',
+    revision: 'private-revision',
+    fingerprint: 'x'.repeat(44),
+    version: '4321',
+  }
+  const driveDocument = {
+    id: crypto.randomUUID(),
+    marker: crypto.randomUUID(),
+    started: 10,
+    generation: drive.generation,
+    state: 'accepted' as const,
+    receipt,
+  }
+  await db.sessions.update(id, { driveDocument })
+  const { bytes } = await createSnapshot(db, local, () => true, new AbortController().signal)
+  const raw = new TextDecoder().decode(bytes)
+  for (const value of [
+    'driveDocument',
+    drive.origin,
+    drive.generation,
+    drive.envelope,
+    driveDocument.id,
+    driveDocument.marker,
+    receipt.id,
+    receipt.revision,
+    receipt.fingerprint,
+  ])
+    expect(raw).not.toContain(value)
+  expect(readSnapshot(bytes, settings).conversations[0]?.info).not.toHaveProperty('driveDocument')
+  const parsed = JSON.parse(raw)
+  parsed.conversations[0].info.driveDocument = driveDocument
+  expect(() => readSnapshot(new TextEncoder().encode(JSON.stringify(parsed)), settings)).toThrow()
 })

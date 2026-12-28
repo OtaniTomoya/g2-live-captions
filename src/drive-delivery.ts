@@ -70,7 +70,7 @@ type Delivery = {
   active: () => boolean
 }
 type Failure = 'cancelled' | 'access' | 'rate' | 'conflict' | 'unknown' | 'unavailable'
-type Result = { ok: true; receipt: Receipt; unverified?: true } | { ok: false; reason: Failure }
+type Result = { ok: true; receipt: Receipt; unverified?: true } | { ok: false; reason: Failure; notCreated?: true }
 export async function deliverDrive({
   database,
   marker,
@@ -90,6 +90,7 @@ export async function deliverDrive({
   const deadline = AbortSignal.any([invalidated.signal, signal, AbortSignal.timeout(45000)])
   const stale = () => deadline.aborted || settings.privateMode || !active()
   let failure: Failure = 'unavailable'
+  let mayExist = action.kind !== 'create'
   let writing = false
   const reject = () => {
     throw new Error()
@@ -115,6 +116,8 @@ export async function deliverDrive({
         reject()
       }
     }
+    const creating = body && url === drive + '?fields=id'
+    if (creating) mayExist = true
     if (body) writing = true
     const res = await abortable(
       fetch(url, {
@@ -132,6 +135,7 @@ export async function deliverDrive({
     if (res.status !== 200 || res.redirected || stale()) {
       void res.body?.cancel().catch(() => {})
       if (!stale() && [400, 401, 403, 409, 412, 429].includes(res.status)) {
+        if (creating && !res.redirected) mayExist = false
         writing = false
         failure = res.status === 429 ? 'rate' : res.status === 401 || res.status === 403 ? 'access' : 'conflict'
       }
@@ -179,7 +183,7 @@ export async function deliverDrive({
   Dexie.on('storagemutated', changed)
   try {
     if (!z.uuidv4().safeParse(marker).success || !token || !outline.length || stale())
-      return { ok: false, reason: 'cancelled' }
+      return { ok: false, reason: 'cancelled', ...(!mayExist ? { notCreated: true } : {}) }
     let file: string
     if (action.kind === 'create') {
       file = z
@@ -238,7 +242,11 @@ export async function deliverDrive({
     }
     return receipt.version ? { ok: true, receipt } : { ok: true, receipt, unverified: true }
   } catch {
-    return { ok: false, reason: writing ? 'unknown' : stale() ? 'cancelled' : failure }
+    return {
+      ok: false,
+      reason: writing ? 'unknown' : stale() ? 'cancelled' : failure,
+      ...(!mayExist ? { notCreated: true } : {}),
+    }
   } finally {
     Dexie.on.storagemutated.unsubscribe(changed)
   }
