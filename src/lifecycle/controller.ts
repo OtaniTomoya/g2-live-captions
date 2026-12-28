@@ -2498,7 +2498,16 @@ export class LifecycleController implements AppController {
         ? 'missing'
         : needsFlush(run)
           ? undefined
-          : await this.write(() => finalizeSession(this.d.db, run.id, this.now(), pendingMinutes, processing))
+          : await this.write(() =>
+              finalizeSession(
+                this.d.db,
+                run.id,
+                this.now(),
+                pendingMinutes,
+                processing,
+                reason === 'end' && !!run.noteGrant,
+              ),
+            )
       this.finishing.delete(run.id)
       if (r === undefined) {
         this.board = report(this.board, 'db', { severity: 'error', text: STATUS_TEXT.saveFailed })
@@ -2545,13 +2554,6 @@ export class LifecycleController implements AppController {
             settings,
           )?.consent === grant.consent
         void saveEndedVault(this.d.db, run.id, grant, { settings, active })
-          .catch(async () => {
-            await this.d.db.sessions
-              .where('id')
-              .equals(run.id)
-              .and((row) => !row.vaultOutcome)
-              .modify({ vaultOutcome: 'skipped' })
-          })
           .finally(() => {
             if (!this.disposed) this.d.onFinalized?.()
           })

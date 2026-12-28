@@ -144,7 +144,7 @@ export async function saveEndedVault(
 ) {
   return db.transaction('rw', tables(db), async () => {
     const row = await db.sessions.get(id)
-    if (!row || row.vaultOutcome || (await db.deletion.count())) return
+    if (!row || (row.vaultOutcome && row.vaultOutcome !== 'unconfirmed') || (await db.deletion.count())) return
     const eligible =
       allowed(owner) &&
       row.modeId === grant.mode &&

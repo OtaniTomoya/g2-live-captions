@@ -30,24 +30,27 @@ const messages = {
 export function VaultExport({ session }: { session: SessionRow }) {
   const { settings } = useData()
   const [opened, set] = useState<Settings>()
-  if (settings.privateMode || session.imported || session.endedAt === null || session.saveIncomplete || session.mergeId)
-    return null
+  if (settings.privateMode || session.imported || session.endedAt === null || session.mergeId) return null
   const result = session.vaultOutcome
   return (
     <>
       {result && (
         <Hint>
-          終了時の自動保存　
+          {'終了時の自動保存　'}
           {result === 'saved'
             ? '保存しました。'
             : result === 'duplicate'
               ? '保存済みでした。'
               : result === 'full'
                 ? messages.full
-                : '保存を見送りました。内容を確認して手動で保存できます。'}
+                : result === 'unconfirmed'
+                  ? '結果を確認できていません。保管庫で確認してください。'
+                  : session.saveIncomplete
+                    ? '保存を見送りました。会話に欠落があります。'
+                    : '保存を見送りました。手動で保存できるか内容を確認してください。'}
         </Hint>
       )}
-      {opened === settings ? (
+      {session.saveIncomplete ? null : opened === settings ? (
         <Review key={session.id} id={session.id} settings={settings} close={() => set(undefined)} />
       ) : (
         <ion-button fill="outline" onClick={() => set(settings)}>

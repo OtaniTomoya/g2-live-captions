@@ -63,7 +63,7 @@ export interface PostJob {
 export interface SessionRow {
   readonly oneDriveDocument?: import('./onedrive-send').OneDriveRecord
   readonly driveDocument?: import('./drive-send').DriveRecord
-  readonly vaultOutcome?: 'saved' | 'skipped' | 'duplicate' | 'changed' | 'full' | 'invalid'
+  readonly vaultOutcome?: 'unconfirmed' | 'saved' | 'skipped' | 'duplicate' | 'changed' | 'full' | 'invalid'
   readonly hindsightSkipped?: boolean
   readonly hindsight?: import('./hindsight-send').HindsightRecord
   readonly speechContext?: readonly import('./stt/hosted-tags').SpeechContext[]
@@ -426,6 +426,7 @@ export async function finalizeSession(
   at: number,
   pendingMinutes?: { limited: boolean; sessionCap: number },
   processing?: PostRequest,
+  expectVault = false,
 ): Promise<FinalizeResult> {
   const result = await db.transaction<FinalizeResult>(
     'rw',
@@ -472,6 +473,7 @@ export async function finalizeSession(
           : undefined
       await db.sessions.update(id, {
         endedAt: at,
+        ...(expectVault ? { vaultOutcome: 'unconfirmed' as const } : {}),
         ...(post && { post }),
         ...(schedule && pendingMinutes.limited ? { endMinutesLimited: true } : {}),
       })

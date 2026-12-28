@@ -15270,6 +15270,10 @@ it.each(['normal', 'late', 'revoked', 'background', 'empty', 'incomplete', 'dbCh
         else if (kind === 'abort') env.c.suspendProcessing('page')
       }
       env.db.vault.hook('creating', fail)
+      if (kind === 'quota')
+        env.db.sessions.hook('updating', (_, __, row) => {
+          if (row.endedAt !== null) throw new DOMException('full', 'QuotaExceededError')
+        })
     }
     const ending = env.c.end()
     if (kind === 'background') {
@@ -15285,7 +15289,15 @@ it.each(['normal', 'late', 'revoked', 'background', 'empty', 'incomplete', 'dbCh
       return
     }
     expect(row?.endedAt).toBeTruthy()
-    expect(row?.vaultOutcome).toBe(kind === 'normal' ? 'saved' : kind === 'late' ? undefined : 'skipped')
+    expect(row?.vaultOutcome).toBe(
+      kind === 'normal'
+        ? 'saved'
+        : kind === 'late'
+          ? undefined
+          : kind === 'quota' || kind === 'abort'
+            ? 'unconfirmed'
+            : 'skipped',
+    )
     const notes = await env.db.vault.toArray()
     expect(notes).toHaveLength(kind === 'normal' ? 1 : 0)
     if (kind === 'normal') expect(notes[0]?.speech).toContain('架空の発話')
