@@ -14871,3 +14871,158 @@ it.each([
     vi.unstubAllGlobals()
   }
 })
+it('§179 cancels delayed authorization on microphone change', async () => {
+  const env = setup()
+  await startPhone(env)
+  env.fb.audioFrame()
+  const origin = 'https://archive.invalid'
+  const { ARCHIVE_WORKERS } = await import('../src/providers')
+  const { newRecoverySecret } = await import('../src/audio/archive-cipher')
+  const servers = ARCHIVE_WORKERS as Set<string>
+  servers.add(origin)
+  const pending = vi.fn<typeof fetch>(() => new Promise(() => {}))
+  vi.stubGlobal('fetch', pending)
+  vi.stubGlobal('origin', 'https://app.invalid')
+  try {
+    const token = env.live()!.audioConsent!
+    const setupJob = env.c
+      .beginCloudArchive(
+        token,
+        {
+          service: { origin, apiKey: newRecoverySecret().replace('g2ar_', 'g2ac_') },
+          secret: newRecoverySecret(),
+          days: 1,
+        },
+        new AbortController().signal,
+      )
+      .catch(() => false)
+    expect(pending).toHaveBeenCalledOnce()
+    expect(env.c.beginAudioArchive(token)).toBe(false)
+    await done(env.c.setMic('glasses'))
+    expect(await setupJob).toBe(false)
+    expect(pending.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
+    expect(env.live()?.archiving).toBeFalsy()
+    expect(await env.db.recordingLinks.count()).toBe(0)
+    await done(env.c.end())
+  } finally {
+    servers.delete(origin)
+    vi.unstubAllGlobals()
+  }
+})
+it('§179 continues local recording after cloud refusal', async () => {
+  const env = setup()
+  await startPhone(env)
+  env.fb.audioFrame()
+  const origin = 'https://archive.invalid'
+  const { ARCHIVE_WORKERS } = await import('../src/providers')
+  const { newRecoverySecret } = await import('../src/audio/archive-cipher')
+  const servers = ARCHIVE_WORKERS as Set<string>
+  servers.add(origin)
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ revision: crypto.randomUUID(), intervals: [] }))
+    .mockResolvedValueOnce(new Response(null, { status: 412 }))
+  vi.stubGlobal('fetch', fetcher)
+  vi.stubGlobal('origin', 'https://app.invalid')
+  try {
+    const token = env.live()!.audioConsent!
+    const id = env.live()!.id
+    expect(
+      await done(
+        env.c.beginCloudArchive(
+          token,
+          {
+            service: { origin, apiKey: newRecoverySecret().replace('g2ar_', 'g2ac_') },
+            secret: newRecoverySecret(),
+            days: 1,
+          },
+          new AbortController().signal,
+        ),
+      ),
+    ).toBe(true)
+    expect(env.live()?.transferring).toBe(true)
+    for (let i = 0; i < 200; i++) env.fb.loudFrame()
+    await settle(200)
+    expect(env.live()?.transferResult).toBe('failed')
+    expect(env.live()?.archiving).toBe(true)
+    env.fb.loudFrame()
+    await done(env.c.stopAudioArchive())
+    expect((await env.db.audioInfo.get(id))?.samples).toBe(32160)
+    expect(env.c.beginAudioArchive(env.live()!.audioConsent!)).toBe(true)
+    expect(env.live()?.transferIncomplete).toBe(true)
+    expect(env.live()?.transferResult).toBeUndefined()
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    await done(env.c.end())
+  } finally {
+    servers.delete(origin)
+    vi.unstubAllGlobals()
+  }
+})
+it.each(['stop', 'cancel', 'background', 'pause', 'end'])('§179 handles %s during pending upload', async (boundary) => {
+  const env = setup()
+  await startPhone(env)
+  env.fb.audioFrame()
+  const origin = 'https://archive.invalid'
+  const { ARCHIVE_WORKERS } = await import('../src/providers')
+  const { newRecoverySecret } = await import('../src/audio/archive-cipher')
+  const servers = ARCHIVE_WORKERS as Set<string>
+  servers.add(origin)
+  let release!: (r: Response) => void
+  const opening = new Promise<Response>((resolve) => {
+    release = resolve
+  })
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ revision: crypto.randomUUID(), intervals: [] }))
+    .mockImplementationOnce(() => opening)
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+  vi.stubGlobal('fetch', fetcher)
+  vi.stubGlobal('origin', 'https://app.invalid')
+  try {
+    const token = env.live()!.audioConsent!
+    const id = env.live()!.id
+    expect(
+      await done(
+        env.c.beginCloudArchive(
+          token,
+          {
+            service: { origin, apiKey: newRecoverySecret().replace('g2ar_', 'g2ac_') },
+            secret: newRecoverySecret(),
+            days: 1,
+          },
+          new AbortController().signal,
+        ),
+      ),
+    ).toBe(true)
+    for (let i = 0; i < 200; i++) env.fb.loudFrame()
+    await settle(200)
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    if (boundary === 'stop') await done(env.c.stopAudioArchive())
+    if (boundary === 'cancel') env.c.cancelAudioTransfer()
+    if (boundary === 'background') env.fb.sys(OsEventTypeList.FOREGROUND_EXIT_EVENT)
+    if (boundary === 'pause') await done(env.c.pause())
+    if (boundary === 'end') await done(env.c.end())
+    await settle()
+    expect(fetcher.mock.calls[1]?.[1]?.signal?.aborted).toBe(boundary !== 'stop')
+    release(Response.json({ interval: crypto.randomUUID() }, { status: 201 }))
+    await settle(300)
+    if (boundary === 'stop') {
+      expect(env.live()?.transferResult).toBe('complete')
+      expect(
+        fetcher.mock.calls.map((call) => JSON.parse(new Headers(call[1]?.headers).get('x-archive-command')!).op),
+      ).toEqual(['list', 'open', 'append', 'seal'])
+    } else {
+      expect(fetcher).toHaveBeenCalledTimes(2)
+      if (boundary === 'cancel') {
+        expect(env.live()?.archiving).toBe(true)
+        expect(env.live()?.transferResult).toBe('interrupted')
+      }
+    }
+    expect((await env.db.audioInfo.get(id))?.samples).toBe(32000)
+    if (boundary !== 'end') await done(env.c.end())
+  } finally {
+    servers.delete(origin)
+    vi.unstubAllGlobals()
+  }
+})

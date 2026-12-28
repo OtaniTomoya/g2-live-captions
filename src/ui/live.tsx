@@ -4,8 +4,10 @@ import { containsCredential, llmForUse, type MicSource, originOf, redact } from 
 import { shortInstruction } from '../generate-mode'
 import { labelCommand } from '../live-speakers'
 import { isCaptionsOnly } from '../modes'
+import { archiveOrigin } from '../providers'
 import { agentModel } from '../terminal'
 import { AudioControl } from './audio-archive'
+import { CloudRecording } from './cloud-recording'
 import { CodeAnswer } from './code-answer'
 import { CLOSE_ONLY, evValue, Hint, MicCloseCard, micCloseWarning, Page, StorageWarning, WarnCard } from './common'
 import type { LiveCue, LiveSession, MicFailure, UiCueState } from './controller'
@@ -300,6 +302,15 @@ export function MinutesWarning() {
 }
 
 function endMessage(live: LiveSession): string {
+  const notice = live.transferring
+    ? '終了すると転送を中断します。保管先に音声が途中までしか残らない場合があります。'
+    : live.transferIncomplete
+      ? '転送は完了していません。設定の「保存した音声」で保管先を確認してください。'
+      : ''
+  return notice + sessionEndMessage(live)
+}
+
+function sessionEndMessage(live: LiveSession): string {
   if (!live.persisted) return 'この会話は保存されません。'
   if (live.saveIncomplete) {
     const minutes = live.minutesBlocked ? MINUTES_END_WARNING : live.endMinutesLimited ? endMinutesNotice(live) : ''
@@ -512,6 +523,9 @@ export function LivePage() {
   const [line, setLine] = useState('')
   const env = useEnv()
   const { live, micCloseSource } = useController()
+  const [recordingToken, selectRecording] = useState('')
+  const destination = live?.audioConsent && archiveOrigin()
+  const preparing = destination && live?.audioConsent === recordingToken
   const [switchingLens, setSwitchingLens] = useState(false)
   const [tab, setTab] = useState<'cues' | 'transcript' | 'minutes' | 'pairs' | 'ask'>('cues')
   const [now, setNow] = useState(Date.now())
@@ -553,7 +567,7 @@ export function LivePage() {
     if (live?.presentation || view !== 'transcript' || document.activeElement?.closest('[data-testid=draft-panel]'))
       return
     const c = content.current as (HTMLElement & { scrollToBottom?: (ms: number) => Promise<void> }) | null
-    void c?.scrollToBottom?.(200)
+    if (!c?.querySelector('[data-recording-form]')) void c?.scrollToBottom?.(200)
   }, [transcriptLen, view])
 
   if (!live)
@@ -605,6 +619,11 @@ export function LivePage() {
             <div class="ion-text-center">この会話は保存されません。</div>
           )}
           <VoiceControl live={live} />
+          {destination && !preparing && (
+            <ion-button expand="block" fill="outline" onClick={() => selectRecording(live.audioConsent!)}>
+              端末とクラウドに録音する
+            </ion-button>
+          )}
           <AudioControl live={live} />
           <div class="control-bar">
             <ion-button
@@ -631,6 +650,14 @@ export function LivePage() {
           <div class={`lens-status grow ${live.statusSeverity ?? ''}`}>{live.statusLine || '　'}</div>
         </div>
       </div>
+      {destination && preparing && (
+        <CloudRecording
+          key={recordingToken}
+          token={recordingToken}
+          origin={destination}
+          close={() => selectRecording('')}
+        />
+      )}
       {live.translationClockWarning && (
         <p class="hint">端末の時計を確認し、会話を一時停止してから再開すると、新しい発言から翻訳を再開します。</p>
       )}

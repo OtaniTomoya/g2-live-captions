@@ -251,3 +251,72 @@ it('keeps one prepared recording and leaves it alone when an unrelated recording
     revoke.mockRestore()
   }
 })
+
+import { newRecoverySecret } from '../src/audio/archive-cipher'
+import { LivePage } from '../src/ui/live'
+
+it('§179 requires both separate credentials and confirmation for this microphone', async () => {
+  const { env, overlays, controller } = await harness()
+  await controller.startSession({ modeId: 'conversation', mic: 'phone' })
+  const live = { ...controller.getState().live!, audioConsent: 'current' }
+  const start = vi.fn(async () => true)
+  const state = controller.getState()
+  Object.assign(controller, { beginCloudArchive: start, getState: () => ({ ...state, live }) })
+  env.nav.push(<LivePage />)
+  await settle()
+  expect(byText('端末とクラウドに録音する', 'ion-button').closest('ion-footer')).toBeTruthy()
+  await click(byText('端末とクラウドに録音する', 'ion-button'))
+  await input($('ion-input[label="保管先の認証キー"]'), key)
+  await input($('ion-input[label="復号キー"]'), key.replace('g2ac_', 'g2ar_'))
+  await click(byText('録音と転送の確認へ', 'ion-button'))
+  expect(start).not.toHaveBeenCalled()
+  expect(overlays.confirmMessages).toHaveLength(0)
+  const secret = newRecoverySecret()
+  await input($('ion-input[label="復号キー"]'), secret)
+  overlays.confirmAnswers.push(false, true)
+  await click(byText('録音と転送の確認へ', 'ion-button'))
+  expect(start).not.toHaveBeenCalled()
+  expect(overlays.confirmMessages.at(-1)).toContain(origin)
+  expect(overlays.confirmMessages.at(-1)).toContain('スマホ')
+  expect(overlays.confirmMessages.at(-1)).not.toContain(secret)
+  expect(fetcher).not.toHaveBeenCalled()
+  expect(overlays.confirmMessages.at(-1)).toContain('合計2時間')
+  expect(top().querySelector('[data-recording-form]')).toBeNull()
+  await click(byText('端末とクラウドに録音する', 'ion-button'))
+  expect($('ion-input[label="復号キー"]').closest('ion-content')).toBeTruthy()
+  await input($('ion-input[label="保管先の認証キー"]'), key)
+  await input($('ion-input[label="復号キー"]'), secret)
+  await click(byText('録音と転送の確認へ', 'ion-button'))
+  expect(start).toHaveBeenCalledWith(
+    'current',
+    { service: { origin, apiKey: key }, days: 1, secret },
+    expect.any(AbortSignal),
+  )
+})
+it.each(['leave', 'background', 'cancel'])('§179 rechecks generated secret and removes it on %s', async (boundary) => {
+  const { env, overlays, controller } = await harness()
+  await controller.startSession({ modeId: 'conversation', mic: 'phone' })
+  const live = { ...controller.getState().live!, audioConsent: 'current' }
+  const start = vi.fn(async () => true)
+  const state = controller.getState()
+  Object.assign(controller, { beginCloudArchive: start, getState: () => ({ ...state, live }) })
+  env.nav.push(<LivePage />)
+  await settle()
+  await click(byText('端末とクラウドに録音する', 'ion-button'))
+  await input($('ion-input[label="保管先の認証キー"]'), key)
+  await click(byText('復号キーを作成して表示', 'ion-button'))
+  const generated = top().textContent?.match(/g2ar_[a-zA-Z0-9_-]{43}/)?.[0]
+  expect(generated).toBeTruthy()
+  await input($('ion-input[label="控えた復号キーを再入力"]'), newRecoverySecret())
+  await click(byText('録音と転送の確認へ', 'ion-button'))
+  expect(overlays.confirmMessages).toHaveLength(0)
+  await input($('ion-input[label="控えた復号キーを再入力"]'), generated!)
+  if (boundary === 'leave') top().dispatchEvent(new Event('ionViewWillLeave'))
+  if (boundary === 'background') window.dispatchEvent(new Event('pagehide'))
+  if (boundary === 'cancel') await click(byText('取り消す', 'ion-button'))
+  await settle()
+  expect(top().textContent).not.toContain(generated)
+  expect(top().querySelector('[data-recording-form]')).toBeNull()
+  expect(fetcher).not.toHaveBeenCalled()
+  expect(start).not.toHaveBeenCalled()
+})

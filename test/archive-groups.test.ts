@@ -166,3 +166,37 @@ it('retries a pending removal after reopening the database', async () => {
   expect(await db.recordingRemovals.count()).toBe(0)
   expect(fetcher).toHaveBeenCalledTimes(2)
 })
+
+import { prepareRecording } from '../src/audio/archive-prepare'
+
+const choice = { service, secret: newRecoverySecret(), days: 7 as const }
+const revision = crypto.randomUUID()
+const response = () => Response.json({ revision, intervals: [] })
+it('reserves only the current session and never opens an audio interval during setup', async () => {
+  fetcher.mockResolvedValueOnce(response())
+  const grant = await prepareRecording(db, 'a', 0, choice, signal, active)
+  expect(grant).toEqual({ ...choice, revision, group: await group() })
+  expect(fetcher).toHaveBeenCalledOnce()
+  const headers = new Headers(fetcher.mock.calls[0]?.[1]?.headers)
+  expect(JSON.parse(headers.get('x-archive-command')!)).toEqual({ op: 'list' })
+  expect(JSON.stringify([...headers])).not.toContain(choice.secret)
+  expect(await db.audioInfo.count()).toBe(0)
+})
+it('rejects replaced consent while fetching the revision', async () => {
+  let token = 'first'
+  fetcher.mockImplementationOnce(async () => {
+    token = 'second'
+    return response()
+  })
+  await expect(prepareRecording(db, 'a', 0, choice, signal, () => token === 'first')).rejects.toMatchObject({
+    reason: 'cancelled',
+  })
+  expect(await db.recordingLinks.count()).toBe(0)
+})
+it('refuses the same key material or disabled consent before network access', async () => {
+  await expect(
+    prepareRecording(db, 'a', 0, { ...choice, secret: service.apiKey.replace('g2ac_', 'g2ar_') }, signal, active),
+  ).rejects.toMatchObject({ reason: 'decrypt' })
+  await expect(prepareRecording(db, 'a', 0, choice, signal, () => false)).rejects.toMatchObject({ reason: 'cancelled' })
+  expect(fetcher).not.toHaveBeenCalled()
+})

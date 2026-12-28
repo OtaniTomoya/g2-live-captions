@@ -64,3 +64,13 @@ it('warns about archive failure instead of reporting success on end', async () =
   await endFromPhone(env, controller.getState().live!.id)
   expect(overlays.toasts.at(-1)?.message).toContain('音声の一部または全部を保存できませんでした')
 })
+
+it('warns before ending a session with an unfinished remote transfer', async () => {
+  const { env, controller, overlays } = await harness()
+  await controller.startSession({ modeId: 'conversation', mic: 'phone' })
+  const state = controller.getState()
+  vi.spyOn(controller, 'getState').mockReturnValue({ ...state, live: { ...state.live!, transferring: true } })
+  overlays.confirmAnswers.push(false)
+  await endFromPhone(env, state.live!.id)
+  expect(overlays.confirmMessages.at(-1)).toContain('終了すると転送を中断')
+})
