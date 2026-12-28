@@ -14,6 +14,7 @@ export const backupScope = {
   audioChunks: 'excluded',
   audioInfo: 'excluded',
   recordingLinks: 'excluded',
+  vault: 'excluded',
   recordingRemovals: 'excluded',
   voiceClock: 'excluded',
   voices: 'excluded',
