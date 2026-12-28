@@ -13718,6 +13718,11 @@ it.each([
     })
     await startPhone(a, 'nosave')
     a.c.setCueState('off')
+    if (mode === 'ok') {
+      const transcript = (a.c as unknown as { run: { transcript: TranscriptStore } }).run.transcript
+      transcript.addFinal('前の発言', 'self', T0, T0, T0)
+      transcript.addFinal('タブのみの発言', 'other', T0 + 1, T0 + 1, T0 + 1, 'tab')
+    }
     if (mode === 'long') a.stt().final('前の発言'.repeat(500))
     if (mode !== 'empty') {
       a.stt().final(mode === 'key' ? 'synthetic-test-' : '確認したい発言。')
@@ -13750,6 +13755,7 @@ it.each([
     expect(text).toContain('確認したい発言。\n次の発言。')
     expect(text).not.toContain('未確定')
     expect(text).not.toContain('前の発言')
+    expect(text).not.toContain('タブのみの発言')
     expect(text.length).toBeLessThanOrEqual(2000)
     expect(send).not.toHaveBeenCalled()
     a.stt().final('確認後の発言')
@@ -14573,4 +14579,135 @@ it('does not replay tab speech into automatic cues and minutes on resume', async
   const sent = JSON.stringify(b.transport.calls)
   expect(sent).toContain('手元の話題')
   expect(sent).not.toContain('タブ限定の発言')
+})
+
+it('excludes tab evidence across live question pages and preserves the omitted boundaries', async () => {
+  const env = setup()
+  const { questionSpeech } = await import('../src/live-question')
+  const saved = Array.from({ length: 130 }, (_, i) => ({
+    sessionId: 's',
+    speaker: 'other' as const,
+    at: T0 + i,
+    text: i === 0 ? '先頭' : i === 129 ? '後半' : 'タブの履歴',
+    ...(i > 0 && i < 129 ? { source: 'tab' as const } : {}),
+  }))
+  await env.db.segments.bulkAdd(saved)
+  const tail = ['タブの最新', '最後'].map((text, i) => ({
+    id: 131 + i,
+    at: T0 + 130 + i,
+    startMs: T0 + 130 + i,
+    endMs: T0 + 130 + i,
+    text,
+    speaker: 'other' as const,
+    ...(i === 0 ? { source: 'tab' as const } : {}),
+  }))
+  const result = await questionSpeech(env.db, 's', 'タブの履歴', tail, true, new AbortController().signal)
+  expect(result.rows.map((r) => r.text)).toEqual(['先頭', '後半', '最後'])
+  expect(result.breaks).toEqual(new Set([2, 3]))
+  expect(result.incomplete).toBe(true)
+})
+
+it('does not pay for a live answer if all evidence is excluded tab speech', async () => {
+  const env = setup()
+  await startPhone(env)
+  env.c.setCueState('off')
+  const id = env.live()!.id
+  const transcript = (env.c as unknown as { run: { transcript: TranscriptStore } }).run.transcript
+  transcript.addFinal('木曜の会議', 'other', T0, T0, T0, 'tab')
+  const answer = await done(env.c.askLive(id, '会議はいつですか？', new AbortController().signal, () => {}))
+  expect(answer.spent).toBe(0)
+  expect(env.transport.calls).toHaveLength(0)
+  expect(answer.message).toContain('マイク')
+})
+
+it('preserves first and last eligible evidence inside excluded tab edges', async () => {
+  const env = setup()
+  const { questionSpeech } = await import('../src/live-question')
+  const tail = Array.from({ length: 603 }, (_, i) => ({
+    id: i + 1,
+    at: T0 + i,
+    startMs: T0 + i,
+    endMs: T0 + i,
+    speaker: 'other' as const,
+    text: i === 1 ? '最初の議題' : i === 601 ? '最後の議題' : '一般的な話題',
+    ...(i === 0 || i === 602 ? { source: 'tab' as const } : {}),
+  }))
+  const result = await questionSpeech(env.db, 's', '予定はいつ？', tail, false, new AbortController().signal)
+  expect(result.rows[0]?.text).toBe('最初の議題')
+  expect(result.rows.at(-1)?.text).toBe('最後の議題')
+  expect(result.rows.length).toBeLessThanOrEqual(200)
+})
+
+it('keeps tab text out of live answer and verification requests', async () => {
+  const env = setup()
+  await startPhone(env, 'nosave')
+  env.c.setCueState('off')
+  const transcript = (env.c as unknown as { run: { transcript: TranscriptStore } }).run.transcript
+  transcript.addFinal('木曜です。', 'other', T0, T0, T0)
+  transcript.addFinal('タブ限定の水曜日', 'other', T0 + 1, T0 + 1, T0 + 1, 'tab')
+  env.transport.replies.push(
+    JSON.stringify({ points: [{ kind: 'decision', text: '木曜です。', sources: [{ turn: 1, quote: '木曜' }] }] }),
+    JSON.stringify({ verdicts: [{ point: 1, result: 'supported' }] }),
+  )
+  const answer = await done(env.c.askLive(env.live()!.id, '会議はいつですか？', new AbortController().signal, () => {}))
+  expect(answer.spent).toBe(2)
+  expect(answer.incomplete).toBe(true)
+  expect(JSON.stringify(env.transport.calls)).toContain('木曜')
+  expect(JSON.stringify(env.transport.calls)).not.toContain('タブ限定')
+})
+
+it('refuses a live draft when the latest speech is a tab cancellation', async () => {
+  const env = setup()
+  await startPhone(env, 'nosave')
+  env.c.setCueState('off')
+  const transcript = (env.c as unknown as { run: { transcript: TranscriptStore } }).run.transcript
+  transcript.addFinal('木曜に予約します。', 'self', T0, T0, T0)
+  transcript.addFinal('中止します。', 'other', T0 + 1, T0 + 1, T0 + 1, 'tab')
+  await done(env.c.liveDraft())
+  expect(env.live()?.followup?.message).toContain('タブ')
+  expect(env.transport.calls).toHaveLength(0)
+})
+
+it.each([false, true])(
+  'samples eligible microphone midpoints around interleaved tab speech (paged %s)',
+  async (paged) => {
+    const env = setup()
+    const { questionSpeech } = await import('../src/live-question')
+    const lines = Array.from({ length: 512 }, (_, i) => ({
+      id: i + 1,
+      at: T0 + i,
+      startMs: T0 + i,
+      endMs: T0 + i,
+      speaker: 'other' as const,
+      text: '例'.repeat(1900),
+      ...(i % 2 === 0 ? { source: 'tab' as const } : {}),
+    }))
+    if (paged) await env.db.segments.bulkAdd(lines.slice(0, 384).map((line) => ({ ...line, sessionId: 's' })))
+    const result = await questionSpeech(
+      env.db,
+      's',
+      '誰が引き受けた？',
+      paged ? lines.slice(384) : lines,
+      paged,
+      new AbortController().signal,
+    )
+    expect(result.rows.some((row) => row.at === T0 + 257)).toBe(true)
+  },
+)
+it('marks the first microphone reply after an excluded opening tab turn', async () => {
+  const env = setup()
+  const { questionSpeech } = await import('../src/live-question')
+  const line = { id: 1, at: T0, startMs: T0, endMs: T0, speaker: 'other' as const, text: '予定' }
+  const result = await questionSpeech(
+    env.db,
+    's',
+    '予定は？',
+    [
+      { ...line, source: 'tab' },
+      { ...line, id: 2, at: T0 + 1, text: 'はい' },
+    ],
+    false,
+    new AbortController().signal,
+  )
+  expect(result.breaks.has(1)).toBe(true)
 })

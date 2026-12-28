@@ -47,6 +47,7 @@ agents.
 - When a chunk is done (a usable build), open `dev` → `main`, get it reviewed the same way, merge.
 
 ## Repo map
+- §169 src/live-question.ts filters tab evidence before ranking. src/followup.ts stops live draft and agent excerpts at a tab turn.
 - §168 src/cues/engine.ts separates utterances and reference fragments. src/lifecycle/controller.ts excludes restored tab rows from automatic cues and minutes. See cue-engine and lifecycle-controller tests.
 - §167 src/translate/live.ts owns per-pairing tab translation consent. src/translate/engine.ts separates context and cancels tab requests within shared limits. See translate, lifecycle-lens and ui-session tests.
 - §166 src/lifecycle/lens.ts and src/glasses/transcript-view.ts keep tab captions distinct through wrapping and recovery. See lifecycle-lens and transcript-view tests.

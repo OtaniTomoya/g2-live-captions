@@ -135,7 +135,7 @@ export function LiveQuestion({ live }: { live: LiveSession }) {
             <WarnCard>{problem}</WarnCard>
           ) : (
             <Hint>
-              質問とこの会話の確定発言から選んだ部分をクイック操作のAI（
+              この会話のタブ発言は除きます。質問とこの会話の確定発言から選んだ部分をクイック操作のAI（
               {provider && originOf(provider.endpoint.baseUrl)}
               ）に送り、回答と根拠確認に最大2回分を使います。質問と回答は保存しません。
             </Hint>

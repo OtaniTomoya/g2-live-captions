@@ -74,7 +74,7 @@ export function recentSpeech(t: TranscriptStore, sessionId: string, resumedAfter
   let whole = 0
   let remaining = maxChars
   for (const row of t.all().slice().reverse()) {
-    if (row.id <= after || row.text.length > remaining || rows.length >= 200) break
+    if (row.source === 'tab' || row.id <= after || row.text.length > remaining || rows.length >= 200) break
     remaining -= row.text.length
     rows.push({ ...row, sessionId })
     if (!row.continuation) whole = rows.length
