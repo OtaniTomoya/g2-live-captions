@@ -1,4 +1,5 @@
-import type { Speaker } from '../db'
+export type Speaker = 'self' | 'other' | 'unknown'
+export type MicSource = 'glasses' | 'phone'
 
 /**
  * Speech-to-text engine contract (SPEC §8, §9). Events carry only transcript data and short,
