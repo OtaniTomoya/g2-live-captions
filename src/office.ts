@@ -46,12 +46,9 @@ export function parseOffice(
   if (!count || stack.length) invalid()
 }
 
-export async function withOffice(
+export async function withOffice<T>(
   blob: Blob,
-  process: (
-    files: ReadonlyMap<string, FileEntry>,
-    read: (path: string, max: number) => Promise<string>,
-  ) => Promise<string>,
+  process: (files: ReadonlyMap<string, FileEntry>, read: (path: string, max: number) => Promise<string>) => Promise<T>,
 ) {
   if (!blob.size || blob.size > 16 * fileLimit) invalid()
   const zip = new ZipReader(new BlobReader(blob), {
@@ -82,4 +79,56 @@ export async function withOffice(
   } finally {
     await zip.close()
   }
+}
+
+export const rel = new Set([
+  'http://schemas.openxmlformats.org/officeDocument/2006/relationships',
+  'http://purl.oclc.org/ooxml/officeDocument/relationships',
+])
+export const pkg = new Set(['http://schemas.openxmlformats.org/package/2006/relationships'])
+export function attr(t: QualifiedTag, key: string, fallback = '') {
+  const a = t.attributes[key]
+  return a && a.uri === '' ? a.value : fallback
+}
+export function partPath(target: string, source: string) {
+  if (!target || /^(?:[a-z][a-z0-9+.-]*:|\/\/)|[\\?#\p{Cc} ]|%(?:2f|5c|2e|(?![0-9a-f]{2}))/iu.test(target)) invalid()
+  // URL clamps traversal above the root. Reject that case before resolving.
+  let depth = target.startsWith('/') ? 0 : source.split('/').length - 1
+  for (const segment of target.split('/')) {
+    if (segment === '..') {
+      if (--depth < 0) invalid()
+    } else if (segment && segment !== '.') depth++
+  }
+  const url = new URL(target, 'opc:/' + source)
+  if (url.protocol !== 'opc:' || url.host || url.pathname.endsWith('/')) invalid()
+  return url.pathname.slice(1).toLowerCase()
+}
+export function checkRoot(xml: string, expected: string) {
+  let found = false
+  parseOffice(pkg, xml, 'Relationships', (n, t, parent) => {
+    if (n !== 'Relationship' || !attr(t, 'Type').endsWith('/officeDocument')) return
+    if (
+      found ||
+      parent !== 'Relationships' ||
+      !rel.has(attr(t, 'Type').slice(0, -'/officeDocument'.length)) ||
+      attr(t, 'TargetMode', 'Internal') !== 'Internal' ||
+      partPath(attr(t, 'Target'), '') !== expected
+    )
+      invalid()
+    found = true
+  })
+  if (!found) invalid()
+}
+export function officeTypes(xml: string) {
+  const declared = new Map<string, string>()
+  parseOffice(new Set(), xml, 'Types', (name, t, parent) => {
+    const kind = attr(t, 'ContentType'),
+      path = attr(t, 'PartName').toLowerCase()
+    if (/macroenabled|vbaproject/i.test(kind)) invalid()
+    if (name === 'Override') {
+      if (parent !== 'Types' || !path || declared.has(path)) invalid()
+      declared.set(path, kind)
+    }
+  })
+  return declared
 }

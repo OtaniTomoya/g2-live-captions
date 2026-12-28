@@ -47,6 +47,7 @@ agents.
 - When a chunk is done (a usable build), open `dev` → `main`, get it reviewed the same way, merge.
 
 ## Repo map
+- §151 src/pptx-notes.ts reads local speaker notes for the presenter. src/office.ts shares Office part resolution with Excel. Tests in test/pptx-notes.test.ts and test/excel-import.test.ts.
 - §150 src/slide-session.ts, ui/slides.tsx and lifecycle/slide-reader.ts bind phone and lens controls to §149. Tests in slide-session, ui-slides, lifecycle-controller and worker/slides-relay.
 - §149 worker/slides and src/slide-protocol.ts implement private pairing and slide relay. See test/worker/slides-relay.test.ts.
 - §145 db.ts, recap-store.ts and ui/{home,recap}.tsx track speaker edits until a verified recap is published. Tests in recap-job, session-chat and ui-session.

@@ -27,6 +27,7 @@ function safeNotes(notes: string) {
   if (/[\p{L}\d-]\.(?:\p{L}{2,63}|xn--[\da-z-]+)[/?#]/iu.test(text)) return false
   return find(text).length === 0
 }
+export const slideNotes = z.string().max(4096).refine(safeNotes)
 const observe = z
   .strictObject({
     type: z.literal('observe'),
@@ -34,7 +35,7 @@ const observe = z
     page,
     total: page,
     ack: z.int().nonnegative(),
-    notes: z.string().max(4096).refine(safeNotes),
+    notes: slideNotes,
   })
   .refine((s) => s.page <= s.total)
 const ping = z.strictObject({ type: z.literal('ping') })
