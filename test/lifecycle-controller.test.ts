@@ -14008,3 +14008,58 @@ it.each([true, false])(
     }
   },
 )
+
+it.each(['pause', 'switch', 'stop', 'end'])(
+  '§140 saves only the confirmed microphone interval before %s',
+  async (boundary) => {
+    const env = setup()
+    await startPhone(env)
+    env.fb.audioFrame()
+    const id = env.live()!.id
+    const token = env.live()!.audioConsent
+    expect(token).toBeTruthy()
+    expect(env.c.beginAudioArchive(token!)).toBe(true)
+    env.fb.loudFrame()
+    if (boundary === 'pause') {
+      await done(env.c.pause())
+      await done(env.c.resume())
+    } else if (boundary === 'switch') await done(env.c.setMic('glasses'))
+    else if (boundary === 'stop') await done(env.c.stopAudioArchive())
+    else await done(env.c.end())
+    env.fb.audioFrame()
+    expect(env.c.beginAudioArchive(token!)).toBe(false)
+    if (boundary !== 'end') await done(env.c.end())
+    expect(await env.db.sessions.get(id)).toBeDefined()
+    const chunks = await env.db.audioChunks.where('sessionId').equals(id).toArray()
+    expect(chunks).toHaveLength(1)
+    expect(chunks[0]?.pcm).toHaveLength(160)
+    expect(chunks[0]?.pcm[0]).toBe(8192)
+    expect(env.transport.calls).toHaveLength(0)
+  },
+)
+it.each(['private', 'unsaved'])('§140 refuses archival in %s', async (scenario) => {
+  const env = setup({ settings: configured({ mic: 'phone', lensHintSeen: true, privateMode: scenario === 'private' }) })
+  await startPhone(env, scenario === 'private' ? 'conversation' : NO_SAVE.id)
+  env.fb.audioFrame()
+  expect(env.live()?.audioConsent).toBeUndefined()
+  expect(env.c.beginAudioArchive('expired')).toBe(false)
+  env.fb.loudFrame()
+  await done(env.c.end())
+  expect(await env.db.audioChunks.count()).toBe(0)
+})
+
+it('§140 keeps captions running after a failed archive write', async () => {
+  const env = setup()
+  await startPhone(env)
+  env.fb.audioFrame()
+  vi.spyOn(env.db.audioChunks, 'add').mockRejectedValueOnce(Error('private'))
+  expect(env.c.beginAudioArchive(env.live()!.audioConsent!)).toBe(true)
+  for (let i = 0; i < 200; i++) env.fb.loudFrame()
+  await settle()
+  expect(env.live()?.archiveFailed).toBe(true)
+  expect(env.live()?.archiving).toBeFalsy()
+  await say(env, '字幕は継続')
+  expect(env.live()?.transcript.at(-1)?.text).toBe('字幕は継続')
+  expect(await env.db.audioChunks.count()).toBe(0)
+  await done(env.c.end())
+})

@@ -11,6 +11,7 @@ import {
 } from '../db'
 import type { Format } from '../documents'
 import type { TaskRow } from '../tasks'
+import { SavedAudio } from './audio-archive'
 import { CodeAnswer } from './code-answer'
 import { evChecked, evValue, Page, StorageWarning, useLocalZone, WarnCard } from './common'
 import { useController, useData, useEnv } from './env'
@@ -907,7 +908,7 @@ export function SessionDetailPage({
     const ok = await env.overlays.confirm({
       header: 'この会話を削除しますか',
       message:
-        '場所・文字起こし・キュー・議事録・保存した要約と、この会話から追加したやることが削除されます。所属フォルダの概要も消えます。元に戻せません。',
+        '音声・場所・文字起こし・キュー・議事録・保存した要約と、この会話から追加したやることが削除されます。所属フォルダの概要も消えます。元に戻せません。',
       confirm: '削除',
       destructive: true,
     })
@@ -1033,6 +1034,7 @@ export function SessionDetailPage({
             <ion-label>{reading ? 'グラスの閲覧を終了' : 'グラスで読む'}</ion-label>
           </ion-item>
         )}
+        {s.endedAt !== null && <SavedAudio key={id} id={id} />}
         <SpeechContextList items={s.speechContext} />
         <RingNotes notes={s.ringNotes} persisted />
         {s.endedAt !== null && <SessionPlace key={id} id={id} />}

@@ -69,6 +69,9 @@ export type PresentationAction =
   | { question: string; ids: string[] }
   | { confirm: string }
 export interface LiveSession {
+  readonly audioConsent?: string
+  readonly archiving?: boolean
+  readonly archiveFailed?: boolean
   readonly speechContext?: readonly import('../stt/hosted-tags').SpeechContext[]
   readonly ringNotes?: readonly string[]
   readonly presentation?:
@@ -246,6 +249,8 @@ export interface AppController {
   runSummary(): void
   /** Mid-session mic switch (restarts audio only). */
   setLensOff?(off: boolean): Promise<void>
+  beginAudioArchive?(token: string): boolean
+  stopAudioArchive?(): Promise<void>
   setMic(source: MicSource): Promise<void>
   retryStt?(): Promise<void>
   retryMic(): Promise<void>

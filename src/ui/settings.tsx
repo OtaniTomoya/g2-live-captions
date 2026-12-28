@@ -5,6 +5,7 @@ import { WHITELIST } from '../providers'
 import { searchCount, searchNames } from '../search'
 import { REFUSAL } from '../status'
 import { AgentsPage } from './agents'
+import { AudioSettings } from './audio-archive'
 import { CalendarPage } from './calendar'
 import { evChecked, evValue, Hint, invalid, Page, RecordChip } from './common'
 import { errorText, useController, useData, useEnv } from './env'
@@ -174,6 +175,9 @@ export function SettingsPage() {
       <PrivacySwitch />
       <PlaceSettings />
       <ion-list inset={true}>
+        <ion-item button={true} detail={true} onClick={go(<AudioSettings />)}>
+          <ion-label>保存した音声</ion-label>
+        </ion-item>
         <ion-item button={true} detail={true} onClick={go(<RetentionPage />)} data-testid="nav-retention">
           <ion-label>会話の保存期間</ion-label>
         </ion-item>
@@ -648,7 +652,7 @@ export function DataPage() {
     try {
       const ok = await env.overlays.confirm({
         header: 'すべてのデータを削除しますか',
-        message: `会話、議事録、${savedItems}、プロフィール、ノート、資料、チャット履歴、翻訳、モード、設定、カレンダーの連携情報と予定、保存したキー、利用回数、動作チェックの結果とログが消えます。プライベートモードもオフになります。元に戻せません。${env.store.get().settings.audience ? '質問受付は停止しません。先に終了しない場合、開始から最長12時間は質問や名前を閲覧・投稿できます。' : ''}${env.store.get().settings.mail ? '通知メールの取消も試みます。通信失敗時などはメールが届く場合があります。停止には配信元を無効にしてください。' : ''}`,
+        message: `会話、保存した音声、議事録、${savedItems}、プロフィール、ノート、資料、チャット履歴、翻訳、モード、設定、カレンダーの連携情報と予定、保存したキー、利用回数、動作チェックの結果とログが消えます。プライベートモードもオフになります。元に戻せません。${env.store.get().settings.audience ? '質問受付は停止しません。先に終了しない場合、開始から最長12時間は質問や名前を閲覧・投稿できます。' : ''}${env.store.get().settings.mail ? '通知メールの取消も試みます。通信失敗時などはメールが届く場合があります。停止には配信元を無効にしてください。' : ''}`,
         confirm: 'すべて削除',
         destructive: true,
       })

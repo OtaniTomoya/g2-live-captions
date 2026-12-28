@@ -5,6 +5,7 @@ import { shortInstruction } from '../generate-mode'
 import { labelCommand } from '../live-speakers'
 import { isCaptionsOnly } from '../modes'
 import { agentModel } from '../terminal'
+import { AudioControl } from './audio-archive'
 import { CodeAnswer } from './code-answer'
 import { CLOSE_ONLY, evValue, Hint, MicCloseCard, micCloseWarning, Page, StorageWarning, WarnCard } from './common'
 import type { LiveCue, LiveSession, MicFailure, UiCueState } from './controller'
@@ -567,6 +568,7 @@ export function LivePage() {
           ) : (
             <div class="ion-text-center">この会話は保存されません。</div>
           )}
+          <AudioControl live={live} />
           <div class="control-bar">
             <ion-button
               fill="outline"
