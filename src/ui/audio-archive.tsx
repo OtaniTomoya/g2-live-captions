@@ -59,8 +59,12 @@ function useRecordings(id?: string) {
         const all = await db.audioInfo.toArray()
         const sessions = await db.sessions.bulkGet(all.map((x) => x.sessionId))
         return all
-          .filter((_, i) => sessions[i]?.endedAt != null)
-          .sort((a, b) => (b.intervals[0]?.consentAt ?? 0) - (a.intervals[0]?.consentAt ?? 0))
+          .filter((x, i) => x.recovery || sessions[i]?.endedAt != null)
+          .sort(
+            (a, b) =>
+              (b.recovery?.created ?? b.intervals[0]?.consentAt ?? 0) -
+              (a.recovery?.created ?? a.intervals[0]?.consentAt ?? 0),
+          )
       } catch {
         return null
       }
@@ -78,10 +82,11 @@ function DeleteAudio({ id }: { id: string }) {
       onClick={async () => {
         if (
           !(await overlays.confirm({
-            header: 'この会話の音声を削除しますか',
-            message:
-              'すべての録音区間を削除します。元に戻せません。文字起こしや要約は残ります。' +
-              (archiveOrigin() ? 'クラウドに保管した録音は「保存した音声」で別途削除してください。' : ''),
+            header: id.startsWith('restored-') ? '端末の復元分を削除しますか' : 'この会話の音声を削除しますか',
+            message: id.startsWith('restored-')
+              ? '復元中なら中止します。保管先の音声は残ります。'
+              : 'すべての録音区間を削除します。元に戻せません。文字起こしや要約は残ります。' +
+                (archiveOrigin() ? 'クラウドに保管した録音は「保存した音声」で別途削除してください。' : ''),
             confirm: '音声を削除',
             destructive: true,
           }))
@@ -100,6 +105,7 @@ function DeleteAudio({ id }: { id: string }) {
   )
 }
 export function AudioSettings() {
+  const playing = useRef<(() => void) | null>(null)
   const rows = useRecordings()
   return (
     <Page title="保存した音声" back={true}>
@@ -115,15 +121,20 @@ export function AudioSettings() {
         <Hint>終了した会話の音声はありません。</Hint>
       ) : (
         <ion-list inset={true}>
-          {rows.map((r) => (
-            <ion-item key={r.sessionId}>
-              <ion-label class="ion-text-wrap">
-                {new Date(r.intervals[0]!.consentAt).toLocaleString('ja-JP')}
-                <p>{Math.ceil(r.samples / 16000)}秒</p>
-              </ion-label>
-              <DeleteAudio id={r.sessionId} />
-            </ion-item>
-          ))}
+          {rows.map((r) =>
+            r.recovery?.ready ? (
+              <Player key={r.sessionId} info={r} playing={playing} />
+            ) : (
+              <ion-item key={r.sessionId}>
+                <ion-label class="ion-text-wrap">
+                  {r.recovery && '復元中または中断した録音 ・ '}
+                  {new Date(r.recovery?.created ?? r.intervals[0]?.consentAt ?? 0).toLocaleString('ja-JP')}
+                  <p>{Math.ceil(r.samples / 16000)}秒</p>
+                </ion-label>
+                <DeleteAudio id={r.sessionId} />
+              </ion-item>
+            ),
+          )}
         </ion-list>
       )}
     </Page>
@@ -135,31 +146,36 @@ export function SavedAudio({ id }: { id: string }) {
   if (rows === null) return <WarnCard>音声を読み込めませんでした。</WarnCard>
   return info?.sessionId === id ? <Player info={info} /> : null
 }
-function Player({ info }: { info: RecordingInfo }) {
+function Player({ info, playing }: { info: RecordingInfo; playing?: { current: (() => void) | null } }) {
   const { nav, controller, store } = useEnv()
   const audio = useRef<HTMLAudioElement>(null)
   const cancel = useRef<() => void>(() => {})
   const [notice, set] = useState('')
   useLayoutEffect(() => {
     const stop = () => cancel.current()
+    const page = audio.current?.closest('.ion-page')
+    page?.addEventListener('ionViewWillLeave', stop)
     const off = nav.subscribe(stop)
     window.addEventListener('pagehide', stop)
     document.addEventListener('visibilitychange', stop)
     return () => {
       off()
+      page?.removeEventListener('ionViewWillLeave', stop)
       window.removeEventListener('pagehide', stop)
       document.removeEventListener('visibilitychange', stop)
       stop()
     }
-  }, [info, nav])
+  }, [info.sessionId, nav])
   async function load(row: RecordingInterval, offset: number) {
     cancel.current()
     const el = audio.current
     const signal = controller.playbackSignal ?? controller.historySignal
     if (!el || document.hidden || signal?.aborted) return
+    playing?.current?.()
     let active = true
     let url = ''
     const stop = () => {
+      if (playing?.current === stop) playing.current = null
       active = false
       signal?.removeEventListener('abort', stop)
       if (url) {
@@ -173,6 +189,7 @@ function Player({ info }: { info: RecordingInfo }) {
       cancel.current = () => {}
     }
     signal?.addEventListener('abort', stop)
+    if (playing) playing.current = stop
     cancel.current = stop
     set('音声を準備中…')
     try {
@@ -193,13 +210,18 @@ function Player({ info }: { info: RecordingInfo }) {
   }
   return (
     <ion-list inset={true}>
-      <ion-list-header>保存した音声</ion-list-header>
+      <ion-list-header>{info.recovery ? '復元した音声' : '保存した音声'}</ion-list-header>
+      {info.recovery && <Hint>保管先の受付日時 {new Date(info.recovery.created).toLocaleString('ja-JP')}</Hint>}
       <Hint>再生する部分を選んでください。音声は端末のスピーカーから流れることがあります。</Hint>
       {info.intervals.map((r, i) => (
         <ion-item key={r.interval}>
           <ion-label class="ion-text-wrap">
-            {i + 1}回目　{new Date(r.consentAt).toLocaleTimeString('ja-JP')}から約{Math.ceil(r.samples / 16000)}秒
-            {!r.complete && <p>途中までの保存です。</p>}
+            {r.consentAt !== null && (
+              <>
+                {i + 1}回目　{new Date(r.consentAt).toLocaleTimeString('ja-JP')}から
+              </>
+            )}
+            約{Math.ceil(r.samples / 16000)}秒{!r.complete && <p>途中までの保存です。</p>}
             <div>
               {Array.from({ length: Math.ceil(r.count / 30) }, (_, j) => (
                 <ion-button key={j} fill="outline" onClick={() => void load(r, j * 30)}>

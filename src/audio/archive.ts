@@ -5,8 +5,13 @@ import type { PlaybackRange } from './archive-pages'
 import { unlinkRecording } from './archive-unlink'
 import { type ArchiveGrant, uploadRecording } from './archive-upload'
 
-export type RecordingInterval = PlaybackRange & { consentAt: number; samples: number; complete: boolean }
-export type RecordingInfo = { sessionId: string; samples: number; intervals: RecordingInterval[] }
+export type RecordingInterval = PlaybackRange & { consentAt: number | null; samples: number; complete: boolean }
+export type RecordingInfo = {
+  recovery?: import('./archive-restore').RecoveryInfo
+  sessionId: string
+  samples: number
+  intervals: RecordingInterval[]
+}
 export const hourSamples = 16000 * 3600
 
 export async function removeAudio(db: AppDB, id: string) {

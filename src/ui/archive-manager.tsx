@@ -1,6 +1,8 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
-import { archiveCredential } from '../archive-protocol'
+import { archiveCredential, recoverySecret } from '../archive-protocol'
 import { type ArchiveCatalog, archiveMessage, loadCatalog } from '../audio/archive-catalog'
+import { ArchiveFailure, type RemoteInterval } from '../audio/archive-client'
+import { RestoreFailure, restoreInterval } from '../audio/archive-restore'
 import { archiveOrigin } from '../providers'
 import { evValue, Hint } from './common'
 import { useController, useData, useEnv } from './env'
@@ -30,6 +32,7 @@ export function ArchiveManager() {
 }
 function Unlocked({ origin, close }: { origin: string; close: () => void }) {
   const { nav, controller, store, overlays } = useEnv()
+  const [secret, changeSecret] = useState('')
   const [key, edit] = useState('')
   const [catalog, display] = useState<ArchiveCatalog>()
   const [message, report] = useState('')
@@ -49,6 +52,7 @@ function Unlocked({ origin, close }: { origin: string; close: () => void }) {
     !controller.playbackSignal?.aborted
   const lock = () => {
     life.abort()
+    changeSecret('')
     edit('')
     display(undefined)
     close()
@@ -74,8 +78,51 @@ function Unlocked({ origin, close }: { origin: string; close: () => void }) {
       document.removeEventListener('visibilitychange', check)
     }
   }, [life, controller, nav, store])
+  async function recover(row: RemoteInterval) {
+    if (!active() || running.current || !catalog?.groups.some((g) => g.rows.includes(row))) return
+    if (!recoverySecret.safeParse(secret).success || secret.slice(5) === key.slice(5))
+      return report('認証キーとは別の復号キーを確認してください。')
+    running.current = true
+    wait(true)
+    report('')
+    try {
+      const ok = await overlays.confirm({
+        header: 'この区間を端末に復元しますか',
+        message:
+          (row.complete ? '' : '未完了です。一覧を読み込んだ時点までの音声だけを復元します。') +
+          new Date(row.created).toLocaleString('ja-JP') +
+          '受付の約' +
+          Math.ceil(row.samples / 16000) +
+          '秒を、暗号化を解除して端末に保存します。会話の自動削除後も残ります。復元に時間がかかります。画面を開いたままお待ちください。不要になったら手動で削除してください。',
+        confirm: '端末に復元',
+        signal,
+      })
+      if (!ok || !active()) return
+      changeSecret('')
+      await restoreInterval(store.db, { origin, apiKey: key }, row, secret, signal, active)
+      if (active()) report('端末に復元しました。この画面の下で再生できます。')
+    } catch (error) {
+      if (!active()) return
+      if (error instanceof RestoreFailure)
+        report(
+          {
+            duplicate: 'この区間はすでに端末にあります。再取得するには先に端末のコピーを削除してください。',
+            capacity: '端末の録音上限（合計2時間）を超えます。',
+            storage: '保存できませんでした。端末の空き容量を確認してください。',
+            cleanup: '中断した録音が残っています。端末から削除してください。',
+          }[error.reason],
+        )
+      else if (error instanceof ArchiveFailure && error.reason === 'decrypt')
+        report('復号キーが異なるか、録音が破損しています。')
+      else report(archiveMessage(error, false))
+    } finally {
+      running.current = false
+      if (active()) wait(false)
+    }
+  }
   async function run(target?: string | null) {
     if (!active() || running.current) return
+    changeSecret('')
     const removing = target !== undefined
     if (!archiveCredential.safeParse(key).success)
       return report('保管先の認証キーを確認してください。復号キーは使えません。')
@@ -132,6 +179,7 @@ function Unlocked({ origin, close }: { origin: string; close: () => void }) {
           disabled={busy}
           onionInput={(e: Event) => {
             if (!running.current && active()) {
+              changeSecret('')
               edit(evValue(e).trim())
               display(undefined)
               report('')
@@ -145,7 +193,9 @@ function Unlocked({ origin, close }: { origin: string; close: () => void }) {
       <ion-button fill="clear" onClick={lock}>
         閉じてロック
       </ion-button>
-      {busy && <Hint>処理しています。閉じると通信を中断します。削除の結果は次回の一覧で確認してください。</Hint>}
+      {busy && (
+        <Hint>処理しています。閉じると通信を中断します。削除を中断した場合は次回の一覧で結果を確認してください。</Hint>
+      )}
       {message && (
         <div role="status">
           <Hint>{message}</Hint>
@@ -155,6 +205,24 @@ function Unlocked({ origin, close }: { origin: string; close: () => void }) {
         <>
           {catalog.groups.length === 0 && (
             <Hint>保管先に録音はありません。全件削除すると、以前の一覧に基づく新規転送も拒否します。</Hint>
+          )}
+          {catalog.groups.some((g) => g.rows.some((r) => r.blocks)) && (
+            <ion-item>
+              <ion-input
+                label="復元用の復号キー"
+                labelPlacement="stacked"
+                type="password"
+                autocomplete="off"
+                autocapitalize="off"
+                autocorrect="off"
+                spellcheck={false}
+                disabled={busy}
+                value={secret}
+                onionInput={(e: Event) => {
+                  if (active() && !running.current) changeSecret(evValue(e).trim())
+                }}
+              />
+            </ion-item>
           )}
           {catalog.groups.map((g, i) => (
             <ion-item key={g.id}>
@@ -166,6 +234,11 @@ function Unlocked({ origin, close }: { origin: string; close: () => void }) {
                     {r.complete ? '完了' : '未完了'}
                     <br />
                     期限 {new Date(r.expires).toLocaleString('ja-JP')}
+                    {r.blocks > 0 && (
+                      <ion-button disabled={busy} onClick={() => void recover(r)}>
+                        この区間を復元
+                      </ion-button>
+                    )}
                   </p>
                 ))}
                 <ion-button fill="clear" color="danger" disabled={busy} onClick={() => void run(g.id)}>
