@@ -2125,6 +2125,32 @@ describe('mode reference excerpts', () => {
     })
     expect(hits[0]?.text).toContain('納期 翌月')
   })
+  it.each(['unchanged', 'withdrawn', 'late end'])(
+    'keeps the latest finished reference question ahead of older microphone speech (%s)',
+    async (scenario) => {
+      const { posted } = await enableFiles()
+      startEngine({ mode: refMode, cueState: 'off' })
+      final('BX22')
+      engine.onFinal({ text: 'AX21？', speaker: 'other', source: 'tab', at: Date.now() })
+      engine.onUtteranceEnd(Date.now(), 'tab')
+      if (scenario === 'withdrawn') {
+        engine.onPartial('仮')
+        engine.onPartial('')
+      }
+      if (scenario === 'late end') engine.onUtteranceEnd(Date.now())
+      await engine.runAction(ANSWER_LAST)
+      expect(posted.mock.calls[0]?.[0].query).toBe('AX21？')
+      expect(t.calls[0]?.call.user).toContain('翌月。first')
+    },
+  )
+  it('does not construct a reference identifier from two inputs', async () => {
+    const { posted } = await enableFiles()
+    final('AX')
+    engine.onFinal({ text: '21？', speaker: 'other', source: 'tab', at: Date.now() })
+    await engine.runAction(ANSWER_LAST)
+    expect(posted.mock.calls[0]?.[0].query).toBe('21？')
+    expect(t.calls[0]?.call.user).not.toContain('翌月。first')
+  })
   it('prioritizes the latest reference question and joins split product codes', async () => {
     const { posted } = await enableFiles()
     startEngine({ mode: refMode, cueState: 'off' })
@@ -2508,4 +2534,48 @@ it.each([
   } finally {
     send.mockRestore()
   }
+})
+
+describe('independent authorized tab and microphone utterances', () => {
+  it('does not attach microphone text to a remote question', async () => {
+    startEngine()
+    final('手元の資料')
+    engine.onFinal({ text: '何時ですか？', speaker: 'other', at: Date.now(), source: 'tab' })
+    engine.onUtteranceEnd(Date.now(), 'tab')
+    await settle()
+    expect(t.calls[0]?.call.user).toContain('"何時ですか？"')
+    expect(t.calls[0]?.call.user).not.toContain('"手元の資料何時ですか？"')
+  })
+  it('does not fire a microphone question on a remote boundary', async () => {
+    startEngine()
+    final('会議はどこですか？')
+    engine.onUtteranceEnd(Date.now(), 'tab')
+    await settle()
+    expect(t.calls).toHaveLength(0)
+    engine.onUtteranceEnd(Date.now())
+    await settle()
+    expect(t.calls[0]?.call.user).toContain('"会議はどこですか？"')
+  })
+  it('retains remote fragments when the microphone resets', async () => {
+    startEngine()
+    engine.onFinal({ text: '何時ですか？', speaker: 'other', at: Date.now(), source: 'tab' })
+    engine.clearUtterance('mic')
+    engine.onUtteranceEnd(Date.now(), 'tab')
+    await settle()
+    expect(t.calls[0]?.call.user).toContain('"何時ですか？"')
+  })
+})
+
+it('keeps a remote partial when microphone words finalize, and drops it on restart', async () => {
+  startEngine()
+  engine.onPartial('遠隔の発言中', 'tab')
+  engine.onPartial('手元の途中')
+  final('手元で確定')
+  await engine.runSummary()
+  expect(t.calls[0]?.call.user).toContain('(unfinished) 遠隔の発言中')
+  expect(t.calls[0]?.call.user).not.toContain('手元の途中')
+  startEngine()
+  final('次の会話')
+  await engine.runSummary()
+  expect(t.calls[1]?.call.user).not.toContain('遠隔の発言中')
 })

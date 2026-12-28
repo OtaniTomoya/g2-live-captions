@@ -27,6 +27,7 @@ import {
 } from '../llm/client'
 import { CUE_LABEL, type CueType, hasEnabledCues, isAnswerLast, isCaptionsOnly, type Mode } from '../modes'
 import { STATUS_TEXT, type Status } from '../status'
+import { DEFAULT_LIMITS, type SpeechSource } from '../transcript/store'
 import { requestModeAgent, routeAgent, type Surface } from './agent-route'
 import { codeAnswer, codeInstruction, explanation, protectedText } from './code-answer'
 import { type BufferEntry, ContextWindow, FOLD_CHUNK, HARD_CAP, type Speech, speechTail } from './context'
@@ -280,10 +281,17 @@ export class CueEngine {
   private recentMinutes: ParsedMinute[] = []
   private backlog: Speech[] = []
 
-  private pendingChars = 0
-  private utterance = ''
-  private fragments = ''
-  private lastUtterance = ''
+  private emptyInput() {
+    return { utterance: '', fragments: '', previous: '', partial: '', chars: 0, finalOrder: 0, partialOrder: 0 }
+  }
+  private readonly inputs = { mic: this.emptyInput(), tab: this.emptyInput() }
+  private inputOrder = 0
+  private get pendingChars() {
+    return this.inputs.mic.chars + this.inputs.tab.chars
+  }
+  private resetChars() {
+    this.inputs.mic.chars = this.inputs.tab.chars = 0
+  }
   private questions: Question[] = []
   private pendingUtterance = false
   private pendingRecap = false
@@ -394,11 +402,8 @@ export class CueEngine {
     for (const t of [this.followTimer, this.flushTimer, this.silenceTimer, this.recapTimer, this.cuePauseTimer])
       if (t !== null) this.timers.clearTimeout(t)
     this.followTimer = this.flushTimer = this.silenceTimer = this.recapTimer = this.cuePauseTimer = null
-    this.pendingChars = 0
-    this.utterance = ''
-    this.fragments = ''
-    this.lastUtterance = ''
-    this.ctx.partial = ''
+    this.clearUtterance()
+    this.inputOrder = 0
     this.ctx.endRecap()
     this.speechSinceResume = false
     this.questions = []
@@ -479,7 +484,7 @@ export class CueEngine {
       this.questions = []
       this.pendingUtterance = this.pendingRecap = false
       this.pendingSilence = null
-      this.pendingChars = 0
+      this.resetChars()
     }
     if (state === 'off') this.cancelFold()
   }
@@ -628,47 +633,62 @@ export class CueEngine {
 
   // ---- transcript input --------------------------------------------------------------------
 
-  onPartial(text: string): void {
+  onPartial(text: string, source: SpeechSource = 'mic'): void {
     if (!this.started) return
-    this.ctx.partial = text.trim()
-    if (this.ctx.partial !== '') this.speech()
+    this.inputs[source].partial = text.trim().slice(0, DEFAULT_LIMITS.maxSegmentChars)
+    if (this.inputs[source].partial) {
+      this.inputs[source].partialOrder = ++this.inputOrder
+      this.speech()
+    }
   }
 
-  onFinal(f: { readonly text: string; readonly speaker: Speaker; readonly at: number }): void {
+  onFinal(f: {
+    readonly source?: 'tab' | undefined
+    readonly text: string
+    readonly speaker: Speaker
+    readonly at: number
+  }): void {
     if (!this.started) return
-    this.ctx.partial = ''
+    const source = f.source ?? 'mic'
+    const input = this.inputs[source]
+    input.partial = ''
     const e = this.ctx.add(f.text, f.speaker, f.at)
     if (!e) return
     // Continuing the conversation ends the immediate End retry window for a
     // cancelled live excerpt. Restored finals use the independent backlog.
     this.endOnly = []
-    this.pendingChars += e.text.length
-    if (this.mode?.useReferences) this.fragments = (this.fragments + '\n' + e.text).slice(-720)
-    this.utterance = (this.utterance + e.text).slice(-2000)
+    input.finalOrder = ++this.inputOrder
+    input.chars += e.text.length
+    if (this.mode?.useReferences) input.fragments = (input.fragments + '\n' + e.text).slice(-720)
+    input.utterance = (input.utterance + e.text).slice(-2000)
     this.heardSpeech = true
     this.speech()
     if (this.active) this.speechSinceResume = true
     this.maybeFold()
   }
 
-  clearUtterance() {
-    this.utterance = ''
-    this.fragments = ''
-    this.pendingChars = 0
+  clearUtterance(source?: SpeechSource) {
+    if (!source) {
+      this.clearUtterance('mic')
+      this.clearUtterance('tab')
+      return
+    }
+    this.inputs[source] = this.emptyInput()
   }
-  onUtteranceEnd(_at: number): void {
+  onUtteranceEnd(_at: number, source: SpeechSource = 'mic'): void {
     if (!this.started) return
-    const u = this.utterance.trim()
-    this.utterance = ''
-    if (u === '') return
-    this.lastUtterance = this.fragments.trim()
-    this.fragments = ''
+    const input = this.inputs[source]
+    const u = input.utterance.trim()
+    input.utterance = ''
+    if (!u) return
+    input.previous = input.fragments.trim()
+    input.fragments = ''
     if (!this.support || this.cueState === 'off' || this.cueState === 'paused') {
-      this.pendingChars = 0
+      this.resetChars()
       return
     }
     if (isQuestion(u)) {
-      this.questions.push({ fragments: this.lastUtterance, text: u.slice(-200), attempts: 0 })
+      this.questions.push({ fragments: input.previous, text: u.slice(-200), attempts: 0 })
       while (this.questions.length > QUESTION_QUEUE_MAX) this.questions.shift()
       this.request()
     } else if (this.pendingChars >= NEW_CHARS || this.questions.length > 0) {
@@ -836,7 +856,11 @@ export class CueEngine {
   }
 
   private referenceQuery(): string {
-    return (this.fragments + '\n' + this.ctx.partial).trim() || this.lastUtterance || this.ctx.view().at(-1)?.text || ''
+    // Withdrawal and delayed utterance boundaries are not new speech.
+    const { mic, tab } = this.inputs
+    const order = (input: typeof mic) => (input.partial ? input.partialOrder : input.finalOrder)
+    const latest = order(tab) > order(mic) ? tab : mic
+    return (latest.fragments + '\n' + latest.partial).trim() || latest.previous || this.ctx.view().at(-1)?.text || ''
   }
 
   expireMeeting(): void {
@@ -853,7 +877,8 @@ export class CueEngine {
       summary: this.ctx.earlierSummary,
       sinceSummary: this.ctx.sinceSummary,
       entries: this.ctx.view(),
-      partial: this.ctx.partial,
+      partial: this.inputs.mic.partial,
+      tabPartial: this.inputs.tab.partial,
       recent: this.recent,
       hadRecap: this.ctx.hadRecap,
     }
@@ -915,9 +940,9 @@ export class CueEngine {
     this.inFlight = ac
     this.triggeredInFlight = false
     this.clear('flushTimer')
-    const restoreChars = reason.kind === 'recap' ? 0 : this.pendingChars
+    const restoreChars = reason.kind === 'recap' ? null : { mic: this.inputs.mic.chars, tab: this.inputs.tab.chars }
     if (reason.kind !== 'recap') {
-      this.pendingChars = 0
+      this.resetChars()
       this.pendingUtterance = false
     }
     const types = enabledTypes(mode)
@@ -931,7 +956,10 @@ export class CueEngine {
       if (attemptedAgent) return
       // Only for this session and if cues did not enter off/paused since (that cleared the queue).
       if (g !== this.gen || epoch !== this.cueEpoch) return
-      this.pendingChars += restoreChars
+      if (restoreChars) {
+        this.inputs.mic.chars += restoreChars.mic
+        this.inputs.tab.chars += restoreChars.tab
+      }
       if (question && question.attempts + 1 < QUESTION_ATTEMPTS)
         this.questions.unshift({ ...question, attempts: question.attempts + 1 })
       while (this.questions.length > QUESTION_QUEUE_MAX) this.questions.pop()

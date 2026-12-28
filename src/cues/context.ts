@@ -67,7 +67,7 @@ export interface FoldJob {
 export class ContextWindow {
   /** Folded speech up to the last recap (all of it before the first recap). */
   summary = ''
-  partial = ''
+
   private entries: BufferEntry[] = []
   private nextSeq = 1
   /** Entries with seq > this are after the last recap. */

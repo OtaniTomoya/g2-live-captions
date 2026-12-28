@@ -3801,6 +3801,33 @@ describe('live minutes (SPEC §18)', () => {
     expect((await db.minutes.toArray()).map((m) => m.text)[0]).toBe('冒頭の話題')
   })
 
+  it('does not replay tab speech in the restored minutes backlog or the ending excerpt', async () => {
+    const a = setup()
+    await startPhone(a)
+    const id = a.live()!.id
+    await done(a.c.pause())
+    await done(a.c.dispose())
+    await a.db.segments.bulkAdd([
+      { sessionId: id, at: T0 + 1, text: '冒頭のマイク発言', speaker: 'other' },
+      { sessionId: id, at: T0 + 2, text: 'タブだけの資料', source: 'tab', speaker: 'other' },
+      { sessionId: id, at: T0 + 3, text: '続'.repeat(1800), speaker: 'other' },
+      { sessionId: id, at: T0 + 4, text: 'タブだけの結論', source: 'tab', speaker: 'other' },
+    ])
+    vi.setSystemTime(T0 + 5)
+    const b = setup({ db: a.db })
+    const calls = route(b)
+    await done(b.c.init())
+    await finish(b.c.end())
+    await settle()
+    const minutes = calls
+      .filter((c) => c.kind === 'summary')
+      .map((c) => c.user)
+      .join('\n')
+    expect(minutes).toContain('冒頭のマイク発言')
+    expect(minutes).toContain('続')
+    expect(minutes).not.toContain('タブだけ')
+  })
+
   /** Persist a covered prefix, then speech whose minutes have yet to reach disk. */
   async function restoreSpeech(texts: string[], paused = true) {
     const a = setup()
@@ -14527,4 +14554,23 @@ describe('§150 slides', () => {
     expect(transport.calls).toEqual([])
     expect(fb.audio).toEqual([])
   })
+})
+
+it('does not replay tab speech into automatic cues and minutes on resume', async () => {
+  const a = setup()
+  await startPhone(a)
+  a.stt().final('手元の話題')
+  const id = a.live()!.id
+  await done(a.c.pause())
+  await done(a.c.dispose())
+  await a.db.segments.add({ sessionId: id, text: 'タブ限定の発言', source: 'tab', speaker: 'other', at: T0 + 1000 })
+  const b = setup({ db: a.db })
+  await done(b.c.init())
+  expect(b.live()?.transcript.at(-1)?.text).toBe('タブ限定の発言')
+  await done(b.c.resume())
+  b.transport.replies.push(cueJson('はい'))
+  await say(b, '何時ですか？')
+  const sent = JSON.stringify(b.transport.calls)
+  expect(sent).toContain('手元の話題')
+  expect(sent).not.toContain('タブ限定の発言')
 })
