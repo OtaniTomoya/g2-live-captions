@@ -195,3 +195,28 @@ it('does not add an empty template row to the source row budget', async () => {
   await restore()
   expect(await target.recapSettings.count()).toBe(0)
 })
+it('requires a fresh approval after the retention policy changes', async () => {
+  const { bytes } = await run()
+  const policy = { id: 'local' as const, revision: crypto.randomUUID(), days: 30 as const, checked: 0, pending: [] }
+  const attempt = () =>
+    restoreDatabase(
+      target,
+      bytes,
+      settings,
+      () => true,
+      new AbortController().signal,
+      () => settings,
+      policy,
+    )
+  await target.retention.put({ ...policy, revision: crypto.randomUUID() })
+  await expect(attempt()).rejects.toMatchObject({ reason: 'unavailable' })
+  await target.retention.put({ ...policy, days: 90 })
+  await expect(attempt()).rejects.toMatchObject({ reason: 'unavailable' })
+  await target.retention.clear()
+  await expect(attempt()).rejects.toMatchObject({ reason: 'unavailable' })
+  expect(await target.sessions.count()).toBe(0)
+  await target.retention.put(policy)
+  await attempt()
+  expect(await target.sessions.count()).toBe(1)
+  expect(await target.retention.get('local')).toEqual(policy)
+})

@@ -128,10 +128,16 @@ export class FakeController implements AppController {
     return isCaptionsOnly({ id }) ? CAPTIONS_ONLY : this.deps.getModes().find((m) => m.id === id)
   }
 
-  holdStarts(reason?: 'privacy' | 'handoff'): (() => void) | null {
+  holdStarts(reason?: 'restore' | 'privacy' | 'handoff'): (() => void) | null {
     if (this.holds || this.state.live || this.state.micCloseError || this.state.selfCheck?.done === false) return null
     this.holdReason =
-      reason === 'privacy' ? REFUSAL.privacySaving : reason === 'handoff' ? REFUSAL.handoff : REFUSAL.deleting
+      reason === 'restore'
+        ? REFUSAL.restoring
+        : reason === 'privacy'
+          ? REFUSAL.privacySaving
+          : reason === 'handoff'
+            ? REFUSAL.handoff
+            : REFUSAL.deleting
     this.holds++
     let held = true
     return () => {

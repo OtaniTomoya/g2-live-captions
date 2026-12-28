@@ -264,3 +264,87 @@ it('points to the private deletion action before reset', async () => {
   await click($('[data-testid="delete-all"]'))
   await vi.waitFor(() => expect(overlays.confirmMessages.at(-1)).toContain('保存先の削除手続き'))
 })
+
+import { newBackupSecret, sealBackup } from '../src/backup-cipher'
+import { createSnapshot } from '../src/backup-snapshot'
+import { AppDB, loadModes } from '../src/db'
+
+it.each(['success', 'apply', 'ai', 'decline', 'wrong', 'leave'])(
+  'authenticates and obtains two independent approvals: %s',
+  async (kind) => {
+    const { env, overlays, host } = await open()
+    const source = new AppDB(crypto.randomUUID())
+    try {
+      await source.open()
+      await loadModes(source)
+      const id = crypto.randomUUID()
+      await source.sessions.add({ ...session(id), endedAt: 100 })
+      const settings = env.store.get().settings
+      const signal = new AbortController().signal
+      const secret = newBackupSecret()
+      const { bytes } = await createSnapshot(source, { ...settings, appearance: 'dark' }, () => true, signal)
+      const { cmd, envelope } = await sealBackup(
+        { origin, secret, settings, active: () => true, signal },
+        crypto.randomUUID(),
+        bytes,
+      )
+      const row = { id: cmd.id, base: cmd.revision, created: 1, expires: 1 + 730 * 86400000, size: cmd.size }
+      fetcher
+        .mockResolvedValueOnce(Response.json({ revision: crypto.randomUUID(), generations: [row] }))
+        .mockResolvedValueOnce(new Response(envelope, { headers: { 'Content-Type': 'application/octet-stream' } }))
+      await env.store.db.retention.put({
+        id: 'local',
+        days: 30,
+        checked: 0,
+        revision: crypto.randomUUID(),
+        pending: [],
+      })
+      await click(byText('バックアップ一覧を読み込む', 'ion-button'))
+      await vi.waitFor(() => expect(top().textContent).toContain(row.id))
+      await input($('ion-input[label="復元用の復旧キー"]'), kind === 'wrong' ? newBackupSecret() : secret)
+      overlays.confirmAnswers.push(kind !== 'ai', kind !== 'decline', kind === 'apply')
+      let resume!: (v: boolean) => void
+      const pending = new Promise<boolean>((resolve) => {
+        resume = resolve
+      })
+      if (kind === 'leave') vi.spyOn(overlays, 'confirm').mockReturnValueOnce(pending)
+      await click(byText('このバックアップを復元', 'ion-button'))
+      if (kind === 'leave') {
+        await vi.waitFor(() => expect(overlays.confirm).toHaveBeenCalledOnce())
+        expect(env.controller.holdStarts?.('restore')).toBeNull()
+        host.abort()
+        const unlock = env.controller.holdStarts?.('restore')
+        expect(unlock).toBeTypeOf('function')
+        unlock?.()
+        resume(true)
+        await settle()
+        expect(await env.store.db.sessions.count()).toBe(0)
+        return
+      }
+      if (kind === 'apply') await vi.waitFor(() => expect(env.store.get().settings.appearance).toBe('dark'))
+      else
+        await vi.waitFor(() =>
+          expect(top().textContent).toContain(
+            kind === 'success' ? '復元しました' : kind === 'wrong' ? '復旧キーが違う' : '復元を取りやめました',
+          ),
+        )
+      expect(overlays.confirmMessages).toHaveLength(
+        kind === 'wrong' ? 0 : kind === 'ai' ? 1 : kind === 'decline' ? 2 : 3,
+      )
+      if (kind === 'success') {
+        expect(overlays.confirmMessages[0]).toContain(row.id)
+        expect(overlays.confirmMessages[1]).toContain(row.id)
+        expect(overlays.confirmMessages[2]).toContain('ダブルタップで終了：オン')
+        expect(overlays.confirmMessages[2]).toContain('ヒントの表示時間：' + settings.display.cueHoldSec + '秒')
+        expect(overlays.confirmMessages[2]).toContain('控えめ表示：オフ')
+        expect(overlays.confirmMessages[1]).toContain('1件が削除候補')
+        expect(env.store.get().sessions?.[0]?.id).toBe(id)
+      }
+      expect(await env.store.db.sessions.count()).toBe(kind === 'success' || kind === 'apply' ? 1 : 0)
+      expect(fetcher).toHaveBeenCalledTimes(2)
+      expect(top().querySelectorAll('ion-input')).toHaveLength(kind === 'apply' ? 0 : 1)
+    } finally {
+      await source.delete()
+    }
+  },
+)

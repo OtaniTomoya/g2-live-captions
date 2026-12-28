@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { agentIssue } from '../agent'
+import { restoreDatabase } from '../backup-commit'
 import {
   agentRecord,
   type KeyValueStore,
@@ -30,6 +31,7 @@ import {
   saveMode,
 } from '../db'
 import { BUILTIN_MODES, type Mode, sameModeLabel } from '../modes'
+import type { Retention } from '../retention'
 import { REFUSAL } from '../status'
 
 const storageEstimate = z.object({ quota: z.number().positive(), usage: z.number().nonnegative() })
@@ -443,6 +445,30 @@ export class AppStore {
         }
       },
       db: this.db,
+      restoreBackup: (
+        bytes: Uint8Array,
+        settings: Settings,
+        owned: () => boolean,
+        signal: AbortSignal,
+        approval: () => Settings | undefined,
+        policy: Retention | undefined,
+      ) =>
+        edit(() =>
+          this.queueSettings(async () => {
+            const current = () => active() && owned() && !this.deletion && this.data.settings === settings
+            await restoreDatabase(this.db, bytes, settings, current, signal, approval, policy)
+            try {
+              if (this.deletion) return false
+              const modes = await loadModes(this.db)
+              if (this.deletion) return false
+              this.set({ modes })
+              await this.refreshSessions()
+              return !this.deletion && Array.isArray(this.data.sessions)
+            } catch {
+              return false
+            }
+          }),
+        ),
       get: () => this.get(),
       memoryDestination: () => this.memoryDestination(),
       summaryDestination: () => this.summaryDestination(),

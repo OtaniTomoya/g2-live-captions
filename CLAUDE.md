@@ -219,3 +219,5 @@ module.
 - §146 voice-profiles.ts, stt/live-voice.ts, ui/voice-enrollment.tsx and ui/chat-history.tsx enforce fixed anonymous voice expiry with a separate Dexie v26 clock. Tests in voice-enrollment and lifecycle-controller.
 - §147 worker/script is the dedicated, undeployed presentation script Worker. worker/form.ts bounds raw UTF-8. Test in test/worker/script-service.test.ts using the script-worker project.
 - §148 src/script-transfer.ts, ui/script-transfer.tsx and ui/presentation.tsx handle explicit remote script previews, conditional removal and import to a local draft. Standard SCRIPT_WORKERS stays empty. Tests in script-transfer, ui-transfer and ui-script.
+
+- §§194–195 src/ui/backup-manager.tsx restores via src/backup-commit.ts. src/backup-appearance.ts projects optional display settings. See test/backup-store-ui.test.ts and test/backup-manager.test.tsx.
