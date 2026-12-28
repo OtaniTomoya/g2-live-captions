@@ -19,7 +19,7 @@ afterEach(async () => {
 })
 
 import { restoreDatabase } from '../src/backup-commit'
-import { loadModes } from '../src/db'
+import { deleteAllData, loadModes } from '../src/db'
 
 let target: AppDB
 beforeEach(async () => {
@@ -219,4 +219,35 @@ it('requires a fresh approval after the retention policy changes', async () => {
   await attempt()
   expect(await target.sessions.count()).toBe(1)
   expect(await target.retention.get('local')).toEqual(policy)
+})
+
+it.each(['wipe', 'disconnect', 'connected'] as const)(
+  'preserves the local GitHub connection guard after %s on restore',
+  async (kind) => {
+    const revision = kind === 'connected' ? crypto.randomUUID() : null
+    if (kind === 'wipe') await deleteAllData(target)
+    else await target.githubEpoch.put({ id: 'current', revision })
+    await db.githubEpoch.put({ id: 'current', revision: crypto.randomUUID() })
+    await restore()
+    expect(await target.githubEpoch.toArray()).toEqual([{ id: 'current', revision }])
+    expect(await target.githubGrants.count()).toBe(0)
+    expect(await target.segments.get(123)).toMatchObject({ sessionId: id, text: '例' })
+  },
+)
+it('does not waive the empty target requirement for GitHub delivery grants', async () => {
+  const connection = crypto.randomUUID()
+  await target.githubEpoch.put({ id: 'current', revision: connection })
+  const grant = {
+    connection,
+    mode: 'conversation',
+    local: crypto.randomUUID(),
+    revision: crypto.randomUUID(),
+    consent: crypto.randomUUID(),
+    grantedAt: 42,
+    target: 'a'.repeat(44),
+  }
+  await target.githubGrants.add(grant)
+  await expect(restore()).rejects.toMatchObject({ reason: 'unavailable' })
+  expect(await target.githubGrants.toArray()).toEqual([grant])
+  expect(await target.sessions.count()).toBe(0)
 })

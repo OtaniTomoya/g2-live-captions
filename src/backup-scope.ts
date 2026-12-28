@@ -15,6 +15,8 @@ export const backupScope = {
   audioInfo: 'excluded',
   recordingLinks: 'excluded',
   vault: 'excluded',
+  githubEpoch: 'excluded',
+  githubGrants: 'excluded',
   folderGrants: 'excluded',
   recordingRemovals: 'excluded',
   voiceClock: 'excluded',

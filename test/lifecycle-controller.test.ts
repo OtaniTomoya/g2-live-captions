@@ -15327,3 +15327,107 @@ it.each(['before', 'late', 'revoked', 'future'] as const)('§220 captures the fo
   expect(saved?.vaultOutcome).toBe('saved')
   expect(saved?.folderOutcome).toBe(kind === 'late' ? undefined : kind === 'revoked' ? 'skipped' : 'unconfirmed')
 })
+
+import { createHash } from 'node:crypto'
+import { authorizeGithub } from '../src/github-grants'
+
+it.each(['normal', 'folderFailure', 'revoked', 'late', 'replaced', 'background', 'incomplete', 'failure'] as const)(
+  '§224 automatic GitHub on end %s',
+  async (kind) => {
+    const original = BUILTIN_MODES.find((m) => m.id === 'conversation')!
+    const mode = {
+      ...original,
+      vaultAuto: { mode: original.id, revision: crypto.randomUUID(), consent: crypto.randomUUID() },
+    }
+    const destination = { owner: 'sample', repo: 'notes', ownerId: 1, repoId: 2, branch: 'main' }
+    const github = {
+      revision: crypto.randomUUID(),
+      apiKey: ['github', 'pat', 'fixture'.repeat(8)].join('_'),
+      destination,
+      actionsDisabledFor: destination,
+    }
+    const settings = configured({ github, mic: 'phone', lensHintSeen: true })
+    const env = setup({ settings, modes: [mode], deps: { verifyGithub: async () => true } })
+    const owner = { settings, active: () => true }
+    await env.db.modes.put(mode)
+    if (kind !== 'late') await authorizeGithub(env.db, mode, undefined, owner)
+    if (kind === 'folderFailure')
+      await env.db.folderGrants.add({
+        mode: mode.id,
+        local: mode.vaultAuto.consent,
+        consent: crypto.randomUUID(),
+        grantedAt: Date.now() - 1,
+        directory: {} as import('../src/vault-directory').FolderHandle,
+      })
+    await advance(10)
+    const account = { login: 'sample', id: 1, type: 'User' }
+    const network = vi.fn(async (url: string, init: RequestInit) => {
+      if (init.method === 'PUT') {
+        if (kind === 'failure') throw Error()
+        const bytes = Buffer.from(JSON.parse(String(init.body)).content, 'base64')
+        const sha = createHash('sha1')
+          .update('blob ' + bytes.length + '\0')
+          .update(bytes)
+          .digest('hex')
+        return Response.json(
+          { content: { path: url.split('/').at(-1), sha, size: bytes.length, type: 'file' } },
+          { status: 201 },
+        )
+      }
+      return Response.json(
+        url.endsWith('/user')
+          ? account
+          : url.includes('/collaborators')
+            ? [account]
+            : url.includes('/branches/')
+              ? { name: 'main' }
+              : {
+                  name: 'notes',
+                  id: 2,
+                  owner: account,
+                  private: true,
+                  visibility: 'private',
+                  archived: false,
+                  disabled: false,
+                  fork: false,
+                  default_branch: 'main',
+                  permissions: { push: true },
+                },
+      )
+    })
+    vi.stubGlobal('fetch', network)
+    try {
+      await startPhone(env)
+      const id = env.live()!.id
+      await say(env, '架空の発話')
+      if (kind === 'revoked') await env.db.githubGrants.delete(mode.id)
+      if (kind === 'late') await authorizeGithub(env.db, mode, undefined, owner)
+      if (kind === 'replaced') env.setSettings({ ...settings, github: { ...github, revision: crypto.randomUUID() } })
+      if (kind === 'incomplete') Object.assign(env.stt(), { finish: async () => ({ lines: [], incomplete: true }) })
+      const ending = env.c.end()
+      if (kind === 'background') {
+        env.c.suspendProcessing('page')
+        env.c.resumeProcessing()
+      }
+      await finish(ending)
+      await settle(300)
+      const saved = await env.db.sessions.get(id)
+      if (kind === 'folderFailure') expect(saved?.folderOutcome).toBe('unconfirmed')
+      expect(saved?.githubOutcome).toBe(
+        kind === 'normal' || kind === 'folderFailure'
+          ? 'created'
+          : kind === 'late'
+            ? undefined
+            : kind === 'failure'
+              ? 'unconfirmed'
+              : 'skipped',
+      )
+      if (kind === 'normal' || kind === 'folderFailure' || kind === 'failure') {
+        expect(await env.db.vault.count()).toBe(1)
+        expect(network.mock.calls.filter(([, init]) => init.method === 'PUT')).toHaveLength(1)
+      } else expect(network).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  },
+)

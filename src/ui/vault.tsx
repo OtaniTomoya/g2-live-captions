@@ -36,6 +36,25 @@ export function VaultExport({ session }: { session: SessionRow }) {
   const result = session.vaultOutcome
   return (
     <>
+      {session.githubOutcome && (
+        <Hint>
+          GitHubへの自動送信　
+          {
+            {
+              created: '保存しました。端末で削除してもGitHubの履歴は残ります。',
+              skipped: '送信を見送りました。',
+              failed: '送信できませんでした。接続と許可を確認してください。',
+              access:
+                'アクセスが拒否されたため、このモードの自動送信を解除しました。トークンと権限を確認してください。',
+              unsafe:
+                '保存先や本文の安全を確認できず、このモードの自動送信を解除しました。非公開設定や共有状況、本文を確認してください。',
+              revokeFailed:
+                '自動送信の解除を確認できません。次の会話の前に保管庫で許可を確認し、必要ならGitHubの接続を解除してください。',
+              unconfirmed: '結果を確認できていません。保管庫とGitHubで確認してください。',
+            }[session.githubOutcome]
+          }
+        </Hint>
+      )}
       {result && (
         <Hint>
           {'終了時の自動保存　'}

@@ -148,7 +148,11 @@ export async function inspectGithub(access: Access, owner: string, name: string)
     return { ok: false as const, reason: api.failure() }
   }
 }
+
+import { currentGithub, type GithubGrant, validGrant } from './github-grants'
+
 type Delivery = Access & {
+  automatic?: { grant: GithubGrant; verify: () => Promise<boolean> }
   attempt?: string
   db: AppDB
   note: VaultNote
@@ -181,22 +185,52 @@ export async function sendGithubNote(input: Delivery): Promise<Failure | 'create
     const sha = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('')
     const content = btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(''))
     const body = JSON.stringify({ branch: target.branch, message: 'Add Markdown note', content })
-    const current = () =>
-      abortable(
-        db.transaction('r', db.vault, db.deletion, async () => {
-          const stored = await db.vault.get(note.id)
-          return (
-            !!stored &&
-            stored.github?.attempt === input.attempt &&
-            (!input.attempt || stored.github?.status === 'pending') &&
-            !stored.source &&
-            stored.sessionId === note.sessionId &&
-            vaultMarkdown(stored, settings) === markdown &&
-            !(await db.deletion.count())
-          )
-        }),
+    const current = async () => {
+      if (input.automatic && !(await abortable(input.automatic.verify(), api.deadline))) return false
+      return abortable(
+        db.transaction(
+          'r',
+          [db.vault, db.deletion, db.sessions, db.modes, db.githubGrants, db.githubEpoch],
+          async () => {
+            const grant = input.automatic?.grant
+            if (grant) {
+              const session = await db.sessions.get(note.sessionId)
+              const current = await db.githubGrants.get(grant.mode)
+              const mode = await db.modes.get(grant.mode)
+              if (
+                !session ||
+                !(await currentGithub(db, grant)) ||
+                session.modeId !== grant.mode ||
+                session.vaultOutcome !== 'saved' ||
+                session.githubOutcome !== 'unconfirmed' ||
+                session.saveIncomplete ||
+                session.imported ||
+                session.mergeId ||
+                session.transcriptRevision ||
+                session.endedAt === null ||
+                !current ||
+                current.consent !== grant.consent ||
+                current.target !== grant.target ||
+                !validGrant(current, mode, settings) ||
+                !validGrant(grant, mode, settings)
+              )
+                return false
+            }
+            const stored = await db.vault.get(note.id)
+            return (
+              !!stored &&
+              stored.github?.attempt === input.attempt &&
+              (!input.attempt || stored.github?.status === 'pending') &&
+              !stored.source &&
+              stored.sessionId === note.sessionId &&
+              vaultMarkdown(stored, settings) === markdown &&
+              !(await db.deletion.count())
+            )
+          },
+        ),
         api.deadline,
       )
+    }
     if (!(await current())) return 'cancelled'
     await api.initialized(target.branch)
     const actual = await api.inspect()
@@ -204,7 +238,11 @@ export async function sendGithubNote(input: Delivery): Promise<Failure | 'create
     if (!(await current())) return 'cancelled'
     await api.create(path, body, bytes.length, sha)
     return 'created'
-  } catch {
-    return api.failure()
+  } catch (error) {
+    const failure = api.failure()
+    // A rejected identity or repository schema invalidates unattended delivery.
+    // After PUT a malformed receipt must still be treated as unknown.
+    if (failure === 'unavailable' && error instanceof z.ZodError) return 'unsafe'
+    return failure
   }
 }
