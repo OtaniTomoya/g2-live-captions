@@ -148,11 +148,26 @@ export async function inspectGithub(access: Access, owner: string, name: string)
     return { ok: false as const, reason: api.failure() }
   }
 }
-type Delivery = Access & { db: AppDB; note: VaultNote; destination: GithubDestination }
+function sameDestination(a: GithubDestination, b: GithubDestination) {
+  return (
+    a.ownerId === b.ownerId &&
+    a.repoId === b.repoId &&
+    a.owner === b.owner &&
+    a.repo === b.repo &&
+    a.branch === b.branch
+  )
+}
+type Delivery = Access & {
+  db: AppDB
+  note: VaultNote
+  destination: GithubDestination
+  actionsDisabledFor: GithubDestination
+}
 export async function sendGithubNote(input: Delivery): Promise<Failure | 'created'> {
   const { settings, note, db } = input
   const target = githubDestination.safeParse(input.destination).data
-  if (!target || note.source) return 'unsafe'
+  const confirmed = githubDestination.safeParse(input.actionsDisabledFor).data
+  if (!target || !confirmed || !sameDestination(target, confirmed) || note.source) return 'unsafe'
   const api = client(input, target.owner, target.repo)
   try {
     api.check()
@@ -183,14 +198,7 @@ export async function sendGithubNote(input: Delivery): Promise<Failure | 'create
     if (!(await current())) return 'cancelled'
     await api.initialized(target.branch)
     const actual = await api.inspect()
-    if (
-      actual.ownerId !== target.ownerId ||
-      actual.repoId !== target.repoId ||
-      actual.owner !== target.owner ||
-      actual.repo !== target.repo ||
-      actual.branch !== target.branch
-    )
-      return 'unsafe'
+    if (!sameDestination(actual, target)) return 'unsafe'
     if (!(await current())) return 'cancelled'
     await api.create(path, body, bytes.length, sha)
     return 'created'

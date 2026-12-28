@@ -42,7 +42,16 @@ let controller: AbortController
 let replies: Record<string, () => Response | Promise<Response>>
 const request = vi.fn(async (url: string, _options: RequestInit) => replies[url]!())
 function send() {
-  return sendGithubNote({ db, settings, token, destination, note, signal: controller.signal, active: () => true })
+  return sendGithubNote({
+    actionsDisabledFor: destination,
+    db,
+    settings,
+    token,
+    destination,
+    note,
+    signal: controller.signal,
+    active: () => true,
+  })
 }
 beforeEach(async () => {
   db = new AppDB(crypto.randomUUID())
@@ -141,6 +150,7 @@ it.each(['../other', '..', '.', '/', 'name?path', 'name%2f', 'name#test', 'name\
   async (repo) => {
     expect(
       await sendGithubNote({
+        actionsDisabledFor: destination,
         db,
         settings,
         token,
@@ -169,7 +179,7 @@ it.each(['import', 'token', 'private', 'inactive', 'wrong-token'] as const)('no 
     active: () => kind !== 'inactive',
   }
   await db.vault.put(input.note)
-  expect(await sendGithubNote(input)).not.toBe('created')
+  expect(await sendGithubNote({ ...input, actionsDisabledFor: destination })).not.toBe('created')
   expect(request).not.toHaveBeenCalled()
 })
 it.each([
@@ -245,6 +255,7 @@ it.each([
   if (kind === 'stale') target.repoId++
   if (kind === 'changedOwnerId') target.ownerId++
   const outcome = await sendGithubNote({
+    actionsDisabledFor: target,
     db,
     settings: access,
     token,
@@ -279,6 +290,7 @@ it('reserves GitHub outside all recognition, generation, agent and search endpoi
 it.each(['owner', 'repo', 'branch'] as const)('never puts an unrelated credential in a %s URL', async (field) => {
   const other = 'sk-' + 'sample'.repeat(4)
   const outcome = await sendGithubNote({
+    actionsDisabledFor: { ...destination, [field]: other },
     db,
     settings,
     token,
@@ -299,7 +311,7 @@ it('does not send another service key embedded in the supplied token', async () 
   }
   const access = { token, settings: connected, signal: controller.signal, active: () => true }
   expect((await inspectGithub(access, account.login, repo.name)).ok).toBe(false)
-  expect(await sendGithubNote({ ...access, db, destination, note })).toBe('unsafe')
+  expect(await sendGithubNote({ actionsDisabledFor: destination, ...access, db, destination, note })).toBe('unsafe')
   expect(request).not.toHaveBeenCalled()
 })
 it('rejects its own token interspersed with braille blank and spaces', async () => {
@@ -307,6 +319,7 @@ it('rejects its own token interspersed with braille blank and spaces', async () 
   await db.vault.put(hidden)
   expect(
     await sendGithubNote({
+      actionsDisabledFor: destination,
       db,
       settings,
       token,
@@ -343,3 +356,25 @@ it('cancels on a deletion reservation without removal of the note', async () => 
   expect(await db.vault.count()).toBe(1)
   expect(writes()).toHaveLength(0)
 })
+it.each(['missing', 'repo', 'owner', 'branch', 'repoId', 'ownerId'] as const)(
+  'rejects missing or stale Actions confirmation %s before delivery',
+  async (field) => {
+    const { inspectGithub } = await import('../src/github-vault')
+    const access = { settings, token, signal: controller.signal, active: () => true }
+    const result = await inspectGithub(access, account.login, repo.name)
+    if (!result.ok) throw Error()
+    request.mockClear()
+    const confirmation = { ...result.destination }
+    if (field === 'repoId' || field === 'ownerId') confirmation[field]++
+    else if (field !== 'missing') confirmation[field] = 'other'
+    const input = {
+      ...access,
+      db,
+      note,
+      destination: result.destination,
+      ...(field === 'missing' ? {} : { actionsDisabledFor: confirmation }),
+    }
+    expect(await sendGithubNote(input as Parameters<typeof sendGithubNote>[0])).toBe('unsafe')
+    expect(request).not.toHaveBeenCalled()
+  },
+)
