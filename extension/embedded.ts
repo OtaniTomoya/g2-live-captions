@@ -1,4 +1,5 @@
 import { checkedDispatch } from './dispatch'
+import type { Point } from './frame-host'
 import { bindPresentation } from './frames'
 import { access, exclusive, grant } from './permission'
 import { channel, type Request } from './source'
@@ -54,7 +55,7 @@ export async function embedded({ tabId, root, host, parent, life, prompt, ready,
       child = chrome.tabs.connect(tabId, { documentId: binding.documentId, name: claim.result })
       child.onDisconnect.addListener(failed)
       const send = channel(child)
-      const dispatch = checkedDispatch({
+      const validation = {
         life,
         permitted: permission.contains,
         document: async () => {
@@ -62,12 +63,29 @@ export async function embedded({ tabId, root, host, parent, life, prompt, ready,
           life.throwIfAborted()
           await binding.check(await frames())
         },
-      })
+      }
       const request: Request = <T>(
         message: object,
         signal: AbortSignal,
         guard?: { expiresAt: number; allowed: () => boolean },
-      ) => dispatch(signal, () => send<T>(message, signal), guard)
+      ) => {
+        const delta = 'delta' in message ? message.delta : undefined
+        const focus = 'kind' in message && message.kind === 'pick'
+        let info: { index: number; point?: Point } | undefined
+        const dispatch = checkedDispatch({
+          ...validation,
+          document: async () => {
+            await validation.document()
+            signal.throwIfAborted()
+            life.throwIfAborted()
+            info = await send<{ index: number; point?: Point }>({ kind: 'locate', delta }, signal)
+            life.throwIfAborted()
+            if (delta && !info.point) throw Error()
+            await parent({ kind: 'inspect', focus, ...info }, signal)
+          },
+        })
+        return dispatch(signal, () => send<T>({ ...message, ...info }, signal), guard)
+      }
       life.throwIfAborted()
       await new Promise<void>((resolve) => {
         life.addEventListener(

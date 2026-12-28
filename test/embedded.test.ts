@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest'
 import { checkedDispatch } from '../extension/dispatch'
 import { embedded } from '../extension/embedded'
 import { bindPresentation, directPresentation, framePermissions } from '../extension/frames'
-import { access, exclusive, grant, sweep } from '../extension/permission'
+import { access, CleanupFailure, exclusive, grant, sweep } from '../extension/permission'
 import { source } from '../extension/source'
 
 const origin = 'https://test-powerpoint.officeapps.live.com'
@@ -112,6 +112,8 @@ it('removes only the optional permissions still held', async () => {
   })
   try {
     await access(origin).remove()
+    remove.mockResolvedValue(false)
+    await expect(access(origin).remove()).rejects.toBeInstanceOf(CleanupFailure)
     expect(remove).toHaveBeenCalledWith({ permissions: ['webNavigation'], origins: [] })
   } finally {
     vi.unstubAllGlobals()
@@ -283,7 +285,7 @@ it.each(['cancel', 'refuse', 'closed', 'changed', 'allowed'])(
         })
         expect(disconnect).toHaveBeenCalledTimes(2)
       } else {
-        await expect(work).rejects.toThrow()
+        await expect(work).rejects.not.toBeInstanceOf(CleanupFailure)
         expect(ready).not.toHaveBeenCalled()
         expect(executeScript).not.toHaveBeenCalled()
       }

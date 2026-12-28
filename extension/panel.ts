@@ -4,6 +4,7 @@ import { presenterSocketUrl } from '../src/providers'
 import { presenterKey, slideNotes } from '../src/slide-protocol'
 import { embedded } from './embedded'
 import { frameHost } from './frames'
+import { CleanupFailure } from './permission'
 import { channel, type Request, source } from './source'
 
 const el = (id: string) => document.getElementById(id) as HTMLElement
@@ -104,9 +105,10 @@ async function start() {
           status.textContent = '埋め込み画面にページ番号と前後のボタンを表示してください。'
           step('設定を開始', begin)
         },
-      }).catch(() => {
-        if (life.signal.aborted) status.textContent += ' 権限の解除を確認できません。拡張機能の設定を確認してください。'
-        else failed()
+      }).catch((error) => {
+        if (!life.signal.aborted) failed()
+        if (error instanceof CleanupFailure)
+          status.textContent += ' 権限の解除を確認できません。拡張機能の設定を確認してください。'
       })
     }
   }

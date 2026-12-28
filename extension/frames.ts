@@ -26,18 +26,8 @@ export function directPresentation(frames: DocumentRef[], doc: string, origin: s
   const roots = active.filter((f) => f.frameId === 0 && f.documentId === doc && f.frameType === 'outermost_frame')
   const root = roots[0]
   if (roots.length !== 1 || !root || root.parentFrameId !== -1) throw Error()
+  if (!sharePoint(root.url)) throw Error()
   const parent = new URL(root.url)
-  if (
-    parent.protocol !== 'https:' ||
-    parent.username ||
-    parent.password ||
-    parent.port ||
-    !/^[a-z0-9-]+\.sharepoint\.com$/.test(parent.hostname) ||
-    !/\/_layouts\/15\/Doc\.aspx$/i.test(parent.pathname)
-  )
-    throw Error()
-  const refsTop = [...parent.searchParams].filter(([name]) => name.toLowerCase() === 'sourcedoc')
-  if (refsTop.length !== 1 || !refsTop[0]?.[1].trim()) throw Error()
   const candidates = active.filter((f) => frameOrigin(f.url))
   const [frame] = candidates
   if (
@@ -110,4 +100,21 @@ export function frameHost() {
   const origins = chrome.runtime.getManifest().optional_host_permissions
   const host = origins?.[0]?.replace(/\/\*$/, '')
   if (origins?.length === 1 && host && frameOrigin(host) === host) return host
+}
+
+export function sharePoint(value: string) {
+  if (!URL.canParse(value)) return false
+  const parent = new URL(value)
+  if (
+    parent.protocol !== 'https:' ||
+    parent.username ||
+    parent.password ||
+    parent.port ||
+    !/^[a-z0-9-]+\.sharepoint\.com$/.test(parent.hostname) ||
+    !/\/_layouts\/15\/Doc\.aspx$/i.test(parent.pathname)
+  )
+    return false
+  const refsTop = [...parent.searchParams].filter(([name]) => name.toLowerCase() === 'sourcedoc')
+  if (refsTop.length !== 1 || !refsTop[0]?.[1].trim()) return false
+  return true
 }
