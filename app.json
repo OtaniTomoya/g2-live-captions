@@ -44,6 +44,7 @@
         "https://upload.wikimedia.org",
         "https://thumb.wikimedia.org",
         "wss://api.deepgram.com",
+        "wss://api.openai.com",
         "wss://stt-rt.soniox.com"
       ]
     }

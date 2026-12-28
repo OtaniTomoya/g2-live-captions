@@ -6,7 +6,7 @@ import { type Deepgram, DeepgramClient } from '@deepgram/sdk'
 import { PcmQueue, SAMPLE_RATE, toLeBytes } from '../audio/input'
 import { credentialFor, hasDedicatedKey, originOf, type SttSettings } from '../config'
 import type { Speaker } from '../db'
-import { isAllowedOrigin, SONIOX_ORIGIN } from '../providers'
+import { deepgramOrigin } from '../providers'
 import { type BudgetState, exhausted, initialBudget, msUntilDeadline, onCycleEnd, onOpen, onResults } from './budget'
 import { type PcmFrame, STT_REASON, type SttEngine, type SttEvent, type SttStatus } from './types'
 
@@ -51,8 +51,7 @@ export function sdkTarget(record: SttSettings): SdkTarget | null {
   const apiKey = credentialFor(record.endpoint)
   if (apiKey === null) return null
   const origin = originOf(record.endpoint.baseUrl)
-  if (record.presetId !== 'deepgram' || origin === SONIOX_ORIGIN || origin === null || !isAllowedOrigin(origin, 'stt'))
-    return null
+  if (record.presetId !== 'deepgram' || !deepgramOrigin(origin)) return null
   const u = new URL(record.endpoint.baseUrl)
   u.pathname = u.pathname.replace(/\/v1\/?$/, '')
   const baseUrl = u.href.replace(/\/+$/, '')

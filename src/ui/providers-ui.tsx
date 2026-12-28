@@ -266,6 +266,7 @@ export function ProviderForm<T extends LlmRecord | SttRecord>({
       field === 'apiKey' ? d.newKey : field === 'baseUrl' ? d.baseUrl : (d as unknown as Record<string, string>)[field]
     return touched[field] || (value ?? '') !== '' || (field === 'apiKey' && keyWillDrop) ? i.message : undefined
   }
+  const realtime = kind === 'stt' && record.presetId === 'realtime'
   const soniox = kind === 'stt' && record.presetId === 'soniox'
   const languages =
     soniox && typeof Intl.DisplayNames === 'function' ? new Intl.DisplayNames(['ja'], { type: 'language' }) : null
@@ -342,7 +343,7 @@ export function ProviderForm<T extends LlmRecord | SttRecord>({
             autocorrect="off"
             spellcheck={false}
             placeholder={kind === 'llm' ? 'https://…/v1' : 'wss://…/v1'}
-            readonly={soniox}
+            readonly={soniox || realtime}
             value={d.baseUrl}
             ref={invalid(err('baseUrl'))}
             errorText={err('baseUrl')}
@@ -359,6 +360,7 @@ export function ProviderForm<T extends LlmRecord | SttRecord>({
             autocorrect="off"
             spellcheck={false}
             placeholder={kind === 'llm' ? '例: 使いたいモデルのID' : soniox ? 'stt-rt-v6' : 'nova-3'}
+            readonly={realtime}
             value={d.model}
             maxlength={kind === 'llm' ? 200 : 100}
             ref={invalid(err('model'))}
@@ -516,7 +518,12 @@ export function ProviderForm<T extends LlmRecord | SttRecord>({
           の米国接続先を使います。接続中は無音の間も料金がかかります。接続テストは無音を送り、音声認識の料金がかかる場合があります。言語を優先しても別の言語で認識されることがあります。翻訳モードでは日本語と英語を手がかりに自動判定します。
         </Hint>
       ) : null}
-      {kind === 'stt' && !soniox && d.languageMode === 'multi' ? (
+      {realtime ? (
+        <Hint>
+          音声はOpenAIに送信され、料金がかかります。接続テストは約0.5秒の無音を送ります。音声認識専用のAPIキーをこの端末に保存します。翻訳モードでは日本語と英語を手がかりにします。自動認識では発話の言語が分からず、会話中に翻訳されない場合があります。
+        </Hint>
+      ) : null}
+      {kind === 'stt' && !soniox && !realtime && d.languageMode === 'multi' ? (
         <Hint>1回の会話で2つの言語が混ざるときに使います。</Hint>
       ) : null}
       {offline && <Hint>端末内の認識を使用中です。外部の設定を保存しても認識先は切り替わりません。</Hint>}

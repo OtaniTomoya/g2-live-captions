@@ -18,6 +18,8 @@ import {
   type SttTuning,
   testSttConnection as testDeepgram,
 } from './deepgram'
+import { RealtimeStt } from './realtime'
+import { probeRealtime } from './realtime-socket'
 import { AudioTimeline, baseLanguage, normalizeText } from './timeline'
 import { type PcmFrame, STT_REASON, type SttEngine, type SttEvent, type SttStatus, type SttText } from './types'
 
@@ -57,6 +59,7 @@ function session(r: SttRecord, signal: AbortSignal, tuning: SttTuning = {}) {
 
 type Emit = (event: SttEvent) => void
 export function createStt(r: SttRecord, emit: Emit, tuning: SttTuning = {}): SttEngine {
+  if (r.presetId === 'realtime') return new RealtimeStt(r, emit, tuning)
   return r.presetId === 'soniox' ? new Soniox(r, emit, tuning) : createDeepgramStt(r, emit, undefined, tuning)
 }
 
@@ -375,6 +378,7 @@ export async function testSttConnection(
   r: SttRecord,
   opts: { timeoutMs?: number; online?: () => boolean } = {},
 ): Promise<SttTestResult> {
+  if (r.presetId === 'realtime') return probeRealtime(r, opts.timeoutMs)
   if (r.presetId !== 'soniox') return testDeepgram(r, opts)
   const ctrl = new AbortController()
   const result = (kind: SttTestResult['result']): SttTestResult => ({ result: kind, message: STT_TEST_MESSAGE[kind] })

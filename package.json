@@ -24,6 +24,7 @@
     "@ionic/core": "9.1.0",
     "@openclaw/gateway-client": "2026.12.22",
     "@openclaw/gateway-protocol": "2026.12.22",
+    "@pipedog/resampler-wasm": "0.12.0",
     "@ricky0123/vad-web": "0.0.31",
     "@soniox/client": "2.7.1",
     "@zip.js/zip.js": "2.27.0",

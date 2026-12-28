@@ -1,24 +1,10 @@
 import { env, LogLevel, pipeline } from '@huggingface/transformers'
-import { Silero } from '@ricky0123/vad-web/dist/models/silero'
-import vadUrl from '@ricky0123/vad-web/dist/silero_vad_v6.onnx?url'
-import wasmUrl from 'onnxruntime-web/ort-wasm-simd-threaded.wasm?url'
-import * as ort from 'onnxruntime-web/wasm'
-import { LocalAudio, type LocalRequest } from './local-audio'
+import type { LocalRequest } from './local-audio'
+import { speechDetector } from './speech-detector'
 import type { SttText } from './types'
 
-async function packaged(path: string) {
-  const url = new URL(path, import.meta.url)
-  if (url.origin !== self.location.origin) throw new Error()
-  const res = await fetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error' })
-  if (!res.ok) throw new Error()
-  return res.arrayBuffer()
-}
 async function init({ files, language, probe }: Extract<LocalRequest, { files: unknown }>) {
-  const wasm = await packaged(wasmUrl)
-  const vad = await packaged(vadUrl)
-  self.fetch = async () => {
-    throw new Error()
-  }
+  const detector = await speechDetector()
   env.logLevel = LogLevel.NONE
   env.allowRemoteModels = false
   env.allowLocalModels = true
@@ -33,10 +19,6 @@ async function init({ files, language, probe }: Extract<LocalRequest, { files: u
     if (!Object.hasOwn(files, name)) throw new Error()
     return new Response(files[name])
   }
-  ort.env.wasm.numThreads = 1
-  ort.env.wasm.wasmPaths = {}
-  ort.env.wasm.wasmBinary = new Uint8Array(wasm)
-  const detector = new LocalAudio(await Silero.new(ort, async () => vad))
   const transcribe = await pipeline('automatic-speech-recognition', 'tiny', { dtype: 'q8', device: 'wasm' })
   env.fetch = async () => {
     throw new Error()

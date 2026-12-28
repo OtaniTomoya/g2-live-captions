@@ -5,7 +5,7 @@ type Emit = (event: SttEvent) => void
 type Create = (emit: Emit) => SttEngine
 type Local = SttEngine & { finish(): Promise<SttTail | undefined> }
 
-/** §117. The two provider SDKs retain their own retry budgets. Only unsent frames change hands. */
+/** §117. The cloud providers retain their own retry budgets. Only unsent frames change hands. */
 export class FallbackStt implements SttEngine {
   private readonly cloud: SttEngine
   private local: Local | undefined
@@ -23,6 +23,7 @@ export class FallbackStt implements SttEngine {
   private lost = 0
   private failed = false
   private partial = false
+  private transferring = false
   private overflow = false
   private incomplete = false
   private warning: ReturnType<typeof setTimeout> | undefined
@@ -65,7 +66,7 @@ export class FallbackStt implements SttEngine {
   private receive(e: SttEvent) {
     if (!this.active) return
     if (e.type !== 'status') {
-      if (!this.local && !this.failed) {
+      if ((!this.local || this.transferring) && !this.failed) {
         if (e.type === 'results') this.retried = false
         if (e.type === 'partial' || e.type === 'final') this.partial = e.type === 'partial' && !!e.text
         this.emit(e)
@@ -143,7 +144,13 @@ export class FallbackStt implements SttEngine {
     if (!this.drain) this.flush()
   }
   private transfer() {
-    for (const f of this.cloud.takeUnsent?.() ?? []) this.push(f)
+    if (this.transferring) return
+    this.transferring = true
+    try {
+      for (const f of this.cloud.takeUnsent?.() ?? []) this.push(f)
+    } finally {
+      this.transferring = false
+    }
   }
   private checkCloudLoss(notify: boolean) {
     const count = this.cloud.droppedFrames
@@ -250,6 +257,17 @@ export class FallbackStt implements SttEngine {
     clearTimeout(this.timer)
     globalThis.removeEventListener?.('offline', this.disconnect)
     globalThis.removeEventListener?.('online', this.reconnect)
+  }
+  get finishDictation() {
+    if (this.local || !this.cloud.finishDictation) return undefined
+    return async () => {
+      this.detach()
+      for (const frame of this.pending.drain()) this.cloud.push(frame)
+      const tail = await this.cloud.finishDictation?.()
+      return (
+        tail && { ...tail, incomplete: tail.incomplete || this.incomplete || this.failed || this.droppedFrames > 0 }
+      )
+    }
   }
   get finish() {
     return this.local || this.pending.length || this.incomplete ? () => this.finishLocal() : undefined

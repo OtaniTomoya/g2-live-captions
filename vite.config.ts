@@ -117,6 +117,13 @@ export default defineConfig({
     {
       name: 'pdf-licenses',
       generateBundle() {
+        for (const file of ['LICENSE', 'NOTICE', 'THIRD_PARTY_LICENSES.md']) {
+          this.emitFile({
+            type: 'asset',
+            fileName: 'resampler/' + file,
+            source: readFileSync('node_modules/@pipedog/resampler-wasm/' + file),
+          })
+        }
         for (const file of ['silero', 'vad-web', 'onnxruntime']) {
           this.emitFile({
             type: 'asset',
