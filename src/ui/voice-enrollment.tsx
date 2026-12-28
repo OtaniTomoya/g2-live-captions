@@ -18,7 +18,7 @@ export function VoiceEnrollment({ generation }: { generation: string }) {
   return (
     <Page title="登録した声" back={true}>
       <Hint>
-        登録は選んだモードだけで使います。音声は保存せず、名前と声の特徴、同意した日時をこの端末に保存します。自動で話者を判定する機能は準備中です。
+        登録は選んだモードだけで使います。音声は保存せず、名前と声の特徴、同意した日時をこの端末に保存します。会話中に全員の同意を得て話者の推定を開始できます。
       </Hint>
       <ion-list inset={true}>
         <ion-item>

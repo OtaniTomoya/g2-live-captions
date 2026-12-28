@@ -110,6 +110,7 @@ import {
 import { manualRetryOnly, STT_CHECK_MS, SttCheck, sttStatusLine } from '../stt/check'
 import { FallbackStt } from '../stt/fallback'
 import { speechBudget } from '../stt/gemini'
+import { LiveVoice } from '../stt/live-voice'
 import { LocalStt } from '../stt/local'
 import { SttSession } from '../stt/session'
 import { createStt, testSttConnection } from '../stt/soniox'
@@ -278,6 +279,9 @@ function startUse(mode: Mode, ai: ConversationAI) {
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
 interface Run {
+  matching?: LiveVoice | undefined
+  voiceConsent?: string | undefined
+  voiceFailed?: boolean
   audioConsent?: string | undefined
   archive?: ReturnType<typeof recordAudio> | undefined
   archiveClosing?: Promise<void> | undefined
@@ -601,6 +605,7 @@ export class LifecycleController implements AppController {
               this.run.archive.push(f)
             }
           }
+          if (this.run?.matching && this.canMatch(this.run)) this.run.matching.push(f)
           this.checkSink?.(f)
           this.speech.current?.push(
             this.run ? { ...f, searchEpoch: this.web.epoch, translationEpoch: this.run.translation.epoch } : f,
@@ -1150,12 +1155,65 @@ export class LifecycleController implements AppController {
       (this.engine.canFinishMinutes && (!!this.speech.current?.finish || this.speech.finishingLocal))
     )
   }
+  private canMatch(run: Run) {
+    return (
+      this.canCapture(run) &&
+      !this.away &&
+      !this.processingLifetime.signal.aborted &&
+      !containsCredential(run.mode.name, this.d.getSettings())
+    )
+  }
+  beginMatching(token: string, generation: string) {
+    const run = this.run
+    if (!run || !token || !generation || run.matching || run.voiceConsent !== token || !this.canMatch(run)) return false
+    run.voiceConsent = undefined
+    run.voiceFailed = false
+    const matching: LiveVoice = new LiveVoice(
+      () => {
+        if (this.run !== run || run.matching !== matching) return
+        matching.refresh(run.transcript.all(), run.speakers.edited)
+        this.changed()
+      },
+      () => {
+        if (this.run !== run || run.matching !== matching) return
+        run.matching = undefined
+        run.voiceFailed = true
+        this.changed()
+      },
+    )
+    run.matching = matching
+    matching.start(this.d.db, { modeId: run.mode.id, modeName: run.mode.name, generation }, this.d.getSettings())
+    this.changed()
+    return true
+  }
+  private clearMatching(run = this.run) {
+    if (!run) return
+    run.voiceConsent = undefined
+    run.matching?.stop()
+    run.matching = undefined
+  }
+  stopMatching() {
+    this.clearMatching()
+    this.changed()
+  }
+  dismissEstimate(id: string, line: number) {
+    const run = this.run
+    if (!run || run.id !== id || !run.matching?.labels.has(line)) return
+    const seg = run.transcript.all().find((s) => s.id === line)
+    if (!seg) return
+    run.speakers.edited.add(seg)
+    run.matching.refresh(run.transcript.all(), run.speakers.edited)
+    this.changed()
+  }
+
   private canArchive(run: Run) {
+    return run.persisted && this.canCapture(run)
+  }
+  private canCapture(run: Run) {
     const mic = this.audio.current
     return (
       this.run === run &&
       run.phase === 'live' &&
-      run.persisted &&
       run.recordingDesired &&
       !run.presentation &&
       !this.disposed &&
@@ -1212,6 +1270,8 @@ export class LifecycleController implements AppController {
     this.expireMeeting()
     if (this.run) {
       const run = this.run
+      if (!this.canMatch(run)) this.clearMatching(run)
+      else if (!run.matching) run.voiceConsent ??= crypto.randomUUID()
       if (!this.canArchive(run) || (run.archiveFailed && run.archive)) this.closeArchive(run)
       else if (!run.archive && !run.archiveClosing) run.audioConsent ??= crypto.randomUUID()
     }
@@ -1323,6 +1383,12 @@ export class LifecycleController implements AppController {
       participants: run.speakers.people,
       speakerRevision: run.speakers.revision,
       transcript: this.transcriptLines(run),
+      ...(run.voiceConsent && { voiceConsent: run.voiceConsent }),
+      ...(run.matching
+        ? { voiceState: run.matching.ready ? 'ready' : 'starting', estimates: run.matching.labels }
+        : run.voiceFailed
+          ? { voiceState: 'failed' }
+          : {}),
       followup: run.followup,
       canRetryStt: run.phase === 'live' && !this.sttBlocked && (this.sttKind === 'gaveUp' || this.sttKind === 'error'),
       statusLine:
@@ -2293,6 +2359,7 @@ export class LifecycleController implements AppController {
 
   private stopResources(run = this.run, finish = false): Promise<void> {
     this.dictation?.cancel()
+    this.clearMatching(run)
     if (run) this.saveStableSpeech(run)
     this.web.reset(this.now())
     const closing = this.speech.stop(
@@ -2422,7 +2489,16 @@ export class LifecycleController implements AppController {
         if (run.phase === 'live' && (!run.followEpoch || e.searchEpoch === this.web.epoch))
           run.presentation?.hear(e.text, e.speaker, e.endMs, e.startMs)
         this.web.observe(e, true)
+        const before = run.transcript.lastId
         run.transcript.addFinal(e.text, e.speaker, e.startMs, e.endMs, this.now())
+        if (run.matching?.ready) {
+          const segments = run.transcript.all()
+          run.matching.remember(
+            e,
+            segments.filter((seg) => seg.id > before),
+          )
+          run.matching.refresh(segments, run.speakers.edited)
+        }
         const speech =
           run.translation.active && e.translationStartMs !== undefined ? { ...e, startMs: e.translationStartMs } : e
         run.translation.final(speech, this.lens.final(e.text, e.speaker, speech.startMs, e.endMs, e.language))
@@ -2627,6 +2703,7 @@ export class LifecycleController implements AppController {
     this.web.reset(to)
     run.translation.gap()
     run.presentation?.interrupt()
+    run.matching?.gap()
     run.transcript.markGap(from, to)
     run.gaps = [...run.gaps, { from, to }].slice(-100)
     this.lens.gap(from, to)
@@ -2681,6 +2758,7 @@ export class LifecycleController implements AppController {
       return (await this.write(apply)) === true
     } finally {
       run.speakers.busy = false
+      run.matching?.refresh(run.transcript.all(), run.speakers.edited)
       if (this.run === run) {
         this.transcriptCache = { lastId: -1, lines: [] }
         this.changed()
@@ -2729,6 +2807,7 @@ export class LifecycleController implements AppController {
     return this.voiceLifetime.signal
   }
   private leaveVoice() {
+    this.clearMatching()
     this.phoneCapture?.cancel()
     this.voiceLifetime.abort()
     if (!this.disposed) this.voiceLifetime = new AbortController()

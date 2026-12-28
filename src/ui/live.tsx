@@ -29,6 +29,7 @@ import {
 import { ConfirmControl, liveControl } from './live-controls'
 import { LiveQuestion } from './live-question'
 import { SpeakerEditor, SpeakerPanel } from './live-speakers'
+import { VoiceControl } from './live-voice'
 import { openUseSheet } from './llm-use-ui'
 import { PresentationQuestion } from './presentation-question'
 import { useOperation } from './recap'
@@ -146,10 +147,21 @@ export function CueList({ cues }: { cues: readonly LiveCue[] }) {
   )
 }
 
-export function LiveTranscript({ live }: { live: LiveSession }) {
+export function LiveTranscript({ live, dismiss }: { live: LiveSession; dismiss?: (line: number) => void }) {
   const finals = live.transcript.filter((l) => l.final)
   const partial = live.transcript.at(-1)?.final === false ? live.transcript.at(-1) : undefined
-  const turns = transcriptItems(finals, [], live.participants).filter((t) => t.kind === 'turn')
+  const groups: { name: string | undefined; lines: typeof finals }[] = []
+  for (const line of finals) {
+    const name = line.participantId ? undefined : live.estimates?.get(line.id)
+    const last = groups.at(-1)
+    if (!name && last && last.name === name) last.lines.push(line)
+    else groups.push({ name, lines: [line] })
+  }
+  const turns = groups.flatMap(({ name, lines }) =>
+    transcriptItems(lines, [], live.participants)
+      .filter((t) => t.kind === 'turn')
+      .map((t) => ({ ...t, name, lines })),
+  )
   if (turns.length === 0 && !partial) return <div class="empty">話し始めると、ここに文字起こしが出ます。</div>
   return (
     <div data-testid="live-transcript">
@@ -157,6 +169,22 @@ export function LiveTranscript({ live }: { live: LiveSession }) {
         <div class={`turn ${t.speaker}`} key={`${t.at}-${t.speaker}`}>
           <div class="turn-head">
             {t.label ?? SPEAKER_LABEL[t.speaker]}　{fmtTime(t.at)}
+            {t.name && (
+              <>
+                　推定・{t.name}
+                {dismiss && (
+                  <ion-button
+                    size="small"
+                    fill="clear"
+                    onClick={() => {
+                      for (const l of t.lines) dismiss(l.id)
+                    }}
+                  >
+                    推定を消す
+                  </ion-button>
+                )}
+              </>
+            )}
           </div>
           {t.paragraphs.map((p) => (
             <p key={p}>{p}</p>
@@ -574,6 +602,7 @@ export function LivePage() {
           ) : (
             <div class="ion-text-center">この会話は保存されません。</div>
           )}
+          <VoiceControl live={live} />
           <AudioControl live={live} />
           <div class="control-bar">
             <ion-button
@@ -867,7 +896,7 @@ export function LivePage() {
             ))}
         </section>
       ) : (
-        <LiveTranscript live={live} />
+        <LiveTranscript live={live} dismiss={(line) => env.controller.dismissEstimate?.(live.id, line)} />
       )}
     </Page>
   )

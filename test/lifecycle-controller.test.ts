@@ -14227,3 +14227,27 @@ it('§142 explains a glasses Start refusal before enrollment opens the microphon
   expect(e.fb.audio).toHaveLength(0)
   reservation.release()
 })
+
+it.each(['pause', 'page', 'lens', 'end', 'stop', 'private'])('§143 invalidates matching consent on %s', async (why) => {
+  const env = setup({ settings: configured({ privateMode: why === 'private', mic: 'phone', lensHintSeen: true }) })
+  await startPhone(env)
+  env.fb.audioFrame()
+  const token = env.live()!.voiceConsent
+  if (why === 'private') {
+    expect(token).toBeUndefined()
+    expect(env.c.beginMatching('stale', 'one')).toBe(false)
+  } else {
+    expect(token).toBeTruthy()
+    expect(env.c.beginMatching(token!, 'one')).toBe(true)
+    expect(env.c.beginMatching(token!, 'one')).toBe(false)
+    if (why === 'pause') await done(env.c.pause())
+    if (why === 'page') env.c.suspendProcessing('page')
+    if (why === 'lens') env.fb.sys(OsEventTypeList.FOREGROUND_EXIT_EVENT)
+    if (why === 'end') await done(env.c.end())
+    if (why === 'stop') env.c.stopMatching()
+    await settle()
+    expect(env.live()?.estimates).toBeUndefined()
+    expect(env.c.beginMatching(token!, 'one')).toBe(false)
+  }
+  if (why !== 'end') await done(env.c.end())
+})

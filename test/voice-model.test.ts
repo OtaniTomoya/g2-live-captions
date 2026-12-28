@@ -110,3 +110,63 @@ it.each(['ok', 'overload', 'abort', 'noise', 'mixed'])(
     expect(worker.terminate).toHaveBeenCalled()
   },
 )
+
+it.each(['delete', 'model', 'stop', 'overflow', 'invalid', 'gap', 'manual', 'normal'])(
+  '§143 isolates temporary evidence on %s',
+  async (why) => {
+    const { LiveVoice } = await import('../src/stt/live-voice')
+    const { DEFAULT_SETTINGS } = await import('../src/config')
+    const { BUILTIN_MODES } = await import('../src/modes')
+    const mode = BUILTIN_MODES[0]!
+    await db.modes.put(mode)
+    await install()
+    const generation = (await db.voiceModel.get('state'))!.generation!
+    const vector = new Float32Array(256)
+    vector[0] = 1
+    const profile = {
+      id: 'v',
+      name: '仮名',
+      modeId: mode.id,
+      revision: voiceRevision,
+      consentAt: 1,
+      vector,
+      self: false,
+    }
+    await db.voices.bulkPut([profile, { ...profile, id: 'v2', modeId: 'elsewhere', name: '別名' }])
+    const changed = vi.fn(),
+      failed = vi.fn()
+    const live = new LiveVoice(changed, failed)
+    live.start(db, { modeId: mode.id, modeName: mode.name, generation }, DEFAULT_SETTINGS)
+    try {
+      await vi.waitFor(() => expect(worker.postMessage).toHaveBeenCalledTimes(1))
+      worker.onmessage({ data: 'ready' })
+      const frame = { at: 4000, samples: new Int16Array(48000), speaker: 'other' as const }
+      live.push(frame)
+      expect(worker.postMessage.mock.calls.at(-1)?.[0].frames[0].samples).not.toBe(frame.samples)
+      live.push({ ...frame, at: 7000 })
+      expect(worker.postMessage).toHaveBeenCalledTimes(2)
+      const seg = { startMs: 1200, endMs: 3500, speaker: frame.speaker, text: 'テスト', at: 9000, id: 1 }
+      const first = { startMs: 1000, endMs: 4000, speaker: frame.speaker, vector }
+      const second = { ...first, startMs: 4000, endMs: 7000 }
+      live.remember({ ...seg, searchEpoch: why === 'invalid' ? -1 : 0 }, [seg])
+      if (why === 'stop') live.stop()
+      if (why === 'gap') live.gap()
+      if (why === 'overflow') live.push({ ...frame, at: 7010, samples: new Int16Array(160) })
+      worker.onmessage({ data: [first] })
+      if (why !== 'gap') worker.onmessage({ data: [second] })
+      const edited = new WeakSet([...(why === 'manual' ? [seg] : [])])
+      live.refresh([seg], edited)
+      expect(live.labels.get(1)).toBe(['normal', 'delete', 'model'].includes(why) ? '仮名' : undefined)
+      if (why === 'delete') await db.voices.delete('v')
+      if (why === 'model') await removeModel(db, true)
+      if (['delete', 'model', 'overflow'].includes(why)) {
+        await vi.waitFor(() => expect(failed).toHaveBeenCalledTimes(1))
+        expect(live.labels.size).toBe(0)
+        expect(worker.terminate).toHaveBeenCalled()
+      }
+      expect(get).toHaveBeenCalledTimes(1)
+    } finally {
+      live.stop()
+    }
+  },
+)

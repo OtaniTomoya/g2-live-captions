@@ -17,6 +17,7 @@ export function labelCommand(text: string) {
 }
 
 export class LiveSpeakers {
+  readonly edited = new WeakSet<Segment>()
   people: readonly Participant[] = []
   revision = 0
   busy = false
@@ -90,6 +91,7 @@ export class LiveSpeakers {
     this.people = people
     this.revision++
     selected.forEach((seg, i) => {
+      this.edited.add(seg)
       this.rows.set(seg, {
         ...(rows[i] ?? { sessionId, text: seg.text, speaker: seg.speaker, at: seg.at }),
         participantId,
