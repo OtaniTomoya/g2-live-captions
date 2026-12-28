@@ -147,34 +147,34 @@ function Unlocked({ origin, close }: { origin: string; close: () => void }) {
           <Hint>{message}</Hint>
         </div>
       )}
-      {catalog &&
-        (catalog.groups.length === 0 ? (
-          <Hint>保管先に録音はありません。</Hint>
-        ) : (
-          <>
-            {catalog.groups.map((g, i) => (
-              <ion-item key={g.id}>
-                <ion-label class="ion-text-wrap">
-                  録音 {i + 1} ・ {g.pending ? '削除待ち' : g.local ? 'この端末の会話' : 'この端末に紐付けのない録音'}
-                  {g.rows.map((r) => (
-                    <p key={r.interval}>
-                      {new Date(r.created).toLocaleString('ja-JP')} 開始 ・ {Math.ceil(r.samples / 16000)}秒 ・{' '}
-                      {r.complete ? '完了' : '未完了'}
-                      <br />
-                      期限 {new Date(r.expires).toLocaleString('ja-JP')}
-                    </p>
-                  ))}
-                  <ion-button fill="clear" color="danger" disabled={busy} onClick={() => void run(g.id)}>
-                    {g.pending ? '削除を再試行' : '保管先から削除'}
-                  </ion-button>
-                </ion-label>
-              </ion-item>
-            ))}
-            <ion-button color="danger" fill="outline" disabled={busy} onClick={() => void run(null)}>
-              保管先から全件削除
-            </ion-button>
-          </>
-        ))}
+      {catalog && (
+        <>
+          {catalog.groups.length === 0 && (
+            <Hint>保管先に録音はありません。全件削除すると、以前の一覧に基づく新規転送も拒否します。</Hint>
+          )}
+          {catalog.groups.map((g, i) => (
+            <ion-item key={g.id}>
+              <ion-label class="ion-text-wrap">
+                録音 {i + 1} ・ {g.pending ? '削除待ち' : g.local ? 'この端末の会話' : 'この端末に紐付けのない録音'}
+                {g.rows.map((r) => (
+                  <p key={r.interval}>
+                    {new Date(r.created).toLocaleString('ja-JP')} 開始 ・ {Math.ceil(r.samples / 16000)}秒 ・{' '}
+                    {r.complete ? '完了' : '未完了'}
+                    <br />
+                    期限 {new Date(r.expires).toLocaleString('ja-JP')}
+                  </p>
+                ))}
+                <ion-button fill="clear" color="danger" disabled={busy} onClick={() => void run(g.id)}>
+                  {g.pending ? '削除を再試行' : '保管先から削除'}
+                </ion-button>
+              </ion-label>
+            </ion-item>
+          ))}
+          <ion-button color="danger" fill="outline" disabled={busy} onClick={() => void run(null)}>
+            保管先から全件削除
+          </ion-button>
+        </>
+      )}
     </>
   )
 }

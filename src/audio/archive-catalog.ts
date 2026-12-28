@@ -40,25 +40,30 @@ export async function loadCatalog(db: AppDB, service: ArchiveService, signal: Ab
   })
   check()
   let used = false
-  const pending = new Set([...groups.values()].filter((g) => g.pending).map((g) => g.id))
+
   async function remove(target: string | null) {
     check()
     if (used) throw new ArchiveFailure('changed')
     if (target !== null && !groups.has(target)) throw new ArchiveFailure('invalid')
     used = true
     await available()
-    if (target !== null && pending.has(target)) {
+    if (
+      target !== null &&
+      (groups.get(target)?.pending || (await db.recordingRemovals.get(target))?.origin === bound.origin)
+    ) {
       await removePendingRecording(db, bound, target, signal, active, revision)
+      check()
+      return
     } else if (target !== null) {
       await api.remove(revision, target)
     } else {
       await api.wipe(revision)
-      await db.transaction('rw', db.recordingRemovals, async () => {
-        for (const id of pending) {
-          if ((await db.recordingRemovals.get(id))?.origin === bound.origin) await db.recordingRemovals.delete(id)
-        }
-      })
     }
+    await db.transaction('rw', db.recordingRemovals, async () => {
+      for (const id of target === null ? groups.keys() : [target]) {
+        if ((await db.recordingRemovals.get(id))?.origin === bound.origin) await db.recordingRemovals.delete(id)
+      }
+    })
     check()
   }
   return { groups: [...groups.values()].reverse(), remove }
@@ -74,7 +79,7 @@ export function archiveMessage(error: unknown, removing: boolean) {
       case 'missing':
         return '録音の一覧が変わりました。もう一度読み込んでください。'
       case 'busy':
-        return '保管先が混み合っています。時間をおいてください。'
+        return '保管先の利用回数の上限に達しました。時間をおいてください。'
       case 'cancelled':
         return removing ? '削除を中断しました。一覧で結果を確認してください。' : '読み込みを中断しました。'
       case 'invalid':

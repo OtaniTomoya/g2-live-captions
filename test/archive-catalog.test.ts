@@ -73,3 +73,10 @@ it('does not refresh a revision implicitly for a pending group', async () => {
   expect(fetcher).toHaveBeenCalledTimes(2)
   expect(await db.recordingRemovals.get(group)).toBeDefined()
 })
+it.each([group, null])('clears a removal queued after loading the approved group (%s)', async (target) => {
+  fetcher.mockResolvedValueOnce(list()).mockResolvedValueOnce(new Response(null, { status: 204 }))
+  const catalog = await loadCatalog(db, service, signal, active)
+  await db.recordingRemovals.add({ group, origin })
+  await catalog.remove(target)
+  expect(await db.recordingRemovals.count()).toBe(0)
+})

@@ -107,3 +107,25 @@ it('warns about pending removals before local reset without contacting the servi
   expect(await db.recordingRemovals.count()).toBe(1)
   expect(fetcher).not.toHaveBeenCalled()
 })
+it('allows confirmed wipe even on an empty revision', async () => {
+  const { overlays } = await open()
+  const revision = crypto.randomUUID()
+  fetcher
+    .mockResolvedValueOnce(Response.json({ revision, intervals: [] }))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+  await click(byText('一覧を読み込む', 'ion-button'))
+  await vi.waitFor(() => expect(top().textContent).toContain('保管先に録音はありません'))
+  overlays.confirmAnswers.push(true)
+  await click(byText('保管先から全件削除', 'ion-button'))
+  await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2))
+  expect(JSON.parse(new Headers(fetcher.mock.calls[1]?.[1]?.headers).get('x-archive-command')!)).toEqual({
+    op: 'wipe',
+    revision,
+  })
+})
+it('explains the request limit', async () => {
+  await open()
+  fetcher.mockResolvedValueOnce(new Response(null, { status: 429 }))
+  await click(byText('一覧を読み込む', 'ion-button'))
+  await vi.waitFor(() => expect(top().textContent).toContain('利用回数の上限'))
+})
