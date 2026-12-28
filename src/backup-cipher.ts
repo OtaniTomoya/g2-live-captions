@@ -80,11 +80,11 @@ function algorithm(origin: string, id: string, base: string, size: number, iv: U
     additionalData: encode.encode(JSON.stringify([domain, origin, id, base, size])),
   }
 }
-export function sealBackup(request: Request, revision: string, bytes: Uint8Array) {
+export function sealBackup(request: Request, revision: string, bytes: Uint8Array, id = crypto.randomUUID()) {
   const { origin, settings } = request
   return operation(request, async (check, key, limit) => {
     if (bytes.length > backupLimit) throw Error()
-    const cmd = backupCommand.parse({ op: 'put', id: crypto.randomUUID(), revision, size: bytes.length + 28 })
+    const cmd = backupCommand.parse({ op: 'put', id, revision, size: bytes.length + 28 })
     if (cmd.op !== 'put') throw Error()
     const plain = new Uint8Array(bytes)
     try {
