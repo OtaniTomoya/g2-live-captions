@@ -132,6 +132,7 @@ it('does not reserve a slot for dimensions without a complete scan header and pa
   const end = scan + 2 + new DataView(bytes.buffer).getUint16(scan + 2)
   for (const bad of [
     Uint8Array.of(255, 216, 255, 192, 0, 17, 8, 0, 1, 0, 1, 255, 217),
+    Uint8Array.of(...bytes.slice(0, end), 255, 217, 255, 217),
     ...[scan, scan + 4, end].map((i) => Uint8Array.of(...bytes.slice(0, i), 255, 217)),
   ]) {
     expect((await post(bad.buffer)).status).toBe(400)

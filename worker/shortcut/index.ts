@@ -39,7 +39,11 @@ function hasScan(view: View) {
     if (marker === 0xffdb) quantization = size >= 67
     if (marker === 0xffc4) huffman = size >= 20
     if (marker >= 0xffc0 && marker <= 0xffc2) frame = size >= 11 && size === 8 + 3 * view.u8(offset + 7)
-    if (marker === 0xffda) return frame && quantization && huffman && size >= 8 && size === 6 + 2 * view.u8(offset + 2)
+    if (marker === 0xffda) {
+      const start = offset + size
+      const encoded = view.u8(start) !== 0xff || view.u8(start + 1) === 0
+      return frame && quantization && huffman && size >= 8 && size === 6 + 2 * view.u8(offset + 2) && encoded
+    }
     offset += size
   }
   return false
