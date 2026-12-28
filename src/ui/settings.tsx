@@ -21,7 +21,7 @@ import { CalendarPage } from './calendar'
 import { evChecked, evValue, Hint, invalid, Page, RecordChip } from './common'
 import { errorText, useController, useData, useEnv } from './env'
 import { fmtEstimate, fmtTime } from './format'
-import { HindsightSettings } from './hindsight-settings'
+import { BookmarkSettings, HindsightSettings } from './hindsight-settings'
 import { HubLink } from './hub'
 import { MemoryImport } from './memory-import'
 import { ModesPage } from './modes-ui'
@@ -205,6 +205,8 @@ export function SettingsPage() {
       </ion-list>
       <PrivacySwitch />
       <HindsightSettings />
+      <BookmarkSettings service="raindrop" />
+      <BookmarkSettings service="karakeep" />
       <BackupManager />
       <PlaceSettings />
       <ion-list inset={true}>

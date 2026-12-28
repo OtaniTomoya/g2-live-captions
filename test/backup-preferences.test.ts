@@ -7,9 +7,16 @@ const settings = SettingsSchema.parse(DEFAULT_SETTINGS)
 const mode = BUILTIN_MODES[0]!
 it('round trips layout without grants, routes, commands or endpoints', () => {
   const route = { id: crypto.randomUUID(), revision: crypto.randomUUID(), consent: crypto.randomUUID() }
-  const portable = projectPreferences({ ...settings, commands: ['private command'] }, [
-    { ...mode, cueAgent: route, actionAgent: route, namedLookup: true, useReferences: true, prepNote: 'old note' },
-  ])
+  const bookmark = {
+    service: 'karakeep' as const,
+    revision: crypto.randomUUID(),
+    apiKey: 'synthetic-keeper-key',
+    origin: 'https://keeper.invalid',
+  }
+  const portable = projectPreferences(
+    { ...settings, bookmarks: { raindrop: null, karakeep: bookmark }, commands: ['private command'] },
+    [{ ...mode, cueAgent: route, actionAgent: route, namedLookup: true, useReferences: true, prepNote: 'old note' }],
+  )
   const text = JSON.stringify(portable)
   expect(portable).not.toHaveProperty('calendar')
   expect(portable).not.toHaveProperty('weather')
@@ -18,6 +25,10 @@ it('round trips layout without grants, routes, commands or endpoints', () => {
     'old note',
     'private command',
     route.id,
+    bookmark.apiKey,
+    bookmark.revision,
+    bookmark.origin,
+    'bookmarks',
     'llmProviders',
     'sttProviders',
     'privateMode',

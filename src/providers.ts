@@ -146,6 +146,10 @@ export const REMINDER_WORKERS: ReadonlySet<string> = new Set<string>()
 export const AUDIENCE_WORKERS: ReadonlySet<string> = new Set<string>()
 export const calendarOrigin = () => dedicated(CALENDAR_WORKERS)
 export const ARCHIVE_WORKERS: ReadonlySet<string> = new Set<string>()
+const RAINDROP_ORIGINS: ReadonlySet<string> = new Set(['https://api.raindrop.io'])
+export const KARAKEEP_ORIGINS: ReadonlySet<string> = new Set<string>()
+export const bookmarkOrigin = (service: 'raindrop' | 'karakeep') =>
+  appService(service === 'raindrop' ? RAINDROP_ORIGINS : KARAKEEP_ORIGINS)
 export const HINDSIGHT_ORIGINS: ReadonlySet<string> = new Set<string>()
 export const hindsightOrigin = () => serviceHost(appService(HINDSIGHT_ORIGINS))
 export const BACKUP_WORKERS: ReadonlySet<string> = new Set<string>()
@@ -239,6 +243,8 @@ function isolated(value: string, workers: ReadonlySet<string>) {
         REMINDER_WORKERS,
         AUDIENCE_WORKERS,
         ARCHIVE_WORKERS,
+        RAINDROP_ORIGINS,
+        KARAKEEP_ORIGINS,
         HINDSIGHT_ORIGINS,
         BACKUP_WORKERS,
         PHOTO_WORKERS,
@@ -274,6 +280,8 @@ export function allowedSearx(origin: string): boolean {
       ...REMINDER_WORKERS,
       ...AUDIENCE_WORKERS,
       ...ARCHIVE_WORKERS,
+      ...RAINDROP_ORIGINS,
+      ...KARAKEEP_ORIGINS,
       ...HINDSIGHT_ORIGINS,
       ...BACKUP_WORKERS,
       ...PHOTO_WORKERS,
@@ -313,6 +321,8 @@ export function networkWhitelist(): readonly string[] {
       ...REMINDER_WORKERS,
       ...AUDIENCE_WORKERS,
       ...ARCHIVE_WORKERS,
+      ...RAINDROP_ORIGINS,
+      ...KARAKEEP_ORIGINS,
       ...HINDSIGHT_ORIGINS,
       ...BACKUP_WORKERS,
       ...PHOTO_WORKERS,
