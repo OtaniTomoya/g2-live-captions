@@ -152,6 +152,10 @@ export class SlideRelay {
     }
     if (s.host !== peer) return this.drop(peer)
     if (data.type === 'ping') return this.send(peer, { type: 'pong' })
+    if (data.type === 'check') {
+      if (!s.ready || !s.phone || data.id !== s.ack + 1 || s.pendingUntil <= now) return this.drop(peer)
+      return this.send(peer, { type: 'permit', id: data.id, remaining: Math.min(s.pendingUntil, s.end) - now })
+    }
     if (!s.phone) return this.drop(peer)
     if (!s.ready && data.type === 'approve' && s.compare === data.compare) {
       s.ready = true

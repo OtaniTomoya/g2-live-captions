@@ -286,3 +286,97 @@ it('joins the phone client twice without replaying a pending move or earlier not
     expect(pc.messages).toEqual([])
   }
 })
+
+import { type PresenterStatus, presentSlides } from '../../src/presenter-session'
+
+it('gates presenter reads behind comparison, acknowledges actual moves and closes both clients', async () => {
+  const pc = await connect(host)
+  let page = 1
+  let reads = 0
+  let clicks = 0
+  const events: PresenterStatus[] = []
+  const snapshot = () => ({ page, total: 3, notes: ['導入', '説明', '結論'][page - 1]! })
+  const presenter = presentSlides(
+    pc.ws,
+    env.SLIDE_KEY,
+    () => true,
+    {
+      read: async () => {
+        reads++
+        return snapshot()
+      },
+      move: async (expected, delta, signal, guard) => {
+        signal.throwIfAborted()
+        if (!guard.allowed() || Date.now() >= guard.expiresAt) throw Error()
+        if (expected.page !== page) return { kind: 'skipped', slide: snapshot() }
+        clicks++
+        page += delta
+        return { kind: 'sent' }
+      },
+    },
+    (event) => events.push(event),
+  )
+  const offer = await pc.next()
+  if (offer.type !== 'offer') throw Error()
+  const app = await connect(phone)
+  const received: SlideStatus[] = []
+  const session = joinSlides(
+    app.ws,
+    offer.code,
+    () => true,
+    (s) => received.push(s),
+  )
+  const verify = await app.next()
+  if (verify.type !== 'verify') throw Error()
+  expect(await pc.next()).toEqual(verify)
+  expect(reads).toBe(0)
+  expect(received).toEqual([{ kind: 'verify', compare: verify.compare }])
+  presenter.approve(verify.compare)
+  expect(await app.next()).toEqual({ type: 'ready' })
+  expect(await app.next()).toMatchObject({ ...snapshot(), revision: 1, ack: 0 })
+  session.move(1, 1)
+  expect(await app.next()).toMatchObject({ page: 2, notes: '説明', revision: 2, ack: 1 })
+  expect(clicks).toBe(1)
+  expect(received.at(-1)).toMatchObject({ kind: 'ready', view: { busy: false, slide: { page: 2 } } })
+  session.close()
+  await pc.ended
+  expect(events.at(-1)).toMatchObject({ kind: 'ended', uncertain: false })
+})
+it('checks only a live pending command and never renews it', async () => {
+  const { pc, app } = await pair()
+  pc.send(initial)
+  await app.next()
+  app.send(move)
+  await pc.next()
+  pc.send({ type: 'check', id: 1 })
+  const permit = await pc.next()
+  if (permit.type !== 'permit') throw Error()
+  expect(permit.remaining).toBeLessThanOrEqual(5000)
+  expect(permit.id).toBe(1)
+  pc.send({ ...initial, revision: 2, ack: 1, page: 2 })
+  await app.next()
+  pc.send({ type: 'check', id: 1 })
+  await pc.ended
+  await app.ended
+})
+it('closes both peers at the original deadline even after checking a pending move', async () => {
+  const { pc, app } = await pair()
+  pc.send(initial)
+  await app.next()
+  app.send(move)
+  await pc.next()
+  const stub = env.SLIDES.getByName('owner')
+  const cutoff = await runInDurableObject(stub, (relay) => {
+    const state = Reflect.get(relay, 'current') as { pendingUntil: number }
+    state.pendingUntil = Date.now() + 1500
+    return state.pendingUntil
+  })
+  pc.send({ type: 'check', id: 1 })
+  const permit = await pc.next()
+  if (permit.type !== 'permit') throw Error()
+  expect(permit.remaining).toBeLessThanOrEqual(1500)
+  const after = await runInDurableObject(stub, (relay) => Reflect.get(relay, 'current')?.pendingUntil)
+  expect(after).toBe(cutoff)
+  await Promise.all([pc.ended, app.ended])
+  expect(app.messages).toEqual([])
+}, 8000)
