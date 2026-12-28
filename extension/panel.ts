@@ -91,7 +91,9 @@ async function start() {
     for (const [field, label] of picks) {
       title.textContent = site + '　' + label
       status.textContent =
-        '20秒以内に発表画面で「' + label + '」を Alt（Mac は option）を押しながらクリックしてください。'
+        '20秒以内に発表画面の「' +
+        label +
+        '」にカーソルを合わせ、クリックせずに Alt＋S（Mac は option＋S）を押してください。'
       go.hidden = true
       if (!(await ask<boolean>({ kind: 'pick', field })))
         return finish('選択を確認できませんでした。ボタンの向きや表示を確認して再開してください。')

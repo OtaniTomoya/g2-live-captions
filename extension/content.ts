@@ -44,13 +44,15 @@ function pick(kind: Binding, id: number) {
   }
   timer = setTimeout(() => done(false), 20000)
   addEventListener(
-    'click',
+    'keydown',
     (e) => {
-      if (!e.isTrusted || !e.altKey) return
+      if (!e.isTrusted || e.repeat || !e.altKey || e.code !== 'KeyS') return
       e.stopImmediatePropagation()
       e.preventDefault()
       try {
-        const el = e.composedPath().find((node) => node instanceof HTMLElement)
+        const el = Array.from(document.querySelectorAll(':hover'))
+          .reverse()
+          .find((node) => node instanceof HTMLElement)
         if (!selected || !(el instanceof HTMLElement)) throw Error()
         selected.pick(kind, el)
         done(true)
@@ -76,6 +78,7 @@ function connect(p: chrome.runtime.Port) {
         reply(deck.site)
       } else if (!selected) throw Error()
       else if (msg.kind === 'pick') pick(msg.field, msg.id)
+      else if (msg.kind === 'prepare') reply(true)
       else if (msg.kind === 'read') reply(selected.snapshot())
       else if (msg.kind === 'move' && (msg.delta === 1 || msg.delta === -1))
         reply(selected.move(msg.expected, msg.delta, msg.until))

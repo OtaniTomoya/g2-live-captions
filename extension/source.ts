@@ -25,8 +25,11 @@ export function source(
     async move(expected, delta, signal, guard) {
       const raw = pages ? { ...expected, notes: '' } : expected
       if (signal.aborted || !guard.allowed() || Date.now() >= guard.expiresAt) throw Error()
+      // Let a suspended document drain queued work before issuing a short-lived click.
+      await request({ kind: 'prepare' }, signal)
+      if (signal.aborted || !guard.allowed() || Date.now() >= guard.expiresAt) throw Error()
       const result = await request<{ kind: 'sent' } | { kind: 'skipped'; slide: Slide }>(
-        { kind: 'move', expected: raw, delta, until: guard.expiresAt },
+        { kind: 'move', expected: raw, delta, until: Math.min(guard.expiresAt, Date.now() + 250) },
         signal,
       )
       return result.kind === 'sent' ? result : { kind: 'skipped', slide: display(result.slide) }

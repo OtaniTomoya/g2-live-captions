@@ -37,6 +37,7 @@ function label(el: HTMLElement) {
 }
 export function controls(assertOwner: () => void, total?: number) {
   const picks = new Map<Binding, () => HTMLElement>()
+  let previous: { page: number; notes: string } | undefined
   function pick(kind: Binding, target: HTMLElement) {
     assertOwner()
     const el = kind === 'previous' || kind === 'next' ? target.closest<HTMLElement>(buttons) : target
@@ -55,6 +56,12 @@ export function controls(assertOwner: () => void, total?: number) {
     const resolve = () => {
       assertOwner()
       if (action) {
+        if (
+          !el.matches('button,div[role="button"],span[role="button"]') ||
+          el.closest('label,summary,[form],[popovertarget],[commandfor]') ||
+          el.isContentEditable
+        )
+          throw Error()
         const matches = Array.from(document.querySelectorAll<HTMLElement>(buttons)).filter((b) => label(b) === name)
         if (label(el) !== name || matches.length !== 1 || matches[0] !== el) throw Error()
       }
@@ -69,9 +76,15 @@ export function controls(assertOwner: () => void, total?: number) {
   function snapshot() {
     const counter = picks.get('counter')?.()
     if (!counter) throw Error()
+    picks.get('previous')?.()
+    picks.get('next')?.()
     const notes = picks.get('notes')?.().innerText ?? ''
     if (notes.length > 4096) throw Error()
-    return { ...position(counter.innerText, total), notes }
+    const current = position(counter.innerText, total)
+    // Some sites update their notes after the counter. Never carry a previous page's note forward.
+    if (previous && previous.page !== current.page && previous.notes === notes) return { ...current, notes: '' }
+    previous = { page: current.page, notes }
+    return { ...current, notes }
   }
   function move(expected: ReturnType<typeof snapshot>, delta: 1 | -1, until: number) {
     const actual = snapshot()

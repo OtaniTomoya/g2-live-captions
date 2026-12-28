@@ -77,7 +77,7 @@ it('checks direction, visibility, identity, deck, page, notes and deadline befor
   }
   for (const name of ['Delete slide', 'Next meeting', '次の資料', 'Previous slide and close', '共有']) {
     next.setAttribute('aria-label', name)
-    for (const direction of ['previous', 'next']) assert.throws(() => c.pick(direction, next))
+    for (const direction of ['previous', 'next'] as const) assert.throws(() => c.pick(direction, next))
   }
   next.setAttribute('aria-label', '次へ')
   c.pick('next', next)
@@ -90,16 +90,24 @@ it('checks direction, visibility, identity, deck, page, notes and deadline befor
   assert.equal(act().kind, 'skipped')
   notes.innerText = '話題'
   counter.textContent = '2 / 3'
+  notes.innerText = 'second'
   assert.equal(act().kind, 'skipped')
   counter.textContent = '1 / 3'
+  notes.innerText = '話題'
   assert.throws(() => c.move(initial, 1, Date.now()))
   next.disabled = true
   assert.throws(act)
   next.disabled = false
+  const form = document.createElement('form')
+  form.id = 'unrelated'
+  document.body.append(form)
+  next.setAttribute('form', form.id)
+  assert.throws(act)
+  next.removeAttribute('form')
   const other = next.cloneNode(true)
   document.body.append(other)
   assert.throws(act)
-  other.remove()
+  document.body.removeChild(other)
   vi.mocked(document.elementFromPoint).mockReturnValue(counter)
   assert.throws(act)
   vi.spyOn(document, 'elementFromPoint').mockReturnValue(next)
@@ -107,6 +115,7 @@ it('checks direction, visibility, identity, deck, page, notes and deadline befor
   assert.throws(act)
   ok = true
   next.replaceWith(other)
+  assert.throws(c.snapshot)
   assert.throws(act)
   assert.equal(clicks, 1)
   vi.restoreAllMocks()
@@ -144,7 +153,11 @@ it('keeps local file notes out of the document and checks permission before send
   })
   controller.abort()
   await expect(slides.move(first, 1, signal, guard)).rejects.toThrow()
-  expect(messages).toEqual([{ kind: 'read' }, { kind: 'move', delta: 1, expected: raw, until: guard.expiresAt }])
+  expect(messages).toEqual([
+    { kind: 'read' },
+    { kind: 'prepare' },
+    { kind: 'move', delta: 1, expected: raw, until: expect.any(Number) },
+  ])
 })
 it('uses the dedicated relay for the extension without relaxing the phone origin rule', () => {
   const workers = SLIDE_WORKERS as Set<string>
@@ -164,4 +177,42 @@ it('uses the dedicated relay for the extension without relaxing the phone origin
     workers.clear()
     for (const value of original) workers.add(value)
   }
+})
+
+it('does not authorize an operation after a suspended document wakes to an ended session', async () => {
+  let allowed = true
+  const calls: object[] = []
+  const slides = source(async <T>(msg: object) => {
+    calls.push(msg)
+    allowed = false
+    return true as T
+  }, 3)
+  await expect(
+    slides.move({ page: 1, total: 3, notes: '' }, 1, new AbortController().signal, {
+      allowed: () => allowed,
+      expiresAt: Date.now() + 5000,
+    }),
+  ).rejects.toThrow()
+  expect(calls).toEqual([{ kind: 'prepare' }])
+})
+it('never associates the previous note with an advanced counter while a transition is in progress', () => {
+  const counter = document.createElement('div'),
+    notes = document.createElement('div')
+  for (const el of [counter, notes]) {
+    document.body.append(el)
+    el.checkVisibility = () => true
+    el.getBoundingClientRect = () => new DOMRect(1, 1, 30, 30)
+  }
+  counter.innerText = '1/3'
+  notes.innerText = '最初'
+  const c = controls(() => {})
+  c.pick('counter', counter)
+  c.pick('notes', notes)
+  expect(c.snapshot().notes).toBe('最初')
+  counter.innerText = '2/3'
+  expect(c.snapshot()).toEqual({ page: 2, total: 3, notes: '' })
+  expect(c.snapshot().notes).toBe('')
+  notes.innerText = '次の話題'
+  expect(c.snapshot().notes).toBe('次の話題')
+  document.body.replaceChildren()
 })
