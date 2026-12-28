@@ -33,10 +33,16 @@ export async function submitGithub(db: AppDB, { settings, note, markdown, revisi
       )
         return false
       const now = Date.now()
-      if (current.github?.status === 'pending' && now - current.github.started < 60000) return false
+      if (current.github?.status === 'pending' && now - current.github.started < 60000) {
+        // Restart the guard on rollback without releasing an in-flight attempt.
+        if (now < current.github.started)
+          await db.vault.update(note.id, { github: { ...current.github, started: now } })
+        return 'waiting' as const
+      }
       await db.vault.update(note.id, { github: { attempt, revision, started: now, status: 'pending' } })
       return true
     })
+    if (reserved === 'waiting') return reserved
     if (!reserved) return 'changed' as const
   } catch {
     return 'storage' as const

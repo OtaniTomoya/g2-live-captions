@@ -117,3 +117,29 @@ it('keeps GitHub attempt details out of the ZIP and the synced library', async (
     expect(JSON.stringify([files, bodies])).not.toContain(key)
   }
 })
+
+it.each([0, 59999, 60000, 60001, -86400000])('reads a pending receipt again after %i ms', async (elapsed) => {
+  const started = 100000000
+  const pending = { attempt: crypto.randomUUID(), status: 'pending' as const, revision, started }
+  await db.vault.update(note.id, { github: pending })
+  const reload = async () => submitGithub(db, { ...approval, note: (await db.vault.get(note.id))! })
+  const now = started + elapsed
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+  vi.mocked(sendGithubNote).mockResolvedValue('created')
+  try {
+    if (elapsed < 60000) {
+      expect(await reload()).toBe('waiting')
+      expect((await db.vault.get(note.id))?.github).toEqual({ ...pending, started: Math.min(started, now) })
+      if (elapsed < 0) {
+        clock.mockReturnValue(now + 59999)
+        expect(await reload()).toBe('waiting')
+      }
+      expect(sendGithubNote).not.toHaveBeenCalled()
+      clock.mockReturnValue(Math.min(started, now) + 60000)
+    }
+    expect(await reload()).toBe('created')
+    expect(sendGithubNote).toHaveBeenCalledOnce()
+  } finally {
+    clock.mockRestore()
+  }
+})
