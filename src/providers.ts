@@ -148,7 +148,12 @@ export const calendarOrigin = () => dedicated(CALENDAR_WORKERS)
 export const SCRIPT_WORKERS: ReadonlySet<string> = new Set<string>()
 export const SLIDE_WORKERS: ReadonlySet<string> = new Set<string>()
 export function slideSocketUrl() {
-  const site = appService(SLIDE_WORKERS)
+  return slidesUrl(appService(SLIDE_WORKERS))
+}
+export function presenterSocketUrl() {
+  return slidesUrl(dedicated(SLIDE_WORKERS))
+}
+function slidesUrl(site: string | undefined) {
   if (
     !site ||
     !/^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(site) ||

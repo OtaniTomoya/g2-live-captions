@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><title>発表リモコン</title><link rel="stylesheet" href="./style.css"></head>
+<body><main><header>G2　/　発表リモコン</header>
+<h1 id="title">資料を接続</h1>
+<p role="status" id="status">発表画面を確認しています。</p>
+<fieldset hidden id="setup">
+<legend>ノートの取得元</legend>
+<label><input name="mode" type="radio" value="none" checked>ページ番号のみ</label>
+<label><input name="mode" type="radio" value="screen">発表画面で選ぶ領域</label>
+<label><input name="mode" type="radio" value="file">手元の PowerPoint ファイル</label>
+<input type="file" id="file" aria-label="発表資料" accept=".pptx" hidden>
+<label>総ページ数（現在の番号しか表示されない場合）<input type="number" id="total" min="1" max="10000" placeholder="例　24"></label>
+</fieldset>
+<pre hidden id="preview"></pre>
+<section hidden id="secret"><p id="destination"></p>
+<label>発表用の鍵<input id="key" type="password" autocomplete="off" spellcheck="false"></label>
+<label><input type="checkbox" id="consent">資料と順番、ノートの範囲を確認し、中継への送信とグラスからの操作を許可します。</label></section>
+<button hidden id="go" type="button">設定を開始</button>
+<button hidden id="stop" type="button">終了</button>
+</main><script type="module" src="./panel.ts"></script></body></html>

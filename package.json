@@ -6,14 +6,15 @@
   "scripts": {
     "dev": "vite --host 0.0.0.0 --port 5173 --strictPort",
     "build:guest": "vite build worker/audience/page --config worker/audience/page/vite.config.ts",
-    "build": "npm run build:guest && tsc --noEmit && vite build",
+    "build": "npm run build:guest && npm run build:presenter && tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit && tsc --noEmit -p test/worker",
     "test": "npm run build:guest && vitest run",
     "check": "biome check . && npm run typecheck && npm test",
     "qr": "evenhub qr --url",
     "pack": "npm run build && evenhub pack app.json dist -o g2-live-captions.ehpk --sdk-ver 0.0.16",
     "lint": "biome check .",
-    "fix": "biome check --write ."
+    "fix": "biome check --write .",
+    "build:presenter": "node extension/build.mjs"
   },
   "dependencies": {
     "@deepgram/sdk": "5.23.0",
@@ -53,6 +54,7 @@
     "@cloudflare/workers-types": "5.20261214.1",
     "@evenrealities/evenhub-cli": "0.3.1",
     "@evenrealities/evenhub-simulator": "0.9.5",
+    "@types/chrome": "0.3.10",
     "@types/pdfmake": "0.3.6",
     "@types/sax": "1.2.7",
     "fake-indexeddb": "6.2.9",

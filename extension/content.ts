@@ -1,0 +1,95 @@
+import { type Binding, controls } from './controls'
+import { bindDeck } from './site'
+
+declare global {
+  interface Window {
+    presenterClaim?: () => string | undefined
+    presenterStop?: () => void
+  }
+}
+window.presenterStop?.()
+const deck = bindDeck(location.href)
+const owner = crypto.randomUUID()
+let claimed = false,
+  closed = false,
+  port: chrome.runtime.Port | undefined
+let timer = setTimeout(stop, 15000)
+let picking: AbortController | undefined
+let selected: ReturnType<typeof controls> | undefined
+function valid() {
+  if (closed || !port || window.presenterStop !== stop) throw Error()
+  deck.check(location.href)
+}
+function stop() {
+  closed = true
+  clearTimeout(timer)
+  picking?.abort()
+  deck.revoke()
+  chrome.runtime.onConnect.removeListener(connect)
+  removeEventListener('pagehide', stop)
+  port?.disconnect()
+  if (window.presenterStop === stop) {
+    delete window.presenterClaim
+    delete window.presenterStop
+  }
+}
+function pick(kind: Binding, id: number) {
+  const controller = new AbortController()
+  picking = controller
+  const done = (ok: boolean) => {
+    controller.abort()
+    picking = undefined
+    clearTimeout(timer)
+    port?.postMessage({ id, value: ok })
+  }
+  timer = setTimeout(() => done(false), 20000)
+  addEventListener(
+    'click',
+    (e) => {
+      if (!e.isTrusted || !e.altKey) return
+      e.stopImmediatePropagation()
+      e.preventDefault()
+      try {
+        const el = e.composedPath().find((node) => node instanceof HTMLElement)
+        if (!selected || !(el instanceof HTMLElement)) throw Error()
+        selected.pick(kind, el)
+        done(true)
+      } catch {
+        done(false)
+      }
+    },
+    { capture: true, signal: controller.signal },
+  )
+}
+function connect(p: chrome.runtime.Port) {
+  if (p.name !== owner || !claimed || port || closed) return
+  clearTimeout(timer)
+  port = p
+  p.onDisconnect.addListener(stop)
+  p.onMessage.addListener((msg) => {
+    try {
+      valid()
+      const reply = (value: unknown) => p.postMessage({ id: msg.id, value })
+      if (picking) throw Error()
+      if (msg.kind === 'setup' && !selected) {
+        selected = controls(valid, msg.total ?? undefined)
+        reply(deck.site)
+      } else if (!selected) throw Error()
+      else if (msg.kind === 'pick') pick(msg.field, msg.id)
+      else if (msg.kind === 'read') reply(selected.snapshot())
+      else if (msg.kind === 'move' && (msg.delta === 1 || msg.delta === -1))
+        reply(selected.move(msg.expected, msg.delta, msg.until))
+      else throw Error()
+    } catch {
+      stop()
+    }
+  })
+}
+window.presenterStop = stop
+window.presenterClaim = () => {
+  if (claimed || closed) return
+  claimed = true
+  return owner
+}
+addEventListener('pagehide', stop)
+chrome.runtime.onConnect.addListener(connect)
