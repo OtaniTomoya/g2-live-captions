@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { backupCredential } from './backup-credential'
-import { containsStoredKey, hasDedicatedKey, type Settings } from './config'
+import { hindsightConnection as connection, containsStoredKey, hasDedicatedKey, type Settings } from './config'
 import type { SegmentRow, SessionRow } from './db'
 import { abortable } from './llm/client'
 import type { Mode } from './modes'
@@ -9,11 +9,6 @@ import { hindsightOrigin } from './providers'
 import { usableSpeech } from './recap'
 import { limitedBody } from './search'
 
-const connection = z.strictObject({
-  origin: z.string().max(255),
-  bank: z.union([z.string().regex(/^[A-Za-z0-9_-]{1,31}$/), z.uuid()]),
-  apiKey: z.string().regex(/^hsk_[A-Za-z0-9._~+/-]{12,508}={0,2}$/),
-})
 const submission = z.strictObject({
   document: z.uuidv4(),
   content: z
@@ -24,6 +19,17 @@ const submission = z.strictObject({
 })
 export type HindsightConnection = z.infer<typeof connection>
 export type HindsightSubmission = z.infer<typeof submission>
+
+export function validDestination({ origin, bank, apiKey }: HindsightConnection, settings: Settings) {
+  return !(
+    origin !== hindsightOrigin() ||
+    hasDedicatedKey(apiKey.slice(4)) ||
+    containsStoredKey(apiKey, { ...settings, hindsight: null }) ||
+    containsStoredKey(bank, settings) ||
+    (!z.uuid().safeParse(bank).success && backupCredential(bank, settings)) ||
+    bank.includes(apiKey)
+  )
+}
 
 export async function retainSpeech(
   destination: HindsightConnection,
@@ -39,12 +45,11 @@ export async function retainSpeech(
   const { origin, apiKey, bank } = parsed.data
   const { document, content } = payload.data
   if (
-    origin !== hindsightOrigin() ||
-    hasDedicatedKey(apiKey.slice(4)) ||
-    containsStoredKey(apiKey, settings) ||
-    containsStoredKey(bank, settings) ||
-    (!z.uuid().safeParse(bank).success && backupCredential(bank, settings)) ||
-    bank.includes(apiKey) ||
+    !validDestination(parsed.data, settings) ||
+    (settings.hindsight &&
+      (settings.hindsight.origin !== origin ||
+        settings.hindsight.apiKey !== apiKey ||
+        settings.hindsight.bank !== bank)) ||
     backupCredential(content, settings) ||
     hasDedicatedKey(content.normalize('NFKC').replace(/[\s\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu, ''))
   )

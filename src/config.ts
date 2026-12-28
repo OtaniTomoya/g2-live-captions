@@ -348,6 +348,12 @@ export const mailRecord = z.strictObject({
   generation: z.string().regex(/^[a-f0-9]{32}$/),
   apiKey: z.string().regex(/^g2rm_[A-Za-z0-9_-]{43}$/),
 })
+export const hindsightConnection = z.strictObject({
+  origin: mailRecord.shape.origin,
+  bank: z.union([z.string().regex(/^[A-Za-z0-9_-]{1,31}$/), z.uuid()]),
+  apiKey: z.string().regex(/^hsk_[A-Za-z0-9._~+/-]{12,508}={0,2}$/),
+})
+export const hindsightRecord = hindsightConnection.extend({ revision: z.uuidv4() })
 export const scriptServiceRecord = z.strictObject({
   origin: mailRecord.shape.origin,
   apiKey: z.string().regex(/^g2sc_[A-Za-z0-9_-]{43}$/),
@@ -402,6 +408,7 @@ export const DEFAULT_SETTINGS = {
   agents: [] as AgentRecord[],
   defaultAgentId: null as string | null,
   askAgentId: null as string | null,
+  hindsight: null,
   scriptService: null,
   audience: null,
   mail: null,
@@ -461,6 +468,7 @@ export const SettingsSchema = z.object({
     .catch([]),
   defaultAgentId: z.uuid().nullable().catch(null),
   askAgentId: z.uuid().nullable().catch(null),
+  hindsight: hindsightRecord.nullable().catch(null),
   scriptService: scriptServiceRecord.nullable().catch(null),
   audience: audienceRecord.nullable().catch(null),
   mail: mailRecord.nullable().catch(null),
@@ -833,6 +841,7 @@ export function canAddRecord(s: Settings, kind: ProviderKind): boolean {
  */
 export async function saveSettings(store: KeyValueStore, s: Settings): Promise<void> {
   if (!searchSchema.safeParse(s.search).success) throw new Error('ウェブ検索の設定を確認してください。')
+  if (!hindsightRecord.nullable().safeParse(s.hindsight).success) throw Error('Hindsightの接続設定を確認してください。')
   if (!scriptServiceRecord.nullable().safeParse(s.scriptService)) throw new Error('台本転送の設定を確認してください。')
   if (!audienceRecord.nullable().safeParse(s.audience)) throw new Error('質問受付の設定を確認してください。')
   if (!mailRecord.nullable().safeParse(s.mail)) throw new Error('通知メールの設定を確認してください。')
@@ -873,6 +882,7 @@ export function withoutKeys(s: Settings): Settings {
     memoryConsent: undefined,
     defaultAgentId: null,
     askAgentId: null,
+    hindsight: null,
     scriptService: null,
     audience: null,
     mail: null,
@@ -912,6 +922,7 @@ export function redact(text: string, s: Settings): string {
     keys.add(agent.endpoint.apiKey)
     if (agent.device) keys.add(agent.device.d)
   }
+  if (s.hindsight) keys.add(s.hindsight.apiKey)
   if (s.scriptService) keys.add(s.scriptService.apiKey)
   if (s.audience) keys.add(s.audience.apiKey)
   if (s.mail) keys.add(s.mail.apiKey)
@@ -944,6 +955,7 @@ function matchesStoredKey(settings: Settings, matches: (key: string) => boolean)
     settings.agents.some(
       (a) => (!!a.endpoint.apiKey && matches(a.endpoint.apiKey)) || (!!a.device && matches(a.device.d)),
     ) ||
+    (!!settings.hindsight && matches(settings.hindsight.apiKey)) ||
     (!!settings.scriptService && matches(settings.scriptService.apiKey)) ||
     (!!settings.audience && matches(settings.audience.apiKey)) ||
     (!!settings.mail && matches(settings.mail.apiKey)) ||

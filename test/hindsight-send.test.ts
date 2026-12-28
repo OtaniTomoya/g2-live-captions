@@ -1,0 +1,94 @@
+import 'fake-indexeddb/auto'
+import { beforeEach, expect, it, vi } from 'vitest'
+import { DEFAULT_SETTINGS, SettingsSchema } from '../src/config'
+import { AppDB, loadModes } from '../src/db'
+import { deliverPreview, previewSpeech } from '../src/hindsight-send'
+import { HINDSIGHT_ORIGINS } from '../src/providers'
+import { session } from './helpers/lifecycle'
+
+const site = 'https://memory.invalid'
+const key = 'hsk_' + 'abcd'.repeat(8)
+const connection = { origin: site, apiKey: key, bank: 'demo', revision: crypto.randomUUID() }
+const settings = SettingsSchema.parse({ ...DEFAULT_SETTINGS, hindsight: connection })
+const request = vi.fn<typeof fetch>()
+const db = new AppDB(crypto.randomUUID())
+const id = crypto.randomUUID()
+const owner = { settings, signal: new AbortController().signal, active: () => true }
+beforeEach(async () => {
+  const hosts = HINDSIGHT_ORIGINS as Set<string>
+  const saved = [...hosts]
+  hosts.clear()
+  hosts.add(site)
+  vi.stubGlobal('origin', 'https://app.invalid')
+  vi.stubGlobal('fetch', request.mockReset())
+  await db.open()
+  const [mode] = await loadModes(db)
+  await db.sessions.add({ ...session(id), modeId: mode!.id, endedAt: 999 })
+  await db.segments.add({ id: 1, sessionId: id, at: 100, speaker: 'other', text: '木曜の予定' })
+  return async () => {
+    hosts.clear()
+    for (const host of saved) hosts.add(host)
+    vi.unstubAllGlobals()
+    await db.delete()
+  }
+})
+it('reserves one attempt across two previews and reuses the external document on deliberate replacement', async () => {
+  request.mockImplementation(async (_, init) =>
+    Response.json({
+      operation_id: JSON.parse(String(init?.body)).operation_id,
+      bank_id: 'demo',
+      items_count: 1,
+      async: true,
+      success: true,
+    }),
+  )
+  const preview = await previewSpeech(db, id, owner)
+  const send = () => deliverPreview(db, preview!, owner)
+  expect((await Promise.all([send(), send()])).sort()).toEqual(['accepted', 'changed'])
+  expect(request).toHaveBeenCalledOnce()
+  const next = await previewSpeech(db, id, owner)
+  expect(next?.previous?.state).toBe('accepted')
+  expect(await deliverPreview(db, next!, owner)).toBe('accepted')
+  const bodies = request.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))
+  expect(bodies[1].items[0].document_id).toBe(bodies[0].items[0].document_id)
+  expect(bodies[1].operation_id).not.toBe(bodies[0].operation_id)
+  expect(JSON.stringify(bodies)).not.toContain(id)
+})
+it.each(['delete', 'edit', 'private', 'stale', 'revoke'])('drops stale confirmation after %s', async (kind) => {
+  const preview = await previewSpeech(db, id, owner)
+  const changed = { ...owner }
+  if (kind === 'delete') await db.sessions.delete(id)
+  if (kind === 'edit') await db.segments.update(1, { editedText: '金曜' })
+  if (kind === 'private') changed.settings = { ...settings, privateMode: true }
+  if (kind === 'stale') changed.settings = { ...settings, hindsight: { ...connection, revision: crypto.randomUUID() } }
+  if (kind === 'revoke') changed.active = () => false
+  expect(await deliverPreview(db, preview!, changed)).toBe('changed')
+  expect(request).not.toHaveBeenCalled()
+})
+it('uses a separate document after reconfiguration even for the same bank', async () => {
+  request
+    .mockResolvedValueOnce(new Response(null, { status: 403 }))
+    .mockResolvedValueOnce(new Response(null, { status: 429 }))
+  const initial = await previewSpeech(db, id, owner)
+  expect(await deliverPreview(db, initial!, owner)).toBe('access')
+  const changed = { ...owner, settings: { ...settings, hindsight: { ...connection, revision: crypto.randomUUID() } } }
+  const next = await previewSpeech(db, id, changed)
+  expect(await deliverPreview(db, next!, changed)).toBe('busy')
+  const bodies = request.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))
+  expect(bodies[1].items[0].document_id).not.toBe(bodies[0].items[0].document_id)
+})
+it('blocks renewed confirmation while the first request can still be in flight', async () => {
+  const local = new AbortController()
+  request.mockImplementationOnce(() => new Promise(() => {}))
+  const first = await previewSpeech(db, id, owner)
+  const pending = deliverPreview(db, first!, { ...owner, signal: local.signal })
+  try {
+    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce())
+    const second = await previewSpeech(db, id, owner)
+    expect(await deliverPreview(db, second!, owner)).toBe('pending')
+    expect(request).toHaveBeenCalledOnce()
+  } finally {
+    local.abort()
+  }
+  expect(await pending).toBe('unknown')
+})
