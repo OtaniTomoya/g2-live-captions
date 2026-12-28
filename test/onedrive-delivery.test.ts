@@ -26,7 +26,7 @@ afterEach(() => vi.unstubAllGlobals())
 function run(current = async () => true) {
   vi.stubGlobal('fetch', send)
   return deliverOneDrive({
-    database: 'sample',
+    approved: async () => true,
     marker,
     source: [settings, session, recap, rows],
     token: 'fixture-access',
@@ -71,14 +71,18 @@ it('uses one conflict-safe PUT relative to the checked folder and verifies the r
       headers: { Authorization: 'Bearer fixture-access' },
     })
 })
-it.each([{ shared: {} }, { remoteItem: {} }, { deleted: {} }, { id: '../' }, { specialFolder: { name: 'other' } }])(
-  'rejects unsafe folder %#',
-  async (extra) => {
-    send.mockReset().mockResolvedValueOnce(reply({ ...parent, ...extra }))
-    expect(await run()).toBe('unsafe')
-    expect(send).toHaveBeenCalledTimes(1)
-  },
-)
+it.each([
+  { file: {} },
+  { shared: {} },
+  { remoteItem: {} },
+  { deleted: {} },
+  { id: '../' },
+  { specialFolder: { name: 'other' } },
+])('rejects unsafe folder %#', async (extra) => {
+  send.mockReset().mockResolvedValueOnce(reply({ ...parent, ...extra }))
+  expect(await run()).toBe('unsafe')
+  expect(send).toHaveBeenCalledTimes(1)
+})
 it.each([
   [401, 'access'],
   [403, 'access'],
@@ -98,7 +102,7 @@ it('blocks a stale source before contacting Graph', async () => {
   expect(await run(async () => false)).toBe('cancelled')
   expect(send).not.toHaveBeenCalled()
 })
-it.each(['shared', 'moved', 'size', 'identity', 'edited', 'offline', 'missing', 'expired'])(
+it.each(['folder', 'shared', 'moved', 'size', 'identity', 'edited', 'offline', 'missing', 'expired'])(
   'does not claim a verified save after a %s change',
   async (change) => {
     let saved: Record<string, unknown> = {}
@@ -107,6 +111,7 @@ it.each(['shared', 'moved', 'size', 'identity', 'edited', 'offline', 'missing', 
       .mockResolvedValueOnce(reply(parent))
       .mockImplementationOnce(async (_, opts) => {
         saved = {
+          ...(change === 'folder' ? { folder: {} } : {}),
           id: 'B!2',
           eTag: 'v1',
           name: 'G2-' + marker + '.docx',
@@ -118,6 +123,7 @@ it.each(['shared', 'moved', 'size', 'identity', 'edited', 'offline', 'missing', 
       })
       .mockResolvedValueOnce(reply(change === 'shared' ? { ...parent, shared: { scope: 'users' } } : parent))
       .mockImplementationOnce(async () => {
+        if (change === 'folder') return reply(saved)
         if (change === 'offline') throw Error()
         if (change === 'missing' || change === 'expired') return reply({}, change === 'missing' ? 404 : 401)
         return reply({
@@ -144,7 +150,7 @@ it('prevents upload when the authorization expires during the folder lookup', as
   })
   expect(
     await deliverOneDrive({
-      database: 'sample',
+      approved: async () => true,
       marker,
       source: [settings, session, recap, rows],
       token: 'fixture-access',

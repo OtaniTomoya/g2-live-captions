@@ -13,11 +13,21 @@ const status = {
   access: 'OneDriveの許可を確認してください。失効した場合は設定から連携し直してください。',
   rate: '利用上限に達しました。時間をおいてからお試しください。',
   unsafe: '文書か保存先を確認できません。自分だけが使うアプリ専用フォルダーが必要です。',
-  unavailable: 'OneDriveに接続できません。通信環境や設定を確認してください。',
+  unavailable:
+    '通信環境とOneDriveの設定を確認して再試行してください。許可が失効した場合は設定から連携し直してください。',
   changed: '設定や会話が変わりました。閉じてもう一度確認してください。',
 }
 const risk =
   '自分だけが使うアプリ専用フォルダーに保存してください。共有を検出できない場合や、保存中に共有すると他の人にも見える場合があります。'
+export function oneDriveDeletion(session: SessionRow, settings: Settings) {
+  if (!session.oneDriveDocument) return ''
+  const last = oneDriveRecord.safeParse(session.oneDriveDocument)
+  const file = last.success ? 'G2-' + last.data.marker + '.docx' : ''
+  return (
+    'OneDriveの文書は残ります。' +
+    (file && !containsStoredKey(file, settings) ? '削除前にファイル名を控えてください（' + file + '）。' : '')
+  )
+}
 export function OneDriveExport({ session }: { session: SessionRow }) {
   const { settings } = useData()
   const [opened, set] = useState<Settings>()

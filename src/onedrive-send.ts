@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { oneDriveClient } from './calendar-connection'
+import { OneDriveRenewalError, oneDriveClient } from './calendar-connection'
 import { type Settings, validResetId } from './config'
 import type { AppDB } from './db'
 import { deliverOneDrive } from './onedrive-delivery'
@@ -49,8 +49,12 @@ export async function saveOneDrive(store: ReturnType<AppStore['forScreens']>, pr
   if (closedAttempt(previous) || !same(await previewOneDrive(db, id, owner)) || !active() || signal.aborted)
     return 'changed'
   const client = oneDriveClient(store)
-  const token = await client.token(signal).catch(() => undefined)
-  if (!token) return 'access'
+  let token: string
+  try {
+    token = await client.token(signal)
+  } catch (error) {
+    return error instanceof OneDriveRenewalError ? error.reason : ('access' as const)
+  }
   const valid = () => !signal.aborted && active() && client.validAccess(token)
   const reserved = await db.transaction('rw', tables(db), async () => {
     const current = await read(db, id, owner)
@@ -66,18 +70,16 @@ export async function saveOneDrive(store: ReturnType<AppStore['forScreens']>, pr
   if (!reserved) return 'changed'
   const { attempt, source } = reserved
   const expected = JSON.stringify({ ...preview, previous: attempt })
+  const approved = async () => JSON.stringify(await previewOneDrive(db, id, owner)) === expected
   const state = await deliverOneDrive({
-    database: db.name,
+    approved,
     marker: attempt.marker,
     source,
     token,
     signal,
     active: valid,
     current: async () =>
-      !!settings.onedrive &&
-      (await store.verifyCalendar(settings.onedrive, 'onedrive')) &&
-      valid() &&
-      JSON.stringify(await previewOneDrive(db, id, owner)) === expected,
+      !!settings.onedrive && (await store.verifyCalendar(settings.onedrive, 'onedrive')) && valid() && approved(),
   })
   if (state === 'access' && valid()) client.rejectAccess()
   return db.transaction('rw', db.sessions, async () => {

@@ -1,4 +1,4 @@
-import Dexie, { type ObservabilitySet } from 'dexie'
+import { liveQuery } from 'dexie'
 import { z } from 'zod'
 import { containsAccess } from './calendar'
 import { containsStoredKey } from './config'
@@ -16,8 +16,14 @@ const item = z.object({
   remoteItem: z.never().optional(),
   deleted: z.never().optional(),
 })
-const folder = item.extend({ folder: z.object({}), specialFolder: z.object({ name: z.literal('approot') }) })
+const folder = item.extend({
+  file: z.never().optional(),
+  folder: z.object({}),
+  specialFolder: z.object({ name: z.literal('approot') }),
+})
 const file = item.extend({
+  folder: z.never().optional(),
+  specialFolder: z.never().optional(),
   eTag: z.string().min(1).max(1024),
   name: z.string(),
   size: z.int().positive(),
@@ -25,7 +31,7 @@ const file = item.extend({
   parentReference: z.object({ id }),
 })
 type Delivery = {
-  database: string
+  approved: () => Promise<boolean>
   marker: string
   source: Parameters<typeof oneDriveReport>
   token: string
@@ -35,7 +41,7 @@ type Delivery = {
 }
 type Result = 'saved' | 'unknown' | 'access' | 'rate' | 'unavailable' | 'cancelled' | 'unsafe'
 export async function deliverOneDrive({
-  database,
+  approved,
   marker,
   source,
   token,
@@ -45,10 +51,6 @@ export async function deliverOneDrive({
 }: Delivery): Promise<Result> {
   const [settings] = source
   const invalidated = new AbortController()
-  const sources = ['sessions', 'recaps', 'segments', 'deletion'].map((name) => 'idb://' + database + '/' + name + '/')
-  const changed = (parts: ObservabilitySet) => {
-    if (Object.keys(parts).some((key) => sources.some((prefix) => key.startsWith(prefix)))) invalidated.abort()
-  }
   const deadline = AbortSignal.any([invalidated.signal, signal, AbortSignal.timeout(45000)])
   const stale = () => deadline.aborted || settings.privateMode || !active()
   let writing = false
@@ -87,7 +89,14 @@ export async function deliverOneDrive({
     if (stale() || sensitive(raw)) throw Error()
     return JSON.parse(raw) as unknown
   }
-  Dexie.on('storagemutated', changed)
+  const watch = liveQuery(() => approved().catch(() => false)).subscribe({
+    next(ok) {
+      if (!ok) invalidated.abort()
+    },
+    error() {
+      invalidated.abort()
+    },
+  })
   try {
     if (stale() || !token || !z.uuidv4().safeParse(marker).success) return 'cancelled'
     const report = oneDriveReport(...source)
@@ -98,6 +107,7 @@ export async function deliverOneDrive({
     const path = root + '/special/approot' + fields
     const parent = folder.safeParse(await request(path)).data
     if (!parent) return 'unsafe'
+    if (stale() || !(await abortable(approved(), deadline)) || stale()) return 'cancelled'
     const name = 'G2-' + marker + '.docx'
     const url =
       root +
@@ -115,6 +125,6 @@ export async function deliverOneDrive({
   } catch {
     return writing ? 'unknown' : stale() ? 'cancelled' : failure
   } finally {
-    Dexie.on.storagemutated.unsubscribe(changed)
+    watch.unsubscribe()
   }
 }
