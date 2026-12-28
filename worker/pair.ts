@@ -3,7 +3,7 @@ import type { DurableObjectState } from '@cloudflare/workers-types'
 export type Command =
   | { action: 'start'; challenge: string }
   | { action: 'bind'; browser: string; state: string }
-  | { action: 'accept'; browser: string; state: string; encrypted: string; confirmation: string }
+  | { action: 'accept'; deadline?: number; browser: string; state: string; encrypted: string; confirmation: string }
   | { action: 'cancel'; challenge: string }
   | { action: 'finish'; challenge: string; confirmation: string }
 
@@ -53,8 +53,10 @@ export class CalendarPair {
       }
       if (cmd.action === 'accept') {
         if (row.browser !== cmd.browser || row.state !== cmd.state || row.encrypted) return null
-        sql.exec('UPDATE pair SET encrypted=?, confirmation=?', cmd.encrypted, cmd.confirmation)
-        return { expires: row.expires }
+        const expires = Math.min(row.expires, cmd.deadline ?? row.expires)
+        if (!Number.isSafeInteger(expires) || expires <= now) return null
+        sql.exec('UPDATE pair SET encrypted=?, confirmation=?, expires=?', cmd.encrypted, cmd.confirmation, expires)
+        return { expires }
       }
       if (cmd.challenge !== row.challenge) return null
       if (cmd.action === 'cancel') {

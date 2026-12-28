@@ -5,17 +5,50 @@ import { fields, unique } from './form'
 import { type Config, driveScope, type googleClient } from './google'
 import type { Command } from './pair'
 
-export interface Env extends Config {
+export interface PairBindings {
   APP_ORIGIN: string
   PAIRS: DurableObjectNamespace
   RATE: RateLimit
 }
-export function pairing({ scope, consent, open, requestGoogle, seal, validated }: ReturnType<typeof googleClient>) {
+export type Env = PairBindings & Config
+export function pairing(client: ReturnType<typeof googleClient>) {
+  return providerPairing<Config>({
+    ...client,
+    exchange: client.requestGoogle,
+    configured: (env) => !!env.GOOGLE_CLIENT_ID && !!env.GOOGLE_CLIENT_SECRET,
+    provider: 'google',
+  })
+}
+type Provider<C> = {
+  provider: 'google' | 'microsoft'
+  scope: string
+  configured: (env: C) => boolean
+  consent: (env: C, state: string, challenge: string) => string
+  validated: (env: C, query: URLSearchParams, state: string) => URLSearchParams
+  seal: (env: C, purpose: string, value: string) => Promise<string>
+  open: (env: C, purpose: string, value: string) => Promise<string>
+  exchange: (env: C, op: Parameters<ReturnType<typeof googleClient>['requestGoogle']>[1]) => Promise<unknown>
+}
+export function providerPairing<C extends { SERVICE_ORIGIN: string; ENVELOPE_KEY: string }>({
+  scope,
+  consent,
+  open,
+  exchange,
+  seal,
+  validated,
+  configured,
+  provider,
+}: Provider<C>) {
+  type Env = PairBindings & C
+  const microsoft = provider === 'microsoft'
+
   const drive = scope === driveScope
-  const title = drive ? 'Google ドライブの連携' : 'カレンダーの連携'
-  const info = drive
-    ? 'このアプリで使うファイルの表示・編集・作成・削除を許可します。会話の要約を文書に保存するために使います。'
-    : '自分のメインカレンダーの予定を読み取ります。変更や追加はしません。'
+  const title = microsoft ? 'OneDriveの連携' : drive ? 'Google ドライブの連携' : 'カレンダーの連携'
+  const info = microsoft
+    ? '会話の要約をWord文書に保存するため、このアプリ専用のフォルダー内でファイルの読み書きを許可します。'
+    : drive
+      ? 'このアプリで使うファイルの表示・編集・作成・削除を許可します。会話の要約を文書に保存するために使います。'
+      : '自分のメインカレンダーの予定を読み取ります。変更や追加はしません。'
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
   const random = (length: number) =>
     Array.from(crypto.getRandomValues(new Uint8Array(length)), (v) => alphabet[v % 32]).join('')
@@ -27,7 +60,9 @@ export function pairing({ scope, consent, open, requestGoogle, seal, validated }
   const renewal = z.strictObject({ envelope: z.string().min(1).max(6000) })
   const pages = ['/connect', '/authorize', '/callback', '/confirm', '/denied', '/failed']
   const form =
-    '<form action="/authorize" method="post" autocomplete="off"><label>アプリの連携コード<input name="code" maxlength="12" minlength="12" required autocapitalize="characters" spellcheck="false"></label><button>Googleで許可する</button></form>'
+    '<form action="/authorize" method="post" autocomplete="off"><label>アプリの連携コード<input name="code" maxlength="12" minlength="12" required autocapitalize="characters" spellcheck="false"></label><button>' +
+    (microsoft ? 'Microsoft' : 'Google') +
+    'で許可する</button></form>'
   const warning = '自分のスマホで連携を始めた場合だけ進んでください。連携コードと確認コードは誰にも教えないでください。'
   const failure = '連携できませんでした。アプリからやり直してください。'
   function page(content: string, status = 200) {
@@ -36,7 +71,7 @@ export function pairing({ scope, consent, open, requestGoogle, seal, validated }
       { status, headers: { 'Content-Type': 'text/html; charset=utf-8' } },
     )
   }
-  const cookieName = drive ? '__Host-g2-drive' : '__Host-g2-calendar'
+  const cookieName = microsoft ? '__Host-g2-onedrive' : drive ? '__Host-g2-drive' : '__Host-g2-calendar'
   function redirect(location: string, value?: string) {
     const headers = new Headers({ Location: location })
     if (value)
@@ -53,7 +88,9 @@ export function pairing({ scope, consent, open, requestGoogle, seal, validated }
     return values[0]?.slice(cookieName.length + 1) ?? ''
   }
   async function pair(env: Env, id: string, cmd: Command) {
-    const stub = env.PAIRS.getByName(await calculatePKCECodeChallenge(drive ? 'drive:' + id : id))
+    const stub = env.PAIRS.getByName(
+      await calculatePKCECodeChallenge(microsoft ? 'onedrive:' + id : drive ? 'drive:' + id : id),
+    )
     const res = await stub.fetch('https://internal.invalid/', { method: 'POST', body: JSON.stringify(cmd) })
     if (!res.ok) throw new Error()
     return (await res.json()) as { expires: number; challenge: string; encrypted: string; state: string }
@@ -78,13 +115,18 @@ export function pairing({ scope, consent, open, requestGoogle, seal, validated }
       const { confirmation, expires } = JSON.parse(await open(env, 'result', cookie(req)))
       if (expires <= Date.now()) throw new Error()
       return page(
-        (drive ? '<p>会話の要約を文書に保存するための連携です。</p>' : '') +
+        (microsoft
+          ? '<p>許可後55秒以内、かつ連携開始から5分以内に確認してください。時間切れの場合は最初からやり直してください。</p>'
+          : drive
+            ? '<p>会話の要約を文書に保存するための連携です。</p>'
+            : '') +
           '<p>この確認コードを元のアプリに入力してください。</p><strong>' +
           confirmation +
           '</strong>',
       )
     }
     if (path !== '/callback') throw new Error()
+    const received = Date.now()
     const { id, browser, state } = JSON.parse(await open(env, 'browser', cookie(req)))
     const params = unique(url.searchParams)
     if (params.state !== state) throw new Error()
@@ -94,6 +136,7 @@ export function pairing({ scope, consent, open, requestGoogle, seal, validated }
     const confirmation = random(8)
     const accepted = await pair(env, id, {
       action: 'accept',
+      ...(microsoft ? { deadline: received + 55_000 } : {}),
       state,
       browser: await calculatePKCECodeChallenge(browser),
       encrypted: await seal(env, 'grant:' + id, grant),
@@ -115,7 +158,7 @@ export function pairing({ scope, consent, open, requestGoogle, seal, validated }
       return Response.json({ code: id, expires })
     }
     if (path === '/refresh' || path === '/revoke')
-      return Response.json(await requestGoogle(env, { ...renewal.parse(body), revoke: path === '/revoke' }))
+      return Response.json(await exchange(env, { ...renewal.parse(body), revoke: path === '/revoke' }))
     if (path === '/cancel') {
       const data = transfer.parse(body)
       await pair(env, data.code, { action: 'cancel', challenge: await calculatePKCECodeChallenge(data.verifier) })
@@ -130,7 +173,7 @@ export function pairing({ scope, consent, open, requestGoogle, seal, validated }
     })
     const grant = await open(env, 'grant:' + data.code, claimed.encrypted)
     if (Date.now() >= claimed.expires) throw new Error()
-    return Response.json(await requestGoogle(env, { grant, state: claimed.state, verifier: data.verifier }))
+    return Response.json(await exchange(env, { grant, state: claimed.state, verifier: data.verifier }))
   }
   function origin(value: string) {
     const url = new URL(value)
@@ -149,8 +192,7 @@ export function pairing({ scope, consent, open, requestGoogle, seal, validated }
           url.hash ||
           req.url.length > 8192 ||
           (url.pathname !== '/callback' && url.search) ||
-          !env.GOOGLE_CLIENT_ID ||
-          !env.GOOGLE_CLIENT_SECRET ||
+          !configured(env) ||
           !env.ENVELOPE_KEY
         )
           throw new Error()
@@ -180,7 +222,8 @@ export function pairing({ scope, consent, open, requestGoogle, seal, validated }
       res.headers.set('X-Content-Type-Options', 'nosniff')
       res.headers.set(
         'Content-Security-Policy',
-        "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; style-src 'unsafe-inline'; form-action 'self' https://accounts.google.com",
+        "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; style-src 'unsafe-inline'; form-action 'self' " +
+          (microsoft ? 'https://login.microsoftonline.com' : 'https://accounts.google.com'),
       )
       return res
     },
