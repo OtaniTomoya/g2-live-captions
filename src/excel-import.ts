@@ -1,23 +1,14 @@
 import type { QualifiedTag } from 'sax'
 import { z } from 'zod'
 import { fileLimit, hasVisibleText, textProblem } from './file-text'
-import { invalid, parseOffice, withOffice } from './office'
+import { attr, checkRoot, invalid, officeTypes, parseOffice, partPath, pkg, rel, withOffice } from './office'
 import { point } from './sheet-range'
 
 const ns = new Set([
   'http://schemas.openxmlformats.org/spreadsheetml/2006/main',
   'http://purl.oclc.org/ooxml/spreadsheetml/main',
 ])
-const rel = new Set([
-  'http://schemas.openxmlformats.org/officeDocument/2006/relationships',
-  'http://purl.oclc.org/ooxml/officeDocument/relationships',
-])
-const pkg = new Set(['http://schemas.openxmlformats.org/package/2006/relationships'])
 const mime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.'
-function attr(t: QualifiedTag, key: string, fallback = '') {
-  const a = t.attributes[key]
-  return a && a.uri === '' ? a.value : fallback
-}
 function index(s: string, max = 1048576) {
   if (!/^[0-9]{1,10}$/.test(s) || Number(s) > max) invalid()
   return Number(s)
@@ -35,35 +26,6 @@ function nextAddress(col: number, row: number) {
 const iso = z.union([z.iso.date(), z.iso.datetime({ local: true, offset: true }), z.iso.time()])
 function decoded(text: string) {
   return text.replace(/_x([0-9a-fA-F]{4})_/g, (_, hex) => String.fromCharCode(Number.parseInt(hex, 16)))
-}
-function partPath(target: string, root = false) {
-  if (!target || /^(?:[a-z][a-z0-9+.-]*:|\/\/)|[\\?#\p{Cc} ]|%(?:2f|5c|2e|(?![0-9a-f]{2}))/iu.test(target)) invalid()
-  // URL clamps traversal above the root. Reject that case before resolving.
-  let depth = root || target.startsWith('/') ? 0 : 1
-  for (const segment of target.split('/')) {
-    if (segment === '..') {
-      if (--depth < 0) invalid()
-    } else if (segment && segment !== '.') depth++
-  }
-  const url = new URL(target, root ? 'opc:/' : 'opc:/xl/workbook.xml')
-  if (url.protocol !== 'opc:' || url.host || url.pathname.endsWith('/')) invalid()
-  return url.pathname.slice(1).toLowerCase()
-}
-function checkRoot(xml: string) {
-  let found = false
-  parseOffice(pkg, xml, 'Relationships', (n, t, parent) => {
-    if (n !== 'Relationship' || !attr(t, 'Type').endsWith('/officeDocument')) return
-    if (
-      found ||
-      parent !== 'Relationships' ||
-      !rel.has(attr(t, 'Type').slice(0, -'/officeDocument'.length)) ||
-      attr(t, 'TargetMode', 'Internal') !== 'Internal' ||
-      partPath(attr(t, 'Target'), true) !== 'xl/workbook.xml'
-    )
-      invalid()
-    found = true
-  })
-  if (!found) invalid()
 }
 function hidden(t: QualifiedTag, size: string, defaultSize = '1') {
   const flag = attr(t, 'hidden', '0')
@@ -84,7 +46,7 @@ function relationships(xml: string) {
     let path = ''
     if (['worksheet', 'chartsheet', 'styles', 'sharedStrings'].includes(kind)) {
       if (!rel.has(type.slice(0, -kind.length - 1)) || attr(t, 'TargetMode', 'Internal') !== 'Internal') invalid()
-      path = partPath(attr(t, 'Target'))
+      path = partPath(attr(t, 'Target'), 'xl/workbook.xml')
       if (used.has(path)) invalid()
       used.add(path)
       if (kind === 'styles' || kind === 'sharedStrings') {
@@ -323,18 +285,9 @@ function worksheet(
 
 export function excelText(blob: Blob) {
   return withOffice(blob, async (files, read) => {
-    const declared = new Map<string, string>()
-    parseOffice(ns, await read('[content_types].xml', fileLimit / 2), 'Types', (name, t, parent) => {
-      const kind = attr(t, 'ContentType'),
-        path = attr(t, 'PartName').toLowerCase()
-      if (/macroenabled|vbaproject/i.test(kind)) invalid()
-      if (name === 'Override') {
-        if (parent !== 'Types' || !path || declared.has(path)) invalid()
-        declared.set(path, kind)
-      }
-    })
+    const declared = officeTypes(await read('[content_types].xml', fileLimit / 2))
     if (declared.get('/xl/workbook.xml') !== mime + 'sheet.main+xml') invalid()
-    checkRoot(await read('_rels/.rels', fileLimit))
+    checkRoot(await read('_rels/.rels', fileLimit), 'xl/workbook.xml')
     const { parts, auxiliary } = relationships(await read('xl/_rels/workbook.xml.rels', fileLimit))
     const visible = sheets(await read('xl/workbook.xml', fileLimit), parts)
     function optionalPart(kind: string) {
