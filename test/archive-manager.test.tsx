@@ -3,6 +3,7 @@ import 'fake-indexeddb/auto'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { ARCHIVE_WORKERS } from '../src/providers'
 import { ArchiveManager } from '../src/ui/archive-manager'
+import { AudioSettings } from '../src/ui/audio-archive'
 import { Page } from '../src/ui/common'
 import { $, byText, click, harness, input, settle, top } from './helpers/ui'
 
@@ -147,4 +148,67 @@ it('locks and aborts requests when another page covers the manager within settin
   await settle()
   expect(top()).toBe(page)
   expect(top().querySelector('ion-input')).toBeNull()
+})
+it.each(['host', 'covered'])('warns before storing an incomplete plaintext copy and cancels on %s', async (kind) => {
+  const { host, overlays, env } = await open()
+  fetcher.mockResolvedValueOnce(listed()).mockImplementation(() => new Promise(() => {}))
+  await click(byText('一覧を読み込む', 'ion-button'))
+  await vi.waitFor(() => expect(top().textContent).toContain('未完了'))
+  const secret = 'g2ar_' + 'bcdefghijk'.repeat(4) + 'abA'
+  await input($('ion-input[label="復元用の復号キー"]'), secret)
+  overlays.confirmAnswers.push(false, true)
+  await click(byText('この区間を復元', 'ion-button'))
+  expect(overlays.confirmMessages.at(-1)).toContain('未完了')
+  expect(overlays.confirmMessages.at(-1)).toContain('暗号化を解除')
+  expect(fetcher).toHaveBeenCalledTimes(1)
+  await click(byText('この区間を復元', 'ion-button'))
+  await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2))
+  expect(JSON.stringify([...new Headers(fetcher.mock.calls[1]?.[1]?.headers)])).not.toContain(secret)
+  const page = top()
+  if (kind === 'covered') {
+    env.nav.push(
+      <Page title="天気">
+        <span>地域</span>
+      </Page>,
+    )
+    page.dispatchEvent(new Event('ionViewWillLeave'))
+  } else host.abort()
+  await vi.waitFor(() => expect(fetcher.mock.calls[1]?.[1]?.signal?.aborted).toBe(true))
+  await vi.waitFor(async () => expect(await env.store.db.audioInfo.count()).toBe(0))
+  if (kind === 'covered') env.nav.pop()
+  await settle()
+  expect(top()).toBe(page)
+  expect(top().querySelector('ion-input')).toBeNull()
+  if (kind === 'covered') {
+    await click(byText('保管先を管理', 'ion-button'))
+    await click(byText('一覧を読み込む', 'ion-button'))
+    expect(top().textContent).toContain('認証キーを確認してください')
+    expect(fetcher).toHaveBeenCalledTimes(2)
+  }
+})
+it('only exposes verified copies for playback and lets users discard interrupted reservations', async () => {
+  const { env, db, overlays } = await harness()
+  const sessionId = 'restored-' + crypto.randomUUID()
+  const recovery = { origin, remote: crypto.randomUUID(), created: 1, ready: false }
+  await db.audioInfo.add({ sessionId, recovery, intervals: [], samples: 2 })
+  env.nav.selectTab('settings')
+  await settle()
+  env.nav.push(<AudioSettings />)
+  await vi.waitFor(() => expect(top().textContent).toContain('復元中または中断'))
+  expect(top().querySelector('audio')).toBeNull()
+  overlays.confirmAnswers.push(true)
+  await click(byText('音声を削除', 'ion-button'))
+  await vi.waitFor(async () => expect(await db.audioInfo.count()).toBe(0))
+  await db.audioInfo.add({
+    sessionId,
+    recovery: { ...recovery, ready: true },
+    intervals: [
+      { sessionId, consentAt: null, samples: 2, first: 0, count: 1, interval: crypto.randomUUID(), complete: false },
+    ],
+    samples: 2,
+  })
+  await vi.waitFor(() => expect(top().querySelector('audio')).not.toBeNull())
+  expect(top().textContent).toContain('復元した音声')
+  expect(top().textContent).toContain('途中まで')
+  expect(fetcher).not.toHaveBeenCalled()
 })
