@@ -1,5 +1,6 @@
 import { useRef, useState } from 'preact/hooks'
 import { originOf, recognition, speechIssues } from '../config'
+import { slideSocketUrl } from '../providers'
 import {
   normalizeScript,
   readScript,
@@ -17,6 +18,7 @@ import { LivePage } from './live'
 import { pageGuard } from './merged'
 import { useRecords } from './people'
 import { ScriptTransfer } from './script-transfer'
+import { SlidesPage } from './slides'
 import { useWrite } from './tasks'
 
 type Draft = { base: ScriptSnapshot; text: string }
@@ -138,6 +140,11 @@ export function PresentationPage() {
     <Page title="発表" back>
       {notice}
       <ion-list inset={true}>
+        {!controller.demo && slideSocketUrl() && (
+          <ion-item button={true} data-testid="slides-open" onClick={() => nav.push(<SlidesPage />)}>
+            スライド操作
+          </ion-item>
+        )}
         <ion-item button={true} data-testid="audience-open" onClick={() => nav.push(<AudiencePage />)}>
           質問受付
         </ion-item>

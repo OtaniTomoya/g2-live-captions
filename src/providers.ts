@@ -146,6 +146,17 @@ export const REMINDER_WORKERS: ReadonlySet<string> = new Set<string>()
 export const AUDIENCE_WORKERS: ReadonlySet<string> = new Set<string>()
 export const calendarOrigin = () => dedicated(CALENDAR_WORKERS)
 export const SCRIPT_WORKERS: ReadonlySet<string> = new Set<string>()
+export const SLIDE_WORKERS: ReadonlySet<string> = new Set<string>()
+export function slideSocketUrl() {
+  const site = appService(SLIDE_WORKERS)
+  if (
+    !site ||
+    !/^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(site) ||
+    site.endsWith('.localhost')
+  )
+    return
+  return site.replace('https:', 'wss:') + '/slides'
+}
 export const scriptOrigin = () => appService(SCRIPT_WORKERS)
 export const audienceOrigin = () => appService(AUDIENCE_WORKERS)
 export function reminderOrigin() {
@@ -203,6 +214,7 @@ function isolated(value: string, workers: ReadonlySet<string>) {
         REMINDER_WORKERS,
         AUDIENCE_WORKERS,
         SCRIPT_WORKERS,
+        SLIDE_WORKERS,
         ...Object.values(AGENT_ORIGINS),
       ]
         .filter((set) => set !== workers)
@@ -232,6 +244,7 @@ export function allowedSearx(origin: string): boolean {
       ...REMINDER_WORKERS,
       ...AUDIENCE_WORKERS,
       ...SCRIPT_WORKERS,
+      ...SLIDE_WORKERS,
       ...SPEECH_SERVERS,
       ...agentOrigins(),
       'https://accounts.google.com',
@@ -265,6 +278,7 @@ export function networkWhitelist(): readonly string[] {
       ...REMINDER_WORKERS,
       ...AUDIENCE_WORKERS,
       ...SCRIPT_WORKERS,
+      ...Array.from(SLIDE_WORKERS, (origin) => origin.replace(/^https:/, 'wss:')),
       ...SPEECH_SERVERS,
       ...agentOrigins(),
       ...Array.from(AGENT_ORIGINS.openclaw, (origin) => origin.replace(/^https:/, 'wss:')),

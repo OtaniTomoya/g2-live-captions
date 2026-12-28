@@ -3,7 +3,9 @@ import type { CueRow, CueState, MinuteKind, Speaker } from '../db'
 import type { Passage } from '../history'
 import type { HistoryAnswer, HistoryStage } from '../history-answer'
 import type { AudienceAction, AudienceView, AudienceViewer } from '../lifecycle/audience-reader'
+import type { MoveSlide, SlideViewer } from '../lifecycle/slide-reader'
 import type { Mode } from '../modes'
+import type { SlideView } from '../slide-session'
 import type { Severity } from '../status'
 
 /**
@@ -215,6 +217,7 @@ export interface AppController {
   presentationControl?(id: string, action: PresentationAction): void
   canShowAgentAnswer?(settings: Settings): boolean
   showAgentAnswer?(settings: Settings, id: string, answer: string): boolean
+  openSlides?(initial: SlideView, move: MoveSlide, detached: () => void): SlideViewer | undefined
   openAudience?(initial: AudienceView, send: AudienceAction, detached: () => void): AudienceViewer | undefined
   openScript?(revision: string): boolean
   openReader?(id: string): boolean

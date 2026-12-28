@@ -98,6 +98,7 @@ import { capturePlace, consent, type Locate } from '../place'
 import { type Destination, processSession, stopAutomatic } from '../postprocess'
 import { type GenerateRecap, generateRecap } from '../recap-job'
 import { type GenerateSettings, settingsRecipe } from '../settings-draft'
+import type { SlideView } from '../slide-session'
 import {
   glassesRefusal,
   pickStatus,
@@ -154,6 +155,7 @@ import { PresentationPreview } from './presentation-preview'
 import { LensReader } from './reader'
 import { ScriptReader } from './script-reader'
 import { SessionRing } from './session-ring'
+import { type MoveSlide, SlideReader, type SlideViewer } from './slide-reader'
 
 /**
  * Real AppController (SPEC §4, §10, §11): wires mic → STT → TranscriptStore → cue engine → lens
@@ -451,7 +453,7 @@ export class LifecycleController implements AppController {
   private suspension = 0
   private away = false
   private askTile: AskTile | null = null
-  private reader: AgentReader | AudienceReader | LensReader | ScriptReader | null = null
+  private reader: AgentReader | AudienceReader | SlideReader | LensReader | ScriptReader | null = null
   private pendingSelections = 0
   private tapGuard: { until: number; source: 'reader' | 'wake' } | null = null
   private readonly lens: LensDriver
@@ -779,6 +781,26 @@ export class LifecycleController implements AppController {
     reader.draw()
     this.changed()
     return true
+  }
+  openSlides(initial: SlideView, move: MoveSlide, detached: () => void): SlideViewer | undefined {
+    if (!this.canRead() || this.away || this.hubSuspended || this.hubBackground || this.playbackSignal.aborted) return
+    this.hub.leave()
+    this.leaveVoice()
+    const close = () => {
+      if (this.reader === reader) this.closeReader()
+    }
+    const reader = new SlideReader(
+      initial,
+      (f) => this.renderer.show(f),
+      close,
+      this.d.getSettings,
+      () => this.renderer.promptReady('reader', 250),
+      move,
+      detached,
+    )
+    this.reader = reader
+    this.changed()
+    return { close, update: (view) => reader.update(view), failed: (uncertain) => reader.failed(uncertain) }
   }
   openAudience(initial: AudienceView, send: AudienceAction, detached: () => void): AudienceViewer | undefined {
     if (!this.canRead() || this.hubSuspended || this.away || this.hubBackground) return
@@ -3546,7 +3568,7 @@ export class LifecycleController implements AppController {
         this.playbackLifetime.abort()
         if (this.run) this.changed()
         this.interruptMemory()
-        if (this.reader instanceof AudienceReader) this.closeReader()
+        if (this.reader instanceof AudienceReader || this.reader instanceof SlideReader) this.closeReader()
         this.reminder('', '')
         this.dictation?.cancel()
         if (this.hub.active) {
