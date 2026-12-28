@@ -80,6 +80,7 @@ export async function learnVoice(
     )
   const vector = combineVoice(windows.map((w) => w.vector))
   const old = profiles.find((p) => p.name === name)
+  if (old?.expiresAt !== undefined) return '無記名の声は置き換えられません。声の登録を確認してください。'
   if (
     vector === 'mixed' ||
     profiles.some((p) =>

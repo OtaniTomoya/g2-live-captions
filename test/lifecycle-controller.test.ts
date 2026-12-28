@@ -14260,6 +14260,7 @@ async function withVoiceWorker(
     vector: Float32Array
     worker: { onmessage: (e: { data: unknown }) => void }
   }) => Promise<void>,
+  expiresAt?: number,
 ) {
   const { voiceFile, voiceRevision } = await import('../src/stt/model')
   const e = setup({ settings: configured({ mic: 'phone', lensHintSeen: true, debugLog: true }) })
@@ -14270,7 +14271,17 @@ async function withVoiceWorker(
   await e.db.voiceModel.put({ id: 'state', revision: voiceRevision, generation: 'one' })
   await e.db.voiceFiles.put({ path: voiceFile.path, bytes: new TextEncoder().encode('abc').buffer })
   const name = '推定専用仮名'
-  await e.db.voices.add({ id: 'v', name, modeId: mode.id, revision: voiceRevision, consentAt: 1, self: false, vector })
+  if (expiresAt) await e.db.voiceClock.put({ id: 'clock', at: Date.now() })
+  await e.db.voices.add({
+    id: 'v',
+    name,
+    modeId: mode.id,
+    revision: voiceRevision,
+    consentAt: expiresAt ? expiresAt - 30 * 86400000 : 1,
+    ...(expiresAt ? { expiresAt } : {}),
+    self: false,
+    vector,
+  })
   const original = { ...voiceFile }
   const worker = { postMessage: vi.fn(), terminate: vi.fn(), onmessage: (_: { data: unknown }) => {} }
   vi.stubGlobal(
@@ -14400,4 +14411,43 @@ it('§145 rejects an AI credential in a speech model before a connection test or
   expect((await env.c.testStt(record)).ok).toBe(false)
   expect(testStt).not.toHaveBeenCalled()
   expect((await import('../src/config')).recognition(s)).toBeUndefined()
+})
+
+it.each(['named', 'before', 'deadline', 'rollback'])(
+  '§146 delayed worker response with frozen timers (%s)',
+  async (when) => {
+    const expiresAt = Date.now() + 60000
+    await withVoiceWorker(
+      async ({ e, worker }) => {
+        expect(e.live()?.voiceState).toBe('ready')
+        e.fb.loudFrame()
+        vi.setSystemTime(
+          when === 'rollback' ? expiresAt - 30 * 86400000 - 1 : when === 'before' ? expiresAt - 1 : expiresAt,
+        )
+        worker.onmessage({ data: [] })
+        e.stt().final('継続中', 'other')
+        expect(e.live()?.transcript.at(-1)?.text).toBe('継続中')
+        if (when === 'deadline' || when === 'rollback') {
+          expect(e.live()?.voiceState).toBe('failed')
+          expect(e.live()?.estimates).toBeUndefined()
+        } else expect(e.live()?.voiceState).toBe('ready')
+      },
+      when === 'named' ? undefined : expiresAt,
+    )
+  },
+)
+
+it('§146 stops matching on elapsed time even with a frozen wall clock', async () => {
+  const expiresAt = Date.now() + 60000
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+  try {
+    await withVoiceWorker(async ({ e, worker }) => {
+      e.fb.loudFrame()
+      clock.mockReturnValue(60100)
+      worker.onmessage({ data: [] })
+      expect(e.live()?.voiceState).toBe('failed')
+    }, expiresAt)
+  } finally {
+    clock.mockRestore()
+  }
 })

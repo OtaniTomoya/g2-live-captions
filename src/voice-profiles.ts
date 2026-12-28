@@ -20,7 +20,7 @@ export function voiceName(name: string, settings: Settings) {
 export async function saveVoice(
   db: AppDB,
   scope: VoiceScope,
-  entry: Pick<VoiceProfile, 'self' | 'name' | 'consentAt' | 'vector'>,
+  entry: Pick<VoiceProfile, 'self' | 'name' | 'consentAt' | 'vector' | 'expiresAt'>,
   settings: Settings,
   active: () => boolean,
   replace?: string,
@@ -31,21 +31,33 @@ export async function saveVoice(
   const { vector } = entry
   if (
     !name ||
+    (entry.expiresAt !== undefined && (entry.self || !!replace || !voiceUsable(entry, Date.now()))) ||
     settings.privateMode ||
     vector.length !== 256 ||
     !vector.every(Number.isFinite) ||
     Math.abs(Math.hypot(...vector) - 1) > 0.001
   )
     throw new Error()
-  await db.transaction('rw', [db.modes, db.deletion, db.voices, db.voiceModel], async () => {
+  await db.transaction('rw', [db.modes, db.deletion, db.voices, db.voiceModel, db.voiceClock], async () => {
     if (!active() || !(await scopeCurrent(db, scope))) throw new Error()
     const profiles = await db.voices.where({ modeId }).toArray()
     if (expectedIds && (profiles.length !== expectedIds.size || profiles.some((p) => !expectedIds.has(p.id))))
       throw new Error()
     const old = profiles.find((v) => v.name === name)
-    if (old?.id !== replace || (old && old.self !== entry.self)) throw new Error()
+    if (old?.expiresAt !== undefined || old?.id !== replace || (old && old.self !== entry.self)) throw new Error()
     if (old) await db.voices.delete(old.id)
+    if (entry.expiresAt !== undefined) {
+      const clock = await db.voiceClock.get('clock')
+      const now = Date.now()
+      if (
+        (!clock || !Number.isSafeInteger(clock.at) || clock.at > now) &&
+        (await db.voices.orderBy('expiresAt').count())
+      )
+        throw new Error()
+      await db.voiceClock.put({ id: 'clock', at: now })
+    }
     await db.voices.add({
+      ...(entry.expiresAt !== undefined && { expiresAt: entry.expiresAt }),
       id: crypto.randomUUID(),
       modeId,
       name,
@@ -54,6 +66,32 @@ export async function saveVoice(
       self: entry.self,
       revision: voiceRevision,
     })
-    if (!active()) throw new Error()
+    if (!active() || !voiceUsable(entry, Date.now())) throw new Error()
+  })
+}
+
+export const voiceLifetime = 30 * 86400000
+export function voiceUsable(row: Pick<VoiceProfile, 'consentAt' | 'expiresAt'>, now: number) {
+  return (
+    row.expiresAt === undefined ||
+    (Number.isSafeInteger(row.consentAt) &&
+      row.expiresAt === row.consentAt + voiceLifetime &&
+      row.consentAt <= now &&
+      now < row.expiresAt)
+  )
+}
+
+// Synchronize the clock separately. Rewriting an observed voice stops live estimates.
+export function purgeVoices(db: AppDB, at?: number) {
+  return db.transaction('rw', db.voices, db.voiceClock, async () => {
+    const rows = await db.voices.orderBy('expiresAt').toArray()
+    const clock = await db.voiceClock.get('clock')
+    const now = at ?? Date.now()
+    const remove = rows.filter(
+      (row) => !voiceUsable(row, now) || !clock || !Number.isSafeInteger(clock.at) || clock.at > now,
+    )
+    if (remove.length) await db.voices.bulkDelete(remove.map((row) => row.id))
+    if (rows.length > remove.length) await db.voiceClock.put({ id: 'clock', at: now })
+    else if (clock) await db.voiceClock.clear()
   })
 }

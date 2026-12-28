@@ -5,7 +5,7 @@ import { deleteAllData } from '../src/db'
 import { removeModel, voiceFile, voiceRevision } from '../src/stt/model'
 import * as acquisition from '../src/stt/voice-capture'
 import * as probe from '../src/stt/voice-model'
-import { saveVoice } from '../src/voice-profiles'
+import { purgeVoices, saveVoice, voiceUsable } from '../src/voice-profiles'
 import { $, click, disabled, harness, input, ion, settle, top } from './helpers/ui'
 
 afterEach(() => vi.restoreAllMocks())
@@ -143,4 +143,116 @@ it('never shows the invitation to speak when another microphone job owns capture
   await vi.waitFor(() => expect(top().textContent).toContain('会話や翻訳などを終了'))
   expect(confirm).not.toHaveBeenCalled()
   expect(h.record).not.toHaveBeenCalled()
+})
+
+it('§146 requires both confirmations for each unnamed guest and keeps a fixed deadline', async () => {
+  const h = await page()
+  const button = $('[data-testid=enroll-temporary]')
+  h.overlays.confirmAnswers.push(false, true, false, true, true)
+  for (const n of [0, 1, 2]) {
+    await click(button)
+    await vi.waitFor(() => expect(disabled(button)).toBe(false))
+    expect(h.record).toHaveBeenCalledTimes(n)
+    expect(await h.db.voices.count()).toBe(n === 2 ? 1 : 0)
+  }
+  const [row] = await h.db.voices.toArray()
+  expect(row!.expiresAt).toBe(row!.consentAt + 30 * 86400000)
+  expect(row!.self).toBe(false)
+  expect(top().textContent).toContain('期限')
+  expect(top().textContent).not.toContain('録り直す')
+  await click($('[data-testid=delete-voice]'))
+  await vi.waitFor(async () => expect(await h.db.voices.count()).toBe(0))
+})
+
+it('§146 purges only a temporary profile at exactly 30 days, preserving legacy lookalikes', async () => {
+  const { db } = await prepare()
+  // The manual purge below advances time independently of the app's wall clock.
+  window.dispatchEvent(new Event('pagehide'))
+  const consentAt = Date.now()
+  const expiresAt = consentAt + 30 * 86400000
+  const base = { modeId: 'example', name: 'ゲスト1', self: false, consentAt, vector: sample(), revision: voiceRevision }
+  await db.voiceClock.put({ id: 'clock', at: consentAt })
+  await db.voices.bulkAdd([
+    { ...base, id: 'old' },
+    { ...base, id: 'temporary', expiresAt },
+  ])
+  await purgeVoices(db, expiresAt - 1)
+  expect(await db.voices.count()).toBe(2)
+  await purgeVoices(db, expiresAt)
+  expect(await db.voices.toArray()).toEqual([{ ...base, id: 'old' }])
+})
+
+it('§146 refuses expired voice use even if purging aborts, and retries cleanup', async () => {
+  const { db } = await prepare()
+  // The manual purge below advances time independently of the app's wall clock.
+  window.dispatchEvent(new Event('pagehide'))
+  const consentAt = Date.now()
+  const expiresAt = consentAt + 30 * 86400000
+  const row = {
+    id: 'temp',
+    modeId: 'example',
+    name: 'ゲスト1',
+    self: false,
+    consentAt,
+    expiresAt,
+    vector: sample(),
+    revision: voiceRevision,
+  }
+  await db.voiceClock.put({ id: 'clock', at: consentAt })
+  await db.voices.add(row)
+  const fail = () => {
+    throw new Error('simulated transaction failure')
+  }
+  db.voices.hook('deleting', fail)
+  try {
+    await expect(purgeVoices(db, expiresAt)).rejects.toThrow()
+    expect(await db.voices.get('temp')).toBeDefined()
+    expect(voiceUsable(row, expiresAt)).toBe(false)
+  } finally {
+    db.voices.hook('deleting').unsubscribe(fail)
+  }
+  await purgeVoices(db, expiresAt + 60000)
+  expect(await db.voices.get('temp')).toBeUndefined()
+})
+
+it.each(['missing', 'invalid', 'rollback', 'expired'])('§146 cleans temporary voices on return (%s)', async (why) => {
+  const { db } = await prepare()
+  window.dispatchEvent(new Event('pagehide'))
+  const now = Date.now()
+  const consentAt = now - (why === 'expired' ? 30 * 86400000 : 1000)
+  if (why !== 'missing')
+    await db.voiceClock.put({
+      id: 'clock',
+      at: why === 'invalid' ? Number.NaN : why === 'rollback' ? now + 60000 : consentAt,
+    })
+  const row = {
+    modeId: 'example',
+    name: '一時話者1',
+    self: false,
+    consentAt,
+    vector: sample(),
+    revision: voiceRevision,
+  }
+  await db.voices.bulkAdd([
+    { ...row, id: 'named' },
+    { ...row, id: 'temporary', expiresAt: consentAt + 30 * 86400000 },
+  ])
+  await settle()
+  expect(await db.voices.count()).toBe(2)
+  window.dispatchEvent(new Event('pageshow'))
+  await vi.waitFor(async () => expect(await db.voices.count()).toBe(1))
+  expect(await db.voices.get('named')).toBeDefined()
+})
+
+it('§146 refuses promotion or renewal by replacement even with a matching ID', async () => {
+  const { db, store } = await prepare()
+  const mode = store.get().modes[0]!
+  const scope = { modeId: mode.id, modeName: mode.name, generation: 'one' }
+  const row = { self: false, name: '一時話者1', consentAt: Date.now(), vector: sample() }
+  const entry = { ...row, expiresAt: row.consentAt + 30 * 86400000 }
+  await saveVoice(db, scope, entry, store.get().settings, () => true)
+  const original = (await db.voices.toArray())[0]!
+  for (const replacement of [row, entry])
+    await expect(saveVoice(db, scope, replacement, store.get().settings, () => true, original.id)).rejects.toThrow()
+  expect(await db.voices.toArray()).toEqual([original])
 })

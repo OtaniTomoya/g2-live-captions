@@ -2,7 +2,7 @@ import { liveQuery } from 'dexie'
 import type { Settings } from '../config'
 import type { AppDB, VoiceProfile } from '../db'
 import type { Segment } from '../transcript/store'
-import { scopeCurrent, type VoiceScope, voiceName } from '../voice-profiles'
+import { scopeCurrent, type VoiceScope, voiceName, voiceUsable } from '../voice-profiles'
 import { eligible, expired, type LearningInput, learnVoice, type SourceLine } from './learn-voice'
 import { verifyFile, voiceFile, voiceRevision } from './model'
 import type { PcmFrame, SttText } from './types'
@@ -14,6 +14,7 @@ export class LiveVoice {
   private worker?: Worker
   private abort = new AbortController()
   private timer: ReturnType<typeof setTimeout> | undefined
+  private valid = () => true
   private queued: PcmFrame[] = []
   private samples = 0
   private busy = false
@@ -64,6 +65,34 @@ export class LiveVoice {
           )
         )
           return failed()
+        const temporary = profiles.filter((p) => p.expiresAt !== undefined)
+        if (temporary.length) {
+          const now = Date.now()
+          if (temporary.some((p) => !voiceUsable(p, now))) return failed()
+          const deadline = temporary.reduce((t, p) => Math.min(t, p.expiresAt!), Infinity)
+          const elapsedEnd = performance.now() + (deadline - now)
+          let observed = now
+          let timer: ReturnType<typeof setTimeout>
+          this.valid = () => {
+            const current = Date.now()
+            if (current < observed || current >= deadline || performance.now() >= elapsedEnd) {
+              failed()
+              return false
+            }
+            observed = current
+            return true
+          }
+          const check = () => {
+            if (!signal.aborted && this.valid())
+              timer = setTimeout(
+                check,
+                Math.max(1, Math.min(60000, deadline - observed, elapsedEnd - performance.now())),
+              )
+          }
+          signal.addEventListener('abort', () => clearTimeout(timer), { once: true })
+          check()
+          if (signal.aborted) return
+        }
         started = true
         this.registration = { db, scope, settings, profiles }
         this.evidence = new VoiceEvidence(profiles)
@@ -74,10 +103,20 @@ export class LiveVoice {
   }
   private async load(db: AppDB, failed: () => void) {
     const signal = this.abort.signal
+    if (this.registration?.profiles.some((p) => p.expiresAt !== undefined)) {
+      await db.transaction('rw', db.voiceClock, async () => {
+        const clock = await db.voiceClock.get('clock')
+        const now = Date.now()
+        if (!clock || !Number.isSafeInteger(clock.at) || now < clock.at || signal.aborted || !this.valid())
+          throw new Error()
+        await db.voiceClock.put({ id: 'clock', at: now })
+      })
+    }
     const file = await db.voiceFiles.get(voiceFile.path)
     if (!file) throw new Error()
     await verifyFile(voiceFile, file.bytes)
     signal.throwIfAborted()
+    if (!this.valid()) return
     const worker = new Worker(new URL('./voice-worker.ts', import.meta.url), { type: 'module' })
     this.worker = worker
     worker.onerror = (e) => {
@@ -86,7 +125,7 @@ export class LiveVoice {
     }
     worker.onmessageerror = failed
     worker.onmessage = ({ data }) => {
-      if (signal.aborted) return
+      if (signal.aborted || !this.valid()) return
       clearTimeout(this.timer)
       if (!this.ready) {
         if (data !== 'ready') return failed()
@@ -105,7 +144,7 @@ export class LiveVoice {
     worker.postMessage({ bytes: file.bytes, live: true }, [file.bytes])
   }
   push(frame: PcmFrame) {
-    if (!this.ready || !frame.samples.length) return
+    if (!this.ready || !frame.samples.length || !this.valid()) return
     const from = frame.at - frame.samples.length / 16
     if (frame.at < this.last || (this.last !== -Infinity && Math.abs(from - this.last) >= 250)) this.gap()
     if (this.samples + frame.samples.length > 48000 || this.queued.length >= 256) {
@@ -162,10 +201,13 @@ export class LiveVoice {
   async learn(input: LearningInput) {
     const registration = this.registration,
       evidence = this.evidence
-    if (!registration || !this.ready || !evidence) return expired
-    return learnVoice(registration, input, this.abort.signal, () => eligible(input, evidence.recent(), this.lines))
+    if (!registration || !this.ready || !evidence || !this.valid()) return expired
+    return learnVoice(registration, input, this.abort.signal, () =>
+      this.valid() ? eligible(input, evidence.recent(), this.lines) : [],
+    )
   }
   refresh(segments: readonly Segment[], edited: WeakSet<Segment>) {
+    if (!this.valid()) return
     const labels = new Map<number, string>()
     for (const seg of segments) {
       const line = this.lines.get(seg)
@@ -187,6 +229,7 @@ export class LiveVoice {
     if (this.ready) this.changed()
   }
   stop() {
+    this.valid = () => false
     this.ready = false
     delete this.registration
     delete this.evidence
