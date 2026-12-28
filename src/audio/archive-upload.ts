@@ -16,13 +16,15 @@ export type ArchiveGrant = {
 }
 export type UploadOutcome = 'empty' | 'complete' | 'interrupted' | 'failed'
 
-export function uploadRecording(db: AppDB, source: LocalRecording, grant: ArchiveGrant) {
+export function uploadRecording(db: AppDB, source: Omit<LocalRecording, 'interval'>, grant: ArchiveGrant) {
+  const localInterval = crypto.randomUUID()
+  const localIds = [source.sessionId.toLowerCase(), localInterval]
   const { secret, group, revision, days, active } = grant
   const service = { ...grant.service }
   const controller = new AbortController()
   const signal = AbortSignal.any([grant.signal, controller.signal])
   const api = audioService(service, signal, active)
-  const read = committedAudio(db, source, signal)
+  const read = committedAudio(db, { ...source, interval: localInterval }, signal)
   let available = 0
   let ending = false
   let wake: (() => void) | undefined
@@ -60,6 +62,7 @@ export function uploadRecording(db: AppDB, source: LocalRecording, grant: Archiv
   }
   async function run(): Promise<UploadOutcome> {
     if (!(await waitFor(0))) return 'empty'
+    if (localIds.includes(group.toLowerCase()) || localIds.includes(revision.toLowerCase())) return 'failed'
     if (!recoverySecret.safeParse(secret).success || secret.slice(5) === service.apiKey.slice(5)) return 'failed'
     let interval = ''
     let cipher: Awaited<ReturnType<typeof intervalCipher>> | undefined
@@ -71,6 +74,7 @@ export function uploadRecording(db: AppDB, source: LocalRecording, grant: Archiv
       if (!cipher) {
         interval = await api.open(revision, group, days)
         requireConsent()
+        if (localIds.includes(interval)) return 'failed'
         cipher = await intervalCipher(secret, group, interval, signal)
       }
       const bytes = await cipher.block(seq, block)
@@ -94,7 +98,12 @@ export function uploadRecording(db: AppDB, source: LocalRecording, grant: Archiv
       clearTimeout(timer)
       wake = undefined
     })
+  function beginDrain() {
+    if (!settled && timer === undefined) timer = setTimeout(() => controller.abort(), 20000)
+  }
   return {
+    localInterval,
+    beginDrain,
     done,
     committed() {
       if (ending || settled) return
@@ -105,7 +114,7 @@ export function uploadRecording(db: AppDB, source: LocalRecording, grant: Archiv
     finish() {
       if (!ending && !settled) {
         ending = true
-        timer = setTimeout(() => controller.abort(), 20000)
+        beginDrain()
         wake?.()
         wake = undefined
       }

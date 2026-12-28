@@ -81,10 +81,10 @@ export function recordAudio(
   fault: () => void,
   grant?: ArchiveGrant,
 ) {
-  const interval = crypto.randomUUID()
+  const transfer = grant ? uploadRecording(db, { sessionId, startedAt, consentAt }, grant) : undefined
+  const interval = transfer?.localInterval ?? crypto.randomUUID()
   const write = (signal: AbortSignal, block?: AudioBlock) =>
     storeAudio(db, sessionId, startedAt, interval, consentAt, signal, block)
-  const transfer = grant ? uploadRecording(db, { sessionId, startedAt, interval, consentAt }, grant) : undefined
   const failed = () => {
     transfer?.cancel()
     fault()
@@ -98,6 +98,7 @@ export function recordAudio(
     uploaded: transfer?.done,
     cancelUpload: transfer?.cancel,
     async stop() {
+      transfer?.beginDrain()
       if (!(await buffer.stop())) return false
       const signal = AbortSignal.timeout(3000)
       try {

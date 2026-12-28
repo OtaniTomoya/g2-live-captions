@@ -100,7 +100,9 @@ export function audioService(service: ArchiveService, signal: AbortSignal, activ
         check()
         if (r.status !== status) {
           const reasons = { 403: 'access', 404: 'missing', 409: 'conflict', 412: 'changed', 429: 'busy' } as const
-          throw new ArchiveFailure(reasons[r.status as keyof typeof reasons] ?? 'transfer')
+          throw new ArchiveFailure(
+            reasons[r.status as keyof typeof reasons] ?? (r.status >= 500 ? 'transfer' : 'invalid'),
+          )
         }
         return new ArrayBuffer(0)
       }
