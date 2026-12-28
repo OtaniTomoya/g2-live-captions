@@ -11,7 +11,12 @@ export default defineConfig({
         test: {
           name: 'calendar-worker',
           include: ['test/worker/**/*.test.ts'],
-          exclude: ['test/worker/reminder-*.test.ts', 'test/worker/audience-*.test.ts', 'test/worker/script-*.test.ts'],
+          exclude: [
+            'test/worker/reminder-*.test.ts',
+            'test/worker/audience-*.test.ts',
+            'test/worker/script-*.test.ts',
+            'test/worker/slides-*.test.ts',
+          ],
         },
       },
       {
@@ -63,6 +68,23 @@ export default defineConfig({
           }),
         ],
         test: { name: 'script-worker', include: ['test/worker/script-*.test.ts'] },
+      },
+      {
+        plugins: [
+          cloudflareTest({
+            wrangler: { configPath: './worker/slides/wrangler.jsonc' },
+            remoteBindings: false,
+            miniflare: {
+              bindings: {
+                APP_ORIGIN: 'https://app.invalid',
+                SERVICE_ORIGIN: 'https://slides.invalid',
+                EXTENSION_ORIGIN: 'chrome-extension://' + 'a'.repeat(32),
+                SLIDE_KEY: 'g2sl_' + 'a'.repeat(43),
+              },
+            },
+          }),
+        ],
+        test: { name: 'slides-worker', include: ['test/worker/slides-*.test.ts'] },
       },
     ],
   },
