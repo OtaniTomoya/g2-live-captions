@@ -1,5 +1,7 @@
 import Dexie, { type EntityTable, liveQuery, type Table } from 'dexie'
 import { z } from 'zod'
+import type { RecordingLink, Removal } from './audio/archive-groups'
+import { unlinkRecording } from './audio/archive-unlink'
 import type { ConversationAI } from './config'
 import { hasVisibleText } from './file-text'
 import { BUILTIN_MODES, isCaptionsOnly, type Mode, ModeSchema } from './modes'
@@ -218,6 +220,8 @@ export class AppDB extends Dexie {
   overviews!: EntityTable<import('./folder-overview').Overview, 'folderId'>
   folders!: EntityTable<Folder, 'id'>
   modes!: EntityTable<Mode, 'id'>
+  recordingLinks!: EntityTable<RecordingLink, 'group'>
+  recordingRemovals!: EntityTable<Removal, 'group'>
   audioInfo!: EntityTable<import('./audio/archive').RecordingInfo, 'sessionId'>
   audioChunks!: Table<import('./audio/archive-pages').StoredBlock, [string, number]>
   sessions!: EntityTable<SessionRow, 'id'>
@@ -253,6 +257,7 @@ export class AppDB extends Dexie {
     this.version(15).stores({ cards: 'id' })
     this.version(19).stores({ reminders: 'id,at' })
     this.version(25).stores({ voices: 'id,modeId' })
+    this.version(27).stores({ recordingLinks: 'group,sessionId,&[sessionId+origin]', recordingRemovals: 'group' })
     this.version(26).stores({ voices: 'id,modeId,expiresAt', voiceClock: 'id' })
     this.version(24).stores({ voiceModel: 'id', voiceFiles: 'path' })
     this.version(23).stores({ audioInfo: 'sessionId,samples', audioChunks: '[sessionId+seq],sessionId' })
@@ -465,6 +470,15 @@ export async function finalizeSession(
       return schedule ? 'savedWithMinutesJob' : 'saved'
     },
   )
+  if (result === 'deleted') {
+    try {
+      await db.transaction('rw', db.sessions, db.recordingLinks, async () => {
+        if (!(await db.sessions.get(id))) await db.recordingLinks.where('sessionId').equals(id).delete()
+      })
+    } catch {
+      // No audio was committed, so there is no remote interval to remove.
+    }
+  }
   // Session recovery must not depend on temporary calendar storage.
   await discardMeeting(db, id)
   return result
@@ -575,6 +589,8 @@ export async function deleteSession(db: AppDB, id: string): Promise<void> {
       db.meetings,
       db.audioInfo,
       db.audioChunks,
+      db.recordingLinks,
+      db.recordingRemovals,
     ],
     async () => {
       await invalidateFolder(db, (await db.sessions.get(id))?.folderId)
@@ -582,6 +598,7 @@ export async function deleteSession(db: AppDB, id: string): Promise<void> {
       await db.meetings.delete(id)
       await db.audioChunks.where('sessionId').equals(id).delete()
       await db.audioInfo.delete(id)
+      await unlinkRecording(db, id)
       await db.recaps.delete(id)
       await db.tasks.where('sessionId').equals(id).delete()
       await db.segments.where('sessionId').equals(id).delete()
@@ -836,6 +853,8 @@ export async function deleteAllData(db: AppDB, seed: readonly Mode[] = [], id?: 
       db.sessions.clear(),
       db.audioChunks.clear(),
       db.audioInfo.clear(),
+      db.recordingLinks.clear(),
+      db.recordingRemovals.clear(),
       db.meetings.clear(),
       db.lensPreferences.clear(),
       db.reminders.clear(),

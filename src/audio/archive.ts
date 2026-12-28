@@ -2,6 +2,7 @@ import type { AppDB } from '../db'
 import { abortable } from '../llm/client'
 import { ArchiveBuffer, type AudioBlock } from './archive-buffer'
 import type { PlaybackRange } from './archive-pages'
+import { unlinkRecording } from './archive-unlink'
 import { type ArchiveGrant, uploadRecording } from './archive-upload'
 
 export type RecordingInterval = PlaybackRange & { consentAt: number; samples: number; complete: boolean }
@@ -9,11 +10,16 @@ export type RecordingInfo = { sessionId: string; samples: number; intervals: Rec
 export const hourSamples = 16000 * 3600
 
 export async function removeAudio(db: AppDB, id: string) {
-  await db.transaction('rw', db.sessions, db.audioChunks, db.audioInfo, async () => {
-    if ((await db.sessions.get(id))?.endedAt === null) throw Error()
-    await db.audioChunks.where('sessionId').equals(id).delete()
-    await db.audioInfo.delete(id)
-  })
+  await db.transaction(
+    'rw',
+    [db.sessions, db.audioChunks, db.audioInfo, db.recordingLinks, db.recordingRemovals],
+    async () => {
+      if ((await db.sessions.get(id))?.endedAt === null) throw Error()
+      await db.audioChunks.where('sessionId').equals(id).delete()
+      await db.audioInfo.delete(id)
+      await unlinkRecording(db, id)
+    },
+  )
 }
 
 export async function storeAudio(
