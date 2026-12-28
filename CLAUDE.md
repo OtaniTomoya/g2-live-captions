@@ -47,6 +47,7 @@ agents.
 - When a chunk is done (a usable build), open `dev` → `main`, get it reviewed the same way, merge.
 
 ## Repo map
+- §177 src/ui/archive-manager.tsx and src/audio/archive-catalog.ts manage the private recording list and removal. See test/archive-manager.test.tsx and test/archive-catalog.test.ts.
 - §176 src/audio/archive-groups.ts links local sessions to private archive groups and queues deletion in Dexie v27. See test/archive-groups.test.ts.
 - §175 src/audio/archive-upload.ts reads committed blocks via archive-source.ts, independently of recording. See test/archive-upload.test.ts.
 - §174 src/audio/archive-cipher.ts and archive-client.ts encrypt, verify and transfer individual recording blocks. Tests in test/archive-{cipher,client}.test.ts.

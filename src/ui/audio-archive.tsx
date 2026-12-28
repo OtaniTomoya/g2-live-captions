@@ -2,7 +2,9 @@ import { liveQuery } from 'dexie'
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { type RecordingInfo, type RecordingInterval, removeAudio } from '../audio/archive'
 import { readPage } from '../audio/archive-pages'
+import { archiveOrigin } from '../providers'
 import { archiveWav } from '../stt/gemini-wav'
+import { ArchiveManager } from './archive-manager'
 import { Hint, Page, WarnCard } from './common'
 import type { LiveSession } from './controller'
 import { useEnv } from './env'
@@ -77,7 +79,9 @@ function DeleteAudio({ id }: { id: string }) {
         if (
           !(await overlays.confirm({
             header: 'この会話の音声を削除しますか',
-            message: 'すべての録音区間を削除します。元に戻せません。文字起こしや要約は残ります。',
+            message:
+              'すべての録音区間を削除します。元に戻せません。文字起こしや要約は残ります。' +
+              (archiveOrigin() ? 'クラウドに保管した録音は「保存した音声」で別途削除してください。' : ''),
             confirm: '音声を削除',
             destructive: true,
           }))
@@ -99,6 +103,7 @@ export function AudioSettings() {
   const rows = useRecordings()
   return (
     <Page title="保存した音声" back={true}>
+      <ArchiveManager />
       <Hint>
         会話中に「音声も保存する」で全員の同意を確認したときだけ、この端末に保存します。一時停止やマイクの変更で停止します。保存した会話から再生できます。会話を削除すると音声も消えます。
       </Hint>

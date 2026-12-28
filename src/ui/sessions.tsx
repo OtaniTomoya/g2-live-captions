@@ -10,6 +10,7 @@ import {
   validSessionTitle,
 } from '../db'
 import type { Format } from '../documents'
+import { archiveOrigin } from '../providers'
 import type { TaskRow } from '../tasks'
 import { SavedAudio } from './audio-archive'
 import { CodeAnswer } from './code-answer'
@@ -908,7 +909,8 @@ export function SessionDetailPage({
     const ok = await env.overlays.confirm({
       header: 'この会話を削除しますか',
       message:
-        '音声・場所・文字起こし・キュー・議事録・保存した要約と、この会話から追加したやることが削除されます。所属フォルダの概要も消えます。元に戻せません。',
+        '音声・場所・文字起こし・キュー・議事録・保存した要約と、この会話から追加したやることが削除されます。所属フォルダの概要も消えます。元に戻せません。' +
+        (archiveOrigin() ? 'クラウドに保管した録音は「保存した音声」で別途削除してください。' : ''),
       confirm: '削除',
       destructive: true,
     })
