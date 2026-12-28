@@ -54,13 +54,20 @@ export async function loadCatalog(db: AppDB, service: ArchiveService, signal: Ab
       await removePendingRecording(db, bound, target, signal, active, revision)
       check()
       return
-    } else if (target !== null) {
+    }
+    const acknowledged = new Set(target === null ? groups.keys() : [target])
+    if (target !== null) {
       await api.remove(revision, target)
     } else {
+      // A local deletion may have queued an already expired group since the list was loaded.
+      await db.recordingRemovals.each((row) => {
+        if (row.origin === bound.origin) acknowledged.add(row.group)
+      })
+      await available()
       await api.wipe(revision)
     }
     await db.transaction('rw', db.recordingRemovals, async () => {
-      for (const id of target === null ? groups.keys() : [target]) {
+      for (const id of acknowledged) {
         if ((await db.recordingRemovals.get(id))?.origin === bound.origin) await db.recordingRemovals.delete(id)
       }
     })

@@ -34,6 +34,7 @@ function Unlocked({ origin, close }: { origin: string; close: () => void }) {
   const [catalog, display] = useState<ArchiveCatalog>()
   const [message, report] = useState('')
   const [busy, wait] = useState(false)
+  const anchor = useRef<HTMLElement>(null)
   const running = useRef(false)
   const [life] = useState(() => new AbortController())
   const { signal } = life
@@ -57,6 +58,8 @@ function Unlocked({ origin, close }: { origin: string; close: () => void }) {
       if (!active()) lock()
     }
     const off = [nav.subscribe(lock), store.subscribe(check), controller.subscribe(check)]
+    const page = anchor.current?.closest('.ion-page')
+    page?.addEventListener('ionViewWillLeave', lock)
     const playback = controller.playbackSignal
     playback?.addEventListener('abort', lock)
     window.addEventListener('pagehide', lock)
@@ -65,6 +68,7 @@ function Unlocked({ origin, close }: { origin: string; close: () => void }) {
     return () => {
       life.abort()
       for (const f of off) f()
+      page?.removeEventListener('ionViewWillLeave', lock)
       playback?.removeEventListener('abort', lock)
       window.removeEventListener('pagehide', lock)
       document.removeEventListener('visibilitychange', check)
@@ -115,7 +119,7 @@ function Unlocked({ origin, close }: { origin: string; close: () => void }) {
   return (
     <>
       <Hint>認証キーはこの画面でのみ使います。画面を離れるとロックします。</Hint>
-      <ion-item>
+      <ion-item ref={anchor}>
         <ion-input
           label="保管先の認証キー"
           labelPlacement="stacked"

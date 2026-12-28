@@ -129,3 +129,22 @@ it('explains the request limit', async () => {
   await click(byText('一覧を読み込む', 'ion-button'))
   await vi.waitFor(() => expect(top().textContent).toContain('利用回数の上限'))
 })
+it('locks and aborts requests when another page covers the manager within settings', async () => {
+  const { env } = await open()
+  fetcher.mockImplementation(() => new Promise(() => {}))
+  await click(byText('一覧を読み込む', 'ion-button'))
+  await vi.waitFor(() => expect(fetcher).toHaveBeenCalledOnce())
+  const page = top()
+  env.nav.push(
+    <Page title="天気">
+      <span>地域</span>
+    </Page>,
+  )
+  page.dispatchEvent(new Event('ionViewWillLeave'))
+  await settle()
+  expect(fetcher.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
+  env.nav.pop()
+  await settle()
+  expect(top()).toBe(page)
+  expect(top().querySelector('ion-input')).toBeNull()
+})

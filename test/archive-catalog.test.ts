@@ -80,3 +80,17 @@ it.each([group, null])('clears a removal queued after loading the approved group
   await catalog.remove(target)
   expect(await db.recordingRemovals.count()).toBe(0)
 })
+it('clears absent groups queued before wipe but preserves later and unrelated removals', async () => {
+  const expired = { group: crypto.randomUUID(), origin }
+  const later = { group: crypto.randomUUID(), origin }
+  const other = { group: crypto.randomUUID(), origin: 'https://other.invalid' }
+  fetcher.mockResolvedValueOnce(Response.json({ revision, intervals: [] })).mockImplementationOnce(async () => {
+    await db.recordingRemovals.add(later)
+    return new Response(null, { status: 204 })
+  })
+  const catalog = await loadCatalog(db, service, signal, active)
+  await db.recordingRemovals.bulkAdd([expired, other])
+  await catalog.remove(null)
+  expect(await db.recordingRemovals.get(expired.group)).toBeUndefined()
+  expect(await db.recordingRemovals.bulkGet([later.group, other.group])).toEqual([later, other])
+})
