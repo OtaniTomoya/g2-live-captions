@@ -341,9 +341,9 @@ export function browserChannel(
   } catch {
     close()
   }
-  function audio(pcm: ArrayBuffer, offset: number) {
+  function audio(pcm: ArrayBuffer, offset: number, allowed: () => Promise<boolean>) {
     try {
-      return outgoing?.submit(pcm, offset) ?? false
+      return outgoing?.submit(pcm, offset, allowed) ?? false
     } catch {
       close()
       return false

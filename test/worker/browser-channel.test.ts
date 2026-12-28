@@ -266,13 +266,13 @@ it.each([true, false])('requires a single invitation and independent comparisons
   if (audio) {
     expect(start.send(jpeg(), async () => true)).toBe(false)
     const pcm = new ArrayBuffer(1280)
-    expect(start.audio(pcm, 0)).toBe(true)
+    expect(start.audio(pcm, 0, async () => true)).toBe(true)
     await expect.poll(() => sink.mock.calls.length).toBe(1)
     expect(sink.mock.calls[0]![0]).toEqual(pcm)
     expect(accept).not.toHaveBeenCalled()
     return
   }
-  expect(start.audio(new ArrayBuffer(1280), 0)).toBe(false)
+  expect(start.audio(new ArrayBuffer(1280), 0, async () => true)).toBe(false)
   expect(start.send(jpeg(), async () => true)).toBe(true)
   await expect.poll(() => pc.at(-1)).toEqual({ kind: 'ready', received: 1 })
   expect(accept).toHaveBeenCalledOnce()
@@ -304,7 +304,7 @@ async function audioPair(audio: import('../../src/browser-audio').AudioSink) {
   const verify = app.at(-1)
   if (verify?.kind !== 'verify') throw Error()
   expect(pc.at(-1)).toEqual(verify)
-  expect(start.audio(new ArrayBuffer(1280), 0)).toBe(false)
+  expect(start.audio(new ArrayBuffer(1280), 0, async () => true)).toBe(false)
   join.approve(verify.compare)
   start.approve(verify.compare)
   for (const side of [pc, app]) await expect.poll(() => side.at(-1)?.kind).toBe('ready')
@@ -317,7 +317,7 @@ it('keeps a single recent unsealed buffer and reports skipped samples', async ()
   const block = new Uint8Array(1280)
   for (let i = 0; i < 10; i++) {
     block[0] = i
-    expect(start.audio(block.buffer, i * 640)).toBe(true)
+    expect(start.audio(block.buffer, i * 640, async () => true)).toBe(true)
   }
   block.fill(0)
   await expect.poll(() => sink.mock.calls.length).toBe(2)
@@ -330,7 +330,7 @@ it('keeps a single recent unsealed buffer and reports skipped samples', async ()
 })
 it('ends audio on refused handoff without confirming delivery', async () => {
   const { pc, start } = await audioPair(async () => false)
-  start.audio(new ArrayBuffer(1280), 0)
+  start.audio(new ArrayBuffer(1280), 0, async () => true)
   await expect.poll(() => pc.at(-1)).toEqual({ kind: 'ended', uncertain: true })
 })
 it('aborts the audio sink and never hands off queued audio after closing', async () => {
@@ -342,8 +342,8 @@ it('aborts the audio sink and never hands off queued audio after closing', async
       }),
   )
   const { start, join, pc } = await audioPair(sink)
-  start.audio(new ArrayBuffer(1280), 0)
-  start.audio(new ArrayBuffer(1280), 640)
+  start.audio(new ArrayBuffer(1280), 0, async () => true)
+  start.audio(new ArrayBuffer(1280), 640, async () => true)
   await expect.poll(() => sink.mock.calls.length).toBe(1)
   join.close()
   expect(sink.mock.calls[0]![3].aborted).toBe(true)
@@ -353,8 +353,8 @@ it('aborts the audio sink and never hands off queued audio after closing', async
 })
 it('stops on duplicate or regressing capture positions', async () => {
   const { start, pc } = await audioPair(async () => true)
-  expect(start.audio(new ArrayBuffer(1280), 640)).toBe(true)
-  expect(start.audio(new ArrayBuffer(1280), 640)).toBe(false)
+  expect(start.audio(new ArrayBuffer(1280), 640, async () => true)).toBe(true)
+  expect(start.audio(new ArrayBuffer(1280), 640, async () => true)).toBe(false)
   expect(pc.at(-1)?.kind).toBe('ended')
 })
 it('skips stale unsent audio on a full socket without advancing HPKE', async () => {
@@ -362,9 +362,9 @@ it('skips stale unsent audio on a full socket without advancing HPKE', async () 
   const { start, socket } = await audioPair(sink)
   let bytes = 100000
   Object.defineProperty(socket, 'bufferedAmount', { get: () => bytes })
-  for (let i = 0; i < 20; i++) start.audio(new ArrayBuffer(1280), i * 640)
+  for (let i = 0; i < 20; i++) start.audio(new ArrayBuffer(1280), i * 640, async () => true)
   bytes = 0
-  start.audio(new ArrayBuffer(1280), 20 * 640)
+  start.audio(new ArrayBuffer(1280), 20 * 640, async () => true)
   await expect.poll(() => sink.mock.calls.length).toBe(1)
   expect(sink.mock.calls[0]!.slice(1, 3)).toEqual([12800, 12800])
 })
@@ -395,10 +395,10 @@ it('releases only the newest waiting audio when the 25 frame window reopens', as
     const posted = new Promise<void>((resolve) => {
       notify = resolve
     })
-    expect(start.audio(new ArrayBuffer(1280), 640 * i)).toBe(true)
+    expect(start.audio(new ArrayBuffer(1280), 640 * i, async () => true)).toBe(true)
     await posted
   }
-  for (let i = 25; i < 32; i++) expect(start.audio(new ArrayBuffer(1280), 640 * i)).toBe(true)
+  for (let i = 25; i < 32; i++) expect(start.audio(new ArrayBuffer(1280), 640 * i, async () => true)).toBe(true)
   await expect.poll(() => offsets.length).toBe(1)
   expect(count).toBe(25)
   release()
@@ -412,15 +412,33 @@ it.each(['expiry', 'wrong', 'late'])('closes on audio receipt %s', async (kind) 
   })
   const sink = vi.fn(() => blocked)
   const { socket, start, pc } = await audioPair(sink)
-  start.audio(new ArrayBuffer(1280), 0)
+  start.audio(new ArrayBuffer(1280), 0, async () => true)
   await expect.poll(() => sink.mock.calls.length).toBe(1)
   if (kind === 'wrong')
     socket.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type: 'ack', id: 2 }) }))
   else {
     vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2100)
-    if (kind === 'expiry') expect(start.audio(new ArrayBuffer(1280), 640)).toBe(false)
+    if (kind === 'expiry') expect(start.audio(new ArrayBuffer(1280), 640, async () => true)).toBe(false)
     else release()
   }
   await expect.poll(() => pc.at(-1)).toEqual({ kind: 'ended', uncertain: true })
   release()
+})
+it('rechecks the tab after sealing and refuses a changed target', async () => {
+  const sink = vi.fn(async () => true)
+  const { start, pc } = await audioPair(sink)
+  const allowed = vi.fn(async () => false)
+  expect(start.audio(new ArrayBuffer(1280), 0, allowed)).toBe(true)
+  await expect.poll(() => pc.at(-1)?.kind).toBe('ended')
+  expect(allowed).toHaveBeenCalledOnce()
+  expect(sink).not.toHaveBeenCalled()
+})
+it('sends a final waiting block after the socket drains without further input', async () => {
+  const sink = vi.fn(async () => true)
+  const { start, socket } = await audioPair(sink)
+  let bytes = 100000
+  Object.defineProperty(socket, 'bufferedAmount', { get: () => bytes })
+  expect(start.audio(new ArrayBuffer(1280), 0, async () => true)).toBe(true)
+  bytes = 0
+  await expect.poll(() => sink.mock.calls.length).toBe(1)
 })

@@ -16,12 +16,14 @@ export function audioSender(tx: SenderContext, life: Life, buffered: () => numbe
     minimum = 0,
     sealingUntil = Infinity
   const deadlines: number[] = []
-  type Item = { pcm: ArrayBuffer; offset: number; until: number }
+  type Item = { pcm: ArrayBuffer; offset: number; until: number; allowed: () => Promise<boolean> }
   let pending: Item | undefined
+  let retry: ReturnType<typeof setTimeout> | undefined
   let stalledUntil = Infinity
   life.signal.addEventListener(
     'abort',
     () => {
+      clearTimeout(retry)
       pending = undefined
       deadlines.length = 0
     },
@@ -33,17 +35,29 @@ export function audioSender(tx: SenderContext, life: Life, buffered: () => numbe
   function flush() {
     if (!life.current() || !pending || sealingUntil !== Infinity || deadlines.length >= audioWindow) return
     if (buffered() > audioFrameBytes * audioWindow) {
+      if (retry === undefined)
+        retry = setTimeout(() => {
+          retry = undefined
+          try {
+            flush()
+          } catch {
+            life.close()
+          }
+        }, 40)
       stalledUntil = Math.min(stalledUntil, life.now() + audioReceiptMs)
       arm()
       return
     }
+    clearTimeout(retry)
+    retry = undefined
     stalledUntil = Infinity
     const item = pending
     pending = undefined
     sealingUntil = item.until
     arm()
     void sealAudio(tx, next, item.offset, item.pcm)
-      .then((frame) => {
+      .then(async (frame) => {
+        if (!life.current() || !(await item.allowed())) throw Error()
         if (!life.current() || !life.post(frame)) return
         next++
         deadlines.push(life.now() + audioReceiptMs)
@@ -54,7 +68,7 @@ export function audioSender(tx: SenderContext, life: Life, buffered: () => numbe
       .catch(life.close)
   }
   return {
-    submit(pcm: ArrayBuffer, offset: number) {
+    submit(pcm: ArrayBuffer, offset: number, allowed: () => Promise<boolean>) {
       if (!life.current()) return false
       if (
         !Number.isInteger(offset) ||
@@ -65,7 +79,7 @@ export function audioSender(tx: SenderContext, life: Life, buffered: () => numbe
       )
         throw Error()
       minimum = offset + audioSamples
-      pending = { pcm: pcm.slice(0), offset, until: life.now() + audioReceiptMs }
+      pending = { allowed, pcm: pcm.slice(0), offset, until: life.now() + audioReceiptMs }
       flush()
       return true
     },
