@@ -12,7 +12,8 @@ import {
 } from '../src/config'
 import { sdkTarget } from '../src/stt/deepgram'
 
-describe.each(['g2rm_', 'g2sc_', 'g2sl_', 'g2br_', 'g2pw_', 'g2pr_'])('dedicated credential %s', (prefix) => {
+const prefixes = ['g2rm_', 'g2sc_', 'g2sl_', 'g2br_', 'g2pw_', 'g2pr_', 'g2ac_', 'g2ar_']
+describe.each(prefixes)('dedicated credential %s', (prefix) => {
   it('recognizes the private service format before settings exist', () => {
     const s = parseSettings('')
     const simulated = prefix + 'a'.repeat(42) + 'A'
