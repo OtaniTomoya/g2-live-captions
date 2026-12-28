@@ -105,6 +105,7 @@ function DeleteAudio({ id }: { id: string }) {
   )
 }
 export function AudioSettings() {
+  const playing = useRef<(() => void) | null>(null)
   const rows = useRecordings()
   return (
     <Page title="保存した音声" back={true}>
@@ -122,7 +123,7 @@ export function AudioSettings() {
         <ion-list inset={true}>
           {rows.map((r) =>
             r.recovery?.ready ? (
-              <Player key={r.sessionId} info={r} />
+              <Player key={r.sessionId} info={r} playing={playing} />
             ) : (
               <ion-item key={r.sessionId}>
                 <ion-label class="ion-text-wrap">
@@ -145,7 +146,7 @@ export function SavedAudio({ id }: { id: string }) {
   if (rows === null) return <WarnCard>音声を読み込めませんでした。</WarnCard>
   return info?.sessionId === id ? <Player info={info} /> : null
 }
-function Player({ info }: { info: RecordingInfo }) {
+function Player({ info, playing }: { info: RecordingInfo; playing?: { current: (() => void) | null } }) {
   const { nav, controller, store } = useEnv()
   const audio = useRef<HTMLAudioElement>(null)
   const cancel = useRef<() => void>(() => {})
@@ -164,15 +165,17 @@ function Player({ info }: { info: RecordingInfo }) {
       document.removeEventListener('visibilitychange', stop)
       stop()
     }
-  }, [info, nav])
+  }, [info.sessionId, nav])
   async function load(row: RecordingInterval, offset: number) {
     cancel.current()
     const el = audio.current
     const signal = controller.playbackSignal ?? controller.historySignal
     if (!el || document.hidden || signal?.aborted) return
+    playing?.current?.()
     let active = true
     let url = ''
     const stop = () => {
+      if (playing?.current === stop) playing.current = null
       active = false
       signal?.removeEventListener('abort', stop)
       if (url) {
@@ -186,6 +189,7 @@ function Player({ info }: { info: RecordingInfo }) {
       cancel.current = () => {}
     }
     signal?.addEventListener('abort', stop)
+    if (playing) playing.current = stop
     cancel.current = stop
     set('音声を準備中…')
     try {

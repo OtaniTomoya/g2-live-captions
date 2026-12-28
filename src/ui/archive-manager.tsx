@@ -93,7 +93,7 @@ function Unlocked({ origin, close }: { origin: string; close: () => void }) {
           new Date(row.created).toLocaleString('ja-JP') +
           '受付の約' +
           Math.ceil(row.samples / 16000) +
-          '秒を、暗号化を解除して端末に保存します。会話や自動削除の対象から独立して残ります。不要になったら手動で削除してください。',
+          '秒を、暗号化を解除して端末に保存します。会話の自動削除後も残ります。復元に時間がかかります。画面を開いたままお待ちください。不要になったら手動で削除してください。',
         confirm: '端末に復元',
         signal,
       })

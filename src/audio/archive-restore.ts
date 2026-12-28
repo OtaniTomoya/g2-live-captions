@@ -1,5 +1,6 @@
 import { archiveRow, recoverySecret, samplesPerHour } from '../archive-protocol'
 import type { AppDB } from '../db'
+import { abortable } from '../llm/client'
 import { archiveOrigin } from '../providers'
 import { removeAudio } from './archive'
 import { ArchiveFailure, type ArchiveService, audioService, type RemoteInterval } from './archive-client'
@@ -68,6 +69,8 @@ export async function restoreInterval(
     const read = await api.reader(row, secret)
     let total = 0
     for (let seq = 0; seq < row.blocks; seq++) {
+      // Leave headroom for the seal and other requests under the Worker's 120/minute limit.
+      if (seq > 0) await abortable(new Promise<void>((resolve) => setTimeout(resolve, 600)), signal)
       await db.transaction('r', [db.audioInfo, db.deletion], reservation)
       const block = await read(seq)
       total += block.pcm.length
@@ -80,7 +83,7 @@ export async function restoreInterval(
           await db.audioChunks.add({ ...block, sessionId, interval, seq })
           if (seq + 1 === row.blocks) {
             if (total !== row.samples) throw new ArchiveFailure('invalid')
-            info.recovery.ready = true
+            info.recovery = { ...recovery, ready: true }
             info.intervals = [
               {
                 sessionId,

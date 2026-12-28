@@ -149,3 +149,32 @@ it('reserves the remaining local quota before a concurrent restore can download'
   expect(reason).toMatchObject({ reason: 'capacity' })
   expect(fetcher).toHaveBeenCalledTimes(2)
 })
+it('paces a five-minute restore below the Worker limit of 120 requests per minute', async () => {
+  const c = await intervalCipher(secret, group, row.interval, signal)
+  const record = { ...row, blocks: 150, samples: 150 * 32000 }
+  const data = { pcm: new Int16Array(32000), at: 1 }
+  const times: number[] = []
+  fetcher.mockImplementation(async () => {
+    const seq = times.length - 1
+    times.push(Date.now())
+    return binary(seq < 0 ? await c.seal(record.blocks, record.samples) : await c.block(seq, data))
+  })
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+  try {
+    const result = restoreInterval(db, service, record, secret, signal, active)
+    let pending = true
+    result.then(
+      () => (pending = false),
+      () => (pending = false),
+    )
+    while (pending) {
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      if (vi.getTimerCount()) await vi.runOnlyPendingTimersAsync()
+    }
+    await result
+    expect(times).toHaveLength(151)
+    for (let i = 120; i < times.length; i++) expect(times[i]! - times[i - 120]!).toBeGreaterThan(60000)
+  } finally {
+    vi.useRealTimers()
+  }
+})

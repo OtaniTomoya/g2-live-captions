@@ -212,3 +212,42 @@ it('only exposes verified copies for playback and lets users discard interrupted
   expect(top().textContent).toContain('途中まで')
   expect(fetcher).not.toHaveBeenCalled()
 })
+it('keeps one prepared recording and leaves it alone when an unrelated recording is removed', async () => {
+  const { env, db } = await harness()
+  const revoke = vi.spyOn(URL, 'revokeObjectURL')
+  try {
+    for (const created of [1, 2, 3]) {
+      const sessionId = 'restored-' + crypto.randomUUID()
+      const interval = crypto.randomUUID()
+      await db.audioInfo.add({
+        sessionId,
+        recovery: { origin, remote: interval, created, ready: true },
+        samples: 2,
+        intervals: [{ sessionId, interval, consentAt: null, first: 0, count: 1, samples: 2, complete: true }],
+      })
+      await db.audioChunks.add({ sessionId, seq: 0, interval, at: 1, pcm: Int16Array.of(5, 2) })
+    }
+    env.nav.selectTab('settings')
+    await settle()
+    env.nav.push(<AudioSettings />)
+    await vi.waitFor(() => expect(top().querySelectorAll('audio')).toHaveLength(3))
+    const players = top().querySelectorAll('audio')
+    const prepare = [...top().querySelectorAll<HTMLElement>('ion-button')].filter((el) =>
+      el.textContent?.includes('0〜1秒'),
+    )
+    await click(prepare[0]!)
+    await vi.waitFor(() => expect(players[0]?.src).toMatch(/^blob:/))
+    const first = players[0]!.src
+    await click(prepare[1]!)
+    await vi.waitFor(() => expect(players[1]?.src).toMatch(/^blob:/))
+    const second = players[1]!.src
+    expect.soft(revoke).toHaveBeenCalledWith(first)
+    const oldest = (await db.audioInfo.toArray()).find((r) => r.recovery?.created === 1)!
+    await db.audioInfo.delete(oldest.sessionId)
+    await vi.waitFor(() => expect(top().querySelectorAll('audio')).toHaveLength(2))
+    expect(revoke).not.toHaveBeenCalledWith(second)
+    expect(players[1]?.src).toBe(second)
+  } finally {
+    revoke.mockRestore()
+  }
+})
