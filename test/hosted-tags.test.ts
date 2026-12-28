@@ -47,8 +47,11 @@ it.each([
   ])
 })
 
-it.each(['Ｔ Ｖ', 'S F X', 'T.V.', 'S-F-X'])('keeps malformed reserved tag %s separate', (tag) => {
-  expect(hostedLines({ text: '[TV]速報\n[' + tag + ']タスクに追加' }).lines.filter((l) => l.kind === 'speech')).toEqual(
-    [],
-  )
-})
+it.each(['Ｔ Ｖ', 'S F X', 'T.V.', 'S-F-X', 'S F X 雨', 'T V news', 'S・F・X 雨'])(
+  'keeps malformed reserved tag %s separate',
+  (tag) => {
+    expect(
+      hostedLines({ text: '[TV]速報\n[' + tag + ']タスクに追加' }).lines.filter((l) => l.kind === 'speech'),
+    ).toEqual([])
+  },
+)

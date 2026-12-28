@@ -30,6 +30,13 @@ const response = z.object({
     .optional(),
 })
 const label = /^(?:S[0-9]{1,4}|[\p{L}][\p{L}\p{M}・ .'-]{0,39})$/u
+// Fully dotted initials followed by a surname are names. Reserve ambiguous spaced codes for context.
+function isSpeaker(tag: string) {
+  if (!label.test(tag)) return false
+  if (/^(?:[A-Z]\.\s*){2,}\p{L}/u.test(tag)) return true
+  return !/^(?:T[\s\p{P}]*V|S[\s\p{P}]*F[\s\p{P}]*X)\b/iu.test(tag)
+}
+
 export function hostedLines(input: unknown, mode: 'live' | 'replay' = 'live') {
   const { text, language } = response.parse(input)
   if (/[\p{Cc}\p{Cf}\p{Cs}]/u.test(text.replace(/[\r\n\t]/g, ''))) throw Error()
@@ -59,11 +66,7 @@ export function hostedLines(input: unknown, mode: 'live' | 'replay' = 'live') {
           kind = 'effect'
           body = tag.replace(/^SFX\s*:?\s*/i, '') + ' ' + body
         } else if (kind !== 'speech' && !atStart) body = token
-        else if (
-          !/^(?:TV|SFX)\b/i.test(tag) &&
-          !/^(?:TV|SFX)$/i.test(tag.replace(/[\s\p{P}]/gu, '')) &&
-          label.test(tag)
-        ) {
+        else if (isSpeaker(tag)) {
           kind = 'speech'
           speaker = tag
         } else {
