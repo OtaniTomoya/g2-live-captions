@@ -1,5 +1,6 @@
 import type { EvenHubEvent } from '@evenrealities/even_hub_sdk'
 import { agentIssue } from '../agent'
+import { recordAudio } from '../audio/archive'
 import {
   AudioInput,
   bridgeMic,
@@ -277,6 +278,12 @@ function startUse(mode: Mode, ai: ConversationAI) {
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
 interface Run {
+  audioConsent?: string | undefined
+  archive?: ReturnType<typeof recordAudio> | undefined
+  archiveClosing?: Promise<void> | undefined
+  archiveFailed?: boolean
+  archiveLoss?: boolean
+  archiveLastFrame?: number | undefined
   routeAllowed?: (surface: 'cueAgent' | 'actionAgent') => boolean
   memoryConsent?: string | undefined
   pendingNote?: string | undefined
@@ -384,6 +391,10 @@ export class LifecycleController implements AppController {
   private onFirstMic: (() => void) | undefined
   private locationRequest: AbortController | undefined
   private runGen = 0
+  private playbackLifetime = new AbortController()
+  get playbackSignal() {
+    return this.playbackLifetime.signal
+  }
   private historyLifetime = new AbortController()
   private starts = new AbortController()
   /** Covers the initial session write or resume checkpoint as well as the page wait. */
@@ -581,6 +592,15 @@ export class LifecycleController implements AppController {
             return
           }
           if (this.askTile) return this.askTile.push(f)
+          if (this.run?.archive) {
+            const last = this.run.archiveLastFrame
+            if (!this.canArchive(this.run) || (last !== undefined && f.at - last >= GAP_MIN_MS))
+              void this.stopAudioArchive()
+            else {
+              this.run.archiveLastFrame = f.at
+              this.run.archive.push(f)
+            }
+          }
           this.checkSink?.(f)
           this.speech.current?.push(
             this.run ? { ...f, searchEpoch: this.web.epoch, translationEpoch: this.run.translation.epoch } : f,
@@ -1128,9 +1148,71 @@ export class LifecycleController implements AppController {
       (this.engine.canFinishMinutes && (!!this.speech.current?.finish || this.speech.finishingLocal))
     )
   }
+  private canArchive(run: Run) {
+    const mic = this.audio.current
+    return (
+      this.run === run &&
+      run.phase === 'live' &&
+      run.persisted &&
+      run.recordingDesired &&
+      !run.presentation &&
+      !this.disposed &&
+      !this.hubBackground &&
+      !this.hubSuspended &&
+      !globalThis.document?.hidden &&
+      !this.d.getSettings().privateMode &&
+      !this.dictation &&
+      !this.phoneCapture &&
+      !this.askTile &&
+      mic.kind === 'on' &&
+      mic.source === run.mic
+    )
+  }
+
+  beginAudioArchive(token: string) {
+    const run = this.run
+    if (!token || !run || !this.canArchive(run) || run.archive || run.archiveClosing || run.audioConsent !== token)
+      return false
+    run.audioConsent = undefined
+    run.archiveFailed = false
+    run.archiveLastFrame = undefined
+    run.archive = recordAudio(this.d.db, run.id, run.startedAt, this.now(), () => {
+      run.archiveLoss = true
+      run.archiveFailed = true
+      if (this.run === run) this.changed()
+    })
+    this.changed()
+    return true
+  }
+
+  private closeArchive(run: Run) {
+    run.audioConsent = undefined
+    const archive = run.archive
+    if (!archive) return run.archiveClosing
+    run.archive = undefined
+    run.archiveClosing = archive.stop().then(() => {
+      run.archiveClosing = undefined
+      if (this.run === run) this.changed()
+    })
+    return run.archiveClosing
+  }
+
+  async stopAudioArchive() {
+    const run = this.run
+    if (!run) return
+    const done = this.closeArchive(run)
+    this.changed()
+    await done
+  }
+
   private changed(): void {
     if (this.disposed) return
     this.expireMeeting()
+    if (this.run) {
+      const run = this.run
+      if (!this.canArchive(run) || (run.archiveFailed && run.archive)) this.closeArchive(run)
+      else if (!run.archive && !run.archiveClosing) run.audioConsent ??= crypto.randomUUID()
+    }
     // Mic status follows the capture state; idle with an unconfirmed close names the retry gesture.
     const mic = micStatusLine(this.audio.current)
     const idleClose = this.idleCloseError
@@ -1165,7 +1247,11 @@ export class LifecycleController implements AppController {
               ? this.holdReason
               : this.dictation
                 ? STATUS_TEXT.dictating
-                : this.draftNotice?.text
+                : this.run?.archiveFailed
+                  ? '音声保存失敗'
+                  : this.run?.archive
+                    ? '音声保存中'
+                    : this.draftNotice?.text
             : undefined) ??
             (this.run?.followup?.busy && this.run.phase === 'live' && (!status || status.text === STATUS_TEXT.listening)
               ? status
@@ -1247,6 +1333,9 @@ export class LifecycleController implements AppController {
       llmCalls: run.llmCalls,
       costUsd: run.costUsd,
       persisted: run.persisted,
+      ...(run.audioConsent && { audioConsent: run.audioConsent }),
+      ...(run.archive && { archiving: true }),
+      ...(run.archiveFailed && { archiveFailed: true }),
       speechContext: run.speechContext,
       ringNotes: run.ringNotes,
     }
@@ -1433,6 +1522,8 @@ export class LifecycleController implements AppController {
       this.suspension++
       this.hubSuspended = reason
     } else if (!this.hubSuspended) this.hubSuspended = 'page'
+    this.playbackLifetime.abort()
+    if (this.run) this.changed()
     this.hub.leave()
     this.closeReader()
     this.locationRequest?.abort()
@@ -1453,6 +1544,9 @@ export class LifecycleController implements AppController {
       this.hubSuspended = null
       this.lens.render()
     }
+    if (!this.disposed && !this.hubBackground && !this.hubSuspended && this.playbackSignal.aborted)
+      this.playbackLifetime = new AbortController()
+    if (this.run) this.changed()
     this.resumeJobs()
   }
 
@@ -1989,7 +2083,7 @@ export class LifecycleController implements AppController {
   }
 
   /** Phone End / actions menu / paused DOUBLE_CLICK: finalize (SPEC §10). */
-  async end(): Promise<undefined | 'incomplete'> {
+  async end(): Promise<undefined | 'incomplete' | 'audioFailed' | 'bothIncomplete'> {
     const result = await this.finalize('end')
     if (result === 'failed') throw new Error(SAVE_ERROR)
     return result
@@ -2137,8 +2231,11 @@ export class LifecycleController implements AppController {
     }
     this.engine.stop()
     this.board = report(report(this.board, 'stt', null), 'llm', null)
-    if (result === 'incomplete') this.showBriefStatus('db', STATUS_TEXT.lastSaveIncomplete)
+    if (result === 'incomplete')
+      this.showBriefStatus('db', run.archiveLoss ? '会話と音声に欠落' : STATUS_TEXT.lastSaveIncomplete)
+    else if (run.archiveLoss && result !== 'failed') this.showBriefStatus('db', '音声保存失敗')
     else this.changed()
+    if (run.archiveLoss && result !== 'failed') return result === 'incomplete' ? 'bothIncomplete' : 'audioFailed'
     return result
   }
 
@@ -2216,7 +2313,8 @@ export class LifecycleController implements AppController {
     this.board = report(this.board, 'stt', null)
     this.lens.setFlags({ sttGaveUp: false, noInput: false })
     this.changed()
-    return closing
+    const saving = run && this.closeArchive(run)
+    return saving ? Promise.all([closing, saving]).then(() => {}) : closing
   }
 
   // ---- STT ----------------------------------------------------------------------------
@@ -2420,6 +2518,7 @@ export class LifecycleController implements AppController {
     // Same target (settings save + explicit UI call): join, never restart capture.
     if (source === run.mic) return inflight?.done
     this.dictation?.cancel()
+    this.closeArchive(run)
     run.mic = source
     this.changed()
     if (gen !== this.runGen || this.micStartGen !== gen || !run.recordingDesired || this.sttBlocked) return
@@ -2819,6 +2918,7 @@ export class LifecycleController implements AppController {
       },
       true,
     )
+    this.closeArchive(run)
     this.dictation = job
     job.start((emit) => this.sttFactory(record, emit))
     this.changed()
@@ -3257,6 +3357,8 @@ export class LifecycleController implements AppController {
         this.closeAsk()
         this.closeSessionRing()
         this.hubBackground = true
+        this.playbackLifetime.abort()
+        if (this.run) this.changed()
         this.interruptMemory()
         if (this.reader instanceof AudienceReader) this.closeReader()
         this.reminder('', '')
@@ -4559,7 +4661,7 @@ export class LifecycleController implements AppController {
   }
 }
 
-type EndResult = undefined | 'incomplete' | 'failed'
+type EndResult = undefined | 'incomplete' | 'audioFailed' | 'bothIncomplete' | 'failed'
 
 /** Only a failed append can overflow the retry bound, independently for each table. */
 function requeue<T>(run: Run, failed: T[], pending: T[]): T[] {

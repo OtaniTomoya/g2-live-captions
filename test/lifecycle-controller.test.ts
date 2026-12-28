@@ -14008,3 +14008,138 @@ it.each([true, false])(
     }
   },
 )
+
+it.each(['pause', 'switch', 'stop', 'end'])(
+  '§140 saves only the confirmed microphone interval before %s',
+  async (boundary) => {
+    const env = setup()
+    await startPhone(env)
+    env.fb.audioFrame()
+    const id = env.live()!.id
+    const token = env.live()!.audioConsent
+    expect(token).toBeTruthy()
+    expect(env.c.beginAudioArchive(token!)).toBe(true)
+    env.fb.loudFrame()
+    if (boundary === 'pause') {
+      await done(env.c.pause())
+      await done(env.c.resume())
+    } else if (boundary === 'switch') await done(env.c.setMic('glasses'))
+    else if (boundary === 'stop') await done(env.c.stopAudioArchive())
+    else await done(env.c.end())
+    env.fb.audioFrame()
+    expect(env.c.beginAudioArchive(token!)).toBe(false)
+    if (boundary !== 'end') await done(env.c.end())
+    expect(await env.db.sessions.get(id)).toBeDefined()
+    const chunks = await env.db.audioChunks.where('sessionId').equals(id).toArray()
+    expect(chunks).toHaveLength(1)
+    expect(chunks[0]?.pcm).toHaveLength(160)
+    expect(chunks[0]?.pcm[0]).toBe(8192)
+    expect(env.transport.calls).toHaveLength(0)
+  },
+)
+it.each(['private', 'unsaved'])('§140 refuses archival in %s', async (scenario) => {
+  const env = setup({ settings: configured({ mic: 'phone', lensHintSeen: true, privateMode: scenario === 'private' }) })
+  await startPhone(env, scenario === 'private' ? 'conversation' : NO_SAVE.id)
+  env.fb.audioFrame()
+  expect(env.live()?.audioConsent).toBeUndefined()
+  expect(env.c.beginAudioArchive('expired')).toBe(false)
+  env.fb.loudFrame()
+  await done(env.c.end())
+  expect(await env.db.audioChunks.count()).toBe(0)
+})
+
+it('§140 keeps captions running after a failed archive write', async () => {
+  const env = setup()
+  await startPhone(env)
+  env.fb.audioFrame()
+  vi.spyOn(env.db.audioChunks, 'add').mockRejectedValueOnce(Error('private'))
+  expect(env.c.beginAudioArchive(env.live()!.audioConsent!)).toBe(true)
+  for (let i = 0; i < 200; i++) env.fb.loudFrame()
+  await settle()
+  expect(env.live()?.archiveFailed).toBe(true)
+  expect(env.live()?.saveIncomplete).toBe(false)
+  expect(env.live()?.archiving).toBeFalsy()
+  await say(env, '字幕は継続')
+  expect(env.live()?.transcript.at(-1)?.text).toBe('字幕は継続')
+  expect(await env.db.audioChunks.count()).toBe(0)
+  await done(env.c.end())
+})
+
+it.each(['page', 'lens', 'host'] as const)('§140 stops saving on %s exit without stopping speech', async (reason) => {
+  const env = setup()
+  await startPhone(env)
+  const id = env.live()!.id
+  env.fb.audioFrame()
+  const token = env.live()!.audioConsent!
+  expect(env.c.beginAudioArchive(token)).toBe(true)
+  env.fb.loudFrame()
+  if (reason === 'lens') env.fb.sys(OsEventTypeList.FOREGROUND_EXIT_EVENT)
+  else env.c.suspendProcessing(reason)
+  await settle()
+  expect(env.live()?.archiving).toBeFalsy()
+  expect(env.live()?.audioConsent).toBeUndefined()
+  env.fb.audioFrame()
+  env.c.resumeProcessing(true)
+  await settle()
+  expect(env.c.beginAudioArchive(token)).toBe(false)
+  expect(env.live()?.audioConsent).toBeTruthy()
+  expect(env.stt().stopped).toBe(0)
+  env.fb.audioFrame()
+  await done(env.c.end())
+  expect((await env.db.audioInfo.get(id))?.samples).toBe(160)
+})
+
+it('§140 ignores a long silence before consent', async () => {
+  const env = setup()
+  await startPhone(env)
+  env.fb.audioFrame()
+  await advance(3100)
+  await done(env.c.setMic('glasses'))
+  expect(env.c.beginAudioArchive(env.live()!.audioConsent!)).toBe(true)
+  env.fb.loudFrame()
+  expect(env.live()?.archiving).toBe(true)
+  await done(env.c.end())
+  expect(await env.db.audioChunks.count()).toBe(1)
+})
+it('§140 releases playback on host background', async () => {
+  const env = setup()
+  const signal = env.c.playbackSignal
+  env.fb.sys(OsEventTypeList.FOREGROUND_EXIT_EVENT)
+  await settle()
+  expect(signal?.aborted).toBe(true)
+  expect(env.c.playbackSignal.aborted).toBe(true)
+  env.fb.sys(OsEventTypeList.FOREGROUND_ENTER_EVENT)
+  await settle()
+  expect(env.c.playbackSignal.aborted).toBe(false)
+})
+
+it.each([true, false])('§140 reports an archive failure while ending with speech %s', async (speech) => {
+  const env = setup()
+  await startPhone(env)
+  const id = env.live()!.id
+  env.fb.audioFrame()
+  expect(env.c.beginAudioArchive(env.live()!.audioConsent!)).toBe(true)
+  env.fb.loudFrame()
+  if (speech) await say(env, '内容')
+  vi.spyOn(env.db.audioChunks, 'add').mockRejectedValueOnce(Error())
+  expect(await done(env.c.end())).toBe('audioFailed')
+  const s = await env.db.sessions.get(id)
+  expect(!!s).toBe(speech)
+  expect(s?.saveIncomplete).toBeFalsy()
+})
+
+it('§140 names both losses on the glasses after incomplete speech and failed audio', async () => {
+  const env = setup()
+  const first = session('first')
+  await env.db.sessions.add({ ...first, state: { ...first.state, recordingDesired: false }, saveIncomplete: true })
+  await env.db.segments.add({ sessionId: first.id, at: T0, text: '残った発言。', speaker: 'other' })
+  await done(env.c.init())
+  await done(env.c.resume())
+  env.fb.audioFrame()
+  expect(env.c.beginAudioArchive(env.live()!.audioConsent!)).toBe(true)
+  env.fb.loudFrame()
+  vi.spyOn(env.db.audioChunks, 'add').mockRejectedValueOnce(Error())
+  expect(await done(env.c.end())).toBe('bothIncomplete')
+  await advance(100)
+  expect(env.fb.texts.filter((t) => t.id === CONTAINER_ID.status).at(-1)?.content).toContain('会話と音声に欠落')
+})

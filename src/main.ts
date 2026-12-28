@@ -334,6 +334,7 @@ async function start(root: HTMLElement, bridge: EvenAppBridge | null) {
     'visibilitychange',
     () => {
       if (document.visibilityState !== 'visible') {
+        void main.stopAudioArchive()
         main.interruptMemory()
         return main.closeAsk()
       }

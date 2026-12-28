@@ -2,11 +2,26 @@ import { AudioSample, AudioSampleSource, BufferTarget, Output, WavOutputFormat }
 
 export async function speechWav(pcm: Float32Array) {
   if (!pcm.length || pcm.length > 16000 * 11) throw Error()
+  return monoWav(pcm)
+}
+
+export async function archiveWav(pcm: Int16Array) {
+  if (!pcm.length || pcm.length > 16000 * 60) throw Error()
+  return monoWav(pcm)
+}
+
+async function monoWav(pcm: Float32Array | Int16Array) {
   const target = new BufferTarget()
   const output = new Output({ format: new WavOutputFormat(), target })
   const source = new AudioSampleSource({ codec: 'pcm-s16' })
   output.addAudioTrack(source)
-  const frame = new AudioSample({ format: 'f32', sampleRate: 16000, numberOfChannels: 1, data: pcm, timestamp: 0 })
+  const frame = new AudioSample({
+    format: pcm instanceof Int16Array ? 's16' : 'f32',
+    sampleRate: 16000,
+    numberOfChannels: 1,
+    data: pcm,
+    timestamp: 0,
+  })
   try {
     await output.start()
     await source.add(frame)

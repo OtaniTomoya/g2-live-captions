@@ -192,6 +192,8 @@ export class AppDB extends Dexie {
   overviews!: EntityTable<import('./folder-overview').Overview, 'folderId'>
   folders!: EntityTable<Folder, 'id'>
   modes!: EntityTable<Mode, 'id'>
+  audioInfo!: EntityTable<import('./audio/archive').RecordingInfo, 'sessionId'>
+  audioChunks!: Table<import('./audio/archive-pages').StoredBlock, [string, number]>
   sessions!: EntityTable<SessionRow, 'id'>
   segments!: EntityTable<SegmentRow, 'id'>
   cues!: EntityTable<CueRow, 'id'>
@@ -224,6 +226,7 @@ export class AppDB extends Dexie {
     this.version(14).stores({ fileFolders: 'id,&key', files: 'id,folderId' })
     this.version(15).stores({ cards: 'id' })
     this.version(19).stores({ reminders: 'id,at' })
+    this.version(23).stores({ audioInfo: 'sessionId,samples', audioChunks: '[sessionId+seq],sessionId' })
     this.version(22).stores({ memoryGrants: 'id' })
     this.version(21).stores({ speechModel: 'id', speechFiles: 'path' })
     this.version(20).stores({ script: 'id' })
@@ -381,48 +384,57 @@ export async function finalizeSession(
   pendingMinutes?: { limited: boolean; sessionCap: number },
   processing?: PostRequest,
 ): Promise<FinalizeResult> {
-  const result = await db.transaction<FinalizeResult>('rw', db.sessions, db.segments, db.cues, db.places, async () => {
-    const s = await db.sessions.get(id)
-    if (!s) return 'missing'
-    if (s.endedAt !== null) return 'already'
-    const speech = await db.segments.where('sessionId').equals(id).count()
-    if (
-      !speech &&
-      !s.speechContext?.length &&
-      !s.ringNotes?.length &&
-      !(await db.cues.where('sessionId').equals(id).count())
-    ) {
-      await db.places.delete(id)
-      await db.sessions.delete(id)
-      return 'deleted'
-    }
-    // A live call may have taken the last slot after the snapshot used to plan End.
-    const schedule = pendingMinutes && validCallCount(s.llmCalls) && s.llmCalls < pendingMinutes.sessionCap
-    const post: PostJob | undefined =
-      processing && speech
-        ? {
-            id: processing.id,
-            ...(processing.memory && { memory: { ...processing.memory, state: 'skipped' as const } }),
-            revision: s.transcriptRevision ?? 0,
-            phase: 'queued',
-            spent: 0,
-            attempts: 0,
-            ...(processing.localReason
-              ? { message: processing.localReason }
-              : !validCallCount(s.llmCalls) || s.llmCalls >= processing.sessionCap
-                ? { message: '会話のAI利用上限を確認してください。端末内でのみ整理しました。' }
-                : {}),
-            destination:
-              validCallCount(s.llmCalls) && s.llmCalls < processing.sessionCap ? processing.destination : undefined,
-          }
-        : undefined
-    await db.sessions.update(id, {
-      endedAt: at,
-      ...(post && { post }),
-      ...(schedule && pendingMinutes.limited ? { endMinutesLimited: true } : {}),
-    })
-    return schedule ? 'savedWithMinutesJob' : 'saved'
-  })
+  const result = await db.transaction<FinalizeResult>(
+    'rw',
+    db.sessions,
+    db.segments,
+    db.cues,
+    db.places,
+    db.audioInfo,
+    async () => {
+      const s = await db.sessions.get(id)
+      if (!s) return 'missing'
+      if (s.endedAt !== null) return 'already'
+      const speech = await db.segments.where('sessionId').equals(id).count()
+      if (
+        !speech &&
+        !s.speechContext?.length &&
+        !(await db.audioInfo.get(id)) &&
+        !s.ringNotes?.length &&
+        !(await db.cues.where('sessionId').equals(id).count())
+      ) {
+        await db.places.delete(id)
+        await db.sessions.delete(id)
+        return 'deleted'
+      }
+      // A live call may have taken the last slot after the snapshot used to plan End.
+      const schedule = pendingMinutes && validCallCount(s.llmCalls) && s.llmCalls < pendingMinutes.sessionCap
+      const post: PostJob | undefined =
+        processing && speech
+          ? {
+              id: processing.id,
+              ...(processing.memory && { memory: { ...processing.memory, state: 'skipped' as const } }),
+              revision: s.transcriptRevision ?? 0,
+              phase: 'queued',
+              spent: 0,
+              attempts: 0,
+              ...(processing.localReason
+                ? { message: processing.localReason }
+                : !validCallCount(s.llmCalls) || s.llmCalls >= processing.sessionCap
+                  ? { message: '会話のAI利用上限を確認してください。端末内でのみ整理しました。' }
+                  : {}),
+              destination:
+                validCallCount(s.llmCalls) && s.llmCalls < processing.sessionCap ? processing.destination : undefined,
+            }
+          : undefined
+      await db.sessions.update(id, {
+        endedAt: at,
+        ...(post && { post }),
+        ...(schedule && pendingMinutes.limited ? { endMinutesLimited: true } : {}),
+      })
+      return schedule ? 'savedWithMinutesJob' : 'saved'
+    },
+  )
   // Session recovery must not depend on temporary calendar storage.
   await discardMeeting(db, id)
   return result
@@ -531,11 +543,15 @@ export async function deleteSession(db: AppDB, id: string): Promise<void> {
       db.overviews,
       db.folders,
       db.meetings,
+      db.audioInfo,
+      db.audioChunks,
     ],
     async () => {
       await invalidateFolder(db, (await db.sessions.get(id))?.folderId)
       await db.places.delete(id)
       await db.meetings.delete(id)
+      await db.audioChunks.where('sessionId').equals(id).delete()
+      await db.audioInfo.delete(id)
       await db.recaps.delete(id)
       await db.tasks.where('sessionId').equals(id).delete()
       await db.segments.where('sessionId').equals(id).delete()
@@ -788,6 +804,8 @@ export async function deleteAllData(db: AppDB, seed: readonly Mode[] = [], id?: 
     await Promise.all([
       db.deletion.clear(),
       db.sessions.clear(),
+      db.audioChunks.clear(),
+      db.audioInfo.clear(),
       db.meetings.clear(),
       db.lensPreferences.clear(),
       db.reminders.clear(),
