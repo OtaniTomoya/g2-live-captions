@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite --host 0.0.0.0 --port 5173 --strictPort",
     "build:guest": "vite build worker/audience/page --config worker/audience/page/vite.config.ts",
-    "build": "npm run build:guest && npm run build:presenter && tsc --noEmit && vite build",
+    "build": "npm run build:guest && npm run build:presenter && npm run build:browser && tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit && tsc --noEmit -p test/worker",
     "test": "npm run build:guest && vitest run",
     "check": "biome check . && npm run typecheck && npm test",
@@ -14,6 +14,7 @@
     "pack": "npm run build && evenhub pack app.json dist -o g2-live-captions.ehpk --sdk-ver 0.0.16",
     "lint": "biome check .",
     "fix": "biome check --write .",
+    "build:browser": "node browser-extension/build.mjs",
     "build:presenter": "node extension/build.mjs"
   },
   "dependencies": {

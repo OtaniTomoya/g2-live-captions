@@ -15,6 +15,6 @@
     "jsx": "react-jsx",
     "jsxImportSource": "preact"
   },
-  "include": ["extension", "src", "test", "worker", "vitest.config.ts"],
+  "include": ["browser-extension", "extension", "src", "test", "worker", "vitest.config.ts"],
   "exclude": ["test/worker"]
 }

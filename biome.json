@@ -3,6 +3,8 @@
   "files": {
     "includes": [
       "src/**",
+      "browser-extension/**",
+      "!!browser-extension/dist",
       "extension/**",
       "!!extension/dist",
       "worker/**",

@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>画面をスマホに送る</title><link rel="stylesheet" href="style.css"></head>
+<body><main>
+<header><small>ブラウザー連携</small><h1>画面をスマホに送る</h1></header>
+<p id="status" role="status" aria-live="polite">スマホと接続してください。</p>
+<p id="recovery">パネルを閉じると再接続が必要です。受領確認前に閉じても画像が届いている場合があります。再送前にスマホを確認してください。</p>
+<section id="setup">
+<label for="key">中継専用キー</label>
+<input id="key" type="password" maxlength="128" autocomplete="off" spellcheck="false">
+<p>キーはこの接続にだけ使います。接続先を確認してください。</p><code id="host"></code>
+<button type="button" id="start">接続コードを発行</button>
+</section>
+<section id="match" hidden>
+<strong id="label"></strong><output id="value"></output>
+<button type="button" id="approve" hidden>すべて一致したので接続</button>
+</section>
+<section id="screen" hidden>
+<p>送りたいタブで拡張アイコンを押してください。表示中の範囲だけを撮影します。</p>
+<button type="button" id="capture">このタブを撮影</button>
+<div id="review" hidden>
+<img id="preview" alt="スマホに送る画像">
+<p>個人情報やキーの写り込みを確認してください。スマホで受け取った後に、AIに送るか選べます。</p>
+<button type="button" id="send">この画像をスマホに送信</button>
+<button type="button" class="secondary" id="discard">画像を破棄</button>
+</div>
+</section>
+<button type="button" id="stop" class="secondary" hidden>接続を終了</button>
+</main><script type="module" src="panel.ts"></script></body></html>
