@@ -1071,7 +1071,7 @@ export class LifecycleController implements AppController {
         recent[i + 1]!.source === s.source
       )
         text += recent[++i]!.text
-      this.lens.final(text, s.speaker, s.startMs, recent[i]!.endMs)
+      this.lens.final(text, s.speaker, s.startMs, recent[i]!.endMs, undefined, s.source)
     }
     this.showStopped(run)
     this.log('session', `restore offer (${run.phase})`)

@@ -133,3 +133,24 @@ it('§109 omits bare links formed in transliterated captions', () => {
     expect(captionLines(src, INITIAL_QUIET, opts())).toEqual(['資料 続き'])
   }
 })
+
+it.each([false, true])('marks every visible tab line at each width (translated=%s)', (translated) => {
+  for (const size of ['narrow', 'medium', 'wide'] as const) {
+    const width = captionInnerWidth(size)
+    for (const word of ['遠隔の発言', 'WWW', '1234567890']) {
+      const segment: CaptionSegment = { ...other('最初' + word.repeat(90) + '最後'), source: 'tab', translated }
+      const lines = captionLines(
+        { segments: [segment], partial: null },
+        INITIAL_QUIET,
+        opts({ width, maxLines: 3, hideOwnWords: true }),
+      )
+      expect(lines).toHaveLength(3)
+      for (const line of lines) {
+        expect(line.startsWith('タブ ')).toBe(true)
+        expect(fits(line, width)).toBe(true)
+      }
+      expect(lines.join('')).toContain(translated ? '最初' : '最後')
+      if (translated) expect(lines.at(-1)).toMatch(/…$/)
+    }
+  }
+})

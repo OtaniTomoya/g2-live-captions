@@ -44,7 +44,7 @@ import { presentationText, romanize } from '../glasses/text'
 import { captionLines, INITIAL_QUIET } from '../glasses/transcript-view'
 import { abortable, realTimers, type Timers } from '../llm/client'
 import type { Mode } from '../modes'
-import { TranscriptStore } from '../transcript/store'
+import { type SpeechSource, TranscriptStore } from '../transcript/store'
 
 /**
  * Lens presentation for the lifecycle (SPEC §5): lens screen state machine, cue area, captions
@@ -229,6 +229,7 @@ export class LensDriver {
     const captions = this.captions
     const lastSpeechAt = this.lastSpeechAt
     captions.setPartial('', 'unknown', now, now)
+    captions.setPartial('', 'other', now, now, 'tab')
     return () => {
       this.captions = captions
       this.lastSpeechAt = lastSpeechAt
@@ -284,23 +285,38 @@ export class LensDriver {
     return newer
   }
 
-  partial(text: string, speaker: Speaker, startMs: number, language?: string, speechStart = startMs): void {
+  partial(
+    text: string,
+    speaker: Speaker,
+    startMs: number,
+    language?: string,
+    speechStart = startMs,
+    source: SpeechSource = 'mic',
+  ): void {
     // Keep the result start for clearing a partial even if the final has less reliable word timing.
-    if (text && this.staleTranslation(speechStart, text, language)) return
+    if (text && source === 'mic' && this.staleTranslation(speechStart, text, language)) return
     const now = this.d.now()
-    this.captions.setPartial(lensSpeech(text), speaker, startMs, now)
+    this.captions.setPartial(lensSpeech(text), speaker, startMs, now, source)
     if (text.trim() !== '') this.lastSpeechAt = now
     this.render()
   }
 
-  final(text: string, speaker: Speaker, startMs: number, endMs: number, language?: string) {
-    if (this.staleTranslation(startMs, text, language)) {
-      if (this.captions.partial && this.captions.partial.startMs <= startMs) this.partial('', speaker, startMs)
+  final(
+    text: string,
+    speaker: Speaker,
+    startMs: number,
+    endMs: number,
+    language?: string,
+    source: SpeechSource = 'mic',
+  ) {
+    if (source === 'mic' && this.staleTranslation(startMs, text, language)) {
+      const p = this.captions.partial
+      if (p && p.startMs <= startMs) this.partial('', speaker, startMs, undefined, startMs, source)
       return []
     }
     const previous = this.captions.lastId
     const now = this.d.now()
-    if (this.captions.addFinal(lensSpeech(text), speaker, startMs, endMs, now)) this.lastSpeechAt = now
+    if (this.captions.addFinal(lensSpeech(text), speaker, startMs, endMs, now, source)) this.lastSpeechAt = now
     this.render()
     return this.captions.finalsSince(previous).segments
   }
@@ -494,7 +510,12 @@ export class LensDriver {
   private applyQuiet(now: number): void {
     const sec = this.d.display().clearAfterQuietSec
     const last = this.captions.lastActivityAt
-    if (sec > 0 && last > 0 && now - last >= sec * 1000 && (this.captions.lastId > 0 || this.captions.partial))
+    if (
+      sec > 0 &&
+      last > 0 &&
+      now - last >= sec * 1000 &&
+      (this.captions.lastId > 0 || this.captions.partial || this.captions.tabPartial)
+    )
       this.captions = new TranscriptStore(null, DISPLAY_LIMITS)
   }
 
@@ -509,6 +530,7 @@ export class LensDriver {
     })
     return lines
       .map((l) => ({
+        ...(l.source && { source: l.source }),
         translated: !!l.translated,
         text: l.text + l.partial,
         speaker: l.speaker,
@@ -568,7 +590,11 @@ export class LensDriver {
     const hold = cueDeadline(this.cue, display.cueHoldSec)
     if (hold !== null) at.push(hold)
     const last = this.captions.lastActivityAt
-    if (display.clearAfterQuietSec > 0 && last > 0 && (this.captions.lastId > 0 || this.captions.partial))
+    if (
+      display.clearAfterQuietSec > 0 &&
+      last > 0 &&
+      (this.captions.lastId > 0 || this.captions.partial || this.captions.tabPartial)
+    )
       at.push(last + display.clearAfterQuietSec * 1000)
     if (this.aperture(now) === 'speech') at.push(now + APERTURE_FRAME_MS)
     const next = at.length > 0 ? Math.min(...at) : null

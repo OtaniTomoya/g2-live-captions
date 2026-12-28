@@ -1,5 +1,5 @@
 import type { Speaker } from '../db'
-import { captionText, ellipsize, tailLines, wrapLines } from './text'
+import { captionText, ellipsize, lineWidth, tailLines, wrapLines } from './text'
 
 /**
  * Transcript strip and captions-only text (SPEC §5.3 clear after quiet, §5.5). Pure.
@@ -13,6 +13,7 @@ import { captionText, ellipsize, tailLines, wrapLines } from './text'
  */
 
 export interface CaptionSegment {
+  readonly source?: 'tab' | undefined
   readonly onVisible?: () => void
   readonly translated?: boolean
   readonly text: string
@@ -92,6 +93,12 @@ export const SELF_PREFIX = '> '
 function segmentLines(seg: CaptionSegment, width: number): string[] {
   const text = captionText(seg.text).replace(/\n+/g, ' ').trim()
   if (text === '') return []
+  if (seg.source === 'tab') {
+    const mark = 'タブ '
+    const room = width - Math.ceil(lineWidth(mark))
+    if (room <= 0) return []
+    return splitSentences(text).flatMap((s) => wrapLines(s, room).map((line) => mark + line))
+  }
   const prefix = seg.speaker === 'self' ? SELF_PREFIX : ''
   return splitSentences(text).flatMap((s) => wrapLines(prefix + s, width))
 }
