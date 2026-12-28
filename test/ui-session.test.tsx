@@ -4417,10 +4417,12 @@ describe('session export (SPEC §11, Q14)', () => {
   it('a failed deletion keeps the conversation and reports a fixed message', async () => {
     const h = await openDetail()
     vi.spyOn(h.db.sessions, 'delete').mockRejectedValueOnce(new Error('private delete failure'))
+    const before = h.overlays.toasts.length
     await click($('[data-testid=delete-session]'))
-    expect(h.overlays.toasts.at(-1)).toEqual({ message: '会話を削除できませんでした。', tone: 'danger' })
+    await vi.waitFor(() => expect(h.overlays.toasts.length).toBeGreaterThan(before))
     expect(await h.db.sessions.count()).toBe(1)
     expect(await h.db.segments.count()).toBe(1)
+    expect(h.overlays.toasts.slice(before)).toEqual([{ message: '会話を削除できませんでした。', tone: 'danger' }])
     expect($('[data-testid=detail-transcript]').textContent).toContain('こんにちは')
     await click($('[data-testid=delete-session]'))
     await vi.waitFor(() => expect($('[data-testid=sessions-empty]')).toBeTruthy())
