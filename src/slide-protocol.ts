@@ -1,3 +1,4 @@
+import { find } from 'linkifyjs'
 import { z } from 'zod'
 import { textProblem } from './file-text'
 import { scriptContainsSecret } from './secret-formats'
@@ -12,15 +13,12 @@ function safeNotes(notes: string) {
   if (!notes) return true
   const text = notes.normalize('NFKC').replace(/\p{Default_Ignorable_Code_Point}/gu, '')
   if (textProblem(notes) || scriptContainsSecret(text) || /(?:\/\/|www\.)/i.test(text)) return false
-  // A URI need not contain two slashes. Include schemes embedded in Japanese prose.
-  for (const [candidate] of text.matchAll(/[a-z][a-z0-9+.-]*:\S+/gi)) {
-    if (URL.canParse(candidate)) return false
-  }
-  // Allow file references and technology names without a path or query.
-  for (const [, suffix, tail] of text.matchAll(/[\p{L}\d-]+\.([a-z]{2,63})\b([/?#:]?)/giu)) {
-    if (tail || !/^(?:js|pdf|docx?|xlsx?|pptx?|txt|md|csv|png|jpe?g|svg|gif|json)$/i.test(suffix!)) return false
-  }
-  return true
+  // Keep ordinary headings such as AI：概要. Only recognized schemes, not
+  // every syntactically possible custom scheme, identify opaque links.
+  if (/(?:https?|wss?|data|javascript|file|blob|mailto|tel|sms|ftp|urn|about|geo|intent):\S/iu.test(text)) return false
+  // Also cover unlisted and international domains followed by paths.
+  if (/[\p{L}\d-]\.[\p{L}\d-]+[/?#]/u.test(text)) return false
+  return find(text).length === 0
 }
 const observe = z
   .strictObject({

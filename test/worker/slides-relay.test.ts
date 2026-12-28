@@ -215,15 +215,21 @@ it.each([
   'mailto:hello@example.invalid',
   'javascript:alert(1)',
   'example.org/path',
+  'example.js.com/path',
+  '例え.テスト/資料',
+  'example.invalid/path',
 ])('does not forward a URL in notes %#', async (notes) => {
   const { pc, app } = await pair()
   pc.send({ ...initial, notes })
   await expect.poll(() => app.messages.length || app.ws.readyState !== 1).toBeTruthy()
   expect(app.messages).toEqual([])
 })
-it.each(['資料は report.pdf を参照', 'Node.js の概要'])('keeps ordinary notes connected %#', async (notes) => {
-  const { pc, app } = await pair()
-  pc.send({ ...initial, notes })
-  await expect.poll(() => app.messages.length || app.ws.readyState !== 1).toBeTruthy()
-  expect(app.messages).toEqual([{ ...initial, notes }])
-})
+it.each(['資料は report.pdf を参照', 'Node.js の概要', 'AI：概要', '議題：1.開始'])(
+  'keeps ordinary notes connected %#',
+  async (notes) => {
+    const { pc, app } = await pair()
+    pc.send({ ...initial, notes })
+    await expect.poll(() => app.messages.length || app.ws.readyState !== 1).toBeTruthy()
+    expect(app.messages).toEqual([{ ...initial, notes }])
+  },
+)
