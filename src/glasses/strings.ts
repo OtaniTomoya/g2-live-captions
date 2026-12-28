@@ -116,6 +116,7 @@ export const toolLabels: Record<HubTool, string> = {
   captions: '字幕のみ',
   present: '発表（台本）',
   reader: '保存した会話',
+  vault: '保管庫',
   tasks: 'やること',
   terminal: 'ターミナル',
   type: '質問（文字）',

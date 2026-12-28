@@ -163,6 +163,7 @@ import { LensReader } from './reader'
 import { ScriptReader } from './script-reader'
 import { SessionRing } from './session-ring'
 import { type MoveSlide, SlideReader, type SlideViewer } from './slide-reader'
+import { VaultReader } from './vault-reader'
 
 /**
  * Real AppController (SPEC §4, §10, §11): wires mic → STT → TranscriptStore → cue engine → lens
@@ -470,7 +471,7 @@ export class LifecycleController implements AppController {
   private suspension = 0
   private away = false
   private askTile: AskTile | null = null
-  private reader: AgentReader | AudienceReader | SlideReader | LensReader | ScriptReader | null = null
+  private reader: VaultReader | AgentReader | AudienceReader | SlideReader | LensReader | ScriptReader | null = null
   private pendingSelections = 0
   private tapGuard: { until: number; source: 'reader' | 'wake' } | null = null
   private readonly lens: LensDriver
@@ -3900,7 +3901,12 @@ export class LifecycleController implements AppController {
         this.playbackLifetime.abort()
         if (this.run) this.changed()
         this.interruptMemory()
-        if (this.reader instanceof AudienceReader || this.reader instanceof SlideReader) this.closeReader()
+        if (
+          this.reader instanceof VaultReader ||
+          this.reader instanceof AudienceReader ||
+          this.reader instanceof SlideReader
+        )
+          this.closeReader()
         this.reminder('', '')
         this.dictation?.cancel()
         if (this.hub.active) {
@@ -4034,6 +4040,23 @@ export class LifecycleController implements AppController {
         if (action === 'ask') return this.openAsk()
         if (action === 'present') {
           if (!this.showScript()) this.showBriefStatus('settings', READER.busy)
+          return
+        }
+        if (action === 'vault') {
+          if (this.hubBackground || globalThis.document?.hidden || !this.canRead()) {
+            this.showBriefStatus('settings', READER.busy)
+            return
+          }
+          this.hub.leave()
+          this.leaveVoice()
+          this.reader = new VaultReader(
+            this.d.db,
+            this.d.getSettings(),
+            (f) => this.renderer.show(f),
+            () => this.closeReader(),
+          )
+          this.reader.open()
+          this.changed()
           return
         }
         if (action === 'reader') {

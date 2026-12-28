@@ -287,3 +287,159 @@ it.each(['library', 'mode'])('finds synced vault speech via %s without sending l
     vi.unstubAllGlobals()
   }
 })
+
+it('browses local notes, hides links and discards the displayed note on deletion', async () => {
+  const { VaultReader } = await import('../src/lifecycle/vault-reader')
+  const row = {
+    id: crypto.randomUUID(),
+    sessionId: id,
+    speech: '最新 https://example.invalid/a ' + '長い会話'.repeat(250),
+    created: 20,
+    incomplete: true,
+  }
+  await db.vault.bulkAdd([
+    row,
+    { ...row, created: 10, id: crypto.randomUUID(), sessionId: crypto.randomUUID(), speech: '古い会話' },
+  ])
+  const screens: string[] = []
+  const reader = new VaultReader(
+    db,
+    settings,
+    (f) => screens.push(f.text.main ?? ''),
+    () => reader.dispose(),
+  )
+  reader.open()
+  await vi.waitFor(() => expect(screens.at(-1)).toContain('最新'))
+  expect(screens.at(-1)).toContain('中断あり')
+  reader.input({ kind: 'scrollDown' })
+  expect(screens.at(-1)).toContain('古い会話')
+  reader.input({ kind: 'scrollUp' })
+  reader.input({ kind: 'click' })
+  expect(screens.at(-1)).toContain('最新')
+  reader.input({ kind: 'scrollDown' })
+  expect(screens.at(-1)).not.toContain('最新')
+  expect(screens.join('')).not.toContain('example.invalid')
+  await db.vault.delete(row.id)
+  await vi.waitFor(() => expect(screens.at(-1)).toContain('保管庫 1/1'))
+  reader.input({ kind: 'click' })
+  expect(screens.at(-1)).toBe('古い会話')
+  reader.input({ kind: 'doubleClick' })
+  expect(screens.at(-1)).toContain('保管庫')
+  reader.input({ kind: 'doubleClick' })
+  const count = screens.length
+  reader.draw()
+  expect(screens).toHaveLength(count)
+})
+
+it('does not open the vault in private mode and discards late reads on exit', async () => {
+  const { VaultReader } = await import('../src/lifecycle/vault-reader')
+  const row = { id: crypto.randomUUID(), sessionId: id, speech: '秘密の本文', created: 20, incomplete: true }
+  await db.vault.add(row)
+  const screens: string[] = []
+  const start = vi.spyOn(db, 'transaction')
+  const locked = new VaultReader(
+    db,
+    { ...settings, privateMode: true },
+    (f) => screens.push(f.text.main ?? ''),
+    () => locked.dispose(),
+  )
+  locked.open()
+  expect(screens.at(-1)).toContain('プライベート')
+  expect(start).not.toHaveBeenCalled()
+  locked.dispose()
+  const reader = new VaultReader(
+    db,
+    settings,
+    (f) => screens.push(f.text.main ?? ''),
+    () => reader.dispose(),
+  )
+  reader.open()
+  reader.settingsChanged()
+  await db.vault.clear()
+  reader.draw()
+  expect(screens.join('')).not.toContain('秘密の本文')
+  expect(screens).toHaveLength(2)
+})
+it('shows an empty vault and omits reconstructed credentials', async () => {
+  const { VaultReader } = await import('../src/lifecycle/vault-reader')
+  const screens: string[] = []
+  const reader = new VaultReader(
+    db,
+    {
+      ...settings,
+      search: { ...settings.search, tavily: { ...settings.search.tavily, apiKey: 'sensitive-test-string' } },
+    },
+    (f) => screens.push(f.text.main ?? ''),
+    () => reader.dispose(),
+  )
+  reader.open()
+  await vi.waitFor(() => expect(screens.at(-1)).toContain('ノートがありません'))
+  await db.vault.add({
+    id: crypto.randomUUID(),
+    sessionId: id,
+    speech: 'sensitive-\u200Btest-string',
+    created: 20,
+    incomplete: false,
+  })
+  await vi.waitFor(() => expect(screens.at(-1)).toContain('保管庫 1/1'))
+  reader.input({ kind: 'click' })
+  expect(screens.join('')).not.toContain('sensitive')
+  reader.dispose()
+})
+
+it('recovers from an unavailable vault only on retry and stops after disposal', async () => {
+  const { VaultReader } = await import('../src/lifecycle/vault-reader')
+  const screens: string[] = []
+  await db.deletion.add({ scope: 'all', id: crypto.randomUUID() })
+  const reader = new VaultReader(
+    db,
+    settings,
+    (f) => screens.push(f.text.main ?? ''),
+    () => reader.dispose(),
+  )
+  reader.open()
+  await vi.waitFor(() => expect(screens.at(-1)).toContain('読込失敗'))
+  await db.deletion.clear()
+  expect(screens.at(-1)).toContain('再試行')
+  reader.input({ kind: 'click' })
+  await vi.waitFor(() => expect(screens.at(-1)).toContain('ノートがありません'))
+  reader.input({ kind: 'longPress' })
+  const n = screens.length
+  reader.input({ kind: 'click' })
+  reader.draw()
+  expect(screens).toHaveLength(n)
+})
+it('paginates the entire maximum length note within the reader frame', async () => {
+  const { VaultReader } = await import('../src/lifecycle/vault-reader')
+  const { fits } = await import('../src/glasses/text')
+  const { rebuildContents } = await import('../src/glasses/layout')
+  const speech = 'あいう漢字'.repeat(6399) + '終わりです'
+  await db.vault.add({ id: crypto.randomUUID(), sessionId: id, created: 10, speech, incomplete: true })
+  const frames: import('../src/glasses/frame').Frame[] = []
+  const reader = new VaultReader(
+    db,
+    settings,
+    (f) => frames.push(f),
+    () => reader.dispose(),
+  )
+  reader.open()
+  await vi.waitFor(() => expect(frames.at(-1)?.text.main).toContain('保管庫 1/1'))
+  frames.length = 0
+  reader.input({ kind: 'click' })
+  while (!frames.at(-1)?.text.main?.includes('終わりです') && frames.length < 500) reader.input({ kind: 'scrollDown' })
+  expect(
+    frames
+      .map((f) => f.text.main)
+      .join('')
+      .replaceAll('\n', ''),
+  ).toBe(speech)
+  for (const f of frames) {
+    const main = f.text.main!
+    expect(main.length).toBeLessThanOrEqual(900)
+    expect(main.split('\n').length).toBeLessThanOrEqual(7)
+    expect(main.split('\n').every((l) => fits(l, 568))).toBe(true)
+    expect(fits(f.text.footer!, 568)).toBe(true)
+    expect(rebuildContents(f.layout, f.text).main).toBe(main)
+  }
+  reader.dispose()
+})

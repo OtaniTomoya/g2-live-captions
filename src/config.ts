@@ -254,8 +254,10 @@ export const hubTools = [
   'type',
   'ask',
   'calendar',
+  'vault',
 ] as const
 export type HubTool = (typeof hubTools)[number]
+const defaultHubTools: HubTool[] = hubTools.filter((id) => id !== 'vault')
 const hubSchema = z.object({
   briefs: z.boolean().catch(false),
   style: z.enum(['modes', 'text', 'cards', 'plain']).catch('modes'),
@@ -267,7 +269,7 @@ const hubSchema = z.object({
     .catch([])
     .transform((ids) => {
       const valid = [...new Set(ids.filter((x): x is HubTool => hubTools.some((id) => id === x)))]
-      return valid.length ? valid : [...hubTools]
+      return valid.length ? valid : [...defaultHubTools]
     }),
 })
 export const liveLanguages = {
@@ -908,7 +910,7 @@ export async function saveSettings(store: KeyValueStore, s: Settings): Promise<v
   )
     throw new Error('settings rejected: provider records invalid')
   // Leave the default order open to tools introduced in a future release.
-  const hub = same(parsed.hub.tools, hubTools) ? { ...parsed.hub, tools: undefined } : parsed.hub
+  const hub = same(parsed.hub.tools, defaultHubTools) ? { ...parsed.hub, tools: undefined } : parsed.hub
   const ok = await store.set(SETTINGS_STORAGE_KEY, JSON.stringify({ ...parsed, hub }))
   if (!ok) throw new Error('設定を保存できませんでした。アプリを開き直してください。')
 }
