@@ -11,7 +11,8 @@ export const recoverySecret = z
 export const samplesPerHour = 16000 * 3600
 export const blockSamples = 32000
 export const maxIntervals = 360
-const id = z.uuidv4()
+export const archiveId = z.uuidv4().toLowerCase()
+const id = archiveId
 const seq = z
   .int()
   .min(0)

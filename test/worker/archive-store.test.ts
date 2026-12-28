@@ -26,7 +26,7 @@ function send(cmd: unknown, body?: Uint8Array<ArrayBuffer>, headers: Record<stri
   )
 }
 const list = async () => archiveIndex.parse(await (await send({ op: 'list' })).json())
-async function open(group = crypto.randomUUID()) {
+async function open(group: string = crypto.randomUUID()) {
   const revision = (await list()).revision
   const cmd = { op: 'open', group, days: 1, revision }
   const result = await send(cmd)
@@ -233,4 +233,23 @@ it('refuses to open outside the retention period or after exhausting the owner i
   })
   expect((await send({ op: 'open', group, revision, days: 30 })).status).toBe(409)
   expect((await list()).intervals).toHaveLength(360)
+})
+
+it('uses the same group for deletion and quota across UUID spellings', async () => {
+  const group = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+  const { interval } = await open(group)
+  const upper = group.toUpperCase()
+  await runInDurableObject(stub(), (_, ctx) => {
+    ctx.storage.sql.exec('UPDATE recordings SET samples=57600000')
+  })
+  const second = await open(upper)
+  const append = { op: 'append', interval: second.interval, seq: 0, samples: 1 }
+  const payload = new Uint8Array(sealedBytes(1))
+  expect((await send(append, payload)).status).toBe(409)
+  await runInDurableObject(stub(), (_, ctx) => {
+    ctx.storage.sql.exec('UPDATE recordings SET samples=0 WHERE interval=?', interval)
+  })
+  expect((await send({ op: 'remove', group: upper, revision: (await list()).revision })).status).toBe(204)
+  expect.soft((await list()).intervals).toEqual([])
+  expect((await send({ ...append, interval }, payload)).status).toBe(404)
 })
