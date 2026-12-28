@@ -1,6 +1,5 @@
 import { z } from 'zod'
 import { backupCredential } from './backup-credential'
-import { containsAccess } from './calendar'
 import { containsStoredKey, type Settings } from './config'
 import type { AppDB } from './db'
 import { abortable } from './llm/client'
@@ -48,11 +47,14 @@ function client({ settings, token, active, signal }: Access, owner: string, name
     if (signal.aborted || settings.privateMode || !active()) stop('cancelled')
     if (deadline.aborted) stop('unavailable')
   }
-  const sensitive = (s: string) => containsAccess(s, token) || containsStoredKey(s, settings)
+  const sensitive = (s: string) =>
+    s.replace(/[\s\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu, '').includes(token) ||
+    containsStoredKey(s, settings)
   const base = '/repos/' + owner + '/' + name
   async function call(path: string, body?: string) {
     check()
     if (
+      containsStoredKey(token, settings) ||
       !login.safeParse(owner).success ||
       !repo.safeParse(name).success ||
       backupCredential(owner, settings) ||

@@ -113,7 +113,7 @@ it.each(['shared', 'wrong-user', 'deleted', 'cancel'] as const)('refuses %s befo
   expect(writes()).toHaveLength(0)
 })
 it.each([
-  ['timeout', 'unknown'],
+  ['external-abort', 'unknown'],
   ['invalid', 'unknown'],
   ['conflict', 'conflict'],
   ['access', 'access'],
@@ -123,7 +123,7 @@ it.each([
   ['failed', 'unknown'],
 ] as const)('does not retry a write after %s', async (kind, expected) => {
   replies[root + '/contents/' + path] = () => {
-    if (kind === 'timeout') controller.abort()
+    if (kind === 'external-abort') controller.abort()
     if (kind === 'failed') throw Error(token)
     if (kind === 'redirect') return Response.redirect('https://example.invalid/')
     if (kind === 'mismatch')
@@ -289,4 +289,57 @@ it.each(['owner', 'repo', 'branch'] as const)('never puts an unrelated credentia
   })
   expect(outcome).toBe('unsafe')
   expect(request).not.toHaveBeenCalled()
+})
+it('does not send another service key embedded in the supplied token', async () => {
+  const { inspectGithub } = await import('../src/github-vault')
+  const other = 'fixture'.repeat(6)
+  const connected = {
+    ...settings,
+    search: { ...settings.search, tavily: { ...settings.search.tavily, apiKey: other } },
+  }
+  const access = { token, settings: connected, signal: controller.signal, active: () => true }
+  expect((await inspectGithub(access, account.login, repo.name)).ok).toBe(false)
+  expect(await sendGithubNote({ ...access, db, destination, note })).toBe('unsafe')
+  expect(request).not.toHaveBeenCalled()
+})
+it('rejects its own token interspersed with braille blank and spaces', async () => {
+  const hidden = { ...note, speech: token.match(/.{1,16}/gu)!.join(' ⠀ ') }
+  await db.vault.put(hidden)
+  expect(
+    await sendGithubNote({
+      db,
+      settings,
+      token,
+      destination,
+      note: hidden,
+      signal: controller.signal,
+      active: () => true,
+    }),
+  ).toBe('unsafe')
+  expect(request).not.toHaveBeenCalled()
+})
+it.each(['before', 'during'] as const)('stops on the internal deadline %s PUT', async (when) => {
+  const deadline = new AbortController()
+  const timer = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(deadline.signal)
+  try {
+    replies[when === 'before' ? root : root + '/contents/' + path] = () => {
+      deadline.abort(new DOMException('', 'TimeoutError'))
+      return new Promise<Response>(() => {})
+    }
+    expect(await send()).toBe(when === 'before' ? 'unavailable' : 'unknown')
+    expect(timer).toHaveBeenCalledWith(30000)
+    expect(controller.signal.aborted).toBe(false)
+    expect(writes()).toHaveLength(when === 'before' ? 0 : 1)
+  } finally {
+    timer.mockRestore()
+  }
+})
+it('cancels on a deletion reservation without removal of the note', async () => {
+  replies[root] = async () => {
+    await db.deletion.add({ scope: 'all', id: crypto.randomUUID() })
+    return Response.json(repo)
+  }
+  expect(await send()).toBe('cancelled')
+  expect(await db.vault.count()).toBe(1)
+  expect(writes()).toHaveLength(0)
 })
