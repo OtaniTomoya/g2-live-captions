@@ -249,3 +249,4 @@ module.
 - §214 src/vault.ts syncVault copies immutable notes into the local library on confirmation in src/ui/vault.tsx, sharing document validation with src/files.ts. See test/vault.test.ts and test/vault-ui.test.tsx.
 
 - §215 src/lifecycle/vault-reader.ts browses local notes from standby with reader pagination. See test/vault.test.ts and test/lifecycle-controller.test.ts.
+- §216 src/vault-pin.ts and src/ui/pin-panel.tsx grant automatic cues a revocable excerpt. See vault, cue-engine, lifecycle-controller and ui-session tests.

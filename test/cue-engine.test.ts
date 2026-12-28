@@ -2311,7 +2311,9 @@ describe('§136 mode agent budget and fallback', () => {
           endpoint: agentEdit(undefined, 'model', 'https://api.openai.com', 'synthetic-agent-test'),
         }
         const settings = { ...parseSettings(''), agents: [row] }
+        const pin = vi.fn(async () => undefined)
         engine = new CueEngine({
+          pin,
           db,
           getSettings: () => settings,
           transport: t,
@@ -2391,6 +2393,7 @@ describe('§136 mode agent budget and fallback', () => {
           }
           await action
           await settle()
+          expect(pin).not.toHaveBeenCalled()
           const fallback = scenario === 'unreachable' || scenario === 'timeout' || scenario === 'unsafe'
           expect(of('agentFallback')).toHaveLength(fallback ? 1 : 0)
           expect(JSON.stringify(events)).not.toContain('synthetic-agent-test')
@@ -2579,3 +2582,88 @@ it('keeps a remote partial when microphone words finalize, and drops it on resta
   await engine.runSummary()
   expect(t.calls[1]?.call.user).not.toContain('遠隔の発言中')
 })
+
+it('restricts the pinned excerpt to a single-attempt automatic cue and cancels it on unpin', async () => {
+  const grant = new AbortController()
+  const pin = vi.fn(async () => ({
+    text: '保管庫だけの情報',
+    signal: grant.signal,
+    valid: () => !grant.signal.aborted,
+  }))
+  engine = new CueEngine({
+    getSettings: () => parseSettings(''),
+    transport: t,
+    db,
+    caps: () => caps,
+    emit: (e) => events.push(e),
+    pin,
+  })
+  startEngine()
+  const pending = deferred()
+  t.replies.push(pending.promise)
+  await utter('何時ですか？')
+  const request = t.cue('cue')[0]!
+  expect(request.call.user).toContain('保管庫だけの情報')
+  expect(request.call.rejectRedirects).toBe(true)
+  expect(request.call.singleAttempt).toBe('references')
+  expect(request.call.meetingValid?.()).toBe(true)
+  await engine.runAction({ label: '回答', prompt: '考えて' })
+  expect(t.cue('action')[0]?.call.user).not.toContain('保管庫だけの情報')
+  expect(pin).toHaveBeenCalledOnce()
+  grant.abort()
+  expect(request.signal.aborted).toBe(true)
+  expect(request.call.meetingValid?.()).toBe(false)
+  pending.resolve(cueJson('answer', '古い応答', '何時ですか？'))
+  await settle()
+  expect(JSON.stringify(events)).not.toContain('古い応答')
+})
+
+it.each(['opener', 'recap'] as const)('§216 never reads a pinned note for %s', async (kind) => {
+  const pin = vi.fn(async () => undefined)
+  engine = new CueEngine({
+    getSettings: () => parseSettings(''),
+    transport: t,
+    db,
+    caps: () => caps,
+    emit: (e) => events.push(e),
+    pin,
+  })
+  startEngine({ mode: kind === 'opener' ? mode('conversation', { silencePrompt: true }) : mode('lecture') })
+  if (kind === 'recap') {
+    await utter('光合成とは植物が光で糖を作る反応のことで、とても重要です。')
+    await advance(4000)
+    pin.mockClear()
+  }
+  await advance(kind === 'opener' ? 30000 : 600000 - 4000)
+  expect(t.calls.at(-1)?.call.user).toContain(kind === 'opener' ? 'session just started' : 'Task: give a recap cue')
+  expect(pin).not.toHaveBeenCalled()
+})
+
+it.each(['meeting', 'note'] as const)(
+  '§216 respects %s revocation while reading context before dispatch',
+  async (source) => {
+    const waiting = deferred()
+    const grant = new AbortController()
+    let eligible = true
+    const pin = vi.fn(async () => {
+      await waiting.promise
+      return { text: '架空の抜粋', signal: grant.signal, valid: () => !grant.signal.aborted }
+    })
+    engine = new CueEngine({
+      getSettings: () => parseSettings(''),
+      transport: t,
+      db,
+      caps: () => caps,
+      emit: (e) => events.push(e),
+      pin,
+    })
+    startEngine({ sessionContext: '架空の予定', meetingValid: () => eligible })
+    await utter('何時ですか？')
+    expect(pin).toHaveBeenCalledOnce()
+    if (source === 'meeting') eligible = false
+    else grant.abort()
+    waiting.resolve('')
+    await settle()
+    expect(t.calls).toHaveLength(0)
+  },
+)

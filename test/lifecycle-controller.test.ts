@@ -15204,3 +15204,47 @@ it.each([
     vi.unstubAllGlobals()
   }
 })
+
+it.each(['pause', 'hints', 'off', 'settings', 'revoke', 'foreground'] as const)(
+  '§216 limits vault context to hints and revokes on %s',
+  async (reason) => {
+    const env = setup()
+    await startPhone(env)
+    const id = env.live()!.id
+    const note = {
+      id: crypto.randomUUID(),
+      sessionId: crypto.randomUUID(),
+      speech: '架空のノート本文',
+      created: 42,
+      incomplete: false,
+    }
+    await env.db.vault.add(note)
+    const settings = env.settings()
+    expect(await done(env.c.pinNote(id, note, settings, () => true))).toBe(true)
+    expect(env.live()?.vaultPinned).toBe(true)
+    env.transport.replies.push(cueJson('12時です', '何時ですか？'), '要約')
+    await say(env, '何時ですか？')
+    expect(env.transport.calls[0]?.user).toContain(note.speech)
+    env.c.runSummary()
+    await settle()
+    expect(env.transport.calls[1]?.use).toBe('summary')
+    expect(env.transport.calls[1]?.user).not.toContain(note.speech)
+    if (reason === 'pause') await done(env.c.pause())
+    if (reason === 'hints' || reason === 'off') env.c.setCueState(reason === 'off' ? 'off' : 'paused')
+    if (reason === 'settings')
+      env.setSettings({
+        ...settings,
+        llmProviders: settings.llmProviders.map((r) => ({
+          ...r,
+          endpoint: { ...r.endpoint, baseUrl: 'https://example.invalid/v1' },
+        })),
+      })
+    if (reason === 'revoke') env.c.unpinNote(id)
+    if (reason === 'foreground') env.fb.sys(OsEventTypeList.FOREGROUND_EXIT_EVENT)
+    await settle()
+    expect(env.live()?.vaultPinned).toBe(false)
+    expect(env.transport.calls[0]?.meetingValid?.()).toBe(false)
+    if (reason === 'settings') expect(await done(env.c.pinNote(id, note, settings, () => true))).toBe(false)
+    expect(JSON.stringify(await env.db.sessions.get(id))).not.toContain(note.speech)
+  },
+)

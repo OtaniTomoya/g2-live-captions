@@ -471,3 +471,35 @@ it('removes a bare link reconstructed by a missing glyph from both preview and p
     expect(text).toContain('次の発言')
   }
 })
+
+it('previews complete graphemes and checks the unabridged source again before sending', async () => {
+  const { pinPreview, pinVault } = await import('../src/vault-pin')
+  const speech = '日'.repeat(599) + 'か\u3099' + '本文末尾'
+  const row = { id: crypto.randomUUID(), sessionId: id, created: 1, incomplete: false, speech }
+  expect(pinPreview(row, settings)).toEqual({ text: speech.slice(0, -4), truncated: true })
+  expect(pinPreview(row, { ...settings, privateMode: true })).toBeUndefined()
+  expect(pinPreview({ ...row, speech: speech + ' ' + 'a'.repeat(60) }, settings)).toBeUndefined()
+  await db.vault.add(row)
+  const revoked = vi.fn()
+  const pin = await pinVault(db, row, settings, () => true, revoked)
+  const first = await pin?.read()
+  expect(first?.text).toBe(speech.slice(0, -4))
+  await db.vault.update(row.id, { speech: speech + '追記' })
+  expect(await pin?.read()).toBeUndefined()
+  expect(first?.signal.aborted).toBe(true)
+  expect(revoked).toHaveBeenCalledOnce()
+  expect(await pinVault(db, row, settings, () => true, revoked)).toBeUndefined()
+})
+it('interrupts a pending cue on deletion even before another read', async () => {
+  const { pinVault } = await import('../src/vault-pin')
+  await saveVault(db, await preview(), owner)
+  const row = (await vaultRows(db, owner))[0]!
+  const revoked = vi.fn()
+  const pin = await pinVault(db, row, settings, () => true, revoked)
+  const first = await pin?.read()
+  expect(first?.signal.aborted).toBe(false)
+  await removeVault(db, row.id, owner)
+  await vi.waitFor(() => expect(first?.signal.aborted).toBe(true))
+  pin?.revoke()
+  expect(revoked).toHaveBeenCalledOnce()
+})
