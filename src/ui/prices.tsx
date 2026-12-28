@@ -1,6 +1,6 @@
 import { useState } from 'preact/hooks'
 import { z } from 'zod'
-import { LLM_USES, type LlmRecord, llmForUse, type Settings } from '../config'
+import { LLM_USES, type LlmRecord, llmForUse, type Settings, unsafeModelLabel } from '../config'
 import { priceFor, type Rate, RateSchema } from '../llm/pricing'
 import { evValue, Hint, Page } from './common'
 import { useData, useEnv } from './env'
@@ -8,7 +8,8 @@ import { useData, useEnv } from './env'
 function models(s: Settings) {
   const records = new Map<string, LlmRecord>()
   for (const r of [...s.llmProviders, ...LLM_USES.map((u) => llmForUse(s, u))]) {
-    if (r?.model.trim()) records.set(JSON.stringify([r.id, r.endpoint.baseUrl, r.model]), r)
+    if (r?.model.trim() && !unsafeModelLabel(r.label, s) && !unsafeModelLabel(r.model, s))
+      records.set(JSON.stringify([r.id, r.endpoint.baseUrl, r.model]), r)
   }
   return records
 }

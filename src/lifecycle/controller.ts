@@ -30,6 +30,7 @@ import {
   type Settings,
   type SttRecord,
   speechIssues,
+  unsafeSpeechModel,
   validateLlmRecord,
   validateSettings,
 } from '../config'
@@ -4371,6 +4372,7 @@ export class LifecycleController implements AppController {
   generateRecap: GenerateRecap = async (request, signal, progress) => {
     if (this.startHolds || this.disposed || this.generatingRecap)
       return { message: '別の処理が終わってから作成してください。', spent: 0 }
+    const selectedSettings = this.d.getSettings()
     this.generatingRecap = new AbortController()
     try {
       if ('sessionId' in request && this.d.postprocess) {
@@ -4382,6 +4384,8 @@ export class LifecycleController implements AppController {
           return { message: '自動整理の状態を確認できませんでした。もう一度お試しください。', spent: 0 }
         }
       }
+      if (selectedSettings !== this.d.getSettings())
+        return { message: '設定が変わりました。送信先を確認してください。', spent: 0 }
       return await generateRecap(
         {
           db: this.d.db,
@@ -4533,6 +4537,7 @@ export class LifecycleController implements AppController {
   }
 
   async testStt(record: SttRecord): Promise<TestResult> {
+    if (unsafeSpeechModel(record, this.d.getSettings())) return { ok: false, message: 'モデル名にキーは使えません' }
     if (this.d.getSettings().localSpeech) return { ok: false, message: '端末内の認識を選択中です。' }
     if (this.startHolds) return { ok: false, message: this.holdReason }
     const r = await this.trackCall(() =>

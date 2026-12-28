@@ -196,6 +196,7 @@ it('swaps identical names locally without reverting edits or modifying unrelated
     original.map((r, i) => (i < 2 ? { ...r, participantId: people[1 - i]!.id } : r)),
   )
   expect(transport.calls).toHaveLength(0)
+  await vi.waitFor(() => expect($('[data-testid=speaker-recap]')).toBeTruthy())
   expect(swapAssignments(original, people[0]!.id, people[0]!.id)).toEqual([])
 })
 it('invalidates a literal preview after a rival revision and disallows stale writes', async () => {

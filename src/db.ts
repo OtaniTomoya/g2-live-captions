@@ -64,6 +64,7 @@ export interface SessionRow {
   /** §79 uses import time for ordering and retention. */
   readonly imported?: 'text'
   readonly referencesAllowed?: boolean | undefined
+  readonly speakerRecapPending?: true | undefined
   readonly speakersReviewed?: boolean | undefined
   readonly hideAutoTitle?: boolean
   readonly previousSharing?: NonNullable<PostJob['memory']>['state']
@@ -1024,7 +1025,7 @@ export async function saveTranscript(
           post: undefined,
           ...(session.post?.memory && { previousSharing: session.post.memory.state }),
           ...(session.post?.spent && { postCalls: session.post.spent }),
-          ...(attributionChanged && { speakersReviewed: undefined }),
+          ...(attributionChanged && { speakersReviewed: undefined, speakerRecapPending: true }),
         })
         if (!active()) throw new TranscriptExpired('expired')
       }

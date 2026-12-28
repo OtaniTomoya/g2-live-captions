@@ -2,7 +2,6 @@ import { useState } from 'preact/hooks'
 import {
   activeLlm,
   effortForUse,
-  hasDedicatedKey,
   isReducedEffort,
   LLM_USES,
   type LlmUse,
@@ -13,6 +12,7 @@ import {
   recordForUse,
   type Settings,
   USE_DEFAULT_EFFORT,
+  unsafeModelLabel,
 } from '../config'
 import { evValue, Hint } from './common'
 import { type Env, errorText, useController, useData, useEnv } from './env'
@@ -49,6 +49,7 @@ function useSummary(s: Settings, use: LlmUse): string {
   const eff = llmForUse(s, use)
   const name = r.id === s.llmUse[use].recordId ? r.label || '名称未設定' : '既定のAI'
   const model = eff?.model ? `　${eff.model}` : ''
+  if (unsafeModelLabel(name, s) || unsafeModelLabel(model, s)) return 'AIの設定を確認してください'
   return `${name}${model}　考える量: ${REASONING_EFFORT_LABEL[effortForUse(s, use)]}`
 }
 
@@ -90,7 +91,7 @@ export function LlmUseSheet({ use, close }: { use: LlmUse; close: () => void }) 
   const [recordId, setRecordId] = useState<string | null>(
     stored.recordId !== null && settings.llmProviders.some((r) => r.id === stored.recordId) ? stored.recordId : null,
   )
-  const [model, setModel] = useState(stored.model ?? '')
+  const [model, setModel] = useState(unsafeModelLabel(stored.model ?? '', settings) ? '' : (stored.model ?? ''))
   const [effort, setEffort] = useState<ReasoningEffort>(effortForUse(settings, use))
   const [testing, setTesting] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -101,7 +102,7 @@ export function LlmUseSheet({ use, close }: { use: LlmUse; close: () => void }) 
     model: model.trim() === '' ? null : model.trim(),
     effort: effort === USE_DEFAULT_EFFORT[use] ? null : effort,
   }
-  const secret = hasDedicatedKey(model)
+  const secret = unsafeModelLabel(model.trim() || record?.model || '', settings)
   const dirty = JSON.stringify(next) !== JSON.stringify(stored)
   const draft: Settings = { ...settings, llmUse: { ...settings.llmUse, [use]: next } }
 
@@ -172,10 +173,13 @@ export function LlmUseSheet({ use, close }: { use: LlmUse; close: () => void }) 
                 setRecordId(v === '' ? null : v)
               }}
             >
-              <ion-select-option value="">既定のAI{def ? `（${def.label || '名称未設定'}）` : ''}</ion-select-option>
+              <ion-select-option value="">
+                既定のAI
+                {def ? `（${unsafeModelLabel(def.label, settings) ? '名称未設定' : def.label || '名称未設定'}）` : ''}
+              </ion-select-option>
               {settings.llmProviders.map((r) => (
                 <ion-select-option key={r.id} value={r.id}>
-                  {r.label || '名称未設定'}
+                  {unsafeModelLabel(r.label, settings) ? '名称未設定' : r.label || '名称未設定'}
                 </ion-select-option>
               ))}
             </ion-select>
@@ -187,7 +191,11 @@ export function LlmUseSheet({ use, close }: { use: LlmUse; close: () => void }) 
               autocapitalize="off"
               autocorrect="off"
               spellcheck={false}
-              placeholder={record?.model ? `${record.model}（接続先のモデル）` : '接続先のモデル'}
+              placeholder={
+                record?.model && !unsafeModelLabel(record.model, settings)
+                  ? `${record.model}（接続先のモデル）`
+                  : '接続先のモデル'
+              }
               value={model}
               maxlength={200}
               data-field="use-model"
@@ -214,7 +222,7 @@ export function LlmUseSheet({ use, close }: { use: LlmUse; close: () => void }) 
             </ion-select>
           </ion-item>
         </ion-list>
-        {secret && <Hint>モデル名に通知専用キーや質問受付のキーは使えません。</Hint>}
+        {secret && <Hint>モデル名に保存済みのキーや通知専用キー、質問受付のキーは使えません。</Hint>}
         <Hint>
           モデルを空欄にすると接続先のモデルを使います。キーはその接続先にだけ送られます。即答が必要な用途は「最小」、正確さ優先は「中」以上。
         </Hint>

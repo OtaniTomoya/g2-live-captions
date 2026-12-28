@@ -1,5 +1,14 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
-import { activeLlm, activeStt, liveLanguages, llmForUse, recordChip, type Settings, SettingsSchema } from '../config'
+import {
+  activeLlm,
+  activeStt,
+  liveLanguages,
+  llmForUse,
+  recordChip,
+  type Settings,
+  SettingsSchema,
+  unsafeModelLabel,
+} from '../config'
 import { type UsageRow, watchDailyUsage } from '../db'
 import { WHITELIST } from '../providers'
 import { searchCount, searchNames } from '../search'
@@ -111,7 +120,13 @@ export function SettingsPage() {
           <ion-icon slot="start" name="sparkles-outline" color="primary" />
           <ion-label>
             AI
-            <p>{llm ? `${llm.label}${llm.model ? `　${llm.model}` : ''}` : '未選択'}</p>
+            <p>
+              {llm
+                ? unsafeModelLabel(llm.label, settings) || unsafeModelLabel(llm.model, settings)
+                  ? '設定を確認してください'
+                  : `${llm.label}${llm.model ? `　${llm.model}` : ''}`
+                : '未選択'}
+            </p>
           </ion-label>
           {llm ? <RecordChip record={llm} kind="llm" /> : null}
         </ion-item>
@@ -120,8 +135,14 @@ export function SettingsPage() {
           <ion-label>
             音声認識
             <p>
-              {settings.localSpeech ? '端末内' : stt ? stt.label : '未選択'}　既定のマイク:{' '}
-              {settings.mic === 'glasses' ? 'グラス' : 'スマホ'}
+              {settings.localSpeech
+                ? '端末内'
+                : stt
+                  ? unsafeModelLabel(stt.label, settings)
+                    ? '設定を確認してください'
+                    : stt.label
+                  : '未選択'}
+              　既定のマイク: {settings.mic === 'glasses' ? 'グラス' : 'スマホ'}
             </p>
           </ion-label>
           {!settings.localSpeech && stt ? <RecordChip record={stt} kind="stt" /> : null}

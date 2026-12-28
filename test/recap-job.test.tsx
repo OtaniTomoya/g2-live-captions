@@ -899,3 +899,92 @@ it.each([
     vi.unstubAllGlobals()
   }
 })
+
+it.each(['success', 'edit-during-verification'])('speaker recap %s', async (why) => {
+  const settings = configured()
+  settings.llmProviders[0]!.label = 'Basic'
+  const { db, store, env } = await harness(settings)
+  const transport = new StubTransport()
+  const cfg = { db, getSettings: () => store.get().settings, now: () => 1000, transport, savingAI: undefined }
+  await db.sessions.add({ ...session('s'), endedAt: 20000 })
+  await db.segments.bulkAdd(
+    cases.short.map((row) => ({ ...row, speaker: row.speaker as 'self' | 'other' | 'unknown', sessionId: 's' })),
+  )
+  const participants = ['仮名甲', '仮名乙'].map((name) => ({ id: crypto.randomUUID(), name }))
+  const apply = (revision: number, index: number) =>
+    saveTranscript(db, 's', revision, participants, [{ id: 97, participantId: participants[index]!.id }], () => true)
+  expect(await apply(0, 1)).toBe('saved')
+  expect((await usageOn(db, 1000)).llmCalls).toBe(0)
+  expect((await db.sessions.get('s'))?.speakerRecapPending).toBe(true)
+  await store.refreshSessions()
+  env.controller.generateRecap = (request, signal, progress) => generateRecap(cfg, request, signal, progress)
+  env.nav.selectTab('sessions')
+  await vi.waitFor(() => expect($('[data-session]')).toBeTruthy())
+  await click($('[data-session]'))
+  await vi.waitFor(() => expect($('[data-testid=speaker-recap]')).toBeTruthy())
+  expect(transport.calls).toHaveLength(0)
+  const panel = () => $('[data-testid=saved-recap]').textContent
+  expect(panel()).toContain('api.openai.com')
+  expect(panel()).toContain('最大2回')
+  let release!: (value: string) => void
+  const hold = new Promise<string>((resolve) => {
+    release = resolve
+  })
+  transport.replies.push(response, hold)
+  await click($('[data-testid=recap-generate]'))
+  await vi.waitFor(() => expect(transport.calls.length).toBe(2))
+  for (const call of transport.calls) {
+    expect(call.user).not.toContain('仮名')
+    expect(JSON.parse(call.user).speech.at(-1).speaker).toBe('P2')
+  }
+  if (why !== 'success') expect(await apply(1, 0)).toBe('saved')
+  release(support)
+  await vi.waitFor(() => expect(panel()).toContain('今回の利用回数 2回'))
+  if (why === 'success') {
+    await vi.waitFor(() => expect(panel()).toContain('話者2・仮名乙'))
+    expect((await db.sessions.get('s'))?.speakerRecapPending).toBeUndefined()
+  } else expect((await db.sessions.get('s'))?.speakerRecapPending).toBe(true)
+  expect(await db.recaps.count()).toBe(why === 'success' ? 1 : 0)
+  expect((await db.sessions.get('s'))?.transcriptRevision).toBe(why === 'success' ? 1 : 2)
+})
+
+it('detects accidental key in the summary model display without logging content', async () => {
+  const settings = (await import('./helpers/ui')).configured()
+  settings.llmUse.summary.model = FAKE_STT_KEY
+  const { env, store, db } = await harness(settings)
+  env.controller.generateRecap = async () => ({ spent: 0, message: '' })
+  await db.sessions.add({ ...session('s'), endedAt: 20000 })
+  await db.segments.add({ at: 1, text: '仮', sessionId: 's', speaker: 'other' })
+  await store.refreshSessions()
+  env.nav.selectTab('sessions')
+  await vi.waitFor(() => expect($('[data-session]')).toBeTruthy())
+  await click($('[data-session]'))
+  await vi.waitFor(() => expect($('[data-testid=recap-generate]')).toBeTruthy())
+  expect($('[data-testid=recap-generate]').hasAttribute('disabled')).toBe(true)
+  expect($('[data-testid=saved-recap]').textContent?.includes(FAKE_STT_KEY)).toBe(false)
+})
+
+it('§145 rolls back the obsolete recap deletion and retains pending speaker edits across reopen', async () => {
+  const { db, run, transport } = await setup()
+  transport.replies.push(response, support)
+  expect((await run()).ok).toBe(true)
+  const old = await db.recaps.get('s')
+  const person = { id: crypto.randomUUID(), name: '仮名' }
+  const edit = (active: () => boolean) =>
+    saveTranscript(db, 's', 0, [person], [{ id: 97, participantId: person.id }], active)
+  await expect(edit(vi.fn().mockReturnValueOnce(true).mockReturnValue(false))).rejects.toBeInstanceOf(
+    storage.TranscriptExpired,
+  )
+  expect(await db.recaps.get('s')).toEqual(old)
+  expect((await db.sessions.get('s'))?.speakerRecapPending).toBeUndefined()
+  expect(await edit(() => true)).toBe('saved')
+  expect(await saveTranscript(db, 's', 1, [person], [{ id: 41, editedText: '別の発言' }], () => true)).toBe('saved')
+  const reopened = new storage.AppDB(db.name)
+  try {
+    expect(await reopened.recaps.get('s')).toBeUndefined()
+    expect(await reopened.sessions.get('s')).toMatchObject({ speakerRecapPending: true, transcriptRevision: 2 })
+    expect(transport.calls.length).toBe(2)
+  } finally {
+    reopened.close()
+  }
+})

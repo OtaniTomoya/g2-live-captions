@@ -631,8 +631,7 @@ export function validateSttRecord(r: SttRecord, prefix = 'stt'): ValidationIssue
       out.push({ field: prefix + '.spokenLanguages', message: '話す言語を選んでください' })
   } else if (r.presetId !== 'deepgram' || !deepgramOrigin(originOf(r.endpoint.baseUrl)))
     out.push({ field: prefix + '.baseUrl', message: NOT_WHITELISTED_MESSAGE })
-  if (hasDedicatedKey(r.model))
-    out.push({ field: `${prefix}.model`, message: '通知専用キーや質問受付のキーは使用できません' })
+  if (unsafeSpeechModel(r)) out.push({ field: `${prefix}.model`, message: 'モデル名にキーは使えません' })
   else if (r.model.trim() === '') out.push({ field: `${prefix}.model`, message: 'モデル名を入力してください' })
   if (r.languageMode === 'pinned' && !/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(r.pinnedLanguage))
     out.push({ field: `${prefix}.pinnedLanguage`, message: '言語コードを入力してください（例: en）' })
@@ -643,7 +642,9 @@ export const activeLlm = (s: Settings): LlmRecord | undefined => s.llmProviders.
 export const activeStt = (s: Settings): SttRecord | undefined => s.sttProviders.find((r) => r.id === s.activeSttId)
 export type Recognition = SttRecord | { local: LocalLanguage }
 export function recognition(s: Settings): Recognition | undefined {
-  return s.localSpeech ? { local: s.localSpeech } : activeStt(s)
+  if (s.localSpeech) return { local: s.localSpeech }
+  const r = activeStt(s)
+  return r && !unsafeSpeechModel(r, s) ? r : undefined
 }
 export function speechIssues(r: Recognition) {
   return 'local' in r ? [] : validateSttRecord(r)
@@ -875,8 +876,17 @@ export function withoutKeys(s: Settings): Settings {
 }
 
 // Long model identifiers are common. Keep all stored-key and explicit credential checks.
-export function unsafeModelLabel(text: string, settings: Settings) {
-  return containsStoredKey(text, settings) || SECRET_FORMATS.some((re) => text.search(re) >= 0)
+export function unsafeModelLabel(text: string, settings?: Settings) {
+  return (
+    hasDedicatedKey(text) ||
+    (!!settings && containsStoredKey(text, settings)) ||
+    /(?:^|[^0-9a-f])[0-9a-f]{40}(?![0-9a-f])/i.test(text) ||
+    SECRET_FORMATS.some((re) => text.search(re) >= 0)
+  )
+}
+
+export function unsafeSpeechModel(r: SttRecord, settings?: Settings) {
+  return unsafeModelLabel(r.model, settings) || (!!r.endpoint.apiKey && r.model.includes(r.endpoint.apiKey))
 }
 
 /** Replace every configured key in `text`, and anything key-shaped, with "***". */

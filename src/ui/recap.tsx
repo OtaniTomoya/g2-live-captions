@@ -1,7 +1,7 @@
 import { liveQuery } from 'dexie'
 import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { agentIssue, agentTypes } from '../agent'
-import { llmForUse, redact, validateLlmRecord } from '../config'
+import { llmForUse, originOf, redact, unsafeModelLabel, validateLlmRecord } from '../config'
 import { type CueRow, type MinuteRow, participantLabel, type SegmentRow, type SessionRow } from '../db'
 import type { Weekly } from '../folder-overview'
 import { abortable } from '../llm/client'
@@ -54,10 +54,14 @@ export function useOperation(onWeekly?: (result: Weekly) => void) {
   const env = useEnv()
   const { settings, pendingAI } = useData()
   const provider = llmForUse(settings, 'summary')
+  const destination = provider
+    ? [provider.label || '既定のAI', originOf(provider.endpoint.baseUrl) ?? '', provider.model]
+    : []
   const ready =
     settings.display.showMinutes &&
     !pendingAI &&
     provider &&
+    !destination.some((part) => unsafeModelLabel(part, settings)) &&
     !validateLlmRecord(provider).length &&
     env.controller.generateRecap
   const info = !settings.display.showMinutes
@@ -66,7 +70,7 @@ export function useOperation(onWeekly?: (result: Weekly) => void) {
       ? 'AI設定を保存中です。'
       : !ready
         ? '議事録用のAIとキーを設定してください。'
-        : (provider?.label || '既定のAI') + '　' + provider?.model
+        : destination.join('　')
   const current = useRef<AbortController | null>(null)
   const [busy, setBusy] = useState(false)
   const [notice, report] = useState('')
@@ -120,6 +124,7 @@ export function useOperation(onWeekly?: (result: Weekly) => void) {
   const generate = (e: Event, request: RecapRequest, preview?: (draft: Pick<Template, 'name' | 'guidance'>) => void) =>
     run(e, async (signal, active) => {
       if (!ready) return
+      if (settings !== env.store.get().settings) return report('設定が変わりました。送信先を確認してください。')
       const result = await ready(request, signal, (spent, total) =>
         report('作成中です。AIの利用回数 ' + spent + ' / ' + total + '回'),
       )
@@ -525,11 +530,11 @@ export function RecapPanel({
   const [override, choose] = useState<{ id: string; style: Style }>()
   const count = useMemo(() => {
     try {
-      return planRecap(segments).calls
+      return planRecap(segments, session.gaps, session.participants ?? []).calls
     } catch {
       return 0
     }
-  }, [segments])
+  }, [segments, session.gaps, session.participants])
   if (session.endedAt === null || !segments.length) return null
   if (!prefs) return fallback
   const selectedMode = modes.find((m) => m.id === session.modeId)
@@ -565,6 +570,13 @@ export function RecapPanel({
   return (
     <ion-list inset={true} data-testid="saved-recap">
       <ion-list-header>会話の要約</ion-list-header>
+      {session.speakerRecapPending && !recap && (
+        <div data-testid="speaker-recap">
+          <Hint>
+            話者の変更を保存しました。要約にはまだ反映していません。話者名は番号に置き換え、発言の本文は名前を含めて送ります。作成した要約は自動共有しません。以前に共有した内容は送信先に残ります。
+          </Hint>
+        </div>
+      )}
       {recap && (
         <>
           <Hint>
@@ -666,7 +678,7 @@ export function RecapPanel({
           choose(undefined)
         }}
       >
-        {recap ? '要約を作り直す' : '要約を作成'}
+        {recap ? '要約を作り直す' : session.speakerRecapPending ? '話者の変更を反映して要約を作成' : '要約を作成'}
       </ion-item>
       <ion-item button={true} disabled={op.busy} onClick={() => op.env.nav.push(<RecapPreferences />)}>
         要約の設定

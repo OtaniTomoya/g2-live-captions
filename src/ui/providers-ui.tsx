@@ -14,6 +14,7 @@ import {
   type SttRecord,
   SttRecordSchema,
   setActive,
+  unsafeModelLabel,
   type ValidationIssue,
   validateLlmRecord,
   validateSttRecord,
@@ -127,8 +128,12 @@ export function ProviderListPage({ kind }: { kind: ProviderKind }) {
               aria-label={r.id === activeId ? '使用中' : undefined}
             />
             <ion-label>
-              {r.label || '名称未設定'}
-              <p>{subtitle(r)}</p>
+              {unsafeModelLabel(r.label, settings) ? '名称を確認してください' : r.label || '名称未設定'}
+              <p>
+                {unsafeModelLabel(r.model, settings) || unsafeModelLabel(originOf(r.endpoint.baseUrl) ?? '', settings)
+                  ? 'モデル名を確認してください'
+                  : subtitle(r)}
+              </p>
             </ion-label>
             <RecordChip record={r} kind={kind} />
           </ion-item>
@@ -231,12 +236,27 @@ export function ProviderForm<T extends LlmRecord | SttRecord>({
     settings: { localSpeech },
   } = useData()
   const offline = kind === 'stt' && !!localSpeech
-  const [d, setD] = useState<Draft>(() => toDraft(record))
+  const [d, setD] = useState<Draft>(() => {
+    const draft = toDraft(record)
+    if (unsafeModelLabel(record.model, env.store.get().settings)) draft.model = ''
+    if (unsafeModelLabel(record.label, env.store.get().settings)) draft.label = ''
+    return draft
+  })
   const [touched, setTouched] = useState<Record<string, boolean>>({})
   const [testing, setTesting] = useState(false)
   const [saving, setSaving] = useState(false)
   const next = applyDraft(record, d)
   const issues = recordIssues(kind, next)
+  if (
+    unsafeModelLabel(next.model, env.store.get().settings) ||
+    (next.endpoint.apiKey && next.model.includes(next.endpoint.apiKey))
+  )
+    issues.push({ field: kind + '.model', message: 'モデル名にキーは使えません' })
+  if (
+    unsafeModelLabel(next.label, env.store.get().settings) ||
+    (next.endpoint.apiKey && next.label.includes(next.endpoint.apiKey))
+  )
+    issues.push({ field: kind + '.label', message: '名前にキーは使えません' })
   const activate = compact && kind === 'stt'
   const dirty =
     (activate && env.store.get().settings.activeSttId !== record.id) ||
@@ -605,7 +625,10 @@ export function ProviderDetailPage({
   }
 
   return (
-    <Page title={record.label || KIND_TITLE[kind]} back={true}>
+    <Page
+      title={unsafeModelLabel(record.label, settings) ? KIND_TITLE[kind] : record.label || KIND_TITLE[kind]}
+      back={true}
+    >
       <ProviderForm
         key={`${record.id}-${stored ? 'saved' : 'draft'}`}
         kind={kind}
@@ -625,7 +648,11 @@ export function ProviderDetailPage({
                 .update((s) => setActive(s, kind, stored.id))
                 .then(() =>
                   env.overlays.toast(
-                    local ? '外部に戻したときの接続先を保存しました。' : `${stored.label} を使います`,
+                    local
+                      ? '外部に戻したときの接続先を保存しました。'
+                      : unsafeModelLabel(stored.label, settings)
+                        ? '接続先を選択しました'
+                        : `${stored.label} を使います`,
                     'success',
                   ),
                 )

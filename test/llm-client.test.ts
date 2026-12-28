@@ -1330,3 +1330,15 @@ it.each([
   await expect(t.complete(call, never())).rejects.toBeInstanceOf(LlmError)
   expect(f.calls()).toBe(allowed)
 })
+
+it.each([true, false])('§145 refuses a speech credential in a summary model (registered %s)', async (registered) => {
+  const settings = settingsWith({ presetId: 'openai' })
+  const other = 'synthetic-speech-credential'
+  settings.sttProviders[0]!.endpoint.apiKey = other
+  settings.llmUse.summary.model = registered ? other : 'ab'.repeat(20)
+  const f = fakeFetch(() => chatOk('{}'))
+  const transport = createLlmTransport(() => settings, { fetch: f.fn })
+  await transport.complete({ ...textCall, kind: 'summary', use: 'summary' }, never()).catch(() => {})
+  expect(f.calls()).toBe(0)
+  expect(transport.preflight('summary')).toBe('config')
+})
