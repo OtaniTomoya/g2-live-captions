@@ -100,3 +100,12 @@ it('closes a transfer on activation changes during sealing', async () => {
   switchTab()
   expect(close).toHaveBeenCalledOnce()
 })
+it('keeps recovery guidance visible on a fresh panel and during delivery', async () => {
+  const { report } = await panel()
+  report({ kind: 'busy' })
+  const notice = get('recovery')
+  expect(notice?.parentElement?.tagName).toBe('MAIN')
+  expect(notice.hidden).toBe(false)
+  expect(notice.textContent).toContain('再送前にスマホ')
+  expect(notice.textContent).toContain('再接続')
+})

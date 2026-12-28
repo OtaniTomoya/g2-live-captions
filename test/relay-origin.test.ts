@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import {
   AGENT_ORIGINS,
   AUDIENCE_WORKERS,
@@ -15,7 +15,6 @@ import {
   SEARXNG_ORIGINS,
   SLIDE_WORKERS,
   SPEECH_SERVERS,
-  WHITELIST,
 } from '../src/providers'
 
 const browser = BROWSER_WORKERS as Set<string>
@@ -31,17 +30,27 @@ const others = [
   ...Object.values(AGENT_ORIGINS),
   SEARXNG_ORIGINS,
 ]
+beforeEach(() => {
+  const groups = [browser, ...others] as Set<string>[]
+  const saved = groups.map((group) => [...group])
+  for (const group of groups) group.clear()
+  return () => {
+    groups.forEach((group, index) => {
+      group.clear()
+      for (const origin of saved[index] ?? []) group.add(origin)
+    })
+  }
+})
 afterEach(() => {
-  browser.clear()
-  for (const group of others) (group as Set<string>).delete(site)
   vi.unstubAllGlobals()
 })
 it('keeps a dedicated browser relay out of provider records and the public build', () => {
   expect(extensionSocketUrl()).toBeUndefined()
   expect(browserSocketUrl()).toBeUndefined()
+  const baseline = networkWhitelist()
   browser.add(site)
   expect(extensionSocketUrl()).toBe(socket)
-  expect(networkWhitelist()).toEqual([...WHITELIST, new URL(socket).origin].sort())
+  expect(networkWhitelist()).toEqual([...baseline, new URL(socket).origin].sort())
   expect(isAllowedOrigin(site, 'llm')).toBe(false)
   expect(isAllowedOrigin(new URL(socket).origin, 'stt')).toBe(false)
   vi.stubGlobal('origin', site)
