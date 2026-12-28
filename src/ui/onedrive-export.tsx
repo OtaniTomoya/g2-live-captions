@@ -22,9 +22,10 @@ const risk =
 export function oneDriveDeletion(session: SessionRow, settings: Settings) {
   if (!session.oneDriveDocument) return ''
   const last = oneDriveRecord.safeParse(session.oneDriveDocument)
-  const file = last.success ? 'G2-' + last.data.marker + '.docx' : ''
+  if (!last.success || !closedAttempt(last.data)) return ''
+  const file = 'G2-' + last.data.marker + '.docx'
   return (
-    'OneDriveの文書は残ります。' +
+    (last.data.state === 'saved' ? 'OneDriveの文書は残ります。' : 'OneDriveに文書が残っている可能性があります。') +
     (file && !containsStoredKey(file, settings) ? '削除前にファイル名を控えてください（' + file + '）。' : '')
   )
 }
@@ -34,7 +35,7 @@ export function OneDriveExport({ session }: { session: SessionRow }) {
   if (!settings.onedrive || settings.privateMode || !session.endedAt) return null
   const last = oneDriveRecord.optional().safeParse(session.oneDriveDocument)
   if (!last.success) return <Hint>OneDriveの保存記録を確認できません。</Hint>
-  const file = last.data && 'G2-' + last.data.marker + '.docx'
+  const file = last.data && closedAttempt(last.data) && 'G2-' + last.data.marker + '.docx'
   return (
     <>
       {opened === settings ? (

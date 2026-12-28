@@ -166,19 +166,30 @@ it.each([
   expect(request.mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(1)
 })
 
-it('identifies the remaining Word file before deletion even after disconnect', async () => {
-  const { env, db, overlays } = await harness(configured())
-  const id = crypto.randomUUID()
-  const marker = crypto.randomUUID()
-  await db.sessions.add({
-    ...session(id),
-    endedAt: 123,
-    oneDriveDocument: { id: crypto.randomUUID(), marker, generation: drive.generation, state: 'unknown' },
-  })
-  env.nav.push(<SessionDetailPage id={id} />)
-  await vi.waitFor(() => expect(top().textContent).toContain('この会話を削除'))
-  overlays.confirmAnswers.push(false)
-  await click(byText('この会話を削除', 'ion-item'))
-  expect(overlays.confirmMessages.at(-1)).toContain('OneDrive')
-  expect(overlays.confirmMessages.at(-1)).toContain('G2-' + marker + '.docx')
-})
+it.each(['unknown', 'saved', 'access', 'unsafe'] as const)(
+  'explains %s before deletion even after disconnect',
+  async (state) => {
+    const { env, db, overlays } = await harness(configured())
+    const id = crypto.randomUUID()
+    const marker = crypto.randomUUID()
+    await db.sessions.add({
+      ...session(id),
+      endedAt: 123,
+      oneDriveDocument: { id: crypto.randomUUID(), marker, generation: drive.generation, state },
+    })
+    env.nav.push(<SessionDetailPage id={id} />)
+    await vi.waitFor(() => expect(top().textContent).toContain('この会話を削除'))
+    overlays.confirmAnswers.push(false)
+    await click(byText('この会話を削除', 'ion-item'))
+    const message = overlays.confirmMessages.at(-1)
+    if (state === 'access' || state === 'unsafe') {
+      expect(message).not.toContain('OneDrive')
+      expect(message).not.toContain(marker)
+      return
+    }
+    expect(message).toContain(
+      state === 'saved' ? 'OneDriveの文書は残ります' : 'OneDriveに文書が残っている可能性があります',
+    )
+    expect(overlays.confirmMessages.at(-1)).toContain('G2-' + marker + '.docx')
+  },
+)
