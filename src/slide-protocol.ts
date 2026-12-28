@@ -42,6 +42,7 @@ const ping = z.strictObject({ type: z.literal('ping') })
 export const presenterInput = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('start'), key: presenterKey }),
   z.strictObject({ type: z.literal('approve'), compare }),
+  z.strictObject({ type: z.literal('check'), id: revision }),
   observe,
   ping,
 ])
@@ -51,6 +52,7 @@ export const relayOutput = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('verify'), compare }),
   z.strictObject({ type: z.literal('ready') }),
   z.strictObject({ type: z.literal('pong') }),
+  z.strictObject({ type: z.literal('permit'), id: revision, remaining: z.int().positive().max(5000) }),
   move.extend({ id: revision }),
   observe,
 ])

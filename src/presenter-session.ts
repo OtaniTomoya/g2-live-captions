@@ -10,6 +10,7 @@ export interface SlideSource {
     expected: Slide,
     delta: 1 | -1,
     signal: AbortSignal,
+    guard: { expiresAt: number; allowed: () => boolean },
   ): Promise<{ kind: 'skipped'; slide: Slide } | { kind: 'sent' }>
 }
 export type PresenterStatus =
@@ -33,6 +34,7 @@ export function presentSlides(
     limit = Infinity,
     pong = Infinity,
     compare = ''
+  let requested = 0
   let last: Observation | undefined, pending: Move | undefined
   const finish = '#presenter.ended'
   const read = fromPromise(async ({ signal }) => {
@@ -44,7 +46,10 @@ export function presentSlides(
     if (!last || !pending || !current()) return
     const result =
       pending.revision === last.revision
-        ? await source.move({ page: last.page, total: last.total, notes: last.notes }, pending.delta, signal)
+        ? await source.move({ page: last.page, total: last.total, notes: last.notes }, pending.delta, signal, {
+            expiresAt: Date.now() + Math.max(0, deadline - now()),
+            allowed: () => !signal.aborted && current() && ws.readyState === 1,
+          })
         : { kind: 'skipped' as const, slide: await source.read(signal) }
     if (!signal.aborted && current() && result.kind === 'skipped') publish(result.slide, true)
   })
@@ -92,10 +97,11 @@ export function presentSlides(
                   active: {
                     initial: 'reading',
                     after: { 14400000: finish },
-                    on: { move: '.dispatching' },
+                    on: { move: '.checking' },
                     states: {
                       reading: { invoke: { src: read, onDone: 'pause', onError: finish }, after: { timeout: finish } },
                       pause: { after: { pauseTime: 'reading' } },
+                      checking: { after: { timeout: finish }, on: { permit: 'dispatching' } },
                       dispatching: {
                         invoke: { src: dispatch, onDone: 'pause', onError: finish },
                         after: { timeout: finish },
@@ -199,8 +205,15 @@ export function presentSlides(
         )
           return close()
         pending = data
-        deadline = now() + 4500
-        transition('move')
+        requested = now()
+        deadline = requested + 4500
+        if (transition('move')) send({ type: 'check', id: data.id })
+        return
+      }
+      if (data.type === 'permit') {
+        if (!pending || pending.id !== data.id || ws.readyState !== 1) return close()
+        deadline = Math.min(deadline, requested + data.remaining)
+        transition('permit')
         return
       }
       if (data.type === 'ready') {

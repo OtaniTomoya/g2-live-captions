@@ -305,8 +305,9 @@ it('gates presenter reads behind comparison, acknowledges actual moves and close
         reads++
         return snapshot()
       },
-      move: async (expected, delta, signal) => {
+      move: async (expected, delta, signal, guard) => {
         signal.throwIfAborted()
+        if (!guard.allowed() || Date.now() >= guard.expiresAt) throw Error()
         if (expected.page !== page) return { kind: 'skipped', slide: snapshot() }
         clicks++
         page += delta
@@ -340,4 +341,21 @@ it('gates presenter reads behind comparison, acknowledges actual moves and close
   session.close()
   await pc.ended
   expect(events.at(-1)).toMatchObject({ kind: 'ended', uncertain: false })
+})
+it('checks only a live pending command and never renews it', async () => {
+  const { pc, app } = await pair()
+  pc.send(initial)
+  await app.next()
+  app.send(move)
+  await pc.next()
+  pc.send({ type: 'check', id: 1 })
+  const permit = await pc.next()
+  if (permit.type !== 'permit') throw Error()
+  expect(permit.remaining).toBeLessThanOrEqual(5000)
+  expect(permit.id).toBe(1)
+  pc.send({ ...initial, revision: 2, ack: 1, page: 2 })
+  await app.next()
+  pc.send({ type: 'check', id: 1 })
+  await pc.ended
+  await app.ended
 })
