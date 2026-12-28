@@ -49,7 +49,7 @@ export interface Endpoint {
  * WHATWG parser accepts but fetch() would resolve relative to the app's own host) are rejected.
  * No credentials, query or fragment allowed in a base URL.
  */
-export const hasDedicatedKey = (value: string) => /g2(?:(?:rm|qa|sc)_[A-Za-z0-9_-]{43}|qg_[a-f0-9]{32})/i.test(value)
+export const hasDedicatedKey = (value: string) => /g2(?:(?:rm|qa|sc|sl)_[A-Za-z0-9_-]{43}|qg_[a-f0-9]{32})/i.test(value)
 export function canonicalBaseUrl(input: string): string | null {
   if (hasDedicatedKey(input)) return null
   const raw = input.trim()
