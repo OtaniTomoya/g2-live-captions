@@ -1,0 +1,11 @@
+{
+  "name": "g2-private-backup",
+  "main": "index.ts",
+  "compatibility_date": "2026-06-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  "durable_objects": { "bindings": [{ "name": "BACKUPS", "class_name": "SnapshotStore" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SnapshotStore"] }],
+  "ratelimits": [{ "name": "RATE", "namespace_id": "1891", "simple": { "limit": 12, "period": 60 } }]
+}
