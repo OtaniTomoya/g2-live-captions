@@ -21,6 +21,7 @@ import { CalendarPage } from './calendar'
 import { evChecked, evValue, Hint, invalid, Page, RecordChip } from './common'
 import { errorText, useController, useData, useEnv } from './env'
 import { fmtEstimate, fmtTime } from './format'
+import { HindsightSettings } from './hindsight-settings'
 import { HubLink } from './hub'
 import { MemoryImport } from './memory-import'
 import { ModesPage } from './modes-ui'
@@ -203,6 +204,7 @@ export function SettingsPage() {
         </ion-item>
       </ion-list>
       <PrivacySwitch />
+      <HindsightSettings />
       <BackupManager />
       <PlaceSettings />
       <ion-list inset={true}>
@@ -703,7 +705,7 @@ export function DataPage() {
           : ''
       const ok = await env.overlays.confirm({
         header: 'すべてのデータを削除しますか',
-        message: `${warning}${remote}${backupOrigin() ? `保存先のバックアップは残ります。必要なら「${env.store.get().settings.privateMode ? '保存先の削除手続き' : 'バックアップを管理'}」で先に削除してください。` : ''}会話、保存した音声、端末内のモデル、登録した声、議事録、${savedItems}、プロフィール、ノート、資料、チャット履歴、翻訳、モード、設定、カレンダーの連携情報と予定、保存したキー、利用回数、動作チェックの結果とログが消えます。プライベートモードもオフになります。元に戻せません。台本転送サービスの原稿は削除されません。${env.store.get().settings.audience ? '質問受付は停止しません。先に終了しない場合、開始から最長12時間は質問や名前を閲覧・投稿できます。' : ''}${env.store.get().settings.mail ? '通知メールの取消も試みます。通信失敗時などはメールが届く場合があります。停止には配信元を無効にしてください。' : ''}`,
+        message: `${warning}${remote}${backupOrigin() ? `保存先のバックアップは残ります。必要なら「${env.store.get().settings.privateMode ? '保存先の削除手続き' : 'バックアップを管理'}」で先に削除してください。` : ''}会話、保存した音声、端末内のモデル、登録した声、議事録、${savedItems}、プロフィール、ノート、資料、チャット履歴、翻訳、モード、設定、カレンダーの連携情報と予定、保存したキー、利用回数、動作チェックの結果とログが消えます。プライベートモードもオフになります。元に戻せません。台本転送サービスの原稿は削除されません。${env.store.get().settings.hindsight ? 'Hindsightに送信済みの内容は残ります。' : ''}${env.store.get().settings.audience ? '質問受付は停止しません。先に終了しない場合、開始から最長12時間は質問や名前を閲覧・投稿できます。' : ''}${env.store.get().settings.mail ? '通知メールの取消も試みます。通信失敗時などはメールが届く場合があります。停止には配信元を無効にしてください。' : ''}`,
         confirm: 'すべて削除',
         destructive: true,
       })

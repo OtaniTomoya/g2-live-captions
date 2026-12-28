@@ -223,3 +223,7 @@ module.
 - §§194–195 src/ui/backup-manager.tsx restores via src/backup-commit.ts. src/backup-appearance.ts projects optional display settings. See test/backup-store-ui.test.ts and test/backup-manager.test.tsx.
 
 - §196 src/hindsight.ts projects eligible microphone words and checks asynchronous Hindsight receipts. test/hindsight.test.ts covers isolation, payloads and failure paths.
+
+- §197 src/ui/hindsight-settings.tsx manages a revision-bound connection in src/config.ts. See test/hindsight-settings.test.tsx.
+
+- §198 src/hindsight-send.ts reserves a send on the session row. src/ui/hindsight-export.tsx presents the preview from session exports. See test/hindsight-{send,export}.test.*.
