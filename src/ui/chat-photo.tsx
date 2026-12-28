@@ -2,20 +2,21 @@ import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { preparePhoto } from '../chat-photo'
 import { abortable } from '../llm/client'
 import { isCaptionsOnly } from '../modes'
-import { browserSocketUrl } from '../providers'
+import { browserSocketUrl, shortcutOrigin } from '../providers'
 import { BrowserReceiver } from './browser-receiver'
 import { evChecked, Hint, WarnCard } from './common'
 import { useController, useData, useEnv } from './env'
 import { inTransition } from './nav'
+import { ShortcutReceiver } from './shortcut-receiver'
 
 type Selection =
-  | { photo: string; ready: boolean }
+  | { photo: string; ready: boolean; warning?: string }
   | { error: string }
   | { loading: true }
   | { replacing: 'empty' | 'existing' }
-  | { browser: AbortController }
+  | { transfer: AbortController; kind: 'browser' | 'shortcut' }
 
-export function useChatPhoto(disabled: boolean, attached: boolean, allowBrowser: boolean) {
+export function useChatPhoto(disabled: boolean, attached: boolean, allowRemote: boolean) {
   const env = useEnv()
   const { settings } = useData()
   const { live } = useController()
@@ -40,7 +41,7 @@ export function useChatPhoto(disabled: boolean, attached: boolean, allowBrowser:
     set(value)
   }
   function clear() {
-    if (current.current && 'browser' in current.current) current.current.browser.abort()
+    if (current.current && 'transfer' in current.current) current.current.transfer.abort()
     pending.current?.abort()
     pending.current = undefined
     change()
@@ -77,11 +78,15 @@ export function useChatPhoto(disabled: boolean, attached: boolean, allowBrowser:
     env.nav.current() === env.stackTab &&
     !inTransition(input) &&
     !input.closest('[hidden].ion-page,.ion-page-hidden,.tab-hidden')
-  const relay = allowBrowser && !disabled && !attached && !settings.privateMode ? browserSocketUrl() : undefined
-  const intake = selected && 'browser' in selected ? selected : undefined
+  const remote = allowRemote && !disabled && !attached && !settings.privateMode
+  const relay = remote ? browserSocketUrl() : undefined
+  const shortcut = remote ? shortcutOrigin() : undefined
+  const intake = selected && 'transfer' in selected ? selected : undefined
+  const endpoint = intake?.kind === 'shortcut' ? shortcut : relay
+  const Receiver = intake?.kind === 'shortcut' ? ShortcutReceiver : BrowserReceiver
   useLayoutEffect(() => {
     if (!intake || current.current !== intake) return
-    if (!relay) return clear()
+    if (!endpoint) return clear()
     const page = picker.current?.closest('.ion-page')
     const nav = page?.closest('ion-nav')
     const tabs = page?.closest('ion-tabs')
@@ -96,11 +101,11 @@ export function useChatPhoto(disabled: boolean, attached: boolean, allowBrowser:
       nav?.removeEventListener('ionNavWillChange', stop)
       tabs?.removeEventListener('ionTabsWillChange', stop)
     }
-  }, [intake, relay])
+  }, [intake, endpoint])
   async function pick(input: HTMLInputElement) {
     const file = input.files?.[0]
     input.value = ''
-    if ((current.current && 'browser' in current.current) || !file || pending.current || disabled || !active(input))
+    if ((current.current && 'transfer' in current.current) || !file || pending.current || disabled || !active(input))
       return
     const job = new AbortController()
     pending.current = job
@@ -155,22 +160,35 @@ export function useChatPhoto(disabled: boolean, attached: boolean, allowBrowser:
           onClick={() => {
             if (!picker.current || !active(picker.current) || document.hidden || current.current || pending.current)
               return
-            change({ browser: new AbortController() })
+            change({ kind: 'browser', transfer: new AbortController() })
           }}
         >
           ブラウザーの画像を受け取る
         </ion-button>
       )}
-      {relay && intake && (
-        <BrowserReceiver
-          endpoint={relay}
-          signal={intake.browser.signal}
+      {shortcut && !selected && (
+        <ion-button
+          fill="outline"
+          data-testid="shortcut-open"
+          onClick={() => {
+            if (!picker.current || !active(picker.current) || document.hidden || current.current || pending.current)
+              return
+            change({ kind: 'shortcut', transfer: new AbortController() })
+          }}
+        >
+          ショートカットの写真を受け取る
+        </ion-button>
+      )}
+      {endpoint && intake && (
+        <Receiver
+          endpoint={endpoint}
+          signal={intake.transfer.signal}
           active={() => current.current === intake && !!picker.current && active(picker.current)}
-          finish={(photo) => {
+          finish={(photo, warning?: string) => {
             if (current.current !== intake) return
             if (!photo || !picker.current || !active(picker.current) || document.hidden) return clear()
-            change({ photo, ready: false })
-            intake.browser.abort()
+            change({ photo, ready: false, ...(warning ? { warning } : {}) })
+            intake.transfer.abort()
           }}
         />
       )}
@@ -181,10 +199,10 @@ export function useChatPhoto(disabled: boolean, attached: boolean, allowBrowser:
           disabled={disabled || loading}
           onClick={() => {
             if (disabled || loading || !picker.current || !active(picker.current)) return
-            if (current.current && 'browser' in current.current) return
+            if (current.current && 'transfer' in current.current) return
             if (current.current) {
               if (!('replacing' in current.current)) change({ replacing: 'existing' })
-            } else if (relay) change({ replacing: 'empty' })
+            } else if (relay || shortcut) change({ replacing: 'empty' })
             picker.current.click()
           }}
         >
@@ -202,11 +220,12 @@ export function useChatPhoto(disabled: boolean, attached: boolean, allowBrowser:
       {selected && 'error' in selected && <WarnCard>{selected.error}</WarnCard>}
       {photo && (
         <>
+          {selected && 'warning' in selected && selected.warning && <WarnCard>{selected.warning}</WarnCard>}
           <img
             data-testid="photo-preview"
             src={photo}
             onLoad={() => {
-              if (current.current === selected) change({ photo, ready: true })
+              if (current.current === selected) change({ ...selected, photo, ready: true })
             }}
             onError={() => {
               if (current.current === selected)
