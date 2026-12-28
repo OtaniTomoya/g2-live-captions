@@ -110,3 +110,16 @@ it('counts line breaks toward the size limit even in an empty body', async () =>
   )
   await expect(pptxNotes(deck({ [notes]: xml }))).rejects.toThrow()
 })
+it.each(['0x100', '2.56e2'])('rejects a non-decimal slide ID %s', async (value) => {
+  await expect(
+    pptxNotes(deck({ [presentation]: files[presentation].replace('id="256"', `id="${value}"`) })),
+  ).rejects.toThrow()
+})
+it.each(['run', 'body'])('does not discard an alternate %s in speaker notes', async (kind) => {
+  const wrap = (content: string) =>
+    `<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="a">${content}</mc:Choice><mc:Fallback>${content}</mc:Fallback></mc:AlternateContent>`
+  const body = shape('body', '実施</a:t></a:r><a:r><a:t>しない</a:t></a:r><a:r><a:t>方針')
+  const note = kind === 'body' ? wrap(body) : body.replace('<a:r><a:t>しない</a:t></a:r>', wrap)
+  const xml = `<p:notes ${attr}><p:cSld><p:spTree>${note}</p:spTree></p:cSld></p:notes>`
+  await expect(pptxNotes(deck({ [notes]: xml }))).rejects.toThrow()
+})

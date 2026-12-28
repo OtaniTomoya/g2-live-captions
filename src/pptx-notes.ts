@@ -41,7 +41,9 @@ function order(xml: string, targets: Map<string, string>) {
     }
     if (name !== 'sldId' || parent !== 'sldIdLst' || grand !== 'presentation') return
     const refs = Object.values(t.attributes).filter((a) => rel.has(a.uri) && a.local === 'id')
-    const id = Number(attr(t, 'id'))
+    const raw = attr(t, 'id').trim()
+    if (!/^\+?[0-9]+$/.test(raw)) invalid()
+    const id = Number(raw)
     const path = targets.get(refs[0]?.value ?? '')
     if (
       !Number.isInteger(id) ||
@@ -74,6 +76,8 @@ function body(xml: string) {
     xml,
     'notes',
     (_, t) => {
+      if (t.uri === 'http://schemas.openxmlformats.org/markup-compatibility/2006' && t.local === 'AlternateContent')
+        invalid()
       const tag =
         t.local.length > 12 ? '?' : presentation.has(t.uri) ? 'p:' + t.local : drawing.has(t.uri) ? 'a:' + t.local : '?'
       stack.push(tag)
