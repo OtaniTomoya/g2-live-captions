@@ -153,6 +153,7 @@ export function slideSocketUrl() {
 export function presenterSocketUrl() {
   return relayUrl(dedicated(SLIDE_WORKERS), 'slides')
 }
+export const BROWSER_AUDIO: boolean = false
 export const BROWSER_EMAIL: boolean = false
 export const BROWSER_WORKERS: ReadonlySet<string> = new Set<string>()
 export const browserSocketUrl = () => relayUrl(appService(BROWSER_WORKERS), 'browser')

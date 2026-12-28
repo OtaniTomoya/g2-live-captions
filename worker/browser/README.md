@@ -20,8 +20,14 @@ Set BROWSER_EMAIL true in the private src/providers.ts alongside BROWSER_WORKERS
 
 ## Tab audio protocol (§160)
 
-Audio requires a new connection with media set to audio by both peers, including for email pairing. Never reuse a screenshot session. The relay only checks the size, order and receipt window of encrypted frames. It cannot inspect audio content. Keep the relay private. This version does not enable audio capture or speech recognition in either client.
+Audio requires a new connection with media set to audio by both peers, including for email pairing. Never reuse a screenshot session. The relay only checks the size, order and receipt window of encrypted frames. It cannot inspect audio content. Keep the relay private. See §162 for the optional extension capture build.
 
 ## Audio endpoints (§161)
 
-Each endpoint opts into audio before pairing, by code or email. The browser keeps at most one unsealed waiting frame. Under load, the phone receives the number of skipped samples with the next frame. Acknowledgment confirms only the local handoff. A failed handoff or timeout ends both connections with no retry. Capture and transcription remain separate steps.
+Each endpoint opts into audio before pairing, by code or email. The browser keeps at most one unsealed waiting frame. Under load, the phone receives the number of skipped samples with the next frame. Acknowledgment confirms only the local handoff. A failed handoff or timeout ends both connections with no retry. No speech recognition runs in the extension.
+
+## Private tab capture (§162)
+
+Keep BROWSER_AUDIO false for screenshot-only installations. In the private checkout with one valid BROWSER_WORKERS origin, opt in with BROWSER_AUDIO true and rebuild the extension. This adds tabCapture and a local AudioWorklet to the extension only. Check the permission change before reloading. No broad site or microphone permission is needed. Pairing requires a matching audio receiver. Phone integration is still pending.
+
+Choose audio before pairing. Compare all digits, confirm participant consent and explicitly start capture in the intended HTTPS tab. Keep the tab focused and side panel open. Use headphones. Changing tabs, navigating, hiding the panel or losing focus during capture ends the connection. The relay receives encrypted frames. Transcription is a separate phone operation.

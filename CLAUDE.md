@@ -47,6 +47,7 @@ agents.
 - When a chunk is done (a usable build), open `dev` → `main`, get it reviewed the same way, merge.
 
 ## Repo map
+- §162 browser-extension/tab-audio.ts and tab-pcm.ts capture a single tab. See test/tab-audio.test.ts, tab-pcm.test.ts and browser-panel.test.ts.
 - §161 src/browser-audio.ts handles flow control and ordered phone acceptance in browser-channel.ts. See test/worker/browser-channel.test.ts.
 - §160 src/browser-protocol.ts, src/browser-image.ts and worker/browser/index.ts separate audio from images. See test/browser-image.test.ts and test/worker/browser-relay.test.ts.
 - §159 worker/browser/invite.ts handles optional email pairing with browser-channel.ts. See test/browser-invite.test.ts and test/worker/browser-relay.test.ts.

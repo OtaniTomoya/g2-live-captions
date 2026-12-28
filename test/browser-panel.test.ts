@@ -16,7 +16,11 @@ afterEach(() => {
   document.body.replaceChildren()
 })
 const get = (id: string) => document.getElementById(id) as HTMLButtonElement
-async function panel(mail = false) {
+
+import { captureTabAudio } from '../browser-extension/tab-audio'
+
+vi.mock('../browser-extension/tab-audio', () => ({ captureTabAudio: vi.fn() }))
+async function panel(mail = false, voice = false) {
   const page = readFileSync('browser-extension/index.html', 'utf8')
   document.body.innerHTML = page.slice(page.indexOf('<main>'), page.indexOf('</main>') + 7)
   const change = { addListener: vi.fn() }
@@ -39,6 +43,7 @@ async function panel(mail = false) {
       onMoved: change,
     },
   })
+  vi.stubGlobal('__BROWSER_AUDIO__', voice)
   vi.stubGlobal('__BROWSER_EMAIL__', mail)
   vi.stubGlobal('__BROWSER_RELAY__', 'wss://relay.invalid/browser')
   vi.stubGlobal('WebSocket', vi.fn(class {}))
@@ -50,6 +55,8 @@ async function panel(mail = false) {
   const report: Parameters<typeof browserChannel>[4] = (state) => vi.mocked(browserChannel).mock.calls.at(-1)![4](state)
   await import('../browser-extension/panel')
   Object.defineProperty(get('preview'), 'decode', { value: async () => {} })
+  expect(get('purpose').hidden).toBe(!voice)
+  if (voice) get('audio').click()
   get('key').value = 'g2br_' + 'abcdefgh'.repeat(5) + 'abA'
   get(mail ? 'mail' : 'start').click()
   expect(get('key').value).toBe('')
@@ -79,13 +86,23 @@ async function panel(mail = false) {
   report({ kind: 'ready', received: 0 })
   expect(captureVisibleTab).not.toHaveBeenCalled()
   get('capture').click()
-  await vi.waitFor(() => expect(get('review').hidden).toBe(false))
+  if (!voice) await vi.waitFor(() => expect(get('review').hidden).toBe(false))
+  else {
+    expect(vi.mocked(browserChannel).mock.calls[0]![2]).toMatchObject({ media: 'audio' })
+    expect(get('screen').hidden).toBe(true)
+    expect(get('listen').hidden).toBe(false)
+    expect(get('begin').disabled).toBe(true)
+    expect(captureVisibleTab).not.toHaveBeenCalled()
+    get('begin').click()
+    expect(captureTabAudio).not.toHaveBeenCalled()
+  }
   expect(send).not.toHaveBeenCalled()
   return {
     send,
     close,
     report,
     captureVisibleTab,
+    query,
     switchTab: () => activated.addListener.mock.calls[0]![0]({ windowId: 1 }),
   }
 }
@@ -157,4 +174,54 @@ it.each(['capture', 'reconnect'])('forgets a previous receipt on a new %s', asyn
 
 it('offers email only in the enabled build and requires separate consent', async () => {
   await panel(true)
+})
+
+it.each([true, false])('requires consent for tab audio and stops on switching, mail %s', async (mail) => {
+  const { switchTab, close, query } = await panel(mail, true)
+  get('consent').click()
+  get('begin').click()
+  await vi.waitFor(() => expect(captureTabAudio).toHaveBeenCalledOnce())
+  const [id, signal, valid, submit, started] = vi.mocked(captureTabAudio).mock.calls[0]!
+  expect(id).toBe(2)
+  expect(valid()).toBe(true)
+  started()
+  expect(get('status').textContent).toContain('送信中')
+  const audio = vi.mocked(browserChannel).mock.results[0]!.value.audio
+  audio.mockReturnValue(true)
+  expect(submit(new ArrayBuffer(1280), 0)).toBe(true)
+  const allowed = audio.mock.calls[0][2]
+  expect(await allowed()).toBe(true)
+  query.mockResolvedValue([
+    { windowId: 1, id: 3, active: true, incognito: false, url: 'https://other.invalid', status: 'complete' },
+  ])
+  expect(await allowed()).toBe(false)
+  switchTab()
+  expect(valid()).toBe(false)
+  expect(signal.aborted).toBe(true)
+  expect(close).toHaveBeenCalledOnce()
+  expect(get('status').textContent).toContain('終了')
+})
+it('cancels consent when the active tab changes before capture', async () => {
+  const { switchTab } = await panel(false, true)
+  get('consent').click()
+  expect(get('begin').disabled).toBe(false)
+  switchTab()
+  expect(get('begin').disabled).toBe(true)
+  expect(captureTabAudio).not.toHaveBeenCalled()
+})
+
+it('ends pairing when inspecting the tab stalls before capture', async () => {
+  const { query, close } = await panel(false, true)
+  query.mockImplementationOnce(() => new Promise(() => {}))
+  vi.useFakeTimers()
+  try {
+    get('consent').click()
+    get('begin').click()
+    await vi.advanceTimersByTimeAsync(10001)
+    expect(query).toHaveBeenCalledOnce()
+    expect(close).toHaveBeenCalledOnce()
+    expect(captureTabAudio).not.toHaveBeenCalled()
+  } finally {
+    vi.useRealTimers()
+  }
 })
