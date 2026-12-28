@@ -39,19 +39,7 @@ export function TransferStatus({ live }: { live: LiveSession }) {
   return null
 }
 
-export function CloudRecording({ token }: { token: string }) {
-  const origin = archiveOrigin()
-  const [open, set] = useState(false)
-  if (!origin) return null
-  return open ? (
-    <Form origin={origin} token={token} close={() => set(false)} />
-  ) : (
-    <ion-button expand="block" fill="outline" onClick={() => set(true)}>
-      端末とクラウドに録音する
-    </ion-button>
-  )
-}
-function Form({ token, origin, close }: { token: string; origin: string; close: () => void }) {
+export function CloudRecording({ token, origin, close }: { token: string; origin: string; close: () => void }) {
   const { nav, overlays, controller, store } = useEnv()
   const [job] = useState(() => new AbortController())
   const [apiKey, edit] = useState('')
@@ -75,6 +63,7 @@ function Form({ token, origin, close }: { token: string; origin: string; close: 
     close()
   }
   useLayoutEffect(() => {
+    anchor.current?.scrollIntoView?.({ block: 'start' })
     const page = anchor.current?.closest('.ion-page')
     const lifetime = controller.playbackSignal
     const check = () => {

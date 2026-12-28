@@ -264,6 +264,7 @@ it('§179 requires both separate credentials and confirmation for this microphon
   Object.assign(controller, { beginCloudArchive: start, getState: () => ({ ...state, live }) })
   env.nav.push(<LivePage />)
   await settle()
+  expect(byText('端末とクラウドに録音する', 'ion-button').closest('ion-footer')).toBeTruthy()
   await click(byText('端末とクラウドに録音する', 'ion-button'))
   await input($('ion-input[label="保管先の認証キー"]'), key)
   await input($('ion-input[label="復号キー"]'), key.replace('g2ac_', 'g2ar_'))
