@@ -32,8 +32,9 @@ afterEach(async () => {
 async function pair(accept: (image: ArrayBuffer, signal: AbortSignal) => Promise<boolean>) {
   const pc: ChannelStatus[] = [],
     app: ChannelStatus[] = []
+  const socket = await open(env.EXTENSION_ORIGIN)
   const start = browserChannel(
-    await open(env.EXTENSION_ORIGIN),
+    socket,
     env.SERVICE_ORIGIN,
     { kind: 'browser', key: env.BROWSER_KEY },
     () => true,
@@ -54,7 +55,7 @@ async function pair(accept: (image: ArrayBuffer, signal: AbortSignal) => Promise
   if (verify?.kind !== 'verify') throw Error()
   expect(verify.compare).toMatch(/^[0-9a-f]{32}$/)
   expect(pc.at(-1)).toEqual(verify)
-  return { start, join, pc, app, compare: verify.compare }
+  return { socket, start, join, pc, app, compare: verify.compare }
 }
 it.each([true, false])('binds the local approval to the displayed comparison, browser first %s', async (first) => {
   const received: ArrayBuffer[] = []
@@ -165,4 +166,47 @@ it('cancels a late tab check before sending', async () => {
   await expect.poll(() => app.at(-1)?.kind).toBe('ended')
   expect(calls).toBe(0)
   expect(pc.at(-1)).toEqual({ kind: 'ended', uncertain: false })
+})
+it.each(['wrong receipt', 'send error'])('reports delivery uncertainty correctly on %s', async (kind) => {
+  let deliver!: () => void
+  const { socket, start, join, pc, compare } = await pair(
+    () =>
+      new Promise<boolean>((resolve) => {
+        deliver = () => resolve(false)
+      }),
+  )
+  start.approve(compare)
+  join.approve(compare)
+  await expect.poll(() => pc.at(-1)?.kind).toBe('ready')
+  if (kind === 'send error')
+    Object.defineProperty(socket, 'send', {
+      value: () => {
+        throw Error()
+      },
+    })
+  expect(start.send(jpeg(), async () => true)).toBe(true)
+  if (kind === 'wrong receipt') {
+    await expect.poll(() => deliver).toBeDefined()
+    socket.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type: 'ack', id: 2 }) }))
+    deliver()
+  }
+  await expect.poll(() => pc.at(-1)?.kind).toBe('ended')
+  expect(pc.at(-1)).toEqual({ kind: 'ended', uncertain: kind === 'wrong receipt' })
+})
+it('drops stale close notifications after replacement', async () => {
+  const ws = await open(env.EXTENSION_ORIGIN)
+  const states: ChannelStatus[] = []
+  let owns = true
+  const client = browserChannel(
+    ws,
+    env.SERVICE_ORIGIN,
+    { kind: 'browser', key: env.BROWSER_KEY },
+    () => owns,
+    (s) => states.push(s),
+  )
+  await expect.poll(() => states.at(-1)?.kind).toBe('offer')
+  owns = false
+  client.close()
+  expect(ws.readyState).not.toBe(1)
+  expect(states).toHaveLength(1)
 })

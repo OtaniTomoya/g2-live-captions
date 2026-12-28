@@ -46,6 +46,7 @@ export function browserChannel(
   let pair: CryptoKeyPair | undefined, tx: SenderContext | undefined, rx: RecipientContext | undefined
   let compare = '',
     received = 0
+  let awaitingReceipt = false
   let state = getInitialSnapshot(flow)
   const wall = Date.now(),
     mono = performance.now()
@@ -57,7 +58,7 @@ export function browserChannel(
   let timer: ReturnType<typeof setTimeout> | undefined
   function close() {
     if (lifetime.signal.aborted) return
-    const uncertain = state.matches('pending')
+    const uncertain = awaitingReceipt
     clearTimeout(timer)
     key = code = compare = ''
     pair = tx = rx = undefined
@@ -72,7 +73,7 @@ export function browserChannel(
       ws.close(1000)
     } catch {}
     try {
-      update({ kind: 'ended', uncertain })
+      if (valid()) update({ kind: 'ended', uncertain })
     } catch {}
   }
   function visibility() {
@@ -166,6 +167,7 @@ export function browserChannel(
         ping = pong + 5000
         pong = Infinity
       } else {
+        if (data.type === 'ack' && data.id !== received + 1) throw Error()
         advance(data.type)
         switch (data.type) {
           case 'offer':
@@ -202,7 +204,7 @@ export function browserChannel(
             update({ kind: 'ready', received })
             break
           case 'ack':
-            if (data.id !== received + 1) throw Error()
+            awaitingReceipt = false
             received = data.id
             deadline = Infinity
             update({ kind: 'ready', received })
@@ -226,8 +228,9 @@ export function browserChannel(
     if (!current() || !tx) throw Error()
     const frame = await sealImage(tx, received + 1, image)
     if (!current() || !(await allowed())) throw Error()
-    advance('post')
     if (!post(frame)) return
+    awaitingReceipt = true
+    advance('post')
     deadline = elapsed() + 60000
     schedule()
   }
