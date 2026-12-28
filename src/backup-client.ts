@@ -22,10 +22,20 @@ export function backupService(
   signal: AbortSignal,
   active: () => boolean,
 ) {
+  return transport(origin, apiKey, settings, signal, active, false)
+}
+function transport(
+  origin: string,
+  apiKey: string,
+  settings: Settings,
+  signal: AbortSignal,
+  active: () => boolean,
+  removalOnly: boolean,
+) {
   let current: Listing | undefined
   let busy = false
   function check() {
-    if (signal.aborted || settings.privateMode || !active()) throw new BackupFailure('cancelled')
+    if (signal.aborted || settings.privateMode !== removalOnly || !active()) throw new BackupFailure('cancelled')
     if (!origin || origin !== backupOrigin() || !backupCredentialSchema.safeParse(apiKey).success)
       throw new BackupFailure('access')
   }
@@ -47,6 +57,7 @@ export function backupService(
     const limit = AbortSignal.any([signal, AbortSignal.timeout(30000)])
     const mutation = cmd.op !== 'list' && cmd.op !== 'read'
     check()
+    if (removalOnly && cmd.op !== 'list' && cmd.op !== 'wipe') throw new BackupFailure('access')
     if (mutation) current = undefined
     try {
       const r = await abortable(
@@ -80,7 +91,7 @@ export function backupService(
         check()
         return
       }
-      if (!active() || limit.aborted || settings.privateMode) {
+      if (!active() || limit.aborted || settings.privateMode !== removalOnly) {
         void r.body?.cancel().catch(() => {})
         throw new BackupFailure('cancelled')
       }
@@ -155,5 +166,32 @@ export function backupService(
         select(revision)
         await request({ op: 'wipe', revision })
       }),
+  }
+}
+
+export function privateBackupRemoval(
+  origin: string,
+  apiKey: string,
+  settings: Settings,
+  signal: AbortSignal,
+  active: () => boolean,
+) {
+  const eligible = () => settings.privateMode && active()
+  const client = transport(origin, apiKey, settings, signal, eligible, true)
+  let busy = false
+  return async (confirm: (count: number) => Promise<boolean>) => {
+    if (busy) throw new BackupFailure('busy')
+    busy = true
+    try {
+      const before = await client.list()
+      if (!eligible() || signal.aborted) throw new BackupFailure('cancelled')
+      if (!(await confirm(before.generations.length))) return false
+      await client.wipe(before.revision)
+      const after = await client.list()
+      if (after.generations.length || after.revision === before.revision) throw new BackupFailure('unknown')
+      return true
+    } finally {
+      busy = false
+    }
   }
 }

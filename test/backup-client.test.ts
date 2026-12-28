@@ -212,3 +212,43 @@ it('invalidates the list when a read sees a changed revision', async () => {
   await expect(c.wipe(revision)).rejects.toMatchObject({ reason: 'changed' })
   expect(send).toHaveBeenCalledTimes(2)
 })
+
+import { privateBackupRemoval } from '../src/backup-client'
+
+it.each(['decline', 'same', 'conflict', 'repopulated', 'ok'])(
+  'only confirms private removal after a rotated empty listing: %s',
+  async (kind) => {
+    const config = { ...settings, privateMode: true }
+    const signal = new AbortController().signal
+    const purge = privateBackupRemoval(origin, auth, config, signal, () => true)
+    const row = {
+      id: crypto.randomUUID(),
+      base: crypto.randomUUID(),
+      size: 29,
+      created: 1,
+      expires: 1 + backupLifetime,
+    }
+    send
+      .mockResolvedValueOnce(Response.json({ revision, generations: [row] }))
+      .mockResolvedValueOnce(new Response(null, { status: kind === 'conflict' ? 412 : 204 }))
+      .mockResolvedValueOnce(
+        Response.json({
+          revision: kind === 'same' ? revision : crypto.randomUUID(),
+          generations: kind === 'repopulated' ? [row] : [],
+        }),
+      )
+    await expect(backupService(origin, auth, config, signal, () => true).list()).rejects.toMatchObject({
+      reason: 'cancelled',
+    })
+    const confirm = vi.fn(async () => kind !== 'decline')
+    const result = purge(confirm)
+    if (kind === 'decline' || kind === 'ok') await expect(result).resolves.toBe(kind === 'ok')
+    else await expect(result).rejects.toMatchObject({ reason: kind === 'conflict' ? 'changed' : 'unknown' })
+    expect(confirm).toHaveBeenCalledWith(1)
+    const ops = send.mock.calls.map((c) => JSON.parse(new Headers(c[1]?.headers).get('x-backup-command')!))
+    expect(ops).toEqual([
+      { op: 'list' },
+      ...(kind === 'decline' ? [] : [{ op: 'wipe', revision }, ...(kind === 'conflict' ? [] : [{ op: 'list' }])]),
+    ])
+  },
+)

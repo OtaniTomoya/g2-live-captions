@@ -11,11 +11,12 @@ import {
 } from '../config'
 import { type UsageRow, watchDailyUsage } from '../db'
 import { abortable } from '../llm/client'
-import { archiveOrigin, WHITELIST } from '../providers'
+import { archiveOrigin, backupOrigin, WHITELIST } from '../providers'
 import { searchCount, searchNames } from '../search'
 import { REFUSAL } from '../status'
 import { AgentsPage } from './agents'
 import { AudioSettings } from './audio-archive'
+import { BackupManager } from './backup-manager'
 import { CalendarPage } from './calendar'
 import { evChecked, evValue, Hint, invalid, Page, RecordChip } from './common'
 import { errorText, useController, useData, useEnv } from './env'
@@ -89,6 +90,7 @@ function PrivacySwitch() {
       </ion-list>
       <Hint>
         {saving ? '保存設定を変更中です。' : ''}
+        {backupOrigin() && 'オンにした後、保存先のバックアップは下の削除手続きで消してください。'}
         オンにすると、どのモードでも新しい会話は保存・復元できません。チャットの新しい履歴も保存しません。デバッグログを消去し、記録を停止します。音声認識やAIへの送信、利用回数と概算費用の記録は続きます。以前の会話と保存期間は変わりません。以前に保存した一時停止中の会話を再開するには、オフにしてアプリを開き直してください。
       </Hint>
     </>
@@ -201,6 +203,7 @@ export function SettingsPage() {
         </ion-item>
       </ion-list>
       <PrivacySwitch />
+      <BackupManager />
       <PlaceSettings />
       <ion-list inset={true}>
         <ion-item button={true} detail={true} onClick={go(<AudioSettings />)}>
@@ -700,7 +703,7 @@ export function DataPage() {
           : ''
       const ok = await env.overlays.confirm({
         header: 'すべてのデータを削除しますか',
-        message: `${warning}${remote}会話、保存した音声、端末内のモデル、登録した声、議事録、${savedItems}、プロフィール、ノート、資料、チャット履歴、翻訳、モード、設定、カレンダーの連携情報と予定、保存したキー、利用回数、動作チェックの結果とログが消えます。プライベートモードもオフになります。元に戻せません。台本転送サービスの原稿は削除されません。${env.store.get().settings.audience ? '質問受付は停止しません。先に終了しない場合、開始から最長12時間は質問や名前を閲覧・投稿できます。' : ''}${env.store.get().settings.mail ? '通知メールの取消も試みます。通信失敗時などはメールが届く場合があります。停止には配信元を無効にしてください。' : ''}`,
+        message: `${warning}${remote}${backupOrigin() ? '保存先のバックアップは残ります。必要なら「バックアップを管理」で先に削除してください。' : ''}会話、保存した音声、端末内のモデル、登録した声、議事録、${savedItems}、プロフィール、ノート、資料、チャット履歴、翻訳、モード、設定、カレンダーの連携情報と予定、保存したキー、利用回数、動作チェックの結果とログが消えます。プライベートモードもオフになります。元に戻せません。台本転送サービスの原稿は削除されません。${env.store.get().settings.audience ? '質問受付は停止しません。先に終了しない場合、開始から最長12時間は質問や名前を閲覧・投稿できます。' : ''}${env.store.get().settings.mail ? '通知メールの取消も試みます。通信失敗時などはメールが届く場合があります。停止には配信元を無効にしてください。' : ''}`,
         confirm: 'すべて削除',
         destructive: true,
       })
