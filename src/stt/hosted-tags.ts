@@ -59,7 +59,11 @@ export function hostedLines(input: unknown, mode: 'live' | 'replay' = 'live') {
           kind = 'effect'
           body = tag.replace(/^SFX\s*:?\s*/i, '') + ' ' + body
         } else if (kind !== 'speech' && !atStart) body = token
-        else if (!/^(?:T[\s\p{P}]*V|S[\s\p{P}]*F[\s\p{P}]*X)\b/iu.test(tag) && label.test(tag)) {
+        else if (
+          !/^(?:TV|SFX)\b/i.test(tag) &&
+          !/^(?:TV|SFX)$/i.test(tag.replace(/[\s\p{P}]/gu, '')) &&
+          label.test(tag)
+        ) {
           kind = 'speech'
           speaker = tag
         } else {

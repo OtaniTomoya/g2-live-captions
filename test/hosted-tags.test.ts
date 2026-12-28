@@ -9,9 +9,12 @@ it.each(['[TV]', '[tv]', '［ＴＶ］', '[SFX:雨]', '[SFX：雨]', '[SFX]', '[
     expect(lines[1]?.text).toContain('タスクに追加')
   },
 )
-it.each(['山田', 'Zoë', 'Jane Smith', 'S0', 'S1', 'S321', 'ジョン・スミス'])('preserves a speaker %s', (name) => {
-  expect(hostedLines({ text: '[' + name + ']声' }).lines).toEqual([{ kind: 'speech', text: '声', label: name }])
-})
+it.each(['山田', 'Zoë', 'Jane Smith', 'T. V. Raman', 'S0', 'S1', 'S321', 'ジョン・スミス'])(
+  'preserves a speaker %s',
+  (name) => {
+    expect(hostedLines({ text: '[' + name + ']声' }).lines).toEqual([{ kind: 'speech', text: '声', label: name }])
+  },
+)
 it.each([
   null,
   {},
