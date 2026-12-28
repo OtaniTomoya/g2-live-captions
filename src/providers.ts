@@ -134,6 +134,7 @@ export function sttPresets(): readonly SttPreset[] {
     : STT_PRESETS
 }
 export const GRAPH_ORIGIN = 'https://graph.microsoft.com'
+export const GITHUB_ORIGIN = 'https://api.github.com'
 export const DOCS_ORIGIN = 'https://docs.googleapis.com'
 export const ONEDRIVE_WORKERS: ReadonlySet<string> = new Set<string>()
 export const oneDriveOrigin = () => appService(ONEDRIVE_WORKERS)
@@ -265,6 +266,7 @@ function isolated(value: string, workers: ReadonlySet<string>) {
         .flatMap((set) => [...set]),
       ...CALENDAR_GOOGLE,
       GRAPH_ORIGIN,
+      GITHUB_ORIGIN,
       DOCS_ORIGIN,
       ...LLM_ORIGINS,
       ...STT_ORIGINS,
@@ -287,6 +289,7 @@ export function allowedSearx(origin: string): boolean {
       ...MODEL_ORIGINS,
       ...CALENDAR_GOOGLE,
       GRAPH_ORIGIN,
+      GITHUB_ORIGIN,
       DOCS_ORIGIN,
       ...DRIVE_WORKERS,
       ...ONEDRIVE_WORKERS,
@@ -332,6 +335,7 @@ export function networkWhitelist(): readonly string[] {
       ...SEARXNG_ORIGINS,
       ...CALENDAR_GOOGLE,
       GRAPH_ORIGIN,
+      GITHUB_ORIGIN,
       DOCS_ORIGIN,
       ...DRIVE_WORKERS,
       ...ONEDRIVE_WORKERS,

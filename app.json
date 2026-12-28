@@ -20,12 +20,13 @@
     },
     {
       "name": "network",
-      "desc": "Audio goes to configured STT, text to configured AI. Options include agent model list checks and approved instructions, web and bookmark search, Wikimedia portraits by title, Open-Meteo by place name and city coordinates, Google Calendar (main calendar only) and Hugging Face model downloads.",
+      "desc": "Audio goes to configured STT, text to configured AI. Options include GitHub notes, agent models and instructions, web and bookmark search, Wikimedia portraits by title, Open-Meteo by place name and city coordinates, Google Calendar (main calendar only) and Hugging Face model downloads.",
       "whitelist": [
         "https://api.anthropic.com",
         "https://api.deepgram.com",
         "https://api.deepseek.com",
         "https://api.fireworks.ai",
+        "https://api.github.com",
         "https://api.groq.com",
         "https://api.openai.com",
         "https://api.raindrop.io",
