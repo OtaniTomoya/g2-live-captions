@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto'
 import { beforeEach, expect, it, vi } from 'vitest'
-import { removeAudio, storeAudio } from '../src/audio/archive'
+import { recordAudio, removeAudio, storeAudio } from '../src/audio/archive'
 import { newRecoverySecret } from '../src/audio/archive-cipher'
 import { recordingGroup, removePendingRecording } from '../src/audio/archive-groups'
 import { AppDB, deleteAllData, deleteSession, finalizeSession } from '../src/db'
@@ -130,4 +130,39 @@ it('uses the displayed revision without automatically refreshing it', async () =
   })
   expect(fetcher).toHaveBeenCalledOnce()
   expect(await db.recordingRemovals.get(id)).toBeDefined()
+})
+it('stops before sending a block if its session is removed during open', async () => {
+  const id = await group()
+  fetcher.mockImplementationOnce(async () => {
+    await deleteSession(db, 'a')
+    return Response.json({ interval: crypto.randomUUID() }, { status: 201 })
+  })
+  const fault = vi.fn()
+  const audio = recordAudio(db, 'a', 0, 500, fault, {
+    group: id,
+    days: 1,
+    service,
+    signal,
+    active,
+    secret: newRecoverySecret(),
+    revision: crypto.randomUUID(),
+  })
+  audio.push({ at: 3000, samples: new Int16Array(32000) })
+  expect(await audio.uploaded).toBe('failed')
+  expect(fetcher).toHaveBeenCalledOnce()
+  expect(await db.recordingRemovals.get(id)).toEqual({ group: id, origin })
+  expect(await audio.stop()).toBe(false)
+  expect(fault).toHaveBeenCalledOnce()
+})
+it('retries a pending removal after reopening the database', async () => {
+  const id = await group()
+  await deleteSession(db, 'a')
+  db.close()
+  db = new AppDB(db.name)
+  fetcher
+    .mockResolvedValueOnce(Response.json({ intervals: [], revision: crypto.randomUUID() }))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+  await removePendingRecording(db, service, id, signal, active)
+  expect(await db.recordingRemovals.count()).toBe(0)
+  expect(fetcher).toHaveBeenCalledTimes(2)
 })
