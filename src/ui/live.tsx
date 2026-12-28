@@ -6,6 +6,7 @@ import { labelCommand } from '../live-speakers'
 import { isCaptionsOnly } from '../modes'
 import { agentModel } from '../terminal'
 import { AudioControl } from './audio-archive'
+import { CloudRecording } from './cloud-recording'
 import { CodeAnswer } from './code-answer'
 import { CLOSE_ONLY, evValue, Hint, MicCloseCard, micCloseWarning, Page, StorageWarning, WarnCard } from './common'
 import type { LiveCue, LiveSession, MicFailure, UiCueState } from './controller'
@@ -302,7 +303,7 @@ export function MinutesWarning() {
 function endMessage(live: LiveSession): string {
   const notice = live.transferring
     ? '終了すると転送を中断します。保管先に音声が途中までしか残らない場合があります。'
-    : live.transferResult === 'failed' || live.transferResult === 'interrupted'
+    : live.transferIncomplete
       ? '転送は完了していません。設定の「保存した音声」で保管先を確認してください。'
       : ''
   return notice + sessionEndMessage(live)
@@ -562,7 +563,7 @@ export function LivePage() {
     if (live?.presentation || view !== 'transcript' || document.activeElement?.closest('[data-testid=draft-panel]'))
       return
     const c = content.current as (HTMLElement & { scrollToBottom?: (ms: number) => Promise<void> }) | null
-    void c?.scrollToBottom?.(200)
+    if (!c?.querySelector('[data-recording-form]')) void c?.scrollToBottom?.(200)
   }, [transcriptLen, view])
 
   if (!live)
@@ -640,6 +641,7 @@ export function LivePage() {
           <div class={`lens-status grow ${live.statusSeverity ?? ''}`}>{live.statusLine || '　'}</div>
         </div>
       </div>
+      {live.audioConsent && <CloudRecording key={live.audioConsent} token={live.audioConsent} />}
       {live.translationClockWarning && (
         <p class="hint">端末の時計を確認し、会話を一時停止してから再開すると、新しい発言から翻訳を再開します。</p>
       )}

@@ -85,6 +85,7 @@ export interface LiveSession {
   readonly audioConsent?: string
   readonly archiving?: boolean
   readonly transferring?: boolean
+  readonly transferIncomplete?: boolean
   readonly transferResult?: import('../audio/archive-upload').UploadOutcome
   readonly archiveFailed?: boolean
   readonly speechContext?: readonly import('../stt/hosted-tags').SpeechContext[]

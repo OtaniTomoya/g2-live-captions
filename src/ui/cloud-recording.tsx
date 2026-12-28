@@ -8,6 +8,9 @@ import { evValue, Hint, WarnCard } from './common'
 import type { LiveSession } from './controller'
 import { useEnv } from './env'
 
+export const recordingNotice =
+  '録音できる場所で全員の同意を得た場合だけ開始し、参加者が増える前に停止してください。端末には会話ごとに最大1時間、合計2時間まで保存できます。'
+
 export function TransferStatus({ live }: { live: LiveSession }) {
   const { controller } = useEnv()
   if (live.transferring)
@@ -114,11 +117,12 @@ function Form({ token, origin, close }: { token: string; origin: string; close: 
           origin +
           ' に転送します。保管期間は' +
           days +
-          '日です。参加者が増える前に停止してください。',
+          '日です。' +
+          recordingNotice,
         confirm: '全員の同意を確認して開始',
         signal: job.signal,
       })
-      if (!ok || !active()) return
+      if (!ok || !active()) return cancel()
       const started = await controller.beginCloudArchive?.(
         token,
         { service: { origin, apiKey }, secret, days },
@@ -133,7 +137,7 @@ function Form({ token, origin, close }: { token: string; origin: string; close: 
     }
   }
   return (
-    <div ref={anchor}>
+    <div ref={anchor} data-recording-form="">
       <Hint>
         端末には暗号化せず保存します。専用の保管先 <span style={{ overflowWrap: 'anywhere' }}>{origin}</span>{' '}
         には暗号化した音声と録音日時・長さが伝わります。前面でのみ転送します。停止後も最長20秒送信します。端末と保管先の音声は設定の「保存した音声」で別々に削除してください。

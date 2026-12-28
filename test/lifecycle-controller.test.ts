@@ -14948,6 +14948,9 @@ it('§179 continues local recording after cloud refusal', async () => {
     env.fb.loudFrame()
     await done(env.c.stopAudioArchive())
     expect((await env.db.audioInfo.get(id))?.samples).toBe(32160)
+    expect(env.c.beginAudioArchive(env.live()!.audioConsent!)).toBe(true)
+    expect(env.live()?.transferIncomplete).toBe(true)
+    expect(env.live()?.transferResult).toBeUndefined()
     expect(fetcher).toHaveBeenCalledTimes(2)
     await done(env.c.end())
   } finally {

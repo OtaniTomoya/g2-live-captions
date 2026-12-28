@@ -5,7 +5,7 @@ import { readPage } from '../audio/archive-pages'
 import { archiveOrigin } from '../providers'
 import { archiveWav } from '../stt/gemini-wav'
 import { ArchiveManager } from './archive-manager'
-import { CloudRecording, TransferStatus } from './cloud-recording'
+import { recordingNotice, TransferStatus } from './cloud-recording'
 import { Hint, Page, WarnCard } from './common'
 import type { LiveSession } from './controller'
 import { useEnv } from './env'
@@ -28,7 +28,6 @@ export function AudioControl({ live }: { live: LiveSession }) {
       {live.archiveFailed && (
         <WarnCard>音声の保存が途中で止まりました。空き容量と保存時間を確認してください。</WarnCard>
       )}
-      {token && <CloudRecording key={token} token={token} />}
       {token && (
         <ion-button
           expand="block"
@@ -38,7 +37,9 @@ export function AudioControl({ live }: { live: LiveSession }) {
               header: '音声を端末に保存しますか',
               message:
                 (live.mic === 'phone' ? 'スマホ' : 'グラス') +
-                'のマイクで、今からの音声を会話と一緒に保存します。音声認識の送信先は変わりません。録音できる場所で全員の同意を得た場合だけ開始し、参加者が増える前に停止してください。会話ごとに最大1時間、合計2時間まで。設定の「保存した音声」から削除できます。',
+                'のマイクで、今からの音声を会話と一緒に保存します。音声認識の送信先は変わりません。' +
+                recordingNotice +
+                '設定の「保存した音声」から削除できます。',
               confirm: '全員の同意を確認して開始',
             })
             if (ok && !controller.beginAudioArchive?.(token))

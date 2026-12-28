@@ -302,6 +302,7 @@ interface Run {
   archiveClosing?: Promise<void> | undefined
   preparing?: AbortController | undefined
   transfer?: AbortController | undefined
+  transferIncomplete?: boolean
   transferResult?: UploadOutcome | undefined
   archiveFailed?: boolean
   archiveLoss?: boolean
@@ -1367,6 +1368,7 @@ export class LifecycleController implements AppController {
         if (run.transfer !== transfer) return
         run.transfer = undefined
         run.transferResult = outcome
+        if (outcome === 'failed' || outcome === 'interrupted') run.transferIncomplete = true
         if (this.run === run) this.changed()
       })
     }
@@ -1552,6 +1554,7 @@ export class LifecycleController implements AppController {
       persisted: run.persisted,
       ...(run.audioConsent && { audioConsent: run.audioConsent }),
       ...(run.transfer && { transferring: true }),
+      ...(run.transferIncomplete && { transferIncomplete: true }),
       ...(run.transferResult && { transferResult: run.transferResult }),
       ...(run.archive && { archiving: true }),
       ...(run.archiveFailed && { archiveFailed: true }),
@@ -2465,11 +2468,7 @@ export class LifecycleController implements AppController {
     if (result === 'incomplete')
       this.showBriefStatus('db', run.archiveLoss ? '会話と音声に欠落' : STATUS_TEXT.lastSaveIncomplete)
     else if (run.archiveLoss && result !== 'failed') this.showBriefStatus('db', '音声保存失敗')
-    else if (
-      result !== 'failed' &&
-      (run.transfer || run.transferResult === 'interrupted' || run.transferResult === 'failed')
-    )
-      this.showBriefStatus('db', '転送未完了')
+    else if (result !== 'failed' && (run.transfer || run.transferIncomplete)) this.showBriefStatus('db', '転送未完了')
     else this.changed()
     if (run.archiveLoss && result !== 'failed') return result === 'incomplete' ? 'bothIncomplete' : 'audioFailed'
     return result

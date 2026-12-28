@@ -253,7 +253,7 @@ it('keeps one prepared recording and leaves it alone when an unrelated recording
 })
 
 import { newRecoverySecret } from '../src/audio/archive-cipher'
-import { AudioControl } from '../src/ui/audio-archive'
+import { LivePage } from '../src/ui/live'
 
 it('§179 requires both separate credentials and confirmation for this microphone', async () => {
   const { env, overlays, controller } = await harness()
@@ -262,11 +262,7 @@ it('§179 requires both separate credentials and confirmation for this microphon
   const start = vi.fn(async () => true)
   const state = controller.getState()
   Object.assign(controller, { beginCloudArchive: start, getState: () => ({ ...state, live }) })
-  env.nav.push(
-    <Page title="会話">
-      <AudioControl live={live} />
-    </Page>,
-  )
+  env.nav.push(<LivePage />)
   await settle()
   await click(byText('端末とクラウドに録音する', 'ion-button'))
   await input($('ion-input[label="保管先の認証キー"]'), key)
@@ -283,6 +279,12 @@ it('§179 requires both separate credentials and confirmation for this microphon
   expect(overlays.confirmMessages.at(-1)).toContain('スマホ')
   expect(overlays.confirmMessages.at(-1)).not.toContain(secret)
   expect(fetcher).not.toHaveBeenCalled()
+  expect(overlays.confirmMessages.at(-1)).toContain('合計2時間')
+  expect(top().querySelector('[data-recording-form]')).toBeNull()
+  await click(byText('端末とクラウドに録音する', 'ion-button'))
+  expect($('ion-input[label="復号キー"]').closest('ion-content')).toBeTruthy()
+  await input($('ion-input[label="保管先の認証キー"]'), key)
+  await input($('ion-input[label="復号キー"]'), secret)
   await click(byText('録音と転送の確認へ', 'ion-button'))
   expect(start).toHaveBeenCalledWith(
     'current',
@@ -297,11 +299,7 @@ it.each(['leave', 'background', 'cancel'])('§179 rechecks generated secret and 
   const start = vi.fn(async () => true)
   const state = controller.getState()
   Object.assign(controller, { beginCloudArchive: start, getState: () => ({ ...state, live }) })
-  env.nav.push(
-    <Page title="会話">
-      <AudioControl live={live} />
-    </Page>,
-  )
+  env.nav.push(<LivePage />)
   await settle()
   await click(byText('端末とクラウドに録音する', 'ion-button'))
   await input($('ion-input[label="保管先の認証キー"]'), key)
@@ -312,16 +310,12 @@ it.each(['leave', 'background', 'cancel'])('§179 rechecks generated secret and 
   await click(byText('録音と転送の確認へ', 'ion-button'))
   expect(overlays.confirmMessages).toHaveLength(0)
   await input($('ion-input[label="控えた復号キーを再入力"]'), generated!)
-  overlays.confirmAnswers.push(false)
-  await click(byText('録音と転送の確認へ', 'ion-button'))
-  expect(overlays.confirmMessages).toHaveLength(1)
-  expect(overlays.confirmMessages[0]).not.toContain(generated)
   if (boundary === 'leave') top().dispatchEvent(new Event('ionViewWillLeave'))
   if (boundary === 'background') window.dispatchEvent(new Event('pagehide'))
   if (boundary === 'cancel') await click(byText('取り消す', 'ion-button'))
   await settle()
   expect(top().textContent).not.toContain(generated)
-  expect(top().querySelector('ion-input')).toBeNull()
+  expect(top().querySelector('[data-recording-form]')).toBeNull()
   expect(fetcher).not.toHaveBeenCalled()
   expect(start).not.toHaveBeenCalled()
 })
