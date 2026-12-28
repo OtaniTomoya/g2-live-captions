@@ -38,3 +38,42 @@ it.each(['reset', 'role', 'gap', 'clip', 'silence'] as const)('never joins voice
   )
   expect(result).toEqual([])
 })
+
+import { LocalAudio } from '../src/stt/local-audio'
+import { VoiceEvidence } from '../src/stt/voice-evidence'
+
+const evidence = () =>
+  new VoiceEvidence([
+    { name: '登録者', self: false, vector: Float32Array.from({ length: 256 }, (_, i) => Number(i === 0)) },
+  ])
+it.each(['speaker', 'clip'])('refuses a final spanning a brief %s boundary between completed windows', async (why) => {
+  const { windows } = fixture()
+  const pause = why === 'speaker' ? 160 : 32
+  const frames = [
+    frame(3008, 48128),
+    frame(3008 + pause, pause * 16, why === 'clip' ? 32767 : 3000, why === 'clip' ? 'other' : 'self'),
+    frame(6016 + pause, 48128),
+  ]
+  const group = evidence()
+  const items = await windows.push(frames, false)
+  expect(items).toHaveLength(2)
+  for (const item of items) group.add(item)
+  expect(group.estimate({ speaker: 'other', startMs: 2800, endMs: 3400 })).toBeUndefined()
+})
+it('aligns an actual LocalAudio final including VAD pre-roll to the first two voiced windows', async () => {
+  const detector = {
+    reset_state: vi.fn(),
+    release: vi.fn(),
+    process: async (pcm: Float32Array) => ({ isSpeech: pcm[0] ? 1 : 0, notSpeech: pcm[0] ? 0 : 1 }),
+  }
+  const local = new LocalAudio(detector)
+  const windows = new VoiceWindows(detector, fixture().embed)
+  const frames = [frame(1024, 16384, 0), frame(8032, 112128), frame(9056, 16384, 0)]
+  const segments = []
+  for (const f of frames) segments.push(...(await local.accept(f, false)))
+  const group = evidence()
+  for (const w of await windows.push(frames, false)) group.add(w)
+  expect(segments[0]!.startMs).toBeLessThan(1024)
+  expect(group.estimate(segments[0]!)).toBe('登録者')
+  expect(group.estimate({ speaker: 'other', startMs: 800, endMs: 1000 })).toBeUndefined()
+})

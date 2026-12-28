@@ -71,3 +71,12 @@ it('does not bridge a gap or borrow evidence from a remote turn', () => {
   expect(evidence.estimate(line)).toBeUndefined()
   expect(evidence.estimate({ ...line, endMs: 29000 })).toBeUndefined()
 })
+
+it('abstains on an ambiguous window even beside a strong match', () => {
+  const e = new VoiceEvidence(profiles)
+  const mixed = unit(1)
+  mixed[1] = mixed[2] = Math.SQRT1_2
+  e.add(windowAt(0))
+  e.add(windowAt(3000, mixed))
+  expect(e.estimate({ ...line, startMs: 3500, endMs: 5000 })).toBeUndefined()
+})

@@ -2,7 +2,7 @@ import type { Speaker, VoiceProfile } from '../db'
 import { similarity } from './voice-samples'
 
 type Interval = { startMs: number; endMs: number; speaker: Speaker }
-export type VoiceWindow = Interval & { vector: Float32Array }
+export type VoiceWindow = Interval & { vector: Float32Array; lead?: number; sequence?: number }
 export type ReferenceVoice = Pick<VoiceProfile, 'name' | 'self' | 'vector'>
 type Observation = VoiceWindow & { scores: number[] }
 
@@ -38,14 +38,24 @@ export class VoiceEvidence {
 
   estimate(line: Interval): string | undefined {
     if (!(line.startMs < line.endMs)) return
-    const first = this.windows.findIndex((w) => w.startMs <= line.startMs && w.endMs > line.startMs)
+    // Permit LocalAudio's 256ms pre-roll only over observed silence, never across a role change.
+    const first = this.windows.findIndex(
+      (w) => w.startMs - (w.lead ?? 0) <= line.startMs && w.startMs < line.endMs && w.endMs > line.startMs,
+    )
     if (first < 0) return
     const anchor = this.windows[first]!
     if (line.speaker !== 'unknown' && line.speaker !== anchor.speaker) return
     const adjacent = (i: number) => {
       const a = this.windows[i],
         b = this.windows[i + 1]
-      return a && b && a.speaker === b.speaker && b.startMs - a.endMs <= 250 && similarity(a.vector, b.vector) >= 0.45
+      return (
+        a &&
+        b &&
+        a.speaker === b.speaker &&
+        a.sequence === b.sequence &&
+        b.startMs === a.endMs &&
+        similarity(a.vector, b.vector) >= 0.45
+      )
     }
     let left = first,
       right = first
@@ -74,7 +84,7 @@ export class VoiceEvidence {
       return
     for (const w of group) {
       const score = w.scores[winner]!
-      if (score < 0.4 || w.scores.some((s) => s > score + 0.08)) return
+      if (score < 0.4 || w.scores.some((s, i) => i !== winner && score - s < 0.08)) return
     }
     return p.name
   }

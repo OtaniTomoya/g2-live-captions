@@ -14251,3 +14251,67 @@ it.each(['pause', 'page', 'lens', 'end', 'stop', 'private'])('§143 invalidates 
   }
   if (why !== 'end') await done(env.c.end())
 })
+
+it('§143 keeps a delayed estimate out of SDK roles, prompts, logs, lens, storage and export', async () => {
+  const { voiceFile, voiceRevision } = await import('../src/stt/model')
+  const { sessionText } = await import('../src/ui/format')
+  const e = setup({ settings: configured({ mic: 'phone', lensHintSeen: true, debugLog: true }) })
+  const vector = new Float32Array(256)
+  vector[1] = 1
+  const mode = BUILTIN_MODES.find((m) => m.id === 'conversation')!
+  await e.db.modes.put(mode)
+  await e.db.voiceModel.put({ id: 'state', revision: voiceRevision, generation: 'one' })
+  await e.db.voiceFiles.put({ path: voiceFile.path, bytes: new TextEncoder().encode('abc').buffer })
+  const name = '推定専用仮名'
+  await e.db.voices.add({ id: 'v', name, modeId: mode.id, revision: voiceRevision, consentAt: 1, self: false, vector })
+  const original = { ...voiceFile }
+  const worker = { postMessage: vi.fn(), terminate: vi.fn(), onmessage: (_: { data: unknown }) => {} }
+  vi.stubGlobal(
+    'Worker',
+    vi.fn(function WorkerStub() {
+      return worker
+    }),
+  )
+  Object.assign(voiceFile, { size: 3, digest: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad' })
+  try {
+    await startPhone(e)
+    e.fb.audioFrame()
+    const id = e.live()!.id
+    expect(e.c.beginMatching(e.live()!.voiceConsent!, 'one')).toBe(true)
+    await vi.waitFor(() => expect(worker.postMessage).toHaveBeenCalledTimes(1))
+    worker.onmessage({ data: 'ready' })
+    const start = Date.now()
+    for (let i = 1; i <= 600; i++) {
+      vi.setSystemTime(start + i * 10)
+      e.fb.loudFrame()
+      if (i % 100 === 0 || i === 1) worker.onmessage({ data: [] })
+      if (i === 200)
+        e.stt().emit({
+          type: 'final',
+          speaker: 'unknown',
+          text: '木曜に決まりました。',
+          startMs: start + 500,
+          endMs: start + 1900,
+        })
+    }
+    worker.onmessage({
+      data: [0, 3000].map((n) => ({ startMs: start + n, endMs: start + n + 3000, vector, speaker: 'unknown' })),
+    })
+    expect(e.live()?.estimates?.get(1)).toBe(name)
+    expect(e.live()?.transcript[0]?.speaker).toBe('unknown')
+    await done(e.c.liveDraft())
+    expect(e.transport.calls.length).toBeGreaterThan(0)
+    expect(JSON.stringify(e.transport.calls)).not.toContain(name)
+    expect(e.fb.lensText()).not.toContain(name)
+    expect(JSON.stringify(e.c.getState().log)).not.toContain(name)
+    await done(e.c.end())
+    const detail = (await sessionDetail(e.db, id))!
+    expect(JSON.stringify(detail)).not.toContain(name)
+    const exported = sessionText(detail.session, detail.segments, detail.cues)
+    expect(exported).toContain('木曜')
+    expect(exported).not.toContain(name)
+  } finally {
+    Object.assign(voiceFile, original)
+    vi.unstubAllGlobals()
+  }
+})

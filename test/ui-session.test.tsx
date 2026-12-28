@@ -634,6 +634,33 @@ describe('live session view', () => {
       expect(tr.textContent).not.toContain('仮名')
     },
   )
+  it('§143 requires fresh consent before starting phone matching', async () => {
+    const h = await live()
+    const { voiceRevision } = await import('../src/stt/model')
+    const mode = h.controller.getState().live!.mode
+    const start = vi.fn(() => true)
+    h.env.controller.beginMatching = start
+    h.controller.patchLive({ voiceConsent: 'consent' })
+    await h.db.voiceModel.put({ id: 'state', generation: 'one', revision: voiceRevision })
+    await h.db.voices.add({
+      id: 'v',
+      modeId: mode.id,
+      name: '仮名',
+      revision: voiceRevision,
+      consentAt: 1,
+      self: false,
+      vector: new Float32Array(256),
+    })
+    const label = '登録した声で話者を推定'
+    await vi.waitFor(() => expect(top().textContent).toContain(label))
+    h.overlays.confirmAnswers.push(false, true)
+    await click(byText(label, 'ion-button'))
+    expect(start).not.toHaveBeenCalled()
+    expect(h.overlays.confirmMessages.at(-1)).toContain(mode.name)
+    expect(h.overlays.confirmMessages.at(-1)).toContain('全員の同意')
+    await click(byText(label, 'ion-button'))
+    expect(start).toHaveBeenCalledExactlyOnceWith('consent', 'one')
+  })
   it('§61 holds the selected final across incoming speech and separates labels in the transcript', async () => {
     const h = await live()
     const initial = { id: 1, at: 20, speaker: 'other' as const, text: '最初', final: true }
