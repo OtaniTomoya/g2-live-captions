@@ -14667,3 +14667,47 @@ it('refuses a live draft when the latest speech is a tab cancellation', async ()
   expect(env.live()?.followup?.message).toContain('タブ')
   expect(env.transport.calls).toHaveLength(0)
 })
+
+it.each([false, true])(
+  'samples eligible microphone midpoints around interleaved tab speech (paged %s)',
+  async (paged) => {
+    const env = setup()
+    const { questionSpeech } = await import('../src/live-question')
+    const lines = Array.from({ length: 512 }, (_, i) => ({
+      id: i + 1,
+      at: T0 + i,
+      startMs: T0 + i,
+      endMs: T0 + i,
+      speaker: 'other' as const,
+      text: '例'.repeat(1900),
+      ...(i % 2 === 0 ? { source: 'tab' as const } : {}),
+    }))
+    if (paged) await env.db.segments.bulkAdd(lines.slice(0, 384).map((line) => ({ ...line, sessionId: 's' })))
+    const result = await questionSpeech(
+      env.db,
+      's',
+      '誰が引き受けた？',
+      paged ? lines.slice(384) : lines,
+      paged,
+      new AbortController().signal,
+    )
+    expect(result.rows.some((row) => row.at === T0 + 257)).toBe(true)
+  },
+)
+it('marks the first microphone reply after an excluded opening tab turn', async () => {
+  const env = setup()
+  const { questionSpeech } = await import('../src/live-question')
+  const line = { id: 1, at: T0, startMs: T0, endMs: T0, speaker: 'other' as const, text: '予定' }
+  const result = await questionSpeech(
+    env.db,
+    's',
+    '予定は？',
+    [
+      { ...line, source: 'tab' },
+      { ...line, id: 2, at: T0 + 1, text: 'はい' },
+    ],
+    false,
+    new AbortController().signal,
+  )
+  expect(result.breaks.has(1)).toBe(true)
+})
