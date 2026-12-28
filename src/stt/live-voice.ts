@@ -2,7 +2,16 @@ import { liveQuery } from 'dexie'
 import type { Settings } from '../config'
 import type { AppDB, VoiceProfile } from '../db'
 import type { Segment } from '../transcript/store'
-import { revokeVoices, scopeCurrent, type VoiceScope, voiceName, voiceRevoked, voiceUsable } from '../voice-profiles'
+import {
+  advanceVoiceClock,
+  revokeVoices,
+  scopeCurrent,
+  type VoiceScope,
+  validVoiceClock,
+  voiceName,
+  voiceRevoked,
+  voiceUsable,
+} from '../voice-profiles'
 import { eligible, expired, type LearningInput, learnVoice, type SourceLine } from './learn-voice'
 import { verifyFile, voiceFile, voiceRevision } from './model'
 import type { PcmFrame, SttText } from './types'
@@ -65,38 +74,6 @@ export class LiveVoice {
           )
         )
           return failed()
-        const temporary = profiles.filter((p) => p.expiresAt !== undefined)
-        if (temporary.length) {
-          const now = Date.now()
-          if (temporary.some((p) => voiceRevoked(db, p.id) || !voiceUsable(p, now))) return failed()
-          const deadline = temporary.reduce((t, p) => Math.min(t, p.expiresAt!), Infinity)
-          const elapsedEnd = performance.now() + (deadline - now)
-          let observed = now
-          let timer: ReturnType<typeof setTimeout>
-          this.valid = () => {
-            const current = Date.now()
-            if (current < observed || current >= deadline || performance.now() >= elapsedEnd) {
-              const invalid = temporary.filter(
-                (p) => current < observed || p.expiresAt! <= current || p.expiresAt === deadline,
-              )
-              void revokeVoices(db, invalid).catch(() => {}) // Remain blocked until the next scheduled cleanup.
-              failed()
-              return false
-            }
-            observed = current
-            return true
-          }
-          const check = () => {
-            if (!signal.aborted && this.valid())
-              timer = setTimeout(
-                check,
-                Math.max(1, Math.min(60000, deadline - observed, elapsedEnd - performance.now())),
-              )
-          }
-          signal.addEventListener('abort', () => clearTimeout(timer), { once: true })
-          check()
-          if (signal.aborted) return
-        }
         started = true
         this.registration = { db, scope, settings, profiles }
         this.evidence = new VoiceEvidence(profiles)
@@ -107,14 +84,48 @@ export class LiveVoice {
   }
   private async load(db: AppDB, failed: () => void) {
     const signal = this.abort.signal
-    if (this.registration?.profiles.some((p) => p.expiresAt !== undefined)) {
-      await db.transaction('rw', db.voiceClock, async () => {
+    const temporary = this.registration?.profiles.filter((p) => p.expiresAt !== undefined) ?? []
+    if (temporary.length) {
+      const next = await db.transaction('rw', db.voiceClock, async () => {
         const clock = await db.voiceClock.get('clock')
-        const now = Date.now()
-        if (!clock || !Number.isSafeInteger(clock.at) || now < clock.at || signal.aborted || !this.valid())
+        const updated = advanceVoiceClock(clock)
+        if (
+          signal.aborted ||
+          !validVoiceClock(clock, updated.at) ||
+          temporary.some((p) => updated.invalid.includes(p.id))
+        )
           throw new Error()
-        await db.voiceClock.put({ id: 'clock', at: now })
+        await db.voiceClock.put(updated)
+        return updated
       })
+      signal.throwIfAborted()
+      const now = next.at
+      if (temporary.some((p) => voiceRevoked(db, p.id) || p.consentAt > now || !voiceUsable(p, next.logical)))
+        return failed()
+      const deadline = temporary.reduce((t, p) => Math.min(t, p.expiresAt!), Infinity)
+      const elapsedEnd = next.tick + (deadline - next.logical)
+      let observed = now
+      let timer: ReturnType<typeof setTimeout>
+      this.valid = () => {
+        const current = Date.now()
+        if (current < observed || current >= deadline || performance.now() >= elapsedEnd) {
+          const invalid = temporary.filter(
+            (p) => current < observed || p.expiresAt! <= current || p.expiresAt === deadline,
+          )
+          void revokeVoices(db, invalid).catch(() => {}) // Remain blocked until the next scheduled cleanup.
+          failed()
+          return false
+        }
+        observed = current
+        return true
+      }
+      const check = () => {
+        if (!signal.aborted && this.valid())
+          timer = setTimeout(check, Math.max(1, Math.min(60000, deadline - observed, elapsedEnd - performance.now())))
+      }
+      signal.addEventListener('abort', () => clearTimeout(timer), { once: true })
+      check()
+      if (signal.aborted) return
     }
     const file = await db.voiceFiles.get(voiceFile.path)
     if (!file) throw new Error()

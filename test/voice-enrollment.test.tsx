@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import 'fake-indexeddb/auto'
 import { afterEach, expect, it, vi } from 'vitest'
-import { deleteAllData } from '../src/db'
+import { AppDB, deleteAllData } from '../src/db'
 import { removeModel, voiceFile, voiceRevision } from '../src/stt/model'
 import * as acquisition from '../src/stt/voice-capture'
 import * as probe from '../src/stt/voice-model'
@@ -259,3 +259,48 @@ it('§146 refuses promotion or renewal by replacement even with a matching ID', 
     await expect(saveVoice(db, scope, replacement, store.get().settings, () => true, original.id)).rejects.toThrow()
   expect(await db.voices.toArray()).toEqual([original])
 })
+
+it.each([false, true])(
+  '§146 keeps both deadlines across a frozen clock and database reopen (delete failure %s)',
+  async (fail) => {
+    const { db } = await prepare()
+    window.dispatchEvent(new Event('pagehide'))
+    const now = Date.now()
+    const tick = vi.spyOn(performance, 'now').mockReturnValue(10)
+    const base = { name: '一時話者1', modeId: 'example', self: false, vector: sample(), revision: voiceRevision }
+    await db.voiceClock.put({ id: 'clock', at: now })
+    await db.voices.bulkAdd(
+      [60000, 90000].map((n) => ({ ...base, id: String(n), consentAt: now + n - 30 * 86400000, expiresAt: now + n })),
+    )
+    await purgeVoices(db, now)
+    tick.mockReturnValue(60010)
+    if (fail) {
+      const reject = () => {
+        throw new Error('test')
+      }
+      db.voices.hook('deleting', reject)
+      try {
+        await expect(purgeVoices(db, now)).rejects.toThrow()
+      } finally {
+        db.voices.hook('deleting').unsubscribe(reject)
+      }
+      expect(await db.voices.count()).toBe(2)
+    } else await purgeVoices(db, now)
+    const reopened = new AppDB(db.name)
+    try {
+      const clock = await reopened.voiceClock.get('clock')
+      expect(clock?.invalid).toContain('60000')
+      await purgeVoices(reopened, now)
+      expect(await reopened.voices.toCollection().primaryKeys()).toEqual(['90000'])
+      tick.mockReturnValue(90009)
+      await purgeVoices(reopened, now)
+      expect(await reopened.voices.count()).toBe(1)
+      tick.mockReturnValue(90010)
+      await purgeVoices(reopened, now)
+      expect(await reopened.voices.count()).toBe(0)
+    } finally {
+      reopened.close()
+      tick.mockRestore()
+    }
+  },
+)

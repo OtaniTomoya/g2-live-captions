@@ -164,6 +164,14 @@ export function lastAlive(s: Pick<SessionRow, 'lastActiveAt' | 'aliveAt'>): numb
   return Math.max(s.lastActiveAt, s.aliveAt ?? Number.NEGATIVE_INFINITY)
 }
 
+export interface VoiceClock {
+  id: 'clock'
+  at: number
+  logical?: number
+  origin?: number
+  tick?: number
+  invalid?: string[]
+}
 export interface VoiceProfile {
   expiresAt?: number
   id: string
@@ -175,7 +183,7 @@ export interface VoiceProfile {
   vector: Float32Array
 }
 export class AppDB extends Dexie {
-  voiceClock!: EntityTable<{ id: 'clock'; at: number }, 'id'>
+  voiceClock!: EntityTable<VoiceClock, 'id'>
   voices!: EntityTable<VoiceProfile, 'id'>
   voiceModel!: EntityTable<{ id: 'state'; request?: string; revision?: string; generation?: string }, 'id'>
   voiceFiles!: AppDB['speechFiles']

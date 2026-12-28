@@ -1,5 +1,5 @@
 import { containsCredential, type Settings } from './config'
-import { type AppDB, participantName, type VoiceProfile } from './db'
+import { type AppDB, participantName, type VoiceClock, type VoiceProfile } from './db'
 import { voiceRevision } from './stt/model'
 
 export type VoiceScope = { modeId: string; modeName: string; generation: string }
@@ -49,12 +49,10 @@ export async function saveVoice(
     if (entry.expiresAt !== undefined) {
       const clock = await db.voiceClock.get('clock')
       const now = Date.now()
-      if (
-        (!clock || !Number.isSafeInteger(clock.at) || clock.at > now) &&
-        (await db.voices.orderBy('expiresAt').count())
-      )
-        throw new Error()
-      await db.voiceClock.put({ id: 'clock', at: now })
+      if (!validVoiceClock(clock, now) && (await db.voices.orderBy('expiresAt').count())) throw new Error()
+      const next = advanceVoiceClock((await db.voices.orderBy('expiresAt').count()) ? clock : undefined, now)
+      if (next.logical >= entry.expiresAt) throw new Error()
+      await db.voiceClock.put(next)
     }
     await db.voices.add({
       ...(entry.expiresAt !== undefined && { expiresAt: entry.expiresAt }),
@@ -93,29 +91,58 @@ export function revokeVoices(db: AppDB, rows: VoiceProfile[]) {
   return purgeVoices(db)
 }
 
-// Synchronize the clock separately. Rewriting an observed voice stops live estimates.
+// Carry elapsed time across restarts of matching. Across a page reload only the
+// persisted lower bound and the change in wall time are available.
+export function advanceVoiceClock(clock: VoiceClock | undefined, at = Date.now()) {
+  const tick = performance.now()
+  const origin = performance.timeOrigin
+  const delta = clock?.origin === origin && clock?.tick !== undefined ? tick - clock.tick : at - (clock?.at ?? at)
+  const logical = Math.max(at, (clock?.logical ?? clock?.at ?? at) + Math.max(0, delta))
+  return { id: 'clock' as const, at, logical, tick, origin, invalid: clock?.invalid ?? [] }
+}
+
+export function validVoiceClock(clock: VoiceClock | undefined, now: number) {
+  return (
+    !!clock &&
+    Number.isSafeInteger(clock.at) &&
+    clock.at <= now &&
+    (clock.logical === undefined ||
+      (Number.isFinite(clock.logical) &&
+        clock.logical >= clock.at &&
+        Number.isFinite(clock.tick) &&
+        Number.isFinite(clock.origin)))
+  )
+}
+
+// Commit the clock and invalidations first. A failed deletion must not revive
+// registrations after reopening the database. Voice IDs are never reused.
 export async function purgeVoices(db: AppDB, at?: number) {
   const removed = await db.transaction('rw', db.voices, db.voiceClock, async () => {
     const rows = await db.voices.orderBy('expiresAt').toArray()
-    const clock = await db.voiceClock.get('clock')
-    const now = at ?? Date.now()
+    const previous = await db.voiceClock.get('clock')
+    if (!rows.length) {
+      if (previous) await db.voiceClock.clear()
+      return []
+    }
+    const next = advanceVoiceClock(previous, at)
+    const invalid = new Set(next.invalid)
     const remove = rows.filter(
       (row) =>
         voiceRevoked(db, row.id) ||
-        !voiceUsable(row, now) ||
-        !clock ||
-        !Number.isSafeInteger(clock.at) ||
-        clock.at > now,
+        invalid.has(row.id) ||
+        !validVoiceClock(previous, next.at) ||
+        !voiceUsable(row, next.logical) ||
+        row.consentAt > next.at,
     )
-    if (remove.length) {
-      const ids = revoked.get(db) ?? new Set<string>()
-      revoked.set(db, ids)
-      for (const row of remove) ids.add(row.id)
-      await db.voices.bulkDelete(remove.map((row) => row.id))
-    }
-    if (rows.length > remove.length) await db.voiceClock.put({ id: 'clock', at: now })
-    else if (clock) await db.voiceClock.clear()
-    return remove
+    const ids = revoked.get(db) ?? new Set<string>()
+    revoked.set(db, ids)
+    for (const row of remove) ids.add(row.id)
+    next.invalid = remove.map((row) => row.id)
+    await db.voiceClock.put(next)
+    return next.invalid
   })
-  for (const row of removed) revoked.get(db)?.delete(row.id)
+  if (removed.length) {
+    await db.voices.bulkDelete(removed)
+    for (const id of removed) revoked.get(db)?.delete(id)
+  }
 }
