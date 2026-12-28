@@ -31,48 +31,60 @@ export async function saveVoice(
   const { vector } = entry
   if (
     !name ||
-    (entry.expiresAt !== undefined && (entry.self || !!replace || !voiceUsable(entry, Date.now()))) ||
+    (entry.expiresAt !== undefined && (entry.self || !!replace)) ||
     settings.privateMode ||
     vector.length !== 256 ||
     !vector.every(Number.isFinite) ||
     Math.abs(Math.hypot(...vector) - 1) > 0.001
   )
     throw new Error()
-  await db.transaction('rw', [db.modes, db.deletion, db.voices, db.voiceModel, db.voiceClock], async () => {
-    if (!active() || !(await scopeCurrent(db, scope))) throw new Error()
-    const profiles = await db.voices.where({ modeId }).toArray()
-    if (expectedIds && (profiles.length !== expectedIds.size || profiles.some((p) => !expectedIds.has(p.id))))
-      throw new Error()
-    const old = profiles.find((v) => v.name === name)
-    if (old?.expiresAt !== undefined || old?.id !== replace || (old && old.self !== entry.self)) throw new Error()
-    if (old) await db.voices.delete(old.id)
-    let elapsedDeadline: number | undefined
-    if (entry.expiresAt !== undefined) {
-      const clock = await db.voiceClock.get('clock')
-      const now = Date.now()
-      const existing = await db.voices.orderBy('expiresAt').count()
-      if (existing && !validVoiceClock(clock, now)) throw new Error()
-      const next = advanceVoiceClock(existing ? clock : undefined, now)
-      // Count only time spent since this person's consent. Earlier clock
-      // stalls belong to the older registrations.
-      const spent = Math.max(now - entry.consentAt, next.tick - (entry.consentTick ?? next.tick))
-      elapsedDeadline = next.logical + (voiceLifetime - spent)
-      if (!Number.isFinite(elapsedDeadline) || spent >= voiceLifetime || now < entry.consentAt) throw new Error()
-      await db.voiceClock.put(next)
-    }
-    await db.voices.add({
-      ...(entry.expiresAt !== undefined &&
-        elapsedDeadline !== undefined && { expiresAt: entry.expiresAt, elapsedDeadline }),
-      id: crypto.randomUUID(),
-      modeId,
-      name,
-      vector,
-      consentAt: entry.consentAt,
-      self: entry.self,
-      revision: voiceRevision,
-    })
-    if (!active() || !voiceUsable(entry, Date.now())) throw new Error()
-  })
+  const saved = await db.transaction(
+    'rw',
+    [db.modes, db.deletion, db.voices, db.voiceModel, db.voiceClock],
+    async () => {
+      if (!active() || !(await scopeCurrent(db, scope))) throw new Error()
+      const profiles = await db.voices.where({ modeId }).toArray()
+      if (expectedIds && (profiles.length !== expectedIds.size || profiles.some((p) => !expectedIds.has(p.id))))
+        throw new Error()
+      const old = profiles.find((v) => v.name === name)
+      if (old?.expiresAt !== undefined || old?.id !== replace || (old && old.self !== entry.self)) throw new Error()
+      if (old) await db.voices.delete(old.id)
+      let elapsedDeadline: number | undefined
+      if (entry.expiresAt !== undefined) {
+        const clock = await db.voiceClock.get('clock')
+        const now = Date.now()
+        const existing = await db.voices.orderBy('expiresAt').count()
+        if (existing && !validVoiceClock(clock, now)) {
+          // Temporary enrollment never replaces a row. Commit only the invalidation
+          // in this transaction and report the refusal after it succeeds.
+          await checkVoices(db, now)
+          return false
+        }
+        if (!voiceUsable(entry, now)) throw new Error()
+        const next = advanceVoiceClock(existing ? clock : undefined, now)
+        // Count only time spent since this person's consent. Earlier clock
+        // stalls belong to the older registrations.
+        const spent = Math.max(now - entry.consentAt, next.tick - (entry.consentTick ?? next.tick))
+        elapsedDeadline = next.logical + (voiceLifetime - spent)
+        if (!Number.isFinite(elapsedDeadline) || spent >= voiceLifetime || now < entry.consentAt) throw new Error()
+        await db.voiceClock.put(next)
+      }
+      await db.voices.add({
+        ...(entry.expiresAt !== undefined &&
+          elapsedDeadline !== undefined && { expiresAt: entry.expiresAt, elapsedDeadline }),
+        id: crypto.randomUUID(),
+        modeId,
+        name,
+        vector,
+        consentAt: entry.consentAt,
+        self: entry.self,
+        revision: voiceRevision,
+      })
+      if (!active() || !voiceUsable(entry, Date.now())) throw new Error()
+      return true
+    },
+  )
+  if (!saved) throw new Error()
 }
 
 export const voiceLifetime = 30 * 86400000

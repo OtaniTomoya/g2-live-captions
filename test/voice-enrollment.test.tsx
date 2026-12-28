@@ -336,7 +336,7 @@ it('§146 gives a later guest a full lifetime after a clock stall before their c
   expect(await db.voices.count()).toBe(0)
 })
 
-it.each(['rollback', 'other mode'])(
+it.each(['rollback', 'other mode', 'enrollment', 'before consent'])(
   '§146 checks startup eligibility despite failed deletion (%s)',
   async (scenario) => {
     const { db, store } = await prepare()
@@ -394,7 +394,25 @@ it.each(['rollback', 'other mode'])(
         return
       }
       time.mockReturnValue(now - 1000)
-      await attempt()
+      if (scenario === 'rollback') await attempt()
+      else {
+        const consentAt = scenario === 'before consent' ? now : now - 2000
+        await expect(
+          saveVoice(
+            db,
+            scope,
+            {
+              name: '一時話者2',
+              self: false,
+              vector: sample(),
+              consentAt,
+              expiresAt: consentAt + 30 * 86400000,
+            },
+            store.get().settings,
+            () => true,
+          ),
+        ).rejects.toThrow()
+      }
       time.mockReturnValue(now)
       expect(await db.voices.count()).toBe(1)
       expect((await db.voiceClock.get('clock'))?.invalid).toContain(id)
