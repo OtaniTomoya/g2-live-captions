@@ -103,3 +103,24 @@ it('rejects invalid self profiles, credentials, grants, repeated members and unk
   ])
     expect(() => readPersonal({ ...data, ...bad }, sessionsData, settings)).toThrow()
 })
+it('round trips title-only cards without relaxing validation for notes or blank-looking text', () => {
+  const portable = projectPersonal(
+    sessions,
+    sessionsData,
+    [],
+    [note],
+    [
+      { ...card, body: '' },
+      { ...card, id: crypto.randomUUID() },
+    ],
+    settings,
+  )
+  const restored = readPersonal(JSON.parse(JSON.stringify(portable)), sessionsData, settings)
+  expect(restored.cards.map((c) => c.body)).toEqual(['', card.body])
+  expect(() => projectPersonal(sessions, sessionsData, [], [{ ...note, body: '' }], [], settings)).toThrow()
+  for (const body of [' ', '\u034f', null, undefined]) {
+    expect(() =>
+      readPersonal({ ...portable, cards: [{ ...portable.cards[0], body }] }, sessionsData, settings),
+    ).toThrow()
+  }
+})

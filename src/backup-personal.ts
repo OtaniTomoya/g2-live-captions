@@ -3,6 +3,7 @@ import { backupCredential } from './backup-credential'
 import type { readConversation } from './backup-session'
 import { containsStoredKey, type Settings } from './config'
 import type { SessionRow } from './db'
+import { cardFields } from './memory-merge'
 import type { MemoryCard } from './memory-store'
 import { heading, type Note, noteFields } from './notes'
 import { type TaskRow, taskFields } from './tasks'
@@ -26,7 +27,7 @@ const note = noteFields
     correction: z.literal(true).optional(),
   })
   .strict()
-const card = noteFields
+const card = cardFields
   .extend({ id: z.uuid(), kind: z.enum(['人物', '出来事', '場所', 'アイデア']), updatedAt: z.number() })
   .strict()
 const member = z.strictObject({ sessionId: z.uuid(), id: z.uuid() })

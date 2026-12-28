@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import { noteFields } from './notes'
 import { memoryKey } from './people'
 import { type TaskFields, taskFields } from './tasks'
@@ -86,6 +87,7 @@ function flag(s: string) {
   if (['', '0', 'false', 'no', 'いいえ'].includes(value)) return false
   throw Error('flag')
 }
+export const cardFields = noteFields.extend({ body: z.union([z.literal(''), noteFields.shape.body]) })
 export function entry(
   kind: Item['kind'],
   title: string,
@@ -102,7 +104,7 @@ export function entry(
     return { kind, ...fields.data, done: flag(done) }
   }
   if (category || due || urgent || done) throw Error('fields')
-  const fields = noteFields.safeParse({ title, body: body || '本文なし' })
+  const fields = cardFields.safeParse({ title, body })
   if (!fields.success) throw Error('card')
-  return { kind, title: fields.data.title, body: body ? fields.data.body : '' }
+  return { kind, ...fields.data }
 }
