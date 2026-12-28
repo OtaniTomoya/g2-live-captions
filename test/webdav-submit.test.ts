@@ -1,0 +1,117 @@
+import 'fake-indexeddb/auto'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { DEFAULT_SETTINGS, SettingsSchema } from '../src/config'
+import { AppDB } from '../src/db'
+import { WEBDAV_ORIGINS } from '../src/providers'
+import { type VaultNote, vaultMarkdown } from '../src/vault'
+import { submitWebdav } from '../src/webdav-submit'
+
+const origin = 'https://dav.example.org'
+const hosts = WEBDAV_ORIGINS as Set<string>
+const revision = crypto.randomUUID()
+const settings = SettingsSchema.parse({
+  ...DEFAULT_SETTINGS,
+  webdav: { origin, revision, apiKey: 'g2dav_' + 'x'.repeat(43) },
+})
+const note: VaultNote = {
+  id: crypto.randomUUID(),
+  sessionId: crypto.randomUUID(),
+  speech: '架空の会話',
+  created: 123,
+  incomplete: false,
+}
+const markdown = vaultMarkdown(note, settings)!
+const request = {
+  settings,
+  revision,
+  note,
+  markdown,
+  signal: new AbortController().signal,
+  active: () => true,
+  verify: async () => true,
+  readOnly: false,
+}
+let db: AppDB
+beforeEach(async () => {
+  hosts.add(origin)
+  vi.stubGlobal('origin', 'https://app.example.org')
+  db = new AppDB(crypto.randomUUID())
+  await db.vault.add(note)
+})
+afterEach(async () => {
+  hosts.clear()
+  vi.unstubAllGlobals()
+  await db.delete()
+})
+it.each(['first', 'afterHead', 'afterPut', 'afterRead', 'deleted', 'replaced', 'changed', 'wipe', 'success'] as const)(
+  'checks approval before each operation %s',
+  async (kind) => {
+    let valid = kind !== 'first'
+    const network = vi.fn(async (_url: string, i: RequestInit) => {
+      if (i.method === 'HEAD') {
+        if (kind === 'afterHead') valid = false
+        if (kind === 'deleted') await db.vault.delete(note.id)
+        if (kind === 'changed') await db.vault.update(note.id, { speech: '変更' })
+        if (kind === 'wipe') await db.deletion.add({ id: crypto.randomUUID(), scope: 'all' })
+        if (kind === 'replaced')
+          await db.vault.update(note.id, {
+            webdav: { attempt: crypto.randomUUID(), status: 'unknown', started: 1, revision },
+          })
+        return new Response(null, { status: 404 })
+      }
+      if (i.method === 'PUT') {
+        if (kind === 'afterPut') valid = false
+        return new Response(null, { status: 201 })
+      }
+      if (kind === 'afterRead') valid = false
+      return new Response(markdown)
+    })
+    vi.stubGlobal('fetch', network)
+    const result = await submitWebdav(db, { ...request, verify: async () => valid })
+    const expected =
+      kind === 'first'
+        ? []
+        : kind === 'afterPut'
+          ? ['HEAD', 'PUT']
+          : ['success', 'afterRead'].includes(kind)
+            ? ['HEAD', 'PUT', 'GET']
+            : ['HEAD']
+    expect(network.mock.calls.map(([, i]) => i.method)).toEqual(expected)
+    if (kind === 'deleted') expect(await db.vault.count()).toBe(0)
+    if (kind === 'success') expect(result).toBe('verified')
+    else expect(result).not.toBe('verified')
+    if (kind === 'afterPut' || kind === 'afterRead') expect(result).toBe('unknown')
+  },
+)
+it.each(['same', 'different', 'missing', 'lost'] as const)(
+  'verifies an uncertain write with GET only %s',
+  async (kind) => {
+    const network = vi.fn(async (_url: string, i: RequestInit) => {
+      if (i.method === 'HEAD') return new Response(null, { status: 404 })
+      if (i.method === 'PUT' || kind === 'lost') throw Error()
+      return new Response(kind === 'same' ? markdown : '違う', { status: kind === 'missing' ? 404 : 200 })
+    })
+    vi.stubGlobal('fetch', network)
+    expect(await submitWebdav(db, request)).toBe('unknown')
+    const saved = (await db.vault.get(note.id))!
+    expect(saved.webdav?.status).toBe('unknown')
+    const result = await submitWebdav(db, { ...request, note: saved, readOnly: true })
+    expect(network.mock.calls.map(([, i]) => i.method)).toEqual(['HEAD', 'PUT', 'GET'])
+    expect(network.mock.calls[2]![1].body).toBeUndefined()
+    if (kind === 'same') expect(result).toBe('matched')
+    else {
+      expect(result).toBe(kind === 'missing' ? 'missingFile' : kind === 'different' ? 'different' : 'unchecked')
+      expect((await db.vault.get(note.id))?.webdav).toEqual(saved.webdav)
+    }
+  },
+)
+it('arbitrates between two views while keeping the GitHub receipt intact', async () => {
+  const github = { attempt: crypto.randomUUID(), status: 'created' as const, started: 1, revision: crypto.randomUUID() }
+  await db.vault.update(note.id, { github })
+  const network = vi.fn(async () => new Response(null, { status: 200 }))
+  vi.stubGlobal('fetch', network)
+  const results = await Promise.all([submitWebdav(db, request), submitWebdav(db, request)])
+  expect(results.sort()).toEqual(['changed', 'conflict'])
+  expect(network).toHaveBeenCalledTimes(1)
+  expect((await db.vault.get(note.id))?.github).toEqual(github)
+})

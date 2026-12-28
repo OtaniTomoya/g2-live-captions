@@ -8,6 +8,28 @@ import { addDocument, importText } from './files'
 import { hindsightSpeech } from './hindsight'
 
 const note = z.strictObject({
+  webdav: z
+    .strictObject({
+      attempt: z.uuidv4(),
+      revision: z.uuidv4(),
+      started: z.int().nonnegative(),
+      status: z.enum([
+        'missingFile',
+        'different',
+        'pending',
+        'verified',
+        'matched',
+        'cancelled',
+        'access',
+        'missing',
+        'full',
+        'conflict',
+        'unknown',
+        'unsafe',
+        'failed',
+      ]),
+    })
+    .optional(),
   github: z
     .strictObject({
       attempt: z.uuidv4(),

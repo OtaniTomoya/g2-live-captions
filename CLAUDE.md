@@ -251,6 +251,9 @@ module.
 - §215 src/lifecycle/vault-reader.ts browses local notes from standby with reader pagination. See test/vault.test.ts and test/lifecycle-controller.test.ts.
 - §216 src/vault-pin.ts and src/ui/pin-panel.tsx grant automatic cues a revocable excerpt. See vault, cue-engine, lifecycle-controller and ui-session tests.
 - §217 src/vault.ts checks mode consent before local automatic notes. See vault, lifecycle-controller and ui-settings tests.
+- §227 src/vault-reservation.ts shares independent GitHub and WebDAV attempts. src/webdav-submit.ts checks the connection and the local reservation. src/ui/github-send.tsx also handles WebDAV previews and verification. See test/webdav-submit.test.ts and test/webdav-send.test.tsx.
+- §226 src/ui/webdav-settings.tsx handles connection checks and local removal. Test in test/webdav-settings.test.tsx.
+- §225 src/webdav.ts tests conditional creation and verifies WebDAV writes on a dedicated private origin. See test/webdav.test.ts.
 - §224 src/ui/github-auto.tsx and src/github-grants.ts manage optional per-mode delivery after local save. Dexie v31 githubGrants and githubEpoch are excluded from backup. See test/github-auto.test.tsx, test/github-grants.test.ts and test/lifecycle-controller.test.ts.
 - §223 src/ui/github-send.tsx previews one microphone note. src/github-submit.ts reserves the attempt and records its result. See test/github-send.test.tsx and test/github-submit.test.ts.
 - §222 src/ui/github-settings.tsx manages the dedicated connection defined by src/github-connection.ts. See test/github-settings.test.tsx.

@@ -169,10 +169,12 @@ function Review({ id, settings, close }: Screen & { id: string }) {
 }
 type Sharing = { report: (failed: boolean) => void }
 
+import { webdavOrigin } from '../providers'
 import { FolderPanel } from './folder-panel'
-import { GithubReceipt, GithubSend } from './github-send'
+import { GithubReceipt, GithubSend, WebdavReceipt } from './github-send'
 import { GithubSettings } from './github-settings'
 import { MarkdownPanel } from './markdown-panel'
+import { WebdavSettings } from './webdav-settings'
 export function VaultPage() {
   const [message, say] = useState('')
   const [importing, select] = useState<Settings>()
@@ -189,6 +191,7 @@ export function VaultPage() {
         {keep}同期した資料は保管庫と別に残ります。どちらもバックアップには含まれません。端末の全データ削除で消えます。
       </Hint>
       {recovery}
+      {opened !== settings && importing !== settings && <WebdavSettings settings={settings} />}
       {opened !== settings && importing !== settings && <GithubSettings settings={settings} />}
       {failed && <Hint>ZIPを共有できませんでした。共有先を確認してください。</Hint>}
       {message && <Hint>{message}</Hint>}
@@ -213,7 +216,7 @@ export function VaultPage() {
 function Entries({ settings, close, report }: Screen & Sharing) {
   const [removed, mark] = useState<string>()
   const { store, overlays } = useEnv()
-  const [sending, send] = useState<string>()
+  const [sending, send] = useState<{ id: string; dav: boolean }>()
   const [chosen, choose] = useState<string>()
   const [busy, wait] = useState(false)
   const { anchor, active, signal, lock } = useExport(settings, close, () => {})
@@ -223,13 +226,20 @@ function Entries({ settings, close, report }: Screen & Sharing) {
     () => new Set(value?.filter((row) => vaultMarkdown(row, settings)).map((row) => row.id)),
     [value, settings],
   )
-  const subject = value?.find((v) => v.id === sending)
+  const subject = value?.find((v) => v.id === sending?.id)
   if (sending)
     return (
       <div ref={anchor}>
         {notice}
         {subject ? (
-          <GithubSend row={subject} settings={settings} active={active} signal={signal} close={() => send(undefined)} />
+          <GithubSend
+            dav={sending.dav}
+            row={subject}
+            settings={settings}
+            active={active}
+            signal={signal}
+            close={() => send(undefined)}
+          />
         ) : (
           <>
             <Hint>ノートを確認できません。</Hint>
@@ -328,9 +338,19 @@ function Entries({ settings, close, report }: Screen & Sharing) {
                           {row.speech}
                         </div>
                       )}
+                      <WebdavReceipt row={row} settings={settings} />
+                      {visible &&
+                        !row.source &&
+                        settings.webdav &&
+                        settings.webdav.origin === webdavOrigin() &&
+                        !busy && (
+                          <ion-button fill="outline" onClick={() => send({ id: row.id, dav: true })}>
+                            WebDAVへの送信内容を確認
+                          </ion-button>
+                        )}
                       <GithubReceipt row={row} settings={settings} />
                       {visible && !row.source && settings.github && !busy && (
-                        <ion-button fill="outline" onClick={() => send(row.id)}>
+                        <ion-button fill="outline" onClick={() => send({ id: row.id, dav: false })}>
                           GitHubへの送信内容を確認
                         </ion-button>
                       )}
