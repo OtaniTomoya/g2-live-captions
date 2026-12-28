@@ -4,7 +4,7 @@ import { afterEach, expect, it } from 'vitest'
 import { relayOutput } from '../../src/slide-protocol'
 import worker, { type Env } from '../../worker/slides'
 
-const env = bindings as Env
+const env = bindings as { SLIDES: DurableObjectNamespace } & Env
 const host = env.EXTENSION_ORIGIN
 const phone = env.APP_ORIGIN
 const sockets = new Set<WebSocket>()
@@ -188,7 +188,7 @@ it.each(['offer', 'peer', 'session', 'pending'])(
       await pc.next()
     }
     await runInDurableObject(env.SLIDES.getByName('owner'), (relay) => {
-      const s = relay.current
+      const s = Reflect.get(relay, 'current') as { phone: { expires: number }; pendingUntil: number; end: number }
       if (kind === 'peer') s.phone.expires = Date.now()
       else if (kind === 'pending') s.pendingUntil = Date.now()
       else s.end = Date.now()
@@ -208,4 +208,22 @@ it('bounds heartbeat traffic and stops both peers', async () => {
   for (let i = 0; i < 15; i++) app.send({ type: 'ping' })
   await pc.ended
   expect(app.messages.length).toBeLessThanOrEqual(10)
+})
+it.each([
+  'data:text/plain,hello',
+  'file:/private/report',
+  'mailto:hello@example.invalid',
+  'javascript:alert(1)',
+  'example.org/path',
+])('does not forward a URL in notes %#', async (notes) => {
+  const { pc, app } = await pair()
+  pc.send({ ...initial, notes })
+  await expect.poll(() => app.messages.length || app.ws.readyState !== 1).toBeTruthy()
+  expect(app.messages).toEqual([])
+})
+it.each(['資料は report.pdf を参照', 'Node.js の概要'])('keeps ordinary notes connected %#', async (notes) => {
+  const { pc, app } = await pair()
+  pc.send({ ...initial, notes })
+  await expect.poll(() => app.messages.length || app.ws.readyState !== 1).toBeTruthy()
+  expect(app.messages).toEqual([{ ...initial, notes }])
 })
