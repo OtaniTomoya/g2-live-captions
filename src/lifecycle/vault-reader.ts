@@ -6,7 +6,7 @@ import type { Gesture } from '../glasses/input'
 import { pagedLayout, roleInnerWidth } from '../glasses/layout'
 import { readerPages } from '../glasses/reader-text'
 import { READER as R } from '../glasses/strings'
-import { captionText, fitLine, pageMarker, unsafeTranscript } from '../glasses/text'
+import { captionText, fitLine, pageMarker, presentationText, unsafeTranscript } from '../glasses/text'
 import { fmtDateTime } from '../ui/format'
 import { type VaultNote, vaultMarkdown, vaultRows } from '../vault'
 
@@ -101,7 +101,7 @@ export class VaultReader {
   }
   private safeText(row: VaultNote) {
     if (!vaultMarkdown(row, this.settings) || unsafeTranscript(row.speech, this.settings)) return R.omitted
-    const text = captionText(row.speech)
+    const text = presentationText(captionText(row.speech))
     return unsafeTranscript(text, this.settings) ? R.omitted : text.trim() || R.omitted
   }
   draw() {

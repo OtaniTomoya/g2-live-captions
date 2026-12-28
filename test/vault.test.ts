@@ -443,3 +443,31 @@ it('paginates the entire maximum length note within the reader frame', async () 
   }
   reader.dispose()
 })
+
+it('removes a bare link reconstructed by a missing glyph from both preview and pages', async () => {
+  const { VaultReader } = await import('../src/lifecycle/vault-reader')
+  const screens: string[] = []
+  await db.vault.add({
+    id: crypto.randomUUID(),
+    sessionId: id,
+    created: 10,
+    speech: '先頭 example.com⚠id=123。次の発言',
+    incomplete: false,
+  })
+  const reader = new VaultReader(
+    db,
+    settings,
+    (f) => screens.push(f.text.main ?? ''),
+    () => reader.dispose(),
+  )
+  reader.open()
+  await vi.waitFor(() => expect(screens.at(-1)).toContain('先頭'))
+  const preview = screens.at(-1)
+  reader.input({ kind: 'click' })
+  reader.dispose()
+  for (const text of [preview, screens.at(-1)]) {
+    expect(text).not.toContain('example.com')
+    expect(text).not.toContain('id=123')
+    expect(text).toContain('次の発言')
+  }
+})
