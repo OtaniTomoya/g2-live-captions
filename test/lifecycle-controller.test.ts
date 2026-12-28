@@ -14216,3 +14216,14 @@ it('§142 blocks cloud capture during permission and model preparation and refus
   await done(e.c.startSession({ modeId: 'conversation', mic: 'phone' }))
   expect(e.c.reserveVoice(e.settings(), new AbortController().signal)).toBeNull()
 })
+
+it('§142 explains a glasses Start refusal before enrollment opens the microphone', async () => {
+  const e = setup({ settings: configured({ lensHintSeen: true }) })
+  await settle()
+  const reservation = e.c.reserveVoice(e.settings(), new AbortController().signal)!
+  e.fb.gesture(OsEventTypeList.CLICK_EVENT)
+  await advance(500)
+  expect(e.fb.texts.filter((t) => t.id === CONTAINER_ID.status).at(-1)?.content).toContain('声を登録中')
+  expect(e.fb.audio).toHaveLength(0)
+  reservation.release()
+})

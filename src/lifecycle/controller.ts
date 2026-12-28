@@ -869,7 +869,7 @@ export class LifecycleController implements AppController {
     if (!reason) this.closeReader()
     this.holdReason =
       reason === 'enrollment'
-        ? '声を登録中'
+        ? REFUSAL.enrollment
         : reason === 'playback'
           ? REFUSAL.playback
           : reason === 'dictation'
