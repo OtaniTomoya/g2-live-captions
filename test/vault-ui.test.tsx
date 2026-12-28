@@ -140,3 +140,16 @@ it('requires consent for copying to the document library and explains later AI u
   await vi.waitFor(() => expect(h.overlays.toasts.at(-1)?.message).toContain('1件追加'))
   expect(await h.db.files.count()).toBe(1)
 })
+
+it('clears the lens on visibility loss alone and removes its listener', async () => {
+  const { VaultReader } = await import('../src/lifecycle/vault-reader')
+  const h = await harness()
+  const exit = vi.fn(() => reader.dispose())
+  const reader = new VaultReader(h.db, h.store.get().settings, () => {}, exit)
+  reader.open()
+  vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  document.dispatchEvent(new Event('visibilitychange'))
+  expect(exit).toHaveBeenCalledOnce()
+  document.dispatchEvent(new Event('visibilitychange'))
+  expect(exit).toHaveBeenCalledOnce()
+})

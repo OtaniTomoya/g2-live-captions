@@ -247,3 +247,5 @@ module.
 - §213 src/vault.ts projects microphone speech into independent local notes and exports Markdown via fflate. src/ui/vault.tsx handles preview, consent, browsing and deletion. See test/vault.test.ts and test/vault-ui.test.tsx.
 
 - §214 src/vault.ts syncVault copies immutable notes into the local library on confirmation in src/ui/vault.tsx, sharing document validation with src/files.ts. See test/vault.test.ts and test/vault-ui.test.tsx.
+
+- §215 src/lifecycle/vault-reader.ts browses local notes from standby with reader pagination. See test/vault.test.ts and test/lifecycle-controller.test.ts.

@@ -39,6 +39,10 @@ it('omits default tool IDs but persists custom selections', async () => {
   await saveSettings(store, settings)
   expect(JSON.parse(raw).hub.tools).toBeUndefined()
   expect(parseSettings(raw).hub).toEqual(settings.hub)
+  expect(settings.hub.tools).not.toContain('vault')
+  settings.hub.tools.push('vault')
+  await saveSettings(store, settings)
+  expect(parseSettings(raw).hub.tools).toEqual(settings.hub.tools)
   settings.hub.tools = ['tasks']
   await saveSettings(store, settings)
   expect(parseSettings(raw).hub.tools).toEqual(['tasks'])
