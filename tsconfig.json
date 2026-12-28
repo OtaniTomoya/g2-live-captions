@@ -11,10 +11,10 @@
     "isolatedModules": true,
     "resolveJsonModule": true,
     "skipLibCheck": true,
-    "types": ["vite/client"],
+    "types": ["vite/client", "chrome"],
     "jsx": "react-jsx",
     "jsxImportSource": "preact"
   },
-  "include": ["src", "test", "worker", "vitest.config.ts"],
+  "include": ["extension", "src", "test", "worker", "vitest.config.ts"],
   "exclude": ["test/worker"]
 }

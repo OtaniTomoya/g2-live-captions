@@ -3,6 +3,8 @@
   "files": {
     "includes": [
       "src/**",
+      "extension/**",
+      "!!extension/dist",
       "worker/**",
       "test/**",
       "*.json",
