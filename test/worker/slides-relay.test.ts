@@ -359,3 +359,24 @@ it('checks only a live pending command and never renews it', async () => {
   await pc.ended
   await app.ended
 })
+it('closes both peers at the original deadline even after checking a pending move', async () => {
+  const { pc, app } = await pair()
+  pc.send(initial)
+  await app.next()
+  app.send(move)
+  await pc.next()
+  const stub = env.SLIDES.getByName('owner')
+  const cutoff = await runInDurableObject(stub, (relay) => {
+    const state = Reflect.get(relay, 'current') as { pendingUntil: number }
+    state.pendingUntil = Date.now() + 1500
+    return state.pendingUntil
+  })
+  pc.send({ type: 'check', id: 1 })
+  const permit = await pc.next()
+  if (permit.type !== 'permit') throw Error()
+  expect(permit.remaining).toBeLessThanOrEqual(1500)
+  const after = await runInDurableObject(stub, (relay) => Reflect.get(relay, 'current')?.pendingUntil)
+  expect(after).toBe(cutoff)
+  await Promise.all([pc.ended, app.ended])
+  expect(app.messages).toEqual([])
+}, 8000)
