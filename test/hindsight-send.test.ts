@@ -145,3 +145,32 @@ it.each(['manual', 'both', 'revoke', 'delete', 'incomplete', 'merged'])(
     else expect((await db.sessions.get(id))?.hindsight?.state).toBe('unknown')
   },
 )
+
+it.each(['manual', 'automatic', 'reservation', 'permission'])(
+  'Hindsight rechecks %s after persisted settings verification',
+  async (kind) => {
+    const row = (await db.sessions.get(id))!
+    const grant = { mode: row.modeId, revision: connection.revision, consent: crypto.randomUUID() }
+    await db.modes.update(row.modeId, { hindsight: grant })
+    const preview = await previewSpeech(db, id, owner)
+    const next = crypto.randomUUID()
+    const verify = async () => {
+      const previous = (await db.sessions.get(id))!.hindsight!
+      expect(previous.state).toBe('unknown')
+      if (kind === 'reservation') await db.sessions.update(id, { hindsight: { ...previous, id: next } })
+      else if (kind === 'permission') await db.modes.update(row.modeId, { hindsight: undefined })
+      else await db.segments.update(1, { editedText: '訂正済み' })
+      return true
+    }
+    const result = await deliverPreview(db, preview!, {
+      ...owner,
+      verify,
+      ...(kind === 'manual' ? {} : { automatic: grant.consent }),
+    })
+    expect(request).not.toHaveBeenCalled()
+    expect(result).toBe('cancelled')
+    const last = (await db.sessions.get(id))!.hindsight!
+    if (kind === 'reservation') expect(last).toMatchObject({ id: next, state: 'unknown' })
+    else expect(last.state).toBe('cancelled')
+  },
+)

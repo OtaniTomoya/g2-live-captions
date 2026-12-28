@@ -13,7 +13,7 @@ const record = z.strictObject({
 })
 export type HindsightRecord = z.infer<typeof record>
 type Owner = { automatic?: string; settings: Settings; active: () => boolean; signal: AbortSignal }
-async function snapshot(db: AppDB, id: string, owner: Owner) {
+async function snapshot(db: AppDB, id: string, owner: Owner, reservation?: string) {
   const { settings, active, signal } = owner
   const connection = settings.hindsight
   if (
@@ -31,7 +31,7 @@ async function snapshot(db: AppDB, id: string, owner: Owner) {
   const mode = await db.modes.get(session.modeId)
   if (
     owner.automatic &&
-    (previous ||
+    (previous?.id !== reservation ||
       session.mergeId ||
       session.saveIncomplete ||
       mode?.hindsight?.consent !== owner.automatic ||
@@ -58,6 +58,28 @@ export function previewSpeech(db: AppDB, id: string, owner: Owner) {
   return db.transaction('r', [db.sessions, db.segments, db.modes, db.deletion], () => snapshot(db, id, owner))
 }
 
+function matches(
+  current: HindsightPreview | undefined,
+  preview: HindsightPreview,
+  expected: HindsightRecord | undefined,
+) {
+  return !(
+    !current ||
+    current.origin !== preview.origin ||
+    current.bank !== preview.bank ||
+    current.revision !== preview.revision ||
+    current.content !== preview.content ||
+    current.count !== preview.count ||
+    current.mode !== preview.mode ||
+    current.incomplete !== preview.incomplete ||
+    current.previous?.document !== expected?.document ||
+    current.previous?.revision !== expected?.revision ||
+    current.previous?.started !== expected?.started ||
+    current.previous?.id !== expected?.id ||
+    current.previous?.state !== expected?.state
+  )
+}
+
 export async function deliverPreview(
   db: AppDB,
   preview: HindsightPreview,
@@ -68,19 +90,7 @@ export async function deliverPreview(
   if (!connection) return 'changed'
   const reserved = await db.transaction('rw', [db.sessions, db.segments, db.modes, db.deletion], async () => {
     const current = await snapshot(db, preview.id, owner)
-    if (
-      !current ||
-      current.origin !== preview.origin ||
-      current.bank !== preview.bank ||
-      current.revision !== preview.revision ||
-      current.content !== preview.content ||
-      current.count !== preview.count ||
-      current.mode !== preview.mode ||
-      current.incomplete !== preview.incomplete ||
-      current.previous?.id !== preview.previous?.id ||
-      current.previous?.state !== preview.previous?.state
-    )
-      return
+    if (!current || !matches(current, preview, preview.previous)) return
     const { previous, revision } = current
     const started = Date.now()
     if (previous?.state === 'unknown' && started < previous.started + 30000) return 'pending' as const
@@ -103,7 +113,14 @@ export async function deliverPreview(
     Promise.resolve().then(owner.verify),
     AbortSignal.any([signal, AbortSignal.timeout(5000)]),
   ).catch(() => false)
-  const result = !verified
+  const latest = verified
+    ? await db
+        .transaction('r', [db.sessions, db.segments, db.modes, db.deletion], () =>
+          snapshot(db, current.id, owner, attempt.id),
+        )
+        .catch(() => undefined)
+    : undefined
+  const result = !matches(latest, current, attempt)
     ? 'cancelled'
     : await retainSpeech(
         { origin, bank, apiKey },
