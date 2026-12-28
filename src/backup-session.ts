@@ -43,6 +43,7 @@ const info = z.strictObject({
     .strictObject({ subtotal: z.number().nonnegative(), priced: count, end: z.boolean().optional() })
     .optional(),
   processing: z.enum(['done', 'stopped']).optional(),
+  previousSharing: z.enum(['skipped', 'uncertain', 'acknowledged']).optional(),
   postCalls: count.optional(),
 })
 const format = z.strictObject({ version: z.literal(1), info, speech: z.unknown(), history: z.unknown() })
@@ -137,6 +138,7 @@ export function projectConversation(
       costUsd: s.costUsd,
       estimate: s.estimate && { subtotal: s.estimate.subtotal, priced: s.estimate.priced, end: s.estimate.end },
       processing: s.post && (s.post.phase === 'done' ? 'done' : 'stopped'),
+      previousSharing: s.post?.memory?.state ?? s.previousSharing,
       postCalls: s.post?.spent ?? s.postCalls,
     },
     speech,

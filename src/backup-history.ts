@@ -2,8 +2,10 @@ import { z } from 'zod'
 import { backupCredential } from './backup-credential'
 import type { readTranscript } from './backup-transcript'
 import { containsStoredKey, type Settings } from './config'
-import type { CueRow, MinuteRow, SessionRow } from './db'
-import { type Recap, responseSchema, styles } from './recap'
+import { type CueRow, correction, type MinuteRow, type SessionRow } from './db'
+import { type Recap, responseSchema, styles, validQuote } from './recap'
+import { uniqueReplacement } from './session-chat'
+import { termProposal } from './transcript/review'
 
 type Speech = ReturnType<typeof readTranscript>
 const key = z.int().positive()
@@ -43,9 +45,7 @@ const recap = z.strictObject({
   uncited: z.array(z.strictObject({ from: z.number(), to: z.number() })).optional(),
   points: z.array(point.extend({ sources })).min(1).max(32),
   terms: z
-    .array(
-      z.strictObject({ turn: key, evidence: key, before: z.string().min(2).max(40), after: z.string().min(2).max(40) }),
-    )
+    .array(termProposal.extend({ turn: key, evidence: key }))
     .max(32)
     .optional(),
 })
@@ -69,7 +69,11 @@ export function readHistory(input: unknown, speech: Speech, settings: Settings) 
     if (rev > h.revision) invalid()
     for (const { id, start, quote } of refs) {
       const text = byId.get(id)
-      if (text === undefined || (rev === h.revision && text.slice(start, start + quote.length) !== quote)) invalid()
+      if (
+        text === undefined ||
+        (rev === h.revision && (!validQuote(text, quote) || text.slice(start, start + quote.length) !== quote))
+      )
+        invalid()
     }
   }
   for (const rows of [h.cues, h.minutes]) if (new Set(rows.map((row) => row.id)).size !== rows.length) invalid()
@@ -81,9 +85,19 @@ export function readHistory(input: unknown, speech: Speech, settings: Settings) 
     const r = h.recap
     if (r.count !== lines.length || r.revision !== h.revision) invalid()
     for (const p of r.points) check(p.sources, r.revision)
+    const targets = new Set<number>()
     for (const t of r.terms ?? []) {
-      if (t.turn === t.evidence || !lines[t.turn - 1]?.includes(t.before) || !lines[t.evidence - 1]?.includes(t.after))
+      const text = lines[t.turn - 1]
+      if (
+        !text ||
+        targets.has(t.turn) ||
+        t.turn === t.evidence ||
+        !uniqueReplacement(text, t.before, t.after) ||
+        !lines[t.evidence - 1]?.includes(t.after) ||
+        !correction.safeParse(text.replace(t.before, t.after)).success
+      )
         invalid()
+      targets.add(t.turn)
     }
   }
   JSON.stringify(h, (field, value: unknown) => {

@@ -1754,11 +1754,12 @@ After a successful End, offer one better mode on Home for the most recently save
 
 - Project stored cues, minutes, accepted tasks and saved recaps. Never synthesize new content during backup or restore. The §94 meeting context and derived live hints are transient. No live cue buffer or checkpoint enters a projection.
 - Keep row order and task status. Require all cited segments to exist in the same conversation. Preserve transcript revision numbers. Check current quotes at their UTF-16 offset in corrected speech, or original speech when unedited. Preserve a previously accepted action at an older revision as stale. Never silently retarget it to current speech. Reject future revisions, orphan references and entire malformed records.
+- Enforce §27 quote length for current citations and the existing term syntax, unambiguous replacement and one suggestion per turn for corrections.
 
 ## 183. Completed conversations and folders (§180–182, I-143b)
 
 - Combine each transcript with its own history, keeping the conversation ID and mode label even if the mode was subsequently removed. Keep manual and AI titles separate, including the choice to hide a suggestion. Preserve conversation times, gaps, revision, speaker review state, local ring notes, non-speech labels, partial-save warnings, task and cue marks, and historical usage. Never treat historical usage as the current budget.
-- Store only the outcome for automatic processing, never destinations, resumable jobs, external links or authorization. A queued or sending job cannot restart after restore. Reject duplicate IDs, unknown folders, ambiguous folder names or marks pointing outside the conversation. Recompute folder keys using the phone's rules. Merge groups may be reduced by deletion, so allow surviving singletons.
+- Preserve the last sharing outcome across edits. Store only the outcome for automatic processing, never destinations, resumable jobs, external links or authorization. A queued or sending job cannot restart after restore. Reject duplicate IDs, unknown folders, ambiguous folder names or marks pointing outside the conversation. Recompute folder keys using the phone's rules. Merge groups may be reduced by deletion, so allow surviving singletons.
 
 ## 184. Private backup of tasks, notes, memory cards and person links (§180–183, I-143b)
 

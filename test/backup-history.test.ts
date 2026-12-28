@@ -84,3 +84,36 @@ it('rejects stale or broken recaps, duplicate rows, foreign references and crede
   for (const rows of [[cue, cue], [{ ...cue, code: 'Bearer synthetic' }]])
     expect(() => projectHistory(row, speech, rows, [], undefined, settings)).toThrow()
 })
+it('only allows a single character citation when it covers the whole current utterance', () => {
+  const refs = [{ id: 10, start: 2, quote: '提' }]
+  const accepted = { revision: 2, sources: refs }
+  expect(() => projectHistory(row, speech, [], [{ ...minute, accepted }], undefined, settings)).toThrow()
+  expect(() =>
+    projectHistory(row, speech, [], [], { ...saved, points: [{ ...saved.points[0]!, sources: refs }] }, settings),
+  ).toThrow()
+  const single = projectTranscript(row, [{ id: 10, sessionId, at: 0, speaker: 'self', text: '提' }], settings)
+  refs[0]!.start = 0
+  expect(projectHistory(row, single, [], [{ ...minute, accepted }], undefined, settings).minutes).toHaveLength(1)
+})
+it('checks the same term constraints as the editor, including unique targets', () => {
+  const term = { turn: 2, evidence: 3, before: '東京', after: '大阪' }
+  const apply = (text: string, terms = [term]) => {
+    const content = projectTranscript(
+      row,
+      ['🌸提出する', text, '大阪へ'].map((text, i) => ({
+        text,
+        id: i + 10,
+        sessionId,
+        at: i,
+        speaker: 'self' as const,
+      })),
+      settings,
+    )
+    return projectHistory(row, content, [], [], { ...saved, count: 3, terms }, settings)
+  }
+  expect(apply('東京へ').recap?.terms).toEqual([term])
+  expect(() => apply('東京から東京へ')).toThrow()
+  expect(() => apply('東京へ', [term, term])).toThrow()
+  expect(() => apply('12へ', [{ ...term, before: '12' }])).toThrow()
+  expect(() => apply('東京へ', [{ ...term, after: '東京' }])).toThrow()
+})

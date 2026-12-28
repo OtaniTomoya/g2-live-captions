@@ -55,3 +55,17 @@ it('refuses missing folders, duplicate names and marks targeting a different sto
   expect(() => readConversation({ ...data, info: { ...data.info, marks: { cue: [3] } } }, folders, settings)).toThrow()
   expect(() => readConversation({ ...data, info: { ...data.info, post: s.post } }, folders, settings)).toThrow()
 })
+it.each(['acknowledged', 'uncertain', 'skipped'] as const)(
+  'retains only the %s sharing outcome across edits',
+  (state) => {
+    const post = { ...s.post!, memory: { state, launch: 'excluded-launch', consent: 'excluded-grant' } }
+    for (const session of [
+      { ...s, post },
+      { ...s, post: undefined, previousSharing: state },
+    ]) {
+      const value = projectConversation({ ...detail, session }, folders, settings)
+      expect(value.info).toHaveProperty('previousSharing', state)
+      expect(JSON.stringify(value)).not.toContain('excluded-')
+    }
+  },
+)
