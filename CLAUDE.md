@@ -221,3 +221,5 @@ module.
 - §148 src/script-transfer.ts, ui/script-transfer.tsx and ui/presentation.tsx handle explicit remote script previews, conditional removal and import to a local draft. Standard SCRIPT_WORKERS stays empty. Tests in script-transfer, ui-transfer and ui-script.
 
 - §§194–195 src/ui/backup-manager.tsx restores via src/backup-commit.ts. src/backup-appearance.ts projects optional display settings. See test/backup-store-ui.test.ts and test/backup-manager.test.tsx.
+
+- §196 src/hindsight.ts projects eligible microphone words and checks asynchronous Hindsight receipts. test/hindsight.test.ts covers isolation, payloads and failure paths.
