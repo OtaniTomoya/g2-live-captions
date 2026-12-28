@@ -711,3 +711,10 @@ it('§218 keeps original batch positions in ZIP after deduplication', async () =
   expect(files).not.toContain('# 取り込んだノート 2')
   expect(files).toContain('# 取り込んだノート 3')
 })
+
+it('§218 preserves a literal HTML keyboard shortcut in Markdown', async () => {
+  const { previewMarkdown } = await import('../src/vault')
+  const speech = '<button accesskey="s">保存</button>'
+  const rows = await previewMarkdown([new File([speech], 'note.md')], owner, new AbortController().signal)
+  expect(rows[0]?.speech).toBe(speech)
+})
