@@ -428,6 +428,7 @@ export const DEFAULT_SETTINGS = {
   audience: null,
   mail: null,
   calendar: null,
+  onedrive: null,
   drive: null,
   weather: null,
   search: noSearch,
@@ -490,6 +491,7 @@ export const SettingsSchema = z.object({
   audience: audienceRecord.nullable().catch(null),
   mail: mailRecord.nullable().catch(null),
   calendar: calendarRecord.catch(null),
+  onedrive: calendarRecord.catch(null),
   drive: calendarRecord.catch(null),
   search: searchSchema.catch(({ input }) => {
     // A private origin can disappear on upgrade. Revoke consent, retain independent valid entries.
@@ -880,6 +882,11 @@ export async function saveSettings(store: KeyValueStore, s: Settings): Promise<v
   if (!scriptServiceRecord.nullable().safeParse(s.scriptService)) throw new Error('台本転送の設定を確認してください。')
   if (!audienceRecord.nullable().safeParse(s.audience)) throw new Error('質問受付の設定を確認してください。')
   if (!mailRecord.nullable().safeParse(s.mail)) throw new Error('通知メールの設定を確認してください。')
+  if (
+    !calendarRecord.safeParse(s.onedrive).success ||
+    (s.onedrive && [s.drive?.envelope, s.calendar?.envelope].includes(s.onedrive.envelope))
+  )
+    throw Error('OneDriveの連携情報を確認してください。')
   if (!calendarRecord.safeParse(s.drive).success || (s.drive && s.calendar && s.drive.envelope === s.calendar.envelope))
     throw Error('ドライブの連携情報を確認してください。')
   if (!calendarRecord.safeParse(s.calendar).success) throw new Error('カレンダーの連携情報を確認してください。')
@@ -925,6 +932,7 @@ export function withoutKeys(s: Settings): Settings {
     audience: null,
     mail: null,
     calendar: null,
+    onedrive: null,
     drive: null,
     weather: null,
     search: { ...s.search, tavily: strip({ endpoint: s.search.tavily }).endpoint },
@@ -966,6 +974,7 @@ export function redact(text: string, s: Settings): string {
   if (s.scriptService) keys.add(s.scriptService.apiKey)
   if (s.audience) keys.add(s.audience.apiKey)
   if (s.mail) keys.add(s.mail.apiKey)
+  if (s.onedrive) keys.add(s.onedrive.envelope)
   if (s.drive) keys.add(s.drive.envelope)
   if (s.calendar) keys.add(s.calendar.envelope)
   for (const key of keys) {
@@ -1001,6 +1010,7 @@ function matchesStoredKey(settings: Settings, matches: (key: string) => boolean)
     (!!settings.scriptService && matches(settings.scriptService.apiKey)) ||
     (!!settings.audience && matches(settings.audience.apiKey)) ||
     (!!settings.mail && matches(settings.mail.apiKey)) ||
+    (!!settings.onedrive && matches(settings.onedrive.envelope)) ||
     (!!settings.drive && matches(settings.drive.envelope)) ||
     (!!settings.calendar && matches(settings.calendar.envelope)) ||
     (tavily.length > 0 && matches(tavily)) ||

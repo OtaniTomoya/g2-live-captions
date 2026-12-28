@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { CALENDAR_SCOPE, containsAccess } from './calendar'
 import { calendarEnvelope, newResetId, type Settings } from './config'
 import { abortable } from './llm/client'
-import { calendarOrigin, driveOrigin } from './providers'
+import { calendarOrigin, driveOrigin, oneDriveOrigin } from './providers'
 import { limitedBody } from './search'
 import type { Env } from './ui/env'
 
@@ -27,11 +27,13 @@ export function availableCalendar() {
 }
 
 export const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file'
-function connection(service: 'calendar' | 'drive') {
-  const isDrive = service === 'drive'
-  const destination = isDrive ? driveOrigin : availableCalendar
+export const ONEDRIVE_SCOPE = 'https://graph.microsoft.com/Files.ReadWrite.AppFolder'
+function connection(service: 'calendar' | 'drive' | 'onedrive') {
+  const microsoft = service === 'onedrive'
+  const isDrive = service !== 'calendar'
+  const destination = microsoft ? oneDriveOrigin : isDrive ? driveOrigin : availableCalendar
   const accessResponse = z.strictObject({
-    scope: z.literal(isDrive ? DRIVE_SCOPE : CALENDAR_SCOPE),
+    scope: z.literal(microsoft ? ONEDRIVE_SCOPE : isDrive ? DRIVE_SCOPE : CALENDAR_SCOPE),
     access: z
       .string()
       .max(4096)
@@ -71,10 +73,17 @@ function connection(service: 'calendar' | 'drive') {
       if (!valid(start, 15000) || signal.aborted || destination() !== origin) throw new Error()
       return value
     } catch {
-      throw new Error(isDrive ? 'ドライブに接続できませんでした。' : 'カレンダーに接続できませんでした。')
+      throw new Error(
+        microsoft
+          ? 'OneDriveに接続できませんでした。'
+          : isDrive
+            ? 'ドライブに接続できませんでした。'
+            : 'カレンダーに接続できませんでした。',
+      )
     }
   }
   async function revokeCalendar(connection: Connection) {
+    if (microsoft) return false
     try {
       return z
         .strictObject({ revoked: z.literal(true) })
@@ -325,4 +334,5 @@ function connection(service: 'calendar' | 'drive') {
   return { client: calendarClient, revoke: revokeCalendar }
 }
 export const { client: calendarClient, revoke: revokeCalendar } = connection('calendar')
+export const { client: oneDriveClient } = connection('onedrive')
 export const { client: driveClient, revoke: revokeDrive } = connection('drive')

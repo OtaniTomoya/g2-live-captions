@@ -1,18 +1,19 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
-import { availableCalendar, calendarClient, confirmation, driveClient } from '../calendar-connection'
-import { driveOrigin } from '../providers'
+import { availableCalendar, calendarClient, confirmation, driveClient, oneDriveClient } from '../calendar-connection'
+import { driveOrigin, oneDriveOrigin } from '../providers'
 import { evValue, Hint, Page } from './common'
 import { useData, useEnv } from './env'
 
-const manual = 'Googleアカウントでこのアプリのアクセス許可を取り消してください。'
-export function CalendarPage({ drive = false }: { drive?: boolean }) {
-  const service = drive ? 'drive' : 'calendar'
+export function CalendarPage({ drive = false, microsoft = false }: { drive?: boolean; microsoft?: boolean }) {
+  const provider = microsoft ? 'Microsoft' : 'Google'
+  const manual = provider + 'アカウントでこのアプリのアクセス許可を取り消してください。'
+  const service = microsoft ? 'onedrive' : drive ? 'drive' : 'calendar'
   const { store, controller, nav, overlays } = useEnv()
   const { settings } = useData()
   const calendar = settings[service]
-  const restricted = drive && settings.privateMode
-  const client = drive ? driveClient(store) : calendarClient(store)
-  const origin = drive ? driveOrigin() : availableCalendar()
+  const restricted = (drive || microsoft) && settings.privateMode
+  const client = microsoft ? oneDriveClient(store) : drive ? driveClient(store) : calendarClient(store)
+  const origin = microsoft ? oneDriveOrigin() : drive ? driveOrigin() : availableCalendar()
   const [pair, setPair] = useState<Awaited<ReturnType<typeof client.begin>>>()
   const [code, type] = useState('')
   const [message, say] = useState('')
@@ -96,10 +97,16 @@ export function CalendarPage({ drive = false }: { drive?: boolean }) {
       if (calendar) {
         if (
           !(await overlays.confirm({
-            header: drive ? 'ドライブの連携を解除しますか' : 'カレンダーの連携を解除しますか',
-            message: drive
-              ? 'スマホの連携情報を消し、Googleの許可を取り消します。保存した文書は残ります。'
-              : 'スマホの連携情報と予定を消し、Googleの許可を取り消します。元の予定は消えません。',
+            header: microsoft
+              ? 'OneDriveの連携を解除しますか'
+              : drive
+                ? 'ドライブの連携を解除しますか'
+                : 'カレンダーの連携を解除しますか',
+            message: microsoft
+              ? '端末の連携情報を消します。保存した文書は残ります。' + manual
+              : drive
+                ? 'スマホの連携情報を消し、Googleの許可を取り消します。保存した文書は残ります。'
+                : 'スマホの連携情報と予定を消し、Googleの許可を取り消します。元の予定は消えません。',
             confirm: '解除する',
             destructive: true,
           }))
@@ -127,7 +134,13 @@ export function CalendarPage({ drive = false }: { drive?: boolean }) {
           type('')
           say('連携しました。')
           if (store.active() && (!mounted.current || nav.current() !== 'settings'))
-            overlays.toast(drive ? 'ドライブを連携しました。' : 'カレンダーを連携しました。')
+            overlays.toast(
+              microsoft
+                ? 'OneDriveを連携しました。'
+                : drive
+                  ? 'ドライブを連携しました。'
+                  : 'カレンダーを連携しました。',
+            )
         }
       } else {
         const next = await client.begin(task.signal)
@@ -161,8 +174,17 @@ export function CalendarPage({ drive = false }: { drive?: boolean }) {
   }
   const blocked = controller.demo || !origin || restricted
   return (
-    <Page title={drive ? 'Google ドライブ' : 'Google カレンダー'} back={true}>
-      {drive ? (
+    <Page title={microsoft ? 'OneDrive' : drive ? 'Google ドライブ' : 'Google カレンダー'} back={true}>
+      {microsoft ? (
+        <>
+          <Hint>
+            会話の要約をWord文書にするため、OneDriveのこのアプリ専用フォルダーで読み書きを許可します。連携だけで会話は送信されません。許可する前にブラウザで保存先のアカウントを確認してください。職場や学校では管理者の承認が必要な場合があります。
+          </Hint>
+          <Hint>連携の解除や端末データの削除後もMicrosoftの許可が残ります。{manual}</Hint>
+          {calendar && <Hint>許可が失効した場合は、連携を解除してもう一度連携してください。</Hint>}
+          {restricted && <Hint>プライベート中は新たに連携できません。</Hint>}
+        </>
+      ) : drive ? (
         <>
           <Hint>
             会話の要約をGoogle
@@ -180,7 +202,9 @@ export function CalendarPage({ drive = false }: { drive?: boolean }) {
           </Hint>
         </>
       )}
-      <Hint>組織の管理者が連携を制限している場合があります。テスト公開中は7日ごとに再認証が必要です。</Hint>
+      <Hint>
+        組織の管理者が連携を制限している場合があります。{!microsoft && 'テスト公開中は7日ごとに再認証が必要です。'}
+      </Hint>
       {controller.demo ? (
         <Hint>デモでは連携できません。</Hint>
       ) : !origin ? (
@@ -207,7 +231,8 @@ export function CalendarPage({ drive = false }: { drive?: boolean }) {
         !blocked && (
           <>
             <Hint>
-              許可した後に連携を中止した場合はGoogleアカウントで許可を取り消してください。自分で連携を開始した場合だけ、スマホの標準ブラウザに次のアドレスを手入力してください。コードは人に教えないでください。
+              許可した後に連携を中止した場合は{provider}
+              アカウントで許可を取り消してください。自分で連携を開始した場合だけ、スマホの標準ブラウザに次のアドレスを手入力してください。コードは人に教えないでください。
             </Hint>
             <Hint>
               <span style={{ overflowWrap: 'anywhere' }}>{origin}/connect</span>
@@ -215,7 +240,9 @@ export function CalendarPage({ drive = false }: { drive?: boolean }) {
             {pair ? (
               <>
                 <Hint>
-                  5分以内にブラウザで次のコードを入力し、Googleで許可してください。アプリを閉じると最初からやり直しになります。
+                  5分以内にブラウザで次のコードを入力し、{provider}で許可してください。
+                  {microsoft && '許可後55秒以内、かつ開始から5分以内に確認コードを入力して連携を完了してください。'}
+                  アプリを閉じると最初からやり直しになります。
                 </Hint>
                 <ion-list inset={true}>
                   <ion-item>

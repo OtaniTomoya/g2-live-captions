@@ -167,6 +167,15 @@ export function SettingsPage() {
           <ion-label>エージェント接続</ion-label>
           <ion-note slot="end">{settings.agents.length}件</ion-note>
         </ion-item>
+        <ion-item
+          button={true}
+          detail={true}
+          onClick={go(<CalendarPage microsoft={true} />)}
+          data-testid="nav-onedrive"
+        >
+          <ion-label>OneDrive</ion-label>
+          <ion-note slot="end">{settings.onedrive ? '連携情報あり' : '未連携'}</ion-note>
+        </ion-item>
         <ion-item button={true} detail={true} onClick={go(<CalendarPage drive={true} />)} data-testid="nav-drive">
           <ion-label>Google ドライブ</ion-label>
           <ion-note slot="end">{settings.drive ? '連携情報あり' : '未連携'}</ion-note>
