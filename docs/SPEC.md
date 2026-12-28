@@ -1882,7 +1882,7 @@ After a successful End, offer one better mode on Home for the most recently save
 
 ## 203. Google document content (I-170)
 
-- Prepare the exact export locally from a saved conversation's current, complete recap. No new AI request. Reject private mode, unfinished or incomplete saves, stale or ungrounded points, missing sources, browser audio and credential-like text. Require a separate review and manual send for each conversation. The projection includes only fixed Japanese headings and point text. Exclude calendar metadata, participants, attachments, quotes, transcripts, notes and credentials.
+- Prepare the exact export locally from a saved conversation's current, complete recap. No new AI request. Reject private mode, unfinished or incomplete saves, stale or ungrounded points, missing sources, duplicate or absent row IDs, a row count different from the saved recap count, browser audio and credential-like text. Require a separate review and manual send for each conversation. The projection includes only fixed Japanese headings and point text. Exclude calendar metadata, participants, attachments, quotes, transcripts, notes and credentials.
 - Use a plain Japanese heading marking the content as AI suggestions, then section headings, unordered lists and checkbox bullets for proposed actions. Checkbox glyphs do not represent synchronized task state. Use UTF-16 offsets and apply lists from the end. Bind the atomic Docs update to the reviewed document revision, replacing only the body of a single-tab document previously created for that conversation. Never change sharing settings.
 - This stage is a pure formatter. No network traffic or account access until the dedicated drive.file OAuth, document ownership checks and confirmation UI are in place.
 

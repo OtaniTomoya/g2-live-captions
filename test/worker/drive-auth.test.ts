@@ -60,6 +60,7 @@ it('uses only drive.file from the Drive entry point', async () => {
   expect(cookie(auth)).toMatch(/^__Host-g2-drive=/)
   const result = await send('/callback?code=synthetic&state=' + url.searchParams.get('state'), undefined, cookie(auth))
   const html = await (await send('/confirm', undefined, cookie(result))).text()
+  expect(html).toContain('会話の要約を文書に保存')
   const confirmation = html.match(/<strong>(.*?)<\/strong>/)![1]!
   const body = { code, confirmation, verifier }
   const received = await (await send('/finish', body)).json<{ envelope: string }>()

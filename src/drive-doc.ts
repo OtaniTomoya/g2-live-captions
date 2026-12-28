@@ -10,7 +10,7 @@ const sections = ['overview', 'key', 'decision', 'action', 'uncertain'] as const
 export function driveOutline(
   settings: Settings,
   session: Pick<SessionRow, 'id' | 'endedAt' | 'saveIncomplete' | 'transcriptRevision'>,
-  recap: Pick<Recap, 'sessionId' | 'revision' | 'incomplete' | 'interrupted' | 'points'>,
+  recap: Pick<Recap, 'count' | 'sessionId' | 'revision' | 'incomplete' | 'interrupted' | 'points'>,
   rows: readonly SegmentRow[],
 ) {
   if (
@@ -21,10 +21,15 @@ export function driveOutline(
     (session.transcriptRevision ?? 0) !== recap.revision ||
     recap.incomplete ||
     recap.interrupted ||
-    rows.some((row) => row.sessionId !== session.id || row.source !== undefined)
+    recap.count !== rows.length ||
+    rows.some(
+      (row) =>
+        !Number.isSafeInteger(row.id) || (row.id ?? 0) < 1 || row.sessionId !== session.id || row.source !== undefined,
+    )
   )
     return
   const sources = new Map(rows.map((row) => [row.id, row.editedText ?? row.text]))
+  if (sources.size !== recap.count) return
   const points = z
     .array(
       point.extend({

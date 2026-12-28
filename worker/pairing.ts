@@ -77,7 +77,12 @@ export function pairing({ scope, consent, open, requestGoogle, seal, validated }
     if (path === '/confirm') {
       const { confirmation, expires } = JSON.parse(await open(env, 'result', cookie(req)))
       if (expires <= Date.now()) throw new Error()
-      return page('<p>この確認コードを元のアプリに入力してください。</p><strong>' + confirmation + '</strong>')
+      return page(
+        (drive ? '<p>会話の要約を文書に保存するための連携です。</p>' : '') +
+          '<p>この確認コードを元のアプリに入力してください。</p><strong>' +
+          confirmation +
+          '</strong>',
+      )
     }
     if (path !== '/callback') throw new Error()
     const { id, browser, state } = JSON.parse(await open(env, 'browser', cookie(req)))

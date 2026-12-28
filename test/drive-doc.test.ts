@@ -9,6 +9,7 @@ const sources = [{ id: 1, start: 0, quote: '非公開' }]
 const recap = {
   sessionId: session.id,
   revision: 3,
+  count: 1,
   points: [
     { kind: 'action' as const, text: '確認', sources },
     { kind: 'key' as const, text: '日本語😀', sources },
@@ -52,4 +53,15 @@ it('uses the original quote boundaries, including leading whitespace', () => {
   const evidence = { ...recap, points: [{ ...recap.points[0]!, sources: [{ id: 1, start: 0, quote: ' 非公開 ' }] }] }
   expect(driveOutline(settings, session, evidence, [{ ...rows[0]!, text: ' 非公開 の原文' }])).toHaveLength(1)
   expect(driveOutline(settings, session, evidence, rows)).toBeUndefined()
+})
+
+it('requires all distinct source rows including uncited browser audio', () => {
+  const two = { ...recap, count: 2 }
+  const second = { ...rows[0]!, id: 2 }
+  expect(driveOutline(settings, session, two, [...rows, second])).toBeDefined()
+  expect(driveOutline(settings, session, two, [...rows, { ...second, source: 'tab' }])).toBeUndefined()
+  expect(driveOutline(settings, session, two, rows)).toBeUndefined()
+  expect(driveOutline(settings, session, two, [...rows, ...rows])).toBeUndefined()
+  const { id, ...missing } = second
+  expect(driveOutline(settings, session, two, [...rows, missing])).toBeUndefined()
 })
