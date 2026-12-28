@@ -14252,9 +14252,16 @@ it.each(['pause', 'page', 'lens', 'end', 'stop', 'private'])('§143 invalidates 
   if (why !== 'end') await done(env.c.end())
 })
 
-it('§143 keeps a delayed estimate out of SDK roles, prompts, logs, lens, storage and export', async () => {
+async function withVoiceWorker(
+  task: (args: {
+    e: Env
+    id: string
+    name: string
+    vector: Float32Array
+    worker: { onmessage: (e: { data: unknown }) => void }
+  }) => Promise<void>,
+) {
   const { voiceFile, voiceRevision } = await import('../src/stt/model')
-  const { sessionText } = await import('../src/ui/format')
   const e = setup({ settings: configured({ mic: 'phone', lensHintSeen: true, debugLog: true }) })
   const vector = new Float32Array(256)
   vector[1] = 1
@@ -14280,6 +14287,16 @@ it('§143 keeps a delayed estimate out of SDK roles, prompts, logs, lens, storag
     expect(e.c.beginMatching(e.live()!.voiceConsent!, 'one')).toBe(true)
     await vi.waitFor(() => expect(worker.postMessage).toHaveBeenCalledTimes(1))
     worker.onmessage({ data: 'ready' })
+    await task({ e, id, name, vector, worker })
+  } finally {
+    Object.assign(voiceFile, original)
+    vi.unstubAllGlobals()
+  }
+}
+
+it('§143 keeps a delayed estimate out of SDK roles, prompts, logs, lens, storage and export', async () => {
+  const { sessionText } = await import('../src/ui/format')
+  await withVoiceWorker(async ({ e, id, name, vector, worker }) => {
     const start = Date.now()
     for (let i = 1; i <= 600; i++) {
       vi.setSystemTime(start + i * 10)
@@ -14310,8 +14327,51 @@ it('§143 keeps a delayed estimate out of SDK roles, prompts, logs, lens, storag
     const exported = sessionText(detail.session, detail.segments, detail.cues)
     expect(exported).toContain('木曜')
     expect(exported).not.toContain(name)
-  } finally {
-    Object.assign(voiceFile, original)
-    vi.unstubAllGlobals()
-  }
+  })
 })
+
+it.each(['register', 'rename', 'stop'])(
+  '§144 checks live assignment and stops after registration (%s)',
+  async (why) => {
+    await withVoiceWorker(async ({ e, id, worker }) => {
+      const start = Date.now()
+      for (let i = 1; i <= 1600; i++) {
+        vi.setSystemTime(start + i * 10)
+        e.fb.loudFrame()
+        if (i % 100 === 0 || i === 1) worker.onmessage({ data: [] })
+      }
+      const vector = new Float32Array(256)
+      vector[2] = 1
+      worker.onmessage({
+        data: Array.from({ length: 5 }, (_, i) => ({
+          startMs: start + i * 3000 + 200,
+          endMs: start + i * 3000 + 3200,
+          speaker: 'unknown',
+          vector: vector.slice(),
+        })),
+      })
+      e.stt().emit({ type: 'final', speaker: 'unknown', text: '例の発言', startMs: start + 100, endMs: start + 15900 })
+      expect(await done(e.c.editSpeakers(id, { revision: 0, target: 1, lines: [1], name: '例' }, () => true))).toBe(
+        true,
+      )
+      expect(await e.db.voices.count()).toBe(1)
+      const result = await done(
+        e.c.learnVoice(
+          { participant: e.live()!.participants![0]!.id, session: id, revision: 1, ids: [1], self: false },
+          new AbortController().signal,
+          () => true,
+          async ({ saving }) => {
+            if (saving && why === 'rename')
+              await e.c.editSpeakers(id, { revision: 1, target: 1, lines: [], name: '変更' }, () => true)
+            if (saving && why === 'stop') e.c.stopMatching()
+            return true
+          },
+        ),
+      )
+      expect(result).toContain(why === 'register' ? '登録し、' : '変わりました')
+      expect(await e.db.voices.count()).toBe(why === 'register' ? 2 : 1)
+      if (why !== 'rename') expect(e.live()?.voiceState).toBeUndefined()
+      await done(e.c.end())
+    })
+  },
+)

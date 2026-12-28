@@ -110,6 +110,12 @@ import {
 import { manualRetryOnly, STT_CHECK_MS, SttCheck, sttStatusLine } from '../stt/check'
 import { FallbackStt } from '../stt/fallback'
 import { speechBudget } from '../stt/gemini'
+import {
+  type LearnRequest,
+  type VoiceConfirmation,
+  expired as voiceExpired,
+  saved as voiceSaved,
+} from '../stt/learn-voice'
 import { LiveVoice } from '../stt/live-voice'
 import { LocalStt } from '../stt/local'
 import { SttSession } from '../stt/session'
@@ -1191,6 +1197,36 @@ export class LifecycleController implements AppController {
     run.voiceConsent = undefined
     run.matching?.stop()
     run.matching = undefined
+  }
+  async learnVoice(request: LearnRequest, signal: AbortSignal, attached: () => boolean, confirm: VoiceConfirmation) {
+    const run = this.run
+    const { session, revision, participant, self } = request
+    if (!run || run.id !== session || !run.matching?.ready) return voiceExpired
+    const matching = run.matching,
+      roster = run.speakers,
+      settings = this.d.getSettings()
+    const index = roster.people.findIndex((p) => p.id === participant)
+    const person = roster.people[index]
+    if (!person || containsCredential(person.name, settings)) return voiceExpired
+    const result = await matching.learn({
+      ids: new Set(request.ids),
+      self,
+      name: person.name,
+      number: index + 1,
+      segments: () => run.transcript.all(),
+      assigned: (s) => roster.edited.has(s) && roster.rows.get(s)?.participantId === participant,
+      active: () =>
+        attached() &&
+        this.canMatch(run) &&
+        run.matching === matching &&
+        !roster.busy &&
+        roster.revision === revision &&
+        this.d.getSettings() === settings,
+      signal,
+      confirm,
+    })
+    if (result === voiceSaved && this.run === run && run.matching === matching) this.stopMatching()
+    return result
   }
   stopMatching() {
     this.clearMatching()

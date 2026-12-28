@@ -6,6 +6,7 @@ import type { LiveSession } from './controller'
 import { useData, useEnv } from './env'
 import { fmtTime, SPEAKER_LABEL } from './format'
 import { inTransition } from './nav'
+import { useOperation } from './recap'
 
 export function SpeakerPanel({ live }: { live: LiveSession }) {
   const [open, toggle] = useState(false)
@@ -39,7 +40,9 @@ export function SpeakerEditor({
   const [ids, select] = useState(new Set<number>())
   const [choice, choose] = useState(people.length + 1)
   const [draft, set] = useState('')
-  const [busy, lock] = useState(false)
+  const op = useOperation()
+  const [editing, lock] = useState(false)
+  const busy = editing || op.busy
   const [failure, report] = useState('')
   const root = useRef<HTMLElement>(null)
   const pending = useRef(false)
@@ -63,6 +66,34 @@ export function SpeakerEditor({
         : name !== undefined && (!participantName.safeParse(name).success || containsCredential(name, settings))
           ? '名前はキーや改行を含めず1〜80文字で入力してください。'
           : ''
+  const person = people[target - 1]
+  const learn = (e: Event, self: boolean) =>
+    op.run(e, async (signal, active) => {
+      if (!person || !env.controller.learnVoice) return
+      const result = await env.controller.learnVoice(
+        { session: base.id, revision: base.speakerRevision ?? 0, participant: person.id, ids: [...ids], self },
+        signal,
+        active,
+        ({ who, seconds, replacing, saving, signal }) =>
+          env.overlays.confirm({
+            signal,
+            header: saving ? (replacing ? '以前の声を置き換えますか' : '声を保存しますか') : '声を登録するご本人へ',
+            message:
+              who +
+              'として登録します。' +
+              seconds +
+              '秒分の声の特徴、名前、同意日時をこの端末に保存します。設定から削除できます。' +
+              (saving
+                ? replacing
+                  ? '同じご本人の登録であることを確認してください。以前の特徴は消えます。'
+                  : '保存すると話者推定は停止します。'
+                : '選んだ発言がすべてご本人だけの声であることを確認してください。'),
+            destructive: saving && replacing,
+            confirm: saving ? (replacing ? '置き換える' : '保存') : '本人が同意して進む',
+          }),
+      )
+      if (active()) op.report(result)
+    })
   const save = async () => {
     if (pending.current || invalid || (!rename && !ids.size)) return
     const generation = version.current
@@ -196,6 +227,24 @@ export function SpeakerEditor({
           )}
         </>
       )}
+      {!command && live.voiceState === 'ready' && !missing && (
+        <>
+          <Hint>
+            声を覚えるには、登録済みの話者を選び、その人に割り当てた発言だけにチェックを付けます。自分は90秒、ほかの人は15秒以上必要です。照合中の直近の発話が対象です。
+          </Hint>
+          {person && ids.size > 0 && lines.every((l) => !ids.has(l.id) || l.participantId === person.id) && (
+            <>
+              <ion-button disabled={busy} onClick={(e: Event) => void learn(e, true)}>
+                自分の声を覚える
+              </ion-button>
+              <ion-button disabled={busy || person.name === '自分'} onClick={(e: Event) => void learn(e, false)}>
+                ほかの人の声を覚える
+              </ion-button>
+            </>
+          )}
+        </>
+      )}
+      {op.status}
       {(invalid || failure) && <WarnCard>{invalid || failure}</WarnCard>}
       {name && !invalid && (
         <Hint>

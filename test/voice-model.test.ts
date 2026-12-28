@@ -178,3 +178,134 @@ it.each(['delete', 'model', 'stop', 'overflow', 'invalid', 'gap', 'manual', 'nor
     }
   },
 )
+
+it.each([
+  'first',
+  'self',
+  'replace',
+  'rollover',
+  'other-short',
+  'same-name',
+  'mixed',
+  'another',
+  'split',
+  'evicted',
+  'unassigned',
+  'wrong-role',
+  'short',
+  'consent',
+  'cancel',
+  'stale',
+  'overlap',
+  'gap',
+  'race',
+  'exit',
+])('§144 learns only confirmed manual speech: %s', async (why) => {
+  const { LiveVoice } = await import('../src/stt/live-voice')
+  const { DEFAULT_SETTINGS } = await import('../src/config')
+  const { BUILTIN_MODES } = await import('../src/modes')
+  const mode = BUILTIN_MODES.find((m) => m.id === 'conversation')!
+  await db.modes.put(mode)
+  await install()
+  const generation = (await db.voiceModel.get('state'))!.generation!
+  const vector = new Float32Array(256),
+    different = new Float32Array(256)
+  vector[0] = different[1] = 1
+  const profile = {
+    id: 'v',
+    name: why === 'another' ? '別人' : '例',
+    self: false,
+    modeId: mode.id,
+    vector: why === 'same-name' ? different : vector,
+    revision: voiceRevision,
+    consentAt: 1,
+  }
+  const old = ['replace', 'same-name', 'another', 'cancel'].includes(why)
+  if (old) await db.voices.add(profile)
+  const live = new LiveVoice(vi.fn(), vi.fn())
+  live.start(db, { modeId: mode.id, modeName: mode.name, generation }, DEFAULT_SETTINGS)
+  try {
+    await vi.waitFor(() => expect(worker.postMessage).toHaveBeenCalledOnce())
+    worker.onmessage({ data: 'ready' })
+    const self = why === 'self' || why === 'short',
+      n = why === 'self' ? 30 : why === 'short' ? 29 : why === 'other-short' ? 4 : 5
+    for (let i = 0; i < n; i++) {
+      const at = 3000 * (i + 1)
+      live.push({ at, speaker: 'unknown', samples: new Int16Array(48000) })
+      worker.onmessage({
+        data: [
+          {
+            startMs: at - 3000,
+            endMs: at,
+            speaker: why === 'wrong-role' ? 'self' : 'unknown',
+            vector: why === 'mixed' && i === 2 ? different : vector.slice(),
+          },
+        ],
+      })
+    }
+    const a = { id: 1, speaker: 'unknown' as const, at: 1, startMs: 0, endMs: 7600, text: '発言' }
+    const b = { ...a, id: 2, startMs: a.endMs, endMs: n * 3000 }
+    const c = { ...b, id: 3 }
+    const segments = [a, b, c]
+    live.remember(a, [a])
+    live.remember(b, [b, c])
+    const job = new AbortController()
+    let active = true
+    const confirm = vi.fn(
+      async ({
+        saving,
+        who,
+        seconds,
+        replacing,
+      }: Parameters<import('../src/stt/learn-voice').VoiceConfirmation>[0]) => {
+        expect(who).toContain('話者2')
+        expect(seconds).toBe(n * 3)
+        expect(replacing).toBe(old)
+        if (why === 'exit') job.abort()
+        if (why === 'evicted') segments.shift()
+        if (why === 'stale') active = false
+        if (why === 'overlap') segments.push({ ...a, id: 4 })
+        if (why === 'gap') live.gap()
+        if (why === 'rollover' && saving) {
+          for (let i = n; i <= 40; i++) {
+            const at = (i + 1) * 3000
+            live.push({ at, speaker: 'unknown', samples: new Int16Array(48000) })
+            worker.onmessage({ data: [{ startMs: at - 3000, endMs: at, speaker: 'unknown', vector: vector.slice() }] })
+          }
+        }
+        if (why === 'race' && saving) await db.voices.add({ ...profile, name: '別の登録' })
+        return why !== 'consent' && !(saving && why === 'cancel')
+      },
+    )
+    const result = live.learn({
+      ids: new Set(why === 'split' ? [1, 2] : [1, 2, 3]),
+      self,
+      name: '例',
+      number: 2,
+      segments: () => segments,
+      assigned: () => why !== 'unassigned',
+      signal: job.signal,
+      active: () => active,
+      confirm,
+    })
+    const success = ['first', 'self', 'replace'].includes(why)
+    const message = await result.catch(() => '失敗')
+    expect(message.includes('登録し、')).toBe(success)
+    expect(confirm).toHaveBeenCalledTimes(
+      success || ['cancel', 'race', 'rollover'].includes(why)
+        ? 2
+        : ['evicted', 'stale', 'consent', 'overlap', 'gap', 'exit'].includes(why)
+          ? 1
+          : 0,
+    )
+    const rows = await db.voices.toArray()
+    expect(rows).toHaveLength(success || old || why === 'race' ? 1 : 0)
+    if (success) {
+      expect(rows[0]).toMatchObject({ self, name: self ? '自分' : '例', vector, modeId: mode.id })
+      expect(rows[0]?.id).not.toBe('v')
+    } else if (rows.length) expect(rows[0]).toEqual(why === 'race' ? { ...profile, name: '別の登録' } : profile)
+    expect(get).toHaveBeenCalledOnce()
+  } finally {
+    live.stop()
+  }
+})

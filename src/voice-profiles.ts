@@ -24,6 +24,7 @@ export async function saveVoice(
   settings: Settings,
   active: () => boolean,
   replace?: string,
+  expectedIds?: ReadonlySet<string>,
 ) {
   const { modeId } = scope
   const name = entry.self ? '自分' : voiceName(entry.name, settings)
@@ -39,6 +40,8 @@ export async function saveVoice(
   await db.transaction('rw', [db.modes, db.deletion, db.voices, db.voiceModel], async () => {
     if (!active() || !(await scopeCurrent(db, scope))) throw new Error()
     const profiles = await db.voices.where({ modeId }).toArray()
+    if (expectedIds && (profiles.length !== expectedIds.size || profiles.some((p) => !expectedIds.has(p.id))))
+      throw new Error()
     const old = profiles.find((v) => v.name === name)
     if (old?.id !== replace || (old && old.self !== entry.self)) throw new Error()
     if (old) await db.voices.delete(old.id)
