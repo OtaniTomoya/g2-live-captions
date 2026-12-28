@@ -36,46 +36,68 @@ export const modelFiles = [
   },
 ] as const
 export const modelBytes = modelFiles.reduce((n, f) => n + f.size, 0)
+export const voiceRevision = '129ece22dcf46cd9e0de64ca9807e65dde116786'
+export const voiceFile = {
+  path: 'wespeaker-resnet34-fbank.onnx',
+  size: 27440182,
+  digest: 'd5b3d5150e5974b7ff7676637f2c4c310aba53c239091e36e546bf6e022fb8c0',
+}
+export function modelStore(db: AppDB, voice: boolean) {
+  return voice
+    ? {
+        state: db.voiceModel,
+        files: db.voiceFiles,
+        revision: voiceRevision,
+        manifest: [voiceFile],
+        base: MODEL_ORIGINS[0] + '/arnoldatse/volutora-sound-models/resolve/' + voiceRevision + '/',
+      }
+    : { state: db.speechModel, files: db.speechFiles, revision, manifest: modelFiles, base }
+}
 export class SpaceError extends Error {}
 export class DeliveryError extends Error {}
 
-export async function verifyFile(file: (typeof modelFiles)[number], bytes: ArrayBuffer) {
+export async function verifyFile(file: typeof voiceFile, bytes: ArrayBuffer) {
   if (bytes.byteLength !== file.size) throw new DeliveryError()
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
   if (!hash.every((v, i) => v === Number.parseInt(file.digest.slice(2 * i, 2 * i + 2), 16)) || hash.length !== 32)
     throw new DeliveryError()
 }
 
-export async function removeModel(db: AppDB) {
-  await db.transaction('rw', db.speechModel, db.speechFiles, async () => {
-    await db.speechModel.clear()
-    await db.speechFiles.clear()
+export async function removeModel(db: AppDB, voice = false) {
+  const { state, files } = modelStore(db, voice)
+  await db.transaction('rw', state, files, async () => {
+    await state.clear()
+    await files.clear()
   })
 }
 
-export async function checkSpace(signal: AbortSignal) {
+export async function checkSpace(signal: AbortSignal, voice = false) {
   const space = await abortable(
     globalThis.navigator?.storage?.estimate?.().catch(() => undefined) ?? Promise.resolve(undefined),
     signal,
   )
-  if (space?.quota !== undefined && space.usage !== undefined && space.quota - space.usage < 2 * modelBytes)
+  if (
+    space?.quota !== undefined &&
+    space.usage !== undefined &&
+    space.quota - space.usage < 2 * (voice ? voiceFile.size : modelBytes)
+  )
     throw new SpaceError()
 }
-export async function installModel(db: AppDB, lifetime: AbortSignal, progress: (count: number) => void) {
+export async function installModel(db: AppDB, lifetime: AbortSignal, progress: (count: number) => void, voice = false) {
+  const { state, files, revision, manifest, base } = modelStore(db, voice)
   const stale = new AbortController()
   const signal = AbortSignal.any([lifetime, stale.signal, AbortSignal.timeout(300000)])
   signal.throwIfAborted()
   if (!crypto.subtle) throw new DeliveryError()
   const request = crypto.randomUUID()
-  await db.transaction('rw', db.speechModel, db.deletion, async () => {
+  await db.transaction('rw', state, db.deletion, async () => {
     if (await db.deletion.get('all')) throw new Error()
-    const current = await db.speechModel.get('state')
+    const current = await state.get('state')
     signal.throwIfAborted()
-    await db.speechModel.put({ ...current, id: 'state', request })
+    await state.put({ ...current, id: 'state', request })
   })
   const invalidate = () => stale.abort()
-  const current = async () =>
-    (await db.speechModel.get('state'))?.request === request && !(await db.deletion.get('all'))
+  const current = async () => (await state.get('state'))?.request === request && !(await db.deletion.get('all'))
   const watch = liveQuery(() => current().catch(() => false)).subscribe({
     next: (ok) => {
       if (!ok) invalidate()
@@ -84,10 +106,10 @@ export async function installModel(db: AppDB, lifetime: AbortSignal, progress: (
   })
   const rows: { path: string; bytes: ArrayBuffer }[] = []
   try {
-    await checkSpace(signal)
-    for (const file of modelFiles) {
+    await checkSpace(signal, voice)
+    for (const file of manifest) {
       // Serialize dispatch with removal and full erase, without holding the transaction over the network.
-      const { reply } = await db.transaction('r', db.speechModel, db.deletion, async () => {
+      const { reply } = await db.transaction('r', state, db.deletion, async () => {
         if (!(await current())) invalidate()
         signal.throwIfAborted()
         const reply = fetch(base + file.path, {
@@ -118,12 +140,12 @@ export async function installModel(db: AppDB, lifetime: AbortSignal, progress: (
   } finally {
     watch.unsubscribe()
   }
-  await db.transaction('rw', db.speechModel, db.speechFiles, db.deletion, async () => {
+  await db.transaction('rw', state, files, db.deletion, async () => {
     if (!(await current())) invalidate()
     signal.throwIfAborted()
-    await db.speechFiles.clear()
-    await db.speechFiles.bulkPut(rows)
-    await db.speechModel.put({ id: 'state', revision })
+    await files.clear()
+    await files.bulkPut(rows)
+    await state.put({ id: 'state', revision, ...(voice && { generation: request }) })
     signal.throwIfAborted()
   })
 }

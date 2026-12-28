@@ -622,6 +622,12 @@ Word（.docx）は16 MiBまで、取り出した本文は1 MiBまでです。端
 
 個人用ビルドではサービスのオリジンを `src/providers.ts` の `AUDIENCE_WORKERS` と `app.json` の通信許可先に1件追加してください。他の接続先とホストを共有できません。参加ページは `npm run build:guest` で生成します。個人用に構築する場合は `worker/audience/wrangler.jsonc` を使い、専用の HTTPS ドメインを `SERVICE_ORIGIN`、アプリの別の HTTPS オリジンを `APP_ORIGIN` に設定します。末尾のスラッシュは不要です。発表者専用の `QUESTION_KEY` は `g2qa_` に乱数32バイトのパディングなし Base64URL 表現を続け、Worker のシークレットとして管理します。設定ファイルやURLには書かず、ほかの鍵と共有しないでください。
 
+## 話者モデルの動作を確認する
+
+「設定 → 声の登録」で「モデルを取得」を押すと、Hugging Face とその配信先から [WeSpeaker ResNet34](https://huggingface.co/arnoldatse/volutora-sound-models/tree/129ece22dcf46cd9e0de64ca9807e65dde116786)（約28 MB）を取得します。約56 MBの空きが必要です。配布版は元の重みを保ったまま音声の前処理を追加したものです（[Apache-2.0](https://huggingface.co/arnoldatse/volutora-sound-models/blob/129ece22dcf46cd9e0de64ca9807e65dde116786/licences/wespeaker-LICENSE.txt)）。
+
+「端末内で動作を確認」は合成音を使います。マイクは使わず、音声も送りません。現段階では動作確認までで、声の登録や本人確認はできません。「モデルを削除」で話者モデルだけを消せます。文字起こしの設定は変わりません。
+
 ## 端末内の音声認識モデルを準備する
 
 「設定 → 音声認識 → 端末内の音声認識モデル」で「モデルを取得」を押すと、[Whisper Tiny 多言語版](https://huggingface.co/onnx-community/whisper-tiny)（約44 MB）を Hugging Face と配信先からダウンロードします。配信先には接続元のIPアドレスが伝わります。音声やキーは送りません。地域や回線によっては配信先が変わり、取得できないことがあります。約90 MBの空きを確保し、画面を開いたままお待ちください。

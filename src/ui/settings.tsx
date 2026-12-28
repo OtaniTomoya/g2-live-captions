@@ -21,6 +21,7 @@ import { RetentionPage } from './retention'
 import { SearchPage } from './search'
 import { SelfCheckPage } from './selfcheck'
 import { SettingsSentence } from './settings-sentence'
+import { ModelPage } from './speech-model'
 
 /** 設定 tab (SPEC §11). */
 
@@ -124,6 +125,11 @@ export function SettingsPage() {
             </p>
           </ion-label>
           {!settings.localSpeech && stt ? <RecordChip record={stt} kind="stt" /> : null}
+        </ion-item>
+        <ion-item button={true} detail={true} data-testid="nav-voice" onClick={go(<ModelPage voice />)}>
+          <ion-label>
+            声の登録<p>話者モデルの取得・動作確認</p>
+          </ion-label>
         </ion-item>
         <ion-item button={true} detail={true} data-testid="nav-memory-import" onClick={go(<MemoryImport />)}>
           記憶を取り込む
@@ -652,7 +658,7 @@ export function DataPage() {
     try {
       const ok = await env.overlays.confirm({
         header: 'すべてのデータを削除しますか',
-        message: `会話、保存した音声、議事録、${savedItems}、プロフィール、ノート、資料、チャット履歴、翻訳、モード、設定、カレンダーの連携情報と予定、保存したキー、利用回数、動作チェックの結果とログが消えます。プライベートモードもオフになります。元に戻せません。${env.store.get().settings.audience ? '質問受付は停止しません。先に終了しない場合、開始から最長12時間は質問や名前を閲覧・投稿できます。' : ''}${env.store.get().settings.mail ? '通知メールの取消も試みます。通信失敗時などはメールが届く場合があります。停止には配信元を無効にしてください。' : ''}`,
+        message: `会話、保存した音声、端末内のモデル、議事録、${savedItems}、プロフィール、ノート、資料、チャット履歴、翻訳、モード、設定、カレンダーの連携情報と予定、保存したキー、利用回数、動作チェックの結果とログが消えます。プライベートモードもオフになります。元に戻せません。${env.store.get().settings.audience ? '質問受付は停止しません。先に終了しない場合、開始から最長12時間は質問や名前を閲覧・投稿できます。' : ''}${env.store.get().settings.mail ? '通知メールの取消も試みます。通信失敗時などはメールが届く場合があります。停止には配信元を無効にしてください。' : ''}`,
         confirm: 'すべて削除',
         destructive: true,
       })

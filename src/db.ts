@@ -164,6 +164,8 @@ export function lastAlive(s: Pick<SessionRow, 'lastActiveAt' | 'aliveAt'>): numb
 }
 
 export class AppDB extends Dexie {
+  voiceModel!: EntityTable<{ id: 'state'; request?: string; revision?: string; generation?: string }, 'id'>
+  voiceFiles!: AppDB['speechFiles']
   speechModel!: EntityTable<{ id: 'state'; request?: string; revision?: string }, 'id'>
   speechFiles!: EntityTable<{ path: string; bytes: ArrayBuffer }, 'path'>
   script!: EntityTable<import('./script').ScriptRow, 'id'>
@@ -226,6 +228,7 @@ export class AppDB extends Dexie {
     this.version(14).stores({ fileFolders: 'id,&key', files: 'id,folderId' })
     this.version(15).stores({ cards: 'id' })
     this.version(19).stores({ reminders: 'id,at' })
+    this.version(24).stores({ voiceModel: 'id', voiceFiles: 'path' })
     this.version(23).stores({ audioInfo: 'sessionId,samples', audioChunks: '[sessionId+seq],sessionId' })
     this.version(22).stores({ memoryGrants: 'id' })
     this.version(21).stores({ speechModel: 'id', speechFiles: 'path' })
@@ -810,6 +813,8 @@ export async function deleteAllData(db: AppDB, seed: readonly Mode[] = [], id?: 
       db.lensPreferences.clear(),
       db.reminders.clear(),
       db.script.clear(),
+      db.voiceModel.clear(),
+      db.voiceFiles.clear(),
       db.speechModel.clear(),
       db.speechFiles.clear(),
       db.briefPreferences.clear(),
