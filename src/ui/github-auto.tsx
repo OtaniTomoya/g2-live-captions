@@ -106,7 +106,7 @@ function Confirm({
       else throw Error()
       if (active()) close(enabled ? '自動送信を解除しました。' : '次の会話から自動送信を許可しました。')
     } catch {
-      if (active()) close('許可を更新できませんでした。モードと接続を確認してください。')
+      if (active()) close('許可を更新できませんでした。モードを確認し、必要ならGitHubを接続し直してください。')
     }
   }
   return (

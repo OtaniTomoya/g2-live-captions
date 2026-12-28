@@ -149,7 +149,7 @@ export async function inspectGithub(access: Access, owner: string, name: string)
   }
 }
 
-import { type GithubGrant, validGrant } from './github-grants'
+import { currentGithub, type GithubGrant, validGrant } from './github-grants'
 
 type Delivery = Access & {
   automatic?: { grant: GithubGrant; verify: () => Promise<boolean> }
@@ -188,41 +188,46 @@ export async function sendGithubNote(input: Delivery): Promise<Failure | 'create
     const current = async () => {
       if (input.automatic && !(await abortable(input.automatic.verify(), api.deadline))) return false
       return abortable(
-        db.transaction('r', [db.vault, db.deletion, db.sessions, db.modes, db.githubGrants], async () => {
-          const grant = input.automatic?.grant
-          if (grant) {
-            const session = await db.sessions.get(note.sessionId)
-            const current = await db.githubGrants.get(grant.mode)
-            const mode = await db.modes.get(grant.mode)
-            if (
-              !session ||
-              session.modeId !== grant.mode ||
-              session.vaultOutcome !== 'saved' ||
-              session.githubOutcome !== 'unconfirmed' ||
-              session.saveIncomplete ||
-              session.imported ||
-              session.mergeId ||
-              session.transcriptRevision ||
-              session.endedAt === null ||
-              !current ||
-              current.consent !== grant.consent ||
-              current.target !== grant.target ||
-              !validGrant(current, mode, settings) ||
-              !validGrant(grant, mode, settings)
+        db.transaction(
+          'r',
+          [db.vault, db.deletion, db.sessions, db.modes, db.githubGrants, db.githubEpoch],
+          async () => {
+            const grant = input.automatic?.grant
+            if (grant) {
+              const session = await db.sessions.get(note.sessionId)
+              const current = await db.githubGrants.get(grant.mode)
+              const mode = await db.modes.get(grant.mode)
+              if (
+                !session ||
+                !(await currentGithub(db, grant)) ||
+                session.modeId !== grant.mode ||
+                session.vaultOutcome !== 'saved' ||
+                session.githubOutcome !== 'unconfirmed' ||
+                session.saveIncomplete ||
+                session.imported ||
+                session.mergeId ||
+                session.transcriptRevision ||
+                session.endedAt === null ||
+                !current ||
+                current.consent !== grant.consent ||
+                current.target !== grant.target ||
+                !validGrant(current, mode, settings) ||
+                !validGrant(grant, mode, settings)
+              )
+                return false
+            }
+            const stored = await db.vault.get(note.id)
+            return (
+              !!stored &&
+              stored.github?.attempt === input.attempt &&
+              (!input.attempt || stored.github?.status === 'pending') &&
+              !stored.source &&
+              stored.sessionId === note.sessionId &&
+              vaultMarkdown(stored, settings) === markdown &&
+              !(await db.deletion.count())
             )
-              return false
-          }
-          const stored = await db.vault.get(note.id)
-          return (
-            !!stored &&
-            stored.github?.attempt === input.attempt &&
-            (!input.attempt || stored.github?.status === 'pending') &&
-            !stored.source &&
-            stored.sessionId === note.sessionId &&
-            vaultMarkdown(stored, settings) === markdown &&
-            !(await db.deletion.count())
-          )
-        }),
+          },
+        ),
         api.deadline,
       )
     }

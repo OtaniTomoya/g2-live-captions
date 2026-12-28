@@ -108,6 +108,7 @@ it.each([
   'wipe',
   'disconnected',
   'disconnectDuring',
+  'epoch',
   'delete403',
   'receipt403',
   'access',
@@ -148,6 +149,7 @@ it.each([
     if (kind === 'delete403' || kind === 'receipt403' || kind === 'access' || kind === 'revokeFailed')
       return new Response('', { status: 403 })
     if (url.includes('/collaborators')) {
+      if (kind === 'epoch') await db.githubEpoch.put({ id: 'current', revision: null })
       if (kind === 'revoke') await revokeGithub(db, grant)
       if (kind === 'edited') await db.sessions.update(id, { transcriptRevision: 2 })
       if (kind === 'deleted') await db.sessions.delete(id)

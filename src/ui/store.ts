@@ -308,8 +308,11 @@ export class AppStore {
               await this.db.memoryGrants.clear()
           })
         const previous = this.data.settings.github
-        if (previous && next.github?.revision !== previous.revision)
-          await this.db.githubGrants.filter((g) => g.connection === previous.revision).delete()
+        if (next.github?.revision !== previous?.revision)
+          await this.db.transaction('rw', this.db.githubEpoch, this.db.githubGrants, async () => {
+            await this.db.githubEpoch.put({ id: 'current', revision: next.github?.revision ?? null })
+            await this.db.githubGrants.clear()
+          })
         const optOut = this.data.settings.privateMode && !next.privateMode
         const id = optOut ? newResetId() : null
         if (id) await this.db.deletion.put({ scope: 'privacy', id })

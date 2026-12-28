@@ -97,3 +97,31 @@ it.each([
   await vi.waitFor(() => expect(top().textContent).toContain(label))
   expect(top().textContent).not.toContain(token)
 })
+
+import { authorizeGithub } from '../src/github-grants'
+
+it('blocks approval during disconnect even when another view restores the old settings', async () => {
+  const { store, db, kv } = await harness(configured({ github }))
+  const initial = store.get().modes.find((m) => !m.noSave)!
+  await store.saveMode({ ...initial, vaultAuto: { mode: initial.id, consent: crypto.randomUUID() } })
+  const mode = (await db.modes.get(initial.id))!
+  const stale = { settings: store.get().settings, active: () => true }
+  await authorizeGithub(db, mode, undefined, stale)
+  const write = kv.set.bind(kv)
+  let raced = false
+  vi.spyOn(kv, 'set').mockImplementationOnce(async (key, value) => {
+    expect(await db.githubGrants.count()).toBe(0)
+    expect(await store.verifyGithub(stale.settings)).toBe(true)
+    await expect(authorizeGithub(db, mode, undefined, stale)).rejects.toThrow()
+    raced = true
+    return write(key, value)
+  })
+  await store.update((s) => ({ ...s, github: null }))
+  expect(raced).toBe(true)
+  await saveSettings(kv, stale.settings)
+  await expect(authorizeGithub(db, mode, undefined, stale)).rejects.toThrow()
+  const fresh = { ...github, revision: crypto.randomUUID() }
+  await store.update((s) => ({ ...s, github: fresh }))
+  await authorizeGithub(db, mode, undefined, { ...stale, settings: store.get().settings })
+  expect((await db.githubGrants.get(mode.id))?.connection).toBe(fresh.revision)
+})

@@ -40,6 +40,10 @@ export function validGrant(
     grant.connection === settings.github?.revision
   )
 }
+export async function currentGithub(db: AppDB, grant: GithubGrant) {
+  const epoch = await db.githubEpoch.get('current')
+  return !epoch || epoch.revision === grant.connection
+}
 export async function authorizeGithub(db: AppDB, mode: Mode, previous: string | undefined, owner: VaultOwner) {
   const local = vaultGrant(mode, owner.settings)
   const grant = schema.parse({
@@ -51,10 +55,11 @@ export async function authorizeGithub(db: AppDB, mode: Mode, previous: string | 
     consent: crypto.randomUUID(),
     grantedAt: Date.now(),
   })
-  await db.transaction('rw', db.modes, db.githubGrants, db.deletion, async () => {
+  await db.transaction('rw', db.modes, db.githubGrants, db.githubEpoch, db.deletion, async () => {
     const stored = await db.modes.get(mode.id)
     if (
       !stored ||
+      !(await currentGithub(db, grant)) ||
       stored.name !== mode.name ||
       !validGrant(grant, stored, owner.settings) ||
       ambiguousFolderMode(stored, await db.modes.toArray()) ||
@@ -81,11 +86,12 @@ export async function captureGithub(db: AppDB, mode: Mode, settings: Settings, s
 }
 export async function stillAuthorized(db: AppDB, grant: GithubGrant, owner: VaultOwner) {
   if (!owner.active() || grant.target !== (await targetId(owner.settings))) return false
-  return db.transaction('r', db.modes, db.githubGrants, db.deletion, async () => {
+  return db.transaction('r', db.modes, db.githubGrants, db.githubEpoch, db.deletion, async () => {
     const current = await db.githubGrants.get(grant.mode)
     const mode = await db.modes.get(grant.mode)
     return (
       !!mode &&
+      (await currentGithub(db, grant)) &&
       current?.consent === grant.consent &&
       current.target === grant.target &&
       validGrant(current, mode, owner.settings) &&

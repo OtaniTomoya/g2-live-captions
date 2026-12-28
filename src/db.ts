@@ -227,6 +227,7 @@ export class AppDB extends Dexie {
   overviews!: EntityTable<import('./folder-overview').Overview, 'folderId'>
   folders!: EntityTable<Folder, 'id'>
   modes!: EntityTable<Mode, 'id'>
+  githubEpoch!: EntityTable<{ id: string; revision: string | null }, 'id'>
   githubGrants!: EntityTable<import('./github-grants').GithubGrant, 'mode'>
   folderGrants!: EntityTable<import('./folder-grants').FolderGrant, 'mode'>
   vault!: EntityTable<import('./vault').VaultNote, 'id'>
@@ -267,7 +268,7 @@ export class AppDB extends Dexie {
     this.version(15).stores({ cards: 'id' })
     this.version(19).stores({ reminders: 'id,at' })
     this.version(25).stores({ voices: 'id,modeId' })
-    this.version(31).stores({ githubGrants: 'mode' })
+    this.version(31).stores({ githubEpoch: 'id', githubGrants: 'mode' })
     this.version(30).stores({ folderGrants: 'mode' })
     this.version(29).stores({ files: 'id,folderId,&vaultId' })
     this.version(28).stores({ vault: 'id,&sessionId,created' })
@@ -897,6 +898,7 @@ export async function deleteAllData(db: AppDB, seed: readonly Mode[] = [], id?: 
       db.briefPreferences.clear(),
       db.places.clear(),
       db.vault.clear(),
+      db.githubEpoch.put({ id: 'current', revision: null }),
       db.githubGrants.clear(),
       db.folderGrants.clear(),
       db.notes.clear(),
