@@ -3,7 +3,8 @@ import { similarity } from './voice-samples'
 
 type Interval = { startMs: number; endMs: number; speaker: Speaker }
 export type VoiceWindow = Interval & { vector: Float32Array; sequence?: number }
-export type ReferenceVoice = Pick<VoiceProfile, 'name' | 'self' | 'vector'>
+export type ReferenceVoice = Pick<VoiceProfile, 'name' | 'self' | 'vector' | 'expiresAt'>
+export type VoiceLabel = string | { temporary: string }
 type Observation = VoiceWindow & { scores: number[] }
 
 // Keep at most two minutes of voiced windows. Compare all profiles before checking
@@ -39,7 +40,7 @@ export class VoiceEvidence {
     if (this.windows.length > 40) this.windows.shift()
   }
 
-  estimate(line: Interval): string | undefined {
+  estimate(line: Interval): VoiceLabel | undefined {
     if (!(line.startMs < line.endMs)) return
     const first = this.windows.findIndex((w) => w.startMs <= line.startMs && w.endMs > line.startMs)
     if (first < 0) return
@@ -86,6 +87,6 @@ export class VoiceEvidence {
       const score = w.scores[winner]!
       if (score < 0.4 || w.scores.some((s, i) => i !== winner && score - s < 0.08)) return
     }
-    return p.name
+    return p.expiresAt === undefined ? p.name : { temporary: p.name }
   }
 }

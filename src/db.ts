@@ -164,7 +164,17 @@ export function lastAlive(s: Pick<SessionRow, 'lastActiveAt' | 'aliveAt'>): numb
   return Math.max(s.lastActiveAt, s.aliveAt ?? Number.NEGATIVE_INFINITY)
 }
 
+export interface VoiceClock {
+  id: 'clock'
+  at: number
+  logical?: number
+  origin?: number
+  tick?: number
+  invalid?: string[]
+}
 export interface VoiceProfile {
+  expiresAt?: number
+  elapsedDeadline?: number
   id: string
   modeId: string
   self: boolean
@@ -174,6 +184,7 @@ export interface VoiceProfile {
   vector: Float32Array
 }
 export class AppDB extends Dexie {
+  voiceClock!: EntityTable<VoiceClock, 'id'>
   voices!: EntityTable<VoiceProfile, 'id'>
   voiceModel!: EntityTable<{ id: 'state'; request?: string; revision?: string; generation?: string }, 'id'>
   voiceFiles!: AppDB['speechFiles']
@@ -240,6 +251,7 @@ export class AppDB extends Dexie {
     this.version(15).stores({ cards: 'id' })
     this.version(19).stores({ reminders: 'id,at' })
     this.version(25).stores({ voices: 'id,modeId' })
+    this.version(26).stores({ voices: 'id,modeId,expiresAt', voiceClock: 'id' })
     this.version(24).stores({ voiceModel: 'id', voiceFiles: 'path' })
     this.version(23).stores({ audioInfo: 'sessionId,samples', audioChunks: '[sessionId+seq],sessionId' })
     this.version(22).stores({ memoryGrants: 'id' })
@@ -827,6 +839,7 @@ export async function deleteAllData(db: AppDB, seed: readonly Mode[] = [], id?: 
       db.reminders.clear(),
       db.script.clear(),
       db.voices.clear(),
+      db.voiceClock.clear(),
       db.voiceModel.clear(),
       db.voiceFiles.clear(),
       db.speechModel.clear(),

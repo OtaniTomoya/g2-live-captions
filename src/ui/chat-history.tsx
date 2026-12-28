@@ -3,6 +3,7 @@ import { useLayoutEffect, useState } from 'preact/hooks'
 import { chatPage, lifetimeMs, purgeChats, type SavedChat } from '../chat-history'
 import { containsCredential } from '../config'
 import { localDay } from '../db'
+import { purgeVoices } from '../voice-profiles'
 import { AnswerMarkdown } from './answer-markdown'
 import { CodeAnswer } from './code-answer'
 import { Hint, Page } from './common'
@@ -10,6 +11,11 @@ import { useData, useEnv } from './env'
 import { fmtTime } from './format'
 
 export function useChatExpiry() {
+  useExpiry(false)
+  useExpiry(true)
+}
+
+function useExpiry(voice: boolean) {
   const { store, overlays } = useEnv()
   useLayoutEffect(() => {
     const db = store.db
@@ -27,15 +33,33 @@ export function useChatExpiry() {
       const failed = () => {
         if (!active || !store.active()) return
         stop()
-        overlays.toast('チャット履歴の自動削除を確認できません。端末の保存状態を確認してください。', 'danger')
+        overlays.toast(
+          voice
+            ? '無記名の声を自動削除できません。端末の保存状態を確認してください。'
+            : 'チャット履歴の自動削除を確認できません。端末の保存状態を確認してください。',
+          'danger',
+        )
         timer = window.setTimeout(start, 60000)
       }
-      const sub = liveQuery(() => db.chats.orderBy('at').first()).subscribe({
+      const sub = liveQuery(async () => {
+        if (voice) return (await db.voices.orderBy('expiresAt').first())?.expiresAt
+        const chat = await db.chats.orderBy('at').first()
+        return chat && chat.at + lifetimeMs
+      }).subscribe({
         next: (first) => {
           if (!active) return
           window.clearTimeout(timer)
-          if (!first) return
-          const remaining = first.at + lifetimeMs - Date.now()
+          if (first === undefined) return
+          if (voice) {
+            void purgeVoices(db).then(() => {
+              if (active) {
+                window.clearTimeout(timer)
+                timer = window.setTimeout(start, Math.max(0, Math.min(first - Date.now(), 60000)))
+              }
+            }, failed)
+            return
+          }
+          const remaining = first - Date.now()
           if (remaining <= 0)
             void purgeChats(db, Date.now()).then(() => {
               if (active) start()
@@ -59,7 +83,7 @@ export function useChatExpiry() {
       window.removeEventListener('pageshow', start)
       document.removeEventListener('visibilitychange', start)
     }
-  }, [store, overlays])
+  }, [store, overlays, voice])
 }
 
 export function ChatHistory() {

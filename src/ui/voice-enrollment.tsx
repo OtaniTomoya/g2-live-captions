@@ -4,12 +4,12 @@ import { containsCredential } from '../config'
 import type { Mode } from '../modes'
 import { voiceFile } from '../stt/model'
 import { captureVoice } from '../stt/voice-capture'
-import { saveVoice, scopeCurrent, voiceName } from '../voice-profiles'
+import { saveVoice, scopeCurrent, voiceLifetime, voiceName } from '../voice-profiles'
 import { evValue, Hint, Page } from './common'
 import { useData, useEnv } from './env'
 import { inTransition } from './nav'
 
-type Label = { id: string; name: string; self: boolean }
+type Label = { expiresAt?: number; id: string; name: string; self: boolean }
 export function VoiceEnrollment({ generation }: { generation: string }) {
   const { modes, settings } = useData()
   const [selected, select] = useState(settings.activeModeId)
@@ -80,7 +80,14 @@ function Registrations({
       db.voices
         .where({ modeId: mode.id })
         .toArray()
-        .then((rows) => rows.map(({ id, name, self }) => ({ id, name, self })))
+        .then((rows) =>
+          rows.map(({ id, name, self, expiresAt }) => ({
+            id,
+            name,
+            self,
+            ...(expiresAt !== undefined && { expiresAt }),
+          })),
+        )
         .catch(() => null),
     ).subscribe({ next: (rows) => (rows ? list(rows) : fail()), error: fail })
     const off = nav.subscribe(stop)
@@ -98,11 +105,14 @@ function Registrations({
     }
   }, [])
   useLayoutEffect(() => stop, [settings, mode.name])
-  async function act(e: Event, self: boolean, row?: Label, remove = false) {
+  async function act(e: Event, self: boolean, row?: Label, remove = false, temporary = false) {
     const page = (e.currentTarget as Element).closest<HTMLElement>('.ion-page')
     if (!profiles || !page || pending.current || busy || document.hidden || !store.active() || inTransition(page))
       return
-    const label = row?.name ?? (self ? '自分' : name)
+    let number = 1
+    const names = new Set(profiles.map((p) => p.name))
+    while (names.has('一時話者' + number)) number++
+    const label = temporary ? '一時話者' + number : (row?.name ?? (self ? '自分' : name))
     if (!remove && (!allowed || !label || containsCredential(label, settings))) return
     const job = new AbortController()
     pending.current = job
@@ -152,6 +162,9 @@ function Registrations({
           signal,
           header: '声を登録するご本人へ',
           message:
+            (temporary
+              ? '名前を付けずに登録します。同意から30日間、このモードで話者推定を開始するたびに声の特徴を再利用します。期限後は使わず、アプリの起動中に削除します。時計を戻すと早く消えることがあります。'
+              : '') +
             who +
             'としてスマホのマイクで声を収集します。「一人で話してください」と表示されるまで黙ってお待ちください。声の特徴はこの端末だけに保存し、いつでも削除できます。',
           confirm: '同意して開始',
@@ -160,6 +173,7 @@ function Registrations({
       )
         return
       const consentAt = Date.now()
+      const consentTick = performance.now()
       say('話者モデルを準備中です。')
       const file = await db.voiceFiles.get(voiceFile.path)
       if (!file || !active() || !(await scopeCurrent(db, scope))) throw new Error()
@@ -186,12 +200,30 @@ function Registrations({
         !(await overlays.confirm({
           signal,
           header: row ? '登録を置き換えますか' : '声の特徴を保存しますか',
-          message: who + 'の声の特徴と名前、同意日時をこの端末に保存します。音声は残りません。',
+          message: temporary
+            ? who +
+              'として声の特徴と同意日時をこの端末に保存します。音声は残りません。期限は' +
+              new Date(consentAt + voiceLifetime).toLocaleString('ja-JP') +
+              'です。'
+            : who + 'の声の特徴と名前、同意日時をこの端末に保存します。音声は残りません。',
           confirm: row ? '置き換える' : '保存',
         }))
       )
         return
-      await saveVoice(db, scope, { name: label, self, vector, consentAt }, settings, active, row?.id)
+      await saveVoice(
+        db,
+        scope,
+        {
+          name: label,
+          self,
+          vector,
+          consentAt,
+          ...(temporary && { expiresAt: consentAt + voiceLifetime, consentTick }),
+        },
+        settings,
+        active,
+        row?.id,
+      )
       change('')
       say('声を登録しました。')
     } catch {
@@ -260,7 +292,18 @@ function Registrations({
             >
               ほかの人の声を登録
             </ion-item>
+            <ion-item
+              button={true}
+              disabled={busy || !allowed}
+              data-testid="enroll-temporary"
+              onClick={(e: Event) => void act(e, false, undefined, false, true)}
+            >
+              ほかの人の声を無記名で登録（30日間）
+            </ion-item>
           </ion-list>
+          <Hint>
+            無記名でも毎回ご本人の同意が必要です。登録したモードでのみ再利用し、同意から30日で期限が切れます。
+          </Hint>
           {draft && !name && <Hint>「自分」以外の名前を80文字以内で入力してください。キーは使えません。</Hint>}
           {name && profiles.some((p) => p.name === name) && (
             <Hint>登録済みの名前です。別の名前を入力してください。</Hint>
@@ -270,15 +313,18 @@ function Registrations({
               <ion-item>
                 <ion-label class="ion-text-wrap">
                   {containsCredential(row.name, settings) ? '非表示' : row.name}
+                  {row.expiresAt !== undefined && <p>無記名・期限 {new Date(row.expiresAt).toLocaleString('ja-JP')}</p>}
                 </ion-label>
               </ion-item>
-              <ion-item
-                button={true}
-                disabled={busy || !allowed || containsCredential(row.name, settings)}
-                onClick={(e: Event) => void act(e, row.self, row)}
-              >
-                録り直す
-              </ion-item>
+              {row.expiresAt === undefined && (
+                <ion-item
+                  button={true}
+                  disabled={busy || !allowed || containsCredential(row.name, settings)}
+                  onClick={(e: Event) => void act(e, row.self, row)}
+                >
+                  録り直す
+                </ion-item>
+              )}
               <ion-item
                 button={true}
                 disabled={busy}

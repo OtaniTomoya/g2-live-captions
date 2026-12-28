@@ -39,7 +39,7 @@ export function VoiceControl({ live }: { live: LiveSession }) {
   return (
     <>
       {live.voiceState === 'failed' && (
-        <WarnCard>話者推定を停止しました。登録した声とモデルの動作を確認してください。</WarnCard>
+        <WarnCard>話者推定を停止しました。声の登録期限や変更、モデルの動作を確認してください。</WarnCard>
       )}
       {token && generation && (
         <ion-button
