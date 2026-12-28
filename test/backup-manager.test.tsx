@@ -22,8 +22,9 @@ beforeEach(() => {
     vi.unstubAllGlobals()
   }
 })
-async function open() {
+async function open(translate?: unknown) {
   const { env, overlays } = await harness()
+  if (translate) Object.assign(env, { translate })
   const host = new AbortController()
   Object.assign(env.controller, { playbackSignal: host.signal })
   env.nav.selectTab('settings')
@@ -178,7 +179,88 @@ it.each(['failure', 'decline', 'verified'])(
     )
     expect(env.store.get().settings.privateMode).toBe(true)
     expect(fetcher).toHaveBeenCalledTimes(outcome === 'decline' ? 1 : 3)
+    expect(($('ion-input[label="バックアップの認証キー"]') as HTMLIonInputElement).value ?? '').toBe('')
+    await click(byText('件数を調べて削除を確認', 'ion-button'))
+    expect(fetcher).toHaveBeenCalledTimes(outcome === 'decline' ? 1 : 3)
     expect(overlays.confirmMessages.at(-1)).toContain(origin)
     expect(top().textContent).not.toContain('新しいバックアップを作る')
   },
 )
+
+import { session } from './helpers/lifecycle'
+
+it.each(['lost', 'leave'])('reveals the same generation before sending even on %s', async (kind) => {
+  const { env, overlays, host } = await open()
+  const id = crypto.randomUUID()
+  await env.store.db.sessions.add({ ...session(id), endedAt: 150 })
+  await env.store.db.cues.add({
+    id: 1,
+    sessionId: id,
+    kind: 'action',
+    at: 110,
+    label: '回答',
+    text: '提出',
+    trigger: '要点',
+    quiet: false,
+  })
+  fetcher
+    .mockResolvedValueOnce(Response.json({ revision: crypto.randomUUID(), generations: [] }))
+    .mockImplementationOnce(() => (kind === 'lost' ? Promise.reject(Error('lost')) : new Promise(() => {})))
+  await click(byText('バックアップ一覧を読み込む', 'ion-button'))
+  await vi.waitFor(() => expect(top().textContent).toContain('新しいバックアップを作る'))
+  await click(byText('新しいバックアップを作る', 'ion-button'))
+  const generation = top().textContent!.match(/[a-f0-9-]{36}/)?.[0]
+  const secret = top().textContent!.match(/g2bk_[\w-]{43}/)![0]
+  await click(byText('控えたので隠す', 'ion-button'))
+  await input(top().querySelectorAll('ion-input')[1]!, secret)
+  await click(byText('保存内容を確認', 'ion-button'))
+  await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2))
+  if (kind === 'leave') host.abort()
+  else await vi.waitFor(() => expect(top().textContent).toContain('保存の結果が分かりません'))
+  expect(overlays.confirmMessages.at(-1)).toContain('AIの提案・回答1件')
+  expect(overlays.confirmMessages.at(-1)).toContain('コード')
+  expect(JSON.parse(new Headers(fetcher.mock.calls[1]?.[1]?.headers).get('x-backup-command')!).id).toBe(generation)
+})
+it('locks and refuses another unlock while translation owns the glasses', async () => {
+  const listeners = new Set<() => void>()
+  let running = false
+  await open({
+    getTranslateState: () => ({
+      running,
+      pairs: [],
+      partial: '',
+      pendingSource: '',
+      mic: 'glasses',
+      busy: false,
+      closeError: false,
+      bridge: true,
+      statusLine: '',
+      statusSeverity: null,
+      sttError: false,
+      stoppedByProvider: null,
+      todayCalls: 0,
+    }),
+    subscribe: (fn: () => void) => {
+      listeners.add(fn)
+      return () => listeners.delete(fn)
+    },
+  })
+  fetcher.mockImplementationOnce(() => new Promise(() => {}))
+  await click(byText('バックアップ一覧を読み込む', 'ion-button'))
+  running = true
+  for (const fn of [...listeners]) fn()
+  await settle()
+  expect(fetcher.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
+  expect(top().textContent).not.toContain('バックアップを管理')
+  expect(top().querySelector('ion-input')).toBeNull()
+})
+it('points to the private deletion action before reset', async () => {
+  const { env, overlays } = await harness()
+  env.nav.selectTab('settings')
+  await settle()
+  await env.store.update((s) => ({ ...s, privateMode: true }))
+  await click($('[data-testid="nav-data"]'))
+  overlays.confirmAnswers.push(false)
+  await click($('[data-testid="delete-all"]'))
+  await vi.waitFor(() => expect(overlays.confirmMessages.at(-1)).toContain('保存先の削除手続き'))
+})

@@ -10,7 +10,12 @@ export async function uploadSnapshot(
   db: AppDB,
   settings: Settings,
   active: () => boolean,
-  selection: { client: ReturnType<typeof backupService>; revision: string; cancel: AbortController },
+  selection: {
+    client: ReturnType<typeof backupService>
+    revision: string
+    cancel: AbortController
+    id?: ReturnType<typeof crypto.randomUUID>
+  },
   secret: string,
   confirm: (details: Omit<Snapshot, 'bytes'> & { size: number }, signal: AbortSignal) => Promise<boolean>,
 ) {
@@ -35,7 +40,7 @@ export async function uploadSnapshot(
     const approved = await confirm({ counts, removedDefaults, size: bytes.length + 28 }, signal)
     if (!current()) throw new BackupFailure('cancelled')
     if (!approved) return
-    return await client.put(revision, secret, bytes)
+    return await client.put(revision, secret, bytes, selection.id)
   } finally {
     snapshot?.bytes.fill(0)
     db.on.close.unsubscribe(stop)

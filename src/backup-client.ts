@@ -138,10 +138,10 @@ function transport(
         current = listing
         return structuredClone(listing)
       }),
-    put: (revision: string, secret: string, bytes: Uint8Array) =>
+    put: (revision: string, secret: string, bytes: Uint8Array, id?: ReturnType<typeof crypto.randomUUID>) =>
       run(async () => {
         select(revision)
-        const { cmd, envelope } = await sealBackup(cryptoOptions(secret), revision, bytes)
+        const { cmd, envelope } = await sealBackup(cryptoOptions(secret), revision, bytes, id)
         await request(cmd, envelope)
         return cmd.id
       }),

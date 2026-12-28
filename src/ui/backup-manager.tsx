@@ -10,11 +10,28 @@ import { useController, useData, useEnv } from './env'
 
 type Client = ReturnType<typeof backupService>
 type Selection = { cancel: AbortController; client: Client; list: Awaited<ReturnType<Client['list']>> }
+function translating(api: ReturnType<typeof useEnv>['translate']) {
+  const state = api?.getTranslateState()
+  return !!(state?.running || state?.busy || state?.closeError)
+}
 export function BackupManager() {
   const origin = backupOrigin()
   const { settings } = useData()
   const { live } = useController()
   const [open, set] = useState<boolean | undefined>()
+  const { translate } = useEnv()
+  const [blocked, block] = useState(() => translating(translate))
+  useLayoutEffect(() => {
+    if (!origin || !translate) return
+    const check = () => {
+      const busy = translating(translate)
+      if (busy) set(undefined)
+      block(busy)
+    }
+    const off = translate.subscribe(check)
+    check()
+    return off
+  }, [origin, translate])
   if (!origin) return null
   return (
     <ion-list inset={true}>
@@ -26,8 +43,8 @@ export function BackupManager() {
       <Hint>
         端末のデータを消してもバックアップは残ります。ここでバックアップを削除しても、端末の会話と別に保管した録音は残ります。
       </Hint>
-      {live ? (
-        <Hint>会話を終了してから開いてください。</Hint>
+      {live || blocked ? (
+        <Hint>会話や翻訳を終了してから開いてください。</Hint>
       ) : open === settings.privateMode ? (
         <Access key={origin} origin={origin} close={() => set(undefined)} />
       ) : settings.privateMode ? (
@@ -63,11 +80,17 @@ function failure(e: unknown) {
   return '通信を確認し、もう一度一覧を読み込んでください。'
 }
 function Access({ origin, close }: { origin: string; close: () => void }) {
-  const { nav, controller, store, overlays } = useEnv()
+  const { nav, controller, store, overlays, translate } = useEnv()
   const [settings] = useState(() => store.get().settings)
   const [life] = useState(() => new AbortController())
   const { signal } = life
   const anchor = useRef<HTMLElement>(null)
+  const generation = useRef<ReturnType<typeof crypto.randomUUID> | undefined>(undefined)
+  const credential = useRef<HTMLIonInputElement>(null)
+  function forget() {
+    auth.current = ''
+    if (credential.current) credential.current.value = ''
+  }
   const recovery = useRef('')
   const [step, setStep] = useState<'ready' | 'save' | 'repeat'>('ready')
   const repeated = useRef('')
@@ -83,6 +106,7 @@ function Access({ origin, close }: { origin: string; close: () => void }) {
     store.active() &&
     store.get().settings === settings &&
     !controller.getState().live &&
+    !translating(translate) &&
     nav.current() === 'settings' &&
     origin === backupOrigin() &&
     !controller.playbackSignal?.aborted
@@ -97,7 +121,7 @@ function Access({ origin, close }: { origin: string; close: () => void }) {
     life.abort()
     recovery.current = ''
     repeated.current = ''
-    auth.current = ''
+    forget()
     selected.current = undefined
   }
   function lock() {
@@ -109,6 +133,7 @@ function Access({ origin, close }: { origin: string; close: () => void }) {
       if (!active()) lock()
     }
     const off = [nav.subscribe(lock), store.subscribe(check), controller.subscribe(check)]
+    if (translate) off.push(translate.subscribe(check))
     const page = anchor.current?.closest('.ion-page')
     const host = controller.playbackSignal
     page?.addEventListener('ionViewWillLeave', lock)
@@ -124,11 +149,12 @@ function Access({ origin, close }: { origin: string; close: () => void }) {
       window.removeEventListener('pagehide', lock)
       document.removeEventListener('visibilitychange', check)
     }
-  }, [life, controller, nav, store])
+  }, [life, controller, nav, store, translate])
   function generate() {
     if (!active() || running.current || !selected.current || step !== 'ready') return
     report('')
     try {
+      generation.current = crypto.randomUUID()
       recovery.current = newBackupSecret()
       setStep('save')
     } catch {
@@ -137,6 +163,8 @@ function Access({ origin, close }: { origin: string; close: () => void }) {
   }
   async function save(target: Selection) {
     if (!active() || running.current || target !== selected.current || step !== 'repeat') return
+    const issued = generation.current
+    if (!issued) return
     if (!recovery.current || recovery.current !== repeated.current)
       return report('復旧キーが一致しません。控えを確認してください。')
     running.current = true
@@ -151,18 +179,14 @@ function Access({ origin, close }: { origin: string; close: () => void }) {
         store.db,
         settings,
         active,
-        { ...target, revision: target.list.revision },
+        { ...target, revision: target.list.revision, id: issued },
         secret,
         ({ counts, removedDefaults, size }, signal) =>
           overlays.confirm({
             signal,
             header: '暗号化して保存しますか',
             message:
-              '会話' +
-              counts.sessions +
-              '件と文字起こし、議事録、要約、しおり、フォルダ、タスク' +
-              counts.tasks +
-              '件、記憶とノート、モード、テンプレート、表示設定を含みます。録音、予定、認証情報は含みません。' +
+              `会話${counts.sessions}件（参加者情報・しおりを含む）、発言${counts.segments}件、AIの提案・回答${counts.cues}件（質問原文・コードを含む）、議事録${counts.minutes}件、要約${counts.recaps}件、フォルダ${counts.folders}件、タスク${counts.tasks}件、記憶${counts.cards}件、ノート${counts.notes}件、モード${counts.modes}件、独自テンプレート${counts.custom}件と既定の指定${counts.defaults}件、表示設定を含みます。録音、予定、認証情報は含みません。` +
               (removedDefaults ? '引き継げないテンプレートの指定は' + removedDefaults + '件です。' : '') +
               '送信量は' +
               size.toLocaleString('ja-JP') +
@@ -201,6 +225,7 @@ function Access({ origin, close }: { origin: string; close: () => void }) {
     try {
       if (settings.privateMode) {
         const remove = privateBackupRemoval(origin, auth.current, settings, signal, active)
+        forget()
         const verified = await remove((count) =>
           overlays.confirm({
             signal,
@@ -259,6 +284,7 @@ function Access({ origin, close }: { origin: string; close: () => void }) {
       <Hint>認証キーは保存しません。画面を離れるとロックします。</Hint>
       <ion-item ref={anchor}>
         <ion-input
+          ref={credential}
           label="バックアップの認証キー"
           labelPlacement="stacked"
           type="password"
@@ -299,10 +325,13 @@ function Access({ origin, close }: { origin: string; close: () => void }) {
           </ion-button>
         ) : (
           <>
-            <Hint>復旧キーはこのバックアップ専用です。紛失すると復元できません。安全な場所に控えてください。</Hint>
+            <Hint>
+              復旧キーはこのバックアップ専用です。紛失すると復元できません。送信結果を確認できるよう、識別番号と一緒に安全な場所に控えてください。
+            </Hint>
             {step === 'save' ? (
               <>
-                <p style={{ overflowWrap: 'anywhere', userSelect: 'text' }}>{recovery.current}</p>
+                <p style={{ overflowWrap: 'anywhere', userSelect: 'text' }}>識別番号 {generation.current}</p>
+                <p style={{ overflowWrap: 'anywhere', userSelect: 'text' }}>復旧キー {recovery.current}</p>
                 <ion-button
                   onClick={() => {
                     report('')
