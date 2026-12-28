@@ -134,11 +134,12 @@ export function ModelPage({ voice = false }: { voice?: boolean }) {
     if (pending.current || !store.active() || document.hidden || (!remove && !probe && settings.privateMode)) return
     const job = new AbortController()
     pending.current = job
-    mark(undefined)
+    if (probe) mark(undefined)
     setBusy(probe ? 'probe' : remove ? 'delete' : 'get')
     say('')
     const exit = controller.historySignal
-    const signal = exit ? AbortSignal.any([job.signal, exit]) : job.signal
+    const host = voice && !remove ? controller.playbackSignal : undefined
+    const signal = AbortSignal.any([job.signal, ...(exit ? [exit] : []), ...(host ? [host] : [])])
     try {
       if (probe) {
         say('端末内で動作を確認中')
