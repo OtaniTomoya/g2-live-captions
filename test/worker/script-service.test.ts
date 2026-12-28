@@ -206,3 +206,13 @@ it.each(['__sk-proj-' + 'a'.repeat(32) + '__', '__AIza' + 'b'.repeat(35) + '__',
     expect(await (await request('GET')).text()).toBe('元の原稿')
   },
 )
+it.each(['{"Authorization":"Basic dXNlcjpwYXNz"}', "{'authorization': 'Token abc'}", 'Basic dXNlcjpwYXNz'])(
+  'refuses short embedded authentication values %#',
+  async (value) => {
+    await request('PUT', '先の原稿')
+    const refused = await request('PUT', value)
+    expect(refused.status).toBe(422)
+    expect(await refused.text()).toBe('')
+    expect(await (await request('GET')).text()).toBe('先の原稿')
+  },
+)
