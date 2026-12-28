@@ -20,8 +20,10 @@ export function Onboarding({ close }: { close: () => void }) {
   const llm = settings.llmProviders.find((r) => r.presetId === presetId)
   const fresh = useMemo(() => newLlmRecord(presetId, `llm-${presetId}-${Date.now().toString(36)}`), [presetId])
   const llmDraft: LlmRecord = llm ?? fresh
-  const [speechPreset, setSpeechPreset] = useState(activeStt(settings)?.presetId ?? 'deepgram')
   const selected = activeStt(settings)
+  const [speechPreset, setSpeechPreset] = useState(
+    () => sttPresets().find((p) => p.id === selected?.presetId)?.id ?? 'deepgram',
+  )
   const stt =
     selected?.presetId === speechPreset ? selected : settings.sttProviders.find((r) => r.presetId === speechPreset)
   const freshStt = useMemo(

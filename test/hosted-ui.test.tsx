@@ -13,7 +13,7 @@ afterEach(() => {
 })
 
 import { expect, it, vi } from 'vitest'
-import { editRecordEndpoint, newLlmRecord } from '../src/config'
+import { editRecordEndpoint, newLlmRecord, newSttRecord } from '../src/config'
 import { $, click, configured, disabled, harness, input, ion, settle, top } from './helpers/ui'
 
 it.each([true, false])('§139 offers a private speech endpoint, onboarding %s', async (onboarding) => {
@@ -56,4 +56,14 @@ it.each([true, false])('§139 offers a private speech endpoint, onboarding %s', 
   })
   expect(result.activeSttId).toBe(onboarding ? speech.id : settings.activeSttId)
   expect(result.llmProviders).toEqual([saved])
+})
+
+it('resumes onboarding without a removed private server or its key', async () => {
+  const old = editRecordEndpoint(newSttRecord('hosted', 'old'), 'https://speech.example.invalid/v1', 'fixture-old')
+  ;(SPEECH_SERVERS as Set<string>).clear()
+  await harness(configured({ onboarded: false, sttProviders: [old], activeSttId: old.id }))
+  await click($('[data-testid="ob-start"]'))
+  await click($('[data-testid="ob-skip"]'))
+  expect($('[data-testid="ob-stt"]').getAttribute('value')).toBe('deepgram')
+  expect($('[data-field="apiKey"]').getAttribute('value')).toBe('')
 })

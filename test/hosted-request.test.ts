@@ -27,6 +27,7 @@ it.each(['live', 'replay'] as const)('uses one multipart request in %s', async (
   expect(url).toBe(origin + '/v1/audio/transcriptions')
   expect(init).toMatchObject({ credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer' })
   const headers = new Headers(init.headers)
+  expect(Array.from(headers.keys()).sort()).toEqual(['authorization', 'x-audio-mode', 'x-session-id'])
   expect(headers.get('x-session-id')).toBe(id)
   expect(headers.get('x-audio-mode')).toBe(mode)
   expect(headers.get('authorization')).toBe('Bearer fixture-hosted')

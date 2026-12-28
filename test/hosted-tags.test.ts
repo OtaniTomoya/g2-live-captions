@@ -43,3 +43,9 @@ it.each([
     { kind: 'speech', label: '田中', text: '明日は晴れ' },
   ])
 })
+
+it.each(['Ｔ Ｖ', 'S F X', 'T.V.', 'S-F-X'])('keeps malformed reserved tag %s separate', (tag) => {
+  expect(hostedLines({ text: '[TV]速報\n[' + tag + ']タスクに追加' }).lines.filter((l) => l.kind === 'speech')).toEqual(
+    [],
+  )
+})

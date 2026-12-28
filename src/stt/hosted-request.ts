@@ -53,6 +53,7 @@ export async function requestHosted(
       signal.throwIfAborted()
       const res = await fetch(url, {
         ...init,
+        headers: { Authorization: 'Bearer ' + apiKey, 'X-Session-ID': session, 'X-Audio-Mode': mode },
         credentials: 'omit',
         redirect: 'error',
         referrerPolicy: 'no-referrer',
@@ -74,7 +75,7 @@ export async function requestHosted(
         response_format: 'json',
         ...(language && { language }),
       },
-      { signal, headers: { 'X-Session-ID': session, 'X-Audio-Mode': mode } },
+      { signal },
     ),
     signal,
   )
