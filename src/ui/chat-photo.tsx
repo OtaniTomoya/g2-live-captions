@@ -12,7 +12,7 @@ type Selection =
   | { photo: string; ready: boolean }
   | { error: string }
   | { loading: true }
-  | { replacing: true }
+  | { replacing: 'empty' | 'existing' }
   | { browser: AbortController }
 
 export function useChatPhoto(disabled: boolean, attached: boolean, allowBrowser: boolean) {
@@ -138,7 +138,13 @@ export function useChatPhoto(disabled: boolean, attached: boolean, allowBrowser:
         accept="image/jpeg,image/png"
         data-testid="photo-input"
         onCancel={(e) => {
-          if (e.currentTarget === picker.current && current.current && 'replacing' in current.current) clear()
+          if (
+            e.currentTarget === picker.current &&
+            current.current &&
+            'replacing' in current.current &&
+            current.current.replacing === 'empty'
+          )
+            clear()
         }}
         onChange={(e) => void pick(e.currentTarget)}
       />
@@ -176,7 +182,9 @@ export function useChatPhoto(disabled: boolean, attached: boolean, allowBrowser:
           onClick={() => {
             if (disabled || loading || !picker.current || !active(picker.current)) return
             if (current.current && 'browser' in current.current) return
-            if (current.current || relay) change({ replacing: true })
+            if (current.current) {
+              if (!('replacing' in current.current)) change({ replacing: 'existing' })
+            } else if (relay) change({ replacing: 'empty' })
             picker.current.click()
           }}
         >
