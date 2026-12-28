@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { containsStoredKey, davKeyConflict, davPassword, type Settings } from './config'
 import { abortable } from './llm/client'
 import { webdavOrigin } from './providers'
-import { limitedBody } from './search'
+import { BodyLimitExceeded, limitedBody } from './search'
 import { type VaultNote, vaultFilename, vaultMarkdown } from './vault'
 
 type Access = {
@@ -115,18 +115,21 @@ export async function webdav(input: Access & (Test | Write)): Promise<Result> {
     }
     const read = await request('GET')
     const checking = input.kind === 'note' && input.readOnly
-    if (checking && read.status === 404) return 'missingFile'
-    if (read.status !== 200) return 'unknown'
-    const actual = new Uint8Array(
-      await abortable(limitedBody(read, deadline, checking ? 128 * 1024 : bytes.length).arrayBuffer(), deadline),
-    )
+    let result: Result = 'unknown'
+    if (checking && read.status === 404) result = 'missingFile'
+    if (read.status === 200) {
+      try {
+        const actual = new Uint8Array(
+          await abortable(limitedBody(read, deadline, bytes.length).arrayBuffer(), deadline),
+        )
+        if (actual.length === bytes.length && actual.every((b, i) => b === bytes[i])) result = 'verified'
+        else if (checking) result = 'different'
+      } catch (error) {
+        if (checking && error instanceof BodyLimitExceeded) result = 'different'
+      }
+    }
     if (input.kind === 'note' && !(await abortable(input.current(), deadline))) return 'unknown'
-    if (!allowed()) return 'unknown'
-    return actual.length === bytes.length && actual.every((b, i) => b === bytes[i])
-      ? 'verified'
-      : checking
-        ? 'different'
-        : 'unknown'
+    return allowed() ? result : 'unknown'
   } catch {
     return dispatched ? 'unknown' : signal.aborted ? 'cancelled' : 'failed'
   }

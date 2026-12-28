@@ -70,6 +70,7 @@ async function reserve(ctx: SearchContext, config: SearchConfig, day: string) {
   })
 }
 
+export class BodyLimitExceeded extends Error {}
 export function limitedBody(res: Response, signal: AbortSignal, limit = 512 * 1024) {
   if (!res.body) throw new Error()
   let bytes = 0
@@ -78,7 +79,7 @@ export function limitedBody(res: Response, signal: AbortSignal, limit = 512 * 10
       new TransformStream<Uint8Array, Uint8Array>({
         transform(chunk, controller) {
           bytes += chunk.byteLength
-          if (bytes > limit) throw new Error()
+          if (bytes > limit) throw new BodyLimitExceeded()
           controller.enqueue(chunk)
         },
       }),

@@ -115,3 +115,37 @@ it('arbitrates between two views while keeping the GitHub receipt intact', async
   expect(network).toHaveBeenCalledTimes(1)
   expect((await db.vault.get(note.id))?.github).toEqual(github)
 })
+
+it.each(['late404', 'changedConnection', 'large', 'extra', 'staleLarge', 'streamFailure'] as const)(
+  'checks late or oversized verification results %s',
+  async (kind) => {
+    const receipt = { attempt: crypto.randomUUID(), revision, started: 123, status: 'unknown' as const }
+    await db.vault.update(note.id, { webdav: receipt })
+    let current = true
+    const newer = { ...receipt, attempt: crypto.randomUUID(), status: 'verified' as const }
+    const network = vi.fn(async () => {
+      if (kind === 'late404' || kind === 'staleLarge') await db.vault.update(note.id, { webdav: newer })
+      if (kind === 'changedConnection') current = false
+      if (kind === 'late404' || kind === 'changedConnection') return new Response(null, { status: 404 })
+      if (kind === 'streamFailure')
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.error(Error())
+            },
+          }),
+        )
+      return new Response(markdown + 'x'.repeat(kind === 'extra' ? 1 : 150000))
+    })
+    vi.stubGlobal('fetch', network)
+    const status = await submitWebdav(db, {
+      ...request,
+      readOnly: true,
+      note: { ...note, webdav: receipt },
+      verify: async () => current,
+    })
+    expect(status).toBe(kind === 'large' || kind === 'extra' ? 'different' : 'unchecked')
+    expect(network).toHaveBeenCalledTimes(1)
+    expect((await db.vault.get(note.id))?.webdav).toEqual(kind === 'late404' || kind === 'staleLarge' ? newer : receipt)
+  },
+)
