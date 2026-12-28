@@ -35,8 +35,10 @@ interface Run {
 export class AudioTimeline {
   private runs: Run[] = []
   private sampleCount = 0
+  private sampleTimed = false
 
-  add(samples: number, speaker: Speaker, at: number, epoch = 0, searchEpoch = 0): void {
+  add(samples: number, speaker: Speaker, at: number, epoch = 0, searchEpoch = 0, sampleTimed = false): void {
+    this.sampleTimed = sampleTimed
     const dur = samples / SAMPLE_RATE
     const t0 = this.sampleCount / SAMPLE_RATE
     this.sampleCount += samples
@@ -49,7 +51,7 @@ export class AudioTimeline {
       last.searchEpoch === searchEpoch &&
       last.epoch === epoch &&
       last.speaker === speaker &&
-      Math.abs(expectedWall - wall0) < 250
+      Math.abs(expectedWall - wall0) < (sampleTimed ? 1 : 250)
     )
       last.t1 = t1
     else this.runs.push({ t0, t1, speaker, wall0, epoch, searchEpoch })
@@ -87,6 +89,13 @@ export class AudioTimeline {
     return r ? Math.round(r.wall0 + (t - r.t0) * 1000) : fallback
   }
 
+  wallEnd(t: number, fallback: number, start = 0): number {
+    // Select the last included sample, but return the exclusive end.
+    if (!this.sampleTimed || t <= start) return this.wallAt(t, fallback)
+    const r = this.at(t - 0.5 / SAMPLE_RATE)
+    return r ? Math.round(r.wall0 + (t - r.t0) * 1000) : fallback
+  }
+
   private at(t: number): Run | undefined {
     let best: Run | undefined
     for (const r of this.runs) {
@@ -99,6 +108,7 @@ export class AudioTimeline {
   reset(): void {
     this.runs = []
     this.sampleCount = 0
+    this.sampleTimed = false
   }
 }
 
