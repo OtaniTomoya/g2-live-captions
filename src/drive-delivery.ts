@@ -1,3 +1,4 @@
+import Dexie, { type ObservabilitySet } from 'dexie'
 import { z } from 'zod'
 import { containsAccess } from './calendar'
 import { containsStoredKey, type Settings } from './config'
@@ -58,6 +59,7 @@ const document = z.object({
   ]),
 })
 type Delivery = {
+  database: string
   marker: string
   action: { kind: 'create' } | { kind: 'recover' } | { kind: 'update'; previous: Receipt }
   outline: Parameters<typeof driveUpdate>[0]
@@ -70,6 +72,7 @@ type Delivery = {
 type Failure = 'cancelled' | 'access' | 'rate' | 'conflict' | 'unknown' | 'unavailable'
 type Result = { ok: true; receipt: Receipt; unverified?: true } | { ok: false; reason: Failure }
 export async function deliverDrive({
+  database,
   marker,
   action,
   outline,
@@ -79,7 +82,12 @@ export async function deliverDrive({
   current,
   active,
 }: Delivery): Promise<Result> {
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(45000)])
+  const invalidated = new AbortController()
+  const sources = ['sessions', 'recaps', 'segments', 'deletion'].map((name) => 'idb://' + database + '/' + name + '/')
+  const changed = (parts: ObservabilitySet) => {
+    if (Object.keys(parts).some((key) => sources.some((prefix) => key.startsWith(prefix)))) invalidated.abort()
+  }
+  const deadline = AbortSignal.any([invalidated.signal, signal, AbortSignal.timeout(45000)])
   const stale = () => deadline.aborted || settings.privateMode || !active()
   let failure: Failure = 'unavailable'
   let writing = false
@@ -168,6 +176,7 @@ export async function deliverDrive({
         parts[1].paragraph.elements[0]?.textRun.content === '\n',
     }
   }
+  Dexie.on('storagemutated', changed)
   try {
     if (!z.uuidv4().safeParse(marker).success || !token || !outline.length || stale())
       return { ok: false, reason: 'cancelled' }
@@ -230,5 +239,7 @@ export async function deliverDrive({
     return receipt.version ? { ok: true, receipt } : { ok: true, receipt, unverified: true }
   } catch {
     return { ok: false, reason: writing ? 'unknown' : stale() ? 'cancelled' : failure }
+  } finally {
+    Dexie.on.storagemutated.unsubscribe(changed)
   }
 }

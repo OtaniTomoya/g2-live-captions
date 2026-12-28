@@ -1,3 +1,5 @@
+import 'fake-indexeddb/auto'
+import Dexie from 'dexie'
 import { afterEach, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS, SettingsSchema } from '../src/config'
 import { deliverDrive } from '../src/drive-delivery'
@@ -6,6 +8,7 @@ const marker = crypto.randomUUID()
 const token = 'synthetic-token'
 const id = 'file_1'
 const base = {
+  database: 'drive-test',
   settings: SettingsSchema.parse(DEFAULT_SETTINGS),
   marker,
   token,
@@ -212,3 +215,25 @@ it('warns when a file is shared during an acknowledged write', async () => {
     receipt: { id, revision: 'b' },
   })
 })
+
+it.each(['sessions', 'recaps', 'segments', 'deletion'])(
+  'cancels when %s changes during the last Drive read',
+  async (table) => {
+    const db = new Dexie(base.database)
+    db.version(1).stores({ [table]: 'id' })
+    try {
+      await db.open()
+      setup(doc, meta, doc)
+      network
+        .mockImplementationOnce(async () => {
+          await db.table(table).put({ id: 'session' })
+          return Response.json(meta)
+        })
+        .mockResolvedValueOnce(Response.json(result))
+      expect(await deliverDrive({ ...base, action: update })).toEqual({ ok: false, reason: 'cancelled' })
+      expect(network).toHaveBeenCalledTimes(4)
+    } finally {
+      await db.delete()
+    }
+  },
+)
