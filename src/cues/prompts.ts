@@ -173,6 +173,7 @@ export interface PromptContext {
   readonly sinceSummary?: string
   readonly entries: readonly ContextEntry[]
   readonly partial: string
+  readonly tabPartial?: string
   /** Recent cue texts (dedupe). */
   readonly recent: readonly string[]
   /** A recap was given earlier this session (the marker then goes before the first afterRecap entry). */
@@ -195,6 +196,7 @@ export function contextBlock(c: PromptContext): string {
     lines.push(`${WHO[e.speaker]}: ${e.text}`)
   }
   if (c.partial) lines.push(`(unfinished) ${c.partial}`)
+  if (c.tabPartial) lines.push(`(unfinished) ${c.tabPartial}`)
   return [
     c.clock,
     c.sessionContext.trim() ? `Session context (wearer's calendar event):\n${c.sessionContext.trim()}` : '',

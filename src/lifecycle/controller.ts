@@ -422,7 +422,7 @@ export class LifecycleController implements AppController {
   private manualRetry = false
   private sttKind: SttStatus['kind'] = 'idle'
   private lastFrameAt = -1
-  private restoring: Speech[] | null = null
+  private restoring: Segment[] | null = null
   private seq = 0
   private writes: Promise<unknown> = Promise.resolve()
   private recovering: Promise<void> | null = null
@@ -1020,7 +1020,7 @@ export class LifecycleController implements AppController {
     run.gaps = [...row.gaps]
     // Collect every normalized final emitted from the saved rows, including ones evicted
     // from the display window. Both restore inputs must use the same monotonic timestamps.
-    const restored: Speech[] = []
+    const restored: Segment[] = []
     this.restoring = restored
     try {
       run.speakers.people = row.participants ?? []
@@ -1085,7 +1085,8 @@ export class LifecycleController implements AppController {
     this.lens.paused(this.lensSession(run))
   }
 
-  private startEngine(run: Run, recording: boolean, segs: readonly Speech[] = run.transcript.all()): void {
+  private startEngine(run: Run, recording: boolean, rows: readonly Segment[] = run.transcript.all()): void {
+    const segs = rows.filter((s) => s.source !== 'tab')
     const context = speechTail(FOLD_AT, segs).lines
     this.engine.start({
       ...(run.routeAllowed && { routeAllowed: run.routeAllowed }),
@@ -2437,7 +2438,7 @@ export class LifecycleController implements AppController {
               run.transcript.addFinal(line.text, line.speaker, line.startMs, line.endMs, this.now())
               if (this.run === run) this.lens.final(line.text, line.speaker, line.startMs, line.endMs, line.language)
             }
-            if (lines?.lines.length && this.run === run) this.engine.clearUtterance()
+            if (lines?.lines.length && this.run === run) this.engine.clearUtterance('mic')
             run.dirty = true
           }
         : undefined,
@@ -2605,8 +2606,10 @@ export class LifecycleController implements AppController {
       this.restoring.push(seg)
       return
     }
-    if (!this.run && this.finalizing) this.engine.addEndSpeech(seg.text, seg.speaker, seg.at)
-    else this.engine.onFinal({ text: seg.text, speaker: seg.speaker, at: seg.at })
+    if (seg.source !== 'tab') {
+      if (!this.run && this.finalizing) this.engine.addEndSpeech(seg.text, seg.speaker, seg.at)
+      else this.engine.onFinal({ text: seg.text, speaker: seg.speaker, at: seg.at })
+    }
     if (!run.persisted) return
     const row = toSegmentRow(run.id, seg)
     run.speakers.rows.set(seg, row)
@@ -2774,6 +2777,7 @@ export class LifecycleController implements AppController {
     run.gaps = [...run.gaps, { from, to }].slice(-100)
     this.lens.gap(from, to, scope)
     this.engine.onPartial('')
+    if (scope === 'all') this.engine.onPartial('', 'tab')
     this.markDirty(run)
     if (hadPartial || run.presentation) this.changed()
   }
