@@ -28,8 +28,13 @@ export function vaultExcerpt(value: string, max: number) {
     .join('')
 }
 function credentialField(value: string) {
-  const visible = value.normalize('NFKC').replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\u2800*_`~]/gu, '')
-  return /(?:secret[ -]?access[ -]?key|access[ -]?key[ -]?id|api[ -]?key|authorization|password|(?:access|auth|refresh|api|private|secret)[ -]?token|client[ -]?secret|(?:private|secret)[ -]?key|token|secret|apiキー|パスワード|秘密鍵|トークン)["']?\s*[:=]\s*\S/iu.test(
+  // Exempt only quoted single-character keyboard shortcuts. Longer values
+  // and prefixed fields such as SharedAccessKey still need screening.
+  const visible = value
+    .normalize('NFKC')
+    .replace(/\saccesskey\s*=\s*(?:"[^"\s]"|'[^'\s]')(?=[\s/>])/giu, ' ')
+    .replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\u2800*_`~]/gu, '')
+  return /(?:access[ -]?key(?:[ -]?id)?|api[ -]?key|authorization|password|(?:access|auth|refresh|api|private|secret)[ -]?token|client[ -]?secret|(?:private|secret)[ -]?key|token|secret|apiキー|パスワード|秘密鍵|トークン)["']?\s*[:=]\s*\S/iu.test(
     visible,
   )
 }

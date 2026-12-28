@@ -668,6 +668,9 @@ it('§218 keeps imported notes local, strips links on the lens and revokes pins 
 })
 
 it.each([
+  'SharedAccessKey=' + 'example/1+'.repeat(4) + 'abc=',
+  'access_key: ' + 'example/1+'.repeat(4),
+  'providerAccessKey="syntheticValue"',
   'aws_secret_access_key: ' + 'example/1+'.repeat(4),
   'AWS_SECRET_ACCESS_KEY=' + 'example/1+'.repeat(4),
   '"secretAccessKey": "' + 'example/1+'.repeat(4) + '"',
