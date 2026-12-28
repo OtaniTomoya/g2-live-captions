@@ -156,6 +156,7 @@ export const STATUS_TEXT = {
 
 /** Exclusive use (SPEC §17.3): start refusals (phone toast; glasses status, see `glassesRefusal`). */
 export const REFUSAL = {
+  enrollment: '声を登録中',
   session: '会話セッション中は翻訳を開始できません（終了してから開始してください）',
   translating: '翻訳中は開始できません（翻訳を停止してから開始してください）',
   selfCheck: '動作チェック中は開始できません',

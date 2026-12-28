@@ -1,0 +1,146 @@
+// @vitest-environment happy-dom
+import 'fake-indexeddb/auto'
+import { afterEach, expect, it, vi } from 'vitest'
+import { deleteAllData } from '../src/db'
+import { removeModel, voiceFile, voiceRevision } from '../src/stt/model'
+import * as acquisition from '../src/stt/voice-capture'
+import * as probe from '../src/stt/voice-model'
+import { saveVoice } from '../src/voice-profiles'
+import { $, click, disabled, harness, input, ion, settle, top } from './helpers/ui'
+
+afterEach(() => vi.restoreAllMocks())
+function sample() {
+  const vector = new Float32Array(256)
+  vector[0] = 1
+  return vector
+}
+async function prepare() {
+  const h = await harness()
+  await h.db.voiceModel.put({ id: 'state', revision: voiceRevision, generation: 'one' })
+  await h.db.voiceFiles.put({ path: voiceFile.path, bytes: new ArrayBuffer(1) })
+  return h
+}
+async function page() {
+  const h = await prepare()
+  Object.assign(h.env.controller, { reserveVoice: () => ({ release: vi.fn(), record: vi.fn() }) })
+  vi.spyOn(probe, 'checkVoice').mockResolvedValue('one')
+  const record = vi.spyOn(acquisition, 'captureVoice').mockImplementation(async () => sample())
+  h.env.nav.selectTab('settings')
+  await settle()
+  await click($('[data-testid=nav-voice]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('保存済み'))
+  await click($('[data-testid=probe-model]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('合成音の処理'))
+  await click($('[data-testid=voice-profiles]'))
+  await vi.waitFor(() => expect(disabled($('[data-testid=enroll-self]'))).toBe(false))
+  return { ...h, record }
+}
+it('asks every time, rejects a credential and saves only after both confirmations', async () => {
+  const h = await page()
+  const field = $('[data-testid=voice-name]')
+  await input(field, h.store.get().settings.llmProviders[0]!.endpoint.apiKey)
+  const button = $('[data-testid=enroll-other]')
+  expect(disabled(button)).toBe(true)
+  await input(field, '青葉')
+  expect(disabled(button)).toBe(false)
+  h.overlays.confirmAnswers.push(false, true, false, true, true)
+  for (const n of [0, 1, 2]) {
+    await click(button)
+    await vi.waitFor(() => expect(disabled(button)).toBe(n === 2))
+    expect(h.record).toHaveBeenCalledTimes(n)
+    expect(await h.db.voices.count()).toBe(n === 2 ? 1 : 0)
+  }
+  const [row] = await h.db.voices.toArray()
+  expect(row).toMatchObject({ self: false, name: '青葉', vector: sample() })
+  expect(await h.record.mock.results[0]?.value).toEqual(new Float32Array(256))
+  const second = h.store.get().modes.find((m) => m.id !== row?.modeId)!
+  await ion($('[data-testid=voice-mode]'), 'ionChange', { value: second.id })
+  await vi.waitFor(() => expect(top().textContent).not.toContain('青葉'))
+  await ion($('[data-testid=voice-mode]'), 'ionChange', { value: row!.modeId })
+  await vi.waitFor(() => expect(top().textContent).toContain('青葉'))
+  await click($('[data-testid=delete-voice]'))
+  await vi.waitFor(async () => expect(await h.db.voices.count()).toBe(0))
+})
+it.each(['model', 'tab', 'host'])('discards pending enrollment on %s', async (why) => {
+  const h = await page()
+  const host = new AbortController()
+  Object.assign(h.env.controller, { playbackSignal: host.signal })
+  h.record.mockImplementation(
+    async (_bytes, _self, signal) =>
+      new Promise((resolve) => signal.addEventListener('abort', () => resolve(sample()))),
+  )
+  await click($('[data-testid=enroll-self]'))
+  await vi.waitFor(() => expect(h.record).toHaveBeenCalledTimes(1))
+  if (why === 'model') await removeModel(h.db, true)
+  if (why === 'tab') h.env.nav.selectTab('home')
+  if (why === 'host') host.abort()
+  await vi.waitFor(() => expect(h.record.mock.calls[0]?.[2].aborted).toBe(true))
+  await settle()
+  expect(await h.db.voices.count()).toBe(0)
+})
+it.each(['delete mode', 'delete model', 'erase', 'stale', 'replace'])('guards transaction against %s', async (why) => {
+  const { db, store } = await prepare()
+  const [a, b] = store.get().modes
+  const write = (mode = a!, id?: string) =>
+    saveVoice(
+      db,
+      { modeId: mode.id, modeName: mode.name, generation: 'one' },
+      { name: '自分', self: true, consentAt: 123, vector: sample() },
+      store.get().settings,
+      () => true,
+      id,
+    )
+  await write()
+  await write(b!)
+  const row = (await db.voices.where({ modeId: a!.id }).first())!
+  await expect(write()).rejects.toThrow()
+  if (why === 'delete mode') {
+    await store.deleteMode(a!.id)
+    expect((await db.voices.toArray()).map((v) => v.modeId)).toEqual([b!.id])
+  }
+  if (why === 'delete model' || why === 'erase') {
+    await removeModel(db, false)
+    expect(await db.voices.count()).toBe(2)
+    if (why === 'erase') await deleteAllData(db)
+    else await removeModel(db, true)
+    expect(await db.voices.count()).toBe(0)
+  }
+  if (why === 'stale') await db.voiceModel.update('state', { generation: 'two' })
+  if (why === 'replace') await write(a!, row.id)
+  await expect(write(a!, row.id)).rejects.toThrow()
+})
+it.each(['host', 'mode rename', 'model swap'])('discards a late save confirmation after %s', async (why) => {
+  const h = await page()
+  const host = new AbortController()
+  Object.assign(h.env.controller, { playbackSignal: host.signal })
+  let accept!: () => void
+  const confirm = vi
+    .spyOn(h.overlays, 'confirm')
+    .mockResolvedValueOnce(true)
+    .mockImplementationOnce(
+      async () =>
+        new Promise<boolean>((resolve) => {
+          accept = () => resolve(true)
+        }),
+    )
+  await click($('[data-testid=enroll-self]'))
+  await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(2))
+  const mode = h.store.get().settings.activeModeId
+  if (why === 'mode rename') await h.db.modes.update(mode, { name: '改名' })
+  if (why === 'model swap') await h.db.voiceModel.update('state', { generation: 'changed' })
+  if (why === 'host') host.abort()
+  await vi.waitFor(() => expect(confirm.mock.calls[1]?.[0].signal?.aborted).toBe(true))
+  accept()
+  await vi.waitFor(() => expect(disabled($('[data-testid=enroll-self]'))).toBe(false))
+  expect(await h.db.voices.count()).toBe(0)
+  expect(await h.record.mock.results[0]?.value).toEqual(new Float32Array(256))
+})
+it('never shows the invitation to speak when another microphone job owns capture', async () => {
+  const h = await page()
+  const confirm = vi.spyOn(h.overlays, 'confirm')
+  Object.assign(h.env.controller, { reserveVoice: () => null })
+  await click($('[data-testid=enroll-self]'))
+  await vi.waitFor(() => expect(top().textContent).toContain('会話や翻訳などを終了'))
+  expect(confirm).not.toHaveBeenCalled()
+  expect(h.record).not.toHaveBeenCalled()
+})

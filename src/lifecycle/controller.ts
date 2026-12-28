@@ -850,7 +850,7 @@ export class LifecycleController implements AppController {
    * Take the exclusive データ削除 hold synchronously (SPEC §11).
    * Block all starts and provider tests until the idempotent release.
    */
-  holdStarts(reason?: 'privacy' | 'handoff' | 'dictation' | 'playback'): (() => void) | null {
+  holdStarts(reason?: 'privacy' | 'handoff' | 'dictation' | 'playback' | 'enrollment'): (() => void) | null {
     if (
       this.askTile ||
       this.startHolds ||
@@ -868,15 +868,17 @@ export class LifecycleController implements AppController {
       return null
     if (!reason) this.closeReader()
     this.holdReason =
-      reason === 'playback'
-        ? REFUSAL.playback
-        : reason === 'dictation'
-          ? REFUSAL.dictation
-          : reason === 'privacy'
-            ? REFUSAL.privacySaving
-            : reason === 'handoff'
-              ? REFUSAL.handoff
-              : REFUSAL.deleting
+      reason === 'enrollment'
+        ? REFUSAL.enrollment
+        : reason === 'playback'
+          ? REFUSAL.playback
+          : reason === 'dictation'
+            ? REFUSAL.dictation
+            : reason === 'privacy'
+              ? REFUSAL.privacySaving
+              : reason === 'handoff'
+                ? REFUSAL.handoff
+                : REFUSAL.deleting
     this.startHolds++
     if (this.hub.active) this.lens.render()
     if (reason !== 'handoff' && reason !== 'dictation' && reason !== 'playback') this.processing?.job.abort()
@@ -2732,7 +2734,7 @@ export class LifecycleController implements AppController {
     if (!this.disposed) this.voiceLifetime = new AbortController()
   }
 
-  private phoneAvailable(settings: Settings) {
+  private phoneAvailable(settings: Settings, enrollment = false) {
     return !(
       this.translationRefusal() ||
       this.pendingSelections ||
@@ -2745,7 +2747,7 @@ export class LifecycleController implements AppController {
       this.processingLifetime.signal.aborted ||
       globalThis.document?.hidden ||
       this.d.savingAI?.() ||
-      !settings.display.showSupport ||
+      (!enrollment && !settings.display.showSupport) ||
       settings !== this.d.getSettings() ||
       this.d.translation?.active()
     )
@@ -2758,6 +2760,74 @@ export class LifecycleController implements AppController {
       release()
       this.changed()
     })
+  }
+
+  reserveVoice(settings: Settings, caller: AbortSignal): import('../stt/voice-capture').VoiceReservation | null {
+    if (caller.aborted || settings.privateMode || !this.phoneAvailable(settings, true)) return null
+    const release = this.holdStarts('enrollment')
+    if (!release) return null
+    let pending = true
+    const signal = AbortSignal.any([caller, this.voiceSignal])
+    const cancel = () => {
+      if (pending) {
+        pending = false
+        release()
+      }
+    }
+    signal.addEventListener('abort', cancel, { once: true })
+    return {
+      release: cancel,
+      record: async (task) => {
+        if (
+          !pending ||
+          signal.aborted ||
+          settings !== this.d.getSettings() ||
+          this.hubSuspended ||
+          this.hubBackground ||
+          this.disposed ||
+          globalThis.document?.hidden
+        ) {
+          cancel()
+          return '声の登録が中断されました。'
+        }
+        pending = false
+        signal.removeEventListener('abort', cancel)
+        return this.recordVoice(task, release, signal)
+      },
+    }
+  }
+  private async recordVoice(
+    task: import('../stt/voice-capture').VoiceCapture,
+    release: () => void,
+    caller: AbortSignal,
+  ): Promise<import('../stt/voice-capture').VoiceResult> {
+    const local = new AbortController()
+    const signal = AbortSignal.any([local.signal, caller, this.voiceSignal, AbortSignal.timeout(240000)])
+    let issue = ''
+    let answer: import('../stt/voice-capture').VoiceResult = 'スマホのマイクを確認してください。'
+    this.phoneCapture = {
+      cancel: (message) => {
+        issue = message ?? ''
+        local.abort()
+      },
+      push: (f) => {
+        if (!signal.aborted) task.push(f.samples)
+      },
+    }
+    this.changed()
+    try {
+      if (await abortable(this.audio.start('phone'), signal)) answer = await abortable(task.result, signal)
+    } catch {
+      answer = issue || '声の登録が中断されました。もう一度お試しください。'
+    } finally {
+      local.abort()
+      try {
+        await this.closePhone(release)
+      } catch {
+        issue = REFUSAL.micClose
+      }
+    }
+    return this.idleCloseError ? REFUSAL.micClose : issue || answer
   }
 
   async speakPhone(text: string | null, settings: Settings, caller: AbortSignal): Promise<string> {

@@ -163,7 +163,17 @@ export function lastAlive(s: Pick<SessionRow, 'lastActiveAt' | 'aliveAt'>): numb
   return Math.max(s.lastActiveAt, s.aliveAt ?? Number.NEGATIVE_INFINITY)
 }
 
+export interface VoiceProfile {
+  id: string
+  modeId: string
+  self: boolean
+  name: string
+  revision: string
+  consentAt: number
+  vector: Float32Array
+}
 export class AppDB extends Dexie {
+  voices!: EntityTable<VoiceProfile, 'id'>
   voiceModel!: EntityTable<{ id: 'state'; request?: string; revision?: string; generation?: string }, 'id'>
   voiceFiles!: AppDB['speechFiles']
   speechModel!: EntityTable<{ id: 'state'; request?: string; revision?: string }, 'id'>
@@ -228,6 +238,7 @@ export class AppDB extends Dexie {
     this.version(14).stores({ fileFolders: 'id,&key', files: 'id,folderId' })
     this.version(15).stores({ cards: 'id' })
     this.version(19).stores({ reminders: 'id,at' })
+    this.version(25).stores({ voices: 'id,modeId' })
     this.version(24).stores({ voiceModel: 'id', voiceFiles: 'path' })
     this.version(23).stores({ audioInfo: 'sessionId,samples', audioChunks: '[sessionId+seq],sessionId' })
     this.version(22).stores({ memoryGrants: 'id' })
@@ -258,7 +269,8 @@ export async function saveMode(db: AppDB, m: Mode): Promise<void> {
 }
 
 export async function deleteMode(db: AppDB, id: string): Promise<void> {
-  await db.transaction('rw', db.modes, db.modeFiles, async () => {
+  await db.transaction('rw', db.modes, db.modeFiles, db.voices, async () => {
+    await db.voices.where({ modeId: id }).delete()
     await db.modes.delete(id)
     await db.modeFiles.where({ modeId: id }).delete()
   })
@@ -813,6 +825,7 @@ export async function deleteAllData(db: AppDB, seed: readonly Mode[] = [], id?: 
       db.lensPreferences.clear(),
       db.reminders.clear(),
       db.script.clear(),
+      db.voices.clear(),
       db.voiceModel.clear(),
       db.voiceFiles.clear(),
       db.speechModel.clear(),

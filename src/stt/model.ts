@@ -65,7 +65,8 @@ export async function verifyFile(file: typeof voiceFile, bytes: ArrayBuffer) {
 
 export async function removeModel(db: AppDB, voice = false) {
   const { state, files } = modelStore(db, voice)
-  await db.transaction('rw', state, files, async () => {
+  await db.transaction('rw', [state, files, ...(voice ? [db.voices] : [])], async () => {
+    if (voice) await db.voices.clear()
     await state.clear()
     await files.clear()
   })
@@ -140,7 +141,8 @@ export async function installModel(db: AppDB, lifetime: AbortSignal, progress: (
   } finally {
     watch.unsubscribe()
   }
-  await db.transaction('rw', state, files, db.deletion, async () => {
+  await db.transaction('rw', [state, files, db.deletion, ...(voice ? [db.voices] : [])], async () => {
+    if (voice) await db.voices.filter((row) => row.revision !== revision).delete()
     if (!(await current())) invalidate()
     signal.throwIfAborted()
     await files.clear()

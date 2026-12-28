@@ -14143,3 +14143,87 @@ it('§140 names both losses on the glasses after incomplete speech and failed au
   await advance(100)
   expect(env.fb.texts.filter((t) => t.id === CONTAINER_ID.status).at(-1)?.content).toContain('会話と音声に欠落')
 })
+
+describe('§142 isolated enrollment', () => {
+  it.each(['success', 'close failure', 'host', 'cancel', 'no input'])(
+    'holds capture and never sends enrollment audio on %s',
+    async (why) => {
+      const e = setup()
+      await settle()
+      const job = new AbortController()
+      const push = vi.fn()
+      let finish!: (v: Float32Array) => void
+      const result = new Promise<Float32Array>((resolve) => {
+        finish = resolve
+      })
+      const answer = e.c.reserveVoice(e.settings(), job.signal)!.record({ push, result })
+      await settle()
+      expect(lastAudio(e)).toMatchObject({ open: true, source: 'phone' })
+      expect(e.c.translationRefusal()).toContain('声を登録中')
+      expect(e.c.dictatePhone()).toBeUndefined()
+      e.fb.audioFrame()
+      expect(push).toHaveBeenCalledTimes(1)
+      if (why === 'close failure') e.fb.setFailClose(true)
+      if (why === 'host') e.fb.sys(OsEventTypeList.FOREGROUND_EXIT_EVENT)
+      if (why === 'cancel') job.abort()
+      if (why === 'success' || why === 'close failure') finish(new Float32Array(256))
+      await advance(6500)
+      const value = await answer
+      expect(value instanceof Float32Array).toBe(why === 'success')
+      expect(lastAudio(e)?.open).toBe(false)
+      expect(e.stts).toHaveLength(0)
+      expect(e.transport.calls).toHaveLength(0)
+      expect(await e.db.audioChunks.count()).toBe(0)
+      if (why === 'close failure') {
+        expect(value).toContain('マイク')
+        expect(e.c.holdStarts()).toBeNull()
+        e.fb.setFailClose(false)
+        await done(e.c.retryMic())
+      }
+      expect(e.c.translationRefusal()).toBeNull()
+    },
+  )
+  it('closes a late grant without dispatching frames', async () => {
+    const e = setup()
+    await settle()
+    e.fb.holdMicOpen()
+    const job = new AbortController()
+    const push = vi.fn()
+    const answer = e.c.reserveVoice(e.settings(), job.signal)!.record({ push, result: new Promise(() => {}) })
+    await settle()
+    job.abort()
+    await settle()
+    expect(e.c.holdStarts()).toBeNull()
+    e.fb.releaseMicOpen()
+    await settle()
+    expect(typeof (await answer)).toBe('string')
+    expect(lastAudio(e)?.open).toBe(false)
+    expect(push).not.toHaveBeenCalled()
+  })
+})
+it('§142 blocks cloud capture during permission and model preparation and refuses an active session', async () => {
+  const e = setup()
+  await settle()
+  const job = new AbortController()
+  const reservation = e.c.reserveVoice(e.settings(), job.signal)!
+  expect(reservation).toBeTruthy()
+  expect(e.c.reserveVoice(e.settings(), job.signal)).toBeNull()
+  expect(e.c.dictatePhone()).toBeUndefined()
+  await expect(e.c.startSession({ modeId: 'conversation', mic: 'phone' })).rejects.toThrow('声を登録中')
+  expect(e.stts).toHaveLength(0)
+  job.abort()
+  expect(e.c.translationRefusal()).toBeNull()
+  await done(e.c.startSession({ modeId: 'conversation', mic: 'phone' }))
+  expect(e.c.reserveVoice(e.settings(), new AbortController().signal)).toBeNull()
+})
+
+it('§142 explains a glasses Start refusal before enrollment opens the microphone', async () => {
+  const e = setup({ settings: configured({ lensHintSeen: true }) })
+  await settle()
+  const reservation = e.c.reserveVoice(e.settings(), new AbortController().signal)!
+  e.fb.gesture(OsEventTypeList.CLICK_EVENT)
+  await advance(500)
+  expect(e.fb.texts.filter((t) => t.id === CONTAINER_ID.status).at(-1)?.content).toContain('声を登録中')
+  expect(e.fb.audio).toHaveLength(0)
+  reservation.release()
+})

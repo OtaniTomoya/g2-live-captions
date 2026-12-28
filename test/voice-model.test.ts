@@ -78,3 +78,35 @@ it.each(['cancel', 'replace', 'delete', 'failure', 'ok'])('runs offline and rele
   expect(await result).toBe(why === 'ok' ? id : null)
   expect(worker.terminate).toHaveBeenCalledTimes(1)
 })
+
+it.each(['ok', 'overload', 'abort', 'noise', 'mixed'])(
+  '§142 serializes capture, bounds queued PCM and terminates on %s',
+  async (why) => {
+    const { captureVoice } = await import('../src/stt/voice-capture')
+    const stop = new AbortController()
+    const vector = new Float32Array(256)
+    const progress = vi.fn()
+    const record = vi.fn(async ({ push, result }: import('../src/stt/voice-capture').VoiceCapture) => {
+      push(new Int16Array(512))
+      push(new Int16Array(512))
+      expect(worker.postMessage).toHaveBeenCalledTimes(2)
+      worker.onmessage({ data: 'quiet' })
+      expect(worker.postMessage).toHaveBeenCalledTimes(3)
+      if (why === 'overload') push(new Int16Array(48001))
+      else if (why === 'abort') {
+        stop.abort()
+        expect(worker.terminate).toHaveBeenCalled()
+        return '中止'
+      } else worker.onmessage({ data: why === 'ok' ? vector : why })
+      return result
+    })
+    const answer = captureVoice(new TextEncoder().encode('abc').buffer, false, stop.signal, progress, record)
+    await vi.waitFor(() => expect(worker.postMessage).toHaveBeenCalledOnce())
+    expect(record).not.toHaveBeenCalled()
+    worker.onmessage({ data: 'ready' })
+    const value = await answer
+    expect(progress).toHaveBeenCalledExactlyOnceWith('quiet')
+    expect(value === vector).toBe(why === 'ok')
+    expect(worker.terminate).toHaveBeenCalled()
+  },
+)
