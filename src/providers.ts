@@ -19,6 +19,9 @@ export interface SttPreset {
   readonly baseUrl: string
 }
 
+export const GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta/openai'
+export const GEMINI_SPEECH_MODEL = 'gemini-3.1-flash-lite'
+
 export const LLM_PRESETS: readonly LlmPreset[] = [
   {
     id: 'openai',
@@ -66,7 +69,7 @@ export const LLM_PRESETS: readonly LlmPreset[] = [
   {
     id: 'gemini',
     name: 'Google Gemini',
-    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    baseUrl: GEMINI_URL,
     apiStyle: 'chat',
     structuredOutput: 'json_schema',
   },
@@ -95,6 +98,7 @@ export const STT_PRESETS: readonly SttPreset[] = [
   { id: 'deepgram', name: 'Deepgram', baseUrl: 'wss://api.deepgram.com/v1' },
   { id: 'soniox', name: 'Soniox', baseUrl: SONIOX_URL },
   { id: 'realtime', name: 'OpenAI Realtime', baseUrl: REALTIME_URL },
+  { id: 'gemini-speech', name: 'Google Gemini', baseUrl: GEMINI_URL },
 ]
 
 /** Preset id for user-entered base URLs (still must be on a whitelisted origin). */
@@ -104,7 +108,7 @@ const originOfUrl = (u: string): string => new URL(u).origin
 
 /** Origins an LLM record may use. */
 export const LLM_ORIGINS: ReadonlySet<string> = new Set(LLM_PRESETS.map((p) => originOfUrl(p.baseUrl)))
-/** Allowed STT base URLs by origin. Both the connection test and live recognition use the SDK stream. */
+/** Allowed STT base URLs by origin. The Gemini speech and generation origins coincide. Validate the record and path as well. */
 export const STT_ORIGINS: ReadonlySet<string> = new Set([
   ...STT_PRESETS.map((p) => originOfUrl(p.baseUrl)),
   'https://api.deepgram.com',

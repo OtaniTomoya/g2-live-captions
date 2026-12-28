@@ -106,8 +106,9 @@ import {
   type StatusBoard,
   type StatusSource,
 } from '../status'
-import { STT_CHECK_MS, SttCheck, sttStatusLine } from '../stt/check'
+import { manualRetryOnly, STT_CHECK_MS, SttCheck, sttStatusLine } from '../stt/check'
 import { FallbackStt } from '../stt/fallback'
+import { speechBudget } from '../stt/gemini'
 import { LocalStt } from '../stt/local'
 import { SttSession } from '../stt/session'
 import { createStt, testSttConnection } from '../stt/soniox'
@@ -247,8 +248,6 @@ export const MIC_FAILURE = {
   fixPhone: 'マイクの使用が許可されているか確認するか、グラスのマイクに切り替えてください',
   fixClose: 'もう一度お試しください',
 } as const
-
-const defaultSttFactory: SttFactory = (record, emit) => createStt(record, emit)
 
 function sttKey(r: Recognition | undefined): string {
   if (r && 'local' in r) return 'local:' + r.local
@@ -390,6 +389,7 @@ export class LifecycleController implements AppController {
   private dictation: Dictation | undefined
   private readonly speech = new SttSession((event) => this.onStt(event))
   private sttRecordKey = ''
+  private manualRetry = false
   private sttKind: SttStatus['kind'] = 'idle'
   private lastFrameAt = -1
   private restoring: Speech[] | null = null
@@ -434,7 +434,7 @@ export class LifecycleController implements AppController {
     this.sttFactory = (r, emit) => {
       if ('local' in r) return new LocalStt(d.db, emit, r.local)
       if (d.getSettings().localSpeech) throw new Error('端末内の認識を選択中です。')
-      return (d.sttFactory ?? defaultSttFactory)(r, emit)
+      return d.sttFactory ? d.sttFactory(r, emit) : createStt(r, emit, speechBudget(d, this.now))
     }
     this.transport = d.transport ?? createLlmTransport(d.getSettings)
     this.lastSettings = d.getSettings()
@@ -2324,6 +2324,7 @@ export class LifecycleController implements AppController {
         }
         if (e.status.kind !== this.sttKind) this.log('stt', e.status.kind)
         if (e.status.kind !== 'listening') this.dictation?.cancel()
+        this.manualRetry = manualRetryOnly(e.status)
         this.sttKind = e.status.kind
         this.lens.setFlags({ sttGaveUp: e.status.kind === 'gaveUp' })
         this.setStatus('stt', sttStatusLine(e.status))
@@ -2472,7 +2473,10 @@ export class LifecycleController implements AppController {
     const gen = this.runGen
     // The STT record can go unusable during any await here (sttBlocked, runGen unchanged): no reopen then.
     const stale = () => gen !== this.runGen || this.run !== run || this.sttBlocked
-    if (!(this.speech.current instanceof FallbackStt) && (this.sttKind === 'gaveUp' || this.sttKind === 'error')) {
+    if (
+      !(this.speech.current instanceof FallbackStt) &&
+      (this.sttKind === 'gaveUp' || (this.sttKind === 'error' && !this.manualRetry))
+    ) {
       this.sttKind = 'connecting'
       await this.retryStt()
       if (stale()) return
@@ -4214,7 +4218,11 @@ export class LifecycleController implements AppController {
   async testStt(record: SttRecord): Promise<TestResult> {
     if (this.d.getSettings().localSpeech) return { ok: false, message: '端末内の認識を選択中です。' }
     if (this.startHolds) return { ok: false, message: this.holdReason }
-    const r = await this.trackCall(() => (this.d.testStt ?? testSttConnection)(record))
+    const r = await this.trackCall(() =>
+      this.d.testStt
+        ? this.d.testStt(record)
+        : testSttConnection(record, { ...speechBudget(this.d, this.now), signal: this.pageLifetime.signal }),
+    )
     return r.result === 'ok' ? { ok: true, message: r.message } : { ok: false, message: r.message }
   }
 

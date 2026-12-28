@@ -1399,6 +1399,20 @@ describe('TranslateController', () => {
     }
   })
 
+  it.each(['利用回数を記録できません', '音声認識の利用上限です'] as const)(
+    '§138 does not automatically retry a terminal ledger failure %s',
+    async (reason) => {
+      const { c, stt } = setup({ resumeCheckMs: 0 })
+      await c.start('phone')
+      stt().emit({ type: 'status', status: { kind: 'error', reason } })
+      await c.recover()
+      expect(stt().restarted).toBe(0)
+      await c.retryStt()
+      expect(stt().restarted).toBe(1)
+      await c.stop()
+    },
+  )
+
   it('foreground: an STT that gave up in background gets a fresh connection', async () => {
     const { c, stt } = setup({ resumeCheckMs: 0 })
     await c.start('phone')
