@@ -1007,6 +1007,41 @@ describe('設定 > モード', () => {
     await click($('[data-testid="save-mode"]'))
     expect(h.store.get().modes.find((m) => !m.builtin)?.useReferences).toBe(false)
   })
+  it.each(['allow', 'deny', 'cover', 'replace'])('Hindsight permission and duplication %s', async (kind) => {
+    const accept = kind === 'allow'
+    const hosts = (await import('../src/providers')).HINDSIGHT_ORIGINS as Set<string>
+    const site = 'https://memory.invalid'
+    const saved = [...hosts]
+    hosts.add(site)
+    vi.stubGlobal('origin', 'https://app.invalid')
+    try {
+      const h = await openModes()
+      const revision = crypto.randomUUID()
+      const apiKey = 'hsk_' + 'abcd'.repeat(8)
+      await h.store.update((s) => ({ ...s, hindsight: { origin: site, revision, apiKey, bank: 'demo' } }))
+      await settle()
+      await click($('[data-mode="conversation"]'))
+      const confirm = vi.spyOn(h.overlays, 'confirm').mockImplementationOnce(async () => {
+        if (kind === 'cover') top().dispatchEvent(new Event('ionViewWillLeave'))
+        if (kind === 'replace') await h.store.update((s) => ({ ...s, hindsight: null }))
+        return kind !== 'deny'
+      })
+      await ion($('[data-field="hindsight"]'), 'ionChange', { checked: true })
+      await click($('[data-testid="save-mode"]'))
+      expect(confirm).toHaveBeenCalledOnce()
+      expect(confirm.mock.calls[0]![0].message).toContain(site)
+      expect(confirm.mock.calls[0]![0].message).not.toContain(apiKey)
+      expect((await h.db.modes.get('conversation'))?.hindsight?.revision).toBe(accept ? revision : undefined)
+      if (!accept) return
+      await click($('[data-testid="duplicate-mode"]'))
+      await click($('[data-testid="save-mode"]'))
+      expect(h.store.get().modes.find((m) => !m.builtin)?.hindsight).toBeUndefined()
+    } finally {
+      hosts.clear()
+      for (const host of saved) hosts.add(host)
+      vi.unstubAllGlobals()
+    }
+  })
   it.each([false, true])('§136 explicit mode routing permission %s', async (accept) => {
     const h = await openModes()
     const id = crypto.randomUUID()

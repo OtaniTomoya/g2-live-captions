@@ -61,6 +61,7 @@ export interface PostJob {
   attempts: number
 }
 export interface SessionRow {
+  readonly hindsightSkipped?: boolean
   readonly hindsight?: import('./hindsight-send').HindsightRecord
   readonly speechContext?: readonly import('./stt/hosted-tags').SpeechContext[]
   readonly ringNotes?: readonly string[]

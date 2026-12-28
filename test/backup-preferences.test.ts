@@ -73,3 +73,16 @@ it('refuses the translation entry and preserves ordinary language names', () => 
   expect(() => projectPreferences(settings, [{ ...mode, id: 'translate' }])).toThrow()
   expect(projectPreferences(settings, [{ ...mode, name: 'Basic English' }]).modes[0]?.name).toBe('Basic English')
 })
+
+it('Hindsight consent cannot be backed up or injected into a restored mode', () => {
+  const revision = crypto.randomUUID()
+  const grant = { mode: mode.id, revision, consent: crypto.randomUUID() }
+  const connection = { origin: 'https://memory.invalid', bank: 'demo', revision, apiKey: 'hsk_' + 'abcd'.repeat(8) }
+  const local = { ...settings, hindsight: connection }
+  const portable = projectPreferences(local, [{ ...mode, hindsight: grant }])
+  const text = JSON.stringify(portable)
+  for (const value of ['hindsight', grant.consent, revision, connection.origin, connection.apiKey])
+    expect(text).not.toContain(value)
+  expect(readPreferences(JSON.parse(text), local).modes[0]?.hindsight).toBeUndefined()
+  expect(() => readPreferences({ ...portable, modes: [{ ...portable.modes[0], hindsight: grant }] }, local)).toThrow()
+})

@@ -91,6 +91,7 @@ export class DeletedMode extends Error {}
 export class DuplicateMode extends Error {
   static text = '同じ分類に同名のモードがあります。名前か分類を変更してください。'
 }
+export class ConsentChanged extends Error {}
 export class ActionsChanged extends Error {}
 
 export type ModeEdits = Partial<Omit<Mode, 'cueTypes' | 'quickActions' | 'order' | 'id' | 'builtin'>> & {
@@ -353,12 +354,26 @@ export class AppStore {
       this.changeModes(async () => {
         if (generated && (await loadModes(this.db)).some((x) => x.id === m.id || sameModeLabel(x, m)))
           throw new DuplicateMode()
-        if (!editing) return saveMode(this.db, m)
+        const grant = edits ? edits.hindsight : m.hindsight
+        if (grant && (this.data.settings.privateMode || grant.revision !== this.data.settings.hindsight?.revision))
+          throw new ConsentChanged()
+        if (!editing) {
+          if (grant && (await this.db.modes.get(m.id))) throw new DuplicateMode()
+          return saveMode(this.db, m)
+        }
         const current = await this.db.modes.get(m.id)
         if (!current) throw new DeletedMode()
         // A second editor may have opened while an earlier 保存しない change was pending.
         if (edits && actionsChanged(current, edits)) throw new ActionsChanged()
-        await saveMode(this.db, edits ? editedMode(current, edits) : { ...m, order: current.order })
+        const next = edits ? editedMode(current, edits) : { ...m, order: current.order }
+        if (
+          grant &&
+          (next.name !== m.name ||
+            next.noSave ||
+            current.hindsight?.consent !== this.data.modes.find((x) => x.id === m.id)?.hindsight?.consent)
+        )
+          throw new ConsentChanged()
+        await saveMode(this.db, next)
       }),
     )
   }

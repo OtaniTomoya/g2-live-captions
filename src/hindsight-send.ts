@@ -11,7 +11,7 @@ const record = z.strictObject({
   state: z.enum(['unknown', 'accepted', 'access', 'busy', 'invalid', 'cancelled']),
 })
 export type HindsightRecord = z.infer<typeof record>
-type Owner = { settings: Settings; active: () => boolean; signal: AbortSignal }
+type Owner = { automatic?: string; settings: Settings; active: () => boolean; signal: AbortSignal }
 async function snapshot(db: AppDB, id: string, owner: Owner) {
   const { settings, active, signal } = owner
   const connection = settings.hindsight
@@ -28,6 +28,16 @@ async function snapshot(db: AppDB, id: string, owner: Owner) {
   if (!session || session.endedAt === null) return
   const previous = session.hindsight ? record.parse(session.hindsight) : undefined
   const mode = await db.modes.get(session.modeId)
+  if (
+    owner.automatic &&
+    (previous ||
+      session.mergeId ||
+      session.saveIncomplete ||
+      mode?.hindsight?.consent !== owner.automatic ||
+      mode.hindsight.revision !== connection.revision ||
+      mode.hindsight.mode !== session.modeId)
+  )
+    return
   const rows = await db.segments.where('sessionId').equals(id).limit(5001).toArray()
   const speech = hindsightSpeech(session, mode, rows, settings)
   if (!speech || !active() || signal.aborted) return

@@ -15084,3 +15084,82 @@ it('§181 keeps speech but not calendar context or its transient hint in the sav
   expect(encoded).not.toContain('合成予定メモ')
   expect(encoded).not.toContain('合成由来の回答')
 })
+
+import { HINDSIGHT_ORIGINS } from '../src/providers'
+
+it.each(['normal', 'revoked', 'late', 'empty', 'failed', 'release', 'background', 'duringEnd'])(
+  'Hindsight end permission %s',
+  async (kind) => {
+    const site = 'https://memory.invalid'
+    const hosts = HINDSIGHT_ORIGINS as Set<string>
+    const saved = [...hosts]
+    hosts.add(site)
+    vi.stubGlobal('origin', 'https://app.invalid')
+    const request = vi.fn<typeof fetch>().mockImplementation(async (_, init) => {
+      if (kind === 'release' || kind === 'background') return new Promise(() => {})
+      if (kind === 'failed') throw new Error()
+      return Response.json({
+        operation_id: JSON.parse(String(init?.body)).operation_id,
+        success: true,
+        async: true,
+        items_count: 1,
+        bank_id: 'demo',
+      })
+    })
+    vi.stubGlobal('fetch', request)
+    try {
+      const settings = configured({
+        mic: 'phone',
+        lensHintSeen: true,
+        hindsight: { origin: site, apiKey: 'hsk_' + 'abcd'.repeat(8), bank: 'demo', revision: crypto.randomUUID() },
+      })
+      const original = BUILTIN_MODES.find((m) => m.id === 'conversation')!
+      const mode = {
+        ...original,
+        hindsight: { mode: original.id, revision: settings.hindsight!.revision, consent: crypto.randomUUID() },
+      }
+      const modes: Mode[] = [kind === 'late' ? original : mode]
+      const env = setup({ settings, modes })
+      await env.db.modes.put(modes[0]!)
+      await startPhone(env)
+      if (kind !== 'empty') await say(env, '木曜の予定')
+      if (kind === 'late' || kind === 'revoked') {
+        modes[0] = { ...mode, hindsight: { ...mode.hindsight, consent: crypto.randomUUID() } }
+        await env.db.modes.put(modes[0]!)
+      }
+      const ending = env.c.end()
+      if (kind === 'duringEnd') {
+        env.c.suspendProcessing('page')
+        env.c.resumeProcessing()
+      }
+      await finish(ending)
+      await settle()
+      if (kind === 'background') {
+        env.c.suspendProcessing('page')
+        env.c.resumeProcessing()
+        await settle()
+        expect(request.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
+      }
+      if (kind === 'release') {
+        env.setSettings({ ...settings, hindsight: null })
+        await settle()
+        expect(request.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
+      }
+      const row = (await env.db.sessions.toArray())[0]!
+      if (kind === 'empty') {
+        expect(row).toBeUndefined()
+        expect(request).not.toHaveBeenCalled()
+        return
+      }
+      expect(row.endedAt).not.toBeNull()
+      const sent = ['normal', 'release', 'failed', 'background'].includes(kind)
+      expect(request).toHaveBeenCalledTimes(sent ? 1 : 0)
+      if (sent) expect(row.hindsight?.state).toBe(kind === 'normal' ? 'accepted' : 'unknown')
+      else expect(!!row.hindsightSkipped).toBe(kind !== 'late')
+    } finally {
+      hosts.clear()
+      for (const host of saved) hosts.add(host)
+      vi.unstubAllGlobals()
+    }
+  },
+)

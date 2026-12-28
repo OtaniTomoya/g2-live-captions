@@ -55,6 +55,10 @@ export const ModeSchema = z
     purpose: z.string().trim().max(300),
     cueTypes: cueTypesSchema.extend({ named: z.boolean().optional() }),
     useReferences: z.boolean().optional().catch(false),
+    hindsight: z
+      .strictObject({ mode: z.string().min(1).max(64), revision: z.uuidv4(), consent: z.uuidv4() })
+      .optional()
+      .catch(undefined),
     cueAgent: route,
     actionAgent: route,
     namedLookup: z.boolean().optional().catch(false),
@@ -72,6 +76,7 @@ export const ModeSchema = z
   })
   .transform((m) => {
     const named = m.cueTypes.named ?? (m.builtin && ['conversation', 'lecture'].includes(m.id) && m.cueTypes.explain)
+    if (m.noSave || m.hindsight?.mode !== m.id) delete m.hindsight
     return { ...m, cueTypes: { ...m.cueTypes, named }, ...(!named && m.namedLookup ? { namedLookup: false } : {}) }
   })
 export type Mode = z.infer<typeof ModeSchema>

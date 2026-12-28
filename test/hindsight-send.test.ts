@@ -108,3 +108,40 @@ it('never dispatches when a slow reservation leaves less than the request timeou
     clock.mockRestore()
   }
 })
+
+import { sendOnEnd } from '../src/hindsight-auto'
+
+it.each(['manual', 'both', 'revoke', 'delete', 'incomplete', 'merged'])(
+  'Hindsight automatic reservation %s',
+  async (kind) => {
+    const row = (await db.sessions.get(id))!
+    const grant = { mode: row.modeId, revision: connection.revision, consent: crypto.randomUUID() }
+    await db.modes.update(row.modeId, { hindsight: grant })
+    const auto = () => sendOnEnd(db, id, grant, settings, owner.signal, owner.active)
+    if (kind === 'incomplete' || kind === 'merged') {
+      await db.sessions.update(id, kind === 'merged' ? { mergeId: crypto.randomUUID() } : { saveIncomplete: true })
+      await auto()
+      expect(request).not.toHaveBeenCalled()
+      return
+    }
+    if (kind === 'manual' || kind === 'both') {
+      const preview = (await previewSpeech(db, id, owner))!
+      request.mockResolvedValue(new Response(null, { status: 429 }))
+      if (kind === 'manual') await deliverPreview(db, preview, owner)
+      else await Promise.all([auto(), deliverPreview(db, preview, owner), auto()])
+      await auto()
+      expect(request).toHaveBeenCalledOnce()
+      expect((await db.sessions.get(id))?.hindsight?.state).toBe('busy')
+      return
+    }
+    request.mockImplementationOnce(() => new Promise(() => {}))
+    const running = auto()
+    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce())
+    if (kind === 'delete') await db.sessions.delete(id)
+    else await db.modes.update(row.modeId, { hindsight: undefined })
+    await running
+    expect(request.mock.calls[0]![1]?.signal?.aborted).toBe(true)
+    if (kind === 'delete') expect(await db.sessions.get(id)).toBeUndefined()
+    else expect((await db.sessions.get(id))?.hindsight?.state).toBe('unknown')
+  },
+)

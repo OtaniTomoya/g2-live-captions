@@ -22,6 +22,7 @@ import { RecapPreferences, useOperation } from './recap'
 import {
   ActionsChanged,
   actionsChanged,
+  ConsentChanged,
   DeletedMode,
   DuplicateMode,
   ExpiredScreen,
@@ -81,9 +82,11 @@ function useModeChange() {
             ? 'このモードは削除されました。'
             : e instanceof DuplicateMode
               ? DuplicateMode.text
-              : e instanceof ActionsChanged
-                ? 'クイック操作が変更されました。下書きは保存していません。'
-                : MODE_FAILURE[operation]
+              : e instanceof ConsentChanged
+                ? 'モードか接続設定が変わりました。画面を開き直して送信の許可を確認してください。'
+                : e instanceof ActionsChanged
+                  ? 'クイック操作が変更されました。下書きは保存していません。'
+                  : MODE_FAILURE[operation]
       overlays.toast(message, 'danger')
     } finally {
       pending.current = false
@@ -282,6 +285,8 @@ export function ModesPage() {
   )
 }
 
+import { validDestination } from '../hindsight'
+
 export function ModeEditorPage({ modeId, draft, generated }: { modeId?: string; draft?: Mode; generated?: boolean }) {
   const env = useEnv()
   const { modes } = useData()
@@ -298,6 +303,10 @@ export function ModeEditorPage({ modeId, draft, generated }: { modeId?: string; 
     )
   const m = editedMode(base, edits)
   const settings = env.store.get().settings
+  const connection = settings.hindsight
+  const grant = m.hindsight
+  const granted = !!connection && grant?.mode === m.id && grant.revision === connection.revision
+  const eligible = connection && !settings.privateMode && !m.noSave && validDestination(connection, settings)
   const surfaces = ['cueAgent', 'actionAgent'] as const
   const names = { cueAgent: '会話中のヒント', actionAgent: 'クイック操作' }
   const agents = settings.agents.filter((a) => !agentIssue(a, settings))
@@ -348,6 +357,58 @@ export function ModeEditorPage({ modeId, draft, generated }: { modeId?: string; 
           return
         if (settings !== env.store.get().settings || !page?.isConnected) throw new ExpiredScreen()
       }
+      if (edits.hindsight && edits.hindsight.consent !== stored?.hindsight?.consent) {
+        if (!eligible || !granted || !connection || env.controller.demo) throw new ConsentChanged()
+        const life = new AbortController()
+        const cancel = () => life.abort()
+        const host = env.controller.playbackSignal
+        const off = env.nav.subscribe(cancel)
+        page?.addEventListener('ionViewWillLeave', cancel)
+        document.addEventListener('visibilitychange', cancel)
+        window.addEventListener('pagehide', cancel)
+        host?.addEventListener('abort', cancel)
+        try {
+          if (
+            !page?.isConnected ||
+            host?.aborted ||
+            document.hidden ||
+            settings !== env.store.get().settings ||
+            stored !== env.store.get().modes.find((x) => x.id === m.id)
+          )
+            return
+          if (
+            !(await env.overlays.confirm({
+              signal: life.signal,
+              header: '会話の終了時に自動送信しますか',
+              message:
+                '「' +
+                redact(m.name, settings) +
+                '」で新しく開始する会話が対象です。終了時に他の人を含むマイクの確定発言を確認画面なしで ' +
+                connection.origin +
+                ' のバンク「' +
+                connection.bank +
+                '」に送ります。料金がかかる場合があります。端末で消しても外部に残ります。参加者全員の同意を得てください。',
+              confirm: '許可して保存',
+            }))
+          )
+            return
+          if (
+            life.signal.aborted ||
+            settings !== env.store.get().settings ||
+            stored !== env.store.get().modes.find((x) => x.id === m.id) ||
+            !page?.isConnected ||
+            document.hidden ||
+            env.nav.current() !== env.stackTab
+          )
+            return
+        } finally {
+          off()
+          page?.removeEventListener('ionViewWillLeave', cancel)
+          document.removeEventListener('visibilitychange', cancel)
+          window.removeEventListener('pagehide', cancel)
+          host?.removeEventListener('abort', cancel)
+        }
+      }
       await env.store.saveMode(ModeSchema.parse(m), stored ? edits : undefined, generated && !stored)
       setSavedId(m.id)
       setEdits({})
@@ -387,6 +448,7 @@ export function ModeEditorPage({ modeId, draft, generated }: { modeId?: string; 
           id: newId('mode'),
           name,
           builtin: false,
+          hindsight: undefined,
           cueAgent: undefined,
           actionAgent: undefined,
           namedLookup: false,
@@ -655,7 +717,11 @@ export function ModeEditorPage({ modeId, draft, generated }: { modeId?: string; 
             disabled={busy}
             checked={m.noSave}
             data-field="noSave"
-            onionChange={(e: Event) => set('noSave', evChecked(e))}
+            onionChange={(e: Event) => {
+              const value = evChecked(e)
+              set('noSave', value)
+              if (value) set('hindsight', undefined)
+            }}
           >
             <ion-label>
               保存しない
@@ -664,6 +730,30 @@ export function ModeEditorPage({ modeId, draft, generated }: { modeId?: string; 
           </ion-toggle>
         </ion-item>
       </ion-list>
+      {!env.controller.demo && connection && (
+        <ion-list inset={true}>
+          <ion-item>
+            <ion-toggle
+              data-field="hindsight"
+              checked={granted && !m.noSave}
+              disabled={busy || (!eligible && !granted)}
+              onionChange={(e: Event) => {
+                const enabled = evChecked(e)
+                if (enabled && !eligible) return
+                set(
+                  'hindsight',
+                  enabled ? { mode: m.id, revision: connection.revision, consent: crypto.randomUUID() } : undefined,
+                )
+              }}
+            >
+              Hindsightへ自動送信
+            </ion-toggle>
+          </ion-item>
+          <Hint>
+            保存後に始めた会話のマイクの発言を会話終了時に送ります。プライベート中や「保存しない」では送りません。接続設定を保存し直したら再度許可してください。
+          </Hint>
+        </ion-list>
+      )}
       <ion-list inset={true} data-testid="quick-action-list">
         <ion-list-header>
           <ion-label>クイック操作</ion-label>
