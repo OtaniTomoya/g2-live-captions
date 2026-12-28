@@ -7,6 +7,7 @@ export type Direction = 'ja-en' | 'x-ja'
 export type LangClass = 'ja' | 'other'
 
 export interface Unit {
+  readonly tabSession?: number
   readonly id: number
   /** Capture start of the first contributing final, independent of the idle deadline. */
   readonly startMs?: number

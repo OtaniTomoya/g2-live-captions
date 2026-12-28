@@ -1118,12 +1118,23 @@ describe('live session view', () => {
       translating: true,
       translations: [
         pair,
-        { ...pair, id: 2, source: 'Next', translation: '', state: 'failed', note: '上限のため翻訳しません' },
+        {
+          ...pair,
+          id: 2,
+          tabSession: 1,
+          source: 'Next',
+          translation: '',
+          state: 'failed',
+          note: '上限のため翻訳しません',
+        },
       ],
     })
     await settle()
     await ion($('[data-testid=live-tabs]'), 'ionChange', { value: 'pairs' })
     const text = $('[data-testid=live-translations]').textContent
+    const rows = document.querySelectorAll('[data-testid=live-translations] .turn')
+    expect(rows[0]?.textContent).toContain('タブ・原文')
+    expect(rows[1]?.textContent).not.toContain('タブ・原文')
     for (const part of [pair.source, pair.translation, '上限のため翻訳しません']) expect(text).toContain(part)
   })
   it('§64 displays code as inert text and never offers an incomplete copy', async () => {

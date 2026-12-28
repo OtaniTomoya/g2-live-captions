@@ -255,9 +255,9 @@ export class LensDriver {
 
   // ---- transcript ---------------------------------------------------------------------
 
-  private staleTranslation(startMs: number, text: string, language?: string) {
+  private staleTranslation(source: SpeechSource, startMs: number, text: string, language?: string) {
     const t = this.d.translation?.()
-    if (!t?.active || t.hidden) return false
+    if (!t?.active || t.hidden || (source === 'tab' && !t.tabEnabled)) return false
     const now = this.d.now()
     if (!t.engine.skipReason(startMs, now) || !t.languageFor(language ? { text, language } : { text })) return false
     // Late untranslated captions can arrive out of order. Ignore future times after clock rollback.
@@ -294,7 +294,7 @@ export class LensDriver {
     source: SpeechSource = 'mic',
   ): void {
     // Keep the result start for clearing a partial even if the final has less reliable word timing.
-    if (text && source === 'mic' && this.staleTranslation(speechStart, text, language)) return
+    if (text && this.staleTranslation(source, speechStart, text, language)) return
     const now = this.d.now()
     this.captions.setPartial(lensSpeech(text), speaker, startMs, now, source)
     if (text.trim() !== '') this.lastSpeechAt = now
@@ -309,8 +309,8 @@ export class LensDriver {
     language?: string,
     source: SpeechSource = 'mic',
   ) {
-    if (source === 'mic' && this.staleTranslation(startMs, text, language)) {
-      const p = this.captions.partial
+    if (this.staleTranslation(source, startMs, text, language)) {
+      const p = source === 'tab' ? this.captions.tabPartial : this.captions.partial
       if (p && p.startMs <= startMs) this.partial('', speaker, startMs, undefined, startMs, source)
       return []
     }

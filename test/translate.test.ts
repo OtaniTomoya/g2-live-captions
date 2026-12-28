@@ -978,3 +978,187 @@ describe('translation lens', () => {
     expect(fitTail('short', 200)).toBe('short')
   })
 })
+
+describe('translation across browser pairings', () => {
+  it('does not reuse tab text for microphone requests or another browser pairing', async () => {
+    const { e, t } = engine()
+    e.enqueue({ ...unit(1, 'Private words'), tabSession: 1 })
+    await settle()
+    e.enqueue(unit(2, 'Local words'))
+    await settle()
+    e.enqueue({ ...unit(3, 'Fresh browser'), tabSession: 2 })
+    await settle()
+    expect(t.calls[1]?.call.user).toBe(translationUser('Local words', []))
+    expect(t.calls[2]?.call.user).toBe(translationUser('Fresh browser', []))
+    expect(e.pairs[2]?.tabSession).toBe(2)
+  })
+  it('cancels pending and active tab requests without a late write or a lost microphone slot', async () => {
+    const { e, t } = engine()
+    const late = deferred()
+    const stream = vi.spyOn(t, 'stream').mockImplementationOnce(async (_, signal, onText) => {
+      const result = await late.promise
+      expect(signal.aborted).toBe(true)
+      onText(result)
+      return result
+    })
+    t.fallback = deferred().promise
+    e.enqueue({ ...unit(1, 'Tab active'), tabSession: 1 })
+    e.enqueue(unit(2, 'Microphone active'))
+    e.enqueue({ ...unit(3, 'Tab waiting'), tabSession: 1 })
+    e.enqueue(unit(4, 'Microphone waiting'))
+    await settle()
+    expect(stream).toHaveBeenCalledTimes(2)
+    e.cancelTab(1)
+    await settle()
+    expect(stream).toHaveBeenCalledTimes(3)
+    expect(stream.mock.calls[0]?.[1].aborted).toBe(true)
+    expect(stream.mock.calls[1]?.[1].aborted).toBe(false)
+    expect(stream.mock.calls[2]?.[0].user).toContain('Microphone waiting')
+    late.resolve('遅れた訳')
+    await settle()
+    expect(e.pairs.map((p) => p.state)).toEqual(['cancelled', 'streaming', 'cancelled', 'streaming'])
+    expect(e.pairs[0]?.translation).toBe('')
+    e.stop()
+  })
+})
+
+import { DEFAULT_SETTINGS } from '../src/config'
+import { LiveTranslation } from '../src/translate/live'
+
+function livePairing() {
+  const t = new StubTransport()
+  let clock = 100
+  const settings = { ...DEFAULT_SETTINGS, display: { ...DEFAULT_SETTINGS.display, liveLanguage: 'all' as const } }
+  const live = new LiveTranslation(
+    () => settings,
+    () => clock,
+    t,
+    { reserveTranslation: async () => null },
+    () => {},
+  )
+  live.configure(true)
+  const speech = (text: string) => ({ text, speaker: 'other' as const, language: 'en', startMs: clock, endMs: clock })
+  return { t, live, speech, advance: () => (clock += 100) }
+}
+
+it('revokes unsent speech without disturbing the microphone or accepting stale events', async () => {
+  const { t, live, speech, advance } = livePairing()
+  const old = live.allowTab()
+  old.final(speech('Remote pending'), [])
+  old.stop()
+  advance()
+  const next = live.allowTab()
+  old.final(speech('Old response.'), [])
+  old.stop()
+  live.final(speech('Local words waiting'), [])
+  next.gap()
+  next.utteranceEnd(300)
+  await settle()
+  expect(t.calls).toHaveLength(0)
+  next.final(speech('New remote words'), [])
+  live.gap()
+  await settle()
+  expect(t.calls.map((c) => c.call.user)).toEqual([translationUser('Local words waiting', [])])
+  next.gap()
+  await settle()
+  expect(t.calls.at(-1)?.call.user).toBe(translationUser('New remote words', []))
+  expect(live.engine.pairs.map((p) => p.tabSession)).toEqual([undefined, 2])
+  live.configure(false)
+})
+
+it('refuses audio captured before consent and invalidates a grant on pause', async () => {
+  const { t, live, speech, advance } = livePairing()
+  const early = speech('Before capture.')
+  advance()
+  const tab = live.allowTab()
+  tab.final(early, [])
+  live.configure(false)
+  live.configure(true)
+  tab.final(speech('After pause.'), [])
+  await settle()
+  expect(t.calls).toHaveLength(0)
+  expect(live.engine.pairs).toHaveLength(0)
+  live.configure(false)
+})
+
+it('cannot send after consent is withdrawn during the shared budget reservation', async () => {
+  const transport = new StubTransport()
+  const gate = deferred()
+  const signals: AbortSignal[] = []
+  const e = new TranslationEngine({
+    transport,
+    separateUnits: true,
+    reserveCall: async (signal) => {
+      if (signals.push(signal) === 1) await gate.promise
+      return true
+    },
+    maxTokens: () => 400,
+    onChange: () => {},
+    onStatus: () => {},
+  })
+  e.enqueue({ ...unit(1, 'Withdrawn.'), tabSession: 1 })
+  e.cancelTab(1)
+  e.enqueue(unit(2, 'Microphone.'))
+  gate.resolve('')
+  await settle()
+  expect(signals[0]?.aborted).toBe(true)
+  expect(transport.calls.map((x) => x.call.user)).toEqual([translationUser('Microphone.', [])])
+  expect(e.pairs.map((p) => p.state)).toEqual(['cancelled', 'done'])
+  expect(e.inFlightCount).toBe(0)
+})
+
+it('shares the provider cooldown and gives the next microphone phrase the cancelled tab trial', async () => {
+  let now = 0
+  const { e, t, used, statuses } = engine({ now: () => now })
+  t.replies = [new LlmError('rateLimit'), deferred().promise, new LlmError('rateLimit')]
+  try {
+    e.enqueue({ ...unit(1, 'First.'), tabSession: 1 })
+    await settle()
+    e.cancelTab(1)
+    e.enqueue(unit(2, 'Blocked.'))
+    expect(used()).toBe(1)
+    expect(e.pairs.at(-1)?.note).toBe(PAIR_NOTE.rateLimit)
+    now += 30001
+    e.enqueue({ ...unit(3, 'Retry.'), tabSession: 2 })
+    await settle()
+    e.enqueue(unit(4, 'Waiting.'))
+    expect(used()).toBe(2)
+    e.cancelTab(2)
+    await settle()
+    expect(t.calls[1]?.signal.aborted).toBe(true)
+    expect(t.calls[2]?.call.user).toBe(translationUser('Waiting.', []))
+    expect(statuses.at(-1)?.text).toBe(STATUS_TEXT.llmQuotaTranslate)
+    expect(e.inFlightCount).toBe(0)
+  } finally {
+    e.stop()
+  }
+})
+
+it('cancels every remaining chunk if tab consent ends during the first pair update', async () => {
+  const transport = new StubTransport()
+  const settings = { ...DEFAULT_SETTINGS, display: { ...DEFAULT_SETTINGS.display, liveLanguage: 'all' as const } }
+  let stop: (() => void) | undefined
+  const live = new LiveTranslation(
+    () => settings,
+    () => 100,
+    transport,
+    { reserveTranslation: async () => null },
+    () => {
+      const revoke = stop
+      stop = undefined
+      revoke?.()
+    },
+  )
+  live.configure(true)
+  const tab = live.allowTab()
+  stop = tab.stop
+  tab.final(
+    { text: 'A long remote lecture. '.repeat(60), speaker: 'other', startMs: 100, endMs: 100, language: 'en' },
+    [],
+  )
+  await settle()
+  expect(transport.calls).toHaveLength(0)
+  expect(live.engine.pairs.map((p) => p.state)).toEqual(['cancelled'])
+  expect(live.tabEnabled).toBe(false)
+  live.configure(false)
+})
