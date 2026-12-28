@@ -27,6 +27,7 @@ export async function sendOnEnd(
   settings: Settings,
   signal: AbortSignal,
   active: () => boolean,
+  verify: () => Promise<boolean>,
 ) {
   const abort = new AbortController()
   const owner = { settings, signal: AbortSignal.any([signal, abort.signal]), active }
@@ -52,7 +53,7 @@ export async function sendOnEnd(
   try {
     const preview = await previewSpeech(db, id, owner)
     if (!preview || preview.previous || !(await check())) return
-    await deliverPreview(db, preview, { ...owner, automatic: grant.consent })
+    await deliverPreview(db, preview, { ...owner, automatic: grant.consent, verify })
   } finally {
     sub.unsubscribe()
   }

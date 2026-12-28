@@ -136,6 +136,20 @@ export class AppStore {
       ? s.memoryConsent
       : undefined
   }
+  async verifyHindsight(settings: Settings) {
+    if (!settings.hindsight || settings.privateMode || this.deletion || this.data.settings !== settings) return false
+    const saved = await loadSettings(this.kv, { verifyOnly: true })
+    return (
+      !this.deletion &&
+      this.data.settings === settings &&
+      !saved.privateMode &&
+      saved.hindsight?.revision === settings.hindsight.revision &&
+      saved.hindsight.origin === settings.hindsight.origin &&
+      saved.hindsight.bank === settings.hindsight.bank &&
+      saved.hindsight.apiKey === settings.hindsight.apiKey
+    )
+  }
+
   async verifyMemory(id: string) {
     if (this.memoryDestination() !== id) return false
     const saved = await loadSettings(this.kv, { verifyOnly: true })
@@ -485,6 +499,7 @@ export class AppStore {
           }),
         ),
       get: () => this.get(),
+      verifyHindsight: (settings: Settings) => active() && this.verifyHindsight(settings),
       memoryDestination: () => this.memoryDestination(),
       summaryDestination: () => this.summaryDestination(),
       grantMemory: (s: Settings, active: () => boolean) => this.grantMemory(s, active),

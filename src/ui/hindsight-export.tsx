@@ -63,7 +63,7 @@ function Review({ settings, id, close }: { settings: Settings; id: string; close
     store.get().settings === settings &&
     nav.current() === stackTab &&
     !controller.playbackSignal?.aborted
-  const owner = { active, settings, signal }
+  const owner = { active, settings, signal, verify: async () => store.verifyHindsight(settings) }
   function lock() {
     life.abort()
     close()

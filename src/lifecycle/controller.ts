@@ -205,6 +205,7 @@ export interface LifecycleDeps {
   readonly pageWaitMs?: number
   readonly timeZone?: string
   /** After a finalization reached Dexie (session list refresh for glasses / system exits). */
+  readonly verifyHindsight?: (settings: Settings) => Promise<boolean>
   readonly onFinalized?: () => void
   /** §94 source and opaque connection generation. No generation means disconnected. */
   readonly agenda?: import('../agenda').Agenda
@@ -2365,7 +2366,11 @@ export class LifecycleController implements AppController {
     }
   }
 
-  private async exportEndedSpeech(id: string, grant: NonNullable<Mode['hindsight']>, lifetime: AbortSignal) {
+  private async exportEndedSpeech(
+    id: string,
+    grant: NonNullable<Mode['hindsight']>,
+    lifetime: AbortSignal | undefined,
+  ) {
     const settings = this.d.getSettings()
     const active = () =>
       !this.disposed &&
@@ -2382,7 +2387,16 @@ export class LifecycleController implements AppController {
       if (!active()) local.abort()
     })
     try {
-      await sendOnEnd(this.d.db, id, grant, settings, AbortSignal.any([lifetime, local.signal]), active)
+      if (lifetime)
+        await sendOnEnd(
+          this.d.db,
+          id,
+          grant,
+          settings,
+          AbortSignal.any([lifetime, local.signal]),
+          active,
+          async () => !!(await this.d.verifyHindsight?.(settings)),
+        )
     } catch {
       this.log('db', 'memory delivery unavailable')
     } finally {
@@ -2397,7 +2411,8 @@ export class LifecycleController implements AppController {
   }
 
   private async finalizeRun(run: Run, reason: string): Promise<EndResult> {
-    const exportLifetime = this.sharingLifetime.signal
+    const exportLifetime =
+      this.hubBackground || this.hubSuspended || globalThis.document?.hidden ? undefined : this.sharingLifetime.signal
     this.closeTab()
     run.presentation?.stop()
     this.dictation?.cancel()
@@ -2498,14 +2513,9 @@ export class LifecycleController implements AppController {
       if (reason === 'end' && !run.saveIncomplete && (r === 'saved' || r === 'savedWithMinutesJob'))
         this.lastSavedId = run.id
       this.d.onFinalized?.()
-      if (
-        reason === 'end' &&
-        !run.saveIncomplete &&
-        (r === 'saved' || r === 'savedWithMinutesJob') &&
-        run.exportGrant
-      ) {
-        void this.exportEndedSpeech(run.id, run.exportGrant, exportLifetime).catch(() =>
-          this.log('db', 'memory status unavailable'),
+      if (reason === 'end' && (r === 'saved' || r === 'savedWithMinutesJob') && run.exportGrant) {
+        void this.exportEndedSpeech(run.id, run.exportGrant, run.saveIncomplete ? undefined : exportLifetime).catch(
+          () => this.log('db', 'memory status unavailable'),
         )
       }
       const schedule = () => {

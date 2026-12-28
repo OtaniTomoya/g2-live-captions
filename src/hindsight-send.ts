@@ -2,6 +2,7 @@ import { z } from 'zod'
 import type { Settings } from './config'
 import type { AppDB } from './db'
 import { hindsightSpeech, retainSpeech, validDestination } from './hindsight'
+import { abortable } from './llm/client'
 
 const record = z.strictObject({
   started: z.int().nonnegative(),
@@ -57,7 +58,11 @@ export function previewSpeech(db: AppDB, id: string, owner: Owner) {
   return db.transaction('r', [db.sessions, db.segments, db.modes, db.deletion], () => snapshot(db, id, owner))
 }
 
-export async function deliverPreview(db: AppDB, preview: HindsightPreview, owner: Owner) {
+export async function deliverPreview(
+  db: AppDB,
+  preview: HindsightPreview,
+  owner: Owner & { verify: () => Promise<boolean> },
+) {
   const { settings, active, signal } = owner
   const connection = settings.hindsight
   if (!connection) return 'changed'
@@ -94,14 +99,20 @@ export async function deliverPreview(db: AppDB, preview: HindsightPreview, owner
   const { attempt, current } = reserved
   const { origin, bank, apiKey } = connection
   const reservedUntil = attempt.started + 30000
-  const result = await retainSpeech(
-    { origin, bank, apiKey },
-    { document: attempt.document, content: current.content },
-    settings,
-    signal,
-    () => active() && Date.now() >= attempt.started && Date.now() < reservedUntil,
-    reservedUntil,
-  )
+  const verified = await abortable(
+    Promise.resolve().then(owner.verify),
+    AbortSignal.any([signal, AbortSignal.timeout(5000)]),
+  ).catch(() => false)
+  const result = !verified
+    ? 'cancelled'
+    : await retainSpeech(
+        { origin, bank, apiKey },
+        { document: attempt.document, content: current.content },
+        settings,
+        signal,
+        () => active() && Date.now() >= attempt.started && Date.now() < reservedUntil,
+        reservedUntil,
+      )
   if (result !== 'unknown') {
     await db
       .transaction('rw', db.sessions, async () => {

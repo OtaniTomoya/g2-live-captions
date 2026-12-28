@@ -13,7 +13,7 @@ const settings = SettingsSchema.parse({ ...DEFAULT_SETTINGS, hindsight: connecti
 const request = vi.fn<typeof fetch>()
 const db = new AppDB(crypto.randomUUID())
 const id = crypto.randomUUID()
-const owner = { settings, signal: new AbortController().signal, active: () => true }
+const owner = { verify: async () => true, settings, signal: new AbortController().signal, active: () => true }
 beforeEach(async () => {
   const hosts = HINDSIGHT_ORIGINS as Set<string>
   const saved = [...hosts]
@@ -117,7 +117,7 @@ it.each(['manual', 'both', 'revoke', 'delete', 'incomplete', 'merged'])(
     const row = (await db.sessions.get(id))!
     const grant = { mode: row.modeId, revision: connection.revision, consent: crypto.randomUUID() }
     await db.modes.update(row.modeId, { hindsight: grant })
-    const auto = () => sendOnEnd(db, id, grant, settings, owner.signal, owner.active)
+    const auto = () => sendOnEnd(db, id, grant, settings, owner.signal, owner.active, async () => true)
     if (kind === 'incomplete' || kind === 'merged') {
       await db.sessions.update(id, kind === 'merged' ? { mergeId: crypto.randomUUID() } : { saveIncomplete: true })
       await auto()
