@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { backupCredential } from './backup-credential'
 import { containsStoredKey, type Settings } from './config'
 import type { AppDB } from './db'
+import { addDocument } from './files'
 import { hindsightSpeech } from './hindsight'
 
 const note = z.strictObject({
@@ -103,4 +104,27 @@ export function vaultZip(rows: VaultNote[], settings: Settings) {
     data[filename(row)] = new TextEncoder().encode(body)
   }
   return zipSync(data, { level: 0 })
+}
+export async function syncVault(db: AppDB, approved: VaultNote[], owner: Owner) {
+  return db.transaction('rw', [db.vault, db.deletion, db.files, db.fileBodies, db.modeFiles], async () => {
+    const rows = await vaultRows(db, owner)
+    if (!rows.length || JSON.stringify(rows) !== JSON.stringify(approved)) throw Error()
+    let added = 0
+    for (const row of rows) {
+      const body = vaultMarkdown(row, owner.settings)
+      if (!body || !allowed(owner)) throw Error()
+      const existing = await db.files.get({ vaultId: row.id })
+      if (existing) {
+        const content = await db.fileBodies.get(existing.id)
+        if (!content || content.kind || content.body !== body || existing.title !== filename(row)) throw Error()
+        continue
+      }
+      const id = crypto.randomUUID()
+      if (await db.modeFiles.where({ fileId: id }).count()) throw Error()
+      if (!(await addDocument(db, id, { title: filename(row), body }, row.id))) throw Error()
+      added++
+    }
+    if (!allowed(owner)) throw Error()
+    return { added, skipped: rows.length - added }
+  })
 }

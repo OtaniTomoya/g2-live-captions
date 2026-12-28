@@ -262,6 +262,7 @@ export class AppDB extends Dexie {
     this.version(15).stores({ cards: 'id' })
     this.version(19).stores({ reminders: 'id,at' })
     this.version(25).stores({ voices: 'id,modeId' })
+    this.version(29).stores({ files: 'id,folderId,&vaultId' })
     this.version(28).stores({ vault: 'id,&sessionId,created' })
     this.version(27).stores({ recordingLinks: 'group,sessionId,&[sessionId+origin]', recordingRemovals: 'group' })
     this.version(26).stores({ voices: 'id,modeId,expiresAt', voiceClock: 'id' })

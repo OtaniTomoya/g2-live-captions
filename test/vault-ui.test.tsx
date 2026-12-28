@@ -129,3 +129,14 @@ it('shows a failed OS share after leaving the foreground', async () => {
     vi.unstubAllGlobals()
   }
 })
+
+it('requires consent for copying to the document library and explains later AI use', async () => {
+  const h = await openNotes()
+  h.overlays.confirmAnswers.push(false, true)
+  await click(button('今すぐ資料に同期'))
+  expect(h.overlays.confirmMessages.at(-1)).toContain('本文がAIに送られる')
+  expect(await h.db.files.count()).toBe(0)
+  await click(button('今すぐ資料に同期'))
+  await vi.waitFor(() => expect(h.overlays.toasts.at(-1)?.message).toContain('1件追加'))
+  expect(await h.db.files.count()).toBe(1)
+})
