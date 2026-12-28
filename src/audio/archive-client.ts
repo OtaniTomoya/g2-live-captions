@@ -142,8 +142,10 @@ export function audioService(service: ArchiveService, signal: AbortSignal, activ
       await request({ op: 'wipe', revision })
     },
     async write(command: Extract<ArchiveCommand, { op: 'append' | 'seal' }>, bytes: Uint8Array<ArrayBuffer>) {
-      if (!bytes || !(command.op === 'append' || command.op === 'seal')) throw new ArchiveFailure('invalid')
-      const item = verifiedWrite(command, bytes)
+      const parsed = archiveCommand.safeParse(command)
+      if (!parsed.success || !bytes || !(parsed.data.op === 'append' || parsed.data.op === 'seal'))
+        throw new ArchiveFailure('invalid')
+      const item = verifiedWrite(parsed.data, bytes)
       if (!item) throw new ArchiveFailure('invalid')
       await request(item.command, item.bytes)
     },

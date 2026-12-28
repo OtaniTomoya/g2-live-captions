@@ -160,3 +160,12 @@ it('rejects arbitrary data and a different interval even when lengths agree', as
   })
   expect(fetcher).not.toHaveBeenCalled()
 })
+it('normalizes the interval UUID before comparing and sending the command', async () => {
+  const id = 'ABCDABCD-1234-4567-89AB-ABCDEFABCDEF'
+  const cipher = await intervalCipher(secret, group, id, signal)
+  const bytes = await cipher.seal(1, 2)
+  fetcher.mockResolvedValueOnce(new Response(null, { status: 204 }))
+  await client.write({ op: 'seal', interval: id, seq: 1 }, bytes)
+  const headers = new Headers(fetcher.mock.calls[0]?.[1]?.headers)
+  expect(JSON.parse(headers.get('x-archive-command')!)).toEqual({ op: 'seal', interval: id.toLowerCase(), seq: 1 })
+})
