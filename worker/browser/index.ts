@@ -86,7 +86,7 @@ function equal(a: string, b: string) {
 type Peer = { ws: Socket; expires: number; window: number; count: number }
 
 import { createMachine, getInitialSnapshot, getNextSnapshot, type SnapshotFrom } from 'xstate'
-import { alphabet, maxImageFrame } from '../../src/browser-protocol'
+import { alphabet, audioFrameBytes, audioReceiptMs, audioWindow, maxImageFrame } from '../../src/browser-protocol'
 
 const flow = createMachine({
   initial: 'offer',
@@ -112,6 +112,7 @@ type Session = {
   code: string
   tries: number
   end: number
+  audioDeadlines?: number[]
   pendingUntil: number
   id: number
   state: SnapshotFrom<typeof flow>
@@ -159,7 +160,11 @@ export class BrowserRelay {
           peer.window = t
           peer.count = 0
         }
-        if (++peer.count > 10) return close()
+        const liveAudio =
+          this.current?.audioDeadlines &&
+          this.current.state.matches('ready') &&
+          (peer === this.current.host || peer === this.current.phone)
+        if (++peer.count > (liveAudio ? 60 : 10)) return close()
         peer.expires = t + 45000
         const s = this.current
         const raw = event.data
@@ -174,9 +179,20 @@ export class BrowserRelay {
             new DataView(raw).getUint32(0) !== s.id + 1
           )
             return close()
-          advance(s, 'image')
+          if (s.audioDeadlines) {
+            if (
+              !s.state.matches('ready') ||
+              raw.byteLength !== audioFrameBytes ||
+              s.audioDeadlines.length >= audioWindow
+            )
+              return close()
+            s.audioDeadlines.push(t + audioReceiptMs)
+            s.pendingUntil = s.audioDeadlines[0]!
+          } else {
+            advance(s, 'image')
+            s.pendingUntil = t + 60000
+          }
           s.id++
-          s.pendingUntil = t + 60000
           this.send(s.phone, raw)
         } else {
           if (raw.length > 512 || /[^ -~]/.test(raw)) return close()
@@ -190,6 +206,7 @@ export class BrowserRelay {
               code,
               tries: 0,
               end: t + 60000,
+              ...(data.media === 'audio' ? { audioDeadlines: [] } : {}),
               pendingUntil: 0,
               id: 0,
               state: getInitialSnapshot(flow),
@@ -201,6 +218,10 @@ export class BrowserRelay {
               this.send(peer, { type: 'mailOpen' })
             } else this.send(peer, { type: 'offer', code })
           } else if (!host && !s.phone && offer === s) {
+            if ((data.type !== 'join' && data.type !== 'mailJoin') || (data.media === 'audio') !== !!s.audioDeadlines) {
+              if (++s.tries >= 5) this.drop(s.host)
+              return close()
+            }
             if (s.state.matches('mail') && data.type === 'mailJoin') {
               advance(s, 'mailJoin')
               s.phone = peer
@@ -229,10 +250,21 @@ export class BrowserRelay {
           } else if (data.type === 'approve') {
             advance(s, host ? 'browser' : 'phone')
             if (s.state.matches('ready')) {
+              if (s.audioDeadlines) {
+                for (const participant of [s.host, s.phone]) {
+                  participant.window = t
+                  participant.count = 0
+                }
+              }
               s.end = t + 14400000
               this.send(s.phone, { type: 'ready' })
               this.send(s.host, { type: 'ready' })
             }
+          } else if (!host && data.type === 'ack' && s.audioDeadlines) {
+            if (!s.audioDeadlines.length || data.id !== s.id - s.audioDeadlines.length + 1) return close()
+            s.audioDeadlines.shift()
+            s.pendingUntil = s.audioDeadlines[0] ?? 0
+            this.send(s.host, data)
           } else if (!host && data.type === 'ack' && data.id === s.id) {
             advance(s, 'ack')
             s.pendingUntil = 0

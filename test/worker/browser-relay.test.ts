@@ -365,3 +365,125 @@ it('does not redeem an expired mail invitation even before timer cleanup', async
   expect((await confirm(send.mock.calls[0]![0])).status).toBe(403)
   await Promise.all([pc.ended, app.ended])
 })
+
+async function audioPeers(approve = true) {
+  const pc = await connect(host)
+  pc.send({ type: 'start', key: env.BROWSER_KEY, media: 'audio' })
+  const offer = await pc.next()
+  if (offer.type !== 'offer') throw Error()
+  const app = await connect(phone)
+  app.send({ type: 'join', code: offer.code, publicKey: point, media: 'audio' })
+  expect(await pc.next()).toEqual({ type: 'recipient', publicKey: point })
+  pc.send({ type: 'enc', enc: point })
+  expect(await app.next()).toEqual({ type: 'enc', enc: point })
+  if (!approve) return { pc, app }
+  pc.send({ type: 'approve' })
+  app.send({ type: 'approve' })
+  for (const side of [pc, app]) expect(await side.next()).toEqual({ type: 'ready' })
+  return { pc, app }
+}
+it('allows a second of sequential audio in flight and releases slots in order', async () => {
+  const { pc, app } = await audioPeers()
+  for (let i = 1; i <= 25; i++) pc.ws.send(image(i, 1304))
+  await expect.poll(() => app.messages.length).toBe(25)
+  for (let i = 1; i <= 25; i++) {
+    expect(app.messages.shift()).toEqual(image(i, 1304))
+    app.send({ type: 'ack', id: i })
+  }
+  await expect.poll(() => pc.messages.length).toBe(25)
+  expect(pc.messages.at(-1)).toEqual({ type: 'ack', id: 25 })
+  pc.ws.send(image(26, 1304))
+  await expect.poll(() => app.messages.length).toBe(1)
+})
+it.each(['size', 'overflow', 'direction', 'sequence', 'ack', 'early', 'expired'])('ends audio on %s', async (kind) => {
+  const { pc, app } = await audioPeers()
+  if (kind === 'early') app.send({ type: 'ack', id: 1 })
+  else if (kind === 'size') pc.ws.send(image(1, 1305))
+  else if (kind === 'overflow') for (let id = 1; id <= 26; id++) pc.ws.send(image(id, 1304))
+  else if (kind === 'direction') app.ws.send(image(1, 1304))
+  else if (kind === 'sequence') pc.ws.send(image(2, 1304))
+  else {
+    pc.ws.send(image(1, 1304))
+    pc.ws.send(image(2, 1304))
+    await expect.poll(() => app.messages.length).toBe(2)
+    if (kind === 'expired')
+      await runInDurableObject(env.BROWSER.getByName('owner'), (relay) => {
+        Reflect.set(Reflect.get(relay, 'current'), 'pendingUntil', Date.now())
+      })
+    app.send({ type: 'ack', id: kind === 'expired' ? 1 : 2 })
+  }
+  await Promise.all([pc.ended, app.ended])
+})
+
+it.each([true, false])('rejects cross-purpose joins before disclosing keys, email %s', async (mail) => {
+  const pc = await connect(host)
+  pc.send({ type: mail ? 'mailStart' : 'start', key: env.BROWSER_KEY, media: 'audio' })
+  const offer = await pc.next()
+  const app = await connect(phone)
+  app.send(
+    offer.type === 'offer'
+      ? { type: 'join', code: offer.code, publicKey: point }
+      : { type: 'mailJoin', publicKey: point },
+  )
+  await app.ended
+  expect(pc.messages).toEqual([])
+})
+it('accepts a matched audio email pair only after confirmation', async () => {
+  const send = vi.spyOn(BrowserRelay.prototype, 'sendInvitation').mockResolvedValue(undefined)
+  const pc = await connect(host)
+  pc.send({ type: 'mailStart', key: env.BROWSER_KEY, media: 'audio' })
+  expect(await pc.next()).toEqual({ type: 'mailOpen' })
+  const app = await connect(phone)
+  app.send({ type: 'mailJoin', publicKey: point, media: 'audio' })
+  for (const side of [pc, app]) expect(await side.next()).toEqual({ type: 'mailPair' })
+  pc.send({ type: 'invite' })
+  for (const side of [pc, app]) expect(await side.next()).toEqual({ type: 'mailSent' })
+  expect((await confirm(send.mock.calls[0]![0])).status).toBe(204)
+  expect((await pc.next()).type).toBe('mailApproved')
+  expect(await pc.next()).toEqual({ type: 'recipient', publicKey: point })
+})
+it('keeps each original deadline when earlier audio is acknowledged', async () => {
+  const { pc, app } = await audioPeers()
+  for (let id = 1; id <= 3; id++) pc.ws.send(image(id, 1304))
+  await expect.poll(() => app.messages.length).toBe(3)
+  const relay = env.BROWSER.getByName('owner')
+  const deadline = await runInDurableObject(relay, (instance) => {
+    const s = Reflect.get(instance, 'current') as { audioDeadlines: number[]; pendingUntil: number }
+    const limit = Date.now() + 1500
+    s.audioDeadlines = [limit - 100, limit, limit + 100]
+    s.pendingUntil = limit - 100
+    return limit
+  })
+  app.send({ type: 'ack', id: 1 })
+  expect(await pc.next()).toEqual({ type: 'ack', id: 1 })
+  pc.ws.send(image(4, 1304))
+  await expect.poll(() => app.messages.length).toBe(4)
+  expect(await runInDurableObject(relay, (instance) => Reflect.get(instance, 'current').pendingUntil)).toBe(deadline)
+})
+it('never converts an image offer to tab audio', async () => {
+  const { pc, code } = await start()
+  const app = await connect(phone)
+  app.send({ type: 'join', code, media: 'audio', publicKey: point })
+  await app.ended
+  expect(pc.messages).toEqual([])
+})
+it('does not forward audio after only one approval', async () => {
+  const { pc, app } = await audioPeers(false)
+  pc.send({ type: 'approve' })
+  pc.ws.send(image(1, 1304))
+  await Promise.all([pc.ended, app.ended])
+  expect(app.messages).toEqual([])
+})
+it.each(['pc', 'app'] as const)('starts a fresh audio rate window for %s on mutual approval', async (side) => {
+  const peers = await audioPeers()
+  const peer = peers[side]
+  const counts = await runInDurableObject(env.BROWSER.getByName('owner'), (instance) => {
+    const s = Reflect.get(instance, 'current')
+    return [s.host.count, s.phone.count]
+  })
+  expect(counts).toEqual([0, 0])
+  for (let n = 0; n < 60; n++) peer.send({ type: 'ping' })
+  peer.send({ type: 'ping' })
+  await Promise.all([peers.pc.ended, peers.app.ended])
+  expect(peer.messages).toEqual(Array.from({ length: 60 }, () => ({ type: 'pong' })))
+})

@@ -47,6 +47,7 @@ agents.
 - When a chunk is done (a usable build), open `dev` → `main`, get it reviewed the same way, merge.
 
 ## Repo map
+- §160 src/browser-protocol.ts, src/browser-image.ts and worker/browser/index.ts separate audio from images. See test/browser-image.test.ts and test/worker/browser-relay.test.ts.
 - §159 worker/browser/invite.ts handles optional email pairing with browser-channel.ts. See test/browser-invite.test.ts and test/worker/browser-relay.test.ts.
 - §158 src/ui/browser-receiver.tsx pairs once per screenshot in chat-photo.tsx. See test/history.test.tsx.
 - §157 browser-extension builds the private screenshot side panel. See test/browser-capture.test.ts, browser-panel.test.ts and relay-origin.test.ts.
