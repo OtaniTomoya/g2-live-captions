@@ -474,3 +474,16 @@ it('does not forward audio after only one approval', async () => {
   await Promise.all([pc.ended, app.ended])
   expect(app.messages).toEqual([])
 })
+it.each(['pc', 'app'] as const)('starts a fresh audio rate window for %s on mutual approval', async (side) => {
+  const peers = await audioPeers()
+  const peer = peers[side]
+  const counts = await runInDurableObject(env.BROWSER.getByName('owner'), (instance) => {
+    const s = Reflect.get(instance, 'current')
+    return [s.host.count, s.phone.count]
+  })
+  expect(counts).toEqual([0, 0])
+  for (let n = 0; n < 60; n++) peer.send({ type: 'ping' })
+  peer.send({ type: 'ping' })
+  await Promise.all([peers.pc.ended, peers.app.ended])
+  expect(peer.messages).toEqual(Array.from({ length: 60 }, () => ({ type: 'pong' })))
+})

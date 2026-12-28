@@ -250,6 +250,12 @@ export class BrowserRelay {
           } else if (data.type === 'approve') {
             advance(s, host ? 'browser' : 'phone')
             if (s.state.matches('ready')) {
+              if (s.audioDeadlines) {
+                for (const participant of [s.host, s.phone]) {
+                  participant.window = t
+                  participant.count = 0
+                }
+              }
               s.end = t + 14400000
               this.send(s.phone, { type: 'ready' })
               this.send(s.host, { type: 'ready' })
