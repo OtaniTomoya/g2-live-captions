@@ -1,16 +1,18 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
-import { availableCalendar, calendarClient, confirmation } from '../calendar-connection'
+import { availableCalendar, calendarClient, confirmation, driveClient } from '../calendar-connection'
+import { driveOrigin } from '../providers'
 import { evValue, Hint, Page } from './common'
 import { useData, useEnv } from './env'
 
 const manual = 'Googleアカウントでこのアプリのアクセス許可を取り消してください。'
-export function CalendarPage() {
+export function CalendarPage({ drive = false }: { drive?: boolean }) {
+  const service = drive ? 'drive' : 'calendar'
   const { store, controller, nav, overlays } = useEnv()
-  const {
-    settings: { calendar },
-  } = useData()
-  const client = calendarClient(store)
-  const origin = availableCalendar()
+  const { settings } = useData()
+  const calendar = settings[service]
+  const restricted = drive && settings.privateMode
+  const client = drive ? driveClient(store) : calendarClient(store)
+  const origin = drive ? driveOrigin() : availableCalendar()
   const [pair, setPair] = useState<Awaited<ReturnType<typeof client.begin>>>()
   const [code, type] = useState('')
   const [message, say] = useState('')
@@ -29,6 +31,9 @@ export function CalendarPage() {
     type('')
     say(message)
   }
+  useLayoutEffect(() => {
+    if (restricted && !calendar && !committing.current && job.current) cancel('プライベート中は連携できません。')
+  }, [restricted, calendar])
   function expired() {
     if (pair && !pair.current()) {
       cancel('コードの期限が切れました。最初からやり直してください。')
@@ -68,6 +73,7 @@ export function CalendarPage() {
       !store.active() ||
       nav.current() !== 'settings' ||
       controller.demo ||
+      (restricted && !calendar) ||
       expired() ||
       (pair && !confirmation.safeParse(code).success)
     )
@@ -90,8 +96,10 @@ export function CalendarPage() {
       if (calendar) {
         if (
           !(await overlays.confirm({
-            header: 'カレンダーの連携を解除しますか',
-            message: 'スマホの連携情報と予定を消し、Googleの許可を取り消します。元の予定は消えません。',
+            header: drive ? 'ドライブの連携を解除しますか' : 'カレンダーの連携を解除しますか',
+            message: drive
+              ? 'スマホの連携情報を消し、Googleの許可を取り消します。保存した文書は残ります。'
+              : 'スマホの連携情報と予定を消し、Googleの許可を取り消します。元の予定は消えません。',
             confirm: '解除する',
             destructive: true,
           }))
@@ -99,7 +107,7 @@ export function CalendarPage() {
           say('')
           return
         }
-        if (task.signal.aborted || calendar.generation !== store.get().settings.calendar?.generation) return
+        if (task.signal.aborted || calendar.generation !== store.get().settings[service]?.generation) return
         committing.current = true
         say('解除しています…')
         const { revoked, cleared } = await client.disconnect()
@@ -119,7 +127,7 @@ export function CalendarPage() {
           type('')
           say('連携しました。')
           if (store.active() && (!mounted.current || nav.current() !== 'settings'))
-            overlays.toast('カレンダーを連携しました。')
+            overlays.toast(drive ? 'ドライブを連携しました。' : 'カレンダーを連携しました。')
         }
       } else {
         const next = await client.begin(task.signal)
@@ -151,15 +159,27 @@ export function CalendarPage() {
       }
     }
   }
-  const blocked = controller.demo || !origin
+  const blocked = controller.demo || !origin || restricted
   return (
-    <Page title="Google カレンダー" back={true}>
-      <Hint>
-        本人のメインカレンダーから今日と続く14日分の予定を読み取ります。グラスで別の期間を開くと、最大42日分の件名と日時を追加で読み取ります。変更はできません。予定の一覧は当日限りで、アプリを閉じると消えます。
-      </Hint>
-      <Hint>
-        会話開始時に開催中か10分以内に始まる予定があれば、件名・説明・参加者の表示名をグラスの準備メモに使い、自動ヒントのために設定したAIへ送ります。保存する会話では、復元用のメモを当日限り端末に残します。
-      </Hint>
+    <Page title={drive ? 'Google ドライブ' : 'Google カレンダー'} back={true}>
+      {drive ? (
+        <>
+          <Hint>
+            会話の要約をGoogle
+            ドキュメントに保存するための連携です。このアプリで使うファイルの表示・編集・作成・削除を許可します。アプリからは会話ごとの文書を作成・更新し、削除は行いません。連携するだけで会話は送信されません。
+          </Hint>
+          {restricted && <Hint>プライベート中は新たに連携できません。</Hint>}
+        </>
+      ) : (
+        <>
+          <Hint>
+            本人のメインカレンダーから今日と続く14日分の予定を読み取ります。グラスで別の期間を開くと、最大42日分の件名と日時を追加で読み取ります。変更はできません。予定の一覧は当日限りで、アプリを閉じると消えます。
+          </Hint>
+          <Hint>
+            会話開始時に開催中か10分以内に始まる予定があれば、件名・説明・参加者の表示名をグラスの準備メモに使い、自動ヒントのために設定したAIへ送ります。保存する会話では、復元用のメモを当日限り端末に残します。
+          </Hint>
+        </>
+      )}
       <Hint>組織の管理者が連携を制限している場合があります。テスト公開中は7日ごとに再認証が必要です。</Hint>
       {controller.demo ? (
         <Hint>デモでは連携できません。</Hint>
@@ -178,7 +198,7 @@ export function CalendarPage() {
             color="danger"
             disabled={busy || controller.demo}
             onClick={run}
-            data-testid="calendar-remove"
+            data-testid={service + '-remove'}
           >
             連携を解除
           </ion-button>
@@ -208,7 +228,7 @@ export function CalendarPage() {
                       autocomplete="off"
                       value={code}
                       disabled={busy}
-                      data-field="calendarCode"
+                      data-field={service + 'Code'}
                       onionInput={(e: Event) => {
                         if (!expired()) type(evValue(e).trim().toUpperCase())
                       }}
@@ -221,7 +241,7 @@ export function CalendarPage() {
               expand="block"
               disabled={busy || (!!pair && !confirmation.safeParse(code).success)}
               onClick={run}
-              data-testid="calendar-submit"
+              data-testid={service + '-submit'}
             >
               {pair ? '確認して連携' : '連携を開始'}
             </ion-button>
@@ -230,7 +250,7 @@ export function CalendarPage() {
                 fill="clear"
                 disabled={!!pair && busy}
                 onClick={() => cancel('連携を中止しました。')}
-                data-testid="calendar-cancel"
+                data-testid={service + '-cancel'}
               >
                 中止
               </ion-button>

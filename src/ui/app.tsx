@@ -1,7 +1,7 @@
 import { render } from 'preact'
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'preact/hooks'
 import type { Agenda } from '../agenda'
-import { calendarClient, revokeCalendar } from '../calendar-connection'
+import { calendarClient, driveClient, revokeCalendar, revokeDrive } from '../calendar-connection'
 import { eraseMail } from '../reminder-mail'
 import { watchReminders } from '../reminders'
 import { useChatExpiry } from './chat-history'
@@ -300,6 +300,9 @@ export function mountApp(root: HTMLElement, deps: AppDeps): Env {
     }
     const client = calendarClient(screens.store)
     client.stop()
+    const drive = driveClient(screens.store)
+    drive.stop()
+    let driveRemoval = drive.revocation
     const removing = client.revocation
     let removal: Promise<string> | undefined = screens.taskScreen.mailRemoval
     let revocation: Promise<boolean> | undefined
@@ -319,6 +322,8 @@ export function mountApp(root: HTMLElement, deps: AppDeps): Env {
         await deps.store.deleteAll(() => {
           const mail = deps.store.get().settings.mail
           if (mail) removal = eraseMail(mail)
+          const driveRecord = deps.store.get().settings.drive
+          if (driveRecord) driveRemoval ??= revokeDrive(driveRecord)
           const record = deps.store.get().settings.calendar
           if (record) revocation ??= revokeCalendar(record)
           showStartup(root, 'データを削除しています…')
@@ -337,25 +342,20 @@ export function mountApp(root: HTMLElement, deps: AppDeps): Env {
       deps.translate?.clearPrivateData()
       revocation ??= removing
       if (revocation) showStartup(root, 'スマホ内のデータを削除しました。カレンダーの許可を解除しています…')
+      if (driveRemoval) showStartup(root, 'スマホ内のデータを削除しました。ドライブの許可を解除しています…')
       if (removal) showStartup(root, 'スマホ内のデータを削除しました。通知メールの予約を取り消しています…')
       const notice = await removal
-      const manual = revocation && !(await revocation)
+      const manual =
+        (revocation && !(await revocation) ? 'Googleアカウントでカレンダーの許可を取り消してください。' : '') +
+        (driveRemoval && !(await driveRemoval) ? 'Googleアカウントでドライブの許可を取り消してください。' : '')
       mount()
       release?.()
       if (notice) {
-        overlays.toast(
-          'スマホ内のデータを削除しました。' +
-            notice +
-            (manual ? 'Googleアカウントでカレンダーの許可を取り消してください。' : ''),
-          'medium',
-        )
+        overlays.toast('スマホ内のデータを削除しました。' + notice + manual, 'medium')
         return
       }
       if (manual) {
-        overlays.toast(
-          'スマホ内のデータを削除しました。Googleアカウントでカレンダーの許可を取り消してください。',
-          'danger',
-        )
+        overlays.toast('スマホ内のデータを削除しました。' + manual, 'danger')
         return
       }
       overlays.toast('スマホ内のデータを削除しました')

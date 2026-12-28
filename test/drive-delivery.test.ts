@@ -1,0 +1,175 @@
+import { afterEach, expect, it, vi } from 'vitest'
+import { DEFAULT_SETTINGS, SettingsSchema } from '../src/config'
+import { deliverDrive } from '../src/drive-delivery'
+
+const marker = crypto.randomUUID()
+const token = 'synthetic-token'
+const id = 'file_1'
+const base = {
+  settings: SettingsSchema.parse(DEFAULT_SETTINGS),
+  marker,
+  token,
+  signal: new AbortController().signal,
+  active: () => true,
+  current: async () => true,
+  outline: [{ heading: '要点', items: ['項目'], checkbox: false }],
+}
+const network = vi.fn<typeof fetch>()
+afterEach(() => {
+  network.mockReset()
+  vi.unstubAllGlobals()
+})
+const meta = {
+  id,
+  version: '1',
+  ownedByMe: true,
+  shared: false,
+  trashed: false,
+  capabilities: { canEdit: true },
+  mimeType: 'application/vnd.google-apps.document',
+  appProperties: { g2Document: marker },
+}
+const doc = {
+  documentId: id,
+  revisionId: 'a',
+  tabs: [
+    {
+      tabId: 't.0',
+      documentTab: {
+        body: {
+          content: [
+            { sectionBreak: {}, endIndex: 1 },
+            { startIndex: 1, endIndex: 2, paragraph: { elements: [{ textRun: { content: '\n' } }] } },
+          ],
+        },
+      },
+    },
+  ],
+}
+const result = { documentId: id, writeControl: { requiredRevisionId: 'b' } }
+const update = { kind: 'update' as const, previous: { id, revision: 'a', version: '1' } }
+function setup(...values: unknown[]) {
+  vi.stubGlobal('fetch', network)
+  for (const v of values) network.mockResolvedValueOnce(Response.json(v))
+}
+it('creates exactly one private document and captures only the acknowledged version', async () => {
+  const after = { ...doc, revisionId: 'b' }
+  setup({ id }, doc, meta, doc, result, after, { ...meta, version: '2' }, after)
+  expect(await deliverDrive({ ...base, action: { kind: 'create' } })).toEqual({
+    ok: true,
+    receipt: { id, revision: 'b', version: '2', fingerprint: expect.any(String) },
+  })
+  const calls = network.mock.calls
+  expect(calls.filter((c) => c[1]?.method === 'POST')).toHaveLength(2)
+  expect(calls[0]![0]).toBe('https://www.googleapis.com/drive/v3/files?fields=id')
+  expect(calls[0]![1]!.body).not.toContain('項目')
+  expect(calls[4]![0]).toBe('https://docs.googleapis.com/v1/documents/file_1:batchUpdate')
+  expect(JSON.parse(String(calls[4]![1]!.body)).writeControl.requiredRevisionId).toBe('a')
+  for (const [url, init] of calls) {
+    expect(String(url)).not.toContain(token)
+    expect(init).toMatchObject({
+      headers: { Authorization: 'Bearer ' + token },
+      credentials: 'omit',
+      redirect: 'error',
+      cache: 'no-store',
+      referrerPolicy: 'no-referrer',
+    })
+  }
+})
+it.each([
+  { shared: true },
+  { ownedByMe: false },
+  { trashed: true },
+  { capabilities: { canEdit: false } },
+  { appProperties: { g2Document: crypto.randomUUID() } },
+  { id: 'other' },
+])('refuses an unsafe target %#', async (change) => {
+  setup(doc, { ...meta, ...change }, doc)
+  expect((await deliverDrive({ ...base, action: update })).ok).toBe(false)
+  expect(network.mock.calls.every((c) => c[1]?.method === 'GET')).toBe(true)
+})
+it.each([
+  { files: [] },
+  { files: [{ id }, { id }] },
+  { files: [{ id }], incompleteSearch: true },
+  { files: [{ id }], nextPageToken: 'more' },
+])('never creates after a lost response %#', async (list) => {
+  setup(list)
+  expect((await deliverDrive({ ...base, action: { kind: 'recover' } })).ok).toBe(false)
+  expect(network).toHaveBeenCalledOnce()
+  expect(network.mock.calls[0]![1]!.method).toBe('GET')
+})
+it('rejects a change between checks and a change since the last write', async () => {
+  const changed = { ...doc, revisionId: 'x' }
+  setup(doc, meta, changed, changed, { ...meta, version: '3' }, changed)
+  for (let i = 0; i < 2; i++) expect((await deliverDrive({ ...base, action: update })).ok).toBe(false)
+  expect(network.mock.calls.every((c) => c[1]?.method === 'GET')).toBe(true)
+})
+it('stops on cancellation before dispatch', async () => {
+  setup()
+  expect((await deliverDrive({ ...base, action: update, current: async () => false })).ok).toBe(false)
+  expect(network).not.toHaveBeenCalled()
+})
+it.each(['create', 'update'])('does not retry when the %s reply is lost', async (kind) => {
+  if (kind === 'update') setup(doc, meta, doc)
+  else setup()
+  network.mockRejectedValueOnce(new Error('synthetic'))
+  const outcome = await deliverDrive({ ...base, action: kind === 'create' ? { kind: 'create' } : update })
+  expect(outcome).toEqual({ ok: false, reason: 'unknown' })
+  expect(network.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1)
+})
+it('never records a later manual edit as its own write', async () => {
+  const changed = { ...doc, revisionId: 'manual' }
+  setup(doc, meta, doc, result, changed, { ...meta, version: '3' }, changed)
+  expect(await deliverDrive({ ...base, action: update })).toEqual({ ok: true, receipt: { id, revision: 'b' } })
+})
+it('retains the acknowledged revision on loss of post-write connectivity', async () => {
+  setup(doc, meta, doc, result)
+  network.mockRejectedValueOnce(new Error('offline'))
+  expect(await deliverDrive({ ...base, action: update })).toEqual({ ok: true, receipt: { id, revision: 'b' } })
+})
+it('refuses to overwrite a nonempty file found via recovery', async () => {
+  const edited = {
+    ...doc,
+    tabs: [
+      {
+        tabId: 't.0',
+        documentTab: {
+          body: {
+            content: [
+              { sectionBreak: {}, endIndex: 1 },
+              { startIndex: 1, endIndex: 4, paragraph: { elements: [{ textRun: { content: '編集\n' } }] } },
+            ],
+          },
+        },
+      },
+    ],
+  }
+  setup({ files: [{ id }] }, edited, meta, edited)
+  expect(await deliverDrive({ ...base, action: { kind: 'recover' } })).toEqual({ ok: false, reason: 'conflict' })
+  expect(network.mock.calls.every((c) => c[1]?.method === 'GET')).toBe(true)
+})
+it('stops if the local authorization is withdrawn after the metadata check', async () => {
+  setup(doc, meta, doc)
+  let counter = 0
+  expect(await deliverDrive({ ...base, action: update, current: async () => ++counter < 4 })).toEqual({
+    ok: false,
+    reason: 'cancelled',
+  })
+  expect(network).toHaveBeenCalledTimes(3)
+})
+
+it('requires the same content and formatting when only the Drive version still matches', async () => {
+  const after = { ...doc, revisionId: 'b' }
+  setup(doc, meta, doc, result, after, { ...meta, version: '2' }, after)
+  const saved = await deliverDrive({ ...base, action: update })
+  if (!saved.ok) throw Error()
+  network.mockReset()
+  const edited = { ...doc, revisionId: 'c', tabs: [{ ...doc.tabs[0], title: 'changed' }] }
+  setup(edited, { ...meta, version: '2' }, edited)
+  expect(await deliverDrive({ ...base, action: { kind: 'update', previous: saved.receipt } })).toEqual({
+    ok: false,
+    reason: 'conflict',
+  })
+  expect(network.mock.calls.every((c) => c[1]?.method === 'GET')).toBe(true)
+})

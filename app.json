@@ -39,6 +39,7 @@
         "https://huggingface.co",
         "https://us.aws.cdn.hf.co",
         "https://www.googleapis.com",
+        "https://docs.googleapis.com",
         "https://oauth2.googleapis.com",
         "https://www.wikidata.org",
         "https://commons.wikimedia.org",
