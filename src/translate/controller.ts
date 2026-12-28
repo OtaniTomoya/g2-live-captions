@@ -137,6 +137,7 @@ export class TranslateController implements AppController {
   private todayCalls: number | null | undefined
   private readonly usage: ReturnType<typeof watchDailyUsage>
   private readonly speech = new SttSession((event) => this.onStt(event))
+  private hostedSession = ''
   private sttRecordKey = ''
   /** Last STT status kind of the current engine (resume restarts gaveUp/error). */
   private manualRetry = false
@@ -336,6 +337,7 @@ export class TranslateController implements AppController {
     this.units.reset()
     this.partial = ''
     this.target = llmForUse(settings, 'translate')
+    this.hostedSession = crypto.randomUUID()
     this.running = true
     this.mic = from === 'glasses' ? 'glasses' : settings.mic
     this.settingsMic = settings.mic
@@ -511,6 +513,7 @@ export class TranslateController implements AppController {
       const lang = this.d.getSettings().fallbackSpeech
       const create = (cb: (e: SttEvent) => void) =>
         this.sttFactory(translationSttRecord(record), cb, {
+          ...(record.presetId === 'hosted' && { hostedSession: this.hostedSession }),
           languageHints: TRANSLATE_HINTS,
           preferWordStart: true,
         })

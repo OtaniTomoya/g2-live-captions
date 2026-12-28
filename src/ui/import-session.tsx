@@ -9,6 +9,7 @@ import { useData, useEnv } from './env'
 import { useTextPicker } from './files'
 import { useRecords } from './people'
 import { useRecording } from './recording'
+import { SpeechContextList } from './speech-context'
 import { useWrite } from './tasks'
 
 export function ImportPage() {
@@ -37,6 +38,7 @@ function ImportForm({ generation, signal }: { generation: string; signal: AbortS
   const options = modes.filter((m) => !m.noSave && !isCaptionsOnly(m))
   const [mode, choose] = useState<Mode>()
   const selected = options.find((m) => m.id === mode?.id && m.name === mode.name)
+  const [context, setContext] = useState<import('../stt/hosted-tags').SpeechContext[]>([])
   const [body, set] = useState('')
   const [error, report] = useState('')
   const [reading, read] = useState(false)
@@ -44,7 +46,8 @@ function ImportForm({ generation, signal }: { generation: string; signal: AbortS
   const pending = useRef(false)
   const { busy, run } = useWrite('取り込みに失敗しました。空き容量を確認して、もう一度保存してください。')
   const parsed = useMemo(() => transcriptInput(body, settings), [body, settings])
-  const audio = useRecording(selected, signal, !!body || busy || reading || saved, (text) => {
+  const audio = useRecording(selected, signal, !!body || busy || reading || saved, (text, items) => {
+    setContext(items)
     set(text)
     report('')
   })
@@ -130,6 +133,7 @@ function ImportForm({ generation, signal }: { generation: string; signal: AbortS
             value={body}
             onionInput={(e: Event) => {
               if (!audio.active.current && !audio.locked && !pending.current && !busy) {
+                if (!evValue(e)) setContext([])
                 set(evValue(e))
                 report('')
               }
@@ -138,6 +142,7 @@ function ImportForm({ generation, signal }: { generation: string; signal: AbortS
         </ion-item>
       </ion-list>
       {audio.content}
+      <SpeechContextList items={context} />
       {reading && <Hint>読み込み中…</Hint>}
       {error && <WarnCard>{error}</WarnCard>}
       {body && parsed.error && <WarnCard>{parsed.error}</WarnCard>}
@@ -164,8 +169,10 @@ function ImportForm({ generation, signal }: { generation: string; signal: AbortS
                 body,
                 () => store.get().settings,
                 () => valid() && active(),
+                context,
               ),
             () => {
+              setContext([])
               finish(true)
               set('')
               void store.refreshSessions()

@@ -35,8 +35,14 @@ export function importTranscript(
   body: string,
   getSettings: () => Settings,
   active: () => boolean,
+  speechContext: readonly import('./stt/hosted-tags').SpeechContext[] = [],
 ): Promise<Result> {
   const settings = getSettings()
+  if (
+    speechContext.length > 5000 ||
+    speechContext.some((item) => unsafeTranscript(item.label + ' ' + item.text, settings))
+  )
+    return Promise.resolve('changed')
   const input = transcriptInput(body, settings)
   if (settings.privateMode || !input.lines?.length || isCaptionsOnly(mode) || mode.noSave)
     return Promise.resolve('changed')
@@ -56,6 +62,7 @@ export function importTranscript(
         modeId: mode.id,
         modeName: mode.name,
         imported: 'text',
+        ...(speechContext.length && { speechContext }),
         startedAt: at,
         endedAt: at,
         lastActiveAt: at,

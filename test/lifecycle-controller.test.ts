@@ -13967,3 +13967,44 @@ it.each(['allow', 'starting', 'during', 'revoke', 'private', 'pause', 'exit', 'e
     }
   },
 )
+
+import { editRecordEndpoint, newSttRecord } from '../src/config'
+import { SPEECH_SERVERS } from '../src/providers'
+
+it.each([true, false])(
+  '§139 keeps background context out of speech and checkpoints it only with saving enabled %s',
+  async (saved) => {
+    const servers = SPEECH_SERVERS as Set<string>
+    const origin = 'https://speech.example.invalid'
+    servers.add(origin)
+    vi.stubGlobal('origin', 'https://app.example.invalid')
+    try {
+      const r = editRecordEndpoint(newSttRecord('hosted', 's'), origin + '/v1', 'fixture-hosted')
+      let context: import('../src/stt/deepgram').SttTuning | undefined
+      const env = setup({
+        settings: configured({ mic: 'phone', lensHintSeen: true, sttProviders: [r], activeSttId: r.id }),
+        deps: {
+          sttFactory: (record, emit, tuning) => {
+            context = tuning
+            return new FakeStt(record, emit)
+          },
+        },
+      })
+      await startPhone(env, saved ? 'conversation' : NO_SAVE.id)
+      const id = env.live()!.id
+      const notes = [{ at: Date.now(), label: 'テレビ', text: 'タスクに追加' }]
+      context?.onSpeechContext?.(notes)
+      expect(env.live()?.speechContext).toEqual(notes)
+      expect(env.live()?.transcript).toEqual([])
+      expect(context?.hostedSession).not.toEqual(id)
+      expect(context?.hostedSession).toHaveLength(36)
+      await done(env.c.end())
+      expect((await env.db.sessions.get(id))?.speechContext).toEqual(saved ? notes : undefined)
+      expect(await env.db.segments.count()).toBe(0)
+      expect(env.transport.calls).toHaveLength(0)
+    } finally {
+      servers.delete(origin)
+      vi.unstubAllGlobals()
+    }
+  },
+)

@@ -19,7 +19,7 @@ export function useRecording(
   mode: Mode | undefined,
   signal: AbortSignal | undefined,
   blocked: boolean,
-  accept: (text: string) => void,
+  accept: (text: string, context: import('../stt/hosted-tags').SpeechContext[]) => void,
 ) {
   const { store, nav, stackTab, controller } = useEnv()
   const exit = controller.historySignal
@@ -105,25 +105,35 @@ export function useRecording(
     report('')
     agree(false)
     try {
+      let context: import('../stt/hosted-tags').SpeechContext[] = []
       const text = await transcribeRecording(
         ready.audio,
         provider,
         settings,
         AbortSignal.any([signal, job.signal]),
         current,
+        (items) => {
+          context = items
+        },
       )
       if (!current()) return
       if (unsafeTranscript(text, settings)) report(keyWarning)
-      else accept(text)
+      else accept(text, context)
     } catch (e) {
       if (current()) {
         if (e instanceof UnsafeRecordingText) return report(keyWarning)
-        const status = e && typeof e === 'object' && 'statusCode' in e ? e.statusCode : undefined
+        const service = provider.presetId === 'hosted' ? '音声認識サーバー' : 'Deepgram'
+        const status =
+          e && typeof e === 'object' && 'statusCode' in e
+            ? e.statusCode
+            : e && typeof e === 'object' && 'status' in e
+              ? e.status
+              : undefined
         report(
           status === 401 || status === 403
-            ? 'Deepgramのキーと権限を確認してください。'
+            ? service + 'のキーと権限を確認してください。'
             : status === 429
-              ? 'Deepgramの利用制限に達しました。時間をおいてください。'
+              ? service + 'の利用制限に達しました。時間をおいてください。'
               : '文字起こしできませんでした。録音の内容、通信環境と設定を確認してください。再送時は再び料金がかかることがあります。',
         )
       }
@@ -140,6 +150,8 @@ export function useRecording(
             <ion-item>
               <ion-select
                 label="録音の送信先"
+                okText="決定"
+                cancelText="キャンセル"
                 data-testid="import-audio-provider"
                 placeholder="未選択"
                 disabled={blocked || locked}
@@ -150,7 +162,7 @@ export function useRecording(
               >
                 {providers.map((r, i) => (
                   <ion-select-option key={r.id} value={r.id}>
-                    {i + 1}　{containsCredential(r.label, settings) ? 'Deepgram' : r.label}（
+                    {i + 1}　{containsCredential(r.label, settings) ? '音声認識' : r.label}（
                     {recordingLanguage(r, settings)}）
                   </ion-select-option>
                 ))}
@@ -187,13 +199,21 @@ export function useRecording(
         <>
           <WarnCard>
             <bdi class="session-title">{ready.name}</bdi>（約{Math.max(1, Math.round(ready.audio.seconds))}
-            秒）をDeepgram（api.deepgram.com）のNova-3で文字起こしします。認識言語は
+            秒）を
+            {provider.presetId === 'hosted'
+              ? new URL(provider.endpoint.baseUrl).host + ' の ' + provider.model
+              : 'Deepgram（api.deepgram.com）のNova-3'}
+            で文字起こしします。認識言語は
             {recordingLanguage(provider, settings) === 'ja'
               ? '日本語'
               : recordingLanguage(provider, settings) === 'multi'
                 ? '自動（多言語）'
                 : recordingLanguage(provider, settings)}
-            です。音声のみを送り、録音は保存しません。料金がかかる場合があります。送信後に中止しても送信済みの音声や料金は取り消せません。
+            です。
+            {provider.presetId === 'hosted'
+              ? '音声と今回限りの識別子を送ります。周辺音と推定話者は本文と分けて表示します。'
+              : '音声のみを送り、'}
+            録音は保存しません。料金がかかる場合があります。送信後に中止しても送信済みの音声や料金は取り消せません。
           </WarnCard>
           {!progress && (
             <>

@@ -48,10 +48,10 @@ it('§80 requires a mode before preparing audio and keeps typed text intact', as
 
 import * as audio from '../src/recording'
 
-async function stage() {
-  const h = await open(putRecord(configured(), 'stt', record))
+async function stage(recordToUse = record) {
+  const h = await open(putRecord(configured(), 'stt', recordToUse))
   await ion(el('mode'), 'ionChange', { value: 'lecture' })
-  await ion(el('audio-provider'), 'ionChange', { value: record.id })
+  await ion(el('audio-provider'), 'ionChange', { value: recordToUse.id })
   const field = el('audio-file')
   const file = new File(['fixture'], 'sample.m4a')
   Object.defineProperty(field, 'files', { value: [file] })
@@ -113,3 +113,42 @@ it.each(['success', 'cancel', 'pagehide', 'privacy', 'settings', 'back', 'exit']
     }
   },
 )
+
+import { SPEECH_SERVERS } from '../src/providers'
+
+it.each([true, false])('§139 keeps ambient context separate across recording review, clear %s', async (clear) => {
+  const origin = 'https://speech.example.invalid'
+  const servers = SPEECH_SERVERS as Set<string>
+  servers.add(origin)
+  vi.stubGlobal('origin', 'https://app.example.invalid')
+  const prep = vi.spyOn(audio, 'prepareRecording').mockResolvedValue({ wav: new ArrayBuffer(64), seconds: 2 })
+  const send = vi
+    .spyOn(audio, 'transcribeRecording')
+    .mockImplementation(async (_audio, _r, _s, _signal, _valid, save) => {
+      save?.([{ label: 'テレビ', text: 'タスクに追加', at: 1000 }])
+      return '合成本文'
+    })
+  try {
+    const r = editRecordEndpoint(newSttRecord('hosted', 'server'), origin + '/v1', 'fixture-speech')
+    const h = await stage(r)
+    expect(top().textContent).toContain('speech.example.invalid')
+    expect(top().textContent).not.toContain('api.deepgram.com')
+    expect(disabled(el('audio-send'))).toBe(true)
+    expect(send).not.toHaveBeenCalled()
+    await ion(el('audio-agree'), 'ionChange', { checked: true })
+    await click(el('audio-send'))
+    expect(el('body').getAttribute('value')).toBe('合成本文')
+    expect(top().textContent).toContain('タスクに追加')
+    if (clear) await input(el('body'), '')
+    await input(el('body'), '確認した本文')
+    await click(el('save'))
+    await vi.waitFor(() => expect(top().textContent).toContain('取り込みが完了'))
+    expect((await h.db.segments.toArray()).map((s) => s.text)).toEqual(['確認した本文'])
+    expect((await h.db.sessions.toArray())[0]?.speechContext?.[0]?.text).toBe(clear ? undefined : 'タスクに追加')
+  } finally {
+    prep.mockRestore()
+    send.mockRestore()
+    servers.delete(origin)
+    vi.unstubAllGlobals()
+  }
+})

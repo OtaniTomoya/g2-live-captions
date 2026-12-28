@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from 'preact/hooks'
 import { activeLlm, activeStt, type LlmRecord, newLlmRecord, newSttRecord, recordChip, type SttRecord } from '../config'
 import { localDay } from '../db'
-import { LLM_PRESETS, STT_PRESETS } from '../providers'
+import { LLM_PRESETS, sttPresets } from '../providers'
 import { evValue, Hint } from './common'
 import { Discovery, SetupRecap } from './discovery'
 import { type Env, errorText, useData, useEnv } from './env'
@@ -146,7 +146,7 @@ export function Onboarding({ close }: { close: () => void }) {
                   value={speechPreset}
                   onionChange={(e: Event) => setSpeechPreset(evValue(e))}
                 >
-                  {STT_PRESETS.map((p) => (
+                  {sttPresets().map((p) => (
                     <ion-select-option key={p.id} value={p.id}>
                       {p.name}
                     </ion-select-option>
@@ -155,7 +155,7 @@ export function Onboarding({ close }: { close: () => void }) {
               </ion-item>
             </ion-list>
             <Hint>
-              音声認識（{STT_PRESETS.find((p) => p.id === sttDraft.presetId)?.name}）
+              音声認識（{sttPresets().find((p) => p.id === sttDraft.presetId)?.name}）
               {settings.localSpeech
                 ? 'は外部の音声認識に戻したときに使います。現在は端末内で認識します。'
                 : 'のキーを入力して保存すると、このサービスを使います。'}

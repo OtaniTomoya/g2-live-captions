@@ -48,6 +48,7 @@ import { automaticTitle, postStatus } from './postprocess'
 import { RecapPanel } from './recap'
 import { RetentionNotice, useRetentionHold } from './retention'
 import { SessionChat } from './session-chat'
+import { SpeechContextList } from './speech-context'
 import { ExpiredScreen } from './store'
 import { ActionControls } from './tasks'
 import { TranscriptDraft } from './transcript-edit'
@@ -1032,6 +1033,7 @@ export function SessionDetailPage({
             <ion-label>{reading ? 'グラスの閲覧を終了' : 'グラスで読む'}</ion-label>
           </ion-item>
         )}
+        <SpeechContextList items={s.speechContext} />
         <RingNotes notes={s.ringNotes} persisted />
         {s.endedAt !== null && <SessionPlace key={id} id={id} />}
         <RetentionNotice id={id} />

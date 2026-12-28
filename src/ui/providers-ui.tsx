@@ -18,7 +18,7 @@ import {
   validateLlmRecord,
   validateSttRecord,
 } from '../config'
-import { CUSTOM_PRESET_ID, LLM_PRESETS, type ProviderKind, SONIOX_LANGUAGES, STT_PRESETS } from '../providers'
+import { CUSTOM_PRESET_ID, LLM_PRESETS, type ProviderKind, SONIOX_LANGUAGES, sttPresets } from '../providers'
 import { evValue, Hint, invalid, Page, RecordChip } from './common'
 import { errorText, useController, useData, useEnv } from './env'
 import { MicSegment } from './home'
@@ -55,7 +55,7 @@ export function ProviderListPage({ kind }: { kind: ProviderKind }) {
             ...LLM_PRESETS.map((p) => ({ text: p.name, value: p.id })),
             { text: 'その他（登録済みの接続先）', value: CUSTOM_PRESET_ID },
           ]
-        : STT_PRESETS.map((p) => ({ text: p.name, value: p.id }))
+        : sttPresets().map((p) => ({ text: p.name, value: p.id }))
     const presetId = await env.overlays.choose({ header: '接続先を追加', options: presets })
     if (!presetId) return
     const rec = kind === 'llm' ? newLlmRecord(presetId, newId(kind)) : newSttRecord(presetId, newId(kind))
@@ -266,6 +266,7 @@ export function ProviderForm<T extends LlmRecord | SttRecord>({
       field === 'apiKey' ? d.newKey : field === 'baseUrl' ? d.baseUrl : (d as unknown as Record<string, string>)[field]
     return touched[field] || (value ?? '') !== '' || (field === 'apiKey' && keyWillDrop) ? i.message : undefined
   }
+  const hosted = kind === 'stt' && record.presetId === 'hosted'
   const geminiSpeech = kind === 'stt' && record.presetId === 'gemini-speech'
   const realtime = kind === 'stt' && record.presetId === 'realtime'
   const soniox = kind === 'stt' && record.presetId === 'soniox'
@@ -344,7 +345,7 @@ export function ProviderForm<T extends LlmRecord | SttRecord>({
             autocorrect="off"
             spellcheck={false}
             placeholder={kind === 'llm' ? 'https://…/v1' : 'wss://…/v1'}
-            readonly={soniox || realtime || geminiSpeech}
+            readonly={soniox || realtime || geminiSpeech || hosted}
             value={d.baseUrl}
             ref={invalid(err('baseUrl'))}
             errorText={err('baseUrl')}
@@ -519,6 +520,11 @@ export function ProviderForm<T extends LlmRecord | SttRecord>({
           の米国接続先を使います。接続中は無音の間も料金がかかります。接続テストは無音を送り、音声認識の料金がかかる場合があります。言語を優先しても別の言語で認識されることがあります。翻訳モードでは日本語と英語を手がかりに自動判定します。
         </Hint>
       ) : null}
+      {hosted ? (
+        <Hint>
+          音声を上記のサーバーに送ります。接続テストでは約0.5秒の無音を送ります。管理者に保存方針と料金を確認してください。字幕は発話の区切りごとに表示されます。話者の名前はサーバーによる推定です。
+        </Hint>
+      ) : null}
       {geminiSpeech ? (
         <Hint>
           音声はGoogleに送信され、料金がかかる場合があります。発話を約5秒までの区間に分け、区間ごとに1日のAI呼び出しを1回使います。接続テストも約0.5秒の無音を送り、1回使います。字幕は区切りの後に表示されます。生成AIが話していない内容を補うことがあります。音声認識用のAPIキーはこの端末に保存します。
@@ -529,7 +535,7 @@ export function ProviderForm<T extends LlmRecord | SttRecord>({
           音声はOpenAIに送信され、料金がかかります。接続テストは約0.5秒の無音を送ります。音声認識専用のAPIキーをこの端末に保存します。翻訳モードでは日本語と英語を手がかりにします。自動認識では発話の言語が分からず、会話中に翻訳されない場合があります。
         </Hint>
       ) : null}
-      {kind === 'stt' && !soniox && !realtime && !geminiSpeech && d.languageMode === 'multi' ? (
+      {kind === 'stt' && !soniox && !realtime && !geminiSpeech && !hosted && d.languageMode === 'multi' ? (
         <Hint>1回の会話で2つの言語が混ざるときに使います。</Hint>
       ) : null}
       {offline && <Hint>端末内の認識を使用中です。外部の設定を保存しても認識先は切り替わりません。</Hint>}

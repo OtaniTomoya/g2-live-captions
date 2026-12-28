@@ -47,6 +47,7 @@ agents.
 - When a chunk is done (a usable build), open `dev` → `main`, get it reviewed the same way, merge.
 
 ## Repo map
+- §139 src/stt/hosted-{request,tags}.ts and gemini.ts share batch capture. src/recording.ts handles replay. src/ui/speech-context.tsx displays separate session context. Tests in test/hosted*, gemini, recording and lifecycle-controller.
 - §138 src/stt/gemini*.ts handle Gemini speech, detection, WAV and guarded HTTP. segmented.ts shares recovery and dictation shutdown with Realtime. Tests in test/gemini*.test.ts and test/gemini-ui.test.tsx.
 - §137 src/stt/realtime.ts, realtime-socket.ts and realtime-worker.ts connect OpenAI speech. speech-detector.ts and local-audio.ts share packaged VAD with local-worker.ts. convert.ts, handoff.ts, pump.ts and turns.ts track samples, handoff and ordered commits. Tests in realtime-audio, realtime-socket, local-audio and ui-settings.
 - §134 src/ui/agents.tsx and store.ts bind automatic recap sharing to settings and a Dexie v22 grant. Lifecycle, postprocess.ts, recap-store.ts and terminal.ts check the destination and source before sharing. Tests in postprocess, recap-job, lifecycle-controller, ui-settings and ui-session.

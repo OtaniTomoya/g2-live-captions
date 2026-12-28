@@ -58,6 +58,7 @@ export interface PostJob {
   attempts: number
 }
 export interface SessionRow {
+  readonly speechContext?: readonly import('./stt/hosted-tags').SpeechContext[]
   readonly ringNotes?: readonly string[]
   readonly mergeId?: string
   /** §79 uses import time for ordering and retention. */
@@ -337,7 +338,7 @@ export async function appendMinutesIfSaved(db: AppDB, rows: readonly MinuteRow[]
 export async function checkpoint(
   db: AppDB,
   id: string,
-  patch: Pick<SessionRow, 'state' | 'gaps' | 'costUsd' | 'saveIncomplete'>,
+  patch: Pick<SessionRow, 'speechContext' | 'state' | 'gaps' | 'costUsd' | 'saveIncomplete'>,
   at: number,
 ): Promise<void> {
   // A queued snapshot can predate a committed reservation. Never restore its count or estimate.
@@ -346,6 +347,7 @@ export async function checkpoint(
     state,
     gaps,
     lastActiveAt: at,
+    ...(patch.speechContext && { speechContext: patch.speechContext }),
     ...(saveIncomplete ? { saveIncomplete: true } : {}),
   })
 }
@@ -384,7 +386,12 @@ export async function finalizeSession(
     if (!s) return 'missing'
     if (s.endedAt !== null) return 'already'
     const speech = await db.segments.where('sessionId').equals(id).count()
-    if (!speech && !s.ringNotes?.length && !(await db.cues.where('sessionId').equals(id).count())) {
+    if (
+      !speech &&
+      !s.speechContext?.length &&
+      !s.ringNotes?.length &&
+      !(await db.cues.where('sessionId').equals(id).count())
+    ) {
       await db.places.delete(id)
       await db.sessions.delete(id)
       return 'deleted'
