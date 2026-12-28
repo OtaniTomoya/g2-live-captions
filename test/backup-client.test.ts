@@ -180,3 +180,35 @@ it('rejects generation times beyond the device date range', async () => {
   send.mockResolvedValueOnce(Response.json({ revision, generations: [row] }))
   await expect(service().list()).rejects.toMatchObject({ reason: 'invalid' })
 })
+
+it('retains the attempted generation on a lost upload receipt and requires a fresh list', async () => {
+  const db = new AppDB(crypto.randomUUID())
+  try {
+    await db.open()
+    const { bytes } = await createSnapshot(db, settings, () => true, new AbortController().signal)
+    const c = service()
+    send.mockResolvedValueOnce(Response.json({ revision, generations: [] })).mockRejectedValueOnce(Error('offline'))
+    await c.list()
+    const failure = await c.put(revision, secret, bytes).catch((e) => e)
+    const command = JSON.parse(new Headers(send.mock.calls[1]?.[1]?.headers).get('x-backup-command')!)
+    expect(command).toMatchObject({ op: 'put', revision, id: expect.any(String) })
+    expect(failure).toMatchObject({ reason: 'unknown', generation: command.id })
+    await expect(c.put(revision, secret, bytes)).rejects.toMatchObject({ reason: 'changed' })
+    expect(send).toHaveBeenCalledTimes(2)
+  } finally {
+    await db.delete()
+  }
+})
+
+it('invalidates the list when a read sees a changed revision', async () => {
+  const c = service()
+  const id = crypto.randomUUID()
+  const row = { id, base: crypto.randomUUID(), size: 29, created: 1, expires: 1 + backupLifetime }
+  send
+    .mockResolvedValueOnce(Response.json({ revision, generations: [row] }))
+    .mockResolvedValueOnce(new Response(null, { status: 412 }))
+  await c.list()
+  await expect(c.read(revision, id, secret)).rejects.toMatchObject({ reason: 'changed' })
+  await expect(c.wipe(revision)).rejects.toMatchObject({ reason: 'changed' })
+  expect(send).toHaveBeenCalledTimes(2)
+})
