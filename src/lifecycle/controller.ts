@@ -205,6 +205,7 @@ export interface LifecycleDeps {
   readonly pageWaitMs?: number
   readonly timeZone?: string
   /** After a finalization reached Dexie (session list refresh for glasses / system exits). */
+  readonly verifyHindsight?: (settings: Settings) => Promise<boolean>
   readonly onFinalized?: () => void
   /** §94 source and opaque connection generation. No generation means disconnected. */
   readonly agenda?: import('../agenda').Agenda
@@ -293,7 +294,11 @@ function startUse(mode: Mode, ai: ConversationAI) {
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
+import { autoGrant, sendOnEnd } from '../hindsight-auto'
+
 interface Run {
+  exportGrant?: NonNullable<Mode['hindsight']>
+
   matching?: LiveVoice | undefined
   voiceConsent?: string | undefined
   voiceFailed?: boolean
@@ -2001,6 +2006,7 @@ export class LifecycleController implements AppController {
     const selectedAtStart = this.d.getModes().find((m) => m.id === opts.modeId)
     const routesAtStart = this.d.getSettings()
     const consentAtStart = this.d.postprocess?.memoryDestination?.()
+    const initialGrant = autoGrant(selectedAtStart, routesAtStart)
     if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)
     const page = this.renderer.whenCreated(this.d.pageWaitMs ?? PAGE_WAIT_MS)
     const revision = this.micRevision
@@ -2062,6 +2068,8 @@ export class LifecycleController implements AppController {
     }
     if (run.persisted && !presentation && run.ai.showMinutes && !isCaptionsOnly(mode))
       run.memoryConsent = consentAtStart
+    if (run.persisted && !presentation && initialGrant && autoGrant(mode, settings)?.consent === initialGrant.consent)
+      run.exportGrant = initialGrant
     if (presentation) run.presentation = presentation
     presentation?.watch(this.d.db, () => this.invalidateScript(run))
     this.expireMeeting()
@@ -2358,7 +2366,53 @@ export class LifecycleController implements AppController {
     }
   }
 
+  private async exportEndedSpeech(
+    id: string,
+    grant: NonNullable<Mode['hindsight']>,
+    lifetime: AbortSignal | undefined,
+  ) {
+    const settings = this.d.getSettings()
+    const active = () =>
+      !this.disposed &&
+      !this.hubBackground &&
+      !this.hubSuspended &&
+      !globalThis.document?.hidden &&
+      settings === this.d.getSettings() &&
+      autoGrant(
+        this.d.getModes().find((m) => m.id === grant.mode),
+        settings,
+      )?.consent === grant.consent
+    const local = new AbortController()
+    const off = this.d.subscribe(() => {
+      if (!active()) local.abort()
+    })
+    try {
+      if (lifetime)
+        await sendOnEnd(
+          this.d.db,
+          id,
+          grant,
+          settings,
+          AbortSignal.any([lifetime, local.signal]),
+          active,
+          async () => !!(await this.d.verifyHindsight?.(settings)),
+        )
+    } catch {
+      this.log('db', 'memory delivery unavailable')
+    } finally {
+      off()
+    }
+    const sessions = this.d.db.sessions
+    await this.d.db.transaction('rw', sessions, async () => {
+      const row = await sessions.get(id)
+      if (row && !row.hindsight) await sessions.update(id, { hindsightSkipped: true })
+    })
+    if (!this.disposed) this.d.onFinalized?.()
+  }
+
   private async finalizeRun(run: Run, reason: string): Promise<EndResult> {
+    const exportLifetime =
+      this.hubBackground || this.hubSuspended || globalThis.document?.hidden ? undefined : this.sharingLifetime.signal
     this.closeTab()
     run.presentation?.stop()
     this.dictation?.cancel()
@@ -2459,6 +2513,11 @@ export class LifecycleController implements AppController {
       if (reason === 'end' && !run.saveIncomplete && (r === 'saved' || r === 'savedWithMinutesJob'))
         this.lastSavedId = run.id
       this.d.onFinalized?.()
+      if (reason === 'end' && (r === 'saved' || r === 'savedWithMinutesJob') && run.exportGrant) {
+        void this.exportEndedSpeech(run.id, run.exportGrant, run.saveIncomplete ? undefined : exportLifetime).catch(
+          () => this.log('db', 'memory status unavailable'),
+        )
+      }
       const schedule = () => {
         this.finishing.delete(run.id)
         if (processing) this.retryProcessing()

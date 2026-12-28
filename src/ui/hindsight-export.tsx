@@ -6,7 +6,7 @@ import { deliverPreview, type HindsightPreview, previewSpeech } from '../hindsig
 import { Hint } from './common'
 import { useData, useEnv } from './env'
 
-const outcome = {
+export const outcome = {
   pending:
     '前回の送信結果が分かりません。端末の時刻とHindsight側の状態を確認し、送信から30秒以上経ってからやり直してください。',
   accepted: '受付済みです。保存処理の完了は確認できません。',
@@ -21,6 +21,11 @@ export function HindsightExport({ session }: { session: SessionRow }) {
   const { settings } = useData()
   const [opened, set] = useState<Settings>()
   const connection = settings.hindsight
+  const status = session.hindsight
+    ? '前回の送信：' + outcome[session.hindsight.state]
+    : session.hindsightSkipped
+      ? '自動送信を見送りました。'
+      : ''
   if (
     !connection ||
     settings.privateMode ||
@@ -28,13 +33,10 @@ export function HindsightExport({ session }: { session: SessionRow }) {
     session.endedAt === null ||
     !validDestination(connection, settings)
   )
-    return null
+    return status ? <Hint>Hindsight　{status}</Hint> : null
   return (
     <>
-      <Hint>
-        Hindsightへ書き込みます。
-        {opened !== settings && session.hindsight && '前回の送信：' + outcome[session.hindsight.state]}
-      </Hint>
+      <Hint>Hindsightへ書き込みます。{opened !== settings && status}</Hint>
       {opened === settings ? (
         <Review key={session.id} settings={settings} id={session.id} close={() => set(undefined)} />
       ) : (
@@ -61,7 +63,7 @@ function Review({ settings, id, close }: { settings: Settings; id: string; close
     store.get().settings === settings &&
     nav.current() === stackTab &&
     !controller.playbackSignal?.aborted
-  const owner = { active, settings, signal }
+  const owner = { active, settings, signal, verify: async () => store.verifyHindsight(settings) }
   function lock() {
     life.abort()
     close()

@@ -227,3 +227,5 @@ module.
 - §197 src/ui/hindsight-settings.tsx manages a revision-bound connection in src/config.ts. See test/hindsight-settings.test.tsx.
 
 - §198 src/hindsight-send.ts reserves a send on the session row. src/ui/hindsight-export.tsx presents the preview from session exports. See test/hindsight-{send,export}.test.*.
+
+- §199 src/hindsight-auto.ts checks mode consent for new conversations at start and normal end. See test/lifecycle-controller.test.ts and test/ui-settings.test.tsx.

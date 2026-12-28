@@ -39,7 +39,7 @@ import {
   sessionText,
   transcriptItems,
 } from './format'
-import { HindsightExport } from './hindsight-export'
+import { outcome as deliveryOutcome, HindsightExport } from './hindsight-export'
 import { HistoryPage } from './history'
 import { ImportPage } from './import-session'
 import { MinuteList, RingNotes } from './live'
@@ -417,6 +417,11 @@ function SessionLibrary({
                     )}
                     {s.mergeId && groups.has(s.mergeId) && <p>結合済み</p>}
                     {date}
+                    {s.hindsight ? (
+                      <p>Hindsight　{deliveryOutcome[s.hindsight.state]}</p>
+                    ) : s.hindsightSkipped ? (
+                      <p>Hindsightへの自動送信を見送りました。</p>
+                    ) : null}
                     {s.saveIncomplete ? <p>一部を保存できませんでした</p> : null}
                     <p>
                       {sessionLength(s)}　AI費用 {fmtEstimate(s)}
@@ -985,6 +990,7 @@ export function SessionDetailPage({
             </ion-label>
           </ion-item>
           <RetentionNotice id={id} />
+
           {s.saveIncomplete && <WarnCard>{SAVE_INCOMPLETE_NOTICE}</WarnCard>}
           {s.endMinutesLimited && <WarnCard>{endMinutesNotice(s)}</WarnCard>}
           {exportControls}
@@ -1090,6 +1096,7 @@ export function SessionDetailPage({
           </ion-note>
         </ion-item>
       </ion-list>
+
       {s.saveIncomplete ? <WarnCard>{SAVE_INCOMPLETE_NOTICE}</WarnCard> : null}
       {s.endMinutesLimited ? <WarnCard>{endMinutesNotice(s)}</WarnCard> : null}
       {s.endedAt !== null && segments.length > 0 && (
