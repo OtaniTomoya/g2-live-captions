@@ -1,22 +1,23 @@
 import { z } from 'zod'
 import { backupCredential } from './backup-credential'
-import { containsStoredKey, type Settings } from './config'
+import { containsStoredKey, githubKeyConflict, type Settings } from './config'
 import type { AppDB } from './db'
+import {
+  branch,
+  type GithubDestination,
+  githubDestination,
+  githubToken,
+  login,
+  repo,
+  sameDestination,
+} from './github-connection'
 import { abortable } from './llm/client'
 import { GITHUB_ORIGIN } from './providers'
 import { limitedBody } from './search'
 import { type VaultNote, vaultFilename, vaultMarkdown } from './vault'
 
-const login = z.string().regex(/^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?$/)
-const repo = z
-  .string()
-  .regex(/^[a-zA-Z0-9_.-]{1,100}$/)
-  .refine((s) => s !== '.' && s !== '..')
-const branch = z
-  .string()
-  .min(1)
-  .max(255)
-  .refine((s) => !/[\p{C}\s?#%\\]/u.test(s) && !s.split('/').some((v) => !v || v === '.' || v === '..'))
+export { type GithubDestination, githubDestination } from './github-connection'
+
 const id = z.int().positive()
 const account = z.object({ id, login, type: z.literal('User') })
 const repository = z.object({
@@ -31,8 +32,6 @@ const repository = z.object({
   default_branch: branch,
   permissions: z.object({ push: z.literal(true) }),
 })
-export const githubDestination = z.strictObject({ owner: login, repo, ownerId: id, repoId: id, branch })
-export type GithubDestination = z.infer<typeof githubDestination>
 type Access = { token: string; settings: Settings; active: () => boolean; signal: AbortSignal }
 type Failure = 'cancelled' | 'access' | 'rate' | 'conflict' | 'unknown' | 'unavailable' | 'unsafe'
 function client({ settings, token, active, signal }: Access, owner: string, name: string) {
@@ -54,12 +53,12 @@ function client({ settings, token, active, signal }: Access, owner: string, name
   async function call(path: string, body?: string) {
     check()
     if (
-      containsStoredKey(token, settings) ||
+      githubKeyConflict(token, settings) ||
       !login.safeParse(owner).success ||
       !repo.safeParse(name).success ||
       backupCredential(owner, settings) ||
       backupCredential(name, settings) ||
-      !/^github_pat_[A-Za-z0-9_]{32,244}$/.test(token)
+      !githubToken.safeParse(token).success
     )
       stop('unsafe')
     const url = GITHUB_ORIGIN + path
@@ -138,6 +137,7 @@ function client({ settings, token, active, signal }: Access, owner: string, name
   }
 }
 export async function inspectGithub(access: Access, owner: string, name: string) {
+  if (access.settings.github) return { ok: false as const, reason: 'unsafe' as const }
   const api = client(access, owner, name)
   try {
     const destination = await api.inspect()
@@ -147,15 +147,6 @@ export async function inspectGithub(access: Access, owner: string, name: string)
   } catch {
     return { ok: false as const, reason: api.failure() }
   }
-}
-function sameDestination(a: GithubDestination, b: GithubDestination) {
-  return (
-    a.ownerId === b.ownerId &&
-    a.repoId === b.repoId &&
-    a.owner === b.owner &&
-    a.repo === b.repo &&
-    a.branch === b.branch
-  )
 }
 type Delivery = Access & {
   db: AppDB
@@ -168,6 +159,14 @@ export async function sendGithubNote(input: Delivery): Promise<Failure | 'create
   const target = githubDestination.safeParse(input.destination).data
   const confirmed = githubDestination.safeParse(input.actionsDisabledFor).data
   if (!target || !confirmed || !sameDestination(target, confirmed) || note.source) return 'unsafe'
+  const saved = settings.github
+  if (
+    !saved ||
+    saved.apiKey !== input.token ||
+    !sameDestination(saved.destination, target) ||
+    !sameDestination(saved.actionsDisabledFor, confirmed)
+  )
+    return 'unsafe'
   const api = client(input, target.owner, target.repo)
   try {
     api.check()

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS, SettingsSchema } from '../src/config'
 import { AppDB } from '../src/db'
-import { sendGithubNote } from '../src/github-vault'
+import { sendGithubNote as deliver } from '../src/github-vault'
 import { vaultFilename, vaultMarkdown } from '../src/vault'
 
 const settings = SettingsSchema.parse(DEFAULT_SETTINGS)
@@ -41,6 +41,15 @@ let db: AppDB
 let controller: AbortController
 let replies: Record<string, () => Response | Promise<Response>>
 const request = vi.fn(async (url: string, _options: RequestInit) => replies[url]!())
+function sendGithubNote(input: Parameters<typeof deliver>[0]) {
+  const github = {
+    apiKey: input.token,
+    destination: input.destination,
+    actionsDisabledFor: input.destination,
+    revision: crypto.randomUUID(),
+  }
+  return deliver({ ...input, settings: { ...input.settings, github } })
+}
 function send() {
   return sendGithubNote({
     actionsDisabledFor: destination,
@@ -254,7 +263,8 @@ it.each([
   const target = { ...destination }
   if (kind === 'stale') target.repoId++
   if (kind === 'changedOwnerId') target.ownerId++
-  const outcome = await sendGithubNote({
+  access.github = { apiKey: token, destination: target, actionsDisabledFor: target, revision: crypto.randomUUID() }
+  const outcome = await deliver({
     actionsDisabledFor: target,
     db,
     settings: access,

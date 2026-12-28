@@ -151,6 +151,7 @@ function Review({ id, settings, close }: Screen & { id: string }) {
 type Sharing = { report: (failed: boolean) => void }
 
 import { FolderPanel } from './folder-panel'
+import { GithubSettings } from './github-settings'
 import { MarkdownPanel } from './markdown-panel'
 export function VaultPage() {
   const [message, say] = useState('')
@@ -168,6 +169,7 @@ export function VaultPage() {
         {keep}同期した資料は保管庫と別に残ります。どちらもバックアップには含まれません。端末の全データ削除で消えます。
       </Hint>
       {recovery}
+      {opened !== settings && importing !== settings && <GithubSettings settings={settings} />}
       {failed && <Hint>ZIPを共有できませんでした。共有先を確認してください。</Hint>}
       {message && <Hint>{message}</Hint>}
       {settings.privateMode ? (
