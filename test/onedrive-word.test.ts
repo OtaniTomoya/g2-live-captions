@@ -53,3 +53,9 @@ it('stops before packaging ineligible or cancelled content', async () => {
   controller.abort()
   await expect(result).rejects.toMatchObject({ name: 'AbortError' })
 })
+
+it.each(['例\uFFFE案', '例\uFFFF案'])('refuses invalid XML text before creating a Word document %#', async (text) => {
+  const invalid = { ...recap, points: [{ kind: 'action' as const, text, sources }] }
+  expect(oneDriveReport(settings, session, invalid, rows)).toBeUndefined()
+  await expect(oneDriveWord(new AbortController().signal, settings, session, invalid, rows)).resolves.toBeUndefined()
+})

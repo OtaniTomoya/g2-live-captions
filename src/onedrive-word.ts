@@ -4,7 +4,7 @@ import { EXPORT_NOTICE } from './ui/format'
 
 export function oneDriveReport(...source: Parameters<typeof driveOutline>): Report | undefined {
   const outline = driveOutline(...source)
-  if (!outline) return
+  if (!outline || outline.some((section) => section.items.some((item) => /[\uFFFE\uFFFF]/u.test(item)))) return
   return {
     title: '会話の要約（AIの提案）',
     notes: [EXPORT_NOTICE],

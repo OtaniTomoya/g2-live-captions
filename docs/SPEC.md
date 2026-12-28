@@ -1918,7 +1918,7 @@ After a successful End, offer one better mode on Home for the most recently save
 
 ## 208. Reviewed Word document for OneDrive (I-171)
 
-- Build a local Word document from the same eligible, grounded §203 outline as the Google Docs preview. Use the existing docx renderer, a fixed Japanese AI suggestion title, accuracy notice, internal section links and visible action boxes. Do not add source excerpts, transcripts, meeting metadata, mode names, cue context, billing or local IDs. Never include credentials or external relationships. Do not call a model or transport to prepare the file. Cancel before or after rendering if the review is no longer active.
+- Reject U+FFFE and U+FFFF in items before creating XML. Build a local Word document from the same eligible, grounded §203 outline as the Google Docs preview. Use the existing docx renderer, a fixed Japanese AI suggestion title, accuracy notice, internal section links and visible action boxes. Do not add source excerpts, transcripts, meeting metadata, mode names, cue context, billing or local IDs. Never include credentials or external relationships. Do not call a model or transport to prepare the file. Cancel before or after rendering if the review is no longer active.
 - The separate Microsoft authorization and upload stages must limit delegated access to the app folder and prevent an existing user file from being overwritten. Do not expose a OneDrive action until those checks are integrated.
 
 ## 209. OneDrive authorization (I-171)
