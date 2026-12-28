@@ -64,6 +64,8 @@ export type SttEvent =
 
 /** One PCM frame: 16 kHz, signed 16-bit, mono samples, with the bridge's speaker role. */
 export interface PcmFrame {
+  /** Sample-position timing, without bridge arrival jitter. */
+  readonly sampleTimed?: boolean
   /** Local to this conversation. Never included in provider payloads. */
   readonly translationEpoch?: number
   readonly searchEpoch?: number

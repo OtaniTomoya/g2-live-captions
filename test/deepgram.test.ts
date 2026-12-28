@@ -739,3 +739,16 @@ it('allows fallback to collect the last unsubmitted queue before giving up (§11
   expect(count).toBe(1)
   await e.stop()
 })
+
+it('keeps both sides of a remote sample gap distinct', async () => {
+  const { engine, sdk, events } = setup()
+  await engine.start()
+  sdk.last.open()
+  for (const at of [1000, 1080]) engine.push({ ...frame(640), at, sampleTimed: true })
+  for (const start of [0, 0.04]) sdk.last.results('例', { final: true, start, duration: 0.04, words: [] })
+  expect(events.filter((e) => e.type === 'final')).toMatchObject([
+    { startMs: 960, endMs: 1000 },
+    { startMs: 1040, endMs: 1080 },
+  ])
+  await engine.stop()
+})

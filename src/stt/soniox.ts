@@ -111,7 +111,7 @@ class Tokens {
         text: token.text,
         speaker: timed ? t.speakerOver(from, to) : 'unknown',
         startMs: timed ? t.wallAt(from, now) : now,
-        endMs: timed ? t.wallAt(to, now) : now,
+        endMs: timed ? t.wallEnd(to, now, from) : now,
         translationEpoch: t.translationEpoch(from),
         searchEpoch: t.searchEpoch(from),
         ...(language ? { language } : {}),
@@ -367,7 +367,14 @@ class Soniox implements SttEngine {
           lastAudio = performance.now()
           sent += count
           unprocessed.push(sent)
-          tokens.timeline.add(count, frame.speaker, frame.at, frame.translationEpoch, frame.searchEpoch)
+          tokens.timeline.add(
+            count,
+            frame.speaker,
+            frame.at,
+            frame.translationEpoch,
+            frame.searchEpoch,
+            frame.sampleTimed,
+          )
         }
       }
       this.status({ kind: 'listening' })

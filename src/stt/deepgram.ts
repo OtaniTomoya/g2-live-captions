@@ -404,7 +404,7 @@ class DeepgramStt implements SttEngine {
         text,
         speaker: this.timeline.speakerOver(t0, t1),
         startMs: this.timeline.wallAt(t0, now),
-        endMs: this.timeline.wallAt(t1, now),
+        endMs: this.timeline.wallEnd(t1, now, t0),
         ...(language ? { language } : {}),
       })
       return
@@ -423,7 +423,7 @@ class DeepgramStt implements SttEngine {
           translationEpoch: this.timeline.translationEpoch(part.speechStart),
           translationStartMs: this.timeline.wallAt(part.speechStart, now),
           startMs: this.timeline.wallAt(part.t0, now),
-          endMs: this.timeline.wallAt(part.t1, now),
+          endMs: this.timeline.wallEnd(part.t1, now, part.t0),
           ...(language ? { language } : {}),
         })
       }
@@ -486,7 +486,7 @@ class DeepgramStt implements SttEngine {
     this.pendingUtterance = false
     this.closedThrough = this.pendingEnd
     const now = Date.now()
-    this.emit({ type: 'utteranceEnd', at: streamTime === null ? now : this.timeline.wallAt(streamTime, now) })
+    this.emit({ type: 'utteranceEnd', at: streamTime === null ? now : this.timeline.wallEnd(streamTime, now) })
   }
 
   private clearPartial(): void {
@@ -517,7 +517,7 @@ class DeepgramStt implements SttEngine {
   private send(f: PcmFrame): void {
     try {
       this.socket?.sendMedia(toLeBytes(f.samples))
-      this.timeline.add(f.samples.length, f.speaker, f.at, f.translationEpoch, f.searchEpoch)
+      this.timeline.add(f.samples.length, f.speaker, f.at, f.translationEpoch, f.searchEpoch, f.sampleTimed)
       this.lastSentAt = Date.now()
     } catch {
       // Socket left OPEN between the check and the send; keep the frame for the next connection.

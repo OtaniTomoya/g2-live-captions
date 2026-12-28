@@ -420,3 +420,18 @@ it('transfers the remaining queue before giving up (§117)', async () => {
   expect(count).toBe(1)
   await e.stop()
 })
+
+it('keeps both sides of a remote sample gap distinct', async () => {
+  const e = engine()
+  await e.start()
+  const ws = sockets[0]!
+  await ws.open()
+  for (const at of [1000, 1080]) e.push({ ...frame, samples: new Int16Array(640), at, sampleTimed: true })
+  for (const start of [0, 40])
+    ws.message({ tokens: [{ ...token, start_ms: start, end_ms: start + 40 }, { text: '<end>' }] })
+  expect(events.filter((v) => v.type === 'final')).toMatchObject([
+    { startMs: 960, endMs: 1000 },
+    { startMs: 1040, endMs: 1080 },
+  ])
+  await e.stop()
+})
