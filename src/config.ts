@@ -51,7 +51,7 @@ export interface Endpoint {
  * No credentials, query or fragment allowed in a base URL.
  */
 export const hasDedicatedKey = (value: string) =>
-  /g2(?:(?:rm|qa|sc|sl|br|pw|pr)_[A-Za-z0-9_-]{43}|qg_[a-f0-9]{32})/i.test(value)
+  /g2(?:(?:rm|qa|sc|sl|br|pw|pr|ac|ar)_[A-Za-z0-9_-]{43}|qg_[a-f0-9]{32})/i.test(value)
 export function canonicalBaseUrl(input: string): string | null {
   if (hasDedicatedKey(input)) return null
   const raw = input.trim()
