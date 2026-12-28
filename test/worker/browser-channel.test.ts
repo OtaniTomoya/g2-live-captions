@@ -212,23 +212,24 @@ it('drops stale close notifications after replacement', async () => {
   expect(states).toHaveLength(1)
 })
 
-it('exchanges and transfers only after a single invitation and independent comparisons', async () => {
+it.each([true, false])('requires a single invitation and independent comparisons, audio %s', async (audio) => {
   const send = vi.spyOn(BrowserRelay.prototype, 'sendInvitation').mockResolvedValue(undefined)
   const pc: ChannelStatus[] = [],
     app: ChannelStatus[] = []
   const start = browserChannel(
     await open(env.EXTENSION_ORIGIN),
     env.SERVICE_ORIGIN,
-    { kind: 'browser', key: env.BROWSER_KEY, mail: true },
+    { kind: 'browser', key: env.BROWSER_KEY, mail: true, ...(audio ? { media: 'audio' as const } : {}) },
     () => true,
     (s) => pc.push(s),
   )
   await expect.poll(() => pc.at(-1)?.kind).toBe('mailOpen')
   const accept = vi.fn(async (_image: ArrayBuffer, _signal: AbortSignal) => true)
+  const sink = vi.fn(async (_pcm: ArrayBuffer) => true)
   const join = browserChannel(
     await open(env.APP_ORIGIN),
     env.SERVICE_ORIGIN,
-    { kind: 'phone', code: null, accept },
+    audio ? { kind: 'phone', code: null, media: 'audio', audio: sink } : { kind: 'phone', code: null, accept },
     () => true,
     (s) => app.push(s),
   )
@@ -262,8 +263,164 @@ it('exchanges and transfers only after a single invitation and independent compa
   expect(start.send(jpeg(), async () => true)).toBe(false)
   start.approve(state.compare)
   await expect.poll(() => pc.at(-1)?.kind).toBe('ready')
+  if (audio) {
+    expect(start.send(jpeg(), async () => true)).toBe(false)
+    const pcm = new ArrayBuffer(1280)
+    expect(start.audio(pcm, 0)).toBe(true)
+    await expect.poll(() => sink.mock.calls.length).toBe(1)
+    expect(sink.mock.calls[0]![0]).toEqual(pcm)
+    expect(accept).not.toHaveBeenCalled()
+    return
+  }
+  expect(start.audio(new ArrayBuffer(1280), 0)).toBe(false)
   expect(start.send(jpeg(), async () => true)).toBe(true)
   await expect.poll(() => pc.at(-1)).toEqual({ kind: 'ready', received: 1 })
   expect(accept).toHaveBeenCalledOnce()
   expect(accept.mock.calls[0]![0]).toEqual(jpeg())
+})
+
+async function audioPair(audio: import('../../src/browser-audio').AudioSink) {
+  const pc: ChannelStatus[] = [],
+    app: ChannelStatus[] = []
+  const socket = await open(env.EXTENSION_ORIGIN)
+  const start = browserChannel(
+    socket,
+    env.SERVICE_ORIGIN,
+    { kind: 'browser', key: env.BROWSER_KEY, media: 'audio' },
+    () => true,
+    (s) => pc.push(s),
+  )
+  await expect.poll(() => pc.at(-1)?.kind).toBe('offer')
+  const offer = pc.at(-1)
+  if (offer?.kind !== 'offer') throw Error()
+  const join = browserChannel(
+    await open(env.APP_ORIGIN),
+    env.SERVICE_ORIGIN,
+    { kind: 'phone', code: offer.code, media: 'audio', audio },
+    () => true,
+    (s) => app.push(s),
+  )
+  await expect.poll(() => app.at(-1)?.kind).toBe('verify')
+  const verify = app.at(-1)
+  if (verify?.kind !== 'verify') throw Error()
+  expect(pc.at(-1)).toEqual(verify)
+  expect(start.audio(new ArrayBuffer(1280), 0)).toBe(false)
+  join.approve(verify.compare)
+  start.approve(verify.compare)
+  for (const side of [pc, app]) await expect.poll(() => side.at(-1)?.kind).toBe('ready')
+  expect(start.send(jpeg(), async () => true)).toBe(false)
+  return { pc, app, start, join, socket }
+}
+it('keeps a single recent unsealed buffer and reports skipped samples', async () => {
+  const sink = vi.fn(async (_pcm: ArrayBuffer, _offset: number, _gap: number) => true)
+  const { start, pc, app } = await audioPair(sink)
+  const block = new Uint8Array(1280)
+  for (let i = 0; i < 10; i++) {
+    block[0] = i
+    expect(start.audio(block.buffer, i * 640)).toBe(true)
+  }
+  block.fill(0)
+  await expect.poll(() => sink.mock.calls.length).toBe(2)
+  expect(sink.mock.calls.map(([pcm, offset, gap]) => [new Uint8Array(pcm)[0], offset, gap])).toEqual([
+    [0, 0, 0],
+    [9, 5760, 5120],
+  ])
+  expect(pc.filter((s) => s.kind === 'ready')).toHaveLength(1)
+  expect(app.filter((s) => s.kind === 'ready')).toHaveLength(1)
+})
+it('ends audio on refused handoff without confirming delivery', async () => {
+  const { pc, start } = await audioPair(async () => false)
+  start.audio(new ArrayBuffer(1280), 0)
+  await expect.poll(() => pc.at(-1)).toEqual({ kind: 'ended', uncertain: true })
+})
+it('aborts the audio sink and never hands off queued audio after closing', async () => {
+  let finish: ((ok: boolean) => void) | undefined
+  const sink = vi.fn(
+    async (_pcm: ArrayBuffer, _offset: number, _gap: number, _signal: AbortSignal) =>
+      new Promise<boolean>((resolve) => {
+        finish = resolve
+      }),
+  )
+  const { start, join, pc } = await audioPair(sink)
+  start.audio(new ArrayBuffer(1280), 0)
+  start.audio(new ArrayBuffer(1280), 640)
+  await expect.poll(() => sink.mock.calls.length).toBe(1)
+  join.close()
+  expect(sink.mock.calls[0]![3].aborted).toBe(true)
+  finish?.(true)
+  await expect.poll(() => pc.at(-1)?.kind).toBe('ended')
+  expect(sink).toHaveBeenCalledOnce()
+})
+it('stops on duplicate or regressing capture positions', async () => {
+  const { start, pc } = await audioPair(async () => true)
+  expect(start.audio(new ArrayBuffer(1280), 640)).toBe(true)
+  expect(start.audio(new ArrayBuffer(1280), 640)).toBe(false)
+  expect(pc.at(-1)?.kind).toBe('ended')
+})
+it('skips stale unsent audio on a full socket without advancing HPKE', async () => {
+  const sink = vi.fn(async (_pcm: ArrayBuffer, _offset: number, _gap: number) => true)
+  const { start, socket } = await audioPair(sink)
+  let bytes = 100000
+  Object.defineProperty(socket, 'bufferedAmount', { get: () => bytes })
+  for (let i = 0; i < 20; i++) start.audio(new ArrayBuffer(1280), i * 640)
+  bytes = 0
+  start.audio(new ArrayBuffer(1280), 20 * 640)
+  await expect.poll(() => sink.mock.calls.length).toBe(1)
+  expect(sink.mock.calls[0]!.slice(1, 3)).toEqual([12800, 12800])
+})
+it('releases only the newest waiting audio when the 25 frame window reopens', async () => {
+  let release!: () => void
+  const blocked = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const offsets: number[] = []
+  const { socket, start } = await audioPair(async (_pcm, offset) => {
+    offsets.push(offset)
+    await blocked
+    return true
+  })
+  const sent = socket.send.bind(socket)
+  let notify = () => {}
+  let count = 0
+  Object.defineProperty(socket, 'send', {
+    value: (data: string | ArrayBuffer) => {
+      sent(data)
+      if (typeof data !== 'string') {
+        count++
+        notify()
+      }
+    },
+  })
+  for (let i = 0; i < 25; i++) {
+    const posted = new Promise<void>((resolve) => {
+      notify = resolve
+    })
+    expect(start.audio(new ArrayBuffer(1280), 640 * i)).toBe(true)
+    await posted
+  }
+  for (let i = 25; i < 32; i++) expect(start.audio(new ArrayBuffer(1280), 640 * i)).toBe(true)
+  await expect.poll(() => offsets.length).toBe(1)
+  expect(count).toBe(25)
+  release()
+  await expect.poll(() => offsets.length).toBe(26)
+  expect(offsets).toEqual([...Array.from({ length: 25 }, (_, i) => 640 * i), 640 * 31])
+})
+it.each(['expiry', 'wrong', 'late'])('closes on audio receipt %s', async (kind) => {
+  let release!: () => void
+  const blocked = new Promise<boolean>((resolve) => {
+    release = () => resolve(true)
+  })
+  const sink = vi.fn(() => blocked)
+  const { socket, start, pc } = await audioPair(sink)
+  start.audio(new ArrayBuffer(1280), 0)
+  await expect.poll(() => sink.mock.calls.length).toBe(1)
+  if (kind === 'wrong')
+    socket.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type: 'ack', id: 2 }) }))
+  else {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2100)
+    if (kind === 'expiry') expect(start.audio(new ArrayBuffer(1280), 640)).toBe(false)
+    else release()
+  }
+  await expect.poll(() => pc.at(-1)).toEqual({ kind: 'ended', uncertain: true })
+  release()
 })

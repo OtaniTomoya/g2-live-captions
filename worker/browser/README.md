@@ -21,3 +21,7 @@ Set BROWSER_EMAIL true in the private src/providers.ts alongside BROWSER_WORKERS
 ## Tab audio protocol (§160)
 
 Audio requires a new connection with media set to audio by both peers, including for email pairing. Never reuse a screenshot session. The relay only checks the size, order and receipt window of encrypted frames. It cannot inspect audio content. Keep the relay private. This version does not enable audio capture or speech recognition in either client.
+
+## Audio endpoints (§161)
+
+Each endpoint opts into audio before pairing, by code or email. The browser keeps at most one unsealed waiting frame. Under load, the phone receives the number of skipped samples with the next frame. Acknowledgment confirms only the local handoff. A failed handoff or timeout ends both connections with no retry. Capture and transcription remain separate steps.

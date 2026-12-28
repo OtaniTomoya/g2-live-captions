@@ -46,7 +46,7 @@ async function panel(mail = false) {
   const send = vi.fn(() => true),
     approve = vi.fn()
   const close = vi.fn(() => report({ kind: 'ended', uncertain: false }))
-  vi.mocked(browserChannel).mockReturnValue({ send, approve, close, invite: vi.fn() })
+  vi.mocked(browserChannel).mockReturnValue({ send, approve, close, invite: vi.fn(), audio: vi.fn() })
   const report: Parameters<typeof browserChannel>[4] = (state) => vi.mocked(browserChannel).mock.calls.at(-1)![4](state)
   await import('../browser-extension/panel')
   Object.defineProperty(get('preview'), 'decode', { value: async () => {} })

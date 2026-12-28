@@ -1,5 +1,6 @@
 import type { RecipientContext, SenderContext } from '@hpke/core'
 import { createMachine, getInitialSnapshot, getNextSnapshot } from 'xstate'
+import { type AudioSink, audioReceiver, audioSender } from './browser-audio'
 import { openImage, receiver, recipient, sealImage, sender } from './browser-image'
 import { control, maxImageFrame, relayOutput } from './browser-protocol'
 
@@ -11,8 +12,14 @@ export type ChannelStatus =
   | { kind: 'ready'; received: number }
   | { kind: 'ended'; uncertain: boolean }
 type Role =
-  | { kind: 'browser'; key: string; mail?: boolean }
-  | { kind: 'phone'; code: string | null; accept: (image: ArrayBuffer, signal: AbortSignal) => Promise<boolean> }
+  | { kind: 'browser'; key: string; mail?: boolean; media?: 'audio' }
+  | {
+      kind: 'phone'
+      code: string | null
+      media?: never
+      accept: (image: ArrayBuffer, signal: AbortSignal) => Promise<boolean>
+    }
+  | { kind: 'phone'; code: string | null; media: 'audio'; audio: AudioSink }
 
 const flow = createMachine({
   initial: 'opening',
@@ -53,7 +60,12 @@ export function browserChannel(
   const mail = role.kind === 'browser' ? !!role.mail : role.code === null
   let key = role.kind === 'browser' ? role.key : ''
   let code = role.kind === 'phone' ? (role.code ?? '') : ''
-  const accept = role.kind === 'phone' ? role.accept : undefined
+  const accept = role.kind === 'phone' && !role.media ? role.accept : undefined
+  const media = role.media
+  const sink = role.kind === 'phone' && role.media ? role.audio : undefined
+  const purpose = media ? { media } : {}
+  let outgoing: ReturnType<typeof audioSender> | undefined
+  let incoming: ReturnType<typeof audioReceiver> | undefined
   let pair: CryptoKeyPair | undefined, tx: SenderContext | undefined, rx: RecipientContext | undefined
   let compare = '',
     received = 0
@@ -69,7 +81,8 @@ export function browserChannel(
   let timer: ReturnType<typeof setTimeout> | undefined
   function close() {
     if (lifetime.signal.aborted) return
-    const uncertain = awaitingReceipt
+    const uncertain = awaitingReceipt || !!outgoing?.outstanding()
+    outgoing = incoming = undefined
     clearTimeout(timer)
     key = code = compare = ''
     pair = tx = rx = undefined
@@ -141,7 +154,7 @@ export function browserChannel(
     ping = elapsed() + 15000
     schedule()
     if (browser) {
-      post({ type: mail ? 'mailStart' : 'start', key })
+      post({ type: mail ? 'mailStart' : 'start', key, ...purpose })
       key = ''
     } else {
       const result = await recipient()
@@ -150,7 +163,9 @@ export function browserChannel(
       deadline = elapsed() + 60000
       schedule()
       post(
-        mail ? { type: 'mailJoin', publicKey: result.publicKey } : { type: 'join', code, publicKey: result.publicKey },
+        mail
+          ? { type: 'mailJoin', publicKey: result.publicKey, ...purpose }
+          : { type: 'join', code, publicKey: result.publicKey, ...purpose },
       )
     }
   }
@@ -160,6 +175,7 @@ export function browserChannel(
   async function handle(raw: unknown) {
     if (!current()) return
     if (raw instanceof ArrayBuffer) {
+      if (incoming) return incoming(raw)
       if (!rx || !accept) throw Error()
       advance('receive')
       deadline = elapsed() + 60000
@@ -180,6 +196,7 @@ export function browserChannel(
         ping = pong + 5000
         pong = Infinity
       } else {
+        if (data.type === 'ack' && outgoing) return outgoing.receipt(data.id)
         if (data.type === 'ack' && data.id !== received + 1) throw Error()
         advance(data.type)
         switch (data.type) {
@@ -203,7 +220,7 @@ export function browserChannel(
           case 'recipient': {
             deadline = elapsed() + 60000
             schedule()
-            const result = await sender(origin, code, data.publicKey)
+            const result = await sender(origin, code, data.publicKey, media)
             advance('verify')
             tx = result.context
             compare = result.compare
@@ -214,7 +231,7 @@ export function browserChannel(
           }
           case 'enc': {
             if (!pair) throw Error()
-            const result = await receiver(origin, code, pair, data.enc)
+            const result = await receiver(origin, code, pair, data.enc, media)
             advance('verify')
             pair = undefined
             code = ''
@@ -223,11 +240,29 @@ export function browserChannel(
             update({ kind: 'verify', compare })
             break
           }
-          case 'ready':
+          case 'ready': {
+            if (media) {
+              const life = {
+                current,
+                close,
+                now: elapsed,
+                post,
+                signal: lifetime.signal,
+                arm: (until: number) => {
+                  deadline = until
+                  schedule()
+                },
+              }
+              if (browser && tx) outgoing = audioSender(tx, life, () => ws.bufferedAmount)
+              else if (sink && rx) incoming = audioReceiver(rx, life, sink)
+              else throw Error()
+              tx = rx = undefined
+            }
             end = elapsed() + 14400000
             deadline = Infinity
             update({ kind: 'ready', received })
             break
+          }
           case 'ack':
             awaitingReceipt = false
             received = data.id
@@ -306,5 +341,13 @@ export function browserChannel(
   } catch {
     close()
   }
-  return { approve, send, close, invite }
+  function audio(pcm: ArrayBuffer, offset: number) {
+    try {
+      return outgoing?.submit(pcm, offset) ?? false
+    } catch {
+      close()
+      return false
+    }
+  }
+  return { approve, send, close, invite, audio }
 }

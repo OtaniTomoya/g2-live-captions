@@ -1167,7 +1167,7 @@ describe('§73 photo attachment', () => {
     const approve = vi.fn()
     const channel = vi
       .spyOn(channels, 'browserChannel')
-      .mockReturnValue({ close, approve, send: vi.fn(), invite: vi.fn() })
+      .mockReturnValue({ close, approve, send: vi.fn(), invite: vi.fn(), audio: vi.fn() })
     const h = await openPhoto()
     const { bitmap, file, decode } = fakeImage()
     bitmap.width = bitmap.height = 2
@@ -1190,7 +1190,7 @@ describe('§73 photo attachment', () => {
     expect(channel).toHaveBeenCalledOnce()
     const [, origin, role, valid, notify] = channel.mock.calls[0]!
     expect(origin).toBe('https://relay.invalid')
-    if (role.kind !== 'phone') throw Error()
+    if (role.kind !== 'phone' || role.media) throw Error()
     expect(role.code).toBe(mail ? null : 'ABCDEF')
     if (mail) {
       notify({ kind: 'mailPair' })
