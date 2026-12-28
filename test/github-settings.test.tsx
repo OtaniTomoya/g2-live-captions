@@ -263,6 +263,13 @@ it('requires dedicated scope and expiry confirmation as well as Actions', async 
   await ion($('[data-github=actions]'), 'ionChange', { checked: true })
   const save = () => button('確認して接続設定を保存')
   expect(save().hasAttribute('disabled')).toBe(true)
+  for (const selector of ['[data-github=scope]', '[data-github=actions]']) {
+    const label = $(selector).querySelector('span')
+    expect(label?.style.whiteSpace).toBe('normal')
+    expect(label?.style.overflowWrap).toBe('anywhere')
+    expect(label?.style.display).toBe('block')
+    expect(label?.textContent).toBe($(selector).textContent)
+  }
   const scope = $('[data-github=scope]')
   await ion(scope, 'ionChange', { checked: true })
   expect(save().hasAttribute('disabled')).toBe(false)

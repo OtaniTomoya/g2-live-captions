@@ -146,7 +146,9 @@ function Editor({ settings, close }: { settings: Settings; close: () => void }) 
                 if (active() && !running.current) setScope(evChecked(e))
               }}
             >
-              短い有効期限を設定し、対象をこの1件、権限をContentsの読み書きとMetadataの読み取りに限定しました。共有や外部連携がないことも確認しました
+              <span style={{ display: 'block', whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+                短い有効期限を設定し、対象をこの1件、権限をContentsの読み書きとMetadataの読み取りに限定しました。共有や外部連携がないことも確認しました
+              </span>
             </ion-checkbox>
           </ion-item>
           <ion-item>
@@ -158,7 +160,9 @@ function Editor({ settings, close }: { settings: Settings; close: () => void }) 
                 if (active() && !running.current) confirm(evChecked(e) ? { ...target } : undefined)
               }}
             >
-              このリポジトリのActionsを無効にしたことを確認しました
+              <span style={{ display: 'block', whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+                このリポジトリのActionsを無効にしたことを確認しました
+              </span>
             </ion-checkbox>
           </ion-item>
           <Hint>
