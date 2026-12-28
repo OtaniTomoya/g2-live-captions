@@ -1,4 +1,5 @@
 import { type Binding, controls } from './controls'
+import { frameHost, frameOrigin } from './frames'
 import { bindDeck } from './site'
 
 declare global {
@@ -8,7 +9,21 @@ declare global {
   }
 }
 window.presenterStop?.()
-const deck = bindDeck(location.href)
+const embedded = window.top !== window
+function currentDeck() {
+  if (!embedded) return bindDeck(location.href)
+  const host = frameHost()
+  if (!host || frameOrigin(location.href) !== host || window.parent !== window.top) throw Error()
+  const original = location.href
+  return {
+    site: 'PowerPoint',
+    revoke: () => {},
+    check(next: string) {
+      if (next !== original) throw Error()
+    },
+  }
+}
+const deck = currentDeck()
 const owner = crypto.randomUUID()
 let claimed = false,
   closed = false,
@@ -73,7 +88,9 @@ function connect(p: chrome.runtime.Port) {
       valid()
       const reply = (value: unknown) => p.postMessage({ id: msg.id, value })
       if (picking) throw Error()
-      if (msg.kind === 'setup' && !selected) {
+      if (msg.kind === 'parent' && !embedded && !selected) reply(deck.site)
+      else if (embedded && (msg.kind === 'preview' || msg.field === 'notes')) throw Error()
+      else if (msg.kind === 'setup' && !selected) {
         selected = controls(valid, msg.total ?? undefined)
         reply(deck.site)
       } else if (!selected) throw Error()

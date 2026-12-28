@@ -2,7 +2,9 @@ import { pptxNotes } from '../src/pptx-notes'
 import { type PresenterStatus, presentSlides } from '../src/presenter-session'
 import { presenterSocketUrl } from '../src/providers'
 import { presenterKey, slideNotes } from '../src/slide-protocol'
-import { channel, source } from './source'
+import { embedded } from './embedded'
+import { frameHost } from './frames'
+import { channel, type Request, source } from './source'
 
 const el = (id: string) => document.getElementById(id) as HTMLElement
 const input = (id: string) => el(id) as HTMLInputElement
@@ -23,6 +25,8 @@ function finish(message: string) {
   port = session = undefined
   title.textContent = '接続を終了しました'
   status.textContent = message
+  el('embedded').onclick = null
+  el('embedded').hidden = true
   go.onclick = el('save').onclick = el('capture').onclick = null
   preview.textContent = key.value = file.value = ''
   for (const id of ['capture', 'save', 'setup', 'go', 'preview', 'secret', 'stop']) el(id).hidden = true
@@ -66,7 +70,46 @@ async function start() {
     return finish('Google スライド、Canva、PowerPoint の対応する発表画面で拡張アイコンを押してください。')
   port = chrome.tabs.connect(Number(tab), { documentId, name })
   port.onDisconnect.addListener(failed)
-  const request = channel(port)
+  let request: Request = channel(port)
+  const host = frameHost()
+  if (host && (await request<string>({ kind: 'parent' }, life.signal)) === 'PowerPoint') {
+    const button = el('embedded')
+    button.hidden = false
+    button.onclick = () => {
+      button.hidden = go.hidden = setup.hidden = true
+      status.textContent = '埋め込み画面の接続を準備しています。'
+      void embedded({
+        tabId: Number(tab),
+        root: documentId,
+        host,
+        parent: request,
+        life: life.signal,
+        failed,
+        prompt(accept) {
+          status.textContent =
+            'この発表中、ブラウザーの閲覧履歴を読み取れる権限と ' +
+            host +
+            ' へのアクセスを求めます。選んだタブの資料と埋め込み画面を確認するために使い、終了時に解除します。画面からのノート登録は使えません。'
+          step('許可して埋め込み画面を使う', async () => {
+            go.hidden = true
+            accept()
+          })
+        },
+        ready(child) {
+          request = child
+          const screen = document.querySelector<HTMLInputElement>('input[value=screen]')!
+          if (screen.checked) document.querySelector<HTMLInputElement>('input[value=none]')!.checked = true
+          screen.disabled = true
+          setup.hidden = false
+          status.textContent = '埋め込み画面にページ番号と前後のボタンを表示してください。'
+          step('設定を開始', begin)
+        },
+      }).catch(() => {
+        if (life.signal.aborted) status.textContent += ' 権限の解除を確認できません。拡張機能の設定を確認してください。'
+        else failed()
+      })
+    }
+  }
   const ask = <T>(message: object) => request<T>(message, life.signal)
   const mode = () => document.querySelector<HTMLInputElement>('input[name=mode]:checked')?.value
   setup.onchange = () => {
@@ -74,7 +117,9 @@ async function start() {
   }
   setup.hidden = el('stop').hidden = false
   status.textContent = '発表画面にページ番号と前後のボタンを表示してください。'
-  step('設定を開始', async function begin() {
+  step('設定を開始', begin)
+  async function begin(): Promise<void> {
+    el('embedded').hidden = true
     const total = input('total')
     if (!total.reportValidity() || (mode() === 'file' && !file.files?.[0])) {
       status.textContent = '総ページ数とファイルの選択を確認してください。'
@@ -168,7 +213,7 @@ async function start() {
         session = presentSlides(new WebSocket(url), secret, () => !life.signal.aborted, slides, update)
       })
     }
-  })
+  }
 }
 el('stop').onclick = () => finish('発表を停止しました。操作中だった場合は資料の位置を確認してください。')
 addEventListener('pagehide', failed)
