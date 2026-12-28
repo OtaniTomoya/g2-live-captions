@@ -100,7 +100,7 @@ it('checks the same term constraints as the editor, including unique targets', (
   const apply = (text: string, terms = [term]) => {
     const content = projectTranscript(
       row,
-      ['🌸提出する', text, '大阪へ'].map((text, i) => ({
+      ['🌸提出する', text, '大阪へ\u034f\u034f'].map((text, i) => ({
         text,
         id: i + 10,
         sessionId,
@@ -114,6 +114,9 @@ it('checks the same term constraints as the editor, including unique targets', (
   expect(apply('東京へ').recap?.terms).toEqual([term])
   expect(() => apply('東京から東京へ')).toThrow()
   expect(() => apply('東京へ', [term, term])).toThrow()
+  const invisible = '\u034f\u034f'
+  expect(() => apply('東京へ', [{ ...term, after: invisible }])).toThrow()
+  expect(() => apply(invisible + 'へ', [{ ...term, before: invisible }])).toThrow()
   expect(() => apply('12へ', [{ ...term, before: '12' }])).toThrow()
   expect(() => apply('東京へ', [{ ...term, after: '東京' }])).toThrow()
 })

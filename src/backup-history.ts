@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { backupCredential } from './backup-credential'
 import type { readTranscript } from './backup-transcript'
 import { containsStoredKey, type Settings } from './config'
-import { type CueRow, correction, type MinuteRow, type SessionRow } from './db'
+import { type CueRow, correction, hasVisibleText, type MinuteRow, type SessionRow } from './db'
 import { type Recap, responseSchema, styles, validQuote } from './recap'
 import { uniqueReplacement } from './session-chat'
 import { termProposal } from './transcript/review'
@@ -92,6 +92,8 @@ export function readHistory(input: unknown, speech: Speech, settings: Settings) 
         !text ||
         targets.has(t.turn) ||
         t.turn === t.evidence ||
+        !hasVisibleText(t.before) ||
+        !hasVisibleText(t.after) ||
         !uniqueReplacement(text, t.before, t.after) ||
         !lines[t.evidence - 1]?.includes(t.after) ||
         !correction.safeParse(text.replace(t.before, t.after)).success
