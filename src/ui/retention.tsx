@@ -1,5 +1,6 @@
 import { liveQuery } from 'dexie'
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
+import { archiveOrigin } from '../providers'
 import { eligible, grace, periods, type Retention, readPolicy, reconcile, resetInvalidPolicy } from '../retention'
 import { Hint, Page, WarnCard } from './common'
 import { useEnv } from './env'
@@ -122,7 +123,9 @@ export function RetentionPage() {
           !active() ||
           !(await overlays.confirm({
             header: `会話の保存期間を${label(days)}にしますか`,
-            message: `現在の対象は${count}件です。今後も全モードで、期限を過ぎた会話を検出してから7日後に、保存した音声・文字起こし・ヒント・議事録・要約・関連するやることを自動削除します。削除後は元に戻せません。`,
+            message:
+              `現在の対象は${count}件です。今後も全モードで、期限を過ぎた会話を検出してから7日後に、保存した音声・文字起こし・ヒント・議事録・要約・関連するやることを自動削除します。削除後は元に戻せません。` +
+              (archiveOrigin() ? 'クラウドに保管した録音は「保存した音声」で別途削除してください。' : ''),
             confirm: '自動削除を設定',
             destructive: true,
           }))

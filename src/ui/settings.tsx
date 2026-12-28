@@ -10,7 +10,8 @@ import {
   unsafeModelLabel,
 } from '../config'
 import { type UsageRow, watchDailyUsage } from '../db'
-import { WHITELIST } from '../providers'
+import { abortable } from '../llm/client'
+import { archiveOrigin, WHITELIST } from '../providers'
 import { searchCount, searchNames } from '../search'
 import { REFUSAL } from '../status'
 import { AgentsPage } from './agents'
@@ -677,9 +678,29 @@ export function DataPage() {
     }
     confirming.current = true
     try {
+      const job = new AbortController()
+      const off = env.nav.subscribe(() => job.abort())
+      const pending = await abortable(
+        env.store.db.recordingRemovals.count(),
+        AbortSignal.any([job.signal, AbortSignal.timeout(3000)]),
+      )
+        .catch(() => undefined)
+        .finally(off)
+      if (job.signal.aborted || !env.store.active() || env.controller.getState().live || document.hidden) return
+      const warning =
+        pending === undefined
+          ? '録音の削除待ち件数を確認できません。'
+          : pending
+            ? `録音の削除待ちが${pending}件あります。消去すると再試行できなくなります。`
+            : ''
+      const remote = archiveOrigin()
+        ? 'クラウドの録音は残ります。必要なら「保存した音声」で先に保管先から削除してください。'
+        : warning
+          ? 'クラウドの録音は残ります。'
+          : ''
       const ok = await env.overlays.confirm({
         header: 'すべてのデータを削除しますか',
-        message: `会話、保存した音声、端末内のモデル、登録した声、議事録、${savedItems}、プロフィール、ノート、資料、チャット履歴、翻訳、モード、設定、カレンダーの連携情報と予定、保存したキー、利用回数、動作チェックの結果とログが消えます。プライベートモードもオフになります。元に戻せません。台本転送サービスの原稿は削除されません。${env.store.get().settings.audience ? '質問受付は停止しません。先に終了しない場合、開始から最長12時間は質問や名前を閲覧・投稿できます。' : ''}${env.store.get().settings.mail ? '通知メールの取消も試みます。通信失敗時などはメールが届く場合があります。停止には配信元を無効にしてください。' : ''}`,
+        message: `${warning}${remote}会話、保存した音声、端末内のモデル、登録した声、議事録、${savedItems}、プロフィール、ノート、資料、チャット履歴、翻訳、モード、設定、カレンダーの連携情報と予定、保存したキー、利用回数、動作チェックの結果とログが消えます。プライベートモードもオフになります。元に戻せません。台本転送サービスの原稿は削除されません。${env.store.get().settings.audience ? '質問受付は停止しません。先に終了しない場合、開始から最長12時間は質問や名前を閲覧・投稿できます。' : ''}${env.store.get().settings.mail ? '通知メールの取消も試みます。通信失敗時などはメールが届く場合があります。停止には配信元を無効にしてください。' : ''}`,
         confirm: 'すべて削除',
         destructive: true,
       })

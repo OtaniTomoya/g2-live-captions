@@ -17,3 +17,7 @@
 ## 通信
 
 専用の /audio へ POST します。X-Archive-Key に認証鍵、X-Archive-Command に src/archive-protocol.ts の操作を JSON で指定します。append と seal だけ application/octet-stream で暗号文を 1 件添えます。list で受け取った revision を open、remove、wipe に指定します。412 は一覧の変更、409 は順序や内容の競合または上限、404 は区間やデータの不在、429 は利用回数の上限です。削除や作成を無条件で繰り返さないでください。
+
+## スマホの管理画面
+
+専用版では `src/providers.ts` の ARCHIVE_WORKERS に1つだけ専用 HTTPS オリジンを登録し、同じオリジンを app.json の許可リストにも加えてビルドします。サービスのホストは他の用途と共有できません。設定の「保存した音声」から一覧表示と削除を試せます。認証キーをアプリに埋め込まないでください。
