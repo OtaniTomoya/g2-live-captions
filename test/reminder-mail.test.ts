@@ -12,7 +12,7 @@ import {
 } from '../src/config'
 import { sdkTarget } from '../src/stt/deepgram'
 
-describe.each(['g2rm_', 'g2sc_', 'g2sl_'])('dedicated credential %s', (prefix) => {
+describe.each(['g2rm_', 'g2sc_', 'g2sl_', 'g2br_'])('dedicated credential %s', (prefix) => {
   it('recognizes the private service format before settings exist', () => {
     const s = parseSettings('')
     const simulated = prefix + 'a'.repeat(42) + 'A'
@@ -39,7 +39,7 @@ describe.each(['g2rm_', 'g2sc_', 'g2sl_'])('dedicated credential %s', (prefix) =
         presetId: 'custom',
         endpoint: applyEndpointEdit(r.endpoint, r.endpoint.baseUrl, prefix + 'b'.repeat(43)),
       }),
-    ).toContainEqual(expect.objectContaining({ field: 'llm.apiKey' }))
+    ).toContainEqual(expect.objectContaining({ field: 'llm.apiKey', message: '専用サービスのキーは使用できません' }))
   })
 
   it('rejects a service credential in a provider model or URL', () => {

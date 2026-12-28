@@ -222,7 +222,7 @@ export function LlmUseSheet({ use, close }: { use: LlmUse; close: () => void }) 
             </ion-select>
           </ion-item>
         </ion-list>
-        {secret && <Hint>モデル名に保存済みのキーや通知専用キー、質問受付・台本転送のキーは使えません。</Hint>}
+        {secret && <Hint>モデル名に保存済みのキーや専用サービスのキーは使えません。</Hint>}
         <Hint>
           モデルを空欄にすると接続先のモデルを使います。キーはその接続先にだけ送られます。即答が必要な用途は「最小」、正確さ優先は「中」以上。
         </Hint>
