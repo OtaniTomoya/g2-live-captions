@@ -56,6 +56,20 @@ describe('設定 > AI provider records', () => {
     expect(document.querySelector('[data-testid="test-provider"]')).toBeNull()
   })
 
+  it('§145 keeps an old misplaced key out of the provider and override forms', async () => {
+    const settings = configured()
+    const r = settings.llmProviders[0]!
+    r.model = FAKE_STT_KEY
+    r.label = FAKE_STT_KEY
+    settings.llmUse.summary.model = FAKE_STT_KEY
+    const h = await harness(settings)
+    await openLlmList(h)
+    expect(document.body.textContent?.includes(FAKE_STT_KEY)).toBe(false)
+    await click($('[data-record]'))
+    for (const field of ['label', 'model'])
+      expect($(`[data-field="${field}"]`).getAttribute('value')).not.toBe(FAKE_STT_KEY)
+    expect(document.body.textContent?.includes(FAKE_STT_KEY)).toBe(false)
+  })
   it('lists records with chips; the stored key is never rendered anywhere', async () => {
     const h = await harness()
     await openLlmList(h)
@@ -75,6 +89,8 @@ describe('設定 > AI provider records', () => {
     await click($('[data-record]'))
     const save = $('[data-testid="save-provider"]')
     expect(disabled(save)).toBe(true) // not dirty
+    await input($('[data-field="model"]'), FAKE_STT_KEY)
+    expect(errorOf($('[data-field="model"]'))).toContain('キー')
     await input($('[data-field="model"]'), 'other-model')
     expect(disabled(save)).toBe(false)
     await input($('[data-field="baseUrl"]'), 'https://evil.example.com/v1')
@@ -277,6 +293,9 @@ describe('設定 > AI provider records', () => {
     expect(disabled($('[data-testid="use-save"]'))).toBe(true)
     await ion($('[data-field="use-record"]'), 'ionChange', { value: 'llm-2' })
     expect($('[data-field="use-model"]').getAttribute('placeholder')).toContain('sub-model')
+    await ion($('[data-field="use-model"]'), 'ionInput', { value: FAKE_STT_KEY })
+    expect(disabled($('[data-testid="use-save"]'))).toBe(true)
+    expect(disabled($('[data-testid="use-test"]'))).toBe(true)
     await ion($('[data-field="use-model"]'), 'ionInput', { value: 'g2rm_' + 'a'.repeat(43) })
     expect(disabled($('[data-testid="use-save"]'))).toBe(true)
     expect(disabled($('[data-testid="use-test"]'))).toBe(true)

@@ -13,6 +13,7 @@ import {
   originOf,
   type ReasoningEffort,
   type Settings,
+  unsafeModelLabel,
   validateLlmRecord,
 } from '../config'
 import type { Receipt } from '../db'
@@ -212,7 +213,7 @@ type Resolved = {
 /** The use's effective record (or the default one) → what may be sent where, or why nothing may be sent. */
 function resolveRecord(s: Settings, use: LlmUse | undefined): Resolved | LlmFailure {
   const r = use === undefined ? activeLlm(s) : llmForUse(s, use)
-  if (!r) return 'config'
+  if (!r || unsafeModelLabel(r.model, s)) return 'config'
   const origin = originOf(r.endpoint.baseUrl)
   if (origin === null || !isAllowedOrigin(origin, 'llm') || r.endpoint.baseUrl.startsWith('wss:')) return 'config'
   const issues = validateLlmRecord(r)

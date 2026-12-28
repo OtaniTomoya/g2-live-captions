@@ -47,6 +47,7 @@ agents.
 - When a chunk is done (a usable build), open `dev` → `main`, get it reviewed the same way, merge.
 
 ## Repo map
+- §145 db.ts, recap-store.ts and ui/{home,recap}.tsx track speaker edits until a verified recap is published. Tests in recap-job, session-chat and ui-session.
 - §144 src/stt/learn-voice.ts, live-voice.ts and ui/live-speakers.tsx register manually selected speech locally with fresh consent. Tests in voice-model and ui-session.
 - §143 src/stt/{live-voice,voice-evidence,voice-windows}.ts, lifecycle/controller.ts and ui/{live-voice,live}.tsx handle temporary speaker estimates. Tests in voice-evidence, voice-windows, voice-model, lifecycle-controller and ui-session.
 - §142 src/ui/voice-enrollment.tsx, voice-profiles.ts and db.ts handle permission and per-mode profiles. Lifecycle.reserveVoice owns phone capture. stt/voice-capture.ts, voice-worker.ts and voice-samples.ts handle local quality and inference. Tests in voice-enrollment, voice-samples, voice-model and lifecycle-controller.

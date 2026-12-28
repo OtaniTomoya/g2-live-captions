@@ -33,7 +33,7 @@ import { fmtClock, fmtDateTime } from './format'
 import { HubLink } from './hub'
 import { endFromPhone, LivePage, MinutesWarning, SaveWarning, switchMic } from './live'
 import { PresentationPage } from './presentation'
-import { TranscriptEditor } from './sessions'
+import { SessionDetailPage, TranscriptEditor } from './sessions'
 import { MODE_REMOVED } from './store'
 import { HomeBrief, TasksPage, useToday } from './tasks'
 import { TerminalPage } from './terminal'
@@ -403,6 +403,36 @@ function useTranslating() {
   return translating
 }
 
+function SpeakerRecapLink({ id }: { id: string }) {
+  const { store, nav } = useEnv()
+  const [pending, set] = useState(false)
+  useEffect(() => {
+    const watch = liveQuery(async () => {
+      try {
+        return !!(await store.db.sessions.get(id))?.speakerRecapPending
+      } catch {
+        return false
+      }
+    }).subscribe({ next: set, error: () => set(false) })
+    return () => watch.unsubscribe()
+  }, [store, id])
+  if (!pending) return null
+  return (
+    <ion-list inset={true}>
+      <ion-item
+        button={true}
+        data-testid="speaker-recap-link"
+        detail={true}
+        onClick={() => nav.push(<SessionDetailPage id={id} />)}
+      >
+        <ion-label class="ion-text-wrap">
+          話者を変更した会話の要約を作成<p>会話の詳細で送信先と利用回数を確認できます。</p>
+        </ion-label>
+      </ion-item>
+    </ion-list>
+  )
+}
+
 function ModeSuggestion({ id, close }: { id: string; close: () => void }) {
   const env = useEnv()
   const { modes, settings } = useData()
@@ -483,6 +513,7 @@ export function HomePage() {
       ) : (
         <StorageWarning />
       )}
+      {!busy && saved && !settings.privateMode && <SpeakerRecapLink key={saved} id={saved} />}
       {!busy && saved && dismissed !== saved && sessions?.some((s) => s.id === saved) && (
         <ion-list inset={true} data-testid="participant-prompt">
           <ion-item>保存した会話には誰が参加しましたか？　後から「会話」でも編集できます。</ion-item>

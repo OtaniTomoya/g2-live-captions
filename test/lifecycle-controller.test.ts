@@ -14375,3 +14375,17 @@ it.each(['register', 'rename', 'stop'])(
     })
   },
 )
+
+it('§145 stops before spending if the destination changes while stopping automatic processing', async () => {
+  const e = setup({
+    deps: { postprocess: { summaryDestination: () => 'initial', verifyDestination: async () => true } },
+  })
+  const promise = e.c.generateRecap(
+    { sessionId: 's', generation: undefined, settingsVersion: 0, revision: 1, style: '標準', templateId: 'general' },
+    new AbortController().signal,
+    () => {},
+  )
+  e.setSettings({ ...e.settings(), activeLlmId: null })
+  expect(await done(promise)).toMatchObject({ message: expect.stringContaining('送信先'), spent: 0 })
+  expect(e.transport.calls).toHaveLength(0)
+})

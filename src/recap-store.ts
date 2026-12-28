@@ -79,6 +79,8 @@ export async function publishRecap(db: AppDB, snapshot: Snapshot, recap: Recap, 
     )
       return false
     await db.recaps.put(recap)
+    if ((await db.sessions.get(snapshot.sessionId))?.speakerRecapPending)
+      await db.sessions.update(snapshot.sessionId, { speakerRecapPending: undefined })
     if (snapshot.postId) {
       const first =
         recap.points.find((p) => p.kind === 'overview') ??

@@ -163,7 +163,7 @@ export function TranscriptDraft({ session, segments, terms = [], reload, unavail
         </ion-list>
       )}
       <Hint>
-        戻ると変更は破棄されます。変更を保存すると以前の要約・会話名のAI案・用語候補は消えます。割り当てた参加者名はテキスト・PDF・Wordの書き出しに含まれます。発言に入力した名前などは、履歴に質問するとAIに送られる場合があります。
+        戻ると変更は破棄されます。変更を保存すると以前の要約・会話名のAI案・用語候補は消えます。話者を変更した後は会話の詳細で要約を作り直せます。割り当てた参加者名はテキスト・PDF・Wordの書き出しに含まれます。発言に入力した名前などは、履歴に質問するとAIに送られる場合があります。
       </Hint>
       <ion-list inset={true}>
         {people.map((p, i) => (

@@ -1,5 +1,14 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
-import { activeLlm, activeStt, liveLanguages, llmForUse, recordChip, type Settings, SettingsSchema } from '../config'
+import {
+  activeLlm,
+  activeStt,
+  liveLanguages,
+  llmForUse,
+  recordChip,
+  type Settings,
+  SettingsSchema,
+  unsafeModelLabel,
+} from '../config'
 import { type UsageRow, watchDailyUsage } from '../db'
 import { WHITELIST } from '../providers'
 import { searchCount, searchNames } from '../search'
@@ -111,7 +120,13 @@ export function SettingsPage() {
           <ion-icon slot="start" name="sparkles-outline" color="primary" />
           <ion-label>
             AI
-            <p>{llm ? `${llm.label}${llm.model ? `　${llm.model}` : ''}` : '未選択'}</p>
+            <p>
+              {llm
+                ? unsafeModelLabel(llm.label + '　' + llm.model, settings)
+                  ? '設定を確認してください'
+                  : `${llm.label}${llm.model ? `　${llm.model}` : ''}`
+                : '未選択'}
+            </p>
           </ion-label>
           {llm ? <RecordChip record={llm} kind="llm" /> : null}
         </ion-item>
