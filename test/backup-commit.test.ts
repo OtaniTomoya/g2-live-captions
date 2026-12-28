@@ -33,7 +33,14 @@ afterEach(async () => {
   await target.delete()
 })
 const restore = async (signal = new AbortController().signal) =>
-  restoreDatabase(target, (await run()).bytes, settings, () => true, signal)
+  restoreDatabase(
+    target,
+    (await run()).bytes,
+    settings,
+    () => true,
+    signal,
+    () => settings,
+  )
 it('only restores once and leaves historical usage alone', async () => {
   const usage = { day: '2026-12-27', llmCalls: 1, costUsd: null }
   await target.usage.put(usage)
@@ -68,7 +75,14 @@ it('must own its transaction and rejects a lost foreground grant', async () => {
   const { bytes } = await run()
   await target.transaction('rw', target.tables, async () => {
     await expect(
-      restoreDatabase(target, bytes, settings, () => true, new AbortController().signal),
+      restoreDatabase(
+        target,
+        bytes,
+        settings,
+        () => true,
+        new AbortController().signal,
+        () => settings,
+      ),
     ).rejects.toMatchObject({ reason: 'unavailable' })
   })
   let owner = true
@@ -76,7 +90,14 @@ it('must own its transaction and rejects a lost foreground grant', async () => {
     owner = false
   })
   await expect(
-    restoreDatabase(target, bytes, settings, () => owner, new AbortController().signal),
+    restoreDatabase(
+      target,
+      bytes,
+      settings,
+      () => owner,
+      new AbortController().signal,
+      () => settings,
+    ),
   ).rejects.toMatchObject({ reason: 'cancelled' })
   expect(await target.sessions.count()).toBe(0)
 })
@@ -96,4 +117,81 @@ it('blocks pending deletion, retention and an existing memory grant', async () =
   await target.memoryGrants.put({ id: 'agent', generation: crypto.randomUUID() })
   await expect(restore()).rejects.toMatchObject({ reason: 'unavailable' })
   expect(await target.sessions.count()).toBe(0)
+})
+it('preserves auto-increment headroom and rejects out-of-range dates', async () => {
+  const { bytes } = await run()
+  const data = JSON.parse(new TextDecoder().decode(bytes))
+  const encode = () => new TextEncoder().encode(JSON.stringify(data))
+  const c = data.conversations[0]
+  const row = c.speech.segments[0]
+  row.id = Number.MAX_SAFE_INTEGER
+  await expect(
+    restoreDatabase(
+      target,
+      encode(),
+      settings,
+      () => true,
+      new AbortController().signal,
+      () => settings,
+    ),
+  ).rejects.toMatchObject({ reason: 'invalid' })
+  row.id = 123
+  c.info.startedAt = 1e20
+  await expect(
+    restoreDatabase(
+      target,
+      encode(),
+      settings,
+      () => true,
+      new AbortController().signal,
+      () => settings,
+    ),
+  ).rejects.toMatchObject({ reason: 'invalid' })
+  c.info.startedAt = 0
+  row.at = -1e20
+  await expect(
+    restoreDatabase(
+      target,
+      encode(),
+      settings,
+      () => true,
+      new AbortController().signal,
+      () => settings,
+    ),
+  ).rejects.toMatchObject({ reason: 'invalid' })
+  expect(await target.sessions.count()).toBe(0)
+})
+it('requires fresh approval for AI use bound to the exact settings through commit', async () => {
+  const { bytes } = await run()
+  for (const approval of [undefined, { ...settings }]) {
+    await expect(
+      restoreDatabase(
+        target,
+        bytes,
+        settings,
+        () => true,
+        new AbortController().signal,
+        () => approval,
+      ),
+    ).rejects.toMatchObject({ reason: 'unavailable' })
+  }
+  let allowed = true
+  target.segments.hook('creating', () => {
+    allowed = false
+  })
+  await expect(
+    restoreDatabase(
+      target,
+      bytes,
+      settings,
+      () => true,
+      new AbortController().signal,
+      () => (allowed ? settings : undefined),
+    ),
+  ).rejects.toMatchObject({ reason: 'unavailable' })
+  expect(await target.sessions.count()).toBe(0)
+})
+it('does not add an empty template row to the source row budget', async () => {
+  await restore()
+  expect(await target.recapSettings.count()).toBe(0)
 })

@@ -122,3 +122,8 @@ it('rejects global key collisions even when counts and local references match', 
   data.conversations[1].speech.segments[0].id = data.conversations[0].speech.segments[0].id
   expect(() => readSnapshot(new TextEncoder().encode(JSON.stringify(data)), settings)).toThrow()
 })
+it('rejects raw overflow even when the oversized field is not portable', async () => {
+  const row = await db.sessions.get(id)
+  await db.sessions.update(id, { state: { ...row!.state, summary: '長'.repeat(11200000) } })
+  await expect(run()).rejects.toMatchObject({ reason: 'capacity' })
+})

@@ -13,10 +13,11 @@ export async function restoreDatabase(
   settings: Settings,
   active: () => boolean,
   signal: AbortSignal,
+  approvedAISettings: () => Settings | undefined,
 ) {
   const check = () => {
     if (signal.aborted || !active()) throw new SnapshotError('cancelled')
-    if (settings.privateMode) throw new SnapshotError('unavailable')
+    if (settings.privateMode || approvedAISettings?.() !== settings) throw new SnapshotError('unavailable')
   }
   try {
     if (Dexie.currentTransaction) throw new SnapshotError('unavailable')
@@ -68,6 +69,8 @@ export async function restoreDatabase(
         if (kind !== 'projection') continue
         check()
         const table = db.table(name)
+        if (name === 'recapSettings' && !rows.recapSettings.custom.length && !rows.recapSettings.defaults.length)
+          continue
         const values =
           name === 'recapSettings' ? [rows.recapSettings] : rows[name as Exclude<keyof typeof rows, 'recapSettings'>]
         await table.bulkAdd(values)

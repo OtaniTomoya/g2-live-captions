@@ -12,6 +12,7 @@ import { initialRecapSettings } from './recap'
 import { readPolicy } from './retention'
 
 const limit = 8 * 1024 * 1024
+const rawLimit = 32 * 1024 * 1024
 const maxRows = 50000
 const count = z.int().min(0).max(maxRows)
 const counts = z.strictObject({
@@ -40,6 +41,9 @@ const format = z.strictObject({
 })
 const encoder = new TextEncoder()
 type Conversation = ReturnType<typeof readConversation>
+function date(value: number) {
+  if (!Number.isFinite(new Date(value).getTime())) fail()
+}
 function inventory(
   c: Conversation[],
   p: ReturnType<typeof readPersonal>,
@@ -62,7 +66,18 @@ function inventory(
     defaults: t.defaults.length,
   }
   const ids = { segments: new Set<number>(), cues: new Set<number>(), minutes: new Set<number>() }
-  for (const { speech, history } of c) {
+  for (const { createdAt } of p.tasks) date(createdAt)
+  for (const rows of [p.notes, p.cards]) for (const { updatedAt } of rows) date(updatedAt)
+  for (const { info, speech, history } of c) {
+    date(info.startedAt)
+    date(info.endedAt)
+    date(info.lastActiveAt)
+    for (const { from, to } of info.gaps) {
+      date(from)
+      date(to)
+    }
+    for (const { at } of info.speechContext ?? []) date(at)
+    if (history.recap) date(history.recap.at)
     if (history.recap) summary.recaps++
     for (const kind of ['segments', 'cues', 'minutes'] as const) {
       const rows = kind === 'segments' ? speech.segments : history[kind]
@@ -72,7 +87,8 @@ function inventory(
         const { id, at } = row
         if (previous && (at < previous.at || (at === previous.at && id <= previous.id))) fail()
         previous = row
-        if (ids[kind].has(id)) fail()
+        date(at)
+        if (id >= 2 ** 48 || ids[kind].has(id)) fail()
         ids[kind].add(id)
         summary[kind]++
       }
@@ -99,6 +115,7 @@ export function readSnapshot(bytes: Uint8Array, settings: Settings) {
     if (settings.privateMode) fail('unavailable')
     if (bytes.length > limit) fail('capacity')
     const raw = format.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)))
+    date(raw.createdAt)
     const preferences = readPreferences(raw.preferences, settings)
     const templates = readTemplates(raw.templates, new Set(preferences.modes.map((m) => m.id)), settings)
     const folders = readFolders(raw.folders, settings)
@@ -152,9 +169,9 @@ export async function createSnapshot(db: AppDB, settings: Settings, active: () =
             check()
             if (++rows > maxRows) fail('capacity')
             const text = JSON.stringify(value)
-            if (text.length > limit - size) fail('capacity')
+            if (text.length > rawLimit - size) fail('capacity')
             size += encoder.encode(text).length
-            if (size > limit) fail('capacity')
+            if (size > rawLimit) fail('capacity')
             values.push(value)
           } catch (e) {
             failure = e instanceof SnapshotError ? e : new SnapshotError('invalid')
