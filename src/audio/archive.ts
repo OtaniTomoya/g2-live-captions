@@ -2,6 +2,7 @@ import type { AppDB } from '../db'
 import { abortable } from '../llm/client'
 import { ArchiveBuffer, type AudioBlock } from './archive-buffer'
 import type { PlaybackRange } from './archive-pages'
+import { type ArchiveGrant, uploadRecording } from './archive-upload'
 
 export type RecordingInterval = PlaybackRange & { consentAt: number; samples: number; complete: boolean }
 export type RecordingInfo = { sessionId: string; samples: number; intervals: RecordingInterval[] }
@@ -72,21 +73,40 @@ export async function storeAudio(
   })
 }
 
-export function recordAudio(db: AppDB, sessionId: string, startedAt: number, consentAt: number, fault: () => void) {
-  const interval = crypto.randomUUID()
+export function recordAudio(
+  db: AppDB,
+  sessionId: string,
+  startedAt: number,
+  consentAt: number,
+  fault: () => void,
+  grant?: ArchiveGrant,
+) {
+  const transfer = grant ? uploadRecording(db, { sessionId, startedAt, consentAt }, grant) : undefined
+  const interval = transfer?.localInterval ?? crypto.randomUUID()
   const write = (signal: AbortSignal, block?: AudioBlock) =>
     storeAudio(db, sessionId, startedAt, interval, consentAt, signal, block)
-  const buffer = new ArchiveBuffer((b, s) => write(s, b), fault)
+  const failed = () => {
+    transfer?.cancel()
+    fault()
+  }
+  const buffer = new ArchiveBuffer(async (b, s) => {
+    await write(s, b)
+    if (!s.aborted) transfer?.committed()
+  }, failed)
   return {
     push: buffer.push.bind(buffer),
+    uploaded: transfer?.done,
+    cancelUpload: transfer?.cancel,
     async stop() {
+      transfer?.beginDrain()
       if (!(await buffer.stop())) return false
       const signal = AbortSignal.timeout(3000)
       try {
         await abortable(write(signal), signal)
+        void transfer?.finish()
         return true
       } catch {
-        fault()
+        failed()
         return false
       }
     },
