@@ -621,7 +621,7 @@ export class LifecycleController implements AppController {
           )
           // Capture that stopped and came back by itself is a gap too, reopen or not (SPEC §10).
           const run = this.run
-          if (run?.phase === 'live' && prev > 0 && f.at - prev >= GAP_MIN_MS) this.markGap(run, prev, f.at)
+          if (run?.phase === 'live' && prev > 0 && f.at - prev >= GAP_MIN_MS) this.markGap(run, prev, f.at, 'mic')
         },
         onState: (s) => this.onMicState(s),
       },
@@ -2755,24 +2755,24 @@ export class LifecycleController implements AppController {
     if (this.audio.current.kind === 'opening') return
     const now = this.now()
     if (this.lastFrameAt > 0 && now - this.lastFrameAt >= GAP_MIN_MS) {
-      this.markGap(run, this.lastFrameAt, now)
+      this.markGap(run, this.lastFrameAt, now, 'mic')
       this.lastFrameAt = now // the frame handler measures any further silence from here
     }
     this.log('mic', 'foreground: reopen')
     await this.audio.start(run.mic)
   }
 
-  private markGap(run: Run, from: number, to: number): void {
+  private markGap(run: Run, from: number, to: number, scope: 'mic' | 'all' = 'all'): void {
     if (to <= from) return
     this.liveAgentJob?.abort()
-    const hadPartial = run.transcript.partial !== null
+    const hadPartial = run.transcript.partial !== null || (scope === 'all' && run.transcript.tabPartial !== null)
     this.web.reset(to)
     run.translation.gap()
     run.presentation?.interrupt()
     run.matching?.gap()
-    run.transcript.markGap(from, to)
+    run.transcript.markGap(from, to, scope)
     run.gaps = [...run.gaps, { from, to }].slice(-100)
-    this.lens.gap(from, to)
+    this.lens.gap(from, to, scope)
     this.engine.onPartial('')
     this.markDirty(run)
     if (hadPartial || run.presentation) this.changed()
@@ -3128,7 +3128,7 @@ export class LifecycleController implements AppController {
       settings,
       () => {
         this.dictation = undefined
-        if (this.run === run && run.phase === 'live') this.markGap(run, from, Math.max(from + 1, this.now()))
+        if (this.run === run && run.phase === 'live') this.markGap(run, from, Math.max(from + 1, this.now()), 'mic')
         this.changed()
       },
       true,

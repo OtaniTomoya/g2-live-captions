@@ -305,8 +305,8 @@ export class LensDriver {
     return this.captions.finalsSince(previous).segments
   }
 
-  gap(from: number, to: number): void {
-    this.captions.markGap(from, to)
+  gap(from: number, to: number, scope: 'mic' | 'all' = 'all'): void {
+    this.captions.markGap(from, to, scope)
     this.render()
   }
 

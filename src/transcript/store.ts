@@ -215,9 +215,9 @@ export class TranscriptStore {
   }
 
   /** Recording gap (platform suspend, §10). The partial is dropped: its audio is gone. */
-  markGap(from: number, to: number): void {
+  markGap(from: number, to: number, scope: 'mic' | 'all' = 'all'): void {
     this.partialText = null
-    this.remote = null
+    if (scope === 'all') this.remote = null
     this.gaps.push({ from, to, afterId: this.lastId })
     if (this.gaps.length > 100) this.gaps.shift()
   }

@@ -359,3 +359,14 @@ it('preserves tab origin on provisional and translated display lines, including 
     text: '翻訳',
   })
 })
+
+it('keeps tab speech across a microphone dropout but clears both on suspension', () => {
+  const s = new TranscriptStore()
+  s.setPartial('会場', 'self', 1, 2)
+  s.setPartial('遠隔', 'other', 1, 2, 'tab')
+  s.markGap(2, 3, 'mic')
+  expect(s.partial).toBeNull()
+  expect(s.tabPartial?.text).toBe('遠隔')
+  s.markGap(3, 4)
+  expect(s.tabPartial).toBeNull()
+})
