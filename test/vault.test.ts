@@ -668,6 +668,7 @@ it('§218 keeps imported notes local, strips links on the lens and revokes pins 
 })
 
 it.each([
+  ' accesskey=x/' + 'example/1+'.repeat(3),
   'SharedAccessKey=' + 'example/1+'.repeat(4) + 'abc=',
   'access_key: ' + 'example/1+'.repeat(4),
   'providerAccessKey="syntheticValue"',
@@ -715,9 +716,9 @@ it('§218 keeps original batch positions in ZIP after deduplication', async () =
   expect(files).toContain('# 取り込んだノート 3')
 })
 
-it('§218 preserves a literal HTML keyboard shortcut in Markdown', async () => {
+it.each(['"s"', 's'])('§218 preserves a literal HTML keyboard shortcut %s in Markdown', async (shortcut) => {
   const { previewMarkdown } = await import('../src/vault')
-  const speech = '<button accesskey="s">保存</button>'
+  const speech = '<button accesskey=' + shortcut + '>保存</button>'
   const rows = await previewMarkdown([new File([speech], 'note.md')], owner, new AbortController().signal)
   expect(rows[0]?.speech).toBe(speech)
 })
