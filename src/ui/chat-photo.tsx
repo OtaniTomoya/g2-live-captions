@@ -2,13 +2,20 @@ import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { preparePhoto } from '../chat-photo'
 import { abortable } from '../llm/client'
 import { isCaptionsOnly } from '../modes'
+import { browserSocketUrl } from '../providers'
+import { BrowserReceiver } from './browser-receiver'
 import { evChecked, Hint, WarnCard } from './common'
 import { useController, useData, useEnv } from './env'
 import { inTransition } from './nav'
 
-type Selection = { photo: string; ready: boolean } | { error: string } | { loading: true } | { replacing: true }
+type Selection =
+  | { photo: string; ready: boolean }
+  | { error: string }
+  | { loading: true }
+  | { replacing: true }
+  | { browser: AbortController }
 
-export function useChatPhoto(disabled: boolean, attached: boolean) {
+export function useChatPhoto(disabled: boolean, attached: boolean, allowBrowser: boolean) {
   const env = useEnv()
   const { settings } = useData()
   const { live } = useController()
@@ -33,6 +40,7 @@ export function useChatPhoto(disabled: boolean, attached: boolean) {
     set(value)
   }
   function clear() {
+    if (current.current && 'browser' in current.current) current.current.browser.abort()
     pending.current?.abort()
     pending.current = undefined
     change()
@@ -69,10 +77,31 @@ export function useChatPhoto(disabled: boolean, attached: boolean) {
     env.nav.current() === env.stackTab &&
     !inTransition(input) &&
     !input.closest('[hidden].ion-page,.ion-page-hidden,.tab-hidden')
+  const relay = allowBrowser && !disabled && !attached && !settings.privateMode ? browserSocketUrl() : undefined
+  const intake = selected && 'browser' in selected ? selected : undefined
+  useLayoutEffect(() => {
+    if (!intake || current.current !== intake) return
+    if (!relay) return clear()
+    const page = picker.current?.closest('.ion-page')
+    const nav = page?.closest('ion-nav')
+    const tabs = page?.closest('ion-tabs')
+    const stop = () => {
+      if (current.current === intake) clear()
+    }
+    page?.addEventListener('ionViewWillLeave', stop)
+    nav?.addEventListener('ionNavWillChange', stop)
+    tabs?.addEventListener('ionTabsWillChange', stop)
+    return () => {
+      page?.removeEventListener('ionViewWillLeave', stop)
+      nav?.removeEventListener('ionNavWillChange', stop)
+      tabs?.removeEventListener('ionTabsWillChange', stop)
+    }
+  }, [intake, relay])
   async function pick(input: HTMLInputElement) {
     const file = input.files?.[0]
     input.value = ''
-    if (!file || pending.current || disabled || !active(input)) return
+    if ((current.current && 'browser' in current.current) || !file || pending.current || disabled || !active(input))
+      return
     const job = new AbortController()
     pending.current = job
     change({ loading: true })
@@ -108,21 +137,53 @@ export function useChatPhoto(disabled: boolean, attached: boolean) {
         ref={picker}
         accept="image/jpeg,image/png"
         data-testid="photo-input"
+        onCancel={(e) => {
+          if (e.currentTarget === picker.current && current.current && 'replacing' in current.current) clear()
+        }}
         onChange={(e) => void pick(e.currentTarget)}
       />
-      <ion-button
-        fill="outline"
-        data-testid="photo-pick"
-        disabled={disabled || loading}
-        onClick={() => {
-          if (disabled || loading || !picker.current || !active(picker.current)) return
-          if (current.current) change({ replacing: true })
-          picker.current.click()
-        }}
-      >
-        {selected ? '写真を選び直す' : '写真を添付'}
-      </ion-button>
-      {selected && (
+      {relay && !selected && (
+        <ion-button
+          fill="outline"
+          data-testid="browser-open"
+          onClick={() => {
+            if (!picker.current || !active(picker.current) || document.hidden || current.current || pending.current)
+              return
+            change({ browser: new AbortController() })
+          }}
+        >
+          ブラウザーの画像を受け取る
+        </ion-button>
+      )}
+      {relay && intake && (
+        <BrowserReceiver
+          endpoint={relay}
+          signal={intake.browser.signal}
+          active={() => current.current === intake && !!picker.current && active(picker.current)}
+          finish={(photo) => {
+            if (current.current !== intake) return
+            if (!photo || !picker.current || !active(picker.current) || document.hidden) return clear()
+            change({ photo, ready: false })
+            intake.browser.abort()
+          }}
+        />
+      )}
+      {!intake && (
+        <ion-button
+          fill="outline"
+          data-testid="photo-pick"
+          disabled={disabled || loading}
+          onClick={() => {
+            if (disabled || loading || !picker.current || !active(picker.current)) return
+            if (current.current && 'browser' in current.current) return
+            if (current.current || relay) change({ replacing: true })
+            picker.current.click()
+          }}
+        >
+          {selected ? '写真を選び直す' : '写真を添付'}
+        </ion-button>
+      )}
+      {selected && !intake && (
         <ion-button fill="clear" data-testid="photo-remove" onClick={clear}>
           写真を外す
         </ion-button>

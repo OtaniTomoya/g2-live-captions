@@ -2,8 +2,11 @@
 import 'fake-indexeddb/auto'
 import Dexie from 'dexie'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import * as channels from '../src/browser-channel'
 import { AppDB } from '../src/db'
 import { currentSources, eligibleSpeech, lookup } from '../src/history'
+import * as providers from '../src/providers'
+import { jpeg } from './browser-jpeg'
 import { session } from './helpers/lifecycle'
 import { $, click, harness, input, ion, settle, top } from './helpers/ui'
 
@@ -1153,6 +1156,182 @@ describe('§73 photo attachment', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
+  })
+  async function connectedScreen() {
+    vi.stubGlobal('origin', 'https://app.invalid')
+    vi.spyOn(providers, 'browserSocketUrl').mockReturnValue('wss://relay.invalid/browser')
+    vi.stubGlobal('WebSocket', vi.fn(class {}))
+    const lifetime = new AbortController()
+    const close = vi.fn(() => lifetime.abort())
+    const approve = vi.fn()
+    const channel = vi.spyOn(channels, 'browserChannel').mockReturnValue({ close, approve, send: vi.fn() })
+    const h = await openPhoto()
+    const { bitmap, file, decode } = fakeImage()
+    bitmap.width = bitmap.height = 2
+    await click($('[data-testid=browser-open]'))
+    expect(send().hasAttribute('disabled')).toBe(true)
+    pick(picker(), file)
+    await click(send())
+    expect(decode).not.toHaveBeenCalled()
+    expect(h.ask).not.toHaveBeenCalled()
+    const field = $('[data-testid=browser-code]')
+    await input(field, 'AB01IO')
+    await click($('[data-testid=browser-join]'))
+    expect(channel).not.toHaveBeenCalled()
+    await input(field, 'ABCDEF')
+    await click($('[data-testid=browser-join]'))
+    expect(channel).toHaveBeenCalledOnce()
+    const [, origin, role, valid, notify] = channel.mock.calls[0]!
+    expect(origin).toBe('https://relay.invalid')
+    if (role.kind !== 'phone') throw Error()
+    expect(role.code).toBe('ABCDEF')
+    const compare = 'abcd'.repeat(8)
+    notify({ kind: 'verify', compare })
+    await settle()
+    expect(top().textContent).toContain(Array(8).fill('abcd').join(' '))
+    await click($('[data-testid=browser-match]'))
+    expect(approve).toHaveBeenCalledWith(compare)
+    notify({ kind: 'ready', received: 0 })
+    notify({ kind: 'busy' })
+    return { ...h, valid, notify, close, role, lifetime, decode, bitmap }
+  }
+  it.each(['disconnect', 'cancel'])('§158 drops a late bitmap after %s during decode', async (why) => {
+    const { ask, notify, role, lifetime, decode, bitmap } = await connectedScreen()
+    let release = () => {}
+    decode.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve(bitmap)
+        }),
+    )
+    const result = role.accept(jpeg(), lifetime.signal).catch(() => false)
+    await vi.waitFor(() => expect(decode).toHaveBeenCalledOnce())
+    if (why === 'disconnect') {
+      lifetime.abort()
+      notify({ kind: 'ended', uncertain: false })
+    } else await click($('[data-testid=browser-cancel]'))
+    release()
+    expect(await result).toBe(false)
+    await settle()
+    expect(bitmap.close).toHaveBeenCalledOnce()
+    expect(top().querySelector('[data-testid=browser-preview]')).toBeNull()
+    expect(preview()).toBeNull()
+    expect(ask).not.toHaveBeenCalled()
+    if (why === 'disconnect') expect(top().textContent).toContain('画像は添付していません')
+  })
+  async function receiveScreen() {
+    const h = await connectedScreen()
+    const { role, lifetime, valid, notify, close } = h
+    const receipt = role.accept(jpeg(), lifetime.signal)
+    await vi.waitFor(() => expect(top().querySelector('[data-testid=browser-preview]')).toBeTruthy())
+    const incoming = $('[data-testid=browser-preview]')
+    const accept = $('[data-testid=browser-accept]')
+    expect(accept.hasAttribute('disabled')).toBe(true)
+    expect(preview()).toBeNull()
+    expect(h.ask).not.toHaveBeenCalled()
+    incoming.dispatchEvent(new Event('load'))
+    await settle()
+    return { ...h, valid, notify, receipt, incoming, accept, close }
+  }
+  it('§158 accepts a redrawn screenshot once and still requires explicit Ask', async () => {
+    const { ask, receipt, incoming, accept, notify, close } = await receiveScreen()
+    const redrawn = incoming.getAttribute('src')
+    expect(redrawn).toBe('data:image/jpeg;base64,/9j/2Q==')
+    await click(accept)
+    expect(await receipt).toBe(true)
+    notify({ kind: 'ready', received: 1 })
+    await settle()
+    expect(close).toHaveBeenCalledOnce()
+    expect(preview()?.getAttribute('src')).toBe(redrawn)
+    expect(ask).not.toHaveBeenCalled()
+    preview()?.dispatchEvent(new Event('load'))
+    await settle()
+    await click(send())
+    expect(ask).toHaveBeenCalledOnce()
+    expect(ask.mock.calls[0]?.[0].photo).toBe(redrawn)
+    expect(ask.mock.calls[0]?.[0].lensSession).toBeUndefined()
+  })
+  it.each([
+    'cancel',
+    'settings',
+    'help',
+    'new',
+    'pagehide',
+    'tab',
+    'leave',
+    'ionNavWillChange',
+    'ionTabsWillChange',
+    'file-error',
+  ])('§158 closes and ignores late approval after %s', async (why) => {
+    const { ask, env, store, receipt, accept, incoming, notify, valid, close } = await receiveScreen()
+    if (why === 'cancel') await click($('[data-testid=browser-cancel]'))
+    if (why === 'settings') await store.update((s) => ({ ...s, privateMode: true }))
+    if (why === 'help') await input($('[data-testid=chat-input]'), '使い方 字幕')
+    if (why === 'new') await click($('[data-testid=chat-new]'))
+    if (why === 'pagehide') window.dispatchEvent(new Event('pagehide'))
+    if (why === 'tab') env.nav.selectTab('home')
+    if (why === 'ionTabsWillChange')
+      top()
+        .closest('ion-tabs')!
+        .dispatchEvent(new CustomEvent(why, { detail: { tab: 'home' } }))
+    if (why === 'ionNavWillChange') top().closest('ion-nav')!.dispatchEvent(new CustomEvent(why))
+    if (why === 'leave') top().dispatchEvent(new Event('ionViewWillLeave'))
+    if (why === 'file-error') incoming.dispatchEvent(new Event('error'))
+    await settle()
+    expect(close).toHaveBeenCalled()
+    expect(await receipt).toBe(false)
+    if (why !== 'file-error') expect(valid()).toBe(false)
+    await click(accept)
+    notify({ kind: 'ready', received: 1 })
+    env.nav.selectTab('ask')
+    await settle()
+    expect(preview()).toBeNull()
+    expect(ask).not.toHaveBeenCalled()
+  })
+  it('§158 reserves an empty attachment immediately when the native file chooser opens', async () => {
+    vi.spyOn(providers, 'browserSocketUrl').mockReturnValue('wss://relay.invalid/browser')
+    const { ask } = await openPhoto()
+    const open = $('[data-testid=browser-open]')
+    const native = picker()
+    $('[data-testid=photo-pick]').click()
+    open.click()
+    await settle()
+    expect(top().querySelector('[data-testid=browser-code]')).toBeNull()
+    native.dispatchEvent(new Event('cancel'))
+    await settle()
+    await click($('[data-testid=browser-open]'))
+    expect(top().querySelector('[data-testid=browser-code]')).toBeTruthy()
+    expect(ask).not.toHaveBeenCalled()
+  })
+  it('§158 never starts the browser channel on an unconfigured build', async () => {
+    vi.spyOn(providers, 'browserSocketUrl').mockReturnValue(undefined)
+    await openPhoto()
+    expect(top().querySelector('[data-testid=browser-open]')).toBeNull()
+  })
+  it('§158 forgets the approved image if the receipt fails', async () => {
+    const { ask, accept, receipt, notify, valid, lifetime } = await receiveScreen()
+    await click(accept)
+    expect(await receipt).toBe(true)
+    lifetime.abort()
+    notify({ kind: 'ended', uncertain: false })
+    await settle()
+    expect(valid()).toBe(false)
+    expect(top().querySelector('[data-testid=browser-preview]')).toBeNull()
+    notify({ kind: 'ready', received: 1 })
+    await settle()
+    expect(preview()).toBeNull()
+    expect(ask).not.toHaveBeenCalled()
+  })
+  it('§158 does not attach after cancellation between acceptance and receipt', async () => {
+    const { ask, receipt, accept, notify, close } = await receiveScreen()
+    await click(accept)
+    expect(await receipt).toBe(true)
+    await click($('[data-testid=browser-cancel]'))
+    expect(close).toHaveBeenCalled()
+    notify({ kind: 'ready', received: 1 })
+    await settle()
+    expect(preview()).toBeNull()
+    expect(ask).not.toHaveBeenCalled()
   })
   it('§91 never carries a photo through a local guide request into a later AI question', async () => {
     const { ask } = await openPhoto()
