@@ -29,7 +29,7 @@ export function vaultExcerpt(value: string, max: number) {
 }
 function credentialField(value: string) {
   const visible = value.normalize('NFKC').replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\u2800*_`~]/gu, '')
-  return /(?:api[ -]?key|authorization|password|(?:access|auth|refresh|api|private|secret)[ -]?token|client[ -]?secret|(?:private|secret)[ -]?key|token|secret|apiキー|パスワード|秘密鍵|トークン)["']?\s*[:=]\s*\S/iu.test(
+  return /(?:access[ -]?key(?:[ -]?id)?|api[ -]?key|authorization|password|(?:access|auth|refresh|api|private|secret)[ -]?token|client[ -]?secret|(?:private|secret)[ -]?key|token|secret|apiキー|パスワード|秘密鍵|トークン)["']?\s*[:=]\s*\S/iu.test(
     visible,
   )
 }
