@@ -4,7 +4,9 @@ import { calculatePKCECodeChallenge, generateRandomCodeVerifier } from 'oauth4we
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import worker, { type Env } from '../../worker'
-import { open, requestGoogle, seal } from '../../worker/google'
+import { calendarScope, googleClient } from '../../worker/google'
+
+const { open, requestGoogle, seal } = googleClient(calendarScope)
 
 const CALENDAR_SCOPE = 'https://www.googleapis.com/auth/calendar.events.owned.readonly'
 const host = 'https://sign-in.invalid'

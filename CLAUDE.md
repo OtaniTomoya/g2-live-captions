@@ -233,3 +233,4 @@ module.
 - §200 src/bookmarks.ts handles one read-only search against Raindrop or a private Karakeep origin. See test/bookmarks.test.ts.
 
 - §§201–202 src/ui/hindsight-settings.tsx shares credential editing with bookmarks. src/ui/bookmark-ask.tsx selects a source and shows its link. src/phone-chat.ts isolates the question. See test/bookmark-{settings,ask,prompt}.test.*.
+- §§203–204 src/drive-doc.ts projects the reviewed recap into Docs requests. worker/drive/index.ts and worker/index.ts bind separate Google scopes to worker/pairing.ts and worker/google.ts. See test/drive-doc.test.ts and test/worker/{drive,calendar}-auth.test.ts.
