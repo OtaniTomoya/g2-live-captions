@@ -669,6 +669,10 @@ it('§218 keeps imported notes local, strips links on the lens and revokes pins 
 
 it.each([
   'X-API-Key: syntheticValue',
+  'openaiApiKey: syntheticValue',
+  '**API Key**: syntheticValue',
+  '`ProviderAccessToken`: syntheticValue',
+  '__api_key__: syntheticValue',
   'api_key: "syntheticValue"',
   'OPENAI_API_KEY=syntheticValue',
   '"apiKey": "syntheticValue"',

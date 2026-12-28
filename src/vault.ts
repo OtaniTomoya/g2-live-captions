@@ -28,8 +28,8 @@ export function vaultExcerpt(value: string, max: number) {
     .join('')
 }
 function credentialField(value: string) {
-  const visible = value.normalize('NFKC').replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu, '')
-  return /(?:^|[^a-z0-9])(?:api[ _-]?key|authorization|password|(?:access|auth|refresh|api|private|secret)[ _-]?token|client[ _-]?secret|(?:private|secret)[ _-]?key|token|secret|apiキー|パスワード|秘密鍵|トークン)["']?\s*[:=]\s*\S/iu.test(
+  const visible = value.normalize('NFKC').replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\u2800*_`~]/gu, '')
+  return /(?:api[ -]?key|authorization|password|(?:access|auth|refresh|api|private|secret)[ -]?token|client[ -]?secret|(?:private|secret)[ -]?key|token|secret|apiキー|パスワード|秘密鍵|トークン)["']?\s*[:=]\s*\S/iu.test(
     visible,
   )
 }
