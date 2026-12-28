@@ -5,6 +5,7 @@ import { readPage } from '../audio/archive-pages'
 import { archiveOrigin } from '../providers'
 import { archiveWav } from '../stt/gemini-wav'
 import { ArchiveManager } from './archive-manager'
+import { CloudRecording, TransferStatus } from './cloud-recording'
 import { Hint, Page, WarnCard } from './common'
 import type { LiveSession } from './controller'
 import { useEnv } from './env'
@@ -14,15 +15,20 @@ export function AudioControl({ live }: { live: LiveSession }) {
   const token = live.audioConsent
   if (live.archiving)
     return (
-      <ion-button expand="block" color="danger" onClick={() => void controller.stopAudioArchive?.()}>
-        音声を保存中 ・ 保存を停止
-      </ion-button>
+      <>
+        <TransferStatus live={live} />
+        <ion-button expand="block" color="danger" onClick={() => void controller.stopAudioArchive?.()}>
+          音声を保存中 ・ 保存を停止
+        </ion-button>
+      </>
     )
   return (
     <>
+      <TransferStatus live={live} />
       {live.archiveFailed && (
         <WarnCard>音声の保存が途中で止まりました。空き容量と保存時間を確認してください。</WarnCard>
       )}
+      {token && <CloudRecording key={token} token={token} />}
       {token && (
         <ion-button
           expand="block"

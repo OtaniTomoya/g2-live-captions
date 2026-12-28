@@ -300,6 +300,15 @@ export function MinutesWarning() {
 }
 
 function endMessage(live: LiveSession): string {
+  const notice = live.transferring
+    ? '終了すると転送を中断します。保管先に音声が途中までしか残らない場合があります。'
+    : live.transferResult === 'failed' || live.transferResult === 'interrupted'
+      ? '転送は完了していません。設定の「保存した音声」で保管先を確認してください。'
+      : ''
+  return notice + sessionEndMessage(live)
+}
+
+function sessionEndMessage(live: LiveSession): string {
   if (!live.persisted) return 'この会話は保存されません。'
   if (live.saveIncomplete) {
     const minutes = live.minutesBlocked ? MINUTES_END_WARNING : live.endMinutesLimited ? endMinutesNotice(live) : ''

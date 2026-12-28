@@ -1,6 +1,8 @@
 import type { EvenHubEvent } from '@evenrealities/even_hub_sdk'
 import { agentIssue } from '../agent'
 import { recordAudio } from '../audio/archive'
+import { prepareRecording, type RecordingChoice } from '../audio/archive-prepare'
+import type { ArchiveGrant, UploadOutcome } from '../audio/archive-upload'
 import {
   AudioInput,
   bridgeMic,
@@ -298,6 +300,9 @@ interface Run {
   audioConsent?: string | undefined
   archive?: ReturnType<typeof recordAudio> | undefined
   archiveClosing?: Promise<void> | undefined
+  preparing?: AbortController | undefined
+  transfer?: AbortController | undefined
+  transferResult?: UploadOutcome | undefined
   archiveFailed?: boolean
   archiveLoss?: boolean
   archiveLastFrame?: number | undefined
@@ -1300,23 +1305,79 @@ export class LifecycleController implements AppController {
     )
   }
 
+  async beginCloudArchive(token: string, choice: RecordingChoice, signal: AbortSignal) {
+    const run = this.run
+    if (!run || !token || run.preparing || run.transfer || !this.canArchive(run) || run.audioConsent !== token)
+      return false
+    const job = new AbortController()
+    run.preparing = job
+    const preparation = AbortSignal.any([job.signal, signal, this.playbackSignal])
+    const current = () =>
+      !preparation.aborted && this.canArchive(run) && run.audioConsent === token && run.preparing === job
+    try {
+      const grant = await prepareRecording(this.d.db, run.id, run.startedAt, choice, preparation, current)
+      if (!current()) return false
+      run.preparing = undefined
+      const transfer = new AbortController()
+      run.transfer = transfer
+      const lifetime = AbortSignal.any([this.playbackSignal, transfer.signal])
+      const active = () => !lifetime.aborted && run.transfer === transfer && this.canArchive(run)
+      if (!this.startRecording(token, { ...grant, signal: lifetime, active })) {
+        run.transfer = undefined
+        return false
+      }
+      return true
+    } finally {
+      if (run.preparing === job) run.preparing = undefined
+    }
+  }
+
+  cancelAudioTransfer() {
+    this.run?.transfer?.abort()
+  }
+
   beginAudioArchive(token: string) {
+    if (this.run?.preparing || this.run?.transfer) return false
+    return this.startRecording(token)
+  }
+
+  private startRecording(token: string, grant?: ArchiveGrant) {
     const run = this.run
     if (!token || !run || !this.canArchive(run) || run.archive || run.archiveClosing || run.audioConsent !== token)
       return false
     run.audioConsent = undefined
+    run.transferResult = undefined
     run.archiveFailed = false
     run.archiveLastFrame = undefined
-    run.archive = recordAudio(this.d.db, run.id, run.startedAt, this.now(), () => {
-      run.archiveLoss = true
-      run.archiveFailed = true
-      if (this.run === run) this.changed()
-    })
+    run.archive = recordAudio(
+      this.d.db,
+      run.id,
+      run.startedAt,
+      this.now(),
+      () => {
+        run.archiveLoss = true
+        run.archiveFailed = true
+        if (this.run === run) this.changed()
+      },
+      grant,
+    )
+    const transfer = run.transfer
+    if (transfer && run.archive.uploaded) {
+      void run.archive.uploaded.then((outcome) => {
+        if (run.transfer !== transfer) return
+        run.transfer = undefined
+        run.transferResult = outcome
+        if (this.run === run) this.changed()
+      })
+    }
     this.changed()
     return true
   }
 
-  private closeArchive(run: Run) {
+  private closeArchive(run: Run, drain = false) {
+    run.preparing?.abort()
+    run.preparing = undefined
+    if (!drain) run.transfer?.abort()
     run.audioConsent = undefined
     const archive = run.archive
     if (!archive) return run.archiveClosing
@@ -1331,7 +1392,7 @@ export class LifecycleController implements AppController {
   async stopAudioArchive() {
     const run = this.run
     if (!run) return
-    const done = this.closeArchive(run)
+    const done = this.closeArchive(run, true)
     this.changed()
     await done
   }
@@ -1344,7 +1405,7 @@ export class LifecycleController implements AppController {
       if (!this.canMatch(run)) this.clearMatching(run)
       else if (!run.matching) run.voiceConsent ??= crypto.randomUUID()
       if (!this.canArchive(run) || (run.archiveFailed && run.archive)) this.closeArchive(run)
-      else if (!run.archive && !run.archiveClosing) run.audioConsent ??= crypto.randomUUID()
+      else if (!run.archive && !run.archiveClosing && !run.transfer) run.audioConsent ??= crypto.randomUUID()
     }
     // Mic status follows the capture state; idle with an unconfirmed close names the retry gesture.
     const mic = micStatusLine(this.audio.current)
@@ -1382,9 +1443,17 @@ export class LifecycleController implements AppController {
                 ? STATUS_TEXT.dictating
                 : this.run?.archiveFailed
                   ? '音声保存失敗'
-                  : this.run?.archive
-                    ? '音声保存中'
-                    : this.draftNotice?.text
+                  : this.run?.transfer
+                    ? this.run.archive
+                      ? '録音と転送中'
+                      : '転送中'
+                    : this.run?.transferResult === 'failed' || this.run?.transferResult === 'interrupted'
+                      ? this.run.archive
+                        ? '録音中 転送停止'
+                        : '転送停止'
+                      : this.run?.archive
+                        ? '音声保存中'
+                        : this.draftNotice?.text
             : undefined) ??
             (this.run?.followup?.busy && this.run.phase === 'live' && (!status || status.text === STATUS_TEXT.listening)
               ? status
@@ -1482,6 +1551,8 @@ export class LifecycleController implements AppController {
       costUsd: run.costUsd,
       persisted: run.persisted,
       ...(run.audioConsent && { audioConsent: run.audioConsent }),
+      ...(run.transfer && { transferring: true }),
+      ...(run.transferResult && { transferResult: run.transferResult }),
       ...(run.archive && { archiving: true }),
       ...(run.archiveFailed && { archiveFailed: true }),
       speechContext: run.speechContext,
@@ -2394,6 +2465,11 @@ export class LifecycleController implements AppController {
     if (result === 'incomplete')
       this.showBriefStatus('db', run.archiveLoss ? '会話と音声に欠落' : STATUS_TEXT.lastSaveIncomplete)
     else if (run.archiveLoss && result !== 'failed') this.showBriefStatus('db', '音声保存失敗')
+    else if (
+      result !== 'failed' &&
+      (run.transfer || run.transferResult === 'interrupted' || run.transferResult === 'failed')
+    )
+      this.showBriefStatus('db', '転送未完了')
     else this.changed()
     if (run.archiveLoss && result !== 'failed') return result === 'incomplete' ? 'bothIncomplete' : 'audioFailed'
     return result

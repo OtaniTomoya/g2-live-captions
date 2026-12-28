@@ -84,6 +84,8 @@ export interface LiveSession {
   readonly estimates?: ReadonlyMap<number, import('../stt/voice-evidence').VoiceLabel>
   readonly audioConsent?: string
   readonly archiving?: boolean
+  readonly transferring?: boolean
+  readonly transferResult?: import('../audio/archive-upload').UploadOutcome
   readonly archiveFailed?: boolean
   readonly speechContext?: readonly import('../stt/hosted-tags').SpeechContext[]
   readonly ringNotes?: readonly string[]
@@ -280,6 +282,12 @@ export interface AppController {
   runSummary(): void
   /** Mid-session mic switch (restarts audio only). */
   setLensOff?(off: boolean): Promise<void>
+  beginCloudArchive?(
+    token: string,
+    choice: import('../audio/archive-prepare').RecordingChoice,
+    signal: AbortSignal,
+  ): Promise<boolean>
+  cancelAudioTransfer?(): void
   beginAudioArchive?(token: string): boolean
   stopAudioArchive?(): Promise<void>
   setMic(source: MicSource): Promise<void>
