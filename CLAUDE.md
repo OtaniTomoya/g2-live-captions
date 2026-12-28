@@ -47,6 +47,7 @@ agents.
 - When a chunk is done (a usable build), open `dev` → `main`, get it reviewed the same way, merge.
 
 ## Repo map
+- §166 src/lifecycle/lens.ts and src/glasses/transcript-view.ts keep tab captions distinct through wrapping and recovery. See lifecycle-lens and transcript-view tests.
 - §165 src/transcript/store.ts separates mic and tab speech. Keep optional source on restore, phone and exports. See transcript-store, voice-model, lifecycle-controller and ui-session tests.
 - §164 src/stt/tab-intake.ts isolates tab recognition startup, loss and teardown. See test/tab-intake.test.ts.
 - §163 src/stt/tab-clock.ts maps approved tab audio to remote PCM. Boundary tests in tab-clock, deepgram and soniox tests.

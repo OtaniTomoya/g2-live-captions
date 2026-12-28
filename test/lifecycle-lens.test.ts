@@ -312,3 +312,66 @@ it.each(['example.שלום/docs?ticket=123', 'example.שלום?ticket=123'])(
     expect(text()).toContain('続き')
   },
 )
+
+describe('tab audio on the lens', () => {
+  it('distinguishes remote and local speech and clears the correct partial', () => {
+    lens.live(session)
+    lens.partial('会場', 'other', T0)
+    lens.partial('音声', 'other', T0, undefined, T0, 'tab')
+    expect(text()).toContain('タブ 音声')
+    expect(text()).toContain('会場')
+    lens.final('遠隔', 'other', T0, T0 + 40, undefined, 'tab')
+    expect(text()).toContain('タブ 遠隔')
+    expect(text()).toContain('会場')
+    expect(text()).not.toContain('音声')
+    const retry = lens.captionsForRetry()
+    lens.idle()
+    retry()
+    lens.live(session)
+    expect(text()).not.toContain('会場')
+    expect(text()).toContain('タブ 遠隔')
+  })
+  it('removes a standalone tab partial after quiet and on failed end', () => {
+    display = { ...display, clearAfterQuietSec: 5, hideOwnWords: true }
+    lens.live(session)
+    lens.partial('過去', 'other', T0, undefined, T0, 'tab')
+    expect(text()).toContain('タブ 過去')
+    vi.advanceTimersByTime(5000)
+    expect(text()).not.toContain('過去')
+    lens.partial('途中', 'other', T0 + 5000, undefined, T0 + 5000, 'tab')
+    const retry = lens.captionsForRetry()
+    lens.idle()
+    retry()
+    lens.live(session)
+    expect(text()).not.toContain('途中')
+  })
+})
+
+import { LiveTranslation } from '../src/translate/live'
+
+it('keeps tab originals visible across the microphone translation boundary without tab consent', () => {
+  const translation = new LiveTranslation(
+    () => ({ ...DEFAULT_SETTINGS, display: { ...display, liveLanguage: 'all' } }),
+    Date.now,
+    { preflight: () => null, stream: vi.fn(), complete: vi.fn() },
+    { reserveTranslation: async () => null },
+    () => {},
+  )
+  translation.configure(true)
+  lens.dispose()
+  lens = new LensDriver({
+    show: (f) => frames.push(f),
+    display: () => display,
+    onEffect: () => {},
+    now: Date.now,
+    translation: () => translation,
+  })
+  lens.setModes(BUILTIN_MODES, mode.id)
+  lens.live(session)
+  lens.final('会場', 'other', T0, T0, 'ja')
+  lens.partial('Remote', 'other', T0 - 1000, 'en', T0 - 1000, 'tab')
+  expect(text()).toContain('タブ Remote')
+  lens.final('Remote final', 'other', T0 - 1000, T0, 'en', 'tab')
+  expect(text()).toContain('タブ Remote final')
+  translation.configure(false)
+})

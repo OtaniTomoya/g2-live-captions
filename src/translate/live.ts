@@ -55,7 +55,7 @@ export class LiveTranslation {
     private readonly settings: () => Settings,
     private readonly now: () => number,
     transport: EngineDeps['transport'],
-    cues: CueEngine,
+    cues: Pick<CueEngine, 'reserveTranslation'>,
     changed: () => void,
   ) {
     this.engine = new TranslationEngine({
