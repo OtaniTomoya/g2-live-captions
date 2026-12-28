@@ -9,7 +9,7 @@ export type ScreenTarget = {
   split: boolean
   status: string
 }
-function eligible(t: ScreenTarget) {
+export function eligible(t: ScreenTarget) {
   if (
     t.tabId < 0 ||
     t.windowId < 0 ||

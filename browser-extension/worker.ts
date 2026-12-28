@@ -6,6 +6,6 @@ chrome.action.onClicked.addListener((tab) => {
   if (!chrome.sidePanel?.open || tab.id === undefined || tab.incognito) return failed()
   void chrome.sidePanel.open({ tabId: tab.id }).then(() => {
     void chrome.action.setBadgeText({ text: '' })
-    void chrome.action.setTitle({ title: 'このタブで画面送信を開く' })
+    void chrome.action.setTitle({ title: 'このタブでブラウザー連携を開く' })
   }, failed)
 })
