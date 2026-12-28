@@ -38,10 +38,9 @@ export async function saveVoice(
     Math.abs(Math.hypot(...vector) - 1) > 0.001
   )
     throw new Error()
-  const saved = await db.transaction(
-    'rw',
-    [db.modes, db.deletion, db.voices, db.voiceModel, db.voiceClock],
-    async () => {
+  let rewound = false
+  const saved = await db
+    .transaction('rw', [db.modes, db.deletion, db.voices, db.voiceModel, db.voiceClock], async () => {
       if (!active() || !(await scopeCurrent(db, scope))) throw new Error()
       const profiles = await db.voices.where({ modeId }).toArray()
       if (expectedIds && (profiles.length !== expectedIds.size || profiles.some((p) => !expectedIds.has(p.id))))
@@ -50,10 +49,14 @@ export async function saveVoice(
       if (old?.expiresAt !== undefined || old?.id !== replace || (old && old.self !== entry.self)) throw new Error()
       if (old) await db.voices.delete(old.id)
       let elapsedDeadline: number | undefined
+      let checkedAt: number | undefined
+      let prior: string[] = []
       if (entry.expiresAt !== undefined) {
         const clock = await db.voiceClock.get('clock')
         const now = Date.now()
-        const existing = await db.voices.orderBy('expiresAt').count()
+        checkedAt = now
+        prior = await db.voices.orderBy('expiresAt').primaryKeys()
+        const existing = prior.length
         if (existing && !validVoiceClock(clock, now)) {
           // Temporary enrollment never replaces a row. Commit only the invalidation
           // in this transaction and report the refusal after it succeeds.
@@ -80,10 +83,21 @@ export async function saveVoice(
         self: entry.self,
         revision: voiceRevision,
       })
-      if (!active() || !voiceUsable(entry, Date.now())) throw new Error()
+      const finished = Date.now()
+      if (checkedAt !== undefined && finished < checkedAt) {
+        // Abort the new row. Block only the previous temporary IDs while
+        // the independent clock checkpoint waits for this rollback.
+        markRevoked(db, prior)
+        rewound = true
+        throw new Error()
+      }
+      if (!active() || !voiceUsable(entry, finished)) throw new Error()
       return true
-    },
-  )
+    })
+    .catch(async (error) => {
+      if (rewound) await checkVoices(db)
+      throw error
+    })
   if (!saved) throw new Error()
 }
 
@@ -108,10 +122,16 @@ const revoked = new WeakMap<AppDB, Set<string>>()
 export function voiceRevoked(db: AppDB, id: string) {
   return revoked.get(db)?.has(id) ?? false
 }
-export function revokeVoices(db: AppDB, rows: VoiceProfile[]) {
+function markRevoked(db: AppDB, keys: string[]) {
   const ids = revoked.get(db) ?? new Set<string>()
-  for (const row of rows) ids.add(row.id)
+  for (const key of keys) ids.add(key)
   revoked.set(db, ids)
+}
+export function revokeVoices(db: AppDB, rows: VoiceProfile[]) {
+  markRevoked(
+    db,
+    rows.map((row) => row.id),
+  )
   return purgeVoices(db)
 }
 
