@@ -15026,3 +15026,20 @@ it.each(['stop', 'cancel', 'background', 'pause', 'end'])('§179 handles %s duri
     vi.unstubAllGlobals()
   }
 })
+
+it('§181 keeps speech but not calendar context or its transient hint in the saved backup sources', async () => {
+  const { projectTranscript } = await import('../src/backup-transcript')
+  const a = setup({ deps: { sessionContext: () => '合成予定メモ' } })
+  await startPhone(a)
+  const id = a.live()!.id
+  a.transport.replies.push(cueJson('合成由来の回答'))
+  await say(a, '何時ですか？')
+  expect(a.live()?.cues.map((c) => c.text)).toContain('合成由来の回答')
+  await done(a.c.end())
+  const row = await a.db.sessions.get(id)
+  const data = projectTranscript(row!, await a.db.segments.where('sessionId').equals(id).toArray(), a.settings())
+  const encoded = JSON.stringify([data, await a.db.cues.toArray()])
+  expect(encoded).toContain('何時ですか')
+  expect(encoded).not.toContain('合成予定メモ')
+  expect(encoded).not.toContain('合成由来の回答')
+})

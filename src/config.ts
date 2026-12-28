@@ -961,15 +961,15 @@ export function containsStoredKey(value: string, settings: Settings) {
 
 // §84 stores JSON string literals. CSV retains the doubled quote in a quoted field.
 export function documentCredential(value: string, settings: Settings) {
-  return (
-    containsCredential(value, settings) ||
-    matchesStoredKey(settings, (key) => {
-      const escaped = JSON.stringify(key).slice(1, -1)
-      return (
-        (escaped !== key && value.includes(escaped)) || (key.includes('"') && value.includes(key.replaceAll('"', '""')))
-      )
-    })
-  )
+  return containsCredential(value, settings) || escapedStoredKey(value, settings)
+}
+export function escapedStoredKey(value: string, settings: Settings) {
+  return matchesStoredKey(settings, (key) => {
+    const escaped = JSON.stringify(key).slice(1, -1)
+    return (
+      (escaped !== key && value.includes(escaped)) || (key.includes('"') && value.includes(key.replaceAll('"', '""')))
+    )
+  })
 }
 
 export type { LlmApiStyle, StructuredOutput }

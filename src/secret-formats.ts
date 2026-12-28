@@ -15,7 +15,8 @@ const scriptFormats: readonly RegExp[] = [
   /(?:\b|_)(?:Token|Basic)\s+[a-z0-9+/._~=-]{16,}/i,
   /(?:^|[^0-9a-f])[0-9a-f]{40}(?![0-9a-f])/i,
 ]
-export const KEY_SHAPED = [...SECRET_FORMATS, /\b[A-Za-z0-9_-]{32,}\b/g]
+export const longToken = /\b[A-Za-z0-9_-]{32,}\b/g
+export const KEY_SHAPED = [...SECRET_FORMATS, longToken]
 
 export function scriptContainsSecret(value: string) {
   const text = value.normalize('NFKC')
