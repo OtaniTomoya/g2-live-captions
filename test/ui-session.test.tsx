@@ -594,6 +594,73 @@ describe('live session view', () => {
       expect.any(Function),
     )
   })
+  it.each(['unknown', 'other'] as const)(
+    '§143 keeps provisional names off anonymous, partial and assigned lines for %s',
+    async (speaker) => {
+      const h = await live()
+      const dismiss = vi.fn()
+      h.env.controller.dismissEstimate = dismiss
+      const transcript = [1, 2, 3, 4, 5].map((id) => ({
+        id,
+        at: id,
+        speaker,
+        text: '行' + id,
+        final: id !== 5,
+        ...(id === 4 && { participantId: 'p' }),
+      }))
+      h.controller.patchLive({
+        estimates: new Map([
+          [1, '仮名甲'],
+          [3, '仮名乙'],
+          [4, '誤り'],
+          [5, '誤り'],
+        ]),
+        transcript,
+        participants: [{ id: 'p', name: '手動' }],
+      })
+      await ion($('[data-testid=live-tabs]'), 'ionChange', { value: 'transcript' })
+      const tr = $('[data-testid=live-transcript]')
+      const turns = tr.querySelectorAll('.turn')
+      expect(turns).toHaveLength(5)
+      expect(turns[0]?.textContent).toContain('推定・仮名甲')
+      expect(turns[1]?.textContent).not.toContain('推定')
+      expect(turns[2]?.textContent).toContain('推定・仮名乙')
+      expect(turns[3]?.textContent).toContain('手動')
+      expect(tr.textContent).not.toContain('誤り')
+      await click($('[data-testid=live-transcript] ion-button'))
+      expect(dismiss).toHaveBeenCalledWith(h.controller.getState().live!.id, 1)
+      h.controller.patchLive({ estimates: new Map() })
+      await settle()
+      expect(tr.textContent).not.toContain('仮名')
+    },
+  )
+  it('§143 requires fresh consent before starting phone matching', async () => {
+    const h = await live()
+    const { voiceRevision } = await import('../src/stt/model')
+    const mode = h.controller.getState().live!.mode
+    const start = vi.fn(() => true)
+    h.env.controller.beginMatching = start
+    h.controller.patchLive({ voiceConsent: 'consent' })
+    await h.db.voiceModel.put({ id: 'state', generation: 'one', revision: voiceRevision })
+    await h.db.voices.add({
+      id: 'v',
+      modeId: mode.id,
+      name: '仮名',
+      revision: voiceRevision,
+      consentAt: 1,
+      self: false,
+      vector: new Float32Array(256),
+    })
+    const label = '登録した声で話者を推定'
+    await vi.waitFor(() => expect(top().textContent).toContain(label))
+    h.overlays.confirmAnswers.push(false, true)
+    await click(byText(label, 'ion-button'))
+    expect(start).not.toHaveBeenCalled()
+    expect(h.overlays.confirmMessages.at(-1)).toContain(mode.name)
+    expect(h.overlays.confirmMessages.at(-1)).toContain('全員の同意')
+    await click(byText(label, 'ion-button'))
+    expect(start).toHaveBeenCalledExactlyOnceWith('consent', 'one')
+  })
   it('§61 holds the selected final across incoming speech and separates labels in the transcript', async () => {
     const h = await live()
     const initial = { id: 1, at: 20, speaker: 'other' as const, text: '最初', final: true }

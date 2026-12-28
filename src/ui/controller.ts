@@ -69,6 +69,9 @@ export type PresentationAction =
   | { question: string; ids: string[] }
   | { confirm: string }
 export interface LiveSession {
+  readonly voiceConsent?: string
+  readonly voiceState?: 'starting' | 'ready' | 'failed'
+  readonly estimates?: ReadonlyMap<number, string>
   readonly audioConsent?: string
   readonly archiving?: boolean
   readonly archiveFailed?: boolean
@@ -192,6 +195,9 @@ export interface StartOptions {
 export type UiCueState = 'on' | 'quiet' | 'paused' | 'off'
 
 export interface AppController {
+  beginMatching?(token: string, generation: string): boolean
+  stopMatching?(): void
+  dismissEstimate?(id: string, line: number): void
   reminder?(id: string, label: string): boolean
   readonly demo?: boolean
   /** Aborted on exit, including while the phone saves the mic choice before Start. */

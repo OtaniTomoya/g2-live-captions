@@ -35,6 +35,8 @@ export type SttStatus = { fallback?: 'loading' | 'active' | 'returning' | 'lost'
 )
 export type SttTail = { lines: SttText[]; incomplete: boolean }
 export interface SttText {
+  /** On-device VAD onset without the local recognizer's pre-roll. Only for speaker matching. */
+  readonly voiceStartMs?: number
   /** Local to this conversation. Never included in provider payloads. */
   readonly translationEpoch?: number
   readonly searchEpoch?: number

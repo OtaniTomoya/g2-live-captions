@@ -3,10 +3,24 @@ import vadUrl from '@ricky0123/vad-web/dist/silero_vad_v6.onnx?url'
 import wasmUrl from 'onnxruntime-web/ort-wasm-simd-threaded.wasm?url'
 import * as ort from 'onnxruntime-web/wasm'
 import { packaged } from './speech-detector'
+import type { PcmFrame } from './types'
 import { VoiceSamples } from './voice-samples'
+import { VoiceWindows } from './voice-windows'
 
+let live: VoiceWindows | undefined
 let capture: VoiceSamples | undefined
-async function processInput(input: ArrayBuffer | { bytes: ArrayBuffer; self: boolean } | Int16Array) {
+async function processInput(
+  input:
+    | ArrayBuffer
+    | { bytes: ArrayBuffer; self: boolean }
+    | { bytes: ArrayBuffer; live: true }
+    | { frames: PcmFrame[]; reset: boolean }
+    | Int16Array,
+) {
+  if ('frames' in input) {
+    if (!live) throw new Error()
+    return live.push(input.frames, input.reset)
+  }
   if (input instanceof Int16Array) {
     if (!capture) throw new Error()
     return capture.push(input)
@@ -40,7 +54,8 @@ async function processInput(input: ArrayBuffer | { bytes: ArrayBuffer; self: boo
   }
   if (vad && !(input instanceof ArrayBuffer)) {
     const detector = await Silero.new(ort, async () => vad)
-    capture = new VoiceSamples(input.self, async (frame) => (await detector.process(frame)).isSpeech, embed)
+    if ('live' in input) live = new VoiceWindows(detector, embed)
+    else capture = new VoiceSamples(input.self, async (frame) => (await detector.process(frame)).isSpeech, embed)
     return 'ready'
   }
   try {

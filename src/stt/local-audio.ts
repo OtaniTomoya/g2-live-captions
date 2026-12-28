@@ -1,4 +1,5 @@
 import { FrameProcessor, type FrameProcessorEvent } from '@ricky0123/vad-web/dist/frame-processor'
+import { Message } from '@ricky0123/vad-web/dist/messages'
 import type { Model } from '@ricky0123/vad-web/dist/models/common'
 import type { PcmFrame, SttText } from './types'
 
@@ -15,6 +16,8 @@ export class LocalAudio {
   private used = 0
   private previous: PcmFrame | undefined
   private end = 0
+  private onset = 0
+  reportOnset = false
   private padding = 0
   consumed = 0
   get retainedSamples() {
@@ -49,10 +52,12 @@ export class LocalAudio {
     const segments: Segment[] = []
     let capped = false
     const collect = (event: FrameProcessorEvent) => {
+      if (event.msg === Message.SpeechStart) this.onset = Math.round(this.end + this.padding / 16 - 32)
       if (!('audio' in event) || !this.previous) return
       const { speaker, searchEpoch, translationEpoch } = this.previous
       const line: Segment = {
         audio: event.audio,
+        ...(this.reportOnset && { voiceStartMs: this.onset }),
         ...(capped && { capped: true as const }),
         speaker,
         startMs: Math.round(this.end - (event.audio.length - this.padding) / 16),

@@ -5,6 +5,7 @@ import type { SttText } from './types'
 
 async function init({ files, language, probe }: Extract<LocalRequest, { files: unknown }>) {
   const detector = await speechDetector()
+  detector.reportOnset = true
   env.logLevel = LogLevel.NONE
   env.allowRemoteModels = false
   env.allowLocalModels = true

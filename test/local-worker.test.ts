@@ -74,7 +74,7 @@ it('passes the selected source language and returns the last phrase only on expl
   expect(postMessage).toHaveBeenLastCalledWith([])
   await deliver({ frames: [], behind: false, finish: true })
   expect(postMessage).toHaveBeenLastCalledWith([
-    { text: 'Hello', language: 'en', speaker: 'other', startMs: 0, endMs: 300 },
+    { text: 'Hello', language: 'en', speaker: 'other', startMs: 0, voiceStartMs: 0, endMs: 300 },
   ])
   expect(mock.run).toHaveBeenLastCalledWith(
     expect.any(Float32Array),
