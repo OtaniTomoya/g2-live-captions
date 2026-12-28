@@ -621,7 +621,7 @@ export class LifecycleController implements AppController {
           )
           // Capture that stopped and came back by itself is a gap too, reopen or not (SPEC §10).
           const run = this.run
-          if (run?.phase === 'live' && prev > 0 && f.at - prev >= GAP_MIN_MS) this.markGap(run, prev, f.at)
+          if (run?.phase === 'live' && prev > 0 && f.at - prev >= GAP_MIN_MS) this.markGap(run, prev, f.at, 'mic')
         },
         onState: (s) => this.onMicState(s),
       },
@@ -1026,7 +1026,7 @@ export class LifecycleController implements AppController {
       run.speakers.people = row.participants ?? []
       run.speakers.revision = row.liveSpeakerRevision ?? 0
       for (const s of detail.segments) {
-        const seg = run.transcript.addFinal(s.text, s.speaker, s.at, s.at, s.at)
+        const seg = run.transcript.addFinal(s.text, s.speaker, s.at, s.at, s.at, s.source)
         if (seg) run.speakers.rows.set(seg, s)
       }
     } finally {
@@ -1064,7 +1064,12 @@ export class LifecycleController implements AppController {
       const s = recent[i]!
       if (joined(s)) continue
       let text = s.text
-      while (i + 1 < recent.length && joined(recent[i + 1]!) && recent[i + 1]!.speaker === s.speaker)
+      while (
+        i + 1 < recent.length &&
+        joined(recent[i + 1]!) &&
+        recent[i + 1]!.speaker === s.speaker &&
+        recent[i + 1]!.source === s.source
+      )
         text += recent[++i]!.text
       this.lens.final(text, s.speaker, s.startMs, recent[i]!.endMs)
     }
@@ -1483,6 +1488,7 @@ export class LifecycleController implements AppController {
       this.transcriptCache = {
         lastId: t.lastId,
         lines: t.all().map((s) => ({
+          ...(s.source && { source: s.source }),
           participantId: run.speakers.rows.get(s)?.participantId,
           id: s.id,
           at: s.at,
@@ -1492,11 +1498,12 @@ export class LifecycleController implements AppController {
         })),
       }
     const p = t.partial
-    if (!p) return this.transcriptCache.lines
-    return [
-      ...this.transcriptCache.lines,
-      { id: t.lastId + 1, at: p.at, speaker: p.speaker, text: p.text, final: false },
-    ]
+    const tab = t.tabPartial
+    if (!p && !tab) return this.transcriptCache.lines
+    const lines = [...this.transcriptCache.lines]
+    if (p) lines.push({ id: t.lastId + 1, at: p.at, speaker: p.speaker, text: p.text, final: false })
+    if (tab) lines.push({ id: -1, at: tab.at, speaker: tab.speaker, text: tab.text, final: false, source: 'tab' })
+    return lines
   }
 
   private log(source: string, text: string): void {
@@ -2748,24 +2755,24 @@ export class LifecycleController implements AppController {
     if (this.audio.current.kind === 'opening') return
     const now = this.now()
     if (this.lastFrameAt > 0 && now - this.lastFrameAt >= GAP_MIN_MS) {
-      this.markGap(run, this.lastFrameAt, now)
+      this.markGap(run, this.lastFrameAt, now, 'mic')
       this.lastFrameAt = now // the frame handler measures any further silence from here
     }
     this.log('mic', 'foreground: reopen')
     await this.audio.start(run.mic)
   }
 
-  private markGap(run: Run, from: number, to: number): void {
+  private markGap(run: Run, from: number, to: number, scope: 'mic' | 'all' = 'all'): void {
     if (to <= from) return
     this.liveAgentJob?.abort()
-    const hadPartial = run.transcript.partial !== null
+    const hadPartial = run.transcript.partial !== null || (scope === 'all' && run.transcript.tabPartial !== null)
     this.web.reset(to)
     run.translation.gap()
     run.presentation?.interrupt()
     run.matching?.gap()
-    run.transcript.markGap(from, to)
+    run.transcript.markGap(from, to, scope)
     run.gaps = [...run.gaps, { from, to }].slice(-100)
-    this.lens.gap(from, to)
+    this.lens.gap(from, to, scope)
     this.engine.onPartial('')
     this.markDirty(run)
     if (hadPartial || run.presentation) this.changed()
@@ -3121,7 +3128,7 @@ export class LifecycleController implements AppController {
       settings,
       () => {
         this.dictation = undefined
-        if (this.run === run && run.phase === 'live') this.markGap(run, from, Math.max(from + 1, this.now()))
+        if (this.run === run && run.phase === 'live') this.markGap(run, from, Math.max(from + 1, this.now()), 'mic')
         this.changed()
       },
       true,

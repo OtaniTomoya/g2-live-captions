@@ -52,6 +52,32 @@ describe('format', () => {
     expect(turns[2]?.paragraphs).toEqual([long, '次の段落。', '間が空いた。'])
     expect(toTurns([seg(0, 'other', 'hello'), seg(1, 'other', 'world')])[0]?.paragraphs).toEqual(['hello world'])
   })
+  it('preserves edited tab speech in separate history and export turns', () => {
+    const participants = [{ id: 'one', name: '司会' }]
+    const base = { ...seg(0, 'other', '会場'), sessionId: 's', participantId: 'one' }
+    const rows = [
+      base,
+      { ...base, at: 1, source: 'tab' as const, text: '仮', editedText: '遠隔' },
+      { ...base, at: 2, text: '再開' },
+    ]
+    const turns = transcriptItems(rows, [], participants)
+    expect(turns).toMatchObject([{ label: '話者1・司会' }, { label: 'タブ・話者1・司会' }, { label: '話者1・司会' }])
+    const text = sessionText(
+      {
+        modeName: '会話',
+        startedAt: 0,
+        endedAt: 40000,
+        costUsd: null,
+        gaps: [],
+        participants,
+      } as unknown as SessionRow,
+      rows,
+      [],
+    )
+    expect(text).toContain('タブ・話者1・司会')
+    expect(text).toContain('遠隔')
+    expect(text).not.toContain('仮')
+  })
   it('groups nearby unknowns visually without merging speech, crossing gaps or hiding assignments', () => {
     const rows = [0, 2000, 3000, 3500, 33500, 34000].map((at, i) => ({
       ...seg(at, 'unknown', '発言' + i),
@@ -717,6 +743,27 @@ describe('live session view', () => {
     })
     expect(h.overlays.confirmMessages.at(-1)).toContain('以前の特徴')
     expect(top().textContent).toContain('登録済み')
+  })
+  it('shows both pending sources and separates identical speaker labels for tab speech', async () => {
+    const h = await live()
+    const mic = { id: 1, at: 10, speaker: 'other' as const, text: '会場', final: true }
+    const tab = { ...mic, id: 2, at: 20, text: '遠隔', source: 'tab' as const }
+    h.controller.patchLive({
+      transcript: [
+        mic,
+        tab,
+        { ...mic, id: 3, final: false, text: '未確定一' },
+        { ...tab, id: -1, final: false, text: '未確定二' },
+      ],
+      estimates: new Map([[2, '誤推定']]),
+    })
+    await ion($('[data-testid=live-tabs]'), 'ionChange', { value: 'transcript' })
+    const view = $('[data-testid=live-transcript]')
+    expect(view.querySelectorAll('.turn')).toHaveLength(4)
+    expect(view.textContent).toContain('未確定一')
+    expect(view.textContent).toContain('未確定二')
+    expect(view.textContent).toContain('タブ')
+    expect(view.textContent).not.toContain('誤推定')
   })
   it('§61 holds the selected final across incoming speech and separates labels in the transcript', async () => {
     const h = await live()

@@ -285,3 +285,88 @@ describe('checkpoint (SPEC §10)', () => {
     expect(TranscriptStore.fromJSON(null).lastId).toBe(0)
   })
 })
+
+describe('independent tab and microphone speech', () => {
+  it('does not merge simultaneous partials even with identical speaker labels', () => {
+    const s = new TranscriptStore()
+    s.setPartial('手元', 'other', 0, 1)
+    s.setPartial('タブ', 'other', 0, 2, 'tab')
+    expect(s.captionLines().map((l) => l.partial)).toEqual(['手元', 'タブ'])
+    expect(s.textSince(0, { includePartial: true })).toBe('手元\nタブ')
+    expect(s.charsSince(0, true)).toBe(4)
+    s.addFinal('遠隔', 'other', 0, 3, 4, 'tab')
+    expect(s.partial?.text).toBe('手元')
+    expect(s.captionLines().map((l) => [l.text, l.partial])).toEqual([
+      ['遠隔', ''],
+      ['', '手元'],
+    ])
+    s.setPartial('続き', 'other', 3, 5, 'tab')
+    s.addFinal('手元', 'other', 0, 4, 6)
+    expect(s.tabPartial?.text).toBe('続き')
+    expect(s.captionLines().map((l) => [l.text, l.partial])).toEqual([
+      ['遠隔', ''],
+      ['手元', ''],
+      ['', '続き'],
+    ])
+    s.markGap(10, 20)
+    expect(s.partial).toBeNull()
+    expect(s.tabPartial).toBeNull()
+  })
+  it('retains independent endpoints and source metadata after restore', () => {
+    const s = new TranscriptStore()
+    s.addFinal('手元', 'other', 2, 4, 5)
+    s.addFinal('会議', 'other', 1, 3, 5, 'tab')
+    s.markUtteranceEnd('tab')
+    s.markUtteranceEnd()
+    s.addFinal('遠隔', 'other', 4, 6, 7, 'tab')
+    s.setPartial('未確定', 'other', 7, 8, 'tab')
+    const r = TranscriptStore.fromJSON(JSON.parse(JSON.stringify(s.toJSON())))
+    expect(r.tabPartial).toBeNull()
+    expect(r.lastUtterance()?.text).toBe('手元')
+    expect(r.lastUtterance('tab')?.text).toBe('会議')
+    r.markUtteranceEnd('tab')
+    expect(r.lastUtterance('tab')?.text).toBe('遠隔')
+    expect(r.all().map((l) => l.at)).toEqual([5, 6, 7])
+    expect(r.all().map((l) => toSegmentRow('session', l).source)).toEqual([undefined, 'tab', 'tab'])
+  })
+  it('keeps long tab finals remote in every chunk while self is hidden', () => {
+    const s = new TranscriptStore()
+    s.setPartial('手元', 'self', 0, 1)
+    s.addFinal('例'.repeat(2001), 'self', 0, 25, 26, 'tab')
+    expect(s.all()).toHaveLength(2)
+    for (const line of s.all()) expect(line).toMatchObject({ source: 'tab', speaker: 'other' })
+    expect(
+      s
+        .captionLines({ hideSelf: true })
+        .map((l) => l.text)
+        .join(''),
+    ).toBe('例'.repeat(2001))
+  })
+})
+it('preserves tab origin on provisional and translated display lines, including after restore', () => {
+  const s = new TranscriptStore()
+  s.setPartial('発言', 'self', 1, 2, 'tab')
+  expect(s.captionLines({ hideSelf: true })[0]).toMatchObject({ source: 'tab', speaker: 'other' })
+  s.addFinal('発言', 'other', 1, 3, 4, 'tab')
+  const data = s.toJSON()
+  const restored = TranscriptStore.fromJSON({
+    ...data,
+    segments: data.segments.map((l) => ({ ...l, speaker: 'self' })),
+  })
+  expect(restored.captionLines({ hideSelf: true, translation: () => '翻訳' })[0]).toMatchObject({
+    source: 'tab',
+    speaker: 'other',
+    text: '翻訳',
+  })
+})
+
+it('keeps tab speech across a microphone dropout but clears both on suspension', () => {
+  const s = new TranscriptStore()
+  s.setPartial('会場', 'self', 1, 2)
+  s.setPartial('遠隔', 'other', 1, 2, 'tab')
+  s.markGap(2, 3, 'mic')
+  expect(s.partial).toBeNull()
+  expect(s.tabPartial?.text).toBe('遠隔')
+  s.markGap(3, 4)
+  expect(s.tabPartial).toBeNull()
+})

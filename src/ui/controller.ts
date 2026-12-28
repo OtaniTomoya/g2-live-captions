@@ -20,6 +20,7 @@ export type LiveControl = 'pauseRecording' | 'pauseHints' | 'fewer' | 'normal'
 export type LivePhase = 'starting' | 'live' | 'paused' | 'interrupted'
 
 export interface LiveLine {
+  readonly source?: 'tab' | undefined
   readonly participantId?: string | undefined
   readonly id: number
   readonly at: number

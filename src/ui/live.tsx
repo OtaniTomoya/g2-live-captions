@@ -149,10 +149,10 @@ export function CueList({ cues }: { cues: readonly LiveCue[] }) {
 
 export function LiveTranscript({ live, dismiss }: { live: LiveSession; dismiss?: (line: number) => void }) {
   const finals = live.transcript.filter((l) => l.final)
-  const partial = live.transcript.at(-1)?.final === false ? live.transcript.at(-1) : undefined
+  const partials = live.transcript.filter((l) => !l.final)
   const groups: { name: import('../stt/voice-evidence').VoiceLabel | undefined; lines: typeof finals }[] = []
   for (const line of finals) {
-    const name = line.participantId ? undefined : live.estimates?.get(line.id)
+    const name = line.source === 'tab' || line.participantId ? undefined : live.estimates?.get(line.id)
     const last = groups.at(-1)
     if (!name && last && last.name === name) last.lines.push(line)
     else groups.push({ name, lines: [line] })
@@ -162,7 +162,7 @@ export function LiveTranscript({ live, dismiss }: { live: LiveSession; dismiss?:
       .filter((t) => t.kind === 'turn')
       .map((t) => ({ ...t, name, lines })),
   )
-  if (turns.length === 0 && !partial) return <div class="empty">話し始めると、ここに文字起こしが出ます。</div>
+  if (turns.length === 0 && !partials.length) return <div class="empty">話し始めると、ここに文字起こしが出ます。</div>
   return (
     <div data-testid="live-transcript">
       {turns.map((t) => (
@@ -191,11 +191,12 @@ export function LiveTranscript({ live, dismiss }: { live: LiveSession; dismiss?:
           ))}
         </div>
       ))}
-      {partial ? (
-        <div class={`turn ${partial.speaker === 'self' ? 'self' : 'other'}`}>
+      {partials.map((partial) => (
+        <div key={partial.source ?? 'mic'} class={`turn ${partial.speaker === 'self' ? 'self' : 'other'}`}>
+          {partial.source === 'tab' && <div class="turn-head">タブ・相手</div>}
           <p class="partial">{partial.text}</p>
         </div>
-      ) : null}
+      ))}
     </div>
   )
 }

@@ -205,7 +205,7 @@ export class LiveVoice {
       (event.translationEpoch ?? 0) < 0
     )
       return
-    if (!segments.length || segments[0]?.continuation) return
+    if (!segments.length || segments[0]?.continuation || segments.some((s) => s.source === 'tab')) return
     const line = { startMs, endMs, speaker, count: segments.length }
     for (const segment of segments) this.lines.set(segment, line)
   }

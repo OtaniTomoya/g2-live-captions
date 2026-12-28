@@ -47,6 +47,7 @@ agents.
 - When a chunk is done (a usable build), open `dev` → `main`, get it reviewed the same way, merge.
 
 ## Repo map
+- §165 src/transcript/store.ts separates mic and tab speech. Keep optional source on restore, phone and exports. See transcript-store, voice-model, lifecycle-controller and ui-session tests.
 - §164 src/stt/tab-intake.ts isolates tab recognition startup, loss and teardown. See test/tab-intake.test.ts.
 - §163 src/stt/tab-clock.ts maps approved tab audio to remote PCM. Boundary tests in tab-clock, deepgram and soniox tests.
 - §162 browser-extension/tab-audio.ts and tab-pcm.ts capture a single tab. See test/tab-audio.test.ts, tab-pcm.test.ts and browser-panel.test.ts.

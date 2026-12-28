@@ -67,7 +67,7 @@ export type TranscriptItem = ({ readonly kind: 'turn' } & Turn) | ({ readonly ki
  * `to` comes after it.
  */
 export function transcriptItems(
-  segments: readonly Pick<SegmentRow, 'at' | 'text' | 'speaker' | 'editedText' | 'participantId'>[],
+  segments: readonly Pick<SegmentRow, 'at' | 'text' | 'speaker' | 'editedText' | 'participantId' | 'source'>[],
   gaps: readonly Gap[],
   people: readonly Participant[] = [],
 ): TranscriptItem[] {
@@ -90,8 +90,8 @@ export function transcriptItems(
       chunk = []
       return
     }
-    const label =
-      participantLabel(people, first.participantId) ?? (first.speaker === 'unknown' ? '話者不明' : undefined)
+    const who = participantLabel(people, first.participantId) ?? (first.speaker === 'unknown' ? '話者不明' : undefined)
+    const label = first.source === 'tab' ? 'タブ・' + (who ?? '相手') : who
     for (const t of toTurns(chunk)) out.push({ kind: 'turn', ...t, ...(label ? { label } : {}) })
     chunk = []
   }
@@ -107,7 +107,8 @@ export function transcriptItems(
     const prev = chunk.at(-1)
     if (
       prev &&
-      (prev.participantId !== s.participantId ||
+      (prev.source !== s.source ||
+        prev.participantId !== s.participantId ||
         (!s.participantId &&
           (prev.speaker !== s.speaker || (s.speaker === 'unknown' && s.at - prev.at >= PARAGRAPH_GAP_MS))))
     )

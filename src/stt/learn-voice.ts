@@ -33,6 +33,7 @@ export function eligible(input: LearningInput, windows: readonly VoiceWindow[], 
   const excluded: Segment[] = []
   let selected = 0
   for (const s of input.segments()) {
+    if (s.source === 'tab') continue
     if (!input.ids.has(s.id)) {
       excluded.push(s)
       continue
