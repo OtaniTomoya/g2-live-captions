@@ -1158,6 +1158,14 @@ describe('§73 photo attachment', () => {
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
   })
+  it('§172 wraps a long receiver hostname on narrow screens', async () => {
+    const host = 'a'.repeat(63) + '.photo.invalid'
+    vi.spyOn(providers, 'shortcutOrigin').mockReturnValue('https://' + host)
+    await openPhoto()
+    await click($('[data-testid=shortcut-open]'))
+    const label = Array.from(top().querySelectorAll('span')).find((el) => el.textContent === host)
+    expect(label?.style.overflowWrap).toBe('anywhere')
+  })
   it('§172 keeps the receipt out of chat and requires explicit submission after preview', async () => {
     vi.spyOn(providers, 'shortcutOrigin').mockReturnValue('https://photo.invalid')
     const request = vi

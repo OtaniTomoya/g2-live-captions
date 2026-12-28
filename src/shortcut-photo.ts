@@ -55,7 +55,7 @@ export async function receiveShortcut(
     const raw = Uint8Array.from(atob(code.slice(5).replaceAll('-', '+').replaceAll('_', '/') + '='), (c) =>
       c.charCodeAt(0),
     )
-    const key = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['decrypt'])
+    const key = await abortable(crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['decrypt']), limit)
     const data = await abortable(
       crypto.subtle.decrypt({ name: 'AES-GCM', iv: body.slice(0, 12) }, key, body.slice(12)),
       limit,

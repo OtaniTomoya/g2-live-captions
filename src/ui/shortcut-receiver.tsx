@@ -42,7 +42,8 @@ export function ShortcutReceiver({ endpoint, signal, active, finish }: Intake) {
     <ion-list inset={true}>
       <ion-list-header>ショートカットの写真</ion-list-header>
       <Hint>
-        受取先は {new URL(endpoint).hostname}{' '}
+        ショートカットで写真を送ってから、この画面で受取コードを貼り付けてください。受取先は{' '}
+        <span style={{ overflowWrap: 'anywhere' }}>{new URL(endpoint).hostname}</span>
         です。投稿から5分以内に受け取ってください。受け取るとサーバーから削除します。AIへの送信は写真を確認してから選べます。
       </Hint>
       <ion-item>
