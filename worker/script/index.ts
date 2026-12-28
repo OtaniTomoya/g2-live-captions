@@ -6,7 +6,7 @@ import type {
 } from '@cloudflare/workers-types'
 import { z } from 'zod'
 import { textProblem } from '../../src/file-text'
-import { SECRET_FORMATS } from '../../src/secret-formats'
+import { SCRIPT_SECRET_FORMATS } from '../../src/secret-formats'
 import { boundedText } from '../form'
 
 export interface Env {
@@ -94,11 +94,7 @@ export default {
           const raw = await boundedText(req.body, 240000, true)
           if (Array.from(raw).length > 60000 || textProblem(raw)) return empty(400)
           const normalized = raw.normalize('NFKC')
-          if (
-            SECRET_FORMATS.some((re) => normalized.search(re) >= 0) ||
-            /(?:^|[^0-9a-f])[0-9a-f]{40}(?![0-9a-f])/i.test(normalized)
-          )
-            return empty(400)
+          if (SCRIPT_SECRET_FORMATS.some((re) => normalized.search(re) >= 0)) return empty(422)
           body = raw.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
         } catch {
           return empty(400)

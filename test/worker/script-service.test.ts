@@ -165,3 +165,44 @@ it('rejects unsupported or contradictory preconditions without replacing a scrip
   }
   expect(await (await request('GET')).text()).toBe('初稿')
 })
+it('accepts ordinary English headings while blocking credentials in Markdown', async () => {
+  const ordinary = '# Basic principles\nToken counts and token limits'
+  expect((await request('PUT', ordinary)).status).toBe(204)
+  for (const value of [
+    'Authorization: Basic dXNlcjpwYXNz',
+    'Bearer ' + 'x'.repeat(32),
+    'g2rm_' + 'a'.repeat(43),
+    'sk-' + 'a'.repeat(24),
+  ]) {
+    const response = await request('PUT', '# 原稿\n' + value)
+    expect(response.status).toBe(422)
+    expect(await response.text()).toBe('')
+  }
+  expect(await (await request('GET')).text()).toBe(ordinary)
+})
+it('exposes conditional errors only to the configured editor and rejects a missing service key', async () => {
+  const initial = await request('PUT', '初稿', { Origin: editor })
+  expect(initial.headers.get('Access-Control-Expose-Headers')).toContain('ETag')
+  const version = initial.headers.get('ETag')!
+  await request('PUT', '更新')
+  const stale = await request('DELETE', undefined, { 'If-Match': version, Origin: editor })
+  expect(stale.status).toBe(412)
+  expect(stale.headers.get('Access-Control-Allow-Origin')).toBe(editor)
+  const denied = await request('GET', undefined, { 'x-license-key': 'bad', Origin: editor })
+  expect(denied.status).toBe(403)
+  expect(denied.headers.get('Access-Control-Allow-Origin')).toBe(editor)
+  const missing = await worker.fetch(
+    new Request(origin + '/agent/script', { headers: { 'CF-Connecting-IP': '192.0.2.230' } }),
+    { ...env, SCRIPT_KEY: '' },
+  )
+  expect(missing.status).toBe(403)
+  expect(await (await request('GET')).text()).toBe('更新')
+})
+it.each(['__sk-proj-' + 'a'.repeat(32) + '__', '__AIza' + 'b'.repeat(35) + '__', '__Bearer ' + 'x'.repeat(32) + '__'])(
+  'rejects Markdown-wrapped credentials %#',
+  async (value) => {
+    await request('PUT', '元の原稿')
+    expect((await request('PUT', value)).ok).toBe(false)
+    expect(await (await request('GET')).text()).toBe('元の原稿')
+  },
+)
