@@ -5,6 +5,13 @@ import app from './vite.config'
 export default defineConfig({
   test: {
     projects: [
+      {
+        plugins: [
+          cloudflareTest({ wrangler: { configPath: './worker/onedrive/wrangler.jsonc' }, remoteBindings: false }),
+        ],
+        test: { name: 'onedrive-worker', include: ['test/worker/onedrive-*.test.ts'] },
+      },
+
       { ...app, test: { name: 'phone', exclude: [...configDefaults.exclude, 'test/worker/**'] } },
       {
         plugins: [cloudflareTest({ wrangler: { configPath: './worker/drive/wrangler.jsonc' }, remoteBindings: false })],
@@ -17,6 +24,7 @@ export default defineConfig({
           include: ['test/worker/**/*.test.ts'],
           exclude: [
             'test/worker/drive-*.test.ts',
+            'test/worker/onedrive-*.test.ts',
             'test/worker/reminder-*.test.ts',
             'test/worker/audience-*.test.ts',
             'test/worker/backup-*.test.ts',
