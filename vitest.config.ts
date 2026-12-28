@@ -14,6 +14,7 @@ export default defineConfig({
           exclude: [
             'test/worker/reminder-*.test.ts',
             'test/worker/audience-*.test.ts',
+            'test/worker/backup-*.test.ts',
             'test/worker/archive-*.test.ts',
             'test/worker/shortcut-*.test.ts',
             'test/worker/script-*.test.ts',
@@ -55,6 +56,22 @@ export default defineConfig({
           }),
         ],
         test: { name: 'audience-worker', include: ['test/worker/audience-*.test.ts'] },
+      },
+      {
+        plugins: [
+          cloudflareTest({
+            wrangler: { configPath: './worker/backup/wrangler.jsonc' },
+            remoteBindings: false,
+            miniflare: {
+              bindings: {
+                APP_ORIGIN: 'https://app.invalid',
+                SERVICE_ORIGIN: 'https://backup.invalid',
+                BACKUP_KEY: 'g2bc_' + 'abcdefgh'.repeat(5) + 'abA',
+              },
+            },
+          }),
+        ],
+        test: { name: 'backup-worker', include: ['test/worker/backup-*.test.ts'] },
       },
       {
         plugins: [

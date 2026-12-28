@@ -14975,7 +14975,11 @@ it.each(['stop', 'cancel', 'background', 'pause', 'end'])('§179 handles %s duri
     .fn<typeof fetch>()
     .mockResolvedValueOnce(Response.json({ revision: crypto.randomUUID(), intervals: [] }))
     .mockImplementationOnce(() => opening)
-    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockImplementationOnce(async () => {
+      // The append receipt can arrive after local recording has stopped.
+      await new Promise<void>((resolve) => setTimeout(resolve, 50))
+      return new Response(null, { status: 204 })
+    })
     .mockResolvedValueOnce(new Response(null, { status: 204 }))
   vi.stubGlobal('fetch', fetcher)
   vi.stubGlobal('origin', 'https://app.invalid')
@@ -15006,13 +15010,13 @@ it.each(['stop', 'cancel', 'background', 'pause', 'end'])('§179 handles %s duri
     await settle()
     expect(fetcher.mock.calls[1]?.[1]?.signal?.aborted).toBe(boundary !== 'stop')
     release(Response.json({ interval: crypto.randomUUID() }, { status: 201 }))
-    await settle(300)
     if (boundary === 'stop') {
-      expect(env.live()?.transferResult).toBe('complete')
+      await vi.waitFor(() => expect(env.live()?.transferResult).toBe('complete'))
       expect(
         fetcher.mock.calls.map((call) => JSON.parse(new Headers(call[1]?.headers).get('x-archive-command')!).op),
       ).toEqual(['list', 'open', 'append', 'seal'])
     } else {
+      await settle(300)
       expect(fetcher).toHaveBeenCalledTimes(2)
       if (boundary === 'cancel') {
         expect(env.live()?.archiving).toBe(true)

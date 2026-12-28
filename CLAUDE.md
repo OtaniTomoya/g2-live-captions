@@ -47,6 +47,7 @@ agents.
 - When a chunk is done (a usable build), open `dev` → `main`, get it reviewed the same way, merge.
 
 ## Repo map
+- §189 worker/backup and src/backup-protocol.ts store opaque backup generations. worker/private-storage.ts shares transport checks with §173. See test/worker/backup-store.test.ts.
 - §§186–188 src/backup-{snapshot,restore,commit}.ts validate one snapshot, prepare local rows and restore to an empty database. See corresponding tests.
 - §§182–185 src/backup-{history,session,personal,templates}.ts validate saved history, citations, folders, linked tasks, notes, people and recap settings. See matching test/backup-*.test.ts.
 - §181 src/backup-transcript.ts validates speaker and transcript records. See test/backup-transcript.test.ts.

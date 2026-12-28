@@ -1,9 +1,4 @@
-import type {
-  DurableObjectNamespace,
-  DurableObjectState,
-  RateLimit,
-  SubtleCrypto as WorkerCrypto,
-} from '@cloudflare/workers-types'
+import type { DurableObjectNamespace, DurableObjectState, RateLimit } from '@cloudflare/workers-types'
 import {
   type ArchiveCommand,
   archiveCommand,
@@ -13,7 +8,7 @@ import {
   samplesPerHour,
   sealedBytes,
 } from '../../src/archive-protocol'
-import { boundedBytes } from '../form'
+import { privateStorage } from '../private-storage'
 
 export interface Env {
   APP_ORIGIN: string
@@ -22,88 +17,16 @@ export interface Env {
   AUDIO: DurableObjectNamespace
   RATE: RateLimit
 }
-const origin = (s: string) => s.startsWith('https://') && new URL(s).origin === s
-const digest = (s: string) => crypto.subtle.digest('SHA-256', new TextEncoder().encode(s))
-const allowed = ['x-archive-key', 'x-archive-command', 'content-type']
 const fail = (status: number) => new Response(null, { status })
-export default {
-  async fetch(req: Request, env: Env) {
-    const headers = new Headers({
-      'Cache-Control': 'no-store',
-      'X-Content-Type-Options': 'nosniff',
-      'Referrer-Policy': 'no-referrer',
-      Vary: 'Origin, Access-Control-Request-Method, Access-Control-Request-Headers',
-    })
-    const empty = (status: number) => new Response(null, { status, headers })
-    try {
-      const h = req.headers
-      const ip = h.get('CF-Connecting-IP')
-      if (
-        !ip ||
-        !origin(env.SERVICE_ORIGIN) ||
-        !origin(env.APP_ORIGIN) ||
-        env.SERVICE_ORIGIN === env.APP_ORIGIN ||
-        req.url !== env.SERVICE_ORIGIN + '/audio' ||
-        h.get('Origin') !== env.APP_ORIGIN ||
-        !archiveCredential.safeParse(env.ARCHIVE_KEY).success ||
-        h.has('Cookie') ||
-        h.has('Authorization') ||
-        h.has('Upgrade') ||
-        h.has('Content-Encoding')
-      )
-        return empty(403)
-      headers.set('Access-Control-Allow-Origin', env.APP_ORIGIN)
-      if (req.method === 'OPTIONS') {
-        const fields =
-          h
-            .get('Access-Control-Request-Headers')
-            ?.toLowerCase()
-            .split(',')
-            .map((s) => s.trim()) ?? []
-        if (
-          h.get('Access-Control-Request-Method') !== 'POST' ||
-          !fields.includes('x-archive-key') ||
-          !fields.includes('x-archive-command') ||
-          fields.some((s) => !allowed.includes(s))
-        )
-          return empty(403)
-        headers.set('Access-Control-Allow-Methods', 'POST')
-        headers.set('Access-Control-Allow-Headers', allowed.join(', '))
-        return empty(204)
-      }
-      if (req.method !== 'POST') return empty(405)
-      if (!(await env.RATE.limit({ key: ip })).success) return empty(429)
-      const [actual, expected] = await Promise.all([digest(h.get('x-archive-key') ?? ''), digest(env.ARCHIVE_KEY)])
-      if (!(crypto.subtle as unknown as WorkerCrypto).timingSafeEqual(actual, expected)) return empty(403)
-      let command: ArchiveCommand
-      let body: Uint8Array<ArrayBuffer> | undefined
-      try {
-        const raw = h.get('x-archive-command') ?? ''
-        if (raw.length > 256) return empty(400)
-        command = archiveCommand.parse(JSON.parse(raw))
-        if (command.op === 'append' || command.op === 'seal') {
-          if (!req.body || h.get('Content-Type') !== 'application/octet-stream') return empty(415)
-          const size = sealedBytes(command.op === 'append' ? command.samples : 0)
-          body = await boundedBytes(req.body, size)
-          if (body.length !== size) return empty(400)
-        } else if (req.body) return empty(400)
-      } catch {
-        return empty(400)
-      }
-      const r = await env.AUDIO.getByName('owner').fetch('https://internal.invalid/', {
-        method: 'POST',
-        headers: { command: JSON.stringify(command) },
-        ...(body && { body }),
-      })
-      if (!r.ok || r.status === 204) return empty(r.status)
-      headers.set('Content-Type', command.op === 'read' ? 'application/octet-stream' : 'application/json')
-      return new Response(await r.arrayBuffer(), { headers, status: r.status })
-    } catch {
-      return empty(503)
-    }
-  },
-}
-
+export default privateStorage<Env, ArchiveCommand>({
+  path: '/audio',
+  namespace: 'archive',
+  key: (e) => e.ARCHIVE_KEY,
+  store: (e) => e.AUDIO,
+  credential: archiveCredential,
+  command: archiveCommand,
+  bytes: (c) => (c.op === 'append' ? sealedBytes(c.samples) : c.op === 'seal' ? sealedBytes(0) : undefined),
+})
 type Entry = {
   interval: string
   gid: string
