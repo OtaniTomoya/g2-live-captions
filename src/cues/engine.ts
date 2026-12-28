@@ -1051,7 +1051,7 @@ export class CueEngine {
         ...(meetingValid ? { meetingValid } : {}),
         rejectRedirects: !!(guidance || excerpts || context.sessionContext),
         ...(agent ? { singleAttempt: true } : excerpts ? { singleAttempt: 'references' as const } : {}),
-        user: cueUserPrompt(context, reason) + guidance + excerpts,
+        user: cueUserPrompt(pin ? { ...context, recent: [] } : context, reason) + guidance + excerpts,
         maxTokens: this.deps.caps().cueMaxTokens,
         schema: { name: 'cue', zod: cueWireSchema(types, !!candidates) },
       }

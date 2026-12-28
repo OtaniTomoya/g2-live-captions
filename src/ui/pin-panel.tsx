@@ -13,7 +13,6 @@ import { useExport } from './use-export'
 export function PinPanel({ live }: { live: LiveSession }) {
   const { settings, pendingAI } = useData()
   const { controller } = useEnv()
-  const [opened, set] = useState<Settings>()
   if (!live.persisted || !live.ai.showSupport || settings.privateMode || live.presentation) return null
   if (live.vaultPinned)
     return (
@@ -33,8 +32,12 @@ export function PinPanel({ live }: { live: LiveSession }) {
   const host = originOf(llmForUse(settings, 'cues')?.endpoint.baseUrl ?? '')
   if (!host || routeAgent(settings, live.mode, 'cueAgent'))
     return <Hint>ノートの固定には、エージェントを使わずに自動ヒントのAIを設定してください。</Hint>
+  return <ChoosePin settings={settings} host={host} id={live.id} />
+}
+function ChoosePin({ settings, host, id }: { settings: Settings; host: string; id: string }) {
+  const [opened, set] = useState<Settings>()
   return opened === settings ? (
-    <Picker settings={settings} host={host} id={live.id} close={() => set(undefined)} />
+    <Picker settings={settings} host={host} id={id} close={() => set(undefined)} />
   ) : (
     <ion-button fill="outline" onClick={() => set(settings)}>
       保管庫からヒント用のノートを選ぶ

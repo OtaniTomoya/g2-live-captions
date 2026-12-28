@@ -2667,3 +2667,33 @@ it.each(['meeting', 'note'] as const)(
     expect(t.calls).toHaveLength(0)
   },
 )
+
+it('§216 excludes earlier replies when pinning and never reuses the pinned reply', async () => {
+  const grant = new AbortController()
+  let pinned = false
+  const pin = async () =>
+    pinned ? { text: '固定した情報', signal: grant.signal, valid: () => !grant.signal.aborted } : undefined
+  engine = new CueEngine({
+    getSettings: () => parseSettings(''),
+    transport: t,
+    db,
+    caps: () => caps,
+    emit: (e) => events.push(e),
+    pin,
+  })
+  startEngine()
+  t.replies.push(cueJson('answer', '以前の回答', '何時ですか？'), cueJson('answer', '固定中の回答', 'どこですか？'))
+  await utter('何時ですか？')
+  await advance(15000)
+  expect(of('cue')).toHaveLength(1)
+  pinned = true
+  await utter('どこですか？')
+  expect(t.cue('cue')[1]?.call.user).toContain('固定した情報')
+  expect(t.cue('cue')[1]?.call.user).not.toContain('以前の回答')
+  expect(of('cue')).toHaveLength(2)
+  await advance(15000)
+  pinned = false
+  await utter('誰ですか？')
+  expect(t.cue('cue')[2]?.call.user).toContain('以前の回答')
+  expect(t.cue('cue')[2]?.call.user).not.toContain('固定中の回答')
+})
