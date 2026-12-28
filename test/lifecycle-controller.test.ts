@@ -14143,3 +14143,61 @@ it('§140 names both losses on the glasses after incomplete speech and failed au
   await advance(100)
   expect(env.fb.texts.filter((t) => t.id === CONTAINER_ID.status).at(-1)?.content).toContain('会話と音声に欠落')
 })
+
+describe('§142 isolated enrollment', () => {
+  it.each(['success', 'close failure', 'host', 'cancel', 'no input'])(
+    'holds capture and never sends enrollment audio on %s',
+    async (why) => {
+      const e = setup()
+      await settle()
+      const job = new AbortController()
+      const push = vi.fn()
+      let finish!: (v: Float32Array) => void
+      const result = new Promise<Float32Array>((resolve) => {
+        finish = resolve
+      })
+      const answer = e.c.recordVoice({ push, result }, e.settings(), job.signal)
+      await settle()
+      expect(lastAudio(e)).toMatchObject({ open: true, source: 'phone' })
+      expect(e.c.translationRefusal()).toContain('声を登録中')
+      expect(e.c.dictatePhone()).toBeUndefined()
+      e.fb.audioFrame()
+      expect(push).toHaveBeenCalledTimes(1)
+      if (why === 'close failure') e.fb.setFailClose(true)
+      if (why === 'host') e.fb.sys(OsEventTypeList.FOREGROUND_EXIT_EVENT)
+      if (why === 'cancel') job.abort()
+      if (why === 'success' || why === 'close failure') finish(new Float32Array(256))
+      await advance(6500)
+      const value = await answer
+      expect(value instanceof Float32Array).toBe(why === 'success')
+      expect(lastAudio(e)?.open).toBe(false)
+      expect(e.stts).toHaveLength(0)
+      expect(e.transport.calls).toHaveLength(0)
+      expect(await e.db.audioChunks.count()).toBe(0)
+      if (why === 'close failure') {
+        expect(value).toContain('マイク')
+        expect(e.c.holdStarts()).toBeNull()
+        e.fb.setFailClose(false)
+        await done(e.c.retryMic())
+      }
+      expect(e.c.translationRefusal()).toBeNull()
+    },
+  )
+  it('closes a late grant without dispatching frames', async () => {
+    const e = setup()
+    await settle()
+    e.fb.holdMicOpen()
+    const job = new AbortController()
+    const push = vi.fn()
+    const answer = e.c.recordVoice({ push, result: new Promise(() => {}) }, e.settings(), job.signal)
+    await settle()
+    job.abort()
+    await settle()
+    expect(e.c.holdStarts()).toBeNull()
+    e.fb.releaseMicOpen()
+    await settle()
+    expect(typeof (await answer)).toBe('string')
+    expect(lastAudio(e)?.open).toBe(false)
+    expect(push).not.toHaveBeenCalled()
+  })
+})

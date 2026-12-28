@@ -361,7 +361,7 @@ export function ModeEditorPage({ modeId, draft, generated }: { modeId?: string; 
     void run('delete', async () => {
       const ok = await env.overlays.confirm({
         header: 'このモードを削除しますか',
-        message: 'これまでの会話は残ります。',
+        message: 'このモードに登録した声も削除します。これまでの会話は残ります。',
         confirm: '削除',
         destructive: true,
       })

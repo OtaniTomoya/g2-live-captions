@@ -229,6 +229,11 @@ export interface AppController {
   editSpeakers?(id: string, edit: import('../live-speakers').LabelEdit, active: () => boolean): Promise<boolean>
   controlLive?(id: string, command: LiveControl): Promise<boolean>
   readonly voiceSignal?: AbortSignal
+  recordVoice?(
+    task: import('../stt/voice-capture').VoiceCapture,
+    settings: import('../config').Settings,
+    signal: AbortSignal,
+  ): Promise<import('../stt/voice-capture').VoiceResult>
   speakPhone?(text: string | null, settings: import('../config').Settings, signal: AbortSignal): Promise<string>
   dictatePhone?(): import('../dictation').DictationHandle | undefined
   dictate?(id: string, mic?: MicSource): import('../dictation').DictationHandle | undefined

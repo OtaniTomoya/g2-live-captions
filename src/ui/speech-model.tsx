@@ -6,6 +6,7 @@ import { checkSpace, DeliveryError, installModel, modelStore, removeModel, Space
 import { checkVoice } from '../stt/voice-model'
 import { evValue, Hint, Page } from './common'
 import { useData, useEnv } from './env'
+import { VoiceEnrollment } from './voice-enrollment'
 
 export function ModelPage({ voice = false }: { voice?: boolean }) {
   const { store, nav, controller, overlays } = useEnv()
@@ -155,7 +156,9 @@ export function ModelPage({ voice = false }: { voice?: boolean }) {
         if (
           !(await overlays.confirm({
             header: 'モデルを削除しますか',
-            message: 'もう一度使うには再取得が必要です。会話や接続先は残ります。',
+            message: voice
+              ? 'すべてのモードに登録した声も削除します。もう一度使うには再取得が必要です。'
+              : 'もう一度使うには再取得が必要です。会話や接続先は残ります。',
             confirm: '削除',
           }))
         )
@@ -220,7 +223,22 @@ export function ModelPage({ voice = false }: { voice?: boolean }) {
             話者の声の特徴を調べるモデルをこの端末に保存します。取得時に約28
             MBの通信が発生します。通信料がかかる場合があります。
           </Hint>
-          <Hint>今はモデルの動作確認までできます。声の登録や本人確認は行いません。</Hint>
+          <Hint>声を登録するには、先に端末内で動作を確認してください。</Hint>
+          <ion-list inset={true}>
+            <ion-item
+              button={true}
+              detail={true}
+              disabled={!!busy}
+              data-testid="voice-profiles"
+              onClick={() =>
+                nav.push(
+                  <VoiceEnrollment generation={saved === revision && passed === generation ? (passed ?? '') : ''} />,
+                )
+              }
+            >
+              声の登録・削除
+            </ion-item>
+          </ion-list>
           {saved === revision && passed && passed === generation && (
             <Hint>端末内で合成音の処理が完了しました。話者の判定精度は確認していません。</Hint>
           )}
