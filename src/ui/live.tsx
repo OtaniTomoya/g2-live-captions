@@ -33,6 +33,7 @@ import { LiveQuestion } from './live-question'
 import { SpeakerEditor, SpeakerPanel } from './live-speakers'
 import { VoiceControl } from './live-voice'
 import { openUseSheet } from './llm-use-ui'
+import { PinPanel } from './pin-panel'
 import { PresentationQuestion } from './presentation-question'
 import { useOperation } from './recap'
 import { SpeechContextList } from './speech-context'
@@ -890,6 +891,7 @@ export function LivePage() {
         <>
           {live.phase === 'live' ? (
             <>
+              <PinPanel key={`pin-${live.id}`} live={live} />
               <LiveQuestion key={live.id} live={live} />
               <SpeakerPanel key={live.id} live={live} />
             </>

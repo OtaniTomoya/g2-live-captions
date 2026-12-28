@@ -152,6 +152,7 @@ import type {
   TestResult,
   UiCueState,
 } from '../ui/controller'
+import { pinVault } from '../vault-pin'
 import { AgentReader, agentPages, printableAnswer } from './agent-reader'
 import { AskTile, safeRingText } from './ask-tile'
 import { type AudienceAction, AudienceReader, type AudienceView, type AudienceViewer } from './audience-reader'
@@ -341,6 +342,8 @@ interface Run {
   mic: MicSource
   lensOff: boolean
   ai: ConversationAI
+  pinRevision?: number
+  pin?: NonNullable<Awaited<ReturnType<typeof pinVault>>> | undefined
   guidance?: string
   cueState: CueState
   cuePausedUntil: number | null
@@ -647,6 +650,7 @@ export class LifecycleController implements AppController {
     )
     this.engine = new CueEngine({
       getSettings: () => this.d.getSettings(),
+      pin: async () => this.run?.pin?.read(),
       guidance: () => (this.lastSettings === this.d.getSettings() ? this.run?.guidance : undefined),
       liveParticipants: () => (this.run?.speakers.busy ? null : (this.run?.speakers.people.map((p) => p.name) ?? [])),
       web: this.web,
@@ -1531,6 +1535,7 @@ export class LifecycleController implements AppController {
         },
       }),
       fewerHints: this.engine.fewerHints,
+      vaultPinned: !!run.pin,
       guidance: run.guidance ?? '',
       cueState: run.cueState,
       cuePausedUntil: run.cuePausedUntil,
@@ -1741,6 +1746,7 @@ export class LifecycleController implements AppController {
   private memoryLaunch = crypto.randomUUID()
   private sharingLifetime = new AbortController()
   interruptMemory() {
+    this.run?.pin?.revoke()
     this.engine.interruptAgents()
     this.sharingLifetime.abort()
     this.sharingLifetime = new AbortController()
@@ -2227,6 +2233,7 @@ export class LifecycleController implements AppController {
   }
 
   async pause(): Promise<void> {
+    this.run?.pin?.revoke()
     this.closeTab()
     const run = this.run
     if (run?.phase === 'paused' || run?.phase === 'interrupted') this.cancelStarts()
@@ -2413,6 +2420,7 @@ export class LifecycleController implements AppController {
   }
 
   private async finalizeRun(run: Run, reason: string): Promise<EndResult> {
+    this.run?.pin?.revoke()
     const exportLifetime =
       this.hubBackground || this.hubSuspended || globalThis.document?.hidden ? undefined : this.sharingLifetime.signal
     this.closeTab()
@@ -2563,6 +2571,7 @@ export class LifecycleController implements AppController {
 
   /** Abnormal exit (SPEC §10): not finalized; recording stops and the row waits for 再開 / 終了. */
   private async suspend(): Promise<void> {
+    this.run?.pin?.revoke()
     this.closeTab()
     const run = this.run
     if (!run || (run.phase !== 'live' && run.phase !== 'starting')) return
@@ -3464,6 +3473,59 @@ export class LifecycleController implements AppController {
     return job
   }
 
+  unpinNote(id: string) {
+    if (this.run?.id === id) this.run.pin?.revoke()
+  }
+  async pinNote(id: string, note: import('../vault').VaultNote, settings: Settings, visible: () => boolean) {
+    const run = this.run
+    if (
+      !run ||
+      run.pin ||
+      id !== run.id ||
+      !run.persisted ||
+      run.presentation ||
+      isCaptionsOnly(run.mode) ||
+      !run.ai.showSupport ||
+      !llmForUse(settings, 'cues') ||
+      routeAgent(settings, run.mode, 'cueAgent')
+    )
+      return false
+    const revision = run.pinRevision
+    const generation = this.runGen
+    const lifetime = this.sharingLifetime.signal
+    const active = () =>
+      this.run === run &&
+      revision === run.pinRevision &&
+      run.cueState !== 'off' &&
+      run.cueState !== 'paused' &&
+      generation === this.runGen &&
+      run.phase === 'live' &&
+      !this.finalizing &&
+      !this.away &&
+      !this.hubBackground &&
+      !this.hubSuspended &&
+      !globalThis.document?.hidden &&
+      !lifetime.aborted &&
+      !this.d.savingAI?.() &&
+      settings === this.d.getSettings() &&
+      !settings.privateMode
+    if (!active() || !visible()) return false
+    let attached = false
+    const pin = await pinVault(this.d.db, note, settings, active, () => {
+      if (attached) {
+        run.pin = undefined
+        this.changed()
+      }
+    })
+    if (!pin || !pin.valid() || run.pin || !visible() || !active()) {
+      pin?.revoke()
+      return false
+    }
+    attached = true
+    run.pin = pin
+    this.changed()
+    return true
+  }
   setGuidance(id: string, text: string): boolean {
     const run = this.run
     if (!run || run.id !== id || !run.ai.showSupport || isCaptionsOnly(run.mode) || this.finalizing) return false
@@ -3484,6 +3546,10 @@ export class LifecycleController implements AppController {
     const run = this.run
     if (!run?.ai.showSupport || isCaptionsOnly(run.mode)) return
     const until = state === 'paused' ? this.now() + CUE_PAUSE_MS : null
+    if (state === 'paused' || state === 'off') {
+      run.pinRevision = (run.pinRevision ?? 0) + 1
+      run.pin?.revoke()
+    }
     run.cueState = state
     this.syncTranslation(run)
     run.cuePausedUntil = until
@@ -3792,6 +3858,7 @@ export class LifecycleController implements AppController {
     this.modeGeneration?.abort()
     this.closeSessionRing()
     this.questionJob?.abort()
+    this.run?.pin?.revoke()
     const clearGuidance =
       this.run?.guidance &&
       (containsCredential(this.run.guidance, s) ||

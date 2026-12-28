@@ -940,6 +940,45 @@ describe('live session view', () => {
     expect(act).toHaveBeenCalledWith(h.controller.getState().live!.id, command)
     expect(apply).not.toHaveBeenCalled()
   })
+  it('§216 shows the exact excerpt, respects cancellation and allows immediate unpin', async () => {
+    const h = await live()
+    const note = {
+      id: crypto.randomUUID(),
+      sessionId: crypto.randomUUID(),
+      speech: '先頭' + '文'.repeat(598) + '非表示末尾',
+      created: 1,
+      incomplete: false,
+    }
+    await h.db.vault.add(note)
+    const pin = vi.fn(async () => {
+      h.controller.patchLive({ vaultPinned: true })
+      return true
+    })
+    h.env.controller.pinNote = pin
+    h.env.controller.unpinNote = () => h.controller.patchLive({ vaultPinned: false })
+    await ion($('[data-testid=live-tabs]'), 'ionChange', { value: 'ask' })
+    const button = (label: string) => byText(label, 'ion-button')
+    await click(button('保管庫からヒント用のノートを選ぶ'))
+    await vi.waitFor(() => $('[data-testid=pin-choice]'))
+    await click($('[data-testid=pin-choice]'))
+    expect(top().textContent).toContain(note.speech.slice(0, 600))
+    expect(top().textContent).not.toContain('非表示末尾')
+    h.overlays.confirmAnswers.push(false, true)
+    await click(button('固定内容を確認'))
+    expect(pin).not.toHaveBeenCalled()
+    await click(button('固定内容を確認'))
+    expect(pin).toHaveBeenCalledOnce()
+    await click(button('固定を解除'))
+    expect(h.controller.getState().live?.vaultPinned).toBe(false)
+    expect(button('保管庫からヒント用のノートを選ぶ')).toBeTruthy()
+    await click(button('保管庫からヒント用のノートを選ぶ'))
+    await vi.waitFor(() => $('[data-testid=pin-choice]'))
+    h.controller.patchLive({ cueState: 'paused' })
+    await settle()
+    h.controller.patchLive({ cueState: 'on' })
+    await settle()
+    expect(button('保管庫からヒント用のノートを選ぶ')).toBeTruthy()
+  })
   it('§57 discloses the translation pause and does not overwrite edits or report a stale recording pause', async () => {
     const h = await live()
     h.controller.patchLive({ translating: true })

@@ -115,6 +115,7 @@ export interface LiveSession {
   readonly lensOff?: boolean
   readonly mic: MicSource
   readonly fewerHints?: boolean
+  readonly vaultPinned?: boolean
   readonly guidance?: string
   readonly cueState: CueState
   readonly cuePausedUntil: number | null
@@ -265,6 +266,8 @@ export interface AppController {
   speakPhone?(text: string | null, settings: import('../config').Settings, signal: AbortSignal): Promise<string>
   dictatePhone?(): import('../dictation').DictationHandle | undefined
   dictate?(id: string, mic?: MicSource): import('../dictation').DictationHandle | undefined
+  pinNote?(id: string, note: import('../vault').VaultNote, settings: Settings, visible: () => boolean): Promise<boolean>
+  unpinNote?(id: string): void
   setGuidance?(id: string, text: string): boolean
   setCueState(state: UiCueState): void
   runQuickAction(actionId: string): void
