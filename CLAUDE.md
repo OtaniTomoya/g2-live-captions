@@ -47,6 +47,7 @@ agents.
 - When a chunk is done (a usable build), open `dev` → `main`, get it reviewed the same way, merge.
 
 ## Repo map
+- §171 worker/shortcut stores one encrypted JPEG for five minutes. See test/worker/shortcut-photo.test.ts.
 - §170 src/ui/tab-audio.tsx and src/lifecycle/controller.ts own optional private browser audio. src/stt/tab-link.ts binds channel and recognition shutdown.
 - §169 src/live-question.ts filters tab evidence before ranking. src/followup.ts stops live draft and agent excerpts at a tab turn.
 - §168 src/cues/engine.ts separates utterances and reference fragments. src/lifecycle/controller.ts excludes restored tab rows from automatic cues and minutes. See cue-engine and lifecycle-controller tests.

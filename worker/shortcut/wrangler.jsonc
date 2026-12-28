@@ -1,0 +1,11 @@
+{
+  "name": "g2-shortcut",
+  "main": "index.ts",
+  "compatibility_date": "2026-06-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  "durable_objects": { "bindings": [{ "name": "PHOTOS", "class_name": "PhotoInbox" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["PhotoInbox"] }],
+  "ratelimits": [{ "name": "RATE", "namespace_id": "1711", "simple": { "limit": 30, "period": 60 } }]
+}

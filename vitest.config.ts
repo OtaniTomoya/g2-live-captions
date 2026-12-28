@@ -14,6 +14,7 @@ export default defineConfig({
           exclude: [
             'test/worker/reminder-*.test.ts',
             'test/worker/audience-*.test.ts',
+            'test/worker/shortcut-*.test.ts',
             'test/worker/script-*.test.ts',
             'test/worker/slides-*.test.ts',
             'test/worker/browser-*.test.ts',
@@ -53,6 +54,22 @@ export default defineConfig({
           }),
         ],
         test: { name: 'audience-worker', include: ['test/worker/audience-*.test.ts'] },
+      },
+      {
+        plugins: [
+          cloudflareTest({
+            wrangler: { configPath: './worker/shortcut/wrangler.jsonc' },
+            remoteBindings: false,
+            miniflare: {
+              bindings: {
+                APP_ORIGIN: 'https://app.invalid',
+                SERVICE_ORIGIN: 'https://photo.invalid',
+                PHOTO_KEY: 'g2pw_' + 'abcdefgh'.repeat(5) + 'abA',
+              },
+            },
+          }),
+        ],
+        test: { name: 'shortcut-worker', include: ['test/worker/shortcut-*.test.ts'] },
       },
       {
         plugins: [

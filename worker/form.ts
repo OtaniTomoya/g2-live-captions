@@ -12,6 +12,9 @@ export async function fields(req: Request) {
   return unique(new URLSearchParams(await boundedText(req.body, 16384)))
 }
 export async function boundedText(body: ReadableStream<Uint8Array>, limit: number, ignoreBOM = false) {
+  return new TextDecoder('utf-8', { fatal: true, ignoreBOM }).decode(await boundedBytes(body, limit))
+}
+export async function boundedBytes(body: ReadableStream<Uint8Array>, limit: number) {
   const reader = body.getReader()
   const buffer = new Uint8Array(limit)
   let n = 0
@@ -25,5 +28,5 @@ export async function boundedText(body: ReadableStream<Uint8Array>, limit: numbe
     buffer.set(part.value, n)
     n += part.value.length
   }
-  return new TextDecoder('utf-8', { fatal: true, ignoreBOM }).decode(buffer.subarray(0, n))
+  return buffer.subarray(0, n)
 }
