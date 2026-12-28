@@ -1,18 +1,22 @@
 import OpenAI from 'openai'
 import { credentialFor, type Settings, type SttRecord, validateSttRecord } from '../config'
 import type { AppDB } from '../db'
+import { unsafeTranscript } from '../glasses/text'
 import { LLM_FAILURE_MESSAGE, reserveCheck } from '../llm/check'
 import { exhausted, msUntilDeadline, onOpen, onResults } from './budget'
 import { STT_TEST_MESSAGE, type SttTestResult, type SttTuning } from './deepgram'
 import { SpeechBatch } from './gemini-queue'
 import { requestSpeech } from './gemini-request'
-import { encodeSpeech } from './gemini-wav'
+import { encodeSpeech, speechWav } from './gemini-wav'
+import { requestHosted } from './hosted-request'
+import { splitHosted } from './hosted-tags'
 import type { Fault } from './realtime-socket'
 import { SegmentedStt } from './segmented'
 import { STT_REASON } from './types'
 
 export function speechBudget(d: { db: AppDB; getSettings: () => Settings }, now: () => number) {
   return {
+    unsafeSpeech: (text: string) => unsafeTranscript(text, d.getSettings()),
     reserveSpeech: async (signal: AbortSignal) => {
       const denied = await reserveCheck(d.db, now, () => d.getSettings().caps.dailyCalls, signal)
       if (denied) throw denied === LLM_FAILURE_MESSAGE.cap ? 'quota' : 'storage'
@@ -39,18 +43,30 @@ function failure(error: unknown): Fault | 'storage' {
   }
   return 'service'
 }
-export async function probeGemini(
+export async function probeBatch(
   record: SttRecord,
   reserve: SttTuning['reserveSpeech'],
   ms = 12000,
   signal = new AbortController().signal,
+  unsafe?: SttTuning['unsafeSpeech'],
 ): Promise<SttTestResult> {
   const key = credentialFor(record.endpoint)
-  if (!key || record.presetId !== 'gemini-speech' || validateSttRecord(record).length || !reserve)
+  const hosted = record.presetId === 'hosted'
+  if (hosted && unsafe?.(record.model)) return { result: 'config', message: STT_TEST_MESSAGE.config }
+  if (!key || (!hosted && (record.presetId !== 'gemini-speech' || !reserve)) || validateSttRecord(record).length)
     return { result: 'config', message: STT_TEST_MESSAGE.config }
   try {
-    const audio = await encodeSpeech(new Float32Array(8000))
-    await requestSpeech(key, audio, '', signal, reserve, () => {}, ms)
+    const silence = new Float32Array(8000)
+    if (hosted)
+      await requestHosted(
+        record,
+        await speechWav(silence),
+        crypto.randomUUID(),
+        'live',
+        AbortSignal.any([signal, AbortSignal.timeout(ms)]),
+        () => {},
+      )
+    else if (reserve) await requestSpeech(key, await encodeSpeech(silence), '', signal, reserve, () => {}, ms)
     return { result: 'ok', message: STT_TEST_MESSAGE.ok }
   } catch (e) {
     if (signal.aborted) return { result: 'network', message: LLM_FAILURE_MESSAGE.aborted }
@@ -61,14 +77,17 @@ export async function probeGemini(
   }
 }
 
-export class GeminiStt extends SegmentedStt {
+export class BatchStt extends SegmentedStt {
+  private sessionId?: string
   protected open() {
     if (!this.running) return
     if (exhausted(this.budget, performance.now())) return this.giveUp()
     const key = credentialFor(this.record.endpoint)
     const reserve = this.tuning.reserveSpeech
     if (!key) return this.recover('auth')
-    if (!reserve || this.record.presetId !== 'gemini-speech' || validateSttRecord(this.record).length)
+    const hosted = this.record.presetId === 'hosted'
+    if (hosted && this.tuning.unsafeSpeech?.(this.record.model)) return this.recover('config')
+    if ((!hosted && (!reserve || this.record.presetId !== 'gemini-speech')) || validateSttRecord(this.record).length)
       return this.recover('config')
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return this.recover('network')
     const language =
@@ -164,12 +183,45 @@ export class GeminiStt extends SegmentedStt {
           await batch.consume(
             data,
             async (chunk, dispatch) => {
+              if (hosted) {
+                this.sessionId ??= this.tuning.hostedSession ?? crypto.randomUUID()
+                const result = await requestHosted(
+                  this.record,
+                  await speechWav(chunk.audio),
+                  this.sessionId,
+                  'live',
+                  AbortSignal.any([signal, AbortSignal.timeout(12000)]),
+                  dispatch,
+                )
+                const { text, context } = splitHosted(result.lines, chunk.startMs)
+                if (
+                  this.tuning.unsafeSpeech?.(text) ||
+                  context.some((item) => this.tuning.unsafeSpeech?.(item.label + ' ' + item.text))
+                )
+                  throw Error()
+                return {
+                  text,
+                  context,
+                  tagged: result.lines.some((l) => l.kind === 'speech' && l.label),
+                  ...(result.language && { language: result.language }),
+                }
+              }
+              if (!reserve) throw Error()
               const audio = await encodeSpeech(chunk.audio)
               return requestSpeech(key, audio, hint, signal, reserve, dispatch)
             },
             ({ audio, from, through, capped, ...meta }, result) => {
               this.budget = onResults(this.budget)
-              const line = { ...meta, ...result, ...(language && { language }) }
+              if ('context' in result && result.context.length && !this.finishing)
+                this.tuning.onSpeechContext?.(result.context)
+              if (signal.aborted) return
+              const lang = language || result.language
+              const line = {
+                ...meta,
+                ...('tagged' in result && result.tagged && { speaker: 'unknown' as const }),
+                text: result.text,
+                ...(lang && { language: lang }),
+              }
               if (this.finishing) {
                 if (result.text) this.finishing.lines.push(line)
                 return

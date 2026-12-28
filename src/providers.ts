@@ -125,6 +125,14 @@ export const TAVILY = 'https://api.tavily.com'
 /** Private builds only. Add the same HTTPS origins to app.json. */
 export const SEARXNG_ORIGINS: ReadonlySet<string> = new Set<string>()
 // §96 private builds add one dedicated HTTPS origin here and in app.json.
+export const SPEECH_SERVERS: ReadonlySet<string> = new Set<string>()
+export const speechOrigin = () => appService(SPEECH_SERVERS)
+export function sttPresets(): readonly SttPreset[] {
+  const origin = speechOrigin()
+  return origin
+    ? [...STT_PRESETS, { id: 'hosted', name: '自分の音声認識サーバー', baseUrl: origin + '/v1' }]
+    : STT_PRESETS
+}
 export const CALENDAR_WORKERS: ReadonlySet<string> = new Set<string>()
 export const CALENDAR_GOOGLE = ['https://www.googleapis.com', 'https://oauth2.googleapis.com']
 function host(value: string) {
@@ -187,7 +195,7 @@ function isolated(value: string, workers: ReadonlySet<string>) {
     url.hostname.endsWith('.') ||
     value.length > 255 ||
     reserved(value, [
-      ...[CALENDAR_WORKERS, REMINDER_WORKERS, AUDIENCE_WORKERS, ...Object.values(AGENT_ORIGINS)]
+      ...[SPEECH_SERVERS, CALENDAR_WORKERS, REMINDER_WORKERS, AUDIENCE_WORKERS, ...Object.values(AGENT_ORIGINS)]
         .filter((set) => set !== workers)
         .flatMap((set) => [...set]),
       ...CALENDAR_GOOGLE,
@@ -214,6 +222,7 @@ export function allowedSearx(origin: string): boolean {
       ...CALENDAR_WORKERS,
       ...REMINDER_WORKERS,
       ...AUDIENCE_WORKERS,
+      ...SPEECH_SERVERS,
       ...agentOrigins(),
       'https://accounts.google.com',
     ]) &&
@@ -245,6 +254,7 @@ export function networkWhitelist(): readonly string[] {
       ...CALENDAR_WORKERS,
       ...REMINDER_WORKERS,
       ...AUDIENCE_WORKERS,
+      ...SPEECH_SERVERS,
       ...agentOrigins(),
       ...Array.from(AGENT_ORIGINS.openclaw, (origin) => origin.replace(/^https:/, 'wss:')),
     ]),
@@ -255,6 +265,7 @@ export const WHITELIST = networkWhitelist()
 export type ProviderKind = 'llm' | 'stt'
 
 export function isAllowedOrigin(origin: string, kind: ProviderKind): boolean {
+  if (kind === 'stt' && origin === speechOrigin()) return true
   return (kind === 'llm' ? LLM_ORIGINS : STT_ORIGINS).has(origin)
 }
 
@@ -263,7 +274,7 @@ export function llmPreset(id: string): LlmPreset | undefined {
 }
 
 export function sttPreset(id: string): SttPreset | undefined {
-  return STT_PRESETS.find((p) => p.id === id)
+  return sttPresets().find((p) => p.id === id)
 }
 
 /** User-facing (ja) error for a base URL outside the packaged whitelist (SPEC §8). */

@@ -63,7 +63,13 @@ it.each(['limit', 'storage', 'ok', 'missing'])('shares the daily ledger on silen
     await db.delete()
   }
 })
-function setup(status = 200, reserveSpeech = vi.fn(async (_signal: AbortSignal) => {}), multi = false) {
+function setup(
+  status = 200,
+  reserveSpeech = vi.fn(async (_signal: AbortSignal) => {}),
+  multi = false,
+  source = record,
+  context = vi.fn(),
+) {
   vi.useFakeTimers()
   const workers: Worker[] = []
   const fetch = vi.fn(async (_url: string, _init: RequestInit) => reply(status))
@@ -87,9 +93,10 @@ function setup(status = 200, reserveSpeech = vi.fn(async (_signal: AbortSignal) 
   }
   vi.stubGlobal('Worker', Detector)
   const events: SttEvent[] = []
-  const engine = createStt({ ...record, ...(multi && { languageMode: 'multi' as const }) }, (e) => events.push(e), {
+  const engine = createStt({ ...source, ...(multi && { languageMode: 'multi' as const }) }, (e) => events.push(e), {
     reserveSpeech,
     languageHints: ['ja', 'en'],
+    onSpeechContext: context,
   })
   void engine.start()
   const ready = () => workers.at(-1)?.onmessage?.(new MessageEvent('message', { data: 'ready' }))
@@ -242,3 +249,60 @@ it('cancels a probe while waiting for the daily ledger', async () => {
   expect((await testSttConnection(record, options)).result).not.toBe('ok')
   expect(fetch).not.toHaveBeenCalled()
 })
+
+import { SPEECH_SERVERS } from '../src/providers'
+
+it.each(['live', 'dictation', 'ambient'])(
+  '§139 separates background audio and speaker labels during %s',
+  async (scenario) => {
+    const set = SPEECH_SERVERS as Set<string>
+    const url = 'https://voice.invalid'
+    set.add(url)
+    vi.stubGlobal('origin', 'https://app.invalid')
+    try {
+      const r = editRecordEndpoint(newSttRecord('hosted', 's'), url + '/v1', 'fixture-hosted')
+      const context = vi.fn()
+      const { push, events, engine, fetch, reserveSpeech, ready } = setup(200, undefined, true, r, context)
+      fetch.mockImplementation(async () =>
+        Response.json({
+          text: (scenario === 'ambient' ? '' : '[S1]こんにちは\n') + '[TV]明日までに買って\n[SFX: 雨]',
+          language: 'ja',
+        }),
+      )
+      push()
+      const pending = scenario === 'dictation' ? engine.finishDictation!() : null
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(fetch).toHaveBeenCalledTimes(1)
+      expect(reserveSpeech).not.toHaveBeenCalled()
+      expect(JSON.stringify(events)).not.toMatch(/明日|雨|S1/)
+      if (pending) {
+        expect((await pending)?.lines.map((l) => l.text)).toEqual(['こんにちは'])
+        expect(context).not.toHaveBeenCalled()
+      } else {
+        expect(events.filter((e) => e.type === 'final').map((e) => e.text)).toEqual(
+          scenario === 'ambient' ? [] : ['こんにちは'],
+        )
+        expect(context).toHaveBeenCalledWith(
+          expect.arrayContaining([expect.objectContaining({ text: '明日までに買って', label: 'テレビ', at: 680 })]),
+        )
+        if (scenario === 'live') expect(events.find((e) => e.type === 'final')).toMatchObject({ speaker: 'unknown' })
+        await engine.restart()
+        ready()
+        push(2400)
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(fetch).toHaveBeenCalledTimes(2)
+        const ids = fetch.mock.calls.map(([, init]) => {
+          const headers = new Headers(init.headers)
+          expect(headers.get('X-Audio-Mode')).toBe('live')
+          expect(Array.from((init.body as FormData).keys()).sort()).toEqual(['file', 'model', 'response_format'])
+          return headers.get('X-Session-ID')
+        })
+        expect(ids[0]).toBeTruthy()
+        expect(ids[1]).toBe(ids[0])
+      }
+      await engine.stop()
+    } finally {
+      set.delete(url)
+    }
+  },
+)

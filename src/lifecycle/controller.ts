@@ -158,7 +158,11 @@ export interface SessionBridge extends LensBridge {
   shutDownPageContainer(exitMode?: number): Promise<boolean>
 }
 
-export type SttFactory = (record: SttRecord, emit: (e: SttEvent) => void) => SttEngine
+export type SttFactory = (
+  record: SttRecord,
+  emit: (e: SttEvent) => void,
+  tuning?: import('../stt/deepgram').SttTuning,
+) => SttEngine
 
 export interface LifecycleDeps {
   readonly bridge: SessionBridge
@@ -276,6 +280,8 @@ interface Run {
   routeAllowed?: (surface: 'cueAgent' | 'actionAgent') => boolean
   memoryConsent?: string | undefined
   pendingNote?: string | undefined
+  speechContext: readonly import('../stt/hosted-tags').SpeechContext[]
+  hostedSession?: string
   ringNotes: readonly string[]
   presentation?: Presentation
   followEpoch?: boolean
@@ -944,6 +950,7 @@ export class LifecycleController implements AppController {
     })
     run.meetingCheckedAt = Math.max(row.startedAt, lastAlive(row))
     run.rowCreated = true
+    run.speechContext = row.speechContext ?? []
     run.ringNotes = row.ringNotes ?? []
     run.restored = !run.lensOff
     run.saveIncomplete = row.saveIncomplete === true
@@ -1240,6 +1247,7 @@ export class LifecycleController implements AppController {
       llmCalls: run.llmCalls,
       costUsd: run.costUsd,
       persisted: run.persisted,
+      speechContext: run.speechContext,
       ringNotes: run.ringNotes,
     }
   }
@@ -1329,6 +1337,7 @@ export class LifecycleController implements AppController {
     this.transcriptCache = { lastId: -1, lines: [] }
     const run: Run = {
       speakers: new LiveSpeakers(),
+      speechContext: [],
       ringNotes: [],
       ...o,
       meetingCheckedAt: o.startedAt,
@@ -2219,13 +2228,27 @@ export class LifecycleController implements AppController {
     this.speech.flushStable()
     const replacing = this.speech.current !== null
     const opening = this.speech.start((emit) => {
+      const run = this.run
+      const create = (cb: (e: SttEvent) => void) => {
+        if (!run || 'local' in record || record.presetId !== 'hosted') return this.sttFactory(record, cb)
+        if (this.d.getSettings().localSpeech) throw Error()
+        run.hostedSession ??= crypto.randomUUID()
+        return (this.d.sttFactory ?? createStt)(record, cb, {
+          ...speechBudget(this.d, this.now),
+          hostedSession: run.hostedSession,
+          onSpeechContext: (items) => {
+            if (this.run !== run || run.phase !== 'live') return
+            const all = [...run.speechContext, ...items]
+            if (all.length > 5000) run.saveIncomplete = true
+            run.speechContext = all.slice(-5000)
+            this.markDirty(run)
+            this.changed()
+          },
+        })
+      }
       const lang = this.d.getSettings().fallbackSpeech
-      if (!lang || 'local' in record) return this.sttFactory(record, emit)
-      return new FallbackStt(
-        (cb) => this.sttFactory(record, cb),
-        (cb) => new LocalStt(this.d.db, cb, lang),
-        emit,
-      )
+      if (!lang || 'local' in record) return create(emit)
+      return new FallbackStt(create, (cb) => new LocalStt(this.d.db, cb, lang), emit)
     })
     if (replacing && this.run) {
       this.setPartial(this.run, null)
@@ -2997,6 +3020,7 @@ export class LifecycleController implements AppController {
     run.lastWriteAt = at
     const state = stateOf(run)
     run.minutesInFlight.push(...minutes)
+    const speechContext = run.speechContext
     const gaps = [...run.gaps]
     const { costUsd } = run
     const settled = () => {
@@ -3044,7 +3068,13 @@ export class LifecycleController implements AppController {
         if (dirty) {
           const minutesThroughAt = durableMinutesCursor(run, state.minutesThroughAt ?? 0)
           // A preceding write may have discarded rows after this checkpoint was queued.
-          const patch = { state: { ...state, minutesThroughAt }, gaps, costUsd, saveIncomplete: run.saveIncomplete }
+          const patch = {
+            state: { ...state, minutesThroughAt },
+            ...(speechContext.length && { speechContext }),
+            gaps,
+            costUsd,
+            saveIncomplete: run.saveIncomplete,
+          }
           await checkpoint(this.d.db, run.id, patch, at)
           // A later snapshot supersedes a failed state write, but cannot replace missing rows.
           if (run.appendFailures === appendFailures) run.retryState = false

@@ -69,6 +69,7 @@ export type PresentationAction =
   | { question: string; ids: string[] }
   | { confirm: string }
 export interface LiveSession {
+  readonly speechContext?: readonly import('../stt/hosted-tags').SpeechContext[]
   readonly ringNotes?: readonly string[]
   readonly presentation?:
     | {

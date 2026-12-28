@@ -31,6 +31,7 @@ import { SpeakerEditor, SpeakerPanel } from './live-speakers'
 import { openUseSheet } from './llm-use-ui'
 import { PresentationQuestion } from './presentation-question'
 import { useOperation } from './recap'
+import { SpeechContextList } from './speech-context'
 
 /** Live session view (SPEC §11, I-056a, I-100a, §5.7). */
 
@@ -690,6 +691,7 @@ export function LivePage() {
         </ion-button>
       )}
       <SaveWarning live={live} />
+      <SpeechContextList items={live.speechContext} />
       <RingNotes notes={live.ringNotes} persisted={live.persisted} />
       {live.minutesBlocked ? <MinutesWarning /> : null}
       {live.noAudio ? (

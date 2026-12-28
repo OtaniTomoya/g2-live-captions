@@ -15,8 +15,9 @@ import {
   REALTIME_URL,
   SONIOX_LANGUAGES,
   SONIOX_URL,
-  STT_PRESETS,
   type StructuredOutput,
+  speechOrigin,
+  sttPresets,
   TAVILY,
 } from './providers'
 import { KEY_SHAPED, SECRET_FORMATS } from './secret-formats'
@@ -216,7 +217,8 @@ export function newLlmRecord(presetId: string, recordId: string): LlmRecord {
 }
 
 export function newSttRecord(presetId: string, recordId: string): SttRecord {
-  const p = STT_PRESETS.find((x) => x.id === presetId) ?? STT_PRESETS[0]
+  const presets = sttPresets()
+  const p = presets.find((x) => x.id === presetId) ?? (presetId === 'hosted' ? undefined : presets[0])
   if (!p) throw new Error('no STT preset')
   return {
     id: recordId,
@@ -225,13 +227,15 @@ export function newSttRecord(presetId: string, recordId: string): SttRecord {
     endpoint: { baseUrl: p.baseUrl, apiKey: '', keyOrigin: '' },
     ...(p.id === 'soniox' ? { spokenLanguages: [], restrictLanguages: false } : {}),
     model:
-      p.id === 'gemini-speech'
-        ? GEMINI_SPEECH_MODEL
-        : p.id === 'realtime'
-          ? REALTIME_MODEL
-          : p.id === 'soniox'
-            ? 'stt-rt-v6'
-            : 'nova-3',
+      p.id === 'hosted'
+        ? 'whisper-1'
+        : p.id === 'gemini-speech'
+          ? GEMINI_SPEECH_MODEL
+          : p.id === 'realtime'
+            ? REALTIME_MODEL
+            : p.id === 'soniox'
+              ? 'stt-rt-v6'
+              : 'nova-3',
     languageMode: 'ja',
     pinnedLanguage: 'en',
   }
@@ -595,7 +599,18 @@ export function validateLlmRecord(r: LlmRecord, prefix = 'llm'): ValidationIssue
 /** Pure. Problems in one STT record. */
 export function validateSttRecord(r: SttRecord, prefix = 'stt'): ValidationIssue[] {
   const out = endpointIssues(r.endpoint, 'stt', true, prefix)
-  if (r.presetId === 'realtime' || r.presetId === 'gemini-speech') {
+  if (r.presetId === 'hosted') {
+    const origin = speechOrigin()
+    if (!origin || r.endpoint.baseUrl !== origin + '/v1')
+      out.push({ field: prefix + '.baseUrl', message: NOT_WHITELISTED_MESSAGE })
+    if (
+      !/^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,99}$/.test(r.model) ||
+      (r.endpoint.apiKey && r.model.includes(r.endpoint.apiKey))
+    )
+      out.push({ field: prefix + '.model', message: 'モデル名は半角英数字と記号で100文字以内で入力してください' })
+    if (r.languageMode === 'pinned' && !/^[a-z]{2}$/.test(r.pinnedLanguage))
+      out.push({ field: prefix + '.pinnedLanguage', message: '言語コードを英小文字2文字で入力してください' })
+  } else if (r.presetId === 'realtime' || r.presetId === 'gemini-speech') {
     const google = r.presetId === 'gemini-speech'
     if (r.endpoint.baseUrl !== (google ? GEMINI_URL : REALTIME_URL))
       out.push({ field: prefix + '.baseUrl', message: '音声認識の接続先を確認してください' })

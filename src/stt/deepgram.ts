@@ -61,6 +61,9 @@ export function sdkTarget(record: SttSettings): SdkTarget | null {
 
 /** Per-mode connect tweaks (SPEC §16: translation forces multi with ja/en hints). */
 export interface SttTuning {
+  readonly hostedSession?: string
+  readonly onSpeechContext?: (items: import('./hosted-tags').SpeechContext[]) => void
+  readonly unsafeSpeech?: (text: string) => boolean
   readonly reserveSpeech?: (signal: AbortSignal) => Promise<void>
   /** `language_hint` values; sent only with language=multi on nova-3 models (SPEC §16.1). */
   readonly languageHints?: readonly string[]

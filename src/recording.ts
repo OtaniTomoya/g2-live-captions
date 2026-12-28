@@ -5,11 +5,24 @@ import { unsafeTranscript } from './glasses/text'
 import { abortable } from './llm/client'
 import { limitedBody } from './search'
 import { sdkTarget } from './stt/deepgram'
+import { requestHosted } from './stt/hosted-request'
+import { type SpeechContext, splitHosted } from './stt/hosted-tags'
 
 const origin = 'https://api.deepgram.com'
 export const recordingBase = origin + '/v1'
 export type Recording = { wav: ArrayBuffer; seconds: number }
 export function recordingLanguage(r: SttRecord, s: Settings) {
+  if (r.presetId === 'hosted') {
+    if (
+      s.localSpeech ||
+      validateSttRecord(r).length ||
+      containsCredential(r.model, s) ||
+      containsCredential(r.endpoint.baseUrl, s)
+    )
+      return null
+    const language = r.languageMode === 'pinned' ? r.pinnedLanguage : r.languageMode
+    return containsCredential(language, s) ? null : language
+  }
   if (
     s.localSpeech ||
     r.endpoint.baseUrl !== recordingBase ||
@@ -51,6 +64,9 @@ const responseSchema = z.object({
 export class UnsafeRecordingText extends Error {}
 export function recordingText(response: unknown, settings: Settings) {
   const text = responseSchema.parse(response).results.channels[0].alternatives[0]?.transcript
+  return wrapRecording(text, settings)
+}
+function wrapRecording(text: string | undefined, settings: Settings) {
   if (!text || text.length > 200000) throw new Error()
   if (unsafeTranscript(text, settings)) throw new UnsafeRecordingText()
   const lines: string[] = []
@@ -80,10 +96,26 @@ export async function transcribeRecording(
   settings: Settings,
   lifetime: AbortSignal,
   valid: () => boolean,
+  onContext?: (items: SpeechContext[]) => void,
 ) {
   const signal = AbortSignal.any([lifetime, AbortSignal.timeout(180000)])
   const target = sdkTarget(record)
   const language = recordingLanguage(record, settings)
+  if (record.presetId === 'hosted') {
+    if (!language || settings.privateMode || !settings.sttProviders.includes(record) || !valid()) throw Error()
+    const result = await requestHosted(record, recording.wav, crypto.randomUUID(), 'replay', signal, () => {
+      if (!valid()) throw Error()
+    })
+    signal.throwIfAborted()
+    if (!valid()) throw Error()
+    const { text, context } = splitHosted(result.lines, Date.now())
+    if (context.some((item) => unsafeTranscript(item.label + ' ' + item.text, settings)))
+      throw new UnsafeRecordingText()
+    const wrapped = wrapRecording(text, settings)
+    if (unsafeTranscript(wrapped, settings)) throw new UnsafeRecordingText()
+    onContext?.(context)
+    return wrapped
+  }
   if (!language || !target || settings.privateMode || !settings.sttProviders.includes(record) || !valid())
     throw new Error()
   signal.throwIfAborted()

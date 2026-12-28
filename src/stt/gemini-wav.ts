@@ -1,6 +1,6 @@
 import { AudioSample, AudioSampleSource, BufferTarget, Output, WavOutputFormat } from 'mediabunny'
 
-export async function encodeSpeech(pcm: Float32Array) {
+export async function speechWav(pcm: Float32Array) {
   if (!pcm.length || pcm.length > 16000 * 11) throw Error()
   const target = new BufferTarget()
   const output = new Output({ format: new WavOutputFormat(), target })
@@ -18,7 +18,11 @@ export async function encodeSpeech(pcm: Float32Array) {
     frame.close()
   }
   if (target.buffer?.byteLength !== 44 + 2 * pcm.length) throw Error()
-  const bytes = new Uint8Array(target.buffer)
+  return target.buffer
+}
+
+export async function encodeSpeech(pcm: Float32Array) {
+  const bytes = new Uint8Array(await speechWav(pcm))
   let binary = ''
   for (let i = 0; i < bytes.length; i += 16384) binary += String.fromCharCode(...bytes.subarray(i, i + 16384))
   return btoa(binary)
