@@ -281,19 +281,17 @@ export class CueEngine {
   private recentMinutes: ParsedMinute[] = []
   private backlog: Speech[] = []
 
-  private readonly inputs = {
-    mic: { utterance: '', fragments: '', partial: '', chars: 0 },
-    tab: { utterance: '', fragments: '', partial: '', chars: 0 },
+  private emptyInput() {
+    return { utterance: '', fragments: '', previous: '', partial: '', chars: 0, finalOrder: 0, partialOrder: 0 }
   }
-  private recentInput: SpeechSource = 'mic'
-  private lastInput: SpeechSource = 'mic'
+  private readonly inputs = { mic: this.emptyInput(), tab: this.emptyInput() }
+  private inputOrder = 0
   private get pendingChars() {
     return this.inputs.mic.chars + this.inputs.tab.chars
   }
   private resetChars() {
     this.inputs.mic.chars = this.inputs.tab.chars = 0
   }
-  private lastUtterance = ''
   private questions: Question[] = []
   private pendingUtterance = false
   private pendingRecap = false
@@ -405,7 +403,7 @@ export class CueEngine {
       if (t !== null) this.timers.clearTimeout(t)
     this.followTimer = this.flushTimer = this.silenceTimer = this.recapTimer = this.cuePauseTimer = null
     this.clearUtterance()
-    this.lastUtterance = ''
+    this.inputOrder = 0
     this.ctx.endRecap()
     this.speechSinceResume = false
     this.questions = []
@@ -639,7 +637,7 @@ export class CueEngine {
     if (!this.started) return
     this.inputs[source].partial = text.trim().slice(0, DEFAULT_LIMITS.maxSegmentChars)
     if (this.inputs[source].partial) {
-      this.recentInput = source
+      this.inputs[source].partialOrder = ++this.inputOrder
       this.speech()
     }
   }
@@ -659,7 +657,7 @@ export class CueEngine {
     // Continuing the conversation ends the immediate End retry window for a
     // cancelled live excerpt. Restored finals use the independent backlog.
     this.endOnly = []
-    this.recentInput = source
+    input.finalOrder = ++this.inputOrder
     input.chars += e.text.length
     if (this.mode?.useReferences) input.fragments = (input.fragments + '\n' + e.text).slice(-720)
     input.utterance = (input.utterance + e.text).slice(-2000)
@@ -675,7 +673,7 @@ export class CueEngine {
       this.clearUtterance('tab')
       return
     }
-    this.inputs[source] = { partial: '', utterance: '', fragments: '', chars: 0 }
+    this.inputs[source] = this.emptyInput()
   }
   onUtteranceEnd(_at: number, source: SpeechSource = 'mic'): void {
     if (!this.started) return
@@ -683,15 +681,14 @@ export class CueEngine {
     const u = input.utterance.trim()
     input.utterance = ''
     if (!u) return
-    this.lastInput = source
-    this.lastUtterance = input.fragments.trim()
+    input.previous = input.fragments.trim()
     input.fragments = ''
     if (!this.support || this.cueState === 'off' || this.cueState === 'paused') {
       this.resetChars()
       return
     }
     if (isQuestion(u)) {
-      this.questions.push({ fragments: this.lastUtterance, text: u.slice(-200), attempts: 0 })
+      this.questions.push({ fragments: input.previous, text: u.slice(-200), attempts: 0 })
       while (this.questions.length > QUESTION_QUEUE_MAX) this.questions.shift()
       this.request()
     } else if (this.pendingChars >= NEW_CHARS || this.questions.length > 0) {
@@ -859,15 +856,11 @@ export class CueEngine {
   }
 
   private referenceQuery(): string {
-    const query = (s: SpeechSource) => (this.inputs[s].fragments + '\n' + this.inputs[s].partial).trim()
-    return (
-      query(this.recentInput) ||
-      (this.lastInput === this.recentInput && this.lastUtterance) ||
-      query(this.recentInput === 'mic' ? 'tab' : 'mic') ||
-      this.lastUtterance ||
-      this.ctx.view().at(-1)?.text ||
-      ''
-    )
+    // Withdrawal and delayed utterance boundaries are not new speech.
+    const { mic, tab } = this.inputs
+    const order = (input: typeof mic) => (input.partial ? input.partialOrder : input.finalOrder)
+    const latest = order(tab) > order(mic) ? tab : mic
+    return (latest.fragments + '\n' + latest.partial).trim() || latest.previous || this.ctx.view().at(-1)?.text || ''
   }
 
   expireMeeting(): void {

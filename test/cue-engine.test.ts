@@ -2125,16 +2125,24 @@ describe('mode reference excerpts', () => {
     })
     expect(hits[0]?.text).toContain('納期 翌月')
   })
-  it('keeps the latest finished reference question ahead of older unfinished microphone speech', async () => {
-    const { posted } = await enableFiles()
-    startEngine({ mode: refMode, cueState: 'off' })
-    final('BX22')
-    engine.onFinal({ text: 'AX21？', speaker: 'other', source: 'tab', at: Date.now() })
-    engine.onUtteranceEnd(Date.now(), 'tab')
-    await engine.runAction(ANSWER_LAST)
-    expect(posted.mock.calls[0]?.[0].query).toBe('AX21？')
-    expect(t.calls[0]?.call.user).toContain('翌月。first')
-  })
+  it.each(['unchanged', 'withdrawn', 'late end'])(
+    'keeps the latest finished reference question ahead of older microphone speech (%s)',
+    async (scenario) => {
+      const { posted } = await enableFiles()
+      startEngine({ mode: refMode, cueState: 'off' })
+      final('BX22')
+      engine.onFinal({ text: 'AX21？', speaker: 'other', source: 'tab', at: Date.now() })
+      engine.onUtteranceEnd(Date.now(), 'tab')
+      if (scenario === 'withdrawn') {
+        engine.onPartial('仮')
+        engine.onPartial('')
+      }
+      if (scenario === 'late end') engine.onUtteranceEnd(Date.now())
+      await engine.runAction(ANSWER_LAST)
+      expect(posted.mock.calls[0]?.[0].query).toBe('AX21？')
+      expect(t.calls[0]?.call.user).toContain('翌月。first')
+    },
+  )
   it('does not construct a reference identifier from two inputs', async () => {
     const { posted } = await enableFiles()
     final('AX')
