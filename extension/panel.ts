@@ -57,10 +57,11 @@ function update(state: PresenterStatus) {
   }
 }
 async function start() {
-  const url = presenterSocketUrl()
+  const configured = presenterSocketUrl()
   const [tab, documentId, name] = location.hash.slice(1).split('/')
   history.replaceState(null, '', location.pathname)
-  if (!url) return finish('専用の中継先を設定した拡張を使用してください。')
+  if (!configured) return finish('専用の中継先を設定した拡張を使用してください。')
+  const url = configured
   if (!tab || !documentId || !name)
     return finish('Google スライド、Canva、PowerPoint の対応する発表画面で拡張アイコンを押してください。')
   port = chrome.tabs.connect(Number(tab), { documentId, name })
