@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { documentCredential, type Settings } from '../config'
 import { hasVisibleText } from '../file-text'
-import { connectFolder, disconnectFolder, type FolderGrant } from '../folder-grants'
+import { ambiguousFolderMode, connectFolder, disconnectFolder, type FolderGrant } from '../folder-grants'
 import type { Mode } from '../modes'
 import { vaultGrant } from '../vault'
 import { copyDirectory, type DirectoryPlan, type FolderHandle, folderPicker, scanDirectory } from '../vault-directory'
@@ -104,7 +104,7 @@ export function FolderPanel({ settings, say }: { settings: Settings; say: (messa
       ) : (
         <>
           <Hint>
-            選んだフォルダにある保管庫用のファイルを確認し、新しいノートだけをコピーできます。読み書きの許可が必要です。
+            手動コピーは全モードのノートと取り込んだノートのうち、保存先にないものをまとめてコピーします。読み書きの許可が必要です。
           </Hint>
           <ion-button disabled={busy} fill="outline" onClick={() => void choose()}>
             コピー先フォルダを選ぶ
@@ -217,7 +217,7 @@ function Review({
             件。既存のファイルはそのまま残します。
           </Hint>
           <Hint>
-            最初は空の専用フォルダをおすすめします。暗号化せずに保存します。共有や自動同期の設定を確認し、コピー中は別のアプリで編集しないでください。保管庫のノートを削除してもコピーは残ります。
+            手動コピーの対象は全モードのノートと取り込んだノートです。最初は空の専用フォルダをおすすめします。暗号化せずに保存します。共有や自動同期の設定を確認し、コピー中は別のアプリで編集しないでください。保管庫のノートを削除してもコピーは残ります。
           </Hint>
           {!!plan.create.length && <ion-button onClick={() => void save()}>新しいノートをコピー</ion-button>}
         </>
@@ -245,6 +245,7 @@ function AutoFolders({
   report: (message: string) => void
 }) {
   const { store } = useEnv()
+  const all = useData().modes
   const { value, notice } = useRecords(() => store.db.folderGrants.toArray(), undefined, true)
   async function revoke(grant: FolderGrant) {
     try {
@@ -265,6 +266,7 @@ function AutoFolders({
       {modes.map((mode) => {
         const grant = value.find((item) => item.mode === mode.id)
         const safe = visible(mode.name, settings)
+        const ambiguous = ambiguousFolderMode(mode, all)
         return (
           <ion-list inset={true} key={mode.id}>
             <ion-item>
@@ -273,7 +275,8 @@ function AutoFolders({
                 {grant ? '設定済み　許可日時 ' + new Date(grant.grantedAt).toLocaleString('ja-JP') : '未設定'}
               </ion-label>
             </ion-item>
-            {safe && choose && (
+            {ambiguous && <Hint>同名のモードがあります。名前を変更してから保存先を選んでください。</Hint>}
+            {safe && !ambiguous && choose && (
               <ion-button
                 disabled={busy}
                 fill="outline"

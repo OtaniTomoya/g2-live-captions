@@ -10,6 +10,14 @@ export type FolderGrant = {
   grantedAt: number
   directory: FolderHandle
 }
+export function ambiguousFolderMode(mode: Mode, modes: readonly Mode[]) {
+  const label = (s: string) =>
+    s
+      .normalize('NFKC')
+      .replace(/[\s\p{Default_Ignorable_Code_Point}]+/gu, '')
+      .toLowerCase()
+  return modes.some((m) => m.id !== mode.id && label(m.name) === label(mode.name))
+}
 export async function connectFolder(
   db: AppDB,
   mode: Mode,
@@ -31,6 +39,8 @@ export async function connectFolder(
     if (
       !saved ||
       saved.name !== mode.name ||
+      saved.vaultAuto?.revision !== local.revision ||
+      ambiguousFolderMode(saved, await db.modes.toArray()) ||
       vaultGrant(saved, owner.settings)?.consent !== local.consent ||
       (await db.folderGrants.get(mode.id))?.consent !== previous ||
       (await db.deletion.count()) ||

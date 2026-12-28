@@ -59,7 +59,7 @@ export function VaultExport({ session }: { session: SessionRow }) {
             {
               verified: '保存した内容を確認しました。会話を消してもコピーは残ります。',
               permission:
-                '権限がありません。設定の「Obsidian 保管庫」で保存先を選び直し、このノートは手動でコピーしてください。',
+                '権限がありません。設定の「Obsidian 保管庫」で保存先を選び直してください。手動コピーは全モードと取り込んだノートが対象です。1件だけ移す場合はZIPから取り出してください。',
               skipped: 'コピーを見送りました。保管庫とモードの設定を確認してください。',
               conflict: '同名のファイルがあるためコピーしませんでした。',
               unconfirmed:

@@ -297,7 +297,9 @@ export async function loadModes(db: AppDB): Promise<Mode[]> {
 export async function saveMode(db: AppDB, m: Mode): Promise<void> {
   if (isCaptionsOnly(m)) throw new Error('captions-only is not stored')
   await db.transaction('rw', db.modes, db.folderGrants, async () => {
-    await db.modes.put(ModeSchema.parse(m))
+    const mode = ModeSchema.parse(m)
+    if (mode.vaultAuto) mode.vaultAuto.revision = crypto.randomUUID()
+    await db.modes.put(mode)
     await db.folderGrants.delete(m.id)
   })
 }

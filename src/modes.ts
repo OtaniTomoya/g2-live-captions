@@ -56,7 +56,7 @@ export const ModeSchema = z
     cueTypes: cueTypesSchema.extend({ named: z.boolean().optional() }),
     useReferences: z.boolean().optional().catch(false),
     vaultAuto: z
-      .strictObject({ mode: z.string().min(1).max(64), consent: z.uuidv4() })
+      .strictObject({ mode: z.string().min(1).max(64), consent: z.uuidv4(), revision: z.uuidv4().optional() })
       .optional()
       .catch(undefined),
     hindsight: z

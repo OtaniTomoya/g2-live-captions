@@ -315,6 +315,7 @@ it.each([
     }
     await vi.waitFor(() => button('新しいノートをコピー'))
     expect(top().textContent).toContain(name)
+    expect(top().textContent).toContain('全モードのノートと取り込んだノート')
     if (kind === 'spaces') {
       const label = top().querySelector('bdi')
       expect(label?.style.whiteSpace).toBe('pre-wrap')
@@ -436,47 +437,62 @@ it.each(['insecure', 'noPicker', 'noLock', 'invalidLock'])(
   },
 )
 
-it.each(['approve', 'cancel', 'covered', 'unsafe'] as const)('§220 separate mode authorization %s', async (kind) => {
-  const { env, db } = await harness()
-  const mode = env.store.get().modes.find((m) => !m.noSave)!
-  await env.store.saveMode({ ...mode, vaultAuto: { mode: mode.id, consent: crypto.randomUUID() } })
-  const name = kind === 'unsafe' ? '\u2800' : '架空の専用先'
-  vi.stubGlobal('isSecureContext', true)
-  vi.stubGlobal('showDirectoryPicker', async () =>
-    Object.assign(Object.create({ queryPermission: async () => 'granted' }), { name }),
-  )
-  vi.stubGlobal('navigator', Object.create(navigator, { locks: { value: { request: vi.fn() } } }))
-  try {
-    env.nav.selectTab('settings')
-    await settle()
-    await click($('[data-testid="nav-vault"]'))
-    await vi.waitFor(() => button('自動コピー先を選ぶ'))
-    await click(button('自動コピー先を選ぶ'))
-    expect(await db.folderGrants.count()).toBe(0)
-    if (kind === 'unsafe') {
-      expect(top().textContent).toContain('安全に表示できません')
-      expect(top().textContent).not.toContain('自動コピーを許可する')
-      return
+it.each(['approve', 'cancel', 'covered', 'unsafe', 'duplicate'] as const)(
+  '§220 separate mode authorization %s',
+  async (kind) => {
+    const { env, db } = await harness()
+    const mode = env.store.get().modes.find((m) => !m.noSave)!
+    await env.store.saveMode({ ...mode, vaultAuto: { mode: mode.id, consent: crypto.randomUUID() } })
+    if (kind === 'duplicate') {
+      const other = env.store.get().modes.find((m) => m.id !== mode.id)!
+      await env.store.saveMode({ ...other, name: mode.name })
     }
-    expect(top().textContent).toContain(mode.name)
-    expect(top().textContent).toContain(name)
-    if (kind === 'approve') {
-      await click(button('自動コピーを許可する'))
-      await vi.waitFor(() => button('自動コピーを解除'))
-      expect((await db.folderGrants.get(mode.id))?.directory.name).toBe(name)
-      await click(button('自動コピーを解除'))
-      await vi.waitFor(() => expect(top().textContent).toContain('解除しました'))
-    } else if (kind === 'cancel') await click(button('キャンセル'))
-    else top().dispatchEvent(new Event('ionViewWillLeave'))
-    await vi.waitFor(() => expect(top().textContent).not.toContain(name))
-    expect(await db.folderGrants.count()).toBe(0)
-  } finally {
-    vi.unstubAllGlobals()
-  }
-})
+    const name = kind === 'unsafe' ? '\u2800' : '架空の専用先'
+    vi.stubGlobal('isSecureContext', true)
+    vi.stubGlobal('showDirectoryPicker', async () =>
+      Object.assign(Object.create({ queryPermission: async () => 'granted' }), { name }),
+    )
+    vi.stubGlobal('navigator', Object.create(navigator, { locks: { value: { request: vi.fn() } } }))
+    try {
+      env.nav.selectTab('settings')
+      await settle()
+      await click($('[data-testid="nav-vault"]'))
+      if (kind === 'duplicate') {
+        await vi.waitFor(() => expect(top().textContent).toContain('同名のモード'))
+        expect(top().textContent).not.toContain('自動コピー先を選ぶ')
+        return
+      }
+      await vi.waitFor(() => button('自動コピー先を選ぶ'))
+      await click(button('自動コピー先を選ぶ'))
+      expect(await db.folderGrants.count()).toBe(0)
+      if (kind === 'unsafe') {
+        expect(top().textContent).toContain('安全に表示できません')
+        expect(top().textContent).not.toContain('自動コピーを許可する')
+        return
+      }
+      expect(top().textContent).toContain(mode.name)
+      expect(top().textContent).toContain(name)
+      if (kind === 'approve') {
+        await click(button('自動コピーを許可する'))
+        await vi.waitFor(() => button('自動コピーを解除'))
+        expect((await db.folderGrants.get(mode.id))?.directory.name).toBe(name)
+        await click(button('自動コピーを解除'))
+        await vi.waitFor(() => expect(top().textContent).toContain('解除しました'))
+      } else if (kind === 'cancel') await click(button('キャンセル'))
+      else top().dispatchEvent(new Event('ionViewWillLeave'))
+      await vi.waitFor(() => expect(top().textContent).not.toContain(name))
+      expect(await db.folderGrants.count()).toBe(0)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  },
+)
 it.each([
   ['verified', '保存した内容を確認'],
-  ['permission', '権限がありません'],
+  [
+    'permission',
+    '権限がありません。設定の「Obsidian 保管庫」で保存先を選び直してください。手動コピーは全モードと取り込んだノートが対象です。',
+  ],
   ['conflict', '同名のファイル'],
   ['unconfirmed', '結果は未確認'],
   ['skipped', 'コピーを見送り'],

@@ -847,17 +847,28 @@ it.each([
   'private',
   'denied',
   'reorder',
+  'sameSave',
+  'duplicateName',
 ] as const)('§220 folder consent %s', async (kind) => {
   const { saveMode, deleteMode, reorderModes } = await import('../src/db')
   const { connectFolder, disconnectFolder } = await import('../src/folder-grants')
-  const selected = { ...mode, noSave: false, vaultAuto: { mode: mode.id, consent: crypto.randomUUID() } }
-  await saveMode(db, selected)
+  await saveMode(db, { ...mode, noSave: false, vaultAuto: { mode: mode.id, consent: crypto.randomUUID() } })
+  const selected = (await db.modes.get(mode.id))!
+  if (kind === 'sameSave' || kind === 'duplicateName') {
+    if (kind === 'sameSave') await saveMode(db, selected)
+    else await saveMode(db, { ...selected, id: 'other', category: '別枠' })
+    await expect(
+      connectFolder(db, selected, undefined, Object.create({ queryPermission: async () => 'granted' }), owner),
+    ).rejects.toThrow()
+    expect(await db.folderGrants.count()).toBe(0)
+    return
+  }
   // Fake IndexedDB copies own data only. No actual directory is accessed.
   const directory = Object.create({ queryPermission: async () => 'granted' })
   await connectFolder(db, selected, undefined, directory, owner)
   const original = await db.folderGrants.get(mode.id)
   if (!original) throw Error()
-  expect(original.local).toBe(selected.vaultAuto.consent)
+  expect(original.local).toBe(selected.vaultAuto?.consent)
   expect(original.consent).not.toBe(original.local)
   if (kind === 'save') await saveMode(db, { ...selected, name: '変更' })
   if (kind === 'remove') await deleteMode(db, mode.id)
