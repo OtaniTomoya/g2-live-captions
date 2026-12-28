@@ -47,6 +47,7 @@ agents.
 - When a chunk is done (a usable build), open `dev` → `main`, get it reviewed the same way, merge.
 
 ## Repo map
+- §§182–185 src/backup-{history,session,personal,templates}.ts validate saved history, citations, folders, linked tasks, notes, people and recap settings. See matching test/backup-*.test.ts.
 - §181 src/backup-transcript.ts validates speaker and transcript records. See test/backup-transcript.test.ts.
 - §180 src/backup-scope.ts and src/backup-preferences.ts inventory local stores and validate portable mode and display settings. See test/backup-scope.test.ts and test/backup-preferences.test.ts.
 - §179 src/ui/cloud-recording.tsx, src/audio/archive-prepare.ts and src/lifecycle/controller.ts bind a new recording to explicit foreground transfer consent. See test/archive-manager.test.tsx, test/archive-groups.test.ts and test/lifecycle-controller.test.ts.
