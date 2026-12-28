@@ -83,6 +83,9 @@ export function replaceEvery(rows: SegmentRow[], before: string, after: string) 
   }
   return changes
 }
+export function uniqueReplacement(text: string, before: string, after: string) {
+  return before !== after && text.includes(before) && text.indexOf(before) === text.lastIndexOf(before)
+}
 export async function proposeEdits(
   rows: SegmentRow[],
   windows: Turn[][],
@@ -94,8 +97,7 @@ export async function proposeEdits(
     for (const item of edits) {
       const { turn, before, after } = item
       const text = speech.find((t) => t.turn === turn)?.text
-      if (!text || before === after || !text.includes(before) || text.indexOf(before) !== text.lastIndexOf(before))
-        throw new Error('ambiguous')
+      if (!text || !uniqueReplacement(text, before, after)) throw new Error('ambiguous')
       const list = byTurn.get(turn) ?? []
       if (!list.some((e) => e.before === before && e.after === after)) list.push(item)
       byTurn.set(turn, list)

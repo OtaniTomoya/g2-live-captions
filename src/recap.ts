@@ -95,6 +95,9 @@ export function readJson(raw: string): unknown {
   if (body.startsWith('```') !== body.endsWith('```')) throw new Error('invalid fence')
   return JSON.parse(withoutFence(body))
 }
+export function validQuote(text: string, quote: string) {
+  return text.includes(quote) && (Array.from(quote.trim()).length >= 2 || text === quote)
+}
 export function readPoints(raw: string, input: Input, allowEmpty = false): Point[] {
   const { points } = (allowEmpty ? draftResponse : responseSchema).parse(readJson(raw))
   const allowed =
@@ -103,10 +106,7 @@ export function readPoints(raw: string, input: Input, allowEmpty = false): Point
     for (const { turn, quote } of point.sources) {
       if (
         !('speech' in input
-          ? input.speech.some(
-              (t) =>
-                t.turn === turn && t.text.includes(quote) && (Array.from(quote.trim()).length >= 2 || t.text === quote),
-            )
+          ? input.speech.some((t) => t.turn === turn && validQuote(t.text, quote))
           : allowed?.some((s) => s.turn === turn && s.quote === quote))
       )
         throw new Error('invalid citation')

@@ -10,7 +10,8 @@ const word = z
   .min(2)
   .max(40)
   .regex(/^[\p{L}\p{M}ー]+$/u)
-const proposals = z.array(editWire.shape.edits.element.extend({ before: word, after: word })).max(3)
+export const termProposal = editWire.shape.edits.element.extend({ before: word, after: word })
+const proposals = z.array(termProposal).max(3)
 const extraction = z.strictObject({ points: z.unknown(), edits: z.unknown().optional() })
 export type Term = { turn: number; before: string; after: string; evidence: number }
 export async function extractTerms(raw: string, speech: Turn[], rows: SegmentRow[], terms: Term[]) {
