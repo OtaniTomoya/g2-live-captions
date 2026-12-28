@@ -1,4 +1,11 @@
-import { archiveId, blockSamples, recoverySecret, samplesPerHour, sealedBytes } from '../archive-protocol'
+import {
+  type ArchiveCommand,
+  archiveId,
+  blockSamples,
+  recoverySecret,
+  samplesPerHour,
+  sealedBytes,
+} from '../archive-protocol'
 import { abortable } from '../llm/client'
 import type { AudioBlock } from './archive-buffer'
 import { PcmDecoder, toLeBytes } from './input'
@@ -20,7 +27,33 @@ export function newRecoverySecret() {
   )
 }
 
-export async function intervalCipher(secret: string, group: string, interval: string, lifetime: AbortSignal) {
+type WriteCommand = Extract<ArchiveCommand, { op: 'append' | 'seal' }>
+const encrypted = new WeakMap<Uint8Array<ArrayBuffer>, { command: WriteCommand; bytes: Uint8Array<ArrayBuffer> }>()
+
+export function verifiedWrite(expected: WriteCommand, output: Uint8Array<ArrayBuffer>) {
+  const item = encrypted.get(output)
+  if (!item) return
+  const { command, bytes } = item
+  if (
+    command.op !== expected.op ||
+    command.interval !== expected.interval ||
+    command.seq !== expected.seq ||
+    (command.op === 'append' && expected.op === 'append' && command.samples !== expected.samples) ||
+    output.length !== bytes.length ||
+    !bytes.every((b, i) => output[i] === b)
+  )
+    return
+  return { command: { ...command }, bytes: bytes.slice() }
+}
+
+function failed(): never {
+  throw Error()
+}
+
+export function intervalCipher(secret: string, group: string, interval: string, lifetime: AbortSignal) {
+  return createCipher(secret, group, interval, lifetime).catch(failed)
+}
+async function createCipher(secret: string, group: string, interval: string, lifetime: AbortSignal) {
   const limit = deadline(lifetime)
   limit.throwIfAborted()
   if (!recoverySecret.safeParse(secret).success) throw Error()
@@ -71,6 +104,10 @@ export async function intervalCipher(secret: string, group: string, interval: st
     const result = new Uint8Array(iv.length + data.byteLength)
     result.set(iv)
     result.set(new Uint8Array(data), iv.length)
+    const command: WriteCommand = block
+      ? { op: 'append', interval, seq, samples: count }
+      : { op: 'seal', interval, seq }
+    encrypted.set(result, { command, bytes: result.slice() })
     return result
   }
   async function decrypt(seq: number, count: number, terminal: boolean, body: ArrayBuffer) {
@@ -84,11 +121,11 @@ export async function intervalCipher(secret: string, group: string, interval: st
     return { at: value, pcm: new PcmDecoder().decode(new Uint8Array(plain, 8)) }
   }
   return {
-    block: (seq: number, data: AudioBlock) => encrypt(seq, data.pcm.length, data),
-    seal: (blocks: number, samples: number) => encrypt(blocks, samples),
-    read: (seq: number, count: number, data: ArrayBuffer) => decrypt(seq, count, false, data),
+    block: (seq: number, data: AudioBlock) => encrypt(seq, data.pcm.length, data).catch(failed),
+    seal: (blocks: number, samples: number) => encrypt(blocks, samples).catch(failed),
+    read: (seq: number, count: number, data: ArrayBuffer) => decrypt(seq, count, false, data).catch(failed),
     async verify(blocks: number, samples: number, data: ArrayBuffer) {
-      await decrypt(blocks, samples, true, data)
+      await decrypt(blocks, samples, true, data).catch(failed)
     },
   }
 }

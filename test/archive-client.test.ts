@@ -144,3 +144,19 @@ it('rejects a write with the wrong byte count before fetch', async () => {
   })
   expect(fetcher).not.toHaveBeenCalled()
 })
+it('rejects arbitrary data and a different interval even when lengths agree', async () => {
+  const cipher = await intervalCipher(secret, group, interval, signal)
+  const data = await cipher.block(0, { at: 32, pcm: Int16Array.of(1, 2) })
+  fetcher.mockImplementation(async () => new Response(null, { status: 204 }))
+  await expect(
+    client.write({ op: 'append', interval: crypto.randomUUID(), seq: 0, samples: 2 }, data),
+  ).rejects.toMatchObject({ reason: 'invalid' })
+  await expect(client.write({ op: 'append', interval, seq: 0, samples: 2 }, new Uint8Array(40))).rejects.toMatchObject({
+    reason: 'invalid',
+  })
+  data.fill(1)
+  await expect(client.write({ op: 'append', interval, seq: 0, samples: 2 }, data)).rejects.toMatchObject({
+    reason: 'invalid',
+  })
+  expect(fetcher).not.toHaveBeenCalled()
+})

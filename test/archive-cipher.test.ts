@@ -58,3 +58,10 @@ it('rejects wrong-purpose credentials without echoing them and honors cancellati
   await expect(c.block(0, frame)).rejects.toThrow()
   await expect(c.seal(1, 5)).rejects.toThrow()
 })
+it('does not expose a secret in an abort reason', async () => {
+  const controller = new AbortController()
+  const c = await intervalCipher(secret, group, interval, controller.signal)
+  controller.abort(Error(secret))
+  await expect(c.block(0, frame)).rejects.toThrow(/^$/)
+  await expect(intervalCipher(secret, group, interval, controller.signal)).rejects.toThrow(/^$/)
+})

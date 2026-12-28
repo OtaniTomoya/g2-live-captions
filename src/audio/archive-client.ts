@@ -14,7 +14,7 @@ import {
 import { abortable } from '../llm/client'
 import { archiveOrigin } from '../providers'
 import { limitedBody } from '../search'
-import { intervalCipher } from './archive-cipher'
+import { intervalCipher, verifiedWrite } from './archive-cipher'
 
 export type ArchiveService = { origin: string; apiKey: string }
 const opened = z.strictObject({ interval: archiveId })
@@ -143,7 +143,9 @@ export function audioService(service: ArchiveService, signal: AbortSignal, activ
     },
     async write(command: Extract<ArchiveCommand, { op: 'append' | 'seal' }>, bytes: Uint8Array<ArrayBuffer>) {
       if (!bytes || !(command.op === 'append' || command.op === 'seal')) throw new ArchiveFailure('invalid')
-      await request(command, bytes)
+      const item = verifiedWrite(command, bytes)
+      if (!item) throw new ArchiveFailure('invalid')
+      await request(item.command, item.bytes)
     },
     async reader(record: RemoteInterval, secret: string) {
       const result = archiveRow.safeParse(record)
