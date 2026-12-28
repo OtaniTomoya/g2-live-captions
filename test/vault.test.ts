@@ -224,3 +224,66 @@ it('preserves unlinked documents and folder indexes across the v28 upgrade', asy
     await next.delete()
   }
 })
+
+it.each(['library', 'mode'])('finds synced vault speech via %s without sending local IDs', async (path) => {
+  const { documentCredential } = await import('../src/config')
+  const { findPassages } = await import('../src/library-search')
+  const { libraryRank } = await import('../src/library-rank')
+  const { rankReferences } = await import('../src/reference-rank')
+  const { lookupReferences } = await import('../src/cues/references')
+  const { library, setReference } = await import('../src/files')
+  const row = {
+    id: crypto.randomUUID(),
+    sessionId: id,
+    created: Date.UTC(2026, 10, 5),
+    speech: '青葉の納期は木曜です。',
+    incomplete: false,
+  }
+  await db.vault.add(row)
+  await syncVault(db, await vaultRows(db, owner), owner)
+  const { items, generation } = await library(db)
+  const file = items[0]!
+  const query = '青葉の納期'
+  const signal = new AbortController().signal
+  vi.stubGlobal(
+    'Worker',
+    class {
+      onmessage?: (event: { data: unknown }) => void
+      postMessage(input: {
+        question: string
+        query: string
+        files: { title: string; body: string; ordinal: number }[]
+      }) {
+        if (path === 'mode') return this.onmessage?.({ data: rankReferences(input) })
+        const rank = libraryRank(input.question)
+        for (const f of input.files) rank.scan(f.ordinal, f.title, f.body)
+        this.onmessage?.({ data: rank.result() })
+      }
+      terminate() {}
+    },
+  )
+  try {
+    if (path === 'library') {
+      const result = await findPassages(
+        db,
+        items,
+        query,
+        signal,
+        () => {},
+        (text) => documentCredential(text, settings),
+      )
+      expect(result.skipped).toBe(false)
+      expect(result.passages[0]?.text).toContain('木曜')
+    } else {
+      const linked = { ...mode, useReferences: true }
+      await db.modes.put(linked)
+      await setReference(db, generation, mode.id, file.id, true, owner.active)
+      const result = await lookupReferences(db, linked, query, signal, 'typed', () => settings)
+      expect(result).toMatchObject({ hits: [expect.objectContaining({ text: expect.stringContaining('木曜') })] })
+    }
+    expect(file.title).not.toContain(row.id)
+    expect(file.title).not.toContain(file.id)
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
