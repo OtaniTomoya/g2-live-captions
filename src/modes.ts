@@ -56,7 +56,7 @@ export const ModeSchema = z
     cueTypes: cueTypesSchema.extend({ named: z.boolean().optional() }),
     useReferences: z.boolean().optional().catch(false),
     vaultAuto: z
-      .strictObject({ mode: z.string().min(1).max(64), consent: z.uuidv4() })
+      .strictObject({ mode: z.string().min(1).max(64), consent: z.uuidv4(), revision: z.uuidv4().optional() })
       .optional()
       .catch(undefined),
     hindsight: z
@@ -257,4 +257,13 @@ export function newCustomMode(id: string, order: number): Mode {
 export function sameModeLabel(a: Mode, b: Mode) {
   const key = (s: string) => s.normalize('NFKC').trim().toLowerCase()
   return key(a.name) === key(b.name) && (key(a.category) || 'その他') === (key(b.category) || 'その他')
+}
+
+export function ambiguousFolderMode(mode: Mode, modes: readonly Mode[]) {
+  const label = (s: string) =>
+    s
+      .normalize('NFKC')
+      .replace(/[\s\p{Default_Ignorable_Code_Point}]+/gu, '')
+      .toLowerCase()
+  return modes.some((m) => m.id !== mode.id && label(m.name) === label(mode.name))
 }

@@ -4,7 +4,7 @@ import type { RecordingLink, Removal } from './audio/archive-groups'
 import { unlinkRecording } from './audio/archive-unlink'
 import type { ConversationAI } from './config'
 import { hasVisibleText } from './file-text'
-import { BUILTIN_MODES, isCaptionsOnly, type Mode, ModeSchema } from './modes'
+import { ambiguousFolderMode, BUILTIN_MODES, isCaptionsOnly, type Mode, ModeSchema } from './modes'
 import type { Recap, RecapSettings, SavedPoint } from './recap'
 import type { Retention } from './retention'
 import type { Speaker } from './stt/types'
@@ -63,6 +63,7 @@ export interface PostJob {
 export interface SessionRow {
   readonly oneDriveDocument?: import('./onedrive-send').OneDriveRecord
   readonly driveDocument?: import('./drive-send').DriveRecord
+  readonly folderOutcome?: 'unconfirmed' | 'verified' | 'permission' | 'conflict' | 'skipped'
   readonly vaultOutcome?: 'unconfirmed' | 'saved' | 'skipped' | 'duplicate' | 'changed' | 'full' | 'invalid'
   readonly hindsightSkipped?: boolean
   readonly hindsight?: import('./hindsight-send').HindsightRecord
@@ -225,6 +226,7 @@ export class AppDB extends Dexie {
   overviews!: EntityTable<import('./folder-overview').Overview, 'folderId'>
   folders!: EntityTable<Folder, 'id'>
   modes!: EntityTable<Mode, 'id'>
+  folderGrants!: EntityTable<import('./folder-grants').FolderGrant, 'mode'>
   vault!: EntityTable<import('./vault').VaultNote, 'id'>
   recordingLinks!: EntityTable<RecordingLink, 'group'>
   recordingRemovals!: EntityTable<Removal, 'group'>
@@ -263,6 +265,7 @@ export class AppDB extends Dexie {
     this.version(15).stores({ cards: 'id' })
     this.version(19).stores({ reminders: 'id,at' })
     this.version(25).stores({ voices: 'id,modeId' })
+    this.version(30).stores({ folderGrants: 'mode' })
     this.version(29).stores({ files: 'id,folderId,&vaultId' })
     this.version(28).stores({ vault: 'id,&sessionId,created' })
     this.version(27).stores({ recordingLinks: 'group,sessionId,&[sessionId+origin]', recordingRemovals: 'group' })
@@ -293,11 +296,21 @@ export async function loadModes(db: AppDB): Promise<Mode[]> {
 
 export async function saveMode(db: AppDB, m: Mode): Promise<void> {
   if (isCaptionsOnly(m)) throw new Error('captions-only is not stored')
-  await db.modes.put(ModeSchema.parse(m))
+  await db.transaction('rw', db.modes, db.folderGrants, async () => {
+    const mode = ModeSchema.parse(m)
+    if (mode.vaultAuto) mode.vaultAuto.revision = crypto.randomUUID()
+    await db.modes.put(mode)
+    await db.folderGrants.delete(m.id)
+    const others = await db.modes.bulkGet(await db.folderGrants.toCollection().primaryKeys())
+    for (const other of others) {
+      if (other && ambiguousFolderMode(mode, [other])) await db.folderGrants.delete(other.id)
+    }
+  })
 }
 
 export async function deleteMode(db: AppDB, id: string): Promise<void> {
-  await db.transaction('rw', db.modes, db.modeFiles, db.voices, async () => {
+  await db.transaction('rw', db.modes, db.modeFiles, db.voices, db.folderGrants, async () => {
+    await db.folderGrants.delete(id)
     await db.voices.where({ modeId: id }).delete()
     await db.modes.delete(id)
     await db.modeFiles.where({ modeId: id }).delete()
@@ -878,6 +891,7 @@ export async function deleteAllData(db: AppDB, seed: readonly Mode[] = [], id?: 
       db.briefPreferences.clear(),
       db.places.clear(),
       db.vault.clear(),
+      db.folderGrants.clear(),
       db.notes.clear(),
       db.cards.clear(),
       db.chats.clear(),

@@ -297,11 +297,13 @@ function startUse(mode: Mode, ai: ConversationAI) {
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
+import { deliverFolder, type FolderGrant } from '../folder-grants'
 import { autoGrant, sendOnEnd } from '../hindsight-auto'
 import { saveEndedVault, vaultGrant } from '../vault'
 
 interface Run {
   noteGrant?: NonNullable<Mode['vaultAuto']>
+  folderGrant?: Promise<FolderGrant | null | undefined>
   exportGrant?: NonNullable<Mode['hindsight']>
 
   matching?: LiveVoice | undefined
@@ -2017,6 +2019,20 @@ export class LifecycleController implements AppController {
     const routesAtStart = this.d.getSettings()
     const consentAtStart = this.d.postprocess?.memoryDestination?.()
     const initialNote = vaultGrant(selectedAtStart, routesAtStart)
+    const started = Date.now()
+    const initialFolder =
+      initialNote && !presentation
+        ? this.d.db.folderGrants
+            .get(initialNote.mode)
+            .then((grant) =>
+              grant && grant.local === initialNote.consent && grant.grantedAt < started
+                ? grant
+                : grant
+                  ? null
+                  : undefined,
+            )
+            .catch(() => null)
+        : undefined
     const initialGrant = autoGrant(selectedAtStart, routesAtStart)
     if (this.d.savingMic?.()) throw new Error(REFUSAL.micSaving)
     const page = this.renderer.whenCreated(this.d.pageWaitMs ?? PAGE_WAIT_MS)
@@ -2083,6 +2099,7 @@ export class LifecycleController implements AppController {
       run.exportGrant = initialGrant
     if (run.persisted && !presentation && initialNote && vaultGrant(mode, settings)?.consent === initialNote.consent)
       run.noteGrant = initialNote
+    if (run.noteGrant && initialFolder) run.folderGrant = initialFolder
     if (presentation) run.presentation = presentation
     presentation?.watch(this.d.db, () => this.invalidateScript(run))
     this.expireMeeting()
@@ -2553,7 +2570,17 @@ export class LifecycleController implements AppController {
             this.d.getModes().find((m) => m.id === grant.mode),
             settings,
           )?.consent === grant.consent
-        void saveEndedVault(this.d.db, run.id, grant, { settings, active })
+        const owner = { settings, active }
+        void Promise.resolve(run.folderGrant)
+          .then((folder) =>
+            saveEndedVault(
+              this.d.db,
+              run.id,
+              grant,
+              owner,
+              folder ? (note) => deliverFolder(this.d.db, run.id, folder, note, owner) : folder,
+            ),
+          )
           .finally(() => {
             if (!this.disposed) this.d.onFinalized?.()
           })

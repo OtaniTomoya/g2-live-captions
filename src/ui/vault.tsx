@@ -32,6 +32,7 @@ export function VaultExport({ session }: { session: SessionRow }) {
   const { settings } = useData()
   const [opened, set] = useState<Settings>()
   if (settings.privateMode || session.imported || session.endedAt === null || session.mergeId) return null
+  const folder = session.folderOutcome
   const result = session.vaultOutcome
   return (
     <>
@@ -49,6 +50,22 @@ export function VaultExport({ session }: { session: SessionRow }) {
                   : session.saveIncomplete
                     ? '保存を見送りました。会話に欠落があります。'
                     : '保存を見送りました。手動で保存できるか内容を確認してください。'}
+        </Hint>
+      )}
+      {folder && (
+        <Hint>
+          {'フォルダへの自動コピー　'}
+          {
+            {
+              verified: '保存した内容を確認しました。会話を消してもコピーは残ります。',
+              permission:
+                '権限がありません。設定の「Obsidian 保管庫」で保存先を選び直してください。手動コピーは全モードと取り込んだノートが対象です。1件だけ移す場合はZIPから取り出してください。',
+              skipped: 'コピーを見送りました。保管庫とモードの設定を確認してください。',
+              conflict: '同名のファイルがあるためコピーしませんでした。',
+              unconfirmed:
+                '結果は未確認です。手動でコピーする前に、保存先に空のファイルやコピーが残っていないか確認してください。',
+            }[folder]
+          }
         </Hint>
       )}
       {session.saveIncomplete ? null : opened === settings ? (
@@ -145,7 +162,7 @@ export function VaultPage() {
   return (
     <Page title="Obsidian 保管庫" back={true}>
       <Hint>
-        このアプリ内のノートです。ZIPを展開し、MarkdownファイルをObsidianの保管庫に移してください。自動同期は行いません。
+        このアプリ内のノートです。ZIPを展開し、MarkdownファイルをObsidianの保管庫に移してください。自動コピーはモードごとに許可した場合だけ行います。
       </Hint>
       <Hint>
         {keep}同期した資料は保管庫と別に残ります。どちらもバックアップには含まれません。端末の全データ削除で消えます。

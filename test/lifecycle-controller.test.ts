@@ -15303,3 +15303,27 @@ it.each(['normal', 'late', 'revoked', 'background', 'empty', 'incomplete', 'dbCh
     if (kind === 'normal') expect(notes[0]?.speech).toContain('架空の発話')
   },
 )
+it.each(['before', 'late', 'revoked', 'future'] as const)('§220 captures the folder at start %s', async (kind) => {
+  const original = BUILTIN_MODES.find((m) => m.id === 'conversation')!
+  const mode = { ...original, vaultAuto: { mode: original.id, consent: crypto.randomUUID() } }
+  const env = setup({ settings: configured({ mic: 'phone', lensHintSeen: true }), modes: [mode] })
+  await env.db.modes.put(mode)
+  const grant = {
+    mode: mode.id,
+    local: mode.vaultAuto.consent,
+    consent: crypto.randomUUID(),
+    grantedAt: Date.now() + (kind === 'future' ? 60000 : -1000),
+    directory: {} as import('../src/vault-directory').FolderHandle,
+  }
+  if (kind !== 'late') await env.db.folderGrants.add(grant)
+  await startPhone(env)
+  const id = env.live()!.id
+  await say(env, '架空の発話')
+  if (kind === 'late') await env.db.folderGrants.add(grant)
+  if (kind === 'revoked') await env.db.folderGrants.delete(mode.id)
+  await finish(env.c.end())
+  await settle()
+  const saved = await env.db.sessions.get(id)
+  expect(saved?.vaultOutcome).toBe('saved')
+  expect(saved?.folderOutcome).toBe(kind === 'late' ? undefined : kind === 'revoked' ? 'skipped' : 'unconfirmed')
+})
