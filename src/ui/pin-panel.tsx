@@ -86,6 +86,7 @@ function Picker({ settings, host, id, close }: { settings: Settings; host: strin
             <>
               <Hint>自動ヒントの送信先　{redact(host, settings)}</Hint>
               <Hint>
+                {row.source === 'markdown' && '取込 ' + row.position + '　'}
                 {fmtDateTime(row.created)}
                 {row.incomplete && '　一部の音声が抜けています。'}
                 {preview.truncated && '　冒頭の抜粋です。'}
@@ -112,7 +113,8 @@ function Picker({ settings, host, id, close }: { settings: Settings; host: strin
           {value?.map((entry, index) => (
             <ion-item button={true} key={entry.id} data-testid="pin-choice" onClick={() => select(entry.id)}>
               <ion-label>
-                {index + 1}　{fmtDateTime(entry.created)}
+                {index + 1}　{entry.source === 'markdown' && '取込 ' + entry.position + '　'}
+                {fmtDateTime(entry.created)}
               </ion-label>
             </ion-item>
           ))}

@@ -117,7 +117,7 @@ export class VaultReader {
       } else {
         main = [
           '保管庫 ' + pageMarker(this.at, this.rows.length),
-          line(fmtDateTime(row.created)),
+          line((row.source === 'markdown' ? '取込 ' + row.position + ' ' : '') + fmtDateTime(row.created)),
           line(gap + this.safeText(row)),
         ].join('\n')
         footer = R.choose

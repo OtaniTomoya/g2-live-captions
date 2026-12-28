@@ -251,3 +251,4 @@ module.
 - §215 src/lifecycle/vault-reader.ts browses local notes from standby with reader pagination. See test/vault.test.ts and test/lifecycle-controller.test.ts.
 - §216 src/vault-pin.ts and src/ui/pin-panel.tsx grant automatic cues a revocable excerpt. See vault, cue-engine, lifecycle-controller and ui-session tests.
 - §217 src/vault.ts checks mode consent before local automatic notes. See vault, lifecycle-controller and ui-settings tests.
+- §218 src/ui/markdown-panel.tsx reviews selected Markdown files for transactional local import via src/vault.ts. See vault and vault-ui tests.
