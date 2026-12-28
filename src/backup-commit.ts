@@ -1,0 +1,83 @@
+import Dexie from 'dexie'
+import { prepareHistory } from './backup-restore'
+import { backupScope } from './backup-scope'
+import { SnapshotError } from './backup-snapshot'
+import type { Settings } from './config'
+import type { AppDB } from './db'
+import { BUILTIN_MODES } from './modes'
+import { readPolicy } from './retention'
+
+export async function restoreDatabase(
+  db: AppDB,
+  bytes: Uint8Array,
+  settings: Settings,
+  active: () => boolean,
+  signal: AbortSignal,
+) {
+  const check = () => {
+    if (signal.aborted || !active()) throw new SnapshotError('cancelled')
+    if (settings.privateMode) throw new SnapshotError('unavailable')
+  }
+  try {
+    if (Dexie.currentTransaction) throw new SnapshotError('unavailable')
+    check()
+    const rows = prepareHistory(bytes, settings)
+    check()
+    await db.transaction('rw', db.tables, async (tx) => {
+      const cancel = () => tx.abort()
+      signal.addEventListener('abort', cancel, { once: true })
+      tx.on('complete', () => signal.removeEventListener('abort', cancel))
+      tx.on('abort', () => signal.removeEventListener('abort', cancel))
+      check()
+      const unavailable = () => {
+        throw new SnapshotError('unavailable')
+      }
+      if (db.tables.length !== Object.keys(backupScope).length) unavailable()
+      for (const table of db.tables) {
+        check()
+        if (!Object.hasOwn(backupScope, table.name)) unavailable()
+        switch (table.name) {
+          case 'usage':
+          case 'noteEpoch':
+          case 'voiceClock':
+          case 'speechModel':
+          case 'speechFiles':
+          case 'voiceModel':
+          case 'voiceFiles':
+          case 'lensPreferences':
+          case 'briefPreferences':
+            break
+          case 'retention':
+            if ((await readPolicy(db))?.pending.length) unavailable()
+            break
+          case 'modes': {
+            const count = await db.modes.count()
+            if (!count) break
+            if (count !== BUILTIN_MODES.length) unavailable()
+            const keys = BUILTIN_MODES.map((m) => m.id)
+            const current = await db.modes.bulkGet(keys)
+            if (JSON.stringify(current) !== JSON.stringify(BUILTIN_MODES)) unavailable()
+            await db.modes.bulkDelete(keys)
+            break
+          }
+          default:
+            if (await table.count()) unavailable()
+        }
+      }
+      for (const [name, kind] of Object.entries(backupScope)) {
+        if (kind !== 'projection') continue
+        check()
+        const table = db.table(name)
+        const values =
+          name === 'recapSettings' ? [rows.recapSettings] : rows[name as Exclude<keyof typeof rows, 'recapSettings'>]
+        await table.bulkAdd(values)
+        if ((await table.count()) !== values.length) throw new SnapshotError('invalid')
+      }
+      check()
+    })
+  } catch (e) {
+    if (signal.aborted) throw new SnapshotError('cancelled')
+    if (e instanceof SnapshotError) throw e
+    throw new SnapshotError('invalid')
+  }
+}
