@@ -11,11 +11,16 @@ import { automaticTitle } from './postprocess'
 import { useRetentionHold } from './retention'
 
 export function mergeScreen(event: Event, env: ReturnType<typeof useEnv>) {
-  const page = (event.currentTarget as HTMLElement).closest<HTMLElement>('.ion-page')
+  return pageGuard(event.currentTarget as HTMLElement, env)
+}
+export function pageGuard(anchor: HTMLElement, env: ReturnType<typeof useEnv>) {
+  const page = anchor.closest<HTMLElement>('.ion-page')
+  const controller = new AbortController()
   const generation = env.taskScreen.generation
   let left = false
   const leave = () => {
     left = true
+    controller.abort()
   }
   const off = env.nav.subscribe(() => {
     if (env.nav.current() !== env.stackTab) leave()
@@ -24,6 +29,7 @@ export function mergeScreen(event: Event, env: ReturnType<typeof useEnv>) {
   window.addEventListener('pagehide', leave)
   return {
     page,
+    signal: controller.signal,
     valid: () =>
       !left &&
       !!page?.isConnected &&
