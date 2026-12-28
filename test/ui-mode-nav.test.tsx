@@ -29,8 +29,10 @@ describe.each(['save', 'delete'])('Ionic mode editor on %s', (action) => {
       await open('[data-testid="nav-modes"]')
       if (saving) await open('[data-mode="conversation"]')
       const original = (await active())!
-      if (saving)
+      if (saving) {
+        await vi.waitFor(() => expect(original.querySelector('[data-field="noSave"]')).toBeTruthy())
         await ion(original.querySelector<HTMLElement>('[data-field="noSave"]')!, 'ionChange', { checked: true })
+      }
       await open(saving ? '[data-testid="duplicate-mode"]' : '[data-mode="custom"]')
       const editor = (await active())!
       let release!: () => void

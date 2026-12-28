@@ -458,7 +458,7 @@ it.each(['approve', 'cancel', 'covered', 'unsafe', 'duplicate'] as const)(
       await settle()
       await click($('[data-testid="nav-vault"]'))
       if (kind === 'duplicate') {
-        await vi.waitFor(() => expect(top().textContent).toContain('同名のモード'))
+        await vi.waitFor(() => expect(top().textContent).toContain('同名のモードがあるため自動コピーは停止'))
         expect(top().textContent).not.toContain('自動コピー先を選ぶ')
         return
       }

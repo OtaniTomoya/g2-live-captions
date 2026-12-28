@@ -1,5 +1,5 @@
 import type { AppDB } from './db'
-import type { Mode } from './modes'
+import { ambiguousFolderMode, type Mode } from './modes'
 import { type VaultOwner, vaultGrant } from './vault'
 import type { FolderHandle } from './vault-directory'
 
@@ -9,14 +9,6 @@ export type FolderGrant = {
   consent: string
   grantedAt: number
   directory: FolderHandle
-}
-export function ambiguousFolderMode(mode: Mode, modes: readonly Mode[]) {
-  const label = (s: string) =>
-    s
-      .normalize('NFKC')
-      .replace(/[\s\p{Default_Ignorable_Code_Point}]+/gu, '')
-      .toLowerCase()
-  return modes.some((m) => m.id !== mode.id && label(m.name) === label(mode.name))
 }
 export async function connectFolder(
   db: AppDB,

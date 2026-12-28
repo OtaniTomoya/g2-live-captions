@@ -1,8 +1,8 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { documentCredential, type Settings } from '../config'
 import { hasVisibleText } from '../file-text'
-import { ambiguousFolderMode, connectFolder, disconnectFolder, type FolderGrant } from '../folder-grants'
-import type { Mode } from '../modes'
+import { connectFolder, disconnectFolder, type FolderGrant } from '../folder-grants'
+import { ambiguousFolderMode, type Mode } from '../modes'
 import { vaultGrant } from '../vault'
 import { copyDirectory, type DirectoryPlan, type FolderHandle, folderPicker, scanDirectory } from '../vault-directory'
 import { Hint } from './common'
@@ -275,7 +275,9 @@ function AutoFolders({
                 {grant ? '設定済み　許可日時 ' + new Date(grant.grantedAt).toLocaleString('ja-JP') : '未設定'}
               </ion-label>
             </ion-item>
-            {ambiguous && <Hint>同名のモードがあります。名前を変更してから保存先を選んでください。</Hint>}
+            {ambiguous && (
+              <Hint>同名のモードがあるため自動コピーは停止しています。名前を変更してから保存先を選んでください。</Hint>
+            )}
             {safe && !ambiguous && choose && (
               <ion-button
                 disabled={busy}

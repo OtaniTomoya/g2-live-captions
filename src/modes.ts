@@ -258,3 +258,12 @@ export function sameModeLabel(a: Mode, b: Mode) {
   const key = (s: string) => s.normalize('NFKC').trim().toLowerCase()
   return key(a.name) === key(b.name) && (key(a.category) || 'その他') === (key(b.category) || 'その他')
 }
+
+export function ambiguousFolderMode(mode: Mode, modes: readonly Mode[]) {
+  const label = (s: string) =>
+    s
+      .normalize('NFKC')
+      .replace(/[\s\p{Default_Ignorable_Code_Point}]+/gu, '')
+      .toLowerCase()
+  return modes.some((m) => m.id !== mode.id && label(m.name) === label(mode.name))
+}

@@ -4,7 +4,7 @@ import type { RecordingLink, Removal } from './audio/archive-groups'
 import { unlinkRecording } from './audio/archive-unlink'
 import type { ConversationAI } from './config'
 import { hasVisibleText } from './file-text'
-import { BUILTIN_MODES, isCaptionsOnly, type Mode, ModeSchema } from './modes'
+import { ambiguousFolderMode, BUILTIN_MODES, isCaptionsOnly, type Mode, ModeSchema } from './modes'
 import type { Recap, RecapSettings, SavedPoint } from './recap'
 import type { Retention } from './retention'
 import type { Speaker } from './stt/types'
@@ -301,6 +301,10 @@ export async function saveMode(db: AppDB, m: Mode): Promise<void> {
     if (mode.vaultAuto) mode.vaultAuto.revision = crypto.randomUUID()
     await db.modes.put(mode)
     await db.folderGrants.delete(m.id)
+    const others = await db.modes.bulkGet(await db.folderGrants.toCollection().primaryKeys())
+    for (const other of others) {
+      if (other && ambiguousFolderMode(mode, [other])) await db.folderGrants.delete(other.id)
+    }
   })
 }
 

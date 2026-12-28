@@ -849,6 +849,7 @@ it.each([
   'reorder',
   'sameSave',
   'duplicateName',
+  'duplicateAfter',
 ] as const)('§220 folder consent %s', async (kind) => {
   const { saveMode, deleteMode, reorderModes } = await import('../src/db')
   const { connectFolder, disconnectFolder } = await import('../src/folder-grants')
@@ -870,6 +871,14 @@ it.each([
   if (!original) throw Error()
   expect(original.local).toBe(selected.vaultAuto?.consent)
   expect(original.consent).not.toBe(original.local)
+  if (kind === 'duplicateAfter') {
+    const other = { ...selected, id: 'other', name: ' ' + selected.name + ' ', category: '別枠' }
+    await saveMode(db, other)
+    expect(await db.folderGrants.count()).toBe(0)
+    await saveMode(db, { ...other, name: '別の名前' })
+    expect(await db.folderGrants.count()).toBe(0)
+    return
+  }
   if (kind === 'save') await saveMode(db, { ...selected, name: '変更' })
   if (kind === 'remove') await deleteMode(db, mode.id)
   if (kind === 'clear') await deleteAllData(db)
