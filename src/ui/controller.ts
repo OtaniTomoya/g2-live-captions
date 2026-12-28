@@ -224,7 +224,7 @@ export interface AppController {
   /** Resumes a paused session or an interrupted (recovered) one. */
   resume(): Promise<void>
   /** Reports known omissions after the last write, including failures during End (§10). */
-  end(): Promise<undefined | 'incomplete'>
+  end(): Promise<undefined | 'incomplete' | 'audioFailed' | 'bothIncomplete'>
   /** 'paused' = 10 min. */
   editSpeakers?(id: string, edit: import('../live-speakers').LabelEdit, active: () => boolean): Promise<boolean>
   controlLive?(id: string, command: LiveControl): Promise<boolean>

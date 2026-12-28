@@ -14112,3 +14112,18 @@ it('§140 releases playback on host background', async () => {
   await settle()
   expect(env.c.playbackSignal.aborted).toBe(false)
 })
+
+it.each([true, false])('§140 reports an archive failure while ending with speech %s', async (speech) => {
+  const env = setup()
+  await startPhone(env)
+  const id = env.live()!.id
+  env.fb.audioFrame()
+  expect(env.c.beginAudioArchive(env.live()!.audioConsent!)).toBe(true)
+  env.fb.loudFrame()
+  if (speech) await say(env, '内容')
+  vi.spyOn(env.db.audioChunks, 'add').mockRejectedValueOnce(Error())
+  expect(await done(env.c.end())).toBe('audioFailed')
+  const s = await env.db.sessions.get(id)
+  expect(!!s).toBe(speech)
+  expect(s?.saveIncomplete).toBeFalsy()
+})

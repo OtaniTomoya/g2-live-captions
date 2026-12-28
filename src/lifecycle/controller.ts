@@ -282,6 +282,7 @@ interface Run {
   archive?: ReturnType<typeof recordAudio> | undefined
   archiveClosing?: Promise<void> | undefined
   archiveFailed?: boolean
+  archiveLoss?: boolean
   archiveLastFrame?: number | undefined
   routeAllowed?: (surface: 'cueAgent' | 'actionAgent') => boolean
   memoryConsent?: string | undefined
@@ -1176,6 +1177,7 @@ export class LifecycleController implements AppController {
     run.archiveFailed = false
     run.archiveLastFrame = undefined
     run.archive = recordAudio(this.d.db, run.id, run.startedAt, this.now(), () => {
+      run.archiveLoss = true
       run.archiveFailed = true
       if (this.run === run) this.changed()
     })
@@ -2081,7 +2083,7 @@ export class LifecycleController implements AppController {
   }
 
   /** Phone End / actions menu / paused DOUBLE_CLICK: finalize (SPEC §10). */
-  async end(): Promise<undefined | 'incomplete'> {
+  async end(): Promise<undefined | 'incomplete' | 'audioFailed' | 'bothIncomplete'> {
     const result = await this.finalize('end')
     if (result === 'failed') throw new Error(SAVE_ERROR)
     return result
@@ -2230,8 +2232,9 @@ export class LifecycleController implements AppController {
     this.engine.stop()
     this.board = report(report(this.board, 'stt', null), 'llm', null)
     if (result === 'incomplete') this.showBriefStatus('db', STATUS_TEXT.lastSaveIncomplete)
-    else if (run.archiveFailed && result !== 'failed') this.showBriefStatus('db', '音声保存失敗')
+    else if (run.archiveLoss && result !== 'failed') this.showBriefStatus('db', '音声保存失敗')
     else this.changed()
+    if (run.archiveLoss && result !== 'failed') return result === 'incomplete' ? 'bothIncomplete' : 'audioFailed'
     return result
   }
 
@@ -4657,7 +4660,7 @@ export class LifecycleController implements AppController {
   }
 }
 
-type EndResult = undefined | 'incomplete' | 'failed'
+type EndResult = undefined | 'incomplete' | 'audioFailed' | 'bothIncomplete' | 'failed'
 
 /** Only a failed append can overflow the retry bound, independently for each table. */
 function requeue<T>(run: Run, failed: T[], pending: T[]): T[] {

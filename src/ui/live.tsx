@@ -298,7 +298,13 @@ export async function endFromPhone(env: Env, id: string): Promise<void> {
     try {
       const result = await env.controller.end()
       await env.store.refreshSessions()
-      if (result === 'incomplete') env.overlays.toast('会話を保存しましたが、一部の記録が抜けています')
+      if (result === 'audioFailed' || result === 'bothIncomplete')
+        env.overlays.toast(
+          (result === 'bothIncomplete' ? '会話の記録に抜けがあります。' : '') +
+            '音声の一部または全部を保存できませんでした。',
+          'danger',
+        )
+      else if (result === 'incomplete') env.overlays.toast('会話を保存しましたが、一部の記録が抜けています')
       else env.overlays.toast(live.persisted ? '保存しました' : '終了しました')
     } catch (e) {
       env.overlays.toast(errorText(e, env), 'danger')

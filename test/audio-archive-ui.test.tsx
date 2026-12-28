@@ -53,3 +53,13 @@ it.each(['delete', 'hide', 'navigate', 'host'])('releases prepared playback on %
     revoke.mockRestore()
   }
 })
+
+import { endFromPhone } from '../src/ui/live'
+
+it('warns about archive failure instead of reporting success on end', async () => {
+  const { env, controller, overlays } = await harness()
+  await controller.startSession({ modeId: 'conversation', mic: 'phone' })
+  Object.assign(controller, { end: async () => 'audioFailed' })
+  await endFromPhone(env, controller.getState().live!.id)
+  expect(overlays.toasts.at(-1)?.message).toContain('音声の一部または全部を保存できませんでした')
+})
