@@ -44,7 +44,13 @@ function StandardChat() {
           ? 'クイック操作のAIを設定してください。'
           : ''
   const voice = usePhoneVoice(!!(op.busy || listening || issue || attachment))
-  const image = useChatPhoto(op.busy || listening || voice.busy, !!attachment)
+  const question = draft.trim()
+  const local = manualQuestion(question)
+  const image = useChatPhoto(
+    op.busy || listening || voice.busy,
+    !!attachment,
+    !issue && local === null && owner === settings,
+  )
   const [generation, renew] = useState(0)
   const [plan, review] = useState<Correction>()
   useLayoutEffect(() => {
@@ -91,8 +97,6 @@ function StandardChat() {
       if (op.env.nav.current() !== op.env.stackTab) reset()
     })
   }, [attachment])
-  const question = draft.trim()
-  const local = manualQuestion(question)
   useLayoutEffect(() => show(undefined), [question])
   const invalid =
     question.length > 2000

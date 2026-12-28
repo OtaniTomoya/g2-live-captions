@@ -5,14 +5,14 @@ export const browserKey = z
   .regex(/^g2br_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/)
   .refine((s) => new Set(s.slice(5)).size >= 8)
 export const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
-const code = z.string().regex(new RegExp('^[' + alphabet + ']{6}$'))
+export const pairingCode = z.string().regex(new RegExp('^[' + alphabet + ']{6}$'))
 const point = z.string().regex(/^04[0-9a-f]{128}$/)
 const enc = z.strictObject({ type: z.literal('enc'), enc: point })
 const id = z.int().min(1).max(0xffffffff)
 const ack = z.strictObject({ type: z.literal('ack'), id })
 export const control = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('start'), key: browserKey }),
-  z.strictObject({ type: z.literal('join'), code, publicKey: point }),
+  z.strictObject({ type: z.literal('join'), code: pairingCode, publicKey: point }),
   enc,
   ack,
   z.strictObject({ type: z.literal('reject'), id }),
@@ -20,7 +20,7 @@ export const control = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('ping') }),
 ])
 export const relayOutput = z.discriminatedUnion('type', [
-  z.strictObject({ type: z.literal('offer'), code }),
+  z.strictObject({ type: z.literal('offer'), code: pairingCode }),
   z.strictObject({ type: z.literal('recipient'), publicKey: point }),
   enc,
   ack,
