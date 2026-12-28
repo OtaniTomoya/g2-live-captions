@@ -15,19 +15,19 @@
     "fix": "biome check --write ."
   },
   "dependencies": {
-    "@deepgram/sdk": "5.23.0",
+    "@deepgram/sdk": "5.24.0",
     "@evenrealities/even_hub_sdk": "0.0.16",
     "@evenrealities/pretext": "0.1.4",
-    "@ionic/core": "9.1.0",
+    "@ionic/core": "9.1.2",
     "dexie": "4.4.7",
     "ionicons": "8.1.1",
-    "openai": "7.74.0",
+    "openai": "7.82.1",
     "preact": "11.3.0",
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.11",
-    "@evenrealities/evenhub-cli": "0.3.1",
+    "@biomejs/biome": "2.6.12",
+    "@evenrealities/evenhub-cli": "0.3.2",
     "@evenrealities/evenhub-simulator": "0.9.5",
     "fake-indexeddb": "6.2.9",
     "happy-dom": "21.0.4",
