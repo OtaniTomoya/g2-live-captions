@@ -47,6 +47,7 @@ agents.
 - When a chunk is done (a usable build), open `dev` → `main`, get it reviewed the same way, merge.
 
 ## Repo map
+- §141 src/stt/model.ts and src/ui/speech-model.tsx manage two independent models. voice-model.ts and voice-worker.ts check local speaker inference. Tests in voice-model, voice-worker and ui-speech-model.
 - §140 src/audio/archive*.ts and src/ui/audio-archive.tsx handle local recording and playback. Lifecycle in src/lifecycle/controller.ts, deletion in db.ts and retention.ts, WAV in stt/gemini-wav.ts. Tests in audio-archive*.test.* and lifecycle-controller.test.ts.
 - §139 src/stt/hosted-{request,tags}.ts and gemini.ts share batch capture. src/recording.ts handles replay. src/ui/speech-context.tsx displays separate session context. Tests in test/hosted*, gemini, recording and lifecycle-controller.
 - §138 src/stt/gemini*.ts handle Gemini speech, detection, WAV and guarded HTTP. segmented.ts shares recovery and dictation shutdown with Realtime. Tests in test/gemini*.test.ts and test/gemini-ui.test.tsx.
