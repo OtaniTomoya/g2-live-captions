@@ -146,7 +146,9 @@ export const REMINDER_WORKERS: ReadonlySet<string> = new Set<string>()
 export const AUDIENCE_WORKERS: ReadonlySet<string> = new Set<string>()
 export const calendarOrigin = () => dedicated(CALENDAR_WORKERS)
 export const ARCHIVE_WORKERS: ReadonlySet<string> = new Set<string>()
+export const BACKUP_WORKERS: ReadonlySet<string> = new Set<string>()
 export const archiveOrigin = () => serviceHost(appService(ARCHIVE_WORKERS))
+export const backupOrigin = () => serviceHost(appService(BACKUP_WORKERS))
 export const PHOTO_WORKERS: ReadonlySet<string> = new Set<string>()
 export function shortcutOrigin() {
   const site = appService(PHOTO_WORKERS)
@@ -235,6 +237,7 @@ function isolated(value: string, workers: ReadonlySet<string>) {
         REMINDER_WORKERS,
         AUDIENCE_WORKERS,
         ARCHIVE_WORKERS,
+        BACKUP_WORKERS,
         PHOTO_WORKERS,
         SCRIPT_WORKERS,
         SLIDE_WORKERS,
@@ -268,6 +271,7 @@ export function allowedSearx(origin: string): boolean {
       ...REMINDER_WORKERS,
       ...AUDIENCE_WORKERS,
       ...ARCHIVE_WORKERS,
+      ...BACKUP_WORKERS,
       ...PHOTO_WORKERS,
       ...SCRIPT_WORKERS,
       ...SLIDE_WORKERS,
@@ -305,6 +309,7 @@ export function networkWhitelist(): readonly string[] {
       ...REMINDER_WORKERS,
       ...AUDIENCE_WORKERS,
       ...ARCHIVE_WORKERS,
+      ...BACKUP_WORKERS,
       ...PHOTO_WORKERS,
       ...SCRIPT_WORKERS,
       ...Array.from([...SLIDE_WORKERS, ...BROWSER_WORKERS], (origin) => origin.replace(/^https:/, 'wss:')),
