@@ -2231,7 +2231,8 @@ export class LifecycleController implements AppController {
     }
     this.engine.stop()
     this.board = report(report(this.board, 'stt', null), 'llm', null)
-    if (result === 'incomplete') this.showBriefStatus('db', STATUS_TEXT.lastSaveIncomplete)
+    if (result === 'incomplete')
+      this.showBriefStatus('db', run.archiveLoss ? '会話と音声に欠落' : STATUS_TEXT.lastSaveIncomplete)
     else if (run.archiveLoss && result !== 'failed') this.showBriefStatus('db', '音声保存失敗')
     else this.changed()
     if (run.archiveLoss && result !== 'failed') return result === 'incomplete' ? 'bothIncomplete' : 'audioFailed'
