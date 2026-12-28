@@ -2475,11 +2475,12 @@ describe('finalization', () => {
     expect(env.c.getState().log).toEqual([])
   })
 
-  it('blocks starts and translation during privacy changes', async () => {
+  it.each(['privacy', 'restore'] as const)('blocks starts and translation during %s changes', async (kind) => {
     const env = setup()
-    const release = env.c.holdStarts('privacy')
-    expect(env.c.translationRefusal()).toBe(REFUSAL.privacySaving)
-    await expect(env.c.startSession({ modeId: 'conversation', mic: 'phone' })).rejects.toThrow(REFUSAL.privacySaving)
+    const reason = kind === 'privacy' ? REFUSAL.privacySaving : REFUSAL.restoring
+    const release = env.c.holdStarts(kind)
+    expect(env.c.translationRefusal()).toBe(reason)
+    await expect(env.c.startSession({ modeId: 'conversation', mic: 'phone' })).rejects.toThrow(reason)
     release?.()
     await startPhone(env)
     expect(env.live()?.persisted).toBe(true)

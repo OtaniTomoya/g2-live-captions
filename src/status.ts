@@ -164,6 +164,7 @@ export const REFUSAL = {
   micSaving: 'マイク設定を保存中です（保存後にもう一度お試しください）',
   /** Main's mic close (after End / 動作チェック) never confirmed: capture may still be open. */
   micClose: 'マイクを閉じられていません（ホームの再試行で閉じてから開始してください）',
+  restoring: '復元中です',
   privacySaving: '保存設定を変更中です',
   playback: '回答の読み上げ中です',
   dictation: 'チャットの音声入力中です',

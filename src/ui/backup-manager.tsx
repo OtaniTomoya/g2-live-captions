@@ -1,10 +1,12 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
+import { applyPortablePreferences } from '../backup-appearance'
 import { newBackupSecret } from '../backup-cipher'
 import { BackupFailure, backupService, privateBackupRemoval } from '../backup-client'
-import { backupCredentialSchema, backupGenerations } from '../backup-protocol'
-import { SnapshotError } from '../backup-snapshot'
+import { backupCredentialSchema, backupGenerations, backupRecoverySchema } from '../backup-protocol'
+import { readSnapshot, SnapshotError } from '../backup-snapshot'
 import { uploadSnapshot } from '../backup-upload'
 import { backupOrigin } from '../providers'
+import { readPolicy } from '../retention'
 import { evValue, Hint } from './common'
 import { useController, useData, useEnv } from './env'
 
@@ -94,6 +96,7 @@ function Access({ origin, close }: { origin: string; close: () => void }) {
   const recovery = useRef('')
   const [step, setStep] = useState<'ready' | 'save' | 'repeat'>('ready')
   const repeated = useRef('')
+  const restoreSecret = useRef('')
   const auth = useRef('')
   const running = useRef(false)
   const selected = useRef<Selection | undefined>(undefined)
@@ -111,6 +114,7 @@ function Access({ origin, close }: { origin: string; close: () => void }) {
     origin === backupOrigin() &&
     !controller.playbackSignal?.aborted
   function select(next?: Selection) {
+    restoreSecret.current = ''
     recovery.current = ''
     repeated.current = ''
     setStep('ready')
@@ -118,6 +122,7 @@ function Access({ origin, close }: { origin: string; close: () => void }) {
     show(next)
   }
   function clear() {
+    restoreSecret.current = ''
     life.abort()
     recovery.current = ''
     repeated.current = ''
@@ -154,6 +159,7 @@ function Access({ origin, close }: { origin: string; close: () => void }) {
     if (!active() || running.current || !selected.current || step !== 'ready') return
     report('')
     try {
+      restoreSecret.current = ''
       generation.current = crypto.randomUUID()
       recovery.current = newBackupSecret()
       setStep('save')
@@ -211,6 +217,151 @@ function Access({ origin, close }: { origin: string; close: () => void }) {
       else report(failure(e))
     } finally {
       signal.removeEventListener('abort', cancel)
+      running.current = false
+      if (active()) wait(false)
+    }
+  }
+  async function restore(target: Selection, id: string) {
+    if (!active() || running.current || target !== selected.current || settings.privateMode) return
+    const secret = restoreSecret.current
+    if (!backupRecoverySchema.safeParse(secret).success)
+      return report('このバックアップを作ったときの復旧キーを入力してください。')
+    const release = controller.holdStarts?.('restore')
+    if (!release) return report('会話や翻訳などの処理を終了してから復元してください。')
+    running.current = true
+    wait(true)
+    report('')
+    select()
+    let bytes: Uint8Array | undefined
+    const cancel = () => {
+      bytes?.fill(0)
+      release()
+    }
+    signal.addEventListener('abort', cancel, { once: true })
+    try {
+      const opened = await target.client.read(target.list.revision, id, secret)
+      bytes = opened.bytes
+      if (!active()) return
+      const { counts, createdAt } = opened
+      const policy = await readPolicy(store.db)
+      if (!active()) return
+      const preview = readSnapshot(bytes, settings)
+      const days = policy?.days ?? 0
+      const cutoff = Date.now() - days * 86400000
+      const protectedIds = new Set(preview.personal.tasks.filter((t) => t.status === 'open').map((t) => t.sessionId))
+      const expired = days
+        ? preview.conversations.filter(
+            ({ info }) => !protectedIds.has(info.id) && info.startedAt <= cutoff && info.endedAt <= cutoff,
+          ).length
+        : 0
+      const retention = days
+        ? 'この端末の保存期間は' + days + '日です。現時点で' + expired + '件が削除候補です。'
+        : 'この端末の保存期間は無期限です。'
+      const date = new Date(createdAt).toLocaleString('ja-JP')
+      const ai = await overlays.confirm({
+        signal,
+        header: '現在のAI設定での利用を許可しますか',
+        message:
+          '識別番号 ' +
+          id +
+          '。復元後に要約や質問などの機能を使うと、この端末で設定したAIに復元した内容が送られる場合があります。復元そのものではAIに送信しません。許可しない場合は復元を中止します。',
+        confirm: '許可して内容を確認',
+      })
+      if (!ai || !active()) {
+        if (active()) report('復元を取りやめました。')
+        return
+      }
+      const ok = await overlays.confirm({
+        signal,
+        header: '空の端末に復元しますか',
+        message:
+          '識別番号 ' +
+          id +
+          '。作成日時 ' +
+          date +
+          '。古いバックアップが表示される場合があります。会話' +
+          counts.sessions +
+          '件、発言' +
+          counts.segments +
+          '件、タスク' +
+          counts.tasks +
+          '件、ノート' +
+          counts.notes +
+          '件、記憶' +
+          counts.cards +
+          '件、モード' +
+          counts.modes +
+          '件などを復元します。' +
+          retention +
+          '既存の会話やモードの変更があれば復元しません。録音、認証キー、共有の許可は復元しません。',
+        confirm: '復元する',
+      })
+      if (!ok || !active()) {
+        if (active()) report('復元を取りやめました。')
+        return
+      }
+      signal.removeEventListener('abort', cancel)
+      const refreshed = await store.restoreBackup(
+        bytes,
+        settings,
+        active,
+        signal,
+        () => (active() && ai ? settings : undefined),
+        policy,
+      )
+      if (active())
+        report(
+          refreshed
+            ? '会話' + counts.sessions + '件を含むバックアップを復元しました。表示設定は変更していません。'
+            : '復元は完了しました。一覧を更新できないため、アプリを開き直してください。',
+        )
+      if (!refreshed || !active()) return
+      bytes.fill(0)
+      const { portable } = preview.preferences
+      const label = { light: 'ライト', dark: 'ダーク', auto: '端末に合わせる' }[portable.appearance]
+      const display = portable.display
+      const apply = await overlays
+        .confirm({
+          signal,
+          header: '表示設定も適用しますか',
+          message:
+            'データの復元は完了しました。外観は「' +
+            label +
+            '」、文字起こしの表示は' +
+            (display.transcriptStrip ? 'オン' : 'オフ') +
+            '、自分の発言は' +
+            (display.hideOwnWords ? '非表示' : '表示') +
+            'になります。文字幅、表示時間、提案の表示、待機画面とツール、台本の操作設定も変わります。取り消すと端末の表示設定を維持します。',
+          confirm: '表示設定を適用',
+        })
+        .catch(() => false)
+      if (!apply || !active()) return
+      try {
+        await store.update((current) => {
+          if (!active() || current !== settings) throw Error()
+          return applyPortablePreferences(current, portable)
+        })
+        if (store.active() && !document.hidden && nav.current() === 'settings')
+          overlays.toast('データを復元し、表示設定を適用しました。', 'success')
+      } catch {
+        if (active())
+          report('データは復元済みです。表示設定を保存できたか確認できません。アプリを開き直して確認してください。')
+      }
+    } catch (e) {
+      if (active())
+        report(
+          e instanceof BackupFailure && e.reason === 'invalid'
+            ? '復旧キーが違うかバックアップを確認できませんでした。'
+            : e instanceof BackupFailure
+              ? failure(e)
+              : e instanceof SnapshotError && e.reason === 'unavailable'
+                ? '既存データや保存期間の変更、削除待ちがないか確認してください。復元は行っていません。'
+                : '復元できませんでした。空き容量と端末の状態を確認してください。',
+        )
+    } finally {
+      signal.removeEventListener('abort', cancel)
+      bytes?.fill(0)
+      release()
       running.current = false
       if (active()) wait(false)
     }
@@ -377,6 +528,21 @@ function Access({ origin, close }: { origin: string; close: () => void }) {
           <Hint>バックアップはありません。</Hint>
         ) : (
           <>
+            <ion-item>
+              <ion-input
+                label="復元用の復旧キー"
+                labelPlacement="stacked"
+                type="password"
+                autocomplete="off"
+                autocapitalize="off"
+                autocorrect="off"
+                spellcheck={false}
+                disabled={busy}
+                onionInput={(e: Event) => {
+                  if (active() && !running.current) restoreSecret.current = evValue(e).trim()
+                }}
+              />
+            </ion-item>
             {selection.list.generations.map((row) => (
               <ion-item key={row.id}>
                 <ion-label class="ion-text-wrap">
@@ -385,6 +551,9 @@ function Access({ origin, close }: { origin: string; close: () => void }) {
                     期限 {new Date(row.expires).toLocaleString('ja-JP')} ・ {row.size.toLocaleString('ja-JP')} バイト
                   </p>
                   <p style={{ overflowWrap: 'anywhere' }}>識別番号 {row.id}</p>
+                  <ion-button disabled={busy} onClick={() => void restore(selection, row.id)}>
+                    このバックアップを復元
+                  </ion-button>
                   <ion-button disabled={busy} fill="clear" color="danger" onClick={() => void run(selection, row.id)}>
                     このバックアップを削除
                   </ion-button>

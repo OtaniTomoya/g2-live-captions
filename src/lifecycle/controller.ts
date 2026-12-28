@@ -895,7 +895,9 @@ export class LifecycleController implements AppController {
    * Take the exclusive データ削除 hold synchronously (SPEC §11).
    * Block all starts and provider tests until the idempotent release.
    */
-  holdStarts(reason?: 'privacy' | 'handoff' | 'dictation' | 'playback' | 'enrollment'): (() => void) | null {
+  holdStarts(
+    reason?: 'restore' | 'privacy' | 'handoff' | 'dictation' | 'playback' | 'enrollment',
+  ): (() => void) | null {
     if (
       this.askTile ||
       this.startHolds ||
@@ -913,17 +915,19 @@ export class LifecycleController implements AppController {
       return null
     if (!reason) this.closeReader()
     this.holdReason =
-      reason === 'enrollment'
-        ? REFUSAL.enrollment
-        : reason === 'playback'
-          ? REFUSAL.playback
-          : reason === 'dictation'
-            ? REFUSAL.dictation
-            : reason === 'privacy'
-              ? REFUSAL.privacySaving
-              : reason === 'handoff'
-                ? REFUSAL.handoff
-                : REFUSAL.deleting
+      reason === 'restore'
+        ? REFUSAL.restoring
+        : reason === 'enrollment'
+          ? REFUSAL.enrollment
+          : reason === 'playback'
+            ? REFUSAL.playback
+            : reason === 'dictation'
+              ? REFUSAL.dictation
+              : reason === 'privacy'
+                ? REFUSAL.privacySaving
+                : reason === 'handoff'
+                  ? REFUSAL.handoff
+                  : REFUSAL.deleting
     this.startHolds++
     if (this.hub.active) this.lens.render()
     if (reason !== 'handoff' && reason !== 'dictation' && reason !== 'playback') this.processing?.job.abort()

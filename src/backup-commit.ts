@@ -14,6 +14,7 @@ export async function restoreDatabase(
   active: () => boolean,
   signal: AbortSignal,
   approvedAISettings: () => Settings | undefined,
+  retention?: { revision: string; days: number },
 ) {
   const check = () => {
     if (signal.aborted || !active()) throw new SnapshotError('cancelled')
@@ -48,9 +49,12 @@ export async function restoreDatabase(
           case 'lensPreferences':
           case 'briefPreferences':
             break
-          case 'retention':
-            if ((await readPolicy(db))?.pending.length) unavailable()
+          case 'retention': {
+            const policy = await readPolicy(db)
+            if (policy?.pending.length || policy?.revision !== retention?.revision || policy?.days !== retention?.days)
+              unavailable()
             break
+          }
           case 'modes': {
             const count = await db.modes.count()
             if (!count) break
