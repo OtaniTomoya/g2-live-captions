@@ -69,60 +69,76 @@ async function preview() {
   expect(top().textContent).not.toMatch(/2028-02-15|非公開の説明|Google/)
   return { ...h, send, respond }
 }
-it.each(['edited', 'replaced', 'during', 'closed', 'revoked', 'reselected', 'conflict', 'merge', 'incoming'])(
-  'keeps reviewed comparisons current on %s',
-  async (reason) => {
-    const { db, send, respond } = await preview()
-    respond(task)
-    await click(byId('tasks-apply'))
-    await vi.waitFor(() => expect(top().textContent).toContain('端末に反映しました'))
-    const [link] = await db.taskLinks.toArray()
-    await click(byText('閉じる', 'ion-button'))
-    if (reason === 'merge' || reason === 'conflict')
-      await db.tasks.update(link!.local, { revision: 2, title: '端末変更' })
-    await ready('tasks-compare')
-    await click(byId('tasks-compare'))
-    await ready('check-linked-0')
-    expect(send).toHaveBeenCalledTimes(6)
-    send.mockResolvedValueOnce(Response.json(project))
-    respond({
-      ...task,
-      content: reason === 'merge' ? task.content : '外部変更',
-      deadline: null,
-      parent_id: 'parent',
-      section_id: null,
-    })
-    send.mockImplementationOnce(async () => {
-      if (reason === 'during') await db.tasks.update(link!.local, { revision: 2, title: '変更' })
-      return Response.json(project)
-    })
-    await click(byId('check-linked-0'))
-    if (reason === 'during') await vi.waitFor(() => expect(top().textContent).toContain('比較できません'))
-    else {
-      await vi.waitFor(() => expect(top().textContent).toContain('前回の照合内容'))
-      expect(top().textContent).toContain('親タスクあり')
-      expect(top().textContent).toContain('セクションなし')
-      expect(top().textContent).not.toContain('非公開の説明')
-      if (reason === 'edited') await db.tasks.update(link!.local, { revision: 2, title: '変更' })
-      if (reason === 'replaced') await db.taskLinks.update(link!.local, { stamp: crypto.randomUUID() })
-      if (reason === 'revoked') await db.todoistEpoch.put({ id: 'current', revision: null })
-      if (reason === 'reselected')
-        await db.taskSelections.update('todoist', { generation: crypto.randomUUID(), list: 'other' })
-      if (reason === 'closed') window.dispatchEvent(new Event('pagehide'))
-      if (reason === 'conflict') expect(top().textContent).toContain('変更が競合しています')
-      if (reason === 'merge') {
-        const text = top().textContent!.replace(/\s+/gu, '')
-        expect(text).toContain(
-          '前回の照合内容**返却**未完了期限2028-02-29端末の内容端末変更未完了期限2028-02-29Todoistの内容**返却**未完了期限なし',
-        )
-        expect(text).toContain('両方の変更をまとめた案端末変更未完了期限なし')
-        expect((await db.tasks.get(link!.local))?.due).toBe('2028-02-29')
-        expect(await db.taskLinks.get(link!.local)).toEqual(link)
-      }
-      if (reason === 'incoming') expect(top().textContent).toContain('「タスクの取り込み」')
+it.each([
+  'edited',
+  'replaced',
+  'during',
+  'closed',
+  'revoked',
+  'reselected',
+  'conflict',
+  'merge',
+  'incoming',
+  'parent',
+  'absent',
+])('keeps reviewed comparisons current on %s', async (reason) => {
+  const { db, send, respond } = await preview()
+  respond(task)
+  await click(byId('tasks-apply'))
+  await vi.waitFor(() => expect(top().textContent).toContain('端末に反映しました'))
+  const [link] = await db.taskLinks.toArray()
+  await click(byText('閉じる', 'ion-button'))
+  if (reason === 'merge' || reason === 'conflict')
+    await db.tasks.update(link!.local, { revision: 2, title: '端末変更' })
+  await ready('tasks-compare')
+  await click(byId('tasks-compare'))
+  await ready('check-linked-0')
+  expect(send).toHaveBeenCalledTimes(6)
+  send.mockResolvedValueOnce(Response.json(project))
+  respond({
+    ...task,
+    content: reason === 'merge' ? task.content : '外部変更',
+    deadline: null,
+    parent_id: reason === 'incoming' ? null : reason === 'absent' ? undefined : 'parent',
+    section_id: null,
+  })
+  send.mockImplementationOnce(async () => {
+    if (reason === 'during') await db.tasks.update(link!.local, { revision: 2, title: '変更' })
+    return Response.json(project)
+  })
+  await click(byId('check-linked-0'))
+  if (reason === 'during') await vi.waitFor(() => expect(top().textContent).toContain('比較できません'))
+  else {
+    await vi.waitFor(() => expect(top().textContent).toContain('前回の照合内容'))
+    expect(top().textContent).toContain(
+      reason === 'incoming' ? '親タスクなし' : reason === 'absent' ? '親タスク不明' : '親タスクあり',
+    )
+    expect(top().textContent).toContain('セクションなし')
+    expect(top().textContent).not.toContain('非公開の説明')
+    if (reason === 'edited') await db.tasks.update(link!.local, { revision: 2, title: '変更' })
+    if (reason === 'replaced') await db.taskLinks.update(link!.local, { stamp: crypto.randomUUID() })
+    if (reason === 'revoked') await db.todoistEpoch.put({ id: 'current', revision: null })
+    if (reason === 'reselected')
+      await db.taskSelections.update('todoist', { generation: crypto.randomUUID(), list: 'other' })
+    if (reason === 'closed') window.dispatchEvent(new Event('pagehide'))
+    if (reason === 'conflict') expect(top().textContent).toContain('変更が競合しています')
+    if (reason === 'merge') {
+      const text = top().textContent!.replace(/\s+/gu, '')
+      expect(text).toContain(
+        '前回の照合内容**返却**未完了期限2028-02-29端末の内容端末変更未完了期限2028-02-29Todoistの内容**返却**未完了期限なし',
+      )
+      expect(text).toContain('両方の変更をまとめた案端末変更未完了期限なし')
+      expect((await db.tasks.get(link!.local))?.due).toBe('2028-02-29')
+      expect(await db.taskLinks.get(link!.local)).toEqual(link)
     }
-    if (['edited', 'replaced', 'closed', 'during', 'revoked', 'reselected'].includes(reason))
-      await vi.waitFor(() => expect(top().textContent).not.toContain('外部変更'))
-    expect(send.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true)
-  },
-)
+    if (reason === 'parent') {
+      expect(top().textContent).toContain('子タスクは取り込めません')
+      expect(top().textContent).not.toContain('端末に反映できます')
+    }
+    if (reason === 'absent') expect(top().textContent).toContain('単独のタスクか確認してください')
+    if (reason === 'incoming') expect(top().textContent).toContain('「タスクの取り込み」')
+  }
+  if (['edited', 'replaced', 'closed', 'during', 'revoked', 'reselected'].includes(reason))
+    await vi.waitFor(() => expect(top().textContent).not.toContain('外部変更'))
+  expect(send.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true)
+})

@@ -465,6 +465,8 @@ it.each([
   'wrong',
   'child',
   'unknown',
+  'sectionOnly',
+  'parentOnly',
   'incomplete',
 ])('reads only the linked project and reviewed completion instant on %s', async (reason) => {
   const { page, send, linked } = setup()
@@ -498,6 +500,8 @@ it.each([
       ...(reason === 'child' && { parent_id: 'parent' }),
       ...(reason === 'wrong' && { project_id: 'wrong' }),
       ...(reason === 'unknown' && { section_id: undefined }),
+      ...(reason === 'sectionOnly' && { parent_id: undefined, section_id: 'group' }),
+      ...(reason === 'parentOnly' && { parent_id: 'parent', section_id: undefined }),
     }
     page({ items: reason === 'duplicate' ? [current, current] : [current] })
     page({ results: reason === 'reopened' ? [sample] : [] })
@@ -506,10 +510,11 @@ it.each([
   const result = await linked('one', reason === 'old' ? 'a'.repeat(64) : previous.version, true)
   if (reason === 'active')
     expect(result).toMatchObject({ item: { value: { done: false } }, hasSection: true, hasParent: false })
-  else if (['same', 'unknown', 'child'].includes(reason)) {
+  else if (['same', 'unknown', 'child', 'sectionOnly', 'parentOnly'].includes(reason)) {
     expect(result).toMatchObject({
       item: { value: { done: true, title: '変更' } },
-      hasParent: reason === 'unknown' ? null : reason === 'child',
+      hasParent: reason === 'sectionOnly' ? null : reason === 'child' || reason === 'parentOnly',
+      hasSection: reason === 'unknown' || reason === 'parentOnly' ? null : reason === 'sectionOnly',
     })
     const request = new URL(String(send.mock.calls[5]![0]))
     expect(request.searchParams.get('since')).toBe('2024-01-31T23:59:59.123Z')

@@ -327,7 +327,9 @@ export function todoistItems(source: Source, selection: Selection, selected: () 
     if (!active() || !(await verified()) || !active()) throw 'cancelled'
     return { item, raw: matches[0] }
   }
-  const hierarchy = z.object({ parent_id: id.nullable(), section_id: id.nullable() })
+  function relation(value: unknown) {
+    return value === null ? false : id.safeParse(value).success ? true : null
+  }
   async function linked(remote: string, version: string, done: boolean) {
     try {
       const title = await personal()
@@ -348,12 +350,11 @@ export function todoistItems(source: Source, selection: Selection, selected: () 
         raw = found.raw
       }
       if (!item || !active() || (await personal()) !== title || !active()) throw 'changed'
-      const relation = hierarchy.safeParse(raw)
       return {
         title,
         item,
-        hasParent: relation.success ? relation.data.parent_id !== null : null,
-        hasSection: relation.success ? relation.data.section_id !== null : null,
+        hasParent: relation(raw?.parent_id),
+        hasSection: relation(raw?.section_id),
       }
     } catch (error) {
       return fail(error)

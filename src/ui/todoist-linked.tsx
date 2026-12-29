@@ -46,7 +46,15 @@ function Comparison({ snapshot }: { snapshot: Snapshot }) {
           {plan.fields.map((field) => label[field]).join('、')}です。
         </Hint>
       )}
-      {plan.kind === 'updateLocal' && <Hint>「タスクの取り込み」で端末に反映できます。</Hint>}
+      {plan.kind === 'updateLocal' && (
+        <Hint>
+          {hasParent === true
+            ? '子タスクは取り込めません。'
+            : hasParent === null
+              ? 'Todoist で単独のタスクか確認してください。'
+              : '「タスクの取り込み」で端末に反映できます。'}
+        </Hint>
+      )}
       {plan.kind === 'updateRemote' && <Hint>端末側に変更があります。</Hint>}
       {plan.kind === 'updateBoth' && (
         <>
