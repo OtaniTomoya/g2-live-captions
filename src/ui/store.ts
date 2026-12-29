@@ -159,7 +159,11 @@ function sameCaldav(a: Settings['caldav'], b: Settings['caldav']) {
   return a?.origin === b?.origin && sameTodoist(a, b)
 }
 function samePersonal(a: Settings, b: Settings) {
-  return sameCaldav(a.caldav, b.caldav) && sameTodoist(a.todoist, b.todoist)
+  return (
+    JSON.stringify(a.home) === JSON.stringify(b.home) &&
+    sameCaldav(a.caldav, b.caldav) &&
+    sameTodoist(a.todoist, b.todoist)
+  )
 }
 function sameTasksGrant(a: Settings['googleTasks'], b: Settings['googleTasks']) {
   return a?.generation === b?.generation && a?.origin === b?.origin && a?.envelope === b?.envelope

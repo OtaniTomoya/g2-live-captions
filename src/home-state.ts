@@ -1,0 +1,61 @@
+import { z } from 'zod'
+
+const toggle = z.enum(['on', 'off'])
+const domains = {
+  light: toggle,
+  switch: toggle,
+  cover: z.enum(['open', 'closed', 'opening', 'closing']),
+  fan: toggle,
+  media_player: z.enum(['off', 'on', 'idle', 'playing', 'paused', 'standby', 'buffering']),
+  climate: z.enum(['off', 'heat', 'cool', 'heat_cool', 'auto', 'dry', 'fan_only']),
+  lock: z.enum(['locked', 'unlocked', 'locking', 'unlocking', 'jammed', 'opening', 'open']),
+  alarm_control_panel: z.enum([
+    'disarmed',
+    'armed_home',
+    'armed_away',
+    'armed_night',
+    'armed_vacation',
+    'armed_custom_bypass',
+    'pending',
+    'arming',
+    'disarming',
+    'triggered',
+  ]),
+  script: toggle,
+}
+export const homeEntity = z
+  .string()
+  .max(128)
+  .regex(/^[a-z_]+\.[a-z0-9]+(?:_[a-z0-9]+)*$/)
+  .refine((value) => {
+    const [domain, id] = value.split('.')
+    return !!domain && Object.hasOwn(domains, domain) && id !== 'all' && id !== 'none'
+  })
+const response = z.object({
+  entity_id: homeEntity,
+  state: z.string().max(32),
+  attributes: z.object({
+    device_class: z.string().max(64).optional(),
+    supported_features: z.number().int().nonnegative().optional(),
+    entity_id: z.unknown().optional(),
+  }),
+})
+export function homeState(entity: string, raw: unknown) {
+  const result = response.safeParse(raw)
+  if (!result.success || result.data.entity_id !== entity) return
+  const { attributes, state } = result.data
+  if (attributes.entity_id !== undefined) return
+  const domain = entity.split('.')[0] as keyof typeof domains
+  const known = domains[domain].safeParse(state)
+  if (!known.success) return
+  return {
+    domain,
+    state: known.data,
+    features: attributes.supported_features ?? 0,
+    sensitive:
+      domain === 'lock' ||
+      domain === 'alarm_control_panel' ||
+      domain === 'script' ||
+      (domain === 'cover' && !['blind', 'curtain', 'shade', 'shutter'].includes(attributes.device_class ?? '')),
+  }
+}

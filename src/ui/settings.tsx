@@ -12,7 +12,7 @@ import {
 import { DashboardCleanupError } from '../dashboard-storage'
 import { type UsageRow, watchDailyUsage } from '../db'
 import { abortable } from '../llm/client'
-import { archiveOrigin, backupOrigin, caldavOrigin, dashboardSite, WHITELIST } from '../providers'
+import { archiveOrigin, backupOrigin, caldavOrigin, dashboardSite, homeOrigin, WHITELIST } from '../providers'
 import { searchCount, searchNames } from '../search'
 import { REFUSAL } from '../status'
 import { AgentsPage } from './agents'
@@ -24,6 +24,7 @@ import { DashboardSettings } from './dashboard-settings'
 import { errorText, useController, useData, useEnv } from './env'
 import { fmtEstimate, fmtTime } from './format'
 import { BookmarkSettings, HindsightSettings } from './hindsight-settings'
+import { HomeAssistantPage } from './home-assistant'
 import { HubLink } from './hub'
 import { MemoryImport } from './memory-import'
 import { ModesPage } from './modes-ui'
@@ -180,6 +181,11 @@ export function SettingsPage() {
           <ion-label>Google Tasks</ion-label>
           <ion-note slot="end">{settings.googleTasks ? '連携情報あり' : '未連携'}</ion-note>
         </ion-item>
+        {(homeOrigin() || settings.home) && (
+          <ion-item button detail onClick={go(<HomeAssistantPage />)} data-testid="nav-ha">
+            <ion-label>Home Assistant</ion-label>
+          </ion-item>
+        )}
         {(caldavOrigin() || settings.caldav) && (
           <ion-item button detail onClick={go(<TodoistPage caldav />)} data-testid="nav-caldav">
             <ion-label>CalDAV タスク</ion-label>
