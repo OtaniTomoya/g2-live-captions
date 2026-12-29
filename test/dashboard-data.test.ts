@@ -63,7 +63,7 @@ it('omits a recap being corrected or deleted', async () => {
 
 import { publishDashboard } from '../src/dashboard-data'
 import { briefKey, versionKey } from '../src/dashboard-package'
-import { dashboardStorage } from '../src/dashboard-storage'
+import { dashboardStorage, dirtyKey } from '../src/dashboard-storage'
 
 it.each([false, true])('commits consent only after the last native write (interrupt %s)', async (interrupt) => {
   const values = new Map<string, string>()
@@ -140,7 +140,11 @@ it.each([true, false])('refreshes only selected data and stops on abort (%s)', a
       expect(values.get(briefKey)).toBeUndefined()
       return
     }
-    await vi.waitFor(() => expect(values.get(briefKey)).toContain('確認する'))
+    await vi.waitFor(() => {
+      expect(values.get(briefKey)).toContain('確認する')
+      expect(values.get(versionKey)).toBe('1')
+      expect(values.get(dirtyKey)).toBe('')
+    })
     kv.set.mockClear()
     await db.recaps.clear()
     await db.tasks.update('test', { revision: 2 })

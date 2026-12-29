@@ -50,7 +50,10 @@ it('requires confirmation for local tasks and erases on disable', async () => {
     due: null,
     revision: 1,
   })
+  const refresh = vi.spyOn(h.env.store, 'refreshDashboard')
   await click(byText('今すぐ更新'))
+  expect(refresh).toHaveBeenCalledTimes(1)
+  await refresh.mock.results[0]?.value
   await vi.waitFor(() => expect(h.local.data[briefKey]).toContain('準備する'))
   await vi.waitFor(() => expect(byText('解除して端末の表示内容を消去').hasAttribute('disabled')).toBe(false))
   await click(byText('解除して端末の表示内容を消去'))
@@ -136,7 +139,10 @@ it('keeps an authorized refresh alive across phone navigation', async () => {
     if (key === versionKey && value === '') h.env.nav.selectTab('today')
     return ok
   })
+  const refresh = vi.spyOn(h.env.store, 'refreshDashboard')
   await click(byText('今すぐ更新'))
+  expect(refresh).toHaveBeenCalledTimes(1)
+  await refresh.mock.results[0]?.value
   await vi.waitFor(() => expect(h.env.nav.current()).toBe('today'))
   await vi.waitFor(() => expect(h.local.data[briefKey]).toContain('やること'))
   expect(h.local.data[versionKey]).toBe('1')
