@@ -48,6 +48,7 @@ import type { Retention } from '../retention'
 import { REFUSAL } from '../status'
 import { type ChoiceReview, reviewChoice } from '../task-choice'
 import { todoistCurrent } from '../todoist-account'
+import { currentInbox, type InboxSession, matchesInbox } from './chesly-grant'
 import type { AppController } from './controller'
 
 const storageEstimate = z.object({ quota: z.number().positive(), usage: z.number().nonnegative() })
@@ -855,6 +856,20 @@ export class AppStore {
           }),
         ),
       get: () => this.get(),
+      verifyChesly: async (settings: Settings, live: InboxSession | null) => {
+        if (!active() || settings.privateMode || !settings.chesly || !(await this.connectionCurrent(settings)))
+          return false
+        if (
+          live &&
+          (!matchesInbox(
+            live.mode,
+            this.data.modes.find((m) => m.id === live.mode.id),
+          ) ||
+            !(await currentInbox(this.db, settings, live)))
+        )
+          return false
+        return active() && this.data.settings === settings
+      },
       verifyBookmark: async (settings: Settings, service: keyof Settings['bookmarks']) => {
         const row = settings.bookmarks[service]
         if (!active() || settings.privateMode || this.data.settings !== settings || !row) return false

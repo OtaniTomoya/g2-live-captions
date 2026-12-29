@@ -1,0 +1,205 @@
+import { liveQuery } from 'dexie'
+import { useLayoutEffect, useRef, useState } from 'preact/hooks'
+import { type Discovery, discoverChesly, listCheslyChats, listCheslyMessages } from '../chesly'
+import { queryInbox } from '../chesly-inboxes'
+import type { Chat, chatPage, messagePage } from '../chesly-messages'
+import type { Settings } from '../config'
+import { currentInbox } from './chesly-grant'
+import { Hint, Page, WarnCard } from './common'
+import { useEnv } from './env'
+import { useExport } from './use-export'
+
+type Account = Extract<Discovery, { accounts: unknown }>['accounts'][number]
+type View =
+  | { accounts: Account[] }
+  | { account: Account; page: ReturnType<typeof chatPage> }
+  | { account: Account; chat: Chat; page: ReturnType<typeof messagePage> }
+const errors = {
+  access: 'キーと読み取り権限を確認してください。',
+  plan: 'Chesly の契約を確認してください。',
+  unsafe: '安全に表示できない情報があります。',
+  rate: '利用制限中です。時間をおいてください。',
+  changed: '接続先かチャットが変わりました。開き直してください。',
+  cancelled: '取得を中止しました。設定と会話を確認してください。',
+  unavailable: '取得できませんでした。接続とデータを確認してください。',
+}
+export function CheslyReader({ settings }: { settings: Settings }) {
+  const [closed, close] = useState(false)
+  const { controller } = useEnv()
+  const [denied] = useState(() => {
+    const row = controller.getState().live
+    return (
+      row && (row.phase === 'starting' || !row.mode.inboxes || row.mode.inboxes.revision !== settings.chesly?.revision)
+    )
+  })
+  return (
+    <Page title="受信箱（Chesly）" back>
+      {denied ? (
+        <Hint>会話を始める前にモードで受信箱を許可してください。新しい許可は次の会話から適用されます。</Hint>
+      ) : closed ? (
+        <Hint>表示を終了しました。戻って開き直してください。</Hint>
+      ) : (
+        <Reader settings={settings} close={() => close(true)} />
+      )}
+    </Page>
+  )
+}
+function Reader({ settings, close }: { settings: Settings; close: () => void }) {
+  const { store, controller } = useEnv()
+  const [live] = useState(() => {
+    const row = controller.getState().live
+    if (!row) return null
+    const { mode, id, persisted, phase } = row
+    return { mode, id, persisted, phase }
+  })
+  const { active, signal, anchor, lock } = useExport(settings, close, () => {})
+  const [view, show] = useState<View>()
+  const [error, say] = useState('')
+  const [busy, wait] = useState(false)
+  const running = useRef(false)
+  const linked = settings.chesly
+  const current = () =>
+    active() &&
+    !controller.demo &&
+    controller.getState().live?.id === live?.id &&
+    controller.getState().live?.mode === live?.mode
+  const verify = () => store.verifyChesly(settings, live)
+  useLayoutEffect(() => {
+    const check = () => {
+      if (!current()) lock()
+    }
+    const stop = controller.subscribe(check)
+    const off = store.subscribe(check)
+    const timer = window.setTimeout(lock, 300000)
+    const watch = liveQuery(() => currentInbox(store.db, settings, live)).subscribe({
+      next: (v) => {
+        if (!v) lock()
+      },
+      error: lock,
+    })
+    check()
+    return () => {
+      watch.unsubscribe()
+      stop()
+      off()
+      window.clearTimeout(timer)
+    }
+  }, [signal])
+  async function load(account?: Account, chat?: Chat) {
+    if (!current() || !linked) return lock()
+    if (running.current) return
+    running.current = true
+    wait(true)
+    show(undefined)
+    say('')
+    const base = { settings, current, verify, signal }
+    try {
+      if (!account) {
+        const result = await discoverChesly({ ...base, token: linked.apiKey, expected: linked.owner })
+        if (!current()) return lock()
+        if ('error' in result) return say(errors[result.error])
+        const accounts = result.accounts.filter(
+          (a) =>
+            a.status === 'connected' &&
+            queryInbox.safeParse({ id: a.id, network: a.network }).success &&
+            (!live || live.mode.inboxes?.accounts.some((b) => a.id === b.id && a.network === b.network)),
+        )
+        return show({ accounts })
+      }
+      const source = { ...base, mode: live?.mode ?? null, inbox: { id: account.id, network: account.network } }
+      if (chat) {
+        const result = await listCheslyMessages(source, chat)
+        if (!current()) return lock()
+        if ('error' in result) return say(errors[result.error])
+        show({ account, chat, page: result.data })
+      } else {
+        const result = await listCheslyChats(source)
+        if (!current()) return lock()
+        if ('error' in result) return say(errors[result.error])
+        show({ account, page: result.data })
+      }
+    } catch {
+      if (current()) say(errors.unavailable)
+    } finally {
+      running.current = false
+      wait(false)
+    }
+  }
+  return (
+    <div ref={anchor} style={{ overflowWrap: 'anywhere' }}>
+      <Hint>
+        {live ? '会話開始時に許可した受信箱だけを表示します。' : '会話外では接続中の受信箱から選択できます。'}
+        一覧の取得時に Chesly で全受信箱の接続を確認します。本文はチャットを開いたときに取得します。AIには送りません。
+      </Hint>
+      {error && <WarnCard>{error}</WarnCard>}
+      {view && (
+        <ion-list inset>
+          {'accounts' in view ? (
+            <>
+              {!view.accounts.length && <Hint>利用できる受信箱がありません。</Hint>}
+              {view.accounts.map((a) => (
+                <ion-item key={a.id} button onClick={() => void load(a)}>
+                  <ion-label class="ion-text-wrap">
+                    {a.display_name ?? '名称なし'}
+                    <p>
+                      {a.network} ・ {a.id}
+                    </p>
+                  </ion-label>
+                </ion-item>
+              ))}
+            </>
+          ) : (
+            <>
+              <Hint>
+                {view.account.display_name ?? '名称なし'} ・ {view.account.network} ・ {view.account.id}
+              </Hint>
+              {'chat' in view ? (
+                <>
+                  <Hint>{view.chat.name ?? '名称なし'} ・ 最新25件まで</Hint>
+                  {view.page.rows.map((m) => (
+                    <ion-item key={m.id}>
+                      <ion-label class="ion-text-wrap">
+                        <p>
+                          {m.sender.is_me ? '自分' : '相手（' + (m.sender.name || '送信者不明') + '）'} ・{' '}
+                          {m.at ? new Date(m.at).toLocaleString('ja-JP') : '日時不明'}
+                          {m.edited ? ' ・ 編集済み' : ''}
+                        </p>
+                        {m.subject && <h2>{m.subject}</h2>}
+                        <div style={{ whiteSpace: 'pre-wrap' }}>{m.text}</div>
+                        {m.truncated && <p>一部省略</p>}
+                      </ion-label>
+                    </ion-item>
+                  ))}
+                </>
+              ) : (
+                <>
+                  <Hint>チャットを選択（最大50件）</Hint>
+                  {view.page.rows.map((c) => (
+                    <ion-item key={c.id} button onClick={() => void load(view.account, c)}>
+                      <ion-label class="ion-text-wrap">
+                        {c.name ?? '名称なし'}
+                        <p>
+                          {c.type === 'dm' ? '個人' : 'グループ'} ・ {c.id}
+                        </p>
+                      </ion-label>
+                    </ion-item>
+                  ))}
+                </>
+              )}
+              {!view.page.rows.length && <Hint>表示できる項目がありません。</Hint>}
+              {(view.page.more || view.page.excluded) && (
+                <Hint>表示していない項目があります。続きは Chesly で確認してください。</Hint>
+              )}
+            </>
+          )}
+        </ion-list>
+      )}
+      <ion-button expand="block" disabled={busy} onClick={() => void load()}>
+        {busy ? '確認中' : view ? '受信箱の一覧を再取得' : '受信箱の一覧を取得'}
+      </ion-button>
+      <ion-button expand="block" fill="clear" onClick={lock}>
+        表示を終了
+      </ion-button>
+    </div>
+  )
+}
