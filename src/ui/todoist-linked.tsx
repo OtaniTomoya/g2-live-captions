@@ -4,6 +4,7 @@ import type { TaskLink } from '../task-links'
 import { taskObservation, validSharedTask } from '../task-sync'
 import type { TaskRow } from '../tasks'
 import { compareTodoist } from '../todoist-comparison'
+import { todoistEdit } from '../todoist-edit'
 import { todoistItems } from '../todoist-projects'
 import { Hint } from './common'
 import { useData, useEnv } from './env'
@@ -103,7 +104,7 @@ export function TodoistLinked({
     undefined,
     true,
   )
-  async function run(job: () => Promise<void>) {
+  async function run(job: () => Promise<void>, writing = false) {
     if (!active() || running.current) return
     running.current = true
     wait(true)
@@ -115,7 +116,9 @@ export function TodoistLinked({
         show(undefined)
         say(
           compare
-            ? '比較できませんでした。連携状態とタスクの取り込みを確認してください。'
+            ? writing
+              ? '処理を確認できませんでした。Todoist 側の内容をご確認ください。未確認の操作は再送しません。'
+              : '比較できませんでした。連携状態とタスクの取り込みを確認してください。'
             : '削除を確認できませんでした。端末のタスクは削除していません。連携と履歴を確認してください。',
         )
       }
@@ -125,6 +128,100 @@ export function TodoistLinked({
     }
   }
   const verified = async () => active() && !settings.privateMode && (await store.verifyTodoist(settings)) && active()
+  async function writer() {
+    const account = settings.todoist
+    const target = await db.taskSelections.get('todoist')
+    if (
+      !target ||
+      !account ||
+      target.account !== account.generation ||
+      target.generation !== generation ||
+      !(await verified())
+    )
+      throw Error()
+    return todoistEdit(
+      db,
+      {
+        account: account.generation,
+        token: account.apiKey,
+        signal,
+        settings,
+        current: active,
+        verifyTodoist: verified,
+      },
+      target,
+    )
+  }
+  async function edit(pair: Pair, snapshot: Snapshot) {
+    const { title, item, plan } = snapshot
+    if (plan.kind !== 'updateRemote' && plan.kind !== 'updateBoth') throw Error()
+    const exclusive = await overlays.confirm({
+      header: '同時に操作していませんか？',
+      message:
+        '確認後の競合を防げません。別の端末や自動処理が編集すると、他の変更を上書きすることがあります。共有や移動で変更内容が他の人に見える可能性があります。結果の確認が終わるまで、この専用プロジェクトを他で操作しないでください。',
+      confirm: '同時操作なし・変更する',
+      signal,
+    })
+    if (!exclusive || !active()) return
+    await (await writer()).apply({
+      title,
+      item,
+      approved: plan.value,
+      expected: pair.row,
+      stamp: pair.link.stamp,
+      exclusive,
+    })
+    if (active()) {
+      show(undefined)
+      say('変更結果を確認しました。')
+    }
+  }
+  async function recover(pair: Pair, abandon: boolean) {
+    const write = pair.link.write
+    if (
+      !write ||
+      !(await overlays.confirm({
+        header: abandon ? '未確認の記録を解除しますか？' : '変更結果を確認しますか？',
+        message: abandon
+          ? 'Todoist では変更済みの可能性があります。変更は取り消されません。'
+          : 'Todoist を読み直し、一致した結果を端末に反映します。再送しません。',
+        confirm: abandon ? '記録を解除' : '確認して反映',
+        destructive: abandon,
+        signal,
+      })) ||
+      !active()
+    )
+      return
+    const service = await writer()
+    if (abandon) await service.abandon(pair.row.id, write.id)
+    else await service.reconcile(pair.row.id, write.id)
+    if (active()) say(abandon ? '未確認の記録を解除しました。' : '変更結果を確認しました。')
+  }
+  function actions(pair: Pair, snapshot: Snapshot) {
+    const { item, plan } = snapshot
+    if (plan.kind !== 'updateRemote' && plan.kind !== 'updateBoth') return null
+    if (plan.value.done !== item.value.done) return <Hint>完了・再開は Todoist で操作して取り込んでください。</Hint>
+    if (plan.value.title !== item.value.title && (plan.value.title.includes('@') || /^\*\s/u.test(plan.value.title)))
+      return <Hint>この件名は送信できません。</Hint>
+    return (
+      <>
+        {plan.kind === 'updateRemote' && (
+          <>
+            <Hint>変更後</Hint>
+            <ion-item>
+              <Summary value={plan.value} />
+            </ion-item>
+          </>
+        )}
+        <Hint>
+          変更するのは件名・期限の差分だけです。予定日は変わりません。期限の設定には有料プランが必要な場合があります。
+        </Hint>
+        <ion-button data-testid="edit-linked" disabled={busy} onClick={() => run(() => edit(pair, snapshot), true)}>
+          Todoist の変更を確認
+        </ion-button>
+      </>
+    )
+  }
   async function inspect(pair: Pair) {
     const { link, row } = pair
     const account = settings.todoist
@@ -197,7 +294,7 @@ export function TodoistLinked({
     <div ref={anchor}>
       <Hint>
         {compare
-          ? '選択したタスクを Todoist と比較します。どちらの内容も変更しません。'
+          ? '選択したタスクを Todoist と比較します。比較だけでは変更しません。完了・再開・削除は Todoist で操作してください。'
           : '選択したタスクの操作履歴を Todoist から取得し、削除を確認します。履歴が利用できない場合は削除できません。'}
       </Hint>
       <ion-button fill="clear" onClick={lock}>
@@ -210,6 +307,7 @@ export function TodoistLinked({
         'snapshot' in preview ? (
           <>
             <Comparison snapshot={preview.snapshot} />
+            {actions(preview.pair, preview.snapshot)}
             <ion-button fill="clear" disabled={busy} onClick={() => show(undefined)}>
               一覧に戻る
             </ion-button>
@@ -247,18 +345,54 @@ export function TodoistLinked({
         <>
           {preview && !busy && <Hint>内容が変わりました。もう一度確認してください。</Hint>}
           {value?.length === 0 && <Hint>確認できるタスクはありません。</Hint>}
-          {value?.map((pair, i) => (
-            <ion-item
-              key={pair.link.stamp}
-              button
-              disabled={busy || !!pair.link.write}
-              data-testid={(compare ? 'check-linked-' : 'check-removal-') + i}
-              onClick={() => run(() => inspect(pair))}
-            >
-              <Summary value={taskObservation(pair.row)} />
-              {pair.link.write && <ion-note>送信結果が未確認です</ion-note>}
-            </ion-item>
-          ))}
+          {value?.map((pair, i) =>
+            compare && pair.link.write ? (
+              <div key={pair.link.stamp}>
+                <Hint>送信結果が未確認です。端末の内容</Hint>
+                <ion-item>
+                  <Summary value={taskObservation(pair.row)} />
+                </ion-item>
+                {pair.link.write.result !== 'deleted' && validSharedTask(pair.link.write.result, settings) && (
+                  <>
+                    <Hint>変更の予定</Hint>
+                    <ion-item>
+                      <Summary value={pair.link.write.result} />
+                    </ion-item>
+                  </>
+                )}
+                {pair.link.write.revision !== pair.row.revision ? (
+                  <Hint>端末で編集したため結果を反映できません。Todoist で確認して記録を解除してください。</Hint>
+                ) : (
+                  <ion-button
+                    disabled={busy}
+                    data-testid="recover-linked"
+                    onClick={() => run(() => recover(pair, false), true)}
+                  >
+                    変更結果を確認
+                  </ion-button>
+                )}
+                <ion-button
+                  disabled={busy}
+                  data-testid="abandon-linked"
+                  fill="clear"
+                  onClick={() => run(() => recover(pair, true), true)}
+                >
+                  未確認の記録を解除
+                </ion-button>
+              </div>
+            ) : (
+              <ion-item
+                key={pair.link.stamp}
+                button
+                disabled={busy || !!pair.link.write}
+                data-testid={(compare ? 'check-linked-' : 'check-removal-') + i}
+                onClick={() => run(() => inspect(pair))}
+              >
+                <Summary value={taskObservation(pair.row)} />
+                {pair.link.write && <ion-note>送信結果が未確認です</ion-note>}
+              </ion-item>
+            ),
+          )}
         </>
       )}
     </div>

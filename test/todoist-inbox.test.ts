@@ -262,7 +262,9 @@ it.each([true, false])(
     )
     expect(top().textContent).toContain('端末で編集')
     expect(top().textContent).toContain(remote.content)
-    expect(top().textContent).not.toContain('連携済みのタスク')
+    expect(top().textContent).not.toContain('「連携済みのタスク」')
+    expect(top().textContent?.includes('「連携済みのタスクを比較」')).toBe(!conflict)
+    expect(top().querySelector('[data-testid="edit-linked"]')).toBeNull()
     expect(top().querySelector('[data-testid="tasks-apply"]')).toBeNull()
     expect((await db.tasks.get(row!.id))?.title).toBe('端末で編集')
   },

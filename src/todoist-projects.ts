@@ -174,7 +174,11 @@ function reader({ token, account, settings, signal, current, verifyTodoist }: So
   }
 
   const insert = (body: string) => request(new URL(TODOIST_API + '/api/v1/tasks'), body)
-  return { active, unsafe, read, fail, pages, eligible, insert }
+  function update(remote: string, body: string) {
+    if (!id.safeParse(remote).success || unsafe(remote)) throw 'unsafe'
+    return request(new URL(TODOIST_API + '/api/v1/tasks/' + remote), body)
+  }
+  return { active, unsafe, read, fail, pages, eligible, insert, update }
 }
 function discovery(source: Source, probe: boolean) {
   const { active, read, fail, pages, eligible } = reader(source, probe)
@@ -224,7 +228,10 @@ export function todoistItems(source: Source, selection: Selection, selected: () 
       current.list === list
     )
   }
-  const { active, unsafe, read, fail, pages, eligible, insert } = reader({ ...source, verifyTodoist: verified }, false)
+  const { active, unsafe, read, fail, pages, eligible, insert, update } = reader(
+    { ...source, verifyTodoist: verified },
+    false,
+  )
   async function personal(expectedName?: string) {
     if (!id.safeParse(list).success || unsafe(list)) throw 'unsafe'
     const item = eligible(await read(new URL(endpoint + '/' + list)))
@@ -360,6 +367,46 @@ export function todoistItems(source: Source, selection: Selection, selected: () 
       return fail(error)
     }
   }
+  async function edit(
+    title: string,
+    before: Item,
+    reserve: () => ReturnType<typeof import('./task-links').reserveLinkedWrite>,
+  ) {
+    const saved = structuredClone(before)
+    const { remote, version, value } = saved
+    const fresh = await linked(remote, version, value.done)
+    if ('error' in fresh || fresh.title !== title || !sameReview(saved, fresh.item) || !(await verified()) || !active())
+      throw 'changed'
+    const reservation = await reserve()
+    if (!active() || !(await verified()) || !active()) throw 'cancelled'
+    const change = await reservation.take()
+    if (
+      change.kind !== 'update' ||
+      change.remote !== remote ||
+      change.version !== version ||
+      change.patch.done !== undefined
+    )
+      throw 'changed'
+    const { title: content, due } = change.patch
+    if (content === undefined && due === undefined) throw 'changed'
+    if (content !== undefined && (content.includes('@') || /^\*\s/u.test(content))) throw 'unsafe'
+    const raw = await update(remote, JSON.stringify({ content, deadline_date: due }))
+    const time = saved.completedAt ? Date.parse(saved.completedAt) : undefined
+    const interval = time
+      ? { since: new Date(time - 1000).toISOString(), until: new Date(time + 1000).toISOString() }
+      : undefined
+    const observed = await todoistObservation(raw, list, settings, interval)
+    if (
+      !observed ||
+      observed.remote !== remote ||
+      observed.completedAt !== saved.completedAt ||
+      observed.scheduled !== saved.scheduled ||
+      observed.value.title !== (content ?? value.title) ||
+      observed.value.due !== (due === undefined ? value.due : due)
+    )
+      throw 'changed'
+    return reservation.id
+  }
   function completed(interval: Interval) {
     const range = Object.freeze({ ...interval })
     const load = pages(
@@ -442,5 +489,6 @@ export function todoistItems(source: Source, selection: Selection, selected: () 
     candidates,
     deletion,
     linked,
+    edit,
   }
 }
