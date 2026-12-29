@@ -265,7 +265,10 @@ export function TaskInbox({
           {preview.kind === 'pending' && <Hint>先に送信結果を確認してください。</Hint>}
           {preview.kind === 'upload' && (
             <Hint>
-              端末の変更があるため取り込めません。{!todoist && '「連携済みのタスク」で変更を確認してください。'}
+              端末の変更があるため取り込めません。
+              {todoist
+                ? '「連携済みのタスクを比較」で変更を確認してください。'
+                : '「連携済みのタスク」で変更を確認してください。'}
             </Hint>
           )}
           <Hint>{provider} の内容</Hint>

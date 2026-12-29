@@ -2,22 +2,17 @@ import type { Settings } from './config'
 import type { AppDB } from './db'
 import type { Item } from './google-task-items'
 import { reserveTaskCreation, resolveTaskCreation, type Selection } from './task-links'
-import { taskObservation, validSharedTask } from './task-sync'
+import { taskObservation } from './task-sync'
 import { TaskExpired, type TaskRow } from './tasks'
 import { todoistCurrent } from './todoist-account'
-import { unsafeTodoist } from './todoist-observation'
+import { todoistWriteExclusion } from './todoist-observation'
 import { todoistItems } from './todoist-projects'
 
 type Source = Parameters<typeof todoistItems>[0]
 export function todoistExclusion({ settings, token }: Source, row: TaskRow) {
   const value = taskObservation(row)
   if (typeof value === 'string' || value.done) return 'inactive'
-  if (!validSharedTask(value, settings) || value.due?.startsWith('0000-')) return 'unsafe'
-  const visible = value.title.replace(/[\s\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu, '')
-  if (!visible || unsafeTodoist(visible, settings, token) || unsafeTodoist(value.title, settings, token))
-    return 'unsafe'
-  if (value.title.length > 1024) return 'length'
-  if (value.title.includes('@') || /^\*\s/u.test(value.title)) return 'format'
+  return todoistWriteExclusion(settings, token, value)
 }
 export function canCreateTodoistTask(source: Source, row: TaskRow) {
   return !todoistExclusion(source, row)

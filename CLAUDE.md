@@ -281,3 +281,4 @@ module.
 - §257 src/todoist-create.ts and src/todoist-projects.ts support Todoist creation and recovery with src/ui/task-outbox.tsx. See test/todoist-outbox.test.ts.
 - §258 src/todoist-history.ts, src/todoist-projects.ts, src/task-import.ts and src/ui/todoist-linked.tsx handle deletion evidence and local removal. See test/todoist-{history,removal,removal-ui,observation}.test.ts.
 - §259 src/todoist-comparison.ts, src/todoist-projects.ts and src/ui/todoist-linked.tsx compare one linked task. See test/todoist-{comparison,observation}.test.ts.
+- §260 src/todoist-edit.ts, src/todoist-projects.ts and src/ui/todoist-linked.tsx handle explicit title and deadline edits and recovery. See test/todoist-edit{,-ui}.test.ts.
