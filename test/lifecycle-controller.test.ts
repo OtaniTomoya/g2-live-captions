@@ -15347,7 +15347,8 @@ it.each(['normal', 'folderFailure', 'revoked', 'late', 'replaced', 'background',
       actionsDisabledFor: destination,
     }
     const settings = configured({ github, mic: 'phone', lensHintSeen: true })
-    const env = setup({ settings, modes: [mode], deps: { verifyGithub: async () => true } })
+    const onFinalized = vi.fn()
+    const env = setup({ settings, modes: [mode], deps: { onFinalized, verifyGithub: async () => true } })
     const owner = { settings, active: () => true }
     await env.db.modes.put(mode)
     if (kind !== 'late') await authorizeGithub(env.db, mode, undefined, owner)
@@ -15404,13 +15405,14 @@ it.each(['normal', 'folderFailure', 'revoked', 'late', 'replaced', 'background',
       if (kind === 'late') await authorizeGithub(env.db, mode, undefined, owner)
       if (kind === 'replaced') env.setSettings({ ...settings, github: { ...github, revision: crypto.randomUUID() } })
       if (kind === 'incomplete') Object.assign(env.stt(), { finish: async () => ({ lines: [], incomplete: true }) })
+      onFinalized.mockClear()
       const ending = env.c.end()
       if (kind === 'background') {
         env.c.suspendProcessing('page')
         env.c.resumeProcessing()
       }
       await finish(ending)
-      await settle(300)
+      await waitForVaultDelivery(onFinalized)
       const saved = await env.db.sessions.get(id)
       if (kind === 'folderFailure') expect(saved?.folderOutcome).toBe('unconfirmed')
       expect(saved?.githubOutcome).toBe(
@@ -15431,6 +15433,12 @@ it.each(['normal', 'folderFailure', 'revoked', 'late', 'replaced', 'background',
     }
   },
 )
+
+// End notifies after saving the session and again after all vault destinations settle.
+// A fixed number of event-loop turns can expire while Web Crypto is still running.
+async function waitForVaultDelivery(onFinalized: ReturnType<typeof vi.fn>) {
+  await vi.waitFor(() => expect(onFinalized).toHaveBeenCalledTimes(2), { interval: 10 })
+}
 
 import { authorizeDav } from '../src/github-grants'
 import { WEBDAV_ORIGINS } from '../src/providers'
@@ -15480,10 +15488,11 @@ it.each([
       actionsDisabledFor: destination,
     }
     const settings = configured({ webdav, github, mic: 'phone', lensHintSeen: true })
+    const onFinalized = vi.fn()
     const env = setup({
       settings,
       modes: [mode],
-      deps: { verifyWebdav: async () => kind !== 'stale', verifyGithub: async () => true },
+      deps: { onFinalized, verifyWebdav: async () => kind !== 'stale', verifyGithub: async () => true },
     })
     const owner = { settings, active: () => true }
     await env.db.modes.put(mode)
@@ -15557,13 +15566,14 @@ it.each([
     if (kind === 'revoked') await env.db.davGrants.delete(mode.id)
     if (kind === 'late') await authorizeDav(env.db, mode, undefined, owner)
     if (kind === 'revokeFailed') vi.spyOn(env.db.davGrants, 'clear').mockRejectedValueOnce(Error())
+    onFinalized.mockClear()
     const ending = env.c.end()
     if (kind === 'background') {
       env.c.suspendProcessing('page')
       env.c.resumeProcessing()
     }
     await finish(ending)
-    await settle(400)
+    await waitForVaultDelivery(onFinalized)
     const saved = await env.db.sessions.get(id)
     const success = kind === 'normal' || kind === 'dual'
     const paused =
