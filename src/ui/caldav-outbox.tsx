@@ -1,17 +1,20 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { createTodo } from '../caldav-content'
-import { caldavCreation } from '../caldav-create'
+import { CaldavUnsent, caldavCreation } from '../caldav-create'
 import { selectedCaldavName } from '../caldav-discovery'
 import { reviewChoice } from '../task-choice'
 import { type SharedTask, taskObservation } from '../task-sync'
-import { compareTasks } from '../tasks'
+import { compareTasks, type TaskRow } from '../tasks'
 import { Hint } from './common'
 import { useData, useEnv } from './env'
 import { Summary } from './task-inbox'
 import { useExport } from './use-export'
 
-type Entry = { value: SharedTask; apply: () => Promise<void> }
-type Preview = { name: string; entries: Entry[]; pending: string | undefined }
+function detail(row: TaskRow) {
+  return row.category + '・' + (row.urgent ? '緊急' : '通常') + '　' + new Date(row.createdAt).toLocaleString('ja-JP')
+}
+type Entry = { row: TaskRow; value: SharedTask; apply: () => Promise<void> }
+type Preview = { origin: string; name: string; entries: Entry[]; pending: string | undefined }
 export function CaldavOutbox({
   generation,
   pending,
@@ -42,10 +45,14 @@ export function CaldavOutbox({
     try {
       const status = await job()
       if (active()) say(status)
-    } catch {
+    } catch (error) {
       if (active()) {
         set(undefined)
-        say('結果を確認できませんでした。連携状態と端末の変更を確認してください。未確認の作成は再送しません。')
+        say(
+          error instanceof CaldavUnsent
+            ? '送信していません。リストとタスクを確認し、候補を表示し直してください。'
+            : '結果を確認できませんでした。連携状態と端末の変更を確認してください。未確認の作成は再送しません。',
+        )
       }
     } finally {
       running.current = false
@@ -81,11 +88,12 @@ export function CaldavOutbox({
       for (const row of (await db.tasks.toArray()).sort(compareTasks)) {
         const value = taskObservation(row)
         if (unavailable.has(row.id) || typeof value === 'string' || !createTodo(value, settings, new Date())) continue
-        entries.push({ value, apply: () => action.create(row) })
+        entries.push({ row, value, apply: () => action.create(row) })
       }
     }
     if (!(await store.verifyCaldav(settings, review)) || !active()) throw Error()
-    set({ name, entries, pending })
+    if (!settings.caldav) throw Error()
+    set({ origin: settings.caldav.origin, name, entries, pending })
     return entries.length ? '' : '送信できる未連携のタスクはありません。'
   }
   async function approve(preview: Preview, index: number) {
@@ -97,6 +105,8 @@ export function CaldavOutbox({
       !(await overlays.confirm({
         header: pending ? '対応付けますか？' : 'CalDAV に作成しますか？',
         message:
+          preview.origin +
+          '\n' +
           preview.name +
           '（表示中の' +
           (index + 1) +
@@ -106,6 +116,8 @@ export function CaldavOutbox({
           (done ? '完了' : '未完了') +
           '　' +
           (due ? '期限 ' + due : '期限なし') +
+          '\n端末のみ　' +
+          detail(entry.row) +
           (pending ? '\n作成の再送はしません。' : '\n同じ内容がある場合は重複します。'),
         signal,
         confirm: pending ? '対応付ける' : '作成する',
@@ -157,9 +169,12 @@ export function CaldavOutbox({
       {page && page.pending === pending && (
         <>
           <Hint>
+            送信先　<bdi style={{ overflowWrap: 'anywhere' }}>{page.origin}</bdi>
+            <br />
             CalDAV のリスト　<bdi>{page.name}</bdi>
           </Hint>
-          {page.entries.map(({ value }, i) => (
+          <Hint>分類・優先度・登録日時は端末だけの情報です。区別できない場合は中止してください。</Hint>
+          {page.entries.map(({ value, row }, i) => (
             <ion-item
               key={i}
               button
@@ -167,8 +182,11 @@ export function CaldavOutbox({
               data-testid={'dav-send-' + i}
               onClick={() => run(() => approve(page, i))}
             >
-              <span slot="start">{i + 1}</span>
-              <Summary value={value} />
+              <ion-note slot="start">{i + 1}</ion-note>
+              <div>
+                <Summary value={value} />
+                <ion-note>{detail(row)}</ion-note>
+              </div>
               <span slot="end">{pending ? '対応付け' : '作成'}</span>
             </ion-item>
           ))}

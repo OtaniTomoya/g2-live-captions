@@ -6,6 +6,7 @@ import { reserveTaskCreation, resolveTaskCreation, type Selection } from './task
 import { taskObservation } from './task-sync'
 import { TaskExpired, type TaskRow } from './tasks'
 
+export class CaldavUnsent extends Error {}
 type Context = Omit<Parameters<typeof reservedTodo>[0], 'review'>
 export function caldavCreation(db: AppDB, context: Context, target: Selection, name: string) {
   const selection = structuredClone(target)
@@ -42,46 +43,57 @@ export function caldavCreation(db: AppDB, context: Context, target: Selection, n
     const reviewed = structuredClone(row)
     await check()
     const attempt = await reserveTaskCreation(db, selection, reviewed, owner)
-    const authorization = await check(attempt.id)
-    let prepared = false
-    const result = await reservedTodo(
-      {
-        ...authorization,
-        verify: async (settings, review) => {
-          if (!(await verify(settings, review))) return false
-          if (!prepared) return true
-          return db.transaction(
-            'r',
-            [db.caldavEpoch, db.taskSelections, db.taskLinks, db.tasks, db.deletion],
-            async () => {
-              const saved = await db.taskSelections.get('caldav')
-              const current = await db.tasks.get(reviewed.id)
-              return (
-                !!current &&
-                current.revision === reviewed.revision &&
-                saved?.pending?.id === attempt.id &&
-                saved.pending.local === reviewed.id &&
-                saved.pending.revision === reviewed.revision &&
-                !(await db.taskLinks.get(reviewed.id)) &&
-                !(await db.deletion.count()) &&
-                (await caldavAccount.current(db, selection.account)) &&
-                JSON.stringify(review) === JSON.stringify(await reviewChoice(db, selection.account, 'caldav')) &&
-                active()
-              )
-            },
-          )
+    let dispatched = false
+    try {
+      const authorization = await check(attempt.id)
+      let prepared = false
+      const result = await reservedTodo(
+        {
+          ...authorization,
+          verify: async (settings, review) => {
+            if (!(await verify(settings, review))) return false
+            if (!prepared) return true
+            return db.transaction(
+              'r',
+              [db.caldavEpoch, db.taskSelections, db.taskLinks, db.tasks, db.deletion],
+              async () => {
+                const saved = await db.taskSelections.get('caldav')
+                const current = await db.tasks.get(reviewed.id)
+                return (
+                  !!current &&
+                  current.revision === reviewed.revision &&
+                  saved?.pending?.id === attempt.id &&
+                  saved.pending.local === reviewed.id &&
+                  saved.pending.revision === reviewed.revision &&
+                  !(await db.taskLinks.get(reviewed.id)) &&
+                  !(await db.deletion.count()) &&
+                  (await caldavAccount.current(db, selection.account)) &&
+                  JSON.stringify(review) === JSON.stringify(await reviewChoice(db, selection.account, 'caldav')) &&
+                  active()
+                )
+              },
+            )
+          },
         },
-      },
-      name,
-      attempt.id,
-      async () => {
-        const value = await attempt.take()
-        prepared = true
-        return value
-      },
-    )
-    const { remote, version, value } = result
-    await finish(attempt.id, { remote, version, value })
+        name,
+        attempt.id,
+        async () => {
+          const value = await attempt.take()
+          prepared = true
+          return value
+        },
+        () => {
+          dispatched = true
+        },
+      )
+      const { remote, version, value } = result
+      await finish(attempt.id, { remote, version, value })
+    } catch (error) {
+      if (dispatched) throw error
+      // Release only our never-dispatched reservation even if the screen has closed.
+      await resolveTaskCreation(db, selection, attempt.id, 'abandon', { settings, active: () => true })
+      throw new CaldavUnsent()
+    }
   }
   async function recover() {
     const pending = selection.pending
@@ -98,7 +110,7 @@ export function caldavCreation(db: AppDB, context: Context, target: Selection, n
       observed.done !== result.value.done
     )
       throw new TaskExpired()
-    return { value: structuredClone(result.value), apply: async () => finish(id, await result.verify()) }
+    return { row: current, value: structuredClone(result.value), apply: async () => finish(id, await result.verify()) }
   }
   async function abandon() {
     if (!selection.pending) throw new TaskExpired()

@@ -21,7 +21,7 @@ type Request =
   | { method: 'PROPFIND' }
   | { method: 'REPORT' }
   | { method: 'GET'; member: string; etag: string | null }
-  | { method: 'PUT'; member: string; take: () => Promise<string> }
+  | { method: 'PUT'; member: string; dispatch: () => void; take: () => Promise<string> }
 async function request(
   { origin, password, signal, active, authorized, unsafe }: Source,
   selected: string | undefined,
@@ -53,6 +53,7 @@ async function request(
         ? taskQuery
         : listProperties
     if ((put && !(await current())) || !live()) return { error: 'cancelled' as const }
+    if (put) operation.dispatch()
     const response = await abortable(
       fetch(url, {
         method: operation.method,
@@ -226,6 +227,7 @@ export async function reservedTodo(
   name: string,
   attempt: string,
   take?: () => Promise<SharedTask>,
+  dispatch = () => {},
 ) {
   const review = structuredClone(context.review)
   if (!z.uuidv4().safeParse(attempt).success || review.pending !== attempt || !review.list) throw Error()
@@ -253,6 +255,7 @@ export async function reservedTodo(
     await check()
     const put = await request(source, list, {
       method: 'PUT',
+      dispatch,
       member,
       take: async () => {
         const raw = createTodo(await take(), context.settings, new Date(), uid)
