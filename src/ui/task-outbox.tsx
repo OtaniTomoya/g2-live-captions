@@ -6,7 +6,7 @@ import { googleListName } from '../google-task-lists'
 import type { Selection } from '../task-links'
 import { compareLinkedTask, taskObservation, validSharedTask } from '../task-sync'
 import { compareTasks, type TaskRow } from '../tasks'
-import { abandonTodoistCreation, canCreateTodoistTask, todoistCreation } from '../todoist-create'
+import { abandonTodoistCreation, canCreateTodoistTask, todoistCreation, todoistExclusion } from '../todoist-create'
 import { todoistItems } from '../todoist-projects'
 import { Hint } from './common'
 import { useData, useEnv } from './env'
@@ -20,6 +20,7 @@ type Batch = {
   title: string
   target: Selection
   options: Option[]
+  excluded?: { length: number; format: number; unsafe: number }
   next?: Page['next']
   unsupported?: number
   incomplete?: boolean
@@ -140,12 +141,26 @@ export function TaskOutbox({
     if (!target.pending) {
       const unavailable = new Set(await db.taskLinks.toCollection().primaryKeys())
       for (const row of await db.taskSelections.toArray()) if (row.pending) unavailable.add(row.pending.local)
+      const excluded = { length: 0, format: 0, unsafe: 0 }
       const rows = (await db.tasks.toArray())
-        .filter((row) => !unavailable.has(row.id) && eligible(row))
+        .filter((row) => {
+          if (unavailable.has(row.id)) return false
+          if (!todoist) return eligible(row)
+          const reason = todoistExclusion(source, row)
+          if (!reason) return true
+          if (reason !== 'inactive') excluded[reason]++
+          return false
+        })
         .sort(compareTasks)
       await selection()
       if (!live()) throw Error()
-      set({ target, title, options: rows.map((row) => ({ row })), offset: 0 })
+      set({
+        target,
+        title,
+        ...(todoist && (excluded.length || excluded.format || excluded.unsafe) ? { excluded } : {}),
+        options: rows.map((row) => ({ row })),
+        offset: 0,
+      })
       return
     }
     const row = await db.tasks.get(target.pending.local)
@@ -283,6 +298,13 @@ export function TaskOutbox({
               送信先　<bdi style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{shown.title}</bdi>
             </ion-label>
           </ion-item>
+          {shown.excluded && !selected && (
+            <Hint>
+              未連携の未完了タスクのうち、件名が長すぎるもの{shown.excluded.length}件、特殊な書式{shown.excluded.format}
+              件、安全に送信できない件名や期限{shown.excluded.unsafe}
+              件を除外しました。件名は半角・全角を問わず1,024文字までです。絵文字などは2文字以上として数える場合があります。
+            </Hint>
+          )}
           {!!shown.unsupported && (
             <Hint>
               読み取れない項目が{shown.unsupported}件あります。{provider}で確認してください。

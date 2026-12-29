@@ -298,3 +298,18 @@ it('reopens pending delivery offline and verifies the explicitly chosen second p
   expect(await db.taskLinks.get(row.id)).toMatchObject({ remote: 'second' })
   expect(send.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1)
 })
+
+it('explains exclusions without displaying rejected task text even with no eligible rows', async () => {
+  const { db, reply } = await setup()
+  await db.tasks.update(row.id, { title: '長'.repeat(1025) })
+  await db.tasks.add({ ...row, id: 'unsafe', title: '表示禁止' + record.apiKey })
+  await db.tasks.add({ ...row, id: 'year', due: '0000-02-29' })
+  reply(project)
+  await click(byId('out-load'))
+  await vi.waitFor(() => expect(top().textContent).toContain('送信できるタスクがありません'))
+  expect(top().textContent).toContain('件名が長すぎるもの1件')
+  expect(top().textContent).toContain('特殊な書式2件')
+  expect(top().textContent).toContain('安全に送信できない件名や期限2件')
+  expect(top().textContent).not.toContain(record.apiKey)
+  expect(top().textContent).not.toMatch(/表示禁止|長長長|見出し|名札/)
+})

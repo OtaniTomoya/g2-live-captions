@@ -9,20 +9,18 @@ import { unsafeTodoist } from './todoist-observation'
 import { todoistItems } from './todoist-projects'
 
 type Source = Parameters<typeof todoistItems>[0]
-export function canCreateTodoistTask({ settings, token }: Source, row: TaskRow) {
+export function todoistExclusion({ settings, token }: Source, row: TaskRow) {
   const value = taskObservation(row)
-  if (
-    typeof value === 'string' ||
-    value.done ||
-    !validSharedTask(value, settings) ||
-    /^\*\s/u.test(value.title) ||
-    value.title.length > 1024 ||
-    value.due?.startsWith('0000-') ||
-    /[@\p{Cc}\p{Bidi_Control}]/u.test(value.title)
-  )
-    return false
+  if (typeof value === 'string' || value.done) return 'inactive'
+  if (!validSharedTask(value, settings) || value.due?.startsWith('0000-')) return 'unsafe'
   const visible = value.title.replace(/[\s\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu, '')
-  return !!visible && !unsafeTodoist(visible, settings, token) && !unsafeTodoist(value.title, settings, token)
+  if (!visible || unsafeTodoist(visible, settings, token) || unsafeTodoist(value.title, settings, token))
+    return 'unsafe'
+  if (value.title.length > 1024) return 'length'
+  if (value.title.includes('@') || /^\*\s/u.test(value.title)) return 'format'
+}
+export function canCreateTodoistTask(source: Source, row: TaskRow) {
+  return !todoistExclusion(source, row)
 }
 async function settle(
   db: AppDB,
