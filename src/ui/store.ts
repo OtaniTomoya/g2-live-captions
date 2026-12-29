@@ -12,6 +12,7 @@ import {
   resetDocument,
   SETTINGS_STORAGE_KEY,
   type Settings,
+  SettingsSchema,
   saveSettings,
   validResetId,
 } from '../config'
@@ -137,6 +138,20 @@ export class AppStore {
     return !this.writingMemory && this.summaryDestination() && row && row.kind !== 'model' && !agentIssue(row, s)
       ? s.memoryConsent
       : undefined
+  }
+  async vaultSettingsCurrent(settings: Settings) {
+    if (this.deletion || settings !== this.data.settings) return false
+    const saved = await loadSettings(this.kv, { verifyOnly: true })
+    return (
+      !this.deletion &&
+      settings === this.data.settings &&
+      JSON.stringify(SettingsSchema.parse(saved)) === JSON.stringify(SettingsSchema.parse(settings))
+    )
+  }
+  updateVaultConnection(expected: Settings, active: () => boolean, fn: (s: Settings) => Settings) {
+    return this.writeSettings(fn, false, async () => {
+      if (!(await this.vaultSettingsCurrent(expected)) || !active()) throw new ExpiredScreen()
+    })
   }
   async verifyWebdav(settings: Settings, service: 'webdav' | 'obsidian' = 'webdav') {
     const current = settings[service]
@@ -288,8 +303,9 @@ export class AppStore {
       return { ...s, memoryConsent: newResetId() }
     }, true)
   }
-  private writeSettings(fn: (s: Settings) => Settings, grant = false): Promise<void> {
+  private writeSettings(fn: (s: Settings) => Settings, grant = false, guard?: () => Promise<void>): Promise<void> {
     return this.queueSettings(async () => {
+      if (guard) await guard()
       const proposed = fn(this.data.settings)
       let memoryConsent =
         !proposed.privateMode &&
@@ -334,6 +350,7 @@ export class AppStore {
         const optOut = this.data.settings.privateMode && !next.privateMode
         const id = optOut ? newResetId() : null
         if (id) await this.db.deletion.put({ scope: 'privacy', id })
+        if (guard) await guard()
         await saveSettings(this.kv, next)
         if (grant && memoryConsent) {
           const generation = memoryConsent
@@ -567,6 +584,10 @@ export class AppStore {
           record.apiKey === row.apiKey
         )
       },
+      vaultSettingsCurrent: async (settings: Settings) =>
+        active() && (await this.vaultSettingsCurrent(settings)) && active(),
+      updateVaultConnection: (expected: Settings, current: () => boolean, fn: (s: Settings) => Settings) =>
+        edit(() => this.updateVaultConnection(expected, () => active() && current(), fn)),
       verifyWebdav: (settings: Settings, service?: 'webdav' | 'obsidian') =>
         active() && this.verifyWebdav(settings, service),
       verifyGithub: (settings: Settings) => active() && this.verifyGithub(settings),

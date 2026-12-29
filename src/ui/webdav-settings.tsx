@@ -21,10 +21,18 @@ export function WebdavSettings({
   const label = dav ? 'WebDAV' : 'Obsidian専用'
   const record = settings[service]
   const origin = dav ? webdavOrigin() : obsidianOrigin()
-  if (controller.demo || (!record && (!origin || settings.privateMode || containsCredential(origin, settings))))
-    return null
+  if (controller.demo || (!record && (!origin || settings.privateMode))) return null
+  const masked = origin && containsCredential(origin, settings)
+  const warning = (
+    <Hint>
+      {label}
+      の接続先が秘密情報に似ているため、表示と接続を停止しました。鍵を含まない短いホスト名でビルドし直してください。
+    </Hint>
+  )
+  if (!record && masked) return warning
   return (
     <ion-list inset={true}>
+      {masked && !settings.privateMode && warning}
       <ion-list-header>{dav ? 'WebDAVへの接続' : 'Obsidian Local REST API への接続'}</ion-list-header>
       <Hint>
         {record
@@ -112,6 +120,7 @@ function Editor({
         remember(id)
         const result = await (dav ? webdav : obsidian)({
           kind: 'probe',
+          current: () => store.vaultSettingsCurrent(settings),
           id,
           approved: checked,
           origin,
@@ -143,7 +152,7 @@ function Editor({
         }
       }
       commit(true)
-      await store.update((current) => {
+      await store.updateVaultConnection(settings, active, (current) => {
         if (!active() || current !== settings || (!remove && (!origin || origin !== allowedOrigin()))) throw Error()
         return {
           ...current,

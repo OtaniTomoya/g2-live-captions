@@ -18,7 +18,7 @@ const note = {
 }
 const markdown = vaultMarkdown(note, settings)!
 const access = { origin, password, settings, active: () => true, signal: new AbortController().signal }
-const probe = { ...access, kind: 'probe' as const, approved: true, id: crypto.randomUUID() }
+const probe = { ...access, kind: 'probe' as const, current: async () => true, approved: true, id: crypto.randomUUID() }
 const send = {
   ...access,
   settings: { ...settings, webdav: { origin, apiKey: password, revision: crypto.randomUUID() } },

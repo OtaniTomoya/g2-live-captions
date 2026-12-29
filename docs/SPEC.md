@@ -2054,6 +2054,8 @@ After a successful End, offer one better mode on Home for the most recently save
 
 ## 230. Connect a personal Obsidian gateway (I-172)
 
+- For both Obsidian and WebDAV, re-read persisted settings before each setup request and before saving or disconnecting. Stop if they differ. The bridge cannot make the final read and write atomic across instances. If a host looks like a credential, explain how to change it without revealing the host. Keep local removal available.
+
 - On the phone vault page, offer a separate Obsidian Local REST API connection in private builds with §229 configured. Show the exact origin and G2 directory, explain the PC and gateway requirement and reject raw plugin keys. Use masked ephemeral input, require explicit consent for the probe and warn that the test file may require manual removal. Send no session data during setup. Persist only after successful verification with the same active settings. Discard late responses. On any retry require a fresh token entry, filename and consent.
 - Never display the stored token. Exclude it from exports and recovery. Offer offline removal even with private mode enabled or the host removed. Local removal leaves remote files and credentials in place. Explain how to invalidate the token on the PC. Connection does not enable any automatic delivery.
 

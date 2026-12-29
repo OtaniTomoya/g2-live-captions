@@ -2,7 +2,7 @@
 import 'fake-indexeddb/auto'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-import { loadSettings } from '../src/config'
+import { loadSettings, saveSettings } from '../src/config'
 import { OBSIDIAN_ORIGINS } from '../src/providers'
 import { $, byText, click, configured, harness, input, ion, settle, top } from './helpers/ui'
 
@@ -38,6 +38,7 @@ it.each([
   'denied',
   'overwritten',
   'changed',
+  'external',
   'covered',
   'cancel',
   'double',
@@ -72,11 +73,19 @@ it.each([
   await click(submit)
   if (kind === 'double') await click(submit)
   if (kind === 'changed') await h.store.update((s) => ({ ...s, lensOff: !s.lensOff }))
+  if (kind === 'external') {
+    expect(network).toHaveBeenCalledTimes(1)
+    await saveSettings(h.kv, { ...(await loadSettings(h.kv)), privateMode: true })
+  }
   if (kind === 'covered') top().dispatchEvent(new Event('ionViewWillLeave'))
   if (kind === 'cancel') await click(button('キャンセル'))
   resume()
   await settle()
   expect(top().textContent).not.toContain(password)
+  if (kind === 'external') {
+    expect(network).toHaveBeenCalledTimes(1)
+    expect(await loadSettings(h.kv)).toMatchObject({ privateMode: true, obsidian: null })
+  }
   if (kind === 'confirm' || kind === 'double') {
     await vi.waitFor(() => button('Obsidian専用の接続を解除する'))
     expect((await loadSettings(h.kv)).obsidian).toMatchObject({ origin, apiKey: password })
@@ -158,4 +167,22 @@ it('hides both setup controls if origins overlap', async () => {
   } finally {
     peers.clear()
   }
+})
+
+it('keeps newer settings on disconnect', async () => {
+  const h = await open(configured({ obsidian }))
+  await click(button('Obsidian専用の接続を解除する'))
+  await saveSettings(h.kv, { ...(await loadSettings(h.kv)), privateMode: true })
+  await click(button('Obsidian専用の接続を解除'))
+  await vi.waitFor(() => expect(top().textContent).toContain('接続設定を更新できませんでした'))
+  expect(await loadSettings(h.kv)).toMatchObject({ privateMode: true, obsidian })
+})
+it('explains a masked gateway without printing the host', async () => {
+  hosts.clear()
+  const host = 'https://obsidian-gateway-for-private-notes.example.org'
+  hosts.add(host)
+  await open()
+  expect(top().textContent).toContain('短いホスト名')
+  expect(top().textContent).not.toContain(host)
+  expect(top().textContent).not.toContain('Obsidian専用の接続設定')
 })

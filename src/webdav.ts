@@ -19,7 +19,7 @@ type Access = {
   active: () => boolean
   signal: AbortSignal
 }
-type Test = { kind: 'probe'; approved: boolean; id: string }
+type Test = { kind: 'probe'; current: () => Promise<boolean>; approved: boolean; id: string }
 type Write = {
   kind: 'note'
   readOnly?: boolean
@@ -78,6 +78,7 @@ async function deliver(input: Input, service: 'webdav' | 'obsidian'): Promise<Re
     const allowed = () => !deadline.aborted && !settings.privateMode && active() && origin === destination()
     async function request(method: 'HEAD' | 'PUT' | 'GET', body = bytes) {
       if (!allowed()) throw Error()
+      if (input.kind === 'probe' && (!(await abortable(input.current(), deadline)) || !allowed())) throw Error()
       const put = method === 'PUT'
       if (put) dispatched = true
       const res = await abortable(
