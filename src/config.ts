@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import { homeEntity } from './home-state'
+import { homeToken, includesHomeToken } from './home-token'
 import { RateSchema } from './llm/pricing'
 import {
   allowedSearx,
@@ -65,6 +67,7 @@ const obsidianRecord = davRecord.extend({ apiKey: obsidianToken })
 
 import { githubRecord } from './github-connection'
 export const hasDedicatedKey = (value: string) =>
+  includesHomeToken(value) ||
   /ZzI6ZzJ(?:kYXZf|jYWxf)[A-Za-z0-9+/]{58}={0,2}|github_pat_[A-Za-z0-9_]{32,}|hsk_[A-Za-z0-9._~+/-]{12,}|g2(?:(?:obs|dav|cal|rm|qa|sc|sl|br|pw|pr|ac|ar|bc|bk)_[A-Za-z0-9_-]{43}|qg_[a-f0-9]{32})/i.test(
     value,
   )
@@ -384,6 +387,23 @@ export const todoistToken = z
   .string()
   .regex(/^[A-Za-z0-9]{32,128}$/)
   .refine((s) => !SECRET_FORMATS.some((pattern) => s.search(pattern) >= 0))
+const homeLabel = z
+  .string()
+  .min(1)
+  .max(32)
+  .refine((v) => v === v.trim() && !/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/u.test(v))
+export const homeDevice = z.strictObject({ entity: homeEntity, label: homeLabel, enabled: z.boolean() })
+export const homeRecord = davRecord.extend({
+  apiKey: homeToken,
+  devices: z
+    .array(homeDevice)
+    .max(32)
+    .refine(
+      (rows) =>
+        new Set(rows.map((r) => r.entity)).size === rows.length &&
+        new Set(rows.map((r) => r.label.normalize('NFKC').toLowerCase())).size === rows.length,
+    ),
+})
 export const caldavPassword = z.string().regex(/^g2cal_[A-Za-z0-9_-]{43}$/)
 export const caldavRecord = davRecord
   .omit({ revision: true })
@@ -459,6 +479,7 @@ export const DEFAULT_SETTINGS = {
   mail: null,
   calendar: null,
   todoist: null,
+  home: null,
   caldav: null,
   googleTasks: null,
   onedrive: null,
@@ -527,6 +548,7 @@ export const SettingsSchema = z.object({
   audience: audienceRecord.nullable().catch(null),
   mail: mailRecord.nullable().catch(null),
   calendar: calendarRecord.catch(null),
+  home: homeRecord.nullable().catch(null),
   caldav: caldavRecord.nullable().catch(null),
   todoist: todoistRecord.nullable().catch(null),
   googleTasks: calendarRecord.catch(null),
@@ -861,6 +883,7 @@ export function resetDocument(id: string): string {
 
 export function containsIntegrationKey(value: string, settings: Settings) {
   return (
+    (!!settings.home && value.includes(settings.home.apiKey)) ||
     (!!settings.caldav && caldavForms(settings.caldav.apiKey).some((form) => value.includes(form))) ||
     (!!settings.todoist && value.includes(settings.todoist.apiKey)) ||
     Object.values(settings.bookmarks).some((row) => row && value.includes(row.apiKey))
@@ -889,6 +912,19 @@ export function caldavKeyConflict(password: string, settings: Settings) {
   return matchesStoredKey(
     { ...settings, caldav: null },
     (key) => !!key && forms.some((form) => form.includes(key) || key.includes(form)),
+  )
+}
+export function homeKeyConflict(token: string, settings: Settings) {
+  return matchesStoredKey({ ...settings, home: null }, (key) => !!key && (key.includes(token) || token.includes(key)))
+}
+function unsafeHome(s: Settings) {
+  const record = s.home
+  return (
+    !!record &&
+    (homeKeyConflict(record.apiKey, s) ||
+      record.devices.some(({ label, entity }) =>
+        [label, entity].some((v) => containsCredential(v, s) || containsCredential(v.normalize('NFKC'), s)),
+      ))
   )
 }
 export function todoistKeyConflict(token: string, settings: Settings) {
@@ -936,6 +972,7 @@ function decodeSettings(raw: string): Settings {
   const parsed = SettingsSchema.safeParse(json)
   if (
     !parsed.success ||
+    unsafeHome(parsed.data) ||
     (parsed.data.caldav && caldavKeyConflict(parsed.data.caldav.apiKey, parsed.data)) ||
     conflictingBookmarkKey(parsed.data) ||
     (parsed.data.todoist && todoistKeyConflict(parsed.data.todoist.apiKey, parsed.data)) ||
@@ -971,7 +1008,7 @@ export function canAddRecord(s: Settings, kind: ProviderKind): boolean {
  * Refuses (throws, store untouched) when parsing would lose or alter any provider record,
  * so a bad in-memory state can never overwrite saved credentials with fallbacks.
  */
-export async function saveSettings(store: KeyValueStore, s: Settings): Promise<void> {
+export async function saveSettings(store: KeyValueStore, s: Settings, active?: () => boolean): Promise<void> {
   if (!searchSchema.safeParse(s.search).success) throw new Error('ウェブ検索の設定を確認してください。')
   if (!bookmarkSettings.safeParse(s.bookmarks).success || conflictingBookmarkKey(s))
     throw Error('ブックマークの設定を確認してください。')
@@ -979,6 +1016,8 @@ export async function saveSettings(store: KeyValueStore, s: Settings): Promise<v
     throw Error('Obsidianの接続設定と専用トークンを確認してください。')
   if (!davRecord.nullable().safeParse(s.webdav).success || conflictingDavKey(s))
     throw Error('WebDAVの接続設定と専用パスワードを確認してください。')
+  if (!homeRecord.nullable().safeParse(s.home).success || unsafeHome(s))
+    throw Error('Home Assistant の接続設定と機器を確認してください。')
   if (!caldavRecord.nullable().safeParse(s.caldav).success || (s.caldav && caldavKeyConflict(s.caldav.apiKey, s)))
     throw Error('CalDAVの接続設定と専用パスワードを確認してください。')
   if (!todoistRecord.nullable().safeParse(s.todoist).success || (s.todoist && todoistKeyConflict(s.todoist.apiKey, s)))
@@ -1021,7 +1060,10 @@ export async function saveSettings(store: KeyValueStore, s: Settings): Promise<v
     throw new Error('settings rejected: provider records invalid')
   // Leave the default order open to tools introduced in a future release.
   const hub = same(parsed.hub.tools, defaultHubTools) ? { ...parsed.hub, tools: undefined } : parsed.hub
-  const ok = await store.set(SETTINGS_STORAGE_KEY, JSON.stringify({ ...parsed, hub }))
+  const text = JSON.stringify({ ...parsed, hub })
+  const ok = active
+    ? active() && (await store.set(SETTINGS_STORAGE_KEY, text, { stillPending: async () => active() }))
+    : await store.set(SETTINGS_STORAGE_KEY, text)
   if (!ok) throw new Error('設定を保存できませんでした。アプリを開き直してください。')
 }
 
@@ -1048,6 +1090,7 @@ export function withoutKeys(s: Settings): Settings {
     mail: null,
     calendar: null,
     todoist: null,
+    home: null,
     caldav: null,
     googleTasks: null,
     onedrive: null,
@@ -1093,6 +1136,7 @@ export function redact(text: string, s: Settings): string {
     keys.add(s.webdav.apiKey)
     keys.add(btoa('g2:' + s.webdav.apiKey))
   }
+  if (s.home) keys.add(s.home.apiKey)
   if (s.caldav) for (const key of caldavForms(s.caldav.apiKey)) keys.add(key)
   if (s.todoist) keys.add(s.todoist.apiKey)
   if (s.github) keys.add(s.github.apiKey)
@@ -1135,6 +1179,7 @@ function matchesStoredKey(settings: Settings, matches: (key: string) => boolean)
     Object.values(settings.bookmarks).some((record) => !!record && matches(record.apiKey)) ||
     (!!settings.obsidian && matches(settings.obsidian.apiKey)) ||
     (!!settings.webdav && (matches(settings.webdav.apiKey) || matches(btoa('g2:' + settings.webdav.apiKey)))) ||
+    (!!settings.home && matches(settings.home.apiKey)) ||
     (!!settings.caldav && caldavForms(settings.caldav.apiKey).some(matches)) ||
     (!!settings.todoist && matches(settings.todoist.apiKey)) ||
     (!!settings.github && matches(settings.github.apiKey)) ||

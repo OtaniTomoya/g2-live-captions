@@ -159,7 +159,11 @@ function sameCaldav(a: Settings['caldav'], b: Settings['caldav']) {
   return a?.origin === b?.origin && sameTodoist(a, b)
 }
 function samePersonal(a: Settings, b: Settings) {
-  return sameCaldav(a.caldav, b.caldav) && sameTodoist(a.todoist, b.todoist)
+  return (
+    JSON.stringify(a.home) === JSON.stringify(b.home) &&
+    sameCaldav(a.caldav, b.caldav) &&
+    sameTodoist(a.todoist, b.todoist)
+  )
 }
 function sameTasksGrant(a: Settings['googleTasks'], b: Settings['googleTasks']) {
   return a?.generation === b?.generation && a?.origin === b?.origin && a?.envelope === b?.envelope
@@ -185,9 +189,14 @@ export class AppStore {
     )
   }
   updateVaultConnection(expected: Settings, active: () => boolean, fn: (s: Settings) => Settings) {
-    return this.writeSettings(fn, false, async () => {
-      if (!(await this.vaultSettingsCurrent(expected)) || !active()) throw new ExpiredScreen()
-    })
+    return this.writeSettings(
+      fn,
+      false,
+      async () => {
+        if (!(await this.vaultSettingsCurrent(expected)) || !active()) throw new ExpiredScreen()
+      },
+      active,
+    )
   }
   async verifyWebdav(settings: Settings, service: 'webdav' | 'obsidian' = 'webdav') {
     const current = settings[service]
@@ -331,12 +340,12 @@ export class AppStore {
     return p
   }
 
-  private async persistSettings(settings: Settings, checked = false) {
+  private async persistSettings(settings: Settings, checked = false, active?: () => boolean) {
     // Settings share one native record. A stale screen must not resurrect a removed
     // token or erase a newer connection when it writes an unrelated preference.
     if (!checked && !samePersonal(await loadSettings(this.kv, { verifyOnly: true }), this.data.settings))
       throw new ExpiredScreen()
-    await saveSettings(this.kv, settings)
+    await saveSettings(this.kv, settings, active)
     this.startupOverrides = {}
   }
 
@@ -478,7 +487,8 @@ export class AppStore {
             }
             throw error
           }
-        } else await this.persistSettings(next, tasksChanged || changed)
+        } else
+          await this.persistSettings(next, tasksChanged || changed, next.home !== baseline.home ? active : undefined)
         if (tasksChanged && next.googleTasks) {
           const persisted = await loadSettings(this.kv, { verifyOnly: true })
           const saved = persisted.googleTasks

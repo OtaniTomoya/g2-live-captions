@@ -296,3 +296,4 @@ module.
 - §272 src/dashboard-storage.ts serializes verified native writes, interruption recovery and clearing. See src/main.ts and src/ui/store.ts for startup and reset.
 - §273 src/dashboard-permission.ts owns the Dashboard grant and cleanup generation in Dexie v38. Backup restore requires the widget off and invalidates existing prompts.
 - §274 src/dashboard-data.ts and dashboard-refresh.ts publish selected local snapshots and follow foreground changes. src/ui/dashboard-settings.tsx owns confirmation. Dexie v39 indexes recaps.at.
+- §§275–276 src/home-token.ts, home-state.ts and home-read.ts guard dedicated Home Assistant reads. src/ui/home-assistant.tsx handles the account and individual permissions. See test/home-*.test.ts.

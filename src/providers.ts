@@ -163,6 +163,8 @@ export const bookmarkOrigin = (service: 'raindrop' | 'karakeep') =>
   appService(service === 'raindrop' ? RAINDROP_ORIGINS : KARAKEEP_ORIGINS)
 export const OBSIDIAN_ORIGINS: ReadonlySet<string> = new Set<string>()
 export const obsidianOrigin = () => serviceHost(appService(OBSIDIAN_ORIGINS))
+export const HOME_ASSISTANT_ORIGINS: ReadonlySet<string> = new Set<string>()
+export const homeOrigin = () => serviceHost(appService(HOME_ASSISTANT_ORIGINS))
 export const DASHBOARD_ORIGINS: ReadonlySet<string> = new Set<string>()
 export const dashboardSite = () => serviceHost(dedicated(DASHBOARD_ORIGINS))
 export const dashboardOrigin = () => serviceHost(appService(DASHBOARD_ORIGINS))
@@ -269,6 +271,7 @@ function isolated(value: string, workers: ReadonlySet<string>) {
         RAINDROP_ORIGINS,
         KARAKEEP_ORIGINS,
         OBSIDIAN_ORIGINS,
+        HOME_ASSISTANT_ORIGINS,
         DASHBOARD_ORIGINS,
         CALDAV_ORIGINS,
         WEBDAV_ORIGINS,
@@ -323,6 +326,7 @@ export function allowedSearx(origin: string): boolean {
       ...RAINDROP_ORIGINS,
       ...KARAKEEP_ORIGINS,
       ...OBSIDIAN_ORIGINS,
+      ...HOME_ASSISTANT_ORIGINS,
       ...DASHBOARD_ORIGINS,
       ...CALDAV_ORIGINS,
       ...WEBDAV_ORIGINS,
@@ -376,6 +380,7 @@ export function networkWhitelist(): readonly string[] {
       ...RAINDROP_ORIGINS,
       ...KARAKEEP_ORIGINS,
       ...OBSIDIAN_ORIGINS,
+      ...HOME_ASSISTANT_ORIGINS,
       ...DASHBOARD_ORIGINS,
       ...CALDAV_ORIGINS,
       ...WEBDAV_ORIGINS,
