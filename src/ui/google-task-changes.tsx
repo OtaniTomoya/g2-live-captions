@@ -8,8 +8,8 @@ import { compareLinkedTask, type SharedTask, taskObservation, validSharedTask } 
 import type { TaskRow } from '../tasks'
 import { Hint } from './common'
 import { useData, useEnv } from './env'
-import { Summary } from './google-task-inbox'
 import { useRecords } from './people'
+import { Summary } from './task-inbox'
 import { useExport } from './use-export'
 
 type Pair = { link: TaskLink; row: TaskRow }

@@ -9,8 +9,8 @@ import { compareLinkedTask, taskObservation, validSharedTask } from '../task-syn
 import { compareTasks, type TaskRow } from '../tasks'
 import { Hint } from './common'
 import { useData, useEnv } from './env'
-import { Summary } from './google-task-inbox'
 import { useRecords } from './people'
+import { Summary } from './task-inbox'
 import { useExport } from './use-export'
 
 type Page = Exclude<Awaited<ReturnType<ReturnType<typeof googleTaskItems>['load']>>, { error: string }>

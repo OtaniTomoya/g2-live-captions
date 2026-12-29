@@ -1,0 +1,45 @@
+import { z } from 'zod'
+import { containsStoredKey, escapedStoredKey, type Settings } from './config'
+import { SECRET_FORMATS } from './secret-formats'
+import { validSharedTask } from './task-sync'
+
+export const todoistId = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/)
+export function unsafeTodoist(value: string, settings: Settings, token: string) {
+  return (
+    value.includes(token) ||
+    containsStoredKey(value, settings) ||
+    escapedStoredKey(value, settings) ||
+    SECRET_FORMATS.some((re) => value.search(re) >= 0)
+  )
+}
+const activeTask = z.object({
+  id: todoistId,
+  project_id: todoistId,
+  content: z.string().min(1).max(1024),
+  updated_at: z.iso.datetime({ offset: true }),
+  checked: z.literal(false),
+  is_deleted: z.literal(false),
+  responsible_uid: z.null(),
+  completed_at: z.null(),
+  due: z.object({ is_recurring: z.literal(false) }).nullable(),
+  deadline: z.object({ date: z.iso.date() }).nullable(),
+})
+export async function todoistObservation(input: unknown, project: string, settings: Settings) {
+  const token = settings.todoist?.apiKey
+  if (!token || settings.privateMode) return
+  const parsed = activeTask.safeParse(input)
+  if (!parsed.success || parsed.data.project_id !== project) return
+  const { id, content: title, deadline, due } = parsed.data
+  const visible = title.replace(/[\s\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu, '')
+  const value = { title, due: deadline?.date ?? null, done: false }
+  if (
+    !visible ||
+    /[\p{Cc}\p{Bidi_Control}]/u.test(title) ||
+    [id, project, title, visible].some((s) => unsafeTodoist(s, settings, token)) ||
+    !validSharedTask(value, settings)
+  )
+    return
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(input)))
+  const version = Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, '0')).join('')
+  return { remote: id, version, value, scheduled: !!due }
+}

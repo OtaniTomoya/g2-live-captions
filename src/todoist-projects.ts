@@ -1,13 +1,14 @@
 import { z } from 'zod'
 import { backupCredential } from './backup-credential'
-import { containsStoredKey, escapedStoredKey, type Settings, todoistKeyConflict, todoistToken } from './config'
+import { type Settings, todoistKeyConflict, todoistToken } from './config'
 import { abortable } from './llm/client'
 import { TODOIST_API } from './providers'
 import { limitedBody } from './search'
-import { SECRET_FORMATS } from './secret-formats'
+import type { Selection } from './task-links'
+import { todoistId as id, todoistObservation, unsafeTodoist } from './todoist-observation'
 
 const endpoint = TODOIST_API + '/api/v1/projects'
-const id = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/)
+
 const project = z.object({
   id,
   name: z.string().min(1).max(1024),
@@ -42,7 +43,7 @@ type Choice = {
   position: number
   confirm: () => Promise<{ account: string; list: string } | Failure>
 }
-type Page = { items: Choice[]; unsupported: number; incomplete: boolean; next?: () => Promise<Page | Failure> }
+type Page<T> = { items: T[]; unsupported: number; incomplete: boolean; next?: () => Promise<Page<T> | Failure> }
 export function todoistProjects(source: Source) {
   return discovery(source, false)
 }
@@ -50,17 +51,13 @@ export async function probeTodoist(source: Source) {
   const page = await discovery(source, true)()
   return 'error' in page ? page : { connected: true as const }
 }
-function discovery({ token, account, settings, signal, current, verifyTodoist }: Source, probe: boolean) {
+function reader({ token, account, settings, signal, current, verifyTodoist }: Source, probe: boolean) {
   const active = () =>
     !signal.aborted &&
     !settings.privateMode &&
     current() &&
     (probe ? settings.todoist === null : settings.todoist?.generation === account && settings.todoist.apiKey === token)
-  const unsafe = (s: string) =>
-    s.includes(token) ||
-    containsStoredKey(s, settings) ||
-    escapedStoredKey(s, settings) ||
-    SECRET_FORMATS.some((re) => s.search(re) >= 0)
+  const unsafe = (s: string) => unsafeTodoist(s, settings, token)
   const eligible = (raw: unknown) => {
     const parsed = project.safeParse(raw)
     if (!parsed.success) return
@@ -122,6 +119,49 @@ function discovery({ token, account, settings, signal, current, verifyTodoist }:
     if (!active() || !(await verifyTodoist(settings)) || !active()) throw 'cancelled'
     return data
   }
+  function pages<T>(
+    fetchPage: (cursor?: string) => Promise<unknown>,
+    convert: (row: z.infer<typeof response>['results'][number], position: number) => Promise<T | undefined>,
+  ) {
+    async function load(
+      cursor?: string,
+      prior = new Set<string>(),
+      seen = new Set<string>(),
+    ): Promise<Page<T> | Failure> {
+      try {
+        const { results, next_cursor: next } = response.parse(await fetchPage(cursor))
+        if (!active()) throw 'cancelled'
+        const ids = new Set(prior)
+        const items: T[] = []
+        for (const row of results) {
+          if (ids.has(row.id)) throw 'changed'
+          if (unsafe(row.id)) throw 'unsafe'
+          ids.add(row.id)
+          const item = await convert(row, ids.size)
+          if (!active()) throw 'cancelled'
+          if (item) items.push(item)
+        }
+        if (next && (unsafe(next) || seen.has(next))) throw 'unsafe'
+        if (!active() || !(await verifyTodoist(settings)) || !active()) throw 'cancelled'
+        const incomplete = !!next && seen.size >= 99
+        return {
+          items,
+          unsupported: results.length - items.length,
+          incomplete,
+          ...(next && !incomplete ? { next: () => load(next, ids, new Set(seen).add(next)) } : {}),
+        }
+      } catch (error) {
+        return fail(error)
+      }
+    }
+    return () => load()
+  }
+
+  return { active, unsafe, read, fail, pages, eligible }
+}
+function discovery(source: Source, probe: boolean) {
+  const { active, read, fail, pages, eligible } = reader(source, probe)
+  const { account } = source
   function choice(item: z.infer<typeof project>, position: number): Choice {
     return {
       matches: (selected) => selected === item.id,
@@ -138,33 +178,83 @@ function discovery({ token, account, settings, signal, current, verifyTodoist }:
       },
     }
   }
-  async function load(cursor?: string, prior = new Set<string>(), seen = new Set<string>()): Promise<Page | Failure> {
-    try {
+
+  return pages(
+    (cursor) => {
       const url = new URL(endpoint)
       url.searchParams.set('limit', '100')
       if (cursor) url.searchParams.set('cursor', cursor)
-      const { results, next_cursor: next } = response.parse(await read(url))
-      if (!active()) throw 'cancelled'
-      const ids = new Set(prior)
-      const items: Choice[] = []
-      for (const row of results) {
-        if (ids.has(row.id)) throw 'changed'
-        if (unsafe(row.id)) throw 'unsafe'
-        ids.add(row.id)
-        const item = eligible(row)
-        if (item) items.push(choice(item, ids.size))
-      }
-      if (next && (unsafe(next) || seen.has(next))) throw 'unsafe'
-      const incomplete = !!next && seen.size >= 99
-      return {
-        items,
-        unsupported: results.length - items.length,
-        incomplete,
-        ...(next && !incomplete ? { next: () => load(next, ids, new Set(seen).add(next)) } : {}),
-      }
+      return read(url)
+    },
+    async (row, position) => {
+      const item = eligible(row)
+      if (item) return choice(item, position)
+    },
+  )
+}
+
+type Item = NonNullable<Awaited<ReturnType<typeof todoistObservation>>>
+export function todoistItems(source: Source, selection: Selection, selected: () => Promise<Selection | undefined>) {
+  const { account, list, generation, service } = selection
+  const { settings, verifyTodoist } = source
+  async function verified() {
+    if (service !== 'todoist' || account !== source.account || !(await verifyTodoist(settings))) return false
+    const current = await selected()
+    return (
+      current?.service === service &&
+      current.generation === generation &&
+      current.account === account &&
+      current.list === list
+    )
+  }
+  const { active, unsafe, read, fail, pages, eligible } = reader({ ...source, verifyTodoist: verified }, false)
+  async function personal() {
+    if (!id.safeParse(list).success || unsafe(list)) throw 'unsafe'
+    const item = eligible(await read(new URL(endpoint + '/' + list)))
+    if (!item || item.id !== list) throw 'changed'
+  }
+  async function fetchPage(cursor?: string, remote?: string) {
+    if (remote !== undefined && (!id.safeParse(remote).success || unsafe(remote))) throw 'unsafe'
+    await personal()
+    const url = new URL(TODOIST_API + '/api/v1/tasks')
+    url.searchParams.set('project_id', list)
+    url.searchParams.set('limit', '100')
+    if (remote !== undefined) url.searchParams.set('ids', remote)
+    if (cursor) url.searchParams.set('cursor', cursor)
+    const data = await read(url)
+    await personal()
+    return data
+  }
+  const load = pages(fetchPage, (row) => todoistObservation(row, list, settings))
+  async function confirm(remote: string): Promise<Item | Failure> {
+    try {
+      const { results, next_cursor } = response.parse(await fetchPage(undefined, remote))
+      if (results.length !== 1 || next_cursor || results[0]?.id !== remote) throw 'changed'
+      const item = await todoistObservation(results[0], list, settings)
+      if (!item) throw 'changed'
+      if (!active() || !(await verified()) || !active()) throw 'cancelled'
+      return item
     } catch (error) {
       return fail(error)
     }
   }
-  return () => load()
+  async function verify(
+    review: Pick<Item, 'version' | 'remote' | 'scheduled'> & { value: import('./task-sync').SharedTask | 'deleted' },
+  ): Promise<Item | Failure> {
+    const before = structuredClone(review)
+    const latest = await confirm(before.remote)
+    if ('error' in latest) return latest
+    if (!active()) return { error: 'cancelled' }
+    if (
+      before.value === 'deleted' ||
+      before.version !== latest.version ||
+      before.scheduled !== latest.scheduled ||
+      before.value.title !== latest.value.title ||
+      before.value.done !== latest.value.done ||
+      before.value.due !== latest.value.due
+    )
+      return { error: 'changed' }
+    return latest
+  }
+  return { service: 'todoist' as const, account, list, generation, load, confirm, verify }
 }

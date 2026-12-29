@@ -6,8 +6,10 @@ import type { googleTaskItems, Item } from './google-task-items'
 import { commitIncoming, type Selection } from './task-links'
 import { compareLinkedTask, proposeNewTask, taskObservation } from './task-sync'
 import { TaskExpired, type TaskRow } from './tasks'
+import { todoistCurrent } from './todoist-account'
+import type { todoistItems } from './todoist-projects'
 
-type Reader = ReturnType<typeof googleTaskItems>
+type Reader = ReturnType<typeof googleTaskItems> | ReturnType<typeof todoistItems>
 type Owner = {
   db: AppDB
   settings: Settings
@@ -18,15 +20,15 @@ type Owner = {
 type Blocked = { kind: 'pending' | 'conflict' | 'upload'; expected?: TaskRow }
 type Receipt = Parameters<typeof commitIncoming>[1]
 async function check(db: AppDB, selection: Selection) {
-  const saved = await db.taskSelections.get('google')
+  const saved = await db.taskSelections.get(selection.service)
   if (
-    selection.service !== 'google' ||
+    (selection.service !== 'google' && selection.service !== 'todoist') ||
     !saved ||
     saved.account !== selection.account ||
     saved.list !== selection.list ||
     saved.generation !== selection.generation ||
     (await db.deletion.count()) ||
-    !(await googleTaskAccountCurrent(db, selection.account))
+    !(await (selection.service === 'todoist' ? todoistCurrent : googleTaskAccountCurrent)(db, selection.account))
   )
     throw new TaskExpired()
   return saved
@@ -36,10 +38,25 @@ export async function reviewImport(owner: Owner, chosen: Selection, observation:
   const selection = structuredClone(chosen)
   const item = structuredClone(observation)
   const { remote, value, version } = item
-  const current = () => active() && !settings.privateMode && settings.googleTasks?.generation === selection.account
+  const todoist = selection.service === 'todoist'
+  if (
+    reader.service !== selection.service ||
+    (reader.service === 'todoist' && (reader.generation !== selection.generation || value === 'deleted' || value.done))
+  )
+    throw new TaskExpired()
+  const current = () =>
+    active() &&
+    !settings.privateMode &&
+    (todoist ? settings.todoist : settings.googleTasks)?.generation === selection.account
   if (reader.account !== selection.account || reader.list !== selection.list || !current() || Dexie.currentTransaction)
     throw new TaskExpired()
-  const tables = [db.taskSelections, db.taskLinks, db.googleTasksEpoch, db.tasks, db.deletion]
+  const tables = [
+    db.taskSelections,
+    db.taskLinks,
+    todoist ? db.todoistEpoch : db.googleTasksEpoch,
+    db.tasks,
+    db.deletion,
+  ]
   const receipt = await db.transaction('r', tables, async (): Promise<Receipt | Blocked | null> => {
     const saved = await check(db, selection)
     const link = await db.taskLinks.where({ generation: selection.generation, remote }).first()

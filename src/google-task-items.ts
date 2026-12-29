@@ -113,5 +113,5 @@ export function googleTaskItems(source: Source, list: string, view: 'sync' | 'op
       return { error: 'changed' }
     return latest
   }
-  return { account: source.account, list, load: () => load(), read, verify }
+  return { service: 'google' as const, account: source.account, list, load: () => load(), read, verify }
 }
