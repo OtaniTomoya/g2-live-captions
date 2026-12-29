@@ -123,3 +123,43 @@ it('explains the missing mode grant before any read', async () => {
   expect(top().textContent).toContain('モードで受信箱を許可')
   expect(mock).not.toHaveBeenCalled()
 })
+
+import { saveSettings } from '../src/config'
+
+it('discards a delayed body when the saved connection is replaced', async () => {
+  const { h, mock } = await open()
+  let resolve!: (r: Response) => void
+  const pending = new Promise<Response>((r) => {
+    resolve = r
+  })
+  const original = mock.getMockImplementation()!
+  mock.mockImplementation((url) => (url.includes('/messages?') ? pending : original(url)))
+  await click($('ion-item[button]'))
+  await vi.waitFor(() => expect(mock).toHaveBeenCalledTimes(9))
+  await saveSettings(h.kv, { ...h.store.get().settings, chesly: { apiKey, owner, revision: crypto.randomUUID() } })
+  resolve(Response.json({ messages: [message], next_cursor: null }))
+  await vi.waitFor(() => expect(top().textContent).toContain('取得を中止しました'))
+  expect(top().textContent).not.toContain(message.text)
+})
+it('distinguishes a sender named 自分 from the owner', async () => {
+  const { mock } = await open()
+  const original = mock.getMockImplementation()!
+  mock.mockImplementation((url) =>
+    url.includes('/messages?')
+      ? Promise.resolve(
+          Response.json({
+            messages: [
+              { ...message, sender: { name: '自分', is_me: false } },
+              { ...message, id: 'msg_b', sender: { name: '自分', is_me: true } },
+            ],
+            next_cursor: null,
+          }),
+        )
+      : original(url),
+  )
+  await click($('ion-item[button]'))
+  await vi.waitFor(() => expect(top().textContent).toContain(message.text))
+  const labels = Array.from(top().querySelectorAll('ion-item ion-label > p:first-child'), (p) => p.textContent)
+  expect(labels[0]).toContain('相手（自分）')
+  expect(labels[1]).toMatch(/^自分 ・/)
+})

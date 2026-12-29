@@ -160,7 +160,7 @@ function Reader({ settings, close }: { settings: Settings; close: () => void }) 
                     <ion-item key={m.id}>
                       <ion-label class="ion-text-wrap">
                         <p>
-                          {m.sender.is_me ? '自分' : m.sender.name || '送信者不明'} ・{' '}
+                          {m.sender.is_me ? '自分' : '相手（' + (m.sender.name || '送信者不明') + '）'} ・{' '}
                           {m.at ? new Date(m.at).toLocaleString('ja-JP') : '日時不明'}
                           {m.edited ? ' ・ 編集済み' : ''}
                         </p>

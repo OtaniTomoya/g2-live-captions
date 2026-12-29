@@ -13,7 +13,7 @@ import { abortable } from './llm/client'
 import type { Mode } from './modes'
 import { CHESLY_API } from './providers'
 import { limitedBody } from './search'
-import { SECRET_FORMATS } from './secret-formats'
+import { scriptContainsSecret } from './secret-formats'
 
 const identity = z.object({
   user: z.object({
@@ -55,7 +55,6 @@ type Source = {
   verify: () => Promise<boolean>
   expected?: Identity | undefined
 }
-const known = (s: string) => SECRET_FORMATS.some((re) => s.search(re) >= 0)
 function reader({ settings, token, signal, current, verify }: Source) {
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(15000)])
   const live = () => !deadline.aborted && !settings.privateMode && current()
@@ -95,7 +94,7 @@ function reader({ settings, token, signal, current, verify }: Source) {
   }
   const unsafe = (s: string) =>
     [s, s.normalize('NFKC'), s.replace(/\p{Default_Ignorable_Code_Point}/gu, '').normalize('NFKC')].some(
-      (value) => known(value) || containsStoredKey(value, settings) || value.includes(token),
+      (value) => scriptContainsSecret(value) || containsStoredKey(value, settings) || value.includes(token),
     )
 
   return { valid, get, unsafe }

@@ -154,3 +154,21 @@ it('checks ownership again before opening a chat', async () => {
   expect(await listCheslyMessages({ ...source, mode: null }, chat)).toEqual({ error: 'changed' })
   expect(fetch).toHaveBeenCalledTimes(3)
 })
+it.each(['Basic plan', 'Token expired', 'Authorization: Basic abc', 'Authorization: Token ab', 'Basic YTpi', apiKey])(
+  'distinguishes ordinary prose from credentials %#',
+  async (text) => {
+    const mock = setup()
+    const original = mock.getMockImplementation()!
+    mock.mockImplementation((url) =>
+      url.includes('/messages?')
+        ? Promise.resolve(
+            Response.json({ messages: [message, { ...message, id: 'msg_two', text }], next_cursor: null }),
+          )
+        : original(url),
+    )
+    const result = await listCheslyMessages(source, chat)
+    if (text === 'Basic plan' || text === 'Token expired')
+      expect(result).toMatchObject({ data: { rows: [{ text: message.text }, { text }] } })
+    else expect(result).toHaveProperty('error')
+  },
+)
